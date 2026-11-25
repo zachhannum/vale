@@ -4768,3 +4768,35 @@ fn gpu_hotspot_matches_cpu_past_a_face_edge() {
     assert_hotspot("past a face edge", &run, &[0, 2]);
 }
 
+/// A map in the range -7,000 m to 2,000 m with the elevations of `map`.
+fn in_narrow_range(mut map: Heightmap) -> Heightmap {
+    let range = vale_terrain::Elevation::new(-7000.0, 2000.0).unwrap();
+    assert_eq!(
+        map.set_range(range, vale_terrain::RangeMode::Keep),
+        Some(true)
+    );
+    map
+}
+
+/// The margin, the plateau, and the hotspot passes read the range of the
+/// heightmap, as the CPU does.
+#[test]
+#[ignore = "gpu"]
+fn gpu_sea_floor_modes_match_cpu_in_another_range() {
+    let start = in_narrow_range(coast_ground(256, -10.0));
+    let centers = seamount_line((-7.0, -20.0), (-7.0, 20.0), 40);
+    let run = margin_run(&start, margin_spec(), &centers, 0.05);
+    assert_margin("margin in another range", &run, &[0]);
+
+    let start = in_narrow_range(sea_slope(1024, 10.0, 5.0));
+    let center = lonlat_to_dir(10.0, 5.0);
+    let run = plateau_run(&start, plateau_spec(), &[center], 0.1);
+    let changed: usize = run.changed.iter().sum();
+    assert!(changed > 1000, "{changed} texels changed");
+    assert!(run.difference <= PLATEAU_TOLERANCE, "{}", run.difference);
+
+    let start = in_narrow_range(deep_floor(1024));
+    let places = [(-25.0, 10.0), (-5.0, -2.0), (10.0, 4.0)];
+    let run = ridge_run(&start, hotspot_spec(), &places, false, true);
+    assert_hotspot("hotspot in another range", &run, &[0]);
+}
