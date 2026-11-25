@@ -779,7 +779,7 @@ fn gpu_carve_with_a_floodplain_matches_cpu() {
 fn equator_valley(d: V3) -> u16 {
     let (lon, lat) = vale_terrain::math::dir_to_lonlat(d);
     let across = (lat - 0.4).abs();
-    vale_terrain::meters_to_level(if lon > 10.0 && lon < 80.0 && across < 3.0 {
+    vale_terrain::Elevation::default().level(if lon > 10.0 && lon < 80.0 && across < 3.0 {
         100.0 + 20.0 * (lon - 10.0) + 300.0 * across
     } else {
         -1000.0
@@ -789,7 +789,7 @@ fn equator_valley(d: V3) -> u16 {
 /// `equator_valley` on faces 0 and 2, with all other ground deep below the
 /// sea.
 fn valley_faces(n: usize, level: impl Fn(V3) -> u16) -> Heightmap {
-    let mut map = Heightmap::new(n, vale_terrain::meters_to_level(-1000.0));
+    let mut map = Heightmap::new(n, vale_terrain::Elevation::default().level(-1000.0));
     for face in [0, 2] {
         let data: Vec<u16> = (0..n * n)
             .map(|i| level(map.texel_dir(face, i % n, i / n)))
@@ -863,7 +863,7 @@ fn gpu_channel_leaves_no_seam_at_a_face_edge() {
 fn gentle_valley(d: V3) -> u16 {
     let (lon, lat) = vale_terrain::math::dir_to_lonlat(d);
     let across = (lat - 0.4).abs();
-    vale_terrain::meters_to_level(if lon > 10.0 && lon < 80.0 && across < 10.0 {
+    vale_terrain::Elevation::default().level(if lon > 10.0 && lon < 80.0 && across < 10.0 {
         100.0 + 20.0 * (lon - 10.0) + 40.0 * across
     } else {
         -1000.0
@@ -2272,7 +2272,7 @@ fn gpu_erode_matches_cpu_for_a_step_on_the_window_of_a_brush() {
 #[ignore = "gpu"]
 fn gpu_erode_matches_cpu_below_sea_level() {
     let mut cpu = window_land();
-    let sea = vale_terrain::meters_to_level(vale_terrain::SEA_LEVEL);
+    let sea = vale_terrain::Elevation::default().level(vale_terrain::SEA_LEVEL);
     let before = levels(&cpu);
     let mut erosion = Erosion::global(&CoarseHeights::new(&cpu), cpu.face_size());
     let brush = erode_brush(125.0, -15.0, 0.1);
@@ -3562,7 +3562,7 @@ impl LineSpec for Ridge {
     type Line = RidgeLine;
     type Plan = RidgePlan;
     fn line(self, n: usize) -> RidgeLine {
-        RidgeLine::new(self, n)
+        RidgeLine::new(self, n, vale_terrain::Elevation::default())
     }
     fn radius(line: &RidgeLine) -> f64 {
         line.spec().radius
@@ -3752,6 +3752,7 @@ fn ridge_run<S: LineSpec>(
             .all(|plan| plan.segments.len() <= LINE_SEGMENTS)
     );
     let mut cpu = Heightmap::new(n, start.base());
+    cpu.bands = start.bands.clone();
     for (face, rect) in start.allocated_rects() {
         let mut data = Vec::new();
         start.read_rect(face, rect, &mut data);
@@ -3884,6 +3885,7 @@ fn gpu_ridge_with_drawn_fracture_zones_matches_cpu() {
         plans.push(line.plan(plans[plans.len() - 1].end));
     }
     let mut cpu = Heightmap::new(n, start.base());
+    cpu.bands = start.bands.clone();
     for (face, rect) in start.allocated_rects() {
         let mut data = Vec::new();
         start.read_rect(face, rect, &mut data);
@@ -4076,7 +4078,7 @@ fn coast_ground(n: usize, lon: f64) -> Heightmap {
         let bend = 3.0 * (lat / 9.0).sin();
         let hills = 150.0 * (9.0 * d[0] + 1.0).sin() * (7.0 * d[2]).cos();
         let land = if east < lon + bend { 200.0 } else { -4500.0 };
-        vale_terrain::meters_to_level(land + hills)
+        vale_terrain::Elevation::default().level(land + hills)
     })
 }
 
@@ -4087,6 +4089,7 @@ fn margin_run(start: &Heightmap, spec: Margin, centers: &[V3], radius: f64) -> S
     let gpu = gpu();
     let n = start.face_size();
     let mut cpu = Heightmap::new(n, start.base());
+    cpu.bands = start.bands.clone();
     for (face, rect) in start.allocated_rects() {
         let mut data = Vec::new();
         start.read_rect(face, rect, &mut data);
@@ -4308,7 +4311,7 @@ const SEAMOUNT_TOLERANCE: u16 = 2;
 /// A sea floor at 4,000 m with a slope and low hills, within 0.3 radians of
 /// a place in degrees of longitude and latitude. The rest is at 4,000 m.
 fn sea_slope(n: usize, lon: f64, lat: f64) -> Heightmap {
-    let mut map = Heightmap::new(n, vale_terrain::meters_to_level(-4000.0));
+    let mut map = Heightmap::new(n, vale_terrain::Elevation::default().level(-4000.0));
     let center = lonlat_to_dir(lon, lat);
     for face in 0..FACES {
         for y in 0..n {
@@ -4316,7 +4319,7 @@ fn sea_slope(n: usize, lon: f64, lat: f64) -> Heightmap {
                 let p = map.texel_dir(face, x, y);
                 if angle(p, center) < 0.3 {
                     let m = -4000.0 + 2000.0 * (p[2] - center[2]) + 40.0 * (p[0] * 300.0).sin();
-                    map.set(face, x, y, vale_terrain::meters_to_level(m));
+                    map.set(face, x, y, vale_terrain::Elevation::default().level(m));
                 }
             }
         }
@@ -4340,6 +4343,7 @@ fn seamount_run(start: &Heightmap, spec: Seamounts, centers: &[V3], radius: f64)
     let gpu = gpu();
     let n = start.face_size();
     let mut cpu = Heightmap::new(n, start.base());
+    cpu.bands = start.bands.clone();
     for (face, rect) in start.allocated_rects() {
         let mut data = Vec::new();
         start.read_rect(face, rect, &mut data);
@@ -4465,6 +4469,7 @@ fn plateau_run(start: &Heightmap, spec: Plateau, centers: &[V3], radius: f64) ->
     let gpu = gpu();
     let n = start.face_size();
     let mut cpu = Heightmap::new(n, start.base());
+    cpu.bands = start.bands.clone();
     for (face, rect) in start.allocated_rects() {
         let mut data = Vec::new();
         start.read_rect(face, rect, &mut data);
@@ -4611,7 +4616,7 @@ fn abyssal_run(start: &Heightmap, centers: &[V3], radius: f64) -> AbyssalRun {
         seed: 4,
         limits: Limits::default(),
     };
-    let mut stroke = AbyssalStroke::new(spec, n);
+    let mut stroke = AbyssalStroke::new(spec, n, vale_terrain::Elevation::default());
     map.begin_stroke(&gpu.queue);
     cpu.begin_stroke();
     let mut enc = gpu.encoder();
@@ -4664,7 +4669,7 @@ fn gpu_abyssal_hills_match_cpu_for_one_plan() {
 #[test]
 #[ignore = "gpu"]
 fn gpu_abyssal_hills_match_cpu_for_a_curved_stroke() {
-    let start = Heightmap::new(1024, vale_terrain::meters_to_level(-4000.0));
+    let start = Heightmap::new(1024, vale_terrain::Elevation::default().level(-4000.0));
     let centers: Vec<V3> = (0..=60)
         .map(|i| {
             let t = f64::from(i) * 3.0_f64.to_radians();
@@ -4762,3 +4767,4 @@ fn gpu_hotspot_matches_cpu_past_a_face_edge() {
     let run = ridge_run(&start, hotspot_spec(), &places, false, true);
     assert_hotspot("past a face edge", &run, &[0, 2]);
 }
+

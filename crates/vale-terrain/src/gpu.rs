@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use crate::abyssal::AbyssalPlan;
 use crate::bands::SEA_LEVEL;
 use crate::channel::{ChannelBuffers, ChannelLines, ChannelShape};
-use crate::cube::{FACES, meters_to_level};
+use crate::cube::{Elevation, FACES};
 use crate::erode::{ErodeGrid, ErodeStep};
 use crate::flow::{ChannelMap, ChannelWindow, CoarseHeights, WINDOW_CELLS, Window};
 use crate::heightmap::{
@@ -155,8 +155,8 @@ impl FaceStamp {
             motion: stamp.motion.map(|m| m as f32),
             ridged: u32::from(stamp.ridged) * (1 + u32::from(stamp.invert)),
             relief: stamp.relief.clamp(0.0, 1.0) as f32,
-            relief_span: f32::from(meters_to_level(SEA_LEVEL + NOISE_RELIEF_M))
-                - f32::from(meters_to_level(SEA_LEVEL)),
+            relief_span: f32::from(plan.elevation.level(SEA_LEVEL + NOISE_RELIEF_M))
+                - f32::from(plan.elevation.level(SEA_LEVEL)),
             octaves: noise_octaves(stamp.scale, size as usize),
             lower: stamp.lower as f32,
             grain_axis: grain_axis(stamp).map_or([0.0; 3], |a| a.map(|c| c as f32)),
@@ -209,7 +209,14 @@ struct Uniforms {
     /// The width of a channel at its reference area, that area, and the
     /// width of a floodplain, as in `ChannelShape`.
     channel: [f32; 4],
+    /// The lowest and the highest elevation of the heightmap in meters, for
+    /// the margin, plateau, and hotspot passes. The other two are 0.
+    elevation: [f32; 4],
     stamps: [FaceStamp; GROUP_STAMPS],
+}
+
+fn elevation_values(elevation: Elevation) -> [f32; 4] {
+    [elevation.min as f32, elevation.max as f32, 0.0, 0.0]
 }
 
 fn channel_values(shape: ChannelShape) -> [f32; 4] {
@@ -1186,7 +1193,7 @@ impl GpuHeightmap {
                 reach: first.reach as i32,
                 size: self.face_size as i32,
                 count: 0,
-                sea: u32::from(meters_to_level(SEA_LEVEL)),
+                sea: u32::from(first.elevation.level(SEA_LEVEL)),
                 channel_size: self.channels.width(),
                 window_on: u32::from(window.is_some()),
                 window_face: window.map_or(0, |w| w.face as u32),
@@ -1656,7 +1663,8 @@ impl GpuHeightmap {
     /// holds the settings of the brush. The pass sets the segments and their
     /// count, with `cell` as the cell of `LineSegment::to_f32`. `mode` is the
     /// mode of the shader. With `volcanoes`, the pass also takes one of the
-    /// `SEAMOUNT_SLOTS` of a batch for them, `VOLCANO_FLOATS` for each.
+    /// `SEAMOUNT_SLOTS` of a batch for them, `VOLCANO_FLOATS` for each, and
+    /// gets the elevation range of the heightmap.
     #[allow(clippy::too_many_arguments)]
     fn line_pass(
         &self,
@@ -1667,7 +1675,7 @@ impl GpuHeightmap {
         mode: u32,
         limits: Limits,
         header: RidgeUniforms,
-        volcanoes: Option<&[f32]>,
+        volcanoes: Option<(&[f32], Elevation)>,
     ) -> bool {
         assert_eq!(plan.face_size as u32, self.face_size, "the face size");
         assert!(plan.segments.len() <= LINE_SEGMENTS, "the segments");
@@ -1690,7 +1698,9 @@ impl GpuHeightmap {
             .store(ridge_slot + 1, Ordering::Relaxed);
         let mut volcano_offset = 0;
         let mut count = 0;
-        if let Some(floats) = volcanoes {
+        let mut elevation = [0.0; 4];
+        if let Some((floats, range)) = volcanoes {
+            elevation = elevation_values(range);
             self.used_seamount_slots
                 .store(volcano_slot + 1, Ordering::Relaxed);
             volcano_offset = volcano_slot * self.volcano_slot_size;
@@ -1735,6 +1745,7 @@ impl GpuHeightmap {
                 count,
                 origin: [rect.x0 as i32, rect.y0 as i32],
                 limits: packed(limits),
+                elevation,
                 ..bytemuck::Zeroable::zeroed()
             };
             let used = size_of::<Uniforms>() - GROUP_STAMPS * size_of::<FaceStamp>();
@@ -1784,7 +1795,8 @@ impl GpuHeightmap {
         };
         let floats = plan.floats();
         let (line, limits) = (&plan.line, spec.limits);
-        self.line_pass(queue, enc, line, cell, 20, limits, header, Some(&floats))
+        let volcanoes = Some((floats.as_slice(), plan.elevation()));
+        self.line_pass(queue, enc, line, cell, 20, limits, header, volcanoes)
     }
 
     /// Adds the volcanoes of a seamount plan to `enc`, with one pass for
@@ -1909,6 +1921,7 @@ impl GpuHeightmap {
                 size: self.face_size as i32,
                 origin: [rect.x0 as i32, rect.y0 as i32],
                 limits: packed(plan.limits),
+                elevation: elevation_values(plan.elevation),
                 ..bytemuck::Zeroable::zeroed()
             };
             let used = size_of::<Uniforms>() - GROUP_STAMPS * size_of::<FaceStamp>();
@@ -2077,6 +2090,7 @@ impl GpuHeightmap {
                 size: self.face_size as i32,
                 origin: [rect.x0 as i32, rect.y0 as i32],
                 limits: packed(spec.limits),
+                elevation: elevation_values(field.elevation),
                 ..bytemuck::Zeroable::zeroed()
             };
             let used = size_of::<Uniforms>() - GROUP_STAMPS * size_of::<FaceStamp>();

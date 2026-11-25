@@ -84,6 +84,9 @@ struct Group {
     // The width of a channel at its reference area, that area, and the width
     // of a floodplain, as in `ChannelShape`.
     channel: vec4<f32>,
+    // The lowest and the highest elevation of the heightmap in meters, for
+    // the margin, plateau, and hotspot passes. The other two are 0.
+    elevation: vec4<f32>,
     stamps: array<Stamp, GROUP_STAMPS>,
 }
 
@@ -1580,9 +1583,15 @@ fn abyssal_level(at: RidgePoint, p: vec3<f32>, old: f32) -> f32 {
     return clamp(old + floor(change + 0.5), 0.0, 65535.0);
 }
 
-// The lowest and the highest elevation of a level, as in `cube.rs`.
-const ELEVATION_LOW = -6000.0;
-const ELEVATION_HIGH = 6000.0;
+// The lowest elevation of the heightmap, at level 0, in meters.
+fn elevation_low() -> f32 {
+    return group.elevation.x;
+}
+
+// The 16-bit steps of one meter of the heightmap.
+fn levels_per_m() -> f32 {
+    return 65535.0 / (group.elevation.y - group.elevation.x);
+}
 
 // The numbers of `margin.rs`.
 const MARGIN_SLOPE_DEG = 4.0;
@@ -1765,7 +1774,7 @@ fn margin_profile(at: MarginPlace, p: vec3<f32>, old: f32) -> f32 {
 // before the stroke and its level `now`. The steps are those of
 // `MarginPlan::level`.
 fn margin_level(p: vec3<f32>, start: f32, now: f32) -> f32 {
-    let old_m = ELEVATION_LOW + start / 65535.0 * (ELEVATION_HIGH - ELEVATION_LOW);
+    let old_m = elevation_low() + start / levels_per_m();
     if old_m > 0.0 {
         return now;
     }
@@ -1786,7 +1795,7 @@ fn margin_level(p: vec3<f32>, start: f32, now: f32) -> f32 {
     if !at.ok {
         return now;
     }
-    let goal = (margin_profile(at, p, old_m) - ELEVATION_LOW) / (ELEVATION_HIGH - ELEVATION_LOW) * 65535.0;
+    let goal = (margin_profile(at, p, old_m) - elevation_low()) * levels_per_m();
     return clamp(now + floor((goal - now) * weight + 0.5), 0.0, 65535.0);
 }
 
@@ -3159,7 +3168,6 @@ const PLATEAU_CEILING_ROUND_M = 300.0;
 const PLATEAU_SALT_FAULT = 0x5a171000u;
 const PLATEAU_SALT_RELIEF = 0x5a174000u;
 const PLATEAU_SALT_EDGE = 0x5a176000u;
-const PLATEAU_LEVELS_PER_M = 65535.0 / (ELEVATION_HIGH - ELEVATION_LOW);
 
 fn plateau(slot: u32) -> f32 {
     return volcanoes[slot];
@@ -3251,10 +3259,10 @@ fn plateau_target(p: vec3<f32>) -> f32 {
     var level = plateau(PLATEAU_FLOOR_LEVEL) + plateau(PLATEAU_TOP_LEVEL);
     for (var k = 0u; k < 3u; k++) {
         let n = noise3(p * (world / PLATEAU_RELIEF_KM[k]), plateau_seed() ^ (PLATEAU_SALT_RELIEF + k));
-        level += PLATEAU_LEVELS_PER_M * PLATEAU_RELIEF_M[k] * n.x;
+        level += levels_per_m() * PLATEAU_RELIEF_M[k] * n.x;
     }
-    let ceiling = (PLATEAU_CEILING_M - ELEVATION_LOW) * PLATEAU_LEVELS_PER_M;
-    return smooth_min(level, ceiling, PLATEAU_CEILING_ROUND_M * PLATEAU_LEVELS_PER_M);
+    let ceiling = (PLATEAU_CEILING_M - elevation_low()) * levels_per_m();
+    return smooth_min(level, ceiling, PLATEAU_CEILING_ROUND_M * levels_per_m());
 }
 
 // The level of a texel after a plateau pass, from its level from before
@@ -3272,7 +3280,6 @@ fn plateau_level(at: vec2<i32>) -> f32 {
 }
 
 // The constants of `hotspot.rs`, with a `HOTSPOT_` prefix.
-const HOTSPOT_LEVELS_PER_M = 65535.0 / (ELEVATION_HIGH - ELEVATION_LOW);
 const HOTSPOT_JOIN_M = 800.0;
 const HOTSPOT_FREE_M = 100.0;
 const HOTSPOT_CAP_ROUND_M = 60.0;
@@ -3291,14 +3298,14 @@ fn hotspot_shaped(v: u32, base: f32, e: f32) -> vec2<f32> {
     var s = z;
     if cap < 65535.0 {
         let k = HOTSPOT_PLATFORM_RELIEF;
-        let rise = (HOTSPOT_PLATFORM_M + HOTSPOT_WAVE_BASE_M) * HOTSPOT_LEVELS_PER_M;
+        let rise = (HOTSPOT_PLATFORM_M + HOTSPOT_WAVE_BASE_M) * levels_per_m();
         let edge = cap - k / (1.0 - k) * rise;
-        s = smooth_min(z, edge + k * (z - edge), HOTSPOT_CAP_ROUND_M * HOTSPOT_LEVELS_PER_M);
+        s = smooth_min(z, edge + k * (z - edge), HOTSPOT_CAP_ROUND_M * levels_per_m());
     }
     let band = volcano(v, V_RIM);
     if band > 0.0 {
         let shore = volcano(v, V_SHORE);
-        let top = (HOTSPOT_REEF_TOP_M - ELEVATION_LOW) * HOTSPOT_LEVELS_PER_M;
+        let top = (HOTSPOT_REEF_TOP_M - elevation_low()) * levels_per_m();
         let reef = min(top - HOTSPOT_REEF_WALL * (shore - band - z), top);
         let outer = max(s, reef);
         let lagoon = volcano(v, V_LAGOON);
@@ -3311,7 +3318,7 @@ fn hotspot_shaped(v: u32, base: f32, e: f32) -> vec2<f32> {
     }
     var free = 0.0;
     if cap >= 65535.0 {
-        free = max(1.0 - abs(s - z) / (HOTSPOT_FREE_M * HOTSPOT_LEVELS_PER_M), 0.0);
+        free = max(1.0 - abs(s - z) / (HOTSPOT_FREE_M * levels_per_m()), 0.0);
     }
     return vec2<f32>(max(s - base, 0.0), free);
 }
@@ -3319,7 +3326,7 @@ fn hotspot_shaped(v: u32, base: f32, e: f32) -> vec2<f32> {
 // The steps of `join` in `hotspot.rs`.
 fn hotspot_join(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
     let free = min(a.y, b.y);
-    let k = min(min(HOTSPOT_JOIN_M * HOTSPOT_LEVELS_PER_M * free, a.x), b.x);
+    let k = min(min(HOTSPOT_JOIN_M * levels_per_m() * free, a.x), b.x);
     if k <= 0.0 {
         return vec2<f32>(max(a.x, b.x), free);
     }
@@ -3340,7 +3347,7 @@ fn hotspot_level(at: RidgePoint, p: vec3<f32>, start: f32) -> f32 {
     for (var v = 0u; v < group.count; v++) {
         moat += volcano(v, V_GROWTH) * volcano_moat(v, p);
     }
-    let base = start + swell * HOTSPOT_LEVELS_PER_M * bump(d) - moat;
+    let base = start + swell * levels_per_m() * bump(d) - moat;
     var top = vec2<f32>(0.0, 1.0);
     for (var v = 0u; v < group.count; v++) {
         let e = volcano(v, V_GROWTH) * volcano_edifice(v, p);

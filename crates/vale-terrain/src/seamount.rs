@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
-use crate::cube::{ELEV_MAX, ELEV_MIN, FACES, face_dir, unwarp};
+use crate::cube::{FACES, face_dir, unwarp};
 use crate::heightmap::{Heightmap, Limits, TexelRect, brush_rect, falloff, hash, noise3};
 use crate::line::{smoothstep, unit};
 use crate::margin::smooth_min;
@@ -137,9 +137,6 @@ const LOWER: usize = 55;
 
 /// The cap of a volcano with no cap.
 pub(crate) const NO_CAP: f32 = 65535.0;
-
-/// The 16-bit steps of one meter.
-pub(crate) const LEVELS_PER_M: f64 = 65535.0 / (ELEV_MAX - ELEV_MIN);
 
 /// The number of height bands of the field. A band is one characteristic
 /// height. The last band holds e^-24 of the seamounts.
@@ -704,6 +701,7 @@ impl SeamountStroke {
             .floor
             .get_or_insert_with(|| sea_floor(map, center, 3.0 * radius));
         let hardness = hardness.clamp(0.0, 0.999);
+        let levels_per_m = 1.0 / map.elevation().meters_per_level();
         let mut changed = Vec::new();
         for (key, place, height_m) in field(&self.spec, n, center, radius) {
             let w = falloff(angle(place, center) / radius, hardness) * flow.clamp(0.0, 1.0);
@@ -713,8 +711,16 @@ impl SeamountStroke {
             let index = match self.keys.get(&key) {
                 Some(&index) => index,
                 None => {
-                    let Some(v) = volcano(&self.spec, &floor, key, place, height_m, radius, n)
-                    else {
+                    let Some(v) = volcano(
+                        &self.spec,
+                        &floor,
+                        key,
+                        place,
+                        height_m,
+                        radius,
+                        n,
+                        levels_per_m,
+                    ) else {
                         continue;
                     };
                     self.volcanoes.push(v);
@@ -781,6 +787,7 @@ pub fn sea_floor(map: &Heightmap, center: V3, radius: f64) -> SeaFloor {
     let half = (radius / spacing).ceil().min(32.0) as i64;
     let (east, north) = tangent_frame(center);
     let side = (2 * half + 1) as usize;
+    let elevation = map.elevation();
     let mut grid = vec![0.0; side * side];
     for j in -half..=half {
         for i in -half..=half {
@@ -790,7 +797,7 @@ pub fn sea_floor(map: &Heightmap, center: V3, radius: f64) -> SeaFloor {
                 center[1] + east[1] * dx + north[1] * dy,
                 center[2] + east[2] * dx + north[2] * dy,
             ]);
-            let m = ELEV_MIN + map.level_at(p) / LEVELS_PER_M;
+            let m = elevation.min + map.level_at(p) * elevation.meters_per_level();
             grid[(j + half) as usize * side + (i + half) as usize] = m;
         }
     }
@@ -1015,7 +1022,9 @@ fn poisson(mean: f64, u: f64) -> u32 {
 }
 
 /// The volcano of a point of the field, or `None` if it does not show. The
-/// volcano and its moat stay within `reach` radians of its center.
+/// volcano and its moat stay within `reach` radians of its center. A meter
+/// is `levels_per_m` 16-bit steps.
+#[allow(clippy::too_many_arguments)]
 fn volcano(
     spec: &Seamounts,
     floor: &SeaFloor,
@@ -1024,6 +1033,7 @@ fn volcano(
     height_m: f64,
     reach: f64,
     n: usize,
+    levels_per_m: f64,
 ) -> Option<Volcano> {
     let seed = hash(key as u32, (key >> 32) as u32, spec.seed, SALT_SHAPE);
     let r = |i: u32| draw(seed, i);
@@ -1125,7 +1135,7 @@ fn volcano(
         height_m *= fit;
     }
     let step = FRAC_PI_2 / n as f64;
-    if radius < step || height_m * LEVELS_PER_M < 1.0 {
+    if radius < step || height_m * levels_per_m < 1.0 {
         return None;
     }
     let flat = shield < 0.5 && r(8) < FLAT_TOPS;
@@ -1140,7 +1150,7 @@ fn volcano(
         put(&mut v, CENTER + k, center[k]);
         put(&mut v, AXIS + k, axis[k]);
     }
-    put(&mut v, HEIGHT, height_m * LEVELS_PER_M);
+    put(&mut v, HEIGHT, height_m * levels_per_m);
     put(&mut v, RADIUS, radius);
     put(&mut v, SHIELD, shield);
     put(&mut v, TOP, if flat { 0.6 + 0.25 * r(9) } else { 1.0 });
@@ -1188,7 +1198,7 @@ fn volcano(
     put(&mut v, GULLY_SIZE, 0.07 + 0.06 * r(43));
     // A whole number below 2^24 is exact as a 32-bit float.
     put(&mut v, SEED, f64::from(hash(seed, 7, 7, 7) & 0xff_ffff));
-    put(&mut v, FLEX, moat_m * LEVELS_PER_M);
+    put(&mut v, FLEX, moat_m * levels_per_m);
     put(&mut v, FLEX_LENGTH, 1.6 * flex_m / (km * 1000.0));
     put(&mut v, REACH, reach);
     put(&mut v, EXTENT, reach);
@@ -1217,7 +1227,8 @@ fn flexure(age_myr: f64, contrast: f64, volume: f64, radius_m: f64, height_m: f6
 /// the base radius, `age` is its age in millions of years, and `load_age`
 /// is the age of the plate under it, in a world with a radius of `km`
 /// kilometers. Volcanic rock fills its moat. It reaches `reach` radians
-/// from its center. A volcano that does not fit in that reach is smaller.
+/// from its center. A volcano that does not fit in that reach is smaller. A
+/// meter is `levels_per_m` 16-bit steps.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn shield_volcano(
     seed: u32,
@@ -1230,6 +1241,7 @@ pub(crate) fn shield_volcano(
     load_age: f64,
     km: f64,
     n: usize,
+    levels_per_m: f64,
 ) -> Option<Volcano> {
     let r = |i: u32| draw(seed, i);
     let side = |i: u32| if r(i) < 0.5 { -1.0 } else { 1.0 };
@@ -1259,7 +1271,7 @@ pub(crate) fn shield_volcano(
         extent *= fit;
     }
     let step = FRAC_PI_2 / n as f64;
-    if !(radius >= step && height_m * LEVELS_PER_M >= 1.0) {
+    if !(radius >= step && height_m * levels_per_m >= 1.0) {
         return None;
     }
     let radius_m = radius * km * 1000.0;
@@ -1271,7 +1283,7 @@ pub(crate) fn shield_volcano(
         put(&mut v, AXIS + k, axis[k]);
     }
     put(&mut v, GROWTH, 1.0);
-    put(&mut v, HEIGHT, height_m * LEVELS_PER_M);
+    put(&mut v, HEIGHT, height_m * levels_per_m);
     put(&mut v, RADIUS, radius);
     put(&mut v, SHIELD, 1.0);
     put(&mut v, CONVEX, CONVEX_SHIELD);
@@ -1323,7 +1335,7 @@ pub(crate) fn shield_volcano(
     }
     put(&mut v, PEDESTAL_REACH, PEDESTAL_ALONG);
     put(&mut v, SEED, f64::from(hash(seed, 7, 7, 7) & 0xff_ffff));
-    put(&mut v, FLEX, moat_m * LEVELS_PER_M);
+    put(&mut v, FLEX, moat_m * levels_per_m);
     put(
         &mut v,
         FLEX_LENGTH,
@@ -1346,11 +1358,18 @@ fn scale3(a: V3, k: f64) -> V3 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cube::meters_to_level;
+    use crate::cube::Elevation;
     use crate::math::lonlat_to_dir;
 
     const WORLD_KM: f64 = 1000.0;
     const N: usize = 1024;
+
+    /// The 16-bit steps of one meter in the default range.
+    const LEVELS_PER_M: f64 = 65535.0 / 12000.0;
+
+    fn test_level(m: f64) -> u16 {
+        Elevation::default().level(m)
+    }
 
     fn spec() -> Seamounts {
         Seamounts {
@@ -1374,7 +1393,7 @@ mod tests {
         let field = field(spec, N, center, 0.3);
         field
             .into_iter()
-            .filter_map(|(key, p, h)| volcano(spec, &FLOOR, key, p, h, reach, N))
+            .filter_map(|(key, p, h)| volcano(spec, &FLOOR, key, p, h, reach, N, LEVELS_PER_M))
             .collect()
     }
 
@@ -1674,7 +1693,7 @@ mod tests {
         // An older plate is stiffer, so its moat is wider and shallower.
         let aged = |age_myr| {
             let spec = Seamounts { age_myr, ..spec };
-            volcano(&spec, &FLOOR, 1, v.center(), 6000.0, 0.25, N).unwrap()
+            volcano(&spec, &FLOOR, 1, v.center(), 6000.0, 0.25, N, LEVELS_PER_M).unwrap()
         };
         let (older, young) = (aged(150.0), aged(5.0));
         assert!(older.get(FLEX_LENGTH) > 2.0 * young.get(FLEX_LENGTH));
@@ -1689,7 +1708,7 @@ mod tests {
         let centers = line((8.0, 4.0), (12.0, 6.0), 30);
         let probes: Vec<V3> = line((7.0, 3.0), (13.0, 7.0), 400);
         let change = |depth_m: f64, age_myr: f64| -> Vec<f64> {
-            let base = meters_to_level(-depth_m);
+            let base = test_level(-depth_m);
             let mut map = Heightmap::new(N, base);
             let spec = Seamounts {
                 height_m: 2000.0,
@@ -1718,7 +1737,7 @@ mod tests {
     /// angle from north toward east, near `center`.
     fn hills(depth_m: f64, azimuth: f64, center: V3) -> Heightmap {
         let n = 256;
-        let mut map = Heightmap::new(n, meters_to_level(-depth_m));
+        let mut map = Heightmap::new(n, test_level(-depth_m));
         let (east, north) = tangent_frame(center);
         let (s, c) = azimuth.sin_cos();
         // Square to the hills.
@@ -1735,7 +1754,7 @@ mod tests {
                         continue;
                     }
                     let wave = (dot(p, across) * 60.0).sin() * 150.0;
-                    map.set(face, x, y, meters_to_level(-depth_m + wave));
+                    map.set(face, x, y, test_level(-depth_m + wave));
                 }
             }
         }
@@ -1759,7 +1778,7 @@ mod tests {
             assert!(dot(floor.fabric, along).abs() > 0.99);
         }
         // Flat ground has no main direction, so the fabric points north.
-        let flat = Heightmap::new(256, meters_to_level(-3000.0));
+        let flat = Heightmap::new(256, test_level(-3000.0));
         let floor = sea_floor(&flat, center, 0.1);
         assert!(dot(floor.fabric, north) > 0.999);
     }
@@ -1786,14 +1805,14 @@ mod tests {
 
     /// A heightmap on a slope, as on a ridge flank.
     fn slope() -> Heightmap {
-        let mut map = Heightmap::with_tile_size(N, 64, meters_to_level(-4000.0));
+        let mut map = Heightmap::with_tile_size(N, 64, test_level(-4000.0));
         for face in [0, 2, 4] {
             for y in 0..N {
                 for x in 0..N {
                     let p = map.texel_dir(face, x, y);
                     if angle(p, lonlat_to_dir(10.0, 5.0)) < 0.25 {
                         let m = -4000.0 + 3000.0 * (p[1] - 0.17);
-                        map.set(face, x, y, meters_to_level(m));
+                        map.set(face, x, y, test_level(m));
                     }
                 }
             }

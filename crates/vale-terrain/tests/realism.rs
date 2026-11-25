@@ -5,13 +5,17 @@ use std::path::Path;
 
 use vale_terrain::math::{V3, add, angle, cross, lonlat_to_dir, normalize, scale};
 use vale_terrain::{
-    ATLANTIC_RIDGE, AbyssalHills, AbyssalStroke, EPR_RIDGE, Erosion, HAWAII, HOTSPOT_HEIGHT_M,
-    HOTSPOT_RADIUS_KM, HOTSPOT_SPEED_MM, Heightmap, Hotspot, HotspotLine, LINE_SPACING, Limits,
-    MANIHIKI, Margin, MarginStroke, PACIFIC_FLANK, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, Patch,
-    Plateau, PlateauStroke, Rain, Realism, Reference, Ridge, RidgeLine, SeamountStroke, Seamounts,
-    US_EAST_MARGIN, WindowHeights, erode_hotspot, erode_margin, hotspot_window, margin_window,
-    meters_to_level, realism,
+    ATLANTIC_RIDGE, AbyssalHills, AbyssalStroke, EPR_RIDGE, Elevation, Erosion, HAWAII,
+    HOTSPOT_HEIGHT_M, HOTSPOT_RADIUS_KM, HOTSPOT_SPEED_MM, Heightmap, Hotspot, HotspotLine,
+    LINE_SPACING, Limits, MANIHIKI, Margin, MarginStroke, PACIFIC_FLANK, PLATEAU_AGE_MYR,
+    PLATEAU_HEIGHT_M, Patch, Plateau, PlateauStroke, Rain, Realism, Reference, Ridge, RidgeLine,
+    SeamountStroke, Seamounts, US_EAST_MARGIN, WindowHeights, erode_hotspot, erode_margin,
+    hotspot_window, margin_window, realism,
 };
+
+fn meters_level(m: f64) -> u16 {
+    Elevation::default().level(m)
+}
 
 /// The radius of the test world. A texel of the heightmap is near a GEBCO
 /// cell of 460 m.
@@ -34,7 +38,7 @@ const BASE_M: f64 = 3550.0;
 fn ridge_spec(world_km: f64, spreading_mm: f64, crest_m: f64) -> Ridge {
     Ridge {
         radius: vale_terrain::MAX_RIDGE_RADIUS,
-        crest: meters_to_level(crest_m),
+        crest: meters_level(crest_m),
         segment: 400.0 / world_km,
         offset: 100.0 / world_km,
         spread: 0.5 * spreading_mm / world_km,
@@ -70,7 +74,7 @@ impl Painted {
     /// Flat ground at a depth in meters.
     fn new(depth_m: f64) -> Painted {
         Painted {
-            map: Heightmap::new(FACE_SIZE, meters_to_level(-depth_m)),
+            map: Heightmap::new(FACE_SIZE, meters_level(-depth_m)),
             center: lonlat_to_dir(0.0, 0.0),
             world_km: WORLD_KM,
         }
@@ -80,7 +84,7 @@ impl Painted {
     /// Earth, with texels near 920 m.
     fn earth(depth_m: f64) -> Painted {
         Painted {
-            map: Heightmap::new(EARTH_FACE_SIZE, meters_to_level(-depth_m)),
+            map: Heightmap::new(EARTH_FACE_SIZE, meters_level(-depth_m)),
             center: lonlat_to_dir(0.0, 0.0),
             world_km: EARTH_KM,
         }
@@ -103,7 +107,7 @@ impl Painted {
     /// ends.
     fn ridge(&mut self, spec: Ridge, east_km: f64, lat: f64) {
         let lon = east_km / self.world_km * 180.0 / std::f64::consts::PI;
-        let mut line = RidgeLine::new(spec, self.map.face_size());
+        let mut line = RidgeLine::new(spec, self.map.face_size(), self.map.elevation());
         for i in 0..=16 {
             let lat = -lat + 2.0 * lat * f64::from(i) / 16.0;
             line.push(lonlat_to_dir(lon, lat), 1.0);
@@ -136,8 +140,8 @@ impl Painted {
     ) {
         let n = self.map.face_size();
         let half = (land_km / self.world_km / (std::f64::consts::FRAC_PI_2 / n as f64)) as usize;
-        let land = meters_to_level(land_m);
-        let shelf = meters_to_level(-150.0);
+        let land = meters_level(land_m);
+        let shelf = meters_level(-150.0);
         let arc = radius_km / self.world_km;
         let tau = std::f64::consts::TAU;
         for y in n / 2 - half..n / 2 + half {
@@ -341,7 +345,7 @@ fn meridian(lat: f64) -> Vec<V3> {
 /// Paints an abyssal hills stroke through `points` with a radius in
 /// radians, at full flow.
 fn paint_abyssal(map: &mut Heightmap, spec: AbyssalHills, points: &[V3], radius: f64) {
-    let mut stroke = AbyssalStroke::new(spec, map.face_size());
+    let mut stroke = AbyssalStroke::new(spec, map.face_size(), map.elevation());
     map.begin_stroke();
     for plan in stroke.stamps(points, radius, 0.95, 1.0) {
         map.abyssal(&plan);
@@ -889,10 +893,10 @@ const COARSE_PATCH_KM: f64 = 312.0;
 /// the hills fit to the map or at their real size. The axis is a meridian
 /// east of the patch, as in `ridge_flank`.
 fn coarse_ridge(n: usize, fit: bool) -> Heightmap {
-    let mut map = Heightmap::new(n, meters_to_level(-BASE_M));
+    let mut map = Heightmap::new(n, meters_level(-BASE_M));
     let spec = Ridge {
         radius: 0.06,
-        crest: meters_to_level(-2600.0),
+        crest: meters_level(-2600.0),
         segment: 400.0 / EARTH_KM,
         offset: 0.0,
         spread: 55.0 / EARTH_KM,
@@ -904,7 +908,7 @@ fn coarse_ridge(n: usize, fit: bool) -> Heightmap {
         fit,
         scale: 1.0,
     };
-    let mut line = RidgeLine::new(spec, n);
+    let mut line = RidgeLine::new(spec, n, Elevation::default());
     let lon = 200.0 / EARTH_KM * 180.0 / std::f64::consts::PI;
     for i in 0..=16 {
         line.push(lonlat_to_dir(lon, -10.0 + 20.0 * f64::from(i) / 16.0), 1.0);
@@ -923,7 +927,7 @@ fn coarse_ridge(n: usize, fit: bool) -> Heightmap {
 /// An abyssal hills stroke north over the patch on flat floor, on an Earth
 /// with faces of `n` texels.
 fn coarse_abyssal(n: usize, fit: bool) -> Heightmap {
-    let mut map = Heightmap::new(n, meters_to_level(-REFERENCE_DEPTH_M));
+    let mut map = Heightmap::new(n, meters_level(-REFERENCE_DEPTH_M));
     let spec = AbyssalHills {
         rate: 110.0,
         hills: 1.0,
@@ -1082,7 +1086,7 @@ fn manual_abyssal_hills_on_curved_strokes() {
             })
             .collect();
         for (column, line) in [s_curve, arc].iter().enumerate() {
-            let mut map = Heightmap::new(n, meters_to_level(-REFERENCE_DEPTH_M));
+            let mut map = Heightmap::new(n, meters_level(-REFERENCE_DEPTH_M));
             let spec = AbyssalHills {
                 rate: 110.0,
                 hills: 1.0,
@@ -1117,7 +1121,7 @@ fn manual_abyssal_hills_on_curved_strokes() {
 #[ignore = "manual"]
 fn manual_margin_on_a_ragged_coast() {
     let n = 2048;
-    let mut map = Heightmap::new(n, meters_to_level(-4600.0));
+    let mut map = Heightmap::new(n, meters_level(-4600.0));
     let center = lonlat_to_dir(0.0, 0.0);
     let half = 800;
     for y in n / 2 - half..n / 2 + half {
@@ -1129,9 +1133,9 @@ fn manual_margin_on_a_ragged_coast() {
             let edge =
                 1.2 * (lat * 0.9).sin() + 0.6 * (lat * 2.3 + 1.0).sin() + 0.3 * (lat * 5.1).sin();
             if lon < -3.5 {
-                map.set(0, x, y, meters_to_level(200.0));
+                map.set(0, x, y, meters_level(200.0));
             } else if lon < edge - 1.0 {
-                map.set(0, x, y, meters_to_level(-150.0));
+                map.set(0, x, y, meters_level(-150.0));
             }
         }
     }
@@ -1168,7 +1172,7 @@ fn manual_margin_on_a_ragged_coast() {
 #[ignore = "manual"]
 fn manual_margin_close_up() {
     let n = 16384;
-    let mut map = Heightmap::new(n, meters_to_level(-4600.0));
+    let mut map = Heightmap::new(n, meters_level(-4600.0));
     let half = 600;
     for y in n / 2 - half..n / 2 + half {
         for x in n / 2 - half..n / 2 + half {
@@ -1176,9 +1180,9 @@ fn manual_margin_close_up() {
             let (lon, lat) = (d[1].atan2(d[0]).to_degrees(), d[2].asin().to_degrees());
             let coast = -1.0 + 0.3 * (lat * 1.7).sin();
             if lon < coast {
-                map.set(0, x, y, meters_to_level(50.0));
+                map.set(0, x, y, meters_level(50.0));
             } else if lon < coast + 1.0 {
-                map.set(0, x, y, meters_to_level(-150.0));
+                map.set(0, x, y, meters_level(-150.0));
             }
         }
     }

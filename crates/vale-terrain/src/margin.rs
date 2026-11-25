@@ -20,7 +20,7 @@ use std::f64::consts::FRAC_PI_2;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 
-use crate::cube::{ELEV_MAX, ELEV_MIN, FACES, face_of, warp};
+use crate::cube::{Elevation, FACES, face_of, warp};
 use crate::erode::{ErodeBrush, ErodeStep, Erosion};
 use crate::flow::Window;
 use crate::heightmap::{Heightmap, Limits, TexelRect, brush_rect, falloff, noise3};
@@ -178,6 +178,8 @@ pub struct MarginField {
     pub cell: f64,
     /// The depth of the deep floor at the foot of the rise, in meters.
     pub floor_m: f64,
+    /// The elevation range of the heightmap.
+    pub elevation: Elevation,
     /// For each cell, row by row from the south: the distance to the land,
     /// the signed distance to the shelf edge in kilometers, positive on the
     /// deep side, and the east and north parts of the direction toward the
@@ -191,12 +193,12 @@ pub struct MarginField {
 
 static FIELD_IDS: AtomicU64 = AtomicU64::new(1);
 
-fn to_meters(level: f64) -> f64 {
-    ELEV_MIN + level / 65535.0 * (ELEV_MAX - ELEV_MIN)
+fn to_meters(elevation: Elevation, level: f64) -> f64 {
+    elevation.min + level * elevation.meters_per_level()
 }
 
-fn to_level(m: f64) -> f64 {
-    (m - ELEV_MIN) / (ELEV_MAX - ELEV_MIN) * 65535.0
+fn to_level(elevation: Elevation, m: f64) -> f64 {
+    (m - elevation.min) / elevation.meters_per_level()
 }
 
 /// The distance from the shelf edge where the margin ends, at most, in
@@ -236,6 +238,7 @@ pub struct MarginInputs {
     plane: Plane,
     paint: f64,
     floor_m: Option<f64>,
+    elevation: Elevation,
     levels: Vec<f64>,
     pieces: Pieces,
 }
@@ -278,7 +281,8 @@ impl MarginInputs {
         // The window holds the stamps, and the shelf edge and the land that
         // a margin under them can reach.
         let km = spec.world_km;
-        let half = (paint + reach_km(&spec, floor_m.unwrap_or(ELEV_MIN)) / km).min(MAX_HALF);
+        let elevation = map.elevation();
+        let half = (paint + reach_km(&spec, floor_m.unwrap_or(elevation.min)) / km).min(MAX_HALF);
         let half = half.tan();
         let texel = FRAC_PI_2 / map.face_size() as f64;
         let size = ((2.0 * half / texel).ceil() as usize).clamp(16, FIELD_CELLS);
@@ -293,7 +297,7 @@ impl MarginInputs {
         };
         let levels = par_map(size * size, |k| {
             let at = plane.dir((k % size) as f64, (k / size) as f64);
-            to_meters(f64::from(nearest_level(map, at)))
+            to_meters(elevation, f64::from(nearest_level(map, at)))
         });
         let land: Vec<bool> = levels.iter().map(|&m| m > 0.0).collect();
         let pieces = coast_segments(map, &plane, &land);
@@ -302,6 +306,7 @@ impl MarginInputs {
             plane,
             paint,
             floor_m,
+            elevation,
             levels,
             pieces,
         }
@@ -316,6 +321,7 @@ impl MarginInputs {
             plane,
             paint,
             floor_m,
+            elevation,
             levels,
             pieces,
         } = self;
@@ -384,6 +390,7 @@ impl MarginInputs {
             size,
             cell,
             floor_m,
+            elevation,
             cells,
             paint,
         }
@@ -507,6 +514,7 @@ fn add_piece(out: &mut Pieces, size: usize, a: (f64, f64), b: (f64, f64)) {
 /// A coast cell is a cell with land and sea among it and the cells around
 /// it.
 fn coast_segments(map: &Heightmap, plane: &Plane, land: &[bool]) -> Pieces {
+    let elevation = map.elevation();
     let size = plane.size;
     let n = map.face_size();
     let coast_cells: Vec<usize> = (0..size * size)
@@ -532,7 +540,7 @@ fn coast_segments(map: &Heightmap, plane: &Plane, land: &[bool]) -> Pieces {
                 for x in rect.x0..rect.x1.min(n - 1) {
                     let is_land = |dx: usize, dy: usize| {
                         let level = map.get(face, (x + dx) as i64, (y + dy) as i64);
-                        to_meters(f64::from(level)) > 0.0
+                        to_meters(elevation, f64::from(level)) > 0.0
                     };
                     let land = [is_land(0, 0), is_land(1, 0), is_land(1, 1), is_land(0, 1)];
                     if land.iter().all(|&l| l) || land.iter().all(|&l| !l) {
@@ -1172,7 +1180,8 @@ impl MarginPlan {
     /// The level of `level`, with the fine relief if `relief`.
     fn level_with(&self, start: u16, now: u16, p: V3, relief: bool) -> u16 {
         let old = f64::from(start);
-        if to_meters(old) > 0.0 {
+        let elevation = self.field.elevation;
+        if to_meters(elevation, old) > 0.0 {
             return now;
         }
         let chord = length(add(p, scale(self.center, -1.0)));
@@ -1187,7 +1196,10 @@ impl MarginPlan {
         let Some(at) = self.place(p) else {
             return now;
         };
-        let target = to_level(self.profile(at, to_meters(old), relief));
+        let target = to_level(
+            elevation,
+            self.profile(at, to_meters(elevation, old), relief),
+        );
         let cur = f64::from(now);
         let new = (cur + ((target - cur) * weight + 0.5).floor()).clamp(0.0, 65535.0);
         self.spec.limits.apply(cur, new) as u16
@@ -1269,9 +1281,10 @@ pub fn erode_margin(erosion: &mut Erosion, plans: &[MarginPlan], amount: f64) ->
     }
     let weights: Vec<f32> = weights.into_iter().map(Cell::into_inner).collect();
     let margin = erosion.levels().to_vec();
+    let elevation = first.field.elevation;
     let mut heights: Vec<f32> = margin
         .iter()
-        .map(|&l| to_meters(f64::from(l)) as f32)
+        .map(|&l| to_meters(elevation, f64::from(l)) as f32)
         .collect();
     let spec = first.spec;
     let grid = canyons::Grid {
@@ -1289,7 +1302,9 @@ pub fn erode_margin(erosion: &mut Erosion, plans: &[MarginPlan], amount: f64) ->
         .iter()
         .zip(&heights)
         .map(|(&before, &h)| {
-            let new = to_level(f64::from(h)).round().clamp(0.0, f64::from(before));
+            let new = to_level(elevation, f64::from(h))
+                .round()
+                .clamp(0.0, f64::from(before));
             spec.limits.apply(f64::from(before), new) as u16
         })
         .collect();
@@ -1310,7 +1325,6 @@ pub(crate) fn smooth_max(a: f64, b: f64, k: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cube::meters_to_level;
     use crate::flow::WindowHeights;
     use crate::math::{angle, lonlat_to_dir};
 
@@ -1329,13 +1343,13 @@ mod tests {
     /// longitude and a latitude in degrees, and a floor at 4,500 m on the
     /// other faces.
     fn painted(n: usize, f: impl Fn(f64, f64) -> f64) -> Heightmap {
-        let mut map = Heightmap::new(n, meters_to_level(-4500.0));
+        let mut map = Heightmap::new(n, Elevation::default().level(-4500.0));
         for y in 0..n {
             for x in 0..n {
                 let d = map.texel_dir(0, x, y);
                 let lon = d[1].atan2(d[0]).to_degrees();
                 let lat = d[2].asin().to_degrees();
-                map.set(0, x, y, meters_to_level(f(lon, lat)));
+                map.set(0, x, y, Elevation::default().level(f(lon, lat)));
             }
         }
         map
@@ -1558,7 +1572,10 @@ mod tests {
 
     /// The level in meters at a place.
     fn meters(map: &Heightmap, lon: f64, lat: f64) -> f64 {
-        to_meters(map.level_between(lonlat_to_dir(lon, lat), true))
+        to_meters(
+            Elevation::default(),
+            map.level_between(lonlat_to_dir(lon, lat), true),
+        )
     }
 
     #[test]
@@ -1577,10 +1594,13 @@ mod tests {
             );
             let after = levels(&map);
             for (a, b) in after.iter().zip(&before) {
-                if to_meters(f64::from(*b)) > 0.0 {
+                if to_meters(Elevation::default(), f64::from(*b)) > 0.0 {
                     assert_eq!(a, b, "the land changed");
                 } else {
-                    assert!(to_meters(f64::from(*a)) <= 0.0, "the sea became land");
+                    assert!(
+                        to_meters(Elevation::default(), f64::from(*a)) <= 0.0,
+                        "the sea became land"
+                    );
                 }
             }
             // The shelf is on the sea side of the coast, wherever the land is.
@@ -1641,14 +1661,14 @@ mod tests {
     #[ignore = "manual"]
     fn manual_time_of_a_field() {
         let n = 8192;
-        let mut map = Heightmap::new(n, meters_to_level(-4500.0));
+        let mut map = Heightmap::new(n, Elevation::default().level(-4500.0));
         let half = 1200;
         for y in n / 2 - half..n / 2 + half {
             for x in n / 2 - half..n / 2 + half {
                 let d = map.texel_dir(0, x, y);
                 let lon = d[1].atan2(d[0]).to_degrees() + 2.0 * (d[2] * 40.0).sin();
                 if lon < 0.0 {
-                    map.set(0, x, y, meters_to_level(100.0));
+                    map.set(0, x, y, Elevation::default().level(100.0));
                 }
             }
         }
@@ -1719,7 +1739,7 @@ mod tests {
         let (before, map, drop) = eroded(2048);
         let (old, new) = (levels(&before), levels(&map));
         for (a, b) in new.iter().zip(&old) {
-            if to_meters(f64::from(*b)) > 0.0 {
+            if to_meters(Elevation::default(), f64::from(*b)) > 0.0 {
                 assert_eq!(a, b, "the land changed");
             }
         }
