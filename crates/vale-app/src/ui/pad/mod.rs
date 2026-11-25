@@ -16,11 +16,10 @@ use super::{Action, AppState, Note, SaveMark, Workspace, globe, is_height, panel
 use crate::globe::Tool;
 use crate::globe::brush::{
     ABYSSAL_RATE_MM, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BRANCHING, CHANNEL_KM, EROSION,
-    FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_SCALE, HOTSPOT_HEIGHT,
-    HOTSPOT_SPEED, MARGIN_SHELF_M, NOISE_GRAIN, NOISE_M, PLATEAU_HEIGHT, RANGE_SPACING_KM,
-    RIDGE_CREST_M, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM,
-    SCALE_KM, SEAMOUNT_DENSITY, SEAMOUNT_HEIGHT_M, SEED, SHAPE, STRENGTH_M, TALUS_DEG,
-    TERRACE_STEP_M, WARP_KM, needs_height, shape_text,
+    FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_SCALE, HOTSPOT_SPEED, NOISE_GRAIN,
+    RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM,
+    SCALE_KM, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, WARP_KM, needs_height,
+    shape_text,
 };
 use crate::globe::brush::{BrushSettings, brush_radius};
 use crate::globe::combine::PolygonMode;
@@ -3070,7 +3069,8 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     match mode {
         Mode::OceanRidge => {
             let brush = &mut state.globe.brush;
-            let number = Number::new("Brush crest", brush.ridge_crest_m, RIDGE_CREST_M)
+            let limits = brush.crest_limits();
+            let number = Number::new("Brush crest", brush.ridge_crest_m, limits)
                 .label("Crest")
                 .step(50.0)
                 .unit("m");
@@ -3130,7 +3130,8 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         }
         Mode::Margin => {
             let brush = &mut state.globe.brush;
-            let number = Number::new(MARGIN_SHELF, brush.margin_shelf_m, MARGIN_SHELF_M)
+            let limits = brush.margin_shelf_limits();
+            let number = Number::new(MARGIN_SHELF, brush.margin_shelf_m, limits)
                 .label("Shelf depth")
                 .step(10.0)
                 .unit("m");
@@ -3395,25 +3396,25 @@ pub(super) fn brush_slider(
                 set(number, &mut brush.warp_km);
             }
             Slider::Strength if mode == Mode::Hotspot => {
-                let number = meters(brush.hotspot_height_m, HOTSPOT_HEIGHT)
+                let number = meters(brush.hotspot_height_m, brush.hotspot_height_limits())
                     .log()
                     .default(defaults.hotspot_height_m);
                 set(number, &mut brush.hotspot_height_m);
             }
             Slider::Strength if mode == Mode::Plateau => {
-                let number = meters(brush.plateau_height_m, PLATEAU_HEIGHT)
+                let number = meters(brush.plateau_height_m, brush.plateau_height_limits())
                     .log()
                     .default(defaults.plateau_height_m);
                 set(number, &mut brush.plateau_height_m);
             }
             Slider::Strength if mode == Mode::Seamounts => {
-                let number = meters(brush.seamount_height_m, SEAMOUNT_HEIGHT_M)
+                let number = meters(brush.seamount_height_m, brush.seamount_height_limits())
                     .log()
                     .default(defaults.seamount_height_m);
                 set(number, &mut brush.seamount_height_m);
             }
             Slider::Strength => {
-                let number = meters(brush.strength_m, STRENGTH_M)
+                let number = meters(brush.strength_m, brush.strength_limits())
                     .log()
                     .default(defaults.strength_m);
                 set(number, &mut brush.strength_m);
@@ -3457,13 +3458,13 @@ pub(super) fn brush_slider(
                 }
             }
             Slider::Raise => {
-                let number = meters(brush.noise_raise_m, NOISE_M)
+                let number = meters(brush.noise_raise_m, brush.noise_limits())
                     .scale(Scale::Square)
                     .default(defaults.noise_raise_m);
                 set(number, &mut brush.noise_raise_m);
             }
             Slider::Lower => {
-                let number = meters(brush.noise_lower_m, NOISE_M)
+                let number = meters(brush.noise_lower_m, brush.noise_limits())
                     .scale(Scale::Square)
                     .default(defaults.noise_lower_m);
                 set(number, &mut brush.noise_lower_m);

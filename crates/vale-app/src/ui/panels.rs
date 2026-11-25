@@ -22,10 +22,9 @@ use vale_terrain::Mode;
 
 use crate::globe::brush::{
     ABYSSAL_RATE_MM, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BRANCHING, CHANNEL_HELP, CHANNEL_KM,
-    EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_SCALE, HOTSPOT_HEIGHT,
-    HOTSPOT_SPEED, MARGIN_SHELF_M, NOISE_GRAIN, NOISE_M, OPACITY as BRUSH_OPACITY, PLATEAU_HEIGHT,
-    RANGE_SPACING_KM, RIDGE_CREST_M, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM,
-    RIDGE_SPREAD_MM, SCALE_KM, SEAMOUNT_DENSITY, SEAMOUNT_HEIGHT_M, SEED, SHAPE, STRENGTH_M,
+    EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_SCALE, HOTSPOT_SPEED,
+    NOISE_GRAIN, OPACITY as BRUSH_OPACITY, RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA,
+    RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM, SEAMOUNT_DENSITY, SEED, SHAPE,
     TALUS_DEG, TERRACE_STEP_M, WARP_KM, needs_height, shape_text,
 };
 use crate::globe::combine::PolygonMode;
@@ -1597,8 +1596,9 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
     }
     if ridge {
         let brush = &mut globe.brush;
+        let limits = brush.crest_limits();
         number::stepper("Crest", &mut brush.ridge_crest_m)
-            .range(RIDGE_CREST_M)
+            .range(limits)
             .step(50.0)
             .decimals(0)
             .suffix(" m")
@@ -1667,8 +1667,9 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
         seed(ui, state);
     } else if globe.brush.mode == Mode::Hotspot {
         let brush = &mut globe.brush;
+        let limits = brush.hotspot_height_limits();
         number::stepper("Height", &mut brush.hotspot_height_m)
-            .range(HOTSPOT_HEIGHT)
+            .range(limits)
             .step(100.0)
             .decimals(0)
             .suffix(" m")
@@ -1687,8 +1688,9 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
         seed(ui, state);
     } else if globe.brush.mode == Mode::Margin {
         let brush = &mut globe.brush;
+        let limits = brush.margin_shelf_limits();
         number::stepper("Shelf depth", &mut brush.margin_shelf_m)
-            .range(MARGIN_SHELF_M)
+            .range(limits)
             .step(10.0)
             .decimals(0)
             .suffix(" m")
@@ -1723,11 +1725,12 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
         );
         let text = |v: f64| world::value_text(v, span, &unit);
         if brush.mode == Mode::Noise {
+            let noise = brush.noise_limits();
             for (name, meters) in [
                 ("Raise", &mut brush.noise_raise_m),
                 ("Lower", &mut brush.noise_lower_m),
             ] {
-                number::slider(name, meters, NOISE_M)
+                number::slider(name, meters, noise.clone())
                     .log()
                     .smallest(10.0)
                     .factor(scale)
@@ -1746,7 +1749,8 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
                 .format(shape_text)
                 .show(ui);
         } else if brush.mode == Mode::Seamounts {
-            number::slider("Height", &mut brush.seamount_height_m, SEAMOUNT_HEIGHT_M)
+            let limits = brush.seamount_height_limits();
+            number::slider("Height", &mut brush.seamount_height_m, limits)
                 .log()
                 .smallest(10.0)
                 .factor(scale)
@@ -1760,7 +1764,8 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
                 .suffix(" Myr")
                 .show(ui);
         } else if brush.mode == Mode::Plateau {
-            number::slider("Height", &mut brush.plateau_height_m, PLATEAU_HEIGHT)
+            let limits = brush.plateau_height_limits();
+            number::slider("Height", &mut brush.plateau_height_m, limits)
                 .log()
                 .smallest(10.0)
                 .factor(scale)
@@ -1772,7 +1777,8 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
         } else if crate::strip::sliders(brush.mode, true).contains(&crate::strip::Slider::Strength)
         {
             let name = strength_name(brush.mode);
-            number::slider(name, &mut brush.strength_m, STRENGTH_M)
+            let limits = brush.strength_limits();
+            number::slider(name, &mut brush.strength_m, limits)
                 .log()
                 .smallest(10.0)
                 .factor(scale)
