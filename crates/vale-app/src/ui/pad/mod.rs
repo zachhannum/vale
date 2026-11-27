@@ -18,8 +18,8 @@ use crate::globe::brush::{
     ABYSSAL_RATE_MM, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BRANCHING, CHANNEL_KM, EROSION,
     FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_SCALE, HOTSPOT_SPEED, NOISE_GRAIN,
     RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM,
-    SCALE_KM, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_AGE_MYR,
-    TRENCH_DEPTH_M, WARP_KM, needs_height, shape_text,
+    SCALE_KM, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_DEPTH_M, WARP_KM,
+    needs_height, shape_text,
 };
 use crate::globe::brush::{BrushSettings, brush_radius};
 use crate::globe::combine::PolygonMode;
@@ -3160,12 +3160,8 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         }
         Mode::Trench => {
             row(ui, controls, state, Slider::Strength);
+            row(ui, controls, state, Slider::Age);
             let brush = &mut state.globe.brush;
-            let number = Number::new(TRENCH_AGE, brush.trench_age_myr, TRENCH_AGE_MYR)
-                .label("Age")
-                .step(10.0)
-                .unit("Myr");
-            apply(number.stepper(ui, controls), &mut brush.trench_age_myr);
             raster::note(ui, &panels::outer_rise_text(brush.trench_age_myr));
             let flip = [(panels::FLIP_SIDE, panels::FLIP_SIDE)];
             if widgets::plain_cells(ui, controls, &flip).is_some() {
@@ -3560,10 +3556,16 @@ pub(super) fn brush_slider(
                     .default(defaults.basin_density_km);
                 set(number, &mut brush.basin_density_km);
             }
-            Slider::Age if matches!(mode, Mode::Seamounts | Mode::Hotspot | Mode::Plateau) => {
+            Slider::Age
+                if matches!(
+                    mode,
+                    Mode::Seamounts | Mode::Hotspot | Mode::Plateau | Mode::Trench
+                ) =>
+            {
                 let (age, default) = match mode {
                     Mode::Hotspot => (&mut brush.hotspot_age_myr, defaults.hotspot_age_myr),
                     Mode::Plateau => (&mut brush.plateau_age_myr, defaults.plateau_age_myr),
+                    Mode::Trench => (&mut brush.trench_age_myr, defaults.trench_age_myr),
                     _ => (&mut brush.seamount_age_myr, defaults.seamount_age_myr),
                 };
                 let number = Number::new(name, *age, FLOOR_AGE_MYR)
@@ -3722,8 +3724,6 @@ pub const MARGIN_SHELF: &str = "Brush shelf depth";
 pub const HOTSPOT_SPEED_NAME: &str = "Brush plate speed";
 /// The name of the reefs switch of the hotspot track mode.
 pub const HOTSPOT_REEFS: &str = "Brush reefs";
-/// The name of the age stepper of the trench mode.
-pub const TRENCH_AGE: &str = "Brush age";
 
 /// The hint of a held ocean ridge. The panel of the ridge has no room for a
 /// hint before the stroke on the smallest iPad.
