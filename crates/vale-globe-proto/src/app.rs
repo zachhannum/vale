@@ -304,7 +304,8 @@ impl ProtoApp {
                 | Mode::AbyssalHills
                 | Mode::Margin
                 | Mode::Hotspot
-                | Mode::Plateau => flow,
+                | Mode::Plateau
+                | Mode::Trench => flow,
                 // These modes move toward a target, so each stamp does less.
                 Mode::Smooth
                 | Mode::Flatten
