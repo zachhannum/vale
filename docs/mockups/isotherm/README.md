@@ -39,7 +39,7 @@ The part of the URL after `#` chooses the screen. The file in `screens/` has the
 | `pad-panels` | The Panels menu |
 | `pad-orbit` | The Orbit card |
 | `pad-presets` | The Presets card after a tap on Arid |
-| `pad-picker` | The layer picker of the layer card, with the dock closed |
+| `pad-legend` | The Legend panel with the climate classes |
 | `pad-export` | The export form with GeoJSON |
 | `anatomy` | The parts of the layout, with labels |
 | `phone-start` | The start screen |

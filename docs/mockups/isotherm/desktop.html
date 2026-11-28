@@ -53,7 +53,7 @@ body { background: #000; font-size: 13px; }
 .dcard { position: absolute; border-radius: 10px; background: rgba(36,38,42,.88); -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px); box-shadow: 0 4px 16px rgba(0,0,0,.35), inset 0 0 0 1px rgba(255,255,255,.09); z-index: 7; }
 .dmb { position: absolute; height: 32px; display: flex; align-items: center; padding: 0 4px; transform: translateX(-50%); }
 .dmb .m { width: 32px; height: 24px; border-radius: 5px; display: flex; align-items: center; justify-content: center; font-size: 12px; color: var(--sec); }
-.dmb .m.y { width: 44px; } .dmb .m.on { background: rgba(255,255,255,.16); color: var(--text); }
+.dmb .m.y { width: 52px; } .dmb .m.on { background: rgba(255,255,255,.16); color: var(--text); }
 .dfield { height: 24px; border-radius: 6px; background: rgba(0,0,0,.3); box-shadow: inset 0 0 0 1px rgba(255,255,255,.08); display: flex; align-items: center; padding: 0 8px; font-size: 13px; }
 .dstep { display: flex; align-items: center; gap: 4px; }
 .dstep .dfield { width: 92px; justify-content: flex-end; }
@@ -124,7 +124,7 @@ function dlayer(o, dock = true) {
 }
 function dmonth(card, dock, m = 6) {
   const cx = (canvasL(card) + canvasR(dock)) / 2;
-  return `<div class="dcard dmb" style="left:${cx}px;top:${BOT - 12 - 32}px">${MON.map((n, i) => `<div class="m ${i === m ? "on" : ""}">${n}</div>`).join("")}<div class="vdiv" style="height:16px;margin:0 6px"></div><div class="m y">Year</div></div>`;
+  return `<div class="dcard dmb" style="left:${cx}px;top:${BOT - 12 - 32}px">${MON.map((n, i) => `<div class="m ${i === m ? "on" : ""}">${n}</div>`).join("")}<div class="vdiv" style="height:16px;margin:0 6px"></div><div class="m y">Annual</div></div>`;
 }
 function sbar(value, place) {
   return `<div class="sbar mat"><span>${value}</span><span>${place}</span></div>`;
@@ -145,8 +145,7 @@ function drun() {
     <div style="margin-left:-8px">${convergence({ data: SETTLED, x0: 1, xmax: 32, xstep: 8, ymin: 8, ymax: 16, ystep: 2, h: 120, w: 280 })}</div>
     <div class="dlbl">Energy balance</div>
     <div class="drow"><span class="n">Absorbed sunlight</span><span class="v">${b.absorbed.toFixed(1)} W/m²</span></div>
-    <div class="drow"><span class="n">Outgoing heat</span><span class="v">${b.outgoing.toFixed(1)} W/m²</span></div>
-    <div style="padding:10px 14px"><span class="dbtn">${I("restart", "s14")}Restart</span></div>`;
+    <div class="drow"><span class="n">Outgoing heat</span><span class="v">${b.outgoing.toFixed(1)} W/m²</span></div><div style="height:10px"></div>`;
 }
 
 /* ---------- Screens ---------- */

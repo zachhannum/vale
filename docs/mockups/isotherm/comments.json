@@ -1,1 +1,250 @@
-[]
+[
+  {
+    "id": "aedacdba",
+    "screen": "pad-start",
+    "x": 0.11658755612572162,
+    "y": 0.35179811189068066,
+    "author": "Anonymous",
+    "text": "This is going to be a catch all comment because it would take me forever to list everything exhaustively. But these mockups have llm written all over them and a large reason for that is an overly verbose UI. Literally everything apparently needs a label explaining what it is. Look at Vale - it’s much more minimal. The ui explains itself. Like literally you need to cut 90-95% of the text on these screens.",
+    "created": "2026-11-28 17:59",
+    "resolved": true,
+    "replies": [
+      {
+        "author": "Claude",
+        "text": "I cut the text on every screen of the three layouts. Hints, captions, slider range labels, format lines, dates, the facts summary, and \"Why this climate\" are gone. What stays is names, values with units, short labels, and icons.",
+        "created": "2026-11-28 18:59"
+      }
+    ]
+  },
+  {
+    "id": "f7c8ac58",
+    "screen": "pad-preview",
+    "x": 0.4561717352415027,
+    "y": 0.05138260834767298,
+    "author": "Anonymous",
+    "text": "Is a progress circle really possible? Aren’t simulations indeterminate?",
+    "created": "2026-11-28 18:01",
+    "resolved": true,
+    "replies": [
+      {
+        "author": "Claude",
+        "text": "Agreed. The capsule now has no progress ring and no time left. A running model shows a spinner and \"Year 14\", and the run stops by itself at \"Stable · year 32\".",
+        "created": "2026-11-28 18:59"
+      }
+    ]
+  },
+  {
+    "id": "765758bf",
+    "screen": "pad-preview",
+    "x": 0.39714285714285713,
+    "y": 0.9608206570369423,
+    "author": "Anonymous",
+    "text": "What’s the interaction between this and the run strip at the top? Seems confusing to me because there’s a play button here too. Feels like there should be one central place where the simulation is controlled",
+    "created": "2026-11-28 18:30",
+    "resolved": true,
+    "replies": [
+      {
+        "author": "Claude",
+        "text": "The month bar has no play button now, on all layouts. The run capsule is the only run control. The month bar only picks which of the 13 maps you look at, and during a run the layer card reads \"Temperature · July · year 14\".",
+        "created": "2026-11-28 18:59"
+      }
+    ]
+  },
+  {
+    "id": "90828c9f",
+    "screen": "pad-compare",
+    "x": 0.4142857142857143,
+    "y": 0.4636967915122076,
+    "author": "Anonymous",
+    "text": "How is this going to be possible? Does the app plan on storing multiple runs? This seems ambitious",
+    "created": "2026-11-28 18:31",
+    "resolved": true,
+    "replies": [
+      {
+        "author": "Claude",
+        "text": "Cut. A world keeps one run, with no results cache, no before and after split, and no Before button. pad-compare, pad-change, and phone-compare are deleted.",
+        "created": "2026-11-28 18:59"
+      }
+    ]
+  },
+  {
+    "id": "bd8bf057",
+    "screen": "pad-run",
+    "x": 0.7942857142857143,
+    "y": 0.05899271379266266,
+    "author": "Anonymous",
+    "text": "We should do an icon with a panel for this like vale does (though the placement is fine)",
+    "created": "2026-11-28 18:34",
+    "resolved": true,
+    "replies": [
+      {
+        "author": "Claude",
+        "text": "The Globe and Flat control is now one globe button in the same place. It opens a view popover with Globe or Flat, the projection, and the graticule switch. The new screen pad-view shows it.",
+        "created": "2026-11-28 18:59"
+      }
+    ]
+  },
+  {
+    "id": "43cc6b73",
+    "screen": "pad-empty",
+    "x": 0.9371428571428572,
+    "y": 0.06704589032340534,
+    "author": "Anonymous",
+    "text": "This menu isn’t shown at all",
+    "created": "2026-11-28 18:35",
+    "resolved": true,
+    "replies": [
+      {
+        "author": "Claude",
+        "text": "The new screen pad-panels shows the Panels menu open below the top row, as in Vale. It has tiles for Layers, Point, and Run, then \"Close all\" and \"Reset layout\".",
+        "created": "2026-11-28 18:59"
+      }
+    ]
+  },
+  {
+    "id": "1d341271",
+    "screen": "pad-preview",
+    "x": 0.5028571428571429,
+    "y": 0.2778345903106225,
+    "author": "Anonymous",
+    "text": "This is assuming the user makes a single change and reruns the sim? Seems unlikely and also again? This whole change tracking thing seems ambitious.",
+    "created": "2026-11-28 18:36",
+    "resolved": true,
+    "replies": [
+      {
+        "author": "Claude",
+        "text": "Cut. There is no change strip and no change tracking in v1. A change to a setting makes the result out of date, and the next run replaces it.",
+        "created": "2026-11-28 18:59"
+      }
+    ]
+  },
+  {
+    "id": "fe21db38",
+    "screen": "pad-stable",
+    "x": 0.8542857142857143,
+    "y": 0.5334909881119775,
+    "author": "Anonymous",
+    "text": "I don’t understand how the probe/pin is supposed to work",
+    "created": "2026-11-28 18:37",
+    "resolved": true,
+    "replies": [
+      {
+        "author": "Claude",
+        "text": "It is one point now. A tap on the globe places the point marker, and the Point panel shows its coordinates, height, climate class, and climograph. Pins and the compare rows are gone.",
+        "created": "2026-11-28 18:59"
+      }
+    ]
+  },
+  {
+    "id": "051bb1dd",
+    "screen": "pad-presets",
+    "x": 0.8828571428571429,
+    "y": 0.19653585580979163,
+    "author": "Anonymous",
+    "text": "Is this supposed to just show all the time?",
+    "created": "2026-11-28 18:38",
+    "resolved": true,
+    "replies": [
+      {
+        "author": "Claude",
+        "text": "The summary is gone. The Presets card is only the tiles, a picture and a name, and a tap applies the preset as one undo step.",
+        "created": "2026-11-28 18:59"
+      },
+      {
+        "author": "Anonymous",
+        "text": "I meant the entire layer panel. I guess it shows whatever the active layer currently is set to. That’s fine, but I don’t really like it’s position. Why not just make it another panel called Data or Layer Data or something? Or Stats? Idk think of something better.",
+        "created": "2026-11-28 19:32"
+      },
+      {
+        "author": "Claude",
+        "text": "The legend is now a panel. It is called Legend, and it is the first panel of the dock, above Layers. It shows the layer, the month, and the ramp, or the classes with their share of the land. Folded, its row reads \"Temperature · July\". With the dock closed, the globe has no legend. The layer picker screen is replaced by pad-legend, which shows the Legend panel with the climate classes. The phone and the desktop keep the legend as a card, because they have no dock panels of this kind.",
+        "created": "2026-11-28 20:33"
+      }
+    ]
+  },
+  {
+    "id": "2745ab53",
+    "screen": "pad-compare",
+    "x": 0.46,
+    "y": 0.06576760833439857,
+    "author": "Anonymous",
+    "text": "What is preview? Is that in the actual v1 plan? I don’t understand it. To get results we have to run the sim.",
+    "created": "2026-11-28 18:41",
+    "resolved": true,
+    "replies": [
+      {
+        "author": "Claude",
+        "text": "Preview and \"Update while editing\" are cut. A change makes the result out of date: the globe dims, and the capsule shows an amber dot and Run. pad-edit shows that state, and it replaces pad-preview and pad-stale.",
+        "created": "2026-11-28 18:59"
+      }
+    ]
+  },
+  {
+    "id": "07c45605",
+    "screen": "pad-export",
+    "x": 0.14857142857142858,
+    "y": 0.2167327112360987,
+    "author": "Anonymous",
+    "text": "“what” is terrible. Maybe “layers”?",
+    "created": "2026-11-28 18:44",
+    "resolved": true,
+    "replies": [
+      {
+        "author": "Claude",
+        "text": "Renamed to \"Layers\". The format lines and the other captions of the export form are also gone.",
+        "created": "2026-11-28 18:59"
+      }
+    ]
+  },
+  {
+    "id": "1c0511cc",
+    "screen": "pad-edit",
+    "x": 0.42543171114599687,
+    "y": 0.9521769662921349,
+    "author": "Anonymous",
+    "text": "This and the globe should always be centered",
+    "created": "2026-11-28 19:29",
+    "resolved": true,
+    "replies": [
+      {
+        "author": "Claude",
+        "text": "The globe and the month bar now stay at the center of the window on every screen. They do not move when the dock or a section card opens. With the dock open, the dock covers the right edge of the globe. The globe keeps its size, so nothing jumps.",
+        "created": "2026-11-28 20:33"
+      }
+    ]
+  },
+  {
+    "id": "c67575d5",
+    "screen": "pad-run",
+    "x": 0.7896389324960753,
+    "y": 0.7352156201713724,
+    "author": "Anonymous",
+    "text": "Shouldn’t restart go in the run strip? Weird that it’s buried here.",
+    "created": "2026-11-28 19:29",
+    "resolved": true,
+    "replies": [
+      {
+        "author": "Claude",
+        "text": "Restart is now in the run capsule, after Pause, with a divider. It also shows in the paused state. The Run panel has no Restart now. The phone capsule has it too.",
+        "created": "2026-11-28 20:33"
+      }
+    ]
+  },
+  {
+    "id": "3c26a657",
+    "screen": "pad-layers",
+    "x": 0.9591836734693877,
+    "y": 0.2590251439808962,
+    "author": "Anonymous",
+    "text": "The check mark seems superfluous here if the highlight shows the actively shown layer",
+    "created": "2026-11-28 19:30",
+    "resolved": true,
+    "replies": [
+      {
+        "author": "Claude",
+        "text": "The check mark is gone. The highlight alone marks the layer on the globe.",
+        "created": "2026-11-28 20:33"
+      }
+    ]
+  }
+]

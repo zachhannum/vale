@@ -5,7 +5,7 @@
 set -e
 cd "$(dirname "$0")"
 DIR=$(pwd)
-PAD="pad-start pad-new-world pad-empty pad-edit pad-run pad-stable pad-layers pad-view pad-panels pad-orbit pad-presets pad-picker pad-export anatomy"
+PAD="pad-start pad-new-world pad-empty pad-edit pad-run pad-stable pad-layers pad-view pad-panels pad-orbit pad-presets pad-legend pad-export anatomy"
 PHONE="phone-start phone-explore phone-planet phone-air phone-layers phone-run phone-collapsed"
 DESK="desk-start desk-explore desk-edit desk-export"
 SCREENS="$PAD $PHONE $DESK"

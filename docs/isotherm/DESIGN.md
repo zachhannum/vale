@@ -249,11 +249,12 @@ A world opens in one workspace. The canvas is the globe or the flat map. The inp
 | Top row, center | The run capsule |
 | Top row, right | The actions card: the view button, undo, redo, the Panels button, and the Dock button |
 | Left edge | The section rail, 64 points wide, in the place of the tool column of Vale. Its cells are Terrain, Star, Orbit, Rotation, Air, and Moons, and below a divider, Presets. Each cell has an icon and a label. |
-| Right edge | The dock of Vale, with the panels Layers, Point, and Run, in that order |
-| Canvas, top right | The layer card: the layer, the month, and the ramp with its unit |
-| Canvas, bottom center | The month bar: the 12 months and Year |
+| Right edge | The dock of Vale, with the panels Legend, Layers, Point, and Run, in that order |
+| Canvas, bottom center | The month bar: the 12 months and Annual |
 
-The view button opens the view popover: Globe or Flat, the projection, and the graticule switch. The Panels button opens the Panels menu of Vale, with the tiles Layers, Point, and Run, "Close all", and "Reset layout".
+The globe and the month bar are at the center of the window. They do not move when the dock or a section card opens or closes, and the dock can cover the edge of the globe.
+
+The view button opens the view popover: Globe or Flat, the projection, and the graticule switch. The Panels button opens the Panels menu of Vale, with the tiles Legend, Layers, Point, and Run, "Close all", and "Reset layout".
 
 The UI has short labels, values with units, and icons. A label shows only where an icon or a value alone is not clear. The cards and the panels have no hints.
 
@@ -284,8 +285,8 @@ The run capsule is the only run control. A tap on its text opens the Run panel. 
 | State | Capsule |
 | --- | --- |
 | No run | "Run climate" |
-| Running | A spinner, "Year 14", and Pause |
-| Paused | Play and "Paused · year 14" |
+| Running | A spinner, "Year 14", Pause, and Restart |
+| Paused | Play, "Paused · year 14", and Restart |
 | Stable | A check mark and "Stable · year 32" |
 | Out of date | An amber dot and "Run" |
 | Runaway | A warning sign and "Runaway · year 9". The run stops. This is a result, not an error. |
@@ -294,15 +295,16 @@ The run capsule is the only run control. A tap on its text opens the Run panel. 
 These rules apply to the run:
 
 - A run stops when the yearly global mean temperature changes by less than 0.05 K for 3 years.
-- A world keeps one run. A change to a setting makes its result out of date. The globe then dims, and the ramp of the layer card has stripes. The result stays until the next run replaces it.
+- A world keeps one run. A change to a setting makes its result out of date. The globe then dims, and the ramp of the legend has stripes. The result stays until the next run replaces it.
 - A run starts from a fixed initial state, so the result does not depend on the order of the edits.
-- The month bar selects one of 13 maps of the result: the mean of each month, and Year. It always works, also during a run. During a run, the globe shows the chosen month of the last finished model year and updates at the end of each model year, and the layer card reads "Temperature · July · year 14". The year counter is only in the capsule.
+- The month bar selects one of 13 maps of the result: the mean of each month, and the annual mean. It is a control of the view, not of the run. It always works, also during a run. During a run, the globe shows the chosen month of the last finished model year and updates at the end of each model year, and the legend reads "Temperature · July · year 14". A stable result shows the mean of each month over the last years of the run.
 
-The Run panel holds the quality, the global mean with a chart of each year, the energy balance (absorbed sunlight and outgoing heat), and Restart. A grid that does not fit in memory is off.
+Restart discards the run and starts again from year 0. The Run panel holds the quality, the global mean with a chart of each year, and the energy balance (absorbed sunlight and outgoing heat). A grid that does not fit in memory is off.
 
 ### Climate panels
 
-- Layers: the outputs in groups, with one choice, and the overlays as switches. The app hides an output that the model of the build cannot make.
+- Legend: the layer on the globe, the month, and the ramp with its unit, or the classes with their share of the land.
+- Layers: the outputs in groups, with one choice, and the overlays as switches. A highlight marks the layer on the globe. The app hides an output that the model of the build cannot make.
 - Point: a tap on the globe places the point marker. The panel shows the coordinates, the height, the climate class, and a climograph of the monthly temperature and precipitation. On the desktop, the status bar also shows the value under the pointer.
 
 ### Terrain and world file
@@ -319,9 +321,9 @@ On iOS, the app saves the state of the model to the world file when the app leav
 
 ### Compact and desktop layouts
 
-Below 600 points, the dock is a bottom sheet with the tabs Planet, Layers, Point, and Run. The Planet tab lists the sections, and a row pushes the page of its section. The top row holds the Worlds button, the view button, the run capsule, undo, and the Panels button. The layer card is a slim card below the top row. The month bar is above the sheet, with the month, a track of the 12 months, and Year.
+Below 600 points, the dock is a bottom sheet with the tabs Planet, Layers, Point, and Run. The Planet tab lists the sections, and a row pushes the page of its section. The top row holds the Worlds button, the view button, the run capsule, undo, and the Panels button. The legend is a slim card below the top row. The month bar is above the sheet, with the month, a track of the 12 months, and Annual.
 
-The desktop layout follows the section "Desktop layout" of the Vale design. The title bar holds the world name, the run capsule, and the view menu. The section rail and its card are at the left, and the dock is a column at the right. The status bar shows the value under the pointer.
+The desktop layout follows the section "Desktop layout" of the Vale design. The title bar holds the world name, the run capsule, and the view menu. The section rail and its card are at the left, and the dock is a column at the right. The legend is a card at the top right of the canvas. The status bar shows the value under the pointer.
 
 Headless commands run the same crates as the app, as in Vale:
 

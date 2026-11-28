@@ -56,14 +56,14 @@ function pStatus() {
 function pTop(state, undo = true) {
   const cap = {
     stable: `<div class="ring" style="color:var(--acc);width:40px">${I("tick")}</div><span style="padding:0 16px 0 2px">Stable</span>`,
-    running: `<div class="ring" style="width:40px">${spinner(20)}</div><span style="padding:0 4px">Year ${ST.live.year}</span><div class="ib" style="width:40px">${I("pause", "s18")}</div>`,
+    running: `<div class="ring" style="width:30px">${spinner(18)}</div><span style="padding:0 2px">Year ${ST.live.year}</span><div class="ib" style="width:34px">${I("pause", "s18")}</div><div class="ib" style="width:34px">${I("restart", "s18")}</div>`,
     stale: `<div class="amber"></div><div class="btn pri" style="padding:0 18px 0 12px">${I("play", "s18")}Run</div>`,
   }[state];
   return `<div class="glass ptop" style="left:16px"><div class="ib">${I("folder")}</div><div class="ib">${I("globe")}</div></div>
     <div class="glass pcap" style="left:${PW / 2}px">${cap}</div>
     <div class="glass ptop" style="right:16px"><div class="ib ${undo ? "" : "off"}">${I("undo")}</div><div class="ib">${I("panels")}</div></div>`;
 }
-// The slim layer card under the top row.
+// The slim legend card under the top row.
 function pLayer(o) {
   let body = "";
   if (o.classes) body = `<div class="swrow" style="padding:0 16px 4px">${o.classes.map((c) => `<span><i style="background:${c.color}"></i>${c.code}</span>`).join("")}</div>`;
@@ -79,7 +79,7 @@ function pMonth(sheetTop, m = 6) {
   const x = (i) => (i + .5) / 12 * 100;
   return `<div class="glass pbar" style="top:${sheetTop - 8 - 52}px"><div class="mon" style="margin-left:6px">${MON[m]}</div>
     <div class="track"><div class="ln"></div>${MON.map((_, i) => `<i style="left:${x(i)}%"></i>`).join("")}<b style="left:${x(m)}%"></b></div>
-    <div class="vdiv" style="margin:0 4px"></div><div class="mc y" style="margin-right:4px">Year</div></div>`;
+    <div class="vdiv" style="margin:0 4px"></div><div class="mc y" style="margin-right:4px">Annual</div></div>`;
 }
 function pSheet(top, tab, body = "") {
   return `<div class="glass sheet" style="top:${top}px"><div class="grab"></div>

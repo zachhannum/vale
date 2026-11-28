@@ -73,7 +73,7 @@ const P = {
   warnT: "M12 3.5l9.5 16.5h-19zM12 10v4.5M12 17.4v.2", pause: "M9 6.5v11M15 6.5v11", image: "M4 4h16v16H4zM4 16l5-5 4 4 2-2 5 5M15 8.5v.1",
   lat: "M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18zM4 9h16M4 15h16", mount: "M2 19l6-10 4 6 3-4 7 8z",
   waves: "M3 9c3-2 6 2 9 0s6-2 9 0M3 15c3-2 6 2 9 0s6-2 9 0", arrow: "M3 12h16M14 7l5 5-5 5",
-  mac: "M5 5h14v10H5zM2 19h20",
+  mac: "M5 5h14v10H5zM2 19h20", legend: "M3 8h18v6H3zM6 14v3M12 14v3M18 14v3",
   globe: "M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18zM3 12h18M12 3c2.5 2.5 3.8 5.6 3.8 9s-1.3 6.5-3.8 9M12 3c-2.5 2.5-3.8 5.6-3.8 9s1.3 6.5 3.8 9",
   grid4: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
   list: "M8 6h12M8 12h12M8 18h12M4 6h.1M4 12h.1M4 18h.1",
@@ -92,7 +92,8 @@ const fmt = (n, d = 0) => (n < 0 ? "−" : "") + Math.abs(n).toLocaleString("en-
 /* ---------- Geometry ---------- */
 const RAIL_R = 64, DOCK_L = 854;
 const canvasRight = (dock) => (dock ? DOCK_L : 1194);
-const canvasCx = (dock) => (RAIL_R + canvasRight(dock)) / 2;
+// The globe and the month bar stay at the center of the window, with or without the dock.
+const canvasCx = () => 1194 / 2;
 const GY = 440, GD = 620, GI = GD / 0.92;   // the pictures have the sphere at 0.92 of the side, centered on 15° E, 20° N
 
 /* ---------- Chrome builders ---------- */
@@ -120,8 +121,8 @@ function capsule(state, cx) {
   const wrap = (inner) => `<div class="glass cap" style="left:${cx ?? 597}px">${inner}</div>`;
   switch (state) {
     case "norun": return wrap(`<div class="btn pri" style="padding:0 22px 0 16px">${I("play", "s18")}Run climate</div>`);
-    case "running": return wrap(`<div class="ring">${spinner()}</div><div class="txt" style="padding-right:8px">Year ${ST.live.year}</div><div class="ib">${I("pause", "s18")}</div>`);
-    case "paused": return wrap(`<div class="ib">${I("play", "s18")}</div><div class="txt">Paused · year ${ST.live.year}</div>`);
+    case "running": return wrap(`<div class="ring">${spinner()}</div><div class="txt" style="padding-right:8px">Year ${ST.live.year}</div><div class="ib">${I("pause", "s18")}</div><div class="vdiv"></div><div class="ib">${I("restart", "s18")}</div>`);
+    case "paused": return wrap(`<div class="ib">${I("play", "s18")}</div><div class="txt">Paused · year ${ST.live.year}</div><div class="vdiv"></div><div class="ib">${I("restart", "s18")}</div>`);
     case "stable": return wrap(`<div class="ring" style="color:var(--acc)">${I("tick")}</div><div class="txt">Stable · year ${ST.base.years}</div>`);
     case "stale": return wrap(`<div class="amber"></div><div class="btn pri" style="padding:0 20px 0 14px">${I("play", "s18")}Run</div>`);
   }
@@ -153,9 +154,8 @@ const sliderCompact = (name, value, pct, earth) => slider(name, value, pct, eart
 function seg(items, on, style = "") { return `<div class="seg" style="${style}">${items.map((t) => `<div class="${t === on ? "on" : ""}">${t}</div>`).join("")}</div>`; }
 function stepper(v, w = 84) { return `<div class="step"><span>−</span><b style="min-width:${w}px">${v}</b><span>+</span></div>`; }
 
-// Layer card at the top right of the canvas. `o.x` and `o.w` override the iPad place. During a run, `o.year` is the model year on the globe.
-function layerCard(o) {
-  const w = o.w ?? 320, x = o.x ?? canvasRight(o.dock !== false) - 12 - w;
+// The legend card of the phone and the desktop. `o.x` and `o.w` give its place. During a run, `o.year` is the model year on the globe.
+function legendBody(o) {
   let body = "";
   if (o.classes && o.expanded) {
     body = o.classes.map((c) => `<div class="row" style="min-height:40px"><span class="swatch" style="background:${c.color}"></span><span style="width:34px;font-weight:500">${c.code}</span><span class="n sec" style="line-height:18px">${c.name}</span><span class="v">${Math.round(c.share * 100)} %</span></div>`).join("") +
@@ -167,15 +167,20 @@ function layerCard(o) {
     body = `<div class="ramp ${o.stale ? "stale" : ""}" style="background:${o.ramp}">${o.probe != null ? `<div class="probe" style="left:${pos(o.probe)}%"></div>` : ""}</div>
       <div class="ticks">${o.ticks.map((t) => `<i style="left:${pos(t)}%"></i><span style="left:${pos(t)}%">${fmt(t)}</span>`).join("")}<span style="left:auto;right:0;transform:none">${o.unit}</span></div>`;
   }
-  const sub = [o.month, o.year ? `year ${o.year}` : ""].filter(Boolean).join(" · ");
+  return body;
+}
+const legendSub = (o) => [o.month, o.year ? `year ${o.year}` : ""].filter(Boolean).join(" · ");
+function layerCard(o) {
+  const w = o.w ?? 320, x = o.x ?? canvasRight(o.dock !== false) - 12 - w;
+  const body = legendBody(o), sub = legendSub(o);
   return `<div class="glass lcard" style="left:${x}px;width:${w}px;${o.style || ""}"><div class="nm"><span>${o.name}${sub ? ` <span class="sec">· ${sub}</span>` : ""}</span>${I("down")}</div>${body}</div>`;
 }
 const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const MONTH = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-// Month bar, centered in the canvas: which of the 13 maps of the result shows. `m` is 0 to 11, or 12 for Year.
+// Month bar, centered in the window: which of the 13 maps of the result shows, the mean of a month or of the year. `m` is 0 to 11, or 12 for Year.
 function monthBar(dock, m = 6) {
   return `<div class="glass mbar" style="left:${canvasCx(dock)}px">${MON.map((n, i) => `<div class="mc ${i === m ? "on" : ""}">${n}</div>`).join("")}
-    <div class="vdiv" style="margin:0 6px"></div><div class="mc y ${m === 12 ? "on" : ""}">Year</div></div>`;
+    <div class="vdiv" style="margin:0 6px"></div><div class="mc y ${m === 12 ? "on" : ""}">Annual</div></div>`;
 }
 // A globe view is { cx, cy, d }; `true` and `false` stand for the iPad canvas with and without the dock.
 function V(v) { return typeof v === "object" ? v : { cx: canvasCx(v), cy: GY, d: GD }; }
@@ -205,7 +210,7 @@ function graticule(v) {
 }
 // The Panels menu below the top row: a tile for each panel, tinted while open.
 function panelsMenu(open = []) {
-  const tiles = [["layers", "Layers"], ["point", "Point"], ["run", "Run"]].map(([i, n]) => `<div class="tile ${open.includes(n) ? "on" : ""}">${I(i)}<span>${n}</span></div>`).join("");
+  const tiles = [["legend", "Legend"], ["layers", "Layers"], ["point", "Point"], ["run", "Run"]].map(([i, n]) => `<div class="tile ${open.includes(n) ? "on" : ""}">${I(i)}<span>${n}</span></div>`).join("");
   return `<div class="menu pmenu"><div class="tiles">${tiles}</div><div class="pbtns"><div>Close all</div><div>Reset layout</div></div></div>`;
 }
 // The view popover of the globe button: Globe or Flat, the projection, and the graticule.
@@ -215,7 +220,13 @@ function viewMenu(x, top = 92, flat = false, grid = true) {
     <div class="row"><span class="n">Graticule</span><span class="sw ${grid ? "" : "no"}"></span></div></div>`;
 }
 
-/* ---------- Dock and panes (order: Layers, Point, Run) ---------- */
+/* ---------- Dock and panes (order: Legend, Layers, Point, Run) ---------- */
+// The Legend panel of the iPad dock: the layer on the globe, its month, and its scale. During a run, `o.year` is the model year on the globe.
+function legendPane(o) {
+  const sub = legendSub(o);
+  return paneHead("legend", "Legend", true) + `<div class="lgnd"><div class="lt">${o.name}${sub ? ` <span class="sec">· ${sub}</span>` : ""}</div>${legendBody(o)}</div>`;
+}
+const legendFolded = (o) => folded("legend", "Legend", [o.name, o.month].filter(Boolean).join(" · "));
 function dock(panes, o = {}) {
   return `<div class="glass dock" style="${o.height ? `height:${o.height}px;` : ""}">${panes.join('<div class="hdiv" style="margin:0"></div>')}</div>
     <div class="handle" style="top:${92 + (o.handle ?? 140)}px"><div></div></div>`;
@@ -234,7 +245,7 @@ const LAYER_GROUPS = [
 ];
 const OVERLAYS = [["Contours", false], ["Wind", false], ["Currents", false], ["Rivers", false], ["Coastline", false], ["Graticule", true]];
 function layerRows(group, sel) {
-  return LAYER_GROUPS.find((g) => g[0] === group)[1].map(([n, r]) => `<div class="row ${n === sel ? "sel" : ""}"><span class="n">${n}</span><span class="rp" style="background:${RAMP[r]}"></span><span style="width:18px;display:flex;color:var(--acc)">${n === sel ? I("tick", "s18") : ""}</span></div>`).join("");
+  return LAYER_GROUPS.find((g) => g[0] === group)[1].map(([n, r]) => `<div class="row ${n === sel ? "sel" : ""}"><span class="n">${n}</span><span class="rp" style="background:${RAMP[r]}"></span></div>`).join("");
 }
 function groupChips(on, w = 340) {
   return `<div class="chips">${LAYER_GROUPS.map(([g]) => `<div class="gchip ${g === on ? "on" : ""}">${g}</div>`).join("")}</div>`;
@@ -333,15 +344,14 @@ function energy(a, o) {
     <div class="row" style="min-height:34px"><span class="n">Absorbed sunlight</span><span class="v">${a.toFixed(1)} W/m²</span></div>
     <div class="row" style="min-height:34px"><span class="n">Outgoing heat</span><span class="v">${o.toFixed(1)} W/m²</span></div>`;
 }
-// The Run panel: the quality, the global mean of each year, the energy balance, and Restart. `run` is a run in progress.
+// The Run panel: the quality, the global mean of each year, and the energy balance. `run` is a run in progress.
 function runPane(run = true, W = 308) {
   const L = run ? ST.live : ST.base;
   const chart = run ? convergence({ data: SETTLE, x0: 1, xmax: 20, xstep: 5, ymin: 8, ymax: 16, ystep: 2, h: 120, w: W })
     : convergence({ data: SETTLED, x0: 1, xmax: 32, xstep: 8, ymin: 8, ymax: 16, ystep: 2, h: 120, w: W });
   return `<div class="lbl" style="padding-top:2px">Quality</div>${seg(["Coarse", "Medium", "Fine", "Finest"], L.quality).replace('<div class="">Finest</div>', '<div style="opacity:.4">Finest</div>')}
     <div class="lbl" style="display:flex;justify-content:space-between;align-items:baseline;padding-top:16px"><span>Global mean</span><span class="big" style="color:var(--text)">${L.mean.toFixed(1)} °C</span></div>
-    ${chart}${energy(L.absorbed, L.outgoing)}
-    <div style="padding:6px 8px 8px"><div class="btn text" style="padding:0 8px;height:44px">${I("restart", "s16")}Restart</div></div>`;
+    ${chart}${energy(L.absorbed, L.outgoing)}<div style="height:10px"></div>`;
 }
 // The Point panel: the place of the point marker and its climograph.
 function pointBody(W = 308) {
