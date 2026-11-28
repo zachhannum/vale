@@ -12,108 +12,90 @@
 const S = {};
 const TEMP_CARD = (o = {}) => layerCard(Object.assign({ name: "Temperature", month: "July", ramp: RAMP.temp, domain: [-40, 40], ticks: [-30, -15, 0, 15, 30], unit: "°C" }, o));
 const CLASS_CARD = (o = {}) => layerCard(Object.assign({ name: "Climate class", classes: LEGEND }, o));
-const PROBE_T = CLIMO[0].t[6];
+const MEAN = `${ST.base.mean.toFixed(1)} °C`;
+const FOLDED = (layer = "Temperature") => [folded("layers", "Layers", layer), folded("point", "Point", CLIMO[0].code), folded("run", "Run", MEAN)];
 
 S["pad-start"] = () => {
-  const pos = (i) => [24 + (i % 5) * 232, i < 5 ? 104 : 390];
+  const pos = (i) => [24 + (i % 5) * 232, i < 5 ? 104 : 366];
   let h = statusBar() + `<div class="abs" style="left:24px;top:38px;font:500 28px UI">Worlds</div>
     <div class="abs" style="right:24px;top:32px;display:flex;gap:8px;align-items:center">
       <div style="width:260px;height:44px;border-radius:22px;background:rgba(255,255,255,.08);display:flex;align-items:center;gap:8px;padding:0 14px;color:var(--sec)">${I("search", "s18")}Search</div>
-      <div class="btn plain" style="padding:0 16px 0 12px">${I("sort", "s18")}Recent${I("down", "s14")}</div></div>`;
+      <div class="ib" style="background:rgba(255,255,255,.08)">${I("sort", "s18")}</div></div>`;
   const [nx, ny] = pos(0);
   h += `<div class="wcard" style="left:${nx}px;top:${ny}px;background:rgb(34,37,42)"><div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px">
       <div style="width:64px;height:64px;border-radius:32px;background:rgba(255,255,255,.12);display:flex;align-items:center;justify-content:center">${I("plus")}</div>
-      <div style="font-size:16px">New world…</div><div class="sec" style="font-size:13px;text-align:center;line-height:18px">From a heightmap, a Vale project,<br>or the sample world</div></div></div>`;
-  WORLDS.forEach(([n, t, st, text, place, date], i) => {
+      <div style="font-size:16px">New world…</div></div></div>`;
+  WORLDS.forEach(([n, t, st], i) => {
     const [x, y] = pos(i + 1);
-    h += `<div class="wcard" style="left:${x}px;top:${y}px"><div class="th"><img src="assets/${t}.png"></div><div class="nm">${n}</div><div class="st">${worldStatus(st, text)}</div><div class="dt">${place} · ${date}</div><div class="ib more">${I("more")}</div></div>`;
+    h += `<div class="wcard" style="left:${x}px;top:${y}px"><div class="th"><img src="assets/${t}.png"></div><div class="nm">${n}${runIcon(st, 14)}</div><div class="ib more">${I("more")}</div></div>`;
   });
   return h;
 };
 
 const heightChip = (c) => `<span style="width:28px;height:18px;border-radius:5px;background:${c};box-shadow:inset 0 0 0 1px rgba(${c === "#fff" ? "0,0,0,.3" : "255,255,255,.35"});flex:none"></span>`;
 S["pad-new-world"] = () => {
-  const L = 217, T = 161;
-  return S["pad-start"]() + `<div class="scrim"></div><div class="glass form" style="left:${L}px;top:${T}px;width:760px;height:512px">
-    <div class="fh"><div class="btn text" style="padding:0 12px 0 6px">${I("back", "s18")}Back</div><div class="ft">New world<span class="fs">Heights · step 2 of 3</span></div><div style="margin-left:auto" class="btn pri">Next</div></div>
-    <div style="display:flex;padding:20px 24px 0;gap:24px">
+  const L = 217, H = 470, T = (834 - H) / 2;
+  const dots = [0, 1, 2].map((i) => `<i style="display:inline-block;width:6px;height:6px;border-radius:3px;margin:0 3px;background:${i === 1 ? "var(--text)" : "rgba(255,255,255,.3)"}"></i>`).join("");
+  return S["pad-start"]() + `<div class="scrim"></div><div class="glass form" style="left:${L}px;top:${T}px;width:760px;height:${H}px">
+    <div class="fh"><div class="btn text" style="padding:0 12px 0 6px">${I("back", "s18")}Back</div><div class="ft">Heights<span class="fs" style="margin-top:4px">${dots}</span></div><div style="margin-left:auto" class="btn pri">Next</div></div>
+    <div style="display:flex;padding:24px 24px 0;gap:24px">
       <div style="width:380px">
         <div style="width:380px;height:190px;border-radius:16px;overflow:hidden;box-shadow:inset 0 0 0 1px rgba(255,255,255,.1)"><img src="img/heights-8bit.png" style="width:380px;height:190px;display:block"></div>
-        <div style="display:flex;align-items:center;height:52px;gap:12px;padding-left:4px"><div style="flex:1"><div>earth_relief.png</div><div class="sec" style="font-size:13px;margin-top:2px">4,096 × 2,048 · 8-bit gray</div></div><div class="btn plain" style="padding:0 16px">Choose file…</div></div>
-        <div style="display:flex;align-items:center;gap:10px;height:44px;border-radius:16px;background:rgba(250,216,152,.1);padding:0 14px;color:var(--warn);font-size:14px">${I("warnT", "s18")}8-bit image: the heights may show steps.</div>
-        <div class="lbl" style="padding:16px 4px 4px">Heights</div>
-        <div style="display:flex;align-items:center;height:52px;padding-left:4px"><span style="display:flex;align-items:center;gap:12px;flex:1">${heightChip("#000")}Lowest (black)</span>${stepper(fmt(H_LOW) + " m")}</div>
-        <div style="display:flex;align-items:center;height:52px;padding-left:4px"><span style="display:flex;align-items:center;gap:12px;flex:1">${heightChip("#fff")}Highest (white)</span>${stepper(fmt(H_HIGH) + " m")}</div>
+        <div style="display:flex;align-items:center;height:60px;gap:12px;padding-left:4px"><div style="flex:1"><div>earth_relief.png</div><div class="sec" style="font-size:13px;margin-top:3px;display:flex;align-items:center;gap:6px">4,096 × 2,048 · <span class="warn" style="display:flex;align-items:center;gap:4px">${I("warnT", "s14")}8-bit</span></div></div><div class="btn plain" style="padding:0 16px">Choose file…</div></div>
+        <div class="hdiv" style="margin:4px 0 4px"></div>
+        <div style="display:flex;align-items:center;height:56px;padding-left:4px"><span style="display:flex;align-items:center;gap:12px;flex:1">${heightChip("#000")}Lowest</span>${stepper(fmt(H_LOW) + " m")}</div>
+        <div style="display:flex;align-items:center;height:56px;padding-left:4px"><span style="display:flex;align-items:center;gap:12px;flex:1">${heightChip("#fff")}Highest</span>${stepper(fmt(H_HIGH) + " m")}</div>
       </div>
-      <div style="width:308px"><div style="height:250px;display:flex;align-items:center;justify-content:center"><img src="assets/globe-terrain.png" style="width:262px;height:262px"></div>
-        <div style="height:12px"></div><div style="margin:0 -16px">${histoBlock(308, 72)}</div></div></div></div>`;
+      <div style="width:308px"><div style="height:240px;display:flex;align-items:center;justify-content:center"><img src="assets/globe-terrain.png" style="width:252px;height:252px"></div>
+        <div style="height:6px"></div><div style="margin:0 -16px">${histoBlock(308, 72)}</div></div></div></div>`;
 };
 
-S["pad-empty"] = () => {
-  const cx = canvasCx(false);
-  return statusBar() + globe("globe-terrain-dim", false, { rim: "terrain" }) + worldCard() + capsule("norun") + actions({ undo: false, dock: false }) + rail() +
-    layerCard({ dock: false, name: "Terrain", ramp: RAMP.terrain, domain: [H_LOW, H_HIGH], ticks: [-6000, -3000, 0, 3000], unit: "m" }) +
-    `<div class="glass" style="left:${cx - 170}px;top:${GY - 80}px;width:340px;padding:24px 24px 20px;text-align:center;z-index:6">
-      <div style="font:500 20px UI">No climate yet</div><div class="sec" style="margin:8px 0 18px;font-size:15px;line-height:20px">Run with Earth settings, or change the planet first.</div>
-      <div class="btn pri" style="padding:0 22px 0 16px">${I("play")}Run climate</div></div>`;
-};
+S["pad-empty"] = () => statusBar() + globe("globe-terrain", false, { rim: "terrain" }) + worldCard() + capsule("norun") + actions({ undo: false, dock: false }) + rail() +
+  layerCard({ dock: false, name: "Terrain", ramp: RAMP.terrain, domain: [H_LOW, H_HIGH], ticks: [-6000, -3000, 0, 3000], unit: "m" });
 
-S["pad-preview"] = () => statusBar() + globe("globe-temp-jul-hot", true) + worldCard() + capsule("preview") + actions() + rail("air", ["air"]) +
-  sectionCard("air", "Air", "Gases, pressure, and water vapor.", airBody(ST.preview.co2)) +
-  TEMP_CARD({ strip: STRIP.co2Live }) + monthBar(true, 6) +
-  dock([folded("layers", "Layers", "Temperature"), folded("point", "Point", "Probe · Cfb"), runPreview()]);
+// The core loop: a changed setting makes the result out of date until the next run.
+S["pad-edit"] = () => statusBar() + globe("globe-temp-jul", true, { dim: true }) + worldCard() + capsule("stale") + actions() + rail("air", ["air"]) +
+  sectionCard("air", "Air", airBody(ST.edit.co2)) + TEMP_CARD({ stale: true }) + monthBar(true, 6) + dock(FOLDED(), { handle: 60 });
+
+S["pad-run"] = () => statusBar() + globe("globe-temp-jul", true) + worldCard() + capsule("running") + actions() + rail() +
+  TEMP_CARD({ year: ST.live.year }) + monthBar(true, 6) +
+  dock([folded("layers", "Layers", "Temperature"), folded("point", "Point", CLIMO[0].code), paneHead("run", "Run", true) + runPane(true)], { handle: 240 });
 
 function stableBase(o = {}) {
-  return statusBar() + globe("globe-koppen", true, { rim: "koppen" }) + pin(1, true) + probe(0, true) + worldCard() + capsule("stable") + actions() + rail() +
-    CLASS_CARD() + monthBar(true, 6);
+  return statusBar() + globe("globe-koppen", o.dock !== false, { rim: "koppen" }) + (o.marker === false ? "" : marker(0, o.dock !== false)) + worldCard() + capsule("stable") +
+    actions(Object.assign({ dock: o.dock !== false }, o.actions || {})) + rail() + CLASS_CARD({ dock: o.dock !== false, expanded: o.expanded }) + monthBar(o.dock !== false, 6);
 }
-S["pad-stable"] = () => stableBase() + dock([folded("layers", "Layers", "Climate class"), pointPane(0)]);
+const STABLE_DOCK = () => dock([folded("layers", "Layers", "Climate class"), pointPane(), folded("run", "Run", MEAN)], { handle: 140 });
+S["pad-stable"] = () => stableBase() + STABLE_DOCK();
 
 S["pad-layers"] = () => statusBar() + globe("globe-temp-jul", true) + graticule(true) + worldCard() + capsule("stable") + actions() + rail() +
-  TEMP_CARD({ probe: PROBE_T }) + monthBar(true, 6) + dock([layersPane("Temperature")], { handle: 300 });
+  TEMP_CARD() + monthBar(true, 6) + dock([layersPane("Temperature")], { handle: 300 });
 
-S["pad-compare"] = () => {
-  const cx = canvasCx(true);
-  return statusBar() + wipe("globe-temp-jul", "globe-temp-jul-hot", true, cx + 30, { y: GY + GD / 2 - 110, before: `Before · CO₂ ${fmt(ST.base.co2)} ppm`, after: `Now · CO₂ ${fmt(ST.preview.co2)} ppm` }) +
-    worldCard() + capsule("ready") + actions() + rail(null, ["air"]) + TEMP_CARD({ strip: STRIP.co2Done }) +
-    monthBar(true, 6, true) + dock([layersPane("Temperature", false)]);
-};
+S["pad-view"] = () => statusBar() + globe("globe-temp-jul", false) + graticule(false) + worldCard() + capsule("stable") + actions({ dock: false, on: "view" }) + rail() +
+  TEMP_CARD({ dock: false }) + monthBar(false, 6) + viewMenu(1194 - 12 - 320);
 
-S["pad-change"] = () => statusBar() + globe("globe-change-temp", true, { rim: "change" }) + worldCard() + capsule("ready") + actions() + rail(null, ["air"]) +
-  layerCard({ name: "Change from before", month: "July", ramp: RAMP.change, domain: [-8, 8], ticks: [-6, -3, 0, 3, 6], unit: "°C", plus: true, strip: STRIP.co2Done, showLabel: "Show temperature" }) +
-  monthBar(true, 6) + dock([layersPane("Change from before", false)]);
+S["pad-panels"] = () => stableBase({ actions: { on: "panels" } }) + STABLE_DOCK() + panelsMenu(["Layers", "Point", "Run"]);
 
 S["pad-orbit"] = () => {
   const m = 0;
-  return statusBar() + globe("globe-temp-jan", false) + worldCard() + capsule("ready") + actions({ dock: false }) + rail("orbit", ["orbit"]) +
-    sectionCard("orbit", "Orbit", "The path around the star. A longer orbit means a longer year.", orbitFigure(m) + '<div style="height:10px"></div>' +
-      slider("Distance", "1.00 AU", (1 - .3) / 2.7, (1 - .3) / 2.7, ["0.3", "3 AU"]) + slider("Eccentricity", "0.12", .12 / .6, .017 / .6, ["0", "0.6"]) +
-      `<div class="row" style="margin-top:4px"><span class="n">Closest approach</span><span>January</span><span class="chev">${I("down", "s16")}</span></div>
-      <div class="hint" style="padding:6px 16px 4px">Sunlight is 29 % stronger at the closest point and 20 % weaker at the farthest.</div>`) +
-    TEMP_CARD({ dock: false, month: MONTH[m], strip: STRIP.orbit }) + monthBar(false, m);
+  return statusBar() + globe("globe-temp-jan", false, { dim: true }) + worldCard() + capsule("stale") + actions({ dock: false }) + rail("orbit", ["orbit"]) +
+    sectionCard("orbit", "Orbit", orbitFigure(m) + '<div style="height:12px"></div>' +
+      slider("Distance", "1.00 AU", (1 - .3) / 2.7, (1 - .3) / 2.7) + slider("Eccentricity", "0.12", .12 / .6, .017 / .6) +
+      `<div class="row"><span class="n">Closest approach</span><span class="v">January</span><span class="chev">${I("down", "s16")}</span></div>`) +
+    TEMP_CARD({ dock: false, month: MONTH[m], stale: true }) + monthBar(false, m);
 };
 
 S["pad-presets"] = () => {
-  const tiles = PRESETS.map(([n, l, img], i) => `<div style="height:110px;border-radius:16px;background:${i === 1 ? "rgba(255,255,255,.16)" : "rgba(0,0,0,.26)"};${i === 1 ? "box-shadow:inset 0 0 0 1.5px #45C4A8;" : ""}display:flex;flex-direction:column;align-items:center;padding-top:10px;position:relative">
-      <img src="assets/preset-${img}.png" style="width:54px;height:54px"><div style="font-size:14.5px;margin-top:4px">${n}</div><div class="sec" style="font-size:12px;margin-top:1px">${l}</div>
-      ${i === 1 ? `<span style="position:absolute;right:10px;top:10px;color:var(--acc)">${I("tick", "s18")}</span>` : ""}</div>`).join("");
-  return statusBar() + globe("globe-temp-jul", false) + worldCard() + capsule("preview") + actions({ dock: false }) + rail("presets", ["air"]) +
-    sectionCard("presets", "Presets", "Start from a known kind of planet. Presets keep the terrain and the sea level.",
-      `<div class="lbl" style="padding-top:0">Arid · differences from Earth</div>${presetFacts()}
-      <div class="lbl">Presets</div><div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:0 16px">${tiles}</div>`) +
-    TEMP_CARD({ dock: false, strip: STRIP.arid }) + monthBar(false, 6);
+  const tiles = PRESETS.map(([n, img], i) => `<div style="height:116px;border-radius:16px;background:${i === 1 ? "rgba(255,255,255,.16)" : "rgba(0,0,0,.26)"};${i === 1 ? "box-shadow:inset 0 0 0 1.5px #45C4A8;" : ""}display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px">
+      <img src="assets/preset-${img}.png" style="width:64px;height:64px"><div style="font-size:14.5px">${n}</div></div>`).join("");
+  return statusBar() + globe("globe-temp-jul", false, { dim: true }) + worldCard() + capsule("stale") + actions({ dock: false }) + rail("presets", ["air"]) +
+    sectionCard("presets", "Presets", `<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:0 16px 8px">${tiles}</div>`) +
+    TEMP_CARD({ dock: false, stale: true }) + monthBar(false, 6);
 };
-
-S["pad-run"] = () => statusBar() + globe("globe-temp-jul", true) + worldCard() + capsule("settling") + actions() + rail() +
-  TEMP_CARD({ probe: PROBE_T }) + monthBar(true, 6) + dock([runSettling()], { handle: 300 });
-
-S["pad-stale"] = () => statusBar() + globe("globe-temp-jul", false, { dim: true }) + worldCard() + capsule("stale") + actions({ dock: false }) + rail(null, ["rotation"]) +
-  TEMP_CARD({ dock: false, stale: true, strip: STRIP.tilt }) + monthBar(false, 6);
 
 S["pad-picker"] = () => {
   const x = canvasRight(false) - 12 - 320;
-  let h = statusBar() + globe("globe-koppen", false, { rim: "koppen" }) + worldCard() + capsule("stable") + actions({ dock: false }) + rail() +
-    CLASS_CARD({ dock: false, expanded: true }) + monthBar(false, 6);
+  let h = stableBase({ dock: false, expanded: true, marker: false });
   const top = 92 + 4 + 44;
   h += `<div class="menu" style="left:${x}px;top:${top + 10}px;width:320px;padding-top:10px;z-index:25">${groupChips("Climate")}${layerRows("Climate", "Climate class")}
       <div class="row"><span class="n">All layers</span><span class="chev">${I("right", "s16")}</span></div><div style="height:8px"></div></div>
@@ -122,49 +104,43 @@ S["pad-picker"] = () => {
 };
 
 S["pad-export"] = () => {
-  const L = 147, T = 64, W = 900;
+  const W = 900, H = 600, L = (1194 - W) / 2, T = (834 - H) / 2 + 12;
   const chips = [["Climate class", true], ["Temperature", true], ["Precipitation", false], ["Rivers", true], ["Coastline", true], ["Snow", false], ["Vegetation", false, true]];
-  const formats = [["Add to Vale project…", "Choose a Vale project. The layers join its atlas."], ["GeoJSON", "Vector, for QGIS and web maps"], ["GeoPackage", "Vector and raster in one file"],
-    ["GeoTIFF", "Raster grids"], ["PNG image", "A picture of the map"], ["Poster", "A page with a legend"], ["Animation", "Twelve months as a video"]];
+  const formats = ["Add to Vale project…", "GeoJSON", "GeoPackage", "GeoTIFF", "PNG image", "Poster", "Animation"];
   const sel = "GeoJSON";
-  return stableBase() + dock([folded("layers", "Layers", "Climate class"), pointPane(0)]) + `<div class="scrim"></div>
-  <div class="glass form" style="left:${L}px;top:${T}px;width:${W}px;height:716px">
+  return stableBase() + STABLE_DOCK() + `<div class="scrim"></div>
+  <div class="glass form" style="left:${L}px;top:${T}px;width:${W}px;height:${H}px">
     <div class="fh"><div class="btn text">Cancel</div><div class="ft">Export</div><div style="margin-left:auto" class="btn pri">Export…</div></div>
-    <div style="display:flex;gap:24px;padding:12px 24px 0">
+    <div style="display:flex;gap:28px;padding:8px 24px 0">
       <div style="width:400px">
-        <div style="display:flex;align-items:center;gap:8px;height:36px">${runIcon("stable")}Stable result · ${ST.base.quality} · ${ST.base.years} years</div>
-        <div class="lbl" style="padding:10px 0 8px">What</div>
+        <div class="lbl" style="padding:10px 0 8px">Layers</div>
         <div style="display:flex;flex-wrap:wrap;gap:8px">${chips.map(([n, on, off]) => `<span class="chip ${on ? "on" : ""} ${off ? "off" : ""}">${on ? I("tick", "s16") : '<span style="width:16px;height:16px;border-radius:8px;box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.45)"></span>'}${n}</span>`).join("")}</div>
-        <div class="sec" style="font-size:12.5px;margin-top:8px">Vegetation: needs a newer model.</div>
-        <div class="lbl" style="padding:16px 0 4px">Format</div>
-        <div style="margin:0 -16px">${formats.map(([n, sub]) => `<div class="row ${n === sel ? "sel" : ""}" style="min-height:48px;padding-top:3px;padding-bottom:3px"><span class="n" style="line-height:19px">${n}<br><span class="sec" style="font-size:12.5px">${sub}</span></span><span style="width:18px;display:flex;color:var(--acc)">${n === sel ? I("tick", "s18") : ""}</span></div>`).join("")}</div>
+        <div class="lbl" style="padding:18px 0 4px">Format</div>
+        <div style="margin:0 -16px">${formats.map((n) => `<div class="row ${n === sel ? "sel" : ""}"><span class="n">${n}</span><span style="width:18px;display:flex;color:var(--acc)">${n === sel ? I("tick", "s18") : ""}</span></div>`).join("")}</div>
       </div>
-      <div style="width:428px">
-        <div style="display:flex;gap:16px"><div style="width:240px;height:120px;border-radius:12px;overflow:hidden;box-shadow:inset 0 0 0 1px rgba(255,255,255,.1);flex:none"><img src="img/flat-koppen-vector.png" style="width:240px;height:120px;display:block"></div>
-          <div style="font-size:14px;line-height:19px;padding-top:4px">Climate class · Year<br><span class="sec" style="font-size:13px">Polygons, 4 files<br>About 14 MB</span></div></div>
-        <div class="lbl" style="padding:16px 0 8px">Months</div>${seg(["Year", "One month", "All 12"], "Year", "margin:0")}
-        <div class="lbl" style="padding:16px 0 2px">Vector options</div>
-        ${[["Minimum area", "500 km²"], ["Smoothing", "2 cells"], ["Tolerance", "5 km"]].map(([n, v]) => `<div style="display:flex;align-items:center;height:50px"><span style="flex:1">${n}</span>${stepper(v, 84)}</div>`).join("")}
-        <div style="display:flex;align-items:center;height:50px"><span style="flex:1;line-height:18px">Temperature<br><span class="sec" style="font-size:12.5px">Exported as contours</span></span>${stepper("5 °C", 84)}</div>
-        <div class="lbl" style="padding:14px 0 8px">Name</div>
-        <div style="height:44px;border-radius:22px;background:rgba(255,255,255,.12);display:flex;align-items:center;padding:0 16px">${ST.world} climate</div>
+      <div style="width:424px">
+        <div style="padding-top:18px"><div style="width:424px;height:212px;border-radius:12px;overflow:hidden;box-shadow:inset 0 0 0 1px rgba(255,255,255,.1)"><img src="img/flat-koppen-vector.png" style="width:424px;height:212px;display:block"></div>
+          <div class="sec" style="font-size:13px;margin-top:8px;text-align:right">4 files · 14 MB</div></div>
+        <div class="lbl" style="padding:12px 0 8px">Months</div>${seg(["Year", "One month", "All 12"], "Year", "margin:0")}
+        <div style="height:10px"></div>
+        ${[["Minimum area", "500 km²"], ["Smoothing", "2 cells"], ["Contour interval", "5 °C"]].map(([n, v]) => `<div style="display:flex;align-items:center;height:52px"><span style="flex:1">${n}</span>${stepper(v, 84)}</div>`).join("")}
       </div></div></div>`;
 };
 
 S["anatomy"] = () => {
-  let h = globe("globe-temp-jul-hot", true) + pin(1, true) + probe(0, true) + worldCard() + capsule("ready") + actions() + rail("air", ["air"]);
-  h += sectionCard("air", "Air", "Gases, pressure, and water vapor.", airBody(ST.preview.co2));
-  h += TEMP_CARD({ probe: PROBE_T + 4.6, strip: STRIP.co2Done }) + monthBar(true, 6) + dock([folded("layers", "Layers", "Temperature"), pointPane(0)]);
+  let h = globe("globe-temp-jul", true, { dim: true }) + marker(0, true) + worldCard() + capsule("stale") + actions() + rail("air", ["air"]);
+  h += sectionCard("air", "Air", airBody(ST.edit.co2));
+  h += TEMP_CARD({ stale: true }) + monthBar(true, 6) + dock([folded("layers", "Layers", "Temperature"), pointPane(), folded("run", "Run", MEAN)], { handle: 140 });
   h += `<div class="abs" style="inset:0;background:rgba(0,0,0,.28);z-index:35"></div>`;
-  const [p0x, p0y] = project(CLIMO[0].lat, CLIMO[0].lon, true), [p1x, p1y] = project(CLIMO[1].lat, CLIMO[1].lon, true);
+  const [p0x, p0y] = project(CLIMO[0].lat, CLIMO[0].lon, true);
   const mb = canvasCx(true);
   const C = [
-    ["World menu", 196, 0, 150, 40], ["Run capsule", 520, 0, 597, 30], ["Globe and Flat, undo, redo", 690, 0, 960, 40], ["Panels and Dock", 960, 0, 1146, 40],
-    ["Section rail, with Presets", 8, 660, 32, 470], ["Differs from Earth", 8, 610, 52, 362], ["Section card", 236, 660, 300, 620],
-    ["Layer card", 720, 300, 790, 276], ["Change strip", 560, 300, 620, 262],
-    ["Probe", p0x + 24, p0y + 14, p0x + 8, p0y + 6], ["Pin", p1x + 26, p1y - 20, p1x + 8, p1y - 18],
-    ["Dock with panels", 690, 400, 858, 330], ["Width handle", 690, 340, 846, 262], ["Point panel", 690, 480, 858, 520],
-    ["Month bar", mb - 300, 716, mb - 240, 756], ["Before", mb + 220, 716, mb + 270, 756],
+    ["World menu", 196, 0, 150, 40], ["Run capsule", 470, 0, 597, 30], ["View, undo, redo", 760, 0, 974, 40], ["Panels and Dock", 960, 0, 1146, 40],
+    ["Section rail, with Presets", 8, 660, 32, 470], ["Differs from Earth", 8, 610, 48, 316], ["Section card", 236, 560, 250, 500],
+    ["Layer card", 600, 220, 640, 176],
+    ["Point marker", p0x + 24, p0y + 18, p0x + 8, p0y + 6],
+    ["Width handle", 690, 260, 848, 262], ["Point panel", 690, 380, 880, 360], ["Dock with panels", 690, 500, 856, 440],
+    ["Month bar", mb - 300, 716, mb - 240, 756],
   ];
   let lines = "";
   C.forEach(([t, x, y, tx, ty], i) => {
