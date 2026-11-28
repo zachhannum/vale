@@ -210,9 +210,10 @@ def ramp(stops):
 
 
 TEMP = ramp([
-    (-40, (38, 34, 110)), (-28, (45, 80, 170)), (-16, (85, 140, 210)), (-7, (160, 200, 235)),
-    (0, (242, 244, 240)), (6, (250, 234, 165)), (13, (250, 203, 105)), (20, (243, 152, 62)),
-    (28, (222, 88, 45)), (34, (180, 40, 38)), (40, (115, 15, 30)),
+    (-40, (38, 34, 110)), (-30, (52, 92, 178)), (-20, (100, 150, 212)), (-10, (170, 204, 234)),
+    (-4, (214, 228, 240)), (0, (244, 244, 240)), (6, (250, 245, 214)), (12, (252, 238, 178)),
+    (18, (252, 226, 148)), (22, (250, 200, 112)), (26, (244, 162, 84)), (30, (232, 112, 60)),
+    (35, (200, 58, 44)), (40, (128, 18, 32)),
 ])
 PRECIP = ramp([
     (0, (216, 192, 146)), (20, (196, 178, 126)), (50, (150, 150, 88)), (85, (104, 138, 92)),
@@ -345,9 +346,9 @@ def climate(h_m, sea=0.0, warm=0.0, wet=1.0, shift=0.0, locked=False, earth=Fals
     nh = np.where(LAT > 0, 1.0, 0.45)
     west = np.clip((u + 0.2) / 1.2, 0, 1)[:, None]
     tann = 27 - 28 * s ** 2 - 18 * s ** 6 + warm * (1 + 1.6 * s ** 2)
-    sea_w = 1 - upwind(landf, 1300, np.ones(H))
-    tann += 6 * np.exp(-((np.abs(LAT) - 58) / 12) ** 2) * (1 - 0.6 * cont)
-    tann += 12 * sea_w * s ** 2 * west * nh  # mild westerly coasts and seas
+    sea_w = 1 - upwind(landf, 2200, np.ones(H))
+    tann += 4 * np.exp(-((np.abs(LAT) - 58) / 12) ** 2) * (1 - 0.6 * cont)
+    tann += 9 * np.sqrt(sea_w) * s ** 2 * west * nh  # mild westerly coasts and seas
     cold_cur = landf_coast_west(landf, LAT)
     tann -= 4 * cold_cur
     tann -= 7 * cont * s ** 2
@@ -355,9 +356,9 @@ def climate(h_m, sea=0.0, warm=0.0, wet=1.0, shift=0.0, locked=False, earth=Fals
     tann -= 16 * s ** 8 * (LAT < 0)  # the cold south polar plateau
     tann += 2.0 * noise
     amp_sea = 1.0 + 3 * s + 16 * s ** 12
-    amp_land = (2 + 25 * s ** 1.4) * np.where(LAT < 0, 0.8, 1.0)
+    amp_land = (2 + 22 * s ** 1.4) * np.where(LAT < 0, 0.8, 1.0)
     amp = amp_sea + (amp_land - amp_sea) * cont
-    amp *= 1 - 0.35 * sea_w * west * landf * smoothstep(40, 50, np.abs(LAT))
+    amp += 3.0 * landf * smoothstep(40, 50, np.abs(LAT)) * sea_w
     amp += 4.5 * landf * np.exp(-((np.abs(LAT) - 35) / 9) ** 2)  # hot summers, cool winters
     if warm:
         amp *= 1 - 0.015 * warm
@@ -413,6 +414,7 @@ def climate(h_m, sea=0.0, warm=0.0, wet=1.0, shift=0.0, locked=False, earth=Fals
         P[m] = blur_km(P[m] + rec * np.exp(-((np.abs(LAT) - 20) / 9) ** 2), 60)
     if earth:
         nudge(P, LAT, LON)
+        nudge_winter(T, LAT, LON)
     return T, P, landf
 
 
@@ -439,6 +441,15 @@ EARTH_NUDGES = [
     (22, 80, 9, 1.9, (5, 6, 7, 8)),  # Indian monsoon
     (28, 112, 9, 1.8, None),  # southern China
 ]
+
+
+def nudge_winter(T, LAT, LON):
+    """Milder winters where Atlantic air reaches far inland, over central and eastern Europe."""
+    for la, lo, r, dt in ((52, 26, 10, 4.0),):
+        d2 = (LAT - la) ** 2 + (((LON - lo + 180) % 360 - 180) * np.cos(np.radians(la))) ** 2
+        w = np.exp(-d2 / (r * r))
+        for m in range(12):
+            T[m] += dt * w * (0.5 + 0.5 * math.cos(2 * math.pi * (m - 0.5) / 12))
 
 
 def nudge(P, LAT, LON):
@@ -616,13 +627,13 @@ def render(view, layer, hfine, sea=0.0):
         alpha = np.ones(view.shape, np.float32)
     else:
         z = view.z[:, None]
-        rgb = rgb * (0.70 + 0.30 * z ** 0.55)
-        haze = 0.42 * (1 - z) ** 3
-        rgb = rgb * (1 - haze) + np.array([0.55, 0.70, 0.92], np.float32) * haze
+        rgb = rgb * (0.92 + 0.08 * z ** 0.5)
+        haze = 0.35 * (1 - smoothstep(0.0, 0.3, z))  # a thin rim at the limb only
+        rgb = rgb * (1 - haze) + np.array([0.72, 0.77, 0.84], np.float32) * haze
         img = view.full(rgb)
         edge = view.edge
         glow_a = 0.5 * np.exp(-np.maximum(view.r - 1, 0) / 0.018) * (view.r > 0.98)
-        glow = np.array([0.45, 0.62, 0.9], np.float32)
+        glow = np.array([0.62, 0.68, 0.78], np.float32)
         alpha = edge + glow_a * (1 - edge)
         img = (img * edge[..., None] + glow * (glow_a * (1 - edge))[..., None]) / np.maximum(alpha, 1e-6)[..., None]
     out = np.concatenate([img, alpha[..., None]], -1)
@@ -631,9 +642,13 @@ def render(view, layer, hfine, sea=0.0):
 
 
 def save(img, name, size=None):
+    # The globes render at 1600 px and ship at 1200 px, which covers the
+    # largest globe on a screen at a pixel ratio of 2.
+    if size is None and name.startswith("globe-"):
+        size = (1200, 1200)
     if size and img.size != size:
         img = img.resize(size, Image.LANCZOS)
-    img.save(os.path.join(OUT, name))
+    img.save(os.path.join(OUT, name), optimize=True)
     log("wrote " + name)
 
 
@@ -661,8 +676,8 @@ def class_layer(classes, hs):
 def field_layer(field, fn, hs):
     f = resample(field, FW, FH)
     c = fn(f)
-    land = c * shade_mult(hs, 0.6)
-    sea = c * 0.6 + np.array([0.78, 0.81, 0.85], np.float32) * 0.4
+    land = c * shade_mult(hs, 0.4)
+    sea = c
     return {"land": land, "sea": sea, "coast": (np.array([0.95, 0.97, 1.0], np.float32), 0.35, 1.0)}
 
 
@@ -770,13 +785,21 @@ def write_json(obj, name):
 # ---------------------------------------------------------------- main
 
 
-def warming(lat, landf, mean=4.8):
-    """Warming from more CO2: polar amplification, more over land than over sea."""
-    s2 = np.sin(np.radians(lat))[:, None] ** 2
+def warming(lat, landf):
+    """Monthly warming from tripled CO2: strong in the Arctic winter, more over land, small over the Southern Ocean."""
+    LAT = lat[:, None]
+    land = blur_km(landf, 300)
     noise = value_noise_sphere(W, H, 3, 1.5, 31) - 0.5
-    d = (1 + 1.6 * s2 ** 1.5) * (0.75 + 0.55 * blur_km(landf, 300)) * (1 + 0.25 * noise)
-    wgt = np.cos(np.radians(lat))[:, None] * np.ones_like(d)
-    return (d * mean / ((d * wgt).sum() / wgt.sum())).astype(np.float32)
+    arctic = 9.6 * smoothstep(52, 84, LAT)
+    south = -1.6 * smoothstep(35, 55, -LAT) * (1 - smoothstep(62, 72, -LAT)) + 7.5 * smoothstep(64, 84, -LAT)
+    out = []
+    for m in range(12):
+        winter = 0.5 + 0.5 * math.cos(2 * math.pi * (m - 0.5) / 12)  # 1 in the northern winter
+        ocean = 3.0 + 2.2 * smoothstep(22, 50, LAT) + south + arctic * (0.45 + 0.75 * winter)
+        mult = 1 + land * (0.7 - 0.28 * smoothstep(25, 45, np.abs(LAT)) - 0.7 * smoothstep(50, 70, LAT))
+        out.append(ocean * mult * (1 + 0.15 * noise))
+    out = np.array(out, np.float32)
+    return out
 
 
 def ridged(w, h, freq, seed, octaves=4):
@@ -906,8 +929,10 @@ def main():
 
     lat, _ = lat_lon(W, H)
     dT = warming(lat, landf)
-    save(render(globe, field_layer(dT, CHANGE, hs), hfine), "globe-change-temp.png")
-    save(render(globe, field_layer(T[JUL] + dT, TEMP, hs), hfine), "globe-temp-jul-hot.png")
+    wgt = np.cos(np.radians(lat))[:, None]
+    log("warming: global mean %.2f" % ((dT.mean(0) * wgt).mean() / wgt.mean()))
+    save(render(globe, field_layer(dT.mean(0), CHANGE, hs), hfine), "globe-change-temp.png")
+    save(render(globe, field_layer(T[JUL] + dT[JUL], TEMP, hs), hfine), "globe-temp-jul-hot.png")
 
     save(render(globe2, earth.classes(warm=5.0, shift=5.0, wet=0.9, earth=True), hfine),
          "globe-koppen-shifted.png", (1600, 1600))
