@@ -17,9 +17,6 @@ html, body { width: 393px; height: 852px; }
 .lcard.phl .nm { height: 38px; }
 .lcard.phl .ramp { height: 8px; margin-top: 2px; }
 .lcard.phl .ticks { height: 20px; }
-.pstrip { display: flex; align-items: center; gap: 2px; margin: 4px 8px 0; padding: 4px 0 0 8px; border-top: 1px solid rgba(255,255,255,.08); font-size: 13px; min-height: 40px; }
-.pstrip .t { flex: 1; line-height: 17px; }
-.pstrip .btn { height: 36px; padding: 0 8px; font-size: 13.5px; }
 .sheet { left: 8px; right: 8px; bottom: 8px; border-radius: 44px; z-index: 12; overflow: hidden; }
 .sbody { position: absolute; top: 68px; left: 0; right: 0; bottom: 0; overflow: hidden; -webkit-mask-image: linear-gradient(#000 calc(100% - 44px), transparent calc(100% - 6px)); }
 .grab { width: 36px; height: 5px; border-radius: 3px; background: rgba(255,255,255,.35); margin: 7px auto 8px; }
@@ -35,12 +32,10 @@ html, body { width: 393px; height: 852px; }
 .prow { min-height: 52px; display: flex; align-items: center; gap: 12px; margin: 0 8px; padding: 0 8px 0 10px; border-radius: 20px; font-size: 16px; }
 .prow .v { color: var(--sec); font-size: 14.5px; white-space: nowrap; }
 .prow .chev { color: var(--sec); display: flex; }
-.pcard { position: absolute; width: 174px; height: 222px; border-radius: 16px; background: rgb(26,29,34); }
+.pcard { position: absolute; width: 174px; height: 196px; border-radius: 16px; background: rgb(26,29,34); }
 .pcard .th { position: absolute; left: 6px; top: 6px; width: 162px; height: 146px; border-radius: 11px; background: rgb(16,17,20); display: flex; align-items: center; justify-content: center; overflow: hidden; }
 .pcard .th img { width: 160px; height: 160px; }
-.pcard .nm { position: absolute; left: 12px; top: 162px; font-size: 15px; }
-.pcard .st { position: absolute; left: 11px; top: 184px; font-size: 12.5px; display: flex; align-items: center; gap: 5px; }
-.pcard .dt { position: absolute; left: 12px; top: 203px; font-size: 11px; color: var(--sec); }
+.pcard .nm { position: absolute; left: 12px; top: 164px; font-size: 15px; display: flex; align-items: center; gap: 7px; }
 </style>
 </head>
 <body>
@@ -57,14 +52,14 @@ function pStatus() {
     <svg width="16" height="12" viewBox="0 0 16 12"><path d="M8 11.5l2.4-2.9a3.8 3.8 0 0 0-4.8 0zM3.6 6.2a6.8 6.8 0 0 1 8.8 0l1.5-1.8a9.2 9.2 0 0 0-11.8 0zM.6 2.6a11.2 11.2 0 0 1 14.8 0" fill="#fff" stroke="#fff" stroke-width=".4"/></svg>
     <span class="cell" style="width:25px;height:12px;border:1.2px solid rgba(255,255,255,.55);border-radius:3.5px;padding:1.5px;display:inline-block"><span style="display:block;width:100%;height:100%;background:#fff;border-radius:1.5px"></span></span></div></div><div class="home"></div>`;
 }
+// The top row: Worlds and the view button, the run capsule, undo and Panels.
 function pTop(state, undo = true) {
   const cap = {
-    stable: `<div class="ring" style="color:var(--acc)">${I("tick")}</div><span style="padding:0 16px 0 2px">Stable</span>`,
-    preview: `${ring(ST.preview.year / 18, I("pause", "s18"))}<span style="padding:0 16px 0 6px">Year ${ST.preview.year}</span>`,
-    settling: `${ring(ST.live.year / ST.base.years, I("pause", "s18"))}<span style="padding:0 16px 0 6px">Year ${ST.live.year}</span>`,
-    ready: `<div class="amber"></div><span style="padding-right:14px">Preview ready</span>`,
+    stable: `<div class="ring" style="color:var(--acc);width:40px">${I("tick")}</div><span style="padding:0 16px 0 2px">Stable</span>`,
+    running: `<div class="ring" style="width:40px">${spinner(20)}</div><span style="padding:0 4px">Year ${ST.live.year}</span><div class="ib" style="width:40px">${I("pause", "s18")}</div>`,
+    stale: `<div class="amber"></div><div class="btn pri" style="padding:0 18px 0 12px">${I("play", "s18")}Run</div>`,
   }[state];
-  return `<div class="glass ptop" style="left:16px;width:52px;padding:4px"><div class="ib">${I("folder")}</div></div>
+  return `<div class="glass ptop" style="left:16px"><div class="ib">${I("folder")}</div><div class="ib">${I("globe")}</div></div>
     <div class="glass pcap" style="left:${PW / 2}px">${cap}</div>
     <div class="glass ptop" style="right:16px"><div class="ib ${undo ? "" : "off"}">${I("undo")}</div><div class="ib">${I("panels")}</div></div>`;
 }
@@ -73,23 +68,18 @@ function pLayer(o) {
   let body = "";
   if (o.classes) body = `<div class="swrow" style="padding:0 16px 4px">${o.classes.map((c) => `<span><i style="background:${c.color}"></i>${c.code}</span>`).join("")}</div>`;
   else {
-    const [lo, hi] = o.domain, pos = (v) => ((v - lo) / (hi - lo) * 100).toFixed(2);
-    body = `<div class="ramp" style="background:${o.ramp}"></div><div class="ticks"><span style="left:0;transform:none">${fmt(lo)}</span><span style="left:50%">0</span><span style="left:auto;right:0;transform:none">${fmt(hi)} ${o.unit}</span></div>`;
+    const [lo, hi] = o.domain;
+    body = `<div class="ramp ${o.stale ? "stale" : ""}" style="background:${o.ramp}"></div><div class="ticks"><span style="left:0;transform:none">${fmt(lo)}</span><span style="left:50%">0</span><span style="left:auto;right:0;transform:none">${fmt(hi)} ${o.unit}</span></div>`;
   }
-  if (o.strip) {
-    const s = o.strip;
-    body += `<div class="pstrip"><span class="t">${s.short} · <b>${s.delta}</b>${s.vs === "vs Medium result" ? `<br><span class="sec">${s.vs}</span>` : ""}</span><div class="btn text md">Show change</div><div class="btn text md">Undo</div></div>`;
-  }
-  const right = o.classes ? `<span class="sec" style="margin-left:auto;display:flex;align-items:center;gap:2px;font-size:14px">${o.classes.length} classes${I("right", "s14")}</span>` : "";
-  return `<div class="glass lcard phl" style="left:16px;width:361px"><div class="nm"><span>${o.name}${o.month ? ` <span class="sec">· ${o.month}</span>` : ""}</span>${I("down")}${right}</div>${body}</div>`;
+  const sub = [o.month, o.year ? `year ${o.year}` : ""].filter(Boolean).join(" · ");
+  return `<div class="glass lcard phl" style="left:16px;width:361px"><div class="nm"><span>${o.name}${sub ? ` <span class="sec">· ${sub}</span>` : ""}</span>${I("down")}</div>${body}</div>`;
 }
-// The month bar on top of the sheet: play, the month, a track of 12 ticks, Year, and Before.
-function pMonth(sheetTop, m = 6, before = false) {
+// The month bar on top of the sheet: the month, a track of 12 ticks, and Year.
+function pMonth(sheetTop, m = 6) {
   const x = (i) => (i + .5) / 12 * 100;
-  return `<div class="glass pbar" style="top:${sheetTop - 8 - 52}px"><div class="ib">${I("play", "s18")}</div><div class="mon">${MON[m]}</div>
+  return `<div class="glass pbar" style="top:${sheetTop - 8 - 52}px"><div class="mon" style="margin-left:6px">${MON[m]}</div>
     <div class="track"><div class="ln"></div>${MON.map((_, i) => `<i style="left:${x(i)}%"></i>`).join("")}<b style="left:${x(m)}%"></b></div>
-    <div class="vdiv" style="margin:0 2px"></div><div class="mc y">Year</div><div class="vdiv" style="margin:0 2px"></div>
-    <div class="ib ${before ? "on" : ""}" style="${before ? "color:var(--acc)" : ""}">${I("before")}</div></div>`;
+    <div class="vdiv" style="margin:0 4px"></div><div class="mc y" style="margin-right:4px">Year</div></div>`;
 }
 function pSheet(top, tab, body = "") {
   return `<div class="glass sheet" style="top:${top}px"><div class="grab"></div>
@@ -101,41 +91,40 @@ const S = {};
 const TCARD = (o = {}) => pLayer(Object.assign({ name: "Temperature", month: "July", ramp: RAMP.temp, domain: [-40, 40], unit: "°C" }, o));
 
 S["phone-start"] = () => {
-  const pos = (i) => [16 + (i % 2) * 187, 232 + Math.floor(i / 2) * 234];
+  const pos = (i) => [16 + (i % 2) * 187, 224 + Math.floor(i / 2) * 208];
   let h = pStatus() + `<div class="abs" style="left:16px;top:104px;font:500 34px UI">Worlds</div>
     <div class="abs" style="right:16px;top:100px;display:flex;gap:8px"><div class="ib" style="background:rgba(255,255,255,.1)">${I("sort", "s18")}</div></div>
     <div class="abs" style="left:16px;right:16px;top:160px;height:44px;border-radius:22px;background:rgba(255,255,255,.08);display:flex;align-items:center;gap:8px;padding:0 14px;color:var(--sec)">${I("search", "s18")}Search</div>`;
   const [nx, ny] = pos(0);
   h += `<div class="pcard" style="left:${nx}px;top:${ny}px;background:rgb(34,37,42)"><div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px">
     <div style="width:56px;height:56px;border-radius:28px;background:rgba(255,255,255,.12);display:flex;align-items:center;justify-content:center">${I("plus")}</div>
-    <div>New world…</div><div class="sec" style="font-size:12.5px;text-align:center;line-height:17px">From a heightmap, a Vale<br>project, or the sample world</div></div></div>`;
-  WORLDS.forEach(([n, t, st, text, place, date], i) => {
+    <div>New world…</div></div></div>`;
+  WORLDS.forEach(([n, t, st], i) => {
     const [x, y] = pos(i + 1);
-    h += `<div class="pcard" style="left:${x}px;top:${y}px"><div class="th"><img src="assets/${t}.png"></div><div class="nm">${n}</div><div class="st">${worldStatus(st, text)}</div><div class="dt">${place.replace("iPad", "iPhone")} · ${date}</div></div>`;
+    h += `<div class="pcard" style="left:${x}px;top:${y}px"><div class="th"><img src="assets/${t}.png"></div><div class="nm">${n}${runIcon(st, 14)}</div></div>`;
   });
   return h;
 };
 
 S["phone-explore"] = () => {
   const g = GV(306);
-  return pStatus() + globe("globe-koppen", g, { rim: "koppen" }) + pin(1, g, PIN[0], .85) + probe(0, g, .85) + pTop("stable") +
-    pLayer({ name: "Climate class", classes: LEGEND }) + pMonth(MID) +
-    pSheet(MID, "Point", pointPane(0, 345).replace(/^<div class="ph">[\s\S]*?<\/div><\/div>/, ""));
+  return pStatus() + globe("globe-koppen", g, { rim: "koppen" }) + marker(0, g, .85) + pTop("stable") +
+    pLayer({ name: "Climate class", classes: LEGEND }) + pMonth(MID) + pSheet(MID, "Point", pointBody(345));
 };
 
 S["phone-planet"] = () => {
   const g = GV(306);
-  const rows = [["terrain", "Terrain", `${Math.round(LAND_AT_0 * 100)} % land`], ["star", "Star", "G · like the Sun"], ["orbit", "Orbit", "1.00 AU · 365 days"],
-    ["rotation", "Rotation", `Tilt ${ST.base.tilt}° · 24 h`], ["air", "Air", `CO₂ ${fmt(ST.base.co2)} ppm`], ["moons", "Moons", "1 moon"], ["presets", "Presets", "Earth-like"]];
+  const rows = [["terrain", "Terrain", `${Math.round(LAND_AT_0 * 100)} % land`], ["star", "Star", "G2"], ["orbit", "Orbit", "1.00 AU"],
+    ["rotation", "Rotation", `${ST.base.tilt}°`], ["air", "Air", `${fmt(ST.base.co2)} ppm`], ["moons", "Moons", "1"], ["presets", "Presets", "Earth-like"]];
   return pStatus() + globe("globe-temp-jul", g) + pTop("stable") + TCARD() + pMonth(MID) +
     pSheet(MID, "Planet", rows.map(([i, n, v]) => `<div class="prow"><span style="display:flex;color:var(--mute)">${I(i)}</span><span style="flex:1">${n}</span><span class="v">${v}</span><span class="chev">${I("right", "s16")}</span></div>`).join(""));
 };
 
 S["phone-air"] = () => {
   const g = GV(306);
-  return pStatus() + globe("globe-temp-jul-hot", g) + pTop("preview") + TCARD({ strip: STRIP.co2Live }) + pMonth(MID) +
+  return pStatus() + globe("globe-temp-jul", g, { dim: true }) + pTop("stale") + TCARD({ stale: true }) + pMonth(MID) +
     pSheet(MID, "Planet", `<div style="display:flex;align-items:center;height:44px;padding:0 8px;position:relative"><div class="btn text" style="padding:0 8px">${I("back", "s18")}Planet</div>
-      <div style="position:absolute;left:0;right:0;text-align:center;font:500 16px UI;pointer-events:none">Air</div></div>` + airBody(ST.preview.co2, { compact: true }));
+      <div style="position:absolute;left:0;right:0;text-align:center;font:500 16px UI;pointer-events:none">Air</div></div>` + airBody(ST.edit.co2, { compact: true }));
 };
 
 S["phone-layers"] = () => {
@@ -145,27 +134,14 @@ S["phone-layers"] = () => {
 };
 
 S["phone-run"] = () => {
-  const g = GV(306), L = ST.live;
-  return pStatus() + globe("globe-temp-jul", g) + pTop("settling") + TCARD() + pMonth(MID) +
-    pSheet(MID, "Run", `<div style="padding:0 16px 4px;display:flex;align-items:center;gap:12px"><div style="flex:1"><div class="big">Year ${L.year}</div><div class="sec" style="font-size:14px;margin-top:2px">${L.left} left · ${L.quality}</div></div>
-      <div class="btn plain" style="padding:0 16px 0 12px">${I("pause", "s18")}Pause</div></div>
-      <div class="lbl" style="padding-top:8px">Quality</div>${seg(["Coarse", "Medium", "Fine", "Finest"], "Medium").replace('<div class="">Finest</div>', '<div style="opacity:.4">Finest</div>')}
-      <div class="hint" style="padding:6px 16px 0;font-size:13px">About 4 min to stable. Finest needs more memory.</div>
-      <div class="lbl" style="padding-top:10px">Global mean temperature</div>
-      ${convergence({ data: SETTLE, x0: 1, xmax: 32, xstep: 8, ymin: 8, ymax: 16, ystep: 2, band: ST.base.mean, bandH: .45, proj: [[20, 14.62], [26, 14.67], [32, ST.base.mean]], h: 108, w: 345 })}
-      ${energy(L.absorbed, L.outgoing, "Warming, slowing")}`);
+  const g = GV(306);
+  return pStatus() + globe("globe-temp-jul", g) + pTop("running") + TCARD({ year: ST.live.year }) + pMonth(MID) + pSheet(MID, "Run", runPane(true, 345));
 };
 
 S["phone-collapsed"] = () => {
   const g = GV(446, 361);
-  return pStatus() + globe("globe-koppen", g, { rim: "koppen" }) + pin(1, g, PIN[0]) + probe(0, g) + pTop("stable") +
+  return pStatus() + globe("globe-koppen", g, { rim: "koppen" }) + marker(0, g) + pTop("stable") +
     pLayer({ name: "Climate class", classes: LEGEND }) + pMonth(COLLAPSED) + pSheet(COLLAPSED, "Point");
-};
-
-S["phone-compare"] = () => {
-  const g = GV(482, 361);
-  return pStatus() + wipe("globe-temp-jul", "globe-temp-jul-hot", g, PW / 2 + 16, { y: g.cy + g.d / 2 - 92, before: "Before · 420 ppm", after: "Now · 1,200 ppm" }) +
-    pTop("ready") + TCARD({ strip: STRIP.co2Done }) + pMonth(COLLAPSED, 6, true) + pSheet(COLLAPSED, "Layers");
 };
 
 /* ---------- Router ---------- */
