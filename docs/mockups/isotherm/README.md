@@ -19,6 +19,8 @@ The chrome uses the colors of `ui/pad/theme.rs`. The numbers on the screens agre
 | `gen/sync.py` | Copies the JSON data into `common.js` |
 | `gen/vector.py` | Makes the vector preview of the export form |
 | `render.sh` | Renders the screens to `screens/` |
+| `index.html` | The gallery of the screens, with comments on pins |
+| `serve.py` | Serves the gallery and keeps its comments in `comments.json` |
 
 ## Screens
 
@@ -66,3 +68,13 @@ python3 gen/vector.py .
 ```
 
 `./render.sh pad-run phone-run` renders only the screens that you name.
+
+## Comments
+
+This command serves the gallery on port 8765. Open `http://<host>:8765/`, tap a screen, and tap a place on it to add a comment there.
+
+```sh
+python3 serve.py 8765
+```
+
+A comment has replies, and it can be resolved. The server keeps all comments in `comments.json`. Without the server, the gallery shows the screens with no comments.
