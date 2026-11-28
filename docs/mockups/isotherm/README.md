@@ -12,13 +12,14 @@ The chrome uses the colors of `ui/pad/theme.rs`. The numbers on the screens agre
 | `phone.html` | The iPhone 16 screens in portrait, 393 by 852 points, with the safe area |
 | `desktop.html` | The desktop screens, a Mac window of 1440 by 900 pixels |
 | `common.css`, `common.js` | The theme, the icons, the parts of the chrome, the charts, and the state of the sample world, for the three pages |
-| `assets/` | The globes and the data that `gen/fields.py` makes |
-| `img/` | The 8-bit heightmap of the new world form, and the vector preview of the export form |
+| `assets/` | The globes and the data that `gen/fields.py` makes. Not in git. |
+| `img/` | The 8-bit heightmap of the new world form, and the vector preview of the export form, that `gen/heights.py` and `gen/vector.py` make. Not in git. |
 | `fonts/` | Ubuntu Light and Hack from egui, with their licenses |
 | `gen/fields.py` | Makes the globes, the thumbnails, and the JSON data from `crates/isotherm-app/data/earth.png` |
 | `gen/sync.py` | Copies the JSON data into `common.js` |
+| `gen/heights.py` | Makes the 8-bit heightmap of the new world form |
 | `gen/vector.py` | Makes the vector preview of the export form |
-| `render.sh` | Renders the screens to `screens/` |
+| `render.sh` | Renders the screens to `screens/`. Not in git. |
 | `index.html` | The gallery of the screens, with comments on pins |
 | `serve.py` | Serves the gallery and keeps its comments in `comments.json` |
 
@@ -56,11 +57,12 @@ The part of the URL after `#` chooses the screen. The file in `screens/` has the
 
 ## Build
 
-These commands make the assets and the screens. Run them from this folder. `gen/fields.py` needs Python 3 with numpy and Pillow, and it takes about two minutes. `render.sh` needs Google Chrome.
+The pictures are not in git. Before you open a page or the gallery, run these commands from this folder to make them. `gen/fields.py` needs Python 3 with numpy and Pillow, and it takes about two minutes. `render.sh` needs Google Chrome.
 
 ```sh
 python3 gen/fields.py
 python3 gen/sync.py
+python3 gen/heights.py .
 python3 gen/vector.py .
 ./render.sh
 ```
