@@ -1111,6 +1111,7 @@ impl GpuHeightmap {
                 | Mode::Hotspot
                 | Mode::Plateau
                 | Mode::Trench
+                | Mode::Scarp
         ) {
             // These stamps change nothing, so they need no pass.
             let same = plans.iter().take_while(|plan| plan.stamp.mode == mode);
@@ -1189,7 +1190,8 @@ impl GpuHeightmap {
                     | Mode::Margin
                     | Mode::Hotspot
                     | Mode::Plateau
-                    | Mode::Trench => 5,
+                    | Mode::Trench
+                    | Mode::Scarp => 5,
                     Mode::Weather => 6,
                     Mode::Warp => 7,
                     Mode::Ridge => 8,
