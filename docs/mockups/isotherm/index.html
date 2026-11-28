@@ -19,7 +19,7 @@ h2 { margin: 32px 32px 12px; font-weight: 600; font-size: 20px; }
 .grid { display: grid; gap: 22px; padding: 0 32px; grid-template-columns: repeat(auto-fill, minmax(var(--w), 1fr)); }
 figure { margin: 0; background: #1a1d21; border-radius: 16px; overflow: hidden; }
 .shot { position: relative; cursor: zoom-in; }
-.shot img { width: 100%; display: block; }
+.shot img { width: 100%; height: auto; display: block; }
 figcaption { padding: 10px 14px 14px; color: #d8dce2; }
 figcaption b { display: block; font-weight: 600; color: #e7e9ec; font-family: ui-monospace, monospace; font-size: 13px; }
 figcaption .count { float: right; color: #fad898; font-size: 13px; }
@@ -35,7 +35,8 @@ figcaption .count { float: right; color: #fad898; font-size: 13px; }
 #viewer { position: fixed; inset: 0; background: rgba(8,9,10,.96); display: none; z-index: 9; }
 #viewer.open { display: grid; grid-template-columns: 1fr 360px; }
 #stage { position: relative; display: flex; align-items: center; justify-content: center; overflow: hidden; padding: 56px 16px 16px; }
-#frame { position: relative; cursor: crosshair; }
+#frame { position: relative; cursor: crosshair; touch-action: manipulation; }
+#viewer { overscroll-behavior: contain; }
 #frame img { display: block; max-width: 100%; max-height: calc(100vh - 72px); user-select: none; -webkit-user-drag: none; }
 #bar { position: absolute; top: 8px; left: 16px; right: 16px; display: flex; gap: 8px; align-items: center; }
 #bar .title { font-family: ui-monospace, monospace; margin: 0 8px; }
@@ -96,6 +97,8 @@ const GROUPS = [["iPad", "ipad", s => s === "anatomy" || s.startsWith("pad-"), "
                 ["iPhone", "iphone", s => s.startsWith("phone-"), "250px"],
                 ["Desktop", "desktop", s => s.startsWith("desk-"), "640px"]];
 const ORDER = SCREENS.map(s => s[0]);
+// The size of each picture, so the gallery keeps its layout while the pictures load.
+const SIZE = s => s.startsWith("phone-") ? 'width="1179" height="2556"' : s.startsWith("desk-") ? 'width="2880" height="1800"' : 'width="2388" height="1668"';
 const DESC = Object.fromEntries(SCREENS);
 let comments = [], online = true, current = null, focus = null, draft = null;
 const $ = id => document.getElementById(id);
@@ -111,14 +114,21 @@ function pinHTML(c, extra = "") {
   return `<div class="pin ${c.resolved ? "resolved" : ""} ${extra}" data-id="${c.id}" style="left:${c.x * 100}%;top:${c.y * 100}%"><span>${c.n}</span></div>`;
 }
 
-function renderGrid() {
+// The gallery is built once. A change to the comments updates only the pins and the counts, so the page does not move.
+function buildGrid() {
   $("groups").innerHTML = GROUPS.map(([name, id, test, w]) => `<h2 id="${id}">${name}</h2><div class="grid" style="--w:${w}">` +
-    ORDER.filter(test).map(s => {
-      const list = forScreen(s), open = list.filter(c => !c.resolved).length;
-      return `<figure><div class="shot" data-s="${s}"><img loading="lazy" src="screens/${s}.png" alt="${s}">${visible(list).map(c => pinHTML(c)).join("")}</div>
-        <figcaption>${open ? `<span class="count">${open} open</span>` : ""}<b>${s}</b>${esc(DESC[s])}</figcaption></figure>`;
-    }).join("") + "</div>").join("");
+    ORDER.filter(test).map(s => `<figure><div class="shot" data-s="${s}"><img loading="lazy" src="screens/${s}.png" alt="${s}" ${SIZE(s)}></div>
+        <figcaption><span class="count" data-s="${s}"></span><b>${s}</b>${esc(DESC[s])}</figcaption></figure>`).join("") + "</div>").join("");
   document.querySelectorAll(".shot").forEach(el => el.onclick = () => openViewer(el.dataset.s));
+}
+function renderGrid() {
+  document.querySelectorAll(".shot").forEach(el => {
+    const list = forScreen(el.dataset.s);
+    el.querySelectorAll(".pin").forEach(p => p.remove());
+    el.insertAdjacentHTML("beforeend", visible(list).map(c => pinHTML(c)).join(""));
+    const open = list.filter(c => !c.resolved).length;
+    document.querySelector(`.count[data-s="${el.dataset.s}"]`).textContent = open ? `${open} open` : "";
+  });
   const open = comments.filter(c => !c.resolved).length;
   $("total").textContent = comments.length ? `${open} open · ${comments.length - open} resolved` : "";
 }
@@ -156,7 +166,7 @@ function renderViewer() {
   });
   $("side").querySelectorAll("button[data-act]").forEach(b => b.onclick = () => act(b.dataset.act, b.closest(".thread")));
   if (draft) {
-    $("draftText").focus();
+    $("draftText").focus({preventScroll: true});
     $("saveDraft").onclick = saveDraft;
     $("cancelDraft").onclick = () => { draft = null; renderViewer(); };
     $("draftText").onkeydown = e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) saveDraft(); };
@@ -168,17 +178,26 @@ async function api(path, body) {
   if (!r.ok) throw new Error(await r.text());
   return r.json();
 }
-async function refresh() {
-  try { comments = await api("/api/comments"); online = true; } catch { online = false; }
+let lastData = null;
+async function refresh(force = false) {
+  let data = null;
+  try { data = await api("/api/comments"); online = true; } catch { online = false; }
   $("offline").style.display = online ? "none" : "inline";
-  renderGrid(); renderViewer();
+  const key = JSON.stringify(data);
+  if (!force && key === lastData) return;
+  lastData = key;
+  if (data) comments = data;
+  renderGrid();
+  // A draft or a reply in progress keeps its place: the side panel renders again only when it has no text in it.
+  const busy = draft || [...document.querySelectorAll("#side textarea")].some(t => t.value.trim());
+  if (!busy) renderViewer();
 }
 async function saveDraft() {
   const text = $("draftText").value.trim();
-  if (!text) return $("draftText").focus();
+  if (!text) return $("draftText").focus({preventScroll: true});
   if ($("draftAuthor") && $("draftAuthor").value.trim()) localStorage.setItem("iso-author", $("draftAuthor").value.trim());
   const c = await api("/api/comments", {screen: current, x: draft.x, y: draft.y, text, author: author() || "Anonymous"});
-  draft = null; focus = c.id; await refresh();
+  draft = null; focus = c.id; await refresh(true);
 }
 async function act(kind, thread) {
   const id = thread.dataset.id, c = comments.find(c => c.id === id);
@@ -191,17 +210,18 @@ async function act(kind, thread) {
   } else if (kind === "delete" && confirm("Delete this comment and its replies?")) {
     await api(`/api/comments/${id}`, {delete: true}); focus = null;
   }
-  await refresh();
+  await refresh(true);
 }
 
 function openViewer(s) {
   current = s; focus = null; draft = null;
   $("vimg").src = `screens/${s}.png`;
   $("viewer").classList.add("open");
+  document.body.style.overflow = "hidden";
   history.replaceState(null, "", `#screen=${s}`);
   renderViewer();
 }
-function closeViewer() { current = null; draft = null; $("viewer").classList.remove("open"); history.replaceState(null, "", location.pathname); }
+function closeViewer() { current = null; draft = null; $("viewer").classList.remove("open"); document.body.style.overflow = ""; history.replaceState(null, "", location.pathname); }
 function step(d) { openViewer(ORDER[(ORDER.indexOf(current) + d + ORDER.length) % ORDER.length]); }
 
 $("vimg").onclick = e => {
@@ -221,6 +241,7 @@ document.addEventListener("keydown", e => {
   if (e.key === "ArrowRight") step(1);
 });
 setInterval(() => { if (!document.querySelector("textarea:focus, input:focus")) refresh(); }, 15000);
-refresh().then(() => { const m = location.hash.match(/screen=([\w-]+)/); if (m && DESC[m[1]]) openViewer(m[1]); });
+buildGrid();
+refresh(true).then(() => { const m = location.hash.match(/screen=([\w-]+)/); if (m && DESC[m[1]]) openViewer(m[1]); });
 </script>
 </body></html>
