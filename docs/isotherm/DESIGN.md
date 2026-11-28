@@ -159,7 +159,7 @@ At the end of tier 2, the model gives the outputs that the Köppen classes need,
 - A two-layer shallow-water model of the atmosphere on the GPU, in place of the diagnostic winds.
 - A deep ocean with a few layers and an overturning circulation, as an experimental option.
 - Tides from the moons and the star, over the bathymetry.
-- A runaway test: the energy flow view shows whether the planet is in balance, warming, cooling, or in a runaway greenhouse.
+- A runaway test: the energy balance of the Run panel shows whether the planet is in balance, warming, cooling, or in a runaway greenhouse.
 
 ### Correctness
 
@@ -237,26 +237,92 @@ An export to Vale writes the class maps and the rivers as vector layers and the 
 
 ## The app
 
-The UI follows the rules of Vale: iPad first, touch-size controls, the theme of `ui/pad`, and the desktop layout from the same panels.
+The UI follows the rules of Vale: iPad first, touch-size controls, the theme of `ui/pad`, and the desktop layout from the same panels. The mockups are in `docs/mockups/isotherm`.
 
-| Workspace | Content |
+### Layout
+
+A world opens in one workspace. The canvas is the globe or the flat map. The inputs are at the left, the result is in the middle, and the details of the result are at the right, so a change to a setting shows on the globe with no switch of workspace.
+
+| Place | Content |
 | --- | --- |
-| Worlds | The start screen, with a picture of each world, as in Vale |
-| Terrain | Import of the heightmap, the heights of black and white, and the sea level slider |
-| Planet | Star, orbit, rotation, atmosphere, and moons, with presets that we design |
-| Simulate | Run, pause, speed, the year counter, the energy flow chart, and the quality setting |
-| Explore | The output layers, the month slider, contours, the readout, and the habitability profile |
-| Export | GeoJSON, GeoPackage, GeoTIFF, PNG maps and posters, animations, and the Vale project |
+| Top row, left | The world menu card: the Worlds button, and the world name with the world menu ("Export…", "Rename…", "Duplicate", "World file info") |
+| Top row, center | The run capsule |
+| Top row, right | The actions card: Globe and Flat, undo, redo, the Dock button, and the Panels button |
+| Left edge | The section rail, 64 points wide, in the place of the tool column of Vale. Its cells are Terrain, Star, Orbit, Rotation, Air, and Moons, and below a divider, Presets. Each cell has an icon and a label. |
+| Right edge | The dock of Vale, with the panels Layers, Point, and Run, in that order |
+| Canvas, top right | The layer card: the layer, the month, the ramp and its unit, and the change strip |
+| Canvas, bottom center | The month bar |
 
-### The terrain
+The start screen, Worlds, is as in Vale. "New world…" opens a form with three sources: a heightmap image, a Vale project, and a sample world.
 
-A world has one heightmap that holds the land and the sea floor. A grey or color image of 8 or 16 bits has no units, so the import asks for the heights of black and of white, with defaults of −8,000 m and 8,000 m. A GeoTIFF with samples in meters keeps its heights. A Vale project file shows its height layers, and you pick one. A project with one height layer needs no pick. The sea level slider runs from the height of black to the height of white, and the globe shows the new coast while you drag. One drag is one undo step.
+The parts that come from `vale-shell` are the world menu card, the actions card, the dock, the Panels menu, the frame and the cells of the tool column, the glass cards, menus, popovers, forms, and toasts, the bottom sheet, and the controls.
 
-The world file is a GeoPackage that only Isotherm writes. It holds the planet record, the tiles of the heightmap, the range in meters, the sea level, and the undo log. Isotherm refuses a Vale project as a world file.
+### Sections
 
-The Terrain workspace and the Explore workspace have a view card with a Globe and Flat switch and a projection list from `vale-sphere`. The layouts are those of Vale. At 600 points and wider, the panel is a card at the left. Below 600 points, the panel is a bottom sheet. A tap or a drag on the header of the sheet collapses it to the title of the workspace, and a second tap or a drag up opens it again.
+A tap on a cell of the rail opens the card of its section at the right of the rail. The card stays open while you look at the globe. A tap on the same cell closes it, and a tap on another cell swaps it. The globe does not move when a card opens. Each card has a hint of one sentence, and each control shows the Earth value as a tick. A cell has a small dot when its section differs from Earth.
 
-On iOS, the app saves the state of the model to the world file when the app leaves the foreground. The system stops the frames in the background, and the run continues when the app comes back. A pause also saves the run, and so does the end of the app on the desktop. A change to the planet, the terrain, or the sea level deletes the run. While a run exists, the app asks before such a change, and an undo or a redo also asks. A tidally locked planet has a sidereal day equal to its orbital period, and it stays locked when its distance or its star changes. The quality setting offers only the grids that fit, as the section "Grid, time step, and memory" says.
+| Section | Content |
+| --- | --- |
+| Terrain | The sea level on a histogram of the area at each height, with the share of land. The source file, "Replace heightmap…", and the heights of black and white. |
+| Star | The type, the temperature, the luminosity, and a second star |
+| Orbit | A figure of the orbit and the habitable zone, the distance, the eccentricity, and the month of the closest approach |
+| Rotation | A figure of the tilt, the tilt, the day length, and the lock: free, tidally locked, or 3:2 resonance |
+| Air | Humidity (Drier, Earth-like, Wetter), the surface pressure, CO2, CH4, and the greenhouse warming in °C |
+| Moons | The moons, with mass and distance |
+| Presets | Tiles of presets, each with a picture of this world in its climate, and a list of the facts that follow from the settings, as differences from Earth |
+
+A preset changes the star, the orbit, the rotation, and the air. It does not change the terrain or the sea level. A preset is one undo step.
+
+### Run
+
+The run capsule shows the state of the run, a ring of progress, and the time left. A tap on its text shows the Run panel.
+
+| State | Capsule |
+| --- | --- |
+| No run | "Run climate" |
+| Preview | "Preview · year 6", and the time left |
+| Running | "Year 14", and the time left |
+| Stable | A check mark and "Stable · 32 years" |
+| Paused | "Paused · year 14". On iOS in the background: "Paused · resumes when you return". |
+| Preview ready | An amber dot, "Preview ready", and "Run full result". A coarse preview is done, and a finer result is out of date. |
+| Settings changed | An amber dot and "Run again". Previews are off. |
+| Runaway | "Runaway greenhouse · year 9". The run stops. This is a result, not an error. |
+| Failed | "Run failed" and "Restart" |
+
+These rules apply to the run:
+
+- A run stops when the yearly global mean temperature changes by less than 0.05 K for 3 years.
+- With "Update while editing" on, a coarse preview starts 0.4 s after the last change to a control. It starts from the state of the last run, and the globe updates at the end of each model year.
+- "Run again" and a run at a finer quality start from a fixed initial state, so the result does not depend on the order of the edits.
+- A coarse preview does not replace a finer stable result.
+- The world file keeps the last 6 stable results, by a hash of the settings and the quality. Undo, redo, a preset, or a row of "Recent results" in the Run panel restores a kept result at once.
+- When a new run starts, the last stable result becomes the result "Before". The Before button of the month bar shows a before and after split on the globe. The layer "Change from before" shows the difference.
+- After each edit, the layer card shows the change strip: the change to the setting, the change to the global mean, "Show change", and "Undo".
+
+The Run panel holds the state, the quality with the time to a stable result on this device, "Update while editing", "Stop when stable", a chart of the global mean temperature of each year, the energy balance with a sentence that explains it, Pause, Restart, and "Recent results". A grid that does not fit in memory is off and says "Needs more memory".
+
+### Climate panels
+
+- Layers: the outputs in groups, with one choice, and the overlays as switches. The app hides an output that the model of the build cannot make.
+- Point: a tap on the globe places the probe. The panel shows the place, the climate class, a climograph of the monthly temperature and precipitation, and "Why this climate", a list of the causes that the app can compute, each with its effect. "Pin place" keeps the probe, up to 4 places.
+
+### Terrain and world file
+
+A world has one heightmap that holds the land and the sea floor. A grey or color image of 8 or 16 bits has no units, so the import asks for the lowest height, of black, and the highest height, of white, with defaults of −8,000 m and 8,000 m. An 8-bit image shows a warning that the heights can show steps. A GeoTIFF with samples in meters keeps its heights. A Vale project file shows its height layers, and you pick one. A project with one height layer needs no pick. The sea level slider runs from the height of black to the height of white, and the globe shows the new coast while you drag. One drag is one undo step.
+
+The world file is a GeoPackage that only Isotherm writes. It holds the planet record, the tiles of the heightmap, the range in meters, the sea level, the kept results, and the undo log. Isotherm refuses a Vale project as a world file.
+
+On iOS, the app saves the state of the model to the world file when the app leaves the foreground. The system stops the frames in the background, and the run continues when the app comes back. A pause also saves the run, and so does the end of the app on the desktop. The quality setting offers only the grids that fit, as the section "Grid, time step, and memory" says.
+
+### Export
+
+"Export…" in the world menu opens the export form, as in Vale. The form shows the state of the result, and it says "Run again first" if the result is out of date. It holds the layers, the format with a line that explains each format, the months, and the options of the format with their units. A preview shows the first layer in the chosen format.
+
+### Compact and desktop layouts
+
+Below 600 points, the dock is a bottom sheet with the tabs Planet, Layers, Point, and Run. The Planet tab lists the sections, and a row pushes the page of its section. The top row holds the Worlds button, a run button with the ring, undo, and the Panels button. The layer card is a slim card below the top row, and the month bar is above the sheet.
+
+The desktop layout follows the section "Desktop layout" of the Vale design. The title bar holds the world name and the run capsule. The section rail and its card are at the left, and the dock is a column at the right. The status bar shows the value under the pointer.
 
 Headless commands run the same crates as the app, as in Vale:
 
