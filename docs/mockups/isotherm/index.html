@@ -21,6 +21,7 @@ h2 { margin: 28px 16px 12px; font-weight: 600; font-size: 20px; scroll-margin-to
 .grid { display: grid; gap: 20px; padding: 0 16px; grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--w)), 1fr)); align-items: start; }
 figure { margin: 0; background: #1a1d21; border-radius: 16px; overflow: hidden; scroll-margin-top: 64px; }
 .shot { position: relative; cursor: crosshair; touch-action: manipulation; }
+.shot .gone { aspect-ratio: 3 / 2; background: repeating-linear-gradient(135deg, #22262b 0 8px, #1a1d21 8px 16px); }
 .shot img { width: 100%; height: auto; display: block; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 figcaption { padding: 10px 14px 4px; color: #d8dce2; }
 figcaption b { display: block; font-weight: 600; color: #e7e9ec; font-family: ui-monospace, monospace; font-size: 13px; }
@@ -52,7 +53,7 @@ input.name { margin-top: 6px; }
 @media (max-width: 520px) { #total { display: none; } nav { gap: 4px 14px; } }
 </style></head><body>
 <nav>
-  <a href="#ipad">iPad</a><a href="#iphone">iPhone</a><a href="#desktop">Desktop</a>
+  <a href="#ipad">iPad</a><a href="#iphone">iPhone</a><a href="#desktop">Desktop</a><a href="#removed">Removed</a>
   <span class="sp"></span>
   <span id="offline">Comments need serve.py.</span>
   <span id="total" class="meta"></span>
@@ -66,10 +67,14 @@ input.name { margin-top: 6px; }
 <div id="groups"></div>
 <div style="height:48px"></div>
 <script>
-const SCREENS = [["anatomy", "The parts of the layout, with labels"], ["pad-start", "The start screen with the world cards and the run state of each world"], ["pad-new-world", "The heights step of the new world form, with an 8-bit image and the sea level"], ["pad-empty", "A new world with no run"], ["pad-preview", "The Air card with CO2 changed, a preview in progress, the change strip, and the Run panel with the recent results"], ["pad-stable", "The climate classes, the probe and a pin, and the Point panel with the climograph and \"Why this climate\""], ["pad-layers", "The Layers panel and the graticule"], ["pad-compare", "The before and after split, with \"Preview ready\""], ["pad-change", "The layer \"Change from before\""], ["pad-orbit", "The Orbit card with the figure of the orbit"], ["pad-presets", "The Presets card after a tap on Arid"], ["pad-run", "The Run panel during a Medium run"], ["pad-stale", "Settings changed with previews off"], ["pad-picker", "The layer picker of the layer card, with the dock closed"], ["pad-export", "The export form with GeoJSON"], ["phone-start", "The start screen"], ["phone-explore", "The climate classes, and the Point tab with the climograph"], ["phone-planet", "The Planet tab with the sections"], ["phone-air", "The Air page, with a preview in progress"], ["phone-layers", "The Layers tab"], ["phone-run", "The Run tab"], ["phone-collapsed", "The sheet collapsed to its tabs, with a large globe"], ["phone-compare", "The before and after split"], ["desk-start", "The start screen with the sidebar"], ["desk-explore", "The climate classes, the Point tab, and the value under the pointer"], ["desk-preview", "The Air card and a preview in progress"], ["desk-export", "The export form as a sheet"]];
-const GROUPS = [["iPad", "ipad", s => s === "anatomy" || s.startsWith("pad-"), "520px"],
-                ["iPhone", "iphone", s => s.startsWith("phone-"), "240px"],
-                ["Desktop", "desktop", s => s.startsWith("desk-"), "560px"]];
+const SCREENS = [["anatomy", "The parts of the layout, with labels"], ["pad-start", "The start screen"], ["pad-new-world", "The heights step of the new world form"], ["pad-empty", "A new world with no run"], ["pad-edit", "The Air card with CO2 changed, and the result out of date"], ["pad-run", "A Medium run in progress, and the Run panel"], ["pad-stable", "The climate classes, the point marker, and the Point panel"], ["pad-layers", "The Layers panel and the graticule"], ["pad-view", "The view popover"], ["pad-panels", "The Panels menu"], ["pad-orbit", "The Orbit card"], ["pad-presets", "The Presets card after a tap on Arid"], ["pad-picker", "The layer picker of the layer card, with the dock closed"], ["pad-export", "The export form with GeoJSON"], ["phone-start", "The start screen"], ["phone-explore", "The climate classes, and the Point tab"], ["phone-planet", "The Planet tab"], ["phone-air", "The Air page, with the result out of date"], ["phone-layers", "The Layers tab"], ["phone-run", "A run in progress, and the Run tab"], ["phone-collapsed", "The sheet collapsed to its tabs"], ["desk-start", "The start screen with the sidebar"], ["desk-explore", "The climate classes, the Point tab, and the value under the pointer"], ["desk-edit", "The Air card, the result out of date, and the Run tab"], ["desk-export", "The export form as a sheet"], ["pad-preview", "Removed. Its comments stay here."], ["pad-compare", "Removed. Its comments stay here."], ["pad-change", "Removed. Its comments stay here."], ["pad-stale", "Removed. Its comments stay here."], ["phone-compare", "Removed. Its comments stay here."], ["desk-preview", "Removed. Its comments stay here."]];
+// Screens that the revision removed. The gallery keeps their comments, with no picture.
+const REMOVED = ["pad-preview", "pad-compare", "pad-change", "pad-stale", "phone-compare", "desk-preview"];
+const LIVE = s => !REMOVED.includes(s);
+const GROUPS = [["iPad", "ipad", s => LIVE(s) && (s === "anatomy" || s.startsWith("pad-")), "520px"],
+                ["iPhone", "iphone", s => LIVE(s) && s.startsWith("phone-"), "240px"],
+                ["Desktop", "desktop", s => LIVE(s) && s.startsWith("desk-"), "560px"],
+                ["Removed", "removed", s => !LIVE(s), "320px"]];
 const ORDER = SCREENS.map(s => s[0]);
 const DESC = Object.fromEntries(SCREENS);
 // The size of each picture, so the page keeps its layout while the pictures load.
@@ -90,7 +95,7 @@ function pinHTML(c, extra = "") {
 // The page is built once. A change renders only the pins and the comments of one card.
 function build() {
   $("groups").innerHTML = GROUPS.map(([name, id, test, w]) => `<h2 id="${id}">${name}</h2><div class="grid" style="--w:${w}">` +
-    ORDER.filter(test).map(s => `<figure id="s-${s}" data-s="${s}"><div class="shot"><img loading="lazy" src="screens/${s}.png" alt="${s}" ${SIZE(s)}></div>
+    ORDER.filter(test).map(s => `<figure id="s-${s}" data-s="${s}"><div class="shot">${LIVE(s) ? `<img loading="lazy" src="screens/${s}.png" alt="${s}" ${SIZE(s)}>` : '<div class="gone"></div>'}</div>
       <figcaption><span class="count"></span><b>${s}</b>${esc(DESC[s])}</figcaption><div class="threads"></div></figure>`).join("") + "</div>").join("");
   document.querySelectorAll("figure .shot img").forEach(img => img.addEventListener("click", e => {
     if (!online) return;
