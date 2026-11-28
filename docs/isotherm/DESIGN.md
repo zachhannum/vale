@@ -108,7 +108,7 @@ The model runs on a cube-sphere grid. A cube sphere is a cube whose six faces ar
 
 The quality setting gives the number of cells on each face of the grid: 32 (Coarse), 64 (Medium), 128 (Fine), or 256 (Finest). A new run uses 32, the grid of the live view. A larger grid is for a final run, which takes longer.
 
-A year has 360 steps, and a month has 30 steps. The time step is the orbital period divided by 360, so a step of the Earth is about 1.01 days. The step is implicit, so it is stable at each grid size and on each orbit. The speed setting changes only the number of steps in each frame. A slow device thus takes longer but gets the same result.
+A year has 360 steps, and a month has 30 steps. The time step is the orbital period divided by 360, so a step of the Earth is about 1.01 days. The step is implicit, so it is stable at each grid size and on each orbit. The run has no speed setting. It steps as fast as the device allows, and the frame rate changes only the number of steps in each frame. A slow device thus takes longer but gets the same result.
 
 In this version, the CPU version of `isotherm-sim` runs the model on a worker thread. A model year takes about 1.4 s at 32 and 9.8 s at 64 on a desktop CPU. The quality setting offers grids up to 64 on iOS and up to 128 on the desktop. The grids of 128 and 256 on a device need the full step on the GPU, which is later work.
 
@@ -295,7 +295,7 @@ The run capsule is the only run control. A tap on its text opens the Run panel. 
 These rules apply to the run:
 
 - A run stops when the yearly global mean temperature changes by less than 0.05 K for 3 years.
-- A world keeps one run. A change to a setting makes its result out of date. The globe then dims, and the ramp of the legend has stripes. The result stays until the next run replaces it.
+- A world keeps one run. A change to a setting makes its result out of date. The globe then dims, and the ramp of the legend has stripes. The result stays until the next run replaces it. When an undo or a redo brings back the settings of the run, the result is current again.
 - A run starts from a fixed initial state, so the result does not depend on the order of the edits.
 - The month bar selects one of 13 maps of the result: the mean of each month, and the annual mean. It is a control of the view, not of the run. It always works, also during a run. During a run, the globe shows the chosen month of the last finished model year and updates at the end of each model year, and the legend reads "Temperature · July · year 14". A stable result shows the mean of each month over the last years of the run.
 
