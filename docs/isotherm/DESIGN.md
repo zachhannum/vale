@@ -313,7 +313,7 @@ A world has one heightmap that holds the land and the sea floor. A grey or color
 
 The world file is a GeoPackage that only Isotherm writes. It holds the planet record, the tiles of the heightmap, the range in meters, the sea level, the result of the run, and the undo log. Isotherm refuses a Vale project as a world file.
 
-On iOS, the app saves the state of the model to the world file when the app leaves the foreground. The system stops the frames in the background, and the run continues when the app comes back. A pause also saves the run, and so does the end of the app on the desktop. The quality setting offers only the grids that fit, as the section "Grid, time step, and memory" says.
+On iOS, the app saves the state of the model to the world file when the app leaves the foreground. The system stops the frames in the background, and the run continues when the app comes back. A pause also saves the run, and so does the end of the app on the desktop. A tidally locked planet has a sidereal day equal to its orbital period, and it stays locked when its distance or its star changes. The quality setting offers only the grids that fit, as the section "Grid, time step, and memory" says.
 
 ### Export
 
