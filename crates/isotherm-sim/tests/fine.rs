@@ -96,6 +96,7 @@ fn the_fine_cover_keeps_the_cover_of_each_cell() {
 }
 
 #[test]
+#[ignore = "manual"]
 fn manual_time_of_the_fine_values_of_the_largest_terrain() {
     let texels = 2048;
     let mut world = World::flat("Test", Planet::earth(), texels);
@@ -115,5 +116,38 @@ fn manual_time_of_the_fine_values_of_the_largest_terrain() {
             start.elapsed(),
             t.len().min(c.len())
         );
+    }
+}
+
+#[test]
+fn the_value_at_a_place_is_the_value_of_its_texel() {
+    // Land on a band of each face, with peaks, so that the coasts cross the
+    // face edges.
+    let world = world(|face, x, y| {
+        if (x + 2 * y + face) % 11 < 5 {
+            ((x * y) % 7) as f64 * 400.0
+        } else {
+            -500.0
+        }
+    });
+    let grid = Grid::new(N);
+    let fine = Fine::new(&world, &grid, lapse());
+    let lat = |i: usize| grid.lat_lon(i).0.to_degrees() as f32;
+    let field: Vec<f32> = (0..grid.len()).map(|i| 25.0 - 0.6 * lat(i).abs()).collect();
+    let cover: Vec<f32> = (0..grid.len())
+        .map(|i| ((lat(i).abs() - 20.0) / 50.0).clamp(0.0, 1.0))
+        .collect();
+    let t = fine.temperature(&field, |v| v);
+    let c = fine.cover(&field, &cover, |v| v);
+    let heights = &world.terrain.heights;
+    for face in 0..6 {
+        for y in 0..TEXELS {
+            for x in 0..TEXELS {
+                let d = heights.texel_dir(face, x, y);
+                let k = (face * TEXELS + y) * TEXELS + x;
+                assert!((fine.temperature_at(&field, d) - t[k]).abs() < 1e-3);
+                assert!((fine.cover_at(&field, &cover, d) - c[k]).abs() < 1e-3);
+            }
+        }
     }
 }

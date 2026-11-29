@@ -1,7 +1,7 @@
 //! The outputs at the resolution of the terrain. The model gives each
 //! output on its grid. A fine texel takes the temperature at sea level
-//! between the cells of its kind, land or sea, less the lapse rate times its
-//! height. The ice and snow cover of a cell goes to its coldest texels.
+//! from a cubic B-spline over the cells of its kind, land or sea, less the
+//! lapse rate times its height. The ice and snow cover of a cell goes to its coldest texels.
 //! `docs/isotherm/SCIENCE.md` gives the rules under "Lapse rate" and "Snow,
 //! ice, and albedo feedback".
 
@@ -35,17 +35,36 @@ pub struct Fine {
     lapse: f32,
     land: Vec<bool>,
     height_m: Vec<f32>,
-    /// The cell at each place `(i + 1, j + 1)` of each face, with `i` and
-    /// `j` from −1 to `n`. A place past the face edge gives the cell of the
-    /// next face there.
+    /// The cell at each place `(i + MARGIN, j + MARGIN)` of each face,
+    /// with `i` and `j` from `−MARGIN` to `n + MARGIN − 1`. A place past the
+    /// face edge gives the cell of the next face there.
     cells: Vec<u32>,
-    /// The first of the two cells and the weight of the second, for each
-    /// column or row of fine texels.
-    axis: Vec<(i32, f32)>,
+    /// The first of the four cells of the spline and the weight of each,
+    /// for each column or row of fine texels.
+    axis: Vec<(i32, [f32; 4])>,
 }
 
+/// The weight of the corners of the kind of a texel above which they alone
+/// give its value.
+const OWN_KIND: f32 = 0.05;
+/// The places past each face edge in the table of cells.
+const MARGIN: usize = 2;
+
 /// The cells around a place, with the weight of each.
-type Corners = [(usize, f32); 4];
+type Corners = [(usize, f32); 16];
+
+/// The weights of the uniform cubic B-spline at the cells `i − 1` to
+/// `i + 2`, for a place at `i + t`.
+fn spline(t: f32) -> [f32; 4] {
+    let (t2, t3) = (t * t, t * t * t);
+    let u = 1.0 - t;
+    [
+        u * u * u / 6.0,
+        (3.0 * t3 - 6.0 * t2 + 4.0) / 6.0,
+        (-3.0 * t3 + 3.0 * t2 + 3.0 * t + 1.0) / 6.0,
+        t3 / 6.0,
+    ]
+}
 
 impl Fine {
     /// The tables of `world` and `grid`, with the lapse rate in K/m. The
@@ -58,10 +77,11 @@ impl Fine {
         let face_size = terrain_face_size.max(n);
         let flat =
             |i: isize| ((i as f64 + 0.5) / n as f64 * 2.0 - 1.0) * std::f64::consts::FRAC_PI_4;
-        let mut cells = Vec::with_capacity(FACES * (n + 2) * (n + 2));
+        let (lo, hi) = (-(MARGIN as isize), (n + MARGIN) as isize);
+        let mut cells = Vec::with_capacity(FACES * (n + 2 * MARGIN) * (n + 2 * MARGIN));
         for face in 0..FACES {
-            for j in -1..=n as isize {
-                for i in -1..=n as isize {
+            for j in lo..hi {
+                for i in lo..hi {
                     let inside = |k: isize| (0..n as isize).contains(&k);
                     let cell = if inside(i) && inside(j) {
                         grid.index(face, i as usize, j as usize)
@@ -76,7 +96,7 @@ impl Fine {
             .map(|t| {
                 let c = (t as f64 + 0.5) * n as f64 / face_size as f64 - 0.5;
                 let i0 = c.floor();
-                (i0 as i32, (c - i0) as f32)
+                (i0 as i32, spline((c - i0) as f32))
             })
             .collect();
         let t = &world.terrain;
@@ -131,7 +151,7 @@ impl Fine {
         (self.land.capacity()
             + self.height_m.capacity() * 4
             + self.cells.capacity() * 4
-            + self.axis.capacity() * size_of::<(i32, f32)>()
+            + self.axis.capacity() * size_of::<(i32, [f32; 4])>()
             + self.levels.capacity() * 2) as u64
     }
 
@@ -139,7 +159,7 @@ impl Fine {
     /// of the terrain.
     pub fn grid_bytes(n: usize) -> u64 {
         let cells = (FACES * n * n) as u64;
-        let places = (FACES * (n + 2) * (n + 2)) as u64;
+        let places = (FACES * (n + 2 * MARGIN) * (n + 2 * MARGIN)) as u64;
         cells * (1 + 4) + places * 4
     }
 
@@ -147,7 +167,7 @@ impl Fine {
     /// the axis table of its fine texels.
     pub fn terrain_bytes(face_size: usize) -> u64 {
         let texels = (FACES * face_size * face_size) as u64;
-        texels * 2 + face_size as u64 * size_of::<(i32, f32)>() as u64
+        texels * 2 + face_size as u64 * size_of::<(i32, [f32; 4])>() as u64
     }
 
     /// The fine texel of a direction.
@@ -184,38 +204,84 @@ impl Fine {
         t * self.terrain_face_size / self.face_size
     }
 
-    /// The four cells around a fine texel, with the bilinear weights of
-    /// their centers.
+    /// The 4 by 4 cells around a fine texel, with the weights of the cubic
+    /// B-spline on their centers.
     fn corners(&self, face: usize, x: usize, y: usize) -> Corners {
-        let (i, fx) = self.axis[x];
-        let (j, fy) = self.axis[y];
-        let w = self.n + 2;
+        let (i, wx) = self.axis[x];
+        let (j, wy) = self.axis[y];
+        let w = self.n + 2 * MARGIN;
         let base = face * w * w;
-        let at = |di: i32, dj: i32| {
-            self.cells[base + (j + 1 + dj) as usize * w + (i + 1 + di) as usize] as usize
-        };
-        [
-            (at(0, 0), (1.0 - fx) * (1.0 - fy)),
-            (at(1, 0), fx * (1.0 - fy)),
-            (at(0, 1), (1.0 - fx) * fy),
-            (at(1, 1), fx * fy),
-        ]
+        let m = MARGIN as i32;
+        std::array::from_fn(|k| {
+            let (di, dj) = ((k % 4) as i32, (k / 4) as i32);
+            let row = (j - 1 + dj + m) as usize;
+            let col = (i - 1 + di + m) as usize;
+            (
+                self.cells[base + row * w + col] as usize,
+                wx[k % 4] * wy[k / 4],
+            )
+        })
     }
 
-    /// The weighted mean of `value` over the corners of the kind `land`. A
-    /// place with no corner of its kind takes the mean over all corners.
+    /// The weighted mean of `value` over the corners of the kind `land`,
+    /// as in [`mix`].
     fn blend(&self, corners: &Corners, land: bool, value: impl Fn(usize) -> f32) -> f32 {
-        let (mut sum, mut weight) = (0.0, 0.0);
+        let mut sums = [0.0; 3];
         for &(c, w) in corners {
-            if self.land[c] == land {
-                sum += w * value(c);
-                weight += w;
+            let v = w * value(c);
+            if self.land[c] {
+                sums[0] += v;
+                sums[1] += w;
             }
+            sums[2] += v;
         }
-        if weight > 1e-4 {
-            return sum / weight;
+        mix(sums, land)
+    }
+
+    /// The sums of [`mix`] of the 4 rows of cells of fine row `y` of a
+    /// face, at each column of the table of cells, from `value` of each
+    /// cell. The weights are those of the spline across the rows.
+    fn row_sums(&self, face: usize, y: usize, value: &[f32], out: &mut Vec<[f32; 3]>) {
+        let (j, wy) = self.axis[y];
+        let w = self.n + 2 * MARGIN;
+        let base = face * w * w;
+        out.clear();
+        out.extend((0..w).map(|col| {
+            let mut sums = [0.0; 3];
+            for (dj, &wj) in wy.iter().enumerate() {
+                let row = (j - 1 + dj as i32 + MARGIN as i32) as usize;
+                let c = self.cells[base + row * w + col] as usize;
+                let v = wj * value[c];
+                if self.land[c] {
+                    sums[0] += v;
+                    sums[1] += wj;
+                }
+                sums[2] += v;
+            }
+            sums
+        }));
+    }
+
+    /// The spline of fine column `x` over the sums of [`Fine::row_sums`],
+    /// for a texel of the kind `land`.
+    fn column(&self, sums: &[[f32; 3]], x: usize, land: bool) -> f32 {
+        let (i, wx) = self.axis[x];
+        let first = (i - 1 + MARGIN as i32) as usize;
+        let mut total = [0.0; 3];
+        for (di, &wi) in wx.iter().enumerate() {
+            let s = sums[first + di];
+            total[0] += wi * s[0];
+            total[1] += wi * s[1];
+            total[2] += wi * s[2];
         }
-        corners.iter().map(|&(c, w)| w * value(c)).sum()
+        mix(total, land)
+    }
+
+    /// The temperature at sea level of each cell.
+    fn sea_levels(&self, temperature: &[f32]) -> Vec<f32> {
+        (0..temperature.len())
+            .map(|c| self.sea_level(temperature, c))
+            .collect()
     }
 
     /// The temperature at sea level of a cell, from the surface air
@@ -272,9 +338,13 @@ impl Fine {
         out: &mut [T],
     ) {
         let m = self.face_size;
+        let sea = self.sea_levels(temperature);
+        let mut sums = Vec::new();
         for y in 0..m {
+            self.row_sums(face, y, &sea, &mut sums);
             for x in 0..m {
-                out[y * m + x] = map(self.texel_temperature(temperature, face, x, y));
+                let (h, land) = self.texel_height(face, x, y);
+                out[y * m + x] = map(self.column(&sums, x, land) - self.lapse * h);
             }
         }
     }
@@ -399,9 +469,15 @@ impl Fine {
         out: &mut [T],
     ) {
         let m = self.face_size;
+        let sea = self.sea_levels(temperature);
+        let (mut sums, mut limits) = (Vec::new(), Vec::new());
         for y in 0..m {
+            self.row_sums(face, y, &sea, &mut sums);
+            self.row_sums(face, y, thresholds, &mut limits);
             for x in 0..m {
-                out[y * m + x] = map(self.texel_cover(temperature, thresholds, face, x, y));
+                let (h, land) = self.texel_height(face, x, y);
+                let t = self.column(&sums, x, land) - self.lapse * h;
+                out[y * m + x] = map(Fine::ramp(t, self.column(&limits, x, land)));
             }
         }
     }
@@ -428,6 +504,28 @@ impl Fine {
             }
         });
         out
+    }
+}
+
+/// The weighted mean over the cells of the kind `land`, from the sums of
+/// the weighted values of the land cells, of the weights of the land cells,
+/// and of the weighted values of all cells. The weights of all cells add up
+/// to 1. Where the cells of that kind have less than [`OWN_KIND`] of the
+/// weight, the mean over all cells takes the rest.
+fn mix([land_sum, land_weight, all]: [f32; 3], land: bool) -> f32 {
+    let (own, weight) = if land {
+        (land_sum, land_weight)
+    } else {
+        (all - land_sum, 1.0 - land_weight)
+    };
+    if weight >= OWN_KIND {
+        return own / weight;
+    }
+    let share = weight.max(0.0) / OWN_KIND;
+    if share > 0.0 {
+        share * own / weight + (1.0 - share) * all
+    } else {
+        all
     }
 }
 
