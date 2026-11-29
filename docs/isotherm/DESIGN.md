@@ -36,7 +36,7 @@ The classes for slow rotators and tidally locked worlds are our own design, from
 | iPadOS and iOS | eframe in a UIKit host, as in Vale | wgpu on Metal | TestFlight, then the App Store |
 | Web | Not in version 1 | WebGPU | A later option, because the core crates have no platform code |
 
-The iOS app covers iPad and iPhone from phase 1. The layout follows the breakpoints of Vale: the full layout at 1,000 points and wider, a reduced top row below 1,000 points, and bottom sheets below 600 points. An iPhone in portrait is always in the sheet layout.
+The iOS app covers iPad and iPhone from phase 1. The layout follows the breakpoints of Vale: the full layout at 1,000 points and wider, a reduced top row below 1,000 points, and the compact layout with a sheet below 600 points. An iPhone in portrait is always in the compact layout.
 
 ## Version 1
 
@@ -265,7 +265,7 @@ The start screen has a search field and a sort by Recent or Name. The "…" butt
 
 The new world form has three steps. The first step is the source. The second step is the heights of an image, or the height layer of a Vale project. The sample world and a project with one height layer skip the second step. The heights step has no globe. Its picture of the image has the colors of the globe, and the coast on it moves while you move the sea level. The histogram of the area at each height is the sea level slider. The last step is the name and, on a device with iCloud Drive, the location. A world from a Vale project gets the radius and the name of the project, and the Vale file does not change. World file info shows the file name, the folder, the size, and the date of the last change.
 
-The parts that come from `vale-shell` are the world menu card, the actions card, the dock, the Panels menu, the frame and the cells of the tool column, the glass cards, menus, popovers, forms, and toasts, the bottom sheet, and the controls.
+The parts that come from `vale-shell` are the world menu card, the actions card, the dock, the Panels menu, the frame and the cells of the tool column, the glass cards, menus, popovers, forms, and toasts, the compact layout with its sheet, and the controls.
 
 ### Sections
 
@@ -336,7 +336,13 @@ On iOS, the app saves the state of the model to the world file when the app leav
 
 ### Compact and desktop layouts
 
-Below 600 points, the dock is a bottom sheet with the tabs Planet, Layers, Point, and Run. The Planet tab lists the sections, and a row pushes the page of its section. The top row holds the Worlds button, the view button, the run capsule, undo, and the Panels button. The capsule has short texts, for example "Year 14" and "Stable". The Planet tab also holds the world name with the world menu. The legend is a slim card below the top row. The month bar is above the sheet, with the month, a track of the 12 months, and Annual.
+Below 600 points, the app has the compact layout of Vale, from `vale-shell`. The globe fills the screen. The top row holds a card with the world menu button and the view button, the run capsule, and a card with undo and the Panels button. The first row of the world menu is "Worlds". The capsule has short texts, for example "Year 14" and "Stable".
+
+The sheet shows one panel. The open panels are the tabs of its header, and its Close button closes the panel that shows. The Panels menu opens a panel in the sheet. The legend is a panel, as on the iPad. A tap on the text of the capsule opens the Run panel. A drag on the header moves the sheet to one of three places: the full height, the half height, or the title row.
+
+Below 450 points, the section cells are a row card at the bottom. The sheet grows up from the card, and the cells are its footer. From 450 points, for example on the outer screen of iPhone Duo, the cells are a rail at the right edge, below the camera, and the sheet is at the left of the rail. The cells show icons only. A tap on a cell opens the card of its section above the row card or at the left of the rail. The card closes as on the iPad.
+
+The month bar is above the sheet or the row card. It shows the name of the period and a track with a slot for each month. After a gap, the last slot is Annual. A tap or a drag on the track moves the knob to the nearest slot.
 
 The desktop layout follows the section "Desktop layout" of the Vale design. The title bar holds the world name, the run capsule, and the view menu. The section rail and the column of the open section are at the left, and the dock is a column at the right. The column of the section has a header with no Close button, and a tap on the cell of the section closes it. The legend is a card at the top right of the canvas. The status bar shows the value under the pointer.
 
