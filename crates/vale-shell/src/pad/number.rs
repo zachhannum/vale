@@ -24,6 +24,58 @@ pub const LABEL_COLUMN: f32 = 96.0;
 /// The width of the value text at the right of a row.
 const VALUE_WIDTH: f32 = 84.0;
 
+/// The distance from a track at which each slower speed of a drag starts,
+/// and the speed.
+const SPEEDS: [(f32, f64); 3] = [(60.0, 0.5), (120.0, 0.25), (180.0, 0.125)];
+
+/// The speed of a drag with the finger `away` points above or below the
+/// track: full speed near the track, and slower further from it.
+pub fn drag_speed(away: f32) -> f64 {
+    SPEEDS
+        .iter()
+        .rev()
+        .find(|(from, _)| away >= *from)
+        .map_or(1.0, |(_, speed)| *speed)
+}
+
+/// Moves a place on a track, from 0 to 1, with a drag on `resp`. The place
+/// moves by the distance of the drag along the track, at the
+/// `drag_speed` of the distance of the finger above or below `track`.
+/// `place` is the place at the start of the drag, and `length` is the
+/// distance along the track from place 0 to place 1. Returns the place
+/// while the drag moves it.
+pub fn fine_drag(
+    ui: &egui::Ui,
+    resp: &egui::Response,
+    place: f64,
+    track: Rect,
+    length: f32,
+) -> Option<f64> {
+    let id = resp.id.with("fine drag");
+    let started = resp.drag_started();
+    if started {
+        ui.data_mut(|data| data.insert_temp(id, place));
+    }
+    if resp.drag_stopped() {
+        ui.data_mut(|data| data.remove::<f64>(id));
+    }
+    if !resp.dragged() {
+        return None;
+    }
+    let from: f64 = ui.data(|data| data.get_temp(id))?;
+    let pos = resp.interact_pointer_pos()?;
+    // The first frame of a drag counts the move from the touch.
+    let last = match ui.input(|i| i.pointer.press_origin()) {
+        Some(origin) if started => origin,
+        _ => pos - resp.drag_delta(),
+    };
+    let away = (track.top() - pos.y).max(pos.y - track.bottom()).max(0.0);
+    let moved = f64::from((pos.x - last.x) / length.max(1.0)) * drag_speed(away);
+    let place = (from + moved).clamp(0.0, 1.0);
+    ui.data_mut(|data| data.insert_temp(id, place));
+    Some(place)
+}
+
 /// What a slider did in one frame.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct SliderResponse {
@@ -55,8 +107,9 @@ fn label_text(ui: &egui::Ui, row: Rect, label: &str, enabled: bool) -> f32 {
 }
 
 /// A row with `label`, a slider, and `text`, the value as the app shows
-/// it. A drag moves the value by the distance of the drag. The touch area
-/// of the slider is as high as the row.
+/// it. A drag moves the value by the distance of the drag, and slower with
+/// the finger away from the track, as in `fine_drag`. The touch area of
+/// the slider is as high as the row.
 pub fn slider_row(
     ui: &mut egui::Ui,
     controls: &mut Controls,
@@ -87,30 +140,17 @@ pub fn slider_row(
     let left = track.left() + TRACK_INSET;
     let length = (track.right() - TRACK_INSET - left).max(1.0);
 
-    let id = resp.id.with("from");
     let started = resp.drag_started();
-    if started {
-        ui.data_mut(|data| data.insert_temp(id, place(*value)));
-    }
     let mut changed = false;
-    if resp.dragged()
-        && let Some(from) = ui.data(|data| data.get_temp::<f64>(id))
-        && let (Some(origin), Some(pos)) = (
-            ui.input(|i| i.pointer.press_origin()),
-            resp.interact_pointer_pos(),
-        )
-    {
-        let moved = f64::from((pos.x - origin.x) / length);
-        let next = lo + (from + moved).clamp(0.0, 1.0) * span;
+    let line = Rect::from_min_max(pos2(left, y), pos2(left + length, y));
+    if let Some(at) = fine_drag(ui, &resp, place(*value), line, length) {
+        let next = lo + at * span;
         if next != *value {
             *value = next;
             changed = true;
         }
     }
     let released = resp.drag_stopped();
-    if released {
-        ui.data_mut(|data| data.remove::<f64>(id));
-    }
     let shown = *value;
     resp.widget_info(|| egui::WidgetInfo::slider(true, shown, label));
     push(ui, controls, body, label);
