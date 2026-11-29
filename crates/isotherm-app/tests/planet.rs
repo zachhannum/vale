@@ -114,9 +114,9 @@ fn the_panel_shows_each_section_and_its_presets() {
 fn a_preset_fills_the_fields_of_its_group() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(app_with_file(dir.path(), Workspace::Planet));
-    click(&mut h, &preset_name(STAR, "Red"));
+    click(&mut h, &preset_name(STAR, "M"));
     let p = planet(&h);
-    assert!(StarPreset::Red.matches(&p));
+    assert!(StarPreset::M.matches(&p));
     assert_eq!(p.star.temperature_k, 3200.0);
     assert_eq!(p.orbit, Planet::earth().orbit);
     // The temperate orbit of a red dwarf is close to the star.
@@ -159,8 +159,8 @@ fn the_sample_world_changes_in_memory() {
     let mut app = IsothermApp::sample(Layout::Desktop).unwrap();
     app.workspace = Workspace::Planet;
     let mut h = harness(app);
-    click(&mut h, &preset_name(STAR, "White"));
-    assert!(StarPreset::White.matches(&planet(&h)));
+    click(&mut h, &preset_name(STAR, "F"));
+    assert!(StarPreset::F.matches(&planet(&h)));
     assert!(!h.state().doc.can_undo());
 }
 
@@ -244,11 +244,11 @@ fn with_a_run_a_slider_drag_asks_first() {
 fn with_a_run_undo_asks_first() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(app_with_file(dir.path(), Workspace::Planet));
-    click(&mut h, &preset_name(STAR, "Orange"));
+    click(&mut h, &preset_name(STAR, "K"));
     start_run(&mut h);
     click(&mut h, UNDO);
     assert!(asks(&h));
-    assert!(StarPreset::Orange.matches(&planet(&h)));
+    assert!(StarPreset::K.matches(&planet(&h)));
     click(&mut h, START_AGAIN);
     assert!(!h.state().has_run());
     assert_eq!(planet(&h), Planet::earth());
@@ -274,7 +274,7 @@ fn with_a_run_escape_cancels_the_question() {
     let mut h = harness(app_with_file(dir.path(), Workspace::Planet));
     start_run(&mut h);
     let before = planet(&h);
-    click(&mut h, &preset_name(STAR, StarPreset::Red.name()));
+    click(&mut h, &preset_name(STAR, StarPreset::M.name()));
     assert!(asks(&h));
     h.key_press(egui::Key::Escape);
     h.run_steps(2);

@@ -579,7 +579,7 @@ fn check_layout(
             h.get_by_label(setting.label());
         }
         h.get_by_label(LOCKED);
-        h.get_by_label(&preset_name(STAR, "Yellow"));
+        h.get_by_label(&preset_name(STAR, "G"));
         h.get_by_label(&preset_name(ATMOSPHERE, "Thick"));
     }
     if workspace.has_view() {
