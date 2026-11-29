@@ -700,6 +700,9 @@ impl IsothermApp {
         let reference = Reference::earth();
         let grid = isotherm_sim::Grid::new(self.quality);
         let land = isotherm_sim::land_cells(&self.doc.world, &grid);
+        let world = &self.doc.world;
+        let lapse = isotherm_sim::Params::earth().lapse(world.planet.gravity);
+        let fine = isotherm_sim::Fine::new(world, &grid, lapse);
         let checks = checks(
             &RunMeans {
                 grid: &grid,
@@ -707,6 +710,7 @@ impl IsothermApp {
                 temperature: field(Output::Temperature)?,
                 ice_cover: field(Output::IceCover)?,
                 radius_m: self.doc.world.planet.radius_m,
+                fine: Some(&fine),
             },
             &reference,
         )?;

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Downloads the climatology of Beck et al. (2023) and the ERA5 monthly means
-# of 1991 to 2020, and writes the reference values of the Earth preset to
-# crates/isotherm-sim/data/observations/earth-32.txt. The downloads stay in
-# target/isotherm-data.
+# Downloads the climatology of Beck et al. (2023), the ERA5 monthly means of
+# 1991 to 2020, and ETOPO 2022, and writes the reference values of the Earth
+# preset to crates/isotherm-sim/data/observations/earth-32.txt and
+# earth-points.txt. The downloads stay in target/isotherm-data.
 #
 #   scripts/isotherm-data/observations.sh
 set -euo pipefail
@@ -28,8 +28,13 @@ fetch() {
 	return 1
 }
 
-# The 0.5° climatology of Beck et al. (2023), version 2 on figshare.
+# The 0.5° and 1° climatologies of Beck et al. (2023), version 2 on figshare.
 fetch "https://ndownloader.figshare.com/files/61012816" "$data/climate_data_0p5.zip"
+fetch "https://ndownloader.figshare.com/files/61012813" "$data/climate_data_1p0.zip"
+
+# ETOPO 2022 at 60 arc seconds, for the heights of the points.
+fetch "https://www.ngdc.noaa.gov/thredds/fileServer/global/ETOPO2022/60s/60s_surface_elev_netcdf/ETOPO_2022_v1_60s_N90W180_surface.nc" \
+	"$data/ETOPO_2022_v1_60s_N90W180_surface.nc"
 
 # The ERA5 monthly means on single levels, from the NSF NCAR copy (ds633.1).
 era5="$data/era5"
@@ -46,3 +51,5 @@ done
 
 $python "$root/scripts/isotherm-data/observations.py" "$data" "$face_size" \
 	"$root/crates/isotherm-sim/data/observations/earth-$face_size.txt"
+$python "$root/scripts/isotherm-data/points.py" "$data" \
+	"$root/crates/isotherm-sim/data/observations/earth-points.txt"
