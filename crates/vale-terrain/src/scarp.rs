@@ -37,6 +37,8 @@ pub const SCARP_STEPS: RangeInclusive<u32> = 1..=5;
 const BEND: f64 = 0.15;
 /// The change of the drop along the line, as a part of the drop at most.
 const DROP_CHANGE: f64 = 0.5;
+/// The change of the width along the line, as a part of the width at most.
+const WIDTH_CHANGE: f64 = 0.4;
 /// The change of the share of the drop of one step, as a part of an even
 /// share at most.
 const STEP_CHANGE: f64 = 0.3;
@@ -60,6 +62,7 @@ const SALT_BEND: u32 = 0x5ca7_0001;
 const SALT_DROP: u32 = 0x5ca7_0002;
 const SALT_STEP: u32 = 0x5ca7_0003;
 const SALT_SCAR: u32 = 0x5ca7_0004;
+const SALT_WIDTH: u32 = 0x5ca7_0005;
 
 /// The settings of a scarp stroke.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -359,13 +362,24 @@ impl ScarpPlan {
         (v[0] + (v[2] - v[0]) * along, v[1] + (v[3] - v[1]) * along)
     }
 
+    /// The width of the scarp at a unit direction, in radians, from 4 texel
+    /// steps to the brush radius.
+    pub(crate) fn width_at(&self, p: V3) -> f64 {
+        let q = scale(p, 1.0 / self.radius);
+        let seed = self.seed ^ SALT_WIDTH;
+        let change = 0.6 * noise3(q, seed)[1] + 0.4 * noise3(scale(q, 2.0), seed)[2];
+        let step = FRAC_PI_2 / self.line.face_size as f64;
+        (self.width * (1.0 + WIDTH_CHANGE * change)).clamp(MIN_WIDTH_TEXELS * step, self.radius)
+    }
+
     /// The part of the drop at the distance `s` to the right of the trace,
-    /// from 0 to 1, at the distance `ur` along the line in brush radii. Each
-    /// step is a fault with a seeded share of the drop.
-    pub(crate) fn profile(&self, ur: f64, s: f64) -> f64 {
+    /// from 0 to 1, at the distance `ur` along the line in brush radii, for a
+    /// scarp of the width `width`. Each step is a fault with a seeded share
+    /// of the drop.
+    pub(crate) fn profile(&self, ur: f64, s: f64, width: f64) -> f64 {
         let n = self.spec.steps;
-        let c = 0.5 * self.width;
-        let w = self.width / f64::from(2 * n - 1);
+        let c = 0.5 * width;
+        let w = width / f64::from(2 * n - 1);
         let mut shares = [0.0; 5];
         let mut total = 0.0;
         for (i, share) in (0..n).zip(&mut shares) {
@@ -386,12 +400,12 @@ impl ScarpPlan {
     /// `profile` the part of the drop there. A scar lowers the face down to
     /// the lower ground and bites into the higher ground. Its apron lies on
     /// the lower ground below it.
-    pub(crate) fn scars(&self, ur: f64, s: f64, drop: f64, profile: f64) -> f64 {
+    pub(crate) fn scars(&self, ur: f64, s: f64, drop: f64, profile: f64, width: f64) -> f64 {
         let m = self.scar_count();
         if m == 0 {
             return 0.0;
         }
-        let (width, c) = (self.width, 0.5 * self.width);
+        let c = 0.5 * width;
         let v = ur * f64::from(m);
         let j = v.floor() as i32;
         // The width of the apron.
@@ -420,10 +434,17 @@ impl ScarpPlan {
     /// the ends of the line, the drop tapers with the falloff of the brush.
     /// The dropped ground stays down to the edge of the brush, and it goes
     /// back up to the old ground over the next brush radius.
-    /// `bend` is the bend at the place, `amount` the drop of the ground there
-    /// down to the target, and `relief` the height of the high ground above
-    /// the target.
-    pub(crate) fn change(&self, at: LinePoint, bend: f64, amount: f64, relief: f64) -> f64 {
+    /// `bend` and `width` are the bend and the width at the place, `amount`
+    /// the drop of the ground there down to the target, and `relief` the
+    /// height of the high ground above the target.
+    pub(crate) fn change(
+        &self,
+        at: LinePoint,
+        bend: f64,
+        width: f64,
+        amount: f64,
+        relief: f64,
+    ) -> f64 {
         let r = self.radius;
         if at.past >= r {
             return 0.0;
@@ -435,20 +456,20 @@ impl ScarpPlan {
         }
         let ur = at.u / r;
         let s = bend - at.across;
-        let profile = self.profile(ur, s);
-        weight * (amount * profile + self.scars(ur, s, relief, profile))
+        let profile = self.profile(ur, s, width);
+        weight * (amount * profile + self.scars(ur, s, relief, profile, width))
     }
 
     /// The new level of a texel with the level `start` from before the
-    /// stroke, at a place on the line, with the bend `bend` and the drop
-    /// `drop` there. The target of the ground on the right is the high
+    /// stroke, at a place on the line, with the bend `bend`, the drop `drop`,
+    /// and the width `width` there. The target of the ground on the right is the high
     /// ground less the drop, or the low ground where that is lower. The
     /// ground goes down to the target only.
-    pub(crate) fn level(&self, start: u16, at: LinePoint, bend: f64, drop: f64) -> u16 {
+    pub(crate) fn level(&self, start: u16, at: LinePoint, bend: f64, drop: f64, width: f64) -> u16 {
         let (top, low) = self.sides_at(at.u);
         let target = (top - drop).min(low);
         let old = f64::from(start);
-        let change = self.change(at, bend, (old - target).max(0.0), top - target);
+        let change = self.change(at, bend, width, (old - target).max(0.0), top - target);
         if change == 0.0 {
             return start;
         }
@@ -732,10 +753,16 @@ mod tests {
             let most = DROP_CHANGE * (0.7 * 3.0 + 0.3 * 6.0) * step / RADIUS;
             assert!((pair[1] - pair[0]).abs() < most * plan.drop_levels());
         }
+        // The width changes along the line, inside its limits.
+        let widths: Vec<f64> = places.iter().map(|&p| plan.width_at(p)).collect();
+        let (low, high) = range(&widths);
+        assert!(high > 1.15 * low, "a width from {low} to {high}");
+        assert!(high <= RADIUS && low >= MIN_WIDTH_TEXELS * step);
         // Another seed gives another field.
         let p = lonlat_to_dir(1.0, 1.0);
         assert_ne!(plan.bend(p), other.bend(p));
         assert_ne!(plan.drop(p), other.drop(p));
+        assert_ne!(plan.width_at(p), other.width_at(p));
     }
 
     #[test]
@@ -798,7 +825,8 @@ mod tests {
 
     /// The change at a place with the mean drop.
     fn change_of(plan: &ScarpPlan, at: LinePoint) -> f64 {
-        plan.change(at, 0.0, plan.drop_levels(), plan.drop_levels())
+        let drop = plan.drop_levels();
+        plan.change(at, 0.0, plan.width, drop, drop)
     }
 
     fn plan_seeded(seed: u32) -> ScarpPlan {

@@ -1762,13 +1762,14 @@ const SCARP_RUNS: usize = 3;
 /// The kilometers of a painted profile west and east of the stroke.
 const SCARP_PROFILE_KM: f64 = 200.0;
 
+/// The seeds of the scarps of the GEBCO test. One scarp is too short for
+/// measures that do not depend on the seed, so the test takes the mean of
+/// the measures of these scarps.
+const SCARP_SEEDS: [u32; 4] = [1, 2, 3, RIDGE_SEED];
+
 /// A scarp stroke with the median drop and width of the Manihiki Scarp, on a
 /// flat top on a world of the size of the Earth.
-fn earth_scarp(reference: &ScarpReference) -> Painted {
-    earth_scarp_with_steps(reference, 1)
-}
-
-fn earth_scarp_with_steps(reference: &ScarpReference, steps: u32) -> Painted {
+fn earth_scarp(reference: &ScarpReference, steps: u32, seed: u32) -> Painted {
     let mut painted = Painted::earth(SCARP_TOP_M);
     let spec = Scarp {
         drop_m: median(reference.profiles.iter().map(|p| p.drop_m)),
@@ -1776,7 +1777,7 @@ fn earth_scarp_with_steps(reference: &ScarpReference, steps: u32) -> Painted {
         steps,
         scars: true,
         world_km: EARTH_KM,
-        seed: RIDGE_SEED,
+        seed,
         limits: Limits::default(),
     };
     let points: Vec<V3> = (0..=64)
@@ -1852,9 +1853,10 @@ fn mean_shape(profiles: &[ScarpProfile]) -> Vec<f64> {
 }
 
 /// The measures of a list of profiles: the median drop, the median width,
-/// the variation of the drop, and the bend of the trace. The variation and
-/// the bend are means over runs of `run` profiles.
-fn print_scarp_measures(name: &str, profiles: &[ScarpProfile], run: usize) -> [f64; 4] {
+/// the variation of the drop, the bend of the trace, and the variation of
+/// the width. The variations and the bend are means over runs of `run`
+/// profiles.
+fn print_scarp_measures(name: &str, profiles: &[ScarpProfile], run: usize) -> [f64; 5] {
     let runs: Vec<&[ScarpProfile]> = profiles.chunks_exact(run).collect();
     let mean = |f: &dyn Fn(&[ScarpProfile]) -> f64| {
         runs.iter().map(|r| f(r)).sum::<f64>() / runs.len() as f64
@@ -1864,10 +1866,11 @@ fn print_scarp_measures(name: &str, profiles: &[ScarpProfile], run: usize) -> [f
         median(profiles.iter().map(|p| p.width_km)),
         mean(&|r| variation(&r.iter().map(|p| p.drop_m).collect::<Vec<_>>())),
         mean(&bend_km),
+        mean(&|r| variation(&r.iter().map(|p| p.width_km).collect::<Vec<_>>())),
     ];
     println!(
-        "{name}: drop {:.0} m, width {:.1} km, drop variation {:.3}, bend {:.1} km",
-        m[0], m[1], m[2], m[3]
+        "{name}: drop {:.0} m, width {:.1} km, drop variation {:.3}, bend {:.1} km, width variation {:.3}",
+        m[0], m[1], m[2], m[3], m[4]
     );
     m
 }
@@ -1875,14 +1878,22 @@ fn print_scarp_measures(name: &str, profiles: &[ScarpProfile], run: usize) -> [f
 #[test]
 fn a_scarp_is_near_the_manihiki_scarp() {
     let reference = ScarpReference::parse(MANIHIKI_SCARP).unwrap();
-    let painted = earth_scarp(&reference);
-    let ours = scarp_profiles(&painted, &reference);
     let run = reference.profiles.len();
     let theirs = print_scarp_measures("GEBCO", &reference.profiles, run);
-    let mine = print_scarp_measures("painted", &ours, run);
+    let mut ours = Vec::new();
+    let mut mine = [0.0; 5];
+    for seed in SCARP_SEEDS {
+        let profiles = scarp_profiles(&earth_scarp(&reference, 1, seed), &reference);
+        let m = print_scarp_measures(&format!("painted, seed {seed}"), &profiles, run);
+        for (sum, v) in mine.iter_mut().zip(m) {
+            *sum += v / SCARP_SEEDS.len() as f64;
+        }
+        ours.extend(profiles);
+    }
+    println!("mean of the painted measures: {mine:.3?}");
     let ratio = |i: usize| mine[i] / theirs[i];
     assert!(
-        (ratio(0) - 1.0).abs() < 0.2,
+        (ratio(0) - 1.0).abs() < 0.15,
         "the drop is far from the reference"
     );
     assert!(
@@ -1896,6 +1907,10 @@ fn a_scarp_is_near_the_manihiki_scarp() {
     assert!(
         (0.5..2.0).contains(&ratio(3)),
         "the trace bends too much or too little"
+    );
+    assert!(
+        (0.5..2.0).contains(&ratio(4)),
+        "the width varies too much or too little"
     );
     let (a, b) = (mean_shape(&ours), mean_shape(&reference.profiles));
     let rms = (a.iter().zip(&b).map(|(x, y)| (x - y).powi(2)).sum::<f64>() / a.len() as f64).sqrt();
@@ -1915,7 +1930,7 @@ fn manual_scarp_next_to_the_manihiki_scarp() {
     let n = reference.size;
     let mut image = image::RgbImage::new(3 * n as u32, n as u32);
     for (i, steps) in [1, 3].into_iter().enumerate() {
-        let painted = earth_scarp_with_steps(&scarp, steps);
+        let painted = earth_scarp(&scarp, steps, RIDGE_SEED);
         let heights = painted.patch(&reference).heights;
         draw(&mut image, &heights, n, reference.cell_m, [i * n, 0]);
     }

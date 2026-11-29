@@ -1610,6 +1610,9 @@ const SALT_SCARP_BEND = 0x5ca70001u;
 const SALT_SCARP_DROP = 0x5ca70002u;
 const SALT_SCARP_STEP = 0x5ca70003u;
 const SALT_SCARP_SCAR = 0x5ca70004u;
+const SALT_SCARP_WIDTH = 0x5ca70005u;
+const SCARP_WIDTH_CHANGE = 0.4;
+const SCARP_MIN_WIDTH_TEXELS = 4.0;
 
 // The level of a texel after a scarp pass, from its level `old` from before
 // the stroke. The steps are those of `ScarpPlan::level`. The pass has the
@@ -1619,11 +1622,17 @@ const SALT_SCARP_SCAR = 0x5ca70004u;
 // `segment`.
 fn scarp_level(at: RidgePoint, p: vec3<f32>, old: f32) -> f32 {
     let r = ridge.segment;
-    let width = ridge.crest;
-    let c = 0.5 * width;
     let seed = ridge.seed;
     let ur = at.cell + at.rest / r;
     let q = p * (1.0 / r);
+    let width_seed = seed ^ SALT_SCARP_WIDTH;
+    let width = clamp(
+        ridge.crest * (1.0 + SCARP_WIDTH_CHANGE * (0.6 * noise3(q, width_seed).y
+            + 0.4 * noise3(q * 2.0, width_seed).z)),
+        SCARP_MIN_WIDTH_TEXELS * ridge.texel,
+        r,
+    );
+    let c = 0.5 * width;
     let bend_seed = seed ^ SALT_SCARP_BEND;
     let bend = SCARP_BEND * r * (0.5 * noise3(q * 0.5, bend_seed).z
         + 0.5 * noise3(q * 2.0, bend_seed).x);
