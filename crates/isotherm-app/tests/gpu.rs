@@ -8,6 +8,7 @@ use isotherm_app::app::{IsothermApp, Layout, Workspace};
 use isotherm_app::explore::Layer;
 use isotherm_app::globe::WorldView;
 use isotherm_app::headless::{PIXELS_PER_POINT, gpu_harness, gpu_harness_with};
+use isotherm_store::RunStatus;
 use vale_shell::pad::theme;
 use vale_terrain::math::lonlat_to_dir;
 
@@ -369,34 +370,62 @@ fn manual_screenshots_of_the_question() {
     }
 }
 
-/// An app on the start screen with three worlds that have pictures, in a
-/// local folder and in iCloud Drive, in `dir`.
+/// The worlds of the start screen: the name, the folder, the center of
+/// the picture, and the run state.
+const START_WORLDS: [(&str, &str, (f64, f64), RunStatus); 6] = [
+    ("Earth test", "local", (20.0, 20.0), RunStatus::Stable),
+    ("Kareth", "cloud", (-60.0, 10.0), RunStatus::None),
+    ("Thalassa", "local", (170.0, -10.0), RunStatus::Paused),
+    ("Dune", "cloud", (100.0, 30.0), RunStatus::Stable),
+    ("Umbra", "local", (-150.0, -30.0), RunStatus::OutOfDate),
+    ("Sorrel", "cloud", (60.0, -40.0), RunStatus::None),
+];
+
+/// An app on the start screen with the worlds of `START_WORLDS`, in a
+/// local folder and in iCloud Drive, in `dir`. A paused world has a saved
+/// run. The first world is the newest.
 fn start_app(dir: &std::path::Path, layout: Layout) -> IsothermApp {
     let mut app = IsothermApp::sample(layout).unwrap();
     let mut folders = isotherm_app::worlds::Folders::new(dir.join("local"), dir.join("state"));
     folders.set_cloud(Some(dir.join("cloud")));
     app.folders = Some(folders);
     app.state_dir = Some(dir.join("state"));
-    let picture = isotherm_app::thumbnail::render(
-        &app.doc.world.terrain,
-        &app.globe.view,
-        isotherm_app::thumbnail::SIZE,
-    );
-    for (name, folder) in [
-        ("Borea", "local"),
-        ("Austral", "cloud"),
-        ("Meridian", "local"),
-    ] {
+    let now = std::time::SystemTime::now();
+    for (i, (name, folder, (lon, lat), run)) in START_WORLDS.into_iter().enumerate() {
         let folder = dir.join(folder);
         std::fs::create_dir_all(&folder).unwrap();
         let mut world = isotherm_app::document::Document::sample().unwrap().world;
         world.name = name.to_owned();
-        let mut file =
-            isotherm_store::WorldFile::create(folder.join(format!("{name}.gpkg")), &world).unwrap();
+        let view = vale_globe::view::GlobeView::centered(lon, lat);
+        let picture =
+            isotherm_app::thumbnail::render(&world.terrain, &view, isotherm_app::thumbnail::SIZE);
+        let path = folder.join(format!("{name}.gpkg"));
+        let mut file = isotherm_store::WorldFile::create(&path, &world).unwrap();
         file.set_thumbnail(&picture).unwrap();
+        if run == RunStatus::Paused {
+            let mut sim = isotherm_app::sim::Simulation::new(&world, 8, false);
+            file.save_run(&sim.snapshot().unwrap()).unwrap();
+        }
+        drop(file);
+        let time = now - std::time::Duration::from_secs(60 * i as u64);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
     }
     app.workspace = Workspace::Worlds;
     app
+}
+
+/// Gives the worlds of the start screen the run states of `START_WORLDS`.
+/// A world file has no stable and no out of date state yet.
+fn set_run_states(app: &mut IsothermApp) {
+    for entry in &mut app.start.entries {
+        let world = START_WORLDS.iter().find(|w| w.0 == entry.name).unwrap();
+        entry.run = world.3;
+    }
 }
 
 /// Saves a picture of the start screen in the desktop, iPad, and iPhone
@@ -421,6 +450,15 @@ fn manual_screenshots_of_the_start_screen() {
         let mut app = start_app(dir.path(), layout);
         app.safe_area = safe_area;
         let mut harness = gpu_harness_with(size, app);
+        harness.run_steps(2);
+        if name == "desktop" {
+            // The open world has an outline.
+            let path = dir.path().join("local/Earth test.gpkg");
+            harness.state_mut().open_world(&path);
+            harness.state_mut().workspace = Workspace::Worlds;
+            harness.run_steps(2);
+        }
+        set_run_states(harness.state_mut());
         harness.run_steps(4);
         harness.render().unwrap();
         harness.step();
