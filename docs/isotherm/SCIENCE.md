@@ -255,6 +255,14 @@ Tier 1 has no water cycle. The precipitation `P` is 0.45 mm of water each day on
 
 With these values, the Earth preset gives a yearly sea-level mean of 16.0 °C, a pole-to-equator difference of 41.5 °C, and an OLR of 240.2 W/m². North, Cahalan, and Coakley (1981) give 14.9 °C and 42 °C. On a belt of land along the equator, peaks of 5,000 m are free of snow and peaks of 6,000 m are under snow all year. Rabatel et al. (2013) put the equilibrium line of tropical glaciers near 4,900 to 5,400 m.
 
+The view shows the ice and snow cover at the resolution of the terrain. Snow and ice that come from a coarse field and then get interpolated gain no detail, so the fine cover comes from the fine temperature of the section "Lapse rate". A texel has the cover
+
+```
+f(x) = clamp(1/2 − (T(x) − T*(x)) / ΔT, 0, 1)
+```
+
+with `T(x)` its fine temperature and `ΔT = 2 K`. Each cell has a threshold `T*`: the value that makes the mean of `f` over the texels of the kind of the cell equal to the cover of the cell. The threshold comes from at most 16 texels of the cell, by bisection. A texel takes `T*(x)` from the B-spline over the cells of its kind, as for the temperature. The cover of a cell thus goes to its coldest texels: the snow of a land cell to its peaks, and the sea ice of a sea cell to its cold side. The mean of the fine cover over a cell agrees with the cover of the cell within a few hundredths. The project found no published source for this rule.
+
 Sources: Budyko (1969), Spiegel, Menou, and Scharf (2008), Donohoe and Battisti (2011), Reeh (1991), Calov and Greve (2005), Essery (2006), Räisänen et al. (2014), Séférian et al. (2018), Briegleb et al. (2004).
 
 ### Lapse rate
@@ -277,7 +285,18 @@ w = ln((z_2 + z_0m) / z_0h) / ln((z_n + z_0m) / z_0h)
 
 This is Eq. 3.88 of ECMWF (2021), p. 51, with a neutral profile. `z_2` is 2 m, and `z_n` is the height of the air. Tier 1 has no roughness lengths, so `w = 0.43` is tuned to the checks of the Earth preset. Over sea ice, the floes and the open water each give a surface air temperature, weighted by their shares. A high plateau absorbs sunlight on its ground, so its ground and its surface air are warmer than the free air at the same height.
 
-Sources: Stull (2017), ECMWF (2021).
+The view, the readouts, and the export show the temperature at the resolution of the terrain. On the Earth, a cell of the grid of 32 is about 300 km wide, and the terrain has many more texels than the grid. A texel takes the temperature at sea level from a cubic B-spline over the 4 by 4 cells around it, less `Γ` times its height:
+
+```
+T_sl,c = T_c + Γ z_c
+T(x) = Σ_c w_c(x) T_sl,c − Γ z(x)
+```
+
+`T_c` is the surface air temperature of cell `c` at its mean height `z_c`. `z(x)` is the height of the texel above the sea level, and a sea texel has the height 0. `w_c` is the weight of the uniform cubic B-spline at the center of cell `c`, on the cube face, and the weights add up to 1. The CHELSA climatology of Karger et al. (2017) uses this method: the temperature at sea level comes from a coarse field, and a lapse rate takes it to the height of the fine terrain. This source is not yet checked against its full text.
+
+A land texel uses only the land cells of the 16 cells, and a sea texel uses only the sea cells. The weights of those cells are scaled to a sum of 1, so a coast has no band of mixed temperatures. If the cells of the kind of the texel have less than 5 % of the weight, the mean over all 16 cells gives the rest, in proportion.
+
+Sources: Stull (2017), ECMWF (2021), Karger et al. (2017).
 
 ### Constants of tier 1
 
@@ -539,9 +558,12 @@ The checks of the Earth preset compare its outputs with these data sets. `docs/i
 | ERA5 monthly averaged data on single levels (Copernicus Climate Change Service, 2019), described in Hersbach et al. (2020), from the copy of NSF NCAR (European Centre for Medium-Range Weather Forecasts, 2019) | CC BY 4.0 | Surface air temperature over the sea, sea ice, sea-level pressure, surface wind, cloud cover, sea surface temperature |
 | GPCP monthly precipitation, version 2.3 (Adler et al., 2017), described in Adler et al. (2018) | CC0 | Precipitation over the sea |
 | Drifter climatology of near-surface currents (Laurindo, Mariano, and Lumpkin, 2017) | Not clear, to be confirmed before use | Ocean currents |
+| ETOPO 2022 at 60 arc seconds (NOAA National Centers for Environmental Information, 2022) | Public domain | The mean height of the land points of the 1° climatology of Beck et al. |
 | Zonal mean sea-level temperature of the northern hemisphere, North, Cahalan, and Coakley (1981), Table 1 | Published values | The pole-to-equator difference of tier 1 |
 
 `scripts/isotherm-data/observations.sh` downloads the climatology of Beck et al. at 0.5° (version 2 on figshare) and the ERA5 monthly means of 1991 to 2020 from the copy of NSF NCAR (ds633.1). It averages them onto the cells of the grid of 32 by area and writes the reference file of `isotherm-sim`. A cell is land if the climatology covers half of its area or more. Otherwise it is sea if the ERA5 land-sea mask gives sea for half of its area or more. The sea temperature of a cell is the mean of the ERA5 2 m temperature over its sea. The sea-ice extent is the area of the sea cells whose mean ERA5 sea-ice cover is 15 % or more, on the same grid. The global mean is the ERA5 2 m temperature over the whole sphere. The zonal means use bands of 10° of latitude.
+
+`scripts/isotherm-data/points.py` writes the yearly mean temperature of each land point of the 1° climatology of Beck et al., without Antarctica, to the file `earth-points.txt` of `isotherm-sim`. The height of a point is the mean of ETOPO 2022 over the land texels of the point. The check of the land points compares each point with the fine temperature of the model at that height, and it weights each point by its area.
 
 North, Cahalan, and Coakley fit the yearly mean as `T(x) = T_0 + T_2 P_2(x)`, with `x` the sine of the latitude, `T_0 = 14.9 °C`, and `T_2 = −28.0 °C`. The equator is then `1.5 |T_2| = 42 °C` warmer than the pole. A test fits the same curve to the model after 12 years on a grid of 32 cells on each face, and it requires a difference within 5 °C of 42 °C.
 
@@ -620,6 +642,8 @@ Jasak, H. (1996). Error analysis and estimation for the finite volume method wit
 Jennings, K. S., Winchell, T. S., Livneh, B., & Molotch, N. P. (2018). Spatial variation of the rain–snow temperature threshold across the Northern Hemisphere. Nature Communications, 9, 1148. https://doi.org/10.1038/s41467-018-03629-7
 
 Joshi, M. M., & Haberle, R. M. (2012). Suppression of the water ice and snow albedo feedback on planets orbiting red dwarf stars and the subsequent widening of the habitable zone. Astrobiology, 12(1), 3–8. https://doi.org/10.1089/ast.2011.0668
+
+Karger, D. N., Conrad, O., Böhner, J., Kawohl, T., Kreft, H., Soria-Auza, R. W., Zimmermann, N. E., Linder, H. P., & Kessler, M. (2017). Climatologies at high resolution for the earth's land surface areas. Scientific Data, 4, 170122. https://doi.org/10.1038/sdata.2017.122
 
 Laurindo, L. C., Mariano, A. J., & Lumpkin, R. (2017). An improved near-surface velocity climatology for the global ocean from drifter observations. Deep-Sea Research Part I: Oceanographic Research Papers, 124, 73–92. https://doi.org/10.1016/j.dsr.2017.04.009
 

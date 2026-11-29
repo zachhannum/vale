@@ -124,18 +124,18 @@ The GPU step has a fixed time for each step, for its dispatches, and a time for 
 
 At the start, the app runs a few steps of the open world at 32 and measures the time of a step. The time of a year at a larger grid is that time times the ratio of the table for the desktop CPU. A second thread measures the GPU step at 32 and at 128, and fits a fixed time plus a time for each cell. At each grid, a run uses the GPU step if its time is less than the time of the CPU step and its memory fits. The quality setting offers a grid if a model year with the faster step takes at most 60 s on this device, and if its memory fits. Thus a fast device gets the larger grids, and the app needs no table of device models. The app does not use a software GPU. Before the GPU measurement ends, and on a device with no GPU, the app uses the CPU step.
 
-Each grid size has a fixed memory. A unit test counts the bytes that the model allocates at each grid size, and the table gives these counts, in MB of 2²⁰ bytes. The count includes the grid tables, the state, the coarse grids and the work buffers of the solver, the monthly and yearly means of the run and of its last 3 years, one copy of the state while the app saves it, and the temperature layer of the globe.
+Each grid size has a fixed memory. A unit test counts the bytes that the model allocates at each grid size, and the table gives these counts, in MB of 2²⁰ bytes. The count includes the grid tables, the state, the coarse grids and the work buffers of the solver, the monthly and yearly means of the run and of its last 3 years, one copy of the state while the app saves it, and the tables of the values at the resolution of the terrain for the grid.
 
 | Cells on each face | Cells | Memory of a run on the CPU | Memory of a run on the GPU |
 | --- | --- | --- | --- |
 | 32 | 6,144 | 13.2 MB | 12.0 MB |
-| 64 | 24,576 | 52.6 MB | 47.8 MB |
-| 128 | 98,304 | 209.8 MB | 190.8 MB |
-| 256 | 393,216 | 838.6 MB | 762.3 MB |
+| 64 | 24,576 | 52.7 MB | 47.9 MB |
+| 128 | 98,304 | 210.3 MB | 191.3 MB |
+| 256 | 393,216 | 840.5 MB | 764.2 MB |
 
 A run on the GPU keeps its state and the work buffers of the solve on the GPU. On iOS, the memory of the GPU counts against the memory of the app, so the table adds the buffers on the GPU to the main memory of the run. The peak of a run on the GPU is at its start, while it makes the tables of the grids and sends them to the GPU.
 
-At the start, the app reads the memory that the system still gives it. On iOS, this is the value of `os_proc_available_memory`. On other systems, the app uses a fixed budget of 1 GB. The memory of a run fits if the memory of the run, plus 256 MB for the terrain, the globe, and the rest of the app, fits in that memory. The grid of 32 is always offered. The oldest supported iPhone is the iPhone 8, with 2 GB of memory and iOS 16.
+At the start, the app reads the memory that the system still gives it. On iOS, this is the value of `os_proc_available_memory`. On other systems, the app uses a fixed budget of 1 GB. The layer of the globe has the resolution of the terrain. At its peak, it needs 10 bytes for each texel of the terrain: a copy of the terrain for the values at its resolution, and the levels of the layer on a worker thread, on the globe, on their way to the GPU, and on the GPU. That is 3.8 MB for the Earth preset and 240 MB for a terrain of 2,048 texels on each face. The memory of a run fits if the memory of the run, plus the layer, plus 256 MB for the terrain, the globe, and the rest of the app, fits in that memory. The grid of 32 is always offered. The oldest supported iPhone is the iPhone 8, with 2 GB of memory and iOS 16.
 
 `docs/isotherm/SCIENCE.md` gives the equations of the model and the published source of each part.
 
@@ -200,6 +200,7 @@ The Köppen score alone is not sufficient. A class depends only on the monthly t
 | 2 | Sea ice | ERA5 | Error of the extent of each hemisphere in the month of the largest extent, and of the Antarctic in the month of the smallest extent | 30 % |
 | 3 | Sea ice | ERA5 | Error of the extent of the Arctic in the month of the smallest extent | 30 % |
 | 2 | Surface air temperature over land | Climatology of Beck et al. (2023) | RMS error of the yearly mean of each land cell, at the mean height of the cell | No worse than its last value |
+| 2 | Surface air temperature over land | 1° climatology of Beck et al. (2023), with the heights of ETOPO 2022 | RMS error of the yearly mean of each land point, from the temperature at the resolution of the terrain at the mean height of the point | No worse than its last value |
 | 3 | Precipitation over land | Climatology of Beck et al. (2023) | RMS error of the zonal mean, each month | 1.5 mm per day |
 | 3 | Precipitation over the sea | GPCP | RMS error of the zonal mean, each month | 1.5 mm per day |
 | 3 | Precipitation | Climatology of Beck et al. (2023) over land, GPCP over the sea | Latitude of the zonal-mean peak near the equator, in January and July | 5° |
@@ -222,6 +223,7 @@ The checks and the Köppen score use the same reference, so a model cannot pass 
 - A test compares the reference classes with that resampled map. A low agreement means a fault in the classifier or in the averaging. The task of the classifier records the value.
 - The score and the checks over land count only the cells that are land in the preset and in the maps, without Antarctica, and they weight each cell by its area.
 - The temperature of the climatology on a coarse cell is a mean over its heights. The model compares its temperature at the mean height of the same cell.
+- The check of the land points uses each land point of the 1° climatology, without Antarctica, with the mean height of ETOPO 2022 over the land of the point. The model gives its temperature at the resolution of the terrain at that height. The first value of the check is 3.65 K.
 
 ERA5 is under CC BY, and GPCP is under CC0. A script downloads each data set and reduces it to reference values on the coarse grid of the CI job. The repository holds the reference values and their attribution, not the data sets. Before the reference values of a data set go into the repository, its task makes sure that the license allows it.
 
@@ -241,6 +243,8 @@ Each output is a grid of the cube map, with twelve monthly values and a yearly v
 | Satellite | A true-color view with clouds, a night side, and plants tinted by the light of the star |
 
 The view shows any output on the globe or on the flat map, with a legend, contour lines, the coastline in blue, a readout under the pointer, and a month slider.
+
+The view and the export show the outputs at the resolution of the terrain. The world file keeps the outputs on the grid of the model, and `isotherm-sim` gives the values at the resolution of the terrain from them, so the classes and the export can use them. `docs/isotherm/SCIENCE.md` gives the rules under "Lapse rate" and "Snow, ice, and albedo feedback". While a run steps, its maps change each year, and the view shows the values of the cells. When the run is paused or ended, the view and the readouts show the values at the resolution of the terrain. A terrain has at most 2,048 texels on each face. On the desktop of the table of times, the values of one month at that size take about 30 ms for the temperature and 100 ms for the ice cover. A worker thread makes them, and the globe keeps its last picture until they are there.
 
 ## GeoJSON export
 
