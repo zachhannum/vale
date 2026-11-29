@@ -4,6 +4,7 @@ mod screenshot;
 mod zonal;
 
 use eframe::egui;
+use egui_kittest::kittest::Queryable;
 use isotherm_app::app::{IsothermApp, Layout, Workspace};
 use isotherm_app::explore::Layer;
 use isotherm_app::globe::WorldView;
@@ -470,6 +471,77 @@ fn manual_screenshots_of_the_start_screen() {
                 Some(isotherm_app::app::Dialog::Rename { path, name: world });
             harness.run_steps(20);
             screenshot::save(&mut harness, "start-phone-rename");
+        }
+    }
+}
+
+/// Writes the sample Earth as an 8-bit grey PNG, from its lowest to its
+/// highest level.
+fn write_earth_8_bit(path: &std::path::Path) {
+    let earth = concat!(env!("CARGO_MANIFEST_DIR"), "/data/earth.png");
+    let grey = image::open(earth).unwrap().to_luma16();
+    let low = grey.pixels().map(|p| p.0[0]).min().unwrap();
+    let high = grey.pixels().map(|p| p.0[0]).max().unwrap().max(low + 1);
+    let span = f64::from(high - low);
+    let small = image::GrayImage::from_fn(grey.width(), grey.height(), |x, y| {
+        let level = f64::from(grey.get_pixel(x, y).0[0] - low);
+        image::Luma([(level / span * 255.0).round() as u8])
+    });
+    small.save(path).unwrap();
+}
+
+/// Saves a picture of the heights step of the new world form on the iPad
+/// and the iPhone, and of the world menu on the iPad, when
+/// `VALE_SCREENSHOTS` is set.
+#[test]
+#[ignore = "gpu"]
+fn manual_screenshots_of_the_new_world_form() {
+    let phone = egui::SafeAreaInsets(egui::epaint::MarginF32 {
+        left: 0.0,
+        right: 0.0,
+        top: 59.0,
+        bottom: 34.0,
+    });
+    let layouts = [
+        ("pad", (1194.0, 834.0), Layout::Pad, None),
+        ("phone", (393.0, 852.0), Layout::Pad, Some(phone)),
+        ("desktop", (1440.0, 900.0), Layout::Desktop, None),
+    ];
+    for (name, size, layout, safe_area) in layouts {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("earth_relief.png");
+        write_earth_8_bit(&png);
+        let mut app = start_app(dir.path(), layout);
+        app.safe_area = safe_area;
+        let mut harness = gpu_harness_with(size, app);
+        harness.run_steps(2);
+        set_run_states(harness.state_mut());
+        harness.state_mut().new_world_form();
+        let pick = isotherm_app::app::Pick::NewImage;
+        harness.state_mut().picked_file(pick, &png);
+        harness.run_steps(30);
+        screenshot::save(&mut harness, &format!("new-world-{name}"));
+        harness.state_mut().new_world = None;
+        harness.state_mut().new_world_form();
+        harness.run_steps(30);
+        screenshot::save(&mut harness, &format!("new-world-source-{name}"));
+        harness.state_mut().new_world_sample();
+        harness.run_steps(30);
+        screenshot::save(&mut harness, &format!("new-world-name-{name}"));
+        if name != "phone" {
+            // The world menu of an open world.
+            harness.state_mut().new_world = None;
+            let path = dir.path().join("local/Earth test.gpkg");
+            harness.state_mut().open_world(&path);
+            harness.run_steps(4);
+            let menu = harness.get_by_label(isotherm_app::app::WORLD_MENU).rect();
+            harness.state_mut().world_menu.open = Some(menu);
+            harness.run_steps(30);
+            screenshot::save(&mut harness, &format!("world-menu-{name}"));
+            harness.state_mut().world_menu.open = None;
+            harness.state_mut().world_menu.info = true;
+            harness.run_steps(30);
+            screenshot::save(&mut harness, &format!("file-info-{name}"));
         }
     }
 }
