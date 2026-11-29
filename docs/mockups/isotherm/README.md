@@ -15,7 +15,7 @@ The chrome uses the colors of `ui/pad/theme.rs`. The numbers on the screens agre
 | `assets/` | The globes and the data that `gen/fields.py` makes. Not in git. |
 | `img/` | The 8-bit heightmap of the new world form, and the vector preview of the export form, that `gen/heights.py` and `gen/vector.py` make. Not in git. |
 | `fonts/` | Ubuntu Light and Hack from egui, with their licenses |
-| `gen/fields.py` | Makes the globes, the thumbnails, and the JSON data from `crates/isotherm-app/data/earth.png` |
+| `gen/fields.py` | Makes the globes, the thumbnails, and the JSON data from `crates/isotherm-import/data/earth.png` |
 | `gen/sync.py` | Copies the JSON data into `common.js` |
 | `gen/heights.py` | Makes the 8-bit heightmap of the new world form |
 | `gen/vector.py` | Makes the vector preview of the export form |

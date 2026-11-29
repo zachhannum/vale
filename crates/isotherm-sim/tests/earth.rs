@@ -3,23 +3,14 @@
 
 use std::time::Instant;
 
-use isotherm_import::Scale;
 use isotherm_sim::{Model, STEPS_PER_YEAR};
-use isotherm_world::{Planet, World};
-
-const EARTH_PNG: &[u8] = include_bytes!("../../isotherm-app/data/earth.png");
+use isotherm_world::World;
 
 /// The years before the measured year.
 const SPIN_UP_YEARS: u64 = 12;
 
 fn earth() -> World {
-    let samples = isotherm_import::read_image("earth.png", EARTH_PNG).unwrap();
-    let terrain = isotherm_import::to_terrain(&samples, Scale::SIGNED_16, 128).unwrap();
-    World {
-        name: "Earth".to_owned(),
-        planet: Planet::earth(),
-        terrain,
-    }
+    isotherm_import::earth().unwrap()
 }
 
 /// The yearly mean of the sea-level temperature after the spin-up, in °C,

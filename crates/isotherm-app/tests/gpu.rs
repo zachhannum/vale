@@ -599,7 +599,10 @@ fn manual_screenshots_of_the_start_screen() {
 /// Writes the sample Earth as an 8-bit grey PNG, from its lowest to its
 /// highest level.
 fn write_earth_8_bit(path: &std::path::Path) {
-    let earth = concat!(env!("CARGO_MANIFEST_DIR"), "/data/earth.png");
+    let earth = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../isotherm-import/data/earth.png"
+    );
     let grey = image::open(earth).unwrap().to_luma16();
     let low = grey.pixels().map(|p| p.0[0]).min().unwrap();
     let high = grey.pixels().map(|p| p.0[0]).max().unwrap().max(low + 1);

@@ -1,12 +1,14 @@
 //! The import of heightmaps into an Isotherm world: an equirectangular
 //! image, or a height layer of a Vale project.
 
+mod earth;
 mod image;
 pub mod vale_project;
 
 use isotherm_world::{DEFAULT_HIGH_M, DEFAULT_LOW_M, Heightmap, Terrain};
 use vale_terrain::Equirect;
 
+pub use earth::{EARTH_FACE_SIZE, earth};
 pub use image::read_image;
 pub use vale_import::ImportError;
 

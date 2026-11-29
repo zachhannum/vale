@@ -12,15 +12,8 @@ use vale_terrain::{FACES, TexelRect};
 
 use crate::worlds::{self, Folders, IsothermWorld};
 
-/// Texels on one edge of a cube face of the sample world.
-pub const SAMPLE_FACE_SIZE: usize = 256;
-
 /// The largest face size of an imported terrain.
 pub const MAX_FACE_SIZE: usize = 2048;
-
-/// The sample heightmap of the Earth: 1,024 by 512 levels, a level minus
-/// 32,768 is the height in meters.
-const SAMPLE: &[u8] = include_bytes!("../data/earth.png");
 
 /// The open world. A world with no file is the sample world, in memory.
 pub struct Document {
@@ -61,17 +54,8 @@ pub enum Change {
 impl Document {
     /// The sample world in memory.
     pub fn sample() -> Result<Document, String> {
-        let samples =
-            isotherm_import::read_image("earth.png", SAMPLE).map_err(|e| e.to_string())?;
-        let samples = stretch_signed_16(samples);
-        let terrain = isotherm_import::to_terrain(&samples, Scale::default(), SAMPLE_FACE_SIZE)
-            .map_err(|e| e.to_string())?;
         Ok(Document {
-            world: World {
-                name: "Earth".to_owned(),
-                planet: Planet::earth(),
-                terrain,
-            },
+            world: isotherm_import::earth().map_err(|e| e.to_string())?,
             file: None,
             path: None,
             terrain_revision: 0,
@@ -417,36 +401,6 @@ pub fn reduced(map: Heightmap, max: usize) -> Heightmap {
         out.store_face(face, &levels);
     }
     out
-}
-
-/// Heights in meters from the levels of a signed 16-bit heightmap, where a
-/// level minus 32,768 is the height. The range of the heights is that of the
-/// data, so the sea level slider spans only the heights of the world.
-fn stretch_signed_16(samples: Samples) -> Samples {
-    let Samples::Levels {
-        width,
-        height,
-        levels,
-        ..
-    } = samples
-    else {
-        return samples;
-    };
-    let low = levels.iter().copied().min().unwrap_or(0);
-    let high = levels.iter().copied().max().unwrap_or(0).max(low + 1);
-    let span = f64::from(high - low);
-    let levels = levels
-        .iter()
-        .map(|&l| (f64::from(l - low) / span * 65535.0).round() as u16)
-        .collect();
-    let meters = |l: u16| f64::from(i32::from(l) - 32768);
-    Samples::Meters {
-        width,
-        height,
-        levels,
-        low_m: meters(low),
-        high_m: meters(high),
-    }
 }
 
 #[cfg(test)]

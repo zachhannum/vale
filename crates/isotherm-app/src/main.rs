@@ -8,6 +8,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(years) = args.run_years {
         let mut ran = IsothermApp::from_args(&args, None)?;
         println!("{}", ran.run_years(years, args.grid)?);
+        if args.score_observations {
+            let (report, failures) = ran.score_observations()?;
+            println!("{report}");
+            if !failures.is_empty() {
+                eprintln!("{}", failures.join("\n"));
+                std::process::exit(1);
+            }
+        }
         app = Some(ran);
     }
     if let Some(path) = &args.screenshot {

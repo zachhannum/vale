@@ -7,7 +7,7 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use isotherm_fields::{Field, KEEP_YEARS, Means, Output, Period};
+use isotherm_fields::{Field, Means, Output, Period};
 use isotherm_sim::{Grid, Model, RunEnd, RunState, STEPS_PER_MONTH, STEPS_PER_YEAR, YearSummary};
 use isotherm_world::World;
 use vale_shell::files::Files;
@@ -94,12 +94,7 @@ impl Maps {
     /// The maps of a run: the mean of the last years of a stable run, else
     /// the last finished year. `None` before the first year ends.
     pub fn of(means: &Means, end: Option<RunEnd>) -> Option<Maps> {
-        let fields = match end {
-            Some(RunEnd::Stable) => means
-                .mean_of_years(KEEP_YEARS)
-                .or_else(|| means.last_year().map(<[Field]>::to_vec)),
-            _ => means.last_year().map(<[Field]>::to_vec),
-        }?;
+        let fields = isotherm_sim::result_fields(means, end)?;
         Some(Maps {
             outputs: means.outputs().to_vec(),
             fields,

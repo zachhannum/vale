@@ -1,6 +1,7 @@
 //! The yearly log of a run, the rule that stops a stable run, and the key
 //! of the settings of a run.
 
+use isotherm_fields::{Field, KEEP_YEARS, Means};
 use isotherm_world::Planet;
 
 /// The largest change of the yearly global mean temperature of a stable
@@ -9,6 +10,18 @@ pub const STABLE_K: f64 = 0.05;
 /// The number of year-to-year changes below [`STABLE_K`] that make a run
 /// stable.
 pub const STABLE_YEARS: usize = 3;
+
+/// The fields of the result of a run: the mean of the last years of a
+/// stable run, else the last finished year. `None` before the first year
+/// ends.
+pub fn result_fields(means: &Means, end: Option<RunEnd>) -> Option<Vec<Field>> {
+    match end {
+        Some(RunEnd::Stable) => means
+            .mean_of_years(KEEP_YEARS)
+            .or_else(|| means.last_year().map(<[Field]>::to_vec)),
+        _ => means.last_year().map(<[Field]>::to_vec),
+    }
+}
 
 /// The global means of one model year.
 #[derive(Clone, Copy, Debug, PartialEq)]

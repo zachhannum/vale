@@ -20,7 +20,7 @@ pub const SIGMA: f64 = 5.670_374e-8;
 
 /// The version of the state of a run. A saved run of another version does
 /// not open.
-pub const MODEL_VERSION: u32 = 3;
+pub const MODEL_VERSION: u32 = 4;
 
 /// The free constants of the model, with the values of the Earth preset.
 #[derive(Clone, Debug, PartialEq)]
@@ -74,8 +74,13 @@ pub struct Params {
     pub degree_day_snow: f64,
     /// The most snow that a cell keeps, in kg/m².
     pub max_snow_kg: f64,
-    /// The lapse rate at the gravity of the Earth, in K/m.
+    /// The lapse rate of the free air at the gravity of the Earth, in K/m.
+    /// The outgoing infrared of a cell comes from the air at this rate.
     pub lapse_k_per_m: f64,
+    /// The lapse rate of the air near the ground at the gravity of the
+    /// Earth, in K/m. It gives the surface air temperature at the height of
+    /// a cell.
+    pub surface_lapse_k_per_m: f64,
     /// The optical depth of a dry atmosphere with the gases of the Earth.
     pub tau0: f64,
     /// The optical depth of each e-fold of CO2.
@@ -130,6 +135,7 @@ impl Params {
             degree_day_snow: 3.0 / 86_400.0,
             max_snow_kg: 1000.0,
             lapse_k_per_m: 6.5e-3,
+            surface_lapse_k_per_m: 5.9e-3,
             tau0: 0.276,
             k_co2: 5.35 / 110.0,
             k_ch4: 1.14 / 110.0,
@@ -263,6 +269,7 @@ pub struct Model {
     diffusion: f64,
     air_capacity: f64,
     lapse: f64,
+    surface_lapse: f64,
     /// The pressure factor of the optical depth and the dry optical depth.
     pressure_factor: f64,
     dry_tau: f64,
@@ -336,6 +343,7 @@ impl Model {
             diffusion: ps * d / (g * r * r),
             air_capacity: ps * params.cp / g,
             lapse: params.lapse_k_per_m * g / params.g0,
+            surface_lapse: params.surface_lapse_k_per_m * g / params.g0,
             pressure_factor: (ps / params.p0_pa).powf(params.pressure_exponent),
             dry_tau: params.dry_optical_depth(&atmosphere),
             land,
@@ -448,6 +456,7 @@ impl Model {
         let (mut absorbed, mut outgoing) = (0.0, 0.0);
         for i in 0..n {
             let t = self.temperature[i];
+            // The outgoing infrared comes from the free air above the cell.
             let ts = t - self.lapse * self.height_m[i];
             let ice = self.ice[i];
             let albedo = self.albedo(i);
@@ -515,7 +524,7 @@ impl Model {
             } else {
                 // The temperature of a step has a normal spread about its
                 // mean, so snow can fall and melt in the same step.
-                let ts = t - self.lapse * self.height_m[i];
+                let ts = t - self.surface_lapse * self.height_m[i];
                 let mut snow = self.snow[i] + self.dt * p.precipitation * p.snow_share(ts);
                 let melt = (self.dt * p.degree_day_snow * p.positive_degrees(ts)).min(snow);
                 snow -= melt;
@@ -525,7 +534,7 @@ impl Model {
             self.temperature[i] = t;
         }
         for i in 0..n {
-            let ts = self.temperature[i] - self.lapse * self.height_m[i];
+            let ts = self.temperature[i] - self.surface_lapse * self.height_m[i];
             self.out_t[i] = ts - 273.15;
             self.out_ice[i] = self.cover(i);
         }
@@ -686,7 +695,7 @@ impl Model {
     /// The temperature at the height of each cell, in °C.
     pub fn surface_temperature_c(&self, out: &mut [f64]) {
         for (i, out) in out.iter_mut().enumerate() {
-            *out = self.temperature[i] - self.lapse * self.height_m[i] - 273.15;
+            *out = self.temperature[i] - self.surface_lapse * self.height_m[i] - 273.15;
         }
     }
 
@@ -777,6 +786,11 @@ impl Model {
             f64s * 8 + self.land.capacity() + self.years.capacity() * size_of::<YearSummary>();
         own as u64 + self.grid.heap_bytes() + self.solver.heap_bytes() + self.means.heap_bytes()
     }
+}
+
+/// True for each cell of `grid` that is land in `world`.
+pub fn land_cells(world: &World, grid: &Grid) -> Vec<bool> {
+    sample_terrain(world, grid).0
 }
 
 /// The land of each cell, and the mean height of its land and their
