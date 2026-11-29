@@ -165,6 +165,26 @@ pub enum Icon {
     Cloud,
     /// Four squares in a grid.
     Squares,
+    /// A mountain profile on a base line.
+    Terrain,
+    /// A disc with long and short rays.
+    Star,
+    /// A tilted ellipse with a planet on it and the star at its center.
+    Orbit,
+    /// A sphere, its tilted axis, and a turn arrow.
+    Rotation,
+    /// Three wavy lines.
+    Air,
+    /// A planet and a small moon.
+    Moons,
+    /// A fan of three cards.
+    Presets,
+    /// A filled triangle that points right.
+    Play,
+    /// A circular arrow.
+    Restart,
+    /// A line with one sharp peak and one sharp trough.
+    Run,
 }
 
 impl Icon {
@@ -318,9 +338,33 @@ impl Icon {
             Icon::Magnet => {
                 "M5 4h4v8c0 1.66 1.34 3 3 3s3-1.34 3-3V4h4v8c0 3.87-3.13 7-7 7s-7-3.13-7-7zM5 8h4M15 8h4"
             }
-            Icon::Reset => {
+            Icon::Reset | Icon::Restart => {
                 "M4 4v5h5M4.5 9c1.4-3 4.2-5 7.5-5 4.4 0 8 3.6 8 8s-3.6 8-8 8c-3.5 0-6.5-2.2-7.6-5.4"
             }
+            Icon::Terrain => "M2 19h20M3.5 19l5.5-9 3.5 5 2.5-3.5 5.5 7.5",
+            Icon::Star => {
+                "M12 1.5v4M12 18.5v4M1.5 12h4M18.5 12h4\
+                 M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M5.6 18.4l1.6-1.6M16.8 7.2l1.6-1.6"
+            }
+            Icon::Orbit => {
+                "M20.66 7C22.04 9.39 19.28 13.57 14.5 16.33S4.72 19.39 3.34 17 \
+                 4.72 10.43 9.5 7.67 19.28 4.61 20.66 7z"
+            }
+            Icon::Rotation => {
+                "M9.3 2.5l5.4 19M15.5 3.2C17.39 3.86 19.01 5.12 20.1 6.8\
+                 M20.1 6.8l.3-2.6M20.1 6.8l-2.6-.2"
+            }
+            Icon::Air => {
+                "M3 7c2.5-2 5 2 7.5 0s5-2 7.5 0 2 1 3 0M3 12c2.5-2 5 2 7.5 0s5-2 7.5 0 2 1 3 0\
+                 M3 17c2.5-2 5 2 7.5 0s5-2 7.5 0 2 1 3 0"
+            }
+            Icon::Moons => "",
+            Icon::Presets => {
+                "M8 4.5h8c.55 0 1 .45 1 1V20c0 .55-.45 1-1 1H8c-.55 0-1-.45-1-1V5.5c0-.55.45-1 1-1z\
+                 M7 7.5L3.6 9c-.5.25-.7.8-.5 1.3l3.9 8.8M17 7.5l3.4 1.5c.5.25.7.8.5 1.3L17 19.1"
+            }
+            Icon::Play => "M8 5.5v13l10.5-6.5z",
+            Icon::Run => "M3 12h4l3-7 4 14 3-7h4",
             Icon::ResetPins => {
                 "M4 4v5h5M4.5 9c1.4-3 4.2-5 7.5-5 4.4 0 8 3.6 8 8s-3.6 8-8 8c-3.5 0-6.5-2.2-7.6-5.4\
                  M10.5 7.5h3l-.5 3 1.75 1.75h-5.5L11 10.5zM12 12.25V16.5"
@@ -349,6 +393,10 @@ impl Icon {
                 (16.0, 6.0, 1.2, true),
                 (21.0, 15.0, 1.2, true),
             ],
+            Icon::Star => &[(12.0, 12.0, 3.5, false)],
+            Icon::Orbit => &[(12.0, 12.0, 2.0, false), (19.3, 5.8, 2.2, true)],
+            Icon::Rotation => &[(12.0, 12.0, 6.0, false)],
+            Icon::Moons => &[(10.0, 13.0, 6.5, false), (18.5, 5.5, 2.5, false)],
             Icon::More => &[
                 (5.0, 12.0, 1.5, true),
                 (12.0, 12.0, 1.5, true),
@@ -488,7 +536,12 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, size: f32, color: 
     let width = 1.6 * size / 22.0;
     let stroke = egui::Stroke::new(width, color);
     for line in parse(icon.path()) {
-        let points: Vec<Pos2> = line.into_iter().map(place).collect();
+        let mut points: Vec<Pos2> = line.into_iter().map(place).collect();
+        if icon == Icon::Play {
+            points.pop();
+            painter.add(egui::Shape::convex_polygon(points, color, stroke));
+            continue;
+        }
         // Egui has no round line ends.
         if let (Some(first), Some(last)) = (points.first(), points.last())
             && first != last
@@ -719,6 +772,16 @@ mod tests {
             Icon::Laptop,
             Icon::Cloud,
             Icon::Squares,
+            Icon::Terrain,
+            Icon::Star,
+            Icon::Orbit,
+            Icon::Rotation,
+            Icon::Air,
+            Icon::Moons,
+            Icon::Presets,
+            Icon::Play,
+            Icon::Restart,
+            Icon::Run,
         ] {
             let lines = parse(icon.path());
             let circles = icon.circles();

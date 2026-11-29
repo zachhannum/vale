@@ -1,4 +1,4 @@
-//! The start screen of the Worlds workspace, with no GPU.
+//! The start screen, with no GPU.
 
 use std::path::{Path, PathBuf};
 
@@ -6,8 +6,8 @@ use eframe::egui;
 use egui_kittest::kittest::Queryable;
 use isotherm_app::app::{
     ALL_PLACES, CANCEL, DELETE, DELETE_BUTTON, DUPLICATE, IsothermApp, Layout, NAME, NEW_WORLD,
-    OUT_OF_DATE, PAUSED, RENAME, RENAME_BUTTON, SEARCH, SORT, STABLE, Sort, Workspace,
-    actions_name, open_name,
+    OUT_OF_DATE, PAUSED, RENAME, RENAME_BUTTON, SEARCH, SORT, STABLE, Screen, Sort, actions_name,
+    open_name,
 };
 use isotherm_app::headless::harness_with;
 use isotherm_app::worlds::{Folders, Location};
@@ -24,7 +24,7 @@ const DESKTOP: (f32, f32) = (1440.0, 900.0);
 fn create(dir: &Path, name: &str) -> PathBuf {
     let path = dir.join(format!("{name}.gpkg"));
     let world = isotherm_world::World::flat(name, Planet::earth(), 16);
-    isotherm_store::WorldFile::create(&path, &world).unwrap();
+    isotherm_store::WorldFile::create(&path, &world, "").unwrap();
     path
 }
 
@@ -33,9 +33,11 @@ fn create(dir: &Path, name: &str) -> PathBuf {
 fn create_paused(dir: &Path, name: &str) -> PathBuf {
     let path = dir.join(format!("{name}.gpkg"));
     let world = isotherm_world::World::flat(name, Planet::earth(), 16);
-    let mut file = isotherm_store::WorldFile::create(&path, &world).unwrap();
-    let mut sim = isotherm_app::sim::Simulation::new(&world, 8, false);
-    file.save_run(&sim.snapshot().unwrap()).unwrap();
+    let mut file = isotherm_store::WorldFile::create(&path, &world, "").unwrap();
+    let key = file.settings_key(8).unwrap();
+    let mut sim = isotherm_app::run::Simulation::new(&world, 8, key, false);
+    let state = sim.snapshot().unwrap();
+    file.save_run(&state).unwrap();
     path
 }
 
@@ -55,7 +57,7 @@ fn start_in(dir: &Path, layout: Layout, size: (f32, f32)) -> H {
     let mut app = IsothermApp::sample(layout).unwrap();
     app.folders = Some(Folders::new(dir.to_path_buf(), dir.to_path_buf()));
     app.state_dir = Some(dir.to_path_buf());
-    app.workspace = Workspace::Worlds;
+    app.screen = Screen::Start;
     let mut h = harness_with(size, app);
     h.run_steps(3);
     h
@@ -100,7 +102,7 @@ fn a_tap_on_a_card_opens_the_world() {
     h.get_by_label(&open_name("B")).click();
     h.run_steps(3);
     assert_eq!(h.state().doc.path, Some(b));
-    assert_ne!(h.state().workspace, Workspace::Worlds);
+    assert_eq!(h.state().screen, Screen::World);
 }
 
 #[test]
@@ -303,7 +305,7 @@ fn the_desktop_sidebar_counts_and_filters_the_places() {
     folders.set_cloud(Some(cloud));
     app.folders = Some(folders);
     app.state_dir = Some(dir.path().join("state"));
-    app.workspace = Workspace::Worlds;
+    app.screen = Screen::Start;
     let mut h = harness_with(DESKTOP, app);
     h.run_steps(3);
     let start = &h.state().start;
@@ -334,7 +336,7 @@ fn a_recent_world_of_the_desktop_sidebar_opens() {
     h.get_by_label("A").click();
     h.run_steps(3);
     assert_eq!(h.state().doc.path, Some(a));
-    assert_ne!(h.state().workspace, Workspace::Worlds);
+    assert_eq!(h.state().screen, Screen::World);
 }
 
 #[test]
@@ -363,7 +365,7 @@ fn a_long_press_on_a_phone_card_opens_its_menu() {
     });
     h.run_steps(3);
     // The release does not open the world.
-    assert_eq!(h.state().workspace, Workspace::Worlds);
+    assert_eq!(h.state().screen, Screen::Start);
     h.get_by_label(RENAME);
 }
 
@@ -382,14 +384,14 @@ fn the_picture_of_the_open_world_follows_the_globe_on_the_start_screen() {
     let path = dir.path().join("A.gpkg");
     let mut world = isotherm_app::document::Document::sample().unwrap().world;
     world.name = "A".into();
-    isotherm_store::WorldFile::create(&path, &world).unwrap();
+    isotherm_store::WorldFile::create(&path, &world, "").unwrap();
     let mut h = start(dir.path());
     h.get_by_label(&open_name("A")).click();
     h.run_steps(3);
-    assert_ne!(h.state().workspace, Workspace::Worlds);
+    assert_eq!(h.state().screen, Screen::World);
     let before = isotherm_store::summary(&path).unwrap().thumbnail;
     h.state_mut().globe.view = vale_globe::view::GlobeView::centered(150.0, -60.0);
-    h.state_mut().workspace = Workspace::Worlds;
+    h.state_mut().screen = Screen::Start;
     h.run_steps(3);
     let after = isotherm_store::summary(&path).unwrap().thumbnail;
     assert!(after.is_some());
@@ -397,23 +399,20 @@ fn the_picture_of_the_open_world_follows_the_globe_on_the_start_screen() {
 }
 
 #[test]
-fn a_tap_on_the_open_world_goes_back_to_its_workspace_and_view() {
+fn a_tap_on_the_open_world_goes_back_to_its_card_and_view() {
     let dir = tempfile::tempdir().unwrap();
     create(dir.path(), "A");
     let mut h = start(dir.path());
     h.get_by_label(&open_name("A")).click();
     h.run_steps(3);
-    h.state_mut().workspace = Workspace::Planet;
     h.state_mut().globe.view = vale_globe::view::GlobeView::centered(150.0, -60.0);
     h.run_steps(2);
     let view = h.state().globe.view;
     h.get_by_label(isotherm_app::app::WORLDS).click();
     h.run_steps(3);
-    assert_eq!(h.state().workspace, Workspace::Worlds);
-    // The next start opens the world, not the start screen.
-    assert_eq!(h.state().view().workspace, Workspace::Planet);
+    assert_eq!(h.state().screen, Screen::Start);
     h.get_by_label(&open_name("A")).click();
     h.run_steps(3);
-    assert_eq!(h.state().workspace, Workspace::Planet);
+    assert_eq!(h.state().screen, Screen::World);
     assert_eq!(h.state().globe.view, view);
 }

@@ -61,7 +61,7 @@ struct ValeApp {
     _keyboard: Option<crate::keyboard::uikit::Observer>,
     /// The reader of the camera region and the folding region.
     #[cfg(target_os = "ios")]
-    reserved: Option<crate::reserved::uikit::Reader>,
+    reserved: Option<vale_shell::reserved::uikit::Reader>,
     /// Writes the actions and the caches of the app to the log file.
     probe: crate::log_file::Probe,
 }
@@ -467,7 +467,7 @@ pub fn run_window(
                     app._keyboard = crate::keyboard::uikit::Observer::new(handle.ui_view, wake);
                     let ctx = cc.egui_ctx.clone();
                     let wake = Box::new(move || ctx.request_repaint());
-                    app.reserved = crate::reserved::uikit::Reader::new(handle.ui_view, wake);
+                    app.reserved = vale_shell::reserved::uikit::Reader::new(handle.ui_view, wake);
                     let (picked, ctx) = (app.picked.clone(), cc.egui_ctx.clone());
                     let exports = app.exports.clone();
                     app.picker = handle.ui_view_controller.and_then(|controller| {
@@ -475,7 +475,7 @@ pub fn run_window(
                         crate::files::uikit::Picker::new(controller, picked, exports, wake)
                     });
                     if let Some(controller) = handle.ui_view_controller {
-                        crate::reserved::uikit::defer_right_edge(controller);
+                        vale_shell::reserved::uikit::defer_right_edge(controller);
                     }
                     let (fonts, ctx) = (app.fonts.clone(), cc.egui_ctx.clone());
                     app.font_picker = handle.ui_view_controller.and_then(|controller| {

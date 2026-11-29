@@ -415,7 +415,7 @@ mod tests {
         std::fs::create_dir_all(dir).unwrap();
         let path = new_path(dir, name);
         let world = isotherm_world::World::flat(name, isotherm_world::Planet::earth(), 8);
-        WorldFile::create(&path, &world).unwrap();
+        WorldFile::create(&path, &world, "").unwrap();
         path
     }
 
@@ -473,6 +473,7 @@ mod tests {
         let mut model = isotherm_sim::Model::new(&world, 4);
         model.run(3);
         let (mut file, _) = WorldFile::open(&run).unwrap();
+        model.set_settings_key(file.settings_key(4).unwrap());
         file.save_run(&model.snapshot()).unwrap();
         drop(file);
 

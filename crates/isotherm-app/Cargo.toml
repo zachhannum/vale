@@ -29,6 +29,12 @@ isotherm-world.workspace = true
 egui_kittest.workspace = true
 image.workspace = true
 
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "UIAccessibility",
+] }
+
 [dev-dependencies]
 png.workspace = true
 rusqlite.workspace = true

@@ -175,7 +175,7 @@ fn lower_sheet(h: &mut Pad) {
         let bar = pos2(sheet.center().x, sheet.top() + 26.0);
         drag(h, bar, bar + vec2(0.0, sheet.height()), None);
         let rects = h.state().pad.rects.unwrap();
-        assert_eq!(h.state().pad.sheet_offset, rects.sheet_travel);
+        assert_eq!(h.state().pad.sheet.offset, rects.sheet_travel);
         assert!(rects.tool_cells > 0);
     }
 }
@@ -184,8 +184,8 @@ fn lower_sheet(h: &mut Pad) {
 /// pulls it up to show more of its panel.
 fn sheet_up(h: &mut Pad) {
     let rects = h.state().pad.rects.unwrap();
-    if rects.sheet.is_some() && h.state().pad.sheet_offset > -rects.sheet_rise {
-        h.state_mut().pad.sheet_offset = -rects.sheet_rise;
+    if rects.sheet.is_some() && h.state().pad.sheet.offset > -rects.sheet_rise {
+        h.state_mut().pad.sheet.offset = -rects.sheet_rise;
         // The sheet moves to its place on a spring.
         let mut last = None;
         for _ in 0..60 {
@@ -450,7 +450,7 @@ fn check_controls(h: &Pad, what: &str) {
     let in_panels = h.state().pad.panels_menu_rect.is_some();
     let in_list = h.state().pad.projections_rect.is_some();
     let in_view = h.state().pad.view_menu_rect.is_some();
-    let in_pane_menu = h.state().pad.pane_menu.is_some();
+    let in_pane_menu = h.state().pad.dock_ui.menu.is_some();
     let in_stop = h.state().pad.style.card.is_some() || h.state().pad.style.reset_card.is_some();
     let in_edit = controls
         .iter()
@@ -4561,7 +4561,7 @@ fn on_glass_the_handle_of_the_dock_joins_the_dock_with_a_smooth_outline() {
     image
         .save("../../target/app/test-pad-glass-handle.png")
         .unwrap();
-    let dock = h.state().pad.dock_rect.unwrap();
+    let dock = h.state().pad.dock_ui.rect.unwrap();
     let red = |x: f32, y: f32| image.get_pixel(x as u32, y as u32).0[0];
     let (left, middle) = (dock.left(), dock.center().y);
     // The white canvas is grey below the glass.
@@ -4704,7 +4704,7 @@ fn the_keypad_of_the_brush_size_stays_clear_of_the_dock() {
             .ctx
             .memory(|m| m.area_rect(egui::Id::new("Brush size keypad")))
             .unwrap();
-        let dock = h.state().pad.dock_rect.unwrap();
+        let dock = h.state().pad.dock_ui.rect.unwrap();
         assert!(!keypad.intersects(dock), "{width}: {keypad:?} {dock:?}");
         tap(&mut h, "Brush size value Done");
     }
@@ -5616,7 +5616,7 @@ fn beside_the_rail_the_tool_cells_keep_their_place_in_each_place_of_the_sheet() 
     let (rail, before) = (r.tools, cells(&h));
     open_panel(&mut h, "Layers");
     for offset in [0.0, -1.0e4, 1.0e4] {
-        h.state_mut().pad.sheet_offset = offset;
+        h.state_mut().pad.sheet.offset = offset;
         h.run_steps(30);
         let r = h.state().pad.rects.unwrap();
         let sheet = r.sheet.unwrap();
@@ -5898,7 +5898,7 @@ const PHONE_SCREENS: [PhoneScreen; 5] = [
         s.pad.open(Panel::Layers);
         s.pad.layer = Some(LayerRef::Vector(rivers));
         // The style is at the full height.
-        s.pad.sheet_offset = -1000.0;
+        s.pad.sheet.offset = -1000.0;
     }),
 ];
 
@@ -5991,7 +5991,7 @@ fn phone_screen(name: &str, dir: &std::path::Path) -> Pad {
             quick_tap(&mut h, VECTOR);
             h.state_mut().globe.snap.on = false;
             open_panel(&mut h, select::ATTRIBUTES);
-            h.state_mut().pad.sheet_offset = h.state().pad.rects.unwrap().sheet_travel;
+            h.state_mut().pad.sheet.offset = h.state().pad.rects.unwrap().sheet_travel;
             h.run_steps(2);
             let screen = h.state().pad.rects.unwrap().screen;
             pen_tap_at(&mut h, screen.center());
@@ -10641,7 +10641,7 @@ fn on_an_iphone_a_new_point_has_a_card_below_the_top_row_and_stays_above_the_key
     assert_eq!(keyboard, 852.0 - vale_app::ui::new_feature::PHONE_KEYBOARD);
 
     // The sheet at its title row leaves the globe free.
-    h.state_mut().pad.sheet_offset = h.state().pad.rects.unwrap().sheet_travel;
+    h.state_mut().pad.sheet.offset = h.state().pad.rects.unwrap().sheet_travel;
     h.run_steps(2);
 
     // A point low on the screen, where the keyboard comes up. The card of
@@ -10702,7 +10702,7 @@ fn on_an_iphone_a_new_point_has_a_card_below_the_top_row_and_stays_above_the_key
     assert!(name.ends_with("Ferrow"), "{name}");
     // The sheet of the inspector shows its title row only.
     let rects = h.state().pad.rects.unwrap();
-    assert_eq!(h.state().pad.sheet_offset, rects.sheet_travel);
+    assert_eq!(h.state().pad.sheet.offset, rects.sheet_travel);
 }
 
 #[test]
@@ -18137,7 +18137,7 @@ fn each_pane_has_a_bar_below_it_that_changes_its_height() {
     );
 
     // The last pane has a bar too, at the bottom of the dock.
-    let dock = h.state().pad.dock_rect.unwrap();
+    let dock = h.state().pad.dock_ui.rect.unwrap();
     assert_eq!(dock.bottom(), attributes.bottom() + BAR + 10.0);
 
     // The pane above the bar gets shorter. The pane below it shows all its
@@ -18164,7 +18164,7 @@ fn each_pane_has_a_bar_below_it_that_changes_its_height() {
     // of the dock, and its touch area ends there.
     let mut one = docked(BOARDS[0], &[&[Panel::Layers]]);
     let before = panel(&one, Panel::Layers).unwrap();
-    let bottom = one.state().pad.dock_rect.unwrap().bottom();
+    let bottom = one.state().pad.dock_ui.rect.unwrap().bottom();
     assert_eq!(bottom, before.bottom() + BAR + 10.0);
     let at = pos2(before.center().x, bottom - 6.0);
     drag(&mut one, at, at - vec2(0.0, 30.0), None);
@@ -18197,7 +18197,7 @@ fn the_handle_changes_the_width_of_the_dock_and_a_wide_dock_names_each_tab() {
         touch(&mut h, egui::TouchPhase::Move, at, None);
         h.step();
     }
-    assert!(h.state().pad.dock_drag.is_some());
+    assert!(h.state().pad.dock_ui.drag.is_some());
     touch(
         &mut h,
         egui::TouchPhase::End,
@@ -18206,7 +18206,7 @@ fn the_handle_changes_the_width_of_the_dock_and_a_wide_dock_names_each_tab() {
     );
     h.run_steps(3);
     assert_eq!(width(&h), 520.0);
-    assert!(h.state().pad.dock_drag.is_none());
+    assert!(h.state().pad.dock_ui.drag.is_none());
     assert_eq!(panel(&h, Panel::Layers).unwrap().width(), 520.0);
     assert!(control(&h, &tab_name(TOOLBOX)).unwrap().width() > 44.0);
 
@@ -18269,7 +18269,7 @@ fn a_long_press_on_a_tab_opens_its_menu() {
     assert!(control(&h, "Pin Layers").is_none());
     assert!(control(&h, &close_name("Layers")).is_none());
     long_press(&mut h, &tab_name(TOOLBOX));
-    let menu = h.state().pad.pane_menu.expect("no menu");
+    let menu = h.state().pad.dock_ui.menu.expect("no menu");
     assert_eq!(menu.panel, Panel::Toolbox);
     // The release does not choose the tab.
     assert!(h.state().pad.shows(Panel::Layers));
@@ -18284,7 +18284,7 @@ fn a_long_press_on_a_tab_opens_its_menu() {
             vec![Panel::Attributes]
         ]
     );
-    assert!(h.state().pad.pane_menu.is_none());
+    assert!(h.state().pad.dock_ui.menu.is_none());
 
     // A pane with one tab has the menu on its title, with no Move row.
     long_press(&mut h, &move_name(select::ATTRIBUTES));
@@ -18294,10 +18294,10 @@ fn a_long_press_on_a_tab_opens_its_menu() {
 
     // A tap outside closes the menu.
     long_press(&mut h, &move_name("Layers"));
-    assert!(h.state().pad.pane_menu.is_some());
+    assert!(h.state().pad.dock_ui.menu.is_some());
     let c = h.state().globe.rect.center();
     tap_at(&mut h, c);
-    assert!(h.state().pad.pane_menu.is_none());
+    assert!(h.state().pad.dock_ui.menu.is_none());
     assert_eq!(dock_tabs(&h), [[Panel::Layers], [Panel::Toolbox]]);
 }
 
@@ -18306,10 +18306,10 @@ fn a_drag_of_a_tab_opens_no_menu() {
     use vale_app::ui::pad::dock_ui::tab_name;
     let mut h = docked(BOARDS[0], &[&[Panel::Layers, Panel::Toolbox]]);
     let from = control(&h, &tab_name(TOOLBOX)).unwrap().center();
-    let dock = h.state().pad.dock_rect.unwrap();
+    let dock = h.state().pad.dock_ui.rect.unwrap();
     drag(&mut h, from, pos2(from.x, dock.bottom() + 10.0), None);
     assert_eq!(dock_tabs(&h), [[Panel::Layers], [Panel::Toolbox]]);
-    assert!(h.state().pad.pane_menu.is_none());
+    assert!(h.state().pad.dock_ui.menu.is_none());
 }
 
 fn folded(h: &Pad) -> Vec<bool> {
@@ -18426,7 +18426,7 @@ fn a_swipe_to_the_right_on_a_header_hides_the_dock() {
         // The panes stay as they were.
         assert_eq!(dock_tabs(&h), before, "{name}");
         assert!(h.state().pad.panels.is_empty(), "{name}");
-        assert!(h.state().pad.dock_drag.is_none(), "{name}");
+        assert!(h.state().pad.dock_ui.drag.is_none(), "{name}");
     }
 }
 
@@ -18458,7 +18458,7 @@ fn a_short_swipe_on_a_header_keeps_the_dock() {
         dock_tabs(&h),
         [vec![Panel::Layers, Panel::Toolbox], vec![Panel::Brush]]
     );
-    assert!(h.state().pad.pane_menu.is_none());
+    assert!(h.state().pad.dock_ui.menu.is_none());
 }
 
 #[test]
@@ -18468,7 +18468,7 @@ fn a_vertical_drag_on_a_header_still_moves_the_pane() {
         BOARDS[0],
         &[&[Panel::Layers, Panel::Toolbox], &[Panel::Brush]],
     );
-    let dock = h.state().pad.dock_rect.unwrap();
+    let dock = h.state().pad.dock_ui.rect.unwrap();
     // The empty part of the header moves the pane below the other pane.
     let name = move_name("Layers");
     let from = control(&h, &name).unwrap().center();
@@ -18480,7 +18480,7 @@ fn a_vertical_drag_on_a_header_still_moves_the_pane() {
     );
     // A tab moves to a pane of its own.
     let from = control(&h, &tab_name(TOOLBOX)).unwrap().center();
-    let dock = h.state().pad.dock_rect.unwrap();
+    let dock = h.state().pad.dock_ui.rect.unwrap();
     drag(&mut h, from, pos2(from.x + 20.0, dock.bottom() - 4.0), None);
     assert!(!h.state().pad.docks.world.collapsed);
     assert_eq!(
@@ -18549,7 +18549,7 @@ fn the_dock_stays_at_the_edge_of_the_screen_while_it_slides_in() {
     let mut shown = 0;
     for _ in 0..60 {
         h.step();
-        if let Some(dock) = h.state().pad.dock_rect {
+        if let Some(dock) = h.state().pad.dock_ui.rect {
             // The spring of the slide overshoots, and the dock does not
             // leave the edge, so its corners there stay square.
             assert!(dock.right() >= 1194.0, "{dock:?}");
@@ -18971,7 +18971,7 @@ fn promotion_pad() -> Pad {
 fn a_drag_on_the_edge_of_the_dock_takes_the_width_handle_and_a_tap_there_reaches_the_row() {
     use vale_app::ui::pad::dock_ui::DOCK_WIDTH;
     let mut h = docked(BOARDS[0], &[&[Panel::Layers]]);
-    let dock = h.state().pad.dock_rect.unwrap();
+    let dock = h.state().pad.dock_ui.rect.unwrap();
     let handle = control(&h, DOCK_WIDTH).unwrap();
     // The handle is on the edge, with a part in the dock.
     assert!(handle.left() < dock.left() && handle.right() > dock.left() + 10.0);
@@ -19082,7 +19082,7 @@ fn the_inner_screen_of_iphone_duo_has_the_layout_of_its_width() {
                 // edge, and the dock at the right edge.
                 assert!(rects.workspace.top() < 60.0, "{what}");
                 assert!(rects.tools.left() < 20.0, "{what}");
-                let dock = h.state().pad.dock_rect.expect(&what);
+                let dock = h.state().pad.dock_ui.rect.expect(&what);
                 assert!(dock.right() > screen.right() - 20.0, "{what}");
                 // The tool column ends in the safe area, and it scrolls if
                 // its contents are higher.
@@ -19596,7 +19596,7 @@ fn on_the_outer_screen_of_iphone_duo_the_point_form_fits_with_the_keyboard_up() 
     assert_eq!(h.state().globe.tool, Tool::Point);
     h.state_mut().globe.snap.on = false;
     open_panel(&mut h, select::ATTRIBUTES);
-    h.state_mut().pad.sheet_offset = h.state().pad.rects.unwrap().sheet_travel;
+    h.state_mut().pad.sheet.offset = h.state().pad.rects.unwrap().sheet_travel;
     h.run_steps(2);
     let screen = h.state().pad.rects.unwrap().screen;
     let keyboard = vale_app::ui::new_feature::keyboard_top(screen);
@@ -19640,7 +19640,7 @@ fn on_the_outer_screen_of_iphone_duo_the_inspector_fits_with_the_keyboard_up() {
             tap(&mut h, vale_app::ui::pad::point_card::ADD);
             h.run_steps(2);
             // The sheet of the inspector opens at half the height.
-            h.state_mut().pad.sheet_offset = 0.0;
+            h.state_mut().pad.sheet.offset = 0.0;
             h.run_steps(2);
         }
         let screen = h.state().pad.rects.unwrap().screen;
@@ -19718,8 +19718,8 @@ fn after_a_fold_or_an_unfold_the_controls_have_their_places() {
         assert_eq!(rects.tools, expected.tools, "{what}");
         assert_eq!(rects.dock, expected.dock, "{what}");
         assert_eq!(
-            h.state().pad.dock_rect,
-            flat.state().pad.dock_rect,
+            h.state().pad.dock_ui.rect,
+            flat.state().pad.dock_ui.rect,
             "{what}"
         );
         // Fold: back on the outer screen with the camera.
@@ -19853,7 +19853,7 @@ fn on_a_partially_folded_iphone_duo_no_control_crosses_the_fold() {
             check_off_fold(&h, fold, &what);
             let rects = h.state().pad.rects.unwrap();
             assert_eq!(rects.class, WidthClass::Medium, "{what}");
-            let dock = h.state().pad.dock_rect.expect(&what);
+            let dock = h.state().pad.dock_ui.rect.expect(&what);
             let controls = &h.state().pad.controls;
             if pose == "landscape" {
                 // The dock is at the right of the fold.
@@ -19901,7 +19901,7 @@ fn on_a_partially_folded_iphone_duo_no_control_crosses_the_fold() {
                     assert!(first >= lower_start, "{what}");
                 }
                 // The dock is one card above the fold.
-                let dock = h.state().pad.dock_rect.expect(&what);
+                let dock = h.state().pad.dock_ui.rect.expect(&what);
                 assert!(dock.bottom() < fold.top(), "{what}: dock {dock:?}");
                 for (p, r) in &h.state().pad.panels {
                     assert!(r.bottom() < fold.top(), "{what}: {p:?} is {r:?}");
@@ -19954,7 +19954,7 @@ fn when_the_fold_ends_the_layout_is_flat_again() {
             h.state_mut().pad.dock_mut().width = 560.0;
             h.run_steps(3);
             if pose == "landscape" {
-                let dock = h.state().pad.dock_rect.expect(&what);
+                let dock = h.state().pad.dock_ui.rect.expect(&what);
                 assert!(dock.left() > duo_fold(size).right(), "{what}: {dock:?}");
             }
             h.state_mut().pad.fold = None;
@@ -19966,8 +19966,8 @@ fn when_the_fold_ends_the_layout_is_flat_again() {
             );
             assert_eq!(rects, expected, "{what}");
             assert_eq!(
-                h.state().pad.dock_rect,
-                flat.state().pad.dock_rect,
+                h.state().pad.dock_ui.rect,
+                flat.state().pad.dock_ui.rect,
                 "{what}"
             );
             assert_eq!(h.state().pad.panels, flat.state().pad.panels, "{what}");

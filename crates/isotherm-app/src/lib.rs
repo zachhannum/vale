@@ -1,4 +1,4 @@
-//! The Isotherm app: the workspaces, the open world, and the globe.
+//! The Isotherm app: the start screen, the open world, and the globe.
 
 pub mod app;
 pub mod build;
@@ -10,7 +10,8 @@ pub mod globe;
 pub mod headless;
 pub mod memory;
 pub mod resume;
-pub mod sim;
+pub mod run;
+pub mod settings;
 pub mod thumbnail;
 pub mod worlds;
 
@@ -39,6 +40,7 @@ pub fn run(args: cli::Args) -> eframe::Result {
             let files: Box<dyn Files> = Box::new(vale_shell::files::PlainFiles);
             let mut app = app::IsothermApp::from_args_in(&args, state.as_deref(), folders, files)?;
             app.set_threaded();
+            app.headless = false;
             if let Some(render_state) = &cc.wgpu_render_state {
                 app.globe.attach(render_state);
             }
@@ -48,6 +50,9 @@ pub fn run(args: cli::Args) -> eframe::Result {
                 use eframe::wgpu::rwh::{HasWindowHandle as _, RawWindowHandle};
                 let handle = cc.window_handle().map(|handle| handle.as_raw());
                 if let Ok(RawWindowHandle::UiKit(handle)) = handle {
+                    let ctx = cc.egui_ctx.clone();
+                    let wake = Box::new(move || ctx.request_repaint());
+                    app.reserved = vale_shell::reserved::uikit::Reader::new(handle.ui_view, wake);
                     let (picked, ctx) = (app.picked.clone(), cc.egui_ctx.clone());
                     let exports = vale_shell::picker::ExportQueue::default();
                     app.picker = handle.ui_view_controller.and_then(|controller| {

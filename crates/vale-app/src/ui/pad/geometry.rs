@@ -2,18 +2,19 @@
 
 use eframe::egui::{self, CornerRadius, Pos2, Rangef, Rect, pos2, vec2};
 
-use crate::reserved::Regions;
+use vale_shell::compact::{Detents, Form, Frame, SheetInput, SheetLayout, SheetPlaces};
+use vale_shell::reserved::Regions;
 
-pub use vale_shell::pad::metrics::{PAD, TOUCH, WidthClass};
+pub use vale_shell::compact::{
+    BAR_CELL_INSET, BAR_PAD, BAR_TOP_PAD, Bands, CELL_INSET, COLUMN, COLUMN_INSET, DUO_CORNER,
+    DUO_HINGE_CORNER, DUO_SPLIT, DisplayCorners, GAP, GRABBER_SPACE, MARGIN, PHONE_CORNER,
+    RAIL_FROM, ROW_GAP, SHEET_HEIGHT, SHORT_SCREEN, TOP_GAP, display_corners,
+};
+pub use vale_shell::dock::edge_radius;
+pub use vale_shell::pad::metrics::{PAD, ROW, TOUCH, WidthClass};
 
-/// The space from a card to the edge of the screen.
-pub const MARGIN: f32 = 16.0;
-/// The space between two cards in a column.
-pub const GAP: f32 = 12.0;
 /// The space between two panels in a row.
 pub const PANEL_GAP: f32 = 8.0;
-/// The height of the top row and of the title row of a panel.
-pub const ROW: f32 = TOUCH + 2.0 * PAD;
 /// The size of one cell of the tool strip.
 pub const CELL: (f32, f32) = (52.0, 52.0);
 /// The cells of the tool strip of the globe: Sculpt, Terrain, Draw, Select,
@@ -34,19 +35,8 @@ pub const MENU_WIDTH: f32 = 240.0;
 pub const WORLDS_WIDTH: f32 = 300.0;
 /// The width of the flyout of the brush modes.
 pub const MODES_WIDTH: f32 = 200.0;
-/// The height of an open sheet, about half the height of a phone.
-pub const SHEET_HEIGHT: f32 = 452.0;
-/// A screen lower than this opens the sheet at half its height, such as
-/// Split View on the inner screen of iPhone Duo.
-pub const SHORT_SCREEN: f32 = 834.0;
-/// The space between two cards of the row layout.
-pub const ROW_GAP: f32 = 8.0;
 /// The height of the card of the place above the readout, with its gap.
 pub const READOUT_HEIGHT: f32 = 40.0;
-/// The width of the tool column, without the band at the left edge.
-pub const COLUMN: f32 = 56.0;
-/// The space from the edge of the tool column to its cells.
-pub const COLUMN_INSET: f32 = 6.0;
 /// The side of a cell of the tool column.
 pub const COLUMN_CELL: f32 = TOUCH;
 /// The height of the divider between the tools and the controls of the
@@ -80,66 +70,14 @@ pub const ACTIONS_WIDTH: f32 = 4.0 * TOUCH + 4.0 * PAD + 9.0 + 2.0 * PAD;
 pub const BUTTON_STEP: f32 = TOUCH + PAD;
 /// The width of a divider between two groups of buttons, with its space.
 pub const DIVIDER_WIDTH: f32 = 9.0 + PAD;
-/// The space from the status bar to the top row.
-pub const TOP_GAP: f32 = 4.0;
 /// The width of the Panels menu, without the band at the right edge.
-pub const PANELS_MENU_WIDTH: f32 = 360.0;
+pub const PANELS_MENU_WIDTH: f32 = vale_shell::dock::menu::WIDTH;
 /// The space from a card to the folding region.
 pub const FOLD_GAP: f32 = 8.0;
 
-/// The bands at the screen edges that the system uses.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Bands {
-    pub top: f32,
-    pub bottom: f32,
-    pub left: f32,
-    pub right: f32,
-}
-
-impl Bands {
-    /// The status bar is 24 points high, and the home indicator is 20 points high.
-    pub const MIN: Bands = Bands {
-        top: 24.0,
-        bottom: 20.0,
-        left: 0.0,
-        right: 0.0,
-    };
-
-    /// The bands of a screen with this safe area.
-    pub fn new(screen: Rect, safe: Rect) -> Bands {
-        Bands {
-            top: (safe.top() - screen.top()).max(Bands::MIN.top),
-            bottom: (screen.bottom() - safe.bottom()).max(Bands::MIN.bottom),
-            left: (safe.left() - screen.left()).max(0.0),
-            right: (screen.right() - safe.right()).max(0.0),
-        }
-    }
-
-    /// The bands of the screen of `ctx`, with its reserved regions.
-    pub fn of(ctx: &egui::Context) -> Bands {
-        let screen = ctx.viewport_rect();
-        Bands::new(screen, ctx.content_rect()).free_camera_side(screen, regions(ctx).camera)
-    }
-
-    /// A side band that holds a camera at a top corner is free, and the
-    /// layout keeps out of the camera region alone. The outer screen of
-    /// iPhone Duo has such a band, the column of the status bar.
-    pub fn free_camera_side(mut self, screen: Rect, camera: Option<Rect>) -> Bands {
-        let Some(camera) = camera else {
-            return self;
-        };
-        if camera.bottom() > screen.top() + self.top + TOP_GAP + ROW {
-            return self;
-        }
-        let x = camera.center().x;
-        if self.right > 0.0 && x >= screen.right() - self.right {
-            self.right = 0.0;
-        }
-        if self.left > 0.0 && x <= screen.left() + self.left {
-            self.left = 0.0;
-        }
-        self
-    }
+/// The bands of the screen of `ctx`, with its reserved regions.
+pub fn bands(ctx: &egui::Context) -> Bands {
+    Bands::of(ctx, regions(ctx).camera)
 }
 
 fn regions_id() -> egui::Id {
@@ -230,86 +168,6 @@ pub struct Input {
     /// Undo.
     pub top_view: bool,
 }
-
-/// The space at the top of a glass sheet that holds its grabber, above the
-/// title row.
-pub const GRABBER_SPACE: f32 = 10.0;
-/// A compact screen of this width or more has the tool rail: the tool
-/// column as a floating capsule at the right margin, on the bottom band.
-/// The sheet is beside it. A narrower screen has the rows.
-pub const RAIL_FROM: f32 = 450.0;
-
-/// The radius of a corner of the display of an iPhone.
-pub const PHONE_CORNER: f32 = 55.0;
-/// The radius of a round corner of the display of iPhone Duo.
-pub const DUO_CORNER: f32 = 50.0;
-/// The radius of a corner of the outer screen of iPhone Duo at the hinge.
-pub const DUO_HINGE_CORNER: f32 = 14.0;
-
-/// A compact screen narrower than this with no camera is one half of the
-/// inner screen of iPhone Duo in Split View. Half of an iPad is wider.
-pub const DUO_SPLIT: f32 = 500.0;
-
-/// The radii of the corners of the display at the bottom left and the
-/// bottom right of the screen. `None`: the edge is not at a corner of the
-/// display, such as the middle of the inner screen of iPhone Duo in Split
-/// View.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DisplayCorners {
-    pub left: Option<f32>,
-    pub right: Option<f32>,
-}
-
-/// The corners of the display of a compact screen. A compact screen with
-/// a camera at a top corner is the outer screen of iPhone Duo, with the
-/// hinge at the other side. A screen from `RAIL_FROM` to `DUO_SPLIT` with
-/// no camera is one half of the inner screen in Split View, and the app
-/// is at the left. Another screen gives `None`, such as an iPad window.
-pub fn display_corners(screen: Rect, camera: Option<Rect>) -> DisplayCorners {
-    let width = screen.width();
-    if width < RAIL_FROM {
-        return DisplayCorners {
-            left: Some(PHONE_CORNER),
-            right: Some(PHONE_CORNER),
-        };
-    }
-    let none = DisplayCorners {
-        left: None,
-        right: None,
-    };
-    if WidthClass::of(width) != WidthClass::Compact {
-        return none;
-    }
-    match camera.filter(|c| c.top() < screen.top() + ROW) {
-        Some(c) if c.center().x > screen.center().x => DisplayCorners {
-            left: Some(DUO_HINGE_CORNER),
-            right: Some(DUO_CORNER),
-        },
-        Some(_) => DisplayCorners {
-            left: Some(DUO_CORNER),
-            right: Some(DUO_HINGE_CORNER),
-        },
-        None if width < DUO_SPLIT => DisplayCorners {
-            left: Some(DUO_CORNER),
-            right: None,
-        },
-        None => none,
-    }
-}
-
-/// The space between the highlight of a cell, or the track of a slider,
-/// and the edge of the floating card of the rows, on each side. It is also
-/// the space between the highlights of the two rows. The radius of the
-/// card is the radius of the highlight plus this space.
-pub const BAR_PAD: f32 = 8.0;
-/// The space between the top of the floating card of the rows and the
-/// highlights of its first row. The space below the last row also holds
-/// the bottom band, so the top has more than `BAR_PAD`.
-pub const BAR_TOP_PAD: f32 = 12.0;
-/// The space between a cell and its highlight.
-pub const CELL_INSET: f32 = 2.0;
-/// The space between the edge of the floating card and the cells inside.
-pub const BAR_CELL_INSET: f32 = BAR_PAD - CELL_INSET;
 
 /// The side of a cell of the rows of a compact screen: an icon alone, as
 /// in the tool column.
@@ -496,29 +354,37 @@ impl Rects {
     }
 
     /// The radius of a bottom corner of a card at `inset` from a corner of
-    /// the display of radius `display`: concentric with it, and at least
-    /// the corner at the hinge. A corner away from the display corners has
-    /// the radius of a card.
+    /// the display of radius `display`.
     pub fn bottom_radius(&self, display: Option<f32>) -> f32 {
-        match display {
-            Some(r) => (r - self.inset).max(crate::ui::pad::theme::HINGE_RADIUS),
-            None => crate::ui::pad::theme::CARD_RADIUS,
-        }
+        vale_shell::compact::bottom_radius(display, self.inset)
     }
 
     /// The corners of the sheet and of the floating card of the rows of a
-    /// compact screen. The corner beside the rail has the radius of a card.
+    /// compact screen.
     pub fn sheet_radius(&self) -> CornerRadius {
-        let top = crate::ui::pad::theme::CARD_RADIUS;
-        let right = match self.rail {
-            true => top,
-            false => self.bottom_radius(self.corners.right),
-        };
-        CornerRadius {
-            nw: top as u8,
-            ne: top as u8,
-            sw: self.bottom_radius(self.corners.left).round() as u8,
-            se: right.round() as u8,
+        vale_shell::compact::sheet_radius(self.corners, self.inset, self.rail)
+    }
+
+    /// The places of the sheet.
+    pub fn detents(&self) -> Detents {
+        Detents {
+            rise: self.sheet_rise,
+            travel: self.sheet_travel,
+            closed: self.sheet_closed,
+        }
+    }
+
+    /// The places of the sheet and of the card of the rows, for their cards.
+    pub fn sheet_layout(&self) -> SheetLayout {
+        SheetLayout {
+            screen: self.screen,
+            bands: self.bands,
+            form: if self.rail { Form::Rail } else { Form::Row },
+            sheet: self.sheet,
+            footer: self.footer,
+            bar: self.bar,
+            radius: self.sheet_radius(),
+            detents: self.detents(),
         }
     }
 
@@ -692,31 +558,10 @@ pub fn popover_room(rects: &Rects, anchor: Rect) -> Rect {
     room.shrink(POPOVER_MARGIN)
 }
 
-/// The corners of a card that touches a side edge of the screen. Only the
-/// inner corners are round.
-pub fn edge_radius(rect: Rect, screen: Rect) -> CornerRadius {
-    let r = crate::ui::pad::theme::CARD_RADIUS as u8;
-    let left = if rect.left() <= screen.left() { 0 } else { r };
-    let right = if rect.right() >= screen.right() { 0 } else { r };
-    CornerRadius {
-        nw: left,
-        sw: left,
-        ne: right,
-        se: right,
-    }
-}
-
 /// The part of a card that holds its controls: a card that touches a side
 /// edge of the screen leaves out the band of the system at that edge.
 pub fn edge_content(rect: Rect, screen: Rect, bands: Bands) -> Rect {
-    let mut inner = rect;
-    if rect.left() <= screen.left() {
-        inner.min.x += bands.left;
-    }
-    if rect.right() >= screen.right() {
-        inner.max.x -= bands.right;
-    }
-    inner
+    vale_shell::dock::edge_content(rect, screen, bands.left, bands.right)
 }
 
 /// The height of a card that holds `cells` tool cells.
@@ -739,35 +584,37 @@ pub fn strip_width(cells: usize) -> f32 {
     cells as f32 * CELL.0 + 2.0 * PAD
 }
 
+/// The state of the sheet in `input`.
+fn sheet_input(input: &Input) -> SheetInput {
+    SheetInput {
+        open: input.panel,
+        offset: input.sheet_offset,
+        glass: input.glass,
+        keyboard: input.keyboard,
+    }
+}
+
 pub fn layout(input: &Input) -> Rects {
     let Input { screen, bands, .. } = *input;
     let class = WidthClass::of(screen.width());
     let row = input.row && class == WidthClass::Compact && screen.width() < RAIL_FROM;
     let rail = class == WidthClass::Compact && !row;
-    // The floating cards at the bottom are concentric with the corners of
-    // the display. The rows keep the margin of the top row. The rail is a
-    // capsule, so its inset is the radius of the display corner less the
-    // radius of the capsule. The sheet beside it, the top row, and the
-    // capsules at the left have the same inset, so the left side is one line.
-    let corners = display_corners(screen, input.camera);
-    let largest = [corners.left, corners.right]
-        .into_iter()
-        .flatten()
-        .fold(0.0, f32::max);
-    let inset = match rail {
-        true => (largest - COLUMN / 2.0).max(MARGIN),
-        false => MARGIN,
+    let form = match (row, rail) {
+        (true, _) => Form::Row,
+        (_, true) => Form::Rail,
+        _ => Form::Regular,
     };
-    let left = screen.left()
-        + bands.left
-        + match rail {
-            true => inset,
-            false => MARGIN,
-        };
-    let right = screen.right() - bands.right - MARGIN;
-    let top = screen.top() + bands.top + TOP_GAP;
-    let bottom = screen.bottom() - bands.bottom;
-    let column_top = top + ROW + GAP;
+    let frame = Frame::new(screen, bands, input.camera, form);
+    let Frame {
+        corners,
+        inset,
+        left,
+        right,
+        top,
+        bottom,
+        ..
+    } = frame;
+    let column_top = frame.below_top_row();
 
     // The cards at the ends of the top row and the tool column touch the
     // side edges of the screen. On a compact screen with glass, the cards
@@ -799,7 +646,7 @@ pub fn layout(input: &Input) -> Rects {
     let mut workspace = workspace;
     // The card of the top row at the corner of the camera moves along the
     // row, out of the region of the camera.
-    let row_band = Rect::from_x_y_ranges(screen.x_range(), top..=top + ROW);
+    let row_band = frame.row_band();
     if let Some(camera) = input.camera.filter(|c| c.intersects(row_band)) {
         if camera.center().x > screen.center().x {
             let right = camera.left() - ROW_GAP;
@@ -811,18 +658,13 @@ pub fn layout(input: &Input) -> Rects {
         }
     }
 
-    // The bottom of the floating cards. It can be in the bottom band, and
-    // the controls stay above `floor`.
-    let card_bottom = screen.bottom() - inset;
-    let floor = bottom.min(card_bottom);
-    // The cells of the rows and of the rail end on the line of the bottom
-    // band, and at least `BAR_CELL_INSET` above the bottom of the card.
-    let cells_end = bottom.min(card_bottom - BAR_CELL_INSET);
-    // The rail stands in the column at the right inset. The actions card
-    // ends `ROW_GAP` at the left of that column, so the right edge is one
-    // column: the camera, then the rail.
-    let rail_right = screen.right() - bands.right - inset;
-    let rail_left = rail_right - COLUMN;
+    let Frame {
+        cells_end,
+        rail_left,
+        ..
+    } = frame;
+    // The actions card ends `ROW_GAP` at the left of the column of the
+    // rail, so the right edge is one column: the camera, then the rail.
     if rail {
         let end = actions.right().min(rail_left - ROW_GAP);
         actions = Rect::from_min_size(pos2(end - actions_width, top), vec2(actions_width, ROW));
@@ -838,40 +680,20 @@ pub fn layout(input: &Input) -> Rects {
         let (tools, mut tool_cells, brush_card, mut brush, mut card_cells, readout) = places.rects;
         let first = brush.unwrap_or(tools);
         // The floating card of the rows: `BAR_PAD` at the sides of the
-        // highlights of the cells, and `BAR_TOP_PAD` above them.
-        let bar = Rect::from_min_max(
-            pos2(left, first.top() + PAD + CELL_INSET - BAR_TOP_PAD),
-            pos2(right, card_bottom),
-        );
-        // In a sheet, the line above the rows is at the top of the card.
-        let mut footer = Some(bar);
-        let mut bar = Some(bar);
-        let mut card_bottom = card_bottom;
-        // The keyboard of the system covers the rows. A sheet then reaches
-        // the bottom of the screen, with no footer.
+        // highlights of the cells, and `BAR_TOP_PAD` above them. In a
+        // sheet, the line above the rows is at the top of the card.
+        let bar_top = first.top() + PAD + CELL_INSET - BAR_TOP_PAD;
+        let places_of_sheet = frame.row_sheet(bar_top, column_top, sheet_input(input));
+        let SheetPlaces {
+            sheet,
+            footer,
+            bar,
+            detents,
+        } = places_of_sheet;
+        // The keyboard of the system covers the rows.
         if input.keyboard && input.panel {
             (tool_cells, brush, card_cells) = (0, None, 0);
-            (footer, bar) = (None, None);
-            card_bottom = screen.bottom();
         }
-        // The sheet grows up from the card. It opens at about half the
-        // height of the screen, rises to below the top row, and its title
-        // row sits on the footer.
-        let top_full = column_top;
-        let top_half = match screen.height() < SHORT_SCREEN {
-            true => screen.bottom() - screen.height() / 2.0,
-            false => screen.bottom() - SHEET_HEIGHT,
-        }
-        .max(top_full);
-        let grabber = if input.glass { GRABBER_SPACE } else { 0.0 };
-        let top_title = footer.map_or(floor, |f| f.top()) - grabber - ROW;
-        let sheet_rise = top_half - top_full;
-        let sheet_travel = (top_title - top_half).max(0.0);
-        let sheet_closed = bar.map_or(sheet_travel, |b| b.top() - top_half);
-        let offset = input.sheet_offset.clamp(-sheet_rise, sheet_closed);
-        let sheet = input
-            .panel
-            .then(|| Rect::from_min_max(pos2(left, top_half + offset), pos2(right, card_bottom)));
         return Rects {
             class,
             screen,
@@ -894,9 +716,9 @@ pub fn layout(input: &Input) -> Rects {
             sheet,
             footer,
             bar,
-            sheet_travel,
-            sheet_rise,
-            sheet_closed,
+            sheet_travel: detents.travel,
+            sheet_rise: detents.rise,
+            sheet_closed: detents.closed,
             row,
             rail: false,
             corners,
@@ -912,14 +734,9 @@ pub fn layout(input: &Input) -> Rects {
     // the tool, and the Brush button. The rail stands on the bottom band,
     // and it can reach up to the top of the top row, or to `ROW_GAP` below
     // a camera region in its column.
-    let in_column =
-        |c: &Rect| c.right() > rail_left && c.left() < rail_right && c.intersects(row_band);
-    let rail_top = match input.camera.filter(in_column) {
-        Some(camera) if rail => top.max(camera.bottom() + ROW_GAP),
-        _ => top,
-    };
+    let rail_top = frame.rail_top(input.camera);
     // The cells of the rail end on the line of the bottom band.
-    let rail_floor = (cells_end + COLUMN_INSET).min(card_bottom);
+    let rail_floor = frame.rail_floor();
     let room = if rail {
         rail_floor - rail_top
     } else {
@@ -988,10 +805,7 @@ pub fn layout(input: &Input) -> Rects {
     // the bottom band, so the tool cells at its bottom never move. Below
     // the bottom band, it reaches down to the bottom inset.
     let tools = if rail {
-        Rect::from_min_max(
-            pos2(rail_left, rail_floor - height),
-            pos2(rail_right, card_bottom),
-        )
+        frame.rail_rect(height)
     } else {
         Rect::from_min_size(
             pos2(screen.left(), column_top),
@@ -1003,31 +817,8 @@ pub fn layout(input: &Input) -> Rects {
     // about half the height of the screen, rises to below the top row,
     // and goes down to its title row.
     let (sheet, sheet_travel, sheet_rise) = if rail {
-        let top_full = column_top;
-        let top_half = match screen.height() < SHORT_SCREEN {
-            true => screen.bottom() - screen.height() / 2.0,
-            false => screen.bottom() - SHEET_HEIGHT,
-        }
-        .max(top_full);
-        let grabber = if input.glass { GRABBER_SPACE } else { 0.0 };
-        let top_title = floor - BAR_PAD - ROW - grabber;
-        let rise = top_half - top_full;
-        let travel = (top_title - top_half).max(0.0);
-        let offset = input.sheet_offset.clamp(-rise, travel);
-        // The keyboard of the system covers the bottom, and a sheet then
-        // reaches the bottom of the screen.
-        let sheet_bottom = match input.keyboard {
-            true => screen.bottom(),
-            false => card_bottom,
-        };
-        let sheet_left = screen.left() + bands.left + inset;
-        let sheet = input.panel.then(|| {
-            Rect::from_min_max(
-                pos2(sheet_left, top_half + offset),
-                pos2(tools.left() - ROW_GAP, sheet_bottom),
-            )
-        });
-        (sheet, travel, rise)
+        let places = frame.rail_sheet(tools, column_top, sheet_input(input));
+        (places.sheet, places.detents.travel, places.detents.rise)
     } else {
         (None, 0.0, 0.0)
     };
@@ -1981,38 +1772,6 @@ mod tests {
         input.panel = true;
         let r = layout(&input);
         assert_eq!(r.sheet, Some(rect(22.0, 339.0, 358.0, 317.0)));
-    }
-
-    #[test]
-    fn a_side_band_with_a_camera_at_a_top_corner_is_free() {
-        let screen = rect(0.0, 0.0, 466.0, 678.0);
-        let bands = Bands {
-            top: 24.0,
-            bottom: 34.0,
-            left: 0.0,
-            right: 84.0,
-        };
-        // The outer screen of iPhone Duo in portrait.
-        let camera = rect(409.0, 9.0, 30.0, 30.0);
-        let free = bands.free_camera_side(screen, Some(camera));
-        assert_eq!(
-            free,
-            Bands {
-                right: 0.0,
-                ..bands
-            }
-        );
-        assert_eq!(bands.free_camera_side(screen, None), bands);
-        // The Dynamic Island of an iPhone in landscape is at the middle of
-        // the side band, and the band stays.
-        let screen = rect(0.0, 0.0, 852.0, 393.0);
-        let bands = Bands {
-            left: 59.0,
-            right: 59.0,
-            ..Bands::MIN
-        };
-        let island = rect(10.0, 140.0, 37.0, 113.0);
-        assert_eq!(bands.free_camera_side(screen, Some(island)), bands);
     }
 
     /// The inner screen of iPhone Duo, with a folding region of 28 points

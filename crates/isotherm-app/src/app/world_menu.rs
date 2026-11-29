@@ -10,9 +10,7 @@ use vale_shell::pad::theme;
 use vale_shell::pad::widgets::{self, BODY_PAD, Controls, PANEL_ROW};
 
 use super::start::{label_at, one_line, scrim, secondary};
-use super::{
-    DUPLICATE, Dialog, IsothermApp, MARGIN, MENU_WIDTH, RENAME, WORLDS, Workspace, worlds,
-};
+use super::{DUPLICATE, Dialog, IsothermApp, MARGIN, MENU_WIDTH, RENAME, Screen, WORLDS, worlds};
 
 /// The name of the button that opens the world menu.
 pub const WORLD_MENU: &str = "World menu";
@@ -104,13 +102,9 @@ impl IsothermApp {
         14.0 + text.min(NAME_WIDTH) + 4.0 + 30.0
     }
 
-    /// The width of the world menu card. `compact`: the iPhone card, with
-    /// the Worlds button and a "…" button.
-    pub(super) fn world_card_width(&self, ui: &egui::Ui, compact: bool) -> f32 {
-        match compact {
-            true => 2.0 * PAD + 2.0 * TOUCH,
-            false => 2.0 * PAD + TOUCH + 9.0 + self.name_width(ui, theme::body()),
-        }
+    /// The width of the world menu card.
+    pub(super) fn world_card_width(&self, ui: &egui::Ui) -> f32 {
+        2.0 * PAD + TOUCH + 9.0 + self.name_width(ui, theme::body())
     }
 
     /// The world menu card of the pad layout at `rect`.
@@ -119,7 +113,6 @@ impl IsothermApp {
         ctx: &egui::Context,
         controls: &mut Controls,
         rect: Rect,
-        compact: bool,
     ) {
         self.cards.push(("world-menu-card", rect));
         let backdrop = self.globe.backdrop();
@@ -137,35 +130,19 @@ impl IsothermApp {
                 self.worlds_button(ui, controls, folder);
                 let enabled = self.doc.file.is_some();
                 let open = self.world_menu.open.is_some();
-                let button = if compact {
-                    let more = folder.translate(vec2(TOUCH, 0.0));
-                    let resp = widgets::icon_button_at(
-                        ui,
-                        controls,
-                        more,
-                        WORLD_MENU,
-                        Icon::More,
-                        open,
-                        enabled,
-                    );
-                    (resp.clicked(), more)
-                } else {
-                    let x = folder.right() + 4.5;
-                    let line = Rect::from_min_max(
-                        pos2(x - 0.5, rect.top() + 14.0),
-                        pos2(x + 0.5, rect.bottom() - 14.0),
-                    );
-                    ui.painter().rect_filled(line, 0.0, theme::divider());
-                    let name = Rect::from_min_max(
-                        pos2(x + 4.5, folder.top()),
-                        pos2(rect.right() - PAD, folder.bottom()),
-                    );
-                    let text = self.doc.world.name.clone();
-                    let resp = name_button(ui, controls, name, &text, theme::body(), open, enabled);
-                    (resp.clicked(), name)
-                };
-                if button.0 {
-                    self.world_menu.open = Some(button.1);
+                let x = folder.right() + 4.5;
+                let line = Rect::from_min_max(
+                    pos2(x - 0.5, rect.top() + 14.0),
+                    pos2(x + 0.5, rect.bottom() - 14.0),
+                );
+                ui.painter().rect_filled(line, 0.0, theme::divider());
+                let name = Rect::from_min_max(
+                    pos2(x + 4.5, folder.top()),
+                    pos2(rect.right() - PAD, folder.bottom()),
+                );
+                let text = self.doc.world.name.clone();
+                if name_button(ui, controls, name, &text, theme::body(), open, enabled).clicked() {
+                    self.world_menu.open = Some(name);
                 }
             },
         );
@@ -198,15 +175,16 @@ impl IsothermApp {
     }
 
     /// The Worlds button: a folder that opens the start screen.
-    fn worlds_button(&mut self, ui: &egui::Ui, controls: &mut Controls, rect: Rect) {
+    pub(super) fn worlds_button(&mut self, ui: &egui::Ui, controls: &mut Controls, rect: Rect) {
         if widgets::icon_button_at(ui, controls, rect, WORLDS, Icon::Folder, false, true).clicked()
         {
-            self.workspace = Workspace::Worlds;
+            self.screen = Screen::Start;
             self.world_menu.open = None;
         }
     }
 
-    /// The world menu below its button.
+    /// The world menu below its button. On a compact screen, its first
+    /// row opens the start screen.
     pub(super) fn world_menu_list(
         &mut self,
         ctx: &egui::Context,
@@ -216,11 +194,16 @@ impl IsothermApp {
         let Some(button) = self.world_menu.open else {
             return;
         };
-        let Some(path) = self.doc.path.clone().filter(|_| self.doc.file.is_some()) else {
+        let compact = self.is_compact(ctx);
+        let path = self.doc.path.clone().filter(|_| self.doc.file.is_some());
+        if path.is_none() && !compact {
             self.world_menu.open = None;
             return;
+        }
+        let items: &[&str] = match compact {
+            true => &[WORLDS, EXPORT, RENAME, DUPLICATE, FILE_INFO],
+            false => &[EXPORT, RENAME, DUPLICATE, FILE_INFO],
         };
-        let items = [EXPORT, RENAME, DUPLICATE, FILE_INFO];
         let size = vec2(
             MENU_WIDTH,
             2.0 * widgets::menu_inset().y + items.len() as f32 * PANEL_ROW,
@@ -238,9 +221,9 @@ impl IsothermApp {
         let mut chosen = None;
         let backdrop = widgets::backdrop(ctx);
         widgets::menu_card(ctx, backdrop, "world-menu", rect, origin, |ui| {
-            for item in items {
+            for &item in items {
                 // Export is not ready yet.
-                let enabled = item != EXPORT;
+                let enabled = item == WORLDS || (item != EXPORT && path.is_some());
                 if widgets::text_row(ui, controls, item, 0.0, false, enabled).clicked() {
                     chosen = Some(item);
                 }
@@ -248,17 +231,18 @@ impl IsothermApp {
         });
         let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("world-menu"));
         ctx.move_to_top(layer);
-        match chosen {
-            Some(RENAME) => {
+        match (chosen, path) {
+            (Some(WORLDS), _) => self.screen = Screen::Start,
+            (Some(RENAME), Some(path)) => {
                 let name = self.doc.world.name.clone();
                 self.start.ask(Dialog::Rename { path, name });
             }
-            Some(DUPLICATE) => {
+            (Some(DUPLICATE), Some(path)) => {
                 if let Some(copy) = self.duplicate_world(&path) {
                     self.open_world(&copy);
                 }
             }
-            Some(FILE_INFO) => self.world_menu.info = true,
+            (Some(FILE_INFO), _) => self.world_menu.info = true,
             _ => {}
         }
         if chosen.is_some() {

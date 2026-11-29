@@ -200,6 +200,30 @@ fn wrap_pi(x: f64) -> f64 {
     (x + PI).rem_euclid(TAU) - PI
 }
 
+/// The month of the closest approach to the star, from 0 to 11: the month
+/// of the first periapsis of the model year.
+pub fn closest_approach_month(planet: &Planet) -> usize {
+    let sky = Sky::new(planet);
+    ((12.0 * sky.t_peri / sky.period_s).floor() as usize).min(11)
+}
+
+/// Moves the closest approach to month `month` by whole months, and sets
+/// the longitude of the periapsis that gives it.
+pub fn set_closest_approach_month(planet: &mut Planet, month: usize) {
+    let sky = Sky::new(planet);
+    let shift = month as f64 - closest_approach_month(planet) as f64;
+    if shift == 0.0 {
+        return;
+    }
+    let t_peri = (sky.t_peri + shift * sky.period_s / 12.0).rem_euclid(sky.period_s);
+    // The inverse of `Sky::new`: the mean anomaly at the equinox gives the
+    // longitude of the periapsis.
+    let e = sky.e;
+    let mean_eq = TAU * EQUINOX_FRACTION - TAU * t_peri / sky.period_s;
+    let nu = true_anomaly(eccentric_anomaly(mean_eq.rem_euclid(TAU), e), e);
+    planet.orbit.perihelion_deg = (-nu).to_degrees().rem_euclid(360.0);
+}
+
 /// The position of the star at `t`.
 pub fn sun_at(planet: &Planet, t: f64) -> SunState {
     Sky::new(planet).sun_at(t)
@@ -245,5 +269,32 @@ mod tests {
                 assert!((mean_anomaly(nu, e) - m).abs() < 1e-12, "{e} {m}");
             }
         }
+    }
+
+    #[test]
+    fn the_earth_is_closest_to_the_sun_in_january() {
+        assert_eq!(closest_approach_month(&Planet::earth()), 0);
+    }
+
+    #[test]
+    fn each_closest_approach_month_round_trips() {
+        for e in [0.0167, 0.3] {
+            for month in 0..12 {
+                let mut planet = Planet::earth();
+                planet.orbit.eccentricity = e;
+                set_closest_approach_month(&mut planet, month);
+                assert_eq!(closest_approach_month(&planet), month, "{e} {month}");
+            }
+        }
+    }
+
+    #[test]
+    fn january_to_july_and_back_gives_the_periapsis_of_the_earth() {
+        let mut planet = Planet::earth();
+        set_closest_approach_month(&mut planet, 6);
+        assert_eq!(closest_approach_month(&planet), 6);
+        assert!((planet.orbit.perihelion_deg - 282.9).abs() > 90.0);
+        set_closest_approach_month(&mut planet, 0);
+        assert!((planet.orbit.perihelion_deg - 282.9).abs() < 1e-9);
     }
 }

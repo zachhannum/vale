@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use isotherm_app::app::{IsothermApp, Layout, Workspace};
+use isotherm_app::app::{IsothermApp, Layout, Screen};
 use isotherm_app::document::Document;
 use isotherm_app::worlds::{self, Folders};
 
@@ -41,13 +41,13 @@ fn open_world_shows_the_world_and_keeps_it_for_the_next_start() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app_in(dir.path());
     let path = create(&dir.path().join("local"), "Borea");
-    app.workspace = Workspace::Planet;
+    app.screen = Screen::Start;
     let uploads = app.globe.uploads();
     app.open_world(&path);
     assert_eq!(app.status, None);
     assert_eq!(app.doc.path, Some(path.clone()));
     assert_eq!(app.doc.world.name, "Borea");
-    assert_eq!(app.workspace, Workspace::Explore);
+    assert_eq!(app.screen, Screen::World);
     assert!(app.globe.uploads() > uploads);
     assert_eq!(
         worlds::last_path(&dir.path().join("state")),

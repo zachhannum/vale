@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Align2, Color32, ColorImage, Pos2, Rect, Sense, pos2, vec2};
 
-use super::geometry::{Bands, GAP, MARGIN, PAD, ROW, TOUCH};
+use super::geometry::{self, GAP, MARGIN, PAD, ROW, TOUCH};
 use super::theme;
 use super::widgets::{self, Controls};
 
@@ -164,7 +164,7 @@ pub fn draw(ctx: &egui::Context, controls: &mut Controls) {
     }
 
     let screen = ctx.viewport_rect();
-    let bands = Bands::of(ctx);
+    let bands = geometry::bands(ctx);
     let width = HINT_WIDTH.min(screen.width() - 2.0 * MARGIN);
     let hint = Rect::from_min_size(
         pos2(screen.center().x - width / 2.0, screen.top() + bands.top),

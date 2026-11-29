@@ -173,6 +173,31 @@ pub fn slide_thumb(ui: &egui::Ui, id: egui::Id, span: egui::Rangef, rect: Rect) 
     Rect::from_x_y_ranges(x(left)..=x(right), rect.y_range())
 }
 
+/// The padding at the left and the right of the rows of a popover.
+pub const POPOVER_PAD: f32 = 16.0;
+
+/// A divider across a popover at the top of the next row.
+pub fn popover_divider(ui: &egui::Ui) {
+    let y = ui.cursor().top();
+    let rect = ui.max_rect().expand2(egui::vec2(POPOVER_PAD, 0.0));
+    let line = [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)];
+    ui.painter()
+        .line_segment(line, egui::Stroke::new(1.0, theme::divider()));
+}
+
+/// A rectangle that takes a tap and a drag.
+pub fn drag_area(ui: &egui::Ui, controls: &mut Controls, rect: Rect, name: &str) -> Response {
+    hit(
+        ui,
+        controls,
+        rect,
+        name,
+        Sense::click_and_drag(),
+        true,
+        None,
+    )
+}
+
 /// A button with an icon, at a given place.
 pub fn icon_button_at(
     ui: &egui::Ui,

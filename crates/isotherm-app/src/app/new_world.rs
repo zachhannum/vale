@@ -23,7 +23,7 @@ use super::{
     SEA_LEVEL, grouped, meters_text,
 };
 use crate::document::{self, Document};
-use crate::worlds::Location;
+use crate::worlds::{self, Location};
 
 pub const FROM_IMAGE: &str = "Heightmap image…";
 pub const FROM_VALE: &str = "Vale project…";
@@ -35,6 +35,7 @@ pub const CHOOSE_FILE: &str = "Choose file…";
 pub const BACK: &str = "Back";
 pub const NEXT: &str = "Next";
 pub const CREATE_WORLD: &str = "Create world";
+pub const REPLACE: &str = "Replace";
 pub const EIGHT_BIT: &str = "8-bit";
 pub const STEPS_WARNING: &str = "The heights of an 8-bit image can show steps.";
 pub const LOCATION: &str = "Location";
@@ -63,7 +64,7 @@ const AXIS: f32 = 18.0;
 const LABEL_WIDTH: f32 = 84.0;
 /// The ranges of levels of the share of the area at each height, and the
 /// bars of the histogram.
-const BINS: usize = 256;
+pub(super) const BINS: usize = 256;
 const BARS: usize = 128;
 /// The largest width of the picture of the image.
 const PREVIEW_WIDTH: usize = 512;
@@ -74,6 +75,15 @@ const LAND_BAR: Color32 = Color32::from_rgba_premultiplied(194, 169, 116, 242);
 /// The share of land as the form shows it, for example "28 % land".
 pub fn land_text(share: f64) -> String {
     format!("{} % land", (share * 100.0).round())
+}
+
+/// What the form is for: a new world, or a new heightmap for the open
+/// world.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Purpose {
+    #[default]
+    New,
+    Replace,
 }
 
 /// A step of the form.
@@ -343,6 +353,7 @@ pub enum Source {
 /// The new world form.
 #[derive(Default)]
 pub struct NewWorldForm {
+    pub purpose: Purpose,
     pub step: Step,
     pub source: Option<Source>,
     pub name: String,
@@ -393,6 +404,7 @@ impl NewWorldForm {
     /// Goes to the step before. Returns false on the first step.
     fn back(&mut self) -> bool {
         let step = match (self.step, &self.source) {
+            _ if self.purpose == Purpose::Replace => return false,
             (Step::Source, _) => return false,
             (Step::Name, Some(Source::Image(image))) if !image.samples.has_units() => Step::Heights,
             (Step::Name, Some(Source::Vale(vale))) if vale.layers.len() > 1 => Step::Layer,
@@ -536,6 +548,7 @@ enum Did {
     Pick(Pick),
     Sample,
     Create,
+    Replace,
 }
 
 impl IsothermApp {
@@ -635,6 +648,102 @@ impl IsothermApp {
             return;
         }
         self.enter();
+    }
+
+    /// The form that replaces the heightmap of the open world is open.
+    pub fn replacing(&self) -> bool {
+        self.new_world
+            .as_ref()
+            .is_some_and(|form| form.purpose == Purpose::Replace)
+    }
+
+    /// Takes a heightmap image, a GeoTIFF, or a Vale project for the
+    /// terrain of the open world. A heightmap in meters and a project with
+    /// one height layer replace the terrain at once. An image with no units
+    /// goes to the heights step, with the sea at the level of the world,
+    /// and a project with more height layers goes to the layer step.
+    pub fn replace_heightmap(&mut self, path: &Path) {
+        self.status = None;
+        self.new_world = None;
+        let sea = self.doc.world.terrain.sea_level_m;
+        let is_project = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case(worlds::EXTENSION));
+        let source = match is_project {
+            true => ValeSource::read(path).map(Source::Vale),
+            false => ImageSource::read(path).map(|mut image| {
+                image.sea_level_m = sea;
+                image.clamp_sea();
+                Source::Image(Box::new(image))
+            }),
+        };
+        let source = match source {
+            Ok(source) => source,
+            Err(e) => {
+                self.status = Some(e);
+                return;
+            }
+        };
+        let step = match &source {
+            Source::Image(image) if !image.samples.has_units() => Some(Step::Heights),
+            Source::Vale(vale) if vale.layers.len() > 1 => Some(Step::Layer),
+            _ => None,
+        };
+        let form = NewWorldForm {
+            purpose: Purpose::Replace,
+            step: step.unwrap_or_default(),
+            source: Some(source),
+            name: document::world_name(path),
+            ..NewWorldForm::default()
+        };
+        match step {
+            Some(_) => self.new_world = Some(form),
+            None => self.finish_replace(form),
+        }
+    }
+
+    /// Puts the terrain of the replace form in the open world. An error
+    /// closes the form and shows in the Terrain card.
+    fn finish_replace(&mut self, form: NewWorldForm) {
+        let sea = self.doc.world.terrain.sea_level_m;
+        let terrain = match &form.source {
+            Some(Source::Image(image)) => image.terrain().map(|t| (image.file.clone(), t)),
+            Some(Source::Vale(vale)) => {
+                let id = vale.layers.get(vale.layer).map(|l| l.id);
+                let id = id.ok_or_else(|| "Choose a height layer.".to_owned());
+                id.and_then(|id| document::layer_terrain(&vale.path, id))
+                    .map(|mut t| {
+                        t.sea_level_m = t.clamp_sea(sea);
+                        (document::file_name(&vale.path), t)
+                    })
+            }
+            _ => Err("Choose a heightmap.".to_owned()),
+        };
+        match terrain {
+            Ok((source, terrain)) => self.put_terrain(&form.name, &source, terrain),
+            Err(e) => self.status = Some(e),
+        }
+    }
+
+    /// Puts a new terrain from the file `source` in the open world as one
+    /// undo step, and shows it. With no world file, the terrain makes a new
+    /// world file named `name`.
+    fn put_terrain(&mut self, name: &str, source: &str, terrain: Terrain) {
+        if self.doc.file.is_none() {
+            let world = World {
+                name: name.to_owned(),
+                planet: self.doc.world.planet.clone(),
+                terrain,
+            };
+            self.create_world(world);
+            self.save_thumbnail();
+            return;
+        }
+        self.edited();
+        let result = self.doc.import(source, terrain, None);
+        self.globe.set_terrain(&self.doc.world.terrain.heights);
+        self.saved(result);
+        self.save_thumbnail();
     }
 
     /// The place of the form: a card over a dark fill on the iPad and the
@@ -771,6 +880,10 @@ impl IsothermApp {
                 self.create_new_world();
                 return;
             }
+            Did::Replace => {
+                self.finish_replace(form);
+                return;
+            }
         }
         self.new_world = Some(form);
     }
@@ -781,7 +894,8 @@ impl IsothermApp {
 fn header(ui: &mut egui::Ui, controls: &mut Controls, rect: Rect, form: &NewWorldForm) -> Did {
     let bar = Rect::from_min_size(rect.min, vec2(rect.width(), HEADER));
     let y = bar.top() + 28.0;
-    let first = form.step == Step::Source;
+    let replace = form.purpose == Purpose::Replace;
+    let first = form.step == Step::Source || replace;
     let label = if first { CANCEL } else { BACK };
     let icon = if first { 0.0 } else { 22.0 };
     let width = (widgets::text_width(ui, label, theme::body()) + icon + 24.0).max(TOUCH);
@@ -812,7 +926,7 @@ fn header(ui: &mut egui::Ui, controls: &mut Controls, rect: Rect, form: &NewWorl
     let at = pos2(bar.center().x, bar.top() + 20.0);
     let font = medium(ui.ctx(), 16.0);
     painter.text(at, Align2::CENTER_CENTER, title, font, theme::TEXT);
-    for dot in 0..3 {
+    for dot in 0..if replace { 0 } else { 3 } {
         let x = bar.center().x + (dot as f32 - 1.0) * 12.0;
         let color = match dot == form.step.dot() {
             true => theme::TEXT,
@@ -824,6 +938,11 @@ fn header(ui: &mut egui::Ui, controls: &mut Controls, rect: Rect, form: &NewWorl
     let right = pos2(bar.right() - 8.0, y);
     match form.step {
         Step::Source => {}
+        Step::Heights | Step::Layer if replace => {
+            if widgets::accent_button(ui, controls, right, REPLACE).clicked() {
+                did = Did::Replace;
+            }
+        }
         Step::Heights | Step::Layer => {
             if widgets::accent_button(ui, controls, right, NEXT).clicked() {
                 did = Did::Next;
@@ -1009,6 +1128,7 @@ fn heights_body(
     form: &mut NewWorldForm,
     compact: bool,
 ) -> Did {
+    let form_purpose = form.purpose;
     let Some(image) = form.image_mut() else {
         return Did::Nothing;
     };
@@ -1031,7 +1151,10 @@ fn heights_body(
         plain(),
     );
     if choose.clicked() {
-        did = Did::Pick(Pick::NewImage);
+        did = Did::Pick(match form_purpose {
+            Purpose::New => Pick::NewImage,
+            Purpose::Replace => Pick::Import,
+        });
     }
     let text_left = at.file.left() + 4.0;
     let text_width = choose.rect.left() - 12.0 - text_left;
@@ -1137,7 +1260,13 @@ fn heights_body(
     // The histogram is the sea level slider, with its axis, and the sea
     // level with the share of land below it.
     let (low, high) = image.heights();
-    sea_slider(ui, controls, at.histogram, image);
+    sea_slider(
+        ui,
+        controls,
+        at.histogram,
+        (low, high),
+        &mut image.sea_level_m,
+    );
     let sea = image.sea_level_m;
     let sea_x = paint_histogram(ui, at.histogram, &image.area, (low, high), sea);
     let axis_font = theme::font(11.0);
@@ -1207,18 +1336,23 @@ fn heights_body(
     did
 }
 
-/// The sea level slider over the histogram in `rect`. A drag anywhere on
-/// it moves the sea level by the distance of the drag, and slower with the
-/// finger above or below it.
-fn sea_slider(ui: &egui::Ui, controls: &mut Controls, rect: Rect, image: &mut ImageSource) {
-    let (low, high) = image.heights();
+/// The sea level slider over the histogram in `rect`, for heights from
+/// `low` to `high`. A drag anywhere on it moves the sea level by the
+/// distance of the drag, and slower with the finger above or below it.
+pub(super) fn sea_slider(
+    ui: &egui::Ui,
+    controls: &mut Controls,
+    rect: Rect,
+    (low, high): (f64, f64),
+    sea: &mut f64,
+) -> egui::Response {
     let resp = ui.interact(rect, ui.id().with(SEA_LEVEL), Sense::click_and_drag());
-    let place = ((image.sea_level_m - low) / (high - low)).clamp(0.0, 1.0);
+    let place = ((*sea - low) / (high - low)).clamp(0.0, 1.0);
     if let Some(at) = fine_drag(ui, &resp, place, rect, rect.width()) {
         // The sea level is a whole meter, as the form shows it.
-        image.sea_level_m = (low + at * (high - low)).round().clamp(low, high);
+        *sea = (low + at * (high - low)).round().clamp(low, high);
     }
-    let value = image.sea_level_m;
+    let value = *sea;
     resp.widget_info(|| egui::WidgetInfo::slider(true, value, SEA_LEVEL));
     widgets::push(ui, controls, rect, SEA_LEVEL);
     if resp.dragged() || resp.is_pointer_button_down_on() {
@@ -1226,12 +1360,13 @@ fn sea_slider(ui: &egui::Ui, controls: &mut Controls, rect: Rect, image: &mut Im
     } else {
         ui.data_mut(|data| data.remove::<bool>(resp.id.with("held")));
     }
+    resp
 }
 
 /// Paints the histogram of the share of the area at each height, in sea
 /// blue below the sea level and in land sand above it, and the line of the
 /// sea level with its handle. Returns the x of the line.
-fn paint_histogram(
+pub(super) fn paint_histogram(
     ui: &egui::Ui,
     rect: Rect,
     area: &[f64],

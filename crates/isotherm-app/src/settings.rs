@@ -1,0 +1,233 @@
+//! The settings of the planet: the sections of the rail and the fields
+//! with a slider.
+
+use isotherm_world::Planet;
+use isotherm_world::presets::{AU_M, SUN_LUMINOSITY_W};
+use vale_shell::pad::icons::Icon;
+use vale_shell::pad::number::Scale;
+
+use crate::app::grouped;
+
+/// The model has moons. The Moons cell of the rail is hidden until then.
+pub const MODEL_HAS_MOONS: bool = false;
+
+/// A section of the rail, with its card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum Section {
+    Terrain,
+    Star,
+    Orbit,
+    Rotation,
+    Air,
+    Moons,
+    Presets,
+}
+
+impl Section {
+    /// The sections in the order of the rail. Presets is below a divider.
+    pub const ALL: [Section; 7] = [
+        Section::Terrain,
+        Section::Star,
+        Section::Orbit,
+        Section::Rotation,
+        Section::Air,
+        Section::Moons,
+        Section::Presets,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Section::Terrain => "Terrain",
+            Section::Star => "Star",
+            Section::Orbit => "Orbit",
+            Section::Rotation => "Rotation",
+            Section::Air => "Air",
+            Section::Moons => "Moons",
+            Section::Presets => "Presets",
+        }
+    }
+
+    pub fn icon(self) -> Icon {
+        match self {
+            Section::Terrain => Icon::Terrain,
+            Section::Star => Icon::Star,
+            Section::Orbit => Icon::Orbit,
+            Section::Rotation => Icon::Rotation,
+            Section::Air => Icon::Air,
+            Section::Moons => Icon::Moons,
+            Section::Presets => Icon::Presets,
+        }
+    }
+
+    /// The section shows in the rail.
+    pub fn visible(self) -> bool {
+        self != Section::Moons || MODEL_HAS_MOONS
+    }
+
+    /// The id of the card of the section.
+    pub fn card_id(self) -> &'static str {
+        match self {
+            Section::Terrain => "card-terrain",
+            Section::Star => "card-star",
+            Section::Orbit => "card-orbit",
+            Section::Rotation => "card-rotation",
+            Section::Air => "card-air",
+            Section::Moons => "card-moons",
+            Section::Presets => "card-presets",
+        }
+    }
+
+    /// The section that a name on the command line names, for example
+    /// "air".
+    pub fn from_name(name: &str) -> Option<Section> {
+        Section::ALL
+            .into_iter()
+            .find(|s| s.name().eq_ignore_ascii_case(name))
+    }
+}
+
+/// A field of the planet with a slider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Setting {
+    Temperature,
+    Luminosity,
+    Distance,
+    Eccentricity,
+    Tilt,
+    DayLength,
+    Pressure,
+    Co2,
+}
+
+impl Setting {
+    pub const ALL: [Setting; 8] = [
+        Setting::Temperature,
+        Setting::Luminosity,
+        Setting::Distance,
+        Setting::Eccentricity,
+        Setting::Tilt,
+        Setting::DayLength,
+        Setting::Pressure,
+        Setting::Co2,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Setting::Temperature => "Temperature",
+            Setting::Luminosity => "Luminosity",
+            Setting::Distance => "Distance",
+            Setting::Eccentricity => "Eccentricity",
+            Setting::Tilt => "Tilt",
+            Setting::DayLength => "Day length",
+            Setting::Pressure => "Surface pressure",
+            Setting::Co2 => "CO₂",
+        }
+    }
+
+    /// The section of the card that holds the slider.
+    pub fn section(self) -> Section {
+        match self {
+            Setting::Temperature | Setting::Luminosity => Section::Star,
+            Setting::Distance | Setting::Eccentricity => Section::Orbit,
+            Setting::Tilt | Setting::DayLength => Section::Rotation,
+            Setting::Pressure | Setting::Co2 => Section::Air,
+        }
+    }
+
+    /// The range of the slider in the unit of the value text, and whether
+    /// the slider has a log scale.
+    pub fn range(self) -> (f64, f64, bool) {
+        match self {
+            Setting::Temperature => (2300.0, 10_000.0, false),
+            Setting::Luminosity => (1e-4, 100.0, true),
+            Setting::Distance => (0.01, 30.0, true),
+            Setting::Eccentricity => (0.0, 0.9, false),
+            Setting::Tilt => (0.0, 180.0, false),
+            Setting::DayLength => (1.0, 10_000.0, true),
+            Setting::Pressure => (0.01, 100.0, true),
+            Setting::Co2 => (1.0, 100_000.0, true),
+        }
+    }
+
+    /// The scale of the slider.
+    pub fn scale(self) -> Scale {
+        if self.range().2 {
+            Scale::Log
+        } else {
+            Scale::Linear
+        }
+    }
+
+    /// The value in the unit of the value text: kelvins, luminosities of
+    /// the Sun, astronomical units, degrees, hours, bars, and ppm.
+    pub fn get(self, planet: &Planet) -> f64 {
+        match self {
+            Setting::Temperature => planet.star.temperature_k,
+            Setting::Luminosity => planet.star.luminosity_w / SUN_LUMINOSITY_W,
+            Setting::Distance => planet.orbit.semi_major_m / AU_M,
+            Setting::Eccentricity => planet.orbit.eccentricity,
+            Setting::Tilt => planet.rotation.tilt_deg,
+            Setting::DayLength => planet.solar_day_s() / 3600.0,
+            Setting::Pressure => planet.atmosphere.surface_pressure_pa / 1e5,
+            Setting::Co2 => planet.atmosphere.co2_ppm,
+        }
+    }
+
+    /// The value of the Earth, for the mark of the slider.
+    pub fn earth(self) -> f64 {
+        self.get(&Planet::earth())
+    }
+
+    /// Sets the value in the unit of the value text. A locked planet stays
+    /// locked.
+    pub fn set(self, planet: &mut Planet, value: f64) {
+        planet.keep_lock(|planet| match self {
+            Setting::Temperature => planet.star.temperature_k = value,
+            Setting::Luminosity => planet.star.luminosity_w = value * SUN_LUMINOSITY_W,
+            Setting::Distance => planet.orbit.semi_major_m = value * AU_M,
+            Setting::Eccentricity => planet.orbit.eccentricity = value,
+            Setting::Tilt => planet.rotation.tilt_deg = value,
+            Setting::DayLength => planet.set_solar_day_s(value * 3600.0),
+            Setting::Pressure => planet.atmosphere.surface_pressure_pa = value * 1e5,
+            Setting::Co2 => planet.atmosphere.co2_ppm = value,
+        });
+    }
+
+    /// The value as the app shows it, for example "5,772 K".
+    pub fn text(self, value: f64) -> String {
+        match self {
+            Setting::Temperature => format!("{} K", grouped(value)),
+            Setting::Luminosity => format!("{} × Sun", significant(value)),
+            Setting::Distance => format!("{} AU", significant(value)),
+            Setting::Eccentricity => format!("{value:.3}"),
+            Setting::Tilt => format!("{value:.1}°"),
+            Setting::DayLength if value < 100.0 => format!("{value:.1} h"),
+            Setting::DayLength => format!("{} h", grouped(value)),
+            Setting::Pressure => format!("{} bar", significant(value)),
+            Setting::Co2 if value < 10.0 => format!("{value:.1} ppm"),
+            Setting::Co2 => format!("{} ppm", grouped(value)),
+        }
+    }
+}
+
+/// A number with three significant digits, or a whole number from 100.
+pub fn significant(value: f64) -> String {
+    if value >= 100.0 {
+        return grouped(value);
+    }
+    let magnitude = value.abs().max(1e-12).log10().floor() as i32;
+    let decimals = (2 - magnitude).clamp(0, 5) as usize;
+    format!("{value:.decimals$}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_value_has_three_significant_digits() {
+        assert_eq!(significant(1.0), "1.00");
+        assert_eq!(significant(0.0123), "0.0123");
+        assert_eq!(significant(1234.0), "1,234");
+    }
+}

@@ -4,7 +4,7 @@
 fn the_crate_depends_on_no_app() {
     let manifest = include_str!("../Cargo.toml");
     for line in manifest.lines().map(str::trim_start) {
-        assert!(!line.starts_with("vale-app"), "{line}");
+        assert!(!line.starts_with("vale-"), "{line}");
         assert!(!line.starts_with("isotherm-"), "{line}");
     }
 }

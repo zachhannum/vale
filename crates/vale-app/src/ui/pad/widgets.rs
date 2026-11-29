@@ -2188,19 +2188,6 @@ pub fn tap_area(
     hit(ui, controls, rect, name, Sense::click(), enabled, None)
 }
 
-/// A rectangle that takes a tap and a drag.
-pub fn drag_area(ui: &egui::Ui, controls: &mut Controls, rect: Rect, name: &str) -> Response {
-    hit(
-        ui,
-        controls,
-        rect,
-        name,
-        Sense::click_and_drag(),
-        true,
-        None,
-    )
-}
-
 /// A button row split into equal buttons, one for each pair of a control
 /// name and a text. Returns the index of the tapped button.
 pub fn button_cells(

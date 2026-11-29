@@ -1,8 +1,6 @@
 //! The iPad layout of the world workspace: a full-screen canvas with
 //! floating cards.
 
-use std::collections::HashMap;
-
 use eframe::egui::{self, Order, Rect, pos2, vec2};
 use vale_sphere::LonLat;
 use vale_store::{CollectionId, GeometryKind, ImageId, Layer, LayerId, LayerKind, MapId, RasterId};
@@ -74,6 +72,7 @@ pub mod toolbox;
 pub mod value;
 pub mod widgets;
 
+use vale_shell::compact::{self, SheetState};
 pub use vale_shell::pad::{icons, motion, theme};
 
 use flyout::{Choice, Flyout, Flyouts};
@@ -366,7 +365,7 @@ const PICK_WIDTH: f32 = 320.0;
 pub use list::{HOLD_SLOP, HOLD_TIME};
 
 /// A panel that a button of the layout opens.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, clap::ValueEnum)]
 pub enum Panel {
     Brush,
     /// The snap settings, and the snap targets of the active layer.
@@ -476,16 +475,9 @@ pub struct PadState {
     pub docks: panes::Docks,
     /// The workspace of the dock that the methods of the panels use.
     pub workspace: Workspace,
-    /// What the dock does with a finger in the last frame.
-    pub dock_drag: Option<dock_ui::DockDrag>,
-    /// The dock in the last frame.
-    pub dock_rect: Option<Rect>,
-    /// The open menu of a tab.
-    pub pane_menu: Option<dock_ui::PaneMenu>,
-    /// The width of the dock at the start of a drag of the width handle,
-    /// and the width that the drag asks for, which can be below the
-    /// narrowest dock.
-    pub width_drag: Option<(f32, f32)>,
+    /// The dock on the screen: its drag, its place in the last frame, the
+    /// menu of a tab, and the heights of the pages.
+    pub dock_ui: dock_ui::DockUi<Panel>,
     /// The selection of the Atlas in the last frame.
     pub atlas_selection: Option<crate::ui::atlas::AtlasSelection>,
     /// The tab of the frame of the Atlas in the last frame.
@@ -591,8 +583,8 @@ pub struct PadState {
     furniture_kind: Option<crate::ui::atlas::ItemKind>,
     /// The name of the tool that the Vector cell shows, while it is on.
     pub vector_face: Option<&'static str>,
-    /// The distance that the sheet is pulled down from its open place.
-    pub sheet_offset: f32,
+    /// The offset of the sheet of a compact screen.
+    pub sheet: SheetState,
     /// The controls of the last frame.
     pub controls: Controls,
     /// The places of the cards in the last frame.
@@ -609,10 +601,6 @@ pub struct PadState {
     /// The label and the icon of each brush cell in the last frame, by
     /// `ModeGroup::ALL`.
     pub brush_faces: [Option<(&'static str, Icon)>; 2],
-    /// The height of the contents of each panel, by the key of the panel.
-    heights: HashMap<&'static str, f32>,
-    /// The key of a page that opens at the top in the next frame.
-    scroll_top: Option<&'static str>,
     /// The Style section of the panel of a raster layer.
     pub style: raster::StyleState,
     /// The Style section of the panel of a vector layer.
@@ -652,7 +640,7 @@ impl PadState {
     /// Shows a panel in the dock.
     pub fn open(&mut self, panel: Panel) {
         if !self.dock().shows(panel) {
-            self.sheet_offset = 0.0;
+            self.sheet.offset = 0.0;
         }
         self.dock_mut().open(panel);
         for list in self.cards.lists.values_mut() {
@@ -738,7 +726,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     let screen = ctx.viewport_rect();
     // The globe paints after the panels, so a change in a panel shows in
     // the same frame. The dock floats over the canvas.
-    let bands = geometry::Bands::of(&ctx);
+    let bands = geometry::bands(&ctx);
     let canvas = ui.scope_builder(egui::UiBuilder::new().max_rect(screen), |ui| {
         ui.set_clip_rect(screen);
         globe::canvas_input(ui, state, theme::CANVAS)
@@ -751,7 +739,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
         bands,
         workspace_width: workspace_width(ui, class, WORKSPACES[0]),
         panel: has_sheet(state, class),
-        sheet_offset: state.pad.sheet_offset,
+        sheet_offset: state.pad.sheet.offset,
         cells: card_cells(&state.globe),
         strip: has_strip(&state.globe),
         extra: extra_cells(state),
@@ -766,11 +754,11 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
         top_view: class == WidthClass::Compact,
     };
     let mut rects = geometry::layout(&input);
-    state.pad.sheet_offset = input
+    state.pad.sheet.offset = input
         .sheet_offset
         .clamp(-rects.sheet_rise, rects.sheet_travel);
     if input.panel {
-        input.sheet_offset = state.pad.sheet_offset;
+        input.sheet_offset = state.pad.sheet.offset;
         rects = geometry::layout(&input);
     }
 
@@ -804,10 +792,10 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     input.panel = has_sheet(state, class);
     input.cells = card_cells(&state.globe);
     input.column = column_input(state);
-    input.sheet_offset = state.pad.sheet_offset;
+    input.sheet_offset = state.pad.sheet.offset;
     rects = geometry::layout(&input);
     if input.panel {
-        input.sheet_offset = shown_sheet_offset(&ctx, state.pad.sheet_offset, rects.sheet_closed);
+        input.sheet_offset = state.pad.sheet.shown_offset(&ctx, rects.sheet_closed);
         rects = geometry::layout(&input);
     }
     table::check(state);
@@ -875,13 +863,8 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
 /// A sheet at its full height or at its title row stays there when the
 /// rows of the tools change, and with them the places of the sheet.
 pub(super) fn pin_sheet(pad: &mut PadState) {
-    if let Some(r) = pad.rects.filter(|r| r.sheet.is_some()) {
-        if pad.sheet_offset <= -r.sheet_rise + 0.5 {
-            pad.sheet_offset = f32::NEG_INFINITY;
-        } else if pad.sheet_offset >= r.sheet_travel - 0.5 {
-            pad.sheet_offset = f32::INFINITY;
-        }
-    }
+    let last = pad.rects.filter(|r| r.sheet.is_some()).map(|r| r.detents());
+    pad.sheet.pin(last);
 }
 
 /// True if a panel is open. On a compact screen, a panel is a sheet, and
@@ -1240,39 +1223,10 @@ pub(super) fn bottom_bar(
     footer: dock_ui::Footer<'_>,
     closing: Option<Rect>,
 ) {
-    let Some(bar) = rects.bar.filter(|_| rects.sheet.is_none()) else {
-        return;
-    };
-    let pass = ctx.cumulative_pass_nr();
-    ctx.data_mut(|d| d.insert_temp(bar_pass(), pass));
-    // The card has the id of the sheet, so a sheet that opens or closes
-    // is the same card.
-    let radius = rects.sheet_radius();
     let backdrop = state.globe.backdrop();
-    widgets::card(
-        ctx,
-        backdrop,
-        "pad-sheet",
-        closing.unwrap_or(bar),
-        Order::Middle,
-        radius,
-        |ui| {
-            if let Some(sheet) = closing {
-                dock_ui::sheet_chrome(ui, sheet, Some(bar));
-            }
-            footer(ui, state, controls, rects);
-        },
-    );
-}
-
-fn bar_pass() -> egui::Id {
-    egui::Id::new("pad-bar-pass")
-}
-
-/// True if `bottom_bar` showed the card of the tools in this pass.
-pub(super) fn bar_shown(ctx: &egui::Context) -> bool {
-    let pass: Option<u64> = ctx.data(|d| d.get_temp(bar_pass()));
-    pass == Some(ctx.cumulative_pass_nr())
+    compact::sheet::bar(ctx, backdrop, &rects.sheet_layout(), closing, |ui| {
+        footer(ui, state, controls, rects);
+    });
 }
 
 /// The sheet beside the rail as it closes, with no panel, down to its
@@ -1283,42 +1237,16 @@ pub(super) fn rail_closing(
     rects: &Rects,
     closing: Option<Rect>,
 ) {
-    let Some(sheet) = closing else {
-        return;
-    };
-    let radius = rects.sheet_radius();
     let backdrop = state.globe.backdrop();
-    widgets::card(
-        ctx,
-        backdrop,
-        "pad-sheet",
-        sheet,
-        Order::Middle,
-        radius,
-        |ui| {
-            dock_ui::sheet_chrome(ui, sheet, None);
-        },
-    );
+    compact::sheet::rail_closing(ctx, backdrop, &rects.sheet_layout(), closing);
 }
 
 /// The place of a sheet that closes. It follows the spring of the sheet
 /// down to the floating card of the rows, or beside the rail down to its
 /// title row. None if no sheet closes.
 pub(super) fn closing_sheet(ctx: &egui::Context, input: &Input, rects: &Rects) -> Option<Rect> {
-    if input.panel || (rects.bar.is_none() && !rects.rail) {
-        return None;
-    }
-    let id = sheet_spring();
-    let pass = ctx.cumulative_pass_nr();
-    let seen: Option<u64> = ctx.data(|d| d.get_temp(id.with("seen")));
-    if seen.is_none_or(|p| p + 1 < pass) {
-        return None;
-    }
-    let offset = motion::points(ctx, id, rects.sheet_closed, motion::SNAPPY);
-    if offset >= rects.sheet_closed - 0.5 {
-        return None;
-    }
-    ctx.data_mut(|d| d.insert_temp(id.with("seen"), pass));
+    let can_close = !input.panel && (rects.bar.is_some() || rects.rail);
+    let offset = compact::sheet::closing_offset(ctx, can_close, rects.sheet_closed)?;
     let input = Input {
         panel: true,
         sheet_offset: offset,
@@ -2206,15 +2134,9 @@ pub(super) struct View {
     pub body: Option<Rows>,
 }
 
-/// What a tap on the button with this name does.
-pub(super) type ButtonAction = Box<dyn FnOnce(&mut AppState, &'static str)>;
-
-/// The icon buttons at the right of the back row of a page, with their
-/// names, and what a tap on one of them does.
-pub(super) struct PageButtons {
-    pub buttons: Vec<(&'static str, Icon)>,
-    pub act: ButtonAction,
-}
+/// The icon buttons of a page, with their names, and what a tap on one of
+/// them does.
+pub(super) type PageButtons = vale_shell::dock::PageButtons<AppState>;
 
 /// The parts of a page of a panel of the Atlas.
 pub(super) struct PageParts {
@@ -2247,44 +2169,34 @@ impl PageParts {
             panel,
             title: self.title,
             back: self.back,
-            subtitle: None,
+            summary: None,
             action: None,
             scroll: self.scroll,
-            layer: None,
-            page: None,
             buttons: None,
-            view: Some(View {
-                back: Some(Box::new(back)),
-                top: Some(Box::new(top)),
-                body: Some(Box::new(body)),
-            }),
+            page: HeadParts {
+                layer: None,
+                page: None,
+                view: Some(View {
+                    back: Some(Box::new(back)),
+                    top: Some(Box::new(top)),
+                    body: Some(Box::new(body)),
+                }),
+            },
         }
     }
 }
 
-/// The page of a panel that its pane shows, with the parts of its title.
-pub(super) struct Head {
-    /// The name of the page. The pane keeps the height of the page under
-    /// this name.
-    pub key: &'static str,
-    pub panel: Panel,
-    /// The title of the page.
-    pub title: String,
-    /// The name of the page that the back button opens. `None`: the page
-    /// is the first page of the panel.
-    pub back: Option<String>,
-    /// The action button: its name, its icon, and its state.
-    pub action: Option<(&'static str, Icon, bool)>,
-    pub scroll: egui::scroll_area::ScrollSource,
-    /// The text at the right of the title of a pane with one tab, such as
-    /// the name of the map of the selected frame.
-    pub subtitle: Option<String>,
+/// The page of a panel that its pane shows, with the parts of its header.
+/// The summary is the text at the right of the title of a pane with one
+/// tab, such as the name of the map of the selected frame.
+pub(super) type Head = vale_shell::dock::Head<AppState>;
+
+/// The parts of a page of a panel that the dock does not use.
+pub struct HeadParts {
     layer: Option<LayerRef>,
     page: Option<Page>,
-    /// The buttons of the back row.
-    pub buttons: Option<PageButtons>,
     /// The parts of a page of a panel of the Atlas.
-    pub view: Option<View>,
+    view: Option<View>,
 }
 
 /// Finds the page that a panel shows, and closes a page that is gone.
@@ -2530,7 +2442,7 @@ pub(super) fn panel_head(state: &mut AppState, panel: Panel) -> Head {
         }
         _ => list.then_some((ADD_LAYER, Icon::Plus, state.pad.add)),
     };
-    let subtitle = match panel {
+    let summary = match panel {
         Panel::Attributes => select::layer_name(state),
         _ => None,
     };
@@ -2583,13 +2495,15 @@ pub(super) fn panel_head(state: &mut AppState, panel: Panel) -> Head {
         panel,
         title: title.to_owned(),
         back: back.map(str::to_owned),
-        subtitle,
+        summary,
         action,
         scroll,
-        layer,
-        page,
         buttons,
-        view: None,
+        page: HeadParts {
+            layer,
+            page,
+            view: None,
+        },
     }
 }
 
@@ -2601,7 +2515,7 @@ pub(super) fn panel_title(
     back: bool,
     action: Option<&egui::Response>,
 ) {
-    let (panel, layer, page) = (head.panel, head.layer, head.page);
+    let (panel, layer, page) = (head.panel, head.page.layer, head.page.page);
     if panel == Panel::Toolbox {
         if back {
             toolbox::back(state);
@@ -2653,6 +2567,32 @@ pub(super) fn panel_title(
     }
 }
 
+/// The button of the collection popover in the header of the list of the
+/// layers, at the place that `slot` gives.
+pub(super) fn collections_button(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    head: &Head,
+    slot: &mut dyn FnMut() -> Rect,
+) {
+    let list = head.panel == Panel::Layers && head.page.layer.is_none() && head.page.page.is_none();
+    let map_list = head.panel == Panel::Layers
+        && state.workspace == Workspace::Atlas
+        && atlas::layers_map(state).is_some();
+    if (list && state.workspace == Workspace::Globe) || map_list {
+        let at = slot();
+        let open = state.pad.collections_menu;
+        let name = collection::COLLECTION_MENU;
+        let icon = Icon::Collections;
+        if widgets::icon_button_at(ui, controls, at, name, icon, open, true).clicked() {
+            state.pad.collections_menu = !open;
+            state.pad.collection_list = list::ListState::default();
+        }
+        state.pad.collections_button = Some(at);
+    }
+}
+
 /// The collection popover of the map of the Layers tab in the Atlas
 /// workspace, while it is open.
 pub(super) fn map_collections(
@@ -2686,12 +2626,12 @@ pub(super) fn panel_top(
     controls: &mut Controls,
     head: &Head,
 ) {
-    if head.panel == Panel::Layers && head.page == Some(Page::Table) {
+    if head.panel == Panel::Layers && head.page.page == Some(Page::Table) {
         let size = ui.available_size();
         ui.allocate_ui(size, |ui| table::page(ui, state, controls));
     }
     if head.panel == Panel::Layers
-        && head.layer.is_none()
+        && head.page.layer.is_none()
         && state.pad.manage.page.is_none()
         && state.workspace == Workspace::Globe
     {
@@ -2711,7 +2651,7 @@ pub(super) fn panel_body(
     controls: &mut Controls,
     head: &Head,
 ) {
-    let (panel, layer, page) = (head.panel, head.layer, head.page);
+    let (panel, layer, page) = (head.panel, head.page.layer, head.page.page);
     if panel == Panel::Layers
         && page == Some(Page::Collections)
         && let Some(id) = layer.and_then(|l| layer_id(state, l))
@@ -2783,84 +2723,11 @@ pub(super) fn panel_body(
     }
 }
 
-fn raise_id() -> egui::Id {
-    egui::Id::new("pad-raise-sheet")
-}
-
-/// The panel is a sheet below its full height.
-fn low_id() -> egui::Id {
-    egui::Id::new("pad-sheet-low")
-}
-
 /// Raises the sheet to its full height in the next frame, for a field that
 /// is under the keyboard. Returns true if the sheet was below its full
 /// height.
 pub fn raise_sheet(ctx: &egui::Context) -> bool {
-    ctx.data_mut(|d| d.insert_temp(raise_id(), true));
-    ctx.request_repaint();
-    ctx.data(|d| d.get_temp(low_id())).unwrap_or(false)
-}
-
-fn take_raise(ctx: &egui::Context) -> bool {
-    ctx.data_mut(|d| d.remove_temp::<bool>(raise_id()))
-        .unwrap_or(false)
-}
-
-/// Moves the sheet with a drag on its title row. At the end of the drag, the
-/// sheet goes to the nearer of its two places. A tap changes the place.
-/// The spring of the offset of the sheet.
-fn sheet_spring() -> egui::Id {
-    egui::Id::new("pad-sheet-offset")
-}
-
-/// The offset of the sheet on the screen. It follows `offset` on a spring.
-/// A sheet that the last frame did not show rises from the offset
-/// `closed`: the floating card of the rows, or else its title row.
-fn shown_sheet_offset(ctx: &egui::Context, offset: f32, closed: f32) -> f32 {
-    let id = sheet_spring();
-    let pass = ctx.cumulative_pass_nr();
-    let seen: Option<u64> = ctx.data(|d| d.get_temp(id.with("seen")));
-    ctx.data_mut(|d| d.insert_temp(id.with("seen"), pass));
-    if seen.is_none_or(|p| p + 1 < pass) {
-        motion::set(ctx, id, closed.max(offset));
-    }
-    motion::points(ctx, id, offset, motion::SNAPPY)
-}
-
-fn sheet_drag(ui: &egui::Ui, pad: &mut PadState, bar: &egui::Response, rects: &Rects) {
-    let (rise, travel) = (rects.sheet_rise, rects.sheet_travel);
-    if bar.dragged() {
-        pad.sheet_offset = (pad.sheet_offset + bar.drag_delta().y).clamp(-rise, travel);
-        motion::set(ui.ctx(), sheet_spring(), pad.sheet_offset);
-        ui.ctx().request_repaint();
-    }
-    // The places of the sheet: the full height, the half height, and the
-    // title row.
-    let places = [-rise, 0.0, travel];
-    let offset = pad.sheet_offset;
-    pad.sheet_offset = if bar.drag_stopped() {
-        let speed = ui.input(|i| i.pointer.velocity().y);
-        motion::kick(ui.ctx(), sheet_spring(), offset, speed);
-        if speed > 300.0 {
-            places.into_iter().find(|p| *p > offset).unwrap_or(travel)
-        } else if speed < -300.0 {
-            places
-                .into_iter()
-                .rev()
-                .find(|p| *p < offset)
-                .unwrap_or(-rise)
-        } else {
-            let near = |p: &f32| (p - offset).abs();
-            places
-                .into_iter()
-                .min_by(|a, b| near(a).total_cmp(&near(b)))
-                .unwrap_or(0.0)
-        }
-    } else if bar.clicked() {
-        if offset >= travel { 0.0 } else { travel }
-    } else {
-        return;
-    };
+    compact::sheet::raise(ctx)
 }
 
 /// The hint of the Brush panel for a tool with no settings.

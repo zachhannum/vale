@@ -1,8 +1,9 @@
-//! The Explore workspace: the output layers, their colors and contours,
+//! The result on the globe: the output layers, their colors and contours,
 //! the month, and the readout of one place.
 
 use eframe::egui::{self, Align2, Color32, CornerRadius, Rect, Sense, pos2, vec2};
 use isotherm_fields::{Field, Output, Period};
+use isotherm_world::Terrain;
 use vale_shell::pad::{theme, widgets};
 use vale_terrain::math::V3;
 use vale_terrain::{Bands, Rgb, Stop, StopLine, face_of, warp};
@@ -44,35 +45,62 @@ const ICE_COLORS: [Rgb; 5] = [
     [236, 242, 248],
 ];
 
-/// An output layer of the Explore workspace.
+/// A layer of the globe: an output of the result, or the terrain.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Layer {
     #[default]
     Temperature,
-    IceCover,
+    Terrain,
+    IceAndSnow,
 }
 
+/// A group of layers in the Layers panel. One layer of all groups shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LayerGroup {
+    pub name: &'static str,
+    pub layers: &'static [Layer],
+}
+
+/// The groups of the layers, in the order of the Layers panel.
+pub const GROUPS: [LayerGroup; 2] = [
+    LayerGroup {
+        name: "Climate",
+        layers: &[Layer::Temperature],
+    },
+    LayerGroup {
+        name: "Surface",
+        layers: &[Layer::Terrain, Layer::IceAndSnow],
+    },
+];
+
 impl Layer {
-    pub const ALL: [Layer; 2] = [Layer::Temperature, Layer::IceCover];
+    pub const ALL: [Layer; 3] = [Layer::Temperature, Layer::Terrain, Layer::IceAndSnow];
 
     pub fn name(self) -> &'static str {
         match self {
             Layer::Temperature => "Temperature",
-            Layer::IceCover => "Ice cover",
+            Layer::Terrain => "Terrain",
+            Layer::IceAndSnow => "Ice and snow",
         }
     }
 
-    pub fn output(self) -> Output {
+    /// The output of the model that the layer shows. The terrain is not an
+    /// output.
+    pub fn output(self) -> Option<Output> {
         match self {
-            Layer::Temperature => Output::Temperature,
-            Layer::IceCover => Output::IceCover,
+            Layer::Temperature => Some(Output::Temperature),
+            Layer::Terrain => None,
+            Layer::IceAndSnow => Some(Output::IceCover),
         }
     }
 
+    /// The bands of an output layer. The terrain uses the bands of its
+    /// world.
     pub fn bands(self) -> Bands {
         match self {
             Layer::Temperature => temperature_bands(),
-            Layer::IceCover => ice_bands(),
+            Layer::IceAndSnow => ice_bands(),
+            Layer::Terrain => Bands::default(),
         }
     }
 
@@ -80,15 +108,16 @@ impl Layer {
     pub fn unit(self) -> &'static str {
         match self {
             Layer::Temperature => "°C",
-            Layer::IceCover => "%",
+            Layer::Terrain => "m",
+            Layer::IceAndSnow => "%",
         }
     }
 
     /// The factor from a value of the output to a value of the bands.
     pub fn scale(self) -> f64 {
         match self {
-            Layer::Temperature => 1.0,
-            Layer::IceCover => 100.0,
+            Layer::Temperature | Layer::Terrain => 1.0,
+            Layer::IceAndSnow => 100.0,
         }
     }
 
@@ -102,11 +131,13 @@ impl Layer {
             .collect()
     }
 
-    /// A value as the readout shows it, for example "−3.5 °C" or "65 % ice".
+    /// A value as the app shows it, for example "−3.5 °C", "65 % ice", or
+    /// "1,200 m".
     pub fn value_text(self, value: f32) -> String {
         match self {
             Layer::Temperature => celsius_text(value),
-            Layer::IceCover => format!("{:.0} % ice", (value * 100.0).clamp(0.0, 100.0)),
+            Layer::Terrain => crate::app::meters_text(f64::from(value)),
+            Layer::IceAndSnow => format!("{:.0} % ice", (value * 100.0).clamp(0.0, 100.0)),
         }
     }
 }
@@ -141,7 +172,7 @@ pub fn ice_bands() -> Bands {
     bands
 }
 
-/// The names of the months and of the year on the slider.
+/// The short names of the months on the month bar.
 pub const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
@@ -173,16 +204,27 @@ pub fn cell_of(face_size: usize, d: V3) -> usize {
     face * n * n + index(b) * n + index(a)
 }
 
-/// The name of a period on the slider.
+/// The name of the mean of the year.
+pub const ANNUAL: &str = "Annual";
+
+/// The short name of a period on the month bar, for example "Jul".
 pub fn period_name(period: Period) -> &'static str {
     match period {
         Period::Month(m) => MONTHS[m],
-        Period::Year => "Year",
+        Period::Year => ANNUAL,
     }
 }
 
-/// The period at a place of the slider: the months from 0 to 11, then the
-/// year.
+/// The full name of a period, for example "July".
+pub fn period_title(period: Period) -> &'static str {
+    match period {
+        Period::Month(m) => crate::app::MONTH_NAMES[m],
+        Period::Year => ANNUAL,
+    }
+}
+
+/// The period of a cell of the month bar: the months from 0 to 11, then
+/// the year.
 pub fn period_at(index: usize) -> Period {
     if index < 12 {
         Period::Month(index)
@@ -214,6 +256,11 @@ pub fn celsius_text(c: f32) -> String {
     format!("{sign}{text} °C")
 }
 
+/// The height of a place above the sea level, in meters.
+pub fn height_at(terrain: &Terrain, d: V3) -> f64 {
+    terrain.meters(terrain.heights.sample(d)) - terrain.sea_level_m
+}
+
 /// The value of a place in a period, or `None` before the model fills the
 /// period.
 pub fn value_at(field: &Field, period: Period, d: V3) -> Option<f32> {
@@ -221,7 +268,10 @@ pub fn value_at(field: &Field, period: Period, d: V3) -> Option<f32> {
     grid.get(cell_of(field.face_size, d)).copied()
 }
 
-/// The state of the Explore workspace.
+/// The period that shows first.
+pub const JULY: Period = Period::Month(6);
+
+/// The state of the view of the result.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Explore {
     pub layer: Layer,
@@ -237,7 +287,7 @@ impl Default for Explore {
     fn default() -> Explore {
         Explore {
             layer: Layer::default(),
-            period: Period::Year,
+            period: JULY,
             contours: true,
             pin: None,
             hover: None,
@@ -258,14 +308,24 @@ pub const LEGEND_HEIGHT: f32 = 44.0;
 const BAR_HEIGHT: f32 = 12.0;
 
 /// The legend of `bands`: a bar with the colors of the gradient, and the
-/// value of each stop below it.
-pub fn legend(ui: &mut egui::Ui, bands: &Bands, unit: &str) {
+/// value of each stop below it, or of each of `ticks`. The bar of a result
+/// that is out of date has stripes. Returns the rect of the bar.
+pub fn legend(
+    ui: &mut egui::Ui,
+    bands: &Bands,
+    unit: &str,
+    ticks: Option<&[f64]>,
+    striped: bool,
+) -> Rect {
     let (row, _) =
         ui.allocate_exact_size(vec2(ui.available_width(), LEGEND_HEIGHT), Sense::hover());
     let font = theme::hint();
     let unit_width = widgets::text_width(ui, unit, font.clone()) + 8.0;
+    let values: Vec<f64> = match ticks {
+        Some(ticks) => ticks.to_vec(),
+        None => bands.stops().iter().map(|s| s.value).collect(),
+    };
     // The labels at the ends stay in the row, centered on their stops.
-    let stops = bands.stops();
     let half = |value: f64| widgets::text_width(ui, &number_text(value), font.clone()) / 2.0;
     let left = half(bands.min()).max(4.0);
     let right = half(bands.max()).max(4.0);
@@ -302,26 +362,43 @@ pub fn legend(ui: &mut egui::Ui, bands: &Bands, unit: &str) {
     }
     let painter = ui.painter();
     painter.add(mesh);
+    if striped {
+        paint_stripes(painter, bar);
+    }
     let label_y = bar.bottom() + 4.0;
     // A narrow legend labels every second stop.
-    let widest = stops
-        .iter()
-        .map(|s| 2.0 * half(s.value))
-        .fold(0.0, f32::max);
-    let spacing = bar.width() / (stops.len().max(2) - 1) as f32;
+    let widest = values.iter().map(|&v| 2.0 * half(v)).fold(0.0, f32::max);
+    let spacing = bar.width() / (values.len().max(2) - 1) as f32;
     let every = if spacing < widest + 6.0 { 2 } else { 1 };
-    for (i, stop) in stops.iter().enumerate() {
-        let at = x(stop.value);
+    for (i, &value) in values.iter().enumerate() {
+        let at = x(value);
         painter.vline(at, bar.bottom()..=bar.bottom() + 3.0, (1.0, theme::MUTE));
         if i % every != 0 {
             continue;
         }
-        let text = number_text(stop.value);
+        let text = number_text(value);
         let pos = pos2(at, label_y);
         painter.text(pos, Align2::CENTER_TOP, text, font.clone(), theme::MUTE);
     }
     let at = pos2(row.right() - 4.0, bar.center().y);
     painter.text(at, Align2::RIGHT_CENTER, unit, font, theme::MUTE);
+    bar
+}
+
+/// The space between two stripes of a legend that is out of date.
+const STRIPE_GAP: f32 = 6.0;
+
+/// Dark diagonal stripes over `bar`.
+fn paint_stripes(painter: &egui::Painter, bar: Rect) {
+    let painter = painter.with_clip_rect(bar.intersect(painter.clip_rect()));
+    let stroke = egui::Stroke::new(2.0, Color32::from_black_alpha(110));
+    let mut x = bar.left() - bar.height();
+    while x < bar.right() {
+        let from = pos2(x, bar.bottom());
+        let to = pos2(x + bar.height(), bar.top());
+        painter.line_segment([from, to], stroke);
+        x += STRIPE_GAP;
+    }
 }
 
 /// A whole number with a true minus sign.
@@ -400,9 +477,9 @@ mod tests {
         assert_eq!(values, [0.0, 20.0, 40.0, 60.0, 80.0, 100.0]);
         let lines = bands.stops().iter().filter(|s| s.line.on).count();
         assert_eq!(lines, 4);
-        let levels = Layer::IceCover.levels(&bands, &[0.0, 0.5, 1.0]);
+        let levels = Layer::IceAndSnow.levels(&bands, &[0.0, 0.5, 1.0]);
         assert!(levels[0] < levels[1] && levels[1] < levels[2]);
-        assert_eq!(Layer::IceCover.value_text(0.654), "65 % ice");
+        assert_eq!(Layer::IceAndSnow.value_text(0.654), "65 % ice");
     }
 
     #[test]
@@ -426,12 +503,14 @@ mod tests {
     }
 
     #[test]
-    fn the_slider_has_twelve_months_then_the_year() {
+    fn the_month_bar_has_twelve_months_then_the_year() {
         assert_eq!(period_at(0), Period::Month(0));
         assert_eq!(period_at(12), Period::Year);
         for i in 0..13 {
             assert_eq!(period_index(period_at(i)), i);
         }
         assert_eq!(period_name(Period::Month(2)), "Mar");
+        assert_eq!(period_name(Period::Year), "Annual");
+        assert_eq!(period_title(JULY), "July");
     }
 }

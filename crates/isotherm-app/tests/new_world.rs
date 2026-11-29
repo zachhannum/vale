@@ -6,7 +6,7 @@ use eframe::egui::{self, Pos2, Rect, pos2, vec2};
 use egui_kittest::kittest::Queryable;
 use isotherm_app::app::{
     BACK, CANCEL, CREATE_WORLD, EIGHT_BIT, FROM_IMAGE, FROM_SAMPLE, FROM_VALE, IsothermApp, LOWEST,
-    Layout, NEW_WORLD, NEXT, Pick, SEA_LEVEL, STEPS_WARNING, Step, Workspace,
+    Layout, NEW_WORLD, NEXT, Pick, SEA_LEVEL, STEPS_WARNING, Screen, Step,
 };
 use isotherm_app::headless::harness_with;
 use isotherm_app::worlds::{Folders, Location};
@@ -50,7 +50,7 @@ fn start_in(
     }
     app.folders = Some(folders);
     app.state_dir = Some(dir.join("state"));
-    app.workspace = Workspace::Worlds;
+    app.screen = Screen::Start;
     let mut h = harness_with(size, app);
     h.run_steps(3);
     h
@@ -215,7 +215,7 @@ fn an_image_starts_at_the_default_heights_and_makes_a_world() {
         assert_eq!(app.doc.path, Some(dir.path().join("local/Pangaea.gpkg")));
         assert_eq!(app.doc.world.terrain.low_m, -7900.0);
         assert_eq!(app.doc.world.terrain.high_m, 8000.0);
-        assert_eq!(app.workspace, Workspace::Explore);
+        assert_eq!(app.screen, Screen::World);
     }
 }
 
@@ -262,10 +262,10 @@ fn the_sample_world_makes_an_earth_world_while_a_world_is_open() {
     std::fs::create_dir_all(&local).unwrap();
     let borea = local.join("Borea.gpkg");
     let world = isotherm_world::World::flat("Borea", isotherm_world::Planet::earth(), 16);
-    isotherm_store::WorldFile::create(&borea, &world).unwrap();
+    isotherm_store::WorldFile::create(&borea, &world, "").unwrap();
     let mut h = start(dir.path(), Layout::Pad, PAD, false);
     h.state_mut().open_world(&borea);
-    h.state_mut().workspace = Workspace::Worlds;
+    h.state_mut().screen = Screen::Start;
     h.run_steps(3);
     open_form(&mut h);
     click(&mut h, FROM_SAMPLE);
@@ -359,7 +359,7 @@ fn a_world_file_of_a_newer_isotherm_names_the_newer_version() {
     std::fs::create_dir_all(&local).unwrap();
     let path = local.join("Naos.gpkg");
     let world = isotherm_world::World::flat("Naos", isotherm_world::Planet::earth(), 16);
-    isotherm_store::WorldFile::create(&path, &world).unwrap();
+    isotherm_store::WorldFile::create(&path, &world, "").unwrap();
     set_format_version(&path, "isotherm_meta", isotherm_store::FORMAT_VERSION + 1);
     let mut h = start(dir.path(), Layout::Pad, PAD, false);
     h.state_mut().open_world(&path);

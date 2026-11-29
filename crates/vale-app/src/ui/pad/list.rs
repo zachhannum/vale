@@ -22,10 +22,7 @@ use super::widgets::{self, Controls, DELETE_WIDTH, HIGHLIGHT_INSET, ICON, PANEL_
 
 pub use super::selectable::{DESELECT_ALL, SELECT_ALL};
 
-/// The time that a finger holds a row before the row lifts, in seconds.
-pub const HOLD_TIME: f64 = 0.4;
-/// The largest distance that a finger moves during the hold, in points.
-pub const HOLD_SLOP: f32 = 6.0;
+pub use vale_shell::pad::metrics::{HOLD_SLOP, HOLD_TIME};
 /// The distance that a swipe to the right moves a row, at most.
 pub const SWIPE_SELECT: f32 = 56.0;
 /// The band at the top and the bottom of the visible list in which a

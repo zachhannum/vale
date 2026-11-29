@@ -1,0 +1,319 @@
+//! The run of the open world with no GPU: the states of the capsule, the
+//! out-of-date result, the stop rule, and the save.
+
+use isotherm_app::app::{IsothermApp, Layout};
+use isotherm_app::document::Document;
+use isotherm_app::run::{CapsuleState, Maps, Phase};
+use isotherm_fields::{KEEP_YEARS, Output, Period};
+use isotherm_sim::{RunState, STEPS_PER_YEAR};
+use isotherm_store::{RunStatus, WorldFile};
+use isotherm_world::{Planet, World};
+
+/// The face size of the runs of the tests.
+const FACE: usize = 4;
+
+fn world_file(dir: &std::path::Path) -> std::path::PathBuf {
+    let path = dir.join("world.gpkg");
+    WorldFile::create(&path, &World::flat("Run", Planet::earth(), 16), "").unwrap();
+    path
+}
+
+fn open(path: &std::path::Path) -> IsothermApp {
+    let mut app = IsothermApp::new(Document::open(path).unwrap(), Layout::Pad);
+    app.quality = FACE;
+    app
+}
+
+fn steps(app: &IsothermApp) -> u64 {
+    app.run.borrow().sim.as_ref().map_or(0, |s| s.step_count())
+}
+
+/// Updates the run until it has done `count` steps or stopped.
+fn run_to(app: &mut IsothermApp, count: u64) {
+    while steps(app) < count && app.update_run() {}
+}
+
+fn snapshot(app: &IsothermApp) -> RunState {
+    app.run
+        .borrow_mut()
+        .sim
+        .as_mut()
+        .unwrap()
+        .snapshot()
+        .unwrap()
+}
+
+/// Changes the tilt as one undo step.
+fn set_tilt(app: &mut IsothermApp, tilt: f64) {
+    app.edited();
+    let old = app.doc.world.planet.clone();
+    app.doc.world.planet.rotation.tilt_deg = tilt;
+    app.doc.save_planet(&old).unwrap();
+}
+
+/// Changes the CO₂ as one undo step.
+fn set_co2(app: &mut IsothermApp, ppm: f64) {
+    app.edited();
+    let old = app.doc.world.planet.clone();
+    app.doc.world.planet.atmosphere.co2_ppm = ppm;
+    app.doc.save_planet(&old).unwrap();
+}
+
+#[test]
+fn the_capsule_shows_each_state_of_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = open(&world_file(dir.path()));
+    assert_eq!(app.capsule(), CapsuleState::NoRun);
+    assert_eq!(app.capsule().text(), "Run climate");
+    app.start_run();
+    assert_eq!(app.capsule(), CapsuleState::Running(0));
+    run_to(&mut app, u64::from(STEPS_PER_YEAR));
+    assert_eq!(app.capsule().text(), "Year 1");
+    app.pause();
+    assert_eq!(app.capsule().text(), "Paused · year 1");
+    set_tilt(&mut app, 40.0);
+    assert_eq!(app.capsule(), CapsuleState::OutOfDate);
+    assert_eq!(app.capsule().text(), "Run");
+    app.restart();
+    assert_eq!(app.capsule(), CapsuleState::Running(0));
+}
+
+#[test]
+fn pause_saves_the_run_play_continues_it_and_restart_starts_at_year_0() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = world_file(dir.path());
+    let mut app = open(&path);
+    app.start_run();
+    run_to(&mut app, 2 * 30);
+    app.pause();
+    assert_eq!(app.phase(), Phase::Paused);
+    let saved = WorldFile::open(&path).unwrap().0.load_run().unwrap();
+    assert_eq!(saved.map(|s| s.step), Some(steps(&app)));
+    let paused = steps(&app);
+    app.update_run();
+    assert_eq!(steps(&app), paused);
+    app.play();
+    run_to(&mut app, paused + 30);
+    assert!(steps(&app) > paused);
+    app.restart();
+    assert_eq!(steps(&app), 0);
+    assert_eq!(app.phase(), Phase::Running);
+    assert!(app.maps().is_none());
+}
+
+#[test]
+fn a_change_keeps_the_result_and_marks_it_out_of_date_with_no_question() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = open(&world_file(dir.path()));
+    app.start_run();
+    run_to(&mut app, u64::from(STEPS_PER_YEAR) + 30);
+    assert!(app.running());
+    let maps = app.maps().cloned().expect("the maps of year 1");
+    set_co2(&mut app, 560.0);
+    // The run pauses at the change, and keeps its result.
+    assert_eq!(app.phase(), Phase::Paused);
+    assert!(app.stale());
+    assert_eq!(app.maps(), Some(&maps));
+    // Play does not continue a result that is out of date.
+    app.play();
+    assert_eq!(app.phase(), Phase::Paused);
+}
+
+#[test]
+fn an_undo_back_to_the_settings_of_the_run_makes_it_current_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = open(&world_file(dir.path()));
+    app.start_run();
+    run_to(&mut app, 30);
+    set_co2(&mut app, 560.0);
+    assert!(app.stale());
+    app.undo();
+    assert!(!app.stale());
+    assert_eq!(app.capsule(), CapsuleState::Paused(0));
+    app.redo();
+    assert!(app.stale());
+    app.undo();
+    app.play();
+    assert_eq!(app.phase(), Phase::Running);
+
+    // A new quality makes the result out of date, and the old one makes it
+    // current again.
+    app.set_quality(8);
+    assert_eq!(app.phase(), Phase::Paused);
+    assert!(app.stale());
+    app.set_quality(FACE);
+    assert!(!app.stale());
+}
+
+#[test]
+fn a_run_does_not_depend_on_the_order_of_the_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a");
+    let b = dir.path().join("b");
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let mut first = open(&world_file(&a));
+    set_tilt(&mut first, 35.0);
+    set_co2(&mut first, 400.0);
+    let mut second = open(&world_file(&b));
+    set_co2(&mut second, 400.0);
+    set_tilt(&mut second, 35.0);
+    for app in [&mut first, &mut second] {
+        app.start_run();
+        run_to(app, 45);
+        app.pause();
+    }
+    assert_eq!(snapshot(&first), snapshot(&second));
+}
+
+#[test]
+fn run_after_an_edit_equals_a_new_run_of_the_edited_world() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a");
+    let b = dir.path().join("b");
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let mut edited = open(&world_file(&a));
+    edited.start_run();
+    run_to(&mut edited, 60);
+    set_tilt(&mut edited, 10.0);
+    edited.start_run();
+    run_to(&mut edited, 45);
+    edited.pause();
+
+    let mut fresh = open(&world_file(&b));
+    set_tilt(&mut fresh, 10.0);
+    fresh.start_run();
+    run_to(&mut fresh, 45);
+    fresh.pause();
+    assert_eq!(snapshot(&edited), snapshot(&fresh));
+}
+
+#[test]
+fn during_a_run_the_maps_are_the_last_finished_year() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = open(&world_file(dir.path()));
+    app.start_run();
+    run_to(&mut app, u64::from(STEPS_PER_YEAR) - 30);
+    assert!(app.maps().is_none());
+    run_to(&mut app, u64::from(STEPS_PER_YEAR));
+    let year_1 = app.maps().cloned().expect("the maps of year 1");
+    let state = snapshot(&app);
+    assert_eq!(
+        Some(year_1.fields.as_slice()),
+        state.means.last_year(),
+        "the maps are the last finished year"
+    );
+    // The maps stay until the next year ends.
+    run_to(&mut app, u64::from(STEPS_PER_YEAR) + 5 * 30);
+    assert_eq!(app.maps(), Some(&year_1));
+    run_to(&mut app, 2 * u64::from(STEPS_PER_YEAR));
+    assert_ne!(app.maps(), Some(&year_1));
+    let field = app.maps().unwrap().field(Output::Temperature).unwrap();
+    assert!(field.get(Period::Month(6)).is_some());
+}
+
+/// Runs the world at the coarsest grid until it is stable.
+fn stable_app(path: &std::path::Path) -> IsothermApp {
+    let mut app = open(path);
+    let text = app.run_years(300, FACE).unwrap();
+    assert!(text.starts_with("stable at year "), "{text}");
+    app
+}
+
+#[test]
+fn a_run_stops_when_it_is_stable_and_shows_the_mean_of_the_last_years() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = world_file(dir.path());
+    let mut app = stable_app(&path);
+    let state = snapshot(&app);
+    let year = state.step / u64::from(STEPS_PER_YEAR);
+    assert_eq!(app.capsule(), CapsuleState::Stable(year));
+    assert_eq!(app.capsule().text(), format!("Stable · year {year}"));
+    let means: Vec<f64> = state.years.iter().map(|y| y.mean_c).collect();
+    assert!(isotherm_sim::is_stable(&means));
+    assert!(!isotherm_sim::is_stable(&means[..means.len() - 1]));
+    // A stable run does not go on.
+    app.play();
+    app.update_run();
+    assert_eq!(steps(&app), state.step);
+    let mean = state.means.mean_of_years(KEEP_YEARS).unwrap();
+    assert_eq!(app.maps().map(|m| m.fields.clone()), Some(mean.clone()));
+    assert_eq!(
+        Maps::of(&state.means, state.end).map(|m| m.fields),
+        Some(mean)
+    );
+}
+
+#[test]
+fn run_years_prints_the_year_where_the_run_is_stable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = world_file(dir.path());
+    let mut app = open(&path);
+    let text = app.run_years(300, FACE).unwrap();
+    let year = snapshot(&app).step / u64::from(STEPS_PER_YEAR);
+    assert!(year < 300);
+    assert!(
+        text.starts_with(&format!("stable at year {year}: global mean ")),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_run_that_fails_stops_with_run_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = open(&world_file(dir.path()));
+    app.doc.world.planet.star.luminosity_w = f64::NAN;
+    app.start_run();
+    run_to(&mut app, u64::from(STEPS_PER_YEAR));
+    assert_eq!(app.phase(), Phase::Failed);
+    assert_eq!(app.capsule(), CapsuleState::Failed);
+    assert_eq!(app.capsule().text(), "Run failed");
+    let stopped = steps(&app);
+    app.update_run();
+    assert_eq!(steps(&app), stopped);
+    app.doc.world.planet = Planet::earth();
+    app.restart();
+    assert_eq!(app.phase(), Phase::Running);
+}
+
+#[test]
+fn the_world_file_keeps_the_result_and_its_out_of_date_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = world_file(dir.path());
+    let mut app = open(&path);
+    app.start_run();
+    run_to(&mut app, u64::from(STEPS_PER_YEAR) + 30);
+    let maps = app.maps().cloned().unwrap();
+    set_tilt(&mut app, 50.0);
+    app.flush();
+    drop(app);
+    assert_eq!(
+        isotherm_store::summary(&path).unwrap().run,
+        RunStatus::OutOfDate
+    );
+
+    let mut app = IsothermApp::new(Document::open(&path).unwrap(), Layout::Pad);
+    assert_eq!(app.quality, FACE);
+    assert_eq!(app.capsule(), CapsuleState::OutOfDate);
+    assert_eq!(app.maps(), Some(&maps));
+    app.undo();
+    assert_eq!(app.capsule(), CapsuleState::Paused(1));
+    app.flush();
+    drop(app);
+    assert_eq!(
+        isotherm_store::summary(&path).unwrap().run,
+        RunStatus::Paused
+    );
+}
+
+#[test]
+fn the_settings_key_of_the_app_is_the_key_of_the_world_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = world_file(dir.path());
+    let mut app = open(&path);
+    set_tilt(&mut app, 12.0);
+    let file = app.doc.file.as_ref().unwrap();
+    assert_eq!(app.doc.settings_key(FACE), file.settings_key(FACE).unwrap());
+    assert_ne!(app.doc.settings_key(FACE), app.doc.settings_key(8));
+}

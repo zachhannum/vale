@@ -36,7 +36,7 @@ The classes for slow rotators and tidally locked worlds are our own design, from
 | iPadOS and iOS | eframe in a UIKit host, as in Vale | wgpu on Metal | TestFlight, then the App Store |
 | Web | Not in version 1 | WebGPU | A later option, because the core crates have no platform code |
 
-The iOS app covers iPad and iPhone from phase 1. The layout follows the breakpoints of Vale: the full layout at 1,000 points and wider, a reduced top row below 1,000 points, and bottom sheets below 600 points. An iPhone in portrait is always in the sheet layout.
+The iOS app covers iPad and iPhone from phase 1. The layout follows the breakpoints of Vale: the full layout at 1,000 points and wider, a reduced top row below 1,000 points, and the compact layout with a sheet below 600 points. An iPhone in portrait is always in the compact layout.
 
 ## Version 1
 
@@ -77,7 +77,7 @@ import ──> world ──> sim ──> fields ──> classify ──> vector 
 
 Isotherm uses the Vale crates through path dependencies. A change to a shared crate and the change to each app that uses it go in one PR, so the two apps cannot drift apart.
 
-The globe renderer is in the crate `vale-globe`. The pad theme, widgets, and glass cards, the shader compiles, the screen renderer of the screenshots, the iOS lifecycle, the working copy, and the resume file are in the crate `vale-shell`. The shared crates keep the `vale-` prefix. They must not depend on `vale-app` or on any `isotherm-` crate. Each app gives them its own layers and its own colors.
+The globe renderer is in the crate `vale-globe`. The pad theme, widgets, and glass cards, the dock and the Panels menu, the shader compiles, the screen renderer of the screenshots, the iOS lifecycle, the working copy, and the resume file are in the crate `vale-shell`. The shared crates keep the `vale-` prefix. They must not depend on `vale-app` or on any `isotherm-` crate. Each app gives them its own layers and its own colors.
 
 No `vale-` crate depends on an `isotherm-` crate. The one exception is the Vale export of `isotherm-export`, which writes a Vale project through `vale-store`, in that direction only.
 
@@ -94,6 +94,7 @@ The table lists the parts that Isotherm uses, and the parts that it copies as a 
 | `vale-store` | Reads the height layers of a Vale project for the import. The world file of Isotherm copies the GeoPackage and the undo log of `vale-store` as a pattern. Its tables have the prefix `isotherm_`. |
 | `vale-globe` | The globe renderer, navigation, and the flat view. |
 | `vale-shell` pad module and backdrop | The theme, the touch-size widgets, and the glass cards. Each card, menu, and hint is glass over the globe when the app has a wgpu renderer. The panels of Vale stay in `vale-app`. |
+| `vale-shell` dock module | The dock with its panes, headers, and width handle, and the Panels menu. The app gives the panels: their ids, titles, icons, summaries, and bodies, and the tiles of the Panels menu. |
 | `vale-shell` lifecycle, working copy, and resume file | Save on background, the working copy, and the restore of the last session on iOS. Each app gives its own project file and its own view. |
 | `vale-app/src/headless.rs`, `cli.rs` (copied as a pattern) | The headless flags `--screenshot`, `--export`, `--size`, and `--layout pad`. |
 | `vale-app/ios` (copied as a pattern) | `project.yml` for xcodegen, `build-rust.sh`, `toolchain.cmake` for PROJ, and the app icon setup. |
@@ -112,14 +113,14 @@ A year has 360 steps, and a month has 30 steps. The time step is the orbital per
 
 In this version, the CPU version of `isotherm-sim` runs the model on a worker thread. A model year takes about 1.4 s at 32 and 9.8 s at 64 on a desktop CPU. The quality setting offers grids up to 64 on iOS and up to 128 on the desktop. The grids of 128 and 256 on a device need the full step on the GPU, which is later work.
 
-Each grid size has a fixed memory. A unit test counts the bytes that the model allocates at each grid size, and the table gives these counts, in MB of 2²⁰ bytes. The count includes the grid tables, the state, the work buffers of the solver, the monthly and yearly means, one copy of the state while the app saves it, and the temperature layer of the globe.
+Each grid size has a fixed memory. A unit test counts the bytes that the model allocates at each grid size, and the table gives these counts, in MB of 2²⁰ bytes. The count includes the grid tables, the state, the work buffers of the solver, the monthly and yearly means of the run and of its last 3 years, one copy of the state while the app saves it, and the temperature layer of the globe.
 
 | Cells on each face | Cells | Memory of a run |
 | --- | --- | --- |
-| 32 | 6,144 | 6.6 MB |
-| 64 | 24,576 | 26.5 MB |
-| 128 | 98,304 | 105.8 MB |
-| 256 | 393,216 | 423.4 MB |
+| 32 | 6,144 | 10.3 MB |
+| 64 | 24,576 | 41.1 MB |
+| 128 | 98,304 | 164.3 MB |
+| 256 | 393,216 | 657.4 MB |
 
 At the start, the app reads the memory that the system still gives it. On iOS, this is the value of `os_proc_available_memory`. On other systems, the app uses a fixed budget of 1 GB. The quality setting offers a grid only if the memory of its run, plus 256 MB for the terrain, the globe, and the rest of the app, fits in that memory. The grid of 32 is always offered. Thus each class of device gets the grids that fit, and the app needs no table of device models. The oldest supported iPhone is the iPhone 8, with 2 GB of memory and iOS 16.
 
@@ -254,7 +255,7 @@ A world opens in one workspace. The canvas is the globe or the flat map. The inp
 
 The globe and the month bar are at the center of the window. They do not move when the dock or a section card opens or closes, and the dock can cover the edge of the globe.
 
-The view button opens the view popover: Globe or Flat, the projection, and the graticule switch. The Panels button opens the Panels menu of Vale, with the tiles Legend, Layers, Point, and Run, "Close all", and "Reset layout".
+The view button opens the view popover: Globe or Flat, the projection, and the switches of the overlays Contours, Coastline, and Graticule. The Layers panel has only the layers. The Panels button opens the Panels menu of Vale, with the tiles Legend, Layers, Point, and Run, "Close all", and "Reset layout".
 
 The UI has short labels, values with units, and icons. A label shows only where an icon or a value alone is not clear. The cards and the panels have no hints.
 
@@ -264,11 +265,11 @@ The start screen has a search field and a sort by Recent or Name. The "…" butt
 
 The new world form has three steps. The first step is the source. The second step is the heights of an image, or the height layer of a Vale project. The sample world and a project with one height layer skip the second step. The heights step has no globe. Its picture of the image has the colors of the globe, and the coast on it moves while you move the sea level. The histogram of the area at each height is the sea level slider. The last step is the name and, on a device with iCloud Drive, the location. A world from a Vale project gets the radius and the name of the project, and the Vale file does not change. World file info shows the file name, the folder, the size, and the date of the last change.
 
-The parts that come from `vale-shell` are the world menu card, the actions card, the dock, the Panels menu, the frame and the cells of the tool column, the glass cards, menus, popovers, forms, and toasts, the bottom sheet, and the controls.
+The parts that come from `vale-shell` are the world menu card, the actions card, the dock, the Panels menu, the frame and the cells of the tool column, the glass cards, menus, popovers, forms, and toasts, the compact layout with its sheet, and the controls.
 
 ### Sections
 
-A tap on a cell of the rail opens the card of its section at the right of the rail. The card stays open while you look at the globe. A tap on the same cell closes it, and a tap on another cell swaps it. The globe does not move when a card opens. Each slider shows the Earth value as a small tick, with no label. A cell has a small dot when its section differs from Earth.
+A tap on a cell of the rail opens the card of its section at the right of the rail, beside the cell. The card grows from the cell, as a card of the tool column of Vale, and it has no header and no Close button. A tap on the same cell closes it, a tap on another cell swaps it, and a tap outside the card closes it. A card shrinks back to its cell when it closes. The dock keeps its width, and where the window is narrow, the card shows over the dock. The globe does not move when a card opens. Each slider shows the Earth value as a small tick, with no label.
 
 | Section | Content |
 | --- | --- |
@@ -281,6 +282,15 @@ A tap on a cell of the rail opens the card of its section at the right of the ra
 | Presets | Tiles of presets, each with a picture of this world in its climate and the name of the preset |
 
 A tap on a tile applies the preset. A preset changes the star, the orbit, the rotation, and the air. It does not change the terrain or the sea level. A preset is one undo step.
+
+| Preset | Star | Distance | Eccentricity | Rotation | Tilt | Pressure | CO2 | CH4 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Earth-like | G: 5,772 K, 1 L☉, 1 M☉ | 1 AU | 0.0167 | 23.93 h | 23.44° | 1,013 hPa | 280 ppm | 0.722 ppm |
+| Cold | G | 1.10 AU | 0.0167 | 23.93 h | 23.44° | 1,013 hPa | 180 ppm | 0.35 ppm |
+| Hot house | G | 0.95 AU | 0.0167 | 23.93 h | 23.44° | 1,013 hPa | 2,000 ppm | 1.8 ppm |
+| Tidally locked | M: 3,200 K, 0.01 L☉, 0.3 M☉ | 0.10 AU | 0 | Tidally locked | 0° | 1,013 hPa | 280 ppm | 0.722 ppm |
+
+Each preset has the perihelion of the Earth, 282.9°. The Earth values of the ticks are the values of Earth-like. The tile of the matching preset has a highlight. When two presets match, the tile that you tapped last has it, or else the first tile.
 
 ### Run
 
@@ -299,6 +309,7 @@ The run capsule is the only run control. A tap on its text opens the Run panel. 
 These rules apply to the run:
 
 - A run stops when the yearly global mean temperature changes by less than 0.05 K for 3 years.
+- The year in the capsule and the legend is the number of finished model years, so a new run shows year 0.
 - A world keeps one run. A change to a setting makes its result out of date. The globe then dims, and the ramp of the legend has stripes. The result stays until the next run replaces it. When an undo or a redo brings back the settings of the run, the result is current again.
 - A run starts from a fixed initial state, so the result does not depend on the order of the edits.
 - The month bar selects one of 13 maps of the result: the mean of each month, and the annual mean. It is a control of the view, not of the run. It always works, also during a run. During a run, the globe shows the chosen month of the last finished model year and updates at the end of each model year, and the legend reads "Temperature · July · year 14". A stable result shows the mean of each month over the last years of the run.
@@ -325,9 +336,15 @@ On iOS, the app saves the state of the model to the world file when the app leav
 
 ### Compact and desktop layouts
 
-Below 600 points, the dock is a bottom sheet with the tabs Planet, Layers, Point, and Run. The Planet tab lists the sections, and a row pushes the page of its section. The top row holds the Worlds button, the view button, the run capsule, undo, and the Panels button. The legend is a slim card below the top row. The month bar is above the sheet, with the month, a track of the 12 months, and Annual.
+Below 600 points, the app has the compact layout of Vale, from `vale-shell`. The globe fills the screen. The top row holds a card with the world menu button and the view button, the run capsule, and a card with undo and the Panels button. The first row of the world menu is "Worlds". The capsule has short texts, for example "Year 14" and "Stable".
 
-The desktop layout follows the section "Desktop layout" of the Vale design. The title bar holds the world name, the run capsule, and the view menu. The section rail and its card are at the left, and the dock is a column at the right. The legend is a card at the top right of the canvas. The status bar shows the value under the pointer.
+The sheet shows one panel. The open panels are the tabs of its header, and its Close button closes the panel that shows. The Panels menu opens a panel in the sheet. The legend is a panel, as on the iPad. A tap on the text of the capsule opens the Run panel. A drag on the header moves the sheet to one of three places: the full height, the half height, or the title row.
+
+Below 450 points, the section cells are a row card at the bottom. The sheet grows up from the card, and the cells are its footer. From 450 points, for example on the outer screen of iPhone Duo, the cells are a rail at the right edge, below the camera, and the sheet is at the left of the rail. The cells show icons only. A tap on a cell opens the card of its section above the row card or at the left of the rail. The card closes as on the iPad.
+
+The month bar is above the sheet or the row card. It shows the name of the period and a track with a slot for each month. After a gap, the last slot is Annual. A tap or a drag on the track moves the knob to the nearest slot.
+
+The desktop layout follows the section "Desktop layout" of the Vale design. The title bar holds the world name, the run capsule, and the view menu. The section rail and the column of the open section are at the left, and the dock is a column at the right. The column of the section has a header with no Close button, and a tap on the cell of the section closes it. The legend is a card at the top right of the canvas. The status bar shows the value under the pointer.
 
 Headless commands run the same crates as the app, as in Vale:
 

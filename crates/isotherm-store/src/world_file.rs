@@ -4,6 +4,11 @@
 //! level, a planet, or a whole terrain with its tiles. An undo or a redo
 //! swaps that state with the state in the file. The steps that can be undone
 //! have `done = 1`, and the steps that can be redone have `done = 0`.
+//!
+//! Each terrain has a revision number, and the meta record
+//! `terrain_revision_next` gives the revision of the next terrain. An edit
+//! keeps the saved run. The run is out of date when the key of its settings
+//! differs from the key of the settings of the file.
 
 use std::fmt;
 use std::io::{Read, Write};
@@ -17,14 +22,14 @@ use isotherm_world::{Atmosphere, Heightmap, Moon, Orbit, Planet, Rotation, Star,
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, params};
 
 use crate::{run, tile};
-use isotherm_sim::RunState;
+use isotherm_sim::{RunEnd, RunState, settings_key};
 
 /// The version of the `isotherm_` tables that this code writes.
-pub const FORMAT_VERSION: u32 = 3;
+pub const FORMAT_VERSION: u32 = 4;
 
 /// One step for each format version. Step `n` changes a file of version `n`
 /// to version `n + 1`. A new version adds a step and never changes an old one.
-const MIGRATIONS: &[fn(&Transaction) -> rusqlite::Result<()>] = &[v1, v2, v3];
+const MIGRATIONS: &[fn(&Transaction) -> rusqlite::Result<()>] = &[v1, v2, v3, v4];
 
 /// The most undo steps that the file keeps.
 pub const UNDO_STEPS: usize = 100;
@@ -124,9 +129,7 @@ pub struct Summary {
     pub run: RunStatus,
 }
 
-/// The state of the model run of a world file. The run does not yet keep the
-/// states `Stable` and `OutOfDate`, so `summary` gives only `None` and
-/// `Paused`.
+/// The state of the model run of a world file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RunStatus {
     /// The file has no run that the app can load.
@@ -134,7 +137,9 @@ pub enum RunStatus {
     None,
     Paused,
     Stable,
+    /// The settings of the file differ from the settings of the run.
     OutOfDate,
+    Failed,
 }
 
 /// Reads the name and the picture of a world file. This does not migrate or
@@ -150,8 +155,8 @@ pub fn summary(path: impl AsRef<Path>) -> Result<Summary, StoreError> {
         });
     }
     let name = read_name(&conn)?;
-    let run = if version >= 2 && run::has_run(&conn)? {
-        RunStatus::Paused
+    let run = if version >= 4 {
+        run_status(&conn)?
     } else {
         RunStatus::None
     };
@@ -192,6 +197,38 @@ pub fn summary(path: impl AsRef<Path>) -> Result<Summary, StoreError> {
     })
 }
 
+/// The state of the run of a file of the current format version, from the
+/// head of the run and the settings of the file.
+fn run_status(conn: &Connection) -> Result<RunStatus, StoreError> {
+    let Some(head) = run::read_head(conn)? else {
+        return Ok(RunStatus::None);
+    };
+    if head.settings_key != file_settings_key(conn, head.face_size)? {
+        return Ok(RunStatus::OutOfDate);
+    }
+    Ok(match head.end {
+        None => RunStatus::Paused,
+        Some(RunEnd::Stable) => RunStatus::Stable,
+        Some(RunEnd::Failed) => RunStatus::Failed,
+    })
+}
+
+/// The key of the settings of the file for a run of face size `face_size`.
+fn file_settings_key(conn: &Connection, face_size: usize) -> Result<u64, StoreError> {
+    let planet = read_planet(conn)?;
+    let (sea_level_m, revision): (f64, i64) = conn.query_row(
+        "SELECT sea_level_m, revision FROM isotherm_terrain",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok(settings_key(
+        &planet,
+        sea_level_m,
+        revision as u64,
+        face_size,
+    ))
+}
+
 fn read_name(conn: &Connection) -> Result<String, StoreError> {
     conn.query_row(
         "SELECT value FROM isotherm_meta WHERE key = 'name'",
@@ -210,8 +247,13 @@ pub struct WorldFile {
 }
 
 impl WorldFile {
-    /// Makes a new world file at `path`. The path must not exist.
-    pub fn create(path: impl AsRef<Path>, world: &World) -> Result<WorldFile, StoreError> {
+    /// Makes a new world file at `path`. The path must not exist. `source`
+    /// names the file that the terrain came from, or is empty.
+    pub fn create(
+        path: impl AsRef<Path>,
+        world: &World,
+        source: &str,
+    ) -> Result<WorldFile, StoreError> {
         let path = path.as_ref();
         if path.exists() {
             return Err(std::io::Error::new(
@@ -228,7 +270,8 @@ impl WorldFile {
             [&world.name],
         )?;
         write_planet(&tx, &world.planet)?;
-        write_terrain(&tx, &world.terrain)?;
+        let revision = next_revision(&tx)?;
+        write_terrain(&tx, &world.terrain, revision, source)?;
         tx.commit()?;
         WorldFile::with_counts(conn)
     }
@@ -294,15 +337,15 @@ impl WorldFile {
         let old = read_planet(&tx)?;
         push_step(&tx, "planet", None, Some(&planet_blob(&old)))?;
         write_planet(&tx, planet)?;
-        run::clear_run(&tx)?;
         trim(&tx)?;
         tx.commit()?;
         self.count_steps()
     }
 
     /// Writes a new terrain in place of the terrain of the file, as one undo
-    /// step. The step keeps the old tiles.
-    pub fn replace_terrain(&mut self, terrain: &Terrain) -> Result<(), StoreError> {
+    /// step, with a new revision. The step keeps the old tiles. `source`
+    /// names the file that the terrain came from.
+    pub fn replace_terrain(&mut self, terrain: &Terrain, source: &str) -> Result<(), StoreError> {
         let tx = self.conn.transaction()?;
         let step = push_step(&tx, "terrain", None, None)?;
         let row = TerrainRow::read(&tx, "isotherm_terrain", "id", 1)?;
@@ -313,8 +356,8 @@ impl WorldFile {
             [step],
         )?;
         count_step_bytes(&tx, step)?;
-        write_terrain(&tx, terrain)?;
-        run::clear_run(&tx)?;
+        let revision = next_revision(&tx)?;
+        write_terrain(&tx, terrain, revision, source)?;
         trim(&tx)?;
         tx.commit()?;
         self.count_steps()
@@ -326,7 +369,6 @@ impl WorldFile {
         let tx = self.conn.transaction()?;
         push_step(&tx, "sea_level", Some(old_m), None)?;
         tx.execute("UPDATE isotherm_terrain SET sea_level_m = ?1", [new_m])?;
-        run::clear_run(&tx)?;
         trim(&tx)?;
         tx.commit()?;
         self.count_steps()
@@ -361,6 +403,33 @@ impl WorldFile {
     /// version of the model.
     pub fn load_run(&self) -> Result<Option<RunState>, StoreError> {
         run::read_run(&self.conn)
+    }
+
+    /// The revision of the terrain. Each new terrain gets a new revision,
+    /// and an undo or a redo brings back the revision of its terrain.
+    pub fn terrain_revision(&self) -> Result<u64, StoreError> {
+        let revision: i64 =
+            self.conn
+                .query_row("SELECT revision FROM isotherm_terrain", [], |r| r.get(0))?;
+        Ok(revision as u64)
+    }
+
+    /// The name of the file that the terrain came from, or an empty text.
+    pub fn terrain_source(&self) -> Result<String, StoreError> {
+        Ok(self
+            .conn
+            .query_row("SELECT source FROM isotherm_terrain", [], |r| r.get(0))?)
+    }
+
+    /// The key of the settings of the file for a run of face size
+    /// `face_size`.
+    pub fn settings_key(&self, face_size: usize) -> Result<u64, StoreError> {
+        file_settings_key(&self.conn, face_size)
+    }
+
+    /// The state of the saved run, as `summary` gives it.
+    pub fn run_status(&self) -> Result<RunStatus, StoreError> {
+        run_status(&self.conn)
     }
 
     pub fn clear_run(&mut self) -> Result<(), StoreError> {
@@ -415,7 +484,6 @@ impl WorldFile {
         let Some((id, kind)) = step else {
             return Ok(None);
         };
-        run::clear_run(&tx)?;
         let restored = match kind.as_str() {
             "sea_level" => {
                 let stored: f64 = tx.query_row(
@@ -742,7 +810,7 @@ fn v2(tx: &Transaction) -> rusqlite::Result<()> {
            SELECT table_name, NULL, 'isotherm_world', 'Records of the Isotherm app', 'read-write'
            FROM gpkg_contents
            WHERE table_name IN ('isotherm_run', 'isotherm_run_grid', 'isotherm_field');",
-        run::RUN_TABLES
+        run::RUN_TABLES_V2
     ))?;
     if let Some(old) = old {
         let n = numbers_from_v1(&old);
@@ -782,6 +850,61 @@ fn v3(tx: &Transaction) -> rusqlite::Result<()> {
            VALUES ('isotherm_thumbnail', NULL, 'isotherm_world', 'Records of the Isotherm app',
              'read-write');",
     )
+}
+
+/// The run tables with the key of the settings, the end, the finished
+/// years, and the log of the years. A saved run of an older model is gone.
+fn v4(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(&format!(
+        "{}
+         INSERT INTO gpkg_contents (table_name, data_type, identifier)
+           VALUES ('isotherm_run_year', 'isotherm', 'isotherm_run_year');
+         INSERT INTO gpkg_extensions
+           VALUES ('isotherm_run_year', NULL, 'isotherm_world', 'Records of the Isotherm app',
+             'read-write');",
+        run::RUN_TABLES_V4
+    ))?;
+    v4_terrain(tx)
+}
+
+/// The revision and the source of each terrain. An old terrain step gets
+/// its own revision.
+fn v4_terrain(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE isotherm_terrain ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;
+         ALTER TABLE isotherm_terrain ADD COLUMN source TEXT NOT NULL DEFAULT '';
+         ALTER TABLE isotherm_undo_terrain ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;
+         ALTER TABLE isotherm_undo_terrain ADD COLUMN source TEXT NOT NULL DEFAULT '';
+         UPDATE isotherm_undo_terrain SET revision = step_id + 1;
+         INSERT INTO isotherm_meta (key, value)
+           SELECT 'terrain_revision_next',
+             CASE WHEN EXISTS (SELECT 1 FROM isotherm_terrain)
+               THEN coalesce(max(step_id), 0) + 2 ELSE 1 END
+           FROM isotherm_undo_terrain;",
+    )
+}
+
+/// Takes the revision for a new terrain.
+fn next_revision(tx: &Transaction) -> Result<i64, StoreError> {
+    let text: Option<String> = tx
+        .query_row(
+            "SELECT value FROM isotherm_meta WHERE key = 'terrain_revision_next'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let revision = match text {
+        Some(text) => text
+            .parse::<i64>()
+            .map_err(|_| corrupt(format!("terrain revision {text:?}")))?,
+        None => 1,
+    };
+    tx.execute(
+        "INSERT OR REPLACE INTO isotherm_meta (key, value)
+         VALUES ('terrain_revision_next', ?1)",
+        [(revision + 1).to_string()],
+    )?;
+    Ok(revision)
 }
 
 /// The numbers of a planet before its moons, in the order of the columns of
@@ -968,10 +1091,12 @@ struct TerrainRow {
     low_m: f64,
     high_m: f64,
     sea_level_m: f64,
+    revision: i64,
+    source: String,
 }
 
 impl TerrainRow {
-    fn of(terrain: &Terrain) -> TerrainRow {
+    fn of(terrain: &Terrain, revision: i64, source: &str) -> TerrainRow {
         TerrainRow {
             face_size: terrain.heights.face_size() as i64,
             tile_size: terrain.heights.tile_size() as i64,
@@ -979,13 +1104,15 @@ impl TerrainRow {
             low_m: terrain.low_m,
             high_m: terrain.high_m,
             sea_level_m: terrain.sea_level_m,
+            revision,
+            source: source.to_owned(),
         }
     }
 
     fn read(conn: &Connection, table: &str, key: &str, id: i64) -> Result<TerrainRow, StoreError> {
         conn.query_row(
             &format!(
-                "SELECT face_size, tile_size, base, low_m, high_m, sea_level_m
+                "SELECT face_size, tile_size, base, low_m, high_m, sea_level_m, revision, source
                  FROM {table} WHERE {key} = ?1"
             ),
             [id],
@@ -997,6 +1124,8 @@ impl TerrainRow {
                     low_m: r.get(3)?,
                     high_m: r.get(4)?,
                     sea_level_m: r.get(5)?,
+                    revision: r.get(6)?,
+                    source: r.get(7)?,
                 })
             },
         )
@@ -1009,12 +1138,14 @@ impl TerrainRow {
         tx.execute(
             &format!(
                 "INSERT INTO {table}
-                   ({key}, face_size, tile_size, base, low_m, high_m, sea_level_m)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                   ({key}, face_size, tile_size, base, low_m, high_m, sea_level_m,
+                    revision, source)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT ({key}) DO UPDATE SET
                    face_size = excluded.face_size, tile_size = excluded.tile_size,
                    base = excluded.base, low_m = excluded.low_m,
-                   high_m = excluded.high_m, sea_level_m = excluded.sea_level_m"
+                   high_m = excluded.high_m, sea_level_m = excluded.sea_level_m,
+                   revision = excluded.revision, source = excluded.source"
             ),
             params![
                 id,
@@ -1023,15 +1154,22 @@ impl TerrainRow {
                 self.base,
                 self.low_m,
                 self.high_m,
-                self.sea_level_m
+                self.sea_level_m,
+                self.revision,
+                self.source
             ],
         )?;
         Ok(())
     }
 }
 
-fn write_terrain(tx: &Transaction, terrain: &Terrain) -> rusqlite::Result<()> {
-    TerrainRow::of(terrain).write(tx, "isotherm_terrain", "id", 1)?;
+fn write_terrain(
+    tx: &Transaction,
+    terrain: &Terrain,
+    revision: i64,
+    source: &str,
+) -> rusqlite::Result<()> {
+    TerrainRow::of(terrain, revision, source).write(tx, "isotherm_terrain", "id", 1)?;
     tx.execute("DELETE FROM isotherm_tile", [])?;
     let heights = &terrain.heights;
     let side = heights.tile_size();
@@ -1142,7 +1280,21 @@ mod tests {
             .flat_map(f64::to_le_bytes)
             .collect();
         push_step(&tx, "planet", None, Some(&blob)).unwrap();
-        write_terrain(&tx, &Terrain::flat(4, -100.0, 100.0, 7)).unwrap();
+        let terrain = TerrainRow::of(&Terrain::flat(4, -100.0, 100.0, 7), 1, "");
+        tx.execute(
+            "INSERT INTO isotherm_terrain
+               (id, face_size, tile_size, base, low_m, high_m, sea_level_m)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                terrain.face_size,
+                terrain.tile_size,
+                terrain.base,
+                terrain.low_m,
+                terrain.high_m,
+                terrain.sea_level_m
+            ],
+        )
+        .unwrap();
         tx.commit().unwrap();
     }
 

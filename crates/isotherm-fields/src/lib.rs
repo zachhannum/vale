@@ -1,6 +1,11 @@
 //! The result grids of the climate model, on the cube map of the world.
 
+use std::collections::VecDeque;
+
 pub use isotherm_world::World;
+
+/// The number of finished years that [`Means`] keeps.
+pub const KEEP_YEARS: usize = 3;
 
 /// The number of texels of the six faces of a cube map.
 pub fn cells(face_size: usize) -> usize {
@@ -90,11 +95,14 @@ pub struct Partial {
 }
 
 /// The monthly and yearly means of the outputs of a run. A month that ends
-/// replaces the mean of the same month of the year before.
+/// replaces the mean of the same month of the year before. The means also
+/// keep the fields of the last [`KEEP_YEARS`] finished years.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Means {
     outputs: Vec<Output>,
     fields: Vec<Field>,
+    /// The fields of the finished years, the newest last.
+    done: VecDeque<Vec<Field>>,
     partial: Partial,
 }
 
@@ -104,6 +112,7 @@ impl Means {
         Means {
             outputs: outputs.to_vec(),
             fields: outputs.iter().map(|_| Field::new(face_size)).collect(),
+            done: VecDeque::with_capacity(KEEP_YEARS),
             partial: Partial {
                 month: 0,
                 count: 0,
@@ -112,17 +121,30 @@ impl Means {
         }
     }
 
-    /// Joins saved fields and sums. `None` if the parts do not match.
-    pub fn from_parts(outputs: &[Output], fields: Vec<Field>, partial: Partial) -> Option<Means> {
+    /// Joins saved fields, finished years with the newest last, and sums.
+    /// `None` if the parts do not match.
+    pub fn from_parts(
+        outputs: &[Output],
+        fields: Vec<Field>,
+        done: Vec<Vec<Field>>,
+        partial: Partial,
+    ) -> Option<Means> {
         let n = fields.first().map(|f| cells(f.face_size))?;
-        let fits = fields.len() == outputs.len()
+        let fits_grid = |fields: &[Field]| {
+            fields.len() == outputs.len() && fields.iter().all(|f| cells(f.face_size) == n)
+        };
+        let fits = fits_grid(&fields)
+            && done.len() <= KEEP_YEARS
+            && done.iter().all(|year| fits_grid(year))
             && partial.sums.len() == outputs.len()
             && partial.month < 12
-            && fields.iter().all(|f| cells(f.face_size) == n)
             && partial.sums.iter().all(|s| s.len() == n);
+        let mut kept = VecDeque::with_capacity(KEEP_YEARS);
+        kept.extend(done);
         fits.then(|| Means {
             outputs: outputs.to_vec(),
             fields,
+            done: kept,
             partial,
         })
     }
@@ -165,6 +187,63 @@ impl Means {
             }
         }
         p.count = 0;
+        if p.month == 11 && self.fields.iter().all(|f| f.filled.iter().all(|&f| f)) {
+            self.finish_year();
+        }
+    }
+
+    /// Keeps a copy of the fields as a finished year, and reuses the
+    /// grids of the oldest year when the history is full.
+    fn finish_year(&mut self) {
+        if self.done.len() == KEEP_YEARS {
+            let mut oldest = self.done.pop_front().unwrap();
+            oldest.clone_from(&self.fields);
+            self.done.push_back(oldest);
+        } else {
+            self.done.push_back(self.fields.clone());
+        }
+    }
+
+    /// The fields of the last finished year, one for each output.
+    pub fn last_year(&self) -> Option<&[Field]> {
+        self.done.back().map(Vec::as_slice)
+    }
+
+    /// The number of finished years that the means keep, at most
+    /// [`KEEP_YEARS`].
+    pub fn finished_years(&self) -> usize {
+        self.done.len()
+    }
+
+    /// The kept finished years, the newest last.
+    pub fn done(&self) -> impl DoubleEndedIterator<Item = &[Field]> + ExactSizeIterator {
+        self.done.iter().map(Vec::as_slice)
+    }
+
+    /// The mean of each month and of the year over the last `k` finished
+    /// years, one field for each output. `None` with fewer than `k` years.
+    pub fn mean_of_years(&self, k: usize) -> Option<Vec<Field>> {
+        if k == 0 || self.done.len() < k {
+            return None;
+        }
+        let years: Vec<&Vec<Field>> = self.done.iter().rev().take(k).collect();
+        let scale = 1.0 / k as f32;
+        let mean = (0..self.outputs.len())
+            .map(|o| {
+                let mut field = Field::new(years[0][o].face_size);
+                field.filled = [true; 12];
+                for year in &years {
+                    for (out, month) in field.months.iter_mut().zip(&year[o].months) {
+                        for (x, v) in out.iter_mut().zip(month) {
+                            *x += v * scale;
+                        }
+                    }
+                }
+                field.update_year();
+                field
+            })
+            .collect();
+        Some(mean)
     }
 
     /// The field of an output. Panics if the run does not keep it.
@@ -183,16 +262,19 @@ impl Means {
 
     /// The bytes that the grids allocate on the heap.
     pub fn heap_bytes(&self) -> u64 {
-        let f32s: usize = self
-            .fields
-            .iter()
-            .map(|f| f.year.capacity() + f.months.iter().map(Vec::capacity).sum::<usize>())
-            .sum();
+        let grids = |fields: &Vec<Field>| -> usize {
+            let f32s: usize = fields
+                .iter()
+                .map(|f| f.year.capacity() + f.months.iter().map(Vec::capacity).sum::<usize>())
+                .sum();
+            f32s * 4 + fields.capacity() * size_of::<Field>()
+        };
         let f64s: usize = self.partial.sums.iter().map(Vec::capacity).sum();
-        let vecs = self.fields.capacity() * size_of::<Field>()
-            + self.partial.sums.capacity() * size_of::<Vec<f64>>()
+        let done: usize = self.done.iter().map(grids).sum::<usize>()
+            + self.done.capacity() * size_of::<Vec<Field>>();
+        let vecs = self.partial.sums.capacity() * size_of::<Vec<f64>>()
             + self.outputs.capacity() * size_of::<Output>();
-        (f32s * 4 + f64s * 8 + vecs) as u64
+        (grids(&self.fields) + done + f64s * 8 + vecs) as u64
     }
 }
 
@@ -261,6 +343,7 @@ mod tests {
         let restored = Means::from_parts(
             means.outputs(),
             means.fields().to_vec(),
+            Vec::new(),
             means.partial().clone(),
         )
         .unwrap();
@@ -270,7 +353,88 @@ mod tests {
             count: 0,
             sums: vec![vec![0.0; 5]],
         };
-        assert!(Means::from_parts(means.outputs(), means.fields().to_vec(), bad).is_none());
+        let fields = means.fields().to_vec();
+        assert!(Means::from_parts(means.outputs(), fields, Vec::new(), bad).is_none());
+    }
+
+    /// Runs whole years in which each value of month `m` of year `y` is
+    /// `100 y + m`, from year `first`.
+    fn run_years(means: &mut Means, first: usize, years: usize) {
+        for y in first..first + years {
+            for m in 0..12 {
+                means.add(m, &[&[(100 * y + m) as f64; 6]]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_finished_year_is_kept_when_its_last_month_closes() {
+        let mut means = Means::new(1, &[Output::Temperature]);
+        run_years(&mut means, 0, 1);
+        assert_eq!(means.finished_years(), 0);
+        assert!(means.last_year().is_none());
+        means.add(0, &[&[0.0; 6]]);
+        assert_eq!(means.finished_years(), 1);
+        let year = &means.last_year().unwrap()[0];
+        assert_eq!(year.get(Period::Month(11)).unwrap()[0], 11.0);
+        assert_eq!(year.get(Period::Year).unwrap()[0], 5.5);
+    }
+
+    #[test]
+    fn the_history_keeps_the_last_three_years() {
+        let mut means = Means::new(1, &[Output::Temperature]);
+        run_years(&mut means, 0, 5);
+        means.close();
+        assert_eq!(means.finished_years(), KEEP_YEARS);
+        let firsts: Vec<f32> = means.done().map(|y| y[0].months[0][0]).collect();
+        assert_eq!(firsts, [200.0, 300.0, 400.0]);
+        assert_eq!(means.last_year().unwrap()[0].months[3][0], 403.0);
+    }
+
+    #[test]
+    fn the_mean_of_years_averages_each_month() {
+        let mut means = Means::new(1, &[Output::Temperature]);
+        run_years(&mut means, 0, 4);
+        means.close();
+        assert!(means.mean_of_years(4).is_none());
+        let mean = means.mean_of_years(3).unwrap();
+        assert_eq!(mean[0].get(Period::Month(2)).unwrap()[0], 202.0);
+        assert_eq!(mean[0].get(Period::Year).unwrap()[0], 205.5);
+        let last = means.mean_of_years(1).unwrap();
+        assert_eq!(last[0].months[2][0], 302.0);
+    }
+
+    #[test]
+    fn saved_parts_restore_the_finished_years() {
+        let mut means = Means::new(1, &[Output::Temperature]);
+        run_years(&mut means, 0, 2);
+        means.add(0, &[&[1.0; 6]]);
+        let done: Vec<Vec<Field>> = means.done().map(<[Field]>::to_vec).collect();
+        let restored = Means::from_parts(
+            means.outputs(),
+            means.fields().to_vec(),
+            done.clone(),
+            means.partial().clone(),
+        )
+        .unwrap();
+        assert_eq!(restored, means);
+        let too_many = vec![done[0].clone(); KEEP_YEARS + 1];
+        let (fields, partial) = (means.fields().to_vec(), means.partial().clone());
+        assert!(Means::from_parts(means.outputs(), fields, too_many, partial).is_none());
+    }
+
+    #[test]
+    fn heap_bytes_count_the_finished_years() {
+        let mut means = Means::new(2, &[Output::Temperature]);
+        let empty = means.heap_bytes();
+        for y in 0..5 {
+            for m in 0..12 {
+                means.add(m, &[&[(y + m) as f64; 24]]);
+            }
+        }
+        means.close();
+        let year = 24 * 13 * 4 + size_of::<Field>();
+        assert_eq!(means.heap_bytes(), empty + (KEEP_YEARS * year) as u64);
     }
 
     #[test]

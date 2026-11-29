@@ -5,10 +5,11 @@ mod zonal;
 
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
-use isotherm_app::app::{IsothermApp, Layout, Workspace};
+use isotherm_app::app::{IsothermApp, Layout, Screen};
 use isotherm_app::explore::Layer;
 use isotherm_app::globe::WorldView;
 use isotherm_app::headless::{PIXELS_PER_POINT, gpu_harness, gpu_harness_with};
+use isotherm_app::settings::Section;
 use isotherm_store::RunStatus;
 use vale_shell::pad::theme;
 use vale_terrain::math::lonlat_to_dir;
@@ -106,13 +107,15 @@ fn the_imported_world_draws_land_and_sea() {
         dir.path().to_path_buf(),
         dir.path().to_path_buf(),
     ));
-    app.import_path(&png);
-    let Some(isotherm_app::app::Pending::Scale { name, samples, .. }) = app.pending.take() else {
-        panic!("no scale form: {:?}", app.status);
+    app.replace_heightmap(&png);
+    let form = app.new_world.take();
+    let Some(image) = form.as_ref().and_then(|form| form.image()) else {
+        panic!("no heights step: {:?}", app.status);
     };
     let terrain =
-        isotherm_app::document::scale_terrain(&samples, isotherm_import::Scale::default()).unwrap();
-    app.doc.import(&name, terrain, Some(dir.path())).unwrap();
+        isotherm_app::document::scale_terrain(&image.samples, isotherm_import::Scale::default())
+            .unwrap();
+    app.doc.import("Halves", terrain, Some(dir.path())).unwrap();
     app.globe.set_terrain(&app.doc.world.terrain.heights);
     // The globe looks at longitude 0, between the halves.
     app.globe.view = vale_globe::view::GlobeView::centered(0.0, 0.0);
@@ -161,11 +164,13 @@ fn the_flat_view_draws_the_world() {
     assert!(blue(sea) > blue(land) + 40, "sea {sea:?}, land {land:?}");
 }
 
-/// Saves a picture of each workspace in the desktop, iPad, and iPhone
-/// layouts to `target/isotherm` when `VALE_SCREENSHOTS` is set.
+/// Saves a picture of the world with no card and with the card of each
+/// section in the desktop, iPad, and iPhone layouts to `target/isotherm`
+/// when `VALE_SCREENSHOTS` is set. The iPhone has no panel open, so the
+/// cells are in the row card.
 #[test]
 #[ignore = "gpu"]
-fn manual_screenshots_of_each_workspace() {
+fn manual_screenshots_of_each_section() {
     let phone = egui::SafeAreaInsets(egui::epaint::MarginF32 {
         left: 0.0,
         right: 0.0,
@@ -175,27 +180,31 @@ fn manual_screenshots_of_each_workspace() {
     let layouts = [
         ("desktop", (1440.0, 900.0), Layout::Desktop, None),
         ("pad", (1194.0, 834.0), Layout::Pad, None),
-        ("phone", (390.0, 844.0), Layout::Pad, Some(phone)),
+        ("phone", (393.0, 852.0), Layout::Pad, Some(phone)),
     ];
     for (name, size, layout, safe_area) in layouts {
-        for workspace in Workspace::ALL {
+        let sections = Section::ALL.into_iter().filter(|s| s.visible());
+        for section in std::iter::once(None).chain(sections.map(Some)) {
             let mut app = IsothermApp::sample(layout).unwrap();
-            app.workspace = workspace;
+            if name == "phone" {
+                app.dock.close_all();
+            }
+            app.open_section = section;
             app.safe_area = safe_area;
             let mut harness = gpu_harness_with(size, app);
             harness.run_steps(4);
             harness.render().unwrap();
             harness.step();
-            let file = format!("{name}-{}", workspace.name().to_lowercase());
+            let part = section.map_or("world", Section::name).to_lowercase();
+            let file = format!("{name}-{part}");
             screenshot::save(&mut harness, &file);
         }
     }
 }
 
-/// The app in the Explore workspace with the zonal field.
+/// The app with the zonal field as the result.
 fn explore_app(view: WorldView, contours: bool) -> IsothermApp {
     let mut app = IsothermApp::sample(Layout::Pad).unwrap();
-    app.workspace = Workspace::Explore;
     app.set_means(Some(zonal::zonal_means()));
     app.explore.contours = contours;
     app.globe.world_view = view;
@@ -247,7 +256,7 @@ fn the_ice_layer_is_whiter_at_the_pole_than_at_the_equator() {
     for view in [WorldView::Globe, WorldView::Flat] {
         let mut app = explore_app(view, false);
         app.set_means(Some(zonal::zonal_means_with_ice()));
-        app.explore.layer = Layer::IceCover;
+        app.explore.layer = Layer::IceAndSnow;
         app.globe.coastline = false;
         let (image, app) = render_app(app);
         let equator = place(&image, &app, 10.0, 2.0);
@@ -320,11 +329,118 @@ fn the_coastline_draws_in_blue_over_the_temperature() {
     }
 }
 
-/// Saves pictures of the Explore workspace on an iPad, an iPhone, and the
+/// The count of the pixels that differ between two pictures in the canvas.
+fn changed_pixels(a: &image::RgbaImage, b: &image::RgbaImage, app: &IsothermApp) -> usize {
+    let r = app.globe.rect * PIXELS_PER_POINT;
+    let mut count = 0;
+    for y in (r.top() as u32..r.bottom() as u32).step_by(2) {
+        for x in (r.left() as u32..r.right() as u32).step_by(2) {
+            let (p, q) = (a.get_pixel(x, y).0, b.get_pixel(x, y).0);
+            if p.iter().zip(q).any(|(&p, q)| p.abs_diff(q) > 8) {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_graticule_draws_lines_on_the_globe_and_the_flat_map() {
+    for view in [WorldView::Globe, WorldView::Flat] {
+        let (on, app) = render_app(explore_app(view, false));
+        let mut off = explore_app(view, false);
+        off.globe.graticule = false;
+        let (off, _) = render_app(off);
+        let changed = changed_pixels(&on, &off, &app);
+        assert!(changed > 300, "{view:?}: {changed} pixels of the graticule");
+    }
+}
+
+/// Saves a picture of each panel of the dock open in the iPad layout, with
+/// a run of one year and a point, to `target/isotherm` when
+/// `VALE_SCREENSHOTS` is set.
+#[test]
+#[ignore = "gpu"]
+fn manual_screenshots_of_each_panel() {
+    use isotherm_app::app::Panel;
+    for panel in Panel::ALL {
+        let mut app = explore_app(WorldView::Globe, true);
+        app.explore.pin = Some(lonlat_to_dir(10.0, 20.0));
+        app.dock = vale_shell::dock::Dock::new();
+        for other in Panel::ALL {
+            app.dock.open(other);
+        }
+        for pane in &mut app.dock.panes {
+            pane.folded = pane.panel() != panel;
+        }
+        let mut harness = gpu_harness_with((1194.0, 834.0), app);
+        harness.run_steps(30);
+        harness.render().unwrap();
+        harness.step();
+        let file = format!("pad-panel-{}", panel.name().to_lowercase());
+        screenshot::save(&mut harness, &file);
+    }
+}
+
+/// Saves a picture of each panel in the sheet of the iPhone layout, with a
+/// result and a point, of the sheet at its title row and at its full
+/// height, and of the outer screen of iPhone Duo with the Layers panel and
+/// with the Air card, to `target/isotherm` when `VALE_SCREENSHOTS` is set.
+/// The cards of the sections are in `manual_screenshots_of_each_section`.
+#[test]
+#[ignore = "gpu"]
+fn manual_screenshots_of_each_sheet_panel() {
+    use isotherm_app::app::Panel;
+    let inset = |top: f32, right: f32| {
+        egui::SafeAreaInsets(egui::epaint::MarginF32 {
+            left: 0.0,
+            right,
+            top,
+            bottom: 34.0,
+        })
+    };
+    let panels = Panel::ALL.into_iter().map(|panel| (panel, 0.0, ""));
+    let detents = [
+        (Panel::Point, f32::INFINITY, "-title"),
+        (Panel::Layers, f32::NEG_INFINITY, "-full"),
+    ];
+    for (panel, offset, detent) in panels.chain(detents) {
+        let mut app = explore_app(WorldView::Globe, false);
+        app.safe_area = Some(inset(59.0, 0.0));
+        app.explore.pin = Some(lonlat_to_dir(10.0, 20.0));
+        app.open_panel(panel);
+        app.sheet.offset = offset;
+        let mut harness = gpu_harness_with((393.0, 852.0), app);
+        harness.run_steps(30);
+        harness.render().unwrap();
+        harness.step();
+        let file = format!("phone-sheet-{}{detent}", panel.name().to_lowercase());
+        screenshot::save(&mut harness, &file);
+    }
+    for section in [None, Some(Section::Air)] {
+        let mut app = explore_app(WorldView::Globe, false);
+        app.safe_area = Some(inset(0.0, 84.0));
+        app.camera = Some(egui::Rect::from_min_size(
+            egui::pos2(409.0, 9.0),
+            egui::vec2(30.0, 30.0),
+        ));
+        app.open_panel(Panel::Layers);
+        app.open_section = section;
+        let mut harness = gpu_harness_with((466.0, 678.0), app);
+        harness.run_steps(30);
+        harness.render().unwrap();
+        harness.step();
+        let part = section.map_or("layers", Section::name).to_lowercase();
+        screenshot::save(&mut harness, &format!("duo-outer-{part}"));
+    }
+}
+
+/// Saves pictures of the result on an iPad, an iPhone, and the
 /// desktop to `target/isotherm` when `VALE_SCREENSHOTS` is set.
 #[test]
 #[ignore = "gpu"]
-fn manual_screenshots_of_the_explore_workspace() {
+fn manual_screenshots_of_the_result() {
     let phone = egui::SafeAreaInsets(egui::epaint::MarginF32 {
         left: 0.0,
         right: 0.0,
@@ -352,23 +468,27 @@ fn manual_screenshots_of_the_explore_workspace() {
     }
 }
 
-/// Saves a picture of the question before a change that deletes the run,
-/// on the iPad and the iPhone, when `VALE_SCREENSHOTS` is set.
+/// Saves a picture of the desktop layout at 1440 by 900, with the Air
+/// section, the Point tab of the dock, the legend card, the month bar, and
+/// the value under the pointer in the status bar, to `target/isotherm` when
+/// `VALE_SCREENSHOTS` is set.
 #[test]
 #[ignore = "gpu"]
-fn manual_screenshots_of_the_question() {
-    for (name, size) in [("pad", (1194.0, 834.0)), ("phone", (390.0, 844.0))] {
-        let mut app = IsothermApp::sample(Layout::Pad).unwrap();
-        app.workspace = Workspace::Planet;
-        let sim = isotherm_app::sim::Simulation::new(&app.doc.world, 8, false);
-        app.run.borrow_mut().sim = Some(sim);
-        app.ask = Some(isotherm_app::app::Ask::Undo);
-        let mut harness = gpu_harness_with(size, app);
-        harness.run_steps(20);
-        harness.render().unwrap();
-        harness.step();
-        screenshot::save(&mut harness, &format!("{name}-ask"));
-    }
+fn manual_screenshot_of_the_desktop_layout() {
+    use isotherm_app::app::Panel;
+    let mut app = explore_app(WorldView::Globe, true);
+    app.layout = Layout::Desktop;
+    app.open_section = Some(Section::Air);
+    app.open_panel(Panel::Point);
+    app.explore.pin = Some(lonlat_to_dir(18.0, 26.5));
+    let mut harness = gpu_harness_with((1440.0, 900.0), app);
+    harness.run_steps(4);
+    let at = harness.state().globe.rect.center() + egui::vec2(40.0, -60.0);
+    harness.event(egui::Event::PointerMoved(at));
+    harness.run_steps(4);
+    harness.render().unwrap();
+    harness.step();
+    screenshot::save(&mut harness, "desktop-layout");
 }
 
 /// The worlds of the start screen: the name, the folder, the center of
@@ -401,10 +521,11 @@ fn start_app(dir: &std::path::Path, layout: Layout) -> IsothermApp {
         let picture =
             isotherm_app::thumbnail::render(&world.terrain, &view, isotherm_app::thumbnail::SIZE);
         let path = folder.join(format!("{name}.gpkg"));
-        let mut file = isotherm_store::WorldFile::create(&path, &world).unwrap();
+        let mut file = isotherm_store::WorldFile::create(&path, &world, "").unwrap();
         file.set_thumbnail(&picture).unwrap();
         if run == RunStatus::Paused {
-            let mut sim = isotherm_app::sim::Simulation::new(&world, 8, false);
+            let key = file.settings_key(8).unwrap();
+            let mut sim = isotherm_app::run::Simulation::new(&world, 8, key, false);
             file.save_run(&sim.snapshot().unwrap()).unwrap();
         }
         drop(file);
@@ -416,7 +537,7 @@ fn start_app(dir: &std::path::Path, layout: Layout) -> IsothermApp {
             .set_modified(time)
             .unwrap();
     }
-    app.workspace = Workspace::Worlds;
+    app.screen = Screen::Start;
     app
 }
 
@@ -456,7 +577,7 @@ fn manual_screenshots_of_the_start_screen() {
             // The open world has an outline.
             let path = dir.path().join("local/Earth test.gpkg");
             harness.state_mut().open_world(&path);
-            harness.state_mut().workspace = Workspace::Worlds;
+            harness.state_mut().screen = Screen::Start;
             harness.run_steps(2);
         }
         set_run_states(harness.state_mut());

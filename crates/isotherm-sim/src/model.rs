@@ -10,6 +10,7 @@ use isotherm_world::{Atmosphere, Planet, World};
 use vale_terrain::TexelRect;
 
 use crate::grid::{FACES, Grid};
+use crate::progress::{RunEnd, YearSummary, is_stable};
 use crate::solver::Solver;
 use crate::sun::{Sky, insolation};
 use crate::{STEPS_PER_MONTH, STEPS_PER_YEAR};
@@ -19,7 +20,7 @@ pub const SIGMA: f64 = 5.670_374e-8;
 
 /// The version of the state of a run. A saved run of another version does
 /// not open.
-pub const MODEL_VERSION: u32 = 2;
+pub const MODEL_VERSION: u32 = 3;
 
 /// The free constants of the model, with the values of the Earth preset.
 #[derive(Clone, Debug, PartialEq)]
@@ -227,6 +228,15 @@ pub struct RunState {
     /// The snow of each cell, in kg/m².
     pub snow_kg: Vec<f64>,
     pub means: Means,
+    /// The key of the settings that the run started with. The model keeps
+    /// it and does not read it.
+    pub settings_key: u64,
+    pub end: Option<RunEnd>,
+    /// The global means of each finished year.
+    pub years: Vec<YearSummary>,
+    /// The sums over the steps of the current year of the global means of
+    /// the absorbed light and of the outgoing infrared, in W/m².
+    pub year_energy: [f64; 2],
 }
 
 impl RunState {
@@ -234,6 +244,7 @@ impl RunState {
         ((self.temperature_k.capacity() + self.ice_m.capacity() + self.snow_kg.capacity()) * 8)
             as u64
             + self.means.heap_bytes()
+            + (self.years.capacity() * size_of::<YearSummary>()) as u64
     }
 }
 
@@ -280,6 +291,10 @@ pub struct Model {
     means: Means,
     step: u64,
     iterations: usize,
+    settings_key: u64,
+    end: Option<RunEnd>,
+    years: Vec<YearSummary>,
+    year_energy: [f64; 2],
 }
 
 impl Model {
@@ -341,6 +356,10 @@ impl Model {
             means: Means::new(face_size, &Output::ALL),
             step: 0,
             iterations: 0,
+            settings_key: 0,
+            end: None,
+            years: Vec::new(),
+            year_energy: [0.0; 2],
             params,
             grid,
         }
@@ -426,12 +445,16 @@ impl Model {
         insolation(&self.sky, &self.grid, t0, self.dt, &mut self.sun);
         let p = self.params.clone();
         let ps = self.atmosphere.surface_pressure_pa;
+        let (mut absorbed, mut outgoing) = (0.0, 0.0);
         for i in 0..n {
             let t = self.temperature[i];
             let ts = t - self.lapse * self.height_m[i];
             let ice = self.ice[i];
             let albedo = self.albedo(i);
             let (olr, dolr) = self.olr(ts);
+            let area = self.grid.area(i);
+            absorbed += self.sun[i] * (1.0 - albedo) * area;
+            outgoing += olr * area;
             let (qs, dqs) = saturation(t, ps);
             self.h[i] = p.cp * t + p.lv * p.relative_humidity * qs;
             self.dh[i] = p.cp + p.lv * p.relative_humidity * dqs;
@@ -508,19 +531,89 @@ impl Model {
         }
         let month = (self.step % u64::from(STEPS_PER_YEAR)) as usize / STEPS_PER_MONTH as usize;
         self.means.add(month, &[&self.out_t, &self.out_ice]);
+        let sphere = 4.0 * std::f64::consts::PI;
+        self.year_energy[0] += absorbed / sphere;
+        self.year_energy[1] += outgoing / sphere;
         self.step += 1;
         // The last step of a month closes it, so a run of whole years has
         // the mean of each month.
         if self.step.is_multiple_of(u64::from(STEPS_PER_MONTH)) {
             self.means.close();
+            if !self.is_healthy() {
+                self.end = Some(RunEnd::Failed);
+                return;
+            }
+        }
+        if self.step.is_multiple_of(u64::from(STEPS_PER_YEAR)) {
+            self.finish_year();
         }
     }
 
-    /// Advances the run by `steps` steps.
-    pub fn run(&mut self, steps: u64) {
-        for _ in 0..steps {
+    /// True when each value of the state is finite, and each temperature
+    /// is above 0 K.
+    fn is_healthy(&self) -> bool {
+        self.temperature.iter().all(|t| t.is_finite() && *t > 0.0)
+            && self.ice.iter().all(|x| x.is_finite())
+            && self.snow.iter().all(|x| x.is_finite())
+    }
+
+    /// Adds the global means of the year that ends to the log, and stops a
+    /// stable run.
+    fn finish_year(&mut self) {
+        let field = self.means.field(Output::Temperature);
+        let sum: f64 = field
+            .year
+            .iter()
+            .enumerate()
+            .map(|(i, &t)| f64::from(t) * self.grid.area(i))
+            .sum();
+        let steps = f64::from(STEPS_PER_YEAR);
+        self.years.push(YearSummary {
+            mean_c: sum / (4.0 * std::f64::consts::PI),
+            absorbed_w: self.year_energy[0] / steps,
+            outgoing_w: self.year_energy[1] / steps,
+        });
+        self.year_energy = [0.0; 2];
+        let means: Vec<f64> = self.years.iter().map(|y| y.mean_c).collect();
+        if is_stable(&means) {
+            self.end = Some(RunEnd::Stable);
+        }
+    }
+
+    /// Advances the run by up to `steps` steps, and stops early when the
+    /// run ends. Returns the steps that it took.
+    pub fn run(&mut self, steps: u64) -> u64 {
+        for k in 0..steps {
+            if self.end.is_some() {
+                return k;
+            }
             self.step();
         }
+        steps
+    }
+
+    /// Why the run stopped, or `None` while it goes on.
+    pub fn end(&self) -> Option<RunEnd> {
+        self.end
+    }
+
+    /// The global means of each finished year.
+    pub fn years(&self) -> &[YearSummary] {
+        &self.years
+    }
+
+    #[cfg(test)]
+    pub(crate) fn years_capacity(&self) -> usize {
+        self.years.capacity()
+    }
+
+    /// The key of the settings that the run started with.
+    pub fn settings_key(&self) -> u64 {
+        self.settings_key
+    }
+
+    pub fn set_settings_key(&mut self, key: u64) {
+        self.settings_key = key;
     }
 
     pub fn grid(&self) -> &Grid {
@@ -624,6 +717,10 @@ impl Model {
             ice_m: self.ice.clone(),
             snow_kg: self.snow.clone(),
             means: self.means.clone(),
+            settings_key: self.settings_key,
+            end: self.end,
+            years: self.years.clone(),
+            year_energy: self.year_energy,
         }
     }
 
@@ -648,6 +745,10 @@ impl Model {
         model.ice = state.ice_m;
         model.snow = state.snow_kg;
         model.means = state.means;
+        model.settings_key = state.settings_key;
+        model.end = state.end;
+        model.years = state.years;
+        model.year_energy = state.year_energy;
         Ok(model)
     }
 
@@ -672,7 +773,8 @@ impl Model {
         .iter()
         .map(|v| v.capacity())
         .sum::<usize>();
-        let own = f64s * 8 + self.land.capacity();
+        let own =
+            f64s * 8 + self.land.capacity() + self.years.capacity() * size_of::<YearSummary>();
         own as u64 + self.grid.heap_bytes() + self.solver.heap_bytes() + self.means.heap_bytes()
     }
 }

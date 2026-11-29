@@ -220,10 +220,10 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     let row = class == WidthClass::Compact;
     let mut input = Input {
         screen,
-        bands: geometry::Bands::of(&ctx),
+        bands: geometry::bands(&ctx),
         workspace_width: super::workspace_width(ui, class, WORKSPACES[1]),
         panel: !state.pad.dock().panes.is_empty(),
-        sheet_offset: state.pad.sheet_offset,
+        sheet_offset: state.pad.sheet.offset,
         cells: if measuring {
             geometry::MEASURE_CELLS
         } else {
@@ -246,12 +246,11 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
         top_view: false,
     };
     let mut rects = geometry::layout(&input);
-    state.pad.sheet_offset = input
+    state.pad.sheet.offset = input
         .sheet_offset
         .clamp(-rects.sheet_rise, rects.sheet_travel);
     if input.panel {
-        input.sheet_offset =
-            super::shown_sheet_offset(&ctx, state.pad.sheet_offset, rects.sheet_closed);
+        input.sheet_offset = state.pad.sheet.shown_offset(&ctx, rects.sheet_closed);
         rects = geometry::layout(&input);
     }
 
@@ -278,12 +277,11 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     // A button above can open or close a panel. The panels use the new
     // state.
     input.panel = !state.pad.dock().panes.is_empty();
-    input.sheet_offset = state.pad.sheet_offset;
+    input.sheet_offset = state.pad.sheet.offset;
     input.column = column_input(state, state.measuring());
     rects = geometry::layout(&input);
     if input.panel {
-        input.sheet_offset =
-            super::shown_sheet_offset(&ctx, state.pad.sheet_offset, rects.sheet_closed);
+        input.sheet_offset = state.pad.sheet.shown_offset(&ctx, rects.sheet_closed);
         rects = geometry::layout(&input);
     }
     super::table::check(state);
@@ -300,7 +298,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
         state.atlas.shown = shown;
         state.atlas.item_page = None;
         state.atlas.label_color = None;
-        state.pad.sheet_offset = 0.0;
+        state.pad.sheet.offset = 0.0;
     }
     state.atlas.every_tab = true;
     super::dock_ui::show(&ctx, state, &mut controls, &rects, &mut footer);
@@ -325,7 +323,8 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     }
     state.atlas.panel_rect = state
         .pad
-        .dock_rect
+        .dock_ui
+        .rect
         .or_else(|| state.pad.panels.first().map(|&(_, rect)| rect));
     graticule_color_frame(&ctx, state);
     neatline_color_frame(&ctx, state);
@@ -454,13 +453,13 @@ fn follow_selection(state: &mut AppState) {
             AtlasSelection::Frame(_) if new_tab && dock.is_open(Panel::from(tab)) => {
                 dock.follow(Panel::from(tab));
             }
-            AtlasSelection::Frame(_) if new_tab => dock.follow_frame(Panel::from(tab)),
-            AtlasSelection::Frame(_) => dock.follow_frame(Panel::Properties),
+            AtlasSelection::Frame(_) if new_tab => dock.follow_grouped(Panel::from(tab)),
+            AtlasSelection::Frame(_) => dock.follow_grouped(Panel::Properties),
             AtlasSelection::Page => dock.follow(Panel::Pages),
             AtlasSelection::Item(_) => dock.follow(Panel::Properties),
             AtlasSelection::None => {}
         }
-        state.pad.sheet_offset = 0.0;
+        state.pad.sheet.offset = 0.0;
     } else if new_tab {
         dock.follow(Panel::from(tab));
     }
@@ -1157,7 +1156,7 @@ pub(super) fn head(state: &mut AppState, panel: Panel) -> Option<Head> {
     if panel == Panel::Properties
         && let Some(mut head) = item.and_then(|id| super::furniture::head(state, id))
     {
-        head.subtitle = Some(item_name(state).to_owned());
+        head.summary = Some(item_name(state).to_owned());
         return Some(head);
     }
     let mut head = match panel {
@@ -1174,7 +1173,7 @@ pub(super) fn head(state: &mut AppState, panel: Panel) -> Option<Head> {
             let parts = PageParts::new("pad-atlas-page", super::panels_menu::PAGES, None);
             let mut head = parts.head(panel, no_back, no_rows, page_body);
             let (index, _) = atlas::page_index(state);
-            head.subtitle = Some(format!("Page {}", index + 1));
+            head.summary = Some(format!("Page {}", index + 1));
             head
         }
         _ => return None,
@@ -1185,7 +1184,7 @@ pub(super) fn head(state: &mut AppState, panel: Panel) -> Option<Head> {
     {
         let atlas = &state.doc.project.atlas;
         let map = atlas.frame(id).and_then(|f| atlas.map(f.map));
-        head.subtitle = map.map(|m| m.name.clone());
+        head.summary = map.map(|m| m.name.clone());
     }
     Some(head)
 }
