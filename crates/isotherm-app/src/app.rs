@@ -311,7 +311,7 @@ impl IsothermApp {
     /// The app with `doc` open.
     pub fn new(doc: Document, layout: Layout) -> IsothermApp {
         let globe = Globe::new(&doc.world.terrain.heights);
-        let qualities = memory::qualities(memory::available());
+        let qualities = memory::qualities(memory::available(), None);
         let sim = restored_run(&doc, false);
         let quality = sim.as_ref().map_or_else(
             || memory::default_quality(&qualities),
@@ -383,6 +383,13 @@ impl IsothermApp {
         };
         app.take_maps();
         app
+    }
+
+    /// Measures the time of a step on this device, and offers the grids
+    /// that it runs.
+    pub fn measure_device(&mut self) {
+        let ms = memory::measure_ms_per_step(&self.doc.world);
+        self.qualities = memory::qualities(memory::available(), Some(ms));
     }
 
     /// Moves the steps of the run to a worker thread, for the window.
@@ -637,6 +644,7 @@ impl IsothermApp {
             && args.preset.is_none()
             && doc.file.is_none();
         let mut app = IsothermApp::new(doc, args.layout());
+        app.measure_device();
         app.set_work(work);
         app.folders = folders;
         app.files = files;

@@ -109,20 +109,29 @@ The model runs on a cube-sphere grid. A cube sphere is a cube whose six faces ar
 
 The quality setting gives the number of cells on each face of the grid: 32 (Coarse), 64 (Medium), 128 (Fine), or 256 (Finest). A new run uses 32, the grid of the live view. A larger grid is for a final run, which takes longer.
 
-A year has 360 steps, and a month has 30 steps. The time step is the orbital period divided by 360, so a step of the Earth is about 1.01 days. The step is implicit, so it is stable at each grid size and on each orbit. The run has no speed setting. It steps as fast as the device allows, and the frame rate changes only the number of steps in each frame. A slow device thus takes longer but gets the same result.
+A year has 360 steps, and a month has 30 steps. The time step is the orbital period divided by 360, so a step of the Earth is about 1.01 days. The step is implicit, so it is stable at each grid size and on each orbit. The run has no speed setting. In this version, the CPU version of `isotherm-sim` runs the model on a worker thread. While a run is on, the worker steps with no wait for the UI, and it sends a report when each month ends. It reads a pause, a request for a copy of the state, and the end of the app between two steps. The UI takes the reports at each frame, so the rate of a run does not depend on the frame rate. A slow device thus takes longer but gets the same result.
 
-In this version, the CPU version of `isotherm-sim` runs the model on a worker thread. A model year takes about 1.4 s at 32 and 9.8 s at 64 on a desktop CPU. The quality setting offers grids up to 64 on iOS and up to 128 on the desktop. The grids of 128 and 256 on a device need the full step on the GPU, which is later work.
+A multigrid solves the implicit step, so a solve takes about the same number of cycles at each grid size. The time of a step thus grows about 5 times for each doubling of the face size. This table gives the time of a model year of the Earth preset. The desktop CPU is an AMD Ryzen 7 5800X. The times of the iPhone are estimates from a step of about 2 ms at 32 on an iPhone Duo and from the ratios of the desktop times.
 
-Each grid size has a fixed memory. A unit test counts the bytes that the model allocates at each grid size, and the table gives these counts, in MB of 2²⁰ bytes. The count includes the grid tables, the state, the work buffers of the solver, the monthly and yearly means of the run and of its last 3 years, one copy of the state while the app saves it, and the temperature layer of the globe.
+| Cells on each face | Desktop CPU | iPhone |
+| --- | --- | --- |
+| 32 | 1.5 s | 0.7 s |
+| 64 | 6.8 s | 3.4 s |
+| 128 | 37 s | 18 s |
+| 256 | 204 s | 101 s |
+
+At the start, the app runs a few steps of the open world at 32 and measures the time of a step. The time of a year at a larger grid is that time times the ratio of the table for the desktop CPU. The quality setting offers a grid if a model year at that grid takes at most 60 s on this device, and if its memory fits. Thus a fast device gets the larger grids, and the app needs no table of device models.
+
+Each grid size has a fixed memory. A unit test counts the bytes that the model allocates at each grid size, and the table gives these counts, in MB of 2²⁰ bytes. The count includes the grid tables, the state, the coarse grids and the work buffers of the solver, the monthly and yearly means of the run and of its last 3 years, one copy of the state while the app saves it, and the temperature layer of the globe.
 
 | Cells on each face | Cells | Memory of a run |
 | --- | --- | --- |
-| 32 | 6,144 | 11.8 MB |
-| 64 | 24,576 | 47.2 MB |
-| 128 | 98,304 | 188.7 MB |
-| 256 | 393,216 | 754.6 MB |
+| 32 | 6,144 | 13.2 MB |
+| 64 | 24,576 | 52.6 MB |
+| 128 | 98,304 | 209.8 MB |
+| 256 | 393,216 | 838.6 MB |
 
-At the start, the app reads the memory that the system still gives it. On iOS, this is the value of `os_proc_available_memory`. On other systems, the app uses a fixed budget of 1 GB. The quality setting offers a grid only if the memory of its run, plus 256 MB for the terrain, the globe, and the rest of the app, fits in that memory. The grid of 32 is always offered. Thus each class of device gets the grids that fit, and the app needs no table of device models. The oldest supported iPhone is the iPhone 8, with 2 GB of memory and iOS 16.
+At the start, the app reads the memory that the system still gives it. On iOS, this is the value of `os_proc_available_memory`. On other systems, the app uses a fixed budget of 1 GB. The memory of a run fits if the memory of the run, plus 256 MB for the terrain, the globe, and the rest of the app, fits in that memory. The grid of 32 is always offered. The oldest supported iPhone is the iPhone 8, with 2 GB of memory and iOS 16.
 
 `docs/isotherm/SCIENCE.md` gives the equations of the model and the published source of each part.
 
@@ -317,7 +326,7 @@ These rules apply to the run:
 - A run starts from a fixed initial state, so the result does not depend on the order of the edits.
 - The month bar selects one of 13 maps of the result: the mean of each month, and the annual mean. It is a control of the view, not of the run. It always works, also during a run. During a run, the globe shows the chosen month of the last finished model year and updates at the end of each model year, and the legend reads "Temperature · July · year 14". A stable result shows the mean of each month over the last years of the run.
 
-Restart discards the run and starts again from year 0. The Run panel holds the quality, the global mean with a chart of each year, and the energy balance (absorbed sunlight and outgoing heat). A grid that does not fit in memory is off.
+Restart discards the run and starts again from year 0. The Run panel holds the quality, the global mean with a chart of each year, and the energy balance (absorbed sunlight and outgoing heat). A grid that does not fit in memory, or whose model year takes more than 60 s, is off.
 
 ### Climate panels
 

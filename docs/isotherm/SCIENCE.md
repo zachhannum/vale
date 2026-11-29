@@ -323,9 +323,19 @@ Each step is one linearized backward Euler step of the energy balance of all cel
 (C / Δt + dOLR/dT) δT − ∇·(K ∇(h′ δT)) = S (1 − α) − OLR + ∇·(K ∇h)
 ```
 
-`h′ = dh/dT`, and `K = p_s D / g`. The albedo is from the start of the step. The balance of the ground and of the surface of the floes of each cell is linearized in the same way and solved for each cell, so its change folds into the diagonal and the right side of the system of the air. The system thus has one unknown for each cell. The operator is not symmetric, so BiCGSTAB with a Jacobi preconditioner solves the system to a relative residual of 10⁻⁸. The Laplacian is a sparse matrix with 13 entries for each cell, equal to the operator of the section "Grid and operators".
+`h′ = dh/dT`, and `K = p_s D / g`. The albedo is from the start of the step. The balance of the ground and of the surface of the floes of each cell is linearized in the same way and solved for each cell, so its change folds into the diagonal and the right side of the system of the air. The system thus has one unknown for each cell. The Laplacian is a sparse matrix with 13 entries for each cell, equal to the operator of the section "Grid and operators".
 
-Sources: van der Vorst (1992).
+A geometric multigrid solves the system in V-cycles, from `δT = 0`, to a relative residual of 10⁻⁸. A V-cycle smooths the error on the grid, moves the residual to a coarser grid, solves for the error there, and adds the interpolated error back. The parts of the method are these:
+
+- The grids halve the face size down to 4 cells. A coarse cell is a block of 2 by 2 fine cells, because the grid has equal angles.
+- Each grid has its own 13-entry Laplacian. The diagonal, `h′`, and the residual of a coarse cell are the means of its four fine cells, weighted by area.
+- The interpolation to a fine cell is bilinear: 9/16 of its coarse cell, 3/16 of each of the two coarse neighbors on its side, and 1/16 of the diagonal cell. At a corner of the cube, the three cells there give 1/2, 1/4, and 1/4.
+- Two Jacobi sweeps with the weight 0.8 smooth the error before and after the coarse correction.
+- The operator is not symmetric, so BiCGSTAB with a Jacobi preconditioner solves the coarsest grid.
+
+A solve takes 9 to 11 V-cycles from `n = 32` to `n = 128`. BiCGSTAB with a Jacobi preconditioner alone needs about twice the iterations for each doubling of `n`. The slowest part of the error is at the face edges, where the Laplacian has its largest error.
+
+Sources: Briggs, Henson, and McCormick (2000), Trottenberg, Oosterlee, and Schüller (2001), van der Vorst (1992).
 
 ### Tidal heating
 
@@ -555,6 +565,8 @@ Braithwaite, R. J. (1995). Positive degree-day factors for ablation on the Green
 
 Briegleb, B. P., Bitz, C. M., Hunke, E. C., Lipscomb, W. H., Holland, M. M., Schramm, J. L., & Moritz, R. E. (2004). Scientific description of the sea ice component in the Community Climate System Model, Version 3 (NCAR Technical Note NCAR/TN-463+STR). National Center for Atmospheric Research. https://doi.org/10.5065/D6HH6H1P
 
+Briggs, W. L., Henson, V. E., & McCormick, S. F. (2000). A Multigrid Tutorial (2nd ed.). SIAM. https://doi.org/10.1137/1.9780898719505
+
 Budyko, M. I. (1969). The effect of solar radiation variations on the climate of the Earth. Tellus, 21(5), 611–619. https://doi.org/10.1111/j.2153-3490.1969.tb00466.x
 
 Calov, R., & Greve, R. (2005). A semi-analytical solution for the positive degree-day model with stochastic temperature variations. Journal of Glaciology, 51(172), 173–175. https://doi.org/10.3189/172756505781829601
@@ -670,6 +682,8 @@ Stommel, H. (1948). The westward intensification of wind-driven ocean currents. 
 Stull, R. (2017). Practical Meteorology: An Algebra-based Survey of Atmospheric Science (v1.02). University of British Columbia. https://www.eoas.ubc.ca/books/Practical_Meteorology/
 
 Sverdrup, H. U. (1947). Wind-driven currents in a baroclinic ocean; with application to the equatorial currents of the eastern Pacific. Proceedings of the National Academy of Sciences, 33(11), 318–326. https://doi.org/10.1073/pnas.33.11.318
+
+Trottenberg, U., Oosterlee, C. W., & Schüller, A. (2001). Multigrid. Academic Press.
 
 Vallis, G. K. (2017). Atmospheric and Oceanic Fluid Dynamics (2nd ed.). Cambridge University Press. https://doi.org/10.1017/9781107588417
 
