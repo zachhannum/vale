@@ -399,9 +399,20 @@ const BACK_VALLEY_VARY_KM: f64 = 60.0;
 /// and this part of their faults show. Their height is `BACK_HILLS` times
 /// the height of the hills of the Ocean ridge mode at the same rate, as the
 /// floor of the Mariana Trough is rough.
-const BACK_HILL_FROM_KM: f64 = 10.0;
-const BACK_HILLS: f64 = 2.0;
-const BACK_HILL_DENSITY: f64 = 0.8;
+const BACK_HILL_FROM_KM: f64 = 4.0;
+const BACK_HILLS: f64 = 1.4;
+const BACK_HILL_SCALE: f64 = 2.0;
+
+/// The hills are shorter along the axis than those of the Ocean ridge mode
+/// by this factor, as the ridges of the Mariana Trough are.
+const BACK_HILL_SHORT: f64 = 1.7;
+
+/// A slow warp bends the abyssal hills and changes their width: the
+/// largest shift across the axis and along it in kilometers, and the size
+/// of the warp along the axis and across it in kilometers.
+const BACK_WARP_KM: [f64; 2] = [6.0, 10.0];
+const BACK_WARP_SIZE_KM: [f64; 2] = [40.0, 16.0];
+const BACK_HILL_DENSITY: f64 = 1.0;
 
 const SALT_DEEP: u32 = 0x7472_6e63;
 const SALT_FAULT: u32 = 0x666c_7473;
@@ -413,6 +424,7 @@ const SALT_ARC: u32 = 0x6172_6373;
 const SALT_BACK: u32 = 0x6261_636b;
 const SALT_ARC_FIELD: u32 = 0x6172_6366;
 const SALT_ARC_ROUGH: u32 = 0x6172_6372;
+const SALT_BACK_WARP: u32 = 0x6277_7270;
 
 /// The channels of the hashes and the noise.
 const DEEP_WIDE: u32 = 0;
@@ -1162,7 +1174,13 @@ impl TrenchPlan {
     pub(crate) fn back_faulting(&self) -> Faulting {
         let half_texel = 0.5 * self.texel_km();
         let level = 1000.0 / self.elevation.meters_per_level();
-        Faulting::new(BACK_RATE_MM, 0.0, BACK_HILLS, [half_texel, 1.0], level)
+        Faulting::new(
+            BACK_RATE_MM,
+            0.0,
+            BACK_HILLS,
+            [half_texel, BACK_HILL_SCALE],
+            level,
+        )
     }
 
     /// The back-arc basin at `y` kilometers behind the axis, for the weight
@@ -1190,8 +1208,20 @@ impl TrenchPlan {
         let f = self.back_faulting();
         let side = u32::from(off > 0.0);
         let patch = [1.0, BACK_HILL_DENSITY];
-        let hills =
-            RidgePlan::hills(seed, &f, 0, side, [u_km, d], patch) - BACK_HILL_DENSITY * f.hill_mean;
+        let warp = |channel: u32| {
+            noise2(
+                u_km / BACK_WARP_SIZE_KM[0],
+                off / BACK_WARP_SIZE_KM[1],
+                channel,
+                seed ^ SALT_BACK_WARP,
+            )
+        };
+        let across = (d + BACK_WARP_KM[0] * warp(0)).max(0.0);
+        let along = (u_km + BACK_WARP_KM[1] * warp(1)) * BACK_HILL_SHORT;
+        // The fine texture of the Ocean ridge mode lies on the hills.
+        let hills = RidgePlan::hills(seed, &f, 0, side, [along, across], patch)
+            - BACK_HILL_DENSITY * f.hill_mean
+            + RidgePlan::texture(seed, &f, 0, side, [along, across], 1.0);
         let hills = 1000.0 * hills * smoothstep(0.0, BACK_HILL_FROM_KM, d);
         let age = d / (0.5 * BACK_RATE_MM);
         let depth = gdh1_depth(age) + BACK_DEEPER_M + valley - hills;
