@@ -8,9 +8,9 @@ use clap::Parser;
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
 use isotherm_app::app::{
-    ABSORBED, CHART, COASTLINE, CONTOURS, DIM, DOCK, FAILURE_CARD, GLOBAL_MEAN, GRATICULE, HEIGHT,
-    IsothermApp, Layout, MARKER, MONTH_BAR, NO_VALUE, OUTGOING, PANELS, PLACE, Panel, RUN_CLIMATE,
-    SHOW_REASON, STRIPES, VIEW, layer_control,
+    ABSORBED, CHART, COASTLINE, CONTOURS, DETAIL, DIM, DOCK, FAILURE_CARD, GLOBAL_MEAN, GRATICULE,
+    HEIGHT, IsothermApp, Layout, MARKER, MONTH_BAR, NO_VALUE, OUTGOING, PANELS, PLACE, Panel,
+    RUN_CLIMATE, SHOW_REASON, STRIPES, VIEW, layer_control,
 };
 use isotherm_app::cli::Args;
 use isotherm_app::document::Document;
@@ -246,6 +246,27 @@ fn the_month_bar_picks_one_of_thirteen_maps_and_starts_at_july() {
     assert!(sum(&january.levels) < sum(&july.levels));
     click(&mut h, explore::ANNUAL);
     assert_eq!(h.state().explore.period, Period::Year);
+}
+
+#[test]
+fn the_terrain_detail_switch_shows_the_values_of_the_cells() {
+    let mut h = harness(only(sample(Some(zonal_means())), Panel::Point));
+    let terrain = h.state().doc.world.terrain.heights.face_size();
+    assert_eq!(h.state().globe.overlay().unwrap().face_size, terrain);
+    let pos = start_place(&h);
+    tap(&mut h, pos);
+    click(&mut h, VIEW);
+    click(&mut h, DETAIL);
+    assert!(!h.state().explore.detail);
+    assert_eq!(h.state().globe.overlay().unwrap().face_size, FACE);
+    let app = h.state();
+    let pin = app.explore.pin.expect("a point");
+    let field = app.maps().unwrap().field(Output::Temperature).unwrap();
+    let cell = field.get(Period::Month(6)).unwrap()[explore::cell_of(FACE, pin)];
+    assert_eq!(app.value_at(pin), Some(cell));
+    assert!(painted(&h).contains(&explore::celsius_text(cell)));
+    click(&mut h, DETAIL);
+    assert_eq!(h.state().globe.overlay().unwrap().face_size, terrain);
 }
 
 #[test]

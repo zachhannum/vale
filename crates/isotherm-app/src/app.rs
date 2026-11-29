@@ -50,7 +50,7 @@ pub use sections::{
     CARD_WIDTH, CLOSEST_APPROACH, FREE, LOCK, LOCKED, MONTH_NAMES, RAIL_GAP, TYPE, star_name,
 };
 pub use top_row::{DOCK, PANELS, VIEW, actions_width};
-pub use view_menu::{COASTLINE, CONTOURS, GRATICULE};
+pub use view_menu::{COASTLINE, CONTOURS, DETAIL, GRATICULE};
 
 pub use new_world::{
     BACK, CHOOSE_FILE, CREATE_WORLD, EIGHT_BIT, FROM_IMAGE, FROM_SAMPLE, FROM_VALE, HEIGHT_LAYER,
@@ -1064,7 +1064,7 @@ impl IsothermApp {
     /// Makes the tables of the fine values for the terrain and the grid of
     /// the maps, if they changed. A run that steps needs no tables.
     fn sync_fine(&mut self) {
-        if self.running() {
+        if self.running() || !self.explore.detail {
             return;
         }
         let Some(n) = self
@@ -1092,9 +1092,10 @@ impl IsothermApp {
 
     /// The tables of the fine values for the grid of `field`. While the run
     /// steps, the maps change each year, and the globe and the readouts show
-    /// the values of the cells.
+    /// the values of the cells. They also show them with the switch
+    /// "Terrain detail" off.
     fn fine_for(&self, field: &isotherm_fields::Field) -> Option<&Arc<isotherm_sim::Fine>> {
-        if self.running() {
+        if self.running() || !self.explore.detail {
             return None;
         }
         let (_, fine) = self.fine.as_ref()?;

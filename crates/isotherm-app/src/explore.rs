@@ -277,6 +277,9 @@ pub struct Explore {
     pub layer: Layer,
     pub period: Period,
     pub contours: bool,
+    /// True to show the outputs at the resolution of the terrain, false
+    /// to show the values of the cells of the model.
+    pub detail: bool,
     /// The place of the last tap.
     pub pin: Option<V3>,
     /// The place under the pointer.
@@ -289,6 +292,7 @@ impl Default for Explore {
             layer: Layer::default(),
             period: JULY,
             contours: true,
+            detail: true,
             pin: None,
             hover: None,
         }

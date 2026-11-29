@@ -244,7 +244,7 @@ Each output is a grid of the cube map, with twelve monthly values and a yearly v
 
 The view shows any output on the globe or on the flat map, with a legend, contour lines, the coastline in blue, a readout under the pointer, and a month slider.
 
-The view and the export show the outputs at the resolution of the terrain. The world file keeps the outputs on the grid of the model, and `isotherm-sim` gives the values at the resolution of the terrain from them, so the classes and the export can use them. `docs/isotherm/SCIENCE.md` gives the rules under "Lapse rate" and "Snow, ice, and albedo feedback". While a run steps, its maps change each year, and the view shows the values of the cells. When the run is paused or ended, the view and the readouts show the values at the resolution of the terrain. A terrain has at most 2,048 texels on each face. On the desktop of the table of times, the values of one month at that size take about 30 ms for the temperature and 100 ms for the ice cover. A worker thread makes them, and the globe keeps its last picture until they are there.
+The view and the export show the outputs at the resolution of the terrain. The world file keeps the outputs on the grid of the model, and `isotherm-sim` gives the values at the resolution of the terrain from them, so the classes and the export can use them. `docs/isotherm/SCIENCE.md` gives the rules under "Lapse rate" and "Snow, ice, and albedo feedback". While a run steps, its maps change each year, and the view shows the values of the cells. When the run is paused or ended, the view and the readouts show the values at the resolution of the terrain. With the switch "Terrain detail" off, they show the values of the cells. A terrain has at most 2,048 texels on each face. On the desktop of the table of times, the values of one month at that size take about 30 ms for the temperature and 100 ms for the ice cover. A worker thread makes them, and the globe keeps its last picture until they are there.
 
 ## GeoJSON export
 
@@ -282,7 +282,7 @@ A world opens in one workspace. The canvas is the globe or the flat map. The inp
 
 The globe and the month bar are at the center of the window. They do not move when the dock or a section card opens or closes, and the dock can cover the edge of the globe.
 
-The view button opens the view popover: Globe or Flat, the projection, and the switches of the overlays Contours, Coastline, and Graticule. The Layers panel has only the layers. The Panels button opens the Panels menu of Vale, with the tiles Legend, Layers, Point, and Run, "Close all", and "Reset layout".
+The view button opens the view popover: Globe or Flat, the projection, the switch "Terrain detail", and the switches of the overlays Contours, Coastline, and Graticule. The Layers panel has only the layers. The Panels button opens the Panels menu of Vale, with the tiles Legend, Layers, Point, and Run, "Close all", and "Reset layout".
 
 The UI has short labels, values with units, and icons. A label shows only where an icon or a value alone is not clear. The cards and the panels have no hints.
 
