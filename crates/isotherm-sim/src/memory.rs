@@ -39,6 +39,19 @@ pub fn model_bytes(face_size: usize) -> u64 {
         + means_bytes(face_size)
 }
 
+/// The heap bytes of the terrain of a [`crate::Setup`] at face size `n`:
+/// the land, the mean height, and the height and relief of each band.
+pub fn setup_bytes(face_size: usize) -> u64 {
+    let bands = 2 * size_of::<[f64; model::SNOW_BANDS]>() as u64;
+    cells(face_size) as u64 * (8 + bands + 1)
+}
+
+/// The heap bytes of a [`crate::Ledger`] at face size `n`, with all of its
+/// finished years and without the log of the years.
+pub fn ledger_bytes(face_size: usize) -> u64 {
+    means_bytes(face_size)
+}
+
 /// The heap bytes of one [`crate::RunState`] at face size `n`.
 pub fn snapshot_bytes(face_size: usize) -> u64 {
     // Grids of f64: the temperature, the ground, the ice, the ice fraction,
@@ -88,6 +101,8 @@ mod tests {
         let log = |years: usize| (years * size_of::<crate::YearSummary>()) as u64;
         let model_log = log(model.years_capacity());
         assert_eq!(model.heap_bytes() - model_log, model_bytes(n));
+        assert_eq!(model.setup().heap_bytes(), setup_bytes(n));
+        assert_eq!(model.ledger().heap_bytes() - model_log, ledger_bytes(n));
         let snapshot = model.snapshot();
         let snapshot_log = log(snapshot.years.capacity());
         assert_eq!(snapshot.heap_bytes() - snapshot_log, snapshot_bytes(n));

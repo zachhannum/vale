@@ -254,6 +254,29 @@ impl Stencil {
         }
     }
 
+    /// The cells of each row. The first entry of a row is the cell.
+    pub fn columns(&self) -> &[[u32; STENCIL_WIDTH]] {
+        &self.columns
+    }
+
+    /// The weights of each row at the current factors of the hemispheres.
+    /// [`Stencil::set_hemispheres`] rewrites the rows of both hemispheres.
+    /// [`Stencil::apply`] multiplies each row by the factor of its class.
+    pub fn weights(&self) -> &[[f64; STENCIL_WIDTH]] {
+        &self.weights
+    }
+
+    /// The hemisphere of each row: 0 south, 1 north, 2 both.
+    pub fn class(&self) -> &[u8] {
+        &self.class
+    }
+
+    /// The rows of both hemispheres: the row, its weights with the
+    /// coefficient 1, and the part of those weights from the north.
+    pub fn mixed(&self) -> &[(u32, [f64; STENCIL_WIDTH], [f64; STENCIL_WIDTH])] {
+        &self.mixed
+    }
+
     /// `out = ∇²q`.
     pub fn apply(&self, q: &[f64], out: &mut [f64]) {
         for (((out, c), w), class) in out

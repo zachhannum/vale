@@ -164,6 +164,18 @@ pub struct Interval {
 }
 
 impl Interval {
+    /// The values of the interval for a shader: `[sin δ, cos δ, flux, h0,
+    /// dh]`, with `h0` in the range from −π to π.
+    pub fn uniform(&self) -> [f64; 5] {
+        [
+            self.sin_dec,
+            self.cos_dec,
+            self.flux,
+            wrap_pi(self.h0),
+            self.dh,
+        ]
+    }
+
     /// The mean insolation over the step at a point, in W/m².
     pub fn insolation(&self, lat: f64, lon: f64) -> f64 {
         let a = lat.sin() * self.sin_dec;

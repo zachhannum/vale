@@ -6,15 +6,17 @@
 //! linearized backward Euler step, so a step of any length is stable.
 
 use isotherm_fields::{Means, Output};
-use isotherm_world::{Atmosphere, Planet, World};
-use vale_terrain::TexelRect;
+use isotherm_world::{Atmosphere, World};
 
-use crate::grid::{FACES, Grid};
+use crate::STEPS_PER_YEAR;
+use crate::grid::Grid;
+use crate::ledger::Ledger;
 use crate::ocean::{Ocean, Water};
-use crate::progress::{RunEnd, YearSummary, is_stable};
+use crate::progress::{RunEnd, YearSummary};
+pub use crate::setup::land_cells;
+use crate::setup::{Setup, State};
 use crate::solver::Solver;
-use crate::sun::{Sky, insolation};
-use crate::{STEPS_PER_MONTH, STEPS_PER_YEAR};
+use crate::sun::insolation;
 
 /// The Stefan–Boltzmann constant, in W/(m² K⁴).
 pub const SIGMA: f64 = 5.670_374e-8;
@@ -244,7 +246,7 @@ impl Params {
 
 /// The complementary error function, after Abramowitz and Stegun (1964),
 /// 7.1.26. The error is below 1.5 × 10⁻⁷.
-fn erfc(x: f64) -> f64 {
+pub fn erfc(x: f64) -> f64 {
     let z = x.abs();
     let t = 1.0 / (1.0 + 0.327_591_1 * z);
     let poly = t
@@ -257,7 +259,7 @@ fn erfc(x: f64) -> f64 {
 
 /// The saturation specific humidity and its derivative at `t`, in K, after
 /// Bolton (1980).
-fn saturation(t: f64, pressure_pa: f64) -> (f64, f64) {
+pub fn saturation(t: f64, pressure_pa: f64) -> (f64, f64) {
     let t = t.max(100.0);
     let es = 611.2 * (17.67 * (t - 273.15) / (t - 29.65)).exp();
     let q = (0.622 * es / pressure_pa).min(1.0);
@@ -294,6 +296,59 @@ pub struct RunState {
 }
 
 impl RunState {
+    /// A copy of the state and the bookkeeping of a run.
+    pub fn from_parts(face_size: usize, state: &State, ledger: &Ledger) -> RunState {
+        RunState {
+            face_size,
+            step: ledger.step,
+            temperature_k: state.temperature.clone(),
+            ground_k: state.ground.clone(),
+            ice_m: state.ice.clone(),
+            ice_fraction: state.ice_fraction.clone(),
+            snow_kg: state.snow.clone(),
+            means: ledger.means.clone(),
+            settings_key: ledger.settings_key,
+            end: ledger.end,
+            years: ledger.years.clone(),
+            year_energy: ledger.year_energy,
+        }
+    }
+
+    /// The state and the bookkeeping of a run on a grid of `cells` cells,
+    /// or an error if the saved run does not fit the grid.
+    pub fn into_parts(self, cells: usize) -> Result<(State, Ledger), String> {
+        let n = self.face_size;
+        if n < 2 {
+            return Err(format!("A grid of {n} cells is too small."));
+        }
+        let fits = self.temperature_k.len() == cells
+            && self.ground_k.len() == cells
+            && self.ice_m.len() == cells
+            && self.ice_fraction.len() == cells
+            && self.snow_kg.len() == cells * SNOW_BANDS
+            && self.means.outputs() == Output::ALL
+            && self.means.fields().iter().all(|f| f.face_size == n);
+        if !fits {
+            return Err("The saved run does not match its grid.".to_owned());
+        }
+        let state = State {
+            temperature: self.temperature_k,
+            ground: self.ground_k,
+            ice: self.ice_m,
+            ice_fraction: self.ice_fraction,
+            snow: self.snow_kg,
+        };
+        let ledger = Ledger {
+            means: self.means,
+            step: self.step,
+            settings_key: self.settings_key,
+            end: self.end,
+            years: self.years,
+            year_energy: self.year_energy,
+        };
+        Ok((state, ledger))
+    }
+
     pub fn heap_bytes(&self) -> u64 {
         ((self.temperature_k.capacity()
             + self.ground_k.capacity()
@@ -312,69 +367,27 @@ pub const SNOW_BANDS: usize = 4;
 /// The f64 buffers of a model for each cell, other than the solver.
 pub const F64_PER_CELL: usize = 19 + 3 * SNOW_BANDS;
 
-/// A run of the model on one world.
+/// A run of the model on one world, on the CPU.
 pub struct Model {
-    params: Params,
-    sky: Sky,
+    setup: Setup,
+    state: State,
+    ledger: Ledger,
     grid: Grid,
     solver: Solver,
     ocean: Ocean,
     water: Vec<Water>,
-    /// The conductance of the diffusion of the ocean on the unit sphere,
-    /// in W/K.
-    ocean_conductance: f64,
-    atmosphere: Atmosphere,
-    dt: f64,
-    /// `p_s D / (g R²)`, the factor of the Laplacian of moist static energy.
-    diffusion: f64,
-    /// The diffusivity at the reference gradient, in m²/s.
-    base_diffusivity: f64,
     /// The diffusivity of each hemisphere in the last step, north first,
     /// in m²/s.
     eddy: [f64; 2],
-    radius_m: f64,
-    /// The largest diffusivity, in m²/s.
-    max_diffusivity: f64,
-    air_capacity: f64,
-    lapse: f64,
-    /// The pressure factor of the optical depth and the dry optical depth.
-    pressure_factor: f64,
-    dry_tau: f64,
-    /// The albedo of each surface at the top of the atmosphere, for the
-    /// light of the star.
-    albedo_sea: f64,
-    albedo_land: f64,
-    albedo_snow: f64,
-    albedo_ice: f64,
-    /// The share of the light of the star at the top of the atmosphere that
-    /// open ground and snow absorb.
-    ground_share_land: f64,
-    ground_share_snow: f64,
-    ground_share_sea: f64,
-    ground_share_ice: f64,
-    land: Vec<bool>,
-    height_m: Vec<f64>,
-    /// The mean height of each band of the land of each cell, the quarters
-    /// of its land from the lowest to the highest, and the standard
-    /// deviation of the heights in each band, in m.
-    band_height_m: Vec<[f64; SNOW_BANDS]>,
-    band_relief_m: Vec<[f64; SNOW_BANDS]>,
-    temperature: Vec<f64>,
-    /// The temperature of the ground of each land cell, in K.
-    ground: Vec<f64>,
     /// The terms of the energy balance of the ground of each land cell in
     /// a step: `a_g δT_g = r_g − f_a δT`.
     ground_a: Vec<f64>,
     ground_r: Vec<f64>,
     ground_f: Vec<f64>,
-    ice: Vec<f64>,
-    /// The share of each sea cell under ice.
-    ice_fraction: Vec<f64>,
     /// The heat that the open water between the floes gives to the air in
     /// a step, `q + q' δT`, in W/m².
     lead_q: Vec<f64>,
     lead_dq: Vec<f64>,
-    snow: Vec<f64>,
     sun: Vec<f64>,
     h: Vec<f64>,
     dh: Vec<f64>,
@@ -384,13 +397,7 @@ pub struct Model {
     lap: Vec<f64>,
     out_t: Vec<f64>,
     out_ice: Vec<f64>,
-    means: Means,
-    step: u64,
     iterations: usize,
-    settings_key: u64,
-    end: Option<RunEnd>,
-    years: Vec<YearSummary>,
-    year_energy: [f64; 2],
 }
 
 impl Model {
@@ -400,65 +407,25 @@ impl Model {
     }
 
     pub fn with_params(world: &World, face_size: usize, params: Params) -> Model {
-        let mut model = Model::build(world, face_size, params);
-        model.start();
-        model
+        let grid = Grid::new(face_size);
+        let setup = Setup::new(world, &grid, params);
+        let state = setup.initial_state(&grid);
+        Model::build(grid, setup, state, Ledger::new(face_size))
     }
 
-    fn build(world: &World, face_size: usize, params: Params) -> Model {
-        let planet: &Planet = &world.planet;
-        let grid = Grid::new(face_size);
+    fn build(grid: Grid, setup: Setup, state: State, ledger: Ledger) -> Model {
         let n = grid.len();
-        let sky = Sky::new(planet);
-        let atmosphere = planet.atmosphere;
-        let ps = atmosphere.surface_pressure_pa;
-        let g = planet.gravity;
-        let omega = std::f64::consts::TAU / planet.rotation.sidereal_day_s.abs();
-        let rotation = ((params.omega0 / omega).powi(2)).min(params.max_rotation_factor);
-        let d = params.d0 * (ps / params.p0_pa) * rotation;
-        let r = planet.radius_m;
-        let terrain = sample_terrain(world, &grid);
         let zeros = || vec![0.0; n];
-        let visible = planet.star.visible_fraction();
         Model {
-            albedo_sea: params.albedo(params.albedo_sea, visible),
-            albedo_land: params.albedo(params.albedo_land, visible),
-            albedo_snow: params.albedo(params.albedo_snow, visible),
-            albedo_ice: params.albedo(params.albedo_ice, visible),
-            ground_share_land: params.ground_share(params.albedo_land, visible),
-            ground_share_snow: params.ground_share(params.albedo_snow, visible),
-            ground_share_sea: params.ground_share(params.albedo_sea, visible),
-            ground_share_ice: params.ground_share(params.albedo_ice, visible),
-            sky,
             solver: Solver::new(&grid),
             ocean: Ocean::new(&grid),
             water: vec![Water::Land; n],
-            ocean_conductance: params.ocean_capacity * params.ocean_diffusivity / (r * r),
-            atmosphere,
-            dt: sky.period_s() / f64::from(STEPS_PER_YEAR),
-            diffusion: ps * d / (g * r * r),
-            base_diffusivity: d,
-            eddy: [d; 2],
-            radius_m: r,
-            max_diffusivity: params.d0 * params.max_rotation_factor,
-            air_capacity: ps * params.cp / g,
-            lapse: params.lapse_k_per_m * g / params.g0,
-            pressure_factor: (ps / params.p0_pa).powf(params.pressure_exponent),
-            dry_tau: params.dry_optical_depth(&atmosphere),
-            land: terrain.land,
-            height_m: terrain.height_m,
-            band_height_m: terrain.band_height_m,
-            band_relief_m: terrain.band_relief_m,
-            temperature: zeros(),
-            ground: zeros(),
+            eddy: [setup.base_diffusivity; 2],
             ground_a: zeros(),
             ground_r: zeros(),
             ground_f: zeros(),
-            ice: zeros(),
-            ice_fraction: zeros(),
             lead_q: zeros(),
             lead_dq: zeros(),
-            snow: vec![0.0; n * SNOW_BANDS],
             sun: zeros(),
             h: zeros(),
             dh: zeros(),
@@ -468,173 +435,11 @@ impl Model {
             lap: zeros(),
             out_t: zeros(),
             out_ice: zeros(),
-            means: Means::new(face_size, &Output::ALL),
-            step: 0,
             iterations: 0,
-            settings_key: 0,
-            end: None,
-            years: Vec::new(),
-            year_energy: [0.0; 2],
-            params,
+            setup,
+            state,
+            ledger,
             grid,
-        }
-    }
-
-    /// Sets each cell to the balance of the yearly mean insolation and the
-    /// outgoing infrared, with no snow and no ice, and with open water no
-    /// colder than its freezing point.
-    fn start(&mut self) {
-        let samples = 72;
-        let stride = STEPS_PER_YEAR / samples;
-        self.rhs.fill(0.0);
-        for k in 0..samples {
-            let t0 = f64::from(k * stride) * self.dt;
-            insolation(&self.sky, &self.grid, t0, self.dt, &mut self.sun);
-            for (sum, s) in self.rhs.iter_mut().zip(&self.sun) {
-                *sum += s / f64::from(samples);
-            }
-        }
-        for i in 0..self.grid.len() {
-            let z = self.height_m[i];
-            let (mut lo, mut hi) = (100.0, 400.0);
-            for _ in 0..50 {
-                let ts = (lo + hi) / 2.0;
-                let albedo = if self.land[i] {
-                    self.albedo_land
-                } else {
-                    self.albedo_sea
-                };
-                let net = self.rhs[i] * (1.0 - albedo) - self.olr(ts).0;
-                if net > 0.0 { lo = ts } else { hi = ts }
-            }
-            let mut t = lo + self.lapse * z;
-            if !self.land[i] {
-                t = t.max(self.params.freezing_k);
-            }
-            self.temperature[i] = t;
-            self.ground[i] = t - self.lapse * z;
-        }
-        self.ice.fill(0.0);
-        self.ice_fraction.fill(0.0);
-        self.snow.fill(0.0);
-    }
-
-    /// The share of a cell under snow or sea ice.
-    fn cover(&self, i: usize) -> f64 {
-        if self.land[i] {
-            let snow = &self.snow[i * SNOW_BANDS..(i + 1) * SNOW_BANDS];
-            snow.iter()
-                .zip(self.band_relief_m[i])
-                .map(|(&s, relief)| self.params.snow_cover(s, relief))
-                .sum::<f64>()
-                / SNOW_BANDS as f64
-        } else {
-            self.ice_fraction[i]
-        }
-    }
-
-    /// The albedo of a cell at the top of the atmosphere.
-    fn albedo(&self, i: usize) -> f64 {
-        let f = self.cover(i);
-        if self.land[i] {
-            self.albedo_land + (self.albedo_snow - self.albedo_land) * f
-        } else {
-            let ice = self.albedo_ice + (self.albedo_snow - self.albedo_ice) * self.snow_on_ice(i);
-            self.albedo_sea + (ice - self.albedo_sea) * f
-        }
-    }
-
-    /// The share of the floes of a sea cell under snow.
-    fn snow_on_ice(&self, i: usize) -> f64 {
-        let depth = self.snow[i * SNOW_BANDS] / self.params.snow_density;
-        depth / (depth + self.params.snow_cover_m)
-    }
-
-    /// The share of the light at the top of the atmosphere that the floes of
-    /// a sea cell absorb.
-    fn floe_share(&self, i: usize) -> f64 {
-        self.ground_share_ice
-            + (self.ground_share_snow - self.ground_share_ice) * self.snow_on_ice(i)
-    }
-
-    /// The conductance of the floes and their snow, in W/(m² K).
-    fn floe_conductance(&self, i: usize) -> f64 {
-        let p = &self.params;
-        let a = self.ice_fraction[i];
-        let ice = (self.ice[i] / a).max(p.min_ice_m);
-        let snow = self.snow[i * SNOW_BANDS] / p.snow_density;
-        1.0 / (ice / p.ice_conductivity + snow / p.snow_conductivity)
-    }
-
-    /// The outgoing infrared at the surface temperature `ts` and its
-    /// derivative, with the humidity of the air at `ts`.
-    fn olr(&self, ts: f64) -> (f64, f64) {
-        let p = &self.params;
-        let ps = self.atmosphere.surface_pressure_pa;
-        let (qs, dqs) = saturation(ts, ps);
-        let q = p.relative_humidity * qs;
-        let k = self.pressure_factor * p.k_h2o;
-        let tau = self.pressure_factor * self.dry_tau + k * (1.0 + q / p.q_ref).ln();
-        let dtau = k * p.relative_humidity * dqs / (p.q_ref + q);
-        let d = 1.0 + 0.75 * tau;
-        let emission = SIGMA * ts.powi(4);
-        let olr = emission / d;
-        let derivative = 4.0 * SIGMA * ts.powi(3) / d - emission * 0.75 * dtau / (d * d);
-        (olr, derivative)
-    }
-
-    /// The flux of heat from the ground at `tg` to the air at `ta`, both in
-    /// K, and its derivatives by `tg` and by `ta`: the sensible heat, the
-    /// latent heat, and the net infrared between the ground and the air.
-    fn ground_flux(&self, tg: f64, ta: f64, wetness: f64) -> (f64, f64, f64) {
-        let p = &self.params;
-        let ps = self.atmosphere.surface_pressure_pa;
-        let (qa, dqa) = saturation(ta, ps);
-        let (qg, dqg) = saturation(tg, ps);
-        let q = p.relative_humidity * qa;
-        let tau = self.pressure_factor * (self.dry_tau + p.k_h2o * (1.0 + q / p.q_ref).ln());
-        let emissivity = 1.0 - (-1.66 * tau).exp();
-        let k = p.ground_exchange;
-        let wet = k / p.cp * p.lv * wetness;
-        let flux = k * (tg - ta) + wet * (qg - q) + emissivity * SIGMA * (tg.powi(4) - ta.powi(4));
-        let fg = k + wet * dqg + 4.0 * emissivity * SIGMA * tg.powi(3);
-        let fa = -k - wet * p.relative_humidity * dqa - 4.0 * emissivity * SIGMA * ta.powi(3);
-        (flux, fg, fa)
-    }
-
-    /// The infrared of the surface at `tg` that goes through the air at
-    /// `ta` to space, beyond the infrared of a surface at `ta`, and its
-    /// derivatives by `tg` and by `ta`.
-    fn window(&self, tg: f64, ta: f64) -> (f64, f64, f64) {
-        let p = &self.params;
-        let (qa, _) = saturation(ta, self.atmosphere.surface_pressure_pa);
-        let q = p.relative_humidity * qa;
-        let tau = self.pressure_factor * (self.dry_tau + p.k_h2o * (1.0 + q / p.q_ref).ln());
-        let through = (-1.66 * tau).exp();
-        (
-            through * SIGMA * (tg.powi(4) - ta.powi(4)),
-            4.0 * through * SIGMA * tg.powi(3),
-            -4.0 * through * SIGMA * ta.powi(3),
-        )
-    }
-
-    /// The temperature 2 m above the ground, between the ground at `tg`
-    /// and the air at `ta`.
-    fn screen(&self, ta: f64, tg: f64) -> f64 {
-        tg + self.params.screen_weight * (ta - tg)
-    }
-
-    /// The surface air temperature of a cell, in K.
-    fn surface_air_k(&self, i: usize) -> f64 {
-        let ta = self.temperature[i] - self.lapse * self.height_m[i];
-        if self.land[i] {
-            self.screen(ta, self.ground[i])
-        } else if self.ice[i] > 0.0 {
-            let a = self.ice_fraction[i];
-            a * self.screen(ta, self.ground[i])
-                + (1.0 - a) * self.screen(ta, self.params.freezing_k)
-        } else {
-            ta
         }
     }
 
@@ -642,7 +447,8 @@ impl Model {
     /// temperature between 25° and 55° of latitude, after the form of Lu et
     /// al. (2022), Eq. 2, with a tuned exponent.
     fn update_eddy_diffusivity(&mut self) {
-        let p = &self.params;
+        let s = &self.setup;
+        let p = &s.params;
         let mut sums = [[0.0; 2]; 4];
         for i in 0..self.grid.len() {
             let lat = self.grid.lat_lon(i).0.to_degrees();
@@ -653,18 +459,18 @@ impl Model {
                 _ => continue,
             };
             let k = 2 * usize::from(lat < 0.0) + band;
-            sums[k][0] += self.temperature[i] * w;
+            sums[k][0] += self.state.temperature[i] * w;
             sums[k][1] += w;
         }
-        let distance = 20f64.to_radians() * self.radius_m;
+        let distance = 20f64.to_radians() * s.radius_m;
         let mut factor = [1.0; 2];
         for h in 0..2 {
             let warm = sums[2 * h][0] / sums[2 * h][1];
             let cold = sums[2 * h + 1][0] / sums[2 * h + 1][1];
             let gradient = (warm - cold).abs() / distance;
-            let d = self.base_diffusivity * (gradient / p.reference_gradient).powf(p.eddy_exponent);
-            self.eddy[h] = d.min(self.max_diffusivity);
-            factor[h] = self.eddy[h] / self.base_diffusivity;
+            let d = s.base_diffusivity * (gradient / p.reference_gradient).powf(p.eddy_exponent);
+            self.eddy[h] = d.min(s.max_diffusivity);
+            factor[h] = self.eddy[h] / s.base_diffusivity;
         }
         self.solver.set_hemispheres(factor[0], factor[1]);
     }
@@ -672,13 +478,15 @@ impl Model {
     /// Diffuses the heat of the mixed layer between the sea cells. The heat
     /// that reaches a cell under ice melts the ice from below.
     fn transport_ocean_heat(&mut self) {
-        let p = &self.params;
+        let s = &self.setup;
+        let p = &s.params;
+        let st = &mut self.state;
         let n = self.grid.len();
-        let capacity = self.air_capacity + p.ocean_capacity;
+        let capacity = s.air_capacity + p.ocean_capacity;
         for i in 0..n {
-            self.water[i] = if self.land[i] {
+            self.water[i] = if s.land[i] {
                 Water::Land
-            } else if self.ice[i] > 0.0 {
+            } else if st.ice[i] > 0.0 {
                 Water::Frozen
             } else {
                 Water::Open
@@ -688,11 +496,11 @@ impl Model {
         self.ocean.diffuse(
             &self.grid,
             &self.water,
-            self.ocean_conductance,
+            s.ocean_conductance,
             &self.lap,
-            self.dt,
+            s.dt,
             p.freezing_k,
-            &mut self.temperature,
+            &mut st.temperature,
             &mut self.rhs,
         );
         let latent = p.ice_density * p.fusion;
@@ -700,16 +508,16 @@ impl Model {
             if self.water[i] != Water::Frozen {
                 continue;
             }
-            let melt = self.dt * self.rhs[i] / latent;
-            let ice = self.ice[i];
+            let melt = s.dt * self.rhs[i] / latent;
+            let ice = st.ice[i];
             if melt >= ice {
-                self.ice[i] = 0.0;
-                self.ice_fraction[i] = 0.0;
-                self.temperature[i] = p.freezing_k + (melt - ice) * latent / capacity;
+                st.ice[i] = 0.0;
+                st.ice_fraction[i] = 0.0;
+                st.temperature[i] = p.freezing_k + (melt - ice) * latent / capacity;
             } else {
-                let a = self.ice_fraction[i];
-                self.ice_fraction[i] = (a - a / (2.0 * ice) * melt).max(1e-3);
-                self.ice[i] = ice - melt;
+                let a = st.ice_fraction[i];
+                st.ice_fraction[i] = (a - a / (2.0 * ice) * melt).max(1e-3);
+                st.ice[i] = ice - melt;
             }
         }
     }
@@ -717,18 +525,21 @@ impl Model {
     /// Advances the run by one step.
     pub fn step(&mut self) {
         let n = self.grid.len();
-        let t0 = self.step as f64 * self.dt;
-        insolation(&self.sky, &self.grid, t0, self.dt, &mut self.sun);
-        let p = self.params.clone();
-        let ps = self.atmosphere.surface_pressure_pa;
+        let s = &self.setup;
+        let st = &mut self.state;
+        let dt = s.dt;
+        let t0 = self.ledger.step as f64 * dt;
+        insolation(&s.sky, &self.grid, t0, dt, &mut self.sun);
+        let p = s.params.clone();
+        let ps = s.atmosphere.surface_pressure_pa;
         let (mut absorbed, mut outgoing) = (0.0, 0.0);
         for i in 0..n {
-            let t = self.temperature[i];
+            let t = st.temperature[i];
             // The outgoing infrared comes from the free air above the cell.
-            let ts = t - self.lapse * self.height_m[i];
-            let ice = self.ice[i];
-            let albedo = self.albedo(i);
-            let (olr, dolr) = self.olr(ts);
+            let ts = t - s.lapse * s.height_m[i];
+            let ice = st.ice[i];
+            let albedo = s.albedo(st, i);
+            let (olr, dolr) = s.olr(ts);
             let area = self.grid.area(i);
             absorbed += self.sun[i] * (1.0 - albedo) * area;
             outgoing += olr * area;
@@ -737,25 +548,24 @@ impl Model {
             self.dh[i] = p.cp + p.lv * p.relative_humidity * dqs;
             // The ground and the floes have their own balance, so only open
             // water adds to the heat capacity of the air.
-            let surface = if self.land[i] || ice > 0.0 {
+            let surface = if s.land[i] || ice > 0.0 {
                 0.0
             } else {
                 p.ocean_capacity
             };
             let mut net = self.sun[i] * (1.0 - albedo) - olr;
-            let mut diag = (self.air_capacity + surface) / self.dt + dolr;
-            if self.land[i] {
+            let mut diag = (s.air_capacity + surface) / dt + dolr;
+            if s.land[i] {
                 // The ground takes its share of the light and gives heat to
                 // the air. Its balance is solved for each cell and folded
                 // into the balance of the air.
-                let f = self.cover(i);
-                let share =
-                    self.ground_share_land + (self.ground_share_snow - self.ground_share_land) * f;
+                let f = s.cover(st, i);
+                let share = s.ground_share_land + (s.ground_share_snow - s.ground_share_land) * f;
                 let to_ground = self.sun[i] * share;
-                let tg = self.ground[i];
-                let (flux, fg, fa) = self.ground_flux(tg, ts, p.ground_wetness);
-                let (w, wg, wa) = self.window(tg, ts);
-                let a = p.land_capacity / self.dt + fg + wg;
+                let tg = st.ground[i];
+                let (flux, fg, fa) = s.ground_flux(tg, ts, p.ground_wetness);
+                let (w, wg, wa) = s.window(tg, ts);
+                let a = p.land_capacity / dt + fg + wg;
                 let rg = to_ground - flux - w;
                 net += flux - to_ground + fg * rg / a;
                 diag += -fa + fg * (fa + wa) / a;
@@ -764,23 +574,23 @@ impl Model {
                 self.ground_r[i] = rg;
                 self.ground_f[i] = fa + wa;
             }
-            if !self.land[i] && ice > 0.0 {
+            if !s.land[i] && ice > 0.0 {
                 // The surface of the floes has no heat capacity. It takes
                 // its share of the light and the heat that the ice conducts
                 // from the water at the freezing point, and it gives heat to
                 // the air. Its balance is folded into the balance of the air.
-                let a = self.ice_fraction[i];
-                let k = self.floe_conductance(i);
-                let light = self.sun[i] * self.floe_share(i);
-                let tsurf = self.ground[i].min(p.melting_k);
-                let (flux, fg, fa) = self.ground_flux(tsurf, ts, 1.0);
-                let (w, wg, wa) = self.window(tsurf, ts);
+                let a = st.ice_fraction[i];
+                let k = s.floe_conductance(st, i);
+                let light = self.sun[i] * s.floe_share(st, i);
+                let tsurf = st.ground[i].min(p.melting_k);
+                let (flux, fg, fa) = s.ground_flux(tsurf, ts, 1.0);
+                let (w, wg, wa) = s.window(tsurf, ts);
                 let ai = k + fg + wg;
                 let ri = light + k * (p.freezing_k - tsurf) - flux - w;
                 if tsurf + ri / ai >= p.melting_k {
                     // A melting surface stays at the melting point.
-                    let (flux, _, fa) = self.ground_flux(p.melting_k, ts, 1.0);
-                    let (w, _, wa) = self.window(p.melting_k, ts);
+                    let (flux, _, fa) = s.ground_flux(p.melting_k, ts, 1.0);
+                    let (w, _, wa) = s.window(p.melting_k, ts);
                     net += a * flux;
                     diag -= a * fa;
                     outgoing += a * w * area;
@@ -799,9 +609,9 @@ impl Model {
                 // The open water between the floes stays at the freezing
                 // point. It takes its share of the light and gives heat to
                 // the air.
-                let water = self.sun[i] * self.ground_share_sea;
-                let (flux, _, fa) = self.ground_flux(p.freezing_k, ts, 1.0);
-                let (w, _, wa) = self.window(p.freezing_k, ts);
+                let water = self.sun[i] * s.ground_share_sea;
+                let (flux, _, fa) = s.ground_flux(p.freezing_k, ts, 1.0);
+                let (w, _, wa) = s.window(p.freezing_k, ts);
                 net += (1.0 - a) * (flux - water);
                 diag -= (1.0 - a) * fa;
                 outgoing += (1.0 - a) * w * area;
@@ -812,27 +622,29 @@ impl Model {
             self.rhs[i] = net;
         }
         self.update_eddy_diffusivity();
+        let s = &self.setup;
+        let st = &mut self.state;
         self.solver.stencil().apply(&self.h, &mut self.lap);
         for (r, l) in self.rhs.iter_mut().zip(&self.lap) {
-            *r += self.diffusion * l;
+            *r += s.diffusion * l;
         }
         self.iterations = self.solver.solve(
             &self.grid,
             &self.diag,
-            self.diffusion,
+            s.diffusion,
             &self.dh,
             &self.rhs,
             &mut self.delta,
         );
         let latent = p.ice_density * p.fusion;
         for i in 0..n {
-            let mut t = self.temperature[i] + self.delta[i];
-            if !self.land[i] {
-                let mut ice = self.ice[i];
-                let mut a = self.ice_fraction[i];
+            let mut t = st.temperature[i] + self.delta[i];
+            if !s.land[i] {
+                let mut ice = st.ice[i];
+                let mut a = st.ice_fraction[i];
                 if ice > 0.0 {
-                    let k = self.floe_conductance(i);
-                    let light = self.sun[i] * self.floe_share(i);
+                    let k = s.floe_conductance(st, i);
+                    let light = self.sun[i] * s.floe_share(st, i);
                     let mut grow;
                     let mut tsurf = p.melting_k;
                     if self.ground_a[i].is_infinite() {
@@ -841,31 +653,29 @@ impl Model {
                         // then the ice.
                         let flux = self.ground_r[i] + self.ground_f[i] * self.delta[i];
                         let surplus = (light + k * (p.freezing_k - p.melting_k) - flux).max(0.0);
-                        let mut melt = self.dt * surplus / p.fusion;
-                        let snow = melt.min(self.snow[i * SNOW_BANDS]);
-                        self.snow[i * SNOW_BANDS] -= snow;
+                        let mut melt = dt * surplus / p.fusion;
+                        let snow = melt.min(st.snow[i * SNOW_BANDS]);
+                        st.snow[i * SNOW_BANDS] -= snow;
                         melt -= snow;
-                        grow = self.dt * a * k * (p.freezing_k - p.melting_k) / latent
+                        grow = dt * a * k * (p.freezing_k - p.melting_k) / latent
                             - a * melt * p.fusion / latent;
-                        self.ground[i] = p.melting_k;
+                        st.ground[i] = p.melting_k;
                     } else {
-                        tsurf = self.ground[i].min(p.melting_k)
+                        tsurf = st.ground[i].min(p.melting_k)
                             + (self.ground_r[i] - self.ground_f[i] * self.delta[i])
                                 / self.ground_a[i];
                         tsurf = tsurf.min(p.melting_k);
                         // Growth at the base of the floes, from the
                         // conduction through them.
-                        grow = self.dt * a * k * (p.freezing_k - tsurf) / latent;
-                        self.ground[i] = tsurf;
+                        grow = dt * a * k * (p.freezing_k - tsurf) / latent;
+                        st.ground[i] = tsurf;
                     }
                     // Snow falls on the floes.
-                    let air = self.screen(t, tsurf);
-                    let snow = &mut self.snow[i * SNOW_BANDS];
-                    *snow =
-                        (*snow + self.dt * p.precipitation * p.snow_share(air)).min(p.max_snow_kg);
+                    let air = s.screen(t, tsurf);
+                    let snow = &mut st.snow[i * SNOW_BANDS];
+                    *snow = (*snow + dt * p.precipitation * p.snow_share(air)).min(p.max_snow_kg);
                     // The open water freezes, or its heat melts the floes.
-                    let lead =
-                        self.dt * (self.lead_q[i] + self.lead_dq[i] * self.delta[i]) / latent;
+                    let lead = dt * (self.lead_q[i] + self.lead_dq[i] * self.delta[i]) / latent;
                     grow += lead;
                     // New ice in the open water closes it, and melt opens
                     // it, after Hibler and Ackley (1982).
@@ -880,109 +690,66 @@ impl Model {
                         let left = -ice * latent;
                         ice = 0.0;
                         a = 0.0;
-                        self.snow[i * SNOW_BANDS] = 0.0;
-                        t = p.freezing_k + left / (self.air_capacity + p.ocean_capacity);
+                        st.snow[i * SNOW_BANDS] = 0.0;
+                        t = p.freezing_k + left / (s.air_capacity + p.ocean_capacity);
                     } else {
                         a = a.clamp((ice / p.new_ice_m).min(1e-3), p.max_ice_fraction);
                         a = a.max(1e-3);
                     }
                 } else if t < p.freezing_k {
-                    let capacity = self.air_capacity + p.ocean_capacity;
+                    let capacity = s.air_capacity + p.ocean_capacity;
                     ice = capacity * (p.freezing_k - t) / latent;
                     a = (ice / p.new_ice_m).min(p.max_ice_fraction);
                     t = p.freezing_k;
-                    self.ground[i] = t;
+                    st.ground[i] = t;
                 }
-                self.ice[i] = ice;
-                self.ice_fraction[i] = a;
+                st.ice[i] = ice;
+                st.ice_fraction[i] = a;
             } else {
-                let mut tg = self.ground[i]
+                let mut tg = st.ground[i]
                     + (self.ground_r[i] - self.ground_f[i] * self.delta[i]) / self.ground_a[i];
                 // The temperature of a step has a normal spread about its
                 // mean, so snow can fall and melt in the same step.
                 // Each band of height has the temperature of the cell less
                 // the lapse rate of the free air times its height above the
                 // mean height of the cell.
-                let ts = self.screen(t - self.lapse * self.height_m[i], tg);
+                let ts = s.screen(t - s.lapse * s.height_m[i], tg);
                 let mut melted = 0.0;
                 for k in 0..SNOW_BANDS {
-                    let band = ts - self.lapse * (self.band_height_m[i][k] - self.height_m[i]);
-                    let snow = &mut self.snow[i * SNOW_BANDS + k];
-                    let fresh = *snow + self.dt * p.precipitation * p.snow_share(band);
-                    let melt = (self.dt * p.degree_day_snow * p.positive_degrees(band)).min(fresh);
+                    let band = ts - s.lapse * (s.band_height_m[i][k] - s.height_m[i]);
+                    let snow = &mut st.snow[i * SNOW_BANDS + k];
+                    let fresh = *snow + dt * p.precipitation * p.snow_share(band);
+                    let melt = (dt * p.degree_day_snow * p.positive_degrees(band)).min(fresh);
                     *snow = (fresh - melt).min(p.max_snow_kg);
                     melted += melt / SNOW_BANDS as f64;
                 }
                 tg -= melted * p.fusion / p.land_capacity;
-                self.ground[i] = tg;
+                st.ground[i] = tg;
             }
-            self.temperature[i] = t;
+            st.temperature[i] = t;
         }
-        if self.ocean_conductance > 0.0 {
+        if s.ocean_conductance > 0.0 {
             self.transport_ocean_heat();
         }
+        let s = &self.setup;
         for i in 0..n {
-            let ts = self.surface_air_k(i);
+            let ts = s.surface_air_k(&self.state, i);
             self.out_t[i] = ts - 273.15;
-            self.out_ice[i] = self.cover(i);
+            self.out_ice[i] = s.cover(&self.state, i);
         }
-        let month = (self.step % u64::from(STEPS_PER_YEAR)) as usize / STEPS_PER_MONTH as usize;
-        self.means.add(month, &[&self.out_t, &self.out_ice]);
-        let sphere = 4.0 * std::f64::consts::PI;
-        self.year_energy[0] += absorbed / sphere;
-        self.year_energy[1] += outgoing / sphere;
-        self.step += 1;
-        // The last step of a month closes it, so a run of whole years has
-        // the mean of each month.
-        if self.step.is_multiple_of(u64::from(STEPS_PER_MONTH)) {
-            self.means.close();
-            if !self.is_healthy() {
-                self.end = Some(RunEnd::Failed);
-                return;
-            }
-        }
-        if self.step.is_multiple_of(u64::from(STEPS_PER_YEAR)) {
-            self.finish_year();
-        }
-    }
-
-    /// True when each value of the state is finite, and each temperature
-    /// is above 0 K.
-    fn is_healthy(&self) -> bool {
-        self.temperature.iter().all(|t| t.is_finite() && *t > 0.0)
-            && self.ground.iter().all(|t| t.is_finite())
-            && self.ice.iter().all(|x| x.is_finite())
-            && self.snow.iter().all(|x| x.is_finite())
-    }
-
-    /// Adds the global means of the year that ends to the log, and stops a
-    /// stable run.
-    fn finish_year(&mut self) {
-        let field = self.means.field(Output::Temperature);
-        let sum: f64 = field
-            .year
-            .iter()
-            .enumerate()
-            .map(|(i, &t)| f64::from(t) * self.grid.area(i))
-            .sum();
-        let steps = f64::from(STEPS_PER_YEAR);
-        self.years.push(YearSummary {
-            mean_c: sum / (4.0 * std::f64::consts::PI),
-            absorbed_w: self.year_energy[0] / steps,
-            outgoing_w: self.year_energy[1] / steps,
-        });
-        self.year_energy = [0.0; 2];
-        let means: Vec<f64> = self.years.iter().map(|y| y.mean_c).collect();
-        if is_stable(&means) {
-            self.end = Some(RunEnd::Stable);
-        }
+        let month = self.ledger.month();
+        self.ledger.means.add(month, &[&self.out_t, &self.out_ice]);
+        self.ledger.add_energy(absorbed, outgoing);
+        let state = &self.state;
+        self.ledger
+            .end_step(self.grid.areas(), || state.is_healthy());
     }
 
     /// Advances the run by up to `steps` steps, and stops early when the
     /// run ends. Returns the steps that it took.
     pub fn run(&mut self, steps: u64) -> u64 {
         for k in 0..steps {
-            if self.end.is_some() {
+            if self.ledger.end.is_some() {
                 return k;
             }
             self.step();
@@ -992,26 +759,26 @@ impl Model {
 
     /// Why the run stopped, or `None` while it goes on.
     pub fn end(&self) -> Option<RunEnd> {
-        self.end
+        self.ledger.end
     }
 
     /// The global means of each finished year.
     pub fn years(&self) -> &[YearSummary] {
-        &self.years
+        &self.ledger.years
     }
 
     #[cfg(test)]
     pub(crate) fn years_capacity(&self) -> usize {
-        self.years.capacity()
+        self.ledger.years.capacity()
     }
 
     /// The key of the settings that the run started with.
     pub fn settings_key(&self) -> u64 {
-        self.settings_key
+        self.ledger.settings_key
     }
 
     pub fn set_settings_key(&mut self, key: u64) {
-        self.settings_key = key;
+        self.ledger.settings_key = key;
     }
 
     pub fn grid(&self) -> &Grid {
@@ -1019,26 +786,38 @@ impl Model {
     }
 
     pub fn params(&self) -> &Params {
-        &self.params
+        &self.setup.params
+    }
+
+    pub fn setup(&self) -> &Setup {
+        &self.setup
+    }
+
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+
+    pub fn ledger(&self) -> &Ledger {
+        &self.ledger
     }
 
     /// The length of a step, in seconds.
     pub fn dt_s(&self) -> f64 {
-        self.dt
+        self.setup.dt
     }
 
     pub fn step_count(&self) -> u64 {
-        self.step
+        self.ledger.step
     }
 
     /// The year of the next step, from 0.
     pub fn year(&self) -> u64 {
-        self.step / u64::from(STEPS_PER_YEAR)
+        self.ledger.step / u64::from(STEPS_PER_YEAR)
     }
 
     /// The month of the next step, from 0 to 11.
     pub fn month(&self) -> usize {
-        (self.step % u64::from(STEPS_PER_YEAR)) as usize / STEPS_PER_MONTH as usize
+        self.ledger.month()
     }
 
     /// The V-cycles of the last linear solve.
@@ -1047,23 +826,23 @@ impl Model {
     }
 
     pub fn means(&self) -> &Means {
-        &self.means
+        &self.ledger.means
     }
 
     /// The temperature at sea level of each cell, in K.
     pub fn sea_level_temperature_k(&self) -> &[f64] {
-        &self.temperature
+        &self.state.temperature
     }
 
     /// The temperature of the ground of each land cell and of the surface
     /// of the floes of each sea cell, in K.
     pub fn ground_temperature_k(&self) -> &[f64] {
-        &self.ground
+        &self.state.ground
     }
 
     /// The share of each sea cell under ice.
     pub fn ice_fraction(&self) -> &[f64] {
-        &self.ice_fraction
+        &self.state.ice_fraction
     }
 
     /// The diffusivity of moist static energy of each hemisphere in the
@@ -1074,44 +853,45 @@ impl Model {
 
     /// The thickness of the sea ice of each cell, in m.
     pub fn ice_m(&self) -> &[f64] {
-        &self.ice
+        &self.state.ice
     }
 
     /// The snow of each band of height of each land cell, and the snow on
     /// the floes of each sea cell in its first band, in kg/m².
     pub fn snow_kg(&self) -> &[f64] {
-        &self.snow
+        &self.state.snow
     }
 
     /// The share of each cell under snow or sea ice.
     pub fn ice_cover(&self, out: &mut [f64]) {
         for (i, out) in out.iter_mut().enumerate() {
-            *out = self.cover(i);
+            *out = self.setup.cover(&self.state, i);
         }
     }
 
     /// The mean height of the land of each cell, in m. A sea cell has 0.
     pub fn height_m(&self) -> &[f64] {
-        &self.height_m
+        &self.setup.height_m
     }
 
     pub fn land(&self) -> &[bool] {
-        &self.land
+        &self.setup.land
     }
 
     /// The temperature at the height of each cell, in °C.
     pub fn surface_temperature_c(&self, out: &mut [f64]) {
         for (i, out) in out.iter_mut().enumerate() {
-            *out = self.surface_air_k(i) - 273.15;
+            *out = self.setup.surface_air_k(&self.state, i) - 273.15;
         }
     }
 
     /// The mean of the outgoing infrared over the planet, in W/m².
     pub fn mean_olr(&self) -> f64 {
+        let s = &self.setup;
         let sum: f64 = (0..self.grid.len())
             .map(|i| {
-                let ts = self.temperature[i] - self.lapse * self.height_m[i];
-                self.olr(ts).0 * self.grid.area(i)
+                let ts = self.state.temperature[i] - s.lapse * s.height_m[i];
+                s.olr(ts).0 * self.grid.area(i)
             })
             .sum();
         sum / (4.0 * std::f64::consts::PI)
@@ -1126,20 +906,7 @@ impl Model {
     }
 
     pub fn snapshot(&self) -> RunState {
-        RunState {
-            face_size: self.grid.n(),
-            step: self.step,
-            temperature_k: self.temperature.clone(),
-            ground_k: self.ground.clone(),
-            ice_m: self.ice.clone(),
-            ice_fraction: self.ice_fraction.clone(),
-            snow_kg: self.snow.clone(),
-            means: self.means.clone(),
-            settings_key: self.settings_key,
-            end: self.end,
-            years: self.years.clone(),
-            year_energy: self.year_energy,
-        }
+        RunState::from_parts(self.grid.n(), &self.state, &self.ledger)
     }
 
     /// A run that continues a saved state on `world`.
@@ -1148,46 +915,20 @@ impl Model {
         if n < 2 {
             return Err(format!("A grid of {n} cells is too small."));
         }
-        let mut model = Model::build(world, n, Params::earth());
-        let cells = model.grid.len();
-        let fits = state.temperature_k.len() == cells
-            && state.ground_k.len() == cells
-            && state.ice_m.len() == cells
-            && state.ice_fraction.len() == cells
-            && state.snow_kg.len() == cells * SNOW_BANDS
-            && state.means.outputs() == Output::ALL
-            && state.means.fields().iter().all(|f| f.face_size == n);
-        if !fits {
-            return Err("The saved run does not match its grid.".to_owned());
-        }
-        model.step = state.step;
-        model.temperature = state.temperature_k;
-        model.ground = state.ground_k;
-        model.ice = state.ice_m;
-        model.ice_fraction = state.ice_fraction;
-        model.snow = state.snow_kg;
-        model.means = state.means;
-        model.settings_key = state.settings_key;
-        model.end = state.end;
-        model.years = state.years;
-        model.year_energy = state.year_energy;
-        Ok(model)
+        let grid = Grid::new(n);
+        let (state, ledger) = state.into_parts(grid.len())?;
+        let setup = Setup::new(world, &grid, Params::earth());
+        Ok(Model::build(grid, setup, state, ledger))
     }
 
     /// The bytes that the run allocates on the heap.
     pub fn heap_bytes(&self) -> u64 {
         let f64s = [
-            &self.height_m,
-            &self.temperature,
-            &self.ground,
             &self.ground_a,
             &self.ground_r,
             &self.ground_f,
-            &self.ice,
-            &self.ice_fraction,
             &self.lead_q,
             &self.lead_dq,
-            &self.snow,
             &self.sun,
             &self.h,
             &self.dh,
@@ -1201,97 +942,13 @@ impl Model {
         .iter()
         .map(|v| v.capacity())
         .sum::<usize>();
-        let bands = (self.band_height_m.capacity() + self.band_relief_m.capacity())
-            * size_of::<[f64; SNOW_BANDS]>();
-        let own = f64s * 8
-            + bands
-            + self.land.capacity()
-            + self.water.capacity() * size_of::<Water>()
-            + self.years.capacity() * size_of::<YearSummary>();
+        let own = f64s * 8 + self.water.capacity() * size_of::<Water>();
         own as u64
+            + self.setup.heap_bytes()
+            + self.state.heap_bytes()
+            + self.ledger.heap_bytes()
             + self.grid.heap_bytes()
             + self.solver.heap_bytes()
             + self.ocean.heap_bytes()
-            + self.means.heap_bytes()
     }
-}
-
-/// True for each cell of `grid` that is land in `world`.
-pub fn land_cells(world: &World, grid: &Grid) -> Vec<bool> {
-    sample_terrain(world, grid).land
-}
-
-/// The land of each cell, the mean height of its land, and the bands of
-/// height of its land, from the terrain texels in the cell.
-struct CellTerrain {
-    land: Vec<bool>,
-    height_m: Vec<f64>,
-    band_height_m: Vec<[f64; SNOW_BANDS]>,
-    band_relief_m: Vec<[f64; SNOW_BANDS]>,
-}
-
-/// A cell is land if half of its texels or more are at or above the sea
-/// level. Each band is a quarter of the land texels of the cell, from the
-/// lowest to the highest.
-fn sample_terrain(world: &World, grid: &Grid) -> CellTerrain {
-    let terrain = &world.terrain;
-    let big = terrain.heights.face_size();
-    let n = grid.n();
-    let sea = terrain.level(terrain.sea_level_m);
-    let mut out = CellTerrain {
-        land: Vec::with_capacity(grid.len()),
-        height_m: Vec::with_capacity(grid.len()),
-        band_height_m: Vec::with_capacity(grid.len()),
-        band_relief_m: Vec::with_capacity(grid.len()),
-    };
-    let span = |c: usize| {
-        let lo = c * big / n;
-        (lo, ((c + 1) * big / n).max(lo + 1))
-    };
-    let mut texels = Vec::new();
-    let mut meters = Vec::new();
-    for face in 0..FACES {
-        for y in 0..n {
-            for x in 0..n {
-                let (x0, x1) = span(x);
-                let (y0, y1) = span(y);
-                texels.clear();
-                terrain
-                    .heights
-                    .read_rect(face, TexelRect { x0, y0, x1, y1 }, &mut texels);
-                meters.clear();
-                meters.extend(
-                    texels
-                        .iter()
-                        .filter(|&&l| l >= sea)
-                        .map(|&l| terrain.meters(l) - terrain.sea_level_m),
-                );
-                let is_land = 2 * meters.len() >= texels.len();
-                let mut heights = [0.0; SNOW_BANDS];
-                let mut reliefs = [0.0; SNOW_BANDS];
-                let mut mean = 0.0;
-                if is_land {
-                    meters.sort_by(f64::total_cmp);
-                    let k = meters.len();
-                    mean = meters.iter().sum::<f64>() / k as f64;
-                    for b in 0..SNOW_BANDS {
-                        let lo = b * k / SNOW_BANDS;
-                        let hi = ((b + 1) * k / SNOW_BANDS).max(lo + 1).min(k);
-                        let lo = lo.min(hi - 1);
-                        let part = &meters[lo..hi];
-                        let m = part.iter().sum::<f64>() / part.len() as f64;
-                        let v =
-                            part.iter().map(|z| (z - m) * (z - m)).sum::<f64>() / part.len() as f64;
-                        heights[b] = m.max(0.0);
-                        reliefs[b] = v.sqrt();
-                    }
-                }
-                out.land.push(is_land);
-                out.height_m.push(mean.max(0.0));
-                out.band_height_m.push(heights);
-                out.band_relief_m.push(reliefs);
-            }
-        }
-    }
-    out
 }

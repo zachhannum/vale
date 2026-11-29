@@ -184,6 +184,11 @@ impl Grid {
         self.areas[i]
     }
 
+    /// The solid angle of each cell, in steradians.
+    pub fn areas(&self) -> &[f64] {
+        &self.areas
+    }
+
     pub fn edges(&self, i: usize) -> &[Edge; 4] {
         &self.edges[i]
     }
