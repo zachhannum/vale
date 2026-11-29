@@ -249,6 +249,16 @@ fn the_month_bar_picks_one_of_thirteen_maps_and_starts_at_july() {
 }
 
 #[test]
+fn the_overlay_has_the_resolution_of_the_terrain() {
+    let h = harness(sample(Some(zonal_means())));
+    let overlay = h.state().globe.overlay().expect("an overlay");
+    let terrain = h.state().doc.world.terrain.heights.face_size();
+    assert!(terrain > FACE);
+    assert_eq!(overlay.face_size, terrain);
+    assert_eq!(overlay.levels.len(), 6 * terrain * terrain);
+}
+
+#[test]
 fn the_month_bar_works_during_a_run() {
     let mut h = harness(sample(None));
     click(&mut h, RUN_CLIMATE);
@@ -390,8 +400,14 @@ fn a_tap_on_the_globe_places_the_marker_and_the_point_panel_shows_it() {
     let pin = app.explore.pin.expect("a point");
     let marker = card(&h, MARKER).expect("the marker");
     assert!(marker.contains(pos));
+    // The panel shows the temperature at the height of the terrain there.
     let field = app.maps().unwrap().field(Output::Temperature).unwrap();
-    let value = field.get(Period::Month(6)).unwrap()[explore::cell_of(FACE, pin)];
+    let world = &app.doc.world;
+    let lapse = isotherm_sim::Params::earth().lapse(world.planet.gravity);
+    let fine = isotherm_sim::Fine::new(world, &isotherm_sim::Grid::new(FACE), lapse);
+    let value = fine.temperature_at(field.get(Period::Month(6)).unwrap(), pin);
+    let cell = field.get(Period::Month(6)).unwrap()[explore::cell_of(FACE, pin)];
+    assert!((value - cell).abs() > 0.05, "{value} {cell}");
     let texts = painted(&h);
     for text in [PLACE, HEIGHT, "Temperature · Jul"] {
         assert!(texts.iter().any(|t| t == text), "{text}: {texts:?}");

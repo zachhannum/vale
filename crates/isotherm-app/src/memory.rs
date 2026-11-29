@@ -7,7 +7,7 @@ use isotherm_fields::cells;
 use isotherm_gpu::{Gpu, GpuModel};
 use isotherm_sim::memory::{ledger_bytes, model_bytes, setup_bytes, snapshot_bytes};
 use isotherm_sim::ops::Stencil;
-use isotherm_sim::{Grid, Model, STEPS_PER_MONTH, STEPS_PER_YEAR, Stepper};
+use isotherm_sim::{Fine, Grid, Model, STEPS_PER_MONTH, STEPS_PER_YEAR, Stepper};
 use isotherm_world::World;
 pub use vale_shell::memory::{available, set_test_available};
 
@@ -152,26 +152,37 @@ impl Speed {
     }
 }
 
-/// The temperature layer of the globe, with its levels in the main memory
-/// and on the GPU.
-fn overlay_bytes(face_size: usize) -> u64 {
-    cells(face_size) as u64 * 2 * 2
+/// The layer of the globe at the resolution of a terrain of face size
+/// `face_size`, at its peak: the copy of the terrain in the tables of the
+/// fine values, and the levels of the layer on the worker, on the globe, on
+/// their way to the GPU, and on the GPU.
+pub fn layer_bytes(face_size: usize) -> u64 {
+    Fine::terrain_bytes(face_size) + cells(face_size) as u64 * 2 * 4
+}
+
+/// The memory that the system gives a run, from the memory that it gives
+/// the app: `available` or the fixed budget, less the layer of the globe
+/// of a terrain of face size `terrain_face_size`.
+pub fn budget(available: Option<u64>, terrain_face_size: usize) -> Option<u64> {
+    let total = available.unwrap_or(FIXED_BUDGET);
+    Some(total.saturating_sub(layer_bytes(terrain_face_size)))
 }
 
 /// The memory that a run of face size `n` needs at its peak: the model, one
-/// copy of the state during a save, and the temperature layer of the globe.
+/// copy of the state during a save, and the tables of the fine values of
+/// its grid.
 pub fn run_bytes(face_size: usize) -> u64 {
-    model_bytes(face_size) + snapshot_bytes(face_size) + overlay_bytes(face_size)
+    model_bytes(face_size) + snapshot_bytes(face_size) + Fine::grid_bytes(face_size)
 }
 
 /// The memory that a run of face size `n` on the GPU needs at its peak: the
-/// buffers on the GPU, the ledger, the cell areas, and the temperature layer
-/// of the globe, and the larger of one copy of the state during a save and
-/// the tables that the model builds at its start.
+/// buffers on the GPU, the ledger, the cell areas, and the tables of the
+/// fine values of its grid, and the larger of one copy of the state during
+/// a save and the tables that the model builds at its start.
 pub fn gpu_run_bytes(face_size: usize) -> u64 {
     let n = cells(face_size) as u64;
     let kept =
-        GpuModel::bytes(face_size) + ledger_bytes(face_size) + n * 8 + overlay_bytes(face_size);
+        GpuModel::bytes(face_size) + ledger_bytes(face_size) + n * 8 + Fine::grid_bytes(face_size);
     // The grid and its coarse grids, the stencil of one grid, the state in
     // f64, the terrain, and the tables on their way to the GPU.
     let start = n * (Grid::bytes_per_cell() * 4 / 3 + Stencil::BYTES_PER_CELL + 8 * 8 + 208)
@@ -254,7 +265,7 @@ mod tests {
     fn the_memory_of_a_run_is_the_table_of_the_design() {
         // The table "Memory of a run" in `docs/isotherm/DESIGN.md`, in MB of
         // 2^20 bytes.
-        let table = [(32, 13.2), (64, 52.6), (128, 209.8), (256, 838.6)];
+        let table = [(32, 13.2), (64, 52.7), (128, 210.3), (256, 840.5)];
         for (n, mb) in table {
             let got = run_bytes(n) as f64 / f64::from(1 << 20);
             assert!((got - mb).abs() < 0.05, "{n}: {got:.2} MB");
@@ -262,8 +273,18 @@ mod tests {
     }
 
     #[test]
+    fn the_layer_of_the_globe_is_the_size_of_the_design() {
+        // `docs/isotherm/DESIGN.md`: 10 bytes for each texel of the terrain.
+        let mb = |f| layer_bytes(f) as f64 / f64::from(1 << 20);
+        assert!((mb(256) - 3.8).abs() < 0.05, "{}", mb(256));
+        assert!((mb(2048) - 240.0).abs() < 0.05, "{}", mb(2048));
+        let budget = budget(Some(1 << 30), 2048).unwrap();
+        assert_eq!(budget, (1 << 30) - layer_bytes(2048));
+    }
+
+    #[test]
     fn the_memory_of_a_gpu_run_is_the_table_of_the_design() {
-        let table = [(32, 12.0), (64, 47.8), (128, 190.8), (256, 762.3)];
+        let table = [(32, 12.0), (64, 47.9), (128, 191.3), (256, 764.2)];
         for (n, mb) in table {
             let got = gpu_run_bytes(n) as f64 / f64::from(1 << 20);
             assert!((got - mb).abs() < 0.05, "{n}: {got:.2} MB");
