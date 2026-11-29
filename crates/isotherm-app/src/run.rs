@@ -559,6 +559,7 @@ fn spawn(mut model: Model) -> Worker {
 mod tests {
     use super::*;
     use isotherm_world::Planet;
+    use std::time::Duration;
 
     fn world() -> World {
         World::flat("Sim", Planet::earth(), 8)
@@ -582,6 +583,47 @@ mod tests {
         }
         assert_eq!(inline.snapshot().unwrap(), b);
         assert_eq!(b.settings_key, 7);
+    }
+
+    /// Polls `sim` every `interval` until it has `years` finished years.
+    fn poll_years(sim: &mut Simulation, years: usize, interval: Duration) {
+        let start = Instant::now();
+        while sim.years().len() < years {
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "the run is too slow"
+            );
+            std::thread::sleep(interval);
+            sim.frame();
+        }
+    }
+
+    #[test]
+    fn a_worker_steps_with_no_frames() {
+        let mut sim = Simulation::new(&world(), 4, 0, true);
+        sim.resume();
+        sim.frame();
+        let before = sim.step_count();
+        // The run of a year at face size 4 takes a few milliseconds.
+        std::thread::sleep(Duration::from_millis(500));
+        sim.frame();
+        assert!(
+            sim.step_count() >= before + 2 * u64::from(STEPS_PER_MONTH),
+            "{before} {}",
+            sim.step_count()
+        );
+    }
+
+    #[test]
+    fn a_run_gives_the_same_years_at_each_frame_rate() {
+        let world = world();
+        let mut fast = Simulation::new(&world, 4, 0, true);
+        let mut slow = Simulation::new(&world, 4, 0, true);
+        fast.resume();
+        slow.resume();
+        poll_years(&mut fast, 2, Duration::ZERO);
+        poll_years(&mut slow, 2, Duration::from_millis(100));
+        assert_eq!(fast.years()[..2], slow.years()[..2]);
     }
 
     #[test]
