@@ -16,7 +16,10 @@ use super::{Action, AppState, Note, SaveMark, Workspace, globe, is_height, panel
 use crate::globe::Tool;
 use crate::globe::brush::{
     ABYSSAL_RATE_MM, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BRANCHING, CHANNEL_KM, EROSION,
-    FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_SCALE, HOTSPOT_SPEED, NOISE_GRAIN, RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_DEPTH_M, WARP_KM, needs_height, shape_text, HOTSPOT_HEIGHT, MARGIN_SHELF_M, NOISE_M, PLATEAU_HEIGHT, RIDGE_CREST_M, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_HEIGHT_M, STRENGTH_M,
+    FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_SCALE, HOTSPOT_SPEED, NOISE_GRAIN,
+    RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM,
+    SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG,
+    TERRACE_STEP_M, TRENCH_DEPTH_M, WARP_KM, needs_height, shape_text,
 };
 use crate::globe::brush::{BrushSettings, brush_radius};
 use crate::globe::combine::PolygonMode;
@@ -228,7 +231,7 @@ pub const SCULPT_MODES: [(&str, Icon, Mode); 8] = [
     ("Noise", Icon::Noise, Mode::Noise),
 ];
 /// The modes of the Terrain cell.
-pub const TERRAIN_MODES: [(&str, Icon, Mode); 17] = [
+pub const TERRAIN_MODES: [(&str, Icon, Mode); 18] = [
     ("Carve", Icon::Carve, Mode::Carve),
     ("Ridge", Icon::Ridge, Mode::Ridge),
     ("Deposit", Icon::Deposit, Mode::Deposit),
@@ -3069,6 +3072,7 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     }
     if mode == Mode::Trench {
         hint_rows(ui, panels::TRENCH_HINT);
+    }
     if mode == Mode::Scarp {
         hint_rows(ui, panels::SCARP_HINT);
     }
@@ -3467,6 +3471,7 @@ pub(super) fn brush_slider(
                     .step(50.0)
                     .default(defaults.trench_depth_m);
                 set(number, &mut brush.trench_depth_m);
+            }
             Slider::Strength if mode == Mode::Scarp => {
                 let number = meters(brush.scarp_drop_m, SCARP_DROP)
                     .log()

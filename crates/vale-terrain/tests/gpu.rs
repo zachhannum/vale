@@ -9,7 +9,10 @@ use vale_terrain::{
     GpuHeightmap, GpuPyramid, GpuTiles, Heightmap, Hotspot, HotspotLine, HotspotPlan,
     LINE_SEGMENTS, LINE_SPACING, Limits, LinePlan, Margin, MarginStroke, Mode, OuterFlow, Plateau,
     PlateauStroke, Pyramid, RIDGE_SLOTS, RangeLine, RangePlan, RangeSpec, Readback, Ridge,
-    RidgeLine, RidgePlan, SEAMOUNT_SLOTS, STAMP_SLOTS, SeamountStroke, Seamounts, Stamp, StampPlan, TILE_SIZE, TILES_WGSL, TexelRect, Trench, TrenchLine, TrenchMargin, TrenchPlan, TrenchSide, WINDOW_CELLS, Window, WindowHeights, channel_map, pyramid_layout, tiles_layout, window_channels, Scarp, ScarpStroke,
+    RidgeLine, RidgePlan, SEAMOUNT_SLOTS, STAMP_SLOTS, Scarp, ScarpStroke, SeamountStroke,
+    Seamounts, Stamp, StampPlan, TILE_SIZE, TILES_WGSL, TexelRect, Trench, TrenchLine,
+    TrenchMargin, TrenchPlan, TrenchSide, WINDOW_CELLS, Window, WindowHeights, channel_map,
+    pyramid_layout, tiles_layout, window_channels,
 };
 
 /// The largest difference between a GPU level and a CPU level after raise,
@@ -4972,7 +4975,7 @@ fn scarp_run(start: &Heightmap, spec: Scarp, centers: &[V3], radius: f64) -> Aby
     let n = start.face_size();
     let mut cpu = start.snapshot();
     let map = gpu.copy_of(start);
-    let mut stroke = ScarpStroke::new(spec, n);
+    let mut stroke = ScarpStroke::new(spec, n, vale_terrain::Elevation::default());
     map.begin_stroke(&gpu.queue);
     cpu.begin_stroke();
     let mut enc = gpu.encoder();
@@ -5026,7 +5029,7 @@ fn gpu_scarp_matches_cpu_for_one_plan() {
 #[test]
 #[ignore = "gpu"]
 fn gpu_scarp_matches_cpu_for_a_curved_stroke_with_steps_and_scars() {
-    let start = Heightmap::new(1024, vale_terrain::meters_to_level(-2000.0));
+    let start = Heightmap::new(1024, vale_terrain::Elevation::default().level(-2000.0));
     let centers: Vec<V3> = (0..=60)
         .map(|i| {
             let t = f64::from(i) * 3.0_f64.to_radians();

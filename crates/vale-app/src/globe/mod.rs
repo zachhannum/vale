@@ -13,7 +13,11 @@ use vale_store::{
     BlendMode, Hillshade, ImageId, LayerId, LonLat, RasterDisplay, RasterId, Smoothing, Uuid,
 };
 use vale_terrain::{
-    AbyssalStroke, Bands, BasinLine, BasinSpec, ChannelMap, ChannelWindow, Elevation, ErodeBrush, ErodeStep, FACES, Heightmap, HotspotLine, LinePlan, MarginPlan, MarginStroke, Mode, PlateauStroke, Pyramid, Rain, RangeLine, Ridge, RidgeLine, SEA_LEVEL, SeamountStroke, Stamp, TexelRect, Trench, TrenchLine, TrenchSide, Window, WindowHeights, hotspot_window, margin_window, max_level, reduced_cap, reduced_face_size, ScarpStroke, meters_to_level, smoothing_level,
+    AbyssalStroke, Bands, BasinLine, BasinSpec, ChannelMap, ChannelWindow, Elevation, ErodeBrush,
+    ErodeStep, FACES, Heightmap, HotspotLine, LinePlan, MarginPlan, MarginStroke, Mode,
+    PlateauStroke, Pyramid, Rain, RangeLine, Ridge, RidgeLine, SEA_LEVEL, ScarpStroke,
+    SeamountStroke, Stamp, TexelRect, Trench, TrenchLine, TrenchSide, Window, WindowHeights,
+    hotspot_window, margin_window, max_level, reduced_cap, reduced_face_size,
 };
 
 pub mod basin;
@@ -595,7 +599,11 @@ impl SeaStroke {
             }
             Mode::Margin => SeaBrush::Margin(MarginStroke::new(brush.margin_spec(km, seed), n)),
             Mode::Plateau => SeaBrush::Plateau(PlateauStroke::new(brush.plateau_spec(km, seed), n)),
-            Mode::Scarp => SeaBrush::Scarp(ScarpStroke::new(brush.scarp_spec(km, seed), n)),
+            Mode::Scarp => SeaBrush::Scarp(ScarpStroke::new(
+                brush.scarp_spec(km, seed),
+                n,
+                brush.elevation,
+            )),
             _ => return None,
         };
         let eroding = matches!(brush, SeaBrush::Margin(_)) && erosion > 0.0;

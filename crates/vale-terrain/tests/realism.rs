@@ -5,7 +5,14 @@ use std::path::Path;
 
 use vale_terrain::math::{V3, add, angle, cross, lonlat_to_dir, normalize, scale};
 use vale_terrain::{
-    ALEUTIAN_TRENCH, ATLANTIC_RIDGE, AbyssalHills, AbyssalStroke, EPR_RIDGE, Elevation, Erosion, HAWAII, HOTSPOT_HEIGHT_M, HOTSPOT_RADIUS_KM, HOTSPOT_SPEED_MM, Heightmap, Hotspot, HotspotLine, LINE_SPACING, Limits, MANIHIKI, Margin, MarginStroke, Mode, PACIFIC_FLANK, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, Patch, Plateau, PlateauStroke, Rain, Realism, Reference, Ridge, RidgeLine, SeamountStroke, Seamounts, Stamp, Trench, TrenchLine, TrenchMargin, TrenchSide, US_EAST_MARGIN, WindowHeights, erode_hotspot, erode_margin, hotspot_window, margin_window, realism, MANIHIKI_SCARP, PROFILE_STEP_KM, SMOOTHSTEP_10_90, Scarp, ScarpProfile, ScarpReference, ScarpStroke, median, scarp_profile,
+    ALEUTIAN_TRENCH, ATLANTIC_RIDGE, AbyssalHills, AbyssalStroke, EPR_RIDGE, Elevation, Erosion,
+    HAWAII, HOTSPOT_HEIGHT_M, HOTSPOT_RADIUS_KM, HOTSPOT_SPEED_MM, Heightmap, Hotspot, HotspotLine,
+    LINE_SPACING, Limits, MANIHIKI, MANIHIKI_SCARP, Margin, MarginStroke, Mode, PACIFIC_FLANK,
+    PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PROFILE_STEP_KM, Patch, Plateau, PlateauStroke, Rain,
+    Realism, Reference, Ridge, RidgeLine, SMOOTHSTEP_10_90, Scarp, ScarpProfile, ScarpReference,
+    ScarpStroke, SeamountStroke, Seamounts, Stamp, Trench, TrenchLine, TrenchMargin, TrenchSide,
+    US_EAST_MARGIN, WindowHeights, erode_hotspot, erode_margin, hotspot_window, margin_window,
+    median, realism, scarp_profile,
 };
 
 fn meters_level(m: f64) -> u16 {
@@ -1780,7 +1787,7 @@ fn earth_scarp_with_steps(reference: &ScarpReference, steps: u32) -> Painted {
             )
         })
         .collect();
-    let mut stroke = ScarpStroke::new(spec, painted.map.face_size());
+    let mut stroke = ScarpStroke::new(spec, painted.map.face_size(), painted.map.elevation());
     painted.map.begin_stroke();
     for plan in stroke.stamps(&points, SCARP_BRUSH_KM / EARTH_KM, 0.95, 1.0) {
         painted.map.scarp(&plan);
@@ -1802,7 +1809,7 @@ fn scarp_profiles(painted: &Painted, reference: &ScarpReference) -> Vec<ScarpPro
                 .map(|i| {
                     let east = (i as f64 * PROFILE_STEP_KM - SCARP_PROFILE_KM) / EARTH_KM;
                     let d = lonlat_to_dir(east.to_degrees() / lat.cos(), lat.to_degrees());
-                    level_to_meters(painted.map.sample(d))
+                    painted.map.elevation().meters(painted.map.sample(d))
                 })
                 .collect();
             scarp_profile(&z)

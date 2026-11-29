@@ -4460,7 +4460,7 @@ fn a_scarp_shows_while_you_paint_and_one_undo_puts_back_the_ground() {
     // The same part of a stroke with a ceiling below the ground, which
     // changes nothing.
     let brush = &mut h.state_mut().globe.brush;
-    (brush.ceiling_on, brush.ceiling_m) = (true, vale_terrain::ELEV_MIN);
+    (brush.ceiling_on, brush.ceiling_m) = (true, vale_terrain::DEFAULT_ELEV_MIN);
     uplift_part(&mut h, 12);
     let flat = canvas_with_pointer(&mut h);
     assert!(uplift_stroke_end(&mut h) == before);
@@ -4533,7 +4533,7 @@ fn a_scarp_stroke_gives_the_levels_of_the_cpu_stroke() {
     let spec = brush.scarp_spec(globe.world_km, globe.world_seed);
     assert_eq!((spec.seed, spec.steps, spec.scars), (7, 3, true));
     let mut cpu = Heightmap::new(n, globe.map.base());
-    let mut scarp = ScarpStroke::new(spec, n);
+    let mut scarp = ScarpStroke::new(spec, n, cpu.elevation());
     cpu.begin_stroke();
     for s in &stamps {
         let plan = scarp.stamp(s.center, s.radius, s.hardness, s.flow);

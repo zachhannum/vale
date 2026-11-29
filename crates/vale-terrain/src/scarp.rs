@@ -12,11 +12,11 @@
 use std::f64::consts::FRAC_PI_2;
 use std::ops::{Deref, RangeInclusive};
 
+use crate::cube::Elevation;
 use crate::heightmap::{Limits, MAX_BRUSH_RADIUS, falloff, hash};
 use crate::hotspot::place_seed;
 use crate::line::{LinePlan, LinePoint, REACH, StrokeLine, bump, noise1, smoothstep, unit};
 use crate::math::V3;
-use crate::seamount::LEVELS_PER_M;
 
 /// The default drop of a scarp, in meters.
 pub const SCARP_DROP_M: f64 = 2000.0;
@@ -88,6 +88,8 @@ pub struct ScarpPlan {
     pub width: f64,
     /// The seed of the stroke.
     pub seed: u32,
+    /// The elevation range of the heightmap.
+    pub elevation: Elevation,
     pub line: LinePlan,
 }
 
@@ -104,6 +106,7 @@ impl Deref for ScarpPlan {
 pub struct ScarpStroke {
     spec: Scarp,
     face_size: usize,
+    elevation: Elevation,
     line: Option<StrokeLine>,
     hardness: f64,
     seed: u32,
@@ -113,8 +116,8 @@ pub struct ScarpStroke {
 
 impl ScarpStroke {
     /// Starts a stroke on a heightmap with `face_size` texels along one side
-    /// of a face.
-    pub fn new(spec: Scarp, face_size: usize) -> ScarpStroke {
+    /// of a face and the range `elevation`.
+    pub fn new(spec: Scarp, face_size: usize, elevation: Elevation) -> ScarpStroke {
         let clamp = |x: f64, range: RangeInclusive<f64>| x.clamp(*range.start(), *range.end());
         let spec = Scarp {
             drop_m: clamp(spec.drop_m, SCARP_DROP_RANGE),
@@ -126,6 +129,7 @@ impl ScarpStroke {
         ScarpStroke {
             spec,
             face_size,
+            elevation,
             line: None,
             hardness: 0.0,
             seed: spec.seed,
@@ -202,6 +206,7 @@ impl ScarpStroke {
             hardness: self.hardness,
             width,
             seed: self.seed,
+            elevation: self.elevation,
             line: plan,
         }
     }
@@ -215,7 +220,7 @@ impl ScarpPlan {
 
     /// The drop in 16-bit steps.
     pub(crate) fn drop_levels(&self) -> f64 {
-        self.spec.drop_m * LEVELS_PER_M
+        self.spec.drop_m / self.elevation.meters_per_level()
     }
 
     /// The number of slide scars along one brush radius of line, or zero
@@ -336,7 +341,7 @@ impl ScarpPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cube::{FACES, meters_to_level};
+    use crate::cube::{Elevation, FACES};
     use crate::heightmap::Heightmap;
     use crate::math::{angle, lonlat_to_dir};
 
@@ -356,12 +361,12 @@ mod tests {
     }
 
     fn flat(n: usize) -> Heightmap {
-        Heightmap::new(n, meters_to_level(-1000.0))
+        Heightmap::new(n, Elevation::default().level(-1000.0))
     }
 
     /// Paints a stroke through `points` in one undo step.
     fn paint(map: &mut Heightmap, spec: Scarp, points: &[V3], radius: f64, flow: f64) {
-        let mut stroke = ScarpStroke::new(spec, map.face_size());
+        let mut stroke = ScarpStroke::new(spec, map.face_size(), map.elevation());
         map.begin_stroke();
         for &p in points {
             let plan = stroke.stamp(p, radius, 0.5, flow);
@@ -395,7 +400,7 @@ mod tests {
 
     /// The plan of a stroke of two points along the equator.
     fn plan(spec: Scarp) -> ScarpPlan {
-        let mut stroke = ScarpStroke::new(spec, 1024);
+        let mut stroke = ScarpStroke::new(spec, 1024, Elevation::default());
         stroke.stamp(lonlat_to_dir(0.0, 0.0), RADIUS, 0.5, 1.0);
         stroke.stamp(lonlat_to_dir(1.0, 0.0), RADIUS, 0.5, 1.0)
     }
@@ -444,7 +449,7 @@ mod tests {
             assert!(half > 0.6 * drop && half < 0.9 * drop, "{half} of {drop}");
             assert!(wide.change(at(&wide, ur, -2.0 * c)) < 1e-6);
         }
-        let full = 1000.0 * LEVELS_PER_M;
+        let full = 1000.0 / Elevation::default().meters_per_level();
         assert!((mean - full).abs() < 0.2 * full, "a mean drop of {mean}");
         // The width is the brush radius at most.
         let widest = plan(Scarp {
@@ -646,7 +651,8 @@ mod tests {
         back.extend(there.iter().rev().skip(1));
         paint(&mut once, spec, &there, RADIUS, 1.0);
         paint(&mut twice, spec, &back, RADIUS, 1.0);
-        let most = (1.0 + DROP_CHANGE) * spec.drop_m * LEVELS_PER_M + 1.0;
+        let most =
+            (1.0 + DROP_CHANGE) * spec.drop_m / Elevation::default().meters_per_level() + 1.0;
         let lowest = levels(&twice).into_iter().min().unwrap_or(0);
         assert!(base - f64::from(lowest) <= most, "{lowest} below {base}");
         // Away from the turn, the first pass gives each place.

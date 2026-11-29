@@ -228,7 +228,7 @@ impl Icon {
                  M2 20c0 -0.55 0.45 -1 1 -1s1 0.45 1 1s-0.45 1 -1 1s-1 -0.45 -1 -1"
             }
             Icon::Plateau => "M3 5c3-2 6 2 9 0s6-2 9 0M2 20l2-4h2l2-5h8l2 5h2l2 4",
-            Icon::Trench
+            Icon::Trench => "M3 5c3-2 6 2 9 0s6-2 9 0M2 13h6l3 7 3-9 7-2",
             Icon::Scarp => "M2 7h8l1 5h3l1 6h7M18 4v7M16 9l2 2l2-2",
             Icon::More => "",
             Icon::Move => {

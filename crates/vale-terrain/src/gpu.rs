@@ -2134,7 +2134,9 @@ impl GpuHeightmap {
             }
         }
         let limits = plan.spec.limits;
-        self.line_pass(queue, enc, &plan.line, cell, 23, limits, header, None, [0.0; 4])
+        self.line_pass(
+            queue, enc, &plan.line, cell, 23, limits, header, None, [0.0; 4],
+        )
     }
 
     /// Adds a margin stamp to `enc`, with one pass for each face. The
