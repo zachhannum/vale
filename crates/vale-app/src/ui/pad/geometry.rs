@@ -2,8 +2,8 @@
 
 use eframe::egui::{self, CornerRadius, Pos2, Rangef, Rect, pos2, vec2};
 
-use crate::reserved::Regions;
 use vale_shell::compact::{Detents, Form, Frame, SheetInput, SheetLayout, SheetPlaces};
+use vale_shell::reserved::Regions;
 
 pub use vale_shell::compact::{
     BAR_CELL_INSET, BAR_PAD, BAR_TOP_PAD, Bands, CELL_INSET, COLUMN, COLUMN_INSET, DUO_CORNER,

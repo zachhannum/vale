@@ -5175,7 +5175,7 @@ fn draw_wait(
 
 /// Draws the whole UI.
 pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
-    let regions = crate::reserved::Regions {
+    let regions = vale_shell::reserved::Regions {
         camera: state.pad.camera,
         fold: state.pad.fold,
     };
