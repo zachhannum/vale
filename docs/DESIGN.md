@@ -368,11 +368,11 @@ You set the range in the form of a new raster layer. The preset "Height" has the
 The row "Elevation range" of the panel of a height layer opens a page that changes the range. The page has the fields Lowest and Highest, the meters of one level, and a choice of two modes:
 
 - Keep elevations, the default. Each pixel keeps its elevation within half a level, and the app rewrites the stored levels and the base level. A pixel outside the new range gets the nearest end. A tile with no memory keeps no memory. The color stops outside the new range go, and the stop at sea level stays at 0 m.
-- Stretch terrain. The stored levels do not change, so each level gets the elevation of the same place in the new range. The color stops move with the terrain, so each place keeps its color, and a stop is at 0 m.
+- Stretch terrain. The depths scale from the old lowest elevation to the new one, and the heights scale from the old highest elevation to the new one. The coast stays at 0 m, and the app rewrites the stored levels and the base level. The color stops move with the terrain, so each place keeps its color, and the stop at sea level stays at 0 m.
 
-A hint below the choice describes the mode. "Apply range" applies the change, and it is off while the range is not valid or is the range of the layer. The desktop panel of a height layer has the same controls in its section "Elevation range".
+"Apply range" applies the change, and it is off while the range is not valid or is the range of the layer. The desktop panel of a height layer has the same controls in its section "Elevation range".
 
-Each change of the range is one undo step, with the range, the tiles, and the color stops. If the stored tiles of the layer are larger than the undo limit, a change with Keep elevations has no undo step. The page then shows a warning before you apply the change. After a change, the rivers start again, and a running erosion or basin job stops, as after a change of the layer. The change runs on the main thread, so a large layer with Keep elevations takes some time.
+Each change of the range is one undo step, with the range, the tiles, and the color stops. If the stored tiles of the layer are larger than the undo limit, a change has no undo step. The page then shows a warning before you apply the change. After a change, the rivers start again, and a running erosion or basin job stops, as after a change of the layer. The change runs on the main thread, so a large layer takes some time.
 
 ### Brush
 

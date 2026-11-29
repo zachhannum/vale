@@ -2563,15 +2563,21 @@ fn a_range_change_is_one_undo_step_with_the_tiles_and_the_stops() {
     assert_eq!(state.doc.project.raster(id).unwrap().stops, stops);
     state.undo();
 
-    // Stretch terrain: each level stays, and a stop is at 0 m.
+    // Stretch terrain: the levels change, the coast stays at 0 m, and a
+    // stop is at 0 m.
     let stretch = vale_terrain::RangeMode::Stretch;
     assert_eq!(state.set_raster_range(id, new, stretch), Ok(true));
     assert_eq!(record_range(&state, id), (-6000.0, 6000.0));
-    assert_eq!(layer_texels(&state, id), old_texels);
+    let stretched = layer_texels(&state, id);
+    assert_ne!(stretched, old_texels);
+    for (&a, &b) in old_texels.iter().zip(&stretched) {
+        assert_eq!(old_range.meters(a) < 0.0, new.meters(b) < 0.0);
+    }
     let stops = &state.doc.project.raster(id).unwrap().stops;
     assert!(stops.iter().any(|s| s.value == 0.0));
     state.undo();
     assert_eq!(record_range(&state, id), (-11000.0, 9000.0));
+    assert_eq!(layer_texels(&state, id), old_texels);
     assert_eq!(state.doc.project.raster(id).unwrap().stops, old_stops);
 
     // A range that does not hold sea level changes nothing.

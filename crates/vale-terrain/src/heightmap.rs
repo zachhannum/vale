@@ -427,9 +427,20 @@ pub enum RangeMode {
     /// texel out of the new range gets the nearest end.
     #[default]
     Keep,
-    /// The levels stay, and each level gets the elevation of the same place
-    /// in the new range.
+    /// The depths scale from the old lowest elevation to the new one, and
+    /// the heights scale from the old highest elevation to the new one. The
+    /// coast stays at 0 m.
     Stretch,
+}
+
+/// The elevation `m` of the range `old` in the range `new` with
+/// `RangeMode::Stretch`. Both ranges hold 0 m.
+fn stretch(old: Elevation, new: Elevation, m: f64) -> f64 {
+    if m < 0.0 {
+        m * new.min / old.min
+    } else {
+        m * new.max / old.max
+    }
 }
 
 /// One undo or redo step: the base level and the tiles that one stroke
@@ -784,10 +795,10 @@ impl Heightmap {
         }
     }
 
-    /// Sets the elevation range, and the color stops follow it. With
-    /// `RangeMode::Keep`, each tile with memory and the base level take the
-    /// level of the same elevation in the new range, and the changed tiles
-    /// are marked as changed and dirty. A tile with no memory stays so.
+    /// Sets the elevation range, and the color stops follow it. Each tile
+    /// with memory and the base level take their new levels from the mode,
+    /// and the changed tiles are marked as changed and dirty. A tile with no
+    /// memory stays so.
     ///
     /// Call it on the full heightmap and not during a stroke. The undo and
     /// redo steps go, because their levels are in the old range. A snapshot
@@ -810,11 +821,17 @@ impl Heightmap {
         self.stroke = None;
         self.undo.clear();
         self.redo.clear();
-        if mode == RangeMode::Stretch || old == elevation {
+        if old == elevation {
             return Some(false);
         }
         let table: Vec<u16> = (0..=u16::MAX)
-            .map(|level| elevation.level(old.meters(level)))
+            .map(|level| {
+                let m = old.meters(level);
+                elevation.level(match mode {
+                    RangeMode::Keep => m,
+                    RangeMode::Stretch => stretch(old, elevation, m),
+                })
+            })
             .collect();
         let mut changed = false;
         let base = table[usize::from(self.base)];
@@ -6142,17 +6159,38 @@ mod tests {
     }
 
     #[test]
-    fn stretch_leaves_each_level() {
+    fn stretch_scales_the_depths_and_the_heights_and_keeps_the_coast() {
         let old = Elevation::default();
         let mut map = Heightmap::with_tile_size(64, 32, old.level(-1000.0));
         map.set(0, 1, 1, old.level(500.0));
         map.set(3, 40, 7, old.level(5900.0));
-        let before = all_levels(&map);
+        map.set(4, 9, 9, old.level(0.0));
+        map.set(5, 2, 3, old.level(-5000.0));
         map.clear_changes();
-        assert_eq!(map.set_range(narrow(), RangeMode::Stretch), Some(false));
-        assert_eq!(all_levels(&map), before);
-        assert_eq!(map.elevation(), narrow());
-        assert!(!map.has_changes());
+        let new = Elevation {
+            min: -11000.0,
+            max: 3000.0,
+        };
+        assert_eq!(map.set_range(new, RangeMode::Stretch), Some(true));
+        assert!(map.has_changes());
+        assert_eq!(map.elevation(), new);
+        let half = new.meters_per_level() / 2.0 + old.meters_per_level();
+        for (face, x, y, m) in [
+            (0, 1, 1, 250.0),
+            (3, 40, 7, 2950.0),
+            (4, 9, 9, 0.0),
+            (5, 2, 3, -9166.7),
+            (1, 5, 5, -1833.3),
+        ] {
+            let got = new.meters(map.texel(face, x, y));
+            assert!((got - m).abs() < half + 0.1, "{m}: {got}");
+        }
+        // Land stays land, and sea stays sea.
+        for level in [old.sea_level() - 1, old.sea_level(), old.sea_level() + 1] {
+            let m = old.meters(level);
+            let n = stretch(old, new, m);
+            assert_eq!(m < 0.0, n < 0.0, "{m}");
+        }
         assert_eq!(
             map.set_range(
                 Elevation {

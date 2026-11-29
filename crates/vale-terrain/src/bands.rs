@@ -1007,16 +1007,24 @@ impl Bands {
     }
 
     /// The bands of a new range from `min` to `max` where each stop moves
-    /// with the range, so each level keeps its color. Then with a sea split,
-    /// a stop is at sea level: the nearest stop less than `MIN_BAND` from it
-    /// moves there, or a new stop splits the band there. Two stops that come
-    /// closer than `MIN_BAND` join their bands. Returns `None` if the range is
-    /// empty or not finite.
+    /// with the terrain of `RangeMode::Stretch`, so each place keeps its
+    /// color. The stops below sea level scale from the old `min` to the new
+    /// one, and the stops above it scale from the old `max` to the new one.
+    /// If a range does not hold sea level, the stops move with the whole
+    /// range, and with a sea split, a stop is at sea level: the nearest stop
+    /// less than `MIN_BAND` from it moves there, or a new stop splits the
+    /// band there. Two stops that come closer than `MIN_BAND` join their
+    /// bands. Returns `None` if the range is empty or not finite.
     pub fn with_range_stretched(&self, min: f64, max: f64) -> Option<Bands> {
         if !(min.is_finite() && max.is_finite() && min < max) {
             return None;
         }
-        let map = |v: f64| min + (v - self.min) * (max - min) / (self.max - self.min);
+        let holds_sea = |lo: f64, hi: f64| lo < SEA_LEVEL && SEA_LEVEL < hi;
+        let map = |v: f64| match holds_sea(self.min, self.max) && holds_sea(min, max) {
+            true if v < SEA_LEVEL => v * min / self.min,
+            true => v * max / self.max,
+            false => min + (v - self.min) * (max - min) / (self.max - self.min),
+        };
         let inner =
             (1..self.stops.len() - 1).map(|i| (map(self.stops[i].value), self.stops[i].line, i));
         self.rebuilt(min, max, (0, inner.collect()))
@@ -2871,22 +2879,18 @@ mod tests {
     }
 
     #[test]
-    fn with_range_stretched_leaves_a_stop_at_sea_level() {
+    fn with_range_stretched_scales_each_side_of_sea_level() {
         let old = Bands::default();
-        // The stops move up by 3000 m, and a new stop splits the band at
-        // sea level.
-        let up = old.with_range_stretched(-3000.0, 9000.0).unwrap();
-        let mut moved: Vec<f64> = values(&old).iter().map(|v| v + 3000.0).collect();
-        moved.push(SEA_LEVEL);
-        moved.sort_by(f64::total_cmp);
-        moved.dedup();
-        assert_eq!(values(&up), moved);
-        assert_eq!(up.stops()[up.sea().unwrap()].value, SEA_LEVEL);
-        // A stop less than `MIN_BAND` from sea level moves there.
-        let near = old.with_range_stretched(-6001.0, 6000.0).unwrap();
-        assert_eq!(near.stops().len(), old.stops().len());
-        assert_eq!(near.stops()[near.sea().unwrap()].value, SEA_LEVEL);
-        assert_eq!(band_colors(&near), band_colors(&old));
+        // The depths double, the heights halve, and the stop at sea level
+        // stays.
+        let new = old.with_range_stretched(-12000.0, 3000.0).unwrap();
+        let scaled: Vec<f64> = values(&old)
+            .iter()
+            .map(|&v| if v < SEA_LEVEL { v * 2.0 } else { v / 2.0 })
+            .collect();
+        assert_eq!(values(&new), scaled);
+        assert_eq!(new.stops()[new.sea().unwrap()].value, SEA_LEVEL);
+        assert_eq!(band_colors(&new), band_colors(&old));
         // A small range joins the stops that come too close.
         let small = old.with_range_stretched(-100.0, 100.0).unwrap();
         assert!(sorted(&small));
