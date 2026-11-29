@@ -2,7 +2,7 @@
 
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
-use isotherm_app::app::{ALL_WORLDS, WORKSPACE_MENU, Workspace};
+use isotherm_app::app::{ALL_PLACES, WORKSPACE_MENU, WORLDS, Workspace};
 use isotherm_app::headless::harness;
 
 const NAMES: [&str; 5] = ["Terrain", "Planet", "Simulate", "Explore", "Export"];
@@ -14,7 +14,8 @@ fn the_ipad_switch_shows_the_five_workspaces_of_a_world() {
     for name in NAMES {
         harness.get_by_label(name);
     }
-    assert!(harness.query_by_label("Worlds").is_none());
+    // The Worlds button is not a workspace of the switch.
+    assert_eq!(harness.query_all_by_label(WORLDS).count(), 1);
     assert!(harness.query_by_label(WORKSPACE_MENU).is_none());
 }
 
@@ -33,14 +34,14 @@ fn the_start_screen_has_no_workspace_switch() {
             assert!(harness.query_by_label(name).is_none(), "{name} at {size:?}");
         }
         // On the desktop, "All worlds" is the first place of the sidebar.
-        let all = harness.query_all_by_label(ALL_WORLDS).count();
+        let all = harness.query_all_by_label(ALL_PLACES).count();
         let places = usize::from(layout == Layout::Desktop);
         assert_eq!(all, places, "{size:?}");
     }
 }
 
 #[test]
-fn all_worlds_opens_the_start_screen_in_each_layout() {
+fn the_worlds_button_opens_the_start_screen_in_each_layout() {
     for (size, layout) in [
         ((1194.0, 834.0), Layout::Pad),
         ((393.0, 852.0), Layout::Pad),
@@ -49,7 +50,7 @@ fn all_worlds_opens_the_start_screen_in_each_layout() {
         let app = isotherm_app::app::IsothermApp::sample(layout).unwrap();
         let mut harness = isotherm_app::headless::harness_with(size, app);
         harness.run_steps(2);
-        harness.get_by_label(ALL_WORLDS).click();
+        harness.get_by_label(WORLDS).click();
         harness.run_steps(2);
         assert_eq!(harness.state().workspace, Workspace::Worlds, "{size:?}");
     }
@@ -85,7 +86,7 @@ fn the_phone_switch_is_one_menu_button() {
 fn the_worlds_workspace_shows_the_build() {
     let mut harness = harness((1194.0, 834.0));
     harness.run_steps(2);
-    harness.get_by_label(ALL_WORLDS).click();
+    harness.get_by_label(WORLDS).click();
     harness.run_steps(2);
     harness.get_by_label(&isotherm_app::build::label());
 }
@@ -205,7 +206,7 @@ fn the_globe_fills_the_bands_outside_the_safe_area() {
 // The import, the sea level, the views, and the layouts.
 
 use isotherm_app::app::{
-    ATMOSPHERE, BLACK, IMPORT, IsothermApp, LAYERS_HINT, LOCKED, Layout, PROJECTION, SCALE_HINT,
+    ATMOSPHERE, IMPORT, IsothermApp, LAYERS_HINT, LOCKED, LOWEST, Layout, PROJECTION, SCALE_HINT,
     SEA_LEVEL, STAR, Setting, UNDO, preset_name,
 };
 use isotherm_app::globe::WorldView;
@@ -321,7 +322,7 @@ fn an_8_bit_png_asks_for_black_and_white_and_makes_a_world_file() {
     h.run_steps(3);
     h.get_by_label(SCALE_HINT);
     // Black goes up from −8,000 m to −7,900 m.
-    h.get_by_label(&plus_name(BLACK)).click();
+    h.get_by_label(&plus_name(LOWEST)).click();
     h.run_steps(2);
     h.get_by_label("Import").click();
     h.run_steps(2);
@@ -629,5 +630,134 @@ fn each_workspace_draws_in_the_iphone_layout() {
 fn each_workspace_draws_in_split_view_on_the_ipad() {
     for workspace in Workspace::ALL {
         check_layout((678.0, 834.0), Layout::Pad, None, workspace);
+    }
+}
+
+// The world menu.
+
+use egui_kittest::kittest::NodeT;
+use isotherm_app::app::{DUPLICATE, EXPORT, FILE_INFO, RENAME, WORLD_MENU};
+
+/// A world file named Borea in the local folder of `dir`, open in `layout`.
+fn file_world(dir: &std::path::Path, layout: Layout, size: (f32, f32)) -> H {
+    let local = dir.join("local");
+    std::fs::create_dir_all(&local).unwrap();
+    let path = local.join("Borea.gpkg");
+    let world = isotherm_world::World::flat("Borea", isotherm_world::Planet::earth(), 16);
+    isotherm_store::WorldFile::create(&path, &world).unwrap();
+    let mut app = IsothermApp::sample(layout).unwrap();
+    app.folders = Some(isotherm_app::worlds::Folders::new(local, dir.join("state")));
+    app.state_dir = Some(dir.join("state"));
+    app.open_world(&path);
+    let mut h = harness_with(size, app);
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn the_world_menu_holds_rename_duplicate_and_world_file_info() {
+    for (size, layout) in [
+        (PAD, Layout::Pad),
+        (PHONE, Layout::Pad),
+        (DESKTOP, Layout::Desktop),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = file_world(dir.path(), layout, size);
+        h.get_by_label(WORLD_MENU).click();
+        h.run_steps(3);
+        for item in [RENAME, DUPLICATE, FILE_INFO] {
+            assert!(
+                !h.get_by_label(item).accesskit_node().is_disabled(),
+                "{item} at {size:?}"
+            );
+        }
+        assert!(
+            h.get_by_label(EXPORT).accesskit_node().is_disabled(),
+            "{size:?}"
+        );
+    }
+}
+
+#[test]
+fn the_world_menu_is_off_for_the_sample_world() {
+    let mut h = harness(PAD);
+    h.run_steps(2);
+    assert!(h.get_by_label(WORLD_MENU).accesskit_node().is_disabled());
+}
+
+#[test]
+fn rename_and_duplicate_of_the_world_menu_change_the_open_world() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = file_world(dir.path(), Layout::Pad, PAD);
+    h.get_by_label(WORLD_MENU).click();
+    h.run_steps(3);
+    h.get_by_label(RENAME).click();
+    h.run_steps(3);
+    let field = h.get_by_label(isotherm_app::app::NAME);
+    field.focus();
+    field.type_text("Delta");
+    h.run_steps(2);
+    h.get_by_label(isotherm_app::app::RENAME_BUTTON).click();
+    h.run_steps(3);
+    assert_eq!(h.state().doc.world.name, "Delta");
+    h.get_by_label(WORLD_MENU).click();
+    h.run_steps(3);
+    h.get_by_label(DUPLICATE).click();
+    h.run_steps(3);
+    let copy = dir.path().join("local/Delta copy.gpkg");
+    assert_eq!(h.state().doc.path, Some(copy));
+    assert_eq!(h.state().doc.world.name, "Delta copy");
+}
+
+#[test]
+fn world_file_info_shows_the_file_its_folder_size_and_date() {
+    for (size, layout) in [(PAD, Layout::Pad), (DESKTOP, Layout::Desktop)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = file_world(dir.path(), layout, size);
+        h.get_by_label(WORLD_MENU).click();
+        h.run_steps(3);
+        h.get_by_label(FILE_INFO).click();
+        h.run_steps(3);
+        let path = dir.path().join("local/Borea.gpkg");
+        let meta = std::fs::metadata(&path).unwrap();
+        h.get_by_label("Borea.gpkg");
+        h.get_by_label(isotherm_app::worlds::Location::Local.label(false));
+        h.get_by_label(&isotherm_app::app::size_text(meta.len()));
+        h.get_by_label(&isotherm_app::worlds::date_text(meta.modified().unwrap()));
+        if layout == Layout::Desktop {
+            h.get_by_label(&dir.path().join("local").display().to_string());
+        }
+        h.get_by_label(isotherm_app::app::DONE).click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Borea.gpkg").is_none());
+    }
+}
+
+#[test]
+fn the_world_menu_card_and_the_workspace_switch_do_not_overlap() {
+    for name in ["Earth", "A world with a very long name"] {
+        for size in [(678.0, 834.0), PAD, PHONE, DESKTOP] {
+            let layout = match size == DESKTOP {
+                true => Layout::Desktop,
+                false => Layout::Pad,
+            };
+            let mut app = IsothermApp::sample(layout).unwrap();
+            app.doc.world.name = name.to_owned();
+            let mut h = harness_with(size, app);
+            h.run_steps(3);
+            let card = |id: &str| {
+                let cards = &h.state().cards;
+                cards
+                    .iter()
+                    .find(|(n, _)| *n == id)
+                    .map(|(_, r)| *r)
+                    .unwrap()
+            };
+            let (menu, switch) = (card("world-menu-card"), card("workspace-switch"));
+            assert!(
+                !menu.intersects(switch),
+                "{name} at {size:?}: {menu:?} {switch:?}"
+            );
+        }
     }
 }

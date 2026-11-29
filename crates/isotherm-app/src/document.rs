@@ -287,7 +287,7 @@ pub fn file_name(path: &Path) -> String {
 }
 
 /// The name of a world from the file that it comes from.
-fn world_name(path: &Path) -> String {
+pub fn world_name(path: &Path) -> String {
     path.file_stem()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "World".to_owned())

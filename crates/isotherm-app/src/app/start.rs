@@ -110,13 +110,6 @@ impl Sort {
     }
 }
 
-/// The new world form. It has no fields yet.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct NewWorldForm {
-    /// The folder of the new world.
-    pub location: Location,
-}
-
 /// The list of the worlds and the state of the start screen.
 #[derive(Default)]
 pub struct Start {
@@ -219,7 +212,7 @@ impl Start {
     }
 
     /// Opens a dialog. Its field takes the focus.
-    fn ask(&mut self, dialog: Dialog) {
+    pub(super) fn ask(&mut self, dialog: Dialog) {
         self.dialog = Some(dialog);
         self.focus = true;
         self.menu = None;
@@ -328,7 +321,7 @@ impl Look {
 
 /// The font of the UI in the medium weight, or in the light weight before
 /// the medium weight is ready.
-fn medium(ctx: &egui::Context, size: f32) -> FontId {
+pub(super) fn medium(ctx: &egui::Context, size: f32) -> FontId {
     let family = egui::FontFamily::Name("Ubuntu-Medium".into());
     match ctx.fonts(|f| f.families().contains(&family)) {
         true => FontId::new(theme::text(size), family),
@@ -337,12 +330,12 @@ fn medium(ctx: &egui::Context, size: f32) -> FontId {
 }
 
 /// The color of a secondary text.
-fn secondary() -> Color32 {
+pub(super) fn secondary() -> Color32 {
     theme::MUTE.gamma_multiply(0.8)
 }
 
 /// One line of text that ends with "…" if it is wider than `width`.
-fn one_line(
+pub(super) fn one_line(
     ui: &egui::Ui,
     text: &str,
     font: FontId,
@@ -386,7 +379,7 @@ fn capsule_button(
 
 /// A `capsule_button` that fits its text, with its right edge and its
 /// middle at `right`.
-fn button_at(
+pub(super) fn button_at(
     ui: &egui::Ui,
     controls: &mut Controls,
     right: Pos2,
@@ -403,13 +396,13 @@ fn button_at(
 }
 
 /// The colors of a button that is not the main one.
-fn plain() -> (Color32, Color32) {
+pub(super) fn plain() -> (Color32, Color32) {
     (theme::raise(), theme::TEXT)
 }
 
 /// The look of a text field.
 #[derive(Clone, Copy, Default)]
-struct Field<'a> {
+pub(super) struct Field<'a> {
     /// The text of an empty field.
     placeholder: &'a str,
     /// The icon at the left of the text.
@@ -420,7 +413,7 @@ struct Field<'a> {
 
 /// A field for one line of text in `rect`. `focus`: the field takes the
 /// focus, with all of its text selected, so that the first key replaces it.
-fn text_field(
+pub(super) fn text_field(
     ui: &mut egui::Ui,
     controls: &mut Controls,
     rect: Rect,
@@ -492,7 +485,7 @@ fn text_field(
 
 /// A fill over the whole screen in the foreground that takes each touch.
 /// Returns `true` at a tap on the fill.
-fn scrim(ctx: &egui::Context, id: &str, alpha: u8) -> bool {
+pub(super) fn scrim(ctx: &egui::Context, id: &str, alpha: u8) -> bool {
     let screen = ctx.viewport_rect();
     let area = egui::Area::new(egui::Id::new(id))
         .order(egui::Order::Foreground)
@@ -537,7 +530,7 @@ fn long_press(ui: &egui::Ui) -> bool {
 
 /// A part of the screen that has a name for the accessibility tree and
 /// takes no touch.
-fn label_at(ui: &egui::Ui, rect: Rect, name: &str) {
+pub(super) fn label_at(ui: &egui::Ui, rect: Rect, name: &str) {
     let resp = ui.interact(rect, ui.id().with(("label", name)), Sense::hover());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, name));
 }
@@ -584,17 +577,6 @@ impl IsothermApp {
             None => Vec::new(),
         };
         self.start.set_entries(entries);
-    }
-
-    /// Opens the new world form.
-    pub fn new_world_form(&mut self) {
-        self.status = None;
-        let location = self
-            .folders
-            .as_ref()
-            .map(|f| f.choice())
-            .unwrap_or_default();
-        self.new_world = Some(NewWorldForm { location });
     }
 
     /// The start screen of the pad layout in `area`: the header, the cards,

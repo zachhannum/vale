@@ -407,7 +407,7 @@ fn a_tap_on_the_open_world_goes_back_to_its_workspace_and_view() {
     h.state_mut().globe.view = vale_globe::view::GlobeView::centered(150.0, -60.0);
     h.run_steps(2);
     let view = h.state().globe.view;
-    h.get_by_label(isotherm_app::app::ALL_WORLDS).click();
+    h.get_by_label(isotherm_app::app::WORLDS).click();
     h.run_steps(3);
     assert_eq!(h.state().workspace, Workspace::Worlds);
     // The next start opens the world, not the start screen.

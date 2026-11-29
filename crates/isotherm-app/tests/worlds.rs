@@ -25,6 +25,13 @@ fn create(dir: &Path, name: &str) -> PathBuf {
     doc.path.unwrap()
 }
 
+/// Makes a world from the sample world with the new world form.
+fn new_earth(app: &mut IsothermApp) {
+    app.new_world_form();
+    app.new_world_sample();
+    app.create_new_world();
+}
+
 fn has_thumbnail(path: &Path) -> bool {
     isotherm_store::summary(path).unwrap().thumbnail.is_some()
 }
@@ -55,7 +62,7 @@ fn a_new_world_from_the_earth_can_be_made_while_a_world_is_open() {
     let mut app = app_in(dir.path());
     let borea = create(&dir.path().join("local"), "Borea");
     app.open_world(&borea);
-    app.new_world();
+    new_earth(&mut app);
     assert_eq!(app.status, None);
     let earth = dir.path().join("local/Earth.gpkg");
     assert_eq!(app.doc.path, Some(earth.clone()));
@@ -72,7 +79,7 @@ fn a_new_world_in_icloud_drive_has_a_working_copy() {
         .as_mut()
         .unwrap()
         .set_choice(worlds::Location::Cloud);
-    app.new_world();
+    new_earth(&mut app);
     let earth = dir.path().join("cloud/Earth.gpkg");
     assert_eq!(app.doc.path, Some(earth.clone()));
     let work = dir.path().join("state/work/Earth.gpkg");
@@ -89,7 +96,9 @@ fn a_world_from_a_vale_project_opens() {
     let mut app = app_in(dir.path());
     let vale = dir.path().join("Project.gpkg");
     write_vale(&vale);
-    app.new_from_vale(&vale);
+    app.new_world_form();
+    app.new_world_vale(&vale);
+    app.create_new_world();
     assert_eq!(app.status, None);
     assert_eq!(app.doc.world.name, "Aurelia");
     assert_eq!(app.doc.path, Some(dir.path().join("local/Aurelia.gpkg")));

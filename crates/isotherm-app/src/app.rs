@@ -21,15 +21,26 @@ use vale_shell::pad::widgets::{self, Controls, PANEL_ROW};
 use vale_sphere::{ProjectionKind, ProjectionSpec};
 
 mod ask;
+mod new_world;
 mod planet;
 mod start;
+mod world_menu;
 
 pub use ask::{ASK_TEXT, ASK_TITLE, Ask, START_AGAIN};
+pub use new_world::{
+    BACK, CHOOSE_FILE, CREATE_WORLD, EIGHT_BIT, FROM_IMAGE, FROM_SAMPLE, FROM_VALE, HEIGHT_LAYER,
+    HEIGHTS, ImageSource, LOCATION, NEW_WORLD_TITLE, NEXT, NewWorldForm, STEPS_WARNING, Source,
+    Step, ValeSource, land_text,
+};
 pub use planet::*;
 pub use start::{
     ALL_PLACES, CANCEL, DELETE, DELETE_BUTTON, DELETE_TITLE, DUPLICATE, Dialog, IN_ICLOUD, NAME,
-    NEW_WORLD, NewWorldForm, OUT_OF_DATE, PAUSED, RECENT, RENAME, RENAME_BUTTON, RENAME_TITLE,
-    SEARCH, SORT, STABLE, Sort, Start, WORLDS, actions_name, delete_text, open_name,
+    NEW_WORLD, OUT_OF_DATE, PAUSED, RECENT, RENAME, RENAME_BUTTON, RENAME_TITLE, SEARCH, SORT,
+    STABLE, Sort, Start, WORLDS, actions_name, delete_text, open_name,
+};
+pub use world_menu::{
+    DONE, EXPORT, FILE, FILE_INFO, FOLDER, FileInfo, MODIFIED, SIZE, WORLD_MENU, WorldMenu,
+    size_text,
 };
 
 use crate::cli::Args;
@@ -138,8 +149,10 @@ impl Layout {
 pub enum Pick {
     /// A heightmap or a Vale project, for the terrain of the world.
     Import,
+    /// A heightmap image, for a new world.
+    NewImage,
     /// A Vale project, for a new world.
-    ValeProject,
+    NewVale,
 }
 
 /// The step of an import that waits for the user.
@@ -159,18 +172,17 @@ pub enum Pending {
     },
 }
 
-/// The button that goes from an open world to the start screen.
-pub const ALL_WORLDS: &str = "All worlds";
 /// The name of the button of the workspace menu on a compact screen.
 pub const WORKSPACE_MENU: &str = "Workspace";
 pub const IMPORT: &str = "Import heightmap…";
 pub const SEA_LEVEL: &str = "Sea level";
-pub const BLACK: &str = "Black";
-pub const WHITE: &str = "White";
+/// The heights of black and of white in an image.
+pub const LOWEST: &str = "Lowest";
+pub const HIGHEST: &str = "Highest";
 pub const UNDO: &str = "Undo";
 pub const REDO: &str = "Redo";
 pub const PROJECTION: &str = "Projection";
-pub const SCALE_HINT: &str = "Set the heights of black and white.";
+pub const SCALE_HINT: &str = "Set the lowest and the highest height.";
 pub const LAYERS_HINT: &str = "Choose a height layer.";
 pub const TEMPERATURE: &str = "Temperature";
 pub const ICE_COVER: &str = "Ice cover";
@@ -196,6 +208,8 @@ const MONTHS: [&str; 12] = [
 
 /// The file types of an import.
 pub const IMPORT_TYPES: [&str; 4] = ["png", "tif", "tiff", "gpkg"];
+/// The extensions of a heightmap image.
+const IMAGE_TYPES: [&str; 3] = ["png", "tif", "tiff"];
 /// The type of a GeoPackage file for the Files app.
 #[cfg(target_os = "ios")]
 const GEOPACKAGE: &str = "org.opengeospatial.geopackage";
@@ -276,6 +290,8 @@ pub struct IsothermApp {
     pub start: Start,
     /// The new world form, while it is open.
     pub new_world: Option<NewWorldForm>,
+    /// The world menu of the open world.
+    pub world_menu: WorldMenu,
     /// The folder of the resume file. `None`: the next start does not
     /// open this world.
     pub state_dir: Option<PathBuf>,
@@ -389,6 +405,7 @@ impl IsothermApp {
             world_workspace: Workspace::Explore,
             start: Start::default(),
             new_world: None,
+            world_menu: WorldMenu::default(),
             state_dir: None,
             pick: None,
             picking: None,
@@ -790,31 +807,6 @@ impl IsothermApp {
         self.enter();
     }
 
-    /// Makes a new world from the built-in Earth, and opens it.
-    pub fn new_world(&mut self) {
-        self.status = None;
-        match Document::sample() {
-            Ok(doc) => {
-                self.create_world(doc.world);
-                self.enter();
-            }
-            Err(e) => self.status = Some(e),
-        }
-    }
-
-    /// Makes a new world from the first height layer of a Vale project,
-    /// and opens it.
-    pub fn new_from_vale(&mut self, path: &Path) {
-        self.status = None;
-        match document::vale_world(path, None) {
-            Ok(world) => {
-                self.create_world(world);
-                self.enter();
-            }
-            Err(e) => self.status = Some(e),
-        }
-    }
-
     /// Gives a world a new name. The name of the file stays.
     pub fn rename_world(&mut self, path: &Path, name: &str) {
         self.status = None;
@@ -1082,12 +1074,17 @@ impl IsothermApp {
         if self.on_start() {
             self.sort_menu(&ctx, &mut controls, safe);
             self.start_menu(&ctx, &mut controls, safe);
-            self.start_dialog(&ctx, &mut controls, safe);
+            self.world_menu = WorldMenu::default();
         } else {
             self.start.sort_menu = None;
             self.start.menu = None;
-            self.start.dialog = None;
+            self.new_world = None;
+            self.world_menu_list(&ctx, &mut controls, safe);
+            self.file_info_card(&ctx, &mut controls, screen, safe);
         }
+        // Rename… of the world menu uses the dialog of the start screen.
+        self.start_dialog(&ctx, &mut controls, safe);
+        self.new_world_card(&ctx, &mut controls, screen, safe);
         if self.ask.is_some() {
             self.ask_card(&ctx, &mut controls, screen, safe);
         }
@@ -1148,33 +1145,16 @@ impl IsothermApp {
 
         let row = TOUCH + 2.0 * PAD;
         {
+            let y = safe.top() + BAR / 2.0;
+            let buttons = self.desktop_world_buttons(ui, controls, safe.left() + 8.0, y);
             let names = Workspace::SWITCH.map(Workspace::name);
             let width = widgets::segments_width(ui, &names);
-            let switch = Rect::from_center_size(
-                pos2(safe.center().x, safe.top() + BAR / 2.0),
-                vec2(width, row),
-            );
+            // The switch is in the middle, right of the world name.
+            let left = (safe.center().x - width / 2.0).max(buttons + 8.0);
+            let switch = Rect::from_min_size(pos2(left, y - row / 2.0), vec2(width, row));
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(switch));
             self.switch_segments(&mut child, controls);
             self.cards.push(("workspace-switch", switch));
-            let back = Rect::from_min_size(
-                pos2(safe.left() + 8.0, safe.top() + (BAR - TOUCH) / 2.0),
-                vec2(TOUCH, TOUCH),
-            );
-            self.cards.push(("all-worlds", back));
-            if widgets::icon_button_at(
-                ui,
-                controls,
-                back,
-                ALL_WORLDS,
-                Icon::LayoutGrid,
-                false,
-                true,
-            )
-            .clicked()
-            {
-                self.workspace = Workspace::Worlds;
-            }
         }
 
         let body = Rect::from_min_max(
@@ -1245,33 +1225,11 @@ impl IsothermApp {
             return;
         }
         let row = TOUCH + 2.0 * PAD;
-        let back = Rect::from_min_size(pos2(safe.left() + MARGIN, top), vec2(row, row));
-        self.cards.push(("all-worlds", back));
-        widgets::card(
-            &ctx,
-            self.globe.backdrop(),
-            "all-worlds",
-            back,
-            egui::Order::Middle,
-            CornerRadius::same(255),
-            |ui| {
-                let button = Rect::from_center_size(back.center(), vec2(TOUCH, TOUCH));
-                if widgets::icon_button_at(
-                    ui,
-                    controls,
-                    button,
-                    ALL_WORLDS,
-                    Icon::LayoutGrid,
-                    false,
-                    true,
-                )
-                .clicked()
-                {
-                    self.workspace = Workspace::Worlds;
-                }
-            },
-        );
-        let switch = self.switch_rect(ui, safe, class, top);
+        let compact = class == WidthClass::Compact;
+        let width = self.world_card_width(ui, compact);
+        let card = Rect::from_min_size(pos2(safe.left() + MARGIN, top), vec2(width, row));
+        self.world_menu_card(&ctx, controls, card, compact);
+        let switch = self.switch_rect(ui, safe, class, card);
         let backdrop = self.globe.backdrop();
         let current = self.workspace;
         self.cards.push(("workspace-switch", switch));
@@ -1737,10 +1695,18 @@ impl IsothermApp {
         ui.add_space(4.0);
         let text = meters_text(black_m);
         let range = -SCALE_RANGE..=white_m - SCALE_STEP;
-        stepper_row(ui, controls, BLACK, &mut black_m, SCALE_STEP, range, &text);
+        stepper_row(ui, controls, LOWEST, &mut black_m, SCALE_STEP, range, &text);
         let text = meters_text(white_m);
         let range = black_m + SCALE_STEP..=SCALE_RANGE;
-        stepper_row(ui, controls, WHITE, &mut white_m, SCALE_STEP, range, &text);
+        stepper_row(
+            ui,
+            controls,
+            HIGHEST,
+            &mut white_m,
+            SCALE_STEP,
+            range,
+            &text,
+        );
         let (row, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
         let right = pos2(row.right(), row.center().y);
@@ -1912,17 +1878,26 @@ impl IsothermApp {
 
     /// The card of the workspace switch: a segmented list at the middle of
     /// the top row, or a menu button at its left end on a compact screen.
-    fn switch_rect(&self, ui: &egui::Ui, safe: Rect, class: WidthClass, top: f32) -> Rect {
+    /// The place of the workspace switch, right of the world menu card
+    /// `card`.
+    fn switch_rect(&self, ui: &egui::Ui, safe: Rect, class: WidthClass, card: Rect) -> Rect {
         let row = TOUCH + 2.0 * PAD;
+        let top = card.top();
         if class == WidthClass::Compact {
-            // The menu button is right of the button of all worlds.
             let width = widgets::menu_button_width(ui, self.workspace.name());
-            let left = safe.left() + MARGIN + row + 8.0;
-            return Rect::from_min_size(pos2(left, top), vec2(width, row));
+            return Rect::from_min_size(pos2(card.right() + 8.0, top), vec2(width, row));
         }
         let names = Workspace::SWITCH.map(Workspace::name);
         let width = widgets::segments_width(ui, &names);
-        Rect::from_min_size(pos2(safe.center().x - width / 2.0, top), vec2(width, row))
+        let middle = safe.center().x - width / 2.0;
+        let right = safe.right() - MARGIN - width;
+        let left = middle.max(card.right() + 8.0);
+        if left <= right {
+            return Rect::from_min_size(pos2(left, top), vec2(width, row));
+        }
+        // A narrow screen has the switch below the card.
+        let below = pos2(middle.max(safe.left() + MARGIN), card.bottom() + 8.0);
+        Rect::from_min_size(below, vec2(width, row))
     }
 
     /// The menu of the workspaces below the menu button.
@@ -2016,7 +1991,8 @@ impl IsothermApp {
             {
                 let types: &[&str] = match pick {
                     Pick::Import => &["public.png", "public.tiff", GEOPACKAGE],
-                    Pick::ValeProject => &[GEOPACKAGE],
+                    Pick::NewImage => &["public.png", "public.tiff"],
+                    Pick::NewVale => &[GEOPACKAGE],
                 };
                 if picker.pick(types) {
                     self.picking = Some(pick);
@@ -2027,7 +2003,8 @@ impl IsothermApp {
         if let Some(pick) = self.pick.take() {
             let path = match pick {
                 Pick::Import => vale_shell::picker::pick_file("Heightmap", &IMPORT_TYPES),
-                Pick::ValeProject => {
+                Pick::NewImage => vale_shell::picker::pick_file("Heightmap", &IMAGE_TYPES),
+                Pick::NewVale => {
                     vale_shell::picker::pick_file("Vale project", &[worlds::EXTENSION])
                 }
             };
@@ -2041,7 +2018,8 @@ impl IsothermApp {
     pub fn picked_file(&mut self, pick: Pick, path: &Path) {
         match pick {
             Pick::Import => self.import_path(path),
-            Pick::ValeProject => self.new_from_vale(path),
+            Pick::NewImage => self.new_world_image(path),
+            Pick::NewVale => self.new_world_vale(path),
         }
     }
 }
