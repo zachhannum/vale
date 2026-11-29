@@ -525,7 +525,7 @@ fn start_app(dir: &std::path::Path, layout: Layout) -> IsothermApp {
         file.set_thumbnail(&picture).unwrap();
         if run == RunStatus::Paused {
             let key = file.settings_key(8).unwrap();
-            let mut sim = isotherm_app::run::Simulation::new(&world, 8, key, false);
+            let mut sim = isotherm_app::run::Simulation::new(&world, 8, key, false, None);
             file.save_run(&sim.snapshot().unwrap()).unwrap();
         }
         drop(file);
@@ -685,4 +685,43 @@ fn manual_screenshots_of_the_new_world_form() {
             screenshot::save(&mut harness, &format!("file-info-{name}"));
         }
     }
+}
+
+/// The device of the model, one for all tests.
+fn model_gpu() -> &'static isotherm_gpu::Gpu {
+    static GPU: std::sync::OnceLock<isotherm_gpu::Gpu> = std::sync::OnceLock::new();
+    GPU.get_or_init(|| isotherm_gpu::Gpu::new(true).expect("the GPU tests need a wgpu adapter"))
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_gpu_step_has_a_measured_time() {
+    let gpu = model_gpu();
+    let world = isotherm_world::World::flat("Flat", isotherm_world::Planet::earth(), 8);
+    let ms = isotherm_app::memory::measure_gpu_ms_per_step(gpu, &world, 32).expect("a time");
+    assert!(ms > 0.0 && ms.is_finite(), "{ms}");
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_gpu_step_runs_a_month_of_a_simulation() {
+    use isotherm_app::run::Simulation;
+    let gpu = model_gpu();
+    let world = isotherm_world::World::flat("Flat", isotherm_world::Planet::earth(), 8);
+    let month = u64::from(isotherm_sim::STEPS_PER_MONTH);
+    let mut on_gpu = Simulation::new(&world, 32, 0, false, Some(gpu));
+    let mut on_cpu = Simulation::new(&world, 32, 0, false, None);
+    assert!(on_gpu.on_gpu());
+    assert!(!on_cpu.on_gpu());
+    on_gpu.run_steps(month);
+    on_cpu.run_steps(month);
+    assert_eq!(on_gpu.step_count(), month);
+    assert_eq!(on_gpu.step_count(), on_cpu.step_count());
+    assert_eq!(on_gpu.snapshot().unwrap().step, month);
+    // A worker thread steps the GPU model too.
+    let mut worker = on_gpu.threaded();
+    worker.run_steps(month);
+    assert!(worker.on_gpu());
+    assert!(worker.step_count() >= 2 * month);
+    assert_eq!(worker.snapshot().unwrap().step, worker.step_count());
 }

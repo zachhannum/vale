@@ -126,12 +126,14 @@ At the start, the app runs a few steps of the open world at 32 and measures the 
 
 Each grid size has a fixed memory. A unit test counts the bytes that the model allocates at each grid size, and the table gives these counts, in MB of 2²⁰ bytes. The count includes the grid tables, the state, the coarse grids and the work buffers of the solver, the monthly and yearly means of the run and of its last 3 years, one copy of the state while the app saves it, and the temperature layer of the globe.
 
-| Cells on each face | Cells | Memory of a run |
-| --- | --- | --- |
-| 32 | 6,144 | 13.2 MB |
-| 64 | 24,576 | 52.6 MB |
-| 128 | 98,304 | 209.8 MB |
-| 256 | 393,216 | 838.6 MB |
+| Cells on each face | Cells | Memory of a run on the CPU | Memory of a run on the GPU |
+| --- | --- | --- | --- |
+| 32 | 6,144 | 13.2 MB | 12.0 MB |
+| 64 | 24,576 | 52.6 MB | 47.8 MB |
+| 128 | 98,304 | 209.8 MB | 190.8 MB |
+| 256 | 393,216 | 838.6 MB | 762.3 MB |
+
+A run on the GPU keeps its state and the work buffers of the solve on the GPU. On iOS, the memory of the GPU counts against the memory of the app, so the table adds the buffers on the GPU to the main memory of the run. The peak of a run on the GPU is at its start, while it makes the tables of the grids and sends them to the GPU.
 
 At the start, the app reads the memory that the system still gives it. On iOS, this is the value of `os_proc_available_memory`. On other systems, the app uses a fixed budget of 1 GB. The memory of a run fits if the memory of the run, plus 256 MB for the terrain, the globe, and the rest of the app, fits in that memory. The grid of 32 is always offered. The oldest supported iPhone is the iPhone 8, with 2 GB of memory and iOS 16.
 

@@ -8,7 +8,10 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use isotherm_fields::{Field, Means, Output, Period};
-use isotherm_sim::{Grid, Model, RunEnd, RunState, STEPS_PER_MONTH, STEPS_PER_YEAR, YearSummary};
+use isotherm_gpu::{Gpu, GpuModel};
+use isotherm_sim::{
+    Grid, Model, RunEnd, RunState, STEPS_PER_MONTH, STEPS_PER_YEAR, Stepper, YearSummary,
+};
 use isotherm_world::World;
 use vale_shell::files::Files;
 use vale_shell::workcopy::WorkCopy;
@@ -159,13 +162,13 @@ impl Drop for Worker {
 }
 
 enum Engine {
-    Inline(Box<Model>),
+    Inline(Box<dyn Stepper>),
     Worker(Worker),
 }
 
 /// Runs up to `steps` steps, at most to the end of the month, and gives the
 /// report.
-fn advance(model: &mut Model, steps: u64) -> Report {
+fn advance(model: &mut dyn Stepper, steps: u64) -> Report {
     let start = Instant::now();
     let before = model.step_count();
     let per_month = u64::from(STEPS_PER_MONTH);
@@ -197,28 +200,51 @@ pub struct Simulation {
     years: Vec<YearSummary>,
     /// The maps of a year that ended, until the app takes them.
     news: Option<Maps>,
+    on_gpu: bool,
     engine: Engine,
 }
 
 impl Simulation {
     /// A new paused run at face size `face_size`, from the fixed initial
     /// state of the world. `settings_key`: the key of the settings of the
-    /// world. `threaded`: the steps run on a worker thread.
-    pub fn new(world: &World, face_size: usize, settings_key: u64, threaded: bool) -> Simulation {
-        let mut model = Model::new(world, face_size);
+    /// world. `threaded`: the steps run on a worker thread. `gpu`: the
+    /// steps run on this GPU, or on the CPU if the GPU model does not
+    /// start.
+    pub fn new(
+        world: &World,
+        face_size: usize,
+        settings_key: u64,
+        threaded: bool,
+        gpu: Option<&Gpu>,
+    ) -> Simulation {
+        let (mut model, on_gpu): (Box<dyn Stepper>, bool) =
+            match gpu.map(|gpu| GpuModel::new(gpu, world, face_size)) {
+                Some(Ok(model)) => (Box::new(model), true),
+                _ => (Box::new(Model::new(world, face_size)), false),
+            };
         model.set_settings_key(settings_key);
-        Simulation::with_model(model, threaded)
+        Simulation::with_model(model, on_gpu, threaded)
     }
 
-    /// A paused run that continues a saved state.
-    pub fn restore(world: &World, state: RunState, threaded: bool) -> Result<Simulation, String> {
+    /// A paused run that continues a saved state, on `gpu` if it is given
+    /// and the GPU model starts.
+    pub fn restore(
+        world: &World,
+        state: RunState,
+        threaded: bool,
+        gpu: Option<&Gpu>,
+    ) -> Result<Simulation, String> {
+        if let Some(Ok(model)) = gpu.map(|gpu| GpuModel::restore(gpu, world, state.clone())) {
+            return Ok(Simulation::with_model(Box::new(model), true, threaded));
+        }
         Ok(Simulation::with_model(
-            Model::restore(world, state)?,
+            Box::new(Model::restore(world, state)?),
+            false,
             threaded,
         ))
     }
 
-    fn with_model(model: Model, threaded: bool) -> Simulation {
+    fn with_model(model: Box<dyn Stepper>, on_gpu: bool, threaded: bool) -> Simulation {
         let phase = match model.end() {
             Some(RunEnd::Stable) => Phase::Stable,
             Some(RunEnd::Failed) => Phase::Failed,
@@ -227,13 +253,14 @@ impl Simulation {
         let news = Maps::of(model.means(), model.end());
         let sim = Simulation {
             phase,
-            face_size: model.grid().n(),
+            face_size: model.face_size(),
             settings_key: model.settings_key(),
             step: model.step_count(),
             ms_per_step: 0.0,
             years: model.years().to_vec(),
             news,
-            engine: Engine::Inline(Box::new(model)),
+            on_gpu,
+            engine: Engine::Inline(model),
         };
         if threaded { sim.threaded() } else { sim }
     }
@@ -244,6 +271,11 @@ impl Simulation {
 
     pub fn face_size(&self) -> usize {
         self.face_size
+    }
+
+    /// True if the steps run on the GPU.
+    pub fn on_gpu(&self) -> bool {
+        self.on_gpu
     }
 
     /// The key of the settings that the run started with.
@@ -299,7 +331,7 @@ impl Simulation {
         match &mut self.engine {
             Engine::Inline(model) => {
                 if running {
-                    reports.push(advance(model, INLINE_STEPS));
+                    reports.push(advance(model.as_mut(), INLINE_STEPS));
                 }
             }
             Engine::Worker(worker) => loop {
@@ -351,7 +383,7 @@ impl Simulation {
         while self.phase == Phase::Running && self.step < target {
             let left = target - self.step;
             let report = match &mut self.engine {
-                Engine::Inline(model) => Some(advance(model, left)),
+                Engine::Inline(model) => Some(advance(model.as_mut(), left)),
                 Engine::Worker(worker) => {
                     // A worker runs whole months, so it can pass the target.
                     send(worker, Job::Resume);
@@ -378,7 +410,7 @@ impl Simulation {
     pub fn threaded(self) -> Simulation {
         match self.engine {
             Engine::Inline(model) => {
-                let worker = spawn(*model);
+                let worker = spawn(model);
                 if self.phase == Phase::Running {
                     send(&worker, Job::Resume);
                 }
@@ -505,7 +537,7 @@ fn send(worker: &Worker, job: Job) -> bool {
 /// The thread of a run. While the run goes on, it steps with no wait, reads
 /// its jobs between two steps, and sends a report at the end of each month.
 /// It stops at the end of the run.
-fn spawn(mut model: Model) -> Worker {
+fn spawn(mut model: Box<dyn Stepper>) -> Worker {
     let (jobs, inbox) = mpsc::channel::<Job>();
     let (outbox, replies) = mpsc::channel();
     let thread = std::thread::Builder::new()
@@ -535,7 +567,7 @@ fn spawn(mut model: Model) -> Worker {
                     Some(Job::Pause) => resumed = false,
                     Some(Job::Snapshot) => {}
                     None => {
-                        let report = advance(&mut model, 1);
+                        let report = advance(model.as_mut(), 1);
                         month_ms += report.ms_per_step;
                         month_steps += 1;
                         if report.end.is_some() {
@@ -587,7 +619,7 @@ mod tests {
     #[test]
     fn a_worker_and_an_inline_run_give_the_same_state() {
         let world = world();
-        let mut worker = Simulation::new(&world, 4, 7, true);
+        let mut worker = Simulation::new(&world, 4, 7, true, None);
         worker.resume();
         while worker.step_count() < 40 {
             worker.frame();
@@ -597,7 +629,7 @@ mod tests {
         let b = worker.snapshot().unwrap();
         assert_eq!(worker.step_count(), b.step);
         // The worker can pause in the middle of a month.
-        let mut inline = Simulation::new(&world, 4, 7, false);
+        let mut inline = Simulation::new(&world, 4, 7, false, None);
         inline.run_steps(b.step);
         assert_eq!(inline.snapshot().unwrap(), b);
         assert_eq!(b.settings_key, 7);
@@ -618,7 +650,7 @@ mod tests {
 
     #[test]
     fn a_worker_steps_with_no_frames() {
-        let mut sim = Simulation::new(&world(), 4, 0, true);
+        let mut sim = Simulation::new(&world(), 4, 0, true, None);
         sim.resume();
         sim.frame();
         let before = sim.step_count();
@@ -635,8 +667,8 @@ mod tests {
     #[test]
     fn a_run_gives_the_same_years_at_each_frame_rate() {
         let world = world();
-        let mut fast = Simulation::new(&world, 4, 0, true);
-        let mut slow = Simulation::new(&world, 4, 0, true);
+        let mut fast = Simulation::new(&world, 4, 0, true, None);
+        let mut slow = Simulation::new(&world, 4, 0, true, None);
         fast.resume();
         slow.resume();
         poll_years(&mut fast, 2, Duration::ZERO);
@@ -646,7 +678,7 @@ mod tests {
 
     #[test]
     fn a_paused_run_does_not_advance() {
-        let mut sim = Simulation::new(&world(), 4, 0, false);
+        let mut sim = Simulation::new(&world(), 4, 0, false, None);
         sim.frame();
         assert_eq!(sim.step_count(), 0);
         assert_eq!(sim.phase(), Phase::Paused);
@@ -660,7 +692,7 @@ mod tests {
 
     #[test]
     fn the_maps_change_at_the_end_of_each_year() {
-        let mut sim = Simulation::new(&world(), 4, 0, false);
+        let mut sim = Simulation::new(&world(), 4, 0, false, None);
         assert!(sim.take_maps().is_none());
         sim.run_steps(u64::from(STEPS_PER_YEAR) - 1);
         assert!(sim.take_maps().is_none());

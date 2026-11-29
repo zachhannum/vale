@@ -1922,6 +1922,7 @@ dependencies = [
  "egui_kittest",
  "image",
  "isotherm-fields",
+ "isotherm-gpu",
  "isotherm-import",
  "isotherm-sim",
  "isotherm-store",

@@ -1,13 +1,20 @@
 use clap::Parser;
 use isotherm_app::app::IsothermApp;
-use isotherm_app::cli::Args;
+use isotherm_app::cli::{Args, EngineArg};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     let mut app = None;
     if let Some(years) = args.run_years {
         let mut ran = IsothermApp::from_args(&args, None)?;
-        println!("{}", ran.run_years(years, args.grid)?);
+        let gpu = match args.engine {
+            EngineArg::Gpu if !args.score_observations => Some(
+                isotherm_gpu::Gpu::new(true)
+                    .ok_or("The system has no GPU adapter for the model.")?,
+            ),
+            _ => None,
+        };
+        println!("{}", ran.run_years_on(years, args.grid, gpu.as_ref())?);
         if args.score_observations {
             let (report, failures) = ran.score_observations()?;
             println!("{report}");
