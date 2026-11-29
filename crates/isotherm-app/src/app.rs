@@ -8,10 +8,8 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui::{self, Align2, CornerRadius, Rect, Sense, pos2, vec2};
 use isotherm_fields::Period;
-use isotherm_import::vale_project::HeightLayer;
-use isotherm_import::{Samples, Scale};
+use isotherm_world::Planet;
 use isotherm_world::presets::ClimatePreset;
-use isotherm_world::{Planet, Terrain};
 use vale_shell::pad::metrics::{PAD, TOUCH, WidthClass};
 use vale_shell::pad::motion;
 use vale_shell::pad::number::slider_row;
@@ -41,21 +39,22 @@ pub use view_menu::GRATICULE;
 
 pub use new_world::{
     BACK, CHOOSE_FILE, CREATE_WORLD, EIGHT_BIT, FROM_IMAGE, FROM_SAMPLE, FROM_VALE, HEIGHT_LAYER,
-    HEIGHTS, ImageSource, LOCATION, NEW_WORLD_TITLE, NEXT, NewWorldForm, STEPS_WARNING, Source,
-    Step, ValeSource, land_text,
+    HEIGHTS, ImageSource, LOCATION, NEW_WORLD_TITLE, NEXT, NewWorldForm, Purpose, REPLACE,
+    STEPS_WARNING, Source, Step, ValeSource, land_text,
 };
 pub use start::{
     ALL_PLACES, CANCEL, DELETE, DELETE_BUTTON, DELETE_TITLE, DUPLICATE, Dialog, IN_ICLOUD, NAME,
     NEW_WORLD, OUT_OF_DATE, PAUSED, RECENT, RENAME, RENAME_BUTTON, RENAME_TITLE, SEARCH, SORT,
     STABLE, Sort, Start, WORLDS, actions_name, delete_text, open_name,
 };
+pub use terrain_card::{BLACK, SOURCE, WHITE};
 pub use world_menu::{
     DONE, EXPORT, FILE, FILE_INFO, FOLDER, FileInfo, MODIFIED, SIZE, WORLD_MENU, WorldMenu,
     size_text,
 };
 
 use crate::cli::Args;
-use crate::document::{self, Change, Document, Read};
+use crate::document::{Change, Document};
 use crate::explore::{self, Explore, Layer};
 use crate::globe::{Globe, Overlay, WorldView};
 use crate::memory;
@@ -109,23 +108,6 @@ pub enum Pick {
     NewVale,
 }
 
-/// The step of an import that waits for the user.
-pub enum Pending {
-    /// An image with no units, and the heights of black and white.
-    Scale {
-        name: String,
-        samples: Samples,
-        black_m: f64,
-        white_m: f64,
-    },
-    /// A Vale project with more than one height layer.
-    Layers {
-        path: PathBuf,
-        name: String,
-        layers: Vec<HeightLayer>,
-    },
-}
-
 pub const PLANET: &str = "Planet";
 pub const REPLACE_HEIGHTMAP: &str = "Replace heightmap…";
 pub const SEA_LEVEL: &str = "Sea level";
@@ -135,8 +117,6 @@ pub const HIGHEST: &str = "Highest";
 pub const UNDO: &str = "Undo";
 pub const REDO: &str = "Redo";
 pub const PROJECTION: &str = "Projection";
-pub const SCALE_HINT: &str = "Set the lowest and the highest height.";
-pub const LAYERS_HINT: &str = "Choose a height layer.";
 pub const TEMPERATURE: &str = "Temperature";
 pub const ICE_COVER: &str = "Ice cover";
 pub const MONTH: &str = "Month";
@@ -219,8 +199,6 @@ pub struct IsothermApp {
     pub projections: bool,
     pub doc: Document,
     pub globe: Globe,
-    /// The step of an import that waits for the user.
-    pub pending: Option<Pending>,
     /// The last error, as one short sentence.
     pub status: Option<String>,
     /// The sea level at the start of a drag of the slider.
@@ -353,7 +331,6 @@ impl IsothermApp {
             projections: false,
             doc,
             globe,
-            pending: None,
             status: None,
             sea_start: None,
             planet_start: None,
@@ -657,51 +634,6 @@ impl IsothermApp {
         self.globe.flat.zoom = view.flat_zoom;
     }
 
-    /// Reads an import file. A heightmap in meters and a Vale project with
-    /// one height layer go into the world at once. Else the panel asks
-    /// for the rest.
-    pub fn import_path(&mut self, path: &Path) {
-        self.status = None;
-        self.pending = None;
-        match document::read_import(path) {
-            Ok(Read::Terrain { name, terrain }) => self.finish_import(&name, *terrain),
-            Ok(Read::Scale { name, samples }) => {
-                let scale = Scale::default();
-                self.pending = Some(Pending::Scale {
-                    name,
-                    samples,
-                    black_m: scale.black_m,
-                    white_m: scale.white_m,
-                });
-            }
-            Ok(Read::Layers { path, name, layers }) => {
-                self.pending = Some(Pending::Layers { path, name, layers });
-            }
-            Err(e) => self.status = Some(e),
-        }
-    }
-
-    /// Puts an imported terrain in the world, and shows it. With no open
-    /// world file, the import makes a new world file.
-    fn finish_import(&mut self, name: &str, terrain: Terrain) {
-        self.pending = None;
-        if self.doc.file.is_none() {
-            let world = World {
-                name: name.to_owned(),
-                planet: self.doc.world.planet.clone(),
-                terrain,
-            };
-            self.create_world(world);
-            self.save_thumbnail();
-            return;
-        }
-        self.edited();
-        let result = self.doc.import(name, terrain, None);
-        self.globe.set_terrain(&self.doc.world.terrain.heights);
-        self.saved(result);
-        self.save_thumbnail();
-    }
-
     /// Keeps the open world file as the world of the next start.
     pub fn remember(&self) {
         if let (Some(dir), Some(path)) = (&self.state_dir, &self.doc.path) {
@@ -893,7 +825,6 @@ impl IsothermApp {
         self.set_maps(None);
         self.take_maps();
         self.overlay_shown = None;
-        self.pending = None;
         self.explore.pin = None;
     }
 
@@ -1053,10 +984,12 @@ impl IsothermApp {
             self.sort_menu(&ctx, &mut controls, safe);
             self.start_menu(&ctx, &mut controls, safe);
             self.world_menu = WorldMenu::default();
+            self.new_world
+                .take_if(|form| form.purpose == Purpose::Replace);
         } else {
             self.start.sort_menu = None;
             self.start.menu = None;
-            self.new_world = None;
+            self.new_world.take_if(|form| form.purpose == Purpose::New);
             self.world_menu_list(&ctx, &mut controls, safe);
             self.file_info_card(&ctx, &mut controls, screen, safe);
         }
@@ -1666,7 +1599,7 @@ impl IsothermApp {
     /// Uses a file that the file picker gave.
     pub fn picked_file(&mut self, pick: Pick, path: &Path) {
         match pick {
-            Pick::Import => self.import_path(path),
+            Pick::Import => self.replace_heightmap(path),
             Pick::NewImage => self.new_world_image(path),
             Pick::NewVale => self.new_world_vale(path),
         }
@@ -1708,31 +1641,6 @@ fn small_segments_in(
         vec2(width, height),
     );
     widgets::small_segments(ui, controls, rect, labels, active)
-}
-
-/// A button with a text and no fill. Its right edge and its middle are at
-/// `right`.
-fn plain_button(
-    ui: &egui::Ui,
-    controls: &mut Controls,
-    right: egui::Pos2,
-    name: &str,
-) -> egui::Response {
-    let width = widgets::text_width(ui, name, theme::body()) + 36.0;
-    let rect = Rect::from_min_size(
-        pos2(right.x - width, right.y - TOUCH / 2.0),
-        vec2(width, TOUCH),
-    );
-    let resp = widgets::hit(ui, controls, rect, name, Sense::click(), true, None);
-    widgets::fill(ui, rect, &resp, false);
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        name,
-        theme::body(),
-        theme::TEXT,
-    );
-    resp
 }
 
 fn wrapped(ui: &mut egui::Ui, text: &str, font: egui::FontId, color: egui::Color32) {

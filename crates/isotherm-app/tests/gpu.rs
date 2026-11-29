@@ -107,13 +107,15 @@ fn the_imported_world_draws_land_and_sea() {
         dir.path().to_path_buf(),
         dir.path().to_path_buf(),
     ));
-    app.import_path(&png);
-    let Some(isotherm_app::app::Pending::Scale { name, samples, .. }) = app.pending.take() else {
-        panic!("no scale form: {:?}", app.status);
+    app.replace_heightmap(&png);
+    let form = app.new_world.take();
+    let Some(image) = form.as_ref().and_then(|form| form.image()) else {
+        panic!("no heights step: {:?}", app.status);
     };
     let terrain =
-        isotherm_app::document::scale_terrain(&samples, isotherm_import::Scale::default()).unwrap();
-    app.doc.import(&name, terrain, Some(dir.path())).unwrap();
+        isotherm_app::document::scale_terrain(&image.samples, isotherm_import::Scale::default())
+            .unwrap();
+    app.doc.import("Halves", terrain, Some(dir.path())).unwrap();
     app.globe.set_terrain(&app.doc.world.terrain.heights);
     // The globe looks at longitude 0, between the halves.
     app.globe.view = vale_globe::view::GlobeView::centered(0.0, 0.0);

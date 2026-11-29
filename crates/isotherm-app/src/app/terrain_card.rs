@@ -1,40 +1,62 @@
-//! The body of the Terrain section: the sea level, "Replace heightmap…",
-//! and the steps of an import that wait for the user.
+//! The body of the Terrain section: the sea level on the histogram of the
+//! heights, the share of land, the source file, the heights of black and
+//! white, and "Replace heightmap…".
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use eframe::egui::{self, Sense, pos2, vec2};
-use isotherm_import::vale_project::HeightLayer;
-use isotherm_import::{Samples, Scale};
-use vale_shell::pad::number::{slider_row, stepper_row};
+use eframe::egui::{self, Align2, Rect, Sense, pos2, vec2};
+use vale_shell::pad::metrics::PAD;
 use vale_shell::pad::theme;
 use vale_shell::pad::widgets::{self, Controls, PANEL_ROW};
 
-use super::{
-    HIGHEST, IsothermApp, LAYERS_HINT, LOWEST, Pending, Pick, REPLACE_HEIGHTMAP, SCALE_HINT,
-    SCALE_RANGE, SCALE_STEP, SEA_LEVEL, meters_text, plain_button, wrapped,
-};
-use crate::document;
+use super::new_world::{BINS, land_text, paint_histogram, sea_slider};
+use super::start::{label_at, medium, one_line, secondary};
+use super::{IsothermApp, Pick, REPLACE_HEIGHTMAP, SEA_LEVEL, grouped, meters_text, wrapped};
+
+pub const SOURCE: &str = "Source";
+/// The heights of black and of white in the heightmap.
+pub const BLACK: &str = "Black";
+pub const WHITE: &str = "White";
+
+const HISTOGRAM: f32 = 88.0;
+const AXIS: f32 = 18.0;
+/// The largest face that the histogram reads.
+const HISTOGRAM_FACE: usize = 64;
+
+/// What the area at each height and the share of land were made from.
+#[derive(Clone, PartialEq)]
+struct Key {
+    path: Option<PathBuf>,
+    revision: u64,
+    low: f64,
+    high: f64,
+}
+
+/// The area at each height, and the share of land at a sea level.
+#[derive(Clone)]
+struct Cache {
+    key: Key,
+    area: Arc<Vec<f64>>,
+    land: Option<(f64, f64)>,
+}
 
 impl IsothermApp {
-    /// The rows of the Terrain section: "Replace heightmap…" and the sea
-    /// level, or the step of an import that waits for the user.
+    /// The rows of the Terrain section. The replace form covers them while
+    /// it is open.
     pub(super) fn terrain_body(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
-        match self.pending.take() {
-            Some(Pending::Scale {
-                name,
-                samples,
-                black_m,
-                white_m,
-            }) => self.scale_rows(ui, controls, name, samples, black_m, white_m),
-            Some(Pending::Layers { path, name, layers }) => {
-                self.layer_rows(ui, controls, path, name, layers)
+        if !self.replacing() {
+            self.sea_histogram(ui, controls);
+            let terrain = &self.doc.world.terrain;
+            let (low, high) = (terrain.low_m, terrain.high_m);
+            let source = self.doc.terrain_source();
+            if !source.is_empty() {
+                value_row(ui, SOURCE, &source);
             }
-            None => {
-                self.sea_row(ui, controls);
-                if widgets::button_row(ui, controls, REPLACE_HEIGHTMAP, true).clicked() {
-                    self.pick = Some(Pick::Import);
-                }
+            value_row(ui, BLACK, &meters_text(low));
+            value_row(ui, WHITE, &meters_text(high));
+            if widgets::button_row(ui, controls, REPLACE_HEIGHTMAP, true).clicked() {
+                self.pick = Some(Pick::Import);
             }
         }
         if let Some(status) = &self.status {
@@ -44,110 +66,171 @@ impl IsothermApp {
         }
     }
 
-    /// The sea level slider. A drag moves the coast on the globe, and the
-    /// end of the drag is one undo step.
-    pub(super) fn sea_row(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
+    /// The histogram of the area at each height, which is the sea level
+    /// slider, with its axis, and the sea level with the share of land. A
+    /// drag moves the coast on the globe, and the end of the drag is one
+    /// undo step.
+    fn sea_histogram(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
+        let width = ui.available_width();
+        let (block, _) = ui.allocate_exact_size(
+            vec2(width, 8.0 + HISTOGRAM + AXIS + 2.0 + PANEL_ROW),
+            Sense::hover(),
+        );
+        let left = block.left() + PAD;
+        let right = block.right() - PAD;
+        let histogram = Rect::from_min_max(
+            pos2(left, block.top() + 8.0),
+            pos2(right, block.top() + 8.0 + HISTOGRAM),
+        );
+        let axis = Rect::from_min_size(histogram.left_bottom(), vec2(histogram.width(), AXIS));
+        // The text of the sea row lines up with the rows below it.
+        let row = Rect::from_min_max(
+            pos2(left + 4.0, axis.bottom() + 2.0),
+            pos2(right - 4.0, axis.bottom() + 2.0 + PANEL_ROW),
+        );
+
+        let (area, land) = self.terrain_areas(ui);
         let terrain = &self.doc.world.terrain;
+        let (low, high) = (terrain.low_m, terrain.high_m);
         let before = terrain.sea_level_m;
-        let range = terrain.low_m..=terrain.high_m;
-        let mut value = before;
-        let text = meters_text(before);
-        let resp = slider_row(ui, controls, SEA_LEVEL, &mut value, range, &text);
-        if resp.started {
-            self.edited();
-            self.sea_start = Some(before);
-        }
-        if resp.changed && self.sea_start.is_some() {
+        let mut sea = before;
+        let resp = sea_slider(ui, controls, histogram, (low, high), &mut sea);
+        if sea != before {
+            if self.sea_start.is_none() {
+                self.edited();
+                self.sea_start = Some(before);
+            }
             let terrain = &mut self.doc.world.terrain;
-            terrain.sea_level_m = terrain.clamp_sea(value);
+            terrain.sea_level_m = terrain.clamp_sea(sea);
         }
-        if resp.released
-            && let Some(old) = self.sea_start.take()
-        {
+        let held = resp.dragged() || resp.is_pointer_button_down_on();
+        if !held && let Some(old) = self.sea_start.take() {
             let result = self.doc.save_sea_level(old);
             self.saved(result);
             self.save_thumbnail();
         }
-    }
+        let sea = self.doc.world.terrain.sea_level_m;
+        let sea_x = paint_histogram(ui, histogram, &area, (low, high), sea);
 
-    /// The heights of black and white of an image with no units.
-    fn scale_rows(
-        &mut self,
-        ui: &mut egui::Ui,
-        controls: &mut Controls,
-        name: String,
-        samples: Samples,
-        mut black_m: f64,
-        mut white_m: f64,
-    ) {
-        wrapped(ui, SCALE_HINT, theme::hint(), theme::MUTE);
-        ui.add_space(4.0);
-        let text = meters_text(black_m);
-        let range = -SCALE_RANGE..=white_m - SCALE_STEP;
-        stepper_row(ui, controls, LOWEST, &mut black_m, SCALE_STEP, range, &text);
-        let text = meters_text(white_m);
-        let range = black_m + SCALE_STEP..=SCALE_RANGE;
-        stepper_row(
-            ui,
-            controls,
-            HIGHEST,
-            &mut white_m,
-            SCALE_STEP,
-            range,
-            &text,
+        let axis_font = theme::font(11.0);
+        let painter = ui.painter();
+        let y = axis.center().y + 2.0;
+        let low_rect = painter.text(
+            pos2(axis.left(), y),
+            Align2::LEFT_CENTER,
+            grouped(low),
+            axis_font.clone(),
+            secondary(),
         );
-        let (row, _) =
-            ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
-        let right = pos2(row.right(), row.center().y);
-        let import = widgets::accent_button(ui, controls, right, "Import");
-        let right = pos2(import.rect.left() - 8.0, row.center().y);
-        if plain_button(ui, controls, right, "Cancel").clicked() {
-            return;
+        let high_rect = painter.text(
+            pos2(axis.right(), y),
+            Align2::RIGHT_CENTER,
+            meters_text(high),
+            axis_font.clone(),
+            secondary(),
+        );
+        let mid = widgets::text_width(ui, &grouped(sea), axis_font.clone()) / 2.0;
+        if sea_x - mid > low_rect.right() + 6.0 && sea_x + mid < high_rect.left() - 6.0 {
+            painter.text(
+                pos2(sea_x, y),
+                Align2::CENTER_CENTER,
+                grouped(sea),
+                axis_font,
+                secondary(),
+            );
         }
-        if import.clicked() {
-            let scale = Scale { black_m, white_m };
-            match document::scale_terrain(&samples, scale) {
-                Ok(terrain) => self.finish_import(&name, terrain),
-                Err(e) => self.status = Some(e),
-            }
-            return;
+
+        let y = row.center().y;
+        let label = painter.text(
+            pos2(row.left(), y),
+            Align2::LEFT_CENTER,
+            SEA_LEVEL,
+            theme::body(),
+            theme::TEXT,
+        );
+        let value = painter.text(
+            pos2(row.right(), y),
+            Align2::RIGHT_CENTER,
+            meters_text(sea),
+            medium(ui.ctx(), 15.0),
+            theme::TEXT,
+        );
+        let share = land_text(land);
+        let room = value.left() - 12.0 - label.right() - 8.0;
+        if widgets::text_width(ui, &share, theme::body()) <= room {
+            let rect = painter.text(
+                pos2(value.left() - 12.0, y),
+                Align2::RIGHT_CENTER,
+                &share,
+                theme::body(),
+                secondary(),
+            );
+            label_at(ui, rect, &share);
         }
-        self.pending = Some(Pending::Scale {
-            name,
-            samples,
-            black_m,
-            white_m,
-        });
     }
 
-    /// The height layers of a Vale project. A tap on a layer imports it.
-    fn layer_rows(
-        &mut self,
-        ui: &mut egui::Ui,
-        controls: &mut Controls,
-        path: PathBuf,
-        name: String,
-        layers: Vec<HeightLayer>,
-    ) {
-        wrapped(ui, LAYERS_HINT, theme::hint(), theme::MUTE);
-        ui.add_space(4.0);
-        let mut chosen = None;
-        for layer in &layers {
-            let id = format!("Layer {}", layer.name);
-            if widgets::text_row_as(ui, controls, &id, &layer.name, 0.0, false, true).clicked() {
-                chosen = Some(layer.id);
+    /// The share of the area at each height of the terrain, and the share
+    /// of land at its sea level. Both are kept until the terrain or the sea
+    /// level changes.
+    fn terrain_areas(&self, ui: &egui::Ui) -> (Arc<Vec<f64>>, f64) {
+        let terrain = &self.doc.world.terrain;
+        let key = Key {
+            path: self.doc.path.clone(),
+            revision: self.doc.terrain_revision(),
+            low: terrain.low_m,
+            high: terrain.high_m,
+        };
+        let id = egui::Id::new("terrain areas");
+        let cached = ui.data(|data| data.get_temp::<Cache>(id));
+        let mut cache = match cached {
+            Some(cache) if cache.key == key => cache,
+            _ => {
+                let mut area = vale_terrain::level_areas(&terrain.heights, BINS, HISTOGRAM_FACE);
+                let total: f64 = area.iter().sum();
+                if total > 0.0 {
+                    area.iter_mut().for_each(|a| *a /= total);
+                }
+                Cache {
+                    key,
+                    area: Arc::new(area),
+                    land: None,
+                }
             }
-        }
-        if widgets::text_row(ui, controls, "Cancel", 0.0, false, true).clicked() {
-            return;
-        }
-        if let Some(id) = chosen {
-            match document::layer_terrain(&path, id) {
-                Ok(terrain) => self.finish_import(&name, terrain),
-                Err(e) => self.status = Some(e),
+        };
+        let sea = terrain.sea_level_m;
+        let land = match cache.land {
+            Some((at, land)) if at == sea => land,
+            _ => {
+                let land = 1.0 - terrain.sea_fraction();
+                cache.land = Some((sea, land));
+                ui.data_mut(|data| data.insert_temp(id, cache.clone()));
+                land
             }
-            return;
-        }
-        self.pending = Some(Pending::Layers { path, name, layers });
+        };
+        (cache.area, land)
     }
+}
+
+/// A row with a name at the left and a value at the right that a test can
+/// find by its value.
+fn value_row(ui: &mut egui::Ui, name: &str, value: &str) {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let y = row.center().y;
+    let painter = ui.painter();
+    let label = painter.text(
+        pos2(row.left() + PAD + 4.0, y),
+        Align2::LEFT_CENTER,
+        name,
+        theme::body(),
+        theme::TEXT,
+    );
+    let right = row.right() - PAD - 4.0;
+    let width = right - label.right() - 12.0;
+    let galley = one_line(ui, value, theme::body(), secondary(), width);
+    let rect = Rect::from_min_size(
+        pos2(right - galley.size().x, y - galley.size().y / 2.0),
+        galley.size(),
+    );
+    ui.painter().galley(rect.min, galley, secondary());
+    label_at(ui, rect, value);
 }

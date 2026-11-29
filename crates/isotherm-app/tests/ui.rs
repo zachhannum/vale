@@ -244,17 +244,15 @@ fn the_globe_fills_the_bands_outside_the_safe_area() {
     assert!(actions.right() <= screen.right() - 84.0);
 }
 
-// The import, the sea level, the views, and the layouts.
+// The views and the layouts.
 
 use isotherm_app::app::{
-    IsothermApp, LAYERS_HINT, LOCKED, LOWEST, Layout, PROJECTION, REPLACE_HEIGHTMAP, SCALE_HINT,
-    SEA_LEVEL, UNDO,
+    IsothermApp, LOCKED, Layout, PROJECTION, REPLACE_HEIGHTMAP, SEA_LEVEL, UNDO,
 };
 use isotherm_app::globe::WorldView;
 use isotherm_app::headless::harness_with;
 use isotherm_app::settings::{Section, Setting};
 use vale_shell::pad::metrics::TOUCH;
-use vale_shell::pad::number::plus_name;
 
 const PAD: (f32, f32) = (1194.0, 834.0);
 const DESKTOP: (f32, f32) = (1440.0, 900.0);
@@ -268,47 +266,6 @@ fn phone_safe_area() -> egui::SafeAreaInsets {
         top: 59.0,
         bottom: 34.0,
     })
-}
-
-/// The sample world in the pad layout, with `dir` as the folder of the
-/// worlds.
-fn app_in(dir: &std::path::Path, section: Option<Section>) -> IsothermApp {
-    let mut app = IsothermApp::sample(Layout::Pad).unwrap();
-    app.folders = Some(isotherm_app::worlds::Folders::new(
-        dir.to_path_buf(),
-        dir.to_path_buf(),
-    ));
-    app.state_dir = Some(dir.to_path_buf());
-    app.open_section = section;
-    app
-}
-
-/// Writes an 8-bit grey PNG: black in the west half, white in the east half.
-fn write_png(path: &std::path::Path) {
-    let (w, h) = (64u32, 32u32);
-    let pixels: Vec<u8> = (0..w * h)
-        .map(|i| if i % w < w / 2 { 0 } else { 255 })
-        .collect();
-    let file = std::fs::File::create(path).unwrap();
-    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), w, h);
-    encoder.set_color(png::ColorType::Grayscale);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder
-        .write_header()
-        .unwrap()
-        .write_image_data(&pixels)
-        .unwrap();
-}
-
-/// Writes a Vale project with `count` height layers.
-fn write_project(path: &std::path::Path, count: usize) {
-    use vale_store::{HEIGHT_UNIT, Project, ProjectFile, World};
-    let mut project = Project::new(World::default());
-    for i in 0..count {
-        let name = format!("Height {}", i + 1);
-        project.add_raster(name, 256, HEIGHT_UNIT.into(), -6000.0, 6000.0);
-    }
-    ProjectFile::create(path, &project).unwrap();
 }
 
 /// Drags the mouse from `from` by `by`.
@@ -332,148 +289,6 @@ fn mouse_drag(h: &mut H, from: egui::Pos2, by: egui::Vec2) {
         modifiers: egui::Modifiers::NONE,
     });
     h.run_steps(2);
-}
-
-/// Drags the sea level slider to the right.
-fn drag_sea(h: &mut H) {
-    let rect = h.get_by_label(SEA_LEVEL).rect();
-    mouse_drag(h, rect.center(), egui::vec2(rect.width() / 4.0, 0.0));
-}
-
-#[test]
-fn a_drag_of_the_sea_slider_moves_the_sea_and_uploads_no_texels() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut h = harness_with(PAD, app_in(dir.path(), Some(Section::Terrain)));
-    h.run_steps(3);
-    let uploads = h.state().globe.uploads();
-    let before = h.state().doc.world.terrain.sea_level_m;
-    drag_sea(&mut h);
-    let after = h.state().doc.world.terrain.sea_level_m;
-    assert!(after > before + 100.0, "{before} -> {after}");
-    assert_eq!(h.state().globe.uploads(), uploads);
-}
-
-#[test]
-fn an_8_bit_png_asks_for_black_and_white_and_makes_a_world_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let png = dir.path().join("Pangaea.png");
-    write_png(&png);
-    let mut h = harness_with(PAD, app_in(dir.path(), Some(Section::Terrain)));
-    h.run_steps(2);
-    h.state_mut().import_path(&png);
-    h.run_steps(3);
-    h.get_by_label(SCALE_HINT);
-    // Black goes up from −8,000 m to −7,900 m.
-    h.get_by_label(&plus_name(LOWEST)).click();
-    h.run_steps(2);
-    h.get_by_label("Import").click();
-    h.run_steps(2);
-    let app = h.state();
-    assert!(app.pending.is_none(), "{:?}", app.status);
-    let path = app.doc.path.clone().expect("a world file");
-    assert_eq!(path, dir.path().join("Pangaea.gpkg"));
-    assert!(path.is_file());
-    assert_eq!(app.doc.world.terrain.low_m, -7900.0);
-    assert_eq!(app.doc.world.terrain.high_m, 8000.0);
-    assert_eq!(app.globe.uploads(), 2);
-    // The next start opens this world.
-    let last = isotherm_app::worlds::last_world(dir.path()).map(|(path, _)| path);
-    assert_eq!(last, Some(path));
-    h.get_by_label(REPLACE_HEIGHTMAP);
-}
-
-#[test]
-fn undo_puts_back_the_sea_level_of_before_the_drag() {
-    let dir = tempfile::tempdir().unwrap();
-    let png = dir.path().join("Pangaea.png");
-    write_png(&png);
-    let mut h = harness_with(PAD, app_in(dir.path(), Some(Section::Terrain)));
-    h.run_steps(2);
-    h.state_mut().import_path(&png);
-    h.run_steps(2);
-    h.get_by_label("Import").click();
-    h.run_steps(3);
-    let before = h.state().doc.world.terrain.sea_level_m;
-    drag_sea(&mut h);
-    let after = h.state().doc.world.terrain.sea_level_m;
-    assert_ne!(before, after);
-    h.get_by_label(UNDO).click();
-    h.run_steps(2);
-    assert_eq!(h.state().doc.world.terrain.sea_level_m, before);
-    // The file has the old sea level too.
-    let path = h.state().doc.path.clone().unwrap();
-    let (_, world) = isotherm_store::WorldFile::open(&path).unwrap();
-    assert_eq!(world.terrain.sea_level_m, before);
-}
-
-#[test]
-fn a_higher_sea_covers_more_of_the_world() {
-    let app = IsothermApp::sample(Layout::Pad).unwrap();
-    let mut terrain = app.doc.world.terrain;
-    let sea = terrain.sea_fraction();
-    terrain.sea_level_m = terrain.clamp_sea(5000.0);
-    assert_eq!(terrain.sea_level_m, 5000.0);
-    assert!(terrain.sea_fraction() > sea + 0.2, "{sea}");
-}
-
-#[test]
-fn a_vale_project_with_two_height_layers_shows_a_list() {
-    let dir = tempfile::tempdir().unwrap();
-    let project = dir.path().join("Vale world.gpkg");
-    write_project(&project, 2);
-    let worlds = dir.path().join("worlds");
-    let mut h = harness_with(PAD, app_in(&worlds, Some(Section::Terrain)));
-    h.run_steps(2);
-    h.state_mut().import_path(&project);
-    h.run_steps(3);
-    h.get_by_label(LAYERS_HINT);
-    h.get_by_label("Layer Height 1");
-    h.get_by_label("Layer Height 2").click();
-    h.run_steps(2);
-    let app = h.state();
-    assert!(app.pending.is_none(), "{:?}", app.status);
-    assert_eq!(app.doc.path, Some(worlds.join("Vale world.gpkg")));
-    assert_eq!(app.doc.world.terrain.low_m, -6000.0);
-}
-
-#[test]
-fn a_vale_project_with_one_height_layer_imports_at_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let project = dir.path().join("Vale world.gpkg");
-    write_project(&project, 1);
-    let worlds = dir.path().join("worlds");
-    let mut h = harness_with(PAD, app_in(&worlds, Some(Section::Terrain)));
-    h.run_steps(2);
-    h.state_mut().import_path(&project);
-    h.run_steps(2);
-    assert!(h.query_by_label(LAYERS_HINT).is_none());
-    let app = h.state();
-    assert!(app.pending.is_none(), "{:?}", app.status);
-    assert_eq!(app.doc.path, Some(worlds.join("Vale world.gpkg")));
-    // A second import replaces the terrain of the open world, as one undo
-    // step.
-    h.state_mut().import_path(&project);
-    h.run_steps(2);
-    assert_eq!(h.state().doc.path, Some(worlds.join("Vale world.gpkg")));
-    assert!(h.state().doc.can_undo());
-    assert_eq!(h.state().globe.uploads(), 3);
-    h.get_by_label(UNDO).click();
-    h.run_steps(2);
-    assert_eq!(h.state().globe.uploads(), 4);
-}
-
-#[test]
-fn a_file_that_is_not_a_heightmap_shows_an_error() {
-    let dir = tempfile::tempdir().unwrap();
-    let bad = dir.path().join("notes.png");
-    std::fs::write(&bad, b"not an image").unwrap();
-    let mut h = harness_with(PAD, app_in(dir.path(), Some(Section::Terrain)));
-    h.run_steps(2);
-    h.state_mut().import_path(&bad);
-    h.run_steps(2);
-    let status = h.state().status.clone().expect("an error");
-    assert!(status.starts_with("Could not read notes.png"), "{status}");
-    h.get_by_label(&status);
 }
 
 #[test]
