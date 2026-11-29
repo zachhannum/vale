@@ -232,6 +232,17 @@ jobs:
             --version "${{ steps.version.outputs.version }}" --build "${{ steps.version.outputs.build }}" \
             --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 
+      # The distribution logs of Xcode give the reason of a failed export.
+      - name: Collect the distribution logs
+        if: failure() && env.ASC_KEY_P8 != ''
+        run: |
+          mkdir -p "$RUNNER_TEMP/export"
+          find "${TMPDIR:-/tmp}" -maxdepth 1 -name '*.xcdistributionlogs' -exec cp -R {} "$RUNNER_TEMP/export/" \;
+          # The logs hold the bearer tokens of the API key, and the artifact is public.
+          find "$RUNNER_TEMP/export" -type f -name '*.log' \
+            -exec sed -E -i '' 's/eyJ[A-Za-z0-9_.-]+/<token>/g' {} +
+          if grep -rq 'eyJ' "$RUNNER_TEMP/export"; then rm -rf "${RUNNER_TEMP:?}/export"; fi
+
       - name: Keep the logs of a failed upload
         if: failure() && env.ASC_KEY_P8 != ''
         uses: actions/upload-artifact@v4
@@ -239,6 +250,7 @@ jobs:
           name: testflight-logs-${{ inputs.app }}
           path: ${{ runner.temp }}/export
           if-no-files-found: ignore
+          retention-days: 3
 
       - name: Delete the key
         if: always()

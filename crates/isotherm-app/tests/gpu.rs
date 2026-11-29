@@ -4,10 +4,12 @@ mod screenshot;
 mod zonal;
 
 use eframe::egui;
+use egui_kittest::kittest::Queryable;
 use isotherm_app::app::{IsothermApp, Layout, Workspace};
 use isotherm_app::explore::Layer;
 use isotherm_app::globe::WorldView;
 use isotherm_app::headless::{PIXELS_PER_POINT, gpu_harness, gpu_harness_with};
+use isotherm_store::RunStatus;
 use vale_shell::pad::theme;
 use vale_terrain::math::lonlat_to_dir;
 
@@ -100,7 +102,10 @@ fn the_imported_world_draws_land_and_sea() {
     let png = dir.path().join("Halves.png");
     write_png(&png);
     let mut app = IsothermApp::sample(Layout::Pad).unwrap();
-    app.data_dir = Some(dir.path().to_path_buf());
+    app.folders = Some(isotherm_app::worlds::Folders::new(
+        dir.path().to_path_buf(),
+        dir.path().to_path_buf(),
+    ));
     app.import_path(&png);
     let Some(isotherm_app::app::Pending::Scale { name, samples, .. }) = app.pending.take() else {
         panic!("no scale form: {:?}", app.status);
@@ -363,5 +368,197 @@ fn manual_screenshots_of_the_question() {
         harness.render().unwrap();
         harness.step();
         screenshot::save(&mut harness, &format!("{name}-ask"));
+    }
+}
+
+/// The worlds of the start screen: the name, the folder, the center of
+/// the picture, and the run state.
+const START_WORLDS: [(&str, &str, (f64, f64), RunStatus); 6] = [
+    ("Earth test", "local", (20.0, 20.0), RunStatus::Stable),
+    ("Kareth", "cloud", (-60.0, 10.0), RunStatus::None),
+    ("Thalassa", "local", (170.0, -10.0), RunStatus::Paused),
+    ("Dune", "cloud", (100.0, 30.0), RunStatus::Stable),
+    ("Umbra", "local", (-150.0, -30.0), RunStatus::OutOfDate),
+    ("Sorrel", "cloud", (60.0, -40.0), RunStatus::None),
+];
+
+/// An app on the start screen with the worlds of `START_WORLDS`, in a
+/// local folder and in iCloud Drive, in `dir`. A paused world has a saved
+/// run. The first world is the newest.
+fn start_app(dir: &std::path::Path, layout: Layout) -> IsothermApp {
+    let mut app = IsothermApp::sample(layout).unwrap();
+    let mut folders = isotherm_app::worlds::Folders::new(dir.join("local"), dir.join("state"));
+    folders.set_cloud(Some(dir.join("cloud")));
+    app.folders = Some(folders);
+    app.state_dir = Some(dir.join("state"));
+    let now = std::time::SystemTime::now();
+    for (i, (name, folder, (lon, lat), run)) in START_WORLDS.into_iter().enumerate() {
+        let folder = dir.join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut world = isotherm_app::document::Document::sample().unwrap().world;
+        world.name = name.to_owned();
+        let view = vale_globe::view::GlobeView::centered(lon, lat);
+        let picture =
+            isotherm_app::thumbnail::render(&world.terrain, &view, isotherm_app::thumbnail::SIZE);
+        let path = folder.join(format!("{name}.gpkg"));
+        let mut file = isotherm_store::WorldFile::create(&path, &world).unwrap();
+        file.set_thumbnail(&picture).unwrap();
+        if run == RunStatus::Paused {
+            let mut sim = isotherm_app::sim::Simulation::new(&world, 8, false);
+            file.save_run(&sim.snapshot().unwrap()).unwrap();
+        }
+        drop(file);
+        let time = now - std::time::Duration::from_secs(60 * i as u64);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+    }
+    app.workspace = Workspace::Worlds;
+    app
+}
+
+/// Gives the worlds of the start screen the run states of `START_WORLDS`.
+/// A world file has no stable and no out of date state yet.
+fn set_run_states(app: &mut IsothermApp) {
+    for entry in &mut app.start.entries {
+        let world = START_WORLDS.iter().find(|w| w.0 == entry.name).unwrap();
+        entry.run = world.3;
+    }
+}
+
+/// Saves a picture of the start screen in the desktop, iPad, and iPhone
+/// layouts, and of the rename dialog on the iPhone, when `VALE_SCREENSHOTS`
+/// is set.
+#[test]
+#[ignore = "gpu"]
+fn manual_screenshots_of_the_start_screen() {
+    let phone = egui::SafeAreaInsets(egui::epaint::MarginF32 {
+        left: 0.0,
+        right: 0.0,
+        top: 59.0,
+        bottom: 34.0,
+    });
+    let layouts = [
+        ("desktop", (1440.0, 900.0), Layout::Desktop, None),
+        ("pad", (1194.0, 834.0), Layout::Pad, None),
+        ("phone", (393.0, 852.0), Layout::Pad, Some(phone)),
+    ];
+    for (name, size, layout, safe_area) in layouts {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = start_app(dir.path(), layout);
+        app.safe_area = safe_area;
+        let mut harness = gpu_harness_with(size, app);
+        harness.run_steps(2);
+        if name == "desktop" {
+            // The open world has an outline.
+            let path = dir.path().join("local/Earth test.gpkg");
+            harness.state_mut().open_world(&path);
+            harness.state_mut().workspace = Workspace::Worlds;
+            harness.run_steps(2);
+        }
+        set_run_states(harness.state_mut());
+        harness.run_steps(4);
+        harness.render().unwrap();
+        harness.step();
+        screenshot::save(&mut harness, &format!("start-{name}"));
+        if name == "phone" {
+            let path = harness.state().start.entries[0].path.clone();
+            let world = harness.state().start.entries[0].name.clone();
+            harness.state_mut().start.dialog =
+                Some(isotherm_app::app::Dialog::Rename { path, name: world });
+            harness.run_steps(20);
+            screenshot::save(&mut harness, "start-phone-rename");
+        }
+    }
+}
+
+/// Writes the sample Earth as an 8-bit grey PNG, from its lowest to its
+/// highest level.
+fn write_earth_8_bit(path: &std::path::Path) {
+    let earth = concat!(env!("CARGO_MANIFEST_DIR"), "/data/earth.png");
+    let grey = image::open(earth).unwrap().to_luma16();
+    let low = grey.pixels().map(|p| p.0[0]).min().unwrap();
+    let high = grey.pixels().map(|p| p.0[0]).max().unwrap().max(low + 1);
+    let span = f64::from(high - low);
+    let small = image::GrayImage::from_fn(grey.width(), grey.height(), |x, y| {
+        let level = f64::from(grey.get_pixel(x, y).0[0] - low);
+        image::Luma([(level / span * 255.0).round() as u8])
+    });
+    small.save(path).unwrap();
+}
+
+/// Saves a picture of the heights step of the new world form on the iPad
+/// and the iPhone, and of the world menu on the iPad, when
+/// `VALE_SCREENSHOTS` is set.
+#[test]
+#[ignore = "gpu"]
+fn manual_screenshots_of_the_new_world_form() {
+    let inset = |top: f32, bottom: f32| {
+        Some(egui::SafeAreaInsets(egui::epaint::MarginF32 {
+            left: 0.0,
+            right: 0.0,
+            top,
+            bottom,
+        }))
+    };
+    let layouts = [
+        ("pad", (1194.0, 834.0), Layout::Pad, None),
+        ("phone", (393.0, 852.0), Layout::Pad, inset(59.0, 34.0)),
+        (
+            "short-phone",
+            (360.0, 640.0),
+            Layout::Pad,
+            inset(40.0, 20.0),
+        ),
+        ("desktop", (1440.0, 900.0), Layout::Desktop, None),
+    ];
+    for (name, size, layout, safe_area) in layouts {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("earth_relief.png");
+        write_earth_8_bit(&png);
+        let mut app = start_app(dir.path(), layout);
+        app.safe_area = safe_area;
+        let mut harness = gpu_harness_with(size, app);
+        harness.run_steps(2);
+        set_run_states(harness.state_mut());
+        harness.state_mut().new_world_form();
+        let pick = isotherm_app::app::Pick::NewImage;
+        harness.state_mut().picked_file(pick, &png);
+        harness.run_steps(30);
+        screenshot::save(&mut harness, &format!("new-world-{name}"));
+        harness.state_mut().new_world = None;
+        harness.state_mut().new_world_form();
+        harness.run_steps(30);
+        screenshot::save(&mut harness, &format!("new-world-source-{name}"));
+        if name.ends_with("phone") {
+            let error = "Could not read Naos.gpkg: the file is not a PNG, TIFF, or PSD \
+                image, and it is not a Vale project. Choose a heightmap image or a Vale \
+                project, and try again.";
+            harness.state_mut().new_world.as_mut().unwrap().error = Some(error.to_owned());
+            harness.run_steps(30);
+            screenshot::save(&mut harness, &format!("new-world-error-{name}"));
+            harness.state_mut().new_world.as_mut().unwrap().error = None;
+        }
+        harness.state_mut().new_world_sample();
+        harness.run_steps(30);
+        screenshot::save(&mut harness, &format!("new-world-name-{name}"));
+        if !name.ends_with("phone") {
+            // The world menu of an open world.
+            harness.state_mut().new_world = None;
+            let path = dir.path().join("local/Earth test.gpkg");
+            harness.state_mut().open_world(&path);
+            harness.run_steps(4);
+            let menu = harness.get_by_label(isotherm_app::app::WORLD_MENU).rect();
+            harness.state_mut().world_menu.open = Some(menu);
+            harness.run_steps(30);
+            screenshot::save(&mut harness, &format!("world-menu-{name}"));
+            harness.state_mut().world_menu.open = None;
+            harness.state_mut().world_menu.info = true;
+            harness.run_steps(30);
+            screenshot::save(&mut harness, &format!("file-info-{name}"));
+        }
     }
 }

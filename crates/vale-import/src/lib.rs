@@ -13,12 +13,30 @@ use std::path::PathBuf;
 /// An import failure.
 #[derive(Debug)]
 pub enum ImportError {
-    Io { path: PathBuf, message: String },
-    Parse { name: String, message: String },
-    NotGeoJson { name: String },
-    NotRaster { name: String },
-    NotImage { name: String },
-    Empty { name: String },
+    Io {
+        path: PathBuf,
+        message: String,
+    },
+    Parse {
+        name: String,
+        message: String,
+    },
+    NotGeoJson {
+        name: String,
+    },
+    NotRaster {
+        name: String,
+    },
+    NotImage {
+        name: String,
+    },
+    Empty {
+        name: String,
+    },
+    /// A newer version of Vale wrote the project.
+    NewerProject {
+        name: String,
+    },
 }
 
 impl fmt::Display for ImportError {
@@ -34,6 +52,9 @@ impl fmt::Display for ImportError {
                 write!(f, "{name} is not a PNG, TIFF, or PSD image")
             }
             ImportError::Empty { name } => write!(f, "{name} has no usable features"),
+            ImportError::NewerProject { name } => {
+                write!(f, "{name} is from a newer version of Vale")
+            }
         }
     }
 }

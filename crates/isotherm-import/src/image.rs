@@ -34,6 +34,7 @@ pub fn read_image(name: &str, bytes: &[u8]) -> Result<Samples, ImportError> {
         width: image.width,
         height: image.height,
         levels: image.levels,
+        bits: image.bits,
     })
 }
 
@@ -77,6 +78,7 @@ fn read_grey_tiff(name: &str, bytes: &[u8]) -> Result<Option<Samples>, ImportErr
                 width,
                 height,
                 levels,
+                bits: 8,
             }));
         }
         DecodingResult::U16(levels) if offset.is_none() && scale.is_none() => {
@@ -84,6 +86,7 @@ fn read_grey_tiff(name: &str, bytes: &[u8]) -> Result<Option<Samples>, ImportErr
                 width,
                 height,
                 levels,
+                bits: 16,
             }));
         }
         DecodingResult::U8(v) => v.into_iter().map(f64::from).collect(),

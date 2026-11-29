@@ -97,6 +97,20 @@ pub(crate) fn write_run(tx: &Transaction, state: &RunState) -> Result<(), StoreE
     Ok(())
 }
 
+/// Whether the file has a run that `read_run` would load.
+pub(crate) fn has_run(conn: &Connection) -> Result<bool, StoreError> {
+    let head: Option<(u32, u32)> = conn
+        .query_row(
+            "SELECT steps_per_year, model_version FROM isotherm_run",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(head.is_some_and(|(steps_per_year, version)| {
+        version == MODEL_VERSION && steps_per_year == STEPS_PER_YEAR
+    }))
+}
+
 /// The run of the file. `None`: the file has no run, or a run of another
 /// version of the model or of another year length.
 pub(crate) fn read_run(conn: &Connection) -> Result<Option<RunState>, StoreError> {

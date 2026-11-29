@@ -21,8 +21,9 @@ fn slider() -> Harness<'static, State> {
         value: 0.5,
         ..State::default()
     };
+    // The room below the row takes a drag away from the track.
     Harness::builder()
-        .with_size(vec2(400.0, 100.0))
+        .with_size(vec2(400.0, 400.0))
         .build_ui_state(
             |ui, state: &mut State| {
                 state.controls.clear();
@@ -116,6 +117,33 @@ fn a_drag_on_the_slider_changes_the_value() {
     );
     assert_eq!(state.events.iter().filter(|e| e.started).count(), 1);
     assert_eq!(state.events.iter().filter(|e| e.released).count(), 1);
+}
+
+/// The change of the value of the slider after a drag of 40 points to the
+/// right, with the finger `away` points below the track.
+fn drag_change(away: f32) -> f64 {
+    let mut h = slider();
+    h.run();
+    let from = h.get_by_label("Albedo").rect().center();
+    pointer(&mut h, from, Some(true));
+    let below = from + vec2(0.0, away);
+    for i in 1..=4 {
+        pointer(&mut h, from + vec2(0.0, away * i as f32 / 4.0), None);
+    }
+    for i in 1..=5 {
+        pointer(&mut h, below + vec2(8.0 * i as f32, 0.0), None);
+    }
+    pointer(&mut h, below + vec2(40.0, 0.0), Some(false));
+    h.run();
+    h.state().value - 0.5
+}
+
+#[test]
+fn a_drag_away_from_the_track_moves_the_value_slower() {
+    let full = drag_change(0.0);
+    let fine = drag_change(200.0);
+    assert!(full > 0.0, "{full}");
+    assert!(fine > 0.0 && fine < full / 4.0, "{fine} against {full}");
 }
 
 #[test]

@@ -1927,6 +1927,7 @@ dependencies = [
  "isotherm-store",
  "isotherm-world",
  "png",
+ "rusqlite",
  "tempfile",
  "vale-globe",
  "vale-shell",
@@ -1974,6 +1975,7 @@ version = "0.1.0"
 dependencies = [
  "isotherm-world",
  "png",
+ "rusqlite",
  "tempfile",
  "tiff",
  "vale-import",
@@ -4180,6 +4182,7 @@ dependencies = [
 name = "vale-shell"
 version = "0.1.0"
 dependencies = [
+ "block2 0.6.2",
  "bytemuck",
  "eframe",
  "egui_kittest",

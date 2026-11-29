@@ -15,4 +15,5 @@ tiff.workspace = true
 
 [dev-dependencies]
 png.workspace = true
+rusqlite.workspace = true
 tempfile.workspace = true

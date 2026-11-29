@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use eframe::egui::{self, Align2, CornerRadius, Rect, Sense, pos2, vec2};
 use isotherm_fields::{Means, Period};
@@ -20,18 +21,41 @@ use vale_shell::pad::widgets::{self, Controls, PANEL_ROW};
 use vale_sphere::{ProjectionKind, ProjectionSpec};
 
 mod ask;
+mod new_world;
 mod planet;
+mod start;
+mod world_menu;
 
 pub use ask::{ASK_TEXT, ASK_TITLE, Ask, START_AGAIN};
+pub use new_world::{
+    BACK, CHOOSE_FILE, CREATE_WORLD, EIGHT_BIT, FROM_IMAGE, FROM_SAMPLE, FROM_VALE, HEIGHT_LAYER,
+    HEIGHTS, ImageSource, LOCATION, NEW_WORLD_TITLE, NEXT, NewWorldForm, STEPS_WARNING, Source,
+    Step, ValeSource, land_text,
+};
 pub use planet::*;
+pub use start::{
+    ALL_PLACES, CANCEL, DELETE, DELETE_BUTTON, DELETE_TITLE, DUPLICATE, Dialog, IN_ICLOUD, NAME,
+    NEW_WORLD, OUT_OF_DATE, PAUSED, RECENT, RENAME, RENAME_BUTTON, RENAME_TITLE, SEARCH, SORT,
+    STABLE, Sort, Start, WORLDS, actions_name, delete_text, open_name,
+};
+pub use world_menu::{
+    DONE, EXPORT, FILE, FILE_INFO, FOLDER, FileInfo, MODIFIED, SIZE, WORLD_MENU, WorldMenu,
+    size_text,
+};
 
 use crate::cli::Args;
 use crate::document::{self, Change, Document, Read};
 use crate::explore::{self, Explore, Layer};
 use crate::globe::{Globe, Overlay, WorldView};
 use crate::memory;
+use crate::resume::View;
 use crate::sim::{Run, Simulation, Speed};
-use crate::worlds;
+use crate::thumbnail;
+use crate::worlds::{self, Folders};
+use isotherm_world::World;
+use vale_globe::view::GlobeView;
+use vale_shell::files::{Files, PlainFiles};
+use vale_shell::workcopy::WorkCopy;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Workspace {
@@ -53,6 +77,16 @@ impl Workspace {
         Workspace::Export,
     ];
 
+    /// The workspaces of the switch of an open world. The start screen is
+    /// not one of them.
+    pub const SWITCH: [Workspace; 5] = [
+        Workspace::Terrain,
+        Workspace::Planet,
+        Workspace::Simulate,
+        Workspace::Explore,
+        Workspace::Export,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             Workspace::Worlds => "Worlds",
@@ -67,11 +101,12 @@ impl Workspace {
     /// The empty state of a workspace with no content yet.
     pub fn hint(self) -> Option<&'static str> {
         match self {
-            Workspace::Worlds => Some("Saved worlds come in a later version."),
             Workspace::Export => Some("Export comes in a later version."),
-            Workspace::Terrain | Workspace::Planet | Workspace::Simulate | Workspace::Explore => {
-                None
-            }
+            Workspace::Worlds
+            | Workspace::Terrain
+            | Workspace::Planet
+            | Workspace::Simulate
+            | Workspace::Explore => None,
         }
     }
 
@@ -109,6 +144,17 @@ impl Layout {
     }
 }
 
+/// The file that the file picker asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    /// A heightmap or a Vale project, for the terrain of the world.
+    Import,
+    /// A heightmap image, for a new world.
+    NewImage,
+    /// A Vale project, for a new world.
+    NewVale,
+}
+
 /// The step of an import that waits for the user.
 pub enum Pending {
     /// An image with no units, and the heights of black and white.
@@ -130,12 +176,13 @@ pub enum Pending {
 pub const WORKSPACE_MENU: &str = "Workspace";
 pub const IMPORT: &str = "Import heightmap…";
 pub const SEA_LEVEL: &str = "Sea level";
-pub const BLACK: &str = "Black";
-pub const WHITE: &str = "White";
+/// The heights of black and of white in an image.
+pub const LOWEST: &str = "Lowest";
+pub const HIGHEST: &str = "Highest";
 pub const UNDO: &str = "Undo";
 pub const REDO: &str = "Redo";
 pub const PROJECTION: &str = "Projection";
-pub const SCALE_HINT: &str = "Set the heights of black and white.";
+pub const SCALE_HINT: &str = "Set the lowest and the highest height.";
 pub const LAYERS_HINT: &str = "Choose a height layer.";
 pub const TEMPERATURE: &str = "Temperature";
 pub const ICE_COVER: &str = "Ice cover";
@@ -161,9 +208,17 @@ const MONTHS: [&str; 12] = [
 
 /// The file types of an import.
 pub const IMPORT_TYPES: [&str; 4] = ["png", "tif", "tiff", "gpkg"];
+/// The extensions of a heightmap image.
+const IMAGE_TYPES: [&str; 3] = ["png", "tif", "tiff"];
+/// The type of a GeoPackage file for the Files app.
+#[cfg(target_os = "ios")]
+const GEOPACKAGE: &str = "org.opengeospatial.geopackage";
 
 /// The space between a card and the edge of the safe area.
 const MARGIN: f32 = 16.0;
+/// The space between the cards of the start screen and the edge of the
+/// safe area on the iPad.
+const START_MARGIN: f32 = 24.0;
 /// The space between the top of the safe area and the top row, and between
 /// the top of a screen with no safe area and the top row.
 const TOP_GAP: f32 = 4.0;
@@ -219,12 +274,38 @@ pub struct IsothermApp {
     /// The orbit preset of the last tap. Two orbit presets can give the
     /// same orbit, and the row then shows this one.
     orbit_pick: Option<OrbitPreset>,
-    /// The folder of the world files. `None`: an import can only replace
+    /// The folders of the world files. `None`: an import can only replace
     /// the terrain of an open world file.
-    pub data_dir: Option<PathBuf>,
-    /// The user asked for the file picker. The app shows it after the
+    pub folders: Option<Folders>,
+    /// The file services of the folders.
+    pub files: Box<dyn Files>,
+    /// The list of the worlds must be read again.
+    pub worlds_stale: bool,
+    /// The workspace of the last frame.
+    shown_workspace: Workspace,
+    /// The last workspace of the open world. A tap on the card of the open
+    /// world goes back to it.
+    world_workspace: Workspace,
+    /// The start screen of the Worlds workspace.
+    pub start: Start,
+    /// The new world form, while it is open.
+    pub new_world: Option<NewWorldForm>,
+    /// The world menu of the open world.
+    pub world_menu: WorldMenu,
+    /// The folder of the resume file. `None`: the next start does not
+    /// open this world.
+    pub state_dir: Option<PathBuf>,
+    /// The file picker that the user asked for. The app shows it after the
     /// frame.
-    pub pick: bool,
+    pub pick: Option<Pick>,
+    /// The file picker of iOS that waits for the user.
+    pub picking: Option<Pick>,
+    /// The iCloud folder that the system gave, for the next frame. The
+    /// inner `None`: the device has no iCloud Drive.
+    pub cloud_dir: Arc<Mutex<Option<Option<PathBuf>>>>,
+    /// The open world file and its view, for the save of the iOS life
+    /// cycle.
+    pub resume: Rc<RefCell<Option<(PathBuf, View)>>>,
     /// The controls of the last frame.
     pub controls: Controls,
     /// The cards of the last frame.
@@ -294,10 +375,7 @@ impl IsothermApp {
     pub fn new(doc: Document, layout: Layout) -> IsothermApp {
         let globe = Globe::new(&doc.world.terrain.heights);
         let qualities = memory::qualities(memory::available());
-        let saved = doc.file.as_ref().and_then(|f| f.load_run().ok().flatten());
-        // A saved run opens at its own size, also a size that this device
-        // does not offer for a new run.
-        let sim = saved.and_then(|state| Simulation::restore(&doc.world, state, false).ok());
+        let sim = restored_run(&doc, false);
         let quality = sim.as_ref().map_or_else(
             || memory::default_quality(&qualities),
             Simulation::face_size,
@@ -305,6 +383,7 @@ impl IsothermApp {
         let run = Run {
             sim,
             path: doc.path.clone(),
+            work: None,
         };
         let mut app = IsothermApp {
             workspace: Workspace::Explore,
@@ -319,8 +398,19 @@ impl IsothermApp {
             planet_start: None,
             ask: None,
             orbit_pick: None,
-            data_dir: None,
-            pick: false,
+            folders: None,
+            files: Box::new(PlainFiles),
+            worlds_stale: true,
+            shown_workspace: Workspace::Explore,
+            world_workspace: Workspace::Explore,
+            start: Start::default(),
+            new_world: None,
+            world_menu: WorldMenu::default(),
+            state_dir: None,
+            pick: None,
+            picking: None,
+            cloud_dir: Arc::default(),
+            resume: Rc::default(),
             controls: Controls::new(),
             cards: Vec::new(),
             build: crate::build::label(),
@@ -371,9 +461,6 @@ impl IsothermApp {
     fn step_run(&mut self, ctx: &egui::Context) {
         {
             let mut run = self.run.borrow_mut();
-            if run.path != self.doc.path {
-                run.path = self.doc.path.clone();
-            }
             if let Some(sim) = run.sim.as_mut() {
                 sim.speed = self.speed;
                 sim.frame();
@@ -389,10 +476,19 @@ impl IsothermApp {
     pub fn clear_run(&mut self) {
         self.run.borrow_mut().sim = None;
         self.set_means(None);
-        if let Some(file) = &mut self.doc.file
-            && let Err(e) = file.clear_run()
-        {
-            self.status = Some(format!("Could not delete the run: {e}."));
+        if let Some(file) = &mut self.doc.file {
+            let result = file
+                .clear_run()
+                .map_err(|e| format!("Could not delete the run: {e}."));
+            self.saved(result);
+        }
+    }
+
+    /// Notes a save to the world file, or shows its error.
+    fn saved(&mut self, result: Result<(), String>) {
+        match result {
+            Ok(()) => self.run.borrow_mut().changed(),
+            Err(e) => self.status = Some(e),
         }
     }
 
@@ -437,18 +533,17 @@ impl IsothermApp {
             Ask::Planet(planet) => {
                 let old = std::mem::replace(&mut self.doc.world.planet, *planet);
                 self.clear_run();
-                if let Err(e) = self.doc.save_planet(&old) {
-                    self.status = Some(e);
-                }
+                let result = self.doc.save_planet(&old);
+                self.saved(result);
             }
             Ask::SeaLevel(m) => {
                 let terrain = &mut self.doc.world.terrain;
                 let old = terrain.sea_level_m;
                 terrain.sea_level_m = terrain.clamp_sea(m);
                 self.clear_run();
-                if let Err(e) = self.doc.save_sea_level(old) {
-                    self.status = Some(e);
-                }
+                let result = self.doc.save_sea_level(old);
+                self.saved(result);
+                self.save_thumbnail();
             }
             Ask::Undo => self.undo(),
             Ask::Redo => self.redo(),
@@ -502,21 +597,79 @@ impl IsothermApp {
     }
 
     /// The app that the arguments ask for. With no `--project`, the app
-    /// opens the last world in `resume`, or else the sample world.
-    pub fn from_args(args: &Args, resume: Option<&Path>) -> Result<IsothermApp, String> {
-        let last = resume.and_then(worlds::last_world);
-        let doc = match (&args.project, last) {
-            (Some(path), _) => Document::open(path)?,
-            (None, Some(path)) => Document::open(&path).or_else(|_| Document::sample())?,
-            (None, None) => Document::sample()?,
+    /// opens the last world in the state folder `state`, at its last view.
+    /// With no last world, it opens the start screen over the sample world.
+    pub fn from_args(args: &Args, state: Option<&Path>) -> Result<IsothermApp, String> {
+        IsothermApp::from_args_in(args, state, None, Box::new(PlainFiles))
+    }
+
+    /// `from_args` with the folders of the worlds. The last world opens
+    /// as a working copy if it is in iCloud Drive.
+    pub fn from_args_in(
+        args: &Args,
+        state: Option<&Path>,
+        folders: Option<Folders>,
+        files: Box<dyn Files>,
+    ) -> Result<IsothermApp, String> {
+        let last = state.and_then(worlds::last_world);
+        let ((doc, work), view) = match (&args.project, last) {
+            (Some(path), _) => ((Document::open(path)?, None), None),
+            (None, Some((path, view))) => match Document::open_in(&path, folders.as_ref(), &*files)
+            {
+                Ok(open) => (open, view),
+                Err(_) => ((Document::sample()?, None), None),
+            },
+            (None, None) => ((Document::sample()?, None), None),
         };
+        let start_screen = state.is_some() && args.project.is_none() && doc.file.is_none();
         let mut app = IsothermApp::new(doc, args.layout());
+        app.set_work(work);
+        app.folders = folders;
+        app.files = files;
+        app.state_dir = state.map(Path::to_path_buf);
         app.workspace = args.workspace;
         app.sheet_collapsed = args.sheet_detent == crate::cli::SheetDetent::Title;
         app.globe.world_view = args.view;
         app.globe.flat.set_spec(args.flat_spec());
         app.safe_area = args.safe_area;
+        if let Some(view) = view {
+            app.apply_view(&view);
+        }
+        if start_screen {
+            app.workspace = Workspace::Worlds;
+        }
         Ok(app)
+    }
+
+    /// The view of the open world.
+    /// The view of the open world. On the start screen, the workspace is
+    /// the last workspace of the world, so the next start opens the world.
+    pub fn view(&self) -> View {
+        let workspace = match self.workspace {
+            Workspace::Worlds => self.world_workspace,
+            workspace => workspace,
+        };
+        View {
+            workspace,
+            world_view: self.globe.world_view,
+            globe: self.globe.view,
+            flat_spec: self.globe.flat.spec(),
+            flat_center: self.globe.flat.center,
+            flat_zoom: self.globe.flat.zoom,
+        }
+    }
+
+    /// Puts back a view of the world.
+    pub fn apply_view(&mut self, view: &View) {
+        self.workspace = view.workspace;
+        if view.workspace != Workspace::Worlds {
+            self.world_workspace = view.workspace;
+        }
+        self.globe.world_view = view.world_view;
+        self.globe.view = view.globe;
+        self.globe.flat.set_spec(view.flat_spec);
+        self.globe.flat.center = view.flat_center;
+        self.globe.flat.zoom = view.flat_zoom;
     }
 
     /// Reads an import file. A heightmap in meters and a Vale project with
@@ -543,25 +696,236 @@ impl IsothermApp {
         }
     }
 
-    /// Puts an imported terrain in the world, and shows it.
+    /// Puts an imported terrain in the world, and shows it. With no open
+    /// world file, the import makes a new world file.
     fn finish_import(&mut self, name: &str, terrain: Terrain) {
         self.pending = None;
-        match self.doc.import(name, terrain, self.data_dir.as_deref()) {
-            Ok(()) => {
-                self.globe.set_terrain(&self.doc.world.terrain.heights);
-                self.clear_run();
+        if self.doc.file.is_none() {
+            let world = World {
+                name: name.to_owned(),
+                planet: self.doc.world.planet.clone(),
+                terrain,
+            };
+            self.create_world(world);
+            self.save_thumbnail();
+            return;
+        }
+        let result = self.doc.import(name, terrain, None);
+        self.globe.set_terrain(&self.doc.world.terrain.heights);
+        self.clear_run();
+        self.saved(result);
+        self.save_thumbnail();
+    }
+
+    /// Keeps the open world file as the world of the next start.
+    pub fn remember(&self) {
+        if let (Some(dir), Some(path)) = (&self.state_dir, &self.doc.path) {
+            // The next start opens the start screen if this fails.
+            let _ = worlds::remember(dir, path, self.view());
+        }
+    }
+
+    /// Gives the run the working copy of the open world file.
+    fn set_work(&mut self, work: Option<WorkCopy>) {
+        let mut run = self.run.borrow_mut();
+        run.path = match &work {
+            Some(work) => Some(work.path().to_path_buf()),
+            None => self.doc.path.clone(),
+        };
+        run.work = work;
+    }
+
+    /// Writes the picture of the open world to its file.
+    pub fn save_thumbnail(&mut self) {
+        let Some(file) = &mut self.doc.file else {
+            return;
+        };
+        let picture = thumbnail::render(&self.doc.world.terrain, &self.globe.view, thumbnail::SIZE);
+        let result = file
+            .set_thumbnail(&picture)
+            .map_err(|e| format!("Could not save the picture of the world: {e}."));
+        self.saved(result);
+    }
+
+    /// Copies the changed working copy to iCloud Drive.
+    fn write_back(&mut self) {
+        if let Err(e) = self.run.borrow_mut().write_back(&*self.files) {
+            self.status = Some(e);
+        }
+        self.follow_source();
+    }
+
+    /// Follows the world to a new file. A write back makes a new file if
+    /// another device changed the file.
+    fn follow_source(&mut self) {
+        let moved = {
+            let run = self.run.borrow();
+            let source = run.work.as_ref().map(WorkCopy::source);
+            source
+                .filter(|source| Some(*source) != self.doc.path.as_deref())
+                .map(Path::to_path_buf)
+        };
+        if let Some(source) = moved {
+            self.doc.path = Some(source);
+            self.worlds_stale = true;
+            self.remember();
+        }
+    }
+
+    /// Saves each change of the open world: its picture, its run, and its
+    /// working copy.
+    pub fn flush(&mut self) {
+        if self.doc.file.is_none() {
+            return;
+        }
+        self.save_thumbnail();
+        if let Err(e) = self.save_run() {
+            self.status = Some(e);
+        }
+        self.write_back();
+        self.worlds_stale = true;
+    }
+
+    /// Opens a world file of the folders, at the start view in the Explore
+    /// workspace.
+    pub fn open_world(&mut self, path: &Path) {
+        self.status = None;
+        if self.doc.path.as_deref() == Some(path) {
+            // The open world comes back as the user left it.
+            self.workspace = self.world_workspace;
+            self.remember();
+            return;
+        }
+        self.flush();
+        match Document::open_in(path, self.folders.as_ref(), &*self.files) {
+            Ok((doc, work)) => self.install(doc, work),
+            Err(e) => {
+                self.status = Some(e);
+                return;
+            }
+        }
+        self.enter();
+    }
+
+    /// Gives a world a new name. The name of the file stays.
+    pub fn rename_world(&mut self, path: &Path, name: &str) {
+        self.status = None;
+        self.worlds_stale = true;
+        if self.doc.path.as_deref() == Some(path) {
+            if let Some(file) = &mut self.doc.file {
+                let result = file
+                    .set_name(name)
+                    .map_err(|e| format!("Could not rename the world: {e}."));
+                if result.is_ok() {
+                    self.doc.world.name = name.to_owned();
+                }
+                self.saved(result);
+            }
+            return;
+        }
+        let Some(folders) = &self.folders else {
+            return;
+        };
+        if let Err(e) = folders.rename(path, name, &*self.files) {
+            self.status = Some(e);
+        }
+    }
+
+    /// Makes a copy of a world, named with " copy". Returns its path.
+    pub fn duplicate_world(&mut self, path: &Path) -> Option<PathBuf> {
+        self.status = None;
+        self.worlds_stale = true;
+        if self.doc.path.as_deref() == Some(path) {
+            self.flush();
+        }
+        let folders = self.folders.as_ref()?;
+        match folders.duplicate(path, &*self.files) {
+            Ok(to) => Some(to),
+            Err(e) => {
+                self.status = Some(e);
+                None
+            }
+        }
+    }
+
+    /// Deletes a world file. If it is the open world, the sample world
+    /// opens first, with no file.
+    pub fn delete_world(&mut self, path: &Path) {
+        self.status = None;
+        self.worlds_stale = true;
+        if self.doc.path.as_deref() == Some(path) {
+            if let Some(work) = &mut self.run.borrow_mut().work {
+                // The file goes, so the changes of the working copy go too.
+                work.forget();
+            }
+            match Document::sample() {
+                Ok(doc) => self.install(doc, None),
+                Err(e) => {
+                    self.status = Some(e);
+                    return;
+                }
+            }
+        }
+        let Some(folders) = &self.folders else {
+            return;
+        };
+        if let Err(e) = folders.delete(path, &*self.files) {
+            self.status = Some(e);
+        }
+    }
+
+    /// Makes a new world file in the folder of new worlds, and puts it in
+    /// place of the open world.
+    fn create_world(&mut self, world: World) {
+        let Some(folders) = &self.folders else {
+            self.status = Some("This device has no folder for worlds.".to_owned());
+            return;
+        };
+        let dir = folders.new_world_dir().to_path_buf();
+        let created = Document::create(world, &dir, Some(folders), &*self.files);
+        match created {
+            Ok((doc, work)) => {
+                self.flush();
+                self.install(doc, work);
                 self.remember();
+                self.worlds_stale = true;
             }
             Err(e) => self.status = Some(e),
         }
     }
 
-    /// Keeps the open world file as the world of the next start.
-    fn remember(&self) {
-        if let (Some(dir), Some(path)) = (&self.data_dir, &self.doc.path) {
-            // The next start opens the sample world if this fails.
-            let _ = worlds::remember(dir, path);
+    /// Puts `doc` in place of the open world, with its saved run.
+    fn install(&mut self, doc: Document, work: Option<WorkCopy>) {
+        self.globe.set_terrain(&doc.world.terrain.heights);
+        let sim = restored_run(&doc, self.threaded);
+        if let Some(sim) = &sim {
+            self.quality = sim.face_size();
         }
+        // The old database closes before its working copy goes.
+        let old = std::mem::replace(&mut self.doc, doc);
+        drop(old);
+        self.run.borrow_mut().sim = sim;
+        self.set_work(work);
+        self.set_means(None);
+        self.take_means();
+        self.overlay_shown = None;
+        self.pending = None;
+        self.ask = None;
+        self.explore.pin = None;
+    }
+
+    /// Shows the open world at the start view in the Explore workspace,
+    /// and keeps it as the world of the next start.
+    fn enter(&mut self) {
+        self.globe.view = GlobeView::centered(crate::globe::START.0, crate::globe::START.1);
+        self.workspace = Workspace::Explore;
+        let has_picture = self.run.borrow().path.as_ref().is_some_and(|db| {
+            isotherm_store::summary(db).is_ok_and(|summary| summary.thumbnail.is_some())
+        });
+        if self.doc.file.is_some() && !has_picture {
+            self.save_thumbnail();
+        }
+        self.remember();
     }
 
     pub fn undo(&mut self) {
@@ -581,6 +945,7 @@ impl IsothermApp {
                     self.globe.set_terrain(&self.doc.world.terrain.heights);
                 }
                 self.clear_run();
+                self.save_thumbnail();
             }
             Ok(None) => {}
             Err(e) => self.status = Some(e),
@@ -652,6 +1017,34 @@ impl IsothermApp {
 
     /// Draws one frame.
     pub fn draw(&mut self, ui: &mut egui::Ui) {
+        let cloud = self.cloud_dir.lock().ok().and_then(|mut dir| dir.take());
+        if let (Some(dir), Some(folders)) = (cloud, &mut self.folders) {
+            folders.set_cloud(dir);
+            self.worlds_stale = true;
+        }
+        // The card of the open world shows the view of the globe when the
+        // start screen opens.
+        if self.workspace == Workspace::Worlds && self.shown_workspace != Workspace::Worlds {
+            self.save_thumbnail();
+            self.worlds_stale = true;
+        }
+        self.shown_workspace = self.workspace;
+        if self.workspace != Workspace::Worlds {
+            self.world_workspace = self.workspace;
+        }
+        if self.run.borrow().write_back_due() {
+            self.write_back();
+        } else {
+            self.follow_source();
+        }
+        let now = self
+            .doc
+            .path
+            .as_ref()
+            .map(|path| (path.clone(), self.view()));
+        if *self.resume.borrow() != now {
+            *self.resume.borrow_mut() = now;
+        }
         self.step_run(ui.ctx());
         self.sync_overlay();
         self.globe.contours = self.explore.contours;
@@ -663,6 +1056,9 @@ impl IsothermApp {
         };
         let mut controls = Controls::new();
         self.cards.clear();
+        if self.on_start() {
+            self.refresh_worlds();
+        }
         // The cards are glass when the app has a wgpu renderer.
         widgets::set_backdrop(&ctx, self.globe.backdrop());
         match self.layout {
@@ -675,18 +1071,36 @@ impl IsothermApp {
         } else {
             self.projections = false;
         }
+        if self.on_start() {
+            self.sort_menu(&ctx, &mut controls, safe);
+            self.start_menu(&ctx, &mut controls, safe);
+            self.world_menu = WorldMenu::default();
+        } else {
+            self.start.sort_menu = None;
+            self.start.menu = None;
+            self.new_world = None;
+            self.world_menu_list(&ctx, &mut controls, safe);
+            self.file_info_card(&ctx, &mut controls, screen, safe);
+        }
+        // Rename… of the world menu uses the dialog of the start screen.
+        self.start_dialog(&ctx, &mut controls, safe);
+        self.new_world_card(&ctx, &mut controls, screen, safe);
         if self.ask.is_some() {
             self.ask_card(&ctx, &mut controls, screen, safe);
         }
         self.controls = controls;
     }
 
-    /// The globe in `rect`, with the canvas below it.
+    /// The globe in `rect`, with the canvas below it. The start screen
+    /// has only the canvas.
     fn canvas(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let bands = self.doc.world.terrain.bands();
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
             ui.set_clip_rect(rect);
             ui.painter().rect_filled(rect, 0.0, theme::CANVAS);
+            if self.on_start() {
+                return;
+            }
             let resp = self.globe.show(ui, rect, theme::CANVAS, &bands);
             let at = |pos: Option<egui::Pos2>| pos.and_then(|pos| self.globe.direction_at(pos));
             self.explore.hover = match resp.hovered() && !resp.dragged() {
@@ -708,6 +1122,10 @@ impl IsothermApp {
         safe: Rect,
         controls: &mut Controls,
     ) {
+        if self.on_start() {
+            self.desktop_start(ui, controls, screen, safe);
+            return;
+        }
         let bar = Rect::from_min_max(screen.min, pos2(screen.right(), safe.top() + BAR));
         let side = Rect::from_min_max(
             pos2(screen.left(), bar.bottom()),
@@ -725,16 +1143,19 @@ impl IsothermApp {
         painter.hline(bar.x_range(), bar.bottom(), line);
         painter.vline(side.right(), side.y_range(), line);
 
-        let names = Workspace::ALL.map(Workspace::name);
-        let width = widgets::segments_width(ui, &names);
         let row = TOUCH + 2.0 * PAD;
-        let switch = Rect::from_center_size(
-            pos2(safe.center().x, safe.top() + BAR / 2.0),
-            vec2(width, row),
-        );
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(switch));
-        self.switch_segments(&mut child, controls);
-        self.cards.push(("workspace-switch", switch));
+        {
+            let y = safe.top() + BAR / 2.0;
+            let buttons = self.desktop_world_buttons(ui, controls, safe.left() + 8.0, y);
+            let names = Workspace::SWITCH.map(Workspace::name);
+            let width = widgets::segments_width(ui, &names);
+            // The switch is in the middle, right of the world name.
+            let left = (safe.center().x - width / 2.0).max(buttons + 8.0);
+            let switch = Rect::from_min_size(pos2(left, y - row / 2.0), vec2(width, row));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(switch));
+            self.switch_segments(&mut child, controls);
+            self.cards.push(("workspace-switch", switch));
+        }
 
         let body = Rect::from_min_max(
             pos2(side.left() + 8.0, side.top() + CARD_PAD),
@@ -757,6 +1178,9 @@ impl IsothermApp {
 
     /// The readout card at the bottom middle of `area`.
     fn readout_card(&mut self, ctx: &egui::Context, area: Rect) {
+        if self.on_start() {
+            return;
+        }
         if let Some(text) = self.readout() {
             let rect = explore::readout_card(ctx, area, &text);
             self.cards.push((explore::READOUT, rect));
@@ -781,7 +1205,31 @@ impl IsothermApp {
         // the screen.
         self.canvas(ui, screen);
 
-        let switch = self.switch_rect(ui, safe, class, top);
+        if self.on_start() {
+            // The start screen has no workspace switch. A world opens from
+            // its card.
+            let margin = match class {
+                WidthClass::Compact => MARGIN,
+                _ => START_MARGIN,
+            };
+            let area = Rect::from_min_max(
+                pos2(safe.left() + margin, top),
+                pos2(safe.right() - margin, safe.bottom()),
+            );
+            let header = match class {
+                WidthClass::Compact => start::Header::Narrow,
+                _ => start::Header::Wide,
+            };
+            self.start_screen(ui, controls, area, header);
+            self.menu = false;
+            return;
+        }
+        let row = TOUCH + 2.0 * PAD;
+        let compact = class == WidthClass::Compact;
+        let width = self.world_card_width(ui, compact);
+        let card = Rect::from_min_size(pos2(safe.left() + MARGIN, top), vec2(width, row));
+        self.world_menu_card(&ctx, controls, card, compact);
+        let switch = self.switch_rect(ui, safe, class, card);
         let backdrop = self.globe.backdrop();
         let current = self.workspace;
         self.cards.push(("workspace-switch", switch));
@@ -863,10 +1311,10 @@ impl IsothermApp {
 
     /// The segmented list of the workspaces, in the max rect of `ui`.
     fn switch_segments(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
-        let items: Vec<(&str, bool)> = Workspace::ALL.iter().map(|w| (w.name(), true)).collect();
-        let active = Workspace::ALL.iter().position(|&w| w == self.workspace);
+        let items: Vec<(&str, bool)> = Workspace::SWITCH.iter().map(|w| (w.name(), true)).collect();
+        let active = Workspace::SWITCH.iter().position(|&w| w == self.workspace);
         if let Some(index) = widgets::segments(ui, controls, &items, active.unwrap_or(0)) {
-            self.workspace = Workspace::ALL[index];
+            self.workspace = Workspace::SWITCH[index];
         }
     }
 
@@ -1053,10 +1501,6 @@ impl IsothermApp {
         if hint && let Some(text) = self.workspace.hint() {
             ui.add_space(8.0);
             wrapped(ui, text, theme::body(), theme::TEXT);
-            if self.workspace == Workspace::Worlds {
-                ui.add_space(4.0);
-                wrapped(ui, &self.build, theme::hint(), theme::MUTE);
-            }
         }
     }
 
@@ -1076,7 +1520,7 @@ impl IsothermApp {
             }
             None => {
                 if widgets::button_row(ui, controls, IMPORT, true).clicked() {
-                    self.pick = true;
+                    self.pick = Some(Pick::Import);
                 }
                 self.sea_row(ui, controls);
             }
@@ -1230,9 +1674,10 @@ impl IsothermApp {
         }
         if resp.released
             && let Some(old) = self.sea_start.take()
-            && let Err(e) = self.doc.save_sea_level(old)
         {
-            self.status = Some(e);
+            let result = self.doc.save_sea_level(old);
+            self.saved(result);
+            self.save_thumbnail();
         }
     }
 
@@ -1250,10 +1695,18 @@ impl IsothermApp {
         ui.add_space(4.0);
         let text = meters_text(black_m);
         let range = -SCALE_RANGE..=white_m - SCALE_STEP;
-        stepper_row(ui, controls, BLACK, &mut black_m, SCALE_STEP, range, &text);
+        stepper_row(ui, controls, LOWEST, &mut black_m, SCALE_STEP, range, &text);
         let text = meters_text(white_m);
         let range = black_m + SCALE_STEP..=SCALE_RANGE;
-        stepper_row(ui, controls, WHITE, &mut white_m, SCALE_STEP, range, &text);
+        stepper_row(
+            ui,
+            controls,
+            HIGHEST,
+            &mut white_m,
+            SCALE_STEP,
+            range,
+            &text,
+        );
         let (row, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
         let right = pos2(row.right(), row.center().y);
@@ -1425,21 +1878,32 @@ impl IsothermApp {
 
     /// The card of the workspace switch: a segmented list at the middle of
     /// the top row, or a menu button at its left end on a compact screen.
-    fn switch_rect(&self, ui: &egui::Ui, safe: Rect, class: WidthClass, top: f32) -> Rect {
+    /// The place of the workspace switch, right of the world menu card
+    /// `card`.
+    fn switch_rect(&self, ui: &egui::Ui, safe: Rect, class: WidthClass, card: Rect) -> Rect {
         let row = TOUCH + 2.0 * PAD;
+        let top = card.top();
         if class == WidthClass::Compact {
             let width = widgets::menu_button_width(ui, self.workspace.name());
-            return Rect::from_min_size(pos2(safe.left() + MARGIN, top), vec2(width, row));
+            return Rect::from_min_size(pos2(card.right() + 8.0, top), vec2(width, row));
         }
-        let names = Workspace::ALL.map(Workspace::name);
+        let names = Workspace::SWITCH.map(Workspace::name);
         let width = widgets::segments_width(ui, &names);
-        Rect::from_min_size(pos2(safe.center().x - width / 2.0, top), vec2(width, row))
+        let middle = safe.center().x - width / 2.0;
+        let right = safe.right() - MARGIN - width;
+        let left = middle.max(card.right() + 8.0);
+        if left <= right {
+            return Rect::from_min_size(pos2(left, top), vec2(width, row));
+        }
+        // A narrow screen has the switch below the card.
+        let below = pos2(middle.max(safe.left() + MARGIN), card.bottom() + 8.0);
+        Rect::from_min_size(below, vec2(width, row))
     }
 
     /// The menu of the workspaces below the menu button.
     fn workspace_menu(&mut self, ctx: &egui::Context, controls: &mut Controls, button: Rect) {
         let inset = widgets::menu_inset();
-        let height = 2.0 * inset.y + Workspace::ALL.len() as f32 * PANEL_ROW;
+        let height = 2.0 * inset.y + Workspace::SWITCH.len() as f32 * PANEL_ROW;
         let at = pos2(button.left(), button.bottom() + 8.0);
         let rect = Rect::from_min_size(at, vec2(MENU_WIDTH, height));
         let pressed = ctx.input(|i| {
@@ -1458,7 +1922,7 @@ impl IsothermApp {
         let origin = button.center().clamp(rect.min, rect.max);
         let backdrop = widgets::backdrop(ctx);
         widgets::menu_card(ctx, backdrop, "workspace-menu", rect, origin, |ui| {
-            for workspace in Workspace::ALL {
+            for workspace in Workspace::SWITCH {
                 let on = workspace == current;
                 let name = workspace.name();
                 if widgets::text_row(ui, controls, name, 0.0, on, true).clicked() {
@@ -1473,21 +1937,16 @@ impl IsothermApp {
     }
 
     /// The card with the empty state of the workspace, at the bottom of the
-    /// screen. The Worlds workspace also shows which build this is.
+    /// screen.
     fn hint_card(&mut self, ui: &egui::Ui, safe: Rect) {
         let Some(hint) = self.workspace.hint() else {
             return;
         };
-        let build = (self.workspace == Workspace::Worlds).then_some(self.build.as_str());
         let pad = widgets::BODY_PAD;
-        let mut width = widgets::text_width(ui, hint, theme::body());
-        if let Some(build) = build {
-            width = width.max(widgets::text_width(ui, build, theme::hint()));
-        }
+        let width = widgets::text_width(ui, hint, theme::body());
         let width = (width + 2.0 * pad).min(safe.width() - 2.0 * MARGIN);
         let line = 24.0;
-        let lines = if build.is_some() { 2.0 } else { 1.0 };
-        let height = lines * line + 2.0 * 12.0;
+        let height = line + 2.0 * 12.0;
         let rect = Rect::from_min_size(
             pos2(
                 safe.center().x - width / 2.0,
@@ -1511,9 +1970,6 @@ impl IsothermApp {
                     ui.put(rect, egui::Label::new(label).truncate());
                 };
                 text(ui, body.top(), hint, theme::body(), theme::TEXT);
-                if let Some(build) = build {
-                    text(ui, body.top() + line, build, theme::hint(), theme::MUTE);
-                }
             },
         );
     }
@@ -1523,22 +1979,56 @@ impl IsothermApp {
     pub fn run_picker(&mut self) {
         #[cfg(target_os = "ios")]
         {
-            for path in self.picked.take() {
-                self.import_path(&path);
+            let paths = self.picked.take();
+            if !paths.is_empty() {
+                let pick = self.picking.take().unwrap_or(Pick::Import);
+                for path in paths {
+                    self.picked_file(pick, &path);
+                }
             }
-            if std::mem::take(&mut self.pick)
+            if let Some(pick) = self.pick.take()
                 && let Some(picker) = &self.picker
             {
-                picker.pick(&["public.png", "public.tiff", "org.opengeospatial.geopackage"]);
+                let types: &[&str] = match pick {
+                    Pick::Import => &["public.png", "public.tiff", GEOPACKAGE],
+                    Pick::NewImage => &["public.png", "public.tiff"],
+                    Pick::NewVale => &[GEOPACKAGE],
+                };
+                if picker.pick(types) {
+                    self.picking = Some(pick);
+                }
             }
         }
         #[cfg(not(target_os = "ios"))]
-        if std::mem::take(&mut self.pick)
-            && let Some(path) = vale_shell::picker::pick_file("Heightmap", &IMPORT_TYPES)
-        {
-            self.import_path(&path);
+        if let Some(pick) = self.pick.take() {
+            let path = match pick {
+                Pick::Import => vale_shell::picker::pick_file("Heightmap", &IMPORT_TYPES),
+                Pick::NewImage => vale_shell::picker::pick_file("Heightmap", &IMAGE_TYPES),
+                Pick::NewVale => {
+                    vale_shell::picker::pick_file("Vale project", &[worlds::EXTENSION])
+                }
+            };
+            if let Some(path) = path {
+                self.picked_file(pick, &path);
+            }
         }
     }
+
+    /// Uses a file that the file picker gave.
+    pub fn picked_file(&mut self, pick: Pick, path: &Path) {
+        match pick {
+            Pick::Import => self.import_path(path),
+            Pick::NewImage => self.new_world_image(path),
+            Pick::NewVale => self.new_world_vale(path),
+        }
+    }
+}
+
+/// The run that a world file keeps. A saved run opens at its own size,
+/// also a size that this device does not offer for a new run.
+fn restored_run(doc: &Document, threaded: bool) -> Option<Simulation> {
+    let saved = doc.file.as_ref()?.load_run().ok().flatten()?;
+    Simulation::restore(&doc.world, saved, threaded).ok()
 }
 
 /// A text that wraps to the width of `ui`.
@@ -1652,7 +2142,9 @@ impl eframe::App for IsothermApp {
     }
 
     fn on_exit(&mut self) {
-        if let Err(e) = self.save_run() {
+        self.flush();
+        self.remember();
+        if let Some(e) = &self.status {
             eprintln!("isotherm-app: {e}");
         }
     }

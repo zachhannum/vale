@@ -5,6 +5,11 @@ pub mod presets;
 pub use vale_terrain::Heightmap;
 use vale_terrain::{Bands, FACES, SEA_LEVEL, TexelRect};
 
+/// The heights of the band limits near the coast, in meters from the sea
+/// level. The same depths are limits in the sea. Above 1,000 m, a limit is
+/// at each 1,000 m.
+const BAND_LIMITS: [f64; 6] = [50.0, 100.0, 200.0, 500.0, 700.0, 1000.0];
+
 /// The gravitational constant, in m³/(kg s²).
 pub const G: f64 = 6.674_30e-11;
 
@@ -245,11 +250,19 @@ impl Terrain {
     /// The colors of the land and the sea. The bands measure heights from
     /// the sea level, so the split of land and sea is at the coast. The
     /// width of the range does not change with the sea level, so the levels
-    /// of the heightmap stay valid.
+    /// of the heightmap stay valid. The bands are narrow near the coast and
+    /// 1,000 m wide above 1,000 m and below −1,000 m, so a low land shows
+    /// its shape.
     pub fn bands(&self) -> Bands {
         let low = self.low_m - self.sea_level_m;
         let high = self.high_m - self.sea_level_m;
-        Bands::with_range(low, high, true).unwrap_or_default()
+        let limits = BAND_LIMITS
+            .iter()
+            .copied()
+            .chain((2..=60).map(|k| f64::from(k) * 1000.0))
+            .flat_map(|m| [m, -m]);
+        let limits: Vec<f64> = limits.collect();
+        Bands::with_limits(low, high, true, &limits).unwrap_or_default()
     }
 
     /// The fraction of the texels below the sea level.
@@ -383,6 +396,27 @@ mod tests {
         for m in [-7999.0, -1234.5, 0.0, 4321.0, 7999.0] {
             assert!((terrain.meters(terrain.level(m)) - m).abs() < 0.2, "{m}");
         }
+    }
+
+    #[test]
+    fn the_bands_are_narrow_near_the_coast() {
+        let terrain = Terrain::flat(4, -9000.0, 6000.0, 0);
+        let values: Vec<f64> = terrain.bands().stops().iter().map(|s| s.value).collect();
+        let land: Vec<f64> = values.iter().copied().filter(|v| *v > 0.0).collect();
+        assert_eq!(
+            land,
+            [
+                50.0, 100.0, 200.0, 500.0, 700.0, 1000.0, 2000.0, 3000.0, 4000.0, 5000.0, 6000.0
+            ]
+        );
+        let sea: Vec<f64> = values
+            .iter()
+            .copied()
+            .filter(|v| *v < 0.0)
+            .take(4)
+            .collect();
+        assert_eq!(sea, [-9000.0, -8000.0, -7000.0, -6000.0]);
+        assert!(values.contains(&-50.0) && values.contains(&0.0));
     }
 
     #[test]
