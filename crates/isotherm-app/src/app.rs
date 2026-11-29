@@ -1398,7 +1398,7 @@ impl IsothermApp {
     }
 
     /// The header of the bottom sheet in `rect`: the grabber and the title
-    /// of the workspace. A tap collapses or expands the sheet, and a drag
+    /// of the sheet. A tap collapses or expands the sheet, and a drag
     /// moves it with the finger. `open` is the part of the way from the
     /// collapsed sheet to the open sheet, from 0 to 1.
     fn sheet_header(&mut self, ui: &mut egui::Ui, controls: &mut Controls, rect: Rect, open: f32) {

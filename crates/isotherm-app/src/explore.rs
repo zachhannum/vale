@@ -1,4 +1,4 @@
-//! The Explore workspace: the output layers, their colors and contours,
+//! The result on the globe: the output layers, their colors and contours,
 //! the month, and the readout of one place.
 
 use eframe::egui::{self, Align2, Color32, CornerRadius, Rect, Sense, pos2, vec2};
@@ -44,7 +44,7 @@ const ICE_COLORS: [Rgb; 5] = [
     [236, 242, 248],
 ];
 
-/// An output layer of the Explore workspace.
+/// An output layer of the result.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Layer {
     #[default]
@@ -221,7 +221,7 @@ pub fn value_at(field: &Field, period: Period, d: V3) -> Option<f32> {
     grid.get(cell_of(field.face_size, d)).copied()
 }
 
-/// The state of the Explore workspace.
+/// The state of the view of the result.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Explore {
     pub layer: Layer,

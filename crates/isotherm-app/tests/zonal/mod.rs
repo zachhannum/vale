@@ -1,4 +1,4 @@
-//! A zonal temperature field and ice cover for the tests of the Explore workspace.
+//! A zonal temperature field and ice cover for the tests of the result.
 
 // Each test file uses a part of the helpers.
 #![allow(dead_code)]
