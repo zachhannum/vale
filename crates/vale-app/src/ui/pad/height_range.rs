@@ -5,11 +5,11 @@ use eframe::egui;
 use vale_store::RasterId;
 use vale_terrain::{Elevation, RangeMode};
 
+use super::Page;
 use super::theme;
 use super::widgets::{self, Controls};
-use super::{Page, raster};
 use crate::ui::raster_form::{HIGHEST, LEVEL_STEP, LOWEST, level_step_text};
-use crate::ui::{AppState, HEIGHT_UNIT, RANGE_NOTE};
+use crate::ui::{AppState, HEIGHT_UNIT};
 use crate::world;
 
 /// The row of the panel that opens the page, and the title of the page.
@@ -19,10 +19,6 @@ pub const LOWEST_FIELD: &str = "Lowest elevation";
 pub const HIGHEST_FIELD: &str = "Highest elevation";
 /// The choices of the mode, Keep elevations first.
 pub const MODES: [&str; 2] = ["Keep elevations", "Stretch terrain"];
-pub const KEEP_HINT: &str =
-    "Each place keeps its elevation, and a place outside the range moves to the nearest end.";
-pub const STRETCH_HINT: &str =
-    "The relief stretches to fit the range, and each place keeps its color.";
 /// The warning before a change that has no undo step.
 pub const TOO_LARGE: &str = "This change is too large to undo.";
 pub const APPLY: &str = "Apply range";
@@ -157,8 +153,8 @@ fn warning(ui: &mut egui::Ui, text: &str) {
 }
 
 /// The page of the range: the two fields, the meters of one level, the
-/// mode with its hint, the warning of a change with no undo step, and the
-/// button that applies the change.
+/// mode, the warning of a change with no undo step, and the button that
+/// applies the change.
 pub fn body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, id: RasterId) {
     let height = state
         .doc
@@ -187,10 +183,7 @@ pub fn body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, id
         edit.mode = [RangeMode::Keep, RangeMode::Stretch][index];
     }
     let view = view(state, &mut edit);
-    raster::note(ui, hint(edit.mode));
-    if view.range.is_none() {
-        warning(ui, RANGE_NOTE);
-    } else if view.too_large && !view.same {
+    if view.range.is_some() && view.too_large && !view.same {
         warning(ui, TOO_LARGE);
     }
     let enabled = view.range.is_some() && !view.same;
@@ -200,14 +193,6 @@ pub fn body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, id
         edit.too_large = None;
     }
     state.pad.range = Some(edit);
-}
-
-/// The hint of a mode.
-pub fn hint(mode: RangeMode) -> &'static str {
-    match mode {
-        RangeMode::Keep => KEEP_HINT,
-        RangeMode::Stretch => STRETCH_HINT,
-    }
 }
 
 /// The section of the range in the desktop panel of a height layer.
@@ -253,12 +238,8 @@ pub fn desktop(ui: &mut egui::Ui, state: &mut AppState, id: RasterId) {
                 }
             });
             let view = view(state, &mut edit);
-            ui.label(egui::RichText::new(hint(edit.mode)).weak());
-            let warn = ui.visuals().warn_fg_color;
-            if view.range.is_none() {
-                ui.colored_label(warn, RANGE_NOTE);
-            } else if view.too_large && !view.same {
-                ui.colored_label(warn, TOO_LARGE);
+            if view.range.is_some() && view.too_large && !view.same {
+                ui.colored_label(ui.visuals().warn_fg_color, TOO_LARGE);
             }
             let enabled = view.range.is_some() && !view.same;
             let applied = ui.add_enabled(enabled, egui::Button::new(APPLY)).clicked();

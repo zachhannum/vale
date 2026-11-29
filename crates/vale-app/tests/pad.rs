@@ -23378,9 +23378,7 @@ fn the_style_section_sets_the_reference_scale() {
 
 #[test]
 fn the_range_page_of_a_height_layer_applies_keep_and_stretch() {
-    use vale_app::ui::pad::height_range::{
-        APPLY, HIGHEST_FIELD, KEEP_HINT, LOWEST_FIELD, MODES, RANGE, STRETCH_HINT,
-    };
+    use vale_app::ui::pad::height_range::{APPLY, HIGHEST_FIELD, LOWEST_FIELD, MODES, RANGE};
     for size in [BOARDS[0], BOARDS[3]] {
         let what = format!("{size:?}");
         let mut h = painted_pad(size);
@@ -23402,11 +23400,9 @@ fn the_range_page_of_a_height_layer_applies_keep_and_stretch() {
         screenshot::save(&mut h, &format!("pad-range-{}", size.0));
         // Keep elevations is first and on. The range of the layer changes
         // nothing.
-        assert!(h.query_by_label(KEEP_HINT).is_some(), "{what}");
         assert!(disabled(&h, APPLY), "{what}");
         type_text(&mut h, LOWEST_FIELD, "50");
         assert!(disabled(&h, APPLY), "{what}");
-        assert!(h.query_by_label(vale_app::ui::RANGE_NOTE).is_some());
 
         // Keep elevations: the peak stops at the new highest elevation.
         type_text(&mut h, LOWEST_FIELD, "-3000");
@@ -23429,10 +23425,10 @@ fn the_range_page_of_a_height_layer_applies_keep_and_stretch() {
         );
         let before = (map.get(0, 0, 0), map.get(0, 1, 0), map.base());
 
-        // Stretch terrain: each level stays.
+        // Stretch terrain: depths and heights that scale by the same amount
+        // keep each level.
         scroll_to(&mut h, MODES[1]);
         tap(&mut h, MODES[1]);
-        assert!(h.query_by_label(STRETCH_HINT).is_some(), "{what}");
         type_text(&mut h, LOWEST_FIELD, "-6000");
         type_text(&mut h, HIGHEST_FIELD, "6000");
         scroll_to(&mut h, APPLY);
