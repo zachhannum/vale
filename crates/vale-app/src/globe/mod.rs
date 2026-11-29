@@ -16,8 +16,8 @@ use vale_terrain::{
     AbyssalStroke, Bands, BasinLine, BasinSpec, ChannelMap, ChannelWindow, Elevation, ErodeBrush,
     ErodeStep, FACES, Heightmap, HotspotLine, LinePlan, MarginPlan, MarginStroke, Mode,
     PlateauStroke, Pyramid, Rain, RangeLine, Ridge, RidgeLine, SEA_LEVEL, SeamountStroke, Stamp,
-    TexelRect, Window, WindowHeights, hotspot_window, margin_window, max_level, reduced_cap,
-    reduced_face_size, smoothing_level,
+    TexelRect, Trench, TrenchLine, TrenchSide, Window, WindowHeights, hotspot_window,
+    margin_window, max_level, reduced_cap, reduced_face_size, smoothing_level,
 };
 
 pub mod basin;
@@ -158,9 +158,9 @@ const HOLD_SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
 /// large face size has many plans, and each plan holds megabytes.
 const LINE_TEXELS_PER_FRAME: usize = 1 << 20;
 
-/// An ocean ridge plan goes to the GPU in strips of at most this number of
-/// texels. A texel of a ridge depends only on its ground, so a strip gives
-/// the texels of the whole plan. Thus the GPU work of one frame is small,
+/// An ocean ridge plan or a trench plan goes to the GPU in strips of at most
+/// this number of texels. A texel of a ridge or a trench depends only on its
+/// ground, so a strip gives the texels of the whole plan. Thus the GPU work of one frame is small,
 /// and the frames of the UI do not wait for a large plan.
 const RIDGE_PIECE_TEXELS: usize = 1 << 20;
 
@@ -318,11 +318,12 @@ struct Uplifting {
     window: Option<Window>,
 }
 
-/// The line of an ocean ridge, range, or hotspot track stroke.
+/// The line of an ocean ridge, range, hotspot track, or trench stroke.
 enum BrushLine {
     Ridge(RidgeLine),
     Range(RangeLine),
     Hotspot(HotspotLine),
+    Trench(TrenchLine),
 }
 
 impl BrushLine {
@@ -331,6 +332,7 @@ impl BrushLine {
             BrushLine::Ridge(line) => line.len(),
             BrushLine::Range(line) => line.len(),
             BrushLine::Hotspot(line) => line.len(),
+            BrushLine::Trench(line) => line.len(),
         }
     }
 
@@ -353,12 +355,18 @@ impl BrushLine {
                 let end = plan.end;
                 (LineOp::Hotspot(Box::new(plan)), end)
             }
+            BrushLine::Trench(line) => {
+                let plan = line.plan(from);
+                let end = plan.end;
+                (LineOp::Trench(Box::new(plan)), end)
+            }
         }
     }
 }
 
-/// The line of an ocean ridge, range, or hotspot track stroke. The stamps
-/// of the stroke are the points of the line, and they do not go to the GPU.
+/// The line of an ocean ridge, range, hotspot track, or trench stroke. The
+/// stamps of the stroke are the points of the line, and they do not go to
+/// the GPU.
 struct Ridging {
     line: BrushLine,
     /// The place and the flow of each point of the line.
@@ -399,6 +407,7 @@ impl Ridging {
                 BrushLine::Ridge(line) => line.push(stamp.center, stamp.flow),
                 BrushLine::Range(line) => line.push(stamp.center, stamp.flow),
                 BrushLine::Hotspot(line) => line.push(stamp.center, stamp.flow),
+                BrushLine::Trench(line) => line.push(stamp.center, stamp.flow),
             }
         }
     }
@@ -458,8 +467,8 @@ impl HotspotErosion {
     }
 }
 
-/// The line of an ocean ridge, range, or hotspot track stroke with a brush
-/// of this radius, in radians, on a world of `km` kilometers with a
+/// The line of an ocean ridge, range, hotspot track, or trench stroke with
+/// a brush of this radius, in radians, on a world of `km` kilometers with a
 /// heightmap of face size `n`. Other modes have no line.
 fn line_of(brush: &BrushSettings, km: f64, seed: u32, n: usize, radius: f64) -> Option<Ridging> {
     let (line, range, hotspot) = match brush.mode {
@@ -483,6 +492,14 @@ fn line_of(brush: &BrushSettings, km: f64, seed: u32, n: usize, radius: f64) -> 
                 BrushLine::Hotspot(HotspotLine::new(spec, n)),
                 None,
                 Some(erosion),
+            )
+        }
+        Mode::Trench => {
+            let spec = brush.trench_spec(radius, km, seed);
+            (
+                BrushLine::Trench(TrenchLine::new(spec, n, brush.elevation)),
+                None,
+                None,
             )
         }
         _ => return None,
@@ -664,7 +681,8 @@ struct Active {
     erode: Option<Eroding>,
     /// `Some`: the stroke is an uplift stroke with erosion.
     uplift: Option<Uplifting>,
-    /// `Some`: the stroke is an ocean ridge, range, or hotspot track stroke.
+    /// `Some`: the stroke is an ocean ridge, range, hotspot track, or trench
+    /// stroke.
     ridge: Option<Ridging>,
     /// `Some`: the stroke draws the rivers of a basin.
     basin: Option<Basining>,
@@ -673,8 +691,8 @@ struct Active {
     sea: Option<SeaStroke>,
     /// `Some`: the stroke draws the outline of a basin. It changes no texels.
     outline: Option<Vec<V3>>,
-    /// `Some`: the stroke is an ocean ridge stroke or the rivers of a
-    /// basin. Its texels wait for `apply_held`.
+    /// `Some`: the stroke is an ocean ridge stroke, a trench stroke, or the
+    /// rivers of a basin. Its texels wait for `apply_held`.
     held: Option<Held>,
     /// The pen is up. Stamps of the stroke can still wait in the backlog.
     ended: bool,
@@ -683,16 +701,17 @@ struct Active {
     reading: Option<usize>,
 }
 
-/// An ocean ridge or a basin that shows on the GPU. After the pen goes up,
+/// An ocean ridge, a trench, or a basin that shows on the GPU. After the pen goes up,
 /// it follows the settings of the brush until it is applied or discarded.
 struct Held {
     mode: Mode,
     /// The size and the size lock of the brush that gave `radius`.
     size: (f32, Option<f64>),
-    /// The radius of an ocean ridge, in radians.
+    /// The radius of an ocean ridge or a trench, in radians.
     radius: f64,
     /// The flow of the brush while the pen drew the line, and the flow of
-    /// the texels on the GPU. The flow scales the height of an ocean ridge.
+    /// the texels on the GPU. The flow scales the height of an ocean ridge
+    /// and the depth of a trench.
     drawn_flow: f64,
     flow: f64,
     /// The settings of the texels on the GPU.
@@ -710,6 +729,18 @@ struct Held {
 enum HeldSpec {
     Ridge(Ridge),
     Basin(BasinSpec),
+    Trench(Trench),
+}
+
+impl HeldSpec {
+    /// The radius of the line, in radians. A basin has no radius.
+    fn radius(&self) -> Option<f64> {
+        match self {
+            HeldSpec::Ridge(spec) => Some(spec.radius),
+            HeldSpec::Trench(spec) => Some(spec.radius),
+            HeldSpec::Basin(_) => None,
+        }
+    }
 }
 
 /// The strips of each rectangle of `plan`, with `RIDGE_PIECE_TEXELS` texels
@@ -748,6 +779,80 @@ fn restore(map: &Heightmap, link: &Link, tag: MapKey, touched: &mut [Option<Texe
         let face = face as u32;
         link.push(tag, Op::Upload { face, rect, data });
     }
+}
+
+/// The distance between two teeth of the axis of a trench, and the width
+/// and the height of a tooth, in screen points.
+const TOOTH_SPACING: f32 = 28.0;
+const TOOTH_WIDTH: f32 = 11.0;
+const TOOTH_HEIGHT: f32 = 8.0;
+
+/// The axis of a trench in screen points: its outline, and its teeth.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrenchAxis {
+    /// The line with each tooth in it: along the line to the start of the
+    /// base of a tooth, out to its tip, back to the end of its base, and on
+    /// along the line. One stroke draws the line and the teeth.
+    pub outline: Vec<Pos2>,
+    /// Each tooth: the start and the end of its base, and its tip.
+    pub teeth: Vec<[Pos2; 3]>,
+}
+
+/// The axis of a trench along a line in screen points, with the teeth on
+/// its left side seen along the line, or on its right side. The base of a
+/// tooth is the chord of the line between two places `TOOTH_WIDTH` apart
+/// along it, and the tip is square to the middle of that chord.
+fn toothed(line: &[Pos2], left: bool) -> TrenchAxis {
+    // The distance along the line at each point.
+    let mut along = Vec::with_capacity(line.len());
+    let mut total = 0.0;
+    for (i, &p) in line.iter().enumerate() {
+        if i > 0 {
+            total += line[i - 1].distance(p);
+        }
+        along.push(total);
+    }
+    let at = |d: f32| {
+        let i = along.partition_point(|&a| a <= d).clamp(1, line.len() - 1);
+        let (a, b) = (line[i - 1], line[i]);
+        let length = along[i] - along[i - 1];
+        let t = if length > 1e-3 {
+            (d - along[i - 1]) / length
+        } else {
+            0.0
+        };
+        a + (b - a) * t.clamp(0.0, 1.0)
+    };
+    let half = TOOTH_WIDTH / 2.0;
+    let mut axis = TrenchAxis::default();
+    let mut next = TOOTH_SPACING / 2.0;
+    let mut point = 0;
+    while point < line.len() {
+        if line.len() > 1 && next + half <= total && along[point] > next - half {
+            let (start, end) = (at(next - half), at(next + half));
+            let chord = end - start;
+            let d = chord / chord.length().max(1e-3);
+            // The y axis of the screen points down, so the left side of a
+            // direction is a turn against the clock.
+            let side = if left {
+                Vec2::new(d.y, -d.x)
+            } else {
+                Vec2::new(-d.y, d.x)
+            };
+            let tip = start + chord * 0.5 + side * TOOTH_HEIGHT;
+            axis.outline.extend([start, tip, end]);
+            axis.teeth.push([start, end, tip]);
+            // The points under the base of the tooth leave the outline.
+            while point < line.len() && along[point] < next + half {
+                point += 1;
+            }
+            next += TOOTH_SPACING;
+            continue;
+        }
+        axis.outline.push(line[point]);
+        point += 1;
+    }
+    axis
 }
 
 fn union(a: Option<TexelRect>, b: TexelRect) -> TexelRect {
@@ -2826,9 +2931,9 @@ impl Globe {
         Some((screen(outline), Vec::new()))
     }
 
-    /// The center line of an ocean ridge in screen points, while the pen
-    /// draws it and while it is held, or the line of a hotspot track while
-    /// the pen draws it.
+    /// The center line of an ocean ridge or a trench in screen points, while
+    /// the pen draws it and while it is held, or the line of a hotspot track
+    /// while the pen draws it.
     pub fn ridge_preview(&self) -> Option<Vec<Pos2>> {
         let active = self
             .stroke
@@ -2855,6 +2960,30 @@ impl Globe {
             }
         }
         Some(points)
+    }
+
+    /// The axis of a trench in screen points, while the pen draws it and
+    /// while it is held, with teeth on the side of the overriding plate, as
+    /// on a map of a subduction zone.
+    pub fn trench_axis(&self) -> Option<TrenchAxis> {
+        let trench = self.stroke.as_ref().and_then(|a| a.ridge.as_ref());
+        if !trench.is_some_and(|r| matches!(r.line, BrushLine::Trench(_))) {
+            return None;
+        }
+        let axis = self.ridge_preview().filter(|a| a.len() > 1)?;
+        let left = self.brush.trench_side == TrenchSide::Left;
+        Some(toothed(&axis, left))
+    }
+
+    /// The teeth of `trench_axis`.
+    pub fn trench_teeth(&self) -> Vec<[Pos2; 3]> {
+        self.trench_axis().map(|a| a.teeth).unwrap_or_default()
+    }
+
+    /// Moves the overriding plate of the trench mode to the other side of
+    /// the line. A held trench follows.
+    pub fn flip_trench(&mut self) {
+        self.brush.flip_trench_side();
     }
 
     /// The drawn fracture zones of a held ocean ridge in screen points, and
@@ -3867,11 +3996,20 @@ impl Globe {
                                     None => active.outline = Some(Vec::new()),
                                 }
                             }
-                            if self.brush.mode == Mode::OceanRidge {
-                                let spec = self.brush.ridge_spec(sample.radius, km, seed);
-                                let spec = HeldSpec::Ridge(spec);
+                            let spec = match &active.ridge {
+                                Some(Ridging {
+                                    line: BrushLine::Ridge(line),
+                                    ..
+                                }) => Some(HeldSpec::Ridge(line.spec())),
+                                Some(Ridging {
+                                    line: BrushLine::Trench(line),
+                                    ..
+                                }) => Some(HeldSpec::Trench(line.spec())),
+                                _ => None,
+                            };
+                            if let Some(spec) = spec {
                                 active.held = Some(Held {
-                                    mode: Mode::OceanRidge,
+                                    mode: self.brush.mode,
                                     size: (self.brush.size_points, self.brush.lock),
                                     radius: sample.radius,
                                     drawn_flow: self.brush.flow,
@@ -4197,6 +4335,7 @@ impl Globe {
         let spec = match held.spec {
             HeldSpec::Ridge(_) => HeldSpec::Ridge(self.brush.ridge_spec(held.radius, km, seed)),
             HeldSpec::Basin(_) => HeldSpec::Basin(self.brush.basin_spec(km, seed, self.world_rain)),
+            HeldSpec::Trench(_) => HeldSpec::Trench(self.brush.trench_spec(held.radius, km, seed)),
         };
         let wanted = (spec, self.brush.flow);
         if wanted != held.wanted {
@@ -4213,26 +4352,34 @@ impl Globe {
             return;
         }
         match (spec, &mut active.ridge, &mut active.basin) {
-            (HeldSpec::Ridge(spec), Some(ridge), _) => {
+            (HeldSpec::Ridge(_) | HeldSpec::Trench(_), Some(ridge), _) => {
                 if in_flight {
                     return;
                 }
-                let smaller = match held.spec {
-                    HeldSpec::Ridge(old) => spec.radius < old.radius,
-                    HeldSpec::Basin(_) => false,
+                let smaller = match (spec.radius(), held.spec.radius()) {
+                    (Some(new), Some(old)) => new < old,
+                    _ => false,
                 };
                 (held.spec, held.flow) = wanted;
                 let scale = held.flow / held.drawn_flow.max(1e-6);
-                let mut line = RidgeLine::new(spec, n, self.brush.elevation);
-                for &(dir, flow) in &ridge.points {
-                    line.push(dir, (flow * scale).min(1.0));
-                }
-                if let BrushLine::Ridge(old) = &ridge.line {
-                    for guide in old.guide_strokes() {
-                        line.add_guide(guide);
+                let points = ridge.points.iter();
+                let points = points.map(|&(dir, flow)| (dir, (flow * scale).min(1.0)));
+                ridge.line = match (spec, &ridge.line) {
+                    (HeldSpec::Ridge(spec), BrushLine::Ridge(old)) => {
+                        let mut line = RidgeLine::new(spec, n, self.brush.elevation);
+                        points.for_each(|(dir, flow)| line.push(dir, flow));
+                        for guide in old.guide_strokes() {
+                            line.add_guide(guide);
+                        }
+                        BrushLine::Ridge(line)
                     }
-                }
-                ridge.line = BrushLine::Ridge(line);
+                    (HeldSpec::Trench(spec), BrushLine::Trench(_)) => {
+                        let mut line = TrenchLine::new(spec, n, self.brush.elevation);
+                        points.for_each(|(dir, flow)| line.push(dir, flow));
+                        BrushLine::Trench(line)
+                    }
+                    _ => return,
+                };
                 ridge.resend();
                 // Each plan writes the ground from before the stroke and
                 // then the ridge into its rectangles, and with the same
@@ -4280,9 +4427,9 @@ impl Globe {
         self.holding().is_some() && !self.held_idle()
     }
 
-    /// The mode of the held stroke. After the pen goes up, an ocean ridge
-    /// or a basin shows and follows the settings, and the heightmap waits
-    /// for `apply_held`.
+    /// The mode of the held stroke. After the pen goes up, an ocean ridge, a
+    /// trench, or a basin shows and follows the settings, and the heightmap
+    /// waits for `apply_held`.
     pub fn holding(&self) -> Option<Mode> {
         let active = self.stroke.as_ref().filter(|a| a.ended)?;
         Some(active.held.as_ref()?.mode)
@@ -4334,14 +4481,15 @@ impl Globe {
         self.stroke = None;
     }
 
-    /// Sends the ocean ridge or the range of the new points of the line to
-    /// the GPU. Each plan goes with the ground from before the stroke, which
-    /// the heightmap holds until the texels of the stroke come back.
+    /// Sends the ocean ridge, the range, or the trench of the new points of
+    /// the line to the GPU. Each plan goes with the ground from before the
+    /// stroke, which the heightmap holds until the texels of the stroke come
+    /// back.
     ///
     /// The plans of a frame go after the GPU did the plans before them, and
     /// they hold at most `LINE_TEXELS_PER_FRAME` texels after the first
-    /// one. An ocean ridge and a hotspot track go to the GPU after the pen
-    /// goes up.
+    /// one. An ocean ridge, a trench, and a hotspot track go to the GPU after
+    /// the pen goes up.
     fn ridge(&mut self, now: Instant, in_flight: bool) {
         let tag = self.tag();
         let Some(active) = &mut self.stroke else {
@@ -4371,6 +4519,11 @@ impl Globe {
                         LineOp::Hotspot(plan) => {
                             let pieces = line_pieces(&*plan, |p| &mut p.line);
                             ridge.pieces.extend(pieces.map(LineOp::Hotspot));
+                            continue;
+                        }
+                        LineOp::Trench(plan) => {
+                            let pieces = line_pieces(&*plan, |p| &mut p.line);
+                            ridge.pieces.extend(pieces.map(LineOp::Trench));
                             continue;
                         }
                         plan => plan,
@@ -5967,6 +6120,42 @@ mod tests {
 
     use super::*;
     use math::lonlat_to_dir;
+
+    #[test]
+    fn the_teeth_of_a_trench_are_on_the_side_of_the_overriding_plate() {
+        // A line to the right of the screen and then down, in short steps.
+        let mut line: Vec<Pos2> = (0..=50).map(|i| Pos2::new(2.0 * i as f32, 0.0)).collect();
+        line.extend((1..=50).map(|i| Pos2::new(100.0, 2.0 * i as f32)));
+        let left = toothed(&line, true);
+        assert_eq!(left.teeth.len(), 7);
+        let middle = |t: [Pos2; 3]| t[0].lerp(t[1], 0.5);
+        // The spacing is even around the corner.
+        assert_eq!(middle(left.teeth[0]), Pos2::new(14.0, 0.0));
+        assert_eq!(middle(left.teeth[4]), Pos2::new(100.0, 26.0));
+        // Left of a line to the right is up, and left of a line down is to
+        // the right of the screen.
+        assert_eq!(left.teeth[0][2], Pos2::new(14.0, -TOOTH_HEIGHT));
+        assert_eq!(left.teeth[4][2], Pos2::new(100.0 + TOOTH_HEIGHT, 26.0));
+        let right = toothed(&line, false);
+        assert_eq!(right.teeth[0][2], Pos2::new(14.0, TOOTH_HEIGHT));
+        assert_eq!(right.teeth[4][2], Pos2::new(100.0 - TOOTH_HEIGHT, 26.0));
+        // The outline is one path: it goes out to each tip and back, and no
+        // point of the line lies under the base of a tooth.
+        let outline = &left.outline;
+        assert_eq!(outline[0], line[0]);
+        assert_eq!(outline[outline.len() - 1], line[line.len() - 1]);
+        for tooth in &left.teeth {
+            let i = outline.iter().position(|&p| p == tooth[0]).unwrap();
+            assert_eq!(&outline[i..i + 3], &[tooth[0], tooth[2], tooth[1]]);
+        }
+        assert!(
+            outline
+                .iter()
+                .all(|p| line.contains(p) || left.teeth.iter().any(|t| t.contains(p)))
+        );
+        let base = |p: &Pos2| p.y == 0.0 && p.x > 8.5 && p.x < 19.5;
+        assert!(!outline.iter().any(base));
+    }
 
     #[test]
     fn the_pieces_of_a_ridge_plan_cover_its_rectangles_once() {

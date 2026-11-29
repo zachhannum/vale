@@ -29,6 +29,7 @@ use crate::range::RangePlan;
 use crate::ridge::{GUIDE_EXCLUDED, GUIDE_SAMPLES, MAX_RIDGE_GUIDES, RidgePlan};
 use crate::seamount::{PLAN_VOLCANOES, SeamountPlan, VOLCANO_FLOATS};
 use crate::tiles::{Pool, TILES_WGSL, tiles_layout};
+use crate::trench::{TrenchMargin, TrenchPlan};
 
 /// The number of face passes in one batch. One group of stamps takes one pass
 /// for each face that it touches.
@@ -210,7 +211,9 @@ struct Uniforms {
     /// width of a floodplain, as in `ChannelShape`.
     channel: [f32; 4],
     /// The lowest and the highest elevation of the heightmap in meters, for
-    /// the margin, plateau, and hotspot passes. The other two are 0.
+    /// the margin, plateau, hotspot, and trench passes. A trench pass gets
+    /// the lowest level of land and the highest level of the sea after the
+    /// stroke in the other two, and the other passes get 0.
     elevation: [f32; 4],
     stamps: [FaceStamp; GROUP_STAMPS],
 }
@@ -345,7 +348,12 @@ struct RidgeUniforms {
     /// hardness as the height. A margin pass has the depth of the floor as
     /// the spacing, the depth and the width of the shelf as `crest` and
     /// `segment`, the texel width in kilometers as `spacing`, and the field
-    /// and the stamp in the first two segments.
+    /// and the stamp in the first two segments. A trench pass has the
+    /// depth of the axis in meters as the height, π/4 times the flexural
+    /// parameter in kilometers as the spacing, the margin as the piece
+    /// length (0 for accretionary, 1 for eroding), the side of the incoming
+    /// plate as the tilt (1 on the right, -1 on the left), and the texel
+    /// width in kilometers as `half_texel`.
     range_height: f32,
     range_spacing: f32,
     range_piece: f32,
@@ -1102,6 +1110,7 @@ impl GpuHeightmap {
                 | Mode::Margin
                 | Mode::Hotspot
                 | Mode::Plateau
+                | Mode::Trench
         ) {
             // These stamps change nothing, so they need no pass.
             let same = plans.iter().take_while(|plan| plan.stamp.mode == mode);
@@ -1179,7 +1188,8 @@ impl GpuHeightmap {
                     | Mode::AbyssalHills
                     | Mode::Margin
                     | Mode::Hotspot
-                    | Mode::Plateau => 5,
+                    | Mode::Plateau
+                    | Mode::Trench => 5,
                     Mode::Weather => 6,
                     Mode::Warp => 7,
                     Mode::Ridge => 8,
@@ -1626,7 +1636,17 @@ impl GpuHeightmap {
         for (to, &j) in header.excluded.iter_mut().zip(&plan.guides.excluded) {
             *to = j;
         }
-        self.line_pass(queue, enc, &plan.line, cell, 10, spec.limits, header, None)
+        self.line_pass(
+            queue,
+            enc,
+            &plan.line,
+            cell,
+            10,
+            spec.limits,
+            header,
+            None,
+            [0.0; 4],
+        )
     }
 
     /// Adds the mountain range of a plan to `enc`, as `ridge` adds an ocean
@@ -1656,15 +1676,77 @@ impl GpuHeightmap {
             range_tilt: plan.tilt() as f32,
             ..bytemuck::Zeroable::zeroed()
         };
-        self.line_pass(queue, enc, &plan.line, cell, 11, spec.limits, header, None)
+        self.line_pass(
+            queue,
+            enc,
+            &plan.line,
+            cell,
+            11,
+            spec.limits,
+            header,
+            None,
+            [0.0; 4],
+        )
+    }
+
+    /// Adds the trench of a plan to `enc`, as `ridge` adds an ocean ridge.
+    /// The result is that of `Heightmap::trench`.
+    pub fn trench(
+        &self,
+        queue: &wgpu::Queue,
+        enc: &mut wgpu::CommandEncoder,
+        plan: &TrenchPlan,
+    ) -> bool {
+        let spec = &plan.trench;
+        // The cell of the distances along the line is the brush radius.
+        let cell = spec.radius;
+        let length_cell = (plan.length / cell + 0.5).floor();
+        let header = RidgeUniforms {
+            length: [
+                length_cell as f32,
+                (plan.length - length_cell * cell) as f32,
+            ],
+            radius: spec.radius as f32,
+            segment: cell as f32,
+            texel: (2.0 * FRAC_PI_4 / f64::from(self.face_size)) as f32,
+            sin_reach: (REACH * spec.radius).sin() as f32,
+            world_km: spec.world_km as f32,
+            seed: spec.seed,
+            half_texel: plan.texel_km() as f32,
+            segment_km: (cell * spec.world_km) as f32,
+            range_height: spec.depth_m as f32,
+            range_spacing: (FRAC_PI_4 * plan.alpha_km()) as f32,
+            range_piece: match spec.margin {
+                TrenchMargin::Accretionary => 0.0,
+                TrenchMargin::Eroding => 1.0,
+            },
+            range_tilt: plan.toward() as f32,
+            ..bytemuck::Zeroable::zeroed()
+        };
+        // The sea level and the highest level of the sea after the stroke
+        // go in the free numbers of the elevation.
+        let range = plan.elevation;
+        let (sea, top) = plan.sea_levels();
+        let elevation = [range.min as f32, range.max as f32, sea as f32, top as f32];
+        self.line_pass(
+            queue,
+            enc,
+            &plan.line,
+            cell,
+            22,
+            spec.limits,
+            header,
+            None,
+            elevation,
+        )
     }
 
     /// Adds the passes of a line brush plan to `enc`, as `ridge`. `header`
     /// holds the settings of the brush. The pass sets the segments and their
     /// count, with `cell` as the cell of `LineSegment::to_f32`. `mode` is the
     /// mode of the shader. With `volcanoes`, the pass also takes one of the
-    /// `SEAMOUNT_SLOTS` of a batch for them, `VOLCANO_FLOATS` for each, and
-    /// gets the elevation range of the heightmap.
+    /// `SEAMOUNT_SLOTS` of a batch for them, `VOLCANO_FLOATS` for each.
+    /// `elevation` goes to the shader as `Group::elevation`.
     #[allow(clippy::too_many_arguments)]
     fn line_pass(
         &self,
@@ -1675,7 +1757,8 @@ impl GpuHeightmap {
         mode: u32,
         limits: Limits,
         header: RidgeUniforms,
-        volcanoes: Option<(&[f32], Elevation)>,
+        volcanoes: Option<&[f32]>,
+        elevation: [f32; 4],
     ) -> bool {
         assert_eq!(plan.face_size as u32, self.face_size, "the face size");
         assert!(plan.segments.len() <= LINE_SEGMENTS, "the segments");
@@ -1698,9 +1781,7 @@ impl GpuHeightmap {
             .store(ridge_slot + 1, Ordering::Relaxed);
         let mut volcano_offset = 0;
         let mut count = 0;
-        let mut elevation = [0.0; 4];
-        if let Some((floats, range)) = volcanoes {
-            elevation = elevation_values(range);
+        if let Some(floats) = volcanoes {
             self.used_seamount_slots
                 .store(volcano_slot + 1, Ordering::Relaxed);
             volcano_offset = volcano_slot * self.volcano_slot_size;
@@ -1795,8 +1876,11 @@ impl GpuHeightmap {
         };
         let floats = plan.floats();
         let (line, limits) = (&plan.line, spec.limits);
-        let volcanoes = Some((floats.as_slice(), plan.elevation()));
-        self.line_pass(queue, enc, line, cell, 20, limits, header, volcanoes)
+        let elevation = elevation_values(plan.elevation());
+        let volcanoes = Some(floats.as_slice());
+        self.line_pass(
+            queue, enc, line, cell, 20, limits, header, volcanoes, elevation,
+        )
     }
 
     /// Adds the volcanoes of a seamount plan to `enc`, with one pass for
@@ -1988,7 +2072,17 @@ impl GpuHeightmap {
                 }
             }
         }
-        self.line_pass(queue, enc, &plan.line, cell, 18, spec.limits, header, None)
+        self.line_pass(
+            queue,
+            enc,
+            &plan.line,
+            cell,
+            18,
+            spec.limits,
+            header,
+            None,
+            [0.0; 4],
+        )
     }
 
     /// Adds a margin stamp to `enc`, with one pass for each face. The

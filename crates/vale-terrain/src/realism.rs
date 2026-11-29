@@ -36,6 +36,10 @@ pub const US_EAST_MARGIN: &str = include_str!("../data/gebco/us-east-margin.txt"
 /// The reference text of the Hawaiian Islands, from Hawaii to Kauai, with
 /// their moat, from GEBCO.
 pub const HAWAII: &str = include_str!("../data/gebco/hawaii.txt");
+/// The reference text of the Aleutian Trench near 172 W, with the outer
+/// rise and the bending faults of the Pacific plate, the trench, and the
+/// inner wall up to the shelf of the arc, from GEBCO.
+pub const ALEUTIAN_TRENCH: &str = include_str!("../data/gebco/aleutian-trench.txt");
 
 /// The reference text of the Manihiki Plateau, with its scarps, its rifts,
 /// and the floor around it, from GEBCO.

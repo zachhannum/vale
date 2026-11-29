@@ -10,8 +10,9 @@ use vale_terrain::{
     LINE_SEGMENTS, LINE_SPACING, Limits, LinePlan, Margin, MarginStroke, Mode, OuterFlow, Plateau,
     PlateauStroke, Pyramid, RIDGE_SLOTS, RangeLine, RangePlan, RangeSpec, Readback, Ridge,
     RidgeLine, RidgePlan, SEAMOUNT_SLOTS, STAMP_SLOTS, SeamountStroke, Seamounts, Stamp, StampPlan,
-    TILE_SIZE, TILES_WGSL, TexelRect, WINDOW_CELLS, Window, WindowHeights, channel_map,
-    pyramid_layout, tiles_layout, window_channels,
+    TILE_SIZE, TILES_WGSL, TexelRect, Trench, TrenchLine, TrenchMargin, TrenchPlan, TrenchSide,
+    WINDOW_CELLS, Window, WindowHeights, channel_map, pyramid_layout, tiles_layout,
+    window_channels,
 };
 
 /// The largest difference between a GPU level and a CPU level after raise,
@@ -2356,6 +2357,15 @@ fn smooth_ground(n: usize) -> Heightmap {
     })
 }
 
+/// Ground with the shape of `smooth_ground` below the sea level, from
+/// -5,200 m to -2,400 m.
+fn sea_ground(n: usize) -> Heightmap {
+    ground(n, |d| {
+        let hill = 4500.0 * (3.0 * d[0] + 1.0).sin() * (2.0 * d[1]).cos();
+        (12000.0 + hill + 3000.0 * (4.0 * d[2] + d[0]).sin()).round() as u16
+    })
+}
+
 /// Ground with a level for each texel that has no relation to the levels of
 /// the texels around it.
 fn rough_ground(n: usize) -> Heightmap {
@@ -3540,6 +3550,10 @@ trait LineSpec: Copy {
     type Line;
     type Plan: std::ops::Deref<Target = LinePlan>;
     fn line(self, n: usize) -> Self::Line;
+    /// A line on a heightmap with the range `elevation`.
+    fn line_in(self, n: usize, _elevation: vale_terrain::Elevation) -> Self::Line {
+        self.line(n)
+    }
     /// The brush radius of a line, inside its limits.
     fn radius(line: &Self::Line) -> f64;
     fn push(line: &mut Self::Line, dir: V3, flow: f64);
@@ -3663,6 +3677,43 @@ impl LineSpec for Hotspot {
     }
 }
 
+impl LineSpec for Trench {
+    type Line = TrenchLine;
+    type Plan = TrenchPlan;
+    fn line(self, n: usize) -> TrenchLine {
+        TrenchLine::new(self, n, vale_terrain::Elevation::default())
+    }
+    fn line_in(self, n: usize, elevation: vale_terrain::Elevation) -> TrenchLine {
+        TrenchLine::new(self, n, elevation)
+    }
+    fn radius(line: &TrenchLine) -> f64 {
+        line.spec().radius
+    }
+    fn push(line: &mut TrenchLine, dir: V3, flow: f64) {
+        line.push(dir, flow);
+    }
+    fn len(line: &TrenchLine) -> usize {
+        line.len()
+    }
+    fn plan(line: &TrenchLine, from: usize) -> TrenchPlan {
+        line.plan(from)
+    }
+    fn margin(line: &TrenchLine, p: V3) -> f64 {
+        line.margin(p)
+    }
+    fn lay(map: &mut Heightmap, plan: &TrenchPlan) {
+        map.trench(plan);
+    }
+    fn pass(
+        map: &GpuHeightmap,
+        queue: &wgpu::Queue,
+        enc: &mut wgpu::CommandEncoder,
+        plan: &TrenchPlan,
+    ) -> bool {
+        map.trench(queue, enc, plan)
+    }
+}
+
 /// The points of a stroke through places, each in degrees of longitude and
 /// latitude, with a flow for each one. The points are as far apart as the
 /// points of the app.
@@ -3686,7 +3737,17 @@ fn ridge_points<S: LineSpec>(spec: S, n: usize, places: &[(f64, f64)]) -> Vec<(V
 }
 
 fn ridge_line<S: LineSpec>(spec: S, n: usize, places: &[(f64, f64)]) -> S::Line {
-    let mut line = spec.line(n);
+    ridge_line_in(spec, n, places, vale_terrain::Elevation::default())
+}
+
+/// The line of `ridge_line` on a heightmap with the range `elevation`.
+fn ridge_line_in<S: LineSpec>(
+    spec: S,
+    n: usize,
+    places: &[(f64, f64)],
+    elevation: vale_terrain::Elevation,
+) -> S::Line {
+    let mut line = spec.line_in(n, elevation);
     for (dir, flow) in ridge_points(spec, n, places) {
         S::push(&mut line, dir, flow);
     }
@@ -3740,7 +3801,7 @@ fn ridge_run<S: LineSpec>(
 ) -> RidgeRun {
     let gpu = gpu();
     let n = start.face_size();
-    let mut line = ridge_line(spec, n, places);
+    let mut line = ridge_line_in(spec, n, places, start.elevation());
     S::finish(&mut line, start);
     let mut plans = vec![S::plan(&line, 0)];
     while plans[plans.len() - 1].end < S::len(&line) {
@@ -3766,7 +3827,7 @@ fn ridge_run<S: LineSpec>(
 
     let map = gpu.copy_of(start);
     if in_steps {
-        let mut grown = spec.line(n);
+        let mut grown = spec.line_in(n, start.elevation());
         for (dir, flow) in ridge_points(spec, n, places) {
             let from = S::len(&grown);
             S::push(&mut grown, dir, flow);
@@ -4259,6 +4320,84 @@ fn gpu_range_in_steps_matches_one_plan_on_the_cpu() {
     let start = smooth_ground(256);
     let run = ridge_run(&start, range_spec(0.1), &RIDGE_BEND, true, false);
     assert_ridge("range, S-bend in steps", &run, &[0, 2]);
+}
+
+fn trench_spec(radius: f64, side: TrenchSide, margin: TrenchMargin) -> Trench {
+    Trench {
+        radius,
+        depth_m: 2500.0,
+        age_myr: 80.0,
+        side,
+        margin,
+        world_km: 6371.0,
+        seed: 7,
+        limits: Limits::default(),
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn gpu_trench_matches_cpu_for_a_straight_stroke() {
+    let start = smooth_ground(256);
+    for radius in [0.04, 0.08] {
+        for (side, margin) in [
+            (TrenchSide::Left, TrenchMargin::Accretionary),
+            (TrenchSide::Right, TrenchMargin::Eroding),
+        ] {
+            let places = [(-12.0, 5.0), (-12.0 + 250.0 * radius, -3.0)];
+            let run = ridge_run(
+                &start,
+                trench_spec(radius, side, margin),
+                &places,
+                false,
+                false,
+            );
+            let name = format!("trench, straight, radius {radius}, {side:?}, {margin:?}");
+            assert_ridge(&name, &run, &[0]);
+            assert_eq!(run.skipped, 0);
+        }
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn gpu_trench_matches_cpu_across_a_face_edge() {
+    // The ground has land and sea, and the land does not change.
+    let start = smooth_ground(256);
+    let spec = trench_spec(0.06, TrenchSide::Left, TrenchMargin::Eroding);
+    let run = ridge_run(&start, spec, &RIDGE_BEND, false, true);
+    assert_ridge("trench, S-bend across a face edge", &run, &[0, 2]);
+}
+
+/// The faults, the prism, and the scars are a few texels wide on a large
+/// face, and the distance along a long line needs most of the digits of a
+/// 32-bit number.
+#[test]
+#[ignore = "gpu"]
+fn gpu_trench_matches_cpu_on_a_large_face() {
+    let start = sea_ground(2048);
+    let places = [
+        (-40.0, -20.0),
+        (-10.0, 12.0),
+        (20.0, -10.0),
+        (44.0, 24.0),
+        (60.0, 20.0),
+    ];
+    for margin in [TrenchMargin::Accretionary, TrenchMargin::Eroding] {
+        let spec = trench_spec(0.03, TrenchSide::Right, margin);
+        let run = ridge_run(&start, spec, &places, false, true);
+        assert_ridge(&format!("trench, large face, {margin:?}"), &run, &[0, 2]);
+        assert!(run.plans > 3, "{}", run.plans);
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn gpu_trench_in_steps_matches_one_plan_on_the_cpu() {
+    let start = sea_ground(256);
+    let spec = trench_spec(0.06, TrenchSide::Right, TrenchMargin::Accretionary);
+    let run = ridge_run(&start, spec, &RIDGE_BEND, true, true);
+    assert_ridge("trench, S-bend in steps", &run, &[0, 2]);
 }
 
 #[test]
@@ -4776,6 +4915,17 @@ fn in_narrow_range(mut map: Heightmap) -> Heightmap {
         Some(true)
     );
     map
+}
+
+/// The trench pass reads the range of the heightmap, as the CPU does. The
+/// ground has land and sea, so the sea level of the range shows.
+#[test]
+#[ignore = "gpu"]
+fn gpu_trench_matches_cpu_in_another_range() {
+    let start = in_narrow_range(smooth_ground(256));
+    let spec = trench_spec(0.06, TrenchSide::Left, TrenchMargin::Eroding);
+    let run = ridge_run(&start, spec, &RIDGE_BEND, false, true);
+    assert_ridge("trench in another range", &run, &[0, 2]);
 }
 
 /// The margin, the plateau, and the hotspot passes read the range of the

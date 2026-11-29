@@ -18,14 +18,14 @@ use super::{
     Action, AppState, LayerRef, SaveMark, Workspace, atlas, elevation, orient, pad, polygonize,
     select,
 };
-use vale_terrain::Mode;
+use vale_terrain::{Mode, TrenchMargin};
 
 use crate::globe::brush::{
     ABYSSAL_RATE_MM, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BRANCHING, CHANNEL_HELP, CHANNEL_KM,
     EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_SCALE, HOTSPOT_SPEED,
     NOISE_GRAIN, OPACITY as BRUSH_OPACITY, RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA,
     RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM, SEAMOUNT_DENSITY, SEED, SHAPE,
-    TALUS_DEG, TERRACE_STEP_M, WARP_KM, needs_height, shape_text,
+    TALUS_DEG, TERRACE_STEP_M, TRENCH_DEPTH_M, WARP_KM, needs_height, shape_text,
 };
 use crate::globe::combine::PolygonMode;
 use crate::globe::sweep;
@@ -46,6 +46,19 @@ pub const SEAMOUNTS: &str = "Seamounts";
 pub const ABYSSAL_HILLS: &str = "Abyssal hills";
 /// The name of the margin mode of the brush.
 pub const MARGIN: &str = "Margin";
+/// The name of the trench mode of the brush.
+pub const TRENCH: &str = "Trench";
+/// The hint of the trench mode.
+pub const TRENCH_HINT: &str = "Draw the axis of the trench.";
+/// The button that moves the overriding plate of the trench mode to the
+/// other side of the line, and the setting of the kind of its margin, with
+/// the names of its choices.
+pub const FLIP_SIDE: &str = "Flip side";
+pub const TRENCH_MARGIN: &str = "Margin";
+pub const TRENCH_MARGINS: [(TrenchMargin, &str); 2] = [
+    (TrenchMargin::Accretionary, "Accretionary"),
+    (TrenchMargin::Eroding, "Eroding"),
+];
 /// The hint of the margin mode.
 pub const MARGIN_HINT: &str = "Paint over a rough shelf.";
 /// The name of the hotspot track mode of the brush.
@@ -1486,6 +1499,7 @@ fn brush_modes(ui: &mut egui::Ui, current: &mut Mode, height: bool) {
             (Mode::Margin, MARGIN),
             (Mode::Hotspot, HOTSPOT),
             (Mode::Plateau, PLATEAU),
+            (Mode::Trench, TRENCH),
         ] {
             let button = egui::Button::selectable(*current == mode, name);
             if ui
@@ -1506,6 +1520,12 @@ pub(super) fn signed_percent(part: f64) -> String {
     } else {
         format!("{percent:+.0}%")
     }
+}
+
+/// The line with the distance from the axis of a trench to its outer rise,
+/// on a plate of an age in millions of years.
+pub(super) fn outer_rise_text(age_myr: f64) -> String {
+    format!("Outer rise {:.0} km", vale_terrain::outer_rise_km(age_myr))
 }
 
 /// The line with the age of the crust at the edge of an ocean ridge
@@ -1544,6 +1564,7 @@ pub(super) fn strength_name(mode: Mode) -> &'static str {
     match mode {
         Mode::Uplift => "Uplift",
         Mode::Range | Mode::Basin | Mode::Seamounts | Mode::Hotspot | Mode::Plateau => "Height",
+        Mode::Trench => "Depth",
         _ => "Strength",
     }
 }
@@ -1556,6 +1577,7 @@ fn held_rows(ui: &mut egui::Ui, globe: &crate::globe::Globe) {
         Mode::OceanRidge => ui.label(RIDGE_HINT),
         Mode::Margin => ui.label(MARGIN_HINT),
         Mode::Hotspot => ui.label(HOTSPOT_HINT),
+        Mode::Trench => ui.label(TRENCH_HINT),
         _ => return,
     };
 }
@@ -1582,12 +1604,12 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
         }
     }
     // The ocean ridge mode has no falloff and no strength, the range mode
-    // and the hotspot track mode have no falloff, and the basin mode has no
-    // falloff and no flow.
+    // the hotspot track mode, and the trench mode have no falloff, and the
+    // basin mode has no falloff and no flow.
     let ridge = globe.brush.mode == Mode::OceanRidge;
     if !matches!(
         globe.brush.mode,
-        Mode::OceanRidge | Mode::Range | Mode::Basin | Mode::Hotspot
+        Mode::OceanRidge | Mode::Range | Mode::Basin | Mode::Hotspot | Mode::Trench
     ) {
         number::slider("Hardness", &mut globe.brush.hardness, 0.0..=1.0).show(ui);
     }
@@ -1695,6 +1717,27 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             .decimals(0)
             .suffix(" m")
             .show(ui);
+        seed(ui, state);
+    } else if globe.brush.mode == Mode::Trench {
+        let brush = &mut globe.brush;
+        number::slider("Depth", &mut brush.trench_depth_m, TRENCH_DEPTH_M)
+            .step(50.0)
+            .decimals(0)
+            .suffix(" m")
+            .show(ui);
+        number::slider("Age", &mut brush.trench_age_myr, FLOOR_AGE_MYR)
+            .suffix(" Myr")
+            .show(ui);
+        ui.label(outer_rise_text(brush.trench_age_myr));
+        if ui.button(FLIP_SIDE).clicked() {
+            brush.flip_trench_side();
+        }
+        ui.horizontal(|ui| {
+            ui.label(TRENCH_MARGIN);
+            for (margin, name) in TRENCH_MARGINS {
+                ui.selectable_value(&mut brush.trench_margin, margin, name);
+            }
+        });
         seed(ui, state);
     } else if globe.brush.mode == Mode::Flatten {
         number::slider("Rate", &mut globe.brush.flatten_rate, FLATTEN_RATE)
