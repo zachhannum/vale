@@ -10,7 +10,7 @@ pub mod globe;
 pub mod headless;
 pub mod memory;
 pub mod resume;
-pub mod sim;
+pub mod run;
 pub mod thumbnail;
 pub mod worlds;
 

@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use eframe::egui::{self, Align2, CornerRadius, Rect, Sense, pos2, vec2};
-use isotherm_fields::{Means, Period};
+use isotherm_fields::Period;
 use isotherm_import::vale_project::HeightLayer;
 use isotherm_import::{Samples, Scale};
 use isotherm_world::presets::OrbitPreset;
@@ -20,13 +20,11 @@ use vale_shell::pad::theme;
 use vale_shell::pad::widgets::{self, Controls, PANEL_ROW};
 use vale_sphere::{ProjectionKind, ProjectionSpec};
 
-mod ask;
 mod new_world;
 mod planet;
 mod start;
 mod world_menu;
 
-pub use ask::{ASK_TEXT, ASK_TITLE, Ask, START_AGAIN};
 pub use new_world::{
     BACK, CHOOSE_FILE, CREATE_WORLD, EIGHT_BIT, FROM_IMAGE, FROM_SAMPLE, FROM_VALE, HEIGHT_LAYER,
     HEIGHTS, ImageSource, LOCATION, NEW_WORLD_TITLE, NEXT, NewWorldForm, STEPS_WARNING, Source,
@@ -49,7 +47,7 @@ use crate::explore::{self, Explore, Layer};
 use crate::globe::{Globe, Overlay, WorldView};
 use crate::memory;
 use crate::resume::View;
-use crate::sim::{Run, Simulation, Speed};
+use crate::run::{CapsuleState, Maps, Phase, Run, Simulation};
 use crate::thumbnail;
 use crate::worlds::{self, Folders};
 use isotherm_world::World;
@@ -192,7 +190,8 @@ pub const RUN_HINT: &str = "Run the model to see the results.";
 pub const EMPTY_PERIOD: &str = "No values for this period yet.";
 pub const RUN: &str = "Run";
 pub const PAUSE: &str = "Pause";
-pub const SPEED: &str = "Speed";
+pub const PLAY: &str = "Play";
+pub const RESTART: &str = "Restart";
 pub const QUALITY: &str = "Quality";
 pub const COARSE_ONLY: &str = "This device has memory for the coarse grid only.";
 /// The names of the face sizes of the quality setting.
@@ -201,9 +200,6 @@ pub const QUALITY_NAMES: [(usize, &str); 4] = [
     (64, "Medium"),
     (128, "Fine"),
     (256, "Finest"),
-];
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
 /// The file types of an import.
@@ -269,8 +265,6 @@ pub struct IsothermApp {
     sea_start: Option<f64>,
     /// The planet at the start of a drag of a slider of the Planet panel.
     planet_start: Option<Planet>,
-    /// A change that waits for the user to delete the run.
-    pub ask: Option<Ask>,
     /// The orbit preset of the last tap. Two orbit presets can give the
     /// same orbit, and the row then shows this one.
     orbit_pick: Option<OrbitPreset>,
@@ -313,10 +307,10 @@ pub struct IsothermApp {
     build: String,
     /// The safe area of a screenshot. `None`: the safe area of the system.
     pub safe_area: Option<egui::SafeAreaInsets>,
-    /// The monthly and yearly means of the last run.
-    means: Option<Means>,
-    /// The count of the calls of `set_means`.
-    means_generation: u64,
+    /// The maps of the run that the globe shows.
+    maps: Option<Maps>,
+    /// The count of the calls of `set_maps`.
+    maps_generation: u64,
     pub explore: Explore,
     /// The bottom sheet of a compact screen shows only its header.
     pub sheet_collapsed: bool,
@@ -333,7 +327,6 @@ pub struct IsothermApp {
     pub quality: usize,
     /// A new run steps on a worker thread.
     pub threaded: bool,
-    pub speed: Speed,
     /// The save of the run when the app leaves the foreground.
     #[cfg(target_os = "ios")]
     pub lifecycle: Option<vale_shell::lifecycle::Observer>,
@@ -396,7 +389,6 @@ impl IsothermApp {
             status: None,
             sea_start: None,
             planet_start: None,
-            ask: None,
             orbit_pick: None,
             folders: None,
             files: Box::new(PlainFiles),
@@ -417,15 +409,14 @@ impl IsothermApp {
             safe_area: None,
             sheet_collapsed: false,
             sheet_drag: None,
-            means: None,
-            means_generation: 0,
+            maps: None,
+            maps_generation: 0,
             explore: Explore::default(),
             overlay_shown: None,
             run: Rc::new(RefCell::new(run)),
             qualities,
             quality,
             threaded: false,
-            speed: Speed::default(),
             #[cfg(target_os = "ios")]
             lifecycle: None,
             #[cfg(target_os = "ios")]
@@ -433,7 +424,7 @@ impl IsothermApp {
             #[cfg(target_os = "ios")]
             picked: Default::default(),
         };
-        app.take_means();
+        app.take_maps();
         app
     }
 
@@ -444,44 +435,40 @@ impl IsothermApp {
         run.sim = run.sim.take().map(Simulation::threaded);
     }
 
-    /// Shows the means of a month that ended in the run.
-    fn take_means(&mut self) {
+    /// Shows the maps of a year that ended in the run.
+    fn take_maps(&mut self) {
         let news = self
             .run
             .borrow_mut()
             .sim
             .as_mut()
-            .and_then(Simulation::take_means);
-        if let Some(means) = news {
-            self.set_means(Some(means));
+            .and_then(Simulation::take_maps);
+        if let Some(maps) = news {
+            self.set_maps(Some(maps));
         }
     }
 
-    /// Steps the run by one frame, and shows the months that ended.
+    /// Takes the months that the run did since the last frame, and shows
+    /// the years that ended.
     fn step_run(&mut self, ctx: &egui::Context) {
-        {
-            let mut run = self.run.borrow_mut();
-            if let Some(sim) = run.sim.as_mut() {
-                sim.speed = self.speed;
-                sim.frame();
-                if sim.running || sim.busy() {
-                    ctx.request_repaint();
-                }
-            }
+        if self.update_run() {
+            ctx.request_repaint();
         }
-        self.take_means();
     }
 
-    /// Stops the run and deletes it, because the world changed.
-    pub fn clear_run(&mut self) {
-        self.run.borrow_mut().sim = None;
-        self.set_means(None);
-        if let Some(file) = &mut self.doc.file {
-            let result = file
-                .clear_run()
-                .map_err(|e| format!("Could not delete the run: {e}."));
-            self.saved(result);
-        }
+    /// Takes the months that the run did since the last call, or steps an
+    /// inline run by one month, and shows the years that ended. True while
+    /// the run goes on.
+    pub fn update_run(&mut self) -> bool {
+        let running = {
+            let mut run = self.run.borrow_mut();
+            run.sim.as_mut().is_some_and(|sim| {
+                sim.frame();
+                sim.phase() == Phase::Running
+            })
+        };
+        self.take_maps();
+        running
     }
 
     /// Notes a save to the world file, or shows its error.
@@ -497,97 +484,137 @@ impl IsothermApp {
         self.run.borrow_mut().save()
     }
 
-    /// Starts or pauses the run. A pause saves the run.
-    pub fn toggle_run(&mut self) {
+    /// The state of the run.
+    pub fn phase(&self) -> Phase {
+        self.run
+            .borrow()
+            .sim
+            .as_ref()
+            .map_or(Phase::None, Simulation::phase)
+    }
+
+    /// True if a run exists and the settings differ from the settings that
+    /// it started with.
+    pub fn stale(&self) -> bool {
+        self.run
+            .borrow()
+            .sim
+            .as_ref()
+            .is_some_and(|sim| sim.settings_key() != self.doc.settings_key(self.quality))
+    }
+
+    /// The count of finished years of the run.
+    pub fn run_year(&self) -> u64 {
+        self.run.borrow().sim.as_ref().map_or(0, Simulation::year)
+    }
+
+    /// What the run capsule shows.
+    pub fn capsule(&self) -> CapsuleState {
+        CapsuleState::of(self.phase(), self.run_year(), self.stale())
+    }
+
+    /// Starts a new run of the world at the quality setting, from year 0.
+    /// The result of the old run goes at once.
+    pub fn start_run(&mut self) {
+        let key = self.doc.settings_key(self.quality);
+        let mut sim = Simulation::new(&self.doc.world, self.quality, key, self.threaded);
+        sim.resume();
+        self.run.borrow_mut().sim = Some(sim);
+        self.set_maps(None);
+    }
+
+    /// Discards the run and starts again from year 0.
+    pub fn restart(&mut self) {
+        self.start_run();
+    }
+
+    /// Continues a paused run whose settings are current.
+    pub fn play(&mut self) {
+        if self.stale() {
+            return;
+        }
+        if let Some(sim) = self.run.borrow_mut().sim.as_mut() {
+            sim.resume();
+        }
+    }
+
+    /// Pauses a running run and saves it.
+    pub fn pause(&mut self) {
         let result = {
             let mut run = self.run.borrow_mut();
-            let sim = run.sim.get_or_insert_with(|| {
-                Simulation::new(&self.doc.world, self.quality, self.threaded)
-            });
-            sim.running = !sim.running;
-            if sim.running { Ok(()) } else { run.save() }
+            match run.sim.as_mut() {
+                Some(sim) if sim.phase() == Phase::Running => {
+                    sim.pause();
+                    run.save()
+                }
+                _ => Ok(()),
+            }
         };
         if let Err(e) = result {
             self.status = Some(e);
         }
     }
 
-    /// A run exists, running or paused.
+    /// The main action of the run capsule: pause a running run, continue a
+    /// paused run that is current, else start a new run.
+    pub fn toggle_run(&mut self) {
+        match self.capsule() {
+            CapsuleState::Running(_) => self.pause(),
+            CapsuleState::Paused(_) => self.play(),
+            CapsuleState::Stable(_) => {}
+            CapsuleState::NoRun | CapsuleState::OutOfDate | CapsuleState::Failed => {
+                self.start_run()
+            }
+        }
+    }
+
+    /// A run exists, in any phase.
     pub fn has_run(&self) -> bool {
         self.run.borrow().sim.is_some()
     }
 
-    /// Applies a change of the world. While a run exists, the change waits
-    /// until the user agrees to delete the run.
-    pub fn change(&mut self, ask: Ask) {
-        if self.has_run() {
-            self.ask = Some(ask);
-        } else {
-            self.apply_change(ask);
-        }
-    }
-
-    /// Deletes the run and applies a change, as one undo step.
-    fn apply_change(&mut self, ask: Ask) {
-        match ask {
-            Ask::Planet(planet) => {
-                let old = std::mem::replace(&mut self.doc.world.planet, *planet);
-                self.clear_run();
-                let result = self.doc.save_planet(&old);
-                self.saved(result);
-            }
-            Ask::SeaLevel(m) => {
-                let terrain = &mut self.doc.world.terrain;
-                let old = terrain.sea_level_m;
-                terrain.sea_level_m = terrain.clamp_sea(m);
-                self.clear_run();
-                let result = self.doc.save_sea_level(old);
-                self.saved(result);
-                self.save_thumbnail();
-            }
-            Ask::Undo => self.undo(),
-            Ask::Redo => self.redo(),
-        }
-    }
-
-    /// Deletes the run and applies the change that waits.
-    pub fn start_again(&mut self) {
-        if let Some(ask) = self.ask.take() {
-            self.clear_run();
-            self.apply_change(ask);
-        }
+    /// Notes a change of a setting: a running run pauses and saves. Its
+    /// result stays, and is out of date while the settings differ.
+    pub fn edited(&mut self) {
+        self.pause();
     }
 
     pub fn running(&self) -> bool {
-        self.run
-            .borrow()
-            .sim
-            .as_ref()
-            .is_some_and(|sim| sim.running)
+        self.phase() == Phase::Running
     }
 
-    /// Runs a new run of `years` years at face size `n` and waits for it,
-    /// saves it to the world file, and gives the yearly means as a line of
-    /// text.
+    /// Runs a new run of at most `years` years at face size `face_size` and
+    /// waits for it, saves it to the world file, and gives the yearly means
+    /// as a line of text. The run stops early when it is stable.
     pub fn run_years(&mut self, years: u64, face_size: usize) -> Result<String, String> {
         self.quality = face_size;
-        let mut sim = Simulation::new(&self.doc.world, face_size, false);
+        let key = self.doc.settings_key(face_size);
+        let mut sim = Simulation::new(&self.doc.world, face_size, key, false);
         sim.run_steps(years * u64::from(isotherm_sim::STEPS_PER_YEAR));
+        let (phase, year) = (sim.phase(), sim.year());
         self.run.borrow_mut().sim = Some(sim);
-        self.take_means();
+        self.take_maps();
         self.save_run()?;
-        let means = self.means().ok_or("The run has no means.")?;
-        let (mean, diff) = crate::sim::summary(means).ok_or("The run is shorter than one year.")?;
+        if phase == Phase::Failed {
+            return Err(format!("The run failed in year {}.", year + 1));
+        }
+        let maps = self.maps().ok_or("The run is shorter than one year.")?;
+        let (mean, diff) = crate::run::summary(maps).ok_or("The run is shorter than one year.")?;
+        let head = match phase {
+            Phase::Stable => format!("stable at year {year}"),
+            _ => format!("year {year}"),
+        };
         Ok(format!(
-            "year {years}: global mean {mean:.1} °C, equator minus pole {diff:.1} °C"
+            "{head}: global mean {mean:.1} °C, equator minus pole {diff:.1} °C"
         ))
     }
 
-    /// Sets the face size of the next run. A new size deletes the run.
+    /// Sets the face size of the next run. A running run pauses, and its
+    /// result is out of date at another size.
     pub fn set_quality(&mut self, face_size: usize) {
         if face_size != self.quality {
             self.quality = face_size;
-            self.clear_run();
+            self.edited();
         }
     }
 
@@ -710,9 +737,9 @@ impl IsothermApp {
             self.save_thumbnail();
             return;
         }
+        self.edited();
         let result = self.doc.import(name, terrain, None);
         self.globe.set_terrain(&self.doc.world.terrain.heights);
-        self.clear_run();
         self.saved(result);
         self.save_thumbnail();
     }
@@ -906,11 +933,10 @@ impl IsothermApp {
         drop(old);
         self.run.borrow_mut().sim = sim;
         self.set_work(work);
-        self.set_means(None);
-        self.take_means();
+        self.set_maps(None);
+        self.take_maps();
         self.overlay_shown = None;
         self.pending = None;
-        self.ask = None;
         self.explore.pin = None;
     }
 
@@ -929,11 +955,13 @@ impl IsothermApp {
     }
 
     pub fn undo(&mut self) {
+        self.edited();
         let change = self.doc.undo();
         self.apply(change);
     }
 
     pub fn redo(&mut self) {
+        self.edited();
         let change = self.doc.redo();
         self.apply(change);
     }
@@ -944,7 +972,6 @@ impl IsothermApp {
                 if matches!(change, Change::Terrain) {
                     self.globe.set_terrain(&self.doc.world.terrain.heights);
                 }
-                self.clear_run();
                 self.save_thumbnail();
             }
             Ok(None) => {}
@@ -952,24 +979,24 @@ impl IsothermApp {
         }
     }
 
-    /// Sets the means that the Explore workspace shows.
-    pub fn set_means(&mut self, means: Option<Means>) {
-        self.means = means;
-        self.means_generation += 1;
+    /// Sets the maps that the globe shows.
+    pub fn set_maps(&mut self, maps: Option<Maps>) {
+        self.maps = maps;
+        self.maps_generation += 1;
     }
 
-    pub fn means(&self) -> Option<&Means> {
-        self.means.as_ref()
+    /// Shows the newest mean of each month of `means`.
+    pub fn set_means(&mut self, means: Option<isotherm_fields::Means>) {
+        self.set_maps(means.as_ref().map(Maps::latest));
     }
 
-    /// The field of the shown layer, if the run keeps it.
+    pub fn maps(&self) -> Option<&Maps> {
+        self.maps.as_ref()
+    }
+
+    /// The field of the shown layer, if the run makes it.
     fn field(&self) -> Option<&isotherm_fields::Field> {
-        let means = self.means.as_ref()?;
-        let output = self.explore.layer.output();
-        means
-            .outputs()
-            .contains(&output)
-            .then(|| means.field(output))
+        self.maps.as_ref()?.field(self.explore.layer.output())
     }
 
     /// Puts the shown layer and period on the globe in the Explore
@@ -983,7 +1010,7 @@ impl IsothermApp {
         let wanted = (self.workspace == Workspace::Explore && filled).then_some((
             layer,
             period,
-            self.means_generation,
+            self.maps_generation,
         ));
         if wanted == self.overlay_shown {
             return;
@@ -1085,9 +1112,6 @@ impl IsothermApp {
         // Rename… of the world menu uses the dialog of the start screen.
         self.start_dialog(&ctx, &mut controls, safe);
         self.new_world_card(&ctx, &mut controls, screen, safe);
-        if self.ask.is_some() {
-            self.ask_card(&ctx, &mut controls, screen, safe);
-        }
         self.controls = controls;
     }
 
@@ -1535,7 +1559,7 @@ impl IsothermApp {
     /// The rows of the Explore panel: the layer, the month, the contours,
     /// and the legend.
     fn explore_rows(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
-        if self.means.is_none() {
+        if self.maps.is_none() {
             ui.add_space(4.0);
             wrapped(ui, RUN_HINT, theme::body(), theme::TEXT);
             ui.add_space(4.0);
@@ -1565,17 +1589,31 @@ impl IsothermApp {
         }
     }
 
-    /// The rows of the Simulate panel: Run or Pause, the year and the month,
-    /// the speed, the quality, and the cost of the run.
+    /// The rows of the Simulate panel: the state of the run and its
+    /// buttons, the quality, and the cost of the run.
     fn simulate_rows(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
-        let name = if self.running() { PAUSE } else { RUN };
-        if widgets::button_row(ui, controls, name, true).clicked() {
+        let capsule = self.capsule();
+        let main = match capsule {
+            CapsuleState::Running(_) => Some(PAUSE),
+            CapsuleState::Paused(_) => Some(PLAY),
+            CapsuleState::NoRun | CapsuleState::OutOfDate => Some(RUN),
+            CapsuleState::Stable(_) | CapsuleState::Failed => None,
+        };
+        if let Some(name) = main
+            && widgets::button_row(ui, controls, name, true).clicked()
+        {
             self.toggle_run();
         }
-        let (step, ms, size) = match self.run.borrow().sim.as_ref() {
-            Some(sim) => (sim.step_count(), sim.ms_per_step(), sim.face_size()),
-            None => (0, 0.0, self.quality),
-        };
+        if self.has_run() && widgets::button_row(ui, controls, RESTART, true).clicked() {
+            self.restart();
+        }
+        let ms = self
+            .run
+            .borrow()
+            .sim
+            .as_ref()
+            .map_or(0.0, Simulation::ms_per_step);
+        let size = self.quality;
         let label = |ui: &mut egui::Ui, text: &str| -> Rect {
             let (row, _) =
                 ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
@@ -1588,14 +1626,7 @@ impl IsothermApp {
             child.add(egui::Label::new(text).selectable(false));
             row
         };
-        label(ui, &year_text(step));
-
-        let row = label(ui, SPEED);
-        let names = Speed::ALL.map(Speed::name);
-        let active = Speed::ALL.iter().position(|&s| s == self.speed);
-        if let Some(i) = small_segments_in(ui, controls, row, &names, active.unwrap_or(0)) {
-            self.speed = Speed::ALL[i];
-        }
+        label(ui, &capsule.text());
 
         let row = label(ui, QUALITY);
         let mut sizes = self.qualities.clone();
@@ -1642,17 +1673,16 @@ impl IsothermApp {
         let can_redo = self.doc.can_redo() && !busy;
         if widgets::icon_button_at(ui, controls, undo, UNDO, Icon::Undo, false, can_undo).clicked()
         {
-            self.change(Ask::Undo);
+            self.undo();
         }
         if widgets::icon_button_at(ui, controls, redo, REDO, Icon::Redo, false, can_redo).clicked()
         {
-            self.change(Ask::Redo);
+            self.redo();
         }
     }
 
     /// The sea level slider. A drag moves the coast on the globe, and the
-    /// end of the drag is one undo step. While a run exists, a drag asks to
-    /// delete the run first.
+    /// end of the drag is one undo step.
     fn sea_row(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
         let terrain = &self.doc.world.terrain;
         let before = terrain.sea_level_m;
@@ -1661,12 +1691,8 @@ impl IsothermApp {
         let text = meters_text(before);
         let resp = slider_row(ui, controls, SEA_LEVEL, &mut value, range, &text);
         if resp.started {
-            if self.has_run() {
-                self.ask = Some(Ask::SeaLevel(value));
-                return;
-            }
+            self.edited();
             self.sea_start = Some(before);
-            self.clear_run();
         }
         if resp.changed && self.sea_start.is_some() {
             let terrain = &mut self.doc.world.terrain;
@@ -2031,14 +2057,6 @@ fn restored_run(doc: &Document, threaded: bool) -> Option<Simulation> {
     Simulation::restore(&doc.world, saved, threaded).ok()
 }
 
-/// A text that wraps to the width of `ui`.
-/// The year and the month of the next step, for example "Year 3 · Mar".
-pub fn year_text(step: u64) -> String {
-    let per_year = u64::from(isotherm_sim::STEPS_PER_YEAR);
-    let month = (step % per_year) as usize / isotherm_sim::STEPS_PER_MONTH as usize;
-    format!("Year {} · {}", step / per_year + 1, MONTHS[month])
-}
-
 /// The time of a step and the memory of a run, for example
 /// "12 ms per step · 7 MB".
 pub fn cost_text(ms_per_step: f64, mb: f64) -> String {
@@ -2155,9 +2173,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_year_counter_starts_at_year_one_in_january() {
-        assert_eq!(year_text(0), "Year 1 · Jan");
-        assert_eq!(year_text(2 * 360 + 2 * 30 + 5), "Year 3 · Mar");
+    fn the_cost_has_the_time_of_a_step_and_the_memory() {
         assert_eq!(cost_text(12.4, 7.2), "12 ms per step · 7 MB");
     }
 

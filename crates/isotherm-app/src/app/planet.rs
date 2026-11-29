@@ -11,7 +11,7 @@ use vale_shell::pad::number::slider_row;
 use vale_shell::pad::theme;
 use vale_shell::pad::widgets::{self, Controls, PANEL_ROW};
 
-use super::{Ask, IsothermApp, grouped, wrapped};
+use super::{IsothermApp, grouped, wrapped};
 
 pub const STAR: &str = "Star";
 pub const ORBIT: &str = "Orbit";
@@ -221,12 +221,14 @@ impl IsothermApp {
     fn edit(&mut self, edit: impl FnOnce(&mut Planet)) {
         let mut planet = self.doc.world.planet.clone();
         edit(&mut planet);
-        self.change(Ask::Planet(Box::new(planet)));
+        self.edited();
+        let old = std::mem::replace(&mut self.doc.world.planet, planet);
+        let result = self.doc.save_planet(&old);
+        self.saved(result);
     }
 
     /// The slider of a setting. A drag changes the planet at once, and the
-    /// end of the drag is one undo step. While a run exists, a drag asks to
-    /// delete the run first.
+    /// end of the drag is one undo step.
     fn slider(&mut self, ui: &mut egui::Ui, controls: &mut Controls, setting: Setting) {
         let (lo, hi, log) = setting.range();
         let to = |v: f64| if log { v.log10() } else { v };
@@ -243,16 +245,8 @@ impl IsothermApp {
             &text,
         );
         if resp.started {
-            let mut next = self.doc.world.planet.clone();
-            if resp.changed {
-                setting.set(&mut next, from(value));
-            }
-            if self.has_run() {
-                self.ask = Some(Ask::Planet(Box::new(next)));
-                return;
-            }
+            self.edited();
             self.planet_start = Some(self.doc.world.planet.clone());
-            self.clear_run();
         }
         if resp.changed && self.planet_start.is_some() {
             setting.set(&mut self.doc.world.planet, from(value));

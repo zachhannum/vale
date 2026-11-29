@@ -140,7 +140,7 @@ fn a_tap_on_the_globe_shows_the_value_of_its_cell() {
     tap(&mut h, pos);
     let app = h.state();
     let place = app.explore.pin.expect("a pinned place");
-    let field = app.means().unwrap().field(Output::Temperature);
+    let field = app.maps().unwrap().field(Output::Temperature).unwrap();
     let value = field.get(Period::Year).unwrap()[explore::cell_of(FACE, place)];
     // The mean of the twelve months is the field of June and July.
     let expected = zonal(lat.to_radians(), 0) + 5.5;
@@ -207,7 +207,7 @@ fn the_layer_switch_shows_the_ice_cover_with_its_legend_and_readout() {
     tap(&mut h, pos);
     let app = h.state();
     let place = app.explore.pin.expect("a pinned place");
-    let field = app.means().unwrap().field(Output::IceCover);
+    let field = app.maps().unwrap().field(Output::IceCover).unwrap();
     let value = field.get(Period::Year).unwrap()[explore::cell_of(FACE, place)];
     assert!((f64::from(value) - zonal_ice(lat.to_radians())).abs() < 0.1);
     let text = app.readout().expect("a readout");

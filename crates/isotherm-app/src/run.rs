@@ -1,0 +1,630 @@
+//! A run of the climate model: inline for tests, or on a worker thread that
+//! steps one model month at a time while the run goes on. The state of the
+//! run, the capsule that shows it, and the maps that the globe shows.
+
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::thread::JoinHandle;
+use std::time::Instant;
+
+use isotherm_fields::{Field, KEEP_YEARS, Means, Output, Period};
+use isotherm_sim::{Grid, Model, RunEnd, RunState, STEPS_PER_MONTH, STEPS_PER_YEAR, YearSummary};
+use isotherm_world::World;
+use vale_shell::files::Files;
+use vale_shell::workcopy::WorkCopy;
+
+use crate::worlds::IsothermWorld;
+
+/// The steps of each frame of an inline run: one model month.
+const INLINE_STEPS: u64 = STEPS_PER_MONTH as u64;
+
+/// The state of the run of the open world.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// The world has no run.
+    None,
+    Running,
+    Paused,
+    /// The run stopped because the yearly global mean stopped changing.
+    Stable,
+    /// The run stopped with a value that is not finite or not physical.
+    Failed,
+}
+
+/// What the run capsule shows. A year is the count of finished model
+/// years.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CapsuleState {
+    NoRun,
+    Running(u64),
+    Paused(u64),
+    Stable(u64),
+    /// The settings changed after the run.
+    OutOfDate,
+    Failed,
+}
+
+impl CapsuleState {
+    /// The state of the capsule for a run in `phase` at `year`. `stale`:
+    /// the settings differ from the settings of the run.
+    pub fn of(phase: Phase, year: u64, stale: bool) -> CapsuleState {
+        if stale && phase != Phase::None {
+            return CapsuleState::OutOfDate;
+        }
+        match phase {
+            Phase::None => CapsuleState::NoRun,
+            Phase::Running => CapsuleState::Running(year),
+            Phase::Paused => CapsuleState::Paused(year),
+            Phase::Stable => CapsuleState::Stable(year),
+            Phase::Failed => CapsuleState::Failed,
+        }
+    }
+
+    /// The text of the capsule.
+    pub fn text(self) -> String {
+        match self {
+            CapsuleState::NoRun => "Run climate".to_owned(),
+            CapsuleState::Running(year) => format!("Year {year}"),
+            CapsuleState::Paused(year) => format!("Paused · year {year}"),
+            CapsuleState::Stable(year) => format!("Stable · year {year}"),
+            CapsuleState::OutOfDate => "Run".to_owned(),
+            CapsuleState::Failed => "Run failed".to_owned(),
+        }
+    }
+}
+
+/// The monthly and yearly maps of each output that the globe shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Maps {
+    pub outputs: Vec<Output>,
+    pub fields: Vec<Field>,
+}
+
+impl Maps {
+    /// The maps of a run: the mean of the last years of a stable run, else
+    /// the last finished year. `None` before the first year ends.
+    pub fn of(means: &Means, end: Option<RunEnd>) -> Option<Maps> {
+        let fields = match end {
+            Some(RunEnd::Stable) => means
+                .mean_of_years(KEEP_YEARS)
+                .or_else(|| means.last_year().map(<[Field]>::to_vec)),
+            _ => means.last_year().map(<[Field]>::to_vec),
+        }?;
+        Some(Maps {
+            outputs: means.outputs().to_vec(),
+            fields,
+        })
+    }
+
+    /// The newest mean of each month of `means`, also of a year that has
+    /// not ended.
+    pub fn latest(means: &Means) -> Maps {
+        Maps {
+            outputs: means.outputs().to_vec(),
+            fields: means.fields().to_vec(),
+        }
+    }
+
+    /// The field of an output, if the run makes it.
+    pub fn field(&self, output: Output) -> Option<&Field> {
+        let i = self.outputs.iter().position(|&o| o == output)?;
+        self.fields.get(i)
+    }
+}
+
+/// What the run gives at the end of a model year.
+struct YearReport {
+    summary: Option<YearSummary>,
+    maps: Option<Maps>,
+}
+
+/// What the run tells the app after a model month.
+struct Report {
+    step: u64,
+    /// The time of one step, in milliseconds.
+    ms_per_step: f64,
+    year: Option<YearReport>,
+    end: Option<RunEnd>,
+}
+
+enum Job {
+    Resume,
+    Pause,
+    Snapshot,
+}
+
+enum Reply {
+    Report(Report),
+    Snapshot(Box<RunState>),
+}
+
+struct Worker {
+    jobs: Option<Sender<Job>>,
+    replies: Receiver<Reply>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.jobs = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+enum Engine {
+    Inline(Box<Model>),
+    Worker(Worker),
+}
+
+/// Runs up to `steps` steps, at most to the end of the month, and gives the
+/// report.
+fn advance(model: &mut Model, steps: u64) -> Report {
+    let start = Instant::now();
+    let before = model.step_count();
+    let per_month = u64::from(STEPS_PER_MONTH);
+    let to_month_end = per_month - before % per_month;
+    let took = model.run(steps.min(to_month_end));
+    let ms_per_step = start.elapsed().as_secs_f64() * 1000.0 / took.max(1) as f64;
+    let per_year = u64::from(STEPS_PER_YEAR);
+    let year_ended = model.step_count() / per_year != before / per_year;
+    let end = model.end();
+    let year = (year_ended || end == Some(RunEnd::Stable)).then(|| YearReport {
+        summary: model.years().last().copied(),
+        maps: Maps::of(model.means(), end),
+    });
+    Report {
+        step: model.step_count(),
+        ms_per_step,
+        year,
+        end,
+    }
+}
+
+/// A run of the model and its controls.
+pub struct Simulation {
+    phase: Phase,
+    face_size: usize,
+    settings_key: u64,
+    step: u64,
+    ms_per_step: f64,
+    years: Vec<YearSummary>,
+    /// The maps of a year that ended, until the app takes them.
+    news: Option<Maps>,
+    engine: Engine,
+}
+
+impl Simulation {
+    /// A new paused run at face size `face_size`, from the fixed initial
+    /// state of the world. `settings_key`: the key of the settings of the
+    /// world. `threaded`: the steps run on a worker thread.
+    pub fn new(world: &World, face_size: usize, settings_key: u64, threaded: bool) -> Simulation {
+        let mut model = Model::new(world, face_size);
+        model.set_settings_key(settings_key);
+        Simulation::with_model(model, threaded)
+    }
+
+    /// A paused run that continues a saved state.
+    pub fn restore(world: &World, state: RunState, threaded: bool) -> Result<Simulation, String> {
+        Ok(Simulation::with_model(
+            Model::restore(world, state)?,
+            threaded,
+        ))
+    }
+
+    fn with_model(model: Model, threaded: bool) -> Simulation {
+        let phase = match model.end() {
+            Some(RunEnd::Stable) => Phase::Stable,
+            Some(RunEnd::Failed) => Phase::Failed,
+            None => Phase::Paused,
+        };
+        let news = Maps::of(model.means(), model.end());
+        let sim = Simulation {
+            phase,
+            face_size: model.grid().n(),
+            settings_key: model.settings_key(),
+            step: model.step_count(),
+            ms_per_step: 0.0,
+            years: model.years().to_vec(),
+            news,
+            engine: Engine::Inline(Box::new(model)),
+        };
+        if threaded { sim.threaded() } else { sim }
+    }
+
+    pub fn phase(&self) -> Phase {
+        self.phase
+    }
+
+    pub fn face_size(&self) -> usize {
+        self.face_size
+    }
+
+    /// The key of the settings that the run started with.
+    pub fn settings_key(&self) -> u64 {
+        self.settings_key
+    }
+
+    pub fn step_count(&self) -> u64 {
+        self.step
+    }
+
+    /// The count of finished model years.
+    pub fn year(&self) -> u64 {
+        self.step / u64::from(STEPS_PER_YEAR)
+    }
+
+    pub fn ms_per_step(&self) -> f64 {
+        self.ms_per_step
+    }
+
+    /// The global means of each finished year.
+    pub fn years(&self) -> &[YearSummary] {
+        &self.years
+    }
+
+    /// Continues a paused run.
+    pub fn resume(&mut self) {
+        if self.phase != Phase::Paused {
+            return;
+        }
+        self.phase = Phase::Running;
+        if let Engine::Worker(worker) = &self.engine {
+            send(worker, Job::Resume);
+        }
+    }
+
+    /// Pauses a running run. A worker ends its month first.
+    pub fn pause(&mut self) {
+        if self.phase != Phase::Running {
+            return;
+        }
+        self.phase = Phase::Paused;
+        if let Engine::Worker(worker) = &self.engine {
+            send(worker, Job::Pause);
+        }
+    }
+
+    /// Takes the reports of the worker, or steps an inline run by one month
+    /// while it runs.
+    pub fn frame(&mut self) {
+        let running = self.phase == Phase::Running;
+        let mut reports = Vec::new();
+        match &mut self.engine {
+            Engine::Inline(model) => {
+                if running {
+                    reports.push(advance(model, INLINE_STEPS));
+                }
+            }
+            Engine::Worker(worker) => loop {
+                match worker.replies.try_recv() {
+                    Ok(Reply::Report(report)) => reports.push(report),
+                    Ok(Reply::Snapshot(_)) => {}
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        if running {
+                            self.phase = Phase::Failed;
+                        }
+                        break;
+                    }
+                }
+            },
+        }
+        for report in reports {
+            self.take_report(report);
+        }
+    }
+
+    fn take_report(&mut self, report: Report) {
+        self.step = report.step;
+        self.ms_per_step = report.ms_per_step;
+        if let Some(year) = report.year {
+            if let Some(summary) = year.summary
+                && self.years.len() < (self.step / u64::from(STEPS_PER_YEAR)) as usize
+            {
+                self.years.push(summary);
+            }
+            if year.maps.is_some() {
+                self.news = year.maps;
+            }
+        }
+        match report.end {
+            Some(RunEnd::Stable) => self.phase = Phase::Stable,
+            Some(RunEnd::Failed) => self.phase = Phase::Failed,
+            None => {}
+        }
+    }
+
+    /// Runs up to `steps` steps, or to the end of the run, and waits for
+    /// them. The run is paused after.
+    pub fn run_steps(&mut self, steps: u64) {
+        let target = self.step + steps;
+        if self.phase == Phase::Paused {
+            self.phase = Phase::Running;
+        }
+        while self.phase == Phase::Running && self.step < target {
+            let left = target - self.step;
+            let report = match &mut self.engine {
+                Engine::Inline(model) => Some(advance(model, left)),
+                Engine::Worker(worker) => {
+                    // A worker runs whole months, so it can pass the target.
+                    send(worker, Job::Resume);
+                    loop {
+                        match worker.replies.recv() {
+                            Ok(Reply::Report(report)) => break Some(report),
+                            Ok(Reply::Snapshot(_)) => {}
+                            Err(_) => break None,
+                        }
+                    }
+                }
+            };
+            match report {
+                Some(report) => self.take_report(report),
+                None => self.phase = Phase::Failed,
+            }
+        }
+        if self.phase == Phase::Running {
+            self.pause();
+        }
+    }
+
+    /// The same run on a worker thread.
+    pub fn threaded(self) -> Simulation {
+        match self.engine {
+            Engine::Inline(model) => {
+                let worker = spawn(*model);
+                if self.phase == Phase::Running {
+                    send(&worker, Job::Resume);
+                }
+                Simulation {
+                    engine: Engine::Worker(worker),
+                    ..self
+                }
+            }
+            Engine::Worker(_) => self,
+        }
+    }
+
+    /// The maps of a year that ended since the last call.
+    pub fn take_maps(&mut self) -> Option<Maps> {
+        self.news.take()
+    }
+
+    /// The state of the run. Waits for the month of a worker to end.
+    pub fn snapshot(&mut self) -> Result<RunState, String> {
+        let lost = || "The model stopped.".to_owned();
+        let worker = match &mut self.engine {
+            Engine::Inline(model) => return Ok(model.snapshot()),
+            Engine::Worker(worker) => worker,
+        };
+        if !send(worker, Job::Snapshot) {
+            return Err(lost());
+        }
+        let mut reports = Vec::new();
+        let state = loop {
+            match worker.replies.recv().map_err(|_| lost())? {
+                Reply::Report(report) => reports.push(report),
+                Reply::Snapshot(state) => break *state,
+            }
+        };
+        for report in reports {
+            self.take_report(report);
+        }
+        Ok(state)
+    }
+}
+
+/// The area-weighted global mean of the yearly mean temperature, and the
+/// mean within 10° of the equator minus the mean poleward of 70°, in °C.
+/// `None` before the first year ends.
+pub fn summary(maps: &Maps) -> Option<(f64, f64)> {
+    let field = maps.field(Output::Temperature)?;
+    let year = field.get(Period::Year)?;
+    let grid = Grid::new(field.face_size);
+    let (mut all, mut eq, mut pole) = ([0.0; 2], [0.0; 2], [0.0; 2]);
+    for (i, &t) in year.iter().enumerate() {
+        let (lat, _) = grid.lat_lon(i);
+        let (a, t) = (grid.area(i), f64::from(t));
+        let lat = lat.to_degrees().abs();
+        for (sum, take) in [
+            (&mut all, true),
+            (&mut eq, lat < 10.0),
+            (&mut pole, lat > 70.0),
+        ] {
+            if take {
+                sum[0] += a * t;
+                sum[1] += a;
+            }
+        }
+    }
+    let mean = |s: [f64; 2]| s[0] / s[1];
+    Some((mean(all), mean(eq) - mean(pole)))
+}
+
+/// The run of the open world, and the database that a save writes. The
+/// app and the save of the iOS life cycle share it.
+#[derive(Default)]
+pub struct Run {
+    pub sim: Option<Simulation>,
+    /// The open database: the world file, or its working copy.
+    pub path: Option<PathBuf>,
+    /// The working copy of a world file in iCloud Drive.
+    pub work: Option<WorkCopy>,
+}
+
+impl Run {
+    /// Writes the state of the run to the world file. A run of a world with
+    /// no file is not saved.
+    pub fn save(&mut self) -> Result<(), String> {
+        let (Some(sim), Some(path)) = (self.sim.as_mut(), &self.path) else {
+            return Ok(());
+        };
+        let state = sim.snapshot()?;
+        isotherm_store::RunFile::open(path)
+            .and_then(|mut file| file.save_run(&state))
+            .map_err(|e| format!("Could not save the run: {e}."))?;
+        self.changed();
+        Ok(())
+    }
+
+    /// Notes a change of the working copy.
+    pub fn changed(&mut self) {
+        if let Some(work) = &mut self.work {
+            work.mark_changed(Instant::now());
+        }
+    }
+
+    /// True if the working copy waits long enough for its write back.
+    pub fn write_back_due(&self) -> bool {
+        self.work.as_ref().is_some_and(|w| w.due(Instant::now()))
+    }
+
+    /// Copies the changed working copy to the world file.
+    pub fn write_back(&mut self, files: &dyn Files) -> Result<(), String> {
+        let Some(work) = &mut self.work else {
+            return Ok(());
+        };
+        work.write_back(files, &IsothermWorld)
+            .map_err(|e| format!("Could not save the world to iCloud Drive: {e}."))
+    }
+}
+
+fn send(worker: &Worker, job: Job) -> bool {
+    worker
+        .jobs
+        .as_ref()
+        .is_some_and(|jobs| jobs.send(job).is_ok())
+}
+
+/// The thread of a run. While the run goes on, it steps one month at a time
+/// and reads its jobs between the months. It stops at the end of the run.
+fn spawn(mut model: Model) -> Worker {
+    let (jobs, inbox) = mpsc::channel::<Job>();
+    let (outbox, replies) = mpsc::channel();
+    let thread = std::thread::Builder::new()
+        .name("isotherm-model".to_owned())
+        .spawn(move || {
+            let mut resumed = false;
+            loop {
+                let job = if resumed {
+                    match inbox.try_recv() {
+                        Ok(job) => Some(job),
+                        Err(TryRecvError::Empty) => None,
+                        Err(TryRecvError::Disconnected) => break,
+                    }
+                } else {
+                    match inbox.recv() {
+                        Ok(job) => Some(job),
+                        Err(_) => break,
+                    }
+                };
+                let reply = match job {
+                    Some(Job::Resume) => {
+                        resumed = model.end().is_none();
+                        continue;
+                    }
+                    Some(Job::Pause) => {
+                        resumed = false;
+                        continue;
+                    }
+                    Some(Job::Snapshot) => Reply::Snapshot(Box::new(model.snapshot())),
+                    None => {
+                        let report = advance(&mut model, INLINE_STEPS);
+                        if report.end.is_some() {
+                            resumed = false;
+                        }
+                        Reply::Report(report)
+                    }
+                };
+                if outbox.send(reply).is_err() {
+                    break;
+                }
+            }
+        })
+        .ok();
+    Worker {
+        jobs: Some(jobs),
+        replies,
+        thread,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use isotherm_world::Planet;
+
+    fn world() -> World {
+        World::flat("Sim", Planet::earth(), 8)
+    }
+
+    #[test]
+    fn a_worker_and_an_inline_run_give_the_same_state() {
+        let world = world();
+        let mut worker = Simulation::new(&world, 4, 7, true);
+        worker.resume();
+        while worker.step_count() < 40 {
+            worker.frame();
+            std::thread::yield_now();
+        }
+        worker.pause();
+        let b = worker.snapshot().unwrap();
+        let mut inline = Simulation::new(&world, 4, 7, false);
+        inline.resume();
+        while inline.step_count() < b.step {
+            inline.frame();
+        }
+        assert_eq!(inline.snapshot().unwrap(), b);
+        assert_eq!(b.settings_key, 7);
+    }
+
+    #[test]
+    fn a_paused_run_does_not_advance() {
+        let mut sim = Simulation::new(&world(), 4, 0, false);
+        sim.frame();
+        assert_eq!(sim.step_count(), 0);
+        assert_eq!(sim.phase(), Phase::Paused);
+        sim.resume();
+        sim.frame();
+        assert_eq!(sim.step_count(), u64::from(STEPS_PER_MONTH));
+        sim.pause();
+        sim.frame();
+        assert_eq!(sim.step_count(), u64::from(STEPS_PER_MONTH));
+    }
+
+    #[test]
+    fn the_maps_change_at_the_end_of_each_year() {
+        let mut sim = Simulation::new(&world(), 4, 0, false);
+        assert!(sim.take_maps().is_none());
+        sim.run_steps(u64::from(STEPS_PER_YEAR) - 1);
+        assert!(sim.take_maps().is_none());
+        sim.run_steps(1);
+        let maps = sim.take_maps().expect("the maps of year 1");
+        assert!(
+            maps.field(Output::Temperature)
+                .unwrap()
+                .get(Period::Year)
+                .is_some()
+        );
+        assert_eq!(sim.years().len(), 1);
+        assert_eq!(sim.year(), 1);
+        assert_eq!(sim.phase(), Phase::Paused);
+    }
+
+    #[test]
+    fn the_capsule_text_of_each_state() {
+        let cases = [
+            (Phase::None, false, "Run climate"),
+            (Phase::Running, false, "Year 14"),
+            (Phase::Paused, false, "Paused · year 14"),
+            (Phase::Stable, false, "Stable · year 14"),
+            (Phase::Failed, false, "Run failed"),
+            (Phase::Stable, true, "Run"),
+            (Phase::None, true, "Run climate"),
+        ];
+        for (phase, stale, text) in cases {
+            assert_eq!(CapsuleState::of(phase, 14, stale).text(), text);
+        }
+    }
+}

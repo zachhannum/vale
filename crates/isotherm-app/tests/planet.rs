@@ -1,15 +1,14 @@
 //! The Planet workspace with no GPU: the presets, the sliders, the undo
-//! steps, and the question before a change that deletes the run.
+//! steps.
 
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
 use isotherm_app::app::{
-    ASK_TEXT, ASK_TITLE, ATMOSPHERE, IsothermApp, LOCKED, Layout, ORBIT, REDO, ROTATION, SEA_LEVEL,
-    STAR, START_AGAIN, Setting, UNDO, Workspace, preset_name,
+    ATMOSPHERE, IsothermApp, LOCKED, Layout, ORBIT, REDO, ROTATION, STAR, Setting, UNDO, Workspace,
+    preset_name,
 };
 use isotherm_app::document::Document;
 use isotherm_app::headless::harness_with;
-use isotherm_app::sim::Simulation;
 use isotherm_store::WorldFile;
 use isotherm_world::presets::{AtmospherePreset, OrbitPreset, StarPreset};
 use isotherm_world::{Planet, World};
@@ -32,13 +31,6 @@ fn harness(app: IsothermApp) -> H {
     let mut h = harness_with(TALL, app);
     h.run_steps(3);
     h
-}
-
-/// Starts a paused run of the coarsest grid.
-fn start_run(h: &mut H) {
-    let sim = Simulation::new(&h.state().doc.world, 8, false);
-    h.state().run.borrow_mut().sim = Some(sim);
-    h.run_steps(2);
 }
 
 fn click(h: &mut H, label: &str) {
@@ -76,10 +68,6 @@ fn planet(h: &H) -> Planet {
 fn saved_planet(h: &H) -> Planet {
     let path = h.state().doc.path.clone().unwrap();
     WorldFile::open(&path).unwrap().1.planet
-}
-
-fn asks(h: &H) -> bool {
-    h.query_by_label(ASK_TITLE).is_some()
 }
 
 #[test]
@@ -178,109 +166,6 @@ fn the_locked_switch_hides_the_day_and_a_new_distance_keeps_the_lock() {
     click(&mut h, LOCKED);
     assert!(!planet(&h).is_locked());
     assert!((planet(&h).solar_day_s() - 86_400.0).abs() < 1e-3);
-}
-
-#[test]
-fn with_no_run_a_change_asks_no_question() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut h = harness(app_with_file(dir.path(), Workspace::Planet));
-    click(&mut h, &preset_name(ROTATION, "Fast"));
-    assert!(!asks(&h));
-    assert!(h.state().ask.is_none());
-    assert_eq!(planet(&h).rotation.sidereal_day_s, 36_000.0);
-}
-
-#[test]
-fn with_a_run_cancel_keeps_the_run_and_the_planet() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut h = harness(app_with_file(dir.path(), Workspace::Planet));
-    start_run(&mut h);
-    click(&mut h, &preset_name(ATMOSPHERE, "Thin"));
-    assert!(asks(&h));
-    h.get_by_label(ASK_TEXT);
-    assert_eq!(planet(&h), Planet::earth());
-    // The card covers the panel.
-    click(&mut h, &preset_name(ATMOSPHERE, "Thick"));
-    assert!(asks(&h));
-    assert_eq!(planet(&h), Planet::earth());
-    click(&mut h, "Cancel");
-    assert!(!asks(&h));
-    assert!(h.state().has_run());
-    assert_eq!(planet(&h), Planet::earth());
-    assert!(!h.state().doc.can_undo());
-}
-
-#[test]
-fn with_a_run_start_again_deletes_the_run_and_applies_the_preset() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut h = harness(app_with_file(dir.path(), Workspace::Planet));
-    start_run(&mut h);
-    click(&mut h, &preset_name(ATMOSPHERE, "Thin"));
-    click(&mut h, START_AGAIN);
-    assert!(!asks(&h));
-    assert!(!h.state().has_run());
-    assert!(AtmospherePreset::Thin.matches(&planet(&h)));
-    assert!(AtmospherePreset::Thin.matches(&saved_planet(&h)));
-    assert!(h.state().doc.can_undo());
-}
-
-#[test]
-fn with_a_run_a_slider_drag_asks_first() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut h = harness(app_with_file(dir.path(), Workspace::Planet));
-    start_run(&mut h);
-    drag_slider(&mut h, Setting::Tilt.label());
-    assert!(asks(&h));
-    assert_eq!(planet(&h).rotation.tilt_deg, 23.44);
-    click(&mut h, START_AGAIN);
-    assert!(!h.state().has_run());
-    // The next drag changes the planet.
-    drag_slider(&mut h, Setting::Tilt.label());
-    assert!(!asks(&h));
-    assert!(planet(&h).rotation.tilt_deg > 40.0);
-}
-
-#[test]
-fn with_a_run_undo_asks_first() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut h = harness(app_with_file(dir.path(), Workspace::Planet));
-    click(&mut h, &preset_name(STAR, "K"));
-    start_run(&mut h);
-    click(&mut h, UNDO);
-    assert!(asks(&h));
-    assert!(StarPreset::K.matches(&planet(&h)));
-    click(&mut h, START_AGAIN);
-    assert!(!h.state().has_run());
-    assert_eq!(planet(&h), Planet::earth());
-}
-
-#[test]
-fn with_a_run_a_drag_of_the_sea_level_asks_first() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut h = harness(app_with_file(dir.path(), Workspace::Terrain));
-    start_run(&mut h);
-    let before = h.state().doc.world.terrain.sea_level_m;
-    drag_slider(&mut h, SEA_LEVEL);
-    assert!(asks(&h));
-    assert_eq!(h.state().doc.world.terrain.sea_level_m, before);
-    click(&mut h, "Cancel");
-    assert!(h.state().has_run());
-    assert_eq!(h.state().doc.world.terrain.sea_level_m, before);
-}
-
-#[test]
-fn with_a_run_escape_cancels_the_question() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut h = harness(app_with_file(dir.path(), Workspace::Planet));
-    start_run(&mut h);
-    let before = planet(&h);
-    click(&mut h, &preset_name(STAR, StarPreset::M.name()));
-    assert!(asks(&h));
-    h.key_press(egui::Key::Escape);
-    h.run_steps(2);
-    assert!(!asks(&h));
-    assert_eq!(planet(&h), before);
-    assert!(h.state().run.borrow().sim.is_some());
 }
 
 #[test]

@@ -28,7 +28,7 @@ fn a_saved_run_continues_when_the_world_opens_again() {
 
     let mut h = harness_with((1194.0, 834.0), app(&path));
     h.state_mut().toggle_run();
-    while steps(h.state()) < 40 {
+    while steps(h.state()) < 400 {
         h.step();
     }
     // The save of the life cycle: the run stays on.
@@ -56,7 +56,7 @@ fn a_saved_run_continues_when_the_world_opens_again() {
         .snapshot()
         .unwrap();
     assert_eq!(restored, saved);
-    assert!(h.state().means().is_some());
+    assert!(h.state().maps().is_some());
     h.state_mut().toggle_run();
     h.run_steps(2);
     assert!(steps(h.state()) > saved.step);
@@ -74,22 +74,6 @@ fn run_years_saves_the_run_and_gives_the_yearly_means() {
     let run = file.load_run().unwrap().expect("a saved run");
     assert_eq!(run.step, 360);
     assert_eq!(run.face_size, 8);
-}
-
-#[test]
-fn a_change_of_the_sea_level_deletes_the_run() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("world.gpkg");
-    WorldFile::create(&path, &World::flat("Sea", Planet::earth(), 16), "").unwrap();
-    let mut app = app(&path);
-    app.run_years(1, 8).unwrap();
-    app.doc.world.terrain.sea_level_m = 100.0;
-    app.doc.save_sea_level(0.0).unwrap();
-    app.undo();
-    assert!(app.run.borrow().sim.is_none());
-    assert!(app.means().is_none());
-    let (file, _) = WorldFile::open(&path).unwrap();
-    assert_eq!(file.load_run().unwrap(), None);
 }
 
 #[test]
