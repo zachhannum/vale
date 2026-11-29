@@ -126,12 +126,22 @@ fn state() -> AppState {
     state
 }
 
-/// The state of the Atlas workspace, with the default tool.
+/// The state of the Atlas workspace, with the Frame tool and the labels of
+/// the frames.
+fn labeled_state() -> AppState {
+    let mut state = state();
+    state.doc.frame.labels = true;
+    state
+}
+
+/// The state of the Atlas workspace, with the default tool. The frames have
+/// no labels, because the labels make each compose of a frame slow.
 fn default_state() -> AppState {
     let mut state = AppState::new(Document::sample()).unwrap();
     state.headless = true;
     state.set_layout(Layout::Pad);
     state.workspace = Workspace::Atlas;
+    state.doc.frame.labels = false;
     state
 }
 
@@ -549,7 +559,16 @@ fn choose(h: &mut Pad, cell: &str, row: &str) {
 
 /// A page with a main frame and an inset frame. The inset is selected.
 fn inset_pad(size: (f32, f32)) -> Pad {
-    let mut h = pad_with(state(), size);
+    inset_pad_with(state(), size)
+}
+
+/// A page with a main frame and an inset frame, with their labels.
+fn labeled_inset_pad(size: (f32, f32)) -> Pad {
+    inset_pad_with(labeled_state(), size)
+}
+
+fn inset_pad_with(state: AppState, size: (f32, f32)) -> Pad {
+    let mut h = pad_with(state, size);
     add_frame(&mut h);
     add_frame(&mut h);
     h
@@ -2389,8 +2408,9 @@ fn the_pad_atlas_renders_a_page_with_a_main_frame_and_an_inset() {
         vale_app::ui::atlas::add_frame(s);
         Ok(())
     };
-    let (img, state) = vale_app::headless::ui_png_with(state(), (1194.0, 834.0), 1.0, prepare)
-        .unwrap_or_else(|e| panic!("{e}"));
+    let (img, state) =
+        vale_app::headless::ui_png_with(labeled_state(), (1194.0, 834.0), 1.0, prepare)
+            .unwrap_or_else(|e| panic!("{e}"));
     std::fs::create_dir_all("../../target/app").unwrap();
     img.save("../../target/app/pad-atlas.png").unwrap();
     let place = state.atlas.place.unwrap();
@@ -3465,7 +3485,7 @@ fn atlas_picture(gpu: bool) -> (image::RgbaImage, usize) {
         setup,
         eframe::egui_wgpu::RendererOptions::PREDICTABLE,
     );
-    let mut s = state();
+    let mut s = labeled_state();
     if gpu {
         s.map_renderer = Some(MapRenderer::new(&render_state).expect("the device has compute"));
     }
@@ -4613,7 +4633,16 @@ fn uppercase(text: &str) -> bool {
 
 /// A pad with one frame and its Labels tab.
 fn labels_pad(size: (f32, f32)) -> Pad {
-    let mut h = pad_with(state(), size);
+    labels_pad_with(state(), size)
+}
+
+/// A pad with one frame, its Labels tab, and its labels.
+fn labeled_pad(size: (f32, f32)) -> Pad {
+    labels_pad_with(labeled_state(), size)
+}
+
+fn labels_pad_with(state: AppState, size: (f32, f32)) -> Pad {
+    let mut h = pad_with(state, size);
     add_frame(&mut h);
     show_tab(&mut h, FRAME_TABS[3]);
     h
@@ -4623,7 +4652,7 @@ fn labels_pad(size: (f32, f32)) -> Pad {
 fn the_labels_tab_makes_a_label_class() {
     use vale_app::ui::FontTarget;
     use vale_app::ui::pad::fonts::FONT;
-    let mut h = labels_pad(BOARDS[0]);
+    let mut h = labeled_pad(BOARDS[0]);
     let map = frame(&h, 0).map;
     let places = layer_id(&h, "Places");
     assert_eq!(classes(&h, map, "Places").len(), 1);
@@ -4750,7 +4779,7 @@ fn the_size_stepper_of_a_class_moves_one_step_and_a_typed_size_stays_in_the_rang
 
 #[test]
 fn a_change_of_a_class_places_the_labels_again_while_you_edit() {
-    let mut h = labels_pad(BOARDS[0]);
+    let mut h = labeled_pad(BOARDS[0]);
     let map = frame(&h, 0).map;
     tap(&mut h, "Places");
     scroll_to(&mut h, &format!("Increase {LABEL_SIZE}"));
@@ -4790,7 +4819,7 @@ fn a_change_of_a_class_places_the_labels_again_while_you_edit() {
 
 #[test]
 fn two_maps_label_one_layer_with_their_own_classes() {
-    let mut h = inset_pad(BOARDS[0]);
+    let mut h = labeled_inset_pad(BOARDS[0]);
     let (main, inset) = (frame(&h, 0).map, frame(&h, 1).map);
     show_tab(&mut h, FRAME_TABS[3]);
     tap(&mut h, "Places");
@@ -4816,7 +4845,7 @@ fn two_maps_label_one_layer_with_their_own_classes() {
 
 #[test]
 fn each_frame_of_a_map_places_labels_with_its_classes() {
-    let mut h = inset_pad(BOARDS[0]);
+    let mut h = labeled_inset_pad(BOARDS[0]);
     let (main, inset) = (frame(&h, 0).map, frame(&h, 1).id);
     let atlas = &mut h.state_mut().doc.project.atlas;
     atlas.frame_mut(inset).unwrap().map = main;
@@ -5000,7 +5029,7 @@ fn halo_strokes(h: &mut Pad, index: usize, of: vale_render::Color, line: f64) ->
 
 #[test]
 fn the_style_row_lists_the_faces_of_the_family() {
-    let mut h = labels_pad(BOARDS[0]);
+    let mut h = labeled_pad(BOARDS[0]);
     let map = frame(&h, 0).map;
     tap(&mut h, "Places");
     scroll_to(&mut h, STYLE);
@@ -5028,7 +5057,7 @@ fn the_style_row_lists_the_faces_of_the_family() {
 #[test]
 fn the_case_row_changes_the_text() {
     use vale_style::TextCase;
-    let mut h = labels_pad(BOARDS[0]);
+    let mut h = labeled_pad(BOARDS[0]);
     let map = frame(&h, 0).map;
     let texts = place_texts(&mut h, 0);
     assert!(texts.iter().any(|t| !uppercase(t)), "{texts:?}");
@@ -5049,7 +5078,7 @@ fn the_case_row_changes_the_text() {
 
 #[test]
 fn the_halo_has_a_color_and_a_width() {
-    let mut h = labels_pad(BOARDS[0]);
+    let mut h = labeled_pad(BOARDS[0]);
     let map = frame(&h, 0).map;
     let before = classes(&h, map, "Places")[0].clone();
     tap(&mut h, "Places");
@@ -5086,7 +5115,7 @@ fn the_halo_has_a_color_and_a_width() {
 
 #[test]
 fn the_alpha_of_the_text_color_reaches_the_label() {
-    let mut h = labels_pad(BOARDS[0]);
+    let mut h = labeled_pad(BOARDS[0]);
     let map = frame(&h, 0).map;
     tap(&mut h, "Places");
     // The Text section has no opacity slider. The color holds the opacity.
@@ -5124,7 +5153,7 @@ fn the_filter_of_a_class_has_the_condition_builder() {
     use vale_app::ui::pad::filter::{ADD_CONDITION, NO_CLASS_CONDITION, REMOVE_CONDITION, VIEWS};
     use vale_app::ui::pad::rules::EXPRESSION;
     use vale_store::Value;
-    let mut h = labels_pad(BOARDS[0]);
+    let mut h = labeled_pad(BOARDS[0]);
     let map = frame(&h, 0).map;
     tap(&mut h, "Places");
     assert!(h.query_by_label(NO_CLASS_CONDITION).is_some());
@@ -5410,7 +5439,7 @@ fn a_swipe_to_the_left_deletes_an_abbreviation_and_a_drag_on_a_field_does_not() 
 
 #[test]
 fn deleting_the_last_class_of_a_layer_takes_its_labels_away() {
-    let mut h = labels_pad(BOARDS[0]);
+    let mut h = labeled_pad(BOARDS[0]);
     let map = frame(&h, 0).map;
     assert!(!place_texts(&mut h, 0).is_empty());
     tap(&mut h, "Places");
@@ -5591,7 +5620,7 @@ fn place_labels(h: &mut Pad) -> Vec<(String, Point, Vec<Point>)> {
 #[test]
 fn the_positions_page_ranks_and_blocks_the_point_positions() {
     use vale_style::LabelPosition;
-    let mut h = labels_pad(BOARDS[0]);
+    let mut h = labeled_pad(BOARDS[0]);
     let map = frame(&h, 0).map;
     tap(&mut h, "Places");
     tap(&mut h, SEGMENTS[1].0);
@@ -5654,7 +5683,7 @@ fn set_number(h: &mut Pad, name: &str, text: &str) {
 #[test]
 fn the_offset_moves_the_labels_away_from_the_feature() {
     use vale_style::LabelPosition;
-    let mut h = labels_pad(BOARDS[0]);
+    let mut h = labeled_pad(BOARDS[0]);
     let map = frame(&h, 0).map;
     let places = layer_id(&h, "Places");
     // Only Right, so that the offset is a distance along x.
@@ -5699,7 +5728,7 @@ fn river_labels(h: &mut Pad) -> usize {
 
 #[test]
 fn the_repeat_options_change_the_line_labels() {
-    let mut h = labels_pad(BOARDS[0]);
+    let mut h = labeled_pad(BOARDS[0]);
     let map = frame(&h, 0).map;
     // Only the rivers have labels, at a scale that shows the long rivers
     // long, and a repeat may come near the label before it.
@@ -5740,7 +5769,7 @@ fn the_repeat_options_change_the_line_labels() {
 #[test]
 fn the_labels_tab_edits_a_polygon_class() {
     use vale_style::LabelPlacement;
-    let mut h = labels_pad(BOARDS[0]);
+    let mut h = labeled_pad(BOARDS[0]);
     let map = frame(&h, 0).map;
     let land = layer_id(&h, "Land");
     let mut class = vale_style::LabelClass::new("Land", GeometryKind::Polygon, 9).unwrap();
@@ -6126,9 +6155,10 @@ fn the_point_controls_of_the_labels_tab_work_with_a_finger() {
     }
 }
 
-/// A pad with the Labels tab of a frame, and a polygon class "Land" with the text "Land".
+/// A pad with the Labels tab of a frame, its labels, and a polygon class "Land" with the text
+/// "Land".
 fn land_pad(size: (f32, f32)) -> (Pad, MapId) {
-    let mut h = labels_pad(size);
+    let mut h = labeled_pad(size);
     let map = frame(&h, 0).map;
     let land = layer_id(&h, "Land");
     let mut class = vale_style::LabelClass::new("Land", GeometryKind::Polygon, 9).unwrap();
@@ -7465,7 +7495,7 @@ fn manual_a_leader_line_with_a_halo_a_dash_and_an_arrow() {
 
 #[test]
 fn the_conflict_options_reach_the_labeler() {
-    let mut h = labels_pad(BOARDS[0]);
+    let mut h = labeled_pad(BOARDS[0]);
     let map = frame(&h, 0).map;
     let count = |h: &mut Pad| place_texts(h, 0).len();
     tap(&mut h, "Places");
@@ -9018,7 +9048,7 @@ fn manual_the_pad_atlas_renders_furniture() {
         Ok(())
     };
     std::fs::create_dir_all("../../target/app").unwrap();
-    let (img, _) = vale_app::headless::ui_png_with(state(), (1194.0, 834.0), 1.0, prepare)
+    let (img, _) = vale_app::headless::ui_png_with(labeled_state(), (1194.0, 834.0), 1.0, prepare)
         .unwrap_or_else(|e| panic!("{e}"));
     img.save("../../target/app/pad-atlas-furniture.png")
         .unwrap();
@@ -9032,7 +9062,7 @@ fn manual_the_pad_atlas_renders_furniture() {
             atlas::add_item(s, kind);
             Ok(())
         };
-        let (img, _) = vale_app::headless::ui_png_with(state(), size, 1.0, prepare)
+        let (img, _) = vale_app::headless::ui_png_with(labeled_state(), size, 1.0, prepare)
             .unwrap_or_else(|e| panic!("{e}"));
         img.save(format!("../../target/app/pad-atlas-{name}.png"))
             .unwrap();
