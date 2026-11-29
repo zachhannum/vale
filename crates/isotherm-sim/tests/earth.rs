@@ -3,23 +3,14 @@
 
 use std::time::Instant;
 
-use isotherm_import::Scale;
 use isotherm_sim::{Model, STEPS_PER_YEAR};
-use isotherm_world::{Planet, World};
-
-const EARTH_PNG: &[u8] = include_bytes!("../../isotherm-app/data/earth.png");
+use isotherm_world::World;
 
 /// The years before the measured year.
 const SPIN_UP_YEARS: u64 = 12;
 
 fn earth() -> World {
-    let samples = isotherm_import::read_image("earth.png", EARTH_PNG).unwrap();
-    let terrain = isotherm_import::to_terrain(&samples, Scale::SIGNED_16, 128).unwrap();
-    World {
-        name: "Earth".to_owned(),
-        planet: Planet::earth(),
-        terrain,
-    }
+    isotherm_import::earth().unwrap()
 }
 
 /// The yearly mean of the sea-level temperature after the spin-up, in °C,
@@ -117,4 +108,18 @@ fn two_grid_sizes_give_the_same_zonal_means() {
     for (a, b) in zonal[0].iter().zip(&zonal[1]) {
         assert!((a - b).abs() < 1.0, "{a} {b}");
     }
+}
+
+#[test]
+fn the_diffusivity_is_larger_in_the_winter_hemisphere() {
+    let world = earth();
+    let mut model = Model::new(&world, 16);
+    model.run(3 * u64::from(STEPS_PER_YEAR));
+    // January, then July.
+    model.run(15);
+    let january = model.diffusivity();
+    model.run(180);
+    let july = model.diffusivity();
+    assert!(january[0] > 1.3 * january[1], "{january:?}");
+    assert!(july[1] > 1.3 * july[0], "{july:?}");
 }

@@ -5,15 +5,17 @@ use std::f64::consts::PI;
 pub mod grid;
 pub mod memory;
 pub mod model;
+pub mod observations;
+pub mod ocean;
 pub mod ops;
 pub mod progress;
 pub mod solver;
 pub mod sun;
 
 pub use grid::{Edge, Grid, Vector};
-pub use model::{MODEL_VERSION, Model, Params, RunState};
+pub use model::{MODEL_VERSION, Model, Params, RunState, land_cells};
 pub use ops::Ops;
-pub use progress::{RunEnd, YearSummary, is_stable, settings_key};
+pub use progress::{RunEnd, YearSummary, is_stable, result_fields, settings_key};
 
 /// The steps of each model year. The step count does not depend on the
 /// planet, so a year of any length takes the same work.

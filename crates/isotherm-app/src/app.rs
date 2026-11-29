@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use eframe::egui::{self, Align2, Rect, Sense, pos2, vec2};
-use isotherm_fields::Period;
+use isotherm_fields::{Output, Period};
 use isotherm_world::Planet;
 use isotherm_world::presets::ClimatePreset;
 use vale_shell::pad::metrics::{PAD, TOUCH, WidthClass};
@@ -566,6 +566,32 @@ impl IsothermApp {
         ))
     }
 
+    /// The checks of the last run against observations, as a report, and
+    /// the checks that fail.
+    pub fn score_observations(&self) -> Result<(String, Vec<String>), String> {
+        use isotherm_sim::observations::{
+            Reference, RunMeans, checks, last_values, misses, regressions, report,
+        };
+        let maps = self.maps().ok_or("The run is shorter than one year.")?;
+        let field = |output| maps.field(output).ok_or("The run has no means.");
+        let reference = Reference::earth();
+        let grid = isotherm_sim::Grid::new(self.quality);
+        let land = isotherm_sim::land_cells(&self.doc.world, &grid);
+        let checks = checks(
+            &RunMeans {
+                grid: &grid,
+                land: &land,
+                temperature: field(Output::Temperature)?,
+                ice_cover: field(Output::IceCover)?,
+                radius_m: self.doc.world.planet.radius_m,
+            },
+            &reference,
+        )?;
+        let mut failures = misses(&checks);
+        failures.extend(regressions(&checks, &last_values()));
+        Ok((report(&checks), failures))
+    }
+
     /// Sets the face size of the next run. A running run pauses, and its
     /// result is out of date at another size.
     pub fn set_quality(&mut self, face_size: usize) {
@@ -596,6 +622,7 @@ impl IsothermApp {
         files: Box<dyn Files>,
     ) -> Result<IsothermApp, String> {
         let last = state.and_then(worlds::last_world);
+        let last = last.filter(|_| args.preset.is_none());
         let ((doc, work), view) = match (&args.project, last) {
             (Some(path), _) => ((Document::open(path)?, None), None),
             (None, Some((path, view))) => match Document::open_in(&path, folders.as_ref(), &*files)
@@ -605,7 +632,10 @@ impl IsothermApp {
             },
             (None, None) => ((Document::sample()?, None), None),
         };
-        let start_screen = state.is_some() && args.project.is_none() && doc.file.is_none();
+        let start_screen = state.is_some()
+            && args.project.is_none()
+            && args.preset.is_none()
+            && doc.file.is_none();
         let mut app = IsothermApp::new(doc, args.layout());
         app.set_work(work);
         app.folders = folders;

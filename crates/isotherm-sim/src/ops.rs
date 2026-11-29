@@ -145,10 +145,23 @@ pub const STENCIL_WIDTH: usize = 13;
 /// The Laplacian of [`laplacian`] with `k = 1`, as a sparse matrix with a
 /// fixed row width. The row of a cell holds the cell, its neighbors, and
 /// their neighbors. A row with fewer cells has entries of weight 0.
+///
+/// The coefficient of the Laplacian can differ between the two hemispheres.
+/// The coefficient of an edge is the mean of the coefficients of its two
+/// cells. A row whose edges are all in one hemisphere scales by the
+/// coefficient of that hemisphere. The few rows near the equator keep their
+/// part of each hemisphere.
 #[derive(Clone, Debug)]
 pub struct Stencil {
     columns: Vec<[u32; STENCIL_WIDTH]>,
     weights: Vec<[f64; STENCIL_WIDTH]>,
+    /// The hemisphere of each row: 0 south, 1 north, 2 both.
+    class: Vec<u8>,
+    /// The rows of both hemispheres: the row, its weights with the
+    /// coefficient 1, and the part of those weights from the north.
+    mixed: Vec<(u32, [f64; STENCIL_WIDTH], [f64; STENCIL_WIDTH])>,
+    /// The factor of the rows of each class.
+    factor: [f64; 3],
 }
 
 impl Stencil {
@@ -171,57 +184,115 @@ impl Stencil {
                 add(row, c, -coefficient);
             }
         };
+        // The share of the north in the coefficient of each cell.
+        let north = |c: usize| if grid.center(c)[2] > 0.0 { 1.0 } else { 0.0 };
+        let mut class = Vec::with_capacity(n);
+        let mut mixed = Vec::new();
         for i in 0..n {
-            row.clear();
-            add(&mut row, i, 0.0);
-            let scale_i = 1.0 / grid.area(i);
-            for e in grid.edges(i) {
-                let j = e.neighbor as usize;
-                let nt = dot(e.normal, e.tangent);
-                let m = sub(e.normal, scale(e.tangent, nt));
-                let s = e.length * scale_i;
-                add(&mut row, j, s * nt / e.distance);
-                add(&mut row, i, -s * nt / e.distance);
-                add_gradient(&mut row, i, m, 0.5 * s);
-                add_gradient(&mut row, j, m, 0.5 * s);
-            }
-            assert!(row.len() <= STENCIL_WIDTH, "a row has {} cells", row.len());
+            // The row with the coefficient 1, then the part of the north.
+            let mut rows = [[0.0; STENCIL_WIDTH]; 2];
             let mut c = [i as u32; STENCIL_WIDTH];
-            let mut w = [0.0; STENCIL_WIDTH];
-            for (k, &(cell, weight)) in row.iter().enumerate() {
-                c[k] = cell;
-                w[k] = weight;
+            for (pass, out) in rows.iter_mut().enumerate() {
+                row.clear();
+                add(&mut row, i, 0.0);
+                let scale_i = 1.0 / grid.area(i);
+                for e in grid.edges(i) {
+                    let j = e.neighbor as usize;
+                    let k = if pass == 0 {
+                        1.0
+                    } else {
+                        0.5 * (north(i) + north(j))
+                    };
+                    let nt = dot(e.normal, e.tangent);
+                    let m = sub(e.normal, scale(e.tangent, nt));
+                    let s = k * e.length * scale_i;
+                    add(&mut row, j, s * nt / e.distance);
+                    add(&mut row, i, -s * nt / e.distance);
+                    add_gradient(&mut row, i, m, 0.5 * s);
+                    add_gradient(&mut row, j, m, 0.5 * s);
+                }
+                assert!(row.len() <= STENCIL_WIDTH, "a row has {} cells", row.len());
+                for (k, &(cell, weight)) in row.iter().enumerate() {
+                    c[k] = cell;
+                    out[k] = weight;
+                }
             }
+            let shares: Vec<f64> = grid
+                .edges(i)
+                .iter()
+                .map(|e| 0.5 * (north(i) + north(e.neighbor as usize)))
+                .collect();
+            class.push(if shares.iter().all(|&k| k == 1.0) {
+                1
+            } else if shares.iter().all(|&k| k == 0.0) {
+                0
+            } else {
+                mixed.push((i as u32, rows[0], rows[1]));
+                2
+            });
             columns.push(c);
-            weights.push(w);
+            weights.push(rows[0]);
         }
-        Stencil { columns, weights }
+        mixed.shrink_to_fit();
+        Stencil {
+            columns,
+            weights,
+            class,
+            mixed,
+            factor: [1.0; 3],
+        }
+    }
+
+    /// Sets the coefficient of the Laplacian in each hemisphere.
+    pub fn set_hemispheres(&mut self, north: f64, south: f64) {
+        self.factor = [south, north, 1.0];
+        for (row, base, part) in &self.mixed {
+            let w = &mut self.weights[*row as usize];
+            for k in 0..STENCIL_WIDTH {
+                w[k] = south * base[k] + (north - south) * part[k];
+            }
+        }
     }
 
     /// `out = ∇²q`.
     pub fn apply(&self, q: &[f64], out: &mut [f64]) {
-        for ((out, c), w) in out.iter_mut().zip(&self.columns).zip(&self.weights) {
+        for (((out, c), w), class) in out
+            .iter_mut()
+            .zip(&self.columns)
+            .zip(&self.weights)
+            .zip(&self.class)
+        {
             let mut sum = 0.0;
             for k in 0..STENCIL_WIDTH {
                 sum += w[k] * q[c[k] as usize];
             }
-            *out = sum;
+            *out = sum * self.factor[*class as usize];
         }
     }
 
     /// The weight of the cell itself in its row. The first entry of a row
     /// is the cell.
     pub fn diagonal(&self, i: usize) -> f64 {
-        self.weights[i][0]
+        self.weights[i][0] * self.factor[self.class[i] as usize]
     }
 
     pub fn heap_bytes(&self) -> u64 {
         (self.columns.capacity() * size_of::<[u32; STENCIL_WIDTH]>()
-            + self.weights.capacity() * size_of::<[f64; STENCIL_WIDTH]>()) as u64
+            + self.weights.capacity() * size_of::<[f64; STENCIL_WIDTH]>()
+            + self.class.capacity()
+            + self.mixed.capacity()
+                * size_of::<(u32, [f64; STENCIL_WIDTH], [f64; STENCIL_WIDTH])>()) as u64
     }
 
-    /// The bytes of one row.
-    pub const BYTES_PER_CELL: u64 = (STENCIL_WIDTH * 12) as u64;
+    /// The bytes of one row, without the few rows near the equator.
+    pub const BYTES_PER_CELL: u64 = (STENCIL_WIDTH * 12 + 1) as u64;
+
+    /// The bytes of the rows near the equator at face size `n`: the two rows
+    /// of cells on each side of the equator on the four faces that it
+    /// crosses.
+    pub fn mixed_bytes(n: usize) -> u64 {
+        (8 * n * size_of::<(u32, [f64; STENCIL_WIDTH], [f64; STENCIL_WIDTH])>()) as u64
+    }
 }
 
 /// The least-squares gradient of `q`.

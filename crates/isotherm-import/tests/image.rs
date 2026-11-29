@@ -208,7 +208,7 @@ fn a_white_pixel_reads_the_height_of_white() {
 
 #[test]
 fn the_sample_earth_has_mountains_and_oceans() {
-    let bytes = include_bytes!("../../isotherm-app/data/earth.png");
+    let bytes = include_bytes!("../data/earth.png");
     let samples = read_image("earth", bytes).unwrap();
     assert!(!samples.has_units());
     let face_size = face_size_for(samples.width());

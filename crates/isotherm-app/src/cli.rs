@@ -20,6 +20,9 @@ pub struct Args {
     /// Open this world file.
     #[arg(long, value_name = "FILE")]
     pub project: Option<PathBuf>,
+    /// Open a preset world, with no file.
+    #[arg(long, value_enum, value_name = "NAME", conflicts_with = "project")]
+    pub preset: Option<Preset>,
     /// The section whose card opens.
     #[arg(long, value_enum, value_name = "NAME")]
     pub section: Option<Section>,
@@ -62,6 +65,18 @@ pub struct Args {
     /// The cells on each face of the grid of `--run-years`.
     #[arg(long, value_name = "N", default_value_t = 32, value_parser = parse_grid)]
     pub grid: usize,
+    /// Print the checks of the run of `--run-years` against observations,
+    /// and fail if a check misses its target or gets worse than its last
+    /// value. Only the Earth preset on its grid has observations.
+    #[arg(long, requires = "run_years")]
+    pub score_observations: bool,
+}
+
+/// A preset world.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum Preset {
+    /// The Earth, with the terrain of ETOPO 2022.
+    Earth,
 }
 
 /// The detent of the sheet of a compact screen.
@@ -215,6 +230,31 @@ mod tests {
         assert_eq!(args.grid, 32);
         for bad in ["0", "512", "x"] {
             assert!(Args::try_parse_from(["isotherm-app", "--grid", bad]).is_err());
+        }
+    }
+
+    #[test]
+    fn the_preset_and_the_score_parse() {
+        let args = Args::try_parse_from([
+            "isotherm-app",
+            "--preset",
+            "earth",
+            "--run-years",
+            "30",
+            "--score-observations",
+        ])
+        .unwrap();
+        assert_eq!(args.preset, Some(Preset::Earth));
+        assert!(args.score_observations);
+        assert_eq!(Args::none().preset, None);
+        for bad in [
+            &["--preset", "mars"][..],
+            &["--preset", "earth", "--project", "world.gpkg"],
+            &["--score-observations"],
+        ] {
+            let parse =
+                Args::try_parse_from(std::iter::once("isotherm-app").chain(bad.iter().copied()));
+            assert!(parse.is_err(), "{bad:?}");
         }
     }
 
