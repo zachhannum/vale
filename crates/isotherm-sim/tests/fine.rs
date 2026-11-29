@@ -151,3 +151,53 @@ fn the_value_at_a_place_is_the_value_of_its_texel() {
         }
     }
 }
+
+#[test]
+fn a_peak_in_cells_with_no_cover_has_no_cover() {
+    // Land at 500 m with one peak of 3,300 m in each cell, at a texel that
+    // the threshold does not read.
+    let world = world(|_, x, y| {
+        if x % 4 == 3 && y % 4 == 3 {
+            3300.0
+        } else {
+            500.0
+        }
+    });
+    let grid = Grid::new(N);
+    let fine = Fine::new(&world, &grid, lapse());
+    let field = vec![25.0_f32; grid.len()];
+    let none = fine.cover(&field, &vec![0.0; grid.len()], |v| v);
+    assert!(none.iter().all(|&c| c == 0.0));
+    let all = fine.cover(&field, &vec![1.0; grid.len()], |v| v);
+    assert!(all.iter().all(|&c| c == 1.0));
+    let peak = (5 * N / 2 + 3) * TEXELS + 4 * (N / 2) + 3;
+    let d = world
+        .terrain
+        .heights
+        .texel_dir(0, 4 * (N / 2) + 3, 4 * (N / 2) + 3);
+    assert_eq!(fine.cover_at(&field, &vec![0.0; grid.len()], d), 0.0);
+    assert_eq!(none[peak], 0.0);
+}
+
+#[test]
+fn an_island_takes_the_cover_of_the_sea_around_it() {
+    // A peak of 3,300 m on a quarter of one cell of a deep sea, so that no
+    // cell is land.
+    let c = 4 * (N / 2);
+    let world = world(|face, x, y| {
+        if face == 0 && (c..c + 2).contains(&x) && (c..c + 2).contains(&y) {
+            3300.0
+        } else {
+            -3000.0
+        }
+    });
+    let grid = Grid::new(N);
+    let fine = Fine::new(&world, &grid, lapse());
+    assert!(fine.land().iter().all(|&l| !l));
+    let d = world.terrain.heights.texel_dir(0, c + 1, c + 1);
+    for (t, cover) in [(26.0, 0.0), (-20.0, 1.0)] {
+        let field = vec![t; grid.len()];
+        let got = fine.cover_at(&field, &vec![cover; grid.len()], d);
+        assert_eq!(got, cover, "{t}");
+    }
+}

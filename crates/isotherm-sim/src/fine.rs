@@ -265,6 +265,12 @@ impl Fine {
     /// The spline of fine column `x` over the sums of [`Fine::row_sums`],
     /// for a texel of the kind `land`.
     fn column(&self, sums: &[[f32; 3]], x: usize, land: bool) -> f32 {
+        mix(self.column_sums(sums, x), land)
+    }
+
+    /// The sums of [`mix`] of fine column `x` over the sums of
+    /// [`Fine::row_sums`].
+    fn column_sums(&self, sums: &[[f32; 3]], x: usize) -> [f32; 3] {
         let (i, wx) = self.axis[x];
         let first = (i - 1 + MARGIN as i32) as usize;
         let mut total = [0.0; 3];
@@ -274,7 +280,7 @@ impl Fine {
             total[1] += wi * s[1];
             total[2] += wi * s[2];
         }
-        mix(total, land)
+        total
     }
 
     /// The temperature at sea level of each cell.
@@ -366,7 +372,7 @@ impl Fine {
 
     /// The threshold of the cover of one cell: the temperature that gives
     /// the cover of the cell as the mean cover of the texels of its kind.
-    fn cell_threshold(&self, temperature: &[f32], cover: &[f32], c: usize) -> f32 {
+    fn cell_threshold(&self, temperature: &[f32], cover: &[f32], c: usize) -> Threshold {
         let n = self.n;
         let (face, cx, cy) = (c / (n * n), c % n, c / n % n);
         let span = |k: usize| (k * self.face_size / n, (k + 1) * self.face_size / n);
@@ -393,10 +399,10 @@ impl Fine {
             .fold((f32::MAX, f32::MIN), |(lo, hi), &t| (lo.min(t), hi.max(t)));
         let half = 0.5 * COVER_RAMP_K;
         if f <= 0.0 {
-            return lo - half;
+            return Threshold::None(lo - half);
         }
         if f >= 1.0 {
-            return hi + half;
+            return Threshold::Full(hi + half);
         }
         // The mean cover grows with the threshold.
         let mean =
@@ -410,14 +416,14 @@ impl Fine {
                 b = mid;
             }
         }
-        0.5 * (a + b)
+        Threshold::Partial(0.5 * (a + b))
     }
 
     /// The threshold of the cover of each cell, from the surface air
     /// temperature and the ice and snow cover of each cell.
-    pub fn thresholds(&self, temperature: &[f32], cover: &[f32]) -> Vec<f32> {
+    pub fn thresholds(&self, temperature: &[f32], cover: &[f32]) -> Vec<Threshold> {
         let cells = FACES * self.n * self.n;
-        let mut out = vec![0.0; cells];
+        let mut out = vec![Threshold::None(0.0); cells];
         let chunk = cells.div_ceil(threads());
         std::thread::scope(|s| {
             for (k, part) in out.chunks_mut(chunk).enumerate() {
@@ -431,11 +437,68 @@ impl Fine {
         out
     }
 
+    /// The fine cover of a texel of the temperature `t` and of the kind
+    /// `land`, from the sums of [`Fine::row_sums`] of the parts of
+    /// [`parts`] over the cells around it, with those cells in `corners`.
+    ///
+    /// The cells of partial cover give an estimate of the threshold. A
+    /// cell of no cover holds only a bound above it, and a cell of full
+    /// cover a bound below it, so they take the estimate within their
+    /// bound. With no cell of partial cover, the texel takes the mean of
+    /// the covers of the cells. The cells of the kind of the texel give the
+    /// cover, as in [`mix`].
+    fn cover_from(
+        &self,
+        t: f32,
+        land: bool,
+        sums: [[f32; 3]; 4],
+        thresholds: &[Threshold],
+        corners: impl Fn() -> Corners,
+    ) -> f32 {
+        let pick = |s: [f32; 3], own: bool| match (own, land) {
+            (false, _) => s[2],
+            (true, true) => s[0],
+            (true, false) => s[2] - s[0],
+        };
+        let of_kind = |own: bool, weight: f32| {
+            let [none, full, partial, value] = sums.map(|s| pick(s, own));
+            if partial < 1e-6 {
+                return (full / weight).clamp(0.0, 1.0);
+            }
+            let estimate = value / partial;
+            if none < 1e-6 && full < 1e-6 {
+                return Fine::ramp(t, estimate);
+            }
+            let mut sum = value;
+            for (c, w) in corners() {
+                if own && self.land[c] != land {
+                    continue;
+                }
+                sum += w * match thresholds[c] {
+                    Threshold::None(bound) => bound.min(estimate),
+                    Threshold::Full(bound) => bound.max(estimate),
+                    Threshold::Partial(_) => 0.0,
+                };
+            }
+            Fine::ramp(t, sum / weight)
+        };
+        let weight = if land { sums[0][1] } else { 1.0 - sums[0][1] };
+        if weight < 1e-6 {
+            return of_kind(false, 1.0);
+        }
+        let mine = of_kind(true, weight);
+        if weight >= OWN_KIND {
+            return mine;
+        }
+        let share = weight / OWN_KIND;
+        share * mine + (1.0 - share) * of_kind(false, 1.0)
+    }
+
     /// The fine cover of one texel.
     fn texel_cover(
         &self,
         temperature: &[f32],
-        thresholds: &[f32],
+        thresholds: &[Threshold],
         face: usize,
         x: usize,
         y: usize,
@@ -443,7 +506,19 @@ impl Fine {
         let (h, land) = self.texel_height(face, x, y);
         let corners = self.corners(face, x, y);
         let t = self.temperature_of(temperature, &corners, h, land);
-        Fine::ramp(t, self.blend(&corners, land, |c| thresholds[c]))
+        let sums = parts().map(|part| {
+            let mut out = [0.0; 3];
+            for &(c, w) in &corners {
+                let v = w * part(thresholds[c]);
+                if self.land[c] {
+                    out[0] += v;
+                    out[1] += w;
+                }
+                out[2] += v;
+            }
+            out
+        });
+        self.cover_from(t, land, sums, thresholds, || corners)
     }
 
     /// The fine ice and snow cover at a direction, from the surface air
@@ -451,7 +526,7 @@ impl Fine {
     pub fn cover_at(&self, temperature: &[f32], cover: &[f32], d: Vector) -> f32 {
         let (face, x, y) = self.texel_of(d);
         let corners = self.corners(face, x, y);
-        let mut thresholds = vec![0.0; self.land.len()];
+        let mut thresholds = vec![Threshold::None(0.0); self.land.len()];
         for &(c, _) in &corners {
             thresholds[c] = self.cell_threshold(temperature, cover, c);
         }
@@ -463,21 +538,27 @@ impl Fine {
     pub fn cover_face<T>(
         &self,
         temperature: &[f32],
-        thresholds: &[f32],
+        thresholds: &[Threshold],
         face: usize,
         map: impl Fn(f32) -> T,
         out: &mut [T],
     ) {
         let m = self.face_size;
         let sea = self.sea_levels(temperature);
-        let (mut sums, mut limits) = (Vec::new(), Vec::new());
+        let cells = parts().map(|part| thresholds.iter().map(|&t| part(t)).collect::<Vec<f32>>());
+        let mut temps = Vec::new();
+        let mut rows: [Vec<[f32; 3]>; 4] = Default::default();
         for y in 0..m {
-            self.row_sums(face, y, &sea, &mut sums);
-            self.row_sums(face, y, thresholds, &mut limits);
+            self.row_sums(face, y, &sea, &mut temps);
+            for (row, values) in rows.iter_mut().zip(&cells) {
+                self.row_sums(face, y, values, row);
+            }
             for x in 0..m {
                 let (h, land) = self.texel_height(face, x, y);
-                let t = self.column(&sums, x, land) - self.lapse * h;
-                out[y * m + x] = map(Fine::ramp(t, self.column(&limits, x, land)));
+                let t = self.column(&temps, x, land) - self.lapse * h;
+                let sums = std::array::from_fn(|k| self.column_sums(&rows[k], x));
+                let corners = || self.corners(face, x, y);
+                out[y * m + x] = map(self.cover_from(t, land, sums, thresholds, corners));
             }
         }
     }
@@ -527,6 +608,35 @@ fn mix([land_sum, land_weight, all]: [f32; 3], land: bool) -> f32 {
     } else {
         all
     }
+}
+
+/// The threshold of the cover of a cell, in °C.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Threshold {
+    /// A cell with no cover: the threshold is below each texel of the
+    /// cell, and this bound is above it.
+    None(f32),
+    /// A cell with partial cover: the threshold that gives the cover of
+    /// the cell.
+    Partial(f32),
+    /// A cell with full cover: the threshold is above each texel of the
+    /// cell, and this bound is below it.
+    Full(f32),
+}
+
+/// The parts of a threshold that [`Fine::cover_from`] sums: 1 for no
+/// cover, 1 for full cover, 1 for partial cover, and the threshold of
+/// partial cover.
+fn parts() -> [fn(Threshold) -> f32; 4] {
+    [
+        |t| f32::from(matches!(t, Threshold::None(_))),
+        |t| f32::from(matches!(t, Threshold::Full(_))),
+        |t| f32::from(matches!(t, Threshold::Partial(_))),
+        |t| match t {
+            Threshold::Partial(v) => v,
+            _ => 0.0,
+        },
+    ]
 }
 
 /// The number of threads for the thresholds.

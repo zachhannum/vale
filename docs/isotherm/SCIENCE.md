@@ -261,7 +261,9 @@ The view shows the ice and snow cover at the resolution of the terrain. Snow and
 f(x) = clamp(1/2 − (T(x) − T*(x)) / ΔT, 0, 1)
 ```
 
-with `T(x)` its fine temperature and `ΔT = 2 K`. Each cell has a threshold `T*`: the value that makes the mean of `f` over the texels of the kind of the cell equal to the cover of the cell. The threshold comes from at most 16 texels of the cell, by bisection. A texel takes `T*(x)` from the B-spline over the cells of its kind, as for the temperature. The cover of a cell thus goes to its coldest texels: the snow of a land cell to its peaks, and the sea ice of a sea cell to its cold side. The mean of the fine cover over a cell agrees with the cover of the cell within a few hundredths. The project found no published source for this rule.
+with `T(x)` its fine temperature and `ΔT = 2 K`. A cell with partial cover has a threshold `T*`: the value that makes the mean of `f` over the texels of the kind of the cell equal to the cover of the cell. The threshold comes from at most 16 texels of the cell, by bisection. A cell with no cover gives only a bound: `T*` is below its coldest texel. A cell with full cover gives a bound the other way: `T*` is above its warmest texel.
+
+A texel takes the estimate `T*(x)` from the B-spline over the cells with partial cover, among the cells of its kind. Each cell with no cover or full cover takes that estimate within its bound, and the B-spline over all these cells gives `T*(x)`. If no cell with partial cover is near, the texel takes the B-spline of the covers of the cells, 0 or 1. A peak in cells with no cover thus has no cover, and an island in the sea takes the cover of the sea. The cover of a cell goes to its coldest texels: the snow of a land cell to its peaks, and the sea ice of a sea cell to its cold side. The mean of the fine cover over a cell agrees with the cover of the cell within a few hundredths. The project found no published source for this rule.
 
 Sources: Budyko (1969), Spiegel, Menou, and Scharf (2008), Donohoe and Battisti (2011), Reeh (1991), Calov and Greve (2005), Essery (2006), Räisänen et al. (2014), Séférian et al. (2018), Briegleb et al. (2004).
 
