@@ -7,12 +7,12 @@ use vale_terrain::math::{V3, add, angle, cross, lonlat_to_dir, normalize, scale}
 use vale_terrain::{
     ALEUTIAN_TRENCH, ATLANTIC_RIDGE, AbyssalHills, AbyssalStroke, EPR_RIDGE, Elevation, Erosion,
     HAWAII, HOTSPOT_HEIGHT_M, HOTSPOT_RADIUS_KM, HOTSPOT_SPEED_MM, Heightmap, Hotspot, HotspotLine,
-    LINE_SPACING, Limits, MANIHIKI, MANIHIKI_SCARP, Margin, MarginStroke, Mode, PACIFIC_FLANK,
-    PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PROFILE_STEP_KM, Patch, Plateau, PlateauStroke, Rain,
-    Realism, Reference, Ridge, RidgeLine, SMOOTHSTEP_10_90, Scarp, ScarpProfile, ScarpReference,
-    ScarpStroke, SeamountStroke, Seamounts, Stamp, Trench, TrenchLine, TrenchMargin, TrenchSide,
-    US_EAST_MARGIN, WindowHeights, erode_hotspot, erode_margin, hotspot_window, margin_window,
-    median, realism, scarp_profile,
+    LINE_SPACING, Limits, MANIHIKI, MANIHIKI_SCARP, MARIANA_ARC, Margin, MarginStroke, Mode,
+    PACIFIC_FLANK, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PROFILE_STEP_KM, Patch, Plateau,
+    PlateauStroke, Rain, Realism, Reference, Ridge, RidgeLine, SMOOTHSTEP_10_90, Scarp,
+    ScarpProfile, ScarpReference, ScarpStroke, SeamountStroke, Seamounts, Stamp, Trench,
+    TrenchLine, TrenchMargin, TrenchSide, US_EAST_MARGIN, WindowHeights, erode_hotspot,
+    erode_margin, hotspot_window, margin_window, median, realism, scarp_profile,
 };
 
 fn meters_level(m: f64) -> u16 {
@@ -1075,6 +1075,68 @@ fn manual_trench_next_to_its_reference() {
     let painted = earth_trench();
     compare(&painted, &reference, reference.direction());
     save_side_by_side("aleutian-trench", &painted, &reference, &gebco);
+}
+
+/// The distance from the middle of the patch to the trench of the arc
+/// test, in kilometers east. In the Mariana patch, the arc is about 85 km
+/// east of the middle, and the trench is about 200 km east of the arc.
+const ARC_TRENCH_KM: f64 = 285.0;
+
+/// A trench along a meridian east of the patch with an arc and a back-arc
+/// basin, on flat floor at 3,500 m, as at the Mariana arc.
+fn earth_arc() -> Painted {
+    let mut painted = Painted::earth(3500.0);
+    let n = painted.map.face_size();
+    let spec = Trench {
+        radius: 450.0 / EARTH_KM,
+        depth_m: 4000.0,
+        age_myr: 150.0,
+        side: TrenchSide::Left,
+        margin: TrenchMargin::Eroding,
+        arc: true,
+        dip_deg: 27.0,
+        back_arc: true,
+        world_km: EARTH_KM,
+        seed: RIDGE_SEED,
+        limits: Limits::default(),
+    };
+    let mut line = TrenchLine::new(spec, n, painted.map.elevation());
+    let lon = (ARC_TRENCH_KM / EARTH_KM).to_degrees();
+    let step = 0.25 * spec.radius.to_degrees();
+    let count = (40.0 / step).ceil() as i32;
+    for i in 0..=count {
+        let lat = -20.0 + 40.0 * f64::from(i) / f64::from(count);
+        line.push(lonlat_to_dir(lon, lat), 1.0);
+    }
+    painted.map.begin_stroke();
+    let mut from = 0;
+    while from < line.len() {
+        let plan = line.plan(from);
+        painted.map.trench(&plan);
+        from = plan.end;
+    }
+    painted.map.end_stroke();
+    painted
+}
+
+#[test]
+fn an_arc_and_a_back_arc_basin_are_near_the_mariana_arc() {
+    let reference = Reference::parse(MARIANA_ARC).unwrap();
+    let (report, _) = compare(&earth_arc(), &reference, reference.direction());
+    assert_within(&report, &reference, &TRENCH_LIMITS);
+}
+
+/// The test stroke of an arc beside its reference patch, from
+/// `scripts/gebco-reference.sh mariana-arc`.
+#[test]
+#[ignore = "manual"]
+fn manual_arc_next_to_its_reference() {
+    let reference = Reference::parse(MARIANA_ARC).unwrap();
+    let gebco = gebco_patch("mariana-arc");
+    let painted = earth_arc();
+    let (report, _) = compare(&painted, &reference, reference.direction());
+    eprintln!("{report:?}");
+    save_side_by_side("mariana-arc", &painted, &reference, &gebco);
 }
 
 /// The patch of a reference region from `scripts/gebco-reference.sh`.

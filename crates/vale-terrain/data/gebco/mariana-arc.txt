@@ -1,0 +1,17 @@
+# The realism reference of a GEBCO patch.
+# Data: GEBCO Compilation Group (2020) GEBCO 2020 Grid, doi:10.5285/a29c5465-b138-234d-e053-6c86abc040b9
+# Source: https://coastwatch.pfeg.noaa.gov/erddap/griddap/GEBCO_2020
+# Bounds of the fetch: 16.870 to 19.130 N, 143.744 to 146.136 E
+# Fetched: 2026-11-29
+# Made by: scripts/gebco-reference.sh mariana-arc
+
+region = Mariana arc and trough, 18 N
+center = 144.94, 18
+size = 256
+cell_m = 920
+band_m = 3680, 60000
+fabric_deg = 5
+spectral_slope = -3.2526
+anisotropy = 3.6668
+rms_m = 516.03
+slope_histogram = 0.15517, 0.17569, 0.23771, 0.23867, 0.15912, 0.03351, 0.00012

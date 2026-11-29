@@ -112,6 +112,18 @@ aleutian-trench)
 	# The trend of the trench axis from 176 W to 168 W, N76E.
 	fabric_deg=76
 	;;
+mariana-arc)
+	title="Mariana arc and trough, 18 N"
+	# The patch holds the east part of the trough and the arc, without the
+	# remnant arc west of the trough.
+	lon=144.94
+	lat=18.0
+	size=256
+	cell_m=920
+	band_max_m=60000
+	# The trend of the arc and of the axis of the trough, N5E.
+	fabric_deg=5
+	;;
 *)
 	echo "unknown region: $region" >&2
 	exit 2

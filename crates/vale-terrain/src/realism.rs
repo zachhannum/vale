@@ -41,6 +41,11 @@ pub const HAWAII: &str = include_str!("../data/gebco/hawaii.txt");
 /// inner wall up to the shelf of the arc, from GEBCO.
 pub const ALEUTIAN_TRENCH: &str = include_str!("../data/gebco/aleutian-trench.txt");
 
+/// The reference text of the Mariana arc and the Mariana Trough near 18 N,
+/// with the volcanoes of the arc, the spreading axis of the back-arc basin,
+/// and the remnant arc west of it, from GEBCO.
+pub const MARIANA_ARC: &str = include_str!("../data/gebco/mariana-arc.txt");
+
 /// The reference text of the Manihiki Plateau, with its scarps, its rifts,
 /// and the floor around it, from GEBCO.
 pub const MANIHIKI: &str = include_str!("../data/gebco/manihiki.txt");
