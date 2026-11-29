@@ -4,7 +4,7 @@
 use eframe::egui::{self, Order, Rect, pos2, vec2};
 use vale_sphere::LonLat;
 use vale_store::{CollectionId, GeometryKind, ImageId, Layer, LayerId, LayerKind, MapId, RasterId};
-use vale_terrain::Mode;
+use vale_terrain::{Mode, TRENCH_DIP_DEG};
 
 pub use super::LayerRef;
 use super::atlas::{AtlasTool, FrameTab};
@@ -3178,6 +3178,17 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
             if let Some(i) = widgets::segment_row(ui, controls, choices, active.unwrap_or(0)) {
                 brush.trench_margin = panels::TRENCH_MARGINS[i].0;
             }
+            widgets::switch_row(ui, controls, TRENCH_ARC, "Arc", &mut brush.trench_arc);
+            if brush.trench_arc {
+                let number = Number::new(TRENCH_DIP, brush.trench_dip_deg, TRENCH_DIP_DEG)
+                    .label("Dip")
+                    .step(5.0)
+                    .default(BrushSettings::default().trench_dip_deg)
+                    .unit("°");
+                apply(number.stepper(ui, controls), &mut brush.trench_dip_deg);
+                let back_arc = &mut brush.trench_back_arc;
+                widgets::switch_row(ui, controls, TRENCH_BACK_ARC, "Back-arc", back_arc);
+            }
             seed_stepper(ui, controls, &mut state.doc.project.world.seed);
         }
         Mode::Paint => {
@@ -3757,6 +3768,11 @@ pub const MARGIN_SHELF: &str = "Brush shelf depth";
 pub const HOTSPOT_SPEED_NAME: &str = "Brush plate speed";
 /// The name of the reefs switch of the hotspot track mode.
 pub const HOTSPOT_REEFS: &str = "Brush reefs";
+/// The names of the arc switch, the dip stepper, and the back-arc switch of
+/// the trench mode.
+pub const TRENCH_ARC: &str = "Brush arc";
+pub const TRENCH_DIP: &str = "Brush dip";
+pub const TRENCH_BACK_ARC: &str = "Brush back-arc";
 /// The name of the stepper of the faults of the scarp mode.
 pub const SCARP_STEPS: &str = "Brush steps";
 /// The name of the switch of the slide scars of the scarp mode.

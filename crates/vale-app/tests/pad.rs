@@ -3198,6 +3198,9 @@ fn the_trench_mode_is_in_the_terrain_cell_and_has_its_settings() {
     assert_eq!(brush.trench_age_myr, 100.0);
     assert_eq!(brush.trench_side, TrenchSide::Left);
     assert_eq!(brush.trench_margin, TrenchMargin::Accretionary);
+    assert!(!brush.trench_arc);
+    assert_eq!(brush.trench_dip_deg, 30.0);
+    assert!(!brush.trench_back_arc);
     // The strip has Size and Depth.
     assert!(control(&h, "Strip size").is_some());
     assert!(control(&h, "Strip depth").is_some());
@@ -3213,12 +3216,19 @@ fn the_trench_mode_is_in_the_terrain_cell_and_has_its_settings() {
         "Brush margin accretionary",
         "Brush margin eroding",
         "Brush age",
+        "Brush arc",
         "Brush seed value",
     ] {
         assert!(control(&h, row).is_some(), "{row}");
     }
     assert!(h.query_by_label("Outer rise 118 km").is_some());
-    for row in ["Brush hardness", "Brush shelf depth value", "Brush erosion"] {
+    for row in [
+        "Brush hardness",
+        "Brush shelf depth value",
+        "Brush erosion",
+        "Brush dip value",
+        "Brush back-arc",
+    ] {
         assert!(control(&h, row).is_none(), "{row}");
     }
     // A typed depth past an end gives the end.
@@ -3239,6 +3249,20 @@ fn the_trench_mode_is_in_the_terrain_cell_and_has_its_settings() {
     assert_eq!(h.state().globe.brush.trench_side, TrenchSide::Right);
     tap(&mut h, "Brush margin eroding");
     assert_eq!(h.state().globe.brush.trench_margin, TrenchMargin::Eroding);
+    // The arc shows the dip and the back-arc.
+    tap(&mut h, "Brush arc");
+    assert!(h.state().globe.brush.trench_arc);
+    assert!(control(&h, "Brush dip value").is_some());
+    // A typed dip past an end gives the end.
+    for (text, value) in [("5", 15.0), ("80", 60.0), ("40", 40.0)] {
+        type_value(&mut h, "Brush dip", text);
+        let got = h.state().globe.brush.trench_dip_deg;
+        assert!((got - value).abs() < 1e-6, "{text}: {got}");
+    }
+    step(&mut h, "Brush dip", true);
+    assert_eq!(h.state().globe.brush.trench_dip_deg, 45.0);
+    tap(&mut h, "Brush back-arc");
+    assert!(h.state().globe.brush.trench_back_arc);
     check_controls(&h, "the Trench mode");
     screenshot::save(&mut h, "pad-trench");
 }
@@ -3258,6 +3282,8 @@ fn the_trench_mode_fits_on_the_smallest_ipad() {
     tap(&mut h, "Trench");
     assert_eq!(h.state().globe.brush.mode, Mode::Trench);
     tap(&mut h, "Brush settings");
+    tap(&mut h, "Brush arc");
+    assert!(h.state().globe.brush.trench_arc);
     let (_, panel) = h.state().pad.panels[0];
     assert!(screen.contains_rect(panel), "{panel:?}");
     for row in [
@@ -3265,6 +3291,9 @@ fn the_trench_mode_fits_on_the_smallest_ipad() {
         "Flip side",
         "Brush margin eroding",
         "Brush age",
+        "Brush arc",
+        "Brush dip value",
+        "Brush back-arc",
         "Brush seed value",
     ] {
         let rect = control(&h, row).unwrap_or_else(|| panic!("no control `{row}`"));

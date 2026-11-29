@@ -83,7 +83,7 @@ const POLYGON_MODES: [(PolygonMode, &str); 3] = [
 type Field<T> = (&'static str, fn(&mut BrushSettings) -> &mut T);
 
 /// The brush settings that one mode uses and all modes share.
-const FLOATS: [Field<f64>; 44] = [
+const FLOATS: [Field<f64>; 45] = [
     ("noise_raise_m", |b| &mut b.noise_raise_m),
     ("noise_lower_m", |b| &mut b.noise_lower_m),
     ("talus_deg", |b| &mut b.talus_deg),
@@ -118,6 +118,7 @@ const FLOATS: [Field<f64>; 44] = [
     ("plateau_age_myr", |b| &mut b.plateau_age_myr),
     ("trench_depth_m", |b| &mut b.trench_depth_m),
     ("trench_age_myr", |b| &mut b.trench_age_myr),
+    ("trench_dip_deg", |b| &mut b.trench_dip_deg),
     ("scarp_drop_m", |b| &mut b.scarp_drop_m),
     ("scarp_width_km", |b| &mut b.scarp_width_km),
     ("channel_km", |b| &mut b.channel_km),
@@ -130,7 +131,7 @@ const FLOATS: [Field<f64>; 44] = [
     ("paint_opacity", |b| &mut b.opacity),
 ];
 
-const BOOLS: [Field<bool>; 8] = [
+const BOOLS: [Field<bool>; 10] = [
     ("noise_ridged", |b| &mut b.noise_ridged),
     ("noise_inverted", |b| &mut b.noise_inverted),
     ("floor_on", |b| &mut b.floor_on),
@@ -139,6 +140,8 @@ const BOOLS: [Field<bool>; 8] = [
     ("abyssal_fit", |b| &mut b.abyssal_fit),
     ("hotspot_reefs", |b| &mut b.hotspot_reefs),
     ("scarp_scars", |b| &mut b.scarp_scars),
+    ("trench_arc", |b| &mut b.trench_arc),
+    ("trench_back_arc", |b| &mut b.trench_back_arc),
 ];
 
 /// A tool of the tool strip. Each brush mode is a tool.
@@ -816,6 +819,9 @@ mod tests {
         globe.brush.trench_depth_m = 3200.0;
         globe.brush.trench_side = TrenchSide::Right;
         globe.brush.trench_margin = TrenchMargin::Eroding;
+        globe.brush.trench_arc = true;
+        globe.brush.trench_dip_deg = 45.0;
+        globe.brush.trench_back_arc = true;
         globe.choose(Choice::Tool(Tool::Line));
         globe.line.smoothing = 0.1;
         globe.line.fit = true;
@@ -869,6 +875,9 @@ mod tests {
         assert_eq!(next.brush.trench_depth_m, 3200.0);
         assert_eq!(next.brush.trench_side, TrenchSide::Right);
         assert_eq!(next.brush.trench_margin, TrenchMargin::Eroding);
+        assert!(next.brush.trench_arc);
+        assert_eq!(next.brush.trench_dip_deg, 45.0);
+        assert!(next.brush.trench_back_arc);
         assert_eq!(next.brush.scarp_drop_m, 800.0);
         assert_eq!(next.brush.scarp_width_km, 45.0);
         assert_eq!(next.brush.scarp_steps, 3);

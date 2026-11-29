@@ -18,7 +18,7 @@ use super::{
     Action, AppState, LayerRef, SaveMark, Workspace, atlas, elevation, orient, pad, polygonize,
     select,
 };
-use vale_terrain::{Mode, TrenchMargin};
+use vale_terrain::{Mode, TRENCH_DIP_DEG, TrenchMargin};
 
 use crate::globe::brush::{
     ABYSSAL_RATE_MM, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BRANCHING, CHANNEL_HELP, CHANNEL_KM,
@@ -1749,6 +1749,16 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
                 ui.selectable_value(&mut brush.trench_margin, margin, name);
             }
         });
+        ui.checkbox(&mut brush.trench_arc, "Arc");
+        if brush.trench_arc {
+            number::stepper("Dip", &mut brush.trench_dip_deg)
+                .range(TRENCH_DIP_DEG)
+                .step(5.0)
+                .decimals(0)
+                .suffix("°")
+                .show(ui);
+            ui.checkbox(&mut brush.trench_back_arc, "Back-arc");
+        }
         seed(ui, state);
     } else if globe.brush.mode == Mode::Flatten {
         number::slider("Rate", &mut globe.brush.flatten_rate, FLATTEN_RATE)

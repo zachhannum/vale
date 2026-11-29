@@ -11,8 +11,8 @@ use vale_terrain::{
     LINE_SPACING, Limits, MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, Margin, Mode,
     PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, Plateau, Rain, RangeSpec, Ridge,
     SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM, SCARP_WIDTH_RANGE,
-    SHELF_DEPTH_RANGE, Scarp, Seamounts, Stamp, StampPlan, Trench, TrenchMargin, TrenchSide,
-    talus_levels,
+    SHELF_DEPTH_RANGE, Scarp, Seamounts, Stamp, StampPlan, TRENCH_DIP_DEG, Trench, TrenchMargin,
+    TrenchSide, talus_levels,
 };
 
 use super::math::{V3, add, angle, arc_motion, normalize, scale};
@@ -264,6 +264,12 @@ pub struct BrushSettings {
     /// stroke.
     pub trench_side: TrenchSide,
     pub trench_margin: TrenchMargin,
+    /// Whether the trench mode makes a volcanic arc.
+    pub trench_arc: bool,
+    /// The dip of the sinking plate of the trench mode, in degrees.
+    pub trench_dip_deg: f64,
+    /// Whether the trench mode makes a back-arc basin behind the arc.
+    pub trench_back_arc: bool,
     /// The drop of the ground on the right side of a scarp stroke, in
     /// meters.
     pub scarp_drop_m: f64,
@@ -352,6 +358,9 @@ impl Default for BrushSettings {
             trench_age_myr: 100.0,
             trench_side: TrenchSide::Left,
             trench_margin: TrenchMargin::Accretionary,
+            trench_arc: false,
+            trench_dip_deg: 30.0,
+            trench_back_arc: false,
             scarp_drop_m: SCARP_DROP_M,
             scarp_width_km: SCARP_WIDTH_KM,
             scarp_steps: 1,
@@ -637,6 +646,9 @@ impl BrushSettings {
                 .clamp(*FLOOR_AGE_MYR.start(), *FLOOR_AGE_MYR.end()),
             side: self.trench_side,
             margin: self.trench_margin,
+            arc: self.trench_arc,
+            dip_deg: clamped(self.trench_dip_deg, TRENCH_DIP_DEG),
+            back_arc: self.trench_arc && self.trench_back_arc,
             world_km,
             seed,
             limits: self.limits(),

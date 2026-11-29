@@ -6679,7 +6679,14 @@ fn the_brush_panel_has_the_trench_mode_and_its_settings() {
     ] {
         assert!(h.query_all_by_label(name).next().is_some(), "{name}");
     }
-    for name in ["Hardness", "Strength", "Erosion", "Shelf depth"] {
+    for name in [
+        "Hardness",
+        "Strength",
+        "Erosion",
+        "Shelf depth",
+        "Dip",
+        "Back-arc",
+    ] {
         assert!(h.query_all_by_label(name).next().is_none(), "{name}");
     }
     h.get_by_label("Flip side").click();
@@ -6690,6 +6697,16 @@ fn the_brush_panel_has_the_trench_mode_and_its_settings() {
         (brush.trench_side, brush.trench_margin),
         (TrenchSide::Right, TrenchMargin::Eroding)
     );
+    assert!(!brush.trench_arc && !brush.trench_back_arc);
+    assert_eq!(brush.trench_dip_deg, 30.0);
+    // The arc shows the dip and the back-arc.
+    h.get_by_label("Arc").click();
+    h.run_steps(2);
+    assert!(h.state().globe.brush.trench_arc);
+    assert!(h.query_all_by_label("Dip").next().is_some());
+    h.get_by_label("Back-arc").click();
+    h.run_steps(2);
+    assert!(h.state().globe.brush.trench_back_arc);
 }
 
 /// A harness in the trench mode on the empty world.
@@ -6751,6 +6768,87 @@ fn a_trench_stroke_gives_the_levels_of_the_cpu_trench() {
     assert!(app.iter().min() < before.iter().min());
 }
 
+/// The levels of the trench stroke of `pen_line` with the settings of the
+/// brush, on the CPU: the trench, and the trench after the erosion of its
+/// arc.
+fn cpu_trench(h: &Harness<'static, AppState>) -> (Vec<u16>, Vec<u16>) {
+    use vale_app::globe::brush::Stroke;
+    use vale_terrain::{Erosion, Heightmap, TrenchLine, erode_trench, trench_window};
+    let globe = &h.state().globe;
+    let (brush, n) = (globe.brush, globe.map.face_size());
+    let mut stamps = Vec::new();
+    let mut stroke = Stroke::default();
+    for sample in ridge_samples() {
+        stroke.add_sample(&brush, n, sample, |_| 0, &mut stamps);
+    }
+    stroke.finish(&brush, n, &mut stamps);
+    let spec = brush.trench_spec(0.1, globe.world_km, globe.world_seed);
+    let mut line = TrenchLine::new(spec, n, brush.elevation);
+    for stamp in &stamps {
+        line.push(stamp.center, stamp.flow);
+    }
+    let start = Heightmap::new(n, globe.map.base());
+    let mut trench = start.snapshot();
+    trench.begin_stroke();
+    let mut from = 0;
+    while from < line.len() {
+        let plan = line.plan(from);
+        trench.trench(&plan);
+        from = plan.end;
+    }
+    trench.end_stroke();
+    let window = trench_window(&line, n);
+    let mut erosion = Erosion::window_alone(&WindowHeights::new(&start, window));
+    erosion.set_limits(brush.limits());
+    erosion.set_rain(globe.world_rain);
+    erosion.set_channel(brush.channel_shape(globe.world_km));
+    erosion.set_branching(globe.world_seed, brush.branching);
+    let step = erode_trench(&mut erosion, &line, brush.erosion);
+    let mut eroded = trench.snapshot();
+    eroded.begin_stroke();
+    eroded.erode(&step);
+    eroded.end_stroke();
+    (levels_of_map(&trench), levels_of_map(&eroded))
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_trench_stroke_with_an_arc_erodes_the_volcanoes_above_the_sea() {
+    let _gpu = one_gpu_test();
+    let mut h = trench_harness(7);
+    h.state_mut().globe.brush.trench_arc = true;
+    assert_eq!(h.state().globe.brush.erosion, 0.5);
+    let before = all_levels(&h);
+    pen_line(&mut h, |_| {});
+    settle(&mut h);
+    let app = all_levels(&h);
+
+    let (raw, cpu) = cpu_trench(&h);
+    let worst = app.iter().zip(&cpu).map(|(a, b)| a.abs_diff(*b)).max();
+    assert!(worst.unwrap() <= 2, "{worst:?}");
+    // The volcanoes above the sea are lower than the arc of the line, and
+    // the sea floor does not change.
+    let elevation = h.state().globe.brush.elevation;
+    let sea = (-elevation.min / elevation.meters_per_level()).ceil() as u16;
+    let (mut above, mut eroded) = (0, 0);
+    for (&a, &r) in app.iter().zip(&raw) {
+        if r < sea {
+            assert!(a.abs_diff(r) <= 2, "the sea floor changed: {r} to {a}");
+        } else {
+            above += 1;
+            eroded += usize::from(a + 2 < r);
+        }
+    }
+    assert!(above > 50, "{above} texels above the sea");
+    assert!(eroded > 10, "{eroded} texels eroded");
+
+    // One undo puts back the ground from before the stroke.
+    assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == before);
+    assert!(!h.state().globe.can_undo());
+}
+
 #[test]
 #[ignore = "gpu"]
 fn two_equal_trench_strokes_with_the_same_seed_give_equal_results() {
@@ -6787,6 +6885,9 @@ fn a_held_trench_follows_the_settings_until_it_is_applied() {
         brush.trench_age_myr = 40.0;
         brush.trench_side = TrenchSide::Right;
         brush.trench_margin = TrenchMargin::Eroding;
+        brush.trench_arc = true;
+        brush.trench_dip_deg = 45.0;
+        brush.trench_back_arc = true;
         brush.flow = 0.5;
     };
     // The trench of a stroke with the second settings.
