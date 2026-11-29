@@ -134,10 +134,11 @@ The model has three tiers. Each tier is a phase. Each tier works alone, and a la
 - A star spectrum from a black body at the temperature of the star, in a visible band and an infrared band. Snow and ice take a different albedo in each band, so a red dwarf melts ice faster.
 - Binary stars as two light sources.
 - A gray atmosphere: the optical depth comes from the pressure and the amounts of CO2, H2O, and CH4.
-- Heat capacity of land, of a slab ocean (a mixed layer of fixed depth), and of sea ice.
-- Heat transport as diffusion of moist static energy (the heat of the air plus the heat in its water vapor).
-- Snow and ice with an albedo feedback.
-- A lapse rate correction of the temperature with height.
+- Heat capacity of the air, of the ground, and of a slab ocean (a mixed layer of fixed depth). The ground has its own temperature, and it gives heat to the air through the surface layer, so a high plateau warms the air above it.
+- Sea ice with a share of each cell under floes, open water between the floes, and snow on the floes.
+- Heat transport as diffusion of moist static energy (the heat of the air plus the heat in its water vapor), with a diffusivity in each hemisphere that grows with the gradient of the temperature. The mixed layer of the ocean also carries heat between the sea cells.
+- Snow and ice with an albedo feedback. The land of each cell has bands of height, each with its own snow, so peaks keep their snow above a warm plateau.
+- A lapse rate correction of the temperature with height, and a surface air temperature between the ground and the air.
 - Tidal heating from the moons, as a flux from below.
 
 At the end of tier 1, the model gives monthly temperatures and ice cover.
@@ -172,12 +173,13 @@ The Köppen score alone is not sufficient. A class depends only on the monthly t
 
 | Phase | Output | Observations | Check | First target |
 | --- | --- | --- | --- | --- |
-| 2 | Surface air temperature over land | Climatology of Beck et al. (2023) | RMS error of the zonal mean (the mean over each band of latitude), each month | 4 K |
+| 3 | Surface air temperature over land | Climatology of Beck et al. (2023) | RMS error of the zonal mean (the mean over each band of latitude), each month | 4 K |
 | 2 | Surface air temperature over the sea | ERA5 | RMS error of the zonal mean, each month | 4 K |
-| 2 | Surface air temperature over land | Climatology of Beck et al. (2023) | RMS error of the seasonal range (warmest month minus coldest month) | 5 K |
+| 3 | Surface air temperature over land | Climatology of Beck et al. (2023) | RMS error of the seasonal range (warmest month minus coldest month) | 5 K |
 | 2 | Surface air temperature over the sea | ERA5 | RMS error of the seasonal range | 5 K |
-| 2 | Sea ice | ERA5 | Error of the extent of each hemisphere, in the month of the largest extent and in the month of the smallest extent | 30 % |
-| 2 | Surface air temperature over land | Climatology of Beck et al. (2023) | RMS error of the yearly mean of each land cell, at the mean height of the cell | No worse than its first value, 4.04 K |
+| 2 | Sea ice | ERA5 | Error of the extent of each hemisphere in the month of the largest extent, and of the Antarctic in the month of the smallest extent | 30 % |
+| 3 | Sea ice | ERA5 | Error of the extent of the Arctic in the month of the smallest extent | 30 % |
+| 2 | Surface air temperature over land | Climatology of Beck et al. (2023) | RMS error of the yearly mean of each land cell, at the mean height of the cell | No worse than its last value |
 | 3 | Precipitation over land | Climatology of Beck et al. (2023) | RMS error of the zonal mean, each month | 1.5 mm per day |
 | 3 | Precipitation over the sea | GPCP | RMS error of the zonal mean, each month | 1.5 mm per day |
 | 3 | Precipitation | Climatology of Beck et al. (2023) over land, GPCP over the sea | Latitude of the zonal-mean peak near the equator, in January and July | 5° |
@@ -203,7 +205,7 @@ The checks and the Köppen score use the same reference, so a model cannot pass 
 
 ERA5 is under CC BY, and GPCP is under CC0. A script downloads each data set and reduces it to reference values on the coarse grid of the CI job. The repository holds the reference values and their attribution, not the data sets. Before the reference values of a data set go into the repository, its task makes sure that the license allows it.
 
-The check of each land cell shows an error over one region that the zonal means hide. The CI job of the Köppen score runs these checks too. A check fails if its result gets worse than its last value, or if it misses its first target. The first targets are a start. A later phase can make a target stricter, but not looser, and phase 7 makes each target stricter. `docs/isotherm/SCIENCE.md` gives the citation of each data set.
+The check of each land cell shows an error over one region that the zonal means hide. Tier 1 has no winds, no humidity of its own, and no clouds, so the checks of the zonal mean and the seasonal range over land and of the Arctic sea ice in September hold from phase 3. Before phase 3, they must not get worse than their last value. The CI job of the Köppen score runs these checks too. A check fails if its result gets worse than its last value, or if it misses its first target. The first targets are a start. A later phase can make a target stricter, but not looser, and phase 7 makes each target stricter. `docs/isotherm/SCIENCE.md` gives the citation of each data set.
 
 ## Outputs
 
@@ -365,8 +367,8 @@ Each phase has a "done when" list in its GitHub issue, as in Vale. From phase 1 
 | --- | --- | --- |
 | 0 | Specification and skeleton | `docs/isotherm/DESIGN.md` and `docs/isotherm/SCIENCE.md` exist. `vale-globe` and `vale-shell` exist, and Vale builds and passes its tests with them. Isotherm shows a sample world on the globe on four platforms in CI, and each PR arrives on an iPad and an iPhone through TestFlight. |
 | 1 | World and globe | You import a heightmap, set the sea level, and see the world on the globe and the flat map, on desktop, iPad, and iPhone. The project file saves and opens. |
-| 2 | Energy balance | Tier 1 runs on the GPU with a CPU reference. You set the star, the orbit, the tilt, and the day length, and you see the temperature and the ice, month by month. The temperature and the sea ice of the Earth preset pass their checks against observations in CI. |
-| 3 | Circulation and water | Tier 2 runs. Winds, rain, snow, currents, and clouds show. The Köppen classes show, and the Earth preset reaches 70 % agreement in CI. The precipitation, the pressure, the winds, the clouds, the sea surface temperature, and the currents of the Earth preset pass their checks against observations in CI. |
+| 2 | Energy balance | Tier 1 runs on the GPU with a CPU reference. You set the star, the orbit, the tilt, and the day length, and you see the temperature and the ice, month by month. The temperature and the sea ice of the Earth preset pass the checks of phase 2 against observations in CI. |
+| 3 | Circulation and water | Tier 2 runs. Winds, rain, snow, currents, and clouds show. The Köppen classes show, and the Earth preset reaches 70 % agreement in CI. The precipitation, the pressure, the winds, the clouds, the sea surface temperature, and the currents of the Earth preset pass their checks against observations in CI, and so do the temperature over land and the Arctic sea ice in September. |
 | 4 | Vector export | GeoJSON and GeoPackage export of all output kinds, from the app and from the command line. The Vale project export works, and Vale opens the file. |
 | 5 | Other worlds | Classes for slow rotators and tidally locked worlds, binary stars, moons and tidal heating, thick and thin atmospheres, and the habitability profile. |
 | 6 | Presentation | The satellite view, posters with a title and a legend, and animations of a year. |
