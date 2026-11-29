@@ -4981,7 +4981,7 @@ fn scarp_run(start: &Heightmap, spec: Scarp, centers: &[V3], radius: f64) -> Aby
     let mut enc = gpu.encoder();
     let mut batches = 1;
     for &center in centers {
-        let plan = stroke.stamp(center, radius, 0.4, 0.8);
+        let plan = stroke.stamp(start, center, radius, 0.4, 0.8);
         cpu.scarp(&plan);
         if !map.scarp(&gpu.queue, &mut enc, &plan) {
             gpu.submit(std::mem::replace(&mut enc, gpu.encoder()));

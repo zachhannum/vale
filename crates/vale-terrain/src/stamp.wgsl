@@ -1444,6 +1444,9 @@ struct RidgePoint {
     flow: f32,
     // The distance along the line to its nearer end.
     end: f32,
+    // The segment of the place, and the part of the segment before it.
+    segment: u32,
+    along: f32,
 }
 
 // The arc sine of a number below 0.3.
@@ -1462,7 +1465,7 @@ fn angle_to(p: vec3<f32>, q: vec3<f32>) -> f32 {
 // texel far from the new part of the line has no own case.
 fn ridge_place(p: vec3<f32>) -> RidgePoint {
     let reach = RIDGE_REACH * ridge.radius;
-    var best = RidgePoint(false, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    var best = RidgePoint(false, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0u, 0.0);
     var best_distance = reach;
     for (var i = 0u; i < ridge.count; i++) {
         let s = ridge.segments[i];
@@ -1519,6 +1522,8 @@ fn ridge_place(p: vec3<f32>) -> RidgePoint {
                 max(distance * distance - across * across, 0.0),
                 s.q0 + (s.q1 - s.q0) * along,
                 max(min(from_start, to_end), 0.0),
+                i,
+                along,
             );
         }
     }
@@ -1625,6 +1630,13 @@ fn scarp_level(at: RidgePoint, p: vec3<f32>, old: f32) -> f32 {
     let drop_seed = seed ^ SALT_SCARP_DROP;
     let drop = ridge.level * (1.0 + SCARP_DROP_CHANGE * (0.7 * noise3(q, drop_seed).x
         + 0.3 * noise3(q * 2.0, drop_seed).y));
+    // The target of the ground on the right, as in `ScarpPlan::level`.
+    let base = at.segment * 4u;
+    let top = volcanoes[base] + (volcanoes[base + 2u] - volcanoes[base]) * at.along;
+    let low = volcanoes[base + 1u] + (volcanoes[base + 3u] - volcanoes[base + 1u]) * at.along;
+    let goal = min(top - drop, low);
+    let amount = max(old - goal, 0.0);
+    let relief = top - goal;
     let s = bend - at.across;
     if at.past2 >= r * r {
         return old;
@@ -1670,7 +1682,7 @@ fn scarp_level(at: RidgePoint, p: vec3<f32>, old: f32) -> f32 {
             let h3 = unit(hash(vec3<u32>(bitcast<u32>(k), SALT_SCARP_SCAR, 3u), seed));
             let dv = v - (f32(k) + 0.25 + 0.5 * h1);
             let half = 0.25 + 0.15 * h2;
-            let depth = (0.25 + 0.25 * h3) * drop;
+            let depth = (0.25 + 0.25 * h3) * relief;
             let q = dv / half;
             let head = -c + 0.15 * width - 0.5 * width * (1.0 - q * q);
             let cut = bump(q) * smooth_between(head, head + 0.12 * width, s) * (1.0 - profile);
@@ -1679,7 +1691,7 @@ fn scarp_level(at: RidgePoint, p: vec3<f32>, old: f32) -> f32 {
             scars += depth * (cut - 0.45 * bump(sqrt(a * a + b * b)));
         }
     }
-    let change = weight * (drop * profile + scars);
+    let change = weight * (amount * profile + scars);
     if change == 0.0 {
         return old;
     }

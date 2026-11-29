@@ -4536,7 +4536,7 @@ fn a_scarp_stroke_gives_the_levels_of_the_cpu_stroke() {
     let mut scarp = ScarpStroke::new(spec, n, cpu.elevation());
     cpu.begin_stroke();
     for s in &stamps {
-        let plan = scarp.stamp(s.center, s.radius, s.hardness, s.flow);
+        let plan = scarp.stamp(&cpu, s.center, s.radius, s.hardness, s.flow);
         cpu.scarp(&plan);
     }
     cpu.end_stroke();

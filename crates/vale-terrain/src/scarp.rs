@@ -13,10 +13,10 @@ use std::f64::consts::FRAC_PI_2;
 use std::ops::{Deref, RangeInclusive};
 
 use crate::cube::Elevation;
-use crate::heightmap::{Limits, MAX_BRUSH_RADIUS, falloff, hash, noise3};
+use crate::heightmap::{Heightmap, Limits, MAX_BRUSH_RADIUS, falloff, hash, noise3};
 use crate::hotspot::place_seed;
 use crate::line::{LinePlan, LinePoint, REACH, StrokeLine, bump, noise1, smoothstep, unit};
-use crate::math::{V3, scale};
+use crate::math::{V3, add, normalize, scale};
 
 /// The default drop of a scarp, in meters.
 pub const SCARP_DROP_M: f64 = 2000.0;
@@ -46,6 +46,14 @@ const MIN_WIDTH_TEXELS: f64 = 4.0;
 /// line then reaches 2 brush radii, so the dropped ground goes back up over
 /// the brush radius past the brush.
 pub(crate) const LINE_RADIUS: f64 = 2.0 / REACH;
+
+/// The number of places on each side of a point of the line where the
+/// stroke reads the ground.
+const SIDE_SAMPLES: usize = 8;
+/// The part of the new levels of a point that goes into the levels of the
+/// line there. The rest comes from the point before it, so the levels change
+/// slowly along the line.
+const SIDE_MIX: f64 = 0.3;
 
 /// The salts of the hashes of the field.
 const SALT_BEND: u32 = 0x5ca7_0001;
@@ -90,6 +98,9 @@ pub struct ScarpPlan {
     pub seed: u32,
     /// The elevation range of the heightmap.
     pub elevation: Elevation,
+    /// The level of the high ground on the left and of the low ground on
+    /// the right, at the start and at the end of each segment of the line.
+    pub sides: Vec<[f32; 4]>,
     pub line: LinePlan,
 }
 
@@ -108,6 +119,9 @@ pub struct ScarpStroke {
     face_size: usize,
     elevation: Elevation,
     line: Option<StrokeLine>,
+    /// The level of the high ground on the left and of the low ground on
+    /// the right of each point of the line, from before the stroke.
+    sides: Vec<(f64, f64)>,
     hardness: f64,
     seed: u32,
     /// The number of points that the plans so far cover.
@@ -131,6 +145,7 @@ impl ScarpStroke {
             face_size,
             elevation,
             line: None,
+            sides: Vec::new(),
             hardness: 0.0,
             seed: spec.seed,
             from: 0,
@@ -150,9 +165,17 @@ impl ScarpStroke {
     /// radians, a hardness, and a flow from 0 to 1, and returns the plan of
     /// the texels that change. The first sample sets the radius and the
     /// hardness of the stroke. The flow sets the drop along the line. The
-    /// scarp shows once the line has two points.
-    pub fn stamp(&mut self, center: V3, radius: f64, hardness: f64, flow: f64) -> ScarpPlan {
-        self.push(center, radius, hardness, flow);
+    /// scarp shows once the line has two points. The stroke reads the
+    /// ground of `map` from before the stroke on each side of the line.
+    pub fn stamp(
+        &mut self,
+        map: &Heightmap,
+        center: V3,
+        radius: f64,
+        hardness: f64,
+        flow: f64,
+    ) -> ScarpPlan {
+        self.push(map, center, radius, hardness, flow);
         self.next_plan()
     }
 
@@ -160,13 +183,14 @@ impl ScarpStroke {
     /// of the texels that change. A plan covers 16 new points at most.
     pub fn stamps(
         &mut self,
+        map: &Heightmap,
         centers: &[V3],
         radius: f64,
         hardness: f64,
         flow: f64,
     ) -> Vec<ScarpPlan> {
         for &center in centers {
-            self.push(center, radius, hardness, flow);
+            self.push(map, center, radius, hardness, flow);
         }
         let mut plans = vec![self.next_plan()];
         while self.from < self.len() {
@@ -176,8 +200,9 @@ impl ScarpStroke {
     }
 
     /// Adds a point to the line. The first call makes the line and the seed
-    /// of the stroke.
-    fn push(&mut self, center: V3, radius: f64, hardness: f64, flow: f64) {
+    /// of the stroke. The first segment gives the levels of the sides of
+    /// its two points, and each later segment gives those of its end.
+    fn push(&mut self, map: &Heightmap, center: V3, radius: f64, hardness: f64, flow: f64) {
         let n = self.face_size;
         let step = FRAC_PI_2 / n as f64;
         if self.line.is_none() {
@@ -188,6 +213,30 @@ impl ScarpStroke {
         }
         let line = self.line.as_mut().expect("the line is there");
         line.push(center, flow.clamp(0.0, 1.0));
+        let line = self.line.as_ref().expect("the line is there");
+        let radius = line.radius() / LINE_RADIUS;
+        let c = 0.5 * self.width(radius);
+        while self.sides.len() < line.len() && line.len() >= 2 {
+            let j = self.sides.len();
+            let normal = line.normal(j.max(1) - 1);
+            let new = sides(map, line.point(j).0, normal, c, radius);
+            let level = match self.sides.last() {
+                Some(&(top, low)) => (
+                    top + SIDE_MIX * (new.0 - top),
+                    low + SIDE_MIX * (new.1 - low),
+                ),
+                None => new,
+            };
+            self.sides.push(level);
+        }
+    }
+
+    /// The width of the scarp, in radians, for a brush radius.
+    fn width(&self, radius: f64) -> f64 {
+        let step = FRAC_PI_2 / self.face_size as f64;
+        (self.spec.width_km / self.spec.world_km)
+            .max(MIN_WIDTH_TEXELS * step)
+            .min(radius)
     }
 
     /// The plan of the points from the end of the plans before it.
@@ -196,10 +245,25 @@ impl ScarpStroke {
         let plan = line.plan(self.from);
         self.from = plan.end;
         let radius = line.radius() / LINE_RADIUS;
-        let step = FRAC_PI_2 / self.face_size as f64;
-        let width = (self.spec.width_km / self.spec.world_km)
-            .max(MIN_WIDTH_TEXELS * step)
-            .min(radius);
+        let width = self.width(radius);
+        // The levels of the sides at the two ends of each segment.
+        let sides = plan
+            .segments
+            .iter()
+            .map(|segment| {
+                let (mut j, mut end) = (0, line.len());
+                while j < end {
+                    let middle = (j + end) / 2;
+                    if line.point(middle).1 < segment.u0 {
+                        j = middle + 1;
+                    } else {
+                        end = middle;
+                    }
+                }
+                let (a, b) = (self.sides[j], self.sides[j + 1]);
+                [a.0, a.1, b.0, b.1].map(|v| v as f32)
+            })
+            .collect();
         ScarpPlan {
             spec: self.spec,
             radius,
@@ -207,9 +271,35 @@ impl ScarpStroke {
             width,
             seed: self.seed,
             elevation: self.elevation,
+            sides,
             line: plan,
         }
     }
+}
+
+/// The level of the high ground on the left of a point of the line and of
+/// the low ground on its right, from before the stroke. `normal` is on the
+/// left. The places are from `c` to `radius` from the point. The high ground
+/// is the median of the places on the left, and the low ground is the second
+/// lowest of the places on the right.
+fn sides(map: &Heightmap, at: V3, normal: V3, c: f64, radius: f64) -> (f64, f64) {
+    let read = |toward: V3, d: f64| {
+        let p = normalize(add(scale(at, d.cos()), scale(toward, d.sin())));
+        let (face, x, y) = map.texel_of(p);
+        f64::from(map.level_before(face, x, y))
+    };
+    let away = scale(normal, -1.0);
+    let mut left = [0.0; SIDE_SAMPLES];
+    let mut right = [0.0; SIDE_SAMPLES];
+    for k in 0..SIDE_SAMPLES {
+        let d = c + (radius - c) * (k + 1) as f64 / SIDE_SAMPLES as f64;
+        left[k] = read(normal, d);
+        right[k] = read(away, d);
+    }
+    left.sort_by(f64::total_cmp);
+    right.sort_by(f64::total_cmp);
+    let half = SIDE_SAMPLES / 2;
+    (0.5 * (left[half - 1] + left[half]), right[1])
 }
 
 impl ScarpPlan {
@@ -249,6 +339,24 @@ impl ScarpPlan {
         let seed = self.seed ^ SALT_DROP;
         let change = 0.7 * noise3(q, seed)[0] + 0.3 * noise3(scale(q, 2.0), seed)[1];
         self.drop_levels() * (1.0 + DROP_CHANGE * change)
+    }
+
+    /// The levels of the high ground and of the low ground at the distance
+    /// `u` along the line, between the two ends of the segment that holds
+    /// `u`.
+    pub(crate) fn sides_at(&self, u: f64) -> (f64, f64) {
+        let segments = &self.line.segments;
+        let k = segments
+            .partition_point(|s| s.u0 + s.len < u)
+            .min(segments.len() - 1);
+        let s = &segments[k];
+        let along = if s.len > 0.0 {
+            ((u - s.u0) / s.len).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let v = self.sides[k].map(f64::from);
+        (v[0] + (v[2] - v[0]) * along, v[1] + (v[3] - v[1]) * along)
     }
 
     /// The part of the drop at the distance `s` to the right of the trace,
@@ -312,8 +420,10 @@ impl ScarpPlan {
     /// the ends of the line, the drop tapers with the falloff of the brush.
     /// The dropped ground stays down to the edge of the brush, and it goes
     /// back up to the old ground over the next brush radius.
-    /// `bend` and `drop` are the bend and the drop at the place.
-    pub(crate) fn change(&self, at: LinePoint, bend: f64, drop: f64) -> f64 {
+    /// `bend` is the bend at the place, `amount` the drop of the ground there
+    /// down to the target, and `relief` the height of the high ground above
+    /// the target.
+    pub(crate) fn change(&self, at: LinePoint, bend: f64, amount: f64, relief: f64) -> f64 {
         let r = self.radius;
         if at.past >= r {
             return 0.0;
@@ -326,18 +436,22 @@ impl ScarpPlan {
         let ur = at.u / r;
         let s = bend - at.across;
         let profile = self.profile(ur, s);
-        weight * (drop * profile + self.scars(ur, s, drop, profile))
+        weight * (amount * profile + self.scars(ur, s, relief, profile))
     }
 
     /// The new level of a texel with the level `start` from before the
     /// stroke, at a place on the line, with the bend `bend` and the drop
-    /// `drop` there.
+    /// `drop` there. The target of the ground on the right is the high
+    /// ground less the drop, or the low ground where that is lower. The
+    /// ground goes down to the target only.
     pub(crate) fn level(&self, start: u16, at: LinePoint, bend: f64, drop: f64) -> u16 {
-        let change = self.change(at, bend, drop);
+        let (top, low) = self.sides_at(at.u);
+        let target = (top - drop).min(low);
+        let old = f64::from(start);
+        let change = self.change(at, bend, (old - target).max(0.0), top - target);
         if change == 0.0 {
             return start;
         }
-        let old = f64::from(start);
         let new = (old + (0.5 - change).floor()).clamp(0.0, 65535.0);
         self.spec.limits.apply(old, new) as u16
     }
@@ -347,7 +461,6 @@ impl ScarpPlan {
 mod tests {
     use super::*;
     use crate::cube::{Elevation, FACES};
-    use crate::heightmap::Heightmap;
     use crate::math::{angle, lonlat_to_dir};
 
     const WORLD_KM: f64 = 1000.0;
@@ -374,7 +487,7 @@ mod tests {
         let mut stroke = ScarpStroke::new(spec, map.face_size(), map.elevation());
         map.begin_stroke();
         for &p in points {
-            let plan = stroke.stamp(p, radius, 0.5, flow);
+            let plan = stroke.stamp(map, p, radius, 0.5, flow);
             map.scarp(&plan);
         }
         map.end_stroke();
@@ -405,9 +518,10 @@ mod tests {
 
     /// The plan of a stroke of two points along the equator.
     fn plan(spec: Scarp) -> ScarpPlan {
-        let mut stroke = ScarpStroke::new(spec, 1024, Elevation::default());
-        stroke.stamp(lonlat_to_dir(0.0, 0.0), RADIUS, 0.5, 1.0);
-        stroke.stamp(lonlat_to_dir(1.0, 0.0), RADIUS, 0.5, 1.0)
+        let map = flat(1024);
+        let mut stroke = ScarpStroke::new(spec, 1024, map.elevation());
+        stroke.stamp(&map, lonlat_to_dir(0.0, 0.0), RADIUS, 0.5, 1.0);
+        stroke.stamp(&map, lonlat_to_dir(1.0, 0.0), RADIUS, 0.5, 1.0)
     }
 
     /// The place at the distance `ur` along the line in brush radii and at
@@ -624,9 +738,67 @@ mod tests {
         assert_ne!(plan.drop(p), other.drop(p));
     }
 
+    #[test]
+    fn a_stroke_along_the_edge_of_a_plateau_leaves_the_low_ground_as_it_is() {
+        // A plateau at -1000 m north of 15 km south of the equator, and a
+        // basin at -4000 m south of it. The stroke runs east on the equator,
+        // so the basin is on its right.
+        let n = 1024;
+        let elevation = Elevation::default();
+        let edge = -15.0 / WORLD_KM;
+        let mut map = Heightmap::new(n, elevation.level(-4000.0));
+        for face in 0..FACES {
+            for y in 0..n {
+                for x in 0..n {
+                    let p = map.texel_dir(face, x, y);
+                    if p[0] > 0.0 && p[2].asin() > edge {
+                        map.set(face, x, y, elevation.level(-1000.0));
+                    }
+                }
+            }
+        }
+        let before = map.snapshot();
+        let spec = Scarp {
+            drop_m: 500.0,
+            width_km: 1.0,
+            ..spec()
+        };
+        let line = points((0.0, 0.0), (20.0, 0.0), 30);
+        paint(&mut map, spec, &line, RADIUS, 1.0);
+        let basin = elevation.level(-4000.0);
+        let mut dropped = 0;
+        for face in 0..FACES {
+            for y in 0..n {
+                for x in 0..n {
+                    let p = map.texel_dir(face, x, y);
+                    let (lon, lat) = (p[1].atan2(p[0]).to_degrees(), p[2].asin());
+                    if p[0] <= 0.0 || !(5.0..15.0).contains(&lon) || lat.abs() > 2.0 * RADIUS {
+                        continue;
+                    }
+                    let (old, new) = (
+                        before.get(face, x as i64, y as i64),
+                        map.get(face, x as i64, y as i64),
+                    );
+                    assert!(new >= basin, "{new} below the basin at {lat}");
+                    if old == basin {
+                        assert_eq!(new, old, "the basin changed at {lat}");
+                    } else if lat < -12.0 / WORLD_KM {
+                        // The plateau between the face and the edge drops to
+                        // the basin.
+                        assert!(new <= basin + 2, "{new} at {lat}");
+                        dropped += 1;
+                    } else if lat > 12.0 / WORLD_KM {
+                        assert_eq!(new, old, "the plateau changed at {lat}");
+                    }
+                }
+            }
+        }
+        assert!(dropped > 0);
+    }
+
     /// The change at a place with the mean drop.
     fn change_of(plan: &ScarpPlan, at: LinePoint) -> f64 {
-        plan.change(at, 0.0, plan.drop_levels())
+        plan.change(at, 0.0, plan.drop_levels(), plan.drop_levels())
     }
 
     fn plan_seeded(seed: u32) -> ScarpPlan {

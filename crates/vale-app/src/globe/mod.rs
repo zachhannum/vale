@@ -633,7 +633,7 @@ impl SeaStroke {
                     (!plan.is_empty()).then(|| SeaOp::Plateau(Box::new(plan)))
                 }
                 SeaBrush::Scarp(stroke) => {
-                    let plan = stroke.stamp(center, radius, hardness, flow);
+                    let plan = stroke.stamp(map, center, radius, hardness, flow);
                     (!plan.is_empty()).then(|| SeaOp::Scarp(Box::new(plan)))
                 }
                 SeaBrush::Margin(stroke) => {

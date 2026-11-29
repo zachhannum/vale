@@ -358,7 +358,8 @@ struct RidgeUniforms {
     /// the height, the number of steps as the spacing, the number of slide
     /// scars along one brush radius as the piece length, the width as
     /// `crest`, and the drop as `level`. Its `radius` is the radius of the
-    /// line, and its `segment` is the brush radius.
+    /// line, its `segment` is the brush radius, and its slot of the
+    /// volcanoes holds the levels of the sides of each segment.
     range_height: f32,
     range_spacing: f32,
     range_piece: f32,
@@ -2125,7 +2126,8 @@ impl GpuHeightmap {
         let passes = plan.rects.iter().flatten().count() as u32;
         let free = STAMP_SLOTS - self.used_slots.load(Ordering::Relaxed);
         let ridge_free = self.used_ridge_slots.load(Ordering::Relaxed) < RIDGE_SLOTS;
-        if passes > 0 && passes <= free && ridge_free {
+        let sides_free = self.used_seamount_slots.load(Ordering::Relaxed) < SEAMOUNT_SLOTS;
+        if passes > 0 && passes <= free && ridge_free && sides_free {
             let state = &mut *self.state();
             for (face, rect) in plan.rects.iter().enumerate() {
                 if let Some(rect) = *rect {
@@ -2133,9 +2135,20 @@ impl GpuHeightmap {
                 }
             }
         }
+        // The levels of the sides of each segment go in a slot of the
+        // volcanoes.
+        let sides: Vec<f32> = plan.sides.iter().flatten().copied().collect();
         let limits = plan.spec.limits;
         self.line_pass(
-            queue, enc, &plan.line, cell, 23, limits, header, None, [0.0; 4],
+            queue,
+            enc,
+            &plan.line,
+            cell,
+            23,
+            limits,
+            header,
+            Some(&sides),
+            [0.0; 4],
         )
     }
 
