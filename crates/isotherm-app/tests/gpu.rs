@@ -415,6 +415,29 @@ fn manual_screenshots_of_the_result() {
     }
 }
 
+/// Saves a picture of the desktop layout at 1440 by 900, with the Air
+/// section, the Point tab of the dock, the legend card, the month bar, and
+/// the value under the pointer in the status bar, to `target/isotherm` when
+/// `VALE_SCREENSHOTS` is set.
+#[test]
+#[ignore = "gpu"]
+fn manual_screenshot_of_the_desktop_layout() {
+    use isotherm_app::app::Panel;
+    let mut app = explore_app(WorldView::Globe, true);
+    app.layout = Layout::Desktop;
+    app.open_section = Some(Section::Air);
+    app.open_panel(Panel::Point);
+    app.explore.pin = Some(lonlat_to_dir(18.0, 26.5));
+    let mut harness = gpu_harness_with((1440.0, 900.0), app);
+    harness.run_steps(4);
+    let at = harness.state().globe.rect.center() + egui::vec2(40.0, -60.0);
+    harness.event(egui::Event::PointerMoved(at));
+    harness.run_steps(4);
+    harness.render().unwrap();
+    harness.step();
+    screenshot::save(&mut harness, "desktop-layout");
+}
+
 /// The worlds of the start screen: the name, the folder, the center of
 /// the picture, and the run state.
 const START_WORLDS: [(&str, &str, (f64, f64), RunStatus); 6] = [
