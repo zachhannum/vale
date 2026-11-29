@@ -156,8 +156,143 @@ pub fn slider_row(
     push(ui, controls, body, label);
 
     let held = resp.dragged() || resp.is_pointer_button_down_on();
-    paint_track(ui, track, left + place(*value) as f32 * length, held);
+    paint_track(ui, track, left + place(*value) as f32 * length, None, held);
     value_text(ui, row, text, true);
+    SliderResponse {
+        changed,
+        started,
+        released,
+    }
+}
+
+/// The scale of a slider from its range to its track.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum Scale {
+    #[default]
+    Linear,
+    /// Equal ratios take equal lengths. The range must be above 0.
+    Log,
+}
+
+impl Scale {
+    /// The place of `value` on a track of `range`, from 0 to 1.
+    pub fn place(self, value: f64, range: &RangeInclusive<f64>) -> f64 {
+        let (lo, hi) = (*range.start(), *range.end());
+        let (v, lo, hi) = match self {
+            Scale::Linear => (value, lo, hi),
+            Scale::Log => (value.max(f64::MIN_POSITIVE).ln(), lo.ln(), hi.ln()),
+        };
+        match hi > lo {
+            true => ((v - lo) / (hi - lo)).clamp(0.0, 1.0),
+            false => 0.0,
+        }
+    }
+
+    /// The value at `place` on a track of `range`.
+    pub fn value(self, place: f64, range: &RangeInclusive<f64>) -> f64 {
+        let (lo, hi) = (*range.start(), *range.end());
+        match self {
+            Scale::Linear => lo + place * (hi - lo),
+            Scale::Log => lo * (hi / lo).powf(place),
+        }
+    }
+}
+
+/// The height of the label line of a slider block.
+const BLOCK_HEAD: f32 = 28.0;
+/// The space above the label line of a slider block.
+const BLOCK_TOP: f32 = 4.0;
+/// The height of the track of a slider block.
+const BLOCK_TRACK: f32 = 32.0;
+/// The touch area of a slider block: the track and the space around it.
+const BLOCK_TOUCH: f32 = 46.0;
+/// The height of the tick of a mark.
+const TICK: f32 = 14.0;
+const TICK_WIDTH: f32 = 1.5;
+
+/// The name of the control at the mark of a slider block.
+pub fn mark_name(label: &str) -> String {
+    format!("{label} mark")
+}
+
+fn tick_rect(track: Rect, x: f32) -> Rect {
+    Rect::from_center_size(pos2(x, track.center().y), vec2(TICK_WIDTH, TICK))
+}
+
+/// A slider with `label` and `text` on one line and the track below it,
+/// for touch. A drag moves the value as in `slider_row`. `mark` is a value
+/// that gets a small tick on the track, for example the value of the
+/// Earth. The control `mark_name(label)` is the touch size and centered on
+/// the tick, moved into the slider near its ends.
+#[allow(clippy::too_many_arguments)]
+pub fn slider_block(
+    ui: &mut egui::Ui,
+    controls: &mut Controls,
+    label: &str,
+    value: &mut f64,
+    range: RangeInclusive<f64>,
+    scale: Scale,
+    text: &str,
+    mark: Option<f64>,
+) -> SliderResponse {
+    let height = BLOCK_TOP + BLOCK_HEAD + BLOCK_TOUCH;
+    let (block, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let head = Rect::from_min_size(
+        block.min + vec2(0.0, BLOCK_TOP),
+        vec2(block.width(), BLOCK_HEAD),
+    );
+    let painter = ui.painter();
+    painter.text(
+        head.left_center(),
+        Align2::LEFT_CENTER,
+        label,
+        theme::body(),
+        theme::TEXT,
+    );
+    painter.text(
+        head.right_center(),
+        Align2::RIGHT_CENTER,
+        text,
+        theme::body(),
+        theme::MUTE,
+    );
+    let body = Rect::from_min_max(pos2(block.left(), head.bottom()), block.max);
+    let track = Rect::from_min_size(body.min + vec2(0.0, 2.0), vec2(body.width(), BLOCK_TRACK));
+    let resp = ui.interact(body, ui.id().with(label), Sense::click_and_drag());
+    let left = track.left() + TRACK_INSET;
+    let length = (track.right() - TRACK_INSET - left).max(1.0);
+    let x = |v: f64| left + scale.place(v, &range) as f32 * length;
+
+    let started = resp.drag_started();
+    let mut changed = false;
+    let line = Rect::from_min_max(
+        pos2(left, track.center().y),
+        pos2(left + length, track.center().y),
+    );
+    if let Some(at) = fine_drag(ui, &resp, scale.place(*value, &range), line, length) {
+        let next = scale.value(at, &range);
+        if next != *value {
+            *value = next;
+            changed = true;
+        }
+    }
+    let released = resp.drag_stopped();
+    let shown = *value;
+    resp.widget_info(|| egui::WidgetInfo::slider(true, shown, label));
+    push(ui, controls, body, label);
+
+    let mark = mark.map(x);
+    if let Some(at) = mark {
+        let half = TOUCH / 2.0;
+        let center = at.clamp(
+            body.left() + half,
+            (body.right() - half).max(body.left() + half),
+        );
+        let rect = Rect::from_center_size(pos2(center, track.center().y), vec2(TOUCH, TOUCH));
+        push(ui, controls, rect, &mark_name(label));
+    }
+    let held = resp.dragged() || resp.is_pointer_button_down_on();
+    paint_track(ui, track, x(*value), mark, held);
     SliderResponse {
         changed,
         started,
@@ -272,13 +407,18 @@ pub fn stepper_row(
     }
 }
 
-/// The track, its filled part up to the handle at `at`, and the handle.
-fn paint_track(ui: &egui::Ui, track: Rect, at: f32, held: bool) {
+/// The track, its filled part up to the handle at `at`, a tick at `mark`,
+/// and the handle.
+fn paint_track(ui: &egui::Ui, track: Rect, at: f32, mark: Option<f32>, held: bool) {
     let painter = ui.painter();
     let radius = theme::capsule(track);
     painter.rect_filled(track, radius, theme::track());
     let filled = track.with_max_x(at.max(track.left()));
     painter.rect_filled(filled, radius, theme::ACCENT.gamma_multiply(0.85));
+    if let Some(x) = mark {
+        let alpha = if x < at { 0.8 } else { 0.55 };
+        painter.rect_filled(tick_rect(track, x), 0.0, theme::TEXT.gamma_multiply(alpha));
+    }
     let across = track.shrink(HANDLE_INSET);
     let handle = Rect::from_min_max(
         pos2(at - HANDLE / 2.0, across.top()),
