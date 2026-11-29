@@ -109,3 +109,17 @@ fn two_grid_sizes_give_the_same_zonal_means() {
         assert!((a - b).abs() < 1.0, "{a} {b}");
     }
 }
+
+#[test]
+fn the_diffusivity_is_larger_in_the_winter_hemisphere() {
+    let world = earth();
+    let mut model = Model::new(&world, 16);
+    model.run(3 * u64::from(STEPS_PER_YEAR));
+    // January, then July.
+    model.run(15);
+    let january = model.diffusivity();
+    model.run(180);
+    let july = model.diffusivity();
+    assert!(january[0] > 1.3 * january[1], "{january:?}");
+    assert!(july[1] > 1.3 * july[0], "{july:?}");
+}

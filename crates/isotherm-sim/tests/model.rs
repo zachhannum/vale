@@ -79,18 +79,20 @@ fn a_restored_run_continues_with_the_same_bits() {
 }
 
 #[test]
-fn the_surface_air_of_a_cell_at_1000_m_is_colder_by_the_lapse_rate_near_the_ground() {
+fn the_surface_air_at_1000_m_lies_between_the_ground_and_the_free_air() {
     let world = land(1000.0);
     let mut model = Model::new(&world, 16);
-    model.run(10);
+    model.run(40);
     let mut surface = vec![0.0; model.grid().len()];
     model.surface_temperature_c(&mut surface);
+    let p = model.params();
     for (i, ts) in surface.iter().enumerate() {
         let z = model.height_m()[i];
         assert!((z - 1000.0).abs() < 0.5, "{z}");
-        let t = model.sea_level_temperature_k()[i] - 273.15;
-        let lapse = model.params().surface_lapse_k_per_m * 1000.0;
-        assert!((t - ts - lapse).abs() < 0.01, "{t} {ts}");
+        let air = model.sea_level_temperature_k()[i] - p.lapse_k_per_m * z - 273.15;
+        let ground = model.ground_temperature_k()[i] - 273.15;
+        let expected = ground + p.screen_weight * (air - ground);
+        assert!((ts - expected).abs() < 1e-9, "{ts} {expected}");
     }
 }
 

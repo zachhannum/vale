@@ -5,7 +5,7 @@ use isotherm_fields::{Field, KEEP_YEARS, Output, cells};
 
 use crate::grid::Grid;
 use crate::ops::Stencil;
-use crate::{model, solver};
+use crate::{model, ocean, solver};
 
 /// The bytes of the fields of one finished year with all outputs at face
 /// size `n`.
@@ -32,13 +32,19 @@ fn means_bytes(n: usize) -> u64 {
 pub fn model_bytes(face_size: usize) -> u64 {
     let cells = cells(face_size) as u64;
     let solver = (solver::F64_PER_CELL * 8) as u64 + Stencil::BYTES_PER_CELL;
-    let own = (model::F64_PER_CELL * 8 + 1) as u64;
-    cells * (Grid::bytes_per_cell() + solver + own) + means_bytes(face_size)
+    let ocean = (ocean::F64_PER_CELL * 8) as u64;
+    // The land and the water of each cell take a byte each.
+    let own = (model::F64_PER_CELL * 8 + 2) as u64;
+    cells * (Grid::bytes_per_cell() + solver + ocean + own)
+        + Stencil::mixed_bytes(face_size)
+        + means_bytes(face_size)
 }
 
 /// The heap bytes of one [`crate::RunState`] at face size `n`.
 pub fn snapshot_bytes(face_size: usize) -> u64 {
-    cells(face_size) as u64 * 24 + means_bytes(face_size)
+    // Grids of f64: the temperature, the ground, the ice, the ice fraction,
+    // and the snow of each band.
+    cells(face_size) as u64 * (4 + crate::model::SNOW_BANDS as u64) * 8 + means_bytes(face_size)
 }
 
 #[cfg(test)]
@@ -50,10 +56,10 @@ mod tests {
     /// The bytes of a run at each face size, as `docs/isotherm/DESIGN.md`
     /// gives them.
     const TABLE: [(usize, u64, u64); 4] = [
-        (32, 7_947_002, 2_804_474),
-        (64, 31_779_578, 11_209_466),
-        (128, 127_109_882, 44_829_434),
-        (256, 508_431_098, 179_309_306),
+        (32, 9_341_690, 3_050_234),
+        (64, 37_247_738, 12_192_506),
+        (128, 148_761_338, 48_761_594),
+        (256, 594_594_554, 195_037_946),
     ];
 
     #[test]

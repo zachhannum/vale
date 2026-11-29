@@ -290,3 +290,37 @@ fn advection_conserves_and_the_limiter_adds_no_extremes() {
         assert!((-1e-4..=1.0 + 1e-4).contains(&next), "{next}");
     }
 }
+
+#[test]
+fn a_laplacian_with_a_coefficient_for_each_hemisphere_conserves_the_total() {
+    use isotherm_sim::ops::Stencil;
+    let grid = Grid::new(16);
+    let q = field(&grid, |c| y32(c) + 0.3 * c[2]);
+    let mut stencil = Stencil::new(&grid);
+    let mut base = vec![0.0; grid.len()];
+    stencil.apply(&q, &mut base);
+    // Equal coefficients scale the whole Laplacian.
+    stencil.set_hemispheres(2.0, 2.0);
+    let mut out = vec![0.0; grid.len()];
+    stencil.apply(&q, &mut out);
+    for (a, b) in out.iter().zip(&base) {
+        assert!((a - 2.0 * b).abs() < 1e-9 * (1.0 + b.abs()), "{a} {b}");
+    }
+    // Different coefficients keep the total of the flux at zero.
+    stencil.set_hemispheres(3.0, 0.5);
+    stencil.apply(&q, &mut out);
+    let scale: f64 = out.iter().map(|x| x.abs()).sum::<f64>() / grid.len() as f64;
+    assert!(
+        total(&grid, &out).abs() < 1e-9 * scale,
+        "{}",
+        total(&grid, &out)
+    );
+    for i in 0..grid.len() {
+        let z = grid.center(i)[2];
+        if z > 0.2 {
+            assert!((out[i] - 3.0 * base[i]).abs() < 1e-9 * (1.0 + base[i].abs()));
+        } else if z < -0.2 {
+            assert!((out[i] - 0.5 * base[i]).abs() < 1e-9 * (1.0 + base[i].abs()));
+        }
+    }
+}

@@ -126,7 +126,9 @@ pub(crate) fn write_run(tx: &Transaction, state: &RunState) -> Result<(), StoreE
     )?;
     let mut grid = tx.prepare("INSERT INTO isotherm_run_grid VALUES (?1, ?2)")?;
     grid.execute(params!["temperature", deflate_f64(&state.temperature_k)?])?;
+    grid.execute(params!["ground", deflate_f64(&state.ground_k)?])?;
     grid.execute(params!["ice_m", deflate_f64(&state.ice_m)?])?;
+    grid.execute(params!["ice_fraction", deflate_f64(&state.ice_fraction)?])?;
     grid.execute(params!["snow_kg", deflate_f64(&state.snow_kg)?])?;
     for (output, sum) in state.means.outputs().iter().zip(&partial.sums) {
         grid.execute(params![format!("sum:{}", output.key()), deflate_f64(sum)?])?;
@@ -200,7 +202,7 @@ pub(crate) fn read_run(conn: &Connection) -> Result<Option<RunState>, StoreError
     )?;
     let n = head.face_size;
     let len = cells(n);
-    let grid = |name: &str| -> Result<Vec<f64>, StoreError> {
+    let sized = |name: &str, len: usize| -> Result<Vec<f64>, StoreError> {
         let blob: Vec<u8> = conn
             .query_row(
                 "SELECT data FROM isotherm_run_grid WHERE name = ?1",
@@ -215,6 +217,7 @@ pub(crate) fn read_run(conn: &Connection) -> Result<Option<RunState>, StoreError
         }
         Ok(values)
     };
+    let grid = |name: &str| sized(name, len);
     let outputs = Output::ALL;
     let slots: i64 = conn.query_row(
         "SELECT coalesce(max(slot), 0) FROM isotherm_field",
@@ -292,8 +295,10 @@ pub(crate) fn read_run(conn: &Connection) -> Result<Option<RunState>, StoreError
         face_size: n,
         step: u64::try_from(step).map_err(|_| corrupt("a negative step"))?,
         temperature_k: grid("temperature")?,
+        ground_k: grid("ground")?,
         ice_m: grid("ice_m")?,
-        snow_kg: grid("snow_kg")?,
+        ice_fraction: grid("ice_fraction")?,
+        snow_kg: sized("snow_kg", len * isotherm_sim::model::SNOW_BANDS)?,
         means,
         settings_key: head.settings_key,
         end: head.end,

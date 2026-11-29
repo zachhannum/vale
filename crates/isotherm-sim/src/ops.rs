@@ -233,6 +233,7 @@ impl Stencil {
             columns.push(c);
             weights.push(rows[0]);
         }
+        mixed.shrink_to_fit();
         Stencil {
             columns,
             weights,
@@ -279,12 +280,19 @@ impl Stencil {
         (self.columns.capacity() * size_of::<[u32; STENCIL_WIDTH]>()
             + self.weights.capacity() * size_of::<[f64; STENCIL_WIDTH]>()
             + self.class.capacity()
-            + self.mixed.capacity() * size_of::<(u32, [f64; STENCIL_WIDTH], [f64; STENCIL_WIDTH])>())
-            as u64
+            + self.mixed.capacity()
+                * size_of::<(u32, [f64; STENCIL_WIDTH], [f64; STENCIL_WIDTH])>()) as u64
     }
 
     /// The bytes of one row, without the few rows near the equator.
     pub const BYTES_PER_CELL: u64 = (STENCIL_WIDTH * 12 + 1) as u64;
+
+    /// The bytes of the rows near the equator at face size `n`: the two rows
+    /// of cells on each side of the equator on the four faces that it
+    /// crosses.
+    pub fn mixed_bytes(n: usize) -> u64 {
+        (8 * n * size_of::<(u32, [f64; STENCIL_WIDTH], [f64; STENCIL_WIDTH])>()) as u64
+    }
 }
 
 /// The least-squares gradient of `q`.
