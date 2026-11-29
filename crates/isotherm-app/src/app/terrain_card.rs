@@ -172,7 +172,7 @@ impl IsothermApp {
     /// The share of the area at each height of the terrain, and the share
     /// of land at its sea level. Both are kept until the terrain or the sea
     /// level changes.
-    fn terrain_areas(&self, ui: &egui::Ui) -> (Arc<Vec<f64>>, f64) {
+    pub(super) fn terrain_areas(&self, ui: &egui::Ui) -> (Arc<Vec<f64>>, f64) {
         let terrain = &self.doc.world.terrain;
         let key = Key {
             path: self.doc.path.clone(),

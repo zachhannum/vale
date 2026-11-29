@@ -6,13 +6,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use eframe::egui::{self, Align2, CornerRadius, Rect, Sense, pos2, vec2};
+use eframe::egui::{self, Align2, Rect, Sense, pos2, vec2};
 use isotherm_fields::Period;
 use isotherm_world::Planet;
 use isotherm_world::presets::ClimatePreset;
 use vale_shell::pad::metrics::{PAD, TOUCH, WidthClass};
-use vale_shell::pad::motion;
-use vale_shell::pad::number::slider_row;
 use vale_shell::pad::theme;
 use vale_shell::pad::widgets::{self, Controls, PANEL_ROW};
 use vale_sphere::{ProjectionKind, ProjectionSpec};
@@ -25,6 +23,7 @@ mod panels;
 mod presets_card;
 mod rail;
 mod sections;
+mod sheet;
 mod start;
 mod terrain_card;
 mod top_row;
@@ -36,7 +35,7 @@ pub use desktop::{
     DOCK_COLUMN, DOCK_TABS, DOCK_TABS_PANELS, LEGEND_CARD, SECTION_COLUMN, STATUS_BAR, TITLE_BAR,
     dock_tab,
 };
-pub use month_bar::{MONTH_BAR, MONTH_BAR_HEIGHT, month_bar_width};
+pub use month_bar::{COMPACT_MONTH_BAR, MONTH_BAR, MONTH_BAR_HEIGHT, month_bar_width};
 pub use panels::{
     ABSORBED, CHART, COASTLINE, CONTOURS, DIM, ENERGY_BALANCE, GLOBAL_MEAN, HEIGHT, MARKER,
     NO_VALUE, OUTGOING, OVERLAYS, PLACE, Panel, STRIPES, first_dock, layer_control,
@@ -46,6 +45,7 @@ pub use rail::RAIL_WIDTH;
 pub use sections::{
     CARD_WIDTH, CLOSE, CLOSEST_APPROACH, FREE, LOCK, LOCKED, MONTH_NAMES, TYPE, star_name,
 };
+pub use sheet::{COMPACT_LEGEND, PLANET_ROW, SHEET, SheetTab};
 pub use top_row::{DOCK, PANELS, VIEW, actions_width};
 pub use view_menu::GRATICULE;
 
@@ -165,17 +165,6 @@ const BAR_BOTTOM: f32 = 24.0;
 const LIST_WIDTH: f32 = 280.0;
 /// The space above and below the rows of a card.
 const CARD_PAD: f32 = 8.0;
-/// The corners of the top of a bottom sheet.
-const SHEET_RADIUS: u8 = 40;
-
-/// The space of the grabber at the top of the bottom sheet.
-const GRABBER: f32 = 16.0;
-
-/// The header of the bottom sheet: the grabber and the title. A tap or a drag on it collapses or expands the sheet.
-const SHEET_HEADER: f32 = GRABBER + TOUCH;
-
-/// The drag in points that moves the sheet to the other detent.
-const SHEET_SNAP: f32 = 40.0;
 /// The range of the heights of black and white, in meters.
 const SCALE_RANGE: f64 = 50_000.0;
 const SCALE_STEP: f64 = 100.0;
@@ -185,8 +174,11 @@ pub struct IsothermApp {
     pub layout: Layout,
     /// The section whose card is open at the right of the rail.
     pub open_section: Option<Section>,
-    /// The page of a section in the bottom sheet of a compact screen.
+    /// The page of a section in the Planet tab of the bottom sheet of a
+    /// compact screen.
     pub sheet_page: Option<Section>,
+    /// The tab of the bottom sheet of a compact screen.
+    pub sheet_tab: SheetTab,
     /// The view popover is open, below the view button at `view_anchor`.
     pub view_menu: bool,
     view_anchor: Option<Rect>,
@@ -328,6 +320,7 @@ impl IsothermApp {
             layout,
             open_section: None,
             sheet_page: None,
+            sheet_tab: SheetTab::Planet,
             view_menu: false,
             view_anchor: None,
             panels_menu: false,
@@ -611,6 +604,10 @@ impl IsothermApp {
         app.sheet_page = app.open_section.filter(|_| args.size.0 < 600.0);
         if let Some(panel) = args.panel {
             app.open_panel(panel);
+        }
+        // A section on a compact screen shows its page in the Planet tab.
+        if app.sheet_page.is_some() {
+            app.sheet_tab = SheetTab::Planet;
         }
         app.sheet_collapsed = args.sheet_detent == crate::cli::SheetDetent::Title;
         app.globe.world_view = args.view;
@@ -1033,29 +1030,17 @@ impl IsothermApp {
         });
     }
 
-    /// The readout card at the bottom middle of `area`.
-    fn readout_card(&mut self, ctx: &egui::Context, area: Rect) {
-        if self.on_start() {
-            return;
-        }
-        if let Some(text) = self.readout() {
-            let rect = explore::readout_card(ctx, area, &text);
-            self.cards.push((explore::READOUT, rect));
-        }
-    }
-
     /// The pad layout: the globe fills the screen, and the cards float over
     /// it in the safe area. The globe stays at the middle of the window
     /// when a card opens or closes.
     fn draw_pad(&mut self, ui: &mut egui::Ui, screen: Rect, safe: Rect, controls: &mut Controls) {
         let ctx = ui.ctx().clone();
         let class = WidthClass::of(screen.width());
-        let top = safe.top()
-            + if safe.top() > screen.top() {
-                TOP_GAP
-            } else {
-                TOP_MARGIN
-            };
+        if class == WidthClass::Compact && !self.on_start() {
+            self.draw_compact(ui, screen, safe, controls);
+            return;
+        }
+        let top = row_top(screen, safe);
         // The canvas and the globe fill the screen, also the bands outside
         // the safe area, and the glass of the cards shows them below the
         // cards. The cards stay in the safe area. A layer painter clips to
@@ -1081,14 +1066,13 @@ impl IsothermApp {
             return;
         }
         let row = TOUCH + 2.0 * PAD;
-        let compact = class == WidthClass::Compact;
-        let width = self.world_card_width(ui, compact);
+        let width = self.world_card_width(ui);
         let card = Rect::from_min_size(pos2(safe.left() + MARGIN, top), vec2(width, row));
-        self.world_menu_card(&ctx, controls, card, compact);
-        let width = actions_width(compact);
+        self.world_menu_card(&ctx, controls, card);
+        let width = actions_width(false);
         let actions =
             Rect::from_min_size(pos2(safe.right() - MARGIN - width, top), vec2(width, row));
-        self.actions_card(&ctx, controls, actions, compact);
+        self.actions_card(&ctx, controls, actions, false);
         // The capsule is at the middle of the window, and below the top row
         // where the row has no room for it.
         let middle = screen.center().x;
@@ -1101,15 +1085,6 @@ impl IsothermApp {
             pos2(safe.left() + MARGIN, below),
             pos2(safe.right() - MARGIN, safe.bottom() - MARGIN),
         );
-        if compact {
-            self.sheet(&ctx, controls, safe);
-            // The readout stays above the sheet.
-            let sheet = self.cards.iter().find(|(id, _)| *id == "sheet");
-            let bottom = sheet.map_or(room.bottom(), |(_, rect)| rect.top() - 12.0);
-            let area = Rect::from_min_max(room.min, pos2(room.right(), bottom));
-            self.readout_card(&ctx, area);
-            return;
-        }
         self.rail(&ctx, controls, room.min);
         if let Some(section) = self.open_section.filter(|s| s.visible()) {
             let min = pos2(room.left() + RAIL_WIDTH + 12.0, below);
@@ -1173,213 +1148,6 @@ impl IsothermApp {
             ctx.data_mut(|d| d.insert_temp(key, height));
             ctx.request_repaint();
         }
-    }
-
-    /// The bottom sheet of a compact screen, with the panel and the view
-    /// rows below a header. It is at most half as high as the safe area,
-    /// and only as high as its header when it is collapsed.
-    fn sheet(&mut self, ctx: &egui::Context, controls: &mut Controls, safe: Rect) {
-        let id = "sheet";
-        let full = (self.measured(ctx, id, 4.0 * PANEL_ROW) + SHEET_HEADER)
-            .min(safe.height() / 2.0)
-            .max(SHEET_HEADER + CARD_PAD);
-        let open = motion::value(
-            ctx,
-            egui::Id::new("sheet-open"),
-            if self.sheet_collapsed { 0.0 } else { 1.0 },
-            motion::SNAPPY,
-        );
-        let low = SHEET_HEADER + CARD_PAD;
-        let height = (low + (full - low) * open - self.sheet_drag.unwrap_or(0.0)).clamp(low, full);
-        let rect = Rect::from_min_max(
-            pos2(safe.left() + 8.0, safe.bottom() - 8.0 - height),
-            pos2(safe.right() - 8.0, safe.bottom() - 8.0),
-        );
-        self.cards.push((id, rect));
-        let radius = CornerRadius {
-            nw: SHEET_RADIUS,
-            ne: SHEET_RADIUS,
-            sw: theme::CARD_RADIUS as u8,
-            se: theme::CARD_RADIUS as u8,
-        };
-        let backdrop = self.globe.backdrop();
-        widgets::card(ctx, backdrop, id, rect, egui::Order::Middle, radius, |ui| {
-            let header = Rect::from_min_size(rect.min, vec2(rect.width(), SHEET_HEADER));
-            self.sheet_header(ui, controls, header, (height - low) / (full - low).max(1.0));
-            let body = Rect::from_min_max(
-                pos2(rect.left() + 8.0, header.bottom()),
-                pos2(rect.right() - 8.0, rect.bottom() - CARD_PAD),
-            );
-            if body.height() < 1.0 {
-                return;
-            }
-            let layout = egui::Layout::top_down(egui::Align::Min);
-            let mut child = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(body)
-                    .layout(layout)
-                    .id_salt("sheet-body"),
-            );
-            child.set_clip_rect(body);
-            self.scroll_body(&mut child, id, controls, |app, ui, controls| {
-                app.sheet_rows(ui, controls);
-            });
-        });
-    }
-
-    /// The header of the bottom sheet in `rect`: the grabber and the title
-    /// of the sheet. A tap collapses or expands the sheet, and a drag
-    /// moves it with the finger. `open` is the part of the way from the
-    /// collapsed sheet to the open sheet, from 0 to 1.
-    fn sheet_header(&mut self, ui: &mut egui::Ui, controls: &mut Controls, rect: Rect, open: f32) {
-        let handle = Rect::from_center_size(
-            pos2(rect.center().x, rect.top() + GRABBER / 2.0 + 2.0),
-            vec2(36.0, 5.0),
-        );
-        ui.painter().rect_filled(handle, 2.5, theme::divider());
-        ui.painter().text(
-            pos2(rect.left() + 20.0, rect.top() + GRABBER + TOUCH / 2.0),
-            Align2::LEFT_CENTER,
-            self.sheet_title(),
-            theme::title(),
-            theme::TEXT,
-        );
-        let label = if self.sheet_collapsed {
-            "Expand sheet"
-        } else {
-            "Collapse sheet"
-        };
-        let resp = ui
-            .interact(rect, ui.id().with("sheet-header"), Sense::click_and_drag())
-            .on_hover_cursor(egui::CursorIcon::Grab);
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
-        controls.push(widgets::Control {
-            name: label.to_owned(),
-            rect,
-        });
-        if resp.clicked() {
-            self.sheet_collapsed = !self.sheet_collapsed;
-        }
-        if resp.dragged() {
-            *self.sheet_drag.get_or_insert(0.0) += resp.drag_delta().y;
-        }
-        if resp.drag_stopped() {
-            let drag = self.sheet_drag.take().unwrap_or(0.0);
-            if drag > SHEET_SNAP {
-                self.sheet_collapsed = true;
-            } else if drag < -SHEET_SNAP {
-                self.sheet_collapsed = false;
-            }
-            // The sheet moves on from where the finger left it.
-            motion::set(ui.ctx(), egui::Id::new("sheet-open"), open);
-        }
-    }
-
-    /// The title of the bottom sheet: the name of the page of a section,
-    /// or "Planet".
-    fn sheet_title(&self) -> &'static str {
-        self.sheet_page.map_or(PLANET, Section::name)
-    }
-
-    /// The rows of the bottom sheet: the page of a section, or a row for
-    /// each section and the result below them.
-    fn sheet_rows(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
-        if let Some(section) = self.sheet_page {
-            let back = format!("‹ {PLANET}");
-            if widgets::text_row_as(ui, controls, BACK, &back, 0.0, false, true).clicked() {
-                self.sheet_page = None;
-                return;
-            }
-            self.section_body(ui, controls, section);
-            return;
-        }
-        for section in Section::ALL.into_iter().filter(|s| s.visible()) {
-            if widgets::text_row(ui, controls, section.name(), 0.0, false, true).clicked() {
-                self.sheet_page = Some(section);
-            }
-        }
-        ui.add_space(12.0);
-        self.result_rows(ui, controls);
-    }
-
-    /// The rows of the result and the run, until the dock: the layer, the
-    /// month, the contours, the legend, and the quality.
-    fn result_rows(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
-        self.explore_rows(ui, controls);
-        ui.add_space(12.0);
-        self.run_rows(ui, controls);
-    }
-
-    /// The rows of the Explore panel: the layer, the month, the contours,
-    /// and the legend.
-    fn explore_rows(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
-        let shown = self.shown_layer();
-        let layers: Vec<Layer> = (Layer::ALL.into_iter())
-            .filter(|&l| self.available(l))
-            .collect();
-        for layer in layers {
-            let on = layer == shown;
-            if widgets::text_row(ui, controls, layer.name(), 0.0, on, true).clicked() {
-                self.explore.layer = layer;
-            }
-        }
-        let mut value = explore::period_index(self.explore.period) as f64;
-        let text = explore::period_name(self.explore.period);
-        let resp = slider_row(ui, controls, MONTH, &mut value, 0.0..=12.0, text);
-        if resp.changed {
-            self.explore.period = explore::period_at(value.round().clamp(0.0, 12.0) as usize);
-        }
-        widgets::switch_row(ui, controls, CONTOURS, CONTOURS, &mut self.explore.contours);
-        ui.add_space(4.0);
-        self.legend_body(ui);
-    }
-
-    /// The rows of the run: the quality and the cost of the run.
-    fn run_rows(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
-        let ms = self
-            .run
-            .borrow()
-            .sim
-            .as_ref()
-            .map_or(0.0, Simulation::ms_per_step);
-        let size = self.quality;
-        let label = |ui: &mut egui::Ui, text: &str| -> Rect {
-            let (row, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
-            let inner = Rect::from_min_max(pos2(row.left() + PAD, row.top()), row.max);
-            let layout = egui::Layout::left_to_right(egui::Align::Center);
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
-            let text = egui::RichText::new(text)
-                .font(theme::body())
-                .color(theme::TEXT);
-            child.add(egui::Label::new(text).selectable(false));
-            row
-        };
-
-        let row = label(ui, QUALITY);
-        let mut sizes = self.qualities.clone();
-        if !sizes.contains(&size) {
-            sizes.push(size);
-        }
-        let names: Vec<&str> = sizes.iter().map(|&n| quality_name(n)).collect();
-        let active = sizes.iter().position(|&n| n == size).unwrap_or(0);
-        if let Some(i) = small_segments_in(ui, controls, row, &names, active) {
-            self.set_quality(sizes[i]);
-        }
-        ui.add_space(4.0);
-        let mb = memory::run_bytes(size) as f64 / f64::from(1 << 20);
-        wrapped(ui, &cost_text(ms, mb), theme::hint(), theme::MUTE);
-        if self.qualities.len() == 1 {
-            ui.add_space(4.0);
-            wrapped(ui, COARSE_ONLY, theme::hint(), theme::MUTE);
-        }
-        // An open section shows the error in its card.
-        let in_card = self.open_section.is_some() || self.sheet_page.is_some();
-        if !in_card && let Some(status) = &self.status {
-            ui.add_space(4.0);
-            wrapped(ui, status, theme::hint(), theme::WARN);
-        }
-        ui.add_space(4.0);
     }
 
     /// The list of the projections, next to the Projection row. A tap on
@@ -1496,6 +1264,16 @@ impl IsothermApp {
 
 /// The run that a world file keeps. A saved run opens at its own size,
 /// also a size that this device does not offer for a new run.
+/// The top of the top row of the pad layout.
+fn row_top(screen: Rect, safe: Rect) -> f32 {
+    safe.top()
+        + if safe.top() > screen.top() {
+            TOP_GAP
+        } else {
+            TOP_MARGIN
+        }
+}
+
 fn restored_run(doc: &Document, threaded: bool) -> Option<Simulation> {
     let saved = doc.file.as_ref()?.load_run().ok().flatten()?;
     Simulation::restore(&doc.world, saved, threaded).ok()
@@ -1512,23 +1290,6 @@ pub fn quality_name(face_size: usize) -> &'static str {
         .iter()
         .find(|(n, _)| *n == face_size)
         .map_or("Custom", |(_, name)| name)
-}
-
-/// A small segmented control at the right of `row`.
-fn small_segments_in(
-    ui: &egui::Ui,
-    controls: &mut Controls,
-    row: Rect,
-    labels: &[&str],
-    active: usize,
-) -> Option<usize> {
-    let width = widgets::small_segments_width(ui, labels).min(row.width() * 0.7);
-    let height = (TOUCH - 8.0).min(row.height());
-    let rect = Rect::from_min_size(
-        pos2(row.right() - width, row.center().y - height / 2.0),
-        vec2(width, height),
-    );
-    widgets::small_segments(ui, controls, rect, labels, active)
 }
 
 fn wrapped(ui: &mut egui::Ui, text: &str, font: egui::FontId, color: egui::Color32) {

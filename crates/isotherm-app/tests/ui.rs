@@ -235,7 +235,16 @@ fn the_globe_fills_the_bands_outside_the_safe_area() {
     }));
     h.run_steps(2);
     let screen = h.ctx.viewport_rect();
-    assert_eq!(h.state().globe.rect, screen);
+    // The globe fills the width of the screen, from its top to the top of
+    // the bottom sheet.
+    let sheet = h
+        .state()
+        .cards
+        .iter()
+        .find(|(id, _)| *id == isotherm_app::app::SHEET);
+    let bottom = sheet.expect("a sheet").1.top();
+    let globe = egui::Rect::from_min_max(screen.min, egui::pos2(screen.right(), bottom));
+    assert_eq!(h.state().globe.rect, globe);
     // The canvas covers the whole screen, with no clip to the safe area.
     let canvas = vale_shell::pad::theme::CANVAS;
     let covers = h.output().shapes.iter().any(|clipped| {

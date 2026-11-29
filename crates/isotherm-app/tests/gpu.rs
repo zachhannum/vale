@@ -179,7 +179,7 @@ fn manual_screenshots_of_each_section() {
     let layouts = [
         ("desktop", (1440.0, 900.0), Layout::Desktop, None),
         ("pad", (1194.0, 834.0), Layout::Pad, None),
-        ("phone", (390.0, 844.0), Layout::Pad, Some(phone)),
+        ("phone", (393.0, 852.0), Layout::Pad, Some(phone)),
     ];
     for (name, size, layout, safe_area) in layouts {
         let sections = Section::ALL.into_iter().filter(|s| s.visible());
@@ -379,6 +379,41 @@ fn manual_screenshots_of_each_panel() {
         harness.render().unwrap();
         harness.step();
         let file = format!("pad-panel-{}", panel.name().to_lowercase());
+        screenshot::save(&mut harness, &file);
+    }
+}
+
+/// Saves a picture of each tab of the bottom sheet in the iPhone layout,
+/// with a result and a point, and of the collapsed sheet, to
+/// `target/isotherm` when `VALE_SCREENSHOTS` is set. The pages of the
+/// sections are in `manual_screenshots_of_each_section`.
+#[test]
+#[ignore = "gpu"]
+fn manual_screenshots_of_each_sheet_tab() {
+    use isotherm_app::app::SheetTab;
+    let phone = egui::SafeAreaInsets(egui::epaint::MarginF32 {
+        left: 0.0,
+        right: 0.0,
+        top: 59.0,
+        bottom: 34.0,
+    });
+    let shots = SheetTab::ALL
+        .into_iter()
+        .map(|tab| (tab, false))
+        .chain(std::iter::once((SheetTab::Point, true)));
+    for (tab, collapsed) in shots {
+        let mut app = explore_app(WorldView::Globe, false);
+        app.layout = Layout::Pad;
+        app.safe_area = Some(phone);
+        app.explore.pin = Some(lonlat_to_dir(10.0, 20.0));
+        app.sheet_tab = tab;
+        app.sheet_collapsed = collapsed;
+        let mut harness = gpu_harness_with((393.0, 852.0), app);
+        harness.run_steps(30);
+        harness.render().unwrap();
+        harness.step();
+        let name = if collapsed { "collapsed" } else { tab.name() };
+        let file = format!("phone-sheet-{}", name.to_lowercase());
         screenshot::save(&mut harness, &file);
     }
 }

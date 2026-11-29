@@ -26,12 +26,7 @@ enum Cell {
 fn cells(compact: bool) -> Vec<Cell> {
     use Cell::*;
     if compact {
-        vec![
-            Button(VIEW, Icon::World),
-            Divider,
-            Button(UNDO, Icon::Undo),
-            Button(PANELS, Icon::Panels),
-        ]
+        vec![Button(UNDO, Icon::Undo), Button(PANELS, Icon::Panels)]
     } else {
         vec![
             Button(VIEW, Icon::World),
@@ -58,8 +53,9 @@ pub fn actions_width(compact: bool) -> f32 {
 }
 
 impl IsothermApp {
-    /// The actions card in `rect`. On a compact screen it holds the view
-    /// button, Undo, and the Panels button.
+    /// The actions card in `rect`. On a compact screen it holds Undo and
+    /// the Panels button, and the Panels button collapses and expands the
+    /// bottom sheet.
     pub(super) fn actions_card(
         &mut self,
         ctx: &egui::Context,
@@ -95,7 +91,7 @@ impl IsothermApp {
                         VIEW => (view, true),
                         UNDO => (false, can_undo),
                         REDO => (false, can_redo),
-                        PANELS => (panels, true),
+                        PANELS => (panels && !compact, true),
                         _ => (dock, true),
                     };
                     if name == VIEW {
@@ -123,6 +119,7 @@ impl IsothermApp {
             }
             Some((UNDO, _)) => self.undo(),
             Some((REDO, _)) => self.redo(),
+            Some((PANELS, _)) if compact => self.sheet_collapsed = !self.sheet_collapsed,
             Some((PANELS, _)) => self.panels_menu = !self.panels_menu,
             Some((DOCK, _)) => self.dock_open = !self.dock_open,
             _ => {}

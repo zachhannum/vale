@@ -21,6 +21,8 @@ pub const CAPSULE_TEXT: &str = "capsule-text";
 const ICON: f32 = 18.0;
 /// The space at each side of the text.
 const TEXT_PAD: f32 = 12.0;
+/// The space at each side of the text on a compact screen.
+const COMPACT_TEXT_PAD: f32 = 6.0;
 /// The width of a divider and its space.
 const DIVIDER: f32 = 9.0;
 
@@ -46,8 +48,36 @@ enum Mark {
     Warning,
 }
 
-fn parts(state: CapsuleState) -> Vec<Part> {
+/// The parts of the capsule. On a compact screen, the capsule fits in the
+/// top row: a run has no spinner, and the buttons have no divider.
+fn parts(state: CapsuleState, compact: bool) -> Vec<Part> {
     use Part::*;
+    if compact {
+        match state {
+            CapsuleState::Running(_) => {
+                return vec![
+                    Button(PAUSE, Icon::Pause),
+                    Text,
+                    Button(RESTART, Icon::Restart),
+                ];
+            }
+            CapsuleState::Paused(_) => {
+                return vec![
+                    Button(PLAY, Icon::Play),
+                    Text,
+                    Button(RESTART, Icon::Restart),
+                ];
+            }
+            CapsuleState::Failed => {
+                return vec![
+                    Mark(self::Mark::Warning),
+                    Text,
+                    Button(RESTART, Icon::Restart),
+                ];
+            }
+            _ => {}
+        }
+    }
     match state {
         CapsuleState::NoRun => vec![Accent(RUN_CLIMATE, Some(Icon::Play))],
         CapsuleState::Running(_) => vec![
@@ -79,23 +109,35 @@ fn accent_width(ui: &egui::Ui, name: &str, icon: Option<Icon>) -> f32 {
     widgets::text_width(ui, name, theme::body()) + icon + 36.0
 }
 
-fn part_width(ui: &egui::Ui, part: Part, text: &str) -> f32 {
+fn part_width(ui: &egui::Ui, part: Part, text: &str, compact: bool) -> f32 {
+    let pad = if compact { COMPACT_TEXT_PAD } else { TEXT_PAD };
     match part {
         Part::Mark(_) | Part::Button(..) => TOUCH,
         Part::Amber => 28.0,
-        Part::Text => widgets::text_width(ui, text, theme::body()) + 2.0 * TEXT_PAD,
+        Part::Text => widgets::text_width(ui, text, theme::body()) + 2.0 * pad,
         Part::Accent(name, icon) => accent_width(ui, name, icon),
         Part::Divider => DIVIDER,
     }
 }
 
 impl IsothermApp {
+    /// The state of the capsule, its text, and whether it is compact.
+    fn capsule_parts(&self, ctx: &egui::Context) -> (CapsuleState, String, bool) {
+        let state = self.capsule();
+        let compact = self.is_compact(ctx);
+        let text = match compact {
+            true => state.short_text(),
+            false => state.text(),
+        };
+        (state, text, compact)
+    }
+
     /// The width of the run capsule in its state.
     pub(super) fn capsule_width(&self, ui: &egui::Ui) -> f32 {
-        let state = self.capsule();
-        let text = state.text();
-        let parts = parts(state);
-        parts.iter().map(|&p| part_width(ui, p, &text)).sum::<f32>() + 2.0 * PAD
+        let (state, text, compact) = self.capsule_parts(ui.ctx());
+        let parts = parts(state, compact);
+        let width = |&p: &Part| part_width(ui, p, &text, compact);
+        parts.iter().map(width).sum::<f32>() + 2.0 * PAD
     }
 
     /// The run capsule with its middle at `center_x` and its top at `top`.
@@ -108,8 +150,7 @@ impl IsothermApp {
         top: f32,
     ) -> Rect {
         let ctx = ui.ctx().clone();
-        let state = self.capsule();
-        let text = state.text();
+        let (state, text, compact) = self.capsule_parts(&ctx);
         let width = self.capsule_width(ui);
         let rect = Rect::from_min_size(
             pos2(center_x - width / 2.0, top),
@@ -129,8 +170,8 @@ impl IsothermApp {
             |ui| {
                 let mut x = rect.left() + PAD;
                 let y = rect.center().y;
-                for part in parts(state) {
-                    let w = part_width(ui, part, &text);
+                for part in parts(state, compact) {
+                    let w = part_width(ui, part, &text, compact);
                     let cell = Rect::from_min_size(pos2(x, y - TOUCH / 2.0), vec2(w, TOUCH));
                     x += w;
                     match part {

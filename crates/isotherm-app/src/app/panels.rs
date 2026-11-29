@@ -187,13 +187,19 @@ impl DockHost for IsothermApp {
 
 impl IsothermApp {
     /// Shows a panel in the dock, and the dock. On the desktop, the
-    /// legend is a card, and another panel gets its tab.
+    /// legend is a card, and another panel gets its tab. On a compact
+    /// screen, the panel shows in the bottom sheet.
     pub fn open_panel(&mut self, panel: Panel) {
         self.dock.open(panel);
         if panel != Panel::Legend {
             self.dock_tab = panel;
         }
         self.dock_open = true;
+        // The bottom sheet of a compact screen shows the panel as its tab.
+        if let Some(tab) = super::SheetTab::of(panel) {
+            self.sheet_tab = tab;
+            self.sheet_collapsed = false;
+        }
     }
 
     /// Puts back the dock of the first start.

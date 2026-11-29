@@ -71,6 +71,16 @@ impl CapsuleState {
             CapsuleState::Failed => "Run failed".to_owned(),
         }
     }
+
+    /// The text of the capsule on a compact screen.
+    pub fn short_text(self) -> String {
+        match self {
+            CapsuleState::Running(year) | CapsuleState::Paused(year) => format!("Year {year}"),
+            CapsuleState::Stable(_) => "Stable".to_owned(),
+            CapsuleState::Failed => "Failed".to_owned(),
+            _ => self.text(),
+        }
+    }
 }
 
 /// The monthly and yearly maps of each output that the globe shows.

@@ -102,13 +102,9 @@ impl IsothermApp {
         14.0 + text.min(NAME_WIDTH) + 4.0 + 30.0
     }
 
-    /// The width of the world menu card. `compact`: the iPhone card, with
-    /// the Worlds button and a "…" button.
-    pub(super) fn world_card_width(&self, ui: &egui::Ui, compact: bool) -> f32 {
-        match compact {
-            true => 2.0 * PAD + 2.0 * TOUCH,
-            false => 2.0 * PAD + TOUCH + 9.0 + self.name_width(ui, theme::body()),
-        }
+    /// The width of the world menu card.
+    pub(super) fn world_card_width(&self, ui: &egui::Ui) -> f32 {
+        2.0 * PAD + TOUCH + 9.0 + self.name_width(ui, theme::body())
     }
 
     /// The world menu card of the pad layout at `rect`.
@@ -117,7 +113,6 @@ impl IsothermApp {
         ctx: &egui::Context,
         controls: &mut Controls,
         rect: Rect,
-        compact: bool,
     ) {
         self.cards.push(("world-menu-card", rect));
         let backdrop = self.globe.backdrop();
@@ -135,35 +130,19 @@ impl IsothermApp {
                 self.worlds_button(ui, controls, folder);
                 let enabled = self.doc.file.is_some();
                 let open = self.world_menu.open.is_some();
-                let button = if compact {
-                    let more = folder.translate(vec2(TOUCH, 0.0));
-                    let resp = widgets::icon_button_at(
-                        ui,
-                        controls,
-                        more,
-                        WORLD_MENU,
-                        Icon::More,
-                        open,
-                        enabled,
-                    );
-                    (resp.clicked(), more)
-                } else {
-                    let x = folder.right() + 4.5;
-                    let line = Rect::from_min_max(
-                        pos2(x - 0.5, rect.top() + 14.0),
-                        pos2(x + 0.5, rect.bottom() - 14.0),
-                    );
-                    ui.painter().rect_filled(line, 0.0, theme::divider());
-                    let name = Rect::from_min_max(
-                        pos2(x + 4.5, folder.top()),
-                        pos2(rect.right() - PAD, folder.bottom()),
-                    );
-                    let text = self.doc.world.name.clone();
-                    let resp = name_button(ui, controls, name, &text, theme::body(), open, enabled);
-                    (resp.clicked(), name)
-                };
-                if button.0 {
-                    self.world_menu.open = Some(button.1);
+                let x = folder.right() + 4.5;
+                let line = Rect::from_min_max(
+                    pos2(x - 0.5, rect.top() + 14.0),
+                    pos2(x + 0.5, rect.bottom() - 14.0),
+                );
+                ui.painter().rect_filled(line, 0.0, theme::divider());
+                let name = Rect::from_min_max(
+                    pos2(x + 4.5, folder.top()),
+                    pos2(rect.right() - PAD, folder.bottom()),
+                );
+                let text = self.doc.world.name.clone();
+                if name_button(ui, controls, name, &text, theme::body(), open, enabled).clicked() {
+                    self.world_menu.open = Some(name);
                 }
             },
         );
@@ -196,7 +175,7 @@ impl IsothermApp {
     }
 
     /// The Worlds button: a folder that opens the start screen.
-    fn worlds_button(&mut self, ui: &egui::Ui, controls: &mut Controls, rect: Rect) {
+    pub(super) fn worlds_button(&mut self, ui: &egui::Ui, controls: &mut Controls, rect: Rect) {
         if widgets::icon_button_at(ui, controls, rect, WORLDS, Icon::Folder, false, true).clicked()
         {
             self.screen = Screen::Start;
