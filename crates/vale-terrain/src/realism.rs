@@ -4,7 +4,6 @@
 
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_8, PI};
 
-use crate::cube::{ELEV_MAX, ELEV_MIN};
 use crate::heightmap::Heightmap;
 use crate::math::{V3, add, cross, length, normalize, scale};
 
@@ -98,8 +97,9 @@ impl Patch {
         size: usize,
         cell_m: f64,
     ) -> Patch {
+        let elevation = map.elevation();
         Patch::from_fn(center, radius_km, size, cell_m, |d| {
-            ELEV_MIN + map.level_between(d, true) / 65535.0 * (ELEV_MAX - ELEV_MIN)
+            elevation.min + map.level_between(d, true) * elevation.meters_per_level()
         })
     }
 
@@ -551,7 +551,7 @@ mod tests {
 
     #[test]
     fn realism_patch_from_a_flat_heightmap() {
-        let level = crate::cube::meters_to_level(-3000.0);
+        let level = crate::cube::Elevation::default().level(-3000.0);
         let map = Heightmap::new(64, level);
         let pole = Patch::from_heightmap(&map, [0.0, 0.0, 1.0], 6371.0, 16, 1000.0);
         let equator = Patch::from_heightmap(&map, [1.0, 0.0, 0.0], 6371.0, 16, 1000.0);

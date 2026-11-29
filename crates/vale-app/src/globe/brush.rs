@@ -6,11 +6,11 @@ use std::time::Instant;
 
 use vale_terrain::{
     AbyssalHills, BASIN_DENSITY_KM, BasinSpec, CHANNEL_WIDTH_KM, CHANNEL_WIDTHS_KM, ChannelShape,
-    ELEV_MAX, ELEV_MIN, FLOODPLAIN_KM, FLOODPLAINS_KM, GROUP_STAMPS, HOTSPOT_HEIGHT_M,
+    ELEV_LIMIT, Elevation, FLOODPLAIN_KM, FLOODPLAINS_KM, GROUP_STAMPS, HOTSPOT_HEIGHT_M,
     HOTSPOT_HEIGHT_RANGE, HOTSPOT_RADIUS_KM, HOTSPOT_SPEED_MM, HOTSPOT_SPEED_RANGE, Hotspot,
     LINE_SPACING, Limits, MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS, Margin, Mode, PLATEAU_AGE_MYR,
     PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, Plateau, Rain, RangeSpec, Ridge, SHELF_DEPTH_RANGE,
-    Seamounts, Stamp, StampPlan, meters_to_level, talus_levels,
+    Seamounts, Stamp, StampPlan, talus_levels,
 };
 
 use super::math::{V3, add, angle, arc_motion, normalize, scale};
@@ -29,10 +29,11 @@ pub const FLOW: std::ops::RangeInclusive<f64> = 0.01..=1.0;
 pub const FLATTEN_RATE: std::ops::RangeInclusive<f64> = 0.01..=1.0;
 /// The limits of the opacity of the paint mode.
 pub const OPACITY: std::ops::RangeInclusive<f64> = 0.0..=1.0;
-/// The limits of the strength setting, in meters.
-pub const STRENGTH_M: std::ops::RangeInclusive<f64> = 50.0..=6000.0;
-/// The limits of the rise and the drop of the noise mode, in meters.
-pub const NOISE_M: std::ops::RangeInclusive<f64> = 0.0..=6000.0;
+/// The least strength, in meters. The most strength is the span of the
+/// elevation range of the brush.
+pub const MIN_STRENGTH_M: f64 = 50.0;
+/// The limits of a strength that a saved tool keeps, in meters.
+pub const SAVED_STRENGTH_M: std::ops::RangeInclusive<f64> = MIN_STRENGTH_M..=2.0 * ELEV_LIMIT;
 /// The limits of the grain of the noise mode. The features are `1 + grain`
 /// times longer along the stroke than across it.
 pub const NOISE_GRAIN: std::ops::RangeInclusive<f64> = 0.0..=9.0;
@@ -49,8 +50,6 @@ pub const WARP_KM: std::ops::RangeInclusive<f64> = 1.0..=500.0;
 pub const SCALE_KM: std::ops::RangeInclusive<f64> = 5.0..=2000.0;
 /// The limits of the seed slider of the warp mode.
 pub const SEED: std::ops::RangeInclusive<u32> = 0..=999;
-/// The limits of the crest of the ocean ridge mode, in meters.
-pub const RIDGE_CREST_M: std::ops::RangeInclusive<f64> = -6000.0..=6000.0;
 /// The limits of the full spreading rate of the ocean ridge mode, in
 /// millimeters per year.
 pub const RIDGE_SPREAD_MM: std::ops::RangeInclusive<f64> = 10.0..=150.0;
@@ -260,8 +259,12 @@ pub struct BrushSettings {
     /// The value of the ceiling, in the unit of the layer.
     pub ceiling_m: f64,
     /// The values of the lowest and of the highest level of the layer that
-    /// the brush paints. The globe sets them.
+    /// the brush paints. `set_layer` sets them.
     pub value_range: (f64, f64),
+    /// The elevation range of the heights in meters of the settings: the
+    /// range of a height layer, or else the default range. `set_layer`
+    /// sets it.
+    pub elevation: Elevation,
 }
 
 impl Default for BrushSettings {
@@ -322,7 +325,8 @@ impl Default for BrushSettings {
             floor_m: 0.0,
             ceiling_on: false,
             ceiling_m: 1000.0,
-            value_range: (ELEV_MIN, ELEV_MAX),
+            value_range: (Elevation::default().min, Elevation::default().max),
+            elevation: Elevation::default(),
         }
     }
 }
@@ -365,6 +369,11 @@ pub fn needs_height(mode: Mode) -> bool {
     )
 }
 
+/// A value inside its limits.
+fn clamped(value: f64, limits: std::ops::RangeInclusive<f64>) -> f64 {
+    value.clamp(*limits.start(), *limits.end())
+}
+
 /// The smallest locked radius, in radians.
 const MIN_LOCK_RADIUS: f64 = 1e-4;
 
@@ -396,6 +405,104 @@ impl BrushSettings {
 
     fn clamp_lock(&self, angle: f64) -> f64 {
         angle.clamp(MIN_LOCK_RADIUS, self.max_radius())
+    }
+
+    /// Sets the range of the layer that the brush paints. `height`: the
+    /// values are heights in meters. The settings in meters, the floor, and
+    /// the ceiling move into their new limits.
+    pub fn set_layer(&mut self, value_range: (f64, f64), height: bool) {
+        self.value_range = value_range;
+        let (min, max) = value_range;
+        self.elevation = match Elevation::new(min, max) {
+            Some(range) if height => range,
+            _ => Elevation::default(),
+        };
+        let clamp = |value: &mut f64, limits: std::ops::RangeInclusive<f64>| {
+            *value = value.clamp(*limits.start(), *limits.end());
+        };
+        let (strength, noise, crest) = (
+            self.strength_limits(),
+            self.noise_limits(),
+            self.crest_limits(),
+        );
+        clamp(&mut self.strength_m, strength);
+        clamp(&mut self.noise_raise_m, noise.clone());
+        clamp(&mut self.noise_lower_m, noise);
+        clamp(&mut self.ridge_crest_m, crest);
+        let (seamount, shelf, hotspot, plateau) = (
+            self.seamount_height_limits(),
+            self.margin_shelf_limits(),
+            self.hotspot_height_limits(),
+            self.plateau_height_limits(),
+        );
+        clamp(&mut self.seamount_height_m, seamount);
+        clamp(&mut self.margin_shelf_m, shelf);
+        clamp(&mut self.hotspot_height_m, hotspot);
+        clamp(&mut self.plateau_height_m, plateau);
+        let (low, high) = (min.min(max), max.max(min));
+        clamp(&mut self.floor_m, low..=high);
+        clamp(&mut self.ceiling_m, low..=high);
+    }
+
+    /// The span of the elevation range, in meters.
+    fn span_m(&self) -> f64 {
+        self.elevation.max - self.elevation.min
+    }
+
+    /// The limits of the strength setting, in meters.
+    pub fn strength_limits(&self) -> std::ops::RangeInclusive<f64> {
+        MIN_STRENGTH_M.min(self.span_m())..=self.span_m()
+    }
+
+    /// The limits of the rise and the drop of the noise mode, in meters.
+    pub fn noise_limits(&self) -> std::ops::RangeInclusive<f64> {
+        0.0..=self.span_m()
+    }
+
+    /// The limits of the crest of the ocean ridge mode, in meters.
+    pub fn crest_limits(&self) -> std::ops::RangeInclusive<f64> {
+        self.elevation.min..=self.elevation.max
+    }
+
+    /// A fixed range of heights in meters, with its end at most the span
+    /// of the elevation range.
+    fn in_span(&self, limits: std::ops::RangeInclusive<f64>) -> std::ops::RangeInclusive<f64> {
+        let span = self.span_m();
+        limits.start().min(span)..=limits.end().min(span)
+    }
+
+    /// The limits of the characteristic height of the seamounts mode, in
+    /// meters.
+    pub fn seamount_height_limits(&self) -> std::ops::RangeInclusive<f64> {
+        self.in_span(SEAMOUNT_HEIGHT_M)
+    }
+
+    /// The limits of the height of the largest volcano of the hotspot track
+    /// mode, in meters.
+    pub fn hotspot_height_limits(&self) -> std::ops::RangeInclusive<f64> {
+        self.in_span(HOTSPOT_HEIGHT)
+    }
+
+    /// The limits of the height of the plateau mode, in meters.
+    pub fn plateau_height_limits(&self) -> std::ops::RangeInclusive<f64> {
+        self.in_span(PLATEAU_HEIGHT)
+    }
+
+    /// The limits of the depth of the shelf break of the margin mode, in
+    /// meters, inside the elevation range.
+    pub fn margin_shelf_limits(&self) -> std::ops::RangeInclusive<f64> {
+        MARGIN_SHELF_M.start().max(self.elevation.min)..=*MARGIN_SHELF_M.end()
+    }
+
+    /// The strength in meters, in its limits.
+    fn strength(&self) -> f64 {
+        let limits = self.strength_limits();
+        self.strength_m.clamp(*limits.start(), *limits.end())
+    }
+
+    /// A height in meters as a number of levels.
+    fn levels(&self, meters: f64) -> f64 {
+        (meters / self.elevation.meters_per_level()).round()
     }
 
     /// The level that the mode paints toward. `None`: the level under the
@@ -437,8 +544,8 @@ impl BrushSettings {
     }
 
     /// The strength as a value of the layer that the brush paints. Each
-    /// layer gets the same part of its range, and for a height the value is
-    /// `strength_m`.
+    /// layer gets the same part of its range as a height layer of the
+    /// default range, and for a height the value is `strength_m`.
     pub fn strength_value(&self) -> f64 {
         self.meters_value(self.strength_m)
     }
@@ -447,7 +554,7 @@ impl BrushSettings {
     /// `strength_value` gives the strength.
     pub fn meters_value(&self, meters: f64) -> f64 {
         let (min, max) = self.value_range;
-        meters * (max - min) / (ELEV_MAX - ELEV_MIN)
+        meters * (max - min) / self.span_m()
     }
 
     /// The settings of an ocean ridge stroke with this brush radius, in
@@ -455,7 +562,7 @@ impl BrushSettings {
     pub fn ridge_spec(&self, radius: f64, world_km: f64, seed: u32) -> Ridge {
         Ridge {
             radius,
-            crest: meters_to_level(self.ridge_crest_m),
+            crest: self.elevation.level(self.ridge_crest_m),
             segment: self.ridge_segment_km / world_km,
             offset: self.ridge_offset_km / world_km,
             spread: 0.5 * self.ridge_spread_mm / world_km,
@@ -473,9 +580,7 @@ impl BrushSettings {
     /// world.
     pub fn margin_spec(&self, world_km: f64, seed: u32) -> Margin {
         Margin {
-            shelf_m: self
-                .margin_shelf_m
-                .clamp(SHELF_DEPTH_RANGE.0, SHELF_DEPTH_RANGE.1),
+            shelf_m: clamped(self.margin_shelf_m, self.margin_shelf_limits()),
             world_km,
             seed,
             limits: self.limits(),
@@ -487,9 +592,7 @@ impl BrushSettings {
     pub fn hotspot_spec(&self, radius: f64, world_km: f64, seed: u32) -> Hotspot {
         Hotspot {
             radius,
-            height_m: self
-                .hotspot_height_m
-                .clamp(HOTSPOT_HEIGHT_RANGE.0, HOTSPOT_HEIGHT_RANGE.1),
+            height_m: clamped(self.hotspot_height_m, self.hotspot_height_limits()),
             speed_mm: self
                 .hotspot_speed_mm
                 .clamp(HOTSPOT_SPEED_RANGE.0, HOTSPOT_SPEED_RANGE.1),
@@ -520,10 +623,9 @@ impl BrushSettings {
     /// The settings of a range stroke with this brush radius, in radians.
     /// `world_km` is the radius of the world.
     pub fn range_spec(&self, radius: f64, world_km: f64, seed: u32) -> RangeSpec {
-        let height = meters_to_level(self.strength_m) - meters_to_level(0.0);
         RangeSpec {
             radius,
-            height: f64::from(height),
+            height: self.levels(self.strength()),
             spacing: self.range_spacing_km / world_km,
             seed,
             limits: self.limits(),
@@ -533,9 +635,8 @@ impl BrushSettings {
     /// The settings of a basin. `world_km` is the radius of the world. The
     /// height is the strength. The channels have the default width.
     pub fn basin_spec(&self, world_km: f64, seed: u32, rain: Rain) -> BasinSpec {
-        let height = meters_to_level(self.strength_m) - meters_to_level(0.0);
         BasinSpec {
-            height: f64::from(height),
+            height: self.levels(self.strength()),
             density: self.basin_density_km / world_km,
             seed,
             erosion: self.erosion,
@@ -553,7 +654,7 @@ impl BrushSettings {
     pub fn seamount_spec(&self, world_km: f64, seed: u32) -> Seamounts {
         Seamounts {
             density: self.seamount_density,
-            height_m: self.seamount_height_m,
+            height_m: clamped(self.seamount_height_m, self.seamount_height_limits()),
             age_myr: self.seamount_age_myr,
             world_km,
             seed,
@@ -564,9 +665,8 @@ impl BrushSettings {
     /// The settings of a plateau stroke. `world_km` is the radius of the
     /// world.
     pub fn plateau_spec(&self, world_km: f64, seed: u32) -> Plateau {
-        let (low, high) = (*PLATEAU_HEIGHT.start(), *PLATEAU_HEIGHT.end());
         Plateau {
-            height_m: self.plateau_height_m.clamp(low, high),
+            height_m: clamped(self.plateau_height_m, self.plateau_height_limits()),
             age_myr: self.plateau_age_myr,
             world_km,
             seed,
@@ -748,7 +848,13 @@ impl Tip<'_> {
     fn stamp(&self, center: V3, flow: f64, motion: V3) -> Stamp {
         let input = flow;
         let flow = flow * self.brush.flow;
-        let span = (ELEV_MAX - ELEV_MIN) / 65535.0;
+        let span = self.brush.elevation.meters_per_level();
+        let strength = self.brush.strength();
+        let noise = self.brush.noise_limits();
+        let (raise, lower) = (
+            self.brush.noise_raise_m.clamp(*noise.start(), *noise.end()),
+            self.brush.noise_lower_m.clamp(*noise.start(), *noise.end()),
+        );
         Stamp {
             center,
             radius: self.radius,
@@ -791,14 +897,14 @@ impl Tip<'_> {
                 Mode::Shape => self.brush.shape.clamp(-1.0, 1.0),
                 Mode::Uplift => {
                     STAMP_SPACING / span
-                        * self.brush.strength_m
+                        * strength
                         * (1.0 + UPLIFT_GAIN * self.brush.erosion.clamp(0.0, 1.0))
                 }
-                Mode::Noise => STAMP_SPACING / span * self.brush.noise_raise_m,
+                Mode::Noise => STAMP_SPACING / span * raise,
                 Mode::Paint => self.brush.opacity.clamp(0.0, 1.0),
-                _ => STAMP_SPACING / span * self.brush.strength_m,
+                _ => STAMP_SPACING / span * strength,
             },
-            lower: self.brush.noise_lower_m * STAMP_SPACING / span,
+            lower: lower * STAMP_SPACING / span,
             // `set_world` sets the slope, the warp strength, the scale, the
             // seed, and the channel, which follow the world.
             talus: 0.0,
@@ -829,7 +935,12 @@ pub fn set_world(
     world_km: f64,
     seed: u32,
 ) {
-    stamp.talus = talus_levels(brush.talus_deg, face_size, world_km * 1000.0);
+    stamp.talus = talus_levels(
+        brush.talus_deg,
+        face_size,
+        world_km * 1000.0,
+        brush.elevation,
+    );
     stamp.scale = brush.scale_km / world_km;
     stamp.seed = seed;
     stamp.channel = brush.channel_shape(world_km);
@@ -1053,7 +1164,7 @@ impl Backlog {
 mod tests {
     use std::time::Duration;
 
-    use vale_terrain::{Heightmap, meters_to_level};
+    use vale_terrain::{Elevation, Heightmap};
 
     use super::*;
     use crate::globe::math::{dot, length, lonlat_to_dir};
@@ -1092,6 +1203,92 @@ mod tests {
             flow: 1.0,
             radius,
         }
+    }
+
+    #[test]
+    fn on_a_narrow_range_a_strength_in_meters_is_the_same_height() {
+        let range = Elevation::new(-3000.0, 3000.0).unwrap();
+        let mut brush = BrushSettings::default();
+        brush.set_layer((range.min, range.max), true);
+        brush.strength_m = 1000.0;
+        let per_level = range.meters_per_level();
+        assert!(range.meters(range.sea_level()).abs() <= per_level / 2.0);
+        // A height in meters is a value of the layer.
+        assert_eq!(brush.strength_value(), 1000.0);
+        let mut out = Vec::new();
+        Stroke::default().add_sample(&brush, 1024, sample(0.0, 0.1), |_| 7, &mut out);
+        let meters = out[0].strength / STAMP_SPACING * per_level;
+        assert!((meters - 1000.0).abs() < 1e-6, "{meters}");
+        let height = brush.range_spec(0.1, 6371.0, 1).height * per_level;
+        assert!((height - 1000.0).abs() <= per_level, "{height}");
+        let height = brush.basin_spec(6371.0, 1, Rain::default()).height * per_level;
+        assert!((height - 1000.0).abs() <= per_level, "{height}");
+        // One stamp of full flow and hardness raises the center by the strength
+        // of one stamp.
+        let mut map = Heightmap::new(64, range.sea_level());
+        map.bands = vale_terrain::Bands::default()
+            .with_range_kept(range.min, range.max)
+            .unwrap();
+        let mut stamp = out[0];
+        stamp.hardness = 1.0;
+        map.stamp(&stamp);
+        let center = range.meters(map.sample(stamp.center));
+        assert!(
+            (center - 1000.0 * STAMP_SPACING).abs() <= per_level,
+            "{center}"
+        );
+    }
+
+    #[test]
+    fn the_limits_follow_the_range_of_the_layer() {
+        let mut brush = BrushSettings {
+            strength_m: 9000.0,
+            noise_raise_m: 9000.0,
+            ridge_crest_m: -5000.0,
+            floor_m: -5000.0,
+            ceiling_m: 5000.0,
+            ..BrushSettings::default()
+        };
+        brush.set_layer((-3000.0, 2000.0), true);
+        assert_eq!(brush.strength_limits(), MIN_STRENGTH_M..=5000.0);
+        assert_eq!(brush.noise_limits(), 0.0..=5000.0);
+        assert_eq!(brush.crest_limits(), -3000.0..=2000.0);
+        assert_eq!(brush.strength_m, 5000.0);
+        assert_eq!(brush.noise_raise_m, 5000.0);
+        assert_eq!(brush.ridge_crest_m, -3000.0);
+        assert_eq!((brush.floor_m, brush.ceiling_m), (-3000.0, 2000.0));
+        let ridge = brush.ridge_spec(0.1, 6371.0, 1);
+        assert_eq!(ridge.crest, 0);
+        // The heights of the sea floor modes stay in the span of the range,
+        // and the shelf break stays in the range.
+        let mut brush = BrushSettings {
+            hotspot_height_m: 10000.0,
+            plateau_height_m: 8000.0,
+            seamount_height_m: 3000.0,
+            margin_shelf_m: -1000.0,
+            ..BrushSettings::default()
+        };
+        brush.set_layer((-500.0, 1500.0), true);
+        assert_eq!(brush.hotspot_height_limits(), 500.0..=2000.0);
+        assert_eq!(brush.plateau_height_limits(), 500.0..=2000.0);
+        assert_eq!(brush.seamount_height_limits(), 50.0..=2000.0);
+        assert_eq!(brush.margin_shelf_limits(), -500.0..=-20.0);
+        assert_eq!(brush.hotspot_height_m, 2000.0);
+        assert_eq!(brush.plateau_height_m, 2000.0);
+        assert_eq!(brush.seamount_height_m, 2000.0);
+        assert_eq!(brush.margin_shelf_m, -500.0);
+        assert_eq!(brush.hotspot_spec(0.1, 6371.0, 1).height_m, 2000.0);
+        assert_eq!(brush.plateau_spec(6371.0, 1).height_m, 2000.0);
+        assert_eq!(brush.seamount_spec(6371.0, 1).height_m, 2000.0);
+        assert_eq!(brush.margin_spec(6371.0, 1).shelf_m, -500.0);
+        // On a wide range, the physical limits stay.
+        brush.set_layer((-11000.0, 9000.0), true);
+        assert_eq!(brush.hotspot_height_limits(), HOTSPOT_HEIGHT);
+        assert_eq!(brush.margin_shelf_limits(), MARGIN_SHELF_M);
+        // Another unit keeps the share of the range of a default height.
+        brush.set_layer((0.0, 100.0), false);
+        assert_eq!(brush.elevation, Elevation::default());
+        assert_eq!(brush.strength_limits(), MIN_STRENGTH_M..=12000.0);
     }
 
     #[test]
@@ -1220,7 +1417,7 @@ mod tests {
         };
         let mut out = Vec::new();
         Stroke::default().add_sample(&brush, 1024, sample(0.0, 0.1), |_| 7, &mut out);
-        let step = f64::from(out[0].level) * (ELEV_MAX - ELEV_MIN) / 65535.0;
+        let step = f64::from(out[0].level) * Elevation::default().meters_per_level();
         assert!((step - 300.0).abs() < 0.1, "{step}");
         assert_eq!(out[0].flow, 0.3);
         assert!(needs_height(Mode::Terrace));
@@ -1266,7 +1463,7 @@ mod tests {
         assert_eq!(stamp_of(&brush).limits, Limits::default());
 
         brush.floor_on = true;
-        let floor = meters_to_level(0.0);
+        let floor = Elevation::default().level(0.0);
         assert_eq!(floor, 32768);
         assert_eq!(
             stamp_of(&brush).limits,
@@ -1278,7 +1475,7 @@ mod tests {
 
         brush.ceiling_on = true;
         brush.ceiling_m = 3000.0;
-        let ceiling = meters_to_level(3000.0);
+        let ceiling = Elevation::default().level(3000.0);
         assert_eq!(ceiling, 49151);
         for mode in [
             Mode::Lower,
@@ -1296,7 +1493,7 @@ mod tests {
         // The floor can be above the ceiling.
         brush.floor_m = 4000.0;
         let limits = stamp_of(&brush).limits;
-        assert_eq!(limits.floor, meters_to_level(4000.0));
+        assert_eq!(limits.floor, Elevation::default().level(4000.0));
         assert_eq!(limits.ceiling, ceiling);
     }
 
@@ -1382,8 +1579,8 @@ mod tests {
             shadow: 0.5,
         };
         let spec = brush.basin_spec(6371.0, 9, rain);
-        let height = meters_to_level(2000.0) - meters_to_level(0.0);
-        assert_eq!(spec.height, f64::from(height));
+        let height = (2000.0 / Elevation::default().meters_per_level()).round();
+        assert_eq!(spec.height, height);
         assert!((spec.density - 80.0 / 6371.0).abs() < 1e-12);
         assert_eq!(spec.erosion, brush.erosion);
         assert_eq!((spec.age, spec.lakes), (0.9, 0.3));

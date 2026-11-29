@@ -16,11 +16,10 @@ use super::{Action, AppState, Note, SaveMark, Workspace, globe, is_height, panel
 use crate::globe::Tool;
 use crate::globe::brush::{
     ABYSSAL_RATE_MM, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BRANCHING, CHANNEL_KM, EROSION,
-    FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_SCALE, HOTSPOT_HEIGHT,
-    HOTSPOT_SPEED, MARGIN_SHELF_M, NOISE_GRAIN, NOISE_M, PLATEAU_HEIGHT, RANGE_SPACING_KM,
-    RIDGE_CREST_M, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM,
-    SCALE_KM, SEAMOUNT_DENSITY, SEAMOUNT_HEIGHT_M, SEED, SHAPE, STRENGTH_M, TALUS_DEG,
-    TERRACE_STEP_M, WARP_KM, needs_height, shape_text,
+    FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_SCALE, HOTSPOT_SPEED, NOISE_GRAIN,
+    RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM,
+    SCALE_KM, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, WARP_KM, needs_height,
+    shape_text,
 };
 use crate::globe::brush::{BrushSettings, brush_radius};
 use crate::globe::combine::PolygonMode;
@@ -50,6 +49,7 @@ pub mod fonts;
 pub mod furniture;
 pub mod geometry;
 pub mod grid_labels;
+pub mod height_range;
 pub mod label_text;
 pub mod labels;
 pub mod list;
@@ -432,6 +432,8 @@ pub enum Page {
     Stops,
     Hillshade,
     Blend,
+    /// The elevation range of a height layer.
+    Range,
     /// The field with this index.
     Field(usize),
     NewField,
@@ -478,6 +480,8 @@ pub struct PadState {
     /// The dock on the screen: its drag, its place in the last frame, the
     /// menu of a tab, and the heights of the pages.
     pub dock_ui: dock_ui::DockUi<Panel>,
+    /// The edit of the elevation range of a height layer.
+    pub range: Option<height_range::RangeEdit>,
     /// The selection of the Atlas in the last frame.
     pub atlas_selection: Option<crate::ui::atlas::AtlasSelection>,
     /// The tab of the frame of the Atlas in the last frame.
@@ -2249,7 +2253,14 @@ pub(super) fn panel_head(state: &mut AppState, panel: Panel) -> Head {
         (Some(_), Some(Page::Collections | Page::CopyStyle)) => true,
         (
             Some(LayerRef::Raster(_)),
-            Some(Page::Ramps | Page::Stops | Page::Hillshade | Page::Blend | Page::RampLabels(_)),
+            Some(
+                Page::Ramps
+                | Page::Stops
+                | Page::Hillshade
+                | Page::Blend
+                | Page::Range
+                | Page::RampLabels(_),
+            ),
         ) => true,
         (Some(LayerRef::Image(_)), Some(Page::Blend)) => true,
         (
@@ -2333,6 +2344,9 @@ pub(super) fn panel_head(state: &mut AppState, panel: Panel) -> Head {
         }
         (Panel::Layers, Some(LayerRef::Raster(_))) if page == Some(Page::Blend) => {
             ("pad-blend", raster::BLEND, Some(name))
+        }
+        (Panel::Layers, Some(LayerRef::Raster(_))) if page == Some(Page::Range) => {
+            ("pad-range", height_range::RANGE, Some(name))
         }
         (Panel::Layers, Some(LayerRef::Raster(_))) => (
             "pad-layer",
@@ -2680,6 +2694,7 @@ pub(super) fn panel_body(
                 raster::hillshade_body(ui, state, controls, id);
             }
             Some(Page::Blend) => raster::blend_body(ui, state, controls, id),
+            Some(Page::Range) => height_range::body(ui, state, controls, id),
             _ => raster_body(ui, state, controls, id),
         },
         (Panel::Layers, Some(LayerRef::Image(id))) => match page {
@@ -3070,7 +3085,8 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     match mode {
         Mode::OceanRidge => {
             let brush = &mut state.globe.brush;
-            let number = Number::new("Brush crest", brush.ridge_crest_m, RIDGE_CREST_M)
+            let limits = brush.crest_limits();
+            let number = Number::new("Brush crest", brush.ridge_crest_m, limits)
                 .label("Crest")
                 .step(50.0)
                 .unit("m");
@@ -3130,7 +3146,8 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         }
         Mode::Margin => {
             let brush = &mut state.globe.brush;
-            let number = Number::new(MARGIN_SHELF, brush.margin_shelf_m, MARGIN_SHELF_M)
+            let limits = brush.margin_shelf_limits();
+            let number = Number::new(MARGIN_SHELF, brush.margin_shelf_m, limits)
                 .label("Shelf depth")
                 .step(10.0)
                 .unit("m");
@@ -3395,25 +3412,25 @@ pub(super) fn brush_slider(
                 set(number, &mut brush.warp_km);
             }
             Slider::Strength if mode == Mode::Hotspot => {
-                let number = meters(brush.hotspot_height_m, HOTSPOT_HEIGHT)
+                let number = meters(brush.hotspot_height_m, brush.hotspot_height_limits())
                     .log()
                     .default(defaults.hotspot_height_m);
                 set(number, &mut brush.hotspot_height_m);
             }
             Slider::Strength if mode == Mode::Plateau => {
-                let number = meters(brush.plateau_height_m, PLATEAU_HEIGHT)
+                let number = meters(brush.plateau_height_m, brush.plateau_height_limits())
                     .log()
                     .default(defaults.plateau_height_m);
                 set(number, &mut brush.plateau_height_m);
             }
             Slider::Strength if mode == Mode::Seamounts => {
-                let number = meters(brush.seamount_height_m, SEAMOUNT_HEIGHT_M)
+                let number = meters(brush.seamount_height_m, brush.seamount_height_limits())
                     .log()
                     .default(defaults.seamount_height_m);
                 set(number, &mut brush.seamount_height_m);
             }
             Slider::Strength => {
-                let number = meters(brush.strength_m, STRENGTH_M)
+                let number = meters(brush.strength_m, brush.strength_limits())
                     .log()
                     .default(defaults.strength_m);
                 set(number, &mut brush.strength_m);
@@ -3457,13 +3474,13 @@ pub(super) fn brush_slider(
                 }
             }
             Slider::Raise => {
-                let number = meters(brush.noise_raise_m, NOISE_M)
+                let number = meters(brush.noise_raise_m, brush.noise_limits())
                     .scale(Scale::Square)
                     .default(defaults.noise_raise_m);
                 set(number, &mut brush.noise_raise_m);
             }
             Slider::Lower => {
-                let number = meters(brush.noise_lower_m, NOISE_M)
+                let number = meters(brush.noise_lower_m, brush.noise_limits())
                     .scale(Scale::Square)
                     .default(defaults.noise_lower_m);
                 set(number, &mut brush.noise_lower_m);
@@ -4154,7 +4171,11 @@ fn raster_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls,
     }
     state.pad.name = Some((of, text));
     raster::unit_row(ui, state, controls, id);
-    widgets::value_row(ui, "Values", &range);
+    if height {
+        height_range::open_row(ui, state, controls, id);
+    } else {
+        widgets::value_row(ui, "Values", &range);
+    }
     widgets::value_row(ui, "Pixel size", &pixel_size);
     if let Some(layer) = layer {
         collection::open_row(ui, state, controls, layer);

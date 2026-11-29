@@ -11,12 +11,11 @@
 use std::f64::consts::FRAC_PI_2;
 use std::ops::Deref;
 
+use crate::cube::Elevation;
 use crate::heightmap::{Limits, MAX_BRUSH_RADIUS, falloff};
 use crate::line::{LinePlan, LinePoint, REACH, StrokeLine, TAPER, smoothstep};
 use crate::math::V3;
-use crate::ridge::{
-    Faulting, LEVELS_PER_KM, RidgePlan, TAPER_WIDTH, fit_of, patch_noise, patch_of,
-};
+use crate::ridge::{Faulting, RidgePlan, TAPER_WIDTH, fit_of, patch_noise, patch_of};
 
 /// The settings of an abyssal hills stroke.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -68,6 +67,7 @@ impl Deref for AbyssalPlan {
 pub struct AbyssalStroke {
     spec: AbyssalHills,
     face_size: usize,
+    elevation: Elevation,
     line: Option<StrokeLine>,
     hardness: f64,
     /// The number of points that the plans so far cover.
@@ -76,8 +76,8 @@ pub struct AbyssalStroke {
 
 impl AbyssalStroke {
     /// Starts a stroke on a heightmap with `face_size` texels along one side
-    /// of a face.
-    pub fn new(spec: AbyssalHills, face_size: usize) -> AbyssalStroke {
+    /// of a face and the range `elevation`.
+    pub fn new(spec: AbyssalHills, face_size: usize, elevation: Elevation) -> AbyssalStroke {
         let spec = AbyssalHills {
             rate: spec.rate.max(1.0),
             hills: spec.hills.clamp(0.0, 2.0),
@@ -88,6 +88,7 @@ impl AbyssalStroke {
         AbyssalStroke {
             spec,
             face_size,
+            elevation,
             line: None,
             hardness: 0.0,
             from: 0,
@@ -161,7 +162,7 @@ impl AbyssalStroke {
                 half_texel,
                 fit_of(half_texel, self.spec.fit, self.spec.scale),
             ],
-            LEVELS_PER_KM,
+            1000.0 / self.elevation.meters_per_level(),
         );
         AbyssalPlan {
             spec: self.spec,
@@ -223,7 +224,7 @@ impl AbyssalPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cube::{FACES, meters_to_level};
+    use crate::cube::FACES;
     use crate::heightmap::Heightmap;
     use crate::math::{angle, dot, lonlat_to_dir, normalize};
     use crate::seamount::sea_floor;
@@ -243,12 +244,12 @@ mod tests {
     }
 
     fn flat(n: usize) -> Heightmap {
-        Heightmap::new(n, meters_to_level(-4000.0))
+        Heightmap::new(n, Elevation::default().level(-4000.0))
     }
 
     /// Paints a stroke through `points` in one undo step.
     fn paint(map: &mut Heightmap, spec: AbyssalHills, points: &[V3], radius: f64, flow: f64) {
-        let mut stroke = AbyssalStroke::new(spec, map.face_size());
+        let mut stroke = AbyssalStroke::new(spec, map.face_size(), map.elevation());
         map.begin_stroke();
         for &p in points {
             let plan = stroke.stamp(p, radius, 0.5, flow);
@@ -442,7 +443,8 @@ mod tests {
     #[test]
     fn the_hills_setting_scales_the_hills() {
         let plan = |hills: f64| {
-            let mut stroke = AbyssalStroke::new(AbyssalHills { hills, ..spec() }, 512);
+            let mut stroke =
+                AbyssalStroke::new(AbyssalHills { hills, ..spec() }, 512, Elevation::default());
             stroke.stamp(lonlat_to_dir(0.0, 0.0), 0.05, 0.5, 1.0);
             stroke.stamp(lonlat_to_dir(1.0, 0.0), 0.05, 0.5, 1.0)
         };

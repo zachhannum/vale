@@ -174,7 +174,8 @@ The documentation rules and the `simple-english` skill do not apply to text in t
 - A button or a menu item is a verb and a noun in sentence case, with no article, for example "Delete frame" and "Add page".
 - A command that opens a dialog, a form, or a file picker ends with "…".
 - A field label is a short noun.
-- A hint or an empty state is one short sentence.
+- Do not add a hint that explains a control, a mode, or a choice. The label is the explanation. If the label is not clear, change the label.
+- Text below a control is only an error, a warning before a change that you cannot undo, or a result. Each is one short sentence, and so is an empty state.
 - One term names one thing in both layouts.
 
 ## Documentation rules

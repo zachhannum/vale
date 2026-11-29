@@ -16,7 +16,7 @@ use std::path::PathBuf;
 
 use image::{ImageBuffer, Luma};
 use vale_terrain::math::{dir_to_lonlat, lonlat_to_dir};
-use vale_terrain::{MIN_WAVELENGTH_CELLS, Patch, Realism, Reference, meters_to_level, realism};
+use vale_terrain::{MIN_WAVELENGTH_CELLS, Patch, Realism, Reference, realism};
 
 const EARTH_KM: f64 = 6371.0;
 
@@ -166,9 +166,8 @@ fn main() {
     std::fs::write(out_dir.join(format!("{name}.f32")), bytes).expect("write the patch");
     let image = ImageBuffer::from_fn(size as u32, size as u32, |x, y| {
         let row = size - 1 - y as usize;
-        Luma([meters_to_level(f64::from(
-            patch.heights[row * size + x as usize],
-        ))])
+        Luma([vale_terrain::Elevation::default()
+            .level(f64::from(patch.heights[row * size + x as usize]))])
     });
     let image: ImageBuffer<Luma<u16>, Vec<u16>> = image;
     image

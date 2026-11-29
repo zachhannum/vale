@@ -12,7 +12,7 @@ use std::f64::consts::FRAC_PI_2;
 use std::ops::Deref;
 use std::sync::Arc;
 
-use crate::cube::{ELEV_MIN, FACES};
+use crate::cube::{Elevation, FACES};
 use crate::erode::{ErodeBrush, ErodeStep, Erosion};
 use crate::flow::Window;
 use crate::heightmap::{Heightmap, Limits, hash};
@@ -20,8 +20,8 @@ use crate::line::{LinePlace, LinePlan, LinePoint, REACH, StrokeLine, bump, noise
 use crate::margin::{circle_window, smooth_min};
 use crate::math::{V3, add, angle, cross, dot, normalize, scale};
 use crate::seamount::{
-    BREAK, CAP, FLEX, GROWTH, HEIGHT, LAGOON, LEVELS_PER_M, NO_CAP, PEDESTAL_ALONG, PLAN_VOLCANOES,
-    REEF, RIM, SHORE, Volcano, draw, gdh1_age, gdh1_depth, shield_volcano,
+    BREAK, CAP, FLEX, GROWTH, HEIGHT, LAGOON, NO_CAP, PEDESTAL_ALONG, PLAN_VOLCANOES, REEF, RIM,
+    SHORE, Volcano, draw, gdh1_age, gdh1_depth, shield_volcano,
 };
 
 /// The brush radius of the app on a world of the size of the Earth, in
@@ -231,6 +231,8 @@ pub(crate) struct Chain {
     pub heights_m: Vec<f64>,
     /// The age at which each volcano goes under the sea, or infinity.
     pub drowned: Vec<f64>,
+    /// The elevation range of the heightmap.
+    pub elevation: Elevation,
 }
 
 /// The line of one hotspot track stroke.
@@ -348,6 +350,8 @@ impl HotspotLine {
         let length = line.length();
         let speed = spec.speed_mm / km;
         let r = spec.radius;
+        let elevation = map.elevation();
+        let per_m = 1.0 / elevation.meters_per_level();
         let mut chain = Chain {
             floor_depth: gdh1_depth(0.0),
             floor_age: 0.0,
@@ -357,6 +361,7 @@ impl HotspotLine {
             ages: Vec::new(),
             heights_m: Vec::new(),
             drowned: Vec::new(),
+            elevation,
         };
         if line.len() < 2 {
             self.chain = Some(Arc::new(chain));
@@ -535,11 +540,12 @@ impl HotspotLine {
                 load_age,
                 km,
                 n,
+                per_m,
             ) else {
                 continue;
             };
             v.0[GROWTH] = growth(age) as f32;
-            chain.heights_m.push(v.height() / LEVELS_PER_M);
+            chain.heights_m.push(v.height() / per_m);
             chain.volcanoes.push(v);
             chain.ages.push(age);
         }
@@ -551,7 +557,7 @@ impl HotspotLine {
             vs.iter().map(|v| at(v.center())).collect()
         };
         let most = moats(&chain.volcanoes).into_iter().fold(0.0, f64::max);
-        let target = LINE_MOAT * spec.height_m * LEVELS_PER_M;
+        let target = LINE_MOAT * spec.height_m * per_m;
         if most > target {
             let k = target / most;
             for v in &mut chain.volcanoes {
@@ -568,13 +574,13 @@ impl HotspotLine {
             let moat = sums[i];
             v.0[HEIGHT] = (v.height() + moat) as f32;
             let c = v.center();
-            let start_m = ELEV_MIN + map.level_at(c) / LEVELS_PER_M;
-            let base_m = start_m + swell_full - moat / LEVELS_PER_M;
+            let start_m = elevation.min + map.level_at(c) / per_m;
+            let base_m = start_m + swell_full - moat / per_m;
             // The flank breaks at the sea of the time of its growth. A
             // volcano that still grows breaks at the sea of now.
-            let height_m = v.height() / LEVELS_PER_M;
+            let height_m = v.height() / per_m;
             v.0[BREAK] = (-base_m / (height_m * v.growth())).clamp(0.05, 1.0) as f32;
-            let edifice_m = v.edifice(c) / LEVELS_PER_M;
+            let edifice_m = v.edifice(c) / per_m;
             let peak = base_m + edifice_m;
             let swell = |t: f64| chain.floor_depth - gdh1_depth(chain.reset_age + t);
             let sunk = |t: f64| swell(GROW_MYR).max(0.0) - swell(t).max(0.0);
@@ -595,7 +601,7 @@ impl HotspotLine {
                 }
             }
             chain.drowned.push(drowned);
-            let band = REEF_BAND * chain.heights_m[i] * LEVELS_PER_M;
+            let band = REEF_BAND * chain.heights_m[i] * per_m;
             if age < drowned {
                 // Only the land erodes, so a volcano that never rose to the
                 // sea keeps its summit.
@@ -606,13 +612,13 @@ impl HotspotLine {
                 }
                 if spec.reefs && peak > 0.0 {
                     v.0[RIM] = band as f32;
-                    v.0[SHORE] = level_of_m(0.0) as f32;
+                    v.0[SHORE] = level_of_m(elevation, 0.0) as f32;
                     v.0[REEF] = 1.0;
                 }
             } else {
                 let since = age - drowned;
                 let sink = SINK_M * (1.0 - (-since / SINK_MYR).exp());
-                let cap = level_of_m(-WAVE_BASE_M - (sunk(age) - sunk(drowned)) - sink);
+                let cap = level_of_m(elevation, -WAVE_BASE_M - (sunk(age) - sunk(drowned)) - sink);
                 v.0[CAP] = cap as f32;
                 // The top keeps the erosion of the time when the waves began
                 // to cut it, and it sinks with the cap.
@@ -634,7 +640,7 @@ impl HotspotLine {
                 if spec.reefs && since < REEF_MYR {
                     v.0[RIM] = band as f32;
                     v.0[SHORE] = cap as f32;
-                    v.0[LAGOON] = level_of_m(LAGOON_M) as f32;
+                    v.0[LAGOON] = level_of_m(elevation, LAGOON_M) as f32;
                     v.0[REEF] =
                         (1.0 - smoothstep(REEF_MYR - REEF_FADE_MYR, REEF_MYR, since)) as f32;
                 }
@@ -734,6 +740,13 @@ impl HotspotPlan {
         self.chain.is_some()
     }
 
+    /// The elevation range of the heightmap of the chain.
+    pub fn elevation(&self) -> Elevation {
+        self.chain
+            .as_ref()
+            .map_or_else(Elevation::default, |chain| chain.elevation)
+    }
+
     /// The depth of the floor at the end of the line in meters, the reset
     /// age, and the plate speed in radians per million years.
     #[cfg(feature = "gpu")]
@@ -752,7 +765,8 @@ impl HotspotPlan {
         };
         let age = (self.line.length - at.u).max(0.0) / chain.speed;
         let distance = (at.across * at.across + at.past * at.past).sqrt() / self.hotspot.radius;
-        let swell = chain.swell_m(age) * LEVELS_PER_M * bump(distance);
+        let elevation = chain.elevation;
+        let swell = chain.swell_m(age) / elevation.meters_per_level() * bump(distance);
         let moat: f64 = near.iter().map(|v| v.growth() * v.moat(p)).sum();
         let old = f64::from(start);
         let base = old + swell - moat;
@@ -760,7 +774,7 @@ impl HotspotPlan {
         for v in near {
             let e = v.growth() * v.edifice(p);
             if e > 0.0 {
-                top = join(top, shaped(v, base, e));
+                top = join(elevation, top, shaped(v, elevation, base, e));
             }
         }
         let top = top.0;
@@ -843,7 +857,11 @@ pub fn erode_hotspot(erosion: &mut Erosion, line: &HotspotLine, amount: f64) -> 
         return erosion.drops_since(erosion.levels(), &brushes);
     }
     let limits = line.spec.limits;
-    let sea = level_of_m(0.0).ceil() as u16;
+    let elevation = line
+        .chain
+        .as_ref()
+        .map_or_else(Elevation::default, |c| c.elevation);
+    let sea = level_of_m(elevation, 0.0).ceil() as u16;
     erosion.set_limits(Limits {
         floor: limits.floor.max(sea),
         ..limits
@@ -919,24 +937,25 @@ fn growth(age: f64) -> f64 {
     GROW_FROM + (1.0 - GROW_FROM) * smoothstep(0.0, GROW_MYR, age)
 }
 
-/// The 16-bit level of an elevation in meters, with no rounding.
-fn level_of_m(m: f64) -> f64 {
-    (m - ELEV_MIN) * LEVELS_PER_M
+/// The 16-bit level of an elevation in meters in a range, with no rounding.
+fn level_of_m(elevation: Elevation, m: f64) -> f64 {
+    (m - elevation.min) / elevation.meters_per_level()
 }
 
 /// The height of a volcano with the edifice `e` over the level `base`, with
 /// its wave-cut top and its reef, and the part of the rounding of `join`
 /// that it takes: 0 with a wave-cut top, else 1 where the reef does not
 /// change it, and 0 where the reef changes it by `FREE_M` or more.
-fn shaped(v: &Volcano, base: f64, e: f64) -> (f64, f64) {
+fn shaped(v: &Volcano, elevation: Elevation, base: f64, e: f64) -> (f64, f64) {
+    let per_m = 1.0 / elevation.meters_per_level();
     let z = base + e;
     let cap = v.get(CAP);
     let mut s = if cap < f64::from(NO_CAP) {
         // The platform is at the cap where the top of the volcano is, and it
         // slopes down to its edge.
         let k = PLATFORM_RELIEF;
-        let edge = cap - k / (1.0 - k) * (PLATFORM_M + WAVE_BASE_M) * LEVELS_PER_M;
-        smooth_min(z, edge + k * (z - edge), CAP_ROUND_M * LEVELS_PER_M)
+        let edge = cap - k / (1.0 - k) * (PLATFORM_M + WAVE_BASE_M) * per_m;
+        smooth_min(z, edge + k * (z - edge), CAP_ROUND_M * per_m)
     } else {
         z
     };
@@ -945,7 +964,7 @@ fn shaped(v: &Volcano, base: f64, e: f64) -> (f64, f64) {
         // The reef is flat at its top from `band` below the old shore up,
         // and its outer wall goes down from there.
         let shore = v.get(SHORE);
-        let top = level_of_m(REEF_TOP_M);
+        let top = level_of_m(elevation, REEF_TOP_M);
         let reef = (top - REEF_WALL * (shore - band - z)).min(top);
         let outer = s.max(reef);
         let lagoon = v.get(LAGOON);
@@ -960,7 +979,7 @@ fn shaped(v: &Volcano, base: f64, e: f64) -> (f64, f64) {
     let free = if cap < f64::from(NO_CAP) {
         0.0
     } else {
-        (1.0 - (s - z).abs() / (FREE_M * LEVELS_PER_M)).max(0.0)
+        (1.0 - (s - z).abs() / (FREE_M * per_m)).max(0.0)
     };
     ((s - base).max(0.0), free)
 }
@@ -968,9 +987,9 @@ fn shaped(v: &Volcano, base: f64, e: f64) -> (f64, f64) {
 /// The join of the heights of two volcanoes, each with the part of the
 /// rounding that it takes: their maximum, rounded by `JOIN_M` where both
 /// are high. Thus two shields merge, and two flat tops do not get a bump.
-fn join((a, fa): (f64, f64), (b, fb): (f64, f64)) -> (f64, f64) {
+fn join(elevation: Elevation, (a, fa): (f64, f64), (b, fb): (f64, f64)) -> (f64, f64) {
     let free = fa.min(fb);
-    let k = (JOIN_M * LEVELS_PER_M * free).min(a).min(b);
+    let k = (JOIN_M / elevation.meters_per_level() * free).min(a).min(b);
     if k <= 0.0 {
         return (a.max(b), free);
     }
@@ -1032,7 +1051,6 @@ impl Heightmap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cube::meters_to_level;
     use crate::flow::WindowHeights;
     use crate::line::LINE_SPACING;
     use crate::math::lonlat_to_dir;
@@ -1043,6 +1061,10 @@ mod tests {
     const KM: f64 = 6371.0;
     const N: usize = 2048;
     const FLOOR_M: f64 = -5448.0;
+
+    fn test_level(m: f64) -> u16 {
+        Elevation::default().level(m)
+    }
 
     fn spec() -> Hotspot {
         Hotspot {
@@ -1081,8 +1103,8 @@ mod tests {
     /// Lays a finished line on flat floor. Returns the map, with the ground
     /// from before the stroke in `before`.
     fn lay(line: &mut HotspotLine, n: usize, floor_m: f64) -> (Heightmap, Heightmap) {
-        let before = Heightmap::new(n, meters_to_level(floor_m));
-        let mut map = Heightmap::new(n, meters_to_level(floor_m));
+        let before = Heightmap::new(n, test_level(floor_m));
+        let mut map = Heightmap::new(n, test_level(floor_m));
         line.finish(&map);
         map.begin_stroke();
         let mut from = 0;
@@ -1102,7 +1124,7 @@ mod tests {
 
     /// `lay_eroded` with a rain.
     fn lay_eroded_in(line: &mut HotspotLine, n: usize, amount: f64, rain: Rain) -> Heightmap {
-        let mut map = Heightmap::new(n, meters_to_level(FLOOR_M));
+        let mut map = Heightmap::new(n, test_level(FLOOR_M));
         line.finish(&map);
         let window = hotspot_window(line, n);
         let mut erosion = Erosion::window_alone(&WindowHeights::new(&map, window));
@@ -1122,7 +1144,7 @@ mod tests {
     }
 
     fn meters(level: f64) -> f64 {
-        ELEV_MIN + level / LEVELS_PER_M
+        Elevation::default().min + level * Elevation::default().meters_per_level()
     }
 
     /// The elevation at a longitude and a latitude, in meters.
@@ -1412,7 +1434,7 @@ mod tests {
         let mut line = line(spec(), n, -6.0, 6.0, 1.0);
         let eroded = lay_eroded(&mut line, n, 1.0);
         let (plain, _) = lay(&mut line, n, FLOOR_M);
-        let sea = meters_to_level(0.0);
+        let sea = test_level(0.0);
         let (mut land, mut lowered, mut drowned) = (0, 0, 0);
         // The texels of face 0 within 8 degrees of the middle of the line.
         let half = (n as f64 * 8.0 / 90.0) as i64;
@@ -1615,7 +1637,7 @@ mod tests {
             }
         }
         eprintln!("lowest {low:.0} m");
-        assert!(low > ELEV_MIN + 150.0, "{low}");
+        assert!(low > Elevation::default().min + 150.0, "{low}");
     }
 
     #[test]
@@ -2047,7 +2069,7 @@ mod tests {
         for seed in SEEDS {
             let spec = seeded(seed);
             let mut line = line(spec, n, -30.0, 30.0, 1.0);
-            line.finish(&Heightmap::new(n, meters_to_level(FLOOR_M)));
+            line.finish(&Heightmap::new(n, test_level(FLOOR_M)));
             let chain = line.chain.clone().unwrap();
             let spacing = SPACING * spec.height_m / PLACE_RATIO / 1000.0;
             // The distances of the volcanoes from the hotspot, in mean

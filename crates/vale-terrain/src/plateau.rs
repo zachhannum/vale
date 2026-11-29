@@ -15,12 +15,12 @@
 use std::collections::HashMap;
 use std::f64::consts::FRAC_PI_2;
 
-use crate::cube::{ELEV_MIN, FACES};
+use crate::cube::{Elevation, FACES};
 use crate::heightmap::{Heightmap, Limits, TexelRect, brush_rect, hash, noise3};
 use crate::line::{smoothstep, unit};
 use crate::margin::smooth_min;
 use crate::math::{V3, add, dot, length, normalize, scale};
-use crate::seamount::{LEVELS_PER_M, gdh1_depth};
+use crate::seamount::gdh1_depth;
 
 /// The default height of the top above the floor when the plateau forms,
 /// in meters, and the range of the setting.
@@ -177,6 +177,8 @@ pub struct PlateauPlan {
     pub limits: Limits,
     pub face_size: usize,
     pub rects: [Option<TexelRect>; FACES],
+    /// The elevation range of the heightmap.
+    pub elevation: Elevation,
     floats: Vec<f32>,
 }
 
@@ -240,10 +242,12 @@ impl PlateauStroke {
             self.floor_m = Some(plateau_floor(map, center, FLOOR_REACH * radius));
             self.warp = radius;
         }
+        let elevation = map.elevation();
         let mut plan = PlateauPlan {
             limits: self.spec.limits,
             face_size: n,
             rects: [None; FACES],
+            elevation,
             floats: Vec::new(),
         };
         let flow = flow.clamp(0.0, 1.0);
@@ -288,8 +292,8 @@ impl PlateauStroke {
         let axis = fault_axis(seed);
         let (east, north) = tangent_frame(center);
         let mut floats = vec![0.0f32; PLATEAU_HEADER];
-        floats[FLOOR_LEVEL] = ((floor_m - ELEV_MIN) * LEVELS_PER_M) as f32;
-        floats[TOP_LEVEL] = (top_m * LEVELS_PER_M) as f32;
+        floats[FLOOR_LEVEL] = ((floor_m - elevation.min) / elevation.meters_per_level()) as f32;
+        floats[TOP_LEVEL] = (top_m / elevation.meters_per_level()) as f32;
         floats[TOP_M] = top_m as f32;
         floats[WORLD_KM] = world as f32;
         floats[SEED_LOW] = (seed & 0xffff) as f32;
@@ -585,6 +589,7 @@ pub fn plateau_floor(map: &Heightmap, center: V3, radius: f64) -> f64 {
     let spacing = (2.0 * step).max(radius / 32.0);
     let half = (radius / spacing).ceil().min(32.0) as i64;
     let (east, north) = tangent_frame(center);
+    let elevation = map.elevation();
     let mut depths = Vec::new();
     for j in -half..=half {
         for i in -half..=half {
@@ -593,7 +598,7 @@ pub fn plateau_floor(map: &Heightmap, center: V3, radius: f64) -> f64 {
                 continue;
             }
             let p = normalize(add(center, add(scale(east, dx), scale(north, dy))));
-            depths.push(ELEV_MIN + map.level_at(p) / LEVELS_PER_M);
+            depths.push(elevation.min + map.level_at(p) * elevation.meters_per_level());
         }
     }
     depths.sort_by(f64::total_cmp);
@@ -761,13 +766,15 @@ impl PlateauPlan {
     /// below the ceiling.
     fn target(&self, p: V3) -> f64 {
         let world = self.get(WORLD_KM);
+        let elevation = self.elevation;
+        let per_m = 1.0 / elevation.meters_per_level();
         let mut level = self.get(FLOOR_LEVEL) + self.get(TOP_LEVEL);
         for (k, (m, km)) in RELIEF.into_iter().enumerate() {
             let n = noise3(scale(p, world / km), self.seed() ^ (SALT_RELIEF + k as u32));
-            level += LEVELS_PER_M * m * n[0];
+            level += per_m * m * n[0];
         }
-        let ceiling = (CEILING_M - ELEV_MIN) * LEVELS_PER_M;
-        smooth_min(level, ceiling, CEILING_ROUND_M * LEVELS_PER_M)
+        let ceiling = (CEILING_M - elevation.min) * per_m;
+        smooth_min(level, ceiling, CEILING_ROUND_M * per_m)
     }
 }
 
@@ -801,10 +808,16 @@ impl Heightmap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cube::meters_to_level;
     use crate::math::{angle, lonlat_to_dir};
 
     const N: usize = 1024;
+    /// The 16-bit steps of one meter in the default range.
+    const LEVELS_PER_M: f64 = 65535.0 / 12000.0;
+
+    fn test_level(m: f64) -> u16 {
+        Elevation::default().level(m)
+    }
+
     const FLOOR_M: f64 = -5000.0;
     const RADIUS: f64 = 0.08;
 
@@ -819,11 +832,11 @@ mod tests {
     }
 
     fn flat() -> Heightmap {
-        Heightmap::with_tile_size(N, 64, meters_to_level(FLOOR_M))
+        Heightmap::with_tile_size(N, 64, test_level(FLOOR_M))
     }
 
     fn meters(level: u16) -> f64 {
-        ELEV_MIN + f64::from(level) / LEVELS_PER_M
+        crate::cube::DEFAULT_ELEV_MIN + f64::from(level) / LEVELS_PER_M
     }
 
     fn line(from: (f64, f64), to: (f64, f64), count: usize) -> Vec<V3> {
@@ -908,7 +921,7 @@ mod tests {
         let step = 0.1 * FRAC_PI_2 / N as f64;
         let height = |d: f64| {
             let p = normalize(add(center, scale(dir, d)));
-            ELEV_MIN + map.level_at(p) / LEVELS_PER_M - FLOOR_M
+            crate::cube::DEFAULT_ELEV_MIN + map.level_at(p) / LEVELS_PER_M - FLOOR_M
         };
         let mut d = 0.3;
         while height(d) < 300.0 {
@@ -1085,13 +1098,12 @@ mod tests {
 #[cfg(test)]
 mod timing {
     use super::*;
-    use crate::cube::meters_to_level;
     use crate::math::lonlat_to_dir;
 
     #[test]
     #[ignore = "manual"]
     fn manual_time_of_a_plan() {
-        let map = Heightmap::new(10752, meters_to_level(-5000.0));
+        let map = Heightmap::new(10752, Elevation::default().level(-5000.0));
         let spec = Plateau {
             height_m: 4000.0,
             age_myr: 120.0,
