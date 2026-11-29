@@ -12869,10 +12869,10 @@ fn the_page_stays_in_place_when_the_dock_shows_and_hides() {
         let page = place(&h).rect;
         h.state_mut().pad.dock_mut().open(Panel::Pages);
         h.run_steps(3);
-        assert!(h.state().pad.dock_rect.is_some(), "{what}");
+        assert!(h.state().pad.dock_ui.rect.is_some(), "{what}");
         assert_eq!(place(&h).rect, page, "{what}");
         // The page is at the left of a dock of the default width.
-        let dock = h.state().pad.dock_rect.unwrap();
+        let dock = h.state().pad.dock_ui.rect.unwrap();
         assert_eq!(dock.width(), vale_app::ui::pad::panes::WIDTH, "{what}");
         assert!(page.right() < dock.left(), "{what}");
         // A wider dock does not move the page.
@@ -12880,7 +12880,7 @@ fn the_page_stays_in_place_when_the_dock_shows_and_hides() {
         h.run_steps(3);
         assert_eq!(place(&h).rect, page, "{what}");
         // The page pill is not below the dock.
-        let dock = h.state().pad.dock_rect.unwrap();
+        let dock = h.state().pad.dock_ui.rect.unwrap();
         if let Some(pill) = control(&h, OPEN_PAGES) {
             assert!(!dock.intersects(pill), "{what}");
         }

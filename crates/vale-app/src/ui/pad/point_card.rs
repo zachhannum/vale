@@ -59,7 +59,7 @@ pub fn show(
         .panel_bottom
         .min(keyboard_top(rects.screen) - POINT_ROOM);
     let most = (bottom - min.y).max(ROW);
-    let height = state.pad.heights.get(KEY).copied().unwrap_or(guess);
+    let height = state.pad.dock_ui.heights.get(KEY).copied().unwrap_or(guess);
     let rect = Rect::from_min_size(min, vec2(right - min.x, height.min(most)));
     let layer = state.new_feature.as_ref().map(|n| n.feature.layer);
     let name = layer
@@ -119,7 +119,11 @@ pub fn show(
                     select::new_point_body(ui, state, controls);
                 });
             });
-        state.pad.heights.insert(KEY, ROW + out.content_size.y);
+        state
+            .pad
+            .dock_ui
+            .heights
+            .insert(KEY, ROW + out.content_size.y);
     });
     // The sheet of the inspector goes down to its title row, so it does
     // not cover the globe after the card.

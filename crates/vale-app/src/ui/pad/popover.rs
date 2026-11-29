@@ -1,7 +1,7 @@
 //! A popover: a card under a control, which grows out of the control. A
 //! press outside the popover and its control closes it.
 
-use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, pos2, vec2};
+use eframe::egui::{self, Color32, Rect, Sense, pos2, vec2};
 
 use super::geometry::{self, Bands};
 use super::{theme, widgets};
@@ -50,8 +50,7 @@ fn floor(ctx: &egui::Context, screen: Rect) -> f32 {
         .map_or(screen.bottom(), |(_, y)| y.min(screen.bottom()))
 }
 
-/// The padding at the left and the right of the rows of a popover.
-pub const PAD: f32 = 16.0;
+pub use vale_shell::pad::widgets::{POPOVER_PAD as PAD, popover_divider as divider};
 
 /// The card of a popover in this frame or in the last frame. A press on it
 /// does not close the card of its control.
@@ -200,15 +199,6 @@ pub fn show(
             }
         });
     Shown { rect, closed }
-}
-
-/// A divider across the popover at the top of the next row.
-pub fn divider(ui: &egui::Ui) {
-    let y = ui.cursor().top();
-    let rect = ui.max_rect().expand2(vec2(PAD, 0.0));
-    let line = [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)];
-    ui.painter()
-        .line_segment(line, Stroke::new(1.0, theme::divider()));
 }
 
 #[cfg(test)]

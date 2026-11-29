@@ -1,8 +1,6 @@
 //! The iPad layout of the world workspace: a full-screen canvas with
 //! floating cards.
 
-use std::collections::HashMap;
-
 use eframe::egui::{self, Order, Rect, pos2, vec2};
 use vale_sphere::LonLat;
 use vale_store::{CollectionId, GeometryKind, ImageId, Layer, LayerId, LayerKind, MapId, RasterId};
@@ -366,7 +364,7 @@ const PICK_WIDTH: f32 = 320.0;
 pub use list::{HOLD_SLOP, HOLD_TIME};
 
 /// A panel that a button of the layout opens.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, clap::ValueEnum)]
 pub enum Panel {
     Brush,
     /// The snap settings, and the snap targets of the active layer.
@@ -476,16 +474,9 @@ pub struct PadState {
     pub docks: panes::Docks,
     /// The workspace of the dock that the methods of the panels use.
     pub workspace: Workspace,
-    /// What the dock does with a finger in the last frame.
-    pub dock_drag: Option<dock_ui::DockDrag>,
-    /// The dock in the last frame.
-    pub dock_rect: Option<Rect>,
-    /// The open menu of a tab.
-    pub pane_menu: Option<dock_ui::PaneMenu>,
-    /// The width of the dock at the start of a drag of the width handle,
-    /// and the width that the drag asks for, which can be below the
-    /// narrowest dock.
-    pub width_drag: Option<(f32, f32)>,
+    /// The dock on the screen: its drag, its place in the last frame, the
+    /// menu of a tab, and the heights of the pages.
+    pub dock_ui: dock_ui::DockUi<Panel>,
     /// The selection of the Atlas in the last frame.
     pub atlas_selection: Option<crate::ui::atlas::AtlasSelection>,
     /// The tab of the frame of the Atlas in the last frame.
@@ -609,10 +600,6 @@ pub struct PadState {
     /// The label and the icon of each brush cell in the last frame, by
     /// `ModeGroup::ALL`.
     pub brush_faces: [Option<(&'static str, Icon)>; 2],
-    /// The height of the contents of each panel, by the key of the panel.
-    heights: HashMap<&'static str, f32>,
-    /// The key of a page that opens at the top in the next frame.
-    scroll_top: Option<&'static str>,
     /// The Style section of the panel of a raster layer.
     pub style: raster::StyleState,
     /// The Style section of the panel of a vector layer.
@@ -2206,15 +2193,9 @@ pub(super) struct View {
     pub body: Option<Rows>,
 }
 
-/// What a tap on the button with this name does.
-pub(super) type ButtonAction = Box<dyn FnOnce(&mut AppState, &'static str)>;
-
-/// The icon buttons at the right of the back row of a page, with their
-/// names, and what a tap on one of them does.
-pub(super) struct PageButtons {
-    pub buttons: Vec<(&'static str, Icon)>,
-    pub act: ButtonAction,
-}
+/// The icon buttons of a page, with their names, and what a tap on one of
+/// them does.
+pub(super) type PageButtons = vale_shell::dock::PageButtons<AppState>;
 
 /// The parts of a page of a panel of the Atlas.
 pub(super) struct PageParts {
@@ -2247,44 +2228,34 @@ impl PageParts {
             panel,
             title: self.title,
             back: self.back,
-            subtitle: None,
+            summary: None,
             action: None,
             scroll: self.scroll,
-            layer: None,
-            page: None,
             buttons: None,
-            view: Some(View {
-                back: Some(Box::new(back)),
-                top: Some(Box::new(top)),
-                body: Some(Box::new(body)),
-            }),
+            page: HeadParts {
+                layer: None,
+                page: None,
+                view: Some(View {
+                    back: Some(Box::new(back)),
+                    top: Some(Box::new(top)),
+                    body: Some(Box::new(body)),
+                }),
+            },
         }
     }
 }
 
-/// The page of a panel that its pane shows, with the parts of its title.
-pub(super) struct Head {
-    /// The name of the page. The pane keeps the height of the page under
-    /// this name.
-    pub key: &'static str,
-    pub panel: Panel,
-    /// The title of the page.
-    pub title: String,
-    /// The name of the page that the back button opens. `None`: the page
-    /// is the first page of the panel.
-    pub back: Option<String>,
-    /// The action button: its name, its icon, and its state.
-    pub action: Option<(&'static str, Icon, bool)>,
-    pub scroll: egui::scroll_area::ScrollSource,
-    /// The text at the right of the title of a pane with one tab, such as
-    /// the name of the map of the selected frame.
-    pub subtitle: Option<String>,
+/// The page of a panel that its pane shows, with the parts of its header.
+/// The summary is the text at the right of the title of a pane with one
+/// tab, such as the name of the map of the selected frame.
+pub(super) type Head = vale_shell::dock::Head<AppState>;
+
+/// The parts of a page of a panel that the dock does not use.
+pub struct HeadParts {
     layer: Option<LayerRef>,
     page: Option<Page>,
-    /// The buttons of the back row.
-    pub buttons: Option<PageButtons>,
     /// The parts of a page of a panel of the Atlas.
-    pub view: Option<View>,
+    view: Option<View>,
 }
 
 /// Finds the page that a panel shows, and closes a page that is gone.
@@ -2530,7 +2501,7 @@ pub(super) fn panel_head(state: &mut AppState, panel: Panel) -> Head {
         }
         _ => list.then_some((ADD_LAYER, Icon::Plus, state.pad.add)),
     };
-    let subtitle = match panel {
+    let summary = match panel {
         Panel::Attributes => select::layer_name(state),
         _ => None,
     };
@@ -2583,13 +2554,15 @@ pub(super) fn panel_head(state: &mut AppState, panel: Panel) -> Head {
         panel,
         title: title.to_owned(),
         back: back.map(str::to_owned),
-        subtitle,
+        summary,
         action,
         scroll,
-        layer,
-        page,
         buttons,
-        view: None,
+        page: HeadParts {
+            layer,
+            page,
+            view: None,
+        },
     }
 }
 
@@ -2601,7 +2574,7 @@ pub(super) fn panel_title(
     back: bool,
     action: Option<&egui::Response>,
 ) {
-    let (panel, layer, page) = (head.panel, head.layer, head.page);
+    let (panel, layer, page) = (head.panel, head.page.layer, head.page.page);
     if panel == Panel::Toolbox {
         if back {
             toolbox::back(state);
@@ -2653,6 +2626,32 @@ pub(super) fn panel_title(
     }
 }
 
+/// The button of the collection popover in the header of the list of the
+/// layers, at the place that `slot` gives.
+pub(super) fn collections_button(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    controls: &mut Controls,
+    head: &Head,
+    slot: &mut dyn FnMut() -> Rect,
+) {
+    let list = head.panel == Panel::Layers && head.page.layer.is_none() && head.page.page.is_none();
+    let map_list = head.panel == Panel::Layers
+        && state.workspace == Workspace::Atlas
+        && atlas::layers_map(state).is_some();
+    if (list && state.workspace == Workspace::Globe) || map_list {
+        let at = slot();
+        let open = state.pad.collections_menu;
+        let name = collection::COLLECTION_MENU;
+        let icon = Icon::Collections;
+        if widgets::icon_button_at(ui, controls, at, name, icon, open, true).clicked() {
+            state.pad.collections_menu = !open;
+            state.pad.collection_list = list::ListState::default();
+        }
+        state.pad.collections_button = Some(at);
+    }
+}
+
 /// The collection popover of the map of the Layers tab in the Atlas
 /// workspace, while it is open.
 pub(super) fn map_collections(
@@ -2686,12 +2685,12 @@ pub(super) fn panel_top(
     controls: &mut Controls,
     head: &Head,
 ) {
-    if head.panel == Panel::Layers && head.page == Some(Page::Table) {
+    if head.panel == Panel::Layers && head.page.page == Some(Page::Table) {
         let size = ui.available_size();
         ui.allocate_ui(size, |ui| table::page(ui, state, controls));
     }
     if head.panel == Panel::Layers
-        && head.layer.is_none()
+        && head.page.layer.is_none()
         && state.pad.manage.page.is_none()
         && state.workspace == Workspace::Globe
     {
@@ -2711,7 +2710,7 @@ pub(super) fn panel_body(
     controls: &mut Controls,
     head: &Head,
 ) {
-    let (panel, layer, page) = (head.panel, head.layer, head.page);
+    let (panel, layer, page) = (head.panel, head.page.layer, head.page.page);
     if panel == Panel::Layers
         && page == Some(Page::Collections)
         && let Some(id) = layer.and_then(|l| layer_id(state, l))

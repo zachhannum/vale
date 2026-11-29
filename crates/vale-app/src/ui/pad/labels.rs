@@ -314,7 +314,7 @@ fn show_class(state: &mut AppState, frame: FrameId, layer: LayerId, i: usize) {
     state.atlas.label_page = None;
     state.atlas.label_weights = None;
     // The panels of all classes have one key.
-    state.pad.scroll_top = Some(CLASS_KEY);
+    state.pad.dock_ui.scroll_top = Some(CLASS_KEY);
     state.atlas.label_segment = ClassSegment::Text;
     state.atlas.label_color = None;
     state.atlas.position_list = ListState::default();

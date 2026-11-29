@@ -4,7 +4,8 @@ use eframe::egui::{self, CornerRadius, Pos2, Rangef, Rect, pos2, vec2};
 
 use crate::reserved::Regions;
 
-pub use vale_shell::pad::metrics::{PAD, TOUCH, WidthClass};
+pub use vale_shell::dock::edge_radius;
+pub use vale_shell::pad::metrics::{PAD, ROW, TOUCH, WidthClass};
 
 /// The space from a card to the edge of the screen.
 pub const MARGIN: f32 = 16.0;
@@ -12,8 +13,6 @@ pub const MARGIN: f32 = 16.0;
 pub const GAP: f32 = 12.0;
 /// The space between two panels in a row.
 pub const PANEL_GAP: f32 = 8.0;
-/// The height of the top row and of the title row of a panel.
-pub const ROW: f32 = TOUCH + 2.0 * PAD;
 /// The size of one cell of the tool strip.
 pub const CELL: (f32, f32) = (52.0, 52.0);
 /// The cells of the tool strip of the globe: Sculpt, Terrain, Draw, Select,
@@ -83,7 +82,7 @@ pub const DIVIDER_WIDTH: f32 = 9.0 + PAD;
 /// The space from the status bar to the top row.
 pub const TOP_GAP: f32 = 4.0;
 /// The width of the Panels menu, without the band at the right edge.
-pub const PANELS_MENU_WIDTH: f32 = 360.0;
+pub const PANELS_MENU_WIDTH: f32 = vale_shell::dock::menu::WIDTH;
 /// The space from a card to the folding region.
 pub const FOLD_GAP: f32 = 8.0;
 
@@ -692,31 +691,10 @@ pub fn popover_room(rects: &Rects, anchor: Rect) -> Rect {
     room.shrink(POPOVER_MARGIN)
 }
 
-/// The corners of a card that touches a side edge of the screen. Only the
-/// inner corners are round.
-pub fn edge_radius(rect: Rect, screen: Rect) -> CornerRadius {
-    let r = crate::ui::pad::theme::CARD_RADIUS as u8;
-    let left = if rect.left() <= screen.left() { 0 } else { r };
-    let right = if rect.right() >= screen.right() { 0 } else { r };
-    CornerRadius {
-        nw: left,
-        sw: left,
-        ne: right,
-        se: right,
-    }
-}
-
 /// The part of a card that holds its controls: a card that touches a side
 /// edge of the screen leaves out the band of the system at that edge.
 pub fn edge_content(rect: Rect, screen: Rect, bands: Bands) -> Rect {
-    let mut inner = rect;
-    if rect.left() <= screen.left() {
-        inner.min.x += bands.left;
-    }
-    if rect.right() >= screen.right() {
-        inner.max.x -= bands.right;
-    }
-    inner
+    vale_shell::dock::edge_content(rect, screen, bands.left, bands.right)
 }
 
 /// The height of a card that holds `cells` tool cells.
