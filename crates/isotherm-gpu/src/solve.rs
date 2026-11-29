@@ -527,7 +527,7 @@ impl GpuSolver {
 
     /// The state of the last solve. Blocks until the GPU is done.
     pub fn stats(&self, gpu: &Gpu) -> SolveStats {
-        let bytes = &gpu.read(&[(&self.state, 32)])[0];
+        let bytes = &gpu.read(&[(&self.state, 32)]).expect("the GPU reads back")[0];
         stats_of(bytes)
     }
 }

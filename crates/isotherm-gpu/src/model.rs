@@ -233,6 +233,8 @@ pub struct GpuModel {
     sums: wgpu::Buffer,
     /// The steps since the last readback.
     pending: u32,
+    /// The error of the GPU that ended the run.
+    failure: Option<String>,
     stats: SolveStats,
     gpu_bytes: u64,
 }
@@ -472,6 +474,7 @@ impl GpuModel {
             globals,
             sums,
             pending: 0,
+            failure: None,
             stats: SolveStats {
                 cycles: 0,
                 limit: 0.0,
@@ -599,11 +602,19 @@ impl GpuModel {
         }
         let n = self.count as usize;
         let gpu = &self.gpu;
-        let bytes = gpu.read(&[
+        let read = gpu.read(&[
             (&self.sums, n as u64 * 8),
             (&self.globals, 32 + 32 * 8),
             (self.solver.state(), 32),
         ]);
+        let bytes = match read {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.failure.get_or_insert(error);
+                self.pending = 0;
+                return false;
+            }
+        };
         let sums = f32s(&bytes[0]);
         let globals = f32s(&bytes[1]);
         let health = u32::from_le_bytes(bytes[1][16..20].try_into().expect("4 bytes"));
@@ -623,10 +634,16 @@ impl GpuModel {
         health == 0
     }
 
-    /// The state of the run, read back from the GPU.
+    /// The state of the run, read back from the GPU. Panics if the
+    /// readback fails. For tests.
     pub fn state(&self) -> State {
+        self.try_state().expect("the GPU reads back")
+    }
+
+    /// The state of the run, read back from the GPU.
+    pub fn try_state(&self) -> Result<State, String> {
         let n = self.count as usize;
-        let cells = f32s(&self.gpu.read(&[(&self.state, n as u64 * 32)])[0]);
+        let cells = f32s(&self.gpu.read(&[(&self.state, n as u64 * 32)])?[0]);
         let mut state = State {
             temperature: vec![0.0; n],
             ground: vec![0.0; n],
@@ -644,7 +661,7 @@ impl GpuModel {
                 state.snow[i * SNOW_BANDS + k] = f64::from(c[4 + k]);
             }
         }
-        state
+        Ok(state)
     }
 
     /// Replaces the state of the run, for tests that start the GPU and the
@@ -666,7 +683,12 @@ impl GpuModel {
     /// The diffusivity of each hemisphere in the last step, north first,
     /// in m²/s.
     pub fn diffusivity(&self) -> [f64; 2] {
-        let g = f32s(&self.gpu.read(&[(&self.globals, 16)])[0]);
+        let g = f32s(
+            &self
+                .gpu
+                .read(&[(&self.globals, 16)])
+                .expect("the GPU reads back")[0],
+        );
         [f64::from(g[2]), f64::from(g[3])]
     }
 }
@@ -717,6 +739,29 @@ impl Stepper for GpuModel {
     fn snapshot(&mut self) -> RunState {
         let month = self.ledger.month();
         self.read_back(month);
-        RunState::from_parts(self.face_size, &self.state(), &self.ledger)
+        let state = match self.try_state() {
+            Ok(state) => state,
+            Err(error) => {
+                // A failed run keeps its means. Its state does not matter,
+                // because it does not go on.
+                self.failure.get_or_insert(error);
+                let n = self.count as usize;
+                State {
+                    temperature: vec![0.0; n],
+                    ground: vec![0.0; n],
+                    ice: vec![0.0; n],
+                    ice_fraction: vec![0.0; n],
+                    snow: vec![0.0; n * SNOW_BANDS],
+                }
+            }
+        };
+        if self.failure.is_some() {
+            self.ledger.end = Some(RunEnd::Failed);
+        }
+        RunState::from_parts(self.face_size, &state, &self.ledger)
+    }
+
+    fn failure(&self) -> Option<String> {
+        self.failure.clone()
     }
 }

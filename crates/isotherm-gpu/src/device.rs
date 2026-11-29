@@ -1,7 +1,8 @@
 //! The wgpu device of the model, and the helpers that make its buffers and
 //! bind groups.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// A device and its queue for the compute shaders of the model.
 #[derive(Clone)]
@@ -9,7 +10,12 @@ pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub info: Arc<wgpu::AdapterInfo>,
+    /// The first error of the device, or the reason that it was lost.
+    error: Arc<Mutex<Option<String>>>,
 }
+
+/// The longest wait for the GPU in a readback.
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 impl Gpu {
     /// A device of its own, with no window. `software`: a CPU adapter is
@@ -47,11 +53,34 @@ impl Gpu {
             ..Default::default()
         }))
         .ok()?;
+        let error: Arc<Mutex<Option<String>>> = Arc::default();
+        let keep = |error: &Arc<Mutex<Option<String>>>, text: String| {
+            eprintln!("isotherm GPU: {text}");
+            let mut slot = error
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            slot.get_or_insert(text);
+        };
+        let first = error.clone();
+        device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| keep(&first, e.to_string())));
+        let lost = error.clone();
+        device.set_device_lost_callback(move |reason, message| {
+            keep(&lost, format!("The GPU was lost ({reason:?}). {message}"));
+        });
         Some(Gpu {
             device,
             queue,
             info: Arc::new(info),
+            error,
         })
+    }
+
+    /// The first error of the device, or the reason that it was lost.
+    pub fn error(&self) -> Option<String> {
+        self.error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// A storage buffer with `bytes`, at least 16 bytes long.
@@ -147,8 +176,12 @@ impl Gpu {
     }
 
     /// The bytes of the first `size` bytes of each buffer. Blocks until the
-    /// GPU is done.
-    pub fn read(&self, buffers: &[(&wgpu::Buffer, u64)]) -> Vec<Vec<u8>> {
+    /// GPU is done. `Err` if the device has an error, or if the readback
+    /// fails or takes longer than a minute.
+    pub fn read(&self, buffers: &[(&wgpu::Buffer, u64)]) -> Result<Vec<Vec<u8>>, String> {
+        if let Some(error) = self.error() {
+            return Err(error);
+        }
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let staging: Vec<wgpu::Buffer> = buffers
             .iter()
@@ -165,18 +198,27 @@ impl Gpu {
             })
             .collect();
         self.queue.submit([encoder.finish()]);
+        let (send, receive) = std::sync::mpsc::channel();
         for s in &staging {
-            s.map_async(wgpu::MapMode::Read, .., |result| {
-                result.expect("the readback buffer maps");
+            let send = send.clone();
+            s.map_async(wgpu::MapMode::Read, .., move |result| {
+                let _ = send.send(result.map_err(|e| e.to_string()));
             });
         }
+        drop(send);
         self.device
             .poll(wgpu::PollType::Wait {
                 submission_index: None,
-                timeout: None,
+                timeout: Some(READ_TIMEOUT),
             })
-            .expect("the GPU finishes");
-        staging
+            .map_err(|e| format!("The GPU did not finish: {e}"))?;
+        for result in receive.iter() {
+            result.map_err(|e| format!("The GPU readback failed: {e}"))?;
+        }
+        if let Some(error) = self.error() {
+            return Err(error);
+        }
+        Ok(staging
             .iter()
             .zip(buffers)
             .map(|(s, &(_, size))| {
@@ -185,12 +227,17 @@ impl Gpu {
                 s.unmap();
                 bytes
             })
-            .collect()
+            .collect())
     }
 
-    /// The f32 values of the first `count` floats of a buffer.
+    /// The f32 values of the first `count` floats of a buffer. Panics if
+    /// the readback fails. For tests.
     pub fn read_f32(&self, buffer: &wgpu::Buffer, count: usize) -> Vec<f32> {
-        f32s(&self.read(&[(buffer, (count * 4) as u64)])[0])
+        f32s(
+            &self
+                .read(&[(buffer, (count * 4) as u64)])
+                .expect("the GPU reads back")[0],
+        )
     }
 }
 

@@ -133,6 +133,36 @@ struct Report {
     ms_per_step: f64,
     year: Option<YearReport>,
     end: Option<RunEnd>,
+    /// Why a run that failed failed.
+    failure: Option<String>,
+}
+
+/// The reason of a run whose climate went out of range.
+pub const OUT_OF_RANGE: &str = "The climate of the run went out of range.";
+/// The reason of a run whose thread stopped with no message.
+pub const STOPPED: &str = "The run stopped unexpectedly.";
+
+/// The first line of `text`, at most 160 characters long, as a reason in
+/// the Run panel.
+fn reason(text: &str) -> String {
+    let line = text
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or(STOPPED)
+        .trim();
+    match line.char_indices().nth(160) {
+        Some((at, _)) => format!("{}…", &line[..at]),
+        None => line.to_owned(),
+    }
+}
+
+/// The message of a panic.
+fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_owned())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| STOPPED.to_owned())
 }
 
 enum Job {
@@ -167,13 +197,29 @@ enum Engine {
 }
 
 /// Runs up to `steps` steps, at most to the end of the month, and gives the
-/// report.
+/// report. A panic of the model ends the run with its message.
 fn advance(model: &mut dyn Stepper, steps: u64) -> Report {
     let start = Instant::now();
     let before = model.step_count();
     let per_month = u64::from(STEPS_PER_MONTH);
     let to_month_end = per_month - before % per_month;
-    let took = model.run(steps.min(to_month_end));
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        model.run(steps.min(to_month_end))
+    }));
+    let took = match ran {
+        Ok(took) => took,
+        Err(panic) => {
+            let text = panic_text(panic.as_ref());
+            eprintln!("isotherm run failed: {text}");
+            return Report {
+                step: before,
+                ms_per_step: 0.0,
+                year: None,
+                end: Some(RunEnd::Failed),
+                failure: Some(reason(&text)),
+            };
+        }
+    };
     let ms_per_step = start.elapsed().as_secs_f64() * 1000.0 / took.max(1) as f64;
     let per_year = u64::from(STEPS_PER_YEAR);
     let year_ended = model.step_count() / per_year != before / per_year;
@@ -182,11 +228,21 @@ fn advance(model: &mut dyn Stepper, steps: u64) -> Report {
         summary: model.years().last().copied(),
         maps: Maps::of(model.means(), end),
     });
+    let failure = (end == Some(RunEnd::Failed)).then(|| {
+        model.failure().map_or_else(
+            || OUT_OF_RANGE.to_owned(),
+            |text| {
+                eprintln!("isotherm run failed: {text}");
+                reason(&text)
+            },
+        )
+    });
     Report {
         step: model.step_count(),
         ms_per_step,
         year,
         end,
+        failure,
     }
 }
 
@@ -201,6 +257,8 @@ pub struct Simulation {
     /// The maps of a year that ended, until the app takes them.
     news: Option<Maps>,
     on_gpu: bool,
+    /// Why the run failed, once it failed.
+    failure: Option<String>,
     engine: Engine,
 }
 
@@ -260,6 +318,7 @@ impl Simulation {
             years: model.years().to_vec(),
             news,
             on_gpu,
+            failure: None,
             engine: Engine::Inline(model),
         };
         if threaded { sim.threaded() } else { sim }
@@ -342,6 +401,7 @@ impl Simulation {
                     Err(TryRecvError::Disconnected) => {
                         if running {
                             self.phase = Phase::Failed;
+                            self.failure.get_or_insert_with(|| STOPPED.to_owned());
                         }
                         break;
                     }
@@ -368,9 +428,19 @@ impl Simulation {
         }
         match report.end {
             Some(RunEnd::Stable) => self.phase = Phase::Stable,
-            Some(RunEnd::Failed) => self.phase = Phase::Failed,
+            Some(RunEnd::Failed) => {
+                self.phase = Phase::Failed;
+                self.failure = Some(report.failure.unwrap_or_else(|| OUT_OF_RANGE.to_owned()));
+            }
             None => {}
         }
+    }
+
+    /// Why the run failed, once it failed.
+    pub fn failure(&self) -> Option<&str> {
+        self.failure
+            .as_deref()
+            .filter(|_| self.phase == Phase::Failed)
     }
 
     /// Runs up to `steps` steps, or to the end of the run, and waits for
@@ -398,7 +468,10 @@ impl Simulation {
             };
             match report {
                 Some(report) => self.take_report(report),
-                None => self.phase = Phase::Failed,
+                None => {
+                    self.phase = Phase::Failed;
+                    self.failure.get_or_insert_with(|| STOPPED.to_owned());
+                }
             }
         }
         if self.phase == Phase::Running {
@@ -614,6 +687,86 @@ mod tests {
 
     fn world() -> World {
         World::flat("Sim", Planet::earth(), 8)
+    }
+
+    /// A run that fails in its first step: by a panic, by an error of its
+    /// device, or by a climate out of range.
+    struct Faulty {
+        kind: u8,
+        means: isotherm_fields::Means,
+        end: Option<RunEnd>,
+    }
+
+    impl Stepper for Faulty {
+        fn run(&mut self, _steps: u64) -> u64 {
+            if self.kind == 0 {
+                panic!("the buffer does not map\nmore detail");
+            }
+            self.end = Some(RunEnd::Failed);
+            1
+        }
+        fn end(&self) -> Option<RunEnd> {
+            self.end
+        }
+        fn years(&self) -> &[YearSummary] {
+            &[]
+        }
+        fn means(&self) -> &isotherm_fields::Means {
+            &self.means
+        }
+        fn step_count(&self) -> u64 {
+            0
+        }
+        fn face_size(&self) -> usize {
+            2
+        }
+        fn settings_key(&self) -> u64 {
+            0
+        }
+        fn set_settings_key(&mut self, _key: u64) {}
+        fn iterations(&self) -> usize {
+            0
+        }
+        fn snapshot(&mut self) -> RunState {
+            unreachable!()
+        }
+        fn failure(&self) -> Option<String> {
+            (self.kind == 1).then(|| "The GPU was lost (Unknown). Ended".to_owned())
+        }
+    }
+
+    fn faulty(kind: u8, threaded: bool) -> Simulation {
+        let model = Faulty {
+            kind,
+            means: isotherm_fields::Means::new(2, &isotherm_fields::Output::ALL),
+            end: None,
+        };
+        Simulation::with_model(Box::new(model), kind == 1, threaded)
+    }
+
+    #[test]
+    fn a_failed_run_gives_its_reason() {
+        let cases = [
+            (0, "the buffer does not map"),
+            (1, "The GPU was lost (Unknown). Ended"),
+            (2, OUT_OF_RANGE),
+        ];
+        for threaded in [false, true] {
+            for (kind, reason) in cases {
+                let mut sim = faulty(kind, threaded);
+                assert_eq!(sim.failure(), None);
+                sim.run_steps(30);
+                assert_eq!(sim.phase(), Phase::Failed, "{kind} {threaded}");
+                assert_eq!(sim.failure(), Some(reason), "{kind} {threaded}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_reason_is_one_short_line() {
+        assert_eq!(reason("\n  first line \nsecond"), "first line");
+        assert_eq!(reason(&"x".repeat(300)).chars().count(), 161);
+        assert_eq!(reason(""), STOPPED);
     }
 
     #[test]

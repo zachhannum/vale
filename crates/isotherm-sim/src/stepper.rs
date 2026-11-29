@@ -23,6 +23,10 @@ pub trait Stepper: Send {
     /// The iterations of the last linear solve.
     fn iterations(&self) -> usize;
     fn snapshot(&mut self) -> RunState;
+    /// The error of the device that ended the run, if one did.
+    fn failure(&self) -> Option<String> {
+        None
+    }
 }
 
 impl Stepper for Model {
