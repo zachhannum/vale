@@ -631,16 +631,20 @@ impl<'a> Number<'a> {
     /// Adds the number as a stepper in a row of a panel: the label, and one
     /// control with the minus button, the value, and the plus button. A
     /// button that you hold repeats. Returns the new value when the user
-    /// changes it.
+    /// changes it. A label that does not fit beside the control wraps, and
+    /// the row grows to hold it.
     pub fn stepper(self, ui: &mut egui::Ui, controls: &mut Controls) -> Option<f64> {
         let enabled = self.enabled;
-        let size = vec2(ui.available_width(), PANEL_ROW);
-        let (row, _) = ui.allocate_exact_size(size, Sense::hover());
-        let y = row.center().y;
         let text = fade(theme::TEXT, enabled);
-        let at = pos2(row.left(), y);
+        let width = ui.available_width();
+        let room = (width - 2.0 * TOUCH - VALUE_WIDTH - GAP).max(TOUCH);
+        let label = ui.fonts_mut(|f| f.layout(self.label.to_owned(), theme::body(), text, room));
+        let height = PANEL_ROW.max(label.size().y + PANEL_ROW - HEIGHT);
+        let (row, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        let y = row.center().y;
         let painter = ui.painter();
-        painter.text(at, Align2::LEFT_CENTER, self.label, theme::body(), text);
+        let at = pos2(row.left(), y - label.size().y / 2.0);
+        painter.galley(at, label, text);
         let whole = Rect::from_min_max(
             pos2(row.right() - 2.0 * TOUCH - VALUE_WIDTH, y - HEIGHT / 2.0),
             pos2(row.right(), y + HEIGHT / 2.0),
