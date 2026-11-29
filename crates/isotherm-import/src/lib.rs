@@ -43,6 +43,8 @@ pub enum Samples {
         width: usize,
         height: usize,
         levels: Vec<u16>,
+        /// The bit depth of a sample in the file: 8 or 16.
+        bits: u8,
     },
     /// Heights in meters. Level 0 is `low_m`, and level 65,535 is `high_m`.
     Meters {
@@ -59,6 +61,14 @@ impl Samples {
     /// does not apply.
     pub fn has_units(&self) -> bool {
         matches!(self, Samples::Meters { .. })
+    }
+
+    /// The bit depth of grey levels, or `None` for heights in meters.
+    pub fn bits(&self) -> Option<u8> {
+        match self {
+            Samples::Levels { bits, .. } => Some(*bits),
+            Samples::Meters { .. } => None,
+        }
     }
 
     pub fn width(&self) -> usize {
@@ -102,6 +112,7 @@ pub fn to_terrain(
             width,
             height,
             levels,
+            ..
         } => {
             let Scale { black_m, white_m } = scale;
             if !(black_m.is_finite() && white_m.is_finite()) {
@@ -162,6 +173,7 @@ mod tests {
             width: 2,
             height: 1,
             levels: vec![0, 65535],
+            bits: 16,
         };
         let scale = Scale {
             black_m: 100.0,

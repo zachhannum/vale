@@ -374,6 +374,7 @@ fn stretch_signed_16(samples: Samples) -> Samples {
         width,
         height,
         levels,
+        ..
     } = samples
     else {
         return samples;

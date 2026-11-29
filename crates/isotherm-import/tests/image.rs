@@ -65,6 +65,7 @@ fn an_8_bit_grey_png_spans_black_to_white() {
     );
     let samples = read_image("grey", &bytes).unwrap();
     assert!(!samples.has_units());
+    assert_eq!(samples.bits(), Some(8));
     let terrain = to_terrain(&samples, Scale::default(), 16).unwrap();
     assert_eq!(terrain.heights.face_size(), 16);
     assert_eq!(
@@ -78,6 +79,8 @@ fn an_8_bit_grey_png_spans_black_to_white() {
 #[test]
 fn a_16_bit_grey_png_keeps_its_levels() {
     let levels = halves(64, 32, 32768 + 1000, 32768 - 3000);
+    let samples = read_image("grey", &png16(64, 32, &levels)).unwrap();
+    assert_eq!(samples.bits(), Some(16));
     let terrain = read_heightmap("grey", &png16(64, 32, &levels), Scale::SIGNED_16, 16).unwrap();
     assert_eq!(terrain.heights.sample(NORTH), 32768 + 1000);
     assert_eq!(meters(&terrain, NORTH), 1000.0);
@@ -114,7 +117,8 @@ fn a_16_bit_tiff_keeps_its_levels() {
         Samples::Levels {
             width: 64,
             height: 32,
-            levels
+            levels,
+            bits: 16,
         }
     );
     let terrain = to_terrain(&samples, Scale::default(), 8).unwrap();
@@ -132,6 +136,7 @@ fn a_float_geotiff_gives_meters() {
         .unwrap();
     let samples = read_image("float", out.get_ref()).unwrap();
     assert!(samples.has_units());
+    assert_eq!(samples.bits(), None);
     // The scale does not apply to heights in meters.
     let terrain = to_terrain(&samples, Scale::default(), 16).unwrap();
     assert_eq!((terrain.low_m, terrain.high_m), (-4200.0, 2500.5));
