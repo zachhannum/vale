@@ -23,14 +23,18 @@ pub const FIXED_BUDGET: u64 = 1 << 30;
 /// seconds.
 pub const YEAR_LIMIT_S: f64 = 60.0;
 
-/// The factor of the time of a step for each doubling of the face size.
-pub const GROWTH: f64 = 5.0;
+/// The time of a step at each face size of [`QUALITIES`], relative to 32,
+/// as a desktop CPU measures it.
+pub const STEP_FACTORS: [f64; 4] = [1.0, 4.7, 25.3, 140.4];
 
 /// The time of a model year at face size `n`, in seconds, from the time of
 /// a step at 32 in milliseconds.
 pub fn year_seconds(ms_per_step_32: f64, face_size: usize) -> f64 {
-    let doublings = (face_size as f64 / 32.0).log2();
-    ms_per_step_32 * GROWTH.powf(doublings) * f64::from(STEPS_PER_YEAR) / 1000.0
+    let factor = QUALITIES
+        .iter()
+        .position(|&n| n == face_size)
+        .map_or(f64::INFINITY, |i| STEP_FACTORS[i]);
+    ms_per_step_32 * factor * f64::from(STEPS_PER_YEAR) / 1000.0
 }
 
 /// The time of a step at 32 on this device, in milliseconds: the mean of a
@@ -122,8 +126,8 @@ mod tests {
 
     #[test]
     fn the_quality_setting_offers_the_grids_that_run_a_year_in_a_minute() {
-        // 4 ms per step: a year takes 1.4 s at 32, 7.2 s at 64, 36 s at 128,
-        // and 180 s at 256.
+        // 4 ms per step: a year takes 1.4 s at 32, 6.8 s at 64, 36 s at 128,
+        // and 202 s at 256.
         let all = Some(u64::MAX);
         assert_eq!(qualities(all, Some(4.0)), vec![32, 64, 128]);
         assert_eq!(qualities(all, Some(1.0)), QUALITIES.to_vec());
@@ -132,7 +136,7 @@ mod tests {
         // The memory still limits the grids of a fast device.
         assert_eq!(qualities(Some(0), Some(0.1)), vec![32]);
         assert!((year_seconds(4.0, 32) - 1.44).abs() < 1e-9);
-        assert!((year_seconds(4.0, 128) - 36.0).abs() < 1e-9);
+        assert!((year_seconds(4.0, 128) - 36.432).abs() < 1e-9);
         assert_eq!(default_quality(&qualities(None, None)), 32);
     }
 

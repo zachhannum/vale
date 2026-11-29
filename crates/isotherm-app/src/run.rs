@@ -1,5 +1,5 @@
 //! A run of the climate model: inline for tests, or on a worker thread that
-//! steps one model month at a time while the run goes on. The state of the
+//! steps while the run goes on. The state of the
 //! run, the capsule that shows it, and the maps that the globe shows.
 
 use std::path::PathBuf;
@@ -280,7 +280,7 @@ impl Simulation {
         }
     }
 
-    /// Pauses a running run. A worker ends its month first.
+    /// Pauses a running run. A worker ends its step first.
     pub fn pause(&mut self) {
         if self.phase != Phase::Running {
             return;
@@ -396,7 +396,7 @@ impl Simulation {
         self.news.take()
     }
 
-    /// The state of the run. Waits for the month of a worker to end.
+    /// The state of the run. Waits for the step of a worker to end.
     pub fn snapshot(&mut self) -> Result<RunState, String> {
         let lost = || "The model stopped.".to_owned();
         let worker = match &mut self.engine {
@@ -502,8 +502,9 @@ fn send(worker: &Worker, job: Job) -> bool {
         .is_some_and(|jobs| jobs.send(job).is_ok())
 }
 
-/// The thread of a run. While the run goes on, it steps one month at a time
-/// and reads its jobs between the months. It stops at the end of the run.
+/// The thread of a run. While the run goes on, it steps with no wait, reads
+/// its jobs between two steps, and sends a report at the end of each month.
+/// It stops at the end of the run.
 fn spawn(mut model: Model) -> Worker {
     let (jobs, inbox) = mpsc::channel::<Job>();
     let (outbox, replies) = mpsc::channel();
@@ -511,6 +512,10 @@ fn spawn(mut model: Model) -> Worker {
         .name("isotherm-model".to_owned())
         .spawn(move || {
             let mut resumed = false;
+            // The report of the last step, before the month ends, and the
+            // time of the steps of the month so far.
+            let mut pending: Option<Report> = None;
+            let (mut month_ms, mut month_steps) = (0.0, 0u32);
             loop {
                 let job = if resumed {
                     match inbox.try_recv() {
@@ -524,25 +529,39 @@ fn spawn(mut model: Model) -> Worker {
                         Err(_) => break,
                     }
                 };
-                let reply = match job {
-                    Some(Job::Resume) => {
-                        resumed = model.end().is_none();
-                        continue;
-                    }
-                    Some(Job::Pause) => {
-                        resumed = false;
-                        continue;
-                    }
-                    Some(Job::Snapshot) => Reply::Snapshot(Box::new(model.snapshot())),
+                let mut replies = Vec::new();
+                match job {
+                    Some(Job::Resume) => resumed = model.end().is_none(),
+                    Some(Job::Pause) => resumed = false,
+                    Some(Job::Snapshot) => {}
                     None => {
-                        let report = advance(&mut model, INLINE_STEPS);
+                        let report = advance(&mut model, 1);
+                        month_ms += report.ms_per_step;
+                        month_steps += 1;
                         if report.end.is_some() {
                             resumed = false;
                         }
-                        Reply::Report(report)
+                        pending = Some(report);
                     }
+                }
+                // A month that ends, a pause, or a snapshot sends the
+                // report of the steps so far.
+                let send_report = match job {
+                    None => pending.as_ref().is_some_and(|r| {
+                        r.end.is_some() || r.step.is_multiple_of(u64::from(STEPS_PER_MONTH))
+                    }),
+                    Some(Job::Resume) => false,
+                    Some(Job::Pause | Job::Snapshot) => true,
                 };
-                if outbox.send(reply).is_err() {
+                if send_report && let Some(mut report) = pending.take() {
+                    report.ms_per_step = month_ms / f64::from(month_steps);
+                    (month_ms, month_steps) = (0.0, 0);
+                    replies.push(Reply::Report(report));
+                }
+                if matches!(job, Some(Job::Snapshot)) {
+                    replies.push(Reply::Snapshot(Box::new(model.snapshot())));
+                }
+                if replies.into_iter().any(|reply| outbox.send(reply).is_err()) {
                     break;
                 }
             }
@@ -576,11 +595,10 @@ mod tests {
         }
         worker.pause();
         let b = worker.snapshot().unwrap();
+        assert_eq!(worker.step_count(), b.step);
+        // The worker can pause in the middle of a month.
         let mut inline = Simulation::new(&world, 4, 7, false);
-        inline.resume();
-        while inline.step_count() < b.step {
-            inline.frame();
-        }
+        inline.run_steps(b.step);
         assert_eq!(inline.snapshot().unwrap(), b);
         assert_eq!(b.settings_key, 7);
     }
