@@ -114,7 +114,7 @@ OLR = σ T⁴ / (1 + 3τ/4)
 τ = (p_s / p_0)^n (τ_0 + k_CO2 ln(c_CO2 / c_CO2,0) + k_CH4 (sqrt(c_CH4) − sqrt(c_CH4,0)) + k_H2O ln(1 + q / q_ref))
 ```
 
-`p_s` is the surface pressure. The exponent `n` is between 1 and 2, because pressure broadening makes the lines wider. The terms in CO2 and CH4 follow the forms of the radiative forcing of Myhre et al. (1998). The term in water vapor uses the specific humidity `q` at the surface temperature of the cell, so the water vapor feedback follows. The forcing of water vapor grows with the logarithm of `q`, as the forcing of CO2 does, so the feedback stays near 1.6 W/m² per K over the temperatures of the Earth.
+`p_s` is the surface pressure. Pressure broadening makes the lines wider, so the optical depth grows faster than the mass of the air. Robinson and Catling (2012), Eq. 6, p. 3, give `n = 2` for a well-mixed gas with pressure-broadened lines, and `n = 1` only where the opacity does not depend on the pressure. The model uses `n = 2`. The terms in CO2 and CH4 follow the forms of the radiative forcing of Myhre et al. (1998). The term in water vapor uses the specific humidity `q` at the surface temperature of the cell, so the water vapor feedback follows. The forcing of water vapor grows with the logarithm of `q`, as the forcing of CO2 does, so the feedback stays near 1.6 W/m² per K over the temperatures of the Earth.
 
 A change of `τ` of 1 changes the OLR of the Earth by about 110 W/m², so `k_CO2 = 5.35 / 110` and `k_CH4 = 1.14 / 110`, from the coefficients of Myhre et al. The values `τ_0 = 0.276`, `k_H2O = 0.25`, and `q_ref = 0.001` give `τ = 0.84` and an OLR of 239 W/m² at 288 K.
 
@@ -137,7 +137,7 @@ C_g = ρ_s c_s H_soil
 C_a = p_s c_p / g
 ```
 
-The slab ocean has a mixed layer of fixed depth `H_mix`, 50 m in the Earth preset. The ground has a thin layer, 2 m in the Earth preset. Open water adds `C_ocean` to the heat capacity of its air column.
+The slab ocean has a mixed layer of fixed depth `H_mix`, 50 m in the Earth preset, the depth of the slab ocean of the Earth-like model of Popp and Eggl (2017), p. 10. The ground has a layer of 2 m with a heat capacity of 2.1 × 10⁶ J/(m³ K). Allen et al. (1998), chapter 3, Eqs. 41 to 43, give that heat capacity and a depth of 2 m or more for the soil that follows the monthly change of the temperature. Open water adds `C_ocean` to the heat capacity of its air column.
 
 The ground and the air exchange heat by the bulk formula of the surface layer, and by the infrared of the section "Gray atmosphere".
 
@@ -188,7 +188,7 @@ q_s(T) = 0.622 e_s(T) / p_s
 e_s(T) = 611.2 exp(17.67 (T − 273.15) / (T − 29.65))
 ```
 
-`RH` is 0.8 in tier 1. The formula of `e_s` is the formula of Bolton (1980), in Pa. The diffusivity scales with the pressure, the heat capacity of the air, the molar mass, and the rotation rate.
+`RH` is 0.8 in tier 1, as in the diffusive model of Armour et al. (2019), p. 4 of their revised manuscript, after Hwang and Frierson (2010). The formula of `e_s` is the formula of Bolton (1980), in Pa. The diffusivity scales with the pressure, the heat capacity of the air, the molar mass, and the rotation rate.
 
 ```
 D = D_0 (p_s / p_0) (c_p / c_p,0) (m_0 / m)² (Ω_0 / Ω)²
@@ -290,13 +290,13 @@ Each constant of tier 1 has a source, is a physical constant, or is tuned. The v
 | Density and conductivity of snow on sea ice | 330 kg/m³, 0.31 W/(m K) | Briegleb et al. (2004), p. 65 |
 | Depth of snow that covers half of the floes | 0.02 m | Briegleb et al. (2004), Eq. 34, p. 20 |
 | Freezing point of sea water `T_f` | 271.35 K | Physical constant |
-| Depth of the mixed layer `H_mix` | 50 m | No checked source |
-| Heat capacity of the ground `ρ_s c_s H_soil` | 2.4 × 10⁶ J/(m³ K) × 2 m | No checked source |
+| Depth of the mixed layer `H_mix` | 50 m | Popp and Eggl (2017), p. 10 |
+| Heat capacity of the ground `ρ_s c_s H_soil` | 2.1 × 10⁶ J/(m³ K) × 2 m | Allen et al. (1998), chapter 3, Eqs. 41 to 43 |
 | Smallest thickness in the conduction through ice | 0.05 m | Numerical limit, so that thin ice does not conduct without bound |
-| Relative humidity `RH` | 0.8 | No checked source |
+| Relative humidity `RH` | 0.8 | Armour et al. (2019), p. 4 of the revised manuscript |
 | `τ_0`, `k_H2O`, `q_ref` | 0.276, 0.25, 0.001 | Tuned to an OLR of 239 W/m² at 288 K |
 | `k_CO2`, `k_CH4` | 5.35 / 110, 1.14 / 110 | Myhre et al. (1998) |
-| Exponent of the pressure `n` | 1 | No checked source |
+| Exponent of the pressure `n` | 2 | Robinson and Catling (2012), Eq. 6, p. 3 |
 | `D_0`, `G_0` | 0.88 × 10⁶ m²/s, 6.3 × 10⁻⁶ K/m | Tuned to the checks of the Earth preset |
 | Exponent of the gradient in `D` | 2.6 | Tuned to the energy budget of the north polar cap of Serreze et al. (2007) |
 | Largest factor of `D` from a slow rotation | 100 | Numerical limit |
@@ -539,6 +539,10 @@ Adler, R. F., Sapiano, M. R. P., Huffman, G. J., Wang, J.-J., Gu, G., Bolvin, D.
 
 Adler, R., Wang, J.-J., Sapiano, M., Huffman, G., Chiu, L., Xie, P.-P., Ferraro, R., Schneider, U., Becker, A., Bolvin, D., Nelkin, E., Gu, G., & NOAA CDR Program. (2017). Global Precipitation Climatology Project (GPCP) Climate Data Record (CDR), Version 2.3 (Monthly). NOAA National Centers for Environmental Information. https://doi.org/10.7289/V56971M6
 
+Allen, R. G., Pereira, L. S., Raes, D., & Smith, M. (1998). Crop evapotranspiration: Guidelines for computing crop water requirements (FAO Irrigation and Drainage Paper 56). Food and Agriculture Organization of the United Nations. https://www.fao.org/3/X0490E/x0490e00.htm
+
+Armour, K. C., Siler, N., Donohoe, A., & Roe, G. H. (2019). Meridional atmospheric heat transport constrained by energetics and mediated by large-scale diffusion. Journal of Climate, 32(12), 3655–3680. https://doi.org/10.1175/JCLI-D-18-0563.1. The model uses the revised manuscript of January 2019: https://eartharxiv.org/repository/object/1237/download/2843/
+
 Barth, T. J., & Jespersen, D. C. (1989). The design and application of upwind schemes on unstructured meshes. AIAA Paper 89-0366. https://doi.org/10.2514/6.1989-366
 
 Beck, H. E., McVicar, T. R., Vergopolan, N., Berg, A., Lutsko, N. J., Dufour, A., Zeng, Z., Jiang, X., van Dijk, A. I. J. M., & Miralles, D. G. (2023). High-resolution (1 km) Köppen-Geiger maps for 1901–2099 based on constrained CMIP6 projections. Scientific Data, 10, 724. https://doi.org/10.1038/s41597-023-02549-6
@@ -627,6 +631,8 @@ Pierrehumbert, R. T. (2010). Principles of Planetary Climate. Cambridge Universi
 
 Pierrehumbert, R. T. (2011). A palette of climates for Gliese 581g. The Astrophysical Journal Letters, 726(1), L8. https://doi.org/10.1088/2041-8205/726/1/l8
 
+Popp, M., & Eggl, S. (2017). Climate variations on Earth-like circumbinary planets. Nature Communications, 8, 14957. https://doi.org/10.1038/ncomms14957
+
 Rabatel, A., et al. (2013). Current state of glaciers in the tropical Andes: a multi-century perspective on glacier evolution and climate change. The Cryosphere, 7, 81–102. https://doi.org/10.5194/tc-7-81-2013
 
 Räisänen, P., et al. (2014). Evaluation of North Eurasian snow-off dates in the ECHAM5.4 atmospheric general circulation model. Geoscientific Model Development, 7, 3037–3057. https://doi.org/10.5194/gmd-7-3037-2014
@@ -634,6 +640,8 @@ Räisänen, P., et al. (2014). Evaluation of North Eurasian snow-off dates in th
 Rančić, M., Purser, R. J., & Mesinger, F. (1996). A global shallow-water model using an expanded spherical cube: Gnomonic versus conformal coordinates. Quarterly Journal of the Royal Meteorological Society, 122(532), 959–982. https://doi.org/10.1002/qj.49712253209
 
 Reeh, N. (1991). Parameterization of melt rate and surface temperature on the Greenland ice sheet. Polarforschung, 59(3), 113–128. https://doi.org/10.2312/polarforschung.59.3.113
+
+Robinson, T. D., & Catling, D. C. (2012). An analytic radiative-convective model for planetary atmospheres. The Astrophysical Journal, 757(1), 104. https://doi.org/10.1088/0004-637X/757/1/104
 
 Roe, G. H. (2005). Orographic precipitation. Annual Review of Earth and Planetary Sciences, 33, 645–671. https://doi.org/10.1146/annurev.earth.33.092203.122541
 
