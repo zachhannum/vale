@@ -1,13 +1,11 @@
-//! The Explore workspace with no GPU: the month, the contours, the legend,
+//! The result with no GPU: the month, the contours, the legend,
 //! and the readout.
 
 mod zonal;
 
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
-use isotherm_app::app::{
-    CONTOURS, ICE_COVER, IsothermApp, Layout, MONTH, RUN_HINT, TEMPERATURE, Workspace,
-};
+use isotherm_app::app::{CONTOURS, ICE_COVER, IsothermApp, Layout, MONTH, RUN_HINT, TEMPERATURE};
 use isotherm_app::explore::{self, Layer, READOUT};
 use isotherm_app::headless::harness_with;
 use isotherm_fields::{Means, Output, Period};
@@ -18,7 +16,6 @@ type H = egui_kittest::Harness<'static, IsothermApp>;
 
 fn explore(size: (f32, f32), means: Option<Means>) -> H {
     let mut app = IsothermApp::sample(Layout::Pad).expect("the sample world reads");
-    app.workspace = Workspace::Explore;
     app.set_means(means);
     let mut h = harness_with(size, app);
     h.run_steps(3);
@@ -163,12 +160,16 @@ fn the_phone_sheet_holds_the_explore_rows() {
 }
 
 #[test]
-fn another_workspace_hides_the_overlay() {
+fn the_overlay_stays_while_a_card_opens() {
     let mut h = explore((1194.0, 834.0), Some(zonal_means()));
     assert!(h.state().globe.overlay().is_some());
     h.get_by_label("Terrain").click();
     h.run_steps(2);
-    assert!(h.state().globe.overlay().is_none());
+    assert_eq!(
+        h.state().open_section,
+        Some(isotherm_app::settings::Section::Terrain)
+    );
+    assert!(h.state().globe.overlay().is_some());
 }
 
 /// The texts that the last frame painted.

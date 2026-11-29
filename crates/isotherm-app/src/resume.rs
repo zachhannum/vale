@@ -6,13 +6,11 @@ use vale_globe::view::{self, GlobeView};
 use vale_shell::resume::{Lines, ResumeView, numbers};
 use vale_sphere::{Point, ProjectionSpec};
 
-use crate::app::Workspace;
 use crate::globe::WorldView;
 
 /// The view of the open world.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct View {
-    pub workspace: Workspace,
     pub world_view: WorldView,
     pub globe: GlobeView,
     /// The projection of the flat view.
@@ -33,10 +31,6 @@ impl ResumeView for View {
         };
         let rot: Vec<f64> = self.globe.rot.0.iter().flatten().copied().collect();
         let center = self.flat_center;
-        lines.push(format!(
-            "workspace {}",
-            self.workspace.name().to_lowercase()
-        ));
         lines.push(format!("world_view {world_view}"));
         lines.push(format!("globe_rot {}", numbers(&rot)));
         lines.push(format!("globe_zoom {}", self.globe.zoom));
@@ -47,10 +41,6 @@ impl ResumeView for View {
 
     fn parse(lines: &Lines) -> Option<View> {
         let value = |key: &str| lines.value(key);
-        let workspace = value("workspace")?;
-        let workspace = Workspace::ALL
-            .into_iter()
-            .find(|w| w.name().eq_ignore_ascii_case(workspace))?;
         let world_view = match value("world_view")? {
             "globe" => WorldView::Globe,
             "flat" => WorldView::Flat,
@@ -63,7 +53,6 @@ impl ResumeView for View {
         let flat_center = lines.floats("flat_center", 2)?;
         let flat_zoom = lines.floats("flat_zoom", 1)?[0];
         is_rotation(&rot).then_some(View {
-            workspace,
             world_view,
             globe: GlobeView {
                 rot,
@@ -96,7 +85,6 @@ pub(crate) mod tests {
         let mut globe = GlobeView::centered(-71.3, 42.125);
         globe.zoom = 3.7;
         View {
-            workspace: Workspace::Planet,
             world_view: WorldView::Flat,
             globe,
             flat_spec: ProjectionSpec::new(ProjectionKind::Mercator, 12.5, 0.0),
@@ -117,7 +105,6 @@ pub(crate) mod tests {
         let back = Resume::read(dir.path()).unwrap();
         assert_eq!(back.project, resume.project);
         let got = back.view.unwrap();
-        assert_eq!(got.workspace, Workspace::Planet);
         assert_eq!(got.world_view, WorldView::Flat);
         assert_eq!(got.flat_center, Point::new(0.3, -0.1));
         assert_eq!(got.flat_zoom, 2.25);
@@ -133,6 +120,18 @@ pub(crate) mod tests {
             assert!((a - b).abs() < 1e-12);
         }
         assert_eq!(got.flat_spec.kind, ProjectionKind::Mercator);
+    }
+
+    #[test]
+    fn a_file_of_an_older_version_with_a_workspace_line_still_reads() {
+        let text = Resume {
+            project: Some(PathBuf::from("/w.gpkg")),
+            view: Some(view()),
+        }
+        .text();
+        assert!(!text.contains("workspace"));
+        let old = text.replacen("world_view", "workspace planet\nworld_view", 1);
+        assert_eq!(Resume::parse(&old).view, Some(view()));
     }
 
     #[test]

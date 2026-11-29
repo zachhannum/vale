@@ -6,8 +6,9 @@ use clap::Parser;
 use eframe::egui;
 use vale_sphere::{ProjectionKind, ProjectionSpec};
 
-use crate::app::{Layout, Workspace};
+use crate::app::Layout;
 use crate::globe::WorldView;
+use crate::settings::Section;
 
 #[derive(Parser, Clone, Debug)]
 #[command(
@@ -19,9 +20,9 @@ pub struct Args {
     /// Open this world file.
     #[arg(long, value_name = "FILE")]
     pub project: Option<PathBuf>,
-    /// The workspace that the app opens.
-    #[arg(long, value_enum, default_value_t = Workspace::Explore)]
-    pub workspace: Workspace,
+    /// The section whose card opens.
+    #[arg(long, value_enum, value_name = "NAME")]
+    pub section: Option<Section>,
     /// The arrangement of the controls. The default is pad on iOS and
     /// desktop elsewhere.
     #[arg(long, value_enum)]
@@ -57,7 +58,7 @@ pub struct Args {
 /// The detent of the bottom sheet of a compact screen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum SheetDetent {
-    /// The grabber and the title of the workspace.
+    /// The grabber and the title.
     Title,
     /// The rows, up to half the height of the screen.
     #[default]
@@ -133,12 +134,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn project_workspace_and_layout_parse() {
+    fn project_section_and_layout_parse() {
         let args = Args::try_parse_from([
             "isotherm-app",
             "--project",
             "world.gpkg",
-            "--workspace",
+            "--section",
             "terrain",
             "--layout",
             "pad",
@@ -153,7 +154,7 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(args.project, Some(PathBuf::from("world.gpkg")));
-        assert_eq!(args.workspace, Workspace::Terrain);
+        assert_eq!(args.section, Some(Section::Terrain));
         assert_eq!(args.sheet_detent, SheetDetent::Half);
         assert_eq!(args.layout(), Layout::Pad);
         assert_eq!(args.view, WorldView::Flat);
@@ -177,30 +178,26 @@ mod tests {
     }
 
     #[test]
-    fn each_workspace_has_a_name_on_the_command_line() {
-        for (name, workspace) in [
-            ("worlds", Workspace::Worlds),
-            ("planet", Workspace::Planet),
-            ("simulate", Workspace::Simulate),
-            ("explore", Workspace::Explore),
-            ("export", Workspace::Export),
-        ] {
-            let args = Args::try_parse_from(["isotherm-app", "--workspace", name]).unwrap();
-            assert_eq!(args.workspace, workspace);
+    fn each_section_has_a_name_on_the_command_line() {
+        for section in Section::ALL {
+            let name = section.name().to_lowercase();
+            let args = Args::try_parse_from(["isotherm-app", "--section", &name]).unwrap();
+            assert_eq!(args.section, Some(section));
         }
+        assert!(Args::try_parse_from(["isotherm-app", "--workspace", "planet"]).is_err());
     }
 
     #[test]
     fn the_defaults_and_the_bad_values() {
         let args = Args::none();
-        assert_eq!(args.workspace, Workspace::Explore);
+        assert_eq!(args.section, None);
         assert_eq!(args.size, (1440.0, 900.0));
         assert_eq!(args.layout(), Layout::of_platform());
         for bad in [
             ["--size", "100"],
             ["--safe-area", "1,2,3"],
             ["--flat-projection", "nope"],
-            ["--workspace", "nope"],
+            ["--section", "nope"],
         ] {
             let parse = Args::try_parse_from(["isotherm-app", bad[0], bad[1]]);
             assert!(parse.is_err(), "{bad:?}");

@@ -1,4 +1,4 @@
-//! The start screen in the Worlds workspace: the worlds of the folders as a
+//! The start screen: the worlds of the folders as a
 //! grid of cards, with search and sort, the menu of the actions of a world,
 //! and the dialogs that rename or delete a world. On the desktop, a sidebar
 //! has the places and the recent worlds.
@@ -14,7 +14,7 @@ use vale_shell::pad::metrics::TOUCH;
 use vale_shell::pad::theme;
 use vale_shell::pad::widgets::{self, BODY_PAD, Controls, HIGHLIGHT_INSET, PANEL_ROW};
 
-use super::{IsothermApp, MARGIN, Workspace, wrapped};
+use super::{IsothermApp, MARGIN, Screen, wrapped};
 use crate::worlds::{Entry, Location};
 
 pub const WORLDS: &str = "Worlds";
@@ -1448,6 +1448,6 @@ impl IsothermApp {
 
     /// The start screen is on the screen.
     pub(super) fn on_start(&self) -> bool {
-        self.workspace == Workspace::Worlds
+        self.screen == Screen::Start
     }
 }

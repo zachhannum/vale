@@ -1,0 +1,263 @@
+//! The run capsule at the middle of the top row: the only run control.
+
+use eframe::egui::{self, Align2, CornerRadius, Rect, Sense, pos2, vec2};
+use vale_shell::pad::icons::{self, Icon};
+use vale_shell::pad::metrics::{PAD, TOUCH};
+use vale_shell::pad::theme;
+use vale_shell::pad::widgets::{self, Controls};
+
+use super::IsothermApp;
+use crate::run::CapsuleState;
+
+pub const RUN_CLIMATE: &str = "Run climate";
+pub const RUN: &str = "Run";
+pub const PAUSE: &str = "Pause";
+pub const PLAY: &str = "Play";
+pub const RESTART: &str = "Restart";
+/// The id of the card of the text of the capsule.
+pub const CAPSULE_TEXT: &str = "capsule-text";
+
+/// The size of the icons of the capsule.
+const ICON: f32 = 18.0;
+/// The space at each side of the text.
+const TEXT_PAD: f32 = 12.0;
+/// The width of a divider and its space.
+const DIVIDER: f32 = 9.0;
+
+/// A part of the capsule, from left to right.
+#[derive(Clone, Copy)]
+enum Part {
+    /// A mark with no tap: the spinner, the check mark, or the warning.
+    Mark(Mark),
+    /// The amber dot of a result that is out of date.
+    Amber,
+    Text,
+    /// An icon button.
+    Button(&'static str, Icon),
+    /// A button on the accent color with an icon and a text.
+    Accent(&'static str, Option<Icon>),
+    Divider,
+}
+
+#[derive(Clone, Copy)]
+enum Mark {
+    Spinner,
+    Tick,
+    Warning,
+}
+
+fn parts(state: CapsuleState) -> Vec<Part> {
+    use Part::*;
+    match state {
+        CapsuleState::NoRun => vec![Accent(RUN_CLIMATE, Some(Icon::Play))],
+        CapsuleState::Running(_) => vec![
+            Mark(self::Mark::Spinner),
+            Text,
+            Button(PAUSE, Icon::Pause),
+            Divider,
+            Button(RESTART, Icon::Restart),
+        ],
+        CapsuleState::Paused(_) => vec![
+            Button(PLAY, Icon::Play),
+            Text,
+            Divider,
+            Button(RESTART, Icon::Restart),
+        ],
+        CapsuleState::Stable(_) => vec![Mark(self::Mark::Tick), Text],
+        CapsuleState::OutOfDate => vec![Amber, Accent(RUN, Some(Icon::Play))],
+        CapsuleState::Failed => vec![
+            Mark(self::Mark::Warning),
+            Text,
+            Divider,
+            Accent(RESTART, None),
+        ],
+    }
+}
+
+fn accent_width(ui: &egui::Ui, name: &str, icon: Option<Icon>) -> f32 {
+    let icon = if icon.is_some() { ICON + 6.0 } else { 0.0 };
+    widgets::text_width(ui, name, theme::body()) + icon + 36.0
+}
+
+fn part_width(ui: &egui::Ui, part: Part, text: &str) -> f32 {
+    match part {
+        Part::Mark(_) | Part::Button(..) => TOUCH,
+        Part::Amber => 28.0,
+        Part::Text => widgets::text_width(ui, text, theme::body()) + 2.0 * TEXT_PAD,
+        Part::Accent(name, icon) => accent_width(ui, name, icon),
+        Part::Divider => DIVIDER,
+    }
+}
+
+impl IsothermApp {
+    /// The width of the run capsule in its state.
+    pub(super) fn capsule_width(&self, ui: &egui::Ui) -> f32 {
+        let state = self.capsule();
+        let text = state.text();
+        let parts = parts(state);
+        parts.iter().map(|&p| part_width(ui, p, &text)).sum::<f32>() + 2.0 * PAD
+    }
+
+    /// The run capsule with its middle at `center_x` and its top at `top`.
+    /// A tap on its text opens the Run panel. Returns its rect.
+    pub(super) fn capsule_card(
+        &mut self,
+        ui: &egui::Ui,
+        controls: &mut Controls,
+        center_x: f32,
+        top: f32,
+    ) -> Rect {
+        let ctx = ui.ctx().clone();
+        let state = self.capsule();
+        let text = state.text();
+        let width = self.capsule_width(ui);
+        let rect = Rect::from_min_size(
+            pos2(center_x - width / 2.0, top),
+            vec2(width, TOUCH + 2.0 * PAD),
+        );
+        self.cards.push(("capsule", rect));
+        let backdrop = self.globe.backdrop();
+        let mut action = None;
+        let mut text_rect = None;
+        widgets::card(
+            &ctx,
+            backdrop,
+            "capsule",
+            rect,
+            egui::Order::Middle,
+            CornerRadius::same(255),
+            |ui| {
+                let mut x = rect.left() + PAD;
+                let y = rect.center().y;
+                for part in parts(state) {
+                    let w = part_width(ui, part, &text);
+                    let cell = Rect::from_min_size(pos2(x, y - TOUCH / 2.0), vec2(w, TOUCH));
+                    x += w;
+                    match part {
+                        Part::Mark(mark) => paint_mark(ui, cell, mark),
+                        Part::Amber => {
+                            let dot = cell.center();
+                            let p = ui.painter();
+                            p.circle_filled(dot, 9.0, theme::WARN.gamma_multiply(0.18));
+                            p.circle_filled(dot, 5.0, theme::WARN);
+                        }
+                        Part::Text => {
+                            let resp =
+                                widgets::hit(ui, controls, cell, &text, Sense::click(), true, None);
+                            widgets::fill(ui, cell, &resp, false);
+                            ui.painter().text(
+                                cell.center(),
+                                Align2::CENTER_CENTER,
+                                &text,
+                                theme::body(),
+                                theme::TEXT,
+                            );
+                            text_rect = Some(cell);
+                            if resp.clicked() {
+                                action = Some(Action::OpenPanel);
+                            }
+                        }
+                        Part::Button(name, icon) => {
+                            let resp = widgets::icon_button_at(
+                                ui, controls, cell, name, icon, false, true,
+                            );
+                            if resp.clicked() {
+                                action = Some(Action::Press(name));
+                            }
+                        }
+                        Part::Accent(name, icon) => {
+                            if accent(ui, controls, cell, name, icon).clicked() {
+                                action = Some(Action::Press(name));
+                            }
+                        }
+                        Part::Divider => {
+                            let line = Rect::from_center_size(cell.center(), vec2(1.0, 24.0));
+                            ui.painter().rect_filled(line, 0.0, theme::divider());
+                        }
+                    }
+                }
+            },
+        );
+        if let Some(cell) = text_rect {
+            self.cards.push((CAPSULE_TEXT, cell));
+        }
+        match action {
+            Some(Action::OpenPanel) => self.open_run_panel(),
+            Some(Action::Press(RUN_CLIMATE | RUN)) => self.start_run(),
+            Some(Action::Press(PAUSE)) => self.pause(),
+            Some(Action::Press(PLAY)) => self.play(),
+            Some(Action::Press(RESTART)) => self.restart(),
+            _ => {}
+        }
+        if self.running() {
+            ctx.request_repaint();
+        }
+        rect
+    }
+
+    /// Opens the Run panel.
+    pub fn open_run_panel(&mut self) {
+        self.run_panel = true;
+    }
+}
+
+enum Action {
+    OpenPanel,
+    Press(&'static str),
+}
+
+/// A button on the accent color with an icon and a text, in `rect`.
+fn accent(
+    ui: &egui::Ui,
+    controls: &mut Controls,
+    rect: Rect,
+    name: &str,
+    icon: Option<Icon>,
+) -> egui::Response {
+    let resp = widgets::hit(ui, controls, rect, name, Sense::click(), true, None);
+    let color = if resp.is_pointer_button_down_on() {
+        theme::ACCENT
+    } else {
+        theme::ACCENT.gamma_multiply(0.8)
+    };
+    let back = rect.shrink(widgets::HIGHLIGHT_INSET);
+    ui.painter().rect_filled(back, theme::capsule(back), color);
+    let text_width = widgets::text_width(ui, name, theme::body());
+    let icon_width = if icon.is_some() { ICON + 6.0 } else { 0.0 };
+    let left = rect.center().x - (text_width + icon_width) / 2.0;
+    if let Some(icon) = icon {
+        let at = Rect::from_min_size(pos2(left, rect.center().y - ICON / 2.0), vec2(ICON, ICON));
+        icons::paint(ui.painter(), at, icon, ICON, theme::CANVAS);
+    }
+    ui.painter().text(
+        pos2(left + icon_width, rect.center().y),
+        Align2::LEFT_CENTER,
+        name,
+        theme::body(),
+        theme::CANVAS,
+    );
+    resp
+}
+
+/// The spinner, the check mark, or the warning sign in `rect`.
+fn paint_mark(ui: &egui::Ui, rect: Rect, mark: Mark) {
+    match mark {
+        Mark::Tick => icons::paint(ui.painter(), rect, Icon::Tick, 22.0, theme::ACCENT),
+        Mark::Warning => icons::paint(ui.painter(), rect, Icon::Warning, 22.0, theme::WARN),
+        Mark::Spinner => {
+            // Eight spokes that turn, with no progress: a run has no known
+            // end.
+            let time = ui.input(|i| i.time);
+            let turn = (time * 8.0).floor() as usize % 8;
+            let c = rect.center();
+            for i in 0..8 {
+                let angle = (i as f32) * std::f32::consts::TAU / 8.0;
+                let dir = vec2(angle.sin(), -angle.cos());
+                let alpha = 0.22 + ((i + 8 - turn) % 8) as f32 * 0.11;
+                let stroke = egui::Stroke::new(2.2, theme::TEXT.gamma_multiply(alpha));
+                ui.painter()
+                    .line_segment([c + dir * 4.5, c + dir * 9.5], stroke);
+            }
+        }
+    }
+}

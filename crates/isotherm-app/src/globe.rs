@@ -72,6 +72,8 @@ pub struct Globe {
     pub contours: bool,
     /// The coastline shows over the overlay.
     pub coastline: bool,
+    /// The lines of latitude and longitude. The view popover sets it.
+    pub graticule: bool,
     /// The format of the render target. `None`: the app has no wgpu
     /// renderer, and the globe draws nothing.
     format: Option<wgpu::TextureFormat>,
@@ -105,6 +107,7 @@ impl Globe {
             overlay_uploads: 0,
             contours: true,
             coastline: true,
+            graticule: true,
             format: None,
             nav,
             waiting: 2,

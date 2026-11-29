@@ -1,5 +1,5 @@
-//! The screen of the app: the globe, the workspace switch, the panel of
-//! each workspace, and the view card.
+//! The screen of the app: the start screen, or the open world with the
+//! globe, the top row, the section rail, and the cards.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -10,27 +10,40 @@ use eframe::egui::{self, Align2, CornerRadius, Rect, Sense, pos2, vec2};
 use isotherm_fields::Period;
 use isotherm_import::vale_project::HeightLayer;
 use isotherm_import::{Samples, Scale};
-use isotherm_world::presets::OrbitPreset;
+use isotherm_world::presets::ClimatePreset;
 use isotherm_world::{Planet, Terrain};
-use vale_shell::pad::icons::{self, Icon};
 use vale_shell::pad::metrics::{PAD, TOUCH, WidthClass};
 use vale_shell::pad::motion;
-use vale_shell::pad::number::{slider_row, stepper_row};
+use vale_shell::pad::number::slider_row;
 use vale_shell::pad::theme;
 use vale_shell::pad::widgets::{self, Controls, PANEL_ROW};
 use vale_sphere::{ProjectionKind, ProjectionSpec};
 
+mod capsule;
 mod new_world;
-mod planet;
+mod presets_card;
+mod rail;
+mod sections;
 mod start;
+mod terrain_card;
+mod top_row;
+mod view_menu;
 mod world_menu;
+
+pub use capsule::{CAPSULE_TEXT, PAUSE, PLAY, RESTART, RUN, RUN_CLIMATE};
+pub use presets_card::PRESET_HIGHLIGHT;
+pub use rail::RAIL_WIDTH;
+pub use sections::{
+    CARD_WIDTH, CLOSE, CLOSEST_APPROACH, FREE, LOCK, LOCKED, MONTH_NAMES, TYPE, star_name,
+};
+pub use top_row::{DOCK, PANELS, VIEW, actions_width};
+pub use view_menu::GRATICULE;
 
 pub use new_world::{
     BACK, CHOOSE_FILE, CREATE_WORLD, EIGHT_BIT, FROM_IMAGE, FROM_SAMPLE, FROM_VALE, HEIGHT_LAYER,
     HEIGHTS, ImageSource, LOCATION, NEW_WORLD_TITLE, NEXT, NewWorldForm, STEPS_WARNING, Source,
     Step, ValeSource, land_text,
 };
-pub use planet::*;
 pub use start::{
     ALL_PLACES, CANCEL, DELETE, DELETE_BUTTON, DELETE_TITLE, DUPLICATE, Dialog, IN_ICLOUD, NAME,
     NEW_WORLD, OUT_OF_DATE, PAUSED, RECENT, RENAME, RENAME_BUTTON, RENAME_TITLE, SEARCH, SORT,
@@ -48,6 +61,7 @@ use crate::globe::{Globe, Overlay, WorldView};
 use crate::memory;
 use crate::resume::View;
 use crate::run::{CapsuleState, Maps, Phase, Run, Simulation};
+use crate::settings::Section;
 use crate::thumbnail;
 use crate::worlds::{self, Folders};
 use isotherm_world::World;
@@ -55,71 +69,13 @@ use vale_globe::view::GlobeView;
 use vale_shell::files::{Files, PlainFiles};
 use vale_shell::workcopy::WorkCopy;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
-pub enum Workspace {
-    Worlds,
-    Terrain,
-    Planet,
-    Simulate,
-    Explore,
-    Export,
-}
-
-impl Workspace {
-    pub const ALL: [Workspace; 6] = [
-        Workspace::Worlds,
-        Workspace::Terrain,
-        Workspace::Planet,
-        Workspace::Simulate,
-        Workspace::Explore,
-        Workspace::Export,
-    ];
-
-    /// The workspaces of the switch of an open world. The start screen is
-    /// not one of them.
-    pub const SWITCH: [Workspace; 5] = [
-        Workspace::Terrain,
-        Workspace::Planet,
-        Workspace::Simulate,
-        Workspace::Explore,
-        Workspace::Export,
-    ];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Workspace::Worlds => "Worlds",
-            Workspace::Terrain => "Terrain",
-            Workspace::Planet => "Planet",
-            Workspace::Simulate => "Simulate",
-            Workspace::Explore => "Explore",
-            Workspace::Export => "Export",
-        }
-    }
-
-    /// The empty state of a workspace with no content yet.
-    pub fn hint(self) -> Option<&'static str> {
-        match self {
-            Workspace::Export => Some("Export comes in a later version."),
-            Workspace::Worlds
-            | Workspace::Terrain
-            | Workspace::Planet
-            | Workspace::Simulate
-            | Workspace::Explore => None,
-        }
-    }
-
-    /// The workspace has a panel of rows.
-    pub fn has_panel(self) -> bool {
-        matches!(
-            self,
-            Workspace::Terrain | Workspace::Planet | Workspace::Simulate | Workspace::Explore
-        )
-    }
-
-    /// The workspace has the view card.
-    pub fn has_view(self) -> bool {
-        matches!(self, Workspace::Terrain | Workspace::Explore)
-    }
+/// What the window shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
+    /// The start screen with the worlds.
+    Start,
+    /// The open world.
+    World,
 }
 
 /// The arrangement of the controls.
@@ -170,9 +126,8 @@ pub enum Pending {
     },
 }
 
-/// The name of the button of the workspace menu on a compact screen.
-pub const WORKSPACE_MENU: &str = "Workspace";
-pub const IMPORT: &str = "Import heightmap…";
+pub const PLANET: &str = "Planet";
+pub const REPLACE_HEIGHTMAP: &str = "Replace heightmap…";
 pub const SEA_LEVEL: &str = "Sea level";
 /// The heights of black and of white in an image.
 pub const LOWEST: &str = "Lowest";
@@ -188,10 +143,6 @@ pub const MONTH: &str = "Month";
 pub const CONTOURS: &str = "Contours";
 pub const RUN_HINT: &str = "Run the model to see the results.";
 pub const EMPTY_PERIOD: &str = "No values for this period yet.";
-pub const RUN: &str = "Run";
-pub const PAUSE: &str = "Pause";
-pub const PLAY: &str = "Play";
-pub const RESTART: &str = "Restart";
 pub const QUALITY: &str = "Quality";
 pub const COARSE_ONLY: &str = "This device has memory for the coarse grid only.";
 /// The names of the face sizes of the quality setting.
@@ -219,11 +170,10 @@ const START_MARGIN: f32 = 24.0;
 /// the top of a screen with no safe area and the top row.
 const TOP_GAP: f32 = 4.0;
 const TOP_MARGIN: f32 = 12.0;
-/// The width of the workspace menu.
+/// The width of a menu.
 const MENU_WIDTH: f32 = 240.0;
-/// The widths of the panel card and the view card.
-const PANEL_WIDTH: f32 = 360.0;
-const VIEW_WIDTH: f32 = 260.0;
+/// The width of the card of the run and the result, until the dock.
+const PANEL_WIDTH: f32 = 320.0;
 /// The width of the list of the projections.
 const LIST_WIDTH: f32 = 280.0;
 /// The space above and below the rows of a card.
@@ -234,8 +184,7 @@ const SHEET_RADIUS: u8 = 40;
 /// The space of the grabber at the top of the bottom sheet.
 const GRABBER: f32 = 16.0;
 
-/// The header of the bottom sheet: the grabber and the title of the
-/// workspace. A tap or a drag on it collapses or expands the sheet.
+/// The header of the bottom sheet: the grabber and the title. A tap or a drag on it collapses or expands the sheet.
 const SHEET_HEADER: f32 = GRABBER + TOUCH;
 
 /// The drag in points that moves the sheet to the other detent.
@@ -249,10 +198,23 @@ const SCALE_RANGE: f64 = 50_000.0;
 const SCALE_STEP: f64 = 100.0;
 
 pub struct IsothermApp {
-    pub workspace: Workspace,
+    pub screen: Screen,
     pub layout: Layout,
-    /// The workspace menu of a compact screen is open.
-    pub menu: bool,
+    /// The section whose card is open at the right of the rail.
+    pub open_section: Option<Section>,
+    /// The page of a section in the bottom sheet of a compact screen.
+    pub sheet_page: Option<Section>,
+    /// The view popover is open, below the view button at `view_anchor`.
+    pub view_menu: bool,
+    view_anchor: Option<Rect>,
+    /// The Panels menu is open.
+    pub panels_menu: bool,
+    /// The dock shows.
+    pub dock_open: bool,
+    /// A tap on the text of the capsule asked for the Run panel.
+    pub run_panel: bool,
+    /// The list of the months of the closest approach is open.
+    pub month_menu: bool,
     /// The list of the projections is open.
     pub projections: bool,
     pub doc: Document,
@@ -265,9 +227,11 @@ pub struct IsothermApp {
     sea_start: Option<f64>,
     /// The planet at the start of a drag of a slider of the Planet panel.
     planet_start: Option<Planet>,
-    /// The orbit preset of the last tap. Two orbit presets can give the
-    /// same orbit, and the row then shows this one.
-    orbit_pick: Option<OrbitPreset>,
+    /// The climate preset of the last tap. Two presets can give the same
+    /// planet, and the tile of this one then has the highlight.
+    preset_pick: Option<ClimatePreset>,
+    /// The picture of the tiles of the presets.
+    preset_picture: Option<presets_card::PresetPicture>,
     /// The folders of the world files. `None`: an import can only replace
     /// the terrain of an open world file.
     pub folders: Option<Folders>,
@@ -275,12 +239,9 @@ pub struct IsothermApp {
     pub files: Box<dyn Files>,
     /// The list of the worlds must be read again.
     pub worlds_stale: bool,
-    /// The workspace of the last frame.
-    shown_workspace: Workspace,
-    /// The last workspace of the open world. A tap on the card of the open
-    /// world goes back to it.
-    world_workspace: Workspace,
-    /// The start screen of the Worlds workspace.
+    /// The screen of the last frame.
+    shown_screen: Screen,
+    /// The state of the start screen.
     pub start: Start,
     /// The new world form, while it is open.
     pub new_world: Option<NewWorldForm>,
@@ -379,9 +340,16 @@ impl IsothermApp {
             work: None,
         };
         let mut app = IsothermApp {
-            workspace: Workspace::Explore,
+            screen: Screen::World,
             layout,
-            menu: false,
+            open_section: None,
+            sheet_page: None,
+            view_menu: false,
+            view_anchor: None,
+            panels_menu: false,
+            dock_open: true,
+            run_panel: false,
+            month_menu: false,
             projections: false,
             doc,
             globe,
@@ -389,12 +357,12 @@ impl IsothermApp {
             status: None,
             sea_start: None,
             planet_start: None,
-            orbit_pick: None,
+            preset_pick: None,
+            preset_picture: None,
             folders: None,
             files: Box::new(PlainFiles),
             worlds_stale: true,
-            shown_workspace: Workspace::Explore,
-            world_workspace: Workspace::Explore,
+            shown_screen: Screen::World,
             start: Start::default(),
             new_world: None,
             world_menu: WorldMenu::default(),
@@ -654,7 +622,8 @@ impl IsothermApp {
         app.folders = folders;
         app.files = files;
         app.state_dir = state.map(Path::to_path_buf);
-        app.workspace = args.workspace;
+        app.open_section = args.section;
+        app.sheet_page = app.open_section.filter(|_| args.size.0 < 600.0);
         app.sheet_collapsed = args.sheet_detent == crate::cli::SheetDetent::Title;
         app.globe.world_view = args.view;
         app.globe.flat.set_spec(args.flat_spec());
@@ -663,21 +632,14 @@ impl IsothermApp {
             app.apply_view(&view);
         }
         if start_screen {
-            app.workspace = Workspace::Worlds;
+            app.screen = Screen::Start;
         }
         Ok(app)
     }
 
     /// The view of the open world.
-    /// The view of the open world. On the start screen, the workspace is
-    /// the last workspace of the world, so the next start opens the world.
     pub fn view(&self) -> View {
-        let workspace = match self.workspace {
-            Workspace::Worlds => self.world_workspace,
-            workspace => workspace,
-        };
         View {
-            workspace,
             world_view: self.globe.world_view,
             globe: self.globe.view,
             flat_spec: self.globe.flat.spec(),
@@ -688,10 +650,6 @@ impl IsothermApp {
 
     /// Puts back a view of the world.
     pub fn apply_view(&mut self, view: &View) {
-        self.workspace = view.workspace;
-        if view.workspace != Workspace::Worlds {
-            self.world_workspace = view.workspace;
-        }
         self.globe.world_view = view.world_view;
         self.globe.view = view.globe;
         self.globe.flat.set_spec(view.flat_spec);
@@ -813,13 +771,12 @@ impl IsothermApp {
         self.worlds_stale = true;
     }
 
-    /// Opens a world file of the folders, at the start view in the Explore
-    /// workspace.
+    /// Opens a world file of the folders, at the start view.
     pub fn open_world(&mut self, path: &Path) {
         self.status = None;
         if self.doc.path.as_deref() == Some(path) {
             // The open world comes back as the user left it.
-            self.workspace = self.world_workspace;
+            self.screen = Screen::World;
             self.remember();
             return;
         }
@@ -940,11 +897,13 @@ impl IsothermApp {
         self.explore.pin = None;
     }
 
-    /// Shows the open world at the start view in the Explore workspace,
-    /// and keeps it as the world of the next start.
+    /// Shows the open world at the start view, and keeps it as the world
+    /// of the next start.
     fn enter(&mut self) {
         self.globe.view = GlobeView::centered(crate::globe::START.0, crate::globe::START.1);
-        self.workspace = Workspace::Explore;
+        self.screen = Screen::World;
+        self.open_section = None;
+        self.sheet_page = None;
         let has_picture = self.run.borrow().path.as_ref().is_some_and(|db| {
             isotherm_store::summary(db).is_ok_and(|summary| summary.thumbnail.is_some())
         });
@@ -999,19 +958,14 @@ impl IsothermApp {
         self.maps.as_ref()?.field(self.explore.layer.output())
     }
 
-    /// Puts the shown layer and period on the globe in the Explore
-    /// workspace, and no overlay in the other workspaces.
+    /// Puts the shown layer and period on the globe.
     fn sync_overlay(&mut self) {
         let period = self.explore.period;
         let layer = self.explore.layer;
         let filled = self
             .field()
             .is_some_and(|field| field.get(period).is_some());
-        let wanted = (self.workspace == Workspace::Explore && filled).then_some((
-            layer,
-            period,
-            self.maps_generation,
-        ));
+        let wanted = filled.then_some((layer, period, self.maps_generation));
         if wanted == self.overlay_shown {
             return;
         }
@@ -1030,9 +984,6 @@ impl IsothermApp {
 
     /// The text of the readout, or `None` with no place or no value.
     pub fn readout(&self) -> Option<String> {
-        if self.workspace != Workspace::Explore {
-            return None;
-        }
         let place = self.explore.place()?;
         let value = explore::value_at(self.field()?, self.explore.period, place)?;
         Some(format!(
@@ -1051,14 +1002,11 @@ impl IsothermApp {
         }
         // The card of the open world shows the view of the globe when the
         // start screen opens.
-        if self.workspace == Workspace::Worlds && self.shown_workspace != Workspace::Worlds {
+        if self.screen == Screen::Start && self.shown_screen != Screen::Start {
             self.save_thumbnail();
             self.worlds_stale = true;
         }
-        self.shown_workspace = self.workspace;
-        if self.workspace != Workspace::Worlds {
-            self.world_workspace = self.workspace;
-        }
+        self.shown_screen = self.screen;
         if self.run.borrow().write_back_due() {
             self.write_back();
         } else {
@@ -1092,8 +1040,11 @@ impl IsothermApp {
             Layout::Desktop => self.draw_desktop(ui, screen, safe, &mut controls),
             Layout::Pad => self.draw_pad(ui, screen, safe, &mut controls),
         }
-        if self.projections && self.globe.world_view == WorldView::Flat && self.workspace.has_view()
-        {
+        if !self.on_start() {
+            self.view_popover(&ctx, &mut controls, safe);
+            self.month_list(&ctx, &mut controls, safe);
+        }
+        if self.projections && self.globe.world_view == WorldView::Flat && self.view_menu {
             self.projection_list(&ctx, &mut controls, safe);
         } else {
             self.projections = false;
@@ -1137,8 +1088,9 @@ impl IsothermApp {
         });
     }
 
-    /// The desktop layout: a top bar with the workspace switch, a side panel
-    /// at the left, and the globe in the rest of the window.
+    /// The desktop layout: a top bar with the world name, the run capsule,
+    /// and the actions, the rail and the open section at the left, the
+    /// result at the right, and the globe between them.
     fn draw_desktop(
         &mut self,
         ui: &mut egui::Ui,
@@ -1150,54 +1102,92 @@ impl IsothermApp {
             self.desktop_start(ui, controls, screen, safe);
             return;
         }
+        let ctx = ui.ctx().clone();
         let bar = Rect::from_min_max(screen.min, pos2(screen.right(), safe.top() + BAR));
-        let side = Rect::from_min_max(
+        let section = self.open_section.filter(|s| s.visible());
+        let left_width = RAIL_WIDTH + 16.0 + section.map_or(0.0, |_| SIDE);
+        let left = Rect::from_min_max(
             pos2(screen.left(), bar.bottom()),
-            pos2(safe.left() + SIDE, screen.bottom()),
+            pos2(safe.left() + left_width, screen.bottom()),
         );
-        let globe = Rect::from_min_max(pos2(side.right(), bar.bottom()), screen.max);
+        let right_width = if self.dock_open { PANEL_WIDTH } else { 0.0 };
+        let right = Rect::from_min_max(pos2(safe.right() - right_width, bar.bottom()), screen.max);
+        let globe = Rect::from_min_max(
+            pos2(left.right(), bar.bottom()),
+            pos2(right.left(), screen.bottom()),
+        );
         self.canvas(ui, globe);
         let painter = ui.painter().clone();
-        // The panels are opaque, with the color of a card.
+        // The bar and the columns are opaque, with the color of a card.
         let [r, g, b, _] = theme::card().to_srgba_unmultiplied();
         let fill = egui::Color32::from_rgb(r, g, b);
-        painter.rect_filled(bar, 0.0, fill);
-        painter.rect_filled(side, 0.0, fill);
         let line = egui::Stroke::new(1.0, theme::divider());
+        painter.rect_filled(bar, 0.0, fill);
         painter.hline(bar.x_range(), bar.bottom(), line);
-        painter.vline(side.right(), side.y_range(), line);
-
-        let row = TOUCH + 2.0 * PAD;
-        {
-            let y = safe.top() + BAR / 2.0;
-            let buttons = self.desktop_world_buttons(ui, controls, safe.left() + 8.0, y);
-            let names = Workspace::SWITCH.map(Workspace::name);
-            let width = widgets::segments_width(ui, &names);
-            // The switch is in the middle, right of the world name.
-            let left = (safe.center().x - width / 2.0).max(buttons + 8.0);
-            let switch = Rect::from_min_size(pos2(left, y - row / 2.0), vec2(width, row));
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(switch));
-            self.switch_segments(&mut child, controls);
-            self.cards.push(("workspace-switch", switch));
+        painter.rect_filled(left, 0.0, fill);
+        painter.vline(left.right(), left.y_range(), line);
+        if self.dock_open {
+            painter.rect_filled(right, 0.0, fill);
+            painter.vline(right.left(), right.y_range(), line);
         }
 
-        let body = Rect::from_min_max(
-            pos2(side.left() + 8.0, side.top() + CARD_PAD),
-            pos2(side.right() - 8.0, safe.bottom() - CARD_PAD),
+        let y = safe.top() + BAR / 2.0;
+        self.desktop_world_buttons(ui, controls, safe.left() + 8.0, y);
+        let row = TOUCH + 2.0 * PAD;
+        self.capsule_card(ui, controls, safe.center().x, y - row / 2.0);
+        let width = actions_width(false);
+        let actions = Rect::from_min_size(
+            pos2(safe.right() - 8.0 - width, y - row / 2.0),
+            vec2(width, row),
         );
-        self.cards.push(("panel", body));
+        self.actions_card(&ctx, controls, actions, false);
+
+        self.rail(&ctx, controls, pos2(safe.left() + 8.0, bar.bottom() + 8.0));
+        if let Some(section) = section {
+            let body = Rect::from_min_max(
+                pos2(safe.left() + RAIL_WIDTH + 16.0, bar.bottom() + CARD_PAD),
+                pos2(left.right() - 8.0, safe.bottom() - CARD_PAD),
+            );
+            self.column(
+                ui,
+                controls,
+                section.card_id(),
+                body,
+                |app, ui, controls| {
+                    app.section_body(ui, controls, section);
+                },
+            );
+        }
+        if self.dock_open {
+            let body = Rect::from_min_max(
+                pos2(right.left() + 8.0, bar.bottom() + CARD_PAD),
+                pos2(safe.right() - 8.0, safe.bottom() - CARD_PAD),
+            );
+            self.column(ui, controls, "dock", body, |app, ui, controls| {
+                app.result_rows(ui, controls);
+            });
+        }
+        self.readout_card(&ctx, globe.shrink(MARGIN));
+    }
+
+    /// A column of rows of the desktop in `body`.
+    fn column(
+        &mut self,
+        ui: &mut egui::Ui,
+        controls: &mut Controls,
+        id: &'static str,
+        body: Rect,
+        rows: impl FnOnce(&mut IsothermApp, &mut egui::Ui, &mut Controls),
+    ) {
+        self.cards.push((id, body));
         let layout = egui::Layout::top_down(egui::Align::Min);
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).layout(layout));
+        let builder = egui::UiBuilder::new()
+            .max_rect(body)
+            .layout(layout)
+            .id_salt(id);
+        let mut child = ui.new_child(builder);
         child.set_clip_rect(body);
-        self.scroll_body(
-            &mut child,
-            "desktop-panel",
-            controls,
-            |app, ui, controls| {
-                app.panel_rows(ui, controls, true);
-            },
-        );
-        self.readout_card(ui.ctx(), globe.shrink(MARGIN));
+        self.scroll_body(&mut child, id, controls, rows);
     }
 
     /// The readout card at the bottom middle of `area`.
@@ -1212,7 +1202,8 @@ impl IsothermApp {
     }
 
     /// The pad layout: the globe fills the screen, and the cards float over
-    /// it in the safe area.
+    /// it in the safe area. The globe stays at the middle of the window
+    /// when a card opens or closes.
     fn draw_pad(&mut self, ui: &mut egui::Ui, screen: Rect, safe: Rect, controls: &mut Controls) {
         let ctx = ui.ctx().clone();
         let class = WidthClass::of(screen.width());
@@ -1230,8 +1221,7 @@ impl IsothermApp {
         self.canvas(ui, screen);
 
         if self.on_start() {
-            // The start screen has no workspace switch. A world opens from
-            // its card.
+            // A world opens from its card.
             let margin = match class {
                 WidthClass::Compact => MARGIN,
                 _ => START_MARGIN,
@@ -1245,7 +1235,6 @@ impl IsothermApp {
                 _ => start::Header::Wide,
             };
             self.start_screen(ui, controls, area, header);
-            self.menu = false;
             return;
         }
         let row = TOUCH + 2.0 * PAD;
@@ -1253,70 +1242,39 @@ impl IsothermApp {
         let width = self.world_card_width(ui, compact);
         let card = Rect::from_min_size(pos2(safe.left() + MARGIN, top), vec2(width, row));
         self.world_menu_card(&ctx, controls, card, compact);
-        let switch = self.switch_rect(ui, safe, class, card);
-        let backdrop = self.globe.backdrop();
-        let current = self.workspace;
-        self.cards.push(("workspace-switch", switch));
-        widgets::card(
-            &ctx,
-            backdrop,
-            "workspace-switch",
-            switch,
-            egui::Order::Middle,
-            CornerRadius::same(255),
-            |ui| {
-                if class == WidthClass::Compact {
-                    let open = self.menu;
-                    let menu =
-                        widgets::menu_button(ui, controls, WORKSPACE_MENU, current.name(), open);
-                    if menu.clicked() {
-                        self.menu = !open;
-                    }
-                    return;
-                }
-                self.switch_segments(ui, controls);
-            },
-        );
-        let below = switch.bottom() + 12.0;
+        let width = actions_width(compact);
+        let actions =
+            Rect::from_min_size(pos2(safe.right() - MARGIN - width, top), vec2(width, row));
+        self.actions_card(&ctx, controls, actions, compact);
+        // The capsule is at the middle of the window, and below the top row
+        // where the row has no room for it.
+        let middle = screen.center().x;
+        let half = self.capsule_width(ui) / 2.0;
+        let fits = middle - half >= card.right() + 8.0 && middle + half <= actions.left() - 8.0;
+        let capsule_top = if fits { top } else { top + row + 8.0 };
+        let capsule = self.capsule_card(ui, controls, middle, capsule_top);
+        let below = capsule.bottom().max(card.bottom()) + 12.0;
         let room = Rect::from_min_max(
             pos2(safe.left() + MARGIN, below),
             pos2(safe.right() - MARGIN, safe.bottom() - MARGIN),
         );
-        if class == WidthClass::Compact {
-            if self.workspace.has_panel() {
-                self.sheet(&ctx, controls, safe);
-            }
+        if compact {
+            self.sheet(&ctx, controls, safe);
         } else {
-            if self.workspace.has_view() {
-                let height = self.measured(&ctx, "view-card", 2.0 * PANEL_ROW);
+            self.rail(&ctx, controls, room.min);
+            if let Some(section) = self.open_section.filter(|s| s.visible()) {
+                let min = pos2(room.left() + RAIL_WIDTH + 12.0, below);
+                self.section_card(&ctx, controls, min, room.height(), section);
+            }
+            if self.dock_open {
+                let width = PANEL_WIDTH.min(room.width() / 2.0);
+                let height = self.measured(&ctx, "dock", 3.0 * PANEL_ROW);
                 let rect = Rect::from_min_size(
-                    pos2(room.right() - VIEW_WIDTH, room.top()),
-                    vec2(VIEW_WIDTH, height.min(room.height())),
+                    pos2(room.right() - width, room.top()),
+                    vec2(width, height.min(room.height())),
                 );
-                self.floating_card(&ctx, controls, "view-card", rect, |app, ui, controls| {
-                    app.view_rows(ui, controls);
-                });
-            }
-            if matches!(self.workspace, Workspace::Simulate | Workspace::Planet) {
-                let width = PANEL_WIDTH.min(room.width());
-                let height = self.measured(&ctx, "panel", 4.0 * PANEL_ROW);
-                let rect = Rect::from_min_size(room.min, vec2(width, height.min(room.height())));
-                self.floating_card(&ctx, controls, "panel", rect, |app, ui, controls| match app
-                    .workspace
-                {
-                    Workspace::Planet => app.planet_rows(ui, controls),
-                    _ => app.simulate_rows(ui, controls),
-                });
-            }
-            if matches!(self.workspace, Workspace::Terrain | Workspace::Explore) {
-                let width = PANEL_WIDTH.min(room.width() - VIEW_WIDTH - MARGIN);
-                let height = self.measured(&ctx, "panel", 3.0 * PANEL_ROW);
-                let rect = Rect::from_min_size(room.min, vec2(width, height.min(room.height())));
-                self.floating_card(&ctx, controls, "panel", rect, |app, ui, controls| match app
-                    .workspace
-                {
-                    Workspace::Explore => app.explore_rows(ui, controls),
-                    _ => app.terrain_rows(ui, controls),
+                self.floating_card(&ctx, controls, "dock", rect, |app, ui, controls| {
+                    app.result_rows(ui, controls);
                 });
             }
         }
@@ -1325,21 +1283,6 @@ impl IsothermApp {
         let bottom = sheet.map_or(room.bottom(), |(_, rect)| rect.top() - 12.0);
         let area = Rect::from_min_max(room.min, pos2(room.right(), bottom));
         self.readout_card(&ctx, area);
-        if class == WidthClass::Compact && self.menu {
-            self.workspace_menu(&ctx, controls, switch);
-        } else {
-            self.menu = false;
-        }
-        self.hint_card(ui, safe);
-    }
-
-    /// The segmented list of the workspaces, in the max rect of `ui`.
-    fn switch_segments(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
-        let items: Vec<(&str, bool)> = Workspace::SWITCH.iter().map(|w| (w.name(), true)).collect();
-        let active = Workspace::SWITCH.iter().position(|&w| w == self.workspace);
-        if let Some(index) = widgets::segments(ui, controls, &items, active.unwrap_or(0)) {
-            self.workspace = Workspace::SWITCH[index];
-        }
     }
 
     /// The height of the rows of a card in the last frame, with the space
@@ -1449,7 +1392,7 @@ impl IsothermApp {
             );
             child.set_clip_rect(body);
             self.scroll_body(&mut child, id, controls, |app, ui, controls| {
-                app.panel_rows(ui, controls, false);
+                app.sheet_rows(ui, controls);
             });
         });
     }
@@ -1467,7 +1410,7 @@ impl IsothermApp {
         ui.painter().text(
             pos2(rect.left() + 20.0, rect.top() + GRABBER + TOUCH / 2.0),
             Align2::LEFT_CENTER,
-            self.workspace.name(),
+            self.sheet_title(),
             theme::title(),
             theme::TEXT,
         );
@@ -1502,58 +1445,39 @@ impl IsothermApp {
         }
     }
 
-    /// The rows of the panel of the workspace, with the view rows below
-    /// them. `hint`: a workspace with no content shows its empty state.
-    fn panel_rows(&mut self, ui: &mut egui::Ui, controls: &mut Controls, hint: bool) {
-        if self.workspace == Workspace::Terrain {
-            self.terrain_rows(ui, controls);
-            ui.add_space(12.0);
-        }
-        if self.workspace == Workspace::Explore {
-            self.explore_rows(ui, controls);
-            ui.add_space(12.0);
-        }
-        if self.workspace == Workspace::Simulate {
-            self.simulate_rows(ui, controls);
-        }
-        if self.workspace == Workspace::Planet {
-            self.planet_rows(ui, controls);
-        }
-        if self.workspace.has_view() {
-            self.view_rows(ui, controls);
-        }
-        if hint && let Some(text) = self.workspace.hint() {
-            ui.add_space(8.0);
-            wrapped(ui, text, theme::body(), theme::TEXT);
-        }
+    /// The title of the bottom sheet: the name of the page of a section,
+    /// or "Planet".
+    fn sheet_title(&self) -> &'static str {
+        self.sheet_page.map_or(PLANET, Section::name)
     }
 
-    /// The rows of the Terrain panel: the world and its undo buttons, the
-    /// import, and the sea level.
-    fn terrain_rows(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
-        self.title_row(ui, controls);
-        match self.pending.take() {
-            Some(Pending::Scale {
-                name,
-                samples,
-                black_m,
-                white_m,
-            }) => self.scale_rows(ui, controls, name, samples, black_m, white_m),
-            Some(Pending::Layers { path, name, layers }) => {
-                self.layer_rows(ui, controls, path, name, layers)
+    /// The rows of the bottom sheet: the page of a section, or a row for
+    /// each section and the result below them.
+    fn sheet_rows(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
+        if let Some(section) = self.sheet_page {
+            let back = format!("‹ {PLANET}");
+            if widgets::text_row_as(ui, controls, BACK, &back, 0.0, false, true).clicked() {
+                self.sheet_page = None;
+                return;
             }
-            None => {
-                if widgets::button_row(ui, controls, IMPORT, true).clicked() {
-                    self.pick = Some(Pick::Import);
-                }
-                self.sea_row(ui, controls);
+            self.section_body(ui, controls, section);
+            return;
+        }
+        for section in Section::ALL.into_iter().filter(|s| s.visible()) {
+            if widgets::text_row(ui, controls, section.name(), 0.0, false, true).clicked() {
+                self.sheet_page = Some(section);
             }
         }
-        if let Some(status) = &self.status {
-            ui.add_space(4.0);
-            wrapped(ui, status, theme::hint(), theme::WARN);
-            ui.add_space(4.0);
-        }
+        ui.add_space(12.0);
+        self.result_rows(ui, controls);
+    }
+
+    /// The rows of the result and the run, until the dock: the layer, the
+    /// month, the contours, the legend, and the quality.
+    fn result_rows(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
+        self.explore_rows(ui, controls);
+        ui.add_space(12.0);
+        self.run_rows(ui, controls);
     }
 
     /// The rows of the Explore panel: the layer, the month, the contours,
@@ -1589,24 +1513,8 @@ impl IsothermApp {
         }
     }
 
-    /// The rows of the Simulate panel: the state of the run and its
-    /// buttons, the quality, and the cost of the run.
-    fn simulate_rows(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
-        let capsule = self.capsule();
-        let main = match capsule {
-            CapsuleState::Running(_) => Some(PAUSE),
-            CapsuleState::Paused(_) => Some(PLAY),
-            CapsuleState::NoRun | CapsuleState::OutOfDate => Some(RUN),
-            CapsuleState::Stable(_) | CapsuleState::Failed => None,
-        };
-        if let Some(name) = main
-            && widgets::button_row(ui, controls, name, true).clicked()
-        {
-            self.toggle_run();
-        }
-        if self.has_run() && widgets::button_row(ui, controls, RESTART, true).clicked() {
-            self.restart();
-        }
+    /// The rows of the run: the quality and the cost of the run.
+    fn run_rows(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
         let ms = self
             .run
             .borrow()
@@ -1626,7 +1534,6 @@ impl IsothermApp {
             child.add(egui::Label::new(text).selectable(false));
             row
         };
-        label(ui, &capsule.text());
 
         let row = label(ui, QUALITY);
         let mut sizes = self.qualities.clone();
@@ -1645,200 +1552,13 @@ impl IsothermApp {
             ui.add_space(4.0);
             wrapped(ui, COARSE_ONLY, theme::hint(), theme::MUTE);
         }
-        if let Some(status) = &self.status {
+        // An open section shows the error in its card.
+        let in_card = self.open_section.is_some() || self.sheet_page.is_some();
+        if !in_card && let Some(status) = &self.status {
             ui.add_space(4.0);
             wrapped(ui, status, theme::hint(), theme::WARN);
         }
         ui.add_space(4.0);
-    }
-
-    /// The name of the world, and the Undo and Redo buttons.
-    fn title_row(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
-        let (row, _) =
-            ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
-        let redo = Rect::from_min_size(
-            pos2(row.right() - TOUCH, row.center().y - TOUCH / 2.0),
-            vec2(TOUCH, TOUCH),
-        );
-        let undo = redo.translate(vec2(-TOUCH - 4.0, 0.0));
-        let name = Rect::from_min_max(row.min, pos2(undo.left() - 8.0, row.bottom()));
-        let label = egui::RichText::new(&self.doc.world.name)
-            .font(theme::title())
-            .color(theme::TEXT);
-        let layout = egui::Layout::left_to_right(egui::Align::Center);
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(name).layout(layout));
-        child.add(egui::Label::new(label).truncate());
-        let busy = self.pending.is_some();
-        let can_undo = self.doc.can_undo() && !busy;
-        let can_redo = self.doc.can_redo() && !busy;
-        if widgets::icon_button_at(ui, controls, undo, UNDO, Icon::Undo, false, can_undo).clicked()
-        {
-            self.undo();
-        }
-        if widgets::icon_button_at(ui, controls, redo, REDO, Icon::Redo, false, can_redo).clicked()
-        {
-            self.redo();
-        }
-    }
-
-    /// The sea level slider. A drag moves the coast on the globe, and the
-    /// end of the drag is one undo step.
-    fn sea_row(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
-        let terrain = &self.doc.world.terrain;
-        let before = terrain.sea_level_m;
-        let range = terrain.low_m..=terrain.high_m;
-        let mut value = before;
-        let text = meters_text(before);
-        let resp = slider_row(ui, controls, SEA_LEVEL, &mut value, range, &text);
-        if resp.started {
-            self.edited();
-            self.sea_start = Some(before);
-        }
-        if resp.changed && self.sea_start.is_some() {
-            let terrain = &mut self.doc.world.terrain;
-            terrain.sea_level_m = terrain.clamp_sea(value);
-        }
-        if resp.released
-            && let Some(old) = self.sea_start.take()
-        {
-            let result = self.doc.save_sea_level(old);
-            self.saved(result);
-            self.save_thumbnail();
-        }
-    }
-
-    /// The heights of black and white of an image with no units.
-    fn scale_rows(
-        &mut self,
-        ui: &mut egui::Ui,
-        controls: &mut Controls,
-        name: String,
-        samples: Samples,
-        mut black_m: f64,
-        mut white_m: f64,
-    ) {
-        wrapped(ui, SCALE_HINT, theme::hint(), theme::MUTE);
-        ui.add_space(4.0);
-        let text = meters_text(black_m);
-        let range = -SCALE_RANGE..=white_m - SCALE_STEP;
-        stepper_row(ui, controls, LOWEST, &mut black_m, SCALE_STEP, range, &text);
-        let text = meters_text(white_m);
-        let range = black_m + SCALE_STEP..=SCALE_RANGE;
-        stepper_row(
-            ui,
-            controls,
-            HIGHEST,
-            &mut white_m,
-            SCALE_STEP,
-            range,
-            &text,
-        );
-        let (row, _) =
-            ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
-        let right = pos2(row.right(), row.center().y);
-        let import = widgets::accent_button(ui, controls, right, "Import");
-        let right = pos2(import.rect.left() - 8.0, row.center().y);
-        if plain_button(ui, controls, right, "Cancel").clicked() {
-            return;
-        }
-        if import.clicked() {
-            let scale = Scale { black_m, white_m };
-            match document::scale_terrain(&samples, scale) {
-                Ok(terrain) => self.finish_import(&name, terrain),
-                Err(e) => self.status = Some(e),
-            }
-            return;
-        }
-        self.pending = Some(Pending::Scale {
-            name,
-            samples,
-            black_m,
-            white_m,
-        });
-    }
-
-    /// The height layers of a Vale project. A tap on a layer imports it.
-    fn layer_rows(
-        &mut self,
-        ui: &mut egui::Ui,
-        controls: &mut Controls,
-        path: PathBuf,
-        name: String,
-        layers: Vec<HeightLayer>,
-    ) {
-        wrapped(ui, LAYERS_HINT, theme::hint(), theme::MUTE);
-        ui.add_space(4.0);
-        let mut chosen = None;
-        for layer in &layers {
-            let id = format!("Layer {}", layer.name);
-            if widgets::text_row_as(ui, controls, &id, &layer.name, 0.0, false, true).clicked() {
-                chosen = Some(layer.id);
-            }
-        }
-        if widgets::text_row(ui, controls, "Cancel", 0.0, false, true).clicked() {
-            return;
-        }
-        if let Some(id) = chosen {
-            match document::layer_terrain(&path, id) {
-                Ok(terrain) => self.finish_import(&name, terrain),
-                Err(e) => self.status = Some(e),
-            }
-            return;
-        }
-        self.pending = Some(Pending::Layers { path, name, layers });
-    }
-
-    /// The Globe and Flat switch, and in the flat view, the projection.
-    fn view_rows(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
-        let views = [WorldView::Globe, WorldView::Flat];
-        let items: Vec<(&str, bool)> = views.iter().map(|v| (v.name(), true)).collect();
-        let (row, _) = ui.allocate_exact_size(
-            vec2(ui.available_width(), TOUCH + 2.0 * PAD),
-            Sense::hover(),
-        );
-        let track = row;
-        ui.painter()
-            .rect_filled(track, theme::capsule(track), theme::track());
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(track));
-        let active = views.iter().position(|&v| v == self.globe.world_view);
-        if let Some(i) = segments_fill(&mut child, controls, &items, active.unwrap_or(0)) {
-            self.globe.world_view = views[i];
-        }
-        if self.globe.world_view != WorldView::Flat {
-            return;
-        }
-        ui.add_space(4.0);
-        let kind = self.globe.flat.spec().kind;
-        let open = self.projections;
-        let resp = widgets::text_row(ui, controls, PROJECTION, 0.0, open, true);
-        let rect = resp.rect;
-        let chevron =
-            Rect::from_center_size(pos2(rect.right() - 9.0, rect.center().y), vec2(18.0, 18.0));
-        icons::paint(ui.painter(), chevron, Icon::Down, 18.0, theme::MUTE);
-        let room = (chevron.left()
-            - 6.0
-            - rect.left()
-            - widgets::text_width(ui, PROJECTION, theme::body())
-            - 12.0)
-            .max(0.0);
-        let galley = ui.painter().layout(
-            kind.name().to_owned(),
-            theme::body(),
-            theme::MUTE,
-            f32::INFINITY,
-        );
-        if galley.size().x <= room {
-            let at = pos2(
-                chevron.left() - 6.0 - galley.size().x,
-                rect.center().y - galley.size().y / 2.0,
-            );
-            ui.painter().galley(at, galley, theme::MUTE);
-        }
-        if resp.clicked() {
-            self.projections = !open;
-        }
-        let key = egui::Id::new("projection-row");
-        ui.data_mut(|d| d.insert_temp(key, rect));
     }
 
     /// The list of the projections, next to the Projection row. A tap on
@@ -1878,6 +1598,7 @@ impl IsothermApp {
             return;
         }
         self.cards.push(("projections", rect));
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("projections"), rect));
         let spec = self.globe.flat.spec();
         let mut chosen = None;
         let origin = row.center().clamp(rect.min, rect.max);
@@ -1900,104 +1621,6 @@ impl IsothermApp {
             self.globe.flat.set_spec(ProjectionSpec { kind, ..spec });
             self.projections = false;
         }
-    }
-
-    /// The card of the workspace switch: a segmented list at the middle of
-    /// the top row, or a menu button at its left end on a compact screen.
-    /// The place of the workspace switch, right of the world menu card
-    /// `card`.
-    fn switch_rect(&self, ui: &egui::Ui, safe: Rect, class: WidthClass, card: Rect) -> Rect {
-        let row = TOUCH + 2.0 * PAD;
-        let top = card.top();
-        if class == WidthClass::Compact {
-            let width = widgets::menu_button_width(ui, self.workspace.name());
-            return Rect::from_min_size(pos2(card.right() + 8.0, top), vec2(width, row));
-        }
-        let names = Workspace::SWITCH.map(Workspace::name);
-        let width = widgets::segments_width(ui, &names);
-        let middle = safe.center().x - width / 2.0;
-        let right = safe.right() - MARGIN - width;
-        let left = middle.max(card.right() + 8.0);
-        if left <= right {
-            return Rect::from_min_size(pos2(left, top), vec2(width, row));
-        }
-        // A narrow screen has the switch below the card.
-        let below = pos2(middle.max(safe.left() + MARGIN), card.bottom() + 8.0);
-        Rect::from_min_size(below, vec2(width, row))
-    }
-
-    /// The menu of the workspaces below the menu button.
-    fn workspace_menu(&mut self, ctx: &egui::Context, controls: &mut Controls, button: Rect) {
-        let inset = widgets::menu_inset();
-        let height = 2.0 * inset.y + Workspace::SWITCH.len() as f32 * PANEL_ROW;
-        let at = pos2(button.left(), button.bottom() + 8.0);
-        let rect = Rect::from_min_size(at, vec2(MENU_WIDTH, height));
-        let pressed = ctx.input(|i| {
-            i.pointer
-                .any_pressed()
-                .then(|| i.pointer.interact_pos())
-                .flatten()
-        });
-        if pressed.is_some_and(|p| !rect.contains(p) && !button.contains(p)) {
-            self.menu = false;
-            return;
-        }
-        self.cards.push(("workspace-menu", rect));
-        let current = self.workspace;
-        let mut chosen = None;
-        let origin = button.center().clamp(rect.min, rect.max);
-        let backdrop = widgets::backdrop(ctx);
-        widgets::menu_card(ctx, backdrop, "workspace-menu", rect, origin, |ui| {
-            for workspace in Workspace::SWITCH {
-                let on = workspace == current;
-                let name = workspace.name();
-                if widgets::text_row(ui, controls, name, 0.0, on, true).clicked() {
-                    chosen = Some(workspace);
-                }
-            }
-        });
-        if let Some(workspace) = chosen {
-            self.workspace = workspace;
-            self.menu = false;
-        }
-    }
-
-    /// The card with the empty state of the workspace, at the bottom of the
-    /// screen.
-    fn hint_card(&mut self, ui: &egui::Ui, safe: Rect) {
-        let Some(hint) = self.workspace.hint() else {
-            return;
-        };
-        let pad = widgets::BODY_PAD;
-        let width = widgets::text_width(ui, hint, theme::body());
-        let width = (width + 2.0 * pad).min(safe.width() - 2.0 * MARGIN);
-        let line = 24.0;
-        let height = line + 2.0 * 12.0;
-        let rect = Rect::from_min_size(
-            pos2(
-                safe.center().x - width / 2.0,
-                safe.bottom() - MARGIN - height,
-            ),
-            vec2(width, height),
-        );
-        self.cards.push(("workspace-hint", rect));
-        widgets::card(
-            ui.ctx(),
-            widgets::backdrop(ui.ctx()),
-            "workspace-hint",
-            rect,
-            egui::Order::Middle,
-            CornerRadius::same(theme::CARD_RADIUS as u8),
-            |ui| {
-                let body = ui.max_rect().shrink2(vec2(pad, 12.0));
-                let text = |ui: &mut egui::Ui, at: f32, text: &str, font, color| {
-                    let rect = Rect::from_min_size(pos2(body.left(), at), vec2(body.width(), line));
-                    let label = egui::RichText::new(text).font(font).color(color);
-                    ui.put(rect, egui::Label::new(label).truncate());
-                };
-                text(ui, body.top(), hint, theme::body(), theme::TEXT);
-            },
-        );
     }
 
     /// Takes the paths that the Files app picked, and shows the picker

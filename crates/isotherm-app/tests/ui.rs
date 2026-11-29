@@ -1,36 +1,46 @@
-//! The workspace switch, with no GPU.
+//! The one workspace of a world and the top row, with no GPU.
 
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
-use isotherm_app::app::{ALL_PLACES, WORKSPACE_MENU, WORLDS, Workspace};
+use isotherm_app::app::{
+    ALL_PLACES, CAPSULE_TEXT, DOCK, PANELS, REDO, RUN_CLIMATE, Screen, VIEW, WORLD_MENU, WORLDS,
+};
 use isotherm_app::headless::harness;
 
-const NAMES: [&str; 5] = ["Terrain", "Planet", "Simulate", "Explore", "Export"];
+/// The names of the old workspaces, which no text of a world names.
+const OLD_NAMES: [&str; 5] = ["Workspace", "Planet", "Simulate", "Explore", "Export"];
 
 #[test]
-fn the_ipad_switch_shows_the_five_workspaces_of_a_world() {
-    let mut harness = harness((1194.0, 834.0));
-    harness.run_steps(2);
-    for name in NAMES {
-        harness.get_by_label(name);
+fn a_world_opens_in_one_workspace_with_no_switch() {
+    for (size, layout) in [
+        ((1194.0, 834.0), Layout::Pad),
+        ((678.0, 834.0), Layout::Pad),
+        ((1440.0, 900.0), Layout::Desktop),
+    ] {
+        let app = IsothermApp::sample(layout).unwrap();
+        let mut h = harness_with(size, app);
+        h.run_steps(2);
+        assert_eq!(h.state().screen, Screen::World);
+        for name in OLD_NAMES {
+            assert!(h.query_by_label(name).is_none(), "{name} at {size:?}");
+        }
+        let cards = &h.state().cards;
+        assert!(!cards.iter().any(|(id, _)| id.starts_with("workspace")));
     }
-    // The Worlds button is not a workspace of the switch.
-    assert_eq!(harness.query_all_by_label(WORLDS).count(), 1);
-    assert!(harness.query_by_label(WORKSPACE_MENU).is_none());
 }
 
 #[test]
-fn the_start_screen_has_no_workspace_switch() {
+fn the_start_screen_has_no_rail_and_no_capsule() {
     for (size, layout) in [
         ((1194.0, 834.0), Layout::Pad),
         ((393.0, 852.0), Layout::Pad),
         ((1440.0, 900.0), Layout::Desktop),
     ] {
-        let mut app = isotherm_app::app::IsothermApp::sample(layout).unwrap();
-        app.workspace = Workspace::Worlds;
-        let mut harness = isotherm_app::headless::harness_with(size, app);
+        let mut app = IsothermApp::sample(layout).unwrap();
+        app.screen = Screen::Start;
+        let mut harness = harness_with(size, app);
         harness.run_steps(2);
-        for name in NAMES.iter().chain(&[WORKSPACE_MENU]) {
+        for name in ["Terrain", "Air", "Presets", RUN_CLIMATE, VIEW] {
             assert!(harness.query_by_label(name).is_none(), "{name} at {size:?}");
         }
         // On the desktop, "All worlds" is the first place of the sidebar.
@@ -47,43 +57,74 @@ fn the_worlds_button_opens_the_start_screen_in_each_layout() {
         ((393.0, 852.0), Layout::Pad),
         ((1440.0, 900.0), Layout::Desktop),
     ] {
-        let app = isotherm_app::app::IsothermApp::sample(layout).unwrap();
-        let mut harness = isotherm_app::headless::harness_with(size, app);
+        let app = IsothermApp::sample(layout).unwrap();
+        let mut harness = harness_with(size, app);
         harness.run_steps(2);
         harness.get_by_label(WORLDS).click();
         harness.run_steps(2);
-        assert_eq!(harness.state().workspace, Workspace::Worlds, "{size:?}");
+        assert_eq!(harness.state().screen, Screen::Start, "{size:?}");
     }
 }
 
 #[test]
-fn a_tap_on_terrain_opens_the_terrain_workspace() {
+fn the_top_row_holds_the_world_menu_card_the_capsule_and_the_actions() {
+    let mut h = harness((1194.0, 834.0));
+    h.run_steps(2);
+    for name in [WORLDS, RUN_CLIMATE, VIEW, UNDO, REDO, PANELS, DOCK] {
+        h.get_by_label(name);
+    }
+    let card = |id: &str| {
+        h.state()
+            .cards
+            .iter()
+            .find(|(n, _)| *n == id)
+            .map(|(_, r)| *r)
+            .unwrap()
+    };
+    let (world, capsule, actions) = (card("world-menu-card"), card("capsule"), card("actions"));
+    assert!(world.right() < capsule.left() && capsule.right() < actions.left());
+    assert_eq!(capsule.center().x, 1194.0 / 2.0);
+    assert_eq!(world.top(), capsule.top());
+    assert_eq!(actions.top(), capsule.top());
+    // The view button is the first button of the actions card.
+    let view = h.get_by_label(VIEW).rect();
+    assert!(view.left() < h.get_by_label(UNDO).rect().left());
+    // The world menu of the sample world is off.
+    assert!(h.query_by_label(WORLD_MENU).is_none() || h.state().doc.file.is_none());
+}
+
+#[test]
+fn a_tap_on_the_text_of_the_capsule_opens_the_run_panel() {
+    let mut h = harness((1194.0, 834.0));
+    h.run_steps(2);
+    h.get_by_label(RUN_CLIMATE).click();
+    h.run_steps(2);
+    assert!(h.state().running());
+    assert!(!h.state().run_panel);
+    let text = h
+        .state()
+        .cards
+        .iter()
+        .find(|(id, _)| *id == CAPSULE_TEXT)
+        .map(|(_, r)| *r)
+        .expect("the text of the capsule");
+    h.get_by_label(&h.state().capsule().text()).click();
+    h.run_steps(2);
+    assert!(h.state().run_panel, "{text:?}");
+}
+
+#[test]
+fn a_tap_on_terrain_opens_the_terrain_card() {
     let mut harness = harness((1194.0, 834.0));
     harness.run_steps(2);
     harness.get_by_label("Terrain").click();
     harness.run_steps(2);
-    assert_eq!(harness.state().workspace, Workspace::Terrain);
-    harness.get_by_label(isotherm_app::app::IMPORT);
+    assert_eq!(harness.state().open_section, Some(Section::Terrain));
+    harness.get_by_label(REPLACE_HEIGHTMAP);
 }
 
 #[test]
-fn the_phone_switch_is_one_menu_button() {
-    let mut harness = harness((393.0, 852.0));
-    harness.run_steps(2);
-    assert!(harness.query_by_label("Terrain").is_none());
-    harness.get_by_label(WORKSPACE_MENU).click();
-    harness.run_steps(2);
-    for name in NAMES {
-        harness.get_by_label(name);
-    }
-    harness.get_by_label("Terrain").click();
-    harness.run_steps(2);
-    assert_eq!(harness.state().workspace, Workspace::Terrain);
-    assert!(!harness.state().menu);
-}
-
-#[test]
-fn the_worlds_workspace_shows_the_build() {
+fn the_start_screen_shows_the_build() {
     let mut harness = harness((1194.0, 834.0));
     harness.run_steps(2);
     harness.get_by_label(WORLDS).click();
@@ -198,19 +239,20 @@ fn the_globe_fills_the_bands_outside_the_safe_area() {
         rect.fill == canvas && rect.rect == screen && clipped.clip_rect.contains_rect(screen)
     });
     assert!(covers, "no canvas over the whole screen");
-    // The card stays in the safe area.
-    let menu = h.get_by_label(WORKSPACE_MENU).rect();
-    assert!(menu.right() <= screen.right() - 84.0);
+    // The cards stay in the safe area.
+    let actions = h.get_by_label(VIEW).rect();
+    assert!(actions.right() <= screen.right() - 84.0);
 }
 
 // The import, the sea level, the views, and the layouts.
 
 use isotherm_app::app::{
-    ATMOSPHERE, IMPORT, IsothermApp, LAYERS_HINT, LOCKED, LOWEST, Layout, PROJECTION, SCALE_HINT,
-    SEA_LEVEL, STAR, Setting, UNDO, preset_name,
+    IsothermApp, LAYERS_HINT, LOCKED, LOWEST, Layout, PROJECTION, REPLACE_HEIGHTMAP, SCALE_HINT,
+    SEA_LEVEL, UNDO,
 };
 use isotherm_app::globe::WorldView;
 use isotherm_app::headless::harness_with;
+use isotherm_app::settings::{Section, Setting};
 use vale_shell::pad::metrics::TOUCH;
 use vale_shell::pad::number::plus_name;
 
@@ -230,14 +272,14 @@ fn phone_safe_area() -> egui::SafeAreaInsets {
 
 /// The sample world in the pad layout, with `dir` as the folder of the
 /// worlds.
-fn app_in(dir: &std::path::Path, workspace: Workspace) -> IsothermApp {
+fn app_in(dir: &std::path::Path, section: Option<Section>) -> IsothermApp {
     let mut app = IsothermApp::sample(Layout::Pad).unwrap();
     app.folders = Some(isotherm_app::worlds::Folders::new(
         dir.to_path_buf(),
         dir.to_path_buf(),
     ));
     app.state_dir = Some(dir.to_path_buf());
-    app.workspace = workspace;
+    app.open_section = section;
     app
 }
 
@@ -301,7 +343,7 @@ fn drag_sea(h: &mut H) {
 #[test]
 fn a_drag_of_the_sea_slider_moves_the_sea_and_uploads_no_texels() {
     let dir = tempfile::tempdir().unwrap();
-    let mut h = harness_with(PAD, app_in(dir.path(), Workspace::Terrain));
+    let mut h = harness_with(PAD, app_in(dir.path(), Some(Section::Terrain)));
     h.run_steps(3);
     let uploads = h.state().globe.uploads();
     let before = h.state().doc.world.terrain.sea_level_m;
@@ -316,7 +358,7 @@ fn an_8_bit_png_asks_for_black_and_white_and_makes_a_world_file() {
     let dir = tempfile::tempdir().unwrap();
     let png = dir.path().join("Pangaea.png");
     write_png(&png);
-    let mut h = harness_with(PAD, app_in(dir.path(), Workspace::Terrain));
+    let mut h = harness_with(PAD, app_in(dir.path(), Some(Section::Terrain)));
     h.run_steps(2);
     h.state_mut().import_path(&png);
     h.run_steps(3);
@@ -337,7 +379,7 @@ fn an_8_bit_png_asks_for_black_and_white_and_makes_a_world_file() {
     // The next start opens this world.
     let last = isotherm_app::worlds::last_world(dir.path()).map(|(path, _)| path);
     assert_eq!(last, Some(path));
-    h.get_by_label(IMPORT);
+    h.get_by_label(REPLACE_HEIGHTMAP);
 }
 
 #[test]
@@ -345,7 +387,7 @@ fn undo_puts_back_the_sea_level_of_before_the_drag() {
     let dir = tempfile::tempdir().unwrap();
     let png = dir.path().join("Pangaea.png");
     write_png(&png);
-    let mut h = harness_with(PAD, app_in(dir.path(), Workspace::Terrain));
+    let mut h = harness_with(PAD, app_in(dir.path(), Some(Section::Terrain)));
     h.run_steps(2);
     h.state_mut().import_path(&png);
     h.run_steps(2);
@@ -380,7 +422,7 @@ fn a_vale_project_with_two_height_layers_shows_a_list() {
     let project = dir.path().join("Vale world.gpkg");
     write_project(&project, 2);
     let worlds = dir.path().join("worlds");
-    let mut h = harness_with(PAD, app_in(&worlds, Workspace::Terrain));
+    let mut h = harness_with(PAD, app_in(&worlds, Some(Section::Terrain)));
     h.run_steps(2);
     h.state_mut().import_path(&project);
     h.run_steps(3);
@@ -400,7 +442,7 @@ fn a_vale_project_with_one_height_layer_imports_at_once() {
     let project = dir.path().join("Vale world.gpkg");
     write_project(&project, 1);
     let worlds = dir.path().join("worlds");
-    let mut h = harness_with(PAD, app_in(&worlds, Workspace::Terrain));
+    let mut h = harness_with(PAD, app_in(&worlds, Some(Section::Terrain)));
     h.run_steps(2);
     h.state_mut().import_path(&project);
     h.run_steps(2);
@@ -425,7 +467,7 @@ fn a_file_that_is_not_a_heightmap_shows_an_error() {
     let dir = tempfile::tempdir().unwrap();
     let bad = dir.path().join("notes.png");
     std::fs::write(&bad, b"not an image").unwrap();
-    let mut h = harness_with(PAD, app_in(dir.path(), Workspace::Terrain));
+    let mut h = harness_with(PAD, app_in(dir.path(), Some(Section::Terrain)));
     h.run_steps(2);
     h.state_mut().import_path(&bad);
     h.run_steps(2);
@@ -492,9 +534,10 @@ fn the_mouse_wheel_zooms_the_globe() {
 
 #[test]
 fn the_flat_switch_and_the_projection_list_change_the_view() {
-    let mut app = IsothermApp::sample(Layout::Pad).unwrap();
-    app.workspace = Workspace::Explore;
+    let app = IsothermApp::sample(Layout::Pad).unwrap();
     let mut h = harness_with(PAD, app);
+    h.run_steps(2);
+    h.get_by_label(VIEW).click();
     h.run_steps(2);
     assert!(h.query_by_label(PROJECTION).is_none());
     h.get_by_label("Flat").click();
@@ -515,20 +558,41 @@ fn the_flat_switch_and_the_projection_list_change_the_view() {
     assert_ne!(h.state().globe.flat.center, center);
 }
 
-/// Opens `workspace` in a layout and checks its cards and its controls.
+/// What `check_layout` opens.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Open {
+    Start,
+    World(Option<Section>),
+}
+
+/// The start screen, the world, and the world with each card.
+fn opens() -> Vec<Open> {
+    let cards = Section::ALL.into_iter().filter(|s| s.visible());
+    [Open::Start, Open::World(None)]
+        .into_iter()
+        .chain(cards.map(|s| Open::World(Some(s))))
+        .collect()
+}
+
+/// Opens a screen in a layout and checks its cards and its controls.
 fn check_layout(
     size: (f32, f32),
     layout: Layout,
     safe_area: Option<egui::SafeAreaInsets>,
-    workspace: Workspace,
+    open: Open,
 ) {
     let mut app = IsothermApp::sample(layout).unwrap();
-    app.workspace = workspace;
+    let compact = layout == Layout::Pad && size.0 < 600.0;
+    match open {
+        Open::Start => app.screen = Screen::Start,
+        Open::World(section) if compact => app.sheet_page = section,
+        Open::World(section) => app.open_section = section,
+    }
     app.safe_area = safe_area;
     // The start screen lists the worlds of a local folder and of iCloud
     // Drive.
     let dir = tempfile::tempdir().unwrap();
-    if workspace == Workspace::Worlds {
+    if open == Open::Start {
         let local = dir.path().join("local");
         std::fs::create_dir_all(&local).unwrap();
         std::fs::create_dir_all(dir.path().join("cloud")).unwrap();
@@ -543,7 +607,7 @@ fn check_layout(
     }
     let mut h = harness_with(size, app);
     h.run_steps(4);
-    let what = format!("{workspace:?} at {size:?} in {layout:?}");
+    let what = format!("{open:?} at {size:?} in {layout:?}");
     let screen = h.ctx.viewport_rect();
     let safe = match safe_area {
         Some(insets) => screen - insets.0,
@@ -556,10 +620,7 @@ fn check_layout(
             "{what}: {name} {rect:?} is not in {safe:?}"
         );
     }
-    if let Some(hint) = workspace.hint() {
-        h.get_by_label(hint);
-    }
-    if workspace == Workspace::Worlds {
+    if open == Open::Start {
         for name in ["Borea", "Austral", "Meridian"] {
             h.get_by_label(&isotherm_app::app::open_name(name));
         }
@@ -570,29 +631,33 @@ fn check_layout(
         if layout == Layout::Desktop {
             h.get_by_label(isotherm_app::worlds::Location::Cloud.label(false));
         }
+    } else {
+        h.get_by_label(VIEW);
+        h.get_by_label(RUN_CLIMATE);
     }
-    if workspace == Workspace::Terrain {
-        h.get_by_label(IMPORT);
-        h.get_by_label(SEA_LEVEL);
-    }
-    if workspace == Workspace::Planet {
-        for setting in Setting::ALL {
-            h.get_by_label(setting.label());
+    match open {
+        Open::World(Some(Section::Terrain)) => {
+            h.get_by_label(REPLACE_HEIGHTMAP);
+            h.get_by_label(SEA_LEVEL);
         }
-        h.get_by_label(LOCKED);
-        h.get_by_label(&preset_name(STAR, "G"));
-        h.get_by_label(&preset_name(ATMOSPHERE, "Thick"));
-    }
-    if workspace.has_view() {
-        h.get_by_label("Globe");
-        h.get_by_label("Flat");
+        Open::World(Some(Section::Rotation)) => {
+            h.get_by_label(Setting::Tilt.label());
+            h.get_by_label(LOCKED);
+        }
+        Open::World(Some(Section::Star)) => {
+            h.get_by_label(&isotherm_app::app::star_name("G"));
+            h.get_by_label(Setting::Luminosity.label());
+        }
+        Open::World(Some(Section::Air)) => {
+            h.get_by_label(Setting::Co2.label());
+        }
+        Open::World(Some(Section::Presets)) => {
+            h.get_by_label("Hot house");
+        }
+        _ => {}
     }
     let sheet = app.cards.iter().any(|(name, _)| *name == "sheet");
-    assert_eq!(
-        sheet,
-        layout == Layout::Pad && size.0 < 600.0 && workspace.has_panel(),
-        "{what}"
-    );
+    assert_eq!(sheet, compact && open != Open::Start, "{what}");
     if layout == Layout::Pad {
         for control in &app.controls {
             let r = control.rect;
@@ -607,37 +672,37 @@ fn check_layout(
 }
 
 #[test]
-fn each_workspace_draws_in_the_desktop_layout() {
-    for workspace in Workspace::ALL {
-        check_layout(DESKTOP, Layout::Desktop, None, workspace);
+fn each_screen_draws_in_the_desktop_layout() {
+    for open in opens() {
+        check_layout(DESKTOP, Layout::Desktop, None, open);
     }
 }
 
 #[test]
-fn each_workspace_draws_in_the_ipad_layout() {
-    for workspace in Workspace::ALL {
-        check_layout(PAD, Layout::Pad, None, workspace);
+fn each_screen_draws_in_the_ipad_layout() {
+    for open in opens() {
+        check_layout(PAD, Layout::Pad, None, open);
     }
 }
 
 #[test]
-fn each_workspace_draws_in_the_iphone_layout() {
-    for workspace in Workspace::ALL {
-        check_layout(PHONE, Layout::Pad, Some(phone_safe_area()), workspace);
+fn each_screen_draws_in_the_iphone_layout() {
+    for open in opens() {
+        check_layout(PHONE, Layout::Pad, Some(phone_safe_area()), open);
     }
 }
 
 #[test]
-fn each_workspace_draws_in_split_view_on_the_ipad() {
-    for workspace in Workspace::ALL {
-        check_layout((678.0, 834.0), Layout::Pad, None, workspace);
+fn each_screen_draws_in_split_view_on_the_ipad() {
+    for open in opens() {
+        check_layout((678.0, 834.0), Layout::Pad, None, open);
     }
 }
 
 // The world menu.
 
 use egui_kittest::kittest::NodeT;
-use isotherm_app::app::{DUPLICATE, EXPORT, FILE_INFO, RENAME, WORLD_MENU};
+use isotherm_app::app::{DUPLICATE, EXPORT, FILE_INFO, RENAME};
 
 /// A world file named Borea in the local folder of `dir`, open in `layout`.
 fn file_world(dir: &std::path::Path, layout: Layout, size: (f32, f32)) -> H {
@@ -735,7 +800,7 @@ fn world_file_info_shows_the_file_its_folder_size_and_date() {
 }
 
 #[test]
-fn the_world_menu_card_and_the_workspace_switch_do_not_overlap() {
+fn the_world_menu_card_and_the_capsule_do_not_overlap() {
     for name in ["Earth", "A world with a very long name"] {
         for size in [(678.0, 834.0), PAD, PHONE, DESKTOP] {
             let layout = match size == DESKTOP {
@@ -754,7 +819,7 @@ fn the_world_menu_card_and_the_workspace_switch_do_not_overlap() {
                     .map(|(_, r)| *r)
                     .unwrap()
             };
-            let (menu, switch) = (card("world-menu-card"), card("workspace-switch"));
+            let (menu, switch) = (card("world-menu-card"), card("capsule"));
             assert!(
                 !menu.intersects(switch),
                 "{name} at {size:?}: {menu:?} {switch:?}"

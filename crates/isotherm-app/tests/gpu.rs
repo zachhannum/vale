@@ -5,10 +5,11 @@ mod zonal;
 
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
-use isotherm_app::app::{IsothermApp, Layout, Workspace};
+use isotherm_app::app::{IsothermApp, Layout, Screen};
 use isotherm_app::explore::Layer;
 use isotherm_app::globe::WorldView;
 use isotherm_app::headless::{PIXELS_PER_POINT, gpu_harness, gpu_harness_with};
+use isotherm_app::settings::Section;
 use isotherm_store::RunStatus;
 use vale_shell::pad::theme;
 use vale_terrain::math::lonlat_to_dir;
@@ -161,11 +162,12 @@ fn the_flat_view_draws_the_world() {
     assert!(blue(sea) > blue(land) + 40, "sea {sea:?}, land {land:?}");
 }
 
-/// Saves a picture of each workspace in the desktop, iPad, and iPhone
-/// layouts to `target/isotherm` when `VALE_SCREENSHOTS` is set.
+/// Saves a picture of the world with no card and with the card or the
+/// page of each section in the desktop, iPad, and iPhone layouts to
+/// `target/isotherm` when `VALE_SCREENSHOTS` is set.
 #[test]
 #[ignore = "gpu"]
-fn manual_screenshots_of_each_workspace() {
+fn manual_screenshots_of_each_section() {
     let phone = egui::SafeAreaInsets(egui::epaint::MarginF32 {
         left: 0.0,
         right: 0.0,
@@ -178,24 +180,29 @@ fn manual_screenshots_of_each_workspace() {
         ("phone", (390.0, 844.0), Layout::Pad, Some(phone)),
     ];
     for (name, size, layout, safe_area) in layouts {
-        for workspace in Workspace::ALL {
+        let sections = Section::ALL.into_iter().filter(|s| s.visible());
+        for section in std::iter::once(None).chain(sections.map(Some)) {
             let mut app = IsothermApp::sample(layout).unwrap();
-            app.workspace = workspace;
+            if name == "phone" {
+                app.sheet_page = section;
+            } else {
+                app.open_section = section;
+            }
             app.safe_area = safe_area;
             let mut harness = gpu_harness_with(size, app);
             harness.run_steps(4);
             harness.render().unwrap();
             harness.step();
-            let file = format!("{name}-{}", workspace.name().to_lowercase());
+            let part = section.map_or("world", Section::name).to_lowercase();
+            let file = format!("{name}-{part}");
             screenshot::save(&mut harness, &file);
         }
     }
 }
 
-/// The app in the Explore workspace with the zonal field.
+/// The app with the zonal field as the result.
 fn explore_app(view: WorldView, contours: bool) -> IsothermApp {
     let mut app = IsothermApp::sample(Layout::Pad).unwrap();
-    app.workspace = Workspace::Explore;
     app.set_means(Some(zonal::zonal_means()));
     app.explore.contours = contours;
     app.globe.world_view = view;
@@ -320,11 +327,11 @@ fn the_coastline_draws_in_blue_over_the_temperature() {
     }
 }
 
-/// Saves pictures of the Explore workspace on an iPad, an iPhone, and the
+/// Saves pictures of the result on an iPad, an iPhone, and the
 /// desktop to `target/isotherm` when `VALE_SCREENSHOTS` is set.
 #[test]
 #[ignore = "gpu"]
-fn manual_screenshots_of_the_explore_workspace() {
+fn manual_screenshots_of_the_result() {
     let phone = egui::SafeAreaInsets(egui::epaint::MarginF32 {
         left: 0.0,
         right: 0.0,
@@ -398,7 +405,7 @@ fn start_app(dir: &std::path::Path, layout: Layout) -> IsothermApp {
             .set_modified(time)
             .unwrap();
     }
-    app.workspace = Workspace::Worlds;
+    app.screen = Screen::Start;
     app
 }
 
@@ -438,7 +445,7 @@ fn manual_screenshots_of_the_start_screen() {
             // The open world has an outline.
             let path = dir.path().join("local/Earth test.gpkg");
             harness.state_mut().open_world(&path);
-            harness.state_mut().workspace = Workspace::Worlds;
+            harness.state_mut().screen = Screen::Start;
             harness.run_steps(2);
         }
         set_run_states(harness.state_mut());

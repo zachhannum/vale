@@ -4,16 +4,17 @@
 mod zonal;
 
 use eframe::egui;
-use isotherm_app::app::{CONTOURS, IsothermApp, Layout, Workspace};
+use isotherm_app::app::{IsothermApp, Layout};
 use isotherm_app::headless::harness_with;
+use isotherm_app::settings::Section;
 
 type H = egui_kittest::Harness<'static, IsothermApp>;
 
 const PHONE: (f32, f32) = (393.0, 852.0);
 
-fn phone(workspace: Workspace) -> H {
+fn phone(page: Option<Section>) -> H {
     let mut app = IsothermApp::sample(Layout::Pad).expect("the sample world reads");
-    app.workspace = workspace;
+    app.sheet_page = page;
     app.set_means(Some(zonal::zonal_means()));
     app.safe_area = Some(egui::SafeAreaInsets(egui::epaint::MarginF32 {
         left: 0.0,
@@ -105,35 +106,35 @@ fn drag_header(h: &mut H, dy: f32) {
 
 #[test]
 fn a_tap_on_the_header_collapses_and_expands_the_sheet() {
-    let mut h = phone(Workspace::Explore);
+    let mut h = phone(None);
     let open = sheet(&h);
-    assert!(has_control(&h, CONTOURS));
+    assert!(has_control(&h, "Terrain"));
     tap_header(&mut h);
     assert!(h.state().sheet_collapsed);
-    assert!(!has_control(&h, CONTOURS), "the rows hide");
+    assert!(!has_control(&h, "Terrain"), "the rows hide");
     let collapsed = sheet(&h);
     assert!(collapsed.height() < open.height() - 100.0, "{collapsed:?}");
     assert_eq!(collapsed.bottom(), open.bottom());
     tap_header(&mut h);
     assert!(!h.state().sheet_collapsed);
-    assert!(has_control(&h, CONTOURS));
+    assert!(has_control(&h, "Terrain"));
     assert_eq!(sheet(&h).height(), open.height());
 }
 
 #[test]
 fn a_drag_down_collapses_the_sheet_and_a_drag_up_expands_it() {
-    let mut h = phone(Workspace::Explore);
+    let mut h = phone(None);
     drag_header(&mut h, 160.0);
     assert!(h.state().sheet_collapsed);
-    assert!(!has_control(&h, CONTOURS));
+    assert!(!has_control(&h, "Terrain"));
     drag_header(&mut h, -160.0);
     assert!(!h.state().sheet_collapsed);
-    assert!(has_control(&h, CONTOURS));
+    assert!(has_control(&h, "Terrain"));
 }
 
 #[test]
 fn a_short_drag_keeps_the_sheet_open() {
-    let mut h = phone(Workspace::Explore);
+    let mut h = phone(None);
     let open = sheet(&h);
     drag_header(&mut h, 20.0);
     assert!(!h.state().sheet_collapsed);
@@ -141,18 +142,18 @@ fn a_short_drag_keeps_the_sheet_open() {
 }
 
 #[test]
-fn each_workspace_with_a_sheet_collapses_it() {
-    for workspace in [Workspace::Terrain, Workspace::Simulate, Workspace::Explore] {
-        let mut h = phone(workspace);
+fn each_page_of_the_sheet_collapses_it() {
+    for page in [None, Some(Section::Terrain), Some(Section::Air)] {
+        let mut h = phone(page);
         let open = sheet(&h);
         tap_header(&mut h);
-        assert!(sheet(&h).height() < open.height(), "{workspace:?}");
+        assert!(sheet(&h).height() < open.height(), "{page:?}");
     }
 }
 
 #[test]
 fn the_readout_stays_above_the_collapsed_sheet() {
-    let mut h = phone(Workspace::Explore);
+    let mut h = phone(None);
     h.state_mut().explore.pin = Some(vale_terrain::math::lonlat_to_dir(10.0, 20.0));
     h.run_steps(2);
     tap_header(&mut h);

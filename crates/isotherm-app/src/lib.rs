@@ -1,4 +1,4 @@
-//! The Isotherm app: the workspaces, the open world, and the globe.
+//! The Isotherm app: the start screen, the open world, and the globe.
 
 pub mod app;
 pub mod build;
@@ -11,6 +11,7 @@ pub mod headless;
 pub mod memory;
 pub mod resume;
 pub mod run;
+pub mod settings;
 pub mod thumbnail;
 pub mod worlds;
 

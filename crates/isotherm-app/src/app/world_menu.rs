@@ -10,9 +10,7 @@ use vale_shell::pad::theme;
 use vale_shell::pad::widgets::{self, BODY_PAD, Controls, PANEL_ROW};
 
 use super::start::{label_at, one_line, scrim, secondary};
-use super::{
-    DUPLICATE, Dialog, IsothermApp, MARGIN, MENU_WIDTH, RENAME, WORLDS, Workspace, worlds,
-};
+use super::{DUPLICATE, Dialog, IsothermApp, MARGIN, MENU_WIDTH, RENAME, Screen, WORLDS, worlds};
 
 /// The name of the button that opens the world menu.
 pub const WORLD_MENU: &str = "World menu";
@@ -201,7 +199,7 @@ impl IsothermApp {
     fn worlds_button(&mut self, ui: &egui::Ui, controls: &mut Controls, rect: Rect) {
         if widgets::icon_button_at(ui, controls, rect, WORLDS, Icon::Folder, false, true).clicked()
         {
-            self.workspace = Workspace::Worlds;
+            self.screen = Screen::Start;
             self.world_menu.open = None;
         }
     }
