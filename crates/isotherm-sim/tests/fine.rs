@@ -28,7 +28,13 @@ fn lapse() -> f64 {
 #[test]
 fn a_coast_takes_the_temperature_of_its_own_kind() {
     // Face 0 is land in its low half of columns and sea in the other half.
-    let world = world(|face, x, _| if face == 0 && x < TEXELS / 2 { 10.0 } else { -1000.0 });
+    let world = world(|face, x, _| {
+        if face == 0 && x < TEXELS / 2 {
+            10.0
+        } else {
+            -1000.0
+        }
+    });
     let grid = Grid::new(N);
     let fine = Fine::new(&world, &grid, lapse());
     let land: Vec<bool> = fine.land().to_vec();
