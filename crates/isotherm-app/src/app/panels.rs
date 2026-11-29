@@ -186,9 +186,13 @@ impl DockHost for IsothermApp {
 }
 
 impl IsothermApp {
-    /// Shows a panel in the dock, and the dock.
+    /// Shows a panel in the dock, and the dock. On the desktop, the
+    /// legend is a card, and another panel gets its tab.
     pub fn open_panel(&mut self, panel: Panel) {
         self.dock.open(panel);
+        if panel != Panel::Legend {
+            self.dock_tab = panel;
+        }
         self.dock_open = true;
     }
 

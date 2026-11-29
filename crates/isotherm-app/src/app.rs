@@ -18,6 +18,7 @@ use vale_shell::pad::widgets::{self, Controls, PANEL_ROW};
 use vale_sphere::{ProjectionKind, ProjectionSpec};
 
 mod capsule;
+mod desktop;
 mod month_bar;
 mod new_world;
 mod panels;
@@ -31,6 +32,10 @@ mod view_menu;
 mod world_menu;
 
 pub use capsule::{CAPSULE_TEXT, PAUSE, PLAY, RESTART, RUN, RUN_CLIMATE};
+pub use desktop::{
+    DOCK_COLUMN, DOCK_TABS, DOCK_TABS_PANELS, LEGEND_CARD, SECTION_COLUMN, STATUS_BAR, TITLE_BAR,
+    dock_tab,
+};
 pub use month_bar::{MONTH_BAR, MONTH_BAR_HEIGHT, month_bar_width};
 pub use panels::{
     ABSORBED, CHART, COASTLINE, CONTOURS, DIM, ENERGY_BALANCE, GLOBAL_MEAN, HEIGHT, MARKER,
@@ -154,8 +159,6 @@ const TOP_GAP: f32 = 4.0;
 const TOP_MARGIN: f32 = 12.0;
 /// The width of a menu.
 const MENU_WIDTH: f32 = 240.0;
-/// The width of the card of the run and the result, until the dock.
-const PANEL_WIDTH: f32 = 320.0;
 /// The space between the bottom of the safe area and the month bar.
 const BAR_BOTTOM: f32 = 24.0;
 /// The width of the list of the projections.
@@ -173,10 +176,6 @@ const SHEET_HEADER: f32 = GRABBER + TOUCH;
 
 /// The drag in points that moves the sheet to the other detent.
 const SHEET_SNAP: f32 = 40.0;
-/// The height of the top bar and the width of the side panel of the
-/// desktop layout.
-const BAR: f32 = 56.0;
-const SIDE: f32 = 320.0;
 /// The range of the heights of black and white, in meters.
 const SCALE_RANGE: f64 = 50_000.0;
 const SCALE_STEP: f64 = 100.0;
@@ -198,6 +197,8 @@ pub struct IsothermApp {
     /// The panes of the dock.
     pub dock: vale_shell::dock::Dock<Panel>,
     pub dock_ui: vale_shell::dock::DockUi<Panel>,
+    /// The panel of the chosen tab of the dock of the desktop.
+    pub dock_tab: Panel,
     /// The list of the months of the closest approach is open.
     pub month_menu: bool,
     /// The list of the projections is open.
@@ -333,6 +334,7 @@ impl IsothermApp {
             dock_open: true,
             dock: first_dock(),
             dock_ui: Default::default(),
+            dock_tab: Panel::Layers,
             month_menu: false,
             projections: false,
             doc,
@@ -1029,108 +1031,6 @@ impl IsothermApp {
                 self.explore.pin = at(resp.interact_pointer_pos());
             }
         });
-    }
-
-    /// The desktop layout: a top bar with the world name, the run capsule,
-    /// and the actions, the rail and the open section at the left, the
-    /// result at the right, and the globe between them.
-    fn draw_desktop(
-        &mut self,
-        ui: &mut egui::Ui,
-        screen: Rect,
-        safe: Rect,
-        controls: &mut Controls,
-    ) {
-        if self.on_start() {
-            self.desktop_start(ui, controls, screen, safe);
-            return;
-        }
-        let ctx = ui.ctx().clone();
-        let bar = Rect::from_min_max(screen.min, pos2(screen.right(), safe.top() + BAR));
-        let section = self.open_section.filter(|s| s.visible());
-        let left_width = RAIL_WIDTH + 16.0 + section.map_or(0.0, |_| SIDE);
-        let left = Rect::from_min_max(
-            pos2(screen.left(), bar.bottom()),
-            pos2(safe.left() + left_width, screen.bottom()),
-        );
-        let right_width = if self.dock_open { PANEL_WIDTH } else { 0.0 };
-        let right = Rect::from_min_max(pos2(safe.right() - right_width, bar.bottom()), screen.max);
-        let globe = Rect::from_min_max(
-            pos2(left.right(), bar.bottom()),
-            pos2(right.left(), screen.bottom()),
-        );
-        self.canvas(ui, globe);
-        let painter = ui.painter().clone();
-        // The bar and the columns are opaque, with the color of a card.
-        let [r, g, b, _] = theme::card().to_srgba_unmultiplied();
-        let fill = egui::Color32::from_rgb(r, g, b);
-        let line = egui::Stroke::new(1.0, theme::divider());
-        painter.rect_filled(bar, 0.0, fill);
-        painter.hline(bar.x_range(), bar.bottom(), line);
-        painter.rect_filled(left, 0.0, fill);
-        painter.vline(left.right(), left.y_range(), line);
-        if self.dock_open {
-            painter.rect_filled(right, 0.0, fill);
-            painter.vline(right.left(), right.y_range(), line);
-        }
-
-        let y = safe.top() + BAR / 2.0;
-        self.desktop_world_buttons(ui, controls, safe.left() + 8.0, y);
-        let row = TOUCH + 2.0 * PAD;
-        self.capsule_card(ui, controls, safe.center().x, y - row / 2.0);
-        let width = actions_width(false);
-        let actions = Rect::from_min_size(
-            pos2(safe.right() - 8.0 - width, y - row / 2.0),
-            vec2(width, row),
-        );
-        self.actions_card(&ctx, controls, actions, false);
-
-        self.rail(&ctx, controls, pos2(safe.left() + 8.0, bar.bottom() + 8.0));
-        if let Some(section) = section {
-            let body = Rect::from_min_max(
-                pos2(safe.left() + RAIL_WIDTH + 16.0, bar.bottom() + CARD_PAD),
-                pos2(left.right() - 8.0, safe.bottom() - CARD_PAD),
-            );
-            self.column(
-                ui,
-                controls,
-                section.card_id(),
-                body,
-                |app, ui, controls| {
-                    app.section_body(ui, controls, section);
-                },
-            );
-        }
-        if self.dock_open {
-            let body = Rect::from_min_max(
-                pos2(right.left() + 8.0, bar.bottom() + CARD_PAD),
-                pos2(safe.right() - 8.0, safe.bottom() - CARD_PAD),
-            );
-            self.column(ui, controls, "dock", body, |app, ui, controls| {
-                app.result_rows(ui, controls);
-            });
-        }
-        self.readout_card(&ctx, globe.shrink(MARGIN));
-    }
-
-    /// A column of rows of the desktop in `body`.
-    fn column(
-        &mut self,
-        ui: &mut egui::Ui,
-        controls: &mut Controls,
-        id: &'static str,
-        body: Rect,
-        rows: impl FnOnce(&mut IsothermApp, &mut egui::Ui, &mut Controls),
-    ) {
-        self.cards.push((id, body));
-        let layout = egui::Layout::top_down(egui::Align::Min);
-        let builder = egui::UiBuilder::new()
-            .max_rect(body)
-            .layout(layout)
-            .id_salt(id);
-        let mut child = ui.new_child(builder);
-        child.set_clip_rect(body);
-        self.scroll_body(&mut child, id, controls, rows);
     }
 
     /// The readout card at the bottom middle of `area`.
