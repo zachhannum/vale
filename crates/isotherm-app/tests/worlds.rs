@@ -93,23 +93,6 @@ fn a_world_from_a_vale_project_opens() {
     assert_eq!(app.status, None);
     assert_eq!(app.doc.world.name, "Aurelia");
     assert_eq!(app.doc.path, Some(dir.path().join("local/Aurelia.gpkg")));
-
-    app.open_file(&vale);
-    assert_eq!(
-        app.status.as_deref(),
-        Some("Project.gpkg is a Vale project. Use New from Vale project…")
-    );
-}
-
-#[test]
-fn a_world_from_outside_the_folders_opens_as_a_copy() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut app = app_in(dir.path());
-    let outside = create(&dir.path().join("outside"), "Cirra");
-    app.open_file(&outside);
-    assert_eq!(app.status, None);
-    assert_eq!(app.doc.path, Some(dir.path().join("local/Cirra.gpkg")));
-    assert!(outside.is_file());
 }
 
 #[test]

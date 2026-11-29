@@ -27,9 +27,9 @@ mod start;
 pub use ask::{ASK_TEXT, ASK_TITLE, Ask, START_AGAIN};
 pub use planet::*;
 pub use start::{
-    CANCEL, DELETE, DELETE_BUTTON, DELETE_TITLE, DUPLICATE, Dialog, IN_ICLOUD, NAME, NEW_FROM_VALE,
-    NEW_WORLD, NO_WORLDS, OPEN, RENAME, RENAME_BUTTON, RENAME_TITLE, Start, WORLDS, actions_name,
-    delete_text, open_name,
+    ALL_PLACES, CANCEL, DELETE, DELETE_BUTTON, DELETE_TITLE, DUPLICATE, Dialog, IN_ICLOUD, NAME,
+    NEW_WORLD, NewWorldForm, OUT_OF_DATE, PAUSED, RECENT, RENAME, RENAME_BUTTON, RENAME_TITLE,
+    SEARCH, SORT, STABLE, Sort, Start, WORLDS, actions_name, delete_text, open_name,
 };
 
 use crate::cli::Args;
@@ -138,8 +138,6 @@ impl Layout {
 pub enum Pick {
     /// A heightmap or a Vale project, for the terrain of the world.
     Import,
-    /// A world file.
-    Open,
     /// A Vale project, for a new world.
     ValeProject,
 }
@@ -204,6 +202,9 @@ const GEOPACKAGE: &str = "org.opengeospatial.geopackage";
 
 /// The space between a card and the edge of the safe area.
 const MARGIN: f32 = 16.0;
+/// The space between the cards of the start screen and the edge of the
+/// safe area on the iPad.
+const START_MARGIN: f32 = 24.0;
 /// The space between the top of the safe area and the top row, and between
 /// the top of a screen with no safe area and the top row.
 const TOP_GAP: f32 = 4.0;
@@ -273,6 +274,8 @@ pub struct IsothermApp {
     world_workspace: Workspace,
     /// The start screen of the Worlds workspace.
     pub start: Start,
+    /// The new world form, while it is open.
+    pub new_world: Option<NewWorldForm>,
     /// The folder of the resume file. `None`: the next start does not
     /// open this world.
     pub state_dir: Option<PathBuf>,
@@ -385,6 +388,7 @@ impl IsothermApp {
             shown_workspace: Workspace::Explore,
             world_workspace: Workspace::Explore,
             start: Start::default(),
+            new_world: None,
             state_dir: None,
             pick: None,
             picking: None,
@@ -811,50 +815,6 @@ impl IsothermApp {
         }
     }
 
-    /// Opens a world file from outside the folders. A copy of the file
-    /// goes to the folder of new worlds, and the copy opens.
-    pub fn open_file(&mut self, path: &Path) {
-        self.status = None;
-        let file = document::file_name(path);
-        match isotherm_store::summary(path) {
-            Ok(_) => {}
-            Err(isotherm_store::StoreError::NotAWorld)
-                if isotherm_import::vale_project::world(path).is_ok() =>
-            {
-                self.status = Some(format!(
-                    "{file} is a Vale project. Use New from Vale project…"
-                ));
-                return;
-            }
-            Err(e) => {
-                self.status = Some(format!("Could not open {file}: {e}."));
-                return;
-            }
-        }
-        let Some(folders) = &self.folders else {
-            self.open_world(path);
-            return;
-        };
-        if folders.location_of(path).is_some() {
-            self.open_world(path);
-            return;
-        }
-        let dir = folders.new_world_dir();
-        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-        let to = worlds::new_path(dir, &stem);
-        let copy = std::fs::create_dir_all(dir).and_then(|()| {
-            self.files
-                .write(&to, &mut |to| std::fs::copy(path, to).map(drop))
-        });
-        match copy {
-            Ok(()) => {
-                self.worlds_stale = true;
-                self.open_world(&to);
-            }
-            Err(e) => self.status = Some(format!("Could not copy {file}: {e}.")),
-        }
-    }
-
     /// Gives a world a new name. The name of the file stays.
     pub fn rename_world(&mut self, path: &Path, name: &str) {
         self.status = None;
@@ -1120,9 +1080,11 @@ impl IsothermApp {
             self.projections = false;
         }
         if self.on_start() {
+            self.sort_menu(&ctx, &mut controls, safe);
             self.start_menu(&ctx, &mut controls, safe);
             self.start_dialog(&ctx, &mut controls, safe);
         } else {
+            self.start.sort_menu = None;
             self.start.menu = None;
             self.start.dialog = None;
         }
@@ -1163,6 +1125,10 @@ impl IsothermApp {
         safe: Rect,
         controls: &mut Controls,
     ) {
+        if self.on_start() {
+            self.desktop_start(ui, controls, screen, safe);
+            return;
+        }
         let bar = Rect::from_min_max(screen.min, pos2(screen.right(), safe.top() + BAR));
         let side = Rect::from_min_max(
             pos2(screen.left(), bar.bottom()),
@@ -1181,11 +1147,7 @@ impl IsothermApp {
         painter.vline(side.right(), side.y_range(), line);
 
         let row = TOUCH + 2.0 * PAD;
-        if self.on_start() {
-            let title = pos2(safe.left() + 20.0, safe.top() + BAR / 2.0);
-            let font = theme::title();
-            painter.text(title, Align2::LEFT_CENTER, "Isotherm", font, theme::TEXT);
-        } else {
+        {
             let names = Workspace::SWITCH.map(Workspace::name);
             let width = widgets::segments_width(ui, &names);
             let switch = Rect::from_center_size(
@@ -1231,13 +1193,6 @@ impl IsothermApp {
                 app.panel_rows(ui, controls, true);
             },
         );
-        if self.on_start() {
-            let area = Rect::from_min_max(
-                pos2(globe.left() + 2.0 * MARGIN, globe.top()),
-                pos2(globe.right() - 2.0 * MARGIN, globe.bottom()),
-            );
-            self.start_screen(ui, controls, area, start::Header::Title);
-        }
         self.readout_card(ui.ctx(), globe.shrink(MARGIN));
     }
 
@@ -1273,9 +1228,13 @@ impl IsothermApp {
         if self.on_start() {
             // The start screen has no workspace switch. A world opens from
             // its card.
+            let margin = match class {
+                WidthClass::Compact => MARGIN,
+                _ => START_MARGIN,
+            };
             let area = Rect::from_min_max(
-                pos2(safe.left() + MARGIN, top),
-                pos2(safe.right() - MARGIN, safe.bottom()),
+                pos2(safe.left() + margin, top),
+                pos2(safe.right() - margin, safe.bottom()),
             );
             let header = match class {
                 WidthClass::Compact => start::Header::Narrow,
@@ -1577,9 +1536,6 @@ impl IsothermApp {
         }
         if self.workspace == Workspace::Planet {
             self.planet_rows(ui, controls);
-        }
-        if self.workspace == Workspace::Worlds {
-            self.start_rows(ui, controls);
         }
         if self.workspace.has_view() {
             self.view_rows(ui, controls);
@@ -2060,7 +2016,7 @@ impl IsothermApp {
             {
                 let types: &[&str] = match pick {
                     Pick::Import => &["public.png", "public.tiff", GEOPACKAGE],
-                    Pick::Open | Pick::ValeProject => &[GEOPACKAGE],
+                    Pick::ValeProject => &[GEOPACKAGE],
                 };
                 if picker.pick(types) {
                     self.picking = Some(pick);
@@ -2071,7 +2027,6 @@ impl IsothermApp {
         if let Some(pick) = self.pick.take() {
             let path = match pick {
                 Pick::Import => vale_shell::picker::pick_file("Heightmap", &IMPORT_TYPES),
-                Pick::Open => vale_shell::picker::pick_file("World", &[worlds::EXTENSION]),
                 Pick::ValeProject => {
                     vale_shell::picker::pick_file("Vale project", &[worlds::EXTENSION])
                 }
@@ -2086,7 +2041,6 @@ impl IsothermApp {
     pub fn picked_file(&mut self, pick: Pick, path: &Path) {
         match pick {
             Pick::Import => self.import_path(path),
-            Pick::Open => self.open_file(path),
             Pick::ValeProject => self.new_from_vale(path),
         }
     }

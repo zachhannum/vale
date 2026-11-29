@@ -29,9 +29,13 @@ fn the_start_screen_has_no_workspace_switch() {
         app.workspace = Workspace::Worlds;
         let mut harness = isotherm_app::headless::harness_with(size, app);
         harness.run_steps(2);
-        for name in NAMES.iter().chain(&[WORKSPACE_MENU, ALL_WORLDS]) {
+        for name in NAMES.iter().chain(&[WORKSPACE_MENU]) {
             assert!(harness.query_by_label(name).is_none(), "{name} at {size:?}");
         }
+        // On the desktop, "All worlds" is the first place of the sidebar.
+        let all = harness.query_all_by_label(ALL_WORLDS).count();
+        let places = usize::from(layout == Layout::Desktop);
+        assert_eq!(all, places, "{size:?}");
     }
 }
 
@@ -557,8 +561,13 @@ fn check_layout(
         for name in ["Borea", "Austral", "Meridian"] {
             h.get_by_label(&isotherm_app::app::open_name(name));
         }
-        h.get_by_label(isotherm_app::app::NEW_WORLD);
-        h.get_by_label(isotherm_app::worlds::Location::Cloud.label(size.0 < 600.0));
+        let new = h.query_all_by_label(isotherm_app::app::NEW_WORLD).count();
+        assert_eq!(new, if layout == Layout::Desktop { 2 } else { 1 }, "{what}");
+        h.get_by_label(isotherm_app::app::SEARCH);
+        h.get_by_label(isotherm_app::app::SORT);
+        if layout == Layout::Desktop {
+            h.get_by_label(isotherm_app::worlds::Location::Cloud.label(false));
+        }
     }
     if workspace == Workspace::Terrain {
         h.get_by_label(IMPORT);
