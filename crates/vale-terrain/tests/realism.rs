@@ -942,7 +942,7 @@ fn earth_trench() -> Painted {
         let t = ((km - from) / (to - from)).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     };
-    let floor = f64::from(meters_to_level(-floor_m));
+    let floor = f64::from(meters_level(-floor_m));
     let east = normalize(cross([0.0, 0.0, 1.0], painted.center));
     let north = cross(painted.center, east);
     let bump = |q: f64| (1.0 - q * q).max(0.0).powi(2);
@@ -1030,7 +1030,7 @@ fn earth_trench() -> Painted {
         seed: RIDGE_SEED,
         limits: Limits::default(),
     };
-    let mut trench = TrenchLine::new(spec, n);
+    let mut trench = TrenchLine::new(spec, n, painted.map.elevation());
     // The points of the app, a quarter of the brush radius apart.
     for i in -30..=30 {
         trench.push(on_arc(f64::from(i) * 0.25 * spec.radius * EARTH_KM), 1.0);

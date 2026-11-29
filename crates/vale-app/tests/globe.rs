@@ -6576,7 +6576,7 @@ fn a_trench_stroke_gives_the_levels_of_the_cpu_trench() {
     let mut cpu = Heightmap::new(n, globe.map.base());
     let spec = brush.trench_spec(0.1, globe.world_km, globe.world_seed);
     assert_eq!(spec.age_myr, 100.0);
-    let mut line = TrenchLine::new(spec, n);
+    let mut line = TrenchLine::new(spec, n, brush.elevation);
     for stamp in &stamps {
         line.push(stamp.center, stamp.flow);
     }

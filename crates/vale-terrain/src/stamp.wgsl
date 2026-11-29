@@ -85,7 +85,9 @@ struct Group {
     // of a floodplain, as in `ChannelShape`.
     channel: vec4<f32>,
     // The lowest and the highest elevation of the heightmap in meters, for
-    // the margin, plateau, and hotspot passes. The other two are 0.
+    // the margin, plateau, hotspot, and trench passes. A trench pass gets
+    // the lowest level of land and the highest level of the sea after the
+    // stroke in the other two, and the other passes get 0.
     elevation: vec4<f32>,
     stamps: array<Stamp, GROUP_STAMPS>,
 }
@@ -2720,11 +2722,6 @@ fn range_level(at: RidgePoint, old: f32) -> f32 {
 }
 
 // The numbers of `trench.rs`, with a `TRENCH_` prefix.
-const TRENCH_LEVELS_PER_M = 5.46125;
-// The lowest level of land, and the highest level of the sea after a
-// stroke: -0.5 m.
-const TRENCH_SEA = 32768.0;
-const TRENCH_TOP = 32764.0;
 const TRENCH_DEEP_WIDE_KM = 400.0;
 const TRENCH_DEEP_WIDE = 0.25;
 const TRENCH_DEEP_FINE_KM = 100.0;
@@ -3096,7 +3093,9 @@ fn trench_level(at: RidgePoint, old: f32) -> f32 {
     let taper = smooth_between(0.0, TAPER * r, at.end);
     let amp = at.flow * taper * window;
     // Land does not change.
-    if amp <= 0.0 || old >= TRENCH_SEA {
+    // The pass gets the lowest level of land and the highest level of the
+    // sea after the stroke in the free numbers of the elevation.
+    if amp <= 0.0 || old >= group.elevation.z {
         return old;
     }
     let u_km = at.cell * ridge.segment_km + at.rest * km;
@@ -3110,7 +3109,7 @@ fn trench_level(at: RidgePoint, old: f32) -> f32 {
     } else {
         change = trench_overriding(u_km, max(floor_at.x - x - floor_at.z, 0.0), s);
     }
-    return clamp(old + floor(change * TRENCH_LEVELS_PER_M + 0.5), 0.0, max(TRENCH_TOP, old));
+    return clamp(old + floor(change * levels_per_m() + 0.5), 0.0, max(group.elevation.w, old));
 }
 
 // The level of a texel after a change from `old` to `next`. The steps are

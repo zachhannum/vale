@@ -496,7 +496,11 @@ fn line_of(brush: &BrushSettings, km: f64, seed: u32, n: usize, radius: f64) -> 
         }
         Mode::Trench => {
             let spec = brush.trench_spec(radius, km, seed);
-            (BrushLine::Trench(TrenchLine::new(spec, n)), None, None)
+            (
+                BrushLine::Trench(TrenchLine::new(spec, n, brush.elevation)),
+                None,
+                None,
+            )
         }
         _ => return None,
     };
@@ -4331,7 +4335,7 @@ impl Globe {
                         BrushLine::Ridge(line)
                     }
                     (HeldSpec::Trench(spec), BrushLine::Trench(_)) => {
-                        let mut line = TrenchLine::new(spec, n);
+                        let mut line = TrenchLine::new(spec, n, self.brush.elevation);
                         points.for_each(|(dir, flow)| line.push(dir, flow));
                         BrushLine::Trench(line)
                     }

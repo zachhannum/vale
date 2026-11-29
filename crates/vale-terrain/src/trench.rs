@@ -21,7 +21,7 @@
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, SQRT_2};
 use std::ops::Deref;
 
-use crate::cube::{DEFAULT_ELEV_MAX as ELEV_MAX, DEFAULT_ELEV_MIN as ELEV_MIN};
+use crate::cube::Elevation;
 use crate::heightmap::{Limits, hash};
 use crate::line::{LinePlan, LinePoint, REACH, StrokeLine, TAPER, bump, noise1, smoothstep, unit};
 use crate::math::V3;
@@ -31,9 +31,6 @@ use crate::seamount::{GRAVITY, MANTLE, POISSON, WATER, YOUNG, elastic_km};
 /// size of the Earth, the brush changes the ground up to 760 km from the
 /// axis.
 pub const MAX_TRENCH_RADIUS: f64 = 0.08;
-
-/// The 16-bit steps of one meter.
-const LEVELS_PER_M: f64 = 65535.0 / (ELEV_MAX - ELEV_MIN);
 
 /// The highest level of the sea after a stroke, in meters.
 const TOP_M: f64 = -0.5;
@@ -304,6 +301,7 @@ pub struct Trench {
 pub struct TrenchLine {
     spec: Trench,
     line: StrokeLine,
+    elevation: Elevation,
 }
 
 /// The part of the heightmap that changes after new points of a line, and
@@ -313,6 +311,8 @@ pub struct TrenchPlan {
     /// The settings, inside their limits.
     pub trench: Trench,
     pub line: LinePlan,
+    /// The elevation range of the heightmap.
+    pub elevation: Elevation,
 }
 
 impl Deref for TrenchPlan {
@@ -325,13 +325,14 @@ impl Deref for TrenchPlan {
 
 impl TrenchLine {
     /// Starts a line with no points on a heightmap with `face_size` texels
-    /// along one side of a face. The settings go inside their limits.
-    pub fn new(spec: Trench, face_size: usize) -> TrenchLine {
+    /// along one side of a face and the range `elevation`. The settings go
+    /// inside their limits.
+    pub fn new(spec: Trench, face_size: usize, elevation: Elevation) -> TrenchLine {
         let step = FRAC_PI_2 / face_size as f64;
         let radius = spec.radius.max(4.0 * step).min(MAX_TRENCH_RADIUS);
         let spec = Trench {
             radius,
-            depth_m: spec.depth_m.clamp(0.0, ELEV_MAX - ELEV_MIN),
+            depth_m: spec.depth_m.clamp(0.0, elevation.max - elevation.min),
             age_myr: spec.age_myr.clamp(0.0, 200.0),
             world_km: spec.world_km.max(1.0),
             ..spec
@@ -339,6 +340,7 @@ impl TrenchLine {
         TrenchLine {
             spec,
             line: StrokeLine::new(radius, face_size),
+            elevation,
         }
     }
 
@@ -367,6 +369,7 @@ impl TrenchLine {
         TrenchPlan {
             trench: self.spec,
             line: self.line.plan(from),
+            elevation: self.elevation,
         }
     }
 
@@ -718,14 +721,23 @@ impl TrenchPlan {
 
     /// The new level of a texel with the level `start` from before the
     /// stroke, at a place on the line.
+    /// The lowest level of land, and the highest level of the sea after a
+    /// stroke: the level of `TOP_M` or below.
+    pub(crate) fn sea_levels(&self) -> (f64, f64) {
+        let per_m = 1.0 / self.elevation.meters_per_level();
+        let sea = (-self.elevation.min * per_m).ceil();
+        let top = ((TOP_M - self.elevation.min) * per_m).floor();
+        (sea, top)
+    }
+
     /// Land does not change, and the sea does not rise above `TOP_M`.
     pub(crate) fn level(&self, start: u16, at: LinePoint) -> u16 {
         let old = f64::from(start);
-        if old >= (-ELEV_MIN * LEVELS_PER_M).ceil() {
+        let (sea, top) = self.sea_levels();
+        if old >= sea {
             return start;
         }
-        let change = self.change_m(at) * LEVELS_PER_M;
-        let top = ((TOP_M - ELEV_MIN) * LEVELS_PER_M).floor();
+        let change = self.change_m(at) / self.elevation.meters_per_level();
         let new = (old + (change + 0.5).floor()).clamp(0.0, top.max(old));
         self.trench.limits.apply(old, new) as u16
     }
@@ -771,12 +783,15 @@ fn lattice2(x: f64, y: f64, tx: f64, ty: f64, octave: u32, seed: u32) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cube::{Elevation, FACES};
+    use crate::cube::{DEFAULT_ELEV_MAX, DEFAULT_ELEV_MIN, FACES};
     use crate::heightmap::Heightmap;
     use crate::line::LINE_SPACING;
     use crate::math::lonlat_to_dir;
 
     const EARTH_KM: f64 = 6371.0;
+
+    /// The 16-bit steps of one meter in the default range.
+    const LEVELS_PER_M: f64 = 65535.0 / (DEFAULT_ELEV_MAX - DEFAULT_ELEV_MIN);
 
     fn meters_to_level(m: f64) -> u16 {
         Elevation::default().level(m)
@@ -798,7 +813,12 @@ mod tests {
     /// A line east along the equator from `from` to `to` degrees of
     /// longitude, with the point spacing of the app, at full flow.
     fn straight(spec: Trench, n: usize, from: f64, to: f64) -> TrenchLine {
-        let mut line = TrenchLine::new(spec, n);
+        straight_in(spec, n, from, to, Elevation::default())
+    }
+
+    /// The line of `straight` on a heightmap with the range `elevation`.
+    fn straight_in(spec: Trench, n: usize, from: f64, to: f64, elevation: Elevation) -> TrenchLine {
+        let mut line = TrenchLine::new(spec, n, elevation);
         let step = (LINE_SPACING * line.spec().radius).to_degrees();
         let count = ((to - from) / step).ceil() as usize;
         for i in 0..=count {
@@ -953,6 +973,56 @@ mod tests {
         assert!(all.iter().all(|&l| l <= top.max(shallow)));
         assert!(all.iter().any(|&l| l > shallow), "the rise");
         assert!(*all.iter().min().unwrap() < meters_to_level(-2000.0));
+    }
+
+    #[test]
+    fn the_trench_has_the_same_depths_in_another_range() {
+        let n = 512;
+        let range = Elevation::new(-11000.0, 3000.0).unwrap();
+        let mut depths = Vec::new();
+        for elevation in [Elevation::default(), range] {
+            let line = straight_in(spec(TrenchMargin::Eroding), n, -20.0, 20.0, elevation);
+            // A floor at 3,000 m, with land north of 6 degrees.
+            let mut map = Heightmap::new(n, Elevation::default().level(-3000.0));
+            for y in 0..n {
+                for x in 0..n {
+                    if map.texel_dir(0, x, y)[2] > 6f64.to_radians().sin() {
+                        map.set(0, x, y, Elevation::default().level(200.0));
+                    }
+                }
+            }
+            map.set_range(elevation, crate::heightmap::RangeMode::Keep);
+            assert_eq!(map.elevation(), elevation);
+            let before = levels(&map);
+            lay(&mut map, &line);
+            let after = levels(&map);
+            // The land does not change, and the sea does not rise above
+            // half a meter down.
+            for (a, b) in after.iter().zip(&before) {
+                if elevation.meters(*b) > 0.0 {
+                    assert_eq!(a, b, "the land changed");
+                } else {
+                    assert!(elevation.meters(*a) <= -0.5 || a == b);
+                }
+            }
+            depths.push(
+                after
+                    .iter()
+                    .map(|&l| elevation.meters(l))
+                    .collect::<Vec<_>>(),
+            );
+        }
+        // The change in meters is the same in both ranges, within a step of
+        // each range.
+        let step = range.meters_per_level() + Elevation::default().meters_per_level();
+        let worst = depths[0]
+            .iter()
+            .zip(&depths[1])
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max);
+        assert!(worst <= 1.5 * step, "{worst} m");
+        let deepest = depths[1].iter().copied().fold(f64::MAX, f64::min);
+        assert!(deepest < -5000.0, "the axis at {deepest} m");
     }
 
     /// The RMS of the fault relief over the line in a band of the profile
