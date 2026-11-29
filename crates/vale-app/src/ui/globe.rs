@@ -2478,16 +2478,27 @@ pub(super) fn paint_canvas(
             painter.line(river, line);
         }
     }
-    if let Some(axis) = globe.ridge_preview().filter(|a| a.len() > 1) {
+    if let Some(axis) = globe.trench_axis() {
+        // The line and the teeth are one path, so one shade goes around
+        // both. The fill of a tooth ends at the inner edge of the line, so
+        // the white does not overlap itself.
+        let shade = egui::Stroke::new(3.5, egui::Color32::from_black_alpha(90));
+        let white = egui::Color32::from_white_alpha(220);
+        painter.line(axis.outline.clone(), shade);
+        painter.line(axis.outline, egui::Stroke::new(1.5, white));
+        for tooth in axis.teeth {
+            let fill = tooth_fill(tooth, 0.75);
+            painter.add(egui::Shape::convex_polygon(
+                fill.to_vec(),
+                white,
+                egui::Stroke::NONE,
+            ));
+        }
+    } else if let Some(axis) = globe.ridge_preview().filter(|a| a.len() > 1) {
         let shade = egui::Stroke::new(3.5, egui::Color32::from_black_alpha(90));
         let line = egui::Stroke::new(1.5, egui::Color32::from_white_alpha(220));
         painter.line(axis.clone(), shade);
         painter.line(axis, line);
-    }
-    for tooth in globe.trench_teeth() {
-        let shade = egui::Stroke::new(1.0, egui::Color32::from_black_alpha(90));
-        let fill = egui::Color32::from_white_alpha(220);
-        painter.add(egui::Shape::convex_polygon(tooth.to_vec(), fill, shade));
     }
     for zone in globe.fracture_preview().into_iter().filter(|z| z.len() > 1) {
         let shade = egui::Stroke::new(3.5, egui::Color32::from_black_alpha(90));
@@ -2585,6 +2596,37 @@ fn sweep_preview(
     for &(p, r) in band {
         painter.circle_filled(p, r, color);
     }
+}
+
+/// The fill of a tooth of the axis of a trench, for a white stroke `half`
+/// points on each side of its outline. `tooth` holds the start and the end
+/// of the base and the tip. The two sides move `half` points in, so the fill
+/// meets the inner edge of the stroke, and the base moves `half` points out,
+/// so the fill covers the line under the tooth.
+fn tooth_fill(tooth: [egui::Pos2; 3], half: f32) -> [egui::Pos2; 3] {
+    let [start, end, tip] = tooth;
+    let middle = start.lerp(end, 0.5);
+    // A line through `p` toward `q`, moved `by` points toward `toward`.
+    let moved = |p: egui::Pos2, q: egui::Pos2, toward: egui::Pos2, by: f32| {
+        let u = (q - p).normalized();
+        let mut w = egui::vec2(-u.y, u.x);
+        if w.dot(toward - p) < 0.0 {
+            w = -w;
+        }
+        (p + w * by, u)
+    };
+    let meet = |(p, u): (egui::Pos2, egui::Vec2), (q, v): (egui::Pos2, egui::Vec2)| {
+        let det = u.x * v.y - u.y * v.x;
+        if det.abs() < 1e-6 {
+            return p;
+        }
+        let t = ((q - p).x * v.y - (q - p).y * v.x) / det;
+        p + u * t
+    };
+    let left = moved(start, tip, end, half);
+    let right = moved(end, tip, start, half);
+    let base = moved(start, end, middle + (middle - tip), half);
+    [meet(base, left), meet(base, right), meet(left, right)]
 }
 
 #[cfg(test)]

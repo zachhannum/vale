@@ -787,36 +787,72 @@ const TOOTH_SPACING: f32 = 28.0;
 const TOOTH_WIDTH: f32 = 11.0;
 const TOOTH_HEIGHT: f32 = 8.0;
 
-/// The teeth along a line in screen points, on its left side seen along
-/// the line, or on its right side.
-fn teeth(line: &[Pos2], left: bool) -> Vec<[Pos2; 3]> {
-    let mut out = Vec::new();
-    // The distance along the line to the next tooth.
+/// The axis of a trench in screen points: its outline, and its teeth.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrenchAxis {
+    /// The line with each tooth in it: along the line to the start of the
+    /// base of a tooth, out to its tip, back to the end of its base, and on
+    /// along the line. One stroke draws the line and the teeth.
+    pub outline: Vec<Pos2>,
+    /// Each tooth: the start and the end of its base, and its tip.
+    pub teeth: Vec<[Pos2; 3]>,
+}
+
+/// The axis of a trench along a line in screen points, with the teeth on
+/// its left side seen along the line, or on its right side. The base of a
+/// tooth is the chord of the line between two places `TOOTH_WIDTH` apart
+/// along it, and the tip is square to the middle of that chord.
+fn toothed(line: &[Pos2], left: bool) -> TrenchAxis {
+    // The distance along the line at each point.
+    let mut along = Vec::with_capacity(line.len());
+    let mut total = 0.0;
+    for (i, &p) in line.iter().enumerate() {
+        if i > 0 {
+            total += line[i - 1].distance(p);
+        }
+        along.push(total);
+    }
+    let at = |d: f32| {
+        let i = along.partition_point(|&a| a <= d).clamp(1, line.len() - 1);
+        let (a, b) = (line[i - 1], line[i]);
+        let length = along[i] - along[i - 1];
+        let t = if length > 1e-3 {
+            (d - along[i - 1]) / length
+        } else {
+            0.0
+        };
+        a + (b - a) * t.clamp(0.0, 1.0)
+    };
+    let half = TOOTH_WIDTH / 2.0;
+    let mut axis = TrenchAxis::default();
     let mut next = TOOTH_SPACING / 2.0;
-    let mut walked = 0.0;
-    for w in line.windows(2) {
-        let (a, b) = (w[0], w[1]);
-        let length = a.distance(b);
-        if length < 1e-3 {
+    let mut point = 0;
+    while point < line.len() {
+        if line.len() > 1 && next + half <= total && along[point] > next - half {
+            let (start, end) = (at(next - half), at(next + half));
+            let chord = end - start;
+            let d = chord / chord.length().max(1e-3);
+            // The y axis of the screen points down, so the left side of a
+            // direction is a turn against the clock.
+            let side = if left {
+                Vec2::new(d.y, -d.x)
+            } else {
+                Vec2::new(-d.y, d.x)
+            };
+            let tip = start + chord * 0.5 + side * TOOTH_HEIGHT;
+            axis.outline.extend([start, tip, end]);
+            axis.teeth.push([start, end, tip]);
+            // The points under the base of the tooth leave the outline.
+            while point < line.len() && along[point] < next + half {
+                point += 1;
+            }
+            next += TOOTH_SPACING;
             continue;
         }
-        let d = (b - a) / length;
-        // The y axis of the screen points down, so the left side of a
-        // direction is a turn against the clock.
-        let side = if left {
-            Vec2::new(d.y, -d.x)
-        } else {
-            Vec2::new(-d.y, d.x)
-        };
-        while next <= walked + length {
-            let c = a + d * (next - walked);
-            let half = d * (TOOTH_WIDTH / 2.0);
-            out.push([c - half, c + half, c + side * TOOTH_HEIGHT]);
-            next += TOOTH_SPACING;
-        }
-        walked += length;
+        axis.outline.push(line[point]);
+        point += 1;
     }
-    out
+    axis
 }
 
 fn union(a: Option<TexelRect>, b: TexelRect) -> TexelRect {
@@ -2926,19 +2962,22 @@ impl Globe {
         Some(points)
     }
 
-    /// The teeth of the axis of a trench in screen points, while the pen
-    /// draws it and while it is held: triangles on the side of the
-    /// overriding plate, as on a map of a subduction zone.
-    pub fn trench_teeth(&self) -> Vec<[Pos2; 3]> {
+    /// The axis of a trench in screen points, while the pen draws it and
+    /// while it is held, with teeth on the side of the overriding plate, as
+    /// on a map of a subduction zone.
+    pub fn trench_axis(&self) -> Option<TrenchAxis> {
         let trench = self.stroke.as_ref().and_then(|a| a.ridge.as_ref());
         if !trench.is_some_and(|r| matches!(r.line, BrushLine::Trench(_))) {
-            return Vec::new();
+            return None;
         }
-        let Some(axis) = self.ridge_preview() else {
-            return Vec::new();
-        };
+        let axis = self.ridge_preview().filter(|a| a.len() > 1)?;
         let left = self.brush.trench_side == TrenchSide::Left;
-        teeth(&axis, left)
+        Some(toothed(&axis, left))
+    }
+
+    /// The teeth of `trench_axis`.
+    pub fn trench_teeth(&self) -> Vec<[Pos2; 3]> {
+        self.trench_axis().map(|a| a.teeth).unwrap_or_default()
     }
 
     /// Moves the overriding plate of the trench mode to the other side of
@@ -6084,24 +6123,38 @@ mod tests {
 
     #[test]
     fn the_teeth_of_a_trench_are_on_the_side_of_the_overriding_plate() {
-        // A line to the right of the screen and then down.
-        let line = [
-            Pos2::new(0.0, 0.0),
-            Pos2::new(100.0, 0.0),
-            Pos2::new(100.0, 100.0),
-        ];
-        let left = teeth(&line, true);
-        assert_eq!(left.len(), 7);
+        // A line to the right of the screen and then down, in short steps.
+        let mut line: Vec<Pos2> = (0..=50).map(|i| Pos2::new(2.0 * i as f32, 0.0)).collect();
+        line.extend((1..=50).map(|i| Pos2::new(100.0, 2.0 * i as f32)));
+        let left = toothed(&line, true);
+        assert_eq!(left.teeth.len(), 7);
+        let middle = |t: [Pos2; 3]| t[0].lerp(t[1], 0.5);
         // The spacing is even around the corner.
-        assert_eq!(left[0][0].lerp(left[0][1], 0.5), Pos2::new(14.0, 0.0));
-        assert_eq!(left[4][0].lerp(left[4][1], 0.5), Pos2::new(100.0, 26.0));
+        assert_eq!(middle(left.teeth[0]), Pos2::new(14.0, 0.0));
+        assert_eq!(middle(left.teeth[4]), Pos2::new(100.0, 26.0));
         // Left of a line to the right is up, and left of a line down is to
         // the right of the screen.
-        assert_eq!(left[0][2], Pos2::new(14.0, -TOOTH_HEIGHT));
-        assert_eq!(left[4][2], Pos2::new(100.0 + TOOTH_HEIGHT, 26.0));
-        let right = teeth(&line, false);
-        assert_eq!(right[0][2], Pos2::new(14.0, TOOTH_HEIGHT));
-        assert_eq!(right[4][2], Pos2::new(100.0 - TOOTH_HEIGHT, 26.0));
+        assert_eq!(left.teeth[0][2], Pos2::new(14.0, -TOOTH_HEIGHT));
+        assert_eq!(left.teeth[4][2], Pos2::new(100.0 + TOOTH_HEIGHT, 26.0));
+        let right = toothed(&line, false);
+        assert_eq!(right.teeth[0][2], Pos2::new(14.0, TOOTH_HEIGHT));
+        assert_eq!(right.teeth[4][2], Pos2::new(100.0 - TOOTH_HEIGHT, 26.0));
+        // The outline is one path: it goes out to each tip and back, and no
+        // point of the line lies under the base of a tooth.
+        let outline = &left.outline;
+        assert_eq!(outline[0], line[0]);
+        assert_eq!(outline[outline.len() - 1], line[line.len() - 1]);
+        for tooth in &left.teeth {
+            let i = outline.iter().position(|&p| p == tooth[0]).unwrap();
+            assert_eq!(&outline[i..i + 3], &[tooth[0], tooth[2], tooth[1]]);
+        }
+        assert!(
+            outline
+                .iter()
+                .all(|p| line.contains(p) || left.teeth.iter().any(|t| t.contains(p)))
+        );
+        let base = |p: &Pos2| p.y == 0.0 && p.x > 8.5 && p.x < 19.5;
+        assert!(!outline.iter().any(base));
     }
 
     #[test]
