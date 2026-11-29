@@ -82,7 +82,7 @@ Each model year has 360 steps of equal length, a twelfth of the orbital period f
 
 The mean of `S` over a step uses `δ` and `r` at the middle of the step and the change of `H` over the step. The integral of `max(0, a + b cos H)` over any interval of `H` follows from `H₀` in closed form, with `a = sin φ sin δ` and `b = cos φ cos δ`. A step of a fast rotator covers about one day, so its mean is close to `Q_day`. A step of a slow rotator covers a part of a day, so the model resolves the day and the night.
 
-Sources: Berger (1978), Hartmann (2016).
+Sources: Berger (1978).
 
 ### Star spectrum and two bands
 
@@ -147,7 +147,7 @@ F = ρ c_p C_H |U| (T_g − T_a) + ρ L_v C_H |U| β (q_s(T_g) − RH q_s(T_a)) 
 
 This is Eq. 3.15 of the documentation of the IFS of ECMWF (2021), p. 38, with neutral coefficients. Tier 1 has no winds and no water cycle, so `ρ c_p C_H |U| = 13.7 W/(m² K)` and the wetness `β = 0.21` are tuned to the checks of the Earth preset. Over water and ice, `β = 1`. The latent heat goes into the air of the same cell.
 
-Sea ice covers a share `A` of a sea cell, with a mean thickness `h`. The floes have the thickness `h / A`. Their surface has no heat capacity, as in the zero-layer model of Semtner (1976). It takes its share of the light, the heat that the ice conducts from the water at the freezing point `T_f`, and the flux `F` to the air.
+Sea ice covers a share `A` of a sea cell, with a mean thickness `h`. The floes have the thickness `h / A`. Their surface has no heat capacity, as in a zero-layer model of sea ice. It takes its share of the light, the heat that the ice conducts from the water at the freezing point `T_f`, and the flux `F` to the air.
 
 ```
 k (T_f − T_i) + S_i − F(T_i) − W(T_i) = 0
@@ -156,14 +156,14 @@ k = 1 / (h_i / k_i + h_s / k_s)
 
 `h_s` is the depth of the snow on the floes. A surface that would pass the melting point stays at it, and the rest of its heat melts the snow and then the ice. The conduction grows the ice at its base. The open water between the floes stays at `T_f`. It takes its share of the light and gives heat to the air. When it loses heat, new ice forms in it. When it gains heat, the floes melt.
 
-The share `A` follows the thermodynamic part of the model of Hibler (1979), as Hibler and Ackley (1982) give it in Eqs. 5 and 6, p. 126:
+The share `A` follows the thermodynamic part of the sea-ice model of Hibler, as Hibler and Ackley (1982) give it in Eqs. 5 and 6, p. 126:
 
 ```
 dA/dt = (f_0 / h_0) (1 − A)   when new ice forms in the open water
 dA/dt = (A / 2h) dh/dt        when the ice melts
 ```
 
-`f_0 (1 − A)` is the growth of new ice in the open water. `h_0 = 1.33 m` and the largest share `A_max = 0.89` are tuned to the sea-ice extent of the checks. Hibler and Ackley use `h_0 = 1.0 m` for the Weddell Sea and give 0.5 m for the Arctic runs of Hibler (1979). The original paper of Hibler is not yet checked. The ice extent counts the cells with `A ≥ 0.15`.
+`f_0 (1 − A)` is the growth of new ice in the open water. `h_0 = 1.33 m` and the largest share `A_max = 0.89` are tuned to the sea-ice extent of the checks. Hibler and Ackley use `h_0 = 1.0 m` for the Weddell Sea and give 0.5 m for the Arctic. The ice extent counts the cells with `A ≥ 0.15`.
 
 Snow falls on the floes as on land. It covers a share `h_s / (h_s + 0.02 m)` of the floes, Eq. 34 of Briegleb et al. (2004), p. 20. The snow has a density of 330 kg/m³ and a conductivity of 0.31 W/(m K), and the ice has a conductivity of 2.0 W/(m K), from the list of constants of Briegleb et al., p. 65.
 
@@ -175,7 +175,7 @@ C_ocean dT/dt = … + ∇·(C_ocean K_o ∇T)
 
 A cell under ice holds its water at `T_f`, and the heat that reaches it melts the ice from below. `K_o = 3.1 × 10⁴ m²/s` is tuned to the sea-ice extent of the checks. The flux between two cells uses the difference of their temperatures over the distance between their centers, so the diffusion conserves heat and its matrix is symmetric. Conjugate gradients with a Jacobi preconditioner solve it after the step of the air, to a relative residual of 10⁻¹⁰.
 
-Sources: Semtner (1976), Hibler (1979), Hibler and Ackley (1982), Briegleb et al. (2004), ECMWF (2021).
+Sources: Hibler and Ackley (1982), Briegleb et al. (2004), ECMWF (2021).
 
 ### Transport of moist static energy
 
@@ -227,7 +227,7 @@ The section "Star spectrum and two bands" weights the two bands. A cell takes `�
 
 The same single layer splits the light that a cell absorbs between the surface and the air. The surface absorbs `S (1 − R − A)(1 − α_s) / (1 − α_s R)` in each band, and the air absorbs the rest. The two parts add up to `S (1 − α_b)`.
 
-`R = 0.253` and `A = 0.25` are tuned to the Earth preset. Donohoe and Battisti give `R = 0.277` from ERBE, with a planetary albedo of 0.313, and an absorption of about 25 % in the tropics and 15 % at high latitudes. The section "Gray atmosphere" sets the OLR of the Earth to 239 W/m², and that balance needs a planetary albedo near 0.30, so `R` is lower than their value. The equation and the values come from the revised manuscript of the authors, Eq. 4 and Table 1. The published version is not yet checked.
+`R = 0.253` and `A = 0.25` are tuned to the Earth preset. Donohoe and Battisti give `R = 0.277` from ERBE, with a planetary albedo of 0.313, and an absorption of about 25 % in the tropics and 15 % at high latitudes. The section "Gray atmosphere" sets the OLR of the Earth to 239 W/m², and that balance needs a planetary albedo near 0.30, so `R` is lower than their value. The equation is Eq. 4 on p. 7 of the revised manuscript of the authors of 12 November 2010, and the values are in its Table 1.
 
 `R`, `A`, and `τ` do not follow the thinner air above high terrain. Each cell has the same `R` and `A`, and `τ` uses the surface pressure of the planet, not the pressure at the height of the cell. Donohoe and Battisti report that the atmosphere absorbs less sunlight over the highest topography, but the model does not use it. The ground temperature of the section "Energy balance of a cell" gives the warmth of the air above a high plateau.
 
@@ -247,13 +247,13 @@ The land of each cell has four bands of height, each a quarter of its land texel
 f = 0.95 tanh(0.1 S) √(S / (S + 0.15 σ_z))
 ```
 
-Rough terrain thus has less snow cover than flat terrain with the same snow. The formula is Eq. 4 of Essery (2006), p. 132, with `S` in kg/m². Räisänen et al. (2014), Eq. 3, p. 3039, give the same formula with the snow in m of water and a small number `ε` in the denominator, with no value. The model has no `ε`, because a cell with no snow has no snow cover. The original paper of Roesch et al. is not yet checked. The model has no vegetation, so trees do not hide the snow.
+Rough terrain thus has less snow cover than flat terrain with the same snow. The formula is Eq. 4 of Essery (2006), p. 132, with `S` in kg/m². Räisänen et al. (2014), Eq. 3, p. 3039, give the same formula with the snow in m of water and a small number `ε` in the denominator, with no value. The model has no `ε`, because a cell with no snow has no snow cover. The model has no vegetation, so trees do not hide the snow.
 
 Tier 1 has no water cycle. The precipitation `P` is 0.45 mm of water each day on all land and on sea ice. It is tuned to the snow line of the peaks of the belt of land along the equator. The climatology of Beck et al. (2023) gives 1.0 mm each day over land in the months below 1 °C, without Antarctica. Tier 2 replaces `P` with the precipitation of the water cycle. A cell keeps at most 1,000 kg/m² of snow, so that the state stays bounded. The section "Heat capacity" gives the growth and the melt of sea ice.
 
 With these values, the Earth preset gives a yearly sea-level mean of 16.0 °C, a pole-to-equator difference of 41.5 °C, and an OLR of 240.2 W/m². North, Cahalan, and Coakley (1981) give 14.9 °C and 42 °C. On a belt of land along the equator, peaks of 5,000 m are free of snow and peaks of 6,000 m are under snow all year. Rabatel et al. (2013) put the equilibrium line of tropical glaciers near 4,900 to 5,400 m.
 
-Sources: Budyko (1969), Spiegel, Menou, and Scharf (2008), Donohoe and Battisti (2011), Reeh (1991), Calov and Greve (2005), Roesch et al. (2001), Essery (2006), Séférian et al. (2018), Briegleb et al. (2004).
+Sources: Budyko (1969), Spiegel, Menou, and Scharf (2008), Donohoe and Battisti (2011), Reeh (1991), Calov and Greve (2005), Essery (2006), Räisänen et al. (2014), Séférian et al. (2018), Briegleb et al. (2004).
 
 ### Lapse rate
 
@@ -264,7 +264,7 @@ T_a(z) = T − Γ z
 Γ_dry = g / c_p
 ```
 
-`Γ` is between the moist lapse rate and `Γ_dry`. It is 6.5 K per km in the Earth preset, and it scales with `g` on other planets. The outgoing infrared of a cell comes from `T_a(z)`.
+`Γ` is between the moist lapse rate and `Γ_dry`. It is 6.5 K per km in the Earth preset, the lapse rate of the troposphere in the standard atmosphere (Stull 2017, p. 13), and it scales with `g` on other planets. The outgoing infrared of a cell comes from `T_a(z)`.
 
 The surface air temperature, 2 m above the ground, is between the ground and the air, from the logarithmic profile of the surface layer:
 
@@ -275,7 +275,7 @@ w = ln((z_2 + z_0m) / z_0h) / ln((z_n + z_0m) / z_0h)
 
 This is Eq. 3.88 of ECMWF (2021), p. 51, with a neutral profile. `z_2` is 2 m, and `z_n` is the height of the air. Tier 1 has no roughness lengths, so `w = 0.43` is tuned to the checks of the Earth preset. Over sea ice, the floes and the open water each give a surface air temperature, weighted by their shares. A high plateau absorbs sunlight on its ground, so its ground and its surface air are warmer than the free air at the same height.
 
-Sources: Hartmann (2016), ECMWF (2021).
+Sources: Stull (2017), ECMWF (2021).
 
 ### Constants of tier 1
 
@@ -311,7 +311,7 @@ Each constant of tier 1 has a source, is a physical constant, or is tuned. The v
 | `DDF_snow` | 3 mm/(K day) | Reeh (1991) |
 | `P` | 0.45 mm/day | Tuned to the snow line of the peaks of the belt of land along the equator |
 | Most snow of a band | 1,000 kg/m² | Numerical limit, so that the state stays bounded |
-| `Γ` | 6.5 K/km | Hartmann (2016) |
+| `Γ` | 6.5 K/km | Stull (2017), p. 13 |
 
 The constants marked as tuned to the checks were tuned together, by a search of several hundred runs, against the checks of the Earth preset. Three checks of the Earth preset miss their first targets in tier 1: the zonal mean over land, the seasonal range over land, and the extent of the Arctic sea ice in September. The largest errors are the winters of the east coasts of Asia and North America, which the cold winds from the continents set, the seasonal range of dry land, and the summer of the Arctic, which its clouds shade. Tier 2 adds the winds, the humidity, and the clouds, so these targets apply from phase 3.
 
@@ -325,7 +325,7 @@ Each step is one linearized backward Euler step of the energy balance of all cel
 
 `h′ = dh/dT`, and `K = p_s D / g`. The albedo is from the start of the step. The balance of the ground and of the surface of the floes of each cell is linearized in the same way and solved for each cell, so its change folds into the diagonal and the right side of the system of the air. The system thus has one unknown for each cell. The operator is not symmetric, so BiCGSTAB with a Jacobi preconditioner solves the system to a relative residual of 10⁻⁸. The Laplacian is a sparse matrix with 13 entries for each cell, equal to the operator of the section "Grid and operators".
 
-Sources: van der Vorst (1992), Hartmann (2016).
+Sources: van der Vorst (1992).
 
 ### Tidal heating
 
@@ -559,7 +559,7 @@ Copernicus Climate Change Service. (2019). ERA5 monthly averaged data on single 
 
 Dickinson, R. E., Henderson-Sellers, A., & Kennedy, P. J. (1993). Biosphere-Atmosphere Transfer Scheme (BATS) Version 1e as coupled to the NCAR Community Climate Model (NCAR Technical Note NCAR/TN-387+STR). https://doi.org/10.5065/D67W6959
 
-Donohoe, A., & Battisti, D. S. (2011). Atmospheric and surface contributions to planetary albedo. Journal of Climate, 24(16), 4402–4418. https://doi.org/10.1175/2011JCLI3946.1
+Donohoe, A., & Battisti, D. S. (2011). Atmospheric and surface contributions to planetary albedo. Journal of Climate, 24(16), 4402–4418. https://doi.org/10.1175/2011JCLI3946.1. The model uses the revised manuscript of 12 November 2010: https://atmos.uw.edu/~david/Donohoe_Battisti_Albedo.pdf
 
 ECMWF. (2021). IFS Documentation CY47R3 – Part IV: Physical processes. European Centre for Medium-Range Weather Forecasts. https://doi.org/10.21957/eyrpir4vj
 
@@ -584,8 +584,6 @@ Hartmann, D. L. (2016). Global Physical Climatology (2nd ed.). Elsevier.
 Held, I. M., & Hou, A. Y. (1980). Nonlinear axially symmetric circulations in a nearly inviscid atmosphere. Journal of the Atmospheric Sciences, 37(3), 515–533. https://doi.org/10.1175/1520-0469(1980)037<0515:nascia>2.0.co;2
 
 Hersbach, H., Bell, B., Berrisford, P., Hirahara, S., Horányi, A., Muñoz-Sabater, J., Nicolas, J., Peubey, C., Radu, R., Schepers, D., Simmons, A., Soci, C., Abdalla, S., Abellan, X., Balsamo, G., Bechtold, P., Biavati, G., Bidlot, J., Bonavita, M., … Thépaut, J.-N. (2020). The ERA5 global reanalysis. Quarterly Journal of the Royal Meteorological Society, 146(730), 1999–2049. https://doi.org/10.1002/qj.3803
-
-Hibler, W. D. (1979). A dynamic thermodynamic sea ice model. Journal of Physical Oceanography, 9(4), 815–846. https://doi.org/10.1175/1520-0485(1979)009<0815:ADTSIM>2.0.CO;2
 
 Hibler, W. D., & Ackley, S. F. (1982). On modeling the Weddell Sea pack ice. Annals of Glaciology, 3, 125–130. https://doi.org/10.3189/S0260305500002640
 
@@ -647,8 +645,6 @@ Séférian, R., Baek, S., Boucher, O., Dufresne, J.-L., Decharme, B., Saint-Mart
 
 Sellers, W. D. (1969). A global climatic model based on the energy balance of the earth-atmosphere system. Journal of Applied Meteorology, 8(3), 392–400. https://doi.org/10.1175/1520-0450(1969)008<0392:agcmbo>2.0.co;2
 
-Semtner, A. J. (1976). A model for the thermodynamic growth of sea ice in numerical investigations of climate. Journal of Physical Oceanography, 6(3), 379–389. https://doi.org/10.1175/1520-0485(1976)006<0379:amfttg>2.0.co;2
-
 Serreze, M. C., Barrett, A. P., Slater, A. G., Steele, M., Zhang, J., & Trenberth, K. E. (2007). The large-scale energy budget of the Arctic. Journal of Geophysical Research: Atmospheres, 112, D11122. https://doi.org/10.1029/2006JD008230
 
 Shields, A. L., Meadows, V. S., Bitz, C. M., Pierrehumbert, R. T., Joshi, M. M., & Robinson, T. D. (2013). The effect of host star spectral energy distribution and ice-albedo feedback on the climate of extrasolar planets. Astrobiology, 13(8), 715–739. https://doi.org/10.1089/ast.2012.0961
@@ -662,6 +658,8 @@ Smith, R. B., & Barstad, I. (2004). A linear theory of orographic precipitation.
 Spiegel, D. S., Menou, K., & Scharf, C. A. (2008). Habitable climates. The Astrophysical Journal, 681(2), 1609–1623. https://doi.org/10.1086/588089
 
 Stommel, H. (1948). The westward intensification of wind-driven ocean currents. Transactions, American Geophysical Union, 29(2), 202–206. https://doi.org/10.1029/tr029i002p00202
+
+Stull, R. (2017). Practical Meteorology: An Algebra-based Survey of Atmospheric Science (v1.02). University of British Columbia. https://www.eoas.ubc.ca/books/Practical_Meteorology/
 
 Sverdrup, H. U. (1947). Wind-driven currents in a baroclinic ocean; with application to the equatorial currents of the eastern Pacific. Proceedings of the National Academy of Sciences, 33(11), 318–326. https://doi.org/10.1073/pnas.33.11.318
 

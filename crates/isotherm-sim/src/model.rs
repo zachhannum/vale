@@ -51,7 +51,7 @@ pub struct Params {
     /// The smallest thickness in the conduction through sea ice, in m.
     pub min_ice_m: f64,
     /// The thickness of the new ice that forms in open water, `h_0` of
-    /// Hibler (1979), in m.
+    /// Hibler, as Hibler and Ackley (1982) give it, in m.
     pub new_ice_m: f64,
     /// The largest share of a sea cell under ice.
     pub max_ice_fraction: f64,
@@ -218,8 +218,8 @@ impl Params {
     }
 
     /// The share of a cell under the snow `snow_kg`, with the standard
-    /// deviation `relief_m` of the heights in the cell, after Roesch et al.
-    /// (2001).
+    /// deviation `relief_m` of the heights in the cell, in the form of
+    /// Essery (2006), Eq. 4.
     pub fn snow_cover(&self, snow_kg: f64, relief_m: f64) -> f64 {
         if snow_kg <= 0.0 {
             return 0.0;
@@ -870,7 +870,7 @@ impl Model {
                         self.dt * (self.lead_q[i] + self.lead_dq[i] * self.delta[i]) / latent;
                     grow += lead;
                     // New ice in the open water closes it, and melt opens
-                    // it, after Hibler (1979).
+                    // it, after Hibler and Ackley (1982).
                     if lead > 0.0 {
                         a += lead / p.new_ice_m;
                     }
