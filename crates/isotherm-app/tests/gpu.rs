@@ -329,6 +329,60 @@ fn the_coastline_draws_in_blue_over_the_temperature() {
     }
 }
 
+/// The count of the pixels that differ between two pictures in the canvas.
+fn changed_pixels(a: &image::RgbaImage, b: &image::RgbaImage, app: &IsothermApp) -> usize {
+    let r = app.globe.rect * PIXELS_PER_POINT;
+    let mut count = 0;
+    for y in (r.top() as u32..r.bottom() as u32).step_by(2) {
+        for x in (r.left() as u32..r.right() as u32).step_by(2) {
+            let (p, q) = (a.get_pixel(x, y).0, b.get_pixel(x, y).0);
+            if p.iter().zip(q).any(|(&p, q)| p.abs_diff(q) > 8) {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_graticule_draws_lines_on_the_globe_and_the_flat_map() {
+    for view in [WorldView::Globe, WorldView::Flat] {
+        let (on, app) = render_app(explore_app(view, false));
+        let mut off = explore_app(view, false);
+        off.globe.graticule = false;
+        let (off, _) = render_app(off);
+        let changed = changed_pixels(&on, &off, &app);
+        assert!(changed > 300, "{view:?}: {changed} pixels of the graticule");
+    }
+}
+
+/// Saves a picture of each panel of the dock open in the iPad layout, with
+/// a run of one year and a point, to `target/isotherm` when
+/// `VALE_SCREENSHOTS` is set.
+#[test]
+#[ignore = "gpu"]
+fn manual_screenshots_of_each_panel() {
+    use isotherm_app::app::Panel;
+    for panel in Panel::ALL {
+        let mut app = explore_app(WorldView::Globe, true);
+        app.explore.pin = Some(lonlat_to_dir(10.0, 20.0));
+        app.dock = vale_shell::dock::Dock::new();
+        for other in Panel::ALL {
+            app.dock.open(other);
+        }
+        for pane in &mut app.dock.panes {
+            pane.folded = pane.panel() != panel;
+        }
+        let mut harness = gpu_harness_with((1194.0, 834.0), app);
+        harness.run_steps(30);
+        harness.render().unwrap();
+        harness.step();
+        let file = format!("pad-panel-{}", panel.name().to_lowercase());
+        screenshot::save(&mut harness, &file);
+    }
+}
+
 /// Saves pictures of the result on an iPad, an iPhone, and the
 /// desktop to `target/isotherm` when `VALE_SCREENSHOTS` is set.
 #[test]

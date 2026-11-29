@@ -619,13 +619,15 @@ fn chart(ui: &mut egui::Ui, means: &[f64]) -> Rect {
     }
     let span = (means.len().max(2) - 1) as f32;
     let x = |i: usize| plot.left() + plot.width() * i as f32 / span;
-    painter.text(
-        pos2(plot.left(), rect.bottom() - 2.0),
-        Align2::LEFT_BOTTOM,
-        "1",
-        font.clone(),
-        theme::MUTE,
-    );
+    if !means.is_empty() {
+        painter.text(
+            pos2(plot.left(), rect.bottom() - 2.0),
+            Align2::LEFT_BOTTOM,
+            "1",
+            font.clone(),
+            theme::MUTE,
+        );
+    }
     if means.len() > 1 {
         painter.text(
             pos2(plot.right(), rect.bottom() - 2.0),
