@@ -1789,7 +1789,7 @@ fn earth_scarp_with_steps(reference: &ScarpReference, steps: u32) -> Painted {
         .collect();
     let mut stroke = ScarpStroke::new(spec, painted.map.face_size(), painted.map.elevation());
     painted.map.begin_stroke();
-    for plan in stroke.stamps(&points, SCARP_BRUSH_KM / EARTH_KM, 0.95, 1.0) {
+    for plan in stroke.stamps(&painted.map, &points, SCARP_BRUSH_KM / EARTH_KM, 0.95, 1.0) {
         painted.map.scarp(&plan);
     }
     painted.map.end_stroke();
@@ -1928,13 +1928,23 @@ fn manual_scarp_next_to_the_manihiki_scarp() {
 }
 
 /// A wavy scarp stroke at the scale of the app, with a brush of 25 km and the
-/// default settings, on flat ground. The points are a quarter of the brush
-/// radius apart, as the app makes them.
+/// default settings, on flat ground and along the soft edge of a plateau. The
+/// points are a quarter of the brush radius apart, as the app makes them.
 #[test]
 #[ignore = "manual"]
 fn manual_wavy_scarp() {
-    let mut painted = Painted::earth(SCARP_TOP_M);
     let radius = 25.0 / EARTH_KM;
+    let length = 300.0 / EARTH_KM;
+    // The east of the stroke at a part `t` of its length.
+    let east_of = |t: f64| 0.15 * length * (3.0 * t).sin() + 0.02 * length * (17.0 * t).sin();
+    let count = (length / (LINE_SPACING * radius)) as usize;
+    let points: Vec<V3> = (0..=count)
+        .map(|i| {
+            let t = i as f64 / count as f64;
+            let north = (t - 0.5) * length;
+            lonlat_to_dir(east_of(t).to_degrees(), north.to_degrees())
+        })
+        .collect();
     let spec = Scarp {
         drop_m: 2000.0,
         width_km: 20.0,
@@ -1944,26 +1954,39 @@ fn manual_wavy_scarp() {
         seed: RIDGE_SEED,
         limits: Limits::default(),
     };
-    let length = 300.0 / EARTH_KM;
-    let count = (length / (LINE_SPACING * radius)) as usize;
-    let points: Vec<V3> = (0..=count)
-        .map(|i| {
-            let t = i as f64 / count as f64;
-            let north = (t - 0.5) * length;
-            let east = 0.15 * length * (3.0 * t).sin() + 0.02 * length * (17.0 * t).sin();
-            lonlat_to_dir(east.to_degrees(), north.to_degrees())
-        })
-        .collect();
-    let mut stroke = ScarpStroke::new(spec, painted.map.face_size(), painted.map.elevation());
-    painted.map.begin_stroke();
-    for plan in stroke.stamps(&points, radius, 0.3, 1.0) {
-        painted.map.scarp(&plan);
-    }
-    painted.map.end_stroke();
     let (n, cell_m) = (512, 700.0);
-    let heights = Patch::from_heightmap(&painted.map, painted.center, EARTH_KM, n, cell_m).heights;
-    let mut image = image::RgbImage::new(n as u32, n as u32);
-    draw(&mut image, &heights, n, cell_m, [0, 0]);
+    let mut image = image::RgbImage::new(2 * n as u32, n as u32);
+    for (panel, edge) in [false, true].into_iter().enumerate() {
+        let mut painted = Painted::earth(SCARP_TOP_M);
+        if edge {
+            // A plateau at -2000 m west of an edge 10 km east of the stroke,
+            // down to -4500 m over 30 km.
+            let map = &mut painted.map;
+            let size = map.face_size();
+            let elevation = map.elevation();
+            let reach = (250.0 / EARTH_KM / (std::f64::consts::FRAC_PI_2 / size as f64)) as usize;
+            for y in size / 2 - reach..size / 2 + reach {
+                for x in size / 2 - reach..size / 2 + reach {
+                    let p = map.texel_dir(0, x, y);
+                    let (east, north) = (p[1].atan2(p[0]), p[2].asin());
+                    let t = (north / length + 0.5).clamp(0.0, 1.0);
+                    let d = (east - east_of(t)) * EARTH_KM - 10.0;
+                    let k = ((d + 15.0) / 30.0).clamp(0.0, 1.0);
+                    let m = -2000.0 - 2500.0 * k * k * (3.0 - 2.0 * k);
+                    map.set(0, x, y, elevation.level(m));
+                }
+            }
+        }
+        let mut stroke = ScarpStroke::new(spec, painted.map.face_size(), painted.map.elevation());
+        painted.map.begin_stroke();
+        for plan in stroke.stamps(&painted.map, &points, radius, 0.3, 1.0) {
+            painted.map.scarp(&plan);
+        }
+        painted.map.end_stroke();
+        let heights =
+            Patch::from_heightmap(&painted.map, painted.center, EARTH_KM, n, cell_m).heights;
+        draw(&mut image, &heights, n, cell_m, [panel * n, 0]);
+    }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let out = root.join("target/realism/wavy-scarp.png");
     std::fs::create_dir_all(out.parent().unwrap()).unwrap();
