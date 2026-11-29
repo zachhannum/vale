@@ -1,0 +1,229 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<title>Isotherm desktop mockups</title>
+<link rel="stylesheet" href="common.css">
+<style>
+/* macOS, 1440 by 900. Rows are 26 px, tool buttons 28 px. */
+html, body { width: 1440px; height: 900px; }
+body { background: #000; font-size: 13px; }
+.win { position: absolute; inset: 0; border-radius: 12px; overflow: hidden; background: #15171a; box-shadow: inset 0 0 0 1px rgba(255,255,255,.12); }
+.mat { background: rgba(38,40,44,.9); -webkit-backdrop-filter: blur(30px); backdrop-filter: blur(30px); }
+.tbar { position: absolute; left: 0; right: 0; top: 0; height: 52px; display: flex; align-items: center; padding: 0 12px 0 20px; gap: 8px; border-bottom: 1px solid rgba(0,0,0,.5); box-shadow: 0 1px 0 rgba(255,255,255,.05); z-index: 10; }
+.lights { display: flex; gap: 8px; margin-right: 12px; }
+.lights i { width: 12px; height: 12px; border-radius: 6px; }
+.tb { width: 28px; height: 28px; border-radius: 6px; display: flex; align-items: center; justify-content: center; color: var(--mute); flex: none; }
+.tb svg.i { width: 17px; height: 17px; }
+.tb.on { background: rgba(69,196,168,.22); color: var(--acc); }
+.tb.off { opacity: .35; }
+.dseg { display: flex; height: 24px; border-radius: 6px; background: rgba(0,0,0,.3); padding: 2px; }
+.dseg div { padding: 0 12px; border-radius: 5px; display: flex; align-items: center; font-size: 13px; color: var(--mute); }
+.dseg div.on { background: rgba(69,196,168,.26); color: var(--text); }
+.dcap { position: absolute; left: 50%; top: 12px; height: 28px; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; padding: 0 4px 0 6px; border-radius: 14px; background: rgba(0,0,0,.28); box-shadow: inset 0 0 0 1px rgba(255,255,255,.07); white-space: nowrap; font-size: 13px; z-index: 11; }
+.dbtn { height: 22px; border-radius: 6px; padding: 0 10px; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; background: rgba(255,255,255,.12); color: var(--text); white-space: nowrap; }
+.dbtn.pri { background: var(--acc); color: #0F1113; }
+.dbtn.big { height: 28px; padding: 0 14px; }
+.side { position: absolute; top: 52px; bottom: 24px; border-right: 1px solid rgba(0,0,0,.45); z-index: 6; }
+.drc { width: 52px; height: 46px; border-radius: 8px; margin: 2px 6px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: var(--mute); position: relative; }
+.drc svg.i { width: 18px; height: 18px; }
+.drc span { font-size: 10px; color: var(--sec); }
+.drc.on { background: rgba(69,196,168,.2); color: var(--text); } .drc.on span { color: var(--text); }
+.drc .dot { position: absolute; right: 9px; top: 6px; width: 5px; height: 5px; border-radius: 3px; background: var(--mute); }
+.dh { height: 34px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 14px; font: 500 13px UI, sans-serif; }
+.dh svg.i { width: 16px; height: 16px; }
+.dlbl { font-size: 11px; color: var(--sec); padding: 10px 14px 4px; }
+.drow { height: 26px; display: flex; align-items: center; gap: 8px; margin: 0 6px; padding: 0 8px; border-radius: 6px; font-size: 13px; }
+.drow.sel { background: rgba(69,196,168,.2); }
+.drow .n { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.drow .v { color: var(--sec); white-space: nowrap; }
+.dsl { padding: 4px 14px 8px; }
+.dsl .hd { display: flex; justify-content: space-between; height: 20px; align-items: center; }
+.dsl .tr { position: relative; height: 18px; }
+.dsl .tr .bg { position: absolute; left: 0; right: 0; top: 7px; height: 4px; border-radius: 2px; background: rgba(0,0,0,.4); }
+.dsl .tr .fl { position: absolute; left: 0; top: 7px; height: 4px; border-radius: 2px; background: rgba(255,255,255,.4); }
+.dsl .tr .th { position: absolute; top: 1px; width: 16px; height: 16px; margin-left: -8px; border-radius: 8px; background: #e9eaec; box-shadow: 0 1px 2px rgba(0,0,0,.5); }
+.dsl .tr .tk { position: absolute; top: 13px; width: 1px; height: 5px; background: rgba(255,255,255,.55); }
+.dsegw { display: flex; height: 24px; margin: 0 14px; border-radius: 6px; background: rgba(0,0,0,.3); padding: 2px; }
+.dsegw div { flex: 1; border-radius: 5px; display: flex; align-items: center; justify-content: center; font-size: 12.5px; color: var(--mute); }
+.dsegw div.on { background: rgba(69,196,168,.26); color: var(--text); }
+.dtabs { display: flex; height: 26px; margin: 10px 12px 6px; border-radius: 7px; background: rgba(0,0,0,.3); padding: 2px; }
+.dtabs div { flex: 1; display: flex; align-items: center; justify-content: center; border-radius: 5px; font-size: 13px; color: var(--mute); }
+.dtabs div.on { background: rgba(69,196,168,.26); color: var(--text); }
+.sbar { position: absolute; left: 0; right: 0; bottom: 0; height: 24px; display: flex; align-items: center; gap: 18px; padding: 0 14px; font-size: 12px; color: var(--sec); border-top: 1px solid rgba(0,0,0,.5); z-index: 10; }
+.sbar b { font-weight: 300; color: var(--text); }
+.dcard { position: absolute; border-radius: 10px; background: rgba(36,38,42,.88); -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px); box-shadow: 0 4px 16px rgba(0,0,0,.35), inset 0 0 0 1px rgba(255,255,255,.09); z-index: 7; }
+.dmb { position: absolute; height: 32px; display: flex; align-items: center; padding: 0 4px; transform: translateX(-50%); }
+.dmb .m { width: 32px; height: 24px; border-radius: 5px; display: flex; align-items: center; justify-content: center; font-size: 12px; color: var(--sec); }
+.dmb .m.y { width: 52px; } .dmb .m.on { background: rgba(255,255,255,.16); color: var(--text); }
+.dfield { height: 24px; border-radius: 6px; background: rgba(0,0,0,.3); box-shadow: inset 0 0 0 1px rgba(255,255,255,.08); display: flex; align-items: center; padding: 0 8px; font-size: 13px; }
+.dstep { display: flex; align-items: center; gap: 4px; }
+.dstep .dfield { width: 92px; justify-content: flex-end; }
+.dstep .arr { width: 14px; height: 24px; border-radius: 5px; background: rgba(255,255,255,.1); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: 7px; color: var(--mute); line-height: 7px; }
+.cbx { width: 14px; height: 14px; border-radius: 4px; background: rgba(0,0,0,.3); box-shadow: inset 0 0 0 1px rgba(255,255,255,.3); display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.cbx.on { background: var(--acc); box-shadow: none; color: #0F1113; }
+.cbx.on svg.i { width: 11px; height: 11px; stroke-width: 2.4; }
+.radio { width: 14px; height: 14px; border-radius: 7px; background: rgba(0,0,0,.3); box-shadow: inset 0 0 0 1px rgba(255,255,255,.3); flex: none; }
+.radio.on { background: var(--acc); box-shadow: inset 0 0 0 4px var(--acc), inset 0 0 0 7px #fff; }
+.dwc { position: absolute; width: 200px; height: 210px; border-radius: 10px; background: rgba(255,255,255,.04); box-shadow: inset 0 0 0 1px rgba(255,255,255,.06); }
+.dwc .th { position: absolute; left: 8px; top: 8px; width: 184px; height: 160px; border-radius: 7px; background: #0e0f11; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.dwc .th img { width: 170px; height: 170px; }
+.dwc .nm { position: absolute; left: 12px; top: 181px; font-size: 13px; font-weight: 500; display: flex; align-items: center; gap: 6px; }
+</style>
+</head>
+<body>
+<script src="common.js"></script>
+<script>
+/* ---------- Desktop geometry ---------- */
+const TOP = 52, BOT = 876, RAILW = 64, CARDW = 288, DOCKW = 300, WW = 1440;
+const canvasL = (card) => RAILW + (card ? CARDW : 0), canvasR = (dock) => (dock ? WW - DOCKW : WW);
+const dview = (card, dock, d = 640) => ({ cx: (canvasL(card) + canvasR(dock)) / 2, cy: (TOP + BOT) / 2, d });
+
+/* ---------- Desktop chrome ---------- */
+function tbar(capsuleHtml, o = {}) {
+  return `<div class="tbar mat"><div class="lights"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></div>
+    <span class="md" style="font-size:13px">${ST.world}</span><span class="sec" style="font-size:12px">— Edited</span>
+    <div style="flex:1"></div>
+    <div class="tb" style="width:40px;gap:2px">${I("globe")}<span style="display:flex;opacity:.7">${I("down", "s14")}</span></div><div style="width:4px"></div>
+    <div class="tb">${I("undo")}</div><div class="tb off">${I("redo")}</div><div style="width:4px"></div><div class="tb ${o.dock === false ? "" : "on"}">${I("dock")}</div></div>
+    <div class="dcap">${capsuleHtml}</div>`;
+}
+const DCAP = {
+  stable: `<span style="color:var(--acc);display:flex;margin-left:2px">${I("tick", "s16")}</span><span style="padding-right:10px">Stable · year ${ST.base.years}</span>`,
+  stale: `<span style="width:8px;height:8px;border-radius:4px;background:var(--warn);margin:0 2px 0 6px"></span><span class="dbtn pri">${I("play", "s14")}Run</span>`,
+};
+function drail(open = null, dots = []) {
+  const cell = ([k, n]) => `<div class="drc ${open === k ? "on" : ""}">${I(k)}<span>${n}</span>${dots.includes(k) ? '<i class="dot"></i>' : ""}</div>`;
+  return `<div class="side mat" style="left:0;width:${RAILW}px;padding-top:8px">${SECTIONS.map(cell).join("")}<div style="height:1px;background:rgba(255,255,255,.1);margin:6px 12px"></div>${cell(["presets", "Presets"])}</div>`;
+}
+function dslider(name, value, pct, earth) {
+  return `<div class="dsl"><div class="hd"><span>${name}</span><span>${value}</span></div>
+    <div class="tr"><div class="bg"></div><div class="fl" style="width:${pct * 100}%"></div><div class="tk" style="left:${earth * 100}%"></div><div class="th" style="left:${pct * 100}%"></div></div></div>`;
+}
+function dairCard(co2) {
+  return `<div class="side mat" style="left:${RAILW}px;width:${CARDW}px">
+    <div class="dh">${I("air")}<span style="flex:1">Air</span><div class="tb">${I("close", "s14")}</div></div>
+    <div class="dlbl" style="padding-top:4px">Humidity</div><div class="dsegw"><div>Drier</div><div class="on">Earth-like</div><div>Wetter</div></div><div style="height:8px"></div>
+    ${dslider("Surface pressure", "1.00 bar", logPos(1, .1, 10), logPos(1, .1, 10))}
+    ${dslider("CO₂", fmt(co2) + " ppm", logPos(co2, 10, 100000), logPos(420, 10, 100000))}
+    ${dslider("CH₄", "1.9 ppm", logPos(1.9, .1, 1000), logPos(1.9, .1, 1000))}
+    <div class="drow" style="margin-top:4px"><span class="n">Greenhouse warming</span><span class="v">+${co2 === 420 ? ST.greenhouse.earth : ST.greenhouse.now} °C</span></div></div>`;
+}
+function ddock(tab, body) {
+  return `<div class="side mat" style="right:0;width:${DOCKW}px;border-right:none;border-left:1px solid rgba(0,0,0,.45)">
+    <div class="dtabs">${["Layers", "Point", "Run"].map((t) => `<div class="${t === tab ? "on" : ""}">${t}</div>`).join("")}</div>${body}</div>`;
+}
+function dlayer(o, dock = true) {
+  const w = 268, x = canvasR(dock) - 12 - w;
+  let body = "";
+  if (o.classes) body = `<div class="swrow" style="padding:0 10px 8px;gap:4px">${o.classes.map((c) => `<span style="height:22px;font-size:11.5px;padding:0 6px 0 5px"><i style="background:${c.color};width:10px;height:10px"></i>${c.code}</span>`).join("")}</div>`;
+  else {
+    const [lo, hi] = o.domain, pos = (v) => ((v - lo) / (hi - lo) * 100).toFixed(2);
+    body = `<div class="ramp ${o.stale ? "stale" : ""}" style="height:8px;margin:2px 12px 0;border-radius:4px;background:${o.ramp}"></div>
+      <div class="ticks" style="margin:0 12px;height:20px;font-size:10.5px">${[-30, -15, 0, 15, 30].map((t) => `<i style="left:${pos(t)}%"></i><span style="left:${pos(t)}%">${fmt(t)}</span>`).join("")}<span style="left:auto;right:0;transform:none">°C</span></div>`;
+  }
+  return `<div class="dcard" style="left:${x}px;top:${TOP + 12}px;width:${w}px"><div style="height:30px;display:flex;align-items:center;gap:4px;padding:0 12px;font-size:13px">${o.name}${o.month ? ` <span class="sec">· ${o.month}</span>` : ""}<span class="sec" style="display:flex">${I("down", "s14")}</span></div>${body}</div>`;
+}
+function dmonth(card, dock, m = 6) {
+  const cx = (canvasL(card) + canvasR(dock)) / 2;
+  return `<div class="dcard dmb" style="left:${cx}px;top:${BOT - 12 - 32}px">${MON.map((n, i) => `<div class="m ${i === m ? "on" : ""}">${n}</div>`).join("")}<div class="vdiv" style="height:16px;margin:0 6px"></div><div class="m y">Annual</div></div>`;
+}
+function sbar(value, place) {
+  return `<div class="sbar mat"><span>${value}</span><span>${place}</span></div>`;
+}
+const cursor = (x, y) => `<svg class="abs" style="left:${x}px;top:${y}px;z-index:25" width="16" height="24" viewBox="0 0 16 24"><path d="M1 1v19l4.6-4.4 3.2 7.2 2.8-1.2-3.1-7.1H15z" fill="#000" stroke="#fff" stroke-width="1.3" stroke-linejoin="round"/></svg>`;
+
+/* ---------- Dock bodies ---------- */
+function dpoint() {
+  const a = CLIMO[0];
+  return `<div style="padding:4px 14px 8px"><div>${a.lat.toFixed(1)}° N, ${a.lon.toFixed(1)}° E</div><div class="sec" style="font-size:12px;margin-top:2px">${a.h} m · <b style="color:var(--text);font-weight:500">${a.code}</b> ${a.name}</div></div>
+    <div style="margin-left:-6px">${climograph(a, 6, 272)}</div>`;
+}
+function drun() {
+  const b = ST.base;
+  return `<div class="dlbl" style="padding-top:4px">Quality</div>
+    <div class="dsegw">${["Coarse", "Medium", "Fine", "Finest"].map((q) => `<div class="${q === b.quality ? "on" : ""}" style="${q === "Finest" ? "opacity:.4" : ""}">${q}</div>`).join("")}</div>
+    <div class="dlbl" style="display:flex;justify-content:space-between;align-items:baseline;padding-top:14px"><span>Global mean</span><span style="font-size:17px;color:var(--text)">${b.mean.toFixed(1)} °C</span></div>
+    <div style="margin-left:-8px">${convergence({ data: SETTLED, x0: 1, xmax: 32, xstep: 8, ymin: 8, ymax: 16, ystep: 2, h: 120, w: 280 })}</div>
+    <div class="dlbl">Energy balance</div>
+    <div class="drow"><span class="n">Absorbed sunlight</span><span class="v">${b.absorbed.toFixed(1)} W/m²</span></div>
+    <div class="drow"><span class="n">Outgoing heat</span><span class="v">${b.outgoing.toFixed(1)} W/m²</span></div><div style="height:10px"></div>`;
+}
+
+/* ---------- Screens ---------- */
+const S = {};
+S["desk-explore"] = () => {
+  const g = dview(false, true, 680);
+  const [px, py] = project(26.5, 18, g);
+  return `<div class="win">${globe("globe-koppen", g, { rim: "koppen" })}${marker(0, g)}
+    ${tbar(DCAP.stable)}${drail()}${dlayer({ name: "Climate class", classes: LEGEND })}${dmonth(false, true)}
+    ${ddock("Point", dpoint())}${cursor(px, py)}
+    ${sbar("<b>BWh Hot desert · 33.1 °C</b>", "26.5° N, 18.0° E · 512 m")}</div>`;
+};
+
+S["desk-edit"] = () => {
+  const g = dview(true, true, 620);
+  return `<div class="win">${globe("globe-temp-jul", g, { dim: true })}${tbar(DCAP.stale)}${drail("air", ["air"])}${dairCard(ST.edit.co2)}
+    ${dlayer({ name: "Temperature", month: "July", ramp: RAMP.temp, domain: [-40, 40], stale: true })}${dmonth(true, true)}
+    ${ddock("Run", drun())}${sbar("", "")}</div>`;
+};
+
+S["desk-export"] = () => {
+  const g = dview(false, true, 680), W = 680, L = (WW - W) / 2;
+  const chips = [["Climate class", true], ["Temperature", true], ["Precipitation", false], ["Rivers", true], ["Coastline", true], ["Snow", false], ["Vegetation", false, true]];
+  const formats = ["Add to Vale project…", "GeoJSON", "GeoPackage", "GeoTIFF", "PNG image", "Poster", "Animation"];
+  const step = (v) => `<span class="dstep"><span class="dfield">${v}</span><span class="arr"><span>▲</span><span>▼</span></span></span>`;
+  return `<div class="win">${globe("globe-koppen", g, { rim: "koppen" })}${marker(0, g)}${tbar(DCAP.stable)}${drail()}${dlayer({ name: "Climate class", classes: LEGEND })}${dmonth(false, true)}${ddock("Point", dpoint())}
+    ${sbar("", "")}
+    <div class="abs" style="inset:52px 0 0 0;background:rgba(0,0,0,.25);z-index:14"></div>
+    <div class="abs" style="left:${L}px;top:52px;width:${W}px;height:420px;z-index:15;border-radius:0 0 12px 12px;background:rgb(40,42,46);box-shadow:0 18px 50px rgba(0,0,0,.6), inset 0 0 0 1px rgba(255,255,255,.1)">
+      <div style="padding:18px 20px 0;display:flex;gap:24px">
+        <div style="width:310px">
+          <div class="md" style="font-size:14px">Export</div>
+          <div class="dlbl" style="padding:14px 0 4px">Layers</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;row-gap:2px">${chips.map(([n, on, off]) => `<div style="display:flex;align-items:center;gap:8px;height:22px;${off ? "opacity:.4" : ""}"><span class="cbx ${on ? "on" : ""}">${on ? I("tick") : ""}</span>${n}</div>`).join("")}</div>
+          <div class="dlbl" style="padding:14px 0 4px">Format</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;row-gap:2px">${formats.map((n) => `<div style="display:flex;align-items:center;gap:8px;height:22px"><span class="radio ${n === "GeoJSON" ? "on" : ""}"></span>${n}</div>`).join("")}</div>
+        </div>
+        <div style="flex:1">
+          <div style="width:306px;height:153px;border-radius:6px;overflow:hidden;box-shadow:inset 0 0 0 1px rgba(255,255,255,.1)"><img src="img/flat-koppen-vector.png" style="width:306px;height:153px;display:block"></div>
+          <div class="sec" style="font-size:12px;margin-top:6px;text-align:right">4 files · 14 MB</div>
+          <div class="dlbl" style="padding:8px 0 4px">Months</div>
+          <div class="dsegw" style="margin:0"><div class="on">Year</div><div>One month</div><div>All 12</div></div>
+          <div style="height:8px"></div>
+          ${[["Minimum area", "500 km²"], ["Smoothing", "2 cells"], ["Contour interval", "5 °C"]].map(([n, v]) => `<div style="display:flex;align-items:center;height:30px"><span style="flex:1">${n}</span>${step(v)}</div>`).join("")}
+        </div></div>
+      <div style="position:absolute;left:20px;right:20px;bottom:16px;display:flex;justify-content:flex-end;gap:8px"><span class="dbtn big">Cancel</span><span class="dbtn big pri">Export…</span></div></div></div>`;
+};
+
+S["desk-start"] = () => {
+  const cols = 4, CW = 200, GAP = 20, X0 = 240 + 32, Y0 = 52 + 60;
+  let cards = `<div class="dwc" style="left:${X0}px;top:${Y0}px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:rgba(255,255,255,.07)">
+      <div style="width:48px;height:48px;border-radius:24px;background:rgba(255,255,255,.12);display:flex;align-items:center;justify-content:center">${I("plus")}</div><div>New world…</div></div>`;
+  WORLDS.forEach(([n, t, st], i) => {
+    const k = i + 1, x = X0 + (k % cols) * (CW + GAP), y = Y0 + Math.floor(k / cols) * (210 + GAP);
+    cards += `<div class="dwc" style="left:${x}px;top:${y}px;${i === 0 ? "box-shadow:inset 0 0 0 2px rgba(69,196,168,.7)" : ""}"><div class="th"><img src="assets/${t}.png"></div><div class="nm">${n}${runIcon(st, 14)}</div></div>`;
+  });
+  return `<div class="win" style="background:#1a1c1f">
+    <div class="side mat" style="left:0;top:0;bottom:0;width:240px;padding-top:52px">
+      <div class="dlbl" style="padding-top:12px">Places</div>
+      <div class="drow sel"><span style="display:flex">${I("grid4", "s14")}</span><span class="n">All worlds</span><span class="v">6</span></div>
+      <div class="drow"><span style="display:flex">${I("mac", "s14")}</span><span class="n">On this Mac</span><span class="v">3</span></div>
+      <div class="drow"><span style="display:flex">${I("cloud", "s14")}</span><span class="n">iCloud Drive</span><span class="v">3</span></div>
+      <div class="dlbl" style="padding-top:14px">Recent</div>
+      ${WORLDS.slice(0, 5).map(([n, t]) => `<div class="drow"><img src="assets/${t}.png" style="width:16px;height:16px"><span class="n">${n}</span></div>`).join("")}</div>
+    <div class="abs" style="left:20px;top:20px;z-index:12" ><div class="lights" style="display:flex;gap:8px"><i style="width:12px;height:12px;border-radius:6px;background:#ff5f57"></i><i style="width:12px;height:12px;border-radius:6px;background:#febc2e"></i><i style="width:12px;height:12px;border-radius:6px;background:#28c840"></i></div></div>
+    <div class="abs" style="left:240px;right:0;top:0;height:52px;display:flex;align-items:center;gap:8px;padding:0 16px 0 20px;border-bottom:1px solid rgba(0,0,0,.4)">
+      <span class="md" style="font-size:15px">Worlds</span><span style="flex:1"></span>
+      <div class="dseg"><div class="on">${I("grid4", "s14")}</div><div>${I("list", "s14")}</div></div>
+      <span class="dbtn" style="height:24px">Recent ${I("down", "s14")}</span>
+      <div class="dfield" style="width:220px;gap:6px;color:var(--sec)">${I("search", "s14")}Search</div>
+      <span class="dbtn pri" style="height:24px">${I("plus", "s14")}New world…</span></div>
+    <div class="abs md" style="left:${X0}px;top:${52 + 22}px;font-size:13px">All worlds</div>
+    ${cards}</div>`;
+};
+
+/* ---------- Router ---------- */
+const name = location.hash.slice(1) || "desk-explore";
+document.body.insertAdjacentHTML("beforeend", (S[name] || S["desk-explore"])());
+document.title = name;
+</script>
+</body></html>

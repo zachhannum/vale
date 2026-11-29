@@ -1,0 +1,151 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<title>Isotherm iPad mockups</title>
+<link rel="stylesheet" href="common.css">
+</head>
+<body>
+<script src="common.js"></script>
+<script>
+
+
+/* ---------- Screens ---------- */
+const S = {};
+const TLEG = (o = {}) => Object.assign({ name: "Temperature", month: "July", ramp: RAMP.temp, domain: [-40, 40], ticks: [-30, -15, 0, 15, 30], unit: "°C" }, o);
+const CLEG = (o = {}) => Object.assign({ name: "Climate class", classes: LEGEND }, o);
+const MEAN = `${ST.base.mean.toFixed(1)} °C`;
+const FOLDED = () => [legendFolded(TLEG()), folded("layers", "Layers", "Temperature"), folded("point", "Point", CLIMO[0].code), folded("run", "Run", MEAN)];
+
+S["pad-start"] = () => {
+  const pos = (i) => [24 + (i % 5) * 232, i < 5 ? 104 : 366];
+  let h = statusBar() + `<div class="abs" style="left:24px;top:38px;font:500 28px UI">Worlds</div>
+    <div class="abs" style="right:24px;top:32px;display:flex;gap:8px;align-items:center">
+      <div style="width:260px;height:44px;border-radius:22px;background:rgba(255,255,255,.08);display:flex;align-items:center;gap:8px;padding:0 14px;color:var(--sec)">${I("search", "s18")}Search</div>
+      <div class="ib" style="background:rgba(255,255,255,.08)">${I("sort", "s18")}</div></div>`;
+  const [nx, ny] = pos(0);
+  h += `<div class="wcard" style="left:${nx}px;top:${ny}px;background:rgb(34,37,42)"><div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px">
+      <div style="width:64px;height:64px;border-radius:32px;background:rgba(255,255,255,.12);display:flex;align-items:center;justify-content:center">${I("plus")}</div>
+      <div style="font-size:16px">New world…</div></div></div>`;
+  WORLDS.forEach(([n, t, st], i) => {
+    const [x, y] = pos(i + 1);
+    h += `<div class="wcard" style="left:${x}px;top:${y}px"><div class="th"><img src="assets/${t}.png"></div><div class="nm">${n}${runIcon(st, 14)}</div><div class="ib more">${I("more")}</div></div>`;
+  });
+  return h;
+};
+
+const heightChip = (c) => `<span style="width:28px;height:18px;border-radius:5px;background:${c};box-shadow:inset 0 0 0 1px rgba(${c === "#fff" ? "0,0,0,.3" : "255,255,255,.35"});flex:none"></span>`;
+S["pad-new-world"] = () => {
+  const L = 217, H = 470, T = (834 - H) / 2;
+  const dots = [0, 1, 2].map((i) => `<i style="display:inline-block;width:6px;height:6px;border-radius:3px;margin:0 3px;background:${i === 1 ? "var(--text)" : "rgba(255,255,255,.3)"}"></i>`).join("");
+  return S["pad-start"]() + `<div class="scrim"></div><div class="glass form" style="left:${L}px;top:${T}px;width:760px;height:${H}px">
+    <div class="fh"><div class="btn text" style="padding:0 12px 0 6px">${I("back", "s18")}Back</div><div class="ft">Heights<span class="fs" style="margin-top:4px">${dots}</span></div><div style="margin-left:auto" class="btn pri">Next</div></div>
+    <div style="display:flex;padding:24px 24px 0;gap:24px">
+      <div style="width:380px">
+        <div style="width:380px;height:190px;border-radius:16px;overflow:hidden;box-shadow:inset 0 0 0 1px rgba(255,255,255,.1)"><img src="img/heights-8bit.png" style="width:380px;height:190px;display:block"></div>
+        <div style="display:flex;align-items:center;height:60px;gap:12px;padding-left:4px"><div style="flex:1"><div>earth_relief.png</div><div class="sec" style="font-size:13px;margin-top:3px;display:flex;align-items:center;gap:6px">4,096 × 2,048 · <span class="warn" style="display:flex;align-items:center;gap:4px">${I("warnT", "s14")}8-bit</span></div></div><div class="btn plain" style="padding:0 16px">Choose file…</div></div>
+        <div class="hdiv" style="margin:4px 0 4px"></div>
+        <div style="display:flex;align-items:center;height:56px;padding-left:4px"><span style="display:flex;align-items:center;gap:12px;flex:1">${heightChip("#000")}Lowest</span>${stepper(fmt(H_LOW) + " m")}</div>
+        <div style="display:flex;align-items:center;height:56px;padding-left:4px"><span style="display:flex;align-items:center;gap:12px;flex:1">${heightChip("#fff")}Highest</span>${stepper(fmt(H_HIGH) + " m")}</div>
+      </div>
+      <div style="width:308px"><div style="height:240px;display:flex;align-items:center;justify-content:center"><img src="assets/globe-terrain.png" style="width:252px;height:252px"></div>
+        <div style="height:6px"></div><div style="margin:0 -16px">${histoBlock(308, 72)}</div></div></div></div>`;
+};
+
+S["pad-empty"] = () => statusBar() + globe("globe-terrain", false, { rim: "terrain" }) + worldCard() + capsule("norun") + actions({ undo: false, dock: false }) + rail();
+
+// The core loop: a changed setting makes the result out of date until the next run.
+S["pad-edit"] = () => statusBar() + globe("globe-temp-jul", true, { dim: true }) + worldCard() + capsule("stale") + actions() + rail("air", ["air"]) +
+  sectionCard("air", "Air", airBody(ST.edit.co2)) + monthBar(true, 6) + dock([legendPane(TLEG({ stale: true })), ...FOLDED().slice(1)], { handle: 120 });
+
+S["pad-run"] = () => statusBar() + globe("globe-temp-jul", true) + worldCard() + capsule("running") + actions() + rail() +
+  monthBar(true, 6) +
+  dock([legendPane(TLEG({ year: ST.live.year })), folded("layers", "Layers", "Temperature"), folded("point", "Point", CLIMO[0].code), paneHead("run", "Run", true) + runPane(true)], { handle: 300 });
+
+function stableBase(o = {}) {
+  return statusBar() + globe("globe-koppen", o.dock !== false, { rim: "koppen" }) + (o.marker === false ? "" : marker(0, o.dock !== false)) + worldCard() + capsule("stable") +
+    actions(Object.assign({ dock: o.dock !== false }, o.actions || {})) + rail() + monthBar(o.dock !== false, 6);
+}
+const STABLE_DOCK = () => dock([legendFolded(CLEG()), folded("layers", "Layers", "Climate class"), pointPane(), folded("run", "Run", MEAN)], { handle: 180 });
+S["pad-stable"] = () => stableBase() + STABLE_DOCK();
+
+S["pad-layers"] = () => statusBar() + globe("globe-temp-jul", true) + graticule(true) + worldCard() + capsule("stable") + actions() + rail() +
+  monthBar(true, 6) + dock([legendFolded(TLEG()), layersPane("Temperature")], { handle: 300 });
+
+S["pad-view"] = () => statusBar() + globe("globe-temp-jul", false) + graticule(false) + worldCard() + capsule("stable") + actions({ dock: false, on: "view" }) + rail() +
+  monthBar(false, 6) + viewMenu(1194 - 12 - 320);
+
+S["pad-panels"] = () => stableBase({ actions: { on: "panels" } }) + STABLE_DOCK() + panelsMenu(["Legend", "Layers", "Point", "Run"]);
+
+S["pad-orbit"] = () => {
+  const m = 0;
+  return statusBar() + globe("globe-temp-jan", false, { dim: true }) + worldCard() + capsule("stale") + actions({ dock: false }) + rail("orbit", ["orbit"]) +
+    sectionCard("orbit", "Orbit", orbitFigure(m) + '<div style="height:12px"></div>' +
+      slider("Distance", "1.00 AU", (1 - .3) / 2.7, (1 - .3) / 2.7) + slider("Eccentricity", "0.12", .12 / .6, .017 / .6) +
+      `<div class="row"><span class="n">Closest approach</span><span class="v">January</span><span class="chev">${I("down", "s16")}</span></div>`) +
+    monthBar(false, m);
+};
+
+S["pad-presets"] = () => {
+  const tiles = PRESETS.map(([n, img], i) => `<div style="height:116px;border-radius:16px;background:${i === 1 ? "rgba(255,255,255,.16)" : "rgba(0,0,0,.26)"};${i === 1 ? "box-shadow:inset 0 0 0 1.5px #45C4A8;" : ""}display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px">
+      <img src="assets/preset-${img}.png" style="width:64px;height:64px"><div style="font-size:14.5px">${n}</div></div>`).join("");
+  return statusBar() + globe("globe-temp-jul", false, { dim: true }) + worldCard() + capsule("stale") + actions({ dock: false }) + rail("presets", ["air"]) +
+    sectionCard("presets", "Presets", `<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:0 16px 8px">${tiles}</div>`) +
+    monthBar(false, 6);
+};
+
+S["pad-legend"] = () => stableBase({ marker: false }) +
+  dock([legendPane(CLEG({ expanded: true })), folded("layers", "Layers", "Climate class"), folded("point", "Point", CLIMO[0].code), folded("run", "Run", MEAN)], { handle: 300 });
+
+S["pad-export"] = () => {
+  const W = 900, H = 600, L = (1194 - W) / 2, T = (834 - H) / 2 + 12;
+  const chips = [["Climate class", true], ["Temperature", true], ["Precipitation", false], ["Rivers", true], ["Coastline", true], ["Snow", false], ["Vegetation", false, true]];
+  const formats = ["Add to Vale project…", "GeoJSON", "GeoPackage", "GeoTIFF", "PNG image", "Poster", "Animation"];
+  const sel = "GeoJSON";
+  return stableBase() + STABLE_DOCK() + `<div class="scrim"></div>
+  <div class="glass form" style="left:${L}px;top:${T}px;width:${W}px;height:${H}px">
+    <div class="fh"><div class="btn text">Cancel</div><div class="ft">Export</div><div style="margin-left:auto" class="btn pri">Export…</div></div>
+    <div style="display:flex;gap:28px;padding:8px 24px 0">
+      <div style="width:400px">
+        <div class="lbl" style="padding:10px 0 8px">Layers</div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px">${chips.map(([n, on, off]) => `<span class="chip ${on ? "on" : ""} ${off ? "off" : ""}">${on ? I("tick", "s16") : '<span style="width:16px;height:16px;border-radius:8px;box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.45)"></span>'}${n}</span>`).join("")}</div>
+        <div class="lbl" style="padding:18px 0 4px">Format</div>
+        <div style="margin:0 -16px">${formats.map((n) => `<div class="row ${n === sel ? "sel" : ""}"><span class="n">${n}</span><span style="width:18px;display:flex;color:var(--acc)">${n === sel ? I("tick", "s18") : ""}</span></div>`).join("")}</div>
+      </div>
+      <div style="width:424px">
+        <div style="padding-top:18px"><div style="width:424px;height:212px;border-radius:12px;overflow:hidden;box-shadow:inset 0 0 0 1px rgba(255,255,255,.1)"><img src="img/flat-koppen-vector.png" style="width:424px;height:212px;display:block"></div>
+          <div class="sec" style="font-size:13px;margin-top:8px;text-align:right">4 files · 14 MB</div></div>
+        <div class="lbl" style="padding:12px 0 8px">Months</div>${seg(["Year", "One month", "All 12"], "Year", "margin:0")}
+        <div style="height:10px"></div>
+        ${[["Minimum area", "500 km²"], ["Smoothing", "2 cells"], ["Contour interval", "5 °C"]].map(([n, v]) => `<div style="display:flex;align-items:center;height:52px"><span style="flex:1">${n}</span>${stepper(v, 84)}</div>`).join("")}
+      </div></div></div>`;
+};
+
+S["anatomy"] = () => {
+  let h = globe("globe-temp-jul", true, { dim: true }) + marker(0, true) + worldCard() + capsule("stale") + actions() + rail("air", ["air"]);
+  h += sectionCard("air", "Air", airBody(ST.edit.co2));
+  h += monthBar(true, 6) + dock([legendPane(TLEG({ stale: true })), folded("layers", "Layers", "Temperature"), pointPane(), folded("run", "Run", MEAN)], { handle: 220 });
+  h += `<div class="abs" style="inset:0;background:rgba(0,0,0,.28);z-index:35"></div>`;
+  const [p0x, p0y] = project(CLIMO[0].lat, CLIMO[0].lon, true);
+  const mb = canvasCx(true);
+  const C = [
+    ["World menu", 196, 0, 150, 40], ["Run capsule", 470, 0, 597, 30], ["View, undo, redo", 760, 0, 974, 40], ["Panels and Dock", 960, 0, 1146, 40],
+    ["Section rail, with Presets", 8, 660, 32, 470], ["Differs from Earth", 8, 610, 48, 316], ["Section card", 236, 560, 250, 500],
+    ["Legend panel", 690, 150, 880, 160],
+    ["Point marker", p0x + 24, p0y + 18, p0x + 8, p0y + 6],
+    ["Width handle", 690, 300, 852, 340], ["Point panel", 690, 400, 880, 420], ["Dock with panels", 690, 510, 880, 564],
+    ["Month bar", mb - 300, 716, mb - 240, 756],
+  ];
+  let lines = "";
+  C.forEach(([t, x, y, tx, ty], i) => {
+    const w = t.length * 7.3 + 40, cl = (v, a, b) => Math.max(a, Math.min(b, v));
+    h += `<div class="callout" style="left:${x}px;top:${y}px"><i>${i + 1}</i>${t}</div>`;
+    lines += `<line x1="${cl(tx, x + 14, x + w - 14)}" y1="${cl(ty, y, y + 26)}" x2="${tx}" y2="${ty}" stroke="#F4F1E8" stroke-width="1.5"/><circle cx="${tx}" cy="${ty}" r="3.5" fill="#F4F1E8" stroke="#14171A" stroke-width="1.5"/>`;
+  });
+  return h + `<svg class="leaders">${lines}</svg>`;
+};
+
+/* ---------- Router ---------- */
+const name = location.hash.slice(1) || "pad-stable";
+document.body.insertAdjacentHTML("beforeend", (S[name] || S["pad-stable"])());
+document.title = name;
+</script>
+</body></html>
