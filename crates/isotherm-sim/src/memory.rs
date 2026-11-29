@@ -4,8 +4,8 @@
 use isotherm_fields::{Field, KEEP_YEARS, Output, cells};
 
 use crate::grid::Grid;
-use crate::ops::Stencil;
-use crate::{model, ocean, solver};
+use crate::solver::Solver;
+use crate::{model, ocean};
 
 /// The bytes of the fields of one finished year with all outputs at face
 /// size `n`.
@@ -31,12 +31,11 @@ fn means_bytes(n: usize) -> u64 {
 /// data, the state, the solver, and the means of all outputs.
 pub fn model_bytes(face_size: usize) -> u64 {
     let cells = cells(face_size) as u64;
-    let solver = (solver::F64_PER_CELL * 8) as u64 + Stencil::BYTES_PER_CELL;
     let ocean = (ocean::F64_PER_CELL * 8) as u64;
     // The land and the water of each cell take a byte each.
     let own = (model::F64_PER_CELL * 8 + 2) as u64;
-    cells * (Grid::bytes_per_cell() + solver + ocean + own)
-        + Stencil::mixed_bytes(face_size)
+    cells * (Grid::bytes_per_cell() + ocean + own)
+        + Solver::bytes(face_size)
         + means_bytes(face_size)
 }
 
@@ -56,10 +55,10 @@ mod tests {
     /// The bytes of a run at each face size, as `docs/isotherm/DESIGN.md`
     /// gives them.
     const TABLE: [(usize, u64, u64); 4] = [
-        (32, 9_341_690, 3_050_234),
-        (64, 37_247_738, 12_192_506),
-        (128, 148_761_338, 48_761_594),
-        (256, 594_594_554, 195_037_946),
+        (32, 10_744_154, 3_050_234),
+        (64, 42_815_834, 12_192_506),
+        (128, 170_881_370, 48_761_594),
+        (256, 682_701_146, 195_037_946),
     ];
 
     #[test]

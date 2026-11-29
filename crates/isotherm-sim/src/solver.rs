@@ -1,19 +1,218 @@
 //! The linear solve of the implicit step: `diag·x − c ∇²(w·x) = b` on the
-//! unit sphere, by BiCGSTAB (van der Vorst 1992) with a Jacobi
-//! preconditioner. The operator is not symmetric, because `w` varies and the
+//! unit sphere. The operator is not symmetric, because `w` varies and the
 //! Laplacian has the correction for cells that are not in line.
+//!
+//! A geometric multigrid solves the system in V-cycles (Briggs, Henson, and
+//! McCormick 2000). A coarse cell is a block of 2 by 2 cells of the finer
+//! grid, so the grids halve the face size down to [`COARSEST`]. Each grid has
+//! its own Laplacian. Weighted Jacobi sweeps smooth the error, and BiCGSTAB
+//! (van der Vorst 1992) with a Jacobi preconditioner solves the coarsest
+//! grid.
 
 use crate::grid::Grid;
 use crate::ops::Stencil;
 
-/// The largest number of iterations of one solve.
-pub const MAX_ITERATIONS: usize = 200;
+/// The largest number of V-cycles of one solve.
+pub const MAX_CYCLES: usize = 50;
 /// The residual, relative to `b`, where a solve stops.
 pub const TOLERANCE: f64 = 1e-8;
+/// The largest number of iterations of a BiCGSTAB solve.
+pub const MAX_ITERATIONS: usize = 5000;
+/// The face size of the coarsest grid, or the smallest face size that
+/// halves no further.
+pub const COARSEST: usize = 4;
+/// The Jacobi sweeps before and after the coarse correction.
+const SWEEPS: usize = 2;
+/// The weight of a Jacobi sweep.
+const OMEGA: f64 = 0.8;
 
-/// The work buffers of the solver.
-pub struct Solver {
+/// The f64 buffers of each grid of the solver for each cell: the diagonal,
+/// `w`, the inverse of the diagonal of the operator, `x`, `b`, the residual,
+/// and `w·x`.
+pub const F64_PER_CELL: usize = 7;
+/// The f64 buffers of [`Bicgstab`] for each cell.
+const BICGSTAB_F64_PER_CELL: usize = 10;
+
+fn dot(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+/// `out = diag·x − c ∇²(w·x)`.
+fn apply(
+    stencil: &Stencil,
+    diag: &[f64],
+    c: f64,
+    w: &[f64],
+    x: &[f64],
+    weighted: &mut [f64],
+    out: &mut [f64],
+) {
+    for ((o, &wi), &xi) in weighted.iter_mut().zip(w).zip(x) {
+        *o = wi * xi;
+    }
+    stencil.apply(weighted, out);
+    for ((o, &d), &xi) in out.iter_mut().zip(diag).zip(x) {
+        *o = d * xi - c * *o;
+    }
+}
+
+/// The face sizes of the grids of a solver at face size `n`, from fine to
+/// coarse.
+fn face_sizes(n: usize) -> Vec<usize> {
+    let mut sizes = vec![n];
+    let mut n = n;
+    while n > COARSEST && n.is_multiple_of(2) {
+        n /= 2;
+        sizes.push(n);
+    }
+    sizes
+}
+
+/// The buffers of one grid of the multigrid.
+struct Level {
     stencil: Stencil,
+    /// The cell at the diagonal of each corner of each cell, in the order
+    /// −x−y, +x−y, −x+y, +x+y, or `u32::MAX` at a corner of the cube. Empty
+    /// on the finest grid.
+    diagonal: Vec<[u32; 4]>,
+    diag: Vec<f64>,
+    w: Vec<f64>,
+    inv: Vec<f64>,
+    x: Vec<f64>,
+    b: Vec<f64>,
+    r: Vec<f64>,
+    weighted: Vec<f64>,
+}
+
+impl Level {
+    fn new(grid: &Grid, coarse: bool) -> Level {
+        let n = grid.len();
+        let diagonal = if coarse {
+            (0..n).map(|i| diagonals(grid, i)).collect()
+        } else {
+            Vec::new()
+        };
+        Level {
+            stencil: Stencil::new(grid),
+            diagonal,
+            diag: vec![0.0; n],
+            w: vec![0.0; n],
+            inv: vec![0.0; n],
+            x: vec![0.0; n],
+            b: vec![0.0; n],
+            r: vec![0.0; n],
+            weighted: vec![0.0; n],
+        }
+    }
+
+    fn heap_bytes(&self) -> u64 {
+        let f64s = [
+            &self.diag,
+            &self.w,
+            &self.inv,
+            &self.x,
+            &self.b,
+            &self.r,
+            &self.weighted,
+        ]
+        .iter()
+        .map(|v| v.capacity())
+        .sum::<usize>();
+        (f64s * 8 + self.diagonal.capacity() * size_of::<[u32; 4]>()) as u64
+            + self.stencil.heap_bytes()
+    }
+
+    /// `r = b − A x`.
+    fn residual(&mut self, c: f64) {
+        apply(
+            &self.stencil,
+            &self.diag,
+            c,
+            &self.w,
+            &self.x,
+            &mut self.weighted,
+            &mut self.r,
+        );
+        for (r, &b) in self.r.iter_mut().zip(&self.b) {
+            *r = b - *r;
+        }
+    }
+
+    /// One weighted Jacobi sweep. `fresh`: the residual is up to date.
+    fn relax(&mut self, c: f64, fresh: bool) {
+        if !fresh {
+            self.residual(c);
+        }
+        for ((x, &r), &inv) in self.x.iter_mut().zip(&self.r).zip(&self.inv) {
+            *x += OMEGA * inv * r;
+        }
+    }
+}
+
+/// The mean of the four fine cells of each coarse cell, weighted by area.
+fn restrict(fine_grid: &Grid, coarse_grid: &Grid, fine: &[f64], coarse: &mut [f64]) {
+    let n = fine_grid.n();
+    coarse.fill(0.0);
+    for face in 0..crate::grid::FACES {
+        for y in 0..n {
+            for x in 0..n {
+                let i = fine_grid.index(face, x, y);
+                coarse[coarse_grid.index(face, x / 2, y / 2)] += fine_grid.area(i) * fine[i];
+            }
+        }
+    }
+    for (i, c) in coarse.iter_mut().enumerate() {
+        *c /= coarse_grid.area(i);
+    }
+}
+
+/// The diagonal neighbors of cell `i`: the common neighbor of the two
+/// neighbors of each corner, other than `i`.
+fn diagonals(grid: &Grid, i: usize) -> [u32; 4] {
+    let edges = grid.edges(i);
+    std::array::from_fn(|corner| {
+        let a = edges[corner % 2].neighbor as usize;
+        let b = edges[2 + corner / 2].neighbor as usize;
+        grid.edges(a)
+            .iter()
+            .map(|e| e.neighbor)
+            .find(|&d| d as usize != i && grid.edges(b).iter().any(|f| f.neighbor == d))
+            .unwrap_or(u32::MAX)
+    })
+}
+
+/// Adds the coarse correction to the fine cells, by bilinear interpolation
+/// from the coarse cell, its two neighbors on the side of the fine cell, and
+/// the diagonal cell between them. At a corner of the cube, the three cells
+/// there interpolate linearly.
+fn prolong(
+    fine_grid: &Grid,
+    coarse_grid: &Grid,
+    diagonal: &[[u32; 4]],
+    coarse: &[f64],
+    fine: &mut [f64],
+) {
+    let n = fine_grid.n();
+    for face in 0..crate::grid::FACES {
+        for y in 0..n {
+            for x in 0..n {
+                let c = coarse_grid.index(face, x / 2, y / 2);
+                let edges = coarse_grid.edges(c);
+                let cx = edges[x % 2].neighbor as usize;
+                let cy = edges[2 + y % 2].neighbor as usize;
+                let d = diagonal[c][x % 2 + 2 * (y % 2)];
+                fine[fine_grid.index(face, x, y)] += if d == u32::MAX {
+                    0.5 * coarse[c] + 0.25 * (coarse[cx] + coarse[cy])
+                } else {
+                    (9.0 * coarse[c] + 3.0 * (coarse[cx] + coarse[cy]) + coarse[d as usize]) / 16.0
+                };
+            }
+        }
+    }
+}
+
+/// BiCGSTAB with a Jacobi preconditioner.
+pub struct Bicgstab {
     precondition: Vec<f64>,
     r: Vec<f64>,
     r_hat: Vec<f64>,
@@ -26,19 +225,11 @@ pub struct Solver {
     weighted: Vec<f64>,
 }
 
-/// The f64 buffers of a solver for each cell, other than the stencil.
-pub const F64_PER_CELL: usize = 10;
-
-fn dot(a: &[f64], b: &[f64]) -> f64 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
-}
-
-impl Solver {
-    pub fn new(grid: &Grid) -> Solver {
-        let n = grid.len();
-        let zeros = || vec![0.0; n];
-        Solver {
-            stencil: Stencil::new(grid),
+impl Bicgstab {
+    /// The buffers of a solve of `cells` unknowns.
+    pub fn new(cells: usize) -> Bicgstab {
+        let zeros = || vec![0.0; cells];
+        Bicgstab {
             precondition: zeros(),
             r: zeros(),
             r_hat: zeros(),
@@ -52,7 +243,7 @@ impl Solver {
         }
     }
 
-    pub fn heap_bytes(&self) -> u64 {
+    fn heap_bytes(&self) -> u64 {
         let f64s = [
             &self.precondition,
             &self.r,
@@ -68,57 +259,32 @@ impl Solver {
         .iter()
         .map(|v| v.capacity())
         .sum::<usize>();
-        (f64s * 8) as u64 + self.stencil.heap_bytes()
+        (f64s * 8) as u64
     }
 
-    /// The Laplacian of the grid.
-    pub fn stencil(&self) -> &Stencil {
-        &self.stencil
-    }
-
-    pub fn stencil_mut(&mut self) -> &mut Stencil {
-        &mut self.stencil
-    }
-
-    /// `out = diag·x − c ∇²(w·x)`.
-    fn apply(
-        stencil: &Stencil,
-        diag: &[f64],
-        c: f64,
-        w: &[f64],
-        x: &[f64],
-        weighted: &mut [f64],
-        out: &mut [f64],
-    ) {
-        for ((o, &wi), &xi) in weighted.iter_mut().zip(w).zip(x) {
-            *o = wi * xi;
-        }
-        stencil.apply(weighted, out);
-        for ((o, &d), &xi) in out.iter_mut().zip(diag).zip(x) {
-            *o = d * xi - c * *o;
-        }
-    }
-
-    /// Solves for `x`, from `x = 0`. Returns the number of iterations.
+    /// Solves `diag·x − c ∇²(w·x) = b` for `x`, from `x = 0`, to a residual
+    /// of `tolerance` relative to `b`. Returns the number of iterations.
+    #[allow(clippy::too_many_arguments)]
     pub fn solve(
         &mut self,
-        grid: &Grid,
+        stencil: &Stencil,
         diag: &[f64],
         c: f64,
         w: &[f64],
         b: &[f64],
         x: &mut [f64],
+        tolerance: f64,
     ) -> usize {
-        let n = grid.len();
+        let n = b.len();
         for i in 0..n {
-            self.precondition[i] = 1.0 / (diag[i] - c * w[i] * self.stencil.diagonal(i));
+            self.precondition[i] = 1.0 / (diag[i] - c * w[i] * stencil.diagonal(i));
         }
         x.fill(0.0);
         self.r.copy_from_slice(b);
         self.r_hat.copy_from_slice(b);
         self.p.fill(0.0);
         self.v.fill(0.0);
-        let limit = TOLERANCE * dot(b, b).sqrt();
+        let limit = tolerance * dot(b, b).sqrt();
         if limit == 0.0 {
             return 0;
         }
@@ -131,8 +297,8 @@ impl Solver {
                 self.p[i] = self.r[i] + beta * (self.p[i] - omega * self.v[i]);
                 self.y[i] = self.precondition[i] * self.p[i];
             }
-            Self::apply(
-                &self.stencil,
+            apply(
+                stencil,
                 diag,
                 c,
                 w,
@@ -153,8 +319,8 @@ impl Solver {
             for i in 0..n {
                 self.z[i] = self.precondition[i] * self.s[i];
             }
-            Self::apply(
-                &self.stencil,
+            apply(
+                stencil,
                 diag,
                 c,
                 w,
@@ -172,6 +338,150 @@ impl Solver {
             }
         }
         MAX_ITERATIONS
+    }
+}
+
+/// The grids and the work buffers of the solver.
+pub struct Solver {
+    /// The coarse grids. The finest grid is the grid of the model.
+    grids: Vec<Grid>,
+    levels: Vec<Level>,
+    coarsest: Bicgstab,
+}
+
+impl Solver {
+    pub fn new(grid: &Grid) -> Solver {
+        let sizes = face_sizes(grid.n());
+        let grids: Vec<Grid> = sizes[1..].iter().map(|&n| Grid::new(n)).collect();
+        let mut levels = vec![Level::new(grid, false)];
+        levels.extend(grids.iter().map(|g| Level::new(g, true)));
+        let coarsest = Bicgstab::new(grids.last().unwrap_or(grid).len());
+        Solver {
+            grids,
+            levels,
+            coarsest,
+        }
+    }
+
+    pub fn heap_bytes(&self) -> u64 {
+        self.grids.iter().map(Grid::heap_bytes).sum::<u64>()
+            + self.levels.iter().map(Level::heap_bytes).sum::<u64>()
+            + self.coarsest.heap_bytes()
+    }
+
+    /// The heap bytes of a solver at face size `n`.
+    pub fn bytes(n: usize) -> u64 {
+        let sizes = face_sizes(n);
+        let cells = |n: usize| (crate::grid::FACES * n * n) as u64;
+        let mut bytes = 0;
+        for (k, &n) in sizes.iter().enumerate() {
+            let per_cell = (F64_PER_CELL * 8) as u64 + Stencil::BYTES_PER_CELL;
+            bytes += cells(n) * per_cell + Stencil::mixed_bytes(n);
+            if k > 0 {
+                bytes += cells(n) * (Grid::bytes_per_cell() + size_of::<[u32; 4]>() as u64);
+            }
+        }
+        bytes + cells(*sizes.last().unwrap()) * (BICGSTAB_F64_PER_CELL * 8) as u64
+    }
+
+    /// The Laplacian of the grid.
+    pub fn stencil(&self) -> &Stencil {
+        &self.levels[0].stencil
+    }
+
+    /// Sets the coefficient of the Laplacian in each hemisphere.
+    pub fn set_hemispheres(&mut self, north: f64, south: f64) {
+        for level in &mut self.levels {
+            level.stencil.set_hemispheres(north, south);
+        }
+    }
+
+    /// One V-cycle from the level `levels[0]` on `grid`. `fresh`: the
+    /// residual of `levels[0]` is up to date.
+    fn cycle(
+        levels: &mut [Level],
+        grids: &[Grid],
+        grid: &Grid,
+        c: f64,
+        coarsest: &mut Bicgstab,
+        fresh: bool,
+    ) {
+        let (fine, rest) = levels.split_first_mut().expect("a level");
+        let Some(coarse) = rest.first_mut() else {
+            coarsest.solve(
+                &fine.stencil,
+                &fine.diag,
+                c,
+                &fine.w,
+                &fine.b,
+                &mut fine.x,
+                TOLERANCE,
+            );
+            return;
+        };
+        for sweep in 0..SWEEPS {
+            fine.relax(c, sweep == 0 && fresh);
+        }
+        fine.residual(c);
+        let coarse_grid = &grids[0];
+        restrict(grid, coarse_grid, &fine.r, &mut coarse.b);
+        coarse.x.fill(0.0);
+        Self::cycle(rest, &grids[1..], coarse_grid, c, coarsest, false);
+        prolong(
+            grid,
+            coarse_grid,
+            &rest[0].diagonal,
+            &rest[0].x,
+            &mut fine.x,
+        );
+        for _ in 0..SWEEPS {
+            fine.relax(c, false);
+        }
+    }
+
+    /// Solves for `x`, from `x = 0`. Returns the number of V-cycles.
+    pub fn solve(
+        &mut self,
+        grid: &Grid,
+        diag: &[f64],
+        c: f64,
+        w: &[f64],
+        b: &[f64],
+        x: &mut [f64],
+    ) -> usize {
+        let levels = &mut self.levels;
+        levels[0].diag.copy_from_slice(diag);
+        levels[0].w.copy_from_slice(w);
+        levels[0].b.copy_from_slice(b);
+        levels[0].x.fill(0.0);
+        for k in 1..levels.len() {
+            let fine_grid = if k == 1 { grid } else { &self.grids[k - 2] };
+            let coarse_grid = &self.grids[k - 1];
+            let (fine, coarse) = levels.split_at_mut(k);
+            let (fine, coarse) = (&fine[k - 1], &mut coarse[0]);
+            restrict(fine_grid, coarse_grid, &fine.diag, &mut coarse.diag);
+            restrict(fine_grid, coarse_grid, &fine.w, &mut coarse.w);
+        }
+        for level in levels.iter_mut() {
+            for i in 0..level.inv.len() {
+                level.inv[i] = 1.0 / (level.diag[i] - c * level.w[i] * level.stencil.diagonal(i));
+            }
+        }
+        let limit = TOLERANCE * dot(b, b).sqrt();
+        let mut cycles = 0;
+        if limit > 0.0 {
+            loop {
+                levels[0].residual(c);
+                let r = &levels[0].r;
+                if dot(r, r).sqrt() < limit || cycles == MAX_CYCLES {
+                    break;
+                }
+                Self::cycle(levels, &self.grids, grid, c, &mut self.coarsest, true);
+                cycles += 1;
+            }
+        }
+        x.copy_from_slice(&levels[0].x);
+        cycles
     }
 }
 
@@ -201,7 +511,7 @@ mod tests {
         ops::laplacian(&grid, &q0, None, &mut g, &mut b);
         let mut dq = vec![0.0; n];
         let iterations = solver.solve(&grid, &diag, 1.0, &w, &b, &mut dq);
-        assert!(iterations < MAX_ITERATIONS);
+        assert!(iterations < MAX_CYCLES);
         let factor = 1.0 / (1.0 + 12.0 * dt);
         let (mut num, mut den) = (0.0, 0.0);
         for i in 0..n {
@@ -246,7 +556,7 @@ mod tests {
         solver.solve(&grid, &diag, 0.5, &w, &b, &mut x);
         let mut ax = vec![0.0; n];
         let mut weighted = vec![0.0; n];
-        Solver::apply(&solver.stencil, &diag, 0.5, &w, &x, &mut weighted, &mut ax);
+        apply(solver.stencil(), &diag, 0.5, &w, &x, &mut weighted, &mut ax);
         let err: f64 = ax
             .iter()
             .zip(&b)
@@ -254,5 +564,53 @@ mod tests {
             .sum::<f64>()
             .sqrt();
         assert!(err < 1e-7 * dot(&b, &b).sqrt(), "{err}");
+    }
+
+    /// A system where the Laplacian outweighs the diagonal at fine grids,
+    /// with a diagonal and a `w` that vary.
+    fn system(grid: &Grid) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+        let n = grid.len();
+        let diag = (0..n).map(|i| 1.0 + grid.center(i)[0].abs()).collect();
+        let w = (0..n).map(|i| 2.0 + grid.center(i)[2]).collect();
+        let b = (0..n)
+            .map(|i| {
+                let [x, y, z] = grid.center(i);
+                (5.0 * x).sin() * y + z + ((i * 7919) % 101) as f64 / 1010.0
+            })
+            .collect();
+        (diag, w, b)
+    }
+
+    #[test]
+    fn the_cycles_do_not_grow_with_the_grid_and_agree_with_bicgstab() {
+        let mut cycles = Vec::new();
+        for n in [32, 64, 128, 256] {
+            let grid = Grid::new(n);
+            let (diag, w, b) = system(&grid);
+            let mut solver = Solver::new(&grid);
+            let mut x = vec![0.0; grid.len()];
+            cycles.push(solver.solve(&grid, &diag, 1.0, &w, &b, &mut x));
+            let mut reference = vec![0.0; grid.len()];
+            let iterations = Bicgstab::new(grid.len()).solve(
+                solver.stencil(),
+                &diag,
+                1.0,
+                &w,
+                &b,
+                &mut reference,
+                TOLERANCE,
+            );
+            assert!(iterations < MAX_ITERATIONS, "{n}: {iterations}");
+            let error = x
+                .iter()
+                .zip(&reference)
+                .map(|(a, b)| (a - b).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            let size = dot(&reference, &reference).sqrt();
+            assert!(error < 100.0 * TOLERANCE * size, "{n}: {error} {size}");
+        }
+        // BiCGSTAB needs about twice the iterations for each doubling.
+        assert!(cycles.iter().all(|&k| k <= cycles[0] + 2), "{cycles:?}");
     }
 }

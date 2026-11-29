@@ -666,9 +666,7 @@ impl Model {
             self.eddy[h] = d.min(self.max_diffusivity);
             factor[h] = self.eddy[h] / self.base_diffusivity;
         }
-        self.solver
-            .stencil_mut()
-            .set_hemispheres(factor[0], factor[1]);
+        self.solver.set_hemispheres(factor[0], factor[1]);
     }
 
     /// Diffuses the heat of the mixed layer between the sea cells. The heat
@@ -1043,7 +1041,7 @@ impl Model {
         (self.step % u64::from(STEPS_PER_YEAR)) as usize / STEPS_PER_MONTH as usize
     }
 
-    /// The iterations of the last linear solve.
+    /// The V-cycles of the last linear solve.
     pub fn iterations(&self) -> usize {
         self.iterations
     }
