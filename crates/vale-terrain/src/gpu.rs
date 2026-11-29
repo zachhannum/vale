@@ -30,7 +30,7 @@ use crate::ridge::{GUIDE_EXCLUDED, GUIDE_SAMPLES, MAX_RIDGE_GUIDES, RidgePlan};
 use crate::scarp::{LINE_RADIUS, ScarpPlan};
 use crate::seamount::{PLAN_VOLCANOES, SeamountPlan, VOLCANO_FLOATS};
 use crate::tiles::{Pool, TILES_WGSL, tiles_layout};
-use crate::trench::{TrenchMargin, TrenchPlan};
+use crate::trench::{TrenchMargin, TrenchPlan, arc_front_km};
 
 /// The number of face passes in one batch. One group of stamps takes one pass
 /// for each face that it touches.
@@ -354,7 +354,9 @@ struct RidgeUniforms {
     /// parameter in kilometers as the spacing, the margin as the piece
     /// length (0 for accretionary, 1 for eroding), the side of the incoming
     /// plate as the tilt (1 on the right, -1 on the left), and the texel
-    /// width in kilometers as `half_texel`. A scarp pass has its hardness as
+    /// width in kilometers as `half_texel`. With an arc, it has the
+    /// distance from the axis to the volcanic front as `crest`, and 1 as
+    /// `spread` with a back-arc basin. A scarp pass has its hardness as
     /// the height, the number of steps as the spacing, the number of slide
     /// scars along one brush radius as the piece length, the width as
     /// `crest`, and the drop as `level`. Its `radius` is the radius of the
@@ -1729,6 +1731,12 @@ impl GpuHeightmap {
                 TrenchMargin::Eroding => 1.0,
             },
             range_tilt: plan.toward() as f32,
+            crest: if spec.arc {
+                arc_front_km(spec.dip_deg) as f32
+            } else {
+                0.0
+            },
+            spread: if spec.arc && spec.back_arc { 1.0 } else { 0.0 },
             ..bytemuck::Zeroable::zeroed()
         };
         // The sea level and the highest level of the sea after the stroke

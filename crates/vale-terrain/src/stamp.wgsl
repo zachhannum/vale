@@ -2924,6 +2924,42 @@ const SALT_TRENCH_PRISM = 0x7072736du;
 const SALT_TRENCH_ROUGH = 0x72676877u;
 const SALT_TRENCH_SCAR = 0x73637273u;
 const SALT_TRENCH_BLOCK = 0x626c6b73u;
+const TRENCH_FRONT_VARY = 0.06;
+const TRENCH_FRONT_VARY_KM = 250.0;
+const TRENCH_ARC_RIDGE_M = 1800.0;
+const TRENCH_ARC_RIDGE_VARY = 0.3;
+const TRENCH_ARC_RIDGE_VARY_KM = 180.0;
+const TRENCH_ARC_RIDGE_BEHIND_KM = 12.0;
+const TRENCH_ARC_RIDGE_HALF_KM = 45.0;
+const TRENCH_VOLCANO_KM = 60.0;
+const TRENCH_VOLCANO_JITTER_KM = 5.0;
+const TRENCH_VOLCANO_BEHIND_KM = 10.0;
+const TRENCH_VOLCANO_LOW_M = 1200.0;
+const TRENCH_VOLCANO_HIGH_M = 3000.0;
+const TRENCH_VOLCANO_RATIO_LOW = 0.2;
+const TRENCH_VOLCANO_RATIO_HIGH = 0.3;
+const TRENCH_VOLCANO_CONCAVE = 1.8;
+const TRENCH_VOLCANO_LOBE_2 = 0.1;
+const TRENCH_VOLCANO_LOBE_3 = 0.06;
+const TRENCH_VOLCANO_TEXELS = 2.0;
+const TRENCH_BACK_AXIS_KM = 110.0;
+const TRENCH_BACK_WANDER_KM = 8.0;
+const TRENCH_BACK_WANDER_LENGTH_KM = 120.0;
+const TRENCH_BACK_HALF_KM = 80.0;
+const TRENCH_BACK_HALF_VARY = 0.15;
+const TRENCH_BACK_HALF_VARY_KM = 200.0;
+const TRENCH_BACK_EDGE_KM = 25.0;
+const TRENCH_BACK_RATE_KM_MYR = 25.0;
+const TRENCH_BACK_VALLEY_M = 300.0;
+const TRENCH_BACK_VALLEY_KM = 12.0;
+const TRENCH_BACK_VALLEY_VARY = 0.5;
+const TRENCH_BACK_VALLEY_VARY_KM = 60.0;
+const TRENCH_BACK_HILL_M = 150.0;
+const TRENCH_BACK_HILL_ALONG_KM = 12.0;
+const TRENCH_BACK_HILL_ACROSS_KM = 3.0;
+const TRENCH_BACK_HILL_FROM_KM = 15.0;
+const SALT_TRENCH_ARC = 0x61726373u;
+const SALT_TRENCH_BACK = 0x6261636bu;
 
 // The settings of the profile at one place along the axis, as `Section` in
 // `trench.rs`.
@@ -3196,6 +3232,93 @@ fn trench_overriding(u_km: f32, yp: f32, s: TrenchSection) -> f32 {
     return change;
 }
 
+// `TrenchPlan::front_km`. The distance to the front with no change along
+// the axis is in `crest`.
+fn trench_front(u_km: f32) -> f32 {
+    let n = noise1(u_km / TRENCH_FRONT_VARY_KM, 0u, 0u, ridge.seed ^ SALT_TRENCH_ARC).x;
+    return ridge.crest * (1.0 + TRENCH_FRONT_VARY * n);
+}
+
+// The height of volcano `j` of `TrenchPlan::volcano` in meters at full flow,
+// as `TrenchPlan::cone`, at `u_km` along the line and `y` behind the axis.
+fn trench_cone(j: i32, u_km: f32, y: f32) -> f32 {
+    let seed = ridge.seed ^ SALT_TRENCH_ARC;
+    let jj = bitcast<u32>(j);
+    let along = unit(hash(vec3<u32>(jj, 0u, 1u), seed));
+    let behind = unit(hash(vec3<u32>(jj, 1u, 1u), seed));
+    let tall = unit(hash(vec3<u32>(jj, 2u, 1u), seed));
+    let ratio_part = unit(hash(vec3<u32>(jj, 3u, 1u), seed));
+    let lobe_2 = unit(hash(vec3<u32>(jj, 4u, 1u), seed));
+    let lobe_3 = unit(hash(vec3<u32>(jj, 4u, 2u), seed));
+    let u = (f32(j) + 0.5) * TRENCH_VOLCANO_KM + TRENCH_VOLCANO_JITTER_KM * (2.0 * along - 1.0);
+    let height = TRENCH_VOLCANO_LOW_M + (TRENCH_VOLCANO_HIGH_M - TRENCH_VOLCANO_LOW_M) * tall;
+    let ratio = TRENCH_VOLCANO_RATIO_LOW
+        + (TRENCH_VOLCANO_RATIO_HIGH - TRENCH_VOLCANO_RATIO_LOW) * ratio_part;
+    let base = max(0.001 * height / ratio, TRENCH_VOLCANO_TEXELS * ridge.half_texel);
+    let du = u_km - u;
+    let dy = y - (trench_front(u) + TRENCH_VOLCANO_BEHIND_KM * behind);
+    let d = sqrt(du * du + dy * dy);
+    if d >= base * (1.0 + TRENCH_VOLCANO_LOBE_2 + TRENCH_VOLCANO_LOBE_3) {
+        return 0.0;
+    }
+    // The angle in turns.
+    let turn = atan2_any(dy, du) / (8.0 * PI_4);
+    let radius = base * (1.0
+        + TRENCH_VOLCANO_LOBE_2 * cos_turn(2.0 * turn + lobe_2)
+        + TRENCH_VOLCANO_LOBE_3 * cos_turn(3.0 * turn + lobe_3));
+    let q = d / radius;
+    if q >= 1.0 {
+        return 0.0;
+    }
+    return height * pow_precise(1.0 - q, TRENCH_VOLCANO_CONCAVE);
+}
+
+// `TrenchPlan::arc_m`. A pass with an arc has the front in `crest`, and 0
+// there with no arc.
+fn trench_arc(u_km: f32, y: f32, amp: f32) -> f32 {
+    if ridge.crest <= 0.0 {
+        return 0.0;
+    }
+    let vary = noise1(u_km / TRENCH_ARC_RIDGE_VARY_KM, 1u, 0u, ridge.seed ^ SALT_TRENCH_ARC).x;
+    let crest = trench_front(u_km) + TRENCH_ARC_RIDGE_BEHIND_KM;
+    let ridge_m = TRENCH_ARC_RIDGE_M * (1.0 + TRENCH_ARC_RIDGE_VARY * vary)
+        * bump((y - crest) / TRENCH_ARC_RIDGE_HALF_KM);
+    let k = i32(floor(u_km / TRENCH_VOLCANO_KM));
+    var top = 0.0;
+    for (var j = k - 1; j <= k + 1; j++) {
+        top = max(top, trench_cone(j, u_km, y));
+    }
+    return amp * (ridge_m + top);
+}
+
+// `TrenchPlan::back_arc`: the weight of the floor of the basin, and the
+// level of the floor in meters. The weight is 0 outside the basin. A pass
+// with a back-arc basin has 1 in `spread`.
+fn trench_back_arc(u_km: f32, y: f32, amp: f32) -> vec2<f32> {
+    if ridge.crest <= 0.0 || ridge.spread < 0.5 {
+        return vec2<f32>(0.0);
+    }
+    let seed = ridge.seed ^ SALT_TRENCH_BACK;
+    let wander = noise1(u_km / TRENCH_BACK_WANDER_LENGTH_KM, 0u, 0u, seed).x;
+    let axis = trench_front(u_km) + TRENCH_BACK_AXIS_KM + TRENCH_BACK_WANDER_KM * wander;
+    let d = abs(y - axis);
+    let half = TRENCH_BACK_HALF_KM
+        * (1.0 + TRENCH_BACK_HALF_VARY * noise1(u_km / TRENCH_BACK_HALF_VARY_KM, 1u, 0u, seed).x);
+    let weight = amp * (1.0 - smooth_between(half - TRENCH_BACK_EDGE_KM, half, d));
+    if weight <= 0.0 {
+        return vec2<f32>(0.0);
+    }
+    let valley = TRENCH_BACK_VALLEY_M
+        * (1.0 + TRENCH_BACK_VALLEY_VARY
+            * noise1(u_km / TRENCH_BACK_VALLEY_VARY_KM, 2u, 0u, seed).x)
+        * bump(d / TRENCH_BACK_VALLEY_KM);
+    let hills = TRENCH_BACK_HILL_M
+        * smooth_between(0.0, TRENCH_BACK_HILL_FROM_KM, d)
+        * trench_steps2(u_km / TRENCH_BACK_HILL_ALONG_KM, (y - axis) / TRENCH_BACK_HILL_ACROSS_KM, 0u, seed);
+    let depth = ridge_depth(d / TRENCH_BACK_RATE_KM_MYR) + valley - hills;
+    return vec2<f32>(weight, -depth);
+}
+
 // The level of a texel on the trench. `old` is its level from before the
 // stroke. The steps are those of `TrenchPlan::level`, without the limits.
 // The side of the incoming plate is in `range_tilt`: 1 on the right of the
@@ -3206,24 +3329,36 @@ fn trench_level(at: RidgePoint, old: f32) -> f32 {
     let window = 1.0 - smooth_between(r, RIDGE_REACH * r, sqrt(at.across * at.across + at.past2));
     let taper = smooth_between(0.0, TAPER * r, at.end);
     let amp = at.flow * taper * window;
-    // Land does not change.
-    // The pass gets the lowest level of land and the highest level of the
-    // sea after the stroke in the free numbers of the elevation.
-    if amp <= 0.0 || old >= group.elevation.z {
+    if amp <= 0.0 {
         return old;
     }
     let u_km = at.cell * ridge.segment_km + at.rest * km;
-    let s = trench_section(u_km, amp);
     let x = ridge.range_tilt * at.across * km;
-    let floor_at = trench_floor(u_km);
-    var change = 0.0;
-    if x >= floor_at.x {
-        let xp = max(x - floor_at.x - floor_at.y, 0.0);
-        change = s.depth * trench_caldwell(xp / s.bend - 1.0) + trench_faults(u_km, xp, s);
-    } else {
-        change = trench_overriding(u_km, max(floor_at.x - x - floor_at.z, 0.0), s);
+    let per_m = levels_per_m();
+    var next = old;
+    // The trench and the back-arc basin do not change land. The pass gets
+    // the lowest level of land and the highest level of the sea after the
+    // stroke in the free numbers of the elevation.
+    if old < group.elevation.z {
+        let s = trench_section(u_km, amp);
+        let floor_at = trench_floor(u_km);
+        var change = 0.0;
+        if x >= floor_at.x {
+            let xp = max(x - floor_at.x - floor_at.y, 0.0);
+            change = s.depth * trench_caldwell(xp / s.bend - 1.0) + trench_faults(u_km, xp, s);
+        } else {
+            change = trench_overriding(u_km, max(floor_at.x - x - floor_at.z, 0.0), s);
+        }
+        var level = old + change * per_m;
+        let back = trench_back_arc(u_km, -x, amp);
+        if back.x > 0.0 {
+            let floor_level = (back.y - group.elevation.x) * per_m;
+            level += back.x * (floor_level - level);
+        }
+        next = clamp(floor(level + 0.5), 0.0, max(group.elevation.w, old));
     }
-    return clamp(old + floor(change * levels_per_m() + 0.5), 0.0, max(group.elevation.w, old));
+    let rise = trench_arc(u_km, -x, amp) * per_m;
+    return clamp(next + floor(rise + 0.5), 0.0, 65535.0);
 }
 
 // The level of a texel after a change from `old` to `next`. The steps are

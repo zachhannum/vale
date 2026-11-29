@@ -4507,6 +4507,45 @@ fn gpu_trench_in_steps_matches_one_plan_on_the_cpu() {
     assert_ridge("trench, S-bend in steps", &run, &[0, 2]);
 }
 
+/// A straight trench stroke with an arc and a back-arc basin on the GPU and
+/// on the CPU, from ground at `meters`.
+fn arc_run(meters: f64, arc: bool) -> RidgeRun {
+    let start = Heightmap::new(512, vale_terrain::Elevation::default().level(meters));
+    let spec = Trench {
+        arc,
+        back_arc: arc,
+        ..trench_spec(0.06, TrenchSide::Left, TrenchMargin::Eroding)
+    };
+    ridge_run(&start, spec, &[(-12.0, 5.0), (3.0, -3.0)], false, true)
+}
+
+#[test]
+#[ignore = "gpu"]
+fn gpu_trench_with_an_arc_matches_cpu() {
+    let run = arc_run(-1500.0, true);
+    assert_ridge("trench with an arc and a back-arc basin", &run, &[0]);
+    // The arc and the basin change the ground behind the trench.
+    let plain = arc_run(-1500.0, false);
+    let changed = (run.levels.iter().flatten())
+        .zip(plain.levels.iter().flatten())
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(changed > 200, "the arc changed {changed} texels");
+    let sea = vale_terrain::Elevation::default().level(vale_terrain::SEA_LEVEL);
+    let highest = *run.levels.iter().flatten().max().unwrap();
+    assert!(highest > sea, "no volcano rises above the sea");
+}
+
+#[test]
+#[ignore = "gpu"]
+fn gpu_trench_arc_on_land_matches_cpu() {
+    let land = vale_terrain::Elevation::default().level(200.0);
+    let run = arc_run(200.0, true);
+    // Only the arc changes land.
+    assert_ridge("trench arc on land", &run, &[0]);
+    assert!(run.levels.iter().flatten().all(|&l| l >= land));
+}
+
 #[test]
 #[ignore = "gpu"]
 fn a_batch_takes_a_limited_number_of_ridge_plans() {
