@@ -62,10 +62,16 @@ The phase table in `docs/DESIGN.md` gives the order of the work after that. When
 
 Isotherm is in its phase 0, the specification and the skeleton. The phase table in `docs/isotherm/DESIGN.md` gives the order of the work. The GitHub issues of Isotherm have the label `isotherm`. When a phase is done, update this section.
 
-The app `isotherm-app` opens the world of the last run, at its last view. On the first start, it opens the start screen, which lists the world files with a picture of each globe. On the start screen, "New world…" makes a world from a heightmap image, a Vale project, or the sample world. The Worlds button of a world opens the start screen. On iOS, the worlds are in a local folder and in iCloud Drive. The Export workspace shows a hint. This command opens the window:
+The app `isotherm-app` opens the world of the last run, at its last view. On the first start, it opens the start screen, which lists the world files with a picture of each globe. On the start screen, "New world…" makes a world from a heightmap image, a Vale project, or the sample world. The Worlds button of a world opens the start screen. On iOS, the worlds are in a local folder and in iCloud Drive. A world opens in one workspace: the section rail and its cards at the left, the globe and the month bar at the center, and the dock with the panels Legend, Layers, Point, and Run at the right. The run capsule at the top starts, pauses, and restarts the run. This command opens the window:
 
 ```sh
 cargo run --release -p isotherm-app
+```
+
+This command renders the iPad layout with the Air card and the Run panel open:
+
+```sh
+cargo run --release -p isotherm-app -- --layout pad --section air --panel run --screenshot target/isotherm/pad.png --size 1194x834
 ```
 
 This command renders the UI of an iPhone 16 in portrait to a PNG, with its safe area:
@@ -80,7 +86,7 @@ This command builds the app and starts it on a connected iPad or iPhone:
 scripts/isotherm-ipad.sh
 ```
 
-The Simulate workspace runs the energy balance of tier 1 on the CPU, and the Explore workspace shows the monthly temperature. This command runs the model for 10 years with no window, saves the run to the world file, and prints the yearly means:
+A run uses the energy balance of tier 1 on the CPU, and it stops when the climate is stable. This command runs the model for 10 years with no window, saves the run to the world file, and prints the yearly means:
 
 ```sh
 cargo run --release -p isotherm-app -- --project world.gpkg --run-years 10

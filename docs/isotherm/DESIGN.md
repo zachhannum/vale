@@ -283,6 +283,15 @@ A tap on a cell of the rail opens the card of its section at the right of the ra
 
 A tap on a tile applies the preset. A preset changes the star, the orbit, the rotation, and the air. It does not change the terrain or the sea level. A preset is one undo step.
 
+| Preset | Star | Distance | Eccentricity | Rotation | Tilt | Pressure | CO2 | CH4 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Earth-like | G: 5,772 K, 1 L☉, 1 M☉ | 1 AU | 0.0167 | 23.93 h | 23.44° | 1,013 hPa | 280 ppm | 0.722 ppm |
+| Cold | G | 1.10 AU | 0.0167 | 23.93 h | 23.44° | 1,013 hPa | 180 ppm | 0.35 ppm |
+| Hot house | G | 0.95 AU | 0.0167 | 23.93 h | 23.44° | 1,013 hPa | 2,000 ppm | 1.8 ppm |
+| Tidally locked | M: 3,200 K, 0.01 L☉, 0.3 M☉ | 0.10 AU | 0 | Tidally locked | 0° | 1,013 hPa | 280 ppm | 0.722 ppm |
+
+Each preset has the perihelion of the Earth, 282.9°. The Earth values of the ticks and the dots are the values of Earth-like. The tile of the matching preset has a highlight. When two presets match, the tile that you tapped last has it, or else the first tile.
+
 ### Run
 
 The run capsule is the only run control. A tap on its text opens the Run panel. A run has no known end, so the capsule shows no progress and no time left.
@@ -300,6 +309,7 @@ The run capsule is the only run control. A tap on its text opens the Run panel. 
 These rules apply to the run:
 
 - A run stops when the yearly global mean temperature changes by less than 0.05 K for 3 years.
+- The year in the capsule and the legend is the number of finished model years, so a new run shows year 0.
 - A world keeps one run. A change to a setting makes its result out of date. The globe then dims, and the ramp of the legend has stripes. The result stays until the next run replaces it. When an undo or a redo brings back the settings of the run, the result is current again.
 - A run starts from a fixed initial state, so the result does not depend on the order of the edits.
 - The month bar selects one of 13 maps of the result: the mean of each month, and the annual mean. It is a control of the view, not of the run. It always works, also during a run. During a run, the globe shows the chosen month of the last finished model year and updates at the end of each model year, and the legend reads "Temperature · July · year 14". A stable result shows the mean of each month over the last years of the run.
@@ -326,7 +336,7 @@ On iOS, the app saves the state of the model to the world file when the app leav
 
 ### Compact and desktop layouts
 
-Below 600 points, the dock is a bottom sheet with the tabs Planet, Layers, Point, and Run. The Planet tab lists the sections, and a row pushes the page of its section. The top row holds the Worlds button, the view button, the run capsule, undo, and the Panels button. The legend is a slim card below the top row. The month bar is above the sheet, with the month, a track of the 12 months, and Annual.
+Below 600 points, the dock is a bottom sheet with the tabs Planet, Layers, Point, and Run. The Planet tab lists the sections, and a row pushes the page of its section. The top row holds the Worlds button, the view button, the run capsule, undo, and the Panels button. The capsule has short texts, for example "Year 14" and "Stable". The Planet tab also holds the world name with the world menu. The legend is a slim card below the top row. The month bar is above the sheet, with the month, a track of the 12 months, and Annual.
 
 The desktop layout follows the section "Desktop layout" of the Vale design. The title bar holds the world name, the run capsule, and the view menu. The section rail and its card are at the left, and the dock is a column at the right. The legend is a card at the top right of the canvas. The status bar shows the value under the pointer.
 
