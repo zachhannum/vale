@@ -68,12 +68,12 @@ fn the_tibetan_plateau_has_little_ice_in_august() {
         .get(Period::Month(7))
         .unwrap();
     let (mut sum, mut weight, mut count) = (0.0, 0.0, 0);
-    for i in 0..grid.len() {
+    for (i, &cover) in august.iter().enumerate() {
         let (lat, lon) = grid.lat_lon(i);
         let (lat, lon) = (lat.to_degrees(), lon.to_degrees());
         let plateau = (27.0..40.0).contains(&lat) && (75.0..105.0).contains(&lon);
         if plateau && model.land()[i] && model.height_m()[i] > 4300.0 {
-            sum += f64::from(august[i]) * grid.area(i);
+            sum += f64::from(cover) * grid.area(i);
             weight += grid.area(i);
             count += 1;
         }

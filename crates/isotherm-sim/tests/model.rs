@@ -79,7 +79,7 @@ fn a_restored_run_continues_with_the_same_bits() {
 }
 
 #[test]
-fn a_cell_at_1000_m_is_6_5_k_colder_than_at_sea_level() {
+fn the_surface_air_of_a_cell_at_1000_m_is_colder_by_the_lapse_rate_near_the_ground() {
     let world = land(1000.0);
     let mut model = Model::new(&world, 16);
     model.run(10);
@@ -89,7 +89,8 @@ fn a_cell_at_1000_m_is_6_5_k_colder_than_at_sea_level() {
         let z = model.height_m()[i];
         assert!((z - 1000.0).abs() < 0.5, "{z}");
         let t = model.sea_level_temperature_k()[i] - 273.15;
-        assert!((t - ts - 6.5).abs() < 0.01, "{t} {ts}");
+        let lapse = model.params().surface_lapse_k_per_m * 1000.0;
+        assert!((t - ts - lapse).abs() < 0.01, "{t} {ts}");
     }
 }
 

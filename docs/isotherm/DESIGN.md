@@ -177,6 +177,7 @@ The Köppen score alone is not sufficient. A class depends only on the monthly t
 | 2 | Surface air temperature over land | Climatology of Beck et al. (2023) | RMS error of the seasonal range (warmest month minus coldest month) | 5 K |
 | 2 | Surface air temperature over the sea | ERA5 | RMS error of the seasonal range | 5 K |
 | 2 | Sea ice | ERA5 | Error of the extent of each hemisphere, in the month of the largest extent and in the month of the smallest extent | 30 % |
+| 2 | Surface air temperature over land | Climatology of Beck et al. (2023) | RMS error of the yearly mean of each land cell, at the mean height of the cell | No worse than its first value, 4.04 K |
 | 3 | Precipitation over land | Climatology of Beck et al. (2023) | RMS error of the zonal mean, each month | 1.5 mm per day |
 | 3 | Precipitation over the sea | GPCP | RMS error of the zonal mean, each month | 1.5 mm per day |
 | 3 | Precipitation | Climatology of Beck et al. (2023) over land, GPCP over the sea | Latitude of the zonal-mean peak near the equator, in January and July | 5° |
@@ -202,7 +203,7 @@ The checks and the Köppen score use the same reference, so a model cannot pass 
 
 ERA5 is under CC BY, and GPCP is under CC0. A script downloads each data set and reduces it to reference values on the coarse grid of the CI job. The repository holds the reference values and their attribution, not the data sets. Before the reference values of a data set go into the repository, its task makes sure that the license allows it.
 
-The CI job of the Köppen score runs these checks too. A check fails if its result gets worse than its last value, or if it misses its first target. The first targets are a start. A later phase can make a target stricter, but not looser, and phase 7 makes each target stricter. `docs/isotherm/SCIENCE.md` gives the citation of each data set.
+The check of each land cell shows an error over one region that the zonal means hide. The CI job of the Köppen score runs these checks too. A check fails if its result gets worse than its last value, or if it misses its first target. The first targets are a start. A later phase can make a target stricter, but not looser, and phase 7 makes each target stricter. `docs/isotherm/SCIENCE.md` gives the citation of each data set.
 
 ## Outputs
 
@@ -351,6 +352,7 @@ Headless commands run the same crates as the app, as in Vale:
 ```sh
 cargo run --release -p isotherm-app -- --project world.gpkg --run-years 30 --export-geojson koppen zones.geojson
 cargo run --release -p isotherm-app -- --project world.gpkg --run-years 30 --grid 64
+cargo run --release -p isotherm-app -- --preset earth --run-years 30 --score-observations
 cargo run --release -p isotherm-app -- --preset earth --run-years 30 --score-koppen
 cargo run --release -p isotherm-app -- --layout pad --screenshot target/app/pad.png --size 1194x834
 ```

@@ -1,3 +1,3 @@
 # Data
 
-`earth.png` is the sample world. It comes from ETOPO, a global relief model of NOAA, which is in the public domain. The file is reduced to 1,024 by 512 pixels. It is an equirectangular 16-bit grey PNG, and a level minus 32,768 is the height in meters.
+`earth.png` is the terrain of the Earth preset. `scripts/isotherm-data/etopo-earth.sh` makes it from the ice surface of ETOPO 2022, a global relief model of NOAA, which is in the public domain. It is an equirectangular 16-bit grey PNG of 1,024 by 512 pixels, and a level minus 32,768 is the height in meters. Each pixel is the mean of the cells of ETOPO in it.

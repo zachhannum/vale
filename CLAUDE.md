@@ -92,6 +92,12 @@ A run uses the energy balance of tier 1 on the CPU, and it stops when the climat
 cargo run --release -p isotherm-app -- --project world.gpkg --run-years 10
 ```
 
+This command runs the Earth preset and prints its checks against observations. `scripts/isotherm-data/` has the scripts that make the terrain of the preset and the reference values:
+
+```sh
+cargo run --release -p isotherm-app -- --preset earth --run-years 30 --score-observations
+```
+
 ## Rules
 
 - The project is one Rust workspace. Put each crate in `crates/`. Give each crate of Vale and each crate that both apps share a `vale-` prefix, and give each crate of Isotherm an `isotherm-` prefix. A `vale-` crate must not depend on an `isotherm-` crate, except that `isotherm-export` can use `vale-store`. A patched copy of a third-party crate keeps its name and goes in `vendor/`, with a README that lists the change.

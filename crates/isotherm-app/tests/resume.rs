@@ -131,3 +131,22 @@ fn with_no_last_world_the_app_opens_the_start_screen() {
     let app = IsothermApp::from_args(&Args::none(), Some(dir.path())).unwrap();
     assert_eq!(app.screen, Screen::Start);
 }
+
+#[test]
+fn the_earth_preset_opens_in_place_of_the_last_world() {
+    use clap::Parser;
+    use isotherm_app::cli::Args;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("world.gpkg");
+    WorldFile::create(&path, &World::flat("Last", Planet::earth(), 16), "").unwrap();
+    let mut first = app(&path);
+    first.state_dir = Some(dir.path().to_path_buf());
+    first.remember();
+
+    let args = Args::parse_from(["isotherm-app", "--preset", "earth"]);
+    let app = IsothermApp::from_args(&args, Some(dir.path())).unwrap();
+    assert_eq!(app.screen, Screen::World);
+    assert_eq!(app.doc.world.name, "Earth");
+    assert!(app.doc.file.is_none());
+}

@@ -228,10 +228,7 @@ pub fn checks(run: &RunMeans, reference: &Reference) -> Result<Vec<Check>, Strin
     });
     let km2 = (run.radius_m / 1000.0).powi(2);
     let mut extent = [[0.0; 12]; 2];
-    for i in 0..grid.len() {
-        if run.land[i] {
-            continue;
-        }
+    for (i, _) in run.land.iter().enumerate().filter(|(_, land)| !**land) {
         let half = usize::from(lat(i) < 0.0);
         for m in 0..12 {
             if f64::from(cover[m][i]) >= EXTENT_COVER {
