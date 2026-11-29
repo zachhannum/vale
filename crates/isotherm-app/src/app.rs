@@ -271,6 +271,9 @@ pub struct IsothermApp {
     /// The save of the run when the app leaves the foreground.
     #[cfg(target_os = "ios")]
     pub lifecycle: Option<vale_shell::lifecycle::Observer>,
+    /// The reader of the camera region.
+    #[cfg(target_os = "ios")]
+    pub reserved: Option<vale_shell::reserved::uikit::Reader>,
     #[cfg(target_os = "ios")]
     pub picker: Option<vale_shell::picker::Picker>,
     #[cfg(target_os = "ios")]
@@ -371,6 +374,8 @@ impl IsothermApp {
             threaded: false,
             #[cfg(target_os = "ios")]
             lifecycle: None,
+            #[cfg(target_os = "ios")]
+            reserved: None,
             #[cfg(target_os = "ios")]
             picker: None,
             #[cfg(target_os = "ios")]
@@ -1355,6 +1360,10 @@ fn segments_fill(
 impl eframe::App for IsothermApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.run_picker();
+        #[cfg(target_os = "ios")]
+        if let Some(reader) = &self.reserved {
+            self.camera = reader.read().camera;
+        }
         #[cfg(target_os = "ios")]
         {
             self.reduce_motion = objc2_ui_kit::UIAccessibilityIsReduceMotionEnabled();
