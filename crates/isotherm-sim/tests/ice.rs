@@ -206,9 +206,9 @@ fn equatorial_peaks_keep_snow_only_above_5000_m() {
     for m in 0..12 {
         let period = Period::Month(m);
         let (t, c) = (t.get(period).unwrap(), field.get(period).unwrap());
-        let thresholds = fine.thresholds(&world.terrain, t, c);
+        let thresholds = fine.thresholds(t, c);
         let mut cover = vec![0.0; fine.face_size() * fine.face_size()];
-        fine.cover_face(&world.terrain, t, &thresholds, face, &mut cover);
+        fine.cover_face(t, &thresholds, face, |v| v, &mut cover);
         let at = |dx: usize, dy: usize| cover[(4 * y + dy) * fine.face_size() + 4 * x + dx];
         assert!(at(0, 0) > 0.9 && at(1, 1) > 0.9, "month {m}: {}", at(0, 0));
         assert!(at(3, 3) < 0.1, "month {m}: {}", at(3, 3));

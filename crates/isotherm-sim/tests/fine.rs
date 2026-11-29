@@ -41,7 +41,7 @@ fn a_coast_takes_the_temperature_of_its_own_kind() {
     assert!(land[grid.index(0, N / 2 - 1, N / 2)] && !land[grid.index(0, N / 2, N / 2)]);
     // Warm land and cold sea.
     let field: Vec<f32> = land.iter().map(|&l| if l { 30.0 } else { 0.0 }).collect();
-    let t = fine.temperature(&world.terrain, &field);
+    let t = fine.temperature(&field, |v| v);
     let at = |x: usize| t[(TEXELS / 2) * TEXELS + x];
     let coast = TEXELS / 2;
     // The texels on each side of the coast keep the value of their kind.
@@ -57,7 +57,7 @@ fn a_high_texel_is_colder_by_the_lapse_rate() {
     let grid = Grid::new(N);
     let fine = Fine::new(&world, &grid, lapse());
     let field = vec![10.0_f32; grid.len()];
-    let t = fine.temperature(&world.terrain, &field);
+    let t = fine.temperature(&field, |v| v);
     let g = lapse() as f32;
     assert!((t[0] - (10.0 + 1000.0 * g)).abs() < 0.01, "{}", t[0]);
     assert!((t[1] - (10.0 - 1000.0 * g)).abs() < 0.01, "{}", t[1]);
@@ -75,11 +75,11 @@ fn the_fine_cover_keeps_the_cover_of_each_cell() {
     let cover: Vec<f32> = (0..grid.len())
         .map(|i| ((lat(i).abs() - 20.0) / 50.0).clamp(0.0, 1.0))
         .collect();
-    let fine_cover = fine.cover(&world.terrain, &field, &cover);
+    let fine_cover = fine.cover(&field, &cover, |v| v);
     let k = TEXELS / N;
     let mut worst: f32 = 0.0;
     let mut total = 0.0;
-    for i in 0..grid.len() {
+    for (i, &cell) in cover.iter().enumerate() {
         let (face, cx, cy) = grid.face_xy(i);
         let mut sum = 0.0;
         for y in cy * k..(cy + 1) * k {
@@ -87,10 +87,33 @@ fn the_fine_cover_keeps_the_cover_of_each_cell() {
                 sum += fine_cover[(face * TEXELS + y) * TEXELS + x];
             }
         }
-        let error = (sum / (k * k) as f32 - cover[i]).abs();
+        let error = (sum / (k * k) as f32 - cell).abs();
         worst = worst.max(error);
         total += error;
     }
     let mean = total / grid.len() as f32;
     assert!(mean < 0.05 && worst < 0.2, "mean {mean}, worst {worst}");
+}
+
+#[test]
+fn manual_time_of_the_fine_values_of_the_largest_terrain() {
+    let texels = 2048;
+    let mut world = World::flat("Test", Planet::earth(), texels);
+    world.terrain.heights = Heightmap::new(texels, world.terrain.level(500.0));
+    for n in [32, 128, 256] {
+        let grid = Grid::new(n);
+        let fine = Fine::new(&world, &grid, lapse());
+        let field = vec![10.0_f32; grid.len()];
+        let cover = vec![0.5_f32; grid.len()];
+        let start = std::time::Instant::now();
+        let t = fine.temperature(&field, |v| v);
+        let temperature = start.elapsed();
+        let start = std::time::Instant::now();
+        let c = fine.cover(&field, &cover, |v| v);
+        println!(
+            "grid {n}: temperature {temperature:?}, cover {:?}, {} texels",
+            start.elapsed(),
+            t.len().min(c.len())
+        );
+    }
 }
