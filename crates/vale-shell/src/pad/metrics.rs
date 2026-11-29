@@ -5,6 +5,12 @@
 pub const PAD: f32 = 4.0;
 /// The smallest side of a control.
 pub const TOUCH: f32 = 44.0;
+/// The height of the top row and of the title row of a panel.
+pub const ROW: f32 = TOUCH + 2.0 * PAD;
+/// The time that a finger holds a control before a long press, in seconds.
+pub const HOLD_TIME: f64 = 0.4;
+/// The largest distance that a finger moves during a long press, in points.
+pub const HOLD_SLOP: f32 = 6.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WidthClass {
