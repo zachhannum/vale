@@ -499,6 +499,15 @@ impl GpuModel {
         &self.ledger
     }
 
+    /// The iterations of the diffusion of the ocean in each step.
+    pub fn ocean_iterations(&self) -> usize {
+        if self.ocean {
+            self.groups.ocean_direction.len() + 1
+        } else {
+            0
+        }
+    }
+
     /// The state of the last solve, as of the last readback.
     pub fn solve_stats(&self) -> SolveStats {
         self.stats
