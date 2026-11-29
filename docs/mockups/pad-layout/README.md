@@ -24,26 +24,27 @@ The part of the URL after `#` chooses the screen. The file in `screens/` has the
 
 ## Render the screens
 
-This command renders one screen with Chromium. Run it from this folder, and replace the screen name.
+The pictures in `assets/` and `screens/` are not in git. Make the two assets first, then render the screens. Other mockup folders also use these assets.
+
+`assets/globe.png` is the globe with no panels, at a pixel ratio of 3. The page uses only the globe at the middle. `assets/map.png` is the map of the sample project in the flat view. These commands make them. Run them from the root of the repository.
 
 ```sh
-chromium --headless --no-sandbox --allow-file-access-from-files --hide-scrollbars \
-  --force-device-scale-factor=2 --window-size=1194,834 --virtual-time-budget=2000 \
-  --screenshot="$PWD/screens/globe-dock.png" "file://$PWD/layout.html#globe-dock"
+mkdir -p docs/mockups/pad-layout/assets
+cargo run --release -p vale-app -- --layout pad --zoom 0.8 --size 1194x834 --pixel-ratio 3 \
+  --screenshot docs/mockups/pad-layout/assets/globe.png
+cargo run --release -p vale-app -- --layout pad --map-only --size 862x782 --pixel-ratio 2 \
+  --screenshot docs/mockups/pad-layout/assets/map.png
+```
+
+These commands render the screens with Chromium. Run them from this folder.
+
+```sh
+mkdir -p screens
+for screen in globe globe-dock globe-float globe-brush globe-modes atlas-clean atlas-dock atlas-clean-float atlas-clean-add; do
+  chromium --headless --no-sandbox --allow-file-access-from-files --hide-scrollbars \
+    --force-device-scale-factor=2 --window-size=1194,834 --virtual-time-budget=2000 \
+    --screenshot="$PWD/screens/$screen.png" "file://$PWD/layout.html#$screen"
+done
 ```
 
 The app draws its UI text in the Ubuntu Light font of egui. If the computer does not have that font, the page uses Noto Sans from `assets/fonts`.
-
-## Assets
-
-`assets/globe.png` is the globe with no panels, at a pixel ratio of 3. This command makes it. The page uses only the globe at the middle.
-
-```sh
-cargo run --release -p vale-app -- --layout pad --zoom 0.8 --screenshot globe.png --size 1194x834 --pixel-ratio 3
-```
-
-`assets/map.png` is the map of the sample project in the flat view. This command makes it.
-
-```sh
-cargo run --release -p vale-app -- --layout pad --map-only --screenshot map.png --size 862x782 --pixel-ratio 2
-```

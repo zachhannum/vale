@@ -34,7 +34,7 @@ Each screen has two files in `screens/`, with the suffix `-portrait` or `-landsc
 
 ## Render the screens
 
-Build the app, then run the script from the root of the repository.
+The pictures in `screens/` are not in git. Build the app, then run the script from the root of the repository.
 
 ```sh
 cargo build --release -p vale-app
@@ -43,4 +43,4 @@ docs/mockups/duo-inner/render.sh
 
 The variable `VALE_APP` gives another path to the binary. A computer with no GPU renders with a software renderer, and a render can time out. If the script prints "failed" for a screen, run the script again.
 
-`assets/height.png` is a synthetic heightmap. The screens of the height layer import it.
+`assets/height.png` is a synthetic heightmap. The screens of the height layer import it. No script makes it, so it is in git.

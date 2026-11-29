@@ -28,6 +28,8 @@ View the mockups at https://claude.ai/artifact/K7SGPcJf76r1k1HhgvQi8T. The link 
 
 The sample world, Kareth, and all names on the maps are invented for the mockups.
 
+The pictures of the mockups are not in git, except four inputs that no script or app command makes: `gen/coast-scan.jpg`, `duo-inner/assets/height.png`, `pad-ramps/assets/ramps.png`, and `pad-export/assets/pages.png`. The README of each folder gives the commands that make its pictures.
+
 ## Build
 
 The scripts need Python 3 and Pillow. Run them from this folder.

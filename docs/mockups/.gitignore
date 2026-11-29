@@ -2,3 +2,11 @@ gen/__pycache__/
 gen/sketch.svg
 gen/preview.svg
 gen/info.json
+*.png
+*.jpg
+*.jpeg
+*.webp
+!gen/coast-scan.jpg
+!duo-inner/assets/height.png
+!pad-ramps/assets/ramps.png
+!pad-export/assets/pages.png
