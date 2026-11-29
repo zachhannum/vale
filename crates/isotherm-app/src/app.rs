@@ -11,6 +11,7 @@ use isotherm_fields::Period;
 use isotherm_world::Planet;
 use isotherm_world::presets::ClimatePreset;
 use vale_shell::pad::metrics::{PAD, TOUCH, WidthClass};
+use vale_shell::pad::motion;
 use vale_shell::pad::theme;
 use vale_shell::pad::widgets::{self, Controls, PANEL_ROW};
 use vale_sphere::{ProjectionKind, ProjectionSpec};
@@ -37,17 +38,17 @@ pub use desktop::{
 };
 pub use month_bar::{COMPACT_MONTH_BAR, MONTH_BAR, MONTH_BAR_HEIGHT, month_bar_width};
 pub use panels::{
-    ABSORBED, CHART, COASTLINE, CONTOURS, DIM, ENERGY_BALANCE, GLOBAL_MEAN, HEIGHT, MARKER,
-    NO_VALUE, OUTGOING, OVERLAYS, PLACE, Panel, STRIPES, first_dock, layer_control,
+    ABSORBED, CHART, DIM, ENERGY_BALANCE, GLOBAL_MEAN, HEIGHT, MARKER, NO_VALUE, OUTGOING, PLACE,
+    Panel, STRIPES, first_dock, layer_control,
 };
 pub use presets_card::PRESET_HIGHLIGHT;
 pub use rail::RAIL_WIDTH;
 pub use sections::{
-    CARD_WIDTH, CLOSE, CLOSEST_APPROACH, FREE, LOCK, LOCKED, MONTH_NAMES, TYPE, star_name,
+    CARD_WIDTH, CLOSEST_APPROACH, FREE, LOCK, LOCKED, MONTH_NAMES, RAIL_GAP, TYPE, star_name,
 };
 pub use sheet::{COMPACT_LEGEND, PLANET_ROW, SHEET, SheetTab};
 pub use top_row::{DOCK, PANELS, VIEW, actions_width};
-pub use view_menu::GRATICULE;
+pub use view_menu::{COASTLINE, CONTOURS, GRATICULE};
 
 pub use new_world::{
     BACK, CHOOSE_FILE, CREATE_WORLD, EIGHT_BIT, FROM_IMAGE, FROM_SAMPLE, FROM_VALE, HEIGHT_LAYER,
@@ -174,6 +175,8 @@ pub struct IsothermApp {
     pub layout: Layout,
     /// The section whose card is open at the right of the rail.
     pub open_section: Option<Section>,
+    /// The cells of the rail in the last frame.
+    rail_cells: Vec<(Section, Rect)>,
     /// The page of a section in the Planet tab of the bottom sheet of a
     /// compact screen.
     pub sheet_page: Option<Section>,
@@ -244,6 +247,11 @@ pub struct IsothermApp {
     build: String,
     /// The safe area of a screenshot. `None`: the safe area of the system.
     pub safe_area: Option<egui::SafeAreaInsets>,
+    /// The app draws with no window. The cards then appear and close at
+    /// once.
+    pub headless: bool,
+    /// The system asks for less motion.
+    pub reduce_motion: bool,
     /// The maps of the run that the globe shows.
     maps: Option<Maps>,
     /// The count of the calls of `set_maps`.
@@ -319,6 +327,7 @@ impl IsothermApp {
             screen: Screen::World,
             layout,
             open_section: None,
+            rail_cells: Vec::new(),
             sheet_page: None,
             sheet_tab: SheetTab::Planet,
             view_menu: false,
@@ -353,6 +362,8 @@ impl IsothermApp {
             cards: Vec::new(),
             build: crate::build::label(),
             safe_area: None,
+            headless: true,
+            reduce_motion: false,
             sheet_collapsed: false,
             sheet_drag: None,
             maps: None,
@@ -968,6 +979,7 @@ impl IsothermApp {
             Some(insets) => screen - insets.0,
             None => ctx.content_rect(),
         };
+        motion::set_instant(&ctx, self.headless || self.reduce_motion);
         let mut controls = Controls::new();
         self.cards.clear();
         if self.on_start() {
@@ -1004,6 +1016,8 @@ impl IsothermApp {
         // Rename… of the world menu uses the dialog of the start screen.
         self.start_dialog(&ctx, &mut controls, safe);
         self.new_world_card(&ctx, &mut controls, screen, safe);
+        // The cards that closed shrink and fade out over the rest.
+        motion::paint_exits(&ctx);
         self.controls = controls;
     }
 
@@ -1085,16 +1099,31 @@ impl IsothermApp {
             pos2(safe.left() + MARGIN, below),
             pos2(safe.right() - MARGIN, safe.bottom() - MARGIN),
         );
-        self.rail(&ctx, controls, room.min);
-        if let Some(section) = self.open_section.filter(|s| s.visible()) {
-            let min = pos2(room.left() + RAIL_WIDTH + 12.0, below);
-            self.section_card(&ctx, controls, min, room.height(), section);
+        // The rail and the section card start below the world menu card
+        // where the capsule is not above them.
+        let free = |right: f32| capsule.left() >= right + 8.0 || capsule.top() <= card.top();
+        let high = room.with_min_y(card.bottom() + 12.0);
+        let rail_room = if free(room.left() + RAIL_WIDTH) {
+            high
+        } else {
+            room
+        };
+        self.rail(&ctx, controls, rail_room.min);
+        let section = self.open_section.filter(|s| s.visible());
+        if let Some(section) = section {
+            let right = room.left() + RAIL_WIDTH + RAIL_GAP + CARD_WIDTH;
+            let card_room = if free(right) { high } else { room };
+            self.section_card(&ctx, controls, card_room, section);
         }
         // The month bar is at the middle of the window, and the dock ends
         // above it.
-        let bar = self.month_bar(&ctx, controls, middle, safe.bottom() - BAR_BOTTOM);
+        let bar_room = egui::Rangef::new(room.left() + RAIL_WIDTH + RAIL_GAP, room.right());
+        let bar_bottom = safe.bottom() - BAR_BOTTOM;
+        let bar = self.month_bar(&ctx, controls, middle, bar_bottom, bar_room);
         let band_right = screen.right() - safe.right();
-        let column_right = room.left() + RAIL_WIDTH + 12.0 + CARD_WIDTH + 12.0;
+        // The dock keeps its width, and a section card shows over it where
+        // the window is narrow.
+        let column_right = room.left() + RAIL_WIDTH + RAIL_GAP;
         let left = (screen.right() - band_right - self.dock.width).max(column_right);
         let area = vale_shell::dock::DockArea {
             screen,
@@ -1336,6 +1365,10 @@ fn segments_fill(
 impl eframe::App for IsothermApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.run_picker();
+        #[cfg(target_os = "ios")]
+        {
+            self.reduce_motion = objc2_ui_kit::UIAccessibilityIsReduceMotionEnabled();
+        }
         self.draw(ui);
     }
 

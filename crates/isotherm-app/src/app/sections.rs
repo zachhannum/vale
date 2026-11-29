@@ -10,10 +10,10 @@ use vale_shell::pad::number::slider_block;
 use vale_shell::pad::theme;
 use vale_shell::pad::widgets::{self, Controls, PANEL_ROW};
 
-use super::{IsothermApp, wrapped};
+use super::rail::RAIL_WIDTH;
+use super::{CARD_PAD, IsothermApp, wrapped};
 use crate::settings::{Section, Setting};
 
-pub const CLOSE: &str = "Close";
 pub const TYPE: &str = "Type";
 pub const CLOSEST_APPROACH: &str = "Closest approach";
 pub const LOCK: &str = "Lock";
@@ -36,8 +36,10 @@ pub const MONTH_NAMES: [&str; 12] = [
 
 /// The width of a section card.
 pub const CARD_WIDTH: f32 = 320.0;
-/// The height of the header of a section card.
-const HEADER: f32 = 56.0;
+/// The space between the rail and a section card.
+pub const RAIL_GAP: f32 = 12.0;
+/// The id of the list of the months.
+const MONTHS: &str = "months";
 /// The space at each side of the body of a card.
 const SIDE: f32 = 16.0;
 /// The solar day that a planet gets when it stops being locked, in seconds.
@@ -46,51 +48,51 @@ const UNLOCKED_DAY_S: f64 = 86_400.0;
 const MONTH_LIST_WIDTH: f32 = 220.0;
 
 impl IsothermApp {
-    /// The card of the open section with its top left corner at `min`, at
-    /// most `max_height` high.
+    /// The card of the open section at the right of the rail, beside its
+    /// cell, in `room`. The card grows from its cell. A press outside the
+    /// card and the cell closes it, and the card shrinks back to the cell.
     pub(super) fn section_card(
         &mut self,
         ctx: &egui::Context,
         controls: &mut Controls,
-        min: egui::Pos2,
-        max_height: f32,
+        room: Rect,
         section: Section,
     ) {
+        let Some(cell) = self.rail_cell(section) else {
+            return;
+        };
         let id = section.card_id();
-        let height = (HEADER + self.measured(ctx, id, 4.0 * PANEL_ROW)).min(max_height);
-        let rect = Rect::from_min_size(min, vec2(CARD_WIDTH, height));
+        let height = self.measured(ctx, id, 4.0 * PANEL_ROW).min(room.height());
+        let top = cell.top().min(room.bottom() - height).max(room.top());
+        let left = room.left() + RAIL_WIDTH + RAIL_GAP;
+        let rect = Rect::from_min_size(pos2(left, top), vec2(CARD_WIDTH, height));
+        let pressed = ctx.input(|i| {
+            i.pointer
+                .any_pressed()
+                .then(|| i.pointer.interact_pos())
+                .flatten()
+        });
+        // The list of the months and a form over the screen belong to the
+        // card.
+        let months = ctx.data(|d| d.get_temp::<Rect>(egui::Id::new("months-rect")));
+        let in_months =
+            self.month_menu && months.is_some_and(|r| pressed.is_some_and(|p| r.contains(p)));
+        let form = self.new_world.is_some();
+        if !form && !in_months && pressed.is_some_and(|p| !rect.contains(p) && !cell.contains(p)) {
+            self.open_section = None;
+            self.month_menu = false;
+            return;
+        }
         self.cards.push((id, rect));
         let backdrop = self.globe.backdrop();
         let radius = CornerRadius::same(theme::CARD_RADIUS as u8);
-        let mut close = false;
-        widgets::card(ctx, backdrop, id, rect, egui::Order::Middle, radius, |ui| {
-            let header = Rect::from_min_size(rect.min, vec2(rect.width(), HEADER));
-            let icon = Rect::from_center_size(
-                pos2(header.left() + SIDE + 11.0, header.center().y),
-                vec2(22.0, 22.0),
-            );
-            icons::paint(ui.painter(), icon, section.icon(), 22.0, theme::TEXT);
-            ui.painter().text(
-                pos2(icon.right() + 10.0, header.center().y),
-                Align2::LEFT_CENTER,
-                section.name(),
-                theme::title(),
-                theme::TEXT,
-            );
-            let button = Rect::from_min_size(
-                pos2(
-                    header.right() - 6.0 - TOUCH,
-                    header.center().y - TOUCH / 2.0,
-                ),
-                vec2(TOUCH, TOUCH),
-            );
-            let resp =
-                widgets::icon_button_at(ui, controls, button, CLOSE, Icon::Close, false, true);
-            close = resp.clicked();
+        let origin = cell.center().clamp(rect.min, rect.max);
+        let order = egui::Order::Foreground;
+        widgets::card_from(ctx, backdrop, id, rect, order, radius, origin, |ui| {
             // The rows have 16 points of space at each side.
             let body = Rect::from_min_max(
-                pos2(rect.left() + SIDE - 8.0, header.bottom()),
-                pos2(rect.right() - SIDE + 8.0, rect.bottom()),
+                pos2(rect.left() + SIDE - 8.0, rect.top() + CARD_PAD),
+                pos2(rect.right() - SIDE + 8.0, rect.bottom() - CARD_PAD),
             );
             let layout = egui::Layout::top_down(egui::Align::Min);
             let mut child = ui.new_child(
@@ -104,9 +106,6 @@ impl IsothermApp {
                 app.section_body(ui, controls, section);
             });
         });
-        if close {
-            self.open_section = None;
-        }
     }
 
     /// The body of a section: the same in the card of the iPad, the page
@@ -227,7 +226,8 @@ impl IsothermApp {
             self.month_menu = false;
             return;
         }
-        self.cards.push(("months", rect));
+        self.cards.push((MONTHS, rect));
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("months-rect"), rect));
         let current = isotherm_sim::sun::closest_approach_month(&self.doc.world.planet);
         let mut chosen = None;
         let backdrop = widgets::backdrop(ctx);

@@ -31,17 +31,25 @@ pub fn month_bar_width() -> f32 {
 
 impl IsothermApp {
     /// The month bar with its middle at `middle` and its bottom at
-    /// `bottom`. A tap on a cell shows its map. It works during a run.
-    /// Returns the rect of the bar.
+    /// `bottom`, inside `room`. Where `room` is too narrow, the bar moves
+    /// to fit, and then it is the month bar of a compact screen. A tap on
+    /// a cell shows its map. It works during a run. Returns the rect of
+    /// the bar.
     pub(super) fn month_bar(
         &mut self,
         ctx: &egui::Context,
         controls: &mut Controls,
         middle: f32,
         bottom: f32,
+        room: egui::Rangef,
     ) -> Rect {
-        let size = vec2(month_bar_width(), MONTH_BAR_HEIGHT);
-        let rect = Rect::from_min_size(pos2(middle - size.x / 2.0, bottom - size.y), size);
+        let size = vec2(month_bar_width().min(room.span()), MONTH_BAR_HEIGHT);
+        let left = (middle - size.x / 2.0).min(room.max - size.x).max(room.min);
+        let rect = Rect::from_min_size(pos2(left, bottom - size.y), size);
+        if size.x < month_bar_width() {
+            self.compact_month_bar(ctx, controls, rect);
+            return rect;
+        }
         self.cards.push((MONTH_BAR, rect));
         let active = explore::period_index(self.explore.period);
         let mut chosen = None;

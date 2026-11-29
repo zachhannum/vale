@@ -10,7 +10,7 @@ use egui_kittest::kittest::Queryable;
 use isotherm_app::app::{
     ABSORBED, CHART, COASTLINE, CONTOURS, DIM, DOCK, GLOBAL_MEAN, GRATICULE, HEIGHT, IsothermApp,
     Layout, MARKER, MONTH_BAR, NO_VALUE, OUTGOING, PANELS, PLACE, Panel, RUN_CLIMATE, STRIPES,
-    layer_control,
+    VIEW, layer_control,
 };
 use isotherm_app::cli::Args;
 use isotherm_app::document::Document;
@@ -363,9 +363,14 @@ fn the_highlight_marks_the_layer_on_the_globe() {
 }
 
 #[test]
-fn the_overlay_switches_turn_the_contours_the_coastline_and_the_graticule() {
+fn the_overlay_switches_are_in_the_view_popover_and_not_in_the_layers_panel() {
     let mut h = harness(only(sample(Some(zonal_means())), Panel::Layers));
+    h.get_by_label(&layer_control(Layer::Temperature));
+    for name in [CONTOURS, COASTLINE, GRATICULE] {
+        assert!(h.query_by_label(name).is_none(), "{name}");
+    }
     assert!(h.state().globe.contours && h.state().globe.coastline && h.state().globe.graticule);
+    click(&mut h, VIEW);
     click(&mut h, CONTOURS);
     click(&mut h, COASTLINE);
     click(&mut h, GRATICULE);

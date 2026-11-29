@@ -1,8 +1,8 @@
-//! The settings of the planet: the sections of the rail, the fields with a
-//! slider, and the rule that marks a section that differs from Earth.
+//! The settings of the planet: the sections of the rail and the fields
+//! with a slider.
 
+use isotherm_world::Planet;
 use isotherm_world::presets::{AU_M, SUN_LUMINOSITY_W};
-use isotherm_world::{Planet, World};
 use vale_shell::pad::icons::Icon;
 use vale_shell::pad::number::Scale;
 
@@ -10,9 +10,6 @@ use crate::app::grouped;
 
 /// The model has moons. The Moons cell of the rail is hidden until then.
 pub const MODEL_HAS_MOONS: bool = false;
-
-/// Two numbers that differ by less than this share are the same.
-const NEAR: f64 = 1e-6;
 
 /// A section of the rail, with its card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -67,19 +64,6 @@ impl Section {
         self != Section::Moons || MODEL_HAS_MOONS
     }
 
-    /// The id of the card of the dot of the cell, for the tests.
-    pub fn dot_id(self) -> &'static str {
-        match self {
-            Section::Terrain => "dot-terrain",
-            Section::Star => "dot-star",
-            Section::Orbit => "dot-orbit",
-            Section::Rotation => "dot-rotation",
-            Section::Air => "dot-air",
-            Section::Moons => "dot-moons",
-            Section::Presets => "dot-presets",
-        }
-    }
-
     /// The id of the card of the section.
     pub fn card_id(self) -> &'static str {
         match self {
@@ -99,44 +83,6 @@ impl Section {
         Section::ALL
             .into_iter()
             .find(|s| s.name().eq_ignore_ascii_case(name))
-    }
-}
-
-fn near(a: f64, b: f64) -> bool {
-    (a - b).abs() <= NEAR * a.abs().max(b.abs()).max(1e-300)
-}
-
-/// True when the settings of a section differ from those of the Earth.
-pub fn differs_from_earth(section: Section, world: &World) -> bool {
-    let p = &world.planet;
-    let e = Planet::earth();
-    match section {
-        Section::Terrain => world.terrain.sea_level_m != 0.0,
-        Section::Star => {
-            !near(p.star.temperature_k, e.star.temperature_k)
-                || !near(p.star.luminosity_w, e.star.luminosity_w)
-                || !near(p.star.mass_kg, e.star.mass_kg)
-        }
-        Section::Orbit => {
-            !near(p.orbit.semi_major_m, e.orbit.semi_major_m)
-                || !near(p.orbit.eccentricity, e.orbit.eccentricity)
-                || isotherm_sim::sun::closest_approach_month(p)
-                    != isotherm_sim::sun::closest_approach_month(&e)
-        }
-        Section::Rotation => {
-            !near(p.rotation.tilt_deg, e.rotation.tilt_deg)
-                || !near(p.solar_day_s(), e.solar_day_s())
-                || p.is_locked() != e.is_locked()
-        }
-        Section::Air => {
-            !near(
-                p.atmosphere.surface_pressure_pa,
-                e.atmosphere.surface_pressure_pa,
-            ) || !near(p.atmosphere.co2_ppm, e.atmosphere.co2_ppm)
-                || !near(p.atmosphere.ch4_ppm, e.atmosphere.ch4_ppm)
-        }
-        Section::Moons => p.moons != e.moons,
-        Section::Presets => false,
     }
 }
 
@@ -277,36 +223,6 @@ pub fn significant(value: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_earth_differs_from_earth_in_no_section() {
-        let world = World::flat("Earth", Planet::earth(), 4);
-        for section in Section::ALL {
-            assert!(!differs_from_earth(section, &world), "{section:?}");
-        }
-    }
-
-    #[test]
-    fn each_section_differs_from_earth_after_a_change_of_its_settings() {
-        type Edit = fn(&mut World);
-        let edits: [(Section, Edit); 5] = [
-            (Section::Terrain, |w| w.terrain.sea_level_m = 10.0),
-            (Section::Star, |w| w.planet.star.temperature_k = 5000.0),
-            (Section::Orbit, |w| {
-                isotherm_sim::sun::set_closest_approach_month(&mut w.planet, 6)
-            }),
-            (Section::Rotation, |w| w.planet.lock()),
-            (Section::Air, |w| w.planet.atmosphere.ch4_ppm = 2.0),
-        ];
-        for (section, edit) in edits {
-            let mut world = World::flat("Earth", Planet::earth(), 4);
-            edit(&mut world);
-            for other in Section::ALL {
-                let differs = differs_from_earth(other, &world);
-                assert_eq!(differs, other == section, "{section:?} {other:?}");
-            }
-        }
-    }
 
     #[test]
     fn a_value_has_three_significant_digits() {

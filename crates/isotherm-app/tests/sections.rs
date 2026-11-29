@@ -1,11 +1,11 @@
 //! The section rail and its cards with no GPU: the cells, the sliders with
-//! the mark of the Earth, the dots, and the undo steps.
+//! the mark of the Earth, and the undo steps.
 
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
 use isotherm_app::app::{
-    CLOSE, CLOSEST_APPROACH, DOCK, FREE, GRATICULE, IsothermApp, LOCKED, Layout, PANELS,
-    PROJECTION, REDO, UNDO, VIEW, star_name,
+    CLOSEST_APPROACH, DOCK, FREE, GRATICULE, IsothermApp, LOCKED, Layout, PANELS, PROJECTION, REDO,
+    UNDO, VIEW, star_name,
 };
 use isotherm_app::document::Document;
 use isotherm_app::headless::harness_with;
@@ -113,9 +113,55 @@ fn a_tap_opens_closes_and_swaps_the_card() {
     assert!(card(&h, Section::Star.card_id()).is_none());
     click(&mut h, "Orbit");
     assert_eq!(h.state().open_section, None);
-    click(&mut h, "Air");
-    click(&mut h, CLOSE);
+}
+
+/// A press and a release at `pos`.
+fn tap_at(h: &mut H, pos: egui::Pos2) {
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(egui::Event::PointerMoved(pos));
+    h.event(button(true));
+    h.step();
+    h.event(button(false));
+    h.run_steps(2);
+}
+
+#[test]
+fn a_press_outside_the_card_closes_it_and_a_press_inside_does_not() {
+    let mut h = harness(
+        IsothermApp::sample(Layout::Pad).unwrap(),
+        Some(Section::Air),
+    );
+    let air = card(&h, Section::Air.card_id()).expect("the Air card");
+    tap_at(&mut h, air.center());
+    assert_eq!(h.state().open_section, Some(Section::Air));
+    tap_at(&mut h, egui::pos2(PAD.0 / 2.0, PAD.1 / 2.0));
     assert_eq!(h.state().open_section, None);
+    assert!(card(&h, Section::Air.card_id()).is_none());
+}
+
+#[test]
+fn a_section_card_opens_beside_its_cell_and_has_no_close_button() {
+    for section in [Section::Terrain, Section::Air, Section::Presets] {
+        let h = harness(IsothermApp::sample(Layout::Pad).unwrap(), Some(section));
+        let rect = card(&h, section.card_id()).expect("the card");
+        let cell = control(&h, section.name()).unwrap();
+        assert!(rect.left() > cell.right(), "{section:?}");
+        // Beside the cell: the card starts at the cell, or higher where
+        // the room below ends.
+        assert!(rect.top() <= cell.top() + 0.5, "{section:?}");
+        assert!(rect.bottom() >= cell.bottom(), "{section:?}");
+        let close = h
+            .state()
+            .controls
+            .iter()
+            .any(|c| c.name.contains("Close") && rect.intersects(c.rect));
+        assert!(!close, "{section:?}");
+    }
 }
 
 #[test]
@@ -161,19 +207,29 @@ fn each_slider_shows_the_earth_value_as_a_tick() {
     }
 }
 
+/// The circles that the rail paints.
+fn rail_circles(h: &H) -> usize {
+    let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::new("rail"));
+    h.ctx.graphics(|g| {
+        g.get(layer).map_or(0, |list| {
+            list.all_entries()
+                .filter(|c| matches!(c.shape, egui::Shape::Circle(_)))
+                .count()
+        })
+    })
+}
+
 #[test]
-fn a_cell_has_a_dot_when_its_section_differs_from_earth() {
+fn no_cell_has_a_dot_when_its_section_differs_from_earth() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(app_with_file(dir.path()), Some(Section::Rotation));
-    for section in Section::ALL {
-        assert!(card(&h, section.dot_id()).is_none(), "{section:?}");
-    }
+    h.state_mut().doc.world.terrain.sea_level_m = 200.0;
     drag_slider(&mut h, Setting::Tilt.label());
-    let dot = card(&h, Section::Rotation.dot_id()).expect("the dot of Rotation");
-    assert!(control(&h, "Rotation").unwrap().contains(dot.center()));
-    assert!(card(&h, Section::Star.dot_id()).is_none());
-    click(&mut h, UNDO);
-    assert!(card(&h, Section::Rotation.dot_id()).is_none());
+    assert_ne!(
+        planet(&h).rotation.tilt_deg,
+        Planet::earth().rotation.tilt_deg
+    );
+    assert_eq!(rail_circles(&h), 0);
 }
 
 #[test]

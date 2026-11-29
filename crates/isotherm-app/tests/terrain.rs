@@ -261,19 +261,3 @@ fn a_file_that_is_not_a_heightmap_shows_an_error() {
     assert!(status.starts_with("Could not read notes.png"), "{status}");
     h.get_by_label(&status);
 }
-
-#[test]
-fn the_terrain_cell_has_a_dot_when_the_sea_is_not_at_0_m() {
-    let dot = |h: &H| {
-        let id = Section::Terrain.dot_id();
-        h.state().cards.iter().any(|(n, _)| *n == id)
-    };
-    let mut app = IsothermApp::sample(Layout::Pad).unwrap();
-    app.doc.world.terrain.sea_level_m = 0.0;
-    let mut h = harness_with(PAD, app);
-    h.run_steps(2);
-    assert!(!dot(&h));
-    h.state_mut().doc.world.terrain.sea_level_m = 200.0;
-    h.run_steps(2);
-    assert!(dot(&h));
-}

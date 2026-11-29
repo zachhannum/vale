@@ -40,6 +40,7 @@ pub fn run(args: cli::Args) -> eframe::Result {
             let files: Box<dyn Files> = Box::new(vale_shell::files::PlainFiles);
             let mut app = app::IsothermApp::from_args_in(&args, state.as_deref(), folders, files)?;
             app.set_threaded();
+            app.headless = false;
             if let Some(render_state) = &cc.wgpu_render_state {
                 app.globe.attach(render_state);
             }

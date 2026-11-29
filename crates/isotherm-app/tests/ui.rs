@@ -529,6 +529,52 @@ fn each_screen_draws_in_split_view_on_the_ipad() {
     }
 }
 
+/// The outer screen of an iPhone Duo in landscape, with the camera at the
+/// left.
+const DUO_LANDSCAPE: (f32, f32) = (678.0, 466.0);
+
+fn duo_landscape_safe_area() -> egui::SafeAreaInsets {
+    egui::SafeAreaInsets(egui::epaint::MarginF32 {
+        left: 84.0,
+        right: 0.0,
+        top: 0.0,
+        bottom: 34.0,
+    })
+}
+
+#[test]
+fn each_screen_draws_on_the_outer_screen_of_a_duo_in_landscape() {
+    for open in opens() {
+        check_layout(
+            DUO_LANDSCAPE,
+            Layout::Pad,
+            Some(duo_landscape_safe_area()),
+            open,
+        );
+    }
+}
+
+#[test]
+fn the_dock_keeps_its_width_with_no_section_card_on_a_duo_in_landscape() {
+    let mut app = IsothermApp::sample(Layout::Pad).unwrap();
+    app.safe_area = Some(duo_landscape_safe_area());
+    let mut h = harness_with(DUO_LANDSCAPE, app);
+    h.run_steps(4);
+    let width = h.state().dock.width;
+    let card = |h: &H, id: &str| {
+        let cards = &h.state().cards;
+        cards.iter().find(|(n, _)| *n == id).map(|(_, r)| *r)
+    };
+    let panel = card(&h, "run").expect("the Run panel");
+    assert!((panel.width() - width).abs() < 1.0, "{panel:?}");
+    assert!(panel.left() > card(&h, "rail").unwrap().right());
+    // The month bar fits in the safe area, with controls of a touch size.
+    let safe = h.ctx.viewport_rect() - duo_landscape_safe_area().0;
+    let bar = card(&h, isotherm_app::app::COMPACT_MONTH_BAR).expect("the month bar");
+    assert!(safe.contains_rect(bar), "{bar:?}");
+    assert!(!bar.intersects(card(&h, "rail").unwrap()));
+}
+
 // The world menu.
 
 use egui_kittest::kittest::NodeT;

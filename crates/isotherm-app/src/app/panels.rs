@@ -56,9 +56,6 @@ impl Panel {
     }
 }
 
-pub const CONTOURS: &str = "Contours";
-pub const COASTLINE: &str = "Coastline";
-pub const OVERLAYS: &str = "Overlays";
 pub const PLACE: &str = "Place";
 pub const HEIGHT: &str = "Height";
 pub const GLOBAL_MEAN: &str = "Global mean";
@@ -373,8 +370,7 @@ impl IsothermApp {
     }
 
     /// The Layers panel: a heading and a row for each group with a layer
-    /// that the result has, with a highlight on the layer of the globe, and
-    /// the switches of the overlays.
+    /// that the result has, with a highlight on the layer of the globe.
     pub fn layers_body(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
         let shown = self.shown_layer();
         for group in GROUPS {
@@ -401,23 +397,6 @@ impl IsothermApp {
                 }
             }
         }
-        heading(ui, OVERLAYS);
-        widgets::switch_row(ui, controls, CONTOURS, CONTOURS, &mut self.explore.contours);
-        widgets::switch_row(
-            ui,
-            controls,
-            COASTLINE,
-            COASTLINE,
-            &mut self.globe.coastline,
-        );
-        let graticule = super::GRATICULE;
-        widgets::switch_row(
-            ui,
-            controls,
-            graticule,
-            graticule,
-            &mut self.globe.graticule,
-        );
     }
 
     /// The value of the layer at the point marker in the chosen month, as
@@ -499,7 +478,10 @@ impl IsothermApp {
         value_row(ui, GLOBAL_MEAN, &mean);
         let means: Vec<f64> = years.iter().map(|y| y.mean_c).collect();
         let chart = chart(ui, &means);
-        self.cards.push((CHART, chart));
+        // A chart that the panel scrolls out of view is not on the screen.
+        if ui.is_rect_visible(chart) {
+            self.cards.push((CHART, chart));
+        }
         ui.add_space(4.0);
         heading(ui, ENERGY_BALANCE);
         let watts =

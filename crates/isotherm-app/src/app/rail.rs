@@ -7,7 +7,7 @@ use vale_shell::pad::theme;
 use vale_shell::pad::widgets::{self, Controls};
 
 use super::IsothermApp;
-use crate::settings::{Section, differs_from_earth};
+use crate::settings::Section;
 
 /// The width of the rail.
 pub const RAIL_WIDTH: f32 = 64.0;
@@ -35,7 +35,7 @@ impl IsothermApp {
         let backdrop = self.globe.backdrop();
         let mut tapped = None;
         let open = self.open_section;
-        let mut dots = Vec::new();
+        let mut cells = Vec::new();
         widgets::card(
             ctx,
             backdrop,
@@ -57,6 +57,7 @@ impl IsothermApp {
                     }
                     let cell = Rect::from_min_size(pos2(x, y), CELL);
                     y += CELL.y;
+                    cells.push((section, cell));
                     let on = open == Some(section);
                     let resp = widgets::hit(
                         ui,
@@ -84,22 +85,13 @@ impl IsothermApp {
                         theme::font(10.0),
                         color,
                     );
-                    if differs_from_earth(section, &self.doc.world) {
-                        let dot = pos2(cell.right() - 12.0, cell.top() + 10.0);
-                        ui.painter().circle_filled(dot, 5.0, theme::card());
-                        ui.painter().circle_filled(dot, 3.0, theme::MUTE);
-                        dots.push((
-                            section.dot_id(),
-                            Rect::from_center_size(dot, vec2(6.0, 6.0)),
-                        ));
-                    }
                     if resp.clicked() {
                         tapped = Some(section);
                     }
                 }
             },
         );
-        self.cards.extend(dots);
+        self.rail_cells = cells;
         if let Some(section) = tapped {
             self.toggle_section(section);
         }
@@ -111,5 +103,13 @@ impl IsothermApp {
             Some(open) if open == section => None,
             _ => Some(section),
         };
+    }
+
+    /// The cell of a section in the rail of the last frame.
+    pub(super) fn rail_cell(&self, section: Section) -> Option<Rect> {
+        self.rail_cells
+            .iter()
+            .find(|(s, _)| *s == section)
+            .map(|(_, r)| *r)
     }
 }

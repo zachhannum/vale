@@ -10,7 +10,6 @@ use isotherm_app::app::{
     open_name,
 };
 use isotherm_app::headless::harness_with;
-use isotherm_app::settings::Section;
 use isotherm_app::worlds::{Folders, Location};
 use isotherm_store::RunStatus;
 use isotherm_world::Planet;
@@ -406,7 +405,6 @@ fn a_tap_on_the_open_world_goes_back_to_its_card_and_view() {
     let mut h = start(dir.path());
     h.get_by_label(&open_name("A")).click();
     h.run_steps(3);
-    h.state_mut().open_section = Some(Section::Air);
     h.state_mut().globe.view = vale_globe::view::GlobeView::centered(150.0, -60.0);
     h.run_steps(2);
     let view = h.state().globe.view;
@@ -416,6 +414,5 @@ fn a_tap_on_the_open_world_goes_back_to_its_card_and_view() {
     h.get_by_label(&open_name("A")).click();
     h.run_steps(3);
     assert_eq!(h.state().screen, Screen::World);
-    assert_eq!(h.state().open_section, Some(Section::Air));
     assert_eq!(h.state().globe.view, view);
 }

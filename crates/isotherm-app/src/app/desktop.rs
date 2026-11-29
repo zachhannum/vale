@@ -10,7 +10,6 @@ use vale_shell::pad::widgets::{self, Controls};
 
 use super::panels::Panel;
 use super::rail::RAIL_WIDTH;
-use super::sections::CLOSE;
 use super::top_row::{DOCK, VIEW};
 use super::{CARD_PAD, IsothermApp, REDO, UNDO, start};
 use crate::explore::{self, Layer};
@@ -121,6 +120,7 @@ impl IsothermApp {
             controls,
             canvas.center().x,
             canvas.bottom() - CANVAS_GAP,
+            canvas.x_range().shrink(CANVAS_GAP),
         );
         self.status_bar(ui, status.intersect(safe));
     }
@@ -186,8 +186,8 @@ impl IsothermApp {
         }
     }
 
-    /// The column of the open section: a header with its icon, its name,
-    /// and the Close button, and its body.
+    /// The column of the open section: a header with its icon and its
+    /// name, and its body. A tap on the cell of the section closes it.
     fn section_column(
         &mut self,
         ui: &mut egui::Ui,
@@ -214,18 +214,6 @@ impl IsothermApp {
             start::medium(ui.ctx(), 15.0),
             theme::TEXT,
         );
-        let close = Rect::from_min_size(
-            pos2(
-                header.right() - 4.0 - TOUCH,
-                header.center().y - TOUCH / 2.0,
-            ),
-            vec2(TOUCH, TOUCH),
-        );
-        if widgets::icon_button_at(&head_ui, controls, close, CLOSE, Icon::Close, false, true)
-            .clicked()
-        {
-            self.open_section = None;
-        }
         let body = Rect::from_min_max(
             pos2(column.left(), header.bottom()),
             pos2(column.right(), column.bottom() - CARD_PAD),

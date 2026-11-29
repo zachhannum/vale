@@ -255,7 +255,7 @@ A world opens in one workspace. The canvas is the globe or the flat map. The inp
 
 The globe and the month bar are at the center of the window. They do not move when the dock or a section card opens or closes, and the dock can cover the edge of the globe.
 
-The view button opens the view popover: Globe or Flat, the projection, and the graticule switch. The Panels button opens the Panels menu of Vale, with the tiles Legend, Layers, Point, and Run, "Close all", and "Reset layout".
+The view button opens the view popover: Globe or Flat, the projection, and the switches of the overlays Contours, Coastline, and Graticule. The Layers panel has only the layers. The Panels button opens the Panels menu of Vale, with the tiles Legend, Layers, Point, and Run, "Close all", and "Reset layout".
 
 The UI has short labels, values with units, and icons. A label shows only where an icon or a value alone is not clear. The cards and the panels have no hints.
 
@@ -269,7 +269,7 @@ The parts that come from `vale-shell` are the world menu card, the actions card,
 
 ### Sections
 
-A tap on a cell of the rail opens the card of its section at the right of the rail. The card stays open while you look at the globe. A tap on the same cell closes it, and a tap on another cell swaps it. The globe does not move when a card opens. Each slider shows the Earth value as a small tick, with no label. A cell has a small dot when its section differs from Earth.
+A tap on a cell of the rail opens the card of its section at the right of the rail, beside the cell. The card grows from the cell, as a card of the tool column of Vale, and it has no header and no Close button. A tap on the same cell closes it, a tap on another cell swaps it, and a tap outside the card closes it. A card shrinks back to its cell when it closes. The dock keeps its width, and where the window is narrow, the card shows over the dock. The globe does not move when a card opens. Each slider shows the Earth value as a small tick, with no label.
 
 | Section | Content |
 | --- | --- |
@@ -290,7 +290,7 @@ A tap on a tile applies the preset. A preset changes the star, the orbit, the ro
 | Hot house | G | 0.95 AU | 0.0167 | 23.93 h | 23.44° | 1,013 hPa | 2,000 ppm | 1.8 ppm |
 | Tidally locked | M: 3,200 K, 0.01 L☉, 0.3 M☉ | 0.10 AU | 0 | Tidally locked | 0° | 1,013 hPa | 280 ppm | 0.722 ppm |
 
-Each preset has the perihelion of the Earth, 282.9°. The Earth values of the ticks and the dots are the values of Earth-like. The tile of the matching preset has a highlight. When two presets match, the tile that you tapped last has it, or else the first tile.
+Each preset has the perihelion of the Earth, 282.9°. The Earth values of the ticks are the values of Earth-like. The tile of the matching preset has a highlight. When two presets match, the tile that you tapped last has it, or else the first tile.
 
 ### Run
 
@@ -338,7 +338,7 @@ On iOS, the app saves the state of the model to the world file when the app leav
 
 Below 600 points, the dock is a bottom sheet with the tabs Planet, Layers, Point, and Run. The Planet tab lists the sections, and a row pushes the page of its section. The top row holds the Worlds button, the view button, the run capsule, undo, and the Panels button. The capsule has short texts, for example "Year 14" and "Stable". The Planet tab also holds the world name with the world menu. The legend is a slim card below the top row. The month bar is above the sheet, with the month, a track of the 12 months, and Annual.
 
-The desktop layout follows the section "Desktop layout" of the Vale design. The title bar holds the world name, the run capsule, and the view menu. The section rail and its card are at the left, and the dock is a column at the right. The legend is a card at the top right of the canvas. The status bar shows the value under the pointer.
+The desktop layout follows the section "Desktop layout" of the Vale design. The title bar holds the world name, the run capsule, and the view menu. The section rail and the column of the open section are at the left, and the dock is a column at the right. The column of the section has a header with no Close button, and a tap on the cell of the section closes it. The legend is a card at the top right of the canvas. The status bar shows the value under the pointer.
 
 Headless commands run the same crates as the app, as in Vale:
 

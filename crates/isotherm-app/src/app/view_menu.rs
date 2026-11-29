@@ -1,5 +1,5 @@
 //! The view popover of the view button: Globe or Flat, the projection, and
-//! the graticule switch.
+//! the switches of the overlays.
 
 use eframe::egui::{self, Rect, Sense, pos2, vec2};
 use vale_shell::pad::icons::{self, Icon};
@@ -10,6 +10,8 @@ use vale_shell::pad::widgets::{self, Controls, PANEL_ROW};
 use super::{IsothermApp, PROJECTION, segments_fill};
 use crate::globe::WorldView;
 
+pub const CONTOURS: &str = "Contours";
+pub const COASTLINE: &str = "Coastline";
 pub const GRATICULE: &str = "Graticule";
 
 /// The width of the view popover.
@@ -29,7 +31,7 @@ impl IsothermApp {
             return;
         };
         let inset = widgets::menu_inset();
-        let rows = 2.0 + f32::from(self.globe.world_view == WorldView::Flat);
+        let rows = 4.0 + f32::from(self.globe.world_view == WorldView::Flat);
         let height = 2.0 * inset.y + TOUCH + 2.0 * PAD + 8.0 + (rows - 1.0) * PANEL_ROW;
         let width = WIDTH.min(safe.width() - 16.0);
         let left = (button.right() - width).clamp(safe.left() + 8.0, safe.right() - 8.0 - width);
@@ -58,7 +60,8 @@ impl IsothermApp {
         });
     }
 
-    /// Globe or Flat, the projection of the flat view, and the graticule.
+    /// Globe or Flat, the projection of the flat view, and the switches of
+    /// the contours, the coastline, and the graticule.
     pub(super) fn view_rows(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
         let views = [WorldView::Globe, WorldView::Flat];
         let items: Vec<(&str, bool)> = views.iter().map(|v| (v.name(), true)).collect();
@@ -109,6 +112,14 @@ impl IsothermApp {
             let key = egui::Id::new("projection-row");
             ui.data_mut(|d| d.insert_temp(key, rect));
         }
+        widgets::switch_row(ui, controls, CONTOURS, CONTOURS, &mut self.explore.contours);
+        widgets::switch_row(
+            ui,
+            controls,
+            COASTLINE,
+            COASTLINE,
+            &mut self.globe.coastline,
+        );
         widgets::switch_row(
             ui,
             controls,

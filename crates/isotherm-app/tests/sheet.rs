@@ -168,7 +168,10 @@ fn the_tabs_show_the_bodies_of_the_panels() {
         app.sheet_tab = tab;
         let h = phone_with(app);
         match tab {
-            SheetTab::Layers => assert!(has_control(&h, isotherm_app::app::CONTOURS)),
+            SheetTab::Layers => assert!(has_control(
+                &h,
+                &isotherm_app::app::layer_control(isotherm_app::explore::Layer::Terrain)
+            )),
             SheetTab::Point => assert!(painted_text(&h, isotherm_app::app::PLACE)),
             _ => assert!(painted_text(&h, isotherm_app::app::QUALITY)),
         }
