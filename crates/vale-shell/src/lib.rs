@@ -1,6 +1,6 @@
 //! The parts of an app that Vale and Isotherm share: the theme, the touch
-//! widgets, and the glass cards of the pad layout, the dock and the Panels
-//! menu, the file picker, the
+//! widgets, and the glass cards of the pad layout, the compact layout of a
+//! phone with its sheet, the dock and the Panels menu, the file picker, the
 //! shader compiles on worker threads, the screenshots without a window, the files of a sync
 //! service and of iCloud Drive, the memory that the system gives the app, the working copy of a project, the state of the next start, and
 //! the iOS life cycle.
@@ -8,6 +8,7 @@
 pub mod backdrop;
 #[cfg(target_os = "ios")]
 pub mod cloud;
+pub mod compact;
 pub mod compile;
 pub mod dock;
 pub mod files;
