@@ -69,10 +69,13 @@ On a compact screen, a panel is a sheet, and its tabs stay. The sheet has a clos
 
 ## Render the screens
 
-This command renders one screen with Chromium. Run it from this folder, and replace the screen name.
+The pictures are not in git. First make the pictures of `../pad-layout/assets` with the commands in `../pad-layout/README.md`. Then run these commands from this folder. They render the screens with Chromium.
 
 ```sh
-chromium --headless --no-sandbox --allow-file-access-from-files --hide-scrollbars \
-  --force-device-scale-factor=2 --window-size=1194,834 --virtual-time-budget=2000 \
-  --screenshot="$PWD/screens/globe-pinned.png" "file://$PWD/panels.html#globe-pinned"
+mkdir -p screens
+for screen in anatomy globe-tooltip globe-menu atlas-menu globe-pinned globe-full globe-wide globe-tabs globe-drag atlas-tabs atlas-split atlas-empty; do
+  chromium --headless --no-sandbox --allow-file-access-from-files --hide-scrollbars \
+    --force-device-scale-factor=2 --window-size=1194,834 --virtual-time-budget=2000 \
+    --screenshot="$PWD/screens/$screen.png" "file://$PWD/panels.html#$screen"
+done
 ```

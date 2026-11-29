@@ -20,7 +20,26 @@ The part of the URL after `#` chooses the screen, for example `layout.html#globe
 
 ## Render the screens
 
-The pictures in `assets/` come from `vale-app`, at a pixel ratio of 2, with the safe area `0,0,34,0`. The globe screens have the Layers panel, and the globe screens of the iPhone layout have no panel. The Atlas screens have map frame 1 selected. The files with the suffix `-behind` have the dock collapsed, and they show the canvas in the gap at the folding region.
+The pictures in `assets/` and `screens/` are not in git. Make the assets first, then render the screens.
+
+The pictures in `assets/` come from `vale-app`, at a pixel ratio of 2, with the safe area `0,0,34,0`. The globe screens have the Layers panel, and the globe screens of the iPhone layout have no panel. The Atlas screens have map frame 1 selected. The files with the suffix `-behind` have the dock collapsed, and they show the canvas in the gap at the folding region. These commands make them. Run them from the root of the repository.
+
+```sh
+cargo build --release -p vale-app
+app=target/release/vale-app
+out=docs/mockups/duo-layout/assets
+mkdir -p "$out"
+common=(--layout pad --safe-area 0,0,34,0 --pixel-ratio 2)
+for entry in outer-portrait:466x678 outer-landscape:678x466 inner-portrait:669x951 inner-landscape:951x669 split:476x669; do
+  pose=${entry%:*} size=${entry#*:}
+  panel=(--panel layers)
+  case $pose in outer-portrait | split) panel=() ;; esac
+  "$app" "${common[@]}" --size "$size" "${panel[@]}" --screenshot "$out/globe-$pose.png"
+  "$app" "${common[@]}" --size "$size" --workspace atlas --frame 1 --screenshot "$out/atlas-$pose.png"
+done
+"$app" "${common[@]}" --size 669x951 --panel layers --dock-hidden --screenshot "$out/globe-inner-portrait-behind.png"
+"$app" "${common[@]}" --size 669x951 --workspace atlas --frame 1 --dock-hidden --screenshot "$out/atlas-inner-portrait-behind.png"
+```
 
 This command renders the screens with Chromium. Run it from the root of the repository. The variable `CHROME` gives the Chromium command, and the default is `chromium`.
 

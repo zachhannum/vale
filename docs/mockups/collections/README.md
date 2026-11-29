@@ -4,6 +4,8 @@ These files show collections in the iPad layout. A collection is an ordered stac
 
 `collections.html` draws the screens in HTML. The globe and the map are pictures from `vale-app` in `../pad-layout/assets`. `render.sh` renders the screens with Chromium into `screens/`. The part of the URL after `#` chooses the screen, and the file in `screens/` has the same name.
 
+The pictures are not in git. First make the pictures of `../pad-layout/assets` with the commands in `../pad-layout/README.md`. Then run `docs/mockups/collections/render.sh` from the root of the repository.
+
 The design has these rules:
 
 - Each checked collection is a card in the Layers panel. The header row of the card has the chevron, the name, and the grip. The layer rows are inside the card. A collapsed collection is one header row with its count.
