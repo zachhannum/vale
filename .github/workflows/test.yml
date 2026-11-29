@@ -26,10 +26,17 @@ env:
   CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
+  # The tests run in three parts at the same time. The atlas tests of
+  # `vale-app` are one part, the other tests of `vale-app` are one part, and
+  # the other crates are one part.
   test:
-    name: Test the fast tier and the UI tier of Vale
+    name: Test the fast tier and the UI tier of Vale (${{ matrix.name }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [atlas, app, crates]
     steps:
       - uses: actions/checkout@v4
 
@@ -44,17 +51,36 @@ jobs:
           sudo apt-get install -y --no-install-recommends libfontconfig1-dev pkg-config
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
 
       - name: Test the CI scripts
+        if: matrix.name == 'crates'
         run: |
           python3 -m unittest discover scripts/ci
           python3 -m unittest discover scripts/testflight
 
       - name: Check the format
+        if: matrix.name == 'crates'
         run: cargo fmt --all --check
 
-      - name: Run the fast tier and the UI tier
-        run: cargo test --workspace --exclude 'isotherm-*'
+      - name: Run the atlas tests of vale-app
+        if: matrix.name == 'atlas'
+        run: cargo test -p vale-app --test atlas
+
+      # Each test file of `vale-app` other than `atlas` gets a `--test` flag.
+      - name: Run the other tests of vale-app
+        if: matrix.name == 'app'
+        run: |
+          tests=$(cargo metadata --no-deps --format-version 1 | jq -r '
+            .packages[] | select(.name == "vale-app") | .targets[]
+            | select(.kind == ["test"] and .name != "atlas") | "--test \(.name)"')
+          cargo test -p vale-app --lib --bins $tests
+          cargo test -p vale-app --doc
+
+      - name: Run the tests of the other crates
+        if: matrix.name == 'crates'
+        run: cargo test --workspace --exclude 'isotherm-*' --exclude vale-app
 
   gpu:
     name: Test the GPU tier (${{ matrix.name }})
