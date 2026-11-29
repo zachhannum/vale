@@ -30,6 +30,8 @@ pub struct Document {
     /// The world file. A file in iCloud Drive has a working copy, which
     /// the run keeps.
     pub path: Option<PathBuf>,
+    /// The revision of the terrain. The sample world with no file has 0.
+    terrain_revision: u64,
 }
 
 /// What the read of an import file gives.
@@ -72,7 +74,42 @@ impl Document {
             },
             file: None,
             path: None,
+            terrain_revision: 0,
         })
+    }
+
+    fn with_file(world: World, file: WorldFile, path: PathBuf) -> Document {
+        Document {
+            terrain_revision: file.terrain_revision().unwrap_or(0),
+            world,
+            file: Some(file),
+            path: Some(path),
+        }
+    }
+
+    /// The revision of the terrain. Each new terrain gets a new revision,
+    /// and an undo or a redo brings back the revision of its terrain.
+    pub fn terrain_revision(&self) -> u64 {
+        self.terrain_revision
+    }
+
+    /// The key of the settings of the world for a run of face size
+    /// `face_size`. A run with another key is out of date.
+    pub fn settings_key(&self, face_size: usize) -> u64 {
+        isotherm_sim::settings_key(
+            &self.world.planet,
+            self.world.terrain.sea_level_m,
+            self.terrain_revision,
+            face_size,
+        )
+    }
+
+    /// The name of the file that the terrain came from, or an empty text.
+    pub fn terrain_source(&self) -> String {
+        self.file
+            .as_ref()
+            .and_then(|file| file.terrain_source().ok())
+            .unwrap_or_default()
     }
 
     /// The sample world as a new world file in `dir`.
@@ -116,11 +153,7 @@ impl Document {
             work.write_back(files, &IsothermWorld)
                 .map_err(|e| error(e.to_string()))?;
         }
-        let doc = Document {
-            world,
-            file: Some(file),
-            path: Some(path),
-        };
+        let doc = Document::with_file(world, file, path);
         Ok((doc, work))
     }
 
@@ -143,11 +176,7 @@ impl Document {
     /// Opens a world file in place.
     pub fn open(path: &Path) -> Result<Document, String> {
         let (file, world) = WorldFile::open(path).map_err(|e| open_error(&file_name(path), &e))?;
-        Ok(Document {
-            world,
-            file: Some(file),
-            path: Some(path.to_path_buf()),
-        })
+        Ok(Document::with_file(world, file, path.to_path_buf()))
     }
 
     /// Puts an imported terrain in the world. With an open world file, the
@@ -163,6 +192,7 @@ impl Document {
             file.replace_terrain(&terrain, name)
                 .map_err(|e| format!("Could not save the world: {e}."))?;
             self.world.terrain = terrain;
+            self.terrain_revision = file.terrain_revision().unwrap_or(0);
             return Ok(());
         }
         let dir = dir.ok_or("This device has no folder for worlds.")?;
@@ -176,11 +206,7 @@ impl Document {
         };
         let file = WorldFile::create(&path, &world, name)
             .map_err(|e| format!("Could not make the world: {e}."))?;
-        *self = Document {
-            world,
-            file: Some(file),
-            path: Some(path),
-        };
+        *self = Document::with_file(world, file, path);
         Ok(())
     }
 
@@ -245,6 +271,9 @@ impl Document {
             }
             Restored::Terrain(terrain) => {
                 self.world.terrain = *terrain;
+                if let Some(file) = &self.file {
+                    self.terrain_revision = file.terrain_revision().unwrap_or(0);
+                }
                 Change::Terrain
             }
         }
