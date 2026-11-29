@@ -76,6 +76,10 @@ impl Solver {
         &self.stencil
     }
 
+    pub fn stencil_mut(&mut self) -> &mut Stencil {
+        &mut self.stencil
+    }
+
     /// `out = diag·x − c ∇²(w·x)`.
     fn apply(
         stencil: &Stencil,

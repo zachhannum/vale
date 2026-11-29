@@ -55,6 +55,12 @@ pub struct Params {
     pub new_ice_m: f64,
     /// The largest share of a sea cell under ice.
     pub max_ice_fraction: f64,
+    /// The density of snow on sea ice, in kg/m³.
+    pub snow_density: f64,
+    /// The conductivity of snow, in W/(m K).
+    pub snow_conductivity: f64,
+    /// The depth of snow on sea ice that covers half of the ice, in m.
+    pub snow_cover_m: f64,
     /// The albedo of the sea, of open ground, of snow, and of sea ice, in
     /// the visible band and in the infrared band.
     pub albedo_sea: [f64; 2],
@@ -108,6 +114,12 @@ pub struct Params {
     pub pressure_exponent: f64,
     /// The diffusivity of moist static energy on the Earth, in m²/s.
     pub d0: f64,
+    /// The exponent of the gradient of the temperature in the diffusivity,
+    /// after Lu et al. (2022).
+    pub eddy_exponent: f64,
+    /// The gradient of the temperature between 25° and 55° of latitude at
+    /// which the diffusivity is `d0`, in K/m.
+    pub reference_gradient: f64,
     /// The diffusivity of heat in the mixed layer of the ocean, in m²/s.
     pub ocean_diffusivity: f64,
     /// The largest factor of the diffusivity from a slow rotation.
@@ -135,6 +147,9 @@ impl Params {
             min_ice_m: 0.05,
             new_ice_m: 0.5,
             max_ice_fraction: 0.97,
+            snow_density: 330.0,
+            snow_conductivity: 0.31,
+            snow_cover_m: 0.02,
             albedo_sea: [0.06, 0.06],
             albedo_land: [0.10, 0.30],
             albedo_snow: [0.96, 0.68],
@@ -160,6 +175,8 @@ impl Params {
             pressure_exponent: 1.0,
             d0: 0.9e6,
             ocean_diffusivity: 0.0,
+            eddy_exponent: 2.5,
+            reference_gradient: 6.3e-6,
             max_rotation_factor: 100.0,
             omega0: 7.292e-5,
             g0: 9.81,
@@ -297,6 +314,14 @@ pub struct Model {
     dt: f64,
     /// `p_s D / (g R²)`, the factor of the Laplacian of moist static energy.
     diffusion: f64,
+    /// The diffusivity at the reference gradient, in m²/s.
+    base_diffusivity: f64,
+    /// The diffusivity of each hemisphere in the last step, north first,
+    /// in m²/s.
+    eddy: [f64; 2],
+    radius_m: f64,
+    /// The largest diffusivity, in m²/s.
+    max_diffusivity: f64,
     air_capacity: f64,
     lapse: f64,
     /// The pressure factor of the optical depth and the dry optical depth.
@@ -312,6 +337,8 @@ pub struct Model {
     /// open ground and snow absorb.
     ground_share_land: f64,
     ground_share_snow: f64,
+    ground_share_sea: f64,
+    ground_share_ice: f64,
     land: Vec<bool>,
     height_m: Vec<f64>,
     /// The standard deviation of the heights of the land in each cell, in m.
@@ -384,6 +411,8 @@ impl Model {
             albedo_ice: params.albedo(params.albedo_ice, visible),
             ground_share_land: params.ground_share(params.albedo_land, visible),
             ground_share_snow: params.ground_share(params.albedo_snow, visible),
+            ground_share_sea: params.ground_share(params.albedo_sea, visible),
+            ground_share_ice: params.ground_share(params.albedo_ice, visible),
             sky,
             solver: Solver::new(&grid),
             ocean: Ocean::new(&grid),
@@ -392,6 +421,10 @@ impl Model {
             atmosphere,
             dt: sky.period_s() / f64::from(STEPS_PER_YEAR),
             diffusion: ps * d / (g * r * r),
+            base_diffusivity: d,
+            eddy: [d; 2],
+            radius_m: r,
+            max_diffusivity: params.d0 * params.max_rotation_factor,
             air_capacity: ps * params.cp / g,
             lapse: params.lapse_k_per_m * g / params.g0,
             pressure_factor: (ps / params.p0_pa).powf(params.pressure_exponent),
@@ -484,8 +517,30 @@ impl Model {
         if self.land[i] {
             self.albedo_land + (self.albedo_snow - self.albedo_land) * f
         } else {
-            self.albedo_sea + (self.albedo_ice - self.albedo_sea) * f
+            let ice = self.albedo_ice + (self.albedo_snow - self.albedo_ice) * self.snow_on_ice(i);
+            self.albedo_sea + (ice - self.albedo_sea) * f
         }
+    }
+
+    /// The share of the floes of a sea cell under snow.
+    fn snow_on_ice(&self, i: usize) -> f64 {
+        let depth = self.snow[i] / self.params.snow_density;
+        depth / (depth + self.params.snow_cover_m)
+    }
+
+    /// The share of the light at the top of the atmosphere that the floes of
+    /// a sea cell absorb.
+    fn floe_share(&self, i: usize) -> f64 {
+        self.ground_share_ice + (self.ground_share_snow - self.ground_share_ice) * self.snow_on_ice(i)
+    }
+
+    /// The conductance of the floes and their snow, in W/(m² K).
+    fn floe_conductance(&self, i: usize) -> f64 {
+        let p = &self.params;
+        let a = self.ice_fraction[i];
+        let ice = (self.ice[i] / a).max(p.min_ice_m);
+        let snow = self.snow[i] / p.snow_density;
+        1.0 / (ice / p.ice_conductivity + snow / p.snow_conductivity)
     }
 
     /// The outgoing infrared at the surface temperature `ts` and its
@@ -526,6 +581,22 @@ impl Model {
         (flux, fg, fa)
     }
 
+    /// The infrared of the surface at `tg` that goes through the air at
+    /// `ta` to space, beyond the infrared of a surface at `ta`, and its
+    /// derivatives by `tg` and by `ta`.
+    fn window(&self, tg: f64, ta: f64) -> (f64, f64, f64) {
+        let p = &self.params;
+        let (qa, _) = saturation(ta, self.atmosphere.surface_pressure_pa);
+        let q = p.relative_humidity * qa;
+        let tau = self.pressure_factor * (self.dry_tau + p.k_h2o * (1.0 + q / p.q_ref).ln());
+        let through = (-1.66 * tau).exp();
+        (
+            through * SIGMA * (tg.powi(4) - ta.powi(4)),
+            4.0 * through * SIGMA * tg.powi(3),
+            -4.0 * through * SIGMA * ta.powi(3),
+        )
+    }
+
     /// The temperature 2 m above the ground, between the ground at `tg`
     /// and the air at `ta`.
     fn screen(&self, ta: f64, tg: f64) -> f64 {
@@ -537,9 +608,45 @@ impl Model {
         let ta = self.temperature[i] - self.lapse * self.height_m[i];
         if self.land[i] {
             self.screen(ta, self.ground[i])
+        } else if self.ice[i] > 0.0 {
+            let a = self.ice_fraction[i];
+            a * self.screen(ta, self.ground[i]) + (1.0 - a) * self.screen(ta, self.params.freezing_k)
         } else {
             ta
         }
+    }
+
+    /// Sets the diffusivity of each hemisphere from the gradient of the
+    /// temperature between 25° and 55° of latitude, after the form of Lu et
+    /// al. (2022), Eq. 2, with a tuned exponent.
+    fn update_eddy_diffusivity(&mut self) {
+        let p = &self.params;
+        let mut sums = [[0.0; 2]; 4];
+        for i in 0..self.grid.len() {
+            let lat = self.grid.lat_lon(i).0.to_degrees();
+            let w = self.grid.area(i);
+            let band = match lat.abs() {
+                x if (25.0..35.0).contains(&x) => 0,
+                x if (45.0..55.0).contains(&x) => 1,
+                _ => continue,
+            };
+            let k = 2 * usize::from(lat < 0.0) + band;
+            sums[k][0] += self.temperature[i] * w;
+            sums[k][1] += w;
+        }
+        let distance = 20f64.to_radians() * self.radius_m;
+        let mut factor = [1.0; 2];
+        for h in 0..2 {
+            let warm = sums[2 * h][0] / sums[2 * h][1];
+            let cold = sums[2 * h + 1][0] / sums[2 * h + 1][1];
+            let gradient = (warm - cold).abs() / distance;
+            let d = self.base_diffusivity * (gradient / p.reference_gradient).powf(p.eddy_exponent);
+            self.eddy[h] = d.min(self.max_diffusivity);
+            factor[h] = self.eddy[h] / self.base_diffusivity;
+        }
+        self.solver
+            .stencil_mut()
+            .set_hemispheres(factor[0], factor[1]);
     }
 
     /// Diffuses the heat of the mixed layer between the sea cells. The heat
@@ -627,31 +734,64 @@ impl Model {
                 let to_ground = self.sun[i] * share;
                 let tg = self.ground[i];
                 let (flux, fg, fa) = self.ground_flux(tg, ts, p.ground_wetness);
-                let a = p.land_capacity / self.dt + fg;
-                let rg = to_ground - flux;
+                let (w, wg, wa) = self.window(tg, ts);
+                let a = p.land_capacity / self.dt + fg + wg;
+                let rg = to_ground - flux - w;
                 net += flux - to_ground + fg * rg / a;
-                diag += -fa + fg * fa / a;
+                diag += -fa + fg * (fa + wa) / a;
+                outgoing += w * area;
                 self.ground_a[i] = a;
                 self.ground_r[i] = rg;
-                self.ground_f[i] = fa;
+                self.ground_f[i] = fa + wa;
             }
             if !self.land[i] && ice > 0.0 {
-                // The floes conduct heat from the water at the freezing
-                // point, and the open water between them gives heat to the
-                // air.
+                // The surface of the floes has no heat capacity. It takes
+                // its share of the light and the heat that the ice conducts
+                // from the water at the freezing point, and it gives heat to
+                // the air. Its balance is folded into the balance of the air.
                 let a = self.ice_fraction[i];
-                let k = a * p.ice_conductivity / (ice / a).max(p.min_ice_m);
-                net += k * (p.freezing_k - ts);
-                diag += k;
+                let k = self.floe_conductance(i);
+                let light = self.sun[i] * self.floe_share(i);
+                let tsurf = self.ground[i].min(p.melting_k);
+                let (flux, fg, fa) = self.ground_flux(tsurf, ts, 1.0);
+                let (w, wg, wa) = self.window(tsurf, ts);
+                let ai = k + fg + wg;
+                let ri = light + k * (p.freezing_k - tsurf) - flux - w;
+                if tsurf + ri / ai >= p.melting_k {
+                    // A melting surface stays at the melting point.
+                    let (flux, _, fa) = self.ground_flux(p.melting_k, ts, 1.0);
+                    let (w, _, wa) = self.window(p.melting_k, ts);
+                    net += a * flux;
+                    diag -= a * fa;
+                    outgoing += a * w * area;
+                    self.ground_a[i] = f64::INFINITY;
+                    self.ground_r[i] = flux + w;
+                    self.ground_f[i] = fa + wa;
+                } else {
+                    net += a * (flux + fg * ri / ai);
+                    diag += a * (-fa + fg * (fa + wa) / ai);
+                    outgoing += a * w * area;
+                    self.ground_a[i] = ai;
+                    self.ground_r[i] = ri;
+                    self.ground_f[i] = fa + wa;
+                }
+                net -= a * light;
+                // The open water between the floes stays at the freezing
+                // point. It takes its share of the light and gives heat to
+                // the air.
+                let water = self.sun[i] * self.ground_share_sea;
                 let (flux, _, fa) = self.ground_flux(p.freezing_k, ts, 1.0);
-                net += (1.0 - a) * flux;
+                let (w, _, wa) = self.window(p.freezing_k, ts);
+                net += (1.0 - a) * (flux - water);
                 diag -= (1.0 - a) * fa;
-                self.lead_q[i] = (1.0 - a) * flux;
-                self.lead_dq[i] = (1.0 - a) * fa;
+                outgoing += (1.0 - a) * w * area;
+                self.lead_q[i] = (1.0 - a) * (flux + w - water);
+                self.lead_dq[i] = (1.0 - a) * (fa + wa);
             }
             self.diag[i] = diag;
             self.rhs[i] = net;
         }
+        self.update_eddy_diffusivity();
         self.solver.stencil().apply(&self.h, &mut self.lap);
         for (r, l) in self.rhs.iter_mut().zip(&self.lap) {
             *r += self.diffusion * l;
@@ -671,17 +811,41 @@ impl Model {
                 let mut ice = self.ice[i];
                 let mut a = self.ice_fraction[i];
                 if ice > 0.0 {
-                    // Growth and melt at the base of the floes, from the
-                    // conduction through them.
-                    let k = a * p.ice_conductivity / (ice / a).max(p.min_ice_m);
-                    let mut grow = self.dt * k * (p.freezing_k - t) / latent;
-                    // The open water freezes or takes heat from the air.
+                    let k = self.floe_conductance(i);
+                    let light = self.sun[i] * self.floe_share(i);
+                    let mut grow;
+                    let mut tsurf = p.melting_k;
+                    if self.ground_a[i].is_infinite() {
+                        // The surface melts with the heat that it does not
+                        // give to the air or conduct, first the snow and
+                        // then the ice.
+                        let flux = self.ground_r[i] + self.ground_f[i] * self.delta[i];
+                        let surplus = (light + k * (p.freezing_k - p.melting_k) - flux).max(0.0);
+                        let mut melt = self.dt * surplus / p.fusion;
+                        let snow = melt.min(self.snow[i]);
+                        self.snow[i] -= snow;
+                        melt -= snow;
+                        grow = self.dt * a * k * (p.freezing_k - p.melting_k) / latent
+                            - a * melt * p.fusion / latent;
+                        self.ground[i] = p.melting_k;
+                    } else {
+                        tsurf = self.ground[i].min(p.melting_k)
+                            + (self.ground_r[i] - self.ground_f[i] * self.delta[i])
+                                / self.ground_a[i];
+                        tsurf = tsurf.min(p.melting_k);
+                        // Growth at the base of the floes, from the
+                        // conduction through them.
+                        grow = self.dt * a * k * (p.freezing_k - tsurf) / latent;
+                        self.ground[i] = tsurf;
+                    }
+                    // Snow falls on the floes.
+                    let air = self.screen(t, tsurf);
+                    self.snow[i] = (self.snow[i]
+                        + self.dt * p.precipitation * p.snow_share(air))
+                    .min(p.max_snow_kg);
+                    // The open water freezes, or its heat melts the floes.
                     let lead = self.dt * (self.lead_q[i] + self.lead_dq[i] * self.delta[i]) / latent;
                     grow += lead;
-                    if t > p.melting_k {
-                        grow -= self.air_capacity * (t - p.melting_k) / latent;
-                        t = p.melting_k;
-                    }
                     // New ice in the open water closes it, and melt opens
                     // it, after Hibler (1979).
                     if lead > 0.0 {
@@ -695,6 +859,7 @@ impl Model {
                         let left = -ice * latent;
                         ice = 0.0;
                         a = 0.0;
+                        self.snow[i] = 0.0;
                         t = p.freezing_k + left / (self.air_capacity + p.ocean_capacity);
                     } else {
                         a = a.clamp((ice / p.new_ice_m).min(1e-3), p.max_ice_fraction);
@@ -705,6 +870,7 @@ impl Model {
                     ice = capacity * (p.freezing_k - t) / latent;
                     a = (ice / p.new_ice_m).min(p.max_ice_fraction);
                     t = p.freezing_k;
+                    self.ground[i] = t;
                 }
                 self.ice[i] = ice;
                 self.ice_fraction[i] = a;
@@ -860,9 +1026,21 @@ impl Model {
         &self.temperature
     }
 
-    // SCRATCH: oracle experiments, do not commit.
-    pub fn oracle_state(&mut self) -> (&mut [f64], &mut [f64]) {
-        (&mut self.temperature, &mut self.ice)
+    /// The temperature of the ground of each land cell and of the surface
+    /// of the floes of each sea cell, in K.
+    pub fn ground_temperature_k(&self) -> &[f64] {
+        &self.ground
+    }
+
+    /// The share of each sea cell under ice.
+    pub fn ice_fraction(&self) -> &[f64] {
+        &self.ice_fraction
+    }
+
+    /// The diffusivity of moist static energy of each hemisphere in the
+    /// last step, north first, in m²/s.
+    pub fn diffusivity(&self) -> [f64; 2] {
+        self.eddy
     }
 
     /// The thickness of the sea ice of each cell, in m.
