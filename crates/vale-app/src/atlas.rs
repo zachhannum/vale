@@ -184,6 +184,19 @@ pub fn outline_box(frame: &FrameRecord, projection: &Projection) -> Rect {
     bbox_of(&points)
 }
 
+/// The outline box with the outer half of the world outline. The fit
+/// commands use it, so that the frame does not cut the line.
+pub fn fit_box(frame: &FrameRecord, projection: &Projection) -> Rect {
+    let b = outline_box(frame, projection);
+    let line = &frame.world_outline;
+    let half = if line.on {
+        line.width / PT_PER_MM / 2.0
+    } else {
+        0.0
+    };
+    b.inflate(half, half)
+}
+
 /// Whether two numbers are the same within a small tolerance.
 fn near(a: f64, b: f64) -> bool {
     (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0)
@@ -200,16 +213,19 @@ pub fn center_map(frame: &mut FrameRecord, projection: &Projection) -> bool {
     set_center(frame, projection, vt.from_page(b.center()))
 }
 
-/// Sets the scale so that the outline box fits in the box of the frame and
+/// Sets the scale so that the fit box fits in the box of the frame and
 /// touches two opposite edges, and centers the map. Returns false if nothing
 /// changed.
 pub fn fit_map(frame: &mut FrameRecord, projection: &Projection) -> bool {
     let b = outline_box(frame, projection);
+    // The line keeps its width at each scale, so only the map scales.
+    let line = fit_box(frame, projection).width() - b.width();
     let f = shape_bbox(&frame.shape);
-    if b.area() <= 0.0 || f.area() <= 0.0 {
+    let room = (f.width() - line, f.height() - line);
+    if b.area() <= 0.0 || room.0 <= 0.0 || room.1 <= 0.0 {
         return false;
     }
-    let factor = (b.width() / f.width()).max(b.height() / f.height());
+    let factor = (b.width() / room.0).max(b.height() / room.1);
     let scale = (frame.scale * factor).clamp(SCALE_RANGE.0, SCALE_RANGE.1);
     let mut fitted = frame.clone();
     fitted.scale = scale;
@@ -221,10 +237,10 @@ pub fn fit_map(frame: &mut FrameRecord, projection: &Projection) -> bool {
     changed
 }
 
-/// Moves the edges of the frame to the outline box. The map keeps its
+/// Moves the edges of the frame to the fit box. The map keeps its
 /// place on the page and its scale. Returns false if nothing changed.
 pub fn fit_frame(frame: &mut FrameRecord, projection: &Projection) -> bool {
-    let b = outline_box(frame, projection);
+    let b = fit_box(frame, projection);
     let f = shape_bbox(&frame.shape);
     if b.area() <= 0.0 {
         return false;
@@ -1050,7 +1066,7 @@ mod tests {
         let p = projection(ProjectionKind::EqualEarth, 6_371_000.0);
         let mut f = frame(5e7);
         assert!(fit_map(&mut f, &p));
-        let b = outline_box(&f, &p);
+        let b = fit_box(&f, &p);
         let r = shape_bbox(&f.shape);
         assert_near(b.center().x, r.center().x);
         assert_near(b.center().y, r.center().y);
@@ -1069,7 +1085,7 @@ mod tests {
         let place = [40.0, -10.0];
         let before = page_of(&f, &p, place);
         assert!(fit_frame(&mut f, &p));
-        let b = outline_box(&f, &p);
+        let b = fit_box(&f, &p);
         let r = shape_bbox(&f.shape);
         for (x, y) in [(b.x0, r.x0), (b.y0, r.y0), (b.x1, r.x1), (b.y1, r.y1)] {
             assert_near(x, y);
@@ -1088,7 +1104,7 @@ mod tests {
         f.shape = notched();
         assert!(fit_frame(&mut f, &p));
         let mut expected = notched();
-        scale_shape(&mut expected, outline_box(&f, &p));
+        scale_shape(&mut expected, fit_box(&f, &p));
         assert_eq!(f.shape.rings().len(), 2);
         for (a, b) in f
             .shape
@@ -1100,6 +1116,30 @@ mod tests {
             assert_near(a[0], b[0]);
             assert_near(a[1], b[1]);
         }
+    }
+
+    #[test]
+    fn the_fit_commands_keep_a_wide_world_outline_inside_the_frame() {
+        let p = projection(ProjectionKind::Orthographic, 6_371_000.0);
+        let mut f = frame(2e8);
+        f.world_outline.width = 6.0;
+        let half = 3.0 / PT_PER_MM;
+        assert!(fit_frame(&mut f, &p));
+        let (b, r) = (outline_box(&f, &p), shape_bbox(&f.shape));
+        for (x, y) in [
+            (b.x0 - half, r.x0),
+            (b.y0 - half, r.y0),
+            (b.x1 + half, r.x1),
+        ] {
+            assert_near(x, y);
+        }
+        f.scale *= 0.5;
+        assert!(fit_map(&mut f, &p));
+        let (b, r) = (outline_box(&f, &p), shape_bbox(&f.shape));
+        assert_near(b.width() + 2.0 * half, r.width());
+        f.world_outline.on = false;
+        assert!(fit_frame(&mut f, &p));
+        assert_near(outline_box(&f, &p).width(), shape_bbox(&f.shape).width());
     }
 
     #[test]

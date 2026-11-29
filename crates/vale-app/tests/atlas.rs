@@ -10,7 +10,7 @@ use eframe::egui::{self, Modifiers, Pos2, Rect, Vec2, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use kurbo::Point;
-use vale_app::atlas::{Handle, anchor, frame_transform, outline_box, shape_bbox};
+use vale_app::atlas::{Handle, anchor, fit_box, frame_transform, shape_bbox};
 use vale_app::atlas_export::{ExportOptions, PdfExport};
 use vale_app::document::{Document, Target};
 use vale_app::furniture::rect_of;
@@ -3027,6 +3027,7 @@ fn the_world_outline_controls_turn_it_off_and_set_its_width() {
     assert_eq!(frame(&h, 1).world_outline.width, 2.4);
     assert!(strokes(&mut h, 1, first.color, 2.4) > 0);
     check_controls(&h, "world outline width");
+    screenshot::save(&mut h, "pad-atlas-world-outline");
 
     // Each edit is one undo step.
     h.state_mut().save_waiting().unwrap();
@@ -14633,11 +14634,12 @@ fn a_pasted_frame_gives_its_new_map_the_collections_of_the_map() {
     assert!(open_page(&h).frames.is_empty());
 }
 
-/// The page box of the outline of the projection in a frame.
+/// The fit box of a frame: the outline of the projection and the world
+/// outline.
 fn outline_of(h: &mut Pad, index: usize) -> kurbo::Rect {
     let f = frame(h, index);
     let s = h.state_mut();
-    outline_box(&f, s.pipeline.projection(&s.doc, f.map).unwrap())
+    fit_box(&f, s.pipeline.projection(&s.doc, f.map).unwrap())
 }
 
 fn assert_near_mm(a: f64, b: f64) {
