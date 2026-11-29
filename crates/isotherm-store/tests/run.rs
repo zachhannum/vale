@@ -1,4 +1,5 @@
-use isotherm_sim::{MODEL_VERSION, Model, STEPS_PER_MONTH};
+use isotherm_fields::KEEP_YEARS;
+use isotherm_sim::{MODEL_VERSION, Model, RunEnd, RunState, STEPS_PER_MONTH, STEPS_PER_YEAR};
 use isotherm_store::{RunFile, WorldFile};
 use isotherm_world::{Planet, World};
 use rusqlite::Connection;
@@ -102,10 +103,34 @@ fn the_run_tables_are_in_the_contents() {
     let count: i64 = conn
         .query_row(
             "SELECT count(*) FROM gpkg_contents WHERE data_type = 'isotherm'
-               AND table_name IN ('isotherm_run', 'isotherm_run_grid', 'isotherm_field')",
+               AND table_name IN ('isotherm_run', 'isotherm_run_grid', 'isotherm_field',
+                 'isotherm_run_year')",
             [],
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(count, 3);
+    assert_eq!(count, 4);
+}
+
+#[test]
+fn a_run_keeps_its_finished_years_its_log_its_key_and_its_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("world.gpkg");
+    let world = world();
+    let mut file = WorldFile::create(&path, &world).unwrap();
+    let mut model = Model::new(&world, 4);
+    model.set_settings_key(u64::MAX - 5);
+    model.run(4 * u64::from(STEPS_PER_YEAR) + 10);
+    let state = model.snapshot();
+    assert_eq!(state.means.finished_years(), KEEP_YEARS);
+    assert_eq!(state.years.len(), 4);
+    for end in [None, Some(RunEnd::Stable), Some(RunEnd::Failed)] {
+        let state = RunState {
+            end,
+            ..state.clone()
+        };
+        file.save_run(&state).unwrap();
+        let (file, _) = WorldFile::open(&path).unwrap();
+        assert_eq!(file.load_run().unwrap(), Some(state));
+    }
 }

@@ -216,7 +216,7 @@ impl Means {
     }
 
     /// The kept finished years, the newest last.
-    pub fn done(&self) -> impl ExactSizeIterator<Item = &[Field]> {
+    pub fn done(&self) -> impl DoubleEndedIterator<Item = &[Field]> + ExactSizeIterator {
         self.done.iter().map(Vec::as_slice)
     }
 

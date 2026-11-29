@@ -20,11 +20,11 @@ use crate::{run, tile};
 use isotherm_sim::RunState;
 
 /// The version of the `isotherm_` tables that this code writes.
-pub const FORMAT_VERSION: u32 = 3;
+pub const FORMAT_VERSION: u32 = 4;
 
 /// One step for each format version. Step `n` changes a file of version `n`
 /// to version `n + 1`. A new version adds a step and never changes an old one.
-const MIGRATIONS: &[fn(&Transaction) -> rusqlite::Result<()>] = &[v1, v2, v3];
+const MIGRATIONS: &[fn(&Transaction) -> rusqlite::Result<()>] = &[v1, v2, v3, v4];
 
 /// The most undo steps that the file keeps.
 pub const UNDO_STEPS: usize = 100;
@@ -150,7 +150,7 @@ pub fn summary(path: impl AsRef<Path>) -> Result<Summary, StoreError> {
         });
     }
     let name = read_name(&conn)?;
-    let run = if version >= 2 && run::has_run(&conn)? {
+    let run = if version >= 4 && run::read_head(&conn)?.is_some() {
         RunStatus::Paused
     } else {
         RunStatus::None
@@ -742,7 +742,7 @@ fn v2(tx: &Transaction) -> rusqlite::Result<()> {
            SELECT table_name, NULL, 'isotherm_world', 'Records of the Isotherm app', 'read-write'
            FROM gpkg_contents
            WHERE table_name IN ('isotherm_run', 'isotherm_run_grid', 'isotherm_field');",
-        run::RUN_TABLES
+        run::RUN_TABLES_V2
     ))?;
     if let Some(old) = old {
         let n = numbers_from_v1(&old);
@@ -782,6 +782,20 @@ fn v3(tx: &Transaction) -> rusqlite::Result<()> {
            VALUES ('isotherm_thumbnail', NULL, 'isotherm_world', 'Records of the Isotherm app',
              'read-write');",
     )
+}
+
+/// The run tables with the key of the settings, the end, the finished
+/// years, and the log of the years. A saved run of an older model is gone.
+fn v4(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(&format!(
+        "{}
+         INSERT INTO gpkg_contents (table_name, data_type, identifier)
+           VALUES ('isotherm_run_year', 'isotherm', 'isotherm_run_year');
+         INSERT INTO gpkg_extensions
+           VALUES ('isotherm_run_year', NULL, 'isotherm_world', 'Records of the Isotherm app',
+             'read-write');",
+        run::RUN_TABLES_V4
+    ))
 }
 
 /// The numbers of a planet before its moons, in the order of the columns of

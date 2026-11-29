@@ -314,9 +314,43 @@ fn thumbnail() -> Thumbnail {
     }
 }
 
+/// Makes the world file at `path` a file of format version 3, as the app
+/// of that version wrote it, with no run.
+fn make_v3(path: &Path) {
+    Connection::open(path)
+        .unwrap()
+        .execute_batch(
+            "DROP TABLE isotherm_run;
+             DROP TABLE isotherm_run_grid;
+             DROP TABLE isotherm_field;
+             DROP TABLE isotherm_run_year;
+             DELETE FROM gpkg_contents WHERE table_name = 'isotherm_run_year';
+             DELETE FROM gpkg_extensions WHERE table_name = 'isotherm_run_year';
+             CREATE TABLE isotherm_run (
+               id INTEGER PRIMARY KEY CHECK (id = 1),
+               face_size INTEGER NOT NULL,
+               steps_per_year INTEGER NOT NULL,
+               step INTEGER NOT NULL,
+               model_version INTEGER NOT NULL,
+               partial_month INTEGER NOT NULL,
+               partial_count INTEGER NOT NULL);
+             CREATE TABLE isotherm_run_grid (
+               name TEXT PRIMARY KEY,
+               data BLOB NOT NULL);
+             CREATE TABLE isotherm_field (
+               output TEXT NOT NULL,
+               period INTEGER NOT NULL CHECK (period BETWEEN 0 AND 11),
+               data BLOB NOT NULL,
+               PRIMARY KEY (output, period));
+             UPDATE isotherm_meta SET value = '3' WHERE key = 'format_version';",
+        )
+        .unwrap();
+}
+
 /// Makes the world file at `path` a file of format version 2, as the app
 /// of that version wrote it.
 fn make_v2(path: &Path) {
+    make_v3(path);
     Connection::open(path)
         .unwrap()
         .execute_batch(

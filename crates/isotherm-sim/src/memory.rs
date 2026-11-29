@@ -79,8 +79,13 @@ mod tests {
         let mut model = Model::new(&world, n);
         model.run(u64::from(crate::STEPS_PER_YEAR) * (KEEP_YEARS as u64 + 1));
         assert_eq!(model.means().finished_years(), KEEP_YEARS);
-        assert_eq!(model.heap_bytes(), model_bytes(n));
-        assert_eq!(model.snapshot().heap_bytes(), snapshot_bytes(n));
+        // The budget leaves out the small log of the years.
+        let log = |years: usize| (years * size_of::<crate::YearSummary>()) as u64;
+        let model_log = log(model.years_capacity());
+        assert_eq!(model.heap_bytes() - model_log, model_bytes(n));
+        let snapshot = model.snapshot();
+        let snapshot_log = log(snapshot.years.capacity());
+        assert_eq!(snapshot.heap_bytes() - snapshot_log, snapshot_bytes(n));
     }
 
     #[test]

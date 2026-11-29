@@ -6,12 +6,14 @@ pub mod grid;
 pub mod memory;
 pub mod model;
 pub mod ops;
+pub mod progress;
 pub mod solver;
 pub mod sun;
 
 pub use grid::{Edge, Grid, Vector};
 pub use model::{MODEL_VERSION, Model, Params, RunState};
 pub use ops::Ops;
+pub use progress::{RunEnd, YearSummary, is_stable, settings_key};
 
 /// The steps of each model year. The step count does not depend on the
 /// planet, so a year of any length takes the same work.

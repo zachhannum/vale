@@ -1,9 +1,13 @@
 //! The state of a model run in the world file.
 //!
-//! `isotherm_run` holds the face size, the step, the model version, and the
-//! month of the sums. `isotherm_run_grid` holds the temperature, the ice,
-//! the snow, and the sums of the month, as deflated f64 values. `isotherm_field` holds
-//! each filled month of each output, as deflated f32 values.
+//! `isotherm_run` holds the face size, the step, the model version, the
+//! month of the sums, the key of the settings of the run, its end, and the
+//! energy sums of the current year. `isotherm_run_grid` holds the
+//! temperature, the ice, the snow, and the sums of the month, as deflated
+//! f64 values. `isotherm_field` holds each filled month of each output, as
+//! deflated f32 values: slot 0 holds the latest means, and slots 1 to 3 hold
+//! the finished years, the newest first. `isotherm_run_year` holds the
+//! global means of each finished year.
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -11,14 +15,15 @@ use std::path::Path;
 use flate2::Compression;
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
-use isotherm_fields::{Field, Means, Output, Partial, cells};
-use isotherm_sim::{MODEL_VERSION, RunState, STEPS_PER_YEAR};
+use isotherm_fields::{Field, KEEP_YEARS, Means, Output, Partial, cells};
+use isotherm_sim::{MODEL_VERSION, RunEnd, RunState, STEPS_PER_YEAR, YearSummary};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 
 use crate::world_file::{StoreError, corrupt};
 
-/// The run tables, for the migration step that adds them.
-pub(crate) const RUN_TABLES: &str = "
+/// The run tables of format version 2, for the migration step that adds
+/// them.
+pub(crate) const RUN_TABLES_V2: &str = "
     CREATE TABLE isotherm_run (
       id INTEGER PRIMARY KEY CHECK (id = 1),
       face_size INTEGER NOT NULL,
@@ -35,6 +40,39 @@ pub(crate) const RUN_TABLES: &str = "
       period INTEGER NOT NULL CHECK (period BETWEEN 0 AND 11),
       data BLOB NOT NULL,
       PRIMARY KEY (output, period));";
+
+/// The run tables of format version 4, for the migration step that makes
+/// them.
+pub(crate) const RUN_TABLES_V4: &str = "
+    DROP TABLE isotherm_run;
+    DROP TABLE isotherm_run_grid;
+    DROP TABLE isotherm_field;
+    CREATE TABLE isotherm_run (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      face_size INTEGER NOT NULL,
+      steps_per_year INTEGER NOT NULL,
+      step INTEGER NOT NULL,
+      model_version INTEGER NOT NULL,
+      partial_month INTEGER NOT NULL,
+      partial_count INTEGER NOT NULL,
+      settings_key INTEGER NOT NULL,
+      ended TEXT CHECK (ended IN ('stable', 'failed')),
+      absorbed_sum REAL NOT NULL,
+      outgoing_sum REAL NOT NULL);
+    CREATE TABLE isotherm_run_grid (
+      name TEXT PRIMARY KEY,
+      data BLOB NOT NULL);
+    CREATE TABLE isotherm_field (
+      output TEXT NOT NULL,
+      slot INTEGER NOT NULL CHECK (slot BETWEEN 0 AND 3),
+      period INTEGER NOT NULL CHECK (period BETWEEN 0 AND 11),
+      data BLOB NOT NULL,
+      PRIMARY KEY (output, slot, period));
+    CREATE TABLE isotherm_run_year (
+      year INTEGER PRIMARY KEY,
+      mean_c REAL NOT NULL,
+      absorbed_w REAL NOT NULL,
+      outgoing_w REAL NOT NULL);";
 
 /// A second connection to a world file that only writes the run, for the
 /// save when the app goes to the background.
@@ -62,7 +100,8 @@ pub(crate) fn clear_run(tx: &Transaction) -> rusqlite::Result<()> {
     tx.execute_batch(
         "DELETE FROM isotherm_run;
          DELETE FROM isotherm_run_grid;
-         DELETE FROM isotherm_field;",
+         DELETE FROM isotherm_field;
+         DELETE FROM isotherm_run_year;",
     )
 }
 
@@ -71,7 +110,7 @@ pub(crate) fn write_run(tx: &Transaction, state: &RunState) -> Result<(), StoreE
     clear_run(tx)?;
     let partial = state.means.partial();
     tx.execute(
-        "INSERT INTO isotherm_run VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO isotherm_run VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             state.face_size as i64,
             STEPS_PER_YEAR,
@@ -79,6 +118,10 @@ pub(crate) fn write_run(tx: &Transaction, state: &RunState) -> Result<(), StoreE
             MODEL_VERSION,
             partial.month as i64,
             partial.count,
+            state.settings_key as i64,
+            state.end.map(RunEnd::key),
+            state.year_energy[0],
+            state.year_energy[1],
         ],
     )?;
     let mut grid = tx.prepare("INSERT INTO isotherm_run_grid VALUES (?1, ?2)")?;
@@ -88,56 +131,74 @@ pub(crate) fn write_run(tx: &Transaction, state: &RunState) -> Result<(), StoreE
     for (output, sum) in state.means.outputs().iter().zip(&partial.sums) {
         grid.execute(params![format!("sum:{}", output.key()), deflate_f64(sum)?])?;
     }
-    let mut field = tx.prepare("INSERT INTO isotherm_field VALUES (?1, ?2, ?3)")?;
-    for (output, f) in state.means.outputs().iter().zip(state.means.fields()) {
-        for m in (0..12).filter(|&m| f.filled[m]) {
-            field.execute(params![output.key(), m as i64, deflate_f32(&f.months[m])?])?;
+    let mut field = tx.prepare("INSERT INTO isotherm_field VALUES (?1, ?2, ?3, ?4)")?;
+    let slots = std::iter::once(state.means.fields()).chain(state.means.done().rev());
+    for (slot, fields) in slots.enumerate() {
+        for (output, f) in state.means.outputs().iter().zip(fields) {
+            for m in (0..12).filter(|&m| f.filled[m]) {
+                let data = deflate_f32(&f.months[m])?;
+                field.execute(params![output.key(), slot as i64, m as i64, data])?;
+            }
         }
+    }
+    let mut year = tx.prepare("INSERT INTO isotherm_run_year VALUES (?1, ?2, ?3, ?4)")?;
+    for (i, y) in state.years.iter().enumerate() {
+        year.execute(params![i as i64, y.mean_c, y.absorbed_w, y.outgoing_w])?;
     }
     Ok(())
 }
 
-/// Whether the file has a run that `read_run` would load.
-pub(crate) fn has_run(conn: &Connection) -> Result<bool, StoreError> {
-    let head: Option<(u32, u32)> = conn
+/// The head of a saved run that the app can load.
+pub(crate) struct RunHead {
+    pub face_size: usize,
+    pub settings_key: u64,
+    pub end: Option<RunEnd>,
+}
+
+/// The head of the run of the file, without its grids. `None`: the file has
+/// no run, or a run of another version of the model or of another year
+/// length.
+pub(crate) fn read_head(conn: &Connection) -> Result<Option<RunHead>, StoreError> {
+    let head: Option<(i64, u32, u32, i64, Option<String>)> = conn
         .query_row(
-            "SELECT steps_per_year, model_version FROM isotherm_run",
+            "SELECT face_size, steps_per_year, model_version, settings_key, ended
+             FROM isotherm_run",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()?;
-    Ok(head.is_some_and(|(steps_per_year, version)| {
-        version == MODEL_VERSION && steps_per_year == STEPS_PER_YEAR
+    let Some((n, steps_per_year, version, key, ended)) = head else {
+        return Ok(None);
+    };
+    if version != MODEL_VERSION || steps_per_year != STEPS_PER_YEAR {
+        return Ok(None);
+    }
+    let end = match ended {
+        Some(text) => {
+            Some(RunEnd::from_key(&text).ok_or_else(|| corrupt(format!("run end {text:?}")))?)
+        }
+        None => None,
+    };
+    Ok(Some(RunHead {
+        face_size: usize::try_from(n).map_err(|_| corrupt("a negative face size"))?,
+        settings_key: key as u64,
+        end,
     }))
 }
 
 /// The run of the file. `None`: the file has no run, or a run of another
 /// version of the model or of another year length.
 pub(crate) fn read_run(conn: &Connection) -> Result<Option<RunState>, StoreError> {
-    let head: Option<(i64, u32, i64, u32, i64, u32)> = conn
-        .query_row(
-            "SELECT face_size, steps_per_year, step, model_version, partial_month, partial_count
-             FROM isotherm_run",
-            [],
-            |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                ))
-            },
-        )
-        .optional()?;
-    let Some((n, steps_per_year, step, version, month, count)) = head else {
+    let Some(head) = read_head(conn)? else {
         return Ok(None);
     };
-    if version != MODEL_VERSION || steps_per_year != STEPS_PER_YEAR {
-        return Ok(None);
-    }
-    let n = usize::try_from(n).map_err(|_| corrupt("a negative face size"))?;
+    let (step, month, count, absorbed, outgoing): (i64, i64, u32, f64, f64) = conn.query_row(
+        "SELECT step, partial_month, partial_count, absorbed_sum, outgoing_sum
+         FROM isotherm_run",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+    )?;
+    let n = head.face_size;
     let len = cells(n);
     let grid = |name: &str| -> Result<Vec<f64>, StoreError> {
         let blob: Vec<u8> = conn
@@ -155,28 +216,48 @@ pub(crate) fn read_run(conn: &Connection) -> Result<Option<RunState>, StoreError
         Ok(values)
     };
     let outputs = Output::ALL;
-    let mut fields = Vec::new();
+    let slots: i64 = conn.query_row(
+        "SELECT coalesce(max(slot), 0) FROM isotherm_field",
+        [],
+        |r| r.get(0),
+    )?;
+    let slots = usize::try_from(slots)
+        .ok()
+        .filter(|&s| s <= KEEP_YEARS)
+        .ok_or_else(|| corrupt("a run field slot"))?;
+    // Slot 0 and then the finished years, the newest first.
+    let mut by_slot: Vec<Vec<Field>> = Vec::new();
+    for slot in 0..=slots {
+        let mut fields = Vec::new();
+        for output in outputs {
+            let mut field = Field::new(n);
+            let mut rows = conn.prepare(
+                "SELECT period, data FROM isotherm_field WHERE output = ?1 AND slot = ?2",
+            )?;
+            let rows = rows.query_map(params![output.key(), slot as i64], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
+            })?;
+            for row in rows {
+                let (m, blob) = row?;
+                let values = inflate_f32(&blob)?;
+                let m = m as usize;
+                if m >= 12 || values.len() != len {
+                    return Err(corrupt("a run field has the wrong size"));
+                }
+                field.months[m] = values;
+                field.filled[m] = true;
+            }
+            if field.filled.iter().all(|&f| f) {
+                field.update_year();
+            } else if slot > 0 {
+                return Err(corrupt("a finished year of the run misses a month"));
+            }
+            fields.push(field);
+        }
+        by_slot.push(fields);
+    }
     let mut sums = Vec::new();
     for output in outputs {
-        let mut field = Field::new(n);
-        let mut rows = conn.prepare("SELECT period, data FROM isotherm_field WHERE output = ?1")?;
-        let rows = rows.query_map([output.key()], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
-        })?;
-        for row in rows {
-            let (m, blob) = row?;
-            let values = inflate_f32(&blob)?;
-            let m = m as usize;
-            if m >= 12 || values.len() != len {
-                return Err(corrupt("a run field has the wrong size"));
-            }
-            field.months[m] = values;
-            field.filled[m] = true;
-        }
-        if field.filled.iter().all(|&f| f) {
-            field.update_year();
-        }
-        fields.push(field);
         sums.push(grid(&format!("sum:{}", output.key()))?);
     }
     let partial = Partial {
@@ -184,8 +265,29 @@ pub(crate) fn read_run(conn: &Connection) -> Result<Option<RunState>, StoreError
         count,
         sums,
     };
-    let means = Means::from_parts(&outputs, fields, Vec::new(), partial)
+    let mut slots = by_slot.into_iter();
+    let fields = slots.next().expect("slot 0");
+    let done: Vec<Vec<Field>> = slots.rev().collect();
+    let means = Means::from_parts(&outputs, fields, done, partial)
         .ok_or_else(|| corrupt("the run means do not match"))?;
+    let mut years = conn.prepare(
+        "SELECT year, mean_c, absorbed_w, outgoing_w FROM isotherm_run_year ORDER BY year",
+    )?;
+    let years = years
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                YearSummary {
+                    mean_c: r.get(1)?,
+                    absorbed_w: r.get(2)?,
+                    outgoing_w: r.get(3)?,
+                },
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if years.iter().enumerate().any(|(i, (y, _))| *y != i as i64) {
+        return Err(corrupt("a gap in the years of the run"));
+    }
     Ok(Some(RunState {
         face_size: n,
         step: u64::try_from(step).map_err(|_| corrupt("a negative step"))?,
@@ -193,6 +295,10 @@ pub(crate) fn read_run(conn: &Connection) -> Result<Option<RunState>, StoreError
         ice_m: grid("ice_m")?,
         snow_kg: grid("snow_kg")?,
         means,
+        settings_key: head.settings_key,
+        end: head.end,
+        years: years.into_iter().map(|(_, y)| y).collect(),
+        year_energy: [absorbed, outgoing],
     }))
 }
 
