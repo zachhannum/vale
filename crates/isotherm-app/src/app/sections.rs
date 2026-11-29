@@ -58,14 +58,30 @@ impl IsothermApp {
         room: Rect,
         section: Section,
     ) {
+        let left = room.left() + RAIL_WIDTH + RAIL_GAP;
+        self.section_card_at(ctx, controls, section, room.height(), |height, cell| {
+            let top = cell.top().min(room.bottom() - height).max(room.top());
+            Rect::from_min_size(pos2(left, top), vec2(CARD_WIDTH, height))
+        });
+    }
+
+    /// The card of the open section at the place that `place` gives for
+    /// the height of the card and the cell of the section. The card is at
+    /// most `most` high.
+    pub(super) fn section_card_at(
+        &mut self,
+        ctx: &egui::Context,
+        controls: &mut Controls,
+        section: Section,
+        most: f32,
+        place: impl FnOnce(f32, Rect) -> Rect,
+    ) {
         let Some(cell) = self.rail_cell(section) else {
             return;
         };
         let id = section.card_id();
-        let height = self.measured(ctx, id, 4.0 * PANEL_ROW).min(room.height());
-        let top = cell.top().min(room.bottom() - height).max(room.top());
-        let left = room.left() + RAIL_WIDTH + RAIL_GAP;
-        let rect = Rect::from_min_size(pos2(left, top), vec2(CARD_WIDTH, height));
+        let height = self.measured(ctx, id, 4.0 * PANEL_ROW).min(most);
+        let rect = place(height, cell);
         let pressed = ctx.input(|i| {
             i.pointer
                 .any_pressed()
@@ -108,8 +124,8 @@ impl IsothermApp {
         });
     }
 
-    /// The body of a section: the same in the card of the iPad, the page
-    /// of the sheet, and the column of the desktop.
+    /// The body of a section: the same in the card of the pad layout and
+    /// in the column of the desktop.
     pub fn section_body(&mut self, ui: &mut egui::Ui, controls: &mut Controls, section: Section) {
         match section {
             Section::Terrain => self.terrain_body(ui, controls),
@@ -252,9 +268,9 @@ impl IsothermApp {
         }
     }
 
-    /// True if the body of a section shows: in its card or in its page.
+    /// True if the body of a section shows.
     fn shows_section(&self, section: Section) -> bool {
-        self.open_section == Some(section) || self.sheet_page == Some(section)
+        self.open_section == Some(section)
     }
 
     /// A change of the planet at once, as one undo step.

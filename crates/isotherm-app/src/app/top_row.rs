@@ -54,8 +54,7 @@ pub fn actions_width(compact: bool) -> f32 {
 
 impl IsothermApp {
     /// The actions card in `rect`. On a compact screen it holds Undo and
-    /// the Panels button, and the Panels button collapses and expands the
-    /// bottom sheet.
+    /// the Panels button.
     pub(super) fn actions_card(
         &mut self,
         ctx: &egui::Context,
@@ -91,7 +90,7 @@ impl IsothermApp {
                         VIEW => (view, true),
                         UNDO => (false, can_undo),
                         REDO => (false, can_redo),
-                        PANELS => (panels && !compact, true),
+                        PANELS => (panels, true),
                         _ => (dock, true),
                     };
                     if name == VIEW {
@@ -119,7 +118,6 @@ impl IsothermApp {
             }
             Some((UNDO, _)) => self.undo(),
             Some((REDO, _)) => self.redo(),
-            Some((PANELS, _)) if compact => self.sheet_collapsed = !self.sheet_collapsed,
             Some((PANELS, _)) => self.panels_menu = !self.panels_menu,
             Some((DOCK, _)) => self.dock_open = !self.dock_open,
             _ => {}

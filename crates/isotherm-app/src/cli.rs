@@ -42,13 +42,19 @@ pub struct Args {
     /// The size of the screenshot in points.
     #[arg(long, value_name = "WxH", default_value = "1440x900", value_parser = parse_size)]
     pub size: (f32, f32),
-    /// The detent of the bottom sheet of a compact screen.
+    /// The detent of the sheet of a compact screen.
     #[arg(long, value_enum, default_value_t)]
     pub sheet_detent: SheetDetent,
     /// The safe area of the screenshot, in points. An iPhone 16 in portrait
     /// has 59,0,34,0.
     #[arg(long, value_name = "T,R,B,L", value_parser = parse_safe_area)]
     pub safe_area: Option<egui::SafeAreaInsets>,
+    /// The region that the system reserves around a camera, in the
+    /// screenshot: the left edge, the top edge, the width, and the height,
+    /// in points. The outer screen of iPhone Duo in portrait has about
+    /// 409,9,30,30.
+    #[arg(long, value_name = "X,Y,W,H", value_parser = parse_region)]
+    pub camera_region: Option<egui::Rect>,
     /// Run the model for this many years with no window, save the run to
     /// the world file of `--project`, and print the yearly means.
     #[arg(long, value_name = "N")]
@@ -58,14 +64,27 @@ pub struct Args {
     pub grid: usize,
 }
 
-/// The detent of the bottom sheet of a compact screen.
+/// The detent of the sheet of a compact screen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum SheetDetent {
-    /// The grabber and the title.
+    /// The title row.
     Title,
-    /// The rows, up to half the height of the screen.
+    /// About half the height of the screen.
     #[default]
     Half,
+    /// The full height, below the top row.
+    Full,
+}
+
+impl SheetDetent {
+    /// The offset of the sheet at this detent. The layout clamps it.
+    pub fn offset(self) -> f32 {
+        match self {
+            SheetDetent::Title => f32::INFINITY,
+            SheetDetent::Half => 0.0,
+            SheetDetent::Full => f32::NEG_INFINITY,
+        }
+    }
 }
 
 impl Args {
@@ -110,6 +129,25 @@ fn parse_size(text: &str) -> Result<(f32, f32), String> {
         return Err(format!("the size must be at least 1x1, got {text}"));
     }
     Ok((w, h))
+}
+
+/// The rect of `--camera-region`: the left edge, the top edge, the width,
+/// and the height.
+fn parse_region(text: &str) -> Result<egui::Rect, String> {
+    let values: Vec<f32> = text
+        .split(',')
+        .map(|v| v.trim().parse::<f32>().map_err(|e| e.to_string()))
+        .collect::<Result<_, _>>()?;
+    let &[x, y, w, h] = values.as_slice() else {
+        return Err(format!("use four values, got {text}"));
+    };
+    if values.iter().any(|v| !v.is_finite()) || w <= 0.0 || h <= 0.0 {
+        return Err(format!("the region must have a size, got {text}"));
+    }
+    Ok(egui::Rect::from_min_size(
+        egui::pos2(x, y),
+        egui::vec2(w, h),
+    ))
 }
 
 /// The insets of `--safe-area`: the top, the right, the bottom, and the left.
@@ -177,6 +215,25 @@ mod tests {
         assert_eq!(args.grid, 32);
         for bad in ["0", "512", "x"] {
             assert!(Args::try_parse_from(["isotherm-app", "--grid", bad]).is_err());
+        }
+    }
+
+    #[test]
+    fn the_camera_region_and_the_sheet_detent_parse() {
+        let args = Args::try_parse_from([
+            "isotherm-app",
+            "--camera-region",
+            "409,9,30,30",
+            "--sheet-detent",
+            "full",
+        ])
+        .unwrap();
+        let camera = egui::Rect::from_min_size(egui::pos2(409.0, 9.0), egui::vec2(30.0, 30.0));
+        assert_eq!(args.camera_region, Some(camera));
+        assert_eq!(args.sheet_detent.offset(), f32::NEG_INFINITY);
+        assert_eq!(Args::none().camera_region, None);
+        for bad in ["1,2,3", "1,2,0,4", "a,b,c,d"] {
+            assert!(Args::try_parse_from(["isotherm-app", "--camera-region", bad]).is_err());
         }
     }
 

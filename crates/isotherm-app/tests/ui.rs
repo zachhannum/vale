@@ -60,6 +60,11 @@ fn the_worlds_button_opens_the_start_screen_in_each_layout() {
         let app = IsothermApp::sample(layout).unwrap();
         let mut harness = harness_with(size, app);
         harness.run_steps(2);
+        // On a phone, the Worlds row is the first row of the world menu.
+        if size.0 < 600.0 {
+            harness.get_by_label(WORLD_MENU).click();
+            harness.run_steps(2);
+        }
         harness.get_by_label(WORLDS).click();
         harness.run_steps(2);
         assert_eq!(harness.state().screen, Screen::Start, "{size:?}");
@@ -235,16 +240,8 @@ fn the_globe_fills_the_bands_outside_the_safe_area() {
     }));
     h.run_steps(2);
     let screen = h.ctx.viewport_rect();
-    // The globe fills the width of the screen, from its top to the top of
-    // the bottom sheet.
-    let sheet = h
-        .state()
-        .cards
-        .iter()
-        .find(|(id, _)| *id == isotherm_app::app::SHEET);
-    let bottom = sheet.expect("a sheet").1.top();
-    let globe = egui::Rect::from_min_max(screen.min, egui::pos2(screen.right(), bottom));
-    assert_eq!(h.state().globe.rect, globe);
+    // The globe fills the screen, below the cards.
+    assert_eq!(h.state().globe.rect, screen);
     // The canvas covers the whole screen, with no clip to the safe area.
     let canvas = vale_shell::pad::theme::CANVAS;
     let covers = h.output().shapes.iter().any(|clipped| {
@@ -415,7 +412,6 @@ fn check_layout(
     let compact = layout == Layout::Pad && size.0 < 600.0;
     match open {
         Open::Start => app.screen = Screen::Start,
-        Open::World(section) if compact => app.sheet_page = section,
         Open::World(section) => app.open_section = section,
     }
     app.safe_area = safe_area;
@@ -444,11 +440,28 @@ fn check_layout(
         None => screen,
     };
     let app = h.state();
+    // On a compact screen, the sheet and the row card are concentric with
+    // the corners of the display, so they reach into the bottom band. The
+    // controls stay in the safe area.
+    let floating = [isotherm_app::app::SHEET, isotherm_app::app::SECTION_ROW];
     for (name, rect) in &app.cards {
+        let room = match compact && floating.contains(name) {
+            true => safe.with_max_y(screen.bottom()),
+            false => safe,
+        };
         assert!(
-            safe.expand(0.5).contains_rect(*rect),
+            room.expand(0.5).contains_rect(*rect),
             "{what}: {name} {rect:?} is not in {safe:?}"
         );
+    }
+    if compact {
+        for control in &app.controls {
+            assert!(
+                safe.expand(0.5).contains_rect(control.rect),
+                "{what}: {} is not in {safe:?}",
+                control.name
+            );
+        }
     }
     if open == Open::Start {
         for name in ["Borea", "Austral", "Meridian"] {
@@ -565,7 +578,7 @@ fn the_dock_keeps_its_width_with_no_section_card_on_a_duo_in_landscape() {
         let cards = &h.state().cards;
         cards.iter().find(|(n, _)| *n == id).map(|(_, r)| *r)
     };
-    let panel = card(&h, "run").expect("the Run panel");
+    let panel = card(&h, "legend").expect("the Legend panel");
     assert!((panel.width() - width).abs() < 1.0, "{panel:?}");
     assert!(panel.left() > card(&h, "rail").unwrap().right());
     // The month bar fits in the safe area, with controls of a touch size.

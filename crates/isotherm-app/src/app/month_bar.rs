@@ -14,8 +14,19 @@ pub const MONTH_BAR: &str = "month-bar";
 
 /// The id of the card of the month bar of a compact screen.
 pub const COMPACT_MONTH_BAR: &str = "compact-month-bar";
-/// The width of the name of the month on the month bar of a compact screen.
-const MONTH_LABEL: f32 = 44.0;
+/// The id of the knob of the month bar of a compact screen.
+pub const MONTH_KNOB: &str = "month-knob";
+/// The width of the name of the period on the month bar of a compact
+/// screen.
+const MONTH_LABEL: f32 = 60.0;
+/// The space at the right of the track of the compact month bar.
+const TRACK_END: f32 = 12.0;
+/// The gap before the slot of the year, in steps of the track.
+const YEAR_GAP: f32 = 0.9;
+/// The distance from the track down to the name of the slot of the year.
+const YEAR_LABEL: f32 = 17.0;
+/// The radius of the knob.
+const KNOB: f32 = 10.0;
 
 /// The width of the cell of the year.
 const YEAR_CELL: f32 = 64.0;
@@ -100,9 +111,10 @@ impl IsothermApp {
         rect
     }
 
-    /// The month bar of a compact screen in `rect`: the name of the month,
-    /// a track of the 12 months, and Annual. A tap or a drag on the track
-    /// picks a month.
+    /// The month bar of a compact screen in `rect`: the name of the period,
+    /// and a track with a slot for each month and, after a gap, a slot for
+    /// the mean of the year. A tap or a drag on the track moves the knob to
+    /// the nearest slot.
     pub(super) fn compact_month_bar(
         &mut self,
         ctx: &egui::Context,
@@ -113,6 +125,7 @@ impl IsothermApp {
         let period = self.explore.period;
         let active = explore::period_index(period);
         let mut chosen = None;
+        let mut knob_at = None;
         widgets::card(
             ctx,
             self.globe.backdrop(),
@@ -123,39 +136,48 @@ impl IsothermApp {
             |ui| {
                 let inner = rect.shrink(PAD);
                 let label = Rect::from_min_size(inner.min, vec2(MONTH_LABEL, TOUCH));
-                let year = Rect::from_min_size(
-                    pos2(inner.right() - YEAR_CELL, inner.top()),
-                    vec2(YEAR_CELL, TOUCH),
-                );
-                let line_x = year.left() - DIVIDER / 2.0;
-                let line = Rect::from_center_size(pos2(line_x, rect.center().y), vec2(1.0, 24.0));
-                ui.painter().rect_filled(line, 0.0, theme::divider());
                 let track = Rect::from_min_max(
-                    pos2(label.right() + 8.0, inner.top()),
-                    pos2(year.left() - DIVIDER - 8.0, inner.bottom()),
+                    pos2(label.right() + 4.0, inner.top()),
+                    pos2(inner.right() - TRACK_END, inner.bottom()),
                 );
-                if active < 12 {
-                    ui.painter().text(
-                        label.center(),
-                        Align2::CENTER_CENTER,
-                        explore::period_name(period),
-                        theme::body(),
-                        theme::TEXT,
-                    );
-                }
-                let x = |i: usize| track.left() + (i as f32 + 0.5) / 12.0 * track.width();
-                let y = track.center().y;
-                let rail =
-                    Rect::from_min_max(pos2(track.left(), y - 1.0), pos2(track.right(), y + 1.0));
-                ui.painter().rect_filled(rail, 1.0, theme::track());
+                let slots = Slots::new(track);
+                let name = explore::period_name(period);
+                ui.painter().text(
+                    label.center(),
+                    Align2::CENTER_CENTER,
+                    name,
+                    theme::body(),
+                    theme::TEXT,
+                );
+                let painter = ui.painter();
+                let y = slots.y;
+                let line = Rect::from_min_max(
+                    pos2(slots.x(0) - slots.step / 2.0, y - 1.0),
+                    pos2(slots.x(11) + slots.step / 2.0, y + 1.0),
+                );
+                painter.rect_filled(line, 1.0, theme::track());
                 for i in 0..12 {
-                    let tick = Rect::from_center_size(pos2(x(i), y), vec2(2.0, 8.0));
-                    ui.painter().rect_filled(tick, 1.0, theme::divider());
+                    let tick = Rect::from_center_size(pos2(slots.x(i), y), vec2(2.0, 8.0));
+                    painter.rect_filled(tick, 1.0, theme::divider());
                 }
-                if active < 12 {
-                    ui.painter()
-                        .circle_filled(pos2(x(active), y), 10.0, theme::TEXT);
-                }
+                // The slot of the year is a ring with its name below it.
+                let year = pos2(slots.x(12), y);
+                painter.circle_stroke(year, 5.0, egui::Stroke::new(1.5, theme::MUTE));
+                let color = if active == 12 {
+                    theme::TEXT
+                } else {
+                    theme::MUTE
+                };
+                painter.text(
+                    pos2(year.x, y + YEAR_LABEL),
+                    Align2::CENTER_CENTER,
+                    explore::ANNUAL,
+                    theme::font(10.0),
+                    color,
+                );
+                let knob = pos2(slots.x(active), y);
+                painter.circle_filled(knob, KNOB, theme::TEXT);
+                knob_at = Some(Rect::from_center_size(knob, vec2(2.0 * KNOB, 2.0 * KNOB)));
                 let resp = widgets::hit(
                     ui,
                     controls,
@@ -165,37 +187,58 @@ impl IsothermApp {
                     true,
                     None,
                 );
+                resp.widget_info(|| {
+                    let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Slider, true, MONTH);
+                    info.current_text_value = Some(name.to_owned());
+                    info
+                });
                 if let Some(pos) = resp.interact_pointer_pos()
                     && (resp.clicked() || resp.dragged())
                 {
-                    let at = (pos.x - track.left()) / track.width() * 12.0;
-                    chosen = Some(at.floor().clamp(0.0, 11.0) as usize);
-                }
-
-                let on = active == 12;
-                let name = explore::ANNUAL;
-                let resp = widgets::hit(ui, controls, year, name, Sense::click(), true, Some(on));
-                if on {
-                    let thumb = year.shrink(widgets::HIGHLIGHT_INSET);
-                    ui.painter()
-                        .rect_filled(thumb, theme::capsule(thumb), theme::raise());
-                }
-                widgets::fill(ui, year, &resp, false);
-                let color = if on { theme::TEXT } else { theme::MUTE };
-                ui.painter().text(
-                    year.center(),
-                    Align2::CENTER_CENTER,
-                    name,
-                    theme::font(13.0),
-                    color,
-                );
-                if resp.clicked() {
-                    chosen = Some(12);
+                    chosen = Some(slots.nearest(pos.x));
                 }
             },
         );
+        if let Some(knob) = knob_at {
+            self.cards.push((MONTH_KNOB, knob));
+        }
         if let Some(index) = chosen {
             self.explore.period = explore::period_at(index);
         }
+    }
+}
+
+/// The 13 slots of the track of the compact month bar: the 12 months, a
+/// gap, and the year.
+struct Slots {
+    left: f32,
+    step: f32,
+    y: f32,
+}
+
+impl Slots {
+    fn new(track: Rect) -> Slots {
+        let step = track.width() / (13.0 + YEAR_GAP);
+        // The track is above the middle, so the name of the year fits below
+        // its slot.
+        Slots {
+            left: track.left(),
+            step,
+            y: track.center().y - 5.0,
+        }
+    }
+
+    /// The middle of slot `i`. Slot 12 is the year.
+    fn x(&self, i: usize) -> f32 {
+        let gap = if i == 12 { YEAR_GAP } else { 0.0 };
+        self.left + (i as f32 + 0.5 + gap) * self.step
+    }
+
+    /// The slot nearest to `x`.
+    fn nearest(&self, x: f32) -> usize {
+        let far = |i: &usize| (self.x(*i) - x).abs();
+        (0..13)
+            .min_by(|a, b| far(a).total_cmp(&far(b)))
+            .unwrap_or(0)
     }
 }

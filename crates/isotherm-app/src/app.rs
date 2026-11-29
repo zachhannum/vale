@@ -17,6 +17,7 @@ use vale_shell::pad::widgets::{self, Controls, PANEL_ROW};
 use vale_sphere::{ProjectionKind, ProjectionSpec};
 
 mod capsule;
+mod compact;
 mod desktop;
 mod month_bar;
 mod new_world;
@@ -24,7 +25,6 @@ mod panels;
 mod presets_card;
 mod rail;
 mod sections;
-mod sheet;
 mod start;
 mod terrain_card;
 mod top_row;
@@ -32,11 +32,12 @@ mod view_menu;
 mod world_menu;
 
 pub use capsule::{CAPSULE_TEXT, PAUSE, PLAY, RESTART, RUN, RUN_CLIMATE};
+pub use compact::{SECTION_ROW, SHEET};
 pub use desktop::{
     DOCK_COLUMN, DOCK_TABS, DOCK_TABS_PANELS, LEGEND_CARD, SECTION_COLUMN, STATUS_BAR, TITLE_BAR,
     dock_tab,
 };
-pub use month_bar::{COMPACT_MONTH_BAR, MONTH_BAR, MONTH_BAR_HEIGHT, month_bar_width};
+pub use month_bar::{COMPACT_MONTH_BAR, MONTH_BAR, MONTH_BAR_HEIGHT, MONTH_KNOB, month_bar_width};
 pub use panels::{
     ABSORBED, CHART, DIM, ENERGY_BALANCE, GLOBAL_MEAN, HEIGHT, MARKER, NO_VALUE, OUTGOING, PLACE,
     Panel, STRIPES, first_dock, layer_control,
@@ -46,7 +47,6 @@ pub use rail::RAIL_WIDTH;
 pub use sections::{
     CARD_WIDTH, CLOSEST_APPROACH, FREE, LOCK, LOCKED, MONTH_NAMES, RAIL_GAP, TYPE, star_name,
 };
-pub use sheet::{COMPACT_LEGEND, PLANET_ROW, SHEET, SheetTab};
 pub use top_row::{DOCK, PANELS, VIEW, actions_width};
 pub use view_menu::{COASTLINE, CONTOURS, GRATICULE};
 
@@ -121,7 +121,6 @@ pub enum Pick {
     NewVale,
 }
 
-pub const PLANET: &str = "Planet";
 pub const REPLACE_HEIGHTMAP: &str = "Replace heightmap…";
 pub const SEA_LEVEL: &str = "Sea level";
 /// The heights of black and of white in an image.
@@ -177,11 +176,6 @@ pub struct IsothermApp {
     pub open_section: Option<Section>,
     /// The cells of the rail in the last frame.
     rail_cells: Vec<(Section, Rect)>,
-    /// The page of a section in the Planet tab of the bottom sheet of a
-    /// compact screen.
-    pub sheet_page: Option<Section>,
-    /// The tab of the bottom sheet of a compact screen.
-    pub sheet_tab: SheetTab,
     /// The view popover is open, below the view button at `view_anchor`.
     pub view_menu: bool,
     view_anchor: Option<Rect>,
@@ -257,10 +251,12 @@ pub struct IsothermApp {
     /// The count of the calls of `set_maps`.
     maps_generation: u64,
     pub explore: Explore,
-    /// The bottom sheet of a compact screen shows only its header.
-    pub sheet_collapsed: bool,
-    /// The distance of the drag of the sheet header, down from its start.
-    sheet_drag: Option<f32>,
+    /// The offset of the sheet of a compact screen.
+    pub sheet: vale_shell::compact::SheetState,
+    /// The places of the sheet in the last frame, if it showed.
+    shown_sheet: Option<vale_shell::compact::Detents>,
+    /// The region that the system reserves around a camera.
+    pub camera: Option<Rect>,
     /// The layer, the period, and the means generation of the overlay on
     /// the globe.
     overlay_shown: Option<(Layer, Period, u64)>,
@@ -328,8 +324,6 @@ impl IsothermApp {
             layout,
             open_section: None,
             rail_cells: Vec::new(),
-            sheet_page: None,
-            sheet_tab: SheetTab::Planet,
             view_menu: false,
             view_anchor: None,
             panels_menu: false,
@@ -364,8 +358,9 @@ impl IsothermApp {
             safe_area: None,
             headless: true,
             reduce_motion: false,
-            sheet_collapsed: false,
-            sheet_drag: None,
+            sheet: Default::default(),
+            shown_sheet: None,
+            camera: None,
             maps: None,
             maps_generation: 0,
             explore: Explore::default(),
@@ -612,15 +607,11 @@ impl IsothermApp {
         app.files = files;
         app.state_dir = state.map(Path::to_path_buf);
         app.open_section = args.section;
-        app.sheet_page = app.open_section.filter(|_| args.size.0 < 600.0);
         if let Some(panel) = args.panel {
             app.open_panel(panel);
         }
-        // A section on a compact screen shows its page in the Planet tab.
-        if app.sheet_page.is_some() {
-            app.sheet_tab = SheetTab::Planet;
-        }
-        app.sheet_collapsed = args.sheet_detent == crate::cli::SheetDetent::Title;
+        app.sheet.offset = args.sheet_detent.offset();
+        app.camera = args.camera_region;
         app.globe.world_view = args.view;
         app.globe.flat.set_spec(args.flat_spec());
         app.safe_area = args.safe_area;
@@ -853,7 +844,6 @@ impl IsothermApp {
         self.globe.view = GlobeView::centered(crate::globe::START.0, crate::globe::START.1);
         self.screen = Screen::World;
         self.open_section = None;
-        self.sheet_page = None;
         let has_picture = self.run.borrow().path.as_ref().is_some_and(|db| {
             isotherm_store::summary(db).is_ok_and(|summary| summary.thumbnail.is_some())
         });

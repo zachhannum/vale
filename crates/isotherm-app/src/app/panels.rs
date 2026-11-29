@@ -1,9 +1,10 @@
 //! The dock of the pad layout with the panels Legend, Layers, Point, and
-//! Run, and the Panels menu. The compact sheet and the desktop column use
-//! the same panel bodies.
+//! Run, and the Panels menu. The sheet of a compact screen and the desktop
+//! column use the same panel bodies.
 
 use eframe::egui::{self, Align2, Rect, Sense, pos2, vec2};
 use eframe::egui_wgpu::wgpu;
+use vale_shell::compact::{SheetHost, SheetState};
 use vale_shell::dock::menu::{self, Pick, Place, Tile, TileGroup};
 use vale_shell::dock::{self, Dock, DockArea, DockHost, DockUi, Head};
 use vale_shell::pad::icons::Icon;
@@ -85,7 +86,8 @@ const DIM_ALPHA: u8 = 110;
 const MARKER_RADIUS: f32 = 10.0;
 
 /// The dock of the first start: each panel in its own pane, in order, with
-/// the Legend open and the others folded to their headers.
+/// the Legend open and the others folded to their headers. The sheet of a
+/// compact screen shows the Legend.
 pub fn first_dock() -> Dock<Panel> {
     let mut dock = Dock::new();
     for panel in Panel::ALL {
@@ -94,6 +96,7 @@ pub fn first_dock() -> Dock<Panel> {
     for pane in dock.panes.iter_mut().skip(1) {
         pane.folded = true;
     }
+    dock.show_in_sheet(Panel::Legend);
     dock
 }
 
@@ -182,21 +185,26 @@ impl DockHost for IsothermApp {
     }
 }
 
+impl SheetHost for IsothermApp {
+    fn sheet_state(&mut self) -> &mut SheetState {
+        &mut self.sheet
+    }
+}
+
 impl IsothermApp {
     /// Shows a panel in the dock, and the dock. On the desktop, the
     /// legend is a card, and another panel gets its tab. On a compact
-    /// screen, the panel shows in the bottom sheet.
+    /// screen, the panel shows in the sheet, and a sheet that showed
+    /// another panel opens at its half height.
     pub fn open_panel(&mut self, panel: Panel) {
+        if self.dock.sheet_panel() != Some(panel) {
+            self.sheet.offset = 0.0;
+        }
         self.dock.open(panel);
         if panel != Panel::Legend {
             self.dock_tab = panel;
         }
         self.dock_open = true;
-        // The bottom sheet of a compact screen shows the panel as its tab.
-        if let Some(tab) = super::SheetTab::of(panel) {
-            self.sheet_tab = tab;
-            self.sheet_collapsed = false;
-        }
     }
 
     /// Puts back the dock of the first start.
@@ -251,17 +259,46 @@ impl IsothermApp {
         let band_right = screen.right() - safe.right();
         let size = vec2(menu::WIDTH + band_right, menu::height(&groups));
         let rect = Rect::from_min_size(pos2(screen.right() - size.x, top), size);
+        let bands = (safe.left() - screen.left(), band_right);
+        self.panels_menu_at(ctx, controls, screen, bands, rect);
+    }
+
+    /// The height of the Panels menu.
+    pub(super) fn panels_menu_height(&self) -> f32 {
+        menu::height(&self.tile_groups())
+    }
+
+    /// The Panels menu in `rect`. `bands`: the bands of the system at the
+    /// left and the right edge. On a compact screen, a tile shows its panel
+    /// in the sheet, and a tile of the panel of the sheet closes it.
+    pub(super) fn panels_menu_at(
+        &mut self,
+        ctx: &egui::Context,
+        controls: &mut Controls,
+        screen: Rect,
+        bands: (f32, f32),
+        rect: Rect,
+    ) {
+        let groups = self.tile_groups();
         self.cards.push(("panels-menu", rect));
         let place = Place {
             rect,
             screen,
-            band_left: safe.left() - screen.left(),
-            band_right,
+            band_left: bands.0,
+            band_right: bands.1,
             button: controls.iter().find(|c| c.name == PANELS).map(|c| c.rect),
         };
         let collapsed = !self.dock_open;
+        let compact = self.is_compact(ctx);
         let pick = menu::show(ctx, controls, self.globe.backdrop(), &place, &groups);
         match pick {
+            Some(Pick::Tile(tile)) if compact => {
+                if self.dock.sheet_panel() == Some(tile.entry) {
+                    self.dock.close(tile.entry);
+                } else {
+                    self.open_panel(tile.entry);
+                }
+            }
             Some(Pick::Tile(tile)) => {
                 // A tile of an open panel of a hidden dock shows the panel.
                 if collapsed && tile.open {

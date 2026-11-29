@@ -164,9 +164,10 @@ fn the_flat_view_draws_the_world() {
     assert!(blue(sea) > blue(land) + 40, "sea {sea:?}, land {land:?}");
 }
 
-/// Saves a picture of the world with no card and with the card or the
-/// page of each section in the desktop, iPad, and iPhone layouts to
-/// `target/isotherm` when `VALE_SCREENSHOTS` is set.
+/// Saves a picture of the world with no card and with the card of each
+/// section in the desktop, iPad, and iPhone layouts to `target/isotherm`
+/// when `VALE_SCREENSHOTS` is set. The iPhone has no panel open, so the
+/// cells are in the row card.
 #[test]
 #[ignore = "gpu"]
 fn manual_screenshots_of_each_section() {
@@ -186,10 +187,9 @@ fn manual_screenshots_of_each_section() {
         for section in std::iter::once(None).chain(sections.map(Some)) {
             let mut app = IsothermApp::sample(layout).unwrap();
             if name == "phone" {
-                app.sheet_page = section;
-            } else {
-                app.open_section = section;
+                app.dock.close_all();
             }
+            app.open_section = section;
             app.safe_area = safe_area;
             let mut harness = gpu_harness_with(size, app);
             harness.run_steps(4);
@@ -383,38 +383,56 @@ fn manual_screenshots_of_each_panel() {
     }
 }
 
-/// Saves a picture of each tab of the bottom sheet in the iPhone layout,
-/// with a result and a point, and of the collapsed sheet, to
-/// `target/isotherm` when `VALE_SCREENSHOTS` is set. The pages of the
-/// sections are in `manual_screenshots_of_each_section`.
+/// Saves a picture of each panel in the sheet of the iPhone layout, with a
+/// result and a point, of the sheet at its title row and at its full
+/// height, and of the outer screen of iPhone Duo with the Layers panel and
+/// with the Air card, to `target/isotherm` when `VALE_SCREENSHOTS` is set.
+/// The cards of the sections are in `manual_screenshots_of_each_section`.
 #[test]
 #[ignore = "gpu"]
-fn manual_screenshots_of_each_sheet_tab() {
-    use isotherm_app::app::SheetTab;
-    let phone = egui::SafeAreaInsets(egui::epaint::MarginF32 {
-        left: 0.0,
-        right: 0.0,
-        top: 59.0,
-        bottom: 34.0,
-    });
-    let shots = SheetTab::ALL
-        .into_iter()
-        .map(|tab| (tab, false))
-        .chain(std::iter::once((SheetTab::Point, true)));
-    for (tab, collapsed) in shots {
+fn manual_screenshots_of_each_sheet_panel() {
+    use isotherm_app::app::Panel;
+    let inset = |top: f32, right: f32| {
+        egui::SafeAreaInsets(egui::epaint::MarginF32 {
+            left: 0.0,
+            right,
+            top,
+            bottom: 34.0,
+        })
+    };
+    let panels = Panel::ALL.into_iter().map(|panel| (panel, 0.0, ""));
+    let detents = [
+        (Panel::Point, f32::INFINITY, "-title"),
+        (Panel::Layers, f32::NEG_INFINITY, "-full"),
+    ];
+    for (panel, offset, detent) in panels.chain(detents) {
         let mut app = explore_app(WorldView::Globe, false);
-        app.layout = Layout::Pad;
-        app.safe_area = Some(phone);
+        app.safe_area = Some(inset(59.0, 0.0));
         app.explore.pin = Some(lonlat_to_dir(10.0, 20.0));
-        app.sheet_tab = tab;
-        app.sheet_collapsed = collapsed;
+        app.open_panel(panel);
+        app.sheet.offset = offset;
         let mut harness = gpu_harness_with((393.0, 852.0), app);
         harness.run_steps(30);
         harness.render().unwrap();
         harness.step();
-        let name = if collapsed { "collapsed" } else { tab.name() };
-        let file = format!("phone-sheet-{}", name.to_lowercase());
+        let file = format!("phone-sheet-{}{detent}", panel.name().to_lowercase());
         screenshot::save(&mut harness, &file);
+    }
+    for section in [None, Some(Section::Air)] {
+        let mut app = explore_app(WorldView::Globe, false);
+        app.safe_area = Some(inset(0.0, 84.0));
+        app.camera = Some(egui::Rect::from_min_size(
+            egui::pos2(409.0, 9.0),
+            egui::vec2(30.0, 30.0),
+        ));
+        app.open_panel(Panel::Layers);
+        app.open_section = section;
+        let mut harness = gpu_harness_with((466.0, 678.0), app);
+        harness.run_steps(30);
+        harness.render().unwrap();
+        harness.step();
+        let part = section.map_or("layers", Section::name).to_lowercase();
+        screenshot::save(&mut harness, &format!("duo-outer-{part}"));
     }
 }
 

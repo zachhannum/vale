@@ -183,7 +183,8 @@ impl IsothermApp {
         }
     }
 
-    /// The world menu below its button.
+    /// The world menu below its button. On a compact screen, its first
+    /// row opens the start screen.
     pub(super) fn world_menu_list(
         &mut self,
         ctx: &egui::Context,
@@ -193,11 +194,16 @@ impl IsothermApp {
         let Some(button) = self.world_menu.open else {
             return;
         };
-        let Some(path) = self.doc.path.clone().filter(|_| self.doc.file.is_some()) else {
+        let compact = self.is_compact(ctx);
+        let path = self.doc.path.clone().filter(|_| self.doc.file.is_some());
+        if path.is_none() && !compact {
             self.world_menu.open = None;
             return;
+        }
+        let items: &[&str] = match compact {
+            true => &[WORLDS, EXPORT, RENAME, DUPLICATE, FILE_INFO],
+            false => &[EXPORT, RENAME, DUPLICATE, FILE_INFO],
         };
-        let items = [EXPORT, RENAME, DUPLICATE, FILE_INFO];
         let size = vec2(
             MENU_WIDTH,
             2.0 * widgets::menu_inset().y + items.len() as f32 * PANEL_ROW,
@@ -215,9 +221,9 @@ impl IsothermApp {
         let mut chosen = None;
         let backdrop = widgets::backdrop(ctx);
         widgets::menu_card(ctx, backdrop, "world-menu", rect, origin, |ui| {
-            for item in items {
+            for &item in items {
                 // Export is not ready yet.
-                let enabled = item != EXPORT;
+                let enabled = item == WORLDS || (item != EXPORT && path.is_some());
                 if widgets::text_row(ui, controls, item, 0.0, false, enabled).clicked() {
                     chosen = Some(item);
                 }
@@ -225,17 +231,18 @@ impl IsothermApp {
         });
         let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("world-menu"));
         ctx.move_to_top(layer);
-        match chosen {
-            Some(RENAME) => {
+        match (chosen, path) {
+            (Some(WORLDS), _) => self.screen = Screen::Start,
+            (Some(RENAME), Some(path)) => {
                 let name = self.doc.world.name.clone();
                 self.start.ask(Dialog::Rename { path, name });
             }
-            Some(DUPLICATE) => {
+            (Some(DUPLICATE), Some(path)) => {
                 if let Some(copy) = self.duplicate_world(&path) {
                     self.open_world(&copy);
                 }
             }
-            Some(FILE_INFO) => self.world_menu.info = true,
+            (Some(FILE_INFO), _) => self.world_menu.info = true,
             _ => {}
         }
         if chosen.is_some() {
