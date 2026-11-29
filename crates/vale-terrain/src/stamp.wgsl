@@ -1587,7 +1587,7 @@ fn abyssal_level(at: RidgePoint, p: vec3<f32>, old: f32) -> f32 {
     let across = at.across * km;
     let area = patch_of(patch_noise(p));
     let height = ridge_hills(ridge.seed, 0, 0u, along, across, area)
-        + ridge_texture(0, 0u, along, across, area.x)
+        + ridge_texture(ridge.seed, 0, 0u, along, across, area.x)
         - ridge.hill_mean * area.x * area.y;
     let change = height * ridge.level * weight;
     return clamp(old + floor(change + 0.5), 0.0, 65535.0);
@@ -2391,12 +2391,12 @@ fn ridge_hills(base: u32, band_group: i32, side: u32, along_in: f32, across_fit:
     return sum * (1.0 + fine_grain * grain.x);
 }
 
-// `RidgePlan::texture`.
-fn ridge_texture(band_group: i32, side: u32, along_in: f32, across_in: f32, scale: f32) -> f32 {
+// `RidgePlan::texture`, with the seed `base`.
+fn ridge_texture(base: u32, band_group: i32, side: u32, along_in: f32, across_in: f32, scale: f32) -> f32 {
     let grow = sqrt(ridge.fit);
     let along = along_in / grow;
     let across = across_in / grow;
-    let seed = ridge.seed ^ SALT_GABOR ^ (bitcast<u32>(band_group) * 0x9e3779b9u);
+    let seed = base ^ SALT_GABOR ^ (bitcast<u32>(band_group) * 0x9e3779b9u);
     let s = ridge.hill_scale;
     let cell = GABOR_CELL * s;
     let x = across / cell;
@@ -2614,7 +2614,7 @@ fn ridge_crest_segment(at: RidgeTexel, k: i32, lower: f32, upper: f32) -> vec3<f
     let hills = grow * grown * ridge_hills(ridge.seed, 0, hill_side, line_along, hill_across, area);
     let held = ridge.hill_mean * local * grow * grown;
     let fill = max(2.0 * SEDIMENT_RATE * tau - HILL_LOW * held, 0.0);
-    let texture = ridge_texture(0, hill_side, line_along, hill_across, area.x);
+    let texture = ridge_texture(ridge.seed, 0, hill_side, line_along, hill_across, area.x);
     let buried = ridge.hill_height / max(ridge.hill_height + fill, 1e-9);
     let blocks = pond(hills, fill) - (pond(held, fill) - held)
         + grow * grown * (texture + at.bumps * area.x * ridge_mix(1.0, BUMP_OLD, smooth_between(0.0, BUMP_MYR, tau))) * buried
@@ -2989,8 +2989,12 @@ const TRENCH_BACK_VALLEY_M = 400.0;
 const TRENCH_BACK_VALLEY_KM = 10.0;
 const TRENCH_BACK_VALLEY_VARY = 0.5;
 const TRENCH_BACK_VALLEY_VARY_KM = 60.0;
-const TRENCH_BACK_HILL_FROM_KM = 10.0;
-const TRENCH_BACK_HILL_DENSITY = 0.8;
+const TRENCH_BACK_HILL_FROM_KM = 4.0;
+const TRENCH_BACK_HILL_DENSITY = 1.0;
+const TRENCH_BACK_HILL_SHORT = 1.7;
+const TRENCH_BACK_WARP_KM = vec2<f32>(6.0, 10.0);
+const TRENCH_BACK_WARP_SIZE_KM = vec2<f32>(40.0, 16.0);
+const SALT_TRENCH_BACK_WARP = 0x62777270u;
 const SALT_TRENCH_ARC = 0x61726373u;
 const SALT_TRENCH_BACK = 0x6261636bu;
 const SALT_TRENCH_ARC_FIELD = 0x61726366u;
@@ -3523,7 +3527,14 @@ fn trench_back_arc(u_km: f32, y: f32, amp: f32) -> vec2<f32> {
         * bump(d / TRENCH_BACK_VALLEY_KM);
     let side = select(0u, 1u, off > 0.0);
     let area = vec2<f32>(1.0, TRENCH_BACK_HILL_DENSITY);
-    let hills = ridge_hills(seed, 0, side, u_km, d, area) - TRENCH_BACK_HILL_DENSITY * ridge.hill_mean;
+    let warp_at = vec2<f32>(u_km / TRENCH_BACK_WARP_SIZE_KM.x, off / TRENCH_BACK_WARP_SIZE_KM.y);
+    let warp_seed = seed ^ SALT_TRENCH_BACK_WARP;
+    let across = max(d + TRENCH_BACK_WARP_KM.x * trench_noise2(warp_at.x, warp_at.y, 0u, warp_seed), 0.0);
+    let along = (u_km + TRENCH_BACK_WARP_KM.y * trench_noise2(warp_at.x, warp_at.y, 1u, warp_seed))
+        * TRENCH_BACK_HILL_SHORT;
+    let hills = ridge_hills(seed, 0, side, along, across, area)
+        - TRENCH_BACK_HILL_DENSITY * ridge.hill_mean
+        + ridge_texture(seed, 0, side, along, across, 1.0);
     let hills_m = 1000.0 * hills * smooth_between(0.0, TRENCH_BACK_HILL_FROM_KM, d);
     let age = d / (0.5 * TRENCH_BACK_RATE_MM);
     let depth = ridge_depth(age) + TRENCH_BACK_DEEPER_M + valley - hills_m;
