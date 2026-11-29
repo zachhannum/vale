@@ -24,7 +24,7 @@ fn steps(app: &IsothermApp) -> u64 {
 fn a_saved_run_continues_when_the_world_opens_again() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("world.gpkg");
-    WorldFile::create(&path, &World::flat("Resume", Planet::earth(), 16)).unwrap();
+    WorldFile::create(&path, &World::flat("Resume", Planet::earth(), 16), "").unwrap();
 
     let mut h = harness_with((1194.0, 834.0), app(&path));
     h.state_mut().toggle_run();
@@ -66,7 +66,7 @@ fn a_saved_run_continues_when_the_world_opens_again() {
 fn run_years_saves_the_run_and_gives_the_yearly_means() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("world.gpkg");
-    WorldFile::create(&path, &World::flat("Years", Planet::earth(), 16)).unwrap();
+    WorldFile::create(&path, &World::flat("Years", Planet::earth(), 16), "").unwrap();
     let mut app = app(&path);
     let text = app.run_years(1, 8).unwrap();
     assert!(text.starts_with("year 1: global mean "), "{text}");
@@ -80,7 +80,7 @@ fn run_years_saves_the_run_and_gives_the_yearly_means() {
 fn a_change_of_the_sea_level_deletes_the_run() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("world.gpkg");
-    WorldFile::create(&path, &World::flat("Sea", Planet::earth(), 16)).unwrap();
+    WorldFile::create(&path, &World::flat("Sea", Planet::earth(), 16), "").unwrap();
     let mut app = app(&path);
     app.run_years(1, 8).unwrap();
     app.doc.world.terrain.sea_level_m = 100.0;
@@ -100,7 +100,7 @@ fn the_app_opens_the_last_world_at_its_last_view() {
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("world.gpkg");
-    WorldFile::create(&path, &World::flat("Last", Planet::earth(), 16)).unwrap();
+    WorldFile::create(&path, &World::flat("Last", Planet::earth(), 16), "").unwrap();
     let mut first = app(&path);
     first.state_dir = Some(dir.path().to_path_buf());
     first.workspace = Workspace::Planet;

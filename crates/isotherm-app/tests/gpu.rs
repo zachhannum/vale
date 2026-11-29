@@ -401,7 +401,7 @@ fn start_app(dir: &std::path::Path, layout: Layout) -> IsothermApp {
         let picture =
             isotherm_app::thumbnail::render(&world.terrain, &view, isotherm_app::thumbnail::SIZE);
         let path = folder.join(format!("{name}.gpkg"));
-        let mut file = isotherm_store::WorldFile::create(&path, &world).unwrap();
+        let mut file = isotherm_store::WorldFile::create(&path, &world, "").unwrap();
         file.set_thumbnail(&picture).unwrap();
         if run == RunStatus::Paused {
             let mut sim = isotherm_app::sim::Simulation::new(&world, 8, false);

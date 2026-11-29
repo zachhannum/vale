@@ -262,7 +262,7 @@ fn the_sample_world_makes_an_earth_world_while_a_world_is_open() {
     std::fs::create_dir_all(&local).unwrap();
     let borea = local.join("Borea.gpkg");
     let world = isotherm_world::World::flat("Borea", isotherm_world::Planet::earth(), 16);
-    isotherm_store::WorldFile::create(&borea, &world).unwrap();
+    isotherm_store::WorldFile::create(&borea, &world, "").unwrap();
     let mut h = start(dir.path(), Layout::Pad, PAD, false);
     h.state_mut().open_world(&borea);
     h.state_mut().workspace = Workspace::Worlds;
@@ -359,7 +359,7 @@ fn a_world_file_of_a_newer_isotherm_names_the_newer_version() {
     std::fs::create_dir_all(&local).unwrap();
     let path = local.join("Naos.gpkg");
     let world = isotherm_world::World::flat("Naos", isotherm_world::Planet::earth(), 16);
-    isotherm_store::WorldFile::create(&path, &world).unwrap();
+    isotherm_store::WorldFile::create(&path, &world, "").unwrap();
     set_format_version(&path, "isotherm_meta", isotherm_store::FORMAT_VERSION + 1);
     let mut h = start(dir.path(), Layout::Pad, PAD, false);
     h.state_mut().open_world(&path);

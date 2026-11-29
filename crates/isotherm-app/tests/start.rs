@@ -24,7 +24,7 @@ const DESKTOP: (f32, f32) = (1440.0, 900.0);
 fn create(dir: &Path, name: &str) -> PathBuf {
     let path = dir.join(format!("{name}.gpkg"));
     let world = isotherm_world::World::flat(name, Planet::earth(), 16);
-    isotherm_store::WorldFile::create(&path, &world).unwrap();
+    isotherm_store::WorldFile::create(&path, &world, "").unwrap();
     path
 }
 
@@ -33,9 +33,11 @@ fn create(dir: &Path, name: &str) -> PathBuf {
 fn create_paused(dir: &Path, name: &str) -> PathBuf {
     let path = dir.join(format!("{name}.gpkg"));
     let world = isotherm_world::World::flat(name, Planet::earth(), 16);
-    let mut file = isotherm_store::WorldFile::create(&path, &world).unwrap();
+    let mut file = isotherm_store::WorldFile::create(&path, &world, "").unwrap();
     let mut sim = isotherm_app::sim::Simulation::new(&world, 8, false);
-    file.save_run(&sim.snapshot().unwrap()).unwrap();
+    let mut state = sim.snapshot().unwrap();
+    state.settings_key = file.settings_key(8).unwrap();
+    file.save_run(&state).unwrap();
     path
 }
 
@@ -382,7 +384,7 @@ fn the_picture_of_the_open_world_follows_the_globe_on_the_start_screen() {
     let path = dir.path().join("A.gpkg");
     let mut world = isotherm_app::document::Document::sample().unwrap().world;
     world.name = "A".into();
-    isotherm_store::WorldFile::create(&path, &world).unwrap();
+    isotherm_store::WorldFile::create(&path, &world, "").unwrap();
     let mut h = start(dir.path());
     h.get_by_label(&open_name("A")).click();
     h.run_steps(3);

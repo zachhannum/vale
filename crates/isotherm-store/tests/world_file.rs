@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use isotherm_sim::RunEnd;
 use isotherm_store::{
     FORMAT_VERSION, Restored, RunStatus, StoreError, Summary, Thumbnail, WorldFile, summary,
 };
@@ -78,7 +79,7 @@ fn reopen(path: &Path) -> (WorldFile, World) {
 fn a_world_round_trips() {
     let dir = tempfile::tempdir().unwrap();
     let original = world();
-    WorldFile::create(path(&dir), &original).unwrap();
+    WorldFile::create(path(&dir), &original, "").unwrap();
     let (file, opened) = reopen(&path(&dir));
     assert_eq!(opened.name, "Tethys");
     assert_eq!(opened.planet, original.planet);
@@ -91,9 +92,9 @@ fn a_world_round_trips() {
 #[test]
 fn create_refuses_a_path_that_exists() {
     let dir = tempfile::tempdir().unwrap();
-    WorldFile::create(path(&dir), &world()).unwrap();
+    WorldFile::create(path(&dir), &world(), "").unwrap();
     assert!(matches!(
-        WorldFile::create(path(&dir), &world()),
+        WorldFile::create(path(&dir), &world(), ""),
         Err(StoreError::Io(_))
     ));
 }
@@ -101,7 +102,7 @@ fn create_refuses_a_path_that_exists() {
 #[test]
 fn sea_level_undo_and_redo_also_after_a_reopen() {
     let dir = tempfile::tempdir().unwrap();
-    let mut file = WorldFile::create(path(&dir), &world()).unwrap();
+    let mut file = WorldFile::create(path(&dir), &world(), "").unwrap();
     file.set_sea_level(-99.0, 250.0).unwrap();
     file.set_sea_level(250.0, 400.0).unwrap();
     drop(file);
@@ -132,7 +133,7 @@ fn sea_level_undo_and_redo_also_after_a_reopen() {
 #[test]
 fn a_new_step_drops_the_redo_steps() {
     let dir = tempfile::tempdir().unwrap();
-    let mut file = WorldFile::create(path(&dir), &world()).unwrap();
+    let mut file = WorldFile::create(path(&dir), &world(), "").unwrap();
     file.set_sea_level(-99.0, 10.0).unwrap();
     file.undo().unwrap();
     assert!(file.can_redo());
@@ -146,9 +147,9 @@ fn a_new_step_drops_the_redo_steps() {
 fn replace_terrain_then_undo_restores_the_old_tiles_and_range() {
     let dir = tempfile::tempdir().unwrap();
     let original = world();
-    let mut file = WorldFile::create(path(&dir), &original).unwrap();
+    let mut file = WorldFile::create(path(&dir), &original, "").unwrap();
     let new = terrain(7, 100.0, 4100.0);
-    file.replace_terrain(&new).unwrap();
+    file.replace_terrain(&new, "").unwrap();
     drop(file);
 
     let (mut file, opened) = reopen(&path(&dir));
@@ -172,7 +173,7 @@ fn replace_terrain_then_undo_restores_the_old_tiles_and_range() {
 #[test]
 fn save_planet_then_undo() {
     let dir = tempfile::tempdir().unwrap();
-    let mut file = WorldFile::create(path(&dir), &world()).unwrap();
+    let mut file = WorldFile::create(path(&dir), &world(), "").unwrap();
     file.save_planet(&Planet::earth()).unwrap();
     assert_eq!(reopen(&path(&dir)).1.planet, Planet::earth());
     let Some(Restored::Planet(old)) = file.undo().unwrap() else {
@@ -189,7 +190,7 @@ fn save_planet_then_undo() {
 #[test]
 fn the_undo_log_keeps_at_most_the_step_limit() {
     let dir = tempfile::tempdir().unwrap();
-    let mut file = WorldFile::create(path(&dir), &world()).unwrap();
+    let mut file = WorldFile::create(path(&dir), &world(), "").unwrap();
     for i in 0..isotherm_store::UNDO_STEPS + 5 {
         file.set_sea_level(i as f64, i as f64 + 1.0).unwrap();
     }
@@ -203,7 +204,7 @@ fn the_undo_log_keeps_at_most_the_step_limit() {
 #[test]
 fn a_newer_format_version_is_refused() {
     let dir = tempfile::tempdir().unwrap();
-    WorldFile::create(path(&dir), &world()).unwrap();
+    WorldFile::create(path(&dir), &world(), "").unwrap();
     let conn = Connection::open(path(&dir)).unwrap();
     conn.execute(
         "UPDATE isotherm_meta SET value = ?1 WHERE key = 'format_version'",
@@ -222,7 +223,7 @@ fn a_newer_format_version_is_refused() {
 #[test]
 fn a_new_file_has_the_current_format_version() {
     let dir = tempfile::tempdir().unwrap();
-    WorldFile::create(path(&dir), &world()).unwrap();
+    WorldFile::create(path(&dir), &world(), "").unwrap();
     let conn = Connection::open(path(&dir)).unwrap();
     let version: String = conn
         .query_row(
@@ -273,7 +274,7 @@ fn a_file_that_is_not_a_world_is_refused() {
 #[test]
 fn the_file_is_a_geopackage() {
     let dir = tempfile::tempdir().unwrap();
-    WorldFile::create(path(&dir), &world()).unwrap();
+    WorldFile::create(path(&dir), &world(), "").unwrap();
     let conn = Connection::open(path(&dir)).unwrap();
     let id: i64 = conn
         .query_row("PRAGMA application_id", [], |r| r.get(0))
@@ -342,6 +343,11 @@ fn make_v3(path: &Path) {
                period INTEGER NOT NULL CHECK (period BETWEEN 0 AND 11),
                data BLOB NOT NULL,
                PRIMARY KEY (output, period));
+             ALTER TABLE isotherm_terrain DROP COLUMN revision;
+             ALTER TABLE isotherm_terrain DROP COLUMN source;
+             ALTER TABLE isotherm_undo_terrain DROP COLUMN revision;
+             ALTER TABLE isotherm_undo_terrain DROP COLUMN source;
+             DELETE FROM isotherm_meta WHERE key = 'terrain_revision_next';
              UPDATE isotherm_meta SET value = '3' WHERE key = 'format_version';",
         )
         .unwrap();
@@ -377,7 +383,7 @@ fn file_version(path: &Path) -> String {
 fn a_version_2_file_opens_with_the_world_and_no_thumbnail() {
     let dir = tempfile::tempdir().unwrap();
     let original = world();
-    let mut file = WorldFile::create(path(&dir), &original).unwrap();
+    let mut file = WorldFile::create(path(&dir), &original, "").unwrap();
     file.set_sea_level(-99.0, 250.0).unwrap();
     drop(file);
     make_v2(&path(&dir));
@@ -408,7 +414,7 @@ fn a_version_2_file_opens_with_the_world_and_no_thumbnail() {
 #[test]
 fn set_thumbnail_then_summary_round_trips() {
     let dir = tempfile::tempdir().unwrap();
-    let mut file = WorldFile::create(path(&dir), &world()).unwrap();
+    let mut file = WorldFile::create(path(&dir), &world(), "").unwrap();
     assert_eq!(
         summary(path(&dir)).unwrap(),
         Summary {
@@ -435,7 +441,7 @@ fn set_thumbnail_then_summary_round_trips() {
 #[test]
 fn summary_does_not_change_an_old_file() {
     let dir = tempfile::tempdir().unwrap();
-    WorldFile::create(path(&dir), &world()).unwrap();
+    WorldFile::create(path(&dir), &world(), "").unwrap();
     make_v2(&path(&dir));
     let before = std::fs::read(path(&dir)).unwrap();
     let read = summary(path(&dir)).unwrap();
@@ -483,7 +489,7 @@ fn summary_of_a_file_that_is_not_a_world_is_refused() {
 #[test]
 fn summary_of_a_newer_file_is_refused() {
     let dir = tempfile::tempdir().unwrap();
-    WorldFile::create(path(&dir), &world()).unwrap();
+    WorldFile::create(path(&dir), &world(), "").unwrap();
     Connection::open(path(&dir))
         .unwrap()
         .execute(
@@ -500,7 +506,7 @@ fn summary_of_a_newer_file_is_refused() {
 #[test]
 fn set_name_then_open_and_summary_give_the_new_name() {
     let dir = tempfile::tempdir().unwrap();
-    let mut file = WorldFile::create(path(&dir), &world()).unwrap();
+    let mut file = WorldFile::create(path(&dir), &world(), "").unwrap();
     file.set_name("Nereid").unwrap();
     assert!(!file.can_undo());
     drop(file);
@@ -512,19 +518,102 @@ fn set_name_then_open_and_summary_give_the_new_name() {
 fn summary_gives_the_run_status() {
     let dir = tempfile::tempdir().unwrap();
     let world = world();
-    let mut file = WorldFile::create(path(&dir), &world).unwrap();
+    let mut file = WorldFile::create(path(&dir), &world, "").unwrap();
     let run = || summary(path(&dir)).unwrap().run;
     assert_eq!(run(), RunStatus::None);
     let mut model = isotherm_sim::Model::new(&world, 4);
+    model.set_settings_key(file.settings_key(4).unwrap());
     model.run(3);
     let state = model.snapshot();
 
     file.save_run(&state).unwrap();
     assert_eq!(run(), RunStatus::Paused);
+    assert_eq!(file.run_status().unwrap(), RunStatus::Paused);
+    let mut planet = world.planet.clone();
+    planet.atmosphere.co2_ppm = 560.0;
+    file.save_planet(&planet).unwrap();
+    assert_eq!(run(), RunStatus::OutOfDate);
+    file.undo().unwrap();
+    assert_eq!(run(), RunStatus::Paused);
+    file.set_sea_level(world.terrain.sea_level_m, 100.0)
+        .unwrap();
+    assert_eq!(run(), RunStatus::OutOfDate);
+    file.undo().unwrap();
+    assert_eq!(run(), RunStatus::Paused);
+
+    for (end, status) in [
+        (RunEnd::Stable, RunStatus::Stable),
+        (RunEnd::Failed, RunStatus::Failed),
+    ] {
+        let ended = isotherm_sim::RunState {
+            end: Some(end),
+            ..state.clone()
+        };
+        file.save_run(&ended).unwrap();
+        assert_eq!(run(), status);
+        file.redo().unwrap();
+        assert_eq!(run(), RunStatus::OutOfDate);
+        file.undo().unwrap();
+    }
+
     file.clear_run().unwrap();
     assert_eq!(run(), RunStatus::None);
+}
 
-    file.save_run(&state).unwrap();
-    file.set_sea_level(-99.0, 100.0).unwrap();
-    assert_eq!(run(), RunStatus::None);
+#[test]
+fn each_new_terrain_gets_a_revision_and_undo_brings_it_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut file = WorldFile::create(path(&dir), &world(), "earth.png").unwrap();
+    assert_eq!(file.terrain_revision().unwrap(), 1);
+    assert_eq!(file.terrain_source().unwrap(), "earth.png");
+    file.replace_terrain(&terrain(2, -100.0, 100.0), "mars.tif")
+        .unwrap();
+    assert_eq!(file.terrain_revision().unwrap(), 2);
+    assert_eq!(file.terrain_source().unwrap(), "mars.tif");
+    file.undo().unwrap();
+    assert_eq!(file.terrain_revision().unwrap(), 1);
+    assert_eq!(file.terrain_source().unwrap(), "earth.png");
+    file.redo().unwrap();
+    assert_eq!(file.terrain_revision().unwrap(), 2);
+    file.undo().unwrap();
+    // A new terrain after an undo gets a revision that no terrain had.
+    file.replace_terrain(&terrain(3, -100.0, 100.0), "venus.png")
+        .unwrap();
+    assert_eq!(file.terrain_revision().unwrap(), 3);
+    drop(file);
+    let (file, _) = reopen(&path(&dir));
+    assert_eq!(file.terrain_revision().unwrap(), 3);
+    assert_eq!(file.terrain_source().unwrap(), "venus.png");
+}
+
+#[test]
+fn a_version_3_file_migrates_with_distinct_revisions() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = world();
+    let mut file = WorldFile::create(path(&dir), &original, "").unwrap();
+    file.replace_terrain(&terrain(2, -100.0, 100.0), "")
+        .unwrap();
+    file.replace_terrain(&terrain(3, -100.0, 100.0), "")
+        .unwrap();
+    drop(file);
+    make_v3(&path(&dir));
+    assert_eq!(file_version(&path(&dir)), "3");
+    assert_eq!(summary(path(&dir)).unwrap().run, RunStatus::None);
+
+    let (mut file, opened) = reopen(&path(&dir));
+    assert_eq!(file_version(&path(&dir)), FORMAT_VERSION.to_string());
+    assert_same_terrain(&opened.terrain, &terrain(3, -100.0, 100.0));
+    assert_eq!(file.load_run().unwrap(), None);
+    let mut seen = vec![file.terrain_revision().unwrap()];
+    while file.undo().unwrap().is_some() {
+        seen.push(file.terrain_revision().unwrap());
+    }
+    file.replace_terrain(&terrain(4, -100.0, 100.0), "")
+        .unwrap();
+    seen.push(file.terrain_revision().unwrap());
+    let mut distinct = seen.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert_eq!(distinct.len(), seen.len(), "{seen:?}");
+    assert_eq!(file.terrain_source().unwrap(), "");
 }

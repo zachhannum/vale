@@ -22,7 +22,7 @@ const TALL: (f32, f32) = (1440.0, 1200.0);
 /// The app with a new world file in `dir`, in the desktop layout.
 fn app_with_file(dir: &std::path::Path, workspace: Workspace) -> IsothermApp {
     let path = dir.join("world.gpkg");
-    WorldFile::create(&path, &World::flat("Test", Planet::earth(), 16)).unwrap();
+    WorldFile::create(&path, &World::flat("Test", Planet::earth(), 16), "").unwrap();
     let mut app = IsothermApp::new(Document::open(&path).unwrap(), Layout::Desktop);
     app.workspace = workspace;
     app

@@ -534,7 +534,8 @@ fn check_layout(
         std::fs::create_dir_all(dir.path().join("cloud")).unwrap();
         for name in ["Borea", "Austral", "Meridian"] {
             let world = isotherm_world::World::flat(name, isotherm_world::Planet::earth(), 16);
-            isotherm_store::WorldFile::create(local.join(format!("{name}.gpkg")), &world).unwrap();
+            isotherm_store::WorldFile::create(local.join(format!("{name}.gpkg")), &world, "")
+                .unwrap();
         }
         let mut folders = isotherm_app::worlds::Folders::new(local, dir.path().join("state"));
         folders.set_cloud(Some(dir.path().join("cloud")));
@@ -644,7 +645,7 @@ fn file_world(dir: &std::path::Path, layout: Layout, size: (f32, f32)) -> H {
     std::fs::create_dir_all(&local).unwrap();
     let path = local.join("Borea.gpkg");
     let world = isotherm_world::World::flat("Borea", isotherm_world::Planet::earth(), 16);
-    isotherm_store::WorldFile::create(&path, &world).unwrap();
+    isotherm_store::WorldFile::create(&path, &world, "").unwrap();
     let mut app = IsothermApp::sample(layout).unwrap();
     app.folders = Some(isotherm_app::worlds::Folders::new(local, dir.join("state")));
     app.state_dir = Some(dir.join("state"));

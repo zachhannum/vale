@@ -20,7 +20,7 @@ fn a_run_round_trips_with_its_partial_month() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("world.gpkg");
     let world = world();
-    let mut file = WorldFile::create(&path, &world).unwrap();
+    let mut file = WorldFile::create(&path, &world, "").unwrap();
     assert_eq!(file.load_run().unwrap(), None);
     let state = model(&world).snapshot();
     assert_eq!(state.means.partial().count, 7);
@@ -36,43 +36,36 @@ fn a_run_file_writes_the_run_beside_an_open_world_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("world.gpkg");
     let world = world();
-    let file = WorldFile::create(&path, &world).unwrap();
+    let file = WorldFile::create(&path, &world, "").unwrap();
     let state = model(&world).snapshot();
     RunFile::open(&path).unwrap().save_run(&state).unwrap();
     assert_eq!(file.load_run().unwrap(), Some(state));
 }
 
 #[test]
-fn a_change_to_the_world_clears_the_run() {
+fn a_change_to_the_world_keeps_the_run() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("world.gpkg");
     let world = world();
-    let mut file = WorldFile::create(&path, &world).unwrap();
+    let mut file = WorldFile::create(&path, &world, "").unwrap();
     let state = model(&world).snapshot();
-
     file.save_run(&state).unwrap();
+
     let mut planet = Planet::earth();
     planet.atmosphere.co2_ppm = 560.0;
     file.save_planet(&planet).unwrap();
-    assert_eq!(file.load_run().unwrap(), None);
-
-    file.save_run(&state).unwrap();
+    assert_eq!(file.load_run().unwrap().as_ref(), Some(&state));
     file.set_sea_level(0.0, 100.0).unwrap();
-    assert_eq!(file.load_run().unwrap(), None);
-
-    file.save_run(&state).unwrap();
+    assert_eq!(file.load_run().unwrap().as_ref(), Some(&state));
     file.undo().unwrap();
-    assert_eq!(file.load_run().unwrap(), None);
-
-    file.save_run(&state).unwrap();
+    assert_eq!(file.load_run().unwrap().as_ref(), Some(&state));
     file.redo().unwrap();
-    assert_eq!(file.load_run().unwrap(), None);
+    assert_eq!(file.load_run().unwrap().as_ref(), Some(&state));
+    file.replace_terrain(&world.terrain, "").unwrap();
+    assert_eq!(file.load_run().unwrap().as_ref(), Some(&state));
+    file.undo().unwrap();
+    assert_eq!(file.load_run().unwrap().as_ref(), Some(&state));
 
-    file.save_run(&state).unwrap();
-    file.replace_terrain(&world.terrain).unwrap();
-    assert_eq!(file.load_run().unwrap(), None);
-
-    file.save_run(&state).unwrap();
     file.clear_run().unwrap();
     assert_eq!(file.load_run().unwrap(), None);
 }
@@ -82,7 +75,7 @@ fn a_run_of_another_model_version_does_not_load() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("world.gpkg");
     let world = world();
-    let mut file = WorldFile::create(&path, &world).unwrap();
+    let mut file = WorldFile::create(&path, &world, "").unwrap();
     file.save_run(&model(&world).snapshot()).unwrap();
     Connection::open(&path)
         .unwrap()
@@ -98,7 +91,7 @@ fn a_run_of_another_model_version_does_not_load() {
 fn the_run_tables_are_in_the_contents() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("world.gpkg");
-    WorldFile::create(&path, &world()).unwrap();
+    WorldFile::create(&path, &world(), "").unwrap();
     let conn = Connection::open(&path).unwrap();
     let count: i64 = conn
         .query_row(
@@ -117,7 +110,7 @@ fn a_run_keeps_its_finished_years_its_log_its_key_and_its_end() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("world.gpkg");
     let world = world();
-    let mut file = WorldFile::create(&path, &world).unwrap();
+    let mut file = WorldFile::create(&path, &world, "").unwrap();
     let mut model = Model::new(&world, 4);
     model.set_settings_key(u64::MAX - 5);
     model.run(4 * u64::from(STEPS_PER_YEAR) + 10);

@@ -35,6 +35,7 @@ pub const IN_ICLOUD: &str = "In iCloud";
 pub const STABLE: &str = "Stable";
 pub const PAUSED: &str = "Paused";
 pub const OUT_OF_DATE: &str = "Out of date";
+pub const RUN_FAILED: &str = "Run failed";
 /// The place of the sidebar with the worlds of each folder.
 pub const ALL_PLACES: &str = "All worlds";
 pub const PLACES: &str = "Places";
@@ -576,6 +577,7 @@ fn paint_mark(ui: &egui::Ui, at: Pos2, entry: &Entry, size: f32) -> f32 {
         RunStatus::None => 0.0,
         RunStatus::Stable => icon(Icon::Tick, theme::ACCENT, STABLE),
         RunStatus::Paused => icon(Icon::Pause, secondary(), PAUSED),
+        RunStatus::Failed => icon(Icon::Warning, theme::WARN, RUN_FAILED),
         RunStatus::OutOfDate => {
             let rect = Rect::from_min_size(pos2(at.x, at.y - 4.0), vec2(14.0, 8.0));
             ui.painter()

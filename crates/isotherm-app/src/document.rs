@@ -110,7 +110,7 @@ impl Document {
         };
         let db = work.as_ref().map_or(path.as_path(), WorkCopy::path);
         let _ = std::fs::remove_file(db);
-        let file = WorldFile::create(db, &world).map_err(|e| error(e.to_string()))?;
+        let file = WorldFile::create(db, &world, "").map_err(|e| error(e.to_string()))?;
         if let Some(work) = &mut work {
             work.mark_changed(std::time::Instant::now());
             work.write_back(files, &IsothermWorld)
@@ -160,7 +160,7 @@ impl Document {
         dir: Option<&Path>,
     ) -> Result<(), String> {
         if let Some(file) = &mut self.file {
-            file.replace_terrain(&terrain)
+            file.replace_terrain(&terrain, name)
                 .map_err(|e| format!("Could not save the world: {e}."))?;
             self.world.terrain = terrain;
             return Ok(());
@@ -174,7 +174,7 @@ impl Document {
             planet: self.world.planet.clone(),
             terrain,
         };
-        let file = WorldFile::create(&path, &world)
+        let file = WorldFile::create(&path, &world, name)
             .map_err(|e| format!("Could not make the world: {e}."))?;
         *self = Document {
             world,
