@@ -154,6 +154,17 @@ pub enum Icon {
     Copy,
     /// A clipboard.
     Paste,
+    /// A magnifying glass.
+    Search,
+    /// Three lines that get shorter.
+    Sort,
+    Pause,
+    /// A triangle with an exclamation mark.
+    Warning,
+    Laptop,
+    Cloud,
+    /// Four squares in a grid.
+    Squares,
 }
 
 impl Icon {
@@ -245,6 +256,17 @@ impl Icon {
                 "M3 5h6c1.66 0 3 1.34 3 3v12c0-1.1-.9-2-2-2H3zM21 5h-6c-1.66 0-3 1.34-3 3v12c0-1.1.9-2 2-2h7z"
             }
             Icon::Folder => "M3 5h6l2 3h10v11H3z",
+            Icon::Search => "M15.5 15.5L20 20",
+            Icon::Sort => "M4 7h16M7 12h10M10 17h4",
+            Icon::Pause => "M9 6.5v11M15 6.5v11",
+            Icon::Warning => "M12 3.5l9.5 16.5h-19zM12 10v4.5M12 17.4v.2",
+            Icon::Laptop => "M5 5h14v10H5zM2 19h20",
+            Icon::Cloud => {
+                "M7 18H17.5C19.71 18.08 21.57 16.36 21.65 14.15C21.73 11.94 20.01 10.08 17.8 10\
+                 C16.87 7.39 14.28 5.75 11.53 6.04C8.77 6.32 6.57 8.46 6.2 11.2\
+                 C4.63 11.73 3.65 13.28 3.85 14.92C4.04 16.56 5.35 17.85 7 18z"
+            }
+            Icon::Squares => "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
             Icon::Polygonize => "M3 18l5-8 4 5 3-4 6 7zM3 21h18",
             Icon::Contours => {
                 "M4 12c3-6 6 1 9-4s5-2 7-4M4 16c3-6 6 2 9-4s5-3 7-5M4 20c3-5 6 1 9-3s5-2 7-4"
@@ -316,6 +338,7 @@ impl Icon {
             ],
             Icon::Eye | Icon::EyeOff | Icon::Point => &[(12.0, 12.0, 3.0, false)],
             Icon::Grid => &[(12.0, 12.0, 9.0, false)],
+            Icon::Search => &[(10.5, 10.5, 6.5, false)],
             Icon::Reshape => &[(6.0, 8.0, 1.5, true), (18.0, 8.0, 1.5, true)],
             Icon::Tag => &[(7.5, 8.5, 1.5, true)],
             Icon::Orient => &[(4.0, 4.0, 1.5, true)],
@@ -689,6 +712,13 @@ mod tests {
             Icon::Cut,
             Icon::Copy,
             Icon::Paste,
+            Icon::Search,
+            Icon::Sort,
+            Icon::Pause,
+            Icon::Warning,
+            Icon::Laptop,
+            Icon::Cloud,
+            Icon::Squares,
         ] {
             let lines = parse(icon.path());
             let circles = icon.circles();
