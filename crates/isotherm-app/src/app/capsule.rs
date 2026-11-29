@@ -197,7 +197,7 @@ impl IsothermApp {
 
     /// Opens the Run panel.
     pub fn open_run_panel(&mut self) {
-        self.run_panel = true;
+        self.open_panel(super::Panel::Run);
     }
 }
 

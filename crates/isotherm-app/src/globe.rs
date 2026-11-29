@@ -59,6 +59,9 @@ const COAST_LAYER: LayerKey = LayerKey::Raster(RasterId(2));
 /// The color of the coastline over the overlay.
 pub const COAST_COLOR: [u8; 3] = [24, 72, 200];
 
+/// The spacing of the lines of the graticule.
+const GRATICULE_DEGREES: f32 = 30.0;
+
 /// The width of the coastline, in points.
 const COAST_WEIGHT: f32 = 1.5;
 
@@ -180,6 +183,15 @@ impl Globe {
         match self.world_view {
             WorldView::Globe => self.view.unproject(self.rect, pos),
             WorldView::Flat => self.flat.unproject(self.rect, pos),
+        }
+    }
+
+    /// The place on the screen of a direction of the world, or `None` on
+    /// the far side of the globe.
+    pub fn project(&self, d: [f64; 3]) -> Option<egui::Pos2> {
+        match self.world_view {
+            WorldView::Globe => self.view.project(self.rect, d),
+            WorldView::Flat => self.flat.project(self.rect, d),
         }
     }
 
@@ -311,18 +323,29 @@ impl Globe {
                 uniforms,
                 ..layer
             });
-            if self.coastline {
-                let mut uniforms =
-                    self.uniforms(ppp, background, bands, self.key, RasterDisplay::Bands);
-                uniforms.lines = coast_lines(bands, ppp);
-                uniforms.layer[1] = 1.0;
-                draws.push(Draw {
-                    pass: Pass::Layer(COAST_LAYER),
-                    lines: true,
-                    uniforms,
-                    ..layer
-                });
-            }
+        }
+        if self.coastline {
+            let mut uniforms =
+                self.uniforms(ppp, background, bands, self.key, RasterDisplay::Bands);
+            uniforms.lines = coast_lines(bands, ppp);
+            uniforms.layer[1] = 1.0;
+            draws.push(Draw {
+                pass: Pass::Layer(COAST_LAYER),
+                lines: true,
+                uniforms,
+                ..layer
+            });
+        }
+        if self.graticule {
+            let mut uniforms =
+                self.uniforms(ppp, background, bands, self.key, RasterDisplay::Bands);
+            uniforms.params[1] = GRATICULE_DEGREES.to_radians();
+            draws.push(Draw {
+                pass: Pass::Graticule,
+                source: None,
+                uniforms,
+                ..layer
+            });
         }
         // The flat view has no rim.
         if !flat {

@@ -6,7 +6,7 @@ use clap::Parser;
 use eframe::egui;
 use vale_sphere::{ProjectionKind, ProjectionSpec};
 
-use crate::app::Layout;
+use crate::app::{Layout, Panel};
 use crate::globe::WorldView;
 use crate::settings::Section;
 
@@ -23,6 +23,9 @@ pub struct Args {
     /// The section whose card opens.
     #[arg(long, value_enum, value_name = "NAME")]
     pub section: Option<Section>,
+    /// The panel of the dock that opens.
+    #[arg(long, value_enum, value_name = "NAME")]
+    pub panel: Option<Panel>,
     /// The arrangement of the controls. The default is pad on iOS and
     /// desktop elsewhere.
     #[arg(long, value_enum)]
@@ -185,6 +188,17 @@ mod tests {
             assert_eq!(args.section, Some(section));
         }
         assert!(Args::try_parse_from(["isotherm-app", "--workspace", "planet"]).is_err());
+    }
+
+    #[test]
+    fn each_panel_has_a_name_on_the_command_line() {
+        for panel in Panel::ALL {
+            let name = panel.name().to_lowercase();
+            let args = Args::try_parse_from(["isotherm-app", "--panel", &name]).unwrap();
+            assert_eq!(args.panel, Some(panel));
+        }
+        assert_eq!(Args::none().panel, None);
+        assert!(Args::try_parse_from(["isotherm-app", "--panel", "nope"]).is_err());
     }
 
     #[test]

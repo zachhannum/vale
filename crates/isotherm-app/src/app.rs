@@ -18,7 +18,9 @@ use vale_shell::pad::widgets::{self, Controls, PANEL_ROW};
 use vale_sphere::{ProjectionKind, ProjectionSpec};
 
 mod capsule;
+mod month_bar;
 mod new_world;
+mod panels;
 mod presets_card;
 mod rail;
 mod sections;
@@ -29,6 +31,11 @@ mod view_menu;
 mod world_menu;
 
 pub use capsule::{CAPSULE_TEXT, PAUSE, PLAY, RESTART, RUN, RUN_CLIMATE};
+pub use month_bar::{MONTH_BAR, MONTH_BAR_HEIGHT, month_bar_width};
+pub use panels::{
+    ABSORBED, CHART, COASTLINE, CONTOURS, DIM, ENERGY_BALANCE, GLOBAL_MEAN, HEIGHT, MARKER,
+    NO_VALUE, OUTGOING, OVERLAYS, PLACE, Panel, STRIPES, first_dock, layer_control,
+};
 pub use presets_card::PRESET_HIGHLIGHT;
 pub use rail::RAIL_WIDTH;
 pub use sections::{
@@ -117,12 +124,7 @@ pub const HIGHEST: &str = "Highest";
 pub const UNDO: &str = "Undo";
 pub const REDO: &str = "Redo";
 pub const PROJECTION: &str = "Projection";
-pub const TEMPERATURE: &str = "Temperature";
-pub const ICE_COVER: &str = "Ice cover";
 pub const MONTH: &str = "Month";
-pub const CONTOURS: &str = "Contours";
-pub const RUN_HINT: &str = "Run the model to see the results.";
-pub const EMPTY_PERIOD: &str = "No values for this period yet.";
 pub const QUALITY: &str = "Quality";
 pub const COARSE_ONLY: &str = "This device has memory for the coarse grid only.";
 /// The names of the face sizes of the quality setting.
@@ -154,6 +156,8 @@ const TOP_MARGIN: f32 = 12.0;
 const MENU_WIDTH: f32 = 240.0;
 /// The width of the card of the run and the result, until the dock.
 const PANEL_WIDTH: f32 = 320.0;
+/// The space between the bottom of the safe area and the month bar.
+const BAR_BOTTOM: f32 = 24.0;
 /// The width of the list of the projections.
 const LIST_WIDTH: f32 = 280.0;
 /// The space above and below the rows of a card.
@@ -191,8 +195,9 @@ pub struct IsothermApp {
     pub panels_menu: bool,
     /// The dock shows.
     pub dock_open: bool,
-    /// A tap on the text of the capsule asked for the Run panel.
-    pub run_panel: bool,
+    /// The panes of the dock.
+    pub dock: vale_shell::dock::Dock<Panel>,
+    pub dock_ui: vale_shell::dock::DockUi<Panel>,
     /// The list of the months of the closest approach is open.
     pub month_menu: bool,
     /// The list of the projections is open.
@@ -326,7 +331,8 @@ impl IsothermApp {
             view_anchor: None,
             panels_menu: false,
             dock_open: true,
-            run_panel: false,
+            dock: first_dock(),
+            dock_ui: Default::default(),
             month_menu: false,
             projections: false,
             doc,
@@ -601,6 +607,9 @@ impl IsothermApp {
         app.state_dir = state.map(Path::to_path_buf);
         app.open_section = args.section;
         app.sheet_page = app.open_section.filter(|_| args.size.0 < 600.0);
+        if let Some(panel) = args.panel {
+            app.open_panel(panel);
+        }
         app.sheet_collapsed = args.sheet_detent == crate::cli::SheetDetent::Title;
         app.globe.world_view = args.view;
         app.globe.flat.set_spec(args.flat_spec());
@@ -886,13 +895,13 @@ impl IsothermApp {
 
     /// The field of the shown layer, if the run makes it.
     fn field(&self) -> Option<&isotherm_fields::Field> {
-        self.maps.as_ref()?.field(self.explore.layer.output())
+        self.maps.as_ref()?.field(self.shown_layer().output()?)
     }
 
     /// Puts the shown layer and period on the globe.
     fn sync_overlay(&mut self) {
         let period = self.explore.period;
-        let layer = self.explore.layer;
+        let layer = self.shown_layer();
         let filled = self
             .field()
             .is_some_and(|field| field.get(period).is_some());
@@ -919,7 +928,7 @@ impl IsothermApp {
         let value = explore::value_at(self.field()?, self.explore.period, place)?;
         Some(format!(
             "{} · {}",
-            self.explore.layer.value_text(value),
+            self.shown_layer().value_text(value),
             explore::place_text(place)
         ))
     }
@@ -1010,6 +1019,7 @@ impl IsothermApp {
                 return;
             }
             let resp = self.globe.show(ui, rect, theme::CANVAS, &bands);
+            self.paint_over_globe(ui, rect);
             let at = |pos: Option<egui::Pos2>| pos.and_then(|pos| self.globe.direction_at(pos));
             self.explore.hover = match resp.hovered() && !resp.dragged() {
                 true => at(resp.hover_pos()),
@@ -1193,29 +1203,36 @@ impl IsothermApp {
         );
         if compact {
             self.sheet(&ctx, controls, safe);
-        } else {
-            self.rail(&ctx, controls, room.min);
-            if let Some(section) = self.open_section.filter(|s| s.visible()) {
-                let min = pos2(room.left() + RAIL_WIDTH + 12.0, below);
-                self.section_card(&ctx, controls, min, room.height(), section);
-            }
-            if self.dock_open {
-                let width = PANEL_WIDTH.min(room.width() / 2.0);
-                let height = self.measured(&ctx, "dock", 3.0 * PANEL_ROW);
-                let rect = Rect::from_min_size(
-                    pos2(room.right() - width, room.top()),
-                    vec2(width, height.min(room.height())),
-                );
-                self.floating_card(&ctx, controls, "dock", rect, |app, ui, controls| {
-                    app.result_rows(ui, controls);
-                });
-            }
+            // The readout stays above the sheet.
+            let sheet = self.cards.iter().find(|(id, _)| *id == "sheet");
+            let bottom = sheet.map_or(room.bottom(), |(_, rect)| rect.top() - 12.0);
+            let area = Rect::from_min_max(room.min, pos2(room.right(), bottom));
+            self.readout_card(&ctx, area);
+            return;
         }
-        // The readout stays above the sheet of a compact screen.
-        let sheet = self.cards.iter().find(|(id, _)| *id == "sheet");
-        let bottom = sheet.map_or(room.bottom(), |(_, rect)| rect.top() - 12.0);
-        let area = Rect::from_min_max(room.min, pos2(room.right(), bottom));
-        self.readout_card(&ctx, area);
+        self.rail(&ctx, controls, room.min);
+        if let Some(section) = self.open_section.filter(|s| s.visible()) {
+            let min = pos2(room.left() + RAIL_WIDTH + 12.0, below);
+            self.section_card(&ctx, controls, min, room.height(), section);
+        }
+        // The month bar is at the middle of the window, and the dock ends
+        // above it.
+        let bar = self.month_bar(&ctx, controls, middle, safe.bottom() - BAR_BOTTOM);
+        let band_right = screen.right() - safe.right();
+        let column_right = room.left() + RAIL_WIDTH + 12.0 + CARD_WIDTH + 12.0;
+        let left = (screen.right() - band_right - self.dock.width).max(column_right);
+        let area = vale_shell::dock::DockArea {
+            screen,
+            dock: Rect::from_min_max(pos2(left, below), pos2(screen.right(), bar.top() - 12.0)),
+            band_left: safe.left() - screen.left(),
+            band_right,
+            fold: None,
+            column_right,
+        };
+        self.show_dock(&ctx, controls, &area);
+        if self.panels_menu {
+            self.panels_menu_card(&ctx, controls, screen, safe, below);
+        }
     }
 
     /// The height of the rows of a card in the last frame, with the space
@@ -1256,26 +1273,6 @@ impl IsothermApp {
             ctx.data_mut(|d| d.insert_temp(key, height));
             ctx.request_repaint();
         }
-    }
-
-    /// A card with rows, in `rect`.
-    fn floating_card(
-        &mut self,
-        ctx: &egui::Context,
-        controls: &mut Controls,
-        id: &'static str,
-        rect: Rect,
-        rows: impl FnOnce(&mut IsothermApp, &mut egui::Ui, &mut Controls),
-    ) {
-        self.cards.push((id, rect));
-        let radius = CornerRadius::same(theme::CARD_RADIUS as u8);
-        let backdrop = self.globe.backdrop();
-        widgets::card(ctx, backdrop, id, rect, egui::Order::Middle, radius, |ui| {
-            let body = rect.shrink2(vec2(8.0, CARD_PAD));
-            let layout = egui::Layout::top_down(egui::Align::Min);
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).layout(layout));
-            self.scroll_body(&mut child, id, controls, rows);
-        });
     }
 
     /// The bottom sheet of a compact screen, with the panel and the view
@@ -1416,14 +1413,12 @@ impl IsothermApp {
     /// The rows of the Explore panel: the layer, the month, the contours,
     /// and the legend.
     fn explore_rows(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
-        if self.maps.is_none() {
-            ui.add_space(4.0);
-            wrapped(ui, RUN_HINT, theme::body(), theme::TEXT);
-            ui.add_space(4.0);
-            return;
-        }
-        for layer in Layer::ALL {
-            let on = layer == self.explore.layer;
+        let shown = self.shown_layer();
+        let layers: Vec<Layer> = (Layer::ALL.into_iter())
+            .filter(|&l| self.available(l))
+            .collect();
+        for layer in layers {
+            let on = layer == shown;
             if widgets::text_row(ui, controls, layer.name(), 0.0, on, true).clicked() {
                 self.explore.layer = layer;
             }
@@ -1436,14 +1431,7 @@ impl IsothermApp {
         }
         widgets::switch_row(ui, controls, CONTOURS, CONTOURS, &mut self.explore.contours);
         ui.add_space(4.0);
-        let layer = self.explore.layer;
-        explore::legend(ui, &layer.bands(), layer.unit());
-        let filled = self
-            .field()
-            .is_some_and(|field| field.get(self.explore.period).is_some());
-        if !filled {
-            wrapped(ui, EMPTY_PERIOD, theme::hint(), theme::MUTE);
-        }
+        self.legend_body(ui);
     }
 
     /// The rows of the run: the quality and the cost of the run.
