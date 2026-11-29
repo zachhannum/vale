@@ -121,6 +121,20 @@ pub struct Thumbnail {
 pub struct Summary {
     pub name: String,
     pub thumbnail: Option<Thumbnail>,
+    pub run: RunStatus,
+}
+
+/// The state of the model run of a world file. The run does not yet keep the
+/// states `Stable` and `OutOfDate`, so `summary` gives only `None` and
+/// `Paused`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RunStatus {
+    /// The file has no run that the app can load.
+    #[default]
+    None,
+    Paused,
+    Stable,
+    OutOfDate,
 }
 
 /// Reads the name and the picture of a world file. This does not migrate or
@@ -136,10 +150,16 @@ pub fn summary(path: impl AsRef<Path>) -> Result<Summary, StoreError> {
         });
     }
     let name = read_name(&conn)?;
+    let run = if version >= 2 && run::has_run(&conn)? {
+        RunStatus::Paused
+    } else {
+        RunStatus::None
+    };
     if version < 3 {
         return Ok(Summary {
             name,
             thumbnail: None,
+            run,
         });
     }
     let row: Option<(u32, u32, Vec<u8>)> = conn
@@ -165,7 +185,11 @@ pub fn summary(path: impl AsRef<Path>) -> Result<Summary, StoreError> {
         }
         None => None,
     };
-    Ok(Summary { name, thumbnail })
+    Ok(Summary {
+        name,
+        thumbnail,
+        run,
+    })
 }
 
 fn read_name(conn: &Connection) -> Result<String, StoreError> {

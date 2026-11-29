@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use isotherm_store::{
-    FORMAT_VERSION, Restored, StoreError, Summary, Thumbnail, WorldFile, summary,
+    FORMAT_VERSION, Restored, RunStatus, StoreError, Summary, Thumbnail, WorldFile, summary,
 };
 use isotherm_world::{Heightmap, Moon, Planet, Terrain, World};
 use rusqlite::Connection;
@@ -380,6 +380,7 @@ fn set_thumbnail_then_summary_round_trips() {
         Summary {
             name: "Tethys".to_owned(),
             thumbnail: None,
+            run: RunStatus::None,
         }
     );
     file.set_thumbnail(&thumbnail()).unwrap();
@@ -392,6 +393,7 @@ fn set_thumbnail_then_summary_round_trips() {
         Summary {
             name: "Tethys".to_owned(),
             thumbnail: Some(other),
+            run: RunStatus::None,
         }
     );
 }
@@ -470,4 +472,25 @@ fn set_name_then_open_and_summary_give_the_new_name() {
     drop(file);
     assert_eq!(reopen(&path(&dir)).1.name, "Nereid");
     assert_eq!(summary(path(&dir)).unwrap().name, "Nereid");
+}
+
+#[test]
+fn summary_gives_the_run_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = world();
+    let mut file = WorldFile::create(path(&dir), &world).unwrap();
+    let run = || summary(path(&dir)).unwrap().run;
+    assert_eq!(run(), RunStatus::None);
+    let mut model = isotherm_sim::Model::new(&world, 4);
+    model.run(3);
+    let state = model.snapshot();
+
+    file.save_run(&state).unwrap();
+    assert_eq!(run(), RunStatus::Paused);
+    file.clear_run().unwrap();
+    assert_eq!(run(), RunStatus::None);
+
+    file.save_run(&state).unwrap();
+    file.set_sea_level(-99.0, 100.0).unwrap();
+    assert_eq!(run(), RunStatus::None);
 }

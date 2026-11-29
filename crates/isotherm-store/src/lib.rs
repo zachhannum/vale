@@ -13,8 +13,8 @@ mod world_file;
 
 pub use run::RunFile;
 pub use world_file::{
-    FORMAT_VERSION, Restored, StoreError, Summary, Thumbnail, UNDO_STEPS, UNDO_TERRAIN_BYTES,
-    WorldFile, summary,
+    FORMAT_VERSION, Restored, RunStatus, StoreError, Summary, Thumbnail, UNDO_STEPS,
+    UNDO_TERRAIN_BYTES, WorldFile, summary,
 };
 
 /// The prefix of each table that Isotherm adds to the GeoPackage.

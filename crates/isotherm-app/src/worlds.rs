@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use isotherm_store::{StoreError, Thumbnail, WorldFile};
+use isotherm_store::{RunStatus, StoreError, Thumbnail, WorldFile};
 use vale_shell::files::{Availability, Files, listed, placeholder_of, real_path};
 use vale_shell::workcopy::Project;
 
@@ -41,6 +41,7 @@ impl Location {
             (Location::Cloud, _, _) => "iCloud Drive",
             (Location::Local, true, true) => "On this iPhone",
             (Location::Local, true, false) => "On this iPad",
+            (Location::Local, false, _) if cfg!(target_os = "macos") => "On this Mac",
             (Location::Local, false, _) => "On this computer",
         }
     }
@@ -70,6 +71,7 @@ pub struct Entry {
     /// name of the file.
     pub name: String,
     pub thumbnail: Option<Thumbnail>,
+    pub run: RunStatus,
     /// The time of the last change of the file.
     pub modified: Option<SystemTime>,
     /// The text of the error, if the app cannot read the file.
@@ -168,6 +170,7 @@ impl Folders {
                 let mut entry = Entry {
                     name: stem(&path),
                     thumbnail: None,
+                    run: RunStatus::None,
                     modified,
                     error: None,
                     location,
@@ -181,6 +184,7 @@ impl Folders {
                         Ok(summary) => {
                             entry.name = summary.name;
                             entry.thumbnail = summary.thumbnail;
+                            entry.run = summary.run;
                         }
                         Err(StoreError::NotAWorld) => continue,
                         Err(e) => entry.error = Some(e.to_string()),
@@ -453,6 +457,35 @@ mod tests {
         let far = entries.iter().find(|e| e.name == "Far").unwrap();
         assert_eq!(far.availability, Availability::InCloud);
         assert_eq!(far.path, cloud.join("Far.gpkg"));
+    }
+
+    #[test]
+    fn an_entry_has_the_run_status_of_its_file() {
+        let (_dir, folders) = folders();
+        let local = folders.dir(Location::Local).unwrap().to_path_buf();
+        let run = create(&local, "Run");
+        create(&local, "Still");
+        let world = isotherm_world::World::flat("Run", isotherm_world::Planet::earth(), 8);
+        let mut model = isotherm_sim::Model::new(&world, 4);
+        model.run(3);
+        let (mut file, _) = WorldFile::open(&run).unwrap();
+        file.save_run(&model.snapshot()).unwrap();
+        drop(file);
+
+        let entries = folders.list(&vale_shell::files::PlainFiles);
+        let status = |name: &str| entries.iter().find(|e| e.name == name).unwrap().run;
+        assert_eq!(status("Run"), RunStatus::Paused);
+        assert_eq!(status("Still"), RunStatus::None);
+    }
+
+    #[test]
+    fn the_local_label_names_the_device() {
+        let label = Location::Local.label(false);
+        if cfg!(target_os = "macos") {
+            assert_eq!(label, "On this Mac");
+        } else if !cfg!(target_os = "ios") {
+            assert_eq!(label, "On this computer");
+        }
     }
 
     #[test]
