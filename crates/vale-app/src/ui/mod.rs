@@ -433,10 +433,30 @@ impl LayerRef {
 pub const TOO_MANY_BANDS: &str = "A layer has at most 32 bands.";
 pub const HEIGHT_NAME: &str = "Height";
 pub use vale_store::HEIGHT_UNIT;
-/// The hint of an elevation range that does not hold sea level or is past
-/// the limits.
-pub const RANGE_NOTE: &str =
-    "Use a lowest elevation from −30,000 to −100 m and a highest from 100 to 30,000 m.";
+/// The errors of an elevation range.
+pub const LOWEST_TOO_HIGH: &str = "Lowest must be −100 m or less.";
+pub const LOWEST_TOO_LOW: &str = "Lowest must be −30,000 m or more.";
+pub const HIGHEST_TOO_LOW: &str = "Highest must be 100 m or more.";
+pub const HIGHEST_TOO_HIGH: &str = "Highest must be 30,000 m or less.";
+pub const NOT_A_NUMBER: &str = "Enter a number.";
+
+/// The error of an elevation range, or `None` for a valid range.
+pub fn range_error(min: f64, max: f64) -> Option<&'static str> {
+    use vale_terrain::{ELEV_LIMIT, ELEV_MAX_LOWEST, ELEV_MIN_HIGHEST};
+    if !(min.is_finite() && max.is_finite()) {
+        Some(NOT_A_NUMBER)
+    } else if min > ELEV_MIN_HIGHEST {
+        Some(LOWEST_TOO_HIGH)
+    } else if min < -ELEV_LIMIT {
+        Some(LOWEST_TOO_LOW)
+    } else if max < ELEV_MAX_LOWEST {
+        Some(HIGHEST_TOO_LOW)
+    } else if max > ELEV_LIMIT {
+        Some(HIGHEST_TOO_HIGH)
+    } else {
+        None
+    }
+}
 
 /// The values of a new raster layer.
 #[derive(Clone, Debug, PartialEq)]
@@ -1619,7 +1639,9 @@ impl AppState {
             return Err("The layer is not a height layer.".into());
         };
         if !range.is_valid() {
-            return Err(RANGE_NOTE.into());
+            return Err(range_error(range.min, range.max)
+                .unwrap_or(NOT_A_NUMBER)
+                .into());
         }
         if (raster.value_min, raster.value_max) == (range.min, range.max) {
             return Ok(false);
@@ -5416,4 +5438,19 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     }
     font_dialog::show(ui.ctx(), state);
     state.frames += 1;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_range_error_names_the_end_that_is_wrong() {
+        assert_eq!(range_error(-6000.0, 6000.0), None);
+        assert_eq!(range_error(-50.0, 6000.0), Some(LOWEST_TOO_HIGH));
+        assert_eq!(range_error(-31000.0, 6000.0), Some(LOWEST_TOO_LOW));
+        assert_eq!(range_error(-6000.0, 50.0), Some(HIGHEST_TOO_LOW));
+        assert_eq!(range_error(-6000.0, 31000.0), Some(HIGHEST_TOO_HIGH));
+        assert_eq!(range_error(f64::NAN, 6000.0), Some(NOT_A_NUMBER));
+    }
 }

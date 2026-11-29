@@ -1178,9 +1178,10 @@ fn the_height_preset_sets_the_elevation_range() {
     // A range that does not hold sea level is refused.
     type_text(&mut h, raster_form::LOWEST, "50");
     assert!(control(&h, raster_form::ADD).is_none());
-    assert!(h.query_by_label(vale_app::ui::RANGE_NOTE).is_some());
+    assert!(h.query_by_label(vale_app::ui::LOWEST_TOO_HIGH).is_some());
     type_text(&mut h, raster_form::LOWEST, "-31000");
     assert!(control(&h, raster_form::ADD).is_none());
+    assert!(h.query_by_label(vale_app::ui::LOWEST_TOO_LOW).is_some());
 
     // The meters of one level follow the range.
     type_text(&mut h, raster_form::LOWEST, "-11000");

@@ -12,7 +12,7 @@ use super::pad::collection_choice;
 use super::pad::geometry::{GAP, MARGIN, ROW, Rects, TOUCH};
 use super::pad::theme;
 use super::pad::widgets::{self, BODY_PAD, Controls, PANEL_ROW};
-use super::{Action, AppState, HEIGHT_UNIT, LayerRef, RANGE_NOTE, RasterSpec};
+use super::{Action, AppState, HEIGHT_UNIT, LayerRef, NOT_A_NUMBER, RasterSpec, range_error};
 use crate::globe::import::{Mapping, Probe, Source, file_name};
 use crate::world;
 
@@ -393,7 +393,11 @@ impl RasterForm {
             return Some("Enter a name.".into());
         }
         if self.range().is_none() && self.height() {
-            return Some(RANGE_NOTE.into());
+            let error = match (number(&self.min), number(&self.max)) {
+                (Some(min), Some(max)) => range_error(min, max),
+                _ => None,
+            };
+            return Some(error.unwrap_or(NOT_A_NUMBER).into());
         }
         if self.range().is_none() {
             return Some("Maximum must be greater than minimum.".into());
