@@ -8205,6 +8205,8 @@ fn the_desktop_list_has_one_row_per_band_with_the_card_controls() {
         (sea, [true, false, true, false]),
         (0, [true, false, false, false]),
     ] {
+        h.get_by_label(&band_row(band)).scroll_to_me();
+        h.run();
         h.get_by_label(&band_row(band)).click();
         h.run_steps(2);
         assert_eq!(h.state().globe.preview.selected, Some((id, band)));
@@ -8493,9 +8495,13 @@ fn bump_harness(ground: f64, top: f64, sea_size: f32) -> (Harness<'static, AppSt
     let mut h = line_harness(RasterDisplay::Bands, [0.0, 0.0, 1.0]);
     let globe = &mut h.state_mut().globe;
     globe.set_face_size(N);
-    globe.map.fill(vale_terrain::Elevation::default().level(ground));
+    globe
+        .map
+        .fill(vale_terrain::Elevation::default().level(ground));
     for (x, y) in [(127, 127), (128, 127), (127, 128), (128, 128)] {
-        globe.map.set(0, x, y, vale_terrain::Elevation::default().level(top));
+        globe
+            .map
+            .set(0, x, y, vale_terrain::Elevation::default().level(top));
     }
     lines::set_stops(
         &mut globe.map.bands,
