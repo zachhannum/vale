@@ -7,10 +7,12 @@ use vale_terrain::math::{V3, add, angle, cross, lonlat_to_dir, normalize, scale}
 use vale_terrain::{
     ALEUTIAN_TRENCH, ATLANTIC_RIDGE, AbyssalHills, AbyssalStroke, EPR_RIDGE, Elevation, Erosion,
     HAWAII, HOTSPOT_HEIGHT_M, HOTSPOT_RADIUS_KM, HOTSPOT_SPEED_MM, Heightmap, Hotspot, HotspotLine,
-    LINE_SPACING, Limits, MANIHIKI, Margin, MarginStroke, Mode, PACIFIC_FLANK, PLATEAU_AGE_MYR,
-    PLATEAU_HEIGHT_M, Patch, Plateau, PlateauStroke, Rain, Realism, Reference, Ridge, RidgeLine,
-    SeamountStroke, Seamounts, Stamp, Trench, TrenchLine, TrenchMargin, TrenchSide, US_EAST_MARGIN,
-    WindowHeights, erode_hotspot, erode_margin, hotspot_window, margin_window, realism,
+    LINE_SPACING, Limits, MANIHIKI, MANIHIKI_SCARP, Margin, MarginStroke, Mode, PACIFIC_FLANK,
+    PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PROFILE_STEP_KM, Patch, Plateau, PlateauStroke, Rain,
+    Realism, Reference, Ridge, RidgeLine, SMOOTHSTEP_10_90, Scarp, ScarpProfile, ScarpReference,
+    ScarpStroke, SeamountStroke, Seamounts, Stamp, Trench, TrenchLine, TrenchMargin, TrenchSide,
+    US_EAST_MARGIN, WindowHeights, erode_hotspot, erode_margin, hotspot_window, margin_window,
+    median, realism, scarp_profile,
 };
 
 fn meters_level(m: f64) -> u16 {
@@ -1739,4 +1741,270 @@ fn manual_traced_plateau_next_to_its_reference() {
     image.save(&out).unwrap();
     eprintln!("wrote {}", out.display());
     save_side_by_side("manihiki-traced-shaded", &painted, &reference, &gebco);
+}
+
+/// The depth of the top of the painted scarp, near the top of the Manihiki
+/// Scarp south of 10.5 S.
+const SCARP_TOP_M: f64 = 2700.0;
+
+/// The brush radius of the scarp test, in kilometers.
+const SCARP_BRUSH_KM: f64 = 200.0;
+
+/// The latitudes of a stroke that runs north along the meridian 0, in
+/// degrees. The ground on the right, to the east, goes down.
+const SCARP_STROKE_DEG: f64 = 7.0;
+
+/// The number of painted profiles, as many as 3 runs of the profiles of
+/// the reference. The field of the scarp changes over 1 brush radius, so 1
+/// run is too short for a median that does not depend on the seed.
+const SCARP_RUNS: usize = 3;
+
+/// The kilometers of a painted profile west and east of the stroke.
+const SCARP_PROFILE_KM: f64 = 200.0;
+
+/// The seeds of the scarps of the GEBCO test. One scarp is too short for
+/// measures that do not depend on the seed, so the test takes the mean of
+/// the measures of these scarps.
+const SCARP_SEEDS: [u32; 4] = [1, 2, 3, RIDGE_SEED];
+
+/// A scarp stroke with the median drop and width of the Manihiki Scarp, on a
+/// flat top on a world of the size of the Earth.
+fn earth_scarp(reference: &ScarpReference, steps: u32, seed: u32) -> Painted {
+    let mut painted = Painted::earth(SCARP_TOP_M);
+    let spec = Scarp {
+        drop_m: median(reference.profiles.iter().map(|p| p.drop_m)),
+        width_km: median(reference.profiles.iter().map(|p| p.width_km)) / SMOOTHSTEP_10_90,
+        steps,
+        scars: true,
+        world_km: EARTH_KM,
+        seed,
+        limits: Limits::default(),
+    };
+    let points: Vec<V3> = (0..=64)
+        .map(|i| {
+            lonlat_to_dir(
+                0.0,
+                -SCARP_STROKE_DEG + SCARP_STROKE_DEG * f64::from(i) / 32.0,
+            )
+        })
+        .collect();
+    let mut stroke = ScarpStroke::new(spec, painted.map.face_size(), painted.map.elevation());
+    painted.map.begin_stroke();
+    for plan in stroke.stamps(&painted.map, &points, SCARP_BRUSH_KM / EARTH_KM, 0.95, 1.0) {
+        painted.map.scarp(&plan);
+    }
+    painted.map.end_stroke();
+    painted
+}
+
+/// Profiles east along latitudes near the middle of the stroke, as far
+/// apart as the profiles of the reference.
+fn scarp_profiles(painted: &Painted, reference: &ScarpReference) -> Vec<ScarpProfile> {
+    let count = SCARP_RUNS * reference.profiles.len();
+    let spacing = reference.spacing_km / EARTH_KM;
+    let samples = (2.0 * SCARP_PROFILE_KM / PROFILE_STEP_KM) as usize;
+    (0..count)
+        .map(|n| {
+            let lat = (n as f64 - (count - 1) as f64 / 2.0) * spacing;
+            let z: Vec<f64> = (0..=samples)
+                .map(|i| {
+                    let east = (i as f64 * PROFILE_STEP_KM - SCARP_PROFILE_KM) / EARTH_KM;
+                    let d = lonlat_to_dir(east.to_degrees() / lat.cos(), lat.to_degrees());
+                    painted.map.elevation().meters(painted.map.sample(d))
+                })
+                .collect();
+            scarp_profile(&z)
+        })
+        .collect()
+}
+
+/// The ratio of the standard deviation to the mean.
+fn variation(values: &[f64]) -> f64 {
+    let mean = values.iter().sum::<f64>() / values.len() as f64;
+    let var = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / values.len() as f64;
+    var.sqrt() / mean
+}
+
+/// The standard deviation of the traces about their line of best fit, in
+/// kilometers. It measures the bends of the trace.
+fn bend_km(profiles: &[ScarpProfile]) -> f64 {
+    let n = profiles.len() as f64;
+    let xs: Vec<f64> = (0..profiles.len()).map(|i| i as f64).collect();
+    let ys: Vec<f64> = profiles.iter().map(|p| p.trace_km).collect();
+    let (mx, my) = (xs.iter().sum::<f64>() / n, ys.iter().sum::<f64>() / n);
+    let sxy: f64 = xs.iter().zip(&ys).map(|(x, y)| (x - mx) * (y - my)).sum();
+    let sxx: f64 = xs.iter().map(|x| (x - mx).powi(2)).sum();
+    let k = sxy / sxx;
+    let var = xs
+        .iter()
+        .zip(&ys)
+        .map(|(x, y)| (y - my - k * (x - mx)).powi(2))
+        .sum::<f64>()
+        / n;
+    var.sqrt()
+}
+
+/// The mean of the normal shapes of the profiles.
+fn mean_shape(profiles: &[ScarpProfile]) -> Vec<f64> {
+    let n = profiles.len() as f64;
+    (0..profiles[0].shape.len())
+        .map(|i| profiles.iter().map(|p| p.shape[i]).sum::<f64>() / n)
+        .collect()
+}
+
+/// The measures of a list of profiles: the median drop, the median width,
+/// the variation of the drop, the bend of the trace, and the variation of
+/// the width. The variations and the bend are means over runs of `run`
+/// profiles.
+fn print_scarp_measures(name: &str, profiles: &[ScarpProfile], run: usize) -> [f64; 5] {
+    let runs: Vec<&[ScarpProfile]> = profiles.chunks_exact(run).collect();
+    let mean = |f: &dyn Fn(&[ScarpProfile]) -> f64| {
+        runs.iter().map(|r| f(r)).sum::<f64>() / runs.len() as f64
+    };
+    let m = [
+        median(profiles.iter().map(|p| p.drop_m)),
+        median(profiles.iter().map(|p| p.width_km)),
+        mean(&|r| variation(&r.iter().map(|p| p.drop_m).collect::<Vec<_>>())),
+        mean(&bend_km),
+        mean(&|r| variation(&r.iter().map(|p| p.width_km).collect::<Vec<_>>())),
+    ];
+    println!(
+        "{name}: drop {:.0} m, width {:.1} km, drop variation {:.3}, bend {:.1} km, width variation {:.3}",
+        m[0], m[1], m[2], m[3], m[4]
+    );
+    m
+}
+
+#[test]
+fn a_scarp_is_near_the_manihiki_scarp() {
+    let reference = ScarpReference::parse(MANIHIKI_SCARP).unwrap();
+    let run = reference.profiles.len();
+    let theirs = print_scarp_measures("GEBCO", &reference.profiles, run);
+    let mut ours = Vec::new();
+    let mut mine = [0.0; 5];
+    for seed in SCARP_SEEDS {
+        let profiles = scarp_profiles(&earth_scarp(&reference, 1, seed), &reference);
+        let m = print_scarp_measures(&format!("painted, seed {seed}"), &profiles, run);
+        for (sum, v) in mine.iter_mut().zip(m) {
+            *sum += v / SCARP_SEEDS.len() as f64;
+        }
+        ours.extend(profiles);
+    }
+    println!("mean of the painted measures: {mine:.3?}");
+    let ratio = |i: usize| mine[i] / theirs[i];
+    assert!(
+        (ratio(0) - 1.0).abs() < 0.15,
+        "the drop is far from the reference"
+    );
+    assert!(
+        (ratio(1) - 1.0).abs() < 0.3,
+        "the width is far from the reference"
+    );
+    assert!(
+        (0.5..2.0).contains(&ratio(2)),
+        "the drop varies too much or too little"
+    );
+    assert!(
+        (0.5..2.0).contains(&ratio(3)),
+        "the trace bends too much or too little"
+    );
+    assert!(
+        (0.5..2.0).contains(&ratio(4)),
+        "the width varies too much or too little"
+    );
+    let (a, b) = (mean_shape(&ours), mean_shape(&reference.profiles));
+    let rms = (a.iter().zip(&b).map(|(x, y)| (x - y).powi(2)).sum::<f64>() / a.len() as f64).sqrt();
+    println!("rms of the shape: {rms:.3}");
+    assert!(rms < 0.1, "the shape is far from the reference");
+}
+
+/// The test scarp with 1 step and with 3 steps, beside the GEBCO patch of
+/// the Manihiki Plateau, with the Manihiki Scarp on its east side. The patch
+/// comes from `scripts/gebco-reference.sh manihiki`.
+#[test]
+#[ignore = "manual"]
+fn manual_scarp_next_to_the_manihiki_scarp() {
+    let scarp = ScarpReference::parse(MANIHIKI_SCARP).unwrap();
+    let reference = Reference::parse(MANIHIKI).unwrap();
+    let gebco = gebco_patch("manihiki");
+    let n = reference.size;
+    let mut image = image::RgbImage::new(3 * n as u32, n as u32);
+    for (i, steps) in [1, 3].into_iter().enumerate() {
+        let painted = earth_scarp(&scarp, steps, RIDGE_SEED);
+        let heights = painted.patch(&reference).heights;
+        draw(&mut image, &heights, n, reference.cell_m, [i * n, 0]);
+    }
+    draw(&mut image, &gebco, n, reference.cell_m, [2 * n, 0]);
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let out = root.join("target/realism/scarp.png");
+    std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+    image.save(&out).unwrap();
+    eprintln!("wrote {}", out.display());
+}
+
+/// A wavy scarp stroke at the scale of the app, with a brush of 25 km and the
+/// default settings, on flat ground and along the soft edge of a plateau. The
+/// points are a quarter of the brush radius apart, as the app makes them.
+#[test]
+#[ignore = "manual"]
+fn manual_wavy_scarp() {
+    let radius = 25.0 / EARTH_KM;
+    let length = 300.0 / EARTH_KM;
+    // The east of the stroke at a part `t` of its length.
+    let east_of = |t: f64| 0.15 * length * (3.0 * t).sin() + 0.02 * length * (17.0 * t).sin();
+    let count = (length / (LINE_SPACING * radius)) as usize;
+    let points: Vec<V3> = (0..=count)
+        .map(|i| {
+            let t = i as f64 / count as f64;
+            let north = (t - 0.5) * length;
+            lonlat_to_dir(east_of(t).to_degrees(), north.to_degrees())
+        })
+        .collect();
+    let spec = Scarp {
+        drop_m: 2000.0,
+        width_km: 20.0,
+        steps: 1,
+        scars: false,
+        world_km: EARTH_KM,
+        seed: RIDGE_SEED,
+        limits: Limits::default(),
+    };
+    let (n, cell_m) = (512, 700.0);
+    let mut image = image::RgbImage::new(2 * n as u32, n as u32);
+    for (panel, edge) in [false, true].into_iter().enumerate() {
+        let mut painted = Painted::earth(SCARP_TOP_M);
+        if edge {
+            // A plateau at -2000 m west of an edge 10 km east of the stroke,
+            // down to -4500 m over 30 km.
+            let map = &mut painted.map;
+            let size = map.face_size();
+            let elevation = map.elevation();
+            let reach = (250.0 / EARTH_KM / (std::f64::consts::FRAC_PI_2 / size as f64)) as usize;
+            for y in size / 2 - reach..size / 2 + reach {
+                for x in size / 2 - reach..size / 2 + reach {
+                    let p = map.texel_dir(0, x, y);
+                    let (east, north) = (p[1].atan2(p[0]), p[2].asin());
+                    let t = (north / length + 0.5).clamp(0.0, 1.0);
+                    let d = (east - east_of(t)) * EARTH_KM - 10.0;
+                    let k = ((d + 15.0) / 30.0).clamp(0.0, 1.0);
+                    let m = -2000.0 - 2500.0 * k * k * (3.0 - 2.0 * k);
+                    map.set(0, x, y, elevation.level(m));
+                }
+            }
+        }
+        let mut stroke = ScarpStroke::new(spec, painted.map.face_size(), painted.map.elevation());
+        painted.map.begin_stroke();
+        for plan in stroke.stamps(&painted.map, &points, radius, 0.3, 1.0) {
+            painted.map.scarp(&plan);
+        }
+        painted.map.end_stroke();
+        let heights =
+            Patch::from_heightmap(&painted.map, painted.center, EARTH_KM, n, cell_m).heights;
+        draw(&mut image, &heights, n, cell_m, [panel * n, 0]);
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let out = root.join("target/realism/wavy-scarp.png");
+    std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+    image.save(&out).unwrap();
+    eprintln!("wrote {}", out.display());
 }

@@ -217,7 +217,14 @@ impl StrokeLine {
         points.map(|point| (point.dir, point.flow)).collect()
     }
 
-    fn normal(&self, j: usize) -> V3 {
+    /// The direction of point `j` and its distance along the line.
+    pub(crate) fn point(&self, j: usize) -> (V3, f64) {
+        (self.points[j].dir, self.points[j].u)
+    }
+
+    /// The pole of the great circle of the segment from point `j`. It is on
+    /// the left of the line.
+    pub(crate) fn normal(&self, j: usize) -> V3 {
         normalize(cross(self.points[j].dir, self.points[j + 1].dir))
     }
 
