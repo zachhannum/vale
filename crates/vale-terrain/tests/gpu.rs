@@ -4514,7 +4514,8 @@ fn arc_run(meters: f64, arc: bool) -> RidgeRun {
     let spec = Trench {
         arc,
         back_arc: arc,
-        ..trench_spec(0.06, TrenchSide::Left, TrenchMargin::Eroding)
+        // The brush reaches past the far side of the back-arc basin.
+        ..trench_spec(0.07, TrenchSide::Left, TrenchMargin::Eroding)
     };
     ridge_run(&start, spec, &[(-12.0, 5.0), (3.0, -3.0)], false, true)
 }

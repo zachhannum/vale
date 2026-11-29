@@ -1586,7 +1586,7 @@ fn abyssal_level(at: RidgePoint, p: vec3<f32>, old: f32) -> f32 {
     let along = at.cell * ridge.segment_km + at.rest * km;
     let across = at.across * km;
     let area = patch_of(patch_noise(p));
-    let height = ridge_hills(0, 0u, along, across, area)
+    let height = ridge_hills(ridge.seed, 0, 0u, along, across, area)
         + ridge_texture(0, 0u, along, across, area.x)
         - ridge.hill_mean * area.x * area.y;
     let change = height * ridge.level * weight;
@@ -2263,8 +2263,8 @@ fn ridge_fracture(j: i32, offset_km: f32, is_transform: bool, age: f32) -> vec4<
 
 // One segment of `RidgePlan::linked`: segment `m` at `r` segments from
 // its start.
-fn ridge_link(fault: u32, m: i32, r: f32) -> vec2<f32> {
-    let seed = ridge.seed ^ SALT_LINK;
+fn ridge_link(base: u32, fault: u32, m: i32, r: f32) -> vec2<f32> {
+    let seed = base ^ SALT_LINK;
     let half_relay = 0.5 * RELAY;
     let ramp = smooth_between(-half_relay, half_relay, r)
         * (1.0 - smooth_between(1.0 - half_relay, 1.0 + half_relay, r));
@@ -2280,11 +2280,11 @@ fn ridge_face(y: f32, scarp: f32, back: f32, blur: f32, gully: f32) -> f32 {
     return block(y, scarp, back, blur) * (1.0 + gully * on_face);
 }
 
-// `RidgePlan::hills`.
-fn ridge_hills(band_group: i32, side: u32, along_in: f32, across_fit: f32, area: vec2<f32>) -> f32 {
+// `RidgePlan::hills`, with the seed `base`.
+fn ridge_hills(base: u32, band_group: i32, side: u32, along_in: f32, across_fit: f32, area: vec2<f32>) -> f32 {
     let along = along_in / ridge.fit;
     let across_in = across_fit / ridge.fit;
-    let seed = ridge.seed ^ SALT_HILL ^ (bitcast<u32>(band_group) * 0x9e3779b9u);
+    let seed = base ^ SALT_HILL ^ (bitcast<u32>(band_group) * 0x9e3779b9u);
     let sp = ridge.spacing;
     let s = ridge.hill_scale;
     let bend = noise3(
@@ -2358,7 +2358,7 @@ fn ridge_hills(band_group: i32, side: u32, along_in: f32, across_fit: f32, area:
                     * (1.0 + VARY.x * noise1(t / (VARY_KM.x * s), fault, 9u, seed).x);
                 var shape = 0.0;
                 for (var m = 0; m < 3; m++) {
-                    let link = ridge_link(fault, k + m - 1, rest + 1.0 - f32(m));
+                    let link = ridge_link(base, fault, k + m - 1, rest + 1.0 - f32(m));
                     if link.x <= 0.0 {
                         continue;
                     }
@@ -2611,7 +2611,7 @@ fn ridge_crest_segment(at: RidgeTexel, k: i32, lower: f32, upper: f32) -> vec3<f
     let hill_side = select(0u, 1u, off < 0.0);
     let hill_across = from_crest * km;
     let line_along = f32(at.cell) * ridge.segment_km + u * km;
-    let hills = grow * grown * ridge_hills(0, hill_side, line_along, hill_across, area);
+    let hills = grow * grown * ridge_hills(ridge.seed, 0, hill_side, line_along, hill_across, area);
     let held = ridge.hill_mean * local * grow * grown;
     let fill = max(2.0 * SEDIMENT_RATE * tau - HILL_LOW * held, 0.0);
     let texture = ridge_texture(0, hill_side, line_along, hill_across, area.x);
@@ -2925,41 +2925,76 @@ const SALT_TRENCH_ROUGH = 0x72676877u;
 const SALT_TRENCH_SCAR = 0x73637273u;
 const SALT_TRENCH_BLOCK = 0x626c6b73u;
 const TRENCH_FRONT_VARY = 0.06;
-const TRENCH_FRONT_VARY_KM = 250.0;
-const TRENCH_ARC_RIDGE_M = 1800.0;
-const TRENCH_ARC_RIDGE_VARY = 0.3;
-const TRENCH_ARC_RIDGE_VARY_KM = 180.0;
-const TRENCH_ARC_RIDGE_BEHIND_KM = 12.0;
-const TRENCH_ARC_RIDGE_HALF_KM = 45.0;
-const TRENCH_VOLCANO_KM = 60.0;
-const TRENCH_VOLCANO_JITTER_KM = 5.0;
-const TRENCH_VOLCANO_BEHIND_KM = 10.0;
-const TRENCH_VOLCANO_LOW_M = 1200.0;
-const TRENCH_VOLCANO_HIGH_M = 3000.0;
-const TRENCH_VOLCANO_RATIO_LOW = 0.2;
-const TRENCH_VOLCANO_RATIO_HIGH = 0.3;
-const TRENCH_VOLCANO_CONCAVE = 1.8;
+const TRENCH_FRONT_VARY_KM = 300.0;
+const TRENCH_FRONT_WANDER_KM = 15.0;
+const TRENCH_FRONT_WANDER_LENGTH_KM = 110.0;
+const TRENCH_PLATFORM_M = 700.0;
+const TRENCH_PLATFORM_VARY = 0.5;
+const TRENCH_PLATFORM_VARY_KM = 160.0;
+const TRENCH_PLATFORM_BEHIND_KM = 15.0;
+const TRENCH_PLATFORM_HALF_KM = 45.0;
+const TRENCH_PLATFORM_HALF_VARY = 0.25;
+const TRENCH_PLATFORM_HALF_VARY_KM = 200.0;
+const TRENCH_PLATFORM_ROUGH_M = 200.0;
+const TRENCH_APRON = 0.3;
+const TRENCH_APRON_RADII = 2.2;
+const TRENCH_VOLCANO_CELL_KM = 55.0;
+const TRENCH_VOLCANO_GAP = 0.12;
+const TRENCH_VOLCANO_JITTER = 0.3;
+const TRENCH_VOLCANO_BEHIND_KM = 20.0;
+const TRENCH_VOLCANO_LOW_M = 1500.0;
+const TRENCH_VOLCANO_HIGH_M = 3400.0;
+const TRENCH_VOLCANO_VARY = 0.25;
+const TRENCH_VOLCANO_VARY_KM = 200.0;
+const TRENCH_VOLCANO_RATIO_LOW = 0.12;
+const TRENCH_VOLCANO_RATIO_HIGH = 0.18;
+const TRENCH_SATELLITE_RATIO_LOW = 0.15;
+const TRENCH_SATELLITE_RATIO_HIGH = 0.22;
 const TRENCH_VOLCANO_LOBE_2 = 0.1;
 const TRENCH_VOLCANO_LOBE_3 = 0.06;
+const TRENCH_GULLY = 0.15;
 const TRENCH_VOLCANO_TEXELS = 2.0;
-const TRENCH_BACK_AXIS_KM = 110.0;
+const TRENCH_CALDERA = 0.4;
+const TRENCH_CALDERA_RADII_LOW = 0.07;
+const TRENCH_CALDERA_RADII_HIGH = 0.13;
+const TRENCH_CALDERA_DEPTH_LOW = 0.05;
+const TRENCH_CALDERA_DEPTH_HIGH = 0.12;
+const TRENCH_SATELLITES = 4u;
+const TRENCH_SATELLITE_TURN = 1.0;
+const TRENCH_SATELLITE_STEP_LOW_KM = 6.0;
+const TRENCH_SATELLITE_STEP_HIGH_KM = 11.0;
+const TRENCH_SATELLITE_JITTER_KM = 3.0;
+const TRENCH_SATELLITE_HEIGHT_LOW = 0.3;
+const TRENCH_SATELLITE_HEIGHT_HIGH = 0.7;
+const TRENCH_SATELLITE_FALL = 0.8;
+const TRENCH_SMALL = 4u;
+const TRENCH_SMALL_BEHIND_LOW_KM = -25.0;
+const TRENCH_SMALL_BEHIND_HIGH_KM = 55.0;
+const TRENCH_SMALL_LOW_M = 300.0;
+const TRENCH_SMALL_HIGH_M = 1300.0;
+const TRENCH_BACK_AXIS_KM = 150.0;
 const TRENCH_BACK_WANDER_KM = 8.0;
-const TRENCH_BACK_WANDER_LENGTH_KM = 120.0;
-const TRENCH_BACK_HALF_KM = 80.0;
+const TRENCH_BACK_WANDER_LENGTH_KM = 150.0;
+const TRENCH_BACK_SEGMENT_KM = 60.0;
+const TRENCH_BACK_OFFSET_KM = 12.0;
+const TRENCH_BACK_JOG_KM = 20.0;
+const TRENCH_BACK_SEGMENT_JITTER = 0.35;
+const TRENCH_BACK_HALF_KM = 85.0;
 const TRENCH_BACK_HALF_VARY = 0.15;
 const TRENCH_BACK_HALF_VARY_KM = 200.0;
-const TRENCH_BACK_EDGE_KM = 25.0;
-const TRENCH_BACK_RATE_KM_MYR = 25.0;
-const TRENCH_BACK_VALLEY_M = 300.0;
-const TRENCH_BACK_VALLEY_KM = 12.0;
+const TRENCH_BACK_EDGE_KM = 15.0;
+const TRENCH_BACK_RATE_MM = 40.0;
+const TRENCH_BACK_DEEPER_M = 800.0;
+const TRENCH_BACK_VALLEY_M = 400.0;
+const TRENCH_BACK_VALLEY_KM = 10.0;
 const TRENCH_BACK_VALLEY_VARY = 0.5;
 const TRENCH_BACK_VALLEY_VARY_KM = 60.0;
-const TRENCH_BACK_HILL_M = 150.0;
-const TRENCH_BACK_HILL_ALONG_KM = 12.0;
-const TRENCH_BACK_HILL_ACROSS_KM = 3.0;
-const TRENCH_BACK_HILL_FROM_KM = 15.0;
+const TRENCH_BACK_HILL_FROM_KM = 10.0;
+const TRENCH_BACK_HILL_DENSITY = 0.8;
 const SALT_TRENCH_ARC = 0x61726373u;
 const SALT_TRENCH_BACK = 0x6261636bu;
+const SALT_TRENCH_ARC_FIELD = 0x61726366u;
+const SALT_TRENCH_ARC_ROUGH = 0x61726372u;
 
 // The settings of the profile at one place along the axis, as `Section` in
 // `trench.rs`.
@@ -3027,9 +3062,10 @@ fn trench_section(u_km: f32, amp: f32) -> TrenchSection {
     return TrenchSection(ridge.range_height * field * amp, ridge.range_spacing * vary, amp);
 }
 
-// `TrenchPlan::faults`. The texel width in kilometers is in `half_texel`.
+// `TrenchPlan::faults`. Half of the texel width in kilometers is in
+// `half_texel`.
 fn trench_faults(u_km: f32, xp: f32, s: TrenchSection) -> f32 {
-    let texel = ridge.half_texel;
+    let texel = 2.0 * ridge.half_texel;
     let seed = ridge.seed ^ SALT_TRENCH_FAULT;
     let spacing = max(TRENCH_FAULT_KM, TRENCH_FAULT_TEXELS * texel);
     let scarp = max(TRENCH_SCARP_KM, texel);
@@ -3086,7 +3122,7 @@ fn trench_wall(u_km: f32, s: TrenchSection) -> f32 {
 // the incoming plate and toward the overriding plate.
 fn trench_floor(u_km: f32) -> vec3<f32> {
     let seed = ridge.seed ^ SALT_TRENCH_DEEP;
-    let base = 0.5 * ridge.half_texel;
+    let base = ridge.half_texel;
     let incoming = base + TRENCH_FLOOR_KM
         * (1.0 + TRENCH_FLOOR_VARY * noise1(u_km / TRENCH_FLOOR_VARY_KM, 5u, 0u, seed).x);
     let overriding = base + TRENCH_FLOOR_KM
@@ -3099,7 +3135,7 @@ fn trench_floor(u_km: f32) -> vec3<f32> {
 // `TrenchPlan::prism`.
 fn trench_prism(u_km: f32, yp: f32) -> f32 {
     let seed = ridge.seed ^ SALT_TRENCH_PRISM;
-    let spacing = max(TRENCH_PRISM_KM, TRENCH_PRISM_TEXELS * ridge.half_texel);
+    let spacing = max(TRENCH_PRISM_KM, TRENCH_PRISM_TEXELS * 2.0 * ridge.half_texel);
     let piece = TRENCH_PRISM_PIECE_KM;
     let overlap = TRENCH_PRISM_OVERLAP * piece;
     var side = 1.0;
@@ -3176,7 +3212,7 @@ fn trench_blocks(u_km: f32, yp: f32) -> f32 {
 // `TrenchPlan::scars`.
 fn trench_scars(u_km: f32, yp: f32, wall: f32, s: TrenchSection) -> f32 {
     let seed = ridge.seed ^ SALT_TRENCH_SCAR;
-    let texel = ridge.half_texel;
+    let texel = 2.0 * ridge.half_texel;
     let head_width = max(TRENCH_SCAR_HEAD_KM, TRENCH_SCAR_HEAD_TEXELS * texel);
     let length = TRENCH_SCAR_LENGTH * wall;
     let c0 = i32(floor(u_km / TRENCH_SCAR_CELL_KM));
@@ -3235,42 +3271,165 @@ fn trench_overriding(u_km: f32, yp: f32, s: TrenchSection) -> f32 {
 // `TrenchPlan::front_km`. The distance to the front with no change along
 // the axis is in `crest`.
 fn trench_front(u_km: f32) -> f32 {
-    let n = noise1(u_km / TRENCH_FRONT_VARY_KM, 0u, 0u, ridge.seed ^ SALT_TRENCH_ARC).x;
-    return ridge.crest * (1.0 + TRENCH_FRONT_VARY * n);
+    let seed = ridge.seed ^ SALT_TRENCH_ARC_FIELD;
+    let vary = noise1(u_km / TRENCH_FRONT_VARY_KM, 0u, 0u, seed).x;
+    let wander = noise1(u_km / TRENCH_FRONT_WANDER_LENGTH_KM, 1u, 0u, seed).x;
+    return ridge.crest * (1.0 + TRENCH_FRONT_VARY * vary) + TRENCH_FRONT_WANDER_KM * wander;
 }
 
-// The height of volcano `j` of `TrenchPlan::volcano` in meters at full flow,
-// as `TrenchPlan::cone`, at `u_km` along the line and `y` behind the axis.
-fn trench_cone(j: i32, u_km: f32, y: f32) -> f32 {
-    let seed = ridge.seed ^ SALT_TRENCH_ARC;
-    let jj = bitcast<u32>(j);
-    let along = unit(hash(vec3<u32>(jj, 0u, 1u), seed));
-    let behind = unit(hash(vec3<u32>(jj, 1u, 1u), seed));
-    let tall = unit(hash(vec3<u32>(jj, 2u, 1u), seed));
-    let ratio_part = unit(hash(vec3<u32>(jj, 3u, 1u), seed));
-    let lobe_2 = unit(hash(vec3<u32>(jj, 4u, 1u), seed));
-    let lobe_3 = unit(hash(vec3<u32>(jj, 4u, 2u), seed));
-    let u = (f32(j) + 0.5) * TRENCH_VOLCANO_KM + TRENCH_VOLCANO_JITTER_KM * (2.0 * along - 1.0);
-    let height = TRENCH_VOLCANO_LOW_M + (TRENCH_VOLCANO_HIGH_M - TRENCH_VOLCANO_LOW_M) * tall;
-    let ratio = TRENCH_VOLCANO_RATIO_LOW
-        + (TRENCH_VOLCANO_RATIO_HIGH - TRENCH_VOLCANO_RATIO_LOW) * ratio_part;
-    let base = max(0.001 * height / ratio, TRENCH_VOLCANO_TEXELS * ridge.half_texel);
-    let du = u_km - u;
-    let dy = y - (trench_front(u) + TRENCH_VOLCANO_BEHIND_KM * behind);
+// One volcano of the arc, as `ArcVolcano`. The phases of the lobes are in
+// turns.
+struct TrenchVolcano {
+    u: f32,
+    y: f32,
+    height: f32,
+    radius: f32,
+    lobes: vec2<f32>,
+    caldera: vec2<f32>,
+}
+
+// The hash of cell `j` of the arc, as `r` in `TrenchPlan::volcanoes`.
+fn trench_arc_hash(j: i32, channel: u32, k: u32) -> u32 {
+    return hash(vec3<u32>(bitcast<u32>(j), channel, k), ridge.seed ^ SALT_TRENCH_ARC);
+}
+
+fn trench_r(j: i32, channel: u32, k: u32) -> f32 {
+    return unit(trench_arc_hash(j, channel, k));
+}
+
+// The number from 0 to `most` of a count of `TrenchPlan::volcanoes`. The
+// integer steps give the floor of `(most + 1)` times the unit exactly.
+fn trench_count(j: i32, channel: u32, most: u32) -> u32 {
+    return min(((trench_arc_hash(j, channel, 0u) & 0xffffffu) * (most + 1u)) >> 24u, most);
+}
+
+// `TrenchPlan::cone_radius`.
+fn trench_cone_radius(height: f32, ratio: f32) -> f32 {
+    return max(0.001 * height / ratio, TRENCH_VOLCANO_TEXELS * 2.0 * ridge.half_texel);
+}
+
+// `TrenchPlan::cone`.
+fn trench_cone(v: TrenchVolcano, du: f32, dy: f32) -> f32 {
     let d = sqrt(du * du + dy * dy);
-    if d >= base * (1.0 + TRENCH_VOLCANO_LOBE_2 + TRENCH_VOLCANO_LOBE_3) {
+    if d >= v.radius * (1.0 + TRENCH_VOLCANO_LOBE_2 + TRENCH_VOLCANO_LOBE_3) {
         return 0.0;
     }
     // The angle in turns.
     let turn = atan2_any(dy, du) / (8.0 * PI_4);
-    let radius = base * (1.0
-        + TRENCH_VOLCANO_LOBE_2 * cos_turn(2.0 * turn + lobe_2)
-        + TRENCH_VOLCANO_LOBE_3 * cos_turn(3.0 * turn + lobe_3));
-    let q = d / radius;
-    if q >= 1.0 {
+    let radius = v.radius * (1.0
+        + TRENCH_VOLCANO_LOBE_2 * cos_turn(2.0 * turn + v.lobes.x)
+        + TRENCH_VOLCANO_LOBE_3 * cos_turn(3.0 * turn + v.lobes.y));
+    if d >= radius {
         return 0.0;
     }
-    return height * pow_precise(1.0 - q, TRENCH_VOLCANO_CONCAVE);
+    if d < v.caldera.x {
+        let rim_q = 1.0 - v.caldera.x / radius;
+        let rim = v.height * rim_q * rim_q;
+        return rim - v.caldera.y * (1.0 - smooth_between(0.6 * v.caldera.x, v.caldera.x, d));
+    }
+    let q = 1.0 - d / radius;
+    return v.height * q * q;
+}
+
+// Adds volcano `v` at `u_km` and `y` to the highest volcano and the highest
+// apron in `top`, as the loop of `TrenchPlan::arc_m`. The volcano is inside
+// its apron.
+fn trench_add_cone(v: TrenchVolcano, u_km: f32, y: f32, top: vec2<f32>) -> vec2<f32> {
+    let du = u_km - v.u;
+    let dy = y - v.y;
+    let out = sqrt(du * du + dy * dy) / (TRENCH_APRON_RADII * v.radius);
+    if out >= 1.0 {
+        return top;
+    }
+    return vec2<f32>(
+        max(top.x, trench_cone(v, du, dy)),
+        max(top.y, TRENCH_APRON * v.height * bump(out)),
+    );
+}
+
+// Adds the cones of cell `j` of `TrenchPlan::volcanoes` to `top`, as
+// `trench_add_cone`.
+fn trench_cell(j: i32, u_km: f32, y: f32, top_in: vec2<f32>) -> vec2<f32> {
+    var top = top_in;
+    if trench_r(j, 0u, 0u) >= TRENCH_VOLCANO_GAP {
+        // `TrenchPlan::chain`.
+        let u = (f32(j) + 0.5 + TRENCH_VOLCANO_JITTER * (2.0 * trench_r(j, 1u, 0u) - 1.0))
+            * TRENCH_VOLCANO_CELL_KM;
+        let field = noise1(u / TRENCH_VOLCANO_VARY_KM, 4u, 0u, ridge.seed ^ SALT_TRENCH_ARC_FIELD).x;
+        let height = ridge_mix(TRENCH_VOLCANO_LOW_M, TRENCH_VOLCANO_HIGH_M, trench_r(j, 3u, 0u))
+            * (1.0 + TRENCH_VOLCANO_VARY * field);
+        let radius = trench_cone_radius(
+            height,
+            ridge_mix(TRENCH_VOLCANO_RATIO_LOW, TRENCH_VOLCANO_RATIO_HIGH, trench_r(j, 4u, 0u)),
+        );
+        var caldera = vec2<f32>(0.0);
+        if trench_r(j, 6u, 0u) < TRENCH_CALDERA {
+            caldera = vec2<f32>(
+                ridge_mix(TRENCH_CALDERA_RADII_LOW, TRENCH_CALDERA_RADII_HIGH, trench_r(j, 6u, 1u)) * radius,
+                ridge_mix(TRENCH_CALDERA_DEPTH_LOW, TRENCH_CALDERA_DEPTH_HIGH, trench_r(j, 6u, 2u)) * height,
+            );
+        }
+        let main_y = trench_front(u) + TRENCH_VOLCANO_BEHIND_KM * trench_r(j, 2u, 0u);
+        let lobes = vec2<f32>(trench_r(j, 5u, 0u), trench_r(j, 5u, 1u));
+        top = trench_add_cone(TrenchVolcano(u, main_y, height, radius, lobes, caldera), u_km, y, top);
+        let count = trench_count(j, 7u, TRENCH_SATELLITES);
+        let turn = TRENCH_SATELLITE_TURN * (2.0 * trench_r(j, 8u, 0u) - 1.0) / (8.0 * PI_4);
+        // The parts of a step along the line and back from it.
+        let along = cos_turn(turn - 0.25);
+        let back = cos_turn(turn);
+        let step = ridge_mix(TRENCH_SATELLITE_STEP_LOW_KM, TRENCH_SATELLITE_STEP_HIGH_KM, trench_r(j, 8u, 1u));
+        var tall = height
+            * ridge_mix(TRENCH_SATELLITE_HEIGHT_LOW, TRENCH_SATELLITE_HEIGHT_HIGH, trench_r(j, 8u, 2u));
+        for (var s = 1u; s <= count; s++) {
+            let out = step * f32(s);
+            let su = u + along * out + TRENCH_SATELLITE_JITTER_KM * (2.0 * trench_r(j, 1u, s) - 1.0);
+            let sy = main_y + back * out + TRENCH_SATELLITE_JITTER_KM * (2.0 * trench_r(j, 2u, s) - 1.0);
+            let sr = trench_cone_radius(
+                tall,
+                ridge_mix(TRENCH_SATELLITE_RATIO_LOW, TRENCH_SATELLITE_RATIO_HIGH, trench_r(j, 4u, s)),
+            );
+            let sl = vec2<f32>(trench_r(j, 5u, 2u * s), trench_r(j, 5u, 2u * s + 1u));
+            top = trench_add_cone(TrenchVolcano(su, sy, tall, sr, sl, vec2<f32>(0.0)), u_km, y, top);
+            tall *= TRENCH_SATELLITE_FALL;
+        }
+    }
+    let small = trench_count(j, 9u, TRENCH_SMALL);
+    for (var i = 0u; i < small; i++) {
+        let k = 16u + i;
+        let u = (f32(j) + trench_r(j, 1u, k)) * TRENCH_VOLCANO_CELL_KM;
+        let t = trench_r(j, 3u, k);
+        let height = ridge_mix(TRENCH_SMALL_LOW_M, TRENCH_SMALL_HIGH_M, t * t);
+        let v = TrenchVolcano(
+            u,
+            trench_front(u) + ridge_mix(TRENCH_SMALL_BEHIND_LOW_KM, TRENCH_SMALL_BEHIND_HIGH_KM, trench_r(j, 2u, k)),
+            height,
+            trench_cone_radius(
+                height,
+                ridge_mix(TRENCH_SATELLITE_RATIO_LOW, TRENCH_SATELLITE_RATIO_HIGH, trench_r(j, 4u, k)),
+            ),
+            vec2<f32>(trench_r(j, 5u, 2u * k), trench_r(j, 5u, 2u * k + 1u)),
+            vec2<f32>(0.0),
+        );
+        top = trench_add_cone(v, u_km, y, top);
+    }
+    return top;
+}
+
+// `TrenchPlan::platform_roughness`.
+fn trench_platform_roughness(u_km: f32, y: f32) -> f32 {
+    let seed = ridge.seed ^ SALT_TRENCH_ARC_ROUGH;
+    let sum = trench_noise2(u_km / 30.0, y / 15.0, 0u, seed)
+        + 0.6 * trench_noise2(u_km / 12.0, y / 6.0, 1u, seed)
+        + 0.35 * trench_noise2(u_km / 5.0, y / 2.5, 2u, seed);
+    return sum / (1.0 + 0.6 + 0.35);
+}
+
+// `TrenchPlan::gullies`.
+fn trench_gullies(u_km: f32, y: f32) -> f32 {
+    let seed = ridge.seed ^ SALT_TRENCH_ARC_ROUGH;
+    let sum = (2.0 * abs(trench_noise2(u_km / 5.0, y / 5.0, 8u, seed)) - 1.0)
+        + 0.5 * (2.0 * abs(trench_noise2(u_km / 2.5, y / 2.5, 9u, seed)) - 1.0);
+    return sum / 1.5;
 }
 
 // `TrenchPlan::arc_m`. A pass with an arc has the front in `crest`, and 0
@@ -3279,29 +3438,79 @@ fn trench_arc(u_km: f32, y: f32, amp: f32) -> f32 {
     if ridge.crest <= 0.0 {
         return 0.0;
     }
-    let vary = noise1(u_km / TRENCH_ARC_RIDGE_VARY_KM, 1u, 0u, ridge.seed ^ SALT_TRENCH_ARC).x;
-    let crest = trench_front(u_km) + TRENCH_ARC_RIDGE_BEHIND_KM;
-    let ridge_m = TRENCH_ARC_RIDGE_M * (1.0 + TRENCH_ARC_RIDGE_VARY * vary)
-        * bump((y - crest) / TRENCH_ARC_RIDGE_HALF_KM);
-    let k = i32(floor(u_km / TRENCH_VOLCANO_KM));
-    var top = 0.0;
-    for (var j = k - 1; j <= k + 1; j++) {
-        top = max(top, trench_cone(j, u_km, y));
+    let seed = ridge.seed ^ SALT_TRENCH_ARC_FIELD;
+    let vary = noise1(u_km / TRENCH_PLATFORM_VARY_KM, 2u, 0u, seed).x;
+    let half_vary = noise1(u_km / TRENCH_PLATFORM_HALF_VARY_KM, 3u, 0u, seed).x;
+    let half = TRENCH_PLATFORM_HALF_KM * (1.0 + TRENCH_PLATFORM_HALF_VARY * half_vary);
+    let front = trench_front(u_km);
+    let crest = front + TRENCH_PLATFORM_BEHIND_KM;
+    let shape = bump((y - crest) / half);
+    var platform = 0.0;
+    if shape > 0.0 {
+        platform = shape * (TRENCH_PLATFORM_M * (1.0 + TRENCH_PLATFORM_VARY * vary)
+            + TRENCH_PLATFORM_ROUGH_M * trench_platform_roughness(u_km, y));
     }
-    return amp * (ridge_m + top);
+    // No cone or apron reaches farther than this from the front.
+    let far = 300.0 + TRENCH_APRON_RADII * TRENCH_VOLCANO_TEXELS * 2.0 * ridge.half_texel;
+    var top = vec2<f32>(0.0);
+    if abs(y - front) < far {
+        let k = i32(floor(u_km / TRENCH_VOLCANO_CELL_KM));
+        for (var j = k - 2; j <= k + 2; j++) {
+            top = trench_cell(j, u_km, y, top);
+        }
+    }
+    var gully = 0.0;
+    if top.x > 0.0 {
+        gully = trench_gullies(u_km, y);
+    }
+    return amp * (platform + top.y + top.x * (1.0 + TRENCH_GULLY * gully));
+}
+
+// The offset of segment `k` of `TrenchPlan::back_axis_km`.
+fn trench_segment_offset(k: f32) -> f32 {
+    let h = hash(vec3<u32>(bitcast<u32>(i32(k)), 3u, 0u), ridge.seed ^ SALT_TRENCH_BACK);
+    return TRENCH_BACK_OFFSET_KM * (2.0 * unit(h) - 1.0);
+}
+
+// The start of segment `k` of `TrenchPlan::back_axis_km`.
+fn trench_segment_end(k: f32) -> f32 {
+    let h = hash(vec3<u32>(bitcast<u32>(i32(k)), 3u, 1u), ridge.seed ^ SALT_TRENCH_BACK);
+    return (k + TRENCH_BACK_SEGMENT_JITTER * (2.0 * unit(h) - 1.0)) * TRENCH_BACK_SEGMENT_KM;
+}
+
+// The jog at the start of segment `k` of `TrenchPlan::back_axis_km`.
+fn trench_jog(k: f32, u_km: f32) -> f32 {
+    let at = trench_segment_end(k);
+    return smooth_between(at - 0.5 * TRENCH_BACK_JOG_KM, at + 0.5 * TRENCH_BACK_JOG_KM, u_km);
+}
+
+// `TrenchPlan::back_axis_km`.
+fn trench_back_axis(u_km: f32) -> f32 {
+    let wander = noise1(u_km / TRENCH_BACK_WANDER_LENGTH_KM, 0u, 0u, ridge.seed ^ SALT_TRENCH_BACK).x;
+    var k = floor(u_km / TRENCH_BACK_SEGMENT_KM);
+    if u_km < trench_segment_end(k) {
+        k -= 1.0;
+    } else if u_km >= trench_segment_end(k + 1.0) {
+        k += 1.0;
+    }
+    let before = trench_segment_offset(k - 1.0);
+    let at = trench_segment_offset(k);
+    let after = trench_segment_offset(k + 1.0);
+    let segments = before + (at - before) * trench_jog(k, u_km) + (after - at) * trench_jog(k + 1.0, u_km);
+    return trench_front(u_km) + TRENCH_BACK_AXIS_KM + TRENCH_BACK_WANDER_KM * wander + segments;
 }
 
 // `TrenchPlan::back_arc`: the weight of the floor of the basin, and the
 // level of the floor in meters. The weight is 0 outside the basin. A pass
-// with a back-arc basin has 1 in `spread`.
+// with a back-arc basin has 1 in `spread`, and the faults of
+// `TrenchPlan::back_faulting` in the numbers of the abyssal hills.
 fn trench_back_arc(u_km: f32, y: f32, amp: f32) -> vec2<f32> {
     if ridge.crest <= 0.0 || ridge.spread < 0.5 {
         return vec2<f32>(0.0);
     }
     let seed = ridge.seed ^ SALT_TRENCH_BACK;
-    let wander = noise1(u_km / TRENCH_BACK_WANDER_LENGTH_KM, 0u, 0u, seed).x;
-    let axis = trench_front(u_km) + TRENCH_BACK_AXIS_KM + TRENCH_BACK_WANDER_KM * wander;
-    let d = abs(y - axis);
+    let off = y - trench_back_axis(u_km);
+    let d = abs(off);
     let half = TRENCH_BACK_HALF_KM
         * (1.0 + TRENCH_BACK_HALF_VARY * noise1(u_km / TRENCH_BACK_HALF_VARY_KM, 1u, 0u, seed).x);
     let weight = amp * (1.0 - smooth_between(half - TRENCH_BACK_EDGE_KM, half, d));
@@ -3312,10 +3521,12 @@ fn trench_back_arc(u_km: f32, y: f32, amp: f32) -> vec2<f32> {
         * (1.0 + TRENCH_BACK_VALLEY_VARY
             * noise1(u_km / TRENCH_BACK_VALLEY_VARY_KM, 2u, 0u, seed).x)
         * bump(d / TRENCH_BACK_VALLEY_KM);
-    let hills = TRENCH_BACK_HILL_M
-        * smooth_between(0.0, TRENCH_BACK_HILL_FROM_KM, d)
-        * trench_steps2(u_km / TRENCH_BACK_HILL_ALONG_KM, (y - axis) / TRENCH_BACK_HILL_ACROSS_KM, 0u, seed);
-    let depth = ridge_depth(d / TRENCH_BACK_RATE_KM_MYR) + valley - hills;
+    let side = select(0u, 1u, off > 0.0);
+    let area = vec2<f32>(1.0, TRENCH_BACK_HILL_DENSITY);
+    let hills = ridge_hills(seed, 0, side, u_km, d, area) - TRENCH_BACK_HILL_DENSITY * ridge.hill_mean;
+    let hills_m = 1000.0 * hills * smooth_between(0.0, TRENCH_BACK_HILL_FROM_KM, d);
+    let age = d / (0.5 * TRENCH_BACK_RATE_MM);
+    let depth = ridge_depth(age) + TRENCH_BACK_DEEPER_M + valley - hills_m;
     return vec2<f32>(weight, -depth);
 }
 

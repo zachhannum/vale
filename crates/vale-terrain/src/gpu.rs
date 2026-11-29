@@ -353,10 +353,11 @@ struct RidgeUniforms {
     /// depth of the axis in meters as the height, π/4 times the flexural
     /// parameter in kilometers as the spacing, the margin as the piece
     /// length (0 for accretionary, 1 for eroding), the side of the incoming
-    /// plate as the tilt (1 on the right, -1 on the left), and the texel
-    /// width in kilometers as `half_texel`. With an arc, it has the
-    /// distance from the axis to the volcanic front as `crest`, and 1 as
-    /// `spread` with a back-arc basin. A scarp pass has its hardness as
+    /// plate as the tilt (1 on the right, -1 on the left). With an arc, it
+    /// has the distance from the axis to the volcanic front as `crest`, and
+    /// 1 as `spread` with a back-arc basin. Its numbers of the abyssal
+    /// hills, from `spacing` to `half_texel` and from `fit`, are those of
+    /// the back-arc basin. A scarp pass has its hardness as
     /// the height, the number of steps as the spacing, the number of slide
     /// scars along one brush radius as the piece length, the width as
     /// `crest`, and the drop as `level`. Its `radius` is the radius of the
@@ -1711,6 +1712,7 @@ impl GpuHeightmap {
         // The cell of the distances along the line is the brush radius.
         let cell = spec.radius;
         let length_cell = (plan.length / cell + 0.5).floor();
+        let back = plan.back_faulting();
         let header = RidgeUniforms {
             length: [
                 length_cell as f32,
@@ -1722,7 +1724,14 @@ impl GpuHeightmap {
             sin_reach: (REACH * spec.radius).sin() as f32,
             world_km: spec.world_km as f32,
             seed: spec.seed,
-            half_texel: plan.texel_km() as f32,
+            half_texel: back.half_texel as f32,
+            spacing: back.spacing as f32,
+            hill_height: back.hill_height as f32,
+            hill_scale: back.hill_scale as f32,
+            hill_mean: back.hill_mean as f32,
+            fit: back.fit as f32,
+            lift: back.lift as f32,
+            texture_height: back.texture_height as f32,
             segment_km: (cell * spec.world_km) as f32,
             range_height: spec.depth_m as f32,
             range_spacing: (FRAC_PI_4 * plan.alpha_km()) as f32,
