@@ -67,10 +67,6 @@ const BINS: usize = 256;
 const BARS: usize = 128;
 /// The largest width of the picture of the image.
 const PREVIEW_WIDTH: usize = 512;
-/// The sea on the picture of the image, at the coast and at the lowest
-/// height.
-const SHALLOW: [f32; 3] = [92.0, 146.0, 196.0];
-const DEEP: [f32; 3] = [24.0, 56.0, 104.0];
 
 const SEA_BAR: Color32 = Color32::from_rgba_premultiplied(110, 149, 193, 230);
 const LAND_BAR: Color32 = Color32::from_rgba_premultiplied(194, 169, 116, 242);
@@ -206,8 +202,8 @@ impl ImageSource {
         self.preview_builds
     }
 
-    /// The picture of the image: the sea in blue, and the land in the grey
-    /// of its level.
+    /// The picture of the image in the colors of the globe, with the coast
+    /// at the sea level.
     fn preview(&mut self, ctx: &egui::Context) -> egui::TextureHandle {
         let (low, high) = self.heights();
         let key = [low, high, self.sea_level_m];
@@ -217,17 +213,18 @@ impl ImageSource {
             return texture.clone();
         }
         // The levels of the samples go from the lowest to the highest
-        // height.
-        let sea = ((self.sea_level_m - low) / (high - low)).clamp(0.0, 1.0) as f32;
+        // height, as the levels of a terrain do.
+        let terrain = Terrain {
+            sea_level_m: self.sea_level_m,
+            ..Terrain::new(vale_terrain::Heightmap::new(1, 0), low, high)
+        };
+        let bands = terrain.bands();
+        let steps = bands.bands();
         let pixels = self.small.iter().map(|&level| {
-            let at = f32::from(level) / f32::from(u16::MAX);
-            if at < sea {
-                let t = 1.0 - at / sea;
-                let mix = |i: usize| (SHALLOW[i] + (DEEP[i] - SHALLOW[i]) * t) as u8;
-                Color32::from_rgb(mix(0), mix(1), mix(2))
-            } else {
-                Color32::from_gray((level >> 8) as u8)
-            }
+            let value = bands.value(level);
+            let band = steps.iter().find(|b| value < b.max).or(steps.last());
+            let [r, g, b] = band.map_or([128; 3], |b| b.color);
+            Color32::from_rgb(r, g, b)
         });
         let image = egui::ColorImage::new(self.small_size, pixels.collect());
         let options = egui::TextureOptions::LINEAR;
