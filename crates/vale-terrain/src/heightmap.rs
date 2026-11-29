@@ -1793,7 +1793,9 @@ impl Heightmap {
     /// `abyssal` lays abyssal hills. Call this in a stroke. Returns the
     /// number of texels that changed.
     pub fn scarp(&mut self, plan: &ScarpPlan) -> usize {
-        self.lay(&plan.line, |start, at, _| plan.level(start, at))
+        self.lay(&plan.line, |start, at, p| {
+            plan.level(start, at, plan.bend(p), plan.drop(p))
+        })
     }
 
     /// Adds a margin stamp: each sea texel under the brush moves toward the

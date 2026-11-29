@@ -1599,7 +1599,7 @@ fn levels_per_m() -> f32 {
 }
 // The numbers of `scarp.rs`.
 const SCARP_BEND = 0.15;
-const SCARP_DROP_CHANGE = 0.4;
+const SCARP_DROP_CHANGE = 0.5;
 const SCARP_STEP_CHANGE = 0.3;
 const SALT_SCARP_BEND = 0x5ca70001u;
 const SALT_SCARP_DROP = 0x5ca70002u;
@@ -1612,17 +1612,19 @@ const SALT_SCARP_SCAR = 0x5ca70004u;
 // `range_spacing`, the number of slide scars along one brush radius as
 // `range_piece`, the hardness as `range_height`, and the brush radius as
 // `segment`.
-fn scarp_level(at: RidgePoint, old: f32) -> f32 {
+fn scarp_level(at: RidgePoint, p: vec3<f32>, old: f32) -> f32 {
     let r = ridge.segment;
     let width = ridge.crest;
     let c = 0.5 * width;
     let seed = ridge.seed;
     let ur = at.cell + at.rest / r;
-    let bend = SCARP_BEND * r * (0.3 * noise1(0.5 * ur, 0u, SALT_SCARP_BEND, seed).x
-        + 0.4 * noise1(2.0 * ur, 1u, SALT_SCARP_BEND, seed).x
-        + 0.3 * noise1(4.0 * ur, 2u, SALT_SCARP_BEND, seed).x);
-    let drop = ridge.level * (1.0 + SCARP_DROP_CHANGE * (0.6 * noise1(ur, 0u, SALT_SCARP_DROP, seed).x
-        + 0.4 * noise1(4.0 * ur, 1u, SALT_SCARP_DROP, seed).x));
+    let q = p * (1.0 / r);
+    let bend_seed = seed ^ SALT_SCARP_BEND;
+    let bend = SCARP_BEND * r * (0.5 * noise3(q * 0.5, bend_seed).z
+        + 0.5 * noise3(q * 2.0, bend_seed).x);
+    let drop_seed = seed ^ SALT_SCARP_DROP;
+    let drop = ridge.level * (1.0 + SCARP_DROP_CHANGE * (0.7 * noise3(q, drop_seed).x
+        + 0.3 * noise3(q * 2.0, drop_seed).y));
     let s = bend - at.across;
     if at.past2 >= r * r {
         return old;
@@ -3933,10 +3935,11 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
     if group.mode == SCARP {
         // The pass lays the scarp on the ground from before the stroke.
         let start = f32(tile_level_of(i32(group.face), at, tiles.levels));
-        let point = ridge_place(normalize(texel_dir(group.face, at)));
+        let p = normalize(texel_dir(group.face, at));
+        let point = ridge_place(p);
         value = start;
         if point.on {
-            value = limited(start, scarp_level(point, start));
+            value = limited(start, scarp_level(point, p, start));
         }
         return vec4<u32>(u32(value), 0u, 0u, 0u);
     }

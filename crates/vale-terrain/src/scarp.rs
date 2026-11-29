@@ -13,10 +13,10 @@ use std::f64::consts::FRAC_PI_2;
 use std::ops::{Deref, RangeInclusive};
 
 use crate::cube::Elevation;
-use crate::heightmap::{Limits, MAX_BRUSH_RADIUS, falloff, hash};
+use crate::heightmap::{Limits, MAX_BRUSH_RADIUS, falloff, hash, noise3};
 use crate::hotspot::place_seed;
 use crate::line::{LinePlan, LinePoint, REACH, StrokeLine, bump, noise1, smoothstep, unit};
-use crate::math::V3;
+use crate::math::{V3, scale};
 
 /// The default drop of a scarp, in meters.
 pub const SCARP_DROP_M: f64 = 2000.0;
@@ -36,7 +36,7 @@ pub const SCARP_STEPS: RangeInclusive<u32> = 1..=5;
 /// The bend of the trace, as a part of the brush radius at most.
 const BEND: f64 = 0.15;
 /// The change of the drop along the line, as a part of the drop at most.
-const DROP_CHANGE: f64 = 0.4;
+const DROP_CHANGE: f64 = 0.5;
 /// The change of the share of the drop of one step, as a part of an even
 /// share at most.
 const STEP_CHANGE: f64 = 0.3;
@@ -232,19 +232,23 @@ impl ScarpPlan {
         (self.radius / (3.0 * self.width)).round().max(1.0) as u32
     }
 
-    /// The bend of the trace to the left, in radians, and the drop, in
-    /// 16-bit steps, at the distance `ur` along the line in brush radii.
-    pub(crate) fn field(&self, ur: f64) -> (f64, f64) {
-        let seed = self.seed;
-        let bend = 0.3 * noise1(0.5 * ur, 0, SALT_BEND, seed).0
-            + 0.4 * noise1(2.0 * ur, 1, SALT_BEND, seed).0
-            + 0.3 * noise1(4.0 * ur, 2, SALT_BEND, seed).0;
-        let change =
-            0.6 * noise1(ur, 0, SALT_DROP, seed).0 + 0.4 * noise1(4.0 * ur, 1, SALT_DROP, seed).0;
-        (
-            BEND * self.radius * bend,
-            self.drop_levels() * (1.0 + DROP_CHANGE * change),
-        )
+    /// The bend of the trace to the left at a unit direction, in radians.
+    /// The fields of the bend and the drop are in the space of the sphere,
+    /// not along the line: away from the line, the distance along the line
+    /// jumps where the nearest segment changes.
+    pub(crate) fn bend(&self, p: V3) -> f64 {
+        let q = scale(p, 1.0 / self.radius);
+        let seed = self.seed ^ SALT_BEND;
+        let bend = 0.5 * noise3(scale(q, 0.5), seed)[2] + 0.5 * noise3(scale(q, 2.0), seed)[0];
+        BEND * self.radius * bend
+    }
+
+    /// The drop at a unit direction, in 16-bit steps.
+    pub(crate) fn drop(&self, p: V3) -> f64 {
+        let q = scale(p, 1.0 / self.radius);
+        let seed = self.seed ^ SALT_DROP;
+        let change = 0.7 * noise3(q, seed)[0] + 0.3 * noise3(scale(q, 2.0), seed)[1];
+        self.drop_levels() * (1.0 + DROP_CHANGE * change)
     }
 
     /// The part of the drop at the distance `s` to the right of the trace,
@@ -308,7 +312,8 @@ impl ScarpPlan {
     /// the ends of the line, the drop tapers with the falloff of the brush.
     /// The dropped ground stays down to the edge of the brush, and it goes
     /// back up to the old ground over the next brush radius.
-    pub(crate) fn change(&self, at: LinePoint) -> f64 {
+    /// `bend` and `drop` are the bend and the drop at the place.
+    pub(crate) fn change(&self, at: LinePoint, bend: f64, drop: f64) -> f64 {
         let r = self.radius;
         if at.past >= r {
             return 0.0;
@@ -319,16 +324,16 @@ impl ScarpPlan {
             return 0.0;
         }
         let ur = at.u / r;
-        let (bend, drop) = self.field(ur);
         let s = bend - at.across;
         let profile = self.profile(ur, s);
         weight * (drop * profile + self.scars(ur, s, drop, profile))
     }
 
     /// The new level of a texel with the level `start` from before the
-    /// stroke, at a place on the line.
-    pub(crate) fn level(&self, start: u16, at: LinePoint) -> u16 {
-        let change = self.change(at);
+    /// stroke, at a place on the line, with the bend `bend` and the drop
+    /// `drop` there.
+    pub(crate) fn level(&self, start: u16, at: LinePoint, bend: f64, drop: f64) -> u16 {
+        let change = self.change(at, bend, drop);
         if change == 0.0 {
             return start;
         }
@@ -410,7 +415,7 @@ mod tests {
     fn at(plan: &ScarpPlan, ur: f64, s: f64) -> LinePoint {
         LinePoint {
             u: ur * plan.radius,
-            across: plan.field(ur).0 - s,
+            across: -s,
             past: 0.0,
             flow: 1.0,
             end: 1.0,
@@ -434,20 +439,20 @@ mod tests {
         let mut mean = 0.0;
         for i in 0..200 {
             let ur = 0.1 * f64::from(i);
-            let drop = one.field(ur).1;
+            let drop = one.drop_levels();
             // The lower side, inside the full part of the brush.
-            let low = one.change(at(&one, ur, c + 0.2 * (RADIUS - c)));
+            let low = change_of(&one, at(&one, ur, c + 0.2 * (RADIUS - c)));
             assert!((low - drop).abs() < 1e-6, "{low} for a drop of {drop}");
-            let low_two = two.change(at(&two, ur, c + 0.2 * (RADIUS - c)));
+            let low_two = change_of(&two, at(&two, ur, c + 0.2 * (RADIUS - c)));
             assert!((low_two - 2.0 * low).abs() < 1e-6, "{low_two} and {low}");
             mean += low / 200.0;
             // The higher side does not change, and the face is the width.
-            assert!(one.change(at(&one, ur, -c)) < 1e-6);
-            assert!((one.change(at(&one, ur, 0.0)) - 0.5 * drop).abs() < 1e-6);
-            assert!((one.change(at(&one, ur, c)) - drop).abs() < 1e-6);
-            let half = wide.change(at(&wide, ur, c));
+            assert!(change_of(&one, at(&one, ur, -c)) < 1e-6);
+            assert!((change_of(&one, at(&one, ur, 0.0)) - 0.5 * drop).abs() < 1e-6);
+            assert!((change_of(&one, at(&one, ur, c)) - drop).abs() < 1e-6);
+            let half = change_of(&wide, at(&wide, ur, c));
             assert!(half > 0.6 * drop && half < 0.9 * drop, "{half} of {drop}");
-            assert!(wide.change(at(&wide, ur, -2.0 * c)) < 1e-6);
+            assert!(change_of(&wide, at(&wide, ur, -2.0 * c)) < 1e-6);
         }
         let full = 1000.0 / Elevation::default().meters_per_level();
         assert!((mean - full).abs() < 0.2 * full, "a mean drop of {mean}");
@@ -466,8 +471,8 @@ mod tests {
         let w = plan.width / 5.0;
         for i in 0..50 {
             let ur = 0.37 * f64::from(i);
-            let drop = plan.field(ur).1;
-            let change = |s: f64| plan.change(at(&plan, ur, s));
+            let drop = plan.drop_levels();
+            let change = |s: f64| change_of(&plan, at(&plan, ur, s));
             // The drop grows across the scarp.
             let mut last = 0.0;
             for k in 0..=100 {
@@ -523,7 +528,7 @@ mod tests {
         });
         let c = 0.5 * plan.width;
         let ur = plan.length / plan.radius;
-        let (bend, drop) = plan.field(ur);
+        let (bend, drop) = (0.0f64, plan.drop_levels());
         let mut last = f64::MAX;
         for k in 0..=60 {
             let past = RADIUS * f64::from(k) / 50.0;
@@ -535,7 +540,7 @@ mod tests {
             };
             let e = past / RADIUS;
             let want = if e < 1.0 { drop * falloff(e, 0.5) } else { 0.0 };
-            let now = plan.change(place);
+            let now = change_of(&plan, place);
             assert!((now - want).abs() < 1e-6, "{now} for {want} at {past}");
             assert!(now <= last, "{now} after {last}");
             last = now;
@@ -551,13 +556,13 @@ mod tests {
             ..spec()
         });
         let ur = 2.0;
-        let bend = plan.field(ur).0;
+        let bend = 0.0;
         let change = |across: f64| {
             let place = LinePoint {
                 across,
                 ..at(&plan, ur, 0.0)
             };
-            plan.change(place)
+            change_of(&plan, place)
         };
         let step = 0.002 * RADIUS;
         let slope = |from: f64, to: f64| {
@@ -569,7 +574,7 @@ mod tests {
             }
             most
         };
-        let drop = plan.field(ur).1;
+        let drop = plan.drop_levels();
         // The ground stays down to the edge of the brush, at any hardness.
         assert!((change(-RADIUS) - drop).abs() < 1e-6 * drop);
         assert_eq!(change(-2.0 * RADIUS), 0.0);
@@ -586,20 +591,42 @@ mod tests {
     fn the_seeded_field_bends_the_trace_and_changes_the_drop() {
         let plan = plan(spec());
         let other = plan_seeded(4);
-        let fields: Vec<(f64, f64)> = (0..400).map(|i| plan.field(0.05 * f64::from(i))).collect();
-        let bends = fields.iter().map(|f| f.0);
-        let drops = fields.iter().map(|f| f.1);
-        let (low, high) = bends.fold((f64::MAX, f64::MIN), |(a, b), x| (a.min(x), b.max(x)));
+        // Places a texel apart along a line of 20 brush radii.
+        let step = FRAC_PI_2 / 1024.0;
+        let places: Vec<V3> = (0..(20.0 * RADIUS / step) as usize)
+            .map(|i| lonlat_to_dir((i as f64 * step).to_degrees(), 1.0))
+            .collect();
+        let range = |v: &[f64]| {
+            v.iter()
+                .fold((f64::MAX, f64::MIN), |(a, b), &x| (a.min(x), b.max(x)))
+        };
+        let bends: Vec<f64> = places.iter().map(|&p| plan.bend(p)).collect();
+        let (low, high) = range(&bends);
         assert!(high - low > 0.1 * RADIUS, "a bend from {low} to {high}");
         assert!(high <= BEND * RADIUS && low >= -BEND * RADIUS);
-        let (low, high) = drops.fold((f64::MAX, f64::MIN), |(a, b), x| (a.min(x), b.max(x)));
-        assert!(high > 1.15 * low, "a drop from {low} to {high}");
         // The trace turns less than 45 degrees from the stroke.
-        for pair in fields.windows(2) {
-            assert!((pair[1].0 - pair[0].0).abs() < 0.05 * RADIUS);
+        for pair in bends.windows(2) {
+            assert!((pair[1] - pair[0]).abs() < step);
+        }
+        // The drop changes with no jumps: a part of the noise changes by 3
+        // at most over a cell.
+        let drops: Vec<f64> = places.iter().map(|&p| plan.drop(p)).collect();
+        let (low, high) = range(&drops);
+        assert!(high > 1.15 * low, "a drop from {low} to {high}");
+        assert!(high <= (1.0 + DROP_CHANGE) * plan.drop_levels() + 1e-6);
+        for pair in drops.windows(2) {
+            let most = DROP_CHANGE * (0.7 * 3.0 + 0.3 * 6.0) * step / RADIUS;
+            assert!((pair[1] - pair[0]).abs() < most * plan.drop_levels());
         }
         // Another seed gives another field.
-        assert_ne!(plan.field(3.3), other.field(3.3));
+        let p = lonlat_to_dir(1.0, 1.0);
+        assert_ne!(plan.bend(p), other.bend(p));
+        assert_ne!(plan.drop(p), other.drop(p));
+    }
+
+    /// The change at a place with the mean drop.
+    fn change_of(plan: &ScarpPlan, at: LinePoint) -> f64 {
+        plan.change(at, 0.0, plan.drop_levels())
     }
 
     fn plan_seeded(seed: u32) -> ScarpPlan {
@@ -621,22 +648,22 @@ mod tests {
         for i in 0..2000 {
             let ur = 0.01 * f64::from(i);
             let s = -0.5 * c;
-            let cut = on.change(at(&on, ur, s)) - off.change(at(&off, ur, s));
+            let cut = change_of(&on, at(&on, ur, s)) - change_of(&off, at(&off, ur, s));
             assert!(cut >= -1e-9, "a scar raises the face by {cut}");
             plain += usize::from(cut == 0.0);
             if cut > best {
                 (best, best_ur) = (cut, ur);
             }
         }
-        let drop = on.field(best_ur).1;
+        let drop = on.drop_levels();
         assert!(best > 0.1 * drop, "a cut of {best} for a drop of {drop}");
         assert!(plain > 100, "{plain} places with no scar");
         // The scar bites into the higher ground behind the face.
-        let behind = on.change(at(&on, best_ur, -c - 0.1 * width));
+        let behind = change_of(&on, at(&on, best_ur, -c - 0.1 * width));
         assert!(behind > 0.05 * drop, "{behind} behind the face");
         // The apron lies on the lower ground below the scar.
         let s = c + 0.5 * apron;
-        let raise = off.change(at(&off, best_ur, s)) - on.change(at(&on, best_ur, s));
+        let raise = change_of(&off, at(&off, best_ur, s)) - change_of(&on, at(&on, best_ur, s));
         assert!(raise > 0.05 * drop, "an apron of {raise}");
     }
 
