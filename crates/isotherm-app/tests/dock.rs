@@ -1,0 +1,442 @@
+//! The dock of the pad layout and the month bar with no GPU: the panels
+//! Legend, Layers, Point, and Run, the Panels menu, the month bar, the
+//! point marker, and the dim globe of a result that is out of date.
+
+mod zonal;
+
+use clap::Parser;
+use eframe::egui;
+use egui_kittest::kittest::Queryable;
+use isotherm_app::app::{
+    ABSORBED, CHART, COASTLINE, CONTOURS, DIM, DOCK, GLOBAL_MEAN, GRATICULE, HEIGHT, IsothermApp,
+    Layout, MARKER, MONTH_BAR, NO_VALUE, OUTGOING, PANELS, PLACE, Panel, RUN_CLIMATE, STRIPES,
+    layer_control,
+};
+use isotherm_app::cli::Args;
+use isotherm_app::document::Document;
+use isotherm_app::explore::{self, Layer};
+use isotherm_app::headless::harness_with;
+use isotherm_fields::{Means, Output, Period};
+use isotherm_sim::STEPS_PER_YEAR;
+use isotherm_store::WorldFile;
+use isotherm_world::{Planet, World};
+use vale_shell::dock::menu::{CLOSE_ALL, RESET_LAYOUT};
+use vale_shell::dock::{DOCK_WIDTH, fold_name};
+use vale_terrain::math::lonlat_to_dir;
+use zonal::{FACE, zonal_means, zonal_means_with_ice};
+
+type H = egui_kittest::Harness<'static, IsothermApp>;
+
+const PAD: (f32, f32) = (1194.0, 834.0);
+
+fn harness(app: IsothermApp) -> H {
+    let mut h = harness_with(PAD, app);
+    h.run_steps(30);
+    h
+}
+
+fn sample(means: Option<Means>) -> IsothermApp {
+    let mut app = IsothermApp::sample(Layout::Pad).expect("the sample world reads");
+    app.set_means(means);
+    app
+}
+
+/// The app with only this panel in the dock, open.
+fn only(mut app: IsothermApp, panel: Panel) -> IsothermApp {
+    app.dock = vale_shell::dock::Dock::new();
+    app.dock.open(panel);
+    app
+}
+
+fn card(h: &H, id: &str) -> Option<egui::Rect> {
+    let cards = &h.state().cards;
+    cards.iter().find(|(name, _)| *name == id).map(|(_, r)| *r)
+}
+
+fn control(h: &H, name: &str) -> Option<egui::Rect> {
+    let controls = &h.state().controls;
+    controls.iter().find(|c| c.name == name).map(|c| c.rect)
+}
+
+fn click(h: &mut H, label: &str) {
+    h.get_by_label(label).click();
+    h.run_steps(30);
+}
+
+/// The texts that the last frame painted.
+fn painted(h: &H) -> Vec<String> {
+    h.output()
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+/// A tap of the mouse at `pos`.
+fn tap(h: &mut H, pos: egui::Pos2) {
+    h.event(egui::Event::PointerMoved(pos));
+    h.event(button(pos, true));
+    h.step();
+    h.event(button(pos, false));
+    h.event(egui::Event::PointerGone);
+    h.run_steps(3);
+}
+
+/// A drag of the mouse from `from` to `to`.
+fn drag(h: &mut H, from: egui::Pos2, to: egui::Pos2) {
+    h.event(egui::Event::PointerMoved(from));
+    h.event(button(from, true));
+    h.step();
+    for k in 1..=8 {
+        let pos = from + (to - from) * (k as f32 / 8.0);
+        h.event(egui::Event::PointerMoved(pos));
+        h.step();
+    }
+    h.event(button(to, false));
+    h.run_steps(3);
+}
+
+/// The place on the screen of the middle of the globe at the start.
+fn start_place(h: &H) -> egui::Pos2 {
+    let (lon, lat) = isotherm_app::globe::START;
+    h.state()
+        .globe
+        .project(lonlat_to_dir(lon, lat))
+        .expect("visible")
+}
+
+/// The face size of the runs of the tests.
+const RUN_FACE: usize = 4;
+
+/// An app with a world file in `dir` and a paused run of one year.
+fn run_app(dir: &std::path::Path) -> IsothermApp {
+    let path = dir.join("world.gpkg");
+    WorldFile::create(&path, &World::flat("Run", Planet::earth(), 16), "").unwrap();
+    let mut app = IsothermApp::new(Document::open(&path).unwrap(), Layout::Pad);
+    app.quality = RUN_FACE;
+    app.start_run();
+    let steps = |app: &IsothermApp| app.run.borrow().sim.as_ref().unwrap().step_count();
+    while steps(&app) < u64::from(STEPS_PER_YEAR) && app.update_run() {}
+    app.pause();
+    app
+}
+
+#[test]
+fn the_dock_holds_the_four_panels_in_order_with_a_header_each() {
+    let h = harness(sample(Some(zonal_means())));
+    let tops: Vec<f32> = ["legend", "layers", "point", "run"]
+        .iter()
+        .map(|id| card(&h, id).unwrap_or_else(|| panic!("no pane {id}")).top())
+        .collect();
+    assert!(tops.windows(2).all(|w| w[0] < w[1]), "{tops:?}");
+    for panel in Panel::ALL {
+        let folded = h.state().dock.folded(panel);
+        h.get_by_label(&fold_name(panel.name(), folded));
+    }
+    let texts = painted(&h);
+    for panel in Panel::ALL {
+        assert!(texts.iter().any(|t| t == panel.name()), "{texts:?}");
+    }
+}
+
+#[test]
+fn a_closed_header_shows_a_summary() {
+    let mut app = sample(Some(zonal_means()));
+    app.explore.pin = Some(lonlat_to_dir(10.0, 20.0));
+    let h = harness(app);
+    let app = h.state();
+    // The Legend is open, and the other panels are closed.
+    assert!(!app.dock.folded(Panel::Legend));
+    assert_eq!(app.summary(Panel::Legend), "Temperature · July");
+    assert_eq!(app.summary(Panel::Layers), "Temperature");
+    let point = app.summary(Panel::Point);
+    assert!(point.ends_with(" °C"), "{point}");
+    let texts = painted(&h);
+    for panel in [Panel::Layers, Panel::Point, Panel::Run] {
+        let summary = app.summary(panel);
+        assert!(texts.contains(&summary), "{summary}: {texts:?}");
+    }
+}
+
+#[test]
+fn the_dock_button_shows_and_hides_the_dock() {
+    let mut h = harness(sample(None));
+    assert!(card(&h, "legend").is_some());
+    click(&mut h, DOCK);
+    assert!(!h.state().dock_open);
+    assert!(h.state().dock.collapsed);
+    assert!(card(&h, "legend").is_none());
+    click(&mut h, DOCK);
+    assert!(h.state().dock_open);
+    assert!(card(&h, "legend").is_some());
+}
+
+#[test]
+fn the_width_handle_makes_the_dock_wider() {
+    let mut h = harness(sample(None));
+    let width = h.state().dock.width;
+    let handle = control(&h, DOCK_WIDTH).expect("the width handle");
+    drag(
+        &mut h,
+        handle.center(),
+        handle.center() - egui::vec2(60.0, 0.0),
+    );
+    let wider = h.state().dock.width;
+    assert!(wider > width + 30.0, "{width} -> {wider}");
+}
+
+#[test]
+fn the_panels_menu_has_a_tile_for_each_panel_close_all_and_reset_layout() {
+    let mut h = harness(sample(None));
+    h.state_mut().dock_open = false;
+    h.state_mut().panels_menu = true;
+    h.run_steps(30);
+    for panel in Panel::ALL {
+        h.get_by_label(panel.name());
+    }
+    h.get_by_label(RESET_LAYOUT);
+    click(&mut h, CLOSE_ALL);
+    assert!(!h.state().panels_menu);
+    assert!(h.state().dock.panes.is_empty());
+    click(&mut h, PANELS);
+    click(&mut h, "Point");
+    assert!(h.state().dock.shows(Panel::Point) && h.state().dock_open);
+    click(&mut h, PANELS);
+    click(&mut h, RESET_LAYOUT);
+    let tabs = h.state().dock.all_tabs();
+    assert_eq!(tabs, Panel::ALL.to_vec());
+}
+
+#[test]
+fn the_panel_flag_opens_a_panel() {
+    for panel in Panel::ALL {
+        let name = panel.name().to_lowercase();
+        let args =
+            Args::try_parse_from(["isotherm-app", "--layout", "pad", "--panel", &name]).unwrap();
+        let app = IsothermApp::from_args(&args, None).unwrap();
+        assert!(app.dock.shows(panel) && !app.dock.folded(panel), "{name}");
+        assert!(app.dock_open);
+    }
+}
+
+#[test]
+fn the_month_bar_picks_one_of_thirteen_maps_and_starts_at_july() {
+    let mut h = harness(sample(Some(zonal_means())));
+    assert_eq!(h.state().explore.period, Period::Month(6));
+    for name in explore::MONTHS.iter().chain([&explore::ANNUAL]) {
+        h.get_by_label(name);
+    }
+    let july = h.state().globe.overlay().expect("an overlay").clone();
+    click(&mut h, "Jan");
+    assert_eq!(h.state().explore.period, Period::Month(0));
+    let january = h.state().globe.overlay().expect("an overlay");
+    let sum = |l: &[u16]| l.iter().map(|&v| u64::from(v)).sum::<u64>();
+    assert!(sum(&january.levels) < sum(&july.levels));
+    click(&mut h, explore::ANNUAL);
+    assert_eq!(h.state().explore.period, Period::Year);
+}
+
+#[test]
+fn the_month_bar_works_during_a_run() {
+    let mut h = harness(sample(None));
+    click(&mut h, RUN_CLIMATE);
+    assert!(h.state().running());
+    click(&mut h, "Mar");
+    assert_eq!(h.state().explore.period, Period::Month(2));
+    assert!(h.state().running());
+}
+
+#[test]
+fn the_globe_and_the_month_bar_stay_at_the_middle_when_the_dock_opens_and_closes() {
+    let mut h = harness(sample(Some(zonal_means())));
+    let middle = egui::pos2(PAD.0 / 2.0, PAD.1 / 2.0);
+    let check = |h: &H| {
+        assert_eq!(h.state().globe.rect.center(), middle);
+        let bar = card(h, MONTH_BAR).expect("the month bar");
+        assert!((bar.center().x - middle.x).abs() < 0.5, "{bar:?}");
+    };
+    check(&h);
+    click(&mut h, DOCK);
+    assert!(!h.state().dock_open);
+    check(&h);
+    click(&mut h, DOCK);
+    assert!(h.state().dock_open);
+    check(&h);
+    click(&mut h, "Rotation");
+    check(&h);
+}
+
+#[test]
+fn the_legend_shows_the_layer_the_month_and_the_ramp_with_its_unit() {
+    let h = harness(sample(Some(zonal_means())));
+    let texts = painted(&h);
+    assert!(texts.iter().any(|t| t == "Temperature · July"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "°C"), "{texts:?}");
+    assert!(card(&h, STRIPES).is_none());
+}
+
+#[test]
+fn during_a_run_the_legend_has_the_year() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(run_app(dir.path()));
+    let name = h.state().legend_name(true);
+    assert_eq!(name, "Temperature · July · year 1");
+    assert!(painted(&h).contains(&name));
+}
+
+#[test]
+fn an_out_of_date_result_dims_the_globe_and_puts_stripes_on_the_ramp() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(run_app(dir.path()));
+    assert!(!h.state().dimmed());
+    assert!(card(&h, DIM).is_none());
+    {
+        let app = h.state_mut();
+        let old = app.doc.world.planet.clone();
+        app.doc.world.planet.rotation.tilt_deg = 40.0;
+        app.doc.save_planet(&old).unwrap();
+    }
+    h.run_steps(3);
+    assert!(h.state().dimmed());
+    assert_eq!(card(&h, DIM), Some(h.state().globe.rect));
+    assert!(card(&h, STRIPES).is_some());
+}
+
+#[test]
+fn the_layers_panel_has_groups_with_one_choice_and_hides_a_group_with_no_output() {
+    // With no result, only the terrain shows.
+    let h = harness(only(sample(None), Panel::Layers));
+    let texts = painted(&h);
+    assert!(!texts.iter().any(|t| t == "Climate"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Surface"), "{texts:?}");
+    assert!(
+        h.query_by_label(&layer_control(Layer::IceAndSnow))
+            .is_none()
+    );
+    assert_eq!(h.state().shown_layer(), Layer::Terrain);
+
+    let mut h = harness(only(sample(Some(zonal_means_with_ice())), Panel::Layers));
+    let texts = painted(&h);
+    assert!(texts.iter().any(|t| t == "Climate"), "{texts:?}");
+    assert!(h.state().globe.overlay().is_some());
+    click(&mut h, &layer_control(Layer::IceAndSnow));
+    assert_eq!(h.state().shown_layer(), Layer::IceAndSnow);
+    let ice = h.state().globe.overlay().expect("an overlay");
+    assert_eq!(ice.bands, explore::ice_bands());
+    click(&mut h, &layer_control(Layer::Terrain));
+    assert_eq!(h.state().shown_layer(), Layer::Terrain);
+    assert!(h.state().globe.overlay().is_none());
+    // The run with no ice has no row of the ice.
+    let h = harness(only(sample(Some(zonal_means())), Panel::Layers));
+    assert!(
+        h.query_by_label(&layer_control(Layer::IceAndSnow))
+            .is_none()
+    );
+}
+
+#[test]
+fn the_highlight_marks_the_layer_on_the_globe() {
+    let mut h = harness(only(sample(Some(zonal_means())), Panel::Layers));
+    let selected = |h: &H, name: &str| {
+        use egui_kittest::kittest::NodeT;
+        let node = h.get_by_label(name);
+        let node = node.accesskit_node();
+        node.is_selected() == Some(true) || node.toggled() == Some(egui::accesskit::Toggled::True)
+    };
+    assert!(selected(&h, &layer_control(Layer::Temperature)));
+    assert!(!selected(&h, &layer_control(Layer::Terrain)));
+    click(&mut h, &layer_control(Layer::Terrain));
+    assert!(selected(&h, &layer_control(Layer::Terrain)));
+    assert!(!selected(&h, &layer_control(Layer::Temperature)));
+}
+
+#[test]
+fn the_overlay_switches_turn_the_contours_the_coastline_and_the_graticule() {
+    let mut h = harness(only(sample(Some(zonal_means())), Panel::Layers));
+    assert!(h.state().globe.contours && h.state().globe.coastline && h.state().globe.graticule);
+    click(&mut h, CONTOURS);
+    click(&mut h, COASTLINE);
+    click(&mut h, GRATICULE);
+    let globe = &h.state().globe;
+    assert!(!globe.contours && !globe.coastline && !globe.graticule);
+}
+
+#[test]
+fn a_tap_on_the_globe_places_the_marker_and_the_point_panel_shows_it() {
+    let app = only(sample(Some(zonal_means())), Panel::Point);
+    let mut h = harness(app);
+    let texts = painted(&h);
+    assert!(texts.iter().any(|t| t == NO_VALUE), "{texts:?}");
+    let pos = start_place(&h);
+    tap(&mut h, pos);
+    let app = h.state();
+    let pin = app.explore.pin.expect("a point");
+    let marker = card(&h, MARKER).expect("the marker");
+    assert!(marker.contains(pos));
+    let field = app.maps().unwrap().field(Output::Temperature).unwrap();
+    let value = field.get(Period::Month(6)).unwrap()[explore::cell_of(FACE, pin)];
+    let texts = painted(&h);
+    for text in [PLACE, HEIGHT, "Temperature · Jul"] {
+        assert!(texts.iter().any(|t| t == text), "{text}: {texts:?}");
+    }
+    assert!(texts.contains(&explore::place_text(pin)), "{texts:?}");
+    let height = explore::height_at(&app.doc.world.terrain, pin);
+    assert!(texts.contains(&isotherm_app::app::meters_text(height)));
+    assert!(texts.contains(&explore::celsius_text(value)), "{texts:?}");
+}
+
+#[test]
+fn the_run_panel_has_the_quality_the_global_mean_and_the_energy_balance() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = only(run_app(dir.path()), Panel::Run);
+    app.qualities = vec![32, 64];
+    let h = harness(app);
+    let texts = painted(&h);
+    for text in [GLOBAL_MEAN, ABSORBED, OUTGOING] {
+        assert!(texts.iter().any(|t| t == text), "{text}: {texts:?}");
+    }
+    let years = h
+        .state()
+        .run
+        .borrow()
+        .sim
+        .as_ref()
+        .unwrap()
+        .years()
+        .to_vec();
+    let year = years.last().expect("a finished year");
+    assert!(texts.contains(&explore::celsius_text(year.mean_c as f32)));
+    assert!(texts.contains(&format!("{:.1} W/m²", year.absorbed_w)));
+    assert!(texts.contains(&format!("{:.1} W/m²", year.outgoing_w)));
+    assert!(card(&h, CHART).is_some());
+    // A grid that does not fit in memory is off, and there is no speed.
+    assert!(control(&h, "Coarse").is_some());
+    assert!(control(&h, "Medium").is_some());
+    assert!(control(&h, "Fine").is_none());
+    assert!(control(&h, "Finest").is_none());
+    for name in ["Speed", "Slow", "Normal", "Fast"] {
+        assert!(control(&h, name).is_none(), "{name}");
+    }
+}
+
+#[test]
+fn a_quality_of_the_run_panel_sets_the_quality() {
+    let mut app = only(sample(None), Panel::Run);
+    app.qualities = vec![32, 64];
+    app.quality = 32;
+    let mut h = harness(app);
+    click(&mut h, "Medium");
+    assert_eq!(h.state().quality, 64);
+}

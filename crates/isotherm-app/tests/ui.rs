@@ -100,7 +100,10 @@ fn a_tap_on_the_text_of_the_capsule_opens_the_run_panel() {
     h.get_by_label(RUN_CLIMATE).click();
     h.run_steps(2);
     assert!(h.state().running());
-    assert!(!h.state().run_panel);
+    let run = isotherm_app::app::Panel::Run;
+    h.state_mut().dock.close(run);
+    h.state_mut().dock_open = false;
+    h.run_steps(2);
     let text = h
         .state()
         .cards
@@ -110,7 +113,10 @@ fn a_tap_on_the_text_of_the_capsule_opens_the_run_panel() {
         .expect("the text of the capsule");
     h.get_by_label(&h.state().capsule().text()).click();
     h.run_steps(2);
-    assert!(h.state().run_panel, "{text:?}");
+    let app = h.state();
+    assert!(app.dock_open && app.dock.shows(run), "{text:?}");
+    assert!(!app.dock.folded(run));
+    assert!(app.cards.iter().any(|(id, _)| *id == "run"));
 }
 
 #[test]

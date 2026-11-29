@@ -256,7 +256,7 @@ fn the_ice_layer_is_whiter_at_the_pole_than_at_the_equator() {
     for view in [WorldView::Globe, WorldView::Flat] {
         let mut app = explore_app(view, false);
         app.set_means(Some(zonal::zonal_means_with_ice()));
-        app.explore.layer = Layer::IceCover;
+        app.explore.layer = Layer::IceAndSnow;
         app.globe.coastline = false;
         let (image, app) = render_app(app);
         let equator = place(&image, &app, 10.0, 2.0);
