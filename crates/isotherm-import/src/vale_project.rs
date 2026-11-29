@@ -100,6 +100,9 @@ fn store_error(path: &Path, e: StoreError) -> ImportError {
             path: path.to_path_buf(),
             message: e.to_string(),
         },
+        StoreError::NewerFormat { .. } => ImportError::NewerProject {
+            name: name_of(path),
+        },
         other => ImportError::Parse {
             name: name_of(path),
             message: other.to_string(),

@@ -1,3 +1,4 @@
+use isotherm_import::ImportError;
 use isotherm_import::vale_project::{ValeWorld, height_layers, read_layer, world};
 use vale_store::{
     GeometryKind, HEIGHT_UNIT, Project, ProjectFile, TILE_SIZE, TileChanges, TileKey, World,
@@ -64,4 +65,25 @@ fn the_name_and_the_radius_of_a_vale_world_are_read() {
         }
     );
     assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn a_project_of_a_newer_vale_is_a_newer_project_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Naos.gpkg");
+    ProjectFile::create(&path, &Project::new(World::default())).unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let newer = (vale_store::FORMAT_VERSION + 1).to_string();
+    conn.execute(
+        "UPDATE vale_meta SET value = ?1 WHERE key = 'format_version'",
+        [newer],
+    )
+    .unwrap();
+    drop(conn);
+    for result in [world(&path).map(|_| ()), height_layers(&path).map(|_| ())] {
+        match result {
+            Err(ImportError::NewerProject { name }) => assert_eq!(name, "Naos"),
+            other => panic!("{other:?}"),
+        }
+    }
 }
