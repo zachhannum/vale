@@ -110,23 +110,121 @@ fn earth() -> isotherm_world::World {
 
 #[test]
 #[ignore = "gpu"]
-fn manual_gpu_model_runs() {
+fn manual_step_times() {
+    use isotherm_sim::Stepper;
     let gpu = gpu();
     let world = earth();
-    let mut model = GpuModel::new(gpu, &world, 32).unwrap();
-    let mut cpu = Model::new(&world, 32);
+    for n in [32, 64, 128, 256] {
+        let mut model = GpuModel::new(gpu, &world, n).unwrap();
+        model.run(30);
+        let start = std::time::Instant::now();
+        model.run(30);
+        let ms = start.elapsed().as_secs_f64() * 1000.0 / 30.0;
+        eprintln!(
+            "n={n}: {ms:.2} ms per step, {} cycles, {} MB on the GPU",
+            model.iterations(),
+            model.gpu_bytes() >> 20
+        );
+    }
+}
+
+/// The CPU model after a year, in January, with sea ice and snow.
+fn winter(n: usize) -> Model {
+    let mut model = Model::new(&earth(), n);
+    model.run(u64::from(isotherm_sim::STEPS_PER_YEAR));
+    model
+}
+
+/// The GPU model at the state and the ledger of `cpu`.
+fn gpu_at(cpu: &Model) -> GpuModel {
+    let n = cpu.grid().n();
+    let mut model = GpuModel::new(gpu(), &earth(), n).unwrap();
+    model.set_state(cpu.state());
+    model.set_ledger(cpu.ledger().clone());
+    model
+}
+
+/// The share of the values of `gpu` that differ from `cpu` by more than
+/// `abs + rel · |cpu|`, and the largest difference.
+fn misses(gpu: &[f64], cpu: &[f64], abs: f64, rel: f64) -> (f64, f64) {
+    let mut bad = 0;
+    let mut max: f64 = 0.0;
+    for (g, c) in gpu.iter().zip(cpu) {
+        let d = (g - c).abs();
+        max = max.max(d);
+        if d > abs + rel * c.abs() {
+            bad += 1;
+        }
+    }
+    (f64::from(bad) / gpu.len() as f64, max)
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_gpu_step_matches_the_cpu_step() {
+    for n in [16, 32] {
+        let mut cpu = winter(n);
+        let ice_cells = cpu.state().ice.iter().filter(|&&x| x > 0.0).count();
+        let snow_cells = cpu.state().snow.iter().filter(|&&x| x > 0.0).count();
+        assert!(ice_cells > 0 && snow_cells > 0, "{ice_cells} {snow_cells}");
+        let mut model = gpu_at(&cpu);
+        cpu.step();
+        model.step();
+        let (g, c) = (model.state(), cpu.state());
+        let fields = [
+            ("temperature", &g.temperature, &c.temperature, 0.01, 0.0),
+            ("ground", &g.ground, &c.ground, 0.01, 0.0),
+            ("ice", &g.ice, &c.ice, 1e-3, 1e-3),
+            ("ice fraction", &g.ice_fraction, &c.ice_fraction, 1e-3, 1e-3),
+            ("snow", &g.snow, &c.snow, 0.01, 1e-3),
+        ];
+        for (name, g, c, abs, rel) in fields {
+            let (share, max) = misses(g, c, abs, rel);
+            eprintln!("n={n} {name}: {:.3} % off, max {max:.2e}", share * 100.0);
+            assert!(share <= 0.005, "n={n} {name}: {share}");
+        }
+        let mean = |t: &[f64]| {
+            let grid = cpu.grid();
+            t.iter()
+                .enumerate()
+                .map(|(i, t)| t * grid.area(i))
+                .sum::<f64>()
+        };
+        let d = (mean(&g.temperature) - mean(&c.temperature)).abs() / (4.0 * std::f64::consts::PI);
+        assert!(d < 1e-3, "n={n}: global mean {d}");
+        let [gn, gs] = model.diffusivity();
+        let [cn, cs] = cpu.diffusivity();
+        assert!((gn / cn - 1.0).abs() < 1e-3 && (gs / cs - 1.0).abs() < 1e-3);
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_gpu_month_matches_the_cpu() {
+    use isotherm_fields::Output;
     use isotherm_sim::Stepper;
-    model.run(30);
-    cpu.run(30);
-    let g = model.state();
-    let c = cpu.state();
-    let max = g
-        .temperature
-        .iter()
-        .zip(&c.temperature)
-        .fold(0.0f64, |m, (a, b)| m.max((a - b).abs()));
-    eprintln!(
-        "max temperature difference after a month {max:.4} K, cycles {}",
-        model.iterations()
-    );
+    for n in [16, 32] {
+        let mut cpu = winter(n);
+        let mut model = gpu_at(&cpu);
+        let steps = u64::from(isotherm_sim::STEPS_PER_MONTH);
+        Stepper::run(&mut cpu, steps);
+        model.run(steps);
+        assert_eq!(model.step_count(), cpu.step_count());
+        for output in Output::ALL {
+            let g = &Stepper::means(&model).field(output).months[0];
+            let c = &Stepper::means(&cpu).field(output).months[0];
+            let diffs: Vec<f64> = g
+                .iter()
+                .zip(c)
+                .map(|(a, b)| f64::from((a - b).abs()))
+                .collect();
+            let max = diffs.iter().fold(0.0f64, |m, &d| m.max(d));
+            let mean = diffs.iter().sum::<f64>() / diffs.len() as f64;
+            eprintln!("n={n} {output:?}: max {max:.2e}, mean {mean:.2e}");
+            match output {
+                Output::Temperature => assert!(max < 0.05, "n={n}: {max}"),
+                Output::IceCover => assert!(mean < 0.01 && max < 0.1, "n={n}: {mean} {max}"),
+            }
+        }
+    }
 }

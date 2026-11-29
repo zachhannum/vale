@@ -141,3 +141,7 @@ jobs:
 
       - name: Run the GPU tier of the compute shaders
         run: cargo test -p isotherm-gpu --test gpu -- --ignored
+
+      # A year at the grid of 256 is too slow for a debug build.
+      - name: Run the GPU tier of the step
+        run: cargo test --release -p isotherm-gpu --test step --test run -- --ignored --skip manual_ --skip update_
