@@ -1,0 +1,713 @@
+//! The step of tier 1 on the GPU.
+//!
+//! The state stays on the GPU. The CPU reads it back at the end of each
+//! month, for the monthly means and the health check, and for a snapshot.
+
+use bytemuck::{Pod, Zeroable};
+use isotherm_fields::Means;
+use isotherm_sim::model::SNOW_BANDS;
+use isotherm_sim::{
+    Grid, Ledger, Params, RunEnd, RunState, STEPS_PER_MONTH, Setup, State, Stepper, YearSummary,
+};
+use isotherm_world::World;
+
+use crate::device::{Gpu, f32s};
+use crate::solve::{GpuSolver, SolveStats, stats_of};
+
+/// The WGSL source of the step, other than the solve.
+pub const MODEL_WGSL: &str = include_str!("shaders/model.wgsl");
+
+/// The relative error of the change of the temperature of the open water
+/// where the Chebyshev iteration of the ocean stops.
+pub const OCEAN_TOLERANCE: f64 = 1e-6;
+/// The largest number of iterations of the ocean.
+pub const OCEAN_ITERATIONS: usize = 200;
+
+const GROUP: u32 = 64;
+const WIDE: u32 = 256;
+/// The bytes of the buffers on the GPU for each cell, other than the
+/// solve: the terrain, the state, the work, the ocean, the edges, and the
+/// sums of the month.
+const BYTES_PER_CELL: u64 = 64 + 32 + 32 + 32 + 32 + 8;
+
+const _: () = assert!(SNOW_BANDS == 4);
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Consts {
+    count: u32,
+    pad_u: [u32; 3],
+    values: [f32; 48],
+    band_w: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct StepUniform {
+    interval: [f32; 5],
+    slot: u32,
+    check: u32,
+    pad: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Terrain {
+    land: u32,
+    height: f32,
+    sin_lat: f32,
+    cos_lat: f32,
+    lon: f32,
+    area: f32,
+    band: u32,
+    pad: u32,
+    band_height: [f32; 4],
+    band_relief: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct CellState {
+    t: f32,
+    g: f32,
+    ice: f32,
+    frac: f32,
+    snow: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Edges {
+    n: [u32; 4],
+    kw: [f32; 4],
+}
+
+/// The constants of `Consts` in `model.wgsl`, after `count`, in order.
+fn consts(setup: &Setup, count: usize, band_w: [f64; 4]) -> Consts {
+    let p: &Params = &setup.params;
+    let v = [
+        setup.dt,
+        setup.air_capacity,
+        p.ocean_capacity,
+        p.land_capacity,
+        setup.lapse,
+        setup.pressure_factor,
+        setup.dry_tau,
+        setup.atmosphere.surface_pressure_pa,
+        p.cp,
+        p.lv,
+        p.relative_humidity,
+        p.q_ref,
+        p.k_h2o,
+        p.ground_exchange,
+        p.ground_wetness,
+        p.screen_weight,
+        p.freezing_k,
+        p.melting_k,
+        p.ice_conductivity,
+        p.ice_density,
+        p.fusion,
+        p.min_ice_m,
+        p.new_ice_m,
+        p.max_ice_fraction,
+        p.snow_density,
+        p.snow_conductivity,
+        p.snow_cover_m,
+        p.precipitation,
+        p.rain_snow_k,
+        p.temperature_sd_k,
+        p.degree_day_snow,
+        p.max_snow_kg,
+        setup.albedo_sea,
+        setup.albedo_land,
+        setup.albedo_snow,
+        setup.albedo_ice,
+        setup.ground_share_land,
+        setup.ground_share_snow,
+        setup.ground_share_sea,
+        setup.ground_share_ice,
+        setup.diffusion,
+        setup.base_diffusivity,
+        setup.max_diffusivity,
+        p.eddy_exponent,
+        p.reference_gradient,
+        20f64.to_radians() * setup.radius_m,
+        0.0,
+        0.0,
+    ];
+    Consts {
+        count: count as u32,
+        pad_u: [0; 3],
+        values: v.map(|x| x as f32),
+        band_w: band_w.map(|x| x as f32),
+    }
+}
+
+/// The band of latitude of the diffusivity of a cell, as
+/// `Model::update_eddy_diffusivity` sorts it, or 4 outside the bands.
+fn band_of(grid: &Grid, i: usize) -> u32 {
+    let lat = grid.lat_lon(i).0.to_degrees();
+    let band = match lat.abs() {
+        x if (25.0..35.0).contains(&x) => 0,
+        x if (45.0..55.0).contains(&x) => 1,
+        _ => return 4,
+    };
+    2 * u32::from(lat < 0.0) + band
+}
+
+fn cell_state(state: &State, i: usize) -> CellState {
+    let s = &state.snow[i * SNOW_BANDS..(i + 1) * SNOW_BANDS];
+    CellState {
+        t: state.temperature[i] as f32,
+        g: state.ground[i] as f32,
+        ice: state.ice[i] as f32,
+        frac: state.ice_fraction[i] as f32,
+        snow: [s[0] as f32, s[1] as f32, s[2] as f32, s[3] as f32],
+    }
+}
+
+/// The coefficients of the Chebyshev iteration of the ocean, after Saad
+/// (2003), Algorithm 12.1, with the eigenvalues of the operator with the
+/// Jacobi preconditioner in `[1 − s, 1 + s]`. One pair for each iteration
+/// after the first.
+fn chebyshev(s: f64) -> Vec<[f32; 4]> {
+    if s < 1e-12 {
+        return Vec::new();
+    }
+    let kappa = (1.0 + s) / (1.0 - s);
+    let q = (kappa.sqrt() - 1.0) / (kappa.sqrt() + 1.0);
+    let k = ((2.0 / OCEAN_TOLERANCE).ln() / -q.ln()).ceil() as usize;
+    let k = k.clamp(1, OCEAN_ITERATIONS);
+    let mut rho = s;
+    (1..k)
+        .map(|_| {
+            let next = 1.0 / (2.0 / s - rho);
+            let c = [(next * rho) as f32, (2.0 * next / s) as f32, 0.0, 0.0];
+            rho = next;
+            c
+        })
+        .collect()
+}
+
+struct Pipelines {
+    physics: wgpu::ComputePipeline,
+    finish: wgpu::ComputePipeline,
+    diffuse: wgpu::ComputePipeline,
+    update: wgpu::ComputePipeline,
+    ocean_build: wgpu::ComputePipeline,
+    ocean_advance: wgpu::ComputePipeline,
+    ocean_direction: wgpu::ComputePipeline,
+    ocean_apply: wgpu::ComputePipeline,
+    ocean_melt: wgpu::ComputePipeline,
+    output: wgpu::ComputePipeline,
+}
+
+struct Groups {
+    physics: wgpu::BindGroup,
+    finish: wgpu::BindGroup,
+    diffuse: wgpu::BindGroup,
+    update: wgpu::BindGroup,
+    ocean_build: wgpu::BindGroup,
+    ocean_advance: wgpu::BindGroup,
+    ocean_direction: Vec<wgpu::BindGroup>,
+    ocean_apply: wgpu::BindGroup,
+    ocean_melt: wgpu::BindGroup,
+    output: wgpu::BindGroup,
+}
+
+/// A run of tier 1 on the GPU.
+pub struct GpuModel {
+    gpu: Gpu,
+    setup: Setup,
+    areas: Vec<f64>,
+    face_size: usize,
+    count: u32,
+    ledger: Ledger,
+    solver: GpuSolver,
+    pipelines: Pipelines,
+    groups: Groups,
+    ocean: bool,
+    step_uniform: wgpu::Buffer,
+    state: wgpu::Buffer,
+    globals: wgpu::Buffer,
+    sums: wgpu::Buffer,
+    /// The steps since the last readback.
+    pending: u32,
+    stats: SolveStats,
+    gpu_bytes: u64,
+}
+
+impl GpuModel {
+    /// A run that starts at the fixed initial state of `world`.
+    pub fn new(gpu: &Gpu, world: &World, face_size: usize) -> Result<GpuModel, String> {
+        GpuModel::with_params(gpu, world, face_size, Params::earth())
+    }
+
+    pub fn with_params(
+        gpu: &Gpu,
+        world: &World,
+        face_size: usize,
+        params: Params,
+    ) -> Result<GpuModel, String> {
+        let grid = Grid::new(face_size);
+        let setup = Setup::new(world, &grid, params);
+        let state = setup.initial_state(&grid);
+        GpuModel::build(gpu, grid, setup, &state, Ledger::new(face_size))
+    }
+
+    /// A run that continues a saved state on `world`.
+    pub fn restore(gpu: &Gpu, world: &World, saved: RunState) -> Result<GpuModel, String> {
+        let n = saved.face_size;
+        if n < 2 {
+            return Err(format!("A grid of {n} cells is too small."));
+        }
+        let grid = Grid::new(n);
+        let (state, ledger) = saved.into_parts(grid.len())?;
+        let setup = Setup::new(world, &grid, Params::earth());
+        GpuModel::build(gpu, grid, setup, &state, ledger)
+    }
+
+    fn build(
+        gpu: &Gpu,
+        grid: Grid,
+        mut setup: Setup,
+        state: &State,
+        ledger: Ledger,
+    ) -> Result<GpuModel, String> {
+        let n = grid.len();
+        let solver = GpuSolver::new(gpu, &grid, setup.diffusion)?;
+        let mut band_w = [0.0; 4];
+        let terrain: Vec<Terrain> = (0..n)
+            .map(|i| {
+                let (lat, lon) = grid.lat_lon(i);
+                let band = band_of(&grid, i);
+                if band < 4 {
+                    band_w[band as usize] += grid.area(i);
+                }
+                Terrain {
+                    land: u32::from(setup.land[i]),
+                    height: setup.height_m[i] as f32,
+                    sin_lat: lat.sin() as f32,
+                    cos_lat: lat.cos() as f32,
+                    lon: lon as f32,
+                    area: grid.area(i) as f32,
+                    band,
+                    pad: 0,
+                    band_height: setup.band_height_m[i].map(|x| x as f32),
+                    band_relief: setup.band_relief_m[i].map(|x| x as f32),
+                }
+            })
+            .collect();
+        let k = setup.ocean_conductance;
+        let capacity = setup.air_capacity + setup.params.ocean_capacity;
+        let mut s: f64 = 0.0;
+        let edges: Vec<Edges> = (0..n)
+            .map(|i| {
+                let e = grid.edges(i);
+                let kw = e.map(|e| k * e.length / e.distance);
+                if !setup.land[i] {
+                    let own = grid.area(i) * capacity / setup.dt;
+                    let sum: f64 = (0..4)
+                        .filter(|&j| !setup.land[e[j].neighbor as usize])
+                        .map(|j| kw[j])
+                        .sum();
+                    s = s.max(sum / (own + sum));
+                }
+                Edges {
+                    n: e.map(|e| e.neighbor),
+                    kw: kw.map(|x| x as f32),
+                }
+            })
+            .collect();
+        let cells: Vec<CellState> = (0..n).map(|i| cell_state(state, i)).collect();
+        let consts = consts(&setup, n, band_w);
+        let areas = (0..n).map(|i| grid.area(i)).collect();
+        // The terrain is on the GPU now.
+        setup.land = Vec::new();
+        setup.height_m = Vec::new();
+        setup.band_height_m = Vec::new();
+        setup.band_relief_m = Vec::new();
+        drop(grid);
+
+        let consts = gpu.uniform("isotherm constants", bytemuck::bytes_of(&consts));
+        let step_uniform = gpu.uniform("isotherm step", &[0; size_of::<StepUniform>()]);
+        let terrain = gpu.storage("isotherm terrain", bytemuck::cast_slice(&terrain));
+        let state_buffer = gpu.storage("isotherm state", bytemuck::cast_slice(&cells));
+        let work = gpu.zeros("isotherm work", n as u64 * 32);
+        let partials = gpu.zeros(
+            "isotherm partials",
+            u64::from((n as u32).div_ceil(WIDE)) * 24,
+        );
+        let globals = gpu.zeros("isotherm globals", 32 + 32 * 8);
+        let sums = gpu.zeros("isotherm sums", n as u64 * 8);
+        let ocean_cells = gpu.zeros("isotherm ocean", n as u64 * 32);
+        let edges = gpu.storage("isotherm edges", bytemuck::cast_slice(&edges));
+        let coefficients: Vec<wgpu::Buffer> = chebyshev(s)
+            .iter()
+            .map(|c| gpu.uniform("isotherm chebyshev", bytemuck::cast_slice(c)))
+            .collect();
+        let (cols, wts) = solver.finest_stencil();
+
+        let pipeline = |entry: &str| gpu.pipeline(entry, MODEL_WGSL, entry);
+        let pipelines = Pipelines {
+            physics: pipeline("physics"),
+            finish: pipeline("finish"),
+            diffuse: pipeline("diffuse"),
+            update: pipeline("update"),
+            ocean_build: pipeline("ocean_build"),
+            ocean_advance: pipeline("ocean_advance"),
+            ocean_direction: pipeline("ocean_direction"),
+            ocean_apply: pipeline("ocean_apply"),
+            ocean_melt: pipeline("ocean_melt"),
+            output: pipeline("output"),
+        };
+        let p = &pipelines;
+        let rows = solver.rows();
+        let groups = Groups {
+            physics: gpu.group(
+                &p.physics,
+                &[
+                    (0, &consts),
+                    (1, &step_uniform),
+                    (2, &terrain),
+                    (3, &state_buffer),
+                    (4, &work),
+                    (5, rows),
+                    (7, &partials),
+                ],
+            ),
+            finish: gpu.group(
+                &p.finish,
+                &[
+                    (0, &consts),
+                    (1, &step_uniform),
+                    (7, &partials),
+                    (8, &globals),
+                ],
+            ),
+            diffuse: gpu.group(
+                &p.diffuse,
+                &[
+                    (0, &consts),
+                    (4, &work),
+                    (5, rows),
+                    (10, cols),
+                    (11, wts),
+                    (12, solver.hemispheres()),
+                ],
+            ),
+            update: gpu.group(
+                &p.update,
+                &[
+                    (0, &consts),
+                    (2, &terrain),
+                    (3, &state_buffer),
+                    (4, &work),
+                    (6, solver.x()),
+                ],
+            ),
+            ocean_build: gpu.group(
+                &p.ocean_build,
+                &[
+                    (0, &consts),
+                    (2, &terrain),
+                    (3, &state_buffer),
+                    (13, &ocean_cells),
+                    (15, &edges),
+                ],
+            ),
+            ocean_advance: gpu.group(
+                &p.ocean_advance,
+                &[(0, &consts), (13, &ocean_cells), (15, &edges)],
+            ),
+            ocean_direction: coefficients
+                .iter()
+                .map(|c| {
+                    gpu.group(
+                        &p.ocean_direction,
+                        &[(0, &consts), (13, &ocean_cells), (14, c)],
+                    )
+                })
+                .collect(),
+            ocean_apply: gpu.group(
+                &p.ocean_apply,
+                &[(0, &consts), (3, &state_buffer), (13, &ocean_cells)],
+            ),
+            ocean_melt: gpu.group(
+                &p.ocean_melt,
+                &[
+                    (0, &consts),
+                    (2, &terrain),
+                    (3, &state_buffer),
+                    (13, &ocean_cells),
+                    (15, &edges),
+                ],
+            ),
+            output: gpu.group(
+                &p.output,
+                &[
+                    (0, &consts),
+                    (1, &step_uniform),
+                    (2, &terrain),
+                    (3, &state_buffer),
+                    (8, &globals),
+                    (9, &sums),
+                ],
+            ),
+        };
+        let gpu_bytes = solver.bytes() + n as u64 * BYTES_PER_CELL;
+        Ok(GpuModel {
+            gpu: gpu.clone(),
+            face_size: (n / 6).isqrt(),
+            count: n as u32,
+            areas,
+            setup,
+            ledger,
+            solver,
+            pipelines,
+            groups,
+            ocean: k > 0.0,
+            step_uniform,
+            state: state_buffer,
+            globals,
+            sums,
+            pending: 0,
+            stats: SolveStats {
+                cycles: 0,
+                limit: 0.0,
+                residual: 0.0,
+            },
+            gpu_bytes,
+        })
+    }
+
+    /// The bytes of the buffers of a run on the GPU at face size `n`.
+    pub fn bytes(n: usize) -> u64 {
+        crate::solve::solver_bytes(n) + (6 * n * n) as u64 * BYTES_PER_CELL
+    }
+
+    /// The bytes of the buffers of this run on the GPU.
+    pub fn gpu_bytes(&self) -> u64 {
+        self.gpu_bytes
+    }
+
+    pub fn setup(&self) -> &Setup {
+        &self.setup
+    }
+
+    pub fn ledger(&self) -> &Ledger {
+        &self.ledger
+    }
+
+    /// The state of the last solve, as of the last readback.
+    pub fn solve_stats(&self) -> SolveStats {
+        self.stats
+    }
+
+    /// Advances the run by one step.
+    pub fn step(&mut self) {
+        let dt = self.setup.dt;
+        let t0 = self.ledger.step as f64 * dt;
+        let interval = self.setup.sky.interval(t0, dt).uniform();
+        let month = self.ledger.month();
+        let month_end = (self.ledger.step + 1).is_multiple_of(u64::from(STEPS_PER_MONTH));
+        let uniform = StepUniform {
+            interval: interval.map(|x| x as f32),
+            slot: self.pending,
+            check: u32::from(month_end),
+            pad: 0,
+        };
+        let gpu = &self.gpu;
+        gpu.queue
+            .write_buffer(&self.step_uniform, 0, bytemuck::bytes_of(&uniform));
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        self.encode(&mut encoder);
+        gpu.queue.submit([encoder.finish()]);
+        self.pending += 1;
+        if month_end {
+            let healthy = self.read_back(month);
+            self.ledger.end_step(&self.areas, || healthy);
+        } else {
+            self.ledger.end_step(&self.areas, || true);
+        }
+    }
+
+    fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
+        let p = &self.pipelines;
+        let g = &self.groups;
+        let cells = self.count.div_ceil(GROUP);
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&p.physics);
+            pass.set_bind_group(0, &g.physics, &[]);
+            pass.dispatch_workgroups(self.count.div_ceil(WIDE), 1, 1);
+            pass.set_pipeline(&p.finish);
+            pass.set_bind_group(0, &g.finish, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&self.globals, 0, self.solver.hemispheres(), 0, 8);
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&p.diffuse);
+        pass.set_bind_group(0, &g.diffuse, &[]);
+        pass.dispatch_workgroups(cells, 1, 1);
+        self.solver.encode(&mut pass);
+        pass.set_pipeline(&p.update);
+        pass.set_bind_group(0, &g.update, &[]);
+        pass.dispatch_workgroups(cells, 1, 1);
+        if self.ocean {
+            pass.set_pipeline(&p.ocean_build);
+            pass.set_bind_group(0, &g.ocean_build, &[]);
+            pass.dispatch_workgroups(cells, 1, 1);
+            for k in 0..=g.ocean_direction.len() {
+                if k > 0 {
+                    pass.set_pipeline(&p.ocean_direction);
+                    pass.set_bind_group(0, &g.ocean_direction[k - 1], &[]);
+                    pass.dispatch_workgroups(cells, 1, 1);
+                }
+                pass.set_pipeline(&p.ocean_advance);
+                pass.set_bind_group(0, &g.ocean_advance, &[]);
+                pass.dispatch_workgroups(cells, 1, 1);
+            }
+            pass.set_pipeline(&p.ocean_apply);
+            pass.set_bind_group(0, &g.ocean_apply, &[]);
+            pass.dispatch_workgroups(cells, 1, 1);
+            pass.set_pipeline(&p.ocean_melt);
+            pass.set_bind_group(0, &g.ocean_melt, &[]);
+            pass.dispatch_workgroups(cells, 1, 1);
+        }
+        pass.set_pipeline(&p.output);
+        pass.set_bind_group(0, &g.output, &[]);
+        pass.dispatch_workgroups(cells, 1, 1);
+    }
+
+    /// Reads back the sums and the energy of the steps since the last
+    /// readback, adds them to the ledger as steps of `month`, and clears
+    /// them. Returns false if the state of the last step of a month is not
+    /// healthy.
+    fn read_back(&mut self, month: usize) -> bool {
+        if self.pending == 0 {
+            return true;
+        }
+        let n = self.count as usize;
+        let gpu = &self.gpu;
+        let bytes = gpu.read(&[
+            (&self.sums, n as u64 * 8),
+            (&self.globals, 32 + 32 * 8),
+            (self.solver.state(), 32),
+        ]);
+        let sums = f32s(&bytes[0]);
+        let globals = f32s(&bytes[1]);
+        let health = u32::from_le_bytes(bytes[1][16..20].try_into().expect("4 bytes"));
+        self.stats = stats_of(&bytes[2]);
+        self.ledger
+            .means
+            .add_sums(month, &[&sums[..n], &sums[n..]], self.pending);
+        for k in 0..self.pending as usize {
+            let e = &globals[8 + 2 * k..10 + 2 * k];
+            self.ledger.add_energy(f64::from(e[0]), f64::from(e[1]));
+        }
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        encoder.clear_buffer(&self.sums, 0, None);
+        encoder.clear_buffer(&self.globals, 16, Some(4));
+        gpu.queue.submit([encoder.finish()]);
+        self.pending = 0;
+        health == 0
+    }
+
+    /// The state of the run, read back from the GPU.
+    pub fn state(&self) -> State {
+        let n = self.count as usize;
+        let cells = f32s(&self.gpu.read(&[(&self.state, n as u64 * 32)])[0]);
+        let mut state = State {
+            temperature: vec![0.0; n],
+            ground: vec![0.0; n],
+            ice: vec![0.0; n],
+            ice_fraction: vec![0.0; n],
+            snow: vec![0.0; n * SNOW_BANDS],
+        };
+        for i in 0..n {
+            let c = &cells[8 * i..8 * i + 8];
+            state.temperature[i] = f64::from(c[0]);
+            state.ground[i] = f64::from(c[1]);
+            state.ice[i] = f64::from(c[2]);
+            state.ice_fraction[i] = f64::from(c[3]);
+            for k in 0..SNOW_BANDS {
+                state.snow[i * SNOW_BANDS + k] = f64::from(c[4 + k]);
+            }
+        }
+        state
+    }
+
+    /// Replaces the state of the run, for tests that start the GPU and the
+    /// CPU from the same state.
+    pub fn set_state(&mut self, state: &State) {
+        let cells: Vec<CellState> = (0..self.count as usize)
+            .map(|i| cell_state(state, i))
+            .collect();
+        self.gpu
+            .queue
+            .write_buffer(&self.state, 0, bytemuck::cast_slice(&cells));
+    }
+
+    /// Moves the ledger to `ledger`, for tests.
+    pub fn set_ledger(&mut self, ledger: Ledger) {
+        self.ledger = ledger;
+    }
+
+    /// The diffusivity of each hemisphere in the last step, north first,
+    /// in m²/s.
+    pub fn diffusivity(&self) -> [f64; 2] {
+        let g = f32s(&self.gpu.read(&[(&self.globals, 16)])[0]);
+        [f64::from(g[2]), f64::from(g[3])]
+    }
+}
+
+impl Stepper for GpuModel {
+    fn run(&mut self, steps: u64) -> u64 {
+        for k in 0..steps {
+            if self.ledger.end.is_some() {
+                return k;
+            }
+            self.step();
+        }
+        steps
+    }
+
+    fn end(&self) -> Option<RunEnd> {
+        self.ledger.end
+    }
+
+    fn years(&self) -> &[YearSummary] {
+        &self.ledger.years
+    }
+
+    fn means(&self) -> &Means {
+        &self.ledger.means
+    }
+
+    fn step_count(&self) -> u64 {
+        self.ledger.step
+    }
+
+    fn face_size(&self) -> usize {
+        self.face_size
+    }
+
+    fn settings_key(&self) -> u64 {
+        self.ledger.settings_key
+    }
+
+    fn set_settings_key(&mut self, key: u64) {
+        self.ledger.settings_key = key;
+    }
+
+    fn iterations(&self) -> usize {
+        self.stats.cycles as usize
+    }
+
+    fn snapshot(&mut self) -> RunState {
+        let month = self.ledger.month();
+        self.read_back(month);
+        RunState::from_parts(self.face_size, &self.state(), &self.ledger)
+    }
+}

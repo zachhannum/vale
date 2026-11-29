@@ -1,8 +1,14 @@
 //! The wgpu compute shaders of the steps of `isotherm-sim`.
 
+mod device;
+pub mod model;
 mod ops;
+pub mod solve;
 
+pub use device::Gpu;
+pub use model::GpuModel;
 pub use ops::{ADVECTION_WGSL, DIVERGENCE_WGSL, GRADIENT_WGSL, GpuGrid, GpuOps, LAPLACIAN_WGSL};
+pub use solve::GpuSolver;
 
 /// The daily mean insolation of each cell, as in
 /// `isotherm_sim::daily_mean_insolation`. Each invocation reads the latitude
@@ -80,6 +86,16 @@ mod tests {
     #[test]
     fn advection_shader_is_valid() {
         validate(ADVECTION_WGSL);
+    }
+
+    #[test]
+    fn model_shader_is_valid() {
+        validate(model::MODEL_WGSL);
+    }
+
+    #[test]
+    fn solve_shader_is_valid() {
+        validate(solve::SOLVE_WGSL);
     }
 
     #[test]

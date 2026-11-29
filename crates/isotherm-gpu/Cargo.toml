@@ -8,10 +8,13 @@ license.workspace = true
 
 [dependencies]
 isotherm-sim.workspace = true
+isotherm-fields.workspace = true
+isotherm-world.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true
+pollster.workspace = true
 
 [dev-dependencies]
-pollster.workspace = true
+isotherm-import.workspace = true
 wgpu = { workspace = true, features = ["vulkan", "metal", "gles"] }
 naga = { version = "30.0.1", features = ["wgsl-in"] }

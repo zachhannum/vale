@@ -1964,7 +1964,10 @@ name = "isotherm-gpu"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "isotherm-fields",
+ "isotherm-import",
  "isotherm-sim",
+ "isotherm-world",
  "naga",
  "pollster 0.4.0",
  "wgpu",
