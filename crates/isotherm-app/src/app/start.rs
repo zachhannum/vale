@@ -530,6 +530,27 @@ fn long_press(ui: &egui::Ui) -> bool {
 
 /// A part of the screen that has a name for the accessibility tree and
 /// takes no touch.
+/// The lines of `text` in the whole width of `ui`, as many as the text
+/// needs.
+pub(super) fn text_box(ui: &mut egui::Ui, text: &str, font: egui::FontId, color: Color32) {
+    let width = ui.available_width();
+    let galley = text_lines(ui.ctx(), text, font, color, width);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, galley.size().y), Sense::hover());
+    ui.painter().galley(rect.min, galley, color);
+    label_at(ui, rect, text);
+}
+
+/// The lines of `text` in `width`.
+pub(super) fn text_lines(
+    ctx: &egui::Context,
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+    width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    ctx.fonts_mut(|f| f.layout(text.to_owned(), font, color, width))
+}
+
 pub(super) fn label_at(ui: &egui::Ui, rect: Rect, name: &str) {
     let resp = ui.interact(rect, ui.id().with(("label", name)), Sense::hover());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, name));
@@ -686,7 +707,7 @@ impl IsothermApp {
     fn start_footer(&self, ui: &mut egui::Ui) {
         if let Some(status) = &self.status {
             ui.add_space(4.0);
-            wrapped(ui, status, theme::body(), theme::WARN);
+            text_box(ui, status, theme::body(), theme::WARN);
         }
         ui.add_space(GAP);
         wrapped(ui, &self.build, theme::hint(), theme::MUTE);
@@ -910,7 +931,7 @@ impl IsothermApp {
             Some(Tap::Menu(entry.path.clone(), button))
         } else if open.clicked() && !held {
             Some(match &entry.error {
-                Some(error) => Tap::Problem(format!("Could not open {}: {error}.", entry.name)),
+                Some(error) => Tap::Problem(error.clone()),
                 None if !on_device => Tap::Download(entry.path.clone(), entry.name.clone()),
                 None => Tap::Open(entry.path.clone()),
             })

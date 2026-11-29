@@ -74,7 +74,8 @@ pub struct Entry {
     pub run: RunStatus,
     /// The time of the last change of the file.
     pub modified: Option<SystemTime>,
-    /// The text of the error, if the app cannot read the file.
+    /// The message of the error, as one sentence, if the app cannot read
+    /// the file.
     pub error: Option<String>,
     pub location: Location,
     pub availability: Availability,
@@ -187,7 +188,10 @@ impl Folders {
                             entry.run = summary.run;
                         }
                         Err(StoreError::NotAWorld) => continue,
-                        Err(e) => entry.error = Some(e.to_string()),
+                        Err(e) => {
+                            entry.error =
+                                Some(crate::document::open_error(&file_name(&entry.path), &e))
+                        }
                     }
                 }
                 entries.push(entry);

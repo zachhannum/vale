@@ -496,15 +496,23 @@ fn write_earth_8_bit(path: &std::path::Path) {
 #[test]
 #[ignore = "gpu"]
 fn manual_screenshots_of_the_new_world_form() {
-    let phone = egui::SafeAreaInsets(egui::epaint::MarginF32 {
-        left: 0.0,
-        right: 0.0,
-        top: 59.0,
-        bottom: 34.0,
-    });
+    let inset = |top: f32, bottom: f32| {
+        Some(egui::SafeAreaInsets(egui::epaint::MarginF32 {
+            left: 0.0,
+            right: 0.0,
+            top,
+            bottom,
+        }))
+    };
     let layouts = [
         ("pad", (1194.0, 834.0), Layout::Pad, None),
-        ("phone", (393.0, 852.0), Layout::Pad, Some(phone)),
+        ("phone", (393.0, 852.0), Layout::Pad, inset(59.0, 34.0)),
+        (
+            "short-phone",
+            (360.0, 640.0),
+            Layout::Pad,
+            inset(40.0, 20.0),
+        ),
         ("desktop", (1440.0, 900.0), Layout::Desktop, None),
     ];
     for (name, size, layout, safe_area) in layouts {
@@ -525,10 +533,19 @@ fn manual_screenshots_of_the_new_world_form() {
         harness.state_mut().new_world_form();
         harness.run_steps(30);
         screenshot::save(&mut harness, &format!("new-world-source-{name}"));
+        if name.ends_with("phone") {
+            let error = "Could not read Naos.gpkg: the file is not a PNG, TIFF, or PSD \
+                image, and it is not a Vale project. Choose a heightmap image or a Vale \
+                project, and try again.";
+            harness.state_mut().new_world.as_mut().unwrap().error = Some(error.to_owned());
+            harness.run_steps(30);
+            screenshot::save(&mut harness, &format!("new-world-error-{name}"));
+            harness.state_mut().new_world.as_mut().unwrap().error = None;
+        }
         harness.state_mut().new_world_sample();
         harness.run_steps(30);
         screenshot::save(&mut harness, &format!("new-world-name-{name}"));
-        if name != "phone" {
+        if !name.ends_with("phone") {
             // The world menu of an open world.
             harness.state_mut().new_world = None;
             let path = dir.path().join("local/Earth test.gpkg");

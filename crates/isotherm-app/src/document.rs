@@ -142,8 +142,7 @@ impl Document {
 
     /// Opens a world file in place.
     pub fn open(path: &Path) -> Result<Document, String> {
-        let (file, world) = WorldFile::open(path)
-            .map_err(|e| format!("Could not open {}: {e}.", file_name(path)))?;
+        let (file, world) = WorldFile::open(path).map_err(|e| open_error(&file_name(path), &e))?;
         Ok(Document {
             world,
             file: Some(file),
@@ -256,7 +255,7 @@ impl Document {
 /// radius of the project. `layer`: `None` is the first height layer.
 pub fn vale_world(path: &Path, layer: Option<LayerId>) -> Result<World, String> {
     let file = file_name(path);
-    let read = |e: isotherm_import::ImportError| format!("Could not read {file}: {e}.");
+    let read = |e: isotherm_import::ImportError| vale_error(&file, &e);
     let layer = match layer {
         Some(id) => id,
         None => {
@@ -286,6 +285,26 @@ pub fn file_name(path: &Path) -> String {
         .unwrap_or_else(|| "the file".to_owned())
 }
 
+/// The message of an error that reads the Vale project `file`.
+pub fn vale_error(file: &str, e: &isotherm_import::ImportError) -> String {
+    match e {
+        isotherm_import::ImportError::NewerProject { .. } => {
+            format!("{file} is from a newer version of Vale.")
+        }
+        e => format!("Could not read {file}: {e}."),
+    }
+}
+
+/// The message of an error that opens the world file `file`.
+pub fn open_error(file: &str, e: &isotherm_store::StoreError) -> String {
+    match e {
+        isotherm_store::StoreError::NewerFormat { .. } => {
+            format!("{file} is from a newer version of Isotherm.")
+        }
+        e => format!("Could not open {file}: {e}."),
+    }
+}
+
 /// The name of a world from the file that it comes from.
 pub fn world_name(path: &Path) -> String {
     path.file_stem()
@@ -301,8 +320,7 @@ pub fn read_import(path: &Path) -> Result<Read, String> {
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case(worlds::EXTENSION));
     if is_project {
-        let layers = vale_project::height_layers(path)
-            .map_err(|e| format!("Could not read {file}: {e}."))?;
+        let layers = vale_project::height_layers(path).map_err(|e| vale_error(&file, &e))?;
         return match layers.as_slice() {
             [] => Err(format!("{file} has no height layers.")),
             [layer] => Ok(Read::Terrain {
@@ -340,8 +358,7 @@ pub fn scale_terrain(samples: &Samples, scale: Scale) -> Result<Terrain, String>
 /// `MAX_FACE_SIZE` texels on the edge of a face.
 pub fn layer_terrain(path: &Path, id: LayerId) -> Result<Terrain, String> {
     let file = file_name(path);
-    let terrain =
-        vale_project::read_layer(path, id).map_err(|e| format!("Could not read {file}: {e}."))?;
+    let terrain = vale_project::read_layer(path, id).map_err(|e| vale_error(&file, &e))?;
     Ok(Terrain {
         heights: reduced(terrain.heights, MAX_FACE_SIZE),
         ..terrain

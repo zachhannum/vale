@@ -8,20 +8,21 @@ use eframe::egui::{self, Align2, Color32, CornerRadius, Rect, Sense, pos2, vec2}
 use isotherm_import::vale_project::{self, HeightLayer};
 use isotherm_import::{Samples, Scale};
 use isotherm_world::{Planet, Terrain, World};
-use vale_globe::view::GlobeView;
 use vale_shell::pad::icons::{self, Icon};
 use vale_shell::pad::metrics::{PAD, TOUCH, WidthClass};
-use vale_shell::pad::number::stepper_row;
+use vale_shell::pad::number::{fine_drag, stepper_row};
 use vale_shell::pad::theme;
 use vale_shell::pad::widgets::{self, BODY_PAD, Controls, HIGHLIGHT_INSET, PANEL_ROW};
 
-use super::start::{Field, button_at, label_at, medium, one_line, plain, secondary, text_field};
+use super::start::{
+    Field, button_at, label_at, medium, one_line, plain, secondary, text_box, text_field,
+    text_lines,
+};
 use super::{
     CANCEL, HIGHEST, IsothermApp, LOWEST, Layout, MARGIN, NAME, Pick, SCALE_RANGE, SCALE_STEP,
     SEA_LEVEL, grouped, meters_text,
 };
 use crate::document::{self, Document};
-use crate::thumbnail;
 use crate::worlds::Location;
 
 pub const FROM_IMAGE: &str = "Heightmap image…";
@@ -46,30 +47,30 @@ const HEADER: f32 = 57.0;
 /// The widths of the card of the heights step and of the other steps.
 const WIDE: f32 = 760.0;
 const NARROW: f32 = 540.0;
-/// The height of the card of the heights step. Each step has the top edge
-/// of that card.
-const HEIGHTS_CARD: f32 = 470.0;
+/// The top edge of the card of each step, up from the middle of the safe
+/// area.
+const CARD_TOP: f32 = 235.0;
 const LEFT_COLUMN: f32 = 356.0;
 const COLUMN_GAP: f32 = 24.0;
 const FILE_ROW: f32 = 60.0;
 const HEIGHT_ROW: f32 = 56.0;
 const WARNING_LINE: f32 = 24.0;
-const GLOBE_BOX: f32 = 240.0;
-const HISTOGRAM: f32 = 72.0;
+/// The height of the histogram in the sheet of the iPhone. In the card of
+/// the iPad and the desktop, the histogram is as high as the left column.
+const HISTOGRAM: f32 = 88.0;
 const AXIS: f32 = 18.0;
 /// The width of the label column of the name step.
 const LABEL_WIDTH: f32 = 84.0;
-/// The width of a stepper: two buttons and the value.
-const STEPPER: f32 = 2.0 * TOUCH + 84.0;
 /// The ranges of levels of the share of the area at each height, and the
 /// bars of the histogram.
 const BINS: usize = 256;
 const BARS: usize = 128;
 /// The largest width of the picture of the image.
 const PREVIEW_WIDTH: usize = 512;
-/// The face size of the terrain of the preview globe.
-const PREVIEW_FACE: usize = 128;
-const GLOBE_PIXELS: u32 = 256;
+/// The sea on the picture of the image, at the coast and at the lowest
+/// height.
+const SHALLOW: [f32; 3] = [92.0, 146.0, 196.0];
+const DEEP: [f32; 3] = [24.0, 56.0, 104.0];
 
 const SEA_BAR: Color32 = Color32::from_rgba_premultiplied(110, 149, 193, 230);
 const LAND_BAR: Color32 = Color32::from_rgba_premultiplied(194, 169, 116, 242);
@@ -118,11 +119,14 @@ pub struct ImageSource {
     pub sea_level_m: f64,
     /// The share of the area in each of `BINS` ranges of levels.
     area: Vec<f64>,
-    /// A small cube map of the image, for the preview globe.
-    coarse: Terrain,
-    preview: Option<egui::TextureHandle>,
-    /// The preview globe and the heights that it shows.
-    globe: Option<([f64; 3], egui::TextureHandle)>,
+    /// A copy of the levels at most `PREVIEW_WIDTH` wide, and its size.
+    small: Vec<u16>,
+    small_size: [usize; 2],
+    /// The picture of the image with the sea, and the lowest height, the
+    /// highest height, and the sea level that it shows.
+    preview: Option<([f64; 3], egui::TextureHandle)>,
+    /// The count of the pictures that the form made.
+    preview_builds: usize,
 }
 
 impl ImageSource {
@@ -133,17 +137,27 @@ impl ImageSource {
         let bytes = std::fs::read(path).map_err(|e| error(&e))?;
         let samples = isotherm_import::read_image(&file, &bytes).map_err(|e| error(&e))?;
         let scale = Scale::default();
-        let coarse =
-            isotherm_import::to_terrain(&samples, scale, PREVIEW_FACE).map_err(|e| error(&e))?;
+        let (low, high) = match samples {
+            Samples::Levels { .. } => (scale.black_m, scale.white_m),
+            Samples::Meters { low_m, high_m, .. } => (low_m, high_m),
+        };
+        // The sea is at 0 m, as in a new terrain, or at the middle of a
+        // range that does not include 0 m.
+        let sea_level_m = match low < 0.0 && high > 0.0 {
+            true => 0.0,
+            false => (low + high) / 2.0,
+        };
+        let (small, small_size) = reduce(&samples);
         Ok(ImageSource {
-            sea_level_m: coarse.sea_level_m,
+            sea_level_m,
             area: area_shares(&samples),
+            small,
+            small_size,
             file,
             samples,
             scale,
-            coarse,
             preview: None,
-            globe: None,
+            preview_builds: 0,
         })
     }
 
@@ -186,63 +200,75 @@ impl ImageSource {
         self.sea_level_m = self.sea_level_m.clamp(low, high);
     }
 
-    /// The picture of the image, made at the first use.
-    fn preview(&mut self, ctx: &egui::Context) -> egui::TextureHandle {
-        if let Some(texture) = &self.preview {
-            return texture.clone();
-        }
-        let (Samples::Levels {
-            width,
-            height,
-            levels,
-            ..
-        }
-        | Samples::Meters {
-            width,
-            height,
-            levels,
-            ..
-        }) = &self.samples;
-        let (width, height) = (*width, *height);
-        let w = width.clamp(1, PREVIEW_WIDTH);
-        let h = (height * w / width.max(1)).max(1);
-        let grey = (0..w * h).map(|i| {
-            let (x, y) = (i % w * width / w, i / w * height / h);
-            (levels.get(y * width + x).copied().unwrap_or(0) >> 8) as u8
-        });
-        let image = egui::ColorImage::from_gray_iter([w, h], grey);
-        let texture = ctx.load_texture("new world image", image, egui::TextureOptions::LINEAR);
-        self.preview = Some(texture.clone());
-        texture
+    /// The count of the pictures of the image that the form made. The form
+    /// makes a picture only when the heights or the sea level change.
+    pub fn preview_builds(&self) -> usize {
+        self.preview_builds
     }
 
-    /// The preview globe at the current heights.
-    fn globe(&mut self, ctx: &egui::Context) -> egui::TextureHandle {
+    /// The picture of the image: the sea in blue, and the land in the grey
+    /// of its level.
+    fn preview(&mut self, ctx: &egui::Context) -> egui::TextureHandle {
         let (low, high) = self.heights();
         let key = [low, high, self.sea_level_m];
-        if let Some((shown, texture)) = &self.globe
+        if let Some((shown, texture)) = &self.preview
             && *shown == key
         {
             return texture.clone();
         }
-        self.coarse.low_m = low;
-        self.coarse.high_m = high;
-        self.coarse.sea_level_m = self.sea_level_m;
-        let view = GlobeView::centered(crate::globe::START.0, crate::globe::START.1);
-        let picture = thumbnail::render(&self.coarse, &view, GLOBE_PIXELS);
-        let size = [picture.width as usize, picture.height as usize];
-        let image = egui::ColorImage::from_rgba_unmultiplied(size, &picture.rgba);
+        // The levels of the samples go from the lowest to the highest
+        // height.
+        let sea = ((self.sea_level_m - low) / (high - low)).clamp(0.0, 1.0) as f32;
+        let pixels = self.small.iter().map(|&level| {
+            let at = f32::from(level) / f32::from(u16::MAX);
+            if at < sea {
+                let t = 1.0 - at / sea;
+                let mix = |i: usize| (SHALLOW[i] + (DEEP[i] - SHALLOW[i]) * t) as u8;
+                Color32::from_rgb(mix(0), mix(1), mix(2))
+            } else {
+                Color32::from_gray((level >> 8) as u8)
+            }
+        });
+        let image = egui::ColorImage::new(self.small_size, pixels.collect());
         let options = egui::TextureOptions::LINEAR;
-        let texture = match self.globe.take() {
+        let texture = match self.preview.take() {
             Some((_, mut texture)) => {
                 texture.set(image, options);
                 texture
             }
-            None => ctx.load_texture("new world globe", image, options),
+            None => ctx.load_texture("new world image", image, options),
         };
-        self.globe = Some((key, texture.clone()));
+        self.preview = Some((key, texture.clone()));
+        self.preview_builds += 1;
         texture
     }
+}
+
+/// A copy of the levels of `samples` at most `PREVIEW_WIDTH` wide, and its
+/// size.
+fn reduce(samples: &Samples) -> (Vec<u16>, [usize; 2]) {
+    let (Samples::Levels {
+        width,
+        height,
+        levels,
+        ..
+    }
+    | Samples::Meters {
+        width,
+        height,
+        levels,
+        ..
+    }) = samples;
+    let (width, height) = (*width, *height);
+    let w = width.clamp(1, PREVIEW_WIDTH);
+    let h = (height * w / width.max(1)).max(1);
+    let small = (0..w * h)
+        .map(|i| {
+            let (x, y) = (i % w * width / w, i / w * height / h);
+            levels.get(y * width + x).copied().unwrap_or(0)
+        })
+        .collect();
+    (small, [w, h])
 }
 
 /// The share of the area of the globe in each of `BINS` ranges of levels.
@@ -290,7 +316,7 @@ impl ValeSource {
     /// Reads the world and the height layers of a Vale project.
     pub fn read(path: &Path) -> Result<ValeSource, String> {
         let file = document::file_name(path);
-        let read = |e: isotherm_import::ImportError| format!("Could not read {file}: {e}.");
+        let read = |e: isotherm_import::ImportError| document::vale_error(&file, &e);
         let layers = vale_project::height_layers(path).map_err(read)?;
         if layers.is_empty() {
             return Err(format!("{file} has no height layers."));
@@ -402,8 +428,8 @@ impl NewWorldForm {
     }
 
     /// The height of the body of the current step.
-    fn body_height(&self, compact: bool, cloud: bool, width: f32) -> f32 {
-        let error = if self.error.is_some() { 36.0 } else { 0.0 };
+    fn body_height(&self, ctx: &egui::Context, compact: bool, cloud: bool, width: f32) -> f32 {
+        let error = error_height(ctx, &self.error, width);
         match self.step {
             Step::Source => 12.0 + 3.0 * PANEL_ROW + error + 16.0,
             Step::Layer => {
@@ -434,7 +460,6 @@ struct HeightsLayout {
     lowest: Rect,
     highest: Rect,
     warning: Option<Rect>,
-    globe: Option<Rect>,
     histogram: Rect,
     axis: Rect,
     sea: Rect,
@@ -442,8 +467,9 @@ struct HeightsLayout {
 }
 
 impl HeightsLayout {
-    /// Two columns in the card of the iPad and the desktop, and one column
-    /// in the sheet of the iPhone, from the top of `area`.
+    /// Two columns in the card of the iPad and the desktop, with the sea
+    /// level slider at the right as high as the left column, and one
+    /// column in the sheet of the iPhone, from the top of `area`.
     fn new(area: Rect, compact: bool, eight_bit: bool) -> HeightsLayout {
         let (left, top, width) = match compact {
             true => (
@@ -461,18 +487,13 @@ impl HeightsLayout {
         let warning = eight_bit
             .then(|| Rect::from_min_size(highest.left_bottom(), vec2(width, WARNING_LINE)));
         let below = warning.map_or(highest.bottom(), |w| w.bottom());
-        let (globe, histogram) = match compact {
-            true => (
-                None,
-                Rect::from_min_size(pos2(left, below + 12.0), vec2(width, HISTOGRAM)),
-            ),
+        let histogram = match compact {
+            true => Rect::from_min_size(pos2(left, below + 12.0), vec2(width, HISTOGRAM)),
             false => {
                 let right = left + LEFT_COLUMN + COLUMN_GAP;
                 let width = area.right() - 24.0 - right;
-                let globe = Rect::from_min_size(pos2(right, top), vec2(width, GLOBE_BOX));
-                let histogram =
-                    Rect::from_min_size(pos2(right, globe.bottom() + 6.0), vec2(width, HISTOGRAM));
-                (Some(globe), histogram)
+                let bottom = below - AXIS - 2.0 - PANEL_ROW;
+                Rect::from_min_max(pos2(right, top), pos2(right + width, bottom))
             }
         };
         let axis = Rect::from_min_size(histogram.left_bottom(), vec2(histogram.width(), AXIS));
@@ -489,12 +510,23 @@ impl HeightsLayout {
             lowest,
             highest,
             warning,
-            globe,
             histogram,
             axis,
             sea,
         }
     }
+}
+
+/// The place of the form on the screen.
+struct FormPlace {
+    rect: Rect,
+    radius: CornerRadius,
+    /// The form is a bottom sheet.
+    compact: bool,
+    /// The height of the band below the safe area that the sheet covers.
+    band: f32,
+    /// The device has iCloud Drive.
+    cloud: bool,
 }
 
 /// What the user did on the form in one frame.
@@ -608,34 +640,30 @@ impl IsothermApp {
         self.enter();
     }
 
-    /// The new world form: a card over a dark fill on the iPad and the
-    /// desktop, and a bottom sheet on the iPhone.
-    pub(super) fn new_world_card(
-        &mut self,
-        ctx: &egui::Context,
-        controls: &mut Controls,
-        screen: Rect,
-        safe: Rect,
-    ) {
-        let Some(mut form) = self.new_world.take() else {
-            return;
-        };
+    /// The place of the form: a card over a dark fill on the iPad and the
+    /// desktop, and a bottom sheet on the iPhone. The form stays in the
+    /// safe area, with a margin, and its body scrolls.
+    fn form_place(&self, ctx: &egui::Context, screen: Rect, safe: Rect) -> FormPlace {
         let compact =
             self.layout == Layout::Pad && WidthClass::of(screen.width()) == WidthClass::Compact;
         let cloud = self.folders.as_ref().is_some_and(|f| f.cloud().is_some());
+        let step = self.new_world.as_ref().map(|form| form.step);
         let band = if compact {
             screen.bottom() - safe.bottom()
         } else {
             0.0
         };
-        let width = match (compact, form.step) {
-            (true, _) => screen.width(),
-            (false, Step::Heights) => WIDE.min(safe.width() - 2.0 * MARGIN),
+        let width = match (compact, step) {
+            (true, _) => safe.width(),
+            (false, Some(Step::Heights)) => WIDE.min(safe.width() - 2.0 * MARGIN),
             (false, _) => NARROW.min(safe.width() - 2.0 * MARGIN),
         };
-        let body = form.body_height(compact, cloud, width);
+        let body = self
+            .new_world
+            .as_ref()
+            .map_or(0.0, |form| form.body_height(ctx, compact, cloud, width));
         let (rect, radius) = if compact {
-            let top = (screen.bottom() - band - HEADER - body).max(safe.top() + 8.0);
+            let top = (safe.bottom() - HEADER - body).max(safe.top() + MARGIN);
             let r = theme::CARD_RADIUS as u8;
             let radius = CornerRadius {
                 nw: r,
@@ -643,24 +671,56 @@ impl IsothermApp {
                 sw: 0,
                 se: 0,
             };
+            // The sheet covers the band below the safe area, and stays
+            // inside the safe area at the sides.
             (
-                Rect::from_min_max(pos2(screen.left(), top), screen.max),
+                Rect::from_min_max(pos2(safe.left(), top), pos2(safe.right(), screen.bottom())),
                 radius,
             )
         } else {
-            let top = (safe.center().y - HEIGHTS_CARD / 2.0).max(safe.top() + MARGIN);
-            let height = (HEADER + body).min(safe.bottom() - MARGIN - top);
+            let height = (HEADER + body).min(safe.height() - 2.0 * MARGIN);
+            let top = (safe.center().y - CARD_TOP)
+                .max(safe.top() + MARGIN)
+                .min(safe.bottom() - MARGIN - height);
             let rect = Rect::from_min_size(
                 pos2(safe.center().x - width / 2.0, top),
                 vec2(width, height),
             );
             (rect, CornerRadius::same(theme::CARD_RADIUS as u8))
         };
+        FormPlace {
+            rect,
+            radius,
+            compact,
+            band,
+            cloud,
+        }
+    }
+
+    /// The new world form, at its `form_place`.
+    pub(super) fn new_world_card(
+        &mut self,
+        ctx: &egui::Context,
+        controls: &mut Controls,
+        screen: Rect,
+        safe: Rect,
+    ) {
+        let place = self.form_place(ctx, screen, safe);
+        let Some(mut form) = self.new_world.take() else {
+            return;
+        };
+        let FormPlace {
+            rect,
+            radius,
+            compact,
+            band,
+            cloud,
+        } = place;
         // The form covers each other control.
         controls.clear();
         self.cards.push(("new-world", rect.intersect(safe)));
         let mut did = Did::Nothing;
-        widgets::form_card(ctx, "new-world", screen, rect, radius, compact, |ui| {
+        let contents = |ui: &mut egui::Ui| {
             did = header(ui, controls, rect, &form);
             let area = Rect::from_min_max(
                 pos2(rect.left(), rect.top() + HEADER),
@@ -688,7 +748,8 @@ impl IsothermApp {
                         did = body;
                     }
                 });
-        });
+        };
+        widgets::form_card(ctx, "new-world", screen, rect, radius, compact, contents);
         // The Escape key cancels, as on macOS.
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             did = Did::Close;
@@ -795,14 +856,25 @@ fn padded<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
         .inner
 }
 
-/// A line with the last error.
+/// The space above and below the lines of the last error.
+const ERROR_SPACE: f32 = 8.0;
+
+/// The height of the lines of the last error in the body of a card of
+/// `width`, with their space.
+fn error_height(ctx: &egui::Context, error: &Option<String>, width: f32) -> f32 {
+    error.as_ref().map_or(0.0, |error| {
+        let width = width - 2.0 * BODY_PAD;
+        let lines = text_lines(ctx, error, theme::body(), theme::WARN, width);
+        lines.size().y + 2.0 * ERROR_SPACE
+    })
+}
+
+/// The last error, in as many lines as the width of the body needs.
 fn error_line(ui: &mut egui::Ui, error: &Option<String>) {
     if let Some(error) = error {
-        let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
-        let label = egui::RichText::new(error)
-            .font(theme::body())
-            .color(theme::WARN);
-        ui.put(line, egui::Label::new(label).truncate());
+        ui.add_space(ERROR_SPACE);
+        text_box(ui, error, theme::body(), theme::WARN);
+        ui.add_space(ERROR_SPACE);
     }
 }
 
@@ -931,9 +1003,9 @@ fn name_body(
     })
 }
 
-/// The heights step: the image, its size and depth, the lowest and the
-/// highest height, and the preview globe and the histogram with the sea
-/// level.
+/// The heights step: the picture of the image with the sea, its size and
+/// depth, the lowest and the highest height, and the histogram that is the
+/// sea level slider.
 fn heights_body(
     ui: &mut egui::Ui,
     controls: &mut Controls,
@@ -951,14 +1023,6 @@ fn heights_body(
     let at = HeightsLayout::new(probe, compact, eight_bit);
     ui.allocate_exact_size(vec2(width, at.bottom), Sense::hover());
     let mut did = Did::Nothing;
-
-    // The picture of the image.
-    let preview = image.preview(&ctx);
-    let picture = egui::Image::new((preview.id(), at.image.size())).corner_radius(16);
-    ui.put(at.image, picture);
-    let stroke = egui::Stroke::new(1.0, Color32::from_white_alpha(25));
-    ui.painter()
-        .rect_stroke(at.image, 16.0, stroke, egui::StrokeKind::Inside);
 
     // The name of the file, its size and its depth, and "Choose file…".
     let choose = button_at(
@@ -1073,19 +1137,12 @@ fn heights_body(
         label_at(ui, rect, STEPS_WARNING);
     }
 
-    // The preview globe.
-    if let Some(globe) = at.globe {
-        let texture = image.globe(&ctx);
-        let side = globe.width().min(globe.height());
-        let disc = Rect::from_center_size(globe.center(), vec2(side, side));
-        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-        ui.painter().image(texture.id(), disc, uv, Color32::WHITE);
-    }
-
-    // The histogram, its axis, and the sea level.
+    // The histogram is the sea level slider, with its axis, and the sea
+    // level with the share of land below it.
     let (low, high) = image.heights();
+    sea_slider(ui, controls, at.histogram, image);
     let sea = image.sea_level_m;
-    let sea_x = paint_histogram(ui.painter(), at.histogram, &image.area, (low, high), sea);
+    let sea_x = paint_histogram(ui, at.histogram, &image.area, (low, high), sea);
     let axis_font = theme::font(11.0);
     let painter = ui.painter();
     let y = at.axis.center().y + 2.0;
@@ -1113,26 +1170,27 @@ fn heights_body(
             secondary(),
         );
     }
-    let mut level = sea;
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at.sea));
-    let text = meters_text(level);
-    stepper_row(
-        &mut child,
-        controls,
+    let y = at.sea.center().y;
+    let painter = ui.painter();
+    let label = painter.text(
+        pos2(at.sea.left(), y),
+        Align2::LEFT_CENTER,
         SEA_LEVEL,
-        &mut level,
-        SCALE_STEP,
-        low..=high,
-        &text,
+        theme::body(),
+        theme::TEXT,
     );
-    image.sea_level_m = level;
+    let value = painter.text(
+        pos2(at.sea.right(), y),
+        Align2::RIGHT_CENTER,
+        meters_text(sea),
+        medium(&ctx, 15.0),
+        theme::TEXT,
+    );
     let share = land_text(image.land_share());
-    let at_share = pos2(at.sea.right() - STEPPER - 12.0, at.sea.center().y);
-    let label = widgets::text_width(ui, SEA_LEVEL, theme::body());
-    let room = at_share.x - at.sea.left() - label - 8.0;
+    let room = value.left() - 12.0 - label.right() - 8.0;
     if widgets::text_width(ui, &share, theme::body()) <= room {
         let rect = ui.painter().text(
-            at_share,
+            pos2(value.left() - 12.0, y),
             Align2::RIGHT_CENTER,
             &share,
             theme::body(),
@@ -1140,19 +1198,53 @@ fn heights_body(
         );
         label_at(ui, rect, &share);
     }
+
+    // The picture of the image, with the heights and the sea level of this
+    // frame.
+    let preview = image.preview(&ctx);
+    let picture = egui::Image::new((preview.id(), at.image.size())).corner_radius(16);
+    picture.paint_at(ui, at.image);
+    let stroke = egui::Stroke::new(1.0, Color32::from_white_alpha(25));
+    ui.painter()
+        .rect_stroke(at.image, 16.0, stroke, egui::StrokeKind::Inside);
     did
+}
+
+/// The sea level slider over the histogram in `rect`. A drag anywhere on
+/// it moves the sea level by the distance of the drag, and slower with the
+/// finger above or below it.
+fn sea_slider(ui: &egui::Ui, controls: &mut Controls, rect: Rect, image: &mut ImageSource) {
+    let (low, high) = image.heights();
+    let resp = ui.interact(rect, ui.id().with(SEA_LEVEL), Sense::click_and_drag());
+    let place = ((image.sea_level_m - low) / (high - low)).clamp(0.0, 1.0);
+    if let Some(at) = fine_drag(ui, &resp, place, rect, rect.width()) {
+        // The sea level is a whole meter, as the form shows it.
+        image.sea_level_m = (low + at * (high - low)).round().clamp(low, high);
+    }
+    let value = image.sea_level_m;
+    resp.widget_info(|| egui::WidgetInfo::slider(true, value, SEA_LEVEL));
+    widgets::push(ui, controls, rect, SEA_LEVEL);
+    if resp.dragged() || resp.is_pointer_button_down_on() {
+        ui.data_mut(|data| data.insert_temp(resp.id.with("held"), true));
+    } else {
+        ui.data_mut(|data| data.remove::<bool>(resp.id.with("held")));
+    }
 }
 
 /// Paints the histogram of the share of the area at each height, in sea
 /// blue below the sea level and in land sand above it, and the line of the
 /// sea level with its handle. Returns the x of the line.
 fn paint_histogram(
-    painter: &egui::Painter,
+    ui: &egui::Ui,
     rect: Rect,
     area: &[f64],
     (low, high): (f64, f64),
     sea: f64,
 ) -> f32 {
+    let held = ui
+        .data(|data| data.get_temp::<bool>(ui.id().with(SEA_LEVEL).with("held")))
+        .unwrap_or(false);
+    let painter = ui.painter();
     painter.rect_filled(rect, 14.0, Color32::from_black_alpha(87));
     let bars: Vec<f64> = area
         .chunks(BINS / BARS)
@@ -1176,9 +1268,24 @@ fn paint_histogram(
         [pos2(x, rect.top() - 4.0), pos2(x, rect.bottom() + 4.0)],
         stroke,
     );
-    let handle = Rect::from_center_size(pos2(x, rect.center().y), vec2(12.0, 28.0));
-    painter.rect_filled(handle, 6.0, Color32::WHITE);
-    let edge = egui::Stroke::new(1.0, Color32::from_black_alpha(89));
-    painter.rect_stroke(handle, 6.0, edge, egui::StrokeKind::Outside);
+    // The handle, with two grip lines.
+    let size = if held {
+        vec2(22.0, 46.0)
+    } else {
+        vec2(18.0, 40.0)
+    };
+    let handle = Rect::from_center_size(pos2(x, rect.center().y), size);
+    let shadow = handle.translate(vec2(0.0, 1.5)).expand(1.0);
+    painter.rect_filled(
+        shadow,
+        theme::capsule(shadow),
+        Color32::from_black_alpha(90),
+    );
+    painter.rect_filled(handle, theme::capsule(handle), Color32::WHITE);
+    let grip = egui::Stroke::new(1.5, Color32::from_black_alpha(110));
+    for dx in [-2.5, 2.5] {
+        let top = pos2(x + dx, handle.center().y - 7.0);
+        painter.line_segment([top, top + vec2(0.0, 14.0)], grip);
+    }
     x
 }
