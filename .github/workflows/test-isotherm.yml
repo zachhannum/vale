@@ -140,8 +140,10 @@ jobs:
         run: cargo test -p isotherm-app --test gpu -- --ignored --skip manual_ --test-threads=1
 
       - name: Run the GPU tier of the compute shaders
+        if: ${{ !cancelled() }}
         run: cargo test -p isotherm-gpu --test gpu -- --ignored
 
       # A year at the grid of 256 is too slow for a debug build.
       - name: Run the GPU tier of the step
+        if: ${{ !cancelled() }}
         run: cargo test --release -p isotherm-gpu --test step --test run -- --ignored --skip manual_ --skip update_
