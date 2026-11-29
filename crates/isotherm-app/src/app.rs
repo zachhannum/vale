@@ -802,7 +802,7 @@ impl IsothermApp {
     /// and opens it.
     pub fn new_from_vale(&mut self, path: &Path) {
         self.status = None;
-        match document::vale_world(path) {
+        match document::vale_world(path, None) {
             Ok(world) => {
                 self.create_world(world);
                 self.enter();

@@ -81,11 +81,11 @@ impl Document {
         Ok(Document::create(world, dir, None, &PlainFiles)?.0)
     }
 
-    /// A new world file in `dir` from the first height layer of a Vale
-    /// project, with the name and the radius of its world. The Vale project
-    /// does not change.
-    pub fn from_vale(path: &Path, dir: &Path) -> Result<Document, String> {
-        Ok(Document::create(vale_world(path)?, dir, None, &PlainFiles)?.0)
+    /// A new world file in `dir` from a height layer of a Vale project, with
+    /// the name and the radius of its world. `layer`: `None` is the first
+    /// height layer. The Vale project does not change.
+    pub fn from_vale(path: &Path, layer: Option<LayerId>, dir: &Path) -> Result<Document, String> {
+        Ok(Document::create(vale_world(path, layer)?, dir, None, &PlainFiles)?.0)
     }
 
     /// Makes a new world file in `dir`, named after the world. A file in
@@ -252,15 +252,22 @@ impl Document {
     }
 }
 
-/// The world of the first height layer of a Vale project.
-pub fn vale_world(path: &Path) -> Result<World, String> {
+/// The world of a height layer of a Vale project, with the name and the
+/// radius of the project. `layer`: `None` is the first height layer.
+pub fn vale_world(path: &Path, layer: Option<LayerId>) -> Result<World, String> {
     let file = file_name(path);
     let read = |e: isotherm_import::ImportError| format!("Could not read {file}: {e}.");
-    let layers = vale_project::height_layers(path).map_err(read)?;
-    let layer = layers
-        .first()
-        .ok_or_else(|| format!("{file} has no height layers."))?;
-    let terrain = layer_terrain(path, layer.id)?;
+    let layer = match layer {
+        Some(id) => id,
+        None => {
+            let layers = vale_project::height_layers(path).map_err(read)?;
+            layers
+                .first()
+                .ok_or_else(|| format!("{file} has no height layers."))?
+                .id
+        }
+    };
+    let terrain = layer_terrain(path, layer)?;
     let vale = vale_project::world(path).map_err(read)?;
     Ok(World {
         name: vale.name,
@@ -436,7 +443,7 @@ mod tests {
         write_vale(&vale);
         let before = std::fs::read(&vale).unwrap();
         let worlds = dir.path().join("worlds");
-        let doc = Document::from_vale(&vale, &worlds).unwrap();
+        let doc = Document::from_vale(&vale, None, &worlds).unwrap();
         assert_eq!(doc.world.name, "Aurelia");
         assert_eq!(doc.world.planet.radius_m, 3_000_000.0);
         assert_eq!(doc.world.terrain.heights.face_size(), 64);
@@ -446,8 +453,34 @@ mod tests {
         let empty = dir.path().join("Empty.gpkg");
         let project = vale_store::Project::new(vale_store::World::default());
         vale_store::ProjectFile::create(&empty, &project).unwrap();
-        let error = Document::from_vale(&empty, &worlds).err().unwrap();
+        let error = Document::from_vale(&empty, None, &worlds).err().unwrap();
         assert_eq!(error, "Empty.gpkg has no height layers.");
+    }
+
+    #[test]
+    fn a_world_from_the_second_height_layer_of_a_vale_project() {
+        use vale_store::{HEIGHT_UNIT, Project, ProjectFile};
+        let dir = tempfile::tempdir().unwrap();
+        let vale = dir.path().join("Project.gpkg");
+        let world = vale_store::World {
+            name: "Aurelia".to_owned(),
+            radius_km: 3_000.0,
+            ..vale_store::World::default()
+        };
+        let mut project = Project::new(world);
+        project.add_raster("Low".to_owned(), 64, HEIGHT_UNIT.into(), -6000.0, 6000.0);
+        project.add_raster("High".to_owned(), 32, HEIGHT_UNIT.into(), -6000.0, 6000.0);
+        ProjectFile::create(&vale, &project).unwrap();
+        let before = std::fs::read(&vale).unwrap();
+        let layers = vale_project::height_layers(&vale).unwrap();
+        assert_eq!(layers.len(), 2);
+        let high = layers.iter().find(|l| l.name == "High").unwrap();
+
+        let world = vale_world(&vale, Some(high.id)).unwrap();
+        assert_eq!(world.terrain.heights.face_size(), 32);
+        assert_eq!(world.name, "Aurelia");
+        assert_eq!(world.planet.radius_m, 3_000_000.0);
+        assert_eq!(std::fs::read(&vale).unwrap(), before);
     }
 
     #[test]
