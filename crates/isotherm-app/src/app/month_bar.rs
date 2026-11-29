@@ -23,8 +23,6 @@ const MONTH_LABEL: f32 = 60.0;
 const TRACK_END: f32 = 12.0;
 /// The gap before the slot of the year, in steps of the track.
 const YEAR_GAP: f32 = 0.9;
-/// The distance from the track down to the name of the slot of the year.
-const YEAR_LABEL: f32 = 17.0;
 /// The radius of the knob.
 const KNOB: f32 = 10.0;
 
@@ -160,21 +158,9 @@ impl IsothermApp {
                     let tick = Rect::from_center_size(pos2(slots.x(i), y), vec2(2.0, 8.0));
                     painter.rect_filled(tick, 1.0, theme::divider());
                 }
-                // The slot of the year is a ring with its name below it.
+                // The slot of the year is a ring.
                 let year = pos2(slots.x(12), y);
                 painter.circle_stroke(year, 5.0, egui::Stroke::new(1.5, theme::MUTE));
-                let color = if active == 12 {
-                    theme::TEXT
-                } else {
-                    theme::MUTE
-                };
-                painter.text(
-                    pos2(year.x, y + YEAR_LABEL),
-                    Align2::CENTER_CENTER,
-                    explore::ANNUAL,
-                    theme::font(10.0),
-                    color,
-                );
                 let knob = pos2(slots.x(active), y);
                 painter.circle_filled(knob, KNOB, theme::TEXT);
                 knob_at = Some(Rect::from_center_size(knob, vec2(2.0 * KNOB, 2.0 * KNOB)));
@@ -219,12 +205,10 @@ struct Slots {
 impl Slots {
     fn new(track: Rect) -> Slots {
         let step = track.width() / (13.0 + YEAR_GAP);
-        // The track is above the middle, so the name of the year fits below
-        // its slot.
         Slots {
             left: track.left(),
             step,
-            y: track.center().y - 5.0,
+            y: track.center().y,
         }
     }
 
