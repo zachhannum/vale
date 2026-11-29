@@ -169,6 +169,22 @@ impl Means {
         self.partial.count += 1;
     }
 
+    /// Adds the sums of `count` steps in `month`, one slice for each output.
+    /// A step in another month first closes the month of the sums.
+    pub fn add_sums(&mut self, month: usize, sums: &[&[f32]], count: u32) {
+        assert_eq!(sums.len(), self.outputs.len());
+        if month != self.partial.month {
+            self.close();
+            self.partial.month = month;
+        }
+        for (sum, v) in self.partial.sums.iter_mut().zip(sums) {
+            for (s, x) in sum.iter_mut().zip(v.iter()) {
+                *s += f64::from(*x);
+            }
+        }
+        self.partial.count += count;
+    }
+
     /// Writes the mean of the sums to their month and clears the sums.
     pub fn close(&mut self) {
         let p = &mut self.partial;
@@ -281,6 +297,28 @@ impl Means {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sums_of_steps_give_the_same_mean_as_the_steps() {
+        let mut steps = Means::new(2, &[Output::Temperature]);
+        let mut sums = Means::new(2, &[Output::Temperature]);
+        let n = cells(2);
+        let mut total = vec![0.0f32; n];
+        for k in 0..30 {
+            let v: Vec<f64> = (0..n).map(|i| (i + k) as f64 * 0.5).collect();
+            steps.add(0, &[&v]);
+            for (t, x) in total.iter_mut().zip(&v) {
+                *t += *x as f32;
+            }
+        }
+        sums.add_sums(0, &[&total[..]], 30);
+        steps.close();
+        sums.close();
+        assert_eq!(
+            steps.field(Output::Temperature),
+            sums.field(Output::Temperature)
+        );
+    }
 
     #[test]
     fn year_is_the_mean_of_the_months() {

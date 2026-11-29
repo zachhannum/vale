@@ -109,27 +109,31 @@ The model runs on a cube-sphere grid. A cube sphere is a cube whose six faces ar
 
 The quality setting gives the number of cells on each face of the grid: 32 (Coarse), 64 (Medium), 128 (Fine), or 256 (Finest). A new run uses 32, the grid of the live view. A larger grid is for a final run, which takes longer.
 
-A year has 360 steps, and a month has 30 steps. The time step is the orbital period divided by 360, so a step of the Earth is about 1.01 days. The step is implicit, so it is stable at each grid size and on each orbit. The run has no speed setting. In this version, the CPU version of `isotherm-sim` runs the model on a worker thread. While a run is on, the worker steps with no wait for the UI, and it sends a report when each month ends. It reads a pause, a request for a copy of the state, and the end of the app between two steps. The UI takes the reports at each frame, so the rate of a run does not depend on the frame rate. A slow device thus takes longer but gets the same result.
+A year has 360 steps, and a month has 30 steps. The time step is the orbital period divided by 360, so a step of the Earth is about 1.01 days. The step is implicit, so it is stable at each grid size and on each orbit. The run has no speed setting. A worker thread runs the model, with the GPU step of `isotherm-gpu` or the CPU step of `isotherm-sim`. While a run is on, the worker steps with no wait for the UI, and it sends a report when each month ends. It reads a pause, a request for a copy of the state, and the end of the app between two steps. The UI takes the reports at each frame, so the rate of a run does not depend on the frame rate. A slow device thus takes longer but gets the same result.
 
-A multigrid solves the implicit step, so a solve takes about the same number of cycles at each grid size. The time of a step thus grows about 5 times for each doubling of the face size. This table gives the time of a model year of the Earth preset. The desktop CPU is an AMD Ryzen 7 5800X. The times of the iPhone are estimates from a step of about 2 ms at 32 on an iPhone Duo and from the ratios of the desktop times.
+A multigrid solves the implicit step, so a solve takes about the same number of cycles at each grid size. The time of a step thus grows about 5 times for each doubling of the face size. This table gives the time of a model year of the Earth preset. The desktop has an AMD Ryzen 7 5800X and an NVIDIA GeForce GTX 1080. The times of the iPhone CPU are estimates from a step of about 2 ms at 32 on an iPhone Duo and from the ratios of the desktop times.
 
-| Cells on each face | Desktop CPU | iPhone |
-| --- | --- | --- |
-| 32 | 1.5 s | 0.7 s |
-| 64 | 6.8 s | 3.4 s |
-| 128 | 37 s | 18 s |
-| 256 | 204 s | 101 s |
+| Cells on each face | Desktop CPU | Desktop GPU | iPhone CPU |
+| --- | --- | --- | --- |
+| 32 | 1.5 s | 1.0 s | 0.7 s |
+| 64 | 6.8 s | 1.5 s | 3.4 s |
+| 128 | 37 s | 7.4 s | 18 s |
+| 256 | 204 s | 31 s | 101 s |
 
-At the start, the app runs a few steps of the open world at 32 and measures the time of a step. The time of a year at a larger grid is that time times the ratio of the table for the desktop CPU. The quality setting offers a grid if a model year at that grid takes at most 60 s on this device, and if its memory fits. Thus a fast device gets the larger grids, and the app needs no table of device models.
+The GPU step has a fixed time for each step, for its dispatches, and a time for each cell. Thus a large grid gains more from the GPU than a small grid, and on a slow GPU the CPU step is faster at a small grid.
+
+At the start, the app runs a few steps of the open world at 32 and measures the time of a step. The time of a year at a larger grid is that time times the ratio of the table for the desktop CPU. A second thread measures the GPU step at 32 and at 128, and fits a fixed time plus a time for each cell. At each grid, a run uses the GPU step if its time is less than the time of the CPU step and its memory fits. The quality setting offers a grid if a model year with the faster step takes at most 60 s on this device, and if its memory fits. Thus a fast device gets the larger grids, and the app needs no table of device models. The app does not use a software GPU. Before the GPU measurement ends, and on a device with no GPU, the app uses the CPU step.
 
 Each grid size has a fixed memory. A unit test counts the bytes that the model allocates at each grid size, and the table gives these counts, in MB of 2²⁰ bytes. The count includes the grid tables, the state, the coarse grids and the work buffers of the solver, the monthly and yearly means of the run and of its last 3 years, one copy of the state while the app saves it, and the temperature layer of the globe.
 
-| Cells on each face | Cells | Memory of a run |
-| --- | --- | --- |
-| 32 | 6,144 | 13.2 MB |
-| 64 | 24,576 | 52.6 MB |
-| 128 | 98,304 | 209.8 MB |
-| 256 | 393,216 | 838.6 MB |
+| Cells on each face | Cells | Memory of a run on the CPU | Memory of a run on the GPU |
+| --- | --- | --- | --- |
+| 32 | 6,144 | 13.2 MB | 12.0 MB |
+| 64 | 24,576 | 52.6 MB | 47.8 MB |
+| 128 | 98,304 | 209.8 MB | 190.8 MB |
+| 256 | 393,216 | 838.6 MB | 762.3 MB |
+
+A run on the GPU keeps its state and the work buffers of the solve on the GPU. On iOS, the memory of the GPU counts against the memory of the app, so the table adds the buffers on the GPU to the main memory of the run. The peak of a run on the GPU is at its start, while it makes the tables of the grids and sends them to the GPU.
 
 At the start, the app reads the memory that the system still gives it. On iOS, this is the value of `os_proc_available_memory`. On other systems, the app uses a fixed budget of 1 GB. The memory of a run fits if the memory of the run, plus 256 MB for the terrain, the globe, and the rest of the app, fits in that memory. The grid of 32 is always offered. The oldest supported iPhone is the iPhone 8, with 2 GB of memory and iOS 16.
 
@@ -175,6 +179,13 @@ At the end of tier 2, the model gives the outputs that the Köppen classes need,
 ### Correctness
 
 Each GPU step has a CPU reference version in `isotherm-sim`. A test runs both on a small grid and compares the results within a tolerance. GPU floats differ between vendors, so the goal is equal results within a tolerance, not equal bits.
+
+The GPU step uses f32, and the CPU step uses f64. These tests compare them:
+
+- One step and one month of the Earth preset at 16 and 32 cells on each face, from the state in January after a year, with sea ice and snow. After one step, at least 99.5 % of the cells agree within 0.01 K in the temperature of the air and of the ground, within 1 mm plus 0.1 % in the thickness of the ice, and within 0.01 kg/m² plus 0.1 % in the snow. After one month, the monthly mean temperature of each cell agrees within 0.05 K, and the ice cover agrees within 0.01 on average and within 0.1 in each cell.
+- The first year of the Earth preset at each grid of the quality setting. The global mean temperature agrees within 0.02 K, the absorbed light and the outgoing infrared within 0.05 W/m², the zonal mean temperature of each month within an RMS of 0.1 K, and the ice extent of each hemisphere in each month within 2 %. A year on the CPU at 256 takes minutes, so the test compares with a stored digest of the CPU year. A fast test makes sure that the digest at 32 matches the CPU model.
+
+On Lavapipe and on a GTX 1080, the differences are about 100 times smaller than these tolerances.
 
 The Earth preset is the main test. It uses public data only: ETOPO 2022 for the terrain (public domain) and the Köppen-Geiger maps of Beck et al. (2023) for 1991 to 2020 (CC BY 4.0), with the monthly temperature and precipitation that the maps come from. A CI job runs the preset on a coarse grid and fails if the agreement of the land classes drops below its last value. The score counts the agreement of the five main classes and of the 30 classes. The first target is 70 % of land cells in the five main classes, and the later target is 80 %. The score of the 30 classes has no fixed target, but it must not drop below its last value. Beck et al. report that their own maps of 1991 to 2020 agree with weather stations in 92 % of the main classes and 79 % of the 30 classes.
 
@@ -316,7 +327,7 @@ The run capsule is the only run control. A tap on its text opens the Run panel. 
 | Stable | A check mark and "Stable · year 32" |
 | Out of date | An amber dot and "Run" |
 | Runaway | A warning sign and "Runaway · year 9". The run stops. This is a result, not an error. |
-| Failed | A warning sign, "Run failed", and "Restart" |
+| Failed | A warning sign, "Run failed", and "Restart". A tap on the warning sign opens a card with the reason. |
 
 These rules apply to the run:
 

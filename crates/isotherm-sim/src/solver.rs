@@ -22,9 +22,9 @@ pub const MAX_ITERATIONS: usize = 5000;
 /// halves no further.
 pub const COARSEST: usize = 4;
 /// The Jacobi sweeps before and after the coarse correction.
-const SWEEPS: usize = 2;
+pub const SWEEPS: usize = 2;
 /// The weight of a Jacobi sweep.
-const OMEGA: f64 = 0.8;
+pub const OMEGA: f64 = 0.8;
 
 /// The f64 buffers of each grid of the solver for each cell: the diagonal,
 /// `w`, the inverse of the diagonal of the operator, `x`, `b`, the residual,
@@ -58,7 +58,7 @@ fn apply(
 
 /// The face sizes of the grids of a solver at face size `n`, from fine to
 /// coarse.
-fn face_sizes(n: usize) -> Vec<usize> {
+pub fn face_sizes(n: usize) -> Vec<usize> {
     let mut sizes = vec![n];
     let mut n = n;
     while n > COARSEST && n.is_multiple_of(2) {
@@ -168,7 +168,7 @@ fn restrict(fine_grid: &Grid, coarse_grid: &Grid, fine: &[f64], coarse: &mut [f6
 
 /// The diagonal neighbors of cell `i`: the common neighbor of the two
 /// neighbors of each corner, other than `i`.
-fn diagonals(grid: &Grid, i: usize) -> [u32; 4] {
+pub fn diagonals(grid: &Grid, i: usize) -> [u32; 4] {
     let edges = grid.edges(i);
     std::array::from_fn(|corner| {
         let a = edges[corner % 2].neighbor as usize;

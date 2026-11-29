@@ -175,7 +175,9 @@ C_ocean dT/dt = … + ∇·(C_ocean K_o ∇T)
 
 A cell under ice holds its water at `T_f`, and the heat that reaches it melts the ice from below. `K_o = 3.1 × 10⁴ m²/s` is tuned to the sea-ice extent of the checks. The flux between two cells uses the difference of their temperatures over the distance between their centers, so the diffusion conserves heat and its matrix is symmetric. Conjugate gradients with a Jacobi preconditioner solve it after the step of the air, to a relative residual of 10⁻¹⁰.
 
-Sources: Hibler and Ackley (1982), Briegleb et al. (2004), ECMWF (2021).
+On the GPU, a Chebyshev iteration with a Jacobi preconditioner solves the diffusion, because it needs no sums over all cells. The unknown is the change of the temperature of each open cell. With the preconditioner, the eigenvalues of the system are in `[1 − s, 1 + s]`. `s` is the largest share of the edge terms in the diagonal of a sea cell, with the edges to all its sea neighbors. Thus the bound holds for each state of the ice. The iteration count decreases the error by a factor of 2 × 10⁶, with at most 200 iterations. The Earth preset needs 6 iterations at `n = 32` and 33 at `n = 256`.
+
+Sources: Hibler and Ackley (1982), Briegleb et al. (2004), ECMWF (2021), Saad (2003).
 
 ### Transport of moist static energy
 
@@ -334,6 +336,10 @@ A geometric multigrid solves the system in V-cycles, from `δT = 0`, to a relati
 - The operator is not symmetric, so BiCGSTAB with a Jacobi preconditioner solves the coarsest grid.
 
 A solve takes 9 to 11 V-cycles from `n = 32` to `n = 128`. BiCGSTAB with a Jacobi preconditioner alone needs about twice the iterations for each doubling of `n`. The slowest part of the error is at the face edges, where the Laplacian has its largest error.
+
+The GPU step solves the same system in f32, because Metal has no f64. f32 does not reach a relative residual of 10⁻⁸, so the solve on the GPU stops at a relative residual of 10⁻⁵. It also stops after 12 V-cycles, or when a V-cycle decreases the residual by less than 10 %. BiCGSTAB on the coarsest grid stops at a relative residual of 10⁻⁴, or after 200 iterations. A solve on the GPU takes 4 to 7 V-cycles from `n = 16` to `n = 128`. The step applies the Laplacian to `h − c_p · 273.15 K`, which has the Laplacian of `h`, because f32 keeps fewer digits of a large value.
+
+Metal compiles the shaders with fast math, which assumes that no value is infinite or not a number. Thus the GPU step keeps the argument of `tanh` in the snow cover at most 10, and the base of the power in the diffusivity above 0.
 
 Sources: Briggs, Henson, and McCormick (2000), Trottenberg, Oosterlee, and Schüller (2001), van der Vorst (1992).
 
@@ -660,6 +666,8 @@ Roe, G. H. (2005). Orographic precipitation. Annual Review of Earth and Planetar
 Roesch, A., Wild, M., Gilgen, H., & Ohmura, A. (2001). A new snow cover fraction parametrization for the ECHAM4 GCM. Climate Dynamics, 17(12), 933–946. https://doi.org/10.1007/s003820100153
 
 Ronchi, C., Iacono, R., & Paolucci, P. S. (1996). The "cubed sphere": A new method for the solution of partial differential equations in spherical geometry. Journal of Computational Physics, 124(1), 93–114. https://doi.org/10.1006/jcph.1996.0047
+
+Saad, Y. (2003). Iterative Methods for Sparse Linear Systems (2nd ed.). SIAM. https://doi.org/10.1137/1.9780898718003
 
 Séférian, R., Baek, S., Boucher, O., Dufresne, J.-L., Decharme, B., Saint-Martin, D., & Roehrig, R. (2018). An interactive ocean surface albedo scheme (OSAv1.0): formulation and evaluation in ARPEGE-Climat (V6.1) and LMDZ (V5A). Geoscientific Model Development, 11(1), 321–338. https://doi.org/10.5194/gmd-11-321-2018
 

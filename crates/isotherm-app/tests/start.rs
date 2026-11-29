@@ -35,7 +35,7 @@ fn create_paused(dir: &Path, name: &str) -> PathBuf {
     let world = isotherm_world::World::flat(name, Planet::earth(), 16);
     let mut file = isotherm_store::WorldFile::create(&path, &world, "").unwrap();
     let key = file.settings_key(8).unwrap();
-    let mut sim = isotherm_app::run::Simulation::new(&world, 8, key, false);
+    let mut sim = isotherm_app::run::Simulation::new(&world, 8, key, false, None);
     let state = sim.snapshot().unwrap();
     file.save_run(&state).unwrap();
     path

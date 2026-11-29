@@ -65,6 +65,10 @@ pub struct Args {
     /// The cells on each face of the grid of `--run-years`.
     #[arg(long, value_name = "N", default_value_t = 32, value_parser = parse_grid)]
     pub grid: usize,
+    /// The hardware that runs the steps of `--run-years`. The run of
+    /// `--score-observations` always runs on the CPU.
+    #[arg(long, value_enum, default_value_t)]
+    pub engine: EngineArg,
     /// Print the checks of the run of `--run-years` against observations,
     /// and fail if a check misses its target or gets worse than its last
     /// value. Only the Earth preset on its grid has observations.
@@ -77,6 +81,15 @@ pub struct Args {
 pub enum Preset {
     /// The Earth, with the terrain of ETOPO 2022.
     Earth,
+}
+
+/// The hardware that runs the steps of a run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum EngineArg {
+    #[default]
+    Cpu,
+    /// The GPU, or a software adapter if the system has no GPU.
+    Gpu,
 }
 
 /// The detent of the sheet of a compact screen.
@@ -231,6 +244,15 @@ mod tests {
         for bad in ["0", "512", "x"] {
             assert!(Args::try_parse_from(["isotherm-app", "--grid", bad]).is_err());
         }
+    }
+
+    #[test]
+    fn the_engine_parses() {
+        assert_eq!(Args::none().engine, EngineArg::Cpu);
+        let args =
+            Args::try_parse_from(["isotherm-app", "--run-years", "1", "--engine", "gpu"]).unwrap();
+        assert_eq!(args.engine, EngineArg::Gpu);
+        assert!(Args::try_parse_from(["isotherm-app", "--engine", "tpu"]).is_err());
     }
 
     #[test]

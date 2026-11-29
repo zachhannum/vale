@@ -8,7 +8,10 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use isotherm_fields::{Field, Means, Output, Period};
-use isotherm_sim::{Grid, Model, RunEnd, RunState, STEPS_PER_MONTH, STEPS_PER_YEAR, YearSummary};
+use isotherm_gpu::{Gpu, GpuModel};
+use isotherm_sim::{
+    Grid, Model, RunEnd, RunState, STEPS_PER_MONTH, STEPS_PER_YEAR, Stepper, YearSummary,
+};
 use isotherm_world::World;
 use vale_shell::files::Files;
 use vale_shell::workcopy::WorkCopy;
@@ -130,6 +133,36 @@ struct Report {
     ms_per_step: f64,
     year: Option<YearReport>,
     end: Option<RunEnd>,
+    /// Why a run that failed failed.
+    failure: Option<String>,
+}
+
+/// The reason of a run whose climate went out of range.
+pub const OUT_OF_RANGE: &str = "The climate of the run went out of range.";
+/// The reason of a run whose thread stopped with no message.
+pub const STOPPED: &str = "The run stopped unexpectedly.";
+
+/// The first line of `text`, at most 160 characters long, as a reason in
+/// the Run panel.
+fn reason(text: &str) -> String {
+    let line = text
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or(STOPPED)
+        .trim();
+    match line.char_indices().nth(160) {
+        Some((at, _)) => format!("{}…", &line[..at]),
+        None => line.to_owned(),
+    }
+}
+
+/// The message of a panic.
+fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_owned())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| STOPPED.to_owned())
 }
 
 enum Job {
@@ -159,18 +192,34 @@ impl Drop for Worker {
 }
 
 enum Engine {
-    Inline(Box<Model>),
+    Inline(Box<dyn Stepper>),
     Worker(Worker),
 }
 
 /// Runs up to `steps` steps, at most to the end of the month, and gives the
-/// report.
-fn advance(model: &mut Model, steps: u64) -> Report {
+/// report. A panic of the model ends the run with its message.
+fn advance(model: &mut dyn Stepper, steps: u64) -> Report {
     let start = Instant::now();
     let before = model.step_count();
     let per_month = u64::from(STEPS_PER_MONTH);
     let to_month_end = per_month - before % per_month;
-    let took = model.run(steps.min(to_month_end));
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        model.run(steps.min(to_month_end))
+    }));
+    let took = match ran {
+        Ok(took) => took,
+        Err(panic) => {
+            let text = panic_text(panic.as_ref());
+            eprintln!("isotherm run failed: {text}");
+            return Report {
+                step: before,
+                ms_per_step: 0.0,
+                year: None,
+                end: Some(RunEnd::Failed),
+                failure: Some(reason(&text)),
+            };
+        }
+    };
     let ms_per_step = start.elapsed().as_secs_f64() * 1000.0 / took.max(1) as f64;
     let per_year = u64::from(STEPS_PER_YEAR);
     let year_ended = model.step_count() / per_year != before / per_year;
@@ -179,11 +228,21 @@ fn advance(model: &mut Model, steps: u64) -> Report {
         summary: model.years().last().copied(),
         maps: Maps::of(model.means(), end),
     });
+    let failure = (end == Some(RunEnd::Failed)).then(|| {
+        model.failure().map_or_else(
+            || OUT_OF_RANGE.to_owned(),
+            |text| {
+                eprintln!("isotherm run failed: {text}");
+                reason(&text)
+            },
+        )
+    });
     Report {
         step: model.step_count(),
         ms_per_step,
         year,
         end,
+        failure,
     }
 }
 
@@ -197,28 +256,53 @@ pub struct Simulation {
     years: Vec<YearSummary>,
     /// The maps of a year that ended, until the app takes them.
     news: Option<Maps>,
+    on_gpu: bool,
+    /// Why the run failed, once it failed.
+    failure: Option<String>,
     engine: Engine,
 }
 
 impl Simulation {
     /// A new paused run at face size `face_size`, from the fixed initial
     /// state of the world. `settings_key`: the key of the settings of the
-    /// world. `threaded`: the steps run on a worker thread.
-    pub fn new(world: &World, face_size: usize, settings_key: u64, threaded: bool) -> Simulation {
-        let mut model = Model::new(world, face_size);
+    /// world. `threaded`: the steps run on a worker thread. `gpu`: the
+    /// steps run on this GPU, or on the CPU if the GPU model does not
+    /// start.
+    pub fn new(
+        world: &World,
+        face_size: usize,
+        settings_key: u64,
+        threaded: bool,
+        gpu: Option<&Gpu>,
+    ) -> Simulation {
+        let (mut model, on_gpu): (Box<dyn Stepper>, bool) =
+            match gpu.map(|gpu| GpuModel::new(gpu, world, face_size)) {
+                Some(Ok(model)) => (Box::new(model), true),
+                _ => (Box::new(Model::new(world, face_size)), false),
+            };
         model.set_settings_key(settings_key);
-        Simulation::with_model(model, threaded)
+        Simulation::with_model(model, on_gpu, threaded)
     }
 
-    /// A paused run that continues a saved state.
-    pub fn restore(world: &World, state: RunState, threaded: bool) -> Result<Simulation, String> {
+    /// A paused run that continues a saved state, on `gpu` if it is given
+    /// and the GPU model starts.
+    pub fn restore(
+        world: &World,
+        state: RunState,
+        threaded: bool,
+        gpu: Option<&Gpu>,
+    ) -> Result<Simulation, String> {
+        if let Some(Ok(model)) = gpu.map(|gpu| GpuModel::restore(gpu, world, state.clone())) {
+            return Ok(Simulation::with_model(Box::new(model), true, threaded));
+        }
         Ok(Simulation::with_model(
-            Model::restore(world, state)?,
+            Box::new(Model::restore(world, state)?),
+            false,
             threaded,
         ))
     }
 
-    fn with_model(model: Model, threaded: bool) -> Simulation {
+    fn with_model(model: Box<dyn Stepper>, on_gpu: bool, threaded: bool) -> Simulation {
         let phase = match model.end() {
             Some(RunEnd::Stable) => Phase::Stable,
             Some(RunEnd::Failed) => Phase::Failed,
@@ -227,13 +311,15 @@ impl Simulation {
         let news = Maps::of(model.means(), model.end());
         let sim = Simulation {
             phase,
-            face_size: model.grid().n(),
+            face_size: model.face_size(),
             settings_key: model.settings_key(),
             step: model.step_count(),
             ms_per_step: 0.0,
             years: model.years().to_vec(),
             news,
-            engine: Engine::Inline(Box::new(model)),
+            on_gpu,
+            failure: None,
+            engine: Engine::Inline(model),
         };
         if threaded { sim.threaded() } else { sim }
     }
@@ -244,6 +330,11 @@ impl Simulation {
 
     pub fn face_size(&self) -> usize {
         self.face_size
+    }
+
+    /// True if the steps run on the GPU.
+    pub fn on_gpu(&self) -> bool {
+        self.on_gpu
     }
 
     /// The key of the settings that the run started with.
@@ -299,7 +390,7 @@ impl Simulation {
         match &mut self.engine {
             Engine::Inline(model) => {
                 if running {
-                    reports.push(advance(model, INLINE_STEPS));
+                    reports.push(advance(model.as_mut(), INLINE_STEPS));
                 }
             }
             Engine::Worker(worker) => loop {
@@ -310,6 +401,7 @@ impl Simulation {
                     Err(TryRecvError::Disconnected) => {
                         if running {
                             self.phase = Phase::Failed;
+                            self.failure.get_or_insert_with(|| STOPPED.to_owned());
                         }
                         break;
                     }
@@ -336,9 +428,19 @@ impl Simulation {
         }
         match report.end {
             Some(RunEnd::Stable) => self.phase = Phase::Stable,
-            Some(RunEnd::Failed) => self.phase = Phase::Failed,
+            Some(RunEnd::Failed) => {
+                self.phase = Phase::Failed;
+                self.failure = Some(report.failure.unwrap_or_else(|| OUT_OF_RANGE.to_owned()));
+            }
             None => {}
         }
+    }
+
+    /// Why the run failed, once it failed.
+    pub fn failure(&self) -> Option<&str> {
+        self.failure
+            .as_deref()
+            .filter(|_| self.phase == Phase::Failed)
     }
 
     /// Runs up to `steps` steps, or to the end of the run, and waits for
@@ -351,7 +453,7 @@ impl Simulation {
         while self.phase == Phase::Running && self.step < target {
             let left = target - self.step;
             let report = match &mut self.engine {
-                Engine::Inline(model) => Some(advance(model, left)),
+                Engine::Inline(model) => Some(advance(model.as_mut(), left)),
                 Engine::Worker(worker) => {
                     // A worker runs whole months, so it can pass the target.
                     send(worker, Job::Resume);
@@ -366,7 +468,10 @@ impl Simulation {
             };
             match report {
                 Some(report) => self.take_report(report),
-                None => self.phase = Phase::Failed,
+                None => {
+                    self.phase = Phase::Failed;
+                    self.failure.get_or_insert_with(|| STOPPED.to_owned());
+                }
             }
         }
         if self.phase == Phase::Running {
@@ -378,7 +483,7 @@ impl Simulation {
     pub fn threaded(self) -> Simulation {
         match self.engine {
             Engine::Inline(model) => {
-                let worker = spawn(*model);
+                let worker = spawn(model);
                 if self.phase == Phase::Running {
                     send(&worker, Job::Resume);
                 }
@@ -505,7 +610,7 @@ fn send(worker: &Worker, job: Job) -> bool {
 /// The thread of a run. While the run goes on, it steps with no wait, reads
 /// its jobs between two steps, and sends a report at the end of each month.
 /// It stops at the end of the run.
-fn spawn(mut model: Model) -> Worker {
+fn spawn(mut model: Box<dyn Stepper>) -> Worker {
     let (jobs, inbox) = mpsc::channel::<Job>();
     let (outbox, replies) = mpsc::channel();
     let thread = std::thread::Builder::new()
@@ -535,7 +640,7 @@ fn spawn(mut model: Model) -> Worker {
                     Some(Job::Pause) => resumed = false,
                     Some(Job::Snapshot) => {}
                     None => {
-                        let report = advance(&mut model, 1);
+                        let report = advance(model.as_mut(), 1);
                         month_ms += report.ms_per_step;
                         month_steps += 1;
                         if report.end.is_some() {
@@ -584,10 +689,90 @@ mod tests {
         World::flat("Sim", Planet::earth(), 8)
     }
 
+    /// A run that fails in its first step: by a panic, by an error of its
+    /// device, or by a climate out of range.
+    struct Faulty {
+        kind: u8,
+        means: isotherm_fields::Means,
+        end: Option<RunEnd>,
+    }
+
+    impl Stepper for Faulty {
+        fn run(&mut self, _steps: u64) -> u64 {
+            if self.kind == 0 {
+                panic!("the buffer does not map\nmore detail");
+            }
+            self.end = Some(RunEnd::Failed);
+            1
+        }
+        fn end(&self) -> Option<RunEnd> {
+            self.end
+        }
+        fn years(&self) -> &[YearSummary] {
+            &[]
+        }
+        fn means(&self) -> &isotherm_fields::Means {
+            &self.means
+        }
+        fn step_count(&self) -> u64 {
+            0
+        }
+        fn face_size(&self) -> usize {
+            2
+        }
+        fn settings_key(&self) -> u64 {
+            0
+        }
+        fn set_settings_key(&mut self, _key: u64) {}
+        fn iterations(&self) -> usize {
+            0
+        }
+        fn snapshot(&mut self) -> RunState {
+            unreachable!()
+        }
+        fn failure(&self) -> Option<String> {
+            (self.kind == 1).then(|| "The GPU was lost (Unknown). Ended".to_owned())
+        }
+    }
+
+    fn faulty(kind: u8, threaded: bool) -> Simulation {
+        let model = Faulty {
+            kind,
+            means: isotherm_fields::Means::new(2, &isotherm_fields::Output::ALL),
+            end: None,
+        };
+        Simulation::with_model(Box::new(model), kind == 1, threaded)
+    }
+
+    #[test]
+    fn a_failed_run_gives_its_reason() {
+        let cases = [
+            (0, "the buffer does not map"),
+            (1, "The GPU was lost (Unknown). Ended"),
+            (2, OUT_OF_RANGE),
+        ];
+        for threaded in [false, true] {
+            for (kind, reason) in cases {
+                let mut sim = faulty(kind, threaded);
+                assert_eq!(sim.failure(), None);
+                sim.run_steps(30);
+                assert_eq!(sim.phase(), Phase::Failed, "{kind} {threaded}");
+                assert_eq!(sim.failure(), Some(reason), "{kind} {threaded}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_reason_is_one_short_line() {
+        assert_eq!(reason("\n  first line \nsecond"), "first line");
+        assert_eq!(reason(&"x".repeat(300)).chars().count(), 161);
+        assert_eq!(reason(""), STOPPED);
+    }
+
     #[test]
     fn a_worker_and_an_inline_run_give_the_same_state() {
         let world = world();
-        let mut worker = Simulation::new(&world, 4, 7, true);
+        let mut worker = Simulation::new(&world, 4, 7, true, None);
         worker.resume();
         while worker.step_count() < 40 {
             worker.frame();
@@ -597,7 +782,7 @@ mod tests {
         let b = worker.snapshot().unwrap();
         assert_eq!(worker.step_count(), b.step);
         // The worker can pause in the middle of a month.
-        let mut inline = Simulation::new(&world, 4, 7, false);
+        let mut inline = Simulation::new(&world, 4, 7, false, None);
         inline.run_steps(b.step);
         assert_eq!(inline.snapshot().unwrap(), b);
         assert_eq!(b.settings_key, 7);
@@ -618,7 +803,7 @@ mod tests {
 
     #[test]
     fn a_worker_steps_with_no_frames() {
-        let mut sim = Simulation::new(&world(), 4, 0, true);
+        let mut sim = Simulation::new(&world(), 4, 0, true, None);
         sim.resume();
         sim.frame();
         let before = sim.step_count();
@@ -635,8 +820,8 @@ mod tests {
     #[test]
     fn a_run_gives_the_same_years_at_each_frame_rate() {
         let world = world();
-        let mut fast = Simulation::new(&world, 4, 0, true);
-        let mut slow = Simulation::new(&world, 4, 0, true);
+        let mut fast = Simulation::new(&world, 4, 0, true, None);
+        let mut slow = Simulation::new(&world, 4, 0, true, None);
         fast.resume();
         slow.resume();
         poll_years(&mut fast, 2, Duration::ZERO);
@@ -646,7 +831,7 @@ mod tests {
 
     #[test]
     fn a_paused_run_does_not_advance() {
-        let mut sim = Simulation::new(&world(), 4, 0, false);
+        let mut sim = Simulation::new(&world(), 4, 0, false, None);
         sim.frame();
         assert_eq!(sim.step_count(), 0);
         assert_eq!(sim.phase(), Phase::Paused);
@@ -660,7 +845,7 @@ mod tests {
 
     #[test]
     fn the_maps_change_at_the_end_of_each_year() {
-        let mut sim = Simulation::new(&world(), 4, 0, false);
+        let mut sim = Simulation::new(&world(), 4, 0, false, None);
         assert!(sim.take_maps().is_none());
         sim.run_steps(u64::from(STEPS_PER_YEAR) - 1);
         assert!(sim.take_maps().is_none());
