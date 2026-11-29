@@ -129,10 +129,10 @@ pub fn show(
     // not cover the globe after the card.
     if add {
         state.commit_new_feature();
-        state.pad.sheet_offset = rects.sheet_travel;
+        state.pad.sheet.offset = rects.sheet_travel;
     } else if cancel {
         state.cancel_new_feature();
-        state.pad.sheet_offset = rects.sheet_travel;
+        state.pad.sheet.offset = rects.sheet_travel;
     }
     rect
 }

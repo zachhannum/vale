@@ -175,7 +175,7 @@ fn lower_sheet(h: &mut Pad) {
         let bar = pos2(sheet.center().x, sheet.top() + 26.0);
         drag(h, bar, bar + vec2(0.0, sheet.height()), None);
         let rects = h.state().pad.rects.unwrap();
-        assert_eq!(h.state().pad.sheet_offset, rects.sheet_travel);
+        assert_eq!(h.state().pad.sheet.offset, rects.sheet_travel);
         assert!(rects.tool_cells > 0);
     }
 }
@@ -184,8 +184,8 @@ fn lower_sheet(h: &mut Pad) {
 /// pulls it up to show more of its panel.
 fn sheet_up(h: &mut Pad) {
     let rects = h.state().pad.rects.unwrap();
-    if rects.sheet.is_some() && h.state().pad.sheet_offset > -rects.sheet_rise {
-        h.state_mut().pad.sheet_offset = -rects.sheet_rise;
+    if rects.sheet.is_some() && h.state().pad.sheet.offset > -rects.sheet_rise {
+        h.state_mut().pad.sheet.offset = -rects.sheet_rise;
         // The sheet moves to its place on a spring.
         let mut last = None;
         for _ in 0..60 {
@@ -5616,7 +5616,7 @@ fn beside_the_rail_the_tool_cells_keep_their_place_in_each_place_of_the_sheet() 
     let (rail, before) = (r.tools, cells(&h));
     open_panel(&mut h, "Layers");
     for offset in [0.0, -1.0e4, 1.0e4] {
-        h.state_mut().pad.sheet_offset = offset;
+        h.state_mut().pad.sheet.offset = offset;
         h.run_steps(30);
         let r = h.state().pad.rects.unwrap();
         let sheet = r.sheet.unwrap();
@@ -5898,7 +5898,7 @@ const PHONE_SCREENS: [PhoneScreen; 5] = [
         s.pad.open(Panel::Layers);
         s.pad.layer = Some(LayerRef::Vector(rivers));
         // The style is at the full height.
-        s.pad.sheet_offset = -1000.0;
+        s.pad.sheet.offset = -1000.0;
     }),
 ];
 
@@ -5991,7 +5991,7 @@ fn phone_screen(name: &str, dir: &std::path::Path) -> Pad {
             quick_tap(&mut h, VECTOR);
             h.state_mut().globe.snap.on = false;
             open_panel(&mut h, select::ATTRIBUTES);
-            h.state_mut().pad.sheet_offset = h.state().pad.rects.unwrap().sheet_travel;
+            h.state_mut().pad.sheet.offset = h.state().pad.rects.unwrap().sheet_travel;
             h.run_steps(2);
             let screen = h.state().pad.rects.unwrap().screen;
             pen_tap_at(&mut h, screen.center());
@@ -10641,7 +10641,7 @@ fn on_an_iphone_a_new_point_has_a_card_below_the_top_row_and_stays_above_the_key
     assert_eq!(keyboard, 852.0 - vale_app::ui::new_feature::PHONE_KEYBOARD);
 
     // The sheet at its title row leaves the globe free.
-    h.state_mut().pad.sheet_offset = h.state().pad.rects.unwrap().sheet_travel;
+    h.state_mut().pad.sheet.offset = h.state().pad.rects.unwrap().sheet_travel;
     h.run_steps(2);
 
     // A point low on the screen, where the keyboard comes up. The card of
@@ -10702,7 +10702,7 @@ fn on_an_iphone_a_new_point_has_a_card_below_the_top_row_and_stays_above_the_key
     assert!(name.ends_with("Ferrow"), "{name}");
     // The sheet of the inspector shows its title row only.
     let rects = h.state().pad.rects.unwrap();
-    assert_eq!(h.state().pad.sheet_offset, rects.sheet_travel);
+    assert_eq!(h.state().pad.sheet.offset, rects.sheet_travel);
 }
 
 #[test]
@@ -19596,7 +19596,7 @@ fn on_the_outer_screen_of_iphone_duo_the_point_form_fits_with_the_keyboard_up() 
     assert_eq!(h.state().globe.tool, Tool::Point);
     h.state_mut().globe.snap.on = false;
     open_panel(&mut h, select::ATTRIBUTES);
-    h.state_mut().pad.sheet_offset = h.state().pad.rects.unwrap().sheet_travel;
+    h.state_mut().pad.sheet.offset = h.state().pad.rects.unwrap().sheet_travel;
     h.run_steps(2);
     let screen = h.state().pad.rects.unwrap().screen;
     let keyboard = vale_app::ui::new_feature::keyboard_top(screen);
@@ -19640,7 +19640,7 @@ fn on_the_outer_screen_of_iphone_duo_the_inspector_fits_with_the_keyboard_up() {
             tap(&mut h, vale_app::ui::pad::point_card::ADD);
             h.run_steps(2);
             // The sheet of the inspector opens at half the height.
-            h.state_mut().pad.sheet_offset = 0.0;
+            h.state_mut().pad.sheet.offset = 0.0;
             h.run_steps(2);
         }
         let screen = h.state().pad.rects.unwrap().screen;

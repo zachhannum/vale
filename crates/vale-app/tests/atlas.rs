@@ -279,7 +279,7 @@ fn double_tap(h: &mut Pad, pos: Pos2, input: Input) {
 fn raise_sheet(h: &mut Pad) {
     let rects = h.state().pad.rects.unwrap();
     if rects.top_overlay() && rects.sheet.is_some() {
-        h.state_mut().pad.sheet_offset = -rects.sheet_rise;
+        h.state_mut().pad.sheet.offset = -rects.sheet_rise;
         h.run_steps(2);
     }
 }
@@ -1598,7 +1598,7 @@ fn the_tabs_of_a_frame_work_with_a_finger() {
             let bar = pos2(sheet.center().x, sheet.top() + 26.0);
             drag(&mut h, bar, bar - vec2(0.0, 300.0), Input::Finger);
             let travel = h.state().pad.rects.unwrap().sheet_travel;
-            assert!(h.state().pad.sheet_offset < travel, "{size:?}");
+            assert!(h.state().pad.sheet.offset < travel, "{size:?}");
         }
         check_controls(&h, "page panel");
         tap(&mut h, SIZE);
@@ -12401,7 +12401,7 @@ fn the_handles_of_a_frame_are_44_points_apart_at_each_zoom_of_the_page() {
     add_frame(&mut h);
     h.state_mut().atlas.snap = false;
     // The sheet shows its title row only, so the page is free.
-    h.state_mut().pad.sheet_offset = 10_000.0;
+    h.state_mut().pad.sheet.offset = 10_000.0;
     let smallest = vale_app::ui::atlas::PAGE_ZOOM.0;
     for zoom in [smallest, 0.5, 1.0, 2.0, 8.0] {
         h.state_mut().atlas.view.zoom = zoom;

@@ -500,7 +500,7 @@ fn on_an_iphone_the_table_is_a_sheet_that_scrolls_sideways_with_its_header() {
         |sheet: Rect| Rect::from_min_max(sheet.min, pos2(sheet.right(), footer.top() - 1.0));
     assert_eq!(table_rect(&h), above(sheet));
     assert!(table_rect(&h).bottom() < rects.tools.top());
-    h.state_mut().pad.sheet_offset = -rects.sheet_rise;
+    h.state_mut().pad.sheet.offset = -rects.sheet_rise;
     h.run_steps(10);
     let sheet = h.state().pad.rects.unwrap().sheet.unwrap();
     assert_eq!(sheet.top(), rects.column_top);

@@ -88,7 +88,7 @@ fn one_line(
 pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     let ctx = ui.ctx().clone();
     let screen = ctx.viewport_rect();
-    let bands = Bands::of(&ctx);
+    let bands = geometry::bands(&ctx);
     let mut controls = std::mem::take(&mut state.pad.controls);
     controls.clear();
 
@@ -416,7 +416,7 @@ pub fn editor_dialog(ctx: &egui::Context, state: &mut AppState) {
     }
     let mut controls = std::mem::take(&mut state.pad.controls);
     let screen = ctx.viewport_rect();
-    let bands = Bands::of(ctx);
+    let bands = geometry::bands(ctx);
     dialog(ctx, state, &mut controls, screen, &bands);
     state.pad.controls = controls;
 }

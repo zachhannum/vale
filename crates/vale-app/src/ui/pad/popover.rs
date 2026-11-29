@@ -3,7 +3,7 @@
 
 use eframe::egui::{self, Color32, Rect, Sense, pos2, vec2};
 
-use super::geometry::{self, Bands};
+use super::geometry;
 use super::{theme, widgets};
 use crate::ui::token_field;
 
@@ -121,7 +121,7 @@ pub fn room(ctx: &egui::Context, anchor: Rect) -> Rect {
     let mut room = match rects.filter(|r| r.screen == screen) {
         Some(rects) => geometry::popover_room(&rects, anchor),
         None => {
-            let top = screen.top() + Bands::of(ctx).top;
+            let top = screen.top() + geometry::bands(ctx).top;
             Rect::from_min_max(pos2(screen.left(), top), screen.max).shrink(MARGIN)
         }
     };

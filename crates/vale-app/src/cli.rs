@@ -339,7 +339,7 @@ pub fn apply_tool(args: &Args, state: &mut AppState) -> anyhow::Result<()> {
     use crate::ui::atlas::AtlasTool;
     use vale_store::GeometryKind;
     if let Some(detent) = args.sheet_detent {
-        state.pad.sheet_offset = match detent {
+        state.pad.sheet.offset = match detent {
             SheetDetent::Title => 1.0e4,
             SheetDetent::Half => 0.0,
             SheetDetent::Full => -1.0e4,
