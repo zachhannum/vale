@@ -200,6 +200,32 @@ impl Bands {
         Some(Bands::from_palette(min, max, split, &limits))
     }
 
+    /// Bands from `min` to `max` with stops at `limits`, in the colors of
+    /// `with_range`. With `sea`, the values are heights, and a stop is at
+    /// sea level. A limit outside the range, or nearer than `MIN_BAND` to
+    /// another stop, is left out. If more than `MAX_BANDS` bands remain,
+    /// the limits farthest from sea level are left out.
+    ///
+    /// Returns `None` if the range is empty or not finite.
+    pub fn with_limits(min: f64, max: f64, sea: bool, limits: &[f64]) -> Option<Bands> {
+        if !(min.is_finite() && max.is_finite() && min < max) {
+            return None;
+        }
+        let split = splits(min, max, sea);
+        let mut kept: Vec<f64> = if split { vec![SEA_LEVEL] } else { Vec::new() };
+        let mut sorted: Vec<f64> = limits.iter().copied().filter(|v| v.is_finite()).collect();
+        sorted.sort_by(|a, b| a.abs().total_cmp(&b.abs()));
+        for value in sorted {
+            let free = (min + MIN_BAND..=max - MIN_BAND).contains(&value)
+                && kept.iter().all(|m| (m - value).abs() >= MIN_BAND);
+            if free && kept.len() < MAX_BANDS - 1 {
+                kept.push(value);
+            }
+        }
+        kept.sort_by(f64::total_cmp);
+        Some(Bands::from_palette(min, max, split, &kept))
+    }
+
     /// The bands of a saved copy with a range from `min` to `max`. With
     /// `sea`, the values are heights. An empty list of stops gives the
     /// stops of `with_range`. The stops at the ends lose their lines.
@@ -1233,6 +1259,20 @@ fn blend(colors: &[Rgb], t: f64) -> Rgb {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn fixed_limits_keep_the_ones_in_the_range_and_the_sea_level() {
+        let bands =
+            Bands::with_limits(-300.0, 650.0, true, &[-1000.0, -50.0, 50.0, 500.0, 700.0]).unwrap();
+        let values: Vec<f64> = bands.stops().iter().map(|s| s.value).collect();
+        assert_eq!(values, [-300.0, -50.0, 0.0, 50.0, 500.0, 650.0]);
+        assert_eq!(bands.sea(), Some(2));
+        let many: Vec<f64> = (1..100).map(|i| f64::from(i) * 100.0).collect();
+        let bands = Bands::with_limits(-1.0, 10_000.0, true, &many).unwrap();
+        assert_eq!(bands.stops().len(), MAX_BANDS + 1);
+        assert_eq!(bands.stops()[2].value, 100.0);
+        assert!(Bands::with_limits(5.0, 5.0, true, &[]).is_none());
+    }
     use super::*;
     use crate::cube::{level_to_meters, meters_to_level};
 
