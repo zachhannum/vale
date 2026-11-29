@@ -121,7 +121,7 @@ impl Setup {
             radius_m: r,
             max_diffusivity: params.d0 * params.max_rotation_factor,
             air_capacity: ps * params.cp / g,
-            lapse: params.lapse_k_per_m * g / params.g0,
+            lapse: params.lapse(g),
             pressure_factor: (ps / params.p0_pa).powf(params.pressure_exponent),
             dry_tau: params.dry_optical_depth(&atmosphere),
             land: terrain.land,
@@ -314,9 +314,9 @@ pub fn land_cells(world: &World, grid: &Grid) -> Vec<bool> {
 
 /// The land of each cell, the mean height of its land, and the bands of
 /// height of its land, from the terrain texels in the cell.
-struct CellTerrain {
-    land: Vec<bool>,
-    height_m: Vec<f64>,
+pub(crate) struct CellTerrain {
+    pub(crate) land: Vec<bool>,
+    pub(crate) height_m: Vec<f64>,
     band_height_m: Vec<[f64; SNOW_BANDS]>,
     band_relief_m: Vec<[f64; SNOW_BANDS]>,
 }
@@ -324,7 +324,7 @@ struct CellTerrain {
 /// A cell is land if half of its texels or more are at or above the sea
 /// level. Each band is a quarter of the land texels of the cell, from the
 /// lowest to the highest.
-fn sample_terrain(world: &World, grid: &Grid) -> CellTerrain {
+pub(crate) fn sample_terrain(world: &World, grid: &Grid) -> CellTerrain {
     let terrain = &world.terrain;
     let big = terrain.heights.face_size();
     let n = grid.n();

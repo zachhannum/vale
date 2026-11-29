@@ -1,0 +1,90 @@
+//! The outputs at the resolution of the terrain.
+
+use isotherm_sim::{Fine, Grid, Params};
+use isotherm_world::{Heightmap, Planet, World};
+
+const N: usize = 8;
+const TEXELS: usize = 4 * N;
+
+/// A world with the height `height(face, x, y)` at each texel, in m.
+fn world(height: impl Fn(usize, usize, usize) -> f64) -> World {
+    let mut world = World::flat("Test", Planet::earth(), TEXELS);
+    let mut map = Heightmap::new(TEXELS, 0);
+    for face in 0..6 {
+        for y in 0..TEXELS {
+            for x in 0..TEXELS {
+                map.set(face, x, y, world.terrain.level(height(face, x, y)));
+            }
+        }
+    }
+    world.terrain.heights = map;
+    world
+}
+
+fn lapse() -> f64 {
+    Params::earth().lapse(Planet::earth().gravity)
+}
+
+#[test]
+fn a_coast_takes_the_temperature_of_its_own_kind() {
+    // Face 0 is land in its low half of columns and sea in the other half.
+    let world = world(|face, x, _| if face == 0 && x < TEXELS / 2 { 10.0 } else { -1000.0 });
+    let grid = Grid::new(N);
+    let fine = Fine::new(&world, &grid, lapse());
+    let land: Vec<bool> = fine.land().to_vec();
+    assert!(land[grid.index(0, N / 2 - 1, N / 2)] && !land[grid.index(0, N / 2, N / 2)]);
+    // Warm land and cold sea.
+    let field: Vec<f32> = land.iter().map(|&l| if l { 30.0 } else { 0.0 }).collect();
+    let t = fine.temperature(&world.terrain, &field);
+    let at = |x: usize| t[(TEXELS / 2) * TEXELS + x];
+    let coast = TEXELS / 2;
+    // The texels on each side of the coast keep the value of their kind.
+    assert!((at(coast - 1) - 30.0).abs() < 0.01, "{}", at(coast - 1));
+    assert!(at(coast).abs() < 0.01, "{}", at(coast));
+}
+
+#[test]
+fn a_high_texel_is_colder_by_the_lapse_rate() {
+    // All land: the texels of each cell are at 0 m and 2,000 m, so the mean
+    // height of each cell is 1,000 m.
+    let world = world(|_, x, _| if x % 2 == 0 { 0.0 } else { 2000.0 });
+    let grid = Grid::new(N);
+    let fine = Fine::new(&world, &grid, lapse());
+    let field = vec![10.0_f32; grid.len()];
+    let t = fine.temperature(&world.terrain, &field);
+    let g = lapse() as f32;
+    assert!((t[0] - (10.0 + 1000.0 * g)).abs() < 0.01, "{}", t[0]);
+    assert!((t[1] - (10.0 - 1000.0 * g)).abs() < 0.01, "{}", t[1]);
+}
+
+#[test]
+fn the_fine_cover_keeps_the_cover_of_each_cell() {
+    // Rough land, with a temperature and a cover that change with the
+    // latitude.
+    let world = world(|face, x, y| ((face * 7 + x * 13 + y * 29) % 17) as f64 * 200.0);
+    let grid = Grid::new(N);
+    let fine = Fine::new(&world, &grid, lapse());
+    let lat = |i: usize| grid.lat_lon(i).0.to_degrees() as f32;
+    let field: Vec<f32> = (0..grid.len()).map(|i| 25.0 - 0.6 * lat(i).abs()).collect();
+    let cover: Vec<f32> = (0..grid.len())
+        .map(|i| ((lat(i).abs() - 20.0) / 50.0).clamp(0.0, 1.0))
+        .collect();
+    let fine_cover = fine.cover(&world.terrain, &field, &cover);
+    let k = TEXELS / N;
+    let mut worst: f32 = 0.0;
+    let mut total = 0.0;
+    for i in 0..grid.len() {
+        let (face, cx, cy) = grid.face_xy(i);
+        let mut sum = 0.0;
+        for y in cy * k..(cy + 1) * k {
+            for x in cx * k..(cx + 1) * k {
+                sum += fine_cover[(face * TEXELS + y) * TEXELS + x];
+            }
+        }
+        let error = (sum / (k * k) as f32 - cover[i]).abs();
+        worst = worst.max(error);
+        total += error;
+    }
+    let mean = total / grid.len() as f32;
+    assert!(mean < 0.05 && worst < 0.2, "mean {mean}, worst {worst}");
+}
