@@ -113,14 +113,14 @@ A year has 360 steps, and a month has 30 steps. The time step is the orbital per
 
 In this version, the CPU version of `isotherm-sim` runs the model on a worker thread. A model year takes about 1.4 s at 32 and 9.8 s at 64 on a desktop CPU. The quality setting offers grids up to 64 on iOS and up to 128 on the desktop. The grids of 128 and 256 on a device need the full step on the GPU, which is later work.
 
-Each grid size has a fixed memory. A unit test counts the bytes that the model allocates at each grid size, and the table gives these counts, in MB of 2²⁰ bytes. The count includes the grid tables, the state, the work buffers of the solver, the monthly and yearly means, one copy of the state while the app saves it, and the temperature layer of the globe.
+Each grid size has a fixed memory. A unit test counts the bytes that the model allocates at each grid size, and the table gives these counts, in MB of 2²⁰ bytes. The count includes the grid tables, the state, the work buffers of the solver, the monthly and yearly means of the run and of its last 3 years, one copy of the state while the app saves it, and the temperature layer of the globe.
 
 | Cells on each face | Cells | Memory of a run |
 | --- | --- | --- |
-| 32 | 6,144 | 6.6 MB |
-| 64 | 24,576 | 26.5 MB |
-| 128 | 98,304 | 105.8 MB |
-| 256 | 393,216 | 423.4 MB |
+| 32 | 6,144 | 10.3 MB |
+| 64 | 24,576 | 41.1 MB |
+| 128 | 98,304 | 164.3 MB |
+| 256 | 393,216 | 657.4 MB |
 
 At the start, the app reads the memory that the system still gives it. On iOS, this is the value of `os_proc_available_memory`. On other systems, the app uses a fixed budget of 1 GB. The quality setting offers a grid only if the memory of its run, plus 256 MB for the terrain, the globe, and the rest of the app, fits in that memory. The grid of 32 is always offered. Thus each class of device gets the grids that fit, and the app needs no table of device models. The oldest supported iPhone is the iPhone 8, with 2 GB of memory and iOS 16.
 

@@ -184,7 +184,7 @@ pub(crate) fn read_run(conn: &Connection) -> Result<Option<RunState>, StoreError
         count,
         sums,
     };
-    let means = Means::from_parts(&outputs, fields, partial)
+    let means = Means::from_parts(&outputs, fields, Vec::new(), partial)
         .ok_or_else(|| corrupt("the run means do not match"))?;
     Ok(Some(RunState {
         face_size: n,

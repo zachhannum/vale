@@ -1,20 +1,30 @@
 //! The memory of a run at each grid size, for the memory budget of each
 //! device.
 
-use isotherm_fields::{Field, Output, cells};
+use isotherm_fields::{Field, KEEP_YEARS, Output, cells};
 
 use crate::grid::Grid;
 use crate::ops::Stencil;
 use crate::{model, solver};
 
-/// The bytes of [`isotherm_fields::Means`] with all outputs at face size `n`.
+/// The bytes of the fields of one finished year with all outputs at face
+/// size `n`.
+fn year_bytes(n: usize) -> u64 {
+    let k = Output::ALL.len();
+    (k * cells(n) * 13 * 4 + k * size_of::<Field>()) as u64
+}
+
+/// The bytes of [`isotherm_fields::Means`] with all outputs at face size
+/// `n`, with all of its finished years.
 fn means_bytes(n: usize) -> u64 {
     let cells = cells(n);
     let k = Output::ALL.len();
     (k * cells * (13 * 4 + 8)
         + k * size_of::<Field>()
         + k * size_of::<Vec<f64>>()
-        + k * size_of::<Output>()) as u64
+        + k * size_of::<Output>()
+        + KEEP_YEARS * size_of::<Vec<Field>>()) as u64
+        + KEEP_YEARS as u64 * year_bytes(n)
 }
 
 /// The heap bytes of a model at face size `n`: the grid tables, the cell
@@ -40,10 +50,10 @@ mod tests {
     /// The bytes of a run at each face size, as `docs/isotherm/DESIGN.md`
     /// gives them.
     const TABLE: [(usize, u64, u64); 4] = [
-        (32, 6_027_986, 885_458),
-        (64, 24_109_778, 3_539_666),
-        (128, 96_436_946, 14_156_498),
-        (256, 385_745_618, 56_623_826),
+        (32, 7_947_002, 2_804_474),
+        (64, 31_779_578, 11_209_466),
+        (128, 127_109_882, 44_829_434),
+        (256, 508_431_098, 179_309_306),
     ];
 
     #[test]
@@ -52,9 +62,25 @@ mod tests {
             let world = World::flat("Flat", Planet::earth(), 16);
             let mut model = Model::new(&world, n);
             model.run(31);
-            assert_eq!(model.heap_bytes(), model_bytes(n), "{n}");
-            assert_eq!(model.snapshot().heap_bytes(), snapshot_bytes(n), "{n}");
+            // The run has no finished year yet, and a copy of the means
+            // has no room for them.
+            let history = KEEP_YEARS as u64 * year_bytes(n);
+            let room = (KEEP_YEARS * size_of::<Vec<Field>>()) as u64;
+            assert_eq!(model.heap_bytes() + history, model_bytes(n), "{n}");
+            let snapshot = model.snapshot().heap_bytes();
+            assert_eq!(snapshot + history + room, snapshot_bytes(n), "{n}");
         }
+    }
+
+    #[test]
+    fn model_bytes_counts_the_finished_years() {
+        let n = 8;
+        let world = World::flat("Flat", Planet::earth(), 16);
+        let mut model = Model::new(&world, n);
+        model.run(u64::from(crate::STEPS_PER_YEAR) * (KEEP_YEARS as u64 + 1));
+        assert_eq!(model.means().finished_years(), KEEP_YEARS);
+        assert_eq!(model.heap_bytes(), model_bytes(n));
+        assert_eq!(model.snapshot().heap_bytes(), snapshot_bytes(n));
     }
 
     #[test]
