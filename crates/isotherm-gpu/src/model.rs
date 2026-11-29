@@ -189,6 +189,34 @@ fn chebyshev(s: f64) -> Vec<[f32; 4]> {
         .collect()
 }
 
+/// The reason of a state that is not healthy, from the bits of the health
+/// check of `model.wgsl` and the last such cell plus 1.
+fn health_reason(bits: u32, bad_cell: u32, face_size: usize) -> String {
+    // A value that is not finite spreads to the temperature within a step,
+    // so the other values come first.
+    let value = [
+        (16, "snow is not finite"),
+        (8, "sea ice is not finite"),
+        (4, "ground temperature is not finite"),
+        (1, "temperature is not finite"),
+        (2, "temperature is at or below 0 K"),
+    ]
+    .into_iter()
+    .find(|&(bit, _)| bits & bit != 0)
+    .map_or("state is not finite", |(_, text)| text);
+    let grid = Grid::new(face_size);
+    let cell = (bad_cell as usize).saturating_sub(1).min(grid.len() - 1);
+    let (lat, lon) = grid.lat_lon(cell);
+    let (lat, lon) = (lat.to_degrees(), lon.to_degrees());
+    let ns = if lat < 0.0 { "S" } else { "N" };
+    let ew = if lon < 0.0 { "W" } else { "E" };
+    format!(
+        "On the GPU, the {value} at {:.0}° {ns}, {:.0}° {ew}.",
+        lat.abs(),
+        lon.abs()
+    )
+}
+
 struct Pipelines {
     physics: wgpu::ComputePipeline,
     finish: wgpu::ComputePipeline,
@@ -617,7 +645,14 @@ impl GpuModel {
         };
         let sums = f32s(&bytes[0]);
         let globals = f32s(&bytes[1]);
-        let health = u32::from_le_bytes(bytes[1][16..20].try_into().expect("4 bytes"));
+        let word =
+            |at: usize| u32::from_le_bytes(bytes[1][at..at + 4].try_into().expect("4 bytes"));
+        let (health, bad_cell) = (word(16), word(20));
+        if health != 0 {
+            let reason = health_reason(health, bad_cell, self.face_size);
+            eprintln!("isotherm GPU: {reason}");
+            self.failure.get_or_insert(reason);
+        }
         self.stats = stats_of(&bytes[2]);
         self.ledger
             .means
@@ -628,7 +663,7 @@ impl GpuModel {
         }
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         encoder.clear_buffer(&self.sums, 0, None);
-        encoder.clear_buffer(&self.globals, 16, Some(4));
+        encoder.clear_buffer(&self.globals, 16, Some(8));
         gpu.queue.submit([encoder.finish()]);
         self.pending = 0;
         health == 0
@@ -763,5 +798,23 @@ impl Stepper for GpuModel {
 
     fn failure(&self) -> Option<String> {
         self.failure.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_reason_of_a_bad_state_names_the_value_and_the_place() {
+        let grid = Grid::new(8);
+        let cell = (0..grid.len())
+            .find(|&i| grid.lat_lon(i).0 > 0.5 && grid.lat_lon(i).1 < -0.5)
+            .unwrap();
+        let text = health_reason(16 | 4, cell as u32 + 1, 8);
+        assert!(text.starts_with("On the GPU, the snow is not finite at "));
+        assert!(text.contains("° N, ") && text.ends_with("° W."), "{text}");
+        assert!(health_reason(2, 1, 8).contains("at or below 0 K"));
+        assert!(health_reason(4 | 1, 1, 8).contains("ground temperature"));
     }
 }

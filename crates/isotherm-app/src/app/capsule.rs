@@ -16,6 +16,14 @@ pub const PLAY: &str = "Play";
 pub const RESTART: &str = "Restart";
 /// The id of the card of the text of the capsule.
 pub const CAPSULE_TEXT: &str = "capsule-text";
+/// The warning sign of a failed run, which opens the card of its reason.
+pub const SHOW_REASON: &str = "Show reason";
+/// The title of the card of the reason of a failed run.
+const RUN_FAILED: &str = "Run failed";
+/// The id of the card of the reason of a failed run.
+pub const FAILURE_CARD: &str = "failure-card";
+/// The width of the card of the reason of a failed run.
+const FAILURE_WIDTH: f32 = 340.0;
 
 /// The size of the icons of the capsule.
 const ICON: f32 = 18.0;
@@ -160,6 +168,8 @@ impl IsothermApp {
         let backdrop = self.globe.backdrop();
         let mut action = None;
         let mut text_rect = None;
+        let mut warning_rect = None;
+        let has_reason = self.run_failure().is_some();
         widgets::card(
             &ctx,
             backdrop,
@@ -175,6 +185,23 @@ impl IsothermApp {
                     let cell = Rect::from_min_size(pos2(x, y - TOUCH / 2.0), vec2(w, TOUCH));
                     x += w;
                     match part {
+                        Part::Mark(Mark::Warning) if has_reason => {
+                            let resp = widgets::hit(
+                                ui,
+                                controls,
+                                cell,
+                                SHOW_REASON,
+                                Sense::click(),
+                                true,
+                                None,
+                            );
+                            widgets::fill(ui, cell, &resp, self.failure_card);
+                            paint_mark(ui, cell, Mark::Warning);
+                            warning_rect = Some(cell);
+                            if resp.clicked() {
+                                action = Some(Action::ToggleReason);
+                            }
+                        }
                         Part::Mark(mark) => paint_mark(ui, cell, mark),
                         Part::Amber => {
                             let dot = cell.center();
@@ -222,7 +249,9 @@ impl IsothermApp {
         if let Some(cell) = text_rect {
             self.cards.push((CAPSULE_TEXT, cell));
         }
+        self.failure_anchor = warning_rect;
         match action {
+            Some(Action::ToggleReason) => self.failure_card = !self.failure_card,
             Some(Action::OpenPanel) => self.open_run_panel(),
             Some(Action::Press(RUN_CLIMATE | RUN)) => self.start_run(),
             Some(Action::Press(PAUSE)) => self.pause(),
@@ -240,9 +269,59 @@ impl IsothermApp {
     pub fn open_run_panel(&mut self) {
         self.open_panel(super::Panel::Run);
     }
+
+    /// The card of the reason of a failed run below the warning sign of the
+    /// capsule, while it is open. A tap outside it closes it.
+    pub(super) fn failure_popover(&mut self, ctx: &egui::Context, safe: Rect) {
+        let reason = self.run_failure();
+        let (Some(anchor), Some(reason)) =
+            (self.failure_anchor.filter(|_| self.failure_card), reason)
+        else {
+            self.failure_card = false;
+            return;
+        };
+        let inset = widgets::menu_inset();
+        let width = FAILURE_WIDTH.min(safe.width() - 16.0);
+        let text_width = width - 2.0 * inset.x - 2.0 * TEXT_PAD;
+        let galley =
+            ctx.fonts_mut(|f| f.layout(reason.clone(), theme::body(), theme::MUTE, text_width));
+        let title = TOUCH;
+        let height = 2.0 * inset.y + title + galley.size().y + TEXT_PAD;
+        let left =
+            (anchor.center().x - width / 2.0).clamp(safe.left() + 8.0, safe.right() - 8.0 - width);
+        let rect = Rect::from_min_size(pos2(left, anchor.bottom() + 16.0), vec2(width, height));
+        let pressed = ctx.input(|i| {
+            i.pointer
+                .any_pressed()
+                .then(|| i.pointer.interact_pos())
+                .flatten()
+        });
+        if pressed.is_some_and(|p| !rect.contains(p) && !anchor.contains(p)) {
+            self.failure_card = false;
+            return;
+        }
+        self.cards.push((FAILURE_CARD, rect));
+        let origin = anchor.center().clamp(rect.min, rect.max);
+        let backdrop = widgets::backdrop(ctx);
+        widgets::menu_card(ctx, backdrop, FAILURE_CARD, rect, origin, |ui| {
+            let inner = rect.shrink2(inset).shrink2(vec2(TEXT_PAD, 0.0));
+            let p = ui.painter();
+            let mark = Rect::from_min_size(inner.min, vec2(ICON + 4.0, title));
+            icons::paint(p, mark, Icon::Warning, ICON + 4.0, theme::WARN);
+            p.text(
+                pos2(mark.right() + 8.0, mark.center().y),
+                Align2::LEFT_CENTER,
+                RUN_FAILED,
+                theme::body(),
+                theme::TEXT,
+            );
+            p.galley(pos2(inner.left(), inner.top() + title), galley, theme::MUTE);
+        });
+    }
 }
 
 enum Action {
+    ToggleReason,
     OpenPanel,
     Press(&'static str),
 }

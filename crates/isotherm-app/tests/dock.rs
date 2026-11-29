@@ -8,9 +8,9 @@ use clap::Parser;
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
 use isotherm_app::app::{
-    ABSORBED, CHART, COASTLINE, CONTOURS, DIM, DOCK, GLOBAL_MEAN, GRATICULE, HEIGHT, IsothermApp,
-    Layout, MARKER, MONTH_BAR, NO_VALUE, OUTGOING, PANELS, PLACE, Panel, RUN_CLIMATE, STRIPES,
-    VIEW, layer_control,
+    ABSORBED, CHART, COASTLINE, CONTOURS, DIM, DOCK, FAILURE_CARD, GLOBAL_MEAN, GRATICULE, HEIGHT,
+    IsothermApp, Layout, MARKER, MONTH_BAR, NO_VALUE, OUTGOING, PANELS, PLACE, Panel, RUN_CLIMATE,
+    SHOW_REASON, STRIPES, VIEW, layer_control,
 };
 use isotherm_app::cli::Args;
 use isotherm_app::document::Document;
@@ -444,4 +444,39 @@ fn a_quality_of_the_run_panel_sets_the_quality() {
     let mut h = harness(app);
     click(&mut h, "Medium");
     assert_eq!(h.state().quality, 64);
+}
+
+/// The sample world with a run that failed: its star has no number for a
+/// luminosity.
+fn failed_app() -> IsothermApp {
+    let mut app = sample(None);
+    app.doc.world.planet.star.luminosity_w = f64::NAN;
+    app.start_run();
+    for _ in 0..1000 {
+        if app.phase() == isotherm_app::run::Phase::Failed {
+            break;
+        }
+        app.update_run();
+    }
+    assert_eq!(app.phase(), isotherm_app::run::Phase::Failed);
+    app
+}
+
+#[test]
+fn a_tap_on_the_warning_sign_opens_the_reason_of_a_failed_run() {
+    let reason = isotherm_app::run::OUT_OF_RANGE;
+    for size in [PAD, (393.0, 852.0)] {
+        let mut h = harness_with(size, failed_app());
+        h.run_steps(30);
+        assert_eq!(h.state().run_failure().as_deref(), Some(reason));
+        assert!(card(&h, FAILURE_CARD).is_none());
+        assert!(!painted(&h).iter().any(|t| t == reason));
+        click(&mut h, SHOW_REASON);
+        let rect = card(&h, FAILURE_CARD).expect("the card of the reason");
+        assert!(painted(&h).iter().any(|t| t == reason), "{size:?}");
+        assert!(rect.width() >= 300.0 || rect.width() >= size.0 - 16.0);
+        // A tap outside the card closes it.
+        tap(&mut h, egui::pos2(size.0 / 2.0, size.1 * 0.7));
+        assert!(card(&h, FAILURE_CARD).is_none(), "{size:?}");
+    }
 }

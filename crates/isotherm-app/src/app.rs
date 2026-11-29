@@ -31,7 +31,9 @@ mod top_row;
 mod view_menu;
 mod world_menu;
 
-pub use capsule::{CAPSULE_TEXT, PAUSE, PLAY, RESTART, RUN, RUN_CLIMATE};
+pub use capsule::{
+    CAPSULE_TEXT, FAILURE_CARD, PAUSE, PLAY, RESTART, RUN, RUN_CLIMATE, SHOW_REASON,
+};
 pub use compact::{SECTION_ROW, SHEET};
 pub use desktop::{
     DOCK_COLUMN, DOCK_TABS, DOCK_TABS_PANELS, LEGEND_CARD, SECTION_COLUMN, STATUS_BAR, TITLE_BAR,
@@ -179,6 +181,10 @@ pub struct IsothermApp {
     /// The view popover is open, below the view button at `view_anchor`.
     pub view_menu: bool,
     view_anchor: Option<Rect>,
+    /// The card of the reason of a failed run is open, below the warning
+    /// sign of the capsule at `failure_anchor`.
+    pub failure_card: bool,
+    failure_anchor: Option<Rect>,
     /// The Panels menu is open.
     pub panels_menu: bool,
     /// The dock shows.
@@ -335,6 +341,8 @@ impl IsothermApp {
             rail_cells: Vec::new(),
             view_menu: false,
             view_anchor: None,
+            failure_card: false,
+            failure_anchor: None,
             panels_menu: false,
             dock_open: true,
             dock: first_dock(),
@@ -506,6 +514,15 @@ impl IsothermApp {
     /// Writes the run to the world file.
     pub fn save_run(&self) -> Result<(), String> {
         self.run.borrow_mut().save()
+    }
+
+    /// Why the run failed, once it failed.
+    pub fn run_failure(&self) -> Option<String> {
+        self.run
+            .borrow()
+            .sim
+            .as_ref()
+            .and_then(|sim| sim.failure().map(str::to_owned))
     }
 
     /// The state of the run.
@@ -1102,6 +1119,7 @@ impl IsothermApp {
         }
         if !self.on_start() {
             self.view_popover(&ctx, &mut controls, safe);
+            self.failure_popover(&ctx, safe);
             self.month_list(&ctx, &mut controls, safe);
         }
         if self.projections && self.globe.world_view == WorldView::Flat && self.view_menu {

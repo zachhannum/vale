@@ -526,13 +526,7 @@ impl IsothermApp {
             |w: Option<f64>| w.map_or_else(|| NO_VALUE.to_owned(), |w| format!("{w:.1} W/m²"));
         value_row(ui, ABSORBED, &watts(years.last().map(|y| y.absorbed_w)));
         value_row(ui, OUTGOING, &watts(years.last().map(|y| y.outgoing_w)));
-        let failure = self
-            .run
-            .borrow()
-            .sim
-            .as_ref()
-            .and_then(|sim| sim.failure().map(str::to_owned));
-        for text in failure.iter().chain(&self.status) {
+        if let Some(text) = &self.status {
             ui.add_space(4.0);
             let text = egui::RichText::new(text)
                 .font(theme::hint())

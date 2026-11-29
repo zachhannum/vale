@@ -339,6 +339,8 @@ A solve takes 9 to 11 V-cycles from `n = 32` to `n = 128`. BiCGSTAB with a Jacob
 
 The GPU step solves the same system in f32, because Metal has no f64. f32 does not reach a relative residual of 10⁻⁸, so the solve on the GPU stops at a relative residual of 10⁻⁵. It also stops after 12 V-cycles, or when a V-cycle decreases the residual by less than 10 %. BiCGSTAB on the coarsest grid stops at a relative residual of 10⁻⁴, or after 200 iterations. A solve on the GPU takes 4 to 7 V-cycles from `n = 16` to `n = 128`. The step applies the Laplacian to `h − c_p · 273.15 K`, which has the Laplacian of `h`, because f32 keeps fewer digits of a large value.
 
+Metal compiles the shaders with fast math, which assumes that no value is infinite or not a number. Thus the GPU step keeps the argument of `tanh` in the snow cover at most 10, and the base of the power in the diffusivity above 0.
+
 Sources: Briggs, Henson, and McCormick (2000), Trottenberg, Oosterlee, and Schüller (2001), van der Vorst (1992).
 
 ### Tidal heating

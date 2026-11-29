@@ -327,7 +327,7 @@ The run capsule is the only run control. A tap on its text opens the Run panel. 
 | Stable | A check mark and "Stable · year 32" |
 | Out of date | An amber dot and "Run" |
 | Runaway | A warning sign and "Runaway · year 9". The run stops. This is a result, not an error. |
-| Failed | A warning sign, "Run failed", and "Restart" |
+| Failed | A warning sign, "Run failed", and "Restart". A tap on the warning sign opens a card with the reason. |
 
 These rules apply to the run:
 

@@ -114,7 +114,7 @@ struct Globals {
     eddy_north: f32,
     eddy_south: f32,
     health: atomic<u32>,
-    pad0: u32,
+    bad_cell: atomic<u32>,
     pad1: u32,
     pad2: u32,
     energy: array<vec2<f32>, 32>,
@@ -207,7 +207,9 @@ fn snow_cover(snow_kg: f32, relief_m: f32) -> f32 {
     if snow_kg <= 0.0 {
         return 0.0;
     }
-    return 0.95 * tanh(0.1 * snow_kg) * sqrt(snow_kg / (snow_kg + 0.15 * relief_m));
+    // tanh is 1 in f32 above 10, and a fast tanh of a large value can give
+    // inf / inf.
+    return 0.95 * tanh(min(0.1 * snow_kg, 10.0)) * sqrt(snow_kg / (snow_kg + 0.15 * relief_m));
 }
 
 fn tau_of(q: f32) -> f32 {
@@ -466,7 +468,9 @@ fn finish(@builtin(local_invocation_index) lid: u32) {
     var eddy: array<f32, 2>;
     for (var h = 0u; h < 2u; h++) {
         let gradient = abs(mean[2u * h] - mean[2u * h + 1u]) / C.distance;
-        let d = C.base_diffusivity * pow(gradient / C.reference_gradient, C.eddy_exponent);
+        // A fast pow takes the log of its base, so the base stays above 0.
+        let ratio = max(gradient / C.reference_gradient, 1e-6);
+        let d = C.base_diffusivity * pow(ratio, C.eddy_exponent);
         eddy[h] = min(d, C.max_diffusivity);
     }
     globals.eddy_north = eddy[0];
@@ -702,7 +706,8 @@ fn bad(v: f32) -> bool {
 
 // Adds the surface air temperature and the cover of each cell to the sums
 // of the month. On the last step of a month, it also marks a state that is
-// not finite or a temperature at or below 0 K.
+// not finite or a temperature at or below 0 K: one bit for each value, and
+// the last such cell plus 1.
 @compute @workgroup_size(64)
 fn output(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
@@ -722,8 +727,15 @@ fn output(@builtin(global_invocation_id) id: vec3<u32>) {
     sums[C.count + i] += cover(st, tr);
     if S.check != 0u {
         let s = st.snow;
-        if bad(st.t) || st.t <= 0.0 || bad(st.g) || bad(st.ice) || bad(s.x) || bad(s.y) || bad(s.z) || bad(s.w) {
-            atomicOr(&globals.health, 1u);
+        var bits = 0u;
+        bits |= select(0u, 1u, bad(st.t));
+        bits |= select(0u, 2u, !bad(st.t) && st.t <= 0.0);
+        bits |= select(0u, 4u, bad(st.g));
+        bits |= select(0u, 8u, bad(st.ice) || bad(st.frac));
+        bits |= select(0u, 16u, bad(s.x) || bad(s.y) || bad(s.z) || bad(s.w));
+        if bits != 0u {
+            atomicOr(&globals.health, bits);
+            atomicMax(&globals.bad_cell, i + 1u);
         }
     }
 }

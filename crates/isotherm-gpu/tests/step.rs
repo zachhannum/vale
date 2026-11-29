@@ -229,3 +229,20 @@ fn a_gpu_month_matches_the_cpu() {
         }
     }
 }
+
+#[test]
+#[ignore = "gpu"]
+fn a_state_that_is_not_finite_ends_the_run_with_its_value_and_place() {
+    use isotherm_sim::{RunEnd, Stepper};
+    let cpu = winter(16);
+    let mut model = gpu_at(&cpu);
+    let mut state = cpu.state().clone();
+    let snow = state.snow.len() / 2;
+    state.snow[snow] = f64::NAN;
+    model.set_state(&state);
+    model.run(u64::from(isotherm_sim::STEPS_PER_MONTH));
+    assert_eq!(model.end(), Some(RunEnd::Failed));
+    let text = model.failure().expect("a reason");
+    assert!(text.starts_with("On the GPU, the "), "{text}");
+    assert!(text.contains("not finite at "), "{text}");
+}
