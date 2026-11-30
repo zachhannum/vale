@@ -86,7 +86,7 @@ This command builds the app and starts it on a connected iPad or iPhone:
 scripts/isotherm-ipad.sh
 ```
 
-A run uses the energy balance of tier 1. The app runs it on the GPU at each grid where the GPU step is faster than the CPU step, and on the CPU elsewhere. A run stops when the climate is stable. This command runs the model for 10 years on the CPU with no window, saves the run to the world file, and prints the yearly means. Add `--engine gpu` to run it on the GPU:
+A run uses the energy balance of tier 1, the winds and the ocean currents, and the water cycle and the clouds of tier 2. The app runs it on the GPU at each grid where the GPU step is faster than the CPU step, and on the CPU elsewhere. A run stops when the climate is stable. This command runs the model for 10 years on the CPU with no window, saves the run to the world file, and prints the yearly means. Add `--engine gpu` to run it on the GPU:
 
 ```sh
 cargo run --release -p isotherm-app -- --project world.gpkg --run-years 10
