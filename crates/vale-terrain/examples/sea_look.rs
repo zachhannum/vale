@@ -14,7 +14,8 @@
 //! The scale of the app is a world radius of 6,371 km and a face of 8,192
 //! texels. Each mode has the default settings of the app, with a hardness of
 //! 0.3 and a flow of 1. The Margin mode paints along the outer edge of a
-//! shelf, and the Trench mode has its arc on.
+//! shelf. The Trench mode has its arc on, and it paints over abyssal hills
+//! and seamounts on the incoming plate.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -417,10 +418,64 @@ impl Strokes {
         map
     }
 
+    /// Abyssal hills and seamounts on the east half of the picture, with
+    /// the default settings, as strokes north and south.
+    fn incoming(&self, map: &mut Heightmap) {
+        let r = BRUSH_KM / KM;
+        let mut points = Vec::new();
+        for (i, x) in [60.0, 200.0, 340.0].into_iter().enumerate() {
+            let (a, b) = if i % 2 == 0 {
+                (-500.0, 500.0)
+            } else {
+                (500.0, -500.0)
+            };
+            points.extend([(x, a), (x, b)]);
+        }
+        let centers = path(&points, r * STAMP_SPACING);
+        let hills = AbyssalHills {
+            rate: 60.0,
+            hills: 1.0,
+            fit: true,
+            scale: 1.0,
+            length: 1.0,
+            warp: 0.0,
+            world_km: KM,
+            seed: self.seed,
+            limits: Limits::default(),
+        };
+        let mut stroke = AbyssalStroke::new(hills, FACE, elev());
+        map.begin_stroke();
+        for &c in &centers {
+            let plan = stroke.stamp(c, r, HARDNESS, FLOW);
+            if !plan.is_empty() {
+                map.abyssal(&plan);
+            }
+        }
+        map.end_stroke();
+        let spec = Seamounts {
+            density: 50.0,
+            height_m: 400.0,
+            age_myr: 60.0,
+            world_km: KM,
+            seed: self.seed,
+            limits: Limits::default(),
+        };
+        let mut stroke = SeamountStroke::new(spec, FACE);
+        map.begin_stroke();
+        for &c in &centers {
+            let plan = stroke.stamp(map, c, r, HARDNESS, FLOW);
+            if !plan.is_empty() {
+                map.seamounts(&plan);
+            }
+        }
+        map.end_stroke();
+    }
+
     /// A stroke north through the middle at the largest radius, with the
     /// arc and the erosion of the arc.
     fn trench(&self) -> Heightmap {
         let mut map = flat(-5000.0);
+        self.incoming(&mut map);
         let radius = MAX_TRENCH_RADIUS;
         let spec = Trench {
             radius,
