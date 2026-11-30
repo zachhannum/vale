@@ -527,6 +527,11 @@ impl RunState {
 /// The bands of height of the land of each cell, each with its own snow.
 pub const SNOW_BANDS: usize = 4;
 
+/// The V-cycles of the diffusion of the humidity in each step. The solve
+/// finds the change of one step, which needs less precision than the
+/// energy balance.
+pub const HUMIDITY_CYCLES: usize = 3;
+
 /// The f64 buffers of a model for each cell, other than the solver.
 pub const F64_PER_CELL: usize = 37 + 3 * SNOW_BANDS + crate::humidity::F64_PER_CELL;
 
@@ -1122,13 +1127,14 @@ impl Model {
             self.diag[i] = 1.0 / s.dt;
         }
         self.dh.fill(1.0);
-        self.solver.solve(
+        self.solver.solve_in(
             &self.grid,
             &self.diag,
             c,
             &self.dh,
             &self.rhs,
             &mut self.delta,
+            HUMIDITY_CYCLES,
         );
         let water = |q: &[f64]| -> f64 {
             (0..q.len())

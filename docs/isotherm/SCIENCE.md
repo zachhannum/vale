@@ -474,7 +474,7 @@ C ∂q/∂t = −∇·(ρ_a H_t m_e q u) + C K ∇²q + E − P
 
 The transport is a first-order upwind step in flux form, so the water is conserved. The convergence of the wind brings water to a cell. The sub-steps keep the outflow of each cell in one sub-step at most all of its water, with the mean wind of the month before. A sub-step never takes more than the water of a cell.
 
-The diffusion is an implicit step of `∂q/∂t = K ∇²q`, which the multigrid of the energy balance solves. This step does not keep the water exactly, because the column `C` differs between cells. After the step, one factor on `q` in all cells gives back the water of the air before the step.
+The diffusion is an implicit step of `∂q/∂t = K ∇²q`. The multigrid of the energy balance solves it in 3 V-cycles, from no change. The solve finds the change of one step, so 3 V-cycles are sufficient. This step does not keep the water exactly, because the column `C` differs between cells. After the step, one factor on `q` in all cells gives back the water of the air before the step.
 
 Over the open water of a sea cell, the evaporation follows the bulk formula:
 

@@ -449,6 +449,22 @@ impl Solver {
         b: &[f64],
         x: &mut [f64],
     ) -> usize {
+        self.solve_in(grid, diag, c, w, b, x, MAX_CYCLES)
+    }
+
+    /// Solves for `x`, from `x = 0`, in at most `max_cycles` V-cycles.
+    /// Returns the number of V-cycles.
+    #[allow(clippy::too_many_arguments)]
+    pub fn solve_in(
+        &mut self,
+        grid: &Grid,
+        diag: &[f64],
+        c: f64,
+        w: &[f64],
+        b: &[f64],
+        x: &mut [f64],
+        max_cycles: usize,
+    ) -> usize {
         let levels = &mut self.levels;
         levels[0].diag.copy_from_slice(diag);
         levels[0].w.copy_from_slice(w);
@@ -473,7 +489,7 @@ impl Solver {
             loop {
                 levels[0].residual(c);
                 let r = &levels[0].r;
-                if dot(r, r).sqrt() < limit || cycles == MAX_CYCLES {
+                if dot(r, r).sqrt() < limit || cycles == max_cycles {
                     break;
                 }
                 Self::cycle(levels, &self.grids, grid, c, &mut self.coarsest, true);
