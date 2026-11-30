@@ -504,6 +504,12 @@ pub fn land_cells(world: &World, grid: &Grid) -> Vec<bool> {
     sample_terrain(world, grid).land
 }
 
+/// The mean height of the land of each cell of `grid`, in m. A sea cell
+/// has 0.
+pub fn cell_heights(world: &World, grid: &Grid) -> Vec<f64> {
+    sample_terrain(world, grid).height_m
+}
+
 /// The land of each cell, the mean height of its land, and the bands of
 /// height of its land, from the terrain texels in the cell.
 pub(crate) struct CellTerrain {

@@ -201,3 +201,56 @@ fn an_island_takes_the_cover_of_the_sea_around_it() {
         assert_eq!(got, cover, "{t}");
     }
 }
+
+#[test]
+fn the_months_of_a_land_texel_are_the_fine_values_of_each_month() {
+    // Land on a band of each face, with peaks, as above.
+    let world = world(|face, x, y| {
+        if (x + 2 * y + face) % 11 < 5 {
+            ((x * y) % 7) as f64 * 400.0
+        } else {
+            -500.0
+        }
+    });
+    let grid = Grid::new(N);
+    let fine = Fine::new(&world, &grid, lapse());
+    let lat = |i: usize| grid.lat_lon(i).0.to_degrees() as f32;
+    let t: Vec<Vec<f32>> = (0..12)
+        .map(|m| {
+            (0..grid.len())
+                .map(|i| 25.0 - 0.6 * lat(i).abs() + m as f32)
+                .collect()
+        })
+        .collect();
+    let p: Vec<Vec<f32>> = (0..12).map(|m| vec![1.0 + m as f32; grid.len()]).collect();
+    let t: [&[f32]; 12] = std::array::from_fn(|m| &t[m][..]);
+    let p: [&[f32]; 12] = std::array::from_fn(|m| &p[m][..]);
+    let months = fine.land_months(&t, &p, |m| m.copied());
+    let temperature: Vec<Vec<f32>> = (0..12).map(|m| fine.temperature(t[m], |v| v)).collect();
+    let heights = &world.terrain.heights;
+    let mut land = 0;
+    for face in 0..6 {
+        for y in 0..TEXELS {
+            for x in 0..TEXELS {
+                let k = (face * TEXELS + y) * TEXELS + x;
+                let d = heights.texel_dir(face, x, y);
+                let at = fine.months_at(&t, &p, d);
+                assert_eq!(months[k].is_some(), at.is_some());
+                let Some(texel) = months[k] else {
+                    assert!(!fine.texel_height(face, x, y).1);
+                    continue;
+                };
+                land += 1;
+                let at = at.unwrap();
+                for (m, month) in temperature.iter().enumerate() {
+                    assert!((texel.temperature[m] - month[k]).abs() < 1e-3);
+                    assert!((texel.temperature[m] - at.temperature[m]).abs() < 1e-3);
+                    assert!((texel.precipitation[m] - at.precipitation[m]).abs() < 1e-3);
+                    let wet = 1.0 + m as f32;
+                    assert!((texel.precipitation[m] - wet).abs() < 1e-3, "{texel:?}");
+                }
+            }
+        }
+    }
+    assert!(land > 0);
+}

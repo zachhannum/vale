@@ -3,6 +3,8 @@
 pub mod app;
 pub mod arrows;
 pub mod build;
+pub mod checks;
+pub mod classes;
 pub mod cli;
 pub mod derived;
 pub mod document;
@@ -16,6 +18,7 @@ pub mod rivers;
 pub mod run;
 pub mod settings;
 pub mod thumbnail;
+pub mod warm;
 pub mod worlds;
 
 use eframe::egui;

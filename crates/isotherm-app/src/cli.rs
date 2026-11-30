@@ -55,6 +55,10 @@ pub struct Args {
     /// The layer on the globe.
     #[arg(long, value_enum, value_name = "NAME")]
     pub layer: Option<Layer>,
+    /// The place of the point marker: the longitude and the latitude, in
+    /// degrees.
+    #[arg(long, value_name = "LON,LAT", value_parser = parse_point, allow_hyphen_values = true)]
+    pub point: Option<(f64, f64)>,
     /// An overlay that is on. Repeat it for more than one.
     #[arg(long = "overlay", value_enum, value_name = "NAME")]
     pub overlays: Vec<OverlayName>,
@@ -90,15 +94,26 @@ pub struct Args {
     /// The cells on each face of the grid of `--run-years`.
     #[arg(long, value_name = "N", default_value_t = 32, value_parser = parse_grid)]
     pub grid: usize,
-    /// The hardware that runs the steps of `--run-years`. The run of
-    /// `--score-observations` always runs on the CPU.
+    /// The hardware that runs the steps of `--run-years`.
     #[arg(long, value_enum, default_value_t)]
     pub engine: EngineArg,
     /// Print the checks of the run of `--run-years` against observations,
     /// and fail if a check misses its target or gets worse than its last
-    /// value. Only the Earth preset on its grid has observations.
+    /// value. Only the Earth preset has observations.
     #[arg(long, requires = "run_years")]
     pub score_observations: bool,
+    /// Print the agreement of the Köppen-Geiger classes of the run of
+    /// `--run-years` with the observed classes and with the map of Beck et
+    /// al. (2023), and the table of the wrong classes. Fail if the
+    /// agreement gets worse than its last value.
+    #[arg(long, requires = "run_years")]
+    pub score_koppen: bool,
+    /// Start the run of `--run-years` from the last state of a run of the
+    /// same world at the same grid, of any version of the model, and save
+    /// its last state for the next run. The states are in
+    /// target/isotherm/warm, or in ISOTHERM_WARM_DIR.
+    #[arg(long, requires = "run_years")]
+    pub warm_start: bool,
 }
 
 /// A preset world.
@@ -182,6 +197,19 @@ fn parse_size(text: &str) -> Result<(f32, f32), String> {
         return Err(format!("the size must be at least 1x1, got {text}"));
     }
     Ok((w, h))
+}
+
+/// The longitude and the latitude of `--point`.
+fn parse_point(text: &str) -> Result<(f64, f64), String> {
+    let (lon, lat) = text
+        .split_once(',')
+        .ok_or("use LON,LAT, for example -0.1,51.5")?;
+    let parse = |v: &str| v.trim().parse::<f64>().map_err(|e| e.to_string());
+    let (lon, lat) = (parse(lon)?, parse(lat)?);
+    if !(-180.0..=180.0).contains(&lon) || !(-90.0..=90.0).contains(&lat) {
+        return Err(format!("the point is off the globe: {text}"));
+    }
+    Ok((lon, lat))
 }
 
 /// The rect of `--camera-region`: the left edge, the top edge, the width,
@@ -291,6 +319,23 @@ mod tests {
     }
 
     #[test]
+    fn the_point_and_the_climate_class_layer_parse() {
+        let args = Args::try_parse_from([
+            "isotherm-app",
+            "--point",
+            "-0.1,51.5",
+            "--layer",
+            "climate-class",
+        ])
+        .unwrap();
+        assert_eq!(args.point, Some((-0.1, 51.5)));
+        assert_eq!(args.layer, Some(Layer::ClimateClass));
+        for bad in ["1", "200,0", "0,x"] {
+            assert!(Args::try_parse_from(["isotherm-app", "--point", bad]).is_err());
+        }
+    }
+
+    #[test]
     fn the_engine_parses() {
         assert_eq!(Args::none().engine, EngineArg::Cpu);
         let args =
@@ -308,20 +353,43 @@ mod tests {
             "--run-years",
             "30",
             "--score-observations",
+            "--score-koppen",
         ])
         .unwrap();
         assert_eq!(args.preset, Some(Preset::Earth));
         assert!(args.score_observations);
+        assert!(args.score_koppen);
         assert_eq!(Args::none().preset, None);
+        assert!(!Args::none().score_koppen);
         for bad in [
             &["--preset", "mars"][..],
             &["--preset", "earth", "--project", "world.gpkg"],
             &["--score-observations"],
+            &["--score-koppen"],
         ] {
             let parse =
                 Args::try_parse_from(std::iter::once("isotherm-app").chain(bad.iter().copied()));
             assert!(parse.is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn the_warm_start_parses() {
+        let args = Args::try_parse_from([
+            "isotherm-app",
+            "--preset",
+            "earth",
+            "--run-years",
+            "5",
+            "--score-observations",
+            "--engine",
+            "gpu",
+            "--warm-start",
+        ])
+        .unwrap();
+        assert!(args.warm_start);
+        assert!(!Args::none().warm_start);
+        assert!(Args::try_parse_from(["isotherm-app", "--warm-start"]).is_err());
     }
 
     #[test]

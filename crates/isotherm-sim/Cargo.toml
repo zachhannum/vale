@@ -9,6 +9,8 @@ license.workspace = true
 [dependencies]
 isotherm-world.workspace = true
 isotherm-fields.workspace = true
+isotherm-classify.workspace = true
+flate2.workspace = true
 vale-terrain.workspace = true
 
 [dev-dependencies]

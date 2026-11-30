@@ -7,14 +7,17 @@ use eframe::egui::{self, Color32, Rect};
 use eframe::egui_wgpu;
 use eframe::wgpu;
 use isotherm_world::{COAST, Heightmap};
+
+use crate::classes::ClassImage;
 use vale_globe::flat::FlatView;
 use vale_globe::gpu::{
-    Draw, Frame, GlobeCallback, Job, LayerKey, Link, MapKey, MapKind, Op, Pass, Uniforms,
+    Draw, Frame, GlobeCallback, ImageKey, ImageUpload, Job, LayerKey, Link, MapKey, MapKind, Op,
+    Pass, Uniforms,
 };
 use vale_globe::nav::{Nav, Painting};
 use vale_globe::preview;
 use vale_globe::view::GlobeView;
-use vale_store::{RasterDisplay, RasterId};
+use vale_store::{ImageId, RasterDisplay, RasterId};
 use vale_terrain::{Bands, FACES, MAX_BANDS, TexelRect};
 
 /// The opacity of the overlay. The terrain shows a little below it.
@@ -53,6 +56,12 @@ pub struct Overlay {
 /// The layer of the overlay on the GPU.
 const OVERLAY_LAYER: LayerKey = LayerKey::Raster(RasterId(1));
 
+/// The image of the classes on the GPU.
+const CLASS_IMAGE: ImageId = ImageId(1);
+
+/// The widest picture of the classes with no renderer.
+const MAX_IMAGE_WIDTH: u32 = 8192;
+
 /// The pass of the coastline over the overlay. It reads the heightmap.
 const COAST_LAYER: LayerKey = LayerKey::Raster(RasterId(2));
 
@@ -71,6 +80,11 @@ pub struct Globe {
     overlay: Option<(MapKey, Overlay)>,
     /// The count of the overlays that went to the GPU.
     overlay_uploads: u64,
+    /// The picture of the classes of a layer of classes, which shows in
+    /// place of the overlay.
+    classes: Option<ImageKey>,
+    /// The widest texture of the GPU.
+    max_image_width: u32,
     /// The overlay shows the lines of its stops.
     pub contours: bool,
     /// The coastline shows over the overlay.
@@ -108,6 +122,8 @@ impl Globe {
             key,
             overlay: None,
             overlay_uploads: 0,
+            classes: None,
+            max_image_width: MAX_IMAGE_WIDTH,
             contours: true,
             coastline: true,
             graticule: true,
@@ -168,6 +184,46 @@ impl Globe {
         self.waiting = self.waiting.max(1);
     }
 
+    /// Shows the picture of the classes over the terrain, or no picture.
+    /// Its pixels go to the GPU again.
+    pub fn set_classes(&mut self, image: Option<&ClassImage>) {
+        self.classes = image.map(|image| {
+            self.overlay_uploads += 1;
+            let key = ImageKey {
+                image: CLASS_IMAGE,
+                generation: self.overlay_uploads,
+                level: 0,
+                width: image.width,
+                height: image.height,
+                mips: image.mips.len() as u32,
+            };
+            for (mip, rgba) in image.mips.iter().enumerate() {
+                let (width, height) = image.mip_size(mip);
+                self.link.push_image(ImageUpload {
+                    key,
+                    mip: mip as u32,
+                    x: 0,
+                    y: 0,
+                    width,
+                    height,
+                    rgba: rgba.clone(),
+                });
+            }
+            key
+        });
+        self.waiting = self.waiting.max(1);
+    }
+
+    /// True while the globe shows a picture of classes.
+    pub fn shows_classes(&self) -> bool {
+        self.classes.is_some()
+    }
+
+    /// The widest picture that the GPU takes, in pixels.
+    pub fn max_image_width(&self) -> u32 {
+        self.max_image_width
+    }
+
     pub fn overlay(&self) -> Option<&Overlay> {
         self.overlay.as_ref().map(|(_, overlay)| overlay)
     }
@@ -217,6 +273,8 @@ impl Globe {
     pub fn attach(&mut self, render_state: &egui_wgpu::RenderState) {
         vale_globe::gpu::start(render_state, &self.link);
         self.format = Some(render_state.target_format);
+        let limit = render_state.device.limits().max_texture_dimension_2d;
+        self.max_image_width = limit.min(MAX_IMAGE_WIDTH);
     }
 
     /// The format of the glass of the cards. `None`: a card has a plain
@@ -276,7 +334,7 @@ impl Globe {
             details: Vec::new(),
             smooth_full: true,
             rivers: Vec::new(),
-            images: Vec::new(),
+            images: self.classes.into_iter().collect(),
             vector_tiles: Vec::new(),
             extent: None,
             flat: flat.then(|| self.flat.mesh()),
@@ -320,6 +378,19 @@ impl Globe {
                 pass: Pass::Layer(OVERLAY_LAYER),
                 source: Some(*key),
                 lines: self.contours,
+                uniforms,
+                ..layer
+            });
+        }
+        if let Some(key) = self.classes {
+            let mut uniforms =
+                self.uniforms(ppp, background, bands, self.key, RasterDisplay::Bands);
+            uniforms.params = [key.width as f32, key.mips as f32, 0.0, 0.0];
+            uniforms.layer[0] = OVERLAY_OPACITY;
+            draws.push(Draw {
+                pass: Pass::Image(CLASS_IMAGE),
+                source: None,
+                image: Some(key),
                 uniforms,
                 ..layer
             });

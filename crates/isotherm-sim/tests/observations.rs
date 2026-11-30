@@ -2,25 +2,13 @@
 
 use isotherm_fields::{Output, Period};
 use isotherm_sim::observations::{
-    CellReference, OBSERVATION_FACE_SIZE, Reference, RunMeans, checks, last_values, regressions,
-    report,
+    CellReference, OBSERVATION_FACE_SIZE, Reference, RunMeans, checks, failures, koppen,
+    koppen_report, last_values, report, update_last_values,
 };
-use isotherm_sim::{Fine, Grid, Model, STEPS_PER_YEAR, result_fields};
+use isotherm_sim::{Fine, Model, STEPS_PER_YEAR, result_fields};
 
 /// The years of the run. A stable run stops earlier.
 const YEARS: u64 = 30;
-
-#[test]
-fn the_cells_of_the_reference_are_the_cells_of_the_grid() {
-    let reference = Reference::earth();
-    let grid = Grid::new(reference.face_size);
-    for (i, &(lat, lon)) in reference.centers.iter().enumerate() {
-        let (a, b) = grid.lat_lon(i);
-        let dlon = (b.to_degrees() - lon + 540.0) % 360.0 - 180.0;
-        assert!((a.to_degrees() - lat).abs() < 1e-3, "cell {i}");
-        assert!(dlon.abs() < 1e-3 || lat.abs() > 89.99, "cell {i}");
-    }
-}
 
 /// The run of the Earth preset on the grid of the observations.
 fn run() -> Model {
@@ -35,37 +23,42 @@ fn no_check_of_the_earth_preset_gets_worse() {
     let model = run();
     let world = isotherm_import::earth().unwrap();
     let fields = result_fields(model.means(), model.end()).unwrap();
-    let field = |output| {
-        &fields[model
+    let fine = Fine::new(&world, model.grid(), model.setup().lapse);
+    let run = RunMeans {
+        grid: model.grid(),
+        land: model.land(),
+        height_m: &model.setup().height_m,
+        fields: model
             .means()
             .outputs()
             .iter()
-            .position(|&o| o == output)
-            .unwrap()]
+            .copied()
+            .zip(&fields)
+            .collect(),
+        radius_m: world.planet.radius_m,
+        fine: Some(&fine),
     };
-    let fine = Fine::new(&world, model.grid(), model.setup().lapse);
-    let checks = checks(
-        &RunMeans {
-            grid: model.grid(),
-            land: model.land(),
-            temperature: field(Output::Temperature),
-            ice_cover: field(Output::IceCover),
-            radius_m: world.planet.radius_m,
-            fine: Some(&fine),
-        },
-        &Reference::earth(),
-    )
-    .unwrap();
-    eprintln!("after {} years:\n{}", model.year(), report(&checks));
-    let regressions = regressions(&checks, &last_values());
-    assert!(regressions.is_empty(), "{}", regressions.join("\n"));
+    let reference = Reference::earth(OBSERVATION_FACE_SIZE).unwrap();
+    let mut checks = checks(&run, &reference).unwrap();
+    let score = koppen(&run, &reference).unwrap();
+    checks.extend(score.checks.iter().cloned());
+    let last = last_values(OBSERVATION_FACE_SIZE).unwrap();
+    eprintln!(
+        "after {} years:\n{}\n{}",
+        model.year(),
+        report(&checks, &last),
+        koppen_report(&score)
+    );
+    update_last_values(OBSERVATION_FACE_SIZE, &checks).unwrap();
+    let failures = failures(&checks, &last);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
 fn the_tibetan_plateau_has_little_ice_in_august_and_its_july_is_near_observations() {
     let model = run();
     let grid = model.grid();
-    let reference = Reference::earth();
+    let reference = Reference::earth(OBSERVATION_FACE_SIZE).unwrap();
     let means = model.means();
     let august = means.field(Output::IceCover).get(Period::Month(7)).unwrap();
     let july = means
@@ -85,7 +78,7 @@ fn the_tibetan_plateau_has_little_ice_in_august_and_its_july_is_near_observation
         ice += f64::from(cover) * w;
         weight += w;
         count += 1;
-        if let CellReference::Land(obs) = &reference.cells[i] {
+        if let CellReference::Land(obs) = reference.cell(i) {
             model_july += f64::from(july[i]) * w;
             observed_july += obs[6] * w;
             observed_weight += w;

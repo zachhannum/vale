@@ -1921,6 +1921,7 @@ dependencies = [
  "eframe",
  "egui_kittest",
  "image",
+ "isotherm-classify",
  "isotherm-fields",
  "isotherm-gpu",
  "isotherm-import",
@@ -1992,6 +1993,8 @@ dependencies = [
 name = "isotherm-sim"
 version = "0.1.0"
 dependencies = [
+ "flate2",
+ "isotherm-classify",
  "isotherm-fields",
  "isotherm-import",
  "isotherm-world",
