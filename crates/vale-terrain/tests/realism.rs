@@ -1541,6 +1541,40 @@ fn manual_abyssal_hills_at_each_scale() {
     eprintln!("wrote {}", out.display());
 }
 
+/// The abyssal hills at twice their real size, at the scale of the
+/// reference patch: with the start values, with a length of 60%, with a
+/// warp of 1, and with both, side by side.
+#[test]
+#[ignore = "manual"]
+fn manual_abyssal_hills_with_a_length_and_a_warp() {
+    let reference = Reference::parse(PACIFIC_FLANK).unwrap();
+    let n = reference.size;
+    let shapes = [(1.0, 0.0), (0.6, 0.0), (1.0, 1.0), (0.6, 1.0)];
+    let mut image = image::RgbImage::new((shapes.len() * n) as u32, n as u32);
+    for (i, (length, warp)) in shapes.into_iter().enumerate() {
+        let mut painted = Painted::new(REFERENCE_DEPTH_M);
+        let spec = AbyssalHills {
+            rate: 40.0,
+            hills: 1.0,
+            world_km: WORLD_KM,
+            seed: RIDGE_SEED,
+            limits: Limits::default(),
+            fit: false,
+            scale: 2.0,
+            length,
+            warp,
+        };
+        paint_abyssal(&mut painted.map, spec, &meridian(24.0), 0.18);
+        let heights = painted.patch(&reference).heights;
+        draw(&mut image, &heights, n, reference.cell_m, [i * n, 0]);
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let out = root.join("target/realism/length-warp.png");
+    std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+    image.save(&out).unwrap();
+    eprintln!("wrote {}", out.display());
+}
+
 /// An S-shaped stroke and a tight arc of abyssal hills on flat floor, at
 /// the scale of the reference patch and on an Earth with faces of 8,192
 /// texels with the fit to the map, so the faults show how they bend.
