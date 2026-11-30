@@ -581,7 +581,7 @@ impl Solver {
             (0..n).map(|i| (b[i] - ax[i]).powi(2)).sum::<f64>()
         };
         let (last, kept) = (error(x), error(&best));
-        if !(last <= kept) {
+        if last.is_nan() || kept < last {
             x.copy_from_slice(&best);
         }
         last.min(kept).sqrt() / size
