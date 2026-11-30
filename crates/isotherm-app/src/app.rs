@@ -704,30 +704,33 @@ impl IsothermApp {
     /// the checks that fail.
     pub fn score_observations(&self) -> Result<(String, Vec<String>), String> {
         use isotherm_sim::observations::{
-            Reference, RunMeans, checks, last_values, misses, regressions, report,
+            Reference, RunMeans, checks, failures, koppen, koppen_report, last_values, report,
+            update_last_values,
         };
         let maps = self.maps().ok_or("The run is shorter than one year.")?;
-        let field = |output| maps.field(output).ok_or("The run has no means.");
-        let reference = Reference::earth();
+        let reference = Reference::earth(self.quality)?;
         let grid = isotherm_sim::Grid::new(self.quality);
         let land = isotherm_sim::land_cells(&self.doc.world, &grid);
         let world = &self.doc.world;
         let lapse = isotherm_sim::Params::earth().lapse(world.planet.gravity);
         let fine = isotherm_sim::Fine::new(world, &grid, lapse);
-        let checks = checks(
-            &RunMeans {
-                grid: &grid,
-                land: &land,
-                temperature: field(Output::Temperature)?,
-                ice_cover: field(Output::IceCover)?,
-                radius_m: self.doc.world.planet.radius_m,
-                fine: Some(&fine),
-            },
-            &reference,
-        )?;
-        let mut failures = misses(&checks);
-        failures.extend(regressions(&checks, &last_values()));
-        Ok((report(&checks), failures))
+        let run = RunMeans {
+            grid: &grid,
+            land: &land,
+            fields: Output::ALL
+                .into_iter()
+                .filter_map(|o| maps.field(o).map(|f| (o, f)))
+                .collect(),
+            radius_m: self.doc.world.planet.radius_m,
+            fine: Some(&fine),
+        };
+        let mut checks = checks(&run, &reference)?;
+        let score = koppen(&run, &reference)?;
+        checks.extend(score.checks.iter().cloned());
+        let last = last_values(self.quality)?;
+        update_last_values(self.quality, &checks)?;
+        let text = format!("{}\n{}", report(&checks, &last), koppen_report(&score));
+        Ok((text, failures(&checks, &last)))
     }
 
     /// Sets the face size of the next run. A running run pauses, and its
