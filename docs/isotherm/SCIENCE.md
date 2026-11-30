@@ -173,7 +173,7 @@ The mixed layer carries heat between the sea cells, with no flux across a coast.
 C_ocean dT/dt = … + ∇·(C_ocean K_o ∇T)
 ```
 
-A cell under ice holds its water at `T_f`, and the heat that reaches it melts the ice from below. `K_o = 3.1 × 10⁴ m²/s` is tuned to the sea-ice extent of the checks. The flux between two cells uses the difference of their temperatures over the distance between their centers, so the diffusion conserves heat and its matrix is symmetric. Conjugate gradients with a Jacobi preconditioner solve it after the step of the air, to a relative residual of 10⁻¹⁰.
+A cell under ice holds its water at `T_f`, and the heat that reaches it melts the ice from below. `K_o = 3.6 × 10⁴ m²/s` is tuned to the sea-ice extent of the checks, with the heat that the currents carry. The flux between two cells uses the difference of their temperatures over the distance between their centers, so the diffusion conserves heat and its matrix is symmetric. Conjugate gradients with a Jacobi preconditioner solve it after the step of the air, to a relative residual of 10⁻¹⁰.
 
 On the GPU, a Chebyshev iteration with a Jacobi preconditioner solves the diffusion, because it needs no sums over all cells. The unknown is the change of the temperature of each open cell. With the preconditioner, the eigenvalues of the system are in `[1 − s, 1 + s]`. `s` is the largest share of the edge terms in the diagonal of a sea cell, with the edges to all its sea neighbors. Thus the bound holds for each state of the ice. The iteration count decreases the error by a factor of 2 × 10⁶, with at most 200 iterations. The Earth preset needs 6 iterations at `n = 32` and 33 at `n = 256`.
 
@@ -340,7 +340,7 @@ Each constant of tier 1 has a source, is a physical constant, or is tuned. The v
 | `ρ c_p C_H \|U\|`, `β` | 13.7 W/(m² K), 0.18 | Tuned to the checks of the Earth preset |
 | Weight of the air in the surface air temperature `w` | 0.55 | Tuned to the checks of the Earth preset |
 | `h_0`, `A_max` | 1.48 m, 0.89 | Tuned to the sea-ice extent of the checks |
-| `K_o` | 3.1 × 10⁴ m²/s | Tuned to the sea-ice extent of the checks |
+| `K_o` | 3.6 × 10⁴ m²/s | Tuned to the sea-ice extent of the checks, with the currents |
 | Surface albedos | Table of "Snow, ice, and albedo feedback" | Séférian et al. (2018), Dickinson et al. (1993), Briegleb et al. (2004) |
 | `R_0`, `A_0` | 0.253, 0.25 | Tuned to the checks of the Earth preset |
 | `T_s` | 1 °C | Jennings et al. (2018) |
@@ -404,28 +404,28 @@ p = p_s + p_cell(φ) − κ (T − T_ref) − mean
 κ = ρ_a g H_bl / T_0
 ```
 
-`T` is the sea-level temperature of the air, and `H_bl = 1.5 km` is the depth of the boundary layer. `κ` is about 0.6 hPa for each kelvin on the Earth. `mean` makes the mean of the pressure over the sphere equal to `p_s`, at the start of each month. A warm continent in summer thus gets a low, and a cold continent in winter gets a high. These lows and highs give the monsoons.
+`T` is the surface air temperature, brought to sea level with the lapse rate, and `H_bl = 1.5 km` is the depth of the boundary layer. `κ` is about 0.6 hPa for each kelvin on the Earth. `T_ref` is the zonal mean of `T`. `mean` makes the mean of the pressure over the sphere equal to `p_s`, at the start of each month. A warm continent in summer thus gets a low, and a cold continent in winter gets a high. These lows and highs give the monsoons.
 
 The edge of the Hadley cell follows Held and Hou (1980).
 
 ```
 φ_H = sqrt((5/3) Ro_T)
 Ro_T = g H_t Δ_h / (Ω a)²
-Δ_h = 1 − (Q_pole / Q_eq)^(1/4)
+Δ_h = (T_eq − T_pole) / T_eq
 ```
 
-`H_t` is the height of the tropopause, 15 km on the Earth. It scales with the scale height of the air, `R T_0 / g`. `Δ_h` is the fractional difference of the radiative equilibrium temperature from the equator to the pole, from the yearly mean insolation `Q` at the equator and at the poles. `Ω` is the rotation rate of the planet, and `a` is its radius. On the Earth, `Δ_h` is 0.2, and `φ_H` is 27°.
+`H_t` is the height of the tropopause, 15 km on the Earth. It scales with the scale height of the air, `R T_0 / g`, with `T_0` the global mean of `T`. `Δ_h` is the fractional difference of the temperature from the equator to the poles: `T_eq` is the mean of `T` within 10° of the equator, and `T_pole` is the mean poleward of 70°. `Ω` is the rotation rate of the planet, and `a` is its radius. On the Earth, `Δ_h` is about 0.15, and `φ_H` is about 22°.
 
-The rising branch is at the latitude `φ_e` of the highest zonal mean temperature of the sea, as Lindzen and Hou (1988) describe. `φ_e` is at most the tilt, and at most 30°. Each node of the profile moves toward the pole of the rising branch by `φ_e (1 − |φ| / 90°)`. `p_cell` is a cosine between its nodes in each hemisphere.
+The rising branch is at the latitude `φ_e` of the highest mean temperature in each sector of 10° of longitude, as Lindzen and Hou (1988) describe for the zonal mean. A 1-2-1 filter smooths `φ_e` over the sectors. `φ_e` is at most the tilt, and at most 30°. Over a continent in summer, the rising branch thus moves far from the equator, and the monsoon flows toward it. Each node of the profile moves toward the pole of the rising branch by `φ_e (1 − |φ| / 90°)`. `p_cell` is a cosine between its nodes in each hemisphere.
 
 | Node | Latitude | Pressure |
 | --- | --- | --- |
-| Rising branch | `φ_e` | `−0.5 A` |
+| Rising branch | `φ_e` | `−0.25 A` |
 | Subtropical high | `φ_H` | `A` |
 | Subpolar low | `φ_F = (φ_H + 90°) / 2` | `−1.2 A` |
 | Polar high | 90° | `0.3 A` |
 
-The amplitude is `A = c_A p_s Δ_h`, with `c_A = 0.025`. This gives 5 hPa on the Earth.
+The amplitude is `A = c_A p_s Δ_h`, with `c_A = 0.03`. This gives about 5 hPa on the Earth.
 
 The surface wind is a balance of the pressure force, the Coriolis force, and a linear friction.
 
@@ -436,7 +436,7 @@ u = (−r ∇p + f k × ∇p) / (ρ_a (r² + f²))
 
 `f = 2Ω sin φ` is the Coriolis parameter, `ρ_a = p_s / (R T)` is the density of the air, and `r` is the friction rate: `1.5 × 10⁻⁵ s⁻¹` over the sea, and twice that over land. Near the equator, `f` is small, and the wind flows down the pressure gradient, toward the rising branch. The Coriolis force turns it to the west, so it makes the trade winds. Between the subtropical high and the subpolar low, the wind is close to geostrophic and blows from the west.
 
-The model gives the pressure and the wind at each step. The zonal mean `T_ref`, `φ_e`, and `mean` come from the mean temperature of the month before. In the first month, they come from the start of the run.
+The model gives the pressure and the wind at each step. `T_ref`, `φ_e`, `Δ_h`, and `mean` come from the mean surface air temperature of the month before. In the first month, they come from the start of the run.
 
 Sources: Lindzen and Nigam (1987), Held and Hou (1980), Lindzen and Hou (1988), Holton and Hakim (2013).
 
@@ -505,16 +505,16 @@ Source: Manabe (1969).
 The wind stress drives the currents.
 
 ```
-τ_w = ρ_a C_D |u| u
+τ_w = ρ_a C_D sqrt(|u|² + w_g²) u
 (r_e + f k×) M_E = τ_w / ρ_w
 r_o ∇²ψ + β_R ∂ψ/∂x = k · ∇ × τ_w / ρ_w
 ```
 
-`C_D = 1.3 × 10⁻³` is the drag coefficient of Large and Pond (1981). `M_E` is the Ekman transport, at a right angle to the wind. The rate `r_e = 2Ω sin 5°` limits the Ekman transport near the equator, where `f` is small.
+`C_D = 1.3 × 10⁻³` is the drag coefficient of Large and Pond (1981). `u` is the mean wind of a month, and the gust speed `w_g = 5 m/s` adds the stress of the winds about that mean. `M_E` is the Ekman transport, at a right angle to the wind. The rate `r_e = 2Ω sin 5°` limits the Ekman transport near the equator, where `f` is small.
 
-`ψ` is the streamfunction of the transport of the upper ocean, in m³/s, so the northward transport is `∂ψ/∂x`. Far from the coasts, the equation is the Sverdrup balance `β_R V = k · ∇ × τ_w / ρ_w`. `β_R = 2Ω cos φ / a` is the change of `f` with latitude. The friction `r_o` of Stommel (1948) makes the currents strong at the western edge of each basin, in a layer of width `δ = r_o / β`. The grid must resolve that layer, so `r_o = 2 Δx · 2Ω / a`, with `Δx` the mean width of a cell. `ψ` is 0 on land, so each coast is a wall.
+`ψ` is the streamfunction of the transport of the upper ocean, in m³/s, so the northward transport is `∂ψ/∂x`. Far from the coasts, the equation is the Sverdrup balance `β_R V = k · ∇ × τ_w / ρ_w`. `β_R = 2Ω cos φ / a` is the change of `f` with latitude. The friction `r_o` of Stommel (1948) makes the currents strong at the western edge of each basin, in a layer of width `δ = r_o / β`. The grid must resolve that layer, so `r_o = 2 Δx · 2Ω / a`, with `Δx` the mean width of a cell. `ψ` is 0 on land, so each coast is a wall. A world with no land has no gyres.
 
-The model solves the equation on the sea cells with BiCGSTAB (the biconjugate gradient method, stabilized) and a Jacobi preconditioner. The solve uses the mean wind of each month, at the end of the month. The currents of a month drive the heat of the next month.
+The model solves the equation on a grid of at most 64 cells on each face. A cell of that grid is sea if at least half of the cells of the model in it are sea. BiCGSTAB (the biconjugate gradient method, stabilized) with a Jacobi preconditioner solves it to a relative residual of 10⁻⁶, from the `ψ` of the month before. The solve uses the mean wind of each month, at the end of the month. The currents of a month drive the heat of the next month. Each cell of the model takes the transport of the cells of the coarse grid near it, with weights that fall to 0 at the distance of one coarse cell.
 
 The surface current is the sum of the geostrophic current over the thermocline and the Ekman current in the mixed layer.
 
@@ -524,11 +524,13 @@ u_o = k × ∇ψ / H_c + M_E / h
 
 `H_c = 500 m` is the depth of the thermocline, and `h = C_ocean / (ρ_w c_w)` is the depth of the mixed layer.
 
-The currents carry the heat of the mixed layer. The gyre moves the warm water of the whole thermocline, so the transport of heat uses the full transport.
+The gyres carry the heat of the mixed layer. A gyre moves the warm water of the whole thermocline, so the transport of heat uses the full transport of the gyre.
 
 ```
-C_ocean ∂T/∂t = … − ρ_w c_w (k × ∇ψ + M_E) · ∇T + ∇·(K_o ∇T)
+C_ocean ∂T/∂t = … − ρ_w c_w (k × ∇ψ) · ∇T + ∇·(K_o ∇T)
 ```
+
+The Ekman transport carries no heat in the model, because its return flow at depth is not in the model.
 
 The advection is an upwind step, in sub-steps that keep the Courant number at most 1, with at most 32 sub-steps. Water that flows in from a cell under ice is at the freezing point. Heat that flows into a cell under ice melts the ice from below.
 

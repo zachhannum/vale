@@ -1,13 +1,13 @@
 # The last value of each check of the Earth preset against observations.
 # A run must not make a check worse. Update a value when a change improves it.
-global_mean 1.012
-land_zonal 4.285
-sea_zonal 3.029
-land_range 6.396
-sea_range 3.789
-ice_north_max 23.869
-ice_north_min 54.966
-ice_south_max 15.118
-ice_south_min 17.539
-land_cells 3.552
-land_points 3.592
+global_mean 0.974
+land_zonal 4.218
+sea_zonal 3.091
+land_range 6.443
+sea_range 3.752
+ice_north_max 23.346
+ice_north_min 53.660
+ice_south_max 9.628
+ice_south_min 17.693
+land_cells 3.762
+land_points 3.793

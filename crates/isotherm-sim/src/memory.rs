@@ -5,7 +5,7 @@ use isotherm_fields::{Field, KEEP_YEARS, Output, cells};
 
 use crate::grid::Grid;
 use crate::solver::Solver;
-use crate::{model, ocean};
+use crate::{circulation, model, ocean};
 
 /// The bytes of the fields of one finished year with all outputs at face
 /// size `n`.
@@ -31,11 +31,12 @@ fn means_bytes(n: usize) -> u64 {
 /// data, the state, the solver, and the means of all outputs.
 pub fn model_bytes(face_size: usize) -> u64 {
     let cells = cells(face_size) as u64;
-    let ocean = (ocean::F64_PER_CELL * 8) as u64;
+    let ocean = ((ocean::F64_PER_CELL + circulation::F64_PER_CELL) * 8) as u64;
     // The land and the water of each cell take a byte each.
     let own = (model::F64_PER_CELL * 8 + 2) as u64;
     cells * (Grid::bytes_per_cell() + ocean + own)
         + Solver::bytes(face_size)
+        + crate::gyre::bytes(face_size)
         + means_bytes(face_size)
 }
 
@@ -55,8 +56,10 @@ pub fn ledger_bytes(face_size: usize) -> u64 {
 /// The heap bytes of one [`crate::RunState`] at face size `n`.
 pub fn snapshot_bytes(face_size: usize) -> u64 {
     // Grids of f64: the temperature, the ground, the ice, the ice fraction,
-    // and the snow of each band.
-    cells(face_size) as u64 * (4 + crate::model::SNOW_BANDS as u64) * 8 + means_bytes(face_size)
+    // and the snow of each band, and the streamfunction of the gyres.
+    cells(face_size) as u64 * (4 + crate::model::SNOW_BANDS as u64) * 8
+        + cells(crate::gyre::face_size(face_size)) as u64 * 8
+        + means_bytes(face_size)
 }
 
 #[cfg(test)]
@@ -68,10 +71,10 @@ mod tests {
     /// The bytes of a run at each face size, as `docs/isotherm/DESIGN.md`
     /// gives them.
     const TABLE: [(usize, u64, u64); 4] = [
-        (32, 10_744_154, 3_050_234),
-        (64, 42_815_834, 12_192_506),
-        (128, 170_881_370, 48_761_594),
-        (256, 682_701_146, 195_037_946),
+        (32, 24_152_432, 11_070_224),
+        (64, 96_424_304, 44_247_824),
+        (128, 335_081_840, 176_368_400),
+        (256, 1_289_269_616, 704_850_704),
     ];
 
     #[test]

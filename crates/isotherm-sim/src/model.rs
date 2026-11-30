@@ -8,8 +8,8 @@
 use isotherm_fields::{Means, Output};
 use isotherm_world::{Atmosphere, World};
 
-use crate::STEPS_PER_YEAR;
-use crate::grid::Grid;
+use crate::circulation::{Circulation, east_north};
+use crate::grid::{Grid, dot};
 use crate::ledger::Ledger;
 use crate::ocean::{Ocean, Water};
 use crate::progress::{RunEnd, YearSummary};
@@ -17,13 +17,14 @@ pub use crate::setup::land_cells;
 use crate::setup::{Setup, State};
 use crate::solver::Solver;
 use crate::sun::insolation;
+use crate::{STEPS_PER_MONTH, STEPS_PER_YEAR};
 
 /// The Stefan–Boltzmann constant, in W/(m² K⁴).
 pub const SIGMA: f64 = 5.670_374e-8;
 
 /// The version of the state of a run. A saved run of another version does
 /// not open.
-pub const MODEL_VERSION: u32 = 6;
+pub const MODEL_VERSION: u32 = 7;
 
 /// The free constants of the model, with the values of the Earth preset.
 #[derive(Clone, Debug, PartialEq)]
@@ -132,6 +133,8 @@ pub struct Params {
     pub reference_gradient: f64,
     /// The diffusivity of heat in the mixed layer of the ocean, in m²/s.
     pub ocean_diffusivity: f64,
+    /// The share of the heat that the currents carry, 1 for all of it.
+    pub current_heat: f64,
     /// The largest factor of the diffusivity from a slow rotation.
     pub max_rotation_factor: f64,
     /// The rotation rate of the Earth, in rad/s.
@@ -187,9 +190,10 @@ impl Params {
             ch4_ref_ppm: 0.722,
             pressure_exponent: 2.0,
             d0: 0.88e6,
-            ocean_diffusivity: 3.1e4,
+            ocean_diffusivity: 3.6e4,
             eddy_exponent: 2.6,
             reference_gradient: 6.3e-6,
+            current_heat: 1.0,
             max_rotation_factor: 100.0,
             omega0: 7.292e-5,
             g0: 9.81,
@@ -321,6 +325,9 @@ pub struct RunState {
     /// the floes of each sea cell in its first band, in kg/m².
     pub snow_kg: Vec<f64>,
     pub means: Means,
+    /// The streamfunction of the currents of the sea, in m³/s, as the last
+    /// month that ended solved it.
+    pub streamfunction: Vec<f64>,
     /// The key of the settings that the run started with. The model keeps
     /// it and does not read it.
     pub settings_key: u64,
@@ -334,7 +341,12 @@ pub struct RunState {
 
 impl RunState {
     /// A copy of the state and the bookkeeping of a run.
-    pub fn from_parts(face_size: usize, state: &State, ledger: &Ledger) -> RunState {
+    pub fn from_parts(
+        face_size: usize,
+        state: &State,
+        ledger: &Ledger,
+        streamfunction: &[f64],
+    ) -> RunState {
         RunState {
             face_size,
             step: ledger.step,
@@ -344,6 +356,7 @@ impl RunState {
             ice_fraction: state.ice_fraction.clone(),
             snow_kg: state.snow.clone(),
             means: ledger.means.clone(),
+            streamfunction: streamfunction.to_vec(),
             settings_key: ledger.settings_key,
             end: ledger.end,
             years: ledger.years.clone(),
@@ -352,7 +365,8 @@ impl RunState {
     }
 
     /// The state and the bookkeeping of a run on a grid of `cells` cells,
-    /// or an error if the saved run does not fit the grid.
+    /// or an error if the saved run does not fit the grid. The caller takes
+    /// the streamfunction first.
     pub fn into_parts(self, cells: usize) -> Result<(State, Ledger), String> {
         let n = self.face_size;
         if n < 2 {
@@ -363,6 +377,7 @@ impl RunState {
             && self.ice_m.len() == cells
             && self.ice_fraction.len() == cells
             && self.snow_kg.len() == cells * SNOW_BANDS
+            && self.streamfunction.len() == crate::grid::FACES * crate::gyre::face_size(n).pow(2)
             && self.means.outputs() == Output::ALL
             && self.means.fields().iter().all(|f| f.face_size == n);
         if !fits {
@@ -391,7 +406,8 @@ impl RunState {
             + self.ground_k.capacity()
             + self.ice_m.capacity()
             + self.ice_fraction.capacity()
-            + self.snow_kg.capacity())
+            + self.snow_kg.capacity()
+            + self.streamfunction.capacity())
             * 8) as u64
             + self.means.heap_bytes()
             + (self.years.capacity() * size_of::<YearSummary>()) as u64
@@ -402,7 +418,7 @@ impl RunState {
 pub const SNOW_BANDS: usize = 4;
 
 /// The f64 buffers of a model for each cell, other than the solver.
-pub const F64_PER_CELL: usize = 19 + 3 * SNOW_BANDS;
+pub const F64_PER_CELL: usize = 25 + 3 * SNOW_BANDS;
 
 /// A run of the model on one world, on the CPU.
 pub struct Model {
@@ -412,6 +428,7 @@ pub struct Model {
     grid: Grid,
     solver: Solver,
     ocean: Ocean,
+    circulation: Circulation,
     water: Vec<Water>,
     /// The diffusivity of each hemisphere in the last step, north first,
     /// in m²/s.
@@ -434,6 +451,9 @@ pub struct Model {
     lap: Vec<f64>,
     out_t: Vec<f64>,
     out_ice: Vec<f64>,
+    /// The outputs of the circulation: the pressure, the wind and the
+    /// current east and north, and the temperature of the sea.
+    out_circulation: [Vec<f64>; 6],
     iterations: usize,
 }
 
@@ -447,13 +467,22 @@ impl Model {
         let grid = Grid::new(face_size);
         let setup = Setup::new(world, &grid, params);
         let state = setup.initial_state(&grid);
-        Model::build(grid, setup, state, Ledger::new(face_size))
+        let circulation = Circulation::new(&grid, &setup, &state.temperature);
+        Model::build(grid, setup, state, Ledger::new(face_size), circulation)
     }
 
-    fn build(grid: Grid, setup: Setup, state: State, ledger: Ledger) -> Model {
+    fn build(
+        grid: Grid,
+        setup: Setup,
+        state: State,
+        ledger: Ledger,
+        circulation: Circulation,
+    ) -> Model {
         let n = grid.len();
         let zeros = || vec![0.0; n];
         Model {
+            circulation,
+            out_circulation: std::array::from_fn(|_| zeros()),
             solver: Solver::new(&grid),
             ocean: Ocean::new(&grid),
             water: vec![Water::Land; n],
@@ -530,13 +559,26 @@ impl Model {
             };
             self.lap[i] = capacity;
         }
-        self.ocean.diffuse(
+        if s.ocean_conductance > 0.0 {
+            self.ocean.diffuse(
+                &self.grid,
+                &self.water,
+                s.ocean_conductance,
+                &self.lap,
+                s.dt,
+                p.freezing_k,
+                &mut st.temperature,
+                &mut self.rhs,
+            );
+        } else {
+            self.rhs.fill(0.0);
+        }
+        self.circulation.advect(
             &self.grid,
             &self.water,
-            s.ocean_conductance,
-            &self.lap,
-            s.dt,
             p.freezing_k,
+            capacity,
+            s.dt,
             &mut st.temperature,
             &mut self.rhs,
         );
@@ -764,17 +806,56 @@ impl Model {
             }
             st.temperature[i] = t;
         }
-        if s.ocean_conductance > 0.0 {
-            self.transport_ocean_heat();
-        }
+        self.transport_ocean_heat();
         let s = &self.setup;
         for i in 0..n {
             let ts = s.surface_air_k(&self.state, i);
             self.out_t[i] = ts - 273.15;
             self.out_ice[i] = s.cover(&self.state, i);
+            // The surface air at sea level, as the pattern of the pressure
+            // takes it from the means.
+            self.lap[i] = ts + s.lapse * s.height_m[i];
+        }
+        self.circulation.diagnose(&self.grid, s, &self.lap);
+        let [out_p, wind_e, wind_n, current_e, current_n, sst] = &mut self.out_circulation;
+        let (pressure, wind, current) = (
+            self.circulation.pressure(),
+            self.circulation.wind(),
+            self.circulation.current(),
+        );
+        for i in 0..n {
+            let (east, north) = east_north(self.grid.center(i));
+            out_p[i] = pressure[i] / 100.0;
+            wind_e[i] = dot(wind[i], east);
+            wind_n[i] = dot(wind[i], north);
+            current_e[i] = dot(current[i], east);
+            current_n[i] = dot(current[i], north);
+            sst[i] = if s.land[i] {
+                0.0
+            } else if self.state.ice[i] > 0.0 {
+                p.freezing_k - 273.15
+            } else {
+                self.state.temperature[i] - 273.15
+            };
         }
         let month = self.ledger.month();
-        self.ledger.means.add(month, &[&self.out_t, &self.out_ice]);
+        self.ledger.means.add(
+            month,
+            &[
+                &self.out_t,
+                &self.out_ice,
+                out_p,
+                wind_e,
+                wind_n,
+                current_e,
+                current_n,
+                sst,
+            ],
+        );
+        if (self.ledger.step + 1).is_multiple_of(u64::from(STEPS_PER_MONTH)) {
+            self.circulation
+                .month_end_from(&self.grid, s, &self.ledger.means);
+        }
         self.ledger.add_energy(absorbed, outgoing);
         let state = &self.state;
         self.ledger
@@ -831,6 +912,10 @@ impl Model {
 
     pub fn state(&self) -> &State {
         &self.state
+    }
+
+    pub fn circulation(&self) -> &Circulation {
+        &self.circulation
     }
 
     pub fn ledger(&self) -> &Ledger {
@@ -942,7 +1027,12 @@ impl Model {
     }
 
     pub fn snapshot(&self) -> RunState {
-        RunState::from_parts(self.grid.n(), &self.state, &self.ledger)
+        RunState::from_parts(
+            self.grid.n(),
+            &self.state,
+            &self.ledger,
+            self.circulation.streamfunction(),
+        )
     }
 
     /// A run that continues a saved state on `world`.
@@ -952,9 +1042,13 @@ impl Model {
             return Err(format!("A grid of {n} cells is too small."));
         }
         let grid = Grid::new(n);
+        let psi = state.streamfunction.clone();
         let (state, ledger) = state.into_parts(grid.len())?;
         let setup = Setup::new(world, &grid, Params::earth());
-        Ok(Model::build(grid, setup, state, ledger))
+        let start = setup.initial_state(&grid);
+        let circulation =
+            Circulation::resume(&grid, &setup, &start.temperature, &ledger.means, &psi);
+        Ok(Model::build(grid, setup, state, ledger, circulation))
     }
 
     /// The bytes that the run allocates on the heap.
@@ -977,6 +1071,7 @@ impl Model {
         ]
         .iter()
         .map(|v| v.capacity())
+        .chain(self.out_circulation.iter().map(Vec::capacity))
         .sum::<usize>();
         let own = f64s * 8 + self.water.capacity() * size_of::<Water>();
         own as u64
@@ -986,5 +1081,6 @@ impl Model {
             + self.grid.heap_bytes()
             + self.solver.heap_bytes()
             + self.ocean.heap_bytes()
+            + self.circulation.heap_bytes()
     }
 }
