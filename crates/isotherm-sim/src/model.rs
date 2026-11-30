@@ -84,9 +84,6 @@ pub struct Params {
     /// height above the mean height of its cell takes less of the
     /// difference between the surface air and the free air.
     pub surface_layer_m: f64,
-    /// The precipitation on land, in kg/(m² s). Tier 1 has no water cycle,
-    /// so this rate is the same everywhere.
-    pub precipitation: f64,
     /// The temperature at which half of the precipitation falls as snow,
     /// in K.
     pub rain_snow_k: f64,
@@ -227,7 +224,6 @@ impl Params {
             gas_constant: 287.053,
             standard_temperature_k: 288.15,
             surface_layer_m: 1000.0,
-            precipitation: 0.5 / 86_400.0,
             rain_snow_k: 274.15,
             temperature_sd_k: 4.5,
             degree_day_snow: 3.0 / 86_400.0,

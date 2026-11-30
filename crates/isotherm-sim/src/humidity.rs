@@ -62,31 +62,33 @@ fn vectors(grid: &Grid, east: &[f64], north: &[f64]) -> Vec<Vector> {
         .collect()
 }
 
+/// The sub-steps of the advection of a run that starts, or that continues
+/// `means`: those of the mean wind of the last month, or before a month
+/// ends, those of a wind of the same speed through each edge, out of half
+/// of the edges.
+pub fn substeps(grid: &Grid, setup: &Setup, means: Option<&Means>) -> usize {
+    if let Some([_, east, north]) = means.and_then(last_month) {
+        return substeps_for(grid, setup, &vectors(grid, &east, &north));
+    }
+    let mut worst: f64 = 0.0;
+    for i in 0..grid.len() {
+        let length: f64 = grid.edges(i).iter().map(|e| e.length).sum();
+        let rate = FIRST_WIND_M_S * length / 2.0 / (grid.area(i) * setup.radius_m);
+        worst = worst.max(rate * setup.dt);
+    }
+    ((2.0 * worst).ceil() as usize).clamp(1, MAX_SUBSTEPS)
+}
+
 impl Humidity {
     /// The transport of a run that starts, or that continues `means`.
     pub fn new(grid: &Grid, setup: &Setup, means: Option<&Means>) -> Humidity {
         let n = grid.len();
-        let mut humidity = Humidity {
+        Humidity {
             outflow: vec![[0.0; 4]; n],
             divergence: vec![0.0; n],
             old: vec![0.0; n],
-            substeps: 1,
-        };
-        match means.and_then(last_month) {
-            Some([_, east, north]) => humidity.set_substeps(grid, setup, &east, &north),
-            None => {
-                // Before a month ends, the sub-steps of a wind of the same
-                // speed through each edge, out of half of the edges.
-                let mut worst: f64 = 0.0;
-                for i in 0..n {
-                    let length: f64 = grid.edges(i).iter().map(|e| e.length).sum();
-                    let rate = FIRST_WIND_M_S * length / 2.0 / (grid.area(i) * setup.radius_m);
-                    worst = worst.max(rate * setup.dt);
-                }
-                humidity.substeps = ((2.0 * worst).ceil() as usize).clamp(1, MAX_SUBSTEPS);
-            }
+            substeps: substeps(grid, setup, means),
         }
-        humidity
     }
 
     fn set_substeps(&mut self, grid: &Grid, setup: &Setup, east: &[f64], north: &[f64]) {
