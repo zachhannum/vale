@@ -110,6 +110,20 @@ fn earth() -> isotherm_world::World {
 
 #[test]
 #[ignore = "gpu"]
+fn manual_year_times() {
+    use isotherm_sim::Stepper;
+    let world = earth();
+    for n in [32, 64, 128, 256] {
+        let mut model = GpuModel::new(gpu(), &world, n).unwrap();
+        let start = std::time::Instant::now();
+        model.run(u64::from(isotherm_sim::STEPS_PER_YEAR));
+        let s = start.elapsed().as_secs_f64();
+        eprintln!("n={n}: {s:.2} s for a year");
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
 fn manual_step_times() {
     use isotherm_sim::Stepper;
     let gpu = gpu();
@@ -374,4 +388,27 @@ fn a_state_that_is_not_finite_ends_the_run_with_its_value_and_place() {
     let text = model.failure().expect("a reason");
     assert!(text.starts_with("On the GPU, the "), "{text}");
     assert!(text.contains("not finite at "), "{text}");
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_memory_of_a_gpu_run_matches_its_estimate() {
+    for n in [16, 32] {
+        let model = GpuModel::new(gpu(), &earth(), n).unwrap();
+        let (gpu, estimate) = (model.gpu_bytes(), GpuModel::bytes(n));
+        assert!(
+            gpu.abs_diff(estimate) * 100 < estimate,
+            "n={n}: {gpu} {estimate}"
+        );
+        let (heap, estimate) = (model.heap_bytes(), GpuModel::host_bytes(n));
+        eprintln!("n={n}: {heap} bytes on the heap, {estimate} estimated");
+        assert!(heap <= estimate && heap * 100 >= estimate * 95, "n={n}");
+    }
+    for n in [32, 64, 128, 256] {
+        eprintln!(
+            "n={n}: {} bytes on the GPU, {} on the CPU",
+            GpuModel::bytes(n),
+            GpuModel::host_bytes(n)
+        );
+    }
 }
