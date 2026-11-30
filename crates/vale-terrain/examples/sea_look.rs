@@ -318,7 +318,8 @@ impl Strokes {
         map
     }
 
-    /// A stroke north through the middle, at the largest radius.
+    /// A stroke through the middle at the largest radius. It runs 22 degrees
+    /// east of north, as the axis of the GEBCO region does.
     fn ridge(&self) -> Heightmap {
         let mut map = flat(-4500.0);
         let radius = MAX_RIDGE_RADIUS;
@@ -339,7 +340,11 @@ impl Strokes {
             warp: 0.0,
         };
         let mut line = RidgeLine::new(spec, FACE, elev());
-        for p in path(&[(0.0, -1500.0), (0.0, 1500.0)], LINE_SPACING * radius) {
+        let (east, north) = (
+            1500.0 * 22f64.to_radians().sin(),
+            1500.0 * 22f64.to_radians().cos(),
+        );
+        for p in path(&[(-east, -north), (east, north)], LINE_SPACING * radius) {
             line.push(p, FLOW);
         }
         map.begin_stroke();
