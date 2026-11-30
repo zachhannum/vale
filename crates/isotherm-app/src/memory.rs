@@ -186,9 +186,9 @@ pub fn gpu_run_bytes(face_size: usize) -> u64 {
         + ledger_bytes(face_size)
         + GpuModel::host_bytes(face_size)
         + Fine::grid_bytes(face_size);
-    // The grid and its coarse grids, the stencil of one grid, the state in
-    // f64, the terrain, and the tables on their way to the GPU.
-    let start = n * (Grid::bytes_per_cell() * 4 / 3 + Stencil::BYTES_PER_CELL + 8 * 8 + 208)
+    // The grid and its coarse grids, the stencil of one grid, the state and
+    // the water in f64, the terrain, and the tables on their way to the GPU.
+    let start = n * (Grid::bytes_per_cell() * 4 / 3 + Stencil::BYTES_PER_CELL + 12 * 8 + 288)
         + Stencil::mixed_bytes(face_size)
         + setup_bytes(face_size);
     kept + snapshot_bytes(face_size).max(start)
@@ -287,7 +287,7 @@ mod tests {
 
     #[test]
     fn the_memory_of_a_gpu_run_is_the_table_of_the_design() {
-        let table = [(32, 40.6), (64, 162.4), (128, 600.7), (256, 2353.9)];
+        let table = [(32, 41.6), (64, 166.1), (128, 615.4), (256, 2412.5)];
         for (n, mb) in table {
             let got = gpu_run_bytes(n) as f64 / f64::from(1 << 20);
             assert!((got - mb).abs() < 0.05, "{n}: {got:.2} MB");

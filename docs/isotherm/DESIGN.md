@@ -128,10 +128,10 @@ Each grid size has a fixed memory. A unit test counts the bytes that the model a
 
 | Cells on each face | Cells | Memory of a run on the CPU | Memory of a run on the GPU |
 | --- | --- | --- | --- |
-| 32 | 6,144 | 43.3 MB | 40.6 MB |
-| 64 | 24,576 | 172.8 MB | 162.4 MB |
-| 128 | 98,304 | 642.4 MB | 600.7 MB |
-| 256 | 393,216 | 2,520.2 MB | 2,353.9 MB |
+| 32 | 6,144 | 43.3 MB | 41.6 MB |
+| 64 | 24,576 | 172.8 MB | 166.1 MB |
+| 128 | 98,304 | 642.4 MB | 615.4 MB |
+| 256 | 393,216 | 2,520.2 MB | 2,412.5 MB |
 
 A run on the GPU keeps its state and the work buffers of the solve on the GPU. On iOS, the memory of the GPU counts against the memory of the app, so the table adds the buffers on the GPU to the main memory of the run. The peak of a run on the GPU is at its start, while it makes the tables of the grids and sends them to the GPU.
 
@@ -161,7 +161,7 @@ At the end of tier 1, the model gives monthly temperatures and ice cover.
 
 - Surface pressure and winds from a diagnostic model. The Hadley cell width scales with the rotation rate, as Held and Hou describe. The Coriolis force, surface friction, and land-sea heating contrasts give the trade winds, the westerlies, and monsoons.
 - A slow-rotator regime and a day-night regime for tidally locked worlds, chosen by the Rossby number (the ratio of inertia to the Coriolis force).
-- The GPU step gives the pressure and the winds at each step. The solve of the currents runs on the CPU at the end of each month, for both steps, and the GPU step carries the heat with the currents of the month.
+- The GPU step gives the pressure and the winds at each step. The solve of the currents runs on the CPU at the end of each month, for both steps, and the GPU step carries the heat with the currents of the month. Both steps carry the humidity with the wind of each step, in sub-steps that the mean wind of the month before sets.
 - Humidity carried by the winds, with evaporation from the sea and from wet soil.
 - Precipitation where the air saturates, with a stronger effect where the wind climbs a slope. This gives rain shadows.
 - Rain and snow split by temperature.
@@ -185,8 +185,8 @@ Each GPU step has a CPU reference version in `isotherm-sim`. A test runs both on
 
 The GPU step uses f32, and the CPU step uses f64. These tests compare them:
 
-- One step and one month of the Earth preset at 16 and 32 cells on each face, from the state in January after a year, with sea ice and snow. After one step, at least 99.5 % of the cells agree within 0.01 K in the temperature of the air and of the ground, within 1 mm plus 0.1 % in the thickness of the ice, and within 0.01 kg/m² plus 0.1 % in the snow. After one month, the monthly mean temperature of each cell agrees within 0.05 K, and the ice cover agrees within 0.01 on average and within 0.1 in each cell.
-- The first year of the Earth preset at each grid of the quality setting. The global mean temperature agrees within 0.02 K, the absorbed light and the outgoing infrared within 0.05 W/m², the zonal mean temperature of each month within an RMS of 0.1 K, and the ice extent of each hemisphere in each month within 2 %. A year on the CPU at 256 takes minutes, so the test compares with a stored digest of the CPU year. A fast test makes sure that the digest at 32 matches the CPU model.
+- One step and one month of the Earth preset at 16 and 32 cells on each face, from the state in January after a year, with sea ice and snow. After one step, at least 99.5 % of the cells agree within 0.01 K in the temperature of the air and of the ground, within 1 mm plus 0.1 % in the thickness of the ice, within 0.01 kg/m² plus 0.1 % in the snow, within 10⁻⁵ kg/kg plus 0.5 % in the humidity, within 0.1 kg/m² plus 0.1 % in the soil water, and within 0.1 mm/day plus 2 % in the precipitation. The cloud cover agrees within 0.02 on average. After one month, the monthly mean temperature of each cell agrees within 0.05 K, and the ice cover agrees within 0.01 on average and within 0.1 in each cell.
+- The first year of the Earth preset at each grid of the quality setting. The global mean temperature agrees within 0.02 K, the absorbed light and the outgoing infrared within 0.05 W/m², the zonal mean temperature of each month within an RMS of 0.1 K, the ice extent of each hemisphere in each month within 2 %, and the zonal mean precipitation of each month within an RMS of 0.05 mm/day. A year on the CPU at 256 takes minutes, so the test compares with a stored digest of the CPU year. A fast test makes sure that the digest at 32 matches the CPU model.
 
 On Lavapipe and on a GTX 1080, the differences are about 100 times smaller than these tolerances.
 
