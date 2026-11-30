@@ -15,6 +15,9 @@ use crate::heightmap::{Limits, hash, noise3};
 use crate::line::{
     LinePlace, LinePlan, LinePoint, REACH, StrokeLine, TAPER, bump, noise1, smoothstep, unit,
 };
+#[cfg(test)]
+use crate::line_field::LACUNARITY;
+use crate::line_field::{LineField, break_at, offset_of, wander};
 use crate::math::{V3, add, scale};
 use crate::seamount::gdh1_depth;
 use crate::trench::noise2;
@@ -456,6 +459,26 @@ impl RidgePlan {
             slow: at(SLOW_SIZE, SALT_SLOW),
             patch: patch_noise(p, self.ridge.world_km / self.fit().sqrt(), seed),
             seam: seam(SEAM_SIZE_KM) + 0.5 * seam(0.5 * SEAM_SIZE_KM),
+            line: self.line_field().bend(p),
+            band: wander(
+                p,
+                BAND_WANDER_KM / self.ridge.world_km,
+                seed ^ SALT_BAND_WANDER,
+            ),
+            fracture: wander(p, FRACTURE_WANDER * r, seed ^ SALT_FRACTURE_WANDER),
+        }
+    }
+
+    /// The field that bends the axis, the traces, and the hills.
+    pub(crate) fn line_field(&self) -> LineField {
+        let r = self.ridge.radius;
+        LineField {
+            seed: self.ridge.seed ^ SALT_LINE,
+            coarse: LINE_COARSE * r,
+            texel: self.step(),
+            along_fine: LINE_ALONG_FINE * r,
+            slope: LINE_SLOPE,
+            along_slope: LINE_ALONG_SLOPE,
         }
     }
 
@@ -489,8 +512,7 @@ impl RidgePlan {
     /// The place of boundary `j` along the line at the crest, before the
     /// bend of the spreading direction. Crest segment `j` starts at it.
     fn boundary(&self, sg: &Segmenting, j: i32) -> f64 {
-        let jitter = 2.0 * unit(hash(j as u32, 0, 0, self.ridge.seed)) - 1.0;
-        (f64::from(j) + JITTER * jitter) * sg.length
+        break_at(j, sg.length, JITTER, self.ridge.seed)
     }
 
     /// The boundary that starts seeded group `c` of crest segments. It is
@@ -563,7 +585,7 @@ impl RidgePlan {
     /// The shift of crest segment `k` across the line. Most of it is the
     /// shift of its group.
     fn shift(&self, sg: &Segmenting, k: i32) -> f64 {
-        let own = 2.0 * unit(hash(k as u32, 4, 0, self.ridge.seed)) - 1.0;
+        let own = offset_of(k, self.ridge.seed);
         self.group_shift(self.group(sg, k)) + self.ridge.offset * (1.0 - GROUP_SHIFT) * own
     }
 
@@ -709,13 +731,16 @@ impl RidgePlan {
         )
     }
 
-    /// The distance along the line with the bend of the noise. The curve
-    /// grows with the distance from the line.
+    /// The distance along the line with the bend of the line field. The
+    /// bend and the curve grow with the distance from the line, so the
+    /// traces leave the axis square to it and curve on the flanks.
     fn bent(&self, at: LinePoint, noise: RidgeNoise) -> f64 {
         let r = self.ridge.radius;
-        let far = at.across.hypot(at.past) / (REACH * r);
+        let from_line = at.across.hypot(at.past);
+        let far = from_line / (REACH * r);
         let curve = 0.5 * (noise.slow[1] - noise.slow[2]);
-        at.u + r * (BEND_ALONG * noise.bend[0] + CURVE * curve * far * far)
+        let along = noise.line[1] * smoothstep(0.0, ALONG_FROM * r, from_line);
+        at.u + along + r * CURVE * curve * far * far
     }
 
     /// The bent distance along the line and across it. Near the reach, the
@@ -723,7 +748,7 @@ impl RidgePlan {
     fn bent_place(&self, at: LinePoint, noise: RidgeNoise) -> (f64, f64) {
         let r = self.ridge.radius;
         let hold = 1.0 - smoothstep(r, REACH * r, at.across.hypot(at.past));
-        let across = at.across + BEND_ACROSS * r * hold * noise.bend[1];
+        let across = at.across + hold * noise.line[0];
         // The seams between crest segments are ragged, so the hills of two
         // segments interfinger there.
         let seam = SEAM_KM * self.fit() / self.ridge.world_km * noise.seam;
@@ -1080,7 +1105,7 @@ impl RidgePlan {
     /// age at the trace. The trough is deeper and wider at a larger offset,
     /// and each transform fault has its own strength, so a few troughs are
     /// deep and most are faint.
-    fn fracture(&self, j: i32, step: f64, transform: bool, age: f64) -> Fracture {
+    fn fracture(&self, j: i32, step: f64, transform: bool, age: f64, vary: V3) -> Fracture {
         let seed = self.ridge.seed ^ SALT_FRACTURE;
         let draw = |channel: u32| unit(hash(j as u32, channel, 0, seed));
         let size = step / TROUGH_OFFSET_KM;
@@ -1105,16 +1130,25 @@ impl RidgePlan {
             let broken = smoothstep(0.0, PATCH_OLD_MYR, age);
             1.0 - broken * (1.0 - smoothstep(-GAP_EDGE, GAP_EDGE, pieces - GAP_SHARE))
         };
+        // Some fracture zones fade out on old floor.
+        let keep = if draw(4) < FADE_SHARE {
+            let from = mix(FADE_MYR[0], FADE_MYR[1], draw(5)) + FADE_WANDER_MYR * vary[0];
+            keep * (1.0 - smoothstep(from, from + FADE_SOFT_MYR, age))
+        } else {
+            keep
+        };
         let filled = 1.0 - TROUGH_FILL * smoothstep(0.0, TROUGH_MYR, age);
         let least = TROUGH_LEAST * smoothstep(0.0, TROUGH_LEAST_KM, step);
         let full = (TROUGH_DEPTH * size.powf(TROUGH_POWER)).max(least) * strength * kind * active;
-        let mut half = (TROUGH_KM * (size * strength * kind).powf(TROUGH_WIDENS))
+        let wider = 1.0 + FRACTURE_WIDTH_VARY * vary[2];
+        let mut half = (TROUGH_KM * wider * (size * strength * kind).powf(TROUGH_WIDENS))
             .clamp(TROUGH_KM_RANGE[0], TROUGH_KM_RANGE[1]);
         if !transform {
             // The trace of a small offset is a broad trough.
             half = half.max(OFFSET_HALF_KM);
         }
-        let depth = full.min(TROUGH_MAX) * keep * filled;
+        let deeper = 1.0 + FRACTURE_DEPTH_VARY * vary[1];
+        let depth = full.min(TROUGH_MAX) * keep * filled * deeper;
         let ridge = if transform && draw(2) < TRANSVERSE_SHARE {
             TRANSVERSE * depth
         } else {
@@ -1191,7 +1225,11 @@ impl RidgePlan {
             let (mut sum, mut total, mut weight) = (0.0, 0.0, 1.0);
             for o in 0..BUMP_OCTAVES {
                 let size = BUMP_KM * f.fit * 0.5f64.powi(o as i32);
-                let at = [u * km / (BUMP_ASPECT * size), across * km / size, 0.5];
+                // The lattice of each octave is turned, so the lumps show no
+                // rows of square cells.
+                let (sin, cos) = (BUMP_TURN * o as f64).sin_cos();
+                let (a, b) = (u * km / (BUMP_ASPECT * size), across * km / size);
+                let at = [cos * a - sin * b, sin * a + cos * b, 0.5 + o as f64];
                 let value = noise3(at, spec.seed ^ SALT_BUMP.wrapping_add(o as u32))[0];
                 sum += weight * smoothstep(2.0 * texel, 4.0 * texel, size) * value;
                 total += weight;
@@ -1202,10 +1240,11 @@ impl RidgePlan {
             BUMPS * mix(1.0, BUMP_FAST, fast) * f.hill_height * sum / total
         };
         // The rise and the blocks of crest segment `k`, from the trace
-        // `lower` at its start to the trace `upper` at its end. The age is
-        // the distance from the crest of that segment.
+        // `lower` at its start to the trace `upper` at its end. `overlap`
+        // is the overlap of the crests at each end. The age is the distance
+        // from the crest of that segment.
         let magma_seed = spec.seed ^ SALT_MAGMA;
-        let segment = |k: i32, lower: f64, upper: f64| {
+        let segment = |k: i32, lower: f64, upper: f64, overlap: [f64; 2]| {
             let crest = self.shift(&sg, k);
             let off = across - crest;
             let from_crest = off.hypot(at.past);
@@ -1231,6 +1270,7 @@ impl RidgePlan {
             let deeper = 1.0 - SEGMENT_CHANGE * (1.0 - deeper);
             // The crust thins toward the ends, so they are deep over the
             // last part of the segment, and the middle is a broad high.
+            let deeper = deeper * (1.0 + SUNK_WANDER * noise.band[1]);
             let sunk = self.segment_depth(len / sg.length) * f.level * ends * ends * deeper;
             // The ends of the segment, and the segment past the nearer end.
             let (near, next) = if place < 0.5 {
@@ -1247,13 +1287,19 @@ impl RidgePlan {
             } else {
                 0.0
             };
-            // At an offset with no transform fault, the axis of the axial
-            // valley bends from this crest to the middle of the two crests
-            // over `JOG` of the segment, so the valley has no break there.
+            // At an offset with no transform fault, the crest goes on past
+            // the trace by the overlap, and the axis of its axial valley
+            // hooks toward the other crest, to the middle of the two crests
+            // at the end of the overlap.
+            let (beyond, overlap) = if place < 0.5 {
+                (lower - u, overlap[0])
+            } else {
+                (u - upper, overlap[1])
+            };
             let jog = if transform {
                 0.0
             } else {
-                0.5 * (1.0 - smoothstep(0.0, JOG, near))
+                0.5 * smoothstep(-JOG * len, overlap, beyond)
             };
             let valley_axis = crest + (self.shift(&sg, next) - crest) * jog;
             let valley_off = across - valley_axis;
@@ -1299,7 +1345,7 @@ impl RidgePlan {
             let group_along = (u - origin) * km;
             let (wave, _) = noise1(group_along / WAVE_KM, group as u32, 2, magma_seed);
             let band_at = |off: f64| {
-                let tau = (off / v + WAVE_MYR * wave) / MAGMA_MYR;
+                let tau = (off / v + WAVE_MYR * wave + BAND_WANDER_MYR * noise.band[0]) / MAGMA_MYR;
                 noise1_round(tau, group as u32, 0, magma_seed)
             };
             let (band, slope) = band_at(across - center);
@@ -1313,11 +1359,19 @@ impl RidgePlan {
             // The hills follow the distance from the crest. Both segments at
             // a boundary have the same distance there, so the hills go on
             // past a boundary with no offset.
-            let hill_side = u32::from(off < 0.0);
-            let hill_across = from_crest * km;
+            // The hills follow the axis of the axial valley, so at an offset
+            // with no transform fault, the hills of the two segments meet
+            // at the middle of the two crests. They have no height there.
+            let hill_off = valley_off;
+            let hill_side = u32::from(hill_off < 0.0);
+            let hill_across = hill_off.hypot(at.past) * km;
             // The hills read the distance along the whole line, so they go
             // on past the boundary of a group.
-            let off_km = if off < 0.0 { -hill_across } else { hill_across };
+            let off_km = if hill_off < 0.0 {
+                -hill_across
+            } else {
+                hill_across
+            };
             let shape = [spec.length, spec.warp, f.fit];
             let [along, across] = hill_place(spec.seed, [u * km, hill_across], off_km, shape);
             let at = [along, across.max(0.0)];
@@ -1383,44 +1437,54 @@ impl RidgePlan {
         };
         // The traces of the boundaries near the texel. Crest segment `j`
         // has the part of a texel that is past trace `j` and before trace
-        // `j + 1`, with a blend over `sg.blend` on each side of a trace.
-        // Each part is exactly zero past its blend, so the sum does not
-        // depend on the boundaries that the search starts from.
-        // With guides, the turn is that of the guides at each boundary, and
-        // the search has one more boundary on each side.
+        // `j + 1`, with a blend on each side of a trace: `sg.blend`, plus
+        // the overlap of the crests. Each part is exactly zero past its
+        // blend, so the sum does not depend on the boundaries that the
+        // search starts from. The search has one more boundary on each side
+        // for the overlaps. With guides, the turn is that of the guides at
+        // each boundary, and the search has one more boundary again.
         let guides = &self.guides;
         let (seeded, i, wide) = if guides.list.is_empty() {
             let turn = self.turn(&sg, across / v);
-            (Some(turn), ((u - turn.0) / sg.length).floor() as i32, 0)
+            (Some(turn), ((u - turn.0) / sg.length).floor() as i32, 1)
         } else {
             let base = guides.base(u, across);
-            (None, (base / sg.length).floor() as i32, 1)
+            (None, (base / sg.length).floor() as i32, 2)
         };
         let (mut rise, mut hills, mut deep, mut above) = (0.0, 0.0, 0.0, 0.0);
         let mut ridges = 0.0;
-        let mut lower: Option<(f64, f64)> = None;
+        let mut lower: Option<(f64, f64, f64)> = None;
+        let gap = |a: i32| self.boundary(&sg, a) - self.boundary(&sg, a - 1);
         for j in i - 1 - wide - extra..=i + 2 + wide + extra {
             let turn = seeded.unwrap_or_else(|| guides.turn(self.boundary(&sg, j), across));
             let trace = self.trace(&sg, j, across, turn);
+            let (before, after) = (self.shift(&sg, j - 1), self.shift(&sg, j));
+            let transform = self.transform(&sg, j);
+            // At an offset with no transform fault, the two crests overlap,
+            // and the blend is as wide as the overlap.
+            let overlap = if transform {
+                0.0
+            } else {
+                (OVERLAP_STEP * (after - before).abs()).min(OVERLAP_GAP * gap(j).min(gap(j + 1)))
+            };
             // The distance from the trace, square to it.
             let off = (u - trace.u) / trace.slope.hypot(1.0);
-            let past = smoothstep(-sg.blend, sg.blend, off);
-            if let Some((below, before)) = lower {
+            let blend = sg.blend + overlap;
+            let past = smoothstep(-blend, blend, off);
+            if let Some((below, before, overlap_below)) = lower {
                 let weight = before - past;
                 if weight > 0.0 {
-                    let (a, b, c) = segment(j - 1, below, trace.u);
+                    let (a, b, c) = segment(j - 1, below, trace.u, [overlap_below, overlap]);
                     rise += weight * a;
                     hills += weight * b;
                     above += weight * c;
                 }
             }
-            lower = Some((trace.u, past));
+            lower = Some((trace.u, past, overlap));
             // A fracture zone along the trace: a trough with steep walls,
             // and at some, a transverse ridge on one side.
-            let (before, after) = (self.shift(&sg, j - 1), self.shift(&sg, j));
             let step = (after - before).abs() * km;
-            let transform = self.transform(&sg, j);
-            let fz = self.fracture(j, step, transform, trace.age);
+            let fz = self.fracture(j, step, transform, trace.age, noise.fracture);
             let width = 0.5 * sg.blend + fz.half / km;
             deep += fz.depth * (1.0 - smoothstep(TROUGH_FLOOR, 1.0, (off / width).abs()));
             let ridge_at = off - fz.side * TRANSVERSE_AT * width;
@@ -1760,6 +1824,7 @@ struct Trace {
 pub(crate) struct RidgeNoise {
     /// Three numbers from -1.5 to 1.5: noise with cells of 0.9 of the brush
     /// radius, plus half of noise with cells of 0.37 of the brush radius.
+    /// The swell uses the third.
     pub bend: V3,
     /// Three numbers from -1 to 1. They change over about two brush radii.
     pub slow: V3,
@@ -1768,6 +1833,15 @@ pub(crate) struct RidgeNoise {
     /// A number from -1.5 to 1.5: noise in cells of `SEAM_SIZE_KM` times
     /// the fit factor, plus half of noise in cells of half of that.
     pub seam: f64,
+    /// The move across the line and the move along it from the line
+    /// field, in radians.
+    pub line: [f64; 2],
+    /// Three values from about -1 to 1 that change over about
+    /// `BAND_WANDER_KM`.
+    pub band: V3,
+    /// Three values from about -1 to 1 that change over about
+    /// `FRACTURE_WANDER` of the brush radius.
+    pub fracture: V3,
 }
 
 /// The samples of each side of a guide, from the crest to the reach.
@@ -1788,10 +1862,16 @@ const BEND_SIZE: f64 = 0.9;
 const BEND_FINE_SIZE: f64 = 0.37;
 const SLOW_SIZE: f64 = 1.7;
 
-/// The largest bend of the distance along the line and across it is 1.5
-/// times this part of the brush radius.
-const BEND_ALONG: f64 = 0.08;
-const BEND_ACROSS: f64 = 0.08;
+// The line field: the size of its largest octave and of the smallest
+// octave of the move along the line, as parts of the brush radius, and the
+// amplitude of each octave over its size, across the line and along it.
+// The move along the line grows over `ALONG_FROM` of the brush radius from
+// the line.
+const LINE_COARSE: f64 = 3.0;
+const LINE_ALONG_FINE: f64 = 0.1;
+const LINE_SLOPE: f64 = 0.07;
+const LINE_ALONG_SLOPE: f64 = 0.03;
+const ALONG_FROM: f64 = 0.3;
 
 /// At the reach, the slow noise moves the distance along the line by up to
 /// this part of the brush radius.
@@ -1818,6 +1898,9 @@ const SALT_GRAIN: u32 = 0xa54f_f53a;
 const SALT_TRACE_WARP: u32 = 0x8e2b_4d61;
 const SALT_BUMP: u32 = 0x1b87_3593;
 const SALT_SEAM: u32 = 0x4cf5_ad43;
+const SALT_LINE: u32 = 0x9e6c_63d0;
+const SALT_BAND_WANDER: u32 = 0x3b4a_9f21;
+const SALT_FRACTURE_WANDER: u32 = 0x71d6_0c5e;
 
 /// The largest move of a boundary, as a part of the mean length of a crest
 /// segment.
@@ -1979,6 +2062,30 @@ const TROUGH_LEAST: f64 = 0.3;
 const TROUGH_LEAST_KM: f64 = 10.0;
 const OFFSET_HALF_KM: f64 = 6.0;
 
+/// The values of the fracture field change the depth of a trough by up to
+/// `FRACTURE_DEPTH_VARY` of it, and its width by up to
+/// `FRACTURE_WIDTH_VARY`, along its length. The field changes over
+/// `FRACTURE_WANDER` of the brush radius.
+const FRACTURE_WANDER: f64 = 0.4;
+const FRACTURE_DEPTH_VARY: f64 = 0.6;
+const FRACTURE_WIDTH_VARY: f64 = 0.5;
+
+/// `FADE_SHARE` of the fracture zones fade out at an age from `FADE_MYR`,
+/// over `FADE_SOFT_MYR`. The fracture field moves that age by up to
+/// `FADE_WANDER_MYR`.
+const FADE_SHARE: f64 = 0.4;
+const FADE_MYR: [f64; 2] = [3.0, 25.0];
+const FADE_SOFT_MYR: f64 = 5.0;
+const FADE_WANDER_MYR: f64 = 6.0;
+
+/// The band field moves the age of the bands of the magma by up to
+/// `BAND_WANDER_MYR`, over about `BAND_WANDER_KM`, so the bands are lenses.
+/// It also changes the depth of the ends of a crest segment by up to
+/// `SUNK_WANDER` of it.
+const BAND_WANDER_KM: f64 = 80.0;
+const BAND_WANDER_MYR: f64 = 1.2;
+const SUNK_WANDER: f64 = 0.6;
+
 /// The depth of the trough along an offset with no transform fault goes
 /// from its full depth at a full spreading rate of `OFFSET_RATE[0]` mm/yr to
 /// `OFFSET_FAST` of it at `OFFSET_RATE[1]` mm/yr. On a slow ridge the trace
@@ -2085,6 +2192,12 @@ const WALL_PIECE: [f64; 2] = [15.0, 40.0];
 /// At an offset with no transform fault, the axis of the axial valley bends
 /// to the next crest over this part of the segment.
 const JOG: f64 = 0.25;
+
+/// At an offset with no transform fault, the two crests overlap by
+/// `OVERLAP_STEP` times the offset on each side of the trace, and by no
+/// more than `OVERLAP_GAP` of the shorter of the two segments.
+const OVERLAP_STEP: f64 = 1.5;
+const OVERLAP_GAP: f64 = 0.2;
 
 /// Out to this distance from the crest, in kilometers, the rise follows
 /// the axis of the axial valley more than the crest.
@@ -2337,6 +2450,10 @@ const BUMP_KM: f64 = 6.0;
 const BUMP_ASPECT: f64 = 1.5;
 const BUMP_GAIN: f64 = 0.9;
 const BUMPS: f64 = 3.0;
+
+/// The lattice of each octave of the fractal relief is turned by this
+/// angle from the lattice of the octave before it, in radians.
+const BUMP_TURN: f64 = 1.1;
 
 /// The part of the fractal relief that a fast ridge keeps.
 const BUMP_FAST: f64 = 0.25;
@@ -2628,6 +2745,9 @@ mod tests {
             slow: [-1.0; 3],
             patch: 0.0,
             seam: 0.0,
+            line: [0.0; 2],
+            band: [0.0; 3],
+            fracture: [0.0; 3],
         }
     }
 
@@ -2712,7 +2832,7 @@ mod tests {
     }
 
     #[test]
-    fn the_noise_bends_the_crest() {
+    fn the_line_field_bends_the_crest() {
         // A fast ridge has long crest segments.
         let fast = Ridge {
             spread: 45.0 / 6371.0,
@@ -2736,11 +2856,13 @@ mod tests {
                 .collect();
             let low = crests.iter().copied().fold(f64::MAX, f64::min);
             let high = crests.iter().copied().fold(f64::MIN, f64::max);
-            // The bend is 0.12 of the radius at most.
-            assert!(low >= -0.121 * r && high <= 0.121 * r, "{k}: {low} {high}");
+            // The bend is less than the sum of the octaves.
+            let sum = LINE_SLOPE * LINE_COARSE * r / (1.0 - 1.0 / LACUNARITY);
+            assert!(low >= -sum && high <= sum, "{k}: {low} {high}");
             most = most.max(high - low);
         }
-        assert!(most > 0.02 * r, "{most}");
+        // The crest bends inside the middle half of a crest segment.
+        assert!(most > 4.0 * plan.step(), "{most}");
     }
 
     #[test]
@@ -2768,6 +2890,9 @@ mod tests {
             slow: [1.0, -1.0, 0.3],
             patch: 1.5,
             seam: 1.5,
+            line: [-0.01, 0.01],
+            band: [1.0, -1.0, 1.0],
+            fracture: [1.0, -1.0, 1.0],
         }
     }
 
@@ -3054,9 +3179,11 @@ mod tests {
                 continue;
             }
             // Young troughs are whole, and old troughs have gaps.
-            assert!(plan.fracture(j, 20.0, false, 0.0).depth > 0.0);
+            assert!(plan.fracture(j, 20.0, false, 0.0, [0.0; 3]).depth > 0.0);
             for i in 0..60 {
-                let depth = plan.fracture(j, 20.0, false, 20.0 + f64::from(i)).depth;
+                let depth = plan
+                    .fracture(j, 20.0, false, 20.0 + f64::from(i), [0.0; 3])
+                    .depth;
                 gaps += usize::from(depth < 1e-6);
                 pieces += usize::from(depth > 0.2);
             }
@@ -3507,14 +3634,14 @@ mod tests {
         // depends only on the offset and the strength.
         let mut depths = Vec::new();
         for j in 0..60 {
-            let small = plan.fracture(j, 20.0, true, 0.0);
-            let large = plan.fracture(j, 100.0, true, 0.0);
+            let small = plan.fracture(j, 20.0, true, 0.0, [0.0; 3]);
+            let large = plan.fracture(j, 100.0, true, 0.0, [0.0; 3]);
             assert!(large.depth > 2.0 * small.depth, "{j}");
             assert!(large.half > 2.0 * small.half, "{j}");
             assert!(large.depth <= TROUGH_MAX);
             // An offset with no transform fault leaves a fainter trough.
-            assert!(plan.fracture(j, 20.0, false, 0.0).depth < small.depth);
-            depths.push(plan.fracture(j, 60.0, true, 0.0).depth);
+            assert!(plan.fracture(j, 20.0, false, 0.0, [0.0; 3]).depth < small.depth);
+            depths.push(plan.fracture(j, 60.0, true, 0.0, [0.0; 3]).depth);
         }
         // Each transform fault has its own strength, so some troughs are
         // deep and others are faint.
@@ -3523,7 +3650,7 @@ mod tests {
         assert!(most > 2.0 * least, "{most} {least}");
         // Some of the transform faults have a transverse ridge.
         let ridges = (0..60)
-            .filter(|j| plan.fracture(*j, 100.0, true, 0.0).ridge > 0.0)
+            .filter(|j| plan.fracture(*j, 100.0, true, 0.0, [0.0; 3]).ridge > 0.0)
             .count();
         assert!(ridges > 10 && ridges < 50, "{ridges}");
     }
@@ -3536,7 +3663,7 @@ mod tests {
         let out = 50.0 / v;
         let mut changes = 0;
         for j in 0..20 {
-            let at = |age: f64| plan.fracture(j, 100.0, true, age).depth;
+            let at = |age: f64| plan.fracture(j, 100.0, true, age, [0.0; 3]).depth;
             assert!(at(0.5 * out) > at(out + ACTIVE_MYR), "{j}");
             // Along an old fracture zone, the depth goes up and down.
             let old: Vec<f64> = (0..40).map(|i| at(30.0 + f64::from(i))).collect();
