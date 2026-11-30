@@ -466,6 +466,7 @@ impl RidgePlan {
                 seed ^ SALT_BAND_WANDER,
             ),
             fracture: wander(p, FRACTURE_WANDER * r, seed ^ SALT_FRACTURE_WANDER),
+            piece: wander(p, PIECE_KM / self.ridge.world_km, seed ^ SALT_PIECE),
         }
     }
 
@@ -1374,17 +1375,27 @@ impl RidgePlan {
             let next_crest = self.crest_at(&sg, next, u);
             let valley_axis = crest + (next_crest - crest) * jog;
             let valley_off = across - valley_axis;
-            let from_axis = valley_off.hypot(at.past) * km;
+            // The walls of the valley are ragged. The hills follow the
+            // axis without that move.
+            let wall_off = valley_off + RAGGED_KM / km * noise.piece[1];
+            let from_axis = wall_off.hypot(at.past) * km;
             // The floor of the valley is narrow at the middle of the segment
             // and wide at its ends.
-            let floor_half = mix(FLOOR_HALF[0], FLOOR_HALF[1], ends);
-            let wall = mix(WALL_WIDTH[0], WALL_WIDTH[1], ends);
+            let wider = 1.0 + WIDTH_BREAK * noise.piece[0];
+            let floor_half = mix(FLOOR_HALF[0], FLOOR_HALF[1], ends) * wider;
+            let wall = mix(WALL_WIDTH[0], WALL_WIDTH[1], ends) * wider;
             // The depth of the ends fades slower than the rise.
             // The throw of a fault grows from the middle of the floor of the
             // axial valley, and the rise is lower by the mean height of the
             // blocks there.
             let grow_end = floor_half + GROW * f.spacing + t * km;
+            // Some blocks stand in the floor of the axial valley too, so the
+            // valley is broken up. They have no height at the crest of the
+            // hills, where the hills change side.
             let grow = smoothstep(0.5 * floor_half, grow_end, from_axis.min(from_crest * km));
+            let hill_crest_km = valley_off.hypot(at.past) * km;
+            let floor_grow = GROW_FLOOR * smoothstep(0.0, floor_half, hill_crest_km);
+            let grow = floor_grow + (1.0 - floor_grow) * grow;
             let flat = grow * (mean * local + MAGMA_MEAN * MAGMA_RELIEF * f.level);
             // Near the axis, the rise follows the axial valley, so the
             // valley is at the top of the rise at an offset too.
@@ -1471,10 +1482,13 @@ impl RidgePlan {
             // make it, and the faults lift the rift mountains.
             let valley = valley * (1.0 + VALLEY_ALONG * (2.0 * ends - 1.0));
             let down = DOWN * valley * (1.0 - VALLEY_END * fade_out) * bump(from_axis / DOWN_KM);
+            // The depth of the valley changes along the axis, so the floor
+            // has saddles and deeps.
+            let down = down * (1.0 + VALLEY_BREAK * noise.piece[2]).max(VALLEY_LEAST);
             // At the inside corner, on the side of the transform fault, the
             // rift mountains are higher.
             let inside = if toward < 0.0 { INSIDE_CORNER } else { 0.0 };
-            let valley_side = u32::from(valley_off < 0.0);
+            let valley_side = u32::from(wall_off < 0.0);
             let stairs = self.walls(
                 &f,
                 [group, valley_side as i32],
@@ -1555,7 +1569,12 @@ impl RidgePlan {
             let step = (after - before).abs() * km;
             let fz = self.fracture(j, step, transform, trace.age, noise.fracture);
             let width = 0.5 * sg.blend + fz.half / km;
-            deep += fz.depth * (1.0 - smoothstep(TROUGH_FLOOR, 1.0, (off / width).abs()));
+            // The trough breaks into pieces, and its edges are ragged, so
+            // the hills cross it in places.
+            let ragged = off + RAGGED_KM / km * noise.piece[1];
+            let whole = smoothstep(-PIECE_EDGE, PIECE_EDGE, noise.piece[0] + PIECE_KEEP);
+            deep +=
+                fz.depth * whole * (1.0 - smoothstep(TROUGH_FLOOR, 1.0, (ragged / width).abs()));
             let ridge_at = off - fz.side * TRANSVERSE_AT * width;
             ridges += fz.ridge * bump(ridge_at / (TRANSVERSE_WIDTH * width));
             // A deep at each end of the crest at a transform fault. It is
@@ -1911,6 +1930,9 @@ pub(crate) struct RidgeNoise {
     /// Three values from about -1 to 1 that change over about
     /// `FRACTURE_WANDER` of the brush radius.
     pub fracture: V3,
+    /// Three values from about -1 to 1 that change over about `PIECE_KM`.
+    /// They break the troughs and the axial valley into pieces.
+    pub piece: V3,
 }
 
 #[cfg(test)]
@@ -1983,6 +2005,7 @@ const SALT_TRACE_WARP: u32 = 0x8e2b_4d61;
 const SALT_BUMP: u32 = 0x1b87_3593;
 const SALT_SEAM: u32 = 0x4cf5_ad43;
 const SALT_LINE: u32 = 0x9e6c_63d0;
+const SALT_PIECE: u32 = 0x2b7e_1516;
 const SALT_OBLIQUE: u32 = 0x58c2_e417;
 const SALT_BAND_WANDER: u32 = 0x3b4a_9f21;
 const SALT_FRACTURE_WANDER: u32 = 0x71d6_0c5e;
@@ -2318,8 +2341,8 @@ const LUMP_SIZE: f64 = 0.4;
 /// `AVR_END` of the segment at each end. Its gaps come from a noise along
 /// the line with cells of `AVR_PIECE_KM` kilometers, and `AVR_GAPS` sets
 /// how much of the noise is a gap.
-const AVR_HEIGHT: f64 = 0.25;
-const AVR_KM: f64 = 2.0;
+const AVR_HEIGHT: f64 = 0.5;
+const AVR_KM: f64 = 4.0;
 const AVR_END: f64 = 0.12;
 const AVR_PIECE_KM: f64 = 18.0;
 const AVR_GAPS: f64 = 0.3;
@@ -2665,6 +2688,26 @@ const HILL_TOP: f64 = 4.0;
 /// axis.
 const GROW: f64 = 1.5;
 
+/// The blocks in the floor of the axial valley have `GROW_FLOOR` of their
+/// throw.
+const GROW_FLOOR: f64 = 0.5;
+
+/// The piece field changes over about `PIECE_KM`. A trough is whole where
+/// the field plus `PIECE_KEEP` is above `PIECE_EDGE`, and it has a gap where
+/// it is below `-PIECE_EDGE`. The field moves the edges of a trough by up to
+/// `RAGGED_KM`, and the walls of the axial valley too. It changes the depth
+/// of the valley by up to `VALLEY_BREAK` of it.
+const PIECE_KM: f64 = 25.0;
+const PIECE_KEEP: f64 = 0.15;
+const PIECE_EDGE: f64 = 0.15;
+const RAGGED_KM: f64 = 4.0;
+const VALLEY_BREAK: f64 = 1.2;
+
+/// The valley keeps at least `VALLEY_LEAST` of its depth, and the piece
+/// field changes its width by up to `WIDTH_BREAK` of it.
+const VALLEY_LEAST: f64 = 0.1;
+const WIDTH_BREAK: f64 = 0.5;
+
 /// The blocks start to fade at this number of brush radii from the line.
 const HILL_FADE: f64 = 0.8;
 
@@ -2847,6 +2890,7 @@ mod tests {
             line: [0.0; 2],
             band: [0.0; 3],
             fracture: [0.0; 3],
+            piece: [0.0; 3],
         }
     }
 
@@ -2992,6 +3036,7 @@ mod tests {
             line: [-0.01, 0.01],
             band: [1.0, -1.0, 1.0],
             fracture: [1.0, -1.0, 1.0],
+            piece: [1.0, -1.0, 1.0],
         }
     }
 

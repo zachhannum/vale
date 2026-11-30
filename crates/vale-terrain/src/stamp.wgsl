@@ -1146,6 +1146,7 @@ const LINE_SLOPE = 0.07;
 const LINE_ALONG_SLOPE = 0.03;
 const ALONG_FROM = 0.3;
 const SALT_LINE = 0x9e6c63d0u;
+const SALT_PIECE = 0x2b7e1516u;
 const SALT_OBLIQUE = 0x58c2e417u;
 const OBLIQUE = vec2<f32>(0.1, 0.45);
 const SALT_BAND_WANDER = 0x3b4a9f21u;
@@ -1269,8 +1270,8 @@ const LUMP_KM = 4.0;
 const LUMP_TEXELS = 1.2;
 const LUMP_HEIGHT = 0.25;
 const LUMP_SIZE = 0.4;
-const AVR_HEIGHT = 0.25;
-const AVR_KM = 2.0;
+const AVR_HEIGHT = 0.5;
+const AVR_KM = 4.0;
 const AVR_END = 0.12;
 const AVR_PIECE_KM = 18.0;
 const AVR_GAPS = 0.3;
@@ -1288,6 +1289,14 @@ const PIECE_JITTER = 0.15;
 const OVERLAP = 0.3;
 const HILL_TOP = 4.0;
 const GROW = 1.5;
+const GROW_FLOOR = 0.5;
+const PIECE_KM = 25.0;
+const PIECE_KEEP = 0.15;
+const PIECE_EDGE = 0.15;
+const RAGGED_KM = 4.0;
+const VALLEY_BREAK = 1.2;
+const VALLEY_LEAST = 0.1;
+const WIDTH_BREAK = 0.5;
 const HILL_FADE = 0.8;
 const MAX_SMOOTH = 0.3;
 const CAP_KNEE = 0.85;
@@ -1613,6 +1622,7 @@ struct RidgeNoise {
     line: vec2<f32>,
     band: vec3<f32>,
     fracture: vec3<f32>,
+    piece: vec3<f32>,
 }
 
 // The steps are those of `RidgePlan::noise`.
@@ -1639,6 +1649,7 @@ fn ridge_noise(p: vec3<f32>) -> RidgeNoise {
         ),
         line_wander(p, BAND_WANDER_KM / ridge.world_km, ridge.seed ^ SALT_BAND_WANDER),
         line_wander(p, FRACTURE_WANDER * r, ridge.seed ^ SALT_FRACTURE_WANDER),
+        line_wander(p, PIECE_KM / ridge.world_km, ridge.seed ^ SALT_PIECE),
     );
 }
 
@@ -2663,8 +2674,9 @@ struct RidgeTexel {
     area: f32,
     // The fractal relief of `RidgePlan::level_in`.
     bumps: f32,
-    // The band field of `RidgeNoise`.
+    // The band field and the piece field of `RidgeNoise`.
     band: vec3<f32>,
+    piece: vec3<f32>,
 }
 
 // The age of the sea floor at a distance from the crest, as `age` in
@@ -2726,11 +2738,16 @@ fn ridge_crest_segment(at: RidgeTexel, k: i32, lower: f32, upper: f32, overlap: 
     let next_shift = ridge_crest_at(next, at.cell, u);
     let valley_axis = crest + (next_shift - crest) * jog;
     let valley_off = across - valley_axis;
-    let from_axis = sqrt(valley_off * valley_off + at.past2) * km;
-    let floor_half = ridge_mix(FLOOR_HALF.x, FLOOR_HALF.y, ends);
-    let wall = ridge_mix(WALL_WIDTH.x, WALL_WIDTH.y, ends);
+    let wall_off = valley_off + RAGGED_KM / km * at.piece.y;
+    let from_axis = sqrt(wall_off * wall_off + at.past2) * km;
+    let wider = 1.0 + WIDTH_BREAK * at.piece.x;
+    let floor_half = ridge_mix(FLOOR_HALF.x, FLOOR_HALF.y, ends) * wider;
+    let wall = ridge_mix(WALL_WIDTH.x, WALL_WIDTH.y, ends) * wider;
     let grow_end = floor_half + GROW * ridge.spacing + ridge.texel * km;
-    let grow = smooth_between(0.5 * floor_half, grow_end, min(from_axis, from_crest * km));
+    let floor_grow = GROW_FLOOR
+        * smooth_between(0.0, floor_half, sqrt(valley_off * valley_off + at.past2) * km);
+    let grow = floor_grow
+        + (1.0 - floor_grow) * smooth_between(0.5 * floor_half, grow_end, min(from_axis, from_crest * km));
     let area = patch_of(RIDGE_PATCH * at.area);
     let local = area.x * area.y;
     let flat_part = grow * (ridge.mean * local + MAGMA_MEAN * MAGMA_RELIEF * level);
@@ -2759,7 +2776,7 @@ fn ridge_crest_segment(at: RidgeTexel, k: i32, lower: f32, upper: f32, overlap: 
     let grown = pow_precise(rate, -THROW_SPACING);
     let toward = select(1.0, -1.0, (next_shift - crest) * off > 0.0);
     let hill_side = select(0u, 1u, valley_off < 0.0);
-    let hill_across_km = from_axis;
+    let hill_across_km = sqrt(valley_off * valley_off + at.past2) * km;
     let hill_at = hill_place(
         f32(at.cell) * ridge.segment_km + u * km,
         hill_across_km,
@@ -2776,12 +2793,13 @@ fn ridge_crest_segment(at: RidgeTexel, k: i32, lower: f32, upper: f32, overlap: 
         + grow * grown * (texture + at.bumps * area.x * ridge_mix(1.0, BUMP_OLD, smooth_between(0.0, BUMP_MYR, tau))) * buried
         + grow * MAGMA_RELIEF * 0.5 * (1.0 + band.x);
     let valley = ridge.valley * (1.0 + VALLEY_ALONG * (2.0 * ends - 1.0));
-    let down = DOWN * valley * (1.0 - VALLEY_END * fade_out) * bump(from_axis / DOWN_KM);
+    let down = DOWN * valley * (1.0 - VALLEY_END * fade_out) * bump(from_axis / DOWN_KM)
+        * max(1.0 + VALLEY_BREAK * at.piece.z, VALLEY_LEAST);
     var inside = 0.0;
     if toward < 0.0 {
         inside = INSIDE_CORNER;
     }
-    let valley_side = select(0u, 1u, valley_off < 0.0);
+    let valley_side = select(0u, 1u, wall_off < 0.0);
     let stairs = STAIR * valley * (1.0 + (inside - 1.0) * fade_out)
         * ridge_walls(band_group, valley_side, group_along, from_axis, floor_half, wall);
     let on_floor = 1.0 - smooth_between(floor_half, floor_half + 0.5 * wall, from_axis);
@@ -2852,6 +2870,7 @@ fn ridge_level(at: RidgePoint, noise: RidgeNoise, old: f32) -> f32 {
     let texel = RidgeTexel(
         u, cell, across, at.past2, lift, low, lens, taper, fade, noise.bend.z, sag, noise.area, bumps,
         noise.band,
+        noise.piece,
     );
     let blend_width = ridge.blend;
     // With guides, the turn is that of the guides at each boundary, and the
@@ -2917,7 +2936,9 @@ fn ridge_level(at: RidgePoint, noise: RidgeNoise, old: f32) -> f32 {
         let offset_km = abs(shift_after - shift_before) * km;
         let fz = ridge_fracture(j, offset_km, is_transform, trace.z, noise.fracture);
         let width = 0.5 * blend_width + fz.y / km;
-        deep += fz.x * (1.0 - smooth_between(TROUGH_FLOOR, 1.0, abs(off / width)));
+        let ragged = off + RAGGED_KM / km * noise.piece.y;
+        let whole = smooth_between(-PIECE_EDGE, PIECE_EDGE, noise.piece.x + PIECE_KEEP);
+        deep += fz.x * whole * (1.0 - smooth_between(TROUGH_FLOOR, 1.0, abs(ragged / width)));
         let ridge_at = off - fz.w * TRANSVERSE_AT * width;
         ridges += fz.z * bump(ridge_at / (TRANSVERSE_WIDTH * width));
         if is_transform {
