@@ -190,7 +190,7 @@ The GPU step uses f32, and the CPU step uses f64. These tests compare them:
 
 On Lavapipe and on a GTX 1080, the differences are about 100 times smaller than these tolerances.
 
-The Earth preset is the main test. It uses public data only: ETOPO 2022 for the terrain (public domain) and the Köppen-Geiger maps of Beck et al. (2023) for 1991 to 2020 (CC BY 4.0), with the monthly temperature and precipitation that the maps come from. A CI job runs the preset on a coarse grid and fails if the agreement of the land classes drops below its last value. The score counts the agreement of the five main classes and of the 30 classes. The first target is 70 % of land cells in the five main classes, and the later target is 80 %. The score of the 30 classes has no fixed target, but it must not drop below its last value. Beck et al. report that their own maps of 1991 to 2020 agree with weather stations in 92 % of the main classes and 79 % of the 30 classes.
+The Earth preset is the main test. It uses public data only: ETOPO 2022 for the terrain (public domain) and the Köppen-Geiger maps of Beck et al. (2023) for 1991 to 2020 (CC BY 4.0), with the monthly temperature and precipitation that the maps come from. A CI job runs the preset at 64 cells on each face and fails if the agreement of the land classes drops below its last value. The score counts the agreement of the five main classes and of the 30 classes. The first target is 70 % of land cells in the five main classes, and the later target is 80 %. The score of the 30 classes has no fixed target, but it must not drop below its last value. Beck et al. report that their own maps of 1991 to 2020 agree with weather stations in 92 % of the main classes and 79 % of the 30 classes.
 
 The Köppen score alone is not sufficient. A class depends only on the monthly temperature and precipitation, so errors that cancel can give the right class, and wrong winds, currents, or clouds can still give plausible classes. Each output of the Earth preset therefore has its own check against observations, from the phase that adds the output.
 
@@ -224,15 +224,41 @@ The checks and the Köppen score use the same reference, so a model cannot pass 
 - The observations are the means of 1991 to 2020, the period of the Köppen maps.
 - Over land, the checks of temperature and precipitation use the climatology of Beck et al., which is the input of their maps. ERA5 and GPCP give only the values over the sea and the outputs that the climatology does not have.
 - `isotherm-classify` uses the thresholds of Beck et al. exactly, including the 0 °C boundary between C and D and their rule for summer and winter.
-- The script averages the 0.5° climatology of Beck et al. onto the cells of the CI grid, by area. The reference classes are the classes that `isotherm-classify` gives for that averaged climatology. The score compares the classes of the model with these reference classes, cell by cell. It also prints the agreement with the map of Beck et al. resampled to the same grid by majority, for comparison.
+- The script averages the 0.5° climatology of Beck et al. onto the cells of each grid of the quality setting, by area. The reference classes of a grid are the classes that `isotherm-classify` gives for that averaged climatology. The score compares the classes of the model with these reference classes, cell by cell. It also prints the agreement with the map of Beck et al. resampled to the same grid by majority, for comparison.
 - A test compares the reference classes with that resampled map. A low agreement means a fault in the classifier or in the averaging. The task of the classifier records the value.
 - The score and the checks over land count only the cells that are land in the preset and in the maps, without Antarctica, and they weight each cell by its area.
 - The temperature of the climatology on a coarse cell is a mean over its heights. The model compares its temperature at the mean height of the same cell.
 - The check of the land points uses each land point of the 1° climatology, without Antarctica, with the mean height of ETOPO 2022 over the land of the point. The model gives its temperature at the resolution of the terrain at that height. The first value of the check is 3.65 K.
 
-ERA5 is under CC BY, and GPCP is under CC0. A script downloads each data set and reduces it to reference values on the coarse grid of the CI job. The repository holds the reference values and their attribution, not the data sets. Before the reference values of a data set go into the repository, its task makes sure that the license allows it.
+ERA5 is under CC BY, and GPCP is under CC0. A script downloads each data set and reduces it to one reference file for each grid of the quality setting. The repository holds the files of 32 and 64 cells on each face, with their attribution, and not the data sets. The script writes the files of 128 and 256 to `target/isotherm-data/reference`. A run of the checks uses the reference file and the last values of its own grid. Before the reference values of a data set go into the repository, its task makes sure that the license allows it.
 
-The check of each land cell shows an error over one region that the zonal means hide. Tier 1 has no winds, no humidity of its own, and no clouds, so the checks of the zonal mean and the seasonal range over land and of the Arctic sea ice in September hold from phase 3. Before phase 3, they must not get worse than their last value. The CI job of the Köppen score runs these checks too. A check fails if its result gets worse than its last value, or if it misses its first target. The first targets are a start. A later phase can make a target stricter, but not looser, and phase 7 makes each target stricter. `docs/isotherm/SCIENCE.md` gives the citation of each data set.
+The check of each land cell shows an error over one region that the zonal means hide. Tier 1 has no winds, no humidity of its own, and no clouds, so the checks of the zonal mean and the seasonal range over land and of the Arctic sea ice in September hold from phase 3. Before phase 3, they must not get worse than their last value. The CI job of the Köppen score runs these checks too. A check fails if its result gets worse than its last value, if it misses a first target that it met before, or if it misses the target of a phase that is done. The first targets are a start. A later phase can make a target stricter, but not looser, and phase 7 makes each target stricter. `docs/isotherm/SCIENCE.md` gives the citation of each data set.
+
+### Testing a change of the model
+
+A run of the checks with `--warm-start` starts from the last state of the same world at the same grid, so a run after a small change of the model takes about 3 to 5 years instead of about 15. The states are in `target/isotherm/warm`. Test a change of the model with these runs:
+
+- After each change, make a warm run at 128 on the GPU:
+
+  ```sh
+  DISPLAY=:99 cargo run --release -p isotherm-app -- --preset earth --grid 128 --engine gpu --run-years 30 --warm-start --score-observations --score-koppen
+  ```
+
+- After a group of changes, make the same run at 256:
+
+  ```sh
+  DISPLAY=:99 cargo run --release -p isotherm-app -- --preset earth --grid 256 --engine gpu --run-years 30 --warm-start --score-observations --score-koppen
+  ```
+
+- Before a PR, make cold runs at 128 and 256, without `--warm-start`, and the run of the CI job at 64:
+
+  ```sh
+  DISPLAY=:99 cargo run --release -p isotherm-app -- --preset earth --grid 128 --engine gpu --run-years 30 --score-observations --score-koppen
+  DISPLAY=:99 cargo run --release -p isotherm-app -- --preset earth --grid 256 --engine gpu --run-years 30 --score-observations --score-koppen
+  cargo run --release -p isotherm-app -- --preset earth --grid 64 --run-years 30 --score-observations --score-koppen
+  ```
+
+When a change improves a check, `ISOTHERM_UPDATE_LAST=1` writes the new last values of the grid of the run to `crates/isotherm-sim/data/observations/last-<grid>.txt`.
 
 ## Outputs
 
@@ -395,8 +421,8 @@ Headless commands run the same crates as the app, as in Vale:
 ```sh
 cargo run --release -p isotherm-app -- --project world.gpkg --run-years 30 --export-geojson koppen zones.geojson
 cargo run --release -p isotherm-app -- --project world.gpkg --run-years 30 --grid 64
-cargo run --release -p isotherm-app -- --preset earth --run-years 30 --score-observations
-cargo run --release -p isotherm-app -- --preset earth --run-years 30 --score-koppen
+cargo run --release -p isotherm-app -- --preset earth --grid 64 --run-years 30 --score-observations
+cargo run --release -p isotherm-app -- --preset earth --grid 64 --run-years 30 --score-koppen
 cargo run --release -p isotherm-app -- --layout pad --screenshot target/app/pad.png --size 1194x834
 ```
 

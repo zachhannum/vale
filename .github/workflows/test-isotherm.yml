@@ -91,8 +91,9 @@ jobs:
 
   earth:
     name: Check the Earth preset against observations
-    # The job fails if a check misses its first target or gets worse than its
-    # last value in crates/isotherm-sim/data/observations/last.txt.
+    # The job fails if a check or the Köppen score gets worse than its last
+    # value in crates/isotherm-sim/data/observations/last-64.txt, or if a
+    # check misses a first target that it met before.
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -111,7 +112,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Run the Earth preset and its checks
-        run: cargo run --release -p isotherm-app -- --preset earth --run-years 30 --score-observations
+        run: cargo run --release -p isotherm-app -- --preset earth --grid 64 --run-years 30 --score-observations --score-koppen
 
   gpu:
     name: Test the GPU tier of Isotherm

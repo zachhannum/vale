@@ -92,10 +92,10 @@ A run uses the energy balance of tier 1, the winds and the ocean currents, and t
 cargo run --release -p isotherm-app -- --project world.gpkg --run-years 10
 ```
 
-This command runs the Earth preset and prints its checks against observations. `scripts/isotherm-data/` has the scripts that make the terrain of the preset and the reference values:
+This command runs the Earth preset at the grid of the CI job and prints its checks against observations and its Köppen score. `scripts/isotherm-data/` has the scripts that make the terrain of the preset and the reference values. The section "Testing a change of the model" of `docs/isotherm/DESIGN.md` gives the runs at 128 and 256 on the GPU, and the warm start:
 
 ```sh
-cargo run --release -p isotherm-app -- --preset earth --run-years 30 --score-observations
+cargo run --release -p isotherm-app -- --preset earth --grid 64 --run-years 30 --score-observations --score-koppen
 ```
 
 ## Rules
