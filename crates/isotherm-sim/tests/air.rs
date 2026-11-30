@@ -362,6 +362,84 @@ mod zonal {
         }
     }
 
+    /// The zonal means of the Earth by month and band: the share of land
+    /// and the sea-level temperature, in K. `ISOTHERM_ZONAL_FORCING` names
+    /// the folder of `obs_zonal.txt` and `obs_tfit.txt`.
+    fn earth_forcing() -> Option<(Vec<[f64; BANDS]>, [f64; BANDS])> {
+        let dir = std::env::var("ISOTHERM_ZONAL_FORCING").ok()?;
+        let read = |name: &str| std::fs::read_to_string(format!("{dir}/{name}")).ok();
+        let (zonal, fit) = (read("obs_zonal.txt")?, read("obs_tfit.txt")?);
+        let mut land = [0.0; BANDS];
+        for line in zonal.lines().filter(|l| !l.starts_with('#')) {
+            let v: Vec<f64> = line
+                .split_whitespace()
+                .map(|x| x.parse().unwrap())
+                .collect();
+            land[v[0] as usize] += v[3] / 12.0;
+        }
+        let mut t = vec![[0.0; BANDS]; 12];
+        for line in fit.lines() {
+            let v: Vec<f64> = line
+                .split_whitespace()
+                .map(|x| x.parse().unwrap())
+                .collect();
+            t[v[1] as usize][v[0] as usize] = 273.15 + v[2];
+        }
+        Some((t, land))
+    }
+
+    /// Prints the yearly means of the fifth year of the Earth forcing, for
+    /// a comparison with the prototype of the zonal model.
+    #[test]
+    #[ignore = "manual"]
+    fn manual_zonal_means_of_the_earth_forcing() {
+        let Some((months, land)) = earth_forcing() else {
+            println!("Set ISOTHERM_ZONAL_FORCING.");
+            return;
+        };
+        let mut planet = earth(1.0);
+        let d: f64 = std::env::var("ISOTHERM_EDDY")
+            .ok()
+            .and_then(|x| x.parse().ok())
+            .unwrap_or(2.0e6);
+        planet.eddy_diffusivity = [d; 2];
+        let mut z = Zonal::new(&planet);
+        let years = 5;
+        let mut mean = [[0.0; 4]; BANDS];
+        for day in 0..360 * years {
+            let x = (day as f64 - 15.0).rem_euclid(360.0) / 30.0;
+            let (m0, w) = (x.floor() as usize % 12, x - x.floor());
+            let t: [f64; BANDS] =
+                std::array::from_fn(|k| (1.0 - w) * months[m0][k] + w * months[(m0 + 1) % 12][k]);
+            let f = ZonalForcing {
+                temperature_k: &t,
+                land: &land,
+            };
+            z.step(&f, 86_400.0);
+            if day >= 360 * (years - 1) {
+                let o = z.output();
+                for k in 0..BANDS {
+                    let v = [o.u2[k], o.v2[k], o.slp_pa[k] / 100.0, o.u1[k]];
+                    for i in 0..4 {
+                        mean[k][i] += v[i] / 360.0;
+                    }
+                }
+            }
+        }
+        println!("  lat     u2     v2    slp     u1");
+        for k in (0..BANDS).step_by(3) {
+            let m = mean[k];
+            println!(
+                "{:5.0} {:6.2} {:6.2} {:6.1} {:6.1}",
+                lat(k).to_degrees(),
+                m[0],
+                m[1],
+                m[2],
+                m[3]
+            );
+        }
+    }
+
     #[test]
     fn a_restored_state_gives_the_same_next_step() {
         let forcing = equinox();
