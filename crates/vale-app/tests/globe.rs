@@ -5013,14 +5013,14 @@ fn fracture_samples() -> Vec<vale_app::globe::brush::Sample> {
         .collect()
 }
 
-/// The lowest level near each place of `fracture_samples`, within 1 degree
-/// of longitude.
-fn trough_levels(h: &Harness<'static, AppState>) -> Vec<u16> {
+/// The lowest level near each place of `fracture_samples` moved to the
+/// longitude `lon`, within 1 degree of longitude.
+fn trough_levels(h: &Harness<'static, AppState>, lon: f64) -> Vec<u16> {
     let map = &h.state().globe.map;
     let places = (0..=28).map(|i| -10.0 + 0.5 * f64::from(i));
     places
         .map(|lat| {
-            let lons = (-20..=20).map(|k| 40.0 + 0.05 * f64::from(k));
+            let lons = (-20..=20).map(|k| lon + 0.05 * f64::from(k));
             lons.map(|lon| map.sample(lonlat_to_dir(lon, lat)))
                 .min()
                 .unwrap()
@@ -5055,7 +5055,7 @@ fn a_fracture_zone_across_a_held_ocean_ridge_deepens_the_ground_along_it() {
     let mut h = ridge_harness(7);
     pen_line(&mut h, |_| {});
     settle(&mut h);
-    let plain = trough_levels(&h);
+    let plain = band_levels(&h);
     drop(h);
 
     let mut h = ridge_harness(7);
@@ -5070,10 +5070,33 @@ fn a_fracture_zone_across_a_held_ocean_ridge_deepens_the_ground_along_it() {
     assert_eq!(globe.fracture_preview().len(), 1);
     assert!(canvas_image(&mut h).as_raw() != held.as_raw());
     settle(&mut h);
-    let along = trough_levels(&h);
-    // The trough of the transform fault follows the drawn line.
-    let sum = |levels: &[u16]| levels.iter().map(|&l| u64::from(l)).sum::<u64>();
-    assert!(sum(&along) < sum(&plain), "{along:?} {plain:?}");
+    let along = band_levels(&h);
+    // The trough of the transform fault follows the boundary that the drawn
+    // line snaps to, so it runs along the band near the line. A seeded
+    // fracture zone only crosses the band, so the band has more deep places
+    // with the drawn line. The trough breaks into pieces, so the count is of
+    // places, not a mean.
+    let deep = |levels: &[u16]| {
+        let mut sorted = levels.to_vec();
+        sorted.sort_unstable();
+        let median = sorted[sorted.len() / 2];
+        levels.iter().filter(|&&l| l + 2500 < median).count()
+    };
+    assert!(
+        deep(&along) > deep(&plain),
+        "{} {}",
+        deep(&along),
+        deep(&plain)
+    );
+}
+
+/// The levels of `trough_levels` in a band from 38 to 44 degrees of
+/// longitude around the line of `fracture_samples`.
+fn band_levels(h: &Harness<'static, AppState>) -> Vec<u16> {
+    [39.0, 41.0, 43.0]
+        .into_iter()
+        .flat_map(|lon| trough_levels(h, lon))
+        .collect()
 }
 
 #[test]
