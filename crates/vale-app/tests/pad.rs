@@ -23731,3 +23731,104 @@ fn the_scarp_mode_fits_on_the_smallest_ipad() {
         screenshot::save(&mut h, &format!("pad-scarp-{}", board.1));
     }
 }
+
+#[test]
+fn the_gouge_mode_is_in_the_terrain_cell_and_has_its_settings() {
+    let mut h = pad(BOARDS[0]);
+    tap(&mut h, "Brush settings");
+    choose_mode(&mut h, "Gouge");
+    let s = h.state();
+    assert_eq!(
+        (s.globe.tool, s.globe.brush.mode),
+        (Tool::Brush, Mode::Gouge)
+    );
+    assert_eq!(toggled(&h, TERRAIN), Some(true));
+    let brush = s.globe.brush;
+    assert_eq!((brush.gouge_depth_m, brush.gouge_width_km), (300.0, 5.0));
+    // The strip has Size and Depth.
+    assert!(control(&h, "Strip size").is_some());
+    assert!(control(&h, "Strip depth").is_some());
+    let label = vale_app::ui::pad::slider_label(Mode::Gouge, vale_app::strip::Slider::Strength);
+    assert_eq!(label, "Depth");
+    assert!(h.query_by_label(vale_app::ui::panels::GOUGE_HINT).is_some());
+    // The panel has the size, the hardness, the flow, the depth, the
+    // width, and the seed.
+    for row in [
+        "Brush size",
+        "Brush hardness",
+        "Brush flow",
+        "Brush strength",
+        "Brush width",
+        "Brush seed value",
+    ] {
+        assert!(control(&h, row).is_some(), "{row}");
+    }
+    for row in [
+        "Brush age",
+        "Brush density",
+        "Brush erosion",
+        "Brush steps value",
+        "Brush slide scars",
+        "Apply",
+    ] {
+        assert!(control(&h, row).is_none(), "{row}");
+    }
+    // A typed value past an end gives the end.
+    for (row, text, value) in [
+        ("Brush strength", "1", 10.0),
+        ("Brush strength", "90000", 3000.0),
+        ("Brush strength", "800", 800.0),
+        ("Brush width", "0", 0.5),
+        ("Brush width", "900", 100.0),
+        ("Brush width", "12", 12.0),
+    ] {
+        type_value(&mut h, row, text);
+        let brush = h.state().globe.brush;
+        let got = match row {
+            "Brush width" => brush.gouge_width_km,
+            _ => brush.gouge_depth_m,
+        };
+        assert!((got - value).abs() < 1e-6, "{row} {text}: {got}");
+    }
+    // The depth and the width do not change the other modes.
+    let defaults = BrushSettings::default();
+    let brush = h.state().globe.brush;
+    assert_eq!(brush.strength_m, defaults.strength_m);
+    assert_eq!(brush.scarp_drop_m, defaults.scarp_drop_m);
+    assert_eq!(brush.scarp_width_km, defaults.scarp_width_km);
+    // The seed stepper sets the seed of the world.
+    let seed = h.state().doc.project.world.seed;
+    step(&mut h, "Brush seed", true);
+    assert_eq!(h.state().doc.project.world.seed, seed + 1);
+    check_controls(&h, "the Gouge mode");
+    screenshot::save(&mut h, "pad-gouge");
+}
+
+#[test]
+fn the_gouge_mode_fits_on_the_smallest_ipad() {
+    for board in [(1133.0, 744.0), (1194.0, 834.0)] {
+        let mut h = pad(board);
+        open_group(&mut h, ModeGroup::Terrain);
+        let menu = h.state().pad.flyouts.rect.unwrap();
+        let screen = h.state().pad.rects.unwrap().screen;
+        assert!(screen.contains_rect(menu), "{menu:?}");
+        // The flyout scrolls to its last row.
+        let from = menu.center();
+        drag(&mut h, from, from - vec2(0.0, menu.height()), None);
+        let row = control(&h, "Gouge").unwrap();
+        assert!(menu.contains_rect(row), "{row:?}");
+        screenshot::save(&mut h, &format!("pad-gouge-modes-{}", board.1));
+        tap(&mut h, "Gouge");
+        assert_eq!(h.state().globe.brush.mode, Mode::Gouge);
+        tap(&mut h, "Brush settings");
+        let (_, panel) = h.state().pad.panels[0];
+        assert!(screen.contains_rect(panel), "{panel:?}");
+        for row in ["Brush strength", "Brush width", "Brush seed value"] {
+            let rect = control(&h, row).unwrap_or_else(|| panic!("no control `{row}`"));
+            assert!(panel.contains_rect(rect), "{row}: {rect:?} in {panel:?}");
+        }
+        let name = format!("{} high with the Gouge panel", board.1);
+        check_controls(&h, &name);
+        screenshot::save(&mut h, &format!("pad-gouge-{}", board.1));
+    }
+}

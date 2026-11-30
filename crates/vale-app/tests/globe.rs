@@ -4551,6 +4551,146 @@ fn a_scarp_stroke_gives_the_levels_of_the_cpu_stroke() {
     assert!(worst.unwrap() <= 2, "{worst:?}");
 }
 
+/// A harness in the gouge mode on the empty world. The hillshade shows
+/// the groove, which the colors of the deep floor do not show.
+fn gouge_harness(seed: u32) -> Harness<'static, AppState> {
+    let mut h = uplift_harness();
+    let id = brush_layer(&h);
+    set_hillshade(&mut h, id, true, 1.0);
+    let state = h.state_mut();
+    state.doc.project.world.seed = seed;
+    state.globe.brush.mode = Mode::Gouge;
+    h.run_steps(2);
+    h
+}
+
+#[test]
+fn the_brush_panel_has_the_gouge_mode_and_its_settings() {
+    use vale_app::ui::panels::{GOUGE, GOUGE_HINT};
+    let mut h = harness();
+    h.state_mut().globe.tool = Tool::Brush;
+    h.run_steps(2);
+    assert!(h.query_all_by_label(GOUGE_HINT).next().is_none());
+    h.get_by_label(GOUGE).click();
+    h.run_steps(2);
+    let brush = &h.state().globe.brush;
+    assert_eq!(brush.mode, Mode::Gouge);
+    assert_eq!((brush.gouge_depth_m, brush.gouge_width_km), (300.0, 5.0));
+    for name in [
+        GOUGE_HINT, "Radius", "Hardness", "Flow", "Depth", "Width", "Seed",
+    ] {
+        assert!(h.query_all_by_label(name).next().is_some(), "{name}");
+    }
+    for name in [
+        "Strength", "Height", "Drop", "Steps", "Age", "Erosion", "Apply", "Discard",
+    ] {
+        assert!(h.query_all_by_label(name).next().is_none(), "{name}");
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_gouge_shows_while_you_paint_and_one_undo_puts_back_the_ground() {
+    let _gpu = one_gpu_test();
+    let mut h = gouge_harness(7);
+    let before = all_levels(&h);
+    // The same part of a stroke with a ceiling below the ground, which
+    // changes nothing.
+    let brush = &mut h.state_mut().globe.brush;
+    (brush.ceiling_on, brush.ceiling_m) = (true, vale_terrain::DEFAULT_ELEV_MIN);
+    uplift_part(&mut h, 12);
+    let flat = canvas_with_pointer(&mut h);
+    assert!(uplift_stroke_end(&mut h) == before);
+    assert!(!h.state().globe.can_undo());
+    let before_image = canvas_image(&mut h);
+
+    // While the button is down, the groove shows.
+    h.state_mut().globe.brush.ceiling_on = false;
+    uplift_part(&mut h, 12);
+    assert!(h.state().globe.busy());
+    let part = canvas_with_pointer(&mut h);
+    let changed = part.pixels().zip(flat.pixels()).filter(|(a, b)| a != b);
+    let changed = changed.count();
+    assert!(changed > 100, "{changed}");
+    let after = uplift_stroke_end(&mut h);
+    let lowered = after.iter().zip(&before).filter(|(a, b)| a < b).count();
+    assert!(lowered > 100, "{lowered}");
+    // The levees raise the ground beside the groove.
+    let raised = after.iter().zip(&before).filter(|(a, b)| a > b).count();
+    assert!(raised > 10, "{raised}");
+    let after_image = canvas_image(&mut h);
+    assert!(after_image.as_raw() != before_image.as_raw());
+
+    // One undo step puts back the ground from before the stroke.
+    assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == before);
+    assert!(!h.state().globe.can_undo());
+    let image = canvas_image(&mut h);
+    assert!(image.as_raw() == before_image.as_raw(), "the render");
+    assert!(h.state_mut().globe.redo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == after);
+    assert!(
+        canvas_image(&mut h).as_raw() == after_image.as_raw(),
+        "the render"
+    );
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_gouge_stroke_gives_the_levels_of_the_cpu_stroke() {
+    use vale_app::globe::brush::Stroke;
+    use vale_terrain::{GougeStroke, Heightmap};
+    let _gpu = one_gpu_test();
+    let mut h = gouge_harness(7);
+    let brush = &mut h.state_mut().globe.brush;
+    (brush.gouge_depth_m, brush.gouge_width_km) = (800.0, 40.0);
+    let before = all_levels(&h);
+    let samples = ridge_samples_of(0.08);
+    h.state_mut().globe.pen_down();
+    for &sample in &samples {
+        let globe = &mut h.state_mut().globe;
+        globe.pen_sample(sample, std::time::Instant::now());
+        h.step();
+    }
+    h.state_mut().globe.pen_up();
+    h.step();
+    settle(&mut h);
+    let app = all_levels(&h);
+
+    // The same stroke on the CPU.
+    let globe = &h.state().globe;
+    let (brush, n) = (globe.brush, globe.map.face_size());
+    let mut stamps = Vec::new();
+    let mut stroke = Stroke::default();
+    for &sample in &samples {
+        stroke.add_sample(&brush, n, sample, |_| 0, &mut stamps);
+    }
+    stroke.finish(&brush, n, &mut stamps);
+    let spec = brush.gouge_spec(globe.world_km, globe.world_seed);
+    assert_eq!((spec.seed, spec.depth_m, spec.width_km), (7, 800.0, 40.0));
+    let mut cpu = Heightmap::new(n, globe.map.base());
+    let mut gouge = GougeStroke::new(spec, n, cpu.elevation());
+    cpu.begin_stroke();
+    for s in &stamps {
+        let plan = gouge.stamp(&cpu, s.center, s.radius, s.hardness, s.flow);
+        cpu.gouge(&plan);
+    }
+    cpu.end_stroke();
+
+    let texels = (0..6 * n * n).map(|i| (i / (n * n), i % n, i / n % n));
+    let cpu: Vec<u16> = texels
+        .map(|(face, x, y)| cpu.get(face, x as i64, y as i64))
+        .collect();
+    let lowered = cpu.iter().zip(&before).filter(|(a, b)| a < b).count();
+    assert!(lowered > 100, "{lowered}");
+    let raised = cpu.iter().zip(&before).filter(|(a, b)| a > b).count();
+    assert!(raised > 10, "{raised}");
+    let worst = app.iter().zip(&cpu).map(|(a, b)| a.abs_diff(*b)).max();
+    assert!(worst.unwrap() <= 2, "{worst:?}");
+}
+
 /// A harness in the abyssal hills mode on the empty world. The hillshade
 /// shows the hills, which are too low for the colors.
 fn abyssal_harness(seed: u32) -> Harness<'static, AppState> {
