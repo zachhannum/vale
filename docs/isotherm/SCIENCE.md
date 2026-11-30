@@ -267,7 +267,7 @@ Rough terrain thus has less snow cover than flat terrain with the same snow. The
 
 The precipitation `P` on land and on sea ice comes from the water cycle of tier 2. A cell keeps at most 1,000 kg/m² of snow, so that the state stays bounded. The section "Heat capacity" gives the growth and the melt of sea ice.
 
-With these values, the Earth preset gives a yearly mean of 14.9 °C and a pole-to-equator difference of 46.6 °C. North, Cahalan, and Coakley (1981) give 14.9 °C and 42 °C. On a wet belt of land along the equator, peaks of 4,000 m are free of snow, and peaks of 6,000 m are under snow all year. Rabatel et al. (2013) put the equilibrium line of tropical glaciers near 4,900 to 5,400 m.
+With these values, the Earth preset gives a yearly sea-level mean of 15.3 °C, a pole-to-equator difference of 39.7 °C, and an OLR of 238.2 W/m². North, Cahalan, and Coakley (1981) give 14.9 °C and 42 °C. On a belt of land along the equator, peaks of 5,000 m are free of snow and peaks of 6,000 m are under snow all year. Rabatel et al. (2013) put the equilibrium line of tropical glaciers near 4,900 to 5,400 m.
 
 The view shows the ice and snow cover at the resolution of the terrain. Snow and ice that come from a coarse field and then get interpolated gain no detail, so the fine cover comes from the fine temperature of the section "Lapse rate". A texel has the cover
 
@@ -455,22 +455,24 @@ Sources: Showman et al. (2013), Merlis and Schneider (2010), Pierrehumbert (2011
 
 ### Humidity and evaporation
 
-The air of each cell has the specific humidity `q`, in kg/kg. The column of the cell holds the water `C q`, in kg/m²:
+The air of each cell has the specific humidity `q`, in kg/kg. The column of air above a cell holds the water `C q`, in kg/m²:
 
 ```
-C = ρ_a H_q
+C = ρ_a H_q m(z)
 ρ_a = p_s / (R_d T_0)
 ```
 
-`H_q = 2,000 m` is the scale height of water vapor, which Hartmann (2016) gives as about 2 km. The density `ρ_a` of the air at the surface is the same in all cells, so the water of the air is conserved. On the Earth, `C q` is 24 kg/m² at `q = 0.01`.
+`H_q = 2,000 m` is the scale height of water vapor. Hartmann (2016) gives about 2 km. `ρ_a` is the density of the air at sea level, the same in all cells. `m(z)` is the share of the mass of the air above the mean height `z` of the cell, from the section "Snow, ice, and albedo feedback". A high cell thus holds less water above it. The column of a cell does not change in time, so the water of the air is conserved. On the Earth, `C q` is 24 kg/m² at sea level with `q = 0.01`.
 
 The winds carry the humidity, and the eddies mix it:
 
 ```
-C ∂q/∂t = −∇·(ρ_a H_t q u) + C ∇·(K ∇q) + E − P
+C ∂q/∂t = −∇·(ρ_a H_t m_e q u) + ∇·(ρ_a H_q m_e K ∇q) + E − P
 ```
 
-`u` is the surface wind of the step, and `H_t = 820 m` is the depth of the air that the surface wind moves. The return flow above that air carries less water, so `H_t` is less than `H_q`. `H_t` is tuned so that the runoff of the land of the Earth preset is not far above the runoff of the Earth. The flux form conserves the water, and the convergence of the wind brings water to a cell. `K` is the diffusivity of moist static energy of the section "Transport of moist static energy", the mean of the two hemispheres.
+`u` is the surface wind of the step. `H_t = 820 m` is the depth of the air that the surface wind moves. The return flow above that air carries less water, so `H_t` is less than `H_q`. `H_t` is tuned to the runoff of the land of the Earth preset. `m_e` is the smaller `m` of the two cells of an edge. Only the air above both cells crosses the edge, so a plateau takes less water from the low ground beside it. `K` is the diffusivity of moist static energy of the section "Transport of moist static energy", the mean of the two hemispheres.
+
+The transport is a first-order upwind step in flux form, so the water is conserved. The convergence of the wind brings water to a cell. The sub-steps keep the outflow of each cell in one sub-step at most half of its water, with the mean wind of the month before. A sub-step never takes more than the water of a cell.
 
 Over the open water of a sea cell, the evaporation follows the bulk formula:
 
@@ -478,25 +480,25 @@ Over the open water of a sea cell, the evaporation follows the bulk formula:
 E = ρ_a C_E f_h sqrt(|u|² + w_g²) (1 − a) (q_s(T) − q)
 ```
 
-`C_E = 1.3 × 10⁻³` is the bulk transfer coefficient of water vapor, near the values of Large and Pond (1982), and `w_g = 5 m/s` is the gust speed of the section "Ocean currents". `a` is the share of the cell under sea ice, and `T` is the temperature of the open water. `f_h` is the factor of the Humidity setting of the Air card: 0.5 for Drier, 1 for Earth-like, and 1.5 for Wetter. It multiplies `C_E`, so a wetter world evaporates more and rains more.
+`C_E = 1.3 × 10⁻³` is the bulk transfer coefficient of water vapor. DeCosmo et al. (1996) give a mean of 1.2 × 10⁻³ over the sea, with a spread of about 25 %. `w_g = 5 m/s` is the gust speed of the section "Ocean currents". `a` is the share of the cell under sea ice, and `T` is the temperature of the open water. `f_h` is the factor of the Humidity setting of the Air card: 0.5 for Drier, 1 for Earth-like, and 1.5 for Wetter. `f_h` multiplies `C_E`, so a wetter world evaporates more and rains more.
 
-The ground of a land cell evaporates with the latent heat flux of its energy balance, from the section "Energy balance of a cell":
+The ground of a land cell evaporates with the latent heat formula of tier 1, from the section "Energy balance of a cell":
 
 ```
 E = (k_g / c_p) f_h β β_W (q_s(T_g) − q)
 ```
 
-`k_g = ρ c_p C_H |U|` and `β` are the constants of the sensible heat and of the wetness of tier 1, and `β_W` is the wetness of the soil bucket of the section "Soil water and runoff". `T_g` is the temperature of the ground. The latent heat of the energy balance uses the same `β β_W`, with the fixed relative humidity of tier 1. The water of the ground thus agrees with its energy, and the moist static energy and the water vapor of the optical depth keep the fixed relative humidity of tier 1.
+`k_g = ρ c_p C_H |U|` is the exchange constant of tier 1, and `β` is the wetness of tier 1. `β_W` is the wetness of the soil bucket of the section "Soil water and runoff". `T_g` is the temperature of the ground. The energy balance of the ground uses the same `β β_W` in its latent heat, with the fixed relative humidity of tier 1. The water of the ground thus agrees with its energy. The moist static energy and the water vapor of the optical depth keep the fixed relative humidity of tier 1.
 
-The step takes the evaporation implicitly, so that a large `Δt` stays stable:
+The step takes the evaporation implicitly, so that a long step stays stable:
 
 ```
 q' = (q + Δt a_E q_s − Δt P / C) / (1 + Δt a_E)
 ```
 
-with `E = C a_E (q_s − q')`. Over land, `E` takes at most the water of the bucket and of the rain and the melt of the step. Negative `E` is dew.
+`a_E` is the factor of `q_s − q` in `E`, over `C`, so `E = C a_E (q_s − q')`. Over land, `E` takes at most the water of the bucket and the rain and the melt of the step. A negative `E` is dew.
 
-Sources: Manabe (1969), Large and Pond (1982), Hartmann (2016).
+Sources: Manabe (1969), DeCosmo et al. (1996), Hartmann (2016).
 
 ### Precipitation
 
@@ -508,25 +510,33 @@ P_sat = max(0, q − RH_P q_s(T_a)) (1 − exp(−Δt / τ_P)) C / Δt
 P_oro = max(0, c_oro ρ_a q u·∇z_s)
 ```
 
-`T_a` is the free air at the mean height of the cell, so high ground saturates sooner. `τ_P = 2 h` is the time scale of rain. A step of the Earth is about a day, so nearly all the water above `RH_P q_s` falls in one step. `RH_P = 0.81` is tuned so that the global mean precipitation of the Earth preset is near the 2.7 mm/day of GPCP (Adler et al. 2018). The Earth preset gives 2.6 mm/day.
+`T_a` is the free air at the mean height of the cell, so high ground saturates sooner. `τ_P = 2 h` is the time scale of rain. A step of the Earth is about a day, so nearly all the water above `RH_P q_s` falls in one step. `RH_P = 0.81` is tuned to the global mean precipitation of 2.7 mm/day of GPCP (Adler et al. 2018). The Earth preset gives 2.5 mm/day.
 
-`P_oro` is the upslope source of the linear theory of Smith and Barstad (2004), `C_w u·∇h`, with `C_w = ρ_ref q_s Γ_m / γ`. The model takes `Γ_m / γ = 1` and the humidity `q` of the column in place of `q_s`, so `c_oro = 1`. `z_s` is the mean height of the cells, and its gradient comes from the least-squares gradient of the grid. The model leaves out the delay of the fall of the water. The air that leaves the slope has lost its water, so a rain shadow forms on the far side.
+`P_oro` is the upslope source of the linear theory of Smith and Barstad (2004), `C_w u·∇h`, with `C_w = ρ_ref q_s Γ_m / γ`. The model takes `Γ_m / γ = 1` and the humidity `q` of the column in place of `q_s`, so `c_oro = 1`. `z_s` is the mean height of the cells. Its gradient is the least-squares gradient of the grid. The model leaves out the delay of the fall of the water. The air that leaves the slope has lost its water, so a rain shadow forms on the far side.
 
-The precipitation of a step comes from `q` at the start of the step, and the rain of a step takes at most the water of the column.
+The precipitation of a step comes from `q` at the start of the step. The rain of a step takes at most the water of the column.
 
 Sources: Smith and Barstad (2004), Roe (2005), Adler et al. (2018).
 
 ### Rain and snow
 
-The share of the precipitation that falls as snow is the share of the normal spread of the temperature of a step below `T_s = 1 °C`, as in the section "Snow, ice, and albedo feedback":
+The share of the precipitation that falls as snow is the share of the normal spread of the temperature below `T_s = 1 °C`, as in the section "Snow, ice, and albedo feedback":
 
 ```
 P_snow = P (1/2) erfc((T − T_s) / (√2 σ))
 ```
 
-On land, `T` is the surface air of each band of height, so each band gets its own snow. Over the sea, `T` is the surface air over the floes or over the open water. The rest falls as rain. Snow on land thus comes from the water cycle, so a dry plateau gets less snow than a wet slope.
+On land, `T` is the surface air of each band of height, so each band gets its own snow. Over the sea, `T` is the surface air over the floes or over the open water. The rest falls as rain. A dry plateau thus gets less snow than a wet slope.
 
-Source: Jennings et al. (2018).
+The water vapor decreases with height with the scale height `H_q`. A high band thus has less water above it than a low band. Each band of a land cell gets the share `s_k` of the precipitation of the cell:
+
+```
+s_k = exp(−Δz_k / H_q) / mean_j(exp(−Δz_j / H_q))
+```
+
+`Δz_k` is the height of band `k` above the mean height of the cell. The mean of `s_k` is 1, so the water of the cell is conserved. Roe (2005) describes the decrease of orographic precipitation above the height where the air loses its water. A wet peak of the tropics thus gets less snow than the low ground below it gets rain.
+
+Sources: Jennings et al. (2018), Roe (2005).
 
 ### Soil water and runoff
 
@@ -538,13 +548,13 @@ dW/dt = P_rain + M + S_spill − E
 R = max(0, W − W_fc) / Δt
 ```
 
-`M` is the melt of the snow of the bands, and `S_spill` is the snow above the most that a band keeps, 1,000 kg/m². `R` is the runoff, and the bucket keeps at most `W_fc`. A new run starts with half of the field capacity in each bucket, no plants, and air at the relative humidity of tier 1.
+`M` is the melt of the snow of the bands. `S_spill` is the snow above the most that a band keeps, 1,000 kg/m². `R` is the runoff, and the bucket keeps at most `W_fc`. A new run starts with half of the field capacity in each bucket, with no plants, and with air at the relative humidity of tier 1.
 
 Source: Manabe (1969).
 
 ### Vegetation
 
-Each land cell has a leaf area index `L` that follows its soil water and its temperature, and a canopy `L_c` that follows `L` over a year:
+Each land cell has a leaf area index `L`, which follows its soil water and its temperature. It also has a canopy `L_c`, which follows `L` over a year:
 
 ```
 L* = L_max g(T) β_W
@@ -553,22 +563,24 @@ L' = L + (L* − L) (1 − exp(−Δt / τ_L))
 L_c' = L_c + (L' − L_c) (1 − exp(−Δt / τ_c))
 ```
 
-`g` is the temperature part of the growing season index of Jolly, Nemani, and Running (2005), a ramp from `T_min = −2 °C` to `T_max = 5 °C`. Jolly et al. take the daily minimum temperature, and the model takes the mean surface air temperature of the step. The model leaves out the parts of the photoperiod and of the vapor pressure deficit. `L_max = 6` is within the leaf area of the forest biomes of Asner, Scurlock, and Hicke (2003). `τ_L = 21 days` and `τ_c = 365 days`. The vegetation cover is the share of the ground under leaves, from the extinction of light in the canopy of Monsi and Saeki (1953):
+`g` is the temperature part of the growing season index of Jolly, Nemani, and Running (2005). It is a ramp from `T_min = −2 °C` to `T_max = 5 °C`. Jolly et al. use the daily minimum temperature, and the model uses the mean surface air temperature of the step. The model leaves out the parts of the index for the length of the day and for the dryness of the air. `L_max = 6` is the largest leaf area index of the trees of BATS (Dickinson et al. 1993, Table 2, p. 21). `τ_L = 21 days`, and `τ_c = 365 days`.
+
+The vegetation cover is the share of the ground under leaves. It comes from the extinction of light in a canopy of Monsi and Saeki (1953):
 
 ```
 f_veg = 1 − exp(−0.5 L)
 ```
 
-Trees hide the snow. The snow of a land cell lies under the canopy, with the sky view factor of ECHAM5 as Räisänen et al. (2014) give it:
+Trees hide the snow. The snow of a land cell lies under the canopy, with the sky view factor of ECHAM5 that Räisänen et al. (2014) give:
 
 ```
 α_snow,b' = SVF α_snow,b + (1 − SVF) α_can,b
 SVF = exp(−L_c)
 ```
 
-`α_can` is 0.05 in the visible band and 0.23 in the near-infrared band, the albedo of the evergreen needleleaf trees of BATS (Dickinson et al. 1993). The canopy keeps its branches in winter, so it uses `L_c` and not `L`. The albedo of snow-free land does not change.
+`α_can` is 0.05 in the visible band and 0.23 in the near-infrared band. These are the albedos of the evergreen needleleaf trees of BATS (Dickinson et al. 1993, Table 2, p. 21). The canopy keeps its branches in winter, so the snow uses `L_c` and not `L`. The albedo of snow-free land does not change.
 
-Sources: Monsi and Saeki (1953), Dickinson et al. (1993), Asner, Scurlock, and Hicke (2003), Jolly, Nemani, and Running (2005), Räisänen et al. (2014).
+Sources: Monsi and Saeki (1953), Dickinson et al. (1993), Jolly, Nemani, and Running (2005), Räisänen et al. (2014).
 
 ### Ocean currents
 
@@ -618,30 +630,30 @@ w = u·∇z_s − H_bl ∇·u
 c_conv = clamp(0.245 + 0.125 ln P, 0, 0.8)
 ```
 
-`RH = q / q_s(T_a)` is the relative humidity of the column. `w` is the vertical speed at the top of the boundary layer, from the climb of the wind over the slope and the convergence of the wind in the boundary layer of depth `H_bl = 1.5 km`. `P` is the precipitation of the step in mm/day, and `c_conv` is the convective cloud of Slingo. Rain keeps the relative humidity of the column below `RH_P`, so `RH_c0 = 0.25` is lower than the critical humidity of a layer of Slingo, and it is tuned to a cloud cover near the 0.66 of ERA5. The Earth preset gives a mean cloud cover of 0.59.
+`RH = q / q_s(T_a)` is the relative humidity of the column. `w` is the vertical speed at the top of the boundary layer. It comes from the climb of the wind over the slope and from the convergence of the wind in the boundary layer, of depth `H_bl = 1.5 km`. `P` is the precipitation of the step in mm/day, and `c_conv` is the convective cloud of Slingo. Rain keeps the relative humidity of the column below `RH_P`. `RH_c0 = 0.25` is thus lower than the critical humidity of a layer of Slingo. It is tuned to a cloud cover near the 0.66 of ERA5. The Earth preset gives a mean cloud cover of 0.59.
 
 The clouds change the reflection of the air and the optical depth at each step:
 
 ```
-R = R_clear + (R_0 − R_clear) c / c_0
+R = m(z) R_clear + (R_0 − R_clear) c / c_0
 τ = τ_tier1 + Δτ_c (c − c_0)
 ```
 
-`R_0 = 0.264` is the reflection at the cloud cover `c_0 = 0.6`, `R_clear = 0.107` is the reflection of clear air, and `Δτ_c = 0.59`. The reflection follows the mass of the air above the cell, as in the section "Snow, ice, and albedo feedback". The clear and cloudy values are tuned to the checks of the Earth preset. From a clear sky to the cloud cover `c_0`, the longwave cloud effect is about 110 W/m² × `Δτ_c c_0`, or 40 W/m², and the shortwave cloud effect is about −50 W/m². CERES gives about 28 W/m² and −47 W/m² (Loeb et al. 2018). The window of the surface infrared does not change with the clouds.
+`R_0 = 0.264` is the reflection at sea level at the cloud cover `c_0 = 0.6`. `R_clear = 0.107` is the reflection of clear air at sea level, and `Δτ_c = 0.59`. Clear air reflects in proportion to its mass `m(z)` above the cell, as in the section "Snow, ice, and albedo feedback". The clouds of a cell are above its ground, so their part of `R` does not follow `m(z)`. The clear and cloudy values are tuned to the checks of the Earth preset. From a clear sky to the cloud cover `c_0`, the longwave cloud effect is about 110 W/m² × `Δτ_c c_0`, or 40 W/m². The shortwave cloud effect is about −50 W/m². CERES gives about 28 W/m² and −47 W/m² (Loeb et al. 2018). The window of the surface infrared does not change with the clouds.
 
 Sources: Slingo (1987), Donohoe and Battisti (2011), Loeb et al. (2018).
 
 ### Rivers
 
-The runoff of the model flows down the flow network of `vale-terrain`. The flow network has the resolution of the terrain, with at most 512 cells on each face, and its sea is below the sea level of the world. Each cell of the flow network takes the runoff of the model cell that holds its center, over its share of the area of that cell. The flow of a cell is its own water plus the flow of the cells that drain into it, and at least 0, in m³/s.
+The runoff of the model flows down the flow network of `vale-terrain`. The flow network has the resolution of the terrain, with at most 512 cells on each face. Its sea is below the sea level of the world. Each cell of the flow network takes the runoff of the model cell that holds its center, over its share of the area of that cell. The flow of a cell, in m³/s, is its own water plus the flow of the cells that drain into it, and at least 0.
 
-A cell of the depression mask, a pit that the flood of the flow network fills, holds a lake. It loses the evaporation of open water:
+A cell of the depression mask holds a lake. A depression is a pit that the flood of the flow network fills. Its lake loses the evaporation of open water, from the monthly means of the temperature, the humidity, and the wind:
 
 ```
 E_lake = ρ_a C_E f_h sqrt(|u|² + w_g²) (q_s(T) − q)
 ```
 
-from the monthly means of the temperature, the humidity, and the wind. A basin that loses more than its inflow ends its rivers there. The app gets the rivers from the monthly runoff, so the world file does not keep them. The width of a river follows its discharge.
+A basin that loses more than its inflow ends its rivers there. The app gets the rivers from the monthly runoff, so the world file does not keep them. The width of a river follows its discharge.
 
 ### Derived values
 
@@ -651,11 +663,11 @@ The app derives these values from the monthly means:
 | --- | --- | --- |
 | Relative humidity | `q / q_s(T)` | Bolton (1980) for `q_s` |
 | Dew point | `T_d = 243.5 x / (17.67 − x)` °C, with `x = ln(e / 611.2 Pa)` and `e = q p_s / 0.622` | The inverse of the saturation pressure of Bolton (1980) |
-| Wet-bulb temperature | The fit of Stull (2011), Eq. 1, in °C and % | Stull (2011) |
+| Wet-bulb temperature | The fit of Stull (2011), in °C and % | Stull (2011) |
 | Potential evapotranspiration | `16 (L / 12) (N / 30) (10 T / I)^a` mm for each month, and `−415.85 + 32.24 T − 0.43 T²` above 26.5 °C | Thornthwaite (1948), Willmott, Rowe, and Mintz (1985) |
 | Aridity index | The yearly precipitation over the yearly potential evapotranspiration | UNEP (1992) |
 
-`L` is the hours of daylight, `N` is the days of the month, `I` is the heat index of the year, and `a` is the cubic of `I` of Thornthwaite. The fit of Stull holds from 5 % to 99 % and from −20 °C to 50 °C.
+`L` is the hours of daylight, and `N` is the days of the month. `I` is the heat index of the year, and `a` is the cubic function of `I` of Thornthwaite. The fit of Stull holds from 5 % to 99 % of relative humidity and from −20 °C to 50 °C.
 
 ### Constants of the water cycle
 
@@ -663,7 +675,7 @@ The app derives these values from the monthly means:
 | --- | --- | --- |
 | `H_q` | 2,000 m | Hartmann (2016) |
 | `H_t` | 820 m | Tuned to the runoff and the precipitation of the Earth preset |
-| `C_E`, `w_g` | 1.3 × 10⁻³, 5 m/s | Near Large and Pond (1982), and the gust speed of "Ocean currents" |
+| `C_E`, `w_g` | 1.3 × 10⁻³, 5 m/s | Within the spread of DeCosmo et al. (1996), and the gust speed of "Ocean currents" |
 | `f_h` | 0.5, 1, 1.5 | The Humidity setting |
 | `W_fc`, share of `W_fc` for a wet soil | 150 kg/m², 0.75 | Manabe (1969) |
 | `τ_P` | 2 h | Shorter than a step, so the excess falls in one step |
@@ -675,12 +687,12 @@ The app derives these values from the monthly means:
 | `c_conv` | `0.245 + 0.125 ln P`, at most 0.8 | Slingo (1987) |
 | `c_0`, `R_clear`, `Δτ_c` | 0.6, 0.107, 0.59 | Tuned to the checks of the Earth preset |
 | `T_min`, `T_max` | −2 °C, 5 °C | Jolly, Nemani, and Running (2005) |
-| `L_max` | 6 | Asner, Scurlock, and Hicke (2003) |
+| `L_max` | 6 | The trees of BATS, Dickinson et al. (1993), Table 2, p. 21 |
 | `τ_L`, `τ_c` | 21 days, 365 days | Tuned to the season of the leaves |
 | Extinction of light in leaves | 0.5 | Monsi and Saeki (1953) |
-| `α_can` | 0.05, 0.23 | Evergreen needleleaf trees of BATS, Dickinson et al. (1993) |
+| `α_can` | 0.05, 0.23 | Evergreen needleleaf trees of BATS, Dickinson et al. (1993), Table 2, p. 21 |
 
-`R_0`, `β`, `H_t`, `RH_P`, `RH_c0`, `R_clear`, and `Δτ_c` were tuned together, by a search of about 300 runs, against the checks of the Earth preset. The Earth preset gives a global mean precipitation of 2.6 mm/day and a mean cloud cover of 0.59.
+`R_0`, `β`, `H_t`, `RH_P`, `RH_c0`, `R_clear`, and `Δτ_c` were tuned together, by a search of about 300 runs, against the checks of the Earth preset. The Earth preset gives a global mean precipitation of 2.5 mm/day and a mean cloud cover of 0.59.
 
 ### Köppen-Geiger classes
 
@@ -804,8 +816,6 @@ Allen, R. G., Pereira, L. S., Raes, D., & Smith, M. (1998). Crop evapotranspirat
 
 Armour, K. C., Siler, N., Donohoe, A., & Roe, G. H. (2019). Meridional atmospheric heat transport constrained by energetics and mediated by large-scale diffusion. Journal of Climate, 32(12), 3655–3680. https://doi.org/10.1175/JCLI-D-18-0563.1. The model uses the revised manuscript of January 2019: https://eartharxiv.org/repository/object/1237/download/2843/
 
-Asner, G. P., Scurlock, J. M. O., & Hicke, J. A. (2003). Global synthesis of leaf area index observations: implications for ecological and remote sensing studies. Global Ecology and Biogeography, 12(3), 191–205. https://doi.org/10.1046/j.1466-822X.2003.00026.x
-
 Barth, T. J., & Jespersen, D. C. (1989). The design and application of upwind schemes on unstructured meshes. AIAA Paper 89-0366. https://doi.org/10.2514/6.1989-366
 
 Beck, H. E., McVicar, T. R., Vergopolan, N., Berg, A., Lutsko, N. J., Dufour, A., Zeng, Z., Jiang, X., van Dijk, A. I. J. M., & Miralles, D. G. (2023). High-resolution (1 km) Köppen-Geiger maps for 1901–2099 based on constrained CMIP6 projections. Scientific Data, 10, 724. https://doi.org/10.1038/s41597-023-02549-6
@@ -825,6 +835,8 @@ Budyko, M. I. (1969). The effect of solar radiation variations on the climate of
 Calov, R., & Greve, R. (2005). A semi-analytical solution for the positive degree-day model with stochastic temperature variations. Journal of Glaciology, 51(172), 173–175. https://doi.org/10.3189/172756505781829601
 
 Copernicus Climate Change Service. (2019). ERA5 monthly averaged data on single levels from 1940 to present. Copernicus Climate Change Service (C3S) Climate Data Store (CDS). https://doi.org/10.24381/cds.f17050d7
+
+DeCosmo, J., Katsaros, K. B., Smith, S. D., Anderson, R. J., Oost, W. A., Bumke, K., & Chadwick, H. (1996). Air-sea exchange of water vapor and sensible heat: The Humidity Exchange Over the Sea (HEXOS) results. Journal of Geophysical Research: Oceans, 101(C5), 12001–12016. https://doi.org/10.1029/95JC03796
 
 Dickinson, R. E., Henderson-Sellers, A., & Kennedy, P. J. (1993). Biosphere-Atmosphere Transfer Scheme (BATS) Version 1e as coupled to the NCAR Community Climate Model (NCAR Technical Note NCAR/TN-387+STR). https://doi.org/10.5065/D67W6959
 
@@ -877,8 +889,6 @@ Kopparapu, R. K., Ramirez, R., Kasting, J. F., Eymet, V., Robinson, T. D., Mahad
 Kopparapu, R. K., Ramirez, R. M., SchottelKotte, J., Kasting, J. F., Domagal-Goldman, S., & Eymet, V. (2014). Habitable zones around main-sequence stars: Dependence on planetary mass. The Astrophysical Journal Letters, 787(2), L29. https://doi.org/10.1088/2041-8205/787/2/l29
 
 Large, W. G., & Pond, S. (1981). Open ocean momentum flux measurements in moderate to strong winds. Journal of Physical Oceanography, 11(3), 324–336. https://doi.org/10.1175/1520-0485(1981)011<0324:OOMFMI>2.0.CO;2
-
-Large, W. G., & Pond, S. (1982). Sensible and latent heat flux measurements over the ocean. Journal of Physical Oceanography, 12(5), 464–482. https://doi.org/10.1175/1520-0485(1982)012<0464:SALHFM>2.0.CO;2
 
 Laurindo, L. C., Mariano, A. J., & Lumpkin, R. (2017). An improved near-surface velocity climatology for the global ocean from drifter observations. Deep-Sea Research Part I: Oceanographic Research Papers, 124, 73–92. https://doi.org/10.1016/j.dsr.2017.04.009
 
