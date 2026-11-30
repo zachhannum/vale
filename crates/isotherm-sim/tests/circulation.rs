@@ -374,7 +374,12 @@ fn a_world_file_without_the_air_restores_and_runs() {
     let mut b = Model::restore(&world, state).unwrap();
     b.run(10);
     assert!(b.air().is_healthy());
-    assert!(b.air().wind().iter().all(|w| w.iter().all(|x| x.is_finite())));
+    assert!(
+        b.air()
+            .wind()
+            .iter()
+            .all(|w| w.iter().all(|x| x.is_finite()))
+    );
     // A state of the wrong size is a state that the model does not know.
     let mut state = a.snapshot();
     state.air.pop();
