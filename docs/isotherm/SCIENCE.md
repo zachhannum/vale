@@ -145,7 +145,7 @@ The ground and the air exchange heat by the bulk formula of the surface layer, a
 F = ρ c_p C_H |U| (T_g − T_a) + ρ L_v C_H |U| β (q_s(T_g) − RH q_s(T_a)) + F_lw
 ```
 
-This is Eq. 3.15 of the documentation of the IFS of ECMWF (2021), p. 38, with neutral coefficients. Tier 1 has no winds and no water cycle, so `ρ c_p C_H |U| = 13.7 W/(m² K)` and the wetness `β = 0.21` are tuned to the checks of the Earth preset. Over water and ice, `β = 1`. The latent heat goes into the air of the same cell.
+This is Eq. 3.15 of the documentation of the IFS of ECMWF (2021), p. 38, with neutral coefficients. Tier 1 has no winds and no water cycle, so `ρ c_p C_H |U| = 13.7 W/(m² K)` and the wetness `β = 0.18` are tuned to the checks of the Earth preset. Over water and ice, `β = 1`. The latent heat goes into the air of the same cell.
 
 Sea ice covers a share `A` of a sea cell, with a mean thickness `h`. The floes have the thickness `h / A`. Their surface has no heat capacity, as in a zero-layer model of sea ice. It takes its share of the light, the heat that the ice conducts from the water at the freezing point `T_f`, and the flux `F` to the air.
 
@@ -163,7 +163,7 @@ dA/dt = (f_0 / h_0) (1 − A)   when new ice forms in the open water
 dA/dt = (A / 2h) dh/dt        when the ice melts
 ```
 
-`f_0 (1 − A)` is the growth of new ice in the open water. `h_0 = 1.33 m` and the largest share `A_max = 0.89` are tuned to the sea-ice extent of the checks. Hibler and Ackley use `h_0 = 1.0 m` for the Weddell Sea and give 0.5 m for the Arctic. The ice extent counts the cells with `A ≥ 0.15`.
+`f_0 (1 − A)` is the growth of new ice in the open water. `h_0 = 1.48 m` and the largest share `A_max = 0.89` are tuned to the sea-ice extent of the checks. Hibler and Ackley use `h_0 = 1.0 m` for the Weddell Sea and give 0.5 m for the Arctic. The ice extent counts the cells with `A ≥ 0.15`.
 
 Snow falls on the floes as on land. It covers a share `h_s / (h_s + 0.02 m)` of the floes, Eq. 34 of Briegleb et al. (2004), p. 20. The snow has a density of 330 kg/m³ and a conductivity of 0.31 W/(m K), and the ice has a conductivity of 2.0 W/(m K), from the list of constants of Briegleb et al., p. 65.
 
@@ -225,13 +225,21 @@ The albedo at the top of the atmosphere in each band comes from the single-layer
 α_b = R + α_s,b (1 − R − A)² / (1 − α_s,b R)
 ```
 
-The section "Star spectrum and two bands" weights the two bands. A cell takes `α = α_open + (α_cover − α_open) f`, with `f` the share of the cell under snow or sea ice. The albedo of the floes mixes the ice and its snow in the same way. `R` and `A` are the same in both bands and in each cell.
+The section "Star spectrum and two bands" weights the two bands. A cell takes `α = α_open + (α_cover − α_open) f`, with `f` the share of the cell under snow or sea ice. The albedo of the floes mixes the ice and its snow in the same way. `R` and `A` are the same in both bands.
 
 The same single layer splits the light that a cell absorbs between the surface and the air. The surface absorbs `S (1 − R − A)(1 − α_s) / (1 − α_s R)` in each band, and the air absorbs the rest. The two parts add up to `S (1 − α_b)`.
 
-`R = 0.253` and `A = 0.25` are tuned to the Earth preset. Donohoe and Battisti give `R = 0.277` from ERBE, with a planetary albedo of 0.313, and an absorption of about 25 % in the tropics and 15 % at high latitudes. The section "Gray atmosphere" sets the OLR of the Earth to 239 W/m², and that balance needs a planetary albedo near 0.30, so `R` is lower than their value. The equation is Eq. 4 on p. 7 of the revised manuscript of the authors of 12 November 2010, and the values are in its Table 1.
+The equation is Eq. 1 of Donohoe and Battisti, p. 4404, and the first term `R` is the atmospheric part of the planetary albedo, their Eq. 4 on p. 4405. `R_0 = 0.253` and `A_0 = 0.25` at sea level are tuned to the Earth preset. Donohoe and Battisti give a global atmospheric part of 0.262 from CERES, with a planetary albedo of 0.298, in their Table 2 on p. 4406. They give an absorption of about 25 % for each pass in the tropics and about 15 % at high latitudes, with still smaller values over the highest topography, on p. 4405.
 
-`R`, `A`, and `τ` do not follow the thinner air above high terrain. Each cell has the same `R` and `A`, and `τ` uses the surface pressure of the planet, not the pressure at the height of the cell. Donohoe and Battisti report that the atmosphere absorbs less sunlight over the highest topography, but the model does not use it. The ground temperature of the section "Energy balance of a cell" gives the warmth of the air above a high plateau.
+The air reflects and absorbs in proportion to its mass above the ground, so the ground of a high cell gets more of the light:
+
+```
+R = R_0 m(z)
+A = A_0 m(z)
+m(z) = (1 − Γ z / T_0)^(g / (R_d Γ))
+```
+
+`m(z)` is the share of the mass of the air above the mean height `z` of the land of the cell, from the pressure of the troposphere of the standard atmosphere, Eq. 1.17 of Stull (2017), p. 12, with `T_0 = 288.15 K` and the gas constant of dry air `R_d = 287.053 J/(kg K)`. On the Earth, `m` is 0.53 at 5,000 m. A sea cell has `m = 1`. Donohoe and Battisti find that the absorption follows the water vapor of the column, with a spatial correlation of 0.92, on p. 4405. The water vapor and the clouds are mostly in the low air, so a share of the mass is the simplest measure of the air that a high cell does not have. The optical depth `τ` uses the surface pressure of the planet, not the pressure at the height of the cell.
 
 Snow on land is a mass `S` of water, in kg/m². The temperature of a step has a normal spread with the standard deviation `σ = 4.5 K` about its mean `T`, as in the degree-day model of Reeh (1991). The share of the precipitation that falls as snow is the share of that spread below `T_s = 1 °C`, the mean threshold of the Northern Hemisphere of Jennings et al. (2018), p. 1. `σ = 4.5 K` is tuned to the snow line of the belt of land along the equator. The melt follows the positive degree days of the spread, in the closed form of Calov and Greve (2005):
 
@@ -243,7 +251,13 @@ M = DDF_snow PDD
 
 `T` is in °C here, the surface air temperature of the band of height, and `PDD` is in K for each day. `DDF_snow = 3 mm` of water for each K and each day, from Reeh (1991). Braithwaite (1995) gives 2.9 to 3.7 mm from a model of the energy balance, and Hock (2003) gives 2.5 to 5.7 mm for most sites. The melt takes its latent heat from the ground. `erfc` uses the approximation 7.1.26 of Abramowitz and Stegun (1964).
 
-The land of each cell has four bands of height, each a quarter of its land texels, from the lowest to the highest. Each band has its own snow. Its temperature is the surface air temperature of the cell, less `Γ` times the height of the band above the mean height of the cell. A peak thus reaches into the free air above the warm air of a plateau. The snow cover of a cell is the mean of the snow cover of its bands. The snow cover of a band comes from the formula of Roesch et al. (2001) for the coarse cells of a climate model, with `S` in kg/m² and the standard deviation `σ_z` of the heights of the land in the band, in m:
+The land of each cell has four bands of height, each a quarter of its land texels, from the lowest to the highest. Each band has its own snow. The ground warms or cools the air in a layer of depth `z_s` above it. A band above the mean height of its cell reaches out of that layer, and a band at or below the mean height stays in it:
+
+```
+T_band = T_a − Γ Δz + (T_2m − T_a) exp(−max(Δz, 0) / z_s)
+```
+
+`T_a` and `T_2m` are the free air and the surface air of the cell at its mean height, and `Δz` is the height of the band above the mean height. A plateau fills the bands near the mean height of its cells, so its air takes the warmth of its ground. An isolated peak is high above the mean height of its cell, so its air stays near the free air. Stull (2017), p. 690, gives a depth of 200 m to 4 km for the boundary layer, the air that feels the direct effects of the surface. `z_s = 1,000 m` is tuned to the checks of the Earth preset. The project found no published source for the form of the exponential decrease. The snow cover of a cell is the mean of the snow cover of its bands. The snow cover of a band comes from the formula of Roesch et al. (2001) for the coarse cells of a climate model, with `S` in kg/m² and the standard deviation `σ_z` of the heights of the land in the band, in m:
 
 ```
 f = 0.95 tanh(0.1 S) √(S / (S + 0.15 σ_z))
@@ -251,9 +265,9 @@ f = 0.95 tanh(0.1 S) √(S / (S + 0.15 σ_z))
 
 Rough terrain thus has less snow cover than flat terrain with the same snow. The formula is Eq. 4 of Essery (2006), p. 132, with `S` in kg/m². Räisänen et al. (2014), Eq. 3, p. 3039, give the same formula with the snow in m of water and a small number `ε` in the denominator, with no value. The model has no `ε`, because a cell with no snow has no snow cover. The model has no vegetation, so trees do not hide the snow.
 
-Tier 1 has no water cycle. The precipitation `P` is 0.45 mm of water each day on all land and on sea ice. It is tuned to the snow line of the peaks of the belt of land along the equator. The climatology of Beck et al. (2023) gives 1.0 mm each day over land in the months below 1 °C, without Antarctica. Tier 2 replaces `P` with the precipitation of the water cycle. A cell keeps at most 1,000 kg/m² of snow, so that the state stays bounded. The section "Heat capacity" gives the growth and the melt of sea ice.
+Tier 1 has no water cycle. The precipitation `P` is 0.5 mm of water each day on all land and on sea ice. It is tuned to the snow line of the peaks of the belt of land along the equator. The climatology of Beck et al. (2023) gives 1.0 mm each day over land in the months below 1 °C, without Antarctica. Tier 2 replaces `P` with the precipitation of the water cycle. A cell keeps at most 1,000 kg/m² of snow, so that the state stays bounded. The section "Heat capacity" gives the growth and the melt of sea ice.
 
-With these values, the Earth preset gives a yearly sea-level mean of 16.0 °C, a pole-to-equator difference of 41.5 °C, and an OLR of 240.2 W/m². North, Cahalan, and Coakley (1981) give 14.9 °C and 42 °C. On a belt of land along the equator, peaks of 5,000 m are free of snow and peaks of 6,000 m are under snow all year. Rabatel et al. (2013) put the equilibrium line of tropical glaciers near 4,900 to 5,400 m.
+With these values, the Earth preset gives a yearly sea-level mean of 16.2 °C, a pole-to-equator difference of 41.6 °C, and an OLR of 240.4 W/m². North, Cahalan, and Coakley (1981) give 14.9 °C and 42 °C. On a belt of land along the equator, peaks of 5,000 m are free of snow and peaks of 6,000 m are under snow all year. Rabatel et al. (2013) put the equilibrium line of tropical glaciers near 4,900 to 5,400 m.
 
 The view shows the ice and snow cover at the resolution of the terrain. Snow and ice that come from a coarse field and then get interpolated gain no detail, so the fine cover comes from the fine temperature of the section "Lapse rate". A texel has the cover
 
@@ -265,7 +279,7 @@ with `T(x)` its fine temperature and `ΔT = 2 K`. A cell with partial cover has 
 
 A texel takes the estimate `T*(x)` from the B-spline over the cells with partial cover, among the cells of its kind. Each cell with no cover or full cover takes that estimate within its bound, and the B-spline over all these cells gives `T*(x)`. If no cell with partial cover is near, the texel takes the B-spline of the covers of the cells, 0 or 1. A peak in cells with no cover thus has no cover, and an island in the sea takes the cover of the sea. The cover of a cell goes to its coldest texels: the snow of a land cell to its peaks, and the sea ice of a sea cell to its cold side. The mean of the fine cover over a cell agrees with the cover of the cell within a few hundredths. The project found no published source for this rule.
 
-Sources: Budyko (1969), Spiegel, Menou, and Scharf (2008), Donohoe and Battisti (2011), Reeh (1991), Calov and Greve (2005), Essery (2006), Räisänen et al. (2014), Séférian et al. (2018), Briegleb et al. (2004).
+Sources: Budyko (1969), Spiegel, Menou, and Scharf (2008), Donohoe and Battisti (2011), Stull (2017), Reeh (1991), Calov and Greve (2005), Essery (2006), Räisänen et al. (2014), Séférian et al. (2018), Briegleb et al. (2004).
 
 ### Lapse rate
 
@@ -276,7 +290,7 @@ T_a(z) = T − Γ z
 Γ_dry = g / c_p
 ```
 
-`Γ` is between the moist lapse rate and `Γ_dry`. It is 6.5 K per km in the Earth preset, the lapse rate of the troposphere in the standard atmosphere (Stull 2017, p. 13), and it scales with `g` on other planets. The outgoing infrared of a cell comes from `T_a(z)`.
+`Γ` is between the moist lapse rate and `Γ_dry`. It is 6.5 K per km in the Earth preset, the lapse rate of the troposphere in the standard atmosphere (Stull 2017, p. 12), and it scales with `g` on other planets. The outgoing infrared of a cell comes from `T_a(z)`.
 
 The surface air temperature, 2 m above the ground, is between the ground and the air, from the logarithmic profile of the surface layer:
 
@@ -285,7 +299,7 @@ T_2m = T_g + w (T_a − T_g)
 w = ln((z_2 + z_0m) / z_0h) / ln((z_n + z_0m) / z_0h)
 ```
 
-This is Eq. 3.88 of ECMWF (2021), p. 51, with a neutral profile. `z_2` is 2 m, and `z_n` is the height of the air. Tier 1 has no roughness lengths, so `w = 0.43` is tuned to the checks of the Earth preset. Over sea ice, the floes and the open water each give a surface air temperature, weighted by their shares. A high plateau absorbs sunlight on its ground, so its ground and its surface air are warmer than the free air at the same height.
+This is Eq. 3.88 of ECMWF (2021), p. 51, with a neutral profile. `z_2` is 2 m, and `z_n` is the height of the air. Tier 1 has no roughness lengths, so `w = 0.55` is tuned to the checks of the Earth preset. Over sea ice, the floes and the open water each give a surface air temperature, weighted by their shares. A high plateau absorbs sunlight on its ground, so its ground and its surface air are warmer than the free air at the same height.
 
 The view, the readouts, and the export show the temperature at the resolution of the terrain. On the Earth, a cell of the grid of 32 is about 300 km wide, and the terrain has many more texels than the grid. A texel takes the temperature at sea level from a cubic B-spline over the 4 by 4 cells around it, less `Γ` times its height:
 
@@ -323,18 +337,20 @@ Each constant of tier 1 has a source, is a physical constant, or is tuned. The v
 | `D_0`, `G_0` | 0.88 × 10⁶ m²/s, 6.3 × 10⁻⁶ K/m | Tuned to the checks of the Earth preset |
 | Exponent of the gradient in `D` | 2.6 | Tuned to the energy budget of the north polar cap of Serreze et al. (2007) |
 | Largest factor of `D` from a slow rotation | 100 | Numerical limit |
-| `ρ c_p C_H \|U\|`, `β` | 13.7 W/(m² K), 0.21 | Tuned to the checks of the Earth preset |
-| Weight of the air in the surface air temperature `w` | 0.43 | Tuned to the checks of the Earth preset |
-| `h_0`, `A_max` | 1.33 m, 0.89 | Tuned to the sea-ice extent of the checks |
+| `ρ c_p C_H \|U\|`, `β` | 13.7 W/(m² K), 0.18 | Tuned to the checks of the Earth preset |
+| Weight of the air in the surface air temperature `w` | 0.55 | Tuned to the checks of the Earth preset |
+| `h_0`, `A_max` | 1.48 m, 0.89 | Tuned to the sea-ice extent of the checks |
 | `K_o` | 3.1 × 10⁴ m²/s | Tuned to the sea-ice extent of the checks |
 | Surface albedos | Table of "Snow, ice, and albedo feedback" | Séférian et al. (2018), Dickinson et al. (1993), Briegleb et al. (2004) |
-| `R`, `A` | 0.253, 0.25 | Tuned to the checks of the Earth preset |
+| `R_0`, `A_0` | 0.253, 0.25 | Tuned to the checks of the Earth preset |
 | `T_s` | 1 °C | Jennings et al. (2018) |
 | `σ` | 4.5 K | Tuned to the snow line of the belt of land along the equator |
 | `DDF_snow` | 3 mm/(K day) | Reeh (1991) |
-| `P` | 0.45 mm/day | Tuned to the snow line of the peaks of the belt of land along the equator |
+| `P` | 0.5 mm/day | Tuned to the snow line of the peaks of the belt of land along the equator |
 | Most snow of a band | 1,000 kg/m² | Numerical limit, so that the state stays bounded |
-| `Γ` | 6.5 K/km | Stull (2017), p. 13 |
+| `Γ` | 6.5 K/km | Stull (2017), p. 12 |
+| `T_0`, `R_d` | 288.15 K, 287.053 J/(kg K) | Stull (2017), Eq. 1.17, p. 12 |
+| Depth of the air that the ground warms `z_s` | 1,000 m | Tuned to the checks of the Earth preset, within 200 m to 4 km of Stull (2017), p. 690 |
 
 The constants marked as tuned to the checks were tuned together, by a search of several hundred runs, against the checks of the Earth preset. Three checks of the Earth preset miss their first targets in tier 1: the zonal mean over land, the seasonal range over land, and the extent of the Arctic sea ice in September. The largest errors are the winters of the east coasts of Asia and North America, which the cold winds from the continents set, the seasonal range of dry land, and the summer of the Arctic, which its clouds shade. Tier 2 adds the winds, the humidity, and the clouds, so these targets apply from phase 3.
 
