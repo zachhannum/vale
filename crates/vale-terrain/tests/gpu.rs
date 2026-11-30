@@ -4470,6 +4470,19 @@ fn gpu_trench_matches_cpu_for_a_straight_stroke() {
 
 #[test]
 #[ignore = "gpu"]
+fn gpu_trench_with_a_low_rise_matches_cpu() {
+    let start = smooth_ground(256);
+    let spec = Trench {
+        rise: 0.4,
+        ..trench_spec(0.06, TrenchSide::Right, TrenchMargin::Accretionary)
+    };
+    let run = ridge_run(&start, spec, &[(-12.0, 5.0), (3.0, -3.0)], false, false);
+    assert_ridge("trench, rise 0.4", &run, &[0]);
+    assert_eq!(run.skipped, 0);
+}
+
+#[test]
+#[ignore = "gpu"]
 fn gpu_trench_matches_cpu_across_a_face_edge() {
     // The ground has land and sea, and the land does not change.
     let start = smooth_ground(256);

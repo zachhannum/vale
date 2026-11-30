@@ -2842,6 +2842,13 @@ const TRENCH_DEEP_FINE_KM = 100.0;
 const TRENCH_DEEP_FINE = 0.12;
 const TRENCH_BEND_VARY = 0.1;
 const TRENCH_BEND_VARY_KM = 300.0;
+const TRENCH_RISE_VARY = 0.3;
+const TRENCH_RISE_VARY_KM = 250.0;
+const TRENCH_RISE_FADE = 2.0;
+const TRENCH_RISE_EDGE_WIDE = 0.35;
+const TRENCH_RISE_EDGE_WIDE_KM = 90.0;
+const TRENCH_RISE_EDGE_FINE = 0.15;
+const TRENCH_RISE_EDGE_FINE_KM = 30.0;
 const TRENCH_FLOOR_KM = 1.5;
 const TRENCH_FLOOR_VARY = 0.7;
 const TRENCH_FLOOR_VARY_KM = 25.0;
@@ -3058,6 +3065,7 @@ const TRENCH_ISLAND_LOW_M = 1500.0;
 const TRENCH_ISLAND_HIGH_M = 3200.0;
 const SALT_TRENCH_FAR = 0x66617273u;
 const SALT_TRENCH_SWELL = 0x73776c6cu;
+const SALT_TRENCH_RISE = 0x72697365u;
 
 // The settings of the profile at one place along the axis, as `Section` in
 // `trench.rs`.
@@ -3065,6 +3073,7 @@ struct TrenchSection {
     depth: f32,
     bend: f32,
     amp: f32,
+    rise: f32,
 }
 
 // The sine of PI / 4 times `x`. The steps take the angle to less than
@@ -3122,7 +3131,26 @@ fn trench_section(u_km: f32, amp: f32) -> TrenchSection {
         + TRENCH_DEEP_WIDE * noise1(u_km / TRENCH_DEEP_WIDE_KM, 0u, 0u, seed).x
         + TRENCH_DEEP_FINE * noise1(u_km / TRENCH_DEEP_FINE_KM, 1u, 0u, seed).x;
     let vary = 1.0 + TRENCH_BEND_VARY * noise1(u_km / TRENCH_BEND_VARY_KM, 2u, 0u, seed).x;
-    return TrenchSection(ridge.range_height * field * amp, ridge.range_spacing * vary, amp);
+    let rise_seed = ridge.seed ^ SALT_TRENCH_RISE;
+    let rise = 1.0 + TRENCH_RISE_VARY * noise1(u_km / TRENCH_RISE_VARY_KM, 0u, 0u, rise_seed).x;
+    return TrenchSection(
+        ridge.range_height * field * amp,
+        ridge.range_spacing * vary,
+        amp,
+        ridge.round * rise,
+    );
+}
+
+// `TrenchPlan::rise_fade`. `beyond` is the distance past the end of the
+// line.
+fn trench_rise_fade(end: f32, beyond: f32, u_km: f32, x: f32) -> f32 {
+    let seed = ridge.seed ^ SALT_TRENCH_RISE;
+    let d = (end - beyond) / (TRENCH_RISE_FADE * ridge.radius);
+    let wide = TRENCH_RISE_EDGE_WIDE_KM;
+    let fine = TRENCH_RISE_EDGE_FINE_KM;
+    let t = d + TRENCH_RISE_EDGE_WIDE * trench_noise2(u_km / wide, x / wide, 1u, seed)
+        + TRENCH_RISE_EDGE_FINE * trench_noise2(u_km / fine, x / fine, 2u, seed);
+    return smooth_between(0.15, 0.85, t) * smooth_between(0.0, 0.25, d);
 }
 
 // `TrenchPlan::faults`. Half of the texel width in kilometers is in
@@ -3864,12 +3892,15 @@ fn trench_level(at: RidgePoint, old: f32) -> f32 {
     let land = old >= group.elevation.z;
     var level = old;
     if !land {
-        let s = trench_section(u_km, amp);
+        var s = trench_section(u_km, amp);
+        s.rise *= trench_rise_fade(at.end, sqrt(at.past2), u_km, x);
         let floor_at = trench_floor(u_km);
         var change = 0.0;
         if x >= floor_at.x {
             let xp = max(x - floor_at.x - floor_at.y, 0.0);
-            change = s.depth * trench_caldwell(xp / s.bend - 1.0) + trench_faults(u_km, xp, s);
+            let bend = trench_caldwell(xp / s.bend - 1.0);
+            let rise = select(1.0, s.rise, bend > 0.0);
+            change = s.depth * bend * rise + trench_faults(u_km, xp, s);
         } else {
             change = trench_overriding(u_km, max(floor_at.x - x - floor_at.z, 0.0), s);
         }

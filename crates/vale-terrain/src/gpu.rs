@@ -353,7 +353,8 @@ struct RidgeUniforms {
     /// depth of the axis in meters as the height, π/4 times the flexural
     /// parameter in kilometers as the spacing, the margin as the piece
     /// length (0 for accretionary, 1 for eroding), the side of the incoming
-    /// plate as the tilt (1 on the right, -1 on the left). With an arc, it
+    /// plate as the tilt (1 on the right, -1 on the left), and the scale of
+    /// the outer rise as `round`. With an arc, it
     /// has the distance from the axis to the volcanic front as `crest`, and
     /// 1 as `spread` with a back-arc basin, and 1 as `offset` when the far
     /// side of the basin is a continent. Its numbers of the abyssal
@@ -1741,6 +1742,7 @@ impl GpuHeightmap {
                 TrenchMargin::Eroding => 1.0,
             },
             range_tilt: plan.toward() as f32,
+            round: spec.rise as f32,
             crest: if spec.arc {
                 arc_front_km(spec.dip_deg) as f32
             } else {

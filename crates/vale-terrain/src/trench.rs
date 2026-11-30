@@ -2064,7 +2064,10 @@ mod tests {
         assert!((rise(&most) - 1.5 * rise(&full)).abs() < 1e-6);
         // The axis does not change.
         let axis = floor.middle + floor.incoming;
-        assert_eq!(none.change_m(at(&none, u_km, axis)), full.change_m(at(&full, u_km, axis)));
+        assert_eq!(
+            none.change_m(at(&none, u_km, axis)),
+            full.change_m(at(&full, u_km, axis))
+        );
     }
 
     #[test]
