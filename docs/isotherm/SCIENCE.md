@@ -467,12 +467,14 @@ C = ρ_a H_q m(z)
 The winds carry the humidity, and the eddies mix it:
 
 ```
-C ∂q/∂t = −∇·(ρ_a H_t m_e q u) + ∇·(ρ_a H_q m_e K ∇q) + E − P
+C ∂q/∂t = −∇·(ρ_a H_t m_e q u) + C K ∇²q + E − P
 ```
 
-`u` is the surface wind of the step. `H_t = 820 m` is the depth of the air that the surface wind moves. The return flow above that air carries less water, so `H_t` is less than `H_q`. `H_t` is tuned to the runoff of the land of the Earth preset. `m_e` is the smaller `m` of the two cells of an edge. Only the air above both cells crosses the edge, so a plateau takes less water from the low ground beside it. `K` is the diffusivity of moist static energy of the section "Transport of moist static energy", the mean of the two hemispheres.
+`u` is the surface wind of the step. `H_t = 820 m` is the depth of the air that the surface wind moves. The return flow above that air carries less water, so `H_t` is less than `H_q`. `H_t` is tuned to the runoff of the land of the Earth preset. `m_e` is the smaller `m` of the two cells of an edge. Only the air above both cells crosses the edge, so a plateau takes less water from the low ground beside it. `K` is the diffusivity of moist static energy of each hemisphere, from the section "Transport of moist static energy".
 
-The transport is a first-order upwind step in flux form, so the water is conserved. The convergence of the wind brings water to a cell. The sub-steps keep the outflow of each cell in one sub-step at most half of its water, with the mean wind of the month before. A sub-step never takes more than the water of a cell.
+The transport is a first-order upwind step in flux form, so the water is conserved. The convergence of the wind brings water to a cell. The sub-steps keep the outflow of each cell in one sub-step at most all of its water, with the mean wind of the month before. A sub-step never takes more than the water of a cell.
+
+The diffusion is an implicit step of `∂q/∂t = K ∇²q`, which the multigrid of the energy balance solves. This step does not keep the water exactly, because the column `C` differs between cells. After the step, one factor on `q` in all cells gives back the water of the air before the step.
 
 Over the open water of a sea cell, the evaporation follows the bulk formula:
 

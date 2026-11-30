@@ -52,7 +52,7 @@ fn outflow_rate(grid: &Grid, setup: &Setup, i: usize, k: usize, speed: f64) -> f
 }
 
 /// The sub-steps that keep the largest outflow of a cell in one sub-step
-/// at most half of its water, with the outward speed `speed(i, k)` of each
+/// at most all of its water, with the outward speed `speed(i, k)` of each
 /// edge.
 fn substeps_for(grid: &Grid, setup: &Setup, speed: impl Fn(usize, usize) -> f64) -> usize {
     let mut worst: f64 = 0.0;
@@ -62,7 +62,7 @@ fn substeps_for(grid: &Grid, setup: &Setup, speed: impl Fn(usize, usize) -> f64)
             .sum();
         worst = worst.max(sum * setup.dt);
     }
-    ((2.0 * worst).ceil() as usize).clamp(1, MAX_SUBSTEPS)
+    (worst.ceil() as usize).clamp(1, MAX_SUBSTEPS)
 }
 
 /// The wind vectors from the wind east and north of each cell.

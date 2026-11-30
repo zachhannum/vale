@@ -1106,26 +1106,44 @@ impl Model {
     }
 
     /// Carries the humidity with the wind of the step, and diffuses it with
-    /// the diffusivity of the eddies, the mean of the two hemispheres.
+    /// the diffusivity of the eddies of each hemisphere, through the
+    /// multigrid of the energy balance.
     fn transport_humidity(&mut self) {
         let s = &self.setup;
         self.humidity
             .advect(&self.grid, &s.air_mass, s.dt, &mut self.moisture.humidity);
-        self.water.fill(Water::Open);
-        self.lap.copy_from_slice(&s.air_mass);
-        let k = 0.5 * (self.eddy[0] + self.eddy[1]) / (s.radius_m * s.radius_m);
-        // The eddies mix the air that is above both cells of an edge.
-        self.ocean.diffuse_through(
+        // `dq/dt = K ∇²(q + dq)`. A factor on all cells then keeps the
+        // water `Σ A m q`.
+        let c = s.base_diffusivity / (s.radius_m * s.radius_m);
+        let q = &self.moisture.humidity;
+        self.solver.stencil().apply(q, &mut self.lap);
+        for i in 0..self.grid.len() {
+            self.rhs[i] = c * self.lap[i];
+            self.diag[i] = 1.0 / s.dt;
+        }
+        self.dh.fill(1.0);
+        self.solver.solve(
             &self.grid,
-            &self.water,
-            k,
-            &self.lap,
-            Some(&s.air_mass),
-            s.dt,
-            0.0,
-            &mut self.moisture.humidity,
-            &mut self.rhs,
+            &self.diag,
+            c,
+            &self.dh,
+            &self.rhs,
+            &mut self.delta,
         );
+        let water = |q: &[f64]| -> f64 {
+            (0..q.len())
+                .map(|i| self.grid.area(i) * s.air_mass[i] * q[i])
+                .sum()
+        };
+        let before = water(&self.moisture.humidity);
+        for (q, d) in self.moisture.humidity.iter_mut().zip(&self.delta) {
+            *q = (*q + d).max(0.0);
+        }
+        let after = water(&self.moisture.humidity);
+        if after > 0.0 {
+            let fix = before / after;
+            self.moisture.humidity.iter_mut().for_each(|q| *q *= fix);
+        }
     }
 
     /// Advances the run by up to `steps` steps, and stops early when the

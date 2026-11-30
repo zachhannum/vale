@@ -69,26 +69,7 @@ impl Ocean {
         t: &mut [f64],
         heat: &mut [f64],
     ) -> usize {
-        self.diffuse_through(grid, water, k, capacity, None, dt, frozen_k, t, heat)
-    }
-
-    /// The same diffusion, with the conductance of each edge times the
-    /// smaller of the values of `edge` of its two cells, if given.
-    #[allow(clippy::too_many_arguments)]
-    pub fn diffuse_through(
-        &mut self,
-        grid: &Grid,
-        water: &[Water],
-        k: f64,
-        capacity: &[f64],
-        edge: Option<&[f64]>,
-        dt: f64,
-        frozen_k: f64,
-        t: &mut [f64],
-        heat: &mut [f64],
-    ) -> usize {
         let n = grid.len();
-        let scale = |i: usize, j: usize| edge.map_or(1.0, |m| m[i].min(m[j]));
         // The system is symmetric after a multiplication by the area of
         // each cell: A C / dt x + k Σ w (x − x_j) = A C / dt x*.
         for i in 0..n {
@@ -101,7 +82,6 @@ impl Ocean {
             let mut diag = own;
             let mut rhs = own * t[i];
             for (e, w) in grid.edges(i).iter().zip(self.weight[i]) {
-                let w = w * scale(i, e.neighbor as usize);
                 match water[e.neighbor as usize] {
                     Water::Land => {}
                     Water::Open => diag += k * w,
@@ -114,7 +94,7 @@ impl Ocean {
             self.diag[i] = diag;
             self.rhs[i] = rhs;
         }
-        let iterations = self.solve(grid, water, k, edge, t);
+        let iterations = self.solve(grid, water, k, t);
         for i in 0..n {
             heat[i] = 0.0;
             if water[i] != Water::Frozen {
@@ -124,7 +104,7 @@ impl Ocean {
             for (e, w) in grid.edges(i).iter().zip(self.weight[i]) {
                 let j = e.neighbor as usize;
                 if water[j] == Water::Open {
-                    sum += k * w * scale(i, j) * (t[j] - frozen_k);
+                    sum += k * w * (t[j] - frozen_k);
                 }
             }
             heat[i] = sum / grid.area(i);
@@ -133,15 +113,7 @@ impl Ocean {
     }
 
     /// `out = M x` on the open cells.
-    fn apply(
-        &self,
-        grid: &Grid,
-        water: &[Water],
-        k: f64,
-        edge: Option<&[f64]>,
-        x: &[f64],
-        out: &mut [f64],
-    ) {
+    fn apply(&self, grid: &Grid, water: &[Water], k: f64, x: &[f64], out: &mut [f64]) {
         for i in 0..grid.len() {
             if water[i] != Water::Open {
                 out[i] = 0.0;
@@ -151,7 +123,7 @@ impl Ocean {
             for (e, w) in grid.edges(i).iter().zip(self.weight[i]) {
                 let j = e.neighbor as usize;
                 if water[j] == Water::Open {
-                    v -= k * w * edge.map_or(1.0, |m| m[i].min(m[j])) * x[j];
+                    v -= k * w * x[j];
                 }
             }
             out[i] = v;
@@ -160,17 +132,10 @@ impl Ocean {
 
     /// Conjugate gradients with a Jacobi preconditioner, to a relative
     /// residual of 10⁻¹⁰. `x` holds the first guess and gets the result.
-    fn solve(
-        &mut self,
-        grid: &Grid,
-        water: &[Water],
-        k: f64,
-        edge: Option<&[f64]>,
-        x: &mut [f64],
-    ) -> usize {
+    fn solve(&mut self, grid: &Grid, water: &[Water], k: f64, x: &mut [f64]) -> usize {
         let n = grid.len();
         let mut ap = std::mem::take(&mut self.ap);
-        self.apply(grid, water, k, edge, x, &mut ap);
+        self.apply(grid, water, k, x, &mut ap);
         let (mut rz, mut norm0) = (0.0, 0.0);
         for i in 0..n {
             let open = water[i] == Water::Open;
@@ -187,7 +152,7 @@ impl Ocean {
             if rr <= tolerance {
                 break;
             }
-            self.apply(grid, water, k, edge, &self.p, &mut ap);
+            self.apply(grid, water, k, &self.p, &mut ap);
             let pap: f64 = self.p.iter().zip(&ap).map(|(p, a)| p * a).sum();
             if pap <= 0.0 {
                 break;
