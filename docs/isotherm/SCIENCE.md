@@ -453,6 +453,32 @@ A fast rotator has Hadley cells, trade winds, and westerlies. A slow rotator has
 
 Sources: Showman et al. (2013), Merlis and Schneider (2010), Pierrehumbert (2011), Yang, Cowan, and Abbot (2013).
 
+### Eddies of the zonal model
+
+The zonal model of the air has two layers on bands of 2°. The eddies of the middle latitudes act on it through two forces. Both come from the interface `h2e` that the temperature asks for, once in each step.
+
+```
+L_R = min(sqrt(g' H / 2) / |f|, 3000 km)
+ĥ   = h2e smoothed with a Gaussian of width L_R
+D   = 3 d₀ (p₀ / p_s) min(f₄₅ / |f|, 1.6)
+F_s = D f ∂y ĥ
+G   = |F_s|
+P   = G − B
+E₂  = F_s / h₂ + P / H,     E₁ = −F_s / h₁ + P / H
+```
+
+`L_R` is the deformation radius, `d₀` is the diffusivity of moist static energy on the Earth, and `f₄₅` is the Coriolis parameter of the Earth at 45°. The mixing length of the eddies is near `L_R` (Stone 1972; Held and Larichev 1996), so `D` grows as `1/f` up to a bound. The eddies feel the slope of the interface over `L_R`.
+
+`F_s` is the form stress. It moves momentum from the upper layer to the lower layer, and its sum over the column is 0 (Gent and McWilliams 1990).
+
+`P` is the sum over the column of the eddy flux of potential vorticity. In the residual-mean form, it is the convergence of the eddy flux of momentum, and in a steady state it equals the stress at the surface (Green 1970; Vallis 2017). The eddies make wave activity `G` where they grow. The Rossby waves carry it away and break near their critical latitudes, mostly toward the equator (Held 1975; Held 2000). `B` puts the wave activity of each band at a distance of `2.5 L_R`, with a Gaussian of width `1.25 L_R`: 0.8 toward the equator and 0.2 toward the pole. The weights keep `Σ cos²φ B = Σ cos²φ G`, so the eddies conserve angular momentum. Momentum thus converges where the eddies grow, which gives the westerlies, and diverges in the subtropics, which gives the trade winds.
+
+The upper layer has no drag. The drag of the lower layer is `(1/4 days)(1 + 3 l)(p₀ / p_s)`, with `l` the share of land. The drag of Held and Suarez (1994) is 1/day at the surface and 0 above σ = 0.7, which is about 1/3 days over the lower half of the air. The interface is `H/2 + 0.4 H tanh(x / 0.4 H)` with `x = −s (T − ⟨T⟩)`, so that it stays between the ground and the lid. The damped mode bounds its interface in the same way.
+
+The north wind at 10 m carries the Eulerian mean flux of the lower layer in the boundary layer: `v_10 = c_s (v₂ h₂ + F_s / f) / (0.15 H)`, with `c_s = 0.8`. `v₂` is the residual wind, and `F_s / f = D ∂y ĥ` is the eddy flux of the depth with the sign reversed, so the surface flow of the Ferrel cell is poleward. `0.15 H` is 1.5 km on the Earth.
+
+Sources: Gent and McWilliams (1990), Green (1970), Held (1975), Held (2000), Held and Larichev (1996), Held and Suarez (1994), Stone (1972), Vallis (2017).
+
 ### Humidity and evaporation
 
 The air of each cell has the specific humidity `q`, in kg/kg. The column of air above a cell holds the water `C q`, in kg/m²:
@@ -947,9 +973,21 @@ Frierson, D. M. W., Held, I. M., & Zurita-Gotor, P. (2007). A gray-radiation aqu
 
 Frierson, D. M. W., Lu, J., & Chen, G. (2007). Width of the Hadley cell in simple and comprehensive general circulation models. Geophysical Research Letters, 34(18), L18804. https://doi.org/10.1029/2007gl031115
 
+Gent, P. R., & McWilliams, J. C. (1990). Isopycnal mixing in ocean circulation models. Journal of Physical Oceanography, 20(1), 150–155. https://doi.org/10.1175/1520-0485(1990)020<0150:IMIOCM>2.0.CO;2
+
+Green, J. S. A. (1970). Transfer properties of the large-scale eddies and the general circulation of the atmosphere. Quarterly Journal of the Royal Meteorological Society, 96(408), 157–185. https://doi.org/10.1002/qj.49709640802
+
 Hartmann, D. L. (2016). Global Physical Climatology (2nd ed.). Elsevier.
 
+Held, I. M. (1975). Momentum transport by quasi-geostrophic eddies. Journal of the Atmospheric Sciences, 32(7), 1494–1497. https://doi.org/10.1175/1520-0469(1975)032<1494:MTBQGE>2.0.CO;2
+
+Held, I. M. (2000). The general circulation of the atmosphere. In Proceedings of the 2000 Program in Geophysical Fluid Dynamics. Woods Hole Oceanographic Institution.
+
 Held, I. M., & Hou, A. Y. (1980). Nonlinear axially symmetric circulations in a nearly inviscid atmosphere. Journal of the Atmospheric Sciences, 37(3), 515–533. https://doi.org/10.1175/1520-0469(1980)037<0515:nascia>2.0.co;2
+
+Held, I. M., & Larichev, V. D. (1996). A scaling theory for horizontally homogeneous, baroclinically unstable flow on a beta plane. Journal of the Atmospheric Sciences, 53(7), 946–952. https://doi.org/10.1175/1520-0469(1996)053<0946:ASTFHH>2.0.CO;2
+
+Held, I. M., & Suarez, M. J. (1994). A proposal for the intercomparison of the dynamical cores of atmospheric general circulation models. Bulletin of the American Meteorological Society, 75(10), 1825–1830. https://doi.org/10.1175/1520-0477(1994)075<1825:APFTIO>2.0.CO;2
 
 Hersbach, H., Bell, B., Berrisford, P., Hirahara, S., Horányi, A., Muñoz-Sabater, J., Nicolas, J., Peubey, C., Radu, R., Schepers, D., Simmons, A., Soci, C., Abdalla, S., Abellan, X., Balsamo, G., Bechtold, P., Biavati, G., Bidlot, J., Bonavita, M., … Thépaut, J.-N. (2020). The ERA5 global reanalysis. Quarterly Journal of the Royal Meteorological Society, 146(730), 1999–2049. https://doi.org/10.1002/qj.3803
 
@@ -1026,6 +1064,8 @@ Roesch, A., Wild, M., Gilgen, H., & Ohmura, A. (2001). A new snow cover fraction
 Ronchi, C., Iacono, R., & Paolucci, P. S. (1996). The "cubed sphere": A new method for the solution of partial differential equations in spherical geometry. Journal of Computational Physics, 124(1), 93–114. https://doi.org/10.1006/jcph.1996.0047
 
 Saad, Y. (2003). Iterative Methods for Sparse Linear Systems (2nd ed.). SIAM. https://doi.org/10.1137/1.9780898718003
+
+Stone, P. H. (1972). A simplified radiative-dynamical model for the static stability of rotating atmospheres. Journal of the Atmospheric Sciences, 29(3), 405–418. https://doi.org/10.1175/1520-0469(1972)029<0405:ASRDMF>2.0.CO;2
 
 Stull, R. (2011). Wet-bulb temperature from relative humidity and air temperature. Journal of Applied Meteorology and Climatology, 50(11), 2267–2269. https://doi.org/10.1175/JAMC-D-11-0143.1
 
