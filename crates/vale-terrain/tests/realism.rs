@@ -51,6 +51,8 @@ fn ridge_spec(world_km: f64, spreading_mm: f64, crest_m: f64) -> Ridge {
         hills: 1.0,
         fit: true,
         scale: 1.0,
+        length: 1.0,
+        warp: 0.0,
     }
 }
 
@@ -327,6 +329,8 @@ fn abyssal_flank() -> Painted {
         hills: 1.0,
         fit: true,
         scale: 1.0,
+        length: 1.0,
+        warp: 0.0,
         world_km: WORLD_KM,
         seed: RIDGE_SEED,
         limits: Limits::default(),
@@ -654,6 +658,8 @@ fn paint_hotspot(painted: &mut Painted, seed: u32, start: V3, end: V3, length_km
         hills: 0.3,
         fit: true,
         scale: 1.0,
+        length: 1.0,
+        warp: 0.0,
         world_km: EARTH_KM,
         seed: RIDGE_SEED,
         limits: Limits::default(),
@@ -883,6 +889,8 @@ fn earth_trench() -> Painted {
         hills: 0.15,
         fit: true,
         scale: 1.0,
+        length: 1.0,
+        warp: 0.0,
         world_km: EARTH_KM,
         seed: RIDGE_SEED,
         limits: Limits::default(),
@@ -1378,6 +1386,8 @@ fn coarse_ridge(n: usize, fit: bool) -> Heightmap {
         hills: 1.0,
         fit,
         scale: 1.0,
+        length: 1.0,
+        warp: 0.0,
     };
     let mut line = RidgeLine::new(spec, n, Elevation::default());
     let lon = 200.0 / EARTH_KM * 180.0 / std::f64::consts::PI;
@@ -1407,6 +1417,8 @@ fn coarse_abyssal(n: usize, fit: bool) -> Heightmap {
         limits: Limits::default(),
         fit,
         scale: 1.0,
+        length: 1.0,
+        warp: 0.0,
     };
     paint_abyssal(&mut map, spec, &meridian(6.0), 0.04);
     map
@@ -1515,6 +1527,8 @@ fn manual_abyssal_hills_at_each_scale() {
             limits: Limits::default(),
             fit: true,
             scale,
+            length: 1.0,
+            warp: 0.0,
         };
         paint_abyssal(&mut painted.map, spec, &meridian(24.0), 0.18);
         let heights = painted.patch(&reference).heights;
@@ -1566,6 +1580,8 @@ fn manual_abyssal_hills_on_curved_strokes() {
                 limits: Limits::default(),
                 fit: true,
                 scale: 1.0,
+                length: 1.0,
+                warp: 0.0,
             };
             paint_abyssal(&mut map, spec, line, 0.1 * side / km);
             let cell_m = side * 1000.0 / size as f64;
@@ -1721,6 +1737,8 @@ fn traced_plateau(gebco: &[f32], reference: &Reference) -> Painted {
         hills: 0.6,
         fit: true,
         scale: 1.0,
+        length: 1.0,
+        warp: 0.0,
         world_km: EARTH_KM,
         seed: RIDGE_SEED,
         limits: Limits::default(),

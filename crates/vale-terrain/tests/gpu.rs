@@ -3646,6 +3646,8 @@ fn ridge_spec(radius: f64) -> Ridge {
         hills: 1.0,
         fit: false,
         scale: 1.0,
+        length: 1.0,
+        warp: 0.0,
     }
 }
 
@@ -4122,6 +4124,22 @@ fn gpu_ridge_with_a_scale_matches_cpu() {
     };
     let run = ridge_run(&start, spec, &[(-8.0, -4.0), (8.0, 4.0)], false, false);
     assert_ridge("scale 4", &run, &[0]);
+}
+
+/// Short hills with a warp, at twice their real size.
+#[test]
+#[ignore = "gpu"]
+fn gpu_ridge_with_a_length_and_a_warp_matches_cpu() {
+    let start = smooth_ground(1024);
+    let spec = Ridge {
+        scale: 2.0,
+        length: 0.6,
+        warp: 1.5,
+        spread: 20.0 / 6371.0,
+        ..ridge_spec(0.05)
+    };
+    let run = ridge_run(&start, spec, &[(-8.0, -4.0), (8.0, 4.0)], false, false);
+    assert_ridge("length 0.6, warp 1.5", &run, &[0]);
 }
 
 /// The hills grow to the texel size of a map of 2048 texels on an Earth.
@@ -4969,6 +4987,16 @@ struct AbyssalRun {
 /// Paints abyssal hills at stamp centers on `start`, on the CPU and on the
 /// GPU, as one stroke. One `AbyssalStroke` makes the plans for both.
 fn abyssal_run(start: &Heightmap, centers: &[V3], radius: f64) -> AbyssalRun {
+    abyssal_run_with(start, centers, radius, [1.0, 0.0])
+}
+
+/// `abyssal_run` with the Length and Warp settings `[length, warp]`.
+fn abyssal_run_with(
+    start: &Heightmap,
+    centers: &[V3],
+    radius: f64,
+    [length, warp]: [f64; 2],
+) -> AbyssalRun {
     let gpu = gpu();
     let n = start.face_size();
     let mut cpu = start.snapshot();
@@ -4978,6 +5006,8 @@ fn abyssal_run(start: &Heightmap, centers: &[V3], radius: f64) -> AbyssalRun {
         hills: 1.5,
         fit: true,
         scale: 1.0,
+        length,
+        warp,
         world_km: 1000.0,
         seed: 4,
         limits: Limits::default(),
@@ -5027,6 +5057,18 @@ fn gpu_abyssal_hills_match_cpu_for_one_plan() {
         "one abyssal hills plan: {changed} texels, difference {}",
         run.difference
     );
+    assert!(changed > 800, "{changed} texels changed");
+    assert!(run.difference <= ABYSSAL_TOLERANCE, "{}", run.difference);
+}
+
+/// Short hills with a warp.
+#[test]
+#[ignore = "gpu"]
+fn gpu_abyssal_hills_with_a_length_and_a_warp_match_cpu() {
+    let start = sea_slope(1024, 10.0, 5.0);
+    let centers = [lonlat_to_dir(8.0, 5.0), lonlat_to_dir(12.0, 5.0)];
+    let run = abyssal_run_with(&start, &centers, 0.05, [0.6, 1.5]);
+    let changed: usize = run.changed.iter().sum();
     assert!(changed > 800, "{changed} texels changed");
     assert!(run.difference <= ABYSSAL_TOLERANCE, "{}", run.difference);
 }
