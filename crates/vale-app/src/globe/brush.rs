@@ -80,6 +80,12 @@ pub const FLOOR_AGE_MYR: std::ops::RangeInclusive<f64> = 0.0..=200.0;
 /// The limits of the scale of the hills of the ocean ridge mode and of the
 /// abyssal hills mode, the factor of the horizontal sizes of the model.
 pub const HILL_SCALE: std::ops::RangeInclusive<f64> = 1.0..=10.0;
+/// The limits of the length and of the bend of the hills of the ocean ridge
+/// mode and of the abyssal hills mode.
+pub const HILL_LENGTH: std::ops::RangeInclusive<f64> =
+    vale_terrain::HILL_LENGTH_RANGE[0]..=vale_terrain::HILL_LENGTH_RANGE[1];
+pub const HILL_BEND: std::ops::RangeInclusive<f64> =
+    vale_terrain::HILL_WARP_RANGE[0]..=vale_terrain::HILL_WARP_RANGE[1];
 /// The limits of the depth of the shelf break of the margin mode, in
 /// meters.
 pub const MARGIN_SHELF_M: std::ops::RangeInclusive<f64> = SHELF_DEPTH_RANGE.0..=SHELF_DEPTH_RANGE.1;
@@ -207,6 +213,10 @@ pub struct BrushSettings {
     /// The factor of the horizontal sizes of the hills of the ocean ridge
     /// mode, as `HILL_SCALE`.
     pub ridge_scale: f64,
+    /// The length of the hills of the ocean ridge mode along the line, as
+    /// `Ridge::length`, and their bend, as `Ridge::warp`.
+    pub ridge_length: f64,
+    pub ridge_bend: f64,
     /// The hills of the ocean ridge mode are at least as large as the map
     /// needs.
     pub ridge_fit: bool,
@@ -235,6 +245,10 @@ pub struct BrushSettings {
     /// The scale and the fit of the hills of the abyssal hills mode, as
     /// `ridge_scale` and `ridge_fit`.
     pub abyssal_scale: f64,
+    /// The length and the bend of the hills of the abyssal hills mode, as
+    /// `ridge_length` and `ridge_bend`.
+    pub abyssal_length: f64,
+    pub abyssal_bend: f64,
     pub abyssal_fit: bool,
     /// The depth of the shelf break of the margin mode, in meters.
     pub margin_shelf_m: f64,
@@ -337,6 +351,8 @@ impl Default for BrushSettings {
             ridge_magma: 0.0,
             ridge_hills: 1.0,
             ridge_scale: 1.0,
+            ridge_length: 1.0,
+            ridge_bend: 0.0,
             ridge_fit: true,
             range_spacing_km: 30.0,
             basin_density_km: 40.0,
@@ -348,6 +364,8 @@ impl Default for BrushSettings {
             abyssal_rate_mm: 60.0,
             abyssal_hills: 1.0,
             abyssal_scale: 1.0,
+            abyssal_length: 1.0,
+            abyssal_bend: 0.0,
             abyssal_fit: true,
             margin_shelf_m: -130.0,
             hotspot_speed_mm: HOTSPOT_SPEED_MM,
@@ -624,6 +642,10 @@ impl BrushSettings {
             hills: self.ridge_hills.clamp(0.0, 2.0),
             fit: self.ridge_fit,
             scale: self.ridge_scale.clamp(1.0, 10.0),
+            length: self
+                .ridge_length
+                .clamp(*HILL_LENGTH.start(), *HILL_LENGTH.end()),
+            warp: self.ridge_bend.clamp(*HILL_BEND.start(), *HILL_BEND.end()),
         }
     }
 
@@ -782,6 +804,12 @@ impl BrushSettings {
             hills: self.abyssal_hills.clamp(0.0, 2.0),
             fit: self.abyssal_fit,
             scale: self.abyssal_scale.clamp(1.0, 10.0),
+            length: self
+                .abyssal_length
+                .clamp(*HILL_LENGTH.start(), *HILL_LENGTH.end()),
+            warp: self
+                .abyssal_bend
+                .clamp(*HILL_BEND.start(), *HILL_BEND.end()),
             world_km,
             seed,
             limits: self.limits(),
@@ -1292,6 +1320,21 @@ mod tests {
         (brush.abyssal_scale, brush.abyssal_fit) = (20.0, false);
         let abyssal = brush.abyssal_spec(6371.0, 7);
         assert_eq!((abyssal.scale, abyssal.fit), (10.0, false));
+    }
+
+    #[test]
+    fn the_specs_of_the_hills_carry_their_length_and_bend() {
+        let mut brush = BrushSettings::default();
+        let ridge = brush.ridge_spec(0.1, 6371.0, 7);
+        let abyssal = brush.abyssal_spec(6371.0, 7);
+        assert_eq!((ridge.length, ridge.warp), (1.0, 0.0));
+        assert_eq!((abyssal.length, abyssal.warp), (1.0, 0.0));
+        (brush.ridge_length, brush.ridge_bend) = (0.6, 1.0);
+        (brush.abyssal_length, brush.abyssal_bend) = (0.1, 5.0);
+        let ridge = brush.ridge_spec(0.1, 6371.0, 7);
+        let abyssal = brush.abyssal_spec(6371.0, 7);
+        assert_eq!((ridge.length, ridge.warp), (0.6, 1.0));
+        assert_eq!((abyssal.length, abyssal.warp), (0.25, 2.0));
     }
 
     #[test]

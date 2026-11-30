@@ -16,10 +16,11 @@ use super::{Action, AppState, Note, SaveMark, Workspace, globe, is_height, panel
 use crate::globe::Tool;
 use crate::globe::brush::{
     ABYSSAL_RATE_MM, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BRANCHING, CHANNEL_KM, EROSION,
-    FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_SCALE, HOTSPOT_SPEED, NOISE_GRAIN,
-    RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM,
-    SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG,
-    TERRACE_STEP_M, TRENCH_DEPTH_M, WARP_KM, needs_height, shape_text,
+    FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND, HILL_LENGTH, HILL_SCALE,
+    HOTSPOT_SPEED, NOISE_GRAIN, RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM,
+    RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH,
+    SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_DEPTH_M, WARP_KM,
+    needs_height, shape_text,
 };
 use crate::globe::brush::{BrushSettings, brush_radius};
 use crate::globe::combine::PolygonMode;
@@ -3107,6 +3108,8 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
             row(ui, controls, state, Slider::Magma);
             row(ui, controls, state, Slider::Hills);
             row(ui, controls, state, Slider::Scale);
+            row(ui, controls, state, Slider::Length);
+            row(ui, controls, state, Slider::Bend);
             let brush = &mut state.globe.brush;
             widgets::switch_row(ui, controls, FIT_TO_MAP, "Fit to map", &mut brush.ridge_fit);
             let number = Number::new("Brush segment", brush.ridge_segment_km, RIDGE_SEGMENT_KM)
@@ -3133,6 +3136,8 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
             row(ui, controls, state, Slider::Rate);
             row(ui, controls, state, Slider::Hills);
             row(ui, controls, state, Slider::Scale);
+            row(ui, controls, state, Slider::Length);
+            row(ui, controls, state, Slider::Bend);
             let fit = &mut state.globe.brush.abyssal_fit;
             widgets::switch_row(ui, controls, FIT_TO_MAP, "Fit to map", fit);
             seed_stepper(ui, controls, &mut state.doc.project.world.seed);
@@ -3379,6 +3384,8 @@ pub fn slider_name(slider: Slider) -> &'static str {
         Slider::Magma => "Brush magma",
         Slider::Hills => "Brush hills",
         Slider::Width => "Brush width",
+        Slider::Length => "Brush length",
+        Slider::Bend => "Brush bend",
     }
 }
 
@@ -3409,6 +3416,8 @@ pub fn slider_label(mode: Mode, slider: Slider) -> &'static str {
         Slider::Magma => "Magma",
         Slider::Hills => "Hills",
         Slider::Width => "Width",
+        Slider::Length => "Length",
+        Slider::Bend => "Bend",
     }
 }
 
@@ -3658,6 +3667,22 @@ pub(super) fn brush_slider(
             Slider::Hills => {
                 let number = fraction(brush.ridge_hills, RIDGE_HILLS).default(defaults.ridge_hills);
                 set(number, &mut brush.ridge_hills);
+            }
+            Slider::Length => {
+                let value = match mode {
+                    Mode::OceanRidge => &mut brush.ridge_length,
+                    _ => &mut brush.abyssal_length,
+                };
+                let number = fraction(*value, HILL_LENGTH).log().default(1.0);
+                set(number, value);
+            }
+            Slider::Bend => {
+                let value = match mode {
+                    Mode::OceanRidge => &mut brush.ridge_bend,
+                    _ => &mut brush.abyssal_bend,
+                };
+                let number = fraction(*value, HILL_BEND).default(0.0);
+                set(number, value);
             }
             Slider::Width => {
                 let number = km(brush.scarp_width_km, SCARP_WIDTH)
