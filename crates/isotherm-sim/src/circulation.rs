@@ -27,7 +27,7 @@ const EARTH_SCALE_HEIGHT_M: f64 = 287.053 * 288.15 / 9.80665;
 const AMPLITUDE: f64 = 0.03;
 /// The friction rate of the surface wind over the sea, in 1/s. Land has
 /// twice this rate.
-const FRICTION_SEA: f64 = 1.5e-5;
+pub const FRICTION_SEA: f64 = 1.5e-5;
 /// The drag coefficient of the wind on the sea.
 const DRAG: f64 = 1.3e-3;
 /// The speed of the gusts about the mean wind of a month, in m/s.
@@ -649,7 +649,13 @@ fn last_month(means: &Means) -> Option<[Vec<f64>; 3]> {
     if let Some(month) = partial_month(means) {
         return Some(month);
     }
-    let month = (means.partial().month + 11) % 12;
+    // Empty sums are those of the month that the last step closed.
+    let p = means.partial();
+    let month = if p.count == 0 {
+        p.month
+    } else {
+        (p.month + 11) % 12
+    };
     let at = |o: Output| -> Option<Vec<f64>> {
         means.outputs().iter().position(|&x| x == o)?;
         let values = means.field(o).get(Period::Month(month))?;
