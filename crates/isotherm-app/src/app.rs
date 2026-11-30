@@ -48,8 +48,8 @@ pub use panels::{
 pub use presets_card::PRESET_HIGHLIGHT;
 pub use rail::RAIL_WIDTH;
 pub use sections::{
-    CARD_WIDTH, CLOSEST_APPROACH, FREE, GREENHOUSE_WARMING, LOCK, LOCKED, MONTH_NAMES, RAIL_GAP,
-    TYPE, star_name,
+    CARD_WIDTH, CLOSEST_APPROACH, FREE, GREENHOUSE_WARMING, HUMIDITY, LOCK, LOCKED, MONTH_NAMES,
+    RAIL_GAP, TYPE, humidity_name, star_name,
 };
 pub use top_row::{DOCK, PANELS, VIEW, actions_width};
 pub use view_menu::{COASTLINE, CONTOURS, DETAIL, GRATICULE};
