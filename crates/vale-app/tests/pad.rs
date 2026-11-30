@@ -42,7 +42,7 @@ use vale_app::ui::world_form::{CREATE, FormMode, NAME, NEW_WORLD, RADIUS_SLIDER,
 use vale_app::ui::{Action, AppState, FontTarget, Layout, RampApply, Workspace, draw, panels};
 use vale_app::world::{radius_fraction, three_significant};
 use vale_store::{GeometryKind, Hillshade, LayerKind, RasterDisplay, RasterId, Units, World};
-use vale_terrain::{Elevation, Mode, Rain, TrenchMargin, TrenchSide};
+use vale_terrain::{Elevation, FarSide, Mode, Rain, TrenchMargin, TrenchSide};
 
 type Pad = Harness<'static, AppState>;
 
@@ -3198,6 +3198,10 @@ fn the_trench_mode_is_in_the_terrain_cell_and_has_its_settings() {
     assert_eq!(brush.trench_age_myr, 100.0);
     assert_eq!(brush.trench_side, TrenchSide::Left);
     assert_eq!(brush.trench_margin, TrenchMargin::Accretionary);
+    assert!(!brush.trench_arc);
+    assert_eq!(brush.trench_dip_deg, 30.0);
+    assert!(!brush.trench_back_arc);
+    assert_eq!(brush.trench_far_side, FarSide::RemnantArc);
     // The strip has Size and Depth.
     assert!(control(&h, "Strip size").is_some());
     assert!(control(&h, "Strip depth").is_some());
@@ -3213,12 +3217,20 @@ fn the_trench_mode_is_in_the_terrain_cell_and_has_its_settings() {
         "Brush margin accretionary",
         "Brush margin eroding",
         "Brush age",
+        "Brush arc",
         "Brush seed value",
     ] {
         assert!(control(&h, row).is_some(), "{row}");
     }
     assert!(h.query_by_label("Outer rise 118 km").is_some());
-    for row in ["Brush hardness", "Brush shelf depth value", "Brush erosion"] {
+    for row in [
+        "Brush hardness",
+        "Brush shelf depth value",
+        "Brush erosion",
+        "Brush dip value",
+        "Brush back-arc",
+        "Brush far side continent",
+    ] {
         assert!(control(&h, row).is_none(), "{row}");
     }
     // A typed depth past an end gives the end.
@@ -3239,6 +3251,25 @@ fn the_trench_mode_is_in_the_terrain_cell_and_has_its_settings() {
     assert_eq!(h.state().globe.brush.trench_side, TrenchSide::Right);
     tap(&mut h, "Brush margin eroding");
     assert_eq!(h.state().globe.brush.trench_margin, TrenchMargin::Eroding);
+    // The arc shows the dip and the back-arc.
+    tap(&mut h, "Brush arc");
+    assert!(h.state().globe.brush.trench_arc);
+    assert!(control(&h, "Brush dip value").is_some());
+    // A typed dip past an end gives the end.
+    for (text, value) in [("5", 15.0), ("80", 60.0), ("40", 40.0)] {
+        type_value(&mut h, "Brush dip", text);
+        let got = h.state().globe.brush.trench_dip_deg;
+        assert!((got - value).abs() < 1e-6, "{text}: {got}");
+    }
+    step(&mut h, "Brush dip", true);
+    assert_eq!(h.state().globe.brush.trench_dip_deg, 45.0);
+    assert!(control(&h, "Brush far side continent").is_none());
+    tap(&mut h, "Brush back-arc");
+    assert!(h.state().globe.brush.trench_back_arc);
+    // The back-arc shows the far side.
+    assert!(control(&h, "Brush far side remnant arc").is_some());
+    tap(&mut h, "Brush far side continent");
+    assert_eq!(h.state().globe.brush.trench_far_side, FarSide::Continent);
     check_controls(&h, "the Trench mode");
     screenshot::save(&mut h, "pad-trench");
 }
@@ -3258,6 +3289,10 @@ fn the_trench_mode_fits_on_the_smallest_ipad() {
     tap(&mut h, "Trench");
     assert_eq!(h.state().globe.brush.mode, Mode::Trench);
     tap(&mut h, "Brush settings");
+    tap(&mut h, "Brush arc");
+    assert!(h.state().globe.brush.trench_arc);
+    tap(&mut h, "Brush back-arc");
+    assert!(h.state().globe.brush.trench_back_arc);
     let (_, panel) = h.state().pad.panels[0];
     assert!(screen.contains_rect(panel), "{panel:?}");
     for row in [
@@ -3265,13 +3300,21 @@ fn the_trench_mode_fits_on_the_smallest_ipad() {
         "Flip side",
         "Brush margin eroding",
         "Brush age",
-        "Brush seed value",
+        "Brush arc",
+        "Brush dip value",
+        "Brush back-arc",
+        "Brush far side remnant arc",
+        "Brush far side continent",
     ] {
         let rect = control(&h, row).unwrap_or_else(|| panic!("no control `{row}`"));
         assert!(panel.contains_rect(rect), "{row}: {rect:?} in {panel:?}");
     }
     check_controls(&h, "744 high with the Trench panel");
     screenshot::save(&mut h, "pad-trench-744");
+    // The panel scrolls to the seed.
+    scroll_brush_to(&mut h, "Brush seed value");
+    let rect = control(&h, "Brush seed value").expect("no seed");
+    assert!(panel.contains_rect(rect), "{rect:?} in {panel:?}");
 }
 
 #[test]

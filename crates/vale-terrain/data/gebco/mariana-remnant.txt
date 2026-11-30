@@ -1,0 +1,17 @@
+# The realism reference of a GEBCO patch.
+# Data: GEBCO Compilation Group (2020) GEBCO 2020 Grid, doi:10.5285/a29c5465-b138-234d-e053-6c86abc040b9
+# Source: https://coastwatch.pfeg.noaa.gov/erddap/griddap/GEBCO_2020
+# Bounds of the fetch: 16.870 to 19.130 N, 142.204 to 144.596 E
+# Fetched: 2026-11-29
+# Made by: scripts/gebco-reference.sh mariana-remnant
+
+region = West Mariana Ridge and Mariana Trough, 18 N
+center = 143.4, 18
+size = 256
+cell_m = 920
+band_m = 3680, 60000
+fabric_deg = 5
+spectral_slope = -3.6247
+anisotropy = 2.3875
+rms_m = 779.96
+slope_histogram = 0.12533, 0.13645, 0.24106, 0.29543, 0.17084, 0.03086, 0.00003

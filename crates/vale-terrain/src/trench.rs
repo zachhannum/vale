@@ -13,19 +13,31 @@
 //! lower wall and a forearc basin behind the wall. An eroding margin has a
 //! steeper, rougher wall with slide scars.
 //!
+//! An arc of volcanoes rises behind the trench, where the sinking plate
+//! reaches a depth of about 100 km (England and others 2004). The arc is a
+//! raised ridge with steep stratovolcanoes on it. Behind the arc, a
+//! back-arc basin spreads apart. Its floor follows the age curve of the
+//! Ocean ridge mode, with an axial valley and abyssal hills.
+//!
 //! The change adds to the ground from before the stroke, so the hills and
 //! the seamounts of the incoming plate go down with it. The brush is a line
 //! brush, as the range brush is: the new level of a texel is a function of
 //! its place on the line and of its level from before the stroke.
 
-use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, SQRT_2};
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, SQRT_2, TAU};
 use std::ops::Deref;
 
 use crate::cube::Elevation;
+use crate::erode::{ErodeBrush, ErodeStep, Erosion};
+use crate::flow::Window;
 use crate::heightmap::{Limits, hash};
-use crate::line::{LinePlan, LinePoint, REACH, StrokeLine, TAPER, bump, noise1, smoothstep, unit};
-use crate::math::V3;
-use crate::seamount::{GRAVITY, MANTLE, POISSON, WATER, YOUNG, elastic_km};
+use crate::line::{
+    LinePlace, LinePlan, LinePoint, REACH, StrokeLine, TAPER, bump, noise1, smoothstep, unit,
+};
+use crate::margin::{circle_window, smooth_min};
+use crate::math::{V3, add, cross, scale};
+use crate::ridge::{Faulting, RidgePlan};
+use crate::seamount::{GRAVITY, MANTLE, POISSON, WATER, YOUNG, elastic_km, gdh1_depth};
 
 /// The largest radius of a trench stroke, in radians. On a world of the
 /// size of the Earth, the brush changes the ground up to 760 km from the
@@ -224,12 +236,340 @@ const SCAR_LENGTH: f64 = 0.5;
 const SCAR_HEAD_KM: f64 = 1.0;
 const SCAR_HEAD_TEXELS: f64 = 1.5;
 
+/// The range of the dip of the sinking plate, in degrees.
+pub const TRENCH_DIP_DEG: std::ops::RangeInclusive<f64> = 15.0..=60.0;
+
+/// The depth of the sinking plate below the volcanic front, in kilometers.
+const ARC_SLAB_KM: f64 = 100.0;
+
+/// The volcanic front moves across the axis by `FRONT_VARY` of its distance
+/// with a wavelength of `FRONT_VARY_KM`, and by up to `FRONT_WANDER_KM` with
+/// a wavelength of `FRONT_WANDER_LENGTH_KM`. The front of the Mariana arc
+/// moves by about 25 km over 470 km.
+const FRONT_VARY: f64 = 0.06;
+const FRONT_VARY_KM: f64 = 300.0;
+const FRONT_WANDER_KM: f64 = 15.0;
+const FRONT_WANDER_LENGTH_KM: f64 = 110.0;
+
+/// The height of the platform of the arc in meters. It changes along the
+/// axis by `PLATFORM_VARY` of the height, with a wavelength of
+/// `PLATFORM_VARY_KM`.
+const PLATFORM_M: f64 = 700.0;
+const PLATFORM_VARY: f64 = 0.5;
+const PLATFORM_VARY_KM: f64 = 160.0;
+
+/// The crest of the platform is this number of kilometers behind the
+/// front. Half of its width changes along the axis by `PLATFORM_HALF_VARY`,
+/// with a wavelength of `PLATFORM_HALF_VARY_KM`.
+const PLATFORM_BEHIND_KM: f64 = 15.0;
+const PLATFORM_HALF_KM: f64 = 45.0;
+const PLATFORM_HALF_VARY: f64 = 0.25;
+const PLATFORM_HALF_VARY_KM: f64 = 200.0;
+
+/// The height of the roughness of the platform in meters, and its octaves:
+/// the size along the axis and across it in kilometers, and the weight.
+const PLATFORM_ROUGH_M: f64 = 200.0;
+const PLATFORM_ROUGH: [[f64; 3]; 3] = [[30.0, 15.0, 1.0], [12.0, 6.0, 0.6], [5.0, 2.5, 0.35]];
+
+/// Each volcano stands on an apron: a part of its height, out to this
+/// number of base radii.
+const APRON: f64 = 0.3;
+const APRON_RADII: f64 = 2.2;
+
+/// The aprons of two volcanoes join in a smooth maximum: the root of this
+/// power of the sum of the powers of their heights.
+const APRON_BLEND: i32 = 4;
+
+/// The length of the cells along the arc in kilometers, and the part of
+/// the cells with no large volcano. Each other cell has one large volcano,
+/// shifted from the middle of the cell by up to `VOLCANO_JITTER` of the
+/// cell. Most neighbors are 50 to 70 km apart, and a few are closer or
+/// farther, as at the Mariana arc.
+const VOLCANO_CELL_KM: f64 = 55.0;
+const VOLCANO_GAP: f64 = 0.12;
+const VOLCANO_JITTER: f64 = 0.3;
+
+/// A large volcano is up to this number of kilometers behind the front.
+const VOLCANO_BEHIND_KM: f64 = 20.0;
+
+/// The lowest and the highest large volcano above the platform, in meters.
+/// The heights change along the arc by `VOLCANO_VARY`, with a wavelength
+/// of `VOLCANO_VARY_KM`.
+const VOLCANO_HEIGHT_M: (f64, f64) = (1500.0, 3400.0);
+const VOLCANO_VARY: f64 = 0.25;
+const VOLCANO_VARY_KM: f64 = 200.0;
+
+/// The least and the most height over base radius of a large volcano and
+/// of a satellite cone. The flank is concave, so the upper flank is much
+/// steeper than this mean. A shield has 0.09 and straight flanks.
+const VOLCANO_RATIO: (f64, f64) = (0.12, 0.18);
+const SATELLITE_RATIO: (f64, f64) = (0.15, 0.22);
+
+/// The flank of a stratovolcano is concave: the height at a part `q` of the
+/// base radius is `(1 - q)` to this power.
+const VOLCANO_CONCAVE: f64 = 2.0;
+
+/// The base of a volcano is not a circle: the radius changes by these
+/// parts with the second and the third harmonic of the angle.
+const VOLCANO_LOBES: [f64; 2] = [0.1, 0.06];
+
+/// Gullies make the flanks of the volcanoes rough: a part of the height,
+/// and the octaves of the gullies, the size in kilometers and the weight.
+/// Each octave has V-shaped gullies where its noise is zero.
+const GULLY: f64 = 0.15;
+const GULLY_OCTAVES: [[f64; 2]; 2] = [[5.0, 1.0], [2.5, 0.5]];
+
+/// The least base radius of a volcano, in texels.
+const VOLCANO_TEXELS: f64 = 2.0;
+
+/// The part of the large volcanoes with a caldera, the radius of the
+/// caldera in base radii, and its depth as a part of the height.
+const CALDERA: f64 = 0.4;
+const CALDERA_RADII: (f64, f64) = (0.07, 0.13);
+const CALDERA_DEPTH: (f64, f64) = (0.05, 0.12);
+
+/// A large volcano has up to `SATELLITES` smaller cones in a chain toward
+/// the back of the arc. The chain turns from straight back by up to
+/// `SATELLITE_TURN` radians. The cones are `SATELLITE_STEP_KM` apart, and
+/// each is shifted by up to `SATELLITE_JITTER_KM`.
+const SATELLITES: usize = 4;
+const SATELLITE_TURN: f64 = 1.0;
+const SATELLITE_STEP_KM: (f64, f64) = (6.0, 11.0);
+const SATELLITE_JITTER_KM: f64 = 3.0;
+
+/// The height of the first cone of a chain as a part of its large volcano,
+/// and the part of each next cone of the cone before it.
+const SATELLITE_HEIGHT: (f64, f64) = (0.3, 0.7);
+const SATELLITE_FALL: f64 = 0.8;
+
+/// Each cell has up to `SMALL` small cones, from `SMALL_BEHIND_KM.0` to
+/// `SMALL_BEHIND_KM.1` behind the front. Their heights go from
+/// `SMALL_HEIGHT_M.0` to `SMALL_HEIGHT_M.1`, and most of them are low.
+const SMALL: usize = 4;
+const SMALL_BEHIND_KM: (f64, f64) = (-25.0, 55.0);
+const SMALL_HEIGHT_M: (f64, f64) = (300.0, 1300.0);
+
+/// The most cones of one cell.
+const CONES: usize = 1 + SATELLITES + SMALL;
+
+/// The radius of the erode brush of a volcano, in base radii.
+const VOLCANO_BRUSH: f64 = 1.3;
+
+/// The number of erode steps of an arc, and their rate at an erosion of 1.
+pub const ARC_ERODE_STEPS: usize = 24;
+pub const ARC_ERODE_RATE: f64 = 6.0;
+
+/// The spreading axis of the back-arc basin is this number of kilometers
+/// behind the front, as at the Mariana Trough. It moves across by up to
+/// `BACK_WANDER_KM`, with a wavelength of `BACK_WANDER_LENGTH_KM`.
+const BACK_AXIS_KM: f64 = 150.0;
+const BACK_WANDER_KM: f64 = 8.0;
+const BACK_WANDER_LENGTH_KM: f64 = 150.0;
+
+/// The axis is in segments of about `BACK_SEGMENT_KM`. Each segment moves across
+/// by up to `BACK_OFFSET_KM`, and two segments join over `BACK_JOG_KM`.
+const BACK_SEGMENT_KM: f64 = 60.0;
+const BACK_OFFSET_KM: f64 = 12.0;
+const BACK_JOG_KM: f64 = 20.0;
+
+/// The ends of a segment move along the axis by up to this part of a
+/// segment.
+const BACK_SEGMENT_JITTER: f64 = 0.35;
+
+/// Half of the width of the basin in kilometers, which changes along the
+/// axis by `BACK_HALF_VARY`, with a wavelength of `BACK_HALF_VARY_KM`. The
+/// floor joins the ground around it over `BACK_EDGE_KM`.
+const BACK_HALF_KM: f64 = 85.0;
+const BACK_HALF_VARY: f64 = 0.15;
+const BACK_HALF_VARY_KM: f64 = 200.0;
+const BACK_EDGE_KM: f64 = 15.0;
+
+/// The full spreading rate in millimeters per year.
+const BACK_RATE_MM: f64 = 40.0;
+
+/// A back-arc basin is deeper than ocean floor of the same age by this
+/// number of meters (Park and others 1990).
+const BACK_DEEPER_M: f64 = 800.0;
+
+/// The depth and half of the width of the axial valley, in meters and in
+/// kilometers. The depth changes along the axis by `BACK_VALLEY_VARY`, with
+/// a wavelength of `BACK_VALLEY_VARY_KM`.
+const BACK_VALLEY_M: f64 = 400.0;
+const BACK_VALLEY_KM: f64 = 10.0;
+const BACK_VALLEY_VARY: f64 = 0.5;
+const BACK_VALLEY_VARY_KM: f64 = 60.0;
+
+/// The abyssal hills grow from the axis over this number of kilometers,
+/// and this part of their faults show. Their height is `BACK_HILLS` times
+/// the height of the hills of the Ocean ridge mode at the same rate, as the
+/// floor of the Mariana Trough is rough.
+const BACK_HILL_FROM_KM: f64 = 4.0;
+const BACK_HILLS: f64 = 1.4;
+const BACK_HILL_SCALE: f64 = 2.0;
+
+/// The hills are shorter along the axis than those of the Ocean ridge mode
+/// by this factor, as the ridges of the Mariana Trough are.
+const BACK_HILL_SHORT: f64 = 1.7;
+
+/// A slow warp bends the abyssal hills and changes their width: the
+/// largest shift across the axis and along it in kilometers, and the size
+/// of the warp along the axis and across it in kilometers.
+const BACK_WARP_KM: [f64; 2] = [6.0, 10.0];
+const BACK_WARP_SIZE_KM: [f64; 2] = [40.0, 16.0];
+const BACK_HILL_DENSITY: f64 = 1.0;
+
+/// The remnant arc on the far side of the basin rises this number of
+/// meters over the ground. Its height changes along the axis by
+/// `REMNANT_VARY`, with a wavelength of `REMNANT_VARY_KM`. The West Mariana
+/// Ridge stands about 2,000 m over the floor of the Mariana Trough with its
+/// volcanoes, and the aprons of the volcanoes make a part of that.
+const REMNANT_M: f64 = 1100.0;
+const REMNANT_VARY: f64 = 0.25;
+const REMNANT_VARY_KM: f64 = 180.0;
+
+/// The face of the remnant arc toward the basin is steep: its crest is
+/// about `REMNANT_FACE_KM` past the edge of the basin, and this distance
+/// changes by `REMNANT_FACE_VARY` with a wavelength of
+/// `REMNANT_FACE_VARY_KM`. Its back slope goes down over `REMNANT_BACK_KM`.
+const REMNANT_FACE_KM: f64 = 33.0;
+const REMNANT_FACE_VARY: f64 = 0.2;
+const REMNANT_FACE_VARY_KM: f64 = 120.0;
+const REMNANT_BACK_KM: f64 = 80.0;
+
+/// Sediment covers the remnant arc, so it is smoother than the basin: the
+/// height of its roughness in meters, with the octaves of
+/// `PLATFORM_ROUGH`.
+const REMNANT_ROUGH_M: f64 = 150.0;
+
+/// The old volcanoes of the remnant arc are in cells of
+/// `REMNANT_CELL_KM` along the axis, with `REMNANT_FEWEST` to
+/// `REMNANT_CONES` in a cell, scattered from `REMNANT_SPREAD_KM.0` to `REMNANT_SPREAD_KM.1` past the
+/// edge of the basin.
+const REMNANT_CELL_KM: f64 = 40.0;
+const REMNANT_CONES: usize = 8;
+const REMNANT_FEWEST: usize = 3;
+const REMNANT_SPREAD_KM: (f64, f64) = (5.0, 90.0);
+
+/// The lowest and the highest old volcano above the ridge in meters. Most
+/// of them are low.
+const REMNANT_HEIGHT_M: (f64, f64) = (600.0, 2700.0);
+
+/// The old volcanoes are eroded, so they are less steep than the young
+/// volcanoes: the least and the most height over base radius.
+const REMNANT_RATIO: (f64, f64) = (0.09, 0.14);
+
+/// Waves cut the top of an old volcano flat, and then it sank: the least
+/// and the most depth of the flat top below the sea, in meters. The flat
+/// tops of the West Mariana Ridge are 60 to 400 m deep, and most of its
+/// volcanoes stop deeper than that.
+const REMNANT_CAP_M: (f64, f64) = (100.0, 900.0);
+
+/// The edge of a flat top is round over about this number of meters.
+const CAP_ROUND_M: f64 = 120.0;
+
+/// On a continent, the far side of the basin is a terrace of thinned
+/// crust at `TERRACE_M`, with roughness of `TERRACE_ROUGH_M`. Its width is
+/// `TERRACE_KM` and changes by `TERRACE_VARY` of that width, with a
+/// wavelength of `TERRACE_VARY_KM`. The Korea Plateau is up to 100 km wide,
+/// at 1,100 to 1,500 m.
+const TERRACE_M: f64 = -1300.0;
+const TERRACE_ROUGH_M: f64 = 120.0;
+const TERRACE_KM: f64 = 60.0;
+const TERRACE_VARY: f64 = 0.9;
+const TERRACE_VARY_KM: f64 = 150.0;
+const TERRACE_VARY_FINE: f64 = 0.4;
+const TERRACE_VARY_FINE_KM: f64 = 50.0;
+
+/// The terrace is broken into rifted blocks: steps of up to
+/// `TERRACE_BLOCK_M`, in blocks of `TERRACE_BLOCK_KM` along the axis and
+/// across it.
+const TERRACE_BLOCK_M: f64 = 400.0;
+const TERRACE_BLOCK_KM: [f64; 2] = [35.0, 20.0];
+
+/// The foot of the terrace moves across by up to `TERRACE_FOOT_KM`, with a
+/// wavelength of `TERRACE_FOOT_LENGTH_KM`.
+const TERRACE_FOOT_KM: f64 = 15.0;
+const TERRACE_FOOT_LENGTH_KM: f64 = 40.0;
+
+/// A steep slope goes up from the terrace to the ground over this number
+/// of kilometers. The slope off the coast of Korea goes down 1,500 m in
+/// about 35 km.
+const SLOPE_KM: f64 = 35.0;
+
+/// The terrace goes down to the floor of the basin over this number of
+/// kilometers. Off Korea, it goes down from 1,200 m to 2,700 m over about
+/// 50 km.
+const TERRACE_EDGE_KM: f64 = 50.0;
+
+/// The foot of the slope moves across by up to `COAST_WOBBLE_KM`, with a
+/// wavelength of `COAST_WOBBLE_LENGTH_KM`, so the new coast is not straight.
+const COAST_WOBBLE_KM: f64 = 8.0;
+const COAST_WOBBLE_LENGTH_KM: f64 = 30.0;
+
+/// The continent fills a basin against it with sediment, which buries the
+/// abyssal hills down to this part of their height, as on the smooth floor
+/// of the Sea of Japan.
+const BURIED: f64 = 0.08;
+
+/// The sediment from the continent also raises the floor of the basin by
+/// this number of meters. The basins of the Sea of Japan hold 1 to 2 km of
+/// sediment.
+const FILL_M: f64 = 900.0;
+
+/// The basement under the sediment shows through it as gentle swells in
+/// all directions: their height in meters, and the size and the weight of
+/// their two octaves in kilometers.
+const SWELL_M: f64 = 330.0;
+const SWELLS: [[f64; 2]; 2] = [[30.0, 1.0], [12.0, 0.7]];
+
+/// Small knolls scatter over a basin against a continent and over its
+/// terrace, as on the Korea Plateau: `KNOLLS_FEWEST` to `KNOLLS` in each
+/// cell of `KNOLL_CELL_KM` along the axis, from `KNOLL_HEIGHT_M.0` to
+/// `KNOLL_HEIGHT_M.1` high.
+const KNOLLS: usize = 7;
+const KNOLLS_FEWEST: usize = 3;
+const KNOLL_CELL_KM: f64 = 40.0;
+const KNOLL_HEIGHT_M: (f64, f64) = (150.0, 800.0);
+
+/// Sediment covers the knolls, so they are gentle: the least and the most
+/// height over base radius.
+const KNOLL_RATIO: (f64, f64) = (0.08, 0.15);
+
+/// The rift lifts the continent behind the new coast: a shoulder of
+/// `SHOULDER_M` at most, which changes along the axis by `SHOULDER_VARY`
+/// with a wavelength of `SHOULDER_VARY_KM`. It grows to its height over
+/// `SHOULDER_IN_KM` inland of the coast and goes down over `SHOULDER_OUT_KM`
+/// more. The Taebaek Mountains stand about 800 m high 20 km inland, and
+/// about 400 m high 60 km inland, on ground of a few hundred meters.
+const SHOULDER_M: f64 = 500.0;
+const SHOULDER_VARY: f64 = 0.3;
+const SHOULDER_VARY_KM: f64 = 200.0;
+const SHOULDER_IN_KM: f64 = 20.0;
+const SHOULDER_OUT_KM: f64 = 90.0;
+
+/// A few young volcanoes grow in a basin against a continent and on its
+/// terrace, as Ulleungdo does: one in each cell of `ISLAND_CELL_KM` along
+/// the axis at most, in `ISLAND_PART` of the cells, from `ISLAND_SPREAD.0`
+/// of the half width of the basin in front of its far edge to
+/// `ISLAND_SPREAD.1` kilometers past the terrace.
+const ISLAND_CELL_KM: f64 = 120.0;
+const ISLAND_PART: f64 = 0.6;
+const ISLAND_SPREAD: (f64, f64) = (0.6, 10.0);
+const ISLAND_HEIGHT_M: (f64, f64) = (1500.0, 3200.0);
+
 const SALT_DEEP: u32 = 0x7472_6e63;
 const SALT_FAULT: u32 = 0x666c_7473;
 const SALT_PRISM: u32 = 0x7072_736d;
 const SALT_ROUGH: u32 = 0x7267_6877;
 const SALT_SCAR: u32 = 0x7363_7273;
 const SALT_BLOCK: u32 = 0x626c_6b73;
+const SALT_ARC: u32 = 0x6172_6373;
+const SALT_BACK: u32 = 0x6261_636b;
+const SALT_ARC_FIELD: u32 = 0x6172_6366;
+const SALT_ARC_ROUGH: u32 = 0x6172_6372;
+const SALT_BACK_WARP: u32 = 0x6277_7270;
+const SALT_FAR: u32 = 0x6661_7273;
+const SALT_SWELL: u32 = 0x7377_6c6c;
 
 /// The channels of the hashes and the noise.
 const DEEP_WIDE: u32 = 0;
@@ -258,6 +598,35 @@ const CENTER: u32 = 0;
 const WIDTH: u32 = 1;
 const HEAD: u32 = 2;
 const DEPTH: u32 = 3;
+const FRONT: u32 = 0;
+const FRONT_WANDER: u32 = 1;
+const PLATFORM_VARY_CHANNEL: u32 = 2;
+const PLATFORM_HALF: u32 = 3;
+const TALL_VARY: u32 = 4;
+const GAP: u32 = 0;
+const ALONG: u32 = 1;
+const BEHIND: u32 = 2;
+const TALL: u32 = 3;
+const RATIO: u32 = 4;
+const LOBE: u32 = 5;
+const CALDERA_CHANNEL: u32 = 6;
+const COUNT: u32 = 7;
+const CHAIN: u32 = 8;
+const SMALL_COUNT: u32 = 9;
+const BACK_WANDER: u32 = 0;
+const BACK_HALF: u32 = 1;
+const BACK_VALLEY: u32 = 2;
+const BACK_SEGMENT: u32 = 3;
+const REMNANT_VARY_CHANNEL: u32 = 4;
+const REMNANT_FACE: u32 = 5;
+const TERRACE: u32 = 6;
+const TERRACE_ROUGH: u32 = 7;
+const SHOULDER: u32 = 8;
+const CAP: u32 = 10;
+const COAST: u32 = 11;
+const TERRACE_FINE: u32 = 12;
+const TERRACE_FOOT: u32 = 13;
+const TERRACE_BLOCK: u32 = 14;
 
 /// The side of the overriding plate, from the direction of the stroke.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -276,6 +645,17 @@ pub enum TrenchMargin {
     Eroding,
 }
 
+/// The kind of the ground on the far side of a back-arc basin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FarSide {
+    /// The half of the old arc that the basin split off: a ridge with old,
+    /// sunken volcanoes.
+    RemnantArc,
+    /// The rifted margin of a continent: a terrace, a steep slope up to the
+    /// ground, and a shoulder behind the coast.
+    Continent,
+}
+
 /// The settings of a trench stroke.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Trench {
@@ -289,6 +669,15 @@ pub struct Trench {
     pub age_myr: f64,
     pub side: TrenchSide,
     pub margin: TrenchMargin,
+    /// A volcanic arc behind the trench.
+    pub arc: bool,
+    /// The dip of the sinking plate in degrees. The volcanic front is where
+    /// the plate is 100 km deep.
+    pub dip_deg: f64,
+    /// A back-arc basin behind the arc. It needs the arc.
+    pub back_arc: bool,
+    /// The ground on the far side of the back-arc basin.
+    pub far_side: FarSide,
     /// The radius of the world, in kilometers.
     pub world_km: f64,
     /// The seed of the pattern.
@@ -334,6 +723,9 @@ impl TrenchLine {
             radius,
             depth_m: spec.depth_m.clamp(0.0, elevation.max - elevation.min),
             age_myr: spec.age_myr.clamp(0.0, 200.0),
+            dip_deg: spec
+                .dip_deg
+                .clamp(*TRENCH_DIP_DEG.start(), *TRENCH_DIP_DEG.end()),
             world_km: spec.world_km.max(1.0),
             ..spec
         };
@@ -380,6 +772,37 @@ impl TrenchLine {
     }
 }
 
+/// One volcano of an arc, in kilometers along the line and behind the axis.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ArcVolcano {
+    pub u: f64,
+    pub y: f64,
+    /// The height above the platform at full flow, in meters.
+    pub height: f64,
+    /// The base radius, in kilometers.
+    pub radius: f64,
+    /// The phases of the lobes of the base, in radians.
+    pub lobes: [f64; 2],
+    /// The radius of the caldera in kilometers and its depth in meters, or
+    /// zero.
+    pub caldera: [f64; 2],
+}
+
+/// The change of a texel by a back-arc basin and its far side.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BackArc {
+    /// The weight of the floor over the ground, and the level of the floor
+    /// in meters.
+    pub weight: f64,
+    pub floor_m: f64,
+    /// The rise of the far side over the ground, in meters.
+    pub rise_m: f64,
+    /// The height of the highest volcano of the far side in meters, and the
+    /// highest level of its top in meters.
+    pub cone_m: f64,
+    pub cap_m: f64,
+}
+
 /// The settings of the profile across the axis at one place along it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Section {
@@ -417,6 +840,12 @@ fn alpha_km(age_myr: f64) -> f64 {
 /// there.
 pub fn outer_rise_km(age_myr: f64) -> f64 {
     FRAC_PI_2 * alpha_km(age_myr)
+}
+
+/// The distance from the axis to the volcanic front in kilometers, for a
+/// dip of the sinking plate in degrees.
+pub fn arc_front_km(dip_deg: f64) -> f64 {
+    ARC_SLAB_KM / dip_deg.to_radians().tan()
 }
 
 impl TrenchPlan {
@@ -704,23 +1133,483 @@ impl TrenchPlan {
         deepest
     }
 
-    /// The change of the level in meters at a place on the line.
-    pub(crate) fn change_m(&self, at: LinePoint) -> f64 {
+    /// The distance along the line and the distance from the axis toward
+    /// the incoming plate in kilometers, and the weight of the brush, at a
+    /// place on the line. None where the brush has no weight.
+    pub(crate) fn place_km(&self, at: LinePoint) -> Option<(f64, f64, f64)> {
         let r = self.trench.radius;
         let km = self.trench.world_km;
         let window = 1.0 - smoothstep(r, REACH * r, at.across.hypot(at.past));
         let taper = smoothstep(0.0, TAPER * r, at.end);
         let amp = at.flow * taper * window;
-        if amp <= 0.0 {
-            return 0.0;
-        }
-        let u_km = at.u * km;
-        let section = self.section(u_km, amp);
-        self.profile(u_km, self.toward() * at.across * km, section)
+        (amp > 0.0).then(|| (at.u * km, self.toward() * at.across * km, amp))
     }
 
-    /// The new level of a texel with the level `start` from before the
-    /// stroke, at a place on the line.
+    /// The change of the level in meters at a place on the line, with no
+    /// arc and no back-arc basin.
+    #[cfg(test)]
+    pub(crate) fn change_m(&self, at: LinePoint) -> f64 {
+        let Some((u_km, x, amp)) = self.place_km(at) else {
+            return 0.0;
+        };
+        self.profile(u_km, x, self.section(u_km, amp))
+    }
+
+    /// The distance from the axis to the volcanic front, in kilometers, at a
+    /// distance along the line in kilometers.
+    pub(crate) fn front_km(&self, u_km: f64) -> f64 {
+        let seed = self.seed(SALT_ARC_FIELD);
+        let vary = noise1(u_km / FRONT_VARY_KM, FRONT, 0, seed).0;
+        let wander = noise1(u_km / FRONT_WANDER_LENGTH_KM, FRONT_WANDER, 0, seed).0;
+        arc_front_km(self.trench.dip_deg) * (1.0 + FRONT_VARY * vary) + FRONT_WANDER_KM * wander
+    }
+
+    /// The base radius in kilometers of a volcano with a height in meters
+    /// and a ratio of the height over the base radius.
+    fn cone_radius(&self, height: f64, ratio: f64) -> f64 {
+        (0.001 * height / ratio).max(VOLCANO_TEXELS * self.texel_km())
+    }
+
+    /// The cones of cell `j` of the arc, and the number of them: the large
+    /// volcano and the cones of its chain, and then the small cones. A cell
+    /// with no large volcano has only small cones.
+    pub(crate) fn volcanoes(&self, j: i32) -> ([ArcVolcano; CONES], usize) {
+        let mut cones = [ArcVolcano::default(); CONES];
+        let seed = self.seed(SALT_ARC);
+        let r = |channel: u32, k: u32| unit(hash(j as u32, channel, k, seed));
+        let lerp = |(a, b): (f64, f64), t: f64| a + (b - a) * t;
+        let mut n = 0;
+        if r(GAP, 0) >= VOLCANO_GAP {
+            n = self.chain(j, &mut cones);
+        }
+        let small = ((r(SMALL_COUNT, 0) * (SMALL + 1) as f64) as usize).min(SMALL);
+        for i in 0..small {
+            let k = (16 + i) as u32;
+            let u = (f64::from(j) + r(ALONG, k)) * VOLCANO_CELL_KM;
+            let height = lerp(SMALL_HEIGHT_M, r(TALL, k).powi(2));
+            cones[n] = ArcVolcano {
+                u,
+                y: self.front_km(u) + lerp(SMALL_BEHIND_KM, r(BEHIND, k)),
+                height,
+                radius: self.cone_radius(height, lerp(SATELLITE_RATIO, r(RATIO, k))),
+                lobes: [TAU * r(LOBE, 2 * k), TAU * r(LOBE, 2 * k + 1)],
+                caldera: [0.0; 2],
+            };
+            n += 1;
+        }
+        (cones, n)
+    }
+
+    /// Puts the large volcano of cell `j` and the cones of its chain in
+    /// `cones`, and returns their number.
+    fn chain(&self, j: i32, cones: &mut [ArcVolcano; CONES]) -> usize {
+        let seed = self.seed(SALT_ARC);
+        let r = |channel: u32, k: u32| unit(hash(j as u32, channel, k, seed));
+        let lerp = |(a, b): (f64, f64), t: f64| a + (b - a) * t;
+        let u = (f64::from(j) + 0.5 + VOLCANO_JITTER * (2.0 * r(ALONG, 0) - 1.0)) * VOLCANO_CELL_KM;
+        let field = noise1(u / VOLCANO_VARY_KM, TALL_VARY, 0, self.seed(SALT_ARC_FIELD)).0;
+        let height = lerp(VOLCANO_HEIGHT_M, r(TALL, 0)) * (1.0 + VOLCANO_VARY * field);
+        let radius = self.cone_radius(height, lerp(VOLCANO_RATIO, r(RATIO, 0)));
+        let caldera = if r(CALDERA_CHANNEL, 0) < CALDERA {
+            [
+                lerp(CALDERA_RADII, r(CALDERA_CHANNEL, 1)) * radius,
+                lerp(CALDERA_DEPTH, r(CALDERA_CHANNEL, 2)) * height,
+            ]
+        } else {
+            [0.0; 2]
+        };
+        let main = ArcVolcano {
+            u,
+            y: self.front_km(u) + VOLCANO_BEHIND_KM * r(BEHIND, 0),
+            height,
+            radius,
+            lobes: [TAU * r(LOBE, 0), TAU * r(LOBE, 1)],
+            caldera,
+        };
+        cones[0] = main;
+        // The chain runs back from the large volcano, with smaller cones.
+        let count = ((r(COUNT, 0) * (SATELLITES + 1) as f64) as usize).min(SATELLITES);
+        let turn = SATELLITE_TURN * (2.0 * r(CHAIN, 0) - 1.0);
+        let step = lerp(SATELLITE_STEP_KM, r(CHAIN, 1));
+        let mut tall = height * lerp(SATELLITE_HEIGHT, r(CHAIN, 2));
+        for (s, cone) in cones.iter_mut().enumerate().skip(1).take(count) {
+            let k = s as u32;
+            let out = step * s as f64;
+            let jitter = |channel: u32| SATELLITE_JITTER_KM * (2.0 * r(channel, k) - 1.0);
+            *cone = ArcVolcano {
+                u: u + turn.sin() * out + jitter(ALONG),
+                y: main.y + turn.cos() * out + jitter(BEHIND),
+                height: tall,
+                radius: self.cone_radius(tall, lerp(SATELLITE_RATIO, r(RATIO, k))),
+                lobes: [TAU * r(LOBE, 2 * k), TAU * r(LOBE, 2 * k + 1)],
+                caldera: [0.0; 2],
+            };
+            tall *= SATELLITE_FALL;
+        }
+        1 + count
+    }
+
+    /// The height of a volcano of the arc in meters at full flow, at `du`
+    /// and `dy` kilometers from its center along the line and across it.
+    pub(crate) fn cone(v: &ArcVolcano, du: f64, dy: f64) -> f64 {
+        let theta = dy.atan2(du);
+        let radius = v.radius
+            * (1.0
+                + VOLCANO_LOBES[0] * (2.0 * theta + v.lobes[0]).cos()
+                + VOLCANO_LOBES[1] * (3.0 * theta + v.lobes[1]).cos());
+        let d = du.hypot(dy);
+        if d >= radius {
+            return 0.0;
+        }
+        let [caldera, depth] = v.caldera;
+        if d < caldera {
+            // A flat floor inside a steep rim.
+            let rim = v.height * (1.0 - caldera / radius).powf(VOLCANO_CONCAVE);
+            return rim - depth * (1.0 - smoothstep(0.6 * caldera, caldera, d));
+        }
+        v.height * (1.0 - d / radius).powf(VOLCANO_CONCAVE)
+    }
+
+    /// The roughness of the platform of the arc, from -1 to 1.
+    fn platform_roughness(&self, u_km: f64, y: f64) -> f64 {
+        let seed = self.seed(SALT_ARC_ROUGH);
+        let (mut sum, mut total) = (0.0, 0.0);
+        for (i, [along, across, weight]) in PLATFORM_ROUGH.into_iter().enumerate() {
+            sum += weight * noise2(u_km / along, y / across, i as u32, seed);
+            total += weight;
+        }
+        sum / total
+    }
+
+    /// The rise of the arc in meters at `y` kilometers behind the axis, for
+    /// the weight `amp` of the brush: the platform, the aprons, and the
+    /// highest volcano.
+    pub(crate) fn arc_m(&self, u_km: f64, y: f64, amp: f64) -> f64 {
+        if !self.trench.arc {
+            return 0.0;
+        }
+        let seed = self.seed(SALT_ARC_FIELD);
+        let vary = noise1(u_km / PLATFORM_VARY_KM, PLATFORM_VARY_CHANNEL, 0, seed).0;
+        let half_vary = noise1(u_km / PLATFORM_HALF_VARY_KM, PLATFORM_HALF, 0, seed).0;
+        let half = PLATFORM_HALF_KM * (1.0 + PLATFORM_HALF_VARY * half_vary);
+        let crest = self.front_km(u_km) + PLATFORM_BEHIND_KM;
+        let shape = bump((y - crest) / half);
+        let platform = shape
+            * (PLATFORM_M * (1.0 + PLATFORM_VARY * vary)
+                + PLATFORM_ROUGH_M * self.platform_roughness(u_km, y));
+        let k = (u_km / VOLCANO_CELL_KM).floor() as i32;
+        let (mut top, mut apron): (f64, f64) = (0.0, 0.0);
+        for j in k - 2..=k + 2 {
+            let (cones, count) = self.volcanoes(j);
+            for v in &cones[..count] {
+                let (du, dy) = (u_km - v.u, y - v.y);
+                top = top.max(Self::cone(v, du, dy));
+                let out = du.hypot(dy) / (APRON_RADII * v.radius);
+                apron += (APRON * v.height * bump(out)).powi(APRON_BLEND);
+            }
+        }
+        let apron = apron.powf(1.0 / f64::from(APRON_BLEND));
+        amp * (platform + apron + top * (1.0 + GULLY * self.gullies(u_km, y)))
+    }
+
+    /// The gullies of the flanks of the volcanoes, from -1 to 1.
+    fn gullies(&self, u_km: f64, y: f64) -> f64 {
+        let seed = self.seed(SALT_ARC_ROUGH);
+        let (mut sum, mut total) = (0.0, 0.0);
+        for (i, [size, weight]) in GULLY_OCTAVES.into_iter().enumerate() {
+            let n = noise2(u_km / size, y / size, 8 + i as u32, seed);
+            sum += weight * (2.0 * n.abs() - 1.0);
+            total += weight;
+        }
+        sum / total
+    }
+
+    /// The distance from the axis to the spreading axis of the back-arc
+    /// basin in kilometers, at a distance along the line in kilometers.
+    pub(crate) fn back_axis_km(&self, u_km: f64) -> f64 {
+        let seed = self.seed(SALT_BACK);
+        let wander = noise1(u_km / BACK_WANDER_LENGTH_KM, BACK_WANDER, 0, seed).0;
+        // Each segment has its own offset, and two segments join at a jog.
+        let offset = |k: f64| {
+            BACK_OFFSET_KM * (2.0 * unit(hash(k as i32 as u32, BACK_SEGMENT, 0, seed)) - 1.0)
+        };
+        let end = |k: f64| {
+            let jitter = 2.0 * unit(hash(k as i32 as u32, BACK_SEGMENT, 1, seed)) - 1.0;
+            (k + BACK_SEGMENT_JITTER * jitter) * BACK_SEGMENT_KM
+        };
+        let mut k = (u_km / BACK_SEGMENT_KM).floor();
+        if u_km < end(k) {
+            k -= 1.0;
+        } else if u_km >= end(k + 1.0) {
+            k += 1.0;
+        }
+        let jog = |at: f64| {
+            let at = end(at);
+            smoothstep(at - 0.5 * BACK_JOG_KM, at + 0.5 * BACK_JOG_KM, u_km)
+        };
+        let segments = offset(k - 1.0)
+            + (offset(k) - offset(k - 1.0)) * jog(k)
+            + (offset(k + 1.0) - offset(k)) * jog(k + 1.0);
+        self.front_km(u_km) + BACK_AXIS_KM + BACK_WANDER_KM * wander + segments
+    }
+
+    /// The faults and the abyssal hills of the back-arc basin, as the Ocean
+    /// ridge mode makes them at the spreading rate of the basin.
+    pub(crate) fn back_faulting(&self) -> Faulting {
+        let half_texel = 0.5 * self.texel_km();
+        let level = 1000.0 / self.elevation.meters_per_level();
+        Faulting::new(
+            BACK_RATE_MM,
+            0.0,
+            BACK_HILLS,
+            [half_texel, BACK_HILL_SCALE],
+            level,
+        )
+    }
+
+    /// Half of the width of the back-arc basin in kilometers, at a distance
+    /// along the line in kilometers.
+    pub(crate) fn back_half_km(&self, u_km: f64) -> f64 {
+        let n = noise1(u_km / BACK_HALF_VARY_KM, BACK_HALF, 0, self.seed(SALT_BACK)).0;
+        BACK_HALF_KM * (1.0 + BACK_HALF_VARY * n)
+    }
+
+    /// The width of the terrace of a continent past the far edge of the
+    /// basin in kilometers, at a distance along the line in kilometers.
+    pub(crate) fn terrace_km(&self, u_km: f64) -> f64 {
+        let seed = self.seed(SALT_FAR);
+        let n = TERRACE_VARY * noise1(u_km / TERRACE_VARY_KM, TERRACE, 0, seed).0
+            + TERRACE_VARY_FINE * noise1(u_km / TERRACE_VARY_FINE_KM, TERRACE_FINE, 0, seed).0;
+        (TERRACE_KM * (1.0 + n)).max(0.0)
+    }
+
+    /// The floor of the back-arc basin in meters, `off` kilometers from its
+    /// axis toward the far side.
+    fn basin_floor_m(&self, u_km: f64, off: f64) -> f64 {
+        let seed = self.seed(SALT_BACK);
+        let d = off.abs();
+        // The floor sinks with its age away from the axis, as the floor of
+        // the Ocean ridge mode does, and it has the same abyssal hills.
+        let valley = BACK_VALLEY_M
+            * (1.0 + BACK_VALLEY_VARY * noise1(u_km / BACK_VALLEY_VARY_KM, BACK_VALLEY, 0, seed).0)
+            * bump(d / BACK_VALLEY_KM);
+        let f = self.back_faulting();
+        let side = u32::from(off > 0.0);
+        let patch = [1.0, BACK_HILL_DENSITY];
+        let warp = |channel: u32| {
+            noise2(
+                u_km / BACK_WARP_SIZE_KM[0],
+                off / BACK_WARP_SIZE_KM[1],
+                channel,
+                seed ^ SALT_BACK_WARP,
+            )
+        };
+        let across = (d + BACK_WARP_KM[0] * warp(0)).max(0.0);
+        let along = (u_km + BACK_WARP_KM[1] * warp(1)) * BACK_HILL_SHORT;
+        // The fine texture of the Ocean ridge mode lies on the hills.
+        let hills = RidgePlan::hills(seed, &f, 0, side, [along, across], patch)
+            - BACK_HILL_DENSITY * f.hill_mean
+            + RidgePlan::texture(seed, &f, 0, side, [along, across], 1.0);
+        let (buried, fill) = if self.trench.far_side == FarSide::Continent {
+            let (mut sum, mut total) = (0.0, 0.0);
+            for (i, [size, weight]) in SWELLS.into_iter().enumerate() {
+                sum += weight * noise2(u_km / size, off / size, i as u32, seed ^ SALT_SWELL);
+                total += weight;
+            }
+            (BURIED, FILL_M + SWELL_M * sum / total)
+        } else {
+            (1.0, 0.0)
+        };
+        let hills = 1000.0 * buried * hills * smoothstep(0.0, BACK_HILL_FROM_KM, d);
+        let age = d / (0.5 * BACK_RATE_MM);
+        -(gdh1_depth(age) + BACK_DEEPER_M + valley - hills - fill)
+    }
+
+    /// The old volcanoes of cell `j` of the remnant arc, with the depth of
+    /// the flat top of each below the sea in meters, and their number.
+    pub(crate) fn remnant_cones(&self, j: i32) -> ([(ArcVolcano, f64); REMNANT_CONES], usize) {
+        let mut cones = [(ArcVolcano::default(), 0.0); REMNANT_CONES];
+        let seed = self.seed(SALT_FAR);
+        let r = |channel: u32, k: u32| unit(hash(j as u32, channel, k, seed));
+        let lerp = |(a, b): (f64, f64), t: f64| a + (b - a) * t;
+        let more = REMNANT_CONES - REMNANT_FEWEST;
+        let count = REMNANT_FEWEST + ((r(COUNT, 0) * (more + 1) as f64) as usize).min(more);
+        for (i, cone) in cones.iter_mut().enumerate().take(count) {
+            let k = i as u32;
+            let u = (f64::from(j) + r(ALONG, k)) * REMNANT_CELL_KM;
+            let past = lerp(REMNANT_SPREAD_KM, r(BEHIND, k));
+            let height = lerp(REMNANT_HEIGHT_M, r(TALL, k).powf(1.5));
+            let v = ArcVolcano {
+                u,
+                y: self.back_axis_km(u) + self.back_half_km(u) + past,
+                height,
+                radius: self.cone_radius(height, lerp(REMNANT_RATIO, r(RATIO, k))),
+                lobes: [TAU * r(LOBE, 2 * k), TAU * r(LOBE, 2 * k + 1)],
+                caldera: [0.0; 2],
+            };
+            *cone = (v, lerp(REMNANT_CAP_M, r(CAP, k)));
+        }
+        (cones, count)
+    }
+
+    /// The young volcano of cell `j` of a basin against a continent, if
+    /// the cell has one.
+    pub(crate) fn island(&self, j: i32) -> Option<ArcVolcano> {
+        let seed = self.seed(SALT_FAR);
+        let r = |channel: u32| unit(hash(j as u32, channel, 64, seed));
+        if r(GAP) >= ISLAND_PART {
+            return None;
+        }
+        let lerp = |(a, b): (f64, f64), t: f64| a + (b - a) * t;
+        let u = (f64::from(j) + 0.5 + VOLCANO_JITTER * (2.0 * r(ALONG) - 1.0)) * ISLAND_CELL_KM;
+        let half = self.back_half_km(u);
+        let near = (1.0 - ISLAND_SPREAD.0) * half;
+        let far = half + self.terrace_km(u) + ISLAND_SPREAD.1;
+        let height = lerp(ISLAND_HEIGHT_M, r(TALL));
+        Some(ArcVolcano {
+            u,
+            y: self.back_axis_km(u) + lerp((near, far), r(BEHIND)),
+            height,
+            radius: self.cone_radius(height, lerp(SATELLITE_RATIO, r(RATIO))),
+            lobes: [TAU * r(LOBE), TAU * r(CHAIN)],
+            caldera: [0.0; 2],
+        })
+    }
+
+    /// The knolls of cell `j` of a basin against a continent, and their
+    /// number.
+    pub(crate) fn knolls(&self, j: i32) -> ([ArcVolcano; KNOLLS], usize) {
+        let mut cones = [ArcVolcano::default(); KNOLLS];
+        let seed = self.seed(SALT_FAR);
+        let r = |channel: u32, k: u32| unit(hash(j as u32, channel, 128 + k, seed));
+        let lerp = |(a, b): (f64, f64), t: f64| a + (b - a) * t;
+        let more = KNOLLS - KNOLLS_FEWEST;
+        let count = KNOLLS_FEWEST + ((r(COUNT, 0) * (more + 1) as f64) as usize).min(more);
+        for (i, cone) in cones.iter_mut().enumerate().take(count) {
+            let k = 1 + i as u32;
+            let u = (f64::from(j) + r(ALONG, k)) * KNOLL_CELL_KM;
+            let half = self.back_half_km(u);
+            let spread = (-0.5 * half, half + self.terrace_km(u));
+            let height = lerp(KNOLL_HEIGHT_M, r(TALL, k));
+            *cone = ArcVolcano {
+                u,
+                y: self.back_axis_km(u) + lerp(spread, r(BEHIND, k)),
+                height,
+                radius: self.cone_radius(height, lerp(KNOLL_RATIO, r(RATIO, k))),
+                lobes: [TAU * r(LOBE, 2 * k), TAU * r(LOBE, 2 * k + 1)],
+                caldera: [0.0; 2],
+            };
+        }
+        (cones, count)
+    }
+
+    /// The back-arc basin and its far side at `y` kilometers behind the
+    /// axis, for the weight `amp` of the brush. None outside them.
+    pub(crate) fn back_arc(&self, u_km: f64, y: f64, amp: f64) -> Option<BackArc> {
+        if !(self.trench.arc && self.trench.back_arc) {
+            return None;
+        }
+        let off = y - self.back_axis_km(u_km);
+        let d = off.abs();
+        let half = self.back_half_km(u_km);
+        let edge = 1.0 - smoothstep(half - BACK_EDGE_KM, half, d);
+        let continent = self.trench.far_side == FarSide::Continent;
+        let mut out = BackArc {
+            weight: amp * edge,
+            floor_m: 0.0,
+            rise_m: 0.0,
+            cone_m: 0.0,
+            cap_m: f64::INFINITY,
+        };
+        let seed = self.seed(SALT_FAR);
+        let past = d - half;
+        if off > 0.0 && continent {
+            // The basin steps up to a terrace of thinned crust, and a steep
+            // slope goes up from the terrace to the ground. The rift lifts
+            // the ground behind the new coast.
+            let wobble = noise1(u_km / COAST_WOBBLE_LENGTH_KM, COAST, 0, seed).0;
+            let terrace = self.terrace_km(u_km) + COAST_WOBBLE_KM * wobble;
+            out.weight = amp * (1.0 - smoothstep(terrace, terrace + SLOPE_KM, past));
+            let coast = past - terrace - SLOPE_KM;
+            let vary = noise1(u_km / SHOULDER_VARY_KM, SHOULDER, 0, seed).0;
+            out.rise_m = amp
+                * SHOULDER_M
+                * (1.0 + SHOULDER_VARY * vary)
+                * smoothstep(-10.0, SHOULDER_IN_KM, coast)
+                * (1.0 - smoothstep(SHOULDER_IN_KM, SHOULDER_IN_KM + SHOULDER_OUT_KM, coast));
+        } else if off > 0.0 {
+            // The remnant arc has a steep face toward the basin and a
+            // gentle back slope, and sediment makes it smooth.
+            let face_vary = noise1(u_km / REMNANT_FACE_VARY_KM, REMNANT_FACE, 0, seed).0;
+            let face = REMNANT_FACE_KM * (1.0 + REMNANT_FACE_VARY * face_vary);
+            let vary = noise1(u_km / REMNANT_VARY_KM, REMNANT_VARY_CHANNEL, 0, seed).0;
+            let shape = smoothstep(0.0, face, past)
+                * (1.0 - smoothstep(face, face + REMNANT_BACK_KM, past));
+            let rough = self.platform_roughness(u_km, y);
+            out.rise_m =
+                amp * shape * (REMNANT_M * (1.0 + REMNANT_VARY * vary) + REMNANT_ROUGH_M * rough);
+        }
+        if out.weight > 0.0 {
+            out.floor_m = self.basin_floor_m(u_km, off);
+            if off > 0.0 && continent {
+                let blocks = steps2(
+                    u_km / TERRACE_BLOCK_KM[0],
+                    past / TERRACE_BLOCK_KM[1],
+                    TERRACE_BLOCK,
+                    seed,
+                );
+                let rough = TERRACE_BLOCK_M * blocks
+                    + TERRACE_ROUGH_M * noise2(u_km / 10.0, past / 5.0, TERRACE_ROUGH, seed);
+                let foot = TERRACE_FOOT_KM
+                    * noise1(u_km / TERRACE_FOOT_LENGTH_KM, TERRACE_FOOT, 0, seed).0;
+                let step = smoothstep(
+                    foot - 0.5 * TERRACE_EDGE_KM,
+                    foot + 0.5 * TERRACE_EDGE_KM,
+                    past,
+                );
+                out.floor_m += (TERRACE_M + rough - out.floor_m) * step;
+            }
+        }
+        // The volcanoes of the far side.
+        let (mut apron, mut top, mut cap): (f64, f64, f64) = (0.0, 0.0, f64::INFINITY);
+        let mut add = |v: &ArcVolcano, depth: f64| {
+            let (du, dy) = (u_km - v.u, y - v.y);
+            let cone = Self::cone(v, du, dy);
+            if cone > top {
+                (top, cap) = (cone, -depth);
+            }
+            let out = du.hypot(dy) / (APRON_RADII * v.radius);
+            apron += (APRON * v.height * bump(out)).powi(APRON_BLEND);
+        };
+        if continent {
+            let k = (u_km / ISLAND_CELL_KM).floor() as i32;
+            for j in k - 1..=k + 1 {
+                if let Some(v) = self.island(j) {
+                    add(&v, f64::NEG_INFINITY);
+                }
+            }
+            let k = (u_km / KNOLL_CELL_KM).floor() as i32;
+            for j in k - 1..=k + 1 {
+                let (cones, count) = self.knolls(j);
+                for v in &cones[..count] {
+                    add(v, f64::NEG_INFINITY);
+                }
+            }
+        } else {
+            let k = (u_km / REMNANT_CELL_KM).floor() as i32;
+            for j in k - 2..=k + 2 {
+                let (cones, count) = self.remnant_cones(j);
+                for (v, depth) in &cones[..count] {
+                    add(v, *depth);
+                }
+            }
+        }
+        out.rise_m += amp * apron.powf(1.0 / f64::from(APRON_BLEND));
+        out.cone_m = amp * top * (1.0 + GULLY * self.gullies(u_km, y));
+        out.cap_m = cap;
+        (out.weight > 0.0 || out.rise_m > 0.0 || out.cone_m > 0.0).then_some(out)
+    }
+
     /// The lowest level of land, and the highest level of the sea after a
     /// stroke: the level of `TOP_M` or below.
     pub(crate) fn sea_levels(&self) -> (f64, f64) {
@@ -730,17 +1619,158 @@ impl TrenchPlan {
         (sea, top)
     }
 
-    /// Land does not change, and the sea does not rise above `TOP_M`.
+    /// The new level of a texel with the level `start` from before the
+    /// stroke, at a place on the line. The trench does not change land, and
+    /// the sea does not rise above `TOP_M` with it or with the back-arc
+    /// basin. The basin opens land too. The arc and the far side of the
+    /// basin rise on land and above the sea, but the old volcanoes of a
+    /// remnant arc stop at their flat tops.
     pub(crate) fn level(&self, start: u16, at: LinePoint) -> u16 {
         let old = f64::from(start);
-        let (sea, top) = self.sea_levels();
-        if old >= sea {
+        let Some((u_km, x, amp)) = self.place_km(at) else {
             return start;
+        };
+        let (sea, top) = self.sea_levels();
+        let per_m = 1.0 / self.elevation.meters_per_level();
+        let land = old >= sea;
+        let mut level = old;
+        if !land {
+            level += self.profile(u_km, x, self.section(u_km, amp)) * per_m;
         }
-        let change = self.change_m(at) / self.elevation.meters_per_level();
-        let new = (old + (change + 0.5).floor()).clamp(0.0, top.max(old));
+        let back = self.back_arc(u_km, -x, amp);
+        let mut rise = self.arc_m(u_km, -x, amp);
+        if let Some(b) = back {
+            if b.weight > 0.0 {
+                let floor = (b.floor_m - self.elevation.min) * per_m;
+                level += b.weight * (floor - level);
+            }
+            rise += b.rise_m;
+        }
+        let ceiling = if land { old } else { top.max(old) };
+        let mut new = (level + 0.5).floor().clamp(0.0, ceiling);
+        new = (new + (rise * per_m + 0.5).floor()).clamp(0.0, 65535.0);
+        if let Some(b) = back.filter(|b| b.cone_m > 0.0) {
+            let cap = ((b.cap_m - self.elevation.min) * per_m).floor();
+            let cone = new + (b.cone_m * per_m + 0.5).floor();
+            // Only the old volcanoes of a remnant arc have flat tops.
+            let flat = if b.cap_m.is_finite() {
+                smooth_min(cone, cap.max(new), CAP_ROUND_M * per_m).max(new)
+            } else {
+                cone
+            };
+            new = (flat + 0.5).floor().clamp(0.0, 65535.0);
+        }
         self.trench.limits.apply(old, new) as u16
     }
+}
+
+impl TrenchLine {
+    /// One erode brush over each volcano of the arc along the line.
+    fn volcano_brushes(&self) -> Vec<ErodeBrush> {
+        if !self.spec.arc || self.line.len() < 2 {
+            return Vec::new();
+        }
+        let plan = self.plan_all();
+        let km = self.spec.world_km;
+        let length = self.line.length() * km;
+        let toward = plan.toward();
+        let last = (length / VOLCANO_CELL_KM).ceil() as i32;
+        let mut brushes = Vec::new();
+        for j in -1..=last + 1 {
+            let (cones, count) = plan.volcanoes(j);
+            for v in cones[..count]
+                .iter()
+                .filter(|v| v.u >= 0.0 && v.u <= length)
+            {
+                let (dir, tangent, _) = self.line.frame(v.u / km);
+                // The left of the line is the cross product of the
+                // direction and the tangent.
+                let left = cross(dir, tangent);
+                let across = -toward * v.y / km;
+                brushes.push(ErodeBrush {
+                    center: add(scale(dir, across.cos()), scale(left, across.sin())),
+                    radius: VOLCANO_BRUSH * v.radius / km,
+                    hardness: 0.6,
+                    flow: 1.0,
+                });
+            }
+        }
+        // The young volcanoes of a basin against a continent can be islands.
+        if self.spec.back_arc && self.spec.far_side == FarSide::Continent {
+            let last = (length / ISLAND_CELL_KM).ceil() as i32;
+            for v in (-1..=last + 1).filter_map(|j| plan.island(j)) {
+                if v.u < 0.0 || v.u > length {
+                    continue;
+                }
+                let (dir, tangent, _) = self.line.frame(v.u / km);
+                let left = cross(dir, tangent);
+                let across = -toward * v.y / km;
+                brushes.push(ErodeBrush {
+                    center: add(scale(dir, across.cos()), scale(left, across.sin())),
+                    radius: VOLCANO_BRUSH * v.radius / km,
+                    hardness: 0.6,
+                    flow: 1.0,
+                });
+            }
+        }
+        brushes
+    }
+
+    /// The plan of the whole line.
+    pub(crate) fn plan_all(&self) -> TrenchPlan {
+        TrenchPlan {
+            trench: self.spec,
+            line: self.line.plan_between(0.0..self.line.length()),
+            elevation: self.elevation,
+        }
+    }
+}
+
+/// The window of the cells of the erosion of a finished trench: the
+/// volcanoes of the arc and room around them, as `margin_window`. With no
+/// arc, it is the window around the end of the line.
+pub fn trench_window(line: &TrenchLine, face_size: usize) -> Window {
+    let mut circles: Vec<(V3, f64)> = (line.volcano_brushes().iter())
+        .map(|b| (b.center, b.radius))
+        .collect();
+    if circles.is_empty() && !line.is_empty() {
+        circles.push((line.line.at(line.line.length()), line.spec.radius));
+    }
+    if circles.is_empty() {
+        circles.push(([1.0, 0.0, 0.0], line.spec.radius));
+    }
+    circle_window(&circles, face_size)
+}
+
+/// Erodes the volcanoes of the arc of a finished trench with stream power,
+/// as the Erode brush erodes land. `erosion` holds the cells of the ground
+/// from before the stroke. The cells under the volcanoes get the levels of
+/// the line, and then `ARC_ERODE_STEPS` steps erode them. The sea is the
+/// base level: the sea floor does not change, and the land goes down to the
+/// sea and no lower. `amount` from 0 to 1 sets the rate. Returns the drops:
+/// the levels of the line minus the eroded levels. Lay each plan of the
+/// line before the step.
+pub fn erode_trench(erosion: &mut Erosion, line: &TrenchLine, amount: f64) -> ErodeStep {
+    let brushes = line.volcano_brushes();
+    if brushes.is_empty() {
+        return erosion.drops_since(erosion.levels(), &brushes);
+    }
+    let limits = line.spec.limits;
+    let plan = line.plan_all();
+    let (sea, _) = plan.sea_levels();
+    erosion.set_limits(Limits {
+        floor: limits.floor.max(sea as u16),
+        ..limits
+    });
+    erosion.lift_cells(&brushes, |_, dir, now| match plan.line.place(dir) {
+        LinePlace::On(at) => Some(plan.level(now, at)),
+        _ => None,
+    });
+    let lifted = erosion.levels().to_vec();
+    let radius = brushes.iter().map(|b| b.radius).fold(0.0, f64::max);
+    let rate = amount * ARC_ERODE_RATE * (radius / erosion.cell_angle() / 16.0).sqrt();
+    erosion.steps(&brushes, rate, ARC_ERODE_STEPS);
+    erosion.drops_since(&lifted, &brushes)
 }
 
 /// The universal elastic profile of a plate at a trench (Caldwell and
@@ -804,6 +1834,10 @@ mod tests {
             age_myr: 120.0,
             side: TrenchSide::Left,
             margin,
+            arc: false,
+            dip_deg: 30.0,
+            back_arc: false,
+            far_side: FarSide::RemnantArc,
             world_km: EARTH_KM,
             seed: 11,
             limits: Limits::default(),
@@ -1294,5 +2328,418 @@ mod tests {
         let mut c = Heightmap::new(n, floor);
         lay(&mut c, &other);
         assert_ne!(levels(&a), levels(&c));
+    }
+
+    fn arc_spec(back_arc: bool) -> Trench {
+        Trench {
+            arc: true,
+            back_arc,
+            ..spec(TrenchMargin::Eroding)
+        }
+    }
+
+    /// The large volcanoes of the cells from `from` to `to`.
+    fn large(plan: &TrenchPlan, cells: std::ops::Range<i32>) -> Vec<ArcVolcano> {
+        let mut out = Vec::new();
+        for j in cells {
+            let mut cones = [ArcVolcano::default(); CONES];
+            if plan.chain(j, &mut cones) > 0
+                && unit(hash(j as u32, GAP, 0, plan.seed(SALT_ARC))) >= VOLCANO_GAP
+            {
+                out.push(cones[0]);
+            }
+        }
+        out
+    }
+
+    fn arc_plan(back_arc: bool) -> TrenchPlan {
+        TrenchPlan {
+            trench: arc_spec(back_arc),
+            ..plan(TrenchMargin::Eroding)
+        }
+    }
+
+    #[test]
+    fn the_volcanic_front_is_where_the_plate_is_100_km_deep() {
+        for dip in [20.0, 30.0, 45.0] {
+            let front = arc_front_km(dip);
+            assert!((front * f64::to_radians(dip).tan() - 100.0).abs() < 1e-9);
+            let plan = TrenchPlan {
+                trench: Trench {
+                    dip_deg: dip,
+                    ..arc_spec(false)
+                },
+                ..plan(TrenchMargin::Eroding)
+            };
+            let (near, far) = (
+                (1.0 - FRONT_VARY) * front - FRONT_WANDER_KM,
+                (1.0 + FRONT_VARY) * front + FRONT_WANDER_KM + VOLCANO_BEHIND_KM,
+            );
+            for v in large(&plan, 0..60) {
+                assert!(
+                    v.y > near && v.y < far,
+                    "dip {dip}: a volcano {} km from the axis, the front at {front} km",
+                    v.y
+                );
+            }
+            // The mean rise is low far in front of the arc.
+            let mean = |y: f64| {
+                let sum: f64 = (0..300)
+                    .map(|k| plan.arc_m(200.0 + 9.0 * f64::from(k), y, 1.0))
+                    .sum();
+                sum / 300.0
+            };
+            let crest = mean(front + PLATFORM_BEHIND_KM);
+            let before = mean(front - 90.0);
+            assert!(
+                before < 0.05 * crest,
+                "dip {dip}: {before} m in front, {crest} m"
+            );
+        }
+        // A steeper plate has its arc closer to the axis.
+        assert!(arc_front_km(45.0) < arc_front_km(20.0));
+    }
+
+    #[test]
+    fn most_large_volcanoes_are_50_to_70_km_apart_with_seeded_spacing_and_size() {
+        let plan = arc_plan(false);
+        let volcanoes = large(&plan, 0..400);
+        let mut gaps: Vec<f64> = volcanoes.windows(2).map(|w| w[1].u - w[0].u).collect();
+        gaps.sort_by(f64::total_cmp);
+        let median = gaps[gaps.len() / 2];
+        assert!(
+            (50.0..=70.0).contains(&median),
+            "a median gap of {median} km"
+        );
+        // The spacing is not even: some neighbors are close, and some
+        // stretches have no large volcano.
+        assert!(gaps[gaps.len() / 10] < 40.0, "{gaps:?}");
+        assert!(gaps[gaps.len() * 9 / 10] > 80.0, "{gaps:?}");
+        let heights: Vec<f64> = volcanoes.iter().map(|v| v.height).collect();
+        let (low, high) = heights
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(l, h), &v| (l.min(v), h.max(v)));
+        assert!(high - low > 1500.0, "from {low} m to {high} m");
+        // Smaller cones cluster around the large volcanoes, and the cells
+        // have different numbers of cones.
+        let counts: Vec<usize> = (0..100).map(|j| plan.volcanoes(j).1).collect();
+        assert!(counts.iter().sum::<usize>() > 400, "{counts:?}");
+        assert!(counts.iter().min() < counts.iter().max());
+        // Another seed gives other volcanoes.
+        let other = TrenchPlan {
+            trench: Trench {
+                seed: 12,
+                ..plan.trench
+            },
+            ..plan.clone()
+        };
+        let (a, b) = (large(&plan, 0..20), large(&other, 0..20));
+        assert!(a.iter().zip(&b).any(|(a, b)| a.u != b.u));
+    }
+
+    #[test]
+    fn the_arc_is_a_raised_ridge_with_volcanoes_on_it() {
+        let plan = arc_plan(false);
+        // The mean rise across the arc has its crest near the front.
+        let front = arc_front_km(30.0);
+        let mean = |y: f64| {
+            let sum: f64 = (0..300)
+                .map(|k| plan.arc_m(200.0 + 9.0 * f64::from(k), y, 1.0))
+                .sum();
+            sum / 300.0
+        };
+        let (best, y) = (0..140)
+            .map(|i| {
+                let y = front - 60.0 + f64::from(i);
+                (mean(y), y)
+            })
+            .fold((f64::MIN, 0.0), |a, b| if b.0 > a.0 { b } else { a });
+        assert!(best > 800.0, "a ridge {best} m high");
+        assert!(
+            (y - front).abs() < 40.0,
+            "the crest at {y} km, the front at {front} km"
+        );
+        // The large volcanoes stand high above the mean of the ridge.
+        let tallest = large(&plan, 0..20)
+            .into_iter()
+            .max_by(|a, b| a.height.total_cmp(&b.height))
+            .unwrap();
+        let top = plan.arc_m(tallest.u, tallest.y, 1.0);
+        assert!(
+            top > mean(tallest.y) + 1000.0,
+            "a volcano {top} m high, the ridge {} m",
+            mean(tallest.y)
+        );
+        // With no arc, nothing rises.
+        let none = TrenchPlan {
+            trench: spec(TrenchMargin::Eroding),
+            ..plan.clone()
+        };
+        assert_eq!(none.arc_m(tallest.u, tallest.y, 1.0), 0.0);
+    }
+
+    #[test]
+    fn a_stratovolcano_is_a_steep_cone_steeper_than_a_shield() {
+        let plan = arc_plan(false);
+        const SHIELD_RATIO: f64 = 0.09;
+        let mut calderas = 0;
+        for v in large(&plan, 0..40) {
+            // The mean slope of the upper half of the flank, along each of
+            // four directions.
+            for (du, dy) in [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)] {
+                let mut r = v.caldera[0];
+                while TrenchPlan::cone(&v, du * r, dy * r) > 0.5 * v.height {
+                    r += 0.05;
+                }
+                let upper = 0.001 * (0.5 * v.height) / (r - v.caldera[0]).max(0.05);
+                assert!(upper > 1.8 * SHIELD_RATIO, "an upper slope of {upper}");
+            }
+            // The flank is concave: steeper near the summit.
+            let slope = |q: f64| {
+                let (a, b) = (q * v.radius, (q + 0.05) * v.radius);
+                (TrenchPlan::cone(&v, a, 0.0) - TrenchPlan::cone(&v, b, 0.0)) / (b - a)
+            };
+            assert!(slope(0.2) > 1.5 * slope(0.8));
+            // A caldera has a floor below its rim.
+            if v.caldera[0] > 0.0 {
+                calderas += 1;
+                let rim = TrenchPlan::cone(&v, v.caldera[0], 0.0);
+                assert!(TrenchPlan::cone(&v, 0.0, 0.0) < rim - 0.04 * v.height);
+            }
+        }
+        assert!(calderas > 3, "{calderas} calderas");
+    }
+
+    #[test]
+    fn the_back_arc_basin_spreads_from_an_axis_with_the_ridge_model() {
+        let plan = TrenchPlan {
+            trench: arc_spec(true),
+            ..plan(TrenchMargin::Eroding)
+        };
+        let axis = |u_km: f64| plan.back_axis_km(u_km);
+        let mut away = Vec::new();
+        for k in 0..200 {
+            let u_km = 300.0 + 11.0 * f64::from(k);
+            let a = axis(u_km);
+            let floor = |d: f64| plan.back_arc(u_km, a + d, 1.0).map(|b| b.floor_m);
+            // The floor near the axis has the depth of young floor, with
+            // the axial valley.
+            let b = plan.back_arc(u_km, a, 1.0).unwrap();
+            let (weight, at_axis) = (b.weight, b.floor_m);
+            assert!((weight - 1.0).abs() < 1e-9);
+            assert!(
+                at_axis < -3500.0 && at_axis > -4100.0,
+                "the axis at {at_axis} m"
+            );
+            away.push((floor(-50.0).unwrap(), floor(50.0).unwrap()));
+            // Past the basin, the ground does not change.
+            let past = plan.back_arc(u_km, a - BACK_HALF_KM * (1.0 + BACK_HALF_VARY) - 1.0, 1.0);
+            assert!(past.is_none_or(|b| b.weight == 0.0));
+        }
+        // The floor sinks with its age on each side of the axis: 2 Myr of
+        // floor is deeper than the crest of the age curve.
+        let mean = |side: usize| {
+            away.iter()
+                .map(|p| if side == 0 { p.0 } else { p.1 })
+                .sum::<f64>()
+                / away.len() as f64
+        };
+        let young = -gdh1_depth(0.0) - BACK_DEEPER_M;
+        assert!(
+            mean(0) < young - 200.0 && mean(1) < young - 200.0,
+            "{} m, {} m",
+            mean(0),
+            mean(1)
+        );
+        // Abyssal hills make the floor rough along the axis.
+        let a = axis(1000.0);
+        let along: Vec<f64> = (0..200)
+            .map(|k| {
+                plan.back_arc(1000.0 + f64::from(k), a + 40.0, 1.0)
+                    .unwrap()
+                    .floor_m
+            })
+            .collect();
+        let (low, high) = along
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(l, h), &v| (l.min(v), h.max(v)));
+        assert!(high - low > 100.0, "hills of {} m", high - low);
+        // The basin needs the arc.
+        let alone = TrenchPlan {
+            trench: Trench {
+                arc: false,
+                ..plan.trench
+            },
+            ..plan.clone()
+        };
+        assert!(alone.back_arc(1000.0, a, 1.0).is_none());
+    }
+
+    /// The plan of a long straight line with an arc and a back-arc basin
+    /// with `far_side`, with the largest radius, so the far side is inside
+    /// the brush.
+    fn far_plan(far_side: FarSide) -> TrenchPlan {
+        let plan = plan(TrenchMargin::Eroding);
+        TrenchPlan {
+            trench: Trench {
+                radius: MAX_TRENCH_RADIUS,
+                far_side,
+                ..arc_spec(true)
+            },
+            ..plan
+        }
+    }
+
+    /// The elevation in meters after the stroke `y` kilometers behind the
+    /// axis, on ground at `ground_m`.
+    fn after(plan: &TrenchPlan, u_km: f64, y: f64, ground_m: f64) -> f64 {
+        let start = meters_to_level(ground_m);
+        Elevation::default().meters(plan.level(start, at(plan, u_km, -y)))
+    }
+
+    /// The mean of `f` over 200 places along the line, `y` kilometers past
+    /// the far edge of the basin.
+    fn mean_past(plan: &TrenchPlan, y: f64, f: impl Fn(f64, f64) -> f64) -> f64 {
+        let sum: f64 = (0..200)
+            .map(|k| {
+                let u = 300.0 + 13.0 * f64::from(k);
+                f(u, plan.back_axis_km(u) + plan.back_half_km(u) + y)
+            })
+            .sum();
+        sum / 200.0
+    }
+
+    #[test]
+    fn a_remnant_arc_has_a_steep_face_toward_the_basin_and_old_sunken_volcanoes() {
+        let plan = far_plan(FarSide::RemnantArc);
+        let ground = -3500.0;
+        let rise = |y: f64| mean_past(&plan, y, |u, y| after(&plan, u, y, ground) - ground);
+        let (crest, at_crest) = (0..120)
+            .map(|i| (rise(f64::from(i)), f64::from(i)))
+            .fold((f64::MIN, 0.0), |a, b| if b.0 > a.0 { b } else { a });
+        assert!(crest > 900.0, "a ridge {crest} m high");
+        assert!(
+            (20.0..60.0).contains(&at_crest),
+            "the crest {at_crest} km past the basin"
+        );
+        // The face toward the basin is steeper than the back slope.
+        let face = (crest - rise(0.0)) / at_crest;
+        let back = (crest - rise(at_crest + 60.0)) / 60.0;
+        assert!(
+            face > 1.5 * back,
+            "a face of {face} m/km, a back of {back} m/km"
+        );
+        // Many old volcanoes stand on the ridge, and none reaches the sea:
+        // the tall ones have flat tops.
+        let mut cones = 0;
+        let mut flat = 0;
+        for j in 0..40 {
+            let (list, count) = plan.remnant_cones(j);
+            for (v, depth) in &list[..count] {
+                let top = after(&plan, v.u, v.y, ground);
+                assert!(top < -depth + 60.0, "a top at {top} m, cut at {} m", -depth);
+                cones += 1;
+                flat += usize::from(top > -depth - 60.0);
+            }
+        }
+        assert!(cones > 150, "{cones} volcanoes in 1,600 km");
+        assert!(flat > 5, "{flat} flat tops");
+    }
+
+    #[test]
+    fn a_basin_against_a_continent_opens_the_land_and_lifts_a_shoulder() {
+        let plan = far_plan(FarSide::Continent);
+        let land = 300.0;
+        // The trench does not change the land, and the arc rises on it.
+        let mean_at = |y: f64| {
+            let sum: f64 = (0..200)
+                .map(|k| after(&plan, 300.0 + 13.0 * f64::from(k), y, land))
+                .sum();
+            sum / 200.0
+        };
+        assert!(mean_at(5.0) >= land, "the trench lowered the land");
+        assert!(mean_at(arc_front_km(30.0) + 10.0) > land + 500.0);
+        // The basin opens the land down to its floor.
+        let axis = |u: f64| after(&plan, u, plan.back_axis_km(u) + 30.0, land);
+        let deep = (0..200)
+            .map(|k| axis(300.0 + 13.0 * f64::from(k)))
+            .sum::<f64>()
+            / 200.0;
+        assert!(deep < -2000.0, "the basin at {deep} m");
+        // Past the basin, a terrace, a steep slope, a new coast, and a
+        // shoulder behind it.
+        let past = |y: f64| mean_past(&plan, y, |u, y| after(&plan, u, y, land));
+        let terrace = past(0.3 * TERRACE_KM);
+        assert!(
+            (-1900.0..-700.0).contains(&terrace),
+            "the terrace at {terrace} m"
+        );
+        let coast = |u: f64, y: f64| after(&plan, u, y, land);
+        let (mut shoulders, mut lows) = (0.0, 0.0);
+        for k in 0..200 {
+            let u = 300.0 + 13.0 * f64::from(k);
+            let edge = plan.back_axis_km(u) + plan.back_half_km(u);
+            // The coast: the first place past the basin above the sea.
+            let shore = (0..400)
+                .map(|i| edge + 0.5 * f64::from(i))
+                .find(|&y| coast(u, y) > 0.0)
+                .expect("a coast");
+            // The slope goes down to the terrace within 50 km of the coast.
+            let low = (0..=50)
+                .map(|i| coast(u, shore - f64::from(i)))
+                .fold(f64::MAX, f64::min);
+            assert!(low < -600.0, "at {u} km, {low} m");
+            lows += low;
+            shoulders += coast(u, shore + SHOULDER_IN_KM + 10.0) - land;
+        }
+        assert!(lows / 200.0 < -1200.0, "a mean low of {} m", lows / 200.0);
+        let shoulder = shoulders / 200.0;
+        assert!(shoulder > 250.0, "a shoulder of {shoulder} m");
+        // Far behind the coast, the land does not change.
+        let far = mean_past(&plan, 400.0, |u, y| after(&plan, u, y, land));
+        assert!((far - land).abs() < 1.0, "{far} m far behind the coast");
+    }
+
+    #[test]
+    fn the_volcanoes_above_the_sea_erode_and_the_sea_floor_does_not() {
+        use crate::flow::WindowHeights;
+        let n = 1024;
+        let line = straight(arc_spec(false), n, -6.0, 6.0);
+        let floor = meters_to_level(-1500.0);
+        let lay_eroded = |amount: f64| {
+            let mut map = Heightmap::new(n, floor);
+            let window = trench_window(&line, n);
+            let mut erosion = Erosion::window_alone(&WindowHeights::new(&map, window));
+            erosion.set_branching(line.spec().seed, 0.5);
+            let step = erode_trench(&mut erosion, &line, amount);
+            map.begin_stroke();
+            let mut from = 0;
+            while from < line.len() {
+                let plan = line.plan(from);
+                map.trench(&plan);
+                from = plan.end;
+            }
+            map.erode(&step);
+            map.end_stroke();
+            levels(&map)
+        };
+        let (raw, eroded) = (lay_eroded(0.0), lay_eroded(1.0));
+        let sea = meters_to_level(0.0);
+        let (mut dropped, mut above) = (0.0, 0);
+        for (&a, &b) in raw.iter().zip(&eroded) {
+            if a < sea {
+                assert_eq!(a, b, "the sea floor changed");
+            } else {
+                assert!(b <= a && b >= sea - 1);
+                dropped += f64::from(a - b);
+                above += 1;
+            }
+        }
+        assert!(above > 50, "{above} texels above the sea");
+        assert!(
+            dropped / f64::from(above) > 5.0,
+            "a mean drop of {} levels",
+            dropped / f64::from(above)
+        );
     }
 }

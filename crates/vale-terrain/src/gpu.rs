@@ -30,7 +30,7 @@ use crate::ridge::{GUIDE_EXCLUDED, GUIDE_SAMPLES, MAX_RIDGE_GUIDES, RidgePlan};
 use crate::scarp::{LINE_RADIUS, ScarpPlan};
 use crate::seamount::{PLAN_VOLCANOES, SeamountPlan, VOLCANO_FLOATS};
 use crate::tiles::{Pool, TILES_WGSL, tiles_layout};
-use crate::trench::{TrenchMargin, TrenchPlan};
+use crate::trench::{FarSide, TrenchMargin, TrenchPlan, arc_front_km};
 
 /// The number of face passes in one batch. One group of stamps takes one pass
 /// for each face that it touches.
@@ -353,8 +353,12 @@ struct RidgeUniforms {
     /// depth of the axis in meters as the height, π/4 times the flexural
     /// parameter in kilometers as the spacing, the margin as the piece
     /// length (0 for accretionary, 1 for eroding), the side of the incoming
-    /// plate as the tilt (1 on the right, -1 on the left), and the texel
-    /// width in kilometers as `half_texel`. A scarp pass has its hardness as
+    /// plate as the tilt (1 on the right, -1 on the left). With an arc, it
+    /// has the distance from the axis to the volcanic front as `crest`, and
+    /// 1 as `spread` with a back-arc basin, and 1 as `offset` when the far
+    /// side of the basin is a continent. Its numbers of the abyssal
+    /// hills, from `spacing` to `half_texel` and from `fit`, are those of
+    /// the back-arc basin. A scarp pass has its hardness as
     /// the height, the number of steps as the spacing, the number of slide
     /// scars along one brush radius as the piece length, the width as
     /// `crest`, and the drop as `level`. Its `radius` is the radius of the
@@ -1709,6 +1713,7 @@ impl GpuHeightmap {
         // The cell of the distances along the line is the brush radius.
         let cell = spec.radius;
         let length_cell = (plan.length / cell + 0.5).floor();
+        let back = plan.back_faulting();
         let header = RidgeUniforms {
             length: [
                 length_cell as f32,
@@ -1720,7 +1725,14 @@ impl GpuHeightmap {
             sin_reach: (REACH * spec.radius).sin() as f32,
             world_km: spec.world_km as f32,
             seed: spec.seed,
-            half_texel: plan.texel_km() as f32,
+            half_texel: back.half_texel as f32,
+            spacing: back.spacing as f32,
+            hill_height: back.hill_height as f32,
+            hill_scale: back.hill_scale as f32,
+            hill_mean: back.hill_mean as f32,
+            fit: back.fit as f32,
+            lift: back.lift as f32,
+            texture_height: back.texture_height as f32,
             segment_km: (cell * spec.world_km) as f32,
             range_height: spec.depth_m as f32,
             range_spacing: (FRAC_PI_4 * plan.alpha_km()) as f32,
@@ -1729,6 +1741,16 @@ impl GpuHeightmap {
                 TrenchMargin::Eroding => 1.0,
             },
             range_tilt: plan.toward() as f32,
+            crest: if spec.arc {
+                arc_front_km(spec.dip_deg) as f32
+            } else {
+                0.0
+            },
+            spread: if spec.arc && spec.back_arc { 1.0 } else { 0.0 },
+            offset: match spec.far_side {
+                FarSide::RemnantArc => 0.0,
+                FarSide::Continent => 1.0,
+            },
             ..bytemuck::Zeroable::zeroed()
         };
         // The sea level and the highest level of the sea after the stroke

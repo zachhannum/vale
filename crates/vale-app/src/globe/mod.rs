@@ -17,7 +17,7 @@ use vale_terrain::{
     ErodeStep, FACES, Heightmap, HotspotLine, LinePlan, MarginPlan, MarginStroke, Mode,
     PlateauStroke, Pyramid, Rain, RangeLine, Ridge, RidgeLine, SEA_LEVEL, ScarpStroke,
     SeamountStroke, Stamp, TexelRect, Trench, TrenchLine, TrenchSide, Window, WindowHeights,
-    hotspot_window, margin_window, max_level, reduced_cap, reduced_face_size,
+    hotspot_window, margin_window, max_level, reduced_cap, reduced_face_size, trench_window,
 };
 
 pub mod basin;
@@ -377,8 +377,8 @@ struct Ridging {
     pieces: VecDeque<LineOp>,
     /// `Some`: the stroke is a range stroke with erosion.
     range: Option<Ranging>,
-    /// `Some`: the stroke is a hotspot track stroke.
-    hotspot: Option<HotspotErosion>,
+    /// `Some`: the stroke is a hotspot track stroke or a trench stroke.
+    volcanoes: Option<VolcanoErosion>,
     /// `Some`: the pen draws a fracture zone of the held ocean ridge. The
     /// places of the stroke so far.
     guide: Option<Vec<V3>>,
@@ -390,10 +390,10 @@ impl Ridging {
         self.sent == self.line.len() && self.pieces.is_empty()
     }
 
-    /// True if each plan went to the GPU, and the erosion of a hotspot
-    /// track after them.
+    /// True if each plan went to the GPU, and the erosion of the volcanoes
+    /// after them.
     fn finished(&self) -> bool {
-        self.all_sent() && self.hotspot.is_none_or(|h| h.done)
+        self.all_sent() && self.volcanoes.is_none_or(|v| v.done)
     }
 
     fn extend(&mut self, stamps: &[Stamp]) {
@@ -441,11 +441,12 @@ impl Ridging {
     }
 }
 
-/// The erosion of a hotspot track. After the last plan of the line went to
-/// the GPU, the worker erodes the islands of the chain one time, and the
-/// step goes to the GPU.
+/// The erosion of the volcanoes of a hotspot track or of the arc of a
+/// trench. After the last plan of the line went to the GPU, and after a held
+/// trench is applied, the worker erodes the volcanoes one time, and the step
+/// goes to the GPU.
 #[derive(Clone, Copy)]
-struct HotspotErosion {
+struct VolcanoErosion {
     /// The erosion setting and the branching setting at the start of the
     /// stroke.
     amount: f64,
@@ -456,9 +457,9 @@ struct HotspotErosion {
     done: bool,
 }
 
-impl HotspotErosion {
-    fn new(brush: &BrushSettings) -> HotspotErosion {
-        HotspotErosion {
+impl VolcanoErosion {
+    fn new(brush: &BrushSettings) -> VolcanoErosion {
+        VolcanoErosion {
             amount: brush.erosion.clamp(0.0, 1.0),
             branching: brush.branching,
             asked: false,
@@ -471,7 +472,7 @@ impl HotspotErosion {
 /// a brush of this radius, in radians, on a world of `km` kilometers with a
 /// heightmap of face size `n`. Other modes have no line.
 fn line_of(brush: &BrushSettings, km: f64, seed: u32, n: usize, radius: f64) -> Option<Ridging> {
-    let (line, range, hotspot) = match brush.mode {
+    let (line, range, volcanoes) = match brush.mode {
         Mode::OceanRidge => {
             let spec = brush.ridge_spec(radius, km, seed);
             (
@@ -487,7 +488,7 @@ fn line_of(brush: &BrushSettings, km: f64, seed: u32, n: usize, radius: f64) -> 
         }
         Mode::Hotspot => {
             let spec = brush.hotspot_spec(radius, km, seed);
-            let erosion = HotspotErosion::new(brush);
+            let erosion = VolcanoErosion::new(brush);
             (
                 BrushLine::Hotspot(HotspotLine::new(spec, n)),
                 None,
@@ -499,7 +500,7 @@ fn line_of(brush: &BrushSettings, km: f64, seed: u32, n: usize, radius: f64) -> 
             (
                 BrushLine::Trench(TrenchLine::new(spec, n, brush.elevation)),
                 None,
-                None,
+                Some(VolcanoErosion::new(brush)),
             )
         }
         _ => return None,
@@ -510,7 +511,7 @@ fn line_of(brush: &BrushSettings, km: f64, seed: u32, n: usize, radius: f64) -> 
         sent: 0,
         pieces: VecDeque::new(),
         range,
-        hotspot,
+        volcanoes,
         guide: None,
     })
 }
@@ -3786,7 +3787,7 @@ impl Globe {
         self.hold(now, in_flight);
         self.ridge(now, in_flight);
         self.range();
-        self.hotspot();
+        self.volcanoes();
         self.margin();
         self.basin();
         self.send_stamps(now);
@@ -4348,8 +4349,9 @@ impl Globe {
         let Some(held) = &mut active.held else {
             return;
         };
-        // A line that changes no texel holds nothing.
-        let sent = active.ridge.as_ref().is_none_or(Ridging::finished);
+        // A line that changes no texel holds nothing. The erosion of a held
+        // trench waits until the stroke is applied.
+        let sent = active.ridge.as_ref().is_none_or(Ridging::all_sent);
         let done = active.basin.as_ref().is_none_or(|b| b.done);
         if sent && done && active.touched.iter().all(Option::is_none) {
             active.held = None;
@@ -4444,7 +4446,7 @@ impl Globe {
         let Some(held) = &active.held else {
             return false;
         };
-        let sent = active.ridge.as_ref().is_none_or(Ridging::finished);
+        let sent = active.ridge.as_ref().is_none_or(Ridging::all_sent);
         let done = active.basin.as_ref().is_none_or(|b| b.done);
         let current = held.wanted == (held.spec, held.flow);
         current && sent && done && self.inputs.is_empty() && self.backlog.is_empty()
@@ -4526,7 +4528,7 @@ impl Globe {
         let Some(ridge) = &mut active.ridge else {
             return;
         };
-        let later = active.held.is_some() || ridge.hotspot.is_some();
+        let later = active.held.is_some() || matches!(ridge.line, BrushLine::Hotspot(_));
         if in_flight || (later && !active.ended) {
             return;
         }
@@ -4662,31 +4664,44 @@ impl Globe {
         }
     }
 
-    /// After the last plan of a hotspot track went to the GPU, asks the
-    /// worker to erode the islands of the chain. When the step arrives,
-    /// sends it to the GPU.
-    fn hotspot(&mut self) {
+    /// After the last plan of a hotspot track or of an applied trench went
+    /// to the GPU, asks the worker to erode the volcanoes. When the step
+    /// arrives, sends it to the GPU.
+    fn volcanoes(&mut self) {
         let tag = self.tag();
-        let Some(active) = self.stroke.as_mut().filter(|a| a.ended) else {
+        let Some(active) = self.stroke.as_mut().filter(|a| a.ended && a.held.is_none()) else {
             return;
         };
         let Some(ridge) = active.ridge.as_mut() else {
             return;
         };
         let ready = ridge.all_sent();
-        let (BrushLine::Hotspot(line), Some(erosion)) = (&ridge.line, &mut ridge.hotspot) else {
+        let Some(erosion) = &mut ridge.volcanoes else {
             return;
         };
         if !ready || erosion.done {
             return;
         }
         if !erosion.asked {
-            if erosion.amount <= 0.0 || !line.is_finished() {
+            let n = self.map.face_size();
+            let work = match &ridge.line {
+                BrushLine::Hotspot(line) if line.is_finished() => Some((
+                    hotspot_window(line, n),
+                    Lift::Hotspot(Arc::new(line.clone())),
+                    line.spec().limits,
+                )),
+                BrushLine::Trench(line) if line.spec().arc && !line.is_empty() => Some((
+                    trench_window(line, n),
+                    Lift::Trench(Arc::new(line.clone())),
+                    line.spec().limits,
+                )),
+                _ => None,
+            };
+            let Some((window, lift, limits)) = work.filter(|_| erosion.amount > 0.0) else {
                 erosion.done = true;
                 return;
-            }
+            };
             // The heightmap holds the ground from before the stroke.
-            let window = hotspot_window(line, self.map.face_size());
             let heights = WindowHeights::new(&self.map, window);
             self.eroder.begin(Ground::Alone(heights));
             self.eroder.set_rain(self.world_rain);
@@ -4694,8 +4709,6 @@ impl Globe {
                 .set_branching(self.world_seed, erosion.branching);
             self.eroder
                 .set_channel(self.brush.channel_shape(self.world_km));
-            let limits = line.spec().limits;
-            let lift = Lift::Hotspot(Arc::new(line.clone()));
             self.eroder
                 .request(Vec::new(), erosion.amount, lift, limits);
             erosion.asked = true;

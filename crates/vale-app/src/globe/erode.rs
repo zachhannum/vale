@@ -8,8 +8,8 @@ use std::f64::consts::FRAC_PI_2;
 
 use vale_terrain::{
     ChannelShape, CoarseHeights, ErodeBrush, ErodeGrid, ErodeStep, Erosion, FlowMap, HotspotLine,
-    Limits, MarginPlan, OuterFlow, Rain, RangeLine, RangeSpec, WINDOW_CELLS, Window, WindowHeights,
-    erode_hotspot, erode_margin, erode_range,
+    Limits, MarginPlan, OuterFlow, Rain, RangeLine, RangeSpec, TrenchLine, WINDOW_CELLS, Window,
+    WindowHeights, erode_hotspot, erode_margin, erode_range, erode_trench,
 };
 
 use super::math::V3;
@@ -212,6 +212,10 @@ pub enum Lift {
     /// the erosion setting, and the request has no brushes. The ground of
     /// the stroke is the ground from before the stroke.
     Hotspot(Arc<HotspotLine>),
+    /// The cells under the volcanoes of the arc of the finished trench take
+    /// the arc, and the steps erode it, as `erode_trench`. The rest is as
+    /// for a hotspot track.
+    Trench(Arc<TrenchLine>),
 }
 
 struct Done(u64, ErodeStep);
@@ -272,6 +276,7 @@ fn step(
         Lift::Range(line, u) => erode_range(erosion, &line, u, rate),
         Lift::Margin(plans) => erode_margin(erosion, &plans, rate),
         Lift::Hotspot(line) => erode_hotspot(erosion, &line, rate),
+        Lift::Trench(line) => erode_trench(erosion, &line, rate),
         _ => erosion.step(brushes, rate),
     }
 }
