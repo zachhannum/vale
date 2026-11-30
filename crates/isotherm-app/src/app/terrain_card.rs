@@ -213,7 +213,7 @@ impl IsothermApp {
 
 /// A row with a name at the left and a value at the right that a test can
 /// find by its value.
-fn value_row(ui: &mut egui::Ui, name: &str, value: &str) {
+pub(super) fn value_row(ui: &mut egui::Ui, name: &str, value: &str) {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
     let y = row.center().y;
     let painter = ui.painter();

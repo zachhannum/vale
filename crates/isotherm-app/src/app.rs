@@ -19,6 +19,7 @@ use vale_sphere::{ProjectionKind, ProjectionSpec};
 mod capsule;
 mod compact;
 mod desktop;
+mod figures;
 mod month_bar;
 mod new_world;
 mod panels;
@@ -47,11 +48,13 @@ pub use panels::{
 pub use presets_card::PRESET_HIGHLIGHT;
 pub use rail::RAIL_WIDTH;
 pub use sections::{
-    CARD_WIDTH, CLOSEST_APPROACH, FREE, LOCK, LOCKED, MONTH_NAMES, RAIL_GAP, TYPE, star_name,
+    CARD_WIDTH, CLOSEST_APPROACH, FREE, GREENHOUSE_WARMING, LOCK, LOCKED, MONTH_NAMES, RAIL_GAP,
+    TYPE, star_name,
 };
 pub use top_row::{DOCK, PANELS, VIEW, actions_width};
 pub use view_menu::{COASTLINE, CONTOURS, DETAIL, GRATICULE};
 
+pub use figures::{HABITABLE_ZONE, ORBIT_FIGURE, OrbitFigure, TILT_FIGURE};
 pub use new_world::{
     BACK, CHOOSE_FILE, CREATE_WORLD, EIGHT_BIT, FROM_IMAGE, FROM_SAMPLE, FROM_VALE, HEIGHT_LAYER,
     HEIGHTS, ImageSource, LOCATION, NEW_WORLD_TITLE, NEXT, NewWorldForm, Purpose, REPLACE,

@@ -4,8 +4,8 @@
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
 use isotherm_app::app::{
-    CLOSEST_APPROACH, DOCK, FREE, GRATICULE, IsothermApp, LOCKED, Layout, PANELS, PROJECTION, REDO,
-    UNDO, VIEW, star_name,
+    CLOSEST_APPROACH, DOCK, FREE, GRATICULE, IsothermApp, LOCKED, Layout, ORBIT_FIGURE,
+    OrbitFigure, PANELS, PROJECTION, REDO, TILT_FIGURE, UNDO, VIEW, star_name,
 };
 use isotherm_app::document::Document;
 use isotherm_app::headless::harness_with;
@@ -75,6 +75,43 @@ fn drag_slider(h: &mut H, label: &str) {
     }
     h.event(button(from + by, false));
     h.run_steps(2);
+}
+
+/// Presses a slider and moves it to the right by a quarter of its width,
+/// and calls `held` while the press lasts.
+fn hold_slider(h: &mut H, label: &str, mut held: impl FnMut(&mut H)) {
+    let rect = h.get_by_label(label).rect();
+    let from = rect.center();
+    let by = egui::vec2(rect.width() / 4.0, 0.0);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(egui::Event::PointerMoved(from));
+    h.event(button(from, true));
+    h.step();
+    for i in 1..=6 {
+        h.event(egui::Event::PointerMoved(from + by * (i as f32 / 6.0)));
+        h.step();
+    }
+    h.step();
+    held(h);
+    h.event(button(from + by, false));
+    h.run_steps(2);
+}
+
+fn orbit_figure(h: &H) -> OrbitFigure {
+    h.ctx
+        .data(|d| d.get_temp::<OrbitFigure>(egui::Id::new(ORBIT_FIGURE)))
+        .expect("the orbit figure shows")
+}
+
+fn tilt_figure(h: &H) -> f32 {
+    h.ctx
+        .data(|d| d.get_temp::<f32>(egui::Id::new(TILT_FIGURE)))
+        .expect("the tilt figure shows")
 }
 
 fn planet(h: &H) -> Planet {
@@ -263,6 +300,54 @@ fn the_orbit_card_sets_the_distance_the_eccentricity_and_the_closest_approach() 
     assert!(h.state().doc.can_undo());
     click(&mut h, UNDO);
     assert_eq!(planet(&h), Planet::earth());
+}
+
+#[test]
+fn the_orbit_figure_follows_a_drag_of_the_distance_and_the_eccentricity_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(app_with_file(dir.path()), Some(Section::Orbit));
+    let before = orbit_figure(&h);
+    let near = |f: &OrbitFigure| (f.star.x - f.closest.x) / f.scale;
+    assert!((near(&before) - 0.9833).abs() < 1e-3);
+    for label in [Setting::Distance.label(), Setting::Eccentricity.label()] {
+        let mut seen = None;
+        hold_slider(&mut h, label, |h| {
+            assert_ne!(saved_planet(h), planet(h), "the drag lasts");
+            seen = Some((orbit_figure(h), planet(h)));
+        });
+        let (figure, held) = seen.unwrap();
+        assert_ne!(figure, before);
+        // The closest approach is a (1 − e) from the star, in AU.
+        let a = held.orbit.semi_major_m / AU_M;
+        let e = held.orbit.eccentricity;
+        assert!((f64::from(near(&figure)) - a * (1.0 - e)).abs() < 1e-3);
+    }
+}
+
+#[test]
+fn the_tilt_figure_follows_a_drag_of_the_tilt_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(app_with_file(dir.path()), Some(Section::Rotation));
+    assert!((tilt_figure(&h) - 23.44).abs() < 1e-3);
+    hold_slider(&mut h, Setting::Tilt.label(), |h| {
+        assert_ne!(saved_planet(h), planet(h), "the drag lasts");
+        let tilt = planet(h).rotation.tilt_deg as f32;
+        assert!(tilt > 30.0);
+        assert_eq!(tilt_figure(h), tilt);
+    });
+}
+
+#[test]
+fn the_air_card_shows_the_greenhouse_warming() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(app_with_file(dir.path()), Some(Section::Air));
+    let earth = h.state().greenhouse_text();
+    assert!(earth == "+32 °C" || earth == "+33 °C", "{earth}");
+    h.get_by_label(&earth);
+    drag_slider(&mut h, "CO₂");
+    let more = h.state().greenhouse_text();
+    assert_ne!(more, earth);
+    h.get_by_label(&more);
 }
 
 #[test]
