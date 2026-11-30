@@ -20,7 +20,7 @@ use crate::strip::{self, Pins};
 const TOOLS_FILE: &str = "tools.txt";
 
 /// The brush modes, with their names in the file.
-const MODES: [(Mode, &str); 26] = [
+const MODES: [(Mode, &str); 27] = [
     (Mode::Raise, "raise"),
     (Mode::Lower, "lower"),
     (Mode::Smooth, "smooth"),
@@ -47,6 +47,7 @@ const MODES: [(Mode, &str); 26] = [
     (Mode::Plateau, "plateau"),
     (Mode::Trench, "trench"),
     (Mode::Scarp, "scarp"),
+    (Mode::Gouge, "gouge"),
 ];
 
 /// The sides of the trench mode, with their names in the file.
@@ -90,7 +91,7 @@ const POLYGON_MODES: [(PolygonMode, &str); 3] = [
 type Field<T> = (&'static str, fn(&mut BrushSettings) -> &mut T);
 
 /// The brush settings that one mode uses and all modes share.
-const FLOATS: [Field<f64>; 45] = [
+const FLOATS: [Field<f64>; 47] = [
     ("noise_raise_m", |b| &mut b.noise_raise_m),
     ("noise_lower_m", |b| &mut b.noise_lower_m),
     ("talus_deg", |b| &mut b.talus_deg),
@@ -128,6 +129,8 @@ const FLOATS: [Field<f64>; 45] = [
     ("trench_dip_deg", |b| &mut b.trench_dip_deg),
     ("scarp_drop_m", |b| &mut b.scarp_drop_m),
     ("scarp_width_km", |b| &mut b.scarp_width_km),
+    ("gouge_depth_m", |b| &mut b.gouge_depth_m),
+    ("gouge_width_km", |b| &mut b.gouge_width_km),
     ("channel_km", |b| &mut b.channel_km),
     ("floodplain_km", |b| &mut b.floodplain_km),
     ("floor_m", |b| &mut b.floor_m),
@@ -830,6 +833,8 @@ mod tests {
         globe.brush.scarp_width_km = 45.0;
         globe.brush.scarp_steps = 3;
         globe.brush.scarp_scars = true;
+        globe.brush.gouge_depth_m = 900.0;
+        globe.brush.gouge_width_km = 12.0;
         globe.brush.branching = 0.8;
         globe.brush.trench_depth_m = 3200.0;
         globe.brush.trench_side = TrenchSide::Right;
@@ -899,6 +904,8 @@ mod tests {
         assert_eq!(next.brush.scarp_width_km, 45.0);
         assert_eq!(next.brush.scarp_steps, 3);
         assert!(next.brush.scarp_scars);
+        assert_eq!(next.brush.gouge_depth_m, 900.0);
+        assert_eq!(next.brush.gouge_width_km, 12.0);
         assert_eq!(next_snap, snap);
         assert!(next.line.fit);
         assert_eq!(next.line.brush_size, 24.0);

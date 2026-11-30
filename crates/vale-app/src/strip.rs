@@ -124,7 +124,7 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
         Mode::Basin => out.extend([Density, Age, Lakes]),
         Mode::Seamounts => out.extend([Density, Age]),
         Mode::Hotspot | Mode::Plateau => out.push(Age),
-        Mode::Scarp => out.push(Width),
+        Mode::Scarp | Mode::Gouge => out.push(Width),
         _ => {}
     }
     if matches!(
@@ -282,6 +282,7 @@ mod tests {
             (Mode::Plateau, [Size, Strength]),
             (Mode::Trench, [Size, Strength]),
             (Mode::Scarp, [Size, Strength]),
+            (Mode::Gouge, [Size, Strength]),
         ] {
             assert_eq!(pins.strip(mode, true), pair, "{mode:?}");
         }

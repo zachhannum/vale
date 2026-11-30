@@ -6,7 +6,8 @@ use std::time::Instant;
 
 use vale_terrain::{
     AbyssalHills, BASIN_DENSITY_KM, BasinSpec, CHANNEL_WIDTH_KM, CHANNEL_WIDTHS_KM, ChannelShape,
-    ELEV_LIMIT, Elevation, FLOODPLAIN_KM, FLOODPLAINS_KM, FarSide, GROUP_STAMPS, HOTSPOT_HEIGHT_M,
+    ELEV_LIMIT, Elevation, FLOODPLAIN_KM, FLOODPLAINS_KM, FarSide, GOUGE_DEPTH_M,
+    GOUGE_DEPTH_RANGE, GOUGE_WIDTH_KM, GOUGE_WIDTH_RANGE, GROUP_STAMPS, Gouge, HOTSPOT_HEIGHT_M,
     HOTSPOT_HEIGHT_RANGE, HOTSPOT_RADIUS_KM, HOTSPOT_SPEED_MM, HOTSPOT_SPEED_RANGE, Hotspot,
     LINE_SPACING, Limits, MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, Margin, Mode,
     PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, Plateau, Rain, RangeSpec, Ridge,
@@ -101,6 +102,10 @@ pub const SCARP_DROP: std::ops::RangeInclusive<f64> = SCARP_DROP_RANGE;
 pub const SCARP_WIDTH: std::ops::RangeInclusive<f64> = SCARP_WIDTH_RANGE;
 /// The limits of the number of faults of the scarp mode.
 pub const SCARP_STEP_COUNT: std::ops::RangeInclusive<u32> = SCARP_STEPS;
+/// The limits of the depth of the gouge mode, in meters.
+pub const GOUGE_DEPTH: std::ops::RangeInclusive<f64> = GOUGE_DEPTH_RANGE;
+/// The limits of the width of the gouge mode, in kilometers.
+pub const GOUGE_WIDTH: std::ops::RangeInclusive<f64> = GOUGE_WIDTH_RANGE;
 /// The limits of the full spreading rate of the abyssal hills mode, in
 /// millimeters per year.
 pub const ABYSSAL_RATE_MM: std::ops::RangeInclusive<f64> = 10.0..=200.0;
@@ -281,6 +286,10 @@ pub struct BrushSettings {
     pub scarp_steps: u32,
     /// Whether slide scars cut the face of the scarp.
     pub scarp_scars: bool,
+    /// The depth of the groove of a gouge stroke, in meters.
+    pub gouge_depth_m: f64,
+    /// The width of the groove of a gouge stroke, in kilometers.
+    pub gouge_width_km: f64,
     /// The width of the channel of a river that drains
     /// `vale_terrain::REFERENCE_AREA_KM2`, in kilometers.
     pub channel_km: f64,
@@ -368,6 +377,8 @@ impl Default for BrushSettings {
             scarp_width_km: SCARP_WIDTH_KM,
             scarp_steps: 1,
             scarp_scars: false,
+            gouge_depth_m: GOUGE_DEPTH_M,
+            gouge_width_km: GOUGE_WIDTH_KM,
             channel_km: CHANNEL_WIDTH_KM,
             floodplain_km: FLOODPLAIN_KM,
             floor_on: false,
@@ -417,6 +428,7 @@ pub fn needs_height(mode: Mode) -> bool {
             | Plateau
             | Trench
             | Scarp
+            | Gouge
     )
 }
 
@@ -774,6 +786,18 @@ impl BrushSettings {
         }
     }
 
+    /// The settings of a gouge stroke. `world_km` is the radius of the
+    /// world.
+    pub fn gouge_spec(&self, world_km: f64, seed: u32) -> Gouge {
+        Gouge {
+            depth_m: clamped(self.gouge_depth_m, GOUGE_DEPTH),
+            width_km: clamped(self.gouge_width_km, GOUGE_WIDTH),
+            world_km,
+            seed,
+            limits: self.limits(),
+        }
+    }
+
     /// The settings of an abyssal hills stroke. `world_km` is the radius of
     /// the world.
     pub fn abyssal_spec(&self, world_km: f64, seed: u32) -> AbyssalHills {
@@ -975,7 +999,8 @@ impl Tip<'_> {
                 | Mode::AbyssalHills
                 | Mode::Margin
                 | Mode::Plateau
-                | Mode::Scarp => flow,
+                | Mode::Scarp
+                | Mode::Gouge => flow,
                 // The flow of a mouse gives the full height of the ridge, the
                 // full depth of the trench, and the full change of the paint
                 // mode.
@@ -1221,6 +1246,7 @@ fn stamp_cost(plan: &StampPlan) -> usize {
         | Mode::Plateau
         | Mode::Trench
         | Mode::Scarp
+        | Mode::Gouge
         | Mode::Noise => 1,
     }
 }
@@ -1917,6 +1943,25 @@ mod tests {
         let spec = brush.scarp_spec(6371.0, 7);
         assert_eq!((spec.drop_m, spec.width_km), (6000.0, 1.0));
         assert_eq!((spec.steps, spec.scars), (5, true));
+    }
+
+    #[test]
+    fn the_gouge_spec_carries_its_settings() {
+        let mut brush = BrushSettings {
+            mode: Mode::Gouge,
+            ..BrushSettings::default()
+        };
+        assert!(needs_height(Mode::Gouge));
+        let spec = brush.gouge_spec(6371.0, 7);
+        assert_eq!(
+            (spec.depth_m, spec.width_km),
+            (GOUGE_DEPTH_M, GOUGE_WIDTH_KM)
+        );
+        assert_eq!((spec.world_km, spec.seed), (6371.0, 7));
+        brush.gouge_depth_m = 1e6;
+        brush.gouge_width_km = 0.0;
+        let spec = brush.gouge_spec(6371.0, 7);
+        assert_eq!((spec.depth_m, spec.width_km), (3000.0, 0.5));
     }
 
     #[test]

@@ -16,10 +16,11 @@ use super::{Action, AppState, Note, SaveMark, Workspace, globe, is_height, panel
 use crate::globe::Tool;
 use crate::globe::brush::{
     ABYSSAL_RATE_MM, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BRANCHING, CHANNEL_KM, EROSION,
-    FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_SCALE, HOTSPOT_SPEED, NOISE_GRAIN,
-    RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM,
-    SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG,
-    TERRACE_STEP_M, TRENCH_DEPTH_M, WARP_KM, needs_height, shape_text,
+    FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, GOUGE_DEPTH, GOUGE_WIDTH, HILL_SCALE,
+    HOTSPOT_SPEED, NOISE_GRAIN, RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM,
+    RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH,
+    SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_DEPTH_M, WARP_KM,
+    needs_height, shape_text,
 };
 use crate::globe::brush::{BrushSettings, brush_radius};
 use crate::globe::combine::PolygonMode;
@@ -231,7 +232,7 @@ pub const SCULPT_MODES: [(&str, Icon, Mode); 8] = [
     ("Noise", Icon::Noise, Mode::Noise),
 ];
 /// The modes of the Terrain cell.
-pub const TERRAIN_MODES: [(&str, Icon, Mode); 18] = [
+pub const TERRAIN_MODES: [(&str, Icon, Mode); 19] = [
     ("Carve", Icon::Carve, Mode::Carve),
     ("Ridge", Icon::Ridge, Mode::Ridge),
     ("Deposit", Icon::Deposit, Mode::Deposit),
@@ -254,6 +255,7 @@ pub const TERRAIN_MODES: [(&str, Icon, Mode); 18] = [
     (panels::PLATEAU, Icon::Plateau, Mode::Plateau),
     (panels::TRENCH, Icon::Trench, Mode::Trench),
     (panels::SCARP, Icon::Scarp, Mode::Scarp),
+    (panels::GOUGE, Icon::Gouge, Mode::Gouge),
 ];
 
 /// A cell of the tool strip that chooses the brush, and the group of the
@@ -3076,6 +3078,9 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     if mode == Mode::Scarp {
         hint_rows(ui, panels::SCARP_HINT);
     }
+    if mode == Mode::Gouge {
+        hint_rows(ui, panels::GOUGE_HINT);
+    }
     // The outline sets the size of a basin.
     if mode == Mode::Basin {
         basin_rows(ui, &state.globe);
@@ -3257,6 +3262,10 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         }
         let scars = &mut brush.scarp_scars;
         widgets::switch_row(ui, controls, SCARP_SCARS, panels::SLIDE_SCARS, scars);
+        seed_stepper(ui, controls, &mut state.doc.project.world.seed);
+    }
+    if mode == Mode::Gouge {
+        row(ui, controls, state, Slider::Width);
         seed_stepper(ui, controls, &mut state.doc.project.world.seed);
     }
     if mode == Mode::Basin {
@@ -3500,6 +3509,12 @@ pub(super) fn brush_slider(
                     .default(defaults.scarp_drop_m);
                 set(number, &mut brush.scarp_drop_m);
             }
+            Slider::Strength if mode == Mode::Gouge => {
+                let number = meters(brush.gouge_depth_m, GOUGE_DEPTH)
+                    .log()
+                    .default(defaults.gouge_depth_m);
+                set(number, &mut brush.gouge_depth_m);
+            }
             Slider::Strength if mode == Mode::Seamounts => {
                 let number = meters(brush.seamount_height_m, brush.seamount_height_limits())
                     .log()
@@ -3658,6 +3673,12 @@ pub(super) fn brush_slider(
             Slider::Hills => {
                 let number = fraction(brush.ridge_hills, RIDGE_HILLS).default(defaults.ridge_hills);
                 set(number, &mut brush.ridge_hills);
+            }
+            Slider::Width if mode == Mode::Gouge => {
+                let number = km(brush.gouge_width_km, GOUGE_WIDTH)
+                    .log()
+                    .default(defaults.gouge_width_km);
+                set(number, &mut brush.gouge_width_km);
             }
             Slider::Width => {
                 let number = km(brush.scarp_width_km, SCARP_WIDTH)
