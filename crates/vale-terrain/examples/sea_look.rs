@@ -47,6 +47,8 @@ const EROSION: f64 = 0.5;
 const STAMP_SPACING: f64 = 0.12;
 /// The brush radius of the stamp modes, in kilometers.
 const BRUSH_KM: f64 = 150.0;
+/// The radius of the curve of the trench stroke, in kilometers.
+const TRENCH_CURVE_KM: f64 = 1500.0;
 
 /// A GEBCO region: the name, and the center as a longitude and a latitude.
 struct Region(&'static str, f64, f64);
@@ -472,7 +474,9 @@ impl Strokes {
     }
 
     /// A stroke north through the middle at the largest radius, with the
-    /// arc and the erosion of the arc.
+    /// arc and the erosion of the arc. The stroke is an arc of a circle of
+    /// `TRENCH_CURVE_KM`, convex toward the incoming plate, as the
+    /// Aleutian Trench is.
     fn trench(&self) -> Heightmap {
         let mut map = flat(-5000.0);
         self.incoming(&mut map);
@@ -487,12 +491,22 @@ impl Strokes {
             dip_deg: 30.0,
             back_arc: false,
             far_side: FarSide::RemnantArc,
+            bend: 1.0,
             world_km: KM,
             seed: self.seed,
             limits: Limits::default(),
         };
         let mut line = TrenchLine::new(spec, FACE, elev());
-        for p in path(&[(0.0, -800.0), (0.0, 800.0)], LINE_SPACING * radius) {
+        let curve: Vec<(f64, f64)> = (-8..=8)
+            .map(|i| {
+                let angle = f64::from(i) * 800.0 / TRENCH_CURVE_KM / 8.0;
+                (
+                    TRENCH_CURVE_KM * (angle.cos() - 1.0),
+                    TRENCH_CURVE_KM * angle.sin(),
+                )
+            })
+            .collect();
+        for p in path(&curve, LINE_SPACING * radius) {
             line.push(p, FLOW);
         }
         let mut erosion = erosion(&map, trench_window(&line, FACE), self.seed);
