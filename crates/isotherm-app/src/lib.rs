@@ -3,6 +3,7 @@
 pub mod app;
 pub mod arrows;
 pub mod build;
+pub mod classes;
 pub mod cli;
 pub mod derived;
 pub mod document;
