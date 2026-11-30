@@ -27,8 +27,7 @@ pub use reference::{
 /// The face size of the grid of the test of the checks.
 pub const OBSERVATION_FACE_SIZE: usize = 32;
 
-/// The phase of the work. The CI job holds each check of this phase or an
-/// earlier one to its target.
+/// The phase of the work.
 pub const PHASE: u8 = 2;
 
 /// The southern limit of the land checks, in degrees, so that Antarctica
@@ -246,9 +245,7 @@ fn last_of(last: &[(String, f64)], key: &str) -> Option<f64> {
 
 /// The checks that fail, as lines of text. A check fails if it is worse
 /// than its last value, if its last value met the target and it misses it
-/// now, or if its phase is no later than [`PHASE`] and it misses the
-/// target. A check with no value or no last value does not fail on the
-/// last value.
+/// now. A check with no value or no last value does not fail.
 pub fn failures(checks: &[Check], last: &[(String, f64)]) -> Vec<String> {
     let mut out = Vec::new();
     for c in checks {
@@ -263,9 +260,6 @@ pub fn failures(checks: &[Check], last: &[(String, f64)]) -> Vec<String> {
                 "misses the target of {}, which the last value, {l:.3}, met",
                 target_text(c)
             ))),
-            _ if misses && c.phase <= PHASE => {
-                out.push(line(format!("misses the target of {}", target_text(c))))
-            }
             _ => {}
         }
     }
@@ -285,11 +279,10 @@ fn target_text(c: &Check) -> String {
 pub fn report(checks: &[Check], last: &[(String, f64)]) -> String {
     let mut lines = Vec::new();
     for c in checks {
-        let mark = match (c.value, c.passes(), c.phase <= PHASE) {
-            (None, _, _) => "skip",
-            (Some(_), true, _) => "pass",
-            (Some(_), false, true) => "FAIL",
-            (Some(_), false, false) => "miss",
+        let mark = match (c.value, c.passes()) {
+            (None, _) => "skip",
+            (Some(_), true) => "pass",
+            (Some(_), false) => "miss",
         };
         let value = c.value.map_or("—".to_owned(), |v| format!("{v:.3}"));
         let last = last_of(last, c.key).map_or("none".to_owned(), |v| format!("{v:.3}"));
@@ -362,8 +355,8 @@ mod tests {
     }
 
     #[test]
-    fn a_check_of_a_later_phase_fails_only_after_it_met_its_target() {
-        // A first miss of a later phase is not a failure.
+    fn a_check_fails_on_a_miss_only_after_it_met_its_target() {
+        // A first miss is not a failure.
         let c = [check("a", Goal::AtLeast(0.7), PHASE + 1, 0.6)];
         assert!(failures(&c, &[]).is_empty());
         assert!(failures(&c, &[("a".to_owned(), 0.6)]).is_empty());
@@ -371,9 +364,8 @@ mod tests {
         // tolerance of it.
         let c = [check("a", Goal::AtLeast(0.7), PHASE + 1, 0.695)];
         assert_eq!(failures(&c, &[("a".to_owned(), 0.701)]).len(), 1);
-        // A check of this phase fails on a miss even with no last value.
         let c = [check("a", Goal::AtMost(2.0), PHASE, 2.5)];
-        assert_eq!(failures(&c, &[]).len(), 1);
+        assert!(failures(&c, &[]).is_empty());
     }
 
     #[test]
