@@ -155,6 +155,7 @@ fn gpu_at(cpu: &Model) -> GpuModel {
     let n = cpu.grid().n();
     let mut model = GpuModel::new(gpu(), &earth(), n).unwrap();
     model.set_state(cpu.state());
+    model.set_water(cpu.water());
     model.set_ledger(cpu.ledger().clone(), cpu.circulation().streamfunction());
     model
 }
@@ -193,7 +194,29 @@ fn a_gpu_step_matches_the_cpu_step() {
             ("ice fraction", &g.ice_fraction, &c.ice_fraction, 1e-3, 1e-3),
             ("snow", &g.snow, &c.snow, 0.01, 1e-3),
         ];
-        for (name, g, c, abs, rel) in fields {
+        let (gw, cw) = (model.water(), cpu.water());
+        let [gp, gc] = model.precipitation_and_cloud();
+        let (share, max) = misses(&gp, cpu.precipitation_mm_day(), 0.1, 0.02);
+        eprintln!(
+            "n={n} precipitation: {:.3} % off, max {max:.2e}",
+            share * 100.0
+        );
+        assert!(share <= 0.005, "n={n} precipitation: {share}");
+        let cloud = gc
+            .iter()
+            .zip(cpu.cloud_cover())
+            .map(|(g, c)| (g - c).abs())
+            .sum::<f64>()
+            / gc.len() as f64;
+        eprintln!("n={n} cloud: mean difference {cloud:.2e}");
+        assert!(cloud < 0.02, "n={n} cloud: {cloud}");
+        let water = [
+            ("humidity", &gw.humidity, &cw.humidity, 1e-5, 5e-3),
+            ("soil water", &gw.soil, &cw.soil, 0.1, 1e-3),
+            ("leaves", &gw.lai, &cw.lai, 1e-3, 1e-3),
+            ("canopy", &gw.canopy, &cw.canopy, 1e-3, 1e-3),
+        ];
+        for (name, g, c, abs, rel) in fields.into_iter().chain(water) {
             let (share, max) = misses(g, c, abs, rel);
             eprintln!("n={n} {name}: {:.3} % off, max {max:.2e}", share * 100.0);
             assert!(share <= 0.005, "n={n} {name}: {share}");
@@ -247,14 +270,11 @@ fn tolerance(output: isotherm_fields::Output) -> (f64, f64) {
         Output::Pressure => (0.03, 1e-3),
         Output::WindEast | Output::WindNorth => (0.02, 1e-3),
         Output::CurrentEast | Output::CurrentNorth => (1e-6, 1e-8),
-        // The model does not fill the water outputs yet, so both are 0.
-        Output::Humidity
-        | Output::CloudCover
-        | Output::Precipitation
-        | Output::Snowfall
-        | Output::SoilWater
-        | Output::Vegetation
-        | Output::Runoff => (1e-6, 1e-8),
+        Output::Humidity => (0.05, 2e-3),
+        Output::CloudCover => (0.1, 0.02),
+        Output::Precipitation | Output::Snowfall | Output::Runoff => (0.5, 0.02),
+        Output::SoilWater => (0.5, 0.02),
+        Output::Vegetation => (0.01, 1e-3),
     }
 }
 
@@ -286,11 +306,14 @@ fn a_gpu_month_matches_the_cpu() {
 /// preset on the GPU against the CPU over the first months of a run. From
 /// the second month, the currents come from the mean winds of the month
 /// before, which differ by the tolerance of the wind, so the currents take
-/// a share of their own size.
+/// a share of their own size. The rain and the clouds start where the air
+/// passes a threshold, so a cell near one takes a larger difference of the
+/// wind.
 fn earth_tolerance(output: isotherm_fields::Output) -> (f64, f64) {
     use isotherm_fields::Output;
     match output {
         Output::CurrentEast | Output::CurrentNorth => (1e-3, 1e-5),
+        Output::WindEast | Output::WindNorth => (0.05, 1e-3),
         _ => tolerance(output),
     }
 }
