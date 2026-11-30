@@ -43,10 +43,17 @@ fn highlights(h: &H) -> Vec<egui::Rect> {
 fn the_card_shows_a_tile_for_each_preset() {
     let dir = tempfile::tempdir().unwrap();
     let h = presets(dir.path());
-    for name in ["Earth-like", "Cold", "Hot house", "Tidally locked"] {
+    for name in [
+        "Earth-like",
+        "Cold",
+        "Hot house",
+        "Tidally locked",
+        "Arid",
+        "Humid",
+    ] {
         h.get_by_label(name);
     }
-    assert_eq!(ClimatePreset::ALL.len(), 4);
+    assert_eq!(ClimatePreset::ALL.len(), 6);
 }
 
 #[test]

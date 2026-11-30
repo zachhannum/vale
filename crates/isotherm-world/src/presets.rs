@@ -2,7 +2,7 @@
 //! planet. A preset of a group sets only the fields of its group. A climate
 //! preset sets the star, the orbit, the rotation, and the air together.
 
-use crate::Planet;
+use crate::{Humidity, Planet};
 
 /// The luminosity of the Sun, in watts.
 pub const SUN_LUMINOSITY_W: f64 = 3.828e26;
@@ -78,6 +78,8 @@ pub enum ClimatePreset {
     Cold,
     HotHouse,
     TidallyLocked,
+    Arid,
+    Humid,
 }
 
 /// The values of a climate preset.
@@ -93,14 +95,17 @@ struct Climate {
     pressure_pa: f64,
     co2_ppm: f64,
     ch4_ppm: f64,
+    humidity: Humidity,
 }
 
 impl ClimatePreset {
-    pub const ALL: [ClimatePreset; 4] = [
+    pub const ALL: [ClimatePreset; 6] = [
         Self::EarthLike,
         Self::Cold,
         Self::HotHouse,
         Self::TidallyLocked,
+        Self::Arid,
+        Self::Humid,
     ];
 
     pub fn name(self) -> &'static str {
@@ -109,6 +114,8 @@ impl ClimatePreset {
             Self::Cold => "Cold",
             Self::HotHouse => "Hot house",
             Self::TidallyLocked => "Tidally locked",
+            Self::Arid => "Arid",
+            Self::Humid => "Humid",
         }
     }
 
@@ -123,6 +130,7 @@ impl ClimatePreset {
             pressure_pa: 101_325.0,
             co2_ppm: 280.0,
             ch4_ppm: 0.722,
+            humidity: Humidity::EarthLike,
         };
         match self {
             Self::EarthLike => earth,
@@ -147,6 +155,17 @@ impl ClimatePreset {
                 tilt_deg: 0.0,
                 ..earth
             },
+            Self::Arid => Climate {
+                distance_au: 0.98,
+                humidity: Humidity::Drier,
+                ..earth
+            },
+            Self::Humid => Climate {
+                co2_ppm: 560.0,
+                ch4_ppm: 1.8,
+                humidity: Humidity::Wetter,
+                ..earth
+            },
         }
     }
 
@@ -164,6 +183,7 @@ impl ClimatePreset {
         planet.atmosphere.surface_pressure_pa = c.pressure_pa;
         planet.atmosphere.co2_ppm = c.co2_ppm;
         planet.atmosphere.ch4_ppm = c.ch4_ppm;
+        planet.atmosphere.humidity = c.humidity;
     }
 
     pub fn matches(self, planet: &Planet) -> bool {
@@ -181,6 +201,7 @@ impl ClimatePreset {
             && near(planet.atmosphere.surface_pressure_pa, c.pressure_pa)
             && near(planet.atmosphere.co2_ppm, c.co2_ppm)
             && near(planet.atmosphere.ch4_ppm, c.ch4_ppm)
+            && planet.atmosphere.humidity == c.humidity
     }
 }
 
@@ -214,6 +235,7 @@ mod tests {
         planet.atmosphere.surface_pressure_pa = 200_000.0;
         planet.atmosphere.co2_ppm = 1000.0;
         planet.atmosphere.ch4_ppm = 3.0;
+        planet.atmosphere.humidity = Humidity::Wetter;
         planet
     }
 
@@ -288,6 +310,43 @@ mod tests {
         assert_eq!(planet.orbit.eccentricity, 0.0);
         let earth = insolation(&Planet::earth());
         assert!((insolation(&planet) / earth - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_humidity_presets_have_their_values() {
+        let mut planet = Planet::earth();
+        ClimatePreset::Arid.apply(&mut planet);
+        assert!(near(planet.orbit.semi_major_m, 0.98 * AU_M));
+        assert!(StarPreset::G.matches(&planet));
+        assert_eq!(planet.atmosphere.humidity, Humidity::Drier);
+        assert_eq!(planet.atmosphere.co2_ppm, 280.0);
+        assert_eq!(planet.atmosphere.ch4_ppm, 0.722);
+        assert!(!ClimatePreset::EarthLike.matches(&planet));
+        ClimatePreset::Humid.apply(&mut planet);
+        assert!(near(planet.orbit.semi_major_m, AU_M));
+        assert_eq!(planet.atmosphere.humidity, Humidity::Wetter);
+        assert_eq!(planet.atmosphere.co2_ppm, 560.0);
+        assert_eq!(planet.atmosphere.ch4_ppm, 1.8);
+        assert_eq!(
+            highlight(&ClimatePreset::ALL, &planet, None),
+            Some(ClimatePreset::Humid)
+        );
+    }
+
+    #[test]
+    fn the_humidity_matters_to_a_climate_preset() {
+        let mut planet = Planet::earth();
+        assert_eq!(planet.atmosphere.humidity, Humidity::EarthLike);
+        planet.atmosphere.humidity = Humidity::Drier;
+        assert!(!ClimatePreset::EarthLike.matches(&planet));
+        assert!(!ClimatePreset::Arid.matches(&planet));
+    }
+
+    #[test]
+    fn the_evaporation_factor_grows_with_the_humidity() {
+        let factors = Humidity::ALL.map(Humidity::evaporation_factor);
+        assert_eq!(factors, [0.5, 1.0, 1.5]);
+        assert_eq!(Humidity::default(), Humidity::EarthLike);
     }
 
     #[test]

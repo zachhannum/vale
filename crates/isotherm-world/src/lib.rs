@@ -94,6 +94,29 @@ pub struct Atmosphere {
     pub co2_ppm: f64,
     /// The fraction of methane, in parts per million by volume.
     pub ch4_ppm: f64,
+    pub humidity: Humidity,
+}
+
+/// How much water the air takes up from the sea and the wet ground.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Humidity {
+    Drier,
+    #[default]
+    EarthLike,
+    Wetter,
+}
+
+impl Humidity {
+    pub const ALL: [Humidity; 3] = [Self::Drier, Self::EarthLike, Self::Wetter];
+
+    /// The factor on the bulk transfer coefficient of evaporation.
+    pub fn evaporation_factor(self) -> f64 {
+        match self {
+            Self::Drier => 0.5,
+            Self::EarthLike => 1.0,
+            Self::Wetter => 1.5,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -128,6 +151,7 @@ impl Planet {
                 surface_pressure_pa: 101_325.0,
                 co2_ppm: 280.0,
                 ch4_ppm: 0.722,
+                humidity: Humidity::EarthLike,
             },
             moons: vec![Moon {
                 mass_kg: 7.342e22,

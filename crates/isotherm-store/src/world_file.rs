@@ -957,6 +957,7 @@ fn planet_from_numbers(n: [f64; PLANET_NUMBERS], moons: Vec<Moon>) -> Planet {
             surface_pressure_pa: n[10],
             co2_ppm: n[11],
             ch4_ppm: n[12],
+            humidity: Default::default(),
         },
         moons,
     }
