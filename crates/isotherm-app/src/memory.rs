@@ -176,13 +176,16 @@ pub fn run_bytes(face_size: usize) -> u64 {
 }
 
 /// The memory that a run of face size `n` on the GPU needs at its peak: the
-/// buffers on the GPU, the ledger, the cell areas, and the tables of the
+/// buffers on the GPU, the ledger, what the model keeps on the CPU, and the
+/// tables of the
 /// fine values of its grid, and the larger of one copy of the state during
 /// a save and the tables that the model builds at its start.
 pub fn gpu_run_bytes(face_size: usize) -> u64 {
     let n = cells(face_size) as u64;
-    let kept =
-        GpuModel::bytes(face_size) + ledger_bytes(face_size) + n * 8 + Fine::grid_bytes(face_size);
+    let kept = GpuModel::bytes(face_size)
+        + ledger_bytes(face_size)
+        + GpuModel::host_bytes(face_size)
+        + Fine::grid_bytes(face_size);
     // The grid and its coarse grids, the stencil of one grid, the state in
     // f64, the terrain, and the tables on their way to the GPU.
     let start = n * (Grid::bytes_per_cell() * 4 / 3 + Stencil::BYTES_PER_CELL + 8 * 8 + 208)
@@ -265,7 +268,7 @@ mod tests {
     fn the_memory_of_a_run_is_the_table_of_the_design() {
         // The table "Memory of a run" in `docs/isotherm/DESIGN.md`, in MB of
         // 2^20 bytes.
-        let table = [(32, 13.2), (64, 52.7), (128, 210.3), (256, 840.5)];
+        let table = [(32, 33.6), (64, 134.4), (128, 488.6), (256, 1905.2)];
         for (n, mb) in table {
             let got = run_bytes(n) as f64 / f64::from(1 << 20);
             assert!((got - mb).abs() < 0.05, "{n}: {got:.2} MB");
@@ -284,7 +287,7 @@ mod tests {
 
     #[test]
     fn the_memory_of_a_gpu_run_is_the_table_of_the_design() {
-        let table = [(32, 12.0), (64, 47.9), (128, 191.3), (256, 764.2)];
+        let table = [(32, 31.9), (64, 127.3), (128, 460.4), (256, 1792.9)];
         for (n, mb) in table {
             let got = gpu_run_bytes(n) as f64 / f64::from(1 << 20);
             assert!((got - mb).abs() < 0.05, "{n}: {got:.2} MB");

@@ -318,8 +318,8 @@ impl Stencil {
     }
 }
 
-/// The least-squares gradient of `q`.
-fn gradient(grid: &Grid, q: &[f64], out: &mut [Vector]) {
+/// The least-squares gradient of `q`, on the unit sphere.
+pub fn gradient(grid: &Grid, q: &[f64], out: &mut [Vector]) {
     for (i, out) in out.iter_mut().enumerate() {
         let mut g = [0.0; 3];
         for (e, w) in grid.edges(i).iter().zip(grid.lsq(i)) {

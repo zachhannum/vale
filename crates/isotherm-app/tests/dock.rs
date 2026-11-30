@@ -14,7 +14,7 @@ use isotherm_app::app::{
 };
 use isotherm_app::cli::Args;
 use isotherm_app::document::Document;
-use isotherm_app::explore::{self, Layer};
+use isotherm_app::explore::{self, Flow, Layer};
 use isotherm_app::headless::harness_with;
 use isotherm_fields::{Means, Output, Period};
 use isotherm_sim::STEPS_PER_YEAR;
@@ -23,7 +23,7 @@ use isotherm_world::{Planet, World};
 use vale_shell::dock::menu::{CLOSE_ALL, RESET_LAYOUT};
 use vale_shell::dock::{DOCK_WIDTH, fold_name};
 use vale_terrain::math::lonlat_to_dir;
-use zonal::{FACE, zonal_means, zonal_means_with_ice};
+use zonal::{FACE, zonal_means, zonal_means_with_flows, zonal_means_with_ice};
 
 type H = egui_kittest::Harness<'static, IsothermApp>;
 
@@ -395,10 +395,13 @@ fn the_highlight_marks_the_layer_on_the_globe() {
 
 #[test]
 fn the_overlay_switches_are_in_the_view_popover_and_not_in_the_layers_panel() {
-    let mut h = harness(only(sample(Some(zonal_means())), Panel::Layers));
+    let mut h = harness(only(sample(Some(zonal_means_with_flows())), Panel::Layers));
     h.get_by_label(&layer_control(Layer::Temperature));
     for name in [CONTOURS, COASTLINE, GRATICULE] {
         assert!(h.query_by_label(name).is_none(), "{name}");
+    }
+    for flow in Flow::ALL {
+        h.get_by_label(flow.name());
     }
     assert!(h.state().globe.contours && h.state().globe.coastline && h.state().globe.graticule);
     click(&mut h, VIEW);
@@ -407,6 +410,112 @@ fn the_overlay_switches_are_in_the_view_popover_and_not_in_the_layers_panel() {
     click(&mut h, GRATICULE);
     let globe = &h.state().globe;
     assert!(!globe.contours && !globe.coastline && !globe.graticule);
+    // The View popover has no switch of the arrows.
+    let mut h = harness(only(sample(Some(zonal_means_with_flows())), Panel::Legend));
+    click(&mut h, VIEW);
+    h.get_by_label(CONTOURS);
+    for flow in Flow::ALL {
+        assert!(h.query_by_label(flow.name()).is_none(), "{}", flow.name());
+    }
+}
+
+#[test]
+fn the_atmosphere_and_oceans_groups_list_the_layers_of_tier_two() {
+    let atmosphere = [Layer::Pressure, Layer::WindSpeed];
+    let oceans = [Layer::CurrentSpeed, Layer::SeaSurfaceTemperature];
+    let mut h = harness(only(sample(Some(zonal_means_with_flows())), Panel::Layers));
+    let texts = painted(&h);
+    for group in ["Climate", "Atmosphere", "Oceans", "Surface"] {
+        assert!(texts.iter().any(|t| t == group), "{group} {texts:?}");
+    }
+    let groups = explore::GROUPS;
+    let group = |name: &str| groups.iter().find(|g| g.name == name).unwrap().layers;
+    assert_eq!(group("Atmosphere"), atmosphere);
+    assert_eq!(group("Oceans"), oceans);
+    for layer in atmosphere.into_iter().chain(oceans) {
+        click(&mut h, &layer_control(layer));
+        assert_eq!(h.state().shown_layer(), layer);
+        let overlay = h.state().globe.overlay().expect("an overlay");
+        assert_eq!(overlay.bands, layer.bands());
+    }
+    // A run of tier 1 has no layer of the atmosphere or the oceans.
+    let h = harness(only(sample(Some(zonal_means_with_ice())), Panel::Layers));
+    let texts = painted(&h);
+    assert!(!texts.iter().any(|t| t == "Atmosphere" || t == "Oceans"));
+    for layer in atmosphere.into_iter().chain(oceans) {
+        assert!(h.query_by_label(&layer_control(layer)).is_none());
+    }
+}
+
+#[test]
+fn a_layer_of_the_sea_has_no_value_on_land() {
+    let mut app = sample(Some(zonal_means_with_flows()));
+    app.explore.layer = Layer::SeaSurfaceTemperature;
+    app.explore.detail = false;
+    let h = harness(only(app, Panel::Layers));
+    let app = h.state();
+    let land = app.land_for(FACE).expect("the land of the cells");
+    let cell = |want: bool| land.iter().position(|&l| l == want).unwrap();
+    let sea = explore::cell_center(FACE, cell(false));
+    let value = app.value_at(sea).expect("a value over the sea");
+    assert!(value > 0.0);
+    assert_eq!(app.value_at(explore::cell_center(FACE, cell(true))), None);
+}
+
+#[test]
+fn the_wind_and_currents_switches_turn_the_arrows_on() {
+    let mut h = harness(only(sample(Some(zonal_means_with_flows())), Panel::Layers));
+    for flow in Flow::ALL {
+        assert!(!h.state().explore.flow_on(flow));
+        assert!(arrow_strokes(&h, flow) == 0);
+        click(&mut h, flow.name());
+        assert!(h.state().explore.flow_on(flow));
+        let arrows = h.state().flow_arrows(flow);
+        assert!(arrows.len() > 20, "{flow:?} {}", arrows.len());
+        assert!(arrow_strokes(&h, flow) >= arrows.len(), "{flow:?}");
+    }
+    // Both show at once, and each turns off alone.
+    click(&mut h, Flow::Wind.name());
+    assert!(!h.state().explore.wind && h.state().explore.currents);
+    assert_eq!(arrow_strokes(&h, Flow::Wind), 0);
+    assert!(arrow_strokes(&h, Flow::Currents) > 0);
+}
+
+#[test]
+fn the_currents_have_arrows_only_over_the_sea() {
+    let mut app = sample(Some(zonal_means_with_flows()));
+    app.explore.currents = true;
+    let h = harness(only(app, Panel::Layers));
+    let app = h.state();
+    let land = app.land_for(FACE).expect("the land of the cells");
+    assert!(land.iter().any(|&l| l) && land.iter().any(|&l| !l));
+    let arrows = app.flow_arrows(Flow::Currents);
+    assert!(!arrows.is_empty());
+    for arrow in &arrows {
+        let mid = arrow.tail + (arrow.tip - arrow.tail) / 2.0;
+        let d = app.globe.direction_at(mid).expect("a place on the globe");
+        assert!(!land[explore::cell_of(FACE, d)], "{mid:?}");
+    }
+    // The wind has arrows over the land too.
+    let wind = app.flow_arrows(Flow::Wind);
+    assert!(wind.iter().any(|arrow| {
+        let mid = arrow.tail + (arrow.tip - arrow.tail) / 2.0;
+        let d = app.globe.direction_at(mid).unwrap();
+        land[explore::cell_of(FACE, d)]
+    }));
+}
+
+/// The strokes in the color of the arrows of `flow` in the last frame.
+fn arrow_strokes(h: &H, flow: Flow) -> usize {
+    let color = isotherm_app::arrows::color(flow);
+    h.output()
+        .shapes
+        .iter()
+        .filter(|clipped| match &clipped.shape {
+            egui::Shape::LineSegment { stroke, .. } => stroke.color == color,
+            _ => false,
+        })
+        .count()
 }
 
 #[test]

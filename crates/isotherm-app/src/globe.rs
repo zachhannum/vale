@@ -227,7 +227,7 @@ impl Globe {
 
     /// The scale of the view: the radius of the globe, or the points of
     /// one unit of the flat map.
-    fn radius(&self) -> f64 {
+    pub fn radius(&self) -> f64 {
         match self.world_view {
             WorldView::Globe => self.view.radius(self.rect),
             WorldView::Flat => self.flat.scale(self.rect),

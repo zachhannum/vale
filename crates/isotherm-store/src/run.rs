@@ -130,6 +130,10 @@ pub(crate) fn write_run(tx: &Transaction, state: &RunState) -> Result<(), StoreE
     grid.execute(params!["ice_m", deflate_f64(&state.ice_m)?])?;
     grid.execute(params!["ice_fraction", deflate_f64(&state.ice_fraction)?])?;
     grid.execute(params!["snow_kg", deflate_f64(&state.snow_kg)?])?;
+    grid.execute(params![
+        "streamfunction",
+        deflate_f64(&state.streamfunction)?
+    ])?;
     for (output, sum) in state.means.outputs().iter().zip(&partial.sums) {
         grid.execute(params![format!("sum:{}", output.key()), deflate_f64(sum)?])?;
     }
@@ -300,6 +304,10 @@ pub(crate) fn read_run(conn: &Connection) -> Result<Option<RunState>, StoreError
         ice_fraction: grid("ice_fraction")?,
         snow_kg: sized("snow_kg", len * isotherm_sim::model::SNOW_BANDS)?,
         means,
+        streamfunction: sized(
+            "streamfunction",
+            6 * isotherm_sim::gyre::face_size(n).pow(2),
+        )?,
         settings_key: head.settings_key,
         end: head.end,
         years: years.into_iter().map(|(_, y)| y).collect(),

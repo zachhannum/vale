@@ -115,10 +115,10 @@ A multigrid solves the implicit step, so a solve takes about the same number of 
 
 | Cells on each face | Desktop CPU | Desktop GPU | iPhone CPU |
 | --- | --- | --- | --- |
-| 32 | 1.5 s | 1.0 s | 0.7 s |
-| 64 | 6.8 s | 1.5 s | 3.4 s |
-| 128 | 37 s | 7.4 s | 18 s |
-| 256 | 204 s | 31 s | 101 s |
+| 32 | 1.9 s | 1.1 s | 0.7 s |
+| 64 | 13 s | 2.7 s | 3.4 s |
+| 128 | 40 s | 9.0 s | 18 s |
+| 256 | 267 s | 36 s | 101 s |
 
 The GPU step has a fixed time for each step, for its dispatches, and a time for each cell. Thus a large grid gains more from the GPU than a small grid, and on a slow GPU the CPU step is faster at a small grid.
 
@@ -128,10 +128,10 @@ Each grid size has a fixed memory. A unit test counts the bytes that the model a
 
 | Cells on each face | Cells | Memory of a run on the CPU | Memory of a run on the GPU |
 | --- | --- | --- | --- |
-| 32 | 6,144 | 13.2 MB | 12.0 MB |
-| 64 | 24,576 | 52.7 MB | 47.9 MB |
-| 128 | 98,304 | 210.3 MB | 191.3 MB |
-| 256 | 393,216 | 840.5 MB | 764.2 MB |
+| 32 | 6,144 | 33.6 MB | 31.9 MB |
+| 64 | 24,576 | 134.4 MB | 127.3 MB |
+| 128 | 98,304 | 488.6 MB | 460.4 MB |
+| 256 | 393,216 | 1,905.2 MB | 1,792.9 MB |
 
 A run on the GPU keeps its state and the work buffers of the solve on the GPU. On iOS, the memory of the GPU counts against the memory of the app, so the table adds the buffers on the GPU to the main memory of the run. The peak of a run on the GPU is at its start, while it makes the tables of the grids and sends them to the GPU.
 
@@ -161,6 +161,7 @@ At the end of tier 1, the model gives monthly temperatures and ice cover.
 
 - Surface pressure and winds from a diagnostic model. The Hadley cell width scales with the rotation rate, as Held and Hou describe. The Coriolis force, surface friction, and land-sea heating contrasts give the trade winds, the westerlies, and monsoons.
 - A slow-rotator regime and a day-night regime for tidally locked worlds, chosen by the Rossby number (the ratio of inertia to the Coriolis force).
+- The GPU step gives the pressure and the winds at each step. The solve of the currents runs on the CPU at the end of each month, for both steps, and the GPU step carries the heat with the currents of the month.
 - Humidity carried by the winds, with evaporation from the sea and from wet soil.
 - Precipitation where the air saturates, with a stronger effect where the wind climbs a slope. This gives rain shadows.
 - Rain and snow split by temperature.
@@ -283,7 +284,7 @@ A world opens in one workspace. The canvas is the globe or the flat map. The inp
 
 The globe and the month bar are at the center of the window. They do not move when the dock or a section card opens or closes, and the dock can cover the edge of the globe.
 
-The view button opens the view popover: Globe or Flat, the projection, the switch "Terrain detail", and the switches of the overlays Contours, Coastline, and Graticule. The Layers panel has only the layers. The Panels button opens the Panels menu of Vale, with the tiles Legend, Layers, Point, and Run, "Close all", and "Reset layout".
+The view button opens the view popover: Globe or Flat, the projection, the switch "Terrain detail", and the switches of the overlays Contours, Coastline, and Graticule. The Layers panel has the layers and the switches of the overlays Wind and Currents. The Wind overlay draws arrows of the surface wind over any layer, and the Currents overlay draws arrows of the surface currents over the sea. The Panels button opens the Panels menu of Vale, with the tiles Legend, Layers, Point, and Run, "Close all", and "Reset layout".
 
 The UI has short labels, values with units, and icons. A label shows only where an icon or a value alone is not clear. The cards and the panels have no hints.
 
@@ -347,7 +348,7 @@ Restart discards the run and starts again from year 0. The Run panel holds the q
 ### Climate panels
 
 - Legend: the layer on the globe, the month, and the ramp with its unit, or the classes with their share of the land.
-- Layers: the outputs in groups, with one choice, and the overlays as switches. A highlight marks the layer on the globe. The app hides an output that the model of the build cannot make.
+- Layers: the outputs in groups, with one choice, and the overlays as switches. The groups are Climate, Atmosphere, Oceans, and Surface. A highlight marks the layer on the globe. A layer of the sea shows the land in gray. The app hides an output that the model of the build cannot make.
 - Point: a tap on the globe places the point marker. The panel shows the coordinates, the height, the climate class, and a climograph of the monthly temperature and precipitation. On the desktop, the status bar also shows the value under the pointer.
 
 ### Terrain and world file

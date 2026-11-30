@@ -1,13 +1,19 @@
-//! The step of tier 1 on the GPU.
+//! The step of tiers 1 and 2 on the GPU.
 //!
 //! The state stays on the GPU. The CPU reads it back at the end of each
 //! month, for the monthly means and the health check, and for a snapshot.
+//! At the end of each month, the CPU sets the pattern of the pressure and
+//! solves the currents, and it uploads them for the steps of the next
+//! month.
 
 use bytemuck::{Pod, Zeroable};
 use isotherm_fields::Means;
+use isotherm_sim::circulation::{FRICTION_SEA, east_north};
+use isotherm_sim::grid::dot;
 use isotherm_sim::model::SNOW_BANDS;
 use isotherm_sim::{
-    Grid, Ledger, Params, RunEnd, RunState, STEPS_PER_MONTH, Setup, State, Stepper, YearSummary,
+    Circulation, Grid, Ledger, Params, RunEnd, RunState, STEPS_PER_MONTH, Setup, State, Stepper,
+    YearSummary,
 };
 use isotherm_world::World;
 
@@ -25,10 +31,14 @@ pub const OCEAN_ITERATIONS: usize = 200;
 
 const GROUP: u32 = 64;
 const WIDE: u32 = 256;
+/// The outputs that the GPU sums: the temperature, the cover, the
+/// pressure, the wind east and north, and the temperature of the sea.
+const SUMS: u64 = 6;
 /// The bytes of the buffers on the GPU for each cell, other than the
-/// solve: the terrain, the state, the work, the ocean, the edges, and the
-/// sums of the month.
-const BYTES_PER_CELL: u64 = 64 + 32 + 32 + 32 + 32 + 8;
+/// solve: the terrain, the state, the work, the ocean, the edges, the
+/// weights of the gradient, the air, the rates of the inflow, and the sums
+/// of the month.
+const BYTES_PER_CELL: u64 = 64 + 32 + 32 + 32 + 32 + 64 + 16 + 16 + 4 * SUMS;
 
 const _: () = assert!(SNOW_BANDS == 4);
 
@@ -48,6 +58,15 @@ struct StepUniform {
     slot: u32,
     check: u32,
     pad: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct CircUniform {
+    kappa: f32,
+    h: f32,
+    share: f32,
+    friction: f32,
 }
 
 #[repr(C)]
@@ -134,9 +153,9 @@ fn consts(setup: &Setup, count: usize, band_w: [f64; 4]) -> Consts {
         p.reference_gradient,
         20f64.to_radians() * setup.radius_m,
         p.surface_layer_m,
-        0.0,
-        0.0,
-        0.0,
+        setup.radius_m,
+        p.gas_constant,
+        setup.omega,
     ];
     Consts {
         count: count as u32,
@@ -229,8 +248,11 @@ struct Pipelines {
     ocean_advance: wgpu::ComputePipeline,
     ocean_direction: wgpu::ComputePipeline,
     ocean_apply: wgpu::ComputePipeline,
+    advect_copy: wgpu::ComputePipeline,
+    advect: wgpu::ComputePipeline,
     ocean_melt: wgpu::ComputePipeline,
     output: wgpu::ComputePipeline,
+    wind: wgpu::ComputePipeline,
 }
 
 struct Groups {
@@ -242,14 +264,28 @@ struct Groups {
     ocean_advance: wgpu::BindGroup,
     ocean_direction: Vec<wgpu::BindGroup>,
     ocean_apply: wgpu::BindGroup,
+    advect_copy: wgpu::BindGroup,
+    advect: wgpu::BindGroup,
     ocean_melt: wgpu::BindGroup,
     output: wgpu::BindGroup,
+    wind: wgpu::BindGroup,
 }
 
-/// A run of tier 1 on the GPU.
+/// A run of tiers 1 and 2 on the GPU.
 pub struct GpuModel {
     gpu: Gpu,
+    /// The terrain of the setup keeps only the land and the mean height,
+    /// for the circulation.
     setup: Setup,
+    grid: Grid,
+    circulation: Circulation,
+    /// The current of the month at each cell, east and north, in m/s.
+    current: [Vec<f32>; 2],
+    /// The sub-steps of the advection of the month.
+    substeps: usize,
+    circ_uniform: wgpu::Buffer,
+    air: wgpu::Buffer,
+    rates: wgpu::Buffer,
     areas: Vec<f64>,
     face_size: usize,
     count: u32,
@@ -285,7 +321,15 @@ impl GpuModel {
         let grid = Grid::new(face_size);
         let setup = Setup::new(world, &grid, params);
         let state = setup.initial_state(&grid);
-        GpuModel::build(gpu, grid, setup, &state, Ledger::new(face_size))
+        let circulation = Circulation::new(&grid, &setup, &state.temperature);
+        GpuModel::build(
+            gpu,
+            grid,
+            setup,
+            &state,
+            Ledger::new(face_size),
+            circulation,
+        )
     }
 
     /// A run that continues a saved state on `world`.
@@ -295,9 +339,13 @@ impl GpuModel {
             return Err(format!("A grid of {n} cells is too small."));
         }
         let grid = Grid::new(n);
+        let psi = saved.streamfunction.clone();
         let (state, ledger) = saved.into_parts(grid.len())?;
         let setup = Setup::new(world, &grid, Params::earth());
-        GpuModel::build(gpu, grid, setup, &state, ledger)
+        let start = setup.initial_state(&grid);
+        let circulation =
+            Circulation::resume(&grid, &setup, &start.temperature, &ledger.means, &psi);
+        GpuModel::build(gpu, grid, setup, &state, ledger, circulation)
     }
 
     fn build(
@@ -306,6 +354,7 @@ impl GpuModel {
         mut setup: Setup,
         state: &State,
         ledger: Ledger,
+        circulation: Circulation,
     ) -> Result<GpuModel, String> {
         let n = grid.len();
         let solver = GpuSolver::new(gpu, &grid, setup.diffusion)?;
@@ -361,12 +410,18 @@ impl GpuModel {
         let cells: Vec<CellState> = (0..n).map(|i| cell_state(state, i)).collect();
         let consts = consts(&setup, n, band_w);
         let areas = (0..n).map(|i| grid.area(i)).collect();
-        // The terrain is on the GPU now.
-        setup.land = Vec::new();
-        setup.height_m = Vec::new();
+        let lsq: Vec<[[f32; 4]; 4]> = (0..n)
+            .map(|i| {
+                let (w, c) = (grid.lsq(i), grid.center(i));
+                std::array::from_fn(|k| {
+                    let z = if k < 3 { c[k] } else { 0.0 };
+                    [w[k][0], w[k][1], w[k][2], z].map(|x| x as f32)
+                })
+            })
+            .collect();
+        // The bands of the terrain are on the GPU now.
         setup.band_height_m = Vec::new();
         setup.band_relief_m = Vec::new();
-        drop(grid);
 
         let consts = gpu.uniform("isotherm constants", bytemuck::bytes_of(&consts));
         let step_uniform = gpu.uniform("isotherm step", &[0; size_of::<StepUniform>()]);
@@ -378,7 +433,11 @@ impl GpuModel {
             u64::from((n as u32).div_ceil(WIDE)) * 24,
         );
         let globals = gpu.zeros("isotherm globals", 32 + 32 * 8);
-        let sums = gpu.zeros("isotherm sums", n as u64 * 8);
+        let sums = gpu.zeros("isotherm sums", n as u64 * 4 * SUMS);
+        let circ_uniform = gpu.uniform("isotherm circulation", &[0; size_of::<CircUniform>()]);
+        let lsq = gpu.storage("isotherm gradient", bytemuck::cast_slice(&lsq));
+        let air = gpu.zeros("isotherm air", n as u64 * 16);
+        let rates = gpu.zeros("isotherm rates", n as u64 * 16);
         let ocean_cells = gpu.zeros("isotherm ocean", n as u64 * 32);
         let edges = gpu.storage("isotherm edges", bytemuck::cast_slice(&edges));
         let coefficients: Vec<wgpu::Buffer> = chebyshev(s)
@@ -397,8 +456,11 @@ impl GpuModel {
             ocean_advance: pipeline("ocean_advance"),
             ocean_direction: pipeline("ocean_direction"),
             ocean_apply: pipeline("ocean_apply"),
+            advect_copy: pipeline("advect_copy"),
+            advect: pipeline("advect"),
             ocean_melt: pipeline("ocean_melt"),
             output: pipeline("output"),
+            wind: pipeline("wind"),
         };
         let p = &pipelines;
         let rows = solver.rows();
@@ -472,6 +534,21 @@ impl GpuModel {
                 &p.ocean_apply,
                 &[(0, &consts), (3, &state_buffer), (13, &ocean_cells)],
             ),
+            advect_copy: gpu.group(
+                &p.advect_copy,
+                &[(0, &consts), (3, &state_buffer), (13, &ocean_cells)],
+            ),
+            advect: gpu.group(
+                &p.advect,
+                &[
+                    (0, &consts),
+                    (3, &state_buffer),
+                    (13, &ocean_cells),
+                    (15, &edges),
+                    (16, &circ_uniform),
+                    (19, &rates),
+                ],
+            ),
             ocean_melt: gpu.group(
                 &p.ocean_melt,
                 &[
@@ -491,12 +568,33 @@ impl GpuModel {
                     (3, &state_buffer),
                     (8, &globals),
                     (9, &sums),
+                    (16, &circ_uniform),
+                    (18, &air),
+                ],
+            ),
+            wind: gpu.group(
+                &p.wind,
+                &[
+                    (0, &consts),
+                    (2, &terrain),
+                    (9, &sums),
+                    (15, &edges),
+                    (16, &circ_uniform),
+                    (17, &lsq),
+                    (18, &air),
                 ],
             ),
         };
         let gpu_bytes = solver.bytes() + n as u64 * BYTES_PER_CELL;
-        Ok(GpuModel {
+        let mut model = GpuModel {
             gpu: gpu.clone(),
+            grid,
+            circulation,
+            current: [vec![0.0; n], vec![0.0; n]],
+            substeps: 1,
+            circ_uniform,
+            air,
+            rates,
             face_size: (n / 6).isqrt(),
             count: n as u32,
             areas,
@@ -518,12 +616,69 @@ impl GpuModel {
                 residual: 0.0,
             },
             gpu_bytes,
-        })
+        };
+        model.upload_circulation();
+        Ok(model)
+    }
+
+    /// Uploads the circulation of the month: the base of the pressure, the
+    /// rates of the inflow, and the currents.
+    fn upload_circulation(&mut self) {
+        let s = &self.setup;
+        let ps = s.atmosphere.surface_pressure_pa;
+        let (base, kappa) = self.circulation.base();
+        let (inflow, substeps) = self.circulation.inflow();
+        self.substeps = substeps;
+        let air: Vec<[f32; 4]> = base
+            .iter()
+            .map(|b| [(b - ps) as f32, 0.0, 0.0, 0.0])
+            .collect();
+        let rates: Vec<[f32; 4]> = inflow.iter().map(|r| r.map(|x| x as f32)).collect();
+        let [ce, cn] = &mut self.current;
+        for (i, c) in self.circulation.current().iter().enumerate() {
+            let (east, north) = east_north(self.grid.center(i));
+            ce[i] = dot(*c, east) as f32;
+            cn[i] = dot(*c, north) as f32;
+        }
+        let uniform = CircUniform {
+            kappa: kappa as f32,
+            h: (s.dt / substeps as f64) as f32,
+            share: (1.0 / substeps as f64) as f32,
+            friction: FRICTION_SEA as f32,
+        };
+        let queue = &self.gpu.queue;
+        queue.write_buffer(&self.air, 0, bytemuck::cast_slice(&air));
+        queue.write_buffer(&self.rates, 0, bytemuck::cast_slice(&rates));
+        queue.write_buffer(&self.circ_uniform, 0, bytemuck::bytes_of(&uniform));
     }
 
     /// The bytes of the buffers of a run on the GPU at face size `n`.
     pub fn bytes(n: usize) -> u64 {
         crate::solve::solver_bytes(n) + (6 * n * n) as u64 * BYTES_PER_CELL
+    }
+
+    /// The heap bytes that a run at face size `n` keeps on the CPU, other
+    /// than the ledger: the areas, the grid, the land and the mean height,
+    /// the circulation, and the currents of the month.
+    pub fn host_bytes(n: usize) -> u64 {
+        use isotherm_sim::{circulation, gyre};
+        let per_cell =
+            8 + Grid::bytes_per_cell() + 1 + 8 + (circulation::F64_PER_CELL * 8) as u64 + 2 * 4;
+        (6 * n * n) as u64 * per_cell + gyre::bytes(n)
+    }
+
+    /// The heap bytes that this run keeps on the CPU, other than the
+    /// ledger.
+    pub fn heap_bytes(&self) -> u64 {
+        (self.areas.capacity() * 8) as u64
+            + self.grid.heap_bytes()
+            + self.setup.heap_bytes()
+            + self.circulation.heap_bytes()
+            + self
+                .current
+                .iter()
+                .map(|c| c.capacity() as u64 * 4)
+                .sum::<u64>()
     }
 
     /// The bytes of the buffers of this run on the GPU.
@@ -575,6 +730,9 @@ impl GpuModel {
         self.pending += 1;
         if month_end {
             let healthy = self.read_back(month);
+            self.circulation
+                .month_end_from(&self.grid, &self.setup, &self.ledger.means);
+            self.upload_circulation();
             self.ledger.end_step(&self.areas, || healthy);
         } else {
             self.ledger.end_step(&self.areas, || true);
@@ -603,10 +761,10 @@ impl GpuModel {
         pass.set_pipeline(&p.update);
         pass.set_bind_group(0, &g.update, &[]);
         pass.dispatch_workgroups(cells, 1, 1);
+        pass.set_pipeline(&p.ocean_build);
+        pass.set_bind_group(0, &g.ocean_build, &[]);
+        pass.dispatch_workgroups(cells, 1, 1);
         if self.ocean {
-            pass.set_pipeline(&p.ocean_build);
-            pass.set_bind_group(0, &g.ocean_build, &[]);
-            pass.dispatch_workgroups(cells, 1, 1);
             for k in 0..=g.ocean_direction.len() {
                 if k > 0 {
                     pass.set_pipeline(&p.ocean_direction);
@@ -620,12 +778,23 @@ impl GpuModel {
             pass.set_pipeline(&p.ocean_apply);
             pass.set_bind_group(0, &g.ocean_apply, &[]);
             pass.dispatch_workgroups(cells, 1, 1);
-            pass.set_pipeline(&p.ocean_melt);
-            pass.set_bind_group(0, &g.ocean_melt, &[]);
+        }
+        for _ in 0..self.substeps {
+            pass.set_pipeline(&p.advect_copy);
+            pass.set_bind_group(0, &g.advect_copy, &[]);
+            pass.dispatch_workgroups(cells, 1, 1);
+            pass.set_pipeline(&p.advect);
+            pass.set_bind_group(0, &g.advect, &[]);
             pass.dispatch_workgroups(cells, 1, 1);
         }
+        pass.set_pipeline(&p.ocean_melt);
+        pass.set_bind_group(0, &g.ocean_melt, &[]);
+        pass.dispatch_workgroups(cells, 1, 1);
         pass.set_pipeline(&p.output);
         pass.set_bind_group(0, &g.output, &[]);
+        pass.dispatch_workgroups(cells, 1, 1);
+        pass.set_pipeline(&p.wind);
+        pass.set_bind_group(0, &g.wind, &[]);
         pass.dispatch_workgroups(cells, 1, 1);
     }
 
@@ -640,7 +809,7 @@ impl GpuModel {
         let n = self.count as usize;
         let gpu = &self.gpu;
         let read = gpu.read(&[
-            (&self.sums, n as u64 * 8),
+            (&self.sums, n as u64 * 4 * SUMS),
             (&self.globals, 32 + 32 * 8),
             (self.solver.state(), 32),
         ]);
@@ -653,6 +822,14 @@ impl GpuModel {
             }
         };
         let sums = f32s(&bytes[0]);
+        let sum = |k: usize| &sums[k * n..(k + 1) * n];
+        let count = self.pending as f32;
+        let ps = (self.setup.atmosphere.surface_pressure_pa / 100.0) as f32;
+        let pressure: Vec<f32> = sum(2).iter().map(|p| p + ps * count).collect();
+        let [east, north] = self
+            .current
+            .each_ref()
+            .map(|c| -> Vec<f32> { c.iter().map(|v| v * count).collect() });
         let globals = f32s(&bytes[1]);
         let word =
             |at: usize| u32::from_le_bytes(bytes[1][at..at + 4].try_into().expect("4 bytes"));
@@ -663,9 +840,20 @@ impl GpuModel {
             self.failure.get_or_insert(reason);
         }
         self.stats = stats_of(&bytes[2]);
-        self.ledger
-            .means
-            .add_sums(month, &[&sums[..n], &sums[n..]], self.pending);
+        self.ledger.means.add_sums(
+            month,
+            &[
+                sum(0),
+                sum(1),
+                &pressure,
+                sum(3),
+                sum(4),
+                &east,
+                &north,
+                sum(5),
+            ],
+            self.pending,
+        );
         for k in 0..self.pending as usize {
             let e = &globals[8 + 2 * k..10 + 2 * k];
             self.ledger.add_energy(f64::from(e[0]), f64::from(e[1]));
@@ -719,9 +907,24 @@ impl GpuModel {
             .write_buffer(&self.state, 0, bytemuck::cast_slice(&cells));
     }
 
-    /// Moves the ledger to `ledger`, for tests.
-    pub fn set_ledger(&mut self, ledger: Ledger) {
+    /// Moves the ledger to `ledger` and sets the circulation that
+    /// continues it with the streamfunction `psi`, for tests.
+    pub fn set_ledger(&mut self, ledger: Ledger, psi: &[f64]) {
+        let start = self.setup.initial_state(&self.grid);
+        self.circulation = Circulation::resume(
+            &self.grid,
+            &self.setup,
+            &start.temperature,
+            &ledger.means,
+            psi,
+        );
         self.ledger = ledger;
+        self.upload_circulation();
+    }
+
+    /// The circulation of the run.
+    pub fn circulation(&self) -> &Circulation {
+        &self.circulation
     }
 
     /// The diffusivity of each hemisphere in the last step, north first,
@@ -802,7 +1005,12 @@ impl Stepper for GpuModel {
         if self.failure.is_some() {
             self.ledger.end = Some(RunEnd::Failed);
         }
-        RunState::from_parts(self.face_size, &state, &self.ledger)
+        RunState::from_parts(
+            self.face_size,
+            &state,
+            &self.ledger,
+            self.circulation.streamfunction(),
+        )
     }
 
     fn failure(&self) -> Option<String> {

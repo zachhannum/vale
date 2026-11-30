@@ -19,16 +19,43 @@ pub enum Output {
     Temperature,
     /// The fraction of the cell under ice, from 0 to 1.
     IceCover,
+    /// The sea-level pressure, in hPa.
+    Pressure,
+    /// The eastward part of the surface wind, in m/s.
+    WindEast,
+    /// The northward part of the surface wind, in m/s.
+    WindNorth,
+    /// The eastward part of the surface current, in m/s. 0 on land.
+    CurrentEast,
+    /// The northward part of the surface current, in m/s. 0 on land.
+    CurrentNorth,
+    /// The temperature of the mixed layer of the sea, in °C. 0 on land.
+    SeaSurfaceTemperature,
 }
 
 impl Output {
-    pub const ALL: [Output; 2] = [Output::Temperature, Output::IceCover];
+    pub const ALL: [Output; 8] = [
+        Output::Temperature,
+        Output::IceCover,
+        Output::Pressure,
+        Output::WindEast,
+        Output::WindNorth,
+        Output::CurrentEast,
+        Output::CurrentNorth,
+        Output::SeaSurfaceTemperature,
+    ];
 
     /// The name of the output in the world file.
     pub fn key(self) -> &'static str {
         match self {
             Output::Temperature => "temperature",
             Output::IceCover => "ice_cover",
+            Output::Pressure => "pressure",
+            Output::WindEast => "wind_east",
+            Output::WindNorth => "wind_north",
+            Output::CurrentEast => "current_east",
+            Output::CurrentNorth => "current_north",
+            Output::SeaSurfaceTemperature => "sea_surface_temperature",
         }
     }
 

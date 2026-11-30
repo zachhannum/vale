@@ -56,3 +56,29 @@ pub fn zonal_means_with_ice() -> Means {
     means.close();
     means
 }
+
+/// Means of twelve months of the zonal field with all the outputs of
+/// tier 2: a pressure of 1,013 hPa, a wind of 6 m/s to the east and 2 m/s
+/// to the north, a current of 0.2 m/s to the east and 0.1 m/s to the
+/// south, and a sea surface 2 °C warmer than the air. The currents and the
+/// sea surface have values on land too.
+pub fn zonal_means_with_flows() -> Means {
+    let lats = lats();
+    let ice: Vec<f64> = lats.iter().map(|&lat| zonal_ice(lat)).collect();
+    let fill = |v: f64| vec![v; lats.len()];
+    let (pressure, wind_e, wind_n) = (fill(1013.0), fill(6.0), fill(2.0));
+    let (current_e, current_n) = (fill(0.2), fill(-0.1));
+    let mut means = Means::new(FACE, &Output::ALL);
+    for month in 0..12 {
+        let values: Vec<f64> = lats.iter().map(|&lat| zonal(lat, month)).collect();
+        let sst: Vec<f64> = values.iter().map(|t| t + 2.0).collect();
+        means.add(
+            month,
+            &[
+                &values, &ice, &pressure, &wind_e, &wind_n, &current_e, &current_n, &sst,
+            ],
+        );
+    }
+    means.close();
+    means
+}

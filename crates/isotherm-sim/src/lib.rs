@@ -2,8 +2,10 @@
 
 use std::f64::consts::PI;
 
+pub mod circulation;
 pub mod fine;
 pub mod grid;
+pub mod gyre;
 pub mod ledger;
 pub mod memory;
 pub mod model;
@@ -17,6 +19,7 @@ pub mod stepper;
 pub mod summary;
 pub mod sun;
 
+pub use circulation::{Circulation, Regime};
 pub use fine::{Fine, Threshold};
 pub use grid::{Edge, Grid, Vector};
 pub use ledger::Ledger;

@@ -24,6 +24,14 @@ pub struct Setup {
     /// The largest diffusivity, in m²/s.
     pub max_diffusivity: f64,
     pub radius_m: f64,
+    /// The gravity at the surface, in m/s².
+    pub gravity: f64,
+    /// The rotation rate, in rad/s, negative for a retrograde rotation.
+    pub omega: f64,
+    /// The tilt of the axis, in radians.
+    pub tilt_rad: f64,
+    /// The same side always faces the star.
+    pub locked: bool,
     pub air_capacity: f64,
     pub lapse: f64,
     /// The pressure factor of the optical depth and the dry optical depth.
@@ -141,6 +149,13 @@ impl Setup {
             diffusion: ps * d / (g * r * r),
             base_diffusivity: d,
             radius_m: r,
+            gravity: g,
+            omega: std::f64::consts::TAU / planet.rotation.sidereal_day_s,
+            tilt_rad: planet.rotation.tilt_deg.to_radians(),
+            locked: {
+                let orbit = sky.period_s();
+                (1.0 / planet.rotation.sidereal_day_s - 1.0 / orbit).abs() * orbit < 0.01
+            },
             max_diffusivity: params.d0 * params.max_rotation_factor,
             air_capacity: ps * params.cp / g,
             lapse,

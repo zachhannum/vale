@@ -110,6 +110,20 @@ fn earth() -> isotherm_world::World {
 
 #[test]
 #[ignore = "gpu"]
+fn manual_year_times() {
+    use isotherm_sim::Stepper;
+    let world = earth();
+    for n in [32, 64, 128, 256] {
+        let mut model = GpuModel::new(gpu(), &world, n).unwrap();
+        let start = std::time::Instant::now();
+        model.run(u64::from(isotherm_sim::STEPS_PER_YEAR));
+        let s = start.elapsed().as_secs_f64();
+        eprintln!("n={n}: {s:.2} s for a year");
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
 fn manual_step_times() {
     use isotherm_sim::Stepper;
     let gpu = gpu();
@@ -141,7 +155,7 @@ fn gpu_at(cpu: &Model) -> GpuModel {
     let n = cpu.grid().n();
     let mut model = GpuModel::new(gpu(), &earth(), n).unwrap();
     model.set_state(cpu.state());
-    model.set_ledger(cpu.ledger().clone());
+    model.set_ledger(cpu.ledger().clone(), cpu.circulation().streamfunction());
     model
 }
 
@@ -199,6 +213,43 @@ fn a_gpu_step_matches_the_cpu_step() {
     }
 }
 
+/// The largest and the mean difference of the mean of `month` of `output`.
+fn month_diff(
+    a: &isotherm_fields::Means,
+    b: &isotherm_fields::Means,
+    output: isotherm_fields::Output,
+    month: usize,
+) -> (f64, f64) {
+    let (a, b) = (
+        &a.field(output).months[month],
+        &b.field(output).months[month],
+    );
+    let diffs: Vec<f64> = a
+        .iter()
+        .zip(b)
+        .map(|(x, y)| f64::from((x - y).abs()))
+        .collect();
+    let max = diffs.iter().fold(0.0f64, |m, &d| m.max(d));
+    (max, diffs.iter().sum::<f64>() / diffs.len() as f64)
+}
+
+/// The tolerances of the monthly means of the GPU against the CPU from the
+/// same state and circulation: the largest and the mean difference. The
+/// temperature takes 0.05 K. The pressure takes `κ ≈ 60 Pa/K` times that,
+/// 0.03 hPa. The wind takes 0.02 m/s, ten times the difference that the
+/// f32 sums and gradient give. The currents of a month come from the same
+/// solve on the CPU, so they differ only by the f32 of the sums.
+fn tolerance(output: isotherm_fields::Output) -> (f64, f64) {
+    use isotherm_fields::Output;
+    match output {
+        Output::Temperature | Output::SeaSurfaceTemperature => (0.05, 1e-3),
+        Output::IceCover => (0.1, 0.01),
+        Output::Pressure => (0.03, 1e-3),
+        Output::WindEast | Output::WindNorth => (0.02, 1e-3),
+        Output::CurrentEast | Output::CurrentNorth => (1e-6, 1e-8),
+    }
+}
+
 #[test]
 #[ignore = "gpu"]
 fn a_gpu_month_matches_the_cpu() {
@@ -212,22 +263,114 @@ fn a_gpu_month_matches_the_cpu() {
         model.run(steps);
         assert_eq!(model.step_count(), cpu.step_count());
         for output in Output::ALL {
-            let g = &Stepper::means(&model).field(output).months[0];
-            let c = &Stepper::means(&cpu).field(output).months[0];
-            let diffs: Vec<f64> = g
-                .iter()
-                .zip(c)
-                .map(|(a, b)| f64::from((a - b).abs()))
-                .collect();
-            let max = diffs.iter().fold(0.0f64, |m, &d| m.max(d));
-            let mean = diffs.iter().sum::<f64>() / diffs.len() as f64;
+            let (max, mean) = month_diff(Stepper::means(&model), Stepper::means(&cpu), output, 0);
             eprintln!("n={n} {output:?}: max {max:.2e}, mean {mean:.2e}");
-            match output {
-                Output::Temperature => assert!(max < 0.05, "n={n}: {max}"),
-                Output::IceCover => assert!(mean < 0.01 && max < 0.1, "n={n}: {mean} {max}"),
-            }
+            let (max_limit, mean_limit) = tolerance(output);
+            assert!(
+                max < max_limit && mean < mean_limit,
+                "n={n} {output:?}: {max} {mean}"
+            );
         }
     }
+}
+
+/// The tolerances of the monthly means of the circulation of the Earth
+/// preset on the GPU against the CPU over the first months of a run. From
+/// the second month, the currents come from the mean winds of the month
+/// before, which differ by the tolerance of the wind, so the currents take
+/// a share of their own size.
+fn earth_tolerance(output: isotherm_fields::Output) -> (f64, f64) {
+    use isotherm_fields::Output;
+    match output {
+        Output::CurrentEast | Output::CurrentNorth => (1e-3, 1e-5),
+        _ => tolerance(output),
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_circulation_of_the_earth_on_the_gpu_matches_the_cpu() {
+    use isotherm_fields::Output;
+    use isotherm_sim::Stepper;
+    let n = 32;
+    let months = 3;
+    let mut cpu = Model::new(&earth(), n);
+    let mut model = GpuModel::new(gpu(), &earth(), n).unwrap();
+    let steps = u64::from(isotherm_sim::STEPS_PER_MONTH) * months as u64;
+    Stepper::run(&mut cpu, steps);
+    model.run(steps);
+    let currents = cpu.circulation().current();
+    let fastest = currents
+        .iter()
+        .map(|c| (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt())
+        .fold(0.0, f64::max);
+    assert!(fastest > 0.05, "the currents flow: {fastest}");
+    for month in 0..months {
+        for output in Output::ALL {
+            let (max, mean) =
+                month_diff(Stepper::means(&model), Stepper::means(&cpu), output, month);
+            eprintln!("month {month} {output:?}: max {max:.2e}, mean {mean:.2e}");
+            let (max_limit, mean_limit) = earth_tolerance(output);
+            assert!(
+                max < max_limit && mean < mean_limit,
+                "month {month} {output:?}: {max} {mean}"
+            );
+        }
+    }
+    let (a, b) = (
+        cpu.circulation().streamfunction(),
+        model.circulation().streamfunction(),
+    );
+    let size = a.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+    let error = a
+        .iter()
+        .zip(b)
+        .fold(0.0f64, |m, (x, y)| m.max((x - y).abs()));
+    eprintln!("streamfunction: max {size:.3e}, error {error:.3e}");
+    assert!(size > 0.0 && error < 1e-3 * size, "{error} {size}");
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_restored_gpu_run_continues_like_an_unbroken_run() {
+    use isotherm_fields::Output;
+    use isotherm_sim::Stepper;
+    let n = 32;
+    let world = earth();
+    let month = u64::from(isotherm_sim::STEPS_PER_MONTH);
+    let mut unbroken = GpuModel::new(gpu(), &world, n).unwrap();
+    unbroken.run(3 * month);
+    // One break in the middle of a month and one at the end of a month.
+    let mut model = GpuModel::new(gpu(), &world, n).unwrap();
+    model.run(month + month / 2);
+    for steps in [month / 2, month] {
+        let saved = model.snapshot();
+        model = GpuModel::restore(gpu(), &world, saved).unwrap();
+        model.run(steps);
+    }
+    assert_eq!(model.step_count(), unbroken.step_count());
+    // The broken run reads back its sums in two parts, so its f32 sums
+    // differ in their last bits.
+    for m in 0..3 {
+        for output in Output::ALL {
+            let (max, _) = month_diff(model.means(), unbroken.means(), output, m);
+            let size = unbroken.means().field(output).months[m]
+                .iter()
+                .fold(0.0f64, |s, v| s.max(f64::from(v.abs())));
+            eprintln!("month {m} {output:?}: max {max:.2e} of {size:.2e}");
+            assert!(max <= 1e-4 * size.max(1.0), "month {m} {output:?}: {max}");
+        }
+    }
+    let (a, b) = (
+        model.circulation().streamfunction(),
+        unbroken.circulation().streamfunction(),
+    );
+    let size = b.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+    let error = a
+        .iter()
+        .zip(b)
+        .fold(0.0f64, |m, (x, y)| m.max((x - y).abs()));
+    assert!(error <= 1e-4 * size, "{error} {size}");
 }
 
 #[test]
@@ -245,4 +388,27 @@ fn a_state_that_is_not_finite_ends_the_run_with_its_value_and_place() {
     let text = model.failure().expect("a reason");
     assert!(text.starts_with("On the GPU, the "), "{text}");
     assert!(text.contains("not finite at "), "{text}");
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_memory_of_a_gpu_run_matches_its_estimate() {
+    for n in [16, 32] {
+        let model = GpuModel::new(gpu(), &earth(), n).unwrap();
+        let (gpu, estimate) = (model.gpu_bytes(), GpuModel::bytes(n));
+        assert!(
+            gpu.abs_diff(estimate) * 100 < estimate,
+            "n={n}: {gpu} {estimate}"
+        );
+        let (heap, estimate) = (model.heap_bytes(), GpuModel::host_bytes(n));
+        eprintln!("n={n}: {heap} bytes on the heap, {estimate} estimated");
+        assert!(heap <= estimate && heap * 100 >= estimate * 95, "n={n}");
+    }
+    for n in [32, 64, 128, 256] {
+        eprintln!(
+            "n={n}: {} bytes on the GPU, {} on the CPU",
+            GpuModel::bytes(n),
+            GpuModel::host_bytes(n)
+        );
+    }
 }
