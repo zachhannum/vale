@@ -397,19 +397,35 @@ Source: Murray and Dermott (1999).
 
 ### Surface pressure and winds
 
-The surface pressure has a part from the temperature and a part from the Hadley cell and the subtropical highs. A warm area has low pressure, as in the boundary layer model of Lindzen and Nigam (1987).
+The model gives the pressure and the wind at the surface from the temperature, with no equations of motion. The sea-level pressure has a part from the cells of the circulation and a part from the temperature. A warm area has low pressure, as in the boundary layer model of Lindzen and Nigam (1987).
 
 ```
-p = p_cell(φ) − ρ_a H_bl g (T − T_ref) / T_ref
+p = p_s + p_cell(φ) − κ (T − T_ref) − mean
+κ = ρ_a g H_bl / T_0
 ```
 
-`p_cell` is a pressure profile with low pressure at the rising branch near the equator and high pressure at the poleward edge of the Hadley cell. The edge of the Hadley cell follows Held and Hou (1980).
+`T` is the sea-level temperature of the air, and `H_bl = 1.5 km` is the depth of the boundary layer. `κ` is about 0.6 hPa for each kelvin on the Earth. `mean` makes the mean of the pressure over the sphere equal to `p_s`, at the start of each month. A warm continent in summer thus gets a low, and a cold continent in winter gets a high. These lows and highs give the monsoons.
+
+The edge of the Hadley cell follows Held and Hou (1980).
 
 ```
-φ_H = sqrt((5/3) g H_t Δ_h / (Ω² a²))
+φ_H = sqrt((5/3) Ro_T)
+Ro_T = g H_t Δ_h / (Ω a)²
+Δ_h = 1 − (Q_pole / Q_eq)^(1/4)
 ```
 
-`H_t` is the height of the tropopause, `Δ_h` is the fractional difference of potential temperature from the equator to the pole, `Ω` is the rotation rate, and `a` is the radius of the planet. The rising branch follows the latitude of the highest temperature through the year, as Lindzen and Hou (1988) describe. Frierson, Lu, and Chen (2007) give the change of the width in a model with eddies.
+`H_t` is the height of the tropopause, 15 km on the Earth. It scales with the scale height of the air, `R T_0 / g`. `Δ_h` is the fractional difference of the radiative equilibrium temperature from the equator to the pole, from the yearly mean insolation `Q` at the equator and at the poles. `Ω` is the rotation rate of the planet, and `a` is its radius. On the Earth, `Δ_h` is 0.2, and `φ_H` is 27°.
+
+The rising branch is at the latitude `φ_e` of the highest zonal mean temperature of the sea, as Lindzen and Hou (1988) describe. `φ_e` is at most the tilt, and at most 30°. Each node of the profile moves toward the pole of the rising branch by `φ_e (1 − |φ| / 90°)`. `p_cell` is a cosine between its nodes in each hemisphere.
+
+| Node | Latitude | Pressure |
+| --- | --- | --- |
+| Rising branch | `φ_e` | `−0.5 A` |
+| Subtropical high | `φ_H` | `A` |
+| Subpolar low | `φ_F = (φ_H + 90°) / 2` | `−1.2 A` |
+| Polar high | 90° | `0.3 A` |
+
+The amplitude is `A = c_A p_s Δ_h`, with `c_A = 0.025`. This gives 5 hPa on the Earth.
 
 The surface wind is a balance of the pressure force, the Coriolis force, and a linear friction.
 
@@ -418,19 +434,23 @@ f k × u = −∇p / ρ_a − r u
 u = (−r ∇p + f k × ∇p) / (ρ_a (r² + f²))
 ```
 
-`f = 2Ω sin φ` is the Coriolis parameter, and `r` is the friction rate. Land has a higher `r` than the sea. Near the equator, `f` is small, and the wind flows down the pressure gradient.
+`f = 2Ω sin φ` is the Coriolis parameter, `ρ_a = p_s / (R T)` is the density of the air, and `r` is the friction rate: `1.5 × 10⁻⁵ s⁻¹` over the sea, and twice that over land. Near the equator, `f` is small, and the wind flows down the pressure gradient, toward the rising branch. The Coriolis force turns it to the west, so it makes the trade winds. Between the subtropical high and the subpolar low, the wind is close to geostrophic and blows from the west.
 
-Sources: Lindzen and Nigam (1987), Held and Hou (1980), Lindzen and Hou (1988), Frierson, Lu, and Chen (2007), Holton and Hakim (2013).
+The model gives the pressure and the wind at each step. The zonal mean `T_ref`, `φ_e`, and `mean` come from the mean temperature of the month before. In the first month, they come from the start of the run.
+
+Sources: Lindzen and Nigam (1987), Held and Hou (1980), Lindzen and Hou (1988), Holton and Hakim (2013).
 
 ### Regimes of rotation
 
-The thermal Rossby number `Ro_T` chooses the regime of the circulation.
+The thermal Rossby number `Ro_T` of the section above chooses the regime of the circulation.
 
-```
-Ro_T = g H_t Δ_h / (Ω a)²
-```
+| Regime | Condition | Pressure |
+| --- | --- | --- |
+| Fast rotator | `φ_H < 60°`, so `Ro_T < 0.66` | `p_cell` with three cells in each hemisphere. `T_ref` is the zonal mean. |
+| Slow rotator | `φ_H ≥ 60°` | One cell in each hemisphere: `p_cell` is `−A` at `φ_e` and `A` at the poles. `T_ref` is the zonal mean. |
+| Tidally locked | The sidereal day is the orbital period, within 1 % | No `p_cell`. `T_ref` is the mean over the sphere. |
 
-If `Ro_T` is small, the planet has Hadley cells, trade winds, and westerlies. If `Ro_T` is near 1 or larger, a Hadley cell spans each hemisphere, and the temperature difference from the equator to the pole is small. A tidally locked world has a day-night regime. The air rises over the point under the star and flows to the night side at height. Near the surface, it flows back toward the point under the star. A thick cloud deck forms over the point under the star.
+A fast rotator has Hadley cells, trade winds, and westerlies. A slow rotator has one Hadley cell from the equator to each pole, and the surface wind blows toward the rising branch. A tidally locked world has a day-night regime. The air rises over the point under the star, and near the surface, it flows toward that point from the night side. The temperature of tier 1 already has the day side and the night side, so the low over the point under the star comes from the term of the temperature.
 
 Sources: Showman et al. (2013), Merlis and Schneider (2010), Pierrehumbert (2011), Yang, Cowan, and Abbot (2013).
 
@@ -486,20 +506,33 @@ The wind stress drives the currents.
 
 ```
 τ_w = ρ_a C_D |u| u
-M_E = τ_w × k / (ρ_w f)
-β_R V = k · ∇ × (τ_w / ρ_w)
-r_o ∇²ψ + β_R ∂ψ/∂x = k · ∇ × τ_w / (ρ_w H)
+(r_e + f k×) M_E = τ_w / ρ_w
+r_o ∇²ψ + β_R ∂ψ/∂x = k · ∇ × τ_w / ρ_w
 ```
 
-`M_E` is the Ekman transport, at a right angle to the wind. `β_R = df/dy` is the change of the Coriolis parameter with latitude, and `V` is the northward Sverdrup transport. The model solves the Stommel equation for the streamfunction `ψ` in each basin. Its friction term `r_o` makes the currents strong at the western edge of each basin. Near the equator, `f` is small, and the model limits the Ekman transport.
+`C_D = 1.3 × 10⁻³` is the drag coefficient of Large and Pond (1981). `M_E` is the Ekman transport, at a right angle to the wind. The rate `r_e = 2Ω sin 5°` limits the Ekman transport near the equator, where `f` is small.
 
-The currents carry the heat of the mixed layer.
+`ψ` is the streamfunction of the transport of the upper ocean, in m³/s, so the northward transport is `∂ψ/∂x`. Far from the coasts, the equation is the Sverdrup balance `β_R V = k · ∇ × τ_w / ρ_w`. `β_R = 2Ω cos φ / a` is the change of `f` with latitude. The friction `r_o` of Stommel (1948) makes the currents strong at the western edge of each basin, in a layer of width `δ = r_o / β`. The grid must resolve that layer, so `r_o = 2 Δx · 2Ω / a`, with `Δx` the mean width of a cell. `ψ` is 0 on land, so each coast is a wall.
+
+The model solves the equation on the sea cells with BiCGSTAB (the biconjugate gradient method, stabilized) and a Jacobi preconditioner. The solve uses the mean wind of each month, at the end of the month. The currents of a month drive the heat of the next month.
+
+The surface current is the sum of the geostrophic current over the thermocline and the Ekman current in the mixed layer.
 
 ```
-C_ocean (∂T/∂t + u_o·∇T) = … + ∇·(K_o ∇T)
+u_o = k × ∇ψ / H_c + M_E / h
 ```
 
-Sources: Ekman (1905), Sverdrup (1947), Stommel (1948), Vallis (2017).
+`H_c = 500 m` is the depth of the thermocline, and `h = C_ocean / (ρ_w c_w)` is the depth of the mixed layer.
+
+The currents carry the heat of the mixed layer. The gyre moves the warm water of the whole thermocline, so the transport of heat uses the full transport.
+
+```
+C_ocean ∂T/∂t = … − ρ_w c_w (k × ∇ψ + M_E) · ∇T + ∇·(K_o ∇T)
+```
+
+The advection is an upwind step, in sub-steps that keep the Courant number at most 1, with at most 32 sub-steps. Water that flows in from a cell under ice is at the freezing point. Heat that flows into a cell under ice melts the ice from below.
+
+Sources: Ekman (1905), Sverdrup (1947), Stommel (1948), Large and Pond (1981), Vallis (2017).
 
 ### Clouds
 
@@ -702,6 +735,8 @@ Karger, D. N., Conrad, O., Böhner, J., Kawohl, T., Kreft, H., Soria-Auza, R. W.
 Kopparapu, R. K., Ramirez, R., Kasting, J. F., Eymet, V., Robinson, T. D., Mahadevan, S., Terrien, R. C., Domagal-Goldman, S., Meadows, V., & Deshpande, R. (2013). Habitable zones around main-sequence stars: New estimates. The Astrophysical Journal, 765(2), 131. https://doi.org/10.1088/0004-637x/765/2/131
 
 Kopparapu, R. K., Ramirez, R. M., SchottelKotte, J., Kasting, J. F., Domagal-Goldman, S., & Eymet, V. (2014). Habitable zones around main-sequence stars: Dependence on planetary mass. The Astrophysical Journal Letters, 787(2), L29. https://doi.org/10.1088/2041-8205/787/2/l29
+
+Large, W. G., & Pond, S. (1981). Open ocean momentum flux measurements in moderate to strong winds. Journal of Physical Oceanography, 11(3), 324–336. https://doi.org/10.1175/1520-0485(1981)011<0324:OOMFMI>2.0.CO;2
 
 Laurindo, L. C., Mariano, A. J., & Lumpkin, R. (2017). An improved near-surface velocity climatology for the global ocean from drifter observations. Deep-Sea Research Part I: Oceanographic Research Papers, 124, 73–92. https://doi.org/10.1016/j.dsr.2017.04.009
 

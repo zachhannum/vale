@@ -161,6 +161,7 @@ At the end of tier 1, the model gives monthly temperatures and ice cover.
 
 - Surface pressure and winds from a diagnostic model. The Hadley cell width scales with the rotation rate, as Held and Hou describe. The Coriolis force, surface friction, and land-sea heating contrasts give the trade winds, the westerlies, and monsoons.
 - A slow-rotator regime and a day-night regime for tidally locked worlds, chosen by the Rossby number (the ratio of inertia to the Coriolis force).
+- The GPU step gives the pressure and the winds at each step. The solve of the currents runs on the CPU at the end of each month, for both steps, and the GPU step carries the heat with the currents of the month.
 - Humidity carried by the winds, with evaporation from the sea and from wet soil.
 - Precipitation where the air saturates, with a stronger effect where the wind climbs a slope. This gives rain shadows.
 - Rain and snow split by temperature.
@@ -283,7 +284,7 @@ A world opens in one workspace. The canvas is the globe or the flat map. The inp
 
 The globe and the month bar are at the center of the window. They do not move when the dock or a section card opens or closes, and the dock can cover the edge of the globe.
 
-The view button opens the view popover: Globe or Flat, the projection, the switch "Terrain detail", and the switches of the overlays Contours, Coastline, and Graticule. The Layers panel has only the layers. The Panels button opens the Panels menu of Vale, with the tiles Legend, Layers, Point, and Run, "Close all", and "Reset layout".
+The view button opens the view popover: Globe or Flat, the projection, the switch "Terrain detail", and the switches of the overlays Contours, Coastline, and Graticule. The Layers panel has the layers and the switches of the overlays Wind and Currents. The Wind overlay draws arrows of the surface wind over any layer, and the Currents overlay draws arrows of the surface currents over the sea. The Panels button opens the Panels menu of Vale, with the tiles Legend, Layers, Point, and Run, "Close all", and "Reset layout".
 
 The UI has short labels, values with units, and icons. A label shows only where an icon or a value alone is not clear. The cards and the panels have no hints.
 
