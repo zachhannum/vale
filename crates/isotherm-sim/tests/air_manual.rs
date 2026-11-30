@@ -81,6 +81,7 @@ fn manual_other_worlds_stay_finite_with_a_wind_below_60_m_s() {
         ("aquaplanet", world(false, |_| {})),
         ("all land", world(true, |_| {})),
     ];
+    let mut failures = Vec::new();
     for n in sizes(&[32, 64]) {
         for (name, world) in &worlds {
             let mut model = Model::new(world, n);
@@ -91,16 +92,22 @@ fn manual_other_worlds_stay_finite_with_a_wind_below_60_m_s() {
                 for w in model.air().wind() {
                     fastest = fastest.max(dot(*w, *w).sqrt());
                 }
-                assert!(model.air().is_healthy(), "{name} at {n}: not finite");
+                if !model.air().is_healthy() {
+                    failures.push(format!("{name} at {n}: not finite"));
+                    break;
+                }
             }
             let seconds = start.elapsed().as_secs_f64() / years as f64;
             let (sign, high) = edges(model.air());
             println!(
                 "{name} at {n}: fastest wind {fastest:.1} m/s, sign change {sign:.1}, high {high:.1}, {seconds:.2} s per year"
             );
-            assert!(fastest.is_finite() && fastest < 60.0, "{name} at {n}");
+            if !(fastest.is_finite() && fastest < 60.0) {
+                failures.push(format!("{name} at {n}: {fastest:.1} m/s"));
+            }
         }
     }
+    assert!(failures.is_empty(), "{failures:?}");
 }
 
 /// The time of one step of the air alone at each grid, in ms.
