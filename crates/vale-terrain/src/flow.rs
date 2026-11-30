@@ -513,6 +513,8 @@ pub struct FlowMap {
     filled: Vec<u16>,
     /// The lake level of each cell, or 0 for no lake.
     lakes: Vec<u16>,
+    /// The land cells that the flood raised.
+    pits: Vec<bool>,
     elevation: Elevation,
 }
 
@@ -533,8 +535,12 @@ impl FlowMap {
         let flow = drain(&grid, &heights.levels, &[], sea);
         let fill = fill_levels(&grid, &heights.levels, &flow, RIVER_MIN_AREA);
         let lakes = lake_levels(&grid, &heights.levels, &flow.filled, sea, lake_area);
+        let pits = (flow.filled.iter().zip(&heights.levels))
+            .map(|(filled, level)| filled > level)
+            .collect();
         FlowMap {
             m: heights.m,
+            pits,
             receiver: flow.receiver,
             area: flow.area,
             fill,
@@ -544,8 +550,82 @@ impl FlowMap {
         }
     }
 
-    fn index(&self, face: usize, x: usize, y: usize) -> usize {
+    /// The index of a cell in the lists of all cells. The faces follow each
+    /// other, and each face has its cells in row order.
+    pub fn index(&self, face: usize, x: usize, y: usize) -> usize {
         (face * self.m + y) * self.m + x
+    }
+
+    /// The number of cells of all faces.
+    pub fn cell_count(&self) -> usize {
+        FACES * self.m * self.m
+    }
+
+    /// The unit vector at the center of the cell with index `i`.
+    pub fn cell_dir(&self, i: usize) -> V3 {
+        index_dir(self.m, i)
+    }
+
+    /// True for a land cell in a pit, which the flood raised to the level of
+    /// the rim.
+    pub fn depression(&self, face: usize, x: usize, y: usize) -> bool {
+        self.pits[self.index(face, x, y)]
+    }
+
+    /// The depression of each cell, by index.
+    pub fn depressions(&self) -> &[bool] {
+        &self.pits
+    }
+
+    /// The water that flows through each cell, by index. `local` gives the
+    /// water that each cell adds, and it can be negative. The flow of a land
+    /// cell is its own water plus the flow of the cells that drain into it,
+    /// and at least 0. Thus a pit that loses more than the inflow ends the
+    /// flow there. An ocean cell gets the flow of the land cells that drain
+    /// into it, and its own value of `local` does not count.
+    pub fn accumulate(&self, local: &[f64]) -> Vec<f64> {
+        let count = self.receiver.len();
+        assert_eq!(local.len(), count);
+        let is_land = |i: usize| self.receiver[i] != NONE;
+        let land_receiver = |i: usize| {
+            let to = self.receiver[i];
+            (to < OUT && is_land(to as usize)).then_some(to as usize)
+        };
+        let mut donors = vec![0u32; count];
+        for i in (0..count).filter(|&i| is_land(i)) {
+            if let Some(to) = land_receiver(i) {
+                donors[to] += 1;
+            }
+        }
+        // A cell goes on the stack when all the cells that drain into it are
+        // done, so the flow goes from the highest cell to the lowest.
+        let mut stack: Vec<usize> = (0..count)
+            .filter(|&i| is_land(i) && donors[i] == 0)
+            .collect();
+        let mut flow = vec![0.0; count];
+        while let Some(i) = stack.pop() {
+            flow[i] = (flow[i] + local[i]).max(0.0);
+            let to = self.receiver[i];
+            if to >= OUT {
+                continue;
+            }
+            flow[to as usize] += flow[i];
+            if let Some(to) = land_receiver(i) {
+                donors[to] -= 1;
+                if donors[to] == 0 {
+                    stack.push(to);
+                }
+            }
+        }
+        flow
+    }
+
+    /// Each land cell that drains to another cell: its index, the unit vector
+    /// at its center, and the unit vector at the center of its receiver.
+    pub fn flow_segments(&self) -> impl Iterator<Item = (usize, V3, V3)> + '_ {
+        (self.receiver.iter().enumerate())
+            .filter(|&(_, &to)| to < OUT)
+            .map(|(i, &to)| (i, self.cell_dir(i), self.cell_dir(to as usize)))
     }
 
     /// The cell that takes the water of a land cell. The receiver of a cell
@@ -724,7 +804,7 @@ impl FlowMap {
     }
 
     /// The number of cells along one side of a face.
-    pub(crate) fn size(&self) -> usize {
+    pub fn size(&self) -> usize {
         self.m
     }
 
@@ -2035,6 +2115,126 @@ pub(crate) mod tests {
                 assert!(is_ocean(&heights, path[path.len() - 1]), "{cell:?}");
             }
         }
+    }
+
+    /// An island with a pit in the middle, 2000 m below the rim, and the cell
+    /// of the pit.
+    fn pit_island(m: usize) -> (CoarseHeights, (usize, usize, usize)) {
+        let middle = lonlat_to_dir(-20.0, 10.0);
+        let heights = CoarseHeights::from_fn(m, |d| {
+            let r = angle(d, middle);
+            Elevation::default().level(if r < 0.5 {
+                2500.0 - 8000.0 * (r - 0.25).abs()
+            } else {
+                OCEAN
+            })
+        });
+        (heights, cell_at(m, middle))
+    }
+
+    #[test]
+    fn a_pit_is_a_depression() {
+        let m = 48;
+        let (heights, pit) = pit_island(m);
+        let flow = FlowMap::new(&heights);
+        assert!(flow.depression(pit.0, pit.1, pit.2));
+        assert_eq!(flow.depressions().len(), flow.cell_count());
+        for cell in cells(m).filter(|&cell| is_ocean(&heights, cell)) {
+            assert!(!flow.depression(cell.0, cell.1, cell.2));
+        }
+        let count = flow.depressions().iter().filter(|&&pit| pit).count();
+        assert!(count > 1 && count < m * m, "{count}");
+    }
+
+    #[test]
+    fn accumulation_is_the_upstream_sum() {
+        let m = 48;
+        let solid = solid_angles(m);
+        for heights in [pit_island(m).0, CoarseHeights::from_fn(m, lumpy)] {
+            let flow = FlowMap::new(&heights);
+            let local: Vec<f64> = (0..flow.cell_count())
+                .map(|i| {
+                    let (face, x, y) = split(m, i);
+                    if is_ocean(&heights, (face, x, y)) {
+                        7.0
+                    } else {
+                        solid[y * m + x]
+                    }
+                })
+                .collect();
+            let sum = flow.accumulate(&local);
+            let mut sea = 0.0;
+            let mut land = 0.0;
+            for (face, x, y) in cells(m) {
+                let i = flow.index(face, x, y);
+                if is_ocean(&heights, (face, x, y)) {
+                    sea += sum[i];
+                    continue;
+                }
+                land += solid[y * m + x];
+                let area = flow.area(face, x, y);
+                assert!(
+                    (sum[i] - area).abs() <= 1e-5 * area.max(1e-3),
+                    "{} {area}",
+                    sum[i]
+                );
+            }
+            assert!((sea - land).abs() < 1e-9 * land, "{sea} {land}");
+        }
+    }
+
+    #[test]
+    fn a_pit_that_loses_water_ends_the_flow() {
+        let m = 48;
+        let (heights, pit) = pit_island(m);
+        let flow = FlowMap::new(&heights);
+        let solid = solid_angles(m);
+        let local: Vec<f64> = (0..flow.cell_count())
+            .map(|i| {
+                let (_, x, y) = split(m, i);
+                if flow.depressions()[i] {
+                    -1.0
+                } else {
+                    solid[y * m + x]
+                }
+            })
+            .collect();
+        let sum = flow.accumulate(&local);
+        assert_eq!(sum[flow.index(pit.0, pit.1, pit.2)], 0.0);
+        // Only the water of the cells whose path misses the pit reaches the
+        // sea.
+        let mut expected = 0.0;
+        let mut sea = 0.0;
+        for cell in cells(m) {
+            if is_ocean(&heights, cell) {
+                sea += sum[flow.index(cell.0, cell.1, cell.2)];
+                continue;
+            }
+            let path = path(&flow, cell);
+            if !path.iter().any(|c| flow.depression(c.0, c.1, c.2)) {
+                expected += solid[cell.2 * m + cell.1];
+            }
+        }
+        let land: f64 = (cells(m).filter(|&c| !is_ocean(&heights, c)))
+            .map(|c| solid[c.2 * m + c.1])
+            .sum();
+        assert!(sea < 0.9 * land, "{sea} {land}");
+        assert!((sea - expected).abs() < 1e-9, "{sea} {expected}");
+    }
+
+    #[test]
+    fn each_segment_goes_to_the_receiver() {
+        let m = 32;
+        let flow = FlowMap::new(&CoarseHeights::from_fn(m, lumpy));
+        let mut count = 0;
+        for (i, from, to) in flow.flow_segments() {
+            let (face, x, y) = split(m, i);
+            let (f, a, b) = flow.receiver(face, x, y).expect("a receiver");
+            assert!(angle(from, cell_dir(m, face, x, y)) < 1e-12);
+            assert!(angle(to, cell_dir(m, f, a, b)) < 1e-12);
+            count += 1;
+        }
+        assert!(count > 0);
     }
 
     #[test]
