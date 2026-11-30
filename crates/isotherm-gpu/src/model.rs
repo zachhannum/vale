@@ -1055,7 +1055,8 @@ impl GpuModel {
         pass.set_pipeline(&p.humid_rows);
         pass.set_bind_group(0, &g.humid_rows[last], &[]);
         pass.dispatch_workgroups(cells, 1, 1);
-        self.solver.encode(&mut pass);
+        self.solver
+            .encode_in(&mut pass, isotherm_sim::model::HUMIDITY_CYCLES as u32);
         pass.set_pipeline(&p.humid_apply);
         pass.set_bind_group(0, &g.humid_apply[last], &[]);
         pass.dispatch_workgroups(self.count.div_ceil(WIDE), 1, 1);
