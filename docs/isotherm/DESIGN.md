@@ -15,7 +15,7 @@ Isotherm is the working name. A final name must not contain "World Climate Lab" 
 ## Non-goals
 
 - A copy of the code, the text, the names, or the art of World Climate Lab.
-- A research-grade general circulation model (a full 3D model of the atmosphere, as climate scientists use). The model is of intermediate complexity, tuned for speed and for plausible results.
+- A research-grade general circulation model as an aim of its own. The model uses the methods that give the most plausible results, on the Earth and on other worlds, at a speed that the app can carry.
 - A terrain editor or procedural world generation. Vale is the tool for terrain. Isotherm imports a heightmap, and it sets the sea level.
 
 ## Sources
@@ -139,6 +139,8 @@ At the start, the app reads the memory that the system still gives it. On iOS, t
 
 `docs/isotherm/SCIENCE.md` gives the equations of the model and the published source of each part.
 
+The methods in this section are the current choices, not fixed rules. A part of the model can change to another method if that method gives better results on the checks of the Earth preset and on the reference worlds, at a cost that the app can carry. The change updates this document and `docs/isotherm/SCIENCE.md`. A method that only the Earth preset tests can fit the Earth and fail on other worlds, so a change of method also runs the reference worlds.
+
 The model has three tiers. Each tier is a phase. Each tier works alone, and a later tier replaces parts of an earlier tier.
 
 ### Tier 1: energy balance
@@ -159,8 +161,8 @@ At the end of tier 1, the model gives monthly temperatures and ice cover.
 
 ### Tier 2: circulation and water
 
-- Surface pressure and winds from a diagnostic model. The Hadley cell width scales with the rotation rate, as Held and Hou describe. The Coriolis force, surface friction, and land-sea heating contrasts give the trade winds, the westerlies, and monsoons.
-- A slow-rotator regime and a day-night regime for tidally locked worlds, chosen by the Rossby number (the ratio of inertia to the Coriolis force).
+- Surface pressure and winds. The first method is a diagnostic model: the Hadley cell width scales with the rotation rate, as Held and Hou describe, and the Coriolis force, surface friction, and land-sea heating contrasts give the trade winds, the westerlies, and monsoons. A slow-rotator regime and a day-night regime for tidally locked worlds are chosen by the Rossby number (the ratio of inertia to the Coriolis force).
+- The diagnostic model gives only the circulation that its regimes describe. On the Earth preset, it does not make the trough of low pressure around Antarctica or the strong highs and lows over the continents. On another world, it can give an Earth-like pattern where the physics would give a different one. A model that computes the circulation from the equations of motion can do better. Candidates are the two-layer shallow-water model of tier 3 and a simplified moist general circulation model, for example that of Frierson, Held, and Zurita-Gotor (2006). Phase 3 compares the diagnostic model with at least one such candidate, on the checks and on the reference worlds, and keeps the method that gives the better results at a speed that the app can carry.
 - The GPU step gives the pressure and the winds at each step. The solve of the currents runs on the CPU at the end of each month, for both steps, and the GPU step carries the heat with the currents of the month. Both steps carry the humidity with the wind of each step, in sub-steps that the mean wind of the month before sets.
 - Humidity carried by the winds, with evaporation from the sea and from wet soil.
 - Precipitation where the air saturates, with a stronger effect where the wind climbs a slope. This gives rain shadows.
@@ -174,7 +176,7 @@ At the end of tier 2, the model gives the outputs that the Köppen classes need,
 
 ### Tier 3: detail
 
-- A two-layer shallow-water model of the atmosphere on the GPU, in place of the diagnostic winds.
+- A two-layer shallow-water model of the atmosphere on the GPU, in place of the diagnostic winds, if phase 3 does not already use it or another model of the circulation.
 - A deep ocean with a few layers and an overturning circulation, as an experimental option.
 - Tides from the moons and the star, over the bathymetry.
 - A runaway test: the energy balance of the Run panel shows whether the planet is in balance, warming, cooling, or in a runaway greenhouse.
@@ -430,11 +432,11 @@ Each phase has a "done when" list in its GitHub issue, as in Vale. From phase 1 
 | 0 | Specification and skeleton | `docs/isotherm/DESIGN.md` and `docs/isotherm/SCIENCE.md` exist. `vale-globe` and `vale-shell` exist, and Vale builds and passes its tests with them. Isotherm shows a sample world on the globe on four platforms in CI, and each PR arrives on an iPad and an iPhone through TestFlight. |
 | 1 | World and globe | You import a heightmap, set the sea level, and see the world on the globe and the flat map, on desktop, iPad, and iPhone. The project file saves and opens. |
 | 2 | Energy balance | Tier 1 runs on the GPU with a CPU reference. You set the star, the orbit, the tilt, and the day length, and you see the temperature and the ice, month by month. The temperature and the sea ice of the Earth preset pass the checks of phase 2 against observations in CI. |
-| 3 | Circulation and water | Tier 2 runs. Winds, rain, snow, currents, and clouds show. The Köppen classes show, and the Earth preset reaches 70 % agreement in CI. The precipitation, the pressure, the winds, the clouds, the sea surface temperature, and the currents of the Earth preset pass their checks against observations in CI, and so do the temperature over land and the Arctic sea ice in September. |
+| 3 | Circulation and water | Tier 2 runs. Winds, rain, snow, currents, and clouds show. The method of the circulation is the better of the diagnostic model and at least one model that computes the circulation, compared on the checks and on the reference worlds. The Köppen classes show, and the Earth preset reaches 70 % agreement in CI. The precipitation, the pressure, the winds, the clouds, the sea surface temperature, and the currents of the Earth preset pass their checks against observations in CI, and so do the temperature over land and the Arctic sea ice in September. |
 | 4 | Vector export | GeoJSON and GeoPackage export of all output kinds, from the app and from the command line. The Vale project export works, and Vale opens the file. |
 | 5 | Other worlds | Classes for slow rotators and tidally locked worlds, binary stars, moons and tidal heating, thick and thin atmospheres, and the habitability profile. |
 | 6 | Presentation | The satellite view, posters with a title and a legend, and animations of a year. |
-| 7 | Tier 3 | Shallow-water winds, the deep ocean option, tides, and the runaway test. The Earth preset reaches 80 %, and each check against observations has a stricter target. |
+| 7 | Tier 3 | Shallow-water winds, if phase 3 did not choose them, the deep ocean option, tides, and the runaway test. The Earth preset reaches 80 %, and each check against observations has a stricter target. |
 | 8 | Version 1 release | The App Store, a notarized macOS build, and Windows and Linux builds. |
 
 Phase 4 comes before phase 5 on purpose. The GeoJSON export then exists early, and the export of each later output is a small step.
@@ -457,6 +459,7 @@ The Vale repository holds both apps. These rules of the repository apply to Isot
 | The model is too slow on an iPhone. | The grid scales from 32 to 256 cells per face. The live view uses a coarse grid, and a final run can take longer. Tier 1 and tier 2 are 2D, and they fit a phone GPU. |
 | iOS memory limits. | Keep each grid in f16 on the GPU where the precision allows. Keep only the monthly means, not each step. A unit test counts the memory of each grid, and the app offers only the grids that fit in the memory that the system gives at the start. |
 | The results are not plausible. | The checks of the Earth preset against observations in CI from phase 2, the Köppen score from phase 3, and a gallery of reference worlds (a desert world, an ocean world, a tidally locked world) with screenshot tests. |
+| The model fits the Earth and fails on other worlds. | Each change of method also runs the reference worlds. A method that makes the circulation from the equations of motion depends less on the Earth than a method that prescribes it. |
 | The GPU results differ by vendor. | The CPU reference and the tolerance tests. The class maps compare by agreement, not by exact pixels. |
 | A slower CI for both apps. | Path filters, and the existing rule to test only the crates that a change touches. |
 | egui on a small phone screen. | Vale already has the sheet layout below 600 points. Test the iPhone layout with `--layout pad --size 390x844` screenshots from phase 1. |
