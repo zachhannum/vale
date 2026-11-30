@@ -21,13 +21,13 @@ use std::process::Command;
 
 use vale_terrain::math::{V3, add, angle, cross, lonlat_to_dir, normalize, scale};
 use vale_terrain::{
-    AbyssalHills, AbyssalStroke, CHANNEL_WIDTH_KM, ChannelShape, Elevation, Erosion,
-    FLOODPLAIN_KM, FarSide, HOTSPOT_HEIGHT_M, HOTSPOT_RADIUS_KM, HOTSPOT_SPEED_MM, Heightmap,
-    Hotspot, HotspotLine, LINE_SPACING, Limits, MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, Margin,
-    MarginStroke, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, Patch, Plateau, PlateauStroke, Rain, Ridge,
-    RidgeLine, SCARP_DROP_M, SCARP_WIDTH_KM, Scarp, ScarpStroke, SeamountStroke, Seamounts,
-    Trench, TrenchLine, TrenchMargin, TrenchSide, Window, WindowHeights, erode_hotspot,
-    erode_margin, erode_trench, hotspot_window, margin_window, trench_window,
+    AbyssalHills, AbyssalStroke, CHANNEL_WIDTH_KM, ChannelShape, Elevation, Erosion, FLOODPLAIN_KM,
+    FarSide, HOTSPOT_HEIGHT_M, HOTSPOT_RADIUS_KM, HOTSPOT_SPEED_MM, Heightmap, Hotspot,
+    HotspotLine, LINE_SPACING, Limits, MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, Margin, MarginStroke,
+    PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, Patch, Plateau, PlateauStroke, Rain, Ridge, RidgeLine,
+    SCARP_DROP_M, SCARP_WIDTH_KM, Scarp, ScarpStroke, SeamountStroke, Seamounts, Trench,
+    TrenchLine, TrenchMargin, TrenchSide, Window, WindowHeights, erode_hotspot, erode_margin,
+    erode_trench, hotspot_window, margin_window, trench_window,
 };
 
 /// The radius of the world, in kilometers.
