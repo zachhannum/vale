@@ -56,6 +56,21 @@ const DEEPS: [(f64, f64); 2] = [(400.0, 0.25), (100.0, 0.12)];
 const BEND_VARY: f64 = 0.1;
 const BEND_VARY_KM: f64 = 300.0;
 
+/// The height of the outer rise changes along the axis by this part, with
+/// this wavelength in kilometers.
+const RISE_VARY: f64 = 0.3;
+const RISE_VARY_KM: f64 = 250.0;
+
+/// The outer rise fades out over this number of brush radii from each end
+/// of the line. Two octaves of noise across the line, as the part of the
+/// fade and the wavelength in kilometers, make the edge of the fade
+/// uneven.
+const RISE_FADE: f64 = 2.0;
+const RISE_EDGE: [(f64, f64); 2] = [(0.35, 90.0), (0.15, 30.0)];
+
+/// The range of the scale of the outer rise.
+pub const TRENCH_RISE: std::ops::RangeInclusive<f64> = 0.0..=1.5;
+
 /// The mean of half of the width of the flat floor of the axis, in
 /// kilometers, past half of a texel. Each half changes along the axis by
 /// up to `FLOOR_VARY` of the mean, with a wavelength of `FLOOR_VARY_KM`.
@@ -570,6 +585,7 @@ const SALT_ARC_ROUGH: u32 = 0x6172_6372;
 const SALT_BACK_WARP: u32 = 0x6277_7270;
 const SALT_FAR: u32 = 0x6661_7273;
 const SALT_SWELL: u32 = 0x7377_6c6c;
+const SALT_RISE: u32 = 0x7269_7365;
 
 /// The channels of the hashes and the noise.
 const DEEP_WIDE: u32 = 0;
@@ -581,6 +597,8 @@ const FLOOR_IN: u32 = 5;
 const FLOOR_OVER: u32 = 6;
 const AXIS_WANDER: u32 = 7;
 const WALL_EDGE_CHANNEL: u32 = 8;
+const RISE: u32 = 0;
+const RISE_EDGE_OCTAVE: u32 = 1;
 const BOW: u32 = 5;
 const SWELL: u32 = 6;
 const WARP: u32 = 4;
@@ -667,6 +685,8 @@ pub struct Trench {
     /// The age of the incoming plate in millions of years. It sets the
     /// width of the bend.
     pub age_myr: f64,
+    /// The scale of the height of the outer rise, from 0 to 1.5.
+    pub rise: f64,
     pub side: TrenchSide,
     pub margin: TrenchMargin,
     /// A volcanic arc behind the trench.
@@ -723,6 +743,7 @@ impl TrenchLine {
             radius,
             depth_m: spec.depth_m.clamp(0.0, elevation.max - elevation.min),
             age_myr: spec.age_myr.clamp(0.0, 200.0),
+            rise: spec.rise.clamp(*TRENCH_RISE.start(), *TRENCH_RISE.end()),
             dip_deg: spec
                 .dip_deg
                 .clamp(*TRENCH_DIP_DEG.start(), *TRENCH_DIP_DEG.end()),
@@ -813,6 +834,8 @@ pub(crate) struct Section {
     pub bend: f64,
     /// The flow times the taper times the window of the brush.
     pub amp: f64,
+    /// The scale of the outer rise.
+    pub rise: f64,
 }
 
 /// The flat floor of the axis at one place along it, in kilometers.
@@ -881,11 +904,36 @@ impl TrenchPlan {
             + DEEPS[0].1 * noise1(u_km / DEEPS[0].0, DEEP_WIDE, 0, seed).0
             + DEEPS[1].1 * noise1(u_km / DEEPS[1].0, DEEP_FINE, 0, seed).0;
         let vary = 1.0 + BEND_VARY * noise1(u_km / BEND_VARY_KM, BEND, 0, seed).0;
+        let rise_seed = self.seed(SALT_RISE);
+        let rise = 1.0 + RISE_VARY * noise1(u_km / RISE_VARY_KM, RISE, 0, rise_seed).0;
         Section {
             depth: self.trench.depth_m * field * amp,
             bend: FRAC_PI_4 * self.alpha_km() * vary,
             amp,
+            rise: self.trench.rise * rise,
         }
+    }
+
+    /// The part of the outer rise that stays near an end of the line, from
+    /// 0 to 1. `end` is the distance to the nearer end along the line, and
+    /// `past` is the distance past that end, both in radians. `u_km` and
+    /// `x` are the place in kilometers, as in `profile`.
+    pub(crate) fn rise_fade(&self, end: f64, past: f64, u_km: f64, x: f64) -> f64 {
+        let seed = self.seed(SALT_RISE);
+        let d = (end - past) / (RISE_FADE * self.trench.radius);
+        let mut t = d;
+        for (i, (part, length)) in RISE_EDGE.into_iter().enumerate() {
+            t += part * noise2(u_km / length, x / length, RISE_EDGE_OCTAVE + i as u32, seed);
+        }
+        smoothstep(0.15, 0.85, t) * smoothstep(0.0, 0.25, d)
+    }
+
+    /// The section at a place on the line, with the fade of the outer rise
+    /// near the ends.
+    fn section_at(&self, at: LinePoint, u_km: f64, x: f64, amp: f64) -> Section {
+        let mut s = self.section(u_km, amp);
+        s.rise *= self.rise_fade(at.end, at.past, u_km, x);
+        s
     }
 
     /// The change of the level in meters at a distance `x` in kilometers
@@ -895,7 +943,9 @@ impl TrenchPlan {
         let floor = self.floor(u_km);
         if x >= floor.middle {
             let xp = (x - floor.middle - floor.incoming).max(0.0);
-            s.depth * caldwell(xp / s.bend - 1.0) + self.faults(u_km, xp, s)
+            let bend = caldwell(xp / s.bend - 1.0);
+            let rise = if bend > 0.0 { s.rise } else { 1.0 };
+            s.depth * bend * rise + self.faults(u_km, xp, s)
         } else {
             let yp = (floor.middle - x - floor.overriding).max(0.0);
             self.overriding(u_km, yp, s)
@@ -1152,7 +1202,7 @@ impl TrenchPlan {
         let Some((u_km, x, amp)) = self.place_km(at) else {
             return 0.0;
         };
-        self.profile(u_km, x, self.section(u_km, amp))
+        self.profile(u_km, x, self.section_at(at, u_km, x, amp))
     }
 
     /// The distance from the axis to the volcanic front, in kilometers, at a
@@ -1635,7 +1685,7 @@ impl TrenchPlan {
         let land = old >= sea;
         let mut level = old;
         if !land {
-            level += self.profile(u_km, x, self.section(u_km, amp)) * per_m;
+            level += self.profile(u_km, x, self.section_at(at, u_km, x, amp)) * per_m;
         }
         let back = self.back_arc(u_km, -x, amp);
         let mut rise = self.arc_m(u_km, -x, amp);
@@ -1832,6 +1882,7 @@ mod tests {
             radius: 0.05,
             depth_m: 2500.0,
             age_myr: 120.0,
+            rise: 1.0,
             side: TrenchSide::Left,
             margin,
             arc: false,
@@ -1927,7 +1978,8 @@ mod tests {
                 let xp = 4.0 * f64::from(i);
                 let change = plan.change_m(at(&plan, u_km, xp + floor.middle + floor.incoming));
                 let faults = plan.faults(u_km, xp, s);
-                let expected = s.depth * caldwell(xp / s.bend - 1.0);
+                let bend = caldwell(xp / s.bend - 1.0);
+                let expected = s.depth * bend * if bend > 0.0 { s.rise } else { 1.0 };
                 assert!(
                     (change - faults - expected).abs() < 1e-6,
                     "at {u_km} km, {xp} km: {change} m, {faults} m of faults, {expected} m"
@@ -1986,6 +2038,77 @@ mod tests {
             (x - told).abs() < 15.0,
             "the rise at {x} km, told {told} km"
         );
+    }
+
+    #[test]
+    fn the_rise_setting_scales_the_outer_rise_and_zero_takes_it_away() {
+        let base = plan(TrenchMargin::Accretionary);
+        let with = |rise: f64| TrenchPlan {
+            trench: Trench {
+                rise,
+                ..base.trench
+            },
+            ..base.clone()
+        };
+        let (none, full, most) = (with(0.0), with(1.0), with(1.5));
+        let u_km = 900.0;
+        let floor = base.floor(u_km);
+        let s = base.section(u_km, 1.0);
+        let top = floor.middle + floor.incoming + 2.0 * s.bend;
+        let rise = |p: &TrenchPlan| {
+            let xp = top - floor.middle - floor.incoming;
+            p.change_m(at(p, u_km, top)) - p.faults(u_km, xp, p.section(u_km, 1.0))
+        };
+        assert!(rise(&none).abs() < 1e-9, "{} m", rise(&none));
+        assert!(rise(&full) > 100.0, "{} m", rise(&full));
+        assert!((rise(&most) - 1.5 * rise(&full)).abs() < 1e-6);
+        // The axis does not change.
+        let axis = floor.middle + floor.incoming;
+        assert_eq!(none.change_m(at(&none, u_km, axis)), full.change_m(at(&full, u_km, axis)));
+    }
+
+    #[test]
+    fn the_height_of_the_outer_rise_changes_along_the_line() {
+        let plan = plan(TrenchMargin::Accretionary);
+        let rises: Vec<f64> = (0..200)
+            .map(|i| plan.section(20.0 * f64::from(i), 1.0).rise)
+            .collect();
+        let low = rises.iter().copied().fold(f64::MAX, f64::min);
+        let high = rises.iter().copied().fold(f64::MIN, f64::max);
+        assert!(high > 1.2 * low, "{low} to {high}");
+        assert!(low > 0.5 && high < 1.5, "{low} to {high}");
+    }
+
+    #[test]
+    fn the_outer_rise_fades_to_nothing_at_each_end_of_the_line() {
+        let plan = plan(TrenchMargin::Accretionary);
+        let r = plan.trench.radius;
+        for i in 0..400 {
+            let (u_km, x) = (13.0 * f64::from(i), 2.0 * f64::from(i % 150));
+            // At the end and past it, there is no rise.
+            assert_eq!(plan.rise_fade(0.0, 0.0, u_km, x), 0.0);
+            assert_eq!(plan.rise_fade(0.0, 0.3 * r, u_km, x), 0.0);
+            // Far from the ends, the rise is whole.
+            assert_eq!(plan.rise_fade(3.0 * r, 0.0, u_km, x), 1.0);
+        }
+    }
+
+    #[test]
+    fn the_edge_of_the_fade_of_the_outer_rise_is_uneven() {
+        let plan = plan(TrenchMargin::Accretionary);
+        let end = 0.5 * RISE_FADE * plan.trench.radius;
+        // Across the line at one place along it, and along a line of equal
+        // distance from the end, the fade changes.
+        let spread = |values: Vec<f64>| {
+            let low = values.iter().copied().fold(f64::MAX, f64::min);
+            let high = values.iter().copied().fold(f64::MIN, f64::max);
+            high - low
+        };
+        let across = (0..100).map(|i| plan.rise_fade(end, 0.0, 300.0, 3.0 * f64::from(i)));
+        let along = (0..100).map(|i| plan.rise_fade(end, 0.0, 10.0 * f64::from(i), 120.0));
+        let (across, along) = (spread(across.collect()), spread(along.collect()));
+        assert!(across > 0.3, "{across}");
+        assert!(along > 0.3, "{along}");
     }
 
     #[test]

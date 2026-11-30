@@ -4431,6 +4431,7 @@ fn trench_spec(radius: f64, side: TrenchSide, margin: TrenchMargin) -> Trench {
         radius,
         depth_m: 2500.0,
         age_myr: 80.0,
+        rise: 1.0,
         side,
         margin,
         arc: false,
