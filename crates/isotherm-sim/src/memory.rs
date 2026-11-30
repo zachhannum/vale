@@ -1,6 +1,8 @@
 //! The memory of a run at each grid size, for the memory budget of each
 //! device.
 
+use std::sync::Arc;
+
 use isotherm_fields::{Field, KEEP_YEARS, Output, cells};
 
 use crate::grid::Grid;
@@ -8,10 +10,10 @@ use crate::solver::Solver;
 use crate::{circulation, model, ocean};
 
 /// The bytes of the fields of one finished year with all outputs at face
-/// size `n`.
+/// size `n`, with the counts of its shared pointer and its list.
 fn year_bytes(n: usize) -> u64 {
     let k = Output::ALL.len();
-    (k * cells(n) * 13 * 4 + k * size_of::<Field>()) as u64
+    (k * cells(n) * 13 * 4 + k * size_of::<Field>() + 16 + size_of::<Vec<Field>>()) as u64
 }
 
 /// The bytes of [`isotherm_fields::Means`] with all outputs at face size
@@ -23,7 +25,7 @@ fn means_bytes(n: usize) -> u64 {
         + k * size_of::<Field>()
         + k * size_of::<Vec<f64>>()
         + k * size_of::<Output>()
-        + KEEP_YEARS * size_of::<Vec<Field>>()) as u64
+        + KEEP_YEARS * size_of::<Arc<Vec<Field>>>()) as u64
         + KEEP_YEARS as u64 * year_bytes(n)
 }
 
@@ -41,10 +43,11 @@ pub fn model_bytes(face_size: usize) -> u64 {
 }
 
 /// The heap bytes of the terrain of a [`crate::Setup`] at face size `n`:
-/// the land, the mean height, and the height and relief of each band.
+/// the land, the mean height, the height and relief of each band, the mass
+/// of the air above the mean height, and the slope.
 pub fn setup_bytes(face_size: usize) -> u64 {
     let bands = 2 * size_of::<[f64; model::SNOW_BANDS]>() as u64;
-    cells(face_size) as u64 * (8 + bands + 1)
+    cells(face_size) as u64 * (8 + bands + 1 + 8 + 24)
 }
 
 /// The heap bytes of a [`crate::Ledger`] at face size `n`, with all of its
@@ -53,13 +56,18 @@ pub fn ledger_bytes(face_size: usize) -> u64 {
     means_bytes(face_size)
 }
 
-/// The heap bytes of one [`crate::RunState`] at face size `n`.
+/// The heap bytes of one [`crate::RunState`] at face size `n`, beside the
+/// model that it copies. The copy shares the finished years of the means,
+/// and the model replaces at most one of them while the app saves the
+/// copy.
 pub fn snapshot_bytes(face_size: usize) -> u64 {
     // Grids of f64: the temperature, the ground, the ice, the ice fraction,
-    // and the snow of each band, and the streamfunction of the gyres.
-    cells(face_size) as u64 * (4 + crate::model::SNOW_BANDS as u64) * 8
+    // the snow of each band, the humidity, the soil water, the leaves, and
+    // the canopy, and the streamfunction of the gyres.
+    cells(face_size) as u64 * (8 + crate::model::SNOW_BANDS as u64) * 8
         + cells(crate::gyre::face_size(face_size)) as u64 * 8
         + means_bytes(face_size)
+        - (KEEP_YEARS as u64 - 1) * year_bytes(face_size)
 }
 
 #[cfg(test)]
@@ -71,10 +79,10 @@ mod tests {
     /// The bytes of a run at each face size, as `docs/isotherm/DESIGN.md`
     /// gives them.
     const TABLE: [(usize, u64, u64); 4] = [
-        (32, 24_152_432, 11_070_224),
-        (64, 96_424_304, 44_247_824),
-        (128, 335_081_840, 176_368_400),
-        (256, 1_289_269_616, 704_850_704),
+        (32, 34_336_551, 10_971_415),
+        (64, 137_131_815, 43_854_103),
+        (128, 497_882_919, 174_795_031),
+        (256, 1_940_444_967, 698_558_743),
     ];
 
     #[test]
@@ -86,10 +94,10 @@ mod tests {
             // The run has no finished year yet, and a copy of the means
             // has no room for them.
             let history = KEEP_YEARS as u64 * year_bytes(n);
-            let room = (KEEP_YEARS * size_of::<Vec<Field>>()) as u64;
+            let room = (KEEP_YEARS * size_of::<Arc<Vec<Field>>>()) as u64;
             assert_eq!(model.heap_bytes() + history, model_bytes(n), "{n}");
             let snapshot = model.snapshot().heap_bytes();
-            assert_eq!(snapshot + history + room, snapshot_bytes(n), "{n}");
+            assert_eq!(snapshot + year_bytes(n) + room, snapshot_bytes(n), "{n}");
         }
     }
 
@@ -108,7 +116,12 @@ mod tests {
         assert_eq!(model.ledger().heap_bytes() - model_log, ledger_bytes(n));
         let snapshot = model.snapshot();
         let snapshot_log = log(snapshot.years.capacity());
-        assert_eq!(snapshot.heap_bytes() - snapshot_log, snapshot_bytes(n));
+        let shared = snapshot.means.shared_bytes();
+        assert_eq!(shared, KEEP_YEARS as u64 * year_bytes(n));
+        assert_eq!(
+            snapshot.heap_bytes() - snapshot_log - shared + year_bytes(n),
+            snapshot_bytes(n)
+        );
     }
 
     #[test]

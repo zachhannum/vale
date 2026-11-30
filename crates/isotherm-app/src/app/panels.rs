@@ -65,6 +65,8 @@ pub const ABSORBED: &str = "Absorbed sunlight";
 pub const OUTGOING: &str = "Outgoing heat";
 /// The heading of the switches of the overlays in the Layers panel.
 pub const OVERLAYS: &str = "Overlays";
+/// The switch of the overlay of the rivers.
+pub const RIVERS: &str = "Rivers";
 /// The text of a value that does not exist yet.
 pub const NO_VALUE: &str = "—";
 /// The id of the yearly chart of the global mean.
@@ -364,6 +366,11 @@ impl IsothermApp {
         flow.outputs().iter().all(|output| self.has_output(*output))
     }
 
+    /// True if the result has the runoff that the rivers carry.
+    pub fn rivers_available(&self) -> bool {
+        self.has_output(isotherm_fields::Output::Runoff)
+    }
+
     /// The layer on the globe: the chosen layer, or the terrain while the
     /// result has no map of the chosen layer.
     pub fn shown_layer(&self) -> Layer {
@@ -404,12 +411,14 @@ impl IsothermApp {
                     ticks.push(0.0);
                 }
                 ticks.push(bands.max());
-                explore::legend(ui, &bands, layer.unit(), Some(&ticks), false);
+                explore::legend(ui, &bands, (layer.unit(), 1.0), Some(&ticks), false);
             }
             _ => {
                 let striped = self.stale();
                 let bands = layer.legend_bands();
-                let bar = explore::legend(ui, &bands, layer.unit(), None, striped);
+                let unit = (layer.unit(), layer.legend_factor());
+                let ticks = layer.ticks();
+                let bar = explore::legend(ui, &bands, unit, ticks.as_deref(), striped);
                 if striped {
                     self.cards.push((STRIPES, bar));
                 }
@@ -448,7 +457,8 @@ impl IsothermApp {
         let flows: Vec<Flow> = (Flow::ALL.into_iter())
             .filter(|&flow| self.flow_available(flow))
             .collect();
-        if flows.is_empty() {
+        let rivers = self.rivers_available();
+        if flows.is_empty() && !rivers {
             return;
         }
         heading(ui, OVERLAYS);
@@ -456,6 +466,19 @@ impl IsothermApp {
             let name = flow.name();
             widgets::switch_row(ui, controls, name, name, self.explore.flow_mut(flow));
         }
+        if rivers {
+            widgets::switch_row(ui, controls, RIVERS, RIVERS, &mut self.explore.rivers);
+        }
+    }
+
+    /// The lines of the rivers on the globe in the shown period, with
+    /// their widths.
+    pub fn river_lines(&self) -> Vec<([egui::Pos2; 2], f32)> {
+        if !self.explore.rivers || !self.rivers_available() {
+            return Vec::new();
+        }
+        let globe = &self.globe;
+        crate::rivers::lines(&self.rivers.segments, globe.rect, |d| globe.project(d))
     }
 
     /// The value of the layer at the point marker in the chosen month, as
@@ -607,6 +630,8 @@ impl IsothermApp {
             ui.painter().rect_filled(rect, 0.0, fill);
             self.cards.push((DIM, rect));
         }
+        let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        crate::rivers::paint(&painter, &self.river_lines());
         for flow in Flow::ALL {
             if self.explore.flow_on(flow) {
                 let arrows = self.flow_arrows(flow);

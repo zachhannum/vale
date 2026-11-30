@@ -27,7 +27,7 @@ pub const YEAR_LIMIT_S: f64 = 60.0;
 
 /// The time of a step at each face size of [`QUALITIES`], relative to 32,
 /// as a desktop CPU measures it.
-pub const STEP_FACTORS: [f64; 4] = [1.0, 4.7, 25.3, 140.4];
+pub const STEP_FACTORS: [f64; 4] = [1.0, 5.1, 30.0, 183.0];
 
 /// The time of a model year at face size `n`, in seconds, from the time of
 /// a step at 32 in milliseconds.
@@ -186,9 +186,9 @@ pub fn gpu_run_bytes(face_size: usize) -> u64 {
         + ledger_bytes(face_size)
         + GpuModel::host_bytes(face_size)
         + Fine::grid_bytes(face_size);
-    // The grid and its coarse grids, the stencil of one grid, the state in
-    // f64, the terrain, and the tables on their way to the GPU.
-    let start = n * (Grid::bytes_per_cell() * 4 / 3 + Stencil::BYTES_PER_CELL + 8 * 8 + 208)
+    // The grid and its coarse grids, the stencil of one grid, the state and
+    // the water in f64, the terrain, and the tables on their way to the GPU.
+    let start = n * (Grid::bytes_per_cell() * 4 / 3 + Stencil::BYTES_PER_CELL + 12 * 8 + 288)
         + Stencil::mixed_bytes(face_size)
         + setup_bytes(face_size);
     kept + snapshot_bytes(face_size).max(start)
@@ -268,7 +268,7 @@ mod tests {
     fn the_memory_of_a_run_is_the_table_of_the_design() {
         // The table "Memory of a run" in `docs/isotherm/DESIGN.md`, in MB of
         // 2^20 bytes.
-        let table = [(32, 33.6), (64, 134.4), (128, 488.6), (256, 1905.2)];
+        let table = [(32, 43.3), (64, 172.8), (128, 642.4), (256, 2520.2)];
         for (n, mb) in table {
             let got = run_bytes(n) as f64 / f64::from(1 << 20);
             assert!((got - mb).abs() < 0.05, "{n}: {got:.2} MB");
@@ -287,7 +287,7 @@ mod tests {
 
     #[test]
     fn the_memory_of_a_gpu_run_is_the_table_of_the_design() {
-        let table = [(32, 31.9), (64, 127.3), (128, 460.4), (256, 1792.9)];
+        let table = [(32, 41.8), (64, 166.9), (128, 618.7), (256, 2425.9)];
         for (n, mb) in table {
             let got = gpu_run_bytes(n) as f64 / f64::from(1 << 20);
             assert!((got - mb).abs() < 0.05, "{n}: {got:.2} MB");
@@ -296,18 +296,18 @@ mod tests {
 
     #[test]
     fn the_quality_setting_offers_the_grids_that_run_a_year_in_a_minute() {
-        // 4 ms per step: a year takes 1.4 s at 32, 6.8 s at 64, 36 s at 128,
-        // and 202 s at 256.
+        // 4 ms per step: a year takes 1.4 s at 32, 7.3 s at 64, 43 s at 128,
+        // and 264 s at 256.
         let all = Some(u64::MAX);
         let cpu = |ms| Some(Speed::cpu(ms));
         assert_eq!(qualities(all, cpu(4.0).as_ref()), vec![32, 64, 128]);
-        assert_eq!(qualities(all, cpu(1.0).as_ref()), QUALITIES.to_vec());
+        assert_eq!(qualities(all, cpu(0.3).as_ref()), QUALITIES.to_vec());
         assert_eq!(qualities(all, cpu(1000.0).as_ref()), vec![32]);
         assert_eq!(qualities(all, None), vec![32]);
         // The memory still limits the grids of a fast device.
         assert_eq!(qualities(Some(0), cpu(0.1).as_ref()), vec![32]);
         assert!((year_seconds(4.0, 32) - 1.44).abs() < 1e-9);
-        assert!((year_seconds(4.0, 128) - 36.432).abs() < 1e-9);
+        assert!((year_seconds(4.0, 128) - 43.2).abs() < 1e-9);
         assert_eq!(default_quality(&qualities(None, None)), 32);
     }
 
@@ -338,13 +338,13 @@ mod tests {
     #[test]
     fn the_app_uses_the_gpu_only_where_it_is_faster() {
         let all = Some(u64::MAX);
-        // A CPU of 4 ms at 32: 4, 18.8, 101, and 562 ms a step.
+        // A CPU of 4 ms at 32: 4, 20.4, 120, and 732 ms a step.
         let speed = Speed {
             cpu_ms_32: 4.0,
             gpu: Some(LLVMPIPE),
         };
         assert_eq!(speed.engine_for(32, all), Engine::Cpu);
-        assert_eq!(speed.engine_for(64, all), Engine::Cpu);
+        assert_eq!(speed.engine_for(64, all), Engine::Gpu);
         assert_eq!(speed.engine_for(128, all), Engine::Gpu);
         assert_eq!(speed.engine_for(256, all), Engine::Gpu);
         for n in QUALITIES {

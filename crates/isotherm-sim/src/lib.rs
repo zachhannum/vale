@@ -3,9 +3,11 @@
 use std::f64::consts::PI;
 
 pub mod circulation;
+pub mod derived;
 pub mod fine;
 pub mod grid;
 pub mod gyre;
+pub mod humidity;
 pub mod ledger;
 pub mod memory;
 pub mod model;
@@ -13,11 +15,13 @@ pub mod observations;
 pub mod ocean;
 pub mod ops;
 pub mod progress;
+pub mod rivers;
 pub mod setup;
 pub mod solver;
 pub mod stepper;
 pub mod summary;
 pub mod sun;
+pub mod water;
 
 pub use circulation::{Circulation, Regime};
 pub use fine::{Fine, Threshold};
@@ -28,6 +32,7 @@ pub use ops::Ops;
 pub use progress::{RunEnd, YearSummary, is_stable, result_fields, settings_key};
 pub use setup::{Setup, State};
 pub use stepper::Stepper;
+pub use water::WaterState;
 
 /// The steps of each model year. The step count does not depend on the
 /// planet, so a year of any length takes the same work.

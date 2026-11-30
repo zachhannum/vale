@@ -1,6 +1,7 @@
 //! The result grids of the climate model, on the cube map of the world.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 pub use isotherm_world::World;
 
@@ -31,10 +32,24 @@ pub enum Output {
     CurrentNorth,
     /// The temperature of the mixed layer of the sea, in °C. 0 on land.
     SeaSurfaceTemperature,
+    /// The specific humidity of the air near the ground, in g/kg.
+    Humidity,
+    /// The fraction of the sky under cloud, from 0 to 1.
+    CloudCover,
+    /// The rain and the snow that fall, as water, in mm/day.
+    Precipitation,
+    /// The snow that falls, as water, in mm/day.
+    Snowfall,
+    /// The water in the soil, in mm. 0 on the sea.
+    SoilWater,
+    /// The fraction of the ground under plants, from 0 to 1. 0 on the sea.
+    Vegetation,
+    /// The water that flows out of the soil, in mm/day.
+    Runoff,
 }
 
 impl Output {
-    pub const ALL: [Output; 8] = [
+    pub const ALL: [Output; 15] = [
         Output::Temperature,
         Output::IceCover,
         Output::Pressure,
@@ -43,6 +58,13 @@ impl Output {
         Output::CurrentEast,
         Output::CurrentNorth,
         Output::SeaSurfaceTemperature,
+        Output::Humidity,
+        Output::CloudCover,
+        Output::Precipitation,
+        Output::Snowfall,
+        Output::SoilWater,
+        Output::Vegetation,
+        Output::Runoff,
     ];
 
     /// The name of the output in the world file.
@@ -56,6 +78,13 @@ impl Output {
             Output::CurrentEast => "current_east",
             Output::CurrentNorth => "current_north",
             Output::SeaSurfaceTemperature => "sea_surface_temperature",
+            Output::Humidity => "humidity",
+            Output::CloudCover => "cloud_cover",
+            Output::Precipitation => "precipitation",
+            Output::Snowfall => "snowfall",
+            Output::SoilWater => "soil_water",
+            Output::Vegetation => "vegetation",
+            Output::Runoff => "runoff",
         }
     }
 
@@ -123,13 +152,14 @@ pub struct Partial {
 
 /// The monthly and yearly means of the outputs of a run. A month that ends
 /// replaces the mean of the same month of the year before. The means also
-/// keep the fields of the last [`KEEP_YEARS`] finished years.
+/// keep the fields of the last [`KEEP_YEARS`] finished years. A finished
+/// year does not change, so a copy of the means shares it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Means {
     outputs: Vec<Output>,
     fields: Vec<Field>,
     /// The fields of the finished years, the newest last.
-    done: VecDeque<Vec<Field>>,
+    done: VecDeque<Arc<Vec<Field>>>,
     partial: Partial,
 }
 
@@ -167,7 +197,7 @@ impl Means {
             && partial.month < 12
             && partial.sums.iter().all(|s| s.len() == n);
         let mut kept = VecDeque::with_capacity(KEEP_YEARS);
-        kept.extend(done);
+        kept.extend(done.into_iter().map(Arc::new));
         fits.then(|| Means {
             outputs: outputs.to_vec(),
             fields,
@@ -236,20 +266,24 @@ impl Means {
     }
 
     /// Keeps a copy of the fields as a finished year, and reuses the
-    /// grids of the oldest year when the history is full.
+    /// grids of the oldest year when the history is full and no copy of
+    /// the means shares them.
     fn finish_year(&mut self) {
         if self.done.len() == KEEP_YEARS {
             let mut oldest = self.done.pop_front().unwrap();
-            oldest.clone_from(&self.fields);
+            match Arc::get_mut(&mut oldest) {
+                Some(grids) => grids.clone_from(&self.fields),
+                None => oldest = Arc::new(self.fields.clone()),
+            }
             self.done.push_back(oldest);
         } else {
-            self.done.push_back(self.fields.clone());
+            self.done.push_back(Arc::new(self.fields.clone()));
         }
     }
 
     /// The fields of the last finished year, one for each output.
     pub fn last_year(&self) -> Option<&[Field]> {
-        self.done.back().map(Vec::as_slice)
+        self.done.back().map(|year| year.as_slice())
     }
 
     /// The number of finished years that the means keep, at most
@@ -260,7 +294,7 @@ impl Means {
 
     /// The kept finished years, the newest last.
     pub fn done(&self) -> impl DoubleEndedIterator<Item = &[Field]> + ExactSizeIterator {
-        self.done.iter().map(Vec::as_slice)
+        self.done.iter().map(|year| year.as_slice())
     }
 
     /// The mean of each month and of the year over the last `k` finished
@@ -269,7 +303,7 @@ impl Means {
         if k == 0 || self.done.len() < k {
             return None;
         }
-        let years: Vec<&Vec<Field>> = self.done.iter().rev().take(k).collect();
+        let years: Vec<&Vec<Field>> = self.done.iter().rev().take(k).map(|y| &**y).collect();
         let scale = 1.0 / k as f32;
         let mean = (0..self.outputs.len())
             .map(|o| {
@@ -313,11 +347,23 @@ impl Means {
             f32s * 4 + fields.capacity() * size_of::<Field>()
         };
         let f64s: usize = self.partial.sums.iter().map(Vec::capacity).sum();
-        let done: usize = self.done.iter().map(grids).sum::<usize>()
-            + self.done.capacity() * size_of::<Vec<Field>>();
+        let done = self.done.capacity() * size_of::<Arc<Vec<Field>>>();
         let vecs = self.partial.sums.capacity() * size_of::<Vec<f64>>()
             + self.outputs.capacity() * size_of::<Output>();
-        (grids(&self.fields) + done + f64s * 8 + vecs) as u64
+        (grids(&self.fields) + done + f64s * 8 + vecs) as u64 + self.shared_bytes()
+    }
+
+    /// The bytes of the finished years, which a copy of the means shares.
+    pub fn shared_bytes(&self) -> u64 {
+        let year = |fields: &Arc<Vec<Field>>| -> usize {
+            let f32s: usize = fields
+                .iter()
+                .map(|f| f.year.capacity() + f.months.iter().map(Vec::capacity).sum::<usize>())
+                .sum();
+            // The counts of the shared pointer and the list of the fields.
+            f32s * 4 + fields.capacity() * size_of::<Field>() + 16 + size_of::<Vec<Field>>()
+        };
+        self.done.iter().map(year).sum::<usize>() as u64
     }
 }
 
@@ -498,8 +544,23 @@ mod tests {
             }
         }
         means.close();
-        let year = 24 * 13 * 4 + size_of::<Field>();
+        let year = 24 * 13 * 4 + size_of::<Field>() + 16 + size_of::<Vec<Field>>();
         assert_eq!(means.heap_bytes(), empty + (KEEP_YEARS * year) as u64);
+        assert_eq!(means.shared_bytes(), (KEEP_YEARS * year) as u64);
+    }
+
+    #[test]
+    fn a_copy_shares_the_finished_years_and_the_original_goes_on() {
+        let mut means = Means::new(1, &[Output::Temperature]);
+        run_years(&mut means, 0, 3);
+        means.close();
+        let copy = means.clone();
+        run_years(&mut means, 3, 2);
+        means.close();
+        let firsts: Vec<f32> = copy.done().map(|y| y[0].months[0][0]).collect();
+        assert_eq!(firsts, [0.0, 100.0, 200.0]);
+        let firsts: Vec<f32> = means.done().map(|y| y[0].months[0][0]).collect();
+        assert_eq!(firsts, [200.0, 300.0, 400.0]);
     }
 
     #[test]
@@ -515,5 +576,22 @@ mod tests {
         for o in Output::ALL {
             assert_eq!(Output::from_key(o.key()), Some(o));
         }
+    }
+
+    #[test]
+    fn the_water_outputs_have_their_keys() {
+        let keys: Vec<&str> = Output::ALL[8..].iter().map(|o| o.key()).collect();
+        assert_eq!(
+            keys,
+            [
+                "humidity",
+                "cloud_cover",
+                "precipitation",
+                "snowfall",
+                "soil_water",
+                "vegetation",
+                "runoff"
+            ]
+        );
     }
 }

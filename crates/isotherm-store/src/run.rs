@@ -3,8 +3,8 @@
 //! `isotherm_run` holds the face size, the step, the model version, the
 //! month of the sums, the key of the settings of the run, its end, and the
 //! energy sums of the current year. `isotherm_run_grid` holds the
-//! temperature, the ice, the snow, and the sums of the month, as deflated
-//! f64 values. `isotherm_field` holds each filled month of each output, as
+//! temperature, the ice, the snow, the water, and the sums of the month, as
+//! deflated f64 values. `isotherm_field` holds each filled month of each output, as
 //! deflated f32 values: slot 0 holds the latest means, and slots 1 to 3 hold
 //! the finished years, the newest first. `isotherm_run_year` holds the
 //! global means of each finished year.
@@ -16,7 +16,7 @@ use flate2::Compression;
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
 use isotherm_fields::{Field, KEEP_YEARS, Means, Output, Partial, cells};
-use isotherm_sim::{MODEL_VERSION, RunEnd, RunState, STEPS_PER_YEAR, YearSummary};
+use isotherm_sim::{MODEL_VERSION, RunEnd, RunState, STEPS_PER_YEAR, WaterState, YearSummary};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 
 use crate::world_file::{StoreError, corrupt};
@@ -134,6 +134,13 @@ pub(crate) fn write_run(tx: &Transaction, state: &RunState) -> Result<(), StoreE
         "streamfunction",
         deflate_f64(&state.streamfunction)?
     ])?;
+    let water = &state.water;
+    if !water.humidity.is_empty() {
+        grid.execute(params!["humidity", deflate_f64(&water.humidity)?])?;
+        grid.execute(params!["soil_water", deflate_f64(&water.soil)?])?;
+        grid.execute(params!["lai", deflate_f64(&water.lai)?])?;
+        grid.execute(params!["canopy", deflate_f64(&water.canopy)?])?;
+    }
     for (output, sum) in state.means.outputs().iter().zip(&partial.sums) {
         grid.execute(params![format!("sum:{}", output.key()), deflate_f64(sum)?])?;
     }
@@ -222,6 +229,22 @@ pub(crate) fn read_run(conn: &Connection) -> Result<Option<RunState>, StoreError
         Ok(values)
     };
     let grid = |name: &str| sized(name, len);
+    // A run with no water grids starts its water from the start of a run.
+    let has_water: bool = conn.query_row(
+        "SELECT count(*) > 0 FROM isotherm_run_grid WHERE name = 'humidity'",
+        [],
+        |r| r.get(0),
+    )?;
+    let water = if has_water {
+        WaterState {
+            humidity: grid("humidity")?,
+            soil: grid("soil_water")?,
+            lai: grid("lai")?,
+            canopy: grid("canopy")?,
+        }
+    } else {
+        WaterState::default()
+    };
     let outputs = Output::ALL;
     let slots: i64 = conn.query_row(
         "SELECT coalesce(max(slot), 0) FROM isotherm_field",
@@ -312,6 +335,7 @@ pub(crate) fn read_run(conn: &Connection) -> Result<Option<RunState>, StoreError
         end: head.end,
         years: years.into_iter().map(|(_, y)| y).collect(),
         year_energy: [absorbed, outgoing],
+        water,
     }))
 }
 

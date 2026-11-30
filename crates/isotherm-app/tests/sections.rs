@@ -4,15 +4,15 @@
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
 use isotherm_app::app::{
-    CLOSEST_APPROACH, DOCK, FREE, GRATICULE, IsothermApp, LOCKED, Layout, ORBIT_FIGURE,
-    OrbitFigure, PANELS, PROJECTION, REDO, TILT_FIGURE, UNDO, VIEW, star_name,
+    CLOSEST_APPROACH, DOCK, FREE, GRATICULE, HUMIDITY, IsothermApp, LOCKED, Layout, ORBIT_FIGURE,
+    OrbitFigure, PANELS, PROJECTION, REDO, TILT_FIGURE, UNDO, VIEW, humidity_name, star_name,
 };
 use isotherm_app::document::Document;
 use isotherm_app::headless::harness_with;
 use isotherm_app::settings::{Section, Setting};
 use isotherm_store::WorldFile;
 use isotherm_world::presets::{AU_M, StarPreset};
-use isotherm_world::{Planet, World};
+use isotherm_world::{Humidity, Planet, World};
 use vale_shell::pad::number::mark_name;
 
 type H = egui_kittest::Harness<'static, IsothermApp>;
@@ -432,4 +432,40 @@ fn the_panels_button_toggles_the_panels_menu() {
     assert!(!h.state().panels_menu);
     click(&mut h, PANELS);
     assert!(h.state().panels_menu);
+}
+
+#[test]
+fn the_air_card_sets_the_humidity() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(app_with_file(dir.path()), Some(Section::Air));
+    let label = h
+        .output()
+        .shapes
+        .iter()
+        .any(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) => text.galley.text() == HUMIDITY,
+            _ => false,
+        });
+    assert!(label);
+    for humidity in Humidity::ALL {
+        h.get_by_label(humidity_name(humidity));
+    }
+    // The row of the humidity is above the sliders, at the height of a
+    // touch control.
+    let row = control(&h, "Wetter").expect("a control of the humidity");
+    assert!(row.bottom() < h.get_by_label("Surface pressure").rect().top());
+    assert!(row.height() >= 36.0, "{row:?}");
+    click(&mut h, "Wetter");
+    assert_eq!(planet(&h).atmosphere.humidity, Humidity::Wetter);
+    assert_eq!(saved_planet(&h).atmosphere.humidity, Humidity::Wetter);
+    click(&mut h, "Drier");
+    assert_eq!(planet(&h).atmosphere.humidity, Humidity::Drier);
+    // Each tap is one undo step.
+    click(&mut h, UNDO);
+    assert_eq!(planet(&h).atmosphere.humidity, Humidity::Wetter);
+    click(&mut h, UNDO);
+    assert_eq!(planet(&h), Planet::earth());
+    assert!(!h.state().doc.can_undo());
+    click(&mut h, REDO);
+    assert_eq!(planet(&h).atmosphere.humidity, Humidity::Wetter);
 }

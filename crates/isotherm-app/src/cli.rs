@@ -7,9 +7,27 @@ use eframe::egui;
 use vale_sphere::{ProjectionKind, ProjectionSpec};
 
 use crate::app::{Layout, Panel};
-use crate::explore::{Flow, Layer};
+use crate::explore::{Explore, Flow, Layer};
 use crate::globe::WorldView;
 use crate::settings::Section;
+
+/// An overlay over the layer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum OverlayName {
+    Wind,
+    Currents,
+    Rivers,
+}
+
+impl OverlayName {
+    pub fn turn_on(self, explore: &mut Explore) {
+        match self {
+            OverlayName::Wind => *explore.flow_mut(Flow::Wind) = true,
+            OverlayName::Currents => *explore.flow_mut(Flow::Currents) = true,
+            OverlayName::Rivers => explore.rivers = true,
+        }
+    }
+}
 
 #[derive(Parser, Clone, Debug)]
 #[command(
@@ -37,9 +55,9 @@ pub struct Args {
     /// The layer on the globe.
     #[arg(long, value_enum, value_name = "NAME")]
     pub layer: Option<Layer>,
-    /// An overlay of arrows that is on. Repeat it for both.
+    /// An overlay that is on. Repeat it for more than one.
     #[arg(long = "overlay", value_enum, value_name = "NAME")]
-    pub overlays: Vec<Flow>,
+    pub overlays: Vec<OverlayName>,
     /// The view of the world.
     #[arg(long, value_enum, default_value_t)]
     pub view: WorldView,
@@ -252,7 +270,9 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(args.layer, Some(Layer::WindSpeed));
-        assert_eq!(args.overlays, [Flow::Wind, Flow::Currents]);
+        assert_eq!(args.overlays, [OverlayName::Wind, OverlayName::Currents]);
+        let rivers = Args::try_parse_from(["isotherm-app", "--overlay", "rivers"]).unwrap();
+        assert_eq!(rivers.overlays, [OverlayName::Rivers]);
         assert!(Args::none().overlays.is_empty());
     }
 

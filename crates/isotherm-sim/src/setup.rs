@@ -5,9 +5,11 @@ use isotherm_world::{Atmosphere, Planet, World};
 use vale_terrain::TexelRect;
 
 use crate::STEPS_PER_YEAR;
-use crate::grid::{FACES, Grid};
+use crate::grid::{FACES, Grid, Vector, scale};
 use crate::model::{Params, SIGMA, SNOW_BANDS, saturation};
+use crate::ops::{gradient, tangent_part};
 use crate::sun::{Sky, insolation};
+use crate::water::{WaterState, snow_under_canopy};
 
 /// The constants and the terrain of a run on one world and one grid.
 #[derive(Clone, Debug)]
@@ -63,6 +65,32 @@ pub struct Setup {
     /// deviation of the heights in each band, in m.
     pub band_height_m: Vec<[f64; SNOW_BANDS]>,
     pub band_relief_m: Vec<[f64; SNOW_BANDS]>,
+    /// The share of the light of the star in the visible band.
+    pub visible: f64,
+    /// The share of the mass of the air of sea level above the mean height
+    /// of each cell.
+    pub air_mass: Vec<f64>,
+    /// The gradient of the mean height of each cell, `∇z_s`, as a tangent
+    /// vector in m/m.
+    pub slope: Vec<Vector>,
+    /// The density of the air at the surface, `ρ_a`, in kg/m³, and the
+    /// mass of the column of humid air, `ρ_a H_q`, in kg/m².
+    pub air_density: f64,
+    pub column_kg: f64,
+    /// The factor of the evaporation of the humidity setting.
+    pub evaporation_factor: f64,
+}
+
+/// The optical shares of a cell in a step with its cloud cover.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Optics {
+    /// The albedo of the cell at the top of the atmosphere.
+    pub albedo: f64,
+    /// The share of the light at the top of the atmosphere that the ground
+    /// of a land cell absorbs, or the floes of a sea cell.
+    pub ground: f64,
+    /// The share that the open water of a sea cell absorbs.
+    pub sea: f64,
 }
 
 /// The state of each cell that a step changes.
@@ -133,7 +161,24 @@ impl Setup {
                 )
             })
             .unzip();
+        let air_mass: Vec<f64> = terrain
+            .height_m
+            .iter()
+            .map(|&z| params.air_mass_above(z, lapse, g))
+            .collect();
+        let mut slope = vec![[0.0; 3]; grid.len()];
+        gradient(grid, &terrain.height_m, &mut slope);
+        for (i, v) in slope.iter_mut().enumerate() {
+            *v = scale(tangent_part(*v, grid.center(i)), 1.0 / r);
+        }
+        let air_density = ps / (params.gas_constant * params.standard_temperature_k);
         Setup {
+            visible,
+            air_mass,
+            slope,
+            air_density,
+            column_kg: air_density * params.humidity_depth_m,
+            evaporation_factor: atmosphere.humidity.evaporation_factor(),
             albedo_sea: params.albedo(params.albedo_sea, visible),
             albedo_snow: params.albedo(params.albedo_snow, visible),
             albedo_ice: params.albedo(params.albedo_ice, visible),
@@ -216,6 +261,115 @@ impl Setup {
         }
     }
 
+    /// The water at the start of a run: air at the relative humidity of
+    /// the energy balance, half of the field capacity in the soil, and no
+    /// plants.
+    pub fn initial_water(&self, state: &State) -> WaterState {
+        let n = state.temperature.len();
+        let p = &self.params;
+        let ps = self.atmosphere.surface_pressure_pa;
+        let humidity = (0..n)
+            .map(|i| {
+                let ta = state.temperature[i] - self.lapse * self.height_m[i];
+                p.relative_humidity * saturation(ta, ps).0
+            })
+            .collect();
+        let soil = (0..n)
+            .map(|i| {
+                if self.land[i] {
+                    0.5 * p.field_capacity_kg
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        WaterState {
+            humidity,
+            soil,
+            lai: vec![0.0; n],
+            canopy: vec![0.0; n],
+        }
+    }
+
+    /// The mass of the column of humid air of a cell, `ρ_a H_q m(z)`, in
+    /// kg/m²: the column of sea level times the share of the air above the
+    /// mean height of the cell.
+    pub fn column(&self, i: usize) -> f64 {
+        self.column_kg * self.air_mass[i]
+    }
+
+    /// The share of the precipitation of a cell that falls on each band of
+    /// height: `exp(−Δz / H_q)` of the height `Δz` of the band above the
+    /// mean height, over the mean of the bands, so the mean share is 1.
+    pub fn band_shares(&self, i: usize) -> [f64; SNOW_BANDS] {
+        let depth = self.params.humidity_depth_m;
+        let z = self.height_m[i];
+        let w: [f64; SNOW_BANDS] =
+            std::array::from_fn(|k| (-(self.band_height_m[i][k] - z) / depth).exp());
+        let mean = w.iter().sum::<f64>() / SNOW_BANDS as f64;
+        w.map(|x| x / mean)
+    }
+
+    /// The share of the light that one pass through the air of sea level
+    /// reflects with the cloud cover `cloud`, for a cell with the share
+    /// `mass` of that air above it. The clear air reflects in proportion to
+    /// its mass. The clouds of a cell are above its ground, so their part
+    /// does not follow the mass. The result is per unit of mass, as
+    /// [`Params::albedo_through`] takes it.
+    pub fn reflection(&self, cloud: f64, mass: f64) -> f64 {
+        let p = &self.params;
+        let clouds = (p.air_reflectance - p.clear_reflectance) * cloud / p.mean_cloud;
+        p.clear_reflectance + clouds / mass.max(1e-3)
+    }
+
+    /// The albedo and the shares of the light of the surfaces of a cell
+    /// under the cloud cover `cloud`. The snow on land lies under the
+    /// canopy `canopy`.
+    pub fn optics(&self, state: &State, i: usize, cloud: f64, canopy: f64) -> Optics {
+        let p = &self.params;
+        let v = self.visible;
+        let f = self.cover(state, i);
+        let r = self.reflection(cloud, if self.land[i] { self.air_mass[i] } else { 1.0 });
+        if self.land[i] {
+            let m = self.air_mass[i];
+            let snow = snow_under_canopy(p, canopy);
+            let (open, white) = (
+                p.albedo_through(p.albedo_land, v, m, r),
+                p.albedo_through(snow, v, m, r),
+            );
+            let (take, take_white) = (
+                p.ground_share_through(p.albedo_land, v, m, r),
+                p.ground_share_through(snow, v, m, r),
+            );
+            Optics {
+                albedo: open + (white - open) * f,
+                ground: take + (take_white - take) * f,
+                sea: 0.0,
+            }
+        } else {
+            let sea = p.albedo_through(p.albedo_sea, v, 1.0, r);
+            let sea_take = p.ground_share_through(p.albedo_sea, v, 1.0, r);
+            if f <= 0.0 {
+                return Optics {
+                    albedo: sea,
+                    ground: 0.0,
+                    sea: sea_take,
+                };
+            }
+            let s = self.snow_on_ice(state, i);
+            let ice = p.albedo_through(p.albedo_ice, v, 1.0, r);
+            let snow = p.albedo_through(p.albedo_snow, v, 1.0, r);
+            let ice_take = p.ground_share_through(p.albedo_ice, v, 1.0, r);
+            let snow_take = p.ground_share_through(p.albedo_snow, v, 1.0, r);
+            let floe = ice + (snow - ice) * s;
+            Optics {
+                albedo: sea + (floe - sea) * f,
+                ground: ice_take + (snow_take - ice_take) * s,
+                sea: sea_take,
+            }
+        }
+    }
+
     /// The share of a cell under snow or sea ice.
     pub fn cover(&self, state: &State, i: usize) -> f64 {
         if self.land[i] {
@@ -239,30 +393,10 @@ impl Setup {
         ta - self.lapse * dz + (ts - ta) * reach
     }
 
-    /// The albedo of a cell at the top of the atmosphere.
-    pub fn albedo(&self, state: &State, i: usize) -> f64 {
-        let f = self.cover(state, i);
-        if self.land[i] {
-            let [open, snow] = self.land_albedo[i];
-            open + (snow - open) * f
-        } else {
-            let ice =
-                self.albedo_ice + (self.albedo_snow - self.albedo_ice) * self.snow_on_ice(state, i);
-            self.albedo_sea + (ice - self.albedo_sea) * f
-        }
-    }
-
     /// The share of the floes of a sea cell under snow.
     pub fn snow_on_ice(&self, state: &State, i: usize) -> f64 {
         let depth = state.snow[i * SNOW_BANDS] / self.params.snow_density;
         depth / (depth + self.params.snow_cover_m)
-    }
-
-    /// The share of the light at the top of the atmosphere that the floes of
-    /// a sea cell absorb.
-    pub fn floe_share(&self, state: &State, i: usize) -> f64 {
-        self.ground_share_ice
-            + (self.ground_share_snow - self.ground_share_ice) * self.snow_on_ice(state, i)
     }
 
     /// The conductance of the floes and their snow, in W/(m² K).
@@ -275,14 +409,23 @@ impl Setup {
     }
 
     /// The outgoing infrared at the surface temperature `ts` and its
-    /// derivative, with the humidity of the air at `ts`.
+    /// derivative, with the humidity of the air at `ts` and the mean cloud
+    /// cover.
     pub fn olr(&self, ts: f64) -> (f64, f64) {
+        self.cloudy_olr(ts, self.params.mean_cloud)
+    }
+
+    /// The outgoing infrared at the surface temperature `ts` and its
+    /// derivative, under the cloud cover `cloud`.
+    pub fn cloudy_olr(&self, ts: f64, cloud: f64) -> (f64, f64) {
         let p = &self.params;
         let ps = self.atmosphere.surface_pressure_pa;
         let (qs, dqs) = saturation(ts, ps);
         let q = p.relative_humidity * qs;
         let k = self.pressure_factor * p.k_h2o;
-        let tau = self.pressure_factor * self.dry_tau + k * (1.0 + q / p.q_ref).ln();
+        let clouds = p.cloud_tau * (cloud - p.mean_cloud);
+        let tau =
+            (self.pressure_factor * self.dry_tau + k * (1.0 + q / p.q_ref).ln() + clouds).max(0.0);
         let dtau = k * p.relative_humidity * dqs / (p.q_ref + q);
         let d = 1.0 + 0.75 * tau;
         let emission = SIGMA * ts.powi(4);
@@ -350,7 +493,9 @@ impl Setup {
     pub fn heap_bytes(&self) -> u64 {
         let bands = (self.band_height_m.capacity() + self.band_relief_m.capacity())
             * size_of::<[f64; SNOW_BANDS]>();
-        (self.height_m.capacity() * 8 + bands + self.land.capacity()) as u64
+        let cells = (self.height_m.capacity() + self.air_mass.capacity()) * 8
+            + self.slope.capacity() * size_of::<Vector>();
+        (cells + bands + self.land.capacity()) as u64
     }
 }
 

@@ -100,6 +100,7 @@ pub fn settings_key(
         planet.atmosphere.surface_pressure_pa,
         planet.atmosphere.co2_ppm,
         planet.atmosphere.ch4_ppm,
+        planet.atmosphere.humidity.evaporation_factor(),
     ];
     for x in numbers {
         add(x.to_bits().to_le_bytes());
@@ -143,7 +144,7 @@ mod tests {
         let key = |p: &Planet| settings_key(p, 0.0, 1, 32);
         assert_eq!(key(&earth), key(&Planet::earth()));
         let base = key(&earth);
-        let edits: [fn(&mut Planet); 8] = [
+        let edits: [fn(&mut Planet); 10] = [
             |p| p.radius_m += 1.0,
             |p| p.star.luminosity_w *= 1.01,
             |p| p.orbit.eccentricity = 0.1,
@@ -151,6 +152,8 @@ mod tests {
             |p| p.rotation.tilt_deg = 30.0,
             |p| p.atmosphere.co2_ppm = 400.0,
             |p| p.atmosphere.ch4_ppm = 1.0,
+            |p| p.atmosphere.humidity = isotherm_world::Humidity::Drier,
+            |p| p.atmosphere.humidity = isotherm_world::Humidity::Wetter,
             |p| p.moons.clear(),
         ];
         for edit in edits {

@@ -2,8 +2,8 @@
 //! Star, Orbit, Rotation, and Air sections.
 
 use eframe::egui::{self, Align2, CornerRadius, Rect, Sense, pos2, vec2};
-use isotherm_world::Planet;
 use isotherm_world::presets::StarPreset;
+use isotherm_world::{Humidity, Planet};
 use vale_shell::pad::icons::{self, Icon};
 use vale_shell::pad::metrics::{PAD, TOUCH};
 use vale_shell::pad::number::slider_block;
@@ -19,6 +19,7 @@ use crate::settings::{Section, Setting};
 pub const TYPE: &str = "Type";
 pub const CLOSEST_APPROACH: &str = "Closest approach";
 pub const LOCK: &str = "Lock";
+pub const HUMIDITY: &str = "Humidity";
 pub const GREENHOUSE_WARMING: &str = "Greenhouse warming";
 pub const FREE: &str = "Free";
 pub const LOCKED: &str = "Tidally locked";
@@ -136,6 +137,7 @@ impl IsothermApp {
             Section::Orbit => self.orbit_body(ui, controls),
             Section::Rotation => self.rotation_body(ui, controls),
             Section::Air => {
+                self.humidity_row(ui, controls);
                 self.slider(ui, controls, Setting::Pressure);
                 self.slider(ui, controls, Setting::Co2);
                 value_row(ui, GREENHOUSE_WARMING, &self.greenhouse_text());
@@ -219,6 +221,23 @@ impl IsothermApp {
                 1 => p.lock(),
                 _ => p.set_solar_day_s(UNLOCKED_DAY_S),
             });
+        }
+    }
+
+    /// The row of the humidity: Drier, Earth-like, or Wetter. A tap is one
+    /// undo step.
+    fn humidity_row(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
+        let row = label_row(ui, HUMIDITY);
+        let labels = Humidity::ALL.map(humidity_name);
+        let width = widgets::small_segments_width(ui, &labels);
+        let rect = Rect::from_min_size(
+            pos2(row.right() - width, row.center().y - (TOUCH - 8.0) / 2.0),
+            vec2(width, TOUCH - 8.0),
+        );
+        let now = self.doc.world.planet.atmosphere.humidity;
+        let active = Humidity::ALL.iter().position(|&h| h == now).unwrap_or(1);
+        if let Some(i) = widgets::small_segments(ui, controls, rect, &labels, active) {
+            self.edit(|p| p.atmosphere.humidity = Humidity::ALL[i]);
         }
     }
 
@@ -334,6 +353,15 @@ impl IsothermApp {
             let result = self.doc.save_planet(&old);
             self.saved(result);
         }
+    }
+}
+
+/// The name of a humidity setting.
+pub fn humidity_name(humidity: Humidity) -> &'static str {
+    match humidity {
+        Humidity::Drier => "Drier",
+        Humidity::EarthLike => "Earth-like",
+        Humidity::Wetter => "Wetter",
     }
 }
 

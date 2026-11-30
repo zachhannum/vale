@@ -27,6 +27,8 @@ const ICE_SHARE: f64 = 0.02;
 /// The ice extent below which the share does not apply, as a fraction of
 /// the sphere.
 const ICE_FLOOR: f64 = 1e-3;
+/// The RMS of the zonal mean precipitation of each month, in mm/day.
+const ZONAL_RMS_MM: f64 = 0.05;
 
 /// The results of the first year of a run.
 #[derive(Debug, PartialEq)]
@@ -39,6 +41,8 @@ struct Digest {
     /// The ice extent of each month, north and south, as a fraction of the
     /// sphere.
     ice: Vec<[f64; 2]>,
+    /// The zonal mean precipitation of each month, in mm/day.
+    rain: Vec<[f64; BANDS]>,
 }
 
 fn digest(model: &dyn Stepper) -> Digest {
@@ -47,10 +51,13 @@ fn digest(model: &dyn Stepper) -> Digest {
     let means = model.means();
     let t = means.field(Output::Temperature);
     let c = means.field(Output::IceCover);
+    let p = means.field(Output::Precipitation);
     let mut zonal = Vec::new();
     let mut ice = Vec::new();
+    let mut rain = Vec::new();
     for m in 0..12 {
         let mut sums = [[0.0; 2]; BANDS];
+        let mut wet = [0.0; BANDS];
         let mut extent = [0.0; 2];
         for i in 0..grid.len() {
             let lat = grid.lat_lon(i).0;
@@ -58,8 +65,10 @@ fn digest(model: &dyn Stepper) -> Digest {
             let band = (((lat + PI / 2.0) / PI * BANDS as f64) as usize).min(BANDS - 1);
             sums[band][0] += a * f64::from(t.months[m][i]);
             sums[band][1] += a;
+            wet[band] += a * f64::from(p.months[m][i]);
             extent[usize::from(lat < 0.0)] += a * f64::from(c.months[m][i]) / (4.0 * PI);
         }
+        rain.push(std::array::from_fn(|k| wet[k] / sums[k][1]));
         zonal.push(sums.map(|[s, w]| s / w));
         ice.push(extent);
     }
@@ -69,6 +78,7 @@ fn digest(model: &dyn Stepper) -> Digest {
         outgoing_w: year.outgoing_w,
         zonal,
         ice,
+        rain,
     }
 }
 
@@ -81,13 +91,15 @@ fn write(d: &Digest) -> String {
         "mean_c {:.6}\nabsorbed_w {:.6}\noutgoing_w {:.6}\n",
         d.mean_c, d.absorbed_w, d.outgoing_w
     );
-    for (m, (z, i)) in d.zonal.iter().zip(&d.ice).enumerate() {
+    for (m, ((z, i), r)) in d.zonal.iter().zip(&d.ice).zip(&d.rain).enumerate() {
         let z: Vec<String> = z.iter().map(|v| format!("{v:.4}")).collect();
+        let r: Vec<String> = r.iter().map(|v| format!("{v:.4}")).collect();
         s += &format!(
-            "zonal {m} {}\nice {m} {:.6} {:.6}\n",
+            "zonal {m} {}\nice {m} {:.6} {:.6}\nrain {m} {}\n",
             z.join(" "),
             i[0],
-            i[1]
+            i[1],
+            r.join(" ")
         );
     }
     s
@@ -100,6 +112,7 @@ fn parse(text: &str) -> Digest {
         outgoing_w: 0.0,
         zonal: Vec::new(),
         ice: Vec::new(),
+        rain: Vec::new(),
     };
     for line in text.lines() {
         let mut words = line.split_whitespace();
@@ -111,6 +124,7 @@ fn parse(text: &str) -> Digest {
             "outgoing_w" => d.outgoing_w = values[0],
             "zonal" => d.zonal.push(std::array::from_fn(|k| values[1 + k])),
             "ice" => d.ice.push([values[1], values[2]]),
+            "rain" => d.rain.push(std::array::from_fn(|k| values[1 + k])),
             _ => panic!("an unknown line: {line}"),
         }
     }
@@ -137,7 +151,13 @@ fn compare(n: usize, got: &Digest, cpu: &Digest) {
         }
     }
     let rms = (sq / count).sqrt();
-    eprintln!("n={n}: mean {mean:.4} K, energy {energy:.4} W/m², zonal RMS {rms:.4} K");
+    let rain = rms_of(&got.rain, &cpu.rain);
+    eprintln!(
+        "n={n}: mean {mean:.4} K, energy {energy:.4} W/m², zonal RMS {rms:.4} K, \
+         precipitation RMS {rain:.4} mm/day"
+    );
+    assert_eq!(cpu.rain.len(), 12, "n={n}: the precipitation of each month");
+    assert!(rain < ZONAL_RMS_MM, "n={n}: zonal precipitation RMS {rain}");
     assert!(mean < MEAN_K, "n={n}: global mean {mean}");
     assert!(energy < ENERGY_W, "n={n}: energy {energy}");
     assert!(rms < ZONAL_RMS_K, "n={n}: zonal RMS {rms}");
@@ -152,6 +172,16 @@ fn compare(n: usize, got: &Digest, cpu: &Digest) {
             );
         }
     }
+}
+
+/// The RMS difference of two lists of zonal means.
+fn rms_of(a: &[[f64; BANDS]], b: &[[f64; BANDS]]) -> f64 {
+    let sq: f64 = a
+        .iter()
+        .zip(b)
+        .flat_map(|(x, y)| x.iter().zip(y).map(|(x, y)| (x - y) * (x - y)))
+        .sum();
+    (sq / (a.len() * BANDS) as f64).sqrt()
 }
 
 fn year(model: &mut dyn Stepper) -> Digest {

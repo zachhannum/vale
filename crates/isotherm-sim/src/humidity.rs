@@ -1,0 +1,182 @@
+//! The transport of the humidity by the surface wind: a first-order upwind
+//! step in flux form, so the water of the air is conserved, and the
+//! divergence of the wind, which lifts the air at the top of the boundary
+//! layer.
+
+use isotherm_fields::Means;
+
+use crate::Setup;
+use crate::circulation::{east_north, last_month, partial_month};
+use crate::grid::{Grid, Vector, add, dot, scale};
+
+/// The most sub-steps of the advection of a step.
+pub const MAX_SUBSTEPS: usize = 64;
+/// The wind speed of the sub-steps before the first month ends, in m/s.
+const FIRST_WIND_M_S: f64 = 10.0;
+
+/// The f64 buffers of the transport for each cell.
+pub const F64_PER_CELL: usize = 6;
+
+/// The rates of the transport of the humidity of a step.
+pub struct Humidity {
+    /// The share of the water of each cell that leaves through each edge
+    /// in each second, in 1/s.
+    outflow: Vec<[f64; 4]>,
+    /// The divergence of the wind, in 1/s.
+    divergence: Vec<f64>,
+    /// The humidity before a sub-step.
+    old: Vec<f64>,
+    substeps: usize,
+}
+
+/// The speed of the wind `wind` through each edge of each cell, outward,
+/// in m/s: the mean of the wind of the two cells along the normal.
+fn edge_speed(grid: &Grid, wind: &[Vector], i: usize, k: usize) -> f64 {
+    let e = &grid.edges(i)[k];
+    dot(
+        scale(add(wind[i], wind[e.neighbor as usize]), 0.5),
+        e.normal,
+    )
+}
+
+/// The share of the water of cell `i` that leaves through its edge `k` in
+/// each second, in 1/s, with the outward speed `speed`, in m/s: the air of
+/// depth `H_t` above both cells crosses the edge.
+fn outflow_rate(grid: &Grid, setup: &Setup, i: usize, k: usize, speed: f64) -> f64 {
+    let p = &setup.params;
+    let mass = &setup.air_mass;
+    let e = &grid.edges(i)[k];
+    let over = mass[i].min(mass[e.neighbor as usize]) / mass[i];
+    let depth = p.transport_depth_m / p.humidity_depth_m;
+    depth * over * speed.max(0.0) * e.length / (grid.area(i) * setup.radius_m)
+}
+
+/// The sub-steps that keep the largest outflow of a cell in one sub-step
+/// at most all of its water, with the outward speed `speed(i, k)` of each
+/// edge.
+fn substeps_for(grid: &Grid, setup: &Setup, speed: impl Fn(usize, usize) -> f64) -> usize {
+    let mut worst: f64 = 0.0;
+    for i in 0..grid.len() {
+        let sum: f64 = (0..4)
+            .map(|k| outflow_rate(grid, setup, i, k, speed(i, k)))
+            .sum();
+        worst = worst.max(sum * setup.dt);
+    }
+    (worst.ceil() as usize).clamp(1, MAX_SUBSTEPS)
+}
+
+/// The wind vectors from the wind east and north of each cell.
+fn vectors(grid: &Grid, east: &[f64], north: &[f64]) -> Vec<Vector> {
+    (0..grid.len())
+        .map(|i| {
+            let (e, n) = east_north(grid.center(i));
+            add(scale(e, east[i]), scale(n, north[i]))
+        })
+        .collect()
+}
+
+/// The sub-steps of the advection of a run that starts, or that continues
+/// `means`: those of the mean wind of the last month, or before a month
+/// ends, those of a wind of the same speed through each edge, out of half
+/// of the edges.
+pub fn substeps(grid: &Grid, setup: &Setup, means: Option<&Means>) -> usize {
+    if let Some([_, east, north]) = means.and_then(last_month) {
+        let wind = vectors(grid, &east, &north);
+        return substeps_for(grid, setup, |i, k| edge_speed(grid, &wind, i, k));
+    }
+    // Out of half of the edges, at the full speed.
+    substeps_for(
+        grid,
+        setup,
+        |_, k| {
+            if k % 2 == 0 { FIRST_WIND_M_S } else { 0.0 }
+        },
+    )
+}
+
+impl Humidity {
+    /// The transport of a run that starts, or that continues `means`.
+    pub fn new(grid: &Grid, setup: &Setup, means: Option<&Means>) -> Humidity {
+        let n = grid.len();
+        Humidity {
+            outflow: vec![[0.0; 4]; n],
+            divergence: vec![0.0; n],
+            old: vec![0.0; n],
+            substeps: substeps(grid, setup, means),
+        }
+    }
+
+    fn set_substeps(&mut self, grid: &Grid, setup: &Setup, east: &[f64], north: &[f64]) {
+        let wind = vectors(grid, east, north);
+        self.substeps = substeps_for(grid, setup, |i, k| edge_speed(grid, &wind, i, k));
+    }
+
+    /// Sets the sub-steps from the mean wind of the month that the sums of
+    /// `means` hold, if they hold all of its steps.
+    pub fn month_end(&mut self, grid: &Grid, setup: &Setup, means: &Means) {
+        if let Some([_, east, north]) = partial_month(means) {
+            self.set_substeps(grid, setup, &east, &north);
+        }
+    }
+
+    /// Sets the rates of the outflow and the divergence from the wind of
+    /// the step. The outflow of a cell in a sub-step takes at most all of
+    /// its water.
+    pub fn prepare(&mut self, grid: &Grid, setup: &Setup, wind: &[Vector]) {
+        let h = setup.dt / self.substeps as f64;
+        for i in 0..grid.len() {
+            let scale = 1.0 / (grid.area(i) * setup.radius_m);
+            let mut divergence = 0.0;
+            let mut sum = 0.0;
+            for k in 0..4 {
+                let length = grid.edges(i)[k].length;
+                let speed = edge_speed(grid, wind, i, k);
+                divergence += speed * length * scale;
+                let rate = outflow_rate(grid, setup, i, k, speed);
+                self.outflow[i][k] = rate;
+                sum += rate;
+            }
+            self.divergence[i] = divergence;
+            if sum * h > 1.0 {
+                for r in &mut self.outflow[i] {
+                    *r /= sum * h;
+                }
+            }
+        }
+    }
+
+    /// Carries the humidity `q` with the wind of [`Humidity::prepare`] for
+    /// a step of `dt` seconds. `mass` is the share of the air of sea level
+    /// above each cell, which scales the column of the cell.
+    pub fn advect(&mut self, grid: &Grid, mass: &[f64], dt: f64, q: &mut [f64]) {
+        let h = dt / self.substeps as f64;
+        for _ in 0..self.substeps {
+            self.old.copy_from_slice(q);
+            for (i, q) in q.iter_mut().enumerate() {
+                let mut gain = 0.0;
+                let mut out = 0.0;
+                for (k, e) in grid.edges(i).iter().enumerate() {
+                    let j = e.neighbor as usize;
+                    out += self.outflow[i][k];
+                    gain += self.outflow[j][e.back as usize] * self.old[j] * grid.area(j) * mass[j];
+                }
+                *q = self.old[i] * (1.0 - h * out) + h * gain / (grid.area(i) * mass[i]);
+            }
+        }
+    }
+
+    /// The divergence of the wind of the step, in 1/s.
+    pub fn divergence(&self) -> &[f64] {
+        &self.divergence
+    }
+
+    /// The sub-steps of the advection of each step.
+    pub fn substeps(&self) -> usize {
+        self.substeps
+    }
+
+    pub fn heap_bytes(&self) -> u64 {
+        ((self.outflow.capacity() * 4 + self.divergence.capacity() + self.old.capacity()) * 8)
+            as u64
+    }
+}

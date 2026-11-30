@@ -111,27 +111,27 @@ The quality setting gives the number of cells on each face of the grid: 32 (Coar
 
 A year has 360 steps, and a month has 30 steps. The time step is the orbital period divided by 360, so a step of the Earth is about 1.01 days. The step is implicit, so it is stable at each grid size and on each orbit. The run has no speed setting. A worker thread runs the model, with the GPU step of `isotherm-gpu` or the CPU step of `isotherm-sim`. While a run is on, the worker steps with no wait for the UI, and it sends a report when each month ends. It reads a pause, a request for a copy of the state, and the end of the app between two steps. The UI takes the reports at each frame, so the rate of a run does not depend on the frame rate. A slow device thus takes longer but gets the same result.
 
-A multigrid solves the implicit step, so a solve takes about the same number of cycles at each grid size. The time of a step thus grows about 5 times for each doubling of the face size. This table gives the time of a model year of the Earth preset. The desktop has an AMD Ryzen 7 5800X and an NVIDIA GeForce GTX 1080. The times of the iPhone CPU are estimates from a step of about 2 ms at 32 on an iPhone Duo and from the ratios of the desktop times.
+A multigrid solves the implicit step, so a solve takes about the same number of cycles at each grid size. The sub-steps of the advection of the humidity grow with the face size, so the time of a step grows about 5 to 6 times for each doubling of the face size. This table gives the time of a model year of the Earth preset. The desktop has an AMD Ryzen 7 5800X and an NVIDIA GeForce GTX 1080. The times of the iPhone CPU are estimates: the desktop times times 0.37, the ratio of a step at 32 on an iPhone Duo to a step on the desktop.
 
 | Cells on each face | Desktop CPU | Desktop GPU | iPhone CPU |
 | --- | --- | --- | --- |
-| 32 | 1.9 s | 1.1 s | 0.7 s |
-| 64 | 13 s | 2.7 s | 3.4 s |
-| 128 | 40 s | 9.0 s | 18 s |
-| 256 | 267 s | 36 s | 101 s |
+| 32 | 2.4 s | 1.4 s | 0.9 s |
+| 64 | 12 s | 3.4 s | 4.6 s |
+| 128 | 73 s | 13 s | 27 s |
+| 256 | 445 s | 53 s | 165 s |
 
 The GPU step has a fixed time for each step, for its dispatches, and a time for each cell. Thus a large grid gains more from the GPU than a small grid, and on a slow GPU the CPU step is faster at a small grid.
 
 At the start, the app runs a few steps of the open world at 32 and measures the time of a step. The time of a year at a larger grid is that time times the ratio of the table for the desktop CPU. A second thread measures the GPU step at 32 and at 128, and fits a fixed time plus a time for each cell. At each grid, a run uses the GPU step if its time is less than the time of the CPU step and its memory fits. The quality setting offers a grid if a model year with the faster step takes at most 60 s on this device, and if its memory fits. Thus a fast device gets the larger grids, and the app needs no table of device models. The app does not use a software GPU. Before the GPU measurement ends, and on a device with no GPU, the app uses the CPU step.
 
-Each grid size has a fixed memory. A unit test counts the bytes that the model allocates at each grid size, and the table gives these counts, in MB of 2²⁰ bytes. The count includes the grid tables, the state, the coarse grids and the work buffers of the solver, the monthly and yearly means of the run and of its last 3 years, one copy of the state while the app saves it, and the tables of the values at the resolution of the terrain for the grid.
+Each grid size has a fixed memory. A unit test counts the bytes that the model allocates at each grid size, and the table gives these counts, in MB of 2²⁰ bytes. The count includes the grid tables, the state, the coarse grids and the work buffers of the solver, the monthly and yearly means of the run and of its last 3 years, one copy of the state while the app saves it, and the tables of the values at the resolution of the terrain for the grid. The copy shares the means of the last 3 years with the run. It holds its own means of the current year, and at most one year that the run replaces while the app saves the copy.
 
 | Cells on each face | Cells | Memory of a run on the CPU | Memory of a run on the GPU |
 | --- | --- | --- | --- |
-| 32 | 6,144 | 33.6 MB | 31.9 MB |
-| 64 | 24,576 | 134.4 MB | 127.3 MB |
-| 128 | 98,304 | 488.6 MB | 460.4 MB |
-| 256 | 393,216 | 1,905.2 MB | 1,792.9 MB |
+| 32 | 6,144 | 43.3 MB | 41.8 MB |
+| 64 | 24,576 | 172.8 MB | 166.9 MB |
+| 128 | 98,304 | 642.4 MB | 618.7 MB |
+| 256 | 393,216 | 2,520.2 MB | 2,425.9 MB |
 
 A run on the GPU keeps its state and the work buffers of the solve on the GPU. On iOS, the memory of the GPU counts against the memory of the app, so the table adds the buffers on the GPU to the main memory of the run. The peak of a run on the GPU is at its start, while it makes the tables of the grids and sends them to the GPU.
 
@@ -161,11 +161,12 @@ At the end of tier 1, the model gives monthly temperatures and ice cover.
 
 - Surface pressure and winds from a diagnostic model. The Hadley cell width scales with the rotation rate, as Held and Hou describe. The Coriolis force, surface friction, and land-sea heating contrasts give the trade winds, the westerlies, and monsoons.
 - A slow-rotator regime and a day-night regime for tidally locked worlds, chosen by the Rossby number (the ratio of inertia to the Coriolis force).
-- The GPU step gives the pressure and the winds at each step. The solve of the currents runs on the CPU at the end of each month, for both steps, and the GPU step carries the heat with the currents of the month.
+- The GPU step gives the pressure and the winds at each step. The solve of the currents runs on the CPU at the end of each month, for both steps, and the GPU step carries the heat with the currents of the month. Both steps carry the humidity with the wind of each step, in sub-steps that the mean wind of the month before sets.
 - Humidity carried by the winds, with evaporation from the sea and from wet soil.
 - Precipitation where the air saturates, with a stronger effect where the wind climbs a slope. This gives rain shadows.
 - Rain and snow split by temperature.
 - A soil water bucket, and runoff to the rivers of the flow network.
+- A vegetation cover in each land cell that follows its soil water and its temperature, and a canopy that hides the snow.
 - Wind-driven ocean currents from Ekman and Sverdrup theory, with stronger currents at the western edge of each basin. The currents carry heat.
 - Clouds as a function of humidity and lift, with an effect on albedo and on the infrared.
 
@@ -184,8 +185,8 @@ Each GPU step has a CPU reference version in `isotherm-sim`. A test runs both on
 
 The GPU step uses f32, and the CPU step uses f64. These tests compare them:
 
-- One step and one month of the Earth preset at 16 and 32 cells on each face, from the state in January after a year, with sea ice and snow. After one step, at least 99.5 % of the cells agree within 0.01 K in the temperature of the air and of the ground, within 1 mm plus 0.1 % in the thickness of the ice, and within 0.01 kg/m² plus 0.1 % in the snow. After one month, the monthly mean temperature of each cell agrees within 0.05 K, and the ice cover agrees within 0.01 on average and within 0.1 in each cell.
-- The first year of the Earth preset at each grid of the quality setting. The global mean temperature agrees within 0.02 K, the absorbed light and the outgoing infrared within 0.05 W/m², the zonal mean temperature of each month within an RMS of 0.1 K, and the ice extent of each hemisphere in each month within 2 %. A year on the CPU at 256 takes minutes, so the test compares with a stored digest of the CPU year. A fast test makes sure that the digest at 32 matches the CPU model.
+- One step and one month of the Earth preset at 16 and 32 cells on each face, from the state in January after a year, with sea ice and snow. After one step, at least 99.5 % of the cells agree within 0.01 K in the temperature of the air and of the ground, within 1 mm plus 0.1 % in the thickness of the ice, within 0.01 kg/m² plus 0.1 % in the snow, within 10⁻⁵ kg/kg plus 0.5 % in the humidity, within 0.1 kg/m² plus 0.1 % in the soil water, and within 0.1 mm/day plus 2 % in the precipitation. The cloud cover agrees within 0.02 on average. After one month, the monthly mean temperature of each cell agrees within 0.05 K, and the ice cover agrees within 0.01 on average and within 0.1 in each cell.
+- The first year of the Earth preset at each grid of the quality setting. The global mean temperature agrees within 0.02 K, the absorbed light and the outgoing infrared within 0.05 W/m², the zonal mean temperature of each month within an RMS of 0.1 K, the ice extent of each hemisphere in each month within 2 %, and the zonal mean precipitation of each month within an RMS of 0.05 mm/day. A year on the CPU at 256 takes minutes, so the test compares with a stored digest of the CPU year. A fast test makes sure that the digest at 32 matches the CPU model.
 
 On Lavapipe and on a GTX 1080, the differences are about 100 times smaller than these tolerances.
 
@@ -284,7 +285,7 @@ A world opens in one workspace. The canvas is the globe or the flat map. The inp
 
 The globe and the month bar are at the center of the window. They do not move when the dock or a section card opens or closes, and the dock can cover the edge of the globe.
 
-The view button opens the view popover: Globe or Flat, the projection, the switch "Terrain detail", and the switches of the overlays Contours, Coastline, and Graticule. The Layers panel has the layers and the switches of the overlays Wind and Currents. The Wind overlay draws arrows of the surface wind over any layer, and the Currents overlay draws arrows of the surface currents over the sea. The Panels button opens the Panels menu of Vale, with the tiles Legend, Layers, Point, and Run, "Close all", and "Reset layout".
+The view button opens the view popover: Globe or Flat, the projection, the switch "Terrain detail", and the switches of the overlays Contours, Coastline, and Graticule. The Layers panel has the layers and the switches of the overlays Wind, Currents, and Rivers. The Wind overlay draws arrows of the surface wind over any layer, and the Currents overlay draws arrows of the surface currents over the sea. The Rivers overlay draws the rivers of the chosen month, or of the annual mean, in blue. A worker sends the runoff down the flow network of the terrain, and the overlay draws each river with at least 300 m³/s. The width of a river is `0.75 √(Q / 1000 m³/s)` points, from 0.6 to 5 points, because the width of a channel grows with the square root of its discharge `Q` (Leopold and Maddock 1953). The Panels button opens the Panels menu of Vale, with the tiles Legend, Layers, Point, and Run, "Close all", and "Reset layout".
 
 The UI has short labels, values with units, and icons. A label shows only where an icon or a value alone is not clear. The cards and the panels have no hints.
 
@@ -312,12 +313,14 @@ A tap on a cell of the rail opens the card of its section at the right of the ra
 
 A tap on a tile applies the preset. A preset changes the star, the orbit, the rotation, and the air. It does not change the terrain or the sea level. A preset is one undo step.
 
-| Preset | Star | Distance | Eccentricity | Rotation | Tilt | Pressure | CO2 | CH4 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Earth-like | G: 5,772 K, 1 L☉, 1 M☉ | 1 AU | 0.0167 | 23.93 h | 23.44° | 1,013 hPa | 280 ppm | 0.722 ppm |
-| Cold | G | 1.10 AU | 0.0167 | 23.93 h | 23.44° | 1,013 hPa | 180 ppm | 0.35 ppm |
-| Hot house | G | 0.95 AU | 0.0167 | 23.93 h | 23.44° | 1,013 hPa | 2,000 ppm | 1.8 ppm |
-| Tidally locked | M: 3,200 K, 0.01 L☉, 0.3 M☉ | 0.10 AU | 0 | Tidally locked | 0° | 1,013 hPa | 280 ppm | 0.722 ppm |
+| Preset | Star | Distance | Eccentricity | Rotation | Tilt | Pressure | CO2 | CH4 | Humidity |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Earth-like | G: 5,772 K, 1 L☉, 1 M☉ | 1 AU | 0.0167 | 23.93 h | 23.44° | 1,013 hPa | 280 ppm | 0.722 ppm | Earth-like |
+| Cold | G | 1.10 AU | 0.0167 | 23.93 h | 23.44° | 1,013 hPa | 180 ppm | 0.35 ppm | Earth-like |
+| Hot house | G | 0.95 AU | 0.0167 | 23.93 h | 23.44° | 1,013 hPa | 2,000 ppm | 1.8 ppm | Earth-like |
+| Tidally locked | M: 3,200 K, 0.01 L☉, 0.3 M☉ | 0.10 AU | 0 | Tidally locked | 0° | 1,013 hPa | 280 ppm | 0.722 ppm | Earth-like |
+| Arid | G | 0.98 AU | 0.0167 | 23.93 h | 23.44° | 1,013 hPa | 280 ppm | 0.722 ppm | Drier |
+| Humid | G | 1 AU | 0.0167 | 23.93 h | 23.44° | 1,013 hPa | 560 ppm | 1.8 ppm | Wetter |
 
 Each preset has the perihelion of the Earth, 282.9°. The Earth values of the ticks are the values of Earth-like. The tile of the matching preset has a highlight. When two presets match, the tile that you tapped last has it, or else the first tile.
 
@@ -348,7 +351,17 @@ Restart discards the run and starts again from year 0. The Run panel holds the q
 ### Climate panels
 
 - Legend: the layer on the globe, the month, and the ramp with its unit, or the classes with their share of the land.
-- Layers: the outputs in groups, with one choice, and the overlays as switches. The groups are Climate, Atmosphere, Oceans, and Surface. A highlight marks the layer on the globe. A layer of the sea shows the land in gray. The app hides an output that the model of the build cannot make.
+- Layers: the outputs in groups, with one choice, and the overlays as switches. A highlight marks the layer on the globe. A layer of the sea shows the land in gray, and a layer of the land shows the sea in gray. The app hides an output that the model of the build cannot make.
+
+| Group | Layers |
+| --- | --- |
+| Climate | Temperature, Precipitation, Snow, Aridity |
+| Atmosphere | Pressure, Wind speed, Humidity, Dew point, Wet-bulb temperature, Cloud cover |
+| Oceans | Current speed, Sea surface temperature |
+| Life | Vegetation, Soil water |
+| Surface | Terrain, Ice and snow |
+
+Snow is the snowfall as water, in mm/day. Humidity is the relative humidity. The app derives Humidity, Dew point, Wet-bulb temperature, and Aridity from the outputs, as `docs/isotherm/SCIENCE.md` gives under "Derived values". The annual map of a value of the air is the mean of its twelve monthly values. Aridity is the precipitation over the potential evapotranspiration, of the year on the annual map and of the month on a monthly map. A place with no evapotranspiration is humid. Only the temperature and the ice cover have values at the resolution of the terrain. The other layers show the values of the cells, and a layer of the sea or of the land blends the cells to the coast of the terrain.
 - Point: a tap on the globe places the point marker. The panel shows the coordinates, the height, the climate class, and a climograph of the monthly temperature and precipitation. On the desktop, the status bar also shows the value under the pointer.
 
 ### Terrain and world file

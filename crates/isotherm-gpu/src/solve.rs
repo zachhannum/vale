@@ -415,6 +415,11 @@ impl GpuSolver {
     /// Encodes a solve from `x = 0`, with the rows of the finest grid and
     /// the coefficients of the hemispheres in their buffers.
     pub fn encode(&self, pass: &mut wgpu::ComputePass) {
+        self.encode_in(pass, CYCLES);
+    }
+
+    /// Encodes a solve from `x = 0` in at most `cycles` V-cycles.
+    pub fn encode_in(&self, pass: &mut wgpu::ComputePass, cycles: u32) {
         let p = &self.pipelines;
         pass.set_pipeline(&p.reset);
         pass.set_bind_group(0, &self.reset, &[]);
@@ -431,7 +436,7 @@ impl GpuSolver {
             );
             pass.dispatch_workgroups(self.levels[k + 1].count.div_ceil(GROUP), 1, 1);
         }
-        for _ in 0..CYCLES {
+        for _ in 0..cycles.min(CYCLES) {
             self.encode_check(pass);
             self.encode_cycle(pass, 0);
         }

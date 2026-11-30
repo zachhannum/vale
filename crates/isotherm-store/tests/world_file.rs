@@ -4,7 +4,7 @@ use isotherm_sim::RunEnd;
 use isotherm_store::{
     FORMAT_VERSION, Restored, RunStatus, StoreError, Summary, Thumbnail, WorldFile, summary,
 };
-use isotherm_world::{Heightmap, Moon, Planet, Terrain, World};
+use isotherm_world::{Heightmap, Humidity, Moon, Planet, Terrain, World};
 use rusqlite::Connection;
 
 const TILE: usize = 4;
@@ -188,6 +188,41 @@ fn save_planet_then_undo() {
 }
 
 #[test]
+fn the_humidity_round_trips_with_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut file = WorldFile::create(path(&dir), &world(), "").unwrap();
+    for humidity in [Humidity::Drier, Humidity::Wetter, Humidity::EarthLike] {
+        let mut wet = planet();
+        wet.atmosphere.humidity = humidity;
+        file.save_planet(&wet).unwrap();
+        assert_eq!(reopen(&path(&dir)).1.planet, wet);
+    }
+    let Some(Restored::Planet(old)) = file.undo().unwrap() else {
+        panic!("a planet");
+    };
+    assert_eq!(old.atmosphere.humidity, Humidity::Wetter);
+}
+
+#[test]
+fn a_version_4_file_opens_with_the_earth_like_humidity() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut file = WorldFile::create(path(&dir), &world(), "").unwrap();
+    let mut dry = planet();
+    dry.atmosphere.humidity = Humidity::Drier;
+    file.save_planet(&dry).unwrap();
+    drop(file);
+    make_v4(&path(&dir));
+
+    let (mut file, opened) = reopen(&path(&dir));
+    assert_eq!(opened.planet, planet());
+    assert_eq!(file_version(&path(&dir)), FORMAT_VERSION.to_string());
+    let Some(Restored::Planet(old)) = file.undo().unwrap() else {
+        panic!("a planet");
+    };
+    assert_eq!(old, planet());
+}
+
+#[test]
 fn the_undo_log_keeps_at_most_the_step_limit() {
     let dir = tempfile::tempdir().unwrap();
     let mut file = WorldFile::create(path(&dir), &world(), "").unwrap();
@@ -315,9 +350,37 @@ fn thumbnail() -> Thumbnail {
     }
 }
 
+/// Makes the world file at `path` a file of format version 4, as the app
+/// of that version wrote it, with no humidity.
+fn make_v4(path: &Path) {
+    let conn = Connection::open(path).unwrap();
+    conn.execute_batch(
+        "ALTER TABLE isotherm_planet DROP COLUMN humidity;
+         UPDATE isotherm_meta SET value = '4' WHERE key = 'format_version';",
+    )
+    .unwrap();
+    let blobs: Vec<(i64, Vec<u8>)> = conn
+        .prepare("SELECT id, planet FROM isotherm_undo WHERE planet IS NOT NULL")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    for (id, mut blob) in blobs {
+        // The humidity is the 14th number.
+        blob.drain(13 * 8..14 * 8);
+        conn.execute(
+            "UPDATE isotherm_undo SET planet = ?1 WHERE id = ?2",
+            rusqlite::params![blob, id],
+        )
+        .unwrap();
+    }
+}
+
 /// Makes the world file at `path` a file of format version 3, as the app
 /// of that version wrote it, with no run.
 fn make_v3(path: &Path) {
+    make_v4(path);
     Connection::open(path)
         .unwrap()
         .execute_batch(
