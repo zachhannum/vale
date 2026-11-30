@@ -16,6 +16,7 @@ pub mod rivers;
 pub mod run;
 pub mod settings;
 pub mod thumbnail;
+pub mod warm;
 pub mod worlds;
 
 use eframe::egui;

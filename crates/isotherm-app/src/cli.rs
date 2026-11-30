@@ -90,8 +90,7 @@ pub struct Args {
     /// The cells on each face of the grid of `--run-years`.
     #[arg(long, value_name = "N", default_value_t = 32, value_parser = parse_grid)]
     pub grid: usize,
-    /// The hardware that runs the steps of `--run-years`. The run of
-    /// `--score-observations` always runs on the CPU.
+    /// The hardware that runs the steps of `--run-years`.
     #[arg(long, value_enum, default_value_t)]
     pub engine: EngineArg,
     /// Print the checks of the run of `--run-years` against observations,
@@ -99,6 +98,12 @@ pub struct Args {
     /// value. Only the Earth preset on its grid has observations.
     #[arg(long, requires = "run_years")]
     pub score_observations: bool,
+    /// Start the run of `--run-years` from the last state of a run of the
+    /// same world at the same grid, of any version of the model, and save
+    /// its last state for the next run. The states are in
+    /// target/isotherm/warm, or in ISOTHERM_WARM_DIR.
+    #[arg(long, requires = "run_years")]
+    pub warm_start: bool,
 }
 
 /// A preset world.
@@ -322,6 +327,25 @@ mod tests {
                 Args::try_parse_from(std::iter::once("isotherm-app").chain(bad.iter().copied()));
             assert!(parse.is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn the_warm_start_parses() {
+        let args = Args::try_parse_from([
+            "isotherm-app",
+            "--preset",
+            "earth",
+            "--run-years",
+            "5",
+            "--score-observations",
+            "--engine",
+            "gpu",
+            "--warm-start",
+        ])
+        .unwrap();
+        assert!(args.warm_start);
+        assert!(!Args::none().warm_start);
+        assert!(Args::try_parse_from(["isotherm-app", "--warm-start"]).is_err());
     }
 
     #[test]

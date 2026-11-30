@@ -8,13 +8,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(years) = args.run_years {
         let mut ran = IsothermApp::from_args(&args, None)?;
         let gpu = match args.engine {
-            EngineArg::Gpu if !args.score_observations => Some(
+            EngineArg::Gpu => Some(
                 isotherm_gpu::Gpu::new(true)
                     .ok_or("The system has no GPU adapter for the model.")?,
             ),
-            _ => None,
+            EngineArg::Cpu => None,
         };
-        println!("{}", ran.run_years_on(years, args.grid, gpu.as_ref())?);
+        let warm = args
+            .warm_start
+            .then(|| isotherm_app::warm::path(&isotherm_app::warm::dir(), &ran.doc, args.grid));
+        let text = ran.run_years_on(years, args.grid, gpu.as_ref(), warm.as_deref())?;
+        println!("{text}");
         if args.score_observations {
             let (report, failures) = ran.score_observations()?;
             println!("{report}");
