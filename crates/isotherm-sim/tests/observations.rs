@@ -27,6 +27,7 @@ fn no_check_of_the_earth_preset_gets_worse() {
     let run = RunMeans {
         grid: model.grid(),
         land: model.land(),
+        height_m: &model.setup().height_m,
         fields: model
             .means()
             .outputs()

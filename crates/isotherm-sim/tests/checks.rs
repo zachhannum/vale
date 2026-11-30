@@ -5,7 +5,7 @@ use isotherm_fields::{Field, Output};
 use isotherm_sim::Grid;
 use isotherm_sim::observations::{
     Check, Goal, Kind, REGIONS, Reference, ReferenceField, RunMeans, SOIL_FIELD_CAPACITY, checks,
-    koppen, koppen_report, report,
+    diagnose, diagnose_report, koppen, koppen_report, report, write_cells, write_grid,
 };
 
 const N: usize = 16;
@@ -259,23 +259,36 @@ fn observed(reference: &Reference, o: Output, i: usize, m: usize) -> f64 {
     }
 }
 
-fn score(
+/// Calls `f` with the run of `fields`.
+fn with_run<T>(
     reference: &Reference,
     fields: &[(Output, Field)],
-) -> (Vec<Check>, isotherm_sim::observations::KoppenScore) {
+    f: impl FnOnce(&RunMeans) -> T,
+) -> T {
     let grid = Grid::new(N);
     let land: Vec<bool> = reference.kind.iter().map(|&k| k == Kind::Land).collect();
+    let height = vec![100.0; grid.len()];
     let run = RunMeans {
         grid: &grid,
         land: &land,
+        height_m: &height,
         fields: fields.iter().map(|(o, f)| (*o, f)).collect(),
         radius_m: 6.371e6,
         fine: None,
     };
-    let checks = checks(&run, reference).unwrap();
-    let koppen = koppen(&run, reference).unwrap();
-    eprintln!("{}\n{}", report(&checks, &[]), koppen_report(&koppen));
-    (checks, koppen)
+    f(&run)
+}
+
+fn score(
+    reference: &Reference,
+    fields: &[(Output, Field)],
+) -> (Vec<Check>, isotherm_sim::observations::KoppenScore) {
+    with_run(reference, fields, |run| {
+        let checks = checks(run, reference).unwrap();
+        let koppen = koppen(run, reference).unwrap();
+        eprintln!("{}\n{}", report(&checks, &[]), koppen_report(&koppen));
+        (checks, koppen)
+    })
 }
 
 fn value(checks: &[Check], key: &str) -> f64 {
@@ -487,4 +500,106 @@ fn the_goals_of_the_new_checks_follow_the_design() {
             higher_better: true
         }
     );
+}
+
+/// The first land cell of the made-up reference in the Sahara.
+fn sahara_cell(reference: &Reference) -> usize {
+    (0..reference.kind.len())
+        .find(|&i| {
+            let (lat, lon) = reference.centers[i];
+            reference.kind[i] == Kind::Land && REGIONS[0].2.contains(lat, lon)
+        })
+        .unwrap()
+}
+
+#[test]
+fn the_diagnosis_shows_a_seasonal_bias_in_each_region() {
+    let reference = reference();
+    let hot = sahara_cell(&reference);
+    let season = |m: usize| -(std::f64::consts::TAU * m as f64 / 12.0).cos();
+    let fields = run_fields(&reference, |o, i, m| {
+        let obs = observed(&reference, o, i, m);
+        match o {
+            Output::Temperature if i == hot => obs + 12.0,
+            Output::Temperature => obs + 2.0 + season(m),
+            _ => obs,
+        }
+    });
+    let outputs = with_run(&reference, &fields, |run| {
+        diagnose(run, &reference).unwrap()
+    });
+    eprintln!("{}", diagnose_report(&outputs));
+    let t = outputs.iter().find(|d| d.key == "temperature").unwrap();
+    assert!(t.note.is_none());
+    let djf = 2.0 + (season(11) + season(0) + season(1)) / 3.0;
+    for r in t.regions.iter().filter(|r| r.region != "Sahara") {
+        assert!(r.cells > 0);
+        assert!((r.djf[0] - djf).abs() < 1e-3, "{}: {:?}", r.region, r.djf);
+        assert!((r.jja[0] - (4.0 - djf)).abs() < 1e-3, "{}", r.region);
+        assert!((r.year[0] - 2.0).abs() < 1e-3, "{}", r.region);
+        assert!(
+            (r.rms - 4.5_f64.sqrt()).abs() < 1e-3,
+            "{}: {}",
+            r.region,
+            r.rms
+        );
+    }
+    assert!(t.regions.iter().any(|r| r.region == "Sahara"));
+    assert!(t.regions.iter().any(|r| r.region == "North Atlantic"));
+    // The hot cell comes first, then cells with the same error.
+    assert_eq!(t.worst[0].index, hot);
+    assert!((t.worst[0].rms - 12.0).abs() < 1e-3);
+    assert!((t.worst[1].rms - 4.5_f64.sqrt()).abs() < 1e-3);
+    assert_eq!(t.worst.len(), 10);
+    // A vector output has two components, and the current is yearly.
+    let current = outputs.iter().find(|d| d.key == "current").unwrap();
+    assert!(current.vector && !current.monthly);
+    assert!(
+        current
+            .regions
+            .iter()
+            .all(|r| r.djf[0].is_nan() && r.year.len() == 2)
+    );
+}
+
+#[test]
+fn the_files_of_the_cells_hold_each_compared_cell() {
+    let reference = reference();
+    let fields = run_fields(&reference, |o, i, m| observed(&reference, o, i, m));
+    let dir = std::env::temp_dir().join(format!("isotherm-checks-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let written = with_run(&reference, &fields, |run| {
+        let mut w = write_cells(&dir, run, &reference).unwrap();
+        w.extend(write_grid(&dir, run, &reference).unwrap());
+        w
+    });
+    assert!(written.iter().all(|p| p.exists()));
+    let text = std::fs::read_to_string(dir.join("compare-temperature.tsv")).unwrap();
+    let mut lines = text.lines();
+    let head: Vec<&str> = lines.next().unwrap().split('\t').collect();
+    assert_eq!(
+        head[..6],
+        ["cell", "lat", "lon", "kind", "height_m", "model_jan"]
+    );
+    assert_eq!(head.len(), 5 + 24);
+    assert_eq!(*head.last().unwrap(), "obs_dec");
+    let i = sahara_cell(&reference);
+    let row = lines
+        .find(|l| l.starts_with(&format!("{i}\t")))
+        .unwrap()
+        .split('\t')
+        .collect::<Vec<_>>();
+    assert_eq!(row.len(), head.len());
+    assert_eq!(row[3], "land");
+    assert_eq!(row[4], "100.000");
+    assert_eq!(row[5], row[17], "the model equals the observation");
+    let current = std::fs::read_to_string(dir.join("compare-current.tsv")).unwrap();
+    assert!(current.starts_with(
+        "cell\tlat\tlon\tkind\theight_m\tmodel_east_year\tmodel_north_year\tobs_east_year\tobs_north_year\n"
+    ));
+    let model = std::fs::read_to_string(dir.join("model-temperature.tsv")).unwrap();
+    assert_eq!(model.lines().count(), 1 + reference.kind.len());
+    assert!(dir.join("classes.tsv").exists());
+    assert!(dir.join("reference-cells.tsv").exists());
+    let _ = std::fs::remove_dir_all(&dir);
 }

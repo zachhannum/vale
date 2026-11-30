@@ -13,11 +13,16 @@ use isotherm_fields::{Field, Output, Period};
 use crate::{Fine, Grid};
 
 mod checks;
+mod diagnose;
 mod koppen;
 mod reference;
 pub mod stats;
 
-pub use checks::{BASINS, LatLonBox, REGIONS, SOIL_FIELD_CAPACITY, checks};
+pub use checks::{BASINS, LatLonBox, PAIRS, Pair, REGIONS, SOIL_FIELD_CAPACITY, checks};
+pub use diagnose::{
+    DIAGNOSIS_REGIONS, OutputDiagnosis, Region, RegionStats, WORST_CELLS, WorstCell, diagnose,
+    diagnose_report, write_cells, write_grid,
+};
 pub use koppen::{KoppenScore, koppen, koppen_report};
 pub use reference::{
     CellReference, Kind, MAGIC, PointReference, Reference, ReferenceField, parse_points,
@@ -43,6 +48,8 @@ pub struct RunMeans<'a> {
     pub grid: &'a Grid,
     /// True for each cell that is land in the model.
     pub land: &'a [bool],
+    /// The mean height of the land of each cell in the model, in m.
+    pub height_m: &'a [f64],
     /// The output fields of the run.
     pub fields: Vec<(Output, &'a Field)>,
     /// The radius of the planet, in m.
@@ -299,6 +306,25 @@ pub fn report(checks: &[Check], last: &[(String, f64)]) -> String {
         }
     }
     lines.join("\n")
+}
+
+/// The checks as a table of tab-separated values, with a header row.
+pub fn checks_tsv(checks: &[Check], last: &[(String, f64)]) -> String {
+    let mut text = "key\tname\tvalue\tunit\tgoal\tphase\tlast\n".to_owned();
+    let num = |v: Option<f64>| v.map_or("nan".to_owned(), |v| format!("{v:.3}"));
+    for c in checks {
+        text += &format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            c.key,
+            c.name,
+            num(c.value),
+            c.unit,
+            target_text(c),
+            c.phase,
+            num(last_of(last, c.key))
+        );
+    }
+    text
 }
 
 #[cfg(test)]

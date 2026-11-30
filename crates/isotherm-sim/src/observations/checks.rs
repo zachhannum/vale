@@ -142,19 +142,19 @@ pub const BASINS: [(&str, &str, LatLonBox, LatLonBox); 5] = [
 ];
 
 /// The cells of a run and of its reference.
-struct Cells<'a> {
-    run: &'a RunMeans<'a>,
-    reference: &'a Reference,
-    lat: Vec<f64>,
-    lon: Vec<f64>,
-    area: Vec<f64>,
+pub(super) struct Cells<'a> {
+    pub(super) run: &'a RunMeans<'a>,
+    pub(super) reference: &'a Reference,
+    pub(super) lat: Vec<f64>,
+    pub(super) lon: Vec<f64>,
+    pub(super) area: Vec<f64>,
     /// Land in the model and in the observations, without Antarctica.
-    land: Vec<bool>,
+    pub(super) land: Vec<bool>,
     /// Sea in the model and in the observations.
-    sea: Vec<bool>,
+    pub(super) sea: Vec<bool>,
 }
 
-type Plane = Vec<f64>;
+pub(super) type Plane = Vec<f64>;
 
 fn wide(v: &[f32]) -> Plane {
     v.iter().map(|&x| f64::from(x)).collect()
@@ -169,6 +169,44 @@ fn year_of(m: &[Plane; 12]) -> Plane {
     (0..m[0].len())
         .map(|i| (0..12).map(|k| m[k][i]).sum::<f64>() / 12.0)
         .collect()
+}
+
+impl<'a> Cells<'a> {
+    pub(super) fn new(
+        run: &'a RunMeans<'a>,
+        reference: &'a Reference,
+    ) -> Result<Cells<'a>, String> {
+        let grid = run.grid;
+        if grid.n() != reference.face_size {
+            return Err(format!(
+                "the observations are on a grid of {}, and the run is on a grid of {}",
+                reference.face_size,
+                grid.n()
+            ));
+        }
+        let n = grid.len();
+        let (lat, lon): (Vec<f64>, Vec<f64>) = (0..n)
+            .map(|i| {
+                let (a, b) = grid.lat_lon(i);
+                (a.to_degrees(), b.to_degrees())
+            })
+            .unzip();
+        let land = (0..n)
+            .map(|i| run.land[i] && reference.kind[i] == Kind::Land && lat[i] > ANTARCTICA_DEG)
+            .collect();
+        let sea = (0..n)
+            .map(|i| !run.land[i] && reference.kind[i] == Kind::Sea)
+            .collect();
+        Ok(Cells {
+            run,
+            reference,
+            lat,
+            lon,
+            area: grid.areas().to_vec(),
+            land,
+            sea,
+        })
+    }
 }
 
 impl Cells<'_> {
@@ -206,17 +244,27 @@ impl Cells<'_> {
             .ok_or_else(|| format!("the reference has no {key}"))
     }
 
-    /// The RMS over the cells and the months of `error(month, cell)`.
-    fn cell_rms(&self, w: &[f64], error: impl Fn(usize, usize) -> f64) -> Result<f64, String> {
-        let mut weights = Vec::with_capacity(12 * w.len());
-        let mut errors = Vec::with_capacity(12 * w.len());
-        for m in 0..12 {
+    /// The RMS over the cells and the periods of `error(period, cell)`.
+    fn cell_rms(
+        &self,
+        w: &[f64],
+        periods: usize,
+        error: impl Fn(usize, usize) -> f64,
+    ) -> Result<f64, String> {
+        let mut weights = Vec::with_capacity(periods * w.len());
+        let mut errors = Vec::with_capacity(periods * w.len());
+        for m in 0..periods {
             for (i, &wi) in w.iter().enumerate() {
                 weights.push(wi);
                 errors.push(error(m, i));
             }
         }
         rms(&weights, &errors).ok_or_else(no_cells)
+    }
+
+    /// The RMS error of `pair` over the cells of `mask`.
+    fn pair_rms(&self, pair: &Pair, mask: &[bool]) -> Result<f64, String> {
+        self.cell_rms(&self.weights(mask), pair.periods(), |k, i| pair.error(k, i))
     }
 
     fn zonal(&self, w: &[f64], values: &[f64], band: f64) -> Vec<stats::Band> {
@@ -226,45 +274,230 @@ impl Cells<'_> {
     fn fine_band(&self) -> f64 {
         FINE_BAND_DEG.max(90.0 / self.run.grid.n() as f64)
     }
+
+    /// The cells that the checks of `pair` compare.
+    pub(super) fn compared(&self, pair: &Pair) -> Vec<bool> {
+        (0..self.area.len())
+            .map(|i| (pair.land && self.land[i]) || (pair.sea && self.sea[i]))
+            .collect()
+    }
 }
 
 fn no_cells() -> String {
     "no cells".to_owned()
 }
 
+/// The model and the observed values of one output, as the checks of each
+/// cell compare them.
+pub struct Pair {
+    pub key: &'static str,
+    pub name: &'static str,
+    pub unit: &'static str,
+    /// The model value of each component (one, or east and north), of each
+    /// period (twelve months, or the year), of each cell.
+    pub model: Vec<Vec<Plane>>,
+    /// The observed values, in the same order. NaN where there is none.
+    pub obs: Vec<Vec<Plane>>,
+    /// True if the checks compare the land cells.
+    pub land: bool,
+    /// True if the checks compare the sea cells.
+    pub sea: bool,
+}
+
+impl Pair {
+    /// 12 for monthly values, 1 for yearly values.
+    pub fn periods(&self) -> usize {
+        self.model[0].len()
+    }
+
+    pub fn vector(&self) -> bool {
+        self.model.len() == 2
+    }
+
+    /// The model minus the observation of one component.
+    pub fn diff(&self, component: usize, period: usize, cell: usize) -> f64 {
+        self.model[component][period][cell] - self.obs[component][period][cell]
+    }
+
+    /// The error of a cell in a period: the difference of a scalar, or the
+    /// length of the difference of a vector.
+    pub fn error(&self, period: usize, cell: usize) -> f64 {
+        if self.vector() {
+            self.diff(0, period, cell).hypot(self.diff(1, period, cell))
+        } else {
+            self.diff(0, period, cell)
+        }
+    }
+}
+
+/// The keys of the pairs of [`pair`], in the order of the report.
+pub const PAIRS: [&str; 11] = [
+    "temperature",
+    "precipitation",
+    "pressure",
+    "wind",
+    "cloud_cover",
+    "sea_surface_temperature",
+    "dew_point",
+    "snowfall",
+    "soil_water",
+    "runoff",
+    "current",
+];
+
+/// The model and the observed values of the output `key` of [`PAIRS`].
+pub(super) fn pair(c: &Cells, key: &str) -> Result<Pair, String> {
+    let months = |p: [Plane; 12]| Vec::from(p);
+    let scalar = |key, name, unit, output, obs: &str, scale: f64, sea: bool| {
+        let mut o = c.obs(obs)?;
+        if scale != 1.0 {
+            for v in o.iter_mut().flatten() {
+                *v *= scale;
+            }
+        }
+        Ok(Pair {
+            key,
+            name,
+            unit,
+            model: vec![months(c.model(output)?)],
+            obs: vec![months(o)],
+            land: true,
+            sea,
+        })
+    };
+    let soil = crate::Params::earth().field_capacity_kg / SOIL_FIELD_CAPACITY;
+    match key {
+        "temperature" => scalar(
+            "temperature",
+            "Temperature",
+            "°C",
+            Output::Temperature,
+            "temperature",
+            1.0,
+            true,
+        ),
+        "precipitation" => scalar(
+            "precipitation",
+            "Precipitation",
+            "mm/day",
+            Output::Precipitation,
+            "precipitation",
+            1.0,
+            true,
+        ),
+        "pressure" => scalar(
+            "pressure",
+            "Sea-level pressure",
+            "hPa",
+            Output::Pressure,
+            "pressure",
+            1.0,
+            true,
+        ),
+        "cloud_cover" => scalar(
+            "cloud_cover",
+            "Cloud cover",
+            "1",
+            Output::CloudCover,
+            "cloud_cover",
+            1.0,
+            true,
+        ),
+        "sea_surface_temperature" => {
+            let mut p = scalar(
+                "sea_surface_temperature",
+                "Sea surface temperature",
+                "°C",
+                Output::SeaSurfaceTemperature,
+                "sea_surface_temperature",
+                1.0,
+                true,
+            )?;
+            p.land = false;
+            Ok(p)
+        }
+        "snowfall" => scalar(
+            "snowfall",
+            "Snowfall",
+            "mm/day",
+            Output::Snowfall,
+            "snowfall",
+            1.0,
+            true,
+        ),
+        "soil_water" => scalar(
+            "soil_water",
+            "Soil water, approximate",
+            "kg/m²",
+            Output::SoilWater,
+            "soil_water",
+            soil,
+            false,
+        ),
+        "runoff" => scalar(
+            "runoff",
+            "Runoff, approximate",
+            "mm/day",
+            Output::Runoff,
+            "runoff",
+            1.0,
+            false,
+        ),
+        "dew_point" => {
+            let (q, p) = (c.model(Output::Humidity)?, c.model(Output::Pressure)?);
+            let model: Vec<Plane> = (0..12)
+                .map(|k| {
+                    q[k].iter()
+                        .zip(&p[k])
+                        .map(|(&q, &p)| crate::derived::dew_point_c(q, p * 100.0))
+                        .collect()
+                })
+                .collect();
+            Ok(Pair {
+                key: "dew_point",
+                name: "Dew point",
+                unit: "°C",
+                model: vec![model],
+                obs: vec![months(c.obs("dew_point")?)],
+                land: true,
+                sea: true,
+            })
+        }
+        "wind" => Ok(Pair {
+            key: "wind",
+            name: "Wind vector",
+            unit: "m/s",
+            model: vec![
+                months(c.model(Output::WindEast)?),
+                months(c.model(Output::WindNorth)?),
+            ],
+            obs: vec![months(c.obs("wind_east")?), months(c.obs("wind_north")?)],
+            land: true,
+            sea: true,
+        }),
+        "current" => Ok(Pair {
+            key: "current",
+            name: "Yearly surface current",
+            unit: "m/s",
+            model: vec![
+                vec![c.model_year(Output::CurrentEast)?],
+                vec![c.model_year(Output::CurrentNorth)?],
+            ],
+            obs: vec![
+                vec![c.obs_year("current_east")?],
+                vec![c.obs_year("current_north")?],
+            ],
+            land: false,
+            sea: true,
+        }),
+        _ => Err(format!("no pair {key}")),
+    }
+}
+
 /// The checks of a run of the Earth preset against observations. A check
 /// that the run or the reference cannot give has no value and a note.
 pub fn checks(run: &RunMeans, reference: &Reference) -> Result<Vec<Check>, String> {
-    let grid = run.grid;
-    if grid.n() != reference.face_size {
-        return Err(format!(
-            "the observations are on a grid of {}, and the run is on a grid of {}",
-            reference.face_size,
-            grid.n()
-        ));
-    }
-    let n = grid.len();
-    let (lat, lon): (Vec<f64>, Vec<f64>) = (0..n)
-        .map(|i| {
-            let (a, b) = grid.lat_lon(i);
-            (a.to_degrees(), b.to_degrees())
-        })
-        .unzip();
-    let land = (0..n)
-        .map(|i| run.land[i] && reference.kind[i] == Kind::Land && lat[i] > ANTARCTICA_DEG)
-        .collect();
-    let sea = (0..n)
-        .map(|i| !run.land[i] && reference.kind[i] == Kind::Sea)
-        .collect();
-    let c = Cells {
-        run,
-        reference,
-        lat,
-        lon,
-        area: grid.areas().to_vec(),
-        land,
-        sea,
-    };
+    let c = Cells::new(run, reference)?;
     let mut out = temperature_checks(&c);
     out.extend(ice_checks(&c));
     out.extend(temperature_cell_checks(&c));
@@ -436,11 +669,8 @@ fn temperature_cell_checks(c: &Cells) -> Vec<Check> {
         let e: Vec<f64> = m.iter().zip(&o).map(|(a, b)| a - b).collect();
         rms(&c.weights(&c.land), &e).ok_or_else(no_cells)
     };
-    let monthly = |mask: &[bool]| -> Result<f64, String> {
-        let m = model.as_ref().map_err(Clone::clone)?;
-        let o = obs.as_ref().map_err(Clone::clone)?;
-        c.cell_rms(&c.weights(mask), |k, i| m[k][i] - o[k][i])
-    };
+    let temperature = pair(c, "temperature");
+    let monthly = |mask: &[bool]| c.pair_rms(temperature.as_ref().map_err(Clone::clone)?, mask);
     let mut out = vec![
         Check::new(
             "land_cells",
@@ -498,26 +728,11 @@ fn point_rms(fine: &Fine, year: &[f32], points: &[PointReference]) -> f64 {
 /// The RMS errors of the monthly values of each cell of the outputs other
 /// than the temperature.
 fn cell_checks(c: &Cells) -> Vec<Check> {
-    let scalar = |output: Output, key: &str, scale: f64, mask: &[bool]| {
-        let m = c.model(output)?;
-        let o = c.obs(key)?;
-        c.cell_rms(&c.weights(mask), |k, i| m[k][i] - scale * o[k][i])
+    let pairs: Vec<(&str, Result<Pair, String>)> = PAIRS.iter().map(|&k| (k, pair(c, k))).collect();
+    let rms_of = |key: &str, mask: &[bool]| {
+        let p = &pairs.iter().find(|(k, _)| *k == key).unwrap().1;
+        c.pair_rms(p.as_ref().map_err(Clone::clone)?, mask)
     };
-    let wind = |mask: &[bool]| {
-        let (u, v) = (c.model(Output::WindEast)?, c.model(Output::WindNorth)?);
-        let (uo, vo) = (c.obs("wind_east")?, c.obs("wind_north")?);
-        c.cell_rms(&c.weights(mask), |k, i| {
-            (u[k][i] - uo[k][i]).hypot(v[k][i] - vo[k][i])
-        })
-    };
-    let dew = |mask: &[bool]| {
-        let (q, p) = (c.model(Output::Humidity)?, c.model(Output::Pressure)?);
-        let o = c.obs("dew_point")?;
-        c.cell_rms(&c.weights(mask), |k, i| {
-            crate::derived::dew_point_c(q[k][i], p[k][i] * 100.0) - o[k][i]
-        })
-    };
-    let soil = crate::Params::earth().field_capacity_kg / SOIL_FIELD_CAPACITY;
     let (land, sea) = (&c.land, &c.sea);
     vec![
         Check::new(
@@ -526,7 +741,7 @@ fn cell_checks(c: &Cells) -> Vec<Check> {
             "mm/day",
             LOWER,
             TIER2,
-            scalar(Output::Precipitation, "precipitation", 1.0, land),
+            rms_of("precipitation", land),
         ),
         Check::new(
             "precip_sea_cells",
@@ -534,7 +749,7 @@ fn cell_checks(c: &Cells) -> Vec<Check> {
             "mm/day",
             LOWER,
             TIER2,
-            scalar(Output::Precipitation, "precipitation", 1.0, sea),
+            rms_of("precipitation", sea),
         ),
         Check::new(
             "pressure_land_cells",
@@ -542,7 +757,7 @@ fn cell_checks(c: &Cells) -> Vec<Check> {
             "hPa",
             LOWER,
             TIER2,
-            scalar(Output::Pressure, "pressure", 1.0, land),
+            rms_of("pressure", land),
         ),
         Check::new(
             "pressure_sea_cells",
@@ -550,7 +765,7 @@ fn cell_checks(c: &Cells) -> Vec<Check> {
             "hPa",
             LOWER,
             TIER2,
-            scalar(Output::Pressure, "pressure", 1.0, sea),
+            rms_of("pressure", sea),
         ),
         Check::new(
             "wind_land_cells",
@@ -558,7 +773,7 @@ fn cell_checks(c: &Cells) -> Vec<Check> {
             "m/s",
             LOWER,
             TIER2,
-            wind(land),
+            rms_of("wind", land),
         ),
         Check::new(
             "wind_sea_cells",
@@ -566,7 +781,7 @@ fn cell_checks(c: &Cells) -> Vec<Check> {
             "m/s",
             LOWER,
             TIER2,
-            wind(sea),
+            rms_of("wind", sea),
         ),
         Check::new(
             "cloud_land_cells",
@@ -574,7 +789,7 @@ fn cell_checks(c: &Cells) -> Vec<Check> {
             "",
             LOWER,
             TIER2,
-            scalar(Output::CloudCover, "cloud_cover", 1.0, land),
+            rms_of("cloud_cover", land),
         ),
         Check::new(
             "cloud_sea_cells",
@@ -582,7 +797,7 @@ fn cell_checks(c: &Cells) -> Vec<Check> {
             "",
             LOWER,
             TIER2,
-            scalar(Output::CloudCover, "cloud_cover", 1.0, sea),
+            rms_of("cloud_cover", sea),
         ),
         Check::new(
             "sst_cells",
@@ -590,12 +805,7 @@ fn cell_checks(c: &Cells) -> Vec<Check> {
             "K",
             LOWER,
             TIER2,
-            scalar(
-                Output::SeaSurfaceTemperature,
-                "sea_surface_temperature",
-                1.0,
-                sea,
-            ),
+            rms_of("sea_surface_temperature", sea),
         ),
         Check::new(
             "dew_point_land_cells",
@@ -603,7 +813,7 @@ fn cell_checks(c: &Cells) -> Vec<Check> {
             "K",
             LOWER,
             TIER2,
-            dew(land),
+            rms_of("dew_point", land),
         ),
         Check::new(
             "dew_point_sea_cells",
@@ -611,7 +821,7 @@ fn cell_checks(c: &Cells) -> Vec<Check> {
             "K",
             LOWER,
             TIER2,
-            dew(sea),
+            rms_of("dew_point", sea),
         ),
         Check::new(
             "snowfall_land_cells",
@@ -619,7 +829,7 @@ fn cell_checks(c: &Cells) -> Vec<Check> {
             "mm/day",
             LOWER,
             TIER2,
-            scalar(Output::Snowfall, "snowfall", 1.0, land),
+            rms_of("snowfall", land),
         ),
         Check::new(
             "snowfall_sea_cells",
@@ -627,7 +837,7 @@ fn cell_checks(c: &Cells) -> Vec<Check> {
             "mm/day",
             LOWER,
             TIER2,
-            scalar(Output::Snowfall, "snowfall", 1.0, sea),
+            rms_of("snowfall", sea),
         ),
         Check::new(
             "soil_water_cells",
@@ -635,7 +845,7 @@ fn cell_checks(c: &Cells) -> Vec<Check> {
             "kg/m²",
             LOWER,
             TIER2,
-            scalar(Output::SoilWater, "soil_water", soil, land),
+            rms_of("soil_water", land),
         ),
         Check::new(
             "runoff_cells",
@@ -643,7 +853,7 @@ fn cell_checks(c: &Cells) -> Vec<Check> {
             "mm/day",
             LOWER,
             TIER2,
-            scalar(Output::Runoff, "runoff", 1.0, land),
+            rms_of("runoff", land),
         ),
     ]
 }
@@ -958,13 +1168,7 @@ fn current_checks(c: &Cells) -> Vec<Check> {
             .collect()
     };
     let f = || fields.as_ref().map_err(Clone::clone);
-    let cells = || -> Result<f64, String> {
-        let f = f()?;
-        let e: Vec<f64> = (0..c.area.len())
-            .map(|i| (f[0][i] - f[2][i]).hypot(f[1][i] - f[3][i]))
-            .collect();
-        rms(&weights(f, None), &e).ok_or_else(no_cells)
-    };
+    let cells = || c.pair_rms(&pair(c, "current")?, &c.sea);
     let pattern = || -> Result<f64, String> {
         let f = f()?;
         vector_correlation(&weights(f, None), (&f[0], &f[1]), (&f[2], &f[3])).ok_or_else(no_cells)
