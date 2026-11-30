@@ -1,5 +1,5 @@
-//! The circulation of tier 2: the sea-level pressure and the surface wind
-//! from the temperature, and the wind-driven currents of the sea.
+//! The wind-driven currents of the sea of tier 2, from the surface wind of
+//! the air.
 
 use std::f64::consts::PI;
 
@@ -8,7 +8,6 @@ use isotherm_fields::{Means, Output, Period};
 use crate::grid::{Grid, Vector, add, cross, dot, normalize, scale, sub};
 use crate::gyre::Gyres;
 use crate::ocean::Water;
-use crate::ops::{gradient, tangent_part};
 use crate::{STEPS_PER_MONTH, Setup};
 
 /// The bands of latitude of the zonal mean temperature, 5° each.
@@ -45,7 +44,7 @@ const SLOW_LATITUDE_DEG: f64 = 60.0;
 
 /// The regime of the circulation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Regime {
+enum Regime {
     /// Three cells in each hemisphere: trade winds and westerlies.
     Fast,
     /// One Hadley cell from the equator to each pole.
@@ -55,7 +54,7 @@ pub enum Regime {
 }
 
 /// The f64 buffers of the circulation for each cell.
-pub const F64_PER_CELL: usize = 19;
+pub const F64_PER_CELL: usize = 15;
 
 /// The pressure, the winds, and the currents of a run.
 pub struct Circulation {
@@ -77,8 +76,6 @@ pub struct Circulation {
     density: f64,
     /// `p_s + p_cell + κ T_ref − mean` of each cell, in Pa.
     base: Vec<f64>,
-    pressure: Vec<f64>,
-    wind: Vec<Vector>,
     scratch: Vec<Vector>,
     gyres: Gyres,
     current: Vec<Vector>,
@@ -143,8 +140,6 @@ impl Circulation {
             kappa: 0.0,
             density: 0.0,
             base: zeros(),
-            pressure: zeros(),
-            wind: vec![[0.0; 3]; n],
             scratch: vec![[0.0; 3]; n],
             gyres: Gyres::new(grid, setup),
             current: vec![[0.0; 3]; n],
@@ -321,33 +316,6 @@ impl Circulation {
         }
     }
 
-    /// Sets the pressure and the wind of each cell from the surface air
-    /// temperature, in K, brought to sea level with the lapse rate.
-    #[allow(clippy::needless_range_loop)]
-    pub fn diagnose(&mut self, grid: &Grid, setup: &Setup, temperature: &[f64]) {
-        let a = setup.radius_m;
-        for ((p, b), t) in self.pressure.iter_mut().zip(&self.base).zip(temperature) {
-            *p = b - self.kappa * t;
-        }
-        gradient(grid, &self.pressure, &mut self.scratch);
-        let ps = setup.atmosphere.surface_pressure_pa;
-        let gas = setup.params.gas_constant;
-        for i in 0..grid.len() {
-            let c = grid.center(i);
-            let grad = scale(tangent_part(self.scratch[i], c), 1.0 / a);
-            let density = ps / (gas * temperature[i]);
-            let friction = if setup.land[i] {
-                2.0 * FRICTION_SEA
-            } else {
-                FRICTION_SEA
-            };
-            let f = 2.0 * setup.omega * c[2];
-            self.wind[i] = balance(scale(grad, -1.0 / density), c, friction, f);
-        }
-    }
-
-    /// Solves the currents of the sea from the mean wind of a month, east
-    /// and north, in m/s.
     /// Sets the currents from the mean wind of a month, east and north,
     /// in m/s. With `solve`, first solves the streamfunction from the one
     /// of the month before.
@@ -476,37 +444,6 @@ impl Circulation {
         }
     }
 
-    pub fn regime(&self) -> Regime {
-        self.regime
-    }
-
-    /// The pressure of the cells of the circulation at a latitude and a
-    /// longitude, in degrees: the part of the pressure that does not come
-    /// from the temperature, in Pa.
-    pub fn cell_pressure_at(&self, lat_deg: f64, lon_deg: f64) -> f64 {
-        self.cell_pressure(lat_deg, self.rising_at(lon_deg), self.amplitude)
-    }
-
-    /// The edge of the Hadley cell, in degrees.
-    pub fn hadley_deg(&self) -> f64 {
-        self.hadley_deg
-    }
-
-    /// The latitude of the rising branch at a longitude, in degrees.
-    pub fn rising_deg(&self, lon_deg: f64) -> f64 {
-        self.rising_at(lon_deg)
-    }
-
-    /// The sea-level pressure of each cell, in Pa.
-    pub fn pressure(&self) -> &[f64] {
-        &self.pressure
-    }
-
-    /// The surface wind of each cell, as a tangent vector in m/s.
-    pub fn wind(&self) -> &[Vector] {
-        &self.wind
-    }
-
     /// The surface current of each cell, as a tangent vector in m/s.
     pub fn current(&self) -> &[Vector] {
         &self.current
@@ -535,14 +472,11 @@ impl Circulation {
     }
 
     pub fn heap_bytes(&self) -> u64 {
-        let f64s = [&self.base, &self.pressure, &self.old]
+        let f64s = [&self.base, &self.old]
             .iter()
             .map(|v| v.capacity())
             .sum::<usize>();
-        let vectors = self.wind.capacity()
-            + self.scratch.capacity()
-            + self.current.capacity()
-            + self.heat.capacity();
+        let vectors = self.scratch.capacity() + self.current.capacity() + self.heat.capacity();
         let rows = self.inflow.capacity();
         ((f64s + 3 * vectors + 4 * rows) * 8) as u64 + self.gyres.heap_bytes()
     }

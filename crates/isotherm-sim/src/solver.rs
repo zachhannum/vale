@@ -513,13 +513,28 @@ impl Solver {
             }
             precondition(levels, &mut self.coarsest, &p, &mut y);
             apply(&levels[0].stencil, diag, c, w, &y, &mut weighted, &mut v);
-            alpha = rho / dot(&r_hat, &v);
+            let denominator = dot(&r_hat, &v);
+            if denominator == 0.0 {
+                break;
+            }
+            alpha = rho / denominator;
             for i in 0..n {
                 s[i] = r[i] - alpha * v[i];
             }
+            if dot(&s, &s) == 0.0 {
+                // The residual is 0.
+                for i in 0..n {
+                    x[i] += alpha * y[i];
+                }
+                break;
+            }
             precondition(levels, &mut self.coarsest, &s, &mut z);
             apply(&levels[0].stencil, diag, c, w, &z, &mut weighted, &mut t);
-            omega = dot(&t, &s) / dot(&t, &t);
+            let size = dot(&t, &t);
+            if size == 0.0 {
+                break;
+            }
+            omega = dot(&t, &s) / size;
             for i in 0..n {
                 x[i] += alpha * y[i] + omega * z[i];
                 r[i] = s[i] - omega * t[i];

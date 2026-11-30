@@ -464,7 +464,7 @@ mod mode {
         let t = temperature(&grid, waves);
         let air = air(&grid, &setup, &t);
         let grid_d = air.dynamics_grid();
-        let bands = Bands::new(grid_d);
+        let bands = Bands::with_count(grid_d, 64);
         let means = bands.raw_means(grid_d.areas(), air.eta());
         let size = air.eta().iter().fold(0.0_f64, |m, x| m.max(x.abs()));
         assert!(size > 1.0, "{size}");

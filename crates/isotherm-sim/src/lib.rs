@@ -26,7 +26,8 @@ pub mod sun;
 pub mod water;
 pub mod zonal;
 
-pub use circulation::{Circulation, Regime};
+pub use air::Air;
+pub use circulation::Circulation;
 pub use fine::{Fine, Months, Threshold};
 pub use grid::{Edge, Grid, Vector};
 pub use ledger::Ledger;

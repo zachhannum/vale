@@ -651,15 +651,6 @@ impl Zonal {
     pub fn is_healthy(&self) -> bool {
         self.state.is_finite()
     }
-
-    pub fn heap_bytes(&self) -> u64 {
-        0
-    }
-
-    /// The bytes of the model, which it keeps inline.
-    pub fn bytes() -> u64 {
-        size_of::<Zonal>() as u64
-    }
 }
 
 #[cfg(test)]

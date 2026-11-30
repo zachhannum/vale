@@ -36,6 +36,10 @@ const DAMPING_S: f64 = 3.0 * 86_400.0;
 const FRICTION_SEA: f64 = 1.0 / (2.0 * 86_400.0);
 const FRICTION_LAND_FACTOR: f64 = 2.0;
 const P0_PA: f64 = 101_325.0;
+/// The largest diffusivity of the eddies that the closure of the zonal model
+/// takes, in m²/s. A larger value drives the winds of the zonal model to
+/// blow up.
+const MAX_EDDY_DIFFUSIVITY: f64 = 2.0e6;
 
 /// The face size of the grid of the damped mode for a model of face size
 /// `n`: the largest divisor of `n` up to [`DYNAMICS_SIZE`].
@@ -49,23 +53,37 @@ pub fn dynamics_size(n: usize) -> usize {
 /// The weights of the hat functions of the bands of latitude at each cell of
 /// a grid. A cell lies between the centers of two bands.
 pub struct Bands {
+    count: usize,
     first: Vec<u16>,
     /// The weight of the second band.
     second: Vec<f32>,
 }
 
 impl Bands {
+    /// The [`BANDS`] bands of 2° at each cell of `grid`.
     pub fn new(grid: &Grid) -> Bands {
-        let step = std::f64::consts::PI / BANDS as f64;
-        let (mut first, mut second) = (Vec::new(), Vec::new());
+        Bands::with_count(grid, BANDS)
+    }
+
+    /// `count` bands of equal width at each cell of `grid`.
+    pub fn with_count(grid: &Grid, count: usize) -> Bands {
+        let step = std::f64::consts::PI / count as f64;
+        let (mut first, mut second) = (
+            Vec::with_capacity(grid.len()),
+            Vec::with_capacity(grid.len()),
+        );
         for i in 0..grid.len() {
             let lat = grid.lat_lon(i).0;
             let t = (lat + std::f64::consts::FRAC_PI_2) / step - 0.5;
-            let k0 = t.floor().clamp(0.0, (BANDS - 2) as f64);
+            let k0 = t.floor().clamp(0.0, (count - 2) as f64);
             first.push(k0 as u16);
             second.push((t - k0).clamp(0.0, 1.0) as f32);
         }
-        Bands { first, second }
+        Bands {
+            count,
+            first,
+            second,
+        }
     }
 
     /// The two bands of cell `i` and their weights.
@@ -76,14 +94,14 @@ impl Bands {
 
     /// The value at cell `i` of a function of the bands, linear in
     /// latitude.
-    pub fn value(&self, i: usize, bands: &[f64; BANDS]) -> f64 {
+    pub fn value(&self, i: usize, bands: &[f64]) -> f64 {
         let (k, w0, w1) = self.at(i);
         w0 * bands[k] + w1 * bands[k + 1]
     }
 
     /// The sums of the weights of each band, with the area of each cell.
-    fn weights(&self, areas: &[f64]) -> [f64; BANDS] {
-        let mut sums = [0.0; BANDS];
+    fn weights(&self, areas: &[f64]) -> Vec<f64> {
+        let mut sums = vec![0.0; self.count];
         for (i, &a) in areas.iter().enumerate() {
             let (k, w0, w1) = self.at(i);
             sums[k] += a * w0;
@@ -94,27 +112,30 @@ impl Bands {
 
     /// The mean of `x` in each band, weighted by the hat of the band and by
     /// area, with 0 in a band with no cells.
-    pub fn raw_means(&self, areas: &[f64], x: &[f64]) -> [f64; BANDS] {
-        let mut sums = [0.0; BANDS];
+    pub fn raw_means(&self, areas: &[f64], x: &[f64]) -> Vec<f64> {
+        let mut sums = vec![0.0; self.count];
         for (i, &a) in areas.iter().enumerate() {
             let (k, w0, w1) = self.at(i);
             sums[k] += a * w0 * x[i];
             sums[k + 1] += a * w1 * x[i];
         }
         let weights = self.weights(areas);
-        std::array::from_fn(|k| {
-            if weights[k] > 0.0 {
-                sums[k] / weights[k]
-            } else {
-                0.0
-            }
-        })
+        (0..self.count)
+            .map(|k| {
+                if weights[k] > 0.0 {
+                    sums[k] / weights[k]
+                } else {
+                    0.0
+                }
+            })
+            .collect()
     }
 
-    /// The mean of `x` in each band, weighted by the hat of the band and by
-    /// area. A band with no cells takes the line between the nearest bands
-    /// that have cells. One pass of the 1-2-1 filter follows.
+    /// The mean of `x` in each of the [`BANDS`] bands, weighted by the hat of
+    /// the band and by area. A band with no cells takes the line between the
+    /// nearest bands that have cells. One pass of the 1-2-1 filter follows.
     pub fn means(&self, areas: &[f64], x: &[f64]) -> [f64; BANDS] {
+        assert_eq!(self.count, BANDS);
         let mut sums = [0.0; BANDS];
         for (i, &a) in areas.iter().enumerate() {
             let (k, w0, w1) = self.at(i);
@@ -148,15 +169,16 @@ impl Bands {
 /// field by the hats of the bands, subtracted from it. The bands of the
 /// result then have the mean 0.
 struct Projection {
-    diagonal: [f64; BANDS],
-    off: [f64; BANDS - 1],
-    valid: [bool; BANDS],
+    diagonal: Vec<f64>,
+    off: Vec<f64>,
+    valid: Vec<bool>,
 }
 
 impl Projection {
     fn new(bands: &Bands, areas: &[f64]) -> Projection {
-        let mut diagonal = [0.0; BANDS];
-        let mut off = [0.0; BANDS - 1];
+        let count = bands.count;
+        let mut diagonal = vec![0.0; count];
+        let mut off = vec![0.0; count - 1];
         for (i, &a) in areas.iter().enumerate() {
             let (k, w0, w1) = bands.at(i);
             diagonal[k] += a * w0 * w0;
@@ -165,14 +187,14 @@ impl Projection {
         }
         let weights = bands.weights(areas);
         let limit = 1e-9 * weights.iter().cloned().fold(0.0, f64::max);
-        let valid: [bool; BANDS] = std::array::from_fn(|k| weights[k] > limit);
-        for k in 0..BANDS {
+        let valid: Vec<bool> = weights.iter().map(|&w| w > limit).collect();
+        for k in 0..count {
             if !valid[k] {
                 diagonal[k] = 1.0;
                 if k > 0 {
                     off[k - 1] = 0.0;
                 }
-                if k < BANDS - 1 {
+                if k < count - 1 {
                     off[k] = 0.0;
                 }
             }
@@ -186,33 +208,34 @@ impl Projection {
 
     /// Subtracts the fit from `x`.
     fn remove(&self, bands: &Bands, areas: &[f64], x: &mut [f64]) {
-        let mut rhs = [0.0; BANDS];
+        let count = bands.count;
+        let mut rhs = vec![0.0; count];
         for (i, &a) in areas.iter().enumerate() {
             let (k, w0, w1) = bands.at(i);
             rhs[k] += a * w0 * x[i];
             rhs[k + 1] += a * w1 * x[i];
         }
-        for k in 0..BANDS {
+        for k in 0..count {
             if !self.valid[k] {
                 rhs[k] = 0.0;
             }
         }
         // The Thomas algorithm for the tridiagonal system.
-        let mut c = [0.0; BANDS];
-        let mut d = [0.0; BANDS];
+        let mut c = vec![0.0; count];
+        let mut d = vec![0.0; count];
         let mut m = self.diagonal[0];
         c[0] = self.off[0] / m;
         d[0] = rhs[0] / m;
-        for k in 1..BANDS {
+        for k in 1..count {
             m = self.diagonal[k] - self.off[k - 1] * c[k - 1];
-            if k < BANDS - 1 {
+            if k < count - 1 {
                 c[k] = self.off[k] / m;
             }
             d[k] = (rhs[k] - self.off[k - 1] * d[k - 1]) / m;
         }
-        let mut fit = [0.0; BANDS];
-        fit[BANDS - 1] = d[BANDS - 1];
-        for k in (0..BANDS - 1).rev() {
+        let mut fit = vec![0.0; count];
+        fit[count - 1] = d[count - 1];
+        for k in (0..count - 1).rev() {
             fit[k] = d[k] - c[k] * fit[k + 1];
         }
         for (i, x) in x.iter_mut().enumerate() {
@@ -299,7 +322,7 @@ impl Air {
         let zonal = Zonal::new(&planet);
         let pressure_ratio = planet.surface_pressure_pa / P0_PA;
         let bands = Bands::new(grid);
-        let bands_d = Bands::new(&grid_d);
+        let bands_d = Bands::with_count(&grid_d, BANDS.min(2 * n_d));
         let projection = Projection::new(&bands_d, grid_d.areas());
         let land_m: Vec<f64> = setup.land.iter().map(|&l| f64::from(u8::from(l))).collect();
         let land_bands = bands.means(grid.areas(), &land_m);
@@ -392,7 +415,7 @@ impl Air {
     /// each hemisphere.
     fn planet_with(&self, eddy: [f64; 2]) -> Planet {
         Planet {
-            eddy_diffusivity: eddy.map(|d| d / self.pressure_ratio),
+            eddy_diffusivity: eddy.map(|d| d.min(MAX_EDDY_DIFFUSIVITY) / self.pressure_ratio),
             ..self.planet
         }
     }
@@ -528,6 +551,11 @@ impl Air {
         &self.pressure
     }
 
+    /// True if the zonal model and the damped mode are finite.
+    pub fn is_healthy(&self) -> bool {
+        self.zonal.is_healthy() && self.eta.iter().all(|x| x.is_finite())
+    }
+
     /// The outputs of the zonal model.
     pub fn zonal(&self) -> &ZonalOutput {
         self.zonal.output()
@@ -619,8 +647,6 @@ impl Air {
             + self.grid_d.heap_bytes()
             + self.solver.heap_bytes()
             + self.spline.as_ref().map_or(0, SplineTable::heap_bytes)
-            + self.zonal.heap_bytes()
-            + size_of::<Zonal>() as u64
     }
 
     /// The heap bytes of the air of a model of face size `n`.
@@ -629,15 +655,22 @@ impl Air {
         let cells_d = (FACES * n_d * n_d) as u64;
         let cells = (FACES * n * n) as u64;
         let grid = cells_d * Grid::bytes_per_cell();
-        let solver = Solver::bytes(n_d);
+        // The stencils of the damped mode have no rows of both hemispheres.
+        let mixed: u64 = solver::face_sizes(n_d)
+            .iter()
+            .map(|&k| Stencil::mixed_bytes(k))
+            .sum();
+        let solver = Solver::bytes(n_d) - mixed;
         // The fields of the damped mode, the wind and the pressure of the
         // model grid, and the tables of the bands.
-        let fields = cells_d * (11 + 9) * 8 + cells * 4 * 8 + (cells + cells_d) * 6;
+        let f64s = 10 * cells_d + cells;
+        let vectors = 3 * (2 * cells_d + cells);
+        let tables = 6 * (cells + cells_d);
         let spline = if n > n_d {
             SplineTable::cells_bytes(n_d) + SplineTable::axis_bytes(n)
         } else {
             0
         };
-        grid + solver + fields + spline + Zonal::bytes()
+        grid + solver + (f64s + vectors) * 8 + tables + spline
     }
 }

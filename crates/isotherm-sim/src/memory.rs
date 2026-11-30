@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use isotherm_fields::{Field, KEEP_YEARS, Output, cells};
 
+use crate::air::Air;
 use crate::grid::Grid;
 use crate::solver::Solver;
 use crate::{circulation, model, ocean};
@@ -38,6 +39,7 @@ pub fn model_bytes(face_size: usize) -> u64 {
     let own = (model::F64_PER_CELL * 8 + 2) as u64;
     cells * (Grid::bytes_per_cell() + ocean + own)
         + Solver::bytes(face_size)
+        + Air::bytes(face_size)
         + crate::gyre::bytes(face_size)
         + means_bytes(face_size)
 }
@@ -66,6 +68,7 @@ pub fn snapshot_bytes(face_size: usize) -> u64 {
     // the canopy, and the streamfunction of the gyres.
     cells(face_size) as u64 * (8 + crate::model::SNOW_BANDS as u64) * 8
         + cells(crate::gyre::face_size(face_size)) as u64 * 8
+        + Air::state_len(face_size) as u64 * 8
         + means_bytes(face_size)
         - (KEEP_YEARS as u64 - 1) * year_bytes(face_size)
 }
@@ -79,10 +82,10 @@ mod tests {
     /// The bytes of a run at each face size, as `docs/isotherm/DESIGN.md`
     /// gives them.
     const TABLE: [(usize, u64, u64); 4] = [
-        (32, 34_336_551, 10_971_415),
-        (64, 137_131_815, 43_854_103),
-        (128, 497_882_919, 174_795_031),
-        (256, 1_940_444_967, 698_558_743),
+        (32, 41_152_647, 11_023_439),
+        (64, 144_090_887, 43_906_127),
+        (128, 505_285_639, 174_847_055),
+        (256, 1_949_619_719, 698_610_767),
     ];
 
     #[test]

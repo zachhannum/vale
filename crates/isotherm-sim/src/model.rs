@@ -8,6 +8,7 @@
 use isotherm_fields::{Means, Output};
 use isotherm_world::{Atmosphere, World};
 
+use crate::air::Air;
 use crate::circulation::{Circulation, east_north};
 use crate::grid::{Grid, dot};
 use crate::humidity::Humidity;
@@ -428,6 +429,9 @@ pub struct RunState {
     /// The streamfunction of the currents of the sea, in m³/s, as the last
     /// month that ended solved it.
     pub streamfunction: Vec<f64>,
+    /// The state of the air: the zonal model, then the interface of the
+    /// damped mode. Empty in an older world file.
+    pub air: Vec<f64>,
     /// The key of the settings that the run started with. The model keeps
     /// it and does not read it.
     pub settings_key: u64,
@@ -449,6 +453,7 @@ impl RunState {
         state: &State,
         ledger: &Ledger,
         streamfunction: &[f64],
+        air: &[f64],
     ) -> RunState {
         RunState {
             face_size,
@@ -460,6 +465,7 @@ impl RunState {
             snow_kg: state.snow.clone(),
             means: ledger.means.clone(),
             streamfunction: streamfunction.to_vec(),
+            air: air.to_vec(),
             settings_key: ledger.settings_key,
             end: ledger.end,
             years: ledger.years.clone(),
@@ -475,7 +481,7 @@ impl RunState {
 
     /// The state and the bookkeeping of a run on a grid of `cells` cells,
     /// or an error if the saved run does not fit the grid. The caller takes
-    /// the streamfunction first.
+    /// the streamfunction and the air first.
     pub fn into_parts(self, cells: usize) -> Result<(State, Ledger), String> {
         let n = self.face_size;
         if n < 2 {
@@ -516,7 +522,8 @@ impl RunState {
             + self.ice_m.capacity()
             + self.ice_fraction.capacity()
             + self.snow_kg.capacity()
-            + self.streamfunction.capacity())
+            + self.streamfunction.capacity()
+            + self.air.capacity())
             * 8) as u64
             + self.water.heap_bytes()
             + self.means.heap_bytes()
@@ -542,6 +549,9 @@ struct Parts {
     ledger: Ledger,
     circulation: Circulation,
     humidity: Humidity,
+    air: Air,
+    /// True if the air starts from a spin-up.
+    spin_up_air: bool,
 }
 
 /// A run of the model on one world, on the CPU.
@@ -553,6 +563,7 @@ pub struct Model {
     solver: Solver,
     ocean: Ocean,
     circulation: Circulation,
+    air: Air,
     humidity: Humidity,
     /// The water of each cell.
     moisture: WaterState,
@@ -603,12 +614,15 @@ impl Model {
         let moisture = setup.initial_water(&state);
         let circulation = Circulation::new(&grid, &setup, &state.temperature);
         let humidity = Humidity::new(&grid, &setup, None);
+        let air = Air::new(&grid, &setup);
         let parts = Parts {
             state,
             moisture,
             ledger: Ledger::new(face_size),
             circulation,
             humidity,
+            air,
+            spin_up_air: true,
         };
         Model::build(grid, setup, parts)
     }
@@ -620,11 +634,14 @@ impl Model {
             ledger,
             circulation,
             humidity,
+            air,
+            spin_up_air,
         } = parts;
         let n = grid.len();
         let zeros = || vec![0.0; n];
-        Model {
+        let mut model = Model {
             circulation,
+            air,
             humidity,
             moisture,
             precip: zeros(),
@@ -655,7 +672,27 @@ impl Model {
             state,
             ledger,
             grid,
+        };
+        if spin_up_air {
+            model.spin_up_air();
         }
+        model
+    }
+
+    /// Sets the sea-level surface air temperature of each cell in `lap`.
+    fn sea_level_air(&mut self) {
+        let s = &self.setup;
+        for i in 0..self.grid.len() {
+            self.lap[i] = s.surface_air_k(&self.state, i) + s.lapse * s.height_m[i];
+        }
+    }
+
+    /// Spins up the air from the state of the run.
+    fn spin_up_air(&mut self) {
+        self.sea_level_air();
+        self.update_eddy_diffusivity();
+        self.air
+            .spin_up(&self.grid, &self.setup, &self.lap, self.eddy);
     }
 
     /// Sets the diffusivity of each hemisphere from the gradient of the
@@ -755,14 +792,11 @@ impl Model {
     /// and the precipitation and the cloud cover of each cell.
     fn start_water(&mut self) {
         let n = self.grid.len();
+        self.sea_level_air();
+        self.update_eddy_diffusivity();
         let s = &self.setup;
-        for i in 0..n {
-            // The surface air at sea level, as the pattern of the pressure
-            // takes it from the means.
-            self.lap[i] = s.surface_air_k(&self.state, i) + s.lapse * s.height_m[i];
-        }
-        self.circulation.diagnose(&self.grid, s, &self.lap);
-        let wind = self.circulation.wind();
+        self.air.step(&self.grid, s, &self.lap, self.eddy);
+        let wind = self.air.wind();
         self.humidity.prepare(&self.grid, s, wind);
         let p = &s.params;
         let ps = s.atmosphere.surface_pressure_pa;
@@ -882,7 +916,6 @@ impl Model {
             self.diag[i] = diag;
             self.rhs[i] = net;
         }
-        self.update_eddy_diffusivity();
         let s = &self.setup;
         let st = &mut self.state;
         self.solver.stencil().apply(&self.h, &mut self.lap);
@@ -898,7 +931,7 @@ impl Model {
             &mut self.delta,
         );
         let latent = p.ice_density * p.fusion;
-        let wind = self.circulation.wind();
+        let wind = self.air.wind();
         let mo = &mut self.moisture;
         for i in 0..n {
             let mut t = st.temperature[i] + self.delta[i];
@@ -1045,8 +1078,8 @@ impl Model {
         }
         let [out_p, wind_e, wind_n, current_e, current_n, sst] = &mut self.out_circulation;
         let (pressure, wind, current) = (
-            self.circulation.pressure(),
-            self.circulation.wind(),
+            self.air.pressure(),
+            self.air.wind(),
             self.circulation.current(),
         );
         // The scratch grids of the energy balance take the humidity and the
@@ -1104,9 +1137,9 @@ impl Model {
             self.humidity.month_end(&self.grid, s, &self.ledger.means);
         }
         self.ledger.add_energy(absorbed, outgoing);
-        let (state, moisture) = (&self.state, &self.moisture);
+        let (state, moisture, air) = (&self.state, &self.moisture, &self.air);
         self.ledger.end_step(self.grid.areas(), || {
-            state.is_healthy() && moisture.is_healthy()
+            state.is_healthy() && moisture.is_healthy() && air.is_healthy()
         });
     }
 
@@ -1206,6 +1239,11 @@ impl Model {
 
     pub fn circulation(&self) -> &Circulation {
         &self.circulation
+    }
+
+    /// The wind and the pressure at the surface.
+    pub fn air(&self) -> &Air {
+        &self.air
     }
 
     pub fn ledger(&self) -> &Ledger {
@@ -1347,6 +1385,7 @@ impl Model {
             &self.state,
             &self.ledger,
             self.circulation.streamfunction(),
+            &self.air.state(),
         )
         .with_water(self.moisture.clone())
     }
@@ -1360,6 +1399,7 @@ impl Model {
         let grid = Grid::new(n);
         let mut state = state;
         let psi = state.streamfunction.clone();
+        let air_state = std::mem::take(&mut state.air);
         let water = std::mem::take(&mut state.water);
         let (state, ledger) = state.into_parts(grid.len())?;
         let setup = Setup::new(world, &grid, Params::earth());
@@ -1374,12 +1414,16 @@ impl Model {
         let circulation =
             Circulation::resume(&grid, &setup, &start.temperature, &ledger.means, &psi);
         let humidity = Humidity::new(&grid, &setup, Some(&ledger.means));
+        let mut air = Air::new(&grid, &setup);
+        let spin_up_air = air.set_state(&air_state).is_err();
         let parts = Parts {
             state,
             moisture,
             ledger,
             circulation,
             humidity,
+            air,
+            spin_up_air,
         };
         Ok(Model::build(grid, setup, parts))
     }
@@ -1419,6 +1463,7 @@ impl Model {
             + self.solver.heap_bytes()
             + self.ocean.heap_bytes()
             + self.circulation.heap_bytes()
+            + self.air.heap_bytes()
             + self.humidity.heap_bytes()
             + self.moisture.heap_bytes()
     }

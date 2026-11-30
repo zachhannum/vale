@@ -1333,6 +1333,7 @@ impl Stepper for GpuModel {
             &state,
             &self.ledger,
             self.circulation.streamfunction(),
+            &[],
         )
         .with_water(water)
     }
