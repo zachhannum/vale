@@ -1973,10 +1973,10 @@ const SLOW_SIZE: f64 = 1.7;
 // amplitude of each octave over its size, across the line and along it.
 // The move along the line grows over `ALONG_FROM` of the brush radius from
 // the line.
-const LINE_COARSE: f64 = 2.0;
-const LINE_ALONG_FINE: f64 = 0.1;
-const LINE_SLOPE: f64 = 0.07;
-const LINE_ALONG_SLOPE: f64 = 0.03;
+pub(crate) const LINE_COARSE: f64 = 2.0;
+pub(crate) const LINE_ALONG_FINE: f64 = 0.1;
+pub(crate) const LINE_SLOPE: f64 = 0.07;
+pub(crate) const LINE_ALONG_SLOPE: f64 = 0.03;
 const ALONG_FROM: f64 = 0.3;
 
 /// At the reach, the slow noise moves the distance along the line by up to
@@ -2505,7 +2505,7 @@ const FIT_TEXEL_KM: f64 = 0.5;
 /// On a ridge, a texel is `RIDGE_FIT_TEXEL_KM` at the real size, and the
 /// faults are `RIDGE_HILL_LENGTH` of their length in the Abyssal hills mode.
 const RIDGE_FIT_TEXEL_KM: f64 = 1.0;
-const RIDGE_HILL_LENGTH: f64 = 0.6;
+pub(crate) const RIDGE_HILL_LENGTH: f64 = 0.6;
 const FIT_HEIGHT_FULL: f64 = 2.0;
 const FIT_HEIGHT_MAX: f64 = 3.0;
 
