@@ -71,6 +71,16 @@ impl SplineTable {
         self.n + 2 * MARGIN
     }
 
+    /// The table of cells of all faces, with the margin counted in.
+    pub(crate) fn cells(&self) -> &[u32] {
+        &self.cells
+    }
+
+    /// The first cell and the weights of each column or row.
+    pub(crate) fn axes(&self) -> &[(i32, [f32; 4])] {
+        &self.axis
+    }
+
     /// The first cell of the spline and its weights of column or row `t`.
     pub(crate) fn axis(&self, t: usize) -> (i32, [f32; 4]) {
         self.axis[t]

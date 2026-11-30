@@ -96,8 +96,14 @@ impl Bands {
         w0 * bands[k] + w1 * bands[k + 1]
     }
 
+    /// The face-grid tables of the bands: the first band of each cell and
+    /// the weight of the second.
+    pub fn tables(&self) -> (&[u16], &[f32]) {
+        (&self.first, &self.second)
+    }
+
     /// The sums of the weights of each band, with the area of each cell.
-    fn weights(&self, areas: &[f64]) -> Vec<f64> {
+    pub fn weights(&self, areas: &[f64]) -> Vec<f64> {
         let mut sums = vec![0.0; self.count];
         for (i, &a) in areas.iter().enumerate() {
             let (k, w0, w1) = self.at(i);
@@ -128,10 +134,9 @@ impl Bands {
             .collect()
     }
 
-    /// The mean of `x` in each of the [`BANDS`] bands, weighted by the hat of
-    /// the band and by area. A band with no cells takes the line between the
-    /// nearest bands that have cells. One pass of the 1-2-1 filter follows.
-    pub fn means(&self, areas: &[f64], x: &[f64]) -> [f64; BANDS] {
+    /// The sums of `x` in each of the [`BANDS`] bands, weighted by the hat
+    /// of the band and by area.
+    pub fn sums(&self, areas: &[f64], x: &[f64]) -> [f64; BANDS] {
         assert_eq!(self.count, BANDS);
         let mut sums = [0.0; BANDS];
         for (i, &a) in areas.iter().enumerate() {
@@ -139,7 +144,19 @@ impl Bands {
             sums[k] += a * w0 * x[i];
             sums[k + 1] += a * w1 * x[i];
         }
-        let weights = self.weights(areas);
+        sums
+    }
+
+    /// The mean of `x` in each of the [`BANDS`] bands, weighted by the hat of
+    /// the band and by area. A band with no cells takes the line between the
+    /// nearest bands that have cells. One pass of the 1-2-1 filter follows.
+    pub fn means(&self, areas: &[f64], x: &[f64]) -> [f64; BANDS] {
+        Bands::finish(&self.weights(areas), &self.sums(areas, x))
+    }
+
+    /// The means of the bands from their `sums` and their `weights`, as in
+    /// [`Bands::means`].
+    pub fn finish(weights: &[f64], sums: &[f64]) -> [f64; BANDS] {
         let limit = 1e-9 * weights.iter().cloned().fold(0.0, f64::max);
         let known: [Option<f64>; BANDS] =
             std::array::from_fn(|k| (weights[k] > limit).then(|| sums[k] / weights[k]));
@@ -282,6 +299,10 @@ pub struct Air {
     coriolis: Vec<f64>,
     /// The area of the model cells of each cell of the damped mode.
     block_area: Vec<f64>,
+    /// The sums of the weights of each band over the model cells, and the
+    /// sums of the sea-level temperature.
+    band_weights: Vec<f64>,
+    band_sums: [f64; BANDS],
     /// The interface of the damped mode, in m.
     eta: Vec<f64>,
     temperature_d: Vec<f64>,
@@ -318,6 +339,7 @@ impl Air {
         };
         let zonal = Zonal::new(&planet);
         let bands = Bands::new(grid);
+        let band_weights = bands.weights(grid.areas());
         let bands_d = Bands::with_count(&grid_d, BANDS.min(2 * n_d));
         let projection = Projection::new(&bands_d, grid_d.areas());
         let land_m: Vec<f64> = setup.land.iter().map(|&l| f64::from(u8::from(l))).collect();
@@ -389,6 +411,8 @@ impl Air {
             friction,
             coriolis,
             block_area,
+            band_weights,
+            band_sums: [0.0; BANDS],
             eta: vec![0.0; cells],
             temperature_d: vec![0.0; cells],
             rhs: vec![0.0; cells],
@@ -406,44 +430,11 @@ impl Air {
         }
     }
 
-    /// Runs the zonal model for the temperature `t_sl`, in K at sea level,
-    /// from a rest state, and solves the damped mode from zero.
-    pub fn spin_up(&mut self, grid: &Grid, setup: &Setup, t_sl: &[f64]) {
-        let (t, land) = (self.bands.means(grid.areas(), t_sl), self.land_bands);
-        self.zonal.spin_up(
-            &ZonalForcing {
-                temperature_k: &t,
-                land: &land,
-            },
-            SPIN_UP_DAYS,
-        );
-        self.eta.fill(0.0);
-        self.mode(grid, t_sl);
-        self.combine(grid, setup);
-    }
-
-    /// Advances the zonal model by one step, solves the damped mode for the
-    /// temperature `t_sl`, and sets the wind and the pressure of each cell.
-    pub fn step(&mut self, grid: &Grid, setup: &Setup, t_sl: &[f64]) {
-        let (t, land) = (self.bands.means(grid.areas(), t_sl), self.land_bands);
-        self.zonal.step(
-            &ZonalForcing {
-                temperature_k: &t,
-                land: &land,
-            },
-            setup.dt,
-        );
-        self.mode(grid, t_sl);
-        self.combine(grid, setup);
-    }
-
-    /// Solves the damped mode, and sets its wind and pressure on its grid.
-    fn mode(&mut self, grid: &Grid, t_sl: &[f64]) {
-        let sensitivity = self.zonal.sensitivity();
-        let g_prime = self.zonal.reduced_gravity();
-        let depth = self.zonal.depth_m();
-        // The temperature of each cell of the damped mode, less its zonal
-        // mean.
+    /// Reduces the sea-level temperature `t_sl`, in K, to the inputs of the
+    /// air: the sums of the bands and the mean of each cell of the damped
+    /// mode.
+    fn reduce(&mut self, grid: &Grid, t_sl: &[f64]) {
+        self.band_sums = self.bands.sums(grid.areas(), t_sl);
         self.temperature_d.fill(0.0);
         let ratio = self.ratio;
         for i in 0..grid.len() {
@@ -454,6 +445,95 @@ impl Air {
         for (t, a) in self.temperature_d.iter_mut().zip(&self.block_area) {
             *t /= a;
         }
+    }
+
+    /// Sets the reduced inputs of the next step: the sums of the bands of
+    /// the sea-level temperature, weighted as in [`Bands::sums`], and its
+    /// mean in each cell of the damped mode.
+    pub fn set_reduced(&mut self, band_sums: &[f64], block_means: &[f64]) {
+        self.band_sums.copy_from_slice(band_sums);
+        self.temperature_d.copy_from_slice(block_means);
+    }
+
+    /// The sums of the weights of the bands over the model cells.
+    pub fn band_weights(&self) -> &[f64] {
+        &self.band_weights
+    }
+
+    /// The tables of the bands at each model cell, as in [`Bands::tables`].
+    pub fn band_tables(&self) -> (&[u16], &[f32]) {
+        self.bands.tables()
+    }
+
+    /// The tables of the spline from the damped mode to the model grid: the
+    /// width of the table of cells of a face, the cells, and the first cell
+    /// and the weights of each column or row of a face. `None` if the two
+    /// grids are the same.
+    pub fn spline_tables(&self) -> Option<(usize, &[u32], &[(i32, [f32; 4])])> {
+        let t = self.spline.as_ref()?;
+        Some((t.width(), t.cells(), t.axes()))
+    }
+
+    /// The face size of the model, divided by that of the damped mode.
+    pub fn ratio(&self) -> usize {
+        self.ratio
+    }
+
+    /// Runs the zonal model for the temperature `t_sl`, in K at sea level,
+    /// from a rest state, and solves the damped mode from zero.
+    pub fn spin_up(&mut self, grid: &Grid, setup: &Setup, t_sl: &[f64]) {
+        self.reduce(grid, t_sl);
+        self.spin_up_reduced();
+        self.combine(grid, setup);
+    }
+
+    /// [`Air::spin_up`] from the inputs of [`Air::set_reduced`].
+    pub fn spin_up_reduced(&mut self) {
+        let t = Bands::finish(&self.band_weights, &self.band_sums);
+        let land = self.land_bands;
+        self.zonal.spin_up(
+            &ZonalForcing {
+                temperature_k: &t,
+                land: &land,
+            },
+            SPIN_UP_DAYS,
+        );
+        self.eta.fill(0.0);
+        self.mode();
+    }
+
+    /// Advances the zonal model by one step, solves the damped mode for the
+    /// temperature `t_sl`, and sets the wind and the pressure of each cell.
+    pub fn step(&mut self, grid: &Grid, setup: &Setup, t_sl: &[f64]) {
+        self.reduce(grid, t_sl);
+        self.advance(setup.dt);
+        self.combine(grid, setup);
+    }
+
+    /// Advances the zonal model by `dt` and solves the damped mode for the
+    /// inputs of [`Air::set_reduced`]. The wind and the pressure of the
+    /// damped mode and the zonal outputs are then current.
+    pub fn advance(&mut self, dt: f64) {
+        let t = Bands::finish(&self.band_weights, &self.band_sums);
+        let land = self.land_bands;
+        self.zonal.step(
+            &ZonalForcing {
+                temperature_k: &t,
+                land: &land,
+            },
+            dt,
+        );
+        self.mode();
+    }
+
+    /// Solves the damped mode for the temperature of its cells, and sets its
+    /// wind and pressure on its grid.
+    fn mode(&mut self) {
+        let sensitivity = self.zonal.sensitivity();
+        let g_prime = self.zonal.reduced_gravity();
+        let depth = self.zonal.depth_m();
+        // The temperature of each cell of the damped mode, less its zonal
+        // mean.
         self.projection
             .remove(&self.bands_d, self.grid_d.areas(), &mut self.temperature_d);
         let damping_rate = self.diag[0];
