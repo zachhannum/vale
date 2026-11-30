@@ -653,6 +653,7 @@ impl GpuModel {
             }
         };
         let sums = f32s(&bytes[0]);
+        let zeros = vec![0.0; n];
         let globals = f32s(&bytes[1]);
         let word =
             |at: usize| u32::from_le_bytes(bytes[1][at..at + 4].try_into().expect("4 bytes"));
@@ -663,9 +664,20 @@ impl GpuModel {
             self.failure.get_or_insert(reason);
         }
         self.stats = stats_of(&bytes[2]);
-        self.ledger
-            .means
-            .add_sums(month, &[&sums[..n], &sums[n..]], self.pending);
+        self.ledger.means.add_sums(
+            month,
+            &[
+                &sums[..n],
+                &sums[n..],
+                &zeros,
+                &zeros,
+                &zeros,
+                &zeros,
+                &zeros,
+                &zeros,
+            ],
+            self.pending,
+        );
         for k in 0..self.pending as usize {
             let e = &globals[8 + 2 * k..10 + 2 * k];
             self.ledger.add_energy(f64::from(e[0]), f64::from(e[1]));
@@ -802,7 +814,8 @@ impl Stepper for GpuModel {
         if self.failure.is_some() {
             self.ledger.end = Some(RunEnd::Failed);
         }
-        RunState::from_parts(self.face_size, &state, &self.ledger)
+        let gyres = 6 * isotherm_sim::gyre::face_size(self.face_size).pow(2);
+        RunState::from_parts(self.face_size, &state, &self.ledger, &vec![0.0; gyres])
     }
 
     fn failure(&self) -> Option<String> {
