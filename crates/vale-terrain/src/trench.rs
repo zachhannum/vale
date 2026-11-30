@@ -60,9 +60,13 @@ const BEND_VARY_KM: f64 = 300.0;
 const BEND_FINE: (f64, f64) = (0.08, 90.0);
 
 /// The line field that bends the axis: the size of its largest octave in
-/// brush radii, and the amplitude of each octave over its size.
-const LINE_COARSE: f64 = 1.0;
+/// brush radii, and the amplitude of each octave over its size at a Bend of
+/// 1.
+const LINE_COARSE: f64 = 2.0;
 const LINE_SLOPE: f64 = 0.05;
+
+/// The range of the Bend setting.
+pub const TRENCH_BEND_RANGE: std::ops::RangeInclusive<f64> = 0.0..=2.0;
 
 /// Relief on the incoming plate dents the inner wall where it meets the
 /// trench. The relief is the highest ground at the places `DENT_NEAR` over
@@ -718,6 +722,9 @@ pub struct Trench {
     pub back_arc: bool,
     /// The ground on the far side of the back-arc basin.
     pub far_side: FarSide,
+    /// The bend of the axis, from 0 to 2. At 1, each octave of the line
+    /// field moves the axis by up to 5% of its size.
+    pub bend: f64,
     /// The radius of the world, in kilometers.
     pub world_km: f64,
     /// The seed of the pattern.
@@ -766,6 +773,9 @@ impl TrenchLine {
             dip_deg: spec
                 .dip_deg
                 .clamp(*TRENCH_DIP_DEG.start(), *TRENCH_DIP_DEG.end()),
+            bend: spec
+                .bend
+                .clamp(*TRENCH_BEND_RANGE.start(), *TRENCH_BEND_RANGE.end()),
             world_km: spec.world_km.max(1.0),
             ..spec
         };
@@ -977,7 +987,7 @@ impl TrenchPlan {
             coarse: LINE_COARSE * r,
             texel: FRAC_PI_2 / self.line.face_size as f64,
             along_fine: LINE_COARSE * r,
-            slope: LINE_SLOPE,
+            slope: LINE_SLOPE * self.trench.bend,
             along_slope: 0.0,
         }
     }
@@ -1995,6 +2005,7 @@ mod tests {
             dip_deg: 30.0,
             back_arc: false,
             far_side: FarSide::RemnantArc,
+            bend: 1.0,
             world_km: EARTH_KM,
             seed: 11,
             limits: Limits::default(),
@@ -2496,10 +2507,16 @@ mod tests {
     /// face 0 between longitudes -6 and 6, for a stroke east along the
     /// equator on a floor at -3,000 m.
     fn axis_rows(seed: u32) -> Vec<f64> {
+        axis_rows_with(seed, 1.0)
+    }
+
+    /// `axis_rows` with a Bend setting.
+    fn axis_rows_with(seed: u32, bend: f64) -> Vec<f64> {
         let n = 2048;
         let line = straight(
             Trench {
                 seed,
+                bend,
                 ..spec(TrenchMargin::Accretionary)
             },
             n,
@@ -2546,6 +2563,24 @@ mod tests {
         assert!(long >= 2, "{long} long bends");
         assert!(short > 3 * long, "{short} short bends, {long} long bends");
         assert_ne!(rows, axis_rows(12));
+    }
+
+    #[test]
+    fn the_bend_setting_sets_the_size_of_the_bends() {
+        let spread = |bend: f64| {
+            let rows = axis_rows_with(11, bend);
+            let (low, high) = rows
+                .iter()
+                .fold((f64::MAX, f64::MIN), |(l, h), &v| (l.min(v), h.max(v)));
+            high - low
+        };
+        let texel_km = FRAC_PI_2 / 2048.0 * EARTH_KM;
+        // With no bend, the deepest row moves by no more than the floor of
+        // the axis and its wander.
+        let (none, one, two) = (spread(0.0), spread(1.0), spread(2.0));
+        assert!(none <= 2.0 * texel_km, "{none} km with no bend");
+        assert!(one > 3.0 * none.max(texel_km), "{one} km, {none} km");
+        assert!(two > 1.5 * one, "{two} km, {one} km");
     }
 
     #[test]

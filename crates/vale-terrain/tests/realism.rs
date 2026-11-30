@@ -1040,6 +1040,9 @@ fn earth_trench() -> Painted {
         dip_deg: 30.0,
         back_arc: false,
         far_side: FarSide::RemnantArc,
+        // The Aleutian Trench is a gentle arc, with less bend than the
+        // default.
+        bend: 0.5,
         world_km: EARTH_KM,
         seed: RIDGE_SEED,
         limits: Limits::default(),
@@ -1113,6 +1116,7 @@ fn earth_arc_on(mut painted: Painted, trench_km: f64, far_side: FarSide) -> Pain
         dip_deg: 27.0,
         back_arc: true,
         far_side,
+        bend: 1.0,
         world_km: EARTH_KM,
         seed: RIDGE_SEED,
         limits: Limits::default(),

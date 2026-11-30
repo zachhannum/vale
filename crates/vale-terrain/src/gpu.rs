@@ -26,7 +26,7 @@ use crate::line::{LINE_SEGMENTS, LinePlan, REACH};
 use crate::margin::{FIELD_CELLS, FIELD_FLOATS, MARGIN_CELLS, MarginPlan};
 use crate::plateau::{PLATEAU_FLOATS, PlateauPlan};
 use crate::range::RangePlan;
-use crate::ridge::{GUIDE_EXCLUDED, GUIDE_SAMPLES, MAX_RIDGE_GUIDES, RidgePlan};
+use crate::ridge::{GUIDE_EXCLUDED, GUIDE_SAMPLES, MAX_RIDGE_GUIDES, RIDGE_HILL_LENGTH, RidgePlan};
 use crate::scarp::{LINE_RADIUS, ScarpPlan};
 use crate::seamount::{PLAN_VOLCANOES, SeamountPlan, VOLCANO_FLOATS};
 use crate::tiles::{Pool, TILES_WGSL, tiles_layout};
@@ -1757,6 +1757,9 @@ impl GpuHeightmap {
                 FarSide::RemnantArc => 0.0,
                 FarSide::Continent => 1.0,
             },
+            // The Bend setting goes in a number that the trench does not
+            // use otherwise.
+            magma: spec.bend as f32,
             ..bytemuck::Zeroable::zeroed()
         };
         // The sea level and the highest level of the sea after the stroke
@@ -2105,7 +2108,7 @@ impl GpuHeightmap {
             texture_height: f.texture_height as f32,
             segment_km: (cell * spec.world_km) as f32,
             range_height: plan.hardness as f32,
-            hill_short: (1.0 / spec.length) as f32,
+            hill_short: (1.0 / (spec.length * RIDGE_HILL_LENGTH)) as f32,
             hill_warp: spec.warp as f32,
             ..bytemuck::Zeroable::zeroed()
         };

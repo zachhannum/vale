@@ -1146,6 +1146,7 @@ const LINE_SLOPE = 0.07;
 const LINE_ALONG_SLOPE = 0.03;
 const ALONG_FROM = 0.3;
 const SALT_LINE = 0x9e6c63d0u;
+const SALT_ABYSSAL_LINE = 0x61626c66u;
 const SALT_PIECE = 0x2b7e1516u;
 const SALT_OBLIQUE = 0x58c2e417u;
 const OBLIQUE = vec2<f32>(0.1, 0.45);
@@ -1703,8 +1704,19 @@ fn abyssal_level(at: RidgePoint, p: vec3<f32>, old: f32) -> f32 {
         return old;
     }
     let km = ridge.world_km;
-    let across_km = at.across * km;
-    let place = hill_place(at.cell * ridge.segment_km + at.rest * km, across_km, across_km);
+    // The line field bends the hills, as `AbyssalPlan::line_field`.
+    let bend = line_bend(
+        p,
+        ridge.seed ^ SALT_ABYSSAL_LINE,
+        LINE_COARSE * r,
+        ridge.texel,
+        LINE_ALONG_FINE * r,
+        LINE_SLOPE,
+        LINE_ALONG_SLOPE,
+    );
+    let across_km = (at.across + bend.x) * km;
+    let along_km = at.cell * ridge.segment_km + at.rest * km + bend.y * km;
+    let place = hill_place(along_km, across_km, across_km);
     let along = place.x;
     let across = place.y;
     let area = patch_of(patch_noise(p));
@@ -3047,7 +3059,7 @@ const TRENCH_BEND_VARY = 0.25;
 const TRENCH_BEND_VARY_KM = 300.0;
 const TRENCH_BEND_FINE = 0.08;
 const TRENCH_BEND_FINE_KM = 90.0;
-const TRENCH_LINE_COARSE = 1.0;
+const TRENCH_LINE_COARSE = 2.0;
 const TRENCH_LINE_SLOPE = 0.05;
 const TRENCH_DENT_FROM_M = 300.0;
 const TRENCH_DENT_KM_PER_M = 0.008;
@@ -4185,7 +4197,7 @@ fn trench_level(at: RidgePoint, p: vec3<f32>, old: f32) -> f32 {
             TRENCH_LINE_COARSE * r,
             ridge.texel,
             TRENCH_LINE_COARSE * r,
-            TRENCH_LINE_SLOPE,
+            TRENCH_LINE_SLOPE * ridge.magma,
             0.0,
         ).x;
         let bent = x + ridge.range_tilt * bend * km;

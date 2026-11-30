@@ -4462,6 +4462,7 @@ fn trench_spec(radius: f64, side: TrenchSide, margin: TrenchMargin) -> Trench {
         dip_deg: 30.0,
         back_arc: false,
         far_side: vale_terrain::FarSide::RemnantArc,
+        bend: 1.0,
         world_km: 6371.0,
         seed: 7,
         limits: Limits::default(),
