@@ -24,7 +24,7 @@ pub mod sun;
 pub mod water;
 
 pub use circulation::{Circulation, Regime};
-pub use fine::{Fine, Threshold};
+pub use fine::{Fine, Months, Threshold};
 pub use grid::{Edge, Grid, Vector};
 pub use ledger::Ledger;
 pub use model::{MODEL_VERSION, Model, Params, RunState, land_cells};
