@@ -285,7 +285,7 @@ A world opens in one workspace. The canvas is the globe or the flat map. The inp
 
 The globe and the month bar are at the center of the window. They do not move when the dock or a section card opens or closes, and the dock can cover the edge of the globe.
 
-The view button opens the view popover: Globe or Flat, the projection, the switch "Terrain detail", and the switches of the overlays Contours, Coastline, and Graticule. The Layers panel has the layers and the switches of the overlays Wind and Currents. The Wind overlay draws arrows of the surface wind over any layer, and the Currents overlay draws arrows of the surface currents over the sea. The Panels button opens the Panels menu of Vale, with the tiles Legend, Layers, Point, and Run, "Close all", and "Reset layout".
+The view button opens the view popover: Globe or Flat, the projection, the switch "Terrain detail", and the switches of the overlays Contours, Coastline, and Graticule. The Layers panel has the layers and the switches of the overlays Wind, Currents, and Rivers. The Wind overlay draws arrows of the surface wind over any layer, and the Currents overlay draws arrows of the surface currents over the sea. The Rivers overlay draws the rivers of the chosen month, or of the annual mean, in blue. A worker sends the runoff down the flow network of the terrain, and the overlay draws each river with at least 10 m³/s. The width of a river is `0.75 √(Q / 1000 m³/s)` points, from 0.6 to 5 points, because the width of a channel grows with the square root of its discharge `Q` (Leopold and Maddock 1953). The Panels button opens the Panels menu of Vale, with the tiles Legend, Layers, Point, and Run, "Close all", and "Reset layout".
 
 The UI has short labels, values with units, and icons. A label shows only where an icon or a value alone is not clear. The cards and the panels have no hints.
 
@@ -313,12 +313,14 @@ A tap on a cell of the rail opens the card of its section at the right of the ra
 
 A tap on a tile applies the preset. A preset changes the star, the orbit, the rotation, and the air. It does not change the terrain or the sea level. A preset is one undo step.
 
-| Preset | Star | Distance | Eccentricity | Rotation | Tilt | Pressure | CO2 | CH4 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Earth-like | G: 5,772 K, 1 L☉, 1 M☉ | 1 AU | 0.0167 | 23.93 h | 23.44° | 1,013 hPa | 280 ppm | 0.722 ppm |
-| Cold | G | 1.10 AU | 0.0167 | 23.93 h | 23.44° | 1,013 hPa | 180 ppm | 0.35 ppm |
-| Hot house | G | 0.95 AU | 0.0167 | 23.93 h | 23.44° | 1,013 hPa | 2,000 ppm | 1.8 ppm |
-| Tidally locked | M: 3,200 K, 0.01 L☉, 0.3 M☉ | 0.10 AU | 0 | Tidally locked | 0° | 1,013 hPa | 280 ppm | 0.722 ppm |
+| Preset | Star | Distance | Eccentricity | Rotation | Tilt | Pressure | CO2 | CH4 | Humidity |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Earth-like | G: 5,772 K, 1 L☉, 1 M☉ | 1 AU | 0.0167 | 23.93 h | 23.44° | 1,013 hPa | 280 ppm | 0.722 ppm | Earth-like |
+| Cold | G | 1.10 AU | 0.0167 | 23.93 h | 23.44° | 1,013 hPa | 180 ppm | 0.35 ppm | Earth-like |
+| Hot house | G | 0.95 AU | 0.0167 | 23.93 h | 23.44° | 1,013 hPa | 2,000 ppm | 1.8 ppm | Earth-like |
+| Tidally locked | M: 3,200 K, 0.01 L☉, 0.3 M☉ | 0.10 AU | 0 | Tidally locked | 0° | 1,013 hPa | 280 ppm | 0.722 ppm | Earth-like |
+| Arid | G | 0.98 AU | 0.0167 | 23.93 h | 23.44° | 1,013 hPa | 280 ppm | 0.722 ppm | Drier |
+| Humid | G | 1 AU | 0.0167 | 23.93 h | 23.44° | 1,013 hPa | 560 ppm | 1.8 ppm | Wetter |
 
 Each preset has the perihelion of the Earth, 282.9°. The Earth values of the ticks are the values of Earth-like. The tile of the matching preset has a highlight. When two presets match, the tile that you tapped last has it, or else the first tile.
 
@@ -349,7 +351,17 @@ Restart discards the run and starts again from year 0. The Run panel holds the q
 ### Climate panels
 
 - Legend: the layer on the globe, the month, and the ramp with its unit, or the classes with their share of the land.
-- Layers: the outputs in groups, with one choice, and the overlays as switches. The groups are Climate, Atmosphere, Oceans, and Surface. A highlight marks the layer on the globe. A layer of the sea shows the land in gray. The app hides an output that the model of the build cannot make.
+- Layers: the outputs in groups, with one choice, and the overlays as switches. A highlight marks the layer on the globe. A layer of the sea shows the land in gray, and a layer of the land shows the sea in gray. The app hides an output that the model of the build cannot make.
+
+| Group | Layers |
+| --- | --- |
+| Climate | Temperature, Precipitation, Snow, Aridity |
+| Atmosphere | Pressure, Wind speed, Humidity, Dew point, Wet-bulb temperature, Cloud cover |
+| Oceans | Current speed, Sea surface temperature |
+| Life | Vegetation, Soil water |
+| Surface | Terrain, Ice and snow |
+
+Snow is the snowfall as water, in mm/day. Humidity is the relative humidity. The app derives Humidity, Dew point, Wet-bulb temperature, and Aridity from the outputs, as `docs/isotherm/SCIENCE.md` gives under "Derived values". The annual map of a value of the air is the mean of its twelve monthly values. Aridity is the precipitation over the potential evapotranspiration, of the year on the annual map and of the month on a monthly map. A place with no evapotranspiration is humid. Only the temperature and the ice cover have values at the resolution of the terrain. The other layers show the values of the cells, and a layer of the sea or of the land blends the cells to the coast of the terrain.
 - Point: a tap on the globe places the point marker. The panel shows the coordinates, the height, the climate class, and a climograph of the monthly temperature and precipitation. On the desktop, the status bar also shows the value under the pointer.
 
 ### Terrain and world file
