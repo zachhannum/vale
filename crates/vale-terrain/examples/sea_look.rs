@@ -6,7 +6,7 @@
 //! ```
 //!
 //! MODE is `abyssal`, `seamounts`, `ridge`, `plateau`, `scarp`, `trench`,
-//! `hotspot`, `margin`, or `all`. SEED is 0 if it is not given. The picture
+//! `backarc`, `hotspot`, `margin`, or `all`. SEED is 0 if it is not given. The picture
 //! is `target/sea-look/MODE-SEED.png`, with the painted floor on the left.
 //! The GEBCO regions go to `target/gebco/look`, and `curl` fetches each
 //! region that is not there yet.
@@ -15,7 +15,8 @@
 //! texels. Each mode has the default settings of the app, with a hardness of
 //! 0.3 and a flow of 1. The Margin mode paints along the outer edge of a
 //! shelf. The Trench mode has its arc on, and it paints over abyssal hills
-//! and seamounts on the incoming plate.
+//! and seamounts on the incoming plate. The mode `backarc` is the Trench
+//! mode with its back-arc basin on, next to the Mariana Trough.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -49,17 +50,22 @@ const STAMP_SPACING: f64 = 0.12;
 const BRUSH_KM: f64 = 150.0;
 /// The radius of the curve of the trench stroke, in kilometers.
 const TRENCH_CURVE_KM: f64 = 1500.0;
+/// The distance east of the middle of the trench of the back-arc picture,
+/// in kilometers. In the Mariana region, the trench is about this far east
+/// of the middle, and the trough is near the middle.
+const BACK_ARC_TRENCH_KM: f64 = 300.0;
 
 /// A GEBCO region: the name, and the center as a longitude and a latitude.
 struct Region(&'static str, f64, f64);
 
-const MODES: [(&str, Region); 8] = [
+const MODES: [(&str, Region); 9] = [
     ("abyssal", Region("epr", -105.35, 11.6)),
     ("seamounts", Region("epr", -105.35, 11.6)),
     ("ridge", Region("mar", -45.0, 26.5)),
     ("plateau", Region("manihiki", -161.0, -11.0)),
     ("scarp", Region("manihiki", -161.0, -11.0)),
     ("trench", Region("aleutian", -172.0, 51.0)),
+    ("backarc", Region("mariana", 144.5, 18.0)),
     ("hotspot", Region("hawaii", -157.3, 20.6)),
     ("margin", Region("useast", -72.4, 38.3)),
 ];
@@ -192,7 +198,8 @@ fn paint(mode: &str, seed: u32) -> Heightmap {
         "ridge" => s.ridge(),
         "plateau" => s.plateau(),
         "scarp" => s.scarp(),
-        "trench" => s.trench(),
+        "trench" => s.trench(0.0, false),
+        "backarc" => s.trench(BACK_ARC_TRENCH_KM, true),
         "hotspot" => s.hotspot(),
         "margin" => s.margin(),
         _ => unreachable!(),
@@ -420,9 +427,10 @@ impl Strokes {
         map
     }
 
-    /// Abyssal hills and seamounts on the east half of the picture, with
-    /// the default settings, as strokes along arcs that follow the trench.
-    fn incoming(&self, map: &mut Heightmap) {
+    /// Abyssal hills and seamounts east of a trench `east` kilometers east
+    /// of the middle, with the default settings, as strokes along arcs that
+    /// follow the trench.
+    fn incoming(&self, map: &mut Heightmap, east: f64) {
         let r = BRUSH_KM / KM;
         // Arcs around the center of the curve of the trench, back and forth.
         let mut points = Vec::new();
@@ -431,7 +439,10 @@ impl Strokes {
             let mut arc: Vec<(f64, f64)> = (-8..=8)
                 .map(|k| {
                     let angle = f64::from(k) * 500.0 / radius / 8.0;
-                    (radius * angle.cos() - TRENCH_CURVE_KM, radius * angle.sin())
+                    (
+                        east + radius * angle.cos() - TRENCH_CURVE_KM,
+                        radius * angle.sin(),
+                    )
                 })
                 .collect();
             if i % 2 == 1 {
@@ -479,13 +490,14 @@ impl Strokes {
         map.end_stroke();
     }
 
-    /// A stroke north through the middle at the largest radius, with the
-    /// arc and the erosion of the arc. The stroke is an arc of a circle of
+    /// A stroke north `east` kilometers east of the middle at the largest
+    /// radius, with the arc, the erosion of the arc, and the back-arc basin
+    /// if `back_arc`. The stroke is an arc of a circle of
     /// `TRENCH_CURVE_KM`, convex toward the incoming plate, as the
-    /// Aleutian Trench is.
-    fn trench(&self) -> Heightmap {
+    /// Aleutian Trench and the Mariana Trench are.
+    fn trench(&self, east: f64, back_arc: bool) -> Heightmap {
         let mut map = flat(-5000.0);
-        self.incoming(&mut map);
+        self.incoming(&mut map, east);
         let radius = MAX_TRENCH_RADIUS;
         let spec = Trench {
             radius,
@@ -495,7 +507,7 @@ impl Strokes {
             margin: TrenchMargin::Accretionary,
             arc: true,
             dip_deg: 30.0,
-            back_arc: false,
+            back_arc,
             far_side: FarSide::RemnantArc,
             bend: 1.0,
             world_km: KM,
@@ -507,7 +519,7 @@ impl Strokes {
             .map(|i| {
                 let angle = f64::from(i) * 800.0 / TRENCH_CURVE_KM / 8.0;
                 (
-                    TRENCH_CURVE_KM * (angle.cos() - 1.0),
+                    east + TRENCH_CURVE_KM * (angle.cos() - 1.0),
                     TRENCH_CURVE_KM * angle.sin(),
                 )
             })

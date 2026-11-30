@@ -1738,11 +1738,13 @@ impl Heightmap {
     /// of texels that changed.
     pub fn trench(&mut self, plan: &TrenchPlan) -> usize {
         self.lay(&plan.line, |map, start, at, p| {
-            let bend = plan.axis_bend(p, at);
-            let relief = plan.dent_places(start, p, at, bend).map_or(0.0, |places| {
-                plan.relief_m(places.map(|q| map.level_before_between(q)))
-            });
-            plan.level(start, at, bend, relief)
+            let bends = plan.bends(p, at);
+            let relief = plan
+                .dent_places(start, p, at, bends.axis)
+                .map_or(0.0, |places| {
+                    plan.relief_m(places.map(|q| map.level_before_between(q)))
+                });
+            plan.level(start, at, bends, relief)
         })
     }
 

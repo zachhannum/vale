@@ -400,28 +400,51 @@ pub const ARC_ERODE_RATE: f64 = 6.0;
 
 /// The spreading axis of the back-arc basin is this number of kilometers
 /// behind the front, as at the Mariana Trough. It moves across by up to
-/// `BACK_WANDER_KM`, with a wavelength of `BACK_WANDER_LENGTH_KM`.
+/// `BACK_WANDER_KM`, with a wavelength of `BACK_WANDER_LENGTH_KM`, and by
+/// up to the first number of `BACK_WANDER_FINE` with a wavelength of the
+/// second.
 const BACK_AXIS_KM: f64 = 150.0;
-const BACK_WANDER_KM: f64 = 8.0;
-const BACK_WANDER_LENGTH_KM: f64 = 150.0;
+const BACK_WANDER_KM: f64 = 35.0;
+const BACK_WANDER_LENGTH_KM: f64 = 300.0;
+const BACK_WANDER_FINE: (f64, f64) = (10.0, 80.0);
 
 /// The axis is in segments of about `BACK_SEGMENT_KM`. Each segment moves across
 /// by up to `BACK_OFFSET_KM`, and two segments join over `BACK_JOG_KM`.
 const BACK_SEGMENT_KM: f64 = 60.0;
-const BACK_OFFSET_KM: f64 = 12.0;
+const BACK_OFFSET_KM: f64 = 20.0;
 const BACK_JOG_KM: f64 = 20.0;
 
 /// The ends of a segment move along the axis by up to this part of a
 /// segment.
 const BACK_SEGMENT_JITTER: f64 = 0.35;
 
-/// Half of the width of the basin in kilometers, which changes along the
-/// axis by `BACK_HALF_VARY`, with a wavelength of `BACK_HALF_VARY_KM`. The
-/// floor joins the ground around it over `BACK_EDGE_KM`.
+/// The mean of half of the width of the basin in kilometers. Each side of
+/// the axis has its own half, which changes along the axis in octaves of
+/// `BACK_HALF_VARY`: the part of the mean and the wavelength in
+/// kilometers. Thus the basin swells, pinches, and leans. The floor joins
+/// the ground around it over `BACK_EDGE_KM`.
 const BACK_HALF_KM: f64 = 85.0;
-const BACK_HALF_VARY: f64 = 0.15;
-const BACK_HALF_VARY_KM: f64 = 200.0;
+const BACK_HALF_VARY: [(f64, f64); 3] = [(0.45, 350.0), (0.2, 100.0), (0.1, 30.0)];
 const BACK_EDGE_KM: f64 = 15.0;
+
+/// A half is at least this number of kilometers, so the basin pinches to a
+/// narrow rift.
+const BACK_HALF_LEAST_KM: f64 = 20.0;
+
+/// Noise moves the edges of the basin by octaves of these numbers of
+/// kilometers, with features of the second number, so the edges are
+/// ragged.
+const BACK_RAGGED: [(f64, f64); 2] = [(12.0, 25.0), (5.0, 10.0)];
+
+/// The line field that bends the abyssal hills of the basin: the size of
+/// its largest octave and of the smallest octave of the move along the
+/// line in kilometers, and the amplitude of each octave over its size
+/// across the line and along it. The bend grows over `BACK_HOLD_KM` from
+/// the axis.
+const BACK_LINE_COARSE_KM: f64 = 200.0;
+const BACK_LINE_ALONG_FINE_KM: f64 = 20.0;
+const BACK_LINE_SLOPE: [f64; 2] = [0.1, 0.04];
+const BACK_HOLD_KM: f64 = 15.0;
 
 /// The full spreading rate in millimeters per year.
 const BACK_RATE_MM: f64 = 40.0;
@@ -505,6 +528,11 @@ const REMNANT_CAP_M: (f64, f64) = (100.0, 900.0);
 
 /// The edge of a flat top is round over about this number of meters.
 const CAP_ROUND_M: f64 = 120.0;
+
+/// The flat top of an old volcano also cuts its apron. The cut rises by
+/// this number of meters from the base of the cone to the edge of its
+/// apron, so it ends there.
+const CAP_RELAX_M: f64 = 4000.0;
 
 /// On a continent, the far side of the basin is a terrace of thinned
 /// crust at `TERRACE_M`, with roughness of `TERRACE_ROUGH_M`. Its width is
@@ -607,6 +635,7 @@ const SALT_BACK: u32 = 0x6261_636b;
 const SALT_ARC_FIELD: u32 = 0x6172_6366;
 const SALT_ARC_ROUGH: u32 = 0x6172_6372;
 const SALT_BACK_WARP: u32 = 0x6277_7270;
+const SALT_BACK_LINE: u32 = 0x626b_6c66;
 const SALT_FAR: u32 = 0x6661_7273;
 const SALT_SWELL: u32 = 0x7377_6c6c;
 const SALT_LINE: u32 = 0x6178_6973;
@@ -658,9 +687,11 @@ const COUNT: u32 = 7;
 const CHAIN: u32 = 8;
 const SMALL_COUNT: u32 = 9;
 const BACK_WANDER: u32 = 0;
-const BACK_HALF: u32 = 1;
 const BACK_VALLEY: u32 = 2;
 const BACK_SEGMENT: u32 = 3;
+/// The channels of the noise of the back-arc shape, with 5 as the second
+/// number, so they do not meet the hashes of the segments.
+const BACK_SHAPE: u32 = 20;
 const REMNANT_VARY_CHANNEL: u32 = 4;
 const REMNANT_FACE: u32 = 5;
 const TERRACE: u32 = 6;
@@ -851,6 +882,16 @@ pub(crate) struct BackArc {
     /// highest level of its top in meters.
     pub cone_m: f64,
     pub cap_m: f64,
+}
+
+/// The moves of the line fields at a texel.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Bends {
+    /// The move of the axis across the line, in radians.
+    pub axis: f64,
+    /// The move of the hills of the back-arc basin across the line and
+    /// along it, in kilometers.
+    pub back: [f64; 2],
 }
 
 /// The settings of the profile across the axis at one place along it.
@@ -1508,7 +1549,12 @@ impl TrenchPlan {
         let segments = offset(k - 1.0)
             + (offset(k) - offset(k - 1.0)) * jog(k)
             + (offset(k + 1.0) - offset(k)) * jog(k + 1.0);
-        self.front_km(u_km) + BACK_AXIS_KM + BACK_WANDER_KM * wander + segments
+        let fine = noise1(u_km / BACK_WANDER_FINE.1, BACK_SHAPE, 5, seed).0;
+        self.front_km(u_km)
+            + BACK_AXIS_KM
+            + BACK_WANDER_KM * wander
+            + BACK_WANDER_FINE.0 * fine
+            + segments
     }
 
     /// The faults and the abyssal hills of the back-arc basin, as the Ocean
@@ -1527,9 +1573,64 @@ impl TrenchPlan {
 
     /// Half of the width of the back-arc basin in kilometers, at a distance
     /// along the line in kilometers.
+    /// This is the half on the far side of the axis.
     pub(crate) fn back_half_km(&self, u_km: f64) -> f64 {
-        let n = noise1(u_km / BACK_HALF_VARY_KM, BACK_HALF, 0, self.seed(SALT_BACK)).0;
-        BACK_HALF_KM * (1.0 + BACK_HALF_VARY * n)
+        self.half_on(u_km, 1)
+    }
+
+    /// Half of the width of the back-arc basin on the side of the arc.
+    pub(crate) fn arc_half_km(&self, u_km: f64) -> f64 {
+        self.half_on(u_km, 2)
+    }
+
+    /// The half of the basin on side 1 or 2 of the axis.
+    fn half_on(&self, u_km: f64, side: u32) -> f64 {
+        let seed = self.seed(SALT_BACK);
+        let mut vary = 0.0;
+        for (i, (part, length)) in BACK_HALF_VARY.into_iter().enumerate() {
+            let channel = BACK_SHAPE + 3 * side + i as u32;
+            vary += part * noise1(u_km / length, channel, 5, seed).0;
+        }
+        (BACK_HALF_KM * (1.0 + vary)).max(BACK_HALF_LEAST_KM)
+    }
+
+    /// The move of the edges of the basin at a place, in kilometers.
+    fn ragged_km(&self, u_km: f64, off: f64) -> f64 {
+        let seed = self.seed(SALT_BACK);
+        let mut sum = 0.0;
+        for (i, (km, size)) in BACK_RAGGED.into_iter().enumerate() {
+            sum += km * noise2(u_km / size, off / size, BACK_SHAPE + 20 + i as u32, seed);
+        }
+        sum
+    }
+
+    /// The field that bends the abyssal hills of the back-arc basin.
+    pub(crate) fn back_line_field(&self) -> LineField {
+        let km = self.trench.world_km;
+        LineField {
+            seed: self.seed(SALT_BACK_LINE),
+            coarse: BACK_LINE_COARSE_KM / km,
+            texel: FRAC_PI_2 / self.line.face_size as f64,
+            along_fine: BACK_LINE_ALONG_FINE_KM / km,
+            slope: BACK_LINE_SLOPE[0],
+            along_slope: BACK_LINE_SLOPE[1],
+        }
+    }
+
+    /// The moves of the axis and of the hills of the back-arc basin at a
+    /// unit direction `p`.
+    pub(crate) fn bends(&self, p: V3, at: LinePoint) -> Bends {
+        let back = if self.trench.arc && self.trench.back_arc {
+            self.back_line_field()
+                .bend(p)
+                .map(|b| b * self.trench.world_km)
+        } else {
+            [0.0; 2]
+        };
+        Bends {
+            axis: self.axis_bend(p, at),
+            back,
+        }
     }
 
     /// The width of the terrace of a continent past the far edge of the
@@ -1543,7 +1644,7 @@ impl TrenchPlan {
 
     /// The floor of the back-arc basin in meters, `off` kilometers from its
     /// axis toward the far side.
-    fn basin_floor_m(&self, u_km: f64, off: f64) -> f64 {
+    fn basin_floor_m(&self, u_km: f64, off: f64, bend: [f64; 2]) -> f64 {
         let seed = self.seed(SALT_BACK);
         let d = off.abs();
         // The floor sinks with its age away from the axis, as the floor of
@@ -1562,8 +1663,12 @@ impl TrenchPlan {
                 seed ^ SALT_BACK_WARP,
             )
         };
-        let across = (d + BACK_WARP_KM[0] * warp(0)).max(0.0);
-        let along = (u_km + BACK_WARP_KM[1] * warp(1)) * BACK_HILL_SHORT;
+        // The line field bends the hills away from the axis, toward the side
+        // of each texel.
+        let hold = smoothstep(0.0, BACK_HOLD_KM, d);
+        let toward = if off > 0.0 { 1.0 } else { -1.0 };
+        let across = (d + toward * hold * bend[0] + BACK_WARP_KM[0] * warp(0)).max(0.0);
+        let along = (u_km + bend[1] + BACK_WARP_KM[1] * warp(1)) * BACK_HILL_SHORT;
         // The fine texture of the Ocean ridge mode lies on the hills.
         let hills = RidgePlan::hills(seed, &f, 0, side, [along, across], patch)
             - BACK_HILL_DENSITY * f.hill_mean
@@ -1663,13 +1768,19 @@ impl TrenchPlan {
 
     /// The back-arc basin and its far side at `y` kilometers behind the
     /// axis, for the weight `amp` of the brush. None outside them.
-    pub(crate) fn back_arc(&self, u_km: f64, y: f64, amp: f64) -> Option<BackArc> {
+    /// `bend` is the move of the hills of the basin across and along the
+    /// line, in kilometers.
+    pub(crate) fn back_arc(&self, u_km: f64, y: f64, amp: f64, bend: [f64; 2]) -> Option<BackArc> {
         if !(self.trench.arc && self.trench.back_arc) {
             return None;
         }
         let off = y - self.back_axis_km(u_km);
         let d = off.abs();
-        let half = self.back_half_km(u_km);
+        let half = if off > 0.0 {
+            self.back_half_km(u_km)
+        } else {
+            self.arc_half_km(u_km)
+        } + self.ragged_km(u_km, off);
         let edge = 1.0 - smoothstep(half - BACK_EDGE_KM, half, d);
         let continent = self.trench.far_side == FarSide::Continent;
         let mut out = BackArc {
@@ -1708,7 +1819,7 @@ impl TrenchPlan {
                 amp * shape * (REMNANT_M * (1.0 + REMNANT_VARY * vary) + REMNANT_ROUGH_M * rough);
         }
         if out.weight > 0.0 {
-            out.floor_m = self.basin_floor_m(u_km, off);
+            out.floor_m = self.basin_floor_m(u_km, off, bend);
             if off > 0.0 && continent {
                 let blocks = steps2(
                     u_km / TERRACE_BLOCK_KM[0],
@@ -1733,8 +1844,10 @@ impl TrenchPlan {
         let mut add = |v: &ArcVolcano, depth: f64| {
             let (du, dy) = (u_km - v.u, y - v.y);
             let cone = Self::cone(v, du, dy);
-            if cone > top {
-                (top, cap) = (cone, -depth);
+            top = top.max(cone);
+            let r = du.hypot(dy) / v.radius;
+            if depth.is_finite() && r < APRON_RADII {
+                cap = cap.min(-depth + CAP_RELAX_M * smoothstep(1.0, APRON_RADII, r));
             }
             let out = du.hypot(dy) / (APRON_RADII * v.radius);
             apron += (APRON * v.height * bump(out)).powi(APRON_BLEND);
@@ -1785,7 +1898,7 @@ impl TrenchPlan {
     /// remnant arc stop at their flat tops. `bend` is the move of the axis
     /// across the line in radians, and `relief_m` is the relief of the
     /// incoming plate that dents the inner wall.
-    pub(crate) fn level(&self, start: u16, at: LinePoint, bend: f64, relief_m: f64) -> u16 {
+    pub(crate) fn level(&self, start: u16, at: LinePoint, bends: Bends, relief_m: f64) -> u16 {
         let old = f64::from(start);
         let Some((u_km, x, amp)) = self.place_km(at) else {
             return start;
@@ -1795,10 +1908,10 @@ impl TrenchPlan {
         let land = old >= sea;
         let mut level = old;
         if !land {
-            let bent = x + self.toward() * bend * self.trench.world_km;
+            let bent = x + self.toward() * bends.axis * self.trench.world_km;
             level += self.profile(u_km, bent, self.section(u_km, amp), relief_m) * per_m;
         }
-        let back = self.back_arc(u_km, -x, amp);
+        let back = self.back_arc(u_km, -x, amp, bends.back);
         let mut rise = self.arc_m(u_km, -x, amp);
         if let Some(b) = back {
             if b.weight > 0.0 {
@@ -1810,12 +1923,13 @@ impl TrenchPlan {
         let ceiling = if land { old } else { top.max(old) };
         let mut new = (level + 0.5).floor().clamp(0.0, ceiling);
         new = (new + (rise * per_m + 0.5).floor()).clamp(0.0, 65535.0);
-        if let Some(b) = back.filter(|b| b.cone_m > 0.0) {
+        if let Some(b) = back.filter(|b| b.cone_m > 0.0 || b.cap_m.is_finite()) {
             let cap = ((b.cap_m - self.elevation.min) * per_m).floor();
             let cone = new + (b.cone_m * per_m + 0.5).floor();
-            // Only the old volcanoes of a remnant arc have flat tops.
+            // Only the old volcanoes of a remnant arc have flat tops, and
+            // the cut also flattens the ground under them.
             let flat = if b.cap_m.is_finite() {
-                smooth_min(cone, cap.max(new), CAP_ROUND_M * per_m).max(new)
+                smooth_min(cone, cap, CAP_ROUND_M * per_m)
             } else {
                 cone
             };
@@ -1924,7 +2038,7 @@ pub fn erode_trench(erosion: &mut Erosion, line: &TrenchLine, amount: f64) -> Er
         ..limits
     });
     erosion.lift_cells(&brushes, |_, dir, now| match plan.line.place(dir) {
-        LinePlace::On(at) => Some(plan.level(now, at, plan.axis_bend(dir, at), 0.0)),
+        LinePlace::On(at) => Some(plan.level(now, at, plan.bends(dir, at), 0.0)),
         _ => None,
     });
     let lifted = erosion.levels().to_vec();
@@ -2929,21 +3043,28 @@ mod tests {
         for k in 0..200 {
             let u_km = 300.0 + 11.0 * f64::from(k);
             let a = axis(u_km);
-            let floor = |d: f64| plan.back_arc(u_km, a + d, 1.0).map(|b| b.floor_m);
+            let floor = |d: f64| plan.back_arc(u_km, a + d, 1.0, [0.0; 2]).map(|b| b.floor_m);
             // The floor near the axis has the depth of young floor, with
             // the axial valley.
-            let b = plan.back_arc(u_km, a, 1.0).unwrap();
+            let b = plan.back_arc(u_km, a, 1.0, [0.0; 2]).unwrap();
             let (weight, at_axis) = (b.weight, b.floor_m);
             assert!((weight - 1.0).abs() < 1e-9);
             assert!(
                 at_axis < -3500.0 && at_axis > -4100.0,
                 "the axis at {at_axis} m"
             );
-            away.push((floor(-50.0).unwrap(), floor(50.0).unwrap()));
+            // The basin pinches in places, so the floor away from the axis
+            // is where each side is wide.
+            if plan.arc_half_km(u_km).min(plan.back_half_km(u_km)) > 80.0 {
+                away.push((floor(-50.0).unwrap(), floor(50.0).unwrap()));
+            }
             // Past the basin, the ground does not change.
-            let past = plan.back_arc(u_km, a - BACK_HALF_KM * (1.0 + BACK_HALF_VARY) - 1.0, 1.0);
+            let widest = BACK_HALF_KM * (1.0 + BACK_HALF_VARY.iter().map(|v| v.0).sum::<f64>())
+                + BACK_RAGGED.iter().map(|v| v.0).sum::<f64>();
+            let past = plan.back_arc(u_km, a - widest - 1.0, 1.0, [0.0; 2]);
             assert!(past.is_none_or(|b| b.weight == 0.0));
         }
+        assert!(away.len() > 20, "{} wide places", away.len());
         // The floor sinks with its age on each side of the axis: 2 Myr of
         // floor is deeper than the crest of the age curve.
         let mean = |side: usize| {
@@ -2960,12 +3081,11 @@ mod tests {
             mean(1)
         );
         // Abyssal hills make the floor rough along the axis.
-        let a = axis(1000.0);
         let along: Vec<f64> = (0..200)
             .map(|k| {
-                plan.back_arc(1000.0 + f64::from(k), a + 40.0, 1.0)
-                    .unwrap()
-                    .floor_m
+                let u = 1000.0 + f64::from(k);
+                let y = axis(u) + 0.5 * plan.back_half_km(u);
+                plan.back_arc(u, y, 1.0, [0.0; 2]).unwrap().floor_m
             })
             .collect();
         let (low, high) = along
@@ -2980,7 +3100,11 @@ mod tests {
             },
             ..plan.clone()
         };
-        assert!(alone.back_arc(1000.0, a, 1.0).is_none());
+        assert!(
+            alone
+                .back_arc(1000.0, axis(1000.0), 1.0, [0.0; 2])
+                .is_none()
+        );
     }
 
     /// The plan of a long straight line with an arc and a back-arc basin
@@ -3002,7 +3126,7 @@ mod tests {
     /// axis, on ground at `ground_m`.
     fn after(plan: &TrenchPlan, u_km: f64, y: f64, ground_m: f64) -> f64 {
         let start = meters_to_level(ground_m);
-        Elevation::default().meters(plan.level(start, at(plan, u_km, -y), 0.0, 0.0))
+        Elevation::default().meters(plan.level(start, at(plan, u_km, -y), Bends::default(), 0.0))
     }
 
     /// The mean of `f` over 200 places along the line, `y` kilometers past
