@@ -123,6 +123,7 @@ const HOTSPOT = 20u;
 // The mode of a trench pass.
 const TRENCH = 22u;
 const SCARP = 23u;
+const GOUGE = 24u;
 
 // The same number as `WARP_MARGIN` in `heightmap.rs`.
 const WARP_MARGIN = 3.0;
@@ -1701,6 +1702,75 @@ fn scarp_level(at: RidgePoint, p: vec3<f32>, old: f32) -> f32 {
         }
     }
     let change = weight * (amount * profile + scars);
+    if change == 0.0 {
+        return old;
+    }
+    return clamp(old + floor(0.5 - change), 0.0, 65535.0);
+}
+
+// The numbers of `gouge.rs`.
+const GOUGE_DEPTH_CHANGE = 0.5;
+const GOUGE_WIDTH_CHANGE = 0.4;
+const GOUGE_ROUGH = 0.18;
+const GOUGE_ROUGH_REACH = 0.3;
+const GOUGE_LEVEE = 0.2;
+const GOUGE_LEVEE_WIDTH = 0.6;
+const GOUGE_LUMP = 0.5;
+const GOUGE_MIN_WIDTH_TEXELS = 4.0;
+const SALT_GOUGE_DEPTH = 0x60060001u;
+const SALT_GOUGE_WIDTH = 0x60060002u;
+const SALT_GOUGE_ROUGH = 0x60060003u;
+const SALT_GOUGE_LUMP = 0x60060004u;
+
+// The level of a texel after a gouge pass, from its level `old` from before
+// the stroke. The steps are those of `GougePlan::level`. The pass has the
+// width as `crest`, the depth as `level`, the hardness as `range_height`,
+// and the brush radius as `segment`.
+fn gouge_level(at: RidgePoint, p: vec3<f32>, old: f32) -> f32 {
+    let r = ridge.segment;
+    if at.past2 >= r * r {
+        return old;
+    }
+    let side = 1.0 - smooth_between(r, 2.0 * r, abs(at.across));
+    let e = sqrt(at.past2) / r;
+    let hard = ridge.range_height;
+    var envelope = 1.0;
+    if e > hard {
+        let k = (e - hard) / (1.0 - hard);
+        envelope = 1.0 - k * k * (3.0 - 2.0 * k);
+    }
+    let weight = at.flow * envelope * side;
+    if weight <= 0.0 {
+        return old;
+    }
+    let seed = ridge.seed;
+    let q = p * (1.0 / r);
+    let depth_seed = seed ^ SALT_GOUGE_DEPTH;
+    let depth = ridge.level * (1.0 + GOUGE_DEPTH_CHANGE * (0.7 * noise3(q, depth_seed).x
+        + 0.3 * noise3(q * 2.0, depth_seed).y));
+    let width_seed = seed ^ SALT_GOUGE_WIDTH;
+    let width = clamp(
+        ridge.crest * (1.0 + GOUGE_WIDTH_CHANGE * (0.6 * noise3(q, width_seed).y
+            + 0.4 * noise3(q * 2.0, width_seed).z)),
+        GOUGE_MIN_WIDTH_TEXELS * ridge.texel,
+        r,
+    );
+    let rough = noise3(p * (4.0 / ridge.crest), seed ^ SALT_GOUGE_ROUGH).x;
+    let lump = noise3(p * (2.0 / ridge.crest), seed ^ SALT_GOUGE_LUMP).y;
+    // The profile across the groove, as in `GougePlan::profile`.
+    let c = 0.5 * width;
+    let t = at.across / c;
+    let floor_cut = max(1.0 - t * t, 0.0);
+    let wall = t * t * (1.0 - smooth_between(1.0, 1.0 + GOUGE_ROUGH_REACH, abs(t)));
+    let band = min(GOUGE_LEVEE_WIDTH * width, r - c);
+    let v = (abs(at.across) - c) / band;
+    var levee = 0.0;
+    if v > 0.0 && v < 1.0 {
+        levee = 6.75 * v * (1.0 - v) * (1.0 - v);
+    }
+    let profile = floor_cut + GOUGE_ROUGH * rough * wall
+        - GOUGE_LEVEE * (1.0 + GOUGE_LUMP * lump) * levee;
+    let change = weight * depth * profile;
     if change == 0.0 {
         return old;
     }
@@ -4631,6 +4701,17 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
         value = start;
         if point.on {
             value = limited(start, scarp_level(point, p, start));
+        }
+        return vec4<u32>(u32(value), 0u, 0u, 0u);
+    }
+    if group.mode == GOUGE {
+        // The pass lays the groove on the ground from before the stroke.
+        let start = f32(tile_level_of(i32(group.face), at, tiles.levels));
+        let p = normalize(texel_dir(group.face, at));
+        let point = ridge_place(p);
+        value = start;
+        if point.on {
+            value = limited(start, gouge_level(point, p, start));
         }
         return vec4<u32>(u32(value), 0u, 0u, 0u);
     }

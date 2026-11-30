@@ -6,13 +6,13 @@ use vale_terrain::math::{V3, add, angle, arc_motion, cross, dot, lonlat_to_dir, 
 use vale_terrain::{
     AbyssalHills, AbyssalStroke, CHANNEL_WIDTHS_KM, ChannelMap, ChannelShape, ChannelWindow,
     CoarseHeights, ErodeBrush, Erosion, FACES, FIELD_WGSL, FLOODPLAINS_KM, FlowMap, GROUP_STAMPS,
-    GpuHeightmap, GpuPyramid, GpuTiles, Heightmap, Hotspot, HotspotLine, HotspotPlan,
-    LINE_SEGMENTS, LINE_SPACING, Limits, LinePlan, Margin, MarginStroke, Mode, OuterFlow, Plateau,
-    PlateauStroke, Pyramid, RIDGE_SLOTS, RangeLine, RangePlan, RangeSpec, Readback, Ridge,
-    RidgeLine, RidgePlan, SEAMOUNT_SLOTS, STAMP_SLOTS, Scarp, ScarpStroke, SeamountStroke,
-    Seamounts, Stamp, StampPlan, TILE_SIZE, TILES_WGSL, TexelRect, Trench, TrenchLine,
-    TrenchMargin, TrenchPlan, TrenchSide, WINDOW_CELLS, Window, WindowHeights, channel_map,
-    pyramid_layout, tiles_layout, window_channels,
+    Gouge, GougeStroke, GpuHeightmap, GpuPyramid, GpuTiles, Heightmap, Hotspot, HotspotLine,
+    HotspotPlan, LINE_SEGMENTS, LINE_SPACING, Limits, LinePlan, Margin, MarginStroke, Mode,
+    OuterFlow, Plateau, PlateauStroke, Pyramid, RIDGE_SLOTS, RangeLine, RangePlan, RangeSpec,
+    Readback, Ridge, RidgeLine, RidgePlan, SEAMOUNT_SLOTS, STAMP_SLOTS, Scarp, ScarpStroke,
+    SeamountStroke, Seamounts, Stamp, StampPlan, TILE_SIZE, TILES_WGSL, TexelRect, Trench,
+    TrenchLine, TrenchMargin, TrenchPlan, TrenchSide, WINDOW_CELLS, Window, WindowHeights,
+    channel_map, pyramid_layout, tiles_layout, window_channels,
 };
 
 /// The largest difference between a GPU level and a CPU level after raise,
@@ -5193,6 +5193,119 @@ fn gpu_scarp_matches_cpu_across_a_face_edge() {
 /// The largest difference between a GPU level and a CPU level of a hotspot
 /// track.
 const HOTSPOT_TOLERANCE: u16 = 2;
+
+/// The largest difference between a GPU level and a CPU level after a
+/// gouge stroke, as for a scarp.
+const GOUGE_TOLERANCE: u16 = 2;
+
+/// The settings of the gouge of the GPU tests.
+fn gouge_spec() -> Gouge {
+    Gouge {
+        depth_m: 400.0,
+        width_km: 15.0,
+        world_km: 1000.0,
+        seed: 6,
+        limits: Limits::default(),
+    }
+}
+
+/// Paints a gouge at stamp centers on `start`, on the CPU and on the GPU,
+/// as one stroke. One `GougeStroke` makes the plans for both.
+fn gouge_run(start: &Heightmap, spec: Gouge, centers: &[V3], radius: f64) -> AbyssalRun {
+    let gpu = gpu();
+    let n = start.face_size();
+    let mut cpu = start.snapshot();
+    let map = gpu.copy_of(start);
+    let mut stroke = GougeStroke::new(spec, n, vale_terrain::Elevation::default());
+    map.begin_stroke(&gpu.queue);
+    cpu.begin_stroke();
+    let mut enc = gpu.encoder();
+    let mut batches = 1;
+    for &center in centers {
+        let plan = stroke.stamp(start, center, radius, 0.4, 0.8);
+        cpu.gouge(&plan);
+        if !map.gouge(&gpu.queue, &mut enc, &plan) {
+            gpu.submit(std::mem::replace(&mut enc, gpu.encoder()));
+            map.begin_batch();
+            batches += 1;
+            assert!(map.gouge(&gpu.queue, &mut enc, &plan));
+        }
+    }
+    gpu.submit(enc);
+    map.begin_batch();
+    cpu.end_stroke();
+    let faces = gpu.read_all(&map);
+    let mut changed = [0; FACES];
+    for (face, count) in changed.iter_mut().enumerate() {
+        let (mut after, mut before) = (Vec::new(), Vec::new());
+        cpu.read_rect(face, full(n), &mut after);
+        start.read_rect(face, full(n), &mut before);
+        *count = after.iter().zip(&before).filter(|(a, b)| a != b).count();
+    }
+    AbyssalRun {
+        difference: max_difference(&cpu, &faces),
+        changed,
+        batches,
+    }
+}
+
+/// A straight stroke down a slope.
+#[test]
+#[ignore = "gpu"]
+fn gpu_gouge_matches_cpu_for_a_straight_stroke() {
+    let start = sea_slope(1024, 10.0, 5.0);
+    let centers = seamount_line((6.0, 5.0), (14.0, 5.0), 9);
+    let run = gouge_run(&start, gouge_spec(), &centers, 0.05);
+    let changed: usize = run.changed.iter().sum();
+    eprintln!(
+        "gouge straight stroke: {changed} texels, difference {}",
+        run.difference
+    );
+    assert!(changed > 3000, "{changed} texels changed");
+    assert!(run.difference <= GOUGE_TOLERANCE, "{}", run.difference);
+}
+
+/// A curved stroke of more plans than one batch holds, on flat floor.
+#[test]
+#[ignore = "gpu"]
+fn gpu_gouge_matches_cpu_for_a_curved_stroke() {
+    let start = Heightmap::new(1024, vale_terrain::Elevation::default().level(-2000.0));
+    let centers: Vec<V3> = (0..=60)
+        .map(|i| {
+            let t = f64::from(i) * 3.0_f64.to_radians();
+            lonlat_to_dir(10.0 + 6.0 * t.cos(), 5.0 + 6.0 * t.sin())
+        })
+        .collect();
+    let run = gouge_run(&start, gouge_spec(), &centers, 0.04);
+    let changed: usize = run.changed.iter().sum();
+    eprintln!(
+        "gouge curved stroke: {changed} texels, {} batches, difference {}",
+        run.batches, run.difference
+    );
+    assert!(run.batches > 1, "{} batches", run.batches);
+    assert!(changed > 6000, "{changed} texels changed");
+    assert!(run.difference <= GOUGE_TOLERANCE, "{}", run.difference);
+}
+
+/// A stroke from face 0 to face 2. The edge between them is at 45 degrees
+/// of longitude.
+#[test]
+#[ignore = "gpu"]
+fn gpu_gouge_matches_cpu_across_a_face_edge() {
+    let start = sea_slope(512, 45.0, 5.0);
+    let centers = seamount_line((42.0, 4.0), (48.0, 6.0), 30);
+    let run = gouge_run(&start, gouge_spec(), &centers, 0.04);
+    eprintln!(
+        "gouge across a face edge: {:?}, difference {}",
+        run.changed, run.difference
+    );
+    assert!(
+        run.changed[0] > 300 && run.changed[2] > 300,
+        "{:?}",
+        run.changed
+    );
+    assert!(run.difference <= GOUGE_TOLERANCE, "{}", run.difference);
+}
 
 /// The settings of a hotspot track on a world of the size of the Earth,
 /// with a slow plate, so the chain has islands, guyots, and atolls.

@@ -18,6 +18,7 @@ use crate::channel::{ChannelBuffers, ChannelLines, ChannelShape};
 use crate::cube::{Elevation, FACES};
 use crate::erode::{ErodeGrid, ErodeStep};
 use crate::flow::{ChannelMap, ChannelWindow, CoarseHeights, WINDOW_CELLS, Window};
+use crate::gouge::GougePlan;
 use crate::heightmap::{
     Limits, Mode, NOISE_RELIEF_M, StampPlan, TILE_SIZE, TexelRect, grain_axis, noise_octaves,
 };
@@ -363,7 +364,9 @@ struct RidgeUniforms {
     /// scars along one brush radius as the piece length, the width as
     /// `crest`, and the drop as `level`. Its `radius` is the radius of the
     /// line, its `segment` is the brush radius, and its slot of the
-    /// volcanoes holds the levels of the sides of each segment.
+    /// volcanoes holds the levels of the sides of each segment. A gouge pass
+    /// has its hardness as the height, the width as `crest`, and the depth
+    /// as `level`, with the `radius` and the `segment` of a scarp pass.
     range_height: f32,
     range_spacing: f32,
     range_piece: f32,
@@ -1122,6 +1125,7 @@ impl GpuHeightmap {
                 | Mode::Plateau
                 | Mode::Trench
                 | Mode::Scarp
+                | Mode::Gouge
         ) {
             // These stamps change nothing, so they need no pass.
             let same = plans.iter().take_while(|plan| plan.stamp.mode == mode);
@@ -1201,7 +1205,8 @@ impl GpuHeightmap {
                     | Mode::Hotspot
                     | Mode::Plateau
                     | Mode::Trench
-                    | Mode::Scarp => 5,
+                    | Mode::Scarp
+                    | Mode::Gouge => 5,
                     Mode::Weather => 6,
                     Mode::Warp => 7,
                     Mode::Ridge => 8,
@@ -2171,6 +2176,51 @@ impl GpuHeightmap {
             header,
             Some(&sides),
             [0.0; 4],
+        )
+    }
+
+    /// Adds the groove of a plan to `enc`, as `scarp` adds a scarp. The
+    /// result is that of `Heightmap::gouge`. A plan takes one of the
+    /// `RIDGE_SLOTS` of a batch. Call `begin_stroke` at the start of each
+    /// stroke, before its first plan.
+    pub fn gouge(
+        &self,
+        queue: &wgpu::Queue,
+        enc: &mut wgpu::CommandEncoder,
+        plan: &GougePlan,
+    ) -> bool {
+        // The cell of the distances along the line is the brush radius.
+        let cell = plan.radius;
+        let length_cell = (plan.length / cell + 0.5).floor();
+        let header = RidgeUniforms {
+            length: [
+                length_cell as f32,
+                (plan.length - length_cell * cell) as f32,
+            ],
+            radius: (plan.radius * LINE_RADIUS) as f32,
+            segment: cell as f32,
+            texel: (2.0 * FRAC_PI_4 / f64::from(self.face_size)) as f32,
+            sin_reach: (REACH * LINE_RADIUS * plan.radius).sin() as f32,
+            seed: plan.seed,
+            crest: plan.width as f32,
+            level: plan.depth_levels() as f32,
+            range_height: plan.hardness as f32,
+            ..bytemuck::Zeroable::zeroed()
+        };
+        let passes = plan.rects.iter().flatten().count() as u32;
+        let free = STAMP_SLOTS - self.used_slots.load(Ordering::Relaxed);
+        let ridge_free = self.used_ridge_slots.load(Ordering::Relaxed) < RIDGE_SLOTS;
+        if passes > 0 && passes <= free && ridge_free {
+            let state = &mut *self.state();
+            for (face, rect) in plan.rects.iter().enumerate() {
+                if let Some(rect) = *rect {
+                    self.keep_start(queue, enc, state, face, rect);
+                }
+            }
+        }
+        let limits = plan.spec.limits;
+        self.line_pass(
+            queue, enc, &plan.line, cell, 24, limits, header, None, [0.0; 4],
         )
     }
 
