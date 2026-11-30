@@ -19,7 +19,7 @@ use crate::globe::brush::{
     FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND, HILL_LENGTH, HILL_SCALE,
     HOTSPOT_SPEED, NOISE_GRAIN, RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM,
     RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH,
-    SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_DEPTH_M, WARP_KM,
+    SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M, WARP_KM,
     needs_height, shape_text,
 };
 use crate::globe::brush::{BrushSettings, brush_radius};
@@ -3205,6 +3205,7 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
                     }
                 }
             }
+            row(ui, controls, state, Slider::Bend);
             seed_stepper(ui, controls, &mut state.doc.project.world.seed);
         }
         Mode::Paint => {
@@ -3675,6 +3676,10 @@ pub(super) fn brush_slider(
                 };
                 let number = fraction(*value, HILL_LENGTH).log().default(1.0);
                 set(number, value);
+            }
+            Slider::Bend if mode == Mode::Trench => {
+                let number = fraction(brush.trench_bend, TRENCH_BEND).default(defaults.trench_bend);
+                set(number, &mut brush.trench_bend);
             }
             Slider::Bend => {
                 let value = match mode {

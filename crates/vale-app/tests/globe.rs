@@ -6689,6 +6689,7 @@ fn the_brush_panel_has_the_trench_mode_and_its_settings() {
     for name in [
         "Draw the axis of the trench.",
         "Age",
+        "Bend",
         &rise,
         "Radius",
         "Flow",

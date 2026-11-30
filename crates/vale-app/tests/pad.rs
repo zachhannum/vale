@@ -3202,6 +3202,7 @@ fn the_trench_mode_is_in_the_terrain_cell_and_has_its_settings() {
     assert_eq!(brush.trench_dip_deg, 30.0);
     assert!(!brush.trench_back_arc);
     assert_eq!(brush.trench_far_side, FarSide::RemnantArc);
+    assert_eq!(brush.trench_bend, 1.0);
     // The strip has Size and Depth.
     assert!(control(&h, "Strip size").is_some());
     assert!(control(&h, "Strip depth").is_some());
@@ -3217,12 +3218,19 @@ fn the_trench_mode_is_in_the_terrain_cell_and_has_its_settings() {
         "Brush margin accretionary",
         "Brush margin eroding",
         "Brush age",
+        "Brush bend",
         "Brush arc",
         "Brush seed value",
     ] {
         assert!(control(&h, row).is_some(), "{row}");
     }
     assert!(h.query_by_label("Outer rise 118 km").is_some());
+    // A typed bend past an end gives the end.
+    for (text, value) in [("-10", 0.0), ("500", 2.0), ("150", 1.5)] {
+        type_value(&mut h, "Brush bend", text);
+        let got = h.state().globe.brush.trench_bend;
+        assert!((got - value).abs() < 1e-6, "{text}: {got}");
+    }
     for row in [
         "Brush hardness",
         "Brush shelf depth value",
@@ -3311,10 +3319,12 @@ fn the_trench_mode_fits_on_the_smallest_ipad() {
     }
     check_controls(&h, "744 high with the Trench panel");
     screenshot::save(&mut h, "pad-trench-744");
-    // The panel scrolls to the seed.
-    scroll_brush_to(&mut h, "Brush seed value");
-    let rect = control(&h, "Brush seed value").expect("no seed");
-    assert!(panel.contains_rect(rect), "{rect:?} in {panel:?}");
+    // The panel scrolls to the bend and the seed.
+    for row in ["Brush bend", "Brush seed value"] {
+        scroll_brush_to(&mut h, row);
+        let rect = control(&h, row).unwrap_or_else(|| panic!("no control `{row}`"));
+        assert!(panel.contains_rect(rect), "{row}: {rect:?} in {panel:?}");
+    }
 }
 
 #[test]
