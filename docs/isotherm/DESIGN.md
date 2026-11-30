@@ -166,6 +166,7 @@ At the end of tier 1, the model gives monthly temperatures and ice cover.
 - Precipitation where the air saturates, with a stronger effect where the wind climbs a slope. This gives rain shadows.
 - Rain and snow split by temperature.
 - A soil water bucket, and runoff to the rivers of the flow network.
+- A vegetation cover in each land cell that follows its soil water and its temperature, and a canopy that hides the snow.
 - Wind-driven ocean currents from Ekman and Sverdrup theory, with stronger currents at the western edge of each basin. The currents carry heat.
 - Clouds as a function of humidity and lift, with an effect on albedo and on the infrared.
 
