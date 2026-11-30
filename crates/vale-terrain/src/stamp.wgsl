@@ -261,8 +261,10 @@ struct RidgeLine {
     // they make plain offsets.
     guide_count: u32,
     excluded_count: u32,
-    unused_a: f32,
-    unused_b: f32,
+    // The Length and Warp settings of the abyssal hills: one over the
+    // length, and the warp.
+    hill_short: f32,
+    hill_warp: f32,
     segments: array<RidgeSegment, RIDGE_SEGMENTS>,
     // The guides, in the order of their boundaries.
     guides: array<RidgeGuide, MAX_RIDGE_GUIDES>,
@@ -1561,6 +1563,27 @@ fn patch_noise(p: vec3<f32>) -> f32 {
         + 0.5 * noise3(p * (km / (PATCH_FINE * PATCH_KM)), ridge.seed ^ SALT_PATCH).y;
 }
 
+// `hill_place` in `ridge.rs`, with the settings in `hill_short` and
+// `hill_warp`.
+const SLOW_WARP_KM = vec2<f32>(6.0, 10.0);
+const SLOW_WARP_SIZE_KM = vec2<f32>(40.0, 16.0);
+const SALT_SLOW_WARP = 0x68777270u;
+
+fn hill_place(along: f32, across: f32, off: f32) -> vec2<f32> {
+    if ridge.hill_warp <= 0.0 {
+        return vec2<f32>(along * ridge.hill_short, across);
+    }
+    let size = 0.5 * ridge.fit;
+    let seed = ridge.seed ^ SALT_SLOW_WARP;
+    let x = along / (SLOW_WARP_SIZE_KM.x * size);
+    let y = off / (SLOW_WARP_SIZE_KM.y * size);
+    let w = ridge.hill_warp * size;
+    return vec2<f32>(
+        (along + w * SLOW_WARP_KM.y * trench_noise2(x, y, 1u, seed)) * ridge.hill_short,
+        across + w * SLOW_WARP_KM.x * trench_noise2(x, y, 0u, seed),
+    );
+}
+
 // The level of a texel after an abyssal hills pass, from its level `old`
 // from before the stroke. The steps are those of `AbyssalPlan::level`. The
 // hardness is in `range_height`.
@@ -1583,8 +1606,10 @@ fn abyssal_level(at: RidgePoint, p: vec3<f32>, old: f32) -> f32 {
         return old;
     }
     let km = ridge.world_km;
-    let along = at.cell * ridge.segment_km + at.rest * km;
-    let across = at.across * km;
+    let across_km = at.across * km;
+    let place = hill_place(at.cell * ridge.segment_km + at.rest * km, across_km, across_km);
+    let along = place.x;
+    let across = place.y;
     let area = patch_of(patch_noise(p));
     let height = ridge_hills(ridge.seed, 0, 0u, along, across, area)
         + ridge_texture(ridge.seed, 0, 0u, along, across, area.x)
@@ -2609,8 +2634,14 @@ fn ridge_crest_segment(at: RidgeTexel, k: i32, lower: f32, upper: f32) -> vec3<f
     let grown = pow_precise(rate, -THROW_SPACING);
     let toward = select(1.0, -1.0, (next_shift - crest) * off > 0.0);
     let hill_side = select(0u, 1u, off < 0.0);
-    let hill_across = from_crest * km;
-    let line_along = f32(at.cell) * ridge.segment_km + u * km;
+    let from_crest_km = from_crest * km;
+    let hill_at = hill_place(
+        f32(at.cell) * ridge.segment_km + u * km,
+        from_crest_km,
+        select(from_crest_km, -from_crest_km, off < 0.0),
+    );
+    let line_along = hill_at.x;
+    let hill_across = max(hill_at.y, 0.0);
     let hills = grow * grown * ridge_hills(ridge.seed, 0, hill_side, line_along, hill_across, area);
     let held = ridge.hill_mean * local * grow * grown;
     let fill = max(2.0 * SEDIMENT_RATE * tau - HILL_LOW * held, 0.0);

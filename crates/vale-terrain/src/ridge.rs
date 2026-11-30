@@ -17,6 +17,7 @@ use crate::line::{
 };
 use crate::math::{V3, add, scale};
 use crate::seamount::gdh1_depth;
+use crate::trench::noise2;
 
 /// The largest radius of an ocean ridge stroke, in radians. On a world of
 /// the size of the Earth, the ridge is up to 3,060 km wide.
@@ -57,6 +58,12 @@ pub struct Ridge {
     pub fit: bool,
     /// The size of the abyssal hills, from 1 to 10 times their real size.
     pub scale: f64,
+    /// The length of the hills along the line, from 0.25 to 2 times their
+    /// real length.
+    pub length: f64,
+    /// The slow warp that bends the hills and changes their width, from 0
+    /// to 2. At 1 it is the warp of the back-arc basin of the Trench mode.
+    pub warp: f64,
 }
 
 /// The line of one ocean ridge stroke.
@@ -108,6 +115,10 @@ impl RidgeLine {
             offset: spec.offset.clamp(0.0, 0.5 * radius),
             spread: spec.spread.max(1e-12),
             world_km: spec.world_km.max(1.0),
+            length: spec
+                .length
+                .clamp(HILL_LENGTH_RANGE[0], HILL_LENGTH_RANGE[1]),
+            warp: spec.warp.clamp(HILL_WARP_RANGE[0], HILL_WARP_RANGE[1]),
             ..spec
         };
         RidgeLine {
@@ -1306,7 +1317,10 @@ impl RidgePlan {
             let hill_across = from_crest * km;
             // The hills read the distance along the whole line, so they go
             // on past the boundary of a group.
-            let at = [u * km, hill_across];
+            let off_km = if off < 0.0 { -hill_across } else { hill_across };
+            let shape = [spec.length, spec.warp, f.fit];
+            let [along, across] = hill_place(spec.seed, [u * km, hill_across], off_km, shape);
+            let at = [along, across.max(0.0)];
             let hills = grow * grown * Self::hills(spec.seed, &f, 0, hill_side, at, patch);
             // Sediment ponds in the lows between the hills, up to twice its
             // thickness above the low of the hills: `HILL_LOW` of their mean
@@ -1798,6 +1812,7 @@ const SALT_HILL: u32 = 0x7e4b_15d3;
 const SALT_PATCH: u32 = 0x1f83_d9ab;
 const SALT_WARP: u32 = 0x5be0_cd19;
 const SALT_GABOR: u32 = 0x6a09_e667;
+const SALT_HILL_WARP: u32 = 0x6877_7270;
 const SALT_LINK: u32 = 0x3c6e_f372;
 const SALT_GRAIN: u32 = 0xa54f_f53a;
 const SALT_TRACE_WARP: u32 = 0x8e2b_4d61;
@@ -2137,6 +2152,41 @@ const CREST_ROUND: f64 = 2.0;
 
 /// The foot of the rise is round below about this part of the height.
 const FOOT: f64 = 0.25;
+
+/// The Length and Warp settings of the abyssal hills. At a warp of 1, a
+/// slow warp bends the hills of the fit factor 2 by up to these numbers of
+/// kilometers across the line and along it, as in the back-arc basin of
+/// the Trench mode. The warp has features of these sizes along the line
+/// and across it. Both grow with the fit factor.
+const SLOW_WARP_KM: [f64; 2] = [6.0, 10.0];
+const SLOW_WARP_SIZE_KM: [f64; 2] = [40.0, 16.0];
+
+/// The range of the Length setting, and that of the Warp setting.
+pub const HILL_LENGTH_RANGE: [f64; 2] = [0.25, 2.0];
+pub const HILL_WARP_RANGE: [f64; 2] = [0.0, 2.0];
+
+/// The place `[along, across]` in kilometers of the abyssal hills, after
+/// the Length setting `length` and the Warp setting `warp`, with the fit
+/// factor `fit`. `off` is the distance across the line in kilometers, with
+/// a sign. A short length divides the distance along the line, so the
+/// hills are shorter.
+pub(crate) fn hill_place(
+    seed: u32,
+    [along, across]: [f64; 2],
+    off: f64,
+    [length, warp, fit]: [f64; 3],
+) -> [f64; 2] {
+    let short = 1.0 / length;
+    if warp <= 0.0 {
+        return [along * short, across];
+    }
+    let size = 0.5 * fit;
+    let seed = seed ^ SALT_HILL_WARP;
+    let x = along / (SLOW_WARP_SIZE_KM[0] * size);
+    let y = off / (SLOW_WARP_SIZE_KM[1] * size);
+    let shift = |i: usize| warp * size * SLOW_WARP_KM[i] * noise2(x, y, i as u32, seed);
+    [(along + shift(1)) * short, across + shift(0)]
+}
 
 /// The fit factor of the abyssal hills at half of the texel step in
 /// kilometers: how much larger the hills are than on real sea floor. It is
@@ -2544,6 +2594,8 @@ mod tests {
             hills: 1.0,
             fit: false,
             scale: 1.0,
+            length: 1.0,
+            warp: 0.0,
         }
     }
 

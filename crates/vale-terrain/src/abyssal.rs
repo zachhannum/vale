@@ -15,7 +15,10 @@ use crate::cube::Elevation;
 use crate::heightmap::{Limits, MAX_BRUSH_RADIUS, falloff};
 use crate::line::{LinePlan, LinePoint, REACH, StrokeLine, TAPER, smoothstep};
 use crate::math::V3;
-use crate::ridge::{Faulting, RidgePlan, TAPER_WIDTH, fit_of, patch_noise, patch_of};
+use crate::ridge::{
+    Faulting, HILL_LENGTH_RANGE, HILL_WARP_RANGE, RidgePlan, TAPER_WIDTH, fit_of, hill_place,
+    patch_noise, patch_of,
+};
 
 /// The settings of an abyssal hills stroke.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,6 +41,10 @@ pub struct AbyssalHills {
     /// The size of the hills, from 1 to 10 times their real size, as for
     /// `Ridge::scale`.
     pub scale: f64,
+    /// The length and the warp of the hills, as for `Ridge::length` and
+    /// `Ridge::warp`.
+    pub length: f64,
+    pub warp: f64,
 }
 
 /// The texels that new points of an abyssal hills stroke change, and the
@@ -83,6 +90,10 @@ impl AbyssalStroke {
             hills: spec.hills.clamp(0.0, 2.0),
             world_km: spec.world_km.max(1.0),
             scale: spec.scale.clamp(1.0, 10.0),
+            length: spec
+                .length
+                .clamp(HILL_LENGTH_RANGE[0], HILL_LENGTH_RANGE[1]),
+            warp: spec.warp.clamp(HILL_WARP_RANGE[0], HILL_WARP_RANGE[1]),
             ..spec
         };
         AbyssalStroke {
@@ -185,7 +196,9 @@ impl AbyssalPlan {
     pub(crate) fn hills(&self, at: LinePoint, p: V3) -> f64 {
         let f = &self.faulting;
         let (seed, km) = (self.spec.seed, self.spec.world_km);
-        let place = [at.u * km, at.across * km];
+        let across = at.across * km;
+        let shape = [self.spec.length, self.spec.warp, f.fit];
+        let place = hill_place(seed, [at.u * km, across], across, shape);
         let patch = patch_of(patch_noise(p, km / f.fit.sqrt(), seed));
         let height = RidgePlan::hills(seed, f, 0, 0, place, patch)
             + RidgePlan::texture(seed, f, 0, 0, place, patch[0])
@@ -240,6 +253,8 @@ mod tests {
             limits: Limits::default(),
             fit: false,
             scale: 1.0,
+            length: 1.0,
+            warp: 0.0,
         }
     }
 
@@ -461,5 +476,83 @@ mod tests {
             assert_eq!(none.hills(at, p), 0.0);
             assert!((two.hills(at, p) - 2.0 * one.hills(at, p)).abs() < 1e-9);
         }
+    }
+
+    /// A plan of two points with the Length and Warp settings.
+    fn shaped_plan(length: f64, warp: f64) -> AbyssalPlan {
+        let spec = AbyssalHills {
+            length,
+            warp,
+            ..spec()
+        };
+        let mut stroke = AbyssalStroke::new(spec, 512, Elevation::default());
+        stroke.stamp(lonlat_to_dir(0.0, 0.0), 0.05, 0.5, 1.0);
+        stroke.stamp(lonlat_to_dir(1.0, 0.0), 0.05, 0.5, 1.0)
+    }
+
+    fn line_point(u: f64, across: f64) -> LinePoint {
+        LinePoint {
+            u,
+            across,
+            past: 0.0,
+            flow: 1.0,
+            end: 1.0,
+        }
+    }
+
+    #[test]
+    fn half_the_length_gives_the_hills_of_twice_the_distance_along_the_line() {
+        let (half, one) = (shaped_plan(0.5, 0.0), shaped_plan(1.0, 0.0));
+        let mut differ = 0;
+        for i in 0..50 {
+            let (u, across) = (0.0003 * f64::from(i), 0.01);
+            let p = lonlat_to_dir(0.02 * f64::from(i), 0.5);
+            let short = half.hills(line_point(u, across), p);
+            assert_eq!(short, one.hills(line_point(2.0 * u, across), p));
+            if short != one.hills(line_point(u, across), p) {
+                differ += 1;
+            }
+        }
+        assert!(differ > 40, "{differ} places differ");
+    }
+
+    #[test]
+    fn the_warp_moves_the_hills_by_a_few_kilometers() {
+        let (straight, bent) = (shaped_plan(1.0, 0.0), shaped_plan(1.0, 1.0));
+        let km = WORLD_KM;
+        let (mut differ, mut largest) = (0, 0.0_f64);
+        for i in 0..200 {
+            let at = [
+                0.00037 * f64::from(i) * km,
+                (0.0002 * f64::from(i % 17) - 0.0017) * km,
+            ];
+            let moved = hill_place(3, at, at[1], [1.0, 1.0, 1.0]);
+            largest = largest
+                .max((moved[0] - at[0]).abs())
+                .max((moved[1] - at[1]).abs());
+            let point = line_point(at[0] / km, at[1] / km);
+            let p = lonlat_to_dir(0.01 * f64::from(i), 0.5);
+            if straight.hills(point, p) != bent.hills(point, p) {
+                differ += 1;
+            }
+        }
+        assert!(differ > 150, "{differ} places differ");
+        assert!(largest > 1.0 && largest <= 5.0, "largest move {largest} km");
+    }
+
+    #[test]
+    fn the_start_values_leave_the_place_of_the_hills() {
+        for i in 0..20 {
+            let at = [13.7 * f64::from(i), -3.1 * f64::from(i)];
+            assert_eq!(hill_place(9, at, at[1], [1.0, 0.0, 2.0]), at);
+        }
+    }
+
+    #[test]
+    fn the_stroke_keeps_the_length_and_the_warp_in_their_ranges() {
+        let plan = shaped_plan(0.0, 9.0);
+        assert_eq!((plan.spec.length, plan.spec.warp), (0.25, 2.0));
+        let plan = shaped_plan(5.0, -1.0);
+        assert_eq!((plan.spec.length, plan.spec.warp), (2.0, 0.0));
     }
 }

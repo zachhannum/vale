@@ -22,11 +22,11 @@ use vale_terrain::{FarSide, Mode, TRENCH_DIP_DEG, TrenchMargin};
 
 use crate::globe::brush::{
     ABYSSAL_RATE_MM, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BRANCHING, CHANNEL_HELP, CHANNEL_KM,
-    EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_SCALE, HOTSPOT_SPEED,
-    NOISE_GRAIN, OPACITY as BRUSH_OPACITY, RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA,
-    RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT,
-    SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_DEPTH_M, WARP_KM,
-    needs_height, shape_text,
+    EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND, HILL_LENGTH,
+    HILL_SCALE, HOTSPOT_SPEED, NOISE_GRAIN, OPACITY as BRUSH_OPACITY, RANGE_SPACING_KM,
+    RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM,
+    SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG,
+    TERRACE_STEP_M, TRENCH_DEPTH_M, WARP_KM, needs_height, shape_text,
 };
 use crate::globe::combine::PolygonMode;
 use crate::globe::sweep;
@@ -1661,6 +1661,13 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             .log()
             .percent()
             .show(ui);
+        number::slider("Length", &mut brush.ridge_length, HILL_LENGTH)
+            .log()
+            .percent()
+            .show(ui);
+        number::slider("Bend", &mut brush.ridge_bend, HILL_BEND)
+            .percent()
+            .show(ui);
         ui.checkbox(&mut brush.ridge_fit, "Fit to map");
         number::stepper("Segment", &mut brush.ridge_segment_km)
             .range(RIDGE_SEGMENT_KM)
@@ -1701,6 +1708,13 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             .show(ui);
         number::slider("Scale", &mut brush.abyssal_scale, HILL_SCALE)
             .log()
+            .percent()
+            .show(ui);
+        number::slider("Length", &mut brush.abyssal_length, HILL_LENGTH)
+            .log()
+            .percent()
+            .show(ui);
+        number::slider("Bend", &mut brush.abyssal_bend, HILL_BEND)
             .percent()
             .show(ui);
         ui.checkbox(&mut brush.abyssal_fit, "Fit to map");

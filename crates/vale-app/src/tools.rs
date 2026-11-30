@@ -90,7 +90,7 @@ const POLYGON_MODES: [(PolygonMode, &str); 3] = [
 type Field<T> = (&'static str, fn(&mut BrushSettings) -> &mut T);
 
 /// The brush settings that one mode uses and all modes share.
-const FLOATS: [Field<f64>; 45] = [
+const FLOATS: [Field<f64>; 49] = [
     ("noise_raise_m", |b| &mut b.noise_raise_m),
     ("noise_lower_m", |b| &mut b.noise_lower_m),
     ("talus_deg", |b| &mut b.talus_deg),
@@ -107,6 +107,8 @@ const FLOATS: [Field<f64>; 45] = [
     ("ridge_magma", |b| &mut b.ridge_magma),
     ("ridge_hills", |b| &mut b.ridge_hills),
     ("ridge_scale", |b| &mut b.ridge_scale),
+    ("ridge_length", |b| &mut b.ridge_length),
+    ("ridge_bend", |b| &mut b.ridge_bend),
     ("range_spacing_km", |b| &mut b.range_spacing_km),
     ("basin_density_km", |b| &mut b.basin_density_km),
     ("basin_age", |b| &mut b.basin_age),
@@ -117,6 +119,8 @@ const FLOATS: [Field<f64>; 45] = [
     ("abyssal_rate_mm", |b| &mut b.abyssal_rate_mm),
     ("abyssal_hills", |b| &mut b.abyssal_hills),
     ("abyssal_scale", |b| &mut b.abyssal_scale),
+    ("abyssal_length", |b| &mut b.abyssal_length),
+    ("abyssal_bend", |b| &mut b.abyssal_bend),
     ("margin_shelf_m", |b| &mut b.margin_shelf_m),
     ("hotspot_speed_mm", |b| &mut b.hotspot_speed_mm),
     ("hotspot_height_m", |b| &mut b.hotspot_height_m),

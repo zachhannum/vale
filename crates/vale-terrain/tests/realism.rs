@@ -51,6 +51,8 @@ fn ridge_spec(world_km: f64, spreading_mm: f64, crest_m: f64) -> Ridge {
         hills: 1.0,
         fit: true,
         scale: 1.0,
+        length: 1.0,
+        warp: 0.0,
     }
 }
 
@@ -327,6 +329,8 @@ fn abyssal_flank() -> Painted {
         hills: 1.0,
         fit: true,
         scale: 1.0,
+        length: 1.0,
+        warp: 0.0,
         world_km: WORLD_KM,
         seed: RIDGE_SEED,
         limits: Limits::default(),
@@ -654,6 +658,8 @@ fn paint_hotspot(painted: &mut Painted, seed: u32, start: V3, end: V3, length_km
         hills: 0.3,
         fit: true,
         scale: 1.0,
+        length: 1.0,
+        warp: 0.0,
         world_km: EARTH_KM,
         seed: RIDGE_SEED,
         limits: Limits::default(),
@@ -883,6 +889,8 @@ fn earth_trench() -> Painted {
         hills: 0.15,
         fit: true,
         scale: 1.0,
+        length: 1.0,
+        warp: 0.0,
         world_km: EARTH_KM,
         seed: RIDGE_SEED,
         limits: Limits::default(),
@@ -1378,6 +1386,8 @@ fn coarse_ridge(n: usize, fit: bool) -> Heightmap {
         hills: 1.0,
         fit,
         scale: 1.0,
+        length: 1.0,
+        warp: 0.0,
     };
     let mut line = RidgeLine::new(spec, n, Elevation::default());
     let lon = 200.0 / EARTH_KM * 180.0 / std::f64::consts::PI;
@@ -1407,6 +1417,8 @@ fn coarse_abyssal(n: usize, fit: bool) -> Heightmap {
         limits: Limits::default(),
         fit,
         scale: 1.0,
+        length: 1.0,
+        warp: 0.0,
     };
     paint_abyssal(&mut map, spec, &meridian(6.0), 0.04);
     map
@@ -1515,6 +1527,8 @@ fn manual_abyssal_hills_at_each_scale() {
             limits: Limits::default(),
             fit: true,
             scale,
+            length: 1.0,
+            warp: 0.0,
         };
         paint_abyssal(&mut painted.map, spec, &meridian(24.0), 0.18);
         let heights = painted.patch(&reference).heights;
@@ -1522,6 +1536,40 @@ fn manual_abyssal_hills_at_each_scale() {
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let out = root.join("target/realism/scale.png");
+    std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+    image.save(&out).unwrap();
+    eprintln!("wrote {}", out.display());
+}
+
+/// The abyssal hills at twice their real size, at the scale of the
+/// reference patch: with the start values, with a length of 60%, with a
+/// warp of 1, and with both, side by side.
+#[test]
+#[ignore = "manual"]
+fn manual_abyssal_hills_with_a_length_and_a_warp() {
+    let reference = Reference::parse(PACIFIC_FLANK).unwrap();
+    let n = reference.size;
+    let shapes = [(1.0, 0.0), (0.6, 0.0), (1.0, 1.0), (0.6, 1.0)];
+    let mut image = image::RgbImage::new((shapes.len() * n) as u32, n as u32);
+    for (i, (length, warp)) in shapes.into_iter().enumerate() {
+        let mut painted = Painted::new(REFERENCE_DEPTH_M);
+        let spec = AbyssalHills {
+            rate: 40.0,
+            hills: 1.0,
+            world_km: WORLD_KM,
+            seed: RIDGE_SEED,
+            limits: Limits::default(),
+            fit: false,
+            scale: 2.0,
+            length,
+            warp,
+        };
+        paint_abyssal(&mut painted.map, spec, &meridian(24.0), 0.18);
+        let heights = painted.patch(&reference).heights;
+        draw(&mut image, &heights, n, reference.cell_m, [i * n, 0]);
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let out = root.join("target/realism/length-warp.png");
     std::fs::create_dir_all(out.parent().unwrap()).unwrap();
     image.save(&out).unwrap();
     eprintln!("wrote {}", out.display());
@@ -1566,6 +1614,8 @@ fn manual_abyssal_hills_on_curved_strokes() {
                 limits: Limits::default(),
                 fit: true,
                 scale: 1.0,
+                length: 1.0,
+                warp: 0.0,
             };
             paint_abyssal(&mut map, spec, line, 0.1 * side / km);
             let cell_m = side * 1000.0 / size as f64;
@@ -1721,6 +1771,8 @@ fn traced_plateau(gebco: &[f32], reference: &Reference) -> Painted {
         hills: 0.6,
         fit: true,
         scale: 1.0,
+        length: 1.0,
+        warp: 0.0,
         world_km: EARTH_KM,
         seed: RIDGE_SEED,
         limits: Limits::default(),

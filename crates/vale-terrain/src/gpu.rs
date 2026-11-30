@@ -380,7 +380,10 @@ struct RidgeUniforms {
     /// transform faults that they make plain offsets.
     guide_count: u32,
     excluded_count: u32,
-    unused: [f32; 2],
+    /// The Length and Warp settings of the abyssal hills of an ocean ridge
+    /// or an abyssal hills pass: one over the length, and the warp.
+    hill_short: f32,
+    hill_warp: f32,
     segments: [[f32; 16]; LINE_SEGMENTS],
     /// The guides, in the order of their boundaries.
     guides: [GuideUniforms; MAX_RIDGE_GUIDES],
@@ -1630,6 +1633,8 @@ impl GpuHeightmap {
             segment_km: (cell * spec.world_km) as f32,
             guide_count: plan.guides.list.len() as u32,
             excluded_count: plan.guides.excluded.len() as u32,
+            hill_short: (1.0 / spec.length) as f32,
+            hill_warp: spec.warp as f32,
             ..bytemuck::Zeroable::zeroed()
         };
         for (to, guide) in header.guides.iter_mut().zip(&plan.guides.list) {
@@ -2089,6 +2094,8 @@ impl GpuHeightmap {
             texture_height: f.texture_height as f32,
             segment_km: (cell * spec.world_km) as f32,
             range_height: plan.hardness as f32,
+            hill_short: (1.0 / spec.length) as f32,
+            hill_warp: spec.warp as f32,
             ..bytemuck::Zeroable::zeroed()
         };
         let passes = plan.rects.iter().flatten().count() as u32;

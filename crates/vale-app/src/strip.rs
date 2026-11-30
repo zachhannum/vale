@@ -33,10 +33,12 @@ pub enum Slider {
     Magma,
     Hills,
     Width,
+    Length,
+    Bend,
 }
 
 /// The sliders, with their names in the file of the tools.
-pub const NAMES: [(Slider, &str); 24] = [
+pub const NAMES: [(Slider, &str); 26] = [
     (Slider::Size, "size"),
     (Slider::Hardness, "hardness"),
     (Slider::Flow, "flow"),
@@ -61,6 +63,8 @@ pub const NAMES: [(Slider, &str); 24] = [
     (Slider::Magma, "magma"),
     (Slider::Hills, "hills"),
     (Slider::Width, "width"),
+    (Slider::Length, "length"),
+    (Slider::Bend, "bend"),
 ];
 
 /// The most sliders that the strip shows.
@@ -105,12 +109,12 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
         out.push(Flow);
     }
     match mode {
-        Mode::OceanRidge => out.extend([Magma, Hills, Scale]),
+        Mode::OceanRidge => out.extend([Magma, Hills, Scale, Length, Bend]),
         // The strength of a trench is its depth.
         Mode::Trench => out.extend([Strength, Age]),
         Mode::Warp => out.extend([Strength, Scale]),
         Mode::Flatten => out.push(Rate),
-        Mode::AbyssalHills => out.extend([Rate, Hills, Scale]),
+        Mode::AbyssalHills => out.extend([Rate, Hills, Scale, Length, Bend]),
         Mode::Paint => out.extend([Opacity, Value]),
         Mode::Noise => out.extend([Raise, Lower, Scale, Grain]),
         Mode::Terrace => out.push(Step),

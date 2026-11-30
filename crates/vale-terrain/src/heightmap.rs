@@ -5449,6 +5449,8 @@ mod tests {
             hills: 1.0,
             fit: false,
             scale: 1.0,
+            length: 1.0,
+            warp: 0.0,
         };
         let mut line = RidgeLine::new(spec, map.face_size(), map.elevation());
         map.begin_stroke();

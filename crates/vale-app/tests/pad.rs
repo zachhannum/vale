@@ -3369,6 +3369,38 @@ fn the_abyssal_hills_mode_is_in_the_terrain_cell_and_has_its_sliders() {
 }
 
 #[test]
+fn the_hill_modes_have_the_length_and_the_bend_with_settings_of_their_own() {
+    let mut h = pad(BOARDS[0]);
+    tap(&mut h, "Brush settings");
+    for (mode, length, bend) in [("Ocean ridge", 0.5, 1.5), ("Abyssal hills", 0.25, 2.0)] {
+        choose_mode(&mut h, mode);
+        let brush = h.state().globe.brush;
+        assert_eq!((brush.ridge_length, brush.ridge_bend), (1.0, 0.0));
+        assert_eq!((brush.abyssal_length, brush.abyssal_bend), (1.0, 0.0));
+        // The Abyssal hills values are past the ends, so they give the ends.
+        let (typed_length, typed_bend) = if mode == "Ocean ridge" {
+            ("50", "150")
+        } else {
+            ("1", "900")
+        };
+        type_value(&mut h, "Brush length", typed_length);
+        type_value(&mut h, "Brush bend", typed_bend);
+        let brush = h.state().globe.brush;
+        let got = if mode == "Ocean ridge" {
+            (brush.ridge_length, brush.ridge_bend)
+        } else {
+            (brush.abyssal_length, brush.abyssal_bend)
+        };
+        assert!((got.0 - length).abs() < 1e-6, "{mode} length {}", got.0);
+        assert!((got.1 - bend).abs() < 1e-6, "{mode} bend {}", got.1);
+        check_controls(&h, mode);
+        // Put back the start values, so the next mode starts from them.
+        let brush = &mut h.state_mut().globe.brush;
+        (brush.ridge_length, brush.ridge_bend) = (1.0, 0.0);
+    }
+}
+
+#[test]
 fn the_abyssal_hills_mode_fits_on_the_smallest_ipad() {
     let mut h = pad((1133.0, 744.0));
     open_group(&mut h, ModeGroup::Terrain);
@@ -3386,7 +3418,13 @@ fn the_abyssal_hills_mode_fits_on_the_smallest_ipad() {
     tap(&mut h, "Brush settings");
     let (_, panel) = h.state().pad.panels[0];
     assert!(screen.contains_rect(panel), "{panel:?}");
-    let rows = ["Brush rate value", "Brush hills value", "Brush scale value"];
+    let rows = [
+        "Brush rate value",
+        "Brush hills value",
+        "Brush scale value",
+        "Brush length value",
+        "Brush bend value",
+    ];
     for row in rows
         .into_iter()
         .chain([vale_app::ui::pad::FIT_TO_MAP, "Brush seed value"])
@@ -4097,26 +4135,41 @@ fn the_ocean_ridge_mode_fits_on_the_smallest_ipad() {
     check_controls(&h, "744 high with the brush modes");
     tap(&mut h, "Ocean ridge");
     tap(&mut h, "Brush settings");
-    // Each row of the settings of the ridge shows. The panel scrolls to
-    // the edge age line and the limits.
+    // The rows of the settings of the ridge show down to the Fit to map
+    // switch. The panel scrolls to the other rows, the edge age line, and
+    // the limits.
     let (_, panel) = h.state().pad.panels[0];
     assert!(screen.contains_rect(panel), "{panel:?}");
-    let rows = ["Brush size", "Brush flow", "Brush hills", "Brush scale"]
-        .into_iter()
-        .chain(RIDGE_ROWS);
-    let fields = rows.map(|row| format!("{row} value"));
-    let fit = vale_app::ui::pad::FIT_TO_MAP.to_string();
     let shown = |h: &Pad, row: &str| {
         let rect = control(h, row).unwrap_or_else(|| panic!("no control `{row}`"));
         assert!(panel.contains_rect(rect), "{row}: {rect:?} in {panel:?}");
     };
-    for row in fields.chain([fit]) {
+    let top = [
+        "Brush size",
+        "Brush flow",
+        "Brush crest",
+        "Brush spreading",
+        "Brush magma",
+        "Brush hills",
+        "Brush scale",
+    ];
+    for row in top.map(|row| format!("{row} value")) {
         shown(&h, &row);
     }
     check_controls(&h, "744 high with the Ocean ridge panel");
     screenshot::save(&mut h, "pad-ocean-ridge-744");
     let from = control(&h, "Brush magma").unwrap().center();
     drag(&mut h, from, from - vec2(4.0, 200.0), None);
+    let lower = [
+        "Brush length",
+        "Brush bend",
+        "Brush segment",
+        "Brush offset",
+    ];
+    for row in lower.map(|row| format!("{row} value")) {
+        shown(&h, &row);
+    }
+    shown(&h, vale_app::ui::pad::FIT_TO_MAP);
     let line = h.get_by_label(&edge_age_line(&h)).rect();
     assert!(panel.contains_rect(line), "{line:?} in {panel:?}");
     // With the two limits on, the panel stays on the screen, and the rows
