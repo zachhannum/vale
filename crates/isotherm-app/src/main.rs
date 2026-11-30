@@ -19,8 +19,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .then(|| isotherm_app::warm::path(&isotherm_app::warm::dir(), &ran.doc, args.grid));
         let text = ran.run_years_on(years, args.grid, gpu.as_ref(), warm.as_deref())?;
         println!("{text}");
-        if args.score_observations {
-            let (report, failures) = ran.score_observations()?;
+        if args.score_observations || args.score_koppen {
+            let (report, failures) = ran.score(args.score_observations, args.score_koppen)?;
             println!("{report}");
             if !failures.is_empty() {
                 eprintln!("{}", failures.join("\n"));

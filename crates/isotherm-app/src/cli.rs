@@ -95,9 +95,15 @@ pub struct Args {
     pub engine: EngineArg,
     /// Print the checks of the run of `--run-years` against observations,
     /// and fail if a check misses its target or gets worse than its last
-    /// value. Only the Earth preset on its grid has observations.
+    /// value. Only the Earth preset has observations.
     #[arg(long, requires = "run_years")]
     pub score_observations: bool,
+    /// Print the agreement of the Köppen-Geiger classes of the run of
+    /// `--run-years` with the observed classes and with the map of Beck et
+    /// al. (2023), and the table of the wrong classes. Fail if the
+    /// agreement gets worse than its last value.
+    #[arg(long, requires = "run_years")]
+    pub score_koppen: bool,
     /// Start the run of `--run-years` from the last state of a run of the
     /// same world at the same grid, of any version of the model, and save
     /// its last state for the next run. The states are in
@@ -313,15 +319,19 @@ mod tests {
             "--run-years",
             "30",
             "--score-observations",
+            "--score-koppen",
         ])
         .unwrap();
         assert_eq!(args.preset, Some(Preset::Earth));
         assert!(args.score_observations);
+        assert!(args.score_koppen);
         assert_eq!(Args::none().preset, None);
+        assert!(!Args::none().score_koppen);
         for bad in [
             &["--preset", "mars"][..],
             &["--preset", "earth", "--project", "world.gpkg"],
             &["--score-observations"],
+            &["--score-koppen"],
         ] {
             let parse =
                 Args::try_parse_from(std::iter::once("isotherm-app").chain(bad.iter().copied()));

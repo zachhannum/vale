@@ -736,9 +736,13 @@ impl IsothermApp {
         Ok(text)
     }
 
-    /// The checks of the last run against observations, as a report, and
-    /// the checks that fail.
-    pub fn score_observations(&self) -> Result<(String, Vec<String>), String> {
+    /// The checks of the last run against observations, the Köppen score,
+    /// or both, as a report, and the checks that fail.
+    pub fn score(
+        &self,
+        with_checks: bool,
+        with_koppen: bool,
+    ) -> Result<(String, Vec<String>), String> {
         use isotherm_sim::observations::{
             Reference, RunMeans, checks, failures, koppen, koppen_report, last_values, report,
             update_last_values,
@@ -760,13 +764,21 @@ impl IsothermApp {
             radius_m: self.doc.world.planet.radius_m,
             fine: Some(&fine),
         };
-        let mut checks = checks(&run, &reference)?;
-        let score = koppen(&run, &reference)?;
-        checks.extend(score.checks.iter().cloned());
+        let mut checks = if with_checks {
+            checks(&run, &reference)?
+        } else {
+            Vec::new()
+        };
+        let mut text = Vec::new();
+        if with_koppen {
+            let score = koppen(&run, &reference)?;
+            checks.extend(score.checks.iter().cloned());
+            text.push(koppen_report(&score));
+        }
         let last = last_values(self.quality)?;
         update_last_values(self.quality, &checks)?;
-        let text = format!("{}\n{}", report(&checks, &last), koppen_report(&score));
-        Ok((text, failures(&checks, &last)))
+        text.insert(0, report(&checks, &last));
+        Ok((text.join("\n"), failures(&checks, &last)))
     }
 
     /// Sets the face size of the next run. A running run pauses, and its
