@@ -21,6 +21,7 @@ mod heightmap;
 mod hotspot;
 mod lake;
 mod line;
+mod line_field;
 mod margin;
 pub mod math;
 mod plateau;

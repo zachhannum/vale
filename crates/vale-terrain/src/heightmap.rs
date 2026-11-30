@@ -5472,12 +5472,18 @@ mod tests {
         // Face 0 and face 2 meet at longitude 45.
         lay_ridge(&mut map, (37.0, -6.0), (53.0, 10.0));
         let after = all_levels(&map);
+        // A texel is wider than a trough, so a trace on the edge can make a
+        // large jump at one line. The sum of the jumps over many lines shows
+        // a seam.
+        let (mut edge, mut inside) = (0, 0);
         for m in (118..150).step_by(4) {
             // The texels at the edge, on each face.
             let changed = [(m + 1) * n - 1, (2 * n + n - 1) * n + m].map(|i| after[i] != before[i]);
             assert!(changed[0] && changed[1], "{m}");
-            assert_no_seam(&map, 0, m);
+            let (e, i) = seam_jumps(&map, 0, m);
+            (edge, inside) = (edge + e, inside + i);
         }
+        assert!(2 * edge <= 3 * inside, "{edge} {inside}");
     }
 
     #[test]

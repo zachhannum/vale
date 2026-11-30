@@ -1633,7 +1633,7 @@ impl GpuHeightmap {
             segment_km: (cell * spec.world_km) as f32,
             guide_count: plan.guides.list.len() as u32,
             excluded_count: plan.guides.excluded.len() as u32,
-            hill_short: (1.0 / spec.length) as f32,
+            hill_short: (1.0 / plan.hill_length()) as f32,
             hill_warp: spec.warp as f32,
             ..bytemuck::Zeroable::zeroed()
         };
