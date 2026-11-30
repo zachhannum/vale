@@ -712,7 +712,7 @@ The variables come from the twelve monthly means. Temperatures are in °C, and p
 | `P_sdry`, `P_swet` | Precipitation of the driest month and of the wettest month in summer |
 | `P_wdry`, `P_wwet` | Precipitation of the driest month and of the wettest month in winter |
 
-Summer is the warmer of the two six-month periods April to September and October to March. Winter is the colder one. On another planet, the twelve months of the model year take the place of the calendar months, with the same split.
+Summer is the warmer of the two six-month periods April to September and October to March. Winter is the colder one. If the two have the same mean temperature, summer is April to September. On another planet, the twelve months of the model year take the place of the calendar months, with the same split.
 
 ```
 P_th = 2 MAT       if more than 70 % of MAP falls in winter
@@ -736,6 +736,7 @@ P_th = 2 MAT + 14  otherwise
 | second letter s, dry summer | C or D, `P_sdry < 40`, and `P_sdry < P_wwet/3` |
 | second letter w, dry winter | C or D, and `P_wdry < P_swet/10` |
 | second letter f, no dry season | C or D, not s, and not w |
+| s and w both hold | w if summer has more precipitation than winter, else s |
 | third letter a, hot summer | C or D, and `T_hot ≥ 22` |
 | third letter b, warm summer | C or D, not a, and `T_mon10 ≥ 4` |
 | third letter c, cold summer, in C | C, not a or b, and `1 ≤ T_mon10 < 4` |
@@ -745,7 +746,7 @@ P_th = 2 MAT + 14  otherwise
 | ET, tundra | E and `T_hot > 0` |
 | EF, frost | E and `T_hot ≤ 0` |
 
-The layer of the classes can also show As, tropical with a dry summer, which Beck et al. include in Aw. The score counts As as Aw.
+The layer of the classes can also show As, tropical with a dry summer, which Beck et al. include in Aw. A cell that would be Aw is As if `P_sdry < P_wdry`. The score counts As as Aw.
 
 Sources: Beck et al. (2023), Peel, Finlayson, and McMahon (2007).
 
