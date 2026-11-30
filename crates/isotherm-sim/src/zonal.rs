@@ -49,6 +49,8 @@ const BREAK_DISTANCE: f64 = 2.5;
 const BREAK_WIDTH: f64 = 0.5;
 /// The share of the wave activity that breaks poleward of the source.
 const BREAK_POLEWARD: f64 = 0.2;
+/// The depth of the boundary layer, as a share of the depth of the layers.
+const BOUNDARY_SHARE: f64 = 0.15;
 /// The Coriolis parameter of the Earth at 45°, in 1/s.
 const EARTH_F45: f64 = 2.0 * 7.292e-5 * std::f64::consts::FRAC_1_SQRT_2;
 /// The largest wind that the time step allows for, in m/s.
@@ -93,6 +95,9 @@ pub struct ZonalOutput {
     pub u2: [f64; BANDS],
     /// The north wind of the lower layer at the band centers, in m/s.
     pub v2: [f64; BANDS],
+    /// The north wind of the boundary layer, in m/s: the Eulerian mean flux
+    /// of the lower layer in the depth of the boundary layer.
+    pub v_surface: [f64; BANDS],
     /// The sea-level pressure less `p_s`, with an area mean of 0, in Pa.
     pub slp_pa: [f64; BANDS],
     /// The mass flux from the lower to the upper layer, in m/s.
@@ -107,6 +112,7 @@ impl Default for ZonalOutput {
             u1: [0.0; BANDS],
             u2: [0.0; BANDS],
             v2: [0.0; BANDS],
+            v_surface: [0.0; BANDS],
             slp_pa: [0.0; BANDS],
             wstar: [0.0; BANDS],
             convergence: [0.0; BANDS],
@@ -154,7 +160,8 @@ impl Params {
             depth,
             sensitivity,
             relax: RELAX_S * pressure,
-            friction_low: FRICTION_LOW,
+            // The drag on the column grows as its mass falls.
+            friction_low: FRICTION_LOW / pressure,
             friction_up: FRICTION_UP,
             viscosity: VISCOSITY,
             eddy: planet.eddy_diffusivity,
@@ -319,8 +326,20 @@ fn wave_sink(
     sink
 }
 
-/// The eddy forcing of the forcing `h2e`: the form stress and the vertical
-/// integral of the eddy flux of potential vorticity, both in m²/s².
+/// The eddy forcing of a forcing `h2e`.
+#[derive(Clone, Copy)]
+struct EddyForcing {
+    /// The form stress, in m²/s².
+    stress: [f64; BANDS],
+    /// The vertical integral of the eddy flux of potential vorticity, in
+    /// m²/s².
+    flux: [f64; BANDS],
+    /// The eddy flux of the depth of the lower layer toward the north, with
+    /// the sign reversed, in m²/s.
+    thickness: [f64; BANDS],
+}
+
+/// The eddy forcing of the forcing `h2e`.
 ///
 /// The eddies feel the slope of the interface over a deformation radius,
 /// and their diffusivity grows with the deformation radius. The form stress
@@ -328,7 +347,7 @@ fn wave_sink(
 /// 1990). The eddies make wave activity where they grow, and the Rossby
 /// waves carry it away and break, mostly toward the equator, so momentum
 /// converges where the eddies grow (Held 2000; Vallis 2017).
-fn eddy_forcing(p: &Params, g: &Geometry, h2e: &[f64; BANDS]) -> ([f64; BANDS], [f64; BANDS]) {
+fn eddy_forcing(p: &Params, g: &Geometry, h2e: &[f64; BANDS]) -> EddyForcing {
     let lr = deformation_radius(p, g);
     let smooth_h: [f64; BANDS] = std::array::from_fn(|k| {
         let (mut sum, mut weight) = (0.0, 0.0);
@@ -340,18 +359,22 @@ fn eddy_forcing(p: &Params, g: &Geometry, h2e: &[f64; BANDS]) -> ([f64; BANDS], 
         }
         sum / weight
     });
-    let mut stress = [0.0; BANDS];
+    let mut thickness = [0.0; BANDS];
     for k in 1..BANDS - 1 {
         let slope = (smooth_h[k + 1] - smooth_h[k - 1]) / (2.0 * g.dy);
         let hemisphere = usize::from(g.phi[k] < 0.0);
         let mixing = (EARTH_F45 / g.f[k].abs()).min(MIXING_MAX);
-        stress[k] = EDDY_FACTOR * p.eddy[hemisphere] * mixing * g.f[k] * slope;
+        thickness[k] = EDDY_FACTOR * p.eddy[hemisphere] * mixing * slope;
     }
-    smooth(&mut stress, 2);
+    smooth(&mut thickness, 2);
+    let stress: [f64; BANDS] = std::array::from_fn(|k| g.f[k] * thickness[k]);
     let source = stress.map(f64::abs);
     let sink = wave_sink(g, p.radius, &lr, &source);
-    let flux = std::array::from_fn(|k| source[k] - sink[k]);
-    (stress, flux)
+    EddyForcing {
+        stress,
+        flux: std::array::from_fn(|k| source[k] - sink[k]),
+        thickness,
+    }
 }
 
 /// The eddy force on each layer, in m/s², from the form stress `stress` and
@@ -387,10 +410,7 @@ pub struct Zonal {
     /// relaxation aims at, and the friction of the lower layer.
     h2e: [f64; BANDS],
     friction_low: [f64; BANDS],
-    /// The eddy forcing of `h2e`: the form stress and the flux of potential
-    /// vorticity.
-    stress: [f64; BANDS],
-    flux: [f64; BANDS],
+    eddy: EddyForcing,
     output: ZonalOutput,
 }
 
@@ -406,8 +426,11 @@ impl Zonal {
             state,
             h2e: state.h2,
             friction_low: [params.friction_low; BANDS],
-            stress: [0.0; BANDS],
-            flux: [0.0; BANDS],
+            eddy: EddyForcing {
+                stress: [0.0; BANDS],
+                flux: [0.0; BANDS],
+                thickness: [0.0; BANDS],
+            },
             output: ZonalOutput::default(),
         }
     }
@@ -478,7 +501,7 @@ impl Zonal {
             self.friction_low[k] =
                 p.friction_low * (1.0 + (FRICTION_LAND_FACTOR - 1.0) * forcing.land[k]);
         }
-        (self.stress, self.flux) = eddy_forcing(p, &self.geometry, &self.h2e);
+        self.eddy = eddy_forcing(p, &self.geometry, &self.h2e);
     }
 
     /// Advances the state by `dt_s` seconds with a fixed forcing.
@@ -560,7 +583,7 @@ impl Zonal {
             z2[k] = vorticity(&s.u2, k);
         }
         let (mut e1, mut e2) = ([0.0; BANDS], [0.0; BANDS]);
-        eddy_forces(p, s, &self.stress, &self.flux, &mut e1, &mut e2);
+        eddy_forces(p, s, &self.eddy.stress, &self.eddy.flux, &mut e1, &mut e2);
         // The mass that heating moves from the lower to the upper layer.
         let wstar: [f64; BANDS] = std::array::from_fn(|k| (s.h2[k] - self.h2e[k]) / p.relax);
         for k in 0..BANDS {
@@ -656,6 +679,10 @@ impl Zonal {
             let below = if k > 0 { v2f[k - 1] } else { 0.0 };
             let above = if k < FACES { v2f[k] } else { 0.0 };
             output.v2[k] = 0.5 * (below + above);
+            // The Eulerian mean flux of the lower layer: the residual flux
+            // less the eddy flux of its depth.
+            let flux = output.v2[k] * s.h2[k] + self.eddy.thickness[k];
+            output.v_surface[k] = flux / (BOUNDARY_SHARE * depth);
             let fin = if k > 0 {
                 g.cos_face[k - 1] * v2f[k - 1]
             } else {
@@ -747,7 +774,7 @@ mod tests {
             for k in 0..BANDS {
                 s.h2[k] = p.depth * (0.1 + 0.8 * random(&mut seed));
             }
-            let (stress, flux) = eddy_forcing(&p, &g, &h2e);
+            let EddyForcing { stress, flux, .. } = eddy_forcing(&p, &g, &h2e);
             let (mut e1, mut e2) = ([0.0; BANDS], [0.0; BANDS]);
             eddy_forces(&p, &s, &stress, &flux, &mut e1, &mut e2);
             let (mut sum, mut size) = (0.0, 0.0);

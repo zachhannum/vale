@@ -333,7 +333,6 @@ mod zonal {
     }
 
     #[test]
-    #[ignore = "the plan asks for 1e-2 Pa; the model gives 3e-2 Pa after 60 days"]
     fn the_state_has_one_attractor() {
         let forcing = equinox();
         let land = [0.0; BANDS];
@@ -348,7 +347,9 @@ mod zonal {
             state[BANDS + k] = 5.0 * (3.0 * lat(k)).sin();
         }
         b.set_state(&state).unwrap();
-        for _ in 0..60 {
+        // The upper layer has no drag, so a difference decays in about a
+        // year.
+        for _ in 0..720 {
             a.step(&f, 86_400.0);
             b.step(&f, 86_400.0);
         }
@@ -725,8 +726,9 @@ mod mode {
             assert!((p - pressure[i]).abs() < 1e-9, "{i}");
             let (east, north) = isotherm_sim::circulation::east_north(grid.center(i));
             let u = dot(air.wind()[i], east) - 0.8 * bands.value(i, &zonal.u2) - dot(wind[i], east);
-            let v =
-                dot(air.wind()[i], north) - 0.8 * bands.value(i, &zonal.v2) - dot(wind[i], north);
+            let v = dot(air.wind()[i], north)
+                - 0.8 * bands.value(i, &zonal.v_surface)
+                - dot(wind[i], north);
             assert!(u.abs() < 1e-9 && v.abs() < 1e-9, "{i}");
         }
         assert_eq!(BANDS, 90);

@@ -520,7 +520,7 @@ impl Air {
             let (east, north) = east_north(c);
             let zonal_wind = add(
                 scale(east, self.bands.value(i, &zonal.u2)),
-                scale(north, self.bands.value(i, &zonal.v2)),
+                scale(north, self.bands.value(i, &zonal.v_surface)),
             );
             self.wind[i] = add(scale(zonal_wind, SURFACE_FACTOR), wind_d);
             self.pressure[i] = ps + self.bands.value(i, &zonal.slp_pa) + pressure_d;
