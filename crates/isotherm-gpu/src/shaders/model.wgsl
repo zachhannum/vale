@@ -1,5 +1,6 @@
-// The step of tier 1 as `isotherm_sim::Model::step` does it, in f32, except
-// the solve of the energy balance, which is in `solve.wgsl`.
+// The step of tiers 1 and 2 as `isotherm_sim::Model::step` does it, in f32,
+// except the solve of the energy balance, which is in `solve.wgsl`, and the
+// end of a month of the circulation, which is on the CPU.
 
 struct Consts {
     count: u32,
@@ -51,9 +52,9 @@ struct Consts {
     reference_gradient: f32,
     distance: f32,
     surface_layer: f32,
-    pad_f0: f32,
-    pad_f1: f32,
-    pad_f2: f32,
+    radius: f32,
+    gas_constant: f32,
+    omega: f32,
     band_w: vec4<f32>,
 }
 
@@ -146,6 +147,17 @@ struct Edges {
     kw: vec4<f32>,
 }
 
+// The circulation of the month.
+struct Circ {
+    // The pressure for each kelvin of the sea-level temperature, in Pa/K.
+    kappa: f32,
+    // The time of a sub-step of the advection, in s, and the share of the
+    // step of each sub-step.
+    h: f32,
+    share: f32,
+    friction: f32,
+}
+
 struct Chebyshev {
     c1: f32,
     c2: f32,
@@ -169,6 +181,15 @@ struct Chebyshev {
 @group(0) @binding(13) var<storage, read_write> ocean: array<OceanCell>;
 @group(0) @binding(14) var<uniform> O: Chebyshev;
 @group(0) @binding(15) var<storage, read> edges: array<Edges>;
+@group(0) @binding(16) var<uniform> A: Circ;
+// The least-squares weights of the gradient of each edge, with the
+// components of the center of the cell in `w`.
+@group(0) @binding(17) var<storage, read> lsq: array<array<vec4<f32>, 4>>;
+// The base of the pressure less `p_s`, the pressure less `p_s`, in Pa, and
+// the sea-level temperature, in K.
+@group(0) @binding(18) var<storage, read_write> air: array<vec4<f32>>;
+// The rate of the inflow of heat through each edge, in 1/s.
+@group(0) @binding(19) var<storage, read> rates: array<vec4<f32>>;
 
 const PI: f32 = 3.14159265358979;
 const TAU: f32 = 6.28318530717959;
@@ -674,7 +695,54 @@ fn ocean_apply(@builtin(global_invocation_id) id: vec3<u32>) {
     state[i].t += ocean[i].x;
 }
 
-// The heat that reaches a cell under ice melts the ice from below.
+// Keeps the temperature of each open cell before a sub-step of the
+// advection in `x`.
+@compute @workgroup_size(64)
+fn advect_copy(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if i >= C.count || ocean[i].water != OPEN {
+        return;
+    }
+    ocean[i].x = state[i].t;
+}
+
+// One upwind sub-step of the advection of the open water by the currents.
+// The heat that flows into a frozen cell adds to its `r`, in W/m².
+@compute @workgroup_size(64)
+fn advect(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if i >= C.count {
+        return;
+    }
+    let water = ocean[i].water;
+    if water == LAND {
+        return;
+    }
+    let e = edges[i];
+    let rate = rates[i];
+    let own = select(C.freezing, ocean[i].x, water == OPEN);
+    var sum = 0.0;
+    for (var k = 0u; k < 4u; k++) {
+        if rate[k] == 0.0 {
+            continue;
+        }
+        let j = e.n[k];
+        let other = ocean[j].water;
+        if other == LAND {
+            continue;
+        }
+        let value = select(C.freezing, ocean[j].x, other == OPEN);
+        sum += rate[k] * (value - own);
+    }
+    if water == OPEN {
+        state[i].t = own + A.h * sum;
+    } else {
+        ocean[i].r += sum * (C.air_capacity + C.ocean_capacity) * A.share;
+    }
+}
+
+// The heat that reaches a cell under ice by the diffusion and the currents
+// melts the ice from below.
 @compute @workgroup_size(64)
 fn ocean_melt(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
@@ -689,7 +757,7 @@ fn ocean_melt(@builtin(global_invocation_id) id: vec3<u32>) {
             sum += e.kw[k] * (state[j].t - C.freezing);
         }
     }
-    let heat = sum / terrain[i].area;
+    let heat = sum / terrain[i].area + ocean[i].r;
     let latent = C.ice_density * C.fusion;
     let capacity = C.air_capacity + C.ocean_capacity;
     let melt = C.dt * heat / latent;
@@ -709,8 +777,8 @@ fn bad(v: f32) -> bool {
     return (bitcast<u32>(v) & 0x7f800000u) == 0x7f800000u;
 }
 
-// Adds the surface air temperature and the cover of each cell to the sums
-// of the month. On the last step of a month, it also marks a state that is
+// Adds the surface air temperature, the cover, and the temperature of the
+// sea of each cell to the sums of the month, and sets the pressure. On the last step of a month, it also marks a state that is
 // not finite or a temperature at or below 0 K: one bit for each value, and
 // the last such cell plus 1.
 @compute @workgroup_size(64)
@@ -722,14 +790,22 @@ fn output(@builtin(global_invocation_id) id: vec3<u32>) {
     let st = state[i];
     let tr = terrain[i];
     let ta = st.t - C.lapse * tr.height;
-    var air = ta;
+    var air_t = ta;
     if tr.land != 0u {
-        air = screen(ta, st.g);
+        air_t = screen(ta, st.g);
     } else if st.ice > 0.0 {
-        air = st.frac * screen(ta, st.g) + (1.0 - st.frac) * screen(ta, C.freezing);
+        air_t = st.frac * screen(ta, st.g) + (1.0 - st.frac) * screen(ta, C.freezing);
     }
-    sums[i] += air - 273.15;
+    sums[i] += air_t - 273.15;
     sums[C.count + i] += cover(st, tr);
+    var sst = 0.0;
+    if tr.land == 0u {
+        sst = select(st.t, C.freezing, st.ice > 0.0) - 273.15;
+    }
+    sums[5u * C.count + i] += sst;
+    let t_sl = air_t + C.lapse * tr.height;
+    let b = air[i].x;
+    air[i] = vec4(b, b - A.kappa * t_sl, t_sl, 0.0);
     if S.check != 0u {
         let s = st.snow;
         var bits = 0u;
@@ -743,4 +819,37 @@ fn output(@builtin(global_invocation_id) id: vec3<u32>) {
             atomicMax(&globals.bad_cell, i + 1u);
         }
     }
+}
+
+// The surface wind from the least-squares gradient of the pressure, in the
+// balance of the pressure force, the Coriolis force, and the friction.
+// Adds the pressure, in hPa less `p_s`, and the wind east and north to the
+// sums of the month.
+@compute @workgroup_size(64)
+fn wind(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if i >= C.count {
+        return;
+    }
+    let w = lsq[i];
+    let c = vec3(w[0].w, w[1].w, w[2].w);
+    let e = edges[i];
+    let p = air[i].y;
+    var g = vec3(0.0);
+    for (var k = 0u; k < 4u; k++) {
+        g += w[k].xyz * (air[e.n[k]].y - p);
+    }
+    let grad = (g - c * dot(g, c)) / C.radius;
+    let density = C.ps / (C.gas_constant * air[i].z);
+    let friction = select(A.friction, 2.0 * A.friction, terrain[i].land != 0u);
+    let f = 2.0 * C.omega * c.z;
+    let force = -grad / density;
+    let u = (friction * force - f * cross(c, force)) / (friction * friction + f * f);
+    var east = vec3(-c.y, c.x, 0.0);
+    let len2 = dot(east, east);
+    east = select(vec3(0.0, 1.0, 0.0), east / sqrt(len2), len2 > 1e-12);
+    let north = cross(c, east);
+    sums[2u * C.count + i] += p / 100.0;
+    sums[3u * C.count + i] += dot(u, east);
+    sums[4u * C.count + i] += dot(u, north);
 }
