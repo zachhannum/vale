@@ -11,7 +11,6 @@ const MAIN_64: f64 = 0.9549;
 const FULL_64: f64 = 0.9064;
 
 #[test]
-#[ignore = "needs earth-64.bin"]
 fn the_reference_classes_agree_with_the_map_of_beck_et_al() {
     let reference = Reference::earth(64).unwrap();
     let grid = Grid::new(64);

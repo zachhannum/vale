@@ -810,7 +810,7 @@ A cell is land if the climatology of Beck et al. covers half of its area or more
 | Sea-level pressure, 10 m wind, total cloud cover, 2 m dew point, snowfall | ERA5 | ERA5 | ERA5 |
 | Sea surface temperature | None | ERA5 | None |
 | Soil water, runoff | ERA5 over its land | None | None |
-| Surface current, yearly mean | None | Drogued drifters, where the cell has enough data | None |
+| Surface current, yearly mean | None | Drogued drifters: the mean of the monthly means, in a cell with at least 6 months of 24 or more hourly values | None |
 
 The reference file also holds the class of each cell in the map of Beck et al., by the majority of its area, and the sea-ice extent of each month: the area of the sea cells whose mean ERA5 sea-ice cover is 15 % or more. The global mean is the ERA5 2 m temperature over the whole sphere.
 

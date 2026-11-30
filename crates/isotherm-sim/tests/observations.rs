@@ -19,7 +19,6 @@ fn run() -> Model {
 }
 
 #[test]
-#[ignore = "needs earth-32.bin"]
 fn no_check_of_the_earth_preset_gets_worse() {
     let model = run();
     let world = isotherm_import::earth().unwrap();
@@ -55,7 +54,6 @@ fn no_check_of_the_earth_preset_gets_worse() {
 }
 
 #[test]
-#[ignore = "needs earth-32.bin"]
 fn the_tibetan_plateau_has_little_ice_in_august_and_its_july_is_near_observations() {
     let model = run();
     let grid = model.grid();
