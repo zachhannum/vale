@@ -15,6 +15,7 @@ pub mod observations;
 pub mod ocean;
 pub mod ops;
 pub mod progress;
+pub mod rivers;
 pub mod setup;
 pub mod solver;
 pub mod stepper;
