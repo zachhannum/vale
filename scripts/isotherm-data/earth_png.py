@@ -1,6 +1,6 @@
 """Writes the terrain of the Earth preset from the 60 s grid of ETOPO 2022.
 
-The PNG is equirectangular, 1,024 by 512 pixels, 16-bit grey. A level minus
+The PNG is equirectangular, 2,048 by 1,024 pixels, 16-bit grey. A level minus
 32,768 is the height in meters. Each pixel is the mean of the cells of ETOPO
 whose centers are in it.
 """
@@ -11,7 +11,7 @@ import numpy as np
 import xarray as xr
 from PIL import Image
 
-WIDTH, HEIGHT = 1024, 512
+WIDTH, HEIGHT = 2048, 1024
 
 
 def block_mean(z, rows, cols):

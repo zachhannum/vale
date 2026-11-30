@@ -1,8 +1,9 @@
 """Averages the observations of the Earth preset onto the cells of cube
 grids, by area, and writes one reference file for each grid.
 
-The sources are the 0.5° climatology and the Köppen-Geiger map of Beck et
-al. (2023) for 1991 to 2020, the ERA5 monthly means of 1991 to 2020, GPCP
+The sources are the climatology and the Köppen-Geiger map of Beck et al.
+(2023) for 1991 to 2020, at 0.5° for the grids 32 and 64 and at 0.1° for the
+larger grids, so that a pixel is smaller than a cell, the ERA5 monthly means of 1991 to 2020, GPCP
 version 2.3 for 1991 to 2020, and the hourly drifters of the NOAA Global
 Drifter Program for 1991 to 2020. The format of a reference file is at
 `write_file`. The script decodes each file that it writes and compares the
@@ -34,9 +35,12 @@ HALF = 0.5
 EXTENT_COVER = 0.15
 # The radius of the Earth preset, in km.
 RADIUS_KM = 6371.0
-# The sub-points along each side of a pixel of Beck et al. and of GPCP, for
-# the area weights.
-SUB_BECK = 5
+# The resolutions of the climatology of Beck et al.: the name in the file
+# names, the pixel size in degrees, and the sub-points along each side of a
+# pixel, for the area weights.
+BECK_COARSE = ("0p5", 0.5, 5)
+BECK_FINE = ("0p1", 0.1, 2)
+# The sub-points along each side of a pixel of GPCP.
 SUB_GPCP = 25
 # The grids that go to the small folder, which is in the repository.
 SMALL_GRIDS = (32, 64)
@@ -192,31 +196,33 @@ def unzip(data, archive, member, name):
     return path
 
 
-def read_beck(data):
+def read_beck(data, resolution):
     """The monthly temperature in °C and precipitation in mm per day of the
-    0.5° climatology, the Köppen-Geiger class of each pixel, and the pixel
-    centers."""
-    path = unzip(data, "climate_data_0p5.zip", "1991_2020/ensemble_mean_0p5.nc", "beck_ensemble_mean_0p5.nc")
+    climatology at a resolution, the Köppen-Geiger class of each pixel, the
+    pixel centers, and the resolution."""
+    name, step, _ = resolution
+    rows, cols = round(180 / step), round(360 / step)
+    path = unzip(data, f"climate_data_{name}.zip", f"1991_2020/ensemble_mean_{name}.nc", f"beck_ensemble_mean_{name}.nc")
     with xr.open_dataset(path) as ds:
         t = ds["air_temperature"].transpose("time", "lat", "lon").values.astype(np.float64)
         p = ds["precipitation"].transpose("time", "lat", "lon").values.astype(np.float64)
         lat, lon = ds["lat"].values.astype(np.float64), ds["lon"].values.astype(np.float64)
-    if t.shape != (12, 360, 720) or lat[0] < lat[-1] or lon[0] > lon[-1]:
+    if t.shape != (12, rows, cols) or lat[0] < lat[-1] or lon[0] > lon[-1]:
         sys.exit(f"{path}: unexpected grid {t.shape}")
     p /= DAYS[:, None, None]
     with zipfile.ZipFile(os.path.join(data, "koppen_geiger_tif.zip")) as z:
-        raw = z.read("1991_2020/koppen_geiger_0p5.tif")
+        raw = z.read(f"1991_2020/koppen_geiger_{name}.tif")
     with tifffile.TiffFile(io.BytesIO(raw)) as tif:
         classes = tif.asarray()
         tie = tif.pages[0].geotiff_tags["ModelTiepoint"]
         scale = tif.pages[0].geotiff_tags["ModelPixelScale"]
-    # The map has its first pixel at the corner (-180, 90), as the
-    # climatology has its first center at (-179.75, 89.75).
-    if classes.shape != (360, 720) or list(tie[3:5]) != [-180.0, 90.0] or list(scale[:2]) != [0.5, 0.5]:
-        sys.exit("koppen_geiger_0p5.tif: unexpected grid")
-    if not np.isclose(lat[0], 89.75) or not np.isclose(lon[0], -179.75):
+    # The map has its first pixel at the corner (-180, 90), and the
+    # climatology has its first center half a pixel from that corner.
+    if classes.shape != (rows, cols) or list(tie[3:5]) != [-180.0, 90.0] or not np.allclose(scale[:2], step):
+        sys.exit(f"koppen_geiger_{name}.tif: unexpected grid")
+    if not np.isclose(lat[0], 90 - step / 2) or not np.isclose(lon[0], -180 + step / 2):
         sys.exit(f"{path}: unexpected first pixel {lat[0]}, {lon[0]}")
-    return t.reshape(12, -1), p.reshape(12, -1), classes.ravel().astype(np.int64), lat, lon
+    return t.reshape(12, -1), p.reshape(12, -1), classes.ravel().astype(np.int64), lat, lon, resolution
 
 
 def read_gpcp(data):
@@ -409,8 +415,8 @@ def grid_values(n, beck, gpcp, era5, drifters):
     """The kinds, the majority classes, the fields, the global mean, and
     the sea-ice extent of one grid."""
     count = 6 * n * n
-    b_t, b_p, b_class, b_lat, b_lon = beck
-    beck_overlap = Overlap(b_lat, b_lon, 0.5, SUB_BECK, n)
+    b_t, b_p, b_class, b_lat, b_lon, (_, step, sub) = beck
+    beck_overlap = Overlap(b_lat, b_lon, step, sub, n)
     valid = np.isfinite(b_t).all(axis=0) & np.isfinite(b_p).all(axis=0)
     land_t, land_share = beck_overlap.mean(b_t, valid)
     land_p, _ = beck_overlap.mean(b_p, valid)
@@ -459,7 +465,12 @@ def grid_values(n, beck, gpcp, era5, drifters):
 def main(data, small_dir, large_dir, *sizes):
     grids = sorted(int(s) for s in sizes) or [32, 64, 128, 256]
     print("reading Beck et al. (2023) and GPCP", flush=True)
-    beck = read_beck(data)
+    becks = {}
+    for n in grids:
+        resolution = BECK_COARSE if n in SMALL_GRIDS else BECK_FINE
+        if resolution not in becks:
+            becks[resolution] = read_beck(data, resolution)
+        becks[n] = becks[resolution]
     gpcp = read_gpcp(data)
     print("reading ERA5", flush=True)
     fields, lsm, e_lat, e_lon = read_era5(data)
@@ -485,7 +496,7 @@ def main(data, small_dir, large_dir, *sizes):
     print(f"drifters: {kept} drogued hourly values in {YEARS[0]} to {YEARS[1]}")
 
     for n in grids:
-        kind, majority, values, extent = grid_values(n, beck, gpcp, era5, drifters)
+        kind, majority, values, extent = grid_values(n, becks[n], gpcp, era5, drifters)
         header = ATTRIBUTION + [
             f"face_size {n}",
             f"global_mean_c {global_mean:.3f}",
