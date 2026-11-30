@@ -31,6 +31,9 @@ const FRICTION_LOW: f64 = 1.0 / (2.0 * 86_400.0);
 const FRICTION_UP: f64 = 1.0 / (40.0 * 86_400.0);
 /// The diffusion of momentum, in m²/s.
 const VISCOSITY: f64 = 2.0e5;
+/// The diffusion of the meridional wind, in m²/s. A smaller value lets waves
+/// of the size of the grid grow near the pole of a fast rotator.
+const VISCOSITY_V: f64 = 1.0e6;
 /// The factor, the length, and the poleward drift of the Reynolds stress of
 /// the closure.
 const REYNOLDS_FACTOR: f64 = 4.0;
@@ -576,7 +579,7 @@ impl Zonal {
             } else {
                 0.0
             };
-            out.vb[k] = r2 - r1 - p.reduced_gravity * h2y + p.viscosity * lap;
+            out.vb[k] = r2 - r1 - p.reduced_gravity * h2y + VISCOSITY_V * lap;
             lid_slope[k] =
                 ((depth - h2f[k]) * r1 + h2f[k] * (r2 - p.reduced_gravity * h2y)) / depth;
         }

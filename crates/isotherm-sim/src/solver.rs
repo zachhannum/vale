@@ -517,7 +517,11 @@ impl Solver {
             if denominator == 0.0 {
                 break;
             }
-            alpha = rho / denominator;
+            let step = rho / denominator;
+            if !step.is_finite() {
+                break;
+            }
+            alpha = step;
             for i in 0..n {
                 s[i] = r[i] - alpha * v[i];
             }
@@ -534,7 +538,15 @@ impl Solver {
             if size == 0.0 {
                 break;
             }
-            omega = dot(&t, &s) / size;
+            let next = dot(&t, &s) / size;
+            if !next.is_finite() || next == 0.0 {
+                // The step of the first half is the last one.
+                for i in 0..n {
+                    x[i] += alpha * y[i];
+                }
+                break;
+            }
+            omega = next;
             for i in 0..n {
                 x[i] += alpha * y[i] + omega * z[i];
                 r[i] = s[i] - omega * t[i];
