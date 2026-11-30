@@ -291,11 +291,35 @@ impl Setup {
         }
     }
 
-    /// The share of the light that one pass through the air reflects with
-    /// the cloud cover `cloud`.
-    pub fn reflection(&self, cloud: f64) -> f64 {
+    /// The mass of the column of humid air of a cell, `ρ_a H_q m(z)`, in
+    /// kg/m²: the column of sea level times the share of the air above the
+    /// mean height of the cell.
+    pub fn column(&self, i: usize) -> f64 {
+        self.column_kg * self.air_mass[i]
+    }
+
+    /// The share of the precipitation of a cell that falls on each band of
+    /// height: `exp(−Δz / H_q)` of the height `Δz` of the band above the
+    /// mean height, over the mean of the bands, so the mean share is 1.
+    pub fn band_shares(&self, i: usize) -> [f64; SNOW_BANDS] {
+        let depth = self.params.humidity_depth_m;
+        let z = self.height_m[i];
+        let w: [f64; SNOW_BANDS] =
+            std::array::from_fn(|k| (-(self.band_height_m[i][k] - z) / depth).exp());
+        let mean = w.iter().sum::<f64>() / SNOW_BANDS as f64;
+        w.map(|x| x / mean)
+    }
+
+    /// The share of the light that one pass through the air of sea level
+    /// reflects with the cloud cover `cloud`, for a cell with the share
+    /// `mass` of that air above it. The clear air reflects in proportion to
+    /// its mass. The clouds of a cell are above its ground, so their part
+    /// does not follow the mass. The result is per unit of mass, as
+    /// [`Params::albedo_through`] takes it.
+    pub fn reflection(&self, cloud: f64, mass: f64) -> f64 {
         let p = &self.params;
-        p.clear_reflectance + (p.air_reflectance - p.clear_reflectance) * cloud / p.mean_cloud
+        let clouds = (p.air_reflectance - p.clear_reflectance) * cloud / p.mean_cloud;
+        p.clear_reflectance + clouds / mass.max(1e-3)
     }
 
     /// The albedo and the shares of the light of the surfaces of a cell
@@ -303,9 +327,9 @@ impl Setup {
     /// canopy `canopy`.
     pub fn optics(&self, state: &State, i: usize, cloud: f64, canopy: f64) -> Optics {
         let p = &self.params;
-        let r = self.reflection(cloud);
         let v = self.visible;
         let f = self.cover(state, i);
+        let r = self.reflection(cloud, if self.land[i] { self.air_mass[i] } else { 1.0 });
         if self.land[i] {
             let m = self.air_mass[i];
             let snow = snow_under_canopy(p, canopy);

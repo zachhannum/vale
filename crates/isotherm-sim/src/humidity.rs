@@ -39,15 +39,28 @@ fn edge_speed(grid: &Grid, wind: &[Vector], i: usize, k: usize) -> f64 {
     )
 }
 
+/// The share of the water of cell `i` that leaves through its edge `k` in
+/// each second, in 1/s, with the outward speed `speed`, in m/s: the air of
+/// depth `H_t` above both cells crosses the edge.
+fn outflow_rate(grid: &Grid, setup: &Setup, i: usize, k: usize, speed: f64) -> f64 {
+    let p = &setup.params;
+    let mass = &setup.air_mass;
+    let e = &grid.edges(i)[k];
+    let over = mass[i].min(mass[e.neighbor as usize]) / mass[i];
+    let depth = p.transport_depth_m / p.humidity_depth_m;
+    depth * over * speed.max(0.0) * e.length / (grid.area(i) * setup.radius_m)
+}
+
 /// The sub-steps that keep the largest outflow of a cell in one sub-step
-/// at most half of its water with the wind `wind`.
-fn substeps_for(grid: &Grid, setup: &Setup, wind: &[Vector]) -> usize {
+/// at most half of its water, with the outward speed `speed(i, k)` of each
+/// edge.
+fn substeps_for(grid: &Grid, setup: &Setup, speed: impl Fn(usize, usize) -> f64) -> usize {
     let mut worst: f64 = 0.0;
     for i in 0..grid.len() {
         let sum: f64 = (0..4)
-            .map(|k| edge_speed(grid, wind, i, k).max(0.0) * grid.edges(i)[k].length)
+            .map(|k| outflow_rate(grid, setup, i, k, speed(i, k)))
             .sum();
-        worst = worst.max(sum * setup.dt / (grid.area(i) * setup.radius_m));
+        worst = worst.max(sum * setup.dt);
     }
     ((2.0 * worst).ceil() as usize).clamp(1, MAX_SUBSTEPS)
 }
@@ -68,15 +81,17 @@ fn vectors(grid: &Grid, east: &[f64], north: &[f64]) -> Vec<Vector> {
 /// of the edges.
 pub fn substeps(grid: &Grid, setup: &Setup, means: Option<&Means>) -> usize {
     if let Some([_, east, north]) = means.and_then(last_month) {
-        return substeps_for(grid, setup, &vectors(grid, &east, &north));
+        let wind = vectors(grid, &east, &north);
+        return substeps_for(grid, setup, |i, k| edge_speed(grid, &wind, i, k));
     }
-    let mut worst: f64 = 0.0;
-    for i in 0..grid.len() {
-        let length: f64 = grid.edges(i).iter().map(|e| e.length).sum();
-        let rate = FIRST_WIND_M_S * length / 2.0 / (grid.area(i) * setup.radius_m);
-        worst = worst.max(rate * setup.dt);
-    }
-    ((2.0 * worst).ceil() as usize).clamp(1, MAX_SUBSTEPS)
+    // Out of half of the edges, at the full speed.
+    substeps_for(
+        grid,
+        setup,
+        |_, k| {
+            if k % 2 == 0 { FIRST_WIND_M_S } else { 0.0 }
+        },
+    )
 }
 
 impl Humidity {
@@ -92,7 +107,8 @@ impl Humidity {
     }
 
     fn set_substeps(&mut self, grid: &Grid, setup: &Setup, east: &[f64], north: &[f64]) {
-        self.substeps = substeps_for(grid, setup, &vectors(grid, east, north));
+        let wind = vectors(grid, east, north);
+        self.substeps = substeps_for(grid, setup, |i, k| edge_speed(grid, &wind, i, k));
     }
 
     /// Sets the sub-steps from the mean wind of the month that the sums of
@@ -108,8 +124,6 @@ impl Humidity {
     /// its water.
     pub fn prepare(&mut self, grid: &Grid, setup: &Setup, wind: &[Vector]) {
         let h = setup.dt / self.substeps as f64;
-        let p = &setup.params;
-        let depth = p.transport_depth_m / p.humidity_depth_m;
         for i in 0..grid.len() {
             let scale = 1.0 / (grid.area(i) * setup.radius_m);
             let mut divergence = 0.0;
@@ -118,7 +132,7 @@ impl Humidity {
                 let length = grid.edges(i)[k].length;
                 let speed = edge_speed(grid, wind, i, k);
                 divergence += speed * length * scale;
-                let rate = depth * speed.max(0.0) * length * scale;
+                let rate = outflow_rate(grid, setup, i, k, speed);
                 self.outflow[i][k] = rate;
                 sum += rate;
             }
@@ -132,8 +146,9 @@ impl Humidity {
     }
 
     /// Carries the humidity `q` with the wind of [`Humidity::prepare`] for
-    /// a step of `dt` seconds.
-    pub fn advect(&mut self, grid: &Grid, dt: f64, q: &mut [f64]) {
+    /// a step of `dt` seconds. `mass` is the share of the air of sea level
+    /// above each cell, which scales the column of the cell.
+    pub fn advect(&mut self, grid: &Grid, mass: &[f64], dt: f64, q: &mut [f64]) {
         let h = dt / self.substeps as f64;
         for _ in 0..self.substeps {
             self.old.copy_from_slice(q);
@@ -143,9 +158,9 @@ impl Humidity {
                 for (k, e) in grid.edges(i).iter().enumerate() {
                     let j = e.neighbor as usize;
                     out += self.outflow[i][k];
-                    gain += self.outflow[j][e.back as usize] * self.old[j] * grid.area(j);
+                    gain += self.outflow[j][e.back as usize] * self.old[j] * grid.area(j) * mass[j];
                 }
-                *q = self.old[i] * (1.0 - h * out) + h * gain / grid.area(i);
+                *q = self.old[i] * (1.0 - h * out) + h * gain / (grid.area(i) * mass[i]);
             }
         }
     }

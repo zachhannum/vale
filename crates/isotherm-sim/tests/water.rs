@@ -141,7 +141,7 @@ fn the_wind_carries_the_humidity_downwind_and_keeps_its_water() {
     };
     let before = (water(&q), center(&q));
     for _ in 0..5 {
-        humidity.advect(&grid, setup.dt, &mut q);
+        humidity.advect(&grid, &setup.air_mass, setup.dt, &mut q);
     }
     let after = (water(&q), center(&q));
     assert!((after.0 - before.0).abs() < 1e-12 * before.0);
@@ -172,7 +172,10 @@ fn the_water_of_a_world_of_land_is_conserved() {
         (0..grid.len())
             .map(|i| {
                 let s: f64 = snow[i * SNOW_BANDS..(i + 1) * SNOW_BANDS].iter().sum();
-                (column * w.humidity[i] + w.soil[i] + s / SNOW_BANDS as f64) * grid.area(i)
+                (column * model.setup().air_mass[i] * w.humidity[i]
+                    + w.soil[i]
+                    + s / SNOW_BANDS as f64)
+                    * grid.area(i)
             })
             .sum()
     };

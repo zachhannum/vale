@@ -767,7 +767,8 @@ impl Model {
             let ta = self.state.temperature[i] - s.lapse * s.height_m[i];
             let qs = saturation(ta, ps).0;
             let upslope = dot(wind[i], s.slope[i]);
-            let precip = water::precipitation(p, q, qs, upslope, s.column_kg, s.air_density, s.dt);
+            let column = s.column(i);
+            let precip = water::precipitation(p, q, qs, upslope, column, s.air_density, s.dt);
             let rise = upslope - p.boundary_layer_m * divergence[i];
             self.precip[i] = precip;
             self.cloud[i] = water::cloud_cover(p, q / qs, rise, precip);
@@ -973,7 +974,7 @@ impl Model {
                 let rate = water::evaporation_rate(&p, speed, 1.0 - a, s.evaporation_factor);
                 let qs = saturation(sst, ps).0;
                 let q = mo.humidity[i];
-                (mo.humidity[i], _) = water::column_step(q, qs, rate, precip, s.column_kg, dt);
+                (mo.humidity[i], _) = water::column_step(q, qs, rate, precip, s.column(i), dt);
             } else {
                 let mut tg = st.ground[i]
                     + (self.ground_r[i] - self.ground_f[i] * self.delta[i]) / self.ground_a[i];
@@ -984,10 +985,12 @@ impl Model {
                 let mut melted = 0.0;
                 let mut spill = 0.0;
                 let mut snowfall = 0.0;
+                // The high bands have less water above them.
+                let bands = s.band_shares(i);
                 for k in 0..SNOW_BANDS {
                     let band = s.band_temperature(ta, ts, s.band_height_m[i][k] - s.height_m[i]);
                     let snow = &mut st.snow[i * SNOW_BANDS + k];
-                    let share = p.snow_share(band);
+                    let share = p.snow_share(band) * bands[k];
                     let fresh = *snow + dt * precip * share;
                     let melt = (dt * p.degree_day_snow * p.positive_degrees(band)).min(fresh);
                     *snow = fresh - melt;
@@ -1006,14 +1009,14 @@ impl Model {
                 let beta = water::wetness(&p, soil);
                 let inflow = dt * (precip - snowfall) + melted + spill;
                 let rate =
-                    water::ground_evaporation_rate(&p, beta, s.evaporation_factor, s.column_kg);
+                    water::ground_evaporation_rate(&p, beta, s.evaporation_factor, s.column(i));
                 let qs = saturation(tg, ps).0;
                 let q = mo.humidity[i];
                 let (mut next, mut evaporation) =
-                    water::column_step(q, qs, rate, precip, s.column_kg, dt);
+                    water::column_step(q, qs, rate, precip, s.column(i), dt);
                 if dt * evaporation > soil + inflow {
                     evaporation = (soil + inflow) / dt;
-                    next = q + dt * (evaporation - precip) / s.column_kg;
+                    next = q + dt * (evaporation - precip) / s.column(i);
                 }
                 mo.humidity[i] = next.max(0.0);
                 let (w, runoff) = water::bucket(&p, soil, inflow, dt * evaporation);
@@ -1107,15 +1110,17 @@ impl Model {
     fn transport_humidity(&mut self) {
         let s = &self.setup;
         self.humidity
-            .advect(&self.grid, s.dt, &mut self.moisture.humidity);
+            .advect(&self.grid, &s.air_mass, s.dt, &mut self.moisture.humidity);
         self.water.fill(Water::Open);
-        self.lap.fill(1.0);
+        self.lap.copy_from_slice(&s.air_mass);
         let k = 0.5 * (self.eddy[0] + self.eddy[1]) / (s.radius_m * s.radius_m);
-        self.ocean.diffuse(
+        // The eddies mix the air that is above both cells of an edge.
+        self.ocean.diffuse_through(
             &self.grid,
             &self.water,
             k,
             &self.lap,
+            Some(&s.air_mass),
             s.dt,
             0.0,
             &mut self.moisture.humidity,
