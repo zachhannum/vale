@@ -43,7 +43,7 @@ pub use desktop::{
 pub use month_bar::{COMPACT_MONTH_BAR, MONTH_BAR, MONTH_BAR_HEIGHT, MONTH_KNOB, month_bar_width};
 pub use panels::{
     ABSORBED, CHART, DIM, ENERGY_BALANCE, GLOBAL_MEAN, HEIGHT, MARKER, NO_VALUE, OUTGOING, PLACE,
-    Panel, STRIPES, first_dock, layer_control,
+    Panel, RIVERS, STRIPES, first_dock, layer_control,
 };
 pub use presets_card::PRESET_HIGHLIGHT;
 pub use rail::RAIL_WIDTH;
@@ -72,6 +72,7 @@ pub use world_menu::{
 };
 
 use crate::cli::Args;
+use crate::derived::{self, Derive};
 use crate::document::{Change, Document};
 use crate::explore::{self, Explore, Layer};
 use crate::globe::{Globe, Overlay, WorldView};
@@ -286,6 +287,8 @@ pub struct IsothermApp {
     land: Option<(FineKey, Arc<Vec<bool>>)>,
     /// The overlay that a worker makes for the globe.
     overlay_job: Option<std::sync::mpsc::Receiver<Overlay>>,
+    /// The rivers of the Rivers overlay.
+    pub rivers: crate::rivers::RiverOverlay,
     /// The run of the model. The save of the iOS life cycle shares it.
     pub run: Rc<RefCell<Run>>,
     /// The face sizes that the quality setting offers.
@@ -407,6 +410,7 @@ impl IsothermApp {
             fine: None,
             land: None,
             overlay_job: None,
+            rivers: Default::default(),
             run: Rc::new(RefCell::new(run)),
             qualities,
             speed: None,
@@ -780,8 +784,8 @@ impl IsothermApp {
         if let Some(layer) = args.layer {
             app.explore.layer = layer;
         }
-        for &flow in &args.overlays {
-            *app.explore.flow_mut(flow) = true;
+        for &overlay in &args.overlays {
+            overlay.turn_on(&mut app.explore);
         }
         if let Some(panel) = args.panel {
             app.open_panel(panel);
@@ -1125,7 +1129,7 @@ impl IsothermApp {
         let maps = self.maps.as_ref()?;
         let field = maps.field(output)?;
         let fine = self.fine_for(field);
-        if layer.sea() {
+        if layer.masked() {
             let land = match fine {
                 Some(fine) => {
                     let (face, x, y) = fine.texel_of(d);
@@ -1133,17 +1137,18 @@ impl IsothermApp {
                 }
                 None => self.land_for(field.face_size)?[explore::cell_of(field.face_size, d)],
             };
-            if land {
+            if layer.hides(land) {
                 return None;
             }
         }
         let cell = explore::cell_of(field.face_size, d);
-        let (Some(fine), Output::Temperature | Output::IceCover) = (fine, output) else {
-            return cell_value(maps, layer, period, cell);
+        let (Some(fine), Layer::Temperature | Layer::IceAndSnow) = (fine, layer) else {
+            let derive = Derive::of(&self.doc.world.planet);
+            return derived::cell_value(maps, &derive, layer, period, cell);
         };
         let t = maps.field(Output::Temperature)?.get(period)?;
-        Some(match output {
-            Output::IceCover => fine.cover_at(t, field.get(period)?, d),
+        Some(match layer {
+            Layer::IceAndSnow => fine.cover_at(t, field.get(period)?, d),
             _ => fine.temperature_at(t, d),
         })
     }
@@ -1190,57 +1195,63 @@ impl IsothermApp {
         let maps = self.maps.as_ref()?;
         let field = maps.field(output)?;
         let face_size = field.face_size;
-        let mut values = layer_values(maps, layer, period)?;
+        if !derived::ready(maps, layer, period) {
+            return None;
+        }
+        // The worker derives the values from a copy of the maps that the
+        // layer needs.
+        let inputs = maps.only(&layer.outputs());
+        let derive = Derive::of(&self.doc.world.planet);
         let bands = layer.bands();
         let fine = self.fine_for(field).cloned();
-        if layer.sea() {
-            let land = self.land_for(face_size)?.clone();
-            return Some(Box::new(move || {
-                let scale = layer.scale();
-                let level = |v: f32| bands.level(f64::from(v) * scale);
-                match fine {
-                    Some(fine) => Overlay {
+        let land = match layer.masked() {
+            true => Some(self.land_for(face_size)?.clone()),
+            false => None,
+        };
+        Some(Box::new(move || {
+            let mut values =
+                derived::layer_values(&inputs, &derive, layer, period).unwrap_or_default();
+            let scale = layer.scale();
+            let level = |v: f32| bands.level(f64::from(v) * scale);
+            if let Some(land) = land {
+                if let Some(fine) = fine {
+                    return Overlay {
                         face_size: fine.face_size(),
-                        levels: sea_levels(&fine, &land, &values, level),
+                        levels: masked_levels(&fine, layer, &land, &values, level),
                         bands,
-                    },
-                    None => {
-                        for (v, &land) in values.iter_mut().zip(land.iter()) {
-                            if land {
-                                *v = explore::LAND_VALUE;
-                            }
-                        }
-                        Overlay {
-                            face_size,
-                            levels: values.iter().map(|&v| level(v)).collect(),
-                            bands,
-                        }
+                    };
+                }
+                for (v, &land) in values.iter_mut().zip(land.iter()) {
+                    if layer.hides(land) {
+                        *v = explore::LAND_VALUE;
                     }
                 }
-            }));
-        }
-        let fine = match (fine, output) {
-            (Some(fine), Output::Temperature | Output::IceCover) => fine,
-            _ => {
-                return Some(Box::new(move || Overlay {
+                return Overlay {
+                    face_size,
+                    levels: values.iter().map(|&v| level(v)).collect(),
+                    bands,
+                };
+            }
+            let t = inputs
+                .field(Output::Temperature)
+                .and_then(|f| f.get(period));
+            match (fine, layer, t) {
+                (Some(fine), Layer::Temperature | Layer::IceAndSnow, Some(t)) => {
+                    let levels = match layer {
+                        Layer::IceAndSnow => fine.cover(t, &values, level),
+                        _ => fine.temperature(t, level),
+                    };
+                    Overlay {
+                        face_size: fine.face_size(),
+                        levels,
+                        bands,
+                    }
+                }
+                _ => Overlay {
                     face_size,
                     levels: layer.levels(&bands, &values),
                     bands,
-                }));
-            }
-        };
-        let t = maps.field(Output::Temperature)?.get(period)?.to_vec();
-        Some(Box::new(move || {
-            let scale = layer.scale();
-            let level = |v: f32| bands.level(f64::from(v) * scale);
-            let levels = match output {
-                Output::IceCover => fine.cover(&t, &values, level),
-                _ => fine.temperature(&t, level),
-            };
-            Overlay {
-                face_size: fine.face_size(),
-                levels,
-                bands,
+                },
             }
         }))
     }
@@ -1289,6 +1300,29 @@ impl IsothermApp {
         self.overlay_job = Some(receive);
     }
 
+    /// Makes the rivers of the shown period while the Rivers overlay is on.
+    /// With no window, the rivers are made at once.
+    fn sync_rivers(&mut self) {
+        if !self.explore.rivers {
+            return;
+        }
+        let Some(maps) = self.maps.as_ref() else {
+            return;
+        };
+        let Some(field) = maps.field(Output::Runoff) else {
+            return;
+        };
+        let world = &self.doc.world;
+        let key = crate::rivers::NetworkKey {
+            terrain: self.globe.uploads(),
+            grid: field.face_size,
+            sea_level: world.terrain.sea_level_m.to_bits(),
+            radius: world.planet.radius_m.to_bits(),
+        };
+        let (period, generation) = (self.explore.period, self.maps_generation);
+        (self.rivers).sync(world, maps, period, key, generation, self.headless);
+    }
+
     /// The text of the readout, or `None` with no place or no value.
     pub fn readout(&self) -> Option<String> {
         let place = self.explore.place()?;
@@ -1330,7 +1364,8 @@ impl IsothermApp {
         }
         self.step_run(ui.ctx());
         self.sync_overlay();
-        if self.overlay_job.is_some() {
+        self.sync_rivers();
+        if self.overlay_job.is_some() || self.rivers.busy() {
             ui.ctx().request_repaint();
         }
         self.globe.contours = self.explore.contours;
@@ -1753,45 +1788,21 @@ impl eframe::App for IsothermApp {
     }
 }
 
-/// The value of `layer` in one cell in `period`: the output, or the speed
-/// of a flow.
-fn cell_value(maps: &Maps, layer: Layer, period: Period, cell: usize) -> Option<f32> {
-    let get = |output| maps.field(output)?.get(period)?.get(cell).copied();
-    match layer.flow() {
-        Some(flow) => {
-            let [east, north] = flow.outputs();
-            Some(get(east)?.hypot(get(north)?))
-        }
-        None => get(layer.output()?),
-    }
-}
-
-/// The value of `layer` in each cell in `period`, or `None` before the
-/// model fills the period.
-fn layer_values(maps: &Maps, layer: Layer, period: Period) -> Option<Vec<f32>> {
-    let get = |output| maps.field(output)?.get(period);
-    match layer.flow() {
-        Some(flow) => {
-            let [east, north] = flow.outputs();
-            let (east, north) = (get(east)?, get(north)?);
-            Some(east.iter().zip(north).map(|(e, n)| e.hypot(*n)).collect())
-        }
-        None => Some(get(layer.output()?)?.to_vec()),
-    }
-}
-
-/// The levels of a layer of the sea at the resolution of the terrain: the
-/// land texels have the level of the land, and a sea texel has the
-/// bilinear blend of the four cells around it in its face. A land cell
-/// takes the value of the sea cells next to it.
-fn sea_levels(
+/// The levels of a layer of the sea or of the land at the resolution of
+/// the terrain: a texel that the layer hides has the gray level, and
+/// another texel has the bilinear blend of the four cells around it in its
+/// face. A cell that the layer hides takes the value of the cells next to
+/// it.
+fn masked_levels(
     fine: &isotherm_sim::Fine,
+    layer: Layer,
     land: &[bool],
     values: &[f32],
     level: impl Fn(f32) -> u16,
 ) -> Vec<u16> {
     let n = fine.grid_size();
-    let filled = explore::fill_land(n, land, values);
+    let hidden: Vec<bool> = land.iter().map(|&land| layer.hides(land)).collect();
+    let filled = explore::fill_land(n, &hidden, values);
     let m = fine.face_size();
     let land_level = level(explore::LAND_VALUE);
     let mut out = Vec::with_capacity(6 * m * m);
@@ -1807,7 +1818,7 @@ fn sea_levels(
         for &(y0, y1, ty) in &axis {
             for (x, &(x0, x1, tx)) in axis.iter().enumerate() {
                 let y = out.len() / m % m;
-                if fine.texel_height(face, x, y).1 {
+                if layer.hides(fine.texel_height(face, x, y).1) {
                     out.push(land_level);
                     continue;
                 }
