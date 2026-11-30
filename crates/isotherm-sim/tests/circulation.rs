@@ -258,6 +258,16 @@ fn the_model_gives_the_pressure_and_the_winds_at_each_step() {
     assert!((mean - 101_325.0).abs() < 100.0, "mean {mean:.0} Pa");
 }
 
+#[test]
+fn a_run_restored_at_the_end_of_a_month_keeps_its_currents() {
+    let world = isotherm_import::earth().unwrap();
+    let mut a = Model::new(&world, 16);
+    a.run(60);
+    let b = Model::restore(&world, a.snapshot()).unwrap();
+    assert_eq!(b.circulation().current(), a.circulation().current());
+    assert_eq!(b.circulation().base(), a.circulation().base());
+}
+
 /// A world with sea over the whole surface, with the Earth planet that
 /// `edit` changes.
 fn ocean_with(edit: impl FnOnce(&mut Planet)) -> World {
