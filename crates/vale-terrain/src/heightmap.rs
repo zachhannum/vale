@@ -14,6 +14,7 @@ use crate::channel::{ChannelCut, ChannelShape};
 use crate::cube::{Elevation, FACES, face_dir, face_of, unwarp, warp};
 use crate::erode::ErodeStep;
 use crate::flow::{ChannelMap, ChannelWindow};
+use crate::gouge::GougePlan;
 use crate::line::{LinePlace, LinePlan, LinePoint};
 use crate::margin::MarginPlan;
 use crate::math::{V3, add, angle, cross, dot, length, normalize, scale};
@@ -129,6 +130,9 @@ pub enum Mode {
     /// The mode of the scarp brush. A stamp of this mode changes nothing.
     /// `Heightmap::scarp` makes the change.
     Scarp,
+    /// The mode of the gouge brush. A stamp of this mode changes nothing.
+    /// `Heightmap::gouge` makes the change.
+    Gouge,
 }
 
 /// The elevation limits of a stamp, in 16-bit steps. A stamp changes only
@@ -1298,6 +1302,7 @@ impl Heightmap {
                 | Mode::Plateau
                 | Mode::Trench
                 | Mode::Scarp
+                | Mode::Gouge
         ) {
             return 0;
         }
@@ -1457,7 +1462,8 @@ impl Heightmap {
                             | Mode::Hotspot
                             | Mode::Plateau
                             | Mode::Trench
-                            | Mode::Scarp => continue,
+                            | Mode::Scarp
+                            | Mode::Gouge => continue,
                             Mode::Shape => {
                                 // The place of the texel in `before`.
                                 let (x, y) = (x - rect.x0 + reach, y - rect.y0 + reach);
@@ -1796,6 +1802,13 @@ impl Heightmap {
         self.lay(&plan.line, |start, at, p| {
             plan.level(start, at, plan.bend(p), plan.drop(p), plan.width_at(p))
         })
+    }
+
+    /// Lays the groove of a plan on the ground from before the stroke, as
+    /// `scarp` lays a scarp. Call this in a stroke. Returns the number of
+    /// texels that changed.
+    pub fn gouge(&mut self, plan: &GougePlan) -> usize {
+        self.lay(&plan.line, |start, at, p| plan.level(start, at, p))
     }
 
     /// Adds a margin stamp: each sea texel under the brush moves toward the

@@ -15,6 +15,7 @@ mod cube;
 mod equirect;
 mod erode;
 mod flow;
+mod gouge;
 #[cfg(feature = "gpu")]
 mod gpu;
 mod heightmap;
@@ -64,6 +65,10 @@ pub use flow::{
     CHANNEL_SCALE, ChannelMap, ChannelWindow, CoarseHeights, FLOW_REACH, FLOW_SIZE, FlowMap,
     FlowSample, RIDGE_REACH, RIVER_MIN_AREA, RIVER_MIN_CELLS, RIVER_OCTAVES, WINDOW_CELLS,
     WINDOW_MARGIN, Window, WindowHeights, channel_map, window_channels,
+};
+pub use gouge::{
+    GOUGE_DEPTH_M, GOUGE_DEPTH_RANGE, GOUGE_WIDTH_KM, GOUGE_WIDTH_RANGE, Gouge, GougePlan,
+    GougeStroke,
 };
 #[cfg(feature = "gpu")]
 pub use gpu::{
