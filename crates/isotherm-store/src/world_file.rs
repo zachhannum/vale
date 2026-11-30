@@ -18,18 +18,20 @@ use flate2::Compression;
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
 
-use isotherm_world::{Atmosphere, Heightmap, Moon, Orbit, Planet, Rotation, Star, Terrain, World};
+use isotherm_world::{
+    Atmosphere, Heightmap, Humidity, Moon, Orbit, Planet, Rotation, Star, Terrain, World,
+};
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, params};
 
 use crate::{run, tile};
 use isotherm_sim::{RunEnd, RunState, settings_key};
 
 /// The version of the `isotherm_` tables that this code writes.
-pub const FORMAT_VERSION: u32 = 4;
+pub const FORMAT_VERSION: u32 = 5;
 
 /// One step for each format version. Step `n` changes a file of version `n`
 /// to version `n + 1`. A new version adds a step and never changes an old one.
-const MIGRATIONS: &[fn(&Transaction) -> rusqlite::Result<()>] = &[v1, v2, v3, v4];
+const MIGRATIONS: &[fn(&Transaction) -> rusqlite::Result<()>] = &[v1, v2, v3, v4, v5];
 
 /// The most undo steps that the file keeps.
 pub const UNDO_STEPS: usize = 100;
@@ -826,10 +828,10 @@ fn v2(tx: &Transaction) -> rusqlite::Result<()> {
     for (id, blob) in blobs {
         let (head, moons) = split_blob(&blob, 11)
             .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-        let planet = planet_from_numbers(numbers_from_v1(&head), moons);
+        let blob = numbers_blob(&numbers_from_v1(&head), &moons);
         tx.execute(
             "UPDATE isotherm_undo SET planet = ?1 WHERE id = ?2",
-            params![planet_blob(&planet), id],
+            params![blob, id],
         )?;
     }
     Ok(())
@@ -884,6 +886,28 @@ fn v4_terrain(tx: &Transaction) -> rusqlite::Result<()> {
     )
 }
 
+/// The humidity of the air, in the planet and in the planets of the undo
+/// log. An old planet gets the Earth-like humidity.
+fn v5(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE isotherm_planet ADD COLUMN humidity INTEGER NOT NULL DEFAULT 1;",
+    )?;
+    let blobs: Vec<(i64, Vec<u8>)> = tx
+        .prepare("SELECT id, planet FROM isotherm_undo WHERE planet IS NOT NULL")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, blob) in blobs {
+        let (mut head, moons) = split_blob(&blob, PLANET_NUMBERS_V4)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        head.push(humidity_number(Humidity::EarthLike));
+        tx.execute(
+            "UPDATE isotherm_undo SET planet = ?1 WHERE id = ?2",
+            params![numbers_blob(&head, &moons), id],
+        )?;
+    }
+    Ok(())
+}
+
 /// Takes the revision for a new terrain.
 fn next_revision(tx: &Transaction) -> Result<i64, StoreError> {
     let text: Option<String> = tx
@@ -924,16 +948,39 @@ fn planet_numbers(p: &Planet) -> [f64; PLANET_NUMBERS] {
         p.atmosphere.surface_pressure_pa,
         p.atmosphere.co2_ppm,
         p.atmosphere.ch4_ppm,
+        humidity_number(p.atmosphere.humidity),
     ]
 }
 
 /// The count of the numbers of `planet_numbers`.
-const PLANET_NUMBERS: usize = 13;
+const PLANET_NUMBERS: usize = 14;
+
+/// The count of the numbers of a planet of format versions 2 to 4, which had
+/// no humidity.
+const PLANET_NUMBERS_V4: usize = 13;
+
+/// The number of a humidity in the file.
+fn humidity_number(humidity: Humidity) -> f64 {
+    match humidity {
+        Humidity::Drier => 0.0,
+        Humidity::EarthLike => 1.0,
+        Humidity::Wetter => 2.0,
+    }
+}
+
+/// The humidity of a number of the file. An unknown number is Earth-like.
+fn humidity_of(number: f64) -> Humidity {
+    match number.round() as i64 {
+        0 => Humidity::Drier,
+        2 => Humidity::Wetter,
+        _ => Humidity::EarthLike,
+    }
+}
 
 /// The columns of `isotherm_planet` in the order of `planet_numbers`.
 const PLANET_COLUMNS: &str = "radius_m, gravity, luminosity_w, temperature_k, star_mass_kg,
     semi_major_m, eccentricity, perihelion_deg, sidereal_day_s, tilt_deg,
-    surface_pressure_pa, co2_ppm, ch4_ppm";
+    surface_pressure_pa, co2_ppm, ch4_ppm, humidity";
 
 fn planet_from_numbers(n: [f64; PLANET_NUMBERS], moons: Vec<Moon>) -> Planet {
     Planet {
@@ -957,7 +1004,7 @@ fn planet_from_numbers(n: [f64; PLANET_NUMBERS], moons: Vec<Moon>) -> Planet {
             surface_pressure_pa: n[10],
             co2_ppm: n[11],
             ch4_ppm: n[12],
-            humidity: Default::default(),
+            humidity: humidity_of(n[13]),
         },
         moons,
     }
@@ -966,7 +1013,7 @@ fn planet_from_numbers(n: [f64; PLANET_NUMBERS], moons: Vec<Moon>) -> Planet {
 /// The numbers of a planet of format version 1, which had the solar day in
 /// place of the sidereal day, and no mass of the star and no methane. The
 /// mass of the star and the methane get the values of the Earth preset.
-fn numbers_from_v1(v1: &[f64]) -> [f64; PLANET_NUMBERS] {
+fn numbers_from_v1(v1: &[f64]) -> [f64; PLANET_NUMBERS_V4] {
     let earth = Planet::earth();
     let mut n = [
         v1[0],
@@ -983,7 +1030,9 @@ fn numbers_from_v1(v1: &[f64]) -> [f64; PLANET_NUMBERS] {
         v1[10],
         earth.atmosphere.ch4_ppm,
     ];
-    let year = planet_from_numbers(n, Vec::new()).orbital_period_s();
+    let mut full = [humidity_number(Humidity::EarthLike); PLANET_NUMBERS];
+    full[..PLANET_NUMBERS_V4].copy_from_slice(&n);
+    let year = planet_from_numbers(full, Vec::new()).orbital_period_s();
     // The sidereal day is shorter than the solar day by one turn each year.
     n[8] = 1.0 / (1.0 / v1[7] + 1.0 / year);
     n
@@ -995,7 +1044,7 @@ fn write_planet(tx: &Transaction, planet: &Planet) -> rusqlite::Result<()> {
     tx.execute(
         &format!(
             "INSERT INTO isotherm_planet (id, {PLANET_COLUMNS})
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)"
         ),
         rusqlite::params_from_iter(n),
     )?;
@@ -1040,9 +1089,14 @@ fn read_planet(conn: &Connection) -> Result<Planet, StoreError> {
 /// A planet as little-endian numbers: the numbers of `planet_numbers`, and
 /// then the mass and the distance of each moon.
 fn planet_blob(planet: &Planet) -> Vec<u8> {
-    let moons = planet.moons.iter().flat_map(|m| [m.mass_kg, m.distance_m]);
-    planet_numbers(planet)
-        .into_iter()
+    numbers_blob(&planet_numbers(planet), &planet.moons)
+}
+
+/// The numbers of a planet and then the mass and the distance of each moon,
+/// as little-endian numbers.
+fn numbers_blob(numbers: &[f64], moons: &[Moon]) -> Vec<u8> {
+    let moons = moons.iter().flat_map(|m| [m.mass_kg, m.distance_m]);
+    (numbers.iter().copied())
         .chain(moons)
         .flat_map(f64::to_le_bytes)
         .collect()
@@ -1051,7 +1105,7 @@ fn planet_blob(planet: &Planet) -> Vec<u8> {
 fn planet_from_blob(blob: &[u8]) -> Result<Planet, StoreError> {
     let (head, moons) = split_blob(blob, PLANET_NUMBERS)?;
     Ok(planet_from_numbers(
-        head.try_into().expect("13 numbers"),
+        head.try_into().expect("the numbers of a planet"),
         moons,
     ))
 }
