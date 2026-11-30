@@ -893,6 +893,57 @@ fn noise3(p: vec3<f32>, seed: u32) -> vec3<f32> {
     return along_y[0] + (along_y[1] - along_y[0]) * t.z;
 }
 
+// The constants of `line_field.rs`, with the same names.
+const LACUNARITY = 2.2;
+const MAX_OCTAVES = 10u;
+const SALT_OCTAVE = 0x2c1b3c6du;
+
+// `turned` in `line_field.rs`.
+fn line_turned(p: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(
+        0.8 * p.y + 0.6 * p.z,
+        -0.8 * p.x + 0.36 * p.y - 0.48 * p.z,
+        -0.6 * p.x - 0.48 * p.y + 0.64 * p.z,
+    );
+}
+
+// `LineField::bend` in `line_field.rs`: the move across the line and the
+// move along it.
+fn line_bend(
+    p: vec3<f32>,
+    seed: u32,
+    coarse: f32,
+    texel: f32,
+    along_fine: f32,
+    slope: f32,
+    along_slope: f32,
+) -> vec2<f32> {
+    var bend = vec2<f32>(0.0);
+    var q = p;
+    var size = coarse;
+    for (var k = 0u; k < MAX_OCTAVES; k++) {
+        let weight = smooth_between(2.0 * texel, 4.0 * texel, size);
+        if weight <= 0.0 {
+            break;
+        }
+        let n = noise3(q / size, seed ^ (SALT_OCTAVE * (k + 1u)));
+        bend.x += weight * slope * size * n.x;
+        if size >= along_fine {
+            bend.y += weight * along_slope * size * n.y;
+        }
+        q = line_turned(q);
+        size /= LACUNARITY;
+    }
+    return bend;
+}
+
+// `wander` in `line_field.rs`.
+fn line_wander(p: vec3<f32>, size: f32, seed: u32) -> vec3<f32> {
+    let wide = noise3(p / size, seed);
+    let fine = noise3(line_turned(p) / (0.4 * size), seed ^ SALT_OCTAVE);
+    return (wide + fine * 0.5) / 1.5;
+}
+
 // The face of a direction, and the place of the direction in the texels of
 // that face. A texel center is at a whole number.
 fn place_of(d: vec3<f32>) -> vec3<f32> {
@@ -1088,9 +1139,28 @@ fn tanh_precise(x: f32) -> f32 {
 
 // The constants of `ridge.rs`, with the same names. `RIDGE_REACH` is `REACH`.
 const RIDGE_REACH = 1.5;
-const BEND_ALONG = 0.08;
-const BEND_ACROSS = 0.08;
 const CURVE = 0.3;
+const LINE_COARSE = 2.0;
+const LINE_ALONG_FINE = 0.1;
+const LINE_SLOPE = 0.07;
+const LINE_ALONG_SLOPE = 0.03;
+const ALONG_FROM = 0.3;
+const SALT_LINE = 0x9e6c63d0u;
+const SALT_BAND_WANDER = 0x3b4a9f21u;
+const SALT_FRACTURE_WANDER = 0x71d60c5eu;
+const BUMP_TURN = 1.1;
+const OVERLAP_STEP = 1.5;
+const OVERLAP_GAP = 0.2;
+const FRACTURE_WANDER = 0.4;
+const FRACTURE_DEPTH_VARY = 0.6;
+const FRACTURE_WIDTH_VARY = 0.5;
+const FADE_SHARE = 0.4;
+const FADE_MYR = vec2<f32>(3.0, 25.0);
+const FADE_SOFT_MYR = 5.0;
+const FADE_WANDER_MYR = 6.0;
+const BAND_WANDER_KM = 80.0;
+const BAND_WANDER_MYR = 1.2;
+const SUNK_WANDER = 0.6;
 const SALT_TURN = 0x6c8e9cf5u;
 const SALT_BUMP = 0x1b873593u;
 const SALT_SEAM = 0x4cf5ad43u;
@@ -1538,6 +1608,9 @@ struct RidgeNoise {
     slow: vec3<f32>,
     area: f32,
     seam: f32,
+    line: vec2<f32>,
+    band: vec3<f32>,
+    fracture: vec3<f32>,
 }
 
 // The steps are those of `RidgePlan::noise`.
@@ -1553,6 +1626,17 @@ fn ridge_noise(p: vec3<f32>) -> RidgeNoise {
         noise3(p / (1.7 * r), ridge.seed ^ 0x7a3c91d7u),
         patch_noise(p),
         seam,
+        line_bend(
+            p,
+            ridge.seed ^ SALT_LINE,
+            LINE_COARSE * r,
+            ridge.texel,
+            LINE_ALONG_FINE * r,
+            LINE_SLOPE,
+            LINE_ALONG_SLOPE,
+        ),
+        line_wander(p, BAND_WANDER_KM / ridge.world_km, ridge.seed ^ SALT_BAND_WANDER),
+        line_wander(p, FRACTURE_WANDER * r, ridge.seed ^ SALT_FRACTURE_WANDER),
     );
 }
 
@@ -2241,7 +2325,7 @@ fn ridge_trace(j: i32, cell: i32, across: f32, turn: vec2<f32>) -> vec3<f32> {
 
 // `RidgePlan::fracture`: the depth, the half width, the height of the
 // transverse ridge, and its side.
-fn ridge_fracture(j: i32, offset_km: f32, is_transform: bool, age: f32) -> vec4<f32> {
+fn ridge_fracture(j: i32, offset_km: f32, is_transform: bool, age: f32, vary: vec3<f32>) -> vec4<f32> {
     let seed = ridge.seed ^ SALT_FRACTURE;
     let size = offset_km / TROUGH_OFFSET_KM;
     let strength = ridge_mix(STRENGTH.x, STRENGTH.y, unit(ridge_hash(j, 0u, 0u, seed)));
@@ -2263,18 +2347,24 @@ fn ridge_fracture(j: i32, offset_km: f32, is_transform: bool, age: f32) -> vec4<
         let broken = smooth_between(0.0, PATCH_OLD_MYR, age);
         keep = 1.0 - broken * (1.0 - smooth_between(-GAP_EDGE, GAP_EDGE, pieces - GAP_SHARE));
     }
+    if unit(ridge_hash(j, 4u, 0u, seed)) < FADE_SHARE {
+        let fade_at = ridge_mix(FADE_MYR.x, FADE_MYR.y, unit(ridge_hash(j, 5u, 0u, seed)))
+            + FADE_WANDER_MYR * vary.x;
+        keep *= 1.0 - smooth_between(fade_at, fade_at + FADE_SOFT_MYR, age);
+    }
     let filled = 1.0 - TROUGH_FILL * smooth_between(0.0, TROUGH_MYR, age);
     let least = TROUGH_LEAST * smooth_between(0.0, TROUGH_LEAST_KM, offset_km);
     let full = max(TROUGH_DEPTH * pow_precise(size, TROUGH_POWER), least) * strength * kind * fresh;
     var half_len = clamp(
-        TROUGH_KM * pow_precise(size * strength * kind, TROUGH_WIDENS),
+        TROUGH_KM * (1.0 + FRACTURE_WIDTH_VARY * vary.z)
+            * pow_precise(size * strength * kind, TROUGH_WIDENS),
         TROUGH_KM_RANGE.x,
         TROUGH_KM_RANGE.y,
     );
     if !is_transform {
         half_len = max(half_len, OFFSET_HALF_KM);
     }
-    let depth = min(full, TROUGH_MAX) * keep * filled;
+    let depth = min(full, TROUGH_MAX) * keep * filled * (1.0 + FRACTURE_DEPTH_VARY * vary.y);
     var height = 0.0;
     if is_transform && unit(ridge_hash(j, 2u, 0u, seed)) < TRANSVERSE_SHARE {
         height = TRANSVERSE * depth;
@@ -2547,6 +2637,8 @@ struct RidgeTexel {
     area: f32,
     // The fractal relief of `RidgePlan::level_in`.
     bumps: f32,
+    // The band field of `RidgeNoise`.
+    band: vec3<f32>,
 }
 
 // The age of the sea floor at a distance from the crest, as `age` in
@@ -2559,7 +2651,7 @@ fn ridge_age(d: f32) -> f32 {
 // The rise, the blocks, and the axial high of crest segment `k`, from the
 // trace `lower` at its start to the trace `upper` at its end. The steps are
 // those of `segment` in `RidgePlan::level_in`.
-fn ridge_crest_segment(at: RidgeTexel, k: i32, lower: f32, upper: f32) -> vec3<f32> {
+fn ridge_crest_segment(at: RidgeTexel, k: i32, lower: f32, upper: f32, overlap: vec2<f32>) -> vec3<f32> {
     let km = ridge.world_km;
     let v = ridge.spread;
     let level = ridge.level;
@@ -2581,7 +2673,7 @@ fn ridge_crest_segment(at: RidgeTexel, k: i32, lower: f32, upper: f32) -> vec3<f
         4u,
         magma_seed,
     ).x;
-    let deeper = 1.0 - SEGMENT_CHANGE * (1.0 - deeper_noise);
+    let deeper = (1.0 - SEGMENT_CHANGE * (1.0 - deeper_noise)) * (1.0 + SUNK_WANDER * at.band.y);
     let sunk = ridge.segment_depth * clamp(len / ridge.segment, 0.5, 1.5)
         * level * ends * ends * deeper;
     var near = 1.0 - place;
@@ -2593,7 +2685,13 @@ fn ridge_crest_segment(at: RidgeTexel, k: i32, lower: f32, upper: f32) -> vec3<f
     let hook = max(1.0 - near / HOOK_PART, 0.0);
     let is_transform = ridge_transform(end);
     var fade_out = 0.0;
-    var jog = 0.5 * (1.0 - smooth_between(0.0, JOG, near));
+    var beyond = u - lower - len;
+    var overlap_end = overlap.y;
+    if place < 0.5 {
+        beyond = lower - u;
+        overlap_end = overlap.x;
+    }
+    var jog = 0.5 * smooth_between(-JOG * len, overlap_end, beyond);
     if is_transform {
         fade_out = smooth_between(0.0, 1.0, hook);
         jog = 0.0;
@@ -2625,7 +2723,7 @@ fn ridge_crest_segment(at: RidgeTexel, k: i32, lower: f32, upper: f32) -> vec3<f
     let group_along = (u - origin) * km;
     let wave = noise1(group_along / WAVE_KM, bitcast<u32>(band_group), 2u, magma_seed).x;
     let band = noise1_round(
-        ((across - center) / v + WAVE_MYR * wave) / MAGMA_MYR,
+        ((across - center) / v + WAVE_MYR * wave + BAND_WANDER_MYR * at.band.x) / MAGMA_MYR,
         bitcast<u32>(band_group),
         0u,
         magma_seed,
@@ -2633,12 +2731,12 @@ fn ridge_crest_segment(at: RidgeTexel, k: i32, lower: f32, upper: f32) -> vec3<f
     let rate = 1.0 + MAGMA_BAND * band.y;
     let grown = pow_precise(rate, -THROW_SPACING);
     let toward = select(1.0, -1.0, (next_shift - crest) * off > 0.0);
-    let hill_side = select(0u, 1u, off < 0.0);
-    let from_crest_km = from_crest * km;
+    let hill_side = select(0u, 1u, valley_off < 0.0);
+    let hill_across_km = from_axis;
     let hill_at = hill_place(
         f32(at.cell) * ridge.segment_km + u * km,
-        from_crest_km,
-        select(from_crest_km, -from_crest_km, off < 0.0),
+        hill_across_km,
+        select(hill_across_km, -hill_across_km, valley_off < 0.0),
     );
     let line_along = hill_at.x;
     let hill_across = max(hill_at.y, 0.0);
@@ -2693,12 +2791,13 @@ fn ridge_level(at: RidgePoint, noise: RidgeNoise, old: f32) -> f32 {
     // `RidgePlan::bent`.
     let far_line = from_line / (RIDGE_REACH * r);
     let curve = 0.5 * (noise.slow.y - noise.slow.z);
-    let bent = at.rest + r * (BEND_ALONG * noise.bend.x + CURVE * curve * far_line * far_line)
+    let along = noise.line.y * smooth_between(0.0, ALONG_FROM * r, from_line);
+    let bent = at.rest + along + r * CURVE * curve * far_line * far_line
         + SEAM_KM * ridge.fit / km * noise.seam;
     let cells = floor(bent / cell_len + 0.5);
     let cell = i32(at.cell + cells);
     let u = bent - cells * cell_len;
-    let across = at.across + BEND_ACROSS * r * hold * noise.bend.y;
+    let across = at.across + hold * noise.line.x;
     let lift = max(ridge.crest - old, 0.0);
     let low = min(lift / (HILL_TOP * ridge.hill_height / ridge.lift * ridge.level + 1.0), 1.0);
     let fade = 1.0 - smooth_between(HILL_FADE, RIDGE_REACH, far);
@@ -2710,7 +2809,12 @@ fn ridge_level(at: RidgePoint, noise: RidgeNoise, old: f32) -> f32 {
     var weight = 1.0;
     for (var o = 0u; o < 4u; o++) {
         let size = BUMP_KM * ridge.fit * exp2(-f32(o));
-        let place = vec3<f32>(line_km / (BUMP_ASPECT * size), across * km / size, 0.5);
+        let turn = BUMP_TURN * f32(o);
+        let s = sin_any(turn);
+        let c = cos_any(turn);
+        let a = line_km / (BUMP_ASPECT * size);
+        let b = across * km / size;
+        let place = vec3<f32>(c * a - s * b, s * a + c * b, 0.5 + f32(o));
         let value = noise3(place, ridge.seed ^ (SALT_BUMP + o)).x;
         bumps += weight * smooth_between(2.0 * texel_km, 4.0 * texel_km, size) * value;
         total += weight;
@@ -2720,19 +2824,20 @@ fn ridge_level(at: RidgePoint, noise: RidgeNoise, old: f32) -> f32 {
     bumps = BUMPS * ridge_mix(1.0, BUMP_FAST, fast) * ridge.hill_height * bumps / total;
     let texel = RidgeTexel(
         u, cell, across, at.past2, lift, low, lens, taper, fade, noise.bend.z, sag, noise.area, bumps,
+        noise.band,
     );
     let blend_width = ridge.blend;
     // With guides, the turn is that of the guides at each boundary, and the
     // search has one more boundary on each side.
     var turn = vec2<f32>(0.0);
     var i = 0;
-    var wide = 0;
+    var wide = 1;
     if ridge.guide_count == 0u {
         turn = ridge_turn(across / v);
         i = cell + i32(floor((u - turn.x) / cell_len));
     } else {
         i = cell + i32(floor(ridge_guide_base(u, cell, across) / cell_len));
-        wide = 1;
+        wide = 2;
     }
     var rise = 0.0;
     var hills = 0.0;
@@ -2741,18 +2846,38 @@ fn ridge_level(at: RidgePoint, noise: RidgeNoise, old: f32) -> f32 {
     var ridges = 0.0;
     var below = 0.0;
     var before = 0.0;
+    var overlap_below = 0.0;
     for (var j = i - 1 - wide; j <= i + 2 + wide; j++) {
         var turn_j = turn;
         if ridge.guide_count > 0u {
             turn_j = ridge_guide_turn(ridge_boundary(j, cell), cell, across);
         }
         let trace = ridge_trace(j, cell, across, turn_j);
+        let shift_before = ridge_shift(j - 1);
+        let shift_after = ridge_shift(j);
+        let is_transform = ridge_transform(j);
+        var overlap = 0.0;
+        if !is_transform {
+            let gap_before = ridge_boundary(j, cell) - ridge_boundary(j - 1, cell);
+            let gap_after = ridge_boundary(j + 1, cell) - ridge_boundary(j, cell);
+            overlap = min(
+                OVERLAP_STEP * abs(shift_after - shift_before),
+                OVERLAP_GAP * min(gap_before, gap_after),
+            );
+        }
         let off = (u - trace.x) / sqrt(trace.y * trace.y + 1.0);
-        let past = smooth_between(-blend_width, blend_width, off);
+        let blend = blend_width + overlap;
+        let past = smooth_between(-blend, blend, u - trace.x);
         if j > i - 1 - wide {
             let weight = before - past;
             if weight > 0.0 {
-                let parts = ridge_crest_segment(texel, j - 1, below, trace.x);
+                let parts = ridge_crest_segment(
+                    texel,
+                    j - 1,
+                    below,
+                    trace.x,
+                    vec2<f32>(overlap_below, overlap),
+                );
                 rise += weight * parts.x;
                 hills += weight * parts.y;
                 above += weight * parts.z;
@@ -2760,11 +2885,9 @@ fn ridge_level(at: RidgePoint, noise: RidgeNoise, old: f32) -> f32 {
         }
         below = trace.x;
         before = past;
-        let shift_before = ridge_shift(j - 1);
-        let shift_after = ridge_shift(j);
+        overlap_below = overlap;
         let offset_km = abs(shift_after - shift_before) * km;
-        let is_transform = ridge_transform(j);
-        let fz = ridge_fracture(j, offset_km, is_transform, trace.z);
+        let fz = ridge_fracture(j, offset_km, is_transform, trace.z, noise.fracture);
         let width = 0.5 * blend_width + fz.y / km;
         deep += fz.x * (1.0 - smooth_between(TROUGH_FLOOR, 1.0, abs(off / width)));
         let ridge_at = off - fz.w * TRANSVERSE_AT * width;

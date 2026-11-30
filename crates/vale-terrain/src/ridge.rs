@@ -1291,10 +1291,13 @@ impl RidgePlan {
             // the trace by the overlap, and the axis of its axial valley
             // hooks toward the other crest, to the middle of the two crests
             // at the end of the overlap.
+            // The distance past the nearer end. A short segment has its
+            // shortest length, so the two ends give the same distance at
+            // its middle.
             let (beyond, overlap) = if place < 0.5 {
                 (lower - u, overlap[0])
             } else {
-                (u - upper, overlap[1])
+                (u - lower - len, overlap[1])
             };
             let jog = if transform {
                 0.0
@@ -1469,8 +1472,11 @@ impl RidgePlan {
             };
             // The distance from the trace, square to it.
             let off = (u - trace.u) / trace.slope.hypot(1.0);
+            // The blend is along the line. The slope of an old trace has
+            // a step at each kink, so the distance square to the trace has
+            // a step in its change there.
             let blend = sg.blend + overlap;
-            let past = smoothstep(-blend, blend, off);
+            let past = smoothstep(-blend, blend, u - trace.u);
             if let Some((below, before, overlap_below)) = lower {
                 let weight = before - past;
                 if weight > 0.0 {
@@ -1867,7 +1873,7 @@ const SLOW_SIZE: f64 = 1.7;
 // amplitude of each octave over its size, across the line and along it.
 // The move along the line grows over `ALONG_FROM` of the brush radius from
 // the line.
-const LINE_COARSE: f64 = 3.0;
+const LINE_COARSE: f64 = 2.0;
 const LINE_ALONG_FINE: f64 = 0.1;
 const LINE_SLOPE: f64 = 0.07;
 const LINE_ALONG_SLOPE: f64 = 0.03;
