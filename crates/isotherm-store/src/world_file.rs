@@ -858,12 +858,13 @@ fn v3(tx: &Transaction) -> rusqlite::Result<()> {
 /// years, and the log of the years. A saved run of an older model is gone.
 fn v4(tx: &Transaction) -> rusqlite::Result<()> {
     tx.execute_batch(&format!(
-        "{}
+        "{}{}
          INSERT INTO gpkg_contents (table_name, data_type, identifier)
            VALUES ('isotherm_run_year', 'isotherm', 'isotherm_run_year');
          INSERT INTO gpkg_extensions
            VALUES ('isotherm_run_year', NULL, 'isotherm_world', 'Records of the Isotherm app',
              'read-write');",
+        run::DROP_RUN_TABLES_V2,
         run::RUN_TABLES_V4
     ))?;
     v4_terrain(tx)

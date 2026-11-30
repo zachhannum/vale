@@ -11,7 +11,7 @@ mod run;
 mod tile;
 mod world_file;
 
-pub use run::RunFile;
+pub use run::{RunFile, load_warm_state, save_warm_state};
 pub use world_file::{
     FORMAT_VERSION, Restored, RunStatus, StoreError, Summary, Thumbnail, UNDO_STEPS,
     UNDO_TERRAIN_BYTES, WorldFile, summary,

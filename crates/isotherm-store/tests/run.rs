@@ -2,7 +2,7 @@ use isotherm_fields::KEEP_YEARS;
 use isotherm_sim::{
     MODEL_VERSION, Model, RunEnd, RunState, STEPS_PER_MONTH, STEPS_PER_YEAR, WaterState,
 };
-use isotherm_store::{RunFile, WorldFile};
+use isotherm_store::{RunFile, WorldFile, load_warm_state, save_warm_state};
 use isotherm_world::{Planet, World};
 use rusqlite::Connection;
 
@@ -144,4 +144,32 @@ fn a_run_keeps_its_finished_years_its_log_its_key_and_its_end() {
         let (file, _) = WorldFile::open(&path).unwrap();
         assert_eq!(file.load_run().unwrap(), Some(state));
     }
+}
+
+#[test]
+fn a_warm_state_round_trips_and_loads_at_any_model_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("earth-4.run");
+    assert_eq!(load_warm_state(&path).unwrap(), None);
+    let state = model(&world()).snapshot();
+    save_warm_state(&path, &state).unwrap();
+    assert_eq!(load_warm_state(&path).unwrap().as_ref(), Some(&state));
+    let mut later = state.clone();
+    later.step += 1;
+    save_warm_state(&path, &later).unwrap();
+    assert_eq!(load_warm_state(&path).unwrap().as_ref(), Some(&later));
+
+    let conn = Connection::open(&path).unwrap();
+    conn.execute(
+        "UPDATE isotherm_run SET model_version = ?1",
+        [MODEL_VERSION + 1],
+    )
+    .unwrap();
+    assert_eq!(load_warm_state(&path).unwrap(), Some(later));
+    conn.execute(
+        "UPDATE isotherm_run SET steps_per_year = ?1",
+        [STEPS_PER_YEAR + 1],
+    )
+    .unwrap();
+    assert_eq!(load_warm_state(&path).unwrap(), None);
 }

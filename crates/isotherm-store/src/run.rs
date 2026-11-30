@@ -41,12 +41,15 @@ pub(crate) const RUN_TABLES_V2: &str = "
       data BLOB NOT NULL,
       PRIMARY KEY (output, period));";
 
-/// The run tables of format version 4, for the migration step that makes
-/// them.
-pub(crate) const RUN_TABLES_V4: &str = "
+/// Drops the run tables of format version 2, for the migration step to
+/// format version 4.
+pub(crate) const DROP_RUN_TABLES_V2: &str = "
     DROP TABLE isotherm_run;
     DROP TABLE isotherm_run_grid;
-    DROP TABLE isotherm_field;
+    DROP TABLE isotherm_field;";
+
+/// The run tables of format version 4, in a world file or a warm file.
+pub(crate) const RUN_TABLES_V4: &str = "
     CREATE TABLE isotherm_run (
       id INTEGER PRIMARY KEY CHECK (id = 1),
       face_size INTEGER NOT NULL,
@@ -172,6 +175,11 @@ pub(crate) struct RunHead {
 /// no run, or a run of another version of the model or of another year
 /// length.
 pub(crate) fn read_head(conn: &Connection) -> Result<Option<RunHead>, StoreError> {
+    read_head_of(conn, false)
+}
+
+/// [`read_head`], of a run of any version of the model if `any_version`.
+fn read_head_of(conn: &Connection, any_version: bool) -> Result<Option<RunHead>, StoreError> {
     let head: Option<(i64, u32, u32, i64, Option<String>)> = conn
         .query_row(
             "SELECT face_size, steps_per_year, model_version, settings_key, ended
@@ -183,7 +191,7 @@ pub(crate) fn read_head(conn: &Connection) -> Result<Option<RunHead>, StoreError
     let Some((n, steps_per_year, version, key, ended)) = head else {
         return Ok(None);
     };
-    if version != MODEL_VERSION || steps_per_year != STEPS_PER_YEAR {
+    if (version != MODEL_VERSION && !any_version) || steps_per_year != STEPS_PER_YEAR {
         return Ok(None);
     }
     let end = match ended {
@@ -202,7 +210,12 @@ pub(crate) fn read_head(conn: &Connection) -> Result<Option<RunHead>, StoreError
 /// The run of the file. `None`: the file has no run, or a run of another
 /// version of the model or of another year length.
 pub(crate) fn read_run(conn: &Connection) -> Result<Option<RunState>, StoreError> {
-    let Some(head) = read_head(conn)? else {
+    read_run_of(conn, false)
+}
+
+/// [`read_run`], of a run of any version of the model if `any_version`.
+fn read_run_of(conn: &Connection, any_version: bool) -> Result<Option<RunState>, StoreError> {
+    let Some(head) = read_head_of(conn, any_version)? else {
         return Ok(None);
     };
     let (step, month, count, absorbed, outgoing): (i64, i64, u32, f64, f64) = conn.query_row(
@@ -337,6 +350,38 @@ pub(crate) fn read_run(conn: &Connection) -> Result<Option<RunState>, StoreError
         year_energy: [absorbed, outgoing],
         water,
     }))
+}
+
+/// Writes `state` to the warm file at `path`, in place of its old state.
+/// A warm file holds only the run tables. It goes in place at the end, so
+/// a stopped write keeps the old file.
+pub fn save_warm_state(path: &Path, state: &RunState) -> Result<(), StoreError> {
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(".part");
+    let temp = std::path::PathBuf::from(temp);
+    match std::fs::remove_file(&temp) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
+    {
+        let mut conn = Connection::open(&temp)?;
+        let tx = conn.transaction()?;
+        tx.execute_batch(RUN_TABLES_V4)?;
+        write_run(&tx, state)?;
+        tx.commit()?;
+    }
+    std::fs::rename(&temp, path)?;
+    Ok(())
+}
+
+/// The state of the warm file at `path`, of any version of the model.
+/// `None`: no file, or a state of another year length.
+pub fn load_warm_state(path: &Path) -> Result<Option<RunState>, StoreError> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    read_run_of(&conn, true)
 }
 
 fn deflate(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
