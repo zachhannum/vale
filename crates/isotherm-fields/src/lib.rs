@@ -31,10 +31,24 @@ pub enum Output {
     CurrentNorth,
     /// The temperature of the mixed layer of the sea, in °C. 0 on land.
     SeaSurfaceTemperature,
+    /// The specific humidity of the air near the ground, in g/kg.
+    Humidity,
+    /// The fraction of the sky under cloud, from 0 to 1.
+    CloudCover,
+    /// The rain and the snow that fall, as water, in mm/day.
+    Precipitation,
+    /// The snow that falls, as water, in mm/day.
+    Snowfall,
+    /// The water in the soil, in mm. 0 on the sea.
+    SoilWater,
+    /// The fraction of the ground under plants, from 0 to 1. 0 on the sea.
+    Vegetation,
+    /// The water that flows out of the soil, in mm/day.
+    Runoff,
 }
 
 impl Output {
-    pub const ALL: [Output; 8] = [
+    pub const ALL: [Output; 15] = [
         Output::Temperature,
         Output::IceCover,
         Output::Pressure,
@@ -43,6 +57,13 @@ impl Output {
         Output::CurrentEast,
         Output::CurrentNorth,
         Output::SeaSurfaceTemperature,
+        Output::Humidity,
+        Output::CloudCover,
+        Output::Precipitation,
+        Output::Snowfall,
+        Output::SoilWater,
+        Output::Vegetation,
+        Output::Runoff,
     ];
 
     /// The name of the output in the world file.
@@ -56,6 +77,13 @@ impl Output {
             Output::CurrentEast => "current_east",
             Output::CurrentNorth => "current_north",
             Output::SeaSurfaceTemperature => "sea_surface_temperature",
+            Output::Humidity => "humidity",
+            Output::CloudCover => "cloud_cover",
+            Output::Precipitation => "precipitation",
+            Output::Snowfall => "snowfall",
+            Output::SoilWater => "soil_water",
+            Output::Vegetation => "vegetation",
+            Output::Runoff => "runoff",
         }
     }
 
@@ -515,5 +543,22 @@ mod tests {
         for o in Output::ALL {
             assert_eq!(Output::from_key(o.key()), Some(o));
         }
+    }
+
+    #[test]
+    fn the_water_outputs_have_their_keys() {
+        let keys: Vec<&str> = Output::ALL[8..].iter().map(|o| o.key()).collect();
+        assert_eq!(
+            keys,
+            [
+                "humidity",
+                "cloud_cover",
+                "precipitation",
+                "snowfall",
+                "soil_water",
+                "vegetation",
+                "runoff"
+            ]
+        );
     }
 }

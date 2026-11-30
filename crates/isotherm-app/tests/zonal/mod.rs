@@ -68,6 +68,7 @@ pub fn zonal_means_with_flows() -> Means {
     let fill = |v: f64| vec![v; lats.len()];
     let (pressure, wind_e, wind_n) = (fill(1013.0), fill(6.0), fill(2.0));
     let (current_e, current_n) = (fill(0.2), fill(-0.1));
+    let water = fill(0.0);
     let mut means = Means::new(FACE, &Output::ALL);
     for month in 0..12 {
         let values: Vec<f64> = lats.iter().map(|&lat| zonal(lat, month)).collect();
@@ -75,7 +76,8 @@ pub fn zonal_means_with_flows() -> Means {
         means.add(
             month,
             &[
-                &values, &ice, &pressure, &wind_e, &wind_n, &current_e, &current_n, &sst,
+                &values, &ice, &pressure, &wind_e, &wind_n, &current_e, &current_n, &sst, &water,
+                &water, &water, &water, &water, &water, &water,
             ],
         );
     }

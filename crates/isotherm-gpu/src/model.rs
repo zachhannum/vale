@@ -840,6 +840,8 @@ impl GpuModel {
             self.failure.get_or_insert(reason);
         }
         self.stats = stats_of(&bytes[2]);
+        // The model does not fill the outputs of the water cycle yet.
+        let water = vec![0.0; n];
         self.ledger.means.add_sums(
             month,
             &[
@@ -851,6 +853,13 @@ impl GpuModel {
                 &east,
                 &north,
                 sum(5),
+                &water,
+                &water,
+                &water,
+                &water,
+                &water,
+                &water,
+                &water,
             ],
             self.pending,
         );

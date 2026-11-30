@@ -24,7 +24,7 @@ pub const SIGMA: f64 = 5.670_374e-8;
 
 /// The version of the state of a run. A saved run of another version does
 /// not open.
-pub const MODEL_VERSION: u32 = 7;
+pub const MODEL_VERSION: u32 = 8;
 
 /// The free constants of the model, with the values of the Earth preset.
 #[derive(Clone, Debug, PartialEq)]
@@ -839,6 +839,8 @@ impl Model {
             };
         }
         let month = self.ledger.month();
+        // The model does not fill the outputs of the water cycle yet.
+        let water = vec![0.0; n];
         self.ledger.means.add(
             month,
             &[
@@ -850,6 +852,13 @@ impl Model {
                 current_e,
                 current_n,
                 sst,
+                &water,
+                &water,
+                &water,
+                &water,
+                &water,
+                &water,
+                &water,
             ],
         );
         if (self.ledger.step + 1).is_multiple_of(u64::from(STEPS_PER_MONTH)) {

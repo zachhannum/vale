@@ -247,6 +247,14 @@ fn tolerance(output: isotherm_fields::Output) -> (f64, f64) {
         Output::Pressure => (0.03, 1e-3),
         Output::WindEast | Output::WindNorth => (0.02, 1e-3),
         Output::CurrentEast | Output::CurrentNorth => (1e-6, 1e-8),
+        // The model does not fill the water outputs yet, so both are 0.
+        Output::Humidity
+        | Output::CloudCover
+        | Output::Precipitation
+        | Output::Snowfall
+        | Output::SoilWater
+        | Output::Vegetation
+        | Output::Runoff => (1e-6, 1e-8),
     }
 }
 
