@@ -23,6 +23,7 @@ pub mod stepper;
 pub mod summary;
 pub mod sun;
 pub mod water;
+pub mod zonal;
 
 pub use circulation::{Circulation, Regime};
 pub use fine::{Fine, Months, Threshold};
