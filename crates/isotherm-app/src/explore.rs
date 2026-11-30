@@ -156,6 +156,10 @@ const ARIDITY_STOPS: [f64; 8] = [0.0, 0.05, 0.2, 0.5, 0.65, 1.0, 1.5, 2.0];
 /// The ticks of the legend of the aridity index.
 const ARIDITY_TICKS: [f64; 5] = [0.0, 0.5, 1.0, 1.5, 2.0];
 
+/// The ticks of the legends of the precipitation and the snowfall.
+const PRECIPITATION_TICKS: [f64; 6] = [0.0, 2.0, 4.0, 6.0, 8.0, 12.0];
+const SNOW_TICKS: [f64; 4] = [0.0, 1.0, 2.0, 4.0];
+
 /// The color of each class of the aridity index, from hyper-arid.
 const ARIDITY_COLORS: [Rgb; 7] = [
     [178, 82, 52],
@@ -504,6 +508,8 @@ impl Layer {
     pub fn ticks(self) -> Option<Vec<f64>> {
         match self {
             Layer::Aridity => Some(hundredths(&ARIDITY_TICKS)),
+            Layer::Precipitation => Some(hundredths(&PRECIPITATION_TICKS)),
+            Layer::Snow => Some(hundredths(&SNOW_TICKS)),
             _ => None,
         }
     }
