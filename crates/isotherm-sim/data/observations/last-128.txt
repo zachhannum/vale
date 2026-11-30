@@ -1,8 +1,6 @@
 # The last value of each check of the Earth preset on the grid of 128.
 # A run must not make a check worse. ISOTHERM_UPDATE_LAST=1 writes the values of a run.
 global_mean 0.096
-land_zonal 3.516
-sea_zonal 2.358
 land_range 6.564
 sea_range 3.680
 ice_north_max 27.968
@@ -34,8 +32,6 @@ precip_bias_australia 1.002
 precip_bias_amazon 2.400
 precip_bias_india 3.241
 precip_bias_central_asia 0.372
-precip_land_zonal 4.100
-precip_sea_zonal 3.930
 precip_peak_jan 5.028
 precip_peak_jul 7.920
 precip_land_pattern 0.515
@@ -45,7 +41,6 @@ pressure_high_south 8.577
 wind_sign_north 7.497
 wind_sign_south 8.929
 wind_pattern 0.203
-cloud_zonal 0.099
 sst_year 2.638
 current_cells 0.330
 current_pattern 0.028

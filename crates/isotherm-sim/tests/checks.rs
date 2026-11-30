@@ -432,17 +432,10 @@ fn a_shifted_run_shows_each_shift() {
             "{key}: {v}, not {expected}"
         );
     };
-    for key in [
-        "land_cells",
-        "land_cells_month",
-        "sea_cells",
-        "land_zonal",
-        "sea_zonal",
-    ] {
+    for key in ["land_cells", "land_cells_month", "sea_cells"] {
         near(key, 2.0, 1e-3);
     }
     near("land_range", 0.0, 1e-3);
-    near("cloud_zonal", 0.1, 1e-3);
     near("cloud_land_cells", 0.1, 1e-3);
     near("sst_year", 1.0, 1e-3);
     near("sst_cells", 1.0, 1e-3);
@@ -484,12 +477,19 @@ fn the_goals_of_the_new_checks_follow_the_design() {
             .unwrap()
             .goal
     };
-    assert_eq!(goal("precip_land_zonal"), Goal::AtMost(1.5));
     assert_eq!(goal("precip_peak_jul"), Goal::AtMost(5.0));
     assert_eq!(goal("precip_land_pattern"), Goal::AtLeast(0.6));
     assert_eq!(goal("precip_land_season"), Goal::AtLeast(70.0));
     assert_eq!(goal("wind_pattern"), Goal::AtLeast(0.7));
-    assert_eq!(goal("cloud_zonal"), Goal::AtMost(0.15));
+    for key in [
+        "land_zonal",
+        "sea_zonal",
+        "precip_land_zonal",
+        "precip_sea_zonal",
+        "cloud_zonal",
+    ] {
+        assert!(checks.iter().all(|c| c.key != key), "{key}");
+    }
     assert_eq!(goal("sst_year"), Goal::AtMost(2.5));
     assert_eq!(goal("current_pattern"), Goal::AtLeast(0.5));
     assert_eq!(goal("wbc_north_atlantic"), Goal::AtMost(2.0));

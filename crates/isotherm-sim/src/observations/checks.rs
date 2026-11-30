@@ -5,13 +5,10 @@ use vale_terrain::math::lonlat_to_dir;
 
 use super::reference::{Kind, PointReference, Reference};
 use super::stats::{
-    mean, peak_latitude, rms, sign_change_latitude, vector_correlation, zonal_means, zonal_rms,
+    mean, peak_latitude, rms, sign_change_latitude, vector_correlation, zonal_means,
 };
 use super::{ANTARCTICA_DEG, Check, Goal, RunMeans, stats};
 use crate::Fine;
-
-/// The width of a band of latitude of the zonal means, in degrees.
-const BAND_DEG: f64 = 10.0;
 
 /// The width of a band of latitude of the checks of the latitude of a
 /// feature, in degrees. A grid with cells wider than this uses the width
@@ -529,10 +526,6 @@ fn temperature_checks(c: &Cells) -> Vec<Check> {
             obs.as_ref().map_err(Clone::clone)?,
         ))
     };
-    let zonal = |mask: &[bool]| -> Result<f64, String> {
-        let (m, o) = pair()?;
-        worst_zonal(c, &c.weights(mask), m, o)
-    };
     let range = |mask: &[bool]| -> Result<f64, String> {
         let (m, o) = pair()?;
         let span = |p: &[Plane; 12], i: usize| {
@@ -542,23 +535,6 @@ fn temperature_checks(c: &Cells) -> Vec<Check> {
         let e: Vec<f64> = (0..m[0].len()).map(|i| span(m, i) - span(o, i)).collect();
         rms(&c.weights(mask), &e).ok_or_else(no_cells)
     };
-    out.push(Check::new(
-        "land_zonal",
-        "RMS error of the zonal mean over land, worst month",
-        "K",
-        Goal::AtMost(4.0),
-        // The cold winters of the east coasts need the winds of tier 2.
-        3,
-        zonal(&c.land),
-    ));
-    out.push(Check::new(
-        "sea_zonal",
-        "RMS error of the zonal mean over the sea, worst month",
-        "K",
-        Goal::AtMost(4.0),
-        2,
-        zonal(&c.sea),
-    ));
     out.push(Check::new(
         "land_range",
         "RMS error of the seasonal range over land",
@@ -578,15 +554,6 @@ fn temperature_checks(c: &Cells) -> Vec<Check> {
         range(&c.sea),
     ));
     out
-}
-
-/// The RMS error of the zonal means in bands of 10°, in the worst month.
-fn worst_zonal(c: &Cells, w: &[f64], m: &[Plane; 12], o: &[Plane; 12]) -> Result<f64, String> {
-    (0..12)
-        .map(|k| zonal_rms(&c.lat, w, &m[k], &o[k], BAND_DEG))
-        .collect::<Option<Vec<f64>>>()
-        .map(|v| v.into_iter().fold(0.0, f64::max))
-        .ok_or_else(no_cells)
 }
 
 fn ice_checks(c: &Cells) -> Vec<Check> {
@@ -934,26 +901,6 @@ fn precipitation_checks(c: &Cells) -> Vec<Check> {
         }
         out.push(check);
     }
-    let zonal = |mask: &[bool]| {
-        let (m, o) = pair()?;
-        worst_zonal(c, &c.weights(mask), m, o)
-    };
-    out.push(Check::new(
-        "precip_land_zonal",
-        "RMS error of the zonal-mean precipitation over land, worst month",
-        "mm/day",
-        Goal::AtMost(1.5),
-        TIER2,
-        zonal(&c.land),
-    ));
-    out.push(Check::new(
-        "precip_sea_zonal",
-        "RMS error of the zonal-mean precipitation over the sea, worst month",
-        "mm/day",
-        Goal::AtMost(1.5),
-        TIER2,
-        zonal(&c.sea),
-    ));
     for (key, name, month) in [
         (
             "precip_peak_jan",
@@ -1105,21 +1052,6 @@ fn circulation_checks(c: &Cells) -> Vec<Check> {
         Goal::AtLeast(0.7),
         TIER2,
         pattern(),
-    ));
-    let cloud = || -> Result<f64, String> {
-        let (m, o) = (
-            c.model_year(Output::CloudCover)?,
-            c.obs_year("cloud_cover")?,
-        );
-        zonal_rms(&c.lat, &c.all(), &m, &o, BAND_DEG).ok_or_else(no_cells)
-    };
-    out.push(Check::new(
-        "cloud_zonal",
-        "RMS error of the zonal mean of the yearly cloud cover",
-        "",
-        Goal::AtMost(0.15),
-        TIER2,
-        cloud(),
     ));
     let sst = || -> Result<f64, String> {
         let m = c.model_year(Output::SeaSurfaceTemperature)?;

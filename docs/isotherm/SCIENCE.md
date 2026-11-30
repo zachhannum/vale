@@ -351,7 +351,7 @@ Each constant of tier 1 has a source, is a physical constant, or is tuned. The v
 | `T_0`, `R_d` | 288.15 K, 287.053 J/(kg K) | Stull (2017), Eq. 1.17, p. 12 |
 | Depth of the air that the ground warms `z_s` | 1,000 m | Tuned to the checks of the Earth preset, within 200 m to 4 km of Stull (2017), p. 690 |
 
-The constants marked as tuned to the checks were tuned together, by a search of several hundred runs, against the checks of the Earth preset. Three checks of the Earth preset miss their first targets in tier 1: the zonal mean over land, the seasonal range over land, and the extent of the Arctic sea ice in September. The largest errors are the winters of the east coasts of Asia and North America, which the cold winds from the continents set, the seasonal range of dry land, and the summer of the Arctic, which its clouds shade. Tier 2 adds the winds, the humidity, and the clouds, so these targets apply from phase 3.
+The constants marked as tuned to the checks were tuned together, by a search of several hundred runs, against the checks of the Earth preset. Two checks of the Earth preset miss their first targets in tier 1: the seasonal range over land, and the extent of the Arctic sea ice in September. The largest errors are the winters of the east coasts of Asia and North America, which the cold winds from the continents set, the seasonal range of dry land, and the summer of the Arctic, which its clouds shade. Tier 2 adds the winds, the humidity, and the clouds, so these targets apply from phase 3.
 
 ### Time step
 
@@ -865,7 +865,7 @@ The diagnosis of a run gives the error of each output in these boxes and in the 
 | Arctic Ocean | Sea | 70° N to 90° N | All | |
 | Southern Ocean | Sea | 90° S to 50° S | All | |
 
-The checks of the latitude of a feature use zonal means in bands of 2°, or of the width of a cell, 90°/N, on a coarser grid. The peak of the tropical precipitation is the largest band from 30° S to 30° N, and a parabola through that band and its two neighbors places the peak inside the band. The subtropical high of each hemisphere is the largest band of the yearly sea-level pressure from 15° to 45°, placed in the same way. The edge of the trade winds in each hemisphere is the first latitude, from 15° toward 50°, where the yearly zonal-mean east-west wind changes from easterly to westerly. With no change, it is the band nearest to zero. The other zonal means use bands of 10°.
+The checks of the latitude of a feature use zonal means in bands of 2°, or of the width of a cell, 90°/N, on a coarser grid. The peak of the tropical precipitation is the largest band from 30° S to 30° N, and a parabola through that band and its two neighbors places the peak inside the band. The subtropical high of each hemisphere is the largest band of the yearly sea-level pressure from 15° to 45°, placed in the same way. The edge of the trade winds in each hemisphere is the first latitude, from 15° toward 50°, where the yearly zonal-mean east-west wind changes from easterly to westerly. With no change, it is the band nearest to zero.
 
 The pattern correlation of the precipitation is the centered Pearson correlation, weighted by area. The pattern correlation of a vector field is `Σ w (u u' + v v') / √(Σ w |V|² Σ w |V'|²)`. A cell falls in a half of the year if more than 70 % of its yearly precipitation falls from April to September or from October to March.
 

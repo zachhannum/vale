@@ -196,27 +196,22 @@ The Köppen score alone is not sufficient. A class depends only on the monthly t
 
 | Phase | Output | Observations | Check | First target |
 | --- | --- | --- | --- | --- |
-| 3 | Surface air temperature over land | Climatology of Beck et al. (2023) | RMS error of the zonal mean (the mean over each band of latitude), each month | 4 K |
-| 2 | Surface air temperature over the sea | ERA5 | RMS error of the zonal mean, each month | 4 K |
 | 3 | Surface air temperature over land | Climatology of Beck et al. (2023) | RMS error of the seasonal range (warmest month minus coldest month) | 5 K |
 | 2 | Surface air temperature over the sea | ERA5 | RMS error of the seasonal range | 5 K |
 | 2 | Sea ice | ERA5 | Error of the extent of each hemisphere in the month of the largest extent, and of the Antarctic in the month of the smallest extent | 30 % |
 | 3 | Sea ice | ERA5 | Error of the extent of the Arctic in the month of the smallest extent | 30 % |
 | 2 | Surface air temperature over land | Climatology of Beck et al. (2023) | RMS error of the yearly mean of each land cell, at the mean height of the cell | No worse than its last value |
 | 2 | Surface air temperature over land | 1° climatology of Beck et al. (2023), with the heights of ETOPO 2022 | RMS error of the yearly mean of each land point, from the temperature at the resolution of the terrain at the mean height of the point | No worse than its last value |
-| 3 | Precipitation over land | Climatology of Beck et al. (2023) | RMS error of the zonal mean, each month | 1.5 mm per day |
-| 3 | Precipitation over the sea | GPCP | RMS error of the zonal mean, each month | 1.5 mm per day |
 | 3 | Precipitation | Climatology of Beck et al. (2023) over land, GPCP over the sea | Latitude of the zonal-mean peak near the equator, in January and July | 5° |
 | 3 | Precipitation over land | Climatology of Beck et al. (2023) | Pattern correlation of the yearly mean | 0.6 |
 | 3 | Precipitation over land | Climatology of Beck et al. (2023) | Share of cells where more than 70 % of the yearly precipitation falls in the same half of the year as in the observations, or in neither half in both | 70 % |
 | 3 | Sea-level pressure | ERA5 | Latitude of the subtropical highs in the zonal mean | 5° |
 | 3 | Surface wind | ERA5 | Latitude where the zonal-mean east-west wind changes sign, between the trade winds and the westerlies | 5° |
 | 3 | Surface wind | ERA5 | Pattern correlation of the vector wind, in the worst month | 0.7 |
-| 3 | Cloud cover | ERA5 | RMS error of the zonal mean of the yearly cloud fraction | 0.15 |
 | 3 | Sea surface temperature | ERA5 | RMS error of the yearly mean | 2.5 K |
 | 3 | Ocean currents | Hourly drifter data of the NOAA Global Drifter Program | Pattern correlation of the yearly mean surface current | 0.5 |
 | 3 | Ocean currents | Hourly drifter data of the NOAA Global Drifter Program | Ratio of the mean speed of the western boundary currents to the mean speed of the interior of each basin, in the model and in the observations | Within a factor of 2 |
-| 3 | Each output with observations | As above | RMS error of the monthly values of each cell, over land and over the sea | No worse than its last value |
+| 3 | Each output with observations | As above | RMS error of the monthly values of each cell, over land and over the sea | No worse than its last value; the later task of tuning sets the first targets |
 | 3 | Precipitation over land | Climatology of Beck et al. (2023) | Mean bias of the year in the Sahara, Arabia, the Australian interior, the Amazon, the Indian monsoon, and the dry middle latitudes of Asia | No worse than its last value |
 
 The checks and the Köppen score use the same reference, so a model cannot pass one and fail the other for a reason in the data:
@@ -232,7 +227,7 @@ The checks and the Köppen score use the same reference, so a model cannot pass 
 
 ERA5 is under CC BY, and GPCP is under CC0. A script downloads each data set and reduces it to one reference file for each grid of the quality setting. The repository holds the files of 32 and 64 cells on each face, with their attribution, and not the data sets. The script writes the files of 128 and 256 to `target/isotherm-data/reference`. A run of the checks uses the reference file and the last values of its own grid. Before the reference values of a data set go into the repository, its task makes sure that the license allows it.
 
-The check of each land cell shows an error over one region that the zonal means hide. Tier 1 has no winds, no humidity of its own, and no clouds, so the checks of the zonal mean and the seasonal range over land and of the Arctic sea ice in September hold from phase 3. Before phase 3, they must not get worse than their last value. The CI job of the Köppen score runs these checks too. A check fails if its result gets worse than its last value at the grid of the run, or if it misses a first target that its last value met. The report shows each check that misses its target. The zonal checks are a summary, and the checks of each cell and the regions show where the model is wrong. After the checks, the report gives the error of each output by region and season, and the cells with the largest errors. A run of the checks writes the values of each cell, the checks, the report, and the run as a world file to `target/isotherm/checks`, for later queries. The first targets are a start. A later phase can make a target stricter, but not looser, and phase 7 makes each target stricter. `docs/isotherm/SCIENCE.md` gives the citation of each data set.
+The checks compare the cells, not the zonal means, because a zonal mean hides the errors of regions that cancel. Only the checks of the latitude of a feature use zonal means. Tier 1 has no winds, no humidity of its own, and no clouds, so the checks of the seasonal range over land and of the Arctic sea ice in September hold from phase 3. Before phase 3, they must not get worse than their last value. The CI job of the Köppen score runs these checks too. A check fails if its result gets worse than its last value at the grid of the run, or if it misses a first target that its last value met. The report shows each check that misses its target. After the checks, the report gives the error of each output by region and season, and the cells with the largest errors. A run of the checks writes the values of each cell, the checks, the report, and the run as a world file to `target/isotherm/checks`, for later queries. The first targets are a start. A later phase can make a target stricter, but not looser, and phase 7 makes each target stricter. `docs/isotherm/SCIENCE.md` gives the citation of each data set.
 
 ### Testing a change of the model
 

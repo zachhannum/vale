@@ -55,34 +55,6 @@ pub fn zonal_means(lat: &[f64], weights: &[f64], values: &[f64], band_deg: f64) 
         .collect()
 }
 
-/// The RMS error of the zonal means of the cells where both the model and
-/// the observations have a value. The RMS weights each band by the weight
-/// of its cells.
-pub fn zonal_rms(
-    lat: &[f64],
-    weights: &[f64],
-    model: &[f64],
-    obs: &[f64],
-    band_deg: f64,
-) -> Option<f64> {
-    let both: Vec<f64> = weights
-        .iter()
-        .zip(model.iter().zip(obs))
-        .map(|(w, (m, o))| {
-            if m.is_finite() && o.is_finite() {
-                *w
-            } else {
-                0.0
-            }
-        })
-        .collect();
-    let m = zonal_means(lat, &both, model, band_deg);
-    let o = zonal_means(lat, &both, obs, band_deg);
-    let w: Vec<f64> = m.iter().map(|b| b.weight).collect();
-    let e: Vec<f64> = m.iter().zip(&o).map(|(a, b)| a.mean - b.mean).collect();
-    rms(&w, &e)
-}
-
 /// The weighted centered pattern correlation (Pearson) of two fields.
 pub fn pattern_correlation(weights: &[f64], a: &[f64], b: &[f64]) -> Option<f64> {
     let both: Vec<f64> = weights
@@ -199,18 +171,6 @@ mod tests {
         assert_eq!(bands[9].weight, 2.0);
         assert_eq!(bands[17].mean, 7.0);
         assert!(bands[5].mean.is_nan());
-    }
-
-    #[test]
-    fn zonal_rms_compares_band_means() {
-        let lat = [5.0, 6.0, 25.0];
-        let w = [1.0, 1.0, 2.0];
-        let obs = [1.0, 3.0, 0.0];
-        assert_eq!(zonal_rms(&lat, &w, &obs, &obs, 10.0), Some(0.0));
-        // The first band has the same mean; only the second differs by 3.
-        let model = [2.0, 2.0, 3.0];
-        let e = zonal_rms(&lat, &w, &model, &obs, 10.0).unwrap();
-        assert!((e - (9.0f64 * 2.0 / 4.0).sqrt()).abs() < 1e-12);
     }
 
     #[test]
