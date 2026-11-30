@@ -1,6 +1,7 @@
 //! The Isotherm app: the start screen, the open world, and the globe.
 
 pub mod app;
+pub mod arrows;
 pub mod build;
 pub mod cli;
 pub mod document;

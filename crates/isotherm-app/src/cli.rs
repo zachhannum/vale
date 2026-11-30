@@ -7,6 +7,7 @@ use eframe::egui;
 use vale_sphere::{ProjectionKind, ProjectionSpec};
 
 use crate::app::{Layout, Panel};
+use crate::explore::{Flow, Layer};
 use crate::globe::WorldView;
 use crate::settings::Section;
 
@@ -33,6 +34,12 @@ pub struct Args {
     /// desktop elsewhere.
     #[arg(long, value_enum)]
     pub layout: Option<Layout>,
+    /// The layer on the globe.
+    #[arg(long, value_enum, value_name = "NAME")]
+    pub layer: Option<Layer>,
+    /// An overlay of arrows that is on. Repeat it for both.
+    #[arg(long = "overlay", value_enum, value_name = "NAME")]
+    pub overlays: Vec<Flow>,
     /// The view of the world.
     #[arg(long, value_enum, default_value_t)]
     pub view: WorldView,
@@ -230,6 +237,23 @@ mod tests {
         assert_eq!(args.flat_projection, ProjectionKind::Mercator);
         assert_eq!(args.size, (390.0, 844.0));
         assert_eq!(args.safe_area.unwrap().0.top, 59.0);
+    }
+
+    #[test]
+    fn layer_and_overlays_parse() {
+        let args = Args::try_parse_from([
+            "isotherm-app",
+            "--layer",
+            "wind-speed",
+            "--overlay",
+            "wind",
+            "--overlay",
+            "currents",
+        ])
+        .unwrap();
+        assert_eq!(args.layer, Some(Layer::WindSpeed));
+        assert_eq!(args.overlays, [Flow::Wind, Flow::Currents]);
+        assert!(Args::none().overlays.is_empty());
     }
 
     #[test]

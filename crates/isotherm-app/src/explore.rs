@@ -6,7 +6,7 @@ use isotherm_fields::{Field, Output, Period};
 use isotherm_world::Terrain;
 use vale_shell::pad::{theme, widgets};
 use vale_terrain::math::V3;
-use vale_terrain::{Bands, Rgb, Stop, StopLine, face_of, warp};
+use vale_terrain::{Bands, Rgb, Stop, StopLine, face_dir, face_of, unwarp, warp};
 
 /// The range of the colors of the temperature, in °C, and the spacing of
 /// the stops and the contours.
@@ -45,13 +45,100 @@ const ICE_COLORS: [Rgb; 5] = [
     [236, 242, 248],
 ];
 
+/// The range of the colors of the sea-level pressure, in hPa, and the
+/// spacing of the stops and the contours.
+pub const MIN_HPA: f64 = 980.0;
+pub const MAX_HPA: f64 = 1040.0;
+pub const STEP_HPA: f64 = 5.0;
+
+/// The color of each band of 5 hPa, from the lowest pressure.
+const PRESSURE_COLORS: [Rgb; 12] = [
+    [72, 46, 120],
+    [70, 72, 160],
+    [64, 108, 188],
+    [86, 148, 206],
+    [136, 186, 220],
+    [194, 220, 232],
+    [236, 226, 206],
+    [242, 198, 150],
+    [234, 160, 104],
+    [214, 118, 76],
+    [178, 76, 62],
+    [128, 44, 56],
+];
+
+/// The top of the colors of the wind speed, in m/s, and the spacing of
+/// the stops.
+pub const MAX_WIND: f64 = 16.0;
+pub const STEP_WIND: f64 = 2.0;
+
+/// The color of each band of 2 m/s of wind speed, from calm.
+const WIND_COLORS: [Rgb; 8] = [
+    [236, 240, 214],
+    [204, 228, 180],
+    [156, 208, 166],
+    [104, 184, 166],
+    [64, 152, 168],
+    [52, 114, 160],
+    [58, 76, 142],
+    [62, 44, 108],
+];
+
+/// The top of the colors of the current speed, in cm/s, and the spacing
+/// of the stops.
+pub const MAX_CURRENT: f64 = 50.0;
+pub const STEP_CURRENT: f64 = 5.0;
+
+/// The color of each band of 5 cm/s of current speed, from still water.
+const CURRENT_COLORS: [Rgb; 10] = [
+    [18, 34, 70],
+    [22, 54, 104],
+    [28, 78, 132],
+    [36, 106, 152],
+    [48, 136, 164],
+    [70, 164, 170],
+    [108, 190, 172],
+    [158, 212, 176],
+    [208, 230, 188],
+    [246, 246, 214],
+];
+
+/// The range of the colors of the sea surface temperature, in °C, and the
+/// spacing of the stops and the contours.
+pub const MIN_SST: f64 = -5.0;
+pub const MAX_SST: f64 = 35.0;
+pub const STEP_SST: f64 = 5.0;
+
+/// The color of each band of 5 °C of the sea surface, from the coldest.
+const SST_COLORS: [Rgb; 8] = [
+    [88, 92, 178],
+    [68, 124, 198],
+    [78, 162, 216],
+    [124, 198, 226],
+    [184, 228, 236],
+    [240, 218, 122],
+    [244, 170, 84],
+    [210, 92, 58],
+];
+
+/// The color of the land under a layer of the sea.
+const LAND: Rgb = [96, 98, 104];
+
+/// The value of a land cell in a layer of the sea, below the bands of the
+/// sea.
+pub const LAND_VALUE: f32 = -1.0e6;
+
 /// A layer of the globe: an output of the result, or the terrain.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum Layer {
     #[default]
     Temperature,
     Terrain,
     IceAndSnow,
+    Pressure,
+    WindSpeed,
+    CurrentSpeed,
+    SeaSurfaceTemperature,
 }
 
 /// A group of layers in the Layers panel. One layer of all groups shows.
@@ -62,10 +149,18 @@ pub struct LayerGroup {
 }
 
 /// The groups of the layers, in the order of the Layers panel.
-pub const GROUPS: [LayerGroup; 2] = [
+pub const GROUPS: [LayerGroup; 4] = [
     LayerGroup {
         name: "Climate",
         layers: &[Layer::Temperature],
+    },
+    LayerGroup {
+        name: "Atmosphere",
+        layers: &[Layer::Pressure, Layer::WindSpeed],
+    },
+    LayerGroup {
+        name: "Oceans",
+        layers: &[Layer::CurrentSpeed, Layer::SeaSurfaceTemperature],
     },
     LayerGroup {
         name: "Surface",
@@ -73,51 +168,133 @@ pub const GROUPS: [LayerGroup; 2] = [
     },
 ];
 
+/// An overlay of arrows over the layer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum Flow {
+    Wind,
+    Currents,
+}
+
+impl Flow {
+    pub const ALL: [Flow; 2] = [Flow::Wind, Flow::Currents];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Flow::Wind => "Wind",
+            Flow::Currents => "Currents",
+        }
+    }
+
+    /// The eastward and the northward output of the flow.
+    pub fn outputs(self) -> [Output; 2] {
+        match self {
+            Flow::Wind => [Output::WindEast, Output::WindNorth],
+            Flow::Currents => [Output::CurrentEast, Output::CurrentNorth],
+        }
+    }
+}
+
 impl Layer {
-    pub const ALL: [Layer; 3] = [Layer::Temperature, Layer::Terrain, Layer::IceAndSnow];
+    pub const ALL: [Layer; 7] = [
+        Layer::Temperature,
+        Layer::Terrain,
+        Layer::IceAndSnow,
+        Layer::Pressure,
+        Layer::WindSpeed,
+        Layer::CurrentSpeed,
+        Layer::SeaSurfaceTemperature,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Layer::Temperature => "Temperature",
             Layer::Terrain => "Terrain",
             Layer::IceAndSnow => "Ice and snow",
+            Layer::Pressure => "Pressure",
+            Layer::WindSpeed => "Wind speed",
+            Layer::CurrentSpeed => "Current speed",
+            Layer::SeaSurfaceTemperature => "Sea surface temperature",
         }
     }
 
-    /// The output of the model that the layer shows. The terrain is not an
-    /// output.
+    /// The output of the model that the layer shows, or the first of the
+    /// two outputs of a speed. The terrain is not an output.
     pub fn output(self) -> Option<Output> {
         match self {
             Layer::Temperature => Some(Output::Temperature),
             Layer::Terrain => None,
             Layer::IceAndSnow => Some(Output::IceCover),
+            Layer::Pressure => Some(Output::Pressure),
+            Layer::WindSpeed => Some(Output::WindEast),
+            Layer::CurrentSpeed => Some(Output::CurrentEast),
+            Layer::SeaSurfaceTemperature => Some(Output::SeaSurfaceTemperature),
         }
     }
 
-    /// The bands of an output layer. The terrain uses the bands of its
-    /// world.
+    /// The flow whose speed the layer shows.
+    pub fn flow(self) -> Option<Flow> {
+        match self {
+            Layer::WindSpeed => Some(Flow::Wind),
+            Layer::CurrentSpeed => Some(Flow::Currents),
+            _ => None,
+        }
+    }
+
+    /// The outputs that the layer needs.
+    pub fn outputs(self) -> Vec<Output> {
+        match self.flow() {
+            Some(flow) => flow.outputs().to_vec(),
+            None => self.output().into_iter().collect(),
+        }
+    }
+
+    /// True for a layer that has values only over the sea.
+    pub fn sea(self) -> bool {
+        matches!(self, Layer::CurrentSpeed | Layer::SeaSurfaceTemperature)
+    }
+
+    /// The bands of an output layer on the globe. A layer of the sea has a
+    /// band of the land below the bands of the sea. The terrain uses the
+    /// bands of its world.
     pub fn bands(self) -> Bands {
         match self {
             Layer::Temperature => temperature_bands(),
             Layer::IceAndSnow => ice_bands(),
             Layer::Terrain => Bands::default(),
+            Layer::Pressure => even_bands(MIN_HPA, STEP_HPA, &PRESSURE_COLORS, false),
+            Layer::WindSpeed => even_bands(0.0, STEP_WIND, &WIND_COLORS, false),
+            Layer::CurrentSpeed => even_bands(0.0, STEP_CURRENT, &CURRENT_COLORS, true),
+            Layer::SeaSurfaceTemperature => even_bands(MIN_SST, STEP_SST, &SST_COLORS, true),
+        }
+    }
+
+    /// The bands of the legend: the bands of the globe with no band of the
+    /// land.
+    pub fn legend_bands(self) -> Bands {
+        match self {
+            Layer::CurrentSpeed => even_bands(0.0, STEP_CURRENT, &CURRENT_COLORS, false),
+            Layer::SeaSurfaceTemperature => even_bands(MIN_SST, STEP_SST, &SST_COLORS, false),
+            _ => self.bands(),
         }
     }
 
     /// The unit of the legend.
     pub fn unit(self) -> &'static str {
         match self {
-            Layer::Temperature => "°C",
+            Layer::Temperature | Layer::SeaSurfaceTemperature => "°C",
             Layer::Terrain => "m",
             Layer::IceAndSnow => "%",
+            Layer::Pressure => "hPa",
+            Layer::WindSpeed => "m/s",
+            Layer::CurrentSpeed => "cm/s",
         }
     }
 
     /// The factor from a value of the output to a value of the bands.
     pub fn scale(self) -> f64 {
         match self {
-            Layer::Temperature | Layer::Terrain => 1.0,
-            Layer::IceAndSnow => 100.0,
+            Layer::IceAndSnow | Layer::CurrentSpeed => 100.0,
+            _ => 1.0,
         }
     }
 
@@ -135,11 +312,40 @@ impl Layer {
     /// "1,200 m".
     pub fn value_text(self, value: f32) -> String {
         match self {
-            Layer::Temperature => celsius_text(value),
+            Layer::Temperature | Layer::SeaSurfaceTemperature => celsius_text(value),
             Layer::Terrain => crate::app::meters_text(f64::from(value)),
             Layer::IceAndSnow => format!("{:.0} % ice", (value * 100.0).clamp(0.0, 100.0)),
+            Layer::Pressure => format!("{value:.0} hPa"),
+            Layer::WindSpeed => format!("{value:.1} m/s"),
+            Layer::CurrentSpeed => format!("{:.0} cm/s", value * 100.0),
         }
     }
+}
+
+/// Bands of `colors.len()` steps of `step` from `min`, with a contour at
+/// each inner stop. With `land`, a gray band of one step below `min` holds
+/// the land, with no contour at the coast.
+fn even_bands(min: f64, step: f64, colors: &[Rgb], land: bool) -> Bands {
+    let mut colors = colors.to_vec();
+    let mut low = min;
+    if land {
+        colors.insert(0, LAND);
+        low -= step;
+    }
+    let stops: Vec<Stop> = (0..=colors.len())
+        .map(|i| Stop {
+            value: low + step * i as f64,
+            line: StopLine::default(),
+        })
+        .collect();
+    let high = low + step * colors.len() as f64;
+    let mut bands = Bands::from_range_parts(low, high, false, &stops, &colors)
+        .expect("the stops of the layer are valid");
+    add_contours(&mut bands);
+    if land {
+        bands.set_line(1, StopLine::default());
+    }
+    bands
 }
 
 /// Contour lines at the inner stops of `bands`.
@@ -202,6 +408,51 @@ pub fn cell_of(face_size: usize, d: V3) -> usize {
         (((s + 1.0) / 2.0 * n as f64).floor() as isize).clamp(0, n as isize - 1) as usize
     };
     face * n * n + index(b) * n + index(a)
+}
+
+/// The center of a cell of a cube map of `face_size`.
+pub fn cell_center(face_size: usize, cell: usize) -> V3 {
+    let n = face_size;
+    let (face, y, x) = (cell / (n * n), cell / n % n, cell % n);
+    let s = |k: usize| unwarp((k as f64 + 0.5) / n as f64 * 2.0 - 1.0);
+    face_dir(face, s(x), s(y))
+}
+
+/// The passes of `fill_land`.
+const FILL_PASSES: usize = 2;
+
+/// The values of the sea cells, and for a land cell next to the sea, the
+/// mean of the sea cells around it, out to two cells. `None` for the other
+/// land cells.
+pub fn fill_land(face_size: usize, land: &[bool], values: &[f32]) -> Vec<Option<f32>> {
+    let n = face_size;
+    let step = 2.0 / n as f64;
+    let mut out: Vec<Option<f32>> = (values.iter().zip(land))
+        .map(|(&v, &land)| (!land).then_some(v))
+        .collect();
+    for _ in 0..FILL_PASSES {
+        let last = out.clone();
+        for (cell, slot) in out.iter_mut().enumerate() {
+            if slot.is_some() {
+                continue;
+            }
+            let (face, y, x) = (cell / (n * n), cell / n % n, cell % n);
+            let flat = |k: usize| (k as f64 + 0.5) * step - 1.0;
+            let (s, t) = (flat(x), flat(y));
+            let (mut sum, mut count) = (0.0, 0);
+            for (ds, dt) in [(-step, 0.0), (step, 0.0), (0.0, -step), (0.0, step)] {
+                let d = face_dir(face, unwarp(s + ds), unwarp(t + dt));
+                if let Some(v) = last[cell_of(n, d)] {
+                    sum += v;
+                    count += 1;
+                }
+            }
+            if count > 0 {
+                *slot = Some(sum / count as f32);
+            }
+        }
+    }
+    out
 }
 
 /// The name of the mean of the year.
@@ -277,6 +528,10 @@ pub struct Explore {
     pub layer: Layer,
     pub period: Period,
     pub contours: bool,
+    /// The overlay of the arrows of the wind.
+    pub wind: bool,
+    /// The overlay of the arrows of the currents.
+    pub currents: bool,
     /// True to show the outputs at the resolution of the terrain, false
     /// to show the values of the cells of the model.
     pub detail: bool,
@@ -292,6 +547,8 @@ impl Default for Explore {
             layer: Layer::default(),
             period: JULY,
             contours: true,
+            wind: false,
+            currents: false,
             detail: true,
             pin: None,
             hover: None,
@@ -304,6 +561,22 @@ impl Explore {
     /// place of the last tap.
     pub fn place(&self) -> Option<V3> {
         self.hover.or(self.pin)
+    }
+
+    /// The switch of the overlay of `flow`.
+    pub fn flow_mut(&mut self, flow: Flow) -> &mut bool {
+        match flow {
+            Flow::Wind => &mut self.wind,
+            Flow::Currents => &mut self.currents,
+        }
+    }
+
+    /// True if the overlay of `flow` is on.
+    pub fn flow_on(&self, flow: Flow) -> bool {
+        match flow {
+            Flow::Wind => self.wind,
+            Flow::Currents => self.currents,
+        }
     }
 }
 

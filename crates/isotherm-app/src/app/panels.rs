@@ -13,7 +13,7 @@ use vale_shell::pad::theme;
 use vale_shell::pad::widgets::{self, Controls, PANEL_ROW};
 
 use super::{IsothermApp, PANELS, QUALITY_NAMES, segments_fill};
-use crate::explore::{self, GROUPS, Layer};
+use crate::explore::{self, Flow, GROUPS, Layer};
 use crate::run::Phase;
 
 /// A panel of the dock.
@@ -63,6 +63,8 @@ pub const GLOBAL_MEAN: &str = "Global mean";
 pub const ENERGY_BALANCE: &str = "Energy balance";
 pub const ABSORBED: &str = "Absorbed sunlight";
 pub const OUTGOING: &str = "Outgoing heat";
+/// The heading of the switches of the overlays in the Layers panel.
+pub const OVERLAYS: &str = "Overlays";
 /// The text of a value that does not exist yet.
 pub const NO_VALUE: &str = "—";
 /// The id of the yearly chart of the global mean.
@@ -345,13 +347,21 @@ impl IsothermApp {
     /// A layer that the globe can show: the terrain, or an output that the
     /// result has.
     pub fn available(&self, layer: Layer) -> bool {
-        match layer.output() {
-            None => true,
-            Some(output) => self
-                .maps
-                .as_ref()
-                .is_some_and(|maps| maps.outputs.contains(&output)),
-        }
+        layer
+            .outputs()
+            .iter()
+            .all(|output| self.has_output(*output))
+    }
+
+    /// True if the result has the maps of `output`.
+    fn has_output(&self, output: isotherm_fields::Output) -> bool {
+        (self.maps.as_ref()).is_some_and(|maps| maps.outputs.contains(&output))
+    }
+
+    /// An overlay that the globe can show: a flow whose outputs the result
+    /// has.
+    pub fn flow_available(&self, flow: Flow) -> bool {
+        flow.outputs().iter().all(|output| self.has_output(*output))
     }
 
     /// The layer on the globe: the chosen layer, or the terrain while the
@@ -398,7 +408,8 @@ impl IsothermApp {
             }
             _ => {
                 let striped = self.stale();
-                let bar = explore::legend(ui, &layer.bands(), layer.unit(), None, striped);
+                let bands = layer.legend_bands();
+                let bar = explore::legend(ui, &bands, layer.unit(), None, striped);
                 if striped {
                     self.cards.push((STRIPES, bar));
                 }
@@ -433,6 +444,17 @@ impl IsothermApp {
                     self.explore.layer = layer;
                 }
             }
+        }
+        let flows: Vec<Flow> = (Flow::ALL.into_iter())
+            .filter(|&flow| self.flow_available(flow))
+            .collect();
+        if flows.is_empty() {
+            return;
+        }
+        heading(ui, OVERLAYS);
+        for flow in flows {
+            let name = flow.name();
+            widgets::switch_row(ui, controls, name, name, self.explore.flow_mut(flow));
         }
     }
 
@@ -535,6 +557,42 @@ impl IsothermApp {
         }
     }
 
+    /// The arrows of the overlay of `flow` on the globe in the shown
+    /// period. The currents have arrows only over the sea.
+    pub fn flow_arrows(&self, flow: Flow) -> Vec<crate::arrows::Arrow> {
+        let period = self.explore.period;
+        let Some(maps) = self.maps.as_ref().filter(|_| self.flow_available(flow)) else {
+            return Vec::new();
+        };
+        let [east, north] = flow.outputs();
+        let (Some(east), Some(north)) = (maps.field(east), maps.field(north)) else {
+            return Vec::new();
+        };
+        let face_size = east.face_size;
+        let (Some(e), Some(n)) = (east.get(period), north.get(period)) else {
+            return Vec::new();
+        };
+        let land = match flow {
+            Flow::Wind => None,
+            Flow::Currents => match self.land_for(face_size) {
+                Some(land) => Some(land.as_slice()),
+                None => return Vec::new(),
+            },
+        };
+        let globe = &self.globe;
+        let project = |d| globe.project(d);
+        crate::arrows::arrows(
+            flow,
+            e,
+            n,
+            face_size,
+            land,
+            globe.radius(),
+            globe.rect,
+            project,
+        )
+    }
+
     /// The globe is dim while the result is out of date.
     pub fn dimmed(&self) -> bool {
         self.stale()
@@ -548,6 +606,13 @@ impl IsothermApp {
             let fill = egui::Color32::from_rgba_unmultiplied(r, g, b, DIM_ALPHA);
             ui.painter().rect_filled(rect, 0.0, fill);
             self.cards.push((DIM, rect));
+        }
+        for flow in Flow::ALL {
+            if self.explore.flow_on(flow) {
+                let arrows = self.flow_arrows(flow);
+                let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+                crate::arrows::paint(&painter, flow, &arrows);
+            }
         }
         let Some(at) = self.explore.pin.and_then(|d| self.globe.project(d)) else {
             return;
