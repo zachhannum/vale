@@ -601,12 +601,11 @@ impl GpuModel {
                 })
             })
             .collect();
-        // The bands, the slope, and the air mass of the terrain are on the
-        // GPU now.
+        // The bands and the slope of the terrain are on the GPU now. The
+        // sub-steps of the humidity take the air mass.
         setup.band_height_m = Vec::new();
         setup.band_relief_m = Vec::new();
         setup.slope = Vec::new();
-        setup.air_mass = Vec::new();
 
         let consts = gpu.uniform("isotherm constants", bytemuck::bytes_of(&consts));
         let step_uniform = gpu.uniform("isotherm step", &[0; size_of::<StepUniform>()]);
@@ -1022,12 +1021,12 @@ impl GpuModel {
     }
 
     /// The heap bytes that a run at face size `n` keeps on the CPU, other
-    /// than the ledger: the areas, the grid, the land and the mean height,
-    /// the circulation, and the currents of the month.
+    /// than the ledger: the areas, the grid, the land, the mean height and
+    /// the air mass, the circulation, and the currents of the month.
     pub fn host_bytes(n: usize) -> u64 {
         use isotherm_sim::{circulation, gyre};
         let per_cell =
-            8 + Grid::bytes_per_cell() + 1 + 8 + (circulation::F64_PER_CELL * 8) as u64 + 2 * 4;
+            8 + Grid::bytes_per_cell() + 1 + 2 * 8 + (circulation::F64_PER_CELL * 8) as u64 + 2 * 4;
         (6 * n * n) as u64 * per_cell + gyre::bytes(n)
     }
 
