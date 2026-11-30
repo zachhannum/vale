@@ -115,10 +115,10 @@ A multigrid solves the implicit step, so a solve takes about the same number of 
 
 | Cells on each face | Desktop CPU | Desktop GPU | iPhone CPU |
 | --- | --- | --- | --- |
-| 32 | 1.5 s | 1.0 s | 0.7 s |
-| 64 | 6.8 s | 1.5 s | 3.4 s |
-| 128 | 37 s | 7.4 s | 18 s |
-| 256 | 204 s | 31 s | 101 s |
+| 32 | 1.9 s | 1.1 s | 0.7 s |
+| 64 | 13 s | 2.7 s | 3.4 s |
+| 128 | 40 s | 9.0 s | 18 s |
+| 256 | 267 s | 36 s | 101 s |
 
 The GPU step has a fixed time for each step, for its dispatches, and a time for each cell. Thus a large grid gains more from the GPU than a small grid, and on a slow GPU the CPU step is faster at a small grid.
 
@@ -128,10 +128,10 @@ Each grid size has a fixed memory. A unit test counts the bytes that the model a
 
 | Cells on each face | Cells | Memory of a run on the CPU | Memory of a run on the GPU |
 | --- | --- | --- | --- |
-| 32 | 6,144 | 13.2 MB | 12.0 MB |
-| 64 | 24,576 | 52.7 MB | 47.9 MB |
-| 128 | 98,304 | 210.3 MB | 191.3 MB |
-| 256 | 393,216 | 840.5 MB | 764.2 MB |
+| 32 | 6,144 | 33.6 MB | 31.9 MB |
+| 64 | 24,576 | 134.4 MB | 127.3 MB |
+| 128 | 98,304 | 488.6 MB | 460.4 MB |
+| 256 | 393,216 | 1,905.2 MB | 1,792.9 MB |
 
 A run on the GPU keeps its state and the work buffers of the solve on the GPU. On iOS, the memory of the GPU counts against the memory of the app, so the table adds the buffers on the GPU to the main memory of the run. The peak of a run on the GPU is at its start, while it makes the tables of the grids and sends them to the GPU.
 
