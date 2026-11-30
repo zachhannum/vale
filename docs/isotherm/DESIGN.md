@@ -116,9 +116,9 @@ A multigrid solves the implicit step, so a solve takes about the same number of 
 | Cells on each face | Desktop CPU | Desktop GPU | iPhone CPU |
 | --- | --- | --- | --- |
 | 32 | 1.9 s | 1.1 s | 0.7 s |
-| 64 | 13 s | 2.7 s | 3.4 s |
-| 128 | 40 s | 9.0 s | 18 s |
-| 256 | 267 s | 36 s | 101 s |
+| 64 | 13 s | 3.0 s | 3.4 s |
+| 128 | 40 s | 11 s | 18 s |
+| 256 | 267 s | 48 s | 101 s |
 
 The GPU step has a fixed time for each step, for its dispatches, and a time for each cell. Thus a large grid gains more from the GPU than a small grid, and on a slow GPU the CPU step is faster at a small grid.
 
