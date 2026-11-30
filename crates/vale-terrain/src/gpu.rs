@@ -1707,7 +1707,8 @@ impl GpuHeightmap {
     }
 
     /// Adds the trench of a plan to `enc`, as `ridge` adds an ocean ridge.
-    /// The result is that of `Heightmap::trench`.
+    /// The result is that of `Heightmap::trench`. Call `begin_stroke` at the
+    /// start of each stroke, before its first plan.
     pub fn trench(
         &self,
         queue: &wgpu::Queue,
@@ -1763,6 +1764,16 @@ impl GpuHeightmap {
         let range = plan.elevation;
         let (sea, top) = plan.sea_levels();
         let elevation = [range.min as f32, range.max as f32, sea as f32, top as f32];
+        // The dent of the inner wall reads the ground from before the
+        // stroke in the start set of the pool.
+        {
+            let state = &mut *self.state();
+            for (face, rect) in plan.line.rects.iter().enumerate() {
+                if let Some(rect) = *rect {
+                    self.keep_start(queue, enc, state, face, rect);
+                }
+            }
+        }
         self.line_pass(
             queue,
             enc,

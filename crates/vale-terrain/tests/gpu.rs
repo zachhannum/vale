@@ -3933,6 +3933,7 @@ fn ridge_run<S: LineSpec>(
     cpu.end_stroke();
 
     let map = gpu.copy_of(start);
+    map.begin_stroke(&gpu.queue);
     if in_steps {
         let mut grown = spec.line_in(n, start.elevation());
         for (dir, flow) in ridge_points(spec, n, places) {
@@ -3977,6 +3978,11 @@ fn ridge_run<S: LineSpec>(
 }
 
 fn assert_ridge(name: &str, run: &RidgeRun, faces: &[usize]) -> u16 {
+    assert_ridge_within(name, run, faces, RIDGE_TOLERANCE)
+}
+
+/// `assert_ridge` with a tolerance in levels.
+fn assert_ridge_within(name: &str, run: &RidgeRun, faces: &[usize], tolerance: u16) -> u16 {
     eprintln!(
         "ridge, {name}: largest difference {}, changed {:?}, skipped {}",
         run.difference, run.changed, run.skipped
@@ -3985,7 +3991,7 @@ fn assert_ridge(name: &str, run: &RidgeRun, faces: &[usize]) -> u16 {
         assert!(run.changed[face] > 200, "{name}: {:?}", run.changed);
     }
     assert!(
-        run.difference <= RIDGE_TOLERANCE,
+        run.difference <= tolerance,
         "{name}: the difference is {}",
         run.difference
     );
@@ -4513,8 +4519,47 @@ fn gpu_trench_matches_cpu_on_a_large_face() {
     for margin in [TrenchMargin::Accretionary, TrenchMargin::Eroding] {
         let spec = trench_spec(0.03, TrenchSide::Right, margin);
         let run = ridge_run(&start, spec, &places, false, true);
-        assert_ridge(&format!("trench, large face, {margin:?}"), &run, &[0, 2]);
+        // A texel is 4.9 km wide, and the steepest texels of the eroding
+        // wall change by 5 levels for a move of a few meters.
+        let name = format!("trench, large face, {margin:?}");
+        assert_ridge_within(&name, &run, &[0, 2], RIDGE_TOLERANCE + 1);
         assert!(run.plans > 3, "{}", run.plans);
+    }
+}
+
+/// The ground of `sea_ground` with seamounts 3,000 m high along a line
+/// north of the equator, on the incoming plate of a trench of the side
+/// `Right` east along the equator.
+fn seamount_ground(n: usize) -> Heightmap {
+    let tops: Vec<V3> = (0..9)
+        .map(|i| lonlat_to_dir(-12.0 + 2.5 * f64::from(i), 0.1 + 0.15 * f64::from(i % 3)))
+        .collect();
+    let per_m = 65535.0 / 12000.0;
+    ground(n, |d| {
+        let hill = 4500.0 * (3.0 * d[0] + 1.0).sin() * (2.0 * d[1]).cos();
+        let base = 12000.0 + hill + 3000.0 * (4.0 * d[2] + d[0]).sin();
+        let seamounts: f64 = tops
+            .iter()
+            .map(|&t| (-(angle(d, t) / 0.006).powi(2)).exp())
+            .sum();
+        (base + 3000.0 * per_m * seamounts).round() as u16
+    })
+}
+
+/// Seamounts on the incoming plate dent the inner wall, and the dent reads
+/// the ground from before the stroke.
+#[test]
+#[ignore = "gpu"]
+fn gpu_trench_over_seamounts_matches_cpu() {
+    let start = seamount_ground(512);
+    for in_steps in [false, true] {
+        let spec = trench_spec(0.05, TrenchSide::Right, TrenchMargin::Accretionary);
+        let run = ridge_run(&start, spec, &[(-12.0, 0.0), (8.0, 0.0)], in_steps, true);
+        assert_ridge(
+            &format!("trench over seamounts, in steps {in_steps}"),
+            &run,
+            &[0],
+        );
     }
 }
 

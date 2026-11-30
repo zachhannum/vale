@@ -3040,11 +3040,29 @@ fn range_level(at: RidgePoint, old: f32) -> f32 {
 
 // The numbers of `trench.rs`, with a `TRENCH_` prefix.
 const TRENCH_DEEP_WIDE_KM = 400.0;
-const TRENCH_DEEP_WIDE = 0.25;
+const TRENCH_DEEP_WIDE = 0.3;
 const TRENCH_DEEP_FINE_KM = 100.0;
 const TRENCH_DEEP_FINE = 0.12;
-const TRENCH_BEND_VARY = 0.1;
+const TRENCH_BEND_VARY = 0.25;
 const TRENCH_BEND_VARY_KM = 300.0;
+const TRENCH_BEND_FINE = 0.08;
+const TRENCH_BEND_FINE_KM = 90.0;
+const TRENCH_LINE_COARSE = 1.0;
+const TRENCH_LINE_SLOPE = 0.05;
+const TRENCH_DENT_FROM_M = 300.0;
+const TRENCH_DENT_KM_PER_M = 0.008;
+const TRENCH_DENT_MOST = 0.5;
+const TRENCH_DENT_FADE_LOW = 0.5;
+const TRENCH_DENT_FADE_HIGH = 1.5;
+const TRENCH_DENT_RISE = 0.25;
+const TRENCH_FAULT_SPACING_LOW = 0.7;
+const TRENCH_FAULT_SPACING_HIGH = 1.5;
+const TRENCH_FAULT_SPACING_VARY = 0.15;
+const TRENCH_FAULT_SPACING_VARY_KM = 250.0;
+const TRENCH_FAULT_THROW_LOW = 0.6;
+const TRENCH_FAULT_THROW_HIGH = 1.5;
+const TRENCH_FAULT_THROW_VARY = 0.35;
+const TRENCH_FAULT_THROW_VARY_KM = 120.0;
 const TRENCH_FLOOR_KM = 1.5;
 const TRENCH_FLOOR_VARY = 0.7;
 const TRENCH_FLOOR_VARY_KM = 25.0;
@@ -3053,10 +3071,10 @@ const TRENCH_AXIS_WANDER_LENGTH_KM = 45.0;
 const TRENCH_FAULT_KM = 6.0;
 const TRENCH_FAULT_TEXELS = 3.0;
 const TRENCH_FAULT_JITTER = 0.25;
-const TRENCH_FAULT_WANDER = 1.2;
+const TRENCH_FAULT_WANDER = 0.6;
 const TRENCH_FAULT_WANDER_KM = 60.0;
 const TRENCH_FAULT_LENGTH_KM = 40.0;
-const TRENCH_THROW_PART = 0.12;
+const TRENCH_THROW_PART = 0.15;
 const TRENCH_THROW_MAX_M = 500.0;
 const TRENCH_SCARP_KM = 0.8;
 const TRENCH_TILTED = 0.6;
@@ -3122,6 +3140,7 @@ const TRENCH_SCAR_LENGTH = 0.5;
 const TRENCH_SCAR_HEAD_KM = 1.0;
 const TRENCH_SCAR_HEAD_TEXELS = 1.5;
 const SALT_TRENCH_DEEP = 0x74726e63u;
+const SALT_TRENCH_LINE = 0x61786973u;
 const SALT_TRENCH_FAULT = 0x666c7473u;
 const SALT_TRENCH_PRISM = 0x7072736du;
 const SALT_TRENCH_ROUGH = 0x72676877u;
@@ -3312,9 +3331,20 @@ fn trench_noise2(x: f32, y: f32, octave: u32, seed: u32) -> f32 {
 
 // `steps2` in `trench.rs`.
 fn trench_steps2(x: f32, y: f32, octave: u32, seed: u32) -> f32 {
-    let tx = smooth_between(0.5 - TRENCH_BLOCK_EDGE, 0.5 + TRENCH_BLOCK_EDGE, x - floor(x));
-    let ty = smooth_between(0.5 - TRENCH_BLOCK_EDGE, 0.5 + TRENCH_BLOCK_EDGE, y - floor(y));
+    return trench_steps2_with(x, y, vec2<f32>(TRENCH_BLOCK_EDGE), octave, seed);
+}
+
+// `steps2_with` in `trench.rs`.
+fn trench_steps2_with(x: f32, y: f32, edge: vec2<f32>, octave: u32, seed: u32) -> f32 {
+    let tx = smooth_between(0.5 - edge.x, 0.5 + edge.x, x - floor(x));
+    let ty = smooth_between(0.5 - edge.y, 0.5 + edge.y, y - floor(y));
     return trench_lattice2(x, y, tx, ty, octave, seed);
+}
+
+// The half width of a block step on a cell of `cell` kilometers, as in
+// `TrenchPlan::blocks`.
+fn trench_block_edge(cell: f32) -> f32 {
+    return min(max(TRENCH_BLOCK_EDGE, ridge.half_texel / cell), 0.5);
 }
 
 // `TrenchPlan::section`. The depth is in `range_height`, and π/4 times the
@@ -3324,7 +3354,8 @@ fn trench_section(u_km: f32, amp: f32) -> TrenchSection {
     let field = 1.0
         + TRENCH_DEEP_WIDE * noise1(u_km / TRENCH_DEEP_WIDE_KM, 0u, 0u, seed).x
         + TRENCH_DEEP_FINE * noise1(u_km / TRENCH_DEEP_FINE_KM, 1u, 0u, seed).x;
-    let vary = 1.0 + TRENCH_BEND_VARY * noise1(u_km / TRENCH_BEND_VARY_KM, 2u, 0u, seed).x;
+    let vary = 1.0 + TRENCH_BEND_VARY * noise1(u_km / TRENCH_BEND_VARY_KM, 2u, 0u, seed).x
+        + TRENCH_BEND_FINE * noise1(u_km / TRENCH_BEND_FINE_KM, 10u, 0u, seed).x;
     return TrenchSection(ridge.range_height * field * amp, ridge.range_spacing * vary, amp);
 }
 
@@ -3333,9 +3364,18 @@ fn trench_section(u_km: f32, amp: f32) -> TrenchSection {
 fn trench_faults(u_km: f32, xp: f32, s: TrenchSection) -> f32 {
     let texel = 2.0 * ridge.half_texel;
     let seed = ridge.seed ^ SALT_TRENCH_FAULT;
-    let spacing = max(TRENCH_FAULT_KM, TRENCH_FAULT_TEXELS * texel);
+    let stroke_spacing = TRENCH_FAULT_SPACING_LOW + (TRENCH_FAULT_SPACING_HIGH
+        - TRENCH_FAULT_SPACING_LOW) * unit(hash(vec3<u32>(0u, 0u, 7u), seed));
+    let stroke_throw = TRENCH_FAULT_THROW_LOW + (TRENCH_FAULT_THROW_HIGH
+        - TRENCH_FAULT_THROW_LOW) * unit(hash(vec3<u32>(0u, 1u, 7u), seed));
+    let vary_spacing = 1.0 + TRENCH_FAULT_SPACING_VARY
+        * noise1(u_km / TRENCH_FAULT_SPACING_VARY_KM, 5u, 0u, seed).x;
+    let vary_throw = 1.0 + TRENCH_FAULT_THROW_VARY
+        * noise1(u_km / TRENCH_FAULT_THROW_VARY_KM, 6u, 0u, seed).x;
+    let spacing = max(TRENCH_FAULT_KM * stroke_spacing * vary_spacing, TRENCH_FAULT_TEXELS * texel);
     let scarp = max(TRENCH_SCARP_KM, texel);
-    let most = min(TRENCH_THROW_PART * s.depth, TRENCH_THROW_MAX_M * s.amp);
+    let most = min(TRENCH_THROW_PART * s.depth, TRENCH_THROW_MAX_M * s.amp) * stroke_throw
+        * vary_throw;
     let wander = TRENCH_FAULT_WANDER * spacing
         * noise1(u_km / TRENCH_FAULT_WANDER_KM, 3u, 0u, seed).x;
     let k = i32(floor((xp - wander) / spacing));
@@ -3454,10 +3494,17 @@ fn trench_prism(u_km: f32, yp: f32) -> f32 {
 // `TrenchPlan::roughness`.
 fn trench_roughness(u_km: f32, yp: f32) -> f32 {
     let seed = ridge.seed ^ SALT_TRENCH_ROUGH;
-    let sum = (2.0 * abs(trench_noise2(u_km / 12.0, yp / 25.0, 0u, seed)) - 1.0)
-        + 0.6 * (2.0 * abs(trench_noise2(u_km / 6.0, yp / 12.0, 1u, seed)) - 1.0)
-        + 0.36 * (2.0 * abs(trench_noise2(u_km / 3.0, yp / 6.0, 2u, seed)) - 1.0)
-        + 0.2 * (2.0 * abs(trench_noise2(u_km / 1.5, yp / 3.0, 3u, seed)) - 1.0);
+    let texel = 2.0 * ridge.half_texel;
+    let fade = vec4<f32>(
+        smooth_between(texel, 1.5 * texel, 12.0),
+        smooth_between(texel, 1.5 * texel, 6.0),
+        smooth_between(texel, 1.5 * texel, 3.0),
+        smooth_between(texel, 1.5 * texel, 1.5),
+    );
+    let sum = fade.x * (2.0 * abs(trench_noise2(u_km / 12.0, yp / 25.0, 0u, seed)) - 1.0)
+        + fade.y * 0.6 * (2.0 * abs(trench_noise2(u_km / 6.0, yp / 12.0, 1u, seed)) - 1.0)
+        + fade.z * 0.36 * (2.0 * abs(trench_noise2(u_km / 3.0, yp / 6.0, 2u, seed)) - 1.0)
+        + fade.w * 0.2 * (2.0 * abs(trench_noise2(u_km / 1.5, yp / 3.0, 3u, seed)) - 1.0);
     return sum / 2.16;
 }
 
@@ -3468,10 +3515,18 @@ fn trench_blocks(u_km: f32, yp: f32) -> f32 {
         * trench_noise2(u_km / TRENCH_BLOCK_WARP_KM, yp / TRENCH_BLOCK_WARP_KM, 4u, seed);
     let dy = TRENCH_BLOCK_WARP
         * trench_noise2(u_km / TRENCH_BLOCK_WARP_KM, yp / TRENCH_BLOCK_WARP_KM, 5u, seed);
-    let sum = trench_steps2(u_km / TRENCH_BLOCK_WIDE_ALONG_KM + du,
-            yp / TRENCH_BLOCK_WIDE_ACROSS_KM + dy, 0u, seed)
-        + TRENCH_BLOCK_FINE * trench_steps2(u_km / TRENCH_BLOCK_FINE_ALONG_KM + du,
-            yp / TRENCH_BLOCK_FINE_ACROSS_KM + dy, 1u, seed);
+    let wide = vec2<f32>(
+        trench_block_edge(TRENCH_BLOCK_WIDE_ALONG_KM),
+        trench_block_edge(TRENCH_BLOCK_WIDE_ACROSS_KM),
+    );
+    let fine = vec2<f32>(
+        trench_block_edge(TRENCH_BLOCK_FINE_ALONG_KM),
+        trench_block_edge(TRENCH_BLOCK_FINE_ACROSS_KM),
+    );
+    let sum = trench_steps2_with(u_km / TRENCH_BLOCK_WIDE_ALONG_KM + du,
+            yp / TRENCH_BLOCK_WIDE_ACROSS_KM + dy, wide, 0u, seed)
+        + TRENCH_BLOCK_FINE * trench_steps2_with(u_km / TRENCH_BLOCK_FINE_ALONG_KM + du,
+            yp / TRENCH_BLOCK_FINE_ACROSS_KM + dy, fine, 1u, seed);
     return sum / (1.0 + TRENCH_BLOCK_FINE);
 }
 
@@ -3502,6 +3557,61 @@ fn trench_scars(u_km: f32, yp: f32, wall: f32, s: TrenchSection) -> f32 {
         deepest = max(deepest, depth * lateral * below * down);
     }
     return deepest;
+}
+
+// `TrenchPlan::dent`: the distance from the edge of the axis floor with the
+// dent, and the rise of the wall above the dent.
+fn trench_dent(u_km: f32, yp: f32, s: TrenchSection, relief: f32) -> vec2<f32> {
+    if relief <= 0.0 {
+        return vec2<f32>(yp, 0.0);
+    }
+    let wall = trench_wall(u_km, s);
+    let reach = TRENCH_DENT_FADE_HIGH * wall;
+    if yp >= reach {
+        return vec2<f32>(yp, 0.0);
+    }
+    let shift = min(TRENCH_DENT_KM_PER_M * relief, TRENCH_DENT_MOST * wall) * s.amp;
+    let fade = 1.0 - smooth_between(TRENCH_DENT_FADE_LOW * wall, reach, yp);
+    let t = yp / reach;
+    let bump = 4.0 * t * (1.0 - t);
+    return vec2<f32>(max(yp - shift * fade, 0.0), TRENCH_DENT_RISE * relief * s.amp * bump * bump);
+}
+
+// The level from before the stroke at a direction, from the 4 texels around
+// it on its face. The texels at the face edge continue. The steps are those
+// of `Heightmap::level_before_between`.
+fn start_level_between(d: vec3<f32>) -> f32 {
+    let place = place_of(d);
+    let whole = floor(place.yz);
+    let last = vec2<i32>(group.size - 1);
+    var levels = array<f32, 4>();
+    for (var i = 0; i < 4; i++) {
+        let p = vec2<i32>(whole) + vec2<i32>(i & 1, i >> 1u);
+        levels[i] = f32(tile_level_of(i32(place.x), clamp(p, vec2<i32>(0), last), tiles.levels));
+    }
+    return blend(levels, place.yz - whole);
+}
+
+// `TrenchPlan::dent_places` and `TrenchPlan::relief_m`: the relief of the
+// incoming plate that dents the inner wall at the direction `p`, with the
+// move `bend` of the axis. The bend distance is `s.bend`.
+fn trench_relief(p: vec3<f32>, point: RidgePoint, bend: f32, s: TrenchSection) -> f32 {
+    let n = ridge.segments[point.segment].n;
+    let flat = normalize(p - n * dot(p, n));
+    let r_km = ridge.radius * ridge.world_km;
+    var parts = array<f32, 6>(0.0, 0.2, 0.4, 0.6, 1.2, 1.6);
+    var near = -1e30;
+    var low = 1e30;
+    for (var i = 0; i < 6; i++) {
+        let d = min(parts[i] * s.bend, r_km);
+        let across = ridge.range_tilt * d / ridge.world_km - bend;
+        let level = start_level_between(flat * cos(across) + n * sin(across));
+        if i < 4 {
+            near = max(near, level);
+        }
+        low = min(low, level);
+    }
+    return max((near - low) / levels_per_m() - TRENCH_DENT_FROM_M, 0.0);
 }
 
 // `TrenchPlan::overriding`.
@@ -4049,7 +4159,7 @@ fn trench_back_arc(u_km: f32, y: f32, amp: f32) -> TrenchBackArc {
 // stroke. The steps are those of `TrenchPlan::level`, without the limits.
 // The side of the incoming plate is in `range_tilt`: 1 on the right of the
 // line, -1 on the left.
-fn trench_level(at: RidgePoint, old: f32) -> f32 {
+fn trench_level(at: RidgePoint, p: vec3<f32>, old: f32) -> f32 {
     let r = ridge.radius;
     let km = ridge.world_km;
     let window = 1.0 - smooth_between(r, RIDGE_REACH * r, sqrt(at.across * at.across + at.past2));
@@ -4067,14 +4177,32 @@ fn trench_level(at: RidgePoint, old: f32) -> f32 {
     let land = old >= group.elevation.z;
     var level = old;
     if !land {
+        // The move of the axis across the line, as `TrenchPlan::axis_bend`.
+        let hold = 1.0 - smooth_between(r, RIDGE_REACH * r, sqrt(at.across * at.across + at.past2));
+        let bend = hold * line_bend(
+            p,
+            ridge.seed ^ SALT_TRENCH_LINE,
+            TRENCH_LINE_COARSE * r,
+            ridge.texel,
+            TRENCH_LINE_COARSE * r,
+            TRENCH_LINE_SLOPE,
+            0.0,
+        ).x;
+        let bent = x + ridge.range_tilt * bend * km;
         let s = trench_section(u_km, amp);
         let floor_at = trench_floor(u_km);
         var change = 0.0;
-        if x >= floor_at.x {
-            let xp = max(x - floor_at.x - floor_at.y, 0.0);
+        if bent >= floor_at.x {
+            let xp = max(bent - floor_at.x - floor_at.y, 0.0);
             change = s.depth * trench_caldwell(xp / s.bend - 1.0) + trench_faults(u_km, xp, s);
         } else {
-            change = trench_overriding(u_km, max(floor_at.x - x - floor_at.z, 0.0), s);
+            let raw = floor_at.x - bent - floor_at.z;
+            var relief = 0.0;
+            if raw > 0.0 && raw < TRENCH_DENT_FADE_HIGH * trench_wall(u_km, s) {
+                relief = trench_relief(p, at, bend, s);
+            }
+            let dent = trench_dent(u_km, max(raw, 0.0), s, relief);
+            change = trench_overriding(u_km, dent.x, s) + dent.y;
         }
         level += change * per_m;
     }
@@ -4854,9 +4982,10 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
         return vec4<u32>(u32(value), 0u, 0u, 0u);
     }
     if group.mode == TRENCH {
-        let point = ridge_place(normalize(texel_dir(group.face, at)));
+        let p = normalize(texel_dir(group.face, at));
+        let point = ridge_place(p);
         if point.on {
-            value = limited(value, trench_level(point, value));
+            value = limited(value, trench_level(point, p, value));
         }
         return vec4<u32>(u32(value), 0u, 0u, 0u);
     }

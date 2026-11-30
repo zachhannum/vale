@@ -2872,6 +2872,7 @@ mod tests {
 
     fn at(u: f64, across: f64) -> LinePoint {
         LinePoint {
+            n: [0.0, 0.0, 1.0],
             u,
             across,
             past: 0.0,
@@ -3015,6 +3016,7 @@ mod tests {
         for across in [0.0, 0.01, 0.03, 0.08] {
             let rise = |flow: f64| {
                 let point = LinePoint {
+                    n: [0.0, 0.0, 1.0],
                     flow,
                     ..at(u, across)
                 };
@@ -4053,6 +4055,7 @@ mod tests {
                 let u = middle(&plan, k);
                 let near = |end: f64, across: f64, noise: RidgeNoise| {
                     let point = LinePoint {
+                        n: [0.0, 0.0, 1.0],
                         end,
                         ..at(u, across)
                     };
@@ -4063,6 +4066,7 @@ mod tests {
                     assert_eq!(near(0.0, across, calm()), ground);
                     assert_eq!(near(0.0, across, wild()), ground);
                     let crack = LinePoint {
+                        n: [0.0, 0.0, 1.0],
                         end: 0.0,
                         ..at(boundary(&plan, k), across)
                     };

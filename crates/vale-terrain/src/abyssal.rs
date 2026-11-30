@@ -466,6 +466,7 @@ mod tests {
         let (none, one, two) = (plan(0.0), plan(1.0), plan(2.0));
         for i in 0..50 {
             let at = LinePoint {
+                n: [0.0, 0.0, 1.0],
                 u: 0.0003 * f64::from(i),
                 across: 0.01,
                 past: 0.0,
@@ -492,6 +493,7 @@ mod tests {
 
     fn line_point(u: f64, across: f64) -> LinePoint {
         LinePoint {
+            n: [0.0, 0.0, 1.0],
             u,
             across,
             past: 0.0,

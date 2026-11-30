@@ -34,8 +34,9 @@ use crate::heightmap::{Limits, hash};
 use crate::line::{
     LinePlace, LinePlan, LinePoint, REACH, StrokeLine, TAPER, bump, noise1, smoothstep, unit,
 };
+use crate::line_field::LineField;
 use crate::margin::{circle_window, smooth_min};
-use crate::math::{V3, add, cross, scale};
+use crate::math::{V3, add, cross, dot, normalize, scale};
 use crate::ridge::{Faulting, RidgePlan};
 use crate::seamount::{GRAVITY, MANTLE, POISSON, WATER, YOUNG, elastic_km, gdh1_depth};
 
@@ -49,12 +50,38 @@ const TOP_M: f64 = -0.5;
 
 /// The wavelengths in kilometers and the parts of the depth of the two
 /// octaves of the field of the depth along the axis.
-const DEEPS: [(f64, f64); 2] = [(400.0, 0.25), (100.0, 0.12)];
+const DEEPS: [(f64, f64); 2] = [(400.0, 0.3), (100.0, 0.12)];
 
-/// The flexural parameter changes along the axis by this part, with this
-/// wavelength in kilometers.
-const BEND_VARY: f64 = 0.1;
+/// The flexural parameter, and with it the width of the trench, changes
+/// along the axis by this part, with this wavelength in kilometers. A
+/// shorter octave adds `BEND_FINE` of it.
+const BEND_VARY: f64 = 0.25;
 const BEND_VARY_KM: f64 = 300.0;
+const BEND_FINE: (f64, f64) = (0.08, 90.0);
+
+/// The line field that bends the axis: the size of its largest octave in
+/// brush radii, and the amplitude of each octave over its size.
+const LINE_COARSE: f64 = 1.0;
+const LINE_SLOPE: f64 = 0.05;
+
+/// Relief on the incoming plate dents the inner wall where it meets the
+/// trench. The relief is the highest ground at the places `DENT_NEAR` over
+/// the lowest ground at the places `DENT_NEAR` and `DENT_FAR`, less
+/// `DENT_FROM_M`. Each place is a part of the bend distance from the axis,
+/// and no farther than the brush radius.
+const DENT_NEAR: [f64; 4] = [0.0, 0.2, 0.4, 0.6];
+const DENT_FAR: [f64; 2] = [1.2, 1.6];
+pub(crate) const DENT_PLACES: usize = 6;
+const DENT_FROM_M: f64 = 300.0;
+
+/// The foot of the inner wall moves back by this number of kilometers for
+/// each meter of relief, by at most `DENT_MOST` of the wall width. The
+/// move fades out up the wall between the two parts of the wall width of
+/// `DENT_FADE`, and the wall there rises by `DENT_RISE` of the relief.
+const DENT_KM_PER_M: f64 = 0.008;
+const DENT_MOST: f64 = 0.5;
+const DENT_FADE: (f64, f64) = (0.5, 1.5);
+const DENT_RISE: f64 = 0.25;
 
 /// The mean of half of the width of the flat floor of the axis, in
 /// kilometers, past half of a texel. Each half changes along the axis by
@@ -79,7 +106,7 @@ const FAULT_JITTER: f64 = 0.25;
 
 /// The faults move across the axis by up to this number of spacings, with
 /// this wavelength along it in kilometers.
-const FAULT_WANDER: f64 = 1.2;
+const FAULT_WANDER: f64 = 0.6;
 const FAULT_WANDER_KM: f64 = 60.0;
 
 /// The length in kilometers of the cells of the fade of a fault along the
@@ -88,8 +115,16 @@ const FAULT_LENGTH_KM: f64 = 40.0;
 
 /// The throw of the faults near the axis: a part of the depth, and at most
 /// this number of meters.
-const THROW_PART: f64 = 0.12;
+const THROW_PART: f64 = 0.15;
 const THROW_MAX_M: f64 = 500.0;
+
+/// Each stroke has a seeded spacing and throw of the faults, from the first
+/// to the second part of `FAULT_KM` and of the throw. Along the axis, each
+/// changes by up to a part of it, with a wavelength in kilometers.
+const FAULT_SPACING: (f64, f64) = (0.7, 1.5);
+const FAULT_SPACING_VARY: (f64, f64) = (0.15, 250.0);
+const FAULT_THROW: (f64, f64) = (0.6, 1.5);
+const FAULT_THROW_VARY: (f64, f64) = (0.35, 120.0);
 
 /// The width of a scarp, in kilometers and at least one texel.
 const SCARP_KM: f64 = 0.8;
@@ -570,6 +605,7 @@ const SALT_ARC_ROUGH: u32 = 0x6172_6372;
 const SALT_BACK_WARP: u32 = 0x6277_7270;
 const SALT_FAR: u32 = 0x6661_7273;
 const SALT_SWELL: u32 = 0x7377_6c6c;
+const SALT_LINE: u32 = 0x6178_6973;
 
 /// The channels of the hashes and the noise.
 const DEEP_WIDE: u32 = 0;
@@ -581,6 +617,10 @@ const FLOOR_IN: u32 = 5;
 const FLOOR_OVER: u32 = 6;
 const AXIS_WANDER: u32 = 7;
 const WALL_EDGE_CHANNEL: u32 = 8;
+const BEND_FINE_CHANNEL: u32 = 10;
+const SPACING_VARY: u32 = 5;
+const THROW_VARY: u32 = 6;
+const STROKE: u32 = 7;
 const BOW: u32 = 5;
 const SWELL: u32 = 6;
 const WARP: u32 = 4;
@@ -880,7 +920,9 @@ impl TrenchPlan {
         let field = 1.0
             + DEEPS[0].1 * noise1(u_km / DEEPS[0].0, DEEP_WIDE, 0, seed).0
             + DEEPS[1].1 * noise1(u_km / DEEPS[1].0, DEEP_FINE, 0, seed).0;
-        let vary = 1.0 + BEND_VARY * noise1(u_km / BEND_VARY_KM, BEND, 0, seed).0;
+        let vary = 1.0
+            + BEND_VARY * noise1(u_km / BEND_VARY_KM, BEND, 0, seed).0
+            + BEND_FINE.0 * noise1(u_km / BEND_FINE.1, BEND_FINE_CHANNEL, 0, seed).0;
         Section {
             depth: self.trench.depth_m * field * amp,
             bend: FRAC_PI_4 * self.alpha_km() * vary,
@@ -891,15 +933,105 @@ impl TrenchPlan {
     /// The change of the level in meters at a distance `x` in kilometers
     /// from the axis toward the incoming plate, at a distance along the line
     /// in kilometers. A distance below zero is on the overriding plate.
-    pub(crate) fn profile(&self, u_km: f64, x: f64, s: Section) -> f64 {
+    /// `relief_m` is the relief of the incoming plate that dents the inner
+    /// wall there.
+    pub(crate) fn profile(&self, u_km: f64, x: f64, s: Section, relief_m: f64) -> f64 {
         let floor = self.floor(u_km);
         if x >= floor.middle {
             let xp = (x - floor.middle - floor.incoming).max(0.0);
             s.depth * caldwell(xp / s.bend - 1.0) + self.faults(u_km, xp, s)
         } else {
             let yp = (floor.middle - x - floor.overriding).max(0.0);
-            self.overriding(u_km, yp, s)
+            let (dented, rise) = self.dent(u_km, yp, s, relief_m);
+            self.overriding(u_km, dented, s) + rise
         }
+    }
+
+    /// The distance from the edge of the axis floor with the dent of the
+    /// relief `relief_m`, and the rise of the wall above the dent in meters,
+    /// at a distance `yp` in kilometers from the edge of the axis floor.
+    pub(crate) fn dent(&self, u_km: f64, yp: f64, s: Section, relief_m: f64) -> (f64, f64) {
+        if relief_m <= 0.0 {
+            return (yp, 0.0);
+        }
+        let wall = self.wall_km(u_km, s);
+        let reach = DENT_FADE.1 * wall;
+        if yp >= reach {
+            return (yp, 0.0);
+        }
+        let shift = (DENT_KM_PER_M * relief_m).min(DENT_MOST * wall) * s.amp;
+        let fade = 1.0 - smoothstep(DENT_FADE.0 * wall, reach, yp);
+        let t = yp / reach;
+        let bump = 4.0 * t * (1.0 - t);
+        (
+            (yp - shift * fade).max(0.0),
+            DENT_RISE * relief_m * s.amp * bump * bump,
+        )
+    }
+
+    /// The field that bends the axis.
+    pub(crate) fn line_field(&self) -> LineField {
+        let r = self.trench.radius;
+        LineField {
+            seed: self.seed(SALT_LINE),
+            coarse: LINE_COARSE * r,
+            texel: FRAC_PI_2 / self.line.face_size as f64,
+            along_fine: LINE_COARSE * r,
+            slope: LINE_SLOPE,
+            along_slope: 0.0,
+        }
+    }
+
+    /// The move of the axis across the line at a unit direction `p`, in
+    /// radians. It fades out toward the reach of the brush.
+    pub(crate) fn axis_bend(&self, p: V3, at: LinePoint) -> f64 {
+        let r = self.trench.radius;
+        let hold = 1.0 - smoothstep(r, REACH * r, at.across.hypot(at.past));
+        hold * self.line_field().bend(p)[0]
+    }
+
+    /// The places on the incoming plate whose ground sets the dent of the
+    /// inner wall at a texel at `p`, with the level `start` from before the
+    /// stroke and the move `bend` of the axis. None where no dent can reach
+    /// the texel.
+    pub(crate) fn dent_places(
+        &self,
+        start: u16,
+        p: V3,
+        at: LinePoint,
+        bend: f64,
+    ) -> Option<[V3; DENT_PLACES]> {
+        let (u_km, x, amp) = self.place_km(at)?;
+        if f64::from(start) >= self.sea_levels().0 {
+            return None;
+        }
+        let km = self.trench.world_km;
+        let s = self.section(u_km, amp);
+        let floor = self.floor(u_km);
+        let yp = floor.middle - (x + self.toward() * bend * km) - floor.overriding;
+        if yp <= 0.0 || yp >= DENT_FADE.1 * self.wall_km(u_km, s) {
+            return None;
+        }
+        let side = scale(at.n, dot(p, at.n));
+        let flat = normalize([p[0] - side[0], p[1] - side[1], p[2] - side[2]]);
+        let r_km = self.trench.radius * km;
+        let mut parts = DENT_NEAR.into_iter().chain(DENT_FAR);
+        Some(std::array::from_fn(|_| {
+            let d = (parts.next().unwrap_or(0.0) * s.bend).min(r_km);
+            let across = self.toward() * d / km - bend;
+            add(scale(flat, across.cos()), scale(at.n, across.sin()))
+        }))
+    }
+
+    /// The relief in meters that dents the inner wall, from the levels at
+    /// the places of `dent_places`.
+    pub(crate) fn relief_m(&self, levels: [f64; DENT_PLACES]) -> f64 {
+        let near = levels[..DENT_NEAR.len()]
+            .iter()
+            .copied()
+            .fold(f64::MIN, f64::max);
+        let low = levels.iter().copied().fold(f64::MAX, f64::min);
+        ((near - low) * self.elevation.meters_per_level() - DENT_FROM_M).max(0.0)
     }
 
     /// The flat floor of the axis at a distance along the line in
@@ -923,9 +1055,19 @@ impl TrenchPlan {
     pub(crate) fn faults(&self, u_km: f64, xp: f64, s: Section) -> f64 {
         let texel = self.texel_km();
         let seed = self.seed(SALT_FAULT);
-        let spacing = FAULT_KM.max(FAULT_TEXELS * texel);
+        let stroke = |channel: u32, range: (f64, f64)| {
+            range.0 + (range.1 - range.0) * unit(hash(0, channel, STROKE, seed))
+        };
+        let vary = |channel: u32, (part, length): (f64, f64)| {
+            1.0 + part * noise1(u_km / length, channel, 0, seed).0
+        };
+        let spacing =
+            (FAULT_KM * stroke(0, FAULT_SPACING) * vary(SPACING_VARY, FAULT_SPACING_VARY))
+                .max(FAULT_TEXELS * texel);
         let scarp = SCARP_KM.max(texel);
-        let most = (THROW_PART * s.depth).min(THROW_MAX_M * s.amp);
+        let most = (THROW_PART * s.depth).min(THROW_MAX_M * s.amp)
+            * stroke(1, FAULT_THROW)
+            * vary(THROW_VARY, FAULT_THROW_VARY);
         let wander = FAULT_WANDER * spacing * noise1(u_km / FAULT_WANDER_KM, WANDER, 0, seed).0;
         let place = |j: i32| {
             let jitter = FAULT_JITTER * (2.0 * unit(hash(j as u32, PLACE, 0, seed)) - 1.0);
@@ -1030,9 +1172,12 @@ impl TrenchPlan {
                 )
         };
         let (du, dy) = (warp(0), warp(1));
+        // A step is at least half of a texel wide.
+        let edge = |cell: f64| BLOCK_EDGE.max(0.5 * self.texel_km() / cell).min(0.5);
         let (mut sum, mut total) = (0.0, 0.0);
         for (i, [along, across, weight]) in BLOCK_OCTAVES.into_iter().enumerate() {
-            let n = steps2(u_km / along + du, yp / across + dy, i as u32, seed);
+            let (x, y) = (u_km / along + du, yp / across + dy);
+            let n = steps2_with(x, y, [edge(along), edge(across)], i as u32, seed);
             sum += weight * n;
             total += weight;
         }
@@ -1093,10 +1238,13 @@ impl TrenchPlan {
     /// The roughness of the inner wall, from -1 to 1.
     pub(crate) fn roughness(&self, u_km: f64, yp: f64) -> f64 {
         let seed = self.seed(SALT_ROUGH);
+        let texel = self.texel_km();
         let (mut sum, mut total) = (0.0, 0.0);
         for (i, [along, across, weight]) in ROUGH_OCTAVES.into_iter().enumerate() {
+            // An octave of less than 1.5 texels fades out.
+            let fade = smoothstep(texel, 1.5 * texel, along);
             let n = noise2(u_km / along, yp / across, i as u32, seed);
-            sum += weight * (2.0 * n.abs() - 1.0);
+            sum += fade * weight * (2.0 * n.abs() - 1.0);
             total += weight;
         }
         sum / total
@@ -1152,7 +1300,7 @@ impl TrenchPlan {
         let Some((u_km, x, amp)) = self.place_km(at) else {
             return 0.0;
         };
-        self.profile(u_km, x, self.section(u_km, amp))
+        self.profile(u_km, x, self.section(u_km, amp), 0.0)
     }
 
     /// The distance from the axis to the volcanic front, in kilometers, at a
@@ -1624,8 +1772,10 @@ impl TrenchPlan {
     /// the sea does not rise above `TOP_M` with it or with the back-arc
     /// basin. The basin opens land too. The arc and the far side of the
     /// basin rise on land and above the sea, but the old volcanoes of a
-    /// remnant arc stop at their flat tops.
-    pub(crate) fn level(&self, start: u16, at: LinePoint) -> u16 {
+    /// remnant arc stop at their flat tops. `bend` is the move of the axis
+    /// across the line in radians, and `relief_m` is the relief of the
+    /// incoming plate that dents the inner wall.
+    pub(crate) fn level(&self, start: u16, at: LinePoint, bend: f64, relief_m: f64) -> u16 {
         let old = f64::from(start);
         let Some((u_km, x, amp)) = self.place_km(at) else {
             return start;
@@ -1635,7 +1785,8 @@ impl TrenchPlan {
         let land = old >= sea;
         let mut level = old;
         if !land {
-            level += self.profile(u_km, x, self.section(u_km, amp)) * per_m;
+            let bent = x + self.toward() * bend * self.trench.world_km;
+            level += self.profile(u_km, bent, self.section(u_km, amp), relief_m) * per_m;
         }
         let back = self.back_arc(u_km, -x, amp);
         let mut rise = self.arc_m(u_km, -x, amp);
@@ -1763,7 +1914,7 @@ pub fn erode_trench(erosion: &mut Erosion, line: &TrenchLine, amount: f64) -> Er
         ..limits
     });
     erosion.lift_cells(&brushes, |_, dir, now| match plan.line.place(dir) {
-        LinePlace::On(at) => Some(plan.level(now, at)),
+        LinePlace::On(at) => Some(plan.level(now, at, plan.axis_bend(dir, at), 0.0)),
         _ => None,
     });
     let lifted = erosion.levels().to_vec();
@@ -1794,9 +1945,15 @@ pub(crate) fn noise2(x: f64, y: f64, octave: u32, seed: u32) -> f64 {
 /// Value noise of two numbers as `noise2`, but flat near each lattice
 /// point, with a step of a width of `2 BLOCK_EDGE` halfway between two.
 pub(crate) fn steps2(x: f64, y: f64, octave: u32, seed: u32) -> f64 {
+    steps2_with(x, y, [BLOCK_EDGE; 2], octave, seed)
+}
+
+/// `steps2` with a step of a width of `2 edge[0]` along `x` and of `2
+/// edge[1]` along `y`.
+fn steps2_with(x: f64, y: f64, edge: [f64; 2], octave: u32, seed: u32) -> f64 {
     let (sx, sy) = (x - x.floor(), y - y.floor());
-    let fade = |t: f64| smoothstep(0.5 - BLOCK_EDGE, 0.5 + BLOCK_EDGE, t);
-    lattice2(x, y, fade(sx), fade(sy), octave, seed)
+    let fade = |t: f64, e: f64| smoothstep(0.5 - e, 0.5 + e, t);
+    lattice2(x, y, fade(sx, edge[0]), fade(sy, edge[1]), octave, seed)
 }
 
 /// The values of the lattice points of the cell of `x` and `y`, joined
@@ -1873,6 +2030,7 @@ mod tests {
     fn at(plan: &TrenchPlan, u_km: f64, x: f64) -> LinePoint {
         let km = plan.trench.world_km;
         LinePoint {
+            n: [0.0, 0.0, 1.0],
             u: u_km / km,
             across: x / km * plan.toward(),
             past: 0.0,
@@ -2112,7 +2270,10 @@ mod tests {
             .windows(2)
             .filter(|w| (w[1] - w[0]).abs() > 10.0)
             .count();
-        assert!(jumps < steps / 2, "{jumps} steep steps along the axis");
+        assert!(
+            jumps < steps / 2,
+            "{jumps} steep steps along the axis, {steps} across"
+        );
         let (low, high) = along
             .iter()
             .fold((f64::MAX, f64::MIN), |(l, h), &v| (l.min(v), h.max(v)));
@@ -2225,10 +2386,11 @@ mod tests {
     fn wall_roughness(plan: &TrenchPlan) -> f64 {
         let (mut sum, mut count) = (0.0, 0.0);
         for i in 0..10 {
-            let s = plan.section(1000.0, 1.0);
-            let y = plan.wall_km(1000.0, s) * (0.1 + 0.08 * f64::from(i));
             for k in 0..600 {
                 let u = 700.0 + f64::from(k);
+                // The place keeps its part of the wall, which changes in
+                // width along the axis.
+                let y = plan.wall_km(u, plan.section(u, 1.0)) * (0.1 + 0.08 * f64::from(i));
                 let f = |u: f64| plan.change_m(at(plan, u, -y));
                 let d = f(u + 1.5) - 2.0 * f(u) + f(u - 1.5);
                 (sum, count) = (sum + d * d, count + 1.0);
@@ -2328,6 +2490,217 @@ mod tests {
         let mut c = Heightmap::new(n, floor);
         lay(&mut c, &other);
         assert_ne!(levels(&a), levels(&c));
+    }
+
+    /// The latitude in kilometers of the deepest texel of each column of
+    /// face 0 between longitudes -6 and 6, for a stroke east along the
+    /// equator on a floor at -3,000 m.
+    fn axis_rows(seed: u32) -> Vec<f64> {
+        let n = 2048;
+        let line = straight(
+            Trench {
+                seed,
+                ..spec(TrenchMargin::Accretionary)
+            },
+            n,
+            -10.0,
+            10.0,
+        );
+        let mut map = Heightmap::new(n, meters_to_level(-3000.0));
+        lay(&mut map, &line);
+        let texel_km = FRAC_PI_2 / n as f64 * EARTH_KM;
+        let (first, last) = ((0.5 - 6.0 / 90.0) * n as f64, (0.5 + 6.0 / 90.0) * n as f64);
+        (first as usize..last as usize)
+            .map(|x| {
+                let deepest = (n / 2 - 40..n / 2 + 40)
+                    .min_by_key(|&y| map.get(0, x as i64, y as i64))
+                    .unwrap();
+                (deepest as f64 - n as f64 / 2.0) * texel_km
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_axis_bends_at_several_scales() {
+        let rows = axis_rows(11);
+        let (low, high) = rows
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(l, h), &v| (l.min(v), h.max(v)));
+        assert!(high - low > 12.0, "the axis moves {} km", high - low);
+        // The axis turns back and forth along the line, in long bends and
+        // short ones.
+        let smooth = |k: usize| -> Vec<f64> {
+            rows.windows(k)
+                .map(|w| w.iter().sum::<f64>() / k as f64)
+                .collect()
+        };
+        let turns = |v: &[f64]| {
+            let slopes: Vec<f64> = v
+                .windows(2)
+                .map(|w| w[1] - w[0])
+                .filter(|d| *d != 0.0)
+                .collect();
+            slopes.windows(2).filter(|w| w[0] * w[1] < 0.0).count()
+        };
+        let (long, short) = (turns(&smooth(60)), turns(&rows));
+        assert!(long >= 2, "{long} long bends");
+        assert!(short > 3 * long, "{short} short bends, {long} long bends");
+        assert_ne!(rows, axis_rows(12));
+    }
+
+    #[test]
+    fn the_depth_and_the_width_change_along_the_axis_with_the_seed() {
+        let spread = |seed: u32| {
+            let plan = straight(
+                Trench {
+                    seed,
+                    ..spec(TrenchMargin::Accretionary)
+                },
+                10752,
+                -20.0,
+                20.0,
+            )
+            .plan(0);
+            let sections: Vec<Section> = (0..400)
+                .map(|k| plan.section(10.0 * f64::from(k), 1.0))
+                .collect();
+            let range = |f: &dyn Fn(&Section) -> f64| {
+                let (l, h) = sections
+                    .iter()
+                    .fold((f64::MAX, f64::MIN), |(l, h), s| (l.min(f(s)), h.max(f(s))));
+                h / l
+            };
+            let widths: Vec<f64> = sections.iter().map(|s| s.bend).collect();
+            (range(&|s| s.depth), range(&|s| s.bend), widths)
+        };
+        let (depth, width, a) = spread(11);
+        assert!(depth > 1.4, "the depth changes by a factor of {depth}");
+        assert!(width > 1.3, "the width changes by a factor of {width}");
+        let (_, _, b) = spread(12);
+        let apart = a
+            .iter()
+            .zip(&b)
+            .map(|(a, b)| (a - b).abs() / a)
+            .sum::<f64>()
+            / a.len() as f64;
+        assert!(apart > 0.05, "the widths differ by {apart} of the width");
+    }
+
+    /// The number of fault scarps for each 100 km across the outer slope,
+    /// and the RMS of the fault relief, at a distance along the line.
+    fn fault_pattern(plan: &TrenchPlan, u_km: f64) -> (f64, f64) {
+        let s = plan.section(u_km, 1.0);
+        let (from, to) = (0.1 * s.bend, 1.2 * s.bend);
+        let mut scarps = 0;
+        let (mut sum, mut count) = (0.0, 0.0);
+        // Faults die out along the axis, so the pattern takes several
+        // places along it.
+        for k in 0..20 {
+            let u = u_km + 3.0 * f64::from(k);
+            let relief: Vec<f64> = (0..((to - from) / 0.1) as usize)
+                .map(|i| plan.faults(u, from + 0.1 * i as f64, s))
+                .collect();
+            let steps = relief.windows(2).map(|w| (w[1] - w[0]).abs());
+            // A scarp is a run of steep steps.
+            let mut steep = false;
+            for d in steps {
+                if d > 2.0 && !steep {
+                    scarps += 1;
+                }
+                steep = d > 2.0;
+            }
+            for r in relief {
+                (sum, count) = (sum + r * r, count + 1.0);
+            }
+        }
+        (
+            100.0 * f64::from(scarps) / (20.0 * (to - from)),
+            (sum / count).sqrt(),
+        )
+    }
+
+    #[test]
+    fn the_fault_spacing_and_throw_are_seeded_and_change_along_the_axis() {
+        let of = |seed: u32| {
+            straight(
+                Trench {
+                    seed,
+                    ..spec(TrenchMargin::Accretionary)
+                },
+                10752,
+                -20.0,
+                20.0,
+            )
+            .plan(0)
+        };
+        let patterns: Vec<(f64, f64)> = (0..6)
+            .map(|seed| fault_pattern(&of(seed), 1000.0))
+            .collect();
+        let spread = |f: &dyn Fn(&(f64, f64)) -> f64| {
+            let (l, h) = patterns
+                .iter()
+                .fold((f64::MAX, f64::MIN), |(l, h), p| (l.min(f(p)), h.max(f(p))));
+            h / l
+        };
+        assert!(spread(&|p| p.0) > 1.3, "{patterns:?}");
+        assert!(spread(&|p| p.1) > 1.3, "{patterns:?}");
+        // Along one stroke, the throw changes.
+        let plan = of(3);
+        let along: Vec<f64> = (0..8)
+            .map(|k| fault_pattern(&plan, 200.0 + 400.0 * f64::from(k)).1)
+            .collect();
+        let (l, h) = along
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(l, h), &v| (l.min(v), h.max(v)));
+        assert!(h > 1.3 * l, "{along:?}");
+    }
+
+    #[test]
+    fn a_seamount_at_the_axis_dents_the_inner_wall() {
+        let n = 2048;
+        let floor = meters_to_level(-3000.0);
+        let line = straight(spec(TrenchMargin::Accretionary), n, -10.0, 10.0);
+        let plan = line.plan(0);
+        let mut flat = Heightmap::new(n, floor);
+        let mut mount = Heightmap::new(n, floor);
+        // A cone 2,500 m high and 28 km in radius on the incoming plate, 30
+        // km from the line.
+        let center = lonlat_to_dir(0.0, -(30.0 / EARTH_KM).to_degrees());
+        for y in 0..n {
+            for x in 0..n {
+                let d = crate::math::angle(mount.texel_dir(0, x, y), center) * EARTH_KM;
+                if d < 28.0 {
+                    let height = 2500.0 * (1.0 - d / 28.0) * LEVELS_PER_M;
+                    mount.set(0, x, y, floor + height as u16);
+                }
+            }
+        }
+        lay(&mut flat, &line);
+        lay(&mut mount, &line);
+        let texel_km = FRAC_PI_2 / n as f64 * EARTH_KM;
+        let wall = plan.wall_km(0.0, plan.section(0.0, 1.0));
+        // The mean level of a band of the inner wall on the overriding
+        // plate, at a longitude in degrees, from one texel to 0.6 of the
+        // wall past the axis.
+        let band = |map: &Heightmap, lon: f64| {
+            let x = ((0.5 + lon / 90.0) * n as f64) as i64;
+            // The axis bends, so the band starts at the deepest row of the
+            // trench on flat ground.
+            let axis = (n as i64 / 2 - 40..n as i64 / 2 + 40)
+                .min_by_key(|&y| flat.get(0, x, y))
+                .unwrap();
+            let rows = 1..(0.6 * wall / texel_km).ceil() as i64;
+            let count = rows.end - rows.start;
+            let sum: f64 = rows
+                .map(|r| Elevation::default().meters(map.get(0, x, axis + r)))
+                .sum();
+            sum / count as f64
+        };
+        // At the seamount, the wall moves back, so the band is deeper.
+        let dent = band(&flat, 0.0) - band(&mount, 0.0);
+        assert!(dent > 150.0, "the band is {dent} m deeper at the seamount");
+        // Far along the axis, the wall does not change.
+        assert_eq!(band(&flat, 4.0), band(&mount, 4.0));
     }
 
     fn arc_spec(back_arc: bool) -> Trench {
@@ -2594,7 +2967,7 @@ mod tests {
     /// axis, on ground at `ground_m`.
     fn after(plan: &TrenchPlan, u_km: f64, y: f64, ground_m: f64) -> f64 {
         let start = meters_to_level(ground_m);
-        Elevation::default().meters(plan.level(start, at(plan, u_km, -y)))
+        Elevation::default().meters(plan.level(start, at(plan, u_km, -y), 0.0, 0.0))
     }
 
     /// The mean of `f` over 200 places along the line, `y` kilometers past
