@@ -9,7 +9,7 @@ use isotherm_sim::memory::{ledger_bytes, model_bytes, setup_bytes, snapshot_byte
 use isotherm_sim::ops::Stencil;
 use isotherm_sim::{Fine, Grid, Model, STEPS_PER_MONTH, STEPS_PER_YEAR, Stepper};
 use isotherm_world::World;
-pub use vale_shell::memory::{available, set_test_available};
+pub use vale_shell::memory::set_test_available;
 
 /// The face sizes of the quality setting.
 pub const QUALITIES: [usize; 4] = [32, 64, 128, 256];
@@ -20,6 +20,102 @@ pub const RESERVE: u64 = 256 << 20;
 
 /// The budget where the system gives no limit.
 pub const FIXED_BUDGET: u64 = 1 << 30;
+
+/// The share of the free memory of a desktop system that the app uses, in
+/// percent.
+pub const DESKTOP_SHARE_PERCENT: u64 = 75;
+
+/// The memory that the system still gives the app, in bytes. On iOS, the
+/// memory that the system gives before it stops the app. On a desktop
+/// system, [`desktop_share`] of the memory that the system has free.
+/// `None`: the app uses [`FIXED_BUDGET`].
+pub fn available() -> Option<u64> {
+    vale_shell::memory::available().or_else(|| desktop_free().map(desktop_share))
+}
+
+/// The share of `free` bytes of memory that the app uses on a desktop
+/// system.
+pub fn desktop_share(free: u64) -> u64 {
+    (u128::from(free) * u128::from(DESKTOP_SHARE_PERCENT) / 100) as u64
+}
+
+/// The value of `MemAvailable` in the text of `/proc/meminfo`, in bytes.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn parse_mem_available(meminfo: &str) -> Option<u64> {
+    let line = meminfo.lines().find(|l| l.starts_with("MemAvailable:"))?;
+    let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    kb.checked_mul(1024).filter(|&b| b > 0)
+}
+
+#[cfg(target_os = "linux")]
+fn desktop_free() -> Option<u64> {
+    parse_mem_available(&std::fs::read_to_string("/proc/meminfo").ok()?)
+}
+
+#[cfg(target_os = "macos")]
+fn desktop_free() -> Option<u64> {
+    // SAFETY: `stats` is a zeroed `vm_statistics64`, and `count` is its
+    // size in words, as `host_statistics64` needs.
+    let (stats, ok) = unsafe {
+        let mut stats: libc::vm_statistics64 = std::mem::zeroed();
+        let mut count = libc::HOST_VM_INFO64_COUNT;
+        let status = libc::host_statistics64(
+            libc::mach_host_self(),
+            libc::HOST_VM_INFO64,
+            (&raw mut stats).cast(),
+            &mut count,
+        );
+        (stats, status == libc::KERN_SUCCESS)
+    };
+    // SAFETY: `sysconf` has no preconditions.
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    if !ok || page <= 0 {
+        return None;
+    }
+    let pages = u64::from(stats.free_count)
+        + u64::from(stats.inactive_count)
+        + u64::from(stats.purgeable_count);
+    Some(pages * page as u64).filter(|&b| b > 0)
+}
+
+#[cfg(target_os = "windows")]
+fn desktop_free() -> Option<u64> {
+    #[repr(C)]
+    struct MemoryStatusEx {
+        length: u32,
+        memory_load: u32,
+        total_phys: u64,
+        avail_phys: u64,
+        total_page_file: u64,
+        avail_page_file: u64,
+        total_virtual: u64,
+        avail_virtual: u64,
+        avail_extended_virtual: u64,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalMemoryStatusEx(buffer: *mut MemoryStatusEx) -> i32;
+    }
+    let mut status = MemoryStatusEx {
+        length: std::mem::size_of::<MemoryStatusEx>() as u32,
+        memory_load: 0,
+        total_phys: 0,
+        avail_phys: 0,
+        total_page_file: 0,
+        avail_page_file: 0,
+        total_virtual: 0,
+        avail_virtual: 0,
+        avail_extended_virtual: 0,
+    };
+    // SAFETY: `status` is a valid buffer with its `length` set.
+    let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
+    (ok != 0 && status.avail_phys > 0).then_some(status.avail_phys)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+fn desktop_free() -> Option<u64> {
+    None
+}
 
 /// The longest time of a model year that the quality setting offers, in
 /// seconds.
@@ -262,6 +358,36 @@ mod tests {
             assert!(sizes.len() >= last);
             last = sizes.len();
         }
+    }
+
+    #[test]
+    fn the_app_uses_a_share_of_the_free_memory_of_a_desktop() {
+        assert_eq!(desktop_share(16 << 30), 12 << 30);
+        assert_eq!(desktop_share(0), 0);
+        assert!(desktop_share(u64::MAX) < u64::MAX);
+        // 16 GB free: 12 GB for the app. A fast CPU offers 256.
+        let memory = Some(desktop_share(16 << 30));
+        assert_eq!(offered(memory), QUALITIES.to_vec());
+        assert_eq!(
+            qualities(memory, Some(&Speed::cpu(0.3))),
+            QUALITIES.to_vec()
+        );
+        // 2 GB free: 1.5 GB, so 128 and not 256.
+        assert_eq!(offered(Some(desktop_share(2 << 30))), vec![32, 64, 128]);
+    }
+
+    #[test]
+    fn a_failed_read_gives_the_fixed_budget() {
+        assert_eq!(parse_mem_available("MemTotal: 10 kB\n"), None);
+        assert_eq!(parse_mem_available("MemAvailable: x kB\n"), None);
+        assert_eq!(parse_mem_available("MemAvailable: 0 kB\n"), None);
+        assert_eq!(
+            parse_mem_available("MemTotal: 9 kB\nMemAvailable:   2048 kB\n"),
+            Some(2 << 20)
+        );
+        // `None` gives the budget of 1 GB.
+        assert_eq!(budget(None, 32), budget(Some(FIXED_BUDGET), 32));
+        assert_eq!(offered(None), vec![32, 64, 128]);
     }
 
     #[test]

@@ -1928,6 +1928,7 @@ dependencies = [
  "isotherm-sim",
  "isotherm-store",
  "isotherm-world",
+ "libc",
  "objc2-ui-kit 0.3.2",
  "png",
  "rusqlite",
