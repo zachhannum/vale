@@ -33,11 +33,11 @@ impl Derive {
     }
 }
 
-/// True if the maps hold what `layer` needs in `period`. The aridity needs
-/// all twelve months.
+/// True if the maps hold what `layer` needs in `period`. The aridity and
+/// the climate class need all twelve months.
 pub fn ready(maps: &Maps, layer: Layer, period: Period) -> bool {
     let period = match layer {
-        Layer::Aridity => Period::Year,
+        Layer::Aridity | Layer::ClimateClass => Period::Year,
         _ => period,
     };
     let outputs = layer.outputs();
@@ -66,6 +66,10 @@ pub fn cell_value(
         }
         Some(out)
     };
+    if layer == Layer::ClimateClass {
+        let monthly = crate::classes::Monthly::of(maps)?;
+        return Some(crate::explore::class_value(monthly.cell_class(cell)));
+    }
     if layer == Layer::Aridity {
         let face_size = maps.field(Output::Temperature)?.face_size;
         let lat = cell_center(face_size, cell)[2].clamp(-1.0, 1.0).asin();
@@ -112,7 +116,7 @@ pub fn layer_values(
         let (east, north) = (get(east)?, get(north)?);
         return Some(east.iter().zip(north).map(|(e, n)| e.hypot(*n)).collect());
     }
-    if layer == Layer::Aridity || moist(layer).is_some() {
+    if layer == Layer::Aridity || layer == Layer::ClimateClass || moist(layer).is_some() {
         let cells = maps.field(layer.output()?)?.year.len();
         return (0..cells)
             .map(|cell| cell_value(maps, derive, layer, period, cell))

@@ -113,7 +113,12 @@ impl IsothermApp {
         {
             return Some(picture.texture.clone());
         }
-        let thumb = thumbnail::render(&self.doc.world.terrain, &self.globe.view, PICTURE_PIXELS);
+        let thumb = thumbnail::render(
+            &self.doc.world.terrain,
+            &self.globe.view,
+            PICTURE_PIXELS,
+            None,
+        );
         let size = [thumb.width as usize, thumb.height as usize];
         let image = egui::ColorImage::from_rgba_unmultiplied(size, &thumb.rgba);
         let texture = ctx.load_texture("preset picture", image, egui::TextureOptions::LINEAR);

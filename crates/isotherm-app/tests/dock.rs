@@ -468,7 +468,8 @@ fn the_layers_panel_shows_the_water_layers_in_their_groups() {
         ["Climate", "Atmosphere", "Oceans", "Life", "Surface"]
     );
     let group = |name: &str| groups.iter().find(|g| g.name == name).unwrap().layers;
-    assert_eq!(group("Climate")[1..], climate);
+    assert_eq!(group("Climate")[1..4], climate);
+    assert_eq!(group("Climate")[4], Layer::ClimateClass);
     assert_eq!(group("Atmosphere")[2..], atmosphere);
     assert_eq!(group("Life"), life);
     let mut app = sample(Some(zonal_means_with_flows()));

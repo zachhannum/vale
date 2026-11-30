@@ -55,6 +55,10 @@ pub struct Args {
     /// The layer on the globe.
     #[arg(long, value_enum, value_name = "NAME")]
     pub layer: Option<Layer>,
+    /// The place of the point marker: the longitude and the latitude, in
+    /// degrees.
+    #[arg(long, value_name = "LON,LAT", value_parser = parse_point, allow_hyphen_values = true)]
+    pub point: Option<(f64, f64)>,
     /// An overlay that is on. Repeat it for more than one.
     #[arg(long = "overlay", value_enum, value_name = "NAME")]
     pub overlays: Vec<OverlayName>,
@@ -182,6 +186,19 @@ fn parse_size(text: &str) -> Result<(f32, f32), String> {
         return Err(format!("the size must be at least 1x1, got {text}"));
     }
     Ok((w, h))
+}
+
+/// The longitude and the latitude of `--point`.
+fn parse_point(text: &str) -> Result<(f64, f64), String> {
+    let (lon, lat) = text
+        .split_once(',')
+        .ok_or("use LON,LAT, for example -0.1,51.5")?;
+    let parse = |v: &str| v.trim().parse::<f64>().map_err(|e| e.to_string());
+    let (lon, lat) = (parse(lon)?, parse(lat)?);
+    if !(-180.0..=180.0).contains(&lon) || !(-90.0..=90.0).contains(&lat) {
+        return Err(format!("the point is off the globe: {text}"));
+    }
+    Ok((lon, lat))
 }
 
 /// The rect of `--camera-region`: the left edge, the top edge, the width,

@@ -338,10 +338,15 @@ impl IsothermApp {
                         .id_salt(LEGEND_CARD),
                 );
                 child.set_clip_rect(body);
-                self.scroll_body(&mut child, LEGEND_CARD, &mut controls, |app, ui, _| {
-                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    app.legend_body(ui);
-                });
+                self.scroll_body(
+                    &mut child,
+                    LEGEND_CARD,
+                    &mut controls,
+                    |app, ui, controls| {
+                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                        app.legend_body(ui, controls);
+                    },
+                );
             },
         );
     }

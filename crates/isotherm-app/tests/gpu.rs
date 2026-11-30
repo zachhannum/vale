@@ -555,8 +555,12 @@ fn start_app(dir: &std::path::Path, layout: Layout) -> IsothermApp {
         let mut world = isotherm_app::document::Document::sample().unwrap().world;
         world.name = name.to_owned();
         let view = vale_globe::view::GlobeView::centered(lon, lat);
-        let picture =
-            isotherm_app::thumbnail::render(&world.terrain, &view, isotherm_app::thumbnail::SIZE);
+        let picture = isotherm_app::thumbnail::render(
+            &world.terrain,
+            &view,
+            isotherm_app::thumbnail::SIZE,
+            None,
+        );
         let path = folder.join(format!("{name}.gpkg"));
         let mut file = isotherm_store::WorldFile::create(&path, &world, "").unwrap();
         file.set_thumbnail(&picture).unwrap();

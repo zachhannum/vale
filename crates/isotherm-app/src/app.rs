@@ -42,8 +42,8 @@ pub use desktop::{
 };
 pub use month_bar::{COMPACT_MONTH_BAR, MONTH_BAR, MONTH_BAR_HEIGHT, MONTH_KNOB, month_bar_width};
 pub use panels::{
-    ABSORBED, CHART, DIM, ENERGY_BALANCE, GLOBAL_MEAN, HEIGHT, MARKER, NO_VALUE, OUTGOING, PLACE,
-    Panel, RIVERS, STRIPES, first_dock, layer_control,
+    ABSORBED, ALL_CLASSES, CHART, DIM, ENERGY_BALANCE, FEWER_CLASSES, GLOBAL_MEAN, HEIGHT, MARKER,
+    NO_VALUE, OUTGOING, PLACE, Panel, RIVERS, STRIPES, first_dock, layer_control,
 };
 pub use presets_card::PRESET_HIGHLIGHT;
 pub use rail::RAIL_WIDTH;
@@ -71,6 +71,7 @@ pub use world_menu::{
     size_text,
 };
 
+use crate::classes::{ClassImage, ClassMap, Monthly};
 use crate::cli::Args;
 use crate::derived::{self, Derive};
 use crate::document::{Change, Document};
@@ -86,6 +87,7 @@ use isotherm_world::World;
 use vale_globe::view::GlobeView;
 use vale_shell::files::{Files, PlainFiles};
 use vale_shell::workcopy::WorkCopy;
+use vale_terrain::Bands;
 
 /// What the window shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -286,7 +288,9 @@ pub struct IsothermApp {
     /// terrain and the grid that it is for.
     land: Option<(FineKey, Arc<Vec<bool>>)>,
     /// The overlay that a worker makes for the globe.
-    overlay_job: Option<std::sync::mpsc::Receiver<Overlay>>,
+    overlay_job: Option<std::sync::mpsc::Receiver<Picture>>,
+    /// The classes on the globe, while it shows a layer of classes.
+    classes: Option<Arc<ClassMap>>,
     /// The rivers of the Rivers overlay.
     pub rivers: crate::rivers::RiverOverlay,
     /// The run of the model. The save of the iOS life cycle shares it.
@@ -410,6 +414,7 @@ impl IsothermApp {
             fine: None,
             land: None,
             overlay_job: None,
+            classes: None,
             rivers: Default::default(),
             run: Rc::new(RefCell::new(run)),
             qualities,
@@ -512,6 +517,10 @@ impl IsothermApp {
             .and_then(Simulation::take_maps);
         if let Some(maps) = news {
             self.set_maps(Some(maps));
+            // The picture of a run that ended shows its classes.
+            if !self.running() {
+                self.save_thumbnail();
+            }
         }
     }
 
@@ -622,13 +631,15 @@ impl IsothermApp {
             match run.sim.as_mut() {
                 Some(sim) if sim.phase() == Phase::Running => {
                     sim.pause();
-                    run.save()
+                    run.save().map(|()| true)
                 }
-                _ => Ok(()),
+                _ => Ok(false),
             }
         };
-        if let Err(e) = result {
-            self.status = Some(e);
+        match result {
+            Ok(true) => self.save_thumbnail(),
+            Ok(false) => {}
+            Err(e) => self.status = Some(e),
         }
     }
 
@@ -787,6 +798,9 @@ impl IsothermApp {
         for &overlay in &args.overlays {
             overlay.turn_on(&mut app.explore);
         }
+        if let Some((lon, lat)) = args.point {
+            app.explore.pin = Some(vale_terrain::math::lonlat_to_dir(lon, lat));
+        }
         if let Some(panel) = args.panel {
             app.open_panel(panel);
         }
@@ -842,12 +856,27 @@ impl IsothermApp {
         run.work = work;
     }
 
-    /// Writes the picture of the open world to its file.
+    /// Writes the picture of the open world to its file. The land of a
+    /// world with a run shows the colors of its climate classes.
     pub fn save_thumbnail(&mut self) {
+        if self.doc.file.is_none() {
+            return;
+        }
+        let classes = self.maps.as_ref().and_then(Monthly::of).is_some();
+        if classes {
+            self.sync_land();
+        }
+        let color = |d| self.class_at(d).map(isotherm_classify::Class::color);
+        let land = classes.then_some(&color as thumbnail::LandColor);
+        let picture = thumbnail::render(
+            &self.doc.world.terrain,
+            &self.globe.view,
+            thumbnail::SIZE,
+            land,
+        );
         let Some(file) = &mut self.doc.file else {
             return;
         };
-        let picture = thumbnail::render(&self.doc.world.terrain, &self.globe.view, thumbnail::SIZE);
         let result = file
             .set_thumbnail(&picture)
             .map_err(|e| format!("Could not save the picture of the world: {e}."));
@@ -1128,6 +1157,9 @@ impl IsothermApp {
         let output = layer.output()?;
         let maps = self.maps.as_ref()?;
         let field = maps.field(output)?;
+        if layer.classes() {
+            return self.class_at(d).map(explore::class_value);
+        }
         let fine = self.fine_for(field);
         if layer.masked() {
             let land = match fine {
@@ -1188,7 +1220,7 @@ impl IsothermApp {
     /// The work that makes the overlay of the shown layer and period at the
     /// resolution of the terrain, or of the cells with no tables. `None`
     /// before the model fills the period.
-    fn overlay_work(&self) -> Option<Box<dyn FnOnce() -> Overlay + Send>> {
+    fn overlay_work(&self) -> Option<Box<dyn FnOnce() -> Picture + Send>> {
         let period = self.explore.period;
         let layer = self.shown_layer();
         let output = layer.output()?;
@@ -1197,6 +1229,24 @@ impl IsothermApp {
         let face_size = field.face_size;
         if !derived::ready(maps, layer, period) {
             return None;
+        }
+        if layer.classes() {
+            let maps = maps.only(&layer.outputs());
+            let fine = self.fine_for(field).cloned();
+            let land = match fine {
+                Some(_) => None,
+                None => Some(self.land_for(face_size)?.clone()),
+            };
+            let max_width = self.globe.max_image_width();
+            return Some(Box::new(move || {
+                let monthly = Monthly::of(&maps).expect("the maps have twelve months");
+                let map = match (&fine, &land) {
+                    (Some(fine), _) => ClassMap::fine(fine, &monthly),
+                    (None, land) => ClassMap::cells(face_size, land.as_deref().unwrap(), &monthly),
+                };
+                let image = map.image(max_width);
+                Picture::Classes(Arc::new(map), image)
+            }));
         }
         // The worker derives the values from a copy of the maps that the
         // layer needs.
@@ -1209,51 +1259,54 @@ impl IsothermApp {
             false => None,
         };
         Some(Box::new(move || {
-            let mut values =
-                derived::layer_values(&inputs, &derive, layer, period).unwrap_or_default();
-            let scale = layer.scale();
-            let level = |v: f32| bands.level(f64::from(v) * scale);
-            if let Some(land) = land {
-                if let Some(fine) = fine {
-                    return Overlay {
-                        face_size: fine.face_size(),
-                        levels: masked_levels(&fine, layer, &land, &values, level),
-                        bands,
-                    };
-                }
-                for (v, &land) in values.iter_mut().zip(land.iter()) {
-                    if layer.hides(land) {
-                        *v = explore::LAND_VALUE;
-                    }
-                }
-                return Overlay {
-                    face_size,
-                    levels: values.iter().map(|&v| level(v)).collect(),
-                    bands,
-                };
-            }
-            let t = inputs
-                .field(Output::Temperature)
-                .and_then(|f| f.get(period));
-            match (fine, layer, t) {
-                (Some(fine), Layer::Temperature | Layer::IceAndSnow, Some(t)) => {
-                    let levels = match layer {
-                        Layer::IceAndSnow => fine.cover(t, &values, level),
-                        _ => fine.temperature(t, level),
-                    };
-                    Overlay {
-                        face_size: fine.face_size(),
-                        levels,
-                        bands,
-                    }
-                }
-                _ => Overlay {
-                    face_size,
-                    levels: layer.levels(&bands, &values),
-                    bands,
-                },
-            }
+            Picture::Overlay(overlay(&inputs, &derive, layer, period, bands, fine, land))
         }))
+    }
+
+    /// Shows a picture of a worker on the globe.
+    fn show_picture(&mut self, picture: Option<Picture>) {
+        match picture {
+            Some(Picture::Overlay(overlay)) => {
+                self.globe.set_classes(None);
+                self.globe.set_overlay(Some(overlay));
+                self.classes = None;
+            }
+            Some(Picture::Classes(map, image)) => {
+                self.globe.set_overlay(None);
+                self.globe.set_classes(Some(&image));
+                self.classes = Some(map);
+            }
+            None => {
+                self.globe.set_overlay(None);
+                self.globe.set_classes(None);
+                self.classes = None;
+            }
+        }
+    }
+
+    /// The classes on the globe, while it shows a layer of classes.
+    pub fn class_map(&self) -> Option<&ClassMap> {
+        self.classes.as_deref()
+    }
+
+    /// The class at a place, at the resolution of the terrain, or `None`
+    /// over the sea and before the run fills the twelve months of the
+    /// temperature and the precipitation.
+    pub fn class_at(&self, d: vale_terrain::math::V3) -> Option<isotherm_classify::Class> {
+        let maps = self.maps.as_ref()?;
+        let monthly = Monthly::of(maps)?;
+        let field = maps.field(Output::Temperature)?;
+        match self.fine_for(field) {
+            Some(fine) => {
+                let months = fine.months_at(&monthly.temperature, &monthly.precipitation, d)?;
+                Some(crate::classes::class_of(&months))
+            }
+            None => {
+                let cell = explore::cell_of(field.face_size, d);
+                let land = self.land_for(field.face_size)?;
+                land[cell].then(|| monthly.cell_class(cell))
+            }
+        }
     }
 
     /// Puts the shown layer and period on the globe. A worker makes the
@@ -1264,16 +1317,20 @@ impl IsothermApp {
         self.sync_land();
         if let Some(job) = &self.overlay_job {
             match job.try_recv() {
-                Ok(overlay) => {
-                    self.globe.set_overlay(Some(overlay));
+                Ok(picture) => {
+                    self.show_picture(Some(picture));
                     self.overlay_job = None;
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => self.overlay_job = None,
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
         }
-        let period = self.explore.period;
         let layer = self.shown_layer();
+        // A layer that does not change with the month needs all twelve.
+        let period = match layer.monthly() {
+            true => self.explore.period,
+            false => Period::Year,
+        };
         let filled = self
             .field()
             .is_some_and(|field| field.get(period).is_some());
@@ -1285,11 +1342,11 @@ impl IsothermApp {
         self.overlay_shown = wanted;
         self.overlay_job = None;
         let Some(work) = wanted.and_then(|_| self.overlay_work()) else {
-            self.globe.set_overlay(None);
+            self.show_picture(None);
             return;
         };
         if self.headless {
-            self.globe.set_overlay(Some(work()));
+            self.show_picture(Some(work()));
             return;
         }
         let (send, receive) = std::sync::mpsc::channel();
@@ -1785,6 +1842,71 @@ impl eframe::App for IsothermApp {
         if let Some(e) = &self.status {
             eprintln!("isotherm-app: {e}");
         }
+    }
+}
+
+/// What a worker makes for the globe: the overlay of a layer of values, or
+/// the classes of a layer of classes with their picture.
+pub enum Picture {
+    Overlay(Overlay),
+    Classes(Arc<ClassMap>, ClassImage),
+}
+
+/// The overlay of a layer of values in a period, at the resolution of the
+/// terrain with `fine`. A layer of the sea or of the land needs the land of
+/// each cell.
+fn overlay(
+    inputs: &Maps,
+    derive: &Derive,
+    layer: Layer,
+    period: Period,
+    bands: Bands,
+    fine: Option<Arc<isotherm_sim::Fine>>,
+    land: Option<Arc<Vec<bool>>>,
+) -> Overlay {
+    let face_size = inputs.fields.first().map_or(0, |f| f.face_size);
+    let mut values = derived::layer_values(inputs, derive, layer, period).unwrap_or_default();
+    let scale = layer.scale();
+    let level = |v: f32| bands.level(f64::from(v) * scale);
+    if let Some(land) = land {
+        if let Some(fine) = fine {
+            return Overlay {
+                face_size: fine.face_size(),
+                levels: masked_levels(&fine, layer, &land, &values, level),
+                bands,
+            };
+        }
+        for (v, &land) in values.iter_mut().zip(land.iter()) {
+            if layer.hides(land) {
+                *v = explore::LAND_VALUE;
+            }
+        }
+        return Overlay {
+            face_size,
+            levels: values.iter().map(|&v| level(v)).collect(),
+            bands,
+        };
+    }
+    let t = inputs
+        .field(Output::Temperature)
+        .and_then(|f| f.get(period));
+    match (fine, layer, t) {
+        (Some(fine), Layer::Temperature | Layer::IceAndSnow, Some(t)) => {
+            let levels = match layer {
+                Layer::IceAndSnow => fine.cover(t, &values, level),
+                _ => fine.temperature(t, level),
+            };
+            Overlay {
+                face_size: fine.face_size(),
+                levels,
+                bands,
+            }
+        }
+        _ => Overlay {
+            face_size,
+            levels: layer.levels(&bands, &values),
+            bands,
+        },
     }
 }
 
