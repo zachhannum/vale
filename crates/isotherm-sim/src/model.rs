@@ -185,6 +185,11 @@ impl Params {
         }
     }
 
+    /// The lapse rate on a planet with the surface gravity `g`, in K/m.
+    pub fn lapse(&self, g: f64) -> f64 {
+        self.lapse_k_per_m * g / self.g0
+    }
+
     /// The albedo of a surface at the top of the atmosphere, with the share
     /// `visible` of the light in the visible band.
     pub fn albedo(&self, surface: [f64; 2], visible: f64) -> f64 {

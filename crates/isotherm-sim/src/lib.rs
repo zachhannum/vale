@@ -2,6 +2,7 @@
 
 use std::f64::consts::PI;
 
+pub mod fine;
 pub mod grid;
 pub mod ledger;
 pub mod memory;
@@ -15,6 +16,7 @@ pub mod solver;
 pub mod stepper;
 pub mod sun;
 
+pub use fine::{Fine, Threshold};
 pub use grid::{Edge, Grid, Vector};
 pub use ledger::Ledger;
 pub use model::{MODEL_VERSION, Model, Params, RunState, land_cells};

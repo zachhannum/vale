@@ -355,7 +355,7 @@ impl IsothermApp {
         if layer == Layer::Terrain {
             return Some((height, explore::place_text(place)));
         }
-        let value = explore::value_at(self.field()?, self.explore.period, place)?;
+        let value = self.value_at(place)?;
         let place = format!("{} · {height}", explore::place_text(place));
         Some((layer.value_text(value), place))
     }

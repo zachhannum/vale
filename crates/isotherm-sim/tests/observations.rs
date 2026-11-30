@@ -5,7 +5,7 @@ use isotherm_sim::observations::{
     CellReference, OBSERVATION_FACE_SIZE, Reference, RunMeans, checks, last_values, regressions,
     report,
 };
-use isotherm_sim::{Grid, Model, STEPS_PER_YEAR, result_fields};
+use isotherm_sim::{Fine, Grid, Model, STEPS_PER_YEAR, result_fields};
 
 /// The years of the run. A stable run stops earlier.
 const YEARS: u64 = 30;
@@ -43,6 +43,7 @@ fn no_check_of_the_earth_preset_gets_worse() {
             .position(|&o| o == output)
             .unwrap()]
     };
+    let fine = Fine::new(&world, model.grid(), model.setup().lapse);
     let checks = checks(
         &RunMeans {
             grid: model.grid(),
@@ -50,6 +51,7 @@ fn no_check_of_the_earth_preset_gets_worse() {
             temperature: field(Output::Temperature),
             ice_cover: field(Output::IceCover),
             radius_m: world.planet.radius_m,
+            fine: Some(&fine),
         },
         &Reference::earth(),
     )

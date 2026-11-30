@@ -1,17 +1,22 @@
 //! The checks of the Earth preset against observations.
 //!
-//! `scripts/observations/reduce.py` averages the observations onto the
-//! cells of the grid of the CI job and writes the reference file. Each row
-//! of a cell holds the twelve monthly means of the surface air temperature
-//! over its land, from the climatology of Beck et al. (2023), or over its
-//! sea, from ERA5.
+//! `scripts/isotherm-data/observations.py` averages the observations onto
+//! the cells of the grid of the CI job and writes the reference file. Each
+//! row of a cell holds the twelve monthly means of the surface air
+//! temperature over its land, from the climatology of Beck et al. (2023),
+//! or over its sea, from ERA5. The same script writes the yearly mean and
+//! the mean height of each land point of the 1° climatology.
 
-use isotherm_fields::Field;
+use isotherm_fields::{Field, Period};
+use vale_terrain::math::lonlat_to_dir;
 
-use crate::Grid;
+use crate::{Fine, Grid};
 
 /// The reference values of the grid of the CI job.
 const EARTH_32: &str = include_str!("../data/observations/earth-32.txt");
+
+/// The reference values of the land points of the 1° climatology.
+const EARTH_POINTS: &str = include_str!("../data/observations/earth-points.txt");
 
 /// The last value of each check, which a run must not make worse.
 const LAST: &str = include_str!("../data/observations/last.txt");
@@ -57,12 +62,59 @@ pub struct Reference {
     /// The latitude and the longitude of each cell center, in degrees.
     pub centers: Vec<(f64, f64)>,
     pub cells: Vec<CellReference>,
+    /// The land points of the 1° climatology, without Antarctica.
+    pub points: Vec<PointReference>,
+}
+
+/// The observed yearly mean of a land point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PointReference {
+    /// The latitude and the longitude of the point, in degrees.
+    pub lat: f64,
+    pub lon: f64,
+    /// The mean height of the land of the point, in m.
+    pub height_m: f64,
+    /// The yearly mean surface air temperature, in °C.
+    pub year_c: f64,
+}
+
+/// Reads a file of points: rows `point LAT LON HEIGHT_M YEAR_C`. Lines that
+/// start with `#` are comments.
+pub fn parse_points(text: &str) -> Result<Vec<PointReference>, String> {
+    let mut points = Vec::new();
+    for (k, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let error = || format!("line {}: not a point", k + 1);
+        let mut words = line.split_whitespace();
+        if words.next() != Some("point") {
+            return Err(error());
+        }
+        let numbers: Vec<f64> = words
+            .map(|w| w.parse::<f64>().map_err(|_| error()))
+            .collect::<Result<_, _>>()?;
+        let [lat, lon, height_m, year_c] = numbers[..] else {
+            return Err(error());
+        };
+        points.push(PointReference {
+            lat,
+            lon,
+            height_m,
+            year_c,
+        });
+    }
+    Ok(points)
 }
 
 impl Reference {
     /// The reference of the Earth preset on the grid of the CI job.
     pub fn earth() -> Reference {
-        Reference::parse(EARTH_32).expect("the reference file of the Earth reads")
+        let mut reference =
+            Reference::parse(EARTH_32).expect("the reference file of the Earth reads");
+        reference.points = parse_points(EARTH_POINTS).expect("the points of the Earth read");
+        reference
     }
 
     /// Reads a reference file. Lines that start with `#` are comments.
@@ -122,6 +174,7 @@ impl Reference {
             ice_extent_km2: ice,
             centers,
             cells,
+            points: Vec::new(),
         })
     }
 }
@@ -137,6 +190,9 @@ pub struct RunMeans<'a> {
     pub ice_cover: &'a Field,
     /// The radius of the planet, in m.
     pub radius_m: f64,
+    /// The tables of the values at the resolution of the terrain, for the
+    /// check of the land points.
+    pub fine: Option<&'a Fine>,
 }
 
 /// One check against observations.
@@ -304,7 +360,34 @@ pub fn checks(run: &RunMeans, reference: &Reference) -> Result<Vec<Check>, Strin
         target: None,
         phase: 2,
     });
+    if let (Some(fine), false) = (run.fine, reference.points.is_empty()) {
+        let year = run
+            .temperature
+            .get(Period::Year)
+            .ok_or("the run has no full year")?;
+        out.push(Check {
+            key: "land_points",
+            name: "RMS error of the yearly mean of each land point of 1°",
+            value: point_rms(fine, year, &reference.points),
+            unit: "K",
+            target: None,
+            phase: 2,
+        });
+    }
     Ok(out)
+}
+
+/// The RMS error of the fine yearly mean at the mean height of each land
+/// point, weighted by the area of the point.
+fn point_rms(fine: &Fine, year: &[f32], points: &[PointReference]) -> f64 {
+    let (sum, weight) = points.iter().fold((0.0, 0.0), |(s, w), p| {
+        let d = lonlat_to_dir(p.lon, p.lat);
+        let model = f64::from(fine.temperature_at_height(year, d, p.height_m as f32, true));
+        let area = p.lat.to_radians().cos();
+        let e = model - p.year_c;
+        (s + e * e * area, w + area)
+    });
+    (sum / weight).sqrt()
 }
 
 /// The index of the first month that wins the comparison `better`.

@@ -447,7 +447,7 @@ impl IsothermApp {
                 place,
             ))),
             _ => {
-                let value = explore::value_at(self.field()?, self.explore.period, place)?;
+                let value = self.value_at(place)?;
                 Some(layer.value_text(value))
             }
         }

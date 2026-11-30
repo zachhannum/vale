@@ -130,6 +130,9 @@ fn the_status_bar_shows_the_value_and_the_place_under_the_pointer() {
     h.run_steps(3);
     let (value, place) = h.state().hover_text().expect("the pointer is on the world");
     assert!(value.ends_with("°C"), "{value}");
+    let app = h.state();
+    let fine = app.value_at(app.explore.hover.unwrap()).unwrap();
+    assert_eq!(value, app.shown_layer().value_text(fine));
     assert!(place.contains('°') && place.ends_with(" m"), "{place}");
     for text in [&value, &place] {
         let rect = h.get_by_label(text).rect();

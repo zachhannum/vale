@@ -1,7 +1,7 @@
 //! Snow, sea ice, and the albedo of each band of the light of the star.
 
 use isotherm_fields::{Output, Period};
-use isotherm_sim::{Grid, Model, Params, STEPS_PER_YEAR};
+use isotherm_sim::{Fine, Grid, Model, Params, STEPS_PER_YEAR};
 use isotherm_world::{Heightmap, Planet, World};
 
 const FACE: usize = 16;
@@ -191,4 +191,28 @@ fn equatorial_peaks_keep_snow_only_above_5000_m() {
     // quarter of each cell under the peak.
     assert!(most[..5].iter().all(|&c| c < 0.02), "{most:?}");
     assert!(least[5] > 0.15, "{least:?}");
+    // At the resolution of the terrain, the snow lies on the peaks of
+    // 6,000 m and not on the land at 1,000 m around them.
+    let lapse = model.setup().lapse;
+    let fine = Fine::new(&world, &grid, lapse);
+    let t = model.means().field(Output::Temperature);
+    let i = (0..grid.len())
+        .find(|&i| {
+            let (lat, lon) = grid.lat_lon(i);
+            model.land()[i] && lat.abs() < 0.05 && step(lon) == 5
+        })
+        .unwrap();
+    let (face, x, y) = grid.face_xy(i);
+    for m in 0..12 {
+        let period = Period::Month(m);
+        let (t, c) = (t.get(period).unwrap(), field.get(period).unwrap());
+        let thresholds = fine.thresholds(t, c);
+        let mut cover = vec![0.0; fine.face_size() * fine.face_size()];
+        fine.cover_face(t, &thresholds, face, |v| v, &mut cover);
+        let at = |dx: usize, dy: usize| cover[(4 * y + dy) * fine.face_size() + 4 * x + dx];
+        // The cover of the cell is a little less than the share of its
+        // peaks, so the peaks are not all under full cover.
+        assert!(at(0, 0) > 0.7 && at(1, 1) > 0.7, "month {m}: {}", at(0, 0));
+        assert!(at(3, 3) < 0.1, "month {m}: {}", at(3, 3));
+    }
 }

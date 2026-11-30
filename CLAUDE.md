@@ -162,7 +162,13 @@ A feature session keeps its context small on purpose.
 - Run only the GPU tests that cover the change, by name. This command runs the GPU tests of `globe.rs` that have `hillshade` in the name:
 
   ```sh
-  cargo test -p vale-app --test globe -- --ignored hillshade
+  DISPLAY=:99 cargo test -p vale-app --test globe -- --ignored hillshade
+  ```
+
+- The development machine has an NVIDIA GeForce GTX 1080. A headless Xorg server runs on display `:99`, and Vulkan finds the GPU only through that display. Set `DISPLAY=:99` for each command that uses the GPU: the GPU tests of Vale and Isotherm, the screenshots, and a model run with `--engine gpu`. Without it, wgpu uses the software renderer llvmpipe, which is slow. The warning `libEGL warning: failed to open /dev/dri/...` is normal. To make sure that a command uses the GPU, run `nvidia-smi` while the command runs, and find the process in its list. This command runs the Earth preset of Isotherm on the GPU:
+
+  ```sh
+  DISPLAY=:99 cargo run --release -p isotherm-app -- --preset earth --run-years 10 --engine gpu --grid 128
   ```
 
 - Put a new test that reads GPU pixels in the GPU tier. If a test needs a GPU only for a picture that a person looks at, save the picture with `screenshot::save`. It renders only when the variable `VALE_SCREENSHOTS` is set. A test that only saves pictures or gives times has the prefix `manual_`, and CI skips it.

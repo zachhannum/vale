@@ -50,7 +50,7 @@ pub use sections::{
     CARD_WIDTH, CLOSEST_APPROACH, FREE, LOCK, LOCKED, MONTH_NAMES, RAIL_GAP, TYPE, star_name,
 };
 pub use top_row::{DOCK, PANELS, VIEW, actions_width};
-pub use view_menu::{COASTLINE, CONTOURS, GRATICULE};
+pub use view_menu::{COASTLINE, CONTOURS, DETAIL, GRATICULE};
 
 pub use new_world::{
     BACK, CHOOSE_FILE, CREATE_WORLD, EIGHT_BIT, FROM_IMAGE, FROM_SAMPLE, FROM_VALE, HEIGHT_LAYER,
@@ -171,6 +171,15 @@ const CARD_PAD: f32 = 8.0;
 const SCALE_RANGE: f64 = 50_000.0;
 const SCALE_STEP: f64 = 100.0;
 
+/// The terrain, the grid, and the planet of the tables of the fine values.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FineKey {
+    terrain: u64,
+    grid: usize,
+    gravity: u64,
+    sea_level: u64,
+}
+
 pub struct IsothermApp {
     pub screen: Screen,
     pub layout: Layout,
@@ -263,9 +272,14 @@ pub struct IsothermApp {
     shown_sheet: Option<vale_shell::compact::Detents>,
     /// The region that the system reserves around a camera.
     pub camera: Option<Rect>,
-    /// The layer, the period, and the means generation of the overlay on
-    /// the globe.
-    overlay_shown: Option<(Layer, Period, u64)>,
+    /// The layer, the period, the means generation, and the resolution of
+    /// the overlay on the globe: true for the resolution of the terrain.
+    overlay_shown: Option<(Layer, Period, u64, bool)>,
+    /// The tables of the outputs at the resolution of the terrain, with the
+    /// key of the terrain, the grid, and the planet that they are for.
+    fine: Option<(FineKey, Arc<isotherm_sim::Fine>)>,
+    /// The overlay that a worker makes for the globe.
+    overlay_job: Option<std::sync::mpsc::Receiver<Overlay>>,
     /// The run of the model. The save of the iOS life cycle shares it.
     pub run: Rc<RefCell<Run>>,
     /// The face sizes that the quality setting offers.
@@ -323,7 +337,9 @@ impl IsothermApp {
     /// The app with `doc` open.
     pub fn new(doc: Document, layout: Layout) -> IsothermApp {
         let globe = Globe::new(&doc.world.terrain.heights);
-        let qualities = memory::qualities(memory::available(), None);
+        let terrain_face_size = doc.world.terrain.heights.face_size();
+        let qualities =
+            memory::qualities(memory::budget(memory::available(), terrain_face_size), None);
         let sim = restored_run(&doc, false, |_| None);
         let quality = sim.as_ref().map_or_else(
             || memory::default_quality(&qualities),
@@ -382,6 +398,8 @@ impl IsothermApp {
             maps_generation: 0,
             explore: Explore::default(),
             overlay_shown: None,
+            fine: None,
+            overlay_job: None,
             run: Rc::new(RefCell::new(run)),
             qualities,
             speed: None,
@@ -407,7 +425,7 @@ impl IsothermApp {
     pub fn measure_device(&mut self) {
         let ms = memory::measure_ms_per_step(&self.doc.world);
         self.speed = Some(memory::Speed::cpu(ms));
-        self.qualities = memory::qualities(memory::available(), self.speed.as_ref());
+        self.qualities = memory::qualities(self.memory_budget(), self.speed.as_ref());
     }
 
     /// Starts the measure of the GPU step at 32 and 128 on a thread of its
@@ -448,13 +466,19 @@ impl IsothermApp {
         if let Some(speed) = &mut self.speed {
             speed.gpu = Some(gpu_speed);
         }
-        self.qualities = memory::qualities(memory::available(), self.speed.as_ref());
+        self.qualities = memory::qualities(self.memory_budget(), self.speed.as_ref());
+    }
+
+    /// The memory that the system gives a run of the open world.
+    fn memory_budget(&self) -> Option<u64> {
+        let terrain_face_size = self.doc.world.terrain.heights.face_size();
+        memory::budget(memory::available(), terrain_face_size)
     }
 
     /// The GPU of a run at face size `n`, if the GPU step is faster there.
     pub fn gpu_for(&self, face_size: usize) -> Option<&isotherm_gpu::Gpu> {
         let speed = self.speed.as_ref()?;
-        let engine = speed.engine_for(face_size, memory::available());
+        let engine = speed.engine_for(face_size, self.memory_budget());
         (engine == memory::Engine::Gpu)
             .then_some(self.gpu.as_ref())
             .flatten()
@@ -676,6 +700,9 @@ impl IsothermApp {
         let reference = Reference::earth();
         let grid = isotherm_sim::Grid::new(self.quality);
         let land = isotherm_sim::land_cells(&self.doc.world, &grid);
+        let world = &self.doc.world;
+        let lapse = isotherm_sim::Params::earth().lapse(world.planet.gravity);
+        let fine = isotherm_sim::Fine::new(world, &grid, lapse);
         let checks = checks(
             &RunMeans {
                 grid: &grid,
@@ -683,6 +710,7 @@ impl IsothermApp {
                 temperature: field(Output::Temperature)?,
                 ice_cover: field(Output::IceCover)?,
                 radius_m: self.doc.world.planet.radius_m,
+                fine: Some(&fine),
             },
             &reference,
         )?;
@@ -1033,34 +1061,147 @@ impl IsothermApp {
         self.maps.as_ref()?.field(self.shown_layer().output()?)
     }
 
-    /// Puts the shown layer and period on the globe.
+    /// Makes the tables of the fine values for the terrain and the grid of
+    /// the maps, if they changed. A run that steps needs no tables.
+    fn sync_fine(&mut self) {
+        if self.running() || !self.explore.detail {
+            return;
+        }
+        let Some(n) = self
+            .maps
+            .as_ref()
+            .and_then(|maps| maps.field(Output::Temperature))
+            .map(|field| field.face_size)
+        else {
+            return;
+        };
+        let world = &self.doc.world;
+        let key = FineKey {
+            terrain: self.globe.uploads(),
+            grid: n,
+            gravity: world.planet.gravity.to_bits(),
+            sea_level: world.terrain.sea_level_m.to_bits(),
+        };
+        if self.fine.as_ref().is_some_and(|(k, _)| *k == key) {
+            return;
+        }
+        let lapse = isotherm_sim::Params::earth().lapse(world.planet.gravity);
+        let fine = isotherm_sim::Fine::new(world, &isotherm_sim::Grid::new(n), lapse);
+        self.fine = Some((key, Arc::new(fine)));
+    }
+
+    /// The tables of the fine values for the grid of `field`. While the run
+    /// steps, the maps change each year, and the globe and the readouts show
+    /// the values of the cells. They also show them with the switch
+    /// "Terrain detail" off.
+    fn fine_for(&self, field: &isotherm_fields::Field) -> Option<&Arc<isotherm_sim::Fine>> {
+        if self.running() || !self.explore.detail {
+            return None;
+        }
+        let (_, fine) = self.fine.as_ref()?;
+        (fine.grid_size() == field.face_size).then_some(fine)
+    }
+
+    /// The value of the shown layer at a place in the shown period, at the
+    /// resolution of the terrain, or `None` before the model fills the
+    /// period.
+    pub fn value_at(&self, d: vale_terrain::math::V3) -> Option<f32> {
+        let period = self.explore.period;
+        let output = self.shown_layer().output()?;
+        let maps = self.maps.as_ref()?;
+        let field = maps.field(output)?;
+        let Some(fine) = self.fine_for(field) else {
+            return explore::value_at(field, period, d);
+        };
+        let t = maps.field(Output::Temperature)?.get(period)?;
+        Some(match output {
+            Output::Temperature => fine.temperature_at(t, d),
+            Output::IceCover => fine.cover_at(t, field.get(period)?, d),
+        })
+    }
+
+    /// The work that makes the overlay of the shown layer and period at the
+    /// resolution of the terrain, or of the cells with no tables. `None`
+    /// before the model fills the period.
+    fn overlay_work(&self) -> Option<Box<dyn FnOnce() -> Overlay + Send>> {
+        let period = self.explore.period;
+        let layer = self.shown_layer();
+        let output = layer.output()?;
+        let maps = self.maps.as_ref()?;
+        let field = maps.field(output)?;
+        let values = field.get(period)?.to_vec();
+        let bands = layer.bands();
+        let Some(fine) = self.fine_for(field).cloned() else {
+            let face_size = field.face_size;
+            return Some(Box::new(move || Overlay {
+                face_size,
+                levels: layer.levels(&bands, &values),
+                bands,
+            }));
+        };
+        let t = maps.field(Output::Temperature)?.get(period)?.to_vec();
+        Some(Box::new(move || {
+            let scale = layer.scale();
+            let level = |v: f32| bands.level(f64::from(v) * scale);
+            let levels = match output {
+                Output::Temperature => fine.temperature(&t, level),
+                Output::IceCover => fine.cover(&t, &values, level),
+            };
+            Overlay {
+                face_size: fine.face_size(),
+                levels,
+                bands,
+            }
+        }))
+    }
+
+    /// Puts the shown layer and period on the globe. A worker makes the
+    /// overlay, and the globe keeps the last overlay until it is done. With
+    /// no window, the overlay is made at once.
     fn sync_overlay(&mut self) {
+        self.sync_fine();
+        if let Some(job) = &self.overlay_job {
+            match job.try_recv() {
+                Ok(overlay) => {
+                    self.globe.set_overlay(Some(overlay));
+                    self.overlay_job = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.overlay_job = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
         let period = self.explore.period;
         let layer = self.shown_layer();
         let filled = self
             .field()
             .is_some_and(|field| field.get(period).is_some());
-        let wanted = filled.then_some((layer, period, self.maps_generation));
+        let fine = self.field().is_some_and(|f| self.fine_for(f).is_some());
+        let wanted = filled.then_some((layer, period, self.maps_generation, fine));
         if wanted == self.overlay_shown {
             return;
         }
         self.overlay_shown = wanted;
-        let overlay = wanted.and_then(|_| {
-            let field = self.field()?;
-            let bands = layer.bands();
-            Some(Overlay {
-                face_size: field.face_size,
-                levels: layer.levels(&bands, field.get(period)?),
-                bands,
-            })
+        self.overlay_job = None;
+        let Some(work) = wanted.and_then(|_| self.overlay_work()) else {
+            self.globe.set_overlay(None);
+            return;
+        };
+        if self.headless {
+            self.globe.set_overlay(Some(work()));
+            return;
+        }
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // A newer overlay drops the receiver, and this one goes.
+            let _ = send.send(work());
         });
-        self.globe.set_overlay(overlay);
+        self.overlay_job = Some(receive);
     }
 
     /// The text of the readout, or `None` with no place or no value.
     pub fn readout(&self) -> Option<String> {
         let place = self.explore.place()?;
-        let value = explore::value_at(self.field()?, self.explore.period, place)?;
+        let value = self.value_at(place)?;
         Some(format!(
             "{} · {}",
             self.shown_layer().value_text(value),
@@ -1098,6 +1239,9 @@ impl IsothermApp {
         }
         self.step_run(ui.ctx());
         self.sync_overlay();
+        if self.overlay_job.is_some() {
+            ui.ctx().request_repaint();
+        }
         self.globe.contours = self.explore.contours;
         let ctx = ui.ctx().clone();
         let screen = ctx.viewport_rect();

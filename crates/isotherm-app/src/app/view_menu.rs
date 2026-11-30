@@ -13,6 +13,7 @@ use crate::globe::WorldView;
 pub const CONTOURS: &str = "Contours";
 pub const COASTLINE: &str = "Coastline";
 pub const GRATICULE: &str = "Graticule";
+pub const DETAIL: &str = "Terrain detail";
 
 /// The width of the view popover.
 const WIDTH: f32 = 320.0;
@@ -31,7 +32,7 @@ impl IsothermApp {
             return;
         };
         let inset = widgets::menu_inset();
-        let rows = 4.0 + f32::from(self.globe.world_view == WorldView::Flat);
+        let rows = 5.0 + f32::from(self.globe.world_view == WorldView::Flat);
         let height = 2.0 * inset.y + TOUCH + 2.0 * PAD + 8.0 + (rows - 1.0) * PANEL_ROW;
         let width = WIDTH.min(safe.width() - 16.0);
         let left = (button.right() - width).clamp(safe.left() + 8.0, safe.right() - 8.0 - width);
@@ -112,6 +113,7 @@ impl IsothermApp {
             let key = egui::Id::new("projection-row");
             ui.data_mut(|d| d.insert_temp(key, rect));
         }
+        widgets::switch_row(ui, controls, DETAIL, DETAIL, &mut self.explore.detail);
         widgets::switch_row(ui, controls, CONTOURS, CONTOURS, &mut self.explore.contours);
         widgets::switch_row(
             ui,
