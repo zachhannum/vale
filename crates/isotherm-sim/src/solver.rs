@@ -85,7 +85,7 @@ struct Level {
 }
 
 impl Level {
-    fn new(grid: &Grid, coarse: bool) -> Level {
+    fn new(grid: &Grid, coarse: bool, stencil: Stencil) -> Level {
         let n = grid.len();
         let diagonal = if coarse {
             (0..n).map(|i| diagonals(grid, i)).collect()
@@ -93,7 +93,7 @@ impl Level {
             Vec::new()
         };
         Level {
-            stencil: Stencil::new(grid),
+            stencil,
             diagonal,
             diag: vec![0.0; n],
             w: vec![0.0; n],
@@ -351,10 +351,16 @@ pub struct Solver {
 
 impl Solver {
     pub fn new(grid: &Grid) -> Solver {
+        Solver::with_operator(grid, Stencil::new)
+    }
+
+    /// A multigrid whose level `k` uses `operator(&grid_k)` in place of the
+    /// Laplacian. The operator is fixed for the run.
+    pub fn with_operator(grid: &Grid, operator: impl Fn(&Grid) -> Stencil) -> Solver {
         let sizes = face_sizes(grid.n());
         let grids: Vec<Grid> = sizes[1..].iter().map(|&n| Grid::new(n)).collect();
-        let mut levels = vec![Level::new(grid, false)];
-        levels.extend(grids.iter().map(|g| Level::new(g, true)));
+        let mut levels = vec![Level::new(grid, false, operator(grid))];
+        levels.extend(grids.iter().map(|g| Level::new(g, true, operator(g))));
         let coarsest = Bicgstab::new(grids.last().unwrap_or(grid).len());
         Solver {
             grids,
@@ -452,6 +458,57 @@ impl Solver {
         self.solve_in(grid, diag, c, w, b, x, MAX_CYCLES)
     }
 
+    /// Runs exactly `cycles` V-cycles from the initial `x`, with no stop on
+    /// the residual. Returns the residual after the last cycle, relative to
+    /// `b`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn solve_from(
+        &mut self,
+        grid: &Grid,
+        diag: &[f64],
+        c: f64,
+        w: &[f64],
+        b: &[f64],
+        x: &mut [f64],
+        cycles: usize,
+    ) -> f64 {
+        let levels = &mut self.levels;
+        levels[0].diag.copy_from_slice(diag);
+        levels[0].w.copy_from_slice(w);
+        levels[0].b.copy_from_slice(b);
+        levels[0].x.copy_from_slice(x);
+        Self::prepare(levels, &self.grids, grid, c);
+        for _ in 0..cycles {
+            levels[0].residual(c);
+            Self::cycle(levels, &self.grids, grid, c, &mut self.coarsest, true);
+        }
+        levels[0].residual(c);
+        x.copy_from_slice(&levels[0].x);
+        let size = dot(b, b).sqrt();
+        if size == 0.0 {
+            return 0.0;
+        }
+        dot(&levels[0].r, &levels[0].r).sqrt() / size
+    }
+
+    /// Restricts the diagonal and `w` to the coarse grids and sets the
+    /// inverse diagonals.
+    fn prepare(levels: &mut [Level], grids: &[Grid], grid: &Grid, c: f64) {
+        for k in 1..levels.len() {
+            let fine_grid = if k == 1 { grid } else { &grids[k - 2] };
+            let coarse_grid = &grids[k - 1];
+            let (fine, coarse) = levels.split_at_mut(k);
+            let (fine, coarse) = (&fine[k - 1], &mut coarse[0]);
+            restrict(fine_grid, coarse_grid, &fine.diag, &mut coarse.diag);
+            restrict(fine_grid, coarse_grid, &fine.w, &mut coarse.w);
+        }
+        for level in levels.iter_mut() {
+            for i in 0..level.inv.len() {
+                level.inv[i] = 1.0 / (level.diag[i] - c * level.w[i] * level.stencil.diagonal(i));
+            }
+        }
+    }
+
     /// Solves for `x`, from `x = 0`, in at most `max_cycles` V-cycles.
     /// Returns the number of V-cycles.
     #[allow(clippy::too_many_arguments)]
@@ -470,19 +527,7 @@ impl Solver {
         levels[0].w.copy_from_slice(w);
         levels[0].b.copy_from_slice(b);
         levels[0].x.fill(0.0);
-        for k in 1..levels.len() {
-            let fine_grid = if k == 1 { grid } else { &self.grids[k - 2] };
-            let coarse_grid = &self.grids[k - 1];
-            let (fine, coarse) = levels.split_at_mut(k);
-            let (fine, coarse) = (&fine[k - 1], &mut coarse[0]);
-            restrict(fine_grid, coarse_grid, &fine.diag, &mut coarse.diag);
-            restrict(fine_grid, coarse_grid, &fine.w, &mut coarse.w);
-        }
-        for level in levels.iter_mut() {
-            for i in 0..level.inv.len() {
-                level.inv[i] = 1.0 / (level.diag[i] - c * level.w[i] * level.stencil.diagonal(i));
-            }
-        }
+        Self::prepare(levels, &self.grids, grid, c);
         let limit = TOLERANCE * dot(b, b).sqrt();
         let mut cycles = 0;
         if limit > 0.0 {
