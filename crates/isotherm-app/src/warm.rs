@@ -20,15 +20,20 @@ pub fn dir() -> PathBuf {
 /// The Earth preset has the name `earth`. A world file has its stem and a
 /// short hash of its settings and its terrain revision.
 pub fn path(dir: &Path, doc: &Document, face_size: usize) -> PathBuf {
-    let name = match &doc.path {
-        None => format!("earth-{face_size}.run"),
+    dir.join(format!("{}.run", name(doc, face_size)))
+}
+
+/// The name of the world of `doc` at face size `face_size` in the names of
+/// its files.
+pub fn name(doc: &Document, face_size: usize) -> String {
+    match &doc.path {
+        None => format!("earth-{face_size}"),
         Some(file) => {
             let stem = file.file_stem().unwrap_or_default().to_string_lossy();
             let hash = doc.settings_key(face_size) as u32;
-            format!("{stem}-{hash:08x}-{face_size}.run")
+            format!("{stem}-{hash:08x}-{face_size}")
         }
-    };
-    dir.join(name)
+    }
 }
 
 /// The state of the warm file at `path` as the start of a new run at face

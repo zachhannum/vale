@@ -748,26 +748,33 @@ impl IsothermApp {
     }
 
     /// The checks of the last run against observations, the Köppen score,
-    /// or both, as a report, and the checks that fail.
+    /// or both, as a report, and the checks that fail. The report of the
+    /// checks ends with the diagnosis of the errors by region and cell.
+    /// Writes the files of [`crate::checks`] to `dir`, with `run_text`, the
+    /// text of the run, at the start of the report.
     pub fn score(
         &self,
         with_checks: bool,
         with_koppen: bool,
+        run_text: &str,
+        dir: &Path,
     ) -> Result<(String, Vec<String>), String> {
         use isotherm_sim::observations::{
-            Reference, RunMeans, checks, failures, koppen, koppen_report, last_values, report,
-            update_last_values,
+            Reference, RunMeans, checks, checks_tsv, diagnose, diagnose_report, failures, koppen,
+            koppen_report, last_values, report, update_last_values, write_cells, write_grid,
         };
         let maps = self.maps().ok_or("The run is shorter than one year.")?;
         let reference = Reference::earth(self.quality)?;
         let grid = isotherm_sim::Grid::new(self.quality);
         let land = isotherm_sim::land_cells(&self.doc.world, &grid);
+        let height = isotherm_sim::cell_heights(&self.doc.world, &grid);
         let world = &self.doc.world;
         let lapse = isotherm_sim::Params::earth().lapse(world.planet.gravity);
         let fine = isotherm_sim::Fine::new(world, &grid, lapse);
         let run = RunMeans {
             grid: &grid,
             land: &land,
+            height_m: &height,
             fields: Output::ALL
                 .into_iter()
                 .filter_map(|o| maps.field(o).map(|f| (o, f)))
@@ -789,7 +796,28 @@ impl IsothermApp {
         let last = last_values(self.quality)?;
         update_last_values(self.quality, &checks)?;
         text.insert(0, report(&checks, &last));
-        Ok((text.join("\n"), failures(&checks, &last)))
+        if with_checks {
+            text.push(String::new());
+            text.push(diagnose_report(&diagnose(&run, &reference)?));
+        }
+        let text = text.join("\n");
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
+        write_cells(dir, &run, &reference)?;
+        write_grid(dir, &run, &reference)?;
+        crate::checks::write(dir, "checks.tsv", &checks_tsv(&checks, &last))?;
+        crate::checks::write(dir, "report.txt", &format!("{run_text}\n{text}\n"))?;
+        let state = self
+            .run
+            .borrow_mut()
+            .sim
+            .as_mut()
+            .ok_or("The app has no run.")?
+            .snapshot()?;
+        crate::checks::write(dir, "years.tsv", &crate::checks::years_tsv(&state.years))?;
+        crate::checks::write_world(dir, &self.doc, state)?;
+        Ok((text, failures(&checks, &last)))
     }
 
     /// Sets the face size of the next run. A running run pauses, and its
