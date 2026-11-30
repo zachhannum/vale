@@ -118,6 +118,14 @@ impl Maps {
         let i = self.outputs.iter().position(|&o| o == output)?;
         self.fields.get(i)
     }
+
+    /// A copy of the maps of `outputs` that the run makes.
+    pub fn only(&self, outputs: &[Output]) -> Maps {
+        let (outputs, fields) = (outputs.iter())
+            .filter_map(|&o| Some((o, self.field(o)?.clone())))
+            .unzip();
+        Maps { outputs, fields }
+    }
 }
 
 /// What the run gives at the end of a model year.

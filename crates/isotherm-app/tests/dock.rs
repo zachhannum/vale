@@ -10,12 +10,13 @@ use egui_kittest::kittest::Queryable;
 use isotherm_app::app::{
     ABSORBED, CHART, COASTLINE, CONTOURS, DETAIL, DIM, DOCK, FAILURE_CARD, GLOBAL_MEAN, GRATICULE,
     HEIGHT, IsothermApp, Layout, MARKER, MONTH_BAR, NO_VALUE, OUTGOING, PANELS, PLACE, Panel,
-    RUN_CLIMATE, SHOW_REASON, STRIPES, VIEW, layer_control,
+    RIVERS, RUN_CLIMATE, SHOW_REASON, STRIPES, VIEW, layer_control,
 };
 use isotherm_app::cli::Args;
 use isotherm_app::document::Document;
 use isotherm_app::explore::{self, Flow, Layer};
 use isotherm_app::headless::harness_with;
+use isotherm_app::rivers::{self, MIN_DISCHARGE};
 use isotherm_fields::{Means, Output, Period};
 use isotherm_sim::STEPS_PER_YEAR;
 use isotherm_store::WorldFile;
@@ -59,6 +60,9 @@ fn control(h: &H, name: &str) -> Option<egui::Rect> {
 }
 
 fn click(h: &mut H, label: &str) {
+    // A row below the end of a panel scrolls into view first.
+    h.get_by_label(label).scroll_to_me();
+    h.run_steps(3);
     h.get_by_label(label).click();
     h.run_steps(30);
 }
@@ -430,7 +434,7 @@ fn the_atmosphere_and_oceans_groups_list_the_layers_of_tier_two() {
     }
     let groups = explore::GROUPS;
     let group = |name: &str| groups.iter().find(|g| g.name == name).unwrap().layers;
-    assert_eq!(group("Atmosphere"), atmosphere);
+    assert_eq!(group("Atmosphere")[..2], atmosphere);
     assert_eq!(group("Oceans"), oceans);
     for layer in atmosphere.into_iter().chain(oceans) {
         click(&mut h, &layer_control(layer));
@@ -445,6 +449,144 @@ fn the_atmosphere_and_oceans_groups_list_the_layers_of_tier_two() {
     for layer in atmosphere.into_iter().chain(oceans) {
         assert!(h.query_by_label(&layer_control(layer)).is_none());
     }
+}
+
+#[test]
+fn the_layers_panel_shows_the_water_layers_in_their_groups() {
+    let climate = [Layer::Precipitation, Layer::Snow, Layer::Aridity];
+    let atmosphere = [
+        Layer::Humidity,
+        Layer::DewPoint,
+        Layer::WetBulb,
+        Layer::CloudCover,
+    ];
+    let life = [Layer::Vegetation, Layer::SoilWater];
+    let groups = explore::GROUPS;
+    let names: Vec<&str> = groups.iter().map(|g| g.name).collect();
+    assert_eq!(
+        names,
+        ["Climate", "Atmosphere", "Oceans", "Life", "Surface"]
+    );
+    let group = |name: &str| groups.iter().find(|g| g.name == name).unwrap().layers;
+    assert_eq!(group("Climate")[1..], climate);
+    assert_eq!(group("Atmosphere")[2..], atmosphere);
+    assert_eq!(group("Life"), life);
+    let mut app = sample(Some(zonal_means_with_flows()));
+    app.explore.detail = false;
+    let mut h = harness(only(app, Panel::Layers));
+    assert!(painted(&h).iter().any(|t| t == "Life"));
+    let water = || climate.into_iter().chain(atmosphere).chain(life);
+    for layer in water() {
+        click(&mut h, &layer_control(layer));
+        assert_eq!(h.state().shown_layer(), layer);
+        let overlay = h.state().globe.overlay().expect("an overlay");
+        assert_eq!(overlay.bands, layer.bands(), "{layer:?}");
+    }
+    // The values at a place of the land and of the sea.
+    let land = h
+        .state()
+        .land_for(FACE)
+        .expect("the land of the cells")
+        .clone();
+    let place = |want: bool| {
+        let cells = (0..land.len()).filter(|&c| land[c] == want);
+        // A cell near the equator, where July is warm.
+        let cell = cells
+            .min_by_key(|&c| (explore::cell_center(FACE, c)[2].abs() * 1e6) as i64)
+            .unwrap();
+        explore::cell_center(FACE, cell)
+    };
+    let (ground, sea) = (place(true), place(false));
+    let value = |h: &mut H, layer: Layer, d| {
+        h.state_mut().explore.layer = layer;
+        h.run_steps(2);
+        h.state().value_at(d)
+    };
+    let t = value(&mut h, Layer::Temperature, ground).unwrap();
+    assert_eq!(value(&mut h, Layer::Precipitation, ground), Some(3.0));
+    assert_eq!(value(&mut h, Layer::Snow, sea), Some(0.5));
+    assert_eq!(value(&mut h, Layer::CloudCover, sea), Some(0.6));
+    let rh = value(&mut h, Layer::Humidity, ground).unwrap();
+    assert!(rh > 0.1 && rh < 1.0, "{rh}");
+    // Air of 8 g/kg at the pressure of the Earth has a dew point near
+    // 10.5 °C.
+    let dew = value(&mut h, Layer::DewPoint, ground).unwrap();
+    assert!((dew - 10.5).abs() < 0.5, "{dew}");
+    let wet = value(&mut h, Layer::WetBulb, ground).unwrap();
+    assert!(wet > dew && wet < t, "{dew} {wet} {t}");
+    let aridity = value(&mut h, Layer::Aridity, ground).unwrap();
+    assert!(aridity > 0.2 && aridity < 2.0, "{aridity}");
+    assert_eq!(value(&mut h, Layer::Vegetation, ground), Some(0.5));
+    assert_eq!(value(&mut h, Layer::SoilWater, ground), Some(80.0));
+    // A layer of the land has no value over the sea.
+    assert_eq!(value(&mut h, Layer::Vegetation, sea), None);
+    assert_eq!(value(&mut h, Layer::SoilWater, sea), None);
+    assert_eq!(Layer::SoilWater.value_text(80.0), "80 mm");
+    assert_eq!(Layer::Aridity.value_text(0.32), "0.32 · Semi-arid");
+    // A run of tier 1 has none of the layers of the water cycle.
+    let h = harness(only(sample(Some(zonal_means_with_ice())), Panel::Layers));
+    assert!(!painted(&h).iter().any(|t| t == "Life"));
+    for layer in water() {
+        assert!(h.query_by_label(&layer_control(layer)).is_none());
+    }
+    assert!(h.query_by_label(RIVERS).is_none());
+}
+
+#[test]
+fn the_rivers_overlay_widens_with_discharge() {
+    let mut h = harness(only(sample(Some(zonal_means_with_flows())), Panel::Layers));
+    assert!(!h.state().explore.rivers);
+    assert!(river_widths(&h).is_empty());
+    click(&mut h, RIVERS);
+    assert!(h.state().explore.rivers);
+    let segments = h.state().rivers.segments.clone();
+    assert!(segments.len() > 20, "{}", segments.len());
+    assert!(segments.iter().all(|s| s.discharge >= MIN_DISCHARGE));
+    let lines = h.state().river_lines();
+    let widths = river_widths(&h);
+    assert!(!lines.is_empty());
+    assert_eq!(widths.len(), lines.len());
+    // The width follows the discharge: a large river is wider than a
+    // small one.
+    let most = segments.iter().map(|s| s.discharge).fold(0.0, f32::max);
+    assert!(most > 4000.0, "{most}");
+    let widest = widths.iter().copied().fold(0.0, f32::max);
+    let thinnest = widths.iter().copied().fold(f32::MAX, f32::min);
+    assert_eq!(thinnest, 0.6);
+    assert!(widest > 1.0, "{widest}");
+    // Less runoff gives smaller rivers, and fewer of them reach the least
+    // discharge that the overlay draws.
+    let mut maps = h.state().maps().unwrap().clone();
+    let i = maps
+        .outputs
+        .iter()
+        .position(|&o| o == Output::Runoff)
+        .unwrap();
+    for month in &mut maps.fields[i].months {
+        month.iter_mut().for_each(|v| *v *= 0.01);
+    }
+    maps.fields[i].update_year();
+    h.state_mut().set_maps(Some(maps));
+    h.run_steps(3);
+    let fewer = h.state().rivers.segments.len();
+    assert!(fewer < segments.len() / 2, "{fewer} {}", segments.len());
+    assert!((h.state().rivers.segments.iter()).all(|s| s.discharge >= MIN_DISCHARGE));
+    click(&mut h, RIVERS);
+    assert!(river_widths(&h).is_empty());
+}
+
+/// The widths of the strokes in the color of the rivers in the last frame.
+fn river_widths(h: &H) -> Vec<f32> {
+    h.output()
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::LineSegment { stroke, .. } if stroke.color == rivers::COLOR => {
+                Some(stroke.width)
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]

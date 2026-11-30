@@ -60,15 +60,18 @@ pub fn zonal_means_with_ice() -> Means {
 /// Means of twelve months of the zonal field with all the outputs of
 /// tier 2: a pressure of 1,013 hPa, a wind of 6 m/s to the east and 2 m/s
 /// to the north, a current of 0.2 m/s to the east and 0.1 m/s to the
-/// south, and a sea surface 2 °C warmer than the air. The currents and the
-/// sea surface have values on land too.
+/// south, and a sea surface 2 °C warmer than the air. The water cycle has
+/// a humidity of 8 g/kg, a cloud cover of 0.6, 3 mm/day of precipitation
+/// with 0.5 mm/day of snow, 80 mm of soil water, a vegetation cover of
+/// 0.5, and 1 mm/day of runoff. All outputs have values on land and sea.
 pub fn zonal_means_with_flows() -> Means {
     let lats = lats();
     let ice: Vec<f64> = lats.iter().map(|&lat| zonal_ice(lat)).collect();
     let fill = |v: f64| vec![v; lats.len()];
     let (pressure, wind_e, wind_n) = (fill(1013.0), fill(6.0), fill(2.0));
     let (current_e, current_n) = (fill(0.2), fill(-0.1));
-    let water = fill(0.0);
+    let (humidity, cloud, precipitation, snow) = (fill(8.0), fill(0.6), fill(3.0), fill(0.5));
+    let (soil, vegetation, runoff) = (fill(80.0), fill(0.5), fill(1.0));
     let mut means = Means::new(FACE, &Output::ALL);
     for month in 0..12 {
         let values: Vec<f64> = lats.iter().map(|&lat| zonal(lat, month)).collect();
@@ -76,8 +79,21 @@ pub fn zonal_means_with_flows() -> Means {
         means.add(
             month,
             &[
-                &values, &ice, &pressure, &wind_e, &wind_n, &current_e, &current_n, &sst, &water,
-                &water, &water, &water, &water, &water, &water,
+                &values,
+                &ice,
+                &pressure,
+                &wind_e,
+                &wind_n,
+                &current_e,
+                &current_n,
+                &sst,
+                &humidity,
+                &cloud,
+                &precipitation,
+                &snow,
+                &soil,
+                &vegetation,
+                &runoff,
             ],
         );
     }
