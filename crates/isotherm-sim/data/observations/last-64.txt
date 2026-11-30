@@ -1,0 +1,2 @@
+# The last value of each check of the Earth preset on the grid of 64.
+# A run must not make a check worse. ISOTHERM_UPDATE_LAST=1 writes the values of a run.

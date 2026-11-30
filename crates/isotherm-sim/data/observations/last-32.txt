@@ -1,5 +1,5 @@
-# The last value of each check of the Earth preset against observations.
-# A run must not make a check worse. Update a value when a change improves it.
+# The last value of each check of the Earth preset on the grid of 32.
+# A run must not make a check worse. ISOTHERM_UPDATE_LAST=1 writes the values of a run.
 global_mean 0.005
 land_zonal 3.360
 sea_zonal 2.331

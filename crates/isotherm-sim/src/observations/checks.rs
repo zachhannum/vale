@@ -1,0 +1,1039 @@
+//! The checks of a run against the reference of its grid.
+
+use isotherm_fields::Output;
+use vale_terrain::math::lonlat_to_dir;
+
+use super::reference::{Kind, PointReference, Reference};
+use super::stats::{
+    mean, peak_latitude, rms, sign_change_latitude, vector_correlation, zonal_means, zonal_rms,
+};
+use super::{ANTARCTICA_DEG, Check, Goal, RunMeans, stats};
+use crate::Fine;
+
+/// The width of a band of latitude of the zonal means, in degrees.
+const BAND_DEG: f64 = 10.0;
+
+/// The width of a band of latitude of the checks of the latitude of a
+/// feature, in degrees. A grid with cells wider than this uses the width
+/// of a cell.
+const FINE_BAND_DEG: f64 = 2.0;
+
+/// The share of a cell under ice that counts toward the ice extent.
+const EXTENT_COVER: f64 = 0.15;
+
+/// The volumetric soil water of the ERA5 soil at the field capacity, in
+/// m³/m³. The check of the soil water scales the observed soil water by
+/// the bucket of the model divided by this value.
+pub const SOIL_FIELD_CAPACITY: f64 = 0.35;
+
+/// The share of the yearly precipitation in one half of the year above
+/// which the precipitation falls in that half.
+const HALF_YEAR_SHARE: f64 = 0.7;
+
+/// The days of each month of a year of 365 days.
+const MONTH_DAYS: [f64; 12] = [
+    31.0, 28.0, 31.0, 30.0, 31.0, 30.0, 31.0, 31.0, 30.0, 31.0, 30.0, 31.0,
+];
+
+/// The first phase of the checks of tier 2.
+const TIER2: u8 = 3;
+
+const LOWER: Goal = Goal::NoWorse {
+    higher_better: false,
+};
+
+/// A box of latitude and longitude, in degrees. A box with `west > east`
+/// crosses the antimeridian.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LatLonBox {
+    pub south: f64,
+    pub north: f64,
+    pub west: f64,
+    pub east: f64,
+}
+
+impl LatLonBox {
+    pub fn contains(&self, lat: f64, lon: f64) -> bool {
+        let lon_in = if self.west <= self.east {
+            (self.west..=self.east).contains(&lon)
+        } else {
+            lon >= self.west || lon <= self.east
+        };
+        (self.south..=self.north).contains(&lat) && lon_in
+    }
+}
+
+const fn bx(south: f64, north: f64, west: f64, east: f64) -> LatLonBox {
+    LatLonBox {
+        south,
+        north,
+        west,
+        east,
+    }
+}
+
+/// The regions of the bias of the precipitation over land: key, name, box.
+pub const REGIONS: [(&str, &str, LatLonBox); 6] = [
+    (
+        "precip_bias_sahara",
+        "Bias of the yearly precipitation of the Sahara",
+        bx(15.0, 30.0, -15.0, 35.0),
+    ),
+    (
+        "precip_bias_arabia",
+        "Bias of the yearly precipitation of Arabia",
+        bx(15.0, 30.0, 35.0, 60.0),
+    ),
+    (
+        "precip_bias_australia",
+        "Bias of the yearly precipitation of the Australian interior",
+        bx(-30.0, -20.0, 120.0, 145.0),
+    ),
+    (
+        "precip_bias_amazon",
+        "Bias of the yearly precipitation of the Amazon",
+        bx(-10.0, 5.0, -75.0, -50.0),
+    ),
+    (
+        "precip_bias_india",
+        "Bias of the yearly precipitation of the Indian monsoon",
+        bx(8.0, 28.0, 70.0, 90.0),
+    ),
+    (
+        "precip_bias_central_asia",
+        "Bias of the yearly precipitation of the dry middle latitudes of Asia",
+        bx(35.0, 50.0, 55.0, 110.0),
+    ),
+];
+
+/// The western boundary current and the interior of each basin: key,
+/// name, current, interior.
+pub const BASINS: [(&str, &str, LatLonBox, LatLonBox); 5] = [
+    (
+        "wbc_north_atlantic",
+        "Speed of the Gulf Stream over the interior, factor",
+        bx(25.0, 40.0, -82.0, -65.0),
+        bx(20.0, 40.0, -60.0, -30.0),
+    ),
+    (
+        "wbc_north_pacific",
+        "Speed of the Kuroshio over the interior, factor",
+        bx(25.0, 40.0, 125.0, 150.0),
+        bx(15.0, 40.0, 170.0, -140.0),
+    ),
+    (
+        "wbc_south_atlantic",
+        "Speed of the Brazil Current over the interior, factor",
+        bx(-40.0, -20.0, -55.0, -35.0),
+        bx(-35.0, -15.0, -30.0, 0.0),
+    ),
+    (
+        "wbc_indian",
+        "Speed of the Agulhas Current over the interior, factor",
+        bx(-40.0, -25.0, 25.0, 40.0),
+        bx(-35.0, -15.0, 60.0, 100.0),
+    ),
+    (
+        "wbc_south_pacific",
+        "Speed of the East Australian Current over the interior, factor",
+        bx(-38.0, -25.0, 150.0, 160.0),
+        bx(-35.0, -15.0, 180.0, -120.0),
+    ),
+];
+
+/// The cells of a run and of its reference.
+struct Cells<'a> {
+    run: &'a RunMeans<'a>,
+    reference: &'a Reference,
+    lat: Vec<f64>,
+    lon: Vec<f64>,
+    area: Vec<f64>,
+    /// Land in the model and in the observations, without Antarctica.
+    land: Vec<bool>,
+    /// Sea in the model and in the observations.
+    sea: Vec<bool>,
+}
+
+type Plane = Vec<f64>;
+
+fn wide(v: &[f32]) -> Plane {
+    v.iter().map(|&x| f64::from(x)).collect()
+}
+
+fn months_wide(m: [&[f32]; 12]) -> [Plane; 12] {
+    m.map(wide)
+}
+
+/// The mean of the twelve months, as in the yearly mean of a field.
+fn year_of(m: &[Plane; 12]) -> Plane {
+    (0..m[0].len())
+        .map(|i| (0..12).map(|k| m[k][i]).sum::<f64>() / 12.0)
+        .collect()
+}
+
+impl Cells<'_> {
+    fn weights(&self, mask: &[bool]) -> Vec<f64> {
+        mask.iter()
+            .zip(&self.area)
+            .map(|(&m, &a)| if m { a } else { 0.0 })
+            .collect()
+    }
+
+    fn all(&self) -> Vec<f64> {
+        self.area.clone()
+    }
+
+    fn model(&self, output: Output) -> Result<[Plane; 12], String> {
+        Ok(months_wide(self.run.months(output)?))
+    }
+
+    fn model_year(&self, output: Output) -> Result<Plane, String> {
+        Ok(wide(self.run.year(output)?))
+    }
+
+    fn obs(&self, key: &str) -> Result<[Plane; 12], String> {
+        self.reference
+            .field(key)
+            .and_then(|f| f.months())
+            .map(months_wide)
+            .ok_or_else(|| format!("the reference has no monthly {key}"))
+    }
+
+    fn obs_year(&self, key: &str) -> Result<Plane, String> {
+        self.reference
+            .field(key)
+            .map(|f| wide(&f.year()))
+            .ok_or_else(|| format!("the reference has no {key}"))
+    }
+
+    /// The RMS over the cells and the months of `error(month, cell)`.
+    fn cell_rms(&self, w: &[f64], error: impl Fn(usize, usize) -> f64) -> Result<f64, String> {
+        let mut weights = Vec::with_capacity(12 * w.len());
+        let mut errors = Vec::with_capacity(12 * w.len());
+        for m in 0..12 {
+            for (i, &wi) in w.iter().enumerate() {
+                weights.push(wi);
+                errors.push(error(m, i));
+            }
+        }
+        rms(&weights, &errors).ok_or_else(no_cells)
+    }
+
+    fn zonal(&self, w: &[f64], values: &[f64], band: f64) -> Vec<stats::Band> {
+        zonal_means(&self.lat, w, values, band)
+    }
+
+    fn fine_band(&self) -> f64 {
+        FINE_BAND_DEG.max(90.0 / self.run.grid.n() as f64)
+    }
+}
+
+fn no_cells() -> String {
+    "no cells".to_owned()
+}
+
+/// The checks of a run of the Earth preset against observations. A check
+/// that the run or the reference cannot give has no value and a note.
+pub fn checks(run: &RunMeans, reference: &Reference) -> Result<Vec<Check>, String> {
+    let grid = run.grid;
+    if grid.n() != reference.face_size {
+        return Err(format!(
+            "the observations are on a grid of {}, and the run is on a grid of {}",
+            reference.face_size,
+            grid.n()
+        ));
+    }
+    let n = grid.len();
+    let (lat, lon): (Vec<f64>, Vec<f64>) = (0..n)
+        .map(|i| {
+            let (a, b) = grid.lat_lon(i);
+            (a.to_degrees(), b.to_degrees())
+        })
+        .unzip();
+    let land = (0..n)
+        .map(|i| run.land[i] && reference.kind[i] == Kind::Land && lat[i] > ANTARCTICA_DEG)
+        .collect();
+    let sea = (0..n)
+        .map(|i| !run.land[i] && reference.kind[i] == Kind::Sea)
+        .collect();
+    let c = Cells {
+        run,
+        reference,
+        lat,
+        lon,
+        area: grid.areas().to_vec(),
+        land,
+        sea,
+    };
+    let mut out = temperature_checks(&c);
+    out.extend(ice_checks(&c));
+    out.extend(temperature_cell_checks(&c));
+    out.extend(cell_checks(&c));
+    out.extend(precipitation_checks(&c));
+    out.extend(circulation_checks(&c));
+    out.extend(current_checks(&c));
+    Ok(out)
+}
+
+fn temperature_checks(c: &Cells) -> Vec<Check> {
+    let model = c.model(Output::Temperature);
+    let obs = c.obs("temperature");
+    let global = model.as_ref().map_err(Clone::clone).map(|m| {
+        let year = year_of(m);
+        mean(&c.all(), &year).unwrap_or(f64::NAN)
+    });
+    let mut out = vec![Check::new(
+        "global_mean",
+        "Error of the yearly global mean",
+        "K",
+        Goal::AtMost(2.0),
+        2,
+        global.map(|g| (g - c.reference.global_mean_c).abs()),
+    )];
+    let pair = || -> Result<(&[Plane; 12], &[Plane; 12]), String> {
+        Ok((
+            model.as_ref().map_err(Clone::clone)?,
+            obs.as_ref().map_err(Clone::clone)?,
+        ))
+    };
+    let zonal = |mask: &[bool]| -> Result<f64, String> {
+        let (m, o) = pair()?;
+        worst_zonal(c, &c.weights(mask), m, o)
+    };
+    let range = |mask: &[bool]| -> Result<f64, String> {
+        let (m, o) = pair()?;
+        let span = |p: &[Plane; 12], i: usize| {
+            let v = (0..12).map(|k| p[k][i]);
+            v.clone().fold(f64::MIN, f64::max) - v.fold(f64::MAX, f64::min)
+        };
+        let e: Vec<f64> = (0..m[0].len()).map(|i| span(m, i) - span(o, i)).collect();
+        rms(&c.weights(mask), &e).ok_or_else(no_cells)
+    };
+    out.push(Check::new(
+        "land_zonal",
+        "RMS error of the zonal mean over land, worst month",
+        "K",
+        Goal::AtMost(4.0),
+        // The cold winters of the east coasts need the winds of tier 2.
+        3,
+        zonal(&c.land),
+    ));
+    out.push(Check::new(
+        "sea_zonal",
+        "RMS error of the zonal mean over the sea, worst month",
+        "K",
+        Goal::AtMost(4.0),
+        2,
+        zonal(&c.sea),
+    ));
+    out.push(Check::new(
+        "land_range",
+        "RMS error of the seasonal range over land",
+        "K",
+        Goal::AtMost(5.0),
+        // The seasonal range of dry land needs the humidity and the clouds
+        // of tier 2.
+        3,
+        range(&c.land),
+    ));
+    out.push(Check::new(
+        "sea_range",
+        "RMS error of the seasonal range over the sea",
+        "K",
+        Goal::AtMost(5.0),
+        2,
+        range(&c.sea),
+    ));
+    out
+}
+
+/// The RMS error of the zonal means in bands of 10°, in the worst month.
+fn worst_zonal(c: &Cells, w: &[f64], m: &[Plane; 12], o: &[Plane; 12]) -> Result<f64, String> {
+    (0..12)
+        .map(|k| zonal_rms(&c.lat, w, &m[k], &o[k], BAND_DEG))
+        .collect::<Option<Vec<f64>>>()
+        .map(|v| v.into_iter().fold(0.0, f64::max))
+        .ok_or_else(no_cells)
+}
+
+fn ice_checks(c: &Cells) -> Vec<Check> {
+    const ICE: [[(&str, &str); 2]; 2] = [
+        [
+            (
+                "ice_north_max",
+                "Error of the northern sea-ice extent, largest month",
+            ),
+            (
+                "ice_north_min",
+                "Error of the northern sea-ice extent, smallest month",
+            ),
+        ],
+        [
+            (
+                "ice_south_max",
+                "Error of the southern sea-ice extent, largest month",
+            ),
+            (
+                "ice_south_min",
+                "Error of the southern sea-ice extent, smallest month",
+            ),
+        ],
+    ];
+    let cover = c.run.months(Output::IceCover);
+    let km2 = (c.run.radius_m / 1000.0).powi(2);
+    let mut extent = [[0.0; 12]; 2];
+    if let Ok(cover) = &cover {
+        for i in (0..c.area.len()).filter(|&i| !c.run.land[i]) {
+            let half = usize::from(c.lat[i] < 0.0);
+            for m in 0..12 {
+                if f64::from(cover[m][i]) >= EXTENT_COVER {
+                    extent[half][m] += c.area[i] * km2;
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for half in 0..2 {
+        let obs = &c.reference.ice_extent_km2[half];
+        let largest = argmax(obs, |a, b| a > b);
+        let smallest = argmax(obs, |a, b| a < b);
+        for (k, m) in [largest, smallest].into_iter().enumerate() {
+            let (key, name) = ICE[half][k];
+            out.push(Check::new(
+                key,
+                name,
+                "%",
+                Goal::AtMost(30.0),
+                // The summer ice of the Arctic needs the clouds of tier 2.
+                if key == "ice_north_min" { 3 } else { 2 },
+                cover
+                    .as_ref()
+                    .map_err(Clone::clone)
+                    .map(|_| 100.0 * (extent[half][m] - obs[m]).abs() / obs[m]),
+            ));
+        }
+    }
+    out
+}
+
+/// The index of the first month that wins the comparison `better`.
+fn argmax(values: &[f64; 12], better: impl Fn(f64, f64) -> bool) -> usize {
+    (1..12).fold(0, |best, m| {
+        if better(values[m], values[best]) {
+            m
+        } else {
+            best
+        }
+    })
+}
+
+fn temperature_cell_checks(c: &Cells) -> Vec<Check> {
+    let model = c.model(Output::Temperature);
+    let obs = c.obs("temperature");
+    let year = || -> Result<f64, String> {
+        let m = year_of(model.as_ref().map_err(Clone::clone)?);
+        let o = year_of(obs.as_ref().map_err(Clone::clone)?);
+        let e: Vec<f64> = m.iter().zip(&o).map(|(a, b)| a - b).collect();
+        rms(&c.weights(&c.land), &e).ok_or_else(no_cells)
+    };
+    let monthly = |mask: &[bool]| -> Result<f64, String> {
+        let m = model.as_ref().map_err(Clone::clone)?;
+        let o = obs.as_ref().map_err(Clone::clone)?;
+        c.cell_rms(&c.weights(mask), |k, i| m[k][i] - o[k][i])
+    };
+    let mut out = vec![
+        Check::new(
+            "land_cells",
+            "RMS error of the yearly mean of each land cell",
+            "K",
+            LOWER,
+            2,
+            year(),
+        ),
+        Check::new(
+            "land_cells_month",
+            "RMS error of the monthly temperature of each land cell",
+            "K",
+            LOWER,
+            TIER2,
+            monthly(&c.land),
+        ),
+        Check::new(
+            "sea_cells",
+            "RMS error of the monthly temperature of each sea cell",
+            "K",
+            LOWER,
+            TIER2,
+            monthly(&c.sea),
+        ),
+    ];
+    if let (Some(fine), false) = (c.run.fine, c.reference.points.is_empty()) {
+        out.push(Check::new(
+            "land_points",
+            "RMS error of the yearly mean of each land point of 1°",
+            "K",
+            LOWER,
+            2,
+            c.run
+                .year(Output::Temperature)
+                .map(|year| point_rms(fine, year, &c.reference.points)),
+        ));
+    }
+    out
+}
+
+/// The RMS error of the fine yearly mean at the mean height of each land
+/// point, weighted by the area of the point.
+fn point_rms(fine: &Fine, year: &[f32], points: &[PointReference]) -> f64 {
+    let (sum, weight) = points.iter().fold((0.0, 0.0), |(s, w), p| {
+        let d = lonlat_to_dir(p.lon, p.lat);
+        let model = f64::from(fine.temperature_at_height(year, d, p.height_m as f32, true));
+        let area = p.lat.to_radians().cos();
+        let e = model - p.year_c;
+        (s + e * e * area, w + area)
+    });
+    (sum / weight).sqrt()
+}
+
+/// The RMS errors of the monthly values of each cell of the outputs other
+/// than the temperature.
+fn cell_checks(c: &Cells) -> Vec<Check> {
+    let scalar = |output: Output, key: &str, scale: f64, mask: &[bool]| {
+        let m = c.model(output)?;
+        let o = c.obs(key)?;
+        c.cell_rms(&c.weights(mask), |k, i| m[k][i] - scale * o[k][i])
+    };
+    let wind = |mask: &[bool]| {
+        let (u, v) = (c.model(Output::WindEast)?, c.model(Output::WindNorth)?);
+        let (uo, vo) = (c.obs("wind_east")?, c.obs("wind_north")?);
+        c.cell_rms(&c.weights(mask), |k, i| {
+            (u[k][i] - uo[k][i]).hypot(v[k][i] - vo[k][i])
+        })
+    };
+    let dew = |mask: &[bool]| {
+        let (q, p) = (c.model(Output::Humidity)?, c.model(Output::Pressure)?);
+        let o = c.obs("dew_point")?;
+        c.cell_rms(&c.weights(mask), |k, i| {
+            crate::derived::dew_point_c(q[k][i], p[k][i] * 100.0) - o[k][i]
+        })
+    };
+    let soil = crate::Params::earth().field_capacity_kg / SOIL_FIELD_CAPACITY;
+    let (land, sea) = (&c.land, &c.sea);
+    vec![
+        Check::new(
+            "precip_land_cells",
+            "RMS error of the monthly precipitation of each land cell",
+            "mm/day",
+            LOWER,
+            TIER2,
+            scalar(Output::Precipitation, "precipitation", 1.0, land),
+        ),
+        Check::new(
+            "precip_sea_cells",
+            "RMS error of the monthly precipitation of each sea cell",
+            "mm/day",
+            LOWER,
+            TIER2,
+            scalar(Output::Precipitation, "precipitation", 1.0, sea),
+        ),
+        Check::new(
+            "pressure_land_cells",
+            "RMS error of the monthly sea-level pressure of each land cell",
+            "hPa",
+            LOWER,
+            TIER2,
+            scalar(Output::Pressure, "pressure", 1.0, land),
+        ),
+        Check::new(
+            "pressure_sea_cells",
+            "RMS error of the monthly sea-level pressure of each sea cell",
+            "hPa",
+            LOWER,
+            TIER2,
+            scalar(Output::Pressure, "pressure", 1.0, sea),
+        ),
+        Check::new(
+            "wind_land_cells",
+            "RMS error of the monthly wind vector of each land cell",
+            "m/s",
+            LOWER,
+            TIER2,
+            wind(land),
+        ),
+        Check::new(
+            "wind_sea_cells",
+            "RMS error of the monthly wind vector of each sea cell",
+            "m/s",
+            LOWER,
+            TIER2,
+            wind(sea),
+        ),
+        Check::new(
+            "cloud_land_cells",
+            "RMS error of the monthly cloud cover of each land cell",
+            "",
+            LOWER,
+            TIER2,
+            scalar(Output::CloudCover, "cloud_cover", 1.0, land),
+        ),
+        Check::new(
+            "cloud_sea_cells",
+            "RMS error of the monthly cloud cover of each sea cell",
+            "",
+            LOWER,
+            TIER2,
+            scalar(Output::CloudCover, "cloud_cover", 1.0, sea),
+        ),
+        Check::new(
+            "sst_cells",
+            "RMS error of the monthly sea surface temperature of each cell",
+            "K",
+            LOWER,
+            TIER2,
+            scalar(
+                Output::SeaSurfaceTemperature,
+                "sea_surface_temperature",
+                1.0,
+                sea,
+            ),
+        ),
+        Check::new(
+            "dew_point_land_cells",
+            "RMS error of the monthly dew point of each land cell",
+            "K",
+            LOWER,
+            TIER2,
+            dew(land),
+        ),
+        Check::new(
+            "dew_point_sea_cells",
+            "RMS error of the monthly dew point of each sea cell",
+            "K",
+            LOWER,
+            TIER2,
+            dew(sea),
+        ),
+        Check::new(
+            "snowfall_land_cells",
+            "RMS error of the monthly snowfall of each land cell",
+            "mm/day",
+            LOWER,
+            TIER2,
+            scalar(Output::Snowfall, "snowfall", 1.0, land),
+        ),
+        Check::new(
+            "snowfall_sea_cells",
+            "RMS error of the monthly snowfall of each sea cell",
+            "mm/day",
+            LOWER,
+            TIER2,
+            scalar(Output::Snowfall, "snowfall", 1.0, sea),
+        ),
+        Check::new(
+            "soil_water_cells",
+            "RMS error of the monthly soil water of each land cell, approximate",
+            "kg/m²",
+            LOWER,
+            TIER2,
+            scalar(Output::SoilWater, "soil_water", soil, land),
+        ),
+        Check::new(
+            "runoff_cells",
+            "RMS error of the monthly runoff of each land cell, approximate",
+            "mm/day",
+            LOWER,
+            TIER2,
+            scalar(Output::Runoff, "runoff", 1.0, land),
+        ),
+    ]
+}
+
+/// The share of the yearly precipitation in April to September, or NaN.
+fn summer_share(p: &[Plane; 12], i: usize) -> f64 {
+    let total: f64 = (0..12).map(|k| p[k][i] * MONTH_DAYS[k]).sum();
+    let summer: f64 = (3..9).map(|k| p[k][i] * MONTH_DAYS[k]).sum();
+    if total > 0.0 {
+        summer / total
+    } else {
+        f64::NAN
+    }
+}
+
+/// The half of the year in which more than 70 % of the precipitation
+/// falls: 1 for April to September, −1 for October to March, 0 for
+/// neither, and NaN with no data.
+fn wet_half(share: f64) -> f64 {
+    if share.is_nan() {
+        f64::NAN
+    } else if share > HALF_YEAR_SHARE {
+        1.0
+    } else if share < 1.0 - HALF_YEAR_SHARE {
+        -1.0
+    } else {
+        0.0
+    }
+}
+
+fn precipitation_checks(c: &Cells) -> Vec<Check> {
+    let model = c.model(Output::Precipitation);
+    let obs = c.obs("precipitation");
+    let pair = || -> Result<(&[Plane; 12], &[Plane; 12]), String> {
+        Ok((
+            model.as_ref().map_err(Clone::clone)?,
+            obs.as_ref().map_err(Clone::clone)?,
+        ))
+    };
+    let mut out = Vec::new();
+    for (key, name, area) in REGIONS {
+        let bias = || -> Result<(f64, String), String> {
+            let (m, o) = pair()?;
+            let w: Vec<f64> = (0..c.area.len())
+                .map(|i| {
+                    if c.land[i] && area.contains(c.lat[i], c.lon[i]) {
+                        c.area[i]
+                    } else {
+                        0.0
+                    }
+                })
+                .collect();
+            let monthly: Vec<f64> = (0..12)
+                .map(|k| {
+                    let d: Vec<f64> = m[k].iter().zip(&o[k]).map(|(a, b)| a - b).collect();
+                    mean(&w, &d).ok_or_else(no_cells)
+                })
+                .collect::<Result<_, _>>()?;
+            let year = monthly.iter().sum::<f64>() / 12.0;
+            let note = monthly
+                .iter()
+                .map(|b| format!("{b:+.2}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            Ok((year.abs(), format!("bias of each month: {note}")))
+        };
+        let result = bias();
+        let mut check = Check::new(
+            key,
+            name,
+            "mm/day",
+            LOWER,
+            TIER2,
+            result.as_ref().map(|r| r.0).map_err(Clone::clone),
+        );
+        if let Ok((_, note)) = result {
+            check.note = note;
+        }
+        out.push(check);
+    }
+    let zonal = |mask: &[bool]| {
+        let (m, o) = pair()?;
+        worst_zonal(c, &c.weights(mask), m, o)
+    };
+    out.push(Check::new(
+        "precip_land_zonal",
+        "RMS error of the zonal-mean precipitation over land, worst month",
+        "mm/day",
+        Goal::AtMost(1.5),
+        TIER2,
+        zonal(&c.land),
+    ));
+    out.push(Check::new(
+        "precip_sea_zonal",
+        "RMS error of the zonal-mean precipitation over the sea, worst month",
+        "mm/day",
+        Goal::AtMost(1.5),
+        TIER2,
+        zonal(&c.sea),
+    ));
+    for (key, name, month) in [
+        (
+            "precip_peak_jan",
+            "Error of the latitude of the tropical rain peak, January",
+            0,
+        ),
+        (
+            "precip_peak_jul",
+            "Error of the latitude of the tropical rain peak, July",
+            6,
+        ),
+    ] {
+        let error = || -> Result<f64, String> {
+            let (m, o) = pair()?;
+            let w: Vec<f64> = (0..c.area.len())
+                .map(|i| {
+                    if o[month][i].is_finite() {
+                        c.area[i]
+                    } else {
+                        0.0
+                    }
+                })
+                .collect();
+            let band = c.fine_band();
+            let peak = |p: &Plane| peak_latitude(&c.zonal(&w, p, band), -30.0, 30.0);
+            Ok(
+                (peak(&m[month]).ok_or_else(no_cells)? - peak(&o[month]).ok_or_else(no_cells)?)
+                    .abs(),
+            )
+        };
+        out.push(Check::new(
+            key,
+            name,
+            "°",
+            Goal::AtMost(5.0),
+            TIER2,
+            error(),
+        ));
+    }
+    let pattern = || -> Result<f64, String> {
+        let (m, o) = pair()?;
+        stats::pattern_correlation(&c.weights(&c.land), &year_of(m), &year_of(o))
+            .ok_or_else(no_cells)
+    };
+    out.push(Check::new(
+        "precip_land_pattern",
+        "Pattern correlation of the yearly precipitation over land",
+        "",
+        Goal::AtLeast(0.6),
+        TIER2,
+        pattern(),
+    ));
+    let season = || -> Result<f64, String> {
+        let (m, o) = pair()?;
+        let w = c.weights(&c.land);
+        let same: Vec<f64> = (0..c.area.len())
+            .map(|i| {
+                let (a, b) = (wet_half(summer_share(m, i)), wet_half(summer_share(o, i)));
+                if a.is_nan() || b.is_nan() {
+                    f64::NAN
+                } else if a == b {
+                    100.0
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        mean(&w, &same).ok_or_else(no_cells)
+    };
+    out.push(Check::new(
+        "precip_land_season",
+        "Share of land cells whose wet half of the year is observed",
+        "%",
+        Goal::AtLeast(70.0),
+        TIER2,
+        season(),
+    ));
+    out
+}
+
+fn circulation_checks(c: &Cells) -> Vec<Check> {
+    let band = c.fine_band();
+    let mut out = Vec::new();
+    let pressure = |north: bool| -> Result<f64, String> {
+        let (m, o) = (c.model_year(Output::Pressure)?, c.obs_year("pressure")?);
+        let w: Vec<f64> = (0..c.area.len())
+            .map(|i| if o[i].is_finite() { c.area[i] } else { 0.0 })
+            .collect();
+        let (lo, hi) = if north { (15.0, 45.0) } else { (-45.0, -15.0) };
+        let high = |p: &Plane| peak_latitude(&c.zonal(&w, p, band), lo, hi).ok_or_else(no_cells);
+        Ok((high(&m)? - high(&o)?).abs())
+    };
+    out.push(Check::new(
+        "pressure_high_north",
+        "Error of the latitude of the subtropical high, north",
+        "°",
+        Goal::AtMost(5.0),
+        TIER2,
+        pressure(true),
+    ));
+    out.push(Check::new(
+        "pressure_high_south",
+        "Error of the latitude of the subtropical high, south",
+        "°",
+        Goal::AtMost(5.0),
+        TIER2,
+        pressure(false),
+    ));
+    let sign = |north: bool| -> Result<f64, String> {
+        let (m, o) = (c.model_year(Output::WindEast)?, c.obs_year("wind_east")?);
+        let w: Vec<f64> = (0..c.area.len())
+            .map(|i| if o[i].is_finite() { c.area[i] } else { 0.0 })
+            .collect();
+        let (from, to) = if north { (15.0, 50.0) } else { (-15.0, -50.0) };
+        let cross =
+            |p: &Plane| sign_change_latitude(&c.zonal(&w, p, band), from, to).ok_or_else(no_cells);
+        Ok((cross(&m)? - cross(&o)?).abs())
+    };
+    out.push(Check::new(
+        "wind_sign_north",
+        "Error of the latitude of the edge of the trade winds, north",
+        "°",
+        Goal::AtMost(5.0),
+        TIER2,
+        sign(true),
+    ));
+    out.push(Check::new(
+        "wind_sign_south",
+        "Error of the latitude of the edge of the trade winds, south",
+        "°",
+        Goal::AtMost(5.0),
+        TIER2,
+        sign(false),
+    ));
+    let pattern = || -> Result<f64, String> {
+        let (u, v) = (c.model(Output::WindEast)?, c.model(Output::WindNorth)?);
+        let (uo, vo) = (c.obs("wind_east")?, c.obs("wind_north")?);
+        let w = c.all();
+        (0..12)
+            .map(|k| vector_correlation(&w, (&u[k], &v[k]), (&uo[k], &vo[k])))
+            .collect::<Option<Vec<f64>>>()
+            .map(|v| v.into_iter().fold(f64::MAX, f64::min))
+            .ok_or_else(no_cells)
+    };
+    out.push(Check::new(
+        "wind_pattern",
+        "Pattern correlation of the vector wind, worst month",
+        "",
+        Goal::AtLeast(0.7),
+        TIER2,
+        pattern(),
+    ));
+    let cloud = || -> Result<f64, String> {
+        let (m, o) = (
+            c.model_year(Output::CloudCover)?,
+            c.obs_year("cloud_cover")?,
+        );
+        zonal_rms(&c.lat, &c.all(), &m, &o, BAND_DEG).ok_or_else(no_cells)
+    };
+    out.push(Check::new(
+        "cloud_zonal",
+        "RMS error of the zonal mean of the yearly cloud cover",
+        "",
+        Goal::AtMost(0.15),
+        TIER2,
+        cloud(),
+    ));
+    let sst = || -> Result<f64, String> {
+        let m = c.model_year(Output::SeaSurfaceTemperature)?;
+        let o = c.obs_year("sea_surface_temperature")?;
+        let e: Vec<f64> = m.iter().zip(&o).map(|(a, b)| a - b).collect();
+        rms(&c.weights(&c.sea), &e).ok_or_else(no_cells)
+    };
+    out.push(Check::new(
+        "sst_year",
+        "RMS error of the yearly sea surface temperature of each cell",
+        "K",
+        Goal::AtMost(2.5),
+        TIER2,
+        sst(),
+    ));
+    out
+}
+
+/// The mean speed of the yearly current over the cells of `w`.
+fn mean_speed(w: &[f64], u: &[f64], v: &[f64]) -> Option<f64> {
+    let speed: Vec<f64> = u.iter().zip(v).map(|(a, b)| a.hypot(*b)).collect();
+    mean(w, &speed)
+}
+
+fn current_checks(c: &Cells) -> Vec<Check> {
+    let fields = || -> Result<[Plane; 4], String> {
+        Ok([
+            c.model_year(Output::CurrentEast)?,
+            c.model_year(Output::CurrentNorth)?,
+            c.obs_year("current_east")?,
+            c.obs_year("current_north")?,
+        ])
+    };
+    let fields = fields();
+    // The sea cells with drifter data.
+    let weights = |f: &[Plane; 4], area: Option<&LatLonBox>| -> Vec<f64> {
+        (0..c.area.len())
+            .map(|i| {
+                let inside = area.is_none_or(|b| b.contains(c.lat[i], c.lon[i]));
+                if c.sea[i] && inside && f[2][i].is_finite() && f[3][i].is_finite() {
+                    c.area[i]
+                } else {
+                    0.0
+                }
+            })
+            .collect()
+    };
+    let f = || fields.as_ref().map_err(Clone::clone);
+    let cells = || -> Result<f64, String> {
+        let f = f()?;
+        let e: Vec<f64> = (0..c.area.len())
+            .map(|i| (f[0][i] - f[2][i]).hypot(f[1][i] - f[3][i]))
+            .collect();
+        rms(&weights(f, None), &e).ok_or_else(no_cells)
+    };
+    let pattern = || -> Result<f64, String> {
+        let f = f()?;
+        vector_correlation(&weights(f, None), (&f[0], &f[1]), (&f[2], &f[3])).ok_or_else(no_cells)
+    };
+    let mut out = vec![
+        Check::new(
+            "current_cells",
+            "RMS error of the yearly surface current of each sea cell",
+            "m/s",
+            LOWER,
+            TIER2,
+            cells(),
+        ),
+        Check::new(
+            "current_pattern",
+            "Pattern correlation of the yearly surface current",
+            "",
+            Goal::AtLeast(0.5),
+            TIER2,
+            pattern(),
+        ),
+    ];
+    for (key, name, current, interior) in BASINS {
+        let factor = || -> Result<f64, String> {
+            let f = f()?;
+            let (wc, wi) = (weights(f, Some(&current)), weights(f, Some(&interior)));
+            let ratio = |u: &Plane, v: &Plane| -> Result<f64, String> {
+                let a = mean_speed(&wc, u, v).ok_or_else(no_cells)?;
+                let b = mean_speed(&wi, u, v).ok_or_else(no_cells)?;
+                Ok(a / b)
+            };
+            let r = ratio(&f[0], &f[1])? / ratio(&f[2], &f[3])?;
+            Ok(r.max(1.0 / r))
+        };
+        out.push(Check::new(
+            key,
+            name,
+            "×",
+            Goal::AtMost(2.0),
+            TIER2,
+            factor(),
+        ));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_box_across_the_antimeridian_holds_both_sides() {
+        let b = bx(15.0, 40.0, 170.0, -140.0);
+        assert!(b.contains(20.0, 175.0));
+        assert!(b.contains(20.0, -150.0));
+        assert!(!b.contains(20.0, 0.0));
+        assert!(!b.contains(50.0, 175.0));
+        assert!(REGIONS[0].2.contains(23.0, 10.0));
+    }
+
+    #[test]
+    fn the_wet_half_needs_seventy_percent() {
+        let mut p: [Plane; 12] = std::array::from_fn(|_| vec![1.0]);
+        assert_eq!(wet_half(summer_share(&p, 0)), 0.0);
+        for month in &mut p[3..9] {
+            month[0] = 10.0;
+        }
+        assert_eq!(wet_half(summer_share(&p, 0)), 1.0);
+        let dry: [Plane; 12] = std::array::from_fn(|_| vec![0.0]);
+        assert!(wet_half(summer_share(&dry, 0)).is_nan());
+    }
+}

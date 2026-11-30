@@ -1992,6 +1992,8 @@ dependencies = [
 name = "isotherm-sim"
 version = "0.1.0"
 dependencies = [
+ "flate2",
+ "isotherm-classify",
  "isotherm-fields",
  "isotherm-import",
  "isotherm-world",
