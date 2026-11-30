@@ -209,9 +209,13 @@ pub fn lines(
     out
 }
 
-/// Paints the lines of the rivers: blue over a dark outline.
+/// The least width of a river with an outline, in points.
+const OUTLINED: f32 = 1.2;
+
+/// Paints the lines of the rivers in blue. A wide river has a dark
+/// outline.
 pub fn paint(painter: &egui::Painter, lines: &[([Pos2; 2], f32)]) {
-    for (points, width) in lines {
+    for (points, width) in lines.iter().filter(|(_, w)| *w >= OUTLINED) {
         painter.line_segment(*points, Stroke::new(width + 1.5, OUTLINE));
     }
     for (points, width) in lines {
