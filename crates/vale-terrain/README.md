@@ -12,6 +12,6 @@ cargo run --release -p vale-terrain --example sea_look -- ridge 7
 
 The painted floor is on the left, and a GEBCO region at the same cell size is on the right. The modes are `abyssal`, `seamounts`, `ridge`, `plateau`, `scarp`, `trench`, `hotspot`, and `margin`. The mode `all` paints each mode. The seed is 0 if you do not give one.
 
-The scale of the app is a world radius of 6,371 km and a face of 8,192 texels. Each mode has the default settings of the app. The Margin mode paints along the outer edge of a shelf. The Trench mode has its arc on, and its stroke is an arc of a circle of 1,500 km over abyssal hills and seamounts on the incoming plate.
+The scale of the app is a world radius of 6,371 km and a face of 8,192 texels. Each mode has the default settings of the app. The Margin mode paints along the outer edge of a shelf. The Trench mode has its arc on, and its stroke is an arc of a circle of 1,500 km over abyssal hills and seamounts on the incoming plate. The hills are painted along arcs that follow the trench.
 
 The command uses `curl` to fetch each GEBCO region that is not in `target/gebco/look` yet. The Ocean ridge mode and the Seamounts mode take a few minutes each.

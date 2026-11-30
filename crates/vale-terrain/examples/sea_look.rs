@@ -421,17 +421,23 @@ impl Strokes {
     }
 
     /// Abyssal hills and seamounts on the east half of the picture, with
-    /// the default settings, as strokes north and south.
+    /// the default settings, as strokes along arcs that follow the trench.
     fn incoming(&self, map: &mut Heightmap) {
         let r = BRUSH_KM / KM;
+        // Arcs around the center of the curve of the trench, back and forth.
         let mut points = Vec::new();
-        for (i, x) in [60.0, 200.0, 340.0].into_iter().enumerate() {
-            let (a, b) = if i % 2 == 0 {
-                (-500.0, 500.0)
-            } else {
-                (500.0, -500.0)
-            };
-            points.extend([(x, a), (x, b)]);
+        for (i, d) in [60.0, 200.0, 340.0].into_iter().enumerate() {
+            let radius = TRENCH_CURVE_KM + d;
+            let mut arc: Vec<(f64, f64)> = (-8..=8)
+                .map(|k| {
+                    let angle = f64::from(k) * 500.0 / radius / 8.0;
+                    (radius * angle.cos() - TRENCH_CURVE_KM, radius * angle.sin())
+                })
+                .collect();
+            if i % 2 == 1 {
+                arc.reverse();
+            }
+            points.extend(arc);
         }
         let centers = path(&points, r * STAMP_SPACING);
         let hills = AbyssalHills {
