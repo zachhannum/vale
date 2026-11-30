@@ -62,11 +62,11 @@ const RISE_VARY: f64 = 0.3;
 const RISE_VARY_KM: f64 = 250.0;
 
 /// The outer rise fades out over this number of brush radii from each end
-/// of the line. Two octaves of noise across the line, as the part of the
-/// fade and the wavelength in kilometers, make the edge of the fade
-/// uneven.
-const RISE_FADE: f64 = 2.0;
-const RISE_EDGE: [(f64, f64); 2] = [(0.35, 90.0), (0.15, 30.0)];
+/// of the line. Two octaves of noise, as the part of the fade and the
+/// wavelengths along and across the line in kilometers, break the edge of
+/// the fade into streaks along the line.
+const RISE_FADE: f64 = 2.5;
+const RISE_EDGE: [(f64, f64, f64); 2] = [(0.4, 150.0, 30.0), (0.2, 50.0, 10.0)];
 
 /// The range of the scale of the outer rise.
 pub const TRENCH_RISE: std::ops::RangeInclusive<f64> = 0.0..=1.5;
@@ -922,8 +922,8 @@ impl TrenchPlan {
         let seed = self.seed(SALT_RISE);
         let d = (end - past) / (RISE_FADE * self.trench.radius);
         let mut t = d;
-        for (i, (part, length)) in RISE_EDGE.into_iter().enumerate() {
-            t += part * noise2(u_km / length, x / length, RISE_EDGE_OCTAVE + i as u32, seed);
+        for (i, (part, along, across)) in RISE_EDGE.into_iter().enumerate() {
+            t += part * noise2(u_km / along, x / across, RISE_EDGE_OCTAVE + i as u32, seed);
         }
         smoothstep(0.15, 0.85, t) * smoothstep(0.0, 0.25, d)
     }
@@ -2092,7 +2092,7 @@ mod tests {
             assert_eq!(plan.rise_fade(0.0, 0.0, u_km, x), 0.0);
             assert_eq!(plan.rise_fade(0.0, 0.3 * r, u_km, x), 0.0);
             // Far from the ends, the rise is whole.
-            assert_eq!(plan.rise_fade(3.0 * r, 0.0, u_km, x), 1.0);
+            assert_eq!(plan.rise_fade(4.0 * r, 0.0, u_km, x), 1.0);
         }
     }
 

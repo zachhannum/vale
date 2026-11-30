@@ -2844,11 +2844,13 @@ const TRENCH_BEND_VARY = 0.1;
 const TRENCH_BEND_VARY_KM = 300.0;
 const TRENCH_RISE_VARY = 0.3;
 const TRENCH_RISE_VARY_KM = 250.0;
-const TRENCH_RISE_FADE = 2.0;
-const TRENCH_RISE_EDGE_WIDE = 0.35;
-const TRENCH_RISE_EDGE_WIDE_KM = 90.0;
-const TRENCH_RISE_EDGE_FINE = 0.15;
-const TRENCH_RISE_EDGE_FINE_KM = 30.0;
+const TRENCH_RISE_FADE = 2.5;
+const TRENCH_RISE_EDGE_WIDE = 0.4;
+const TRENCH_RISE_EDGE_WIDE_ALONG_KM = 150.0;
+const TRENCH_RISE_EDGE_WIDE_ACROSS_KM = 30.0;
+const TRENCH_RISE_EDGE_FINE = 0.2;
+const TRENCH_RISE_EDGE_FINE_ALONG_KM = 50.0;
+const TRENCH_RISE_EDGE_FINE_ACROSS_KM = 10.0;
 const TRENCH_FLOOR_KM = 1.5;
 const TRENCH_FLOOR_VARY = 0.7;
 const TRENCH_FLOOR_VARY_KM = 25.0;
@@ -3146,10 +3148,10 @@ fn trench_section(u_km: f32, amp: f32) -> TrenchSection {
 fn trench_rise_fade(end: f32, beyond: f32, u_km: f32, x: f32) -> f32 {
     let seed = ridge.seed ^ SALT_TRENCH_RISE;
     let d = (end - beyond) / (TRENCH_RISE_FADE * ridge.radius);
-    let wide = TRENCH_RISE_EDGE_WIDE_KM;
-    let fine = TRENCH_RISE_EDGE_FINE_KM;
-    let t = d + TRENCH_RISE_EDGE_WIDE * trench_noise2(u_km / wide, x / wide, 1u, seed)
-        + TRENCH_RISE_EDGE_FINE * trench_noise2(u_km / fine, x / fine, 2u, seed);
+    let wide = vec2<f32>(TRENCH_RISE_EDGE_WIDE_ALONG_KM, TRENCH_RISE_EDGE_WIDE_ACROSS_KM);
+    let fine = vec2<f32>(TRENCH_RISE_EDGE_FINE_ALONG_KM, TRENCH_RISE_EDGE_FINE_ACROSS_KM);
+    let t = d + TRENCH_RISE_EDGE_WIDE * trench_noise2(u_km / wide.x, x / wide.y, 1u, seed)
+        + TRENCH_RISE_EDGE_FINE * trench_noise2(u_km / fine.x, x / fine.y, 2u, seed);
     return smooth_between(0.15, 0.85, t) * smooth_between(0.0, 0.25, d);
 }
 
