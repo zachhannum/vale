@@ -111,14 +111,14 @@ The quality setting gives the number of cells on each face of the grid: 32 (Coar
 
 A year has 360 steps, and a month has 30 steps. The time step is the orbital period divided by 360, so a step of the Earth is about 1.01 days. The step is implicit, so it is stable at each grid size and on each orbit. The run has no speed setting. A worker thread runs the model, with the GPU step of `isotherm-gpu` or the CPU step of `isotherm-sim`. While a run is on, the worker steps with no wait for the UI, and it sends a report when each month ends. It reads a pause, a request for a copy of the state, and the end of the app between two steps. The UI takes the reports at each frame, so the rate of a run does not depend on the frame rate. A slow device thus takes longer but gets the same result.
 
-A multigrid solves the implicit step, so a solve takes about the same number of cycles at each grid size. The time of a step thus grows about 5 times for each doubling of the face size. This table gives the time of a model year of the Earth preset. The desktop has an AMD Ryzen 7 5800X and an NVIDIA GeForce GTX 1080. The times of the iPhone CPU are estimates from a step of about 2 ms at 32 on an iPhone Duo and from the ratios of the desktop times.
+A multigrid solves the implicit step, so a solve takes about the same number of cycles at each grid size. The sub-steps of the advection of the humidity and the iterations of its diffusion grow with the face size, so the time of a step grows about 6 to 10 times for each doubling of the face size. This table gives the time of a model year of the Earth preset. The desktop has an AMD Ryzen 7 5800X and an NVIDIA GeForce GTX 1080. The times of the iPhone CPU are estimates: the desktop times times 0.37, the ratio of a step at 32 on an iPhone Duo to a step on the desktop.
 
 | Cells on each face | Desktop CPU | Desktop GPU | iPhone CPU |
 | --- | --- | --- | --- |
-| 32 | 1.9 s | 1.1 s | 0.7 s |
-| 64 | 13 s | 3.0 s | 3.4 s |
-| 128 | 40 s | 11 s | 18 s |
-| 256 | 267 s | 48 s | 101 s |
+| 32 | 2.7 s | 1.1 s | 1.0 s |
+| 64 | 16 s | 3.0 s | 5.8 s |
+| 128 | 167 s | 11 s | 61 s |
+| 256 | 1,170 s | 48 s | 430 s |
 
 The GPU step has a fixed time for each step, for its dispatches, and a time for each cell. Thus a large grid gains more from the GPU than a small grid, and on a slow GPU the CPU step is faster at a small grid.
 

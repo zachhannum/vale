@@ -27,7 +27,7 @@ pub const YEAR_LIMIT_S: f64 = 60.0;
 
 /// The time of a step at each face size of [`QUALITIES`], relative to 32,
 /// as a desktop CPU measures it.
-pub const STEP_FACTORS: [f64; 4] = [1.0, 4.7, 25.3, 140.4];
+pub const STEP_FACTORS: [f64; 4] = [1.0, 5.9, 61.7, 433.0];
 
 /// The time of a model year at face size `n`, in seconds, from the time of
 /// a step at 32 in milliseconds.
@@ -296,18 +296,18 @@ mod tests {
 
     #[test]
     fn the_quality_setting_offers_the_grids_that_run_a_year_in_a_minute() {
-        // 4 ms per step: a year takes 1.4 s at 32, 6.8 s at 64, 36 s at 128,
-        // and 202 s at 256.
+        // 4 ms per step: a year takes 1.4 s at 32, 8.5 s at 64, 89 s at 128,
+        // and 624 s at 256.
         let all = Some(u64::MAX);
         let cpu = |ms| Some(Speed::cpu(ms));
-        assert_eq!(qualities(all, cpu(4.0).as_ref()), vec![32, 64, 128]);
-        assert_eq!(qualities(all, cpu(1.0).as_ref()), QUALITIES.to_vec());
+        assert_eq!(qualities(all, cpu(4.0).as_ref()), vec![32, 64]);
+        assert_eq!(qualities(all, cpu(0.3).as_ref()), QUALITIES.to_vec());
         assert_eq!(qualities(all, cpu(1000.0).as_ref()), vec![32]);
         assert_eq!(qualities(all, None), vec![32]);
         // The memory still limits the grids of a fast device.
         assert_eq!(qualities(Some(0), cpu(0.1).as_ref()), vec![32]);
         assert!((year_seconds(4.0, 32) - 1.44).abs() < 1e-9);
-        assert!((year_seconds(4.0, 128) - 36.432).abs() < 1e-9);
+        assert!((year_seconds(4.0, 128) - 88.848).abs() < 1e-9);
         assert_eq!(default_quality(&qualities(None, None)), 32);
     }
 
@@ -338,13 +338,13 @@ mod tests {
     #[test]
     fn the_app_uses_the_gpu_only_where_it_is_faster() {
         let all = Some(u64::MAX);
-        // A CPU of 4 ms at 32: 4, 18.8, 101, and 562 ms a step.
+        // A CPU of 4 ms at 32: 4, 23.6, 247, and 1732 ms a step.
         let speed = Speed {
             cpu_ms_32: 4.0,
             gpu: Some(LLVMPIPE),
         };
         assert_eq!(speed.engine_for(32, all), Engine::Cpu);
-        assert_eq!(speed.engine_for(64, all), Engine::Cpu);
+        assert_eq!(speed.engine_for(64, all), Engine::Gpu);
         assert_eq!(speed.engine_for(128, all), Engine::Gpu);
         assert_eq!(speed.engine_for(256, all), Engine::Gpu);
         for n in QUALITIES {
@@ -389,7 +389,7 @@ mod tests {
     fn a_fast_gpu_offers_256_where_the_cpu_alone_does_not() {
         let all = Some(u64::MAX);
         let cpu = Speed::cpu(4.0);
-        assert_eq!(qualities(all, Some(&cpu)), vec![32, 64, 128]);
+        assert_eq!(qualities(all, Some(&cpu)), vec![32, 64]);
         // 175.8 ms a step: a year takes 63 s. 157 ms a step: 57 s.
         let llvmpipe = Speed {
             gpu: Some(LLVMPIPE),
@@ -413,7 +413,7 @@ mod tests {
             }),
             ..cpu
         };
-        assert_eq!(qualities(all, Some(&slow)), vec![32, 64, 128]);
+        assert_eq!(qualities(all, Some(&slow)), vec![32, 64]);
         // A GPU run of 256 fits where a CPU run does not.
         let budget = Some(RESERVE + gpu_run_bytes(256));
         assert_eq!(qualities(budget, Some(&fast)), QUALITIES.to_vec());
