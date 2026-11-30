@@ -134,8 +134,10 @@ fn manual_step_times() {
         let start = std::time::Instant::now();
         model.run(30);
         let ms = start.elapsed().as_secs_f64() * 1000.0 / 30.0;
+        let (substeps, humidity) = model.humidity_iterations();
         eprintln!(
-            "n={n}: {ms:.2} ms per step, {} cycles, {} ocean iterations, {} MB on the GPU",
+            "n={n}: {ms:.2} ms per step, {} cycles, {} ocean iterations, {substeps} sub-steps \
+             and {humidity} iterations of the humidity, {} MB on the GPU",
             model.iterations(),
             model.ocean_iterations(),
             model.gpu_bytes() >> 20

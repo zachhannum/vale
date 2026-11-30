@@ -268,6 +268,23 @@ struct Chebyshev {
 // values apart, and the arguments of its dispatches.
 @group(0) @binding(25) var<storage, read_write> cheb: array<f32>;
 @group(0) @binding(26) var<storage, read_write> args: array<u32>;
+// The rate at which the humidity of each neighbor flows into the column of
+// a cell, in 1/s, and the share of its own humidity that a cell keeps in a
+// sub-step.
+@group(0) @binding(27) var<storage, read_write> inflow: array<vec4<f32>>;
+@group(0) @binding(28) var<storage, read_write> keep: array<f32>;
+// The humidity before and after a sub-step of the advection.
+@group(0) @binding(29) var<storage, read_write> q_src: array<f32>;
+@group(0) @binding(30) var<storage, read_write> q_dst: array<f32>;
+// The diagonal, the direction, the residual, and the change of each cell
+// in the diffusion of the humidity.
+@group(0) @binding(31) var<storage, read_write> h_diag: array<f32>;
+@group(0) @binding(32) var<storage, read_write> h_d: array<f32>;
+@group(0) @binding(33) var<storage, read_write> h_r: array<f32>;
+@group(0) @binding(34) var<storage, read_write> h_x: array<f32>;
+// `L / d` of each edge on the unit sphere times the smaller share of the
+// air of sea level of its two cells.
+@group(0) @binding(35) var<storage, read> h_w: array<vec4<f32>>;
 
 const PI: f32 = 3.14159265358979;
 const TAU: f32 = 6.28318530717959;
@@ -396,7 +413,11 @@ fn through(surface: vec2<f32>, mass: f32, reflection: f32) -> vec2<f32> {
 // floes absorb, and the share that its open water absorbs, under the cloud
 // cover `cloud`. The snow on land lies under the canopy `canopy`.
 fn optics(st: State, tr: Terrain, cloud: f32, canopy: f32) -> vec3<f32> {
-    let r = C.clear_reflectance + (C.air_reflectance - C.clear_reflectance) * cloud / C.mean_cloud;
+    // The clear air reflects in proportion to its mass, and the clouds of a
+    // land cell are above its ground.
+    let mass = select(1.0, tr.slope.w, tr.land != 0u);
+    let clouds = (C.air_reflectance - C.clear_reflectance) * cloud / C.mean_cloud;
+    let r = C.clear_reflectance + clouds / max(mass, 1e-3);
     let f = cover(st, tr);
     if tr.land != 0u {
         let m = tr.slope.w;
@@ -976,15 +997,36 @@ fn ocean_melt(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 }
 
-// Keeps the humidity of each cell before a sub-step of the advection in
-// `x`.
+// The inflow into each cell from the outflow of its neighbors, and the
+// share of its humidity that it keeps in a sub-step.
 @compute @workgroup_size(64)
-fn humid_copy(@builtin(global_invocation_id) id: vec3<u32>) {
+fn humid_inflow(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
     if i >= C.count {
         return;
     }
-    ocean[i].x = water[i].x;
+    let e = edges[i];
+    let tr = terrain[i];
+    let own = tr.area * tr.slope.w;
+    var rate = vec4(0.0);
+    for (var k = 0u; k < 4u; k++) {
+        let j = e.n[k];
+        let back = (tr.back >> (2u * k)) & 3u;
+        rate[k] = outflow[j][back] * terrain[j].area * terrain[j].slope.w / own;
+    }
+    inflow[i] = rate;
+    let out = outflow[i];
+    keep[i] = 1.0 - A.hq * (out.x + out.y + out.z + out.w);
+}
+
+// Copies the humidity of each cell to `q_dst`, the start of the advection.
+@compute @workgroup_size(64)
+fn humid_load(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if i >= C.count {
+        return;
+    }
+    q_dst[i] = water[i].x;
 }
 
 // One upwind sub-step of the advection of the humidity, in flux form.
@@ -994,17 +1036,10 @@ fn humid_advect(@builtin(global_invocation_id) id: vec3<u32>) {
     if i >= C.count {
         return;
     }
-    let e = edges[i];
-    let tr = terrain[i];
-    let out = outflow[i];
-    var gain = 0.0;
-    for (var k = 0u; k < 4u; k++) {
-        let j = e.n[k];
-        let back = (tr.back >> (2u * k)) & 3u;
-        gain += outflow[j][back] * ocean[j].x * terrain[j].area * terrain[j].slope.w;
-    }
-    let sum = out.x + out.y + out.z + out.w;
-    water[i].x = ocean[i].x * (1.0 - A.hq * sum) + A.hq * gain / (tr.area * tr.slope.w);
+    let n = edges[i].n;
+    let rate = inflow[i];
+    let gain = rate.x * q_src[n.x] + rate.y * q_src[n.y] + rate.z * q_src[n.z] + rate.w * q_src[n.w];
+    q_dst[i] = q_src[i] * keep[i] + A.hq * gain;
 }
 
 // The conductance of the diffusion of the humidity, the mean of the two
@@ -1045,8 +1080,8 @@ fn humid_coefficients() {
 }
 
 // The diagonal of the implicit diffusion of the humidity and its residual
-// at the humidity after the advection, the start of a solve for the change
-// of each cell. Each cell takes the part of open water in the iteration.
+// at the humidity after the advection in `q_src`, the start of a solve for
+// the change of each cell.
 @compute @workgroup_size(64)
 fn humid_build(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
@@ -1054,15 +1089,42 @@ fn humid_build(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let k = humidity_k();
-    let q = water[i].x;
+    let q = q_src[i];
     var diag = terrain[i].area * terrain[i].slope.w / C.dt;
     var r = 0.0;
-    let e = edges[i];
+    let n = edges[i].n;
+    let w = h_w[i];
     for (var j = 0u; j < 4u; j++) {
-        diag += k * e.kw[j];
-        r += k * e.kw[j] * (water[e.n[j]].x - q);
+        diag += k * w[j];
+        r += k * w[j] * (q_src[n[j]] - q);
     }
-    ocean[i] = OceanCell(diag, r, r / diag, 0.0, OPEN, 0u, 0u, 0u);
+    h_diag[i] = diag;
+    h_r[i] = r;
+    h_d[i] = r / diag;
+}
+
+// `M d` of the direction `d` of the Chebyshev iteration of the humidity.
+fn humid_md(i: u32) -> f32 {
+    let k = humidity_k();
+    let n = edges[i].n;
+    let w = h_w[i];
+    var md = h_diag[i] * h_d[i];
+    for (var j = 0u; j < 4u; j++) {
+        md -= k * w[j] * h_d[n[j]];
+    }
+    return md;
+}
+
+// The first step of the Chebyshev iteration of the humidity: x = d and
+// r −= M d.
+@compute @workgroup_size(64)
+fn humid_first(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if i >= C.count {
+        return;
+    }
+    h_r[i] -= humid_md(i);
+    h_x[i] = h_d[i];
 }
 
 // One step of the Chebyshev iteration of the humidity: x += d and
@@ -1073,24 +1135,28 @@ fn humid_advance(@builtin(global_invocation_id) id: vec3<u32>) {
     if i >= C.count {
         return;
     }
-    let k = humidity_k();
-    let e = edges[i];
-    var md = ocean[i].diag * ocean[i].d;
-    for (var j = 0u; j < 4u; j++) {
-        md -= k * e.kw[j] * ocean[e.n[j]].d;
-    }
-    ocean[i].x += ocean[i].d;
-    ocean[i].r -= md;
+    h_r[i] -= humid_md(i);
+    h_x[i] += h_d[i];
 }
 
-// Adds the change of the diffusion to the humidity of each cell.
+// The next direction of the Chebyshev iteration of the humidity.
+@compute @workgroup_size(64)
+fn humid_direction(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if i >= C.count {
+        return;
+    }
+    h_d[i] = O.c1 * h_d[i] + O.c2 * h_r[i] / h_diag[i];
+}
+
+// The humidity after the advection and the diffusion.
 @compute @workgroup_size(64)
 fn humid_apply(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
     if i >= C.count {
         return;
     }
-    water[i].x += ocean[i].x;
+    water[i].x = q_src[i] + h_x[i];
 }
 
 fn bad(v: f32) -> bool {
@@ -1206,19 +1272,21 @@ fn prepare(@builtin(global_invocation_id) id: vec3<u32>) {
     let u = wind_v[i].xyz;
     let e = edges[i];
     let f = faces[i];
+    let tr = terrain[i];
     var divergence = 0.0;
     var out = vec4(0.0);
     for (var k = 0u; k < 4u; k++) {
         let speed = dot(0.5 * (u + wind_v[e.n[k]].xyz), f[k].xyz);
         divergence += speed * f[k].w;
-        out[k] = C.transport * max(speed, 0.0) * f[k].w;
+        // The air above both cells crosses the edge.
+        let over = min(tr.slope.w, terrain[e.n[k]].slope.w) / tr.slope.w;
+        out[k] = C.transport * over * max(speed, 0.0) * f[k].w;
     }
     let sum = out.x + out.y + out.z + out.w;
     if sum * A.hq > 1.0 {
         out /= sum * A.hq;
     }
     outflow[i] = out;
-    let tr = terrain[i];
     let q = water[i].x;
     let qs = saturation(state[i].t - C.lapse * tr.height).x;
     let up = dot(u, tr.slope.xyz);
