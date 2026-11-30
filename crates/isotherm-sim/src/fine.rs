@@ -574,25 +574,6 @@ impl Fine {
         self.faces(|face, out| self.cover_face(temperature, &thresholds, face, &map, out))
     }
 
-    /// The months of a land texel of height `height_m`, from the spline of
-    /// each month over the land cells around it.
-    fn months_of(
-        &self,
-        corners: &Corners,
-        height_m: f32,
-        sea: &[Vec<f32>; 12],
-        precipitation: &[&[f32]; 12],
-    ) -> Months {
-        Months {
-            temperature: std::array::from_fn(|m| {
-                self.blend(corners, true, |c| sea[m][c]) - self.lapse * height_m
-            }),
-            precipitation: std::array::from_fn(|m| {
-                self.blend(corners, true, |c| precipitation[m][c])
-            }),
-        }
-    }
-
     /// The months at a direction: the fine temperature of each month, as
     /// [`Fine::temperature_at`], and the precipitation of each month from
     /// the spline over the land cells. `None` over the sea.
@@ -608,14 +589,14 @@ impl Fine {
             return None;
         }
         let corners = self.corners(face, x, y);
-        let sea: [Vec<f32>; 12] = std::array::from_fn(|m| {
-            let mut out = vec![0.0; self.land.len()];
-            for &(c, _) in &corners {
-                out[c] = self.sea_level(temperature[m], c);
-            }
-            out
-        });
-        Some(self.months_of(&corners, h, &sea, precipitation))
+        Some(Months {
+            temperature: std::array::from_fn(|m| {
+                self.temperature_of(temperature[m], &corners, h, true)
+            }),
+            precipitation: std::array::from_fn(|m| {
+                self.blend(&corners, true, |c| precipitation[m][c])
+            }),
+        })
     }
 
     /// `map` of the months of each texel of one face, with the temperature
