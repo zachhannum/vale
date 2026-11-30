@@ -37,7 +37,7 @@ const _: () = assert!(SNOW_BANDS == 4);
 struct Consts {
     count: u32,
     pad_u: [u32; 3],
-    values: [f32; 44],
+    values: [f32; 48],
     band_w: [f32; 4],
 }
 
@@ -133,6 +133,10 @@ fn consts(setup: &Setup, count: usize, band_w: [f64; 4]) -> Consts {
         p.eddy_exponent,
         p.reference_gradient,
         20f64.to_radians() * setup.radius_m,
+        p.surface_layer_m,
+        0.0,
+        0.0,
+        0.0,
     ];
     Consts {
         count: count as u32,

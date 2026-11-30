@@ -50,6 +50,10 @@ struct Consts {
     eddy_exponent: f32,
     reference_gradient: f32,
     distance: f32,
+    surface_layer: f32,
+    pad_f0: f32,
+    pad_f1: f32,
+    pad_f2: f32,
     band_w: vec4<f32>,
 }
 
@@ -572,10 +576,12 @@ fn update(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     } else {
         var tg = st.g + (w.gr - w.gf * delta) / w.ga;
-        let ts = screen(t - C.lapse * tr.height, tg);
+        let ta = t - C.lapse * tr.height;
+        let ts = screen(ta, tg);
         var melted = 0.0;
         for (var k = 0u; k < 4u; k++) {
-            let band = ts - C.lapse * (tr.band_height[k] - tr.height);
+            let dz = tr.band_height[k] - tr.height;
+            let band = ta - C.lapse * dz + (ts - ta) * exp(-max(dz, 0.0) / C.surface_layer);
             let fresh = snow[k] + C.dt * C.precipitation * snow_share(band);
             let melt = min(C.dt * C.degree_day * positive_degrees(band), fresh);
             snow[k] = min(fresh - melt, C.max_snow);

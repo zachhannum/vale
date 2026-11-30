@@ -95,6 +95,25 @@ fn the_air_over_high_ground_reflects_and_absorbs_less_of_the_light() {
 }
 
 #[test]
+fn a_peak_reaches_out_of_the_air_that_the_ground_warms() {
+    let model = Model::new(&land(), FACE);
+    let s = model.setup();
+    let (ta, ts) = (270.0, 275.0);
+    // Bands at or below the mean height of the cell keep all the warmth of
+    // the ground.
+    assert_eq!(s.band_temperature(ta, ts, 0.0), ts);
+    let low = s.band_temperature(ta, ts, -500.0);
+    assert!((low - (ts + s.lapse * 500.0)).abs() < 1e-9);
+    // A band high above the mean takes the free air at its height.
+    let peak = s.band_temperature(ta, ts, 4000.0);
+    assert!((peak - (ta - s.lapse * 4000.0)).abs() < 0.1, "{peak}");
+    // In between, it takes a part of the warmth.
+    let mid = s.band_temperature(ta, ts, 500.0);
+    let free = ta - s.lapse * 500.0;
+    assert!(mid > free + 1.0 && mid < free + (ts - ta), "{mid}");
+}
+
+#[test]
 fn the_same_insolation_melts_more_ice_around_a_red_dwarf() {
     // The red dwarf has the luminosity and the mass of the Sun, so the
     // insolation and the orbit are the same.

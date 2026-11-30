@@ -215,6 +215,15 @@ impl Setup {
         }
     }
 
+    /// The surface air temperature of a band of height `dz` above the mean
+    /// height of its cell, with the free air `ta` and the surface air `ts` at
+    /// the mean height. A band above the mean reaches out of the air that the
+    /// ground warms or cools.
+    pub fn band_temperature(&self, ta: f64, ts: f64, dz: f64) -> f64 {
+        let reach = (-dz.max(0.0) / self.params.surface_layer_m).exp();
+        ta - self.lapse * dz + (ts - ta) * reach
+    }
+
     /// The albedo of a cell at the top of the atmosphere.
     pub fn albedo(&self, state: &State, i: usize) -> f64 {
         let f = self.cover(state, i);

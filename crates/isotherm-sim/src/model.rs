@@ -77,6 +77,10 @@ pub struct Params {
     /// level of the standard atmosphere, in K.
     pub gas_constant: f64,
     pub standard_temperature_k: f64,
+    /// The depth of the air that the ground warms or cools, in m. A band of
+    /// height above the mean height of its cell takes less of the
+    /// difference between the surface air and the free air.
+    pub surface_layer_m: f64,
     /// The precipitation on land, in kg/(m² s). Tier 1 has no water cycle,
     /// so this rate is the same everywhere.
     pub precipitation: f64,
@@ -164,6 +168,7 @@ impl Params {
             air_absorption: 0.25,
             gas_constant: 287.053,
             standard_temperature_k: 288.15,
+            surface_layer_m: 1000.0,
             precipitation: 0.5 / 86_400.0,
             rain_snow_k: 274.15,
             temperature_sd_k: 4.5,
@@ -743,13 +748,11 @@ impl Model {
                     + (self.ground_r[i] - self.ground_f[i] * self.delta[i]) / self.ground_a[i];
                 // The temperature of a step has a normal spread about its
                 // mean, so snow can fall and melt in the same step.
-                // Each band of height has the temperature of the cell less
-                // the lapse rate of the free air times its height above the
-                // mean height of the cell.
-                let ts = s.screen(t - s.lapse * s.height_m[i], tg);
+                let ta = t - s.lapse * s.height_m[i];
+                let ts = s.screen(ta, tg);
                 let mut melted = 0.0;
                 for k in 0..SNOW_BANDS {
-                    let band = ts - s.lapse * (s.band_height_m[i][k] - s.height_m[i]);
+                    let band = s.band_temperature(ta, ts, s.band_height_m[i][k] - s.height_m[i]);
                     let snow = &mut st.snow[i * SNOW_BANDS + k];
                     let fresh = *snow + dt * p.precipitation * p.snow_share(band);
                     let melt = (dt * p.degree_day_snow * p.positive_degrees(band)).min(fresh);
