@@ -18,7 +18,7 @@ use super::{
     Action, AppState, LayerRef, SaveMark, Workspace, atlas, elevation, orient, pad, polygonize,
     select,
 };
-use vale_terrain::{FarSide, Mode, TRENCH_DIP_DEG, TrenchMargin};
+use vale_terrain::{FarSide, Mode, TRENCH_DIP_DEG, TRENCH_RISE, TrenchMargin};
 
 use crate::globe::brush::{
     ABYSSAL_RATE_MM, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BRANCHING, CHANNEL_HELP, CHANNEL_KM,
@@ -1774,6 +1774,10 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
                 });
             }
         }
+        number::slider("Rise", &mut brush.trench_rise, TRENCH_RISE)
+            .percent()
+            .step(5.0)
+            .show(ui);
         seed(ui, state);
     } else if globe.brush.mode == Mode::Flatten {
         number::slider("Rate", &mut globe.brush.flatten_rate, FLATTEN_RATE)

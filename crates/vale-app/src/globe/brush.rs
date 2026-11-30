@@ -11,8 +11,8 @@ use vale_terrain::{
     LINE_SPACING, Limits, MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, Margin, Mode,
     PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, Plateau, Rain, RangeSpec, Ridge,
     SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM, SCARP_WIDTH_RANGE,
-    SHELF_DEPTH_RANGE, Scarp, Seamounts, Stamp, StampPlan, TRENCH_DIP_DEG, Trench, TrenchMargin,
-    TrenchSide, talus_levels,
+    SHELF_DEPTH_RANGE, Scarp, Seamounts, Stamp, StampPlan, TRENCH_DIP_DEG, TRENCH_RISE, Trench,
+    TrenchMargin, TrenchSide, talus_levels,
 };
 
 use super::math::{V3, add, angle, arc_motion, normalize, scale};
@@ -260,6 +260,8 @@ pub struct BrushSettings {
     /// The age of the incoming plate of the trench mode, in millions of
     /// years. It sets the width of the bend.
     pub trench_age_myr: f64,
+    /// The scale of the outer rise of the trench mode, from 0 to 1.5.
+    pub trench_rise: f64,
     /// The side of the overriding plate of the trench mode, seen along the
     /// stroke.
     pub trench_side: TrenchSide,
@@ -358,6 +360,7 @@ impl Default for BrushSettings {
             plateau_age_myr: PLATEAU_AGE_MYR,
             trench_depth_m: 2000.0,
             trench_age_myr: 100.0,
+            trench_rise: 1.0,
             trench_side: TrenchSide::Left,
             trench_margin: TrenchMargin::Accretionary,
             trench_arc: false,
@@ -647,6 +650,7 @@ impl BrushSettings {
             age_myr: self
                 .trench_age_myr
                 .clamp(*FLOOR_AGE_MYR.start(), *FLOOR_AGE_MYR.end()),
+            rise: clamped(self.trench_rise, TRENCH_RISE),
             side: self.trench_side,
             margin: self.trench_margin,
             arc: self.trench_arc,

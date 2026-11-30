@@ -4,7 +4,7 @@
 use eframe::egui::{self, Order, Rect, pos2, vec2};
 use vale_sphere::LonLat;
 use vale_store::{CollectionId, GeometryKind, ImageId, Layer, LayerId, LayerKind, MapId, RasterId};
-use vale_terrain::{Mode, TRENCH_DIP_DEG};
+use vale_terrain::{Mode, TRENCH_DIP_DEG, TRENCH_RISE};
 
 pub use super::LayerRef;
 use super::atlas::{AtlasTool, FrameTab};
@@ -3200,6 +3200,12 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
                     }
                 }
             }
+            let number = Number::new(TRENCH_RISE_NAME, brush.trench_rise, TRENCH_RISE)
+                .label("Rise")
+                .percent()
+                .step(0.1)
+                .default(BrushSettings::default().trench_rise);
+            apply(number.stepper(ui, controls), &mut brush.trench_rise);
             seed_stepper(ui, controls, &mut state.doc.project.world.seed);
         }
         Mode::Paint => {
@@ -3789,6 +3795,7 @@ pub const HOTSPOT_REEFS: &str = "Brush reefs";
 /// the trench mode.
 pub const TRENCH_ARC: &str = "Brush arc";
 pub const TRENCH_DIP: &str = "Brush dip";
+pub const TRENCH_RISE_NAME: &str = "Brush rise";
 pub const TRENCH_BACK_ARC: &str = "Brush back-arc";
 /// The name of the stepper of the faults of the scarp mode.
 pub const SCARP_STEPS: &str = "Brush steps";

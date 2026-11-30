@@ -90,7 +90,7 @@ const POLYGON_MODES: [(PolygonMode, &str); 3] = [
 type Field<T> = (&'static str, fn(&mut BrushSettings) -> &mut T);
 
 /// The brush settings that one mode uses and all modes share.
-const FLOATS: [Field<f64>; 45] = [
+const FLOATS: [Field<f64>; 46] = [
     ("noise_raise_m", |b| &mut b.noise_raise_m),
     ("noise_lower_m", |b| &mut b.noise_lower_m),
     ("talus_deg", |b| &mut b.talus_deg),
@@ -125,6 +125,7 @@ const FLOATS: [Field<f64>; 45] = [
     ("plateau_age_myr", |b| &mut b.plateau_age_myr),
     ("trench_depth_m", |b| &mut b.trench_depth_m),
     ("trench_age_myr", |b| &mut b.trench_age_myr),
+    ("trench_rise", |b| &mut b.trench_rise),
     ("trench_dip_deg", |b| &mut b.trench_dip_deg),
     ("scarp_drop_m", |b| &mut b.scarp_drop_m),
     ("scarp_width_km", |b| &mut b.scarp_width_km),
@@ -836,6 +837,7 @@ mod tests {
         globe.brush.trench_margin = TrenchMargin::Eroding;
         globe.brush.trench_arc = true;
         globe.brush.trench_dip_deg = 45.0;
+        globe.brush.trench_rise = 0.5;
         globe.brush.trench_back_arc = true;
         globe.brush.trench_far_side = FarSide::Continent;
         globe.choose(Choice::Tool(Tool::Line));
@@ -893,6 +895,7 @@ mod tests {
         assert_eq!(next.brush.trench_margin, TrenchMargin::Eroding);
         assert!(next.brush.trench_arc);
         assert_eq!(next.brush.trench_dip_deg, 45.0);
+        assert_eq!(next.brush.trench_rise, 0.5);
         assert!(next.brush.trench_back_arc);
         assert_eq!(next.brush.trench_far_side, FarSide::Continent);
         assert_eq!(next.brush.scarp_drop_m, 800.0);

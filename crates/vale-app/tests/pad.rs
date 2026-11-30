@@ -3218,11 +3218,13 @@ fn the_trench_mode_is_in_the_terrain_cell_and_has_its_settings() {
         "Brush margin eroding",
         "Brush age",
         "Brush arc",
+        "Brush rise value",
         "Brush seed value",
     ] {
         assert!(control(&h, row).is_some(), "{row}");
     }
     assert!(h.query_by_label("Outer rise 118 km").is_some());
+    assert_eq!(h.state().globe.brush.trench_rise, 1.0);
     for row in [
         "Brush hardness",
         "Brush shelf depth value",
@@ -3247,6 +3249,15 @@ fn the_trench_mode_is_in_the_terrain_cell_and_has_its_settings() {
         assert!((got - value).abs() < 1e-6, "{text}: {got}");
     }
     assert!(h.query_by_label("Outer rise 118 km").is_none());
+    // A typed rise past an end gives the end, and the rise goes to the
+    // stroke.
+    for (text, value) in [("900", 1.5), ("0", 0.0), ("40", 0.4)] {
+        type_value(&mut h, "Brush rise", text);
+        let got = h.state().globe.brush.trench_rise;
+        assert!((got - value).abs() < 1e-6, "{text}: {got}");
+    }
+    let spec = h.state().globe.brush.trench_spec(0.05, 6371.0, 1);
+    assert!((spec.rise - 0.4).abs() < 1e-6, "{}", spec.rise);
     tap(&mut h, "Flip side");
     assert_eq!(h.state().globe.brush.trench_side, TrenchSide::Right);
     tap(&mut h, "Brush margin eroding");
@@ -3311,10 +3322,12 @@ fn the_trench_mode_fits_on_the_smallest_ipad() {
     }
     check_controls(&h, "744 high with the Trench panel");
     screenshot::save(&mut h, "pad-trench-744");
-    // The panel scrolls to the seed.
-    scroll_brush_to(&mut h, "Brush seed value");
-    let rect = control(&h, "Brush seed value").expect("no seed");
-    assert!(panel.contains_rect(rect), "{rect:?} in {panel:?}");
+    // The panel scrolls to the rise and the seed.
+    for row in ["Brush rise value", "Brush seed value"] {
+        scroll_brush_to(&mut h, row);
+        let rect = control(&h, row).unwrap_or_else(|| panic!("no control `{row}`"));
+        assert!(panel.contains_rect(rect), "{row}: {rect:?} in {panel:?}");
+    }
 }
 
 #[test]
