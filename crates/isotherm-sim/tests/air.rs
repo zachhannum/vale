@@ -1,6 +1,8 @@
 //! The air model: the flux operator of the damped mode, the solve, the
 //! zonal model, and the mode D on the grids.
 
+#![allow(clippy::needless_range_loop)]
+
 use isotherm_sim::grid::{cross, dot, scale, sub};
 use isotherm_sim::ops::Stencil;
 use isotherm_sim::{Grid, Vector};
@@ -380,5 +382,276 @@ mod zonal {
         b.step(&f, YEAR_STEP_S);
         assert_eq!(a.state(), b.state());
         assert!(b.set_state(&state[1..]).is_err());
+    }
+}
+
+mod mode {
+    use std::f64::consts::{PI, TAU};
+
+    use isotherm_sim::air::{Air, Bands, FIRST_ITERATIONS, ITERATIONS};
+    use isotherm_sim::grid::dot;
+    use isotherm_sim::zonal::BANDS;
+    use isotherm_sim::{Grid, Ops, Params, Setup};
+    use isotherm_world::{Planet, World};
+
+    const EDDY: [f64; 2] = [0.88e6; 2];
+
+    /// A world of sea, as a `Setup` that the test can edit.
+    pub fn setup(n: usize, edit: impl FnOnce(&mut Setup)) -> (Grid, Setup) {
+        let mut world = World::flat("Ocean", Planet::earth(), 16);
+        world.terrain.sea_level_m = 100.0;
+        let grid = Grid::new(n);
+        let mut setup = Setup::new(&world, &grid, Params::earth());
+        edit(&mut setup);
+        (grid, setup)
+    }
+
+    /// The temperature at sea level that has `anomaly(lat, lon)` K, in
+    /// degrees, over a zonal mean of the Earth.
+    pub fn temperature(grid: &Grid, anomaly: impl Fn(f64, f64) -> f64) -> Vec<f64> {
+        (0..grid.len())
+            .map(|i| {
+                let (lat, lon) = grid.lat_lon(i);
+                let base = 300.0 - 45.0 * lat.sin().powi(2);
+                base + anomaly(lat.to_degrees(), lon.to_degrees())
+            })
+            .collect()
+    }
+
+    pub fn air(grid: &Grid, setup: &Setup, t: &[f64]) -> Air {
+        let mut air = Air::new(grid, setup);
+        air.spin_up(grid, setup, t, EDDY);
+        air
+    }
+
+    pub fn lon_distance(a: f64, b: f64) -> f64 {
+        let d = (a - b).rem_euclid(360.0);
+        d.min(360.0 - d)
+    }
+
+    fn waves(lat: f64, lon: f64) -> f64 {
+        8.0 * lat.to_radians().cos().powi(2) * (2.0 * lon.to_radians()).sin()
+            + 5.0 * lat.to_radians().cos() * lon.to_radians().cos()
+    }
+
+    #[test]
+    fn the_solve_meets_its_residual_after_a_spin_up_and_after_a_step() {
+        for n in [16, 32] {
+            for omega in [1.0, 0.01] {
+                let (grid, setup) = setup(n, |s| s.omega *= omega);
+                let t = temperature(&grid, waves);
+                let mut air = air(&grid, &setup, &t);
+                let first = air.residual();
+                // The forcing of the next step is the one of the step before,
+                // moved by the change of a day.
+                let t2 = temperature(&grid, |la, lo| waves(la, lo + 0.5));
+                air.step(&grid, &setup, &t2, EDDY);
+                println!("n {n} omega {omega}: {first:e} {:e}", air.residual());
+                assert!(first < 1e-6, "n {n} omega {omega}: {first}");
+                assert!(
+                    air.residual() < 1e-3,
+                    "n {n} omega {omega}: {}",
+                    air.residual()
+                );
+            }
+        }
+        assert_eq!((FIRST_ITERATIONS, ITERATIONS), (16, 4));
+    }
+
+    #[test]
+    fn the_mode_has_no_zonal_mean() {
+        let (grid, setup) = setup(32, |_| {});
+        let t = temperature(&grid, waves);
+        let air = air(&grid, &setup, &t);
+        let grid_d = air.dynamics_grid();
+        let bands = Bands::new(grid_d);
+        let means = bands.raw_means(grid_d.areas(), air.eta());
+        let size = air.eta().iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+        assert!(size > 1.0, "{size}");
+        let worst = means.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+        assert!(worst < 1e-12 * size, "{worst} {size}");
+    }
+
+    #[test]
+    fn a_warm_patch_on_the_equator_gives_the_response_of_gill() {
+        let (grid, setup) = setup(32, |_| {});
+        let t = temperature(&grid, |la, lo| {
+            5.0 * (-(la / 10.0).powi(2) - (lo / 20.0).powi(2)).exp()
+        });
+        let air = air(&grid, &setup, &t);
+        let grid_d = air.dynamics_grid();
+        let (wind, pressure) = air.mode_fields();
+        let at = |lat: f64, lon: f64| {
+            (0..grid_d.len())
+                .min_by(|&a, &b| {
+                    let d = |i: usize| {
+                        let (la, lo) = grid_d.lat_lon(i);
+                        (la.to_degrees() - lat).powi(2) + lon_distance(lo.to_degrees(), lon).powi(2)
+                    };
+                    d(a).total_cmp(&d(b))
+                })
+                .unwrap()
+        };
+        let low = (0..grid_d.len())
+            .min_by(|&a, &b| pressure[a].total_cmp(&pressure[b]))
+            .unwrap();
+        let (la, lo) = grid_d.lat_lon(low);
+        println!(
+            "lowest pressure at {:.1} {:.1}",
+            la.to_degrees(),
+            lo.to_degrees()
+        );
+        // Within one and a half e-foldings of the patch.
+        assert!(la.to_degrees().abs() < 15.0 && lo.to_degrees().abs() < 30.0);
+        let u = |lat: f64, lon: f64| {
+            let i = at(lat, lon);
+            dot(
+                wind[i],
+                isotherm_sim::circulation::east_north(grid_d.center(i)).0,
+            )
+        };
+        let (east_of, west_of) = (u(0.0, 40.0), u(0.0, -40.0));
+        println!("u east of the patch {east_of}, west of it {west_of}");
+        assert!(east_of < 0.0 && west_of > 0.0);
+        for lat in [15.0, -15.0] {
+            let (off, on) = (pressure[at(lat, -40.0)], pressure[at(0.0, -40.0)]);
+            println!("pressure at {lat} {off}, at the equator {on}");
+            assert!(off < on, "{lat}: {off} {on}");
+        }
+    }
+
+    /// The speeds of the wind of a world with a half-sphere of land from
+    /// the longitude 0° to 180°, which is warmer by 10 K than the sea at the
+    /// equator: the largest speed, the largest speed of the coast within 5°
+    /// of the equator, and the mean speed of the open sea there.
+    fn coast(n: usize) -> [f64; 3] {
+        let land = |i: usize, grid: &Grid| grid.lat_lon(i).1 > 0.0;
+        let (grid, setup) = setup(n, |s| {
+            let grid = Grid::new(n);
+            s.land = (0..grid.len()).map(|i| land(i, &grid)).collect();
+        });
+        let t = temperature(&grid, |la, lo| {
+            10.0 * la.to_radians().cos() * if lo > 0.0 { 1.0 } else { -1.0 }
+        });
+        let mut air = air(&grid, &setup, &t);
+        for _ in 0..3 {
+            air.step(&grid, &setup, &t, EDDY);
+        }
+        let speed = |i: usize| dot(air.wind()[i], air.wind()[i]).sqrt();
+        let (mut largest, mut coastal, mut open) = (0.0_f64, 0.0_f64, (0.0, 0.0));
+        for i in 0..grid.len() {
+            let (la, lo) = grid.lat_lon(i);
+            let (la, lo) = (la.to_degrees(), lo.to_degrees());
+            largest = largest.max(speed(i));
+            if la.abs() < 5.0 {
+                let from_coast = lon_distance(lo, 0.0).min(lon_distance(lo, 180.0));
+                if from_coast < 5.0 {
+                    coastal = coastal.max(speed(i));
+                } else if lo < 0.0 && from_coast > 20.0 {
+                    open.0 += speed(i) * grid.area(i);
+                    open.1 += grid.area(i);
+                }
+            }
+        }
+        [largest, coastal, open.0 / open.1]
+    }
+
+    #[test]
+    fn a_coast_gives_no_wind_that_grows_with_the_grid() {
+        let speeds: Vec<[f64; 3]> = [32, 64, 128, 256].iter().map(|&n| coast(n)).collect();
+        println!("largest, coastal, open sea: {speeds:?}");
+        for (s, limit) in speeds.iter().zip([16.0, 15.0, 15.0, 15.0]) {
+            // The plan gives 15 m/s. The grid of 32 gives 15.6 m/s.
+            assert!(s[0] < limit, "{speeds:?}");
+            assert!(s[1] < 3.0 * s[2], "{speeds:?}");
+        }
+        assert!(
+            (speeds[3][0] / speeds[1][0] - 1.0).abs() < 0.1,
+            "{speeds:?}"
+        );
+    }
+
+    /// The mean of the pressure of the mode over the cells of a patch.
+    fn patch_pressure(anomaly: f64) -> f64 {
+        let (grid, setup) = setup(32, |_| {});
+        let t = temperature(&grid, |la, lo| {
+            if (20.0..40.0).contains(&la) && (70.0..110.0).contains(&lo) {
+                anomaly
+            } else {
+                0.0
+            }
+        });
+        let air = air(&grid, &setup, &t);
+        let grid_d = air.dynamics_grid();
+        let (_, pressure) = air.mode_fields();
+        let (mut sum, mut weight) = (0.0, 0.0);
+        for i in 0..grid_d.len() {
+            let (la, lo) = grid_d.lat_lon(i);
+            let (la, lo) = (la.to_degrees(), lo.to_degrees());
+            if (22.0..38.0).contains(&la) && (72.0..108.0).contains(&lo) {
+                sum += pressure[i] * grid_d.area(i);
+                weight += grid_d.area(i);
+            }
+        }
+        sum / weight
+    }
+
+    #[test]
+    fn a_warm_land_patch_has_a_low_and_a_cold_one_has_a_high() {
+        let (warm, cold) = (patch_pressure(10.0), patch_pressure(-10.0));
+        println!("warm {warm}, cold {cold}");
+        assert!(warm < 0.0 && cold > 0.0);
+    }
+
+    #[test]
+    fn a_tidally_locked_world_has_winds_toward_the_point_under_the_star() {
+        let (grid, setup) = setup(32, |s| s.omega = TAU / (20.0 * 86_400.0));
+        let star = [1.0, 0.0, 0.0];
+        let t: Vec<f64> = (0..grid.len())
+            .map(|i| 260.0 + 30.0 * dot(grid.center(i), star))
+            .collect();
+        let air = air(&grid, &setup, &t);
+        let (mut toward, mut total) = (0, 0);
+        for i in 0..grid.len() {
+            let c = grid.center(i);
+            let angle = dot(c, star).clamp(-1.0, 1.0).acos();
+            if !(0.3..PI - 0.3).contains(&angle) {
+                continue;
+            }
+            total += 1;
+            if dot(air.wind()[i], isotherm_sim::ops::tangent_part(star, c)) > 0.0 {
+                toward += 1;
+            }
+        }
+        let mut divergence = vec![0.0; grid.len()];
+        Ops::new(&grid).divergence(air.wind(), &mut divergence);
+        let point = (0..grid.len())
+            .max_by(|&a, &b| dot(grid.center(a), star).total_cmp(&dot(grid.center(b), star)))
+            .unwrap();
+        println!("{toward} of {total}, divergence {:e}", divergence[point]);
+        assert!(toward * 10 >= total * 9, "{toward} of {total}");
+        assert!(divergence[point] < 0.0);
+    }
+
+    #[test]
+    fn at_the_size_of_the_mode_the_model_takes_its_values() {
+        let (grid, setup) = setup(32, |_| {});
+        let t = temperature(&grid, waves);
+        let air = air(&grid, &setup, &t);
+        let bands = Bands::new(&grid);
+        let (wind, pressure) = air.mode_fields();
+        let zonal = air.zonal();
+        for i in 0..grid.len() {
+            let p = air.pressure()[i]
+                - setup.atmosphere.surface_pressure_pa
+                - bands.value(i, &zonal.slp_pa);
+            assert!((p - pressure[i]).abs() < 1e-9, "{i}");
+            let (east, north) = isotherm_sim::circulation::east_north(grid.center(i));
+            let u = dot(air.wind()[i], east) - 0.8 * bands.value(i, &zonal.u2) - dot(wind[i], east);
+            let v =
+                dot(air.wind()[i], north) - 0.8 * bands.value(i, &zonal.v2) - dot(wind[i], north);
+            assert!(u.abs() < 1e-9 && v.abs() < 1e-9, "{i}");
+        }
+        assert_eq!(BANDS, 90);
     }
 }

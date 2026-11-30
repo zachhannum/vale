@@ -1,0 +1,643 @@
+//! The surface wind and the sea-level pressure of tier 2. The zonal mean
+//! comes from the two-layer model of [`crate::zonal`]. The part that varies
+//! with longitude comes from a damped, steady mode of the lower layer on a
+//! coarse grid (Gill 1980; Lindzen and Nigam 1987), which a spline carries to
+//! the grid of the model. `docs/isotherm/SCIENCE.md` gives the equations.
+
+#![allow(clippy::needless_range_loop)]
+
+use crate::circulation::east_north;
+use crate::grid::{FACES, Grid, Vector, add, cross, scale, sub};
+use crate::ops::{Stencil, gradient, tangent_part};
+use crate::setup::Setup;
+use crate::solver::{self, Solver};
+use crate::spline::SplineTable;
+use crate::zonal::{BANDS, Planet, STATE_LEN, Zonal, ZonalForcing, ZonalOutput};
+
+/// The largest face size of the grid of the damped mode.
+pub const DYNAMICS_SIZE: usize = 32;
+/// The iterations of the solve of a step, from the solution of the step
+/// before.
+pub const ITERATIONS: usize = 4;
+/// The iterations of the first solve and of the solve of a spin-up.
+pub const FIRST_ITERATIONS: usize = 16;
+/// The days of the spin-up of the zonal model.
+const SPIN_UP_DAYS: f64 = 60.0;
+/// Whether the precipitation of the step before heats the damped mode. It
+/// does not.
+pub const PRECIP_HEATING: bool = false;
+/// The share of the wind of the lower layer that the wind at 10 m has.
+const SURFACE_FACTOR: f64 = 0.8;
+/// The time scale of the damping of the interface of the damped mode on the
+/// Earth, in s.
+const DAMPING_S: f64 = 3.0 * 86_400.0;
+/// The friction of the wind of the lower layer over the sea, in 1/s, and the
+/// factor of land.
+const FRICTION_SEA: f64 = 1.0 / (2.0 * 86_400.0);
+const FRICTION_LAND_FACTOR: f64 = 2.0;
+const P0_PA: f64 = 101_325.0;
+
+/// The face size of the grid of the damped mode for a model of face size
+/// `n`: the largest divisor of `n` up to [`DYNAMICS_SIZE`].
+pub fn dynamics_size(n: usize) -> usize {
+    (1..=DYNAMICS_SIZE.min(n))
+        .rev()
+        .find(|d| n.is_multiple_of(*d))
+        .unwrap_or(1)
+}
+
+/// The weights of the hat functions of the bands of latitude at each cell of
+/// a grid. A cell lies between the centers of two bands.
+pub struct Bands {
+    first: Vec<u16>,
+    /// The weight of the second band.
+    second: Vec<f32>,
+}
+
+impl Bands {
+    pub fn new(grid: &Grid) -> Bands {
+        let step = std::f64::consts::PI / BANDS as f64;
+        let (mut first, mut second) = (Vec::new(), Vec::new());
+        for i in 0..grid.len() {
+            let lat = grid.lat_lon(i).0;
+            let t = (lat + std::f64::consts::FRAC_PI_2) / step - 0.5;
+            let k0 = t.floor().clamp(0.0, (BANDS - 2) as f64);
+            first.push(k0 as u16);
+            second.push((t - k0).clamp(0.0, 1.0) as f32);
+        }
+        Bands { first, second }
+    }
+
+    /// The two bands of cell `i` and their weights.
+    fn at(&self, i: usize) -> (usize, f64, f64) {
+        let w1 = f64::from(self.second[i]);
+        (usize::from(self.first[i]), 1.0 - w1, w1)
+    }
+
+    /// The value at cell `i` of a function of the bands, linear in
+    /// latitude.
+    pub fn value(&self, i: usize, bands: &[f64; BANDS]) -> f64 {
+        let (k, w0, w1) = self.at(i);
+        w0 * bands[k] + w1 * bands[k + 1]
+    }
+
+    /// The sums of the weights of each band, with the area of each cell.
+    fn weights(&self, areas: &[f64]) -> [f64; BANDS] {
+        let mut sums = [0.0; BANDS];
+        for (i, &a) in areas.iter().enumerate() {
+            let (k, w0, w1) = self.at(i);
+            sums[k] += a * w0;
+            sums[k + 1] += a * w1;
+        }
+        sums
+    }
+
+    /// The mean of `x` in each band, weighted by the hat of the band and by
+    /// area, with 0 in a band with no cells.
+    pub fn raw_means(&self, areas: &[f64], x: &[f64]) -> [f64; BANDS] {
+        let mut sums = [0.0; BANDS];
+        for (i, &a) in areas.iter().enumerate() {
+            let (k, w0, w1) = self.at(i);
+            sums[k] += a * w0 * x[i];
+            sums[k + 1] += a * w1 * x[i];
+        }
+        let weights = self.weights(areas);
+        std::array::from_fn(|k| {
+            if weights[k] > 0.0 {
+                sums[k] / weights[k]
+            } else {
+                0.0
+            }
+        })
+    }
+
+    /// The mean of `x` in each band, weighted by the hat of the band and by
+    /// area. A band with no cells takes the line between the nearest bands
+    /// that have cells. One pass of the 1-2-1 filter follows.
+    pub fn means(&self, areas: &[f64], x: &[f64]) -> [f64; BANDS] {
+        let mut sums = [0.0; BANDS];
+        for (i, &a) in areas.iter().enumerate() {
+            let (k, w0, w1) = self.at(i);
+            sums[k] += a * w0 * x[i];
+            sums[k + 1] += a * w1 * x[i];
+        }
+        let weights = self.weights(areas);
+        let limit = 1e-9 * weights.iter().cloned().fold(0.0, f64::max);
+        let known: [Option<f64>; BANDS] =
+            std::array::from_fn(|k| (weights[k] > limit).then(|| sums[k] / weights[k]));
+        let mut out: [f64; BANDS] = std::array::from_fn(|k| {
+            known[k].unwrap_or_else(|| {
+                let below = (0..k).rev().find_map(|j| known[j].map(|v| (j, v)));
+                let above = (k + 1..BANDS).find_map(|j| known[j].map(|v| (j, v)));
+                match (below, above) {
+                    (Some((j, a)), Some((l, b))) => a + (b - a) * (k - j) as f64 / (l - j) as f64,
+                    (Some((_, v)), None) | (None, Some((_, v))) => v,
+                    (None, None) => 0.0,
+                }
+            })
+        });
+        let z = out;
+        for k in 0..BANDS {
+            out[k] = 0.25 * z[k.saturating_sub(1)] + 0.5 * z[k] + 0.25 * z[(k + 1).min(BANDS - 1)];
+        }
+        out
+    }
+}
+
+/// The removal of the zonal mean from a field: the least-squares fit of the
+/// field by the hats of the bands, subtracted from it. The bands of the
+/// result then have the mean 0.
+struct Projection {
+    diagonal: [f64; BANDS],
+    off: [f64; BANDS - 1],
+    valid: [bool; BANDS],
+}
+
+impl Projection {
+    fn new(bands: &Bands, areas: &[f64]) -> Projection {
+        let mut diagonal = [0.0; BANDS];
+        let mut off = [0.0; BANDS - 1];
+        for (i, &a) in areas.iter().enumerate() {
+            let (k, w0, w1) = bands.at(i);
+            diagonal[k] += a * w0 * w0;
+            diagonal[k + 1] += a * w1 * w1;
+            off[k] += a * w0 * w1;
+        }
+        let weights = bands.weights(areas);
+        let limit = 1e-9 * weights.iter().cloned().fold(0.0, f64::max);
+        let valid: [bool; BANDS] = std::array::from_fn(|k| weights[k] > limit);
+        for k in 0..BANDS {
+            if !valid[k] {
+                diagonal[k] = 1.0;
+                if k > 0 {
+                    off[k - 1] = 0.0;
+                }
+                if k < BANDS - 1 {
+                    off[k] = 0.0;
+                }
+            }
+        }
+        Projection {
+            diagonal,
+            off,
+            valid,
+        }
+    }
+
+    /// Subtracts the fit from `x`.
+    fn remove(&self, bands: &Bands, areas: &[f64], x: &mut [f64]) {
+        let mut rhs = [0.0; BANDS];
+        for (i, &a) in areas.iter().enumerate() {
+            let (k, w0, w1) = bands.at(i);
+            rhs[k] += a * w0 * x[i];
+            rhs[k + 1] += a * w1 * x[i];
+        }
+        for k in 0..BANDS {
+            if !self.valid[k] {
+                rhs[k] = 0.0;
+            }
+        }
+        // The Thomas algorithm for the tridiagonal system.
+        let mut c = [0.0; BANDS];
+        let mut d = [0.0; BANDS];
+        let mut m = self.diagonal[0];
+        c[0] = self.off[0] / m;
+        d[0] = rhs[0] / m;
+        for k in 1..BANDS {
+            m = self.diagonal[k] - self.off[k - 1] * c[k - 1];
+            if k < BANDS - 1 {
+                c[k] = self.off[k] / m;
+            }
+            d[k] = (rhs[k] - self.off[k - 1] * d[k - 1]) / m;
+        }
+        let mut fit = [0.0; BANDS];
+        fit[BANDS - 1] = d[BANDS - 1];
+        for k in (0..BANDS - 1).rev() {
+            fit[k] = d[k] - c[k] * fit[k + 1];
+        }
+        for (i, x) in x.iter_mut().enumerate() {
+            *x -= bands.value(i, &fit);
+        }
+    }
+}
+
+/// The land share of each grid of the solver, the shares of the fine grid
+/// restricted to the coarse ones.
+fn land_levels(grid: &Grid, land: &[f64]) -> Vec<(usize, Vec<f64>)> {
+    let mut levels = vec![(grid.n(), land.to_vec())];
+    let sizes = solver::face_sizes(grid.n());
+    let mut fine = Grid::new(grid.n());
+    for &n in &sizes[1..] {
+        let coarse = Grid::new(n);
+        let mut values = vec![0.0; coarse.len()];
+        solver::restrict(
+            &fine,
+            &coarse,
+            &levels.last().expect("a level").1,
+            &mut values,
+        );
+        levels.push((n, values));
+        fine = coarse;
+    }
+    levels
+}
+
+/// The surface wind and the sea-level pressure of each cell.
+pub struct Air {
+    ratio: usize,
+    grid_d: Grid,
+    zonal: Zonal,
+    solver: Solver,
+    bands: Bands,
+    bands_d: Bands,
+    projection: Projection,
+    spline: Option<SplineTable>,
+    /// The land share of each band, and of each cell of the damped mode
+    /// after one pass of smoothing.
+    land_bands: [f64; BANDS],
+    land_d: Vec<f64>,
+    /// The friction of each cell of the damped mode, in 1/s.
+    friction: Vec<f64>,
+    /// The Coriolis parameter of each cell of the damped mode, in 1/s.
+    coriolis: Vec<f64>,
+    /// The area of the model cells of each cell of the damped mode.
+    block_area: Vec<f64>,
+    /// The interface of the damped mode, in m.
+    eta: Vec<f64>,
+    temperature_d: Vec<f64>,
+    rhs: Vec<f64>,
+    diag: Vec<f64>,
+    ones: Vec<f64>,
+    wind_d: Vec<Vector>,
+    pressure_d: Vec<f64>,
+    gradients: Vec<Vector>,
+    wind: Vec<Vector>,
+    pressure: Vec<f64>,
+    planet: Planet,
+    pressure_ratio: f64,
+    warm: bool,
+    residual: f64,
+}
+
+impl Air {
+    pub fn new(grid: &Grid, setup: &Setup) -> Air {
+        let n = grid.n();
+        let n_d = dynamics_size(n);
+        let ratio = n / n_d;
+        let grid_d = Grid::new(n_d);
+        let planet = Planet {
+            radius_m: setup.radius_m,
+            omega: setup.omega,
+            gravity: setup.gravity,
+            surface_pressure_pa: setup.atmosphere.surface_pressure_pa,
+            gas_constant: setup.params.gas_constant,
+            cp: setup.params.cp,
+            lapse: setup.lapse,
+            reference_temperature_k: setup.params.standard_temperature_k,
+            eddy_diffusivity: [setup.base_diffusivity; 2],
+        };
+        let zonal = Zonal::new(&planet);
+        let pressure_ratio = planet.surface_pressure_pa / P0_PA;
+        let bands = Bands::new(grid);
+        let bands_d = Bands::new(&grid_d);
+        let projection = Projection::new(&bands_d, grid_d.areas());
+        let land_m: Vec<f64> = setup.land.iter().map(|&l| f64::from(u8::from(l))).collect();
+        let land_bands = bands.means(grid.areas(), &land_m);
+        // The share of land of each cell of the damped mode, and the area
+        // of the model cells in it.
+        let cell_of = |i: usize| {
+            let (face, x, y) = grid.face_xy(i);
+            grid_d.index(face, x / ratio, y / ratio)
+        };
+        let mut land_d = vec![0.0; grid_d.len()];
+        let mut block_area = vec![0.0; grid_d.len()];
+        for i in 0..grid.len() {
+            land_d[cell_of(i)] += grid.area(i) * land_m[i];
+            block_area[cell_of(i)] += grid.area(i);
+        }
+        for (l, a) in land_d.iter_mut().zip(&block_area) {
+            *l /= a;
+        }
+        let share: Vec<f64> = (0..grid_d.len())
+            .map(|i| {
+                let around: f64 = grid_d
+                    .edges(i)
+                    .iter()
+                    .map(|e| land_d[e.neighbor as usize])
+                    .sum();
+                0.5 * land_d[i] + 0.125 * around
+            })
+            .collect();
+        let friction: Vec<f64> = share
+            .iter()
+            .map(|l| FRICTION_SEA * (1.0 + (FRICTION_LAND_FACTOR - 1.0) * l))
+            .collect();
+        let up = zonal.friction_up();
+        let omega = planet.omega;
+        let radius = planet.radius_m;
+        let levels = land_levels(&grid_d, &share);
+        // The coefficients of the flux operator, without the speed of the
+        // waves, from the friction and the rotation of each grid.
+        let solver = Solver::with_operator(&grid_d, |g| {
+            let land = &levels.iter().find(|l| l.0 == g.n()).expect("a level").1;
+            let (a, b): (Vec<f64>, Vec<f64>) = (0..g.len())
+                .map(|i| {
+                    let eps =
+                        0.5 * (FRICTION_SEA * (1.0 + (FRICTION_LAND_FACTOR - 1.0) * land[i]) + up);
+                    let f = 2.0 * omega * g.center(i)[2];
+                    let d = eps * eps + f * f;
+                    (-eps / d, -f / d)
+                })
+                .unzip();
+            Stencil::damped(g, &a, &b, radius)
+        });
+        let coriolis = (0..grid_d.len())
+            .map(|i| 2.0 * omega * grid_d.center(i)[2])
+            .collect();
+        let spline = (n > n_d).then(|| SplineTable::new(&grid_d, n));
+        let cells = grid_d.len();
+        let damping = DAMPING_S * pressure_ratio;
+        Air {
+            ratio,
+            zonal,
+            solver,
+            bands,
+            bands_d,
+            projection,
+            spline,
+            land_bands,
+            land_d: share,
+            friction,
+            coriolis,
+            block_area,
+            eta: vec![0.0; cells],
+            temperature_d: vec![0.0; cells],
+            rhs: vec![0.0; cells],
+            diag: vec![1.0 / damping; cells],
+            ones: vec![1.0; cells],
+            wind_d: vec![[0.0; 3]; cells],
+            pressure_d: vec![0.0; cells],
+            gradients: vec![[0.0; 3]; cells],
+            wind: vec![[0.0; 3]; grid.len()],
+            pressure: vec![planet.surface_pressure_pa; grid.len()],
+            grid_d,
+            planet,
+            pressure_ratio,
+            warm: false,
+            residual: 0.0,
+        }
+    }
+
+    /// The constants of the planet for a step with the diffusivity `eddy` of
+    /// each hemisphere.
+    fn planet_with(&self, eddy: [f64; 2]) -> Planet {
+        Planet {
+            eddy_diffusivity: eddy.map(|d| d / self.pressure_ratio),
+            ..self.planet
+        }
+    }
+
+    /// Runs the zonal model for the temperature `t_sl`, in K at sea level,
+    /// from a rest state, and solves the damped mode from zero.
+    pub fn spin_up(&mut self, grid: &Grid, setup: &Setup, t_sl: &[f64], eddy: [f64; 2]) {
+        self.zonal.set_planet(&self.planet_with(eddy));
+        let (t, land) = (self.bands.means(grid.areas(), t_sl), self.land_bands);
+        self.zonal.spin_up(
+            &ZonalForcing {
+                temperature_k: &t,
+                land: &land,
+            },
+            SPIN_UP_DAYS,
+        );
+        self.eta.fill(0.0);
+        self.mode(grid, t_sl);
+        self.combine(grid, setup);
+    }
+
+    /// Advances the zonal model by one step, solves the damped mode for the
+    /// temperature `t_sl`, and sets the wind and the pressure of each cell.
+    pub fn step(&mut self, grid: &Grid, setup: &Setup, t_sl: &[f64], eddy: [f64; 2]) {
+        self.zonal.set_planet(&self.planet_with(eddy));
+        let (t, land) = (self.bands.means(grid.areas(), t_sl), self.land_bands);
+        self.zonal.step(
+            &ZonalForcing {
+                temperature_k: &t,
+                land: &land,
+            },
+            setup.dt,
+        );
+        self.mode(grid, t_sl);
+        self.combine(grid, setup);
+    }
+
+    /// Solves the damped mode, and sets its wind and pressure on its grid.
+    fn mode(&mut self, grid: &Grid, t_sl: &[f64]) {
+        let sensitivity = self.zonal.sensitivity();
+        let g_prime = self.zonal.reduced_gravity();
+        let depth = self.zonal.depth_m();
+        // The temperature of each cell of the damped mode, less its zonal
+        // mean.
+        self.temperature_d.fill(0.0);
+        let ratio = self.ratio;
+        for i in 0..grid.len() {
+            let (face, x, y) = grid.face_xy(i);
+            let d = self.grid_d.index(face, x / ratio, y / ratio);
+            self.temperature_d[d] += grid.area(i) * t_sl[i];
+        }
+        for (t, a) in self.temperature_d.iter_mut().zip(&self.block_area) {
+            *t /= a;
+        }
+        self.projection
+            .remove(&self.bands_d, self.grid_d.areas(), &mut self.temperature_d);
+        let damping_rate = self.diag[0];
+        for (b, t) in self.rhs.iter_mut().zip(&self.temperature_d) {
+            *b = -damping_rate * sensitivity * t;
+        }
+        let iterations = if self.warm {
+            ITERATIONS
+        } else {
+            FIRST_ITERATIONS
+        };
+        let speed2 = g_prime * depth / 4.0;
+        self.residual = self.solver.solve_krylov(
+            &self.grid_d,
+            &self.diag,
+            speed2,
+            &self.ones,
+            &self.rhs,
+            &mut self.eta,
+            iterations,
+        );
+        self.warm = true;
+        self.projection
+            .remove(&self.bands_d, self.grid_d.areas(), &mut self.eta);
+        // The wind of the lower layer and the pressure.
+        let (radius, up) = (self.planet.radius_m, self.zonal.friction_up());
+        let density = self.zonal.density();
+        gradient(&self.grid_d, &self.eta, &mut self.gradients);
+        for i in 0..self.grid_d.len() {
+            let c = self.grid_d.center(i);
+            let g = scale(tangent_part(self.gradients[i], c), 1.0 / radius);
+            let eps = 0.5 * (self.friction[i] + up);
+            let f = self.coriolis[i];
+            let d = eps * eps + f * f;
+            let u = sub(scale(g, eps), scale(cross(c, g), f));
+            self.wind_d[i] = scale(u, -g_prime / d * SURFACE_FACTOR * 0.5);
+            self.pressure_d[i] = density * g_prime * self.eta[i];
+        }
+    }
+
+    /// Sets the wind and the pressure of each cell from the zonal outputs and
+    /// the damped mode.
+    fn combine(&mut self, grid: &Grid, setup: &Setup) {
+        let zonal = self.zonal.output();
+        let ps = setup.atmosphere.surface_pressure_pa;
+        for i in 0..grid.len() {
+            let c = grid.center(i);
+            let (wind_d, pressure_d) = match &self.spline {
+                None => (self.wind_d[i], self.pressure_d[i]),
+                Some(table) => {
+                    let (face, x, y) = grid.face_xy(i);
+                    let mut u = [0.0; 3];
+                    let mut p = 0.0;
+                    for (cell, w) in table.corners(face, x, y) {
+                        let w = f64::from(w);
+                        u = add(u, scale(self.wind_d[cell], w));
+                        p += w * self.pressure_d[cell];
+                    }
+                    (tangent_part(u, c), p)
+                }
+            };
+            let (east, north) = east_north(c);
+            let zonal_wind = add(
+                scale(east, self.bands.value(i, &zonal.u2)),
+                scale(north, self.bands.value(i, &zonal.v2)),
+            );
+            self.wind[i] = add(scale(zonal_wind, SURFACE_FACTOR), wind_d);
+            self.pressure[i] = ps + self.bands.value(i, &zonal.slp_pa) + pressure_d;
+        }
+    }
+
+    /// The surface wind of each cell, as a tangent vector in m/s.
+    pub fn wind(&self) -> &[Vector] {
+        &self.wind
+    }
+
+    /// The sea-level pressure of each cell, in Pa.
+    pub fn pressure(&self) -> &[f64] {
+        &self.pressure
+    }
+
+    /// The outputs of the zonal model.
+    pub fn zonal(&self) -> &ZonalOutput {
+        self.zonal.output()
+    }
+
+    /// The interface of the damped mode on its grid, in m.
+    pub fn eta(&self) -> &[f64] {
+        &self.eta
+    }
+
+    /// The grid of the damped mode.
+    pub fn dynamics_grid(&self) -> &Grid {
+        &self.grid_d
+    }
+
+    /// The wind and the pressure of the damped mode on its grid, without
+    /// the zonal mean.
+    pub fn mode_fields(&self) -> (&[Vector], &[f64]) {
+        (&self.wind_d, &self.pressure_d)
+    }
+
+    /// The share of land of each cell of the damped mode, after smoothing.
+    pub fn land_share(&self) -> &[f64] {
+        &self.land_d
+    }
+
+    /// The residual of the last solve of the damped mode, relative to its
+    /// right side.
+    pub fn residual(&self) -> f64 {
+        self.residual
+    }
+
+    /// The zonal state, then the interface of the damped mode.
+    pub fn state(&self) -> Vec<f64> {
+        let mut state = self.zonal.state();
+        state.extend_from_slice(&self.eta);
+        state
+    }
+
+    /// Sets the state from [`Air::state`]. The wind and the pressure follow
+    /// at the next step.
+    pub fn set_state(&mut self, state: &[f64]) -> Result<(), String> {
+        let cells = self.eta.len();
+        if state.len() != STATE_LEN + cells {
+            return Err(format!(
+                "The air state has {} values, not {}.",
+                state.len(),
+                STATE_LEN + cells
+            ));
+        }
+        let (zonal, eta) = state.split_at(STATE_LEN);
+        if !eta.iter().all(|x| x.is_finite()) {
+            return Err("The air state is not finite.".to_owned());
+        }
+        self.zonal.set_state(zonal)?;
+        self.eta.copy_from_slice(eta);
+        self.warm = true;
+        Ok(())
+    }
+
+    /// The number of values of [`Air::state`] for a model of face size `n`.
+    pub fn state_len(n: usize) -> usize {
+        STATE_LEN + FACES * dynamics_size(n).pow(2)
+    }
+
+    pub fn heap_bytes(&self) -> u64 {
+        let f64s = [
+            &self.land_d,
+            &self.friction,
+            &self.coriolis,
+            &self.block_area,
+            &self.eta,
+            &self.temperature_d,
+            &self.rhs,
+            &self.diag,
+            &self.ones,
+            &self.pressure_d,
+            &self.pressure,
+        ]
+        .iter()
+        .map(|v| v.capacity())
+        .sum::<usize>();
+        let vectors = self.wind_d.capacity() + self.gradients.capacity() + self.wind.capacity();
+        let bands = self.bands.first.capacity() * 2
+            + self.bands.second.capacity() * 4
+            + self.bands_d.first.capacity() * 2
+            + self.bands_d.second.capacity() * 4;
+        ((f64s + 3 * vectors) * 8 + bands) as u64
+            + self.grid_d.heap_bytes()
+            + self.solver.heap_bytes()
+            + self.spline.as_ref().map_or(0, SplineTable::heap_bytes)
+            + self.zonal.heap_bytes()
+            + size_of::<Zonal>() as u64
+    }
+
+    /// The heap bytes of the air of a model of face size `n`.
+    pub fn bytes(n: usize) -> u64 {
+        let n_d = dynamics_size(n);
+        let cells_d = (FACES * n_d * n_d) as u64;
+        let cells = (FACES * n * n) as u64;
+        let grid = cells_d * Grid::bytes_per_cell();
+        let solver = Solver::bytes(n_d);
+        // The fields of the damped mode, the wind and the pressure of the
+        // model grid, and the tables of the bands.
+        let fields = cells_d * (11 + 9) * 8 + cells * 4 * 8 + (cells + cells_d) * 6;
+        let spline = if n > n_d {
+            SplineTable::cells_bytes(n_d) + SplineTable::axis_bytes(n)
+        } else {
+            0
+        };
+        grid + solver + fields + spline + Zonal::bytes()
+    }
+}

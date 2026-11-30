@@ -150,7 +150,7 @@ impl Level {
 }
 
 /// The mean of the four fine cells of each coarse cell, weighted by area.
-fn restrict(fine_grid: &Grid, coarse_grid: &Grid, fine: &[f64], coarse: &mut [f64]) {
+pub(crate) fn restrict(fine_grid: &Grid, coarse_grid: &Grid, fine: &[f64], coarse: &mut [f64]) {
     let n = fine_grid.n();
     coarse.fill(0.0);
     for face in 0..crate::grid::FACES {
@@ -458,11 +458,16 @@ impl Solver {
         self.solve_in(grid, diag, c, w, b, x, MAX_CYCLES)
     }
 
-    /// Runs exactly `cycles` V-cycles from the initial `x`, with no stop on
-    /// the residual. Returns the residual after the last cycle, relative to
-    /// `b`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn solve_from(
+    /// Runs exactly `iterations` iterations of BiCGSTAB (van der Vorst
+    /// 1992) from the initial `x`, with one V-cycle as the preconditioner,
+    /// and no stop on the residual. Returns the residual after the last
+    /// iteration, relative to `b`.
+    ///
+    /// The V-cycle alone does not converge for an operator that is mostly
+    /// skew, as the damped mode of the air is away from the equator. The
+    /// Krylov iteration does.
+    #[allow(clippy::too_many_arguments, clippy::needless_range_loop)]
+    pub fn solve_krylov(
         &mut self,
         grid: &Grid,
         diag: &[f64],
@@ -470,25 +475,62 @@ impl Solver {
         w: &[f64],
         b: &[f64],
         x: &mut [f64],
-        cycles: usize,
+        iterations: usize,
     ) -> f64 {
+        let n = b.len();
         let levels = &mut self.levels;
         levels[0].diag.copy_from_slice(diag);
         levels[0].w.copy_from_slice(w);
-        levels[0].b.copy_from_slice(b);
-        levels[0].x.copy_from_slice(x);
         Self::prepare(levels, &self.grids, grid, c);
-        for _ in 0..cycles {
-            levels[0].residual(c);
-            Self::cycle(levels, &self.grids, grid, c, &mut self.coarsest, true);
-        }
-        levels[0].residual(c);
-        x.copy_from_slice(&levels[0].x);
         let size = dot(b, b).sqrt();
+        let mut r = vec![0.0; n];
+        let mut weighted = vec![0.0; n];
+        let mut ax = vec![0.0; n];
+        apply(&levels[0].stencil, diag, c, w, x, &mut weighted, &mut ax);
+        for i in 0..n {
+            r[i] = b[i] - ax[i];
+        }
+        let r_hat = r.clone();
+        let (mut p, mut v) = (vec![0.0; n], vec![0.0; n]);
+        let (mut y, mut z, mut s, mut t) = (vec![0.0; n], vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+        let (mut rho, mut alpha, mut omega) = (1.0, 1.0, 1.0);
+        let precondition =
+            |levels: &mut Vec<Level>, coarsest: &mut Bicgstab, input: &[f64], out: &mut [f64]| {
+                levels[0].b.copy_from_slice(input);
+                levels[0].x.fill(0.0);
+                Self::cycle(levels, &self.grids, grid, c, coarsest, false);
+                out.copy_from_slice(&levels[0].x);
+            };
+        for _ in 0..iterations {
+            let rho_new = dot(&r_hat, &r);
+            if rho_new == 0.0 {
+                break;
+            }
+            let beta = rho_new / rho * (alpha / omega);
+            rho = rho_new;
+            for i in 0..n {
+                p[i] = r[i] + beta * (p[i] - omega * v[i]);
+            }
+            precondition(levels, &mut self.coarsest, &p, &mut y);
+            apply(&levels[0].stencil, diag, c, w, &y, &mut weighted, &mut v);
+            alpha = rho / dot(&r_hat, &v);
+            for i in 0..n {
+                s[i] = r[i] - alpha * v[i];
+            }
+            precondition(levels, &mut self.coarsest, &s, &mut z);
+            apply(&levels[0].stencil, diag, c, w, &z, &mut weighted, &mut t);
+            omega = dot(&t, &s) / dot(&t, &t);
+            for i in 0..n {
+                x[i] += alpha * y[i] + omega * z[i];
+                r[i] = s[i] - omega * t[i];
+            }
+        }
         if size == 0.0 {
             return 0.0;
         }
-        dot(&levels[0].r, &levels[0].r).sqrt() / size
+        apply(&levels[0].stencil, diag, c, w, x, &mut weighted, &mut ax);
+        let err: f64 = (0..n).map(|i| (b[i] - ax[i]).powi(2)).sum();
+        err.sqrt() / size
     }
 
     /// Restricts the diagonal and `w` to the coarse grids and sets the
