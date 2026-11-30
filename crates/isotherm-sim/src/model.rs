@@ -141,6 +141,56 @@ pub struct Params {
     pub omega0: f64,
     /// The gravity of the Earth, in m/s².
     pub g0: f64,
+    /// The depth of the column of humid air, `H_q`, in m. The column holds
+    /// `ρ_a H_q q` of water.
+    pub humidity_depth_m: f64,
+    /// The bulk transfer coefficient of water vapor, `C_E`.
+    pub exchange: f64,
+    /// The speed of the gusts about the mean wind, in m/s.
+    pub gust_m_s: f64,
+    /// The field capacity of the soil bucket, `W_fc`, in kg/m².
+    pub field_capacity_kg: f64,
+    /// The share of the field capacity above which the soil is wet.
+    pub wet_share: f64,
+    /// The time scale of rain, `τ_P`, in s.
+    pub rain_time_s: f64,
+    /// The relative humidity above which water falls.
+    pub rain_humidity: f64,
+    /// The factor of `ρ_a` in the upslope source of rain.
+    pub orographic: f64,
+    /// The critical relative humidity of clouds over still air, and its
+    /// change where the air rises or sinks at much more than
+    /// `cloud_speed`, in m/s.
+    pub cloud_humidity: f64,
+    pub cloud_humidity_shift: f64,
+    pub cloud_speed: f64,
+    /// The depth of the boundary layer, in m, whose convergence lifts the
+    /// air at its top.
+    pub boundary_layer_m: f64,
+    /// The cloud of convection, `a + b ln P` with `P` in mm/day, and its
+    /// largest value.
+    pub convective_cloud: [f64; 2],
+    pub max_convective_cloud: f64,
+    /// The share of the light that one pass through clear air reflects.
+    /// `air_reflectance` is the reflection at the cloud cover `mean_cloud`.
+    pub clear_reflectance: f64,
+    pub mean_cloud: f64,
+    /// The infrared optical depth of a full cloud cover. The optical depth
+    /// is `cloud_tau (c − mean_cloud)` above that of tier 1.
+    pub cloud_tau: f64,
+    /// The temperatures at which the growing season starts and is full,
+    /// in K.
+    pub growing_k: [f64; 2],
+    /// The largest leaf area index.
+    pub lai_max: f64,
+    /// The time scales of the leaves and of the canopy, in s.
+    pub lai_time_s: f64,
+    pub canopy_time_s: f64,
+    /// The extinction coefficient of light in the leaves.
+    pub light_extinction: f64,
+    /// The albedo of a canopy, in the visible band and in the infrared
+    /// band.
+    pub albedo_canopy: [f64; 2],
 }
 
 impl Params {
@@ -197,6 +247,29 @@ impl Params {
             max_rotation_factor: 100.0,
             omega0: 7.292e-5,
             g0: 9.81,
+            humidity_depth_m: 2000.0,
+            exchange: 1.3e-3,
+            gust_m_s: 5.0,
+            field_capacity_kg: 150.0,
+            wet_share: 0.75,
+            rain_time_s: 7200.0,
+            rain_humidity: 0.85,
+            orographic: 1.0,
+            cloud_humidity: 0.8,
+            cloud_humidity_shift: 0.1,
+            cloud_speed: 0.01,
+            boundary_layer_m: 1500.0,
+            convective_cloud: [0.245, 0.125],
+            max_convective_cloud: 0.8,
+            clear_reflectance: 0.08,
+            mean_cloud: 0.66,
+            cloud_tau: 0.39,
+            growing_k: [271.15, 278.15],
+            lai_max: 6.0,
+            lai_time_s: 21.0 * 86_400.0,
+            canopy_time_s: 365.0 * 86_400.0,
+            light_extinction: 0.5,
+            albedo_canopy: [0.04, 0.20],
         }
     }
 

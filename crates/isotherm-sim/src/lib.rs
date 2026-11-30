@@ -3,6 +3,7 @@
 use std::f64::consts::PI;
 
 pub mod circulation;
+pub mod derived;
 pub mod fine;
 pub mod grid;
 pub mod gyre;
@@ -18,6 +19,7 @@ pub mod solver;
 pub mod stepper;
 pub mod summary;
 pub mod sun;
+pub mod water;
 
 pub use circulation::{Circulation, Regime};
 pub use fine::{Fine, Threshold};
