@@ -258,7 +258,7 @@ const SOIL_COLORS: [Rgb; 10] = [
 /// The color of the part of the surface that a layer has no values for:
 /// the land under a layer of the sea, and the sea under a layer of the
 /// land.
-const LAND: Rgb = [96, 98, 104];
+pub const LAND: Rgb = [96, 98, 104];
 
 /// The value of a cell that a layer has no value for, below the bands of
 /// the layer.
@@ -278,6 +278,7 @@ pub enum Layer {
     Precipitation,
     Snow,
     Aridity,
+    ClimateClass,
     Humidity,
     DewPoint,
     WetBulb,
@@ -302,6 +303,7 @@ pub const GROUPS: [LayerGroup; 5] = [
             Layer::Precipitation,
             Layer::Snow,
             Layer::Aridity,
+            Layer::ClimateClass,
         ],
     },
     LayerGroup {
@@ -356,7 +358,7 @@ impl Flow {
 }
 
 impl Layer {
-    pub const ALL: [Layer; 16] = [
+    pub const ALL: [Layer; 17] = [
         Layer::Temperature,
         Layer::Terrain,
         Layer::IceAndSnow,
@@ -367,6 +369,7 @@ impl Layer {
         Layer::Precipitation,
         Layer::Snow,
         Layer::Aridity,
+        Layer::ClimateClass,
         Layer::Humidity,
         Layer::DewPoint,
         Layer::WetBulb,
@@ -387,6 +390,7 @@ impl Layer {
             Layer::Precipitation => "Precipitation",
             Layer::Snow => "Snow",
             Layer::Aridity => "Aridity",
+            Layer::ClimateClass => "Climate class",
             Layer::Humidity => "Humidity",
             Layer::DewPoint => "Dew point",
             Layer::WetBulb => "Wet-bulb temperature",
@@ -425,6 +429,7 @@ impl Layer {
             Layer::Precipitation => vec![Output::Precipitation],
             Layer::Snow => vec![Output::Snowfall],
             Layer::Aridity => vec![Output::Precipitation, Output::Temperature],
+            Layer::ClimateClass => vec![Output::Temperature, Output::Precipitation],
             Layer::Humidity | Layer::WetBulb => vec![Output::Humidity, Output::Temperature],
             Layer::DewPoint => vec![Output::Humidity],
             Layer::CloudCover => vec![Output::CloudCover],
@@ -432,6 +437,17 @@ impl Layer {
             Layer::SoilWater => vec![Output::SoilWater],
             Layer::Terrain | Layer::WindSpeed | Layer::CurrentSpeed => Vec::new(),
         }
+    }
+
+    /// True for a layer whose values change with the month.
+    pub fn monthly(self) -> bool {
+        !matches!(self, Layer::Terrain | Layer::ClimateClass)
+    }
+
+    /// True for a layer that shows a class at each place of the land, with
+    /// a color for each class.
+    pub fn classes(self) -> bool {
+        self == Layer::ClimateClass
     }
 
     /// True for a layer that has values only over the sea.
@@ -499,7 +515,7 @@ impl Layer {
             Layer::SoilWater => even_bands(0.0, STEP_SOIL_MM, &SOIL_COLORS, hidden),
             Layer::Temperature => temperature_bands(),
             Layer::IceAndSnow => ice_bands(),
-            Layer::Terrain => Bands::default(),
+            Layer::Terrain | Layer::ClimateClass => Bands::default(),
         }
     }
 
@@ -538,6 +554,7 @@ impl Layer {
             Layer::CurrentSpeed => "cm/s",
             Layer::Precipitation | Layer::Snow => "mm/day",
             Layer::Aridity => "P/PET",
+            Layer::ClimateClass => "",
             Layer::SoilWater => "mm",
         }
     }
@@ -579,6 +596,7 @@ impl Layer {
             Layer::CurrentSpeed => format!("{:.0} cm/s", value * 100.0),
             Layer::Precipitation | Layer::Snow => format!("{value:.1} mm/day"),
             Layer::Aridity => aridity_text(value),
+            Layer::ClimateClass => class_value_text(value),
             Layer::Humidity => percent_text(value, "humidity"),
             Layer::DewPoint | Layer::WetBulb => celsius_text(value),
             Layer::CloudCover => percent_text(value, "cloud"),
@@ -586,6 +604,21 @@ impl Layer {
             Layer::SoilWater => format!("{value:.0} mm"),
         }
     }
+}
+
+/// The value of a place of the layer Climate class: the index of its
+/// class, as `Class as u8`.
+pub fn class_value(class: isotherm_classify::Class) -> f32 {
+    f32::from(class as u8)
+}
+
+/// The class of a value of [`class_value`] as its code and its name, for
+/// example "Cfb Temperate oceanic".
+fn class_value_text(value: f32) -> String {
+    let index = (value.round() as usize).wrapping_sub(1);
+    isotherm_classify::Class::ALL
+        .get(index)
+        .map_or_else(String::new, |&class| crate::classes::class_text(class))
 }
 
 /// A share from 0 to 1 as a percent with a noun, for example "65 % cloud".
@@ -842,6 +875,8 @@ pub struct Explore {
     /// True to show the outputs at the resolution of the terrain, false
     /// to show the values of the cells of the model.
     pub detail: bool,
+    /// The class legend shows all the classes, not only the first few.
+    pub all_classes: bool,
     /// The place of the last tap.
     pub pin: Option<V3>,
     /// The place under the pointer.
@@ -858,6 +893,7 @@ impl Default for Explore {
             currents: false,
             rivers: false,
             detail: true,
+            all_classes: false,
             pin: None,
             hover: None,
         }

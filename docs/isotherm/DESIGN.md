@@ -383,13 +383,13 @@ Restart discards the run and starts again from year 0. The Run panel holds the q
 
 | Group | Layers |
 | --- | --- |
-| Climate | Temperature, Precipitation, Snow, Aridity |
+| Climate | Temperature, Precipitation, Snow, Aridity, Climate class |
 | Atmosphere | Pressure, Wind speed, Humidity, Dew point, Wet-bulb temperature, Cloud cover |
 | Oceans | Current speed, Sea surface temperature |
 | Life | Vegetation, Soil water |
 | Surface | Terrain, Ice and snow |
 
-Snow is the snowfall as water, in mm/day. Humidity is the relative humidity. The app derives Humidity, Dew point, Wet-bulb temperature, and Aridity from the outputs, as `docs/isotherm/SCIENCE.md` gives under "Derived values". The annual map of a value of the air is the mean of its twelve monthly values. Aridity is the precipitation over the potential evapotranspiration, of the year on the annual map and of the month on a monthly map. A place with no evapotranspiration is humid. Only the temperature and the ice cover have values at the resolution of the terrain. The other layers show the values of the cells, and a layer of the sea or of the land blends the cells to the coast of the terrain.
+Snow is the snowfall as water, in mm/day. Humidity is the relative humidity. The app derives Humidity, Dew point, Wet-bulb temperature, and Aridity from the outputs, as `docs/isotherm/SCIENCE.md` gives under "Derived values". The annual map of a value of the air is the mean of its twelve monthly values. Aridity is the precipitation over the potential evapotranspiration, of the year on the annual map and of the month on a monthly map. A place with no evapotranspiration is humid. Only the temperature, the ice cover, and the climate class have values at the resolution of the terrain. The climate class of a texel comes from its fine temperature and from the precipitation of the land cells around it, and it is the same in each month. The other layers show the values of the cells, and a layer of the sea or of the land blends the cells to the coast of the terrain.
 - Point: a tap on the globe places the point marker. The panel shows the coordinates, the height, the climate class, and a climograph of the monthly temperature and precipitation. On the desktop, the status bar also shows the value under the pointer.
 
 ### Terrain and world file

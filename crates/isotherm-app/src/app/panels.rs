@@ -67,6 +67,10 @@ pub const OUTGOING: &str = "Outgoing heat";
 pub const OVERLAYS: &str = "Overlays";
 /// The switch of the overlay of the rivers.
 pub const RIVERS: &str = "Rivers";
+/// The row of the class legend that shows all the classes.
+pub const ALL_CLASSES: &str = "All classes";
+/// The row of the class legend that shows only the first classes.
+pub const FEWER_CLASSES: &str = "Fewer classes";
 /// The text of a value that does not exist yet.
 pub const NO_VALUE: &str = "—";
 /// The id of the yearly chart of the global mean.
@@ -82,6 +86,14 @@ pub const MARKER: &str = "marker";
 const HEADING: f32 = 30.0;
 /// The height of a row with a name and a value.
 const VALUE_ROW: f32 = 36.0;
+/// The height of a line of a value below its name.
+const LINE: f32 = 22.0;
+/// The height of a row of the class legend.
+const CLASS_ROW: f32 = 44.0;
+/// The side of the swatch of a class.
+const SWATCH: f32 = 18.0;
+/// The classes that the class legend shows before "All classes".
+const TOP_CLASSES: usize = 5;
 /// The height of the chart of the global mean.
 const CHART_HEIGHT: f32 = 120.0;
 /// The alpha of the canvas over a globe that is out of date.
@@ -326,7 +338,7 @@ impl IsothermApp {
     pub fn panel_body(&mut self, ui: &mut egui::Ui, controls: &mut Controls, panel: Panel) {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         match panel {
-            Panel::Legend => self.legend_body(ui),
+            Panel::Legend => self.legend_body(ui, controls),
             Panel::Layers => self.layers_body(ui, controls),
             Panel::Point => self.point_body(ui),
             Panel::Run => self.run_body(ui, controls),
@@ -338,7 +350,10 @@ impl IsothermApp {
         match panel {
             Panel::Legend => self.legend_name(false),
             Panel::Layers => self.shown_layer().name().to_owned(),
-            Panel::Point => self.point_value().unwrap_or_else(|| NO_VALUE.to_owned()),
+            Panel::Point => match self.point_class() {
+                Some(class) => class.code().to_owned(),
+                None => self.point_value().unwrap_or_else(|| NO_VALUE.to_owned()),
+            },
             Panel::Run => match self.years().last() {
                 Some(year) => explore::celsius_text(year.mean_c as f32),
                 None => self.capsule().text(),
@@ -388,8 +403,10 @@ impl IsothermApp {
         if layer.output().is_none() {
             return layer.name().to_owned();
         }
-        let month = explore::period_title(self.explore.period);
-        let mut name = format!("{} · {month}", layer.name());
+        let mut name = layer.name().to_owned();
+        if layer.monthly() {
+            name += &format!(" · {}", explore::period_title(self.explore.period));
+        }
         if year && matches!(self.phase(), Phase::Running | Phase::Paused) {
             name += &format!(" · year {}", self.run_year());
         }
@@ -397,13 +414,15 @@ impl IsothermApp {
     }
 
     /// The Legend panel: the name of the layer and the month, and the ramp
-    /// with its unit. The ramp of a result that is out of date has stripes.
-    /// The slim legend card of a compact screen uses it too.
-    pub fn legend_body(&mut self, ui: &mut egui::Ui) {
+    /// with its unit, or the classes with their share of the land. The ramp
+    /// of a result that is out of date has stripes. The slim legend card of
+    /// a compact screen uses it too.
+    pub fn legend_body(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
         let name = self.legend_name(true);
         text_row(ui, &name, theme::body(), theme::TEXT);
         let layer = self.shown_layer();
         match layer {
+            _ if layer.classes() => self.class_legend(ui, controls),
             Layer::Terrain => {
                 let bands = self.doc.world.terrain.bands();
                 let mut ticks = vec![bands.min()];
@@ -424,6 +443,55 @@ impl IsothermApp {
                 }
             }
         }
+    }
+
+    /// The classes of the globe with their color, their code, their name,
+    /// and their share of the land, largest first: the first few, then all
+    /// of them after a tap on "All classes".
+    fn class_legend(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
+        let Some(map) = self.class_map() else {
+            return;
+        };
+        let all = self.explore.all_classes;
+        let count = match all {
+            true => map.shares.len(),
+            false => map.shares.len().min(TOP_CLASSES),
+        };
+        let rows: Vec<_> = map.shares[..count].to_vec();
+        let more = map.shares.len() > TOP_CLASSES;
+        let code_font = theme::heading(ui.ctx());
+        let code_width = (rows.iter())
+            .map(|(class, _)| widgets::text_width(ui, class.code(), code_font.clone()))
+            .fold(0.0, f32::max);
+        for (class, share) in rows {
+            class_row(ui, class, share, code_width);
+        }
+        if !more {
+            return;
+        }
+        let (text, icon) = match all {
+            true => (FEWER_CLASSES, Icon::Up),
+            false => (ALL_CLASSES, Icon::Open),
+        };
+        let resp = widgets::text_row(ui, controls, text, theme::ROW_INSET, false, true);
+        let chevron = Rect::from_center_size(
+            pos2(
+                resp.rect.right() - theme::ROW_INSET - 9.0,
+                resp.rect.center().y,
+            ),
+            vec2(18.0, 18.0),
+        );
+        vale_shell::pad::icons::paint(ui.painter(), chevron, icon, 16.0, theme::MUTE);
+        if resp.clicked() {
+            self.explore.all_classes = !all;
+        }
+    }
+
+    /// The class at the point marker, or `None` with no marker, over the
+    /// sea, or before the run fills the twelve months of the temperature
+    /// and the precipitation.
+    pub fn point_class(&self) -> Option<isotherm_classify::Class> {
+        self.class_at(self.explore.pin?)
     }
 
     /// The Layers panel: a heading and a row for each group with a layer
@@ -509,8 +577,13 @@ impl IsothermApp {
             |d| super::meters_text(explore::height_at(&self.doc.world.terrain, d)),
         );
         value_row(ui, HEIGHT, &height);
+        if self.available(Layer::ClimateClass) {
+            let class = self.point_class();
+            let text = class.map_or_else(|| NO_VALUE.to_owned(), crate::classes::class_text);
+            wide_value_row(ui, Layer::ClimateClass.name(), &text);
+        }
         let layer = self.shown_layer();
-        if layer != Layer::Terrain {
+        if layer.monthly() {
             let value = self.point_value().unwrap_or_else(|| NO_VALUE.to_owned());
             let name = format!(
                 "{} · {}",
@@ -675,6 +748,88 @@ fn heading(ui: &mut egui::Ui, text: &str) {
     let at = pos2(row.left() + theme::ROW_INSET, row.bottom() - 6.0);
     ui.painter()
         .text(at, Align2::LEFT_BOTTOM, text, theme::hint(), theme::MUTE);
+}
+
+/// A row of the class legend: the swatch of the color of the class, its
+/// code in a column of `code_width`, its name, and its share of the land.
+fn class_row(ui: &mut egui::Ui, class: isotherm_classify::Class, share: f64, code_width: f32) {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), CLASS_ROW), Sense::hover());
+    let painter = ui.painter().with_clip_rect(row.intersect(ui.clip_rect()));
+    let y = row.center().y;
+    let left = row.left() + theme::ROW_INSET;
+    let swatch = Rect::from_min_size(pos2(left, y - SWATCH / 2.0), vec2(SWATCH, SWATCH));
+    let [r, g, b] = class.color();
+    painter.rect_filled(swatch, 5.0, egui::Color32::from_rgb(r, g, b));
+    let edge = egui::Stroke::new(1.0, egui::Color32::from_white_alpha(90));
+    painter.rect_stroke(swatch, 5.0, edge, egui::StrokeKind::Inside);
+    let code_left = swatch.right() + 12.0;
+    let code_font = theme::heading(ui.ctx());
+    painter.text(
+        pos2(code_left, y),
+        Align2::LEFT_CENTER,
+        class.code(),
+        code_font,
+        theme::TEXT,
+    );
+    let share = crate::classes::share_text(share);
+    let right = row.right() - theme::ROW_INSET;
+    let share_width = widgets::text_width(ui, &share, theme::body());
+    painter.text(
+        pos2(right, y),
+        Align2::RIGHT_CENTER,
+        &share,
+        theme::body(),
+        theme::MUTE,
+    );
+    // The name takes the space between the code and the share, on up to
+    // two lines.
+    let name_left = code_left + code_width + 10.0;
+    let width = (right - share_width - 12.0 - name_left).max(1.0);
+    let mut job = egui::text::LayoutJob::single_section(
+        class.name().to_owned(),
+        egui::TextFormat::simple(theme::body(), theme::MUTE),
+    );
+    job.wrap = egui::text::TextWrapping {
+        max_width: width,
+        max_rows: 2,
+        break_anywhere: false,
+        overflow_character: Some('…'),
+    };
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let at = pos2(name_left, y - galley.size().y / 2.0);
+    painter.galley(at, galley, theme::MUTE);
+}
+
+/// A row with a name at the left and a value at the right, or the value
+/// on a second line below the name where the row is too narrow for both.
+fn wide_value_row(ui: &mut egui::Ui, name: &str, value: &str) {
+    let width = ui.available_width();
+    let need = widgets::text_width(ui, name, theme::body())
+        + widgets::text_width(ui, value, theme::body())
+        + 3.0 * theme::ROW_INSET
+        + 12.0;
+    if need <= width {
+        value_row(ui, name, value);
+        return;
+    }
+    let (row, _) = ui.allocate_exact_size(vec2(width, VALUE_ROW + LINE), Sense::hover());
+    let painter = ui.painter().with_clip_rect(row.intersect(ui.clip_rect()));
+    let left = row.left() + theme::ROW_INSET;
+    let y = row.top() + VALUE_ROW / 2.0;
+    painter.text(
+        pos2(left, y),
+        Align2::LEFT_CENTER,
+        name,
+        theme::body(),
+        theme::TEXT,
+    );
+    painter.text(
+        pos2(row.right() - theme::ROW_INSET, y + LINE),
+        Align2::RIGHT_CENTER,
+        value,
+        theme::body(),
+        theme::MUTE,
+    );
 }
 
 /// A row with a name at the left and a value at the right.
