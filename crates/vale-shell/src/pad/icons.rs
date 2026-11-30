@@ -43,6 +43,8 @@ pub enum Icon {
     /// Ground that steps down across two faults, with an arrow down on the
     /// right.
     Scarp,
+    /// A slope under the sea, with a round groove scooped out of it.
+    Gouge,
     More,
     Move,
     /// An open hand, for the Pan tool.
@@ -230,6 +232,7 @@ impl Icon {
             Icon::Plateau => "M3 5c3-2 6 2 9 0s6-2 9 0M2 20l2-4h2l2-5h8l2 5h2l2 4",
             Icon::Trench => "M3 5c3-2 6 2 9 0s6-2 9 0M2 13h6l3 7 3-9 7-2",
             Icon::Scarp => "M2 7h8l1 5h3l1 6h7M18 4v7M16 9l2 2l2-2",
+            Icon::Gouge => "M3 5c3-2 6 2 9 0s6-2 9 0M2 10l6 3c.5 5 6.5 6.5 8 3l6 3",
             Icon::More => "",
             Icon::Move => {
                 "M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3\
@@ -703,6 +706,7 @@ mod tests {
             Icon::Plateau,
             Icon::Trench,
             Icon::Scarp,
+            Icon::Gouge,
             Icon::More,
             Icon::Move,
             Icon::Hand,
