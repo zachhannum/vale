@@ -691,8 +691,7 @@ impl Model {
     fn spin_up_air(&mut self) {
         self.sea_level_air();
         self.update_eddy_diffusivity();
-        self.air
-            .spin_up(&self.grid, &self.setup, &self.lap, self.eddy);
+        self.air.spin_up(&self.grid, &self.setup, &self.lap);
     }
 
     /// Sets the diffusivity of each hemisphere from the gradient of the
@@ -795,7 +794,7 @@ impl Model {
         self.sea_level_air();
         self.update_eddy_diffusivity();
         let s = &self.setup;
-        self.air.step(&self.grid, s, &self.lap, self.eddy);
+        self.air.step(&self.grid, s, &self.lap);
         let wind = self.air.wind();
         self.humidity.prepare(&self.grid, s, wind);
         let p = &s.params;

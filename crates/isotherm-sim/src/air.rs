@@ -12,7 +12,7 @@ use crate::ops::{Stencil, gradient, tangent_part};
 use crate::setup::Setup;
 use crate::solver::{self, Solver};
 use crate::spline::SplineTable;
-use crate::zonal::{BANDS, Planet, STATE_LEN, Zonal, ZonalForcing, ZonalOutput};
+use crate::zonal::{BANDS, Planet, STATE_LEN, Zonal, ZonalForcing, ZonalOutput, interface_offset};
 
 /// The largest face size of the grid of the damped mode.
 pub const DYNAMICS_SIZE: usize = 32;
@@ -31,15 +31,12 @@ const SURFACE_FACTOR: f64 = 0.8;
 /// The time scale of the damping of the interface of the damped mode on the
 /// Earth, in s.
 const DAMPING_S: f64 = 3.0 * 86_400.0;
-/// The friction of the wind of the lower layer over the sea, in 1/s, and the
-/// factor of land.
+/// The friction of the wind of the damped mode over the sea, in 1/s, the
+/// factor of land, and the damping of its upper layer.
 const FRICTION_SEA: f64 = 1.0 / (2.0 * 86_400.0);
 const FRICTION_LAND_FACTOR: f64 = 2.0;
+const FRICTION_UP: f64 = 1.0 / (40.0 * 86_400.0);
 const P0_PA: f64 = 101_325.0;
-/// The largest diffusivity of the eddies that the closure of the zonal model
-/// takes, in m²/s. A larger value drives the winds of the zonal model to
-/// blow up.
-const MAX_EDDY_DIFFUSIVITY: f64 = 2.0e6;
 
 /// The face size of the grid of the damped mode for a model of face size
 /// `n`: the largest divisor of `n` up to [`DYNAMICS_SIZE`].
@@ -297,7 +294,6 @@ pub struct Air {
     wind: Vec<Vector>,
     pressure: Vec<f64>,
     planet: Planet,
-    pressure_ratio: f64,
     warm: bool,
     residual: f64,
 }
@@ -308,6 +304,7 @@ impl Air {
         let n_d = dynamics_size(n);
         let ratio = n / n_d;
         let grid_d = Grid::new(n_d);
+        let pressure_ratio = setup.atmosphere.surface_pressure_pa / P0_PA;
         let planet = Planet {
             radius_m: setup.radius_m,
             omega: setup.omega,
@@ -317,10 +314,9 @@ impl Air {
             cp: setup.params.cp,
             lapse: setup.lapse,
             reference_temperature_k: setup.params.standard_temperature_k,
-            eddy_diffusivity: [setup.base_diffusivity; 2],
+            eddy_diffusivity: [setup.params.d0 / pressure_ratio; 2],
         };
         let zonal = Zonal::new(&planet);
-        let pressure_ratio = planet.surface_pressure_pa / P0_PA;
         let bands = Bands::new(grid);
         let bands_d = Bands::with_count(&grid_d, BANDS.min(2 * n_d));
         let projection = Projection::new(&bands_d, grid_d.areas());
@@ -355,7 +351,7 @@ impl Air {
             .iter()
             .map(|l| FRICTION_SEA * (1.0 + (FRICTION_LAND_FACTOR - 1.0) * l))
             .collect();
-        let up = zonal.friction_up();
+        let up = FRICTION_UP;
         let omega = planet.omega;
         let radius = planet.radius_m;
         let levels = land_levels(&grid_d, &share);
@@ -405,25 +401,14 @@ impl Air {
             pressure: vec![planet.surface_pressure_pa; grid.len()],
             grid_d,
             planet,
-            pressure_ratio,
             warm: false,
             residual: 0.0,
         }
     }
 
-    /// The constants of the planet for a step with the diffusivity `eddy` of
-    /// each hemisphere.
-    fn planet_with(&self, eddy: [f64; 2]) -> Planet {
-        Planet {
-            eddy_diffusivity: eddy.map(|d| d.min(MAX_EDDY_DIFFUSIVITY) / self.pressure_ratio),
-            ..self.planet
-        }
-    }
-
     /// Runs the zonal model for the temperature `t_sl`, in K at sea level,
     /// from a rest state, and solves the damped mode from zero.
-    pub fn spin_up(&mut self, grid: &Grid, setup: &Setup, t_sl: &[f64], eddy: [f64; 2]) {
-        self.zonal.set_planet(&self.planet_with(eddy));
+    pub fn spin_up(&mut self, grid: &Grid, setup: &Setup, t_sl: &[f64]) {
         let (t, land) = (self.bands.means(grid.areas(), t_sl), self.land_bands);
         self.zonal.spin_up(
             &ZonalForcing {
@@ -439,8 +424,7 @@ impl Air {
 
     /// Advances the zonal model by one step, solves the damped mode for the
     /// temperature `t_sl`, and sets the wind and the pressure of each cell.
-    pub fn step(&mut self, grid: &Grid, setup: &Setup, t_sl: &[f64], eddy: [f64; 2]) {
-        self.zonal.set_planet(&self.planet_with(eddy));
+    pub fn step(&mut self, grid: &Grid, setup: &Setup, t_sl: &[f64]) {
         let (t, land) = (self.bands.means(grid.areas(), t_sl), self.land_bands);
         self.zonal.step(
             &ZonalForcing {
@@ -473,8 +457,10 @@ impl Air {
         self.projection
             .remove(&self.bands_d, self.grid_d.areas(), &mut self.temperature_d);
         let damping_rate = self.diag[0];
+        // The interface that the temperature asks for stays between the
+        // ground and the lid.
         for (b, t) in self.rhs.iter_mut().zip(&self.temperature_d) {
-            *b = -damping_rate * sensitivity * t;
+            *b = damping_rate * interface_offset(-sensitivity * t, depth);
         }
         let iterations = if self.warm {
             ITERATIONS
@@ -495,7 +481,7 @@ impl Air {
         self.projection
             .remove(&self.bands_d, self.grid_d.areas(), &mut self.eta);
         // The wind of the lower layer and the pressure.
-        let (radius, up) = (self.planet.radius_m, self.zonal.friction_up());
+        let (radius, up) = (self.planet.radius_m, FRICTION_UP);
         let density = self.zonal.density();
         gradient(&self.grid_d, &self.eta, &mut self.gradients);
         for i in 0..self.grid_d.len() {

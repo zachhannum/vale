@@ -25,20 +25,32 @@ const EARTH_SCALE_HEIGHT_M: f64 = 287.053 * 288.15 / 9.80665;
 const EARTH_SENSITIVITY: f64 = 140.0;
 /// The time scale of the relaxation of the interface on the Earth, in s.
 const RELAX_S: f64 = 5.0 * 86_400.0;
-/// The friction of the lower layer over the sea, in 1/s.
-const FRICTION_LOW: f64 = 1.0 / (2.0 * 86_400.0);
+/// The friction of the lower layer over the sea, in 1/s, and the factor of
+/// a band of land.
+const FRICTION_LOW: f64 = 1.0 / (4.0 * 86_400.0);
+const FRICTION_LAND_FACTOR: f64 = 4.0;
 /// The damping of the upper layer, in 1/s.
-const FRICTION_UP: f64 = 1.0 / (40.0 * 86_400.0);
+const FRICTION_UP: f64 = 0.0;
 /// The diffusion of momentum, in m²/s.
 const VISCOSITY: f64 = 2.0e5;
 /// The diffusion of the meridional wind, in m²/s. A smaller value lets waves
 /// of the size of the grid grow near the pole of a fast rotator.
 const VISCOSITY_V: f64 = 1.0e6;
-/// The factor, the length, and the poleward drift of the Reynolds stress of
-/// the closure.
-const REYNOLDS_FACTOR: f64 = 4.0;
-const REYNOLDS_LENGTH_M: f64 = 1.2e6;
-const REYNOLDS_DRIFT: f64 = 0.0;
+/// The diffusivity of the thickness at 45° of the Earth over the diffusivity
+/// of moist static energy of the energy balance.
+const EDDY_FACTOR: f64 = 3.0;
+/// The largest deformation radius, in m.
+const RADIUS_MAX_M: f64 = 3.0e6;
+/// The largest mixing length, in deformation radii of the Earth at 45°.
+const MIXING_MAX: f64 = 1.6;
+/// The distance at which the Rossby waves break, in deformation radii of
+/// the source, and the width of the breaking, in those distances.
+const BREAK_DISTANCE: f64 = 2.5;
+const BREAK_WIDTH: f64 = 0.5;
+/// The share of the wave activity that breaks poleward of the source.
+const BREAK_POLEWARD: f64 = 0.2;
+/// The Coriolis parameter of the Earth at 45°, in 1/s.
+const EARTH_F45: f64 = 2.0 * 7.292e-5 * std::f64::consts::FRAC_1_SQRT_2;
 /// The largest wind that the time step allows for, in m/s.
 const WIND_BOUND: f64 = 40.0;
 /// The Courant number of the time step.
@@ -176,10 +188,8 @@ impl Params {
 struct Geometry {
     /// The centers of the bands and the faces between them, in rad.
     phi: [f64; BANDS],
-    phi_face: [f64; FACES],
     cos: [f64; BANDS],
     cos_face: [f64; FACES],
-    tan: [f64; BANDS],
     tan_face: [f64; FACES],
     /// The Coriolis parameter at the centers and the faces, in 1/s.
     f: [f64; BANDS],
@@ -197,12 +207,10 @@ impl Geometry {
         Geometry {
             cos: phi.map(f64::cos),
             cos_face: phi_face.map(f64::cos),
-            tan: phi.map(f64::tan),
             tan_face: phi_face.map(f64::tan),
             f: phi.map(|p| 2.0 * omega * p.sin()),
             f_face: phi_face.map(|p| 2.0 * omega * p.sin()),
             phi,
-            phi_face,
             dphi,
             dy: radius * dphi,
         }
@@ -269,69 +277,105 @@ fn smooth(x: &mut [f64; BANDS], passes: usize) {
     }
 }
 
-/// The eddy force on each layer, in m/s². This is the only function that a
-/// change of the closure touches.
+/// The deformation radius of each band, in m.
+fn deformation_radius(p: &Params, g: &Geometry) -> [f64; BANDS] {
+    let c = (0.5 * p.reduced_gravity * p.depth).sqrt();
+    g.f.map(|f| (c / f.abs()).min(RADIUS_MAX_M))
+}
+
+/// The sink of wave activity of each band for the source `source`, with the
+/// deformation radius `radius`. Each band sends its source a distance
+/// `BREAK_DISTANCE` radii toward the equator and toward the pole, and the
+/// sum of `cos²φ` times the sink equals that of the source.
+fn wave_sink(
+    g: &Geometry,
+    radius_m: f64,
+    lr: &[f64; BANDS],
+    source: &[f64; BANDS],
+) -> [f64; BANDS] {
+    let cos2 = g.cos.map(|c| c * c);
+    let mut sink = [0.0; BANDS];
+    let mut w = [0.0; BANDS];
+    for ks in 0..BANDS {
+        if source[ks] == 0.0 {
+            continue;
+        }
+        let sign = g.phi[ks].signum();
+        let distance = BREAK_DISTANCE * lr[ks];
+        let width = BREAK_WIDTH * distance;
+        for (dir, share) in [(-sign, 1.0 - BREAK_POLEWARD), (sign, BREAK_POLEWARD)] {
+            let center = g.phi[ks] * radius_m + dir * distance;
+            let mut total = 0.0;
+            for k in 0..BANDS {
+                let d = (g.phi[k] * radius_m - center) / width;
+                w[k] = (-0.5 * d * d).exp() * cos2[k];
+                total += w[k];
+            }
+            for k in 0..BANDS {
+                sink[k] += share * source[ks] * cos2[ks] * w[k] / (total * cos2[k]);
+            }
+        }
+    }
+    sink
+}
+
+/// The eddy forcing of the forcing `h2e`: the form stress and the vertical
+/// integral of the eddy flux of potential vorticity, both in m²/s².
 ///
-/// The closure acts on the forcing `h2e` and not on the depth of the state.
-/// A diffusion of the potential vorticity of each layer, with a diffusivity
-/// that grows where the slope of the interface passes the criterion of
-/// Phillips (1954), gives a form stress between the layers (Gent and
-/// McWilliams 1990) and a Reynolds stress that carries the momentum into the
-/// source region. The vertical integral of the force is 0.
+/// The eddies feel the slope of the interface over a deformation radius,
+/// and their diffusivity grows with the deformation radius. The form stress
+/// moves momentum from the upper to the lower layer (Gent and McWilliams
+/// 1990). The eddies make wave activity where they grow, and the Rossby
+/// waves carry it away and break, mostly toward the equator, so momentum
+/// converges where the eddies grow (Held 2000; Vallis 2017).
+fn eddy_forcing(p: &Params, g: &Geometry, h2e: &[f64; BANDS]) -> ([f64; BANDS], [f64; BANDS]) {
+    let lr = deformation_radius(p, g);
+    let smooth_h: [f64; BANDS] = std::array::from_fn(|k| {
+        let (mut sum, mut weight) = (0.0, 0.0);
+        for i in 0..BANDS {
+            let d = (g.phi[i] - g.phi[k]) * p.radius / lr[k];
+            let w = (-0.5 * d * d).exp() * g.cos[i];
+            sum += w * h2e[i];
+            weight += w;
+        }
+        sum / weight
+    });
+    let mut stress = [0.0; BANDS];
+    for k in 1..BANDS - 1 {
+        let slope = (smooth_h[k + 1] - smooth_h[k - 1]) / (2.0 * g.dy);
+        let hemisphere = usize::from(g.phi[k] < 0.0);
+        let mixing = (EARTH_F45 / g.f[k].abs()).min(MIXING_MAX);
+        stress[k] = EDDY_FACTOR * p.eddy[hemisphere] * mixing * g.f[k] * slope;
+    }
+    smooth(&mut stress, 2);
+    let source = stress.map(f64::abs);
+    let sink = wave_sink(g, p.radius, &lr, &source);
+    let flux = std::array::from_fn(|k| source[k] - sink[k]);
+    (stress, flux)
+}
+
+/// The eddy force on each layer, in m/s², from the form stress `stress` and
+/// the flux of potential vorticity `flux` of [`eddy_forcing`]. The vertical
+/// integral of the force is `flux`, and the sum of `cos²φ flux` is 0.
 fn eddy_forces(
     p: &Params,
-    g: &Geometry,
     s: &State,
-    h2e: &[f64; BANDS],
+    stress: &[f64; BANDS],
+    flux: &[f64; BANDS],
     out1: &mut [f64; BANDS],
     out2: &mut [f64; BANDS],
 ) {
-    let dy = g.dy;
-    let mut slope = [0.0; BANDS];
-    for k in 1..BANDS - 1 {
-        slope[k] = (h2e[k + 1] - h2e[k - 1]) / (2.0 * dy);
-    }
-    // `f ∂y h2e / (β h2e)`, with `f / β = a tan φ`.
-    let mut shape = [0.0; BANDS];
-    for k in 1..BANDS - 1 {
-        let xi = p.radius * g.tan[k] * slope[k] / h2e[k];
-        shape[k] = (xi.abs() - 1.0).clamp(0.0, 1.0);
-    }
-    smooth(&mut shape, 4);
-    let mut stress = [0.0; BANDS];
-    for k in 1..BANDS - 1 {
-        let hemisphere = usize::from(g.phi[k] < 0.0);
-        stress[k] = p.eddy[hemisphere] * shape[k] * g.f[k] * slope[k];
-    }
     for k in 0..BANDS {
-        out2[k] = stress[k] / s.h2[k];
-        out1[k] = -stress[k] / (p.depth - s.h2[k]);
+        out2[k] = stress[k] / s.h2[k] + flux[k] / p.depth;
+        out1[k] = -stress[k] / (p.depth - s.h2[k]) + flux[k] / p.depth;
     }
-    smooth(&mut stress, 6);
-    // The vertically integrated flux of momentum at the faces.
-    let mut flux = [0.0; FACES];
-    let length = REYNOLDS_LENGTH_M;
-    for k in 0..FACES {
-        let sign = g.phi_face[k].signum();
-        let mean = 0.5 * (stress[k] + stress[k + 1]);
-        flux[k] = -REYNOLDS_FACTOR * length * length * (stress[k + 1] - stress[k]) / dy
-            + REYNOLDS_DRIFT * length * mean * sign;
-    }
-    for k in 0..BANDS {
-        let up = if k < FACES {
-            g.cos_face[k].powi(2) * flux[k]
-        } else {
-            0.0
-        };
-        let down = if k > 0 {
-            g.cos_face[k - 1].powi(2) * flux[k - 1]
-        } else {
-            0.0
-        };
-        let force = -(up - down) / (dy * g.cos[k].powi(2) * p.depth);
-        out1[k] += force;
-        out2[k] += force;
-    }
+}
+
+/// The offset of the interface from half of the depth `depth` for the
+/// linear offset `x`: linear for a small `x`, and within 0.4 of the depth,
+/// so that the interface stays between the ground and the lid.
+pub fn interface_offset(x: f64, depth: f64) -> f64 {
+    0.4 * depth * (x / (0.4 * depth)).tanh()
 }
 
 /// The two-layer zonal-mean model.
@@ -343,6 +387,10 @@ pub struct Zonal {
     /// relaxation aims at, and the friction of the lower layer.
     h2e: [f64; BANDS],
     friction_low: [f64; BANDS],
+    /// The eddy forcing of `h2e`: the form stress and the flux of potential
+    /// vorticity.
+    stress: [f64; BANDS],
+    flux: [f64; BANDS],
     output: ZonalOutput,
 }
 
@@ -358,6 +406,8 @@ impl Zonal {
             state,
             h2e: state.h2,
             friction_low: [params.friction_low; BANDS],
+            stress: [0.0; BANDS],
+            flux: [0.0; BANDS],
             output: ZonalOutput::default(),
         }
     }
@@ -424,9 +474,11 @@ impl Zonal {
         let p = &self.params;
         for k in 0..BANDS {
             let x = -p.sensitivity * (forcing.temperature_k[k] - mean);
-            self.h2e[k] = (0.5 * p.depth + x).clamp(0.1 * p.depth, 0.9 * p.depth);
-            self.friction_low[k] = p.friction_low * (1.0 + forcing.land[k]);
+            self.h2e[k] = 0.5 * p.depth + interface_offset(x, p.depth);
+            self.friction_low[k] =
+                p.friction_low * (1.0 + (FRICTION_LAND_FACTOR - 1.0) * forcing.land[k]);
         }
+        (self.stress, self.flux) = eddy_forcing(p, &self.geometry, &self.h2e);
     }
 
     /// Advances the state by `dt_s` seconds with a fixed forcing.
@@ -508,7 +560,7 @@ impl Zonal {
             z2[k] = vorticity(&s.u2, k);
         }
         let (mut e1, mut e2) = ([0.0; BANDS], [0.0; BANDS]);
-        eddy_forces(p, g, s, &self.h2e, &mut e1, &mut e2);
+        eddy_forces(p, s, &self.stress, &self.flux, &mut e1, &mut e2);
         // The mass that heating moves from the lower to the upper layer.
         let wstar: [f64; BANDS] = std::array::from_fn(|k| (s.h2[k] - self.h2e[k]) / p.relax);
         for k in 0..BANDS {
@@ -660,9 +712,8 @@ impl Zonal {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_eddy_force_conserves_momentum() {
-        let planet = Planet {
+    fn earth() -> Planet {
+        Planet {
             radius_m: 6.371e6,
             omega: 7.292e-5,
             gravity: 9.80665,
@@ -672,31 +723,82 @@ mod tests {
             lapse: 0.0065,
             reference_temperature_k: 288.15,
             eddy_diffusivity: [1.2e6, 0.7e6],
-        };
+        }
+    }
+
+    /// A generator of numbers in [0, 1).
+    fn random(seed: &mut u64) -> f64 {
+        *seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (*seed >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    #[test]
+    fn the_eddy_force_conserves_momentum() {
+        let planet = earth();
         let p = Params::new(&planet);
         let g = Geometry::new(planet.radius_m, planet.omega);
         let mut seed = 7_u64;
-        let mut random = || {
-            seed = seed
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            (seed >> 11) as f64 / (1u64 << 53) as f64
-        };
         for _ in 0..5 {
             let mut s = State::zero();
-            let h2e: [f64; BANDS] = std::array::from_fn(|_| p.depth * (0.15 + 0.7 * random()));
+            let h2e: [f64; BANDS] =
+                std::array::from_fn(|_| p.depth * (0.15 + 0.7 * random(&mut seed)));
             for k in 0..BANDS {
-                s.h2[k] = p.depth * (0.1 + 0.8 * random());
+                s.h2[k] = p.depth * (0.1 + 0.8 * random(&mut seed));
             }
+            let (stress, flux) = eddy_forcing(&p, &g, &h2e);
             let (mut e1, mut e2) = ([0.0; BANDS], [0.0; BANDS]);
-            eddy_forces(&p, &g, &s, &h2e, &mut e1, &mut e2);
+            eddy_forces(&p, &s, &stress, &flux, &mut e1, &mut e2);
             let (mut sum, mut size) = (0.0, 0.0);
             for k in 0..BANDS {
-                let force = ((p.depth - s.h2[k]) * e1[k] + s.h2[k] * e2[k]) * g.cos[k].powi(2);
-                sum += force;
-                size += (e1[k].abs() * p.depth) * g.cos[k].powi(2);
+                let column = (p.depth - s.h2[k]) * e1[k] + s.h2[k] * e2[k];
+                assert!(
+                    (column - flux[k]).abs() < 1e-9 * (1.0 + flux[k].abs()),
+                    "{k}"
+                );
+                sum += flux[k] * g.cos[k].powi(2);
+                size += flux[k].abs() * g.cos[k].powi(2);
             }
             assert!(size > 0.0 && sum.abs() < 1e-12 * size, "{}", sum / size);
+        }
+    }
+
+    #[test]
+    fn the_waves_of_one_source_break_toward_the_equator() {
+        let planet = earth();
+        let p = Params::new(&planet);
+        let g = Geometry::new(planet.radius_m, planet.omega);
+        let lr = deformation_radius(&p, &g);
+        for source_lat in [-50.0_f64, 45.0, 60.0] {
+            let ks = (0..BANDS)
+                .min_by(|&a, &b| {
+                    let d = |k: usize| (g.phi[k].to_degrees() - source_lat).abs();
+                    d(a).total_cmp(&d(b))
+                })
+                .unwrap();
+            let mut source = [0.0; BANDS];
+            source[ks] = 1.0;
+            let sink = wave_sink(&g, p.radius, &lr, &source);
+            let cos2 = |k: usize| g.cos[k].powi(2);
+            let total: f64 = (0..BANDS).map(|k| sink[k] * cos2(k)).sum();
+            assert!((total - cos2(ks)).abs() < 1e-12, "{total}");
+            assert!(sink.iter().all(|&x| x >= 0.0));
+            // The equatorward share and the distance of its center.
+            let toward = |k: usize| g.phi[k].abs() < g.phi[ks].abs();
+            let (mut share, mut moment) = (0.0, 0.0);
+            for k in (0..BANDS).filter(|&k| toward(k)) {
+                share += sink[k] * cos2(k) / cos2(ks);
+                moment += sink[k] * cos2(k) * (g.phi[ks] - g.phi[k]).abs() * p.radius;
+            }
+            let distance = moment / (share * cos2(ks));
+            let expected = BREAK_DISTANCE * lr[ks];
+            println!("{source_lat}: share {share:.3}, distance {distance:.0} m, {expected:.0} m");
+            assert!(share > 0.7, "{share}");
+            assert!(
+                (distance / expected - 1.0).abs() < 0.25,
+                "{distance} {expected}"
+            );
         }
     }
 }

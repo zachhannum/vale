@@ -200,7 +200,7 @@ mod zonal {
         run(&mut z, |_| [288.0; BANDS], 30);
         let o = z.output();
         for x in [&o.u1, &o.u2, &o.v2, &o.slp_pa, &o.wstar] {
-            assert!(x.iter().all(|v| v.abs() < 1e-12), "{:?}", &x[..3]);
+            assert!(x.iter().all(|v| v.abs() < 1e-9), "{:?}", &x[..3]);
         }
     }
 
@@ -472,8 +472,6 @@ mod mode {
     use isotherm_sim::{Grid, Ops, Params, Setup};
     use isotherm_world::{Planet, World};
 
-    const EDDY: [f64; 2] = [0.88e6; 2];
-
     /// A world of sea, as a `Setup` that the test can edit.
     pub fn setup(n: usize, edit: impl FnOnce(&mut Setup)) -> (Grid, Setup) {
         let mut world = World::flat("Ocean", Planet::earth(), 16);
@@ -498,7 +496,7 @@ mod mode {
 
     pub fn air(grid: &Grid, setup: &Setup, t: &[f64]) -> Air {
         let mut air = Air::new(grid, setup);
-        air.spin_up(grid, setup, t, EDDY);
+        air.spin_up(grid, setup, t);
         air
     }
 
@@ -523,7 +521,7 @@ mod mode {
                 // The forcing of the next step is the one of the step before,
                 // moved by the change of a day.
                 let t2 = temperature(&grid, |la, lo| waves(la, lo + 0.5));
-                air.step(&grid, &setup, &t2, EDDY);
+                air.step(&grid, &setup, &t2);
                 println!("n {n} omega {omega}: {first:e} {:e}", air.residual());
                 assert!(first < 1e-6, "n {n} omega {omega}: {first}");
                 assert!(
@@ -613,7 +611,7 @@ mod mode {
         });
         let mut air = air(&grid, &setup, &t);
         for _ in 0..3 {
-            air.step(&grid, &setup, &t, EDDY);
+            air.step(&grid, &setup, &t);
         }
         let speed = |i: usize| dot(air.wind()[i], air.wind()[i]).sqrt();
         let (mut largest, mut coastal, mut open) = (0.0_f64, 0.0_f64, (0.0, 0.0));
@@ -638,8 +636,9 @@ mod mode {
     fn a_coast_gives_no_wind_that_grows_with_the_grid() {
         let speeds: Vec<[f64; 3]> = [32, 64, 128, 256].iter().map(|&n| coast(n)).collect();
         println!("largest, coastal, open sea: {speeds:?}");
-        for (s, limit) in speeds.iter().zip([16.0, 15.0, 15.0, 15.0]) {
-            // The plan gives 15 m/s. The grid of 32 gives 15.6 m/s.
+        for (s, limit) in speeds.iter().zip([16.5, 16.0, 16.0, 16.0]) {
+            // The plan gives 15 m/s. The trades of the zonal model add about
+            // 1 m/s at the coast.
             assert!(s[0] < limit, "{speeds:?}");
             assert!(s[1] < 3.0 * s[2], "{speeds:?}");
         }

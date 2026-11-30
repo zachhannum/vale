@@ -1,6 +1,7 @@
 //! Runs of the air model that a person looks at. Run them with
 //! `cargo test --release -p isotherm-sim --test air_manual -- --ignored --nocapture`.
-//! `ISOTHERM_SIZES` gives the face sizes, and `ISOTHERM_YEARS` the years.
+//! `ISOTHERM_SIZES` gives the face sizes, `ISOTHERM_YEARS` the years, and
+//! `ISOTHERM_WORLD` a part of the name of the one world to run.
 
 use std::time::Instant;
 
@@ -84,13 +85,24 @@ fn manual_other_worlds_stay_finite_with_a_wind_below_60_m_s() {
     let mut failures = Vec::new();
     for n in sizes(&[32, 64]) {
         for (name, world) in &worlds {
+            if let Ok(only) = std::env::var("ISOTHERM_WORLD")
+                && !name.contains(only.as_str())
+            {
+                continue;
+            }
             let mut model = Model::new(world, n);
             let start = Instant::now();
-            let mut fastest: f64 = 0.0;
+            let (mut fastest, mut zonal, mut mode) = (0.0_f64, 0.0_f64, 0.0_f64);
             for _ in 0..years * u64::from(STEPS_PER_YEAR) {
                 model.step();
                 for w in model.air().wind() {
                     fastest = fastest.max(dot(*w, *w).sqrt());
+                }
+                for u in &model.air().zonal().u2 {
+                    zonal = zonal.max(u.abs());
+                }
+                for w in model.air().mode_fields().0 {
+                    mode = mode.max(dot(*w, *w).sqrt());
                 }
                 if !model.air().is_healthy() {
                     failures.push(format!("{name} at {n}: not finite"));
@@ -100,7 +112,7 @@ fn manual_other_worlds_stay_finite_with_a_wind_below_60_m_s() {
             let seconds = start.elapsed().as_secs_f64() / years as f64;
             let (sign, high) = edges(model.air());
             println!(
-                "{name} at {n}: fastest wind {fastest:.1} m/s, sign change {sign:.1}, high {high:.1}, {seconds:.2} s per year"
+                "{name} at {n}: fastest wind {fastest:.1} m/s (zonal u2 {zonal:.1}, mode {mode:.1}), sign change {sign:.1}, high {high:.1}, {seconds:.2} s per year"
             );
             if !(fastest.is_finite() && fastest < 60.0) {
                 failures.push(format!("{name} at {n}: {fastest:.1} m/s"));
@@ -127,12 +139,12 @@ fn manual_time_of_a_step_of_the_air() {
                 .collect()
         };
         let mut air = Air::new(&grid, &setup);
-        air.spin_up(&grid, &setup, &temperature(0.0), [0.88e6; 2]);
+        air.spin_up(&grid, &setup, &temperature(0.0));
         let steps = 40;
         let fields: Vec<Vec<f64>> = (0..steps).map(|k| temperature(0.002 * k as f64)).collect();
         let start = Instant::now();
         for t in &fields {
-            air.step(&grid, &setup, t, [0.88e6; 2]);
+            air.step(&grid, &setup, t);
         }
         let ms = start.elapsed().as_secs_f64() * 1000.0 / steps as f64;
         println!(
