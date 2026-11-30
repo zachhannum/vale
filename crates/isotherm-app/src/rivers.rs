@@ -15,7 +15,7 @@ use vale_terrain::math::V3;
 use crate::run::Maps;
 
 /// The least discharge of a river that the overlay draws, in m³/s.
-pub const MIN_DISCHARGE: f32 = 10.0;
+pub const MIN_DISCHARGE: f32 = 300.0;
 /// The color of the rivers.
 pub const COLOR: Color32 = Color32::from_rgb(86, 168, 255);
 /// The color of the outline under the rivers.
