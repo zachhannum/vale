@@ -348,7 +348,7 @@ Restart discards the run and starts again from year 0. The Run panel holds the q
 ### Climate panels
 
 - Legend: the layer on the globe, the month, and the ramp with its unit, or the classes with their share of the land.
-- Layers: the outputs in groups, with one choice, and the overlays as switches. A highlight marks the layer on the globe. The app hides an output that the model of the build cannot make.
+- Layers: the outputs in groups, with one choice, and the overlays as switches. The groups are Climate, Atmosphere, Oceans, and Surface. A highlight marks the layer on the globe. A layer of the sea shows the land in gray. The app hides an output that the model of the build cannot make.
 - Point: a tap on the globe places the point marker. The panel shows the coordinates, the height, the climate class, and a climograph of the monthly temperature and precipitation. On the desktop, the status bar also shows the value under the pointer.
 
 ### Terrain and world file
