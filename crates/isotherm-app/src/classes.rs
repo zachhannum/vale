@@ -236,9 +236,8 @@ mod tests {
         let mut texels = vec![NONE; 6 * m * m];
         // Face 0 is Af, and face 1 is half BWh and half ET by texels.
         texels[..m * m].fill(Class::Af as u8);
-        for i in m * m..2 * m * m {
-            let x = i % m;
-            texels[i] = if x < m / 2 { Class::BWh } else { Class::ET } as u8;
+        for (i, t) in texels[m * m..2 * m * m].iter_mut().enumerate() {
+            *t = if i % m < m / 2 { Class::BWh } else { Class::ET } as u8;
         }
         let out = shares(m, &texels);
         assert_eq!(out.len(), 3);

@@ -319,6 +319,23 @@ mod tests {
     }
 
     #[test]
+    fn the_point_and_the_climate_class_layer_parse() {
+        let args = Args::try_parse_from([
+            "isotherm-app",
+            "--point",
+            "-0.1,51.5",
+            "--layer",
+            "climate-class",
+        ])
+        .unwrap();
+        assert_eq!(args.point, Some((-0.1, 51.5)));
+        assert_eq!(args.layer, Some(Layer::ClimateClass));
+        for bad in ["1", "200,0", "0,x"] {
+            assert!(Args::try_parse_from(["isotherm-app", "--point", bad]).is_err());
+        }
+    }
+
+    #[test]
     fn the_engine_parses() {
         assert_eq!(Args::none().engine, EngineArg::Cpu);
         let args =

@@ -242,8 +242,8 @@ fn the_months_of_a_land_texel_are_the_fine_values_of_each_month() {
                 };
                 land += 1;
                 let at = at.unwrap();
-                for m in 0..12 {
-                    assert!((texel.temperature[m] - temperature[m][k]).abs() < 1e-3);
+                for (m, month) in temperature.iter().enumerate() {
+                    assert!((texel.temperature[m] - month[k]).abs() < 1e-3);
                     assert!((texel.temperature[m] - at.temperature[m]).abs() < 1e-3);
                     assert!((texel.precipitation[m] - at.precipitation[m]).abs() < 1e-3);
                     let wet = 1.0 + m as f32;
