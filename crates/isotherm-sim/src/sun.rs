@@ -236,6 +236,14 @@ pub fn set_closest_approach_month(planet: &mut Planet, month: usize) {
     planet.orbit.perihelion_deg = (-nu).to_degrees().rem_euclid(360.0);
 }
 
+/// The eccentric anomaly of the planet at `t`, in radians. It is 0 at the
+/// periapsis.
+pub fn eccentric_anomaly_at(planet: &Planet, t: f64) -> f64 {
+    let sky = Sky::new(planet);
+    let mean = (sky.mean0 + TAU * t / sky.period_s).rem_euclid(TAU);
+    eccentric_anomaly(mean, sky.e)
+}
+
 /// The position of the star at `t`.
 pub fn sun_at(planet: &Planet, t: f64) -> SunState {
     Sky::new(planet).sun_at(t)

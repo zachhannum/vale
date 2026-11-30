@@ -10,13 +10,16 @@ use vale_shell::pad::number::slider_block;
 use vale_shell::pad::theme;
 use vale_shell::pad::widgets::{self, Controls, PANEL_ROW};
 
+use super::figures;
 use super::rail::RAIL_WIDTH;
+use super::terrain_card::value_row;
 use super::{CARD_PAD, IsothermApp, wrapped};
 use crate::settings::{Section, Setting};
 
 pub const TYPE: &str = "Type";
 pub const CLOSEST_APPROACH: &str = "Closest approach";
 pub const LOCK: &str = "Lock";
+pub const GREENHOUSE_WARMING: &str = "Greenhouse warming";
 pub const FREE: &str = "Free";
 pub const LOCKED: &str = "Tidally locked";
 pub const MONTH_NAMES: [&str; 12] = [
@@ -135,6 +138,7 @@ impl IsothermApp {
             Section::Air => {
                 self.slider(ui, controls, Setting::Pressure);
                 self.slider(ui, controls, Setting::Co2);
+                value_row(ui, GREENHOUSE_WARMING, &self.greenhouse_text());
             }
             Section::Moons => {}
             Section::Presets => self.presets_body(ui, controls),
@@ -171,6 +175,8 @@ impl IsothermApp {
     }
 
     fn orbit_body(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
+        figures::orbit_figure(ui, &self.doc.world.planet, self.explore.period);
+        ui.add_space(4.0);
         self.slider(ui, controls, Setting::Distance);
         self.slider(ui, controls, Setting::Eccentricity);
         let month = isotherm_sim::sun::closest_approach_month(&self.doc.world.planet);
@@ -194,6 +200,8 @@ impl IsothermApp {
     }
 
     fn rotation_body(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
+        figures::tilt_figure(ui, &self.doc.world.planet);
+        ui.add_space(4.0);
         self.slider(ui, controls, Setting::Tilt);
         let locked = self.doc.world.planet.is_locked();
         if !locked {
@@ -211,6 +219,15 @@ impl IsothermApp {
                 1 => p.lock(),
                 _ => p.set_solar_day_s(UNLOCKED_DAY_S),
             });
+        }
+    }
+
+    /// The greenhouse warming of the planet, for example "+33 °C".
+    pub fn greenhouse_text(&self) -> String {
+        let params = isotherm_sim::Params::earth();
+        match isotherm_sim::summary::greenhouse_warming_k(&self.doc.world.planet, &params) {
+            Some(k) => format!("+{k:.0} °C"),
+            None => "—".to_owned(),
         }
     }
 

@@ -5,7 +5,7 @@ mod zonal;
 
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
-use isotherm_app::app::{IsothermApp, Layout, Screen};
+use isotherm_app::app::{IsothermApp, Layout, ORBIT_FIGURE, OrbitFigure, Screen};
 use isotherm_app::explore::Layer;
 use isotherm_app::globe::WorldView;
 use isotherm_app::headless::{PIXELS_PER_POINT, gpu_harness, gpu_harness_with};
@@ -200,6 +200,43 @@ fn manual_screenshots_of_each_section() {
             screenshot::save(&mut harness, &file);
         }
     }
+}
+
+/// The Orbit card in the iPad layout draws the star and the habitable zone
+/// at the places of the figure.
+#[test]
+#[ignore = "gpu"]
+fn the_orbit_card_shows_the_orbit_and_the_habitable_zone() {
+    let mut app = IsothermApp::sample(Layout::Pad).unwrap();
+    app.open_section = Some(Section::Orbit);
+    let mut harness = gpu_harness_with((1194.0, 834.0), app);
+    harness.run_steps(4);
+    harness.render().unwrap();
+    harness.step();
+    let image = harness.render().unwrap();
+    screenshot::save(&mut harness, "pad-orbit-card");
+    let figure = harness
+        .ctx
+        .data(|d| d.get_temp::<OrbitFigure>(egui::Id::new(ORBIT_FIGURE)))
+        .expect("the orbit figure shows");
+    let at = |p: egui::Pos2| {
+        *image.get_pixel(
+            (p.x * PIXELS_PER_POINT) as u32,
+            (p.y * PIXELS_PER_POINT) as u32,
+        )
+    };
+    let star = at(figure.star);
+    assert!(star.0[0] > 230 && star.0[1] > 220, "star {star:?}");
+    // Above the star: inside the zone, and between the star and the zone.
+    let (inner, outer) = figure.zone;
+    let up = |r: f32| figure.star - egui::vec2(0.0, r);
+    let zone = at(up(outer - 4.0));
+    let inside = at(up(inner - 6.0));
+    let green = |p: image::Rgba<u8>| i32::from(p.0[1]) - i32::from(p.0[2]);
+    assert!(
+        green(zone) > green(inside) + 4,
+        "zone {zone:?}, inside {inside:?}"
+    );
 }
 
 /// The app with the zonal field as the result.

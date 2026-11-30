@@ -14,6 +14,7 @@ pub mod progress;
 pub mod setup;
 pub mod solver;
 pub mod stepper;
+pub mod summary;
 pub mod sun;
 
 pub use fine::{Fine, Threshold};

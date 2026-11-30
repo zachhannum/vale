@@ -550,6 +550,42 @@ The layer of the classes can also show As, tropical with a dry summer, which Bec
 
 Sources: Beck et al. (2023), Peel, Finlayson, and McMahon (2007).
 
+## Values of the cards
+
+### Habitable zone
+
+The Orbit card shows the habitable zone of the star. Its inner edge is the limit of the recent Venus, and its outer edge is the limit of the early Mars. Each edge has an effective flux `S_eff`, as a share of the flux of the Earth, and a distance `d` in AU.
+
+```
+S_eff = S_eff,⊙ + a T⋆ + b T⋆² + c T⋆³ + d T⋆⁴
+d = sqrt((L / L_⊙) / S_eff)
+```
+
+`T⋆ = T_eff − 5780 K`, and the model clamps `T_eff` to the range of the fit, 2,600 K to 7,200 K. The coefficients are in Table 1 of Kopparapu et al. (2014), for a planet of one Earth mass.
+
+| Edge | S_eff,⊙ | a | b | c | d |
+| --- | --- | --- | --- | --- | --- |
+| Recent Venus | 1.776 | 2.136 × 10⁻⁴ | 2.533 × 10⁻⁸ | −1.332 × 10⁻¹¹ | −3.097 × 10⁻¹⁵ |
+| Early Mars | 0.32 | 5.547 × 10⁻⁵ | 1.526 × 10⁻⁹ | −2.874 × 10⁻¹² | −5.011 × 10⁻¹⁶ |
+
+The Sun gets 0.75 AU and 1.77 AU, the values of Kopparapu et al. (2013).
+
+Sources: Kopparapu et al. (2013), Kopparapu et al. (2014).
+
+### Greenhouse warming
+
+The Air card shows the greenhouse warming: the mean surface temperature `T_s` under the gray atmosphere less the temperature `T_e` of the same planet with no air. Both use the mean flux over the orbit and the planetary albedo of the Earth, `α = 0.30`.
+
+```
+F = L (1 − α) / (16 π a² sqrt(1 − e²))
+T_e = (F / σ)^(1/4)
+σ T_s⁴ / (1 + 3τ(T_s)/4) = F
+```
+
+`τ(T_s)` is the optical depth of the section "Gray atmosphere", with the specific humidity at `T_s`. `T_s` is the lowest root above `T_e`. If no root is below 700 K, the water vapor feedback runs away, and the card shows no value. The Earth gets `T_e = 255 K` and a warming of 33 K, the values of Pierrehumbert (2010), Section 3.1.
+
+Sources: Pierrehumbert (2010).
+
 ## Observations for the checks
 
 The checks of the Earth preset compare its outputs with these data sets. `docs/isotherm/DESIGN.md` lists the checks under "Correctness". Each data set other than the values of North, Cahalan, and Coakley (1981) gives the means of 1991 to 2020.
@@ -646,6 +682,10 @@ Jennings, K. S., Winchell, T. S., Livneh, B., & Molotch, N. P. (2018). Spatial v
 Joshi, M. M., & Haberle, R. M. (2012). Suppression of the water ice and snow albedo feedback on planets orbiting red dwarf stars and the subsequent widening of the habitable zone. Astrobiology, 12(1), 3–8. https://doi.org/10.1089/ast.2011.0668
 
 Karger, D. N., Conrad, O., Böhner, J., Kawohl, T., Kreft, H., Soria-Auza, R. W., Zimmermann, N. E., Linder, H. P., & Kessler, M. (2017). Climatologies at high resolution for the earth's land surface areas. Scientific Data, 4, 170122. https://doi.org/10.1038/sdata.2017.122
+
+Kopparapu, R. K., Ramirez, R., Kasting, J. F., Eymet, V., Robinson, T. D., Mahadevan, S., Terrien, R. C., Domagal-Goldman, S., Meadows, V., & Deshpande, R. (2013). Habitable zones around main-sequence stars: New estimates. The Astrophysical Journal, 765(2), 131. https://doi.org/10.1088/0004-637x/765/2/131
+
+Kopparapu, R. K., Ramirez, R. M., SchottelKotte, J., Kasting, J. F., Domagal-Goldman, S., & Eymet, V. (2014). Habitable zones around main-sequence stars: Dependence on planetary mass. The Astrophysical Journal Letters, 787(2), L29. https://doi.org/10.1088/2041-8205/787/2/l29
 
 Laurindo, L. C., Mariano, A. J., & Lumpkin, R. (2017). An improved near-surface velocity climatology for the global ocean from drifter observations. Deep-Sea Research Part I: Oceanographic Research Papers, 124, 73–92. https://doi.org/10.1016/j.dsr.2017.04.009
 
