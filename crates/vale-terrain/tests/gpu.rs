@@ -3628,9 +3628,10 @@ fn the_shader_field_reads_level_1_from_two_level_tiles() {
 /// ridge stroke. The shader finds the place of a texel on the line with
 /// 32-bit numbers, to about 1e-7 radians. On a face of 2048 texels, the
 /// hills and the wall faults change the level by up to about 2.5 over that
-/// distance, so a level can differ by 3. The largest difference in the tests
-/// of this file is 3, on the large faces.
-const RIDGE_TOLERANCE: u16 = 3;
+/// distance, so a level can differ by 3. The hills of an ocean ridge are
+/// steeper, so a level of a ridge can differ by 4. The largest difference in
+/// the tests of this file is 4, on the large faces.
+const RIDGE_TOLERANCE: u16 = 4;
 
 fn ridge_spec(radius: f64) -> Ridge {
     Ridge {

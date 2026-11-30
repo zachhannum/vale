@@ -482,10 +482,18 @@ impl RidgePlan {
         }
     }
 
-    /// The fit factor of the hills.
+    /// The fit factor of the hills. A ridge has its own size of a texel at
+    /// the real size, so its hills are nearer to their real size than those
+    /// of the Abyssal hills mode.
     fn fit(&self) -> f64 {
         let spec = &self.ridge;
-        fit_of(0.5 * self.step() * spec.world_km, spec.fit, spec.scale)
+        let half_texel = 0.5 * self.step() * spec.world_km;
+        fit_at(half_texel, spec.fit, spec.scale, RIDGE_FIT_TEXEL_KM)
+    }
+
+    /// The Length setting times the length of the faults of a ridge.
+    pub(crate) fn hill_length(&self) -> f64 {
+        self.ridge.length * RIDGE_HILL_LENGTH
     }
 
     /// The crest segments of the settings.
@@ -597,8 +605,42 @@ impl RidgePlan {
             return 0.0;
         }
         let gap = |a: i32| self.boundary(sg, a) - self.boundary(sg, a - 1);
-        let step = (self.shift(sg, j) - self.shift(sg, j - 1)).abs();
+        let [before, after] = self.crests_at(sg, j);
+        let step = (after - before).abs();
         (OVERLAP_STEP * step).min(OVERLAP_GAP * gap(j).min(gap(j + 1)))
+    }
+
+    /// The tangent of the angle of the spreading direction from the normal
+    /// of the line. Each crest segment is square to the spreading direction,
+    /// and the traces follow it, so the axis is a staircase along the line.
+    /// The drawn fracture zones set the spreading direction, so with guides
+    /// the angle is zero. A ridge with no offsets has no staircase, so its
+    /// angle is zero too.
+    fn oblique(&self) -> f64 {
+        if !self.guides.list.is_empty() || self.ridge.offset <= 0.0 || straight() {
+            return 0.0;
+        }
+        let seed = self.ridge.seed ^ SALT_OBLIQUE;
+        let size = mix(OBLIQUE[0], OBLIQUE[1], unit(hash(0, 0, 0, seed)));
+        if hash(0, 1, 0, seed) & 1 == 0 {
+            size
+        } else {
+            -size
+        }
+    }
+
+    /// The place of the crest of segment `k` across the line, at `u` along
+    /// it. The crest turns by the angle of `oblique` about the middle of the
+    /// segment.
+    fn crest_at(&self, sg: &Segmenting, k: i32, u: f64) -> f64 {
+        let middle = 0.5 * (self.boundary(sg, k) + self.boundary(sg, k + 1));
+        self.shift(sg, k) - self.oblique() * (u - middle)
+    }
+
+    /// The crests of the two segments at boundary `j`, at the boundary.
+    fn crests_at(&self, sg: &Segmenting, j: i32) -> [f64; 2] {
+        let b = self.boundary(sg, j);
+        [self.crest_at(sg, j - 1, b), self.crest_at(sg, j, b)]
     }
 
     /// The shift of group `c` as a part of its largest shift, from -1 to 1.
@@ -682,16 +724,18 @@ impl RidgePlan {
     /// to the flanks. `turn` is the result of `turn` at `across`.
     fn trace(&self, sg: &Segmenting, j: i32, across: f64, turn: (f64, f64)) -> Trace {
         let v = self.ridge.spread;
-        let middle = 0.5 * (self.shift(sg, j.wrapping_sub(1)) + self.shift(sg, j));
+        let [before, after] = self.crests_at(sg, j);
+        let middle = 0.5 * (before + after);
         let off = across - middle;
+        let oblique = self.oblique();
         // The age is round at the crest, so the change has no step there.
         let tau = (off / v).hypot(MIGRATE_ROUND) - MIGRATE_ROUND;
         let (moved, change) = self.migration(sg, j, tau);
         let (warp, bend) = self.warp(sg, j, tau, off < 0.0);
         let to_tau = off / v / (tau + MIGRATE_ROUND);
         Trace {
-            u: self.boundary(sg, j) + turn.0 + moved + warp,
-            slope: turn.1 + (change + bend) * to_tau / v,
+            u: self.boundary(sg, j) + turn.0 + moved + warp + oblique * off,
+            slope: turn.1 + (change + bend) * to_tau / v + oblique,
             age: tau,
         }
     }
@@ -772,13 +816,23 @@ impl RidgePlan {
         let spec = &self.ridge;
         let full_rate = 2.0 * spec.spread * spec.world_km;
         let half_texel = 0.5 * self.step() * spec.world_km;
-        Faulting::new(
+        let mut f = Faulting::new(
             full_rate,
             spec.magma,
             spec.hills,
-            [half_texel, fit_of(half_texel, spec.fit, spec.scale)],
+            [half_texel, self.fit()],
             self.relief,
-        )
+        );
+        // On a slow ridge, the hills keep the height of the fit factor of
+        // the Abyssal hills mode, so they are as high as there and narrower.
+        // A fast ridge has smooth hills, so its hills keep their slopes.
+        let wide = fit_of(half_texel, spec.fit, spec.scale);
+        let fast = smoothstep(OFFSET_RATE[0], OFFSET_RATE[1], full_rate);
+        let higher = 1.0 + (fit_height(wide) / fit_height(f.fit) - 1.0) * (1.0 - fast);
+        f.hill_height *= higher;
+        f.hill_mean *= higher;
+        f.texture_height *= higher;
+        f
     }
 
     /// The abyssal hills of one side of the axis, in kilometers, at `along`
@@ -1257,7 +1311,7 @@ impl RidgePlan {
         // from the crest of that segment.
         let magma_seed = spec.seed ^ SALT_MAGMA;
         let segment = |k: i32, lower: f64, upper: f64, overlap: [f64; 2]| {
-            let crest = self.shift(&sg, k);
+            let crest = self.crest_at(&sg, k, u);
             let off = across - crest;
             let from_crest = off.hypot(at.past);
             // The ends of the segment are deeper than its middle. The rise
@@ -1272,7 +1326,8 @@ impl RidgePlan {
             // the crest, and the two segments at a boundary share it.
             let tau = from_crest / v;
             let end = if place < 0.5 { k } else { k.wrapping_add(1) };
-            let middle = 0.5 * (self.shift(&sg, end.wrapping_sub(1)) + self.shift(&sg, end));
+            let [end_before, end_after] = self.crests_at(&sg, end);
+            let middle = 0.5 * (end_before + end_after);
             let (deeper, _) = noise1(
                 (across - middle) / v / SEGMENT_MYR,
                 end as u32,
@@ -1316,7 +1371,8 @@ impl RidgePlan {
             } else {
                 0.5 * smoothstep(-JOG * len, overlap, beyond)
             };
-            let valley_axis = crest + (self.shift(&sg, next) - crest) * jog;
+            let next_crest = self.crest_at(&sg, next, u);
+            let valley_axis = crest + (next_crest - crest) * jog;
             let valley_off = across - valley_axis;
             let from_axis = valley_off.hypot(at.past) * km;
             // The floor of the valley is narrow at the middle of the segment
@@ -1353,7 +1409,7 @@ impl RidgePlan {
             // fault. The bands are of the age with a sign from the middle of
             // the group, and they bend along the line.
             let group = self.group(&sg, k);
-            let center = self.group_shift(group);
+            let center = self.group_shift(group) + (crest - self.shift(&sg, k));
             // The distance along the line from the first boundary of the
             // group. It stays small, so the shader keeps its digits.
             let origin = self.boundary(&sg, self.group_start(&sg, group));
@@ -1366,7 +1422,7 @@ impl RidgePlan {
             let (band, slope) = band_at(across - center);
             let rate = 1.0 + MAGMA_BAND * slope;
             let grown = rate.powf(-THROW_SPACING);
-            let toward = if (self.shift(&sg, next) - crest) * off > 0.0 {
+            let toward = if (next_crest - crest) * off > 0.0 {
                 -1.0
             } else {
                 1.0
@@ -1387,7 +1443,7 @@ impl RidgePlan {
             } else {
                 hill_across
             };
-            let shape = [spec.length, spec.warp, f.fit];
+            let shape = [self.hill_length(), spec.warp, f.fit];
             let [along, across] = hill_place(spec.seed, [u * km, hill_across], off_km, shape);
             let at = [along, across.max(0.0)];
             let hills = grow * grown * Self::hills(spec.seed, &f, 0, hill_side, at, patch);
@@ -1461,7 +1517,8 @@ impl RidgePlan {
         let guides = &self.guides;
         let (seeded, i, wide) = if guides.list.is_empty() {
             let turn = self.turn(&sg, across / v);
-            (Some(turn), ((u - turn.0) / sg.length).floor() as i32, 1)
+            let slanted = u - turn.0 - self.oblique() * across;
+            (Some(turn), (slanted / sg.length).floor() as i32, 1)
         } else {
             let base = guides.base(u, across);
             (None, (base / sg.length).floor() as i32, 2)
@@ -1472,7 +1529,7 @@ impl RidgePlan {
         for j in i - 1 - wide - extra..=i + 2 + wide + extra {
             let turn = seeded.unwrap_or_else(|| guides.turn(self.boundary(&sg, j), across));
             let trace = self.trace(&sg, j, across, turn);
-            let (before, after) = (self.shift(&sg, j - 1), self.shift(&sg, j));
+            let [before, after] = self.crests_at(&sg, j);
             let transform = self.transform(&sg, j);
             // The blend is as wide as the overlap of the crests.
             let overlap = self.overlap(&sg, j);
@@ -1856,6 +1913,21 @@ pub(crate) struct RidgeNoise {
     pub fracture: V3,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A test that checks the shape of a ridge with no turn of the
+    /// spreading direction sets this.
+    static STRAIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The spreading direction has no turn, for a test.
+fn straight() -> bool {
+    #[cfg(test)]
+    return STRAIGHT.with(|s| s.get());
+    #[cfg(not(test))]
+    false
+}
+
 /// The samples of each side of a guide, from the crest to the reach.
 pub(crate) const GUIDE_SAMPLES: usize = 32;
 /// The group of the first guide. A guide starts group `GUIDE_GROUP` plus its
@@ -1911,6 +1983,7 @@ const SALT_TRACE_WARP: u32 = 0x8e2b_4d61;
 const SALT_BUMP: u32 = 0x1b87_3593;
 const SALT_SEAM: u32 = 0x4cf5_ad43;
 const SALT_LINE: u32 = 0x9e6c_63d0;
+const SALT_OBLIQUE: u32 = 0x58c2_e417;
 const SALT_BAND_WANDER: u32 = 0x3b4a_9f21;
 const SALT_FRACTURE_WANDER: u32 = 0x71d6_0c5e;
 
@@ -2026,7 +2099,7 @@ const TROUGH_OFFSET_KM: f64 = 100.0;
 const TROUGH_POWER: f64 = 1.3;
 const STRENGTH: [f64; 2] = [0.5, 1.6];
 const TROUGH_MAX: f64 = 1.5;
-const OFFSET_TROUGH: f64 = 0.8;
+const OFFSET_TROUGH: f64 = 0.35;
 
 /// Half of the width of a trough past half of the blend, in kilometers, is
 /// `TROUGH_KM` times the offset in `TROUGH_OFFSET_KM` times the strength,
@@ -2205,6 +2278,10 @@ const WALL_PIECE: [f64; 2] = [15.0, 40.0];
 /// to the next crest over this part of the segment.
 const JOG: f64 = 0.25;
 
+/// The tangent of the angle of the spreading direction from the normal of
+/// the line is from `OBLIQUE[0]` to `OBLIQUE[1]`, with a seeded sign.
+const OBLIQUE: [f64; 2] = [0.1, 0.45];
+
 /// At an offset with no transform fault, the two crests overlap by
 /// `OVERLAP_STEP` times the offset on each side of the trace, and by no
 /// more than `OVERLAP_GAP` of the shorter of the two segments.
@@ -2319,9 +2396,14 @@ pub(crate) fn hill_place(
 /// than `FIT_TEXEL_KM` gets hills at least as large as its texels over
 /// that size, so their scarps are a few texels wide.
 pub(crate) fn fit_of(half_texel: f64, fit: bool, scale: f64) -> f64 {
+    fit_at(half_texel, fit, scale, FIT_TEXEL_KM)
+}
+
+/// `fit_of` with a texel of `texel_km` at the real size.
+fn fit_at(half_texel: f64, fit: bool, scale: f64, texel_km: f64) -> f64 {
     let scale = scale.clamp(1.0, 10.0);
     if fit {
-        scale.max(2.0 * half_texel / FIT_TEXEL_KM)
+        scale.max(2.0 * half_texel / texel_km)
     } else {
         scale
     }
@@ -2396,6 +2478,11 @@ const DIP_TAN: f64 = 1.2;
 /// The texel size up to which the hills have their real size, in
 /// kilometers, and the scales of their height of `fit_height`.
 const FIT_TEXEL_KM: f64 = 0.5;
+
+/// On a ridge, a texel is `RIDGE_FIT_TEXEL_KM` at the real size, and the
+/// faults are `RIDGE_HILL_LENGTH` of their length in the Abyssal hills mode.
+const RIDGE_FIT_TEXEL_KM: f64 = 1.0;
+const RIDGE_HILL_LENGTH: f64 = 0.6;
 const FIT_HEIGHT_FULL: f64 = 2.0;
 const FIT_HEIGHT_MAX: f64 = 3.0;
 
@@ -3197,7 +3284,7 @@ mod tests {
                     .fracture(j, 20.0, false, 20.0 + f64::from(i), [0.0; 3])
                     .depth;
                 gaps += usize::from(depth < 1e-6);
-                pieces += usize::from(depth > 0.2);
+                pieces += usize::from(depth > 0.08);
             }
             // The path has a step of its slope at a kink.
             let slope = |tau: f64| plan.migration(&sg, j, tau).1 - plan.warp(&sg, j, tau, false).1;
@@ -3480,7 +3567,47 @@ mod tests {
     }
 
     #[test]
+    fn the_spreading_direction_turns_the_crests_and_the_traces() {
+        let plan = shape(full(), FINE);
+        let sg = plan.segmenting();
+        let (r, oblique) = (plan.ridge.radius, plan.oblique());
+        assert!(oblique.abs() >= OBLIQUE[0] && oblique.abs() <= OBLIQUE[1]);
+        // Each crest segment is square to the spreading direction.
+        for k in 0..20 {
+            let u = plan.boundary(&sg, k) + 0.3 * sg.length;
+            let turn = plan.crest_at(&sg, k, u + 1e-3) - plan.crest_at(&sg, k, u);
+            assert!((turn + oblique * 1e-3).abs() < 1e-12);
+        }
+        // Most traces run at the angle of the spreading direction.
+        let slanted = (0..40)
+            .filter(|&j| {
+                let along = trace_at(&plan, j, 0.5 * r) - trace_at(&plan, j, -0.5 * r);
+                (along / r - oblique).abs() < 0.5 * oblique.abs()
+            })
+            .count();
+        assert!(slanted > 30, "{slanted}");
+        // The seed sets the angle and its side.
+        let angles: Vec<f64> = (0..20)
+            .map(|seed| shape(Ridge { seed, ..full() }, FINE).oblique())
+            .collect();
+        assert!(angles.iter().any(|a| *a > 0.0) && angles.iter().any(|a| *a < 0.0));
+        // With no offsets, the axis is straight.
+        assert_eq!(
+            shape(
+                Ridge {
+                    offset: 0.0,
+                    ..full()
+                },
+                FINE
+            )
+            .oblique(),
+            0.0
+        );
+    }
+
+    #[test]
     fn each_segment_of_the_crest_has_its_own_shift() {
+        STRAIGHT.with(|s| s.set(true));
         let stairs = Ridge {
             offset: 0.04,
             segment: 0.0432,
@@ -3516,9 +3643,11 @@ mod tests {
         // farther from the line than the offset.
         let step = r / 500.0;
         // The top of the rise is round, so some places have the highest
-        // level. The crest is in the middle of them.
-        let crest_at = |u: f64| {
-            let places: Vec<f64> = (-500..=500).map(|i| f64::from(i) * step).collect();
+        // level. The crest is in the middle of them. The search is near
+        // `near`, because with the turn of the spreading direction, the end
+        // of the next crest can be at the same place along the line.
+        let crest_at = |u: f64, near: f64| {
+            let places: Vec<f64> = (-50..=50).map(|i| near + f64::from(i) * step).collect();
             let levels: Vec<f64> = places.iter().map(|a| level(&plan, u, *a)).collect();
             let highest = levels.iter().copied().fold(f64::MIN, f64::max);
             let top = places.iter().zip(&levels).filter(|(_, l)| **l == highest);
@@ -3530,8 +3659,10 @@ mod tests {
             let k = k as i32;
             let (from, to) = (trace_at(&plan, k, shift), trace_at(&plan, k + 1, shift));
             for part in [0.3, 0.5, 0.7] {
-                let crest = crest_at(mix(from, to, part));
-                assert!((crest - shift).abs() <= step, "{k}: {crest} {shift}");
+                let u = mix(from, to, part);
+                let want = plan.crest_at(&sg, k, u);
+                let crest = crest_at(u, want);
+                assert!((crest - want).abs() <= step, "{k}: {crest} {want}");
             }
             assert!(shift.abs() <= stairs.offset, "{shift}");
         }
@@ -3565,7 +3696,13 @@ mod tests {
                 trace_at(&plan, i, shifts[i as usize]),
             );
             let near = 2.0 * sg.blend;
-            let crest = crest_at(before.max(after) + near) - crest_at(before.min(after) - near);
+            let (u_after, u_before) = (before.max(after) + near, before.min(after) - near);
+            let (want_after, want_before) = (
+                plan.crest_at(&sg, i, u_after),
+                plan.crest_at(&sg, i - 1, u_before),
+            );
+            let crest = crest_at(u_after, want_after) - crest_at(u_before, want_before);
+            let step = want_after - want_before;
             assert!(
                 (crest - step).abs() <= 2.0 * r / 500.0,
                 "{i}: {crest} {step}"
@@ -3586,6 +3723,7 @@ mod tests {
 
     #[test]
     fn a_transform_fault_leaves_a_step_of_the_depth_that_fades_with_the_age() {
+        STRAIGHT.with(|s| s.set(true));
         let plan = shape(
             Ridge {
                 offset: 0.04,
@@ -3620,8 +3758,14 @@ mod tests {
                         before.min(after) - d * r
                     };
                     let at_trace = trace_at(&plan, j, across);
-                    let older = level(&plan, at_trace - 1.5 * sg.blend, across);
-                    let younger = level(&plan, at_trace + 1.5 * sg.blend, across);
+                    let (u_older, u_younger) =
+                        (at_trace - 1.5 * sg.blend, at_trace + 1.5 * sg.blend);
+                    let older = level(&plan, u_older, across);
+                    let younger = level(&plan, u_younger, across);
+                    // The crest of each segment at the place, with the turn of
+                    // the spreading direction.
+                    let before = plan.crest_at(&sg, j - 1, u_older);
+                    let after = plan.crest_at(&sg, j, u_younger);
                     let start = f64::from(START);
                     assert!((older - start - rise((across - before).abs())).abs() <= 1.0);
                     assert!((younger - start - rise((across - after).abs())).abs() <= 1.0);

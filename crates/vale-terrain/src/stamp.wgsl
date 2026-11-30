@@ -1146,6 +1146,8 @@ const LINE_SLOPE = 0.07;
 const LINE_ALONG_SLOPE = 0.03;
 const ALONG_FROM = 0.3;
 const SALT_LINE = 0x9e6c63d0u;
+const SALT_OBLIQUE = 0x58c2e417u;
+const OBLIQUE = vec2<f32>(0.1, 0.45);
 const SALT_BAND_WANDER = 0x3b4a9f21u;
 const SALT_FRACTURE_WANDER = 0x71d60c5eu;
 const BUMP_TURN = 1.1;
@@ -1212,7 +1214,7 @@ const TROUGH_OFFSET_KM = 100.0;
 const TROUGH_POWER = 1.3;
 const STRENGTH = vec2<f32>(0.5, 1.6);
 const TROUGH_MAX = 1.5;
-const OFFSET_TROUGH = 0.8;
+const OFFSET_TROUGH = 0.35;
 const TROUGH_KM = 5.0;
 const TROUGH_WIDENS = 0.8;
 const TROUGH_KM_RANGE = vec2<f32>(1.0, 10.0);
@@ -2307,9 +2309,33 @@ fn ridge_warp(j: i32, tau: f32, right: bool) -> vec2<f32> {
 
 // `RidgePlan::trace`: the place along the line from the start of crest cell
 // `cell`, its change with the distance across the line, and the age.
+// `RidgePlan::oblique`.
+fn ridge_oblique() -> f32 {
+    if ridge.guide_count > 0u || ridge.offset <= 0.0 {
+        return 0.0;
+    }
+    let seed = ridge.seed ^ SALT_OBLIQUE;
+    let size = ridge_mix(OBLIQUE.x, OBLIQUE.y, unit(hash(vec3<u32>(0u, 0u, 0u), seed)));
+    return select(-size, size, (hash(vec3<u32>(0u, 1u, 0u), seed) & 1u) == 0u);
+}
+
+// `RidgePlan::crest_at`, with `u` from the start of crest cell `cell`.
+fn ridge_crest_at(k: i32, cell: i32, u: f32) -> f32 {
+    let middle = 0.5 * (ridge_boundary(k, cell) + ridge_boundary(k + 1, cell));
+    return ridge_shift(k) - ridge_oblique() * (u - middle);
+}
+
+// `RidgePlan::crests_at`.
+fn ridge_crests_at(j: i32, cell: i32) -> vec2<f32> {
+    let b = ridge_boundary(j, cell);
+    return vec2<f32>(ridge_crest_at(j - 1, cell, b), ridge_crest_at(j, cell, b));
+}
+
 fn ridge_trace(j: i32, cell: i32, across: f32, turn: vec2<f32>) -> vec3<f32> {
     let v = ridge.spread;
-    let middle = 0.5 * (ridge_shift(j - 1) + ridge_shift(j));
+    let crests = ridge_crests_at(j, cell);
+    let middle = 0.5 * (crests.x + crests.y);
+    let oblique = ridge_oblique();
     let off = across - middle;
     let tau_off = off / v;
     let tau = sqrt(tau_off * tau_off + MIGRATE_ROUND * MIGRATE_ROUND) - MIGRATE_ROUND;
@@ -2317,8 +2343,8 @@ fn ridge_trace(j: i32, cell: i32, across: f32, turn: vec2<f32>) -> vec3<f32> {
     let warp = ridge_warp(j, tau, off < 0.0);
     let to_tau = off / v / (tau + MIGRATE_ROUND);
     return vec3<f32>(
-        ridge_boundary(j, cell) + turn.x + moved.x + warp.x,
-        turn.y + (moved.y + warp.y) * to_tau / v,
+        ridge_boundary(j, cell) + turn.x + moved.x + warp.x + oblique * off,
+        turn.y + (moved.y + warp.y) * to_tau / v + oblique,
         tau,
     );
 }
@@ -2658,7 +2684,7 @@ fn ridge_crest_segment(at: RidgeTexel, k: i32, lower: f32, upper: f32, overlap: 
     let u = at.u;
     let across = at.across;
     let magma_seed = ridge.seed ^ SALT_MAGMA;
-    let crest = ridge_shift(k);
+    let crest = ridge_crest_at(k, at.cell, u);
     let off = across - crest;
     let from_crest = sqrt(off * off + at.past2);
     let len = max(upper - lower, SHORTEST_PART * ridge.segment);
@@ -2666,7 +2692,8 @@ fn ridge_crest_segment(at: RidgeTexel, k: i32, lower: f32, upper: f32, overlap: 
     let ends = 0.5 * (1.0 + cos_turn(place));
     let tau = from_crest / v;
     let end = select(k + 1, k, place < 0.5);
-    let middle = 0.5 * (ridge_shift(end - 1) + ridge_shift(end));
+    let end_crests = ridge_crests_at(end, at.cell);
+    let middle = 0.5 * (end_crests.x + end_crests.y);
     let deeper_noise = noise1(
         (across - middle) / v / SEGMENT_MYR,
         bitcast<u32>(end),
@@ -2696,7 +2723,7 @@ fn ridge_crest_segment(at: RidgeTexel, k: i32, lower: f32, upper: f32, overlap: 
         fade_out = smooth_between(0.0, 1.0, hook);
         jog = 0.0;
     }
-    let next_shift = ridge_shift(next);
+    let next_shift = ridge_crest_at(next, at.cell, u);
     let valley_axis = crest + (next_shift - crest) * jog;
     let valley_off = across - valley_axis;
     let from_axis = sqrt(valley_off * valley_off + at.past2) * km;
@@ -2718,7 +2745,7 @@ fn ridge_crest_segment(at: RidgeTexel, k: i32, lower: f32, upper: f32, overlap: 
     let w = pow_precise(curve, exp_precise(-SWELL * at.swell)) * (1.0 - at.sag);
     let rise = at.taper * max(w * (at.lift - at.low * flat_part) - at.low * sunk * w * (2.0 - w), 0.0);
     let band_group = ridge_group(k);
-    let center = ridge_group_shift(band_group);
+    let center = ridge_group_shift(band_group) + (crest - ridge_shift(k));
     let origin = ridge_boundary(ridge_group_start(band_group), at.cell);
     let group_along = (u - origin) * km;
     let wave = noise1(group_along / WAVE_KM, bitcast<u32>(band_group), 2u, magma_seed).x;
@@ -2834,7 +2861,7 @@ fn ridge_level(at: RidgePoint, noise: RidgeNoise, old: f32) -> f32 {
     var wide = 1;
     if ridge.guide_count == 0u {
         turn = ridge_turn(across / v);
-        i = cell + i32(floor((u - turn.x) / cell_len));
+        i = cell + i32(floor((u - turn.x - ridge_oblique() * across) / cell_len));
     } else {
         i = cell + i32(floor(ridge_guide_base(u, cell, across) / cell_len));
         wide = 2;
@@ -2853,8 +2880,9 @@ fn ridge_level(at: RidgePoint, noise: RidgeNoise, old: f32) -> f32 {
             turn_j = ridge_guide_turn(ridge_boundary(j, cell), cell, across);
         }
         let trace = ridge_trace(j, cell, across, turn_j);
-        let shift_before = ridge_shift(j - 1);
-        let shift_after = ridge_shift(j);
+        let crests = ridge_crests_at(j, cell);
+        let shift_before = crests.x;
+        let shift_after = crests.y;
         let is_transform = ridge_transform(j);
         var overlap = 0.0;
         if !is_transform {
