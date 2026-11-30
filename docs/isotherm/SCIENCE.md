@@ -793,13 +793,66 @@ The checks of the Earth preset compare its outputs with these data sets. `docs/i
 | Data set | License | Outputs |
 | --- | --- | --- |
 | Köppen-Geiger maps of Beck et al. (2023), and the monthly temperature and precipitation that the maps come from | CC BY 4.0 | Climate classes, and the surface air temperature and the precipitation over land |
-| ERA5 monthly averaged data on single levels (Copernicus Climate Change Service, 2019), described in Hersbach et al. (2020), from the copy of NSF NCAR (European Centre for Medium-Range Weather Forecasts, 2019) | CC BY 4.0 | Surface air temperature over the sea, sea ice, sea-level pressure, surface wind, cloud cover, sea surface temperature |
+| ERA5 monthly averaged data on single levels (Copernicus Climate Change Service, 2019), described in Hersbach et al. (2020), from the copy of NSF NCAR (European Centre for Medium-Range Weather Forecasts, 2019) | CC BY 4.0 | Surface air temperature over the sea, sea ice, sea-level pressure, 10 m wind, total cloud cover, sea surface temperature, 2 m dew point, snowfall, soil water, runoff |
 | GPCP monthly precipitation, version 2.3 (Adler et al., 2017), described in Adler et al. (2018) | CC0 | Precipitation over the sea |
-| Drifter climatology of near-surface currents (Laurindo, Mariano, and Lumpkin, 2017) | Not clear, to be confirmed before use | Ocean currents |
+| Hourly drifter data of the NOAA Global Drifter Program, version 2.01 (Elipot et al., 2022), described in Elipot et al. (2016) | Public domain | Ocean currents |
 | ETOPO 2022 at 60 arc seconds (NOAA National Centers for Environmental Information, 2022) | Public domain | The mean height of the land points of the 1° climatology of Beck et al. |
 | Zonal mean sea-level temperature of the northern hemisphere, North, Cahalan, and Coakley (1981), Table 1 | Published values | The pole-to-equator difference of tier 1 |
 
-`scripts/isotherm-data/observations.sh` downloads the climatology of Beck et al. at 0.5° (version 2 on figshare) and the ERA5 monthly means of 1991 to 2020 from the copy of NSF NCAR (ds633.1). It averages them onto the cells of the grid of 32 by area and writes the reference file of `isotherm-sim`. A cell is land if the climatology covers half of its area or more. Otherwise it is sea if the ERA5 land-sea mask gives sea for half of its area or more. The sea temperature of a cell is the mean of the ERA5 2 m temperature over its sea. The sea-ice extent is the area of the sea cells whose mean ERA5 sea-ice cover is 15 % or more, on the same grid. The global mean is the ERA5 2 m temperature over the whole sphere. The zonal means use bands of 10° of latitude.
+`scripts/isotherm-data/observations.sh N` averages the data sets onto the cells of the grid of N cells on each face, by area, and writes the reference file `earth-N.bin`. The files of 32 and 64 are in `crates/isotherm-sim/data/observations`. The files of 128 and 256 are in `target/isotherm-data/reference`, and the repository does not hold them. The variable `ISOTHERM_REFERENCE_DIR` sets the folder of all four. Each grid has its own last values, in `last-N.txt` in the folder of the crate. A run with `ISOTHERM_UPDATE_LAST=1` writes its values to that file.
+
+A cell is land if the climatology of Beck et al. covers half of its area or more. Otherwise it is sea if the ERA5 land-sea mask gives sea for half of its area or more. Otherwise it is neither. A field has a value where its data set covers the cell:
+
+| Field | Land cells | Sea cells | Other cells |
+| --- | --- | --- | --- |
+| Surface air temperature | Beck et al. | ERA5 2 m temperature over the sea | None |
+| Precipitation | Beck et al. | GPCP | None |
+| Sea-level pressure, 10 m wind, total cloud cover, 2 m dew point, snowfall | ERA5 | ERA5 | ERA5 |
+| Sea surface temperature | None | ERA5 | None |
+| Soil water, runoff | ERA5 over its land | None | None |
+| Surface current, yearly mean | None | Drogued drifters, where the cell has enough data | None |
+
+The reference file also holds the class of each cell in the map of Beck et al., by the majority of its area, and the sea-ice extent of each month: the area of the sea cells whose mean ERA5 sea-ice cover is 15 % or more. The global mean is the ERA5 2 m temperature over the whole sphere.
+
+A reference file starts with the 8 bytes `ISOREF01`. One zlib stream follows, with these parts:
+
+1. A 32-bit length in little-endian order, and a header of that length in UTF-8. Its lines are the attribution, which starts with `#`, `face_size N`, `global_mean_c`, `ice_extent_north_km2` and `ice_extent_south_km2` with 12 values each, and one line `field KEY UNIT PERIODS SCALE OFFSET` for each field.
+2. The kind of each cell, one byte: 0 neither, 1 land, 2 sea.
+3. The class of each cell in the map of Beck et al., one byte: 0 none, or the index of Beck et al. from 1 to 30.
+4. For each field and each of its 12 months, or its one year: one 16-bit value `q` for each cell, with the value `OFFSET + SCALE q`. The value −32768 is no data. A plane stores the difference of each value from the value before it, with the first value after 0, as the low bytes of all cells and then the high bytes.
+
+The cells are in the order of the grid of the model: face, then row, then column.
+
+The checks use the cells of the grid of the run. Land is land in the model and in the observations, without the cells south of 60° S. Sea is sea in the model and in the observations. Each check weights the cells by their area. Each output with a reference has the RMS error of the monthly values of each cell, over land and over the sea where both apply. The wind and the current compare as vectors. The model dew point comes from its humidity and its sea-level pressure.
+
+The soil water of ERA5 is the volumetric water of its four layers, weighted by their depths of 7, 21, 72, and 189 cm. The check scales it to the bucket of the model as `W = θ W_fc / θ_fc`, with `W_fc = 150 kg/m²` and `θ_fc = 0.35 m³/m³`. The soil water and the runoff of ERA5 come from a land model, so their checks are approximate, and they have no target.
+
+The precipitation over land has a mean bias, model minus observations, in each of these boxes:
+
+| Region | Latitude | Longitude |
+| --- | --- | --- |
+| Sahara | 15° N to 30° N | 15° W to 35° E |
+| Arabia | 15° N to 30° N | 35° E to 60° E |
+| Australian interior | 30° S to 20° S | 120° E to 145° E |
+| Amazon | 10° S to 5° N | 75° W to 50° W |
+| Indian monsoon | 8° N to 28° N | 70° E to 90° E |
+| Dry middle latitudes of Asia | 35° N to 50° N | 55° E to 110° E |
+
+The checks of the latitude of a feature use zonal means in bands of 2°, or of the width of a cell, 90°/N, on a coarser grid. The peak of the tropical precipitation is the largest band from 30° S to 30° N, and a parabola through that band and its two neighbors places the peak inside the band. The subtropical high of each hemisphere is the largest band of the yearly sea-level pressure from 15° to 45°, placed in the same way. The edge of the trade winds in each hemisphere is the first latitude, from 15° toward 50°, where the yearly zonal-mean east-west wind changes from easterly to westerly. With no change, it is the band nearest to zero. The other zonal means use bands of 10°.
+
+The pattern correlation of the precipitation is the centered Pearson correlation, weighted by area. The pattern correlation of a vector field is `Σ w (u u' + v v') / √(Σ w |V|² Σ w |V'|²)`. A cell falls in a half of the year if more than 70 % of its yearly precipitation falls from April to September or from October to March.
+
+The check of each western boundary current divides the mean speed of the yearly current in its box by the mean speed in the interior of its basin, for the model and for the drifters. The value is the larger of `r` and `1/r`, with `r` the ratio of the model over the ratio of the drifters.
+
+| Basin | Current | Box of the current | Interior |
+| --- | --- | --- | --- |
+| North Atlantic | Gulf Stream | 25° N to 40° N, 82° W to 65° W | 20° N to 40° N, 60° W to 30° W |
+| North Pacific | Kuroshio | 25° N to 40° N, 125° E to 150° E | 15° N to 40° N, 170° E to 140° W |
+| South Atlantic | Brazil Current | 40° S to 20° S, 55° W to 35° W | 35° S to 15° S, 30° W to 0° |
+| Indian Ocean | Agulhas Current | 40° S to 25° S, 25° E to 40° E | 35° S to 15° S, 60° E to 100° E |
+| South Pacific | East Australian Current | 38° S to 25° S, 150° E to 160° E | 35° S to 15° S, 180° to 120° W |
+
+The Köppen score classifies the monthly temperature and precipitation of the run on each cell that is land in the model and in the observations, without the cells south of 60° S. It compares the classes with the reference classes and with the map of Beck et al., by area.
 
 `scripts/isotherm-data/points.py` writes the yearly mean temperature of each land point of the 1° climatology of Beck et al., without Antarctica, to the file `earth-points.txt` of `isotherm-sim`. The height of a point is the mean of ETOPO 2022 over the land texels of the point. The check of the land points compares each point with the fine temperature of the model at that height, and it weights each point by its area.
 
@@ -851,6 +904,10 @@ Ekman, V. W. (1905). On the influence of the earth's rotation on ocean-currents.
 
 Essery, R. (2006). Snow modelling. In ECMWF Seminar on Polar Meteorology, 4–8 September 2006 (pp. 129–142). European Centre for Medium-Range Weather Forecasts.
 
+Elipot, S., Lumpkin, R., Perez, R. C., Lilly, J. M., Early, J. J., & Sykulski, A. M. (2016). A global surface drifter data set at hourly resolution. Journal of Geophysical Research: Oceans, 121(5), 2937–2966. https://doi.org/10.1002/2016JC011716
+
+Elipot, S., Sykulski, A., Lumpkin, R., Centurioni, L., & Pazos, M. (2022). Hourly location, current velocity, and temperature collected from Global Drifter Program drifters world-wide, version 2.01. NOAA National Centers for Environmental Information. https://doi.org/10.25921/x46c-3620
+
 European Centre for Medium-Range Weather Forecasts. (2019). ERA5 Reanalysis (Monthly Mean 0.25 Degree Latitude-Longitude Grid). NSF National Center for Atmospheric Research. https://doi.org/10.5065/P8GT-0R61
 
 Ferziger, J. H., & Perić, M. (2002). Computational Methods for Fluid Dynamics (3rd ed.). Springer.
@@ -892,8 +949,6 @@ Kopparapu, R. K., Ramirez, R., Kasting, J. F., Eymet, V., Robinson, T. D., Mahad
 Kopparapu, R. K., Ramirez, R. M., SchottelKotte, J., Kasting, J. F., Domagal-Goldman, S., & Eymet, V. (2014). Habitable zones around main-sequence stars: Dependence on planetary mass. The Astrophysical Journal Letters, 787(2), L29. https://doi.org/10.1088/2041-8205/787/2/l29
 
 Large, W. G., & Pond, S. (1981). Open ocean momentum flux measurements in moderate to strong winds. Journal of Physical Oceanography, 11(3), 324–336. https://doi.org/10.1175/1520-0485(1981)011<0324:OOMFMI>2.0.CO;2
-
-Laurindo, L. C., Mariano, A. J., & Lumpkin, R. (2017). An improved near-surface velocity climatology for the global ocean from drifter observations. Deep-Sea Research Part I: Oceanographic Research Papers, 124, 73–92. https://doi.org/10.1016/j.dsr.2017.04.009
 
 Lindzen, R. S., & Hou, A. Y. (1988). Hadley circulations for zonally averaged heating centered off the equator. Journal of the Atmospheric Sciences, 45(17), 2416–2427. https://doi.org/10.1175/1520-0469(1988)045<2416:hcfzah>2.0.co;2
 

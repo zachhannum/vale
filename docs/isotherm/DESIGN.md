@@ -211,11 +211,13 @@ The Köppen score alone is not sufficient. A class depends only on the monthly t
 | 3 | Precipitation over land | Climatology of Beck et al. (2023) | Share of cells where more than 70 % of the yearly precipitation falls in the same half of the year as in the observations, or in neither half in both | 70 % |
 | 3 | Sea-level pressure | ERA5 | Latitude of the subtropical highs in the zonal mean | 5° |
 | 3 | Surface wind | ERA5 | Latitude where the zonal-mean east-west wind changes sign, between the trade winds and the westerlies | 5° |
-| 3 | Surface wind | ERA5 | Pattern correlation of the vector wind, each month | 0.7 |
+| 3 | Surface wind | ERA5 | Pattern correlation of the vector wind, in the worst month | 0.7 |
 | 3 | Cloud cover | ERA5 | RMS error of the zonal mean of the yearly cloud fraction | 0.15 |
 | 3 | Sea surface temperature | ERA5 | RMS error of the yearly mean | 2.5 K |
-| 3 | Ocean currents | Drifter climatology of Laurindo, Mariano, and Lumpkin (2017) | Pattern correlation of the yearly mean surface current | 0.5 |
-| 3 | Ocean currents | Drifter climatology of Laurindo, Mariano, and Lumpkin (2017) | Ratio of the mean speed of the western boundary currents to the mean speed of the interior of each basin, in the model and in the observations | Within a factor of 2 |
+| 3 | Ocean currents | Hourly drifter data of the NOAA Global Drifter Program | Pattern correlation of the yearly mean surface current | 0.5 |
+| 3 | Ocean currents | Hourly drifter data of the NOAA Global Drifter Program | Ratio of the mean speed of the western boundary currents to the mean speed of the interior of each basin, in the model and in the observations | Within a factor of 2 |
+| 3 | Each output with observations | As above | RMS error of the monthly values of each cell, over land and over the sea | No worse than its last value |
+| 3 | Precipitation over land | Climatology of Beck et al. (2023) | Mean bias of the year in the Sahara, Arabia, the Australian interior, the Amazon, the Indian monsoon, and the dry middle latitudes of Asia | No worse than its last value |
 
 The checks and the Köppen score use the same reference, so a model cannot pass one and fail the other for a reason in the data:
 
