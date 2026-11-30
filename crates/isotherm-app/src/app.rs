@@ -761,7 +761,8 @@ impl IsothermApp {
     ) -> Result<(String, Vec<String>), String> {
         use isotherm_sim::observations::{
             Reference, RunMeans, checks, checks_tsv, diagnose, diagnose_report, failures, koppen,
-            koppen_report, last_values, report, update_last_values, write_cells, write_grid,
+            koppen_report, last_values, report, speeds, speeds_report, speeds_tsv,
+            update_last_values, write_cells, write_grid,
         };
         let maps = self.maps().ok_or("The run is shorter than one year.")?;
         let reference = Reference::earth(self.quality)?;
@@ -799,6 +800,8 @@ impl IsothermApp {
         if with_checks {
             text.push(String::new());
             text.push(diagnose_report(&diagnose(&run, &reference)?));
+            text.push(String::new());
+            text.push(speeds_report(&speeds(&run, &reference)?));
         }
         let text = text.join("\n");
         let _ = std::fs::remove_dir_all(dir);
@@ -807,6 +810,9 @@ impl IsothermApp {
         write_cells(dir, &run, &reference)?;
         write_grid(dir, &run, &reference)?;
         crate::checks::write(dir, "checks.tsv", &checks_tsv(&checks, &last))?;
+        if with_checks {
+            crate::checks::write(dir, "speeds.tsv", &speeds_tsv(&speeds(&run, &reference)?))?;
+        }
         crate::checks::write(dir, "report.txt", &format!("{run_text}\n{text}\n"))?;
         let state = self
             .run

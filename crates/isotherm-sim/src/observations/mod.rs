@@ -20,8 +20,9 @@ pub mod stats;
 
 pub use checks::{BASINS, LatLonBox, PAIRS, Pair, REGIONS, SOIL_FIELD_CAPACITY, checks};
 pub use diagnose::{
-    DIAGNOSIS_REGIONS, OutputDiagnosis, Region, RegionStats, WORST_CELLS, WorstCell, diagnose,
-    diagnose_report, write_cells, write_grid,
+    DIAGNOSIS_REGIONS, OutputDiagnosis, Region, RegionStats, SPEED_BANDS, SPEED_CLASSES, SpeedRow,
+    WORST_CELLS, WorstCell, diagnose, diagnose_report, speeds, speeds_report, speeds_tsv,
+    write_cells, write_grid,
 };
 pub use koppen::{KoppenScore, koppen, koppen_report};
 pub use reference::{

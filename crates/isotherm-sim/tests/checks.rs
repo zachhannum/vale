@@ -5,7 +5,8 @@ use isotherm_fields::{Field, Output};
 use isotherm_sim::Grid;
 use isotherm_sim::observations::{
     Check, Goal, Kind, REGIONS, Reference, ReferenceField, RunMeans, SOIL_FIELD_CAPACITY, checks,
-    diagnose, diagnose_report, koppen, koppen_report, report, write_cells, write_grid,
+    diagnose, diagnose_report, koppen, koppen_report, report, speeds, speeds_report, speeds_tsv,
+    write_cells, write_grid,
 };
 
 const N: usize = 16;
@@ -602,4 +603,77 @@ fn the_files_of_the_cells_hold_each_compared_cell() {
     assert!(dir.join("classes.tsv").exists());
     assert!(dir.join("reference-cells.tsv").exists());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A run with a wind of 3 m/s east in each cell and a current of 0.5 m/s
+/// north in the sea cells, on a reference with a wind of 4 m/s east and a
+/// current of 0.25 m/s north.
+#[test]
+fn the_speeds_are_by_class_and_band() {
+    let mut reference = reference();
+    for f in &mut reference.fields {
+        let value = match f.key.as_str() {
+            "wind_east" => 4.0,
+            "current_north" => 0.25,
+            "wind_north" | "current_east" => 0.0,
+            _ => continue,
+        };
+        for p in &mut f.planes {
+            p.fill(value);
+        }
+    }
+    let fields = run_fields(&reference, |o, _, _| match o {
+        Output::WindEast => 3.0,
+        Output::CurrentNorth => 0.5,
+        _ => 0.0,
+    });
+    let rows = with_run(&reference, &fields, |run| speeds(run, &reference).unwrap());
+    let table = speeds_report(&rows);
+    eprintln!("{table}");
+    assert_eq!(rows.len(), 12);
+    let grid = Grid::new(N);
+    let land: Vec<bool> = reference.kind.iter().map(|&k| k == Kind::Land).collect();
+    let near = |i: usize| {
+        grid.edges(i)
+            .iter()
+            .any(|e| land[e.neighbor as usize] != land[i])
+    };
+    for r in &rows {
+        let count = (0..grid.len())
+            .filter(|&i| {
+                let lat = reference.centers[i].0.abs();
+                let in_band =
+                    lat >= r.band.0 && (lat < r.band.1 || (r.band.1 == 60.0 && lat <= 60.0));
+                let class = match (land[i], near(i)) {
+                    (false, true) => "sea near land",
+                    (true, true) => "land near sea",
+                    (false, false) => "open sea",
+                    (true, false) => "inland",
+                };
+                in_band && class == r.class
+            })
+            .count();
+        assert_eq!(r.wind_cells, count, "{} {:?}", r.class, r.band);
+        let sea = r.class.contains("sea") && !r.class.starts_with("land");
+        assert_eq!(r.current_cells, if sea { count } else { 0 });
+        if count > 0 {
+            assert!((r.wind_model - 3.0).abs() < 1e-6 && (r.wind_obs - 4.0).abs() < 1e-6);
+            assert!((r.wind_max - 3.0).abs() < 1e-6);
+        }
+        if sea && count > 0 {
+            assert!((r.current_model - 0.5).abs() < 1e-6);
+            assert!((r.current_obs - 0.25).abs() < 1e-6);
+            assert!((r.current_max - 0.5).abs() < 1e-6);
+        } else {
+            assert!(r.current_model.is_nan());
+        }
+    }
+    assert!(
+        rows.iter()
+            .any(|r| r.class == "sea near land" && r.wind_cells > 0)
+    );
+    assert!(rows.iter().any(|r| r.class == "inland" && r.wind_cells > 0));
+    let tsv = speeds_tsv(&rows);
+    assert_eq!(tsv.lines().count(), 13);
+    assert!(tsv.starts_with("class\tlat_min\tlat_max\twind_cells"));
 }
