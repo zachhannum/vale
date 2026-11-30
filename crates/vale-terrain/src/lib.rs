@@ -94,9 +94,9 @@ pub use pyramid::{FIELD_WGSL, GpuPyramid, PyramidPipelines, pyramid_layout};
 pub use rain::Rain;
 pub use range::{RANGE_ERODE_RATE, RANGE_STEPS, RangeLine, RangePlan, RangeSpec, erode_range};
 pub use realism::{
-    ALEUTIAN_TRENCH, ATLANTIC_RIDGE, EPR_RIDGE, HAWAII, MANIHIKI, MARIANA_ARC,
-    MIN_WAVELENGTH_CELLS, PACIFIC_FLANK, Patch, Realism, Reference, SLOPE_BINS_DEG, US_EAST_MARGIN,
-    WEDGE_HALF_WIDTH, realism,
+    ALEUTIAN_TRENCH, ATLANTIC_RIDGE, EPR_RIDGE, HAWAII, JAPAN_SEA_MARGIN, MANIHIKI, MARIANA_ARC,
+    MARIANA_REMNANT, MIN_WAVELENGTH_CELLS, PACIFIC_FLANK, Patch, Realism, Reference,
+    SLOPE_BINS_DEG, US_EAST_MARGIN, WEDGE_HALF_WIDTH, realism,
 };
 pub use reduce::{reduced_bytes, reduced_cap, reduced_face_size, reduction_factor};
 pub use ridge::{MAX_RIDGE_GUIDES, MAX_RIDGE_RADIUS, Ridge, RidgeLine, RidgePlan};
@@ -121,8 +121,9 @@ pub use swatch::swatches;
 #[cfg(feature = "gpu")]
 pub use tiles::{GpuTiles, TILES_WGSL, tiles_layout};
 pub use trench::{
-    ARC_ERODE_RATE, ARC_ERODE_STEPS, MAX_TRENCH_RADIUS, TRENCH_DIP_DEG, Trench, TrenchLine,
-    TrenchMargin, TrenchPlan, TrenchSide, arc_front_km, erode_trench, outer_rise_km, trench_window,
+    ARC_ERODE_RATE, ARC_ERODE_STEPS, FarSide, MAX_TRENCH_RADIUS, TRENCH_DIP_DEG, Trench,
+    TrenchLine, TrenchMargin, TrenchPlan, TrenchSide, arc_front_km, erode_trench, outer_rise_km,
+    trench_window,
 };
 pub use zonal::{Zonal, level_areas, line_zonal, polygon_zonal, rects_meet};
 

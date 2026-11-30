@@ -4436,6 +4436,7 @@ fn trench_spec(radius: f64, side: TrenchSide, margin: TrenchMargin) -> Trench {
         arc: false,
         dip_deg: 30.0,
         back_arc: false,
+        far_side: vale_terrain::FarSide::RemnantArc,
         world_km: 6371.0,
         seed: 7,
         limits: Limits::default(),
@@ -4514,6 +4515,7 @@ fn arc_run(meters: f64, arc: bool) -> RidgeRun {
     let spec = Trench {
         arc,
         back_arc: arc,
+        far_side: vale_terrain::FarSide::RemnantArc,
         // The brush reaches past the far side of the back-arc basin.
         ..trench_spec(0.07, TrenchSide::Left, TrenchMargin::Eroding)
     };

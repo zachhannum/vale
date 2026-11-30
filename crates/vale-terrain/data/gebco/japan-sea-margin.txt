@@ -1,0 +1,17 @@
+# The realism reference of a GEBCO patch.
+# Data: GEBCO Compilation Group (2020) GEBCO 2020 Grid, doi:10.5285/a29c5465-b138-234d-e053-6c86abc040b9
+# Source: https://coastwatch.pfeg.noaa.gov/erddap/griddap/GEBCO_2020
+# Bounds of the fetch: 37.370 to 39.630 N, 128.033 to 130.967 E
+# Fetched: 2026-11-29
+# Made by: scripts/gebco-reference.sh japan-sea-margin
+
+region = Korean margin of the Sea of Japan, 38.5 N
+center = 129.5, 38.5
+size = 256
+cell_m = 920
+band_m = 3680, 60000
+fabric_deg = -20
+spectral_slope = -4.1786
+anisotropy = 2.1042
+rms_m = 571.07
+slope_histogram = 0.23363, 0.25109, 0.27816, 0.18467, 0.05106, 0.00140, 0.00000

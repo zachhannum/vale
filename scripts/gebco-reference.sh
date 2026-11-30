@@ -124,6 +124,29 @@ mariana-arc)
 	# The trend of the arc and of the axis of the trough, N5E.
 	fabric_deg=5
 	;;
+mariana-remnant)
+	title="West Mariana Ridge and Mariana Trough, 18 N"
+	# The patch holds the remnant arc and the west part of the trough.
+	lon=143.4
+	lat=18.0
+	size=256
+	cell_m=920
+	band_max_m=60000
+	# The trend of the remnant arc and of the trough, N5E.
+	fabric_deg=5
+	;;
+japan-sea-margin)
+	title="Korean margin of the Sea of Japan, 38.5 N"
+	# The patch holds the coast of Korea, its slope, and the floor of the
+	# sea east of it.
+	lon=129.5
+	lat=38.5
+	size=256
+	cell_m=920
+	band_max_m=60000
+	# The trend of the coast, N20W.
+	fabric_deg=-20
+	;;
 *)
 	echo "unknown region: $region" >&2
 	exit 2

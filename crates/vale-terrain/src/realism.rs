@@ -46,6 +46,16 @@ pub const ALEUTIAN_TRENCH: &str = include_str!("../data/gebco/aleutian-trench.tx
 /// and the remnant arc west of it, from GEBCO.
 pub const MARIANA_ARC: &str = include_str!("../data/gebco/mariana-arc.txt");
 
+/// The reference text of the West Mariana Ridge, the remnant arc west of
+/// the Mariana Trough near 18 N, with the west part of the trough, from
+/// GEBCO.
+pub const MARIANA_REMNANT: &str = include_str!("../data/gebco/mariana-remnant.txt");
+
+/// The reference text of the Korean margin of the Sea of Japan near
+/// 38.5 N, with the coast, the rift shoulder, the slope, and the terrace of
+/// thinned crust, from GEBCO.
+pub const JAPAN_SEA_MARGIN: &str = include_str!("../data/gebco/japan-sea-margin.txt");
+
 /// The reference text of the Manihiki Plateau, with its scarps, its rifts,
 /// and the floor around it, from GEBCO.
 pub const MANIHIKI: &str = include_str!("../data/gebco/manihiki.txt");
