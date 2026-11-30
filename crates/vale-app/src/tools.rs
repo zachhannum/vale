@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use vale_terrain::{Mode, TrenchMargin, TrenchSide};
+use vale_terrain::{FarSide, Mode, TrenchMargin, TrenchSide};
 
 use crate::globe::Tool;
 use crate::globe::brush::{BrushSettings, FLOW, SAVED_STRENGTH_M, SIZE_POINTS};
@@ -57,6 +57,13 @@ const TRENCH_SIDES: [(TrenchSide, &str); 2] =
 const TRENCH_MARGINS: [(TrenchMargin, &str); 2] = [
     (TrenchMargin::Accretionary, "accretionary"),
     (TrenchMargin::Eroding, "eroding"),
+];
+
+/// The far sides of the back-arc basin of the trench mode, with their names
+/// in the file.
+const TRENCH_FAR_SIDES: [(FarSide, &str); 2] = [
+    (FarSide::RemnantArc, "remnant_arc"),
+    (FarSide::Continent, "continent"),
 ];
 
 /// The tools, with their names in the file.
@@ -416,6 +423,9 @@ impl Tools {
         if let Some(margin) = name(&TRENCH_MARGINS, brush.trench_margin) {
             lines.push(format!("trench_margin {margin}"));
         }
+        if let Some(far_side) = name(&TRENCH_FAR_SIDES, brush.trench_far_side) {
+            lines.push(format!("trench_far_side {far_side}"));
+        }
         lines.push(format!("scarp_steps {}", brush.scarp_steps));
         let smoothing = tools.smoothing.map(|s| s.unwrap_or(line.smoothing));
         lines.push(format!(
@@ -493,6 +503,11 @@ impl Tools {
         let margin = value("trench_margin").and_then(|n| TRENCH_MARGINS.iter().find(|m| m.1 == n));
         if let Some(&(margin, _)) = margin {
             brush.trench_margin = margin;
+        }
+        let far_side =
+            value("trench_far_side").and_then(|n| TRENCH_FAR_SIDES.iter().find(|f| f.1 == n));
+        if let Some(&(far_side, _)) = far_side {
+            brush.trench_far_side = far_side;
         }
         match value("flatten_level") {
             Some("none") => brush.flatten_level = None,
@@ -822,6 +837,7 @@ mod tests {
         globe.brush.trench_arc = true;
         globe.brush.trench_dip_deg = 45.0;
         globe.brush.trench_back_arc = true;
+        globe.brush.trench_far_side = FarSide::Continent;
         globe.choose(Choice::Tool(Tool::Line));
         globe.line.smoothing = 0.1;
         globe.line.fit = true;
@@ -878,6 +894,7 @@ mod tests {
         assert!(next.brush.trench_arc);
         assert_eq!(next.brush.trench_dip_deg, 45.0);
         assert!(next.brush.trench_back_arc);
+        assert_eq!(next.brush.trench_far_side, FarSide::Continent);
         assert_eq!(next.brush.scarp_drop_m, 800.0);
         assert_eq!(next.brush.scarp_width_km, 45.0);
         assert_eq!(next.brush.scarp_steps, 3);

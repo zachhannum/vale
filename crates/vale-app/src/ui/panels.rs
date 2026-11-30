@@ -18,7 +18,7 @@ use super::{
     Action, AppState, LayerRef, SaveMark, Workspace, atlas, elevation, orient, pad, polygonize,
     select,
 };
-use vale_terrain::{Mode, TRENCH_DIP_DEG, TrenchMargin};
+use vale_terrain::{FarSide, Mode, TRENCH_DIP_DEG, TrenchMargin};
 
 use crate::globe::brush::{
     ABYSSAL_RATE_MM, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BRANCHING, CHANNEL_HELP, CHANNEL_KM,
@@ -59,6 +59,13 @@ pub const TRENCH_MARGIN: &str = "Margin";
 pub const TRENCH_MARGINS: [(TrenchMargin, &str); 2] = [
     (TrenchMargin::Accretionary, "Accretionary"),
     (TrenchMargin::Eroding, "Eroding"),
+];
+/// The setting of the ground on the far side of the back-arc basin of the
+/// trench mode, with the names of its choices.
+pub const TRENCH_FAR_SIDE: &str = "Far side";
+pub const TRENCH_FAR_SIDES: [(FarSide, &str); 2] = [
+    (FarSide::RemnantArc, "Remnant arc"),
+    (FarSide::Continent, "Continent"),
 ];
 /// The hint of the margin mode.
 pub const MARGIN_HINT: &str = "Paint over a rough shelf.";
@@ -1758,6 +1765,14 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
                 .suffix("°")
                 .show(ui);
             ui.checkbox(&mut brush.trench_back_arc, "Back-arc");
+            if brush.trench_back_arc {
+                ui.horizontal(|ui| {
+                    ui.label(TRENCH_FAR_SIDE);
+                    for (far_side, name) in TRENCH_FAR_SIDES {
+                        ui.selectable_value(&mut brush.trench_far_side, far_side, name);
+                    }
+                });
+            }
         }
         seed(ui, state);
     } else if globe.brush.mode == Mode::Flatten {

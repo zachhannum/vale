@@ -3188,6 +3188,17 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
                 apply(number.stepper(ui, controls), &mut brush.trench_dip_deg);
                 let back_arc = &mut brush.trench_back_arc;
                 widgets::switch_row(ui, controls, TRENCH_BACK_ARC, "Back-arc", back_arc);
+                if brush.trench_back_arc {
+                    let (labels, names) = (TRENCH_FAR_SIDE_LABELS, TRENCH_FAR_SIDE_NAMES);
+                    let far_sides = panels::TRENCH_FAR_SIDES.iter();
+                    let active = far_sides.clone().position(|f| f.0 == brush.trench_far_side);
+                    let choices = (panels::TRENCH_FAR_SIDE, &labels[..], &names[..]);
+                    if let Some(i) =
+                        widgets::segment_row(ui, controls, choices, active.unwrap_or(0))
+                    {
+                        brush.trench_far_side = panels::TRENCH_FAR_SIDES[i].0;
+                    }
+                }
             }
             seed_stepper(ui, controls, &mut state.doc.project.world.seed);
         }
@@ -3761,6 +3772,12 @@ fn hint_rows(ui: &mut egui::Ui, hint: &str) {
 /// controls.
 const TRENCH_MARGIN_LABELS: [&str; 2] = [panels::TRENCH_MARGINS[0].1, panels::TRENCH_MARGINS[1].1];
 pub const TRENCH_MARGIN_NAMES: [&str; 2] = ["Brush margin accretionary", "Brush margin eroding"];
+/// The choices of the far side of the back-arc basin of the trench mode, and
+/// the names of their controls.
+const TRENCH_FAR_SIDE_LABELS: [&str; 2] =
+    [panels::TRENCH_FAR_SIDES[0].1, panels::TRENCH_FAR_SIDES[1].1];
+pub const TRENCH_FAR_SIDE_NAMES: [&str; 2] =
+    ["Brush far side remnant arc", "Brush far side continent"];
 
 /// The name of the shelf depth stepper of the margin mode.
 pub const MARGIN_SHELF: &str = "Brush shelf depth";

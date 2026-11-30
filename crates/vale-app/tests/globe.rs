@@ -34,8 +34,8 @@ use vale_import::geojson;
 use vale_store::{RasterDisplay, RasterId};
 use vale_style::{Color, Stroke, StrokeKind};
 use vale_terrain::{
-    Bands, ChannelCut, ChannelMap, CoarseHeights, Elevation, FlowMap, Limits, Mode, Rain, StopLine,
-    TrenchMargin, TrenchSide, WindowHeights, channel_map, window_channels,
+    Bands, ChannelCut, ChannelMap, CoarseHeights, Elevation, FarSide, FlowMap, Limits, Mode, Rain,
+    StopLine, TrenchMargin, TrenchSide, WindowHeights, channel_map, window_channels,
 };
 
 /// The sample world with its vector layers hidden, so that each place of the
@@ -6686,6 +6686,8 @@ fn the_brush_panel_has_the_trench_mode_and_its_settings() {
         "Shelf depth",
         "Dip",
         "Back-arc",
+        "Far side",
+        "Continent",
     ] {
         assert!(h.query_all_by_label(name).next().is_none(), "{name}");
     }
@@ -6707,6 +6709,12 @@ fn the_brush_panel_has_the_trench_mode_and_its_settings() {
     h.get_by_label("Back-arc").click();
     h.run_steps(2);
     assert!(h.state().globe.brush.trench_back_arc);
+    // The back-arc shows the far side.
+    assert_eq!(h.state().globe.brush.trench_far_side, FarSide::RemnantArc);
+    assert!(h.query_all_by_label("Remnant arc").next().is_some());
+    h.get_by_label("Continent").click();
+    h.run_steps(2);
+    assert_eq!(h.state().globe.brush.trench_far_side, FarSide::Continent);
 }
 
 /// A harness in the trench mode on the empty world.
@@ -6888,6 +6896,7 @@ fn a_held_trench_follows_the_settings_until_it_is_applied() {
         brush.trench_arc = true;
         brush.trench_dip_deg = 45.0;
         brush.trench_back_arc = true;
+        brush.trench_far_side = FarSide::Continent;
         brush.flow = 0.5;
     };
     // The trench of a stroke with the second settings.
