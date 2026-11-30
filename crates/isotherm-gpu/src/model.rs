@@ -29,16 +29,6 @@ pub const MODEL_WGSL: &str = include_str!("shaders/model.wgsl");
 pub const OCEAN_TOLERANCE: f64 = 1e-6;
 /// The largest number of iterations of the ocean.
 pub const OCEAN_ITERATIONS: usize = 200;
-/// The relative error of the change of the humidity in its diffusion where
-/// the Chebyshev iteration stops.
-pub const HUMIDITY_TOLERANCE: f64 = 1e-5;
-/// The slots of the iterations of the diffusion of the humidity. A run
-/// uses the iterations of 4 times its base diffusivity at most.
-const HUMIDITY_SLOTS: usize = 384;
-/// The bytes of the coefficients of each iteration of the humidity, the
-/// alignment of a uniform buffer.
-const SLOT_BYTES: u64 = 256;
-
 const GROUP: u32 = 64;
 const WIDE: u32 = 256;
 /// The outputs that the GPU sums: the temperature, the cover, the
@@ -49,39 +39,16 @@ const SUMS: u64 = 13;
 /// solve: the terrain, the state, the work, the ocean, the edges, the
 /// weights of the gradient, the air, the rates of the inflow, the water,
 /// the rain, the wind, the faces of the edges, the outflow, the inflow,
-/// the share kept, the two buffers, the diffusion, and the edges of the
-/// humidity, and the sums of the month.
-const BYTES_PER_CELL: u64 = 64
-    + 32
-    + 32
-    + 32
-    + 32
-    + 64
-    + 16
-    + 16
-    + 16
-    + 16
-    + 16
-    + 64
-    + 16
-    + 16
-    + 4
-    + 8
-    + 16
-    + 16
-    + 4 * SUMS;
-/// The bytes of the buffers on the GPU of a run that do not depend on the
-/// grid: the coefficients and the dispatches of the humidity.
-const FIXED_BYTES: u64 = HUMIDITY_SLOTS as u64 * (SLOT_BYTES + 12);
-
-const _: () = assert!(SNOW_BANDS == 4);
+/// the share kept, and the two buffers of the humidity, and the sums of
+/// the month.
+const BYTES_PER_CELL: u64 =
+    64 + 32 + 32 + 32 + 32 + 64 + 16 + 16 + 16 + 16 + 16 + 64 + 16 + 16 + 4 + 8 + 4 * SUMS;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Consts {
     count: u32,
-    humidity_cap: u32,
-    pad_u: [u32; 2],
+    pad_u: [u32; 3],
     values: [f32; 88],
     band_w: [f32; 4],
 }
@@ -143,8 +110,7 @@ struct Edges {
 }
 
 /// The constants of `Consts` in `model.wgsl`, after `count`, in order.
-/// `m` is the largest `Σ L/d` of a cell over its column over `Δt`.
-fn consts(setup: &Setup, count: usize, band_w: [f64; 4], m: f64, cap: usize) -> Consts {
+fn consts(setup: &Setup, count: usize, band_w: [f64; 4]) -> Consts {
     let p: &Params = &setup.params;
     let dt = setup.dt;
     let factor = setup.evaporation_factor;
@@ -222,8 +188,8 @@ fn consts(setup: &Setup, count: usize, band_w: [f64; 4], m: f64, cap: usize) -> 
         1.0 - (-dt / p.lai_time_s).exp(),
         1.0 - (-dt / p.canopy_time_s).exp(),
         p.light_extinction,
-        m,
-        (2.0 / HUMIDITY_TOLERANCE).ln(),
+        0.0,
+        0.0,
         p.humidity_depth_m,
         0.0,
         0.0,
@@ -240,8 +206,7 @@ fn consts(setup: &Setup, count: usize, band_w: [f64; 4], m: f64, cap: usize) -> 
     ];
     Consts {
         count: count as u32,
-        humidity_cap: cap as u32,
-        pad_u: [0; 2],
+        pad_u: [0; 3],
         values: v.map(|x| x as f32),
         band_w: band_w.map(|x| x as f32),
     }
@@ -267,13 +232,6 @@ fn cell_state(state: &State, i: usize) -> CellState {
         ice: state.ice[i] as f32,
         frac: state.ice_fraction[i] as f32,
         snow: [s[0] as f32, s[1] as f32, s[2] as f32, s[3] as f32],
-    }
-}
-
-fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
-    wgpu::BindGroupEntry {
-        binding,
-        resource: buffer.as_entire_binding(),
     }
 }
 
@@ -367,12 +325,10 @@ struct Pipelines {
     humid_inflow: wgpu::ComputePipeline,
     humid_load: wgpu::ComputePipeline,
     humid_advect: wgpu::ComputePipeline,
-    humid_coefficients: wgpu::ComputePipeline,
-    humid_build: wgpu::ComputePipeline,
-    humid_first: wgpu::ComputePipeline,
-    humid_advance: wgpu::ComputePipeline,
-    humid_direction: wgpu::ComputePipeline,
+    humid_rows: wgpu::ComputePipeline,
     humid_apply: wgpu::ComputePipeline,
+    humid_total: wgpu::ComputePipeline,
+    humid_scale: wgpu::ComputePipeline,
 }
 
 struct Groups {
@@ -396,15 +352,12 @@ struct Groups {
     /// The sub-steps from the first buffer of the humidity to the second,
     /// and back.
     humid_advect: [wgpu::BindGroup; 2],
-    humid_coefficients: wgpu::BindGroup,
     /// The groups of the humidity after an even and an odd number of
     /// sub-steps.
-    humid_build: [wgpu::BindGroup; 2],
-    humid_first: wgpu::BindGroup,
-    humid_advance: wgpu::BindGroup,
-    /// The direction of each iteration of the humidity after the first.
-    humid_direction: Vec<wgpu::BindGroup>,
+    humid_rows: [wgpu::BindGroup; 2],
     humid_apply: [wgpu::BindGroup; 2],
+    humid_total: wgpu::BindGroup,
+    humid_scale: wgpu::BindGroup,
 }
 
 /// A run of tiers 1 and 2 on the GPU.
@@ -436,8 +389,6 @@ pub struct GpuModel {
     state: wgpu::Buffer,
     water: wgpu::Buffer,
     rain: wgpu::Buffer,
-    /// The dispatches of each iteration of the humidity.
-    args: wgpu::Buffer,
     globals: wgpu::Buffer,
     sums: wgpu::Buffer,
     /// The steps since the last readback.
@@ -543,7 +494,6 @@ impl GpuModel {
         let k = setup.ocean_conductance;
         let capacity = setup.air_capacity + setup.params.ocean_capacity;
         let mut s: f64 = 0.0;
-        let mut m: f64 = 0.0;
         let edges: Vec<Edges> = (0..n)
             .map(|i| {
                 let e = grid.edges(i);
@@ -556,27 +506,10 @@ impl GpuModel {
                         .sum();
                     s = s.max(sum / (own + sum));
                 }
-                let own = grid.area(i) * setup.air_mass[i] / setup.dt;
-                let through = (0..4)
-                    .map(|j| w[j] * setup.air_mass[i].min(setup.air_mass[e[j].neighbor as usize]))
-                    .sum::<f64>();
-                m = m.max(through / own);
                 Edges {
                     n: e.map(|e| e.neighbor),
                     kw: w.map(|x| x as f32),
                 }
-            })
-            .collect();
-        // The iterations of the humidity at 4 times the base diffusivity.
-        let r2 = setup.radius_m * setup.radius_m;
-        let km = (4.0 * setup.base_diffusivity).min(setup.max_diffusivity) / r2 * m;
-        let cap = iterations(km / (1.0 + km), HUMIDITY_TOLERANCE).clamp(2, HUMIDITY_SLOTS);
-        let h_w: Vec<[f32; 4]> = (0..n)
-            .map(|i| {
-                let m = &setup.air_mass;
-                grid.edges(i)
-                    .map(|e| e.length / e.distance * m[i].min(m[e.neighbor as usize]))
-                    .map(|x| x as f32)
             })
             .collect();
         let faces: Vec<[[f32; 4]; 4]> = (0..n)
@@ -590,7 +523,7 @@ impl GpuModel {
             .collect();
         let cells: Vec<CellState> = (0..n).map(|i| cell_state(state, i)).collect();
         let waters: Vec<[f32; 4]> = (0..n).map(|i| water_cell(water, i)).collect();
-        let consts = consts(&setup, n, band_w, m, cap);
+        let consts = consts(&setup, n, band_w);
         let areas = (0..n).map(|i| grid.area(i)).collect();
         let lsq: Vec<[[f32; 4]; 4]> = (0..n)
             .map(|i| {
@@ -632,24 +565,6 @@ impl GpuModel {
         let inflow = gpu.zeros("isotherm inflow", n as u64 * 16);
         let keep = gpu.zeros("isotherm keep", n as u64 * 4);
         let q = [0, 1].map(|_| gpu.zeros("isotherm humidity", n as u64 * 4));
-        let h_w = gpu.storage("isotherm humidity edges", bytemuck::cast_slice(&h_w));
-        let h = [0, 1, 2, 3].map(|_| gpu.zeros("isotherm humidity diffusion", n as u64 * 4));
-        let slots = HUMIDITY_SLOTS as u64;
-        let cheb = gpu.buffer(
-            "isotherm humidity coefficients",
-            &vec![0; (slots * SLOT_BYTES) as usize],
-            wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::UNIFORM
-                | wgpu::BufferUsages::COPY_DST,
-        );
-        let args = gpu.buffer(
-            "isotherm humidity dispatches",
-            &vec![0; (slots * 12) as usize],
-            wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::INDIRECT
-                | wgpu::BufferUsages::COPY_SRC
-                | wgpu::BufferUsages::COPY_DST,
-        );
         let coefficients: Vec<wgpu::Buffer> = chebyshev(s)
             .iter()
             .map(|c| gpu.uniform("isotherm chebyshev", bytemuck::cast_slice(c)))
@@ -676,12 +591,10 @@ impl GpuModel {
             humid_inflow: pipeline("humid_inflow"),
             humid_load: pipeline("humid_load"),
             humid_advect: pipeline("humid_advect"),
-            humid_coefficients: pipeline("humid_coefficients"),
-            humid_build: pipeline("humid_build"),
-            humid_first: pipeline("humid_first"),
-            humid_advance: pipeline("humid_advance"),
-            humid_direction: pipeline("humid_direction"),
+            humid_rows: pipeline("humid_rows"),
             humid_apply: pipeline("humid_apply"),
+            humid_total: pipeline("humid_total"),
+            humid_scale: pipeline("humid_scale"),
         };
         let p = &pipelines;
         let rows = solver.rows();
@@ -866,82 +779,42 @@ impl GpuModel {
                     ],
                 )
             }),
-            humid_coefficients: gpu.group(
-                &p.humid_coefficients,
-                &[(0, &consts), (8, &globals), (25, &cheb), (26, &args)],
-            ),
-            humid_build: [0, 1].map(|k| {
+            humid_rows: [0, 1].map(|k| {
                 gpu.group(
-                    &p.humid_build,
+                    &p.humid_rows,
                     &[
                         (0, &consts),
-                        (2, &terrain),
-                        (8, &globals),
-                        (15, &edges),
+                        (5, rows),
+                        (10, cols),
+                        (11, wts),
+                        (12, solver.hemispheres()),
                         (29, &q[k]),
-                        (31, &h[0]),
-                        (32, &h[1]),
-                        (33, &h[2]),
-                        (35, &h_w),
                     ],
                 )
             }),
-            humid_first: gpu.group(
-                &p.humid_first,
-                &[
-                    (0, &consts),
-                    (8, &globals),
-                    (15, &edges),
-                    (31, &h[0]),
-                    (32, &h[1]),
-                    (33, &h[2]),
-                    (34, &h[3]),
-                    (35, &h_w),
-                ],
-            ),
-            humid_advance: gpu.group(
-                &p.humid_advance,
-                &[
-                    (0, &consts),
-                    (8, &globals),
-                    (15, &edges),
-                    (31, &h[0]),
-                    (32, &h[1]),
-                    (33, &h[2]),
-                    (34, &h[3]),
-                    (35, &h_w),
-                ],
-            ),
-            humid_direction: (1..cap as u64)
-                .map(|j| {
-                    gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: None,
-                        layout: &p.humid_direction.get_bind_group_layout(0),
-                        entries: &[
-                            entry(0, &consts),
-                            wgpu::BindGroupEntry {
-                                binding: 14,
-                                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                    buffer: &cheb,
-                                    offset: j * SLOT_BYTES,
-                                    size: wgpu::BufferSize::new(16),
-                                }),
-                            },
-                            entry(31, &h[0]),
-                            entry(32, &h[1]),
-                            entry(33, &h[2]),
-                        ],
-                    })
-                })
-                .collect(),
             humid_apply: [0, 1].map(|k| {
                 gpu.group(
                     &p.humid_apply,
-                    &[(0, &consts), (20, &water_buffer), (29, &q[k]), (34, &h[3])],
+                    &[
+                        (0, &consts),
+                        (2, &terrain),
+                        (6, solver.x()),
+                        (7, &partials),
+                        (20, &water_buffer),
+                        (29, &q[k]),
+                    ],
                 )
             }),
+            humid_total: gpu.group(
+                &p.humid_total,
+                &[(0, &consts), (7, &partials), (8, &globals)],
+            ),
+            humid_scale: gpu.group(
+                &p.humid_scale,
+                &[(0, &consts), (8, &globals), (20, &water_buffer)],
+            ),
         };
-        let gpu_bytes = solver.bytes() + n as u64 * BYTES_PER_CELL + FIXED_BYTES;
+        let gpu_bytes = solver.bytes() + n as u64 * BYTES_PER_CELL;
         let mut model = GpuModel {
             gpu: gpu.clone(),
             grid,
@@ -965,7 +838,6 @@ impl GpuModel {
             state: state_buffer,
             water: water_buffer,
             rain,
-            args,
             globals,
             sums,
             pending: 0,
@@ -1017,7 +889,7 @@ impl GpuModel {
 
     /// The bytes of the buffers of a run on the GPU at face size `n`.
     pub fn bytes(n: usize) -> u64 {
-        crate::solve::solver_bytes(n) + (6 * n * n) as u64 * BYTES_PER_CELL + FIXED_BYTES
+        crate::solve::solver_bytes(n) + (6 * n * n) as u64 * BYTES_PER_CELL
     }
 
     /// The heap bytes that a run at face size `n` keeps on the CPU, other
@@ -1066,16 +938,9 @@ impl GpuModel {
         }
     }
 
-    /// The sub-steps of the advection of the humidity in each step, and
-    /// the iterations of its diffusion in the last step.
-    pub fn humidity_iterations(&self) -> (usize, usize) {
-        let read = self.gpu.read(&[(&self.args, self.args.size())]);
-        let args = crate::device::u32s(&read.expect("the GPU reads back")[0]);
-        let n = 1
-            + (1..self.groups.humid_direction.len() + 1)
-                .filter(|&j| args[3 * j] > 0)
-                .count();
-        (self.humidity_substeps, n)
+    /// The sub-steps of the advection of the humidity in each step.
+    pub fn humidity_substeps(&self) -> usize {
+        self.humidity_substeps
     }
 
     /// The state of the last solve, as of the last readback.
@@ -1135,9 +1000,6 @@ impl GpuModel {
             pass.set_pipeline(&p.finish);
             pass.set_bind_group(0, &g.finish, &[]);
             pass.dispatch_workgroups(1, 1, 1);
-            pass.set_pipeline(&p.humid_coefficients);
-            pass.set_bind_group(0, &g.humid_coefficients, &[]);
-            pass.dispatch_workgroups(1, 1, 1);
         }
         encoder.copy_buffer_to_buffer(&self.globals, 0, self.solver.hemispheres(), 0, 8);
         let mut pass = encoder.begin_compute_pass(&Default::default());
@@ -1190,23 +1052,18 @@ impl GpuModel {
             pass.dispatch_workgroups(cells, 1, 1);
         }
         let last = self.humidity_substeps % 2;
-        pass.set_pipeline(&p.humid_build);
-        pass.set_bind_group(0, &g.humid_build[last], &[]);
+        pass.set_pipeline(&p.humid_rows);
+        pass.set_bind_group(0, &g.humid_rows[last], &[]);
         pass.dispatch_workgroups(cells, 1, 1);
-        pass.set_pipeline(&p.humid_first);
-        pass.set_bind_group(0, &g.humid_first, &[]);
-        pass.dispatch_workgroups(cells, 1, 1);
-        for (j, group) in g.humid_direction.iter().enumerate() {
-            let at = 12 * (j as u64 + 1);
-            pass.set_pipeline(&p.humid_direction);
-            pass.set_bind_group(0, group, &[]);
-            pass.dispatch_workgroups_indirect(&self.args, at);
-            pass.set_pipeline(&p.humid_advance);
-            pass.set_bind_group(0, &g.humid_advance, &[]);
-            pass.dispatch_workgroups_indirect(&self.args, at);
-        }
+        self.solver.encode(&mut pass);
         pass.set_pipeline(&p.humid_apply);
         pass.set_bind_group(0, &g.humid_apply[last], &[]);
+        pass.dispatch_workgroups(self.count.div_ceil(WIDE), 1, 1);
+        pass.set_pipeline(&p.humid_total);
+        pass.set_bind_group(0, &g.humid_total, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+        pass.set_pipeline(&p.humid_scale);
+        pass.set_bind_group(0, &g.humid_scale, &[]);
         pass.dispatch_workgroups(cells, 1, 1);
         pass.set_pipeline(&p.output);
         pass.set_bind_group(0, &g.output, &[]);

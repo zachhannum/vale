@@ -4,8 +4,7 @@
 
 struct Consts {
     count: u32,
-    // The most iterations of the diffusion of the humidity.
-    humidity_cap: u32,
+    pad_u0: u32,
     pad_u1: u32,
     pad_u2: u32,
     dt: f32,
@@ -93,10 +92,8 @@ struct Consts {
     lai_relax: f32,
     canopy_relax: f32,
     light_extinction: f32,
-    // The largest `Σ L/d` of a cell over its column over `Δt`, and the log
-    // of 2 over the tolerance of the diffusion of the humidity.
-    humidity_m: f32,
-    humidity_log: f32,
+    pad_f3: f32,
+    pad_f4: f32,
     // `H_q`, in m.
     humidity_depth: f32,
     pad_f1: f32,
@@ -172,7 +169,9 @@ struct Globals {
     eddy_south: f32,
     health: atomic<u32>,
     bad_cell: atomic<u32>,
-    pad1: u32,
+    // The factor that keeps the water of the air in the diffusion of the
+    // humidity.
+    fix: f32,
     pad2: u32,
     energy: array<vec2<f32>, 32>,
 }
@@ -264,10 +263,6 @@ struct Chebyshev {
 // The share of the humidity of each cell that leaves through each edge in
 // each second, in 1/s.
 @group(0) @binding(24) var<storage, read_write> outflow: array<vec4<f32>>;
-// The coefficients of each iteration of the diffusion of the humidity, 64
-// values apart, and the arguments of its dispatches.
-@group(0) @binding(25) var<storage, read_write> cheb: array<f32>;
-@group(0) @binding(26) var<storage, read_write> args: array<u32>;
 // The rate at which the humidity of each neighbor flows into the column of
 // a cell, in 1/s, and the share of its own humidity that a cell keeps in a
 // sub-step.
@@ -276,15 +271,6 @@ struct Chebyshev {
 // The humidity before and after a sub-step of the advection.
 @group(0) @binding(29) var<storage, read_write> q_src: array<f32>;
 @group(0) @binding(30) var<storage, read_write> q_dst: array<f32>;
-// The diagonal, the direction, the residual, and the change of each cell
-// in the diffusion of the humidity.
-@group(0) @binding(31) var<storage, read_write> h_diag: array<f32>;
-@group(0) @binding(32) var<storage, read_write> h_d: array<f32>;
-@group(0) @binding(33) var<storage, read_write> h_r: array<f32>;
-@group(0) @binding(34) var<storage, read_write> h_x: array<f32>;
-// `L / d` of each edge on the unit sphere times the smaller share of the
-// air of sea level of its two cells.
-@group(0) @binding(35) var<storage, read> h_w: array<vec4<f32>>;
 
 const PI: f32 = 3.14159265358979;
 const TAU: f32 = 6.28318530717959;
@@ -1042,121 +1028,94 @@ fn humid_advect(@builtin(global_invocation_id) id: vec3<u32>) {
     q_dst[i] = q_src[i] * keep[i] + A.hq * gain;
 }
 
-// The conductance of the diffusion of the humidity, the mean of the two
-// hemispheres, on the unit sphere.
-fn humidity_k() -> f32 {
-    return 0.5 * (globals.eddy_north + globals.eddy_south) / (C.radius * C.radius);
-}
-
-// The coefficients of the Chebyshev iteration of the diffusion of the
-// humidity, as `chebyshev` in `model.rs` makes them for the ocean, and the
-// arguments of the dispatches of each iteration: no groups after the last.
-@compute @workgroup_size(1)
-fn humid_coefficients() {
-    let km = humidity_k() * C.humidity_m;
-    let s = km / (1.0 + km);
-    let cap = C.humidity_cap;
-    var n = 1u;
-    if s >= 1e-6 {
-        let root = sqrt((1.0 + s) / (1.0 - s));
-        let q = (root - 1.0) / (root + 1.0);
-        n = u32(clamp(ceil(C.humidity_log / -log(q)), 1.0, f32(cap)));
+// The rows of the implicit diffusion of the humidity after the advection
+// in `q_src`, `dq/Δt − c ∇²dq = c ∇²q` with `c` the diffusion of the moist
+// static energy, times `p_s / g`: the system of the energy balance with
+// `w = 1`, on the stencil of the step.
+@compute @workgroup_size(64)
+fn humid_rows(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if i >= C.count {
+        return;
     }
-    let groups = (C.count + 63u) / 64u;
-    var rho = s;
-    for (var j = 1u; j < cap; j++) {
-        var count = 0u;
-        if j < n {
-            let next = 1.0 / (2.0 / s - rho);
-            cheb[j * 64u] = next * rho;
-            cheb[j * 64u + 1u] = 2.0 * next / s;
-            rho = next;
-            count = groups;
+    let info = cols[i * 14u + 13u];
+    let kind = info & 3u;
+    var sum = 0.0;
+    if kind == 2u {
+        let base = C.count * 13u + (info >> 2u) * 26u;
+        for (var k = 0u; k < 13u; k++) {
+            let w = H.south * wts[base + k] + (H.north - H.south) * wts[base + 13u + k];
+            sum += w * q_src[cols[i * 14u + k]];
         }
-        args[3u * j] = count;
-        args[3u * j + 1u] = 1u;
-        args[3u * j + 2u] = 1u;
+    } else {
+        for (var k = 0u; k < 13u; k++) {
+            sum += wts[i * 13u + k] * q_src[cols[i * 14u + k]];
+        }
+        sum *= select(H.south, H.north, kind == 1u);
+    }
+    rows[i].diag = C.air_capacity / (C.cp * C.dt);
+    rows[i].w = 1.0;
+    rows[i].b = C.diffusion * sum;
+}
+
+var<workgroup> red_w: array<vec2<f32>, 256>;
+
+// The humidity after the diffusion, at least 0, and the partial sums of
+// the water of the air before and after it, `Σ A m q`.
+@compute @workgroup_size(256)
+fn humid_apply(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) group: vec3<u32>) {
+    let i = id.x;
+    var sums = vec2(0.0);
+    if i < C.count {
+        let q = q_src[i];
+        let next = max(q + x[i], 0.0);
+        water[i].x = next;
+        let tr = terrain[i];
+        sums = tr.area * tr.slope.w * vec2(q, next);
+    }
+    red_w[lid] = sums;
+    workgroupBarrier();
+    for (var s = 128u; s > 0u; s >>= 1u) {
+        if lid < s {
+            red_w[lid] += red_w[lid + s];
+        }
+        workgroupBarrier();
+    }
+    if lid == 0u {
+        partials[group.x * 2u] = red_w[0].x;
+        partials[group.x * 2u + 1u] = red_w[0].y;
     }
 }
 
-// The diagonal of the implicit diffusion of the humidity and its residual
-// at the humidity after the advection in `q_src`, the start of a solve for
-// the change of each cell.
+// The factor that keeps the water of the air in the diffusion.
+@compute @workgroup_size(256)
+fn humid_total(@builtin(local_invocation_index) lid: u32) {
+    let groups = (C.count + 255u) / 256u;
+    var sums = vec2(0.0);
+    for (var g = lid; g < groups; g += 256u) {
+        sums += vec2(partials[g * 2u], partials[g * 2u + 1u]);
+    }
+    red_w[lid] = sums;
+    workgroupBarrier();
+    for (var s = 128u; s > 0u; s >>= 1u) {
+        if lid < s {
+            red_w[lid] += red_w[lid + s];
+        }
+        workgroupBarrier();
+    }
+    if lid == 0u {
+        globals.fix = select(1.0, red_w[0].x / red_w[0].y, red_w[0].y > 0.0);
+    }
+}
+
+// Keeps the water of the air in the diffusion.
 @compute @workgroup_size(64)
-fn humid_build(@builtin(global_invocation_id) id: vec3<u32>) {
+fn humid_scale(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
     if i >= C.count {
         return;
     }
-    let k = humidity_k();
-    let q = q_src[i];
-    var diag = terrain[i].area * terrain[i].slope.w / C.dt;
-    var r = 0.0;
-    let n = edges[i].n;
-    let w = h_w[i];
-    for (var j = 0u; j < 4u; j++) {
-        diag += k * w[j];
-        r += k * w[j] * (q_src[n[j]] - q);
-    }
-    h_diag[i] = diag;
-    h_r[i] = r;
-    h_d[i] = r / diag;
-}
-
-// `M d` of the direction `d` of the Chebyshev iteration of the humidity.
-fn humid_md(i: u32) -> f32 {
-    let k = humidity_k();
-    let n = edges[i].n;
-    let w = h_w[i];
-    var md = h_diag[i] * h_d[i];
-    for (var j = 0u; j < 4u; j++) {
-        md -= k * w[j] * h_d[n[j]];
-    }
-    return md;
-}
-
-// The first step of the Chebyshev iteration of the humidity: x = d and
-// r −= M d.
-@compute @workgroup_size(64)
-fn humid_first(@builtin(global_invocation_id) id: vec3<u32>) {
-    let i = id.x;
-    if i >= C.count {
-        return;
-    }
-    h_r[i] -= humid_md(i);
-    h_x[i] = h_d[i];
-}
-
-// One step of the Chebyshev iteration of the humidity: x += d and
-// r −= M d.
-@compute @workgroup_size(64)
-fn humid_advance(@builtin(global_invocation_id) id: vec3<u32>) {
-    let i = id.x;
-    if i >= C.count {
-        return;
-    }
-    h_r[i] -= humid_md(i);
-    h_x[i] += h_d[i];
-}
-
-// The next direction of the Chebyshev iteration of the humidity.
-@compute @workgroup_size(64)
-fn humid_direction(@builtin(global_invocation_id) id: vec3<u32>) {
-    let i = id.x;
-    if i >= C.count {
-        return;
-    }
-    h_d[i] = O.c1 * h_d[i] + O.c2 * h_r[i] / h_diag[i];
-}
-
-// The humidity after the advection and the diffusion.
-@compute @workgroup_size(64)
-fn humid_apply(@builtin(global_invocation_id) id: vec3<u32>) {
-    let i = id.x;
-    if i >= C.count {
-        return;
-    }
-    water[i].x = q_src[i] + h_x[i];
+    water[i].x *= globals.fix;
 }
 
 fn bad(v: f32) -> bool {
