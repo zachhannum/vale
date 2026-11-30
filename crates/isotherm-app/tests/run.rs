@@ -317,3 +317,56 @@ fn the_settings_key_of_the_app_is_the_key_of_the_world_file() {
     assert_eq!(app.doc.settings_key(FACE), file.settings_key(FACE).unwrap());
     assert_ne!(app.doc.settings_key(FACE), app.doc.settings_key(8));
 }
+
+#[test]
+fn a_warm_start_starts_cold_with_no_state_and_then_from_the_saved_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = world_file(dir.path());
+    let mut app = open(&path);
+    let warm = isotherm_app::warm::path(&dir.path().join("warm"), &app.doc, FACE);
+    assert!(warm.starts_with(dir.path().join("warm")));
+
+    let cold = app.run_years_on(300, FACE, None, Some(&warm)).unwrap();
+    let lines: Vec<&str> = cold.lines().collect();
+    assert!(
+        lines[0].starts_with("cold start from the fixed initial state: no warm state at "),
+        "{cold}"
+    );
+    assert!(lines[1].starts_with("stable at year "), "{cold}");
+    assert_eq!(
+        lines[2],
+        format!("saved the warm state to {}", warm.display())
+    );
+    let cold_end = snapshot(&app);
+    let saved = isotherm_store::load_warm_state(&warm).unwrap().unwrap();
+    assert_eq!(saved, cold_end);
+
+    let mut app = open(&path);
+    let text = app.run_years_on(300, FACE, None, Some(&warm)).unwrap();
+    assert!(
+        text.starts_with(&format!("warm start from {}\n", warm.display())),
+        "{text}"
+    );
+    let warm_end = snapshot(&app);
+    let years = |s: &RunState| s.step / u64::from(STEPS_PER_YEAR);
+    assert_eq!(warm_end.years.len() as u64, years(&warm_end));
+    assert!(years(&warm_end) < years(&cold_end), "{text}\n{cold}");
+    assert_eq!(warm_end.end, Some(isotherm_sim::RunEnd::Stable));
+}
+
+#[test]
+fn a_warm_start_from_the_state_of_another_grid_starts_cold() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = world_file(dir.path());
+    let mut app = open(&path);
+    let warm = dir.path().join("warm.run");
+    app.run_years_on(1, FACE, None, Some(&warm)).unwrap();
+    let text = app.run_years_on(1, 2 * FACE, None, Some(&warm)).unwrap();
+    let first = text.lines().next().unwrap();
+    assert!(
+        first.starts_with("cold start from the fixed initial state: ")
+            && first.ends_with("is of another grid"),
+        "{text}"
+    );
+    assert!(text.ends_with(", not stable"), "{text}");
+}

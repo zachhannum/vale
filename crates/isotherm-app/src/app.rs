@@ -664,25 +664,47 @@ impl IsothermApp {
     /// waits for it, saves it to the world file, and gives the yearly means
     /// as a line of text. The run stops early when it is stable.
     pub fn run_years(&mut self, years: u64, face_size: usize) -> Result<String, String> {
-        self.run_years_on(years, face_size, None)
+        self.run_years_on(years, face_size, None, None)
     }
 
     /// [`IsothermApp::run_years`] with the steps on `gpu`, if it is given.
+    /// With the warm file `warm`, the run starts from its state, or from
+    /// the fixed initial state if it has no usable state, and a run that
+    /// does not fail writes its last state to it. The text then starts
+    /// with a line on the start and ends with a line on the save.
     pub fn run_years_on(
         &mut self,
         years: u64,
         face_size: usize,
         gpu: Option<&isotherm_gpu::Gpu>,
+        warm: Option<&Path>,
     ) -> Result<String, String> {
         self.quality = face_size;
         let key = self.doc.settings_key(face_size);
-        let sim = Simulation::new(&self.doc.world, face_size, key, false, gpu);
+        let world = &self.doc.world;
+        let cold = || Simulation::new(world, face_size, key, false, gpu);
+        let (sim, start) = match warm {
+            None => (cold(), None),
+            Some(path) => match crate::warm::load(path, face_size, key)
+                .and_then(|state| Simulation::restore(world, state, false, gpu))
+            {
+                Ok(sim) => (sim, Some(format!("warm start from {}", path.display()))),
+                Err(why) => (
+                    cold(),
+                    Some(format!("cold start from the fixed initial state: {why}")),
+                ),
+            },
+        };
         if gpu.is_some() && !sim.on_gpu() {
             return Err("The model could not start on the GPU.".to_owned());
         }
         let mut sim = sim;
         sim.run_steps(years * u64::from(isotherm_sim::STEPS_PER_YEAR));
         let (phase, year) = (sim.phase(), sim.year());
+        let warm_state = match warm {
+            Some(path) if phase != Phase::Failed => Some((path, sim.snapshot()?)),
+            _ => None,
+        };
         self.run.borrow_mut().sim = Some(sim);
         self.take_maps();
         self.save_run()?;
@@ -695,9 +717,23 @@ impl IsothermApp {
             Phase::Stable => format!("stable at year {year}"),
             _ => format!("year {year}"),
         };
-        Ok(format!(
-            "{head}: global mean {mean:.1} °C, equator minus pole {diff:.1} °C"
-        ))
+        let mut text = format!("{head}: global mean {mean:.1} °C, equator minus pole {diff:.1} °C");
+        if let Some(start) = start {
+            text = format!("{start}\n{text}");
+        }
+        if let Some((path, state)) = warm_state {
+            crate::warm::save(path, &state)?;
+            let stable = if phase == Phase::Stable {
+                ""
+            } else {
+                ", not stable"
+            };
+            text.push_str(&format!(
+                "\nsaved the warm state to {}{stable}",
+                path.display()
+            ));
+        }
+        Ok(text)
     }
 
     /// The checks of the last run against observations, as a report, and
