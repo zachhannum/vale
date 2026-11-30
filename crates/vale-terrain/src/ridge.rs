@@ -589,6 +589,18 @@ impl RidgePlan {
         self.group_shift(self.group(sg, k)) + self.ridge.offset * (1.0 - GROUP_SHIFT) * own
     }
 
+    /// The overlap of the two crests at boundary `j` on each side of its
+    /// trace. At an offset with no transform fault, the crests overlap by a
+    /// part of the offset. At a transform fault, they do not overlap.
+    fn overlap(&self, sg: &Segmenting, j: i32) -> f64 {
+        if self.transform(sg, j) {
+            return 0.0;
+        }
+        let gap = |a: i32| self.boundary(sg, a) - self.boundary(sg, a - 1);
+        let step = (self.shift(sg, j) - self.shift(sg, j - 1)).abs();
+        (OVERLAP_STEP * step).min(OVERLAP_GAP * gap(j).min(gap(j + 1)))
+    }
+
     /// The shift of group `c` as a part of its largest shift, from -1 to 1.
     fn group_part(&self, c: i32) -> f64 {
         match self.guides.of_group(c) {
@@ -1457,19 +1469,13 @@ impl RidgePlan {
         let (mut rise, mut hills, mut deep, mut above) = (0.0, 0.0, 0.0, 0.0);
         let mut ridges = 0.0;
         let mut lower: Option<(f64, f64, f64)> = None;
-        let gap = |a: i32| self.boundary(&sg, a) - self.boundary(&sg, a - 1);
         for j in i - 1 - wide - extra..=i + 2 + wide + extra {
             let turn = seeded.unwrap_or_else(|| guides.turn(self.boundary(&sg, j), across));
             let trace = self.trace(&sg, j, across, turn);
             let (before, after) = (self.shift(&sg, j - 1), self.shift(&sg, j));
             let transform = self.transform(&sg, j);
-            // At an offset with no transform fault, the two crests overlap,
-            // and the blend is as wide as the overlap.
-            let overlap = if transform {
-                0.0
-            } else {
-                (OVERLAP_STEP * (after - before).abs()).min(OVERLAP_GAP * gap(j).min(gap(j + 1)))
-            };
+            // The blend is as wide as the overlap of the crests.
+            let overlap = self.overlap(&sg, j);
             // The distance from the trace, square to it.
             let off = (u - trace.u) / trace.slope.hypot(1.0);
             // The blend is along the line. The slope of an old trace has
@@ -3662,6 +3668,67 @@ mod tests {
     }
 
     #[test]
+    fn the_crests_overlap_at_an_offset_with_no_transform_fault() {
+        let plan = rough(full(), FINE);
+        let sg = plan.segmenting();
+        let (mut offsets, mut overlaps) = (0, 0);
+        for j in 0..100 {
+            let overlap = plan.overlap(&sg, j);
+            if plan.transform(&sg, j) {
+                assert_eq!(overlap, 0.0);
+                continue;
+            }
+            offsets += 1;
+            let gap = plan.boundary(&sg, j + 1) - plan.boundary(&sg, j - 1);
+            assert!(overlap < 0.25 * gap, "{j}");
+            overlaps += usize::from(overlap > 4.0 * plan.step());
+            // The level is the same with a search that starts from more
+            // boundaries, so the search covers the overlap.
+            let u = plan.boundary(&sg, j) + 0.9 * overlap;
+            let across = 0.5 * (plan.shift(&sg, j) + plan.shift(&sg, j - 1));
+            let noise = calm();
+            assert_eq!(
+                plan.level_in(START, at(u, across), noise, 0),
+                plan.level_in(START, at(u, across), noise, 3),
+            );
+        }
+        assert!(3 * overlaps > offsets, "{overlaps} of {offsets}");
+    }
+
+    #[test]
+    fn fracture_zones_change_along_their_length_and_some_fade_out() {
+        let plan = rough(full(), FINE);
+        let (mut faded, mut count) = (0, 0);
+        for j in 0..200 {
+            let at = |age: f64, vary: V3| plan.fracture(j, 60.0, true, age, vary);
+            // The fracture field changes the depth and the width.
+            let (calm, deep) = (at(2.0, [0.0; 3]), at(2.0, [0.0, 1.0, 1.0]));
+            assert!(
+                deep.depth > 1.3 * calm.depth,
+                "{j} {} {}",
+                deep.depth,
+                calm.depth
+            );
+            assert!(
+                deep.half > calm.half || calm.half == TROUGH_KM_RANGE[1],
+                "{j}"
+            );
+            // A fracture zone that fades has no trough on old floor, and the
+            // field moves the age where it fades.
+            count += 1;
+            if at(60.0, [0.0; 3]).depth == 0.0 {
+                faded += 1;
+                assert!(at(1.0, [0.0; 3]).depth > 0.0);
+                let ages = (0..240).map(|i| f64::from(i) * 0.25);
+                let gone = |vary: f64| ages.clone().find(|a| at(*a, [vary, 0.0, 0.0]).depth == 0.0);
+                assert!(gone(1.0) > gone(-1.0), "{j}");
+            }
+        }
+        let share = faded as f64 / count as f64;
+        assert!((share - FADE_SHARE).abs() < 0.1, "{share}");
+    }
+
+    #[test]
     fn a_fracture_zone_is_deeper_near_the_transform_fault_and_patchy_when_old() {
         let plan = shape(spec(), FINE);
         let v = plan.ridge.spread * plan.ridge.world_km;
@@ -4171,6 +4238,48 @@ mod tests {
         };
         assert!(laid(7) == laid(7));
         assert!(laid(7) != laid(8));
+    }
+
+    #[test]
+    fn two_seeds_look_different_from_a_distance() {
+        let dirs = path(&[(-10.0, -5.0), (10.0, 5.0)], 0.025);
+        let n = 128;
+        let laid = |seed: u32| {
+            let mut map = ground(n);
+            lay(&mut map, Ridge { seed, ..full() }, &dirs);
+            levels(&map)
+        };
+        // The means of blocks of 4 by 4 texels, about 300 km on a side.
+        let blocks = |levels: &[u16]| {
+            let b = 4;
+            let mut means = Vec::new();
+            for face in 0..FACES {
+                for by in 0..n / b {
+                    for bx in 0..n / b {
+                        let mut sum = 0.0;
+                        for y in by * b..(by + 1) * b {
+                            for x in bx * b..(bx + 1) * b {
+                                sum += f64::from(levels[(face * n + y) * n + x]);
+                            }
+                        }
+                        means.push(sum / (b * b) as f64);
+                    }
+                }
+            }
+            means
+        };
+        let (a, b) = (blocks(&laid(7)), blocks(&laid(8)));
+        let start = blocks(&levels(&ground(n)));
+        let mut changed = 0;
+        let mut differ = 0;
+        for i in 0..a.len() {
+            if (a[i] - start[i]).abs() > 100.0 || (b[i] - start[i]).abs() > 100.0 {
+                changed += 1;
+                differ += usize::from((a[i] - b[i]).abs() > 100.0);
+            }
+        }
+        assert!(changed > 20, "{changed}");
+        assert!(4 * differ > changed, "{differ} of {changed}");
     }
 
     #[test]
