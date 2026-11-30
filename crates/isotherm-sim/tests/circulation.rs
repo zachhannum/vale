@@ -97,7 +97,6 @@ fn the_earth_has_trade_winds() {
 }
 
 #[test]
-#[ignore = "closure"]
 fn the_earth_has_westerlies() {
     let run = earth();
     for lat in [(35.0, 50.0), (-50.0, -35.0)] {
@@ -144,7 +143,6 @@ fn the_earth_has_a_monsoon_from_the_contrast_of_land_and_sea() {
 }
 
 #[test]
-#[ignore = "closure"]
 fn the_gyres_have_strong_currents_at_the_western_edge() {
     let run = earth();
     // The northward transport of the gyres, from the streamfunction.
@@ -221,7 +219,6 @@ fn the_gyres_have_strong_currents_at_the_western_edge() {
 }
 
 #[test]
-#[ignore = "closure"]
 fn the_currents_warm_the_western_edges_of_the_basins_in_the_middle_latitudes() {
     let lat = (25.0, 40.0);
     let basins = [
