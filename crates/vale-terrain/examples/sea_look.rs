@@ -1,0 +1,539 @@
+//! Paints a sea floor brush mode at the scale of the app and saves it next
+//! to a GEBCO region at the same cell size, for a comparison by eye.
+//!
+//! ```sh
+//! cargo run --release -p vale-terrain --example sea_look -- MODE [SEED]
+//! ```
+//!
+//! MODE is `abyssal`, `seamounts`, `ridge`, `plateau`, `scarp`, `trench`,
+//! `hotspot`, `margin`, or `all`. SEED is 0 if it is not given. The picture
+//! is `target/sea-look/MODE-SEED.png`, with the painted floor on the left.
+//! The GEBCO regions go to `target/gebco/look`, and `curl` fetches each
+//! region that is not there yet.
+//!
+//! The scale of the app is a world radius of 6,371 km and a face of 8,192
+//! texels. Each mode has the default settings of the app, with a hardness of
+//! 0.3 and a flow of 1. The Margin mode paints along the outer edge of a
+//! shelf, and the Trench mode has its arc on.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use vale_terrain::math::{V3, add, angle, cross, lonlat_to_dir, normalize, scale};
+use vale_terrain::{
+    AbyssalHills, AbyssalStroke, CHANNEL_WIDTH_KM, ChannelShape, Elevation, Erosion,
+    FLOODPLAIN_KM, FarSide, HOTSPOT_HEIGHT_M, HOTSPOT_RADIUS_KM, HOTSPOT_SPEED_MM, Heightmap,
+    Hotspot, HotspotLine, LINE_SPACING, Limits, MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, Margin,
+    MarginStroke, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, Patch, Plateau, PlateauStroke, Rain, Ridge,
+    RidgeLine, SCARP_DROP_M, SCARP_WIDTH_KM, Scarp, ScarpStroke, SeamountStroke, Seamounts,
+    Trench, TrenchLine, TrenchMargin, TrenchSide, Window, WindowHeights, erode_hotspot,
+    erode_margin, erode_trench, hotspot_window, margin_window, trench_window,
+};
+
+/// The radius of the world, in kilometers.
+const KM: f64 = 6371.0;
+/// The face size of the heightmap, in texels.
+const FACE: usize = 8192;
+/// The cell of each picture, in meters: the GEBCO grid at a stride of 3.
+const CELL_M: f64 = 1390.0;
+/// The side of each picture, in cells.
+const SIZE: usize = 512;
+const HARDNESS: f64 = 0.3;
+const FLOW: f64 = 1.0;
+/// The erosion setting of the app.
+const EROSION: f64 = 0.5;
+/// The spacing of the stamps of the stamp modes, as a part of the radius.
+const STAMP_SPACING: f64 = 0.12;
+/// The brush radius of the stamp modes, in kilometers.
+const BRUSH_KM: f64 = 150.0;
+
+/// A GEBCO region: the name, and the center as a longitude and a latitude.
+struct Region(&'static str, f64, f64);
+
+const MODES: [(&str, Region); 8] = [
+    ("abyssal", Region("epr", -105.35, 11.6)),
+    ("seamounts", Region("epr", -105.35, 11.6)),
+    ("ridge", Region("mar", -45.0, 26.5)),
+    ("plateau", Region("manihiki", -161.0, -11.0)),
+    ("scarp", Region("manihiki", -161.0, -11.0)),
+    ("trench", Region("aleutian", -172.0, 51.0)),
+    ("hotspot", Region("hawaii", -157.3, 20.6)),
+    ("margin", Region("useast", -72.4, 38.3)),
+];
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let usage = "usage: sea_look MODE [SEED]";
+    let mode = args.first().expect(usage).as_str();
+    let seed: u32 = args.get(1).map_or(0, |s| s.parse().expect(usage));
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    let modes: Vec<_> = MODES
+        .iter()
+        .filter(|(name, _)| mode == "all" || *name == mode)
+        .collect();
+    if modes.is_empty() {
+        eprintln!("unknown mode: {mode}");
+        std::process::exit(2);
+    }
+    for (name, region) in modes {
+        let gebco = draw(&gebco(&root.join("gebco/look"), region), CELL_M);
+        let t = std::time::Instant::now();
+        let map = paint(name, seed);
+        let patch = Patch::from_heightmap(&map, lonlat_to_dir(0.0, 0.0), KM, SIZE, CELL_M);
+        let painted = draw(&patch.heights, CELL_M);
+        let gap = 12;
+        let mut out = image::RgbImage::from_pixel(
+            2 * SIZE as u32 + gap,
+            SIZE as u32,
+            image::Rgb([255, 255, 255]),
+        );
+        image::imageops::replace(&mut out, &painted, 0, 0);
+        image::imageops::replace(&mut out, &gebco, i64::from(SIZE as u32 + gap), 0);
+        let dir = root.join("sea-look");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{name}-{seed}.png"));
+        out.save(&path).unwrap();
+        eprintln!("{} in {:.0} s", path.display(), t.elapsed().as_secs_f64());
+    }
+}
+
+/// Draws a grid with row 0 at the south, with tints from -6,000 m to 0 m,
+/// land in tan, and a hillshade from the northwest with a vertical
+/// exaggeration of 2.
+fn draw(heights: &[f32], cell_m: f64) -> image::RgbImage {
+    let n = SIZE;
+    let at = |x: usize, y: usize| f64::from(heights[y.min(n - 1) * n + x.min(n - 1)]);
+    let mut image = image::RgbImage::new(n as u32, n as u32);
+    for y in 0..n {
+        for x in 0..n {
+            let z = at(x, y);
+            let dx = (at(x + 1, y) - at(x.saturating_sub(1), y)) / cell_m;
+            let dy = (at(x, y + 1) - at(x, y.saturating_sub(1))) / cell_m;
+            let shade = ((dx - dy) * 0.707 + 1.0) / (1.0 + dx * dx + dy * dy).sqrt() * 0.707;
+            let t = ((z + 6000.0) / 6000.0).clamp(0.0, 1.0);
+            let tint = if z > 0.0 {
+                [150.0, 140.0, 110.0]
+            } else {
+                [30.0 + 140.0 * t, 60.0 + 140.0 * t, 130.0 + 100.0 * t]
+            };
+            let k = (0.35 + 0.9 * shade).clamp(0.0, 1.3);
+            let p = tint.map(|c| (c * k).clamp(0.0, 255.0) as u8);
+            image.put_pixel(x as u32, (n - 1 - y) as u32, image::Rgb(p));
+        }
+    }
+    image
+}
+
+/// The middle `SIZE` by `SIZE` cells of the GEBCO grid of a region, with
+/// square cells and row 0 at the south. Fetches the grid if it is not in
+/// `dir`.
+fn gebco(dir: &Path, Region(name, lon, lat): &Region) -> Vec<f32> {
+    let path = dir.join(format!("{name}.asc"));
+    if !path.exists() {
+        fetch(&path, *lon, *lat);
+    }
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut lines = text.lines();
+    let mut head = std::collections::HashMap::new();
+    for _ in 0..6 {
+        let mut it = lines.next().unwrap().split_whitespace();
+        let key = it.next().unwrap().to_string();
+        head.insert(key, it.next().unwrap().parse::<f64>().unwrap());
+    }
+    let (nc, nr) = (head["ncols"] as usize, head["nrows"] as usize);
+    let rows: Vec<Vec<f32>> = lines
+        .map(|l| l.split_whitespace().map(|v| v.parse().unwrap()).collect())
+        .collect();
+    let k = lat.to_radians().cos();
+    let (j0, i0) = ((nr - SIZE) / 2, (nc as f64 * k - SIZE as f64) as usize / 2);
+    let mut heights = Vec::with_capacity(SIZE * SIZE);
+    for j in 0..SIZE {
+        // The rows of the file run from north to south.
+        let row = &rows[nr - 1 - (j0 + j)];
+        for i in 0..SIZE {
+            heights.push(row[(((i0 + i) as f64 / k) as usize).min(nc - 1)]);
+        }
+    }
+    heights
+}
+
+/// Fetches the GEBCO 2020 grid around a center at a stride of 3, so the
+/// cells are 0.0125 degrees, to `path`.
+fn fetch(path: &PathBuf, lon: f64, lat: f64) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let half = 4.25;
+    let half_lon = half / lat.to_radians().cos();
+    let url = format!(
+        "https://coastwatch.pfeg.noaa.gov/erddap/griddap/GEBCO_2020.esriAscii?\
+         elevation%5B({:.3}):3:({:.3})%5D%5B({:.3}):3:({:.3})%5D",
+        lat - half,
+        lat + half,
+        lon - half_lon,
+        lon + half_lon
+    );
+    eprintln!("fetching {url}");
+    let status = Command::new("curl")
+        .args(["-sSf", "-m", "600", "-o"])
+        .arg(path)
+        .arg(&url)
+        .status()
+        .expect("curl");
+    assert!(status.success(), "the fetch failed");
+}
+
+fn paint(mode: &str, seed: u32) -> Heightmap {
+    let s = Strokes { seed };
+    match mode {
+        "abyssal" => s.abyssal(),
+        "seamounts" => s.seamounts(),
+        "ridge" => s.ridge(),
+        "plateau" => s.plateau(),
+        "scarp" => s.scarp(),
+        "trench" => s.trench(),
+        "hotspot" => s.hotspot(),
+        "margin" => s.margin(),
+        _ => unreachable!(),
+    }
+}
+
+fn elev() -> Elevation {
+    Elevation::default()
+}
+
+fn flat(m: f64) -> Heightmap {
+    Heightmap::new(FACE, elev().level(m))
+}
+
+/// The place `east` and `north` kilometers from the middle of the picture.
+fn at(east: f64, north: f64) -> V3 {
+    let c = lonlat_to_dir(0.0, 0.0);
+    let e = normalize(cross([0.0, 0.0, 1.0], c));
+    let n = cross(c, e);
+    normalize(add(c, add(scale(e, east / KM), scale(n, north / KM))))
+}
+
+/// Points along the polyline through the places in kilometers, `spacing`
+/// radians apart, as the pen samples become stamps.
+fn path(points: &[(f64, f64)], spacing: f64) -> Vec<V3> {
+    let dirs: Vec<V3> = points.iter().map(|&(e, n)| at(e, n)).collect();
+    let mut out = vec![dirs[0]];
+    let mut carry = 0.0;
+    for w in dirs.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let len = angle(a, b);
+        let tangent = cross(normalize(cross(a, b)), a);
+        let mut s = spacing - carry;
+        while s <= len {
+            out.push(add(scale(a, s.cos()), scale(tangent, s.sin())));
+            s += spacing;
+        }
+        carry = len - (s - spacing);
+    }
+    out
+}
+
+/// Back-and-forth passes north and south, `step` km apart, from `-reach`
+/// to `reach` km on both axes.
+fn passes(reach: f64, step: f64) -> Vec<(f64, f64)> {
+    let mut points = Vec::new();
+    let mut x = -reach;
+    let mut up = true;
+    while x <= reach + 1e-9 {
+        let (a, b) = if up { (-reach, reach) } else { (reach, -reach) };
+        points.push((x, a));
+        points.push((x, b));
+        up = !up;
+        x += step;
+    }
+    points
+}
+
+/// The erosion that the app sets up for a margin, a hotspot track, or the
+/// arc of a trench, at the default branching.
+fn erosion(map: &Heightmap, window: Window, seed: u32) -> Erosion {
+    let mut erosion = Erosion::window_alone(&WindowHeights::new(map, window));
+    erosion.set_limits(Limits::default());
+    erosion.set_rain(Rain::default());
+    erosion.set_channel(ChannelShape::new(CHANNEL_WIDTH_KM, FLOODPLAIN_KM, KM));
+    erosion.set_branching(seed, 0.5);
+    erosion
+}
+
+/// The strokes of the modes, with the seed of the strokes.
+struct Strokes {
+    seed: u32,
+}
+
+impl Strokes {
+    fn abyssal(&self) -> Heightmap {
+        let mut map = flat(-4000.0);
+        let spec = AbyssalHills {
+            rate: 60.0,
+            hills: 1.0,
+            fit: true,
+            scale: 1.0,
+            length: 1.0,
+            warp: 0.0,
+            world_km: KM,
+            seed: self.seed,
+            limits: Limits::default(),
+        };
+        let r = BRUSH_KM / KM;
+        let mut stroke = AbyssalStroke::new(spec, FACE, elev());
+        let plans: Vec<_> = path(&passes(400.0, 160.0), r * STAMP_SPACING)
+            .into_iter()
+            .map(|c| stroke.stamp(c, r, HARDNESS, FLOW))
+            .filter(|p| !p.is_empty())
+            .collect();
+        map.begin_stroke();
+        for plan in &plans {
+            map.abyssal(plan);
+        }
+        map.end_stroke();
+        map
+    }
+
+    fn seamounts(&self) -> Heightmap {
+        let mut map = flat(-4500.0);
+        let spec = Seamounts {
+            density: 50.0,
+            height_m: 400.0,
+            age_myr: 60.0,
+            world_km: KM,
+            seed: self.seed,
+            limits: Limits::default(),
+        };
+        let r = BRUSH_KM / KM;
+        let mut stroke = SeamountStroke::new(spec, FACE);
+        let plans: Vec<_> = path(&passes(400.0, 160.0), r * STAMP_SPACING)
+            .into_iter()
+            .map(|c| stroke.stamp(&map, c, r, HARDNESS, FLOW))
+            .filter(|p| !p.is_empty())
+            .collect();
+        map.begin_stroke();
+        for plan in &plans {
+            map.seamounts(plan);
+        }
+        map.end_stroke();
+        map
+    }
+
+    /// A stroke north through the middle, at the largest radius.
+    fn ridge(&self) -> Heightmap {
+        let mut map = flat(-4500.0);
+        let radius = MAX_RIDGE_RADIUS;
+        let spec = Ridge {
+            radius,
+            crest: elev().level(-1500.0),
+            segment: 400.0 / KM,
+            offset: 100.0 / KM,
+            spread: 0.5 * 25.0 / KM,
+            magma: 0.0,
+            world_km: KM,
+            seed: self.seed,
+            limits: Limits::default(),
+            hills: 1.0,
+            fit: true,
+            scale: 1.0,
+            length: 1.0,
+            warp: 0.0,
+        };
+        let mut line = RidgeLine::new(spec, FACE, elev());
+        for p in path(&[(0.0, -1500.0), (0.0, 1500.0)], LINE_SPACING * radius) {
+            line.push(p, FLOW);
+        }
+        map.begin_stroke();
+        let mut from = 0;
+        while from < line.len() {
+            let plan = line.plan(from);
+            map.ridge(&plan);
+            from = plan.end;
+        }
+        map.end_stroke();
+        map
+    }
+
+    /// A short scribble that fills an area of about 300 km.
+    fn plateau(&self) -> Heightmap {
+        let mut map = flat(-5000.0);
+        let spec = Plateau {
+            height_m: PLATEAU_HEIGHT_M,
+            age_myr: PLATEAU_AGE_MYR,
+            world_km: KM,
+            seed: self.seed,
+            limits: Limits::default(),
+        };
+        let r = BRUSH_KM / KM;
+        let scribble = [
+            (-50.0, -50.0),
+            (50.0, -50.0),
+            (-50.0, 0.0),
+            (50.0, 0.0),
+            (-50.0, 50.0),
+            (50.0, 50.0),
+        ];
+        let mut stroke = PlateauStroke::new(spec, FACE);
+        let plans: Vec<_> = path(&scribble, r * STAMP_SPACING)
+            .into_iter()
+            .map(|c| stroke.stamp(&map, c, r, HARDNESS, FLOW))
+            .filter(|p| !p.is_empty())
+            .collect();
+        map.begin_stroke();
+        for plan in &plans {
+            map.plateau(plan);
+        }
+        map.end_stroke();
+        map
+    }
+
+    fn scarp(&self) -> Heightmap {
+        let mut map = flat(-4000.0);
+        let spec = Scarp {
+            drop_m: SCARP_DROP_M,
+            width_km: SCARP_WIDTH_KM,
+            steps: 1,
+            scars: false,
+            world_km: KM,
+            seed: self.seed,
+            limits: Limits::default(),
+        };
+        let r = BRUSH_KM / KM;
+        let mut stroke = ScarpStroke::new(spec, FACE, elev());
+        let plans: Vec<_> = path(&[(0.0, -450.0), (0.0, 450.0)], r * STAMP_SPACING)
+            .into_iter()
+            .map(|c| stroke.stamp(&map, c, r, HARDNESS, FLOW))
+            .filter(|p| !p.is_empty())
+            .collect();
+        map.begin_stroke();
+        for plan in &plans {
+            map.scarp(plan);
+        }
+        map.end_stroke();
+        map
+    }
+
+    /// A stroke north through the middle at the largest radius, with the
+    /// arc and the erosion of the arc.
+    fn trench(&self) -> Heightmap {
+        let mut map = flat(-5000.0);
+        let radius = MAX_TRENCH_RADIUS;
+        let spec = Trench {
+            radius,
+            depth_m: 2000.0,
+            age_myr: 100.0,
+            side: TrenchSide::Left,
+            margin: TrenchMargin::Accretionary,
+            arc: true,
+            dip_deg: 30.0,
+            back_arc: false,
+            far_side: FarSide::RemnantArc,
+            world_km: KM,
+            seed: self.seed,
+            limits: Limits::default(),
+        };
+        let mut line = TrenchLine::new(spec, FACE, elev());
+        for p in path(&[(0.0, -800.0), (0.0, 800.0)], LINE_SPACING * radius) {
+            line.push(p, FLOW);
+        }
+        let mut erosion = erosion(&map, trench_window(&line, FACE), self.seed);
+        let step = erode_trench(&mut erosion, &line, EROSION);
+        map.begin_stroke();
+        let mut from = 0;
+        while from < line.len() {
+            let plan = line.plan(from);
+            map.trench(&plan);
+            from = plan.end;
+        }
+        map.erode(&step);
+        map.end_stroke();
+        map
+    }
+
+    fn hotspot(&self) -> Heightmap {
+        let mut map = flat(-5000.0);
+        let radius = HOTSPOT_RADIUS_KM / KM;
+        let spec = Hotspot {
+            radius,
+            height_m: HOTSPOT_HEIGHT_M,
+            speed_mm: HOTSPOT_SPEED_MM,
+            reefs: false,
+            age_myr: 90.0,
+            world_km: KM,
+            seed: self.seed,
+            limits: Limits::default(),
+        };
+        let mut line = HotspotLine::new(spec, FACE);
+        for p in path(&[(-600.0, 150.0), (250.0, -100.0)], LINE_SPACING * radius) {
+            line.push(p, FLOW);
+        }
+        // The heightmap holds the ground from before the stroke.
+        line.finish(&map);
+        let mut erosion = erosion(&map, hotspot_window(&line, FACE), self.seed);
+        let step = erode_hotspot(&mut erosion, &line, EROSION);
+        map.begin_stroke();
+        let mut from = 0;
+        while from < line.len() {
+            let plan = line.plan(from);
+            map.hotspot(&plan);
+            from = plan.end;
+        }
+        map.erode(&step);
+        map.end_stroke();
+        map
+    }
+
+    /// Land in the west third of the picture, a shelf at 100 m for 150 km
+    /// east of the coast, and deep sea beyond it. The stroke runs north
+    /// along the outer edge of the shelf.
+    fn margin(&self) -> Heightmap {
+        const COAST_KM: f64 = -356.0 + 712.0 / 3.0;
+        const SHELF_KM: f64 = 150.0;
+        let mut map = flat(-4500.0);
+        let land = elev().level(200.0);
+        let shelf = elev().level(-100.0);
+        let lon_of = |km: f64| (km / KM).to_degrees();
+        let corners = [
+            map.texel_of(lonlat_to_dir(-12.0, -12.0)),
+            map.texel_of(lonlat_to_dir(12.0, 12.0)),
+            map.texel_of(lonlat_to_dir(-12.0, 12.0)),
+            map.texel_of(lonlat_to_dir(12.0, -12.0)),
+        ];
+        assert!(corners.iter().all(|c| c.0 == 0));
+        let x = corners.map(|c| c.1);
+        let y = corners.map(|c| c.2);
+        for ty in *y.iter().min().unwrap()..=*y.iter().max().unwrap() {
+            for tx in *x.iter().min().unwrap()..=*x.iter().max().unwrap() {
+                let d = map.texel_dir(0, tx, ty);
+                let lon = d[1].atan2(d[0]).to_degrees();
+                if lon < lon_of(COAST_KM) {
+                    map.set(0, tx, ty, land);
+                } else if lon < lon_of(COAST_KM + SHELF_KM) {
+                    map.set(0, tx, ty, shelf);
+                }
+            }
+        }
+        let spec = Margin {
+            shelf_m: -130.0,
+            world_km: KM,
+            seed: self.seed,
+            limits: Limits::default(),
+        };
+        let r = BRUSH_KM / KM;
+        let line_x = COAST_KM + SHELF_KM;
+        let mut stroke = MarginStroke::new(spec, FACE);
+        let plans: Vec<_> = path(&[(line_x, -450.0), (line_x, 450.0)], r * STAMP_SPACING)
+            .into_iter()
+            .map(|c| stroke.stamp(&map, c, r, HARDNESS, FLOW))
+            .filter(|p| !p.is_empty())
+            .collect();
+        let mut erosion = erosion(&map, margin_window(&plans, FACE), self.seed);
+        let step = erode_margin(&mut erosion, &plans, EROSION);
+        map.begin_stroke();
+        for plan in &plans {
+            map.margin(plan);
+        }
+        map.erode(&step);
+        map.end_stroke();
+        map
+    }
+}
