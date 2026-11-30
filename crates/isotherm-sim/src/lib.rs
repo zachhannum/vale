@@ -7,6 +7,7 @@ pub mod derived;
 pub mod fine;
 pub mod grid;
 pub mod gyre;
+pub mod humidity;
 pub mod ledger;
 pub mod memory;
 pub mod model;
@@ -30,6 +31,7 @@ pub use ops::Ops;
 pub use progress::{RunEnd, YearSummary, is_stable, result_fields, settings_key};
 pub use setup::{Setup, State};
 pub use stepper::Stepper;
+pub use water::WaterState;
 
 /// The steps of each model year. The step count does not depend on the
 /// planet, so a year of any length takes the same work.

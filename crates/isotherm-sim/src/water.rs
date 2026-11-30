@@ -99,6 +99,15 @@ pub fn evaporation_rate(p: &Params, wind: f64, wetness: f64, factor: f64) -> f64
     p.exchange * factor * speed * wetness / p.humidity_depth_m
 }
 
+/// `a` of the evaporation of the ground of a land cell, in 1/s: the latent
+/// heat flux of the ground in the energy balance, `E = (k_g / c_p) w_g β
+/// (q_s(T_g) − q)`, with the humidity `q` of the air, over the column
+/// `column`, in kg/m². `factor` is the evaporation factor of the humidity
+/// setting.
+pub fn ground_evaporation_rate(p: &Params, wetness: f64, factor: f64, column: f64) -> f64 {
+    p.ground_exchange / p.cp * p.ground_wetness * wetness * factor / column
+}
+
 /// The humidity of a column after a step, with the evaporation implicit:
 /// `q' = (q + Δt a q_s − Δt P / C) / (1 + Δt a)`, with `C = ρ_a H_q` the
 /// column. Returns `q'` and the evaporation `E`, in kg/(m² s), which is

@@ -620,7 +620,7 @@ fn zonal_at(zonal: &[f64; BINS], lat: f64) -> f64 {
 
 /// The temperature and the wind of the sums of `means`, if they hold a
 /// whole month.
-fn partial_month(means: &Means) -> Option<[Vec<f64>; 3]> {
+pub(crate) fn partial_month(means: &Means) -> Option<[Vec<f64>; 3]> {
     let p = means.partial();
     if p.count != STEPS_PER_MONTH {
         return None;
@@ -645,7 +645,7 @@ fn partial_month(means: &Means) -> Option<[Vec<f64>; 3]> {
 }
 
 /// The temperature and the wind of the last month that ended in `means`.
-fn last_month(means: &Means) -> Option<[Vec<f64>; 3]> {
+pub(crate) fn last_month(means: &Means) -> Option<[Vec<f64>; 3]> {
     if let Some(month) = partial_month(means) {
         return Some(month);
     }

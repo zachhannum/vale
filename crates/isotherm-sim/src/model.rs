@@ -10,6 +10,7 @@ use isotherm_world::{Atmosphere, World};
 
 use crate::circulation::{Circulation, east_north};
 use crate::grid::{Grid, dot};
+use crate::humidity::Humidity;
 use crate::ledger::Ledger;
 use crate::ocean::{Ocean, Water};
 use crate::progress::{RunEnd, YearSummary};
@@ -17,6 +18,7 @@ pub use crate::setup::land_cells;
 use crate::setup::{Setup, State};
 use crate::solver::Solver;
 use crate::sun::insolation;
+use crate::water::{self, DAY_S, WaterState};
 use crate::{STEPS_PER_MONTH, STEPS_PER_YEAR};
 
 /// The Stefan–Boltzmann constant, in W/(m² K⁴).
@@ -24,7 +26,7 @@ pub const SIGMA: f64 = 5.670_374e-8;
 
 /// The version of the state of a run. A saved run of another version does
 /// not open.
-pub const MODEL_VERSION: u32 = 8;
+pub const MODEL_VERSION: u32 = 9;
 
 /// The free constants of the model, with the values of the Earth preset.
 #[derive(Clone, Debug, PartialEq)]
@@ -144,6 +146,9 @@ pub struct Params {
     /// The depth of the column of humid air, `H_q`, in m. The column holds
     /// `ρ_a H_q q` of water.
     pub humidity_depth_m: f64,
+    /// The depth of the air that carries the humidity with the surface
+    /// wind, `H_t`, in m. The flux of water is `ρ_a H_t q u`.
+    pub transport_depth_m: f64,
     /// The bulk transfer coefficient of water vapor, `C_E`.
     pub exchange: f64,
     /// The speed of the gusts about the mean wind, in m/s.
@@ -217,7 +222,7 @@ impl Params {
             albedo_land: [0.10, 0.30],
             albedo_snow: [0.96, 0.68],
             albedo_ice: [0.73, 0.33],
-            air_reflectance: 0.253,
+            air_reflectance: 0.264,
             air_absorption: 0.25,
             gas_constant: 287.053,
             standard_temperature_k: 288.15,
@@ -229,7 +234,7 @@ impl Params {
             max_snow_kg: 1000.0,
             lapse_k_per_m: 6.5e-3,
             ground_exchange: 13.7,
-            ground_wetness: 0.18,
+            ground_wetness: 0.25,
             screen_weight: 0.55,
             tau0: 0.276,
             k_co2: 5.35 / 110.0,
@@ -248,28 +253,29 @@ impl Params {
             omega0: 7.292e-5,
             g0: 9.81,
             humidity_depth_m: 2000.0,
+            transport_depth_m: 820.0,
             exchange: 1.3e-3,
             gust_m_s: 5.0,
             field_capacity_kg: 150.0,
             wet_share: 0.75,
             rain_time_s: 7200.0,
-            rain_humidity: 0.85,
+            rain_humidity: 0.81,
             orographic: 1.0,
-            cloud_humidity: 0.8,
+            cloud_humidity: 0.25,
             cloud_humidity_shift: 0.1,
             cloud_speed: 0.01,
             boundary_layer_m: 1500.0,
             convective_cloud: [0.245, 0.125],
             max_convective_cloud: 0.8,
-            clear_reflectance: 0.08,
-            mean_cloud: 0.66,
-            cloud_tau: 0.39,
+            clear_reflectance: 0.107,
+            mean_cloud: 0.6,
+            cloud_tau: 0.59,
             growing_k: [271.15, 278.15],
             lai_max: 6.0,
             lai_time_s: 21.0 * 86_400.0,
             canopy_time_s: 365.0 * 86_400.0,
             light_extinction: 0.5,
-            albedo_canopy: [0.04, 0.20],
+            albedo_canopy: [0.05, 0.23],
         }
     }
 
@@ -296,7 +302,19 @@ impl Params {
     /// The albedo of a surface under the share `mass` of the air of sea
     /// level. The air reflects and absorbs in proportion to its mass.
     pub fn albedo_under(&self, surface: [f64; 2], visible: f64, mass: f64) -> f64 {
-        let r = self.air_reflectance * mass;
+        self.albedo_through(surface, visible, mass, self.air_reflectance)
+    }
+
+    /// The albedo of a surface under the share `mass` of the air of sea
+    /// level, whose full mass reflects the share `reflection` of the light.
+    pub fn albedo_through(
+        &self,
+        surface: [f64; 2],
+        visible: f64,
+        mass: f64,
+        reflection: f64,
+    ) -> f64 {
+        let r = reflection * mass;
         let t = 1.0 - r - self.air_absorption * mass;
         let band = |a: f64| r + a * t * t / (1.0 - a * r);
         visible * band(surface[0]) + (1.0 - visible) * band(surface[1])
@@ -312,7 +330,20 @@ impl Params {
     /// The share of the light that a surface absorbs under the share `mass`
     /// of the air of sea level.
     pub fn ground_share_under(&self, surface: [f64; 2], visible: f64, mass: f64) -> f64 {
-        let r = self.air_reflectance * mass;
+        self.ground_share_through(surface, visible, mass, self.air_reflectance)
+    }
+
+    /// The share of the light that a surface absorbs under the share `mass`
+    /// of the air of sea level, whose full mass reflects the share
+    /// `reflection` of the light.
+    pub fn ground_share_through(
+        &self,
+        surface: [f64; 2],
+        visible: f64,
+        mass: f64,
+        reflection: f64,
+    ) -> f64 {
+        let r = reflection * mass;
         let t = 1.0 - r - self.air_absorption * mass;
         let band = |a: f64| t * (1.0 - a) / (1.0 - a * r);
         visible * band(surface[0]) + (1.0 - visible) * band(surface[1])
@@ -410,10 +441,13 @@ pub struct RunState {
     /// The sums over the steps of the current year of the global means of
     /// the absorbed light and of the outgoing infrared, in W/m².
     pub year_energy: [f64; 2],
+    /// The water of the run. Empty grids: the run starts its water from
+    /// the start of a run.
+    pub water: WaterState,
 }
 
 impl RunState {
-    /// A copy of the state and the bookkeeping of a run.
+    /// A copy of the state and the bookkeeping of a run, with no water.
     pub fn from_parts(
         face_size: usize,
         state: &State,
@@ -434,7 +468,13 @@ impl RunState {
             end: ledger.end,
             years: ledger.years.clone(),
             year_energy: ledger.year_energy,
+            water: WaterState::default(),
         }
+    }
+
+    /// The same state with the water `water`.
+    pub fn with_water(self, water: WaterState) -> RunState {
+        RunState { water, ..self }
     }
 
     /// The state and the bookkeeping of a run on a grid of `cells` cells,
@@ -482,6 +522,7 @@ impl RunState {
             + self.snow_kg.capacity()
             + self.streamfunction.capacity())
             * 8) as u64
+            + self.water.heap_bytes()
             + self.means.heap_bytes()
             + (self.years.capacity() * size_of::<YearSummary>()) as u64
     }
@@ -491,7 +532,16 @@ impl RunState {
 pub const SNOW_BANDS: usize = 4;
 
 /// The f64 buffers of a model for each cell, other than the solver.
-pub const F64_PER_CELL: usize = 25 + 3 * SNOW_BANDS;
+pub const F64_PER_CELL: usize = 37 + 3 * SNOW_BANDS + crate::humidity::F64_PER_CELL;
+
+/// The parts of a run that a start or a restore makes.
+struct Parts {
+    state: State,
+    moisture: WaterState,
+    ledger: Ledger,
+    circulation: Circulation,
+    humidity: Humidity,
+}
 
 /// A run of the model on one world, on the CPU.
 pub struct Model {
@@ -502,6 +552,15 @@ pub struct Model {
     solver: Solver,
     ocean: Ocean,
     circulation: Circulation,
+    humidity: Humidity,
+    /// The water of each cell.
+    moisture: WaterState,
+    /// The precipitation, the snowfall, and the runoff of each cell, in
+    /// kg/(m² s) in a step and in mm/day after it, and its cloud cover.
+    precip: Vec<f64>,
+    snowfall: Vec<f64>,
+    runoff: Vec<f64>,
+    cloud: Vec<f64>,
     water: Vec<Water>,
     /// The diffusivity of each hemisphere in the last step, north first,
     /// in m²/s.
@@ -540,21 +599,37 @@ impl Model {
         let grid = Grid::new(face_size);
         let setup = Setup::new(world, &grid, params);
         let state = setup.initial_state(&grid);
+        let moisture = setup.initial_water(&state);
         let circulation = Circulation::new(&grid, &setup, &state.temperature);
-        Model::build(grid, setup, state, Ledger::new(face_size), circulation)
+        let humidity = Humidity::new(&grid, &setup, None);
+        let parts = Parts {
+            state,
+            moisture,
+            ledger: Ledger::new(face_size),
+            circulation,
+            humidity,
+        };
+        Model::build(grid, setup, parts)
     }
 
-    fn build(
-        grid: Grid,
-        setup: Setup,
-        state: State,
-        ledger: Ledger,
-        circulation: Circulation,
-    ) -> Model {
+    fn build(grid: Grid, setup: Setup, parts: Parts) -> Model {
+        let Parts {
+            state,
+            moisture,
+            ledger,
+            circulation,
+            humidity,
+        } = parts;
         let n = grid.len();
         let zeros = || vec![0.0; n];
         Model {
             circulation,
+            humidity,
+            moisture,
+            precip: zeros(),
+            snowfall: zeros(),
+            runoff: zeros(),
+            cloud: zeros(),
             out_circulation: std::array::from_fn(|_| zeros()),
             solver: Solver::new(&grid),
             ocean: Ocean::new(&grid),
@@ -674,14 +749,45 @@ impl Model {
         }
     }
 
-    /// Advances the run by one step.
-    pub fn step(&mut self) {
+    /// Sets the pressure and the wind from the surface air temperature at
+    /// the start of the step, the rates of the transport of the humidity,
+    /// and the precipitation and the cloud cover of each cell.
+    fn start_water(&mut self) {
         let n = self.grid.len();
         let s = &self.setup;
-        let st = &mut self.state;
-        let dt = s.dt;
+        for i in 0..n {
+            // The surface air at sea level, as the pattern of the pressure
+            // takes it from the means.
+            self.lap[i] = s.surface_air_k(&self.state, i) + s.lapse * s.height_m[i];
+        }
+        self.circulation.diagnose(&self.grid, s, &self.lap);
+        let wind = self.circulation.wind();
+        self.humidity.prepare(&self.grid, s, wind);
+        let p = &s.params;
+        let ps = s.atmosphere.surface_pressure_pa;
+        let divergence = self.humidity.divergence();
+        for i in 0..n {
+            let q = self.moisture.humidity[i];
+            let ta = self.state.temperature[i] - s.lapse * s.height_m[i];
+            let qs = saturation(ta, ps).0;
+            let upslope = dot(wind[i], s.slope[i]);
+            let precip = water::precipitation(p, q, qs, upslope, s.column_kg, s.air_density, s.dt);
+            let rise = upslope - p.boundary_layer_m * divergence[i];
+            self.precip[i] = precip;
+            self.cloud[i] = water::cloud_cover(p, q / qs, rise, precip);
+        }
+    }
+
+    /// Advances the run by one step.
+    #[allow(clippy::needless_range_loop)]
+    pub fn step(&mut self) {
+        let n = self.grid.len();
+        let dt = self.setup.dt;
         let t0 = self.ledger.step as f64 * dt;
-        insolation(&s.sky, &self.grid, t0, dt, &mut self.sun);
+        insolation(&self.setup.sky, &self.grid, t0, dt, &mut self.sun);
+        self.start_water();
+        let s = &self.setup;
+        let st = &mut self.state;
         let p = s.params.clone();
         let ps = s.atmosphere.surface_pressure_pa;
         let (mut absorbed, mut outgoing) = (0.0, 0.0);
@@ -690,8 +796,10 @@ impl Model {
             // The outgoing infrared comes from the free air above the cell.
             let ts = t - s.lapse * s.height_m[i];
             let ice = st.ice[i];
-            let albedo = s.albedo(st, i);
-            let (olr, dolr) = s.olr(ts);
+            let cloud = self.cloud[i];
+            let optics = s.optics(st, i, cloud, self.moisture.canopy[i]);
+            let albedo = optics.albedo;
+            let (olr, dolr) = s.cloudy_olr(ts, cloud);
             let area = self.grid.area(i);
             absorbed += self.sun[i] * (1.0 - albedo) * area;
             outgoing += olr * area;
@@ -711,12 +819,10 @@ impl Model {
                 // The ground takes its share of the light and gives heat to
                 // the air. Its balance is solved for each cell and folded
                 // into the balance of the air.
-                let f = s.cover(st, i);
-                let [open, snow] = s.land_ground_share[i];
-                let share = open + (snow - open) * f;
-                let to_ground = self.sun[i] * share;
+                let to_ground = self.sun[i] * optics.ground;
                 let tg = st.ground[i];
-                let (flux, fg, fa) = s.ground_flux(tg, ts, p.ground_wetness);
+                let wetness = p.ground_wetness * water::wetness(&p, self.moisture.soil[i]);
+                let (flux, fg, fa) = s.ground_flux(tg, ts, wetness);
                 let (w, wg, wa) = s.window(tg, ts);
                 let a = p.land_capacity / dt + fg + wg;
                 let rg = to_ground - flux - w;
@@ -734,7 +840,7 @@ impl Model {
                 // the air. Its balance is folded into the balance of the air.
                 let a = st.ice_fraction[i];
                 let k = s.floe_conductance(st, i);
-                let light = self.sun[i] * s.floe_share(st, i);
+                let light = self.sun[i] * optics.ground;
                 let tsurf = st.ground[i].min(p.melting_k);
                 let (flux, fg, fa) = s.ground_flux(tsurf, ts, 1.0);
                 let (w, wg, wa) = s.window(tsurf, ts);
@@ -762,7 +868,7 @@ impl Model {
                 // The open water between the floes stays at the freezing
                 // point. It takes its share of the light and gives heat to
                 // the air.
-                let water = self.sun[i] * s.ground_share_sea;
+                let water = self.sun[i] * optics.sea;
                 let (flux, _, fa) = s.ground_flux(p.freezing_k, ts, 1.0);
                 let (w, _, wa) = s.window(p.freezing_k, ts);
                 net += (1.0 - a) * (flux - water);
@@ -790,14 +896,20 @@ impl Model {
             &mut self.delta,
         );
         let latent = p.ice_density * p.fusion;
+        let wind = self.circulation.wind();
+        let mo = &mut self.moisture;
         for i in 0..n {
             let mut t = st.temperature[i] + self.delta[i];
+            let precip = self.precip[i];
+            let speed = dot(wind[i], wind[i]).sqrt();
             if !s.land[i] {
                 let mut ice = st.ice[i];
                 let mut a = st.ice_fraction[i];
+                // The air over open water, for the share of snow.
+                let mut air = t;
                 if ice > 0.0 {
                     let k = s.floe_conductance(st, i);
-                    let light = self.sun[i] * s.floe_share(st, i);
+                    let light = self.sun[i] * s.optics(st, i, self.cloud[i], 0.0).ground;
                     let mut grow;
                     let mut tsurf = p.melting_k;
                     if self.ground_a[i].is_infinite() {
@@ -824,9 +936,9 @@ impl Model {
                         st.ground[i] = tsurf;
                     }
                     // Snow falls on the floes.
-                    let air = s.screen(t, tsurf);
+                    air = s.screen(t, tsurf);
                     let snow = &mut st.snow[i * SNOW_BANDS];
-                    *snow = (*snow + dt * p.precipitation * p.snow_share(air)).min(p.max_snow_kg);
+                    *snow = (*snow + dt * precip * p.snow_share(air)).min(p.max_snow_kg);
                     // The open water freezes, or its heat melts the floes.
                     let lead = dt * (self.lead_q[i] + self.lead_dq[i] * self.delta[i]) / latent;
                     grow += lead;
@@ -858,6 +970,14 @@ impl Model {
                 }
                 st.ice[i] = ice;
                 st.ice_fraction[i] = a;
+                self.snowfall[i] = precip * p.snow_share(air);
+                self.runoff[i] = 0.0;
+                // The open water evaporates.
+                let sst = if ice > 0.0 { p.freezing_k } else { t };
+                let rate = water::evaporation_rate(&p, speed, 1.0 - a, s.evaporation_factor);
+                let qs = saturation(sst, ps).0;
+                let q = mo.humidity[i];
+                (mo.humidity[i], _) = water::column_step(q, qs, rate, precip, s.column_kg, dt);
             } else {
                 let mut tg = st.ground[i]
                     + (self.ground_r[i] - self.ground_f[i] * self.delta[i]) / self.ground_a[i];
@@ -866,36 +986,69 @@ impl Model {
                 let ta = t - s.lapse * s.height_m[i];
                 let ts = s.screen(ta, tg);
                 let mut melted = 0.0;
+                let mut spill = 0.0;
+                let mut snowfall = 0.0;
                 for k in 0..SNOW_BANDS {
                     let band = s.band_temperature(ta, ts, s.band_height_m[i][k] - s.height_m[i]);
                     let snow = &mut st.snow[i * SNOW_BANDS + k];
-                    let fresh = *snow + dt * p.precipitation * p.snow_share(band);
+                    let share = p.snow_share(band);
+                    let fresh = *snow + dt * precip * share;
                     let melt = (dt * p.degree_day_snow * p.positive_degrees(band)).min(fresh);
-                    *snow = (fresh - melt).min(p.max_snow_kg);
+                    *snow = fresh - melt;
+                    // Snow above the most that a cell keeps flows away.
+                    spill += (*snow - p.max_snow_kg).max(0.0) / SNOW_BANDS as f64;
+                    *snow = snow.min(p.max_snow_kg);
                     melted += melt / SNOW_BANDS as f64;
+                    snowfall += precip * share / SNOW_BANDS as f64;
                 }
                 tg -= melted * p.fusion / p.land_capacity;
                 st.ground[i] = tg;
+                self.snowfall[i] = snowfall;
+                // The soil gives water to the air, at most the water that it
+                // holds, and the bucket runs off above its capacity.
+                let soil = mo.soil[i];
+                let beta = water::wetness(&p, soil);
+                let inflow = dt * (precip - snowfall) + melted + spill;
+                let rate =
+                    water::ground_evaporation_rate(&p, beta, s.evaporation_factor, s.column_kg);
+                let qs = saturation(tg, ps).0;
+                let q = mo.humidity[i];
+                let (mut next, mut evaporation) =
+                    water::column_step(q, qs, rate, precip, s.column_kg, dt);
+                if dt * evaporation > soil + inflow {
+                    evaporation = (soil + inflow) / dt;
+                    next = q + dt * (evaporation - precip) / s.column_kg;
+                }
+                mo.humidity[i] = next.max(0.0);
+                let (w, runoff) = water::bucket(&p, soil, inflow, dt * evaporation);
+                mo.soil[i] = w;
+                self.runoff[i] = runoff / dt;
+                // The leaves follow the soil water and the temperature, and
+                // the canopy follows the leaves.
+                let beta = water::wetness(&p, w);
+                let target = water::target_lai(&p, ts, beta);
+                mo.lai[i] = water::relax(mo.lai[i], target, dt, p.lai_time_s);
+                mo.canopy[i] = water::relax(mo.canopy[i], mo.lai[i], dt, p.canopy_time_s);
             }
             st.temperature[i] = t;
         }
         self.transport_ocean_heat();
+        self.transport_humidity();
         let s = &self.setup;
         for i in 0..n {
-            let ts = s.surface_air_k(&self.state, i);
-            self.out_t[i] = ts - 273.15;
+            self.out_t[i] = s.surface_air_k(&self.state, i) - 273.15;
             self.out_ice[i] = s.cover(&self.state, i);
-            // The surface air at sea level, as the pattern of the pressure
-            // takes it from the means.
-            self.lap[i] = ts + s.lapse * s.height_m[i];
         }
-        self.circulation.diagnose(&self.grid, s, &self.lap);
         let [out_p, wind_e, wind_n, current_e, current_n, sst] = &mut self.out_circulation;
         let (pressure, wind, current) = (
             self.circulation.pressure(),
             self.circulation.wind(),
             self.circulation.current(),
         );
+        // The scratch grids of the energy balance take the humidity and the
+        // vegetation cover.
+        let (out_q, out_veg) = (&mut self.h, &mut self.dh);
+        let mo = &self.moisture;
         for i in 0..n {
             let (east, north) = east_north(self.grid.center(i));
             out_p[i] = pressure[i] / 100.0;
@@ -910,10 +1063,17 @@ impl Model {
             } else {
                 self.state.temperature[i] - 273.15
             };
+            out_q[i] = mo.humidity[i] * 1000.0;
+            out_veg[i] = if s.land[i] {
+                water::vegetation_cover(&p, mo.lai[i])
+            } else {
+                0.0
+            };
+            self.precip[i] *= DAY_S;
+            self.snowfall[i] *= DAY_S;
+            self.runoff[i] *= DAY_S;
         }
         let month = self.ledger.month();
-        // The model does not fill the outputs of the water cycle yet.
-        let water = vec![0.0; n];
         self.ledger.means.add(
             month,
             &[
@@ -925,23 +1085,46 @@ impl Model {
                 current_e,
                 current_n,
                 sst,
-                &water,
-                &water,
-                &water,
-                &water,
-                &water,
-                &water,
-                &water,
+                out_q,
+                &self.cloud,
+                &self.precip,
+                &self.snowfall,
+                &mo.soil,
+                out_veg,
+                &self.runoff,
             ],
         );
         if (self.ledger.step + 1).is_multiple_of(u64::from(STEPS_PER_MONTH)) {
             self.circulation
                 .month_end_from(&self.grid, s, &self.ledger.means);
+            self.humidity.month_end(&self.grid, s, &self.ledger.means);
         }
         self.ledger.add_energy(absorbed, outgoing);
-        let state = &self.state;
-        self.ledger
-            .end_step(self.grid.areas(), || state.is_healthy());
+        let (state, moisture) = (&self.state, &self.moisture);
+        self.ledger.end_step(self.grid.areas(), || {
+            state.is_healthy() && moisture.is_healthy()
+        });
+    }
+
+    /// Carries the humidity with the wind of the step, and diffuses it with
+    /// the diffusivity of the eddies, the mean of the two hemispheres.
+    fn transport_humidity(&mut self) {
+        let s = &self.setup;
+        self.humidity
+            .advect(&self.grid, s.dt, &mut self.moisture.humidity);
+        self.water.fill(Water::Open);
+        self.lap.fill(1.0);
+        let k = 0.5 * (self.eddy[0] + self.eddy[1]) / (s.radius_m * s.radius_m);
+        self.ocean.diffuse(
+            &self.grid,
+            &self.water,
+            k,
+            &self.lap,
+            s.dt,
+            0.0,
+            &mut self.moisture.humidity,
+            &mut self.rhs,
+        );
     }
 
     /// Advances the run by up to `steps` steps, and stops early when the
@@ -1065,6 +1248,31 @@ impl Model {
         &self.state.snow
     }
 
+    /// The water of each cell.
+    pub fn water(&self) -> &WaterState {
+        &self.moisture
+    }
+
+    /// The precipitation of each cell in the last step, in mm/day.
+    pub fn precipitation_mm_day(&self) -> &[f64] {
+        &self.precip
+    }
+
+    /// The snowfall of each cell in the last step, in mm/day.
+    pub fn snowfall_mm_day(&self) -> &[f64] {
+        &self.snowfall
+    }
+
+    /// The runoff of each land cell in the last step, in mm/day.
+    pub fn runoff_mm_day(&self) -> &[f64] {
+        &self.runoff
+    }
+
+    /// The cloud cover of each cell in the last step.
+    pub fn cloud_cover(&self) -> &[f64] {
+        &self.cloud
+    }
+
     /// The share of each cell under snow or sea ice.
     pub fn ice_cover(&self, out: &mut [f64]) {
         for (i, out) in out.iter_mut().enumerate() {
@@ -1115,6 +1323,7 @@ impl Model {
             &self.ledger,
             self.circulation.streamfunction(),
         )
+        .with_water(self.moisture.clone())
     }
 
     /// A run that continues a saved state on `world`.
@@ -1124,13 +1333,30 @@ impl Model {
             return Err(format!("A grid of {n} cells is too small."));
         }
         let grid = Grid::new(n);
+        let mut state = state;
         let psi = state.streamfunction.clone();
+        let water = std::mem::take(&mut state.water);
         let (state, ledger) = state.into_parts(grid.len())?;
         let setup = Setup::new(world, &grid, Params::earth());
+        let moisture = if water.humidity.is_empty() {
+            setup.initial_water(&state)
+        } else if water.fits(grid.len()) {
+            water
+        } else {
+            return Err("The saved run does not match its grid.".to_owned());
+        };
         let start = setup.initial_state(&grid);
         let circulation =
             Circulation::resume(&grid, &setup, &start.temperature, &ledger.means, &psi);
-        Ok(Model::build(grid, setup, state, ledger, circulation))
+        let humidity = Humidity::new(&grid, &setup, Some(&ledger.means));
+        let parts = Parts {
+            state,
+            moisture,
+            ledger,
+            circulation,
+            humidity,
+        };
+        Ok(Model::build(grid, setup, parts))
     }
 
     /// The bytes that the run allocates on the heap.
@@ -1150,6 +1376,10 @@ impl Model {
             &self.lap,
             &self.out_t,
             &self.out_ice,
+            &self.precip,
+            &self.snowfall,
+            &self.runoff,
+            &self.cloud,
         ]
         .iter()
         .map(|v| v.capacity())
@@ -1164,5 +1394,7 @@ impl Model {
             + self.solver.heap_bytes()
             + self.ocean.heap_bytes()
             + self.circulation.heap_bytes()
+            + self.humidity.heap_bytes()
+            + self.moisture.heap_bytes()
     }
 }

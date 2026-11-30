@@ -124,14 +124,14 @@ The GPU step has a fixed time for each step, for its dispatches, and a time for 
 
 At the start, the app runs a few steps of the open world at 32 and measures the time of a step. The time of a year at a larger grid is that time times the ratio of the table for the desktop CPU. A second thread measures the GPU step at 32 and at 128, and fits a fixed time plus a time for each cell. At each grid, a run uses the GPU step if its time is less than the time of the CPU step and its memory fits. The quality setting offers a grid if a model year with the faster step takes at most 60 s on this device, and if its memory fits. Thus a fast device gets the larger grids, and the app needs no table of device models. The app does not use a software GPU. Before the GPU measurement ends, and on a device with no GPU, the app uses the CPU step.
 
-Each grid size has a fixed memory. A unit test counts the bytes that the model allocates at each grid size, and the table gives these counts, in MB of 2²⁰ bytes. The count includes the grid tables, the state, the coarse grids and the work buffers of the solver, the monthly and yearly means of the run and of its last 3 years, one copy of the state while the app saves it, and the tables of the values at the resolution of the terrain for the grid.
+Each grid size has a fixed memory. A unit test counts the bytes that the model allocates at each grid size, and the table gives these counts, in MB of 2²⁰ bytes. The count includes the grid tables, the state, the coarse grids and the work buffers of the solver, the monthly and yearly means of the run and of its last 3 years, one copy of the state while the app saves it, and the tables of the values at the resolution of the terrain for the grid. The copy shares the means of the last 3 years with the run. It holds its own means of the current year, and at most one year that the run replaces while the app saves the copy.
 
 | Cells on each face | Cells | Memory of a run on the CPU | Memory of a run on the GPU |
 | --- | --- | --- | --- |
-| 32 | 6,144 | 33.6 MB | 31.9 MB |
-| 64 | 24,576 | 134.4 MB | 127.3 MB |
-| 128 | 98,304 | 488.6 MB | 460.4 MB |
-| 256 | 393,216 | 1,905.2 MB | 1,792.9 MB |
+| 32 | 6,144 | 43.3 MB | 40.6 MB |
+| 64 | 24,576 | 172.8 MB | 162.4 MB |
+| 128 | 98,304 | 642.4 MB | 600.7 MB |
+| 256 | 393,216 | 2,520.2 MB | 2,353.9 MB |
 
 A run on the GPU keeps its state and the work buffers of the solve on the GPU. On iOS, the memory of the GPU counts against the memory of the app, so the table adds the buffers on the GPU to the main memory of the run. The peak of a run on the GPU is at its start, while it makes the tables of the grids and sends them to the GPU.
 

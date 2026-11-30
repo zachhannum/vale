@@ -1,5 +1,7 @@
 use isotherm_fields::KEEP_YEARS;
-use isotherm_sim::{MODEL_VERSION, Model, RunEnd, RunState, STEPS_PER_MONTH, STEPS_PER_YEAR};
+use isotherm_sim::{
+    MODEL_VERSION, Model, RunEnd, RunState, STEPS_PER_MONTH, STEPS_PER_YEAR, WaterState,
+};
 use isotherm_store::{RunFile, WorldFile};
 use isotherm_world::{Planet, World};
 use rusqlite::Connection;
@@ -29,6 +31,22 @@ fn a_run_round_trips_with_its_partial_month() {
     drop(file);
     let (file, _) = WorldFile::open(&path).unwrap();
     assert_eq!(file.load_run().unwrap(), Some(state));
+}
+
+#[test]
+fn a_run_keeps_its_water_or_its_lack_of_water() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("world.gpkg");
+    let world = world();
+    let mut file = WorldFile::create(&path, &world, "").unwrap();
+    let state = model(&world).snapshot();
+    assert!(state.water.fits(6 * 4 * 4));
+    assert!(state.water.soil.iter().any(|&w| w > 0.0));
+    file.save_run(&state).unwrap();
+    assert_eq!(file.load_run().unwrap().unwrap().water, state.water);
+    let dry = state.with_water(WaterState::default());
+    file.save_run(&dry).unwrap();
+    assert_eq!(file.load_run().unwrap(), Some(dry));
 }
 
 #[test]
