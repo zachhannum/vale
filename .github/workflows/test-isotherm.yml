@@ -114,6 +114,15 @@ jobs:
       - name: Run the Earth preset and its checks
         run: cargo run --release -p isotherm-app -- --preset earth --grid 64 --run-years 30 --score-observations --score-koppen
 
+      # The values of each cell, the checks, the report, and the run as a
+      # world file.
+      - name: Upload the files of the checks
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: earth-checks-64
+          path: target/isotherm/checks
+
   gpu:
     name: Test the GPU tier of Isotherm
     # The GPU tier runs only on `main` and by hand.
