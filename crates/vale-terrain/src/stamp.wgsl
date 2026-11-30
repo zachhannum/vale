@@ -2999,6 +2999,65 @@ const SALT_TRENCH_ARC = 0x61726373u;
 const SALT_TRENCH_BACK = 0x6261636bu;
 const SALT_TRENCH_ARC_FIELD = 0x61726366u;
 const SALT_TRENCH_ARC_ROUGH = 0x61726372u;
+const TRENCH_REMNANT_M = 1100.0;
+const TRENCH_REMNANT_VARY = 0.25;
+const TRENCH_REMNANT_VARY_KM = 180.0;
+const TRENCH_REMNANT_FACE_KM = 33.0;
+const TRENCH_REMNANT_FACE_VARY = 0.2;
+const TRENCH_REMNANT_FACE_VARY_KM = 120.0;
+const TRENCH_REMNANT_BACK_KM = 80.0;
+const TRENCH_REMNANT_ROUGH_M = 150.0;
+const TRENCH_REMNANT_CELL_KM = 40.0;
+const TRENCH_REMNANT_CONES = 8u;
+const TRENCH_REMNANT_FEWEST = 3u;
+const TRENCH_REMNANT_SPREAD_LOW_KM = 5.0;
+const TRENCH_REMNANT_SPREAD_HIGH_KM = 90.0;
+const TRENCH_REMNANT_LOW_M = 600.0;
+const TRENCH_REMNANT_HIGH_M = 2700.0;
+const TRENCH_REMNANT_RATIO_LOW = 0.09;
+const TRENCH_REMNANT_RATIO_HIGH = 0.14;
+const TRENCH_REMNANT_CAP_LOW_M = 100.0;
+const TRENCH_REMNANT_CAP_HIGH_M = 900.0;
+const TRENCH_CAP_ROUND_M = 120.0;
+const TRENCH_TERRACE_M = -1300.0;
+const TRENCH_TERRACE_ROUGH_M = 120.0;
+const TRENCH_TERRACE_KM = 60.0;
+const TRENCH_TERRACE_VARY = 0.9;
+const TRENCH_TERRACE_VARY_KM = 150.0;
+const TRENCH_TERRACE_VARY_FINE = 0.4;
+const TRENCH_TERRACE_VARY_FINE_KM = 50.0;
+const TRENCH_TERRACE_BLOCK_M = 400.0;
+const TRENCH_TERRACE_BLOCK_ALONG_KM = 35.0;
+const TRENCH_TERRACE_BLOCK_ACROSS_KM = 20.0;
+const TRENCH_TERRACE_FOOT_KM = 15.0;
+const TRENCH_TERRACE_FOOT_LENGTH_KM = 40.0;
+const TRENCH_SLOPE_KM = 35.0;
+const TRENCH_TERRACE_EDGE_KM = 50.0;
+const TRENCH_COAST_WOBBLE_KM = 8.0;
+const TRENCH_COAST_WOBBLE_LENGTH_KM = 30.0;
+const TRENCH_BURIED = 0.08;
+const TRENCH_FILL_M = 900.0;
+const TRENCH_SWELL_M = 330.0;
+const TRENCH_KNOLLS = 7u;
+const TRENCH_KNOLLS_FEWEST = 3u;
+const TRENCH_KNOLL_CELL_KM = 40.0;
+const TRENCH_KNOLL_LOW_M = 150.0;
+const TRENCH_KNOLL_HIGH_M = 800.0;
+const TRENCH_KNOLL_RATIO_LOW = 0.08;
+const TRENCH_KNOLL_RATIO_HIGH = 0.15;
+const TRENCH_SHOULDER_M = 500.0;
+const TRENCH_SHOULDER_VARY = 0.3;
+const TRENCH_SHOULDER_VARY_KM = 200.0;
+const TRENCH_SHOULDER_IN_KM = 20.0;
+const TRENCH_SHOULDER_OUT_KM = 90.0;
+const TRENCH_ISLAND_CELL_KM = 120.0;
+const TRENCH_ISLAND_PART = 0.6;
+const TRENCH_ISLAND_SPREAD_NEAR = 0.6;
+const TRENCH_ISLAND_SPREAD_FAR_KM = 10.0;
+const TRENCH_ISLAND_LOW_M = 1500.0;
+const TRENCH_ISLAND_HIGH_M = 3200.0;
+const SALT_TRENCH_FAR = 0x66617273u;
+const SALT_TRENCH_SWELL = 0x73776c6cu;
 
 // The settings of the profile at one place along the axis, as `Section` in
 // `trench.rs`.
@@ -3335,9 +3394,17 @@ fn trench_cone(v: TrenchVolcano, du: f32, dy: f32) -> f32 {
     return v.height * q * q;
 }
 
-// Adds volcano `v` at `u_km` and `y` to the highest volcano and the highest
-// apron in `top`, as the loop of `TrenchPlan::arc_m`. The volcano is inside
-// its apron.
+// The height of the apron of volcano `v` to the power `APRON_BLEND` of
+// `trench.rs`, `out` apron radii from its center.
+fn trench_apron4(v: TrenchVolcano, out: f32) -> f32 {
+    let a = TRENCH_APRON * v.height * bump(out);
+    let a2 = a * a;
+    return a2 * a2;
+}
+
+// Adds volcano `v` at `u_km` and `y` to the highest volcano and the sum of
+// the aprons to the power `APRON_BLEND` in `top`, as the loop of
+// `TrenchPlan::arc_m`. The volcano is inside its apron.
 fn trench_add_cone(v: TrenchVolcano, u_km: f32, y: f32, top: vec2<f32>) -> vec2<f32> {
     let du = u_km - v.u;
     let dy = y - v.y;
@@ -3345,10 +3412,7 @@ fn trench_add_cone(v: TrenchVolcano, u_km: f32, y: f32, top: vec2<f32>) -> vec2<
     if out >= 1.0 {
         return top;
     }
-    return vec2<f32>(
-        max(top.x, trench_cone(v, du, dy)),
-        max(top.y, TRENCH_APRON * v.height * bump(out)),
-    );
+    return vec2<f32>(max(top.x, trench_cone(v, du, dy)), top.y + trench_apron4(v, out));
 }
 
 // Adds the cones of cell `j` of `TrenchPlan::volcanoes` to `top`, as
@@ -3467,7 +3531,7 @@ fn trench_arc(u_km: f32, y: f32, amp: f32) -> f32 {
     if top.x > 0.0 {
         gully = trench_gullies(u_km, y);
     }
-    return amp * (platform + top.y + top.x * (1.0 + TRENCH_GULLY * gully));
+    return amp * (platform + sqrt(sqrt(top.y)) + top.x * (1.0 + TRENCH_GULLY * gully));
 }
 
 // The offset of segment `k` of `TrenchPlan::back_axis_km`.
@@ -3504,23 +3568,25 @@ fn trench_back_axis(u_km: f32) -> f32 {
     return trench_front(u_km) + TRENCH_BACK_AXIS_KM + TRENCH_BACK_WANDER_KM * wander + segments;
 }
 
-// `TrenchPlan::back_arc`: the weight of the floor of the basin, and the
-// level of the floor in meters. The weight is 0 outside the basin. A pass
-// with a back-arc basin has 1 in `spread`, and the faults of
-// `TrenchPlan::back_faulting` in the numbers of the abyssal hills.
-fn trench_back_arc(u_km: f32, y: f32, amp: f32) -> vec2<f32> {
-    if ridge.crest <= 0.0 || ridge.spread < 0.5 {
-        return vec2<f32>(0.0);
-    }
+// `TrenchPlan::back_half_km`.
+fn trench_back_half(u_km: f32) -> f32 {
+    let n = noise1(u_km / TRENCH_BACK_HALF_VARY_KM, 1u, 0u, ridge.seed ^ SALT_TRENCH_BACK).x;
+    return TRENCH_BACK_HALF_KM * (1.0 + TRENCH_BACK_HALF_VARY * n);
+}
+
+// `TrenchPlan::terrace_km`.
+fn trench_terrace(u_km: f32) -> f32 {
+    let seed = ridge.seed ^ SALT_TRENCH_FAR;
+    let n = TRENCH_TERRACE_VARY * noise1(u_km / TRENCH_TERRACE_VARY_KM, 6u, 0u, seed).x
+        + TRENCH_TERRACE_VARY_FINE * noise1(u_km / TRENCH_TERRACE_VARY_FINE_KM, 12u, 0u, seed).x;
+    return max(TRENCH_TERRACE_KM * (1.0 + n), 0.0);
+}
+
+// `TrenchPlan::basin_floor_m`. A pass with the faults of
+// `TrenchPlan::back_faulting` has them in the numbers of the abyssal hills.
+fn trench_basin_floor(u_km: f32, off: f32) -> f32 {
     let seed = ridge.seed ^ SALT_TRENCH_BACK;
-    let off = y - trench_back_axis(u_km);
     let d = abs(off);
-    let half = TRENCH_BACK_HALF_KM
-        * (1.0 + TRENCH_BACK_HALF_VARY * noise1(u_km / TRENCH_BACK_HALF_VARY_KM, 1u, 0u, seed).x);
-    let weight = amp * (1.0 - smooth_between(half - TRENCH_BACK_EDGE_KM, half, d));
-    if weight <= 0.0 {
-        return vec2<f32>(0.0);
-    }
     let valley = TRENCH_BACK_VALLEY_M
         * (1.0 + TRENCH_BACK_VALLEY_VARY
             * noise1(u_km / TRENCH_BACK_VALLEY_VARY_KM, 2u, 0u, seed).x)
@@ -3535,10 +3601,245 @@ fn trench_back_arc(u_km: f32, y: f32, amp: f32) -> vec2<f32> {
     let hills = ridge_hills(seed, 0, side, along, across, area)
         - TRENCH_BACK_HILL_DENSITY * ridge.hill_mean
         + ridge_texture(seed, 0, side, along, across, 1.0);
-    let hills_m = 1000.0 * hills * smooth_between(0.0, TRENCH_BACK_HILL_FROM_KM, d);
+    var buried = 1.0;
+    var fill = 0.0;
+    if trench_continent() {
+        let swell_seed = seed ^ SALT_TRENCH_SWELL;
+        let sum = trench_noise2(u_km / 30.0, off / 30.0, 0u, swell_seed)
+            + 0.7 * trench_noise2(u_km / 12.0, off / 12.0, 1u, swell_seed);
+        buried = TRENCH_BURIED;
+        fill = TRENCH_FILL_M + TRENCH_SWELL_M * sum / 1.7;
+    }
+    let hills_m = 1000.0 * buried * hills * smooth_between(0.0, TRENCH_BACK_HILL_FROM_KM, d);
     let age = d / (0.5 * TRENCH_BACK_RATE_MM);
-    let depth = ridge_depth(age) + TRENCH_BACK_DEEPER_M + valley - hills_m;
-    return vec2<f32>(weight, -depth);
+    return -(ridge_depth(age) + TRENCH_BACK_DEEPER_M + valley - hills_m - fill);
+}
+
+// A pass with a continent on the far side of the back-arc basin has 1 in
+// `offset`.
+fn trench_continent() -> bool {
+    return ridge.offset > 0.5;
+}
+
+// The hash of cell `j` of the far side, as `r` in
+// `TrenchPlan::remnant_cones`.
+fn trench_far_hash(j: i32, channel: u32, k: u32) -> u32 {
+    return hash(vec3<u32>(bitcast<u32>(j), channel, k), ridge.seed ^ SALT_TRENCH_FAR);
+}
+
+fn trench_far_r(j: i32, channel: u32, k: u32) -> f32 {
+    return unit(trench_far_hash(j, channel, k));
+}
+
+// The volcanoes of the far side at a texel: the sum of their aprons to the
+// power `APRON_BLEND`, the highest volcano, and the level of its flat top
+// in meters. `TRENCH_NO_CAP` is no flat top.
+struct TrenchFar {
+    apron: f32,
+    top: f32,
+    cap: f32,
+}
+
+const TRENCH_NO_CAP = 1e30;
+
+// Adds volcano `v` with the flat top `cap` to `far`, as `add` in
+// `TrenchPlan::back_arc`.
+fn trench_add_far(v: TrenchVolcano, cap: f32, u_km: f32, y: f32, far_in: TrenchFar) -> TrenchFar {
+    var far = far_in;
+    let du = u_km - v.u;
+    let dy = y - v.y;
+    let out = sqrt(du * du + dy * dy) / (TRENCH_APRON_RADII * v.radius);
+    if out >= 1.0 {
+        return far;
+    }
+    let cone = trench_cone(v, du, dy);
+    if cone > far.top {
+        far.top = cone;
+        far.cap = cap;
+    }
+    far.apron += trench_apron4(v, out);
+    return far;
+}
+
+// Adds the old volcanoes of cell `j` of `TrenchPlan::remnant_cones` to
+// `far`.
+fn trench_remnant_cell(j: i32, u_km: f32, y: f32, far_in: TrenchFar) -> TrenchFar {
+    var far = far_in;
+    let more = TRENCH_REMNANT_CONES - TRENCH_REMNANT_FEWEST;
+    let count = TRENCH_REMNANT_FEWEST
+        + min(((trench_far_hash(j, 7u, 0u) & 0xffffffu) * (more + 1u)) >> 24u, more);
+    for (var i = 0u; i < count; i++) {
+        let u = (f32(j) + trench_far_r(j, 1u, i)) * TRENCH_REMNANT_CELL_KM;
+        let past = ridge_mix(TRENCH_REMNANT_SPREAD_LOW_KM, TRENCH_REMNANT_SPREAD_HIGH_KM, trench_far_r(j, 2u, i));
+        let t = trench_far_r(j, 3u, i);
+        let height = ridge_mix(TRENCH_REMNANT_LOW_M, TRENCH_REMNANT_HIGH_M, t * sqrt(t));
+        let v = TrenchVolcano(
+            u,
+            trench_back_axis(u) + trench_back_half(u) + past,
+            height,
+            trench_cone_radius(
+                height,
+                ridge_mix(TRENCH_REMNANT_RATIO_LOW, TRENCH_REMNANT_RATIO_HIGH, trench_far_r(j, 4u, i)),
+            ),
+            vec2<f32>(trench_far_r(j, 5u, 2u * i), trench_far_r(j, 5u, 2u * i + 1u)),
+            vec2<f32>(0.0),
+        );
+        let depth = ridge_mix(TRENCH_REMNANT_CAP_LOW_M, TRENCH_REMNANT_CAP_HIGH_M, trench_far_r(j, 10u, i));
+        far = trench_add_far(v, -depth, u_km, y, far);
+    }
+    return far;
+}
+
+// Adds the young volcano of cell `j` of `TrenchPlan::island` to `far`, if
+// the cell has one.
+fn trench_island(j: i32, u_km: f32, y: f32, far: TrenchFar) -> TrenchFar {
+    if trench_far_r(j, 0u, 64u) >= TRENCH_ISLAND_PART {
+        return far;
+    }
+    let u = (f32(j) + 0.5 + TRENCH_VOLCANO_JITTER * (2.0 * trench_far_r(j, 1u, 64u) - 1.0))
+        * TRENCH_ISLAND_CELL_KM;
+    let half = trench_back_half(u);
+    let near = (1.0 - TRENCH_ISLAND_SPREAD_NEAR) * half;
+    let reach = half + trench_terrace(u) + TRENCH_ISLAND_SPREAD_FAR_KM;
+    let height = ridge_mix(TRENCH_ISLAND_LOW_M, TRENCH_ISLAND_HIGH_M, trench_far_r(j, 3u, 64u));
+    let v = TrenchVolcano(
+        u,
+        trench_back_axis(u) + ridge_mix(near, reach, trench_far_r(j, 2u, 64u)),
+        height,
+        trench_cone_radius(
+            height,
+            ridge_mix(TRENCH_SATELLITE_RATIO_LOW, TRENCH_SATELLITE_RATIO_HIGH, trench_far_r(j, 4u, 64u)),
+        ),
+        vec2<f32>(trench_far_r(j, 5u, 64u), trench_far_r(j, 8u, 64u)),
+        vec2<f32>(0.0),
+    );
+    return trench_add_far(v, TRENCH_NO_CAP, u_km, y, far);
+}
+
+// Adds the knolls of cell `j` of `TrenchPlan::knolls` to `far`.
+fn trench_knolls(j: i32, u_km: f32, y: f32, far_in: TrenchFar) -> TrenchFar {
+    var far = far_in;
+    let more = TRENCH_KNOLLS - TRENCH_KNOLLS_FEWEST;
+    let count = TRENCH_KNOLLS_FEWEST
+        + min(((trench_far_hash(j, 7u, 128u) & 0xffffffu) * (more + 1u)) >> 24u, more);
+    for (var i = 0u; i < count; i++) {
+        let k = 129u + i;
+        let u = (f32(j) + trench_far_r(j, 1u, k)) * TRENCH_KNOLL_CELL_KM;
+        let half = trench_back_half(u);
+        let height = ridge_mix(TRENCH_KNOLL_LOW_M, TRENCH_KNOLL_HIGH_M, trench_far_r(j, 3u, k));
+        let lobe = 2u * (1u + i);
+        let v = TrenchVolcano(
+            u,
+            trench_back_axis(u) + ridge_mix(-0.5 * half, half + trench_terrace(u), trench_far_r(j, 2u, k)),
+            height,
+            trench_cone_radius(
+                height,
+                ridge_mix(TRENCH_KNOLL_RATIO_LOW, TRENCH_KNOLL_RATIO_HIGH, trench_far_r(j, 4u, k)),
+            ),
+            vec2<f32>(trench_far_r(j, 5u, 128u + lobe), trench_far_r(j, 5u, 128u + lobe + 1u)),
+            vec2<f32>(0.0),
+        );
+        far = trench_add_far(v, TRENCH_NO_CAP, u_km, y, far);
+    }
+    return far;
+}
+
+// The change of a texel by the back-arc basin and its far side, as
+// `BackArc`. `cap_m` is `TRENCH_NO_CAP` with no flat top.
+struct TrenchBackArc {
+    weight: f32,
+    floor_m: f32,
+    rise_m: f32,
+    cone_m: f32,
+    cap_m: f32,
+}
+
+// `TrenchPlan::back_arc`. All numbers are 0 outside the basin and its far
+// side. A pass with a back-arc basin has 1 in `spread`.
+fn trench_back_arc(u_km: f32, y: f32, amp: f32) -> TrenchBackArc {
+    var out = TrenchBackArc(0.0, 0.0, 0.0, 0.0, TRENCH_NO_CAP);
+    if ridge.crest <= 0.0 || ridge.spread < 0.5 {
+        return out;
+    }
+    let axis = trench_back_axis(u_km);
+    let off = y - axis;
+    let d = abs(off);
+    let half = trench_back_half(u_km);
+    let continent = trench_continent();
+    out.weight = amp * (1.0 - smooth_between(half - TRENCH_BACK_EDGE_KM, half, d));
+    let seed = ridge.seed ^ SALT_TRENCH_FAR;
+    let past = d - half;
+    if off > 0.0 && continent {
+        let wobble = noise1(u_km / TRENCH_COAST_WOBBLE_LENGTH_KM, 11u, 0u, seed).x;
+        let terrace = trench_terrace(u_km) + TRENCH_COAST_WOBBLE_KM * wobble;
+        out.weight = amp * (1.0 - smooth_between(terrace, terrace + TRENCH_SLOPE_KM, past));
+        let coast = past - terrace - TRENCH_SLOPE_KM;
+        let vary = noise1(u_km / TRENCH_SHOULDER_VARY_KM, 8u, 0u, seed).x;
+        out.rise_m = amp
+            * TRENCH_SHOULDER_M
+            * (1.0 + TRENCH_SHOULDER_VARY * vary)
+            * smooth_between(-10.0, TRENCH_SHOULDER_IN_KM, coast)
+            * (1.0 - smooth_between(TRENCH_SHOULDER_IN_KM, TRENCH_SHOULDER_IN_KM + TRENCH_SHOULDER_OUT_KM, coast));
+    } else if off > 0.0 {
+        let face_vary = noise1(u_km / TRENCH_REMNANT_FACE_VARY_KM, 5u, 0u, seed).x;
+        let face = TRENCH_REMNANT_FACE_KM * (1.0 + TRENCH_REMNANT_FACE_VARY * face_vary);
+        let vary = noise1(u_km / TRENCH_REMNANT_VARY_KM, 4u, 0u, seed).x;
+        let shape = smooth_between(0.0, face, past)
+            * (1.0 - smooth_between(face, face + TRENCH_REMNANT_BACK_KM, past));
+        if shape > 0.0 {
+            let rough = trench_platform_roughness(u_km, y);
+            out.rise_m = amp * shape
+                * (TRENCH_REMNANT_M * (1.0 + TRENCH_REMNANT_VARY * vary) + TRENCH_REMNANT_ROUGH_M * rough);
+        }
+    }
+    if out.weight > 0.0 {
+        out.floor_m = trench_basin_floor(u_km, off);
+        if off > 0.0 && continent {
+            let blocks = trench_steps2(
+                u_km / TRENCH_TERRACE_BLOCK_ALONG_KM,
+                past / TRENCH_TERRACE_BLOCK_ACROSS_KM,
+                14u,
+                seed,
+            );
+            let rough = TRENCH_TERRACE_BLOCK_M * blocks
+                + TRENCH_TERRACE_ROUGH_M * trench_noise2(u_km / 10.0, past / 5.0, 7u, seed);
+            let foot = TRENCH_TERRACE_FOOT_KM
+                * noise1(u_km / TRENCH_TERRACE_FOOT_LENGTH_KM, 13u, 0u, seed).x;
+            let step = smooth_between(
+                foot - 0.5 * TRENCH_TERRACE_EDGE_KM,
+                foot + 0.5 * TRENCH_TERRACE_EDGE_KM,
+                past,
+            );
+            out.floor_m += (TRENCH_TERRACE_M + rough - out.floor_m) * step;
+        }
+    }
+    // No volcano of the far side or its apron reaches farther than this
+    // from the far edge of the basin.
+    let reach = 300.0 + TRENCH_APRON_RADII * TRENCH_VOLCANO_TEXELS * 2.0 * ridge.half_texel;
+    var far = TrenchFar(0.0, 0.0, TRENCH_NO_CAP);
+    if abs(off - half) < reach {
+        if continent {
+            let k = i32(floor(u_km / TRENCH_ISLAND_CELL_KM));
+            for (var j = k - 1; j <= k + 1; j++) {
+                far = trench_island(j, u_km, y, far);
+            }
+            let m = i32(floor(u_km / TRENCH_KNOLL_CELL_KM));
+            for (var j = m - 1; j <= m + 1; j++) {
+                far = trench_knolls(j, u_km, y, far);
+            }
+        } else {
+            let k = i32(floor(u_km / TRENCH_REMNANT_CELL_KM));
+            for (var j = k - 2; j <= k + 2; j++) {
+                far = trench_remnant_cell(j, u_km, y, far);
+            }
+        }
+    }
+    out.rise_m += amp * sqrt(sqrt(far.apron));
+    if far.top > 0.0 {
+        out.cone_m = amp * far.top * (1.0 + TRENCH_GULLY * trench_gullies(u_km, y));
+        out.cap_m = far.cap;
+    }
+    return out;
 }
 
 // The level of a texel on the trench. `old` is its level from before the
@@ -3557,11 +3858,12 @@ fn trench_level(at: RidgePoint, old: f32) -> f32 {
     let u_km = at.cell * ridge.segment_km + at.rest * km;
     let x = ridge.range_tilt * at.across * km;
     let per_m = levels_per_m();
-    var next = old;
-    // The trench and the back-arc basin do not change land. The pass gets
-    // the lowest level of land and the highest level of the sea after the
-    // stroke in the free numbers of the elevation.
-    if old < group.elevation.z {
+    // The trench does not change land. The pass gets the lowest level of
+    // land and the highest level of the sea after the stroke in the free
+    // numbers of the elevation.
+    let land = old >= group.elevation.z;
+    var level = old;
+    if !land {
         let s = trench_section(u_km, amp);
         let floor_at = trench_floor(u_km);
         var change = 0.0;
@@ -3571,16 +3873,27 @@ fn trench_level(at: RidgePoint, old: f32) -> f32 {
         } else {
             change = trench_overriding(u_km, max(floor_at.x - x - floor_at.z, 0.0), s);
         }
-        var level = old + change * per_m;
-        let back = trench_back_arc(u_km, -x, amp);
-        if back.x > 0.0 {
-            let floor_level = (back.y - group.elevation.x) * per_m;
-            level += back.x * (floor_level - level);
-        }
-        next = clamp(floor(level + 0.5), 0.0, max(group.elevation.w, old));
+        level += change * per_m;
     }
-    let rise = trench_arc(u_km, -x, amp) * per_m;
-    return clamp(next + floor(rise + 0.5), 0.0, 65535.0);
+    let back = trench_back_arc(u_km, -x, amp);
+    if back.weight > 0.0 {
+        let floor_level = (back.floor_m - group.elevation.x) * per_m;
+        level += back.weight * (floor_level - level);
+    }
+    let rise = trench_arc(u_km, -x, amp) + back.rise_m;
+    let ceiling = select(max(group.elevation.w, old), old, land);
+    var next = clamp(floor(level + 0.5), 0.0, ceiling);
+    next = clamp(next + floor(rise * per_m + 0.5), 0.0, 65535.0);
+    if back.cone_m > 0.0 {
+        var flat = next + floor(back.cone_m * per_m + 0.5);
+        // Only the old volcanoes of a remnant arc have flat tops.
+        if back.cap_m < 0.5 * TRENCH_NO_CAP {
+            let cap = floor((back.cap_m - group.elevation.x) * per_m);
+            flat = max(smooth_min(flat, max(cap, next), TRENCH_CAP_ROUND_M * per_m), next);
+        }
+        next = clamp(floor(flat + 0.5), 0.0, 65535.0);
+    }
+    return next;
 }
 
 // The level of a texel after a change from `old` to `next`. The steps are

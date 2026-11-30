@@ -4508,18 +4508,50 @@ fn gpu_trench_in_steps_matches_one_plan_on_the_cpu() {
     assert_ridge("trench, S-bend in steps", &run, &[0, 2]);
 }
 
+/// A straight trench stroke of `spec` on the GPU and on the CPU, from ground
+/// at `meters`.
+fn arc_run_with(meters: f64, spec: Trench) -> RidgeRun {
+    let start = Heightmap::new(512, vale_terrain::Elevation::default().level(meters));
+    ridge_run(&start, spec, &[(-12.0, 5.0), (3.0, -3.0)], false, true)
+}
+
 /// A straight trench stroke with an arc and a back-arc basin on the GPU and
 /// on the CPU, from ground at `meters`.
 fn arc_run(meters: f64, arc: bool) -> RidgeRun {
-    let start = Heightmap::new(512, vale_terrain::Elevation::default().level(meters));
-    let spec = Trench {
-        arc,
-        back_arc: arc,
-        far_side: vale_terrain::FarSide::RemnantArc,
-        // The brush reaches past the far side of the back-arc basin.
-        ..trench_spec(0.07, TrenchSide::Left, TrenchMargin::Eroding)
-    };
-    ridge_run(&start, spec, &[(-12.0, 5.0), (3.0, -3.0)], false, true)
+    arc_run_with(
+        meters,
+        Trench {
+            arc,
+            back_arc: arc,
+            // The brush reaches past the far side of the back-arc basin.
+            ..trench_spec(0.07, TrenchSide::Left, TrenchMargin::Eroding)
+        },
+    )
+}
+
+/// The spec of a trench with an arc, a back-arc basin with `far_side`,
+/// and the largest radius, so the brush holds the far side.
+fn far_spec(far_side: vale_terrain::FarSide) -> Trench {
+    Trench {
+        arc: true,
+        back_arc: true,
+        far_side,
+        ..trench_spec(
+            vale_terrain::MAX_TRENCH_RADIUS,
+            TrenchSide::Left,
+            TrenchMargin::Eroding,
+        )
+    }
+}
+
+/// The number of texels that a run raised by more than `meters` over the
+/// ground at `ground`.
+fn raised(run: &RidgeRun, ground: f64, meters: f64) -> usize {
+    let elevation = vale_terrain::Elevation::default();
+    let start = elevation.level(ground);
+    (run.levels.iter().flatten())
+        .filter(|&&l| elevation.meters(l) - elevation.meters(start) > meters)
+        .count()
 }
 
 #[test]
@@ -4543,10 +4575,56 @@ fn gpu_trench_with_an_arc_matches_cpu() {
 #[ignore = "gpu"]
 fn gpu_trench_arc_on_land_matches_cpu() {
     let land = vale_terrain::Elevation::default().level(200.0);
-    let run = arc_run(200.0, true);
+    let spec = Trench {
+        arc: true,
+        ..trench_spec(0.07, TrenchSide::Left, TrenchMargin::Eroding)
+    };
+    let run = arc_run_with(200.0, spec);
     // Only the arc changes land.
     assert_ridge("trench arc on land", &run, &[0]);
     assert!(run.levels.iter().flatten().all(|&l| l >= land));
+}
+
+#[test]
+#[ignore = "gpu"]
+fn gpu_trench_with_a_remnant_arc_matches_cpu() {
+    let ground = -3500.0;
+    let run = arc_run_with(ground, far_spec(vale_terrain::FarSide::RemnantArc));
+    assert_ridge("trench with a remnant arc", &run, &[0]);
+    // The remnant ridge rises on the far side of the basin, past the arc.
+    let arc_only = arc_run_with(
+        ground,
+        Trench {
+            back_arc: false,
+            ..far_spec(vale_terrain::FarSide::RemnantArc)
+        },
+    );
+    let (far, near) = (
+        raised(&run, ground, 700.0),
+        raised(&arc_only, ground, 700.0),
+    );
+    assert!(
+        far > near + 200,
+        "{far} raised texels, {near} with no basin"
+    );
+}
+
+#[test]
+#[ignore = "gpu"]
+fn gpu_trench_with_a_back_arc_against_a_continent_matches_cpu() {
+    let ground = 300.0;
+    let run = arc_run_with(ground, far_spec(vale_terrain::FarSide::Continent));
+    assert_ridge(
+        "trench with a back-arc basin against a continent",
+        &run,
+        &[0],
+    );
+    // The basin opens the land.
+    let elevation = vale_terrain::Elevation::default();
+    let deep = (run.levels.iter().flatten())
+        .filter(|&&l| elevation.meters(l) < -1000.0)
+        .count();
+    assert!(deep > 200, "{deep} texels below -1,000 m");
 }
 
 #[test]
