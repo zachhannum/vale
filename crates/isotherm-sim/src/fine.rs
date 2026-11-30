@@ -574,6 +574,111 @@ impl Fine {
         self.faces(|face, out| self.cover_face(temperature, &thresholds, face, &map, out))
     }
 
+    /// The months of a land texel of height `height_m`, from the spline of
+    /// each month over the land cells around it.
+    fn months_of(
+        &self,
+        corners: &Corners,
+        height_m: f32,
+        sea: &[Vec<f32>; 12],
+        precipitation: &[&[f32]; 12],
+    ) -> Months {
+        Months {
+            temperature: std::array::from_fn(|m| {
+                self.blend(corners, true, |c| sea[m][c]) - self.lapse * height_m
+            }),
+            precipitation: std::array::from_fn(|m| {
+                self.blend(corners, true, |c| precipitation[m][c])
+            }),
+        }
+    }
+
+    /// The months at a direction: the fine temperature of each month, as
+    /// [`Fine::temperature_at`], and the precipitation of each month from
+    /// the spline over the land cells. `None` over the sea.
+    pub fn months_at(
+        &self,
+        temperature: &[&[f32]; 12],
+        precipitation: &[&[f32]; 12],
+        d: Vector,
+    ) -> Option<Months> {
+        let (face, x, y) = self.texel_of(d);
+        let (h, land) = self.texel_height(face, x, y);
+        if !land {
+            return None;
+        }
+        let corners = self.corners(face, x, y);
+        let sea: [Vec<f32>; 12] = std::array::from_fn(|m| {
+            let mut out = vec![0.0; self.land.len()];
+            for &(c, _) in &corners {
+                out[c] = self.sea_level(temperature[m], c);
+            }
+            out
+        });
+        Some(self.months_of(&corners, h, &sea, precipitation))
+    }
+
+    /// `map` of the months of each texel of one face, with the temperature
+    /// at sea level of each cell in `sea`. A sea texel gives `map(None)`.
+    fn months_face<T>(
+        &self,
+        sea: &[Vec<f32>; 12],
+        precipitation: &[&[f32]; 12],
+        face: usize,
+        map: impl Fn(Option<&Months>) -> T,
+        out: &mut [T],
+    ) {
+        let m = self.face_size;
+        let mut rows: [Vec<[f32; 3]>; 24] = Default::default();
+        let mut land = vec![(0.0, false); m];
+        for y in 0..m {
+            for (x, slot) in land.iter_mut().enumerate() {
+                *slot = self.texel_height(face, x, y);
+            }
+            let row = &mut out[y * m..(y + 1) * m];
+            if !land.iter().any(|&(_, l)| l) {
+                row.iter_mut().for_each(|v| *v = map(None));
+                continue;
+            }
+            for (k, sums) in rows.iter_mut().enumerate() {
+                let values = if k < 12 {
+                    &sea[k][..]
+                } else {
+                    precipitation[k - 12]
+                };
+                self.row_sums(face, y, values, sums);
+            }
+            for (x, slot) in row.iter_mut().enumerate() {
+                let (h, is_land) = land[x];
+                if !is_land {
+                    *slot = map(None);
+                    continue;
+                }
+                let months = Months {
+                    temperature: std::array::from_fn(|k| {
+                        self.column(&rows[k], x, true) - self.lapse * h
+                    }),
+                    precipitation: std::array::from_fn(|k| self.column(&rows[12 + k], x, true)),
+                };
+                *slot = map(Some(&months));
+            }
+        }
+    }
+
+    /// `map` of the months of each texel, face by face: the fine
+    /// temperature of each month, as [`Fine::temperature`], and the
+    /// precipitation of each month from the spline over the land cells. A
+    /// sea texel gives `map(None)`.
+    pub fn land_months<T: Send + Clone + Default>(
+        &self,
+        temperature: &[&[f32]; 12],
+        precipitation: &[&[f32]; 12],
+        map: impl Fn(Option<&Months>) -> T + Sync,
+    ) -> Vec<T> {
+        let sea: [Vec<f32>; 12] = std::array::from_fn(|m| self.sea_levels(temperature[m]));
+        self.faces(|face, out| self.months_face(&sea, precipitation, face, &map, out))
+    }
+
     /// The values of each face from `fill`, with the faces on threads.
     fn faces<T: Send + Clone + Default>(&self, fill: impl Fn(usize, &mut [T]) + Sync) -> Vec<T> {
         let m = self.face_size * self.face_size;
@@ -608,6 +713,15 @@ fn mix([land_sum, land_weight, all]: [f32; 3], land: bool) -> f32 {
     } else {
         all
     }
+}
+
+/// The twelve monthly values of a fine texel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Months {
+    /// The surface air temperature, in °C.
+    pub temperature: [f32; 12],
+    /// The precipitation, in the unit of the cells.
+    pub precipitation: [f32; 12],
 }
 
 /// The threshold of the cover of a cell, in °C.
