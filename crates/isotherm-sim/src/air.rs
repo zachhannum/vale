@@ -18,9 +18,9 @@ use crate::zonal::{BANDS, Planet, STATE_LEN, Zonal, ZonalForcing, ZonalOutput};
 pub const DYNAMICS_SIZE: usize = 32;
 /// The iterations of the solve of a step, from the solution of the step
 /// before.
-pub const ITERATIONS: usize = 4;
+pub const ITERATIONS: usize = 8;
 /// The iterations of the first solve and of the solve of a spin-up.
-pub const FIRST_ITERATIONS: usize = 16;
+pub const FIRST_ITERATIONS: usize = 32;
 /// The days of the spin-up of the zonal model.
 const SPIN_UP_DAYS: f64 = 60.0;
 /// Whether the precipitation of the step before heats the damped mode. It

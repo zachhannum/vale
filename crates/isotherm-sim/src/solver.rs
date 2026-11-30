@@ -71,6 +71,10 @@ pub fn face_sizes(n: usize) -> Vec<usize> {
 /// The buffers of one grid of the multigrid.
 struct Level {
     stencil: Stencil,
+    /// Smooth with the sums of the absolute values of the rows in place of
+    /// the diagonal, so that the sweeps do not grow the error of an operator
+    /// that is mostly skew.
+    l1: bool,
     /// The cell at the diagonal of each corner of each cell, in the order
     /// −x−y, +x−y, −x+y, +x+y, or `u32::MAX` at a corner of the cube. Empty
     /// on the finest grid.
@@ -85,7 +89,7 @@ struct Level {
 }
 
 impl Level {
-    fn new(grid: &Grid, coarse: bool, stencil: Stencil) -> Level {
+    fn new(grid: &Grid, coarse: bool, stencil: Stencil, l1: bool) -> Level {
         let n = grid.len();
         let diagonal = if coarse {
             (0..n).map(|i| diagonals(grid, i)).collect()
@@ -94,6 +98,7 @@ impl Level {
         };
         Level {
             stencil,
+            l1,
             diagonal,
             diag: vec![0.0; n],
             w: vec![0.0; n],
@@ -351,16 +356,23 @@ pub struct Solver {
 
 impl Solver {
     pub fn new(grid: &Grid) -> Solver {
-        Solver::with_operator(grid, Stencil::new)
+        Solver::build(grid, Stencil::new, false)
     }
 
     /// A multigrid whose level `k` uses `operator(&grid_k)` in place of the
     /// Laplacian. The operator is fixed for the run.
+    ///
+    /// The sweeps use the sums of the absolute values of the rows, because
+    /// the operator may be mostly skew.
     pub fn with_operator(grid: &Grid, operator: impl Fn(&Grid) -> Stencil) -> Solver {
+        Solver::build(grid, operator, true)
+    }
+
+    fn build(grid: &Grid, operator: impl Fn(&Grid) -> Stencil, l1: bool) -> Solver {
         let sizes = face_sizes(grid.n());
         let grids: Vec<Grid> = sizes[1..].iter().map(|&n| Grid::new(n)).collect();
-        let mut levels = vec![Level::new(grid, false, operator(grid))];
-        levels.extend(grids.iter().map(|g| Level::new(g, true, operator(g))));
+        let mut levels = vec![Level::new(grid, false, operator(grid), l1)];
+        levels.extend(grids.iter().map(|g| Level::new(g, true, operator(g), l1)));
         let coarsest = Bicgstab::new(grids.last().unwrap_or(grid).len());
         Solver {
             grids,
@@ -491,6 +503,10 @@ impl Solver {
             r[i] = b[i] - ax[i];
         }
         let r_hat = r.clone();
+        // The iterate with the smallest residual: BiCGSTAB does not lower the
+        // residual at each iteration.
+        let mut best = x.to_vec();
+        let mut best_size = dot(&r, &r);
         let (mut p, mut v) = (vec![0.0; n], vec![0.0; n]);
         let (mut y, mut z, mut s, mut t) = (vec![0.0; n], vec![0.0; n], vec![0.0; n], vec![0.0; n]);
         let (mut rho, mut alpha, mut omega) = (1.0, 1.0, 1.0);
@@ -551,13 +567,24 @@ impl Solver {
                 x[i] += alpha * y[i] + omega * z[i];
                 r[i] = s[i] - omega * t[i];
             }
+            let now = dot(&r, &r);
+            if now < best_size {
+                best_size = now;
+                best.copy_from_slice(x);
+            }
         }
         if size == 0.0 {
             return 0.0;
         }
-        apply(&levels[0].stencil, diag, c, w, x, &mut weighted, &mut ax);
-        let err: f64 = (0..n).map(|i| (b[i] - ax[i]).powi(2)).sum();
-        err.sqrt() / size
+        let mut error = |x: &[f64]| -> f64 {
+            apply(&levels[0].stencil, diag, c, w, x, &mut weighted, &mut ax);
+            (0..n).map(|i| (b[i] - ax[i]).powi(2)).sum::<f64>()
+        };
+        let (last, kept) = (error(x), error(&best));
+        if !(last <= kept) {
+            x.copy_from_slice(&best);
+        }
+        last.min(kept).sqrt() / size
     }
 
     /// Restricts the diagonal and `w` to the coarse grids and sets the
@@ -573,7 +600,17 @@ impl Solver {
         }
         for level in levels.iter_mut() {
             for i in 0..level.inv.len() {
-                level.inv[i] = 1.0 / (level.diag[i] - c * level.w[i] * level.stencil.diagonal(i));
+                let diagonal = level.diag[i] - c * level.w[i] * level.stencil.diagonal(i);
+                level.inv[i] = if level.l1 {
+                    let (columns, weights) =
+                        (&level.stencil.columns()[i], &level.stencil.weights()[i]);
+                    let off: f64 = (1..columns.len())
+                        .map(|k| (c * level.w[columns[k] as usize] * weights[k]).abs())
+                        .sum();
+                    1.0 / (diagonal.abs() + off)
+                } else {
+                    1.0 / diagonal
+                };
             }
         }
     }

@@ -455,7 +455,7 @@ mod mode {
                 );
             }
         }
-        assert_eq!((FIRST_ITERATIONS, ITERATIONS), (16, 4));
+        assert_eq!((FIRST_ITERATIONS, ITERATIONS), (32, 8));
     }
 
     #[test]
