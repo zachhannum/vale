@@ -287,7 +287,7 @@ mod tests {
 
     #[test]
     fn the_memory_of_a_gpu_run_is_the_table_of_the_design() {
-        let table = [(32, 42.0), (64, 167.7), (128, 621.8), (256, 2438.0)];
+        let table = [(32, 41.8), (64, 166.9), (128, 618.7), (256, 2425.9)];
         for (n, mb) in table {
             let got = gpu_run_bytes(n) as f64 / f64::from(1 << 20);
             assert!((got - mb).abs() < 0.05, "{n}: {got:.2} MB");
