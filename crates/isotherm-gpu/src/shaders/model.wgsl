@@ -39,10 +39,8 @@ struct Consts {
     degree_day: f32,
     max_snow: f32,
     albedo_sea: f32,
-    albedo_land: f32,
     albedo_snow: f32,
     albedo_ice: f32,
-    share_land: f32,
     share_snow: f32,
     share_sea: f32,
     share_ice: f32,
@@ -52,8 +50,10 @@ struct Consts {
     eddy_exponent: f32,
     reference_gradient: f32,
     distance: f32,
+    surface_layer: f32,
     pad_f0: f32,
     pad_f1: f32,
+    pad_f2: f32,
     band_w: vec4<f32>,
 }
 
@@ -79,6 +79,9 @@ struct Terrain {
     pad: u32,
     band_height: vec4<f32>,
     band_relief: vec4<f32>,
+    // The albedo of the open ground and of the snow, and the share of the
+    // light that each absorbs.
+    optics: vec4<f32>,
 }
 
 struct State {
@@ -278,7 +281,7 @@ fn snow_on_ice(st: State) -> f32 {
 fn albedo_of(st: State, tr: Terrain) -> f32 {
     let f = cover(st, tr);
     if tr.land != 0u {
-        return C.albedo_land + (C.albedo_snow - C.albedo_land) * f;
+        return tr.optics.x + (tr.optics.y - tr.optics.x) * f;
     }
     let ice = C.albedo_ice + (C.albedo_snow - C.albedo_ice) * snow_on_ice(st);
     return C.albedo_sea + (ice - C.albedo_sea) * f;
@@ -357,7 +360,7 @@ fn physics(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocati
         var diag = (C.air_capacity + surface) / C.dt + o.y;
         if land {
             let f = cover(st, tr);
-            let share = C.share_land + (C.share_snow - C.share_land) * f;
+            let share = tr.optics.z + (tr.optics.w - tr.optics.z) * f;
             let to_ground = sun * share;
             let tg = st.g;
             let gf = ground_flux(tg, ts, C.ground_wetness);
@@ -573,10 +576,12 @@ fn update(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     } else {
         var tg = st.g + (w.gr - w.gf * delta) / w.ga;
-        let ts = screen(t - C.lapse * tr.height, tg);
+        let ta = t - C.lapse * tr.height;
+        let ts = screen(ta, tg);
         var melted = 0.0;
         for (var k = 0u; k < 4u; k++) {
-            let band = ts - C.lapse * (tr.band_height[k] - tr.height);
+            let dz = tr.band_height[k] - tr.height;
+            let band = ta - C.lapse * dz + (ts - ta) * exp(-max(dz, 0.0) / C.surface_layer);
             let fresh = snow[k] + C.dt * C.precipitation * snow_share(band);
             let melt = min(C.dt * C.degree_day * positive_degrees(band), fresh);
             snow[k] = min(fresh - melt, C.max_snow);

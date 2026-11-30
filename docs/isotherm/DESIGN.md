@@ -147,6 +147,7 @@ The model has three tiers. Each tier is a phase. Each tier works alone, and a la
 - A star spectrum from a black body at the temperature of the star, in a visible band and an infrared band. Snow and ice take a different albedo in each band, so a red dwarf melts ice faster.
 - Binary stars as two light sources.
 - A gray atmosphere: the optical depth comes from the pressure and the amounts of CO2, H2O, and CH4.
+- The air reflects and absorbs the light of the star in proportion to its mass above the ground, so high ground gets more light.
 - Heat capacity of the air, of the ground, and of a slab ocean (a mixed layer of fixed depth). The ground has its own temperature, and it gives heat to the air through the surface layer, so a high plateau warms the air above it.
 - Sea ice with a share of each cell under floes, open water between the floes, and snow on the floes.
 - Heat transport as diffusion of moist static energy (the heat of the air plus the heat in its water vapor), with a diffusivity in each hemisphere that grows with the gradient of the temperature. The mixed layer of the ocean also carries heat between the sea cells.

@@ -66,6 +66,54 @@ fn snow_and_ice_reflect_less_of_the_light_of_a_red_dwarf() {
 }
 
 #[test]
+fn the_air_over_high_ground_reflects_and_absorbs_less_of_the_light() {
+    let p = Params::earth();
+    let g = Planet::earth().gravity;
+    let lapse = p.lapse(g);
+    // Table 1-5 of Stull (2017): 54.019 kPa at 5 km and 101.325 kPa at sea
+    // level.
+    assert_eq!(p.air_mass_above(0.0, lapse, g), 1.0);
+    let mass = p.air_mass_above(5000.0, lapse, g);
+    assert!((mass - 54.019 / 101.325).abs() < 0.005, "{mass}");
+
+    let mut world = land();
+    world.terrain.heights = Heightmap::new(FACE, world.terrain.level(5000.0));
+    let high = Model::new(&world, FACE);
+    let low = Model::new(&land(), FACE);
+    let (h, l) = (high.setup(), low.setup());
+    let air =
+        |s: &isotherm_sim::Setup, k: usize| 1.0 - s.land_albedo[0][k] - s.land_ground_share[0][k];
+    // Thin air hides less of the dark ground and less of the bright snow.
+    assert!(h.land_albedo[0][0] < l.land_albedo[0][0]);
+    assert!(h.land_albedo[0][1] > l.land_albedo[0][1]);
+    for k in 0..2 {
+        assert!(h.land_ground_share[0][k] > l.land_ground_share[0][k]);
+        // The air absorbs about in proportion to its mass.
+        let ratio = air(h, k) / air(l, k);
+        assert!((ratio - mass).abs() < 0.1, "{ratio} {mass}");
+    }
+}
+
+#[test]
+fn a_peak_reaches_out_of_the_air_that_the_ground_warms() {
+    let model = Model::new(&land(), FACE);
+    let s = model.setup();
+    let (ta, ts) = (270.0, 275.0);
+    // Bands at or below the mean height of the cell keep all the warmth of
+    // the ground.
+    assert_eq!(s.band_temperature(ta, ts, 0.0), ts);
+    let low = s.band_temperature(ta, ts, -500.0);
+    assert!((low - (ts + s.lapse * 500.0)).abs() < 1e-9);
+    // A band high above the mean takes the free air at its height.
+    let peak = s.band_temperature(ta, ts, 4000.0);
+    assert!((peak - (ta - s.lapse * 4000.0)).abs() < 0.1, "{peak}");
+    // In between, it takes a part of the warmth.
+    let mid = s.band_temperature(ta, ts, 500.0);
+    let free = ta - s.lapse * 500.0;
+    assert!(mid > free + 1.0 && mid < free + (ts - ta), "{mid}");
+}
+
+#[test]
 fn the_same_insolation_melts_more_ice_around_a_red_dwarf() {
     // The red dwarf has the luminosity and the mass of the Sun, so the
     // insolation and the orbit are the same.

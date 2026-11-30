@@ -63,6 +63,9 @@ struct Terrain {
     pad: u32,
     band_height: [f32; 4],
     band_relief: [f32; 4],
+    /// The albedo of the open ground and of the snow, and the share of the
+    /// light that each absorbs.
+    optics: [f32; 4],
 }
 
 #[repr(C)]
@@ -119,10 +122,8 @@ fn consts(setup: &Setup, count: usize, band_w: [f64; 4]) -> Consts {
         p.degree_day_snow,
         p.max_snow_kg,
         setup.albedo_sea,
-        setup.albedo_land,
         setup.albedo_snow,
         setup.albedo_ice,
-        setup.ground_share_land,
         setup.ground_share_snow,
         setup.ground_share_sea,
         setup.ground_share_ice,
@@ -132,6 +133,8 @@ fn consts(setup: &Setup, count: usize, band_w: [f64; 4]) -> Consts {
         p.eddy_exponent,
         p.reference_gradient,
         20f64.to_radians() * setup.radius_m,
+        p.surface_layer_m,
+        0.0,
         0.0,
         0.0,
     ];
@@ -325,6 +328,12 @@ impl GpuModel {
                     pad: 0,
                     band_height: setup.band_height_m[i].map(|x| x as f32),
                     band_relief: setup.band_relief_m[i].map(|x| x as f32),
+                    optics: [
+                        setup.land_albedo[i][0] as f32,
+                        setup.land_albedo[i][1] as f32,
+                        setup.land_ground_share[i][0] as f32,
+                        setup.land_ground_share[i][1] as f32,
+                    ],
                 }
             })
             .collect();

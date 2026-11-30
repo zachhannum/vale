@@ -23,7 +23,7 @@ pub const SIGMA: f64 = 5.670_374e-8;
 
 /// The version of the state of a run. A saved run of another version does
 /// not open.
-pub const MODEL_VERSION: u32 = 5;
+pub const MODEL_VERSION: u32 = 6;
 
 /// The free constants of the model, with the values of the Earth preset.
 #[derive(Clone, Debug, PartialEq)]
@@ -73,6 +73,14 @@ pub struct Params {
     /// and the clouds reflects, and the share that it absorbs.
     pub air_reflectance: f64,
     pub air_absorption: f64,
+    /// The gas constant of dry air, in J/(kg K), and the temperature at sea
+    /// level of the standard atmosphere, in K.
+    pub gas_constant: f64,
+    pub standard_temperature_k: f64,
+    /// The depth of the air that the ground warms or cools, in m. A band of
+    /// height above the mean height of its cell takes less of the
+    /// difference between the surface air and the free air.
+    pub surface_layer_m: f64,
     /// The precipitation on land, in kg/(m² s). Tier 1 has no water cycle,
     /// so this rate is the same everywhere.
     pub precipitation: f64,
@@ -147,7 +155,7 @@ impl Params {
             ice_density: 917.0,
             fusion: 3.34e5,
             min_ice_m: 0.05,
-            new_ice_m: 1.33,
+            new_ice_m: 1.48,
             max_ice_fraction: 0.89,
             snow_density: 330.0,
             snow_conductivity: 0.31,
@@ -158,6 +166,9 @@ impl Params {
             albedo_ice: [0.73, 0.33],
             air_reflectance: 0.253,
             air_absorption: 0.25,
+            gas_constant: 287.053,
+            standard_temperature_k: 288.15,
+            surface_layer_m: 1000.0,
             precipitation: 0.5 / 86_400.0,
             rain_snow_k: 274.15,
             temperature_sd_k: 4.5,
@@ -165,8 +176,8 @@ impl Params {
             max_snow_kg: 1000.0,
             lapse_k_per_m: 6.5e-3,
             ground_exchange: 13.7,
-            ground_wetness: 0.21,
-            screen_weight: 0.43,
+            ground_wetness: 0.18,
+            screen_weight: 0.55,
             tau0: 0.276,
             k_co2: 5.35 / 110.0,
             k_ch4: 1.14 / 110.0,
@@ -190,11 +201,26 @@ impl Params {
         self.lapse_k_per_m * g / self.g0
     }
 
+    /// The share of the mass of the air that is above the height `z`, in m,
+    /// in the troposphere of a standard atmosphere with the lapse rate
+    /// `lapse`, in K/m, on a planet with the surface gravity `g`.
+    pub fn air_mass_above(&self, z: f64, lapse: f64, g: f64) -> f64 {
+        let t0 = self.standard_temperature_k;
+        let base = (1.0 - lapse * z.max(0.0) / t0).max(0.0);
+        base.powf(g / (self.gas_constant * lapse))
+    }
+
     /// The albedo of a surface at the top of the atmosphere, with the share
     /// `visible` of the light in the visible band.
     pub fn albedo(&self, surface: [f64; 2], visible: f64) -> f64 {
-        let r = self.air_reflectance;
-        let t = 1.0 - r - self.air_absorption;
+        self.albedo_under(surface, visible, 1.0)
+    }
+
+    /// The albedo of a surface under the share `mass` of the air of sea
+    /// level. The air reflects and absorbs in proportion to its mass.
+    pub fn albedo_under(&self, surface: [f64; 2], visible: f64, mass: f64) -> f64 {
+        let r = self.air_reflectance * mass;
+        let t = 1.0 - r - self.air_absorption * mass;
         let band = |a: f64| r + a * t * t / (1.0 - a * r);
         visible * band(surface[0]) + (1.0 - visible) * band(surface[1])
     }
@@ -203,8 +229,14 @@ impl Params {
     /// a surface absorbs, with the share `visible` in the visible band, from
     /// the same single layer as [`Params::albedo`].
     pub fn ground_share(&self, surface: [f64; 2], visible: f64) -> f64 {
-        let r = self.air_reflectance;
-        let t = 1.0 - r - self.air_absorption;
+        self.ground_share_under(surface, visible, 1.0)
+    }
+
+    /// The share of the light that a surface absorbs under the share `mass`
+    /// of the air of sea level.
+    pub fn ground_share_under(&self, surface: [f64; 2], visible: f64, mass: f64) -> f64 {
+        let r = self.air_reflectance * mass;
+        let t = 1.0 - r - self.air_absorption * mass;
         let band = |a: f64| t * (1.0 - a) / (1.0 - a * r);
         visible * band(surface[0]) + (1.0 - visible) * band(surface[1])
     }
@@ -565,7 +597,8 @@ impl Model {
                 // the air. Its balance is solved for each cell and folded
                 // into the balance of the air.
                 let f = s.cover(st, i);
-                let share = s.ground_share_land + (s.ground_share_snow - s.ground_share_land) * f;
+                let [open, snow] = s.land_ground_share[i];
+                let share = open + (snow - open) * f;
                 let to_ground = self.sun[i] * share;
                 let tg = st.ground[i];
                 let (flux, fg, fa) = s.ground_flux(tg, ts, p.ground_wetness);
@@ -715,13 +748,11 @@ impl Model {
                     + (self.ground_r[i] - self.ground_f[i] * self.delta[i]) / self.ground_a[i];
                 // The temperature of a step has a normal spread about its
                 // mean, so snow can fall and melt in the same step.
-                // Each band of height has the temperature of the cell less
-                // the lapse rate of the free air times its height above the
-                // mean height of the cell.
-                let ts = s.screen(t - s.lapse * s.height_m[i], tg);
+                let ta = t - s.lapse * s.height_m[i];
+                let ts = s.screen(ta, tg);
                 let mut melted = 0.0;
                 for k in 0..SNOW_BANDS {
-                    let band = ts - s.lapse * (s.band_height_m[i][k] - s.height_m[i]);
+                    let band = s.band_temperature(ta, ts, s.band_height_m[i][k] - s.height_m[i]);
                     let snow = &mut st.snow[i * SNOW_BANDS + k];
                     let fresh = *snow + dt * p.precipitation * p.snow_share(band);
                     let melt = (dt * p.degree_day_snow * p.positive_degrees(band)).min(fresh);

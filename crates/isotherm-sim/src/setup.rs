@@ -32,19 +32,22 @@ pub struct Setup {
     /// The conductance of the diffusion of the ocean on the unit sphere,
     /// in W/K.
     pub ocean_conductance: f64,
-    /// The albedo of each surface at the top of the atmosphere, for the
-    /// light of the star.
+    /// The albedo of each surface at sea level at the top of the
+    /// atmosphere, for the light of the star.
     pub albedo_sea: f64,
-    pub albedo_land: f64,
     pub albedo_snow: f64,
     pub albedo_ice: f64,
     /// The share of the light of the star at the top of the atmosphere that
-    /// each surface absorbs.
-    pub ground_share_land: f64,
+    /// each surface at sea level absorbs.
     pub ground_share_snow: f64,
     pub ground_share_sea: f64,
     pub ground_share_ice: f64,
     pub land: Vec<bool>,
+    /// The albedo of the open ground and of the snow of each land cell, and
+    /// the share of the light that each absorbs, under the air above the
+    /// mean height of the cell.
+    pub land_albedo: Vec<[f64; 2]>,
+    pub land_ground_share: Vec<[f64; 2]>,
     /// The mean height of the land of each cell, in m. A sea cell has 0.
     pub height_m: Vec<f64>,
     /// The mean height of each band of the land of each cell, the quarters
@@ -103,13 +106,32 @@ impl Setup {
         let r = planet.radius_m;
         let terrain = sample_terrain(world, grid);
         let visible = planet.star.visible_fraction();
+        let lapse = params.lapse(g);
+        let (land_albedo, land_ground_share) = terrain
+            .height_m
+            .iter()
+            .map(|&z| {
+                let m = params.air_mass_above(z, lapse, g);
+                let [open, snow] = [params.albedo_land, params.albedo_snow];
+                (
+                    [
+                        params.albedo_under(open, visible, m),
+                        params.albedo_under(snow, visible, m),
+                    ],
+                    [
+                        params.ground_share_under(open, visible, m),
+                        params.ground_share_under(snow, visible, m),
+                    ],
+                )
+            })
+            .unzip();
         Setup {
             albedo_sea: params.albedo(params.albedo_sea, visible),
-            albedo_land: params.albedo(params.albedo_land, visible),
             albedo_snow: params.albedo(params.albedo_snow, visible),
             albedo_ice: params.albedo(params.albedo_ice, visible),
-            ground_share_land: params.ground_share(params.albedo_land, visible),
             ground_share_snow: params.ground_share(params.albedo_snow, visible),
+            land_albedo,
+            land_ground_share,
             ground_share_sea: params.ground_share(params.albedo_sea, visible),
             ground_share_ice: params.ground_share(params.albedo_ice, visible),
             sky,
@@ -121,7 +143,7 @@ impl Setup {
             radius_m: r,
             max_diffusivity: params.d0 * params.max_rotation_factor,
             air_capacity: ps * params.cp / g,
-            lapse: params.lapse(g),
+            lapse,
             pressure_factor: (ps / params.p0_pa).powf(params.pressure_exponent),
             dry_tau: params.dry_optical_depth(&atmosphere),
             land: terrain.land,
@@ -156,7 +178,7 @@ impl Setup {
             for _ in 0..50 {
                 let ts = (lo + hi) / 2.0;
                 let albedo = if self.land[i] {
-                    self.albedo_land
+                    self.land_albedo[i][0]
                 } else {
                     self.albedo_sea
                 };
@@ -193,11 +215,21 @@ impl Setup {
         }
     }
 
+    /// The surface air temperature of a band of height `dz` above the mean
+    /// height of its cell, with the free air `ta` and the surface air `ts` at
+    /// the mean height. A band above the mean reaches out of the air that the
+    /// ground warms or cools.
+    pub fn band_temperature(&self, ta: f64, ts: f64, dz: f64) -> f64 {
+        let reach = (-dz.max(0.0) / self.params.surface_layer_m).exp();
+        ta - self.lapse * dz + (ts - ta) * reach
+    }
+
     /// The albedo of a cell at the top of the atmosphere.
     pub fn albedo(&self, state: &State, i: usize) -> f64 {
         let f = self.cover(state, i);
         if self.land[i] {
-            self.albedo_land + (self.albedo_snow - self.albedo_land) * f
+            let [open, snow] = self.land_albedo[i];
+            open + (snow - open) * f
         } else {
             let ice =
                 self.albedo_ice + (self.albedo_snow - self.albedo_ice) * self.snow_on_ice(state, i);
