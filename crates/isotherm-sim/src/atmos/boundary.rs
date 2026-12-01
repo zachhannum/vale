@@ -29,21 +29,69 @@ pub fn drag_coefficient(phys: &Physics, z_a: f64, z0: f64, ri: f64) -> f64 {
     }
 }
 
-/// `a2` of the turbulent orographic form drag, from the standard deviation
-/// `sd` of the filtered terrain, in m (ECMWF Tech. Memo. 419, Eq. 2).
-pub fn tofd_amplitude(sd: f64) -> f64 {
-    // n1, n2: the slopes of the spectrum; I_H, k_flt, k_1 in 1/m.
-    let (n1, n2, i_h, k_flt, k1) = (-1.9, -2.8, 0.00102, 0.00035, 0.003_f64);
-    let a1 = sd * sd / (i_h * f64::powf(k_flt, n1));
-    a1 * k1.powf(n1 - n2)
+/// The constants of the terrain spectrum of Beljaars, Brown, and Wood (2004;
+/// ECMWF Tech. Memo. 419): `F(k) = a1 k^n1` for `k_0 < k < k_1`, and
+/// `a1 k_1^(n1 − n2) k^n2` above, with `k = 2π/λ` in 1/m. `I_H` and `k_flt`
+/// give the variance of the filtered terrain, `σ_flt² = a1 I_H k_flt^n1`.
+pub const TOFD_N1: f64 = -1.9;
+pub const TOFD_N2: f64 = -2.8;
+pub const TOFD_K0: f64 = 0.000628;
+pub const TOFD_K1: f64 = 0.003;
+pub const TOFD_K_FLT: f64 = 0.00035;
+pub const TOFD_I_H: f64 = 0.00102;
+
+/// The variance of the filtered terrain `σ_flt²` for the amplitude `a1`.
+pub fn tofd_filtered_variance(a1: f64) -> f64 {
+    a1 * TOFD_I_H * TOFD_K_FLT.powf(TOFD_N1)
+}
+
+/// The amplitude `a1` for the standard deviation `sd` of the filtered terrain
+/// (Eq. 2: `a1 = σ_flt² / (I_H k_flt^n1)`).
+pub fn tofd_a1_from_sd(sd: f64) -> f64 {
+    sd * sd / (TOFD_I_H * TOFD_K_FLT.powf(TOFD_N1))
+}
+
+/// The variance of the terrain that the spectrum with `a1 = 1` holds between
+/// the wavenumbers `k_lo` and `k_hi`, in 1/m: the integral of `F(k)` over the
+/// band, clipped below at `k_0`.
+pub fn tofd_band_integral(k_lo: f64, k_hi: f64) -> f64 {
+    let power = |lo: f64, hi: f64, n: f64| {
+        if hi <= lo {
+            0.0
+        } else {
+            (hi.powf(n + 1.0) - lo.powf(n + 1.0)) / (n + 1.0)
+        }
+    };
+    let lo = k_lo.max(TOFD_K0);
+    let first = power(lo, k_hi.min(TOFD_K1), TOFD_N1);
+    let second = TOFD_K1.powf(TOFD_N1 - TOFD_N2) * power(lo.max(TOFD_K1), k_hi, TOFD_N2);
+    first + second
+}
+
+/// The amplitude `a1` of the terrain spectrum from the variance `variance`
+/// (m²) of the terrain that lies between the wavenumbers `k_lo` and `k_hi`
+/// (1/m): the finest terrain pixel and the core cell. Our own construction
+/// from the spectrum of Beljaars et al.: `a1` is the variance over the
+/// integral of the spectrum across the band. The spectrum then carries the
+/// terrain below the resolution of the data, down to `k_flt`.
+pub fn tofd_a1_from_band(variance: f64, k_lo: f64, k_hi: f64) -> f64 {
+    let integral = tofd_band_integral(k_lo, k_hi);
+    if integral > 0.0 {
+        variance.max(0.0) / integral
+    } else {
+        0.0
+    }
+}
+
+/// `a2 = a1 k_1^(n1 − n2)` of the turbulent orographic form drag.
+pub fn tofd_amplitude(a1: f64) -> f64 {
+    a1 * TOFD_K1.powf(TOFD_N1 - TOFD_N2)
 }
 
 /// The acceleration of the turbulent orographic form drag per unit of wind
 /// speed and per unit of speed at the height `z`, in 1/m: Eq. 3 of ECMWF
 /// Tech. Memo. 419, `α β C_md C_corr 2.109 exp(−(z/1500)^1.5) a2 z^−1.2`. The
-/// acceleration is this times `|V| V`. The reading of the constant 2.109 is
-/// from a PDF without the decimal points; check it against Beljaars et al.
-/// (2004), Eq. 16.
+/// acceleration is this times `|V| V`.
 pub fn tofd_coefficient(phys: &Physics, a2: f64, z: f64) -> f64 {
     let [alpha, beta, c_md, c_corr] = phys.tofd;
     alpha
@@ -56,6 +104,40 @@ pub fn tofd_coefficient(phys: &Physics, a2: f64, z: f64) -> f64 {
         * z.max(1.0).powf(-1.2)
 }
 
+/// The diffusivity of the boundary layer at the height `z`, with the friction
+/// velocity `u_star`, the Richardson number `ri` of the lowest level, the mean
+/// `ln z_0`, and the height `h` of the layer (Frierson et al. 2006, Eqs. 17-20):
+///
+/// ```text
+/// K_b(z) = κ u* z / [1 + (Ri/Ri_c) ln(z/z_0) / (1 − Ri/Ri_c)]    (Ri > 0, else the numerator)
+/// K = K_b(z)                                             z ≤ f_b h
+/// K = K_b(f_b h) (z/(f_b h)) [1 − (z − f_b h)/((1 − f_b) h)]²    f_b h < z < h
+/// ```
+///
+/// `K` is 0 at and above `h`, and where `ri ≥ Ri_c`.
+pub fn diffusivity(phys: &Physics, u_star: f64, ri: f64, ln_z0: f64, h: f64, z: f64) -> f64 {
+    let k_b = |z: f64| {
+        let neutral = phys.kappa_vk * u_star * z;
+        if ri <= 0.0 {
+            neutral
+        } else if ri >= phys.ri_c {
+            0.0
+        } else {
+            let x = ri / phys.ri_c;
+            neutral / (1.0 + x * (z.ln() - ln_z0).max(0.0) / (1.0 - x))
+        }
+    };
+    if z >= h {
+        0.0
+    } else if z <= phys.f_b * h {
+        k_b(z)
+    } else {
+        let zb = phys.f_b * h;
+        let r = 1.0 - (z - zb) / ((1.0 - phys.f_b) * h);
+        k_b(zb) * (z / zb) * r * r
+    }
+}
+
 /// The input of the solve.
 pub struct BoundaryIn<'a> {
     pub p_half: &'a [f64],
@@ -66,8 +148,9 @@ pub struct BoundaryIn<'a> {
     pub lw_down: f64,
     /// The shortwave that each tile absorbs, in W/m².
     pub sw_absorbed: [f64; TILES],
-    /// The standard deviation of the terrain in the column, in m.
-    pub oro_sd: f64,
+    /// The amplitude `a1` of the terrain spectrum of the column
+    /// ([`tofd_a1_from_band`]).
+    pub oro_a1: f64,
     pub dt: f64,
 }
 
@@ -107,6 +190,10 @@ pub struct BoundaryOut {
     /// The mean of `4 σ T³ ΔT` of the tiles, in W/m²: the change of the
     /// upward longwave that the radiation of this step did not see.
     pub lw_correction: f64,
+    /// The kinetic energy that the surface stress, the form drag, and the
+    /// diffusion of momentum remove, in W/m². It returns as heat to the
+    /// levels that lose kinetic energy.
+    pub ke_heating: f64,
 }
 
 /// Solves the diffusion of the column and the energy balance of the tiles.
@@ -130,6 +217,8 @@ pub fn solve(
     let mass = |k: usize| (x.p_half[k + 1] - x.p_half[k]) / g;
     let z_full = |s: &Scratch, k: usize| (s.phi[k] - x.phi_s) / g;
     let mut out = BoundaryOut::default();
+    scratch.wind0[0].copy_from_slice(u);
+    scratch.wind0[1].copy_from_slice(v);
 
     // The surface layer.
     let z_a = z_full(scratch, b).max(1.0);
@@ -137,7 +226,7 @@ pub fn solve(
     let rho_a = x.p_full[b] / (R_D * t[b]);
     let s_a = CP * t[b] + scratch.phi[b];
     let mut c_h = [0.0; TILES];
-    let mut drag_mean = 0.0;
+    let (mut drag_mean, mut ri_mean, mut ln_z0) = (0.0, 0.0, 0.0);
     for (i, tile) in tiles.iter().enumerate() {
         if tile.share <= 0.0 {
             continue;
@@ -147,33 +236,33 @@ pub fn solve(
         let cd = drag_coefficient(phys, z_a, tile.z0, ri);
         c_h[i] = rho_a * cd * speed_a;
         drag_mean += tile.share * cd;
+        ri_mean += tile.share * ri;
+        ln_z0 += tile.share * tile.z0.ln();
     }
     let u_star = speed_a * drag_mean.sqrt();
 
-    // The height of the boundary layer: the bulk Richardson number from the
-    // surface reaches Ri_c.
-    let s_sfc: f64 = tiles
-        .iter()
-        .map(|tl| tl.share * (CP * tl.t_s + x.phi_s))
-        .sum();
+    // The height of the boundary layer: the lowest level where the bulk
+    // Richardson number, from the virtual dry static energy of the lowest
+    // level, reaches Ri_c (Frierson et al. 2006, Eq. 16).
+    let s_v = |s: &Scratch, k: usize| CP * t[k] * (1.0 + 0.608 * q[k]) + s.phi[k];
+    let s_v_a = s_v(scratch, b);
     let ri_bulk = |s: &Scratch, k: usize| {
         let sp = (u[k] * u[k] + v[k] * v[k]).max(phys.gust * phys.gust);
-        g * z_full(s, k) * (CP * t[k] + s.phi[k] - s_sfc) / (CP * t[k] * sp)
+        let dz = z_full(s, k) - z_a;
+        g * dz * (s_v(s, k) - s_v_a) / (CP * t[b] * sp)
     };
     let mut height = z_full(scratch, 0).max(z_a);
-    let mut below = ri_bulk(scratch, b);
-    if below > phys.ri_c {
-        height = z_a;
-    } else {
-        for k in (0..b).rev() {
-            let ri = ri_bulk(scratch, k);
-            if ri > phys.ri_c {
-                let (z0, z1) = (z_full(scratch, k + 1), z_full(scratch, k));
-                height = z0 + (phys.ri_c - below) / (ri - below) * (z1 - z0);
-                break;
-            }
-            below = ri;
+    let mut below = 0.0;
+    let mut below_z = z_a;
+    for k in (0..b).rev() {
+        let ri = ri_bulk(scratch, k);
+        if ri > phys.ri_c {
+            let z1 = z_full(scratch, k);
+            height = below_z + (phys.ri_c - below) / (ri - below) * (z1 - below_z);
+            break;
         }
+        below = ri;
+        below_z = z_full(scratch, k);
     }
     out.z_a = z_a;
     out.height = height;
@@ -182,24 +271,17 @@ pub fn solve(
     // level between `k` and `k + 1` is `scratch.phi_half[k + 1]`.
     for k in 0..b {
         let z = (scratch.phi_half[k + 1] - x.phi_s) / g;
-        let kdiff = if z >= height {
-            0.0
-        } else if z <= phys.f_b * height {
-            phys.kappa_vk * u_star * z
-        } else {
-            let r = (height - z) / ((1.0 - phys.f_b) * height);
-            phys.kappa_vk * u_star * phys.f_b * height * r * r
-        };
+        let kdiff = diffusivity(phys, u_star, ri_mean, ln_z0, height, z);
         let tm = 0.5 * (t[k] + t[k + 1]);
         let rho = x.p_half[k + 1] / (R_D * tm);
         scratch.cond[k] = rho * rho * g * kdiff / (x.p_full[k + 1] - x.p_full[k]);
     }
 
     // The orographic form drag, per unit of speed of the level.
-    let a2 = tofd_amplitude(x.oro_sd);
+    let a2 = tofd_amplitude(x.oro_a1);
     for k in 0..l {
         let speed = (u[k] * u[k] + v[k] * v[k]).sqrt();
-        scratch.drag[k] = if x.oro_sd > 0.0 {
+        scratch.drag[k] = if x.oro_a1 > 0.0 {
             tofd_coefficient(phys, a2, z_full(scratch, k)) * speed
         } else {
             0.0
@@ -330,6 +412,27 @@ pub fn solve(
         tile.t_s += dtemp;
     }
     out.stress = stress;
+    // The kinetic energy of each level that the friction removes goes back as
+    // heat to the levels that lose it, in proportion to their loss.
+    let (mut total, mut gross) = (0.0, 0.0);
+    for k in 0..l {
+        let d = 0.5
+            * mass(k)
+            * (scratch.wind0[0][k].powi(2) + scratch.wind0[1][k].powi(2)
+                - u[k] * u[k]
+                - v[k] * v[k])
+            / x.dt;
+        scratch.dt_conv[k] = d;
+        total += d;
+        gross += d.max(0.0);
+    }
+    if total > 0.0 && gross > 0.0 {
+        for k in 0..l {
+            let heat = scratch.dt_conv[k].max(0.0) * total / gross;
+            t[k] += heat * x.dt / (CP * mass(k));
+        }
+        out.ke_heating = total;
+    }
     for k in 0..l {
         out.oro_stress[0] += mass(k) * scratch.drag[k] * u[k];
         out.oro_stress[1] += mass(k) * scratch.drag[k] * v[k];

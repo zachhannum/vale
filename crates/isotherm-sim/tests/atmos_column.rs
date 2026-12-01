@@ -102,12 +102,37 @@ fn the_geopotential_of_an_isothermal_column_is_hydrostatic() {
     s.phi[0] = 0.0;
 }
 
+/// Solves `a x = b` by Gaussian elimination with partial pivoting.
+fn solve_dense(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Vec<f64> {
+    let n = b.len();
+    for c in 0..n {
+        let p = (c..n)
+            .max_by(|&i, &j| a[i][c].abs().total_cmp(&a[j][c].abs()))
+            .unwrap();
+        a.swap(c, p);
+        b.swap(c, p);
+        for r in c + 1..n {
+            let f = a[r][c] / a[c][c];
+            for k in c..n {
+                a[r][k] -= f * a[c][k];
+            }
+            b[r] -= f * b[c];
+        }
+    }
+    let mut x = vec![0.0; n];
+    for r in (0..n).rev() {
+        let s: f64 = (r + 1..n).map(|k| a[r][k] * x[k]).sum();
+        x[r] = (b[r] - s) / a[r][r];
+    }
+    x
+}
+
 #[test]
 fn gray_radiative_equilibrium_matches_the_two_stream_solution() {
     // With the surface at T_s, the equilibrium of the gray atmosphere is
     // T⁴ = T_s⁴ (1 + τ) / (2 + τ_s), from σT⁴ = (U + D)/2 and U − D = F.
     let phys = Physics::earth();
-    for (dry, ps) in [(1.0, 101_325.0), (3.0, 101_325.0)] {
+    for (dry, ps) in [(1.0, 101_325.0), (3.0, 101_325.0), (1.0, 3.0e5)] {
         let l = 30;
         let eta: Vec<f64> = (0..=l).map(|k| k as f64 / l as f64).collect();
         let (p_half, _) = levels(&eta, ps);
@@ -118,32 +143,52 @@ fn gray_radiative_equilibrium_matches_the_two_stream_solution() {
         let tau_s = tau[l];
         let ts = 288.0_f64;
         let mut t = vec![250.0; l];
-        let (mut up, mut down, mut heat) = (vec![0.0; l + 1], vec![0.0; l + 1], vec![0.0; l]);
-        for _ in 0..40_000 {
-            radiation::longwave(
+        let (mut up, mut down) = (vec![0.0; l + 1], vec![0.0; l + 1]);
+        let mut bint = vec![0.0; l + 1];
+        // The flux divergence in W/m² of each layer for the temperatures `t`.
+        let mut residual = |t: &[f64]| -> (Vec<f64>, f64) {
+            let mut heat = vec![0.0; l];
+            let out = radiation::longwave(
                 &phys,
                 &p_half,
                 &tau,
                 &cloud,
-                &t,
+                t,
                 ts.powi(4),
                 &mut up,
                 &mut down,
+                &mut bint,
                 &mut heat,
             );
+            let r = (0..l)
+                .map(|k| heat[k] * CP * (p_half[k + 1] - p_half[k]) / phys.g)
+                .collect();
+            (r, out.olr)
+        };
+        // Newton's method with a finite-difference Jacobian.
+        for _ in 0..60 {
+            let (r0, _) = residual(&t);
+            let mut jac = vec![vec![0.0; l]; l];
+            for j in 0..l {
+                let mut tj = t.clone();
+                tj[j] += 1e-3;
+                let (r1, _) = residual(&tj);
+                for i in 0..l {
+                    jac[i][j] = (r1[i] - r0[i]) / 1e-3;
+                }
+            }
+            let dt = solve_dense(jac, r0.iter().map(|x| -x).collect());
             for k in 0..l {
-                let dtk =
-                    0.5 * CP * (p_half[k + 1] - p_half[k]) / phys.g / (8.0 * SIGMA * t[k].powi(3));
-                t[k] += heat[k] * dtk;
+                t[k] += dt[k].clamp(-20.0, 20.0);
             }
         }
+        let olr = residual(&t).1;
         let mut worst: f64 = 0.0;
         for k in 0..l {
             let tm = 0.5 * (tau[k] + tau[k + 1]);
             let exact = ts * ((1.0 + tm) / (2.0 + tau_s)).powf(0.25);
             worst = worst.max((t[k] - exact).abs());
         }
-        let olr = up[0];
         let analytic = 2.0 * SIGMA * ts.powi(4) / (2.0 + tau_s);
         assert!(worst < 0.5, "tau_s {tau_s}: {worst} K");
         assert!((olr - analytic).abs() < 1e-2 * analytic, "{olr} {analytic}");
@@ -383,7 +428,7 @@ fn winds() -> (Vec<f64>, Vec<f64>) {
 
 #[test]
 fn the_boundary_layer_conserves_heat_water_and_momentum_with_the_surface_fluxes() {
-    for oro_sd in [0.0, 80.0] {
+    for oro_sd in [0.0_f64, 80.0] {
         let phys = Physics::earth();
         let (p_half, p_full, mut t, mut q) = earth_column(0.7, 290.0);
         let (mut u, mut v) = winds();
@@ -400,7 +445,7 @@ fn the_boundary_layer_conserves_heat_water_and_momentum_with_the_surface_fluxes(
             phi_s,
             lw_down: 330.0,
             sw_absorbed: sw,
-            oro_sd,
+            oro_a1: boundary::tofd_a1_from_sd(oro_sd),
             dt,
         };
         let out = boundary::solve(
@@ -435,6 +480,7 @@ fn the_boundary_layer_conserves_heat_water_and_momentum_with_the_surface_fluxes(
             );
             assert!((tl[i].t_s - tiles0[i].t_s - f.delta_t).abs() < 1e-12);
         }
+        let h = h + out.ke_heating;
         assert!((ds - h).abs() < 1e-10 * ds.abs().max(h.abs()), "{ds} {h}");
         assert!((dq - e).abs() < 1e-10 * e.abs(), "{dq} {e}");
         let (tx, ty) = (
@@ -450,7 +496,7 @@ fn the_boundary_layer_conserves_heat_water_and_momentum_with_the_surface_fluxes(
         }
         // The drag slows the wind, and the warm surface heats and wets the air.
         assert!(u[15] < u0[15] && t[15] != t0[15] && q[15] > q0[15]);
-        assert!(out.height > out.z_a);
+        assert!(out.height > out.z_a && out.ke_heating > 0.0);
         assert!(q.iter().all(|&x| x >= 0.0));
     }
 }
@@ -472,7 +518,7 @@ fn a_stable_column_has_no_mixing_above_the_surface_layer() {
         phi_s: 0.0,
         lw_down: 300.0,
         sw_absorbed: [0.0; 3],
-        oro_sd: 0.0,
+        oro_a1: 0.0,
         dt: 1200.0,
     };
     let out = boundary::solve(
@@ -549,9 +595,9 @@ fn the_layer_cloud_follows_slingo_and_klein_and_hartmann() {
 #[test]
 fn the_turbulent_orographic_drag_grows_with_the_terrain_and_fades_with_height() {
     let phys = Physics::earth();
-    let a = boundary::tofd_amplitude(50.0);
+    let a = boundary::tofd_amplitude(boundary::tofd_a1_from_sd(50.0));
     assert!(a > 1e-3 && a < 1e-2, "{a}");
-    assert!((boundary::tofd_amplitude(100.0) / a - 4.0).abs() < 1e-12);
+    assert!((boundary::tofd_amplitude(boundary::tofd_a1_from_sd(100.0)) / a - 4.0).abs() < 1e-12);
     let c = |z| boundary::tofd_coefficient(&phys, a, z);
     assert!(c(50.0) > c(200.0) && c(200.0) > c(1000.0));
     assert!(c(8000.0) < 1e-3 * c(100.0));
@@ -568,16 +614,23 @@ fn a_full_column_step_closes_the_energy_and_light_budgets() {
     let mut out = ColumnOut::default();
     let dt = 1200.0;
     let s = [550.0, 380.0];
+    let mut since = 0.0;
     for step in 0..30 {
         let (t0, q0) = (t.clone(), q.clone());
         let e0 = moist_enthalpy(&phys, &p_half, &t0, &q0);
+        let ke = |u: &[f64], v: &[f64]| -> f64 {
+            (0..16)
+                .map(|k| 0.5 * mass(&phys, &p_half, k) * (u[k] * u[k] + v[k] * v[k]))
+                .sum()
+        };
+        let ke0 = ke(&u, &v);
         let tiles_before = tl;
         let x = ColumnIn {
             phys: &phys,
             p_half: &p_half,
             p_full: &p_full,
             phi_s: 0.0,
-            oro_sd: 30.0,
+            oro_a1: boundary::tofd_a1_from_sd(30.0),
             insolation: s,
             dry_tau: 0.276,
             dt,
@@ -593,18 +646,39 @@ fn a_full_column_step_closes_the_energy_and_light_budgets() {
         step_column(&x, &mut st, &mut cache, &mut scratch, &mut out);
         let e1 = moist_enthalpy(&phys, &p_half, &t, &q);
         let b = &out.boundary;
-        let surface: f64 = (0..TILES)
-            .map(|i| tl[i].share * (b.tiles[i].sensible + b.tiles[i].latent))
+        // The air and the surface together: the light that they absorb, minus
+        // the outgoing longwave, minus the longwave that the held radiation
+        // left out, plus the conduction. The kinetic energy counts as energy.
+        let air = (e1 - e0 + ke(&u, &v) - ke0) / dt;
+        let ground: f64 = (0..TILES)
+            .map(|i| tiles_before[i].share * tiles_before[i].capacity * b.tiles[i].delta_t / dt)
             .sum();
-        // The air gains the light that it absorbs, the net longwave at its
-        // two faces, and the heat and the latent heat of the ground.
-        let radiative = out.sw_air + cache.lw_up - out.lw_down - out.olr;
-        let gain = (e1 - e0) / dt;
-        let want = radiative + surface;
+        let conduction: f64 = (0..TILES)
+            .map(|i| tl[i].share * b.tiles[i].conduction)
+            .sum();
+        let sw_ground: f64 = (0..TILES)
+            .map(|i| {
+                let mut a = 0.0;
+                for band in 0..2 {
+                    let (al, r) = (tiles_before[i].albedo[band], out.reflectance[band]);
+                    a += out.sw_down[band] * (1.0 - al) / (1.0 - al * r);
+                }
+                tiles_before[i].share * a
+            })
+            .sum();
+        let want = out.sw_air + sw_ground - out.olr - out.lw_mismatch + conduction;
         assert!(
-            (gain - want).abs() < 1e-8 * (gain.abs() + want.abs() + 1.0),
-            "step {step}: {gain} {want}"
+            (air + ground - want).abs() < 1e-8 * (want.abs() + 1.0),
+            "step {step}: {} {want}",
+            air + ground
         );
+        assert!(b.ke_heating > 0.0);
+        // The mismatch of the held longwave adds up between the updates.
+        if step % 6 == 0 {
+            since = 0.0;
+        }
+        since += out.lw_mismatch * dt;
+        assert!((out.lw_mismatch_since_update - since).abs() < 1e-9 * (since.abs() + 1.0));
         // The light at the top is absorbed by the air and the tiles, or leaves.
         let absorbed: f64 = (0..TILES)
             .map(|i| {
@@ -734,4 +808,184 @@ fn the_qref_shallow_scheme_keeps_q_positive_and_conserves_water_and_enthalpy() {
         e0
     );
     assert!(q.iter().all(|&x| x >= 0.0));
+}
+
+#[test]
+fn the_diffusivity_follows_the_profile_of_frierson_et_al_2006() {
+    let phys = Physics::earth();
+    let (u_star, h, z0) = (0.3, 1500.0, 1e-3_f64);
+    let kappa = phys.kappa_vk;
+    // Neutral: K = κ u* z below f_b h (Eq. 17).
+    let z = 100.0;
+    let k = boundary::diffusivity(&phys, u_star, -0.5, z0.ln(), h, z);
+    assert!((k - kappa * u_star * z).abs() < 1e-12);
+    // Above: K_b(f_b h) (z / (f_b h)) [1 − (z − f_b h)/((1 − f_b) h)]² (Eq. 18).
+    let zb = phys.f_b * h;
+    for z in [200.0, 600.0, 1200.0, 1499.0] {
+        let r = 1.0 - (z - zb) / ((1.0 - phys.f_b) * h);
+        let want = kappa * u_star * zb * (z / zb) * r * r;
+        let got = boundary::diffusivity(&phys, u_star, 0.0, z0.ln(), h, z);
+        assert!((got - want).abs() < 1e-12 * want, "{z}");
+    }
+    assert_eq!(
+        boundary::diffusivity(&phys, u_star, 0.0, z0.ln(), h, h),
+        0.0
+    );
+    // Stable: K_b = κ u* z / [1 + (Ri/Ri_c) ln(z/z_0) / (1 − Ri/Ri_c)] (Eq. 20).
+    let ri = 0.4 * phys.ri_c;
+    let z = 80.0;
+    let want = kappa * u_star * z / (1.0 + 0.4 * (z / z0).ln() / 0.6);
+    let got = boundary::diffusivity(&phys, u_star, ri, z0.ln(), h, z);
+    assert!((got - want).abs() < 1e-12 * want, "{got} {want}");
+    // The stable profile also feeds Eq. 18 at f_b h.
+    let z = 400.0;
+    let r = 1.0 - (z - zb) / ((1.0 - phys.f_b) * h);
+    let kb = kappa * u_star * zb / (1.0 + 0.4 * (zb / z0).ln() / 0.6);
+    let got = boundary::diffusivity(&phys, u_star, ri, z0.ln(), h, z);
+    assert!((got - kb * (z / zb) * r * r).abs() < 1e-12 * got);
+    assert_eq!(
+        boundary::diffusivity(&phys, u_star, 1.0, z0.ln(), h, 50.0),
+        0.0
+    );
+}
+
+#[test]
+fn the_boundary_layer_height_is_measured_from_the_lowest_level() {
+    // A neutral layer under an inversion: the height is at the inversion,
+    // whatever the temperature of the ground.
+    let phys = Physics::earth();
+    let (p_half, p_full, t0, q0) = earth_column(0.5, 290.0);
+    let s = scratch_for(&p_half, &t0, 0.0);
+    let s_a = CP * t0[15] + s.phi[15];
+    let mut t: Vec<f64> = (0..16).map(|k| (s_a - s.phi[k]) / CP).collect();
+    for x in t.iter_mut().take(11) {
+        *x += 30.0;
+    }
+    let mut heights = Vec::new();
+    for t_s in [290.0, 320.0] {
+        let mut s = scratch_for(&p_half, &t, 0.0);
+        let (mut tt, mut q) = (t.clone(), q0.clone());
+        let (mut u, mut v) = (vec![2.0; 16], vec![0.0; 16]);
+        let mut tl = tiles();
+        for tile in &mut tl {
+            tile.t_s = t_s;
+        }
+        let x = BoundaryIn {
+            p_half: &p_half,
+            p_full: &p_full,
+            phi_s: 0.0,
+            lw_down: 300.0,
+            sw_absorbed: [0.0; 3],
+            oro_a1: 0.0,
+            dt: 600.0,
+        };
+        let out = boundary::solve(&phys, &x, &mut tt, &mut q, &mut u, &mut v, &mut tl, &mut s);
+        heights.push((out.height, (s.phi[11] / phys.g, s.phi[10] / phys.g)));
+    }
+    assert!((heights[0].0 - heights[1].0).abs() < 1e-9, "{heights:?}");
+    let (z_lo, z_hi) = heights[0].1;
+    assert!(
+        heights[0].0 > z_lo - 1.0 && heights[0].0 < z_hi,
+        "{heights:?}"
+    );
+}
+
+#[test]
+fn the_terrain_spectrum_gives_the_amplitude_from_a_band_variance() {
+    // σ_flt² = a1 I_H k_flt^n1 (Beljaars et al. 2004).
+    let a1 = boundary::tofd_a1_from_sd(50.0);
+    assert!((boundary::tofd_filtered_variance(a1) - 2500.0).abs() < 1e-9);
+    // The variance that the spectrum holds in a band returns its amplitude.
+    for (lo, hi) in [(2.0e-4, 3.0e-3), (6.28e-4, 6.28e-3), (1.0e-3, 2.0e-2)] {
+        let var = a1 * boundary::tofd_band_integral(lo, hi);
+        assert!(var > 0.0);
+        let back = boundary::tofd_a1_from_band(var, lo, hi);
+        assert!((back - a1).abs() < 1e-12 * a1, "{lo} {hi}");
+        let sd = boundary::tofd_filtered_variance(back).sqrt();
+        assert!((sd - 50.0).abs() < 1e-9);
+    }
+    // A wider band holds more of the same terrain, so it gives a smaller amplitude.
+    let var = 400.0;
+    assert!(
+        boundary::tofd_a1_from_band(var, 1e-3, 1e-2) > boundary::tofd_a1_from_band(var, 1e-3, 1e-1)
+    );
+    // The two branches meet at k_1.
+    let (n1, n2) = (boundary::TOFD_N1, boundary::TOFD_N2);
+    let k1 = boundary::TOFD_K1;
+    assert!((k1.powf(n1) - k1.powf(n1 - n2) * k1.powf(n2)).abs() < 1e-9 * k1.powf(n1));
+    assert_eq!(boundary::tofd_a1_from_band(1.0, 1.0, 1.0), 0.0);
+}
+
+#[test]
+fn the_radiation_clamps_negative_humidity() {
+    let phys = Physics::earth();
+    let (p_half, _, _, q) = earth_column(0.7, 288.0);
+    let mut negative = q.clone();
+    negative[3] = -1e-3;
+    let mut clamped = q.clone();
+    clamped[3] = 0.0;
+    assert_eq!(
+        radiation::column_water(&negative, &p_half, phys.g),
+        radiation::column_water(&clamped, &p_half, phys.g)
+    );
+    let (mut a, mut b) = (vec![0.0; 17], vec![0.0; 17]);
+    radiation::optical_depth(&phys, 0.3, &p_half, &negative, &mut a);
+    radiation::optical_depth(&phys, 0.3, &p_half, &clamped, &mut b);
+    assert_eq!(a, b);
+    let cloud = vec![0.0; 16];
+    let (mut ha, mut hb) = (vec![0.0; 16], vec![0.0; 16]);
+    let sa = radiation::shortwave(
+        &phys,
+        &p_half,
+        &negative,
+        &cloud,
+        0.0,
+        [500.0, 300.0],
+        &mut ha,
+    );
+    let sb = radiation::shortwave(
+        &phys,
+        &p_half,
+        &clamped,
+        &cloud,
+        0.0,
+        [500.0, 300.0],
+        &mut hb,
+    );
+    assert_eq!((sa, ha), (sb, hb));
+}
+
+#[test]
+#[should_panic(expected = "at least two levels")]
+fn a_column_needs_two_levels() {
+    let phys = Physics::earth();
+    let p_half = [0.0, 101_325.0];
+    let p_full = [50_000.0];
+    let (mut t, mut q, mut u, mut v) = ([280.0], [0.005], [3.0], [0.0]);
+    let mut tl = tiles();
+    let x = ColumnIn {
+        phys: &phys,
+        p_half: &p_half,
+        p_full: &p_full,
+        phi_s: 0.0,
+        oro_a1: 0.0,
+        insolation: [300.0, 200.0],
+        dry_tau: 0.3,
+        dt: 600.0,
+        update_radiation: true,
+    };
+    let mut st = ColumnState {
+        t: &mut t,
+        q: &mut q,
+        u: &mut u,
+        v: &mut v,
+        tiles: &mut tl,
+    };
+    step_column(
+        &x,
+        &mut st,
+        &mut Cache::new(1),
+        &mut Scratch::new(1),
+        &mut ColumnOut::default(),
+    );
 }

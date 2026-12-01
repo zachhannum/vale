@@ -199,6 +199,8 @@ pub struct Scratch {
     pub elim: [Vec<f64>; 8],
     pub drag: Vec<f64>,
     pub height: Vec<f64>,
+    /// The wind at the start of the boundary-layer solve.
+    pub wind0: [Vec<f64>; 2],
 }
 
 impl Scratch {
@@ -219,6 +221,7 @@ impl Scratch {
             elim: std::array::from_fn(|_| v(levels)),
             drag: v(levels),
             height: v(levels + 1),
+            wind0: [v(levels), v(levels)],
         }
     }
 }

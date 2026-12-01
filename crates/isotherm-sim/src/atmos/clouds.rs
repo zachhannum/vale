@@ -51,7 +51,7 @@ pub fn layer_clouds(phys: &Physics, x: &CloudIn, cloud: &mut [f64]) {
         }
     }
     if x.water_share > 0.0 {
-        let c = x.water_share * stratus(phys, x, &*cloud);
+        let c = x.water_share * stratus(phys, x);
         if c > 0.0 {
             let target = phys.stratus_layer * x.p_s;
             let k = (0..l)
@@ -67,7 +67,7 @@ pub fn layer_clouds(phys: &Physics, x: &CloudIn, cloud: &mut [f64]) {
 }
 
 /// The stratus of Klein and Hartmann: `0.057 LTS − 0.5573`, clamped.
-fn stratus(phys: &Physics, x: &CloudIn, _cloud: &[f64]) -> f64 {
+fn stratus(phys: &Physics, x: &CloudIn) -> f64 {
     let l = x.t.len();
     let theta = |t: f64, p: f64| t * (x.p_s / p).powf(KAPPA);
     let target = phys.stratus_top * x.p_s;

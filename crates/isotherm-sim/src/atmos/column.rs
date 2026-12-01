@@ -8,7 +8,7 @@ use super::clouds::{self, CloudIn};
 use super::condensation;
 use super::convection;
 use super::radiation;
-use super::{BANDS, Physics, Scratch, TILES, Tile, geopotential};
+use super::{BANDS, Physics, SIGMA, Scratch, TILES, Tile, geopotential};
 
 /// The input of a column that the physics does not change. Levels run from
 /// the top (index 0) to the ground.
@@ -21,8 +21,9 @@ pub struct ColumnIn<'a> {
     pub p_full: &'a [f64],
     /// The geopotential of the ground, in m²/s².
     pub phi_s: f64,
-    /// The standard deviation of the terrain in the column, in m.
-    pub oro_sd: f64,
+    /// The amplitude `a1` of the terrain spectrum of the column
+    /// (`boundary::tofd_a1_from_band`).
+    pub oro_a1: f64,
     /// The flux of the star at the top in the visible and the infrared
     /// band, averaged over the day, in W/m².
     pub insolation: [f64; BANDS],
@@ -64,6 +65,9 @@ pub struct Cache {
     pub conv_rain: f64,
     pub conv_base: usize,
     pub conv_top: Option<usize>,
+    /// The energy that the held longwave left out since the last radiation
+    /// update, in J/m² (see `ColumnOut::lw_mismatch`).
+    pub lw_mismatch_j: f64,
 }
 
 impl Cache {
@@ -83,6 +87,7 @@ impl Cache {
             conv_rain: 0.0,
             conv_base: levels - 1,
             conv_top: None,
+            lw_mismatch_j: 0.0,
         }
     }
 }
@@ -114,6 +119,13 @@ pub struct ColumnOut {
     pub q_a: f64,
     pub wind_a: [f64; 2],
     pub boundary: BoundaryOut,
+    /// The upward longwave that the surface tiles emit in this step minus the
+    /// one that the held radiation took from the ground, in W/m². The air
+    /// gets the held value; the coupler returns the difference to the air.
+    pub lw_mismatch: f64,
+    /// The same, summed over the steps since the last radiation update, in
+    /// J/m².
+    pub lw_mismatch_since_update: f64,
 }
 
 /// Applies the physics of one step to the column.
@@ -126,6 +138,7 @@ pub fn step_column(
 ) {
     let phys = x.phys;
     let l = st.t.len();
+    assert!(l >= 2, "a column has at least two levels");
     let dt = x.dt;
     let p_s = x.p_half[l];
     *out = ColumnOut::default();
@@ -165,6 +178,7 @@ pub fn step_column(
             t4,
             &mut scratch.up,
             &mut scratch.down,
+            &mut scratch.cond,
             &mut cache.lw_heating,
         );
         let sw = radiation::shortwave(
@@ -183,6 +197,7 @@ pub fn step_column(
         cache.sw_down = sw.down_surface;
         cache.reflectance = sw.reflectance;
         cache.valid = true;
+        cache.lw_mismatch_j = 0.0;
     }
     for k in 0..l {
         st.t[k] += (cache.lw_heating[k] + cache.sw_heating[k]) * dt;
@@ -211,6 +226,11 @@ pub fn step_column(
             reflected += tile.share * d * a * (1.0 - r) / (1.0 - a * r);
         }
     }
+    let emitted: f64 = st
+        .tiles
+        .iter()
+        .map(|tl| tl.share * SIGMA * tl.t_s.powi(4))
+        .sum();
     out.boundary = boundary::solve(
         phys,
         &BoundaryIn {
@@ -219,7 +239,7 @@ pub fn step_column(
             phi_s: x.phi_s,
             lw_down: cache.lw_down,
             sw_absorbed,
-            oro_sd: x.oro_sd,
+            oro_a1: x.oro_a1,
             dt,
         },
         st.t,
@@ -230,6 +250,9 @@ pub fn step_column(
         scratch,
     );
 
+    out.lw_mismatch = emitted + out.boundary.lw_correction - cache.lw_up;
+    cache.lw_mismatch_j += out.lw_mismatch * dt;
+    out.lw_mismatch_since_update = cache.lw_mismatch_j;
     out.olr = cache.olr;
     out.lw_down = cache.lw_down;
     out.sw_air = cache.sw_air;
