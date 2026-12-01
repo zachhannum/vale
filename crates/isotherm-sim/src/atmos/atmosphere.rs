@@ -57,6 +57,9 @@ pub struct Config {
     pub t_ref: f64,
     /// The e-folding time of the shortest wave under the `∇⁴` damping, in s.
     pub tau4: f64,
+    /// All the threads solve the hardest mode of the implicit step together
+    /// (`dycore::step::Params::parallel_solve`).
+    pub parallel_solve: bool,
 }
 
 impl Default for Config {
@@ -71,6 +74,7 @@ impl Default for Config {
             radiation_step: RADIATION_STEP,
             t_ref: 300.0,
             tau4: 7200.0,
+            parallel_solve: false,
         }
     }
 }
@@ -340,6 +344,7 @@ impl Atmosphere {
             heating: true,
             tracer_step: config.physics_step,
             tracer_every: 0,
+            parallel_solve: config.parallel_solve,
             threads: config.threads,
         };
         let vert = Levels::plan(l, p_ref);

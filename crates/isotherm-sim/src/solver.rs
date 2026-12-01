@@ -11,6 +11,9 @@
 
 use std::sync::Arc;
 
+mod coop;
+pub use coop::{CoopJob, CoopSolver, SpinBarrier};
+
 use crate::grid::Grid;
 use crate::ops::Stencil;
 
@@ -251,24 +254,25 @@ pub fn diagonals(grid: &Grid, i: usize) -> [u32; 4] {
 /// the diagonal cell between them. At a corner of the cube, the three cells
 /// there interpolate linearly.
 fn prolong(fine_n: usize, maps: &Maps, coarse: &[f64], fine: &mut [f64]) {
+    for (at, x) in fine.iter_mut().enumerate() {
+        *x += prolong_cell(fine_n, maps, coarse, at);
+    }
+}
+
+/// The correction of fine cell `at` in [`prolong`].
+fn prolong_cell(fine_n: usize, maps: &Maps, coarse: &[f64], at: usize) -> f64 {
     let nc = fine_n / 2;
-    let mut at = 0;
-    for face in 0..crate::grid::FACES {
-        for y in 0..fine_n {
-            for x in 0..fine_n {
-                let c = (face * nc + y / 2) * nc + x / 2;
-                let nb = &maps.neighbor[c];
-                let cx = nb[x % 2] as usize;
-                let cy = nb[2 + y % 2] as usize;
-                let d = maps.diagonal[c][x % 2 + 2 * (y % 2)];
-                fine[at] += if d == u32::MAX {
-                    0.5 * coarse[c] + 0.25 * (coarse[cx] + coarse[cy])
-                } else {
-                    (9.0 * coarse[c] + 3.0 * (coarse[cx] + coarse[cy]) + coarse[d as usize]) / 16.0
-                };
-                at += 1;
-            }
-        }
+    let (face, rest) = (at / (fine_n * fine_n), at % (fine_n * fine_n));
+    let (y, x) = (rest / fine_n, rest % fine_n);
+    let c = (face * nc + y / 2) * nc + x / 2;
+    let nb = &maps.neighbor[c];
+    let cx = nb[x % 2] as usize;
+    let cy = nb[2 + y % 2] as usize;
+    let d = maps.diagonal[c][x % 2 + 2 * (y % 2)];
+    if d == u32::MAX {
+        0.5 * coarse[c] + 0.25 * (coarse[cx] + coarse[cy])
+    } else {
+        (9.0 * coarse[c] + 3.0 * (coarse[cx] + coarse[cy]) + coarse[d as usize]) / 16.0
     }
 }
 

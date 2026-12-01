@@ -409,6 +409,18 @@ impl Stencil {
         }
     }
 
+    /// Row `i` of [`Stencil::apply_shifted`]: `q[i] − c (∇²q)[i]`.
+    #[inline]
+    pub fn shifted_row(&self, i: usize, q: &[f64], c: f64) -> f64 {
+        let (cols, w) = (&self.columns[i], &self.weights[i]);
+        let mut sum = 0.0;
+        for k in 0..STENCIL_WIDTH {
+            sum += w[k] * q[cols[k] as usize];
+        }
+        let lap = sum * self.factor[self.class[i] as usize];
+        q[i] - c * lap
+    }
+
     /// The weight of the cell itself in its row. The first entry of a row
     /// is the cell.
     pub fn diagonal(&self, i: usize) -> f64 {

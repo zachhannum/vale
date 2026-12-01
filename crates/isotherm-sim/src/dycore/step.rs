@@ -20,13 +20,13 @@ use crate::dycore::horizontal::{
 };
 use crate::dycore::implicit::Implicit;
 use crate::dycore::parallel::{
-    Pool, SyncSlice, for_chunks, for_each, for_levels, for_levels_with, for_threads,
+    Pool, SyncSlice, for_chunks, for_each, for_levels, for_levels_with,
 };
 use crate::dycore::state::{self, History, State};
 use crate::dycore::tracer::{Reconstruction, Tracer};
 use crate::dycore::vertical::{CP, KAPPA, Levels, R, Terms};
 use crate::grid::{Grid, Vector, dot};
-use crate::solver::Solver;
+use crate::solver::{CoopSolver, Solver};
 
 /// The most steps of the core in one step of the tracers.
 pub const MAX_TRACER_STEPS: usize = 4;
@@ -65,6 +65,11 @@ pub struct Params {
     /// tracers, or 0 for the number that makes `tracer_step`, at most
     /// [`MAX_TRACER_STEPS`].
     pub tracer_every: usize,
+    /// All the threads solve the Helmholtz problem of vertical mode 0
+    /// together, in place of one thread. The result does not depend on the
+    /// number of threads, and it differs from the other choice by the
+    /// tolerance of the solve.
+    pub parallel_solve: bool,
     pub threads: usize,
 }
 
@@ -82,6 +87,7 @@ impl Params {
             heating: false,
             tracer_step: 3600.0,
             tracer_every: 0,
+            parallel_solve: false,
             threads: 1,
         }
     }
@@ -182,6 +188,8 @@ pub struct Core {
     /// The buffers of the damping, one for each thread.
     damp: Vec<Damp>,
     solvers: Vec<Solver>,
+    /// The tables of the solve of mode 0 on all the threads.
+    coop: CoopSolver,
     pool: Pool,
     tracers: Vec<Tracer>,
     /// The coefficient of the damping.
@@ -334,6 +342,7 @@ impl Core {
                     lap2: zeros(n),
                 })
                 .collect(),
+            coop: CoopSolver::new(&solvers[0], threads),
             solvers,
             pool: Pool::new(threads),
             tracers,
@@ -733,6 +742,7 @@ impl Core {
             sc,
             lv,
             solvers,
+            coop,
             ..
         } = self;
         let (n, ne, l) = (mesh.cells, mesh.edges, imp.l);
@@ -846,15 +856,42 @@ impl Core {
                 }
             }
         });
-        // The solves, one for each mode. A thread takes the next mode that
+        // The modes. With `parallel_solve`, all the threads solve mode 0, the
+        // hardest, together first. Then each thread takes the next mode that
         // is not taken, so the hard modes do not wait behind each other.
         let ones = &sc.ones;
         let rho = &sc.rho;
         let imp_r = &*imp;
-        let next = AtomicUsize::new(0);
+        let together = params.parallel_solve;
+        let next = AtomicUsize::new(usize::from(together));
         let worst = AtomicUsize::new(0);
+        let c0 = beta * beta * imp_r.lambda[0] / (a * a);
+        let job = together.then(|| {
+            coop.job(
+                &mut solvers[0],
+                grid,
+                ones,
+                c0,
+                ones,
+                &rho[..n],
+                &mut hist.modes[..n],
+                1e-8,
+                200,
+            )
+        });
+        let count = solvers.len();
+        let solvers = SyncSlice::new(solvers);
         let modes = SyncSlice::new(&mut hist.modes);
-        for_threads(pool, solvers, |_, solver| {
+        pool.run(&|t| {
+            if let Some(job) = &job {
+                let (_, it) = job.run(t);
+                worst.fetch_max(it, Ordering::Relaxed);
+            }
+            if t >= count {
+                return;
+            }
+            // SAFETY: each thread has its own solver.
+            let solver = unsafe { &mut solvers.part(t, 1)[0] };
             loop {
                 let m = next.fetch_add(1, Ordering::Relaxed);
                 if m >= l {
@@ -862,10 +899,18 @@ impl Core {
                 }
                 let c = beta * beta * imp_r.lambda[m] / (a * a);
                 let tol = if m == 0 { 1e-8 } else { 1e-6 };
-                // SAFETY: each mode is taken once.
+                // SAFETY: each mode is taken once, and mode 0 is done.
                 let gm = unsafe { modes.part(m * n, n) };
-                let (_, it) =
-                    solver.solve_gmres(grid, ones, c, ones, &rho[m * n..(m + 1) * n], gm, tol, 200);
+                let (_, it) = solver.solve_gmres(
+                    grid,
+                    ones,
+                    c,
+                    ones,
+                    &rho[m * n..(m + 1) * n],
+                    gm,
+                    tol,
+                    200,
+                );
                 worst.fetch_max(it, Ordering::Relaxed);
             }
         });
