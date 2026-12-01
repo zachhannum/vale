@@ -16,6 +16,18 @@ pub const FIXED_DAYS: f64 = 60.0;
 /// The step of the columns, in s.
 const COLUMN_STEP: f64 = 3600.0;
 
+/// The humidity of the first guess: a relative humidity that falls from 0.8
+/// at the ground to 0 at `σ = 0.1`, a floor of 3 mg/kg for the stratosphere,
+/// and the cap at saturation.
+pub fn initial_humidity(t: f64, p: f64, p_s: f64) -> f64 {
+    let rh = (0.8 * (p / p_s - 0.1) / 0.9).max(0.0);
+    let qs = saturation(t, p).0;
+    (rh * qs).max(STRATOSPHERE_Q).min(qs)
+}
+
+/// The water vapor of the stratosphere, in kg/kg.
+pub const STRATOSPHERE_Q: f64 = 3.0e-6;
+
 impl Atmosphere {
     /// Rest with a radiative-convective column in each cell, then 60 days
     /// with the surface fixed.
@@ -81,7 +93,7 @@ impl Atmosphere {
                     for k in 0..l {
                         w.p_full[k] = 0.5 * (w.p_half[k] + w.p_half[k + 1]);
                         w.t[k] = (t_s * (w.p_full[k] / ps).powf(0.19)).max(210.0);
-                        w.q[k] = 0.5 * saturation(w.t[k], w.p_full[k]).0;
+                        w.q[k] = initial_humidity(w.t[k], w.p_full[k], ps);
                         w.u[k] = 0.0;
                         w.v[k] = 0.0;
                     }

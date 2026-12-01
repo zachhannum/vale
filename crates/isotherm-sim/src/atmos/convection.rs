@@ -213,3 +213,53 @@ pub fn sbm(
     }
     out
 }
+
+/// The dry convective adjustment of Manabe, Smagorinsky and Strickler (1965):
+/// each pair of neighboring levels with `θ` decreasing upward is mixed to
+/// the one `θ` that keeps `∫ c_p T dp` of the pair. The humidity and the wind
+/// are mixed with the mass of the levels, and the kinetic energy that this
+/// removes heats the pair. The sweeps from the ground to the
+/// top repeat until no pair is unstable. Returns the number of sweeps.
+pub fn dry_adjust(
+    p_half: &[f64],
+    p_full: &[f64],
+    t: &mut [f64],
+    q: &mut [f64],
+    u: &mut [f64],
+    v: &mut [f64],
+) -> usize {
+    let l = t.len();
+    let pi: Vec<f64> = p_full
+        .iter()
+        .map(|p| (p / 1.0e5).powf(super::KAPPA))
+        .collect();
+    let dp: Vec<f64> = (0..l).map(|k| p_half[k + 1] - p_half[k]).collect();
+    for sweep in 0..200 {
+        let mut mixed = false;
+        for k in (0..l - 1).rev() {
+            let (a, b) = (k, k + 1);
+            // The tolerance keeps rounding from mixing a neutral pair.
+            if t[a] / pi[a] >= t[b] / pi[b] * (1.0 - 1e-12) {
+                continue;
+            }
+            mixed = true;
+            let w = dp[a] + dp[b];
+            let um = (u[a] * dp[a] + u[b] * dp[b]) / w;
+            let vm = (v[a] * dp[a] + v[b] * dp[b]) / w;
+            let qm = (q[a] * dp[a] + q[b] * dp[b]) / w;
+            // The kinetic energy that the mixing of the wind removes goes
+            // into the heat of the pair.
+            let ke = |k: usize| 0.5 * dp[k] * (u[k] * u[k] + v[k] * v[k]);
+            let lost = ke(a) + ke(b) - 0.5 * w * (um * um + vm * vm);
+            let heat = t[a] * dp[a] + t[b] * dp[b] + lost / super::CP;
+            let theta = heat / (pi[a] * dp[a] + pi[b] * dp[b]);
+            t[a] = theta * pi[a];
+            t[b] = theta * pi[b];
+            (q[a], q[b], u[a], u[b], v[a], v[b]) = (qm, qm, um, um, vm, vm);
+        }
+        if !mixed {
+            return sweep;
+        }
+    }
+    200
+}

@@ -214,6 +214,8 @@ pub fn step_column(
     cache.conv_top = if conv.rain > 0.0 { conv.top } else { None };
     out.precip_large_scale = condensation::condense(phys, x.p_half, x.p_full, st.t, st.q) / dt;
 
+    convection::dry_adjust(x.p_half, x.p_full, st.t, st.q, st.u, st.v);
+
     // The boundary layer. The geopotential is the one of the start of the
     // step; the physics holds it fixed.
     let mut sw_absorbed = [0.0; TILES];
