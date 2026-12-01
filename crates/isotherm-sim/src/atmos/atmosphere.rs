@@ -184,6 +184,8 @@ pub(super) struct Sum {
     sw_reflected: f64,
     lw_mismatch: f64,
     ke_heating: f64,
+    height_a: f64,
+    pressure_a: f64,
     /// The energy that the physics gave the air, in J/m², and the water, in
     /// kg/m².
     energy: f64,
@@ -432,23 +434,22 @@ impl Atmosphere {
         saved_len(cells, 2 * cells, l) + cells * (3 * l + COLUMN_SCALARS) + GLOBAL_SCALARS
     }
 
-    /// The bytes of an atmosphere of the model grid `n`, from the state and
-    /// the work arrays (PLAN 7.3 gives 34 MB at 32).
+    /// The bytes of an atmosphere of the model grid `n`: the state times the
+    /// factor of the work arrays of the core (PLAN 7.3 gives 34 MB at 32),
+    /// and the arrays of the physics and of the means.
     pub fn bytes(n: usize) -> u64 {
-        (Atmosphere::state_len(n) as f64 * 8.0 * 2.6) as u64
+        Atmosphere::bytes_for(6 * default_core(n).pow(2), LEVELS)
+    }
+
+    fn bytes_for(cells: usize, l: usize) -> u64 {
+        let state = (Atmosphere::len_for(cells, l) as f64 * 8.0 * 2.6) as u64;
+        let physics = (cells * l * 6 * 8 + cells * l * 3 * 8) as u64;
+        let tables = (cells * (size_of::<Column>() + size_of::<Sum>())) as u64;
+        state + physics + tables + CoreMeans::new(1).heap_bytes() * cells as u64
     }
 
     pub fn heap_bytes(&self) -> u64 {
-        let f = |v: &Vec<f64>| v.capacity() as u64 * 8;
-        let own = f(&self.tend_t)
-            + f(&self.tend_q)
-            + f(&self.tend_w)
-            + f(&self.wind)
-            + self.means.heap_bytes()
-            + (self.cols.capacity() * std::mem::size_of::<Column>()) as u64
-            + (self.sums.capacity() * std::mem::size_of::<Sum>()) as u64;
-        // The core is about 2.6 times its saved state.
-        own + (self.core.save().len() as f64 * 8.0 * 2.6) as u64
+        Atmosphere::bytes_for(self.cells, self.l)
     }
 
     /// The state with its time scheme, the radiation of the columns, and
@@ -544,13 +545,13 @@ impl Atmosphere {
         let (n, l) = (self.cells, self.l);
         let area = self.core.params.a * self.core.params.a;
         let sphere = 4.0 * std::f64::consts::PI * area;
+        let e0 = self.total_energy();
+        let w0 = self.total_water();
         self.begin(surface);
         let tau = match &self.dry_tau {
             Some(v) => v.clone(),
             None => vec![setup.dry_tau; n],
         };
-        let e0 = self.total_energy();
-        let w0 = self.total_water();
         let (mut steps_left, mut dt) = (0_usize, 0.0);
         let mut replans = 0;
         let mut u_seen = 0.0_f64;
@@ -617,8 +618,16 @@ impl Atmosphere {
             fixed_sum((0..n).map(|i| surface.carry_e[i] * self.core.mesh.cell_area[i] * area));
         let carry_w: f64 =
             fixed_sum((0..n).map(|i| surface.carry_w[i] * self.core.mesh.cell_area[i] * area));
+        // The water fixer: a factor on the mixing ratio closes the water of
+        // the air to rounding.
+        let w_raw = self.total_water();
+        let w_target = w0 + carry_w + w_phys;
+        let water_residual = (w_raw - w_target) / sphere;
+        if w_raw > 0.0 && w_target > 0.0 {
+            let factor = w_target / w_raw;
+            self.core.s.q.iter_mut().for_each(|q| *q *= factor);
+        }
         let e1 = self.total_energy();
-        let w1 = self.total_water();
         let missing = e0 + carry_e + e_phys - e1;
         let mass = self.core.mass();
         let fix = missing / (CP * mass);
@@ -633,7 +642,7 @@ impl Atmosphere {
             max_wind: u_seen,
             energy_residual: -missing / (sphere * dt_model),
             energy_fix: fix,
-            water_residual: (w1 - (w0 + carry_w + w_phys)) / sphere,
+            water_residual,
             helmholtz_iterations: self.core.iterations,
             min_q,
         };
@@ -666,8 +675,20 @@ impl Atmosphere {
             }
             let ps = self.core.s.ps[i];
             let dp = self.core.vert.terms(l - 1, ps).dp;
-            self.core.s.t[(l - 1) * n + i] += ce * g / (CP * dp);
+            // The energy of the carry holds the latent heat of its water,
+            // which the vapor brings with it.
+            let heat = ce - self.phys.lv * cw;
+            self.core.s.t[(l - 1) * n + i] += heat * g / (CP * dp);
+            // A negative water takes what it needs from the levels above.
             self.core.s.q[(l - 1) * n + i] += cw * g / dp;
+            let mut k = l - 1;
+            while self.core.s.q[k * n + i] < 0.0 && k > 0 {
+                let deficit = -self.core.s.q[k * n + i] * self.core.vert.terms(k, ps).dp;
+                self.core.s.q[k * n + i] = 0.0;
+                k -= 1;
+                let dpk = self.core.vert.terms(k, ps).dp;
+                self.core.s.q[k * n + i] -= deficit / dpk;
+            }
         }
         self.means.clear();
     }
@@ -831,6 +852,8 @@ impl Atmosphere {
             m.sw_reflected[i] = s.sw_reflected;
             m.lw_mismatch[i] = s.lw_mismatch;
             m.ke_heating[i] = s.ke_heating;
+            m.height_a[i] = s.height_a;
+            m.pressure_a[i] = s.pressure_a;
         }
     }
 }
@@ -841,7 +864,7 @@ const COLUMN_SCALARS: usize = 14;
 const GLOBAL_SCALARS: usize = 2;
 
 /// The core grid of the model grid `n`: the largest divisor of `n` up to 32.
-fn default_core(n: usize) -> usize {
+pub fn default_core(n: usize) -> usize {
     (1..=CORE_MAX.min(n))
         .rev()
         .find(|d| n.is_multiple_of(*d))
@@ -966,6 +989,8 @@ fn column_step(
     sum.qa += weight * out.q_a;
     sum.ps += weight * ps;
     sum.slp += weight * sea_level_pressure(ps, core.phis[i], g, out.t_a, p_a);
+    sum.height_a += weight * b.z_a;
+    sum.pressure_a += weight * p_a;
     sum.speed += weight * speed;
     // The wind at 10 m: the neutral log profile of each tile, by share.
     let (mut f10, mut energy_flux, mut water_flux) = (0.0, 0.0, 0.0);

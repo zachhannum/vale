@@ -19,7 +19,9 @@ pub mod convection;
 pub mod radiation;
 pub mod spinup;
 
-pub use atmosphere::{Atmosphere, Config, Diagnostics, Timers, max_step, sea_level_pressure};
+pub use atmosphere::{
+    Atmosphere, Config, Diagnostics, Timers, default_core, max_step, sea_level_pressure,
+};
 pub use column::{Cache, ColumnIn, ColumnOut, ColumnState, step_column};
 
 /// The gas constant of dry air, in J/(kg K), on all worlds. PLAN 2.1.
