@@ -140,7 +140,7 @@ cargo run --release -p isotherm-app -- --preset earth --grid 64 --run-years 30 -
 
 - A change to the look is done only when the user approves the pictures. Put the commands that make them in the PR.
 
-- The tests of a brush prove that it works: equal results for equal input, a GPU result that matches the CPU result, and one undo step. Do not add a test that measures the look. If a test of the look fails after a change that the user approved, loosen the test or remove it. Do not change the look to make the test pass.
+- The tests of a brush prove only that it works: equal results for equal input, a GPU result that matches the CPU result, one undo step, and the contract of each setting. Do not add or keep a test that measures the look, for example a size, a spacing, a slope, a depth, or a comparison with a real place. When you change a brush, remove its tests of the look. Do not change the look to make a test pass.
 
 ## Context usage
 
