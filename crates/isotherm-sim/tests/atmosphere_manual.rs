@@ -644,8 +644,12 @@ fn manual_thin_and_thick_air_have_plausible_winds() {
 #[ignore = "manual"]
 fn manual_time_per_earth_year() {
     let steps = 30;
-    for n in [16, 32] {
-        for threads in [4, 8] {
+    // CASES="16x4,32x8" picks the grids and the thread counts.
+    let cases = std::env::var("CASES").unwrap_or_else(|_| "16x4,16x8,32x4,32x8".into());
+    for case in cases.split(',') {
+        let (n, threads) = case.split_once('x').expect("CASES has NxT");
+        let (n, threads): (usize, usize) = (n.parse().unwrap(), threads.parse().unwrap());
+        {
             let world = ocean_world(|_| {});
             let mut e = Experiment::new(n, threads, &world, |setup, grid| {
                 sea_surface(
@@ -657,6 +661,7 @@ fn manual_time_per_earth_year() {
             });
             e.atm.rest_columns(&e.setup, &e.surface, 10.0);
             e.run(40, |_, _| {});
+            e.atm.profile = true;
             let t0 = e.atm.timers.clone();
             let phase0 = e.atm.core.phase_time;
             let start = std::time::Instant::now();
@@ -685,6 +690,19 @@ fn manual_time_per_earth_year() {
                 })
                 .collect();
             eprintln!("   core phases (s per year): {}", parts.join(", "));
+            let f = |a: f64, b: f64| (a - b) * scale;
+            eprintln!(
+                "   physics (s per year): radiation {:.0}, convection {:.0}, condensation {:.0}, boundary {:.0}, column rest {:.0}; gather wind {:.0}, scatter {:.0}; means {:.0}, fixer {:.0}",
+                f(t1.radiation, t0.radiation),
+                f(t1.convection, t0.convection),
+                f(t1.condensation, t0.condensation),
+                f(t1.boundary, t0.boundary),
+                f(t1.column_rest, t0.column_rest),
+                f(t1.gather, t0.gather),
+                f(t1.scatter, t0.scatter),
+                f(t1.means, t0.means),
+                f(t1.fixer, t0.fixer)
+            );
         }
     }
 }

@@ -12,9 +12,9 @@
 use std::time::Instant;
 
 use super::boundary::{BoundaryOut, tofd_a1_from_band};
+use super::column::{PartTimes, step_column_timed};
 use super::{
     BANDS, CP, Cache, ColumnIn, ColumnOut, ColumnState, KAPPA, Physics, R_D, Scratch, TILES, Tile,
-    step_column,
 };
 use crate::coupling::{CoreMeans, SurfaceBlocks};
 use crate::dycore::parallel::{Pool, SyncSlice, for_levels};
@@ -145,6 +145,21 @@ pub struct Timers {
     pub dynamics: f64,
     pub physics: f64,
     pub other: f64,
+    /// The parts of a model step, in seconds. They stay zero unless
+    /// `Atmosphere::profile` is set. The parts of the column physics are
+    /// the mean over the threads.
+    pub radiation: f64,
+    pub convection: f64,
+    pub condensation: f64,
+    pub boundary: f64,
+    /// The column code outside the four parts: the gather of the column and
+    /// the sums of the means.
+    pub column_rest: f64,
+    /// The wind of the cells from the edges, and the tendencies back to the edges.
+    pub gather: f64,
+    pub scatter: f64,
+    pub means: f64,
+    pub fixer: f64,
 }
 
 /// The persistent part of a column: the tiles and what the physics keeps.
@@ -204,6 +219,8 @@ pub(super) struct Work {
     pub(super) p_half: Vec<f64>,
     pub(super) p_full: Vec<f64>,
     pub(super) out: ColumnOut,
+    pub(super) times: PartTimes,
+    pub(super) times_total: f64,
 }
 
 impl Work {
@@ -222,6 +239,8 @@ impl Work {
             p_half: v(l + 1),
             p_full: v(l),
             out: ColumnOut::default(),
+            times: [0.0; 4],
+            times_total: 0.0,
         }
     }
 }
@@ -269,6 +288,9 @@ pub struct Atmosphere {
     pub(super) dt_cap: f64,
     pub(super) diag: Diagnostics,
     pub timers: Timers,
+    /// Whether the step fills the parts of `timers`. It adds a few clock
+    /// reads for each column.
+    pub profile: bool,
     pub(super) steps: u64,
 }
 
@@ -373,6 +395,7 @@ impl Atmosphere {
             dt_cap: 1800.0 * (32.0 / core_n as f64) * (a / EARTH_RADIUS),
             diag: Diagnostics::default(),
             timers: Timers::default(),
+            profile: false,
             steps: 0,
             core_grid,
             config,
@@ -559,7 +582,11 @@ impl Atmosphere {
         while first || steps_left > 0 {
             let t0 = Instant::now();
             self.core.flush_tracers();
+            let tg = Instant::now();
             let u_max = self.gather_wind();
+            if self.profile {
+                self.timers.gather += tg.elapsed().as_secs_f64();
+            }
             u_seen = u_seen.max(u_max);
             let u_use = (u_max * WIND_MARGIN).max(WIND_FLOOR);
             let allowed = max_step(u_use, self.dx_min, self.core.params.omega, self.dt_cap);
@@ -599,6 +626,7 @@ impl Atmosphere {
         }
         let _ = blocks;
         self.core.flush_tracers();
+        let tf = Instant::now();
         // The energy fixer: the energy of the air changed by the fluxes of
         // the physics, and a uniform temperature takes the rest.
         let e_phys: f64 = fixed_sum(
@@ -637,7 +665,14 @@ impl Atmosphere {
             helmholtz_iterations: self.core.iterations,
             min_q,
         };
+        if self.profile {
+            self.timers.fixer += tf.elapsed().as_secs_f64();
+        }
+        let tm = Instant::now();
         self.publish();
+        if self.profile {
+            self.timers.means += tm.elapsed().as_secs_f64();
+        }
         self.steps += 1;
         let total = t_start.elapsed().as_secs_f64();
         self.timers.dynamics += t_dyn;
@@ -711,6 +746,8 @@ impl Atmosphere {
         refresh: bool,
     ) {
         let (n, l) = (self.cells, self.l);
+        let profile = self.profile;
+        let t_cols = Instant::now();
         {
             let Atmosphere {
                 core,
@@ -740,12 +777,14 @@ impl Atmosphere {
             pool.run(&|t| {
                 // SAFETY: each thread has its own buffer and its own cells.
                 let w = unsafe { &mut work_s.part(t, 1)[0] };
+                let t_thread = Instant::now();
+                w.times = [0.0; 4];
                 for i in range(n, threads, t) {
                     let (col, sum) =
                         unsafe { (&mut cols_s.part(i, 1)[0], &mut sums_s.part(i, 1)[0]) };
                     column_step(
                         core, phys, surface, dry_tau[i], oro[i], i, wind, dt, weight, refresh, w,
-                        col, sum,
+                        col, sum, profile,
                     );
                     for k in 0..l {
                         unsafe {
@@ -757,7 +796,30 @@ impl Atmosphere {
                         }
                     }
                 }
+                if profile {
+                    w.times_total = t_thread.elapsed().as_secs_f64();
+                }
             });
+        }
+        let t_scatter = Instant::now();
+        if profile {
+            let th = self.work.len().max(1) as f64;
+            let t = &mut self.timers;
+            let mut sum = [0.0; 4];
+            let mut total = 0.0;
+            for w in &self.work {
+                for (a, b) in sum.iter_mut().zip(&w.times) {
+                    *a += b;
+                }
+                total += w.times_total;
+            }
+            t.radiation += sum[0] / th;
+            t.convection += sum[1] / th;
+            t.condensation += sum[2] / th;
+            t.boundary += sum[3] / th;
+            let parts: f64 = sum.iter().sum();
+            t.column_rest += (total - parts) / th;
+            let _ = t_cols;
         }
         // The tendencies of the state. The wind of a cell goes back to the
         // edges as the mean of its two cells, along the edge.
@@ -790,6 +852,9 @@ impl Atmosphere {
                 }
             });
         });
+        if profile {
+            self.timers.scatter += t_scatter.elapsed().as_secs_f64();
+        }
     }
 
     /// Copies the sums of the columns to the means of the step.
@@ -913,6 +978,7 @@ fn column_step(
     w: &mut Work,
     col: &mut Column,
     sum: &mut Sum,
+    profile: bool,
 ) {
     let n = core.mesh.cells;
     let l = w.t.len();
@@ -953,7 +1019,14 @@ fn column_step(
         v: &mut w.v,
         tiles: &mut col.tiles,
     };
-    step_column(&x, &mut st, &mut col.cache, &mut w.scratch, &mut w.out);
+    step_column_timed(
+        &x,
+        &mut st,
+        &mut col.cache,
+        &mut w.scratch,
+        &mut w.out,
+        if profile { Some(&mut w.times) } else { None },
+    );
     let out = &w.out;
     let b: &BoundaryOut = &out.boundary;
     let [e1, e2] = &core.mesh.basis[i];
