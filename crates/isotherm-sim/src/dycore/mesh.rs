@@ -1,0 +1,269 @@
+//! The edges and the vertices of the grid, with the geometry of the C-grid.
+//! All lengths and areas are on the unit sphere. Multiply a length by the
+//! radius of the planet, and an area by its square.
+//!
+//! The wind of an edge `e` is the covariant component along the geodesic
+//! `t` between the two cell centers. The edge goes from the cell `c1` to the
+//! cell `c2`, with `c1 < c2`. The unit normal `n` points from `c1` to `c2`,
+//! and `s = m × n` runs along the edge, with `m` the midpoint.
+
+use std::collections::HashMap;
+use std::f64::consts::FRAC_PI_4;
+
+use crate::grid::{Grid, Vector, add, cross, dot, face_dir, normalize, scale, sub};
+
+/// The most edges and cells at a vertex. A vertex at a corner of the cube
+/// has 3, and its fourth entry has the weight 0.
+pub const VERTEX_WIDTH: usize = 4;
+
+/// The geometry of the C-grid.
+#[derive(Clone, Debug)]
+pub struct Mesh {
+    /// The cells of the mesh. The cell `i` is the cell `i` of the grid.
+    pub cells: usize,
+    pub cell_center: Vec<Vector>,
+    pub cell_area: Vec<f64>,
+    /// The four edges of a cell, in the order of [`Grid::edges`].
+    pub cell_edges: Vec<[u32; 4]>,
+    /// `+1` if the cell is the cell `c1` of the edge, else `-1`.
+    pub cell_sign: Vec<[f64; 4]>,
+    /// The unit vectors `e1` and `e2` of the tangent plane of a cell.
+    pub basis: Vec<[Vector; 2]>,
+    /// The least-squares matrix `(MᵀM)⁻¹Mᵀ` of a cell, with the rows of `M`
+    /// the unit tangents `t` of its edges in the basis. It takes the
+    /// covariant components of the edges to the vector of the cell.
+    pub p_cov: Vec<[[f64; 4]; 2]>,
+    /// The same matrix for the components along the normals `n`.
+    pub p_nrm: Vec<[[f64; 4]; 2]>,
+    /// The vector of a cell for the unit component of each of its edges:
+    /// `p[0][k] e1 + p[1][k] e2`.
+    pub rec_cov: Vec<[Vector; 4]>,
+    pub rec_nrm: Vec<[Vector; 4]>,
+
+    pub edges: usize,
+    pub edge_cells: Vec<[u32; 2]>,
+    /// The index of the edge in the edges of `c1` and of `c2`.
+    pub edge_slots: Vec<[u8; 2]>,
+    pub edge_verts: Vec<[u32; 2]>,
+    pub edge_mid: Vec<Vector>,
+    /// The length of the edge.
+    pub edge_len: Vec<f64>,
+    /// The distance between the two cell centers.
+    pub edge_dist: Vec<f64>,
+    pub edge_n: Vec<Vector>,
+    pub edge_s: Vec<Vector>,
+    pub edge_t: Vec<Vector>,
+    /// `t · n` and `t · s`.
+    pub tn: Vec<f64>,
+    pub ts: Vec<f64>,
+
+    pub vertices: usize,
+    pub vert_pos: Vec<Vector>,
+    /// The area of the polygon of the cell centers around the vertex.
+    pub vert_area: Vec<f64>,
+    pub vert_edges: Vec<[u32; VERTEX_WIDTH]>,
+    /// The sign of the circulation of the edge around the vertex, or 0 for
+    /// an entry that is not used.
+    pub vert_sign: Vec<[f64; VERTEX_WIDTH]>,
+    pub vert_cells: Vec<[u32; VERTEX_WIDTH]>,
+    /// The share of the dual area of the vertex in each cell, which adds up
+    /// to 1.
+    pub vert_weight: Vec<[f64; VERTEX_WIDTH]>,
+}
+
+/// The area of the spherical triangle of three unit vectors.
+pub fn triangle_area(a: Vector, b: Vector, c: Vector) -> f64 {
+    let num = dot(a, cross(b, c)).abs();
+    let den = 1.0 + dot(a, b) + dot(b, c) + dot(c, a);
+    2.0 * num.atan2(den)
+}
+
+impl Mesh {
+    pub fn new(grid: &Grid) -> Mesh {
+        let n = grid.n();
+        let cells = grid.len();
+        let bound: Vec<f64> = (0..=n)
+            .map(|i| ((i as f64 / n as f64 * 2.0 - 1.0) * FRAC_PI_4).tan())
+            .collect();
+
+        // The vertices, and the two vertices of each edge of each cell.
+        let mut keys: HashMap<[i64; 3], u32> = HashMap::new();
+        let mut vert_pos: Vec<Vector> = Vec::new();
+        let mut vertex = |p: Vector| -> u32 {
+            let key = p.map(|x| (x * 1e9).round() as i64);
+            *keys.entry(key).or_insert_with(|| {
+                vert_pos.push(p);
+                (vert_pos.len() - 1) as u32
+            })
+        };
+        let mut cell_ends = Vec::with_capacity(cells);
+        for i in 0..cells {
+            let (face, x, y) = grid.face_xy(i);
+            let mut v = |a: usize, b: usize| vertex(face_dir(face, bound[a], bound[b]));
+            cell_ends.push([
+                [v(x, y), v(x, y + 1)],
+                [v(x + 1, y), v(x + 1, y + 1)],
+                [v(x, y), v(x + 1, y)],
+                [v(x, y + 1), v(x + 1, y + 1)],
+            ]);
+        }
+
+        let mut mesh = Mesh {
+            cells,
+            cell_center: (0..cells).map(|i| grid.center(i)).collect(),
+            cell_area: grid.areas().to_vec(),
+            cell_edges: vec![[0; 4]; cells],
+            cell_sign: vec![[0.0; 4]; cells],
+            basis: Vec::with_capacity(cells),
+            p_cov: Vec::with_capacity(cells),
+            p_nrm: Vec::with_capacity(cells),
+            rec_cov: Vec::with_capacity(cells),
+            rec_nrm: Vec::with_capacity(cells),
+            edges: 0,
+            edge_cells: Vec::new(),
+            edge_slots: Vec::new(),
+            edge_verts: Vec::new(),
+            edge_mid: Vec::new(),
+            edge_len: Vec::new(),
+            edge_dist: Vec::new(),
+            edge_n: Vec::new(),
+            edge_s: Vec::new(),
+            edge_t: Vec::new(),
+            tn: Vec::new(),
+            ts: Vec::new(),
+            vertices: vert_pos.len(),
+            vert_pos,
+            vert_area: Vec::new(),
+            vert_edges: Vec::new(),
+            vert_sign: Vec::new(),
+            vert_cells: Vec::new(),
+            vert_weight: Vec::new(),
+        };
+
+        // The edges, each from the cell with the lower index.
+        for i in 0..cells {
+            for (k, edge) in grid.edges(i).iter().enumerate() {
+                let j = edge.neighbor as usize;
+                if j < i {
+                    continue;
+                }
+                let id = mesh.edge_cells.len() as u32;
+                let ends = cell_ends[i][k];
+                let m = normalize(add(
+                    mesh.vert_pos[ends[0] as usize],
+                    mesh.vert_pos[ends[1] as usize],
+                ));
+                mesh.edge_cells.push([i as u32, j as u32]);
+                mesh.edge_slots.push([k as u8, edge.back]);
+                mesh.edge_verts.push(ends);
+                mesh.edge_mid.push(m);
+                mesh.edge_len.push(edge.length);
+                mesh.edge_dist.push(edge.distance);
+                mesh.edge_n.push(edge.normal);
+                mesh.edge_s.push(cross(m, edge.normal));
+                mesh.edge_t.push(edge.tangent);
+                mesh.tn.push(dot(edge.tangent, edge.normal));
+                mesh.ts.push(dot(edge.tangent, cross(m, edge.normal)));
+                mesh.cell_edges[i][k] = id;
+                mesh.cell_sign[i][k] = 1.0;
+                mesh.cell_edges[j][edge.back as usize] = id;
+                mesh.cell_sign[j][edge.back as usize] = -1.0;
+            }
+        }
+        mesh.edges = mesh.edge_cells.len();
+
+        mesh.build_vertices();
+        mesh.build_reconstruction();
+        mesh
+    }
+
+    fn build_vertices(&mut self) {
+        let nv = self.vertices;
+        let mut edges_of: Vec<Vec<u32>> = vec![Vec::new(); nv];
+        for (e, ends) in self.edge_verts.iter().enumerate() {
+            for &v in ends {
+                edges_of[v as usize].push(e as u32);
+            }
+        }
+        for v in 0..nv {
+            let p = self.vert_pos[v];
+            let mut es = [0u32; VERTEX_WIDTH];
+            let mut sign = [0.0; VERTEX_WIDTH];
+            let mut area = 0.0;
+            let mut shares: Vec<(u32, f64)> = Vec::with_capacity(VERTEX_WIDTH);
+            assert!(
+                edges_of[v].len() <= VERTEX_WIDTH,
+                "a vertex has too many edges"
+            );
+            for (k, &e) in edges_of[v].iter().enumerate() {
+                let e = e as usize;
+                es[k] = e as u32;
+                let m = self.edge_mid[e];
+                sign[k] = dot(self.edge_t[e], cross(m, sub(m, p))).signum();
+                let [c1, c2] = self.edge_cells[e];
+                let ta = triangle_area(
+                    p,
+                    self.cell_center[c1 as usize],
+                    self.cell_center[c2 as usize],
+                );
+                area += ta;
+                for c in [c1, c2] {
+                    match shares.iter_mut().find(|s| s.0 == c) {
+                        Some(s) => s.1 += ta / 2.0,
+                        None => shares.push((c, ta / 2.0)),
+                    }
+                }
+            }
+            let mut cells = [0u32; VERTEX_WIDTH];
+            let mut weight = [0.0; VERTEX_WIDTH];
+            for (k, &(c, w)) in shares.iter().enumerate() {
+                cells[k] = c;
+                weight[k] = w / area;
+            }
+            self.vert_edges.push(es);
+            self.vert_sign.push(sign);
+            self.vert_area.push(area);
+            self.vert_cells.push(cells);
+            self.vert_weight.push(weight);
+        }
+    }
+
+    fn build_reconstruction(&mut self) {
+        for i in 0..self.cells {
+            let c = self.cell_center[i];
+            let helper = if c[2].abs() < 0.9 {
+                [0.0, 0.0, 1.0]
+            } else {
+                [1.0, 0.0, 0.0]
+            };
+            let e1 = normalize(cross(helper, c));
+            let e2 = cross(c, e1);
+            let mut out = [[[0.0; 4]; 2]; 2];
+            let mut vectors = [[[0.0; 3]; 4]; 2];
+            for (pass, per_edge) in [&self.edge_t, &self.edge_n].into_iter().enumerate() {
+                // M is 4×2. Its normal matrix is 2×2.
+                let m: [[f64; 2]; 4] = std::array::from_fn(|k| {
+                    let v = per_edge[self.cell_edges[i][k] as usize];
+                    [dot(v, e1), dot(v, e2)]
+                });
+                let (mut a, mut b, mut d) = (0.0, 0.0, 0.0);
+                for row in &m {
+                    a += row[0] * row[0];
+                    b += row[0] * row[1];
+                    d += row[1] * row[1];
+                }
+                let det = a * d - b * b;
+                for k in 0..4 {
+                    out[pass][0][k] = (d * m[k][0] - b * m[k][1]) / det;
+                    out[pass][1][k] = (-b * m[k][0] + a * m[k][1]) / det;
+                    vectors[pass][k] = add(scale(e1, out[pass][0][k]), scale(e2, out[pass][1][k]));
+                }
+            }
+            self.basis.push([e1, e2]);
+            self.p_cov.push(out[0]);
+            self.p_nrm.push(out[1]);
+            self.rec_cov.push(vectors[0]);
+            self.rec_nrm.push(vectors[1]);
+        }
+    }
+}
