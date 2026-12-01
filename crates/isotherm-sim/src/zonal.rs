@@ -41,18 +41,18 @@ const VISCOSITY_V: f64 = 1.0e6;
 const EDDY_FACTOR: f64 = 3.0;
 /// The largest deformation radius, in m.
 const RADIUS_MAX_M: f64 = 3.0e6;
-/// The largest mixing length, in deformation radii of the Earth at 45°.
+/// The largest mixing length, in deformation radii at 45°.
 const MIXING_MAX: f64 = 1.6;
+/// The width of the smoothing of the interface, in deformation radii.
+const SMOOTH_WIDTH: f64 = 1.4;
 /// The distance at which the Rossby waves break, in deformation radii of
 /// the source, and the width of the breaking, in those distances.
-const BREAK_DISTANCE: f64 = 2.5;
+const BREAK_DISTANCE: f64 = 3.5;
 const BREAK_WIDTH: f64 = 0.5;
 /// The share of the wave activity that breaks poleward of the source.
 const BREAK_POLEWARD: f64 = 0.2;
 /// The depth of the boundary layer, as a share of the depth of the layers.
 const BOUNDARY_SHARE: f64 = 0.15;
-/// The Coriolis parameter of the Earth at 45°, in 1/s.
-const EARTH_F45: f64 = 2.0 * 7.292e-5 * std::f64::consts::FRAC_1_SQRT_2;
 /// The smallest wind that the time step allows for, in m/s, and the margin
 /// on the fastest wind of the state.
 const WIND_FLOOR: f64 = 20.0;
@@ -218,6 +218,8 @@ struct Geometry {
     /// The Coriolis parameter at the centers and the faces, in 1/s.
     f: [f64; BANDS],
     f_face: [f64; FACES],
+    /// The Coriolis parameter at 45°, in 1/s.
+    f45: f64,
     dphi: f64,
     /// The distance between two bands, in m.
     dy: f64,
@@ -234,6 +236,7 @@ impl Geometry {
             tan_face: phi_face.map(f64::tan),
             f: phi.map(|p| 2.0 * omega * p.sin()),
             f_face: phi_face.map(|p| 2.0 * omega * p.sin()),
+            f45: 2.0 * omega.abs() * std::f64::consts::FRAC_1_SQRT_2,
             phi,
             dphi,
             dy: radius * dphi,
@@ -301,10 +304,17 @@ fn smooth(x: &mut [f64; BANDS], passes: usize) {
     }
 }
 
-/// The deformation radius of each band, in m.
+/// The deformation radius of each band, in m: the speed of the internal
+/// wave over `|f|`.
 fn deformation_radius(p: &Params, g: &Geometry) -> [f64; BANDS] {
-    let c = (0.5 * p.reduced_gravity * p.depth).sqrt();
+    let c = p.wave_speed();
     g.f.map(|f| (c / f.abs()).min(RADIUS_MAX_M))
+}
+
+/// The mixing length of band `k` over that at 45°: the deformation radius
+/// grows as `1/|f|`, up to [`MIXING_MAX`].
+fn mixing(g: &Geometry, k: usize) -> f64 {
+    (g.f45 / g.f[k].abs()).min(MIXING_MAX)
 }
 
 /// The sink of wave activity of each band for the source `source`, with the
@@ -369,7 +379,7 @@ fn eddy_forcing(p: &Params, g: &Geometry, h2e: &[f64; BANDS]) -> EddyForcing {
     let smooth_h: [f64; BANDS] = std::array::from_fn(|k| {
         let (mut sum, mut weight) = (0.0, 0.0);
         for i in 0..BANDS {
-            let d = (g.phi[i] - g.phi[k]) * p.radius / lr[k];
+            let d = (g.phi[i] - g.phi[k]) * p.radius / (SMOOTH_WIDTH * lr[k]);
             let w = (-0.5 * d * d).exp() * g.cos[i];
             sum += w * h2e[i];
             weight += w;
@@ -380,8 +390,7 @@ fn eddy_forcing(p: &Params, g: &Geometry, h2e: &[f64; BANDS]) -> EddyForcing {
     for k in 1..BANDS - 1 {
         let slope = (smooth_h[k + 1] - smooth_h[k - 1]) / (2.0 * g.dy);
         let hemisphere = usize::from(g.phi[k] < 0.0);
-        let mixing = (EARTH_F45 / g.f[k].abs()).min(MIXING_MAX);
-        thickness[k] = EDDY_FACTOR * p.eddy[hemisphere] * mixing * slope;
+        thickness[k] = EDDY_FACTOR * p.eddy[hemisphere] * mixing(g, k) * slope;
     }
     smooth(&mut thickness, 2);
     let stress: [f64; BANDS] = std::array::from_fn(|k| g.f[k] * thickness[k]);
@@ -860,6 +869,36 @@ mod tests {
                 (distance / expected - 1.0).abs() < 0.25,
                 "{distance} {expected}"
             );
+        }
+    }
+
+    #[test]
+    fn the_deformation_radius_takes_the_speed_of_the_internal_wave() {
+        let planet = earth();
+        let p = Params::new(&planet);
+        let g = Geometry::new(planet.radius_m, planet.omega);
+        let lr = deformation_radius(&p, &g);
+        let k = BANDS / 2 + 22;
+        let expected = (p.reduced_gravity * p.depth / 4.0).sqrt() / g.f[k].abs();
+        assert!(
+            (lr[k] / expected - 1.0).abs() < 1e-12,
+            "{} {expected}",
+            lr[k]
+        );
+    }
+
+    #[test]
+    fn the_mixing_length_follows_the_rotation_of_the_planet() {
+        for factor in [0.25, 1.0, 4.0] {
+            let g = Geometry::new(6.371e6, 7.292e-5 * factor);
+            let k45 = (0..BANDS)
+                .min_by(|&a, &b| {
+                    let d = |k: usize| (g.phi[k].to_degrees() - 45.0).abs();
+                    d(a).total_cmp(&d(b))
+                })
+                .unwrap();
+            assert!((mixing(&g, k45) - 1.0).abs() < 0.05, "{}", mixing(&g, k45));
+            assert!((mixing(&g, BANDS / 2) - MIXING_MAX).abs() < 1e-12);
         }
     }
 }
