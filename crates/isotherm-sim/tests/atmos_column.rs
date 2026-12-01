@@ -360,6 +360,33 @@ fn the_shortwave_budget_closes() {
     assert!(heat.iter().all(|&h| h >= 0.0));
 }
 
+/// The clear-sky shortwave that the vapor of a column absorbs, in W/m², at
+/// the surface pressure `ps` with the humidity of the Earth column.
+fn vapor_shortwave(phys: &Physics, ps: f64) -> f64 {
+    let (_, _, _, q) = earth_column(0.7, 288.0);
+    let (p_half, _) = levels(&ETA16, ps);
+    let mut heat = vec![0.0; 16];
+    radiation::shortwave(phys, &p_half, &q, &[0.0; 16], 0.0, [500.0; 2], &mut heat).air
+}
+
+#[test]
+fn the_shortwave_of_the_vapor_scales_with_pressure_as_chou_and_suarez() {
+    let phys = Physics::earth();
+    // At the reference pressure, A = A_clear sqrt(W / W_ref) as before.
+    let (p_half, _, _, q) = earth_column(0.7, 288.0);
+    let w = radiation::column_water(&q, &p_half, phys.g);
+    let expected: f64 = (0..2)
+        .map(|b| 500.0 * phys.a_clear[b] * (w / phys.w_ref).sqrt())
+        .sum();
+    let earth = vapor_shortwave(&phys, phys.p0);
+    assert!((earth - expected).abs() < 1e-9 * expected, "{earth} {expected}");
+    // At 0.1 bar the same q has a tenth of the mass, and the scaled amount
+    // (p_s / p_0)^0.8 of that: A falls by sqrt(0.1^1.8).
+    let thin = vapor_shortwave(&phys, 0.1 * phys.p0);
+    let ratio = thin / earth;
+    assert!((ratio - 0.1f64.powf(0.9)).abs() < 1e-9, "{ratio}");
+}
+
 #[test]
 fn the_betts_miller_scheme_conserves_enthalpy_and_balances_the_precipitations() {
     let phys = Physics::earth();

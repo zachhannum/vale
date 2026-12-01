@@ -215,10 +215,14 @@ pub struct ShortwaveOut {
 /// each band and `cover` the total cloud cover `C`. `heating` gets the tendency of `T` in K/s.
 ///
 /// ```text
-/// R = R_clear + r_cl C,   A = A_clear sqrt(W / W_ref) + a_cl C
+/// R = R_clear + r_cl C,   A = A_clear sqrt(W_s / W_ref) + a_cl C
+/// W_s = W (p_s / p_0)^m
 /// the ground absorbs S (1 − R − A)(1 − α)/(1 − α R)
 /// ```
 ///
+/// `W_s` is the water vapor amount with the pressure scaling of Chou and
+/// Suarez (1999), Eq. 3.5, `m = 0.8`. The reference pressure is the one of
+/// the Earth column, so the Earth at `p_0` keeps its absorption.
 /// `A` is limited so that `R + A ≤ 1`. The clear part goes to the levels in
 /// proportion to `q δp`, the cloud part in proportion to `c δp`.
 pub fn shortwave(
@@ -231,7 +235,8 @@ pub fn shortwave(
     heating: &mut [f64],
 ) -> ShortwaveOut {
     let l = q.len();
-    let w = column_water(q, p_half, phys.g);
+    let scaling = (p_half[l] / phys.p0).powf(phys.sw_pressure_exponent);
+    let w = column_water(q, p_half, phys.g) * scaling;
     let gray = phys.gray_profile.is_some();
     let wet = if gray {
         1.0

@@ -94,6 +94,9 @@ pub struct Physics {
     /// The exponent of the pressure broadening of the optical depth, 2 for
     /// well-mixed gas (Robinson and Catling 2012; tier 1).
     pub pressure_exponent: f64,
+    /// The exponent `m` of the pressure scaling of the water vapor amount of
+    /// the shortwave, `w = w' (p / p_r)^m` (Chou and Suarez 1999, Eq. 3.5).
+    pub sw_pressure_exponent: f64,
     /// The optical depth of each e-fold of `1 + W / W_ref` (tier 1 `k_h2o`).
     pub k_h2o: f64,
     /// The column water vapor of the e-fold, in kg/m². Tier 1 has
@@ -168,6 +171,7 @@ impl Physics {
             lv: 2.5e6,
             diffusivity: 1.66,
             pressure_exponent: 2.0,
+            sw_pressure_exponent: 0.8,
             k_h2o: 0.25,
             w_ref: 2.7,
             tau_cloud: 0.59,
