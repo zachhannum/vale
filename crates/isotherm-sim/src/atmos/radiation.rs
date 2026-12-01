@@ -63,12 +63,14 @@ pub struct LongwaveOut {
 }
 
 /// The gray two-stream solve with the exact transmissivity of each layer and
-/// a Planck source `σT⁴` that is linear in `τ` across the layer. The
-/// temperature of a level belongs to the middle of its layer in `τ`; the
-/// source at the half levels follows from the levels by interpolation in `τ`
-/// (extrapolation at the top and the ground), and the source term of the
-/// layer is `B_1 − B_0 t − (B_1 − B_0)(1 − t)/Δτ` going down and the mirror
-/// image going up. `cloud` is the cloud fraction of each layer; a cloudy layer
+/// a Planck source `σT⁴` that is linear in `τ` across the layer. The mean of
+/// the source over a layer is the `B = σT⁴` of its level, and its slope is
+/// the slope of `B` between the middles of the layers in `τ`, limited by the
+/// monotonized central limiter (one-sided at the top and the ground). The
+/// source term of the layer is `B_1 − B_0 t − (B_1 − B_0)(1 − t)/Δτ` going
+/// down and the mirror image going up, with `B_0` and `B_1` the source at
+/// its top and its bottom. A thin layer thus emits `2 Δτ σT⁴` of its own
+/// temperature, and a layer cannot cool far below the skin temperature. `cloud` is the cloud fraction of each layer; a cloudy layer
 /// has `t = (1 − c) e^{−Δτ} + c e^{−Δτ − τ_cl}` with the `τ_cl` of
 /// [`cloud_depths`], and `Δτ = −ln t`.
 /// `heating` gets the tendency of `T` in K/s. `up` and `down` (`L + 1`) get
@@ -89,25 +91,38 @@ pub fn longwave(
     let l = t.len();
     let b = |k: usize| SIGMA * t[k].powi(4);
     let mid = |k: usize| 0.5 * (tau[k] + tau[k + 1]);
-    // The source at the half levels.
-    let lerp = |k0: usize, k1: usize, at: f64| {
+    let slope = |k0: usize, k1: usize| {
         let span = mid(k1) - mid(k0);
-        let w = if span > 1e-12 {
-            (at - mid(k0)) / span
+        if span > 1e-12 {
+            (b(k1) - b(k0)) / span
         } else {
-            0.5
+            0.0
+        }
+    };
+    // `bint[k]` is `B_1 − B_0` of layer `k`.
+    for k in 0..l {
+        let s = match (k > 0, k + 1 < l) {
+            (true, true) => {
+                let (lo, hi) = (slope(k - 1, k), slope(k, k + 1));
+                if lo * hi <= 0.0 {
+                    0.0
+                } else {
+                    let m = (0.5 * (lo + hi))
+                        .abs()
+                        .min(2.0 * lo.abs())
+                        .min(2.0 * hi.abs());
+                    m.copysign(lo)
+                }
+            }
+            (false, true) => slope(k, k + 1),
+            (true, false) => slope(k - 1, k),
+            (false, false) => 0.0,
         };
-        (b(k0) + w * (b(k1) - b(k0))).max(0.0)
-    };
-    bint[0] = if l > 1 { lerp(0, 1, tau[0]) } else { b(0) };
-    for j in 1..l {
-        bint[j] = lerp(j - 1, j, tau[j]);
+        let d = s * (tau[k + 1] - tau[k]);
+        bint[k] = d.clamp(-2.0 * b(k), 2.0 * b(k));
     }
-    bint[l] = if l > 1 {
-        lerp(l - 2, l - 1, tau[l])
-    } else {
-        b(l - 1)
-    };
+    bint[l] = 0.0;
+    let edges = |k: usize| (b(k) - 0.5 * bint[k], b(k) + 0.5 * bint[k]);
     // The cloud optical depth of each layer, in `heating` until the end.
     cloud_depths(phys, p_half, cloud, heating);
     let tau_cl: &[f64] = heating;
@@ -126,13 +141,13 @@ pub fn longwave(
     down[0] = 0.0;
     for k in 0..l {
         let (trans, phi) = layer(k);
-        let (b0, b1) = (bint[k], bint[k + 1]);
+        let (b0, b1) = edges(k);
         down[k + 1] = (down[k] * trans + b1 - b0 * trans - (b1 - b0) * phi).max(0.0);
     }
     up[l] = SIGMA * surface_t4;
     for k in (0..l).rev() {
         let (trans, phi) = layer(k);
-        let (b0, b1) = (bint[k], bint[k + 1]);
+        let (b0, b1) = edges(k);
         up[k] = (up[k + 1] * trans + b0 - b1 * trans + (b1 - b0) * phi).max(0.0);
     }
     for k in 0..l {

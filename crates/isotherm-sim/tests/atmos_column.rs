@@ -217,6 +217,66 @@ fn the_optical_depth_of_the_earth_matches_tier_1() {
     assert_eq!(tau[0], 0.0);
 }
 
+/// A thin layer emits `2 Δτ σT⁴` of its own temperature, whatever the
+/// temperature of the layers next to it, so a cold layer between warm ones
+/// warms toward the skin temperature. The column is the polar night of the
+/// coupled Earth where the stratosphere fell to 45 K.
+#[test]
+fn a_cold_thin_layer_between_warm_ones_warms() {
+    let phys = Physics::earth();
+    let (p_half, _) = levels(&ETA16, 101_887.0);
+    let mut t = vec![
+        303.6, 344.7, 344.3, 111.7, 224.8, 203.0, 252.1, 225.2, 248.9, 243.5, 246.7, 247.1, 249.2,
+        249.6, 254.1, 257.5,
+    ];
+    let q = vec![
+        3.1e-3, 2.1e-3, 1.2e-3, 1.1e-5, 2.1e-6, 2.6e-6, 2.5e-5, 7.4e-5, 3.9e-4, 4.4e-4, 4.6e-4,
+        5.0e-4, 2.9e-4, 3.2e-4, 4.9e-4, 1.1e-3,
+    ];
+    let cloud = vec![0.0; 16];
+    let mut tau = vec![0.0; 17];
+    radiation::optical_depth(&phys, 0.276, &p_half, &q, &mut tau);
+    let (mut up, mut down, mut bint) = (vec![0.0; 17], vec![0.0; 17], vec![0.0; 17]);
+    let mut heat = vec![0.0; 16];
+    let mut solve = |t: &[f64], heat: &mut [f64]| {
+        radiation::longwave(
+            &phys,
+            &p_half,
+            &tau,
+            &cloud,
+            t,
+            250.0_f64.powi(4),
+            &mut up,
+            &mut down,
+            &mut bint,
+            heat,
+        );
+        (up.clone(), down.clone())
+    };
+    let (up0, down0) = solve(&t, &mut heat);
+    assert!(heat[3] > 0.0, "{} K/day", heat[3] * 86_400.0);
+    // In the thin limit the heating is `Δτ (U + D − 2σT⁴)` of the layer.
+    for k in 3..6 {
+        let dtau = tau[k + 1] - tau[k];
+        let thin = dtau * (up0[k + 1] + down0[k] - 2.0 * SIGMA * t[k].powi(4)) * phys.g
+            / (CP * (p_half[k + 1] - p_half[k]));
+        assert!(
+            (heat[k] - thin).abs() < 0.05 * thin.abs() + 1e-9,
+            "level {k}: {} {thin}",
+            heat[k]
+        );
+    }
+    // A warmer layer emits more: the radiation damps the temperature of
+    // each layer.
+    for k in 0..16 {
+        let mut warmer = heat.clone();
+        t[k] += 1.0;
+        solve(&t, &mut warmer);
+        t[k] -= 1.0;
+        assert!(warmer[k] < heat[k], "level {k}");
+    }
+}
+
 #[test]
 fn clouds_make_a_layer_opaque() {
     let phys = Physics::earth();
