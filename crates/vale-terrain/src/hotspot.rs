@@ -79,6 +79,10 @@ const DOUBLE_HEIGHT: f64 = 0.85;
 /// The distance between the two lines changes by up to this part along
 /// the chain.
 const DOUBLE_CHANGE: f64 = 0.25;
+/// The two lines open over this much of the noise above `DOUBLE_ABOVE`,
+/// and in the old chain the noise must be `DOUBLE_OLD` higher.
+const DOUBLE_RAMP: f64 = 0.4;
+const DOUBLE_OLD: f64 = 0.4;
 
 /// The field of the line moves the volcanoes across the line. Its largest
 /// octave is this many mean distances, and each octave moves them by up to
@@ -107,9 +111,6 @@ const FLUX_FADE: f64 = 3.0;
 /// over the hotspot has the most.
 const GROUP_MOST: f64 = 4.0;
 const GROUP_GAP: (f64, f64) = (1.0, 2.0);
-/// The groups of the old chain have 1 to `OLD_GROUP_MOST` volcanoes. The
-/// change from `GROUP_MOST` follows the start of the eras.
-const OLD_GROUP_MOST: f64 = 1.5;
 /// The supply of the hotspot has strong and weak eras along the line, with
 /// this size in mean distances. In a weak era, the volcanoes are smaller,
 /// down to `ERA_LOW` of the size of a strong era, the gaps between groups
@@ -133,12 +134,11 @@ const WEAK_SPREAD: f64 = 0.2;
 const FIRST_GAP: (f64, f64) = (2.4, 3.4);
 const GROUP_LOW: f64 = 0.7;
 /// Each volcano has a seeded size from `SIZE_LOW` of the most.
-const SIZE_LOW: f64 = 0.45;
-/// The height of a volcano of the old chain follows this power of its size
-/// over the size of the largest volcano, so nearly each one reaches the
-/// sea, as on the Northwestern Hawaiian Ridge. The change from a power of
-/// 1 follows the start of the eras.
-const SIZE_POWER: f64 = 0.4;
+const SIZE_LOW: f64 = 0.4;
+/// A volcano of the old chain is smaller by up to this part. The old
+/// chain as a whole is taller by up to `OLD_BOOST`, under the envelope.
+const OLD_SMALL: f64 = 0.3;
+const OLD_BOOST: f64 = 0.6;
 
 /// No volcano is taller than the setting times an envelope. The envelope is
 /// 1 in the group at the hotspot. Past it, the envelope falls by `OLDER`
@@ -161,9 +161,22 @@ const HEIGHT_MOST_M: f64 = 13000.0;
 
 /// The part of the volcanoes off the line, their distance from it in base
 /// radii of the largest volcano, and their height.
-const OFF_LINE: f64 = 0.1;
-const OFF_ACROSS: (f64, f64) = (0.6, 0.9);
-const OFF_HEIGHT: f64 = 0.5;
+const OFF_LINE: (f64, f64) = (0.1, 0.4);
+const OFF_ACROSS: (f64, f64) = (0.5, 0.9);
+const OFF_HEIGHT: (f64, f64) = (0.3, 0.85);
+/// The part of the volcanoes off the line goes from the first to the second
+/// number of `OFF_LINE` as the eras grow, and their farthest distance goes
+/// to `OFF_FAR` base radii of the largest volcano. Their height is a part
+/// from the first to the second number of `OFF_HEIGHT`.
+const OFF_FAR: f64 = 2.2;
+
+/// The frame of each volcano turns by up to an angle from the first to the
+/// second number, in radians, as the eras grow.
+const TURN: (f64, f64) = (0.35, 1.4);
+
+/// Each volcano scatters about the line with a spread from the first to the
+/// second number, in base radii of the largest volcano, as the eras grow.
+const SCATTER: (f64, f64) = (0.12, 0.45);
 
 /// A volcano over the hotspot has this part of its height. It grows to its
 /// full height at this age in millions of years.
@@ -230,6 +243,7 @@ const SALT_SHAPE: u32 = 0x73_6870;
 const SALT_GROUP: u32 = 0x67_7270;
 const SALT_ERA: u32 = 0x65_7261;
 const SALT_BEND: u32 = 0x62_6e64;
+const SALT_TURN: u32 = 0x74_726e;
 const SALT_WANDER: u32 = 0x77_6e64;
 const SALT_SWELL: u32 = 0x73_776c;
 
@@ -478,11 +492,7 @@ impl HotspotLine {
             // the hotspot.
             if left == 0 && (group == 0 || sites.last().is_some_and(|t| t.s > 0.0)) {
                 let g = |i: u32| draw(hash(group, spec.seed, SALT_GROUP, 0), i);
-                // Past the young chain, the groups are smaller, so the old
-                // chain is a row of single banks and pairs.
-                let old = era(s, second).1;
-                let most = GROUP_MOST + (OLD_GROUP_MOST - GROUP_MOST) * old;
-                left = 1 + (g(0) * most) as u32;
+                left = 1 + (g(0) * GROUP_MOST) as u32;
                 if group == 0 {
                     left = left.max(2);
                 }
@@ -516,20 +526,41 @@ impl HotspotLine {
             }
             let h = hash(k, spec.seed, SALT_PLACE, 0);
             let d = |i: u32| draw(h, i);
+            // How far the eras have grown here, from 0 at the young chain to
+            // 1 at the old chain.
+            let old = era(s, second).1;
+            // The two lines open and close slowly, and they are rarer in the
+            // old chain.
             let double = noise1(s / (DOUBLE_SIZE * spacing), SALT_DOUBLE, 0, spec.seed).0;
-            let double = double > DOUBLE_ABOVE;
+            let above = DOUBLE_ABOVE + DOUBLE_OLD * old;
+            let open = smoothstep(above, above + DOUBLE_RAMP, double);
+            let double = open > 0.0;
             // The field of the line at the place sets the move across the
             // line, the distance between two lines, the spacing, and the
             // size.
             let (dir, _, flow) = line.frame(length - s);
             let change = wander(dir, WANDER_SIZE * spacing, spec.seed ^ SALT_WANDER);
-            let off = d(3) < OFF_LINE;
-            let side = if k.is_multiple_of(2) { 1.0 } else { -1.0 };
+            let off = d(3) < OFF_LINE.0 + (OFF_LINE.1 - OFF_LINE.0) * old;
+            // Mostly the two lines take turns.
+            let side = if double && d(8) < 0.8 {
+                if k.is_multiple_of(2) { 1.0 } else { -1.0 }
+            } else if d(7) < 0.5 {
+                1.0
+            } else {
+                -1.0
+            };
+            // Each volcano scatters about the line, more in the old chain.
+            // The sum of three draws is near a normal spread.
+            let normal = (d(0) + d(5) + d(6) - 1.5) / 0.5;
+            let scatter = normal * (SCATTER.0 + (SCATTER.1 - SCATTER.0) * old) * largest;
+            let far = OFF_ACROSS.1 + (OFF_FAR - OFF_ACROSS.1) * old;
             let across = bend.bend(dir)[0]
+                + scatter
                 + if off {
-                    side * (OFF_ACROSS.0 + (OFF_ACROSS.1 - OFF_ACROSS.0) * d(4)) * largest
+                    side * (OFF_ACROSS.0 + (far - OFF_ACROSS.0) * d(4)) * largest
                 } else if double {
-                    side * DOUBLE_ACROSS * (1.0 + DOUBLE_CHANGE * change[2]) * largest
+                    let width = DOUBLE_ACROSS * (1.0 + DOUBLE_CHANGE * change[2]);
+                    side * width * open * (0.6 + 0.8 * d(9)) * largest
                 } else {
                     0.0
                 };
@@ -547,10 +578,12 @@ impl HotspotLine {
                 1.0
             };
             let (strong, fade) = era(s, second);
-            let size =
-                (SIZE_LOW + (1.0 - SIZE_LOW) * d(1).powf(0.6)) * (1.0 + WANDER_HEIGHT * change[1]);
+            // The old chain has more small volcanoes.
+            let size = (SIZE_LOW + (1.0 - SIZE_LOW) * d(1).powf(0.6))
+                * (1.0 + WANDER_HEIGHT * change[1])
+                * (1.0 - OLD_SMALL * old * d(10) * d(10));
             let part = if off {
-                OFF_HEIGHT
+                OFF_HEIGHT.0 + (OFF_HEIGHT.1 - OFF_HEIGHT.0) * d(11)
             } else if double {
                 DOUBLE_HEIGHT
             } else {
@@ -586,9 +619,9 @@ impl HotspotLine {
             .map(|t| t.raw)
             .fold(0.0, f64::max);
         let height_of = |t: &Site| {
-            let power = 1.0 - (1.0 - SIZE_POWER) * t.old;
+            let boost = 1.0 + OLD_BOOST * t.old;
             let part = if most > 0.0 {
-                (t.raw / most).powf(power)
+                boost * t.raw / most
             } else {
                 0.0
             };
@@ -608,6 +641,13 @@ impl HotspotLine {
             let a = site.across;
             let center = normalize(add(scale(dir, a.cos()), scale(left, a.sin())));
             let axis = normalize(add(tangent, scale(center, -dot(tangent, center))));
+            // Each volcano turns by a seeded angle, more in the old chain.
+            let most = TURN.0 + (TURN.1 - TURN.0) * site.old;
+            let turn = (2.0 * draw(hash(k as u32, spec.seed, SALT_TURN, 0), 0) - 1.0) * most;
+            let axis = add(
+                scale(axis, turn.cos()),
+                scale(cross(center, axis), turn.sin()),
+            );
             let age = site.s / speed;
             let reach = REACH * r - a.abs() - 2.0 * step;
             let seed = hash(k as u32, spec.seed, SALT_SHAPE, 0);

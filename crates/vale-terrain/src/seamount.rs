@@ -120,6 +120,13 @@ const CONVEX: usize = 62;
 pub(crate) const BREAK: usize = 63;
 const PEDESTAL_REACH: usize = 47;
 
+// A volcano with a break uses the places of the noise of the cone profile
+// for its own shape: the width of its pedestal, the strength of the bend of
+// its outline, and the strength of its rift ridges.
+const PEDESTAL_WIDTH: usize = 28;
+const WARP: usize = 41;
+const RIDGE_PART: usize = 42;
+
 // A volcano with a break has one cone and no outline, so those places hold
 // the shape of its island: the reach, the width, and the bend of each rift
 // zone, the radius of the summit, the texel size in base radii, the cinder
@@ -261,6 +268,11 @@ const CINDER_HEIGHT: f64 = 0.05;
 /// its floor over the sea at its head as a part of the height, and the fall
 /// of the floor for each base radius out from the head.
 const SCAR_WALL: f64 = 0.03;
+/// The wall of the scar of a drowned volcano is this wide, and the scar has
+/// this part of its depth. An island goes from the young scar to this one
+/// as it erodes.
+const OLD_SCAR_WALL: f64 = 0.12;
+const OLD_SCAR: f64 = 0.6;
 const SCAR_FLOOR: f64 = 0.03;
 const SCAR_FALL: f64 = 1.2;
 
@@ -305,6 +317,19 @@ const RIFT_RIDGE_WIDTH: f64 = 0.16;
 const RIFT_RIDGE_SPREAD: f64 = 0.08;
 const RIFT_RIDGE_KNOBS: f64 = 0.4;
 const RIFT_RIDGE_ROUND: f64 = 0.04;
+/// The rift ridges of a volcano that never rose to the sea are lower by
+/// this part.
+const SEAMOUNT_RIDGE: f64 = 0.7;
+
+/// The outline of each island volcano, above and under the sea, bends by
+/// noise with this many waves to a base radius, by a seeded amount from
+/// `WARP_MOST.0` to `WARP_MOST.1` base radii, so no two volcanoes have the
+/// same shape.
+const WARP_SIZE: f64 = 1.1;
+const WARP_MOST: (f64, f64) = (0.08, 0.4);
+/// The finest octave of the bend has this size in base radii on each
+/// volcano.
+const WARP_FINE: f64 = 0.15;
 
 /// A volcano younger than this many millions of years has a summit
 /// caldera, and landslides cut scars into a volcano older than
@@ -400,6 +425,7 @@ impl Volcano {
         let mut edifice: f64 = 0.0;
         let b = self.get(BREAK);
         if b > 0.0 {
+            let (u, v) = self.warped(u, v);
             edifice = self.island(u, v, b).max(self.pedestal(u, v, b));
         } else {
             for i in 0..self.cones() {
@@ -435,13 +461,29 @@ impl Volcano {
         self.0[EXTENT] = self.get(EXTENT).max(far) as f32;
     }
 
+    /// The place `u` base radii along the axis and `v` across it, moved by
+    /// the bend of the outline of an island volcano.
+    fn warped(&self, u: f64, v: f64) -> (f64, f64) {
+        let seed = (self.0[SEED] as u32) ^ 23;
+        let (wu, wv) = (u * WARP_SIZE, v * WARP_SIZE);
+        let n = noise3([wu, wv, 9.5], seed);
+        let fine = noise3([2.3 * wu, 2.3 * wv, 4.5], seed ^ 1);
+        // The finest octave breaks the straight sides of the arms.
+        let finest = noise3([3.5 * wu, 3.5 * wv, 7.5], seed ^ 2);
+        let amount = self.get(WARP);
+        (
+            u + amount * (n[0] + 0.4 * fine[0]) + WARP_FINE * finest[0],
+            v + amount * (n[1] + 0.4 * fine[1]) + WARP_FINE * finest[1],
+        )
+    }
+
     /// The pedestal at `u` base radii along the axis and `v` across it, as a
     /// part of the height, with the break `b`.
     fn pedestal(&self, u: f64, v: f64, b: f64) -> f64 {
         let seed = (self.0[SEED] as u32) ^ 3;
         let (lu, lv) = (u * LUMP_SIZE, v * LUMP_SIZE);
         let n = noise3([lu, lv, 0.5], seed);
-        let (du, dv) = (u / self.get(PEDESTAL_REACH), v / PEDESTAL_ACROSS);
+        let (du, dv) = (u / self.get(PEDESTAL_REACH), v / self.get(PEDESTAL_WIDTH));
         let t = (du * du + dv * dv).sqrt() * (1.0 + 0.15 * n[0]);
         // A volcano that never rose to the sea has no pedestal, so a chain
         // of seamounts is a row of edifices.
@@ -493,7 +535,9 @@ impl Volcano {
                 continue;
             }
             let bend = self.get(ARM_BEND + k) * along * along.min(length);
-            let width = RIFT_RIDGE_WIDTH + RIFT_RIDGE_SPREAD * along;
+            // A weak ridge is low and broad.
+            let part = self.get(RIDGE_PART);
+            let width = (RIFT_RIDGE_WIDTH + RIFT_RIDGE_SPREAD * along) * (2.0 - part);
             let x = (v * c - su * s - bend) / width;
             if x.abs() >= 1.0 {
                 continue;
@@ -502,7 +546,10 @@ impl Volcano {
             // The crest stays under the break, so the ridge does not reach
             // the land or the top of a drowned volcano.
             let knobs = knobs.clamp(0.5, 1.0 / RIFT_RIDGE_TOP);
-            let crest = b * RIFT_RIDGE_TOP * (1.0 - t).powf(RIFT_RIDGE_FALL) * knobs;
+            // A volcano that never rose to the sea has low ridges, so a
+            // small seamount has no spikes.
+            let low = 1.0 - SEAMOUNT_RIDGE * smoothstep(0.85, 1.0, b);
+            let crest = b * RIFT_RIDGE_TOP * part * low * (1.0 - t).powf(RIFT_RIDGE_FALL) * knobs;
             let ridge = crest * (1.0 - x * x).powi(2);
             // The rounding is no larger than the lower of the two, so the
             // floor away from the ridge does not change.
@@ -549,14 +596,26 @@ impl Volcano {
             let side = 1.0 - smoothstep(0.6, 1.0, across.abs() / wide);
             let bent = out - across * across / width + SCAR_BEND * octaves(u, v, seed ^ 17, texel);
             let end = 1.0 - smoothstep(SCAR_END, SCAR_END + 0.3, along);
-            let scar = smoothstep(0.0, SCAR_WALL, bent) * side * end;
+            // The scar of an old island wears down as the island erodes.
+            // The scar of a drowned volcano, of a volcano with a reef, or of
+            // a volcano that never rose to the sea is worn down most.
+            let wear = if self.get(CAP) < f64::from(NO_CAP) || self.get(REEF) > 0.0 {
+                1.0
+            } else {
+                smoothstep(0.05, 0.25, self.get(LOWER)).max(smoothstep(0.85, 0.98, b))
+            };
+            let wall = SCAR_WALL + (OLD_SCAR_WALL - SCAR_WALL) * wear;
+            let keep = 1.0 - (1.0 - OLD_SCAR) * wear;
+            let scar = smoothstep(0.0, wall, bent) * side * end;
             let floor = b + SCAR_FLOOR - SCAR_FALL * out;
-            f += (f.min(floor) - f).max(-SCAR_MOST) * scar * depth;
+            f += (f.min(floor) - f).max(-SCAR_MOST) * scar * depth * keep;
             // The debris spreads in a field of blocks out past the foot,
             // and it thins out to its end.
+            // The sides of the field are ragged.
+            let ragged = 1.0 + 0.4 * noise3([u * 2.5, v * 2.5, 2.5], seed ^ 29)[0];
             let lobe = smoothstep(DEBRIS_FROM, 1.0, along)
                 * (1.0 - smoothstep(0.75 * DEBRIS_FAR, DEBRIS_FAR, along))
-                * (1.0 - smoothstep(0.7, 1.0, across.abs() / (1.3 * wide)));
+                * (1.0 - smoothstep(0.4, 1.0, across.abs() / (1.3 * wide * ragged)));
             let thin = 1.0 - 0.5 * smoothstep(1.0, DEBRIS_FAR, along);
             let block = |size: f64, z: f64, salt: u32, above: f64| {
                 let n = noise3([u * size, v * size, z], seed ^ salt)[0];
@@ -566,7 +625,9 @@ impl Volcano {
                 BLOCK * block(BLOCK_SIZE, 6.5, 13, 0.2) + GIANT * block(GIANT_SIZE, 8.5, 21, 0.3);
             debris += depth * DEBRIS * lobe * thin * (0.3 + blocks);
         }
-        f.max(0.0) + debris
+        // The debris lies at the foot, not on the flank.
+        let f = f.max(0.0);
+        f + debris * (1.0 - smoothstep(0.05 * b, 0.3 * b, f))
     }
 
     /// The moat of the plate at a unit direction at full growth, in 16-bit
@@ -1282,23 +1343,23 @@ pub(crate) fn shield_volcano(
     let mut v = [0f32; VOLCANO_FLOATS];
     let mut radius = height_m / ratio / (km * 1000.0);
     let mut height_m = height_m;
-    let stretch = 1.0 + 0.15 * r(3);
-    // One rift zone runs near the axis, as the Hawaiian volcanoes run along
-    // their chain. The second runs to the other side, and the third, if
-    // any, runs off to one side, so no two volcanoes have the same arms.
-    let rifts = 2 + usize::from(r(5) < 0.45);
-    let first = if r(8) < 0.5 { 0.0 } else { PI } + 1.0 * (r(30) - 0.5);
+    let stretch = 0.85 + 0.8 * r(3) * r(3);
+    // A volcano has 1 to 3 rift zones at seeded angles, with lengths and
+    // widths that vary widely, so no two volcanoes have the same arms.
+    let rifts = (1 + (r(5) * 3.0) as usize).min(3);
+    let first = TAU * r(30);
     let angles = [
         first,
-        first + PI + side(9) * (0.5 + 0.7 * r(31)),
-        first + side(10) * (1.3 + 0.8 * r(32)),
+        first + side(9) * (1.6 + 1.5 * r(31)),
+        first + side(10) * (0.8 + 2.0 * r(32)),
     ];
-    let lengths = [0.8 + 0.2 * r(50), 1.0 + 0.2 * r(51), 0.62 + 0.22 * r(52)];
+    let lengths = [0.4 + r(50), 0.4 + r(51), 0.4 + r(52)];
     // The ridge of a rift zone reaches `RIFT_RIDGE_END` times its length,
     // and the debris of a landslide reaches `DEBRIS_FAR`.
     let reach_most =
         (lengths.iter()).fold(APRON.max(DEBRIS_FAR), |a, &b| a.max(RIFT_RIDGE_END * b)) * 1.05;
-    let mut extent = stretch * reach_most * radius;
+    let warp = WARP_MOST.0 + (WARP_MOST.1 - WARP_MOST.0) * r(80);
+    let mut extent = stretch * (reach_most + 1.5 * warp) * radius;
     if extent > 0.85 * reach {
         let fit = 0.85 * reach / extent;
         radius *= fit;
@@ -1334,7 +1395,7 @@ pub(crate) fn shield_volcano(
         let i = k as u32;
         put(&mut v, RIFT_ANGLE + k, wrap(angles[k]));
         put(&mut v, ARM_LENGTH + k, lengths[k]);
-        put(&mut v, ARM_WIDTH + k, 0.4 + 0.15 * r(54 + i));
+        put(&mut v, ARM_WIDTH + k, 0.28 + 0.4 * r(54 + i));
         put(&mut v, ARM_BEND + k, 0.4 * (r(57 + i) - 0.5));
     }
     // A young volcano has a summit caldera. An old one has cinder cones,
@@ -1369,6 +1430,13 @@ pub(crate) fn shield_volcano(
         );
     }
     put(&mut v, PEDESTAL_REACH, PEDESTAL_ALONG);
+    put(
+        &mut v,
+        PEDESTAL_WIDTH,
+        PEDESTAL_ACROSS * (0.65 + 0.8 * r(81)),
+    );
+    put(&mut v, WARP, warp);
+    put(&mut v, RIDGE_PART, 0.15 + 0.85 * r(82));
     put(&mut v, SEED, f64::from(hash(seed, 7, 7, 7) & 0xff_ffff));
     put(&mut v, FLEX, moat_m * levels_per_m);
     put(

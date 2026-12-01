@@ -4407,7 +4407,6 @@ const CONE_LUMP_SIZE = 3.0;
 const CONE_FINE = 3.0;
 const PEDESTAL = 0.75;
 const PEDESTAL_SEA = 0.85;
-const PEDESTAL_ACROSS = 0.9;
 const PEDESTAL_FLAT = 0.35;
 const ARM_BLEND = 0.35;
 const LOBES = 0.22;
@@ -4419,6 +4418,9 @@ const FLOWS = 0.01;
 const CINDER_SIZE = 0.03;
 const CINDER_HEIGHT = 0.05;
 const SCAR_WALL = 0.03;
+const OLD_SCAR_WALL = 0.12;
+const OLD_SCAR = 0.6;
+const SEAMOUNT_RIDGE = 0.7;
 const SCAR_FLOOR = 0.03;
 const SCAR_FALL = 1.2;
 const SCAR_MOST = 0.2;
@@ -4438,6 +4440,11 @@ const RIFT_RIDGE_WIDTH = 0.16;
 const RIFT_RIDGE_SPREAD = 0.08;
 const RIFT_RIDGE_KNOBS = 0.4;
 const RIFT_RIDGE_ROUND = 0.04;
+const WARP_SIZE = 1.1;
+const WARP_FINE = 0.15;
+const V_PEDESTAL_WIDTH = 28u;
+const V_WARP = 41u;
+const V_RIDGE_PART = 42u;
 const V_ARM_LENGTH = 15u;
 const V_ARM_WIDTH = 19u;
 const V_ARM_BEND = 49u;
@@ -4569,7 +4576,7 @@ fn volcano_pedestal(v: u32, u: f32, w: f32, b: f32) -> f32 {
     let lw = w * CONE_LUMP_SIZE;
     let n = noise3(vec3<f32>(lu, lw, 0.5), seed);
     let du = u / volcano(v, V_PEDESTAL_REACH);
-    let dw = w / PEDESTAL_ACROSS;
+    let dw = w / volcano(v, V_PEDESTAL_WIDTH);
     let t = sqrt(du * du + dw * dw) * (1.0 + 0.15 * n.x);
     let island = 1.0 - smooth_between(PEDESTAL_SEA, 1.0, b);
     let top = PEDESTAL * b * island * (1.0 + CONE_LUMPS * volcano_lumps(lu, lw, 7.5, seed));
@@ -4702,7 +4709,8 @@ fn volcano_island(v: u32, u: f32, w: f32, b: f32) -> f32 {
             continue;
         }
         let bend = volcano(v, V_ARM_BEND + k) * along * min(along, length);
-        let width = RIFT_RIDGE_WIDTH + RIFT_RIDGE_SPREAD * along;
+        let part = volcano(v, V_RIDGE_PART);
+        let width = (RIFT_RIDGE_WIDTH + RIFT_RIDGE_SPREAD * along) * (2.0 - part);
         let x = (w * c - su * s - bend) / width;
         if abs(x) >= 1.0 {
             continue;
@@ -4712,7 +4720,8 @@ fn volcano_island(v: u32, u: f32, w: f32, b: f32) -> f32 {
             0.5,
             1.0 / RIFT_RIDGE_TOP,
         );
-        let crest = b * RIFT_RIDGE_TOP * pow(1.0 - t, RIFT_RIDGE_FALL) * knobs;
+        let low = 1.0 - SEAMOUNT_RIDGE * smooth_between(0.85, 1.0, b);
+        let crest = b * RIFT_RIDGE_TOP * part * low * pow(1.0 - t, RIFT_RIDGE_FALL) * knobs;
         let ridge = crest * (1.0 - x * x) * (1.0 - x * x);
         let round = min(min(RIFT_RIDGE_ROUND * b, ridge), f);
         if round > 0.0 {
@@ -4759,12 +4768,22 @@ fn volcano_island(v: u32, u: f32, w: f32, b: f32) -> f32 {
         let bent = out - across * across / width
             + SCAR_BEND * volcano_octaves(u, w, seed ^ 17u, texel);
         let end = 1.0 - smooth_between(SCAR_END, SCAR_END + 0.3, along);
-        let scar = smooth_between(0.0, SCAR_WALL, bent) * side * end;
+        var wear = max(
+            smooth_between(0.05, 0.25, volcano(v, V_LOWER)),
+            smooth_between(0.85, 0.98, b),
+        );
+        if volcano(v, V_CAP) < 65535.0 || volcano(v, V_REEF) > 0.0 {
+            wear = 1.0;
+        }
+        let wall = SCAR_WALL + (OLD_SCAR_WALL - SCAR_WALL) * wear;
+        let keep = 1.0 - (1.0 - OLD_SCAR) * wear;
+        let scar = smooth_between(0.0, wall, bent) * side * end;
         let floor = b + SCAR_FLOOR - SCAR_FALL * out;
-        f += max(min(f, floor) - f, -SCAR_MOST) * scar * depth;
+        f += max(min(f, floor) - f, -SCAR_MOST) * scar * depth * keep;
+        let ragged = 1.0 + 0.4 * noise3(vec3<f32>(u * 2.5, w * 2.5, 2.5), seed ^ 29u).x;
         let lobe = smooth_between(DEBRIS_FROM, 1.0, along)
             * (1.0 - smooth_between(0.75 * DEBRIS_FAR, DEBRIS_FAR, along))
-            * (1.0 - smooth_between(0.7, 1.0, abs(across) / (1.3 * wide)));
+            * (1.0 - smooth_between(0.4, 1.0, abs(across) / (1.3 * wide * ragged)));
         let thin = 1.0 - 0.5 * smooth_between(1.0, DEBRIS_FAR, along);
         let small = noise3(vec3<f32>(u * BLOCK_SIZE, w * BLOCK_SIZE, 6.5), seed ^ 13u).x;
         let small_block = max((small - 0.2) / 0.8, 0.0);
@@ -4773,7 +4792,8 @@ fn volcano_island(v: u32, u: f32, w: f32, b: f32) -> f32 {
         let blocks = BLOCK * small_block * small_block + GIANT * giant_block * giant_block;
         debris += depth * DEBRIS * lobe * thin * (0.3 + blocks);
     }
-    return max(f, 0.0) + debris;
+    let top = max(f, 0.0);
+    return top + debris * (1.0 - smooth_between(0.05 * b, 0.3 * b, top));
 }
 
 // The steps of `Volcano::edifice`: the edifice at a unit direction at full
@@ -4795,7 +4815,17 @@ fn volcano_edifice(v: u32, p: vec3<f32>) -> f32 {
     var edifice = 0.0;
     let brk = volcano(v, V_BREAK);
     if brk > 0.0 {
-        edifice = max(volcano_island(v, u, w, brk), volcano_pedestal(v, u, w, brk));
+        // The steps of `Volcano::warped`.
+        let seed = u32(volcano(v, V_SEED)) ^ 23u;
+        let wu = u * WARP_SIZE;
+        let ww = w * WARP_SIZE;
+        let n = noise3(vec3<f32>(wu, ww, 9.5), seed);
+        let fine = noise3(vec3<f32>(2.3 * wu, 2.3 * ww, 4.5), seed ^ 1u);
+        let finest = noise3(vec3<f32>(3.5 * wu, 3.5 * ww, 7.5), seed ^ 2u);
+        let amount = volcano(v, V_WARP);
+        let mu = u + amount * (n.x + 0.4 * fine.x) + WARP_FINE * finest.x;
+        let mw = w + amount * (n.y + 0.4 * fine.y) + WARP_FINE * finest.y;
+        edifice = max(volcano_island(v, mu, mw, brk), volcano_pedestal(v, mu, mw, brk));
     } else {
         let cones = u32(volcano(v, V_CONES));
         for (var i = 0u; i < cones; i++) {

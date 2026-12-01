@@ -113,7 +113,14 @@ fn main() {
         let gebco = draw(&gebco_heights, cell_m);
         let t = std::time::Instant::now();
         let map = paint(name, seed);
-        let patch = Patch::from_heightmap(&map, lonlat_to_dir(0.0, 0.0), KM, SIZE, cell_m);
+        let (center, cell_m) = match std::env::var("SEA_LOOK_AT") {
+            Ok(v) => {
+                let n: Vec<f64> = v.split(',').map(|x| x.parse().unwrap()).collect();
+                (at(n[0], n[1]), n[2])
+            }
+            Err(_) => (lonlat_to_dir(0.0, 0.0), cell_m),
+        };
+        let patch = Patch::from_heightmap(&map, center, KM, SIZE, cell_m);
         let painted = draw(&patch.heights, cell_m);
         let gap = 12;
         let mut out = image::RgbImage::from_pixel(
