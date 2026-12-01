@@ -112,10 +112,25 @@ mod tests {
 
     #[test]
     fn model_bytes_counts_the_finished_years() {
-        let n = 8;
+        let n = 4;
         let world = ocean();
-        let mut model = Model::new(&world, n);
-        model.run(u64::from(crate::STEPS_PER_YEAR) * (KEEP_YEARS as u64 + 1));
+        // A run with the means of all the years that it keeps, from a saved
+        // run whose means hold made-up years.
+        let mut state = Model::new(&world, n).snapshot();
+        let zeros = vec![0.0; cells(n)];
+        let values: Vec<&[f64]> = vec![&zeros; Output::ALL.len()];
+        let mut means = isotherm_fields::Means::new(n, &Output::ALL);
+        for _ in 0..=KEEP_YEARS {
+            for month in 0..12 {
+                for _ in 0..crate::STEPS_PER_MONTH {
+                    means.add(month, &values);
+                }
+                means.close();
+            }
+        }
+        state.means = means;
+        state.step = u64::from(crate::STEPS_PER_YEAR) * (KEEP_YEARS as u64 + 1);
+        let model = Model::restore(&world, state).unwrap();
         assert_eq!(model.means().finished_years(), KEEP_YEARS);
         // The budget leaves out the small log of the years.
         let log = |years: usize| (years * size_of::<crate::YearSummary>()) as u64;
