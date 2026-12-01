@@ -137,8 +137,9 @@ impl Projection {
 
     fn in_clip(&self, f: LonLat, tol: f64) -> bool {
         let c = &self.clip;
-        f[0] >= c.lon_min - tol
-            && f[0] <= c.lon_max + tol
+        // The longitude cut of a polar frame is not an edge of the map.
+        let polar = matches!(self.frame, Frame::Polar { .. });
+        (polar || f[0] >= c.lon_min - tol && f[0] <= c.lon_max + tol)
             && f[1] >= c.lat_min - tol
             && f[1] <= c.lat_max + tol
     }
@@ -178,10 +179,26 @@ impl Projection {
     }
 
     fn emit(&self, frame_points: &[LonLat]) -> Vec<Point> {
-        frame_points
-            .iter()
-            .filter_map(|p| self.forward_raw(self.frame.from_frame(*p)))
-            .collect()
+        // Near the pole of a polar frame, the points of a line can be much
+        // closer than a renderer can tell apart, so they merge.
+        let closest = self.radius_m * 1e-7;
+        let mut out: Vec<Point> = Vec::with_capacity(frame_points.len());
+        for p in frame_points {
+            let Some(q) = self.forward_raw(self.frame.from_frame(*p)) else {
+                continue;
+            };
+            let n = out.len();
+            if n > 0 && (q - out[n - 1]).hypot() < closest {
+                // The first point stays, and a later point moves to the
+                // newest place, so the line keeps its ends.
+                if n > 1 {
+                    out[n - 1] = q;
+                }
+            } else {
+                out.push(q);
+            }
+        }
+        out
     }
 
     /// Adds points along each edge, which is straight in longitude and
@@ -227,6 +244,23 @@ impl Projection {
         let f: Vec<LonLat> = dense.iter().map(|p| self.frame.to_frame(*p)).collect();
         let u = unwrap(&f);
         let mut out = Vec::new();
+        if matches!(self.frame, Frame::Polar { .. }) {
+            // The longitude cut of a polar frame is not an edge of the map.
+            // A line on the cut, such as the meridian north of the center,
+            // stays whole.
+            let clip = ClipRect {
+                lon_min: f64::NEG_INFINITY,
+                lon_max: f64::INFINITY,
+                ..self.clip
+            };
+            for piece in clip_line_rect(&u, &clip) {
+                let pts = self.emit(&densify(&piece, 1.0, false));
+                if pts.len() >= 2 {
+                    out.push(pts);
+                }
+            }
+            return out;
+        }
         for s in shifts(&u) {
             let shifted: Vec<LonLat> = u.iter().map(|p| [p[0] + s, p[1]]).collect();
             for piece in clip_line_rect(&shifted, &self.clip) {
@@ -541,6 +575,45 @@ mod tests {
 
     fn proj(kind: ProjectionKind, lon0: f64, lat0: f64) -> Projection {
         Projection::new(spec(kind, lon0, lat0), 1.0).unwrap()
+    }
+
+    #[test]
+    fn the_meridian_through_the_center_of_an_azimuthal_map_is_whole() {
+        for kind in [
+            ProjectionKind::LambertAzimuthal,
+            ProjectionKind::Orthographic,
+            ProjectionKind::Stereographic,
+        ] {
+            for (lon0, lat0) in [(0.0, 0.0), (30.0, 0.0), (20.0, 30.0)] {
+                let p = proj(kind, lon0, lat0);
+                let line: Vec<LonLat> = (-80..=80).map(|lat| [lon0, f64::from(lat)]).collect();
+                let pieces = p.project_line(&line);
+                assert_eq!(pieces.len(), 1, "{kind:?} {lon0} {lat0}");
+                let north = p.forward([lon0, 80.0]).unwrap();
+                let end = *pieces[0].last().unwrap();
+                assert!((end - north).hypot() < 1e-9, "{kind:?} {lon0} {lat0}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_through_the_center_of_an_azimuthal_map_has_no_tiny_steps() {
+        let p = Projection::new(spec(ProjectionKind::Orthographic, 0.0, 0.0), 6_371_000.0).unwrap();
+        let equator: Vec<LonLat> = (-80..=80).map(|lon| [f64::from(lon), 0.0]).collect();
+        let pieces = p.project_line(&equator);
+        assert_eq!(pieces.len(), 1);
+        for w in pieces[0].windows(2) {
+            assert!((w[1] - w[0]).hypot() >= 0.6, "{w:?}");
+        }
+        let ends = [
+            p.forward([-80.0, 0.0]).unwrap(),
+            p.forward([80.0, 0.0]).unwrap(),
+        ];
+        let got = [pieces[0][0], *pieces[0].last().unwrap()];
+        assert!(
+            got.iter().zip(ends).all(|(a, b)| (*a - b).hypot() < 1e-3),
+            "{got:?}"
+        );
     }
 
     #[test]
