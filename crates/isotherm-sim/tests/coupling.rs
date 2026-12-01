@@ -266,22 +266,40 @@ fn the_temperature_of_a_cell_follows_its_height() {
         &vec![0.0; grid.len()],
         &mut blocks,
     );
-    let m = means(&core, |_| 0.0);
+    let block = block_of(&grid, &core);
+    // A sea-level temperature of 285 K everywhere: the lowest level of each
+    // core cell is colder by the lapse rate times its height above the sea.
+    let mut m = means(&core, |_| 0.0);
+    let (mut height, mut area) = (vec![0.0; core.len()], vec![0.0; core.len()]);
+    for i in 0..grid.len() {
+        height[block[i] as usize] += setup.height_m[i] * grid.area(i);
+        area[block[i] as usize] += grid.area(i);
+    }
+    for c in 0..core.len() {
+        m.ta[c] = 285.0 - 6.5e-3 * (height[c] / area[c] + m.height_a[c]);
+    }
     let down = Downscale::new(&grid, &core, &setup);
     let mut air = CellAir::new(grid.len());
     down.apply(&grid, &setup, &blocks, &m, &mut air);
-    // The same sea-level temperature everywhere: each cell is colder by the
-    // lapse rate times its height.
-    let (mut high, mut low) = (None, None);
+    // Two land cells of one block: the higher one is colder by the lapse rate
+    // times the difference of their heights, as far as the spline of the
+    // sea-level temperature allows (it is the same everywhere here).
+    let mut best = None;
     for i in 0..grid.len() {
-        if setup.land[i] && setup.height_m[i] > 800.0 {
-            high = Some(i);
-        }
-        if setup.land[i] && setup.height_m[i] < 400.0 {
-            low = Some(i);
+        for j in 0..grid.len() {
+            if setup.land[i]
+                && setup.land[j]
+                && block[i] == block[j]
+                && setup.height_m[i] - setup.height_m[j]
+                    > best.map_or(30.0, |(a, b): (usize, usize)| {
+                        setup.height_m[a] - setup.height_m[b]
+                    })
+            {
+                best = Some((i, j));
+            }
         }
     }
-    let (high, low) = (high.unwrap(), low.unwrap());
+    let (high, low) = best.expect("a block with land of two heights");
     let expected = 6.5e-3 * (setup.height_m[high] - setup.height_m[low]);
     let got = air.ta[low] - air.ta[high];
     assert!((got - expected).abs() < 1e-6, "{got} {expected}");
