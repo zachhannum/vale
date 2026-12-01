@@ -254,6 +254,56 @@ fn advance(model: &mut dyn Stepper, steps: u64) -> Report {
     }
 }
 
+/// The run of a model that did not build. It has failed and takes no step.
+struct Broken {
+    face_size: usize,
+    means: isotherm_fields::Means,
+    key: u64,
+}
+
+impl Broken {
+    fn new(face_size: usize) -> Broken {
+        Broken {
+            face_size,
+            means: isotherm_fields::Means::new(2, &isotherm_fields::Output::ALL),
+            key: 0,
+        }
+    }
+}
+
+impl Stepper for Broken {
+    fn run(&mut self, _steps: u64) -> u64 {
+        0
+    }
+    fn end(&self) -> Option<RunEnd> {
+        Some(RunEnd::Failed)
+    }
+    fn years(&self) -> &[YearSummary] {
+        &[]
+    }
+    fn means(&self) -> &isotherm_fields::Means {
+        &self.means
+    }
+    fn step_count(&self) -> u64 {
+        0
+    }
+    fn face_size(&self) -> usize {
+        self.face_size
+    }
+    fn settings_key(&self) -> u64 {
+        self.key
+    }
+    fn set_settings_key(&mut self, key: u64) {
+        self.key = key;
+    }
+    fn iterations(&self) -> usize {
+        0
+    }
+    fn snapshot(&mut self) -> RunState {
+        unreachable!("a failed run has no state")
+    }
+}
+
 /// A run of the model and its controls.
 pub struct Simulation {
     phase: Phase,
@@ -296,19 +346,36 @@ impl Simulation {
         gpu: Option<&Gpu>,
         core: Option<usize>,
     ) -> Simulation {
-        let (mut model, on_gpu): (Box<dyn Stepper>, bool) =
-            match gpu.map(|gpu| GpuModel::with_core(gpu, world, face_size, core)) {
-                Some(Ok(model)) => (Box::new(model), true),
-                _ => (
-                    Box::new(match core {
-                        Some(core) => Model::with_core(world, face_size, Params::earth(), core),
-                        None => Model::new(world, face_size),
-                    }),
-                    false,
-                ),
-            };
+        let mut failure = None;
+        let (mut model, on_gpu): (Box<dyn Stepper>, bool) = match gpu
+            .map(|gpu| GpuModel::with_core(gpu, world, face_size, core))
+        {
+            Some(Ok(model)) => (Box::new(model), true),
+            failed => {
+                if let Some(Err(error)) = failed {
+                    eprintln!("The GPU model did not start: {error}");
+                }
+                // A world with no number in a parameter can panic in
+                // the first state.
+                let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match core {
+                    Some(core) => Model::with_core(world, face_size, Params::earth(), core),
+                    None => Model::new(world, face_size),
+                }));
+                match built {
+                    Ok(model) => (Box::new(model) as Box<dyn Stepper>, false),
+                    Err(panic) => {
+                        let text = panic_text(panic.as_ref());
+                        eprintln!("isotherm run failed: {text}");
+                        failure = Some(OUT_OF_RANGE.to_owned());
+                        (Box::new(Broken::new(face_size)), false)
+                    }
+                }
+            }
+        };
         model.set_settings_key(settings_key);
-        Simulation::with_model(model, on_gpu, threaded)
+        let mut sim = Simulation::with_model(model, on_gpu, threaded);
+        sim.failure = failure;
+        sim
     }
 
     /// A paused run that continues a saved state, on `gpu` if it is given

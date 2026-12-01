@@ -867,6 +867,18 @@ impl IsothermApp {
         folders: Option<Folders>,
         files: Box<dyn Files>,
     ) -> Result<IsothermApp, String> {
+        IsothermApp::from_args_with(args, state, folders, files, true)
+    }
+
+    /// `from_args_in`, and `measure`: the app measures the speed of the CPU
+    /// before it opens, which takes a model build and a few steps.
+    pub fn from_args_with(
+        args: &Args,
+        state: Option<&Path>,
+        folders: Option<Folders>,
+        files: Box<dyn Files>,
+        measure: bool,
+    ) -> Result<IsothermApp, String> {
         let last = state.and_then(worlds::last_world);
         let last = last.filter(|_| args.preset.is_none());
         let ((doc, work), view) = match (&args.project, last) {
@@ -883,7 +895,9 @@ impl IsothermApp {
             && args.preset.is_none()
             && doc.file.is_none();
         let mut app = IsothermApp::new(doc, args.layout());
-        app.measure_device();
+        if measure {
+            app.measure_device();
+        }
         app.set_work(work);
         app.folders = folders;
         app.files = files;

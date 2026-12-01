@@ -17,8 +17,9 @@ use isotherm_app::document::Document;
 use isotherm_app::explore::{self, Flow, Layer};
 use isotherm_app::headless::harness_with;
 use isotherm_app::rivers::{self, MIN_DISCHARGE};
+use isotherm_app::run::Simulation;
 use isotherm_fields::{Means, Output, Period};
-use isotherm_sim::STEPS_PER_YEAR;
+use isotherm_sim::{RunState, STEPS_PER_YEAR};
 use isotherm_store::WorldFile;
 use isotherm_world::{Planet, World};
 use vale_shell::dock::menu::{CLOSE_ALL, RESET_LAYOUT};
@@ -124,16 +125,36 @@ fn start_place(h: &H) -> egui::Pos2 {
 /// The face size of the runs of the tests.
 const RUN_FACE: usize = 4;
 
-/// An app with a world file in `dir` and a paused run of one year.
-fn run_app(dir: &std::path::Path) -> IsothermApp {
+/// The core grid of the runs of the tests.
+const RUN_CORE: usize = 2;
+
+/// The state of a run of one year of the flat world, which the first test
+/// that needs it makes.
+static YEAR: std::sync::OnceLock<RunState> = std::sync::OnceLock::new();
+
+fn world_file(dir: &std::path::Path) -> IsothermApp {
     let path = dir.join("world.gpkg");
     WorldFile::create(&path, &World::flat("Run", Planet::earth(), 16), "").unwrap();
     let mut app = IsothermApp::new(Document::open(&path).unwrap(), Layout::Pad);
     app.quality = RUN_FACE;
-    app.start_run();
-    let steps = |app: &IsothermApp| app.run.borrow().sim.as_ref().unwrap().step_count();
-    while steps(&app) < u64::from(STEPS_PER_YEAR) && app.update_run() {}
-    app.pause();
+    app
+}
+
+/// An app with a world file in `dir` and a paused run of one year.
+fn run_app(dir: &std::path::Path) -> IsothermApp {
+    let mut app = world_file(dir);
+    let year = YEAR.get_or_init(|| {
+        let key = app.doc.settings_key(RUN_FACE);
+        let mut sim =
+            Simulation::new_with_core(&app.doc.world, RUN_FACE, key, false, None, Some(RUN_CORE));
+        sim.run_steps(u64::from(STEPS_PER_YEAR));
+        sim.snapshot().unwrap()
+    });
+    let sim =
+        Simulation::restore_with_core(&app.doc.world, year.clone(), false, None, Some(RUN_CORE))
+            .unwrap();
+    app.run.borrow_mut().sim = Some(sim);
+    app.update_run();
     app
 }
 
@@ -229,7 +250,8 @@ fn the_panel_flag_opens_a_panel() {
         let name = panel.name().to_lowercase();
         let args =
             Args::try_parse_from(["isotherm-app", "--layout", "pad", "--panel", &name]).unwrap();
-        let app = IsothermApp::from_args(&args, None).unwrap();
+        let files = Box::new(vale_shell::files::PlainFiles);
+        let app = IsothermApp::from_args_with(&args, None, None, files, false).unwrap();
         assert!(app.dock.shows(panel) && !app.dock.folded(panel), "{name}");
         assert!(app.dock_open);
     }
@@ -285,7 +307,9 @@ fn the_overlay_has_the_resolution_of_the_terrain() {
 
 #[test]
 fn the_month_bar_works_during_a_run() {
-    let mut h = harness(sample(None));
+    let mut app = sample(None);
+    app.quality = RUN_FACE;
+    let mut h = harness(app);
     click(&mut h, RUN_CLIMATE);
     assert!(h.state().running());
     click(&mut h, "Mar");
