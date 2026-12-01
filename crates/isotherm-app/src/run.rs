@@ -10,7 +10,7 @@ use std::time::Instant;
 use isotherm_fields::{Field, Means, Output, Period};
 use isotherm_gpu::{Gpu, GpuModel};
 use isotherm_sim::{
-    Grid, Model, RunEnd, RunState, STEPS_PER_MONTH, STEPS_PER_YEAR, Stepper, YearSummary,
+    Grid, Model, Params, RunEnd, RunState, STEPS_PER_MONTH, STEPS_PER_YEAR, Stepper, YearSummary,
 };
 use isotherm_world::World;
 use vale_shell::files::Files;
@@ -283,10 +283,29 @@ impl Simulation {
         threaded: bool,
         gpu: Option<&Gpu>,
     ) -> Simulation {
+        Simulation::new_with_core(world, face_size, settings_key, threaded, gpu, None)
+    }
+
+    /// The same with the core grid `core` of the CPU model, or its default
+    /// if `None`.
+    pub fn new_with_core(
+        world: &World,
+        face_size: usize,
+        settings_key: u64,
+        threaded: bool,
+        gpu: Option<&Gpu>,
+        core: Option<usize>,
+    ) -> Simulation {
         let (mut model, on_gpu): (Box<dyn Stepper>, bool) =
             match gpu.map(|gpu| GpuModel::new(gpu, world, face_size)) {
                 Some(Ok(model)) => (Box::new(model), true),
-                _ => (Box::new(Model::new(world, face_size)), false),
+                _ => (
+                    Box::new(match core {
+                        Some(core) => Model::with_core(world, face_size, Params::earth(), core),
+                        None => Model::new(world, face_size),
+                    }),
+                    false,
+                ),
             };
         model.set_settings_key(settings_key);
         Simulation::with_model(model, on_gpu, threaded)
@@ -300,11 +319,22 @@ impl Simulation {
         threaded: bool,
         gpu: Option<&Gpu>,
     ) -> Result<Simulation, String> {
+        Simulation::restore_with_core(world, state, threaded, gpu, None)
+    }
+
+    /// The same with the core grid `core` of the CPU model.
+    pub fn restore_with_core(
+        world: &World,
+        state: RunState,
+        threaded: bool,
+        gpu: Option<&Gpu>,
+        core: Option<usize>,
+    ) -> Result<Simulation, String> {
         if let Some(Ok(model)) = gpu.map(|gpu| GpuModel::restore(gpu, world, state.clone())) {
             return Ok(Simulation::with_model(Box::new(model), true, threaded));
         }
         Ok(Simulation::with_model(
-            Box::new(Model::restore(world, state)?),
+            Box::new(Model::restore_with_core(world, state, core)?),
             false,
             threaded,
         ))

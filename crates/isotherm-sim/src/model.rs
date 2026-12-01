@@ -1593,6 +1593,16 @@ impl Model {
 
     /// A run that continues a saved state on `world`.
     pub fn restore(world: &World, state: RunState) -> Result<Model, String> {
+        Model::restore_with_core(world, state, None)
+    }
+
+    /// The same with the core grid `core_n` (it divides the face size), or
+    /// the default core grid if `None`.
+    pub fn restore_with_core(
+        world: &World,
+        state: RunState,
+        core_n: Option<usize>,
+    ) -> Result<Model, String> {
         let n = state.face_size;
         if n < 2 {
             return Err(format!("A grid of {n} cells is too small."));
@@ -1612,7 +1622,10 @@ impl Model {
             return Err("The saved run does not match its grid.".to_owned());
         };
         let start = setup.initial_state(&grid);
-        let mut air = Air::new(&grid, &setup);
+        let mut air = match core_n {
+            Some(core_n) => Air::with_core(&grid, &setup, core_n),
+            None => Air::new(&grid, &setup),
+        };
         let cells = grid.len();
         let core = air.core_grid().len();
         let atmosphere = Air::state_len(n);

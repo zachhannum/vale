@@ -690,14 +690,26 @@ impl IsothermApp {
         gpu: Option<&isotherm_gpu::Gpu>,
         warm: Option<&Path>,
     ) -> Result<String, String> {
+        self.run_years_core(years, face_size, gpu, warm, None)
+    }
+
+    /// The same with the core grid `core` of the CPU model.
+    pub fn run_years_core(
+        &mut self,
+        years: u64,
+        face_size: usize,
+        gpu: Option<&isotherm_gpu::Gpu>,
+        warm: Option<&Path>,
+        core: Option<usize>,
+    ) -> Result<String, String> {
         self.quality = face_size;
         let key = self.doc.settings_key(face_size);
         let world = &self.doc.world;
-        let cold = || Simulation::new(world, face_size, key, false, gpu);
+        let cold = || Simulation::new_with_core(world, face_size, key, false, gpu, core);
         let (sim, start) = match warm {
             None => (cold(), None),
             Some(path) => match crate::warm::load(path, face_size, key)
-                .and_then(|state| Simulation::restore(world, state, false, gpu))
+                .and_then(|state| Simulation::restore_with_core(world, state, false, gpu, core))
             {
                 Ok(sim) => (sim, Some(format!("warm start from {}", path.display()))),
                 Err(why) => (
