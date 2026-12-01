@@ -48,6 +48,17 @@ pub struct Mesh {
     pub cell_nbr: Vec<[u32; 4]>,
     pub lap_w: Vec<[f64; 4]>,
     pub cell_inv_area: Vec<f64>,
+    /// The weights of the correction of the cell vector: the change of the
+    /// wind from the center of the cell to the midpoint of its edge `k` is
+    /// `Σ_q corr[k][q] (V_q − V_c)`, with `q` the neighbors. It makes the
+    /// vector of a cell second order next to the edges of the cube, where
+    /// the tangents of the edges bend.
+    pub corr: Vec<[[f64; 4]; 4]>,
+    /// The weights that move the covariant wind of an edge from the
+    /// midpoint of the edge to the point where the geodesic between the
+    /// two cell centers crosses it: `Σ_side ½ Σ_q shift[side][q] (V_q − V_c)`
+    /// along `t`, with `c` the cell of the side and `q` its neighbors.
+    pub shift: Vec<[[f64; 4]; 2]>,
 
     pub edges: usize,
     pub edge_cells: Vec<[u32; 2]>,
@@ -142,6 +153,8 @@ impl Mesh {
             cell_nbr: Vec::new(),
             lap_w: Vec::new(),
             cell_inv_area: Vec::new(),
+            corr: Vec::with_capacity(cells),
+            shift: Vec::new(),
             edges: 0,
             edge_cells: Vec::new(),
             edge_slots: Vec::new(),
@@ -244,6 +257,38 @@ impl Mesh {
             })
             .collect();
         mesh.build_reconstruction();
+        for i in 0..cells {
+            let c = mesh.cell_center[i];
+            let w = grid.lsq(i);
+            let corr = std::array::from_fn(|k| {
+                let m = mesh.edge_mid[mesh.cell_edges[i][k] as usize];
+                let d = sub(scale(m, 1.0 / dot(m, c)), c);
+                std::array::from_fn(|q| dot(w[q], d))
+            });
+            mesh.corr.push(corr);
+        }
+        for e in 0..mesh.edges {
+            let [c1, c2] = mesh.edge_cells[e];
+            let (a, b) = (mesh.cell_center[c1 as usize], mesh.cell_center[c2 as usize]);
+            let [v1, v2] = mesh.edge_verts[e];
+            let (p, q) = (mesh.vert_pos[v1 as usize], mesh.vert_pos[v2 as usize]);
+            let m = mesh.edge_mid[e];
+            let mut x = normalize(cross(cross(a, b), cross(p, q)));
+            if dot(x, m) < 0.0 {
+                x = scale(x, -1.0);
+            }
+            let sh = [c1, c2].map(|c| {
+                let c = c as usize;
+                let cc = mesh.cell_center[c];
+                let d = sub(
+                    sub(scale(x, 1.0 / dot(x, cc)), cc),
+                    sub(scale(m, 1.0 / dot(m, cc)), cc),
+                );
+                let w = grid.lsq(c);
+                std::array::from_fn(|k| 0.5 * dot(w[k], d))
+            });
+            mesh.shift.push(sh);
+        }
         mesh
     }
 

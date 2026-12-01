@@ -114,6 +114,22 @@ fn the_balanced_state_of_jw06_stays_steady_for_5_days_at_cs16() {
     assert!(asym < 1.0, "{asym}");
 }
 
+/// The largest tendency of the temperature of the balanced state, in K per
+/// day, which is 0 for the exact equations.
+fn largest_heating(n: usize) -> f64 {
+    let mut c = jw_core(n, Levels::plan(16, 1.0e5), 2, false);
+    let (_, nt) = c.tendencies();
+    nt.iter().fold(0.0, |m: f64, x| m.max(x.abs())) * DAY
+}
+
+#[test]
+fn the_heating_of_the_balanced_state_shrinks_with_the_cells() {
+    let (coarse, fine) = (largest_heating(16), largest_heating(32));
+    println!("JW06 balanced state: largest heating {coarse:.3} K/day at cs16, {fine:.3} at cs32");
+    assert!(fine < 0.7 * coarse, "{coarse} {fine}");
+    assert!(fine < 0.5, "{fine}");
+}
+
 fn ps_extremes(c: &Core) -> (f64, f64) {
     let lo = c.s.ps.iter().cloned().fold(f64::INFINITY, f64::min);
     let hi = c.s.ps.iter().cloned().fold(0.0, f64::max);
