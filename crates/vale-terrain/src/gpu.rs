@@ -1757,9 +1757,10 @@ impl GpuHeightmap {
                 FarSide::RemnantArc => 0.0,
                 FarSide::Continent => 1.0,
             },
-            // The Bend setting goes in a number that the trench does not
-            // use otherwise.
+            // The Bend and Gap settings go in numbers that the trench does
+            // not use otherwise.
             magma: spec.bend as f32,
+            foot: spec.gap_km as f32,
             ..bytemuck::Zeroable::zeroed()
         };
         // The sea level and the highest level of the sea after the stroke

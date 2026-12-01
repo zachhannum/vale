@@ -19,8 +19,8 @@ use crate::globe::brush::{
     FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND, HILL_LENGTH, HILL_SCALE,
     HOTSPOT_SPEED, NOISE_GRAIN, RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM,
     RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH,
-    SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M, WARP_KM,
-    needs_height, shape_text,
+    SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M,
+    TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
 };
 use crate::globe::brush::{BrushSettings, brush_radius};
 use crate::globe::combine::PolygonMode;
@@ -3203,6 +3203,12 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
                     {
                         brush.trench_far_side = panels::TRENCH_FAR_SIDES[i].0;
                     }
+                    let number = Number::new(TRENCH_GAP, brush.trench_gap_km, TRENCH_GAP_KM)
+                        .label("Gap")
+                        .step(10.0)
+                        .default(BrushSettings::default().trench_gap_km)
+                        .unit("km");
+                    apply(number.stepper(ui, controls), &mut brush.trench_gap_km);
                 }
             }
             row(ui, controls, state, Slider::Bend);
@@ -3819,6 +3825,7 @@ pub const HOTSPOT_REEFS: &str = "Brush reefs";
 /// the trench mode.
 pub const TRENCH_ARC: &str = "Brush arc";
 pub const TRENCH_DIP: &str = "Brush dip";
+pub const TRENCH_GAP: &str = "Brush gap";
 pub const TRENCH_BACK_ARC: &str = "Brush back-arc";
 /// The name of the stepper of the faults of the scarp mode.
 pub const SCARP_STEPS: &str = "Brush steps";

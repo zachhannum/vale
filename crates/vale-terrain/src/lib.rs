@@ -126,8 +126,8 @@ pub use swatch::swatches;
 pub use tiles::{GpuTiles, TILES_WGSL, tiles_layout};
 pub use trench::{
     ARC_ERODE_RATE, ARC_ERODE_STEPS, FarSide, MAX_TRENCH_RADIUS, TRENCH_BEND_RANGE, TRENCH_DIP_DEG,
-    Trench, TrenchLine, TrenchMargin, TrenchPlan, TrenchSide, arc_front_km, erode_trench,
-    outer_rise_km, trench_window,
+    TRENCH_GAP_KM_RANGE, Trench, TrenchLine, TrenchMargin, TrenchPlan, TrenchSide, arc_front_km,
+    erode_trench, outer_rise_km, trench_window,
 };
 pub use zonal::{Zonal, level_areas, line_zonal, polygon_zonal, rects_meet};
 

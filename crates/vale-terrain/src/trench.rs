@@ -293,6 +293,34 @@ const FRONT_WANDER_LENGTH_KM: f64 = 110.0;
 /// The height of the platform of the arc in meters. It changes along the
 /// axis by `PLATFORM_VARY` of the height, with a wavelength of
 /// `PLATFORM_VARY_KM`.
+/// With the arc, the crust of the overriding plate rises as one high under
+/// the forearc, the arc, the back-arc basin, and the far side, so they read
+/// as one piece of crust that the basin rifts apart. The high rises by
+/// `MASSIF_M` over `MASSIF_RISE_KM` from `MASSIF_FROM` of the width of the
+/// inner wall, and it falls over `MASSIF_FALL_KM` past the far side. Its
+/// height changes along the axis by `MASSIF_VARY`, with a wavelength of
+/// `MASSIF_VARY_KM`.
+const MASSIF_M: f64 = 1600.0;
+const MASSIF_FROM: f64 = 0.6;
+const MASSIF_RISE_KM: f64 = 70.0;
+const MASSIF_FALL_KM: f64 = 80.0;
+const MASSIF_VARY: f64 = 0.3;
+const MASSIF_VARY_KM: f64 = 250.0;
+
+/// Past the arc with no back-arc basin, the high goes on for this number of
+/// kilometers past the crest of the platform.
+const MASSIF_PAST_KM: f64 = 90.0;
+
+/// One field of blocks and lumps covers the whole high: the height in
+/// meters, the octaves of the blocks, and the octaves of the lumps, each
+/// the size along the axis and across it in kilometers and the weight.
+const CRUST_M: f64 = 750.0;
+const CRUST_BLOCKS: [[f64; 3]; 2] = [[40.0, 22.0, 1.0], [16.0, 9.0, 0.5]];
+const CRUST_LUMPS: [[f64; 3]; 2] = [[9.0, 7.0, 0.45], [4.0, 3.0, 0.25]];
+
+/// The walls of the back-arc basin step down in this number of fault blocks.
+const BACK_STEPS: f64 = 3.0;
+
 const PLATFORM_M: f64 = 700.0;
 const PLATFORM_VARY: f64 = 0.5;
 const PLATFORM_VARY_KM: f64 = 160.0;
@@ -398,15 +426,18 @@ const VOLCANO_BRUSH: f64 = 1.3;
 pub const ARC_ERODE_STEPS: usize = 24;
 pub const ARC_ERODE_RATE: f64 = 6.0;
 
-/// The spreading axis of the back-arc basin is this number of kilometers
-/// behind the front, as at the Mariana Trough. It moves across by up to
-/// `BACK_WANDER_KM`, with a wavelength of `BACK_WANDER_LENGTH_KM`, and by
-/// up to the first number of `BACK_WANDER_FINE` with a wavelength of the
-/// second.
-const BACK_AXIS_KM: f64 = 150.0;
-const BACK_WANDER_KM: f64 = 35.0;
-const BACK_WANDER_LENGTH_KM: f64 = 300.0;
+/// The near edge of the back-arc basin is the Gap setting behind the
+/// volcanic front, and the gap changes along the axis by up to
+/// `BACK_GAP_VARY`, with a wavelength of `BACK_GAP_VARY_KM`. The spreading
+/// axis is the half of the basin on the side of the arc past that edge,
+/// and it moves across by up to the first number of `BACK_WANDER_FINE`
+/// with a wavelength of the second.
+const BACK_GAP_VARY: f64 = 0.3;
+const BACK_GAP_VARY_KM: f64 = 220.0;
 const BACK_WANDER_FINE: (f64, f64) = (10.0, 80.0);
+
+/// The range of the Gap setting, in kilometers.
+pub const TRENCH_GAP_KM_RANGE: std::ops::RangeInclusive<f64> = 10.0..=150.0;
 
 /// The axis is in segments of about `BACK_SEGMENT_KM`. Each segment moves across
 /// by up to `BACK_OFFSET_KM`, and two segments join over `BACK_JOG_KM`.
@@ -425,11 +456,15 @@ const BACK_SEGMENT_JITTER: f64 = 0.35;
 /// the ground around it over `BACK_EDGE_KM`.
 const BACK_HALF_KM: f64 = 85.0;
 const BACK_HALF_VARY: [(f64, f64); 3] = [(0.45, 350.0), (0.2, 100.0), (0.1, 30.0)];
-const BACK_EDGE_KM: f64 = 15.0;
+const BACK_EDGE_KM: f64 = 36.0;
 
 /// A half is at least this number of kilometers, so the basin pinches to a
 /// narrow rift.
 const BACK_HALF_LEAST_KM: f64 = 20.0;
+
+/// The halves of the two sides blend over this number of kilometers on
+/// each side of the axis.
+const BACK_SIDE_BLEND_KM: f64 = 10.0;
 
 /// Noise moves the edges of the basin by octaves of these numbers of
 /// kilometers, with features of the second number, so the edges are
@@ -638,6 +673,7 @@ const SALT_BACK_WARP: u32 = 0x6277_7270;
 const SALT_BACK_LINE: u32 = 0x626b_6c66;
 const SALT_FAR: u32 = 0x6661_7273;
 const SALT_SWELL: u32 = 0x7377_6c6c;
+const SALT_MASSIF: u32 = 0x6d61_7373;
 const SALT_LINE: u32 = 0x6178_6973;
 
 /// The channels of the hashes and the noise.
@@ -686,7 +722,6 @@ const CALDERA_CHANNEL: u32 = 6;
 const COUNT: u32 = 7;
 const CHAIN: u32 = 8;
 const SMALL_COUNT: u32 = 9;
-const BACK_WANDER: u32 = 0;
 const BACK_VALLEY: u32 = 2;
 const BACK_SEGMENT: u32 = 3;
 /// The channels of the noise of the back-arc shape, with 5 as the second
@@ -756,6 +791,9 @@ pub struct Trench {
     /// The bend of the axis, from 0 to 2. At 1, each octave of the line
     /// field moves the axis by up to 5% of its size.
     pub bend: f64,
+    /// The distance from the volcanic front to the near edge of the
+    /// back-arc basin, in kilometers.
+    pub gap_km: f64,
     /// The radius of the world, in kilometers.
     pub world_km: f64,
     /// The seed of the pattern.
@@ -807,6 +845,9 @@ impl TrenchLine {
             bend: spec
                 .bend
                 .clamp(*TRENCH_BEND_RANGE.start(), *TRENCH_BEND_RANGE.end()),
+            gap_km: spec
+                .gap_km
+                .clamp(*TRENCH_GAP_KM_RANGE.start(), *TRENCH_GAP_KM_RANGE.end()),
             world_km: spec.world_km.max(1.0),
             ..spec
         };
@@ -1470,6 +1511,58 @@ impl TrenchPlan {
     }
 
     /// The roughness of the platform of the arc, from -1 to 1.
+    /// The rise of the shared high of the overriding plate in meters, at `y`
+    /// kilometers behind the axis. `wall` is the width of the inner wall in
+    /// kilometers.
+    pub(crate) fn massif_m(&self, u_km: f64, y: f64, amp: f64, wall: f64) -> f64 {
+        if !self.trench.arc {
+            return 0.0;
+        }
+        let start = MASSIF_FROM * wall;
+        let end = if self.trench.back_arc {
+            let far = self.back_axis_km(u_km) + self.back_half_km(u_km);
+            match self.trench.far_side {
+                FarSide::RemnantArc => far + REMNANT_FACE_KM + 0.5 * REMNANT_BACK_KM,
+                FarSide::Continent => far,
+            }
+        } else {
+            self.front_km(u_km) + PLATFORM_BEHIND_KM + MASSIF_PAST_KM
+        };
+        let shape = smoothstep(start, start + MASSIF_RISE_KM, y)
+            * (1.0 - smoothstep(end, end + MASSIF_FALL_KM, y));
+        if shape <= 0.0 {
+            return 0.0;
+        }
+        let seed = self.seed(SALT_MASSIF);
+        let vary = noise1(u_km / MASSIF_VARY_KM, 0, 0, seed).0;
+        amp * shape * (MASSIF_M * (1.0 + MASSIF_VARY * vary) + CRUST_M * self.crust(u_km, y))
+    }
+
+    /// The blocks and the lumps of the shared high, from about -1 to 1.
+    pub(crate) fn crust(&self, u_km: f64, y: f64) -> f64 {
+        let seed = self.seed(SALT_MASSIF);
+        let texel = self.texel_km();
+        let edge = |cell: f64| BLOCK_EDGE.max(0.5 * texel / cell).min(0.5);
+        let (mut sum, mut total) = (0.0, 0.0);
+        for (i, [along, across, weight]) in CRUST_BLOCKS.into_iter().enumerate() {
+            let n = steps2_with(
+                u_km / along,
+                y / across,
+                [edge(along), edge(across)],
+                1 + i as u32,
+                seed,
+            );
+            sum += weight * n;
+            total += weight;
+        }
+        for (i, [along, across, weight]) in CRUST_LUMPS.into_iter().enumerate() {
+            let fade = smoothstep(texel, 1.5 * texel, along);
+            sum += fade * weight * noise2(u_km / along, y / across, 10 + i as u32, seed);
+            total += weight;
+        }
+        sum / total
+    }
+
     fn platform_roughness(&self, u_km: f64, y: f64) -> f64 {
         let seed = self.seed(SALT_ARC_ROUGH);
         let (mut sum, mut total) = (0.0, 0.0);
@@ -1527,7 +1620,6 @@ impl TrenchPlan {
     /// basin in kilometers, at a distance along the line in kilometers.
     pub(crate) fn back_axis_km(&self, u_km: f64) -> f64 {
         let seed = self.seed(SALT_BACK);
-        let wander = noise1(u_km / BACK_WANDER_LENGTH_KM, BACK_WANDER, 0, seed).0;
         // Each segment has its own offset, and two segments join at a jog.
         let offset = |k: f64| {
             BACK_OFFSET_KM * (2.0 * unit(hash(k as i32 as u32, BACK_SEGMENT, 0, seed)) - 1.0)
@@ -1550,11 +1642,17 @@ impl TrenchPlan {
             + (offset(k) - offset(k - 1.0)) * jog(k)
             + (offset(k + 1.0) - offset(k)) * jog(k + 1.0);
         let fine = noise1(u_km / BACK_WANDER_FINE.1, BACK_SHAPE, 5, seed).0;
-        self.front_km(u_km)
-            + BACK_AXIS_KM
-            + BACK_WANDER_KM * wander
-            + BACK_WANDER_FINE.0 * fine
-            + segments
+        // The segments move the axis, and the near edge stays.
+        let half = self.half_on(u_km, 2) + segments + BACK_WANDER_FINE.0 * fine;
+        self.near_edge_km(u_km) + half.max(BACK_HALF_LEAST_KM)
+    }
+
+    /// The near edge of the back-arc basin, in kilometers behind the axis
+    /// of the trench.
+    pub(crate) fn near_edge_km(&self, u_km: f64) -> f64 {
+        let seed = self.seed(SALT_BACK);
+        let vary = noise1(u_km / BACK_GAP_VARY_KM, BACK_SHAPE + 30, 5, seed).0;
+        self.front_km(u_km) + self.trench.gap_km * (1.0 + BACK_GAP_VARY * vary)
     }
 
     /// The faults and the abyssal hills of the back-arc basin, as the Ocean
@@ -1580,7 +1678,7 @@ impl TrenchPlan {
 
     /// Half of the width of the back-arc basin on the side of the arc.
     pub(crate) fn arc_half_km(&self, u_km: f64) -> f64 {
-        self.half_on(u_km, 2)
+        self.back_axis_km(u_km) - self.near_edge_km(u_km)
     }
 
     /// The half of the basin on side 1 or 2 of the axis.
@@ -1776,12 +1874,15 @@ impl TrenchPlan {
         }
         let off = y - self.back_axis_km(u_km);
         let d = off.abs();
-        let half = if off > 0.0 {
-            self.back_half_km(u_km)
-        } else {
-            self.arc_half_km(u_km)
-        } + self.ragged_km(u_km, off);
-        let edge = 1.0 - smoothstep(half - BACK_EDGE_KM, half, d);
+        // The two halves blend across the axis, so a pinched side has no
+        // step there.
+        let side = smoothstep(-BACK_SIDE_BLEND_KM, BACK_SIDE_BLEND_KM, off);
+        let (near, far) = (self.arc_half_km(u_km), self.back_half_km(u_km));
+        let half = near + (far - near) * side + self.ragged_km(u_km, off);
+        // The wall steps down in fault blocks.
+        let t = smoothstep(half - BACK_EDGE_KM, half, d) * BACK_STEPS;
+        let k = t.floor().min(BACK_STEPS - 1.0);
+        let edge = 1.0 - (k + smoothstep(0.6, 1.0, t - k)) / BACK_STEPS;
         let continent = self.trench.far_side == FarSide::Continent;
         let mut out = BackArc {
             weight: amp * edge,
@@ -1909,7 +2010,9 @@ impl TrenchPlan {
         let mut level = old;
         if !land {
             let bent = x + self.toward() * bends.axis * self.trench.world_km;
-            level += self.profile(u_km, bent, self.section(u_km, amp), relief_m) * per_m;
+            let s = self.section(u_km, amp);
+            let massif = self.massif_m(u_km, -x, amp, self.wall_km(u_km, s));
+            level += (self.profile(u_km, bent, s, relief_m) + massif) * per_m;
         }
         let back = self.back_arc(u_km, -x, amp, bends.back);
         let mut rise = self.arc_m(u_km, -x, amp);
@@ -2120,6 +2223,7 @@ mod tests {
             back_arc: false,
             far_side: FarSide::RemnantArc,
             bend: 1.0,
+            gap_km: 60.0,
             world_km: EARTH_KM,
             seed: 11,
             limits: Limits::default(),

@@ -510,6 +510,7 @@ impl Strokes {
             back_arc,
             far_side: FarSide::RemnantArc,
             bend: 1.0,
+            gap_km: 60.0,
             world_km: KM,
             seed: self.seed,
             limits: Limits::default(),

@@ -3206,9 +3206,18 @@ const TRENCH_SMALL_BEHIND_LOW_KM = -25.0;
 const TRENCH_SMALL_BEHIND_HIGH_KM = 55.0;
 const TRENCH_SMALL_LOW_M = 300.0;
 const TRENCH_SMALL_HIGH_M = 1300.0;
-const TRENCH_BACK_AXIS_KM = 150.0;
-const TRENCH_BACK_WANDER_KM = 35.0;
-const TRENCH_BACK_WANDER_LENGTH_KM = 300.0;
+const TRENCH_BACK_GAP_VARY = 0.3;
+const TRENCH_BACK_GAP_VARY_KM = 220.0;
+const TRENCH_MASSIF_M = 1600.0;
+const TRENCH_MASSIF_FROM = 0.6;
+const TRENCH_MASSIF_RISE_KM = 70.0;
+const TRENCH_MASSIF_FALL_KM = 80.0;
+const TRENCH_MASSIF_VARY = 0.3;
+const TRENCH_MASSIF_VARY_KM = 250.0;
+const TRENCH_MASSIF_PAST_KM = 90.0;
+const TRENCH_CRUST_M = 750.0;
+const TRENCH_BACK_STEPS = 3.0;
+const SALT_TRENCH_MASSIF = 0x6d617373u;
 const TRENCH_BACK_WANDER_FINE_KM = 10.0;
 const TRENCH_BACK_WANDER_FINE_LENGTH_KM = 80.0;
 const TRENCH_BACK_SEGMENT_KM = 60.0;
@@ -3219,6 +3228,7 @@ const TRENCH_BACK_HALF_KM = 85.0;
 const TRENCH_BACK_HALF_VARY = vec3<f32>(0.45, 0.2, 0.1);
 const TRENCH_BACK_HALF_VARY_KM = vec3<f32>(350.0, 100.0, 30.0);
 const TRENCH_BACK_HALF_LEAST_KM = 20.0;
+const TRENCH_BACK_SIDE_BLEND_KM = 10.0;
 const TRENCH_BACK_RAGGED_KM = vec2<f32>(12.0, 5.0);
 const TRENCH_BACK_RAGGED_SIZE_KM = vec2<f32>(25.0, 10.0);
 const TRENCH_CAP_RELAX_M = 4000.0;
@@ -3228,7 +3238,7 @@ const TRENCH_BACK_LINE_SLOPE = vec2<f32>(0.1, 0.04);
 const TRENCH_BACK_HOLD_KM = 15.0;
 const TRENCH_BACK_SHAPE = 20u;
 const SALT_TRENCH_BACK_LINE = 0x626b6c66u;
-const TRENCH_BACK_EDGE_KM = 15.0;
+const TRENCH_BACK_EDGE_KM = 36.0;
 const TRENCH_BACK_RATE_MM = 40.0;
 const TRENCH_BACK_DEEPER_M = 800.0;
 const TRENCH_BACK_VALLEY_M = 400.0;
@@ -3891,7 +3901,6 @@ fn trench_jog(k: f32, u_km: f32) -> f32 {
 
 // `TrenchPlan::back_axis_km`.
 fn trench_back_axis(u_km: f32) -> f32 {
-    let wander = noise1(u_km / TRENCH_BACK_WANDER_LENGTH_KM, 0u, 0u, ridge.seed ^ SALT_TRENCH_BACK).x;
     var k = floor(u_km / TRENCH_BACK_SEGMENT_KM);
     if u_km < trench_segment_end(k) {
         k -= 1.0;
@@ -3904,8 +3913,58 @@ fn trench_back_axis(u_km: f32) -> f32 {
     let segments = before + (at - before) * trench_jog(k, u_km) + (after - at) * trench_jog(k + 1.0, u_km);
     let fine = noise1(u_km / TRENCH_BACK_WANDER_FINE_LENGTH_KM, TRENCH_BACK_SHAPE, 5u,
         ridge.seed ^ SALT_TRENCH_BACK).x;
-    return trench_front(u_km) + TRENCH_BACK_AXIS_KM + TRENCH_BACK_WANDER_KM * wander
-        + TRENCH_BACK_WANDER_FINE_KM * fine + segments;
+    let half = trench_half_on(u_km, 2u) + segments + TRENCH_BACK_WANDER_FINE_KM * fine;
+    return trench_near_edge(u_km) + max(half, TRENCH_BACK_HALF_LEAST_KM);
+}
+
+// `TrenchPlan::near_edge_km`. The Gap setting is in `foot`.
+fn trench_near_edge(u_km: f32) -> f32 {
+    let vary = noise1(u_km / TRENCH_BACK_GAP_VARY_KM, TRENCH_BACK_SHAPE + 30u, 5u,
+        ridge.seed ^ SALT_TRENCH_BACK).x;
+    return trench_front(u_km) + ridge.foot * (1.0 + TRENCH_BACK_GAP_VARY * vary);
+}
+
+// `TrenchPlan::crust`: the blocks and the lumps of the shared high.
+fn trench_crust(u_km: f32, y: f32) -> f32 {
+    let seed = ridge.seed ^ SALT_TRENCH_MASSIF;
+    let texel = 2.0 * ridge.half_texel;
+    let along = vec4<f32>(40.0, 16.0, 9.0, 4.0);
+    let across = vec4<f32>(22.0, 9.0, 7.0, 3.0);
+    let weight = vec4<f32>(1.0, 0.5, 0.45, 0.25);
+    var sum = 0.0;
+    for (var i = 0u; i < 2u; i++) {
+        let edge = vec2<f32>(trench_block_edge(along[i]), trench_block_edge(across[i]));
+        sum += weight[i] * trench_steps2_with(u_km / along[i], y / across[i], edge, 1u + i, seed);
+    }
+    for (var i = 2u; i < 4u; i++) {
+        let fade = smooth_between(texel, 1.5 * texel, along[i]);
+        sum += fade * weight[i] * trench_noise2(u_km / along[i], y / across[i], 8u + i, seed);
+    }
+    return sum / (weight.x + weight.y + weight.z + weight.w);
+}
+
+// `TrenchPlan::massif_m`: the rise of the shared high of the overriding
+// plate.
+fn trench_massif(u_km: f32, y: f32, amp: f32, wall: f32) -> f32 {
+    if ridge.crest <= 0.0 {
+        return 0.0;
+    }
+    let start = TRENCH_MASSIF_FROM * wall;
+    var end = trench_front(u_km) + TRENCH_PLATFORM_BEHIND_KM + TRENCH_MASSIF_PAST_KM;
+    if ridge.spread > 0.5 {
+        end = trench_back_axis(u_km) + trench_back_half(u_km);
+        if !trench_continent() {
+            end += TRENCH_REMNANT_FACE_KM + 0.5 * TRENCH_REMNANT_BACK_KM;
+        }
+    }
+    let shape = smooth_between(start, start + TRENCH_MASSIF_RISE_KM, y)
+        * (1.0 - smooth_between(end, end + TRENCH_MASSIF_FALL_KM, y));
+    if shape <= 0.0 {
+        return 0.0;
+    }
+    let vary = noise1(u_km / TRENCH_MASSIF_VARY_KM, 0u, 0u, ridge.seed ^ SALT_TRENCH_MASSIF).x;
+    return amp * shape * (TRENCH_MASSIF_M * (1.0 + TRENCH_MASSIF_VARY * vary)
+        + TRENCH_CRUST_M * trench_crust(u_km, y));
 }
 
 // `TrenchPlan::half_on`: the half of the basin on side 1 or 2 of the axis.
@@ -4130,13 +4189,14 @@ fn trench_back_arc(u_km: f32, y: f32, amp: f32, bend: vec2<f32>) -> TrenchBackAr
     let axis = trench_back_axis(u_km);
     let off = y - axis;
     let d = abs(off);
-    var half = trench_half_on(u_km, 2u);
-    if off > 0.0 {
-        half = trench_back_half(u_km);
-    }
-    half += trench_ragged(u_km, off);
+    let side = smooth_between(-TRENCH_BACK_SIDE_BLEND_KM, TRENCH_BACK_SIDE_BLEND_KM, off);
+    let near = axis - trench_near_edge(u_km);
+    let half = near + (trench_back_half(u_km) - near) * side + trench_ragged(u_km, off);
     let continent = trench_continent();
-    out.weight = amp * (1.0 - smooth_between(half - TRENCH_BACK_EDGE_KM, half, d));
+    // The wall steps down in fault blocks.
+    let t = smooth_between(half - TRENCH_BACK_EDGE_KM, half, d) * TRENCH_BACK_STEPS;
+    let k = min(floor(t), TRENCH_BACK_STEPS - 1.0);
+    out.weight = amp * (1.0 - (k + smooth_between(0.6, 1.0, t - k)) / TRENCH_BACK_STEPS);
     let seed = ridge.seed ^ SALT_TRENCH_FAR;
     let past = d - half;
     if off > 0.0 && continent {
@@ -4207,8 +4267,9 @@ fn trench_back_arc(u_km: f32, y: f32, amp: f32, bend: vec2<f32>) -> TrenchBackAr
     out.rise_m += amp * sqrt(sqrt(far.apron));
     if far.top > 0.0 {
         out.cone_m = amp * far.top * (1.0 + TRENCH_GULLY * trench_gullies(u_km, y));
-        out.cap_m = far.cap;
     }
+    // The cut of a flat top reaches past its cone, over its apron.
+    out.cap_m = far.cap;
     return out;
 }
 
@@ -4261,6 +4322,7 @@ fn trench_level(at: RidgePoint, p: vec3<f32>, old: f32) -> f32 {
             let dent = trench_dent(u_km, max(raw, 0.0), s, relief);
             change = trench_overriding(u_km, dent.x, s) + dent.y;
         }
+        change += trench_massif(u_km, -x, amp, trench_wall(u_km, s));
         level += change * per_m;
     }
     // The move of the hills of the back-arc basin, as `TrenchPlan::bends`.

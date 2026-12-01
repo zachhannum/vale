@@ -3274,10 +3274,17 @@ fn the_trench_mode_is_in_the_terrain_cell_and_has_its_settings() {
     assert!(control(&h, "Brush far side continent").is_none());
     tap(&mut h, "Brush back-arc");
     assert!(h.state().globe.brush.trench_back_arc);
-    // The back-arc shows the far side.
+    // The back-arc shows the far side and the gap.
     assert!(control(&h, "Brush far side remnant arc").is_some());
     tap(&mut h, "Brush far side continent");
     assert_eq!(h.state().globe.brush.trench_far_side, FarSide::Continent);
+    assert_eq!(h.state().globe.brush.trench_gap_km, 60.0);
+    // A typed gap past an end gives the end.
+    for (text, value) in [("0", 10.0), ("900", 150.0), ("80", 80.0)] {
+        type_value(&mut h, "Brush gap", text);
+        let got = h.state().globe.brush.trench_gap_km;
+        assert!((got - value).abs() < 1e-6, "{text}: {got}");
+    }
     check_controls(&h, "the Trench mode");
     screenshot::save(&mut h, "pad-trench");
 }
