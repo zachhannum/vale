@@ -551,18 +551,26 @@ fn new_t(@builtin(global_invocation_id) id: vec3<u32>) {
     t[x] = s;
 }
 
-// The surface pressure from the sum of the mass fluxes, in a compensated pair.
+// The surface pressure from the sum of the mass fluxes, in a compensated
+// pair. The new value goes through memory and a barrier, so that the compiler
+// cannot simplify `inc - (hi + inc - hi)` to 0.
 @compute @workgroup_size(64)
 fn new_ps(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = gid(id);
-    if i >= P.n { return; }
-    var d = 0.0;
-    for (var q = 0u; q < 4u; q++) { d += cA[i].divw[q] * fsum[cA[i].edges[q]]; }
-    let inc = -P.dt * d * P.inv_a + pslo[i];
-    let hi = ps[i];
-    let s = hi + inc;
-    pslo[i] = inc - (s - hi);
-    ps[i] = s;
+    let act = i < P.n;
+    var inc = 0.0;
+    var hi = 0.0;
+    if act {
+        var d = 0.0;
+        for (var q = 0u; q < 4u; q++) { d += cA[i].divw[q] * fsum[cA[i].edges[q]]; }
+        inc = -P.dt * d * P.inv_a + pslo[i];
+        hi = ps[i];
+        ps[i] = hi + inc;
+    }
+    storageBarrier();
+    if act {
+        pslo[i] = inc - (ps[i] - hi);
+    }
 }
 
 // ---------------------------------------------------------------- damping

@@ -147,16 +147,23 @@ fn sum_final(@builtin(local_invocation_id) lid: vec3<u32>) {
 }
 
 // The test of the compensated surface pressure: adds the increment
-// `probe[0]` to the pair of each cell, `P.steps` times.
+// `probe[0]` to the pair of each cell, `P.steps` times, as `new_ps` does.
 @compute @workgroup_size(64)
 fn ps_add_test(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = gid(id);
-    if i >= P.n { return; }
+    let act = i < P.n;
     for (var s = 0u; s < P.steps; s++) {
-        let inc = probe[0] + pslo[i];
-        let hi = ps[i];
-        let sum = hi + inc;
-        pslo[i] = inc - (sum - hi);
-        ps[i] = sum;
+        var inc = 0.0;
+        var hi = 0.0;
+        if act {
+            inc = probe[0] + pslo[i];
+            hi = ps[i];
+            ps[i] = hi + inc;
+        }
+        storageBarrier();
+        if act {
+            pslo[i] = inc - (ps[i] - hi);
+        }
+        storageBarrier();
     }
 }

@@ -358,7 +358,12 @@ impl GpuModes {
         let g = self.groups_of_modes;
         let nl = self.levels.len();
         if nl == 1 {
-            self.dispatch(pass, &self.dense, &self.dense_group, self.dense_n * g);
+            self.dispatch(
+                pass,
+                &self.dense,
+                &self.dense_group,
+                self.dense_n * self.modes,
+            );
             return;
         }
         for _ in 0..cycles {
@@ -375,7 +380,12 @@ impl GpuModes {
                     coarse.n * g,
                 );
             }
-            self.dispatch(pass, &self.dense, &self.dense_group, self.dense_n * g);
+            self.dispatch(
+                pass,
+                &self.dense,
+                &self.dense_group,
+                self.dense_n * self.modes,
+            );
             for l in (0..nl - 1).rev() {
                 let lv = &self.levels[l];
                 let gr = &self.groups[l];
@@ -384,6 +394,66 @@ impl GpuModes {
                 self.dispatch(pass, &self.sweep, &gr.sweep_yx, lv.n * g);
             }
         }
+    }
+
+    /// The seconds of each kind of dispatch of the cycle, from `reps`
+    /// dispatches of it, for the measurement of the kernels.
+    pub fn profile(&self, reps: usize) -> Vec<(String, f64)> {
+        let g = self.groups_of_modes;
+        let nl = self.levels.len();
+        let mut out = Vec::new();
+        let mut time = |label: String,
+                        pipeline: &wgpu::ComputePipeline,
+                        group: &wgpu::BindGroup,
+                        threads: usize| {
+            let run = |n: usize| {
+                let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+                {
+                    let mut pass = enc.begin_compute_pass(&Default::default());
+                    for _ in 0..n {
+                        self.dispatch(&mut pass, pipeline, group, threads);
+                    }
+                }
+                self.gpu.queue.submit([enc.finish()]);
+                let _ = self.gpu.read_f32(&self.levels[0].y, 1);
+            };
+            run(4);
+            let t0 = std::time::Instant::now();
+            run(reps);
+            out.push((label, t0.elapsed().as_secs_f64() / reps as f64));
+        };
+        for l in 0..nl {
+            let lv = &self.levels[l];
+            let gr = &self.groups[l];
+            if l + 1 < nl {
+                time(
+                    format!("sweep {}", lv.n),
+                    &self.sweep,
+                    &gr.sweep_xy,
+                    lv.n * g,
+                );
+                time(
+                    format!("restrict {}", lv.n),
+                    &self.restrict,
+                    gr.restrict.as_ref().unwrap(),
+                    self.levels[l + 1].n * g,
+                );
+                time(
+                    format!("prolong {}", lv.n),
+                    &self.prolong,
+                    gr.prolong.as_ref().unwrap(),
+                    lv.n * g,
+                );
+            } else {
+                time(
+                    format!("dense {}", lv.n),
+                    &self.dense,
+                    &self.dense_group,
+                    self.dense_n * self.modes,
+                );
+            }
+        }
+        out
     }
 
     /// The number of dispatches of `cycles` V-cycles.

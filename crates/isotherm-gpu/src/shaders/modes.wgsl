@@ -96,20 +96,15 @@ fn prolong_add(@builtin(global_invocation_id) id: vec3<u32>) {
 @compute @workgroup_size(64)
 fn coarse_dense(@builtin(global_invocation_id) id: vec3<u32>) {
     let x = gid(id);
-    if x >= lv.n * lv.g { return; }
+    if x >= lv.n * lv.nm { return; }
     let i = x % lv.n;
-    let gr = x / lv.n;
-    var r = vec4<f32>(0.0);
-    for (var c = 0u; c < 4u; c++) {
-        let m = gr * 4u + c;
-        if m < lv.nm {
-            let base = (md.trap * lv.nm + m) * lv.n * lv.n;
-            var s = 0.0;
-            for (var j = 0u; j < lv.n; j++) {
-                s += dinv[base + j * lv.n + i] * b[j * lv.g + gr][c];
-            }
-            r[c] = s;
-        }
+    let m = x / lv.n;
+    let gr = m / 4u;
+    let c = m % 4u;
+    let base = (md.trap * lv.nm + m) * lv.n * lv.n;
+    var s = 0.0;
+    for (var j = 0u; j < lv.n; j++) {
+        s += dinv[base + j * lv.n + i] * b[j * lv.g + gr][c];
     }
-    xb[i * lv.g + gr] = r;
+    xb[i * lv.g + gr][c] = s;
 }

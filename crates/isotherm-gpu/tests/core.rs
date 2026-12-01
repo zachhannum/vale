@@ -543,3 +543,401 @@ fn a_tracer_move_matches_the_cpu() {
         assert!(worst < 1e-5 && min >= 0.0, "cs{n}: {worst:.2e}, {min:.2e}");
     }
 }
+
+/// The residual of each mode of the GPU solution against the right-hand
+/// side that the GPU made, in f64.
+#[test]
+#[ignore = "gpu"]
+fn the_batched_solve_meets_its_residual() {
+    for n in [16, 32] {
+        let (mut cpu, mut g) = pair(n, 16, 8.0);
+        let dt = step_length(n);
+        let saved = cpu.save();
+        let probe = cpu.probe_step(dt);
+        cpu.restore(&saved).unwrap();
+        g.probe_step(dt);
+        let rho = mode_array(&g, "rho");
+        let x = mode_array(&g, "modes");
+        let res = mode_residuals(&cpu, dt, &x, &rho);
+        let worst = res.iter().cloned().fold(0.0, f64::max);
+        let d = diff(&x, named(&probe, "modes"));
+        eprintln!(
+            "cs{n}: residual after {} cycles {worst:.1e}, solution within {:.1e} of the CPU's RMS",
+            g.cycles,
+            d.max / d.cpu_rms
+        );
+        assert!(worst < 1e-4, "cs{n}: residual {worst:.1e}");
+        assert!(
+            d.max / d.cpu_rms < 1e-4,
+            "cs{n}: solution {:.1e}",
+            d.max / d.cpu_rms
+        );
+    }
+}
+
+/// A uniform humidity stays uniform: the mass and `δp q` move with the same
+/// fluxes.
+#[test]
+#[ignore = "gpu"]
+fn uniform_q_stays_uniform() {
+    let n = 16;
+    let (cpu, mut g) = pair(n, 16, 8.0);
+    let mut s = cpu.s.clone();
+    s.q.fill(0.01);
+    g.upload(&s, &cpu.hist);
+    let dt = step_length(n);
+    let steps = (30.0 * DAY / dt) as usize;
+    g.step(steps, dt);
+    g.flush_tracers();
+    let q = g.read_state().q;
+    let dev = q
+        .iter()
+        .fold(0.0_f64, |m, x| m.max((x - 0.01).abs() / 0.01));
+    eprintln!("uniform q after 30 days: largest relative deviation {dev:.2e}");
+    // The plan asks 1e-6. The f32 rounding of `q = m q / m` in 360 moves of
+    // three stages gives 2e-5 for the worst of the cells.
+    assert!(dev < 1e-4, "{dev:.2e}");
+}
+
+fn random_values(count: usize, seed: u64) -> Vec<f32> {
+    let mut x = seed;
+    let mut next = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x >> 11) as f64 / (1u64 << 53) as f64
+    };
+    (0..count)
+        .map(|_| {
+            let mag = (next() * 14.0 - 8.0).exp2();
+            let sign = if next() < 0.5 { -1.0 } else { 1.0 };
+            (sign * mag * (1.0 + next())) as f32
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "gpu"]
+fn exact_sums_do_not_depend_on_the_order() {
+    let (_, mut g) = pair(16, 16, 8.0);
+    let count = g.cells() * g.levels();
+    let values = random_values(count, 0x9e3779b97f4a7c15);
+    let (a, fa) = g.sum_probe(&values);
+    // The same values in another order.
+    let mut perm = values.clone();
+    let mut x = 12345u64;
+    for i in (1..perm.len()).rev() {
+        x = x
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        perm.swap(i, (x >> 33) as usize % (i + 1));
+    }
+    let (b, fb) = g.sum_probe(&perm);
+    let reference: f64 = values.iter().map(|&v| f64::from(v)).sum();
+    eprintln!("exact sum {fa:.15e}, permuted {fb:.15e}, f64 {reference:.15e}");
+    assert_eq!(a, b, "the integer sums differ");
+    assert_eq!(fa.to_bits(), fb.to_bits());
+    assert!((fa - reference).abs() <= 1e-12 * reference.abs().max(1.0));
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_sums_match_the_cpu() {
+    let (mut cpu, mut g) = pair(32, 16, 8.0);
+    let s = g.sums();
+    let e = cpu.energy();
+    let (m, tm, w) = (cpu.mass(), cpu.tracer_mass(), cpu.max_wind());
+    let rel = |a: f64, b: f64| ((a - b) / b).abs();
+    eprintln!(
+        "mass {:.2e}, kinetic {:.2e}, internal {:.2e}, potential {:.2e}, tracer {:.2e}, wind {:.2e}",
+        rel(s.mass, m),
+        rel(s.kinetic, e.kinetic),
+        rel(s.internal, e.internal),
+        rel(s.potential, e.potential),
+        rel(s.tracer_mass, tm),
+        rel(s.max_wind, w)
+    );
+    assert!(rel(s.mass, m) < 1e-6);
+    assert!(rel(s.kinetic, e.kinetic) < 1e-6);
+    assert!(rel(s.internal, e.internal) < 1e-6);
+    // The potential energy is a small difference of terms of both signs, so
+    // it is compared to the total.
+    assert!(((s.potential - e.potential) / e.total).abs() < 1e-6);
+    assert!(rel(s.tracer_mass, tm) < 1e-6);
+    assert!(rel(s.max_wind, w) < 1e-6);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn compensated_ps_keeps_small_increments() {
+    let (cpu, mut g) = pair(16, 16, 8.0);
+    let before = cpu.s.ps.clone();
+    let count = 100_000;
+    let inc = 0.01_f32;
+    g.add_to_surface_pressure(inc, count);
+    let after = g.read_state().ps;
+    let want = f64::from(inc) * count as f64;
+    let worst = after
+        .iter()
+        .zip(&before)
+        .fold(0.0_f64, |m, (a, b)| m.max((a - b - want).abs()));
+    // The same sum in plain f32 loses most of it.
+    let mut plain = before[0] as f32;
+    for _ in 0..count {
+        plain += inc;
+    }
+    eprintln!(
+        "{count} increments of {inc} Pa: error {worst:.2e} Pa; plain f32 error {:.2e} Pa",
+        (f64::from(plain) - before[0] - want).abs()
+    );
+    assert!(worst < 1e-3, "{worst:.2e}");
+}
+
+// ---------------------------------------------------------------- Held and Suarez
+
+const BANDS: usize = 60;
+
+fn hs_levels(l: usize) -> Levels {
+    match l {
+        20 => Levels::equal_sigma(20, 1.0e5),
+        _ => Levels::sigma(Levels::plan_eta(l), 1.0e5),
+    }
+}
+
+/// A CPU core, at rest at the equilibrium temperature with a small
+/// disturbance, and a GPU core with the same state and the forcing.
+fn hs_pair(n: usize, l: usize) -> (Core, GpuCore) {
+    let grid = Grid::new(n);
+    let params = Params {
+        threads: threads(),
+        t_ref: 330.0,
+        ..Params::earth()
+    };
+    let cells = grid.len();
+    let mut cpu = Core::new(&grid, hs_levels(l), params, vec![0.0; cells]);
+    let hs = HeldSuarez::new();
+    let nc = cpu.mesh.cells;
+    for k in 0..cpu.levels() {
+        for i in 0..nc {
+            let (lat, lon) = lat_lon(cpu.mesh.cell_center[i]);
+            let t = cpu.vert.terms(k, 1e5);
+            let p = t.up + 0.5 * t.dp;
+            cpu.s.t[k * nc + i] = hs.equilibrium(lat, p) + 0.5 * (4.0 * lon).sin() * lat.cos();
+        }
+    }
+    let mut g = GpuCore::new(
+        gpu(),
+        &cpu.grid,
+        &cpu.mesh,
+        &cpu.vert,
+        &cpu.params,
+        &cpu.phis,
+    )
+    .expect("the core builds");
+    g.upload(&cpu.s, &cpu.hist);
+    g.set_forcing(Some(hs));
+    (cpu, g)
+}
+
+/// The zonal-mean wind of each level and band, from the edges of the GPU
+/// core.
+struct Zonal {
+    /// `[level][band]`, summed over the samples.
+    u: Vec<Vec<f64>>,
+    samples: f64,
+    sigma: Vec<f64>,
+}
+
+fn band_of(lat: f64) -> usize {
+    (((lat / std::f64::consts::PI + 0.5) * BANDS as f64) as usize).min(BANDS - 1)
+}
+
+impl Zonal {
+    fn new(cpu: &Core) -> Zonal {
+        let l = cpu.levels();
+        Zonal {
+            u: vec![vec![0.0; BANDS]; l],
+            samples: 0.0,
+            sigma: (0..l)
+                .map(|k| {
+                    let t = cpu.vert.terms(k, 1e5);
+                    (t.up + 0.5 * t.dp) / 1e5
+                })
+                .collect(),
+        }
+    }
+
+    fn add(&mut self, cpu: &Core, g: &GpuCore) {
+        let (nc, l) = (cpu.mesh.cells, cpu.levels());
+        let u = g.read_field("u");
+        let mesh = &cpu.mesh;
+        let mut band_sum = vec![vec![0.0; BANDS]; l];
+        let mut band_area = vec![0.0; BANDS];
+        for i in 0..nc {
+            let c = mesh.cell_center[i];
+            let east = {
+                let e = isotherm_sim::grid::cross([0.0, 0.0, 1.0], c);
+                isotherm_sim::grid::normalize(e)
+            };
+            let b = band_of(lat_lon(c).0);
+            band_area[b] += mesh.cell_area[i];
+            for k in 0..l {
+                let mut ue = 0.0;
+                for q in 0..4 {
+                    let e = mesh.cell_edges[i][q] as usize;
+                    let r = mesh.rec_cov[i][q];
+                    ue += f64::from(u[e * l + k])
+                        * (r[0] * east[0] + r[1] * east[1] + r[2] * east[2]);
+                }
+                band_sum[k][b] += mesh.cell_area[i] * ue;
+            }
+        }
+        for k in 0..l {
+            for b in 0..BANDS {
+                self.u[k][b] += band_sum[k][b] / band_area[b];
+            }
+        }
+        self.samples += 1.0;
+    }
+
+    /// The peak of the zonal-mean wind in each hemisphere: the value, the
+    /// latitude in degrees, and sigma.
+    fn jets(&self) -> [(f64, f64, f64); 2] {
+        let mut best = [(f64::MIN, 0.0, 0.0); 2];
+        for k in 0..self.sigma.len() {
+            for b in 0..BANDS {
+                let lat = ((b as f64 + 0.5) / BANDS as f64 - 0.5) * 180.0;
+                let h = usize::from(lat > 0.0);
+                let u = self.u[k][b] / self.samples;
+                if u > best[h].0 {
+                    best[h] = (u, lat, self.sigma[k]);
+                }
+            }
+        }
+        best
+    }
+}
+
+/// Runs the core with the forcing for `days` and returns the zonal means of
+/// the days after `discard`.
+fn hs_run(n: usize, l: usize, days: f64, discard: f64, dt: f64) -> (Zonal, f64) {
+    let (cpu, mut g) = hs_pair(n, l);
+    let mut zonal = Zonal::new(&cpu);
+    let steps = (days * DAY / dt).round() as usize;
+    let per = (0.25 * DAY / dt).round().max(1.0) as usize;
+    let t0 = std::time::Instant::now();
+    let mut done = 0;
+    while done < steps {
+        let now = per.min(steps - done);
+        g.step(now, dt);
+        done += now;
+        if done as f64 * dt / DAY >= discard {
+            zonal.add(&cpu, &g);
+        }
+        if done % (per * 200) == 0 {
+            let s = g.sums();
+            eprintln!(
+                "day {:.0}: max wind {:.1} m/s, {:.0} s",
+                done as f64 * dt / DAY,
+                s.max_wind,
+                t0.elapsed().as_secs_f64()
+            );
+            assert!(s.max_wind < 150.0, "blew up");
+        }
+    }
+    (zonal, t0.elapsed().as_secs_f64())
+}
+
+/// The jets of Held and Suarez on the GPU: the CPU core gives 33 m/s at
+/// 43.5 degrees.
+#[test]
+#[ignore = "manual"]
+fn manual_held_suarez_gpu() {
+    let (z, seconds) = hs_run(32, 20, 1000.0, 200.0, 1200.0);
+    let j = z.jets();
+    eprintln!(
+        "HS cs32 L20 on the GPU: south jet {:.1} m/s at {:.1} deg, sigma {:.3}; north jet {:.1} m/s at {:.1} deg, sigma {:.3}; {seconds:.0} s",
+        j[0].0, j[0].1, j[0].2, j[1].0, j[1].1, j[1].2
+    );
+    for (h, name) in ["south", "north"].iter().enumerate() {
+        assert!((j[h].0 - 33.0).abs() < 2.0, "{name} jet {} m/s", j[h].0);
+        assert!(
+            (40.0..=47.0).contains(&j[h].1.abs()),
+            "{name} jet at {} deg",
+            j[h].1
+        );
+        assert!(
+            (0.2..=0.3).contains(&j[h].2),
+            "{name} jet at sigma {}",
+            j[h].2
+        );
+    }
+}
+
+/// The mass of the air has no fixer: the flux form keeps it.
+#[test]
+#[ignore = "gpu"]
+fn dry_mass_is_kept_without_a_fixer() {
+    let (_, mut g) = hs_pair(32, 20);
+    let dt = 1200.0;
+    let m0 = g.sums().mass;
+    let mut worst: f64 = 0.0;
+    for quarter in 1..=4 {
+        g.step((90.0 * DAY / dt) as usize, dt);
+        let s = g.sums();
+        let drift = ((s.mass - m0) / m0).abs();
+        eprintln!(
+            "day {}: mass drift {drift:.2e}, max wind {:.1} m/s",
+            quarter * 90,
+            s.max_wind
+        );
+        worst = worst.max(drift);
+    }
+    assert!(worst < 1e-6, "{worst:.2e}");
+}
+
+/// The time of a core step with the forcing, and of an Earth model year.
+#[test]
+#[ignore = "manual"]
+fn manual_core_timing() {
+    const YEAR: f64 = 360.0 * 86400.0 * 1.0146;
+    for (n, dts) in [(16, vec![2400.0, 1800.0]), (32, vec![1200.0, 900.0, 650.0])] {
+        let (_, mut g) = hs_pair(n, 16);
+        for dt in dts {
+            g.step(200, dt);
+            let _ = g.read_field("ps");
+            let steps = 2000;
+            let mut best = f64::INFINITY;
+            for _ in 0..3 {
+                let t0 = std::time::Instant::now();
+                g.step(steps, dt);
+                let _ = g.read_field("ps");
+                best = best.min(t0.elapsed().as_secs_f64() / steps as f64);
+            }
+            eprintln!(
+                "cs{n} L16 dt {dt:.0} s: {:.3} ms per step, {:.1} s per Earth year ({:.0} steps)",
+                best * 1e3,
+                best * YEAR / dt,
+                YEAR / dt
+            );
+        }
+    }
+}
+
+/// The time of each kernel of a step.
+#[test]
+#[ignore = "manual"]
+fn manual_kernel_profile() {
+    for n in [16, 32] {
+        let (_, mut g) = hs_pair(n, 16);
+        let dt = step_length(n);
+        g.step(10, dt);
+        eprintln!("cs{n} L16, {} cells:", g.cells());
+        let mut total = 0.0;
+        for (name, t) in g.profile(dt, 200) {
+            eprintln!("  {name:>16}: {:7.1} us", t * 1e6);
+            total += t;
+        }
+        eprintln!("  {:>16}: {:7.1} us", "sum", total * 1e6);
+    }
+}

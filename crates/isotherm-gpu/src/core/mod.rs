@@ -33,6 +33,10 @@ use modes::GpuModes;
 /// The most levels of a core on the GPU: a column is a workgroup of 32.
 pub const MAX_LEVELS: usize = 32;
 
+/// The steps in a command buffer: the GPU runs one while the CPU encodes the
+/// next.
+const STEPS_PER_SUBMIT: usize = 4;
+
 /// The fractional bits of the exact sums.
 pub const FRAC_BITS: u32 = 56;
 
@@ -45,6 +49,64 @@ const SUMS: &str = include_str!("../shaders/core_sums.wgsl");
 pub fn core_wgsl() -> String {
     format!("{}\n{COMMON}\n{DYN}\n{TRACER}\n{SUMS}", declarations())
 }
+
+/// The set of threads of a kernel.
+#[derive(Clone, Copy)]
+enum Dom {
+    /// One thread for each cell and level.
+    Cl,
+    /// One for each edge and level.
+    El,
+    /// One for each vertex and level.
+    Vl,
+    /// A workgroup of 32 for each cell.
+    Col,
+    E,
+    C,
+    /// One for each cell and group of 4 modes.
+    Cg,
+}
+
+use Dom::*;
+
+const TENDENCY: &[(&str, Dom)] = &[
+    ("vbase_cells", Cl),
+    ("vcorr1", Cl),
+    ("vcorr2", Cl),
+    ("edge_diag", El),
+    ("vert_diag", Vl),
+    ("cell_div", Cl),
+    ("columns", Col),
+    ("tend_u", El),
+    ("tend_t", Cl),
+    ("lin_g", Cl),
+    ("lin_div", Cl),
+    ("slow_edges", El),
+    ("slow_cells", Cl),
+];
+
+const PREDICTOR: &[(&str, Dom)] = &[
+    ("star_u", El),
+    ("star_f", El),
+    ("star_cells", Cl),
+    ("fsum_star", E),
+    ("star_ps", C),
+    ("star_g", Cl),
+    ("cov_star", Cl),
+    ("div_star", Cl),
+    ("star_rhs", Cg),
+];
+
+const UPDATE: &[(&str, Dom)] = &[
+    ("back_g", Cl),
+    ("new_u", El),
+    ("cov_new", Cl),
+    ("div_new", Cl),
+    ("new_feff", El),
+    ("new_t", Cl),
+    ("fsum_new", E),
+    ("new_ps", C),
+];
 
 /// A kernel: its pipeline, the roles that it binds, and its bind groups for
 /// the variants that it has.
@@ -606,52 +668,95 @@ impl GpuCore {
         pass.dispatch_workgroups(x as u32, groups.div_ceil(x) as u32, 1);
     }
 
+    /// The number of threads of a kernel of a domain.
+    fn threads(&self, dom: Dom) -> usize {
+        match dom {
+            Dom::Cl => self.cells * self.l,
+            Dom::El => self.edges * self.l,
+            Dom::Vl => self.verts * self.l,
+            Dom::Col => self.cells * 32,
+            Dom::E => self.edges,
+            Dom::C => self.cells,
+            Dom::Cg => self.cells * self.g,
+        }
+    }
+
+    fn encode_list(&self, pass: &mut wgpu::ComputePass, v: Variant, list: &[(&str, Dom)]) {
+        for (name, dom) in list {
+            self.go(pass, name, v, self.threads(*dom));
+        }
+    }
+
     /// Encodes one step of the dynamics, from the state to the new state.
     fn encode_dynamics(&self, pass: &mut wgpu::ComputePass, v: Variant) {
-        let (nc, ne, nv) = (
-            self.cells * self.l,
-            self.edges * self.l,
-            self.verts * self.l,
-        );
-        let col = self.cells * 32;
-        let go = |pass: &mut wgpu::ComputePass, name: &str, threads: usize| {
-            self.go(pass, name, v, threads)
-        };
-        go(pass, "terms_cells", nc);
+        self.go(pass, "terms_cells", v, self.threads(Dom::Cl));
         if self.tr_count == 0 {
-            go(pass, "tr_mass_copy", nc);
+            self.go(pass, "tr_mass_copy", v, self.threads(Dom::Cl));
         }
-        go(pass, "vbase_cells", nc);
-        go(pass, "vcorr1", nc);
-        go(pass, "vcorr2", nc);
-        go(pass, "edge_diag", ne);
-        go(pass, "vert_diag", nv);
-        go(pass, "cell_div", nc);
-        go(pass, "columns", col);
-        go(pass, "tend_u", ne);
-        go(pass, "tend_t", nc);
-        go(pass, "lin_g", nc);
-        go(pass, "lin_div", nc);
-        go(pass, "slow_edges", ne);
-        go(pass, "slow_cells", nc);
-        go(pass, "star_u", ne);
-        go(pass, "star_f", ne);
-        go(pass, "star_cells", nc);
-        go(pass, "fsum_star", self.edges);
-        go(pass, "star_ps", self.cells);
-        go(pass, "star_g", nc);
-        go(pass, "cov_star", nc);
-        go(pass, "div_star", nc);
-        go(pass, "star_rhs", self.cells * self.g);
-        self.modes.encode(pass, self.cycles);
-        go(pass, "back_g", nc);
-        go(pass, "new_u", ne);
-        go(pass, "cov_new", nc);
-        go(pass, "div_new", nc);
-        go(pass, "new_feff", ne);
-        go(pass, "new_t", nc);
-        go(pass, "fsum_new", self.edges);
-        go(pass, "new_ps", self.cells);
+        self.encode_list(pass, v, TENDENCY);
+        self.encode_list(pass, v, PREDICTOR);
+        // The first steps of a history start from modes at rest.
+        let cycles = if self.hist_steps < 3 {
+            self.cycles + 3
+        } else {
+            self.cycles
+        };
+        self.modes.encode(pass, cycles);
+        self.encode_list(pass, v, UPDATE);
+    }
+
+    /// The seconds that each kernel of a step takes, from `reps` dispatches
+    /// of it one after the other. For the measurement of the kernels.
+    pub fn profile(&mut self, dt: f64, reps: usize) -> Vec<(String, f64)> {
+        if (dt - self.dt).abs() > 1e-9 * dt {
+            self.prepare_dt(dt);
+        }
+        self.write_params(2);
+        let v = Variant {
+            par: 0,
+            stage: 0,
+            sub: 0,
+        };
+        let mut out = Vec::new();
+        let all: Vec<(&str, Dom)> =
+            [&[("terms_cells", Dom::Cl)][..], TENDENCY, PREDICTOR, UPDATE].concat();
+        for (name, dom) in all {
+            let run = |this: &Self, n: usize| {
+                let mut enc = this.gpu.device.create_command_encoder(&Default::default());
+                {
+                    let mut pass = enc.begin_compute_pass(&Default::default());
+                    for _ in 0..n {
+                        this.go(&mut pass, name, v, this.threads(dom));
+                    }
+                }
+                this.gpu.queue.submit([enc.finish()]);
+                let _ = this.gpu.read_f32(&this.bufs["ps"], 1);
+            };
+            run(self, 4);
+            let t0 = std::time::Instant::now();
+            run(self, reps);
+            out.push((name.to_string(), t0.elapsed().as_secs_f64() / reps as f64));
+        }
+        let run_modes = |this: &Self, n: usize| {
+            let mut enc = this.gpu.device.create_command_encoder(&Default::default());
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                for _ in 0..n {
+                    this.modes.encode(&mut pass, this.cycles);
+                }
+            }
+            this.gpu.queue.submit([enc.finish()]);
+            let _ = this.gpu.read_f32(&this.bufs["ps"], 1);
+        };
+        run_modes(self, 2);
+        let t0 = std::time::Instant::now();
+        run_modes(self, reps / 4);
+        out.push((
+            format!("modes, {} cycles", self.cycles),
+            t0.elapsed().as_secs_f64() / (reps / 4) as f64,
+        ));
+        out.extend(self.modes.profile(reps));
+        out
     }
 
     /// Encodes the move of the tracers with the sum of the fluxes.
@@ -747,6 +852,7 @@ impl GpuCore {
                 .begin_compute_pass(&Default::default())
                 .forget_lifetime(),
         );
+        let mut encoded = 0;
         for _ in 0..steps {
             let class = self.hist_steps.min(2);
             if self.written_class != Some(class) {
@@ -780,6 +886,18 @@ impl GpuCore {
             }
             self.counter += 1;
             self.hist_steps += 1;
+            encoded += 1;
+            if encoded % STEPS_PER_SUBMIT == 0 {
+                drop(pass.take());
+                self.gpu.queue.submit([enc.take().unwrap().finish()]);
+                enc = Some(self.gpu.device.create_command_encoder(&Default::default()));
+                pass = Some(
+                    enc.as_mut()
+                        .unwrap()
+                        .begin_compute_pass(&Default::default())
+                        .forget_lifetime(),
+                );
+            }
         }
         drop(pass.take());
         self.gpu.queue.submit([enc.take().unwrap().finish()]);
