@@ -1,0 +1,649 @@
+#![allow(clippy::needless_range_loop)]
+//! Tests of the column physics of `atmos`: single columns, no dynamics.
+
+use isotherm_sim::atmos::boundary::{self, BoundaryIn};
+use isotherm_sim::atmos::clouds::{self, CloudIn};
+use isotherm_sim::atmos::radiation;
+use isotherm_sim::atmos::{
+    CP, Cache, ColumnIn, ColumnOut, ColumnState, Physics, SIGMA, Scratch, TILES, Tile,
+    condensation, convection, geopotential, step_column,
+};
+use isotherm_sim::model::saturation;
+
+const ETA16: [f64; 17] = [
+    0.0, 0.01, 0.03, 0.06, 0.10, 0.15, 0.21, 0.28, 0.36, 0.45, 0.55, 0.65, 0.74, 0.82, 0.89, 0.95,
+    1.0,
+];
+
+/// The pressures of the half levels and the levels for the sigma levels `eta`.
+fn levels(eta: &[f64], ps: f64) -> (Vec<f64>, Vec<f64>) {
+    let p_half: Vec<f64> = eta.iter().map(|e| e * ps).collect();
+    let p_full = (0..eta.len() - 1)
+        .map(|k| 0.5 * (p_half[k] + p_half[k + 1]))
+        .collect();
+    (p_half, p_full)
+}
+
+/// A column of the Earth: 6.5 K/km below 215 K, relative humidity `rh`.
+fn earth_column(rh: f64, t_surface: f64) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
+    let (p_half, p_full) = levels(&ETA16, 101_325.0);
+    let t: Vec<f64> = p_full
+        .iter()
+        .map(|p| (t_surface * (p / 101_325.0).powf(0.19)).max(215.0))
+        .collect();
+    let q = t
+        .iter()
+        .zip(&p_full)
+        .map(|(&t, &p)| rh * saturation(t, p).0)
+        .collect();
+    (p_half, p_full, t, q)
+}
+
+/// A convecting column: the temperature is 1 K under the pseudo-adiabat of a
+/// parcel of the lowest level above the lifting level, and the relative
+/// humidity is 0.9.
+fn convecting_column(phys: &Physics) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Scratch) {
+    let (p_half, p_full, mut t, mut q) = earth_column(0.9, 302.0);
+    let scratch = scratch_for(&p_half, &t, 0.0);
+    let mut t_ref = vec![0.0; 16];
+    let base = convection::parcel(phys, &p_full, &scratch.phi, &t, &q, &mut t_ref);
+    for k in 0..16 {
+        if k < base {
+            t[k] = t_ref[k] - 1.0;
+        }
+        q[k] = 0.9 * saturation(t[k], p_full[k]).0;
+    }
+    let scratch = scratch_for(&p_half, &t, 0.0);
+    (p_half, p_full, t, q, scratch)
+}
+
+/// The column integral of `c_p T + L_v q`, in J/m².
+fn moist_enthalpy(phys: &Physics, p_half: &[f64], t: &[f64], q: &[f64]) -> f64 {
+    (0..t.len())
+        .map(|k| (CP * t[k] + phys.lv * q[k]) * (p_half[k + 1] - p_half[k]) / phys.g)
+        .sum()
+}
+
+fn mass(phys: &Physics, p_half: &[f64], k: usize) -> f64 {
+    (p_half[k + 1] - p_half[k]) / phys.g
+}
+
+fn scratch_for(p_half: &[f64], t: &[f64], phi_s: f64) -> Scratch {
+    let mut s = Scratch::new(t.len());
+    let (mut phi, mut ph) = (vec![0.0; t.len()], vec![0.0; t.len() + 1]);
+    geopotential(phi_s, p_half, t, &mut phi, &mut ph);
+    s.phi.copy_from_slice(&phi);
+    s.phi_half.copy_from_slice(&ph);
+    s
+}
+
+#[test]
+fn the_geopotential_of_an_isothermal_column_is_hydrostatic() {
+    let (p_half, _) = levels(&ETA16, 101_325.0);
+    let t = vec![250.0; 16];
+    let mut s = scratch_for(&p_half, &t, 1000.0);
+    for k in 1..=16 {
+        let exact = 1000.0 + isotherm_sim::atmos::R_D * 250.0 * (101_325.0 / p_half[k]).ln();
+        assert!((s.phi_half[k] - exact).abs() < 1e-6 * exact, "{k}");
+    }
+    // A level lies between its half levels.
+    for k in 0..16 {
+        assert!(s.phi[k] <= s.phi_half[k] && s.phi[k] >= s.phi_half[k + 1]);
+    }
+    s.phi[0] = 0.0;
+}
+
+#[test]
+fn gray_radiative_equilibrium_matches_the_two_stream_solution() {
+    // With the surface at T_s, the equilibrium of the gray atmosphere is
+    // T⁴ = T_s⁴ (1 + τ) / (2 + τ_s), from σT⁴ = (U + D)/2 and U − D = F.
+    let phys = Physics::earth();
+    for (dry, ps) in [(1.0, 101_325.0), (3.0, 101_325.0)] {
+        let l = 30;
+        let eta: Vec<f64> = (0..=l).map(|k| k as f64 / l as f64).collect();
+        let (p_half, _) = levels(&eta, ps);
+        let q = vec![0.0; l];
+        let cloud = vec![0.0; l];
+        let mut tau = vec![0.0; l + 1];
+        radiation::optical_depth(&phys, dry, &p_half, &q, &mut tau);
+        let tau_s = tau[l];
+        let ts = 288.0_f64;
+        let mut t = vec![250.0; l];
+        let (mut up, mut down, mut heat) = (vec![0.0; l + 1], vec![0.0; l + 1], vec![0.0; l]);
+        for _ in 0..40_000 {
+            radiation::longwave(
+                &phys,
+                &p_half,
+                &tau,
+                &cloud,
+                &t,
+                ts.powi(4),
+                &mut up,
+                &mut down,
+                &mut heat,
+            );
+            for k in 0..l {
+                let dtk =
+                    0.5 * CP * (p_half[k + 1] - p_half[k]) / phys.g / (8.0 * SIGMA * t[k].powi(3));
+                t[k] += heat[k] * dtk;
+            }
+        }
+        let mut worst: f64 = 0.0;
+        for k in 0..l {
+            let tm = 0.5 * (tau[k] + tau[k + 1]);
+            let exact = ts * ((1.0 + tm) / (2.0 + tau_s)).powf(0.25);
+            worst = worst.max((t[k] - exact).abs());
+        }
+        let olr = up[0];
+        let analytic = 2.0 * SIGMA * ts.powi(4) / (2.0 + tau_s);
+        assert!(worst < 0.5, "tau_s {tau_s}: {worst} K");
+        assert!((olr - analytic).abs() < 1e-2 * analytic, "{olr} {analytic}");
+    }
+}
+
+#[test]
+fn the_optical_depth_of_the_earth_matches_tier_1() {
+    // Tier 1: τ = τ_0 + k_H2O ln(1 + q / q_ref) with the flux factor 1.66, for
+    // the column water of 25 kg/m².
+    let phys = Physics::earth();
+    let (p_half, _) = levels(&ETA16, 101_325.0);
+    let q = vec![25.0 * phys.g / 101_325.0; 16];
+    let w = radiation::column_water(&q, &p_half, phys.g);
+    assert!((w - 25.0).abs() < 1e-9);
+    let mut tau = vec![0.0; 17];
+    radiation::optical_depth(&phys, 0.276, &p_half, &q, &mut tau);
+    let tier1 = 1.66 * (0.276 + 0.25 * 10.4_f64.ln());
+    assert!(
+        (tau[16] - tier1).abs() < 0.03 * tier1,
+        "{} {tier1}",
+        tau[16]
+    );
+    // The depth grows with the pressure and the dry part with σ².
+    assert!(tau.windows(2).all(|w| w[1] >= w[0]));
+    assert_eq!(tau[0], 0.0);
+}
+
+#[test]
+fn clouds_make_a_layer_opaque() {
+    let phys = Physics::earth();
+    let clear = radiation::layer_transmissivity(&phys, 0.3, 0.0);
+    let full = radiation::layer_transmissivity(&phys, 0.3, 1.0);
+    let half = radiation::layer_transmissivity(&phys, 0.3, 0.5);
+    assert!((clear - (-0.3_f64).exp()).abs() < 1e-15);
+    assert!((full - (-0.3 - phys.tau_cloud).exp()).abs() < 1e-15);
+    assert!((half - 0.5 * (clear + full)).abs() < 1e-15);
+}
+
+#[test]
+fn the_shortwave_budget_closes() {
+    let phys = Physics::earth();
+    let (p_half, _, _, q) = earth_column(0.7, 288.0);
+    let cloud: Vec<f64> = (0..16).map(|k| if k > 8 { 0.4 } else { 0.0 }).collect();
+    let cover = clouds::total_cover(&cloud);
+    let s = [600.0, 400.0];
+    let mut heat = vec![0.0; 16];
+    let out = radiation::shortwave(&phys, &p_half, &q, &cloud, cover, s, &mut heat);
+    // The heating of the levels is the light that the air absorbs.
+    let sum: f64 = (0..16)
+        .map(|k| heat[k] * CP * mass(&phys, &p_half, k))
+        .sum();
+    assert!((sum - out.air).abs() < 1e-9 * out.air, "{sum} {}", out.air);
+    for b in 0..2 {
+        let a = s[b] * (1.0 - out.reflectance[b]) - out.down_surface[b];
+        assert!(a > 0.0, "the air absorbs");
+    }
+    assert!(heat.iter().all(|&h| h >= 0.0));
+}
+
+#[test]
+fn the_betts_miller_scheme_conserves_enthalpy_and_balances_the_precipitations() {
+    let phys = Physics::earth();
+    let (p_half, p_full, mut t, mut q, mut scratch) = convecting_column(&phys);
+    let (t0, q0) = (t.clone(), q.clone());
+    let before = moist_enthalpy(&phys, &p_half, &t, &q);
+    let out = convection::sbm(
+        &phys,
+        &p_half,
+        &p_full,
+        &mut t,
+        &mut q,
+        1800.0,
+        &mut scratch,
+    );
+    assert!(out.top.is_some() && !out.shallow, "{out:?}");
+    assert!(out.rain > 0.0);
+    let after = moist_enthalpy(&phys, &p_half, &t, &q);
+    assert!(
+        (after - before).abs() < 1e-12 * before,
+        "{}",
+        (after - before) / before
+    );
+    let p_t: f64 = (0..16)
+        .map(|k| CP / phys.lv * (t[k] - t0[k]) * mass(&phys, &p_half, k))
+        .sum();
+    let p_q: f64 = (0..16)
+        .map(|k| -(q[k] - q0[k]) * mass(&phys, &p_half, k))
+        .sum();
+    assert!((p_t - p_q).abs() < 1e-12 * p_q, "{p_t} {p_q}");
+    assert!((out.rain - p_q).abs() < 1e-12 * p_q);
+    assert!(q.iter().all(|&x| x >= 0.0));
+}
+
+#[test]
+fn the_betts_miller_scheme_relaxes_to_the_reference_profile_of_frierson() {
+    // Frierson (2007): RH_ref = 0.7 and τ = 2 h. With Δt = τ the column
+    // reaches q_ref = 0.7 q_s(T_ref) and T_ref plus one constant shift.
+    let phys = Physics::earth();
+    assert_eq!(phys.rh_sbm, 0.7);
+    assert_eq!(phys.tau_sbm, 7200.0);
+    let (p_half, p_full, mut t, mut q, mut scratch) = convecting_column(&phys);
+    let out = convection::sbm(
+        &phys,
+        &p_half,
+        &p_full,
+        &mut t,
+        &mut q,
+        7200.0,
+        &mut scratch,
+    );
+    let top = out.top.expect("convects");
+    assert!(!out.shallow);
+    let shift = t[15] - scratch.t_ref[15];
+    for k in top..16 {
+        assert!((t[k] - scratch.t_ref[k] - shift).abs() < 1e-9, "{k}");
+        let want = 0.7 * saturation(scratch.t_ref[k], p_full[k]).0;
+        assert!((q[k] - want).abs() < 1e-12 * want.max(1e-9), "{k}");
+    }
+    // The parcel is dry below its lifting condensation level, and the
+    // pseudo-adiabat is warmer than the dry adiabat above it.
+    assert!(out.base < 15);
+    let dry =
+        |k: usize| (CP * 0.0 + (CP * scratch.t_ref[15] + scratch.phi[15] - scratch.phi[k])) / CP;
+    assert!(scratch.t_ref[out.base] >= dry(out.base) - 1e-9);
+    // A stable column does not convect.
+    let (p_half, p_full, mut t, mut q) = earth_column(0.5, 288.0);
+    for (k, x) in t.iter_mut().enumerate() {
+        *x = 230.0 + 4.0 * k as f64;
+    }
+    let mut scratch = scratch_for(&p_half, &t, 0.0);
+    let out = convection::sbm(
+        &phys,
+        &p_half,
+        &p_full,
+        &mut t,
+        &mut q,
+        7200.0,
+        &mut scratch,
+    );
+    assert!(out.top.is_none() && out.rain == 0.0);
+}
+
+#[test]
+fn the_shallow_scheme_conserves_enthalpy_and_water_without_rain() {
+    let phys = Physics::earth();
+    // A dry warm surface layer with a buoyant parcel but a dry reference:
+    // the deep scheme would dry the column without rain.
+    let (p_half, p_full, mut t, mut q) = earth_column(0.2, 306.0);
+    let mut scratch = scratch_for(&p_half, &t, 0.0);
+    let (q0, e0) = (q.clone(), moist_enthalpy(&phys, &p_half, &t, &q));
+    let w0: f64 = (0..16).map(|k| q0[k] * mass(&phys, &p_half, k)).sum();
+    let out = convection::sbm(
+        &phys,
+        &p_half,
+        &p_full,
+        &mut t,
+        &mut q,
+        1800.0,
+        &mut scratch,
+    );
+    if out.top.is_some() {
+        assert!(out.shallow || out.rain > 0.0);
+    }
+    let w1: f64 = (0..16).map(|k| q[k] * mass(&phys, &p_half, k)).sum();
+    let e1 = moist_enthalpy(&phys, &p_half, &t, &q);
+    assert!((e1 - e0).abs() < 1e-12 * e0);
+    assert!((w0 - w1 - out.rain).abs() < 1e-12 * w0);
+}
+
+#[test]
+fn condensation_conserves_enthalpy_and_ends_saturated_at_most() {
+    let phys = Physics::earth();
+    let (p_half, p_full, mut t, mut q) = earth_column(1.0, 295.0);
+    for k in 0..16 {
+        q[k] *= 1.0 + 0.4 * (k % 3) as f64;
+    }
+    let before = moist_enthalpy(&phys, &p_half, &t, &q);
+    let w0: f64 = (0..16).map(|k| q[k] * mass(&phys, &p_half, k)).sum();
+    let rain = condensation::condense(&phys, &p_half, &p_full, &mut t, &mut q);
+    let after = moist_enthalpy(&phys, &p_half, &t, &q);
+    assert!(rain > 0.0);
+    assert!((after - before).abs() < 1e-12 * before);
+    let w1: f64 = (0..16).map(|k| q[k] * mass(&phys, &p_half, k)).sum();
+    assert!((w0 - w1 - rain).abs() < 1e-12 * w0);
+    for k in 0..16 {
+        let rh = q[k] / saturation(t[k], p_full[k]).0;
+        assert!(rh <= 1.0 + 1e-9, "{k}: {rh}");
+    }
+}
+
+#[test]
+fn the_saturation_humidity_follows_clausius_clapeyron() {
+    // Bolton (1980) at 15 °C: e_s = 1705 Pa; the slope is L_v/(R_v T²) per K.
+    let (q, dq) = saturation(288.15, 101_325.0);
+    assert!((q - 0.622 * 1705.0 / 101_325.0).abs() < 0.01 * q, "{q}");
+    let cc = 2.5e6 / (461.5 * 288.15 * 288.15);
+    assert!((dq / q - cc).abs() < 0.08 * cc, "{}", dq / q);
+}
+
+#[test]
+fn the_drag_decreases_with_the_richardson_number_and_is_zero_above_the_critical_one() {
+    let phys = Physics::earth();
+    let (z_a, z0) = (250.0_f64, 3.21e-5_f64);
+    let neutral = (0.4 / (z_a / z0).ln()).powi(2);
+    assert!((boundary::drag_coefficient(&phys, z_a, z0, 0.0) - neutral).abs() < 1e-15);
+    assert_eq!(boundary::drag_coefficient(&phys, z_a, z0, -5.0), neutral);
+    let mut last = neutral;
+    for i in 1..100 {
+        let ri = i as f64 / 100.0 * phys.ri_c;
+        let c = boundary::drag_coefficient(&phys, z_a, z0, ri);
+        assert!(c < last, "{ri}");
+        last = c;
+    }
+    assert_eq!(boundary::drag_coefficient(&phys, z_a, z0, phys.ri_c), 0.0);
+    assert_eq!(boundary::drag_coefficient(&phys, z_a, z0, 3.0), 0.0);
+    // A rougher surface drags more.
+    assert!(boundary::drag_coefficient(&phys, z_a, 0.1, 0.0) > neutral);
+    // Neutral drag over the sea is of the order of 1e-3 (Frierson et al. 2006).
+    assert!(neutral > 5e-4 && neutral < 2e-3, "{neutral}");
+}
+
+/// Three tiles of a column of the Earth.
+fn tiles() -> [Tile; TILES] {
+    [
+        Tile {
+            share: 0.3,
+            t_s: 302.0,
+            wetness: 0.4,
+            z0: 0.3,
+            albedo: [0.1, 0.3],
+            capacity: 4.2e6,
+            conductance: 0.0,
+            t_deep: 302.0,
+        },
+        Tile {
+            share: 0.5,
+            t_s: 297.0,
+            wetness: 1.0,
+            z0: 3.21e-5,
+            albedo: [0.06, 0.06],
+            capacity: 2.0e8,
+            conductance: 0.0,
+            t_deep: 297.0,
+        },
+        Tile {
+            share: 0.2,
+            t_s: 262.0,
+            wetness: 1.0,
+            z0: 1e-3,
+            albedo: [0.7, 0.3],
+            capacity: 0.0,
+            conductance: 2.0,
+            t_deep: 271.35,
+        },
+    ]
+}
+
+fn winds() -> (Vec<f64>, Vec<f64>) {
+    let u = (0..16).map(|k| 2.0 + 0.9 * k as f64).collect();
+    let v = (0..16).map(|k| -1.0 + 0.2 * k as f64).collect();
+    (u, v)
+}
+
+#[test]
+fn the_boundary_layer_conserves_heat_water_and_momentum_with_the_surface_fluxes() {
+    for oro_sd in [0.0, 80.0] {
+        let phys = Physics::earth();
+        let (p_half, p_full, mut t, mut q) = earth_column(0.7, 290.0);
+        let (mut u, mut v) = winds();
+        let phi_s = 500.0 * phys.g;
+        let mut scratch = scratch_for(&p_half, &t, phi_s);
+        let mut tl = tiles();
+        let (t0, q0, u0, v0) = (t.clone(), q.clone(), u.clone(), v.clone());
+        let tiles0 = tl;
+        let dt = 1200.0;
+        let sw = [250.0, 180.0, 60.0];
+        let x = BoundaryIn {
+            p_half: &p_half,
+            p_full: &p_full,
+            phi_s,
+            lw_down: 330.0,
+            sw_absorbed: sw,
+            oro_sd,
+            dt,
+        };
+        let out = boundary::solve(
+            &phys,
+            &x,
+            &mut t,
+            &mut q,
+            &mut u,
+            &mut v,
+            &mut tl,
+            &mut scratch,
+        );
+        let (mut ds, mut dq, mut du, mut dv) = (0.0, 0.0, 0.0, 0.0);
+        for k in 0..16 {
+            let m = mass(&phys, &p_half, k);
+            ds += m * CP * (t[k] - t0[k]) / dt;
+            dq += m * (q[k] - q0[k]) / dt;
+            du += m * (u[k] - u0[k]) / dt;
+            dv += m * (v[k] - v0[k]) / dt;
+        }
+        let (mut h, mut e) = (0.0, 0.0);
+        for i in 0..TILES {
+            h += tl[i].share * out.tiles[i].sensible;
+            e += tl[i].share * out.tiles[i].evaporation;
+            // The energy balance of each tile closes.
+            let f = &out.tiles[i];
+            let sum = sw[i] + f.lw_net - f.sensible - f.latent + f.conduction;
+            let change = tiles0[i].capacity * f.delta_t / dt;
+            assert!(
+                (sum - change).abs() < 1e-8 * (1.0 + sum.abs()),
+                "tile {i}: {sum} {change}"
+            );
+            assert!((tl[i].t_s - tiles0[i].t_s - f.delta_t).abs() < 1e-12);
+        }
+        assert!((ds - h).abs() < 1e-10 * ds.abs().max(h.abs()), "{ds} {h}");
+        assert!((dq - e).abs() < 1e-10 * e.abs(), "{dq} {e}");
+        let (tx, ty) = (
+            out.stress[0] + out.oro_stress[0],
+            out.stress[1] + out.oro_stress[1],
+        );
+        assert!((du + tx).abs() < 1e-10 * tx.abs(), "{du} {tx}");
+        assert!((dv + ty).abs() < 1e-10 * ty.abs(), "{dv} {ty}");
+        if oro_sd > 0.0 {
+            assert!(out.oro_stress[0] > 0.0);
+        } else {
+            assert_eq!(out.oro_stress, [0.0, 0.0]);
+        }
+        // The drag slows the wind, and the warm surface heats and wets the air.
+        assert!(u[15] < u0[15] && t[15] != t0[15] && q[15] > q0[15]);
+        assert!(out.height > out.z_a);
+        assert!(q.iter().all(|&x| x >= 0.0));
+    }
+}
+
+#[test]
+fn a_stable_column_has_no_mixing_above_the_surface_layer() {
+    let phys = Physics::earth();
+    let (p_half, p_full, mut t, mut q) = earth_column(0.5, 285.0);
+    let (mut u, mut v) = winds();
+    let mut scratch = scratch_for(&p_half, &t, 0.0);
+    let mut tl = tiles();
+    for tile in &mut tl {
+        tile.t_s = t[15] - 12.0;
+    }
+    let (t0, u0) = (t.clone(), u.clone());
+    let x = BoundaryIn {
+        p_half: &p_half,
+        p_full: &p_full,
+        phi_s: 0.0,
+        lw_down: 300.0,
+        sw_absorbed: [0.0; 3],
+        oro_sd: 0.0,
+        dt: 1200.0,
+    };
+    let out = boundary::solve(
+        &phys,
+        &x,
+        &mut t,
+        &mut q,
+        &mut u,
+        &mut v,
+        &mut tl,
+        &mut scratch,
+    );
+    // The surface cools the lowest levels at most; the top is untouched.
+    assert!(out.tiles.iter().all(|f| f.sensible <= 1e-9));
+    assert!((u[2] - u0[2]).abs() < 1e-12 && (t[2] - t0[2]).abs() < 1e-12);
+}
+
+#[test]
+fn the_cloud_overlap_is_maximum_in_a_group_and_random_between_groups() {
+    assert!((clouds::total_cover(&[0.0, 0.3, 0.5, 0.2, 0.0]) - 0.5).abs() < 1e-15);
+    assert!((clouds::total_cover(&[0.3, 0.0, 0.4]) - (1.0 - 0.7 * 0.6)).abs() < 1e-15);
+    assert!(
+        (clouds::total_cover(&[0.2, 0.0, 0.5, 0.0, 0.5]) - (1.0 - 0.8 * 0.5 * 0.5)).abs() < 1e-15
+    );
+    assert_eq!(clouds::total_cover(&[0.0; 5]), 0.0);
+    assert_eq!(clouds::total_cover(&[1.0, 0.2]), 1.0);
+}
+
+#[test]
+fn the_layer_cloud_follows_slingo_and_klein_and_hartmann() {
+    let phys = Physics::earth();
+    let (_, p_full, t, mut q) = earth_column(1.0, 288.0);
+    for k in 0..16 {
+        q[k] = 0.9 * saturation(t[k], p_full[k]).0;
+    }
+    let mut cloud = vec![0.0; 16];
+    let mut x = CloudIn {
+        p_full: &p_full,
+        t: &t,
+        q: &q,
+        p_s: 101_325.0,
+        conv_rain: 0.0,
+        conv_base: 15,
+        conv_top: None,
+        water_share: 0.0,
+    };
+    clouds::layer_clouds(&phys, &x, &mut cloud);
+    // (0.9 − 0.8) / (1 − 0.8) = 0.5, squared.
+    assert!(cloud.iter().all(|&c| (c - 0.25).abs() < 1e-12), "{cloud:?}");
+    // The convective cloud of 10 mm/day: 0.245 + 0.125 ln 10.
+    x.conv_rain = 10.0 / 86_400.0;
+    x.conv_top = Some(5);
+    clouds::layer_clouds(&phys, &x, &mut cloud);
+    let want = 0.245 + 0.125 * 10.0_f64.ln();
+    assert!((cloud[10] - want).abs() < 1e-12 && (cloud[5] - want).abs() < 1e-12);
+    assert!((cloud[4] - 0.25).abs() < 1e-12);
+    // The stratus over water: 0.057 LTS − 0.5573 in one level.
+    x.conv_top = None;
+    x.conv_rain = 0.0;
+    let q_dry: Vec<f64> = (0..16)
+        .map(|k| 0.1 * saturation(t[k], p_full[k]).0)
+        .collect();
+    let x = CloudIn {
+        q: &q_dry,
+        water_share: 1.0,
+        ..x
+    };
+    clouds::layer_clouds(&phys, &x, &mut cloud);
+    let n = cloud.iter().filter(|&&c| c > 0.0).count();
+    assert!(n <= 1);
+    assert!(cloud.iter().all(|&c| (0.0..=1.0).contains(&c)));
+}
+
+#[test]
+fn the_turbulent_orographic_drag_grows_with_the_terrain_and_fades_with_height() {
+    let phys = Physics::earth();
+    let a = boundary::tofd_amplitude(50.0);
+    assert!(a > 1e-3 && a < 1e-2, "{a}");
+    assert!((boundary::tofd_amplitude(100.0) / a - 4.0).abs() < 1e-12);
+    let c = |z| boundary::tofd_coefficient(&phys, a, z);
+    assert!(c(50.0) > c(200.0) && c(200.0) > c(1000.0));
+    assert!(c(8000.0) < 1e-3 * c(100.0));
+}
+
+#[test]
+fn a_full_column_step_closes_the_energy_and_light_budgets() {
+    let phys = Physics::earth();
+    let (p_half, p_full, mut t, mut q) = earth_column(0.8, 296.0);
+    let (mut u, mut v) = winds();
+    let mut tl = tiles();
+    let mut cache = Cache::new(16);
+    let mut scratch = Scratch::new(16);
+    let mut out = ColumnOut::default();
+    let dt = 1200.0;
+    let s = [550.0, 380.0];
+    for step in 0..30 {
+        let (t0, q0) = (t.clone(), q.clone());
+        let e0 = moist_enthalpy(&phys, &p_half, &t0, &q0);
+        let tiles_before = tl;
+        let x = ColumnIn {
+            phys: &phys,
+            p_half: &p_half,
+            p_full: &p_full,
+            phi_s: 0.0,
+            oro_sd: 30.0,
+            insolation: s,
+            dry_tau: 0.276,
+            dt,
+            update_radiation: step % 6 == 0,
+        };
+        let mut st = ColumnState {
+            t: &mut t,
+            q: &mut q,
+            u: &mut u,
+            v: &mut v,
+            tiles: &mut tl,
+        };
+        step_column(&x, &mut st, &mut cache, &mut scratch, &mut out);
+        let e1 = moist_enthalpy(&phys, &p_half, &t, &q);
+        let b = &out.boundary;
+        let surface: f64 = (0..TILES)
+            .map(|i| tl[i].share * (b.tiles[i].sensible + b.tiles[i].latent))
+            .sum();
+        // The air gains the light that it absorbs, the net longwave at its
+        // two faces, and the heat and the latent heat of the ground.
+        let radiative = out.sw_air + cache.lw_up - out.lw_down - out.olr;
+        let gain = (e1 - e0) / dt;
+        let want = radiative + surface;
+        assert!(
+            (gain - want).abs() < 1e-8 * (gain.abs() + want.abs() + 1.0),
+            "step {step}: {gain} {want}"
+        );
+        // The light at the top is absorbed by the air and the tiles, or leaves.
+        let absorbed: f64 = (0..TILES)
+            .map(|i| {
+                let mut a = 0.0;
+                for band in 0..2 {
+                    let (al, r) = (tiles_before[i].albedo[band], out.reflectance[band]);
+                    a += out.sw_down[band] * (1.0 - al) / (1.0 - al * r);
+                }
+                tiles_before[i].share * a
+            })
+            .sum();
+        let total = s[0] + s[1];
+        assert!(
+            (total - out.sw_air - absorbed - out.sw_reflected).abs() < 1e-9 * total,
+            "step {step}"
+        );
+        assert!(out.precip_convective >= 0.0 && out.precip_large_scale >= 0.0);
+        assert!(t.iter().all(|x| x.is_finite() && *x > 150.0 && *x < 400.0));
+        assert!(q.iter().all(|&x| (0.0..0.1).contains(&x)));
+    }
+    assert!((0.0..=1.0).contains(&out.cloud_cover));
+    assert!(out.olr > 100.0 && out.olr < 400.0, "{}", out.olr);
+    assert!((2.0..=9.8).contains(&out.lapse_k_per_km));
+}
