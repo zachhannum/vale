@@ -128,8 +128,8 @@ impl Circulation {
             sum += t * grid.area(i);
             area += grid.area(i);
         }
-        self.density =
-            setup.atmosphere.surface_pressure_pa / (setup.params.gas_constant * sum / area);
+        let mean = sum / area;
+        self.density = setup.atmosphere.surface_pressure_pa / (setup.params.gas_constant * mean);
     }
 
     /// Sets the currents from the mean wind of a month, east and north,

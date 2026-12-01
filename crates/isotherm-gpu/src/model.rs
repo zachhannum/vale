@@ -436,8 +436,11 @@ pub struct GpuModel {
     /// bands.
     air_coarse: wgpu::Buffer,
     air_bands: wgpu::Buffer,
-    /// The face sizes of the model and of the damped mode.
+    /// The cells of the damped mode.
     air_cells: usize,
+    /// The seconds of the air so far: the reduction on the GPU with its
+    /// readback, the dynamics on the CPU, and the upload.
+    air_seconds: [f64; 3],
     rates: wgpu::Buffer,
     areas: Vec<f64>,
     face_size: usize,
@@ -948,6 +951,7 @@ impl GpuModel {
             air_coarse,
             air_bands,
             air_cells: cells_d,
+            air_seconds: [0.0; 3],
             current: [vec![0.0; n], vec![0.0; n]],
             substeps: 1,
             humidity_substeps: 1,
@@ -1049,6 +1053,12 @@ impl GpuModel {
         &self.ledger
     }
 
+    /// The seconds that the air has taken so far: the reduction on the GPU
+    /// with its readback, the dynamics on the CPU, and the upload.
+    pub fn air_seconds(&self) -> [f64; 3] {
+        self.air_seconds
+    }
+
     /// The iterations of the diffusion of the ocean in each step.
     pub fn ocean_iterations(&self) -> usize {
         if self.ocean {
@@ -1109,6 +1119,7 @@ impl GpuModel {
     /// the air, and the wind and the pressure of the damped mode and of the
     /// bands go to the GPU.
     fn advance_air(&mut self) -> Result<(), String> {
+        let start = std::time::Instant::now();
         let gpu = &self.gpu;
         let p = &self.pipelines;
         let g = &self.groups.air_reduce;
@@ -1129,8 +1140,10 @@ impl GpuModel {
         let size = ((BANDS + self.air_cells) * 4) as u64;
         let bytes = gpu.read(&[(&self.air_in, size)])?;
         let inputs: Vec<f64> = f32s(&bytes[0]).iter().map(|&x| f64::from(x)).collect();
+        let read = std::time::Instant::now();
         self.air.set_reduced(&inputs[..BANDS], &inputs[BANDS..]);
         self.air.advance(self.setup.dt);
+        let advanced = std::time::Instant::now();
         if !self.air.is_healthy() {
             return Err("The air is not finite.".to_owned());
         }
@@ -1148,6 +1161,11 @@ impl GpuModel {
             .write_buffer(&self.air_coarse, 0, bytemuck::cast_slice(&coarse));
         gpu.queue
             .write_buffer(&self.air_bands, 0, bytemuck::cast_slice(&bands));
+        let end = std::time::Instant::now();
+        let seconds = |a: std::time::Instant, b: std::time::Instant| (b - a).as_secs_f64();
+        self.air_seconds[0] += seconds(start, read);
+        self.air_seconds[1] += seconds(read, advanced);
+        self.air_seconds[2] += seconds(advanced, end);
         Ok(())
     }
 

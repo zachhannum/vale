@@ -118,7 +118,11 @@ fn manual_year_times() {
         let start = std::time::Instant::now();
         model.run(u64::from(isotherm_sim::STEPS_PER_YEAR));
         let s = start.elapsed().as_secs_f64();
-        eprintln!("n={n}: {s:.2} s for a year");
+        let [reduce, dynamics, upload] = model.air_seconds();
+        eprintln!(
+            "n={n}: {s:.2} s for a year; air: {reduce:.2} s reduction and readback, \
+             {dynamics:.2} s dynamics, {upload:.2} s upload"
+        );
     }
 }
 
@@ -298,9 +302,9 @@ fn month_diff(
 
 /// The tolerances of the monthly means of the GPU against the CPU from the
 /// same state and circulation: the largest and the mean difference. The
-/// temperature takes 0.05 K. The pressure takes `κ ≈ 60 Pa/K` times that,
-/// 0.03 hPa. The wind takes 0.02 m/s, ten times the difference that the
-/// f32 sums and gradient give. The currents of a month come from the same
+/// temperature takes 0.05 K. The pressure takes 0.03 hPa and the wind takes
+/// 0.02 m/s, several times the difference that the f32 sums and the spline
+/// give. The currents of a month come from the same
 /// solve on the CPU, so they differ only by the f32 of the sums.
 fn tolerance(output: isotherm_fields::Output) -> (f64, f64) {
     use isotherm_fields::Output;

@@ -195,7 +195,12 @@ fn the_cpu_digest_at_32_is_current() {
     let got = year(&mut model);
     let saved = reference(32);
     // The file rounds each value.
-    assert!((got.mean_c - saved.mean_c).abs() < 1e-5, "run the update");
+    assert!(
+        (got.mean_c - saved.mean_c).abs() < 1e-5,
+        "run the update: {} {}",
+        got.mean_c,
+        saved.mean_c
+    );
     compare(32, &got, &saved);
 }
 
