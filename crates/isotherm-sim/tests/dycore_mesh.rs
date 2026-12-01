@@ -143,3 +143,80 @@ fn the_tangent_leans_by_at_most_the_known_amount() {
     println!("max |ts| at n = 32: {max_ts:.4}");
     assert!((max_ts - 0.463).abs() < 0.001, "{max_ts}");
 }
+
+/// The corrected operators with their definitions, term by term.
+#[test]
+fn the_corrected_operators_match_their_definitions() {
+    use isotherm_sim::dycore::horizontal::{
+        cells_to_midpoints, covariant_to_cells, covariant_to_cells_corrected, edge_winds,
+    };
+    let grid = Grid::new(8);
+    let mesh = Mesh::new(&grid);
+    let (n, ne) = (mesh.cells, mesh.edges);
+    let u: Vec<f64> = (0..ne).map(|e| (e as f64 * 0.37).sin() + 0.3).collect();
+    // The vectors: two corrections from the least-squares vectors.
+    let mut want = vec![[0.0; 3]; n];
+    covariant_to_cells(&mesh, &u, &mut want);
+    for _ in 0..2 {
+        let last = want.clone();
+        for i in 0..n {
+            let nb = mesh.cell_nbr[i].map(|q| sub(last[q as usize], last[i]));
+            let mut v = [0.0; 3];
+            for k in 0..4 {
+                let e = mesh.cell_edges[i][k] as usize;
+                let mut jd = [0.0; 3];
+                for q in 0..4 {
+                    jd = add(jd, scale(nb[q], mesh.corr[i][k][q]));
+                }
+                v = add(v, scale(mesh.rec_cov[i][k], u[e] - dot(mesh.edge_t[e], jd)));
+            }
+            want[i] = v;
+        }
+    }
+    let (mut got, mut tmp) = (vec![[0.0; 3]; n], vec![[0.0; 3]; n]);
+    covariant_to_cells_corrected(&mesh, &u, &mut got, &mut tmp);
+    for i in 0..n {
+        for c in 0..3 {
+            assert!((got[i][c] - want[i][c]).abs() < 1e-12, "vector {i}");
+        }
+    }
+    // The normal wind and the moved wind at the edges.
+    let (mut un, mut moved) = (vec![0.0; ne], vec![0.0; ne]);
+    edge_winds(&mesh, &u, &got, &mut un, &mut moved);
+    for e in 0..ne {
+        let mut along = 0.0;
+        let mut jd = [0.0; 3];
+        for side in 0..2 {
+            let c = mesh.edge_cells[e][side] as usize;
+            let w = mesh.corr[c][mesh.edge_slots[e][side] as usize];
+            let mut vm = got[c];
+            for q in 0..4 {
+                let d = sub(got[mesh.cell_nbr[c][q] as usize], got[c]);
+                vm = add(vm, scale(d, w[q]));
+                jd = add(jd, scale(d, mesh.shift[e][side][q]));
+            }
+            along += 0.5 * dot(vm, mesh.edge_s[e]);
+        }
+        let un_want = (u[e] - mesh.ts[e] * along) / mesh.tn[e];
+        let moved_want = u[e] + dot(mesh.edge_t[e], jd);
+        assert!((un[e] - un_want).abs() < 1e-12, "normal wind {e}");
+        assert!((moved[e] - moved_want).abs() < 1e-12, "moved wind {e}");
+    }
+    // A field at the midpoints.
+    let f: Vec<f64> = (0..n).map(|i| (i as f64 * 0.11).cos()).collect();
+    let mut mid = vec![0.0; ne];
+    cells_to_midpoints(&mesh, &f, &mut mid);
+    for e in 0..ne {
+        let mut want = 0.0;
+        for side in 0..2 {
+            let i = mesh.edge_cells[e][side] as usize;
+            let w = mesh.corr[i][mesh.edge_slots[e][side] as usize];
+            let mut x = f[i];
+            for q in 0..4 {
+                x += w[q] * (f[mesh.cell_nbr[i][q] as usize] - f[i]);
+            }
+            want += 0.5 * x;
+        }
+        assert!((mid[e] - want).abs() < 1e-12, "midpoint {e}");
+    }
+}

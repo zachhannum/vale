@@ -39,13 +39,17 @@ fn run(dt: f64, threads: usize) {
         vec![0.0; grid.len()],
     );
     let hs = HeldSuarez::new();
+    let amp: f64 = std::env::var("AMP")
+        .ok()
+        .and_then(|x| x.parse().ok())
+        .unwrap_or(0.5);
     let (nc, l) = (core.mesh.cells, core.levels());
     for k in 0..l {
         for i in 0..nc {
             let (lat, lon) = lat_lon(core.mesh.cell_center[i]);
             let t = core.vert.terms(k, 1e5);
             core.s.t[k * nc + i] =
-                hs.equilibrium(lat, t.up + 0.5 * t.dp) + 0.5 * (4.0 * lon).sin() * lat.cos();
+                hs.equilibrium(lat, t.up + 0.5 * t.dp) + amp * (4.0 * lon).sin() * lat.cos();
         }
     }
     let east: Vec<_> = (0..nc)
@@ -81,7 +85,11 @@ fn run(dt: f64, threads: usize) {
                     t0.elapsed().as_secs_f64()
                 );
             }
-            if !w.is_finite() || w > 300.0 {
+            if !w.is_finite()
+                || w > 300.0
+                || core.iterations >= 200
+                || !core.s.t.iter().all(|t| t.is_finite())
+            {
                 verdict = format!("blew up on day {day:.1} (wind {w:.0} m/s)");
                 break;
             }
