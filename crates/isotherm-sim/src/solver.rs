@@ -86,6 +86,8 @@ struct Level {
     b: Vec<f64>,
     r: Vec<f64>,
     weighted: Vec<f64>,
+    /// `diag` and `w` are 1 in each cell, so the operator is `1 − c ∇²`.
+    unit: bool,
 }
 
 impl Level {
@@ -107,6 +109,7 @@ impl Level {
             b: vec![0.0; n],
             r: vec![0.0; n],
             weighted: vec![0.0; n],
+            unit: false,
         }
     }
 
@@ -129,15 +132,19 @@ impl Level {
 
     /// `r = b − A x`.
     fn residual(&mut self, c: f64) {
-        apply(
-            &self.stencil,
-            &self.diag,
-            c,
-            &self.w,
-            &self.x,
-            &mut self.weighted,
-            &mut self.r,
-        );
+        if self.unit {
+            self.stencil.apply_shifted(&self.x, c, &mut self.r);
+        } else {
+            apply(
+                &self.stencil,
+                &self.diag,
+                c,
+                &self.w,
+                &self.x,
+                &mut self.weighted,
+                &mut self.r,
+            );
+        }
         for (r, &b) in self.r.iter_mut().zip(&self.b) {
             *r = b - *r;
         }
@@ -567,7 +574,11 @@ impl Solver {
         let coarsest = &mut self.coarsest;
         let mut residual;
         loop {
-            apply(&levels[0].stencil, diag, c, w, x, weighted, ax);
+            if levels[0].unit {
+                levels[0].stencil.apply_shifted(x, c, ax);
+            } else {
+                apply(&levels[0].stencil, diag, c, w, x, weighted, ax);
+            }
             for i in 0..n {
                 basis[0][i] = b[i] - ax[i];
             }
@@ -597,7 +608,11 @@ impl Solver {
                     let direction = basis[j].clone();
                     zs[j].copy_from_slice(&direction);
                 }
-                apply(&levels[0].stencil, diag, c, w, &zs[j], weighted, v);
+                if levels[0].unit {
+                    levels[0].stencil.apply_shifted(&zs[j], c, v);
+                } else {
+                    apply(&levels[0].stencil, diag, c, w, &zs[j], weighted, v);
+                }
                 // Modified Gram-Schmidt.
                 for k in 0..=j {
                     h[j][k] = dot(v, &basis[k]);
@@ -667,6 +682,10 @@ impl Solver {
             restrict(fine_grid, coarse_grid, &fine.w, &mut coarse.w);
         }
         for level in levels.iter_mut() {
+            if !same {
+                level.unit =
+                    level.diag.iter().all(|&d| d == 1.0) && level.w.iter().all(|&w| w == 1.0);
+            }
             for i in 0..level.inv.len() {
                 let diagonal = level.diag[i] - c * level.w[i] * level.stencil.diagonal(i);
                 level.inv[i] = if level.l1 {

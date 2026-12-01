@@ -22,7 +22,7 @@ use crate::dycore::implicit::Implicit;
 use crate::dycore::parallel::{Pool, SyncSlice, for_chunks, for_each, for_levels, for_threads};
 use crate::dycore::state::{self, History, State};
 use crate::dycore::tracer::{Reconstruction, Tracer};
-use crate::dycore::vertical::{CP, KAPPA, Levels, R, Terms, pressure_force};
+use crate::dycore::vertical::{CP, KAPPA, Levels, R, Terms};
 use crate::grid::{Grid, Vector, dot};
 use crate::solver::Solver;
 
@@ -223,6 +223,14 @@ pub const PHASES: [&str; 9] = [
     "damping",
     "history",
 ];
+
+/// The cells of a chunk, in tiles that stay in the cache of the core while a
+/// transform walks over all levels.
+const TILE: usize = 128;
+
+fn tiles(len: usize) -> impl Iterator<Item = std::ops::Range<usize>> {
+    (0..len).step_by(TILE).map(move |a| a..(a + TILE).min(len))
+}
 
 fn zeros(n: usize) -> Vec<f64> {
     vec![0.0; n]
@@ -436,6 +444,7 @@ impl Core {
             (&*lv, &sc.dp, &sc.lam, &sc.alp, &sc.pup, &sc.divf, &s.t);
         let ps = &s.ps;
         let phis = &*phis;
+        let inv_a = 1.0 / a;
         for_chunks(
             pool,
             n,
@@ -456,6 +465,13 @@ impl Core {
                 );
                 for j in 0..dps[0].len() {
                     let i = c0 + j;
+                    // The weights of the edges in `V·∇ps`.
+                    let edges = &mesh.cell_edges[i];
+                    let dpe: [f64; 4] = std::array::from_fn(|q| {
+                        let [c1, c2] = mesh.edge_cells[edges[q] as usize];
+                        let pe = 0.5 * (ps[c1 as usize] + ps[c2 as usize]);
+                        mesh.div_w[i][q] * (pe - ps[i])
+                    });
                     let mut total = 0.0;
                     for k in 0..l {
                         let x = k * n + i;
@@ -468,17 +484,12 @@ impl Core {
                         tc[k] = t[x];
                         m[k] = divf[x];
                         total += m[k];
-                        let mut sum = 0.0;
-                        for q in 0..4 {
-                            let e = mesh.cell_edges[i][q] as usize;
-                            let [c1, c2] = mesh.edge_cells[e];
-                            let pe = 0.5 * (ps[c1 as usize] + ps[c2 as usize]);
-                            sum += mesh.cell_sign[i][q]
-                                * mesh.edge_len[e]
-                                * lvr[k].w.un[e]
-                                * (pe - ps[i]);
-                        }
-                        vgs[k] = sum / (mesh.cell_area[i] * a);
+                        let un = &lvr[k].w.un;
+                        let sum = dpe[0] * un[edges[0] as usize]
+                            + dpe[1] * un[edges[1] as usize]
+                            + dpe[2] * un[edges[2] as usize]
+                            + dpe[3] * un[edges[3] as usize];
+                        vgs[k] = sum * inv_a;
                     }
                     dps[0][j] = -total;
                     vert.geopotential(&terms[..l], &tc[..l], phis[i], &mut ph[..l]);
@@ -508,53 +519,55 @@ impl Core {
                 let w = &lvr[k].w;
                 vorticity_term(mesh, &w.q, &w.flux_cell, nu);
                 let base = k * n;
-                let term = |i: usize| Terms {
-                    dp: sc_r.dp[base + i],
-                    lam: sc_r.lam[base + i],
-                    alpha: sc_r.alp[base + i],
-                    up: sc_r.pup[base + i],
-                };
                 let bern = |i: usize| w.kinetic[i] + sc_r.phi[base + i];
+                let inv_a = 1.0 / a;
+                let (dp, lam, alp, pup) = (&sc_r.dp, &sc_r.lam, &sc_r.alp, &sc_r.pup);
+                let lower = (k + 1 < l).then(|| &sc_r.mdot[(k + 1) * n..(k + 2) * n]);
+                let upper = (k > 0).then(|| &sc_r.mdot[k * n..(k + 1) * n]);
                 for e in 0..ne {
                     let [c1, c2] = mesh.edge_cells[e];
                     let (c1, c2) = (c1 as usize, c2 as usize);
-                    let d = mesh.edge_dist[e] * a;
-                    let tbar = 0.5 * (t[base + c1] + t[base + c2]);
-                    let mut tend = nu[e] - (bern(c2) - bern(c1)) / d
-                        + pressure_force(tbar, &term(c1), &term(c2)) / d;
-                    let dpbar = 0.5 * (sc_r.dp[base + c1] + sc_r.dp[base + c2]);
+                    let (x1, x2) = (base + c1, base + c2);
+                    let inv_d = mesh.edge_inv_dist[e] * inv_a;
+                    let tbar = 0.5 * (t[x1] + t[x2]);
+                    let dpbar = 0.5 * (dp[x1] + dp[x2]);
+                    let inv_dp = 1.0 / dpbar;
+                    let force = -(R * tbar * inv_dp)
+                        * (0.5 * (lam[x1] + lam[x2]) * (pup[x2] - pup[x1])
+                            + 0.5 * (alp[x1] + alp[x2]) * (dp[x2] - dp[x1]));
+                    let mut tend = nu[e] - (bern(c2) - bern(c1)) * inv_d + force * inv_d;
                     let ue = u[k * ne + e];
                     let mut adv = 0.0;
-                    if k + 1 < l {
-                        let m = 0.5 * (sc_r.mdot[(k + 1) * n + c1] + sc_r.mdot[(k + 1) * n + c2]);
-                        adv += m * (u[(k + 1) * ne + e] - ue);
+                    if let Some(md) = lower {
+                        adv += 0.5 * (md[c1] + md[c2]) * (u[(k + 1) * ne + e] - ue);
                     }
-                    if k > 0 {
-                        let m = 0.5 * (sc_r.mdot[k * n + c1] + sc_r.mdot[k * n + c2]);
-                        adv += m * (ue - u[(k - 1) * ne + e]);
+                    if let Some(md) = upper {
+                        adv += 0.5 * (md[c1] + md[c2]) * (ue - u[(k - 1) * ne + e]);
                     }
-                    tend -= adv / (2.0 * dpbar);
+                    tend -= adv * (0.5 * inv_dp);
                     nu[e] = tend;
                 }
                 for i in 0..n {
+                    let edges = &mesh.cell_edges[i];
+                    let wgt = &mesh.div_w[i];
                     let mut flux = 0.0;
                     for q in 0..4 {
-                        let e = mesh.cell_edges[i][q] as usize;
+                        let e = edges[q] as usize;
                         let [c1, c2] = mesh.edge_cells[e];
                         let tb = 0.5 * (t[base + c1 as usize] + t[base + c2 as usize]);
-                        flux += mesh.cell_sign[i][q] * mesh.edge_len[e] * w.flux[e] * tb;
+                        flux += wgt[q] * w.flux[e] * tb;
                     }
-                    let dpi = sc_r.dp[base + i];
+                    let inv_dp = 1.0 / sc_r.dp[base + i];
                     let ti = t[base + i];
-                    let hadv = (flux / (mesh.cell_area[i] * a) - ti * sc_r.divf[base + i]) / dpi;
+                    let hadv = (flux * inv_a - ti * sc_r.divf[base + i]) * inv_dp;
                     let mut vadv = 0.0;
-                    if k + 1 < l {
-                        vadv += sc_r.mdot[(k + 1) * n + i] * (t[base + n + i] - ti);
+                    if let Some(md) = lower {
+                        vadv += md[i] * (t[base + n + i] - ti);
                     }
-                    if k > 0 {
-                        vadv += sc_r.mdot[k * n + i] * (ti - t[base - n + i]);
+                    if let Some(md) = upper {
+                        vadv += md[i] * (ti - t[base - n + i]);
                     }
-                    nt[i] = -hadv - vadv / (2.0 * dpi) + KAPPA * ti * sc_r.omp[base + i];
+                    nt[i] = -hadv - vadv * (0.5 * inv_dp) + KAPPA * ti * sc_r.omp[base + i];
                 }
             },
         );
@@ -581,9 +594,10 @@ impl Core {
             self.add_physics(dt);
         }
         lap.mark(7);
-        self.hist.lin_u.copy_from_slice(&self.sc.lin_u);
-        self.hist.lin_t.copy_from_slice(&self.sc.lin_t);
-        self.hist.un.copy_from_slice(&self.sc.un_n);
+        // The next step writes these arrays of `sc` again in full.
+        std::mem::swap(&mut self.hist.lin_u, &mut self.sc.lin_u);
+        std::mem::swap(&mut self.hist.lin_t, &mut self.sc.lin_t);
+        std::mem::swap(&mut self.hist.un, &mut self.sc.un_n);
         self.hist.steps += 1;
         lap.mark(8);
         for (t, x) in self.phase_time.iter_mut().zip(lap.time) {
@@ -609,14 +623,23 @@ impl Core {
         let a = params.a;
         let rtr = R * imp.t_ref / imp.p_ref;
         let (ps, t) = (&s.ps, &s.t);
-        for_levels(pool, l, [(&mut sc.g, n)], |k, [g]| {
-            for i in 0..n {
-                g[i] = rtr * (ps[i] - imp.p_ref);
-            }
-            for j in 0..l {
-                let c = imp.gamma[k * l + j];
-                for (x, t) in g.iter_mut().zip(&t[j * n..(j + 1) * n]) {
-                    *x += c * (t - imp.t_ref);
+        for_chunks(pool, n, [(&mut sc.g, l)], |c0, [g]| {
+            for r in tiles(g[0].len()) {
+                let cells = c0 + r.start..c0 + r.end;
+                for k in 0..l {
+                    let out = &mut g[k][r.clone()];
+                    for (x, p) in out.iter_mut().zip(&ps[cells.clone()]) {
+                        *x = rtr * (p - imp.p_ref);
+                    }
+                    for j in 0..l {
+                        let c = imp.gamma[k * l + j];
+                        for (x, t) in out
+                            .iter_mut()
+                            .zip(&t[j * n + cells.start..j * n + cells.end])
+                        {
+                            *x += c * (t - imp.t_ref);
+                        }
+                    }
                 }
             }
         });
@@ -629,20 +652,31 @@ impl Core {
             pool,
             l,
             [(&mut sc.lin_u, ne), (&mut sc.lin_t, n)],
-            |k, [lu, lt]| {
+            |k, [lu, _]| {
                 gradient(mesh, a, &g[k * n..(k + 1) * n], lu);
                 for x in lu.iter_mut() {
                     *x = -*x;
                 }
-                lt.fill(0.0);
-                for j in 0..l {
-                    let c = imp.tau[k * l + j];
-                    for (x, d) in lt.iter_mut().zip(&dd[j * n..(j + 1) * n]) {
-                        *x -= c * d;
-                    }
-                }
             },
         );
+        for_chunks(pool, n, [(&mut sc.lin_t, l)], |c0, [lt]| {
+            for r in tiles(lt[0].len()) {
+                let cells = c0 + r.start..c0 + r.end;
+                for k in 0..l {
+                    let out = &mut lt[k][r.clone()];
+                    out.fill(0.0);
+                    for j in 0..l {
+                        let c = imp.tau[k * l + j];
+                        for (x, d) in out
+                            .iter_mut()
+                            .zip(&dd[j * n + cells.start..j * n + cells.end])
+                        {
+                            *x -= c * d;
+                        }
+                    }
+                }
+            }
+        });
         hist.slow_u.rotate_right(1);
         hist.slow_t.rotate_right(1);
         hist.slow_f.rotate_right(1);
@@ -743,14 +777,23 @@ impl Core {
         }
         lap.mark(2);
         let (psstar, tstar) = (&sc.psstar, &sc.tstar);
-        for_levels(pool, l, [(&mut sc.gstar, n)], |k, [g]| {
-            for i in 0..n {
-                g[i] = rtr * (psstar[i] - imp.p_ref);
-            }
-            for j in 0..l {
-                let c = imp.gamma[k * l + j];
-                for (x, t) in g.iter_mut().zip(&tstar[j * n..(j + 1) * n]) {
-                    *x += c * (t - imp.t_ref);
+        for_chunks(pool, n, [(&mut sc.gstar, l)], |c0, [g]| {
+            for r in tiles(g[0].len()) {
+                let cells = c0 + r.start..c0 + r.end;
+                for k in 0..l {
+                    let out = &mut g[k][r.clone()];
+                    for (x, p) in out.iter_mut().zip(&psstar[cells.clone()]) {
+                        *x = rtr * (p - imp.p_ref);
+                    }
+                    for j in 0..l {
+                        let c = imp.gamma[k * l + j];
+                        for (x, t) in out
+                            .iter_mut()
+                            .zip(&tstar[j * n + cells.start..j * n + cells.end])
+                        {
+                            *x += c * (t - imp.t_ref);
+                        }
+                    }
                 }
             }
         });
@@ -762,13 +805,21 @@ impl Core {
             divergence(mesh, a, &lvl.w.un, d);
         });
         let (gstar, dstar) = (&sc.gstar, &sc.dstar);
-        for_levels(pool, l, [(&mut sc.rho, n)], |m, [r]| {
-            r.fill(0.0);
-            for k in 0..l {
-                let e = imp.e_inv[m * l + k];
-                let ed = e * beta * imp.lambda[m];
-                for i in 0..n {
-                    r[i] += e * gstar[k * n + i] - ed * dstar[k * n + i];
+        for_chunks(pool, n, [(&mut sc.rho, l)], |c0, [r]| {
+            for t in tiles(r[0].len()) {
+                let cells = c0 + t.start..c0 + t.end;
+                for m in 0..l {
+                    let out = &mut r[m][t.clone()];
+                    out.fill(0.0);
+                    for k in 0..l {
+                        let e = imp.e_inv[m * l + k];
+                        let ed = e * beta * imp.lambda[m];
+                        let gk = &gstar[k * n + cells.start..k * n + cells.end];
+                        let dk = &dstar[k * n + cells.start..k * n + cells.end];
+                        for ((x, g), d) in out.iter_mut().zip(gk).zip(dk) {
+                            *x += e * g - ed * d;
+                        }
+                    }
                 }
             }
         });
@@ -800,12 +851,21 @@ impl Core {
         lap.mark(3);
         // The new fields.
         let modes = &hist.modes;
-        for_levels(pool, l, [(&mut sc.gnew, n)], |k, [g]| {
-            g.fill(0.0);
-            for m in 0..l {
-                let e = imp.e[k * l + m];
-                for (x, y) in g.iter_mut().zip(&modes[m * n..(m + 1) * n]) {
-                    *x += e * y;
+        for_chunks(pool, n, [(&mut sc.gnew, l)], |c0, [g]| {
+            for r in tiles(g[0].len()) {
+                let cells = c0 + r.start..c0 + r.end;
+                for k in 0..l {
+                    let out = &mut g[k][r.clone()];
+                    out.fill(0.0);
+                    for m in 0..l {
+                        let e = imp.e[k * l + m];
+                        for (x, y) in out
+                            .iter_mut()
+                            .zip(&modes[m * n + cells.start..m * n + cells.end])
+                        {
+                            *x += e * y;
+                        }
+                    }
                 }
             }
         });
@@ -829,14 +889,21 @@ impl Core {
             },
         );
         let dnew = &sc.dnew;
-        for_levels(pool, l, [(&mut s.t, n)], |k, [t]| {
-            for i in 0..n {
-                t[i] = tstar[k * n + i];
-            }
-            for j in 0..l {
-                let c = beta * imp.tau[k * l + j];
-                for (x, d) in t.iter_mut().zip(&dnew[j * n..(j + 1) * n]) {
-                    *x -= c * d;
+        for_chunks(pool, n, [(&mut s.t, l)], |c0, [t]| {
+            for r in tiles(t[0].len()) {
+                let cells = c0 + r.start..c0 + r.end;
+                for k in 0..l {
+                    let out = &mut t[k][r.clone()];
+                    out.copy_from_slice(&tstar[k * n + cells.start..k * n + cells.end]);
+                    for j in 0..l {
+                        let c = beta * imp.tau[k * l + j];
+                        for (x, d) in out
+                            .iter_mut()
+                            .zip(&dnew[j * n + cells.start..j * n + cells.end])
+                        {
+                            *x -= c * d;
+                        }
+                    }
                 }
             }
         });

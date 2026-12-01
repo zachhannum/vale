@@ -54,6 +54,18 @@ fn manual_operators() {
             &mesh, &vs, a, &u, &mut v, &mut un, &mut dc, &mut z, &mut e0, &mut e1,
         )
     });
+    let levels = isotherm_sim::dycore::vertical::Levels::plan(16, 1.0e5);
+    let ps: Vec<f64> = (0..n)
+        .map(|i| 1.0e5 + 100.0 * (i as f64 * 0.01).sin())
+        .collect();
+    let (mut dp, mut lam) = (vec![0.0; n], vec![0.0; n]);
+    time("terms of one level", || {
+        for i in 0..n {
+            let t = levels.terms(5, ps[i]);
+            dp[i] = t.dp;
+            lam[i] = t.lam;
+        }
+    });
     let mut w = Work::new(&mesh);
     let f = vec![1e-4; nv];
     let mass = vec![1e4; n];

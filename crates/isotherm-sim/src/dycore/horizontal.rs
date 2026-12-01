@@ -4,7 +4,7 @@
 //! level, so a 3D core calls them for each level.
 
 use crate::dycore::Mesh;
-use crate::grid::{Grid, Vector, add, cross, dot, scale};
+use crate::grid::{Grid, Vector, add, dot, scale};
 use crate::ops::{STENCIL_WIDTH, Stencil};
 
 /// The vector of each cell from the covariant winds of its edges.
@@ -106,7 +106,7 @@ pub fn vorticity_term(mesh: &Mesh, q: &[f64], f: &[Vector], out: &mut [f64]) {
         let [v1, v2] = mesh.edge_verts[e];
         let qe = 0.5 * (q[v1 as usize] + q[v2 as usize]);
         let fe = scale(add(f[c1 as usize], f[c2 as usize]), 0.5);
-        *out = qe * dot(fe, cross(mesh.edge_mid[e], mesh.edge_t[e]));
+        *out = qe * dot(fe, mesh.edge_mxt[e]);
     }
 }
 

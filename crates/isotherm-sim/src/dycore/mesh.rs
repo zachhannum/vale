@@ -67,6 +67,8 @@ pub struct Mesh {
     pub edge_n: Vec<Vector>,
     pub edge_s: Vec<Vector>,
     pub edge_t: Vec<Vector>,
+    /// `m × t` of each edge.
+    pub edge_mxt: Vec<Vector>,
     /// `t · n` and `t · s`.
     pub tn: Vec<f64>,
     pub ts: Vec<f64>,
@@ -153,6 +155,7 @@ impl Mesh {
             edge_n: Vec::new(),
             edge_s: Vec::new(),
             edge_t: Vec::new(),
+            edge_mxt: Vec::new(),
             tn: Vec::new(),
             ts: Vec::new(),
             vertices: vert_pos.len(),
@@ -188,6 +191,7 @@ impl Mesh {
                 mesh.edge_n.push(edge.normal);
                 mesh.edge_s.push(cross(m, edge.normal));
                 mesh.edge_t.push(edge.tangent);
+                mesh.edge_mxt.push(cross(m, edge.tangent));
                 mesh.tn.push(dot(edge.tangent, edge.normal));
                 mesh.ts.push(dot(edge.tangent, cross(m, edge.normal)));
                 mesh.cell_edges[i][k] = id;
