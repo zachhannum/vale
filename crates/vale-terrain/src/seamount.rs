@@ -12,7 +12,7 @@ use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use crate::cube::{FACES, face_dir, unwarp};
 use crate::heightmap::{Heightmap, Limits, TexelRect, brush_rect, falloff, hash, noise3};
 use crate::line::{smoothstep, unit};
-use crate::margin::smooth_min;
+use crate::margin::{smooth_max, smooth_min};
 use crate::math::{V3, angle, cross, dot, normalize};
 
 /// The number of 32-bit numbers of one volcano in `SeamountPlan::floats`.
@@ -279,6 +279,33 @@ const SCAR_BEND: f64 = 0.03;
 const DEBRIS_FROM: f64 = 0.8;
 const DEBRIS: f64 = 0.06;
 
+/// The debris of a landslide of an island reaches this many base radii out
+/// from the summit, as the debris of the Nuuanu slide of Oahu does. Its
+/// field has small blocks and a few giant blocks, as large as the
+/// Tuscaloosa Seamount: this many of each to a base radius, and their most
+/// height as a part of `DEBRIS`.
+const DEBRIS_FAR: f64 = 3.2;
+const BLOCK_SIZE: f64 = 9.0;
+const BLOCK: f64 = 1.0;
+const GIANT_SIZE: f64 = 3.5;
+const GIANT: f64 = 3.0;
+
+/// A rift zone of an island goes on under the sea as a ridge, as the Puna
+/// Ridge of Kilauea does. The ridge ends at this many times the length of
+/// its arm. Its crest is at most this part of the break, and it falls to
+/// the end of the ridge with this power. Its half width is this many base
+/// radii at the summit, and it grows by `RIFT_RIDGE_SPREAD` for each base
+/// radius out. Cones and pit craters change the crest by up to
+/// `RIFT_RIDGE_KNOBS` of its height, and it stays under the break. The ridge joins the flank with a
+/// rounding of `RIFT_RIDGE_ROUND` of the break.
+const RIFT_RIDGE_END: f64 = 1.8;
+const RIFT_RIDGE_TOP: f64 = 0.85;
+const RIFT_RIDGE_FALL: f64 = 1.6;
+const RIFT_RIDGE_WIDTH: f64 = 0.16;
+const RIFT_RIDGE_SPREAD: f64 = 0.08;
+const RIFT_RIDGE_KNOBS: f64 = 0.4;
+const RIFT_RIDGE_ROUND: f64 = 0.04;
+
 /// A volcano younger than this many millions of years has a summit
 /// caldera, and landslides cut scars into a volcano older than
 /// `SLIDE_MYR`.
@@ -487,6 +514,36 @@ impl Volcano {
         let (lu, lv) = (su * LUMP_SIZE, v * LUMP_SIZE);
         let below = (f / b).min(1.0);
         f += LUMPS * lumps(lu, lv, 2.5, seed ^ 2) * 4.0 * below * (1.0 - below);
+        // Each rift zone goes on under the sea as a ridge.
+        for k in 0..self.rifts() {
+            let (s, c) = self.get(RIFT_ANGLE + k).sin_cos();
+            let along = su * c + v * s;
+            let length = self.get(ARM_LENGTH + k);
+            let t = along / (RIFT_RIDGE_END * length);
+            if t <= 0.0 || t >= 1.0 {
+                continue;
+            }
+            let bend = self.get(ARM_BEND + k) * along * along.min(length);
+            let width = RIFT_RIDGE_WIDTH + RIFT_RIDGE_SPREAD * along;
+            let x = (v * c - su * s - bend) / width;
+            if x.abs() >= 1.0 {
+                continue;
+            }
+            let knobs = 1.0 + RIFT_RIDGE_KNOBS * octaves(su, v, seed ^ 19, texel);
+            // The crest stays under the break, so the ridge does not reach
+            // the land or the top of a drowned volcano.
+            let knobs = knobs.clamp(0.5, 1.0 / RIFT_RIDGE_TOP);
+            let crest = b * RIFT_RIDGE_TOP * (1.0 - t).powf(RIFT_RIDGE_FALL) * knobs;
+            let ridge = crest * (1.0 - x * x).powi(2);
+            // The rounding is no larger than the lower of the two, so the
+            // floor away from the ridge does not change.
+            let k = (RIFT_RIDGE_ROUND * b).min(ridge).min(f);
+            f = if k > 0.0 {
+                smooth_max(f, ridge, k)
+            } else {
+                f.max(ridge)
+            };
+        }
         f += FLOWS * octaves(su, v, seed ^ 9, texel) * smoothstep(0.5 * b, b, f);
         let cinders = self.get(CINDERS);
         if cinders > 0.0 && b < 1.0 {
@@ -526,11 +583,19 @@ impl Volcano {
             let scar = smoothstep(0.0, SCAR_WALL, bent) * side * end;
             let floor = b + SCAR_FLOOR - SCAR_FALL * out;
             f += (f.min(floor) - f).max(-SCAR_MOST) * scar * depth;
+            // The debris spreads in a field of blocks out past the foot,
+            // and it thins out to its end.
             let lobe = smoothstep(DEBRIS_FROM, 1.0, along)
-                * (1.0 - smoothstep(0.8 * APRON, APRON, along))
+                * (1.0 - smoothstep(0.75 * DEBRIS_FAR, DEBRIS_FAR, along))
                 * (1.0 - smoothstep(0.7, 1.0, across.abs() / (1.3 * wide)));
-            let blocks = noise3([u * 10.0, v * 10.0, 6.5], seed ^ 13)[0];
-            debris += depth * DEBRIS * lobe * (0.3 + (blocks - 0.2).max(0.0));
+            let thin = 1.0 - 0.5 * smoothstep(1.0, DEBRIS_FAR, along);
+            let block = |size: f64, z: f64, salt: u32, above: f64| {
+                let n = noise3([u * size, v * size, z], seed ^ salt)[0];
+                ((n - above) / (1.0 - above)).max(0.0).powi(2)
+            };
+            let blocks =
+                BLOCK * block(BLOCK_SIZE, 6.5, 13, 0.2) + GIANT * block(GIANT_SIZE, 8.5, 21, 0.3);
+            debris += depth * DEBRIS * lobe * thin * (0.3 + blocks);
         }
         f.max(0.0) + debris
     }
@@ -1260,9 +1325,10 @@ pub(crate) fn shield_volcano(
         first + side(10) * (1.3 + 0.8 * r(32)),
     ];
     let lengths = [0.8 + 0.2 * r(50), 1.0 + 0.2 * r(51), 0.62 + 0.22 * r(52)];
-    // The foot of a rift zone reaches up to twice its length, with a break
-    // at the top.
-    let reach_most = lengths.iter().fold(APRON, |a, &b| a.max(2.0 * b)) * 1.05;
+    // The ridge of a rift zone reaches `RIFT_RIDGE_END` times its length,
+    // and the debris of a landslide reaches `DEBRIS_FAR`.
+    let reach_most =
+        (lengths.iter()).fold(APRON.max(DEBRIS_FAR), |a, &b| a.max(RIFT_RIDGE_END * b)) * 1.05;
     let mut extent = stretch * reach_most * radius;
     if extent > 0.85 * reach {
         let fit = 0.85 * reach / extent;
@@ -1890,5 +1956,111 @@ mod tests {
         assert!(!same(&map, &before));
         assert!(map.undo());
         assert!(same(&map, &before));
+    }
+
+    /// An island volcano of a line at an age, 6,000 m high, with its sea at
+    /// 0.6 of its height.
+    fn island_volcano(seed: u32, age: f64) -> Volcano {
+        let (center, axis) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+        let km = 6371.0;
+        let mut v = shield_volcano(
+            seed,
+            center,
+            axis,
+            6000.0,
+            0.1,
+            0.2,
+            age,
+            10.0,
+            km,
+            8192,
+            LEVELS_PER_M,
+        )
+        .unwrap();
+        v.0[BREAK] = 0.6;
+        v
+    }
+
+    /// The direction at `along` base radii out from the summit at the angle
+    /// `angle` from the axis and `across` base radii to its left, in the
+    /// space of the stretch of the volcano.
+    fn island_point(v: &Volcano, angle: f64, along: f64, across: f64) -> V3 {
+        let (s, c) = angle.sin_cos();
+        let (su, w) = (along * c - across * s, along * s + across * c);
+        let (center, axis) = (v.center(), v.v3(AXIS));
+        let side = cross(center, axis);
+        let r = v.base_radius();
+        let move_by = |a: V3, k: f64| a.map(|x| x * k);
+        let p = center;
+        let p = [0, 1, 2]
+            .map(|i| p[i] + move_by(axis, su * v.get(STRETCH) * r)[i] + move_by(side, w * r)[i]);
+        normalize(p)
+    }
+
+    #[test]
+    fn the_rift_zones_of_an_island_go_on_under_the_sea_as_ridges() {
+        let mut ridges = 0;
+        for seed in 0..8 {
+            let v = island_volcano(seed, 0.5);
+            for k in 0..v.rifts() {
+                let angle = v.get(RIFT_ANGLE + k);
+                let length = v.get(ARM_LENGTH + k);
+                let bend = v.get(ARM_BEND + k);
+                // The crest and the floor beside it, past the arm.
+                let on = |a: f64, off: f64| {
+                    let across = bend * a * a.min(length) + off;
+                    v.edifice(island_point(&v, angle, a, across)) / v.height()
+                };
+                let a = 1.3 * length;
+                let width = RIFT_RIDGE_WIDTH + RIFT_RIDGE_SPREAD * a;
+                let crest = on(a, 0.0);
+                let beside = on(a, 1.5 * width).max(on(a, -1.5 * width));
+                eprintln!("{seed} rift {k}: crest {crest:.3}, beside {beside:.3}");
+                // Under the sea, the crest stands above the floor beside
+                // it. A short arm can still be on land there, and another
+                // rift zone can be near.
+                if crest > beside + 0.02 && crest < 0.6 {
+                    ridges += 1;
+                }
+                // The ridge ends.
+                assert!(crest > 0.03, "{seed} {k}: {crest}");
+                let end = on(1.05 * RIFT_RIDGE_END * length, 0.0);
+                assert!(end < 0.5 * crest, "{seed} {k}: {end} {crest}");
+            }
+        }
+        assert!(ridges > 12, "{ridges}");
+    }
+
+    #[test]
+    fn the_debris_of_a_landslide_spreads_in_a_field_of_blocks() {
+        let mut fields = 0;
+        for seed in 0..8 {
+            let v = island_volcano(seed, 3.0);
+            let at = |s: usize| if s < 2 { SLIDE + 3 * s } else { SLIDE_3 };
+            for s in (0..3).filter(|&s| v.get(at(s) + 2) > 0.0) {
+                let angle = v.get(at(s));
+                // A patch of the field past the foot of the volcano.
+                let mut heights = Vec::new();
+                for i in 0..20 {
+                    for j in -5..=5 {
+                        let along = 1.6 + 0.06 * f64::from(i);
+                        let across = 0.04 * f64::from(j);
+                        let p = island_point(&v, angle, along, across);
+                        heights.push(v.edifice(p) / v.height());
+                    }
+                }
+                let mean = heights.iter().sum::<f64>() / heights.len() as f64;
+                let most = heights.iter().copied().fold(0.0, f64::max);
+                eprintln!("{seed} slide {s}: mean {mean:.4}, most {most:.4}");
+                // The field has debris all over it, and blocks stand out.
+                assert!(mean > 0.005, "{seed} {s}: {mean}");
+                assert!(most > 2.0 * mean, "{seed} {s}: {most} {mean}");
+                // It ends at `DEBRIS_FAR`.
+                let far = island_point(&v, angle, 1.02 * DEBRIS_FAR, 0.0);
+                assert_eq!(v.edifice(far), 0.0);
+                fields += 1;
+            }
+        }
+        assert!(fields >= 8, "{fields}");
     }
 }

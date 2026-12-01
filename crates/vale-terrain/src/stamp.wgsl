@@ -4426,6 +4426,18 @@ const SCAR_END = 0.9;
 const SCAR_BEND = 0.03;
 const DEBRIS_FROM = 0.8;
 const DEBRIS = 0.06;
+const DEBRIS_FAR = 3.2;
+const BLOCK_SIZE = 9.0;
+const BLOCK = 1.0;
+const GIANT_SIZE = 3.5;
+const GIANT = 3.0;
+const RIFT_RIDGE_END = 1.8;
+const RIFT_RIDGE_TOP = 0.85;
+const RIFT_RIDGE_FALL = 1.6;
+const RIFT_RIDGE_WIDTH = 0.16;
+const RIFT_RIDGE_SPREAD = 0.08;
+const RIFT_RIDGE_KNOBS = 0.4;
+const RIFT_RIDGE_ROUND = 0.04;
 const V_ARM_LENGTH = 15u;
 const V_ARM_WIDTH = 19u;
 const V_ARM_BEND = 49u;
@@ -4679,6 +4691,36 @@ fn volcano_island(v: u32, u: f32, w: f32, b: f32) -> f32 {
     let lw = w * CONE_LUMP_SIZE;
     let below = min(f / b, 1.0);
     f += CONE_LUMPS * volcano_lumps(lu, lw, 2.5, seed ^ 2u) * 4.0 * below * (1.0 - below);
+    for (var k = 0u; k < rifts; k++) {
+        let angle = volcano(v, V_RIFT_ANGLE + k);
+        let s = sin_any(angle);
+        let c = cos_any(angle);
+        let along = su * c + w * s;
+        let length = volcano(v, V_ARM_LENGTH + k);
+        let t = along / (RIFT_RIDGE_END * length);
+        if t <= 0.0 || t >= 1.0 {
+            continue;
+        }
+        let bend = volcano(v, V_ARM_BEND + k) * along * min(along, length);
+        let width = RIFT_RIDGE_WIDTH + RIFT_RIDGE_SPREAD * along;
+        let x = (w * c - su * s - bend) / width;
+        if abs(x) >= 1.0 {
+            continue;
+        }
+        let knobs = clamp(
+            1.0 + RIFT_RIDGE_KNOBS * volcano_octaves(su, w, seed ^ 19u, texel),
+            0.5,
+            1.0 / RIFT_RIDGE_TOP,
+        );
+        let crest = b * RIFT_RIDGE_TOP * pow(1.0 - t, RIFT_RIDGE_FALL) * knobs;
+        let ridge = crest * (1.0 - x * x) * (1.0 - x * x);
+        let round = min(min(RIFT_RIDGE_ROUND * b, ridge), f);
+        if round > 0.0 {
+            f = -smooth_min(-f, -ridge, round);
+        } else {
+            f = max(f, ridge);
+        }
+    }
     f += FLOWS * volcano_octaves(su, w, seed ^ 9u, texel) * smooth_between(0.5 * b, b, f);
     let cinders = volcano(v, V_CINDERS);
     if cinders > 0.0 && b < 1.0 {
@@ -4721,10 +4763,15 @@ fn volcano_island(v: u32, u: f32, w: f32, b: f32) -> f32 {
         let floor = b + SCAR_FLOOR - SCAR_FALL * out;
         f += max(min(f, floor) - f, -SCAR_MOST) * scar * depth;
         let lobe = smooth_between(DEBRIS_FROM, 1.0, along)
-            * (1.0 - smooth_between(0.8 * SLIDE_APRON, SLIDE_APRON, along))
+            * (1.0 - smooth_between(0.75 * DEBRIS_FAR, DEBRIS_FAR, along))
             * (1.0 - smooth_between(0.7, 1.0, abs(across) / (1.3 * wide)));
-        let blocks = noise3(vec3<f32>(u * 10.0, w * 10.0, 6.5), seed ^ 13u).x;
-        debris += depth * DEBRIS * lobe * (0.3 + max(blocks - 0.2, 0.0));
+        let thin = 1.0 - 0.5 * smooth_between(1.0, DEBRIS_FAR, along);
+        let small = noise3(vec3<f32>(u * BLOCK_SIZE, w * BLOCK_SIZE, 6.5), seed ^ 13u).x;
+        let small_block = max((small - 0.2) / 0.8, 0.0);
+        let giant = noise3(vec3<f32>(u * GIANT_SIZE, w * GIANT_SIZE, 8.5), seed ^ 21u).x;
+        let giant_block = max((giant - 0.3) / 0.7, 0.0);
+        let blocks = BLOCK * small_block * small_block + GIANT * giant_block * giant_block;
+        debris += depth * DEBRIS * lobe * thin * (0.3 + blocks);
     }
     return max(f, 0.0) + debris;
 }
