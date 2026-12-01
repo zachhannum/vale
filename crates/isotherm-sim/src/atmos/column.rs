@@ -128,6 +128,10 @@ pub struct ColumnOut {
     pub lw_mismatch_since_update: f64,
 }
 
+/// The seconds that a thread spends in the parts of the column physics:
+/// radiation, convection, condensation, boundary layer.
+pub type PartTimes = [f64; 4];
+
 /// Applies the physics of one step to the column.
 pub fn step_column(
     x: &ColumnIn,
@@ -136,6 +140,26 @@ pub fn step_column(
     scratch: &mut Scratch,
     out: &mut ColumnOut,
 ) {
+    step_column_timed(x, st, cache, scratch, out, None);
+}
+
+/// [`step_column`] that adds the time of its parts to `times`.
+pub fn step_column_timed(
+    x: &ColumnIn,
+    st: &mut ColumnState,
+    cache: &mut Cache,
+    scratch: &mut Scratch,
+    out: &mut ColumnOut,
+    mut times: Option<&mut PartTimes>,
+) {
+    let mut mark = times.as_ref().map(|_| std::time::Instant::now());
+    let mut lap = |part: usize, times: &mut Option<&mut PartTimes>| {
+        if let (Some(t), Some(m)) = (times.as_deref_mut(), mark.as_mut()) {
+            let now = std::time::Instant::now();
+            t[part] += (now - *m).as_secs_f64();
+            *m = now;
+        }
+    };
     let phys = x.phys;
     let l = st.t.len();
     assert!(l >= 2, "a column has at least two levels");
@@ -202,6 +226,7 @@ pub fn step_column(
         cache.valid = true;
         cache.lw_mismatch_j = 0.0;
     }
+    lap(0, &mut times);
     for k in 0..l {
         st.t[k] += (cache.lw_heating[k] + cache.sw_heating[k]) * dt;
     }
@@ -212,8 +237,10 @@ pub fn step_column(
     cache.conv_rain = out.precip_convective;
     cache.conv_base = conv.base;
     cache.conv_top = if conv.rain > 0.0 { conv.top } else { None };
+    lap(1, &mut times);
     out.precip_large_scale = condensation::condense(phys, x.p_half, x.p_full, st.t, st.q) / dt;
 
+    lap(2, &mut times);
     // The boundary layer. The geopotential is the one of the start of the
     // step; the physics holds it fixed.
     let mut sw_absorbed = [0.0; TILES];
@@ -253,6 +280,7 @@ pub fn step_column(
         scratch,
     );
 
+    lap(3, &mut times);
     out.lw_mismatch = emitted + out.boundary.lw_correction - cache.lw_up;
     cache.lw_mismatch_j += out.lw_mismatch * dt;
     out.lw_mismatch_since_update = cache.lw_mismatch_j;
