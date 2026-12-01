@@ -378,7 +378,8 @@ struct EddyForcing {
     /// m²/s².
     flux: [f64; BANDS],
     /// The eddy flux of the depth of the lower layer toward the north, with
-    /// the sign reversed, in m²/s.
+    /// the sign reversed, in m²/s: `F_s / f`, with a taper to 0 at the
+    /// equator.
     thickness: [f64; BANDS],
 }
 
@@ -410,6 +411,11 @@ fn eddy_forcing(p: &Params, g: &Geometry, h2e: &[f64; BANDS]) -> EddyForcing {
     }
     smooth(&mut thickness, 2);
     let stress: [f64; BANDS] = std::array::from_fn(|k| g.f[k] * thickness[k]);
+    // The eddy flux of the depth is `F_s / f` where the mixing length is
+    // free, and it falls to 0 at the equator with `f`, as the form stress
+    // does.
+    let f_cap = g.f45 / MIXING_MAX;
+    let thickness = std::array::from_fn(|k| thickness[k] * (g.f[k].abs() / f_cap).min(1.0));
     let source = stress.map(f64::abs);
     let sink = wave_sink(g, p.radius, &lr, &source);
     EddyForcing {
@@ -940,5 +946,21 @@ mod tests {
             assert!(other < 0.05, "{other}");
             assert!((total - 1.0).abs() < 1e-12, "{total}");
         }
+    }
+
+    #[test]
+    fn the_eddy_flux_of_the_depth_is_the_form_stress_over_f_and_0_at_the_equator() {
+        let planet = earth();
+        let p = Params::new(&planet);
+        let g = Geometry::new(planet.radius_m, planet.omega);
+        let h2e: [f64; BANDS] =
+            std::array::from_fn(|k| p.depth * (0.5 + 0.3 * g.phi[k].sin().powi(2)));
+        let e = eddy_forcing(&p, &g, &h2e);
+        for k in [BANDS / 2 - 1, BANDS / 2] {
+            assert!(e.thickness[k].abs() < 0.1 * e.stress[k].abs() / g.f[k].abs());
+        }
+        let k45 = BANDS / 2 + 22;
+        let ratio = e.thickness[k45] * g.f[k45] / e.stress[k45];
+        assert!((ratio - 1.0).abs() < 1e-12, "{ratio}");
     }
 }
