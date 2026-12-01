@@ -137,8 +137,9 @@ impl Projection {
 
     fn in_clip(&self, f: LonLat, tol: f64) -> bool {
         let c = &self.clip;
-        f[0] >= c.lon_min - tol
-            && f[0] <= c.lon_max + tol
+        // The longitude cut of a polar frame is not an edge of the map.
+        let polar = matches!(self.frame, Frame::Polar { .. });
+        (polar || f[0] >= c.lon_min - tol && f[0] <= c.lon_max + tol)
             && f[1] >= c.lat_min - tol
             && f[1] <= c.lat_max + tol
     }
@@ -227,6 +228,23 @@ impl Projection {
         let f: Vec<LonLat> = dense.iter().map(|p| self.frame.to_frame(*p)).collect();
         let u = unwrap(&f);
         let mut out = Vec::new();
+        if matches!(self.frame, Frame::Polar { .. }) {
+            // The longitude cut of a polar frame is not an edge of the map.
+            // A line on the cut, such as the meridian north of the center,
+            // stays whole.
+            let clip = ClipRect {
+                lon_min: f64::NEG_INFINITY,
+                lon_max: f64::INFINITY,
+                ..self.clip
+            };
+            for piece in clip_line_rect(&u, &clip) {
+                let pts = self.emit(&densify(&piece, 1.0, false));
+                if pts.len() >= 2 {
+                    out.push(pts);
+                }
+            }
+            return out;
+        }
         for s in shifts(&u) {
             let shifted: Vec<LonLat> = u.iter().map(|p| [p[0] + s, p[1]]).collect();
             for piece in clip_line_rect(&shifted, &self.clip) {
@@ -541,6 +559,25 @@ mod tests {
 
     fn proj(kind: ProjectionKind, lon0: f64, lat0: f64) -> Projection {
         Projection::new(spec(kind, lon0, lat0), 1.0).unwrap()
+    }
+
+    #[test]
+    fn the_meridian_through_the_center_of_an_azimuthal_map_is_whole() {
+        for kind in [
+            ProjectionKind::LambertAzimuthal,
+            ProjectionKind::Orthographic,
+            ProjectionKind::Stereographic,
+        ] {
+            for (lon0, lat0) in [(0.0, 0.0), (30.0, 0.0), (20.0, 30.0)] {
+                let p = proj(kind, lon0, lat0);
+                let line: Vec<LonLat> = (-80..=80).map(|lat| [lon0, f64::from(lat)]).collect();
+                let pieces = p.project_line(&line);
+                assert_eq!(pieces.len(), 1, "{kind:?} {lon0} {lat0}");
+                let north = p.forward([lon0, 80.0]).unwrap();
+                let end = *pieces[0].last().unwrap();
+                assert!((end - north).hypot() < 1e-9, "{kind:?} {lon0} {lat0}");
+            }
+        }
     }
 
     #[test]
