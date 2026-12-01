@@ -2,6 +2,8 @@
 //! a list of 32-bit words, in the layout of the structs of `core_common.wgsl`:
 //! every member is a `vec4`, so a row has no padding.
 
+#![allow(clippy::needless_range_loop)]
+
 use isotherm_sim::dycore::Mesh;
 use isotherm_sim::dycore::cases::{coriolis, lat_lon};
 use isotherm_sim::dycore::step::rot_weights;

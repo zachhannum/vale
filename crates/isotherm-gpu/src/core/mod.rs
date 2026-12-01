@@ -9,6 +9,8 @@
 //! GPU. The temperature is stored as the difference from the mean of its
 //! level at the upload, and the surface pressure as a compensated pair.
 
+#![allow(clippy::needless_range_loop)]
+
 use std::collections::HashMap;
 
 use isotherm_sim::dycore::Mesh;

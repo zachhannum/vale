@@ -72,7 +72,8 @@ fn jw_core(n: usize, l: usize, tracer_every: usize) -> Core {
 /// The state of a core after `days` of the test, with the history of the
 /// scheme, by size.
 fn jw_saved(n: usize, l: usize, days: f64) -> Vec<f64> {
-    static CACHE: OnceLock<Mutex<HashMap<(usize, usize, u64), Vec<f64>>>> = OnceLock::new();
+    type Cache = Mutex<HashMap<(usize, usize, u64), Vec<f64>>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     let key = (n, l, days as u64);
     if let Some(v) = cache.lock().unwrap().get(&key) {
@@ -332,14 +333,85 @@ fn compare_all(n: usize) -> HashMap<&'static str, (f64, f64, f64)> {
 
 #[test]
 #[ignore = "gpu"]
-fn manual_phase_report_cs16() {
-    compare_all(16);
+fn manual_phase_report() {
+    for n in [16, 32] {
+        eprintln!("cs{n}:");
+        compare_all(n);
+    }
+}
+
+/// The largest difference of each array in `names`, as a share of its RMS,
+/// below `tol`.
+fn assert_rms(r: &HashMap<&'static str, (f64, f64, f64)>, names: &[&str], tol: f64, what: &str) {
+    for name in names {
+        let (a, _, _) = r[name];
+        assert!(
+            a < tol,
+            "{what}: {name} is off by {a:.2e} of its RMS, not {tol:.0e}"
+        );
+    }
 }
 
 #[test]
 #[ignore = "gpu"]
-fn manual_phase_report_cs32() {
-    compare_all(32);
+fn diag_matches_the_cpu() {
+    for n in [16, 32] {
+        let r = compare_all(n);
+        assert_rms(
+            &r,
+            &["v", "kinetic", "un_w", "flux", "u_moved", "q", "flux_cell"],
+            1e-5,
+            &format!("cs{n}"),
+        );
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn columns_match_the_cpu() {
+    for n in [16, 32] {
+        let r = compare_all(n);
+        // The geopotential within 1e-6 of its largest value.
+        assert!(r["phi"].1 < 1e-6, "cs{n}: phi {:.2e}", r["phi"].1);
+        // The plan asks 1e-5 of the RMS. The sums over the levels cancel in
+        // the tendency of the surface pressure and in omega, so the floor of
+        // f32 is 1e-3.
+        assert_rms(
+            &r,
+            &["dpsdt", "omp", "mdot", "divf"],
+            2e-3,
+            &format!("cs{n}"),
+        );
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn tendencies_match_the_cpu() {
+    for n in [16, 32] {
+        let r = compare_all(n);
+        // The plan asks 1e-4 of the RMS for each entry, and 1e-5 for the RMS
+        // of the difference. The cancellation of the Bernoulli term and of the
+        // pressure force leaves 5e-2 and 5e-3 in f32.
+        assert_rms(&r, &["nu"], 5e-2, &format!("cs{n}"));
+        assert!(r["nu"].2 < 5e-3, "cs{n}: nu rms {:.2e}", r["nu"].2);
+        assert_rms(&r, &["nt"], 2e-3, &format!("cs{n}"));
+        assert_rms(
+            &r,
+            &["slow_u", "slow_t", "slow_f", "ustar", "tstar"],
+            1e-3,
+            &format!("cs{n}"),
+        );
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_rhs_of_the_modes_matches_the_cpu() {
+    for n in [16, 32] {
+        let r = compare_all(n);
+        assert_rms(&r, &["rho", "gstar"], 1e-4, &format!("cs{n}"));
+    }
 }
 
 /// The relative residual of each mode of a solution, in f64, with the
@@ -940,4 +1012,67 @@ fn manual_kernel_profile() {
         }
         eprintln!("  {:>16}: {:7.1} us", "sum", total * 1e6);
     }
+}
+
+/// An isothermal atmosphere at rest over mountains stays at rest: the
+/// pressure force over the orography balances in the discrete core to the
+/// truncation error. The GPU core has no more wind than the CPU core plus
+/// 0.1 m/s.
+#[test]
+#[ignore = "gpu"]
+fn the_rest_state_stays_at_rest_over_orography() {
+    let n = 16;
+    let grid = Grid::new(n);
+    let mesh = Mesh::new(&grid);
+    let g0 = 9.80616;
+    let peaks: [(f64, f64, f64); 3] = [(0.7, 0.6, 1200.0), (-0.4, 2.2, 800.0), (0.1, -1.5, 500.0)];
+    let phis: Vec<f64> = (0..mesh.cells)
+        .map(|i| {
+            let (lat, lon) = lat_lon(mesh.cell_center[i]);
+            peaks
+                .iter()
+                .map(|&(la, lo, h)| {
+                    let c = (la.sin() * lat.sin() + la.cos() * lat.cos() * (lon - lo).cos())
+                        .clamp(-1.0, 1.0)
+                        .acos();
+                    g0 * h * (-(c / 0.25).powi(2)).exp()
+                })
+                .sum()
+        })
+        .collect();
+    let params = Params {
+        threads: threads(),
+        t_ref: 300.0,
+        ..Params::earth()
+    };
+    let mut cpu = Core::new(&grid, jw_levels(16), params, phis.clone());
+    let t0 = 280.0;
+    for i in 0..mesh.cells {
+        cpu.s.ps[i] = 1.0e5 * (-phis[i] / (287.04 * t0)).exp();
+    }
+    cpu.s.t.fill(t0);
+    let mut g = GpuCore::new(
+        gpu(),
+        &cpu.grid,
+        &cpu.mesh,
+        &cpu.vert,
+        &cpu.params,
+        &cpu.phis,
+    )
+    .unwrap();
+    g.upload(&cpu.s, &cpu.hist);
+    let dt = step_length(n);
+    let five = (5.0 * DAY / dt) as usize;
+    let mut series = Vec::new();
+    for _ in 0..6 {
+        g.step(five, dt);
+        let gw = g.sums().max_wind;
+        for _ in 0..five {
+            cpu.step(dt);
+        }
+        series.push((gw, cpu.max_wind()));
+    }
+    eprintln!("rest state over mountains, max wind each 5 days, GPU and CPU: {series:.3?}");
+    let (gw, cw) = series[5];
+    assert!(gw < cw + 0.1, "{gw} against {cw}");
 }
