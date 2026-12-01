@@ -8,7 +8,7 @@ use super::{BANDS, CP, Physics, SIGMA};
 pub fn column_water(q: &[f64], p_half: &[f64], g: f64) -> f64 {
     q.iter()
         .enumerate()
-        .map(|(k, &q)| q * (p_half[k + 1] - p_half[k]))
+        .map(|(k, &q)| q.max(0.0) * (p_half[k + 1] - p_half[k]))
         .sum::<f64>()
         / g
 }
@@ -32,14 +32,14 @@ pub fn optical_depth(phys: &Physics, dry: f64, p_half: &[f64], q: &[f64], tau: &
     let total: f64 = (0..l)
         .map(|k| {
             let p = 0.5 * (p_half[k] + p_half[k + 1]);
-            q[k] * p * (p_half[k + 1] - p_half[k])
+            q[k].max(0.0) * p * (p_half[k + 1] - p_half[k])
         })
         .sum();
     tau[0] = 0.0;
     let mut sum = 0.0;
     for k in 0..l {
         let p = 0.5 * (p_half[k] + p_half[k + 1]);
-        sum += q[k] * p * (p_half[k + 1] - p_half[k]);
+        sum += q[k].max(0.0) * p * (p_half[k + 1] - p_half[k]);
         let sigma = p_half[k + 1] / ps;
         let wet = if total > 0.0 { sum / total } else { 0.0 };
         tau[k + 1] = dry_part * sigma * sigma + wet_part * wet;
@@ -55,10 +55,16 @@ pub struct LongwaveOut {
 }
 
 /// The gray two-stream solve with the exact transmissivity of each layer and
-/// the Planck source at the layer temperature. `cloud` is the cloud fraction
-/// of each layer; a cloudy layer has `t = (1 − c) e^{−Δτ} + c e^{−Δτ − τ_cl}`.
+/// a Planck source `σT⁴` that is linear in `τ` across the layer. The
+/// temperature of a level belongs to the middle of its layer in `τ`; the
+/// source at the half levels follows from the levels by interpolation in `τ`
+/// (extrapolation at the top and the ground), and the source term of the
+/// layer is `B_1 − B_0 t − (B_1 − B_0)(1 − t)/Δτ` going down and the mirror
+/// image going up. `cloud` is the cloud fraction of each layer; a cloudy layer
+/// has `t = (1 − c) e^{−Δτ} + c e^{−Δτ − τ_cl}` and `Δτ = −ln t`.
 /// `heating` gets the tendency of `T` in K/s. `up` and `down` (`L + 1`) get
-/// the fluxes; the net upward flux is `up − down`.
+/// the fluxes; the net upward flux is `up − down`. `bint` (`L + 1`) is work
+/// space.
 pub fn longwave(
     phys: &Physics,
     p_half: &[f64],
@@ -68,20 +74,53 @@ pub fn longwave(
     surface_t4: f64,
     up: &mut [f64],
     down: &mut [f64],
+    bint: &mut [f64],
     heating: &mut [f64],
 ) -> LongwaveOut {
     let l = t.len();
+    let b = |k: usize| SIGMA * t[k].powi(4);
+    let mid = |k: usize| 0.5 * (tau[k] + tau[k + 1]);
+    // The source at the half levels.
+    let lerp = |k0: usize, k1: usize, at: f64| {
+        let span = mid(k1) - mid(k0);
+        let w = if span > 1e-12 {
+            (at - mid(k0)) / span
+        } else {
+            0.5
+        };
+        (b(k0) + w * (b(k1) - b(k0))).max(0.0)
+    };
+    bint[0] = if l > 1 { lerp(0, 1, tau[0]) } else { b(0) };
+    for j in 1..l {
+        bint[j] = lerp(j - 1, j, tau[j]);
+    }
+    bint[l] = if l > 1 {
+        lerp(l - 2, l - 1, tau[l])
+    } else {
+        b(l - 1)
+    };
+    let layer = |k: usize| {
+        let trans = layer_transmissivity(phys, tau[k + 1] - tau[k], cloud[k]);
+        let dtau = -trans.max(1e-300).ln();
+        // (1 − t) / Δτ, with its limit for a thin layer.
+        let phi = if dtau > 1e-9 {
+            (1.0 - trans) / dtau
+        } else {
+            1.0 - 0.5 * dtau
+        };
+        (trans, phi)
+    };
     down[0] = 0.0;
     for k in 0..l {
-        let trans = layer_transmissivity(phys, tau[k + 1] - tau[k], cloud[k]);
-        let b = SIGMA * t[k].powi(4);
-        down[k + 1] = down[k] * trans + b * (1.0 - trans);
+        let (trans, phi) = layer(k);
+        let (b0, b1) = (bint[k], bint[k + 1]);
+        down[k + 1] = (down[k] * trans + b1 - b0 * trans - (b1 - b0) * phi).max(0.0);
     }
     up[l] = SIGMA * surface_t4;
     for k in (0..l).rev() {
-        let trans = layer_transmissivity(phys, tau[k + 1] - tau[k], cloud[k]);
-        let b = SIGMA * t[k].powi(4);
-        up[k] = up[k + 1] * trans + b * (1.0 - trans);
+        let (trans, phi) = layer(k);
+        let (b0, b1) = (bint[k], bint[k + 1]);
+        up[k] = (up[k + 1] * trans + b0 - b1 * trans + (b1 - b0) * phi).max(0.0);
     }
     for k in 0..l {
         let net_below = up[k + 1] - down[k + 1];
@@ -137,7 +176,9 @@ pub fn shortwave(
     let wet = (w / phys.w_ref).max(0.0).sqrt();
     let mut out = ShortwaveOut::default();
     heating.iter_mut().for_each(|h| *h = 0.0);
-    let wq: f64 = (0..l).map(|k| q[k] * (p_half[k + 1] - p_half[k])).sum();
+    let wq: f64 = (0..l)
+        .map(|k| q[k].max(0.0) * (p_half[k + 1] - p_half[k]))
+        .sum();
     let wc: f64 = (0..l).map(|k| cloud[k] * (p_half[k + 1] - p_half[k])).sum();
     for b in 0..BANDS {
         let s = insolation[b];
@@ -158,7 +199,11 @@ pub fn shortwave(
             let dp = p_half[k + 1] - p_half[k];
             // With no vapor or no cloud, the part goes to the levels by mass.
             let by_mass = dp / (p_half[l] - p_half[0]);
-            let wet_share = if wq > 0.0 { q[k] * dp / wq } else { by_mass };
+            let wet_share = if wq > 0.0 {
+                q[k].max(0.0) * dp / wq
+            } else {
+                by_mass
+            };
             let cloud_share = if wc > 0.0 {
                 cloud[k] * dp / wc
             } else {
