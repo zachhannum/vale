@@ -1,6 +1,7 @@
 //! The wgpu compute shaders of the steps of `isotherm-sim`.
 
 pub mod core;
+pub mod coupling;
 mod device;
 pub mod model;
 mod ops;
@@ -8,6 +9,7 @@ pub mod physics;
 pub mod solve;
 
 pub use core::GpuCore;
+pub use coupling::GpuCoupling;
 pub use device::Gpu;
 pub use model::GpuModel;
 pub use ops::{ADVECTION_WGSL, DIVERGENCE_WGSL, GRADIENT_WGSL, GpuGrid, GpuOps, LAPLACIAN_WGSL};
@@ -100,6 +102,11 @@ mod tests {
     fn core_shader_is_valid() {
         validate(&core::core_wgsl());
         validate(core::modes::MODES_WGSL);
+    }
+
+    #[test]
+    fn coupling_shader_is_valid() {
+        validate(include_str!("shaders/coupling.wgsl"));
     }
 
     #[test]

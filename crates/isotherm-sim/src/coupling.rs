@@ -469,6 +469,9 @@ pub fn reduce(
     }
 }
 
+/// The first cell and the four weights of a column or a row of model cells.
+pub type SplineAxis = (i32, [f32; 4]);
+
 /// The weight of the corners of the kind of a place above which they alone
 /// give its value, as in `fine.rs`.
 const OWN_KIND: f64 = 0.05;
@@ -606,7 +609,7 @@ impl Downscale {
     /// The tables of the spline: the width of the table of cells of a face,
     /// the cells of all faces with the margin, and the first cell and the
     /// four weights of each column or row of model cells.
-    pub fn spline_tables(&self) -> (usize, &[u32], &[(i32, [f32; 4])]) {
+    pub fn spline_tables(&self) -> (usize, &[u32], &[SplineAxis]) {
         (self.table.width(), self.table.cells(), self.table.axes())
     }
 
