@@ -181,7 +181,12 @@ pub fn shortwave(
 ) -> ShortwaveOut {
     let l = q.len();
     let w = column_water(q, p_half, phys.g);
-    let wet = (w / phys.w_ref).max(0.0).sqrt();
+    let gray = phys.gray_profile.is_some();
+    let wet = if gray {
+        1.0
+    } else {
+        (w / phys.w_ref).max(0.0).sqrt()
+    };
     let mut out = ShortwaveOut::default();
     heating.iter_mut().for_each(|h| *h = 0.0);
     let wq: f64 = (0..l)
@@ -203,6 +208,18 @@ pub fn shortwave(
         out.reflectance[b] = r;
         out.down_surface[b] = s * (1.0 - r - clear - cloudy);
         out.air += s * (clear + cloudy);
+        if gray {
+            // The beam of Frierson (2007, Eq. 16 and 18):
+            // D_S = S exp(−τ_S0 σ⁴), with `a_clear` the share absorbed in all.
+            let tau0 = -(1.0 - clear.min(0.999)).ln();
+            let ps = p_half[l];
+            let beam = |k: usize| (-tau0 * (p_half[k] / ps).powi(4)).exp();
+            for k in 0..l {
+                let dp = p_half[k + 1] - p_half[k];
+                heating[k] += s * (beam(k) - beam(k + 1)) * phys.g / (CP * dp);
+            }
+            continue;
+        }
         for k in 0..l {
             let dp = p_half[k + 1] - p_half[k];
             // With no vapor or no cloud, the part goes to the levels by mass.
