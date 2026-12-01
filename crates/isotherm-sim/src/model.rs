@@ -274,6 +274,24 @@ impl Params {
             light_extinction: 0.5,
             albedo_canopy: [0.05, 0.23],
         }
+        .with_env()
+    }
+
+    fn with_env(mut self) -> Params {
+        let get = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f64>().ok());
+        if let Some(v) = get("ISOTHERM_P_OROGRAPHIC") {
+            self.orographic = v;
+        }
+        if let Some(v) = get("ISOTHERM_P_GROUND_WETNESS") {
+            self.ground_wetness = v;
+        }
+        if let Some(v) = get("ISOTHERM_P_TRANSPORT") {
+            self.transport_depth_m = v;
+        }
+        if let Some(v) = get("ISOTHERM_P_RAIN_HUMIDITY") {
+            self.rain_humidity = v;
+        }
+        self
     }
 
     /// The lapse rate on a planet with the surface gravity `g`, in K/m.
@@ -810,6 +828,19 @@ impl Model {
             let rise = upslope - p.boundary_layer_m * divergence[i];
             self.precip[i] = precip;
             self.cloud[i] = water::cloud_cover(p, q / qs, rise, precip);
+            if crate::diag::on() {
+                let fall = 1.0 - (-s.dt / p.rain_time_s).exp();
+                let sat = (q - p.rain_humidity * qs).max(0.0) * fall * column / s.dt;
+                let oro = (p.orographic * s.air_density * q * upslope).max(0.0);
+                let tot = (sat + oro).max(1e-30);
+                crate::diag::add(n, i, 0, precip * sat / tot * DAY_S);
+                crate::diag::add(n, i, 1, precip * oro / tot * DAY_S);
+                crate::diag::add(n, i, 2, precip * DAY_S);
+                crate::diag::add(n, i, 4, q / qs);
+                crate::diag::add(n, i, 5, upslope);
+                crate::diag::add(n, i, 6, q);
+                crate::diag::add(n, i, 7, 1.0);
+            }
         }
     }
 
@@ -1011,7 +1042,11 @@ impl Model {
                 let rate = water::evaporation_rate(&p, speed, 1.0 - a, s.evaporation_factor);
                 let qs = saturation(sst, ps).0;
                 let q = mo.humidity[i];
-                (mo.humidity[i], _) = water::column_step(q, qs, rate, precip, s.column(i), dt);
+                let e;
+                (mo.humidity[i], e) = water::column_step(q, qs, rate, precip, s.column(i), dt);
+                if crate::diag::on() {
+                    crate::diag::add(n, i, 3, e * DAY_S);
+                }
             } else {
                 let mut tg = st.ground[i]
                     + (self.ground_r[i] - self.ground_f[i] * self.delta[i]) / self.ground_a[i];
@@ -1056,6 +1091,9 @@ impl Model {
                     next = q + dt * (evaporation - precip) / s.column(i);
                 }
                 mo.humidity[i] = next.max(0.0);
+                if crate::diag::on() {
+                    crate::diag::add(n, i, 3, evaporation * DAY_S);
+                }
                 let (w, runoff) = water::bucket(&p, soil, inflow, dt * evaporation);
                 mo.soil[i] = w;
                 self.runoff[i] = runoff / dt;
@@ -1130,6 +1168,9 @@ impl Model {
                 &self.runoff,
             ],
         );
+        if (self.ledger.step + 1).is_multiple_of(u64::from(12 * STEPS_PER_MONTH)) {
+            crate::diag::dump();
+        }
         if (self.ledger.step + 1).is_multiple_of(u64::from(STEPS_PER_MONTH)) {
             self.circulation
                 .month_end_from(&self.grid, s, &self.ledger.means);
