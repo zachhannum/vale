@@ -271,7 +271,6 @@ fn a_run_restored_at_the_end_of_a_month_keeps_its_currents() {
     a.run(60);
     let b = Model::restore(&world, a.snapshot()).unwrap();
     assert_eq!(b.circulation().current(), a.circulation().current());
-    assert_eq!(b.circulation().base(), a.circulation().base());
     assert_eq!(b.air().state(), a.air().state());
 }
 

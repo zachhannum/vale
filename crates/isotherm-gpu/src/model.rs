@@ -16,11 +16,11 @@ use isotherm_fields::Means;
 use isotherm_sim::circulation::east_north;
 use isotherm_sim::grid::dot;
 use isotherm_sim::model::SNOW_BANDS;
-use isotherm_sim::zonal::BANDS;
 use isotherm_sim::water::DAY_S;
+use isotherm_sim::zonal::BANDS;
 use isotherm_sim::{
-    Air, Circulation, Grid, Ledger, Params, RunEnd, RunState, STEPS_PER_MONTH, Setup, State, Stepper,
-    WaterState, YearSummary, humidity,
+    Air, Circulation, Grid, Ledger, Params, RunEnd, RunState, STEPS_PER_MONTH, Setup, State,
+    Stepper, WaterState, YearSummary, humidity,
 };
 use isotherm_world::World;
 
@@ -624,7 +624,7 @@ impl GpuModel {
             nd: n_d as u32,
             ratio: ratio as u32,
             bands: BANDS as u32,
-            width: air.spline_tables().map_or(0, |t| t.0) as u32,
+            width: air.spline_tables().map_or(0, |t| t.width) as u32,
             direct: u32::from(ratio == 1),
             surface: isotherm_sim::air::SURFACE_FACTOR as f32,
             pad: 0.0,
@@ -648,7 +648,8 @@ impl GpuModel {
             gpu.storage("isotherm cell bands", bytemuck::cast_slice(&table))
         };
         let (spline_cells, spline_axis) = match air.spline_tables() {
-            Some((_, cells, axis)) => {
+            Some(tables) => {
+                let (cells, axis) = (tables.cells, tables.axis);
                 let table: Vec<[f32; 4]> = axis
                     .iter()
                     .flat_map(|a| [a.1, [a.0 as f32, 0.0, 0.0, 0.0]])
@@ -839,12 +840,7 @@ impl GpuModel {
                 ),
                 gpu.group(
                     &p.air_blocks,
-                    &[
-                        (2, &terrain),
-                        (31, &air_uniform),
-                        (32, &tsl),
-                        (36, &air_in),
-                    ],
+                    &[(2, &terrain), (31, &air_uniform), (32, &tsl), (36, &air_in)],
                 ),
             ],
             air_wind: gpu.group(
@@ -1426,7 +1422,9 @@ impl GpuModel {
     /// Replaces the state of the air with the state of a CPU run, for tests
     /// that start the GPU and the CPU from the same state.
     pub fn set_air(&mut self, state: &[f64]) {
-        self.air.set_state(state).expect("the state of the air fits");
+        self.air
+            .set_state(state)
+            .expect("the state of the air fits");
     }
 
     /// Moves the ledger to `ledger` and sets the circulation that

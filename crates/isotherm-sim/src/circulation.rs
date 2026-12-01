@@ -1,8 +1,6 @@
 //! The wind-driven currents of the sea of tier 2, from the surface wind of
 //! the air.
 
-use std::f64::consts::PI;
-
 use isotherm_fields::{Means, Output, Period};
 
 use crate::grid::{Grid, Vector, add, cross, dot, normalize, scale, sub};
@@ -10,23 +8,6 @@ use crate::gyre::Gyres;
 use crate::ocean::Water;
 use crate::{STEPS_PER_MONTH, Setup};
 
-/// The bands of latitude of the zonal mean temperature, 5° each.
-const BINS: usize = 36;
-/// The sectors of longitude of the rising branch.
-const SECTORS: usize = 36;
-const SECTOR_DEG: f64 = 360.0 / SECTORS as f64;
-/// The depth of the boundary layer of Lindzen and Nigam (1987), in m.
-const BOUNDARY_LAYER_M: f64 = 1500.0;
-/// The height of the tropopause of the Earth, in m.
-const TROPOPAUSE_M: f64 = 15_000.0;
-/// The scale height of the air of the Earth, `R T₀ / g₀`, in m.
-const EARTH_SCALE_HEIGHT_M: f64 = 287.053 * 288.15 / 9.80665;
-/// The amplitude of the pressure of the cells, as a share of the surface
-/// pressure for each unit of `Δ_h`.
-const AMPLITUDE: f64 = 0.03;
-/// The friction rate of the surface wind over the sea, in 1/s. Land has
-/// twice this rate.
-pub const FRICTION_SEA: f64 = 1.5e-5;
 /// The drag coefficient of the wind on the sea.
 const DRAG: f64 = 1.3e-3;
 /// The speed of the gusts about the mean wind of a month, in m/s.
@@ -39,43 +20,13 @@ const THERMOCLINE_M: f64 = 500.0;
 /// The latitude of the rate that limits the Ekman transport.
 const EKMAN_LATITUDE_DEG: f64 = 5.0;
 const MAX_SUBSTEPS: usize = 32;
-/// The edge of the Hadley cell above which a planet is a slow rotator.
-const SLOW_LATITUDE_DEG: f64 = 60.0;
-
-/// The regime of the circulation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Regime {
-    /// Three cells in each hemisphere: trade winds and westerlies.
-    Fast,
-    /// One Hadley cell from the equator to each pole.
-    Slow,
-    /// The same side always faces the star: a day-night circulation.
-    Locked,
-}
-
 /// The f64 buffers of the circulation for each cell.
-pub const F64_PER_CELL: usize = 15;
+pub const F64_PER_CELL: usize = 14;
 
-/// The pressure, the winds, and the currents of a run.
+/// The currents of a run.
 pub struct Circulation {
-    regime: Regime,
-    /// The edge of the Hadley cell and the latitude of the rising branch,
-    /// in degrees.
-    hadley_deg: f64,
-    /// The latitude of the rising branch in each sector of longitude, in
-    /// degrees.
-    rising: [f64; SECTORS],
-    /// `Δ_h`, the fractional difference of the temperature from the
-    /// equator to the poles.
-    contrast: f64,
-    /// The amplitude `A` of the pressure of the cells, in Pa.
-    amplitude: f64,
-    /// The pressure for each kelvin of the sea-level temperature, in Pa/K.
-    kappa: f64,
     /// The density of the air at the surface, in kg/m³.
     density: f64,
-    /// `p_s + p_cell + κ T_ref − mean` of each cell, in Pa.
-    base: Vec<f64>,
     scratch: Vec<Vector>,
     gyres: Gyres,
     current: Vec<Vector>,
@@ -106,25 +57,6 @@ fn balance(g: Vector, c: Vector, friction: f64, f: f64) -> Vector {
     scale(sub(scale(g, friction), scale(cross(c, g), f)), 1.0 / d)
 }
 
-/// A cosine step from `a` at `x = 0` to `b` at `x = 1`.
-fn cosine(a: f64, b: f64, x: f64) -> f64 {
-    a + (b - a) * 0.5 * (1.0 - (PI * x.clamp(0.0, 1.0)).cos())
-}
-
-/// The value at `x` of a profile of nodes in order of their position.
-fn profile(nodes: &[(f64, f64)], x: f64) -> f64 {
-    if x <= nodes[0].0 {
-        return nodes[0].1;
-    }
-    for w in nodes.windows(2) {
-        let ((x0, a), (x1, b)) = (w[0], w[1]);
-        if x <= x1 {
-            return cosine(a, b, (x - x0) / (x1 - x0).max(1e-9));
-        }
-    }
-    nodes[nodes.len() - 1].1
-}
-
 impl Circulation {
     /// The circulation of a run whose first month starts from the
     /// sea-level temperature `temperature`, in K.
@@ -132,14 +64,7 @@ impl Circulation {
         let n = grid.len();
         let zeros = || vec![0.0; n];
         let mut circulation = Circulation {
-            regime: Regime::Fast,
-            hadley_deg: 0.0,
-            rising: [0.0; SECTORS],
-            contrast: 0.0,
-            amplitude: 0.0,
-            kappa: 0.0,
             density: 0.0,
-            base: zeros(),
             scratch: vec![[0.0; 3]; n],
             gyres: Gyres::new(grid, setup),
             current: vec![[0.0; 3]; n],
@@ -148,14 +73,14 @@ impl Circulation {
             substeps: 1,
             old: zeros(),
         };
-        circulation.set_pattern(grid, setup, temperature);
+        circulation.set_density(grid, setup, temperature);
         circulation
     }
 
     /// The circulation of a run that continues `means`, with the
     /// streamfunction `psi` that the last month that ended solved. In the
-    /// first month of the run, the pattern comes from the sea-level
-    /// temperature `start` of the start of the run.
+    /// first month of the run, the density of the air comes from the
+    /// sea-level temperature `start` of the start of the run.
     pub fn resume(
         grid: &Grid,
         setup: &Setup,
@@ -165,16 +90,16 @@ impl Circulation {
     ) -> Circulation {
         let mut circulation = Circulation::new(grid, setup, start);
         if let Some([t, east, north]) = last_month(means) {
-            circulation.set_pattern(grid, setup, &sea_level(setup, &t));
+            circulation.set_density(grid, setup, &sea_level(setup, &t));
             circulation.gyres.set_streamfunction(psi);
             circulation.update_currents(grid, setup, &east, &north, false);
         }
         circulation
     }
 
-    /// Ends a month: sets the pattern of the pressure from the mean
-    /// surface air temperature `t_c` of the month, in °C, and the currents
-    /// from the mean wind of the month.
+    /// Ends a month: sets the density of the air from the mean surface
+    /// air temperature `t_c` of the month, in °C, and the currents from the
+    /// mean wind of the month.
     pub fn month_end(
         &mut self,
         grid: &Grid,
@@ -183,7 +108,7 @@ impl Circulation {
         east: &[f64],
         north: &[f64],
     ) {
-        self.set_pattern(grid, setup, &sea_level(setup, t_c));
+        self.set_density(grid, setup, &sea_level(setup, t_c));
         self.update_currents(grid, setup, east, north, true);
     }
 
@@ -195,125 +120,16 @@ impl Circulation {
         }
     }
 
-    /// Sets the regime, the cells, and the base of the pressure from the
-    /// sea-level temperature of each cell, in K.
-    #[allow(clippy::needless_range_loop)]
-    fn set_pattern(&mut self, grid: &Grid, setup: &Setup, temperature: &[f64]) {
-        let n = grid.len();
-        let ps = setup.atmosphere.surface_pressure_pa;
-        let gas = setup.params.gas_constant;
-        let g = setup.gravity;
-        // Sums of the temperature and the area in bands of latitude, for
-        // the whole circle and for each sector of longitude.
-        let mut all = [[0.0; 2]; BINS];
-        let mut sectors = vec![[[0.0; 2]; BINS]; SECTORS];
-        let (mut eq, mut pole, mut total) = ([0.0; 2], [0.0; 2], [0.0; 2]);
-        for (i, &t) in temperature.iter().enumerate().take(n) {
-            let (lat, lon) = grid.lat_lon(i);
-            let (lat, lon) = (lat.to_degrees(), lon.to_degrees());
-            let w = grid.area(i);
-            let b = bin(lat);
-            let k = sector(lon);
-            for sums in [&mut all[b], &mut sectors[k][b], &mut total] {
-                sums[0] += t * w;
-                sums[1] += w;
-            }
-            if lat.abs() < 10.0 {
-                eq[0] += t * w;
-                eq[1] += w;
-            } else if lat.abs() > 70.0 {
-                pole[0] += t * w;
-                pole[1] += w;
-            }
+    /// Sets the density of the air at the surface from the sea-level
+    /// temperature of each cell, in K.
+    fn set_density(&mut self, grid: &Grid, setup: &Setup, temperature: &[f64]) {
+        let (mut sum, mut area) = (0.0, 0.0);
+        for (i, &t) in temperature.iter().enumerate().take(grid.len()) {
+            sum += t * grid.area(i);
+            area += grid.area(i);
         }
-        let mean_t = total[0] / total[1];
-        let zonal = fill(&all);
-        // The rising branch of each sector: the warmest band, smoothed,
-        // with a parabola through the three bands about it.
-        let limit = setup.tilt_rad.to_degrees().abs().min(30.0);
-        let rising: Vec<f64> = sectors
-            .iter()
-            .map(|sums| warmest(&fill(sums)).clamp(-limit, limit))
-            .collect();
-        for k in 0..SECTORS {
-            let before = rising[(k + SECTORS - 1) % SECTORS];
-            let after = rising[(k + 1) % SECTORS];
-            self.rising[k] = (before + 2.0 * rising[k] + after) / 4.0;
-        }
-        let t_eq = if eq[1] > 0.0 { eq[0] / eq[1] } else { mean_t };
-        let t_pole = if pole[1] > 0.0 {
-            pole[0] / pole[1]
-        } else {
-            mean_t
-        };
-        self.contrast = ((t_eq - t_pole) / t_eq).max(0.01);
-        let tropopause = TROPOPAUSE_M * gas * mean_t / g / EARTH_SCALE_HEIGHT_M;
-        let rossby = g * tropopause * self.contrast / (setup.omega * setup.radius_m).powi(2);
-        self.hadley_deg = (5.0 / 3.0 * rossby).sqrt().to_degrees();
-        self.regime = if setup.locked {
-            Regime::Locked
-        } else if self.hadley_deg >= SLOW_LATITUDE_DEG {
-            Regime::Slow
-        } else {
-            Regime::Fast
-        };
-        self.density = ps / (gas * mean_t);
-        self.kappa = self.density * g * BOUNDARY_LAYER_M / mean_t;
-        let amplitude = AMPLITUDE * ps * self.contrast;
-        self.amplitude = amplitude;
-        let mut sum = 0.0;
-        for i in 0..n {
-            let (lat, lon) = grid.lat_lon(i);
-            let (lat, lon) = (lat.to_degrees(), lon.to_degrees());
-            let (cell, reference) = match self.regime {
-                Regime::Locked => (0.0, mean_t),
-                _ => {
-                    let e = self.rising_at(lon);
-                    (self.cell_pressure(lat, e, amplitude), zonal_at(&zonal, lat))
-                }
-            };
-            self.base[i] = ps + cell + self.kappa * reference;
-            sum += (self.base[i] - self.kappa * temperature[i] - ps) * grid.area(i);
-        }
-        let mean = sum / (4.0 * PI);
-        for b in &mut self.base {
-            *b -= mean;
-        }
-    }
-
-    /// The latitude of the rising branch at a longitude, in degrees, linear
-    /// between the centers of the sectors.
-    fn rising_at(&self, lon: f64) -> f64 {
-        let x = (lon + 180.0) / SECTOR_DEG - 0.5;
-        let k = x.floor();
-        let w = x - k;
-        let k = k.rem_euclid(SECTORS as f64) as usize;
-        self.rising[k] * (1.0 - w) + self.rising[(k + 1) % SECTORS] * w
-    }
-
-    /// The pressure of the cells at a latitude, with the rising branch at
-    /// `e`, in degrees.
-    fn cell_pressure(&self, lat: f64, e: f64, amplitude: f64) -> f64 {
-        // The nodes of one hemisphere, in degrees from the equator toward
-        // its pole. Each node moves toward the pole of the rising branch.
-        let sign = if lat >= e { 1.0 } else { -1.0 };
-        let at = |phi: f64| phi + sign * e * (1.0 - phi / 90.0);
-        let x = sign * lat;
-        match self.regime {
-            Regime::Locked => 0.0,
-            Regime::Slow => profile(&[(at(0.0), -amplitude), (90.0, amplitude)], x),
-            Regime::Fast => {
-                let h = self.hadley_deg.min(SLOW_LATITUDE_DEG);
-                let f = (h + 90.0) / 2.0;
-                let nodes = [
-                    (at(0.0), -0.25 * amplitude),
-                    (at(h), amplitude),
-                    (at(f), -1.2 * amplitude),
-                    (90.0, 0.3 * amplitude),
-                ];
-                profile(&nodes, x)
-            }
-        }
+        self.density =
+            setup.atmosphere.surface_pressure_pa / (setup.params.gas_constant * sum / area);
     }
 
     /// Sets the currents from the mean wind of a month, east and north,
@@ -460,22 +276,12 @@ impl Circulation {
         (&self.inflow, self.substeps)
     }
 
-    /// The base of the pressure of each cell and the pressure for each
-    /// kelvin: the pressure is `base − κ T`.
-    pub fn base(&self) -> (&[f64], f64) {
-        (&self.base, self.kappa)
-    }
-
-    /// The iterations of the last solve of the currents.
     pub fn iterations(&self) -> usize {
         self.gyres.iterations()
     }
 
     pub fn heap_bytes(&self) -> u64 {
-        let f64s = [&self.base, &self.old]
-            .iter()
-            .map(|v| v.capacity())
-            .sum::<usize>();
+        let f64s = [&self.old].iter().map(|v| v.capacity()).sum::<usize>();
         let vectors = self.scratch.capacity() + self.current.capacity() + self.heat.capacity();
         let rows = self.inflow.capacity();
         ((f64s + 3 * vectors + 4 * rows) * 8) as u64 + self.gyres.heap_bytes()
@@ -489,67 +295,6 @@ fn sea_level(setup: &Setup, t_c: &[f64]) -> Vec<f64> {
         .zip(&setup.height_m)
         .map(|(t, z)| t + 273.15 + setup.lapse * z)
         .collect()
-}
-
-/// The zonal means of the bands, with an empty band filled from the
-/// nearest bands that have cells.
-fn fill(sums: &[[f64; 2]; BINS]) -> [f64; BINS] {
-    let value = |b: usize| (sums[b][1] > 0.0).then(|| sums[b][0] / sums[b][1]);
-    std::array::from_fn(|b| {
-        value(b).unwrap_or_else(|| {
-            (1..BINS)
-                .find_map(|d| {
-                    let lo = b.checked_sub(d).and_then(value);
-                    let hi = (b + d < BINS).then(|| value(b + d)).flatten();
-                    match (lo, hi) {
-                        (Some(x), Some(y)) => Some((x + y) / 2.0),
-                        (x, y) => x.or(y),
-                    }
-                })
-                .unwrap_or(0.0)
-        })
-    })
-}
-
-/// The band of latitude of a latitude in degrees.
-fn bin(lat: f64) -> usize {
-    (((lat + 90.0) / 5.0) as usize).min(BINS - 1)
-}
-
-/// The sector of a longitude in degrees.
-fn sector(lon: f64) -> usize {
-    (((lon + 180.0) / SECTOR_DEG) as usize).min(SECTORS - 1)
-}
-
-/// The latitude of the warmest band, in degrees, after a 1-2-1 smoothing,
-/// with a parabola through the three bands about it.
-fn warmest(zonal: &[f64; BINS]) -> f64 {
-    let smooth: [f64; BINS] = std::array::from_fn(|b| {
-        let lo = zonal[b.saturating_sub(1)];
-        let hi = zonal[(b + 1).min(BINS - 1)];
-        (lo + 2.0 * zonal[b] + hi) / 4.0
-    });
-    let k = (0..BINS)
-        .max_by(|&a, &b| smooth[a].total_cmp(&smooth[b]))
-        .unwrap_or(BINS / 2);
-    let mut lat = -87.5 + 5.0 * k as f64;
-    if k > 0 && k + 1 < BINS {
-        let (a, b, c) = (smooth[k - 1], smooth[k], smooth[k + 1]);
-        let d = a - 2.0 * b + c;
-        if d < 0.0 {
-            lat += 5.0 * 0.5 * (a - c) / d;
-        }
-    }
-    lat
-}
-
-/// The zonal mean at a latitude in degrees, linear between the centers of
-/// the bands.
-fn zonal_at(zonal: &[f64; BINS], lat: f64) -> f64 {
-    let x = ((lat + 90.0) / 5.0 - 0.5).clamp(0.0, (BINS - 1) as f64);
-    let k = (x as usize).min(BINS - 2);
-    let w = x - k as f64;
-    zonal[k] * (1.0 - w) + zonal[k + 1] * w
 }
 
 /// The temperature and the wind of the sums of `means`, if they hold a

@@ -338,9 +338,10 @@ fn the_fine_drifter_currents_agree_with_the_coarse_ones_as_block_means() {
 /// wind.
 #[test]
 fn the_wind_of_the_observed_pressure_scores_the_wind_check() {
-    use isotherm_sim::circulation::FRICTION_SEA;
     use isotherm_sim::grid::{cross, scale, sub};
     use isotherm_sim::ops::{gradient, tangent_part};
+    // The friction rate of the old diagnostic wind over the sea, in 1/s.
+    const FRICTION_SEA: f64 = 1.5e-5;
     for n in [32, 64] {
         let r = reference(n).unwrap();
         let grid = Grid::new(n);

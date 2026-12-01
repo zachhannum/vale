@@ -47,6 +47,16 @@ pub fn dynamics_size(n: usize) -> usize {
         .unwrap_or(1)
 }
 
+/// The tables of the spline from the damped mode to the model grid.
+pub struct SplineTables<'a> {
+    /// The width of the table of cells of a face.
+    pub width: usize,
+    /// The cells of all faces.
+    pub cells: &'a [u32],
+    /// The first cell and the weights of each column or row of a face.
+    pub axis: &'a [(i32, [f32; 4])],
+}
+
 /// The weights of the hat functions of the bands of latitude at each cell of
 /// a grid. A cell lies between the centers of two bands.
 pub struct Bands {
@@ -465,13 +475,15 @@ impl Air {
         self.bands.tables()
     }
 
-    /// The tables of the spline from the damped mode to the model grid: the
-    /// width of the table of cells of a face, the cells, and the first cell
-    /// and the weights of each column or row of a face. `None` if the two
-    /// grids are the same.
-    pub fn spline_tables(&self) -> Option<(usize, &[u32], &[(i32, [f32; 4])])> {
+    /// The tables of the spline from the damped mode to the model grid.
+    /// `None` if the two grids are the same.
+    pub fn spline_tables(&self) -> Option<SplineTables<'_>> {
         let t = self.spline.as_ref()?;
-        Some((t.width(), t.cells(), t.axes()))
+        Some(SplineTables {
+            width: t.width(),
+            cells: t.cells(),
+            axis: t.axes(),
+        })
     }
 
     /// The face size of the model, divided by that of the damped mode.
