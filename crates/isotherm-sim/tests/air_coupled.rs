@@ -140,6 +140,20 @@ fn a_fast_rotator_over_sea_stays_finite() {
     assert!(top < 150.0, "{top} m/s");
 }
 
+/// The columns at rest of a day of 100 days differ by 90 K between day and
+/// night; the spin-up starts from their mean and stays finite.
+#[test]
+fn a_slow_rotator_spins_up_and_stays_finite() {
+    let world = world(false, |p| p.rotation.sidereal_day_s = 100.0 * 86_164.0);
+    let mut m = model(&world, 16, 16);
+    for _ in 0..3 {
+        m.step();
+        assert!(m.atmosphere().is_healthy());
+    }
+    let top = m.atmosphere().diagnostics().max_wind;
+    assert!(top < 120.0, "{top} m/s");
+}
+
 #[test]
 #[ignore = "manual: a world of land only, and air of 0.1 bar, stop being finite in the coupled model"]
 fn manual_a_fast_rotator_and_a_thin_air_over_land_stay_finite() {

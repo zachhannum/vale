@@ -1,6 +1,7 @@
 //! The spin-up of the atmosphere (PLAN 7.1): each column goes to a
-//! radiative-convective state at rest over its fixed surface, then the
-//! atmosphere runs with the surface fixed.
+//! radiative-convective state at rest over its fixed surface, the air
+//! starts at rest from the mean of the columns, then the atmosphere runs
+//! with the surface fixed.
 
 use super::atmosphere::{Atmosphere, Work, range};
 use super::{BANDS, ColumnIn, ColumnState, TILES, step_column};
@@ -29,7 +30,7 @@ pub fn initial_humidity(t: f64, p: f64, p_s: f64) -> f64 {
 pub const STRATOSPHERE_Q: f64 = 3.0e-6;
 
 impl Atmosphere {
-    /// Rest with a radiative-convective column in each cell, then 60 days
+    /// The mean of the radiative-convective columns at rest, then 60 days
     /// with the surface fixed.
     pub fn spin_up(&mut self, setup: &Setup, surface: &SurfaceBlocks) {
         self.spin_up_days(setup, surface, COLUMN_DAYS, FIXED_DAYS);
@@ -49,8 +50,9 @@ impl Atmosphere {
         }
     }
 
-    /// Puts the air at rest in a radiative-convective state of each column
-    /// over its surface, with the surface temperature fixed.
+    /// Puts the air at rest in the area mean of the radiative-convective
+    /// states of the columns over their surfaces, with the surface
+    /// temperature fixed. The humidity is capped at saturation.
     pub fn rest_columns(&mut self, setup: &Setup, surface: &SurfaceBlocks, days: f64) {
         let (n, l) = (self.cells, self.l);
         let mut new_t = vec![0.0; n * l];
@@ -136,8 +138,30 @@ impl Atmosphere {
                 }
             });
         }
-        self.core.s.t.copy_from_slice(&new_t);
-        self.core.s.q.copy_from_slice(&new_q);
+        // Air at rest is in balance only with no horizontal gradient, so the
+        // air starts from the mean column. The columns of a slow rotator or
+        // a locked world differ by up to 90 K between day and night, and
+        // released at rest they make winds that the core cannot carry.
+        let area: Vec<f64> = (0..n).map(|i| self.core_grid.area(i)).collect();
+        let total: f64 = area.iter().sum();
+        for k in 0..l {
+            let row = k * n..(k + 1) * n;
+            let mean = |f: &[f64]| {
+                f[row.clone()]
+                    .iter()
+                    .zip(&area)
+                    .map(|(x, a)| x * a)
+                    .sum::<f64>()
+                    / total
+            };
+            let (t, q) = (mean(&new_t), mean(&new_q));
+            for i in 0..n {
+                let ps = self.core.s.ps[i];
+                let p = 0.5 * (self.core.vert.half(k, ps) + self.core.vert.half(k + 1, ps));
+                self.core.s.t[k * n + i] = t;
+                self.core.s.q[k * n + i] = q.min(saturation(t, p).0);
+            }
+        }
         self.core.s.u.fill(0.0);
         // A small wave of wavenumber 5 lets the free air leave symmetry.
         if self.perturbation != 0.0 {
