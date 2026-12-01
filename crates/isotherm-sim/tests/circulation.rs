@@ -1,5 +1,7 @@
 //! The pressure, the winds, and the currents of tier 2.
 
+#![allow(clippy::needless_range_loop)]
+
 use std::sync::OnceLock;
 
 use isotherm_fields::{Field, Output, Period};

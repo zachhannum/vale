@@ -1,6 +1,8 @@
 //! The block means that go up to the atmosphere and the spline that brings
 //! its means down to the model cells.
 
+#![allow(clippy::needless_range_loop)]
+
 use isotherm_sim::atmos::{BANDS, TILES};
 use isotherm_sim::coupling::{CellAir, CoreMeans, Downscale, SurfaceBlocks, block_of, reduce};
 use isotherm_sim::model::Params;

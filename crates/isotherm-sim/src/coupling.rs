@@ -4,6 +4,8 @@
 //! the spline that brings the means down to the model cells ([`Downscale`]).
 //! PLAN 5.1 to 5.3.
 
+#![allow(clippy::needless_range_loop)]
+
 use crate::atmos::{BANDS, TILES, Tile};
 use crate::grid::{Grid, Vector, dot, scale, sub};
 use crate::model::saturation;
@@ -392,6 +394,7 @@ pub fn block_of(model: &Grid, core: &Grid) -> Vec<u32> {
 /// The block means of the surface of the model cells for the atmosphere,
 /// area-weighted by tile, and the insolation of the step, `sun` in W/m² of
 /// each model cell. The carry is not touched. PLAN 5.1.
+#[allow(clippy::too_many_arguments)]
 pub fn reduce(
     model: &Grid,
     core: &Grid,
