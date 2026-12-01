@@ -458,8 +458,8 @@ Sources: Showman et al. (2013), Merlis and Schneider (2010), Pierrehumbert (2011
 The zonal model of the air has two layers on bands of 2°. The eddies of the middle latitudes act on it through two forces. Both come from the interface `h2e` that the temperature asks for, once in each step.
 
 ```
-L_R = min(sqrt(g' H / 2) / |f|, 3000 km)
-ĥ   = h2e smoothed with a Gaussian of width L_R
+L_R = min(sqrt(g' H / 4) / |f|, 0.33 a)
+ĥ   = h2e smoothed with a Gaussian of width 1.4 L_R
 D   = 3 d₀ (p₀ / p_s) min(f₄₅ / |f|, 1.6)
 F_s = D f ∂y ĥ
 G   = |F_s|
@@ -467,15 +467,15 @@ P   = G − B
 E₂  = F_s / h₂ + P / H,     E₁ = −F_s / h₁ + P / H
 ```
 
-`L_R` is the deformation radius, `d₀` is the diffusivity of moist static energy on the Earth, and `f₄₅` is the Coriolis parameter of the Earth at 45°. The mixing length of the eddies is near `L_R` (Stone 1972; Held and Larichev 1996), so `D` grows as `1/f` up to a bound. The eddies feel the slope of the interface over `L_R`.
+`L_R` is the deformation radius, `a` is the radius of the planet, `d₀` is the diffusivity of moist static energy on the Earth, and `f₄₅` is the Coriolis parameter of the planet at 45°. The mixing length of the eddies is near `L_R` (Stone 1972; Held and Larichev 1996), so `D` grows as `1/f` up to a bound. The eddies feel the slope of the interface over `L_R`.
 
 `F_s` is the form stress. It moves momentum from the upper layer to the lower layer, and its sum over the column is 0 (Gent and McWilliams 1990).
 
-`P` is the sum over the column of the eddy flux of potential vorticity. In the residual-mean form, it is the convergence of the eddy flux of momentum, and in a steady state it equals the stress at the surface (Green 1970; Vallis 2017). The eddies make wave activity `G` where they grow. The Rossby waves carry it away and break near their critical latitudes, mostly toward the equator (Held 1975; Held 2000). `B` puts the wave activity of each band at a distance of `2.5 L_R`, with a Gaussian of width `1.25 L_R`: 0.8 toward the equator and 0.2 toward the pole. The weights keep `Σ cos²φ B = Σ cos²φ G`, so the eddies conserve angular momentum. Momentum thus converges where the eddies grow, which gives the westerlies, and diverges in the subtropics, which gives the trade winds.
+`P` is the sum over the column of the eddy flux of potential vorticity. In the residual-mean form, it is the convergence of the eddy flux of momentum, and in a steady state it equals the stress at the surface (Green 1970; Vallis 2017). The eddies make wave activity `G` where they grow. The Rossby waves carry it away and break near their critical latitudes, mostly toward the equator (Held 1975; Held 2000). `B` puts the wave activity of each band at a distance of `3.5 L_R`, with a Gaussian of half that width: 0.8 toward the equator, at most 0.8 of the way, and 0.2 toward the pole. The waves break on their own side of the equator, so `B` stays in the hemisphere of the source. The weights keep `Σ cos²φ B = Σ cos²φ G` in each hemisphere, so the eddies conserve the angular momentum of each hemisphere. Momentum thus converges where the eddies grow, which gives the westerlies, and diverges in the subtropics, which gives the trade winds.
 
 The upper layer has no drag. The drag of the lower layer is `(1/4 days)(1 + 3 l)(p₀ / p_s)`, with `l` the share of land. The drag of Held and Suarez (1994) is 1/day at the surface and 0 above σ = 0.7, which is about 1/3 days over the lower half of the air. The interface is `H/2 + 0.4 H tanh(x / 0.4 H)` with `x = −s (T − ⟨T⟩)`, so that it stays between the ground and the lid. The damped mode bounds its interface in the same way.
 
-The north wind at 10 m carries the Eulerian mean flux of the lower layer in the boundary layer: `v_10 = c_s (v₂ h₂ + F_s / f) / (0.15 H)`, with `c_s = 0.8`. `v₂` is the residual wind, and `F_s / f = D ∂y ĥ` is the eddy flux of the depth with the sign reversed, so the surface flow of the Ferrel cell is poleward. `0.15 H` is 1.5 km on the Earth.
+The north wind at 10 m carries the Eulerian mean flux of the lower layer in the boundary layer: `v_10 = c_s (v₂ h₂ + F_s / f) / (0.15 H)`, with `c_s = 0.8`. `v₂` is the residual wind, and `F_s / f = D ∂y ĥ` is the eddy flux of the depth with the sign reversed, so the surface flow of the Ferrel cell is poleward. Equatorward of the bound of the mixing length, this flux falls to 0 with `|f|`, as the form stress does. `0.15 H` is 1.5 km on the Earth.
 
 Sources: Gent and McWilliams (1990), Green (1970), Held (1975), Held (2000), Held and Larichev (1996), Held and Suarez (1994), Stone (1972), Vallis (2017).
 
