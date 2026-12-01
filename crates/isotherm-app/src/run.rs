@@ -297,7 +297,7 @@ impl Simulation {
         core: Option<usize>,
     ) -> Simulation {
         let (mut model, on_gpu): (Box<dyn Stepper>, bool) =
-            match gpu.map(|gpu| GpuModel::new(gpu, world, face_size)) {
+            match gpu.map(|gpu| GpuModel::with_core(gpu, world, face_size, core)) {
                 Some(Ok(model)) => (Box::new(model), true),
                 _ => (
                     Box::new(match core {
@@ -330,7 +330,7 @@ impl Simulation {
         gpu: Option<&Gpu>,
         core: Option<usize>,
     ) -> Result<Simulation, String> {
-        if let Some(Ok(model)) = gpu.map(|gpu| GpuModel::restore(gpu, world, state.clone())) {
+        if let Some(Ok(model)) = gpu.map(|gpu| GpuModel::restore_with_core(gpu, world, state.clone(), core)) {
             return Ok(Simulation::with_model(Box::new(model), true, threaded));
         }
         Ok(Simulation::with_model(

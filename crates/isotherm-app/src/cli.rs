@@ -205,9 +205,6 @@ impl Args {
         let Some(core) = self.core else {
             return Ok(());
         };
-        if self.engine == EngineArg::Gpu {
-            return Err("--core does not work with --engine gpu".to_owned());
-        }
         if !self.grid.is_multiple_of(core) {
             return Err(format!(
                 "the core {core} does not divide the grid {}",
@@ -388,7 +385,7 @@ mod tests {
             "gpu",
         ])
         .unwrap();
-        assert!(args.check_core().is_err());
+        assert!(args.check_core().is_ok());
     }
 
     #[test]
