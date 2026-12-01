@@ -4,6 +4,7 @@ pub mod core;
 mod device;
 pub mod model;
 mod ops;
+pub mod physics;
 pub mod solve;
 
 pub use core::GpuCore;
