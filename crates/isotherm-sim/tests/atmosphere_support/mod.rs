@@ -418,6 +418,12 @@ impl Experiment {
             isotherm_sim::atmos::Config {
                 core_n: Some(n),
                 threads,
+                // The manual timings set these.
+                levels: std::env::var("LEVELS")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(16),
+                parallel_solve: std::env::var("PARALLEL_SOLVE").is_ok(),
                 ..Default::default()
             },
         );

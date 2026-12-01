@@ -196,7 +196,14 @@ impl Level {
     }
 
     /// One weighted Jacobi sweep. `fresh`: the residual is up to date.
-    fn relax(&mut self, c: f64, fresh: bool) {
+    /// `zero`: `x` is 0, so the residual is `b`.
+    fn relax(&mut self, c: f64, fresh: bool, zero: bool) {
+        if zero {
+            for ((x, &b), &inv) in self.x.iter_mut().zip(&self.b).zip(&self.inv) {
+                *x = 0.0 + OMEGA * inv * b;
+            }
+            return;
+        }
         if !fresh {
             self.residual(c);
         }
@@ -453,6 +460,15 @@ impl Krylov {
     }
 }
 
+/// What a V-cycle knows about its first grid.
+#[derive(Clone, Copy, PartialEq)]
+enum Start {
+    /// `x` is 0.
+    Zero,
+    /// The residual `r` is up to date.
+    Fresh,
+}
+
 /// The grids and the work buffers of the solver.
 pub struct Solver {
     /// The coarse grids. The finest grid is the grid of the model.
@@ -565,7 +581,7 @@ impl Solver {
 
     /// One V-cycle from the level `levels[0]` on `grid`. `fresh`: the
     /// residual of `levels[0]` is up to date.
-    fn cycle(levels: &mut [Level], fine_n: usize, c: f64, coarsest: &mut Bicgstab, fresh: bool) {
+    fn cycle(levels: &mut [Level], fine_n: usize, c: f64, coarsest: &mut Bicgstab, start: Start) {
         let (fine, rest) = levels.split_first_mut().expect("a level");
         let Some(coarse) = rest.first_mut() else {
             coarsest.solve(
@@ -580,15 +596,16 @@ impl Solver {
             return;
         };
         for sweep in 0..SWEEPS {
-            fine.relax(c, sweep == 0 && fresh);
+            let first = sweep == 0;
+            fine.relax(c, first && start == Start::Fresh, first && start == Start::Zero);
         }
         fine.residual(c);
         restrict_maps(&coarse.maps, &fine.r, &mut coarse.b);
         coarse.x.fill(0.0);
-        Self::cycle(rest, fine_n / 2, c, coarsest, false);
+        Self::cycle(rest, fine_n / 2, c, coarsest, Start::Zero);
         prolong(fine_n, &rest[0].maps, &rest[0].x, &mut fine.x);
         for _ in 0..SWEEPS {
-            fine.relax(c, false);
+            fine.relax(c, false, false);
         }
     }
 
@@ -677,7 +694,7 @@ impl Solver {
                 iterations += 1;
                 levels[0].b.copy_from_slice(&basis[j]);
                 levels[0].x.fill(0.0);
-                Self::cycle(levels, grid.n(), c, coarsest, false);
+                Self::cycle(levels, grid.n(), c, coarsest, Start::Zero);
                 zs[j].copy_from_slice(&levels[0].x);
                 if !zs[j].iter().all(|v| v.is_finite()) {
                     // The x of each direction is kept, so a direction
@@ -807,7 +824,7 @@ impl Solver {
                 if dot(r, r).sqrt() < limit || cycles == max_cycles {
                     break;
                 }
-                Self::cycle(levels, grid.n(), c, &mut self.coarsest, true);
+                Self::cycle(levels, grid.n(), c, &mut self.coarsest, Start::Fresh);
                 cycles += 1;
             }
         }

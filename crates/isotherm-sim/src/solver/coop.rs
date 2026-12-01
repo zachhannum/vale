@@ -13,7 +13,7 @@
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::{Bicgstab, Krylov, Level, OMEGA, RESTART, Solver, prolong_cell};
+use super::{Bicgstab, Krylov, Level, OMEGA, RESTART, Solver, Start, prolong_cell};
 use crate::grid::Grid;
 use crate::ops::Stencil;
 
@@ -301,7 +301,7 @@ impl CoopJob {
                     std::slice::from_raw_parts_mut(self.levels.add(d), self.nlevels - d)
                 };
                 rest[0].x.fill(0.0);
-                Solver::cycle(rest, self.face_n >> d, self.c, unsafe { &mut *self.coarsest }, false);
+                Solver::cycle(rest, self.face_n >> d, self.c, unsafe { &mut *self.coarsest }, Start::Zero);
             }
             self.wait();
             return l.x;

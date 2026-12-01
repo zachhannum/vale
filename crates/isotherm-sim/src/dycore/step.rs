@@ -1170,11 +1170,13 @@ impl Core {
             pool,
             s,
             damp,
+            lv,
             rot_w,
             nu4,
             dx_ratio,
             ..
         } = self;
+        let lv = &*lv;
         let (n, ne) = (mesh.cells, mesh.edges);
         let a = params.a;
         let rate = params.div_factor.max(1.0) * dx_ratio.powi(4) / params.tau4;
@@ -1191,7 +1193,8 @@ impl Core {
             levels,
             [(&mut s.u, ne), (&mut s.t, n)],
             |k, d, [u, t]| {
-                covariant_to_cells(mesh, u, &mut d.v);
+                // The cell vectors of the new wind, from the implicit step.
+                d.v.copy_from_slice(&lv[k].w.v);
                 for i in 0..n {
                     d.ke[i] = 0.5 * dot(d.v[i], d.v[i]);
                 }
