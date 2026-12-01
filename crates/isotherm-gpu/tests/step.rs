@@ -322,6 +322,12 @@ fn tolerance(output: isotherm_fields::Output) -> (f64, f64) {
     }
 }
 
+/// A cell whose ice cover differs by more than this between the engines is
+/// at the freezing point, where a small difference of the heat moves the ice.
+const ICE_APART: f32 = 0.01;
+/// The temperature tolerance of such a cell, in K.
+const MELT_TEMPERATURE_K: f64 = 0.2;
+
 #[test]
 #[ignore = "gpu"]
 fn a_gpu_month_matches_the_cpu() {
@@ -334,9 +340,30 @@ fn a_gpu_month_matches_the_cpu() {
         Stepper::run(&mut cpu, steps);
         model.run(steps);
         assert_eq!(model.step_count(), cpu.step_count());
+        let (a, b) = (Stepper::means(&model), Stepper::means(&cpu));
+        let (ice_a, ice_b) = (
+            &a.field(Output::IceCover).months[0],
+            &b.field(Output::IceCover).months[0],
+        );
+        for output in [Output::Temperature, Output::SeaSurfaceTemperature] {
+            let (t_a, t_b) = (&a.field(output).months[0], &b.field(output).months[0]);
+            for i in 0..t_a.len() {
+                let limit = if (ice_a[i] - ice_b[i]).abs() > ICE_APART {
+                    MELT_TEMPERATURE_K
+                } else {
+                    tolerance(output).0
+                };
+                let d = f64::from((t_a[i] - t_b[i]).abs());
+                assert!(d < limit, "n={n} {output:?} of cell {i}: {d}");
+            }
+        }
         for output in Output::ALL {
-            let (max, mean) = month_diff(Stepper::means(&model), Stepper::means(&cpu), output, 0);
+            let (max, mean) = month_diff(a, b, output, 0);
             eprintln!("n={n} {output:?}: max {max:.2e}, mean {mean:.2e}");
+            if matches!(output, Output::Temperature | Output::SeaSurfaceTemperature) {
+                assert!(mean < tolerance(output).1, "n={n} {output:?}: {mean}");
+                continue;
+            }
             let (max_limit, mean_limit) = tolerance(output);
             assert!(
                 max < max_limit && mean < mean_limit,
