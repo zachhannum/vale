@@ -950,6 +950,94 @@ impl Core {
         lap.mark(4);
     }
 
+    /// The arrays of one step, for the tests of another implementation of
+    /// the core: the phases of the tendency, the slow terms, and the
+    /// implicit step, run as in [`Core::step`] without the transport, the
+    /// damping, and the history. Each array is level major. The state is
+    /// changed: restore it with [`Core::restore`].
+    #[doc(hidden)]
+    pub fn probe_step(&mut self, dt: f64) -> Vec<(&'static str, Vec<f64>)> {
+        if (dt - self.hist.dt).abs() > 1e-9 * dt {
+            self.flush_tracers();
+            self.hist.steps = 0;
+            self.hist.dt = dt;
+        }
+        let mut out: Vec<(&'static str, Vec<f64>)> = Vec::new();
+        let mut lap = Lap::new();
+        self.tendency();
+        let per_level = |lv: &Vec<Level>, f: &dyn Fn(&Work) -> Vec<f64>| -> Vec<f64> {
+            lv.iter().flat_map(|l| f(&l.w)).collect()
+        };
+        let flat = |v: &[Vector]| -> Vec<f64> { v.iter().flatten().copied().collect() };
+        out.push(("v", per_level(&self.lv, &|w| flat(&w.v))));
+        out.push(("un_w", per_level(&self.lv, &|w| w.un.clone())));
+        out.push(("flux", per_level(&self.lv, &|w| w.flux.clone())));
+        out.push(("zeta", per_level(&self.lv, &|w| w.zeta.clone())));
+        out.push(("q", per_level(&self.lv, &|w| w.q.clone())));
+        out.push(("kinetic", per_level(&self.lv, &|w| w.kinetic.clone())));
+        out.push(("t_edge", per_level(&self.lv, &|w| w.t_edge.clone())));
+        out.push(("u_moved", per_level(&self.lv, &|w| w.u_moved.clone())));
+        out.push(("flux_cell", per_level(&self.lv, &|w| flat(&w.flux_cell))));
+        let sc = &self.sc;
+        for (name, a) in [
+            ("dp", &sc.dp),
+            ("lam", &sc.lam),
+            ("alp", &sc.alp),
+            ("pup", &sc.pup),
+            ("divf", &sc.divf),
+            ("un_n", &sc.un_n),
+            ("mdot", &sc.mdot),
+            ("phi", &sc.phi),
+            ("omp", &sc.omp),
+            ("dpsdt", &sc.dpsdt),
+            ("nu", &sc.nu),
+            ("nt", &sc.nt),
+        ] {
+            out.push((name, a.clone()));
+        }
+        self.slow(dt);
+        let sc = &self.sc;
+        for (name, a) in [
+            ("g", &sc.g),
+            ("dd", &sc.dd),
+            ("lin_u", &sc.lin_u),
+            ("lin_t", &sc.lin_t),
+            ("slow_u", &self.hist.slow_u[0]),
+            ("slow_t", &self.hist.slow_t[0]),
+            ("slow_f", &self.hist.slow_f[0]),
+        ] {
+            out.push((name, a.clone()));
+        }
+        self.implicit_step(dt, &mut lap);
+        let sc = &self.sc;
+        for (name, a) in [
+            ("ustar", &sc.ustar),
+            ("tstar", &sc.tstar),
+            ("fstar", &sc.fstar),
+            ("psstar", &sc.psstar),
+            ("gstar", &sc.gstar),
+            ("dstar", &sc.dstar),
+            ("rho", &sc.rho),
+            ("modes", &self.hist.modes),
+            ("gnew", &sc.gnew),
+            ("dnew", &sc.dnew),
+            ("feff", &sc.feff),
+            ("u_new", &self.s.u),
+            ("t_new", &self.s.t),
+            ("ps_new", &self.s.ps),
+        ] {
+            out.push((name, a.clone()));
+        }
+        out
+    }
+
+    /// The `∇⁴` damping, the sponge, and the heating of a step, for the
+    /// tests of another implementation.
+    #[doc(hidden)]
+    pub fn probe_damp(&mut self, dt: f64) {
+        self.dissipate(dt);
+    }
+
     /// The steps of the core in one step of the tracers.
     fn tracer_every(&self, dt: f64) -> usize {
         match self.params.tracer_every {
