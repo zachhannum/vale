@@ -126,6 +126,22 @@ cargo run --release -p isotherm-app -- --preset earth --grid 64 --run-years 30 -
 - Write one test for each item of the "done when" list that a test can prove.
 - Before you update a reference file, look at the new output. Review a changed reference file as you review code.
 
+## The look of the terrain brushes
+
+- The user judges the look of a terrain brush by eye. A measurement or a statistic does not decide the look. Do not tune a brush to a number.
+
+- A brush is generic. It makes many features of one kind, and no two strokes are alike. A real place in a reference picture is one example of that kind, not a target. Do not fit a brush to one place: not its sizes, its spacing, its count of islands, its gaps, or its depths. The brush must look natural for the kind of feature, with the variety of nature.
+
+- For each change to the look of a brush, make pictures from before and after the change, with a real example of the feature beside them. Make pictures of several seeds, so the user can judge the variety. The picture command `sea_look` of `vale-terrain` makes them for the sea floor modes.
+
+- Show each picture with the Read tool as soon as you make it, before you describe it. The user sees the pictures that the Read tool shows.
+
+- Show the whole feature as well as a near view. For example, show the full length of an island chain, not only its young end.
+
+- A change to the look is done only when the user approves the pictures. Put the commands that make them in the PR.
+
+- The tests of a brush prove only that it works: equal results for equal input, a GPU result that matches the CPU result, one undo step, and the contract of each setting. Do not add or keep a test that measures the look, for example a size, a spacing, a slope, a depth, or a comparison with a real place. When you change a brush, remove its tests of the look. Do not change the look to make a test pass.
+
 ## Context usage
 
 A feature session keeps its context small on purpose.

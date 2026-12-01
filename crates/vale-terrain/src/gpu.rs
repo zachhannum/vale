@@ -1909,7 +1909,7 @@ impl GpuHeightmap {
         // The cell of the distances along the line is the brush radius.
         let cell = plan.radius;
         let length_cell = (plan.length / cell + 0.5).floor();
-        let (depth, reset, speed) = plan.swell_numbers();
+        let (depth, reset, speed, seed) = plan.swell_numbers();
         let header = RidgeUniforms {
             length: [
                 length_cell as f32,
@@ -1922,6 +1922,7 @@ impl GpuHeightmap {
             crest: depth as f32,
             offset: reset as f32,
             spread: speed as f32,
+            seed,
             ..bytemuck::Zeroable::zeroed()
         };
         let floats = plan.floats();

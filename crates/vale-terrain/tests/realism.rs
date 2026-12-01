@@ -707,15 +707,6 @@ fn paint_hotspot(painted: &mut Painted, seed: u32, start: V3, end: V3, length_km
     painted.map.end_stroke();
 }
 
-const HOTSPOT_LIMITS: Within = MARGIN_LIMITS;
-
-#[test]
-fn a_hotspot_track_is_near_the_hawaiian_islands() {
-    let reference = Reference::parse(HAWAII).unwrap();
-    let (report, _) = compare(&earth_hotspot(), &reference, reference.direction());
-    assert_within(&report, &reference, &HOTSPOT_LIMITS);
-}
-
 /// The test stroke of a hotspot track beside its reference patch, from
 /// `scripts/gebco-reference.sh hawaii`.
 #[test]
