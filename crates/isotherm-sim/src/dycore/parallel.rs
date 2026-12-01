@@ -229,6 +229,35 @@ pub fn for_each<const K: usize, W: Send, F>(
     });
 }
 
+/// Calls `f(k, &mut scratch[t], outs)` for each item `k`, with the buffer of
+/// the thread `t` that has the item. There is one buffer for each thread.
+pub fn for_levels_with<const K: usize, W: Send, F>(
+    pool: &Pool,
+    scratch: &mut [W],
+    count: usize,
+    outs: [(&mut [f64], usize); K],
+    f: F,
+) where
+    F: Fn(usize, &mut W, [&mut [f64]; K]) + Sync,
+{
+    assert!(scratch.len() >= pool.threads());
+    let scratch = SyncSlice::new(scratch);
+    let arrays = outs.map(|(a, s)| {
+        assert!(a.len() >= count * s, "an array is too short");
+        (SyncSlice::new(a), s)
+    });
+    let threads = pool.threads();
+    pool.run(&|t| {
+        // SAFETY: each thread has its own buffer and its own items.
+        let w = unsafe { &mut scratch.part(t, 1)[0] };
+        for k in range(count, threads, t) {
+            let o =
+                std::array::from_fn(|j| unsafe { arrays[j].0.part(k * arrays[j].1, arrays[j].1) });
+            f(k, w, o);
+        }
+    });
+}
+
 /// The same for items that have no work buffer.
 pub fn for_levels<const K: usize, F>(
     pool: &Pool,

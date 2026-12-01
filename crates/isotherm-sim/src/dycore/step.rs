@@ -19,7 +19,9 @@ use crate::dycore::horizontal::{
     vorticity_term,
 };
 use crate::dycore::implicit::Implicit;
-use crate::dycore::parallel::{Pool, SyncSlice, for_chunks, for_each, for_levels, for_threads};
+use crate::dycore::parallel::{
+    Pool, SyncSlice, for_chunks, for_each, for_levels, for_levels_with, for_threads,
+};
 use crate::dycore::state::{self, History, State};
 use crate::dycore::tracer::{Reconstruction, Tracer};
 use crate::dycore::vertical::{CP, KAPPA, Levels, R, Terms};
@@ -122,7 +124,6 @@ struct Damp {
 /// The buffers of one level.
 struct Level {
     w: Work,
-    d: Damp,
 }
 
 /// The arrays of one step.
@@ -178,6 +179,8 @@ pub struct Core {
     rot_w: Vec<f64>,
     sc: Scratch,
     lv: Vec<Level>,
+    /// The buffers of the damping, one for each thread.
+    damp: Vec<Damp>,
     solvers: Vec<Solver>,
     pool: Pool,
     tracers: Vec<Tracer>,
@@ -249,22 +252,14 @@ impl Core {
         let lv = (0..nl)
             .map(|_| Level {
                 w: Work::new(&mesh),
-                d: Damp {
-                    v: vec![[0.0; 3]; n],
-                    un: zeros(ne),
-                    dc: zeros(n),
-                    z: zeros(nv),
-                    e: [zeros(ne), zeros(ne), zeros(ne), zeros(ne)],
-                    ke: zeros(n),
-                    lap: zeros(n),
-                    lap2: zeros(n),
-                },
             })
             .collect();
         let threads = params.threads.clamp(1, 64);
-        let solvers = (0..threads.min(l))
-            .map(|_| Solver::with_operator(grid, helmholtz_stencil))
-            .collect();
+        let mut solvers = vec![Solver::with_operator(grid, helmholtz_stencil)];
+        for _ in 1..threads.min(l) {
+            let next = solvers[0].sibling();
+            solvers.push(next);
+        }
         let first = Tracer::new(grid, &mesh, Reconstruction::Quadratic, true);
         let tracers = (0..l).map(|_| first.sibling(&mesh)).collect();
         let c = || zeros(n * l);
@@ -327,6 +322,18 @@ impl Core {
             rot_w,
             sc,
             lv,
+            damp: (0..threads)
+                .map(|_| Damp {
+                    v: vec![[0.0; 3]; n],
+                    un: zeros(ne),
+                    dc: zeros(n),
+                    z: zeros(nv),
+                    e: [zeros(ne), zeros(ne), zeros(ne), zeros(ne)],
+                    ke: zeros(n),
+                    lap: zeros(n),
+                    lap2: zeros(n),
+                })
+                .collect(),
             solvers,
             pool: Pool::new(threads),
             tracers,
@@ -875,10 +882,12 @@ impl Core {
             lv,
             [(&mut s.u, ne), (&mut sc.dnew, n), (&mut sc.feff, ne)],
             |k, lvl, [u, d, fe]| {
-                let w = &mut lvl.d.e[0];
-                gradient(mesh, a, &gnew[k * n..(k + 1) * n], w);
+                let g = &gnew[k * n..(k + 1) * n];
+                let inv_a = 1.0 / a;
                 for e in 0..ne {
-                    u[e] = ustar[k * ne + e] - beta * w[e];
+                    let [c1, c2] = mesh.edge_cells[e];
+                    let grad = (g[c2 as usize] - g[c1 as usize]) * (mesh.edge_inv_dist[e] * inv_a);
+                    u[e] = ustar[k * ne + e] - beta * grad;
                 }
                 covariant_to_cells(mesh, u, &mut lvl.w.v);
                 normal_wind(mesh, u, &lvl.w.v, &mut lvl.w.un);
@@ -1099,7 +1108,7 @@ impl Core {
             params,
             pool,
             s,
-            lv,
+            damp,
             rot_w,
             nu4,
             dx_ratio,
@@ -1114,15 +1123,16 @@ impl Core {
         let top = params.sponge.map(|t| t.max(4.0 * dt));
         let heating = params.heating;
         let vsign = &*rot_w;
-        for_each(
+        let levels = s.t.len() / n;
+        for_levels_with(
             pool,
-            lv,
+            damp,
+            levels,
             [(&mut s.u, ne), (&mut s.t, n)],
-            |k, lvl, [u, t]| {
-                let Level { w, d } = lvl;
-                covariant_to_cells(mesh, u, &mut w.v);
+            |k, d, [u, t]| {
+                covariant_to_cells(mesh, u, &mut d.v);
                 for i in 0..n {
-                    d.ke[i] = 0.5 * dot(w.v[i], w.v[i]);
+                    d.ke[i] = 0.5 * dot(d.v[i], d.v[i]);
                 }
                 for _ in 0..nsub {
                     let Damp {
@@ -1150,9 +1160,9 @@ impl Core {
                     }
                 }
                 if heating {
-                    covariant_to_cells(mesh, u, &mut w.v);
+                    covariant_to_cells(mesh, u, &mut d.v);
                     for i in 0..n {
-                        t[i] += (d.ke[i] - 0.5 * dot(w.v[i], w.v[i])) / CP;
+                        t[i] += (d.ke[i] - 0.5 * dot(d.v[i], d.v[i])) / CP;
                     }
                 }
             },

@@ -9,6 +9,8 @@
 //! (van der Vorst 1992) with a Jacobi preconditioner solves the coarsest
 //! grid.
 
+use std::sync::Arc;
+
 use crate::grid::Grid;
 use crate::ops::Stencil;
 
@@ -70,7 +72,7 @@ pub fn face_sizes(n: usize) -> Vec<usize> {
 
 /// The buffers of one grid of the multigrid.
 struct Level {
-    stencil: Stencil,
+    stencil: Arc<Stencil>,
     /// Smooth with the sums of the absolute values of the rows in place of
     /// the diagonal, so that the sweeps do not grow the error of an operator
     /// that is mostly skew.
@@ -78,7 +80,7 @@ struct Level {
     /// The cell at the diagonal of each corner of each cell, in the order
     /// −x−y, +x−y, −x+y, +x+y, or `u32::MAX` at a corner of the cube. Empty
     /// on the finest grid.
-    diagonal: Vec<[u32; 4]>,
+    diagonal: Arc<Vec<[u32; 4]>>,
     diag: Vec<f64>,
     w: Vec<f64>,
     inv: Vec<f64>,
@@ -94,12 +96,12 @@ impl Level {
     fn new(grid: &Grid, coarse: bool, stencil: Stencil, l1: bool) -> Level {
         let n = grid.len();
         let diagonal = if coarse {
-            (0..n).map(|i| diagonals(grid, i)).collect()
+            Arc::new((0..n).map(|i| diagonals(grid, i)).collect())
         } else {
-            Vec::new()
+            Arc::new(Vec::new())
         };
         Level {
-            stencil,
+            stencil: Arc::new(stencil),
             l1,
             diagonal,
             diag: vec![0.0; n],
@@ -255,6 +257,10 @@ impl Bicgstab {
         }
     }
 
+    fn cells(&self) -> usize {
+        self.precondition.len()
+    }
+
     fn heap_bytes(&self) -> u64 {
         let f64s = [
             &self.precondition,
@@ -399,7 +405,7 @@ impl Krylov {
 /// The grids and the work buffers of the solver.
 pub struct Solver {
     /// The coarse grids. The finest grid is the grid of the model.
-    grids: Vec<Grid>,
+    grids: Arc<Vec<Grid>>,
     levels: Vec<Level>,
     coarsest: Bicgstab,
     krylov: Krylov,
@@ -429,9 +435,41 @@ impl Solver {
         levels.extend(grids.iter().map(|g| Level::new(g, true, operator(g), l1)));
         let coarsest = Bicgstab::new(grids.last().unwrap_or(grid).len());
         Solver {
-            grids,
+            grids: Arc::new(grids),
             levels,
             coarsest,
+            krylov: Krylov::default(),
+            restricted: false,
+        }
+    }
+
+    /// A solver for the same operator that shares the tables of this one and
+    /// has its own buffers, to solve at the same time on another thread.
+    pub fn sibling(&self) -> Solver {
+        let levels = self
+            .levels
+            .iter()
+            .map(|l| {
+                let n = l.x.len();
+                Level {
+                    stencil: l.stencil.clone(),
+                    l1: l.l1,
+                    diagonal: l.diagonal.clone(),
+                    diag: vec![0.0; n],
+                    w: vec![0.0; n],
+                    inv: vec![0.0; n],
+                    x: vec![0.0; n],
+                    b: vec![0.0; n],
+                    r: vec![0.0; n],
+                    weighted: vec![0.0; n],
+                    unit: false,
+                }
+            })
+            .collect();
+        Solver {
+            grids: self.grids.clone(),
+            levels,
+            coarsest: Bicgstab::new(self.coarsest.cells()),
             krylov: Krylov::default(),
             restricted: false,
         }
@@ -467,7 +505,7 @@ impl Solver {
     /// Sets the coefficient of the Laplacian in each hemisphere.
     pub fn set_hemispheres(&mut self, north: f64, south: f64) {
         for level in &mut self.levels {
-            level.stencil.set_hemispheres(north, south);
+            Arc::make_mut(&mut level.stencil).set_hemispheres(north, south);
         }
     }
 
