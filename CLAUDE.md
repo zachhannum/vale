@@ -104,7 +104,7 @@ cargo run --release -p isotherm-app -- --preset earth --grid 64 --run-years 30 -
 - `vale-labeler` must not depend on any other Vale crate. It takes page-space geometry and returns placed text.
 - The labeling engine is a clean-room design. Use published research and the public Esri documentation only. Do not read or decompile Esri code.
 - You can use public information about other apps, for example a store page or a manual. Do not copy the code, the text, the names, or the art of another app.
-- The climate model of Isotherm comes from published papers and textbooks. Add the equations and the sources of each part to `docs/isotherm/SCIENCE.md`. Do not copy code from PlaSim, ExoPlaSim, or Isca.
+- The climate model of Isotherm comes from published papers and textbooks. Add the equations and the sources of each part to `docs/isotherm/SCIENCE.md`. Do not copy or closely translate code under a license that does not allow `MIT OR Apache-2.0`, for example the GPL code of PlaSim, ExoPlaSim, and Isca. You can use code under a compatible license, such as MIT, BSD, or Apache-2.0, and you must keep its notice. Give each constant a cited source. A paper is the first choice. If the only source is the code of a model, name the model and its version, and mark the constant as tuned in that model.
 - The license is `MIT OR Apache-2.0` for all crates.
 - Do not name a binary `vale`, because a popular prose linter uses that command name.
 - Before you add Vello, Parley, or Krilla as a dependency, make sure of its current release status.
