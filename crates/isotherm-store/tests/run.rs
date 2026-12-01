@@ -131,8 +131,34 @@ fn a_run_keeps_its_finished_years_its_log_its_key_and_its_end() {
     let mut file = WorldFile::create(&path, &world, "").unwrap();
     let mut model = Model::new(&world, 4);
     model.set_settings_key(u64::MAX - 5);
-    model.run(4 * u64::from(STEPS_PER_YEAR) + 10);
-    let state = model.snapshot();
+    let mut state = model.snapshot();
+    // Four finished years and ten steps of the fifth, made up: a small
+    // coarse run does not keep its air finite for years.
+    let cells = isotherm_fields::cells(4);
+    let zeros = vec![0.0; cells];
+    let values: Vec<&[f64]> = vec![&zeros; isotherm_fields::Output::ALL.len()];
+    let mut means = isotherm_fields::Means::new(4, &isotherm_fields::Output::ALL);
+    for year in 0..5 {
+        let months = if year < 4 { 12 } else { 1 };
+        for month in 0..months {
+            let steps = if year < 4 { STEPS_PER_MONTH } else { 10 };
+            for _ in 0..steps {
+                means.add(month, &values);
+            }
+            if year < 4 {
+                means.close();
+            }
+        }
+    }
+    state.means = means;
+    state.step = 4 * u64::from(STEPS_PER_YEAR) + 10;
+    state.years = (0..4)
+        .map(|k| isotherm_sim::YearSummary {
+            mean_c: 14.0 + f64::from(k),
+            absorbed_w: 240.0,
+            outgoing_w: 239.0,
+        })
+        .collect();
     assert_eq!(state.means.finished_years(), KEEP_YEARS);
     assert_eq!(state.years.len(), 4);
     for end in [None, Some(RunEnd::Stable), Some(RunEnd::Failed)] {
