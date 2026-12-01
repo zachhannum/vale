@@ -6,7 +6,8 @@ use std::time::Instant;
 use isotherm_sim::Grid;
 use isotherm_sim::dycore::Mesh;
 use isotherm_sim::dycore::horizontal::{
-    Work, covariant_to_cells, divergence, gradient, normal_wind, vorticity,
+    Work, cells_to_midpoints, covariant_to_cells, covariant_to_cells_corrected, divergence,
+    gradient, normal_wind, normal_wind_at_midpoints, vorticity, vorticity_on_geodesics,
 };
 use isotherm_sim::dycore::step::{laplacian, rot_weights, vector_parts};
 
@@ -40,9 +41,24 @@ fn manual_operators() {
     let (mut e0, mut e1) = (vec![0.0; ne], vec![0.0; ne]);
     let mut lap = vec![0.0; n];
     let vs = rot_weights(&mesh);
+    let t_pre: Vec<f64> = (0..n).map(|i| (i as f64 * 0.11).cos()).collect();
     let t: Vec<f64> = (0..n).map(|i| (i as f64 * 0.11).cos()).collect();
     time("covariant_to_cells", || {
         covariant_to_cells(&mesh, &u, &mut v)
+    });
+    let mut tmp = vec![[0.0; 3]; n];
+    let mut mid = vec![0.0; ne];
+    time("covariant_to_cells_corrected", || {
+        covariant_to_cells_corrected(&mesh, &u, &mut v, &mut tmp)
+    });
+    time("normal_wind_at_midpoints", || {
+        normal_wind_at_midpoints(&mesh, &u, &v, &mut un)
+    });
+    time("cells_to_midpoints", || {
+        cells_to_midpoints(&mesh, &t_pre, &mut mid)
+    });
+    time("vorticity_on_geodesics", || {
+        vorticity_on_geodesics(&mesh, a, &u, &v, &mut e0, &mut z)
     });
     time("normal_wind", || normal_wind(&mesh, &u, &v, &mut un));
     time("divergence", || divergence(&mesh, a, &un, &mut dc));

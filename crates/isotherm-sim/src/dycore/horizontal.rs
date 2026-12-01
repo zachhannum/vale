@@ -4,7 +4,7 @@
 //! level, so a 3D core calls them for each level.
 
 use crate::dycore::Mesh;
-use crate::grid::{Grid, Vector, add, dot, scale, sub};
+use crate::grid::{Grid, Vector, add, dot, scale};
 use crate::ops::{STENCIL_WIDTH, Stencil};
 
 /// The vector of each cell from the covariant winds of its edges.
@@ -33,23 +33,31 @@ pub fn covariant_to_cells_corrected(
     tmp: &mut [Vector],
 ) {
     covariant_to_cells(mesh, u, out);
+    // Each pass reads the last vectors `from` and writes `to`.
+    let (mut from, mut to) = (&mut *out, &mut *tmp);
     for _ in 0..CORRECTIONS {
-        tmp.copy_from_slice(out);
-        for (i, out) in out.iter_mut().enumerate() {
-            let vi = tmp[i];
-            let nb = mesh.cell_nbr[i].map(|q| sub(tmp[q as usize], vi));
-            let mut v = [0.0; 3];
-            for k in 0..4 {
-                let e = mesh.cell_edges[i][k] as usize;
-                let w = mesh.corr[i][k];
-                let mut jd = [0.0; 3];
-                for q in 0..4 {
-                    jd = add(jd, scale(nb[q], w[q]));
-                }
-                v = add(v, scale(mesh.rec_cov[i][k], u[e] - dot(mesh.edge_t[e], jd)));
+        for i in 0..from.len() {
+            let (r, edges) = (&mesh.rec_cov[i], &mesh.cell_edges[i]);
+            let f = edges.map(|e| u[e as usize]);
+            let vi = from[i];
+            let mut acc: Vector = std::array::from_fn(|c| {
+                r[0][c] * f[0] + r[1][c] * f[1] + r[2][c] * f[2] + r[3][c] * f[3]
+            });
+            for q in 0..4 {
+                let n = from[mesh.cell_nbr[i][q] as usize];
+                let d = [n[0] - vi[0], n[1] - vi[1], n[2] - vi[2]];
+                let a = &mesh.corr_mat[i][q];
+                acc[0] -= a[0] * d[0] + a[1] * d[1] + a[2] * d[2];
+                acc[1] -= a[3] * d[0] + a[4] * d[1] + a[5] * d[2];
+                acc[2] -= a[6] * d[0] + a[7] * d[1] + a[8] * d[2];
             }
-            *out = v;
+            to[i] = acc;
         }
+        std::mem::swap(&mut from, &mut to);
+    }
+    // After the swap, `from` holds the last result.
+    if CORRECTIONS % 2 == 1 {
+        to.copy_from_slice(from);
     }
 }
 
@@ -83,18 +91,31 @@ pub fn normal_wind(mesh: &Mesh, u: &[f64], v: &[Vector], un: &mut [f64]) {
 pub fn normal_wind_at_midpoints(mesh: &Mesh, u: &[f64], v: &[Vector], un: &mut [f64]) {
     for (e, un) in un.iter_mut().enumerate() {
         let s = mesh.edge_s[e];
+        let (cells, w) = (&mesh.mid_cells[e], &mesh.mid_w[e]);
         let mut along = 0.0;
-        for side in 0..2 {
-            let c = mesh.edge_cells[e][side] as usize;
-            let k = mesh.edge_slots[e][side] as usize;
-            let w = mesh.corr[c][k];
-            let mut vm = v[c];
-            for q in 0..4 {
-                vm = add(vm, scale(sub(v[mesh.cell_nbr[c][q] as usize], v[c]), w[q]));
-            }
-            along += 0.5 * dot(vm, s);
+        for j in 0..10 {
+            let x = &v[cells[j] as usize];
+            along += w[j] * (x[0] * s[0] + x[1] * s[1] + x[2] * s[2]);
         }
-        *un = (u[e] - mesh.ts[e] * along) / mesh.tn[e];
+        *un = (u[e] - mesh.ts[e] * along) * mesh.edge_inv_tn[e];
+    }
+}
+
+/// [`normal_wind_at_midpoints`] and the moved wind of
+/// [`vorticity_on_geodesics`] in one pass: the vector of each cell is read
+/// once for both.
+pub fn edge_winds(mesh: &Mesh, u: &[f64], v: &[Vector], un: &mut [f64], moved: &mut [f64]) {
+    for (e, (un, moved)) in un.iter_mut().zip(moved.iter_mut()).enumerate() {
+        let (s, t) = (mesh.edge_s[e], mesh.edge_t[e]);
+        let (cells, wm, wg) = (&mesh.mid_cells[e], &mesh.mid_w[e], &mesh.geo_w[e]);
+        let (mut along, mut shift) = (0.0, 0.0);
+        for j in 0..10 {
+            let x = &v[cells[j] as usize];
+            along += wm[j] * (x[0] * s[0] + x[1] * s[1] + x[2] * s[2]);
+            shift += wg[j] * (x[0] * t[0] + x[1] * t[1] + x[2] * t[2]);
+        }
+        *un = (u[e] - mesh.ts[e] * along) * mesh.edge_inv_tn[e];
+        *moved = u[e] + shift;
     }
 }
 
@@ -111,16 +132,10 @@ pub fn cells_to_edges(mesh: &Mesh, c: &[f64], out: &mut [f64]) {
 /// of [`cells_to_edges`] sits on the geodesic between the cells, up to a
 /// quarter of a cell from the midpoint next to the edges of the cube.
 pub fn cells_to_midpoints(mesh: &Mesh, c: &[f64], out: &mut [f64]) {
-    for (e, out) in out.iter_mut().enumerate() {
+    for ((out, cells), w) in out.iter_mut().zip(&mesh.mid_cells).zip(&mesh.mid_w) {
         let mut sum = 0.0;
-        for side in 0..2 {
-            let i = mesh.edge_cells[e][side] as usize;
-            let w = mesh.corr[i][mesh.edge_slots[e][side] as usize];
-            let mut x = c[i];
-            for q in 0..4 {
-                x += w[q] * (c[mesh.cell_nbr[i][q] as usize] - c[i]);
-            }
-            sum += 0.5 * x;
+        for j in 0..10 {
+            sum += w[j] * c[cells[j] as usize];
         }
         *out = sum;
     }
@@ -167,28 +182,25 @@ pub fn vorticity(mesh: &Mesh, a: f64, u: &[f64], out: &mut [f64]) {
 /// cells. At a corner of the cube, the midpoints of the three edges are a
 /// quarter of a cell off the geodesics, all in the same sense, and the
 /// circulation of [`vorticity`] is wrong by most of the vorticity.
-pub fn vorticity_on_geodesics(mesh: &Mesh, a: f64, u: &[f64], v: &[Vector], out: &mut [f64]) {
-    let moved = |e: usize| {
-        let mut jd = [0.0; 3];
-        for (side, c) in mesh.edge_cells[e].iter().enumerate() {
-            let c = *c as usize;
-            for q in 0..4 {
-                let d = sub(v[mesh.cell_nbr[c][q] as usize], v[c]);
-                jd = add(jd, scale(d, mesh.shift[e][side][q]));
-            }
+pub fn vorticity_on_geodesics(
+    mesh: &Mesh,
+    a: f64,
+    u: &[f64],
+    v: &[Vector],
+    moved: &mut [f64],
+    out: &mut [f64],
+) {
+    for (e, m) in moved.iter_mut().enumerate() {
+        let t = mesh.edge_t[e];
+        let (cells, w) = (&mesh.mid_cells[e], &mesh.geo_w[e]);
+        let mut shift = 0.0;
+        for j in 0..10 {
+            let x = &v[cells[j] as usize];
+            shift += w[j] * (x[0] * t[0] + x[1] * t[1] + x[2] * t[2]);
         }
-        u[e] + dot(mesh.edge_t[e], jd)
-    };
-    for (vx, out) in out.iter_mut().enumerate() {
-        let mut sum = 0.0;
-        for k in 0..4 {
-            let e = mesh.vert_edges[vx][k] as usize;
-            if mesh.vert_sign[vx][k] != 0.0 {
-                sum += mesh.vert_sign[vx][k] * moved(e) * mesh.edge_dist[e];
-            }
-        }
-        *out = sum / (mesh.vert_area[vx] * a);
+        *m = u[e] + shift;
     }
+    vorticity(mesh, a, moved, out);
 }
 
 /// The covariant gradient of a cell field along each edge:
@@ -241,6 +253,8 @@ pub struct Work {
     pub mass_edge: Vec<f64>,
     /// The temperature at the edges, for the 3D core.
     pub t_edge: Vec<f64>,
+    /// The wind of the edges moved to the geodesics, for the vorticity.
+    pub u_moved: Vec<f64>,
 }
 
 impl Work {
@@ -257,6 +271,7 @@ impl Work {
             kinetic: vec![0.0; mesh.cells],
             mass_edge: vec![0.0; mesh.edges],
             t_edge: vec![0.0; mesh.edges],
+            u_moved: vec![0.0; mesh.edges],
         }
     }
 
@@ -264,12 +279,12 @@ impl Work {
     /// Coriolis parameter at the vertices.
     pub fn diagnose(&mut self, mesh: &Mesh, a: f64, f: &[f64], mass: &[f64], u: &[f64]) {
         covariant_to_cells_corrected(mesh, u, &mut self.v, &mut self.v_tmp);
-        normal_wind_at_midpoints(mesh, u, &self.v, &mut self.un);
+        edge_winds(mesh, u, &self.v, &mut self.un, &mut self.u_moved);
         cells_to_midpoints(mesh, mass, &mut self.mass_edge);
         for ((fl, m), un) in self.flux.iter_mut().zip(&self.mass_edge).zip(&self.un) {
             *fl = m * un;
         }
-        vorticity_on_geodesics(mesh, a, u, &self.v, &mut self.zeta);
+        vorticity(mesh, a, &self.u_moved, &mut self.zeta);
         cells_to_vertices(mesh, mass, &mut self.mass_vert);
         for (v, q) in self.q.iter_mut().enumerate() {
             *q = (self.zeta[v] + f[v]) / self.mass_vert[v];

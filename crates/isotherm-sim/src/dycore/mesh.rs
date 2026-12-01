@@ -54,11 +54,22 @@ pub struct Mesh {
     /// vector of a cell second order next to the edges of the cube, where
     /// the tangents of the edges bend.
     pub corr: Vec<[[f64; 4]; 4]>,
+    /// The matrix `Σ_k corr[k][q] rec_cov[k] ⊗ t_k` of each neighbor `q` of a
+    /// cell, row major: one step of [`crate::dycore::horizontal::covariant_to_cells_corrected`]
+    /// is `V − Σ_q A_q (V_q − V_c)`.
+    pub corr_mat: Vec<[[f64; 9]; 4]>,
     /// The weights that move the covariant wind of an edge from the
     /// midpoint of the edge to the point where the geodesic between the
     /// two cell centers crosses it: `Σ_side ½ Σ_q shift[side][q] (V_q − V_c)`
     /// along `t`, with `c` the cell of the side and `q` its neighbors.
     pub shift: Vec<[[f64; 4]; 2]>,
+    /// The cells of the two sides of an edge and their neighbors, as
+    /// `[c1, its 4 neighbors, c2, its 4 neighbors]`, with the weights that
+    /// give a field at the midpoint of the edge, and the weights of the shift
+    /// of the wind to the geodesic.
+    pub mid_cells: Vec<[u32; 10]>,
+    pub mid_w: Vec<[f64; 10]>,
+    pub geo_w: Vec<[f64; 10]>,
 
     pub edges: usize,
     pub edge_cells: Vec<[u32; 2]>,
@@ -154,7 +165,11 @@ impl Mesh {
             lap_w: Vec::new(),
             cell_inv_area: Vec::new(),
             corr: Vec::with_capacity(cells),
+            corr_mat: Vec::new(),
             shift: Vec::new(),
+            mid_cells: Vec::new(),
+            mid_w: Vec::new(),
+            geo_w: Vec::new(),
             edges: 0,
             edge_cells: Vec::new(),
             edge_slots: Vec::new(),
@@ -267,6 +282,23 @@ impl Mesh {
             });
             mesh.corr.push(corr);
         }
+        mesh.corr_mat = (0..cells)
+            .map(|i| {
+                std::array::from_fn(|q| {
+                    let mut a = [0.0; 9];
+                    for k in 0..4 {
+                        let e = mesh.cell_edges[i][k] as usize;
+                        let (r, t) = (mesh.rec_cov[i][k], mesh.edge_t[e]);
+                        for x in 0..3 {
+                            for y in 0..3 {
+                                a[3 * x + y] += mesh.corr[i][k][q] * r[x] * t[y];
+                            }
+                        }
+                    }
+                    a
+                })
+            })
+            .collect();
         for e in 0..mesh.edges {
             let [c1, c2] = mesh.edge_cells[e];
             let (a, b) = (mesh.cell_center[c1 as usize], mesh.cell_center[c2 as usize]);
@@ -288,6 +320,25 @@ impl Mesh {
                 std::array::from_fn(|k| 0.5 * dot(w[k], d))
             });
             mesh.shift.push(sh);
+        }
+        for e in 0..mesh.edges {
+            let (mut cells, mut mid, mut geo) = ([0u32; 10], [0.0; 10], [0.0; 10]);
+            for side in 0..2 {
+                let c = mesh.edge_cells[e][side] as usize;
+                let w = mesh.corr[c][mesh.edge_slots[e][side] as usize];
+                let sh = mesh.shift[e][side];
+                cells[5 * side] = c as u32;
+                mid[5 * side] = 0.5 * (1.0 - w.iter().sum::<f64>());
+                geo[5 * side] = -sh.iter().sum::<f64>();
+                for q in 0..4 {
+                    cells[5 * side + 1 + q] = mesh.cell_nbr[c][q];
+                    mid[5 * side + 1 + q] = 0.5 * w[q];
+                    geo[5 * side + 1 + q] = sh[q];
+                }
+            }
+            mesh.mid_cells.push(cells);
+            mesh.mid_w.push(mid);
+            mesh.geo_w.push(geo);
         }
         mesh
     }
