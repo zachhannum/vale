@@ -9,6 +9,7 @@
 //! transport of the humidity with the mass fluxes of the step; the
 //! hyperdiffusion, the sponge, and the frictional heating.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use crate::dycore::Mesh;
@@ -18,7 +19,7 @@ use crate::dycore::horizontal::{
     vorticity_term,
 };
 use crate::dycore::implicit::Implicit;
-use crate::dycore::parallel::{for_chunks, for_each, for_levels};
+use crate::dycore::parallel::{Pool, SyncSlice, for_chunks, for_each, for_levels, for_threads};
 use crate::dycore::state::{self, History, State};
 use crate::dycore::tracer::{Reconstruction, Tracer};
 use crate::dycore::vertical::{CP, KAPPA, Levels, R, Terms, pressure_force};
@@ -145,6 +146,7 @@ pub struct Core {
     sc: Scratch,
     lv: Vec<Level>,
     solvers: Vec<Solver>,
+    pool: Pool,
     tracers: Vec<Tracer>,
     /// The coefficient of the damping.
     pub nu4: f64,
@@ -218,13 +220,12 @@ impl Core {
                 },
             })
             .collect();
-        let threads = params.threads.clamp(1, l);
-        let solvers = (0..threads)
+        let threads = params.threads.clamp(1, 64);
+        let solvers = (0..threads.min(l))
             .map(|_| Solver::with_operator(grid, helmholtz_stencil))
             .collect();
-        let tracers = (0..l)
-            .map(|_| Tracer::new(grid, &mesh, Reconstruction::Quadratic, true))
-            .collect();
+        let first = Tracer::new(grid, &mesh, Reconstruction::Quadratic, true);
+        let tracers = (0..l).map(|_| first.sibling(&mesh)).collect();
         let c = || zeros(n * l);
         let e = || zeros(ne * l);
         let sc = Scratch {
@@ -280,6 +281,7 @@ impl Core {
             sc,
             lv,
             solvers,
+            pool: Pool::new(threads),
             tracers,
             nu4,
             dx_ratio: mean / min,
@@ -326,6 +328,7 @@ impl Core {
             mesh,
             vert,
             params,
+            pool,
             s,
             phis,
             f,
@@ -334,10 +337,10 @@ impl Core {
             ..
         } = self;
         let (n, ne, l) = (mesh.cells, mesh.edges, vert.count());
-        let (th, a) = (params.threads, params.a);
+        let a = params.a;
         let _ = phis;
         for_levels(
-            th,
+            pool,
             l,
             [
                 (&mut sc.dp, n),
@@ -357,7 +360,7 @@ impl Core {
         );
         let (dp, u) = (&sc.dp, &s.u);
         for_each(
-            th,
+            pool,
             lv,
             [(&mut sc.divf, n), (&mut sc.un_n, ne)],
             |k, lvl, [divf, un]| {
@@ -379,7 +382,7 @@ impl Core {
         let ps = &s.ps;
         let phis = &*phis;
         for_chunks(
-            th,
+            pool,
             n,
             [
                 (&mut sc.mdot, l + 1),
@@ -443,7 +446,7 @@ impl Core {
         let mut nt_buf = std::mem::take(&mut sc.nt);
         let sc_r = &*sc;
         for_levels(
-            th,
+            pool,
             l,
             [(&mut nu_buf, ne), (&mut nt_buf, n)],
             |k, [nu, nt]| {
@@ -535,6 +538,7 @@ impl Core {
         let Core {
             mesh,
             params,
+            pool,
             imp,
             s,
             hist,
@@ -543,10 +547,10 @@ impl Core {
             ..
         } = self;
         let (n, ne, l) = (mesh.cells, mesh.edges, imp.l);
-        let (th, a) = (params.threads, params.a);
+        let a = params.a;
         let rtr = R * imp.t_ref / imp.p_ref;
         let (ps, t) = (&s.ps, &s.t);
-        for_levels(th, l, [(&mut sc.g, n)], |k, [g]| {
+        for_levels(pool, l, [(&mut sc.g, n)], |k, [g]| {
             for i in 0..n {
                 g[i] = rtr * (ps[i] - imp.p_ref);
             }
@@ -558,12 +562,12 @@ impl Core {
             }
         });
         let lvr = &*lv;
-        for_levels(th, l, [(&mut sc.dd, n)], |k, [d]| {
+        for_levels(pool, l, [(&mut sc.dd, n)], |k, [d]| {
             divergence(mesh, a, &lvr[k].w.un, d);
         });
         let (g, dd) = (&sc.g, &sc.dd);
         for_levels(
-            th,
+            pool,
             l,
             [(&mut sc.lin_u, ne), (&mut sc.lin_t, n)],
             |k, [lu, lt]| {
@@ -588,7 +592,7 @@ impl Core {
         let [sf, _, _] = &mut hist.slow_f;
         let (nu, nt, lin_u, lin_t, un) = (&sc.nu, &sc.nt, &sc.lin_u, &sc.lin_t, &sc.un_n);
         let flux = |k: usize, e: usize, lvr: &Vec<Level>| lvr[k].w.flux[e];
-        for_levels(th, l, [(su, ne), (st, n), (sf, ne)], |k, [su, st, sf]| {
+        for_levels(pool, l, [(su, ne), (st, n), (sf, ne)], |k, [su, st, sf]| {
             for e in 0..ne {
                 su[e] = nu[k * ne + e] - lin_u[k * ne + e];
                 sf[e] = flux(k, e, lvr) - imp.dp_ref[k] * un[k * ne + e];
@@ -606,6 +610,7 @@ impl Core {
             grid,
             mesh,
             params,
+            pool,
             imp,
             s,
             hist,
@@ -615,7 +620,7 @@ impl Core {
             ..
         } = self;
         let (n, ne, l) = (mesh.cells, mesh.edges, imp.l);
-        let (th, a) = (params.threads, params.a);
+        let a = params.a;
         let rtr = R * imp.t_ref / imp.p_ref;
         let slow = (hist.steps + 1).min(3);
         let trap = hist.steps < 2;
@@ -636,7 +641,7 @@ impl Core {
             let (u, t) = (&s.u, &s.t);
             let (su, st, sf) = (&hist.slow_u, &hist.slow_t, &hist.slow_f);
             for_levels(
-                th,
+                pool,
                 l,
                 [(&mut sc.ustar, ne), (&mut sc.tstar, n), (&mut sc.fstar, ne)],
                 |k, [us, ts, fs]| {
@@ -663,7 +668,7 @@ impl Core {
             );
         }
         let fstar = &sc.fstar;
-        for_chunks(th, ne, [(&mut sc.fsum, 1)], |c0, o| {
+        for_chunks(pool, ne, [(&mut sc.fsum, 1)], |c0, o| {
             let [fsum] = o;
             for j in 0..fsum[0].len() {
                 let mut sum = 0.0;
@@ -679,7 +684,7 @@ impl Core {
         }
         lap.mark(2);
         let (psstar, tstar) = (&sc.psstar, &sc.tstar);
-        for_levels(th, l, [(&mut sc.gstar, n)], |k, [g]| {
+        for_levels(pool, l, [(&mut sc.gstar, n)], |k, [g]| {
             for i in 0..n {
                 g[i] = rtr * (psstar[i] - imp.p_ref);
             }
@@ -691,14 +696,14 @@ impl Core {
             }
         });
         let ustar = &sc.ustar;
-        for_each(th, lv, [(&mut sc.dstar, n)], |k, lvl, [d]| {
+        for_each(pool, lv, [(&mut sc.dstar, n)], |k, lvl, [d]| {
             let u = &ustar[k * ne..(k + 1) * ne];
             covariant_to_cells(mesh, u, &mut lvl.w.v);
             normal_wind(mesh, u, &lvl.w.v, &mut lvl.w.un);
             divergence(mesh, a, &lvl.w.un, d);
         });
         let (gstar, dstar) = (&sc.gstar, &sc.dstar);
-        for_levels(th, l, [(&mut sc.rho, n)], |m, [r]| {
+        for_levels(pool, l, [(&mut sc.rho, n)], |m, [r]| {
             r.fill(0.0);
             for k in 0..l {
                 let e = imp.e_inv[m * l + k];
@@ -708,47 +713,35 @@ impl Core {
                 }
             }
         });
-        // The solves, one for each mode.
+        // The solves, one for each mode. A thread takes the next mode that
+        // is not taken, so the hard modes do not wait behind each other.
         let ones = &sc.ones;
-        let per = l.div_ceil(solvers.len());
         let rho = &sc.rho;
         let imp_r = &*imp;
-        let solve = |t: usize, solver: &mut Solver, g: &mut [f64]| -> usize {
-            let mut worst = 0;
-            for (j, gm) in g.chunks_mut(n).enumerate() {
-                let m = t * per + j;
+        let next = AtomicUsize::new(0);
+        let worst = AtomicUsize::new(0);
+        let modes = SyncSlice::new(&mut hist.modes);
+        for_threads(pool, solvers, |_, solver| {
+            loop {
+                let m = next.fetch_add(1, Ordering::Relaxed);
+                if m >= l {
+                    break;
+                }
                 let c = beta * beta * imp_r.lambda[m] / (a * a);
                 let tol = if m == 0 { 1e-8 } else { 1e-6 };
+                // SAFETY: each mode is taken once.
+                let gm = unsafe { modes.part(m * n, n) };
                 let (_, it) =
                     solver.solve_gmres(grid, ones, c, ones, &rho[m * n..(m + 1) * n], gm, tol, 200);
-                worst = worst.max(it);
+                worst.fetch_max(it, Ordering::Relaxed);
             }
-            worst
-        };
-        let mut worst = 0;
-        if solvers.len() == 1 {
-            worst = solve(0, &mut solvers[0], &mut hist.modes);
-        } else {
-            std::thread::scope(|sp| {
-                let handles: Vec<_> = solvers
-                    .iter_mut()
-                    .zip(hist.modes.chunks_mut(per * n))
-                    .enumerate()
-                    .map(|(t, (solver, g))| {
-                        let solve = &solve;
-                        sp.spawn(move || solve(t, solver, g))
-                    })
-                    .collect();
-                for h in handles {
-                    worst = worst.max(h.join().expect("a solve panicked"));
-                }
-            });
-        }
+        });
+        let worst = worst.into_inner();
         self.iterations = worst;
         lap.mark(3);
         // The new fields.
         let modes = &hist.modes;
-        for_levels(th, l, [(&mut sc.gnew, n)], |k, [g]| {
+        for_levels(pool, l, [(&mut sc.gnew, n)], |k, [g]| {
             g.fill(0.0);
             for m in 0..l {
                 let e = imp.e[k * l + m];
@@ -759,7 +752,7 @@ impl Core {
         });
         let (ustar, gnew, fstar) = (&sc.ustar, &sc.gnew, &sc.fstar);
         for_each(
-            th,
+            pool,
             lv,
             [(&mut s.u, ne), (&mut sc.dnew, n), (&mut sc.feff, ne)],
             |k, lvl, [u, d, fe]| {
@@ -777,7 +770,7 @@ impl Core {
             },
         );
         let dnew = &sc.dnew;
-        for_levels(th, l, [(&mut s.t, n)], |k, [t]| {
+        for_levels(pool, l, [(&mut s.t, n)], |k, [t]| {
             for i in 0..n {
                 t[i] = tstar[k * n + i];
             }
@@ -789,7 +782,7 @@ impl Core {
             }
         });
         let feff = &sc.feff;
-        for_chunks(th, ne, [(&mut sc.fsum, 1)], |c0, o| {
+        for_chunks(pool, ne, [(&mut sc.fsum, 1)], |c0, o| {
             let [fsum] = o;
             for j in 0..fsum[0].len() {
                 let mut sum = 0.0;
@@ -812,6 +805,7 @@ impl Core {
             grid,
             mesh,
             params,
+            pool,
             vert,
             s,
             sc,
@@ -819,11 +813,11 @@ impl Core {
             ..
         } = self;
         let (n, ne, l) = (mesh.cells, mesh.edges, vert.count());
-        let (th, a) = (params.threads, params.a);
+        let a = params.a;
         sc.mass.copy_from_slice(&sc.dp);
         let feff = &sc.feff;
         for_each(
-            th,
+            pool,
             tracers,
             [(&mut sc.mass, n), (&mut s.q, n)],
             |k, tr, [m, q]| {
@@ -831,11 +825,11 @@ impl Core {
             },
         );
         lap.mark(5);
-        for_levels(th, l, [(&mut sc.divf, n)], |k, [d]| {
+        for_levels(pool, l, [(&mut sc.divf, n)], |k, [d]| {
             divergence(mesh, a, &feff[k * ne..(k + 1) * ne], d);
         });
         let divf = &sc.divf;
-        for_chunks(th, n, [(&mut sc.mass, l), (&mut s.q, l)], |c0, o| {
+        for_chunks(pool, n, [(&mut sc.mass, l), (&mut s.q, l)], |c0, o| {
             let [mass, q] = o;
             for j in 0..mass[0].len() {
                 let i = c0 + j;
@@ -897,6 +891,7 @@ impl Core {
         let Core {
             mesh,
             params,
+            pool,
             s,
             lv,
             vsign,
@@ -905,7 +900,7 @@ impl Core {
             ..
         } = self;
         let (n, ne) = (mesh.cells, mesh.edges);
-        let (th, a) = (params.threads, params.a);
+        let a = params.a;
         let rate = params.div_factor.max(1.0) * dx_ratio.powi(4) / params.tau4;
         let nsub = ((rate * dt).ceil() as usize).max(1);
         let h = dt / nsub as f64;
@@ -913,44 +908,49 @@ impl Core {
         let top = params.sponge.map(|t| t.max(4.0 * dt));
         let heating = params.heating;
         let vsign = &*vsign;
-        for_each(th, lv, [(&mut s.u, ne), (&mut s.t, n)], |k, lvl, [u, t]| {
-            let Level { w, d } = lvl;
-            covariant_to_cells(mesh, u, &mut w.v);
-            for i in 0..n {
-                d.ke[i] = 0.5 * dot(w.v[i], w.v[i]);
-            }
-            for _ in 0..nsub {
-                let Damp {
-                    v, un, dc, z, e, ..
-                } = &mut *d;
-                let [e0, e1, e2, e3] = e;
-                vector_parts(mesh, vsign, a, u, v, un, dc, z, e0, e1);
-                for x in 0..ne {
-                    e2[x] = e0[x] + e1[x];
-                }
-                vector_parts(mesh, vsign, a, e2, v, un, dc, z, e3, e0);
-                for x in 0..ne {
-                    u[x] -= h * nu4 * (fdiv * e3[x] + e0[x]);
-                }
-                laplacian(mesh, a, t, &mut d.lap);
-                laplacian(mesh, a, &d.lap, &mut d.lap2);
-                for i in 0..n {
-                    t[i] -= h * nu4 * d.lap2[i];
-                }
-            }
-            if let (0, Some(tau)) = (k, top) {
-                let f = 1.0 / (1.0 + dt / tau);
-                for x in u.iter_mut() {
-                    *x *= f;
-                }
-            }
-            if heating {
+        for_each(
+            pool,
+            lv,
+            [(&mut s.u, ne), (&mut s.t, n)],
+            |k, lvl, [u, t]| {
+                let Level { w, d } = lvl;
                 covariant_to_cells(mesh, u, &mut w.v);
                 for i in 0..n {
-                    t[i] += (d.ke[i] - 0.5 * dot(w.v[i], w.v[i])) / CP;
+                    d.ke[i] = 0.5 * dot(w.v[i], w.v[i]);
                 }
-            }
-        });
+                for _ in 0..nsub {
+                    let Damp {
+                        v, un, dc, z, e, ..
+                    } = &mut *d;
+                    let [e0, e1, e2, e3] = e;
+                    vector_parts(mesh, vsign, a, u, v, un, dc, z, e0, e1);
+                    for x in 0..ne {
+                        e2[x] = e0[x] + e1[x];
+                    }
+                    vector_parts(mesh, vsign, a, e2, v, un, dc, z, e3, e0);
+                    for x in 0..ne {
+                        u[x] -= h * nu4 * (fdiv * e3[x] + e0[x]);
+                    }
+                    laplacian(mesh, a, t, &mut d.lap);
+                    laplacian(mesh, a, &d.lap, &mut d.lap2);
+                    for i in 0..n {
+                        t[i] -= h * nu4 * d.lap2[i];
+                    }
+                }
+                if let (0, Some(tau)) = (k, top) {
+                    let f = 1.0 / (1.0 + dt / tau);
+                    for x in u.iter_mut() {
+                        *x *= f;
+                    }
+                }
+                if heating {
+                    covariant_to_cells(mesh, u, &mut w.v);
+                    for i in 0..n {
+                        t[i] += (d.ke[i] - 0.5 * dot(w.v[i], w.v[i])) / CP;
+                    }
+                }
+            },
+        );
     }
 
     /// The energy of the air, from the kinetic energy of the cell vectors.

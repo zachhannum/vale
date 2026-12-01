@@ -11,6 +11,8 @@
 //! scaled so that the cell does not lose more than the upwind step leaves
 //! (Zalesak 1979; Skamarock 2006).
 
+use std::sync::Arc;
+
 use crate::dycore::Mesh;
 use crate::dycore::horizontal::divergence;
 use crate::grid::{Grid, Vector, dot, sub};
@@ -138,7 +140,7 @@ pub struct Tracer {
     pub reconstruction: Reconstruction,
     /// Keep the tracer mass of each cell positive.
     pub positive: bool,
-    quadratic: Option<Quadratic>,
+    quadratic: Option<Arc<Quadratic>>,
     gradient: Vec<Vector>,
     limiter: Vec<f64>,
     q: Vec<f64>,
@@ -159,7 +161,27 @@ impl Tracer {
             reconstruction,
             positive,
             quadratic: (reconstruction == Reconstruction::Quadratic)
-                .then(|| Quadratic::new(grid, mesh)),
+                .then(|| Arc::new(Quadratic::new(grid, mesh))),
+            gradient: vec![[0.0; 3]; nc],
+            limiter: vec![1.0; nc],
+            q: vec![0.0; nc],
+            high: vec![0.0; ne],
+            low: vec![0.0; ne],
+            div: vec![0.0; nc],
+            ratio: vec![1.0; nc],
+            stage: [pair(), pair()],
+            start: pair(),
+        }
+    }
+
+    /// A tracer on another level of the same mesh, with the same tables.
+    pub fn sibling(&self, mesh: &Mesh) -> Self {
+        let (nc, ne) = (mesh.cells, mesh.edges);
+        let pair = || (vec![0.0; nc], vec![0.0; nc]);
+        Tracer {
+            reconstruction: self.reconstruction,
+            positive: self.positive,
+            quadratic: self.quadratic.clone(),
             gradient: vec![[0.0; 3]; nc],
             limiter: vec![1.0; nc],
             q: vec![0.0; nc],

@@ -600,12 +600,12 @@ impl Solver {
                 apply(&levels[0].stencil, diag, c, w, &zs[j], weighted, v);
                 // Modified Gram-Schmidt.
                 for k in 0..=j {
-                    h[j][k] = dot(&v, &basis[k]);
+                    h[j][k] = dot(v, &basis[k]);
                     for i in 0..n {
                         v[i] -= h[j][k] * basis[k][i];
                     }
                 }
-                h[j][j + 1] = dot(&v, &v).sqrt();
+                h[j][j + 1] = dot(v, v).sqrt();
                 if h[j][j + 1] > 0.0 {
                     for i in 0..n {
                         basis[j + 1][i] = v[i] / h[j][j + 1];
