@@ -4,7 +4,7 @@
 //! level, so a 3D core calls them for each level.
 
 use crate::dycore::Mesh;
-use crate::grid::{Grid, Vector, add, dot, scale};
+use crate::grid::{Grid, Vector, add, dot, scale, sub};
 use crate::ops::{STENCIL_WIDTH, Stencil};
 
 /// The vector of each cell from the covariant winds of its edges.
@@ -14,6 +14,42 @@ pub fn covariant_to_cells(mesh: &Mesh, u: &[f64], out: &mut [Vector]) {
         *out = std::array::from_fn(|c| {
             r[0][c] * f[0] + r[1][c] * f[1] + r[2][c] * f[2] + r[3][c] * f[3]
         });
+    }
+}
+
+/// The number of corrections in [`covariant_to_cells_corrected`].
+pub const CORRECTIONS: usize = 2;
+
+/// The vector of each cell from the covariant winds of its edges, second
+/// order on the whole grid. The least-squares vector of
+/// [`covariant_to_cells`] is first order in the cells next to the edges of
+/// the cube. Each correction moves the wind of each edge to the center of
+/// the cell with the gradient of the last vectors, and fits again. `tmp`
+/// is a buffer of the size of `out`.
+pub fn covariant_to_cells_corrected(
+    mesh: &Mesh,
+    u: &[f64],
+    out: &mut [Vector],
+    tmp: &mut [Vector],
+) {
+    covariant_to_cells(mesh, u, out);
+    for _ in 0..CORRECTIONS {
+        tmp.copy_from_slice(out);
+        for (i, out) in out.iter_mut().enumerate() {
+            let vi = tmp[i];
+            let nb = mesh.cell_nbr[i].map(|q| sub(tmp[q as usize], vi));
+            let mut v = [0.0; 3];
+            for k in 0..4 {
+                let e = mesh.cell_edges[i][k] as usize;
+                let w = mesh.corr[i][k];
+                let mut jd = [0.0; 3];
+                for q in 0..4 {
+                    jd = add(jd, scale(nb[q], w[q]));
+                }
+                v = add(v, scale(mesh.rec_cov[i][k], u[e] - dot(mesh.edge_t[e], jd)));
+            }
+            *out = v;
+        }
     }
 }
 
@@ -40,11 +76,53 @@ pub fn normal_wind(mesh: &Mesh, u: &[f64], v: &[Vector], un: &mut [f64]) {
     }
 }
 
+/// The normal wind of each edge, as [`normal_wind`], with the vector of each
+/// cell moved to the midpoint of the edge with its gradient. The mean of
+/// the two cells sits on the geodesic between them, up to a quarter of a
+/// cell from the midpoint next to the edges of the cube.
+pub fn normal_wind_at_midpoints(mesh: &Mesh, u: &[f64], v: &[Vector], un: &mut [f64]) {
+    for (e, un) in un.iter_mut().enumerate() {
+        let s = mesh.edge_s[e];
+        let mut along = 0.0;
+        for side in 0..2 {
+            let c = mesh.edge_cells[e][side] as usize;
+            let k = mesh.edge_slots[e][side] as usize;
+            let w = mesh.corr[c][k];
+            let mut vm = v[c];
+            for q in 0..4 {
+                vm = add(vm, scale(sub(v[mesh.cell_nbr[c][q] as usize], v[c]), w[q]));
+            }
+            along += 0.5 * dot(vm, s);
+        }
+        *un = (u[e] - mesh.ts[e] * along) / mesh.tn[e];
+    }
+}
+
 /// The mean of the two cells of each edge.
 pub fn cells_to_edges(mesh: &Mesh, c: &[f64], out: &mut [f64]) {
     for (e, out) in out.iter_mut().enumerate() {
         let [c1, c2] = mesh.edge_cells[e];
         *out = 0.5 * (c[c1 as usize] + c[c2 as usize]);
+    }
+}
+
+/// The value of a cell field at the midpoint of each edge: the mean of the
+/// two cells, each moved to the midpoint with its gradient. The plain mean
+/// of [`cells_to_edges`] sits on the geodesic between the cells, up to a
+/// quarter of a cell from the midpoint next to the edges of the cube.
+pub fn cells_to_midpoints(mesh: &Mesh, c: &[f64], out: &mut [f64]) {
+    for (e, out) in out.iter_mut().enumerate() {
+        let mut sum = 0.0;
+        for side in 0..2 {
+            let i = mesh.edge_cells[e][side] as usize;
+            let w = mesh.corr[i][mesh.edge_slots[e][side] as usize];
+            let mut x = c[i];
+            for q in 0..4 {
+                x += w[q] * (c[mesh.cell_nbr[i][q] as usize] - c[i]);
+            }
+            sum += 0.5 * x;
+        }
+        *out = sum;
     }
 }
 
@@ -84,6 +162,35 @@ pub fn vorticity(mesh: &Mesh, a: f64, u: &[f64], out: &mut [f64]) {
     }
 }
 
+/// The relative vorticity at each vertex, with the wind of each edge moved
+/// to the geodesic between the cell centers with the vectors `v` of the
+/// cells. At a corner of the cube, the midpoints of the three edges are a
+/// quarter of a cell off the geodesics, all in the same sense, and the
+/// circulation of [`vorticity`] is wrong by most of the vorticity.
+pub fn vorticity_on_geodesics(mesh: &Mesh, a: f64, u: &[f64], v: &[Vector], out: &mut [f64]) {
+    let moved = |e: usize| {
+        let mut jd = [0.0; 3];
+        for (side, c) in mesh.edge_cells[e].iter().enumerate() {
+            let c = *c as usize;
+            for q in 0..4 {
+                let d = sub(v[mesh.cell_nbr[c][q] as usize], v[c]);
+                jd = add(jd, scale(d, mesh.shift[e][side][q]));
+            }
+        }
+        u[e] + dot(mesh.edge_t[e], jd)
+    };
+    for (vx, out) in out.iter_mut().enumerate() {
+        let mut sum = 0.0;
+        for k in 0..4 {
+            let e = mesh.vert_edges[vx][k] as usize;
+            if mesh.vert_sign[vx][k] != 0.0 {
+                sum += mesh.vert_sign[vx][k] * moved(e) * mesh.edge_dist[e];
+            }
+        }
+        *out = sum / (mesh.vert_area[vx] * a);
+    }
+}
+
 /// The covariant gradient of a cell field along each edge:
 /// `(φ_c2 − φ_c1) / (d a)`.
 pub fn gradient(mesh: &Mesh, a: f64, phi: &[f64], out: &mut [f64]) {
@@ -114,6 +221,8 @@ pub fn vorticity_term(mesh: &Mesh, q: &[f64], f: &[Vector], out: &mut [f64]) {
 pub struct Work {
     /// The vector of each cell.
     pub v: Vec<Vector>,
+    /// A buffer of the size of `v`.
+    pub v_tmp: Vec<Vector>,
     /// The normal wind of each edge.
     pub un: Vec<f64>,
     /// The mass flux per unit length through each edge.
@@ -130,12 +239,15 @@ pub struct Work {
     pub kinetic: Vec<f64>,
     /// The mass at the edges.
     pub mass_edge: Vec<f64>,
+    /// The temperature at the edges, for the 3D core.
+    pub t_edge: Vec<f64>,
 }
 
 impl Work {
     pub fn new(mesh: &Mesh) -> Work {
         Work {
             v: vec![[0.0; 3]; mesh.cells],
+            v_tmp: vec![[0.0; 3]; mesh.cells],
             un: vec![0.0; mesh.edges],
             flux: vec![0.0; mesh.edges],
             flux_cell: vec![[0.0; 3]; mesh.cells],
@@ -144,19 +256,20 @@ impl Work {
             q: vec![0.0; mesh.vertices],
             kinetic: vec![0.0; mesh.cells],
             mass_edge: vec![0.0; mesh.edges],
+            t_edge: vec![0.0; mesh.edges],
         }
     }
 
     /// The diagnostics of the wind `u` and the mass at the cells. `f` is the
     /// Coriolis parameter at the vertices.
     pub fn diagnose(&mut self, mesh: &Mesh, a: f64, f: &[f64], mass: &[f64], u: &[f64]) {
-        covariant_to_cells(mesh, u, &mut self.v);
-        normal_wind(mesh, u, &self.v, &mut self.un);
-        cells_to_edges(mesh, mass, &mut self.mass_edge);
+        covariant_to_cells_corrected(mesh, u, &mut self.v, &mut self.v_tmp);
+        normal_wind_at_midpoints(mesh, u, &self.v, &mut self.un);
+        cells_to_midpoints(mesh, mass, &mut self.mass_edge);
         for ((fl, m), un) in self.flux.iter_mut().zip(&self.mass_edge).zip(&self.un) {
             *fl = m * un;
         }
-        vorticity(mesh, a, u, &mut self.zeta);
+        vorticity_on_geodesics(mesh, a, u, &self.v, &mut self.zeta);
         cells_to_vertices(mesh, mass, &mut self.mass_vert);
         for (v, q) in self.q.iter_mut().enumerate() {
             *q = (self.zeta[v] + f[v]) / self.mass_vert[v];

@@ -220,9 +220,10 @@ impl SemiImplicit {
         let (nc, ne) = (sw.mesh.cells, sw.mesh.edges);
         let (mut dh, mut du) = (vec![0.0; nc], vec![0.0; ne]);
         sw.tendency(&s.h, &s.u, &mut dh, &mut du);
-        // The linear part, from the normal wind of the full tendency.
+        // The linear part, with the normal wind of the implicit step.
         let mut lh = vec![0.0; nc];
-        let flux: Vec<f64> = sw.work.un.iter().map(|un| self.h0 * un).collect();
+        let un = Self::normal(sw, &s.u);
+        let flux: Vec<f64> = un.iter().map(|un| self.h0 * un).collect();
         divergence(&sw.mesh, sw.a, &flux, &mut lh);
         for x in lh.iter_mut() {
             *x = -*x;

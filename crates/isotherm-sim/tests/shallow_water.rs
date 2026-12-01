@@ -1,6 +1,10 @@
 //! The shallow-water tests of Williamson et al. (1992) and Galewsky et al.
 //! (2004) on the C-grid of the core. The numbers of the prototype are those
-//! of `sw.py` and `sw_si.py`. A norm must stay within 5 % of them.
+//! of `sw.py` and `sw_si.py`. The core moves the values of the edges to the
+//! midpoints of the edges, and the prototype does not, so an error norm
+//! must be at most 5 % above that of the prototype, and the extremes of
+//! tests 5 and 6 at cs32 must lie between those of the prototype at cs32
+//! and cs64.
 
 #![allow(clippy::needless_range_loop)]
 
@@ -134,10 +138,18 @@ fn run_si(n: usize, case: &Case, days: f64, dt: f64) -> (State, f64) {
 fn assert_within(name: &str, value: f64, prototype: f64, tolerance: f64) {
     let r = value / prototype;
     println!("  {name}: {value:.4e} (prototype {prototype:.4e}, ratio {r:.4})");
-    assert!(
-        (r - 1.0).abs() < tolerance,
-        "{name}: {value} against {prototype}"
-    );
+    assert!(r < 1.0 + tolerance, "{name}: {value} against {prototype}");
+}
+
+/// The extremes `got` lie between those of the prototype at two grids,
+/// with a margin.
+fn assert_between(got: (f64, f64), a: (f64, f64), b: (f64, f64), margin: f64) {
+    for (x, p, q) in [(got.0, a.0, b.0), (got.1, a.1, b.1)] {
+        assert!(
+            x >= p.min(q) - margin && x <= p.max(q) + margin,
+            "{x} is not between {p} and {q}"
+        );
+    }
 }
 
 // The numbers of the prototype `sw.py`: l1, l2, linf.
@@ -314,7 +326,7 @@ fn test_5_over_a_mountain_is_stable_and_matches_the_prototype() {
         run.mass,
         t.elapsed().as_secs_f64()
     );
-    assert!((lo - TC5_32.0).abs() < 1.0 && (hi - TC5_32.1).abs() < 1.0);
+    assert_between((lo, hi), TC5_32, TC5_64, 1.0);
     assert!(run.energy.abs() < 1e-4, "energy {}", run.energy);
     assert!(run.mass.abs() < 1e-14);
 
@@ -395,7 +407,7 @@ fn test_6_keeps_wave_4() {
         offset.to_degrees(),
         t.elapsed().as_secs_f64()
     );
-    assert!((lo - TC6_32.0).abs() < 2.0 && (hi - TC6_32.1).abs() < 2.0);
+    assert_between((lo, hi), TC6_32, TC6_64, 2.0);
     assert!(run.energy.abs() < 1e-4, "energy {}", run.energy);
     assert!(rel < 0.1, "pattern error {rel}");
 }
@@ -528,7 +540,7 @@ fn non_zonal(sw: &ShallowWater, u: &[f64]) -> f64 {
 }
 
 #[test]
-#[ignore = "waits for the hyperdiffusion of the 3D core"]
+#[ignore = "the cube seeds wave 4, and the unstable jet grows it by day 4 at cs64"]
 fn manual_galewsky_unperturbed_jet_at_cs64() {
     let t = Instant::now();
     let mesh = Mesh::new(&Grid::new(64));
@@ -781,4 +793,49 @@ fn a_wide_hill_returns_to_its_start_within_a_tenth_of_a_cell() {
         assert!(cells < 0.1, "centroid off by {cells} cells");
         assert!(l2 < 0.05, "l2 {l2}");
     }
+}
+
+/// The tendency of the depth of test 2 at 45 degrees in the cells next to
+/// the edges of the cube, which is 0 for the exact equations, and the error
+/// of the vorticity at the corners of the cube.
+fn edge_errors(n: usize) -> (f64, f64) {
+    let grid = Grid::new(n);
+    let mesh = Mesh::new(&grid);
+    let case = williamson2(&mesh, 45f64.to_radians());
+    let mut sw = model(n, &case);
+    let (mut dh, mut du) = (vec![0.0; mesh.cells], vec![0.0; mesh.edges]);
+    sw.tendency(&case.h, &case.u, &mut dh, &mut du);
+    let (mut sum, mut count) = (0.0, 0.0);
+    for (i, d) in dh.iter().enumerate() {
+        let (_, x, y) = grid.face_xy(i);
+        if x == 0 || y == 0 || x == n - 1 || y == n - 1 {
+            sum += (d * DAY).powi(2);
+            count += 1.0;
+        }
+    }
+    let u0 = 2.0 * std::f64::consts::PI * RADIUS / (12.0 * DAY);
+    let scale = 2.0 * u0 / RADIUS;
+    let w = cases::tilted_axis(45f64.to_radians());
+    let mut work = Work::new(&mesh);
+    work.diagnose(&mesh, RADIUS, &sw.f, &case.h, &case.u);
+    let corner = (0..mesh.vertices)
+        .filter(|&v| mesh.vert_sign[v].iter().filter(|s| **s != 0.0).count() == 3)
+        .map(|v| (work.zeta[v] - scale * dot(mesh.vert_pos[v], w)).abs() / scale)
+        .fold(0.0, f64::max);
+    ((sum / count).sqrt(), corner)
+}
+
+#[test]
+fn the_errors_at_the_edges_of_the_cube_shrink_with_the_cells() {
+    let errors: Vec<(f64, f64)> = [16, 32, 64].iter().map(|&n| edge_errors(n)).collect();
+    for (n, (dh, corner)) in [16, 32, 64].iter().zip(&errors) {
+        println!(
+            "cs{n}: depth tendency at the cube edges {dh:.3} m/day, vorticity error at the corners {corner:.4}"
+        );
+    }
+    for k in 1..3 {
+        assert!(errors[k].0 < errors[k - 1].0 / 1.5, "{errors:?}");
+    }
+    assert!(errors[2].0 < 1.0, "{errors:?}");
+    assert!(errors[1].1 < 0.01, "{errors:?}");
 }

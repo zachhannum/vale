@@ -15,8 +15,8 @@ use std::time::Instant;
 use crate::dycore::Mesh;
 use crate::dycore::cases::coriolis;
 use crate::dycore::horizontal::{
-    Work, covariant_to_cells, divergence, gradient, helmholtz_stencil, normal_wind, vorticity,
-    vorticity_term,
+    Work, cells_to_midpoints, covariant_to_cells, divergence, gradient, helmholtz_stencil,
+    normal_wind, vorticity, vorticity_term,
 };
 use crate::dycore::implicit::Implicit;
 use crate::dycore::parallel::{
@@ -428,12 +428,13 @@ impl Core {
                 }
             },
         );
-        let (dp, u) = (&sc.dp, &s.u);
+        let (dp, u, temp) = (&sc.dp, &s.u, &s.t);
         for_each(
             pool,
             lv,
             [(&mut sc.divf, n), (&mut sc.un_n, ne)],
             |k, lvl, [divf, un]| {
+                cells_to_midpoints(mesh, &temp[k * n..(k + 1) * n], &mut lvl.w.t_edge);
                 lvl.w.diagnose(
                     mesh,
                     a,
@@ -442,7 +443,11 @@ impl Core {
                     &u[k * ne..(k + 1) * ne],
                 );
                 divergence(mesh, a, &lvl.w.flux, divf);
-                un.copy_from_slice(&lvl.w.un);
+                // The linear part takes the normal wind of the implicit
+                // step, so that a steady state of `N` stays steady.
+                let u = &u[k * ne..(k + 1) * ne];
+                covariant_to_cells(mesh, u, &mut lvl.w.v_tmp);
+                normal_wind(mesh, u, &lvl.w.v_tmp, un);
             },
         );
         // The columns: the surface pressure tendency, the vertical mass
@@ -560,9 +565,7 @@ impl Core {
                     let mut flux = 0.0;
                     for q in 0..4 {
                         let e = edges[q] as usize;
-                        let [c1, c2] = mesh.edge_cells[e];
-                        let tb = 0.5 * (t[base + c1 as usize] + t[base + c2 as usize]);
-                        flux += wgt[q] * w.flux[e] * tb;
+                        flux += wgt[q] * w.flux[e] * w.t_edge[e];
                     }
                     let inv_dp = 1.0 / sc_r.dp[base + i];
                     let ti = t[base + i];
@@ -650,10 +653,11 @@ impl Core {
                 }
             }
         });
-        let lvr = &*lv;
+        let un_n = &sc.un_n;
         for_levels(pool, l, [(&mut sc.dd, n)], |k, [d]| {
-            divergence(mesh, a, &lvr[k].w.un, d);
+            divergence(mesh, a, &un_n[k * ne..(k + 1) * ne], d);
         });
+        let lvr = &*lv;
         let (g, dd) = (&sc.g, &sc.dd);
         for_levels(
             pool,
@@ -1194,6 +1198,12 @@ impl Core {
     }
 
     /// The mass of the air, `Σ A ps / g`, in kg.
+    /// The full tendencies of the wind and the temperature of the state.
+    pub fn tendencies(&mut self) -> (Vec<f64>, Vec<f64>) {
+        self.tendency();
+        (self.sc.nu.clone(), self.sc.nt.clone())
+    }
+
     pub fn mass(&self) -> f64 {
         let area = self.params.a * self.params.a;
         neumaier(
