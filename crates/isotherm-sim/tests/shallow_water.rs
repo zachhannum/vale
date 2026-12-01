@@ -630,3 +630,100 @@ fn manual_cosine_bell_options_at_cs64() {
         }
     }
 }
+
+/// The bell of test 1, or a Gaussian hill of the width `a w`, at a unit vector.
+fn hill(x: [f64; 3], center: [f64; 3], width: Option<f64>) -> f64 {
+    use std::f64::consts::PI;
+    let r = RADIUS * dot(x, center).clamp(-1.0, 1.0).acos();
+    if let Some(w) = width {
+        (-(r / (RADIUS * w)).powi(2)).exp()
+    } else if r < RADIUS / 3.0 {
+        500.0 * (1.0 + (PI * r / (RADIUS / 3.0)).cos())
+    } else {
+        0.0
+    }
+}
+
+/// A turn of 12 days of a hill. Returns the l2 error, the distance of the
+/// centroid from the start in cells, the peak, the l2 error against the hill
+/// moved to the centroid, and the number of steps and the step length.
+fn turn(n: usize, alpha_deg: f64, width: Option<f64>) -> (f64, f64, f64, f64, usize, f64) {
+    let grid = Grid::new(n);
+    let mesh = Mesh::new(&grid);
+    let alpha = alpha_deg.to_radians();
+    let wind = solid_body_normal_wind(&mesh, alpha);
+    let u0 = 2.0 * std::f64::consts::PI * RADIUS / (12.0 * DAY);
+    let dx = RADIUS * mesh.edge_dist.iter().cloned().fold(f64::INFINITY, f64::min);
+    let (steps, dt) = split(12.0 * DAY, 0.4 * dx / u0);
+    let start = [0.0, -1.0, 0.0];
+    let q0: Vec<f64> = mesh
+        .cell_center
+        .iter()
+        .map(|&x| hill(x, start, width))
+        .collect();
+    let mut q = q0.clone();
+    let mut m = vec![1.0; mesh.cells];
+    let mut t = Tracer::new(&grid, &mesh, CHOSEN.0, CHOSEN.1);
+    for _ in 0..steps {
+        t.step_rk3(&grid, &mesh, RADIUS, &wind, &mut m, &mut q, dt);
+    }
+    let mut c = [0.0; 3];
+    for i in 0..mesh.cells {
+        for k in 0..3 {
+            c[k] += mesh.cell_area[i] * q[i] * mesh.cell_center[i][k];
+        }
+    }
+    let norm = dot(c, c).sqrt();
+    let c = [c[0] / norm, c[1] / norm, c[2] / norm];
+    let off = dot(c, start).clamp(-1.0, 1.0).acos();
+    let cell = 2.0 * std::f64::consts::PI / (4.0 * n as f64);
+    let moved: Vec<f64> = mesh
+        .cell_center
+        .iter()
+        .map(|&x| hill(x, c, width))
+        .collect();
+    let _ = u0;
+    (
+        norms(&mesh.cell_area, &q, &q0).l2,
+        off / cell,
+        q.iter().cloned().fold(f64::MIN, f64::max),
+        norms(&mesh.cell_area, &q, &moved).l2,
+        steps,
+        dt,
+    )
+}
+
+#[test]
+fn manual_phase_and_shape_error_of_the_bell() {
+    let u0 = 2.0 * std::f64::consts::PI * RADIUS / (12.0 * DAY);
+    println!("u0 {u0:.6} m/s, a {RADIUS}");
+    for width in [None, Some(1.0 / 6.0), Some(0.5)] {
+        for n in [16, 32, 64] {
+            for alpha in [0.0, 45.0] {
+                let (l2, cells, peak, shape, steps, dt) = turn(n, alpha, width);
+                println!(
+                    "{} cs{n} alpha {alpha:2}: l2 {l2:.4}, centroid off {cells:.3} cells ({:.1} km), peak {peak:.4}, l2 at the centroid {shape:.4}, {steps} x {dt:.3} s = {:.3} s",
+                    match width {
+                        None => "bell".to_string(),
+                        Some(w) => format!("gauss {w:.2}"),
+                    },
+                    cells * 2.0 * std::f64::consts::PI * RADIUS / (4.0 * n as f64) / 1000.0,
+                    steps as f64 * dt
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_wide_hill_returns_to_its_start_within_a_tenth_of_a_cell() {
+    for alpha in [0.0, 45.0] {
+        let (l2, cells, peak, _, steps, dt) = turn(32, alpha, Some(0.5));
+        println!(
+            "wide hill, cs32, alpha {alpha}: l2 {l2:.4}, centroid off {cells:.3} cells, peak {peak:.4}"
+        );
+        assert!((steps as f64 * dt - 12.0 * DAY).abs() < 1e-6);
+        assert!(cells < 0.1, "centroid off by {cells} cells");
+        assert!(l2 < 0.05, "l2 {l2}");
+    }
+}
