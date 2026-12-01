@@ -6,6 +6,7 @@ use isotherm_fields::{Means, Output, Period};
 use crate::grid::{Grid, Vector, add, cross, dot, normalize, scale, sub};
 use crate::gyre::Gyres;
 use crate::ocean::Water;
+use crate::overturning::Overturning;
 use crate::{STEPS_PER_MONTH, Setup};
 
 /// The drag coefficient of the wind on the sea.
@@ -29,6 +30,7 @@ pub struct Circulation {
     density: f64,
     scratch: Vec<Vector>,
     gyres: Gyres,
+    overturning: Overturning,
     current: Vec<Vector>,
     /// The velocity that carries the heat of the mixed layer, in m/s.
     heat: Vec<Vector>,
@@ -67,6 +69,7 @@ impl Circulation {
             density: 0.0,
             scratch: vec![[0.0; 3]; n],
             gyres: Gyres::new(grid, setup),
+            overturning: Overturning::new(grid, setup),
             current: vec![[0.0; 3]; n],
             heat: vec![[0.0; 3]; n],
             inflow: vec![[0.0; 4]; n],
@@ -94,6 +97,7 @@ impl Circulation {
             circulation.gyres.set_streamfunction(psi);
             circulation.update_currents(grid, setup, &east, &north, false);
         }
+        circulation.overturning.update(grid, setup, means);
         circulation
     }
 
@@ -117,6 +121,7 @@ impl Circulation {
     pub fn month_end_from(&mut self, grid: &Grid, setup: &Setup, means: &Means) {
         if let Some([t, east, north]) = partial_month(means) {
             self.month_end(grid, setup, &t, &east, &north);
+            self.overturning.update(grid, setup, means);
         }
     }
 
@@ -260,6 +265,25 @@ impl Circulation {
         }
     }
 
+    /// Carries the temperature `t` of the open water with the overturning
+    /// for one step. Adds the heat that flows into each frozen cell to
+    /// `heat`, in W/m².
+    pub fn overturn(
+        &mut self,
+        grid: &Grid,
+        setup: &Setup,
+        water: &[Water],
+        t: &mut [f64],
+        heat: &mut [f64],
+    ) {
+        self.overturning
+            .advect(grid, setup, water, setup.dt, t, heat);
+    }
+
+    pub fn overturning(&self) -> &Overturning {
+        &self.overturning
+    }
+
     /// The surface current of each cell, as a tangent vector in m/s.
     pub fn current(&self) -> &[Vector] {
         &self.current
@@ -284,7 +308,9 @@ impl Circulation {
         let f64s = [&self.old].iter().map(|v| v.capacity()).sum::<usize>();
         let vectors = self.scratch.capacity() + self.current.capacity() + self.heat.capacity();
         let rows = self.inflow.capacity();
-        ((f64s + 3 * vectors + 4 * rows) * 8) as u64 + self.gyres.heap_bytes()
+        ((f64s + 3 * vectors + 4 * rows) * 8) as u64
+            + self.gyres.heap_bytes()
+            + self.overturning.heap_bytes()
     }
 }
 

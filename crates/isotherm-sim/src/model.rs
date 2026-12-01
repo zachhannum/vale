@@ -9,6 +9,7 @@ use isotherm_fields::{Means, Output};
 use isotherm_world::{Atmosphere, World};
 
 use crate::air::Air;
+use crate::budget::{Budget, Term};
 use crate::circulation::{Circulation, east_north};
 use crate::grid::{Grid, dot};
 use crate::humidity::Humidity;
@@ -135,6 +136,8 @@ pub struct Params {
     pub ocean_diffusivity: f64,
     /// The share of the heat that the currents carry, 1 for all of it.
     pub current_heat: f64,
+    /// The water that sinks to the deep sea in each hemisphere, in m³/s.
+    pub overturning_m3_s: f64,
     /// The largest factor of the diffusivity from a slow rotation.
     pub max_rotation_factor: f64,
     /// The rotation rate of the Earth, in rad/s.
@@ -246,6 +249,7 @@ impl Params {
             eddy_exponent: 2.6,
             reference_gradient: 6.3e-6,
             current_heat: 1.0,
+            overturning_m3_s: 17.2e6,
             max_rotation_factor: 100.0,
             omega0: 7.292e-5,
             g0: 9.81,
@@ -599,6 +603,8 @@ pub struct Model {
     /// current east and north, and the temperature of the sea.
     out_circulation: [Vec<f64>; 6],
     iterations: usize,
+    /// The energy budget of each column, if the run keeps one.
+    budget: Option<Box<Budget>>,
 }
 
 impl Model {
@@ -668,6 +674,7 @@ impl Model {
             out_t: zeros(),
             out_ice: zeros(),
             iterations: 0,
+            budget: None,
             setup,
             state,
             ledger,
@@ -677,6 +684,36 @@ impl Model {
             model.spin_up_air();
         }
         model
+    }
+
+    /// Starts to keep the energy budget of each column, from the next step.
+    pub fn track_budget(&mut self) {
+        self.budget = Some(Box::new(Budget::new(self.grid.len())));
+    }
+
+    /// The energy budget of each column, if the run keeps one.
+    pub fn budget(&self) -> Option<&Budget> {
+        self.budget.as_deref()
+    }
+
+    pub fn budget_mut(&mut self) -> Option<&mut Budget> {
+        self.budget.as_deref_mut()
+    }
+
+    /// The energy of the column of cell `i`, in J/m², for the budget.
+    fn column_energy(&self, i: usize) -> f64 {
+        let s = &self.setup;
+        let p = &s.params;
+        let st = &self.state;
+        let t = st.temperature[i];
+        if s.land[i] {
+            s.air_capacity * t + p.land_capacity * st.ground[i]
+        } else if st.ice[i] > 0.0 {
+            s.air_capacity * t + p.ocean_capacity * p.freezing_k
+                - p.ice_density * p.fusion * st.ice[i]
+        } else {
+            (s.air_capacity + p.ocean_capacity) * t
+        }
     }
 
     /// Sets the sea-level surface air temperature of each cell in `lap`.
@@ -744,6 +781,10 @@ impl Model {
             };
             self.lap[i] = capacity;
         }
+        let mut before = self
+            .budget
+            .as_ref()
+            .map(|_| (st.temperature.clone(), vec![0.0; n]));
         if s.ocean_conductance > 0.0 {
             self.ocean.diffuse(
                 &self.grid,
@@ -758,6 +799,20 @@ impl Model {
         } else {
             self.rhs.fill(0.0);
         }
+        if let (Some(b), Some((t0, _))) = (self.budget.as_deref_mut(), before.as_mut()) {
+            for i in 0..n {
+                let flux = match self.water[i] {
+                    Water::Land => 0.0,
+                    Water::Open => (st.temperature[i] - t0[i]) * capacity / s.dt,
+                    Water::Frozen => self.rhs[i],
+                };
+                b.add(i, Term::OceanDiffusion, flux);
+                t0[i] = st.temperature[i];
+            }
+        }
+        if let Some((_, h0)) = before.as_mut() {
+            h0.copy_from_slice(&self.rhs);
+        }
         self.circulation.advect(
             &self.grid,
             &self.water,
@@ -767,6 +822,39 @@ impl Model {
             &mut st.temperature,
             &mut self.rhs,
         );
+        if let (Some(b), Some((t0, h0))) = (self.budget.as_deref_mut(), before.as_ref()) {
+            for i in 0..n {
+                let flux = match self.water[i] {
+                    Water::Land => 0.0,
+                    Water::Open => (st.temperature[i] - t0[i]) * capacity / s.dt,
+                    Water::Frozen => self.rhs[i] - h0[i],
+                };
+                b.add(i, Term::OceanAdvection, flux);
+            }
+        }
+        if let Some((t0, h0)) = before.as_mut() {
+            t0.copy_from_slice(&st.temperature);
+            h0.copy_from_slice(&self.rhs);
+        }
+        if p.overturning_m3_s > 0.0 {
+            self.circulation.overturn(
+                &self.grid,
+                s,
+                &self.water,
+                &mut st.temperature,
+                &mut self.rhs,
+            );
+        }
+        if let (Some(b), Some((t0, h0))) = (self.budget.as_deref_mut(), before.as_ref()) {
+            for i in 0..n {
+                let flux = match self.water[i] {
+                    Water::Land => 0.0,
+                    Water::Open => (st.temperature[i] - t0[i]) * capacity / s.dt,
+                    Water::Frozen => self.rhs[i] - h0[i],
+                };
+                b.add(i, Term::Overturning, flux);
+            }
+        }
         let latent = p.ice_density * p.fusion;
         for i in 0..n {
             if self.water[i] != Water::Frozen {
@@ -821,6 +909,12 @@ impl Model {
         let t0 = self.ledger.step as f64 * dt;
         insolation(&self.setup.sky, &self.grid, t0, dt, &mut self.sun);
         self.start_water();
+        if let Some(mut b) = self.budget.take() {
+            for i in 0..n {
+                b.energy[i] = self.column_energy(i);
+            }
+            self.budget = Some(b);
+        }
         let s = &self.setup;
         let st = &mut self.state;
         let p = s.params.clone();
@@ -837,6 +931,7 @@ impl Model {
             let (olr, dolr) = s.cloudy_olr(ts, cloud);
             let area = self.grid.area(i);
             absorbed += self.sun[i] * (1.0 - albedo) * area;
+            let outgoing_before = outgoing;
             outgoing += olr * area;
             let (qs, dqs) = saturation(t, ps);
             self.h[i] = p.cp * t + p.lv * p.relative_humidity * qs;
@@ -914,6 +1009,11 @@ impl Model {
             }
             self.diag[i] = diag;
             self.rhs[i] = net;
+            if let Some(b) = self.budget.as_deref_mut() {
+                b.add(i, Term::Absorbed, self.sun[i] * (1.0 - albedo));
+                b.add(i, Term::Outgoing, -(outgoing - outgoing_before) / area);
+                b.scratch2[i] = dolr;
+            }
         }
         let s = &self.setup;
         let st = &mut self.state;
@@ -929,6 +1029,20 @@ impl Model {
             &self.rhs,
             &mut self.delta,
         );
+        if let Some(b) = self.budget.as_deref_mut() {
+            for i in 0..n {
+                b.scratch[i] = self.dh[i] * self.delta[i];
+            }
+            // The air term is the Laplacian of the moist static energy at
+            // the end of the step, as the implicit solve applies it.
+            let mut l = vec![0.0; n];
+            self.solver.stencil().apply(&b.scratch, &mut l);
+            for i in 0..n {
+                let air = self.setup.diffusion * (self.lap[i] + l[i]);
+                b.add(i, Term::Air, air);
+                b.add(i, Term::Outgoing, -b.scratch2[i] * self.delta[i]);
+            }
+        }
         let latent = p.ice_density * p.fusion;
         let wind = self.air.wind();
         let mo = &mut self.moisture;
@@ -1134,6 +1248,14 @@ impl Model {
             self.circulation
                 .month_end_from(&self.grid, s, &self.ledger.means);
             self.humidity.month_end(&self.grid, s, &self.ledger.means);
+        }
+        if let Some(mut b) = self.budget.take() {
+            for i in 0..n {
+                let change = (self.column_energy(i) - b.energy[i]) / dt;
+                b.add(i, Term::Storage, change);
+            }
+            b.steps += 1;
+            self.budget = Some(b);
         }
         self.ledger.add_energy(absorbed, outgoing);
         let (state, moisture, air) = (&self.state, &self.moisture, &self.air);

@@ -3,6 +3,7 @@
 use std::f64::consts::PI;
 
 pub mod air;
+pub mod budget;
 pub mod circulation;
 pub mod derived;
 pub mod fine;
@@ -15,6 +16,7 @@ pub mod model;
 pub mod observations;
 pub mod ocean;
 pub mod ops;
+pub mod overturning;
 pub mod progress;
 pub mod rivers;
 pub mod setup;

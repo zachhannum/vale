@@ -65,6 +65,9 @@ pub struct Setup {
     /// deviation of the heights in each band, in m.
     pub band_height_m: Vec<[f64; SNOW_BANDS]>,
     pub band_relief_m: Vec<[f64; SNOW_BANDS]>,
+    /// The mean depth of the sea floor below each sea cell, in m. 0 on
+    /// land.
+    pub sea_depth_m: Vec<f64>,
     /// The share of the light of the star in the visible band.
     pub visible: f64,
     /// The share of the mass of the air of sea level above the mean height
@@ -210,6 +213,7 @@ impl Setup {
             height_m: terrain.height_m,
             band_height_m: terrain.band_height_m,
             band_relief_m: terrain.band_relief_m,
+            sea_depth_m: terrain.sea_depth_m,
             params,
         }
     }
@@ -493,8 +497,9 @@ impl Setup {
     pub fn heap_bytes(&self) -> u64 {
         let bands = (self.band_height_m.capacity() + self.band_relief_m.capacity())
             * size_of::<[f64; SNOW_BANDS]>();
-        let cells = (self.height_m.capacity() + self.air_mass.capacity()) * 8
-            + self.slope.capacity() * size_of::<Vector>();
+        let cells =
+            (self.height_m.capacity() + self.air_mass.capacity() + self.sea_depth_m.capacity()) * 8
+                + self.slope.capacity() * size_of::<Vector>();
         (cells + bands + self.land.capacity()) as u64
     }
 }
@@ -517,6 +522,7 @@ pub(crate) struct CellTerrain {
     pub(crate) height_m: Vec<f64>,
     band_height_m: Vec<[f64; SNOW_BANDS]>,
     band_relief_m: Vec<[f64; SNOW_BANDS]>,
+    sea_depth_m: Vec<f64>,
 }
 
 /// A cell is land if half of its texels or more are at or above the sea
@@ -532,6 +538,7 @@ pub(crate) fn sample_terrain(world: &World, grid: &Grid) -> CellTerrain {
         height_m: Vec::with_capacity(grid.len()),
         band_height_m: Vec::with_capacity(grid.len()),
         band_relief_m: Vec::with_capacity(grid.len()),
+        sea_depth_m: Vec::with_capacity(grid.len()),
     };
     let span = |c: usize| {
         let lo = c * big / n;
@@ -556,6 +563,16 @@ pub(crate) fn sample_terrain(world: &World, grid: &Grid) -> CellTerrain {
                         .map(|&l| terrain.meters(l) - terrain.sea_level_m),
                 );
                 let is_land = 2 * meters.len() >= texels.len();
+                let below: Vec<f64> = texels
+                    .iter()
+                    .filter(|&&l| l < sea)
+                    .map(|&l| terrain.sea_level_m - terrain.meters(l))
+                    .collect();
+                out.sea_depth_m.push(if is_land || below.is_empty() {
+                    0.0
+                } else {
+                    below.iter().sum::<f64>() / below.len() as f64
+                });
                 let mut heights = [0.0; SNOW_BANDS];
                 let mut reliefs = [0.0; SNOW_BANDS];
                 let mut mean = 0.0;
