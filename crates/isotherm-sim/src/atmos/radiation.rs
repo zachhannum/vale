@@ -226,7 +226,8 @@ pub struct ShortwaveOut {
 /// Suarez (1999), Eq. 3.5, `m = 0.8`. The reference pressure is the one of
 /// the Earth column, so the Earth at `p_0` keeps its absorption.
 /// `A` is limited so that `R + A ≤ 1`. The clear part goes to the levels in
-/// proportion to `q δp`, the cloud part in proportion to `c δp`.
+/// proportion to the scaled amount `q δp (p / p_s)^m` of each level, the
+/// cloud part in proportion to `c δp`.
 pub fn shortwave(
     phys: &Physics,
     p_half: &[f64],
@@ -247,9 +248,12 @@ pub fn shortwave(
     };
     let mut out = ShortwaveOut::default();
     heating.iter_mut().for_each(|h| *h = 0.0);
-    let wq: f64 = (0..l)
-        .map(|k| q[k].max(0.0) * (p_half[k + 1] - p_half[k]))
-        .sum();
+    let ps = p_half[l];
+    let scaled = |k: usize| {
+        let p = 0.5 * (p_half[k] + p_half[k + 1]);
+        q[k].max(0.0) * (p_half[k + 1] - p_half[k]) * (p / ps).powf(phys.sw_pressure_exponent)
+    };
+    let wq: f64 = (0..l).map(scaled).sum();
     let wc: f64 = (0..l).map(|k| cloud[k] * (p_half[k + 1] - p_half[k])).sum();
     for b in 0..BANDS {
         let s = insolation[b];
@@ -270,7 +274,6 @@ pub fn shortwave(
             // The beam of Frierson (2007, Eq. 16 and 18):
             // D_S = S exp(−τ_S0 σ⁴), with `a_clear` the share absorbed in all.
             let tau0 = -(1.0 - clear.min(0.999)).ln();
-            let ps = p_half[l];
             let beam = |k: usize| (-tau0 * (p_half[k] / ps).powi(4)).exp();
             for k in 0..l {
                 let dp = p_half[k + 1] - p_half[k];
@@ -283,7 +286,7 @@ pub fn shortwave(
             // With no vapor or no cloud, the part goes to the levels by mass.
             let by_mass = dp / (p_half[l] - p_half[0]);
             let wet_share = if wq > 0.0 {
-                q[k].max(0.0) * dp / wq
+                scaled(k) / wq
             } else {
                 by_mass
             };

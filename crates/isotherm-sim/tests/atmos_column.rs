@@ -388,6 +388,20 @@ fn the_shortwave_of_the_vapor_scales_with_pressure_as_chou_and_suarez() {
 }
 
 #[test]
+fn the_shortwave_of_the_vapor_heats_each_level_by_its_scaled_amount() {
+    // With a uniform q, the heating of a level follows (p / p_s)^0.8, so the
+    // vapor at 46 hPa heats 0.8 powers of 11 less than the one at 507 hPa.
+    let phys = Physics::earth();
+    let (p_half, p_full) = levels(&ETA16, 101_325.0);
+    let q = [1e-3; 16];
+    let mut heat = vec![0.0; 16];
+    radiation::shortwave(&phys, &p_half, &q, &[0.0; 16], 0.0, [500.0; 2], &mut heat);
+    let expect = (p_full[2] / p_full[9]).powf(phys.sw_pressure_exponent);
+    let ratio = heat[2] / heat[9];
+    assert!((ratio - expect).abs() < 1e-9 * expect, "{ratio} {expect}");
+}
+
+#[test]
 fn the_betts_miller_scheme_conserves_enthalpy_and_balances_the_precipitations() {
     let phys = Physics::earth();
     let (p_half, p_full, mut t, mut q, mut scratch) = convecting_column(&phys);
