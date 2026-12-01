@@ -98,77 +98,120 @@ fn the_dry_adjustment_leaves_a_stable_column_alone() {
 }
 
 #[test]
-fn the_dry_optical_depth_has_a_linear_part_and_a_shorter_stratospheric_time() {
+fn the_dry_optical_depth_keeps_its_surface_value_and_follows_its_profile() {
     let phys = Physics::earth();
     let l = 40;
     let ps = 101_325.0;
     let eta: Vec<f64> = (0..=l).map(|k| k as f64 / l as f64).collect();
-    let (p_half, p_full) = levels(&eta, ps);
+    let (p_half, _) = levels(&eta, ps);
     let q = vec![0.0; l];
     let mut tau = vec![0.0; l + 1];
     radiation::optical_depth(&phys, 1.0, &p_half, &q, &mut tau);
-    let fl = radiation::DRY_LINEAR;
     let top = tau[l];
-    // The surface value is the one of the pure σ² profile.
     let factor = phys.diffusivity * (ps / phys.p0).powf(phys.pressure_exponent);
     assert!((top - factor).abs() < 1e-12 * factor);
+    let (fl, n) = (phys.dry_linear, phys.dry_exponent);
     for k in 0..=l {
         let s = eta[k];
-        let expect = top * (fl * s + (1.0 - fl) * s * s);
+        let expect = top * (fl * s + (1.0 - fl) * s.powf(n));
         assert!((tau[k] - expect).abs() < 1e-12 * top);
     }
-    // The relaxation time at 50 hPa from the cooling of +5 K above 150 hPa,
-    // against the one of the pure σ² profile.
+}
+
+/// The e-folding time, in days, of a warming of 5 K of the level nearest to
+/// `p` in a column of the Earth with the longwave alone: the difference
+/// between a warmed column and the same column unwarmed, both free.
+fn relaxation_days(phys: &Physics, p: f64) -> f64 {
+    let ps = 101_325.0;
+    let (p_half, p_full) = levels(&ETA16, ps);
     let ts = 288.0_f64;
-    let relax = |tau: &[f64]| -> f64 {
-        let eq: Vec<f64> = (0..l)
-            .map(|k| {
-                let tm = 0.5 * (tau[k] + tau[k + 1]);
-                ts * ((1.0 + tm) / (2.0 + tau[l])).powf(0.25)
-            })
-            .collect();
-        let cool = |t: &[f64]| {
-            let (mut up, mut down) = (vec![0.0; l + 1], vec![0.0; l + 1]);
-            let mut bint = vec![0.0; l + 1];
-            let mut heat = vec![0.0; l];
-            radiation::longwave(
-                &phys,
-                &p_half,
-                tau,
-                &vec![0.0; l],
-                t,
-                ts.powi(4),
-                &mut up,
-                &mut down,
-                &mut bint,
-                &mut heat,
-            );
-            heat
-        };
-        let h0 = cool(&eq);
-        let warm: Vec<f64> = (0..l)
-            .map(|k| {
-                if p_full[k] < 15_000.0 {
-                    eq[k] + 5.0
-                } else {
-                    eq[k]
-                }
-            })
-            .collect();
-        let h1 = cool(&warm);
-        let k = (0..l)
-            .min_by(|&a, &b| {
-                (p_full[a] - 5000.0)
-                    .abs()
-                    .total_cmp(&(p_full[b] - 5000.0).abs())
-            })
-            .unwrap();
-        5.0 / (h0[k] - h1[k]) / 86_400.0
+    let t0: Vec<f64> = p_full
+        .iter()
+        .map(|&p| (ts * (p / ps).powf(0.19)).max(215.0))
+        .collect();
+    let q: Vec<f64> = t0
+        .iter()
+        .zip(&p_full)
+        .map(|(&t, &p)| initial_humidity(t, p, ps))
+        .collect();
+    let l = q.len();
+    let mut tau = vec![0.0; l + 1];
+    radiation::optical_depth(phys, 0.276, &p_half, &q, &mut tau);
+    let k = (0..l)
+        .min_by(|&a, &b| (p_full[a] - p).abs().total_cmp(&(p_full[b] - p).abs()))
+        .unwrap();
+    let step = |t: &mut [f64], dt: f64| {
+        let (mut up, mut down) = (vec![0.0; l + 1], vec![0.0; l + 1]);
+        let (mut bint, mut heat) = (vec![0.0; l + 1], vec![0.0; l]);
+        radiation::longwave(
+            phys,
+            &p_half,
+            &tau,
+            &vec![0.0; l],
+            t,
+            ts.powi(4),
+            &mut up,
+            &mut down,
+            &mut bint,
+            &mut heat,
+        );
+        for j in 0..l {
+            t[j] += heat[j] * dt;
+        }
     };
-    let old: Vec<f64> = eta.iter().map(|s| top * s * s).collect();
-    let (t_old, t_new) = (relax(&old), relax(&tau));
-    println!("relaxation time at 50 hPa: sigma^2 {t_old:.1} d, with the linear part {t_new:.1} d");
-    assert!(t_new < t_old);
+    let (mut cold, mut warm) = (t0.clone(), t0.clone());
+    warm[k] += 5.0;
+    let dt = 3.0 * 3600.0;
+    let target = 5.0 / std::f64::consts::E;
+    let mut last = 5.0;
+    for s in 1..40_000 {
+        step(&mut cold, dt);
+        step(&mut warm, dt);
+        let d = warm[k] - cold[k];
+        if d <= target {
+            let frac = (last - target) / (last - d);
+            return ((s - 1) as f64 + frac) * dt / 86_400.0;
+        }
+        last = d;
+    }
+    f64::INFINITY
+}
+
+#[test]
+fn the_radiative_time_of_the_stratosphere_is_in_the_published_range() {
+    // Newman and Rosenfield (1997): 28 days at 100 hPa, a global mean;
+    // Hitchcock et al. (2013): up to 70 to 80 days in the Arctic lower
+    // stratosphere.
+    let phys = Physics::earth();
+    let (t50, t5) = (relaxation_days(&phys, 5.0e3), relaxation_days(&phys, 5.0e2));
+    assert!((20.0..80.0).contains(&t50), "50 hPa: {t50:.0} days");
+    assert!(t5 <= 1.01 * t50, "5 hPa: {t5:.0} days, 50 hPa: {t50:.0} days");
+    let mut old = phys.clone();
+    old.dry_linear = 0.1;
+    assert!(relaxation_days(&old, 5.0e3) > 80.0);
+}
+
+#[test]
+#[ignore = "manual"]
+fn manual_relaxation_times_of_the_dry_profiles() {
+    for (fl, n) in [
+        (0.0, 2.0),
+        (0.1, 2.0),
+        (0.25, 2.0),
+        (0.5, 2.0),
+        (1.0, 2.0),
+        (0.0, 1.5),
+        (0.0, 1.25),
+    ] {
+        let mut phys = Physics::earth();
+        phys.dry_linear = fl;
+        phys.dry_exponent = n;
+        let times: Vec<String> = [5.0e2, 2.0e3, 4.5e3, 8.0e3, 1.25e4]
+            .iter()
+            .map(|&p| format!("{:.0} hPa {:.0} d", p / 100.0, relaxation_days(&phys, p)))
+            .collect();
+        println!("f_l {fl} n {n}: {}", times.join(", "));
+    }
 }
 
 #[test]

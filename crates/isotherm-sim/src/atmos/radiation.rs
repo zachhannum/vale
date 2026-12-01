@@ -4,11 +4,6 @@
 
 use super::{BANDS, CP, Physics, SIGMA};
 
-/// The share of the dry optical depth that is linear in `σ` (the `f_l` of
-/// Frierson et al. 2006, Eq. 4), which shortens the radiative time of the
-/// stratosphere.
-pub const DRY_LINEAR: f64 = 0.1;
-
 /// The column water vapor, in kg/m².
 pub fn column_water(q: &[f64], p_half: &[f64], g: f64) -> f64 {
     q.iter()
@@ -24,7 +19,7 @@ pub fn column_water(q: &[f64], p_half: &[f64], g: f64) -> f64 {
 ///
 /// ```text
 /// τ_s = 1.66 (p_s / p_0)^n [dry + k_H2O ln(1 + W / W_ref)]
-/// τ_dry(σ) ∝ f_l σ + (1 − f_l) σ²,   τ_wv(σ) ∝ ∫ q σ dσ   (follows the q of the column)
+/// τ_dry(σ) ∝ f_l σ + (1 − f_l) σ^n,   τ_wv(σ) ∝ ∫ q σ dσ   (follows the q of the column)
 /// ```
 pub fn optical_depth(phys: &Physics, dry: f64, p_half: &[f64], q: &[f64], tau: &mut [f64]) {
     let l = q.len();
@@ -56,8 +51,15 @@ pub fn optical_depth(phys: &Physics, dry: f64, p_half: &[f64], q: &[f64], tau: &
         let sigma = p_half[k + 1] / ps;
         let wet = if total > 0.0 { sum / total } else { 0.0 };
         tau[k + 1] =
-            dry_part * (DRY_LINEAR * sigma + (1.0 - DRY_LINEAR) * sigma * sigma) + wet_part * wet;
+            dry_part * dry_profile(phys, sigma) + wet_part * wet;
     }
+}
+
+/// The share of the dry optical depth of the column above `σ`:
+/// `f_l σ + (1 − f_l) σ^n` with the `f_l` and `n` of [`Physics`].
+pub fn dry_profile(phys: &Physics, sigma: f64) -> f64 {
+    let fl = phys.dry_linear;
+    fl * sigma + (1.0 - fl) * sigma.powf(phys.dry_exponent)
 }
 
 /// The result of the longwave solve, in W/m².

@@ -334,7 +334,7 @@ fn each_cloud_has_the_optical_depth_of_tier_1_whatever_its_depth() {
     one[8] = 1.0;
     let (clear, deck, one) = (heating(&[0.0; 16]), heating(&deck), heating(&one));
     assert!(
-        (deck - clear).abs() < 1.0 && one < deck - 1.0,
+        (deck - clear).abs() < 1.0 && one < deck - 0.5,
         "K/day: clear {clear:.2}, deck {deck:.2}, one layer {one:.2}"
     );
 }

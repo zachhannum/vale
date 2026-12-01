@@ -94,6 +94,17 @@ pub struct Physics {
     /// The exponent of the pressure broadening of the optical depth, 2 for
     /// well-mixed gas (Robinson and Catling 2012; tier 1).
     pub pressure_exponent: f64,
+    /// The share `f_l` of the dry optical depth that is linear in `σ` and the
+    /// exponent `n` of the rest: `τ_dry(σ) ∝ f_l σ + (1 − f_l) σ^n`
+    /// (`radiation::dry_profile`). The Earth has `f_l = 1`, `τ_dry ∝ p`: the
+    /// `n = 1` of Robinson and Catling (2012) for an opacity that does not
+    /// depend on the pressure. With the dry optical depth of tier 1, it gives
+    /// the shortest radiative time of the stratosphere of the profiles with
+    /// `1 ≤ n ≤ 2`, 56 days at 215 K. Newman and Rosenfield (1997) give a
+    /// global mean of 28 days at 100 hPa and 4 days at 1 hPa; Hitchcock et
+    /// al. (2013) give up to 70 to 80 days in the Arctic lower stratosphere.
+    pub dry_linear: f64,
+    pub dry_exponent: f64,
     /// The exponent `m` of the pressure scaling of the water vapor amount of
     /// the shortwave, `w = w' (p / p_r)^m` (Chou and Suarez 1999, Eq. 3.5).
     pub sw_pressure_exponent: f64,
@@ -171,6 +182,8 @@ impl Physics {
             lv: 2.5e6,
             diffusivity: 1.66,
             pressure_exponent: 2.0,
+            dry_linear: 1.0,
+            dry_exponent: 2.0,
             sw_pressure_exponent: 0.8,
             k_h2o: 0.25,
             w_ref: 2.7,
