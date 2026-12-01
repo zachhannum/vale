@@ -129,7 +129,10 @@ impl CoopSolver {
         s.levels[0].w.copy_from_slice(w);
         Solver::prepare(&mut s.levels, c, same);
         s.restricted = true;
-        assert!(s.levels[0].unit, "the cooperative solve takes the unit operator");
+        assert!(
+            s.levels[0].unit,
+            "the cooperative solve takes the unit operator"
+        );
         s.krylov.fit(n);
         let par = self.par;
         let lv = (0..=par)
@@ -297,11 +300,16 @@ impl CoopJob {
             self.wait();
             if t == 0 {
                 // SAFETY: the other threads wait at the barrier below.
-                let rest = unsafe {
-                    std::slice::from_raw_parts_mut(self.levels.add(d), self.nlevels - d)
-                };
+                let rest =
+                    unsafe { std::slice::from_raw_parts_mut(self.levels.add(d), self.nlevels - d) };
                 rest[0].x.fill(0.0);
-                Solver::cycle(rest, self.face_n >> d, self.c, unsafe { &mut *self.coarsest }, Start::Zero);
+                Solver::cycle(
+                    rest,
+                    self.face_n >> d,
+                    self.c,
+                    unsafe { &mut *self.coarsest },
+                    Start::Zero,
+                );
             }
             self.wait();
             return l.x;
@@ -407,7 +415,11 @@ impl CoopJob {
                 let all = (0..self.threads).all(|k| unsafe { *self.partial.add(off + k) } == 1.0);
                 for i in r0.clone() {
                     unsafe {
-                        *self.zs[j].add(i) = if all { *result.add(i) } else { *self.basis[j].add(i) };
+                        *self.zs[j].add(i) = if all {
+                            *result.add(i)
+                        } else {
+                            *self.basis[j].add(i)
+                        };
                     }
                 }
                 self.wait();

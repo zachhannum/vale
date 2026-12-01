@@ -597,7 +597,11 @@ impl Solver {
         };
         for sweep in 0..SWEEPS {
             let first = sweep == 0;
-            fine.relax(c, first && start == Start::Fresh, first && start == Start::Zero);
+            fine.relax(
+                c,
+                first && start == Start::Fresh,
+                first && start == Start::Zero,
+            );
         }
         fine.residual(c);
         restrict_maps(&coarse.maps, &fine.r, &mut coarse.b);

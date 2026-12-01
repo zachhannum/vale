@@ -19,9 +19,7 @@ use crate::dycore::horizontal::{
     normal_wind, vorticity, vorticity_term,
 };
 use crate::dycore::implicit::Implicit;
-use crate::dycore::parallel::{
-    Pool, SyncSlice, for_chunks, for_each, for_levels, for_levels_with,
-};
+use crate::dycore::parallel::{Pool, SyncSlice, for_chunks, for_each, for_levels, for_levels_with};
 use crate::dycore::state::{self, History, State};
 use crate::dycore::tracer::{Reconstruction, Tracer};
 use crate::dycore::vertical::{CP, KAPPA, Levels, R, Terms};
@@ -901,16 +899,8 @@ impl Core {
                 let tol = if m == 0 { 1e-8 } else { 1e-6 };
                 // SAFETY: each mode is taken once, and mode 0 is done.
                 let gm = unsafe { modes.part(m * n, n) };
-                let (_, it) = solver.solve_gmres(
-                    grid,
-                    ones,
-                    c,
-                    ones,
-                    &rho[m * n..(m + 1) * n],
-                    gm,
-                    tol,
-                    200,
-                );
+                let (_, it) =
+                    solver.solve_gmres(grid, ones, c, ones, &rho[m * n..(m + 1) * n], gm, tol, 200);
                 worst.fetch_max(it, Ordering::Relaxed);
             }
         });
