@@ -320,6 +320,27 @@ impl Stencil {
         }
     }
 
+    /// A stencil from its rows: the cells and the weights of each row. The
+    /// first entry of a row is the cell itself. A row with fewer cells
+    /// repeats the cell, with the weight 0.
+    pub fn from_rows(
+        columns: Vec<[u32; STENCIL_WIDTH]>,
+        weights: Vec<[f64; STENCIL_WIDTH]>,
+    ) -> Stencil {
+        assert_eq!(columns.len(), weights.len());
+        for (i, c) in columns.iter().enumerate() {
+            assert_eq!(c[0] as usize, i, "the first entry of a row is the cell");
+        }
+        let n = columns.len();
+        Stencil {
+            columns,
+            weights,
+            class: vec![0; n],
+            mixed: Vec::new(),
+            factor: [1.0; 3],
+        }
+    }
+
     /// Sets the coefficient of the Laplacian in each hemisphere.
     pub fn set_hemispheres(&mut self, north: f64, south: f64) {
         self.factor = [south, north, 1.0];
@@ -425,7 +446,7 @@ pub fn gradient(grid: &Grid, q: &[f64], out: &mut [Vector]) {
 
 /// The Barth–Jespersen factor of a cell, from 0 for a constant value to 1
 /// for the full gradient.
-fn barth_jespersen(grid: &Grid, q: &[f64], g: &[Vector], i: usize) -> f64 {
+pub(crate) fn barth_jespersen(grid: &Grid, q: &[f64], g: &[Vector], i: usize) -> f64 {
     let edges = grid.edges(i);
     let (mut lo, mut hi) = (q[i], q[i]);
     for e in edges {
@@ -447,4 +468,21 @@ fn barth_jespersen(grid: &Grid, q: &[f64], g: &[Vector], i: usize) -> f64 {
 /// The tangent part of a vector at the unit vector `c`.
 pub fn tangent_part(v: Vector, c: Vector) -> Vector {
     sub(v, scale(c, dot(v, c)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stencil_from_the_rows_of_another_gives_the_same_result() {
+        let grid = Grid::new(8);
+        let a = Stencil::new(&grid);
+        let b = Stencil::from_rows(a.columns().to_vec(), a.weights().to_vec());
+        let q: Vec<f64> = (0..grid.len()).map(|i| grid.center(i)[0].sin()).collect();
+        let (mut x, mut y) = (vec![0.0; q.len()], vec![0.0; q.len()]);
+        a.apply(&q, &mut x);
+        b.apply(&q, &mut y);
+        assert_eq!(x, y);
+    }
 }
