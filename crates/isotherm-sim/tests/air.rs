@@ -716,6 +716,38 @@ mod mode {
     }
 
     #[test]
+    fn the_pressure_of_the_mode_gives_its_wind_in_the_middle_latitudes() {
+        use isotherm_sim::grid::{cross, scale};
+        use isotherm_sim::ops::{gradient, tangent_part};
+        let (grid, setup) = setup(32, |_| {});
+        let t = temperature(&grid, waves);
+        let air = air(&grid, &setup, &t);
+        let g = air.dynamics_grid();
+        let (wind, pressure) = air.mode_fields();
+        let mut grad = vec![[0.0; 3]; g.len()];
+        gradient(g, pressure, &mut grad);
+        let density = air.density();
+        let (mut num, mut den) = (0.0, 0.0);
+        for i in 0..g.len() {
+            let c = g.center(i);
+            if !(35.0..60.0).contains(&c[2].asin().to_degrees().abs()) {
+                continue;
+            }
+            let f = 2.0 * setup.omega * c[2];
+            let gp = scale(tangent_part(grad[i], c), 1.0 / setup.radius_m);
+            let geostrophic = scale(cross(c, gp), 1.0 / (density * f));
+            let w = scale(wind[i], 1.0 / isotherm_sim::air::SURFACE_FACTOR);
+            num += dot(geostrophic, w);
+            den += dot(w, w);
+        }
+        println!(
+            "geostrophic wind of the pressure over the wind: {}",
+            num / den
+        );
+        assert!((num / den - 1.0).abs() < 0.15, "{}", num / den);
+    }
+
+    #[test]
     fn a_warm_land_patch_has_a_low_and_a_cold_one_has_a_high() {
         let (warm, cold) = (patch_pressure(10.0), patch_pressure(-10.0));
         println!("warm {warm}, cold {cold}");

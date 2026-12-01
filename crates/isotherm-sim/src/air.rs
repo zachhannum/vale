@@ -584,7 +584,9 @@ impl Air {
             let d = eps * eps + f * f;
             let u = sub(scale(g, eps), scale(cross(c, g), f));
             self.wind_d[i] = scale(u, -g_prime / d * SURFACE_FACTOR * 0.5);
-            self.pressure_d[i] = density * g_prime * self.eta[i];
+            // Under a rigid lid with no flow of the whole column, the
+            // pressure at the ground changes by ρ g′ η h₁ / H = ρ g′ η / 2.
+            self.pressure_d[i] = 0.5 * density * g_prime * self.eta[i];
         }
     }
 
@@ -632,6 +634,11 @@ impl Air {
     /// True if the zonal model and the damped mode are finite.
     pub fn is_healthy(&self) -> bool {
         self.zonal.is_healthy() && self.eta.iter().all(|x| x.is_finite())
+    }
+
+    /// The density of the air at the surface of the last step, in kg/m³.
+    pub fn density(&self) -> f64 {
+        self.zonal.density()
     }
 
     /// The outputs of the zonal model.
