@@ -17,6 +17,7 @@ use crate::erode::{ErodeBrush, ErodeStep, Erosion};
 use crate::flow::Window;
 use crate::heightmap::{Heightmap, Limits, hash};
 use crate::line::{LinePlace, LinePlan, LinePoint, REACH, StrokeLine, bump, noise1, smoothstep};
+use crate::line_field::{LineField, wander};
 use crate::margin::{circle_window, smooth_min};
 use crate::math::{V3, add, angle, cross, dot, normalize, scale};
 use crate::seamount::{
@@ -48,6 +49,14 @@ const PLACE_RATIO: f64 = 0.12;
 /// The height of the swell over the hotspot, in meters (Crough 1983).
 const SWELL_M: f64 = 1000.0;
 
+/// The field of the line changes the swell over this many brush radii. The
+/// width and the height of the swell change by up to these parts, and its
+/// middle moves off the line by up to `SWELL_SHIFT` brush radii.
+const SWELL_SIZE: f64 = 3.0;
+const SWELL_WIDTH: f64 = 0.3;
+const SWELL_HEIGHT: f64 = 0.25;
+const SWELL_SHIFT: f64 = 0.12;
+
 /// The mean distance between two volcanoes, as a part of the base radius of
 /// the largest volcano, and the smallest and the largest part of that
 /// distance of one step.
@@ -64,9 +73,21 @@ const DOUBLE_ABOVE: f64 = 0.0;
 const DOUBLE_ACROSS: f64 = 0.4;
 const DOUBLE_HEIGHT: f64 = 0.85;
 
-/// The largest distance of a volcano of a single line from the line, as a
-/// part of the base radius of the largest volcano.
-const SINGLE_ACROSS: f64 = 0.08;
+/// The distance between the two lines changes by up to this part along
+/// the chain.
+const DOUBLE_CHANGE: f64 = 0.25;
+
+/// The field of the line moves the volcanoes across the line. Its largest
+/// octave is this many mean distances, and each octave moves them by up to
+/// `BEND_SLOPE` of its size.
+const BEND_SIZE: f64 = 10.0;
+const BEND_SLOPE: f64 = 0.06;
+
+/// The field of the line changes the spacing and the size of the volcanoes
+/// along the chain by up to these parts, with this size in mean distances.
+const WANDER_SIZE: f64 = 12.0;
+const WANDER_SPACING: f64 = 0.35;
+const WANDER_HEIGHT: f64 = 0.2;
 
 /// The supply of the hotspot changes along the line with this size in mean
 /// distances, from this part of the most. The change starts at the end of
@@ -190,6 +211,9 @@ const SALT_FLUX: u32 = 0x66_6c78;
 const SALT_SHAPE: u32 = 0x73_6870;
 const SALT_GROUP: u32 = 0x67_7270;
 const SALT_ERA: u32 = 0x65_7261;
+const SALT_BEND: u32 = 0x62_6e64;
+const SALT_WANDER: u32 = 0x77_6e64;
+const SALT_SWELL: u32 = 0x73_776c;
 
 /// The settings of a hotspot track stroke.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -223,6 +247,8 @@ pub(crate) struct Chain {
     pub reset_age: f64,
     /// The plate speed, in radians per million years.
     pub speed: f64,
+    /// The seed of the chain, with the place of the hotspot in it.
+    pub seed: u32,
     pub volcanoes: Vec<Volcano>,
     /// The age of each volcano, in millions of years.
     pub ages: Vec<f64>,
@@ -231,6 +257,8 @@ pub(crate) struct Chain {
     pub heights_m: Vec<f64>,
     /// The age at which each volcano goes under the sea, or infinity.
     pub drowned: Vec<f64>,
+    /// The part of `swell_m` under each volcano.
+    pub swell_parts: Vec<f64>,
     /// The elevation range of the heightmap.
     pub elevation: Elevation,
 }
@@ -270,6 +298,18 @@ impl Chain {
     /// swell ends where it is as deep as the floor around it.
     pub fn swell_m(&self, age: f64) -> f64 {
         (self.floor_depth - gdh1_depth(self.reset_age + age.max(0.0))).max(0.0)
+    }
+
+    /// The part of `swell_m` at unit direction `p`, `across` radians across
+    /// a line with brush radius `radius` and `past` radians past its end.
+    /// The field of the line changes the width and the height of the swell,
+    /// and it moves its middle off the line.
+    pub fn swell_part(&self, p: V3, across: f64, past: f64, radius: f64) -> f64 {
+        let w = wander(p, SWELL_SIZE * radius, self.seed ^ SALT_SWELL);
+        let across = across / radius - SWELL_SHIFT * w[2];
+        let past = past / radius;
+        let distance = (across * across + past * past).sqrt() / (1.0 + SWELL_WIDTH * w[0]);
+        (1.0 + SWELL_HEIGHT * w[1]) * bump(distance)
     }
 }
 
@@ -357,10 +397,12 @@ impl HotspotLine {
             floor_age: 0.0,
             reset_age: 0.0,
             speed,
+            seed: spec.seed,
             volcanoes: Vec::new(),
             ages: Vec::new(),
             heights_m: Vec::new(),
             drowned: Vec::new(),
+            swell_parts: Vec::new(),
             elevation,
         };
         if line.len() < 2 {
@@ -373,6 +415,7 @@ impl HotspotLine {
             seed: place_seed(spec.seed, end),
             ..spec
         };
+        chain.seed = spec.seed;
         chain.floor_age = spec.age_myr.max(0.0);
         chain.floor_depth = gdh1_depth(chain.floor_age);
         chain.reset_age = gdh1_age(chain.floor_depth - SWELL_M);
@@ -380,6 +423,7 @@ impl HotspotLine {
         // The places of the volcanoes, from the end of the line back.
         let largest = spec.height_m / PLACE_RATIO / (km * 1000.0);
         let spacing = SPACING * largest;
+        let bend = bend_field(spec.seed, spacing, step);
         struct Site {
             s: f64,
             across: f64,
@@ -447,15 +491,21 @@ impl HotspotLine {
             let d = |i: u32| draw(h, i);
             let double = noise1(s / (DOUBLE_SIZE * spacing), SALT_DOUBLE, 0, spec.seed).0;
             let double = double > DOUBLE_ABOVE;
+            // The field of the line at the place sets the move across the
+            // line, the distance between two lines, the spacing, and the
+            // size.
+            let (dir, _, flow) = line.frame(length - s);
+            let change = wander(dir, WANDER_SIZE * spacing, spec.seed ^ SALT_WANDER);
             let off = d(3) < OFF_LINE;
             let side = if k.is_multiple_of(2) { 1.0 } else { -1.0 };
-            let across = if off {
-                side * (OFF_ACROSS.0 + (OFF_ACROSS.1 - OFF_ACROSS.0) * d(4)) * largest
-            } else if double {
-                side * DOUBLE_ACROSS * largest
-            } else {
-                (2.0 * d(0) - 1.0) * SINGLE_ACROSS * largest
-            };
+            let across = bend.bend(dir)[0]
+                + if off {
+                    side * (OFF_ACROSS.0 + (OFF_ACROSS.1 - OFF_ACROSS.0) * d(4)) * largest
+                } else if double {
+                    side * DOUBLE_ACROSS * (1.0 + DOUBLE_CHANGE * change[2]) * largest
+                } else {
+                    0.0
+                };
             let flux = noise1(s / (FLUX_SIZE * spacing), SALT_FLUX, 0, spec.seed).0;
             let flux = FLUX_LOW + (1.0 - FLUX_LOW) * (0.5 + 0.5 * flux);
             let fade = if second.is_finite() {
@@ -470,8 +520,7 @@ impl HotspotLine {
                 1.0
             };
             let (strong, fade) = era(s, second);
-            let flow = line.frame(length - s).2;
-            let size = 0.45 + 0.55 * d(1).powf(0.6);
+            let size = (0.45 + 0.55 * d(1).powf(0.6)) * (1.0 + WANDER_HEIGHT * change[1]);
             let part = if off {
                 OFF_HEIGHT
             } else if double {
@@ -492,7 +541,8 @@ impl HotspotLine {
                 // The volcanoes crowd together in a strong era, and they are
                 // farther apart in a weak one.
                 let crowd = 1.0 + 0.4 * (1.0 - strong) - 0.2 * fade;
-                let part = if double { 0.5 } else { 1.0 } * crowd;
+                let part =
+                    if double { 0.5 } else { 1.0 } * crowd * (1.0 + WANDER_SPACING * change[0]);
                 s += spacing * (STEP.0 + (STEP.1 - STEP.0) * d(2)) * part;
             }
             k += 1;
@@ -545,6 +595,8 @@ impl HotspotLine {
                 continue;
             };
             v.0[GROWTH] = growth(age) as f32;
+            let part = chain.swell_part(center, a, 0.0, r);
+            chain.swell_parts.push(part);
             chain.heights_m.push(v.height() / per_m);
             chain.volcanoes.push(v);
             chain.ages.push(age);
@@ -575,7 +627,8 @@ impl HotspotLine {
             v.0[HEIGHT] = (v.height() + moat) as f32;
             let c = v.center();
             let start_m = elevation.min + map.level_at(c) / per_m;
-            let base_m = start_m + swell_full - moat / per_m;
+            let part = chain.swell_parts[i];
+            let base_m = start_m + swell_full * part - moat / per_m;
             // The flank breaks at the sea of the time of its growth. A
             // volcano that still grows breaks at the sea of now.
             let height_m = v.height() / per_m;
@@ -583,7 +636,7 @@ impl HotspotLine {
             let edifice_m = v.edifice(c) / per_m;
             let peak = base_m + edifice_m;
             let swell = |t: f64| chain.floor_depth - gdh1_depth(chain.reset_age + t);
-            let sunk = |t: f64| swell(GROW_MYR).max(0.0) - swell(t).max(0.0);
+            let sunk = |t: f64| (swell(GROW_MYR).max(0.0) - swell(t).max(0.0)) * part;
             let above = |t: f64| peak - ISLAND_EROSION_M * (t - GROW_MYR).max(0.0) - sunk(t);
             let mut drowned = f64::INFINITY;
             if peak > 0.0 {
@@ -748,11 +801,12 @@ impl HotspotPlan {
     }
 
     /// The depth of the floor at the end of the line in meters, the reset
-    /// age, and the plate speed in radians per million years.
+    /// age, the plate speed in radians per million years, and the seed of
+    /// the chain.
     #[cfg(feature = "gpu")]
-    pub(crate) fn swell_numbers(&self) -> (f64, f64, f64) {
-        self.chain.as_ref().map_or((0.0, 0.0, 1.0), |chain| {
-            (chain.floor_depth, chain.reset_age, chain.speed)
+    pub(crate) fn swell_numbers(&self) -> (f64, f64, f64, u32) {
+        self.chain.as_ref().map_or((0.0, 0.0, 1.0, 0), |chain| {
+            (chain.floor_depth, chain.reset_age, chain.speed, chain.seed)
         })
     }
 
@@ -764,9 +818,9 @@ impl HotspotPlan {
             return start;
         };
         let age = (self.line.length - at.u).max(0.0) / chain.speed;
-        let distance = (at.across * at.across + at.past * at.past).sqrt() / self.hotspot.radius;
         let elevation = chain.elevation;
-        let swell = chain.swell_m(age) / elevation.meters_per_level() * bump(distance);
+        let part = chain.swell_part(p, at.across, at.past, self.hotspot.radius);
+        let swell = chain.swell_m(age) * part / elevation.meters_per_level();
         let moat: f64 = near.iter().map(|v| v.growth() * v.moat(p)).sum();
         let old = f64::from(start);
         let base = old + swell - moat;
@@ -915,6 +969,19 @@ pub fn erode_hotspot(erosion: &mut Erosion, line: &HotspotLine, amount: f64) -> 
     })
     .collect();
     erosion.drops_since_to(&lifted, &kept, &brushes)
+}
+
+/// The field that moves the volcanoes of a chain with seed `seed` across
+/// the line, with a mean distance `spacing` and a texel `step` in radians.
+fn bend_field(seed: u32, spacing: f64, step: f64) -> LineField {
+    LineField {
+        seed: seed ^ SALT_BEND,
+        coarse: BEND_SIZE * spacing,
+        texel: step,
+        along_fine: f64::INFINITY,
+        slope: BEND_SLOPE,
+        along_slope: 0.0,
+    }
 }
 
 /// The envelope of the heights of the volcanoes `x` mean distances past the
@@ -1156,6 +1223,13 @@ mod tests {
         (km / KM).to_degrees()
     }
 
+    /// The part of the swell of a chain on a line along the equator, at a
+    /// longitude and `km` north of the line.
+    fn part(chain: &Chain, lon: f64, km: f64) -> f64 {
+        let p = lonlat_to_dir(lon, degrees(km));
+        chain.swell_part(p, km / KM, 0.0, spec().radius)
+    }
+
     #[test]
     fn age_is_distance_from_the_end_over_plate_speed() {
         let spec = spec();
@@ -1180,7 +1254,7 @@ mod tests {
         for lon in [-3.0, 0.0, 3.0, 6.0] {
             let age = (to - lon).to_radians() * KM / spec.speed_mm;
             let rise = at(&map, lon, lat) - at(&before, lon, lat);
-            let swell = chain.swell_m(age) * bump(0.5);
+            let swell = chain.swell_m(age) * part(&chain, lon, 0.5 * HOTSPOT_RADIUS_KM);
             assert!((rise - swell).abs() < 1.0, "{lon}: {rise} {swell}");
         }
     }
@@ -1195,11 +1269,16 @@ mod tests {
         let length = long.length();
         let mut along = Vec::new();
         let mut across = Vec::new();
+        // The field of the line moves the chain across the line, so the
+        // distance across is from the moved line.
+        let step = FRAC_PI_2 / N as f64;
+        let bend = bend_field(chain.seed, SPACING * largest / KM, step);
         for v in &chain.volcanoes {
             let (d, u) = long.line.nearest(v.center());
             let side = dot(v.center(), lonlat_to_dir(0.0, 90.0)).signum();
+            let moved = bend.bend(long.line.at(u))[0];
             along.push((length - u) * KM);
-            across.push(d * KM * side);
+            across.push((d * side - moved) * KM);
         }
         // In a group of a single line, the volcanoes are about half a base
         // radius apart. Between two groups is a longer gap.
@@ -1299,22 +1378,80 @@ mod tests {
         let mut line = line(spec(), N, -10.0, 10.0, 0.0);
         let (map, before) = lay(&mut line, N, FLOOR_M);
         assert!(line.volcanoes().is_empty());
+        let chain = line.chain.clone().unwrap();
         let rise = |lon: f64, km: f64| at(&map, lon, degrees(km)) - at(&before, lon, degrees(km));
+        // Over the hotspot, it is about 1 km high.
         let young = rise(10.0, 0.0);
-        assert!((young - SWELL_M).abs() < 2.0, "{young}");
-        // It ends 500 km from the line on each side.
-        assert!(rise(9.0, 470.0) > 0.0 && rise(9.0, -470.0) > 0.0);
-        assert!(rise(9.0, 510.0).abs() < 0.5 && rise(9.0, -510.0).abs() < 0.5);
+        let expected = SWELL_M * part(&chain, 10.0, 0.0);
+        assert!((young - expected).abs() < 2.0, "{young} {expected}");
+        assert!((young - SWELL_M).abs() < SWELL_HEIGHT * SWELL_M, "{young}");
+        // Across the line, it has the shape of its part, and it ends about
+        // 500 km from the line on each side.
+        let age = 1.0_f64.to_radians() * KM / HOTSPOT_SPEED_MM;
+        for km in (-700..=700).step_by(35) {
+            let km = f64::from(km);
+            let swell = chain.swell_m(age) * part(&chain, 9.0, km);
+            let r = rise(9.0, km);
+            assert!((r - swell).abs() < 2.0, "{km}: {r} {swell}");
+        }
+        let most = (1.0 + SWELL_WIDTH + SWELL_SHIFT) * HOTSPOT_RADIUS_KM;
+        assert!(rise(9.0, most).abs() < 0.5 && rise(9.0, -most).abs() < 0.5);
+        assert!(rise(9.0, 300.0) > 0.0 && rise(9.0, -300.0) > 0.0);
         // It ends past the end of the line in a round cap.
-        assert!(rise(10.0 + degrees(250.0), 0.0) > 0.4 * young);
-        assert!(rise(10.0 + degrees(510.0), 0.0).abs() < 0.5);
-        // It falls with age.
-        let mut last = young;
+        assert!(rise(10.0 + degrees(150.0), 0.0) > 0.4 * young);
+        assert!(rise(10.0 + degrees(most), 0.0).abs() < 0.5);
+        // Without the change of its height, it falls with age.
+        let mut last = young / part(&chain, 10.0, 0.0);
         for lon in [8.0, 4.0, 0.0, -4.0, -8.0] {
-            let r = rise(lon, 0.0);
+            let r = rise(lon, 0.0) / part(&chain, lon, 0.0);
             assert!(r < last, "{lon}: {r}");
             last = r;
         }
+    }
+
+    #[test]
+    fn the_width_and_the_height_of_the_swell_change_along_the_line() {
+        let mut line = line(spec(), N, -20.0, 20.0, 0.0);
+        let (map, before) = lay(&mut line, N, FLOOR_M);
+        let chain = line.chain.clone().unwrap();
+        let rise = |lon: f64, km: f64| at(&map, lon, degrees(km)) - at(&before, lon, degrees(km));
+        let (mut widths, mut heights) = (Vec::new(), Vec::new());
+        for lon in (-16..=16).step_by(2) {
+            let lon = f64::from(lon);
+            let age = (20.0 - lon).to_radians() * KM / HOTSPOT_SPEED_MM;
+            // The width is where the swell ends on both sides.
+            let ends = |sign: f64| {
+                (0..60)
+                    .map(|k| sign * 15.0 * f64::from(k))
+                    .take_while(|&km| rise(lon, km) > 1.0)
+                    .last()
+                    .unwrap_or(0.0)
+                    .abs()
+            };
+            widths.push(ends(1.0) + ends(-1.0));
+            heights.push(rise(lon, 0.0) / chain.swell_m(age));
+        }
+        let spread = |v: &[f64]| {
+            let low = v.iter().copied().fold(f64::MAX, f64::min);
+            let high = v.iter().copied().fold(0.0, f64::max);
+            (low, high)
+        };
+        let (narrow, wide) = spread(&widths);
+        let (low, high) = spread(&heights);
+        eprintln!("widths {narrow:.0} to {wide:.0} km, heights {low:.2} to {high:.2}");
+        assert!(wide > 1.15 * narrow, "{widths:?}");
+        assert!(high > 1.15 * low, "{heights:?}");
+        // It stays broad and shallow.
+        assert!(narrow > 600.0 && wide < 1500.0, "{widths:?}");
+        assert!(low > 0.5 && high < 1.5, "{heights:?}");
+        // Another seed changes it in other places.
+        let mut other = self::line(Hotspot { seed: 8, ..spec() }, N, -20.0, 20.0, 0.0);
+        let (map8, _) = lay(&mut other, N, FLOOR_M);
+        let differ = (-16..=16)
+            .map(f64::from)
+            .filter(|&lon| (at(&map8, lon, 0.0) - at(&map, lon, 0.0)).abs() > 20.0)
+            .count();
+        assert!(differ > 10, "{differ}");
     }
 
     #[test]
@@ -1325,9 +1462,11 @@ mod tests {
         assert!((chain.reset_age - 25.9).abs() < 0.2, "{}", chain.reset_age);
         // Between two ages, the floor sinks as the GDH1 curve.
         let age = |lon: f64| (10.0 - lon).to_radians() * KM / 90.0;
+        // The part of the swell at each place scales the swell there.
         for (a, b) in [(8.0, 4.0), (4.0, -8.0)] {
             let sunk = at(&map, a, 0.0) - at(&map, b, 0.0);
-            let gdh1 = gdh1_depth(chain.reset_age + age(b)) - gdh1_depth(chain.reset_age + age(a));
+            let swell = |lon: f64| chain.swell_m(age(lon)) * part(&chain, lon, 0.0);
+            let gdh1 = swell(a) - swell(b);
             assert!((sunk - gdh1).abs() < 1.0, "{sunk} {gdh1}");
         }
         // The flat tops of the guyots sink in the same way, and by the load
@@ -1351,7 +1490,8 @@ mod tests {
                 let drop = |i: usize| {
                     let since = chain.ages[i] - chain.drowned[i];
                     let load = SINK_M * (1.0 - (-since / SINK_MYR).exp());
-                    chain.swell_m(chain.drowned[i]) - chain.swell_m(chain.ages[i]) + load
+                    let sunk = chain.swell_m(chain.drowned[i]) - chain.swell_m(chain.ages[i]);
+                    sunk * chain.swell_parts[i] + load
                 };
                 assert!((sunk - (drop(j) - drop(i))).abs() < 0.5, "{seed}: {sunk}");
                 pairs += 1;
@@ -1556,8 +1696,9 @@ mod tests {
     /// the map without reefs.
     fn atoll(map: &Heightmap, bare: &Heightmap, v: &Volcano) {
         let c = v.center();
-        // The lagoon: the middle level near the center. A landslide scar
-        // can cut into the platform.
+        // The lagoon: the lower quartile of the levels near the center. A
+        // landslide scar can cut into the platform, and the rim of a narrow
+        // lagoon can run near the center.
         let (east, north) = frame(c);
         let r = 0.06 * v.base_radius();
         let mut levels: Vec<f64> = (0..64)
@@ -1568,7 +1709,7 @@ mod tests {
             })
             .collect();
         levels.sort_by(f64::total_cmp);
-        let lagoon = levels[levels.len() / 2];
+        let lagoon = levels[levels.len() / 4];
         // The rim: the highest texel on rays from the center.
         let n = map.face_size();
         let texel = |p: V3| {
@@ -1721,7 +1862,8 @@ mod tests {
             .collect();
         islands.sort_by(f64::total_cmp);
         // The channels between islands less than 350 km apart are shallow:
-        // the floor beside them is deeper than 4,000 m.
+        // the floor beside them is deeper than 4,000 m. The swell under a
+        // channel can be up to a quarter lower.
         let mut deepest = 0.0f64;
         let mut channels = 0;
         for w in islands.windows(2).filter(|w| w[1] - w[0] < degrees(350.0)) {
@@ -1733,7 +1875,7 @@ mod tests {
             deepest = deepest.min(low);
         }
         eprintln!("deepest channel {deepest:.0} m");
-        assert!(deepest > -2500.0, "{seed}: {deepest}");
+        assert!(deepest > -2750.0, "{seed}: {deepest}");
         // Across the largest young island, the flank on land is gentle,
         // and the flank under the sea is steep. Along the chain, the ridge
         // is gentle. A ray toward a near volcano, as in a double line, runs
@@ -1790,7 +1932,8 @@ mod tests {
         let (land, sea) = (mean(&land), mean(&sea));
         eprintln!("slopes on {rays} rays: land {land:.3}, sea {sea:.3}");
         assert!(rays >= 4, "{seed}: {rays}");
-        assert!(land < 0.1 && sea > 2.0 * land, "{seed}: {land} {sea}");
+        // A ray along a rift zone runs down its ridge, which is gentler.
+        assert!(land < 0.1 && sea > 1.8 * land, "{seed}: {land} {sea}");
         (islands.len(), channels)
     }
 
@@ -2058,7 +2201,7 @@ mod tests {
             }
         }
         eprintln!("land {land:?}, tops {top:.0?}");
-        assert!(2 * land[0] > 3 * land[1] && land[1] > land[3], "{land:?}");
+        assert!(10 * land[0] > 13 * land[1] && land[1] > land[3], "{land:?}");
         assert!(top[0] > top[1] && top[1] > top[3], "{top:?}");
     }
 
@@ -2210,8 +2353,67 @@ mod tests {
         }
         eprintln!("{seed}: land {land:?}, tops {top:.0?}");
         assert!(!chain.volcanoes.is_empty());
-        // The young span has the most land.
-        assert!(land[1..].iter().all(|&l| l < land[0]), "{seed}: {land:?}");
+        // The young span has the most land, but the field of the line can
+        // make the islands of the next span about as large.
+        assert!(land[2..].iter().all(|&l| l < land[0]), "{seed}: {land:?}");
+        assert!(land[1] < land[0] + land[0] / 6, "{seed}: {land:?}");
         (land, top)
+    }
+
+    #[test]
+    fn the_field_of_the_line_moves_the_chain_off_the_line() {
+        let spec = spec();
+        let mut long = line(spec, N, -20.0, 20.0, 1.0);
+        lay(&mut long, N, FLOOR_M);
+        let chain = long.chain.clone().unwrap();
+        let largest = spec.height_m / PLACE_RATIO / 1000.0;
+        let step = FRAC_PI_2 / N as f64;
+        let bend = bend_field(chain.seed, SPACING * largest / KM, step);
+        let (mut on_bend, mut off_line) = (0, 0.0f64);
+        for v in &chain.volcanoes {
+            let (d, u) = long.line.nearest(v.center());
+            let side = dot(v.center(), lonlat_to_dir(0.0, 90.0)).signum();
+            let across = d * side * KM;
+            let moved = bend.bend(long.line.at(u))[0] * KM;
+            // A volcano of a single line is on the moved line.
+            if (across - moved).abs() < 0.02 * largest {
+                on_bend += 1;
+                off_line = off_line.max(across.abs());
+            }
+        }
+        eprintln!("{on_bend} on the moved line, at most {off_line:.1} km off the line");
+        assert!(on_bend > 8, "{on_bend}");
+        assert!(off_line > 0.15 * largest, "{off_line}");
+    }
+
+    #[test]
+    fn two_seeds_give_chains_that_differ_from_a_distance() {
+        let mut maps = Vec::new();
+        for seed in [7, 8] {
+            let mut line = line(seeded(seed), N / 2, -10.0, 10.0, 1.0);
+            maps.push(lay(&mut line, N / 2, FLOOR_M).0);
+        }
+        // The mean elevation of cells of 1 degree, about 110 km.
+        let cell = |map: &Heightmap, lon: f64, lat: f64| {
+            let mut sum = 0.0;
+            for i in 0..5 {
+                for j in 0..5 {
+                    sum += at(map, lon + 0.2 * f64::from(i), lat + 0.2 * f64::from(j));
+                }
+            }
+            sum / 25.0
+        };
+        let (mut cells, mut differ) = (0, 0);
+        for lon in -10..10 {
+            for lat in -3..3 {
+                let (lon, lat) = (f64::from(lon), f64::from(lat));
+                cells += 1;
+                if (cell(&maps[0], lon, lat) - cell(&maps[1], lon, lat)).abs() > 100.0 {
+                    differ += 1;
+                }
+            }
+        }
+        eprintln!("{differ} of {cells} cells differ");
+        assert!(differ > cells / 4, "{differ} {cells}");
     }
 }

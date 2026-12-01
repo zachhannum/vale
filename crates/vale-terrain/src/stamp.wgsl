@@ -4997,6 +4997,11 @@ const HOTSPOT_PLATFORM_M = 400.0;
 const HOTSPOT_PLATFORM_RELIEF = 0.15;
 const HOTSPOT_REEF_TOP_M = -1.0;
 const HOTSPOT_REEF_WALL = 2.0;
+const HOTSPOT_SWELL_SIZE = 3.0;
+const HOTSPOT_SWELL_WIDTH = 0.3;
+const HOTSPOT_SWELL_HEIGHT = 0.25;
+const HOTSPOT_SWELL_SHIFT = 0.12;
+const HOTSPOT_SALT_SWELL = 0x73776cu;
 
 // The steps of `shaped` in `hotspot.rs`: the height of volcano `v` with the
 // edifice `e` over the level `base`, with its top and its reef, and the part
@@ -5046,17 +5051,22 @@ fn hotspot_join(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
 // The level of a texel of a hotspot track, from its level from before the
 // stroke. The steps are those of `HotspotPlan::level_of`. The header has
 // the depth of the floor at the end of the line as `crest`, the reset age as
-// `offset`, and the plate speed as `spread`.
+// `offset`, the plate speed as `spread`, and the seed of the chain as `seed`.
 fn hotspot_level(at: RidgePoint, p: vec3<f32>, start: f32) -> f32 {
     let to_end = (ridge.length.x - at.cell) * ridge.segment + (ridge.length.y - at.rest);
     let age = max(to_end, 0.0) / ridge.spread;
-    let d = sqrt(at.across * at.across + at.past2) / ridge.radius;
-    let swell = max(ridge.crest - ridge_depth(ridge.offset + age), 0.0);
+    // The steps of `Chain::swell_part`.
+    let w = line_wander(p, HOTSPOT_SWELL_SIZE * ridge.radius, ridge.seed ^ HOTSPOT_SALT_SWELL);
+    let across = at.across / ridge.radius - HOTSPOT_SWELL_SHIFT * w.z;
+    let past2 = at.past2 / (ridge.radius * ridge.radius);
+    let d = sqrt(across * across + past2) / (1.0 + HOTSPOT_SWELL_WIDTH * w.x);
+    let part = (1.0 + HOTSPOT_SWELL_HEIGHT * w.y) * bump(d);
+    let swell = max(ridge.crest - ridge_depth(ridge.offset + age), 0.0) * part;
     var moat = 0.0;
     for (var v = 0u; v < group.count; v++) {
         moat += volcano(v, V_GROWTH) * volcano_moat(v, p);
     }
-    let base = start + swell * levels_per_m() * bump(d) - moat;
+    let base = start + swell * levels_per_m() - moat;
     var top = vec2<f32>(0.0, 1.0);
     for (var v = 0u; v < group.count; v++) {
         let e = volcano(v, V_GROWTH) * volcano_edifice(v, p);
