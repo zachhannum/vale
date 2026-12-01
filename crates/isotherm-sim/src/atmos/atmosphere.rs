@@ -635,6 +635,7 @@ impl Atmosphere {
             fixed_sum((0..n).map(|i| surface.carry_w[i] * self.core.mesh.cell_area[i] * area));
         // The water fixer: a factor on the mixing ratio closes the water of
         // the air to rounding.
+        let e_raw = self.total_energy();
         let w_raw = self.total_water();
         let w_target = w0 + carry_w + w_phys;
         let water_residual = (w_raw - w_target) / sphere;
@@ -655,7 +656,7 @@ impl Atmosphere {
             substeps: self.n_prev,
             replans,
             max_wind: u_seen,
-            energy_residual: -missing / (sphere * dt_model),
+            energy_residual: -(e0 + carry_e + e_phys - e_raw) / (sphere * dt_model),
             energy_fix: fix,
             water_residual,
             helmholtz_iterations: self.core.iterations,
