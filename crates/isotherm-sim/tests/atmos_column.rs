@@ -1103,3 +1103,38 @@ fn a_column_needs_two_levels() {
         &mut ColumnOut::default(),
     );
 }
+
+#[test]
+fn the_lapse_rate_is_positive_where_the_temperature_falls_with_height() {
+    let phys = Physics::earth();
+    let (p_half, p_full, mut t, mut q) = earth_column(0.5, 288.0);
+    let (mut u, mut v) = winds();
+    let mut tl = tiles();
+    let mut cache = Cache::new(16);
+    let mut scratch = Scratch::new(16);
+    let mut out = ColumnOut::default();
+    let x = ColumnIn {
+        phys: &phys,
+        p_half: &p_half,
+        p_full: &p_full,
+        phi_s: 0.0,
+        oro_a1: boundary::tofd_a1_from_sd(30.0),
+        insolation: [550.0, 380.0],
+        dry_tau: 0.276,
+        dt: 1200.0,
+        update_radiation: true,
+    };
+    let mut st = ColumnState {
+        t: &mut t,
+        q: &mut q,
+        u: &mut u,
+        v: &mut v,
+        tiles: &mut tl,
+    };
+    step_column(&x, &mut st, &mut cache, &mut scratch, &mut out);
+    let l = t.len();
+    let dz = (scratch.phi[l - 3] - scratch.phi[l - 1]) / phys.g;
+    let lapse = (t[l - 1] - t[l - 3]) / dz * 1000.0;
+    assert!(lapse > 2.0, "the column falls by {lapse} K/km");
+    assert!((out.lapse_k_per_km - lapse.clamp(2.0, 9.8)).abs() < 1e-9);
+}

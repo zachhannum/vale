@@ -302,6 +302,8 @@ pub fn step_column_timed(
     out.wind_a = [st.u[l - 1], st.v[l - 1]];
     if l >= 3 {
         let dz = (scratch.phi[l - 3] - scratch.phi[l - 1]) / phys.g;
-        out.lapse_k_per_km = ((st.t[l - 3] - st.t[l - 1]) / dz * 1000.0).clamp(2.0, 9.8);
+        // Level 0 is the top, so the lowest level is warmer in a column whose
+        // temperature falls with height.
+        out.lapse_k_per_km = ((st.t[l - 1] - st.t[l - 3]) / dz * 1000.0).clamp(2.0, 9.8);
     }
 }
