@@ -6,7 +6,7 @@
 //! ```
 //!
 //! MODE is `abyssal`, `seamounts`, `ridge`, `plateau`, `scarp`, `trench`,
-//! `backarc`, `hotspot`, `margin`, or `all`. SEED is 0 if it is not given. The picture
+//! `backarc`, `hotspot`, `margin`, `chain`, or `all`. SEED is 0 if it is not given. The picture
 //! is `target/sea-look/MODE-SEED.png`, with the painted floor on the left.
 //! The GEBCO regions go to `target/gebco/look`, and `curl` fetches each
 //! region that is not there yet.
@@ -17,6 +17,11 @@
 //! shelf. The Trench mode has its arc on, and it paints over abyssal hills
 //! and seamounts on the incoming plate. The mode `backarc` is the Trench
 //! mode with its back-arc basin on, next to the Mariana Trough.
+//!
+//! The mode `chain` is the Hotspot track mode with its reefs on, along a
+//! stroke of 2,550 km, next to the Hawaiian Ridge from Kure Atoll to the
+//! Big Island, with cells of 6 km. It prints the shape of the old chain and
+//! of the young chain next to those of GEBCO.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -38,6 +43,10 @@ const KM: f64 = 6371.0;
 const FACE: usize = 8192;
 /// The cell of each picture, in meters: the GEBCO grid at a stride of 3.
 const CELL_M: f64 = 1390.0;
+/// The stride of the GEBCO grid and the cell of the picture of the whole
+/// chain of the mode `chain`.
+const CHAIN_STRIDE: usize = 13;
+const CHAIN_CELL_M: f64 = 6020.0;
 /// The side of each picture, in cells.
 const SIZE: usize = 512;
 const HARDNESS: f64 = 0.3;
@@ -58,7 +67,7 @@ const BACK_ARC_TRENCH_KM: f64 = 300.0;
 /// A GEBCO region: the name, and the center as a longitude and a latitude.
 struct Region(&'static str, f64, f64);
 
-const MODES: [(&str, Region); 9] = [
+const MODES: [(&str, Region); 10] = [
     ("abyssal", Region("epr", -105.35, 11.6)),
     ("seamounts", Region("epr", -105.35, 11.6)),
     ("ridge", Region("mar", -45.0, 26.5)),
@@ -68,7 +77,107 @@ const MODES: [(&str, Region); 9] = [
     ("backarc", Region("mariana", 144.5, 18.0)),
     ("hotspot", Region("hawaii", -157.3, 20.6)),
     ("margin", Region("useast", -72.4, 38.3)),
+    ("chain", Region("hawaiian-ridge", -164.4, 24.0)),
 ];
+
+/// The stroke of the mode `chain`, in kilometers east and north of the
+/// middle, from its old end to the hotspot. It has the trend of the
+/// Hawaiian Ridge.
+const CHAIN_STROKE: [(f64, f64); 2] = [(-1200.0, 500.0), (1150.0, -490.0)];
+
+/// Kure Atoll, Kauai, and the Big Island in the GEBCO picture of the mode
+/// `chain`, in kilometers east and north of its middle.
+const KURE: (f64, f64) = (-1412.0, 489.0);
+const KAUAI: (f64, f64) = (488.0, -222.0);
+const HAWAII: (f64, f64) = (955.0, -523.0);
+
+/// Prints the shape of a chain from `a` to `b`, in kilometers east and
+/// north of the middle of a picture: the highest ground across the chain
+/// at each 10 km along it, and the width of the ground above -3,000 m.
+fn chain_stats(name: &str, heights: &[f32], cell_m: f64, a: (f64, f64), b: (f64, f64)) {
+    let n = SIZE as f64;
+    let at = |e: f64, north: f64| {
+        let x = (e * 1000.0 / cell_m + 0.5 * n).clamp(0.0, n - 1.0) as usize;
+        let y = (north * 1000.0 / cell_m + 0.5 * n).clamp(0.0, n - 1.0) as usize;
+        f64::from(heights[y * SIZE + x])
+    };
+    let length = (b.0 - a.0).hypot(b.1 - a.1);
+    let (ue, un) = ((b.0 - a.0) / length, (b.1 - a.1) / length);
+    let (mut crest, mut widths) = (Vec::new(), Vec::new());
+    for k in 0..(length / 10.0) as usize {
+        let t = 10.0 * k as f64;
+        let (pe, pn) = (a.0 + t * ue, a.1 + t * un);
+        let mut best = f64::MIN;
+        let mut shallow = 0.0;
+        for d in (-150..=150).step_by(5) {
+            let d = f64::from(d);
+            let h = at(pe - d * un, pn + d * ue);
+            best = best.max(h);
+            if h > -3000.0 {
+                shallow += 5.0;
+            }
+        }
+        crest.push(best);
+        widths.push(shallow);
+    }
+    // The longest run of the crest below -3,000 m, and the summits: highs
+    // above -2,000 m with a saddle at least 500 m deeper on each side.
+    let mut run = 0.0f64;
+    let mut longest = 0.0f64;
+    for &c in &crest {
+        run = if c < -3000.0 { run + 10.0 } else { 0.0 };
+        longest = longest.max(run);
+    }
+    let mut summits = 0;
+    let mut low_since = f64::MAX;
+    let mut high: Option<f64> = None;
+    for &c in &crest {
+        match high {
+            Some(h) if c > h => high = Some(c),
+            Some(h) if c < h - 500.0 => {
+                if low_since < h - 500.0 && h > -2000.0 {
+                    summits += 1;
+                }
+                low_since = c;
+                high = None;
+            }
+            Some(_) => {}
+            None if c > low_since + 500.0 => high = Some(c),
+            None => low_since = low_since.min(c),
+        }
+    }
+    eprintln!(
+        "{name}: longest gap below -3000 m {longest:.0} km, {:.1} summits per 1000 km",
+        f64::from(summits) / length * 1000.0
+    );
+    let part = |f: &dyn Fn(f64) -> bool| {
+        crest.iter().filter(|&&c| f(c)).count() as f64 / crest.len() as f64
+    };
+    let mut sorted = crest.clone();
+    sorted.sort_by(f64::total_cmp);
+    let pct = |v: &[f64], p: f64| v[((v.len() - 1) as f64 * p) as usize];
+    widths.sort_by(f64::total_cmp);
+    eprintln!(
+        "{name}: {length:.0} km, crest p10 {:.0} m, median {:.0} m, p90 {:.0} m; above -1000 m {:.2}, above -2000 m {:.2}, below -3000 m {:.2}; width above -3000 m median {:.0} km, p90 {:.0} km",
+        pct(&sorted, 0.1),
+        pct(&sorted, 0.5),
+        pct(&sorted, 0.9),
+        part(&|c| c > -1000.0),
+        part(&|c| c > -2000.0),
+        part(&|c| c < -3000.0),
+        pct(&widths, 0.5),
+        pct(&widths, 0.9),
+    );
+}
+
+/// The stride of the GEBCO grid and the cell of the picture of a mode.
+fn scale_of(mode: &str) -> (usize, f64) {
+    if mode == "chain" {
+        (CHAIN_STRIDE, CHAIN_CELL_M)
+    } else {
+        (3, CELL_M)
+    }
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -85,11 +194,13 @@ fn main() {
         std::process::exit(2);
     }
     for (name, region) in modes {
-        let gebco = draw(&gebco(&root.join("gebco/look"), region), CELL_M);
+        let (stride, cell_m) = scale_of(name);
+        let gebco_heights = gebco(&root.join("gebco/look"), region, stride);
+        let gebco = draw(&gebco_heights, cell_m);
         let t = std::time::Instant::now();
         let map = paint(name, seed);
-        let patch = Patch::from_heightmap(&map, lonlat_to_dir(0.0, 0.0), KM, SIZE, CELL_M);
-        let painted = draw(&patch.heights, CELL_M);
+        let patch = Patch::from_heightmap(&map, lonlat_to_dir(0.0, 0.0), KM, SIZE, cell_m);
+        let painted = draw(&patch.heights, cell_m);
         let gap = 12;
         let mut out = image::RgbImage::from_pixel(
             2 * SIZE as u32 + gap,
@@ -98,6 +209,25 @@ fn main() {
         );
         image::imageops::replace(&mut out, &painted, 0, 0);
         image::imageops::replace(&mut out, &gebco, i64::from(SIZE as u32 + gap), 0);
+        if *name == "chain" {
+            // The old part of the chain, and the young part of about
+            // 600 km at the hotspot.
+            let old = |a: (f64, f64), b: (f64, f64)| {
+                let t = 1.0 - 600.0 / (b.0 - a.0).hypot(b.1 - a.1);
+                (a, (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1)))
+            };
+            let (a, b) = old(CHAIN_STROKE[0], CHAIN_STROKE[1]);
+            chain_stats("painted old", &patch.heights, cell_m, a, b);
+            chain_stats("painted young", &patch.heights, cell_m, b, CHAIN_STROKE[1]);
+            chain_stats("GEBCO Kure to Kauai", &gebco_heights, cell_m, KURE, KAUAI);
+            chain_stats(
+                "GEBCO Kauai to Hawaii",
+                &gebco_heights,
+                cell_m,
+                KAUAI,
+                HAWAII,
+            );
+        }
         let dir = root.join("sea-look");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(format!("{name}-{seed}.png"));
@@ -136,10 +266,10 @@ fn draw(heights: &[f32], cell_m: f64) -> image::RgbImage {
 /// The middle `SIZE` by `SIZE` cells of the GEBCO grid of a region, with
 /// square cells and row 0 at the south. Fetches the grid if it is not in
 /// `dir`.
-fn gebco(dir: &Path, Region(name, lon, lat): &Region) -> Vec<f32> {
+fn gebco(dir: &Path, Region(name, lon, lat): &Region, stride: usize) -> Vec<f32> {
     let path = dir.join(format!("{name}.asc"));
     if !path.exists() {
-        fetch(&path, *lon, *lat);
+        fetch(&path, *lon, *lat, stride);
     }
     let text = std::fs::read_to_string(&path).unwrap();
     let mut lines = text.lines();
@@ -166,15 +296,19 @@ fn gebco(dir: &Path, Region(name, lon, lat): &Region) -> Vec<f32> {
     heights
 }
 
-/// Fetches the GEBCO 2020 grid around a center at a stride of 3, so the
-/// cells are 0.0125 degrees, to `path`.
-fn fetch(path: &PathBuf, lon: f64, lat: f64) {
+/// Fetches the GEBCO 2020 grid around a center at a stride, to `path`. At
+/// a stride of 3, the cells are 0.0125 degrees. The grid has `SIZE` rows
+/// and some more.
+fn fetch(path: &PathBuf, lon: f64, lat: f64, stride: usize) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let half = 4.25;
-    let half_lon = half / lat.to_radians().cos();
+    let half = 4.25 * stride as f64 / 3.0;
+    // The grid is a little wider than the picture, so a region near the
+    // date line does not cross it.
+    let cell_deg = stride as f64 / 240.0;
+    let half_lon = 0.51 * SIZE as f64 * cell_deg / lat.to_radians().cos();
     let url = format!(
         "https://coastwatch.pfeg.noaa.gov/erddap/griddap/GEBCO_2020.esriAscii?\
-         elevation%5B({:.3}):3:({:.3})%5D%5B({:.3}):3:({:.3})%5D",
+         elevation%5B({:.3}):{stride}:({:.3})%5D%5B({:.3}):{stride}:({:.3})%5D",
         lat - half,
         lat + half,
         lon - half_lon,
@@ -200,7 +334,10 @@ fn paint(mode: &str, seed: u32) -> Heightmap {
         "scarp" => s.scarp(),
         "trench" => s.trench(0.0, false),
         "backarc" => s.trench(BACK_ARC_TRENCH_KM, true),
-        "hotspot" => s.hotspot(),
+        "hotspot" => s.hotspot(&[(-600.0, 150.0), (250.0, -100.0)], false, -5000.0),
+        // The floor of the chain is at the depth of floor of the Age
+        // setting by GDH1, as the floor near Hawaii is.
+        "chain" => s.hotspot(&CHAIN_STROKE, true, -5448.0),
         "margin" => s.margin(),
         _ => unreachable!(),
     }
@@ -542,21 +679,23 @@ impl Strokes {
         map
     }
 
-    fn hotspot(&self) -> Heightmap {
-        let mut map = flat(-5000.0);
+    /// A hotspot track along a path of places in kilometers east and north
+    /// of the middle, from its old end to the hotspot.
+    fn hotspot(&self, places: &[(f64, f64)], reefs: bool, floor_m: f64) -> Heightmap {
+        let mut map = flat(floor_m);
         let radius = HOTSPOT_RADIUS_KM / KM;
         let spec = Hotspot {
             radius,
             height_m: HOTSPOT_HEIGHT_M,
             speed_mm: HOTSPOT_SPEED_MM,
-            reefs: false,
+            reefs,
             age_myr: 90.0,
             world_km: KM,
             seed: self.seed,
             limits: Limits::default(),
         };
         let mut line = HotspotLine::new(spec, FACE);
-        for p in path(&[(-600.0, 150.0), (250.0, -100.0)], LINE_SPACING * radius) {
+        for p in path(places, LINE_SPACING * radius) {
             line.push(p, FLOW);
         }
         // The heightmap holds the ground from before the stroke.
