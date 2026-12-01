@@ -153,3 +153,67 @@ fn manual_time_of_a_step_of_the_air() {
         );
     }
 }
+
+/// The residual and the iterations of the solve of the damped mode after a
+/// spin-up and after steps, on worlds of sea with fast and slow rotation.
+#[test]
+#[ignore = "manual"]
+fn manual_residual_of_the_solve_of_the_damped_mode() {
+    let cases: Vec<(&str, World)> = vec![
+        ("1 × Ω", world(false, |_| {})),
+        ("5 × Ω", world(false, |p| p.rotation.sidereal_day_s /= 5.0)),
+        (
+            "10 × Ω",
+            world(false, |p| p.rotation.sidereal_day_s /= 10.0),
+        ),
+        (
+            "locked, 20 days",
+            world(false, |p| {
+                let a = p.orbit.semi_major_m;
+                let period = p.orbital_period_s();
+                p.orbit.semi_major_m = a * (20.0 * 86_400.0 / period).powf(2.0 / 3.0);
+                p.lock();
+            }),
+        ),
+        (
+            "day of 100 days",
+            world(false, |p| p.rotation.sidereal_day_s = 100.0 * 86_164.0),
+        ),
+    ];
+    for n in sizes(&[32]) {
+        for (name, world) in &cases {
+            let grid = Grid::new(n);
+            let setup = Setup::new(world, &grid, Params::earth());
+            let star = [1.0, 0.0, 0.0];
+            let temperature = |shift: f64| -> Vec<f64> {
+                (0..grid.len())
+                    .map(|i| {
+                        let (la, lo) = grid.lat_lon(i);
+                        if name.starts_with("locked") {
+                            260.0 + 30.0 * dot(grid.center(i), star)
+                        } else {
+                            300.0 - 45.0 * la.sin().powi(2)
+                                + 8.0 * la.cos() * (2.0 * lo + shift).sin()
+                        }
+                    })
+                    .collect()
+            };
+            let mut air = Air::new(&grid, &setup);
+            let start = Instant::now();
+            air.spin_up(&grid, &setup, &temperature(0.0));
+            let spin = (air.residual(), air.iterations());
+            let (mut worst, mut most) = (0.0_f64, 0);
+            for k in 1..=10 {
+                air.step(&grid, &setup, &temperature(0.02 * k as f64));
+                worst = worst.max(air.residual());
+                most = most.max(air.iterations());
+            }
+            println!(
+                "{name} at {n}: spin-up {:.1e} in {}, steps worst {worst:.1e}, most {most} iterations, {:.2} s",
+                spin.0,
+                spin.1,
+                start.elapsed().as_secs_f64()
+            );
+        }
+    }
+}

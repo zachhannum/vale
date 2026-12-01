@@ -470,16 +470,16 @@ impl Solver {
         self.solve_in(grid, diag, c, w, b, x, MAX_CYCLES)
     }
 
-    /// Runs exactly `iterations` iterations of BiCGSTAB (van der Vorst
-    /// 1992) from the initial `x`, with one V-cycle as the preconditioner,
-    /// and no stop on the residual. Returns the residual after the last
-    /// iteration, relative to `b`.
+    /// Solves with restarted GMRES (Saad and Schultz 1986) from the initial
+    /// `x`, with one V-cycle as a right preconditioner,
+    /// until the residual relative to `b` is below `tolerance` or after
+    /// `max_iterations` iterations. Returns the relative residual and the
+    /// number of iterations.
     ///
-    /// The V-cycle alone does not converge for an operator that is mostly
-    /// skew, as the damped mode of the air is away from the equator. The
-    /// Krylov iteration does.
+    /// GMRES lowers the residual at each iteration, also for an operator
+    /// that is mostly skew, as the damped mode of the air of a fast rotator.
     #[allow(clippy::too_many_arguments, clippy::needless_range_loop)]
-    pub fn solve_krylov(
+    pub fn solve_gmres(
         &mut self,
         grid: &Grid,
         diag: &[f64],
@@ -487,104 +487,115 @@ impl Solver {
         w: &[f64],
         b: &[f64],
         x: &mut [f64],
-        iterations: usize,
-    ) -> f64 {
+        tolerance: f64,
+        max_iterations: usize,
+    ) -> (f64, usize) {
+        const RESTART: usize = 40;
         let n = b.len();
         let levels = &mut self.levels;
         levels[0].diag.copy_from_slice(diag);
         levels[0].w.copy_from_slice(w);
         Self::prepare(levels, &self.grids, grid, c);
         let size = dot(b, b).sqrt();
-        let mut r = vec![0.0; n];
+        if size == 0.0 {
+            x.fill(0.0);
+            return (0.0, 0);
+        }
         let mut weighted = vec![0.0; n];
         let mut ax = vec![0.0; n];
-        apply(&levels[0].stencil, diag, c, w, x, &mut weighted, &mut ax);
-        for i in 0..n {
-            r[i] = b[i] - ax[i];
-        }
-        let r_hat = r.clone();
-        // The iterate with the smallest residual: BiCGSTAB does not lower the
-        // residual at each iteration.
-        let mut best = x.to_vec();
-        let mut best_size = dot(&r, &r);
-        let (mut p, mut v) = (vec![0.0; n], vec![0.0; n]);
-        let (mut y, mut z, mut s, mut t) = (vec![0.0; n], vec![0.0; n], vec![0.0; n], vec![0.0; n]);
-        let (mut rho, mut alpha, mut omega) = (1.0, 1.0, 1.0);
-        let precondition =
-            |levels: &mut Vec<Level>, coarsest: &mut Bicgstab, input: &[f64], out: &mut [f64]| {
-                levels[0].b.copy_from_slice(input);
-                levels[0].x.fill(0.0);
-                Self::cycle(levels, &self.grids, grid, c, coarsest, false);
-                out.copy_from_slice(&levels[0].x);
-            };
-        for _ in 0..iterations {
-            let rho_new = dot(&r_hat, &r);
-            if rho_new == 0.0 {
-                break;
-            }
-            let beta = rho_new / rho * (alpha / omega);
-            rho = rho_new;
-            for i in 0..n {
-                p[i] = r[i] + beta * (p[i] - omega * v[i]);
-            }
-            precondition(levels, &mut self.coarsest, &p, &mut y);
-            apply(&levels[0].stencil, diag, c, w, &y, &mut weighted, &mut v);
-            let denominator = dot(&r_hat, &v);
-            if denominator == 0.0 {
-                break;
-            }
-            let step = rho / denominator;
-            if !step.is_finite() {
-                break;
-            }
-            alpha = step;
-            for i in 0..n {
-                s[i] = r[i] - alpha * v[i];
-            }
-            if dot(&s, &s) == 0.0 {
-                // The residual is 0.
-                for i in 0..n {
-                    x[i] += alpha * y[i];
-                }
-                break;
-            }
-            precondition(levels, &mut self.coarsest, &s, &mut z);
-            apply(&levels[0].stencil, diag, c, w, &z, &mut weighted, &mut t);
-            let size = dot(&t, &t);
-            if size == 0.0 {
-                break;
-            }
-            let next = dot(&t, &s) / size;
-            if !next.is_finite() || next == 0.0 {
-                // The step of the first half is the last one.
-                for i in 0..n {
-                    x[i] += alpha * y[i];
-                }
-                break;
-            }
-            omega = next;
-            for i in 0..n {
-                x[i] += alpha * y[i] + omega * z[i];
-                r[i] = s[i] - omega * t[i];
-            }
-            let now = dot(&r, &r);
-            if now < best_size {
-                best_size = now;
-                best.copy_from_slice(x);
-            }
-        }
-        if size == 0.0 {
-            return 0.0;
-        }
-        let mut error = |x: &[f64]| -> f64 {
+        let mut basis: Vec<Vec<f64>> = vec![vec![0.0; n]; RESTART + 1];
+        let mut zs: Vec<Vec<f64>> = vec![vec![0.0; n]; RESTART];
+        let mut h = vec![[0.0; RESTART + 1]; RESTART];
+        let (mut cs, mut sn, mut g) = ([0.0; RESTART], [0.0; RESTART], [0.0; RESTART + 1]);
+        let mut iterations = 0;
+        let grids = &self.grids;
+        let coarsest = &mut self.coarsest;
+        let mut residual;
+        loop {
             apply(&levels[0].stencil, diag, c, w, x, &mut weighted, &mut ax);
-            (0..n).map(|i| (b[i] - ax[i]).powi(2)).sum::<f64>()
-        };
-        let (last, kept) = (error(x), error(&best));
-        if last.is_nan() || kept < last {
-            x.copy_from_slice(&best);
+            for i in 0..n {
+                basis[0][i] = b[i] - ax[i];
+            }
+            let beta = dot(&basis[0], &basis[0]).sqrt();
+            residual = beta / size;
+            if residual < tolerance || iterations >= max_iterations {
+                break;
+            }
+            for v in &mut basis[0] {
+                *v /= beta;
+            }
+            g.fill(0.0);
+            g[0] = beta;
+            let mut used = 0;
+            for j in 0..RESTART {
+                if iterations >= max_iterations {
+                    break;
+                }
+                iterations += 1;
+                levels[0].b.copy_from_slice(&basis[j]);
+                levels[0].x.fill(0.0);
+                Self::cycle(levels, grids, grid, c, coarsest, false);
+                zs[j].copy_from_slice(&levels[0].x);
+                let mut v = vec![0.0; n];
+                apply(
+                    &levels[0].stencil,
+                    diag,
+                    c,
+                    w,
+                    &zs[j],
+                    &mut weighted,
+                    &mut v,
+                );
+                // Modified Gram-Schmidt.
+                for k in 0..=j {
+                    h[j][k] = dot(&v, &basis[k]);
+                    for i in 0..n {
+                        v[i] -= h[j][k] * basis[k][i];
+                    }
+                }
+                h[j][j + 1] = dot(&v, &v).sqrt();
+                if h[j][j + 1] > 0.0 {
+                    for i in 0..n {
+                        basis[j + 1][i] = v[i] / h[j][j + 1];
+                    }
+                }
+                // The Givens rotations of the columns before, then a new one.
+                for k in 0..j {
+                    let (a, bb) = (h[j][k], h[j][k + 1]);
+                    h[j][k] = cs[k] * a + sn[k] * bb;
+                    h[j][k + 1] = -sn[k] * a + cs[k] * bb;
+                }
+                let (a, bb) = (h[j][j], h[j][j + 1]);
+                let r = a.hypot(bb);
+                (cs[j], sn[j]) = if r > 0.0 { (a / r, bb / r) } else { (1.0, 0.0) };
+                h[j][j] = r;
+                h[j][j + 1] = 0.0;
+                g[j + 1] = -sn[j] * g[j];
+                g[j] *= cs[j];
+                used = j + 1;
+                if g[j + 1].abs() / size < tolerance || h[j][j] == 0.0 {
+                    break;
+                }
+            }
+            // The update from the triangular system.
+            let mut yv = [0.0; RESTART];
+            for k in (0..used).rev() {
+                let mut sum = g[k];
+                for l in k + 1..used {
+                    sum -= h[l][k] * yv[l];
+                }
+                yv[k] = if h[k][k] != 0.0 { sum / h[k][k] } else { 0.0 };
+            }
+            for k in 0..used {
+                for i in 0..n {
+                    x[i] += yv[k] * zs[k][i];
+                }
+            }
+            if used == 0 {
+                break;
+            }
         }
-        last.min(kept).sqrt() / size
+        (residual, iterations)
     }
 
     /// Restricts the diagonal and `w` to the coarse grids and sets the

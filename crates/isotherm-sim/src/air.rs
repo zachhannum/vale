@@ -16,11 +16,10 @@ use crate::zonal::{BANDS, Planet, STATE_LEN, Zonal, ZonalForcing, ZonalOutput, i
 
 /// The largest face size of the grid of the damped mode.
 pub const DYNAMICS_SIZE: usize = 32;
-/// The iterations of the solve of a step, from the solution of the step
-/// before.
-pub const ITERATIONS: usize = 8;
-/// The iterations of the first solve and of the solve of a spin-up.
-pub const FIRST_ITERATIONS: usize = 32;
+/// The residual of the solve of the damped mode, relative to its right side,
+/// and the largest number of iterations.
+pub const TOLERANCE: f64 = 1e-6;
+pub const MAX_ITERATIONS: usize = 1000;
 /// The days of the spin-up of the zonal model.
 const SPIN_UP_DAYS: f64 = 60.0;
 /// Whether the precipitation of the step before heats the damped mode. It
@@ -329,6 +328,7 @@ pub struct Air {
     pressure: Vec<f64>,
     planet: Planet,
     warm: bool,
+    iterations: usize,
     residual: f64,
 }
 
@@ -441,6 +441,7 @@ impl Air {
             grid_d,
             planet,
             warm: false,
+            iterations: 0,
             residual: 0.0,
         }
     }
@@ -559,20 +560,16 @@ impl Air {
         for (b, t) in self.rhs.iter_mut().zip(&self.temperature_d) {
             *b = damping_rate * interface_offset(-sensitivity * t, depth);
         }
-        let iterations = if self.warm {
-            ITERATIONS
-        } else {
-            FIRST_ITERATIONS
-        };
         let speed2 = g_prime * depth / 4.0;
-        self.residual = self.solver.solve_krylov(
+        (self.residual, self.iterations) = self.solver.solve_gmres(
             &self.grid_d,
             &self.diag,
             speed2,
             &self.ones,
             &self.rhs,
             &mut self.eta,
-            iterations,
+            TOLERANCE,
+            MAX_ITERATIONS,
         );
         self.warm = true;
         self.projection
@@ -677,6 +674,11 @@ impl Air {
     /// right side.
     pub fn residual(&self) -> f64 {
         self.residual
+    }
+
+    /// The number of iterations of the last solve of the damped mode.
+    pub fn iterations(&self) -> usize {
+        self.iterations
     }
 
     /// The zonal state, then the interface of the damped mode.

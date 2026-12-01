@@ -528,7 +528,7 @@ mod zonal {
 mod mode {
     use std::f64::consts::{PI, TAU};
 
-    use isotherm_sim::air::{Air, Bands, FIRST_ITERATIONS, ITERATIONS};
+    use isotherm_sim::air::{Air, Bands, TOLERANCE};
     use isotherm_sim::grid::dot;
     use isotherm_sim::zonal::BANDS;
     use isotherm_sim::{Grid, Ops, Params, Setup};
@@ -575,7 +575,7 @@ mod mode {
     #[test]
     fn the_solve_meets_its_residual_after_a_spin_up_and_after_a_step() {
         for n in [16, 32] {
-            for omega in [1.0, 0.01] {
+            for omega in [1.0, 0.01, 5.0, 10.0] {
                 let (grid, setup) = setup(n, |s| s.omega *= omega);
                 let t = temperature(&grid, waves);
                 let mut air = air(&grid, &setup, &t);
@@ -585,15 +585,14 @@ mod mode {
                 let t2 = temperature(&grid, |la, lo| waves(la, lo + 0.5));
                 air.step(&grid, &setup, &t2);
                 println!("n {n} omega {omega}: {first:e} {:e}", air.residual());
-                assert!(first < 1e-6, "n {n} omega {omega}: {first}");
+                assert!(first < TOLERANCE, "n {n} omega {omega}: {first}");
                 assert!(
-                    air.residual() < 1e-3,
+                    air.residual() < TOLERANCE,
                     "n {n} omega {omega}: {}",
                     air.residual()
                 );
             }
         }
-        assert_eq!((FIRST_ITERATIONS, ITERATIONS), (32, 8));
     }
 
     #[test]
