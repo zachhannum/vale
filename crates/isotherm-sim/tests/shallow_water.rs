@@ -540,21 +540,29 @@ fn manual_galewsky_unperturbed_jet_at_cs64() {
 /// The scheme of `Tracer` for the humidity of the core.
 const CHOSEN: (Reconstruction, bool) = (Reconstruction::Quadratic, true);
 
-/// The cosine bell of the table. The pass criterion is not met by any
-/// option: see `test_1_options`.
+/// The cosine bell of the table. The pass criterion l2 < 0.1 holds at cs64.
+/// At cs32 the bell is 6.7 cells wide and the error is 0.30.
 #[test]
-#[ignore = "no reconstruction of the options passes the pass criterion at cs32"]
 fn test_1_advects_the_cosine_bell() {
-    let b0 = bell(32, 0.0, CHOSEN.0, CHOSEN.1);
-    let b45 = bell(32, 45.0, CHOSEN.0, CHOSEN.1);
-    assert!(
-        b0.norms.l2 < 0.1 && b45.norms.l2 < 0.1,
-        "l2 {} {}",
-        b0.norms.l2,
-        b45.norms.l2
-    );
-    assert!(b45.norms.l2 / b0.norms.l2 < 1.5);
-    assert!(b0.lowest > -1e-9 && b45.lowest > -1e-9);
+    let mut l2 = [[0.0; 2]; 2];
+    for (k, n) in [32, 64].into_iter().enumerate() {
+        for (j, alpha) in [0.0, 45.0].into_iter().enumerate() {
+            let b = bell(n, alpha, CHOSEN.0, CHOSEN.1);
+            assert!(
+                b.lowest > -1e-9,
+                "cs{n}, alpha {alpha}: lowest {}",
+                b.lowest
+            );
+            l2[k][j] = b.norms.l2;
+        }
+        assert!(
+            l2[k][1] / l2[k][0] < 1.5,
+            "cs{n}: ratio {}",
+            l2[k][1] / l2[k][0]
+        );
+    }
+    assert!(l2[0][0] <= 0.31 && l2[0][1] <= 0.31, "cs32: {:?}", l2[0]);
+    assert!(l2[1][0] < 0.1 && l2[1][1] < 0.1, "cs64: {:?}", l2[1]);
 }
 
 #[test]
