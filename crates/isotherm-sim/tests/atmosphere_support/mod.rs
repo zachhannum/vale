@@ -1,5 +1,5 @@
 //! The worlds and the surfaces of the tests of `Atmosphere`.
-#![allow(dead_code)]
+#![allow(dead_code, clippy::needless_range_loop)]
 
 use isotherm_sim::atmos::TILES;
 use isotherm_sim::coupling::{CoreMeans, SurfaceBlocks};

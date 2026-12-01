@@ -693,10 +693,11 @@ impl Atmosphere {
                 w[2 * i + 1] = v[0] * e2[0] + v[1] * e2[1] + v[2] * e2[2];
             }
         });
-        self.wind
-            .chunks_exact(2)
-            .fold(0.0_f64, |m, w| m.max(w[0] * w[0] + w[1] * w[1]))
-            .sqrt()
+        let mut best = 0.0_f64;
+        for w in self.wind.as_chunks::<2>().0 {
+            best = best.max(w[0] * w[0] + w[1] * w[1]);
+        }
+        best.sqrt()
     }
 
     /// The physics of one block: the columns on the pool, the tendencies of
@@ -843,7 +844,7 @@ const GLOBAL_SCALARS: usize = 2;
 fn default_core(n: usize) -> usize {
     (1..=CORE_MAX.min(n))
         .rev()
-        .find(|d| n % d == 0)
+        .find(|d| n.is_multiple_of(*d))
         .unwrap_or(1)
 }
 

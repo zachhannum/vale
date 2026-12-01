@@ -1,3 +1,4 @@
+#![allow(clippy::needless_range_loop)]
 //! The atmosphere with a prescribed surface: the core, the physics, and the
 //! fixers together, at cs16.
 

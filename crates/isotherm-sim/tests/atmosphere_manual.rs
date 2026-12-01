@@ -1,3 +1,4 @@
+#![allow(clippy::needless_range_loop)]
 //! The long runs of the atmosphere: the aquaplanets of Frierson (2006,
 //! 2007) and of the APE (Neale and Hoskins 2000), and the tests of PLAN 6.5
 //! that need a free atmosphere over a fixed sea. Run them with
