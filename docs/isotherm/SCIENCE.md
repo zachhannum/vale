@@ -460,24 +460,26 @@ The zonal model of the air has two layers on bands of 2°. The eddies of the mid
 ```
 L_R = min(sqrt(g' H / 4) / |f|, 0.33 a)
 ĥ   = h2e smoothed with a Gaussian of width 1.4 L_R
-D   = 3 d₀ (p₀ / p_s) min(f₄₅ / |f|, 1.6)
+D   = 3 d₀ (L₄₅ / L₄₅,E) min(f₄₅ / |f|, 1.6)
 F_s = D f ∂y ĥ
 G   = |F_s|
 P   = G − B
 E₂  = F_s / h₂ + P / H,     E₁ = −F_s / h₁ + P / H
 ```
 
-`L_R` is the deformation radius, `a` is the radius of the planet, `d₀` is the diffusivity of moist static energy on the Earth, and `f₄₅` is the Coriolis parameter of the planet at 45°. The mixing length of the eddies is near `L_R` (Stone 1972; Held and Larichev 1996), so `D` grows as `1/f` up to a bound. The eddies feel the slope of the interface over `L_R`.
+`L_R` is the deformation radius, `a` is the radius of the planet, `d₀` is the diffusivity of moist static energy on the Earth, `f₄₅` is the Coriolis parameter of the planet at 45°, and `L₄₅` and `L₄₅,E` are `L_R` at 45° on the planet and on the Earth. An eddy diffusivity is a mixing length times an eddy velocity, and the mixing length is near `L_R` (Stone 1972; Held and Larichev 1996). So `D` grows as `1/f` up to a bound, and it does not depend on the mass of the air. The thermal wind, which sets the eddy velocity, enters through `∂y ĥ`. The eddies feel the slope of the interface over `L_R`.
 
 `F_s` is the form stress. It moves momentum from the upper layer to the lower layer, and its sum over the column is 0 (Gent and McWilliams 1990).
 
 `P` is the sum over the column of the eddy flux of potential vorticity. In the residual-mean form, it is the convergence of the eddy flux of momentum, and in a steady state it equals the stress at the surface (Green 1970; Vallis 2017). The eddies make wave activity `G` where they grow. The Rossby waves carry it away and break near their critical latitudes, mostly toward the equator (Held 1975; Held 2000). `B` puts the wave activity of each band at a distance of `3.5 L_R`, with a Gaussian of half that width: 0.8 toward the equator, at most 0.8 of the way, and 0.2 toward the pole. The waves break on their own side of the equator, so `B` stays in the hemisphere of the source. The weights keep `Σ cos²φ B = Σ cos²φ G` in each hemisphere, so the eddies conserve the angular momentum of each hemisphere. Momentum thus converges where the eddies grow, which gives the westerlies, and diverges in the subtropics, which gives the trade winds.
 
-The upper layer has no drag. The drag of the lower layer is `(1/4 days)(1 + 3 l)(p₀ / p_s)`, with `l` the share of land. The drag of Held and Suarez (1994) is 1/day at the surface and 0 above σ = 0.7, which is about 1/3 days over the lower half of the air. The interface is `H/2 + 0.4 H tanh(x / 0.4 H)` with `x = −s (T − ⟨T⟩)`, so that it stays between the ground and the lid. The damped mode bounds its interface in the same way.
+The upper layer has no drag. The drag of the lower layer is `(1/4 days)(1 + 3 l)`, with `l` the share of land. The drag of Held and Suarez (1994) is 1/day at the surface and 0 above σ = 0.7, which is about 1/3 days over the lower half of the air. The drag on a column, `ρ_s C_D |v| u`, over its mass, `p_s / g`, does not depend on `p_s`. The interface relaxes in `5 days (p_s / p₀)`, and at least in `H / (1 m/s)`, the time in which convective plumes of about 1 m/s cross the layers (Stull 1988). The interface is `H/2 + 0.4 H tanh(x / 0.4 H)` with `x = −s (T − ⟨T⟩)`, so that it stays between the ground and the lid. The damped mode bounds its interface in the same way.
 
-The north wind at 10 m carries the Eulerian mean flux of the lower layer in the boundary layer: `v_10 = c_s (v₂ h₂ + F_s / f) / (0.15 H)`, with `c_s = 0.8`. `v₂` is the residual wind, and `F_s / f = D ∂y ĥ` is the eddy flux of the depth with the sign reversed, so the surface flow of the Ferrel cell is poleward. Equatorward of the bound of the mixing length, this flux falls to 0 with `|f|`, as the form stress does. `0.15 H` is 1.5 km on the Earth.
+The north wind at 10 m carries the Eulerian mean flux of the lower layer in the boundary layer: `v_10 = (v₂ h₂ + F_s / f) / (0.15 H)`. The east wind at 10 m is `c_s u₂`, with `c_s = 0.8`, because the wind slows in the surface layer (Stull 1988). `v₂` is the residual wind, and `F_s / f = D ∂y ĥ` is the eddy flux of the depth with the sign reversed, so the surface flow of the Ferrel cell is poleward. Equatorward of the bound of the mixing length, this flux falls to 0 with `|f|`, as the form stress does. `0.15 H` is 1.5 km on the Earth.
 
-Sources: Gent and McWilliams (1990), Green (1970), Held (1975), Held (2000), Held and Larichev (1996), Held and Suarez (1994), Stone (1972), Vallis (2017).
+The damped mode, which gives the wind and the pressure that vary with longitude, is solved with restarted GMRES (Saad and Schultz 1986), with one V-cycle as the preconditioner, to a relative residual of 10⁻⁶. Its pressure at the ground is `ρ g′ η / 2`: under a rigid lid with no flow of the whole column, a rise `η` of the interface changes the pressure at the ground by `ρ g′ η h₁ / H`.
+
+Sources: Gent and McWilliams (1990), Green (1970), Held (1975), Held (2000), Held and Larichev (1996), Held and Suarez (1994), Saad and Schultz (1986), Stone (1972), Stull (1988), Vallis (2017).
 
 ### Humidity and evaporation
 
@@ -1065,7 +1067,11 @@ Ronchi, C., Iacono, R., & Paolucci, P. S. (1996). The "cubed sphere": A new meth
 
 Saad, Y. (2003). Iterative Methods for Sparse Linear Systems (2nd ed.). SIAM. https://doi.org/10.1137/1.9780898718003
 
+Saad, Y., & Schultz, M. H. (1986). GMRES: A generalized minimal residual algorithm for solving nonsymmetric linear systems. SIAM Journal on Scientific and Statistical Computing, 7(3), 856–869. https://doi.org/10.1137/0907058
+
 Stone, P. H. (1972). A simplified radiative-dynamical model for the static stability of rotating atmospheres. Journal of the Atmospheric Sciences, 29(3), 405–418. https://doi.org/10.1175/1520-0469(1972)029<0405:ASRDMF>2.0.CO;2
+
+Stull, R. B. (1988). An Introduction to Boundary Layer Meteorology. Kluwer Academic Publishers. https://doi.org/10.1007/978-94-009-3027-8
 
 Stull, R. (2011). Wet-bulb temperature from relative humidity and air temperature. Journal of Applied Meteorology and Climatology, 50(11), 2267–2269. https://doi.org/10.1175/JAMC-D-11-0143.1
 
