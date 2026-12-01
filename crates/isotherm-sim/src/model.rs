@@ -159,8 +159,6 @@ pub struct Params {
     pub rain_time_s: f64,
     /// The relative humidity above which water falls.
     pub rain_humidity: f64,
-    /// The factor of `ρ_a` in the upslope source of rain.
-    pub orographic: f64,
     /// The critical relative humidity of clouds over still air, and its
     /// change where the air rises or sinks at much more than
     /// `cloud_speed`, in m/s.
@@ -257,7 +255,6 @@ impl Params {
             wet_share: 0.75,
             rain_time_s: 7200.0,
             rain_humidity: 0.81,
-            orographic: 1.0,
             cloud_humidity: 0.25,
             cloud_humidity_shift: 0.1,
             cloud_speed: 0.01,
@@ -279,9 +276,6 @@ impl Params {
 
     fn with_env(mut self) -> Params {
         let get = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f64>().ok());
-        if let Some(v) = get("ISOTHERM_P_OROGRAPHIC") {
-            self.orographic = v;
-        }
         if let Some(v) = get("ISOTHERM_P_GROUND_WETNESS") {
             self.ground_wetness = v;
         }
@@ -824,14 +818,14 @@ impl Model {
             let qs = saturation(ta, ps).0;
             let upslope = dot(wind[i], s.slope[i]);
             let column = s.column(i);
-            let precip = water::precipitation(p, q, qs, upslope, column, s.air_density, s.dt);
+            let precip = water::precipitation(p, q, qs, column, s.dt);
             let rise = upslope - p.boundary_layer_m * divergence[i];
             self.precip[i] = precip;
             self.cloud[i] = water::cloud_cover(p, q / qs, rise, precip);
             if crate::diag::on() {
                 let fall = 1.0 - (-s.dt / p.rain_time_s).exp();
                 let sat = (q - p.rain_humidity * qs).max(0.0) * fall * column / s.dt;
-                let oro = (p.orographic * s.air_density * q * upslope).max(0.0);
+                let oro = 0.0;
                 let tot = (sat + oro).max(1e-30);
                 crate::diag::add(n, i, 0, precip * sat / tot * DAY_S);
                 crate::diag::add(n, i, 1, precip * oro / tot * DAY_S);

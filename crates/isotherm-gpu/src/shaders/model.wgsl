@@ -57,7 +57,7 @@ struct Consts {
     // The share of the water above the threshold that falls in a step.
     rain_fall: f32,
     rain_humidity: f32,
-    orographic: f32,
+    pad_f5: f32,
     // `H_t / H_q`.
     transport: f32,
     boundary_layer: f32,
@@ -462,10 +462,9 @@ fn wetness(soil: f32) -> f32 {
 // The precipitation of a cell, in kg/(m² s), with the humidity `q`, the
 // saturation humidity `qs`, the upslope wind `up`, in m/s, and the column
 // `column`, in kg/m².
-fn precipitation(q: f32, qs: f32, up: f32, column: f32) -> f32 {
+fn precipitation(q: f32, qs: f32, column: f32) -> f32 {
     let saturated = max(q - C.rain_humidity * qs, 0.0) * C.rain_fall * column / C.dt;
-    let orographic = max(C.orographic * C.air_density * q * up, 0.0);
-    return min(saturated + orographic, max(q, 0.0) * column / C.dt);
+    return min(saturated, max(q, 0.0) * column / C.dt);
 }
 
 // The cloud cover of a cell with the relative humidity `rh`, the vertical
@@ -1349,7 +1348,7 @@ fn prepare(@builtin(global_invocation_id) id: vec3<u32>) {
     let q = water[i].x;
     let qs = saturation(state[i].t - C.lapse * tr.height).x;
     let up = dot(u, tr.slope.xyz);
-    let p = precipitation(q, qs, up, C.column * tr.slope.w);
+    let p = precipitation(q, qs, C.column * tr.slope.w);
     let rise = up - C.boundary_layer * divergence;
     rain[i] = vec4(p, cloud_cover(q / qs, rise, p), 0.0, 0.0);
 }

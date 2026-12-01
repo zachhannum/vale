@@ -55,23 +55,11 @@ pub fn wetness(p: &Params, soil: f64) -> f64 {
 
 /// The precipitation of a cell, in kg/(m² s): the water above the share
 /// `rain_humidity` of the saturation humidity `qs`, which falls in the time
-/// scale of rain, and the upslope source of Smith and Barstad (2004).
-/// `upslope` is `u·∇z_s`, in m/s, `column` is `ρ_a H_q`, in kg/m², and
-/// `density` is `ρ_a`, in kg/m³. The rain of a step takes at most the water
-/// of the column.
-pub fn precipitation(
-    p: &Params,
-    q: f64,
-    qs: f64,
-    upslope: f64,
-    column: f64,
-    density: f64,
-    dt: f64,
-) -> f64 {
+/// scale of rain. `column` is `ρ_a H_q m(z)`, in kg/m². The rain of a step
+/// takes at most the water of the column.
+pub fn precipitation(p: &Params, q: f64, qs: f64, column: f64, dt: f64) -> f64 {
     let fall = 1.0 - (-dt / p.rain_time_s).exp();
-    let saturated = (q - p.rain_humidity * qs).max(0.0) * fall * column / dt;
-    let orographic = (p.orographic * density * q * upslope).max(0.0);
-    (saturated + orographic).min(q.max(0.0) * column / dt)
+    ((q - p.rain_humidity * qs).max(0.0) * fall * column / dt).min(q.max(0.0) * column / dt)
 }
 
 /// The cloud cover of a cell after Slingo (1987): the larger of the cloud
@@ -190,17 +178,28 @@ mod tests {
     }
 
     #[test]
-    fn rain_takes_the_water_above_the_threshold_and_at_most_the_column() {
+    fn rain_takes_the_water_above_the_threshold() {
         let p = Params::earth();
         let column = 2400.0;
-        assert_eq!(precipitation(&p, 0.005, 0.01, 0.0, column, 1.2, DT), 0.0);
-        let wet = precipitation(&p, 0.012, 0.01, 0.0, column, 1.2, DT);
-        assert!(wet > 0.0);
-        let steep = precipitation(&p, 0.012, 0.01, 10.0, column, 1.2, DT);
-        assert!(steep > wet);
-        assert!((steep - 0.012 * column / DT).abs() < 1e-12);
-        let lee = precipitation(&p, 0.012, 0.01, -0.5, column, 1.2, DT);
-        assert_eq!(lee, wet);
+        assert_eq!(precipitation(&p, 0.005, 0.01, column, DT), 0.0);
+        let wet = precipitation(&p, 0.012, 0.01, column, DT);
+        assert!(wet > 0.0 && wet < 0.012 * column / DT);
+    }
+
+    #[test]
+    fn air_that_climbs_to_a_high_cell_rains() {
+        // The free air of a cell is at its mean height, so the humid air of
+        // the sea rains on a cell 1,000 m higher, and not at sea level.
+        let p = Params::earth();
+        let column = 2400.0;
+        let t = 299.0;
+        let ps = p.p0_pa;
+        let q = 0.8 * crate::model::saturation(t, ps).0;
+        let low = precipitation(&p, q, crate::model::saturation(t, ps).0, column, DT);
+        let high = crate::model::saturation(t - 1000.0 * p.lapse_k_per_m, ps).0;
+        let climb = precipitation(&p, q, high, column, DT);
+        assert_eq!(low, 0.0);
+        assert!(climb * DT > 0.15 * q * column, "{climb}");
     }
 
     #[test]

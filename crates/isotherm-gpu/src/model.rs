@@ -178,7 +178,7 @@ fn consts(setup: &Setup, count: usize, band_w: [f64; 4]) -> Consts {
         setup.air_density,
         1.0 - (-dt / p.rain_time_s).exp(),
         p.rain_humidity,
-        p.orographic,
+        0.0,
         p.transport_depth_m / p.humidity_depth_m,
         p.boundary_layer_m,
         p.cloud_humidity,
