@@ -7,6 +7,7 @@ pub mod model;
 mod ops;
 pub mod physics;
 pub mod solve;
+pub mod surface;
 
 pub use core::GpuCore;
 pub use coupling::GpuCoupling;
@@ -14,6 +15,7 @@ pub use device::Gpu;
 pub use model::GpuModel;
 pub use ops::{ADVECTION_WGSL, DIVERGENCE_WGSL, GRADIENT_WGSL, GpuGrid, GpuOps, LAPLACIAN_WGSL};
 pub use solve::GpuSolver;
+pub use surface::GpuSurface;
 
 /// The daily mean insolation of each cell, as in
 /// `isotherm_sim::daily_mean_insolation`. Each invocation reads the latitude
