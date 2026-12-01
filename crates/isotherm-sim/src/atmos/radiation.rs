@@ -69,7 +69,8 @@ pub struct LongwaveOut {
 /// (extrapolation at the top and the ground), and the source term of the
 /// layer is `B_1 − B_0 t − (B_1 − B_0)(1 − t)/Δτ` going down and the mirror
 /// image going up. `cloud` is the cloud fraction of each layer; a cloudy layer
-/// has `t = (1 − c) e^{−Δτ} + c e^{−Δτ − τ_cl}` and `Δτ = −ln t`.
+/// has `t = (1 − c) e^{−Δτ} + c e^{−Δτ − τ_cl}` with the `τ_cl` of
+/// [`cloud_depths`], and `Δτ = −ln t`.
 /// `heating` gets the tendency of `T` in K/s. `up` and `down` (`L + 1`) get
 /// the fluxes; the net upward flux is `up − down`. `bint` (`L + 1`) is work
 /// space.
@@ -107,8 +108,12 @@ pub fn longwave(
     } else {
         b(l - 1)
     };
+    // The cloud optical depth of each layer, in `heating` until the end.
+    cloud_depths(phys, p_half, cloud, heating);
+    let tau_cl: &[f64] = heating;
     let layer = |k: usize| {
-        let trans = layer_transmissivity(phys, tau[k + 1] - tau[k], cloud[k]);
+        let clear = (-(tau[k + 1] - tau[k])).exp();
+        let trans = (1.0 - cloud[k]) * clear + cloud[k] * clear * (-tau_cl[k]).exp();
         let dtau = -trans.max(1e-300).ln();
         // (1 − t) / Δτ, with its limit for a thin layer.
         let phi = if dtau > 1e-9 {
@@ -142,8 +147,33 @@ pub fn longwave(
     }
 }
 
+/// The cloud optical depth of each layer in `out`: each group of adjacent
+/// cloudy layers, one cloud in the maximum overlap of `clouds::total_cover`,
+/// has the optical depth `tau_cloud` of a cloud of tier 1, split between its
+/// layers by mass.
+pub fn cloud_depths(phys: &Physics, p_half: &[f64], cloud: &[f64], out: &mut [f64]) {
+    let l = cloud.len();
+    let mut k = 0;
+    while k < l {
+        if cloud[k] <= 0.0 {
+            out[k] = 0.0;
+            k += 1;
+            continue;
+        }
+        let mut end = k;
+        while end + 1 < l && cloud[end + 1] > 0.0 {
+            end += 1;
+        }
+        let dp = p_half[end + 1] - p_half[k];
+        for j in k..=end {
+            out[j] = phys.tau_cloud * (p_half[j + 1] - p_half[j]) / dp;
+        }
+        k = end + 1;
+    }
+}
+
 /// The transmissivity of a layer of optical depth `dtau` with the cloud
-/// fraction `c` (PLAN 4.1).
+/// fraction `c`, for a cloud of one layer (PLAN 4.1).
 pub fn layer_transmissivity(phys: &Physics, dtau: f64, c: f64) -> f64 {
     let clear = (-dtau).exp();
     (1.0 - c) * clear + c * clear * (-phys.tau_cloud).exp()
