@@ -515,3 +515,181 @@ impl GpuPhysics {
     }
 }
 
+
+const COUPLE_SRC: &str = include_str!("shaders/physics_couple.wgsl");
+
+/// The link of the column physics to a core: the state of the core goes to
+/// the columns, the tendencies of the columns go to the edges, and the core
+/// adds them in each step.
+pub struct Couple {
+    gpu: Gpu,
+    n: usize,
+    ne: usize,
+    l: usize,
+    params: wgpu::Buffer,
+    tend_u: wgpu::Buffer,
+    kernels: HashMap<String, Kernel>,
+}
+
+impl Couple {
+    /// The link of `phys` to `core`. Both must have the same cells and
+    /// levels.
+    pub fn new(phys: &GpuPhysics, core: &crate::GpuCore) -> Result<Couple, String> {
+        let gpu = &phys.gpu;
+        let (n, ne, l) = (core.cells(), core.edges(), core.levels());
+        if phys.n != n || phys.l != l {
+            return Err("The physics and the core have different columns".into());
+        }
+        let params = gpu.uniform("couple params", &[0u8; 32]);
+        let words: [u32; 4] = [n as u32, ne as u32, l as u32, 0];
+        gpu.queue.write_buffer(&params, 0, bytes(&words));
+        let tend_u = gpu.zeros("physics wind tendency of the edges", (ne * l * 4) as u64);
+        let module = naga::front::wgsl::parse_str(COUPLE_SRC).map_err(|e| {
+            format!(
+                "The coupling shader does not parse: {}",
+                e.emit_to_string(COUPLE_SRC)
+            )
+        })?;
+        let info = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .map_err(|e| {
+            format!(
+                "The coupling shader is not valid: {}",
+                e.emit_to_string(COUPLE_SRC)
+            )
+        })?;
+        let shader = gpu
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("isotherm physics coupling"),
+                source: wgpu::ShaderSource::Wgsl(COUPLE_SRC.into()),
+            });
+        let resource = |name: &str| -> Result<&wgpu::Buffer, String> {
+            Ok(match name {
+                "cps" => core.buffer("ps"),
+                "ct" => core.buffer("t"),
+                "cq" => core.buffer("q"),
+                "cu" => core.buffer("u"),
+                "cA" => core.buffer("cA"),
+                "cB" => core.buffer("cB"),
+                "eT" => core.buffer("eT"),
+                "lev" => core.buffer("lev"),
+                "pps" => &phys.bufs["ps"],
+                "ptt" => &phys.bufs["tt"],
+                "pqq" => &phys.bufs["qq"],
+                "pww" => &phys.bufs["ww"],
+                "ptend_t" => &phys.bufs["tend_t"],
+                "ptend_q" => &phys.bufs["tend_q"],
+                "ptend_w" => &phys.bufs["tend_w"],
+                "ptend_u" => &tend_u,
+                other => return Err(format!("An unknown binding {other}")),
+            })
+        };
+        let mut kernels = HashMap::new();
+        for (idx, ep) in module.entry_points.iter().enumerate() {
+            let pipeline = gpu
+                .device
+                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(&ep.name),
+                    layout: None,
+                    module: &shader,
+                    entry_point: Some(&ep.name),
+                    compilation_options: Default::default(),
+                    cache: None,
+                });
+            let fi = info.get_entry_point(idx);
+            let mut entries = Vec::new();
+            for (handle, var) in module.global_variables.iter() {
+                let Some(b) = &var.binding else { continue };
+                if fi[handle].is_empty() {
+                    continue;
+                }
+                let name = var.name.clone().unwrap_or_default();
+                let res = if name == "P" {
+                    params.as_entire_binding()
+                } else {
+                    resource(&name)?.as_entire_binding()
+                };
+                entries.push(wgpu::BindGroupEntry {
+                    binding: b.binding,
+                    resource: res,
+                });
+            }
+            let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(&ep.name),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &entries,
+            });
+            kernels.insert(ep.name.clone(), Kernel { pipeline, group });
+        }
+        Ok(Couple {
+            gpu: gpu.clone(),
+            n,
+            ne,
+            l,
+            params,
+            tend_u,
+            kernels,
+        })
+    }
+
+    /// Sets the length of the core step that the tendencies are added for.
+    pub fn set_dt(&self, dt: f64) {
+        self.gpu
+            .queue
+            .write_buffer(&self.params, 16, bytes(&[f(dt)]));
+    }
+
+    /// The wind tendency of the edges, `[e * L + k]`, for tests.
+    pub fn read_edge_tendency(&self) -> Vec<f32> {
+        self.gpu.read_f32(&self.tend_u, self.ne * self.l)
+    }
+
+    /// Writes the wind tendency of the edges, for tests.
+    pub fn write_edge_tendency(&self, v: &[f32]) {
+        self.gpu.queue.write_buffer(&self.tend_u, 0, bytes(v));
+    }
+
+    fn go(&self, pass: &mut wgpu::ComputePass<'_>, name: &str, count: usize) {
+        let k = &self.kernels[name];
+        let groups = count.div_ceil(64) as u32;
+        pass.set_pipeline(&k.pipeline);
+        pass.set_bind_group(0, &k.group, &[]);
+        pass.dispatch_workgroups(groups.min(65535), groups.div_ceil(65535), 1);
+    }
+
+    /// The state of the core to the columns.
+    pub fn encode_gather(&self, pass: &mut wgpu::ComputePass<'_>) {
+        self.go(pass, "gather_cells", self.n * self.l);
+    }
+
+    /// The wind tendency of the cells to the edges.
+    pub fn encode_scatter(&self, pass: &mut wgpu::ComputePass<'_>) {
+        self.go(pass, "scatter_edges", self.ne * self.l);
+    }
+
+    /// The tendencies added to the state of the core, for one core step.
+    pub fn encode_add(&self, pass: &mut wgpu::ComputePass<'_>) {
+        self.go(pass, "add_cells", self.n * self.l);
+        self.go(pass, "add_edges", self.ne * self.l);
+    }
+}
+
+impl GpuPhysics {
+    /// The physics of one block from the state of the core: gather, the
+    /// columns, scatter. The core then adds the tendencies in each step.
+    pub fn step_block(&self, couple: &Couple, dt: f64, refresh: bool) {
+        self.set_step(dt, refresh);
+        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            couple.encode_gather(&mut pass);
+            self.encode(&mut pass, &STAGES);
+            couple.encode_scatter(&mut pass);
+        }
+        self.gpu.queue.submit([enc.finish()]);
+    }
+}

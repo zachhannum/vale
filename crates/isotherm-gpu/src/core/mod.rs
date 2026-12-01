@@ -147,6 +147,8 @@ pub struct GpuCore {
     written_class: Option<usize>,
     forcing: Option<HeldSuarez>,
     reference: Option<Reference>,
+    /// The link to the column physics: its tendencies are added in each step.
+    couple: Option<std::sync::Arc<crate::physics::Couple>>,
     /// The V-cycles of each solve.
     pub cycles: usize,
 }
@@ -338,6 +340,7 @@ impl GpuCore {
             written_class: None,
             forcing: None,
             reference: None,
+            couple: None,
             cycles: 3,
         };
         core.write_levels();
@@ -379,6 +382,12 @@ impl GpuCore {
     pub fn set_reference(&mut self, r: Option<Reference>) {
         self.reference = r;
         self.written_class = None;
+    }
+
+    /// Adds the tendencies of the column physics to the state in each step
+    /// (as `physics_mut` of the CPU core), or stops doing so with `None`.
+    pub fn set_physics(&mut self, couple: Option<std::sync::Arc<crate::physics::Couple>>) {
+        self.couple = couple;
     }
 
     /// A buffer of the core, for tests.
@@ -859,6 +868,9 @@ impl GpuCore {
             self.prepare_dt(dt);
         }
         let every = self.tracer_every(dt);
+        if let Some(c) = &self.couple {
+            c.set_dt(dt);
+        }
         let mut enc = Some(self.gpu.device.create_command_encoder(&Default::default()));
         let mut pass = Some(
             enc.as_mut()
@@ -897,6 +909,9 @@ impl GpuCore {
             if self.forcing.is_some() {
                 self.go(p, "hs_t", v, self.cells * self.l);
                 self.go(p, "hs_u", v, self.edges * self.l);
+            }
+            if let Some(c) = &self.couple {
+                c.encode_add(p);
             }
             self.counter += 1;
             self.hist_steps += 1;

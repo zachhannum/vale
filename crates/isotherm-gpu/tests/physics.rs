@@ -909,7 +909,7 @@ fn the_budgets_of_the_column_close() {
     let g = load(&phys, &cols);
     g.step(DT, true);
     let o = f64s(&g.read_out());
-    let (gt, gq, _) = g.read_tendencies();
+    let (gt, gq, gw) = g.read_tendencies();
     let (mut worst_e, mut worst_w, mut worst_e_cpu, mut worst_w_cpu) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
     let (mut sum_e, mut sum_w) = (0.0, 0.0);
     for (i, c) in cols.iter().enumerate() {
@@ -919,7 +919,12 @@ fn the_budgets_of_the_column_close() {
             let m = (p_half[k + 1] - p_half[k]) / phys.g;
             let dt_k = f64::from(gt[i * L + k]) * DT;
             let dq_k = f64::from(gq[i * L + k]) * DT;
-            de += m * (CP * dt_k + phys.lv * dq_k);
+            // The kinetic energy that the friction removes is heat.
+            let w0 = c.wind(k);
+            let w1: [f64; 3] =
+                std::array::from_fn(|x| w0[x] + f64::from(gw[4 * (i * L + k) + x]) * DT);
+            let ke = |w: [f64; 3]| 0.5 * (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+            de += m * (CP * dt_k + phys.lv * dq_k + ke(w1) - ke(w0));
             dw += m * dq_k;
         }
         let ob = |j: usize| o[i * out::STRIDE + j];
@@ -939,7 +944,12 @@ fn the_budgets_of_the_column_close() {
         let (mut cde, mut cdw) = (0.0, 0.0);
         for k in 0..L {
             let m = (p_half[k + 1] - p_half[k]) / phys.g;
-            cde += m * (CP * (s.t[k] - c.t[k]) + phys.lv * (s.q[k] - c.q[k]));
+            let ke = |u: f64, v: f64| 0.5 * (u * u + v * v);
+            cde += m
+                * (CP * (s.t[k] - c.t[k])
+                    + phys.lv * (s.q[k] - c.q[k])
+                    + ke(s.u[k], s.v[k])
+                    - ke(c.u[k], c.v[k]));
             cdw += m * (s.q[k] - c.q[k]);
         }
         let b = &co.boundary;
@@ -1010,4 +1020,153 @@ fn manual_physics_timing() {
             eprintln!("  {stage}: {:.0} us", t.elapsed().as_secs_f64() * 1e6 / 20.0);
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// The link to the core.
+
+fn jw_core(n: usize) -> isotherm_sim::dycore::step::Core {
+    use isotherm_sim::dycore::Mesh;
+    use isotherm_sim::dycore::cases::lat_lon;
+    use isotherm_sim::dycore::forcing::{jw_initial, jw_orography};
+    use isotherm_sim::dycore::step::{Core, Params};
+    let grid = isotherm_sim::Grid::new(n);
+    let params = Params {
+        a: 6.371229e6,
+        t_ref: 320.0,
+        threads: 4,
+        tracer_every: 4,
+        ..Params::earth()
+    };
+    let phis = jw_orography(&Mesh::new(&grid));
+    let mut c = Core::new(&grid, levels(), params, phis);
+    jw_initial(&mut c, true);
+    let (nc, l) = (c.mesh.cells, c.levels());
+    for k in 0..l {
+        let sigma = (k as f64 + 0.5) / l as f64;
+        for i in 0..nc {
+            let (lat, lon) = lat_lon(c.mesh.cell_center[i]);
+            c.s.q[k * nc + i] = 0.012 * sigma * sigma * (1.2 + (2.0 * lon).sin() * lat.cos());
+        }
+    }
+    c
+}
+
+/// The state of a core goes to the columns, the wind tendency goes to the
+/// edges as on the CPU, and the core adds the tendencies in its step.
+#[test]
+#[ignore = "gpu"]
+fn the_columns_and_the_core_exchange_the_state_and_the_tendencies() {
+    use isotherm_gpu::GpuCore;
+    use isotherm_gpu::physics::Couple;
+    use std::sync::Arc;
+    let cpu = jw_core(16);
+    let (n, ne) = (cpu.mesh.cells, cpu.mesh.edges);
+    let make = |hook: bool| {
+        let mut core = GpuCore::new(
+            gpu(),
+            &cpu.grid,
+            &cpu.mesh,
+            &cpu.vert,
+            &cpu.params,
+            &cpu.phis,
+        )
+        .expect("the core builds");
+        core.upload(&cpu.s, &cpu.hist);
+        let phys = GpuPhysics::new(gpu(), n, &cpu.vert, &earth()).expect("the physics builds");
+        let couple = Arc::new(Couple::new(&phys, &core).expect("the link builds"));
+        if hook {
+            core.set_physics(Some(couple.clone()));
+        }
+        (core, phys, couple)
+    };
+    let (mut core, phys, couple) = make(true);
+    let phi: Vec<f64> = cpu.phis.clone();
+    phys.set_inputs(
+        &phi,
+        &vec![0.0; n],
+        &vec![1.0; n],
+        &vec![[300.0, 200.0]; n],
+    );
+    let tile = |share: f64| Tile {
+        share,
+        t_s: 296.0,
+        wetness: 1.0,
+        z0: 2e-4,
+        albedo: [0.07, 0.07],
+        capacity: 4e6,
+        conductance: 0.0,
+        t_deep: 296.0,
+    };
+    phys.set_tiles(&vec![[tile(0.0), tile(1.0), tile(0.0)]; n]);
+    phys.set_cache(&vec![Cache::new(L); n]);
+    let dt = 1200.0;
+    phys.step_block(&couple, dt, true);
+    let l = L;
+    // The gathered state.
+    let ps = f64s(&gpu().read_f32(phys.buffer("ps"), n));
+    let tt = f64s(&gpu().read_f32(phys.buffer("tt"), n * l));
+    let qq = f64s(&gpu().read_f32(phys.buffer("qq"), n * l));
+    let ww = f64s(&gpu().read_f32(phys.buffer("ww"), 4 * n * l));
+    let (mut cpu_t, mut cpu_q, mut cpu_w, mut gpu_w) = (vec![], vec![], vec![], vec![]);
+    for i in 0..n {
+        for k in 0..l {
+            cpu_t.push(cpu.s.t[k * n + i]);
+            cpu_q.push(cpu.s.q[k * n + i]);
+            let edges = &cpu.mesh.cell_edges[i];
+            let r = &cpu.mesh.rec_cov[i];
+            let f = edges.map(|e| cpu.s.u[k * ne + e as usize]);
+            for c in 0..3 {
+                cpu_w.push(r[0][c] * f[0] + r[1][c] * f[1] + r[2][c] * f[2] + r[3][c] * f[3]);
+                gpu_w.push(ww[4 * (i * l + k) + c]);
+            }
+        }
+    }
+    let d = compare("gathered ps", &ps, &cpu.s.ps, 1e-7, 0.0);
+    few(&d, "ps");
+    let d = compare("gathered T", &tt, &cpu_t, 1e-6, 0.0);
+    few(&d, "T");
+    let d = compare("gathered q", &qq, &cpu_q, 1e-6, 0.0);
+    few(&d, "q");
+    let d = compare("gathered wind", &gpu_w, &cpu_w, 1e-6, 0.0);
+    few(&d, "wind");
+    // The scatter of the wind tendency of the cells to the edges.
+    let tw = f64s(&gpu().read_f32(phys.buffer("tend_w"), 4 * n * l));
+    let tu = f64s(&couple.read_edge_tendency());
+    let (mut cpu_u, mut gpu_u) = (vec![], vec![]);
+    for e in 0..ne {
+        let [c1, c2] = cpu.mesh.edge_cells[e];
+        let t = &cpu.mesh.edge_t[e];
+        for k in 0..l {
+            let at = |c: u32| (c as usize * l + k) * 4;
+            let mut d = 0.0;
+            for x in 0..3 {
+                d += 0.5 * (tw[at(c1) + x] + tw[at(c2) + x]) * t[x];
+            }
+            cpu_u.push(d);
+            gpu_u.push(tu[e * l + k]);
+        }
+    }
+    let d = compare("scattered wind tendency", &gpu_u, &cpu_u, 1e-5, 1e-12);
+    few(&d, "scatter");
+    assert!(d.cpu_rms > 1e-9, "the tendency is not zero");
+    // The core adds the tendencies in a step. A core with no link is the
+    // reference.
+    let (mut plain, _, _) = make(false);
+    let t_tend = f64s(&gpu().read_f32(phys.buffer("tend_t"), n * l));
+    let q_tend = f64s(&gpu().read_f32(phys.buffer("tend_q"), n * l));
+    let step = 600.0;
+    core.step(1, step);
+    plain.step(1, step);
+    let diff = |name: &str| -> Vec<f64> {
+        let (a, b) = (core.read_field(name), plain.read_field(name));
+        a.iter().zip(&b).map(|(a, b)| f64::from(a - b)).collect()
+    };
+    let scaled = |v: &[f64]| v.iter().map(|x| x * step).collect::<Vec<f64>>();
+    let d = compare("added T", &diff("t"), &scaled(&t_tend), 1e-3, 3e-5);
+    few(&d, "added T");
+    let d = compare("added q", &diff("q"), &scaled(&q_tend), 1e-3, 1e-9);
+    few(&d, "added q");
+    let d = compare("added u", &diff("u"), &scaled(&gpu_u), 1e-3, 1e-5);
+    few(&d, "added u");
 }
