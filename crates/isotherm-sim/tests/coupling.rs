@@ -306,3 +306,28 @@ fn the_temperature_of_a_cell_follows_its_height() {
     let got = air.ta[low] - air.ta[high];
     assert!((got - expected).abs() < 1e-6, "{got} {expected}");
 }
+
+#[test]
+fn the_height_of_the_core_is_smoothed_and_keeps_its_mean() {
+    use isotherm_sim::atmos::{Atmosphere, Config};
+    let (grid, core) = (Grid::new(N), Grid::new(CORE));
+    let world = world();
+    let setup = setup(&world, &grid);
+    let phis = |passes: usize| -> Vec<f64> {
+        let config = Config {
+            core_n: Some(CORE),
+            smooth_orography: passes,
+            ..Config::default()
+        };
+        Atmosphere::with_config(&grid, &setup, config)
+            .core
+            .phis
+            .clone()
+    };
+    let (raw, smooth) = (phis(0), phis(2));
+    let mean = |v: &[f64]| (0..core.len()).map(|c| v[c] * core.area(c)).sum::<f64>();
+    let top = |v: &[f64]| v.iter().cloned().fold(0.0, f64::max);
+    assert!(top(&smooth) < top(&raw), "{} {}", top(&smooth), top(&raw));
+    assert!((mean(&smooth) / mean(&raw) - 1.0).abs() < 0.05);
+    assert!(smooth.iter().all(|&p| p >= 0.0));
+}
