@@ -312,3 +312,31 @@ fn a_perturbed_state_stays_bounded_and_keeps_its_energy() {
     assert!(c.max_wind() < 80.0);
     assert!(rel.abs() < 1e-3, "{rel}");
 }
+
+#[test]
+fn a_constant_heating_of_the_physics_warms_a_resting_atmosphere() {
+    // 1 K/day for 1 day, in steps of 1800 s of the core.
+    let mut c = core(8, Levels::plan(16, P0), 2);
+    c.s.t.fill(300.0);
+    let before = c.s.t.clone();
+    let p = c.physics_mut();
+    p.t.fill(1.0 / DAY);
+    for _ in 0..48 {
+        c.step(1800.0);
+    }
+    let n = c.s.t.len() as f64;
+    let mean: f64 = c.s.t.iter().zip(&before).map(|(a, b)| a - b).sum::<f64>() / n;
+    assert!((mean - 1.0).abs() < 1e-6, "{mean}");
+    // The solves stop at a relative residual of 1e-6.
+    assert!(c.max_wind() < 1e-3, "{}", c.max_wind());
+    // The tendencies stop with `clear_physics`.
+    c.clear_physics();
+    let t = c.s.t.clone();
+    c.step(1800.0);
+    let moved =
+        c.s.t
+            .iter()
+            .zip(&t)
+            .fold(0.0_f64, |m, (a, b)| m.max((a - b).abs()));
+    assert!(moved < 1e-3 * 1800.0 / DAY, "{moved}");
+}

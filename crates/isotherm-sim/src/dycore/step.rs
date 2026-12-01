@@ -85,6 +85,19 @@ impl Params {
     }
 }
 
+/// The tendencies of the physics, which a core adds in each of its steps:
+/// the covariant wind at the edges in m/s², and the temperature in K/s and
+/// the mixing ratio in 1/s at the cells, level major. The physics sets them
+/// once for each of its steps, so they stay the same over the steps of the
+/// core in it.
+#[derive(Clone, Debug)]
+pub struct Tendencies {
+    pub u: Vec<f64>,
+    pub t: Vec<f64>,
+    pub q: Vec<f64>,
+    active: bool,
+}
+
 /// The energy of the atmosphere in J.
 #[derive(Clone, Copy, Debug)]
 pub struct Energy {
@@ -158,6 +171,7 @@ pub struct Core {
     /// The Coriolis parameter at the vertices.
     pub f: Vec<f64>,
     pub hist: History,
+    phys: Tendencies,
     /// `+1` if the first vertex of an edge is ahead of the second along `s`.
     vsign: Vec<f64>,
     sc: Scratch,
@@ -294,6 +308,12 @@ impl Core {
             phis,
             f,
             hist,
+            phys: Tendencies {
+                u: zeros(ne * l),
+                t: zeros(n * l),
+                q: zeros(n * l),
+                active: false,
+            },
             vsign,
             sc,
             lv,
@@ -309,6 +329,22 @@ impl Core {
 
     pub fn levels(&self) -> usize {
         self.vert.count()
+    }
+
+    /// The tendencies of the physics, to fill. Each step of the core adds
+    /// them to the state until [`Core::clear_physics`].
+    pub fn physics_mut(&mut self) -> &mut Tendencies {
+        self.phys.active = true;
+        &mut self.phys
+    }
+
+    /// Sets the tendencies of the physics to 0.
+    pub fn clear_physics(&mut self) {
+        let p = &mut self.phys;
+        p.u.fill(0.0);
+        p.t.fill(0.0);
+        p.q.fill(0.0);
+        p.active = false;
     }
 
     /// The state and the history as one list of numbers.
@@ -539,6 +575,9 @@ impl Core {
         self.implicit_step(dt, &mut lap);
         self.transport(dt, &mut lap);
         self.dissipate(dt);
+        if self.phys.active {
+            self.add_physics(dt);
+        }
         lap.mark(7);
         self.hist.lin_u.copy_from_slice(&self.sc.lin_u);
         self.hist.lin_t.copy_from_slice(&self.sc.lin_t);
@@ -953,6 +992,34 @@ impl Core {
         lap.mark(6);
         hist.tr_count = 0;
         hist.tr_flux.fill(0.0);
+    }
+
+    /// Adds the tendencies of the physics for a step of `dt`.
+    fn add_physics(&mut self, dt: f64) {
+        let Core {
+            mesh,
+            pool,
+            s,
+            phys,
+            ..
+        } = self;
+        let (n, ne, l) = (mesh.cells, mesh.edges, s.t.len() / mesh.cells);
+        let add = |x: &mut [f64], tend: &[f64]| {
+            for (x, t) in x.iter_mut().zip(tend) {
+                *x += dt * t;
+            }
+        };
+        let (pu, pt, pq) = (&phys.u, &phys.t, &phys.q);
+        for_levels(
+            pool,
+            l,
+            [(&mut s.u, ne), (&mut s.t, n), (&mut s.q, n)],
+            |k, [u, t, q]| {
+                add(u, &pu[k * ne..(k + 1) * ne]);
+                add(t, &pt[k * n..(k + 1) * n]);
+                add(q, &pq[k * n..(k + 1) * n]);
+            },
+        );
     }
 
     /// The `∇⁴` damping of the wind and the temperature, the sponge, and the
