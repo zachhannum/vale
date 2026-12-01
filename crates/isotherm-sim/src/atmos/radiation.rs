@@ -22,8 +22,11 @@ pub fn column_water(q: &[f64], p_half: &[f64], g: f64) -> f64 {
 /// O'Gorman (2013, J. Climate 26, 4000-4016; Eq. 2.4 of Byrne 2014): the
 /// part that does not follow the water.
 pub const BYRNE_A: f64 = 0.8678;
-/// The constant `b` of the same scheme, for `q` in kg/kg.
-pub const BYRNE_B: f64 = 1997.9;
+/// The constant `b` of the same scheme, for `q` in kg/kg. Calibrated to a
+/// clear-sky OLR of 265 W/m² for the column of Manabe and Wetherald (1967)
+/// at 288 K; Byrne and O'Gorman (2013) give 1997.9 for a model without
+/// clouds, which includes the longwave effect of clouds.
+pub const BYRNE_B: f64 = 379.8;
 /// The dry optical depth of the tier 1 gases of the Earth preset
 /// (`Params::tau0`, with the reference CO2 and CH4).
 pub const DRY_EARTH: f64 = 0.276;

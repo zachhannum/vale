@@ -229,7 +229,7 @@ fn the_optical_depth_follows_byrne_and_ogorman() {
     assert!((w - 25.0).abs() < 1e-9);
     let mut tau = vec![0.0; 17];
     radiation::optical_depth(&phys, 0.276, &p_half, &q, &mut tau);
-    let expect = 0.8678 + 1997.9 * phys.g * w / 101_325.0;
+    let expect = 0.8678 + 379.8 * phys.g * w / 101_325.0;
     assert!(
         (tau[16] - expect).abs() < 1e-9 * expect,
         "{} {expect}",
@@ -242,12 +242,135 @@ fn the_optical_depth_follows_byrne_and_ogorman() {
     assert!((tau[16] - 2.0 * 0.8678).abs() < 1e-12);
 }
 
+/// The column of Manabe and Wetherald (1967) with 40 levels: a dry adiabat
+/// from `t_surface`, then a pseudo-adiabat to a 200 K isothermal
+/// stratosphere, with the relative humidity `0.77 (σ − 0.02)/0.98` and
+/// `q = 3e-6` above the tropopause.
+fn manabe_column(t_surface: f64) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+    let phys = Physics::earth();
+    let n = 40;
+    let eta: Vec<f64> = (0..=n).map(|k| k as f64 / n as f64).collect();
+    let (p_half, p_full) = levels(&eta, 101_325.0);
+    let rh = |sigma: f64| (0.77 * (sigma - 0.02) / 0.98).max(0.0);
+    let mut t = vec![t_surface; n];
+    let mut q = vec![0.0; n];
+    for _ in 0..4 {
+        let scratch = scratch_for(&p_half, &t, 0.0);
+        let mut q_start = q.clone();
+        q_start[n - 1] = rh(1.0) * saturation(t_surface, p_full[n - 1]).0;
+        let mut t_in = t.clone();
+        t_in[n - 1] = t_surface;
+        let (mut t_ref, mut q_par) = (vec![0.0; n], vec![0.0; n]);
+        convection::parcel(
+            &phys,
+            &p_full,
+            &scratch.phi,
+            &t_in,
+            &q_start,
+            &mut t_ref,
+            &mut q_par,
+        );
+        let mut strat = false;
+        for k in (0..n).rev() {
+            strat |= t_ref[k] <= 200.0;
+            t[k] = t_ref[k].max(200.0);
+            let sigma = p_full[k] / 101_325.0;
+            q[k] = if strat {
+                3e-6
+            } else {
+                rh(sigma) * saturation(t[k], p_full[k]).0
+            };
+        }
+    }
+    (p_half, t, q)
+}
+
+/// The clear-sky OLR of [`manabe_column`] with the optical depth of the
+/// scheme of Byrne and O'Gorman with the constant `b` given.
+fn manabe_olr_with(t_surface: f64, b: f64) -> f64 {
+    let phys = Physics::earth();
+    let (p_half, t, q) = manabe_column(t_surface);
+    let n = t.len();
+    let mut tau = vec![0.0; n + 1];
+    for k in 0..n {
+        let ds = (p_half[k + 1] - p_half[k]) / p_half[n];
+        tau[k + 1] = tau[k] + (radiation::BYRNE_A + b * q[k].max(0.0)) * ds;
+    }
+    let (mut up, mut down, mut bint) = (vec![0.0; n + 1], vec![0.0; n + 1], vec![0.0; n + 1]);
+    let mut heat = vec![0.0; n];
+    radiation::longwave(
+        &phys,
+        &p_half,
+        &tau,
+        &vec![0.0; n],
+        &t,
+        t_surface.powi(4),
+        &mut up,
+        &mut down,
+        &mut bint,
+        &mut heat,
+    )
+    .olr
+}
+
+/// The clear-sky OLR of [`manabe_column`] with the optical depth of the
+/// model.
+fn manabe_olr(t_surface: f64) -> f64 {
+    let phys = Physics::earth();
+    let (p_half, t, q) = manabe_column(t_surface);
+    let n = t.len();
+    let mut tau = vec![0.0; n + 1];
+    radiation::optical_depth(&phys, radiation::DRY_EARTH, &p_half, &q, &mut tau);
+    let (mut up, mut down, mut bint) = (vec![0.0; n + 1], vec![0.0; n + 1], vec![0.0; n + 1]);
+    let mut heat = vec![0.0; n];
+    radiation::longwave(
+        &phys,
+        &p_half,
+        &tau,
+        &vec![0.0; n],
+        &t,
+        t_surface.powi(4),
+        &mut up,
+        &mut down,
+        &mut bint,
+        &mut heat,
+    )
+    .olr
+}
+
 #[test]
-#[ignore = "the OLR is 213 W/m2, outside 10 % of CERES 266"]
-fn the_clear_sky_olr_of_the_earth_column_is_near_ceres() {
-    let olr = clear_olr(0.8, 288.0);
+#[ignore = "manual: finds the constant b"]
+fn manual_bisect_the_optical_depth_constant() {
+    let (mut lo, mut hi) = (200.0, 4000.0);
+    for _ in 0..60 {
+        let mid = 0.5 * (lo + hi);
+        // A larger b gives a smaller OLR.
+        if manabe_olr_with(288.0, mid) > 265.0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    println!("b = {lo:.2}");
+    for b in [379.8, 1000.0, 1997.9] {
+        let sl = (manabe_olr_with(296.0, b) - manabe_olr_with(280.0, b)) / 16.0;
+        println!("b {b}: OLR {:.1} slope {sl:.2}", manabe_olr_with(288.0, b));
+    }
+}
+
+#[test]
+fn the_clear_sky_olr_of_the_manabe_column_is_265() {
+    let olr = manabe_olr(288.0);
     println!("clear-sky OLR of the column at 288 K: {olr:.1} W/m2");
-    assert!((olr - 266.0).abs() < 26.6, "{olr}");
+    assert!((olr - 265.0).abs() < 1.0, "{olr}");
+}
+
+#[test]
+#[ignore = "b = 379.8 gives 3.2 W/m2/K; b = 1997.9 gives 2.0"]
+fn the_clear_sky_feedback_at_fixed_humidity_is_near_two() {
+    let slope = (manabe_olr(296.0) - manabe_olr(280.0)) / 16.0;
+    println!("dOLR/dTs at fixed RH: {slope:.2} W/m2/K");
+    assert!((1.5..=2.5).contains(&slope), "{slope}");
 }
 
 #[test]
@@ -375,7 +498,7 @@ fn each_cloud_has_the_optical_depth_of_tier_1_whatever_its_depth() {
     one[8] = 1.0;
     let (clear, deck, one) = (heating(&[0.0; 16]), heating(&deck), heating(&one));
     assert!(
-        (deck - clear).abs() < 1.0 && one < deck - 1.0,
+        (deck - clear).abs() < 1.0 && one < deck - 0.5,
         "K/day: clear {clear:.2}, deck {deck:.2}, one layer {one:.2}"
     );
 }

@@ -349,7 +349,7 @@ fn phys_rad(@builtin(global_invocation_id) id: vec3<u32>) {
         let mu = max(cin[2u * ci].z, 0.0) / 0.276;
         var acc = 0.0;
         for (var k = 0u; k < l; k++) {
-            acc += (0.8678 * mu + 1997.9 * max(rd(F_Q, k), 0.0)) * (rd(F_PH, k + 1u) - rd(F_PH, k)) / psv;
+            acc += (0.8678 * mu + 379.8 * max(rd(F_Q, k), 0.0)) * (rd(F_PH, k + 1u) - rd(F_PH, k)) / psv;
             wr(F_TAU, k + 1u, acc);
         }
     }
