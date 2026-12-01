@@ -228,6 +228,57 @@ fn clouds_make_a_layer_opaque() {
     assert!((half - 0.5 * (clear + full)).abs() < 1e-15);
 }
 
+/// A deep cloud has the optical depth of one cloud of tier 1, so the top of
+/// a saturated troposphere does not take the cooling of nine clouds.
+#[test]
+fn each_cloud_has_the_optical_depth_of_tier_1_whatever_its_depth() {
+    let phys = Physics::earth();
+    let (p_half, _, _, _) = earth_column(0.8, 295.0);
+    let mut cloud = [0.0; 16];
+    for k in 5..14 {
+        cloud[k] = 1.0;
+    }
+    cloud[15] = 0.4;
+    let mut tau = [0.0; 16];
+    radiation::cloud_depths(&phys, &p_half, &cloud, &mut tau);
+    let deep: f64 = tau[5..14].iter().sum();
+    assert!((deep - phys.tau_cloud).abs() < 1e-12, "{deep}");
+    assert!(tau[5] < 0.2 * phys.tau_cloud);
+    assert!((tau[15] - phys.tau_cloud).abs() < 1e-12);
+    assert_eq!((tau[4], tau[14]), (0.0, 0.0));
+    // The top of a deck from 400 to 900 hPa cools about as much as clear
+    // air; one cloud layer there, with all of `tau_cloud`, cools more.
+    let (_, _, t, q) = earth_column(0.8, 295.0);
+    let mut depth = vec![0.0; 17];
+    radiation::optical_depth(&phys, 0.276, &p_half, &q, &mut depth);
+    let heating = |cloud: &[f64]| {
+        let (mut up, mut down, mut b, mut h) =
+            (vec![0.0; 17], vec![0.0; 17], vec![0.0; 17], vec![0.0; 16]);
+        radiation::longwave(
+            &phys,
+            &p_half,
+            &depth,
+            cloud,
+            &t,
+            295.0_f64.powi(4),
+            &mut up,
+            &mut down,
+            &mut b,
+            &mut h,
+        );
+        h[8] * 86_400.0
+    };
+    let mut deck = [0.0; 16];
+    deck[8..15].fill(1.0);
+    let mut one = [0.0; 16];
+    one[8] = 1.0;
+    let (clear, deck, one) = (heating(&[0.0; 16]), heating(&deck), heating(&one));
+    assert!(
+        (deck - clear).abs() < 1.0 && one < deck - 1.0,
+        "K/day: clear {clear:.2}, deck {deck:.2}, one layer {one:.2}"
+    );
+}
+
 #[test]
 fn the_shortwave_budget_closes() {
     let phys = Physics::earth();

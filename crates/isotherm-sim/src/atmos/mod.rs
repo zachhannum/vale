@@ -100,8 +100,9 @@ pub struct Physics {
     /// `ln(1 + q / q_ref)` = 2.34 at the Earth humidity; the Earth column of
     /// 25 kg/m² gives the same with `W_ref` = 25 / (exp(2.34) − 1) = 2.7.
     pub w_ref: f64,
-    /// The optical depth that a cloud adds to a layer. Placeholder from tier 1
-    /// (`cloud_tau`); step 9 tunes it to CERES.
+    /// The optical depth that a cloud adds: one value for each group of
+    /// adjacent cloudy layers, split by mass (`radiation::cloud_depths`).
+    /// Placeholder from tier 1 (`cloud_tau`); step 9 tunes it to CERES.
     pub tau_cloud: f64,
     /// The reflection of clear air at the ground (tier 1 `clear_reflectance`)
     /// and of the clouds per unit of cover (tier 1: `(0.264 − 0.107) / 0.6`),
