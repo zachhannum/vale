@@ -39,22 +39,31 @@ fn earth_column(rh: f64, t_surface: f64) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f
     (p_half, p_full, t, q)
 }
 
-/// A convecting column: the temperature is 1 K under the pseudo-adiabat of a
-/// parcel of the lowest level above the lifting level, and the relative
-/// humidity is 0.9.
-fn convecting_column(phys: &Physics) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Scratch) {
-    let (p_half, p_full, mut t, mut q) = earth_column(0.9, 302.0);
+/// A convecting column: the temperature is `offset` under the pseudo-adiabat
+/// of a parcel of the lowest level above the lifting level, and the relative
+/// humidity is `rh`.
+fn convecting_with(
+    phys: &Physics,
+    t_surface: f64,
+    rh: f64,
+    offset: f64,
+) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Scratch) {
+    let (p_half, p_full, mut t, mut q) = earth_column(0.9, t_surface);
     let scratch = scratch_for(&p_half, &t, 0.0);
-    let mut t_ref = vec![0.0; 16];
-    let base = convection::parcel(phys, &p_full, &scratch.phi, &t, &q, &mut t_ref);
+    let (mut t_ref, mut q_par) = (vec![0.0; 16], vec![0.0; 16]);
+    convection::parcel(phys, &p_full, &scratch.phi, &t, &q, &mut t_ref, &mut q_par);
     for k in 0..16 {
-        if k < base {
-            t[k] = t_ref[k] - 1.0;
+        if k < 15 {
+            t[k] = t_ref[k] - offset;
+            q[k] = rh * saturation(t[k], p_full[k]).0;
         }
-        q[k] = 0.9 * saturation(t[k], p_full[k]).0;
     }
     let scratch = scratch_for(&p_half, &t, 0.0);
     (p_half, p_full, t, q, scratch)
+}
+
+fn convecting_column(phys: &Physics) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Scratch) {
+    convecting_with(phys, 302.0, 0.9, 1.0)
 }
 
 /// The column integral of `c_p T + L_v q`, in J/m².
@@ -276,33 +285,6 @@ fn the_betts_miller_scheme_relaxes_to_the_reference_profile_of_frierson() {
         &mut scratch,
     );
     assert!(out.top.is_none() && out.rain == 0.0);
-}
-
-#[test]
-fn the_shallow_scheme_conserves_enthalpy_and_water_without_rain() {
-    let phys = Physics::earth();
-    // A dry warm surface layer with a buoyant parcel but a dry reference:
-    // the deep scheme would dry the column without rain.
-    let (p_half, p_full, mut t, mut q) = earth_column(0.2, 306.0);
-    let mut scratch = scratch_for(&p_half, &t, 0.0);
-    let (q0, e0) = (q.clone(), moist_enthalpy(&phys, &p_half, &t, &q));
-    let w0: f64 = (0..16).map(|k| q0[k] * mass(&phys, &p_half, k)).sum();
-    let out = convection::sbm(
-        &phys,
-        &p_half,
-        &p_full,
-        &mut t,
-        &mut q,
-        1800.0,
-        &mut scratch,
-    );
-    if out.top.is_some() {
-        assert!(out.shallow || out.rain > 0.0);
-    }
-    let w1: f64 = (0..16).map(|k| q[k] * mass(&phys, &p_half, k)).sum();
-    let e1 = moist_enthalpy(&phys, &p_half, &t, &q);
-    assert!((e1 - e0).abs() < 1e-12 * e0);
-    assert!((w0 - w1 - out.rain).abs() < 1e-12 * w0);
 }
 
 #[test]
@@ -646,4 +628,110 @@ fn a_full_column_step_closes_the_energy_and_light_budgets() {
     assert!((0.0..=1.0).contains(&out.cloud_cover));
     assert!(out.olr > 100.0 && out.olr < 400.0, "{}", out.olr);
     assert!((2.0..=9.8).contains(&out.lapse_k_per_km));
+}
+
+#[test]
+fn the_parcel_converges_at_any_pressure_and_temperature() {
+    // The old solve (three iterations from the dry adiabat) was 26 K off at
+    // 324 hPa for a 320 K surface at 1 bar.
+    let phys = Physics::earth();
+    for ps in [1.0e4, 1.0e5, 1.0e6] {
+        for ts in [280.0, 300.0, 320.0, 340.0] {
+            let (p_half, p_full) = levels(&ETA16, ps);
+            let t: Vec<f64> = p_full
+                .iter()
+                .map(|p| (ts * (p / ps).powf(0.19)).max(215.0))
+                .collect();
+            let mut q: Vec<f64> = t
+                .iter()
+                .zip(&p_full)
+                .map(|(&t, &p)| 0.3 * saturation(t, p).0)
+                .collect();
+            q[15] = 0.8 * saturation(t[15], p_full[15]).0;
+            let s = scratch_for(&p_half, &t, 0.0);
+            let (mut a, mut b, mut qp) = (vec![0.0; 16], vec![0.0; 16], vec![0.0; 16]);
+            convection::parcel(&phys, &p_full, &s.phi, &t, &q, &mut a, &mut qp);
+            convection::parcel_with(&phys, &p_full, &s.phi, &t, &q, &mut b, &mut qp, 60);
+            let h0 = CP * t[15] + s.phi[15] + phys.lv * q[15];
+            for k in 0..16 {
+                assert!((a[k] - b[k]).abs() < 0.01, "ps {ps} ts {ts} level {k}");
+                if qp[k] > q[15] {
+                    let f = CP * a[k] + phys.lv * saturation(a[k], p_full[k]).0 + s.phi[k] - h0;
+                    assert!(f.abs() < 1e-3 * CP, "ps {ps} ts {ts} level {k}: {f}");
+                }
+                assert!(a[k] < 2.0 * ts, "ps {ps} ts {ts} level {k}: {}", a[k]);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_saturation_humidity_is_exact_and_capped() {
+    // q_s = ε e_s / (p − (1 − ε) e_s) and its slope by finite difference.
+    let (t, p) = (300.0_f64, 2.0e4_f64);
+    let es = 611.2 * (17.67 * (t - 273.15) / (t - 29.65)).exp();
+    let (q, dq) = saturation(t, p);
+    assert!((q - 0.622 * es / (p - 0.378 * es)).abs() < 1e-14);
+    let h = 1e-3;
+    let fd = (saturation(t + h, p).0 - saturation(t - h, p).0) / (2.0 * h);
+    assert!((dq - fd).abs() < 1e-6 * dq, "{dq} {fd}");
+    // Where e_s reaches p, the humidity is 1 and the slope 0.
+    let (q, dq) = saturation(400.0, 1.0e4);
+    assert_eq!((q, dq), (1.0, 0.0));
+    // The cap also holds where e_s < p but q_s > 1.
+    let (q, dq) = saturation(340.0, 3.0e4);
+    assert!(q <= 1.0 && (q < 1.0 || dq == 0.0));
+}
+
+#[test]
+fn an_inversion_under_the_cloud_gives_no_convection() {
+    // CAPE aloft, but the warm layer above the ground makes P_T < 0 (the
+    // CAPE + CIN of Frierson 2007 is negative).
+    let phys = Physics::earth();
+    let (p_half, p_full, mut t, mut q, _) = convecting_with(&phys, 302.0, 0.9, 1.0);
+    let mut s = scratch_for(&p_half, &t, 0.0);
+    let clear = convection::sbm(
+        &phys,
+        &p_half,
+        &p_full,
+        &mut t.clone(),
+        &mut q.clone(),
+        1800.0,
+        &mut s,
+    );
+    assert!(clear.rain > 0.0 && !clear.shallow, "{clear:?}");
+    t[13] += 12.0;
+    t[14] += 12.0;
+    let mut s = scratch_for(&p_half, &t, 0.0);
+    let (t0, q0) = (t.clone(), q.clone());
+    let out = convection::sbm(&phys, &p_half, &p_full, &mut t, &mut q, 1800.0, &mut s);
+    assert!(out.rain == 0.0 && out.top.is_none(), "{out:?}");
+    assert_eq!((t, q), (t0, q0));
+}
+
+#[test]
+fn the_qref_shallow_scheme_keeps_q_positive_and_conserves_water_and_enthalpy() {
+    // A 320 K surface and a dry column: the reference is wetter than the air
+    // (P_q < 0) while the parcel is buoyant (P_T > 0).
+    let phys = Physics::earth();
+    let (p_half, p_full, mut t, mut q, mut s) = convecting_with(&phys, 320.0, 0.2, 1.0);
+    let (e0, w0) = (
+        moist_enthalpy(&phys, &p_half, &t, &q),
+        (0..16).map(|k| q[k] * mass(&phys, &p_half, k)).sum::<f64>(),
+    );
+    let out = convection::sbm(&phys, &p_half, &p_full, &mut t, &mut q, 1800.0, &mut s);
+    assert!(
+        out.shallow && out.top.is_some() && out.rain == 0.0,
+        "{out:?}"
+    );
+    let w1: f64 = (0..16).map(|k| q[k] * mass(&phys, &p_half, k)).sum();
+    assert!((w1 - w0).abs() < 1e-12 * w0);
+    let e1 = moist_enthalpy(&phys, &p_half, &t, &q);
+    assert!(
+        (e1 - e0).abs() < 1e-12 * e0,
+        "{} {} {out:?} {t:?} {q:?}",
+        e1 - e0,
+        e0
+    );
+    assert!(q.iter().all(|&x| x >= 0.0));
 }
