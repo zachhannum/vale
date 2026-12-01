@@ -86,6 +86,30 @@ fn run_rk3(n: usize, case: &Case, days: f64) -> Run {
     }
 }
 
+/// The run with RK3 and the `∇⁴` damping of the 3D core, with the e-folding
+/// time `tau4` of the shortest wave.
+fn run_rk3_damped(n: usize, case: &Case, days: f64, tau4: f64) -> Run {
+    let mut sw = model(n, case);
+    let mut s = State {
+        h: case.h.clone(),
+        u: case.u.clone(),
+    };
+    let (steps, dt) = split(days * DAY, gravity_step(&sw, &case.h));
+    let (e0, m0) = (sw.energy(&s), sw.integral(&s.h));
+    for k in 0..steps {
+        sw.rk3_step(&mut s, dt);
+        sw.damp(&mut s.u, dt, tau4, 2.5);
+        assert!(s.h.iter().all(|h| h.is_finite()), "blew up at step {k}");
+    }
+    let (e1, m1) = (sw.energy(&s), sw.integral(&s.h));
+    Run {
+        state: s,
+        mass: m1 / m0 - 1.0,
+        energy: e1 / e0 - 1.0,
+        sw,
+    }
+}
+
 fn run_si(n: usize, case: &Case, days: f64, dt: f64) -> (State, f64) {
     let mut sw = model(n, case);
     let mut s = State {
@@ -535,6 +559,29 @@ fn manual_galewsky_unperturbed_jet_at_cs64() {
         t.elapsed().as_secs_f64()
     );
     assert!(a / b < 0.1, "ratio {}", a / b);
+}
+
+/// The same with the `∇⁴` damping of the 3D core, for a grid-scale e-folding
+/// time of 2 hours.
+#[test]
+#[ignore = "manual"]
+fn manual_galewsky_with_the_damping_of_the_core() {
+    let t = Instant::now();
+    let mesh = Mesh::new(&Grid::new(64));
+    for tau4 in [7200.0, 21600.0] {
+        let calm = run_rk3_damped(64, &galewsky(&mesh, false), 6.0, tau4);
+        let wave = run_rk3_damped(64, &galewsky(&mesh, true), 6.0, tau4);
+        let (a, b) = (
+            non_zonal(&calm.sw, &calm.state.u),
+            non_zonal(&wave.sw, &wave.state.u),
+        );
+        println!(
+            "Galewsky, cs64, damping {:.0} h, day 6: non-zonal vorticity {a:.3e} (unperturbed), {b:.3e} (perturbed), ratio {:.3}, {:.0} s",
+            tau4 / 3600.0,
+            a / b,
+            t.elapsed().as_secs_f64()
+        );
+    }
 }
 
 /// The scheme of `Tracer` for the humidity of the core.
