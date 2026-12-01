@@ -90,6 +90,34 @@ pub fn max_step(u_max: f64, dx_min: f64, omega: f64, cap: f64) -> f64 {
     advection.min(rotation).min(cap)
 }
 
+/// The plan of the steps of the core in a model step.
+#[derive(Clone, Debug)]
+pub struct Planner {
+    dx_min: f64,
+    dt_cap: f64,
+    omega: f64,
+    /// The length of a block of physics, in s.
+    pub physics_step: f64,
+    /// The time between two refreshes of the radiation, in s.
+    pub radiation_step: f64,
+}
+
+impl Planner {
+    /// The steps of the core in a model step of `dt_model` seconds with the
+    /// largest wind `u_max`, after `n_prev` steps in the step before: the
+    /// plan that the CPU makes at the start of a step.
+    pub fn steps(&self, u_max: f64, dt_model: f64, n_prev: usize) -> usize {
+        let u_use = (u_max * WIND_MARGIN).max(WIND_FLOOR);
+        let allowed = max_step(u_use, self.dx_min, self.omega, self.dt_cap);
+        let need = (dt_model / allowed).ceil().max(1.0) as usize;
+        if n_prev >= need && n_prev as f64 <= KEEP_STEPS * need as f64 {
+            n_prev
+        } else {
+            need
+        }
+    }
+}
+
 /// The sea-level pressure of Trenberth, Berry, and Buja (1993), in the form
 /// of the CCM3: the temperature of the ground is the one of the lowest level
 /// extrapolated by 6.5 K/km, and the limits of 290.5 K and 255 K bound the
@@ -431,6 +459,23 @@ impl Atmosphere {
 
     pub fn levels(&self) -> usize {
         self.l
+    }
+
+    /// The amplitude of the terrain spectrum of each core cell.
+    pub fn oro_a1(&self) -> &[f64] {
+        &self.oro_a1
+    }
+
+    /// The plan of the steps of the core, which a model of the GPU keeps
+    /// after it drops the atmosphere.
+    pub fn planner(&self) -> Planner {
+        Planner {
+            dx_min: self.dx_min,
+            dt_cap: self.dt_cap,
+            omega: self.core.params.omega,
+            physics_step: self.config.physics_step,
+            radiation_step: self.config.radiation_step,
+        }
     }
 
     pub fn diagnostics(&self) -> Diagnostics {

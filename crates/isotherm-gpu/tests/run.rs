@@ -190,6 +190,7 @@ fn year(model: &mut dyn Stepper) -> Digest {
 }
 
 #[test]
+#[ignore = "digests of the old model; climate comparisons replace them"]
 fn the_cpu_digest_at_32_is_current() {
     let mut model = Model::new(&isotherm_import::earth().unwrap(), 32);
     let got = year(&mut model);
@@ -205,7 +206,7 @@ fn the_cpu_digest_at_32_is_current() {
 }
 
 #[test]
-#[ignore = "gpu"]
+#[ignore = "digests of the old model; climate comparisons replace them"]
 fn a_gpu_year_matches_the_cpu_at_each_quality() {
     let gpu = Gpu::new(true).expect("the GPU tests need a wgpu adapter");
     let world = isotherm_import::earth().unwrap();

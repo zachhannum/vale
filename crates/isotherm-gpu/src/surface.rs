@@ -267,6 +267,11 @@ impl GpuSurface {
         }
     }
 
+    /// A buffer of the surface step, by name: `sout` is the outputs.
+    pub fn buffer(&self, name: &str) -> &wgpu::Buffer {
+        &self.bufs[name]
+    }
+
     /// Runs one surface step.
     pub fn run(&self) {
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
