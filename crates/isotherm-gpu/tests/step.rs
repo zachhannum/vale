@@ -44,6 +44,20 @@ fn a_gpu_year_of_the_earth_stays_finite() {
     }
 }
 
+/// The wind of the spin-up grows from rest to over 100 m/s within the first
+/// model step. The plan of the core must follow it, or the core at cs32 goes
+/// unstable at the edges of the cube.
+#[test]
+#[ignore = "gpu"]
+fn the_core_at_32_follows_the_wind_of_the_spin_up() {
+    let mut model = GpuModel::with_core(gpu(), &earth(), 32, Some(32)).expect("a GPU model");
+    model.run(10);
+    assert_eq!(model.end(), None, "{:?}", model.failure());
+    let (energy, water, wind) = model.air_totals().unwrap();
+    assert!(energy.is_finite() && water.is_finite());
+    assert!(wind < 200.0, "largest wind {wind} m/s");
+}
+
 #[test]
 #[ignore = "gpu"]
 fn a_restored_gpu_run_goes_on_with_its_climate() {

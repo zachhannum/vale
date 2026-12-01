@@ -103,12 +103,17 @@ pub struct Planner {
 }
 
 impl Planner {
+    /// The longest step of the core with the largest wind `u_max`.
+    pub fn allowed(&self, u_max: f64) -> f64 {
+        let u_use = (u_max * WIND_MARGIN).max(WIND_FLOOR);
+        max_step(u_use, self.dx_min, self.omega, self.dt_cap)
+    }
+
     /// The steps of the core in a model step of `dt_model` seconds with the
     /// largest wind `u_max`, after `n_prev` steps in the step before: the
     /// plan that the CPU makes at the start of a step.
     pub fn steps(&self, u_max: f64, dt_model: f64, n_prev: usize) -> usize {
-        let u_use = (u_max * WIND_MARGIN).max(WIND_FLOOR);
-        let allowed = max_step(u_use, self.dx_min, self.omega, self.dt_cap);
+        let allowed = self.allowed(u_max);
         let need = (dt_model / allowed).ceil().max(1.0) as usize;
         if n_prev >= need && n_prev as f64 <= KEEP_STEPS * need as f64 {
             n_prev

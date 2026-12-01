@@ -46,6 +46,9 @@ pub const OCEAN_TOLERANCE: f64 = 1e-6;
 /// The largest number of iterations of the ocean.
 pub const OCEAN_ITERATIONS: usize = 200;
 const GROUP: u32 = 64;
+/// The model steps after a spin-up or a restore in which the plan of the core
+/// is checked before each block.
+const CAREFUL_STEPS: usize = 10;
 /// The sums of the month: the 13 outputs and the 3 values of the stress.
 const SUMS: u64 = 16;
 /// The bytes of the buffers on the GPU for each model cell: the terrain of
@@ -414,6 +417,9 @@ pub struct GpuModel {
     blocks: SurfaceBlocks,
     /// The steps of the core in the last model step.
     n_prev: usize,
+    /// The model steps left in which the plan of the core is checked
+    /// against the largest wind before each block, as on the CPU.
+    careful: usize,
     /// The seconds since the radiation was refreshed.
     since_radiation: f64,
     pipelines: Pipelines,
@@ -869,6 +875,7 @@ impl GpuModel {
             totals: None,
             blocks,
             n_prev: 0,
+            careful: CAREFUL_STEPS,
             since_radiation: f64::INFINITY,
             pipelines,
             groups,
@@ -1026,10 +1033,27 @@ impl GpuModel {
             (self.planner.physics_step, self.planner.radiation_step);
         let count = self.planner.steps(u_max, dt_model, self.n_prev);
         self.n_prev = count;
-        let dt = dt_model / count as f64;
-        let k = ((block_seconds / dt).round() as usize).max(1);
+        let mut dt = dt_model / count as f64;
+        let mut k = ((block_seconds / dt).round() as usize).max(1);
         let (mut left, mut carried) = (count, 0.0);
+        let careful = self.careful > 0;
+        self.careful = self.careful.saturating_sub(1);
+        let mut first = true;
         while left > 0 {
+            // After a spin-up or a restore, the wind can grow fast within a
+            // model step, so the plan is checked before each block.
+            if careful && !first {
+                let (_, _, u_now) = self.air_totals()?;
+                let allowed = self.planner.allowed(u_now);
+                if dt > allowed * (1.0 + 1e-9) {
+                    let rest = left as f64 * dt;
+                    left = (rest / allowed).ceil().max(1.0) as usize;
+                    dt = rest / left as f64;
+                    k = ((block_seconds / dt).round() as usize).max(1);
+                    self.n_prev = self.n_prev.max(left);
+                }
+            }
+            first = false;
             let j = k.min(left);
             let dt_block = j as f64 * dt;
             let refresh = self.since_radiation + 1e-6 >= radiation_seconds;
