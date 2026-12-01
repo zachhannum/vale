@@ -203,18 +203,31 @@ struct Edges {
 
 // The circulation of the month.
 struct Circ {
-    // The pressure for each kelvin of the sea-level temperature, in Pa/K.
-    kappa: f32,
     // The time of a sub-step of the advection, in s, and the share of the
     // step of each sub-step.
     h: f32,
     share: f32,
-    friction: f32,
     // The time of a sub-step of the advection of the humidity, in s.
     hq: f32,
     pad0: f32,
-    pad1: f32,
-    pad2: f32,
+}
+
+// The air: the sizes of the grids and the share of the wind of the lower
+// layer that the wind at 10 m has.
+struct AirU {
+    // The face size of the model and of the damped mode.
+    n: u32,
+    nd: u32,
+    // The face size of the model over that of the damped mode.
+    ratio: u32,
+    // The number of bands.
+    bands: u32,
+    // The width of the table of cells of the spline of a face.
+    width: u32,
+    // 1 if the damped mode has the grid of the model.
+    direct: u32,
+    surface: f32,
+    pad0: f32,
 }
 
 struct Chebyshev {
@@ -241,12 +254,6 @@ struct Chebyshev {
 @group(0) @binding(14) var<uniform> O: Chebyshev;
 @group(0) @binding(15) var<storage, read> edges: array<Edges>;
 @group(0) @binding(16) var<uniform> A: Circ;
-// The least-squares weights of the gradient of each edge, with the
-// components of the center of the cell in `w`.
-@group(0) @binding(17) var<storage, read> lsq: array<array<vec4<f32>, 4>>;
-// The base of the pressure less `p_s`, the pressure less `p_s`, in Pa, and
-// the sea-level temperature, in K.
-@group(0) @binding(18) var<storage, read_write> air: array<vec4<f32>>;
 // The rate of the inflow of heat through each edge, in 1/s.
 @group(0) @binding(19) var<storage, read> rates: array<vec4<f32>>;
 // The humidity, in kg/kg, the soil water, in kg/m², the leaf area index,
@@ -271,6 +278,28 @@ struct Chebyshev {
 // The humidity before and after a sub-step of the advection.
 @group(0) @binding(29) var<storage, read_write> q_src: array<f32>;
 @group(0) @binding(30) var<storage, read_write> q_dst: array<f32>;
+@group(0) @binding(31) var<uniform> AU: AirU;
+// The temperature of the surface air at sea level, in K.
+@group(0) @binding(32) var<storage, read_write> t_sl: array<f32>;
+// The cells of each band and their weights, with the area. The entries of
+// band `k` are `band_start[k]` to `band_start[k + 1]`.
+@group(0) @binding(33) var<storage, read> band_start: array<u32>;
+@group(0) @binding(34) var<storage, read> band_cells: array<u32>;
+@group(0) @binding(35) var<storage, read> band_wts: array<f32>;
+// The weighted sums of the temperature in each band, then its mean in each
+// cell of the damped mode.
+@group(0) @binding(36) var<storage, read_write> air_in: array<f32>;
+// The wind and the pressure of the damped mode, in m/s and Pa.
+@group(0) @binding(37) var<storage, read> air_coarse: array<vec4<f32>>;
+// The zonal wind, the meridional wind at the surface, and the sea-level
+// pressure less `p_s` of each band.
+@group(0) @binding(38) var<storage, read> air_bands: array<vec4<f32>>;
+// The first band of each cell and the weight of the second.
+@group(0) @binding(39) var<storage, read> cell_band: array<vec2<f32>>;
+// The spline: the cells of the damped mode around each place, and for each
+// column or row of texels its weights, then its first column or row.
+@group(0) @binding(40) var<storage, read> spline_cells: array<u32>;
+@group(0) @binding(41) var<storage, read> spline_axis: array<vec4<f32>>;
 
 const PI: f32 = 3.14159265358979;
 const TAU: f32 = 6.28318530717959;
@@ -1172,49 +1201,118 @@ fn output(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 }
 
-// The pressure of the step from the surface air temperature at sea level.
+// The temperature of the surface air at sea level.
 @compute @workgroup_size(64)
-fn air_prep(@builtin(global_invocation_id) id: vec3<u32>) {
+fn air_tsl(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
     if i >= C.count {
         return;
     }
     let tr = terrain[i];
-    let t_sl = surface_air(state[i], tr) + C.lapse * tr.height;
-    let b = air[i].x;
-    air[i] = vec4(b, b - A.kappa * t_sl, t_sl, 0.0);
+    t_sl[i] = surface_air(state[i], tr) + C.lapse * tr.height;
 }
 
-// The surface wind from the least-squares gradient of the pressure, in the
-// balance of the pressure force, the Coriolis force, and the friction.
+var<workgroup> part: array<f32, 256>;
+
+// The weighted sum of the temperature in each band, in one workgroup for
+// each band.
+@compute @workgroup_size(256)
+fn air_band_sums(
+    @builtin(workgroup_id) wg: vec3<u32>,
+    @builtin(local_invocation_index) li: u32,
+) {
+    let k = wg.x;
+    var sum = 0.0;
+    for (var e = band_start[k] + li; e < band_start[k + 1u]; e += 256u) {
+        sum += band_wts[e] * t_sl[band_cells[e]];
+    }
+    part[li] = sum;
+    for (var s = 128u; s > 0u; s >>= 1u) {
+        workgroupBarrier();
+        if li < s {
+            part[li] += part[li + s];
+        }
+    }
+    if li == 0u {
+        air_in[k] = part[0];
+    }
+}
+
+// The mean temperature of the model cells in each cell of the damped mode.
+@compute @workgroup_size(64)
+fn air_blocks(@builtin(global_invocation_id) id: vec3<u32>) {
+    let d = id.x;
+    let nd = AU.nd;
+    if d >= 6u * nd * nd {
+        return;
+    }
+    let face = d / (nd * nd);
+    let x = d % nd;
+    let y = d / nd % nd;
+    var sum = 0.0;
+    var area = 0.0;
+    for (var dy = 0u; dy < AU.ratio; dy++) {
+        for (var dx = 0u; dx < AU.ratio; dx++) {
+            let j = (face * AU.n + y * AU.ratio + dy) * AU.n + x * AU.ratio + dx;
+            let a = terrain[j].area;
+            sum += a * t_sl[j];
+            area += a;
+        }
+    }
+    air_in[AU.bands + d] = sum / area;
+}
+
+// The surface wind and the sea-level pressure of each cell: the zonal part
+// from the bands, and the damped mode carried to the cell by the spline.
 // Adds the pressure, in hPa less `p_s`, and the wind east and north to the
 // sums of the month.
 @compute @workgroup_size(64)
-fn wind(@builtin(global_invocation_id) id: vec3<u32>) {
+fn air_wind(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
     if i >= C.count {
         return;
     }
-    let w = lsq[i];
-    let c = vec3(w[0].w, w[1].w, w[2].w);
-    let e = edges[i];
-    let p = air[i].y;
-    var g = vec3(0.0);
-    for (var k = 0u; k < 4u; k++) {
-        g += w[k].xyz * (air[e.n[k]].y - p);
+    let tr = terrain[i];
+    let n = AU.n;
+    let c = vec3(tr.cos_lat * cos(tr.lon), tr.cos_lat * sin(tr.lon), tr.sin_lat);
+    var mode = vec3(0.0);
+    var pressure = 0.0;
+    if AU.direct != 0u {
+        let a = air_coarse[i];
+        mode = a.xyz;
+        pressure = a.w;
+    } else {
+        let face = i / (n * n);
+        let x = i % n;
+        let y = i / n % n;
+        let wx = spline_axis[2u * x];
+        let wy = spline_axis[2u * y];
+        let fx = i32(spline_axis[2u * x + 1u].x);
+        let fy = i32(spline_axis[2u * y + 1u].x);
+        let w = AU.width;
+        for (var dj = 0u; dj < 4u; dj++) {
+            let row = u32(fy + i32(dj) + 1);
+            for (var di = 0u; di < 4u; di++) {
+                let col = u32(fx + i32(di) + 1);
+                let a = air_coarse[spline_cells[(face * w + row) * w + col]];
+                let weight = wx[di] * wy[dj];
+                mode += weight * a.xyz;
+                pressure += weight * a.w;
+            }
+        }
+        mode -= c * dot(mode, c);
     }
-    let grad = (g - c * dot(g, c)) / C.radius;
-    let density = C.ps / (C.gas_constant * air[i].z);
-    let friction = select(A.friction, 2.0 * A.friction, terrain[i].land != 0u);
-    let f = 2.0 * C.omega * c.z;
-    let force = -grad / density;
-    let u = (friction * force - f * cross(c, force)) / (friction * friction + f * f);
     var east = vec3(-c.y, c.x, 0.0);
     let len2 = dot(east, east);
-    east = select(vec3(0.0, 1.0, 0.0), east / sqrt(len2), len2 > 1e-12);
+    east = select(vec3(0.0, 1.0, 0.0), east / sqrt(len2), len2 > 1e-24);
     let north = cross(c, east);
+    let cb = cell_band[i];
+    let k = u32(cb.x);
+    let zonal = (1.0 - cb.y) * air_bands[k] + cb.y * air_bands[k + 1u];
+    let u = AU.surface * (zonal.x * east + zonal.y * north) + mode;
+    pressure += zonal.z;
     wind_v[i] = vec4(u, 0.0);
-    sums[2u * C.count + i] += p / 100.0;
+    sums[2u * C.count + i] += pressure / 100.0;
     sums[3u * C.count + i] += dot(u, east);
     sums[4u * C.count + i] += dot(u, north);
 }

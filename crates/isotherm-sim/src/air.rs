@@ -27,7 +27,7 @@ const SPIN_UP_DAYS: f64 = 60.0;
 /// does not.
 pub const PRECIP_HEATING: bool = false;
 /// The share of the wind of the lower layer that the wind at 10 m has.
-const SURFACE_FACTOR: f64 = 0.8;
+pub const SURFACE_FACTOR: f64 = 0.8;
 /// The time scale of the damping of the interface of the damped mode on the
 /// Earth, in s.
 const DAMPING_S: f64 = 3.0 * 86_400.0;

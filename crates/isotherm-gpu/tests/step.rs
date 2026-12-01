@@ -159,6 +159,7 @@ fn gpu_at(cpu: &Model) -> GpuModel {
     model.set_state(cpu.state());
     model.set_water(cpu.water());
     model.set_ledger(cpu.ledger().clone(), cpu.circulation().streamfunction());
+    model.set_air(&cpu.air().state());
     model
 }
 
@@ -177,6 +178,42 @@ fn misses(gpu: &[f64], cpu: &[f64], abs: f64, rel: f64) -> (f64, f64) {
     (f64::from(bad) / gpu.len() as f64, max)
 }
 
+/// Makes sure that the wind and the pressure of the last step of `model`
+/// are those of `cpu` to 0.01 m/s plus 0.5 % and 0.05 hPa.
+fn check_air(n: usize, model: &GpuModel, cpu: &Model) {
+    let (wind, pressure) = model.wind_and_pressure();
+    let mut miss = 0;
+    let mut wind_max: f64 = 0.0;
+    for (g, c) in wind.iter().zip(cpu.air().wind()) {
+        let d = ((g[0] - c[0]).powi(2) + (g[1] - c[1]).powi(2) + (g[2] - c[2]).powi(2)).sqrt();
+        let speed = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+        wind_max = wind_max.max(d);
+        miss += usize::from(d > 0.01 + 0.005 * speed);
+    }
+    let pressure_max = pressure
+        .iter()
+        .zip(cpu.air().pressure())
+        .fold(0.0f64, |m, (g, c)| m.max((g - c).abs()));
+    eprintln!(
+        "n={n} wind: {miss} cells off, max {wind_max:.2e} m/s; pressure: max {:.2e} hPa",
+        pressure_max / 100.0
+    );
+    assert_eq!(miss, 0, "n={n} wind");
+    assert!(pressure_max < 5.0, "n={n} pressure {pressure_max} Pa");
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_wind_and_the_pressure_with_the_spline_match_the_cpu() {
+    for n in [64, 128] {
+        let mut cpu = Model::new(&earth(), n);
+        let mut model = GpuModel::new(gpu(), &earth(), n).unwrap();
+        cpu.step();
+        model.step();
+        check_air(n, &model, &cpu);
+    }
+}
+
 #[test]
 #[ignore = "gpu"]
 fn a_gpu_step_matches_the_cpu_step() {
@@ -188,6 +225,7 @@ fn a_gpu_step_matches_the_cpu_step() {
         let mut model = gpu_at(&cpu);
         cpu.step();
         model.step();
+        check_air(n, &model, &cpu);
         let (g, c) = (model.state(), cpu.state());
         let fields = [
             ("temperature", &g.temperature, &c.temperature, 0.01, 0.0),
