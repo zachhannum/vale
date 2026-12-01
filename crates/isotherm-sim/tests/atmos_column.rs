@@ -456,7 +456,8 @@ fn clouds_make_a_layer_opaque() {
 /// a saturated troposphere does not take the cooling of nine clouds.
 #[test]
 fn each_cloud_has_the_optical_depth_of_tier_1_whatever_its_depth() {
-    let phys = Physics::earth();
+    let mut phys = Physics::earth();
+    phys.tau_cloud = 0.59;
     let (p_half, _, _, _) = earth_column(0.8, 295.0);
     let mut cloud = [0.0; 16];
     for k in 5..14 {
@@ -841,15 +842,22 @@ fn the_layer_cloud_follows_slingo_and_klein_and_hartmann() {
         water_share: 0.0,
     };
     clouds::layer_clouds(&phys, &x, &mut cloud);
-    // (0.9 − 0.8) / (1 − 0.8) = 0.5, squared.
-    assert!(cloud.iter().all(|&c| (c - 0.25).abs() < 1e-12), "{cloud:?}");
+    // (0.9 − 0.8) / (1 − 0.8) = 0.5, squared, in the troposphere. The
+    // isothermal air above 181 hPa has no layer cloud.
+    let first = clouds::first_tropospheric_level(&x);
+    assert_eq!(first, 5, "{cloud:?}");
+    assert!(cloud[..first].iter().all(|&c| c == 0.0), "{cloud:?}");
+    assert!(
+        cloud[first..].iter().all(|&c| (c - 0.25).abs() < 1e-12),
+        "{cloud:?}"
+    );
     // The convective cloud of 10 mm/day: 0.245 + 0.125 ln 10.
     x.conv_rain = 10.0 / 86_400.0;
     x.conv_top = Some(5);
     clouds::layer_clouds(&phys, &x, &mut cloud);
     let want = 0.245 + 0.125 * 10.0_f64.ln();
     assert!((cloud[10] - want).abs() < 1e-12 && (cloud[5] - want).abs() < 1e-12);
-    assert!((cloud[4] - 0.25).abs() < 1e-12);
+    assert_eq!(cloud[3], 0.0);
     // The stratus over water: 0.057 LTS − 0.5573 in one level.
     x.conv_top = None;
     x.conv_rain = 0.0;

@@ -285,9 +285,23 @@ fn phys_rad(@builtin(global_invocation_id) id: vec3<u32>) {
     if P.refresh == 0u && cg(C_VALID) > 0.5 { return; }
     let g = P.g;
     // The clouds.
+    // The layer cloud forms from the tropopause down (`first_tropospheric_level`).
+    var first = 0u;
+    var found = false;
+    for (var kk = l - 1u; kk >= 1u; kk--) {
+        if rd(F_PF, kk) > 0.3 * psv { continue; }
+        let dz = 287.0 / 9.81 * 0.5 * (rd(F_T, kk) + rd(F_T, kk - 1u)) * log(rd(F_PF, kk) / rd(F_PF, kk - 1u));
+        if (rd(F_T, kk - 1u) - rd(F_T, kk)) / dz * 1000.0 < 2.0 { first = kk - 1u; found = true; break; }
+    }
+    if !found {
+        for (var kk = 0u; kk < l; kk++) {
+            if rd(F_PF, kk) > 0.1 * psv { first = kk; break; }
+        }
+    }
     for (var k = 0u; k < l; k++) {
         let qs = sat(rd(F_T, k), rd(F_PF, k)).x;
-        let c = clamp((rd(F_Q, k) / qs - P.rh_crit) / (1.0 - P.rh_crit), 0.0, 1.0);
+        var c = 0.0;
+        if k >= first { c = clamp((rd(F_Q, k) / qs - P.rh_crit) / (1.0 - P.rh_crit), 0.0, 1.0); }
         cw(2u, k, c * c);
     }
     let mm = cg(C_RAIN) * DAY_S;

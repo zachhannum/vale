@@ -102,11 +102,14 @@ pub struct Physics {
     pub w_ref: f64,
     /// The optical depth that a cloud adds: one value for each group of
     /// adjacent cloudy layers, split by mass (`radiation::cloud_depths`).
-    /// Placeholder from tier 1 (`cloud_tau`); step 9 tunes it to CERES.
+    /// 3.5: a flux optical depth of a cloud of 16 g/m² or more of liquid water
+    /// (`1.66 κ LWP`, κ about 0.13 m²/g, Stephens 1978), tuned to the
+    /// longwave cloud effect of CERES EBAF (+28 W/m²).
     pub tau_cloud: f64,
     /// The reflection of clear air at the ground (tier 1 `clear_reflectance`)
     /// and of the clouds per unit of cover (tier 1: `(0.264 − 0.107) / 0.6`),
-    /// in each band. Step 9 tunes them.
+    /// in each band. 0.28 gives the shortwave cloud effect of CERES EBAF
+    /// (−47 W/m²) at the cover of the model.
     pub r_clear: [f64; BANDS],
     pub r_cloud: [f64; BANDS],
     /// The absorption of clear air at the Earth column, per `sqrt(W / W_ref)`,
@@ -170,9 +173,9 @@ impl Physics {
             pressure_exponent: 2.0,
             k_h2o: 0.25,
             w_ref: 2.7,
-            tau_cloud: 0.59,
+            tau_cloud: 3.5,
             r_clear: [0.107, 0.107],
-            r_cloud: [0.262, 0.262],
+            r_cloud: [0.28, 0.28],
             a_clear: [0.065, 0.065],
             a_cloud: [0.05, 0.05],
             rh_sbm: 0.7,
