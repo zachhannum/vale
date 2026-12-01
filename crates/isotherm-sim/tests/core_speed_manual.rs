@@ -50,25 +50,48 @@ fn time_step(n: usize, l: usize, threads: usize, steps: usize) -> f64 {
         core.step(dt);
         hs.apply(&mut core, dt);
     }
-    let t = Instant::now();
-    for _ in 0..steps {
-        core.step(dt);
-        hs.apply(&mut core, dt);
+    core.phase_time = Default::default();
+    // The least of five batches, so that other work on the machine counts
+    // less.
+    let mut per = f64::INFINITY;
+    for _ in 0..5 {
+        let t = Instant::now();
+        for _ in 0..steps {
+            core.step(dt);
+            hs.apply(&mut core, dt);
+        }
+        per = per.min(t.elapsed().as_secs_f64() / steps as f64);
     }
-    t.elapsed().as_secs_f64() / steps as f64
+    if std::env::var("SPEED_PHASES").is_ok() {
+        let total: f64 = core.phase_time.iter().sum();
+        for (name, x) in isotherm_sim::dycore::step::PHASES
+            .iter()
+            .zip(core.phase_time)
+        {
+            println!("  {name}: {:.1}%", 100.0 * x / total);
+        }
+    }
+    per
 }
 
 #[test]
 #[ignore = "manual"]
 fn manual_time_per_step_and_per_year() {
+    // `SPEED_N`, `SPEED_L`, and `SPEED_THREADS` hold comma lists.
+    let list = |name: &str, default: &[usize]| -> Vec<usize> {
+        match std::env::var(name) {
+            Ok(v) => v.split(',').filter_map(|x| x.trim().parse().ok()).collect(),
+            Err(_) => default.to_vec(),
+        }
+    };
     println!("n\tL\tthreads\tms per step\tsteps per year\ts per year");
-    for n in [16, 32, 64] {
-        for l in [12, 16, 20] {
-            for threads in [1, 4, 8] {
+    for n in list("SPEED_N", &[16, 32, 64]) {
+        for l in list("SPEED_L", &[12, 16, 20]) {
+            for threads in list("SPEED_THREADS", &[1, 4, 8]) {
                 let steps = match n {
-                    16 => 60,
-                    32 => 30,
-                    _ => 10,
+                    16 => 20,
+                    32 => 10,
+                    _ => 4,
                 };
                 let s = time_step(n, l, threads, steps);
                 let per_year = YEAR / step_length(n);

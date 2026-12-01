@@ -9,6 +9,8 @@
 //! transport of the humidity with the mass fluxes of the step; the
 //! hyperdiffusion, the sponge, and the frictional heating.
 
+use std::time::Instant;
+
 use crate::dycore::Mesh;
 use crate::dycore::cases::coriolis;
 use crate::dycore::horizontal::{
@@ -149,7 +151,43 @@ pub struct Core {
     dx_ratio: f64,
     /// The most GMRES iterations of a mode in the last step.
     pub iterations: usize,
+    /// The seconds of each phase of the steps so far, see [`PHASES`].
+    pub phase_time: [f64; PHASES.len()],
 }
+
+/// The clock of the phases of one step.
+struct Lap {
+    t0: Instant,
+    time: [f64; PHASES.len()],
+}
+
+impl Lap {
+    fn new() -> Lap {
+        Lap {
+            t0: Instant::now(),
+            time: [0.0; PHASES.len()],
+        }
+    }
+
+    fn mark(&mut self, phase: usize) {
+        let now = Instant::now();
+        self.time[phase] += (now - self.t0).as_secs_f64();
+        self.t0 = now;
+    }
+}
+
+/// The phases that [`Core::phase_time`] counts.
+pub const PHASES: [&str; 9] = [
+    "tendency",
+    "slow terms",
+    "predictor",
+    "solves",
+    "update",
+    "tracer horizontal",
+    "tracer vertical",
+    "damping",
+    "history",
+];
 
 fn zeros(n: usize) -> Vec<f64> {
     vec![0.0; n]
@@ -246,6 +284,7 @@ impl Core {
             nu4,
             dx_ratio: mean / min,
             iterations: 0,
+            phase_time: [0.0; PHASES.len()],
         }
     }
 
@@ -471,15 +510,23 @@ impl Core {
             self.hist.steps = 0;
             self.hist.dt = dt;
         }
+        let mut lap = Lap::new();
         self.tendency();
+        lap.mark(0);
         self.slow(dt);
-        self.implicit_step(dt);
-        self.transport(dt);
+        lap.mark(1);
+        self.implicit_step(dt, &mut lap);
+        self.transport(dt, &mut lap);
         self.dissipate(dt);
+        lap.mark(7);
         self.hist.lin_u.copy_from_slice(&self.sc.lin_u);
         self.hist.lin_t.copy_from_slice(&self.sc.lin_t);
         self.hist.un.copy_from_slice(&self.sc.un_n);
         self.hist.steps += 1;
+        lap.mark(8);
+        for (t, x) in self.phase_time.iter_mut().zip(lap.time) {
+            *t += x;
+        }
     }
 
     /// The linear part of the tendencies of the new state and the slow
@@ -554,7 +601,7 @@ impl Core {
 
     /// The predictor, the Helmholtz solves, and the new wind, temperature,
     /// and surface pressure.
-    fn implicit_step(&mut self, dt: f64) {
+    fn implicit_step(&mut self, dt: f64, lap: &mut Lap) {
         let Core {
             grid,
             mesh,
@@ -630,6 +677,7 @@ impl Core {
         for i in 0..n {
             sc.psstar[i] = s.ps[i] - dt * sc.divc[i];
         }
+        lap.mark(2);
         let (psstar, tstar) = (&sc.psstar, &sc.tstar);
         for_levels(th, l, [(&mut sc.gstar, n)], |k, [g]| {
             for i in 0..n {
@@ -697,6 +745,7 @@ impl Core {
             });
         }
         self.iterations = worst;
+        lap.mark(3);
         // The new fields.
         let modes = &hist.modes;
         for_levels(th, l, [(&mut sc.gnew, n)], |k, [g]| {
@@ -754,10 +803,11 @@ impl Core {
         for i in 0..n {
             s.ps[i] -= dt * sc.divc[i];
         }
+        lap.mark(4);
     }
 
     /// The transport of `q` with the mass fluxes of the step.
-    fn transport(&mut self, dt: f64) {
+    fn transport(&mut self, dt: f64, lap: &mut Lap) {
         let Core {
             grid,
             mesh,
@@ -780,6 +830,7 @@ impl Core {
                 tr.step_rk3(grid, mesh, a, &feff[k * ne..(k + 1) * ne], m, q, dt);
             },
         );
+        lap.mark(5);
         for_levels(th, l, [(&mut sc.divf, n)], |k, [d]| {
             divergence(mesh, a, &feff[k * ne..(k + 1) * ne], d);
         });
@@ -837,6 +888,7 @@ impl Core {
                 }
             }
         });
+        lap.mark(6);
     }
 
     /// The `∇⁴` damping of the wind and the temperature, the sponge, and the
