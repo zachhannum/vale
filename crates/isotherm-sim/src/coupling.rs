@@ -593,6 +593,23 @@ impl Downscale {
         &self.block
     }
 
+    /// The mean height of each core cell, in m.
+    pub fn core_height(&self) -> &[f64] {
+        &self.core_height
+    }
+
+    /// The area of each core cell as the sum of the areas of its model cells.
+    pub fn block_area(&self) -> &[f64] {
+        &self.block_area
+    }
+
+    /// The tables of the spline: the width of the table of cells of a face,
+    /// the cells of all faces with the margin, and the first cell and the
+    /// four weights of each column or row of model cells.
+    pub fn spline_tables(&self) -> (usize, &[u32], &[(i32, [f32; 4])]) {
+        (self.table.width(), self.table.cells(), self.table.axes())
+    }
+
     pub fn heap_bytes(&self) -> u64 {
         self.table.heap_bytes()
             + (self.block.capacity() * 4
