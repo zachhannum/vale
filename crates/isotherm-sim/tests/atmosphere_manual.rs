@@ -400,6 +400,29 @@ fn pearson(x: &[f64], y: &[f64]) -> f64 {
     sxy / (sxx * syy).sqrt()
 }
 
+/// The APE with clouds for 60 days. A cloud deck through the troposphere
+/// once cooled its top layer by 4 to 8 K/day, which made a cold layer near
+/// 180 hPa and jets that grew past 100 m/s.
+#[test]
+#[ignore = "manual"]
+fn manual_the_ape_with_clouds_keeps_its_upper_air_and_its_jets() {
+    let mut e = ape(THREADS, |_| {});
+    e.atm.rest_columns(&e.setup, &e.surface, 30.0);
+    let (mut wind, mut t_min): (f64, f64) = (0.0, f64::INFINITY);
+    e.run(60, |e, day| {
+        if day >= 30 {
+            wind = wind.max(e.atm.core.max_wind());
+            t_min = e.atm.core.s.t.iter().fold(t_min, |m, &t| m.min(t));
+        }
+    });
+    eprintln!("days 30-60: wind {wind:.1} m/s, coldest air {t_min:.1} K");
+    let mut c = Checks::new();
+    c.truth("healthy", e.atm.is_healthy(), String::new());
+    c.range("highest wind of days 30-60, m/s", wind, 10.0, 75.0);
+    c.range("coldest air of days 30-60, K", t_min, 196.0, 250.0);
+    c.finish();
+}
+
 #[test]
 #[ignore = "manual"]
 fn manual_the_hadley_edge_moves_poleward_as_the_rotation_slows() {
