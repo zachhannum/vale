@@ -262,3 +262,25 @@ pub fn galewsky(mesh: &Mesh, perturbed: bool) -> Case {
         axis: [0.0, 0.0, 1.0],
     }
 }
+
+/// The mass-flux-free normal wind of the solid-body rotation of test 1 at
+/// the angle `alpha`, per unit length, from the stream function
+/// `ψ = −a u0 (w · x)` at the two vertices of each edge. Its divergence is
+/// zero to rounding.
+pub fn solid_body_normal_wind(mesh: &Mesh, alpha: f64) -> Vec<f64> {
+    let w = tilted_axis(alpha);
+    let u0 = 2.0 * PI * RADIUS / (12.0 * 86400.0);
+    let psi = |p: Vector| -RADIUS * u0 * dot(p, w);
+    (0..mesh.edges)
+        .map(|e| {
+            let [v1, v2] = mesh.edge_verts[e];
+            let (p1, p2) = (mesh.vert_pos[v1 as usize], mesh.vert_pos[v2 as usize]);
+            let along = dot(
+                mesh.edge_s[e],
+                [p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]],
+            );
+            let d = (psi(p2) - psi(p1)) * along.signum();
+            -d / (mesh.edge_len[e] * RADIUS)
+        })
+        .collect()
+}

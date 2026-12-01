@@ -8,5 +8,6 @@ pub mod cases;
 pub mod horizontal;
 pub mod mesh;
 pub mod shallow;
+pub mod tracer;
 
 pub use mesh::Mesh;

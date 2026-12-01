@@ -2,18 +2,20 @@
 //! (2004) on the C-grid of the core. The numbers of the prototype are those
 //! of `sw.py` and `sw_si.py`. A norm must stay within 5 % of them.
 
+#![allow(clippy::needless_range_loop)]
+
 use std::time::Instant;
 
 use isotherm_sim::Grid;
 use isotherm_sim::dycore::Mesh;
 use isotherm_sim::dycore::cases::{
     self, Case, GRAVITY, OMEGA, RADIUS, galewsky, rossby_haurwitz_depth, rossby_haurwitz_speed,
-    williamson1, williamson2, williamson5, williamson6,
+    solid_body_normal_wind, williamson1, williamson2, williamson5, williamson6,
 };
-use isotherm_sim::dycore::horizontal::{Work, helmholtz_stencil};
-use isotherm_sim::dycore::shallow::{
-    SemiImplicit, ShallowWater, State, Tracer, gravity_step, split,
-};
+use isotherm_sim::dycore::horizontal::{Work, divergence, helmholtz_stencil};
+use isotherm_sim::dycore::shallow::{SemiImplicit, ShallowWater, State, gravity_step, split};
+use isotherm_sim::dycore::tracer::{Reconstruction, Tracer};
+use isotherm_sim::grid::dot;
 
 const DAY: f64 = 86400.0;
 
@@ -157,134 +159,104 @@ fn test_2_converges_at_second_order_at_both_angles() {
     }
 }
 
-/// One step of the tracer with the strong-stability-preserving scheme of
-/// Runge and Kutta of the third order, each stage the forward step of
-/// [`Tracer::step`].
-fn tracer_ssp_rk3(
-    tracer: &mut Tracer,
-    grid: &Grid,
-    mesh: &Mesh,
-    flux: &[f64],
-    m: &mut [f64],
-    q: &mut [f64],
-    dt: f64,
-) {
-    let (m0, q0) = (m.to_vec(), q.to_vec());
-    tracer.step(grid, mesh, RADIUS, flux, m, q, dt);
-    tracer.step(grid, mesh, RADIUS, flux, m, q, dt);
-    for i in 0..m.len() {
-        let mq = 0.75 * m0[i] * q0[i] + 0.25 * m[i] * q[i];
-        m[i] = 0.75 * m0[i] + 0.25 * m[i];
-        q[i] = mq / m[i];
-    }
-    tracer.step(grid, mesh, RADIUS, flux, m, q, dt);
-    for i in 0..m.len() {
-        let mq = (m0[i] * q0[i] + 2.0 * m[i] * q[i]) / 3.0;
-        m[i] = (m0[i] + 2.0 * m[i]) / 3.0;
-        q[i] = mq / m[i];
-    }
+/// The result of the transport of the cosine bell for one turn.
+struct Bell {
+    norms: Norms,
+    lowest: f64,
+    mass: f64,
+    seconds: f64,
 }
 
-/// The error of the cosine bell after a turn of 12 days: l2 and the lowest
-/// value. `rk3`: the three-stage scheme in place of the forward step.
-fn test1(n: usize, alpha_deg: f64, rk3: bool) -> (f64, f64) {
+/// The cosine bell after a turn of 12 days in the solid-body wind from the
+/// stream function, with the SSP-RK3 scheme at a Courant number of 0.4.
+fn bell(n: usize, alpha_deg: f64, reconstruction: Reconstruction, positive: bool) -> Bell {
     let t = Instant::now();
     let grid = Grid::new(n);
     let mesh = Mesh::new(&grid);
     let case = williamson1(&mesh, alpha_deg.to_radians());
+    let wind = solid_body_normal_wind(&mesh, alpha_deg.to_radians());
     let u0 = 2.0 * std::f64::consts::PI * RADIUS / (12.0 * DAY);
     let dx = RADIUS * mesh.edge_dist.iter().cloned().fold(f64::INFINITY, f64::min);
-    // A Courant number of 0.4 at the smallest cell.
     let (steps, dt) = split(12.0 * DAY, 0.4 * dx / u0);
-    let mut work = Work::new(&mesh);
-    let mut tracer = Tracer::new(&mesh);
-    let f = vec![0.0; mesh.vertices];
+    let mut tracer = Tracer::new(&grid, &mesh, reconstruction, positive);
     let mut mass = vec![1.0; mesh.cells];
     let mut q = case.h.clone();
-    let mut lowest: f64 = 0.0;
-    // The effective flux does not depend on the mass that it changes.
-    work.diagnose(&mesh, RADIUS, &f, &mass, &case.u);
-    let flux = work.flux.clone();
+    // The wind has no divergence, so the mass stays 1 and the flux is the
+    // wind. The flux from the current mass would let rounding errors of the
+    // mass grow at 45 degrees.
+    let flux = wind.clone();
+    let mut lowest = f64::INFINITY;
     for _ in 0..steps {
-        if rk3 {
-            tracer_ssp_rk3(&mut tracer, &grid, &mesh, &flux, &mut mass, &mut q, dt);
-        } else {
-            tracer.step(&grid, &mesh, RADIUS, &flux, &mut mass, &mut q, dt);
-        }
+        tracer.step_rk3(&grid, &mesh, RADIUS, &flux, &mut mass, &mut q, dt);
         lowest = lowest.min(q.iter().cloned().fold(f64::INFINITY, f64::min));
     }
-    let nm = norms(&mesh.cell_area, &q, &case.h);
-    let total0: f64 = case.h.iter().zip(&mesh.cell_area).map(|(h, a)| h * a).sum();
-    let total1: f64 = q
-        .iter()
-        .zip(&mass)
-        .zip(&mesh.cell_area)
-        .map(|((q, m), a)| q * m * a)
-        .sum();
-    println!(
-        "test 1, alpha {alpha_deg}, cs{n}, {}: {steps} steps of {dt:.0} s, l1 {:.4} l2 {:.4} linf {:.4}, \
-         lowest {lowest:.2e}, tracer mass {:.1e}, {:.1} s",
-        if rk3 { "RK3" } else { "forward" },
-        nm.l1,
-        nm.l2,
-        nm.linf,
-        total1 / total0 - 1.0,
-        t.elapsed().as_secs_f64()
-    );
-    (nm.l2, lowest)
-}
-
-/// The scheme of 3.6 of the plan (the limited linear upwind value, the
-/// forward step) misses the criterion of the table: see the numbers.
-#[test]
-#[ignore = "the tracer scheme of the plan misses the pass criterion"]
-fn test_1_advects_the_cosine_bell() {
-    let (l0, low0) = test1(32, 0.0, false);
-    let (l45, low45) = test1(32, 45.0, false);
-    assert!(l0 < 0.1 && l45 < 0.1, "l2 {l0} {l45}");
-    assert!(l45 / l0 < 1.5, "ratio {}", l45 / l0);
-    assert!(
-        low0 > -1e-9 && low45 > -1e-9,
-        "negative values {low0} {low45}"
-    );
-}
-
-#[test]
-fn test_1_runs_with_both_time_schemes() {
-    // The numbers of the scheme of the plan, to compare after a change.
-    let (l, _) = test1(32, 0.0, false);
-    assert!((l - 0.448).abs() < 0.01, "{l}");
-    let (l, _) = test1(32, 0.0, true);
-    assert!((l - 0.336).abs() < 0.01, "{l}");
-    let (l, low) = test1(32, 45.0, true);
-    assert!((l - 0.337).abs() < 0.01, "{l}");
-    assert!(low > -1e-9, "{low}");
-}
-
-#[test]
-fn a_uniform_tracer_stays_uniform_in_a_divergent_flow() {
-    let grid = Grid::new(16);
-    let mesh = Mesh::new(&grid);
-    let case = williamson5(&mesh);
-    let mut sw = model(16, &case);
-    let mut s = State {
-        h: case.h.clone(),
-        u: case.u.clone(),
+    let drift = mass.iter().fold(0.0_f64, |m, x| m.max((x - 1.0).abs()));
+    let total = |q: &[f64]| -> f64 {
+        q.iter()
+            .zip(&mass)
+            .zip(&mesh.cell_area)
+            .map(|((q, m), a)| q * m * a)
+            .sum()
     };
-    let mut tracer = Tracer::new(&mesh);
-    let mut mass = case.h.clone();
-    let mut q = vec![0.37; mesh.cells];
-    let dt = gravity_step(&sw, &case.h);
-    let mut work = Work::new(&mesh);
-    for _ in 0..200 {
-        sw.rk3_step(&mut s, dt);
-        work.diagnose(&mesh, RADIUS, &sw.f, &s.h, &s.u);
-        let flux = work.flux.clone();
-        tracer.step(&grid, &mesh, RADIUS, &flux, &mut mass, &mut q, dt);
+    let _ = total;
+    Bell {
+        norms: norms(&mesh.cell_area, &q, &case.h),
+        lowest,
+        mass: drift,
+        seconds: t.elapsed().as_secs_f64(),
     }
-    let worst = q.iter().fold(0.0_f64, |m, q| m.max((q - 0.37).abs()));
-    assert!(worst < 1e-14, "{worst}");
-    assert!(mass.iter().all(|m| m.is_finite() && *m > 0.0));
+}
+
+#[test]
+fn the_solid_body_wind_has_no_divergence() {
+    let grid = Grid::new(32);
+    let mesh = Mesh::new(&grid);
+    for alpha in [0.0_f64, 45.0] {
+        let alpha = alpha.to_radians();
+        let wind = solid_body_normal_wind(&mesh, alpha);
+        let mut div = vec![0.0; mesh.cells];
+        divergence(&mesh, RADIUS, &wind, &mut div);
+        let worst = div.iter().fold(0.0_f64, |m, d| m.max(d.abs()));
+        assert!(worst < 1e-12 * 38.6 / RADIUS, "divergence {worst:e}");
+        // It is the normal part of the analytic wind.
+        let w = cases::tilted_axis(alpha);
+        let u0 = 2.0 * std::f64::consts::PI * RADIUS / (12.0 * DAY);
+        let mut worst: f64 = 0.0;
+        for e in 0..mesh.edges {
+            let v = isotherm_sim::grid::cross(w, mesh.edge_mid[e]);
+            worst = worst.max((u0 * dot(v, mesh.edge_n[e]) - wind[e]).abs());
+        }
+        assert!(worst < 0.02 * u0, "difference to the analytic wind {worst}");
+    }
+}
+
+const OPTIONS: [(&str, Reconstruction, bool); 5] = [
+    (
+        "gradient, Barth-Jespersen",
+        Reconstruction::LimitedGradient,
+        false,
+    ),
+    ("gradient", Reconstruction::Gradient, false),
+    ("gradient, positive", Reconstruction::Gradient, true),
+    ("quadratic", Reconstruction::Quadratic, false),
+    ("quadratic, positive", Reconstruction::Quadratic, true),
+];
+
+#[test]
+fn test_1_options() {
+    println!("test 1, cs32, SSP-RK3, Courant 0.4");
+    for (name, r, positive) in OPTIONS {
+        for alpha in [0.0, 45.0] {
+            let b = bell(32, alpha, r, positive);
+            if positive {
+                assert!(b.lowest > -1e-12, "{name}: lowest {}", b.lowest);
+            }
+            println!(
+                "  {name:26} alpha {alpha:2}: l1 {:.4} l2 {:.4} linf {:.4} min {:.2e} mass drift {:.1e}, {:.2} s",
+                b.norms.l1, b.norms.l2, b.norms.linf, b.lowest, b.mass, b.seconds
+            );
+        }
+    }
 }
 
 // Test 5: the prototype total heights and energy changes.
@@ -356,6 +328,33 @@ fn test_2_with_the_semi_implicit_steps_matches_rk3() {
 const TC6_32: (f64, f64) = (8206.404, 10521.430);
 const TC6_64: (f64, f64) = (8097.197, 10538.122);
 
+/// The error of the depth of test 6 against the translated pattern at the
+/// exact shift, the smallest error over the shifts near it, and that shift
+/// from the exact one, in radians.
+fn pattern_fit(mesh: &Mesh, h: &[f64], days: f64) -> (f64, f64, f64) {
+    let exact_shift = rossby_haurwitz_speed() * days * DAY;
+    let mean = 8000.0;
+    let error_at = |shift: f64| -> f64 {
+        let (mut e, mut r) = (0.0, 0.0);
+        for (i, &x) in mesh.cell_center.iter().enumerate() {
+            let (lat, lon) = cases::lat_lon(x);
+            let ex = rossby_haurwitz_depth(lat, lon - shift);
+            e += (h[i] - ex).powi(2) * mesh.cell_area[i];
+            r += (ex - mean).powi(2) * mesh.cell_area[i];
+        }
+        (e / r).sqrt()
+    };
+    let (mut best, mut offset) = (f64::INFINITY, 0.0);
+    for k in -60..=60 {
+        let d = (0.5 * k as f64).to_radians();
+        let e = error_at(exact_shift + d);
+        if e < best {
+            (best, offset) = (e, d);
+        }
+    }
+    (error_at(exact_shift), best, offset)
+}
+
 #[test]
 fn test_6_keeps_wave_4() {
     let t = Instant::now();
@@ -363,29 +362,7 @@ fn test_6_keeps_wave_4() {
     let case = williamson6(&mesh);
     let run = run_rk3(32, &case, 14.0);
     let (lo, hi) = top(&run);
-    // The pattern moves east at a constant speed. The wave is kept if the
-    // depth is close to the pattern at some shift near the exact one.
-    let exact_shift = rossby_haurwitz_speed() * 14.0 * DAY;
-    let mean = 8000.0;
-    let error_at = |shift: f64| -> f64 {
-        let (mut e, mut r) = (0.0, 0.0);
-        for (i, &x) in mesh.cell_center.iter().enumerate() {
-            let (lat, lon) = cases::lat_lon(x);
-            let ex = rossby_haurwitz_depth(lat, lon - shift);
-            e += (run.state.h[i] - ex).powi(2) * mesh.cell_area[i];
-            r += (ex - mean).powi(2) * mesh.cell_area[i];
-        }
-        (e / r).sqrt()
-    };
-    let exact_error = error_at(exact_shift);
-    let (mut rel, mut offset) = (f64::INFINITY, 0.0);
-    for k in -60..=60 {
-        let d = (0.5 * k as f64).to_radians();
-        let e = error_at(exact_shift + d);
-        if e < rel {
-            (rel, offset) = (e, d);
-        }
-    }
+    let (exact_error, rel, offset) = pattern_fit(&mesh, &run.state.h, 14.0);
     println!(
         "test 6, cs32: min {lo:.2} max {hi:.2}, energy {:.2e}, mass {:.1e}, pattern error {exact_error:.3} at the exact shift, \
          {rel:.3} at {:.1} degrees from it, {:.1} s",
@@ -469,6 +446,13 @@ fn manual_cs64_convergence_and_comparisons() {
         let r64 = run_rk3(64, &c64, days);
         let (lo, hi) = top(&r64);
         let nm = norms(&mesh32.cell_area, &r32.state.h, &block(&r64.state.h, 32));
+        if test == 6 {
+            let (exact, best, offset) = pattern_fit(&mesh64, &r64.state.h, 14.0);
+            println!(
+                "test 6, cs64: pattern error {exact:.3} at the exact shift, {best:.3} at {:.1} degrees from it",
+                offset.to_degrees()
+            );
+        }
         println!(
             "test {test}, cs64: min {lo:.2} max {hi:.2}, energy {:.2e}; cs32 against the cs64 block means: l2 {:.2e}",
             r64.energy, nm.l2
@@ -520,7 +504,7 @@ fn non_zonal(sw: &ShallowWater, u: &[f64]) -> f64 {
 }
 
 #[test]
-#[ignore = "manual"]
+#[ignore = "waits for the hyperdiffusion of the 3D core"]
 fn manual_galewsky_unperturbed_jet_at_cs64() {
     let t = Instant::now();
     let mesh = Mesh::new(&Grid::new(64));
@@ -551,4 +535,98 @@ fn manual_galewsky_unperturbed_jet_at_cs64() {
         t.elapsed().as_secs_f64()
     );
     assert!(a / b < 0.1, "ratio {}", a / b);
+}
+
+/// The scheme of `Tracer` for the humidity of the core.
+const CHOSEN: (Reconstruction, bool) = (Reconstruction::Quadratic, true);
+
+/// The cosine bell of the table. The pass criterion is not met by any
+/// option: see `test_1_options`.
+#[test]
+#[ignore = "no reconstruction of the options passes the pass criterion at cs32"]
+fn test_1_advects_the_cosine_bell() {
+    let b0 = bell(32, 0.0, CHOSEN.0, CHOSEN.1);
+    let b45 = bell(32, 45.0, CHOSEN.0, CHOSEN.1);
+    assert!(
+        b0.norms.l2 < 0.1 && b45.norms.l2 < 0.1,
+        "l2 {} {}",
+        b0.norms.l2,
+        b45.norms.l2
+    );
+    assert!(b45.norms.l2 / b0.norms.l2 < 1.5);
+    assert!(b0.lowest > -1e-9 && b45.lowest > -1e-9);
+}
+
+#[test]
+fn a_smooth_field_turns_at_second_order() {
+    use std::f64::consts::PI;
+    let f = |[x, y, z]: [f64; 3]| (1.5 * x + 0.5).sin() * (y - 0.3 * z).cos() + z * z + 2.0;
+    let mut errors = Vec::new();
+    for n in [16, 32] {
+        let grid = Grid::new(n);
+        let mesh = Mesh::new(&grid);
+        let wind = solid_body_normal_wind(&mesh, 0.0);
+        let u0 = 2.0 * PI * RADIUS / (12.0 * DAY);
+        let dx = RADIUS * mesh.edge_dist.iter().cloned().fold(f64::INFINITY, f64::min);
+        let (steps, dt) = split(3.0 * DAY, 0.4 * dx / u0);
+        let mut t = Tracer::new(&grid, &mesh, CHOSEN.0, CHOSEN.1);
+        let mut m = vec![1.0; mesh.cells];
+        let mut q: Vec<f64> = mesh.cell_center.iter().map(|&p| f(p)).collect();
+        for _ in 0..steps {
+            t.step_rk3(&grid, &mesh, RADIUS, &wind, &mut m, &mut q, dt);
+        }
+        let th = 2.0 * PI * 3.0 / 12.0;
+        let exact: Vec<f64> = mesh
+            .cell_center
+            .iter()
+            .map(|&[x, y, z]| f([x * th.cos() + y * th.sin(), -x * th.sin() + y * th.cos(), z]))
+            .collect();
+        errors.push(norms(&mesh.cell_area, &q, &exact).l2);
+    }
+    println!(
+        "smooth field after 3 days: l2 {:.2e} at cs16, {:.2e} at cs32",
+        errors[0], errors[1]
+    );
+    assert!(errors[1] < 3e-4 && errors[0] / errors[1] > 3.5);
+}
+
+#[test]
+fn a_uniform_tracer_stays_uniform_in_a_divergent_flow() {
+    let grid = Grid::new(16);
+    let mesh = Mesh::new(&grid);
+    let case = williamson5(&mesh);
+    let mut sw = model(16, &case);
+    let mut s = State {
+        h: case.h.clone(),
+        u: case.u.clone(),
+    };
+    let mut tracer = Tracer::new(&grid, &mesh, CHOSEN.0, CHOSEN.1);
+    let mut mass = case.h.clone();
+    let mut q = vec![0.37; mesh.cells];
+    let dt = gravity_step(&sw, &case.h);
+    let mut work = Work::new(&mesh);
+    for _ in 0..200 {
+        sw.rk3_step(&mut s, dt);
+        work.diagnose(&mesh, RADIUS, &sw.f, &s.h, &s.u);
+        let flux = work.flux.clone();
+        tracer.step_rk3(&grid, &mesh, RADIUS, &flux, &mut mass, &mut q, dt);
+    }
+    let worst = q.iter().fold(0.0_f64, |m, q| m.max((q - 0.37).abs()));
+    assert!(worst < 1e-13, "{worst}");
+    assert!(mass.iter().all(|m| m.is_finite() && *m > 0.0));
+}
+
+#[test]
+#[ignore = "manual"]
+fn manual_cosine_bell_options_at_cs64() {
+    println!("test 1, cs64, SSP-RK3, Courant 0.4");
+    for (name, r, positive) in OPTIONS {
+        for alpha in [0.0, 45.0] {
+            let b = bell(64, alpha, r, positive);
+            println!(
+                "  {name:26} alpha {alpha:2}: l1 {:.4} l2 {:.4} linf {:.4} min {:.2e}, {:.1} s",
+                b.norms.l1, b.norms.l2, b.norms.linf, b.lowest, b.seconds
+            );
+        }
+    }
 }

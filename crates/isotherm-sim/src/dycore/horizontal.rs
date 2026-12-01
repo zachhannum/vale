@@ -5,7 +5,7 @@
 
 use crate::dycore::Mesh;
 use crate::grid::{Grid, Vector, add, cross, dot, scale};
-use crate::ops::{self, STENCIL_WIDTH, Stencil};
+use crate::ops::{STENCIL_WIDTH, Stencil};
 
 /// The vector of each cell from the covariant winds of its edges.
 pub fn covariant_to_cells(mesh: &Mesh, u: &[f64], out: &mut [Vector]) {
@@ -161,44 +161,6 @@ impl Work {
         normal_to_cells(mesh, &self.flux, &mut self.flux_cell);
         for (k, v) in self.kinetic.iter_mut().zip(&self.v) {
             *k = 0.5 * dot(*v, *v);
-        }
-    }
-}
-
-/// The transport of a tracer by a mass flux: the upwind value at each edge
-/// from a linear reconstruction with the Barth–Jespersen limiter.
-pub struct Transport {
-    gradient: Vec<Vector>,
-    limiter: Vec<f64>,
-}
-
-impl Transport {
-    pub fn new(cells: usize) -> Transport {
-        Transport {
-            gradient: vec![[0.0; 3]; cells],
-            limiter: vec![1.0; cells],
-        }
-    }
-
-    /// The value of `q` at the midpoint of each edge, from the cell that the
-    /// flux leaves.
-    pub fn edge_values(
-        &mut self,
-        grid: &Grid,
-        mesh: &Mesh,
-        q: &[f64],
-        flux: &[f64],
-        out: &mut [f64],
-    ) {
-        ops::gradient(grid, q, &mut self.gradient);
-        for (i, phi) in self.limiter.iter_mut().enumerate() {
-            *phi = ops::barth_jespersen(grid, q, &self.gradient, i);
-        }
-        for (e, out) in out.iter_mut().enumerate() {
-            let side = usize::from(flux[e] < 0.0);
-            let c = mesh.edge_cells[e][side] as usize;
-            let offset = grid.edges(c)[mesh.edge_slots[e][side] as usize].mid_offset;
-            *out = q[c] + self.limiter[c] * dot(self.gradient[c], offset);
         }
     }
 }

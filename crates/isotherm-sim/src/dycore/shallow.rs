@@ -7,7 +7,7 @@
 
 use crate::dycore::Mesh;
 use crate::dycore::horizontal::{
-    self, Transport, Work, covariant_to_cells, divergence, gradient, helmholtz_stencil, normal_wind,
+    self, Work, covariant_to_cells, divergence, gradient, helmholtz_stencil, normal_wind,
 };
 use crate::grid::{Grid, Vector, dot};
 use crate::solver::Solver;
@@ -297,56 +297,6 @@ impl SemiImplicit {
         divergence(&sw.mesh, sw.a, &flux, &mut rhs);
         for (h, (hs, d)) in s.h.iter_mut().zip(hs.iter().zip(&rhs)) {
             *h = hs - beta * d;
-        }
-    }
-}
-
-/// The advection of a tracer by the mass flux of a level, with the mass
-/// that the flux changes, so that a uniform tracer stays uniform:
-/// `δp^{n+1} = δp − Δt ∇·F`, `(δp q)^{n+1} = δp q − Δt ∇·(F q_e)`.
-pub struct Tracer {
-    transport: Transport,
-    qe: Vec<f64>,
-    flux: Vec<f64>,
-    div: Vec<f64>,
-}
-
-impl Tracer {
-    pub fn new(mesh: &Mesh) -> Tracer {
-        Tracer {
-            transport: Transport::new(mesh.cells),
-            qe: vec![0.0; mesh.edges],
-            flux: vec![0.0; mesh.edges],
-            div: vec![0.0; mesh.cells],
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    /// One forward step of the mass `mass` and the mixing ratio `q` by the
-    /// flux `flux` per unit length.
-    pub fn step(
-        &mut self,
-        grid: &Grid,
-        mesh: &Mesh,
-        a: f64,
-        flux: &[f64],
-        mass: &mut [f64],
-        q: &mut [f64],
-        dt: f64,
-    ) {
-        self.transport
-            .edge_values(grid, mesh, q, flux, &mut self.qe);
-        for ((f, x), q) in self.flux.iter_mut().zip(flux).zip(&self.qe) {
-            *f = x * q;
-        }
-        divergence(mesh, a, &self.flux, &mut self.div);
-        for (q, (m, d)) in q.iter_mut().zip(mass.iter().zip(&self.div)) {
-            *q = m * *q - dt * d;
-        }
-        divergence(mesh, a, flux, &mut self.div);
-        for ((m, q), d) in mass.iter_mut().zip(q.iter_mut()).zip(&self.div) {
-            *m -= dt * d;
-            *q /= *m;
         }
     }
 }
