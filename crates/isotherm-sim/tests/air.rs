@@ -819,9 +819,8 @@ mod mode {
             assert!((p - pressure[i]).abs() < 1e-9, "{i}");
             let (east, north) = isotherm_sim::circulation::east_north(grid.center(i));
             let u = dot(air.wind()[i], east) - 0.8 * bands.value(i, &zonal.u2) - dot(wind[i], east);
-            let v = dot(air.wind()[i], north)
-                - 0.8 * bands.value(i, &zonal.v_surface)
-                - dot(wind[i], north);
+            let v =
+                dot(air.wind()[i], north) - bands.value(i, &zonal.v_surface) - dot(wind[i], north);
             assert!(u.abs() < 1e-9 && v.abs() < 1e-9, "{i}");
         }
         assert_eq!(BANDS, 90);

@@ -26,7 +26,10 @@ const SPIN_UP_DAYS: f64 = 60.0;
 /// Whether the precipitation of the step before heats the damped mode. It
 /// does not.
 pub const PRECIP_HEATING: bool = false;
-/// The share of the wind of the lower layer that the wind at 10 m has.
+/// The share of the east wind of the lower layer that the wind at 10 m has.
+/// The wind slows toward the ground in the surface layer, and the 10 m wind
+/// over the sea is about 0.7 to 0.8 of the wind above the boundary layer
+/// (Stull 1988).
 pub const SURFACE_FACTOR: f64 = 0.8;
 /// The time scale of the damping of the interface of the damped mode on the
 /// Earth, in s.
@@ -614,11 +617,12 @@ impl Air {
                 }
             };
             let (east, north) = east_north(c);
+            // The north wind of the zonal model is already the wind at 10 m.
             let zonal_wind = add(
-                scale(east, self.bands.value(i, &zonal.u2)),
+                scale(east, SURFACE_FACTOR * self.bands.value(i, &zonal.u2)),
                 scale(north, self.bands.value(i, &zonal.v_surface)),
             );
-            self.wind[i] = add(scale(zonal_wind, SURFACE_FACTOR), wind_d);
+            self.wind[i] = add(zonal_wind, wind_d);
             self.pressure[i] = ps + self.bands.value(i, &zonal.slp_pa) + pressure_d;
         }
     }

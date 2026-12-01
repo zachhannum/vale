@@ -1309,7 +1309,9 @@ fn air_wind(@builtin(global_invocation_id) id: vec3<u32>) {
     let cb = cell_band[i];
     let k = u32(cb.x);
     let zonal = (1.0 - cb.y) * air_bands[k] + cb.y * air_bands[k + 1u];
-    let u = AU.surface * (zonal.x * east + zonal.y * north) + mode;
+    // The zonal wind of the lower layer takes the factor of the wind at
+    // 10 m. The north wind of the zonal model is already at 10 m.
+    let u = AU.surface * zonal.x * east + zonal.y * north + mode;
     pressure += zonal.z;
     wind_v[i] = vec4(u, 0.0);
     sums[2u * C.count + i] += pressure / 100.0;

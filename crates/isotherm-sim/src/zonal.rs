@@ -111,8 +111,8 @@ pub struct ZonalOutput {
     pub u2: [f64; BANDS],
     /// The north wind of the lower layer at the band centers, in m/s.
     pub v2: [f64; BANDS],
-    /// The north wind of the boundary layer, in m/s: the Eulerian mean flux
-    /// of the lower layer in the depth of the boundary layer.
+    /// The north wind at 10 m, in m/s: the Eulerian mean flux of the lower
+    /// layer in the depth of the boundary layer.
     pub v_surface: [f64; BANDS],
     /// The sea-level pressure less `p_s`, with an area mean of 0, in Pa.
     pub slp_pa: [f64; BANDS],
