@@ -1,0 +1,517 @@
+//! The column physics of the atmosphere on the GPU, in f32: radiation,
+//! convection, condensation, the dry adjustment, and the boundary layer with
+//! the three tiles. One thread takes one column of the core, and the stages
+//! share a scratch buffer where each column is contiguous. The kernels are in
+//! `shaders/physics.wgsl` and follow `isotherm_sim::atmos::column`.
+//!
+//! The kernels read the state of the columns (`set_columns`, or `gather` from
+//! a core) and write the tendencies of `T`, `q`, and the wind of the cells,
+//! with the outputs that the coupling needs.
+
+#![allow(clippy::needless_range_loop)]
+
+use std::collections::HashMap;
+
+use isotherm_sim::atmos::{BANDS, Cache, Physics, TILES, Tile};
+use isotherm_sim::dycore::vertical::Levels;
+
+use crate::core::MAX_LEVELS;
+use crate::device::Gpu;
+
+const SRC: &str = include_str!("shaders/physics.wgsl");
+
+/// The stages of one call, in order.
+pub const STAGES: [&str; 7] = [
+    "phys_prep",
+    "phys_rad",
+    "phys_conv",
+    "phys_condense",
+    "phys_dry",
+    "phys_bound",
+    "phys_finish",
+];
+
+/// The fields of the scratch of a column, each of `L + 1` values.
+pub mod field {
+    pub const T: usize = 0;
+    pub const Q: usize = 1;
+    /// 3 fields.
+    pub const W: usize = 2;
+    pub const P_HALF: usize = 5;
+    pub const P_FULL: usize = 6;
+    pub const PHI: usize = 7;
+    pub const PHI_HALF: usize = 8;
+    pub const TAU: usize = 9;
+    pub const UP: usize = 10;
+    pub const DOWN: usize = 11;
+    pub const COUNT: usize = 34;
+}
+
+/// The values of an output of a column (`ColumnOut`), by index.
+pub mod out {
+    pub const PRECIP_CONV: usize = 0;
+    pub const PRECIP_LS: usize = 1;
+    pub const OLR: usize = 2;
+    pub const LW_DOWN: usize = 3;
+    pub const SW_AIR: usize = 4;
+    /// 2 values.
+    pub const SW_DOWN: usize = 5;
+    /// 2 values.
+    pub const REFLECTANCE: usize = 7;
+    pub const SW_REFLECTED: usize = 9;
+    pub const COVER: usize = 10;
+    pub const LAPSE: usize = 11;
+    pub const T_A: usize = 12;
+    pub const Q_A: usize = 13;
+    /// 3 values.
+    pub const WIND_A: usize = 14;
+    pub const LW_MISMATCH: usize = 17;
+    pub const LW_MISMATCH_SINCE: usize = 18;
+    pub const CONV_TOP: usize = 19;
+    pub const CONV_BASE: usize = 20;
+    /// 3 tiles of 10: sensible, latent, evaporation, lw_net, conduction,
+    /// stress (3), exchange, delta_t.
+    pub const TILE: usize = 24;
+    pub const TILE_STRIDE: usize = 10;
+    /// 3 values.
+    pub const STRESS: usize = 54;
+    /// 3 values.
+    pub const ORO_STRESS: usize = 57;
+    pub const Z_A: usize = 60;
+    pub const HEIGHT: usize = 61;
+    pub const LW_CORRECTION: usize = 62;
+    pub const KE_HEATING: usize = 63;
+    pub const STRIDE: usize = 64;
+}
+
+const TILE_WORDS: usize = 12;
+const BINDINGS: [&str; 13] = [
+    "ps", "tt", "qq", "ww", "lv", "cin", "tiles", "cache", "scr", "outp", "tend_t", "tend_q",
+    "tend_w",
+];
+
+struct Kernel {
+    pipeline: wgpu::ComputePipeline,
+    group: wgpu::BindGroup,
+}
+
+/// The column physics of `n` columns on the GPU.
+pub struct GpuPhysics {
+    gpu: Gpu,
+    n: usize,
+    l: usize,
+    phys: Physics,
+    bufs: HashMap<&'static str, wgpu::Buffer>,
+    params: wgpu::Buffer,
+    kernels: HashMap<String, Kernel>,
+}
+
+fn bytes<T: bytemuck::Pod>(v: &[T]) -> &[u8] {
+    bytemuck::cast_slice(v)
+}
+
+fn f(x: f64) -> u32 {
+    (x as f32).to_bits()
+}
+
+impl GpuPhysics {
+    /// The physics of `n` columns with the levels `vert` and the constants
+    /// `phys`.
+    pub fn new(gpu: &Gpu, n: usize, vert: &Levels, phys: &Physics) -> Result<GpuPhysics, String> {
+        let l = vert.count();
+        if l > MAX_LEVELS || l < 3 {
+            return Err(format!(
+                "The column physics has 3 to {MAX_LEVELS} levels, not {l}"
+            ));
+        }
+        let stride = l + 1;
+        let size = |count: usize| (count * 4) as u64;
+        let mut bufs: HashMap<&'static str, wgpu::Buffer> = HashMap::new();
+        let sizes = [
+            ("ps", n),
+            ("tt", n * l),
+            ("qq", n * l),
+            ("ww", 4 * n * l),
+            ("lv", 4 * (l + 1)),
+            ("cin", 8 * n),
+            ("tiles", 3 * TILE_WORDS * n),
+            ("cache", n * (3 * stride + 16)),
+            ("scr", n * field::COUNT * stride),
+            ("outp", n * out::STRIDE),
+            ("tend_t", n * l),
+            ("tend_q", n * l),
+            ("tend_w", 4 * n * l),
+        ];
+        for (name, count) in sizes {
+            bufs.insert(name, gpu.zeros(name, size(count)));
+        }
+        let mut table = Vec::with_capacity(4 * (l + 1));
+        for k in 0..=l {
+            let (da, db) = if k < l {
+                (vert.a[k + 1] - vert.a[k], vert.b[k + 1] - vert.b[k])
+            } else {
+                (0.0, 0.0)
+            };
+            table.extend([f(vert.a[k]), f(vert.b[k]), f(da), f(db)]);
+        }
+        gpu.queue.write_buffer(&bufs["lv"], 0, bytes(&table));
+        let params = gpu.uniform("physics params", &[0u8; 192]);
+        let gray = phys.gray_profile;
+        let words: Vec<u32> = vec![
+            n as u32,
+            l as u32,
+            1,
+            stride as u32,
+            0,
+            f(phys.g),
+            f(phys.p0),
+            f(phys.lv),
+            f(phys.diffusivity),
+            f(phys.pressure_exponent),
+            f(phys.k_h2o),
+            f(phys.w_ref),
+            f(phys.tau_cloud),
+            f(phys.rh_sbm),
+            f(phys.tau_sbm),
+            f(phys.rh_crit),
+            f(phys.r_clear[0]),
+            f(phys.r_clear[1]),
+            f(phys.r_cloud[0]),
+            f(phys.r_cloud[1]),
+            f(phys.a_clear[0]),
+            f(phys.a_clear[1]),
+            f(phys.a_cloud[0]),
+            f(phys.a_cloud[1]),
+            f(phys.conv_cloud[0]),
+            f(phys.conv_cloud[1]),
+            f(phys.conv_cloud_max),
+            u32::from(phys.clouds),
+            f(phys.stratus[0]),
+            f(phys.stratus[1]),
+            f(phys.stratus_top),
+            f(phys.stratus_layer),
+            f(phys.kappa_vk),
+            f(phys.ri_c),
+            f(phys.f_b),
+            f(phys.gust),
+            f(phys.tofd[0]),
+            f(phys.tofd[1]),
+            f(phys.tofd[2]),
+            f(phys.tofd[3]),
+            f(gray.unwrap_or(0.0)),
+            u32::from(gray.is_some()),
+            0,
+            0,
+        ];
+        gpu.queue.write_buffer(&params, 0, bytes(&words));
+
+        let module = naga::front::wgsl::parse_str(SRC)
+            .map_err(|e| format!("The physics shader does not parse: {}", e.emit_to_string(SRC)))?;
+        let info = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .map_err(|e| {
+            format!(
+                "The physics shader is not valid: {}",
+                e.emit_to_string(SRC)
+            )
+        })?;
+        let shader = gpu
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("isotherm physics"),
+                source: wgpu::ShaderSource::Wgsl(SRC.into()),
+            });
+        let mut kernels = HashMap::new();
+        for (idx, ep) in module.entry_points.iter().enumerate() {
+            let pipeline = gpu
+                .device
+                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(&ep.name),
+                    layout: None,
+                    module: &shader,
+                    entry_point: Some(&ep.name),
+                    compilation_options: Default::default(),
+                    cache: None,
+                });
+            let fi = info.get_entry_point(idx);
+            let mut entries = Vec::new();
+            for (handle, var) in module.global_variables.iter() {
+                let Some(b) = &var.binding else { continue };
+                if fi[handle].is_empty() {
+                    continue;
+                }
+                let name = var.name.clone().unwrap_or_default();
+                let resource = if name == "P" {
+                    params.as_entire_binding()
+                } else {
+                    let at = BINDINGS
+                        .iter()
+                        .position(|n| *n == name)
+                        .ok_or("An unknown binding")?;
+                    debug_assert_eq!(b.binding as usize, at + 1);
+                    bufs[BINDINGS[at]].as_entire_binding()
+                };
+                entries.push(wgpu::BindGroupEntry {
+                    binding: b.binding,
+                    resource,
+                });
+            }
+            let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(&ep.name),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &entries,
+            });
+            kernels.insert(ep.name.clone(), Kernel { pipeline, group });
+        }
+        Ok(GpuPhysics {
+            gpu: gpu.clone(),
+            n,
+            l,
+            phys: phys.clone(),
+            bufs,
+            params,
+            kernels,
+        })
+    }
+
+    /// The constants of the physics.
+    pub fn constants(&self) -> &Physics {
+        &self.phys
+    }
+
+    pub fn columns(&self) -> usize {
+        self.n
+    }
+
+    pub fn levels(&self) -> usize {
+        self.l
+    }
+
+    /// A buffer of the physics, by the name of its binding.
+    pub fn buffer(&self, name: &str) -> &wgpu::Buffer {
+        &self.bufs[name]
+    }
+
+    /// Sets the length of the step, and whether the radiation is computed.
+    /// (It is computed in any case where the cache is not valid.)
+    pub fn set_step(&self, dt: f64, refresh: bool) {
+        self.gpu
+            .queue
+            .write_buffer(&self.params, 16, bytes(&[f(dt)]));
+        self.gpu
+            .queue
+            .write_buffer(&self.params, 8, bytes(&[u32::from(refresh)]));
+    }
+
+    /// The surface pressure of each column, and the temperature, the
+    /// humidity, and the wind (3 components) of each level, at `[i * L + k]`.
+    pub fn set_columns(&self, ps: &[f64], t: &[f64], q: &[f64], w: &[[f64; 3]]) {
+        let v32 = |v: &[f64]| v.iter().map(|&x| x as f32).collect::<Vec<f32>>();
+        let queue = &self.gpu.queue;
+        queue.write_buffer(&self.bufs["ps"], 0, bytes(&v32(ps)));
+        queue.write_buffer(&self.bufs["tt"], 0, bytes(&v32(t)));
+        queue.write_buffer(&self.bufs["qq"], 0, bytes(&v32(q)));
+        let wind: Vec<f32> = w
+            .iter()
+            .flat_map(|v| [v[0] as f32, v[1] as f32, v[2] as f32, 0.0])
+            .collect();
+        queue.write_buffer(&self.bufs["ww"], 0, bytes(&wind));
+    }
+
+    /// The geopotential of the ground, the amplitude of the terrain spectrum,
+    /// the dry optical depth, and the insolation of each column.
+    pub fn set_inputs(
+        &self,
+        phi_s: &[f64],
+        oro_a1: &[f64],
+        dry_tau: &[f64],
+        insolation: &[[f64; BANDS]],
+    ) {
+        let mut v = Vec::with_capacity(8 * self.n);
+        for i in 0..self.n {
+            v.extend([
+                f(phi_s[i]),
+                f(oro_a1[i]),
+                f(dry_tau[i]),
+                0,
+                f(insolation[i][0]),
+                f(insolation[i][1]),
+                0,
+                0,
+            ]);
+        }
+        self.gpu.queue.write_buffer(&self.bufs["cin"], 0, bytes(&v));
+    }
+
+    /// The tiles of each column.
+    pub fn set_tiles(&self, tiles: &[[Tile; TILES]]) {
+        let mut v = Vec::with_capacity(self.n * 3 * TILE_WORDS);
+        for col in tiles {
+            for t in col {
+                v.extend([
+                    f(t.share),
+                    f(t.t_s),
+                    f(t.wetness),
+                    f(t.z0),
+                    f(t.albedo[0]),
+                    f(t.albedo[1]),
+                    f(t.capacity),
+                    f(t.conductance),
+                    f(t.t_deep),
+                    0,
+                    0,
+                    0,
+                ]);
+            }
+        }
+        self.gpu
+            .queue
+            .write_buffer(&self.bufs["tiles"], 0, bytes(&v));
+    }
+
+    /// The temperatures of the surface of the tiles, `[i * 3 + tile]`.
+    pub fn read_tile_temperatures(&self) -> Vec<f64> {
+        let raw = self
+            .gpu
+            .read_f32(&self.bufs["tiles"], self.n * 3 * TILE_WORDS);
+        (0..self.n * 3)
+            .map(|j| f64::from(raw[j * TILE_WORDS + 1]))
+            .collect()
+    }
+
+    /// The cache of each column, as the CPU keeps it.
+    pub fn set_cache(&self, caches: &[Cache]) {
+        let (l, stride) = (self.l, self.l + 1);
+        let width = 3 * stride + 16;
+        let mut v = vec![0.0f32; self.n * width];
+        for (i, c) in caches.iter().enumerate() {
+            let col = &mut v[i * width..(i + 1) * width];
+            for k in 0..l {
+                col[k] = c.lw_heating[k] as f32;
+                col[stride + k] = c.sw_heating[k] as f32;
+                col[2 * stride + k] = c.cloud[k] as f32;
+            }
+            let s = &mut col[3 * stride..];
+            s[0] = f32::from(u8::from(c.valid));
+            s[1] = c.cover as f32;
+            s[2] = c.olr as f32;
+            s[3] = c.lw_down as f32;
+            s[4] = c.lw_up as f32;
+            s[5] = c.sw_air as f32;
+            s[6] = c.sw_down[0] as f32;
+            s[7] = c.sw_down[1] as f32;
+            s[8] = c.reflectance[0] as f32;
+            s[9] = c.reflectance[1] as f32;
+            s[10] = c.conv_rain as f32;
+            s[11] = c.conv_base as f32;
+            s[12] = c.conv_top.map_or(-1.0, |t| t as f32);
+            s[13] = c.lw_mismatch_j as f32;
+        }
+        self.gpu
+            .queue
+            .write_buffer(&self.bufs["cache"], 0, bytes(&v));
+    }
+
+    /// The cache of each column: `[i * (3 (L + 1) + 16) + ...]`, with the
+    /// heating of the longwave, of the shortwave, and the clouds, then the
+    /// scalars.
+    pub fn read_cache(&self) -> Vec<f32> {
+        self.gpu
+            .read_f32(&self.bufs["cache"], self.n * (3 * (self.l + 1) + 16))
+    }
+
+    /// The outputs of each column, `[i * out::STRIDE + ...]`.
+    pub fn read_out(&self) -> Vec<f32> {
+        self.gpu.read_f32(&self.bufs["outp"], self.n * out::STRIDE)
+    }
+
+    /// The scratch field `fld` of each column, `[i * (L + 1) + k]`.
+    pub fn read_scratch(&self, fld: usize) -> Vec<f32> {
+        let stride = self.l + 1;
+        let all = self
+            .gpu
+            .read_f32(&self.bufs["scr"], self.n * field::COUNT * stride);
+        let mut v = Vec::with_capacity(self.n * stride);
+        for i in 0..self.n {
+            let at = (i * field::COUNT + fld) * stride;
+            v.extend_from_slice(&all[at..at + stride]);
+        }
+        v
+    }
+
+    /// Writes the state of the columns in the scratch (the temperature, the
+    /// humidity, and the wind), at `[i * L + k]`: the stages can then start
+    /// from the state of another implementation.
+    pub fn write_scratch_state(&self, t: &[f64], q: &[f64], w: &[[f64; 3]]) {
+        let (l, stride) = (self.l, self.l + 1);
+        for (fld, get) in [
+            (field::T, 0usize),
+            (field::Q, 1),
+            (field::W, 2),
+            (field::W + 1, 3),
+            (field::W + 2, 4),
+        ] {
+            for i in 0..self.n {
+                let mut v = vec![0.0f32; stride];
+                for k in 0..l {
+                    let x = i * l + k;
+                    v[k] = match get {
+                        0 => t[x],
+                        1 => q[x],
+                        c => w[x][c - 2],
+                    } as f32;
+                }
+                let at = ((i * field::COUNT + fld) * stride * 4) as u64;
+                self.gpu.queue.write_buffer(&self.bufs["scr"], at, bytes(&v));
+            }
+        }
+    }
+
+    /// The tendencies of `T`, `q`, and the wind, at `[i * L + k]` (the wind
+    /// has 4 floats for each level).
+    pub fn read_tendencies(&self) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+        let nl = self.n * self.l;
+        (
+            self.gpu.read_f32(&self.bufs["tend_t"], nl),
+            self.gpu.read_f32(&self.bufs["tend_q"], nl),
+            self.gpu.read_f32(&self.bufs["tend_w"], 4 * nl),
+        )
+    }
+
+    /// Runs the stages in one pass.
+    pub fn run(&self, stages: &[&str]) {
+        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            self.encode(&mut pass, stages);
+        }
+        self.gpu.queue.submit([enc.finish()]);
+    }
+
+    /// Encodes the stages in a pass.
+    pub fn encode(&self, pass: &mut wgpu::ComputePass<'_>, stages: &[&str]) {
+        let groups = (self.n as u32).div_ceil(64);
+        for s in stages {
+            let k = &self.kernels[*s];
+            pass.set_pipeline(&k.pipeline);
+            pass.set_bind_group(0, &k.group, &[]);
+            pass.dispatch_workgroups(groups, 1, 1);
+        }
+    }
+
+    /// The physics of one core step of `dt`, with the radiation computed if
+    /// `refresh`.
+    pub fn step(&self, dt: f64, refresh: bool) {
+        self.set_step(dt, refresh);
+        self.run(&STAGES);
+    }
+
+    /// Waits for the GPU to finish what was submitted.
+    pub fn wait(&self) {
+        let _ = self.gpu.read(&[(&self.bufs["ps"], 4)]);
+    }
+}
+

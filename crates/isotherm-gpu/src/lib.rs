@@ -3,6 +3,7 @@
 pub mod core;
 mod device;
 pub mod model;
+pub mod physics;
 mod ops;
 pub mod solve;
 
