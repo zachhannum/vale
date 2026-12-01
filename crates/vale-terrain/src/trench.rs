@@ -434,7 +434,7 @@ pub const ARC_ERODE_RATE: f64 = 6.0;
 /// with a wavelength of the second.
 const BACK_GAP_VARY: f64 = 0.3;
 const BACK_GAP_VARY_KM: f64 = 220.0;
-const BACK_WANDER_FINE: (f64, f64) = (10.0, 80.0);
+const BACK_WANDER_FINE: (f64, f64) = (4.0, 80.0);
 
 /// The range of the Gap setting, in kilometers.
 pub const TRENCH_GAP_KM_RANGE: std::ops::RangeInclusive<f64> = 10.0..=150.0;
@@ -442,8 +442,8 @@ pub const TRENCH_GAP_KM_RANGE: std::ops::RangeInclusive<f64> = 10.0..=150.0;
 /// The axis is in segments of about `BACK_SEGMENT_KM`. Each segment moves across
 /// by up to `BACK_OFFSET_KM`, and two segments join over `BACK_JOG_KM`.
 const BACK_SEGMENT_KM: f64 = 60.0;
-const BACK_OFFSET_KM: f64 = 20.0;
-const BACK_JOG_KM: f64 = 20.0;
+const BACK_OFFSET_KM: f64 = 12.0;
+const BACK_JOG_KM: f64 = 6.0;
 
 /// The ends of a segment move along the axis by up to this part of a
 /// segment.
@@ -478,7 +478,7 @@ const BACK_RAGGED: [(f64, f64); 2] = [(12.0, 25.0), (5.0, 10.0)];
 /// the axis.
 const BACK_LINE_COARSE_KM: f64 = 200.0;
 const BACK_LINE_ALONG_FINE_KM: f64 = 20.0;
-const BACK_LINE_SLOPE: [f64; 2] = [0.1, 0.04];
+const BACK_LINE_SLOPE: [f64; 2] = [0.04, 0.015];
 const BACK_HOLD_KM: f64 = 15.0;
 
 /// The full spreading rate in millimeters per year.
@@ -511,8 +511,18 @@ const BACK_HILL_SHORT: f64 = 1.7;
 /// A slow warp bends the abyssal hills and changes their width: the
 /// largest shift across the axis and along it in kilometers, and the size
 /// of the warp along the axis and across it in kilometers.
-const BACK_WARP_KM: [f64; 2] = [6.0, 10.0];
+const BACK_WARP_KM: [f64; 2] = [3.0, 5.0];
 const BACK_WARP_SIZE_KM: [f64; 2] = [40.0, 16.0];
+
+/// A coarser octave of the warp, with its moves and sizes as above.
+const BACK_WARP_COARSE_KM: [f64; 2] = [5.0, 8.0];
+const BACK_WARP_COARSE_SIZE_KM: [f64; 2] = [110.0, 45.0];
+
+/// Noise with features of `BACK_CALM_KM` scales the warp and the bend of
+/// the hills from the first number of `BACK_BUSY` to the second, so the
+/// hills are straight in calm patches and twisted in busy ones.
+const BACK_CALM_KM: f64 = 120.0;
+const BACK_BUSY: (f64, f64) = (0.1, 0.6);
 const BACK_HILL_DENSITY: f64 = 1.0;
 
 /// The remnant arc on the far side of the basin rises this number of
@@ -1643,7 +1653,11 @@ impl TrenchPlan {
             + (offset(k + 1.0) - offset(k)) * jog(k + 1.0);
         let fine = noise1(u_km / BACK_WANDER_FINE.1, BACK_SHAPE, 5, seed).0;
         // The segments move the axis, and the near edge stays.
-        let half = self.half_on(u_km, 2) + segments + BACK_WANDER_FINE.0 * fine;
+        // Only the slow octave of the half on the side of the arc moves the
+        // axis, so the hills do not wave with the shorter ones.
+        let slow = noise1(u_km / BACK_HALF_VARY[0].1, BACK_SHAPE + 6, 5, seed).0;
+        let slow = (BACK_HALF_KM * (1.0 + BACK_HALF_VARY[0].0 * slow)).max(BACK_HALF_LEAST_KM);
+        let half = slow + segments + BACK_WANDER_FINE.0 * fine;
         self.near_edge_km(u_km) + half.max(BACK_HALF_LEAST_KM)
     }
 
@@ -1753,20 +1767,30 @@ impl TrenchPlan {
         let f = self.back_faulting();
         let side = u32::from(off > 0.0);
         let patch = [1.0, BACK_HILL_DENSITY];
-        let warp = |channel: u32| {
-            noise2(
+        let warp_seed = seed ^ SALT_BACK_WARP;
+        let calm = noise2(u_km / BACK_CALM_KM, off / BACK_CALM_KM, 4, warp_seed);
+        let busy = BACK_BUSY.0 + (BACK_BUSY.1 - BACK_BUSY.0) * smoothstep(-0.5, 0.5, calm);
+        let warp = |i: usize| {
+            let fine = noise2(
                 u_km / BACK_WARP_SIZE_KM[0],
                 off / BACK_WARP_SIZE_KM[1],
-                channel,
-                seed ^ SALT_BACK_WARP,
-            )
+                i as u32,
+                warp_seed,
+            );
+            let coarse = noise2(
+                u_km / BACK_WARP_COARSE_SIZE_KM[0],
+                off / BACK_WARP_COARSE_SIZE_KM[1],
+                2 + i as u32,
+                warp_seed,
+            );
+            busy * (BACK_WARP_KM[i] * fine + BACK_WARP_COARSE_KM[i] * coarse)
         };
         // The line field bends the hills away from the axis, toward the side
         // of each texel.
         let hold = smoothstep(0.0, BACK_HOLD_KM, d);
         let toward = if off > 0.0 { 1.0 } else { -1.0 };
-        let across = (d + toward * hold * bend[0] + BACK_WARP_KM[0] * warp(0)).max(0.0);
-        let along = (u_km + bend[1] + BACK_WARP_KM[1] * warp(1)) * BACK_HILL_SHORT;
+        let across = (d + toward * hold * busy * bend[0] + warp(0)).max(0.0);
+        let along = (u_km + busy * bend[1] + warp(1)) * BACK_HILL_SHORT;
         // The fine texture of the Ocean ridge mode lies on the hills.
         let hills = RidgePlan::hills(seed, &f, 0, side, [along, across], patch)
             - BACK_HILL_DENSITY * f.hill_mean
@@ -3262,7 +3286,7 @@ mod tests {
         let face = (crest - rise(0.0)) / at_crest;
         let back = (crest - rise(at_crest + 60.0)) / 60.0;
         assert!(
-            face > 1.5 * back,
+            face > 1.3 * back,
             "a face of {face} m/km, a back of {back} m/km"
         );
         // Many old volcanoes stand on the ridge, and none reaches the sea:

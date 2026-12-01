@@ -3218,11 +3218,11 @@ const TRENCH_MASSIF_PAST_KM = 90.0;
 const TRENCH_CRUST_M = 750.0;
 const TRENCH_BACK_STEPS = 3.0;
 const SALT_TRENCH_MASSIF = 0x6d617373u;
-const TRENCH_BACK_WANDER_FINE_KM = 10.0;
+const TRENCH_BACK_WANDER_FINE_KM = 4.0;
 const TRENCH_BACK_WANDER_FINE_LENGTH_KM = 80.0;
 const TRENCH_BACK_SEGMENT_KM = 60.0;
-const TRENCH_BACK_OFFSET_KM = 20.0;
-const TRENCH_BACK_JOG_KM = 20.0;
+const TRENCH_BACK_OFFSET_KM = 12.0;
+const TRENCH_BACK_JOG_KM = 6.0;
 const TRENCH_BACK_SEGMENT_JITTER = 0.35;
 const TRENCH_BACK_HALF_KM = 85.0;
 const TRENCH_BACK_HALF_VARY = vec3<f32>(0.45, 0.2, 0.1);
@@ -3234,7 +3234,7 @@ const TRENCH_BACK_RAGGED_SIZE_KM = vec2<f32>(25.0, 10.0);
 const TRENCH_CAP_RELAX_M = 4000.0;
 const TRENCH_BACK_LINE_COARSE_KM = 200.0;
 const TRENCH_BACK_LINE_ALONG_FINE_KM = 20.0;
-const TRENCH_BACK_LINE_SLOPE = vec2<f32>(0.1, 0.04);
+const TRENCH_BACK_LINE_SLOPE = vec2<f32>(0.04, 0.015);
 const TRENCH_BACK_HOLD_KM = 15.0;
 const TRENCH_BACK_SHAPE = 20u;
 const SALT_TRENCH_BACK_LINE = 0x626b6c66u;
@@ -3248,7 +3248,11 @@ const TRENCH_BACK_VALLEY_VARY_KM = 60.0;
 const TRENCH_BACK_HILL_FROM_KM = 4.0;
 const TRENCH_BACK_HILL_DENSITY = 1.0;
 const TRENCH_BACK_HILL_SHORT = 1.7;
-const TRENCH_BACK_WARP_KM = vec2<f32>(6.0, 10.0);
+const TRENCH_BACK_WARP_KM = vec2<f32>(3.0, 5.0);
+const TRENCH_BACK_WARP_COARSE_KM = vec2<f32>(5.0, 8.0);
+const TRENCH_BACK_WARP_COARSE_SIZE_KM = vec2<f32>(110.0, 45.0);
+const TRENCH_BACK_CALM_KM = 120.0;
+const TRENCH_BACK_BUSY = vec2<f32>(0.1, 0.6);
 const TRENCH_BACK_WARP_SIZE_KM = vec2<f32>(40.0, 16.0);
 const SALT_TRENCH_BACK_WARP = 0x62777270u;
 const SALT_TRENCH_ARC = 0x61726373u;
@@ -3913,7 +3917,13 @@ fn trench_back_axis(u_km: f32) -> f32 {
     let segments = before + (at - before) * trench_jog(k, u_km) + (after - at) * trench_jog(k + 1.0, u_km);
     let fine = noise1(u_km / TRENCH_BACK_WANDER_FINE_LENGTH_KM, TRENCH_BACK_SHAPE, 5u,
         ridge.seed ^ SALT_TRENCH_BACK).x;
-    let half = trench_half_on(u_km, 2u) + segments + TRENCH_BACK_WANDER_FINE_KM * fine;
+    // Only the slow octave of the half on the side of the arc moves the
+    // axis, as in `TrenchPlan::back_axis_km`.
+    let slow_n = noise1(u_km / TRENCH_BACK_HALF_VARY_KM.x, TRENCH_BACK_SHAPE + 6u, 5u,
+        ridge.seed ^ SALT_TRENCH_BACK).x;
+    let slow = max(TRENCH_BACK_HALF_KM * (1.0 + TRENCH_BACK_HALF_VARY.x * slow_n),
+        TRENCH_BACK_HALF_LEAST_KM);
+    let half = slow + segments + TRENCH_BACK_WANDER_FINE_KM * fine;
     return trench_near_edge(u_km) + max(half, TRENCH_BACK_HALF_LEAST_KM);
 }
 
@@ -4015,13 +4025,22 @@ fn trench_basin_floor(u_km: f32, off: f32, bend: vec2<f32>) -> f32 {
     let side = select(0u, 1u, off > 0.0);
     let area = vec2<f32>(1.0, TRENCH_BACK_HILL_DENSITY);
     let warp_at = vec2<f32>(u_km / TRENCH_BACK_WARP_SIZE_KM.x, off / TRENCH_BACK_WARP_SIZE_KM.y);
+    let coarse_at = vec2<f32>(u_km / TRENCH_BACK_WARP_COARSE_SIZE_KM.x,
+        off / TRENCH_BACK_WARP_COARSE_SIZE_KM.y);
     let warp_seed = seed ^ SALT_TRENCH_BACK_WARP;
+    let calm = trench_noise2(u_km / TRENCH_BACK_CALM_KM, off / TRENCH_BACK_CALM_KM, 4u, warp_seed);
+    let busy = TRENCH_BACK_BUSY.x + (TRENCH_BACK_BUSY.y - TRENCH_BACK_BUSY.x)
+        * smooth_between(-0.5, 0.5, calm);
+    let warp = busy * vec2<f32>(
+        TRENCH_BACK_WARP_KM.x * trench_noise2(warp_at.x, warp_at.y, 0u, warp_seed)
+            + TRENCH_BACK_WARP_COARSE_KM.x * trench_noise2(coarse_at.x, coarse_at.y, 2u, warp_seed),
+        TRENCH_BACK_WARP_KM.y * trench_noise2(warp_at.x, warp_at.y, 1u, warp_seed)
+            + TRENCH_BACK_WARP_COARSE_KM.y * trench_noise2(coarse_at.x, coarse_at.y, 3u, warp_seed),
+    );
     let hold = smooth_between(0.0, TRENCH_BACK_HOLD_KM, d);
     let toward = select(-1.0, 1.0, off > 0.0);
-    let across = max(d + toward * hold * bend.x
-        + TRENCH_BACK_WARP_KM.x * trench_noise2(warp_at.x, warp_at.y, 0u, warp_seed), 0.0);
-    let along = (u_km + bend.y + TRENCH_BACK_WARP_KM.y * trench_noise2(warp_at.x, warp_at.y, 1u, warp_seed))
-        * TRENCH_BACK_HILL_SHORT;
+    let across = max(d + toward * hold * busy * bend.x + warp.x, 0.0);
+    let along = (u_km + busy * bend.y + warp.y) * TRENCH_BACK_HILL_SHORT;
     let hills = ridge_hills(seed, 0, side, along, across, area)
         - TRENCH_BACK_HILL_DENSITY * ridge.hill_mean
         + ridge_texture(seed, 0, side, along, across, 1.0);

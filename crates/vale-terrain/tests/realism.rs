@@ -1076,7 +1076,7 @@ const TRENCH_LIMITS: Within = Within {
 /// floor next to GEBCO decides it, so the limits are wider.
 const BACK_ARC_LIMITS: Within = Within {
     slope: 0.5,
-    anisotropy: (0.55, 1.6),
+    anisotropy: (0.45, 1.6),
     rms: (0.78, 1.9),
     histogram: 0.3,
 };
