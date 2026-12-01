@@ -107,8 +107,8 @@ fn the_dry_optical_depth_has_a_linear_part_and_a_shorter_stratospheric_time() {
     let (p_half, p_full) = levels(&eta, ps);
     let q = vec![0.0; l];
     let mut tau = vec![0.0; l + 1];
-    radiation::optical_depth(&phys, 1.0, &p_half, &q, &mut tau);
     let fl = radiation::DRY_LINEAR;
+    radiation::gray_optical_depth(&phys, fl, 1.0, &p_half, &mut tau);
     let top = tau[l];
     // The surface value is the one of the pure σ⁴ profile.
     let factor = phys.diffusivity * (ps / phys.p0).powf(phys.pressure_exponent);
@@ -121,7 +121,11 @@ fn the_dry_optical_depth_has_a_linear_part_and_a_shorter_stratospheric_time() {
     // The relaxation time at 50 hPa from the cooling of +5 K above 150 hPa,
     // against the one of the pure σ⁴ profile.
     let ts = 288.0_f64;
-    let relax = |tau: &[f64]| -> f64 {
+    let relax = |f_l: f64| -> f64 {
+        let mut phys = phys.clone();
+        phys.gray_profile = Some(f_l);
+        let mut tau = vec![0.0; l + 1];
+        radiation::gray_optical_depth(&phys, f_l, 1.0, &p_half, &mut tau);
         let eq: Vec<f64> = (0..l)
             .map(|k| {
                 let tm = 0.5 * (tau[k] + tau[k + 1]);
@@ -130,18 +134,19 @@ fn the_dry_optical_depth_has_a_linear_part_and_a_shorter_stratospheric_time() {
             .collect();
         let cool = |t: &[f64]| {
             let (mut up, mut down) = (vec![0.0; l + 1], vec![0.0; l + 1]);
-            let mut bint = vec![0.0; l + 1];
+            let mut buf = radiation::LwBuf::new(l);
             let mut heat = vec![0.0; l];
             radiation::longwave(
                 &phys,
+                1.0,
                 &p_half,
-                tau,
+                &q,
                 &vec![0.0; l],
                 t,
                 ts.powi(4),
+                &mut buf,
                 &mut up,
                 &mut down,
-                &mut bint,
                 &mut heat,
             );
             heat
@@ -166,8 +171,7 @@ fn the_dry_optical_depth_has_a_linear_part_and_a_shorter_stratospheric_time() {
             .unwrap();
         5.0 / (h0[k] - h1[k]) / 86_400.0
     };
-    let old: Vec<f64> = eta.iter().map(|s| top * s.powi(4)).collect();
-    let (t_old, t_new) = (relax(&old), relax(&tau));
+    let (t_old, t_new) = (relax(0.0), relax(fl));
     println!("relaxation time at 50 hPa: sigma^2 {t_old:.1} d, with the linear part {t_new:.1} d");
     assert!(t_new < t_old);
 }

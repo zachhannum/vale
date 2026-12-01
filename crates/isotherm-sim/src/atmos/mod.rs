@@ -160,6 +160,8 @@ pub struct Physics {
     /// With it, `dry_tau` is the optical depth `τ_s` of the whole column
     /// (times the diffusivity factor) and the water vapor adds none.
     pub gray_profile: Option<f64>,
+    /// The CO2 of the air, in ppmv, for the longwave (`Atmosphere::co2_ppm`).
+    pub co2_ppm: f64,
 }
 
 impl Physics {
@@ -193,6 +195,7 @@ impl Physics {
             tofd: [12.0, 1.0, 0.005, 0.6],
             clouds: true,
             gray_profile: None,
+            co2_ppm: 280.0,
         }
     }
 }
@@ -205,8 +208,8 @@ pub struct Scratch {
     /// The geopotential at the levels, and at the half levels (`L + 1`).
     pub phi: Vec<f64>,
     pub phi_half: Vec<f64>,
-    /// The optical depth at the half levels (`L + 1`).
-    pub tau: Vec<f64>,
+    /// The work space of the longwave.
+    pub lw: radiation::LwBuf,
     /// The longwave fluxes at the half levels (`L + 1`).
     pub up: Vec<f64>,
     pub down: Vec<f64>,
@@ -231,7 +234,7 @@ impl Scratch {
             levels,
             phi: v(levels),
             phi_half: v(levels + 1),
-            tau: v(levels + 1),
+            lw: radiation::LwBuf::new(levels),
             up: v(levels + 1),
             down: v(levels + 1),
             t_ref: v(levels),

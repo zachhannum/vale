@@ -142,20 +142,14 @@ fn manual_zonal_clouds() {
             };
             let zero = vec![0.0; l];
             let sw_cre = absorbed(&cloud, cover, &mut h1) - absorbed(&zero, 0.0, &mut h2);
-            let mut tau = vec![0.0; l + 1];
-            radiation::optical_depth(phys, dry, &ph, &q, &mut tau);
             let t4: f64 = (0..TILES)
                 .map(|tl| b.share[i * TILES + tl] * b.ts[i * TILES + tl].powi(4))
                 .sum();
             let lwf = |cl: &[f64]| {
-                let (mut up, mut dn, mut bi, mut h) = (
-                    vec![0.0; l + 1],
-                    vec![0.0; l + 1],
-                    vec![0.0; l + 1],
-                    vec![0.0; l],
-                );
+                let (mut up, mut dn, mut h) = (vec![0.0; l + 1], vec![0.0; l + 1], vec![0.0; l]);
+                let mut buf = radiation::LwBuf::new(l);
                 radiation::longwave(
-                    phys, &ph, &tau, cl, &t, t4, &mut up, &mut dn, &mut bi, &mut h,
+                    phys, dry, &ph, &q, cl, &t, t4, &mut buf, &mut up, &mut dn, &mut h,
                 )
                 .olr
             };

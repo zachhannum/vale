@@ -648,6 +648,20 @@ The advection is an upwind step, in sub-steps that keep the Courant number at mo
 
 Sources: Ekman (1905), Sverdrup (1947), Stommel (1948), Large and Pond (1981), Vallis (2017).
 
+### Longwave of the air column
+
+The longwave of the air column is the Simple Spectral Model of Williams (2025): a two-stream solve with no scattering on 16 bands between 10 and 2500 cm⁻¹. In each band, the optical depth of a layer of the pressure `p` and the mass `δp / g` is
+
+```
+Δτ = D δp / g [ (p / p_ref)(κ_H2O q + κ_CO2 q_CO2) + κ_cnt q (p_v / p_v,ref) exp(0.02 (T_ref − T)) ]
+```
+
+`D = 1.5`, `T_ref = 260 K`, and `p_ref = 500 hPa`. `κ_H2O` is the rotation and vibration-rotation lines of water, `κ_cnt` is the continuum, and `κ_CO2` is the 15 µm band of CO2 (500 to 850 cm⁻¹). Each is an exponential in the wavenumber, with the constants of Table 1 of the paper, taken at the middle of the band. `q_CO2` is the CO2 in ppmv times 10⁻⁶ × 44 / 29. `p_v,ref` is the saturation vapor pressure at 260 K, 224 Pa; the paper does not state it. The source of a band is `π B_ν(T) Δν` at its middle. The part of `σT⁴` that the bands do not hold goes to the last band. The solve of a band is the one of the gray scheme, and the clouds add their gray optical depth to each band.
+
+The scheme has no ozone, methane, nitrous oxide, or minor bands of CO2. For the Earth column, it gives a clear-sky OLR of 269 W/m² and a downward flux of 293 W/m² at the ground (observed: about 265 and 314), a feedback of 2.5 W/m²/K at fixed relative humidity, and a change of −3.9 W/m² for 280 to 560 ppm of CO2. The lines scale linearly with the pressure. The validity for a pressure far from 1 bar and for a hot, thick air of CO2 is not tested.
+
+Sources: Williams (2025), Mlawer et al. (1997) for the temperature scaling of the continuum, Frierson et al. (2006) for the gray scheme of the aquaplanet.
+
 ### Clouds
 
 The cloud cover follows the relative humidity and the vertical motion, after Slingo (1987):
@@ -1029,6 +1043,8 @@ Manabe, S. (1969). Climate and the ocean circulation: I. The atmospheric circula
 
 Merlis, T. M., & Schneider, T. (2010). Atmospheric dynamics of Earth-like tidally locked aquaplanets. Journal of Advances in Modeling Earth Systems, 2(4), 13. https://doi.org/10.3894/james.2010.2.13
 
+Mlawer, E. J., Taubman, S. J., Brown, P. D., Iacono, M. J., & Clough, S. A. (1997). Radiative transfer for inhomogeneous atmospheres: RRTM, a validated correlated-k model for the longwave. Journal of Geophysical Research, 102(D14), 16663–16682. https://doi.org/10.1029/97JD00237
+
 Monsi, M., & Saeki, T. (1953). Über den Lichtfaktor in den Pflanzengesellschaften und seine Bedeutung für die Stoffproduktion. Japanese Journal of Botany, 14, 22–52.
 
 Murray, C. D., & Dermott, S. F. (1999). Solar System Dynamics. Cambridge University Press. https://doi.org/10.1017/cbo9781139174817
@@ -1108,6 +1124,8 @@ Vallis, G. K. (2017). Atmospheric and Oceanic Fluid Dynamics (2nd ed.). Cambridg
 van der Vorst, H. A. (1992). Bi-CGSTAB: A fast and smoothly converging variant of Bi-CG for the solution of nonsymmetric linear systems. SIAM Journal on Scientific and Statistical Computing, 13(2), 631–644. https://doi.org/10.1137/0913035
 
 Widger, W. K., & Woodall, M. P. (1976). Integration of the Planck blackbody radiation function. Bulletin of the American Meteorological Society, 57(10), 1217–1219. https://doi.org/10.1175/1520-0477(1976)057<1217:iotpbr>2.0.co;2
+
+Williams, A. I. L. (2025). Bridging clarity and accuracy: A simple spectral longwave radiation scheme for idealized climate modeling. arXiv:2508.09353. https://arxiv.org/abs/2508.09353
 
 Williams, D. M., & Kasting, J. F. (1997). Habitable planets with high obliquities. Icarus, 129(1), 254–267. https://doi.org/10.1006/icar.1997.5759
 

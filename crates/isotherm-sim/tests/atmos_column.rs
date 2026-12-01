@@ -127,39 +127,46 @@ fn solve_dense(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Vec<f64> {
     x
 }
 
+/// The longwave of a column: the result, the fluxes up and down at the half
+/// levels, and the heating.
+fn longwave_of(
+    phys: &Physics,
+    dry: f64,
+    p_half: &[f64],
+    q: &[f64],
+    cloud: &[f64],
+    t: &[f64],
+    surface_t4: f64,
+) -> (radiation::LongwaveOut, Vec<f64>, Vec<f64>, Vec<f64>) {
+    let l = t.len();
+    let (mut up, mut down, mut heat) = (vec![0.0; l + 1], vec![0.0; l + 1], vec![0.0; l]);
+    let mut buf = radiation::LwBuf::new(l);
+    let out = radiation::longwave(
+        phys, dry, p_half, q, cloud, t, surface_t4, &mut buf, &mut up, &mut down, &mut heat,
+    );
+    (out, up, down, heat)
+}
+
 #[test]
 fn gray_radiative_equilibrium_matches_the_two_stream_solution() {
     // With the surface at T_s, the equilibrium of the gray atmosphere is
     // T⁴ = T_s⁴ (1 + τ) / (2 + τ_s), from σT⁴ = (U + D)/2 and U − D = F.
-    let phys = Physics::earth();
+    // The profile is linear in `σ` (`f_l` = 1).
+    let mut phys = Physics::earth();
+    phys.gray_profile = Some(1.0);
     for (dry, ps) in [(1.0, 101_325.0), (3.0, 101_325.0), (1.0, 3.0e5)] {
         let l = 30;
         let eta: Vec<f64> = (0..=l).map(|k| k as f64 / l as f64).collect();
         let (p_half, _) = levels(&eta, ps);
         let q = vec![0.0; l];
         let cloud = vec![0.0; l];
-        let mut tau = vec![0.0; l + 1];
-        radiation::optical_depth(&phys, dry, &p_half, &q, &mut tau);
-        let tau_s = tau[l];
+        let tau_s = phys.diffusivity * (ps / phys.p0).powf(phys.pressure_exponent) * dry;
+        let tau: Vec<f64> = p_half.iter().map(|p| tau_s * p / ps).collect();
         let ts = 288.0_f64;
         let mut t = vec![250.0; l];
-        let (mut up, mut down) = (vec![0.0; l + 1], vec![0.0; l + 1]);
-        let mut bint = vec![0.0; l + 1];
         // The flux divergence in W/m² of each layer for the temperatures `t`.
-        let mut residual = |t: &[f64]| -> (Vec<f64>, f64) {
-            let mut heat = vec![0.0; l];
-            let out = radiation::longwave(
-                &phys,
-                &p_half,
-                &tau,
-                &cloud,
-                t,
-                ts.powi(4),
-                &mut up,
-                &mut down,
-                &mut bint,
-                &mut heat,
-            );
+        let residual = |t: &[f64]| -> (Vec<f64>, f64) {
+            let (out, _, _, heat) = longwave_of(&phys, dry, &p_half, &q, &cloud, t, ts.powi(4));
             let r = (0..l)
                 .map(|k| heat[k] * CP * (p_half[k + 1] - p_half[k]) / phys.g)
                 .collect();
@@ -200,46 +207,9 @@ fn gray_radiative_equilibrium_matches_the_two_stream_solution() {
 fn clear_olr(rh: f64, t_surface: f64) -> f64 {
     let phys = Physics::earth();
     let (p_half, _, t, q) = earth_column(rh, t_surface);
-    let mut tau = vec![0.0; 17];
-    radiation::optical_depth(&phys, 0.276, &p_half, &q, &mut tau);
-    let (mut up, mut down, mut bint) = (vec![0.0; 17], vec![0.0; 17], vec![0.0; 17]);
-    let mut heat = vec![0.0; 16];
-    radiation::longwave(
-        &phys,
-        &p_half,
-        &tau,
-        &[0.0; 16],
-        &t,
-        t_surface.powi(4),
-        &mut up,
-        &mut down,
-        &mut bint,
-        &mut heat,
-    )
-    .olr
-}
-
-#[test]
-fn the_optical_depth_follows_byrne_and_ogorman() {
-    // τ_s = a μ + b g W / p_s, and μ scales the part without water.
-    let phys = Physics::earth();
-    let (p_half, _) = levels(&ETA16, 101_325.0);
-    let q = vec![25.0 * phys.g / 101_325.0; 16];
-    let w = radiation::column_water(&q, &p_half, phys.g);
-    assert!((w - 25.0).abs() < 1e-9);
-    let mut tau = vec![0.0; 17];
-    radiation::optical_depth(&phys, 0.276, &p_half, &q, &mut tau);
-    let expect = 0.8678 + 379.8 * phys.g * w / 101_325.0;
-    assert!(
-        (tau[16] - expect).abs() < 1e-9 * expect,
-        "{} {expect}",
-        tau[16]
-    );
-    assert!(tau.windows(2).all(|w| w[1] >= w[0]));
-    assert_eq!(tau[0], 0.0);
-    let dry = vec![0.0; 16];
-    radiation::optical_depth(&phys, 0.552, &p_half, &dry, &mut tau);
-    assert!((tau[16] - 2.0 * 0.8678).abs() < 1e-12);
+    longwave_of(&phys, 0.0, &p_half, &q, &[0.0; 16], &t, t_surface.powi(4))
+        .0
+        .olr
 }
 
 /// The column of Manabe and Wetherald (1967) with 40 levels: a dry adiabat
@@ -285,92 +255,39 @@ fn manabe_column(t_surface: f64) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
     (p_half, t, q)
 }
 
-/// The clear-sky OLR of [`manabe_column`] with the optical depth of the
-/// scheme of Byrne and O'Gorman with the constant `b` given.
-fn manabe_olr_with(t_surface: f64, b: f64) -> f64 {
-    let phys = Physics::earth();
-    let (p_half, t, q) = manabe_column(t_surface);
-    let n = t.len();
-    let mut tau = vec![0.0; n + 1];
-    for k in 0..n {
-        let ds = (p_half[k + 1] - p_half[k]) / p_half[n];
-        tau[k + 1] = tau[k] + (radiation::BYRNE_A + b * q[k].max(0.0)) * ds;
-    }
-    let (mut up, mut down, mut bint) = (vec![0.0; n + 1], vec![0.0; n + 1], vec![0.0; n + 1]);
-    let mut heat = vec![0.0; n];
-    radiation::longwave(
-        &phys,
-        &p_half,
-        &tau,
-        &vec![0.0; n],
-        &t,
-        t_surface.powi(4),
-        &mut up,
-        &mut down,
-        &mut bint,
-        &mut heat,
-    )
-    .olr
-}
-
-/// The clear-sky OLR of [`manabe_column`] with the optical depth of the
-/// model.
+/// The clear-sky OLR of [`manabe_column`].
 fn manabe_olr(t_surface: f64) -> f64 {
     let phys = Physics::earth();
     let (p_half, t, q) = manabe_column(t_surface);
     let n = t.len();
-    let mut tau = vec![0.0; n + 1];
-    radiation::optical_depth(&phys, radiation::DRY_EARTH, &p_half, &q, &mut tau);
-    let (mut up, mut down, mut bint) = (vec![0.0; n + 1], vec![0.0; n + 1], vec![0.0; n + 1]);
-    let mut heat = vec![0.0; n];
-    radiation::longwave(
+    longwave_of(
         &phys,
+        0.0,
         &p_half,
-        &tau,
+        &q,
         &vec![0.0; n],
         &t,
         t_surface.powi(4),
-        &mut up,
-        &mut down,
-        &mut bint,
-        &mut heat,
     )
+    .0
     .olr
 }
 
 #[test]
-#[ignore = "manual: finds the constant b"]
-fn manual_bisect_the_optical_depth_constant() {
-    let (mut lo, mut hi) = (200.0, 4000.0);
-    for _ in 0..60 {
-        let mid = 0.5 * (lo + hi);
-        // A larger b gives a smaller OLR.
-        if manabe_olr_with(288.0, mid) > 265.0 {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    println!("b = {lo:.2}");
-    for b in [379.8, 1000.0, 1997.9] {
-        let sl = (manabe_olr_with(296.0, b) - manabe_olr_with(280.0, b)) / 16.0;
-        println!("b {b}: OLR {:.1} slope {sl:.2}", manabe_olr_with(288.0, b));
-    }
-}
-
-#[test]
-fn the_clear_sky_olr_of_the_manabe_column_is_265() {
+fn the_clear_sky_olr_of_the_manabe_column_is_near_281() {
+    // The column is drier than the one of `atmos_longwave.rs`. Manabe and
+    // Wetherald (1967) have 265 W/m² for it; the Simple Spectral Model has
+    // no O3, CH4, N2O and minor CO2 bands and gives 281.
     let olr = manabe_olr(288.0);
     println!("clear-sky OLR of the column at 288 K: {olr:.1} W/m2");
-    assert!((olr - 265.0).abs() < 1.0, "{olr}");
+    assert!((olr - 281.0).abs() < 2.0, "{olr}");
 }
 
 #[test]
-#[ignore = "b = 379.8 gives 3.2 W/m2/K; b = 1997.9 gives 2.0"]
-fn the_clear_sky_feedback_at_fixed_humidity_is_near_two() {
+fn the_clear_sky_feedback_of_the_manabe_column_at_fixed_humidity_is_near_three() {
     let slope = (manabe_olr(296.0) - manabe_olr(280.0)) / 16.0;
     println!("dOLR/dTs at fixed RH: {slope:.2} W/m2/K");
-    assert!((1.5..=2.5).contains(&slope), "{slope}");
+    assert!((2.5..=3.3).contains(&slope), "{slope}");
 }
 
 #[test]
@@ -381,7 +298,7 @@ fn a_moister_column_has_a_smaller_olr() {
     assert!(moist < dry);
 }
 
-/// A thin layer emits `2 Δτ σT⁴` of its own temperature, whatever the
+/// A thin layer emits `2 Δτ B` of its own temperature, whatever the
 /// temperature of the layers next to it, so a cold layer between warm ones
 /// warms toward the skin temperature. The column is the polar night of the
 /// coupled Earth where the stratosphere fell to 45 K.
@@ -398,44 +315,14 @@ fn a_cold_thin_layer_between_warm_ones_warms() {
         5.0e-4, 2.9e-4, 3.2e-4, 4.9e-4, 1.1e-3,
     ];
     let cloud = vec![0.0; 16];
-    let mut tau = vec![0.0; 17];
-    radiation::optical_depth(&phys, 0.276, &p_half, &q, &mut tau);
-    let (mut up, mut down, mut bint) = (vec![0.0; 17], vec![0.0; 17], vec![0.0; 17]);
-    let mut heat = vec![0.0; 16];
-    let mut solve = |t: &[f64], heat: &mut [f64]| {
-        radiation::longwave(
-            &phys,
-            &p_half,
-            &tau,
-            &cloud,
-            t,
-            250.0_f64.powi(4),
-            &mut up,
-            &mut down,
-            &mut bint,
-            heat,
-        );
-        (up.clone(), down.clone())
-    };
-    let (up0, down0) = solve(&t, &mut heat);
+    let solve = |t: &[f64]| longwave_of(&phys, 0.0, &p_half, &q, &cloud, t, 250.0_f64.powi(4));
+    let (_, _, _, heat) = solve(&t);
     assert!(heat[3] > 0.0, "{} K/day", heat[3] * 86_400.0);
-    // In the thin limit the heating is `Δτ (U + D − 2σT⁴)` of the layer.
-    for k in 3..6 {
-        let dtau = tau[k + 1] - tau[k];
-        let thin = dtau * (up0[k + 1] + down0[k] - 2.0 * SIGMA * t[k].powi(4)) * phys.g
-            / (CP * (p_half[k + 1] - p_half[k]));
-        assert!(
-            (heat[k] - thin).abs() < 0.05 * thin.abs() + 1e-9,
-            "level {k}: {} {thin}",
-            heat[k]
-        );
-    }
     // A warmer layer emits more: the radiation damps the temperature of
     // each layer.
     for k in 0..16 {
-        let mut warmer = heat.clone();
         t[k] += 1.0;
-        solve(&t, &mut warmer);
+        let warmer = solve(&t).3;
         t[k] -= 1.0;
         assert!(warmer[k] < heat[k], "level {k}");
     }
@@ -474,23 +361,8 @@ fn each_cloud_has_the_optical_depth_of_tier_1_whatever_its_depth() {
     // The top of a deck from 400 to 900 hPa cools about as much as clear
     // air; one cloud layer there, with all of `tau_cloud`, cools more.
     let (_, _, t, q) = earth_column(0.8, 295.0);
-    let mut depth = vec![0.0; 17];
-    radiation::optical_depth(&phys, 0.276, &p_half, &q, &mut depth);
     let heating = |cloud: &[f64]| {
-        let (mut up, mut down, mut b, mut h) =
-            (vec![0.0; 17], vec![0.0; 17], vec![0.0; 17], vec![0.0; 16]);
-        radiation::longwave(
-            &phys,
-            &p_half,
-            &depth,
-            cloud,
-            &t,
-            295.0_f64.powi(4),
-            &mut up,
-            &mut down,
-            &mut b,
-            &mut h,
-        );
+        let (_, _, _, h) = longwave_of(&phys, 0.0, &p_half, &q, cloud, &t, 295.0_f64.powi(4));
         h[8] * 86_400.0
     };
     let mut deck = [0.0; 16];
@@ -499,7 +371,7 @@ fn each_cloud_has_the_optical_depth_of_tier_1_whatever_its_depth() {
     one[8] = 1.0;
     let (clear, deck, one) = (heating(&[0.0; 16]), heating(&deck), heating(&one));
     assert!(
-        (deck - clear).abs() < 1.0 && one < deck - 0.5,
+        (deck - clear).abs() < 1.0 && one < deck - 0.15,
         "K/day: clear {clear:.2}, deck {deck:.2}, one layer {one:.2}"
     );
 }
@@ -1214,10 +1086,26 @@ fn the_radiation_clamps_negative_humidity() {
         radiation::column_water(&negative, &p_half, phys.g),
         radiation::column_water(&clamped, &p_half, phys.g)
     );
-    let (mut a, mut b) = (vec![0.0; 17], vec![0.0; 17]);
-    radiation::optical_depth(&phys, 0.3, &p_half, &negative, &mut a);
-    radiation::optical_depth(&phys, 0.3, &p_half, &clamped, &mut b);
-    assert_eq!(a, b);
+    let t = vec![250.0; 16];
+    let la = longwave_of(
+        &phys,
+        0.0,
+        &p_half,
+        &negative,
+        &[0.0; 16],
+        &t,
+        288.0_f64.powi(4),
+    );
+    let lb = longwave_of(
+        &phys,
+        0.0,
+        &p_half,
+        &clamped,
+        &[0.0; 16],
+        &t,
+        288.0_f64.powi(4),
+    );
+    assert_eq!(la, lb);
     let cloud = vec![0.0; 16];
     let (mut ha, mut hb) = (vec![0.0; 16], vec![0.0; 16]);
     let sa = radiation::shortwave(

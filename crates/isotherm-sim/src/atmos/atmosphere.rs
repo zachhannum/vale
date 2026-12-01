@@ -413,6 +413,7 @@ impl Atmosphere {
         phys.g = setup.gravity;
         phys.p0 = setup.params.p0_pa;
         phys.lv = setup.params.lv;
+        phys.co2_ppm = setup.atmosphere.co2_ppm;
         let threads = core.pool().threads();
         let ne = core.mesh.edges;
         let _ = ne;

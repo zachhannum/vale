@@ -28,7 +28,8 @@ pub struct ColumnIn<'a> {
     /// band, averaged over the day, in W/m².
     pub insolation: [f64; BANDS],
     /// The dry optical depth at the reference pressure of tier 1,
-    /// `Params::dry_optical_depth`.
+    /// `Params::dry_optical_depth`. Only the gray profile of the longwave
+    /// uses it.
     pub dry_tau: f64,
     /// The length of the step, in s.
     pub dt: f64,
@@ -194,18 +195,18 @@ pub fn step_column_timed(
             cache.cloud.iter_mut().for_each(|c| *c = 0.0);
         }
         cache.cover = clouds::total_cover(&cache.cloud);
-        radiation::optical_depth(phys, x.dry_tau, x.p_half, st.q, &mut scratch.tau);
         let t4: f64 = st.tiles.iter().map(|tl| tl.share * tl.t_s.powi(4)).sum();
         let lw = radiation::longwave(
             phys,
+            x.dry_tau,
             x.p_half,
-            &scratch.tau,
+            st.q,
             &cache.cloud,
             st.t,
             t4,
+            &mut scratch.lw,
             &mut scratch.up,
             &mut scratch.down,
-            &mut scratch.cond,
             &mut cache.lw_heating,
         );
         let sw = radiation::shortwave(
