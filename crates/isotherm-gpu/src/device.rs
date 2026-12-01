@@ -14,6 +14,10 @@ pub struct Gpu {
     error: Arc<Mutex<Option<String>>>,
 }
 
+/// The most storage buffers of a shader that the device asks for. The
+/// kernels of the core read up to 12.
+const MAX_STORAGE_BUFFERS: u32 = 12;
+
 /// The longest wait for the GPU in a readback.
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -43,15 +47,20 @@ impl Gpu {
         {
             return None;
         }
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("isotherm model"),
-            required_limits: wgpu::Limits {
-                max_storage_buffer_binding_size: limits.max_storage_buffer_binding_size,
-                max_buffer_size: limits.max_buffer_size,
-                ..wgpu::Limits::default()
-            },
-            ..Default::default()
-        }))
+        let (device, queue) = pollster::block_on(
+            adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("isotherm model"),
+                required_limits: wgpu::Limits {
+                    max_storage_buffer_binding_size: limits.max_storage_buffer_binding_size,
+                    max_storage_buffers_per_shader_stage: limits
+                        .max_storage_buffers_per_shader_stage
+                        .min(MAX_STORAGE_BUFFERS),
+                    max_buffer_size: limits.max_buffer_size,
+                    ..wgpu::Limits::default()
+                },
+                ..Default::default()
+            }),
+        )
         .ok()?;
         let error: Arc<Mutex<Option<String>>> = Arc::default();
         let keep = |error: &Arc<Mutex<Option<String>>>, text: String| {
