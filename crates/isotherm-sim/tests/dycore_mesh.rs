@@ -1,5 +1,6 @@
 //! The mesh of the C-grid: areas, counts, the mimetic identity of the curl,
 //! and the least-squares reconstruction.
+#![allow(clippy::needless_range_loop)]
 
 use std::f64::consts::PI;
 

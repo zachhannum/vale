@@ -2,6 +2,11 @@
 //! [`crate::grid::Grid`]. The module does not depend on the rest of the
 //! climate model.
 
+#![allow(clippy::needless_range_loop)]
+
+pub mod cases;
+pub mod horizontal;
 pub mod mesh;
+pub mod shallow;
 
 pub use mesh::Mesh;
