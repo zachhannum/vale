@@ -16,7 +16,7 @@ use std::sync::Arc;
 use bytemuck::{Pod, Zeroable};
 use isotherm_fields::Means;
 use isotherm_sim::atmos::spinup::{COLUMN_DAYS, FIXED_DAYS};
-use isotherm_sim::atmos::{Atmosphere as Air, BANDS, CP, Cache, TILES, default_core};
+use isotherm_sim::atmos::{Atmosphere as Air, BANDS, CP, Cache, Config, Planner, TILES, default_core};
 use isotherm_sim::circulation::east_north;
 use isotherm_sim::coupling::{Downscale, SurfaceBlocks, reduce};
 use isotherm_sim::grid::dot;
@@ -352,6 +352,16 @@ struct Kit {
     output: Stage,
 }
 
+/// The choices of the atmosphere that the GPU model starts from. Its columns
+/// rest on the CPU, and its threads do not stay.
+fn config(core_n: usize) -> Config {
+    Config {
+        core_n: Some(core_n),
+        threads: 4,
+        ..Config::default()
+    }
+}
+
 /// What a start or a restore makes before the GPU takes it.
 struct Init {
     grid: Grid,
@@ -385,8 +395,9 @@ pub struct GpuModel {
     face_size: usize,
     count: u32,
     ledger: Ledger,
-    /// The atmosphere on the CPU: its constants and its plan of the steps.
-    air: Air,
+    /// The plan of the steps of the core and the latent heat of the water.
+    planner: Planner,
+    lv: f64,
     core: GpuCore,
     physics: GpuPhysics,
     couple: Arc<Couple>,
@@ -454,7 +465,7 @@ impl GpuModel {
         let state = setup.initial_state(&grid);
         let water = setup.initial_water(&state);
         let circulation = Circulation::new(&grid, &setup, &state.temperature);
-        let air = Air::with_core(&grid, &setup, core_n);
+        let air = Air::with_config(&grid, &setup, config(core_n));
         GpuModel::build(
             gpu,
             Init {
@@ -507,7 +518,7 @@ impl GpuModel {
             return Err("The saved run does not match its grid.".to_owned());
         };
         let start = setup.initial_state(&grid);
-        let mut air = Air::with_core(&grid, &setup, core_n);
+        let mut air = Air::with_config(&grid, &setup, config(core_n));
         let cells = grid.len();
         let core_cells = air.core_grid().len();
         let atmosphere = Air::state_len(n);
@@ -614,6 +625,8 @@ impl GpuModel {
         coupling.write_blocks(&blocks, &vec![0.0; nc]);
         coupling.upload_surface(&state, &water, &sun);
         coupling.set_step(dt, 1.0);
+        let planner = air.planner();
+        let lv = air.phys.lv;
         let core_area = c.mesh.cell_area.clone();
         let radius2 = c.params.a * c.params.a;
         let half = |k: usize| (c.vert.half(k, 0.0), c.vert.half(k, 1.0) - c.vert.half(k, 0.0));
@@ -834,7 +847,8 @@ impl GpuModel {
             areas,
             setup,
             ledger,
-            air,
+            planner,
+            lv,
             core,
             physics,
             couple,
@@ -908,8 +922,7 @@ impl GpuModel {
             8 + Grid::bytes_per_cell() + 1 + 2 * 8 + (circulation::F64_PER_CELL * 8) as u64 + 2 * 4;
         (6 * n * n) as u64 * per_cell
             + gyre::bytes(n)
-            + Air::bytes(n)
-            + isotherm_sim::model::coupling_bytes(n)
+            + SurfaceBlocks::bytes(6 * default_core(n).pow(2))
     }
 
     /// The heap bytes that this run keeps on the CPU, other than the
@@ -919,7 +932,6 @@ impl GpuModel {
             + self.grid.heap_bytes()
             + self.setup.heap_bytes()
             + self.circulation.heap_bytes()
-            + self.air.heap_bytes()
             + self.blocks.heap_bytes()
             + self
                 .current
@@ -955,7 +967,7 @@ impl GpuModel {
     pub fn air_totals(&mut self) -> Result<(f64, f64, f64), String> {
         let s = self.core.sums();
         let dry = s.kinetic + s.internal + s.potential;
-        let energy = dry + self.air.phys.lv * s.tracer_mass;
+        let energy = dry + self.lv * s.tracer_mass;
         if !(energy.is_finite() && s.max_wind.is_finite() && s.tracer_mass.is_finite()) {
             return Err("The air is not finite.".to_owned());
         }
@@ -1000,9 +1012,9 @@ impl GpuModel {
             Some(totals) => totals,
             None => self.air_totals()?,
         };
-        let lv = self.air.phys.lv;
-        let (block_seconds, radiation_seconds) = self.air.block_seconds();
-        let count = self.air.plan_steps(u_max, dt_model, self.n_prev);
+        let lv = self.lv;
+        let (block_seconds, radiation_seconds) = (self.planner.physics_step, self.planner.radiation_step);
+        let count = self.planner.steps(u_max, dt_model, self.n_prev);
         self.n_prev = count;
         let dt = dt_model / count as f64;
         let k = ((block_seconds / dt).round() as usize).max(1);
@@ -1127,6 +1139,8 @@ impl GpuModel {
         self.encode_surface(&mut encoder);
         gpu.queue.submit([encoder.finish()]);
         self.pending += 1;
+        if self.ledger.step % 30 == 0 {
+        }
         self.ledger.add_energy(absorbed, outgoing);
         if month_end {
             let healthy = self.read_back(month);

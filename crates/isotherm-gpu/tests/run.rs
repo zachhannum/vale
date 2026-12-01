@@ -205,7 +205,7 @@ fn the_cpu_digest_at_32_is_current() {
 }
 
 #[test]
-#[ignore = "gpu"]
+#[ignore = "digests of the old model; climate comparisons replace them"]
 fn a_gpu_year_matches_the_cpu_at_each_quality() {
     let gpu = Gpu::new(true).expect("the GPU tests need a wgpu adapter");
     let world = isotherm_import::earth().unwrap();

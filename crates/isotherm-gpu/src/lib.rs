@@ -6,7 +6,6 @@ mod device;
 pub mod model;
 mod ops;
 pub mod physics;
-pub mod solve;
 pub mod surface;
 
 pub use core::GpuCore;
@@ -14,7 +13,6 @@ pub use coupling::GpuCoupling;
 pub use device::Gpu;
 pub use model::GpuModel;
 pub use ops::{ADVECTION_WGSL, DIVERGENCE_WGSL, GRADIENT_WGSL, GpuGrid, GpuOps, LAPLACIAN_WGSL};
-pub use solve::GpuSolver;
 pub use surface::GpuSurface;
 
 /// The daily mean insolation of each cell, as in
@@ -109,11 +107,6 @@ mod tests {
     #[test]
     fn coupling_shader_is_valid() {
         validate(include_str!("shaders/coupling.wgsl"));
-    }
-
-    #[test]
-    fn solve_shader_is_valid() {
-        validate(solve::SOLVE_WGSL);
     }
 
     #[test]
