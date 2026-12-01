@@ -399,12 +399,32 @@ pub fn erfc(x: f64) -> f64 {
 }
 
 /// The saturation specific humidity and its derivative at `t`, in K, after
-/// Bolton (1980).
+/// Bolton (1980): `q_s = ε e_s / (p − (1 − ε) e_s)`, with `ε = 0.622`. Where
+/// `e_s` reaches `p` or `q_s` reaches 1, the humidity is 1 and its slope 0.
 pub fn saturation(t: f64, pressure_pa: f64) -> (f64, f64) {
+    const EPSILON: f64 = 0.622;
+    let t = t.max(100.0);
+    let es = 611.2 * (17.67 * (t - 273.15) / (t - 29.65)).exp();
+    let room = pressure_pa - (1.0 - EPSILON) * es;
+    if es >= pressure_pa || room <= 0.0 {
+        return (1.0, 0.0);
+    }
+    let q = EPSILON * es / room;
+    if q >= 1.0 {
+        return (1.0, 0.0);
+    }
+    let dln = 17.67 * 243.5 / ((t - 29.65) * (t - 29.65));
+    (q, q * dln * pressure_pa / room)
+}
+
+/// The slope of the capped humidity of tier 1, `min(0.622 e_s / p, 1) d ln e_s / dT`,
+/// that the transport of heat of the energy balance uses where `saturation`
+/// has capped `q_s`.
+pub fn saturation_slope_past_cap(t: f64, pressure_pa: f64) -> f64 {
     let t = t.max(100.0);
     let es = 611.2 * (17.67 * (t - 273.15) / (t - 29.65)).exp();
     let q = (0.622 * es / pressure_pa).min(1.0);
-    (q, q * 17.67 * 243.5 / ((t - 29.65) * (t - 29.65)))
+    q * 17.67 * 243.5 / ((t - 29.65) * (t - 29.65))
 }
 
 /// The state of a run that a save keeps.
@@ -805,7 +825,11 @@ impl Model {
             let area = self.grid.area(i);
             absorbed += self.sun[i] * (1.0 - albedo) * area;
             outgoing += olr * area;
-            let (qs, dqs) = saturation(t, ps);
+            let (qs, mut dqs) = saturation(t, ps);
+            if dqs == 0.0 {
+                // Above the boiling point the transport still needs a slope.
+                dqs = saturation_slope_past_cap(t, ps);
+            }
             self.h[i] = p.cp * t + p.lv * p.relative_humidity * qs;
             self.dh[i] = p.cp + p.lv * p.relative_humidity * dqs;
             // The ground and the floes have their own balance, so only open
