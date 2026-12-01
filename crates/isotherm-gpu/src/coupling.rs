@@ -586,6 +586,37 @@ impl GpuCoupling {
         a
     }
 
+    /// Writes the air of the model cells (for a test, or a restart).
+    pub fn write_air(&self, a: &CellAir) {
+        let nm = self.nm;
+        let mut v = vec![0f32; nm * cell::COUNT];
+        let mut put = |fld: usize, i: usize, x: f64| v[fld * nm + i] = x as f32;
+        for i in 0..nm {
+            put(cell::TA, i, a.ta[i]);
+            put(cell::T_REF, i, a.t_ref[i]);
+            put(cell::QA, i, a.qa[i]);
+            put(cell::RH, i, a.rh[i]);
+            put(cell::PS, i, a.ps[i]);
+            put(cell::LW_DN, i, a.lw_dn[i]);
+            put(cell::SLP, i, a.slp[i]);
+            put(cell::CLOUD, i, a.cloud[i]);
+            put(cell::PRECIP, i, a.precip[i]);
+            for b in 0..BANDS {
+                put(cell::SW_DN + b, i, a.sw_dn[i][b]);
+                put(cell::R_UP + b, i, a.r_up[i][b]);
+            }
+            for t in 0..TILES {
+                put(cell::EXCHANGE + t, i, a.exchange[i][t]);
+                put(cell::WEIGHT_2M + t, i, a.weight_2m[i][t]);
+            }
+            for k in 0..3 {
+                put(cell::WIND + k, i, a.wind[i][k]);
+                put(cell::STRESS + k, i, a.stress[i][k]);
+            }
+        }
+        self.gpu.queue.write_buffer(&self.bufs["air"], 0, bytes(&v));
+    }
+
     /// Encodes the kernels in a pass. The names are `reduce_blocks`,
     /// `pack_physics`, `carry_blocks`, `means_clear`, `means_add`,
     /// `means_finish`, `downscale`, and `precip_scale`. A kernel that reads
