@@ -20,8 +20,7 @@
 //!
 //! The mode `chain` is the Hotspot track mode with its reefs on, along a
 //! stroke of 2,550 km, next to the Hawaiian Ridge from Kure Atoll to the
-//! Big Island, with cells of 6 km. It prints the shape of the old chain and
-//! of the young chain next to those of GEBCO.
+//! Big Island, with cells of 6 km.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -85,91 +84,6 @@ const MODES: [(&str, Region); 10] = [
 /// Hawaiian Ridge.
 const CHAIN_STROKE: [(f64, f64); 2] = [(-1200.0, 500.0), (1150.0, -490.0)];
 
-/// Kure Atoll, Kauai, and the Big Island in the GEBCO picture of the mode
-/// `chain`, in kilometers east and north of its middle.
-const KURE: (f64, f64) = (-1412.0, 489.0);
-const KAUAI: (f64, f64) = (488.0, -222.0);
-const HAWAII: (f64, f64) = (955.0, -523.0);
-
-/// Prints the shape of a chain from `a` to `b`, in kilometers east and
-/// north of the middle of a picture: the highest ground across the chain
-/// at each 10 km along it, and the width of the ground above -3,000 m.
-fn chain_stats(name: &str, heights: &[f32], cell_m: f64, a: (f64, f64), b: (f64, f64)) {
-    let n = SIZE as f64;
-    let at = |e: f64, north: f64| {
-        let x = (e * 1000.0 / cell_m + 0.5 * n).clamp(0.0, n - 1.0) as usize;
-        let y = (north * 1000.0 / cell_m + 0.5 * n).clamp(0.0, n - 1.0) as usize;
-        f64::from(heights[y * SIZE + x])
-    };
-    let length = (b.0 - a.0).hypot(b.1 - a.1);
-    let (ue, un) = ((b.0 - a.0) / length, (b.1 - a.1) / length);
-    let (mut crest, mut widths) = (Vec::new(), Vec::new());
-    for k in 0..(length / 10.0) as usize {
-        let t = 10.0 * k as f64;
-        let (pe, pn) = (a.0 + t * ue, a.1 + t * un);
-        let mut best = f64::MIN;
-        let mut shallow = 0.0;
-        for d in (-150..=150).step_by(5) {
-            let d = f64::from(d);
-            let h = at(pe - d * un, pn + d * ue);
-            best = best.max(h);
-            if h > -3000.0 {
-                shallow += 5.0;
-            }
-        }
-        crest.push(best);
-        widths.push(shallow);
-    }
-    // The longest run of the crest below -3,000 m, and the summits: highs
-    // above -2,000 m with a saddle at least 500 m deeper on each side.
-    let mut run = 0.0f64;
-    let mut longest = 0.0f64;
-    for &c in &crest {
-        run = if c < -3000.0 { run + 10.0 } else { 0.0 };
-        longest = longest.max(run);
-    }
-    let mut summits = 0;
-    let mut low_since = f64::MAX;
-    let mut high: Option<f64> = None;
-    for &c in &crest {
-        match high {
-            Some(h) if c > h => high = Some(c),
-            Some(h) if c < h - 500.0 => {
-                if low_since < h - 500.0 && h > -2000.0 {
-                    summits += 1;
-                }
-                low_since = c;
-                high = None;
-            }
-            Some(_) => {}
-            None if c > low_since + 500.0 => high = Some(c),
-            None => low_since = low_since.min(c),
-        }
-    }
-    eprintln!(
-        "{name}: longest gap below -3000 m {longest:.0} km, {:.1} summits per 1000 km",
-        f64::from(summits) / length * 1000.0
-    );
-    let part = |f: &dyn Fn(f64) -> bool| {
-        crest.iter().filter(|&&c| f(c)).count() as f64 / crest.len() as f64
-    };
-    let mut sorted = crest.clone();
-    sorted.sort_by(f64::total_cmp);
-    let pct = |v: &[f64], p: f64| v[((v.len() - 1) as f64 * p) as usize];
-    widths.sort_by(f64::total_cmp);
-    eprintln!(
-        "{name}: {length:.0} km, crest p10 {:.0} m, median {:.0} m, p90 {:.0} m; above -1000 m {:.2}, above -2000 m {:.2}, below -3000 m {:.2}; width above -3000 m median {:.0} km, p90 {:.0} km",
-        pct(&sorted, 0.1),
-        pct(&sorted, 0.5),
-        pct(&sorted, 0.9),
-        part(&|c| c > -1000.0),
-        part(&|c| c > -2000.0),
-        part(&|c| c < -3000.0),
-        pct(&widths, 0.5),
-        pct(&widths, 0.9),
-    );
-}
-
 /// The stride of the GEBCO grid and the cell of the picture of a mode.
 fn scale_of(mode: &str) -> (usize, f64) {
     if mode == "chain" {
@@ -209,25 +123,6 @@ fn main() {
         );
         image::imageops::replace(&mut out, &painted, 0, 0);
         image::imageops::replace(&mut out, &gebco, i64::from(SIZE as u32 + gap), 0);
-        if *name == "chain" {
-            // The old part of the chain, and the young part of about
-            // 600 km at the hotspot.
-            let old = |a: (f64, f64), b: (f64, f64)| {
-                let t = 1.0 - 600.0 / (b.0 - a.0).hypot(b.1 - a.1);
-                (a, (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1)))
-            };
-            let (a, b) = old(CHAIN_STROKE[0], CHAIN_STROKE[1]);
-            chain_stats("painted old", &patch.heights, cell_m, a, b);
-            chain_stats("painted young", &patch.heights, cell_m, b, CHAIN_STROKE[1]);
-            chain_stats("GEBCO Kure to Kauai", &gebco_heights, cell_m, KURE, KAUAI);
-            chain_stats(
-                "GEBCO Kauai to Hawaii",
-                &gebco_heights,
-                cell_m,
-                KAUAI,
-                HAWAII,
-            );
-        }
         let dir = root.join("sea-look");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(format!("{name}-{seed}.png"));
