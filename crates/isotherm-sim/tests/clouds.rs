@@ -1,8 +1,8 @@
-//! The cloud radiative effects of the Earth preset against CERES EBAF,
-//! Loeb et al. (2018), Table 3: an all-sky albedo of 0.291, a clear-sky
-//! albedo of 0.154, a shortwave cloud effect of −46.7 W/m², a longwave
-//! cloud effect of 28.0 W/m², and an OLR of 240.1 W/m² with the clouds and
-//! 268.1 W/m² without.
+//! The cloud radiative effects of the Earth preset against CERES EBAF
+//! (Loeb et al. 2018) and Stephens et al. (2012): an all-sky albedo of about
+//! 0.29, a clear-sky albedo of about 0.15, a shortwave cloud effect of about
+//! −47 W/m², a longwave cloud effect of about 28 W/m², and an OLR of about
+//! 240 W/m² with the clouds and 266 W/m² without.
 
 use isotherm_sim::observations::Reference;
 use isotherm_sim::{Model, STEPS_PER_YEAR, TopFluxes};
@@ -36,24 +36,24 @@ fn yearly_fluxes(face_size: usize, spin_up: u64) -> (TopFluxes, TopFluxes) {
 fn print(f: &TopFluxes) {
     println!("insolation        {:7.1} W/m²", f.insolation);
     println!("cloud cover       {:7.3}", f.cloud);
-    println!("albedo            {:7.3}   (CERES 0.291)", f.albedo());
-    println!("clear-sky albedo  {:7.3}   (CERES 0.154)", f.clear_albedo());
+    println!("albedo            {:7.3}   (CERES 0.29)", f.albedo());
+    println!("clear-sky albedo  {:7.3}   (CERES 0.15)", f.clear_albedo());
     println!(
-        "absorbed          {:7.1} W/m² (CERES 240.9)",
+        "absorbed          {:7.1} W/m² (CERES 240)",
         f.insolation - f.reflected
     );
-    println!("OLR               {:7.1} W/m² (CERES 240.1)", f.olr);
-    println!("clear-sky OLR     {:7.1} W/m² (CERES 268.1)", f.olr_clear);
+    println!("OLR               {:7.1} W/m² (CERES 240)", f.olr);
+    println!("clear-sky OLR     {:7.1} W/m² (CERES 266)", f.olr_clear);
     println!(
-        "shortwave effect  {:7.1} W/m² (CERES −46.7)",
+        "shortwave effect  {:7.1} W/m² (CERES −47)",
         f.shortwave_effect()
     );
     println!(
-        "longwave effect   {:7.1} W/m² (CERES 28.0)",
+        "longwave effect   {:7.1} W/m² (CERES 28)",
         f.longwave_effect()
     );
     println!(
-        "net effect        {:7.1} W/m² (CERES −18.7)",
+        "net effect        {:7.1} W/m² (CERES −19)",
         f.shortwave_effect() + f.longwave_effect()
     );
 }
@@ -62,9 +62,8 @@ fn print(f: &TopFluxes) {
 fn the_cloud_radiative_effects_of_the_earth_are_near_ceres() {
     let (f, _) = yearly_fluxes(32, 12);
     print(&f);
-    // Stephens et al. (2012), Fig. 1 and Table 1, give ±4 W/m² for the
-    // longwave effect and about ±3 W/m² for the shortwave effect. The
-    // ranges here are wider, by the error of the cloud cover of the model.
+    // The ranges are wider than the uncertainty of the observations, by the
+    // error of the cloud cover of the model.
     let sw = f.shortwave_effect();
     let lw = f.longwave_effect();
     assert!(

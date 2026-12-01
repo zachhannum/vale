@@ -309,7 +309,7 @@ impl Params {
             max_convective_cloud: 0.8,
             clear_reflectance: 0.107,
             mean_cloud: 0.6,
-            cloud_tau: 0.59,
+            cloud_tau: 0.36,
             growing_k: [271.15, 278.15],
             lai_max: 6.0,
             lai_time_s: 21.0 * 86_400.0,
