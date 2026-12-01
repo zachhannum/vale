@@ -128,10 +128,11 @@ fn manual_step_times() {
         let start = std::time::Instant::now();
         let mut model = GpuModel::with_core(gpu(), &world, n, Some(core)).unwrap();
         let build = start.elapsed().as_secs_f64();
-        model.run(5);
+        // Past the careful steps after the spin-up, then one full year.
+        model.run(15);
         let start = std::time::Instant::now();
-        model.run(30);
-        let s = start.elapsed().as_secs_f64() / 30.0;
+        model.run(u64::from(STEPS_PER_YEAR));
+        let s = start.elapsed().as_secs_f64() / f64::from(STEPS_PER_YEAR);
         eprintln!(
             "n={n} core={core}: build {build:.1} s, {:.0} ms per step, {:.0} s per model year, \
              {} core steps, {} MB on the GPU",
