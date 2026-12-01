@@ -825,3 +825,89 @@ mod mode {
         assert_eq!(BANDS, 90);
     }
 }
+
+mod heat {
+    use isotherm_sim::grid::{cross, scale};
+    use isotherm_sim::heat::Heat;
+    use isotherm_sim::{Air, Grid, Vector};
+
+    const RADIUS: f64 = 6.371e6;
+    const DAY: f64 = 86_400.0;
+    const CAPACITY: f64 = 1.0e7;
+
+    /// Runs the advection of `t` for `days` steps of one day, with the wind
+    /// `wind(i)`.
+    fn run(grid: &Grid, air: &Air, days: usize, wind: impl Fn(usize) -> Vector, t: &mut [f64]) {
+        let mut heat = Heat::new(grid);
+        for _ in 0..days {
+            heat.prepare(grid, RADIUS, DAY, &wind, |_| 1.0);
+            heat.advect(grid, air, DAY, |_| CAPACITY, t);
+        }
+    }
+
+    fn energy(grid: &Grid, t: &[f64]) -> f64 {
+        (0..grid.len())
+            .map(|i| grid.area(i) * CAPACITY * t[i])
+            .sum()
+    }
+
+    #[test]
+    fn a_uniform_rotation_carries_an_anomaly_at_the_speed_of_the_wind_and_keeps_the_heat() {
+        let (grid, setup) = super::mode::setup(32, |_| {});
+        let air = Air::new(&grid, &setup);
+        let anomaly = |lat: f64, lon: f64| {
+            let d2 = (lat - 30.0).powi(2) + super::mode::lon_distance(lon, 0.0).powi(2);
+            5.0 * (-d2 / (2.0 * 12.0f64.powi(2))).exp()
+        };
+        let mut t: Vec<f64> = (0..grid.len())
+            .map(|i| {
+                let (lat, lon) = grid.lat_lon(i);
+                280.0 + anomaly(lat.to_degrees(), lon.to_degrees())
+            })
+            .collect();
+        let before = energy(&grid, &t);
+        // 10 m/s at the equator, to the east.
+        let wind = |i: usize| scale(cross([0.0, 0.0, 1.0], grid.center(i)), 10.0);
+        let days = 5;
+        run(&grid, &air, days, wind, &mut t);
+        let after = energy(&grid, &t);
+        assert!(
+            ((after - before) / before).abs() < 1e-12,
+            "{before} {after}"
+        );
+        // The centroid of the anomaly, by the mean of its unit vectors.
+        let (mut x, mut y) = (0.0, 0.0);
+        for i in 0..grid.len() {
+            let lon = grid.lat_lon(i).1;
+            let w = grid.area(i) * (t[i] - 280.0);
+            x += w * lon.cos();
+            y += w * lon.sin();
+        }
+        let moved = y.atan2(x).to_degrees();
+        let expected = (10.0 * days as f64 * DAY / RADIUS).to_degrees();
+        assert!((moved - expected).abs() < 2.0, "{moved} {expected}");
+        let peak = t.iter().cloned().fold(f64::MIN, f64::max) - 280.0;
+        assert!(peak > 2.0 && peak < 5.1, "{peak}");
+    }
+
+    #[test]
+    fn the_advection_does_not_change_the_zonal_mean() {
+        let (grid, setup) = super::mode::setup(32, |_| {});
+        let air = Air::new(&grid, &setup);
+        let mut t = super::mode::temperature(&grid, |_, _| 0.0);
+        let start = t.clone();
+        // A wind to the north, 5 m/s at the equator.
+        let wind = |i: usize| {
+            let c = grid.center(i);
+            let east = scale(cross([0.0, 0.0, 1.0], c), 1.0);
+            scale(cross(c, east), 5.0)
+        };
+        run(&grid, &air, 1, wind, &mut t);
+        let worst = t
+            .iter()
+            .zip(&start)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max);
+        assert!(worst < 0.05, "{worst}");
+    }
+}

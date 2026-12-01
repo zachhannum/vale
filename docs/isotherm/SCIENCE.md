@@ -206,7 +206,16 @@ D = D_0 (p_s / p_0) (Ω_0 / Ω)² (G / G_0)^n
 
 `G` is the difference of the mean air temperature at sea level between the bands 25° to 35° and 45° to 55° of the hemisphere, over the distance between them. An edge between the hemispheres takes the mean of their two values. The exponent of Lu et al., 3, gives an Arctic that takes in about 155 W/m² in winter, so `n = 2.6` is tuned to the energy budget of the north polar cap of Serreze et al. (2007), Table 1: a convergence of about 110 W/m² in winter and 94 W/m² in summer. `D_0 = 0.88 × 10⁶ m²/s` at `G_0 = 6.3 × 10⁻⁶ K/m` is tuned to the checks of the Earth preset. Hwang and Frierson (2010) give `1.06 × 10⁶ m²/s` for a model without an ice-albedo feedback. Lu et al. tested the form in an energy balance model of the yearly mean, not of the seasons.
 
-Sources: Hwang and Frierson (2010), Frierson, Held, and Zurita-Gotor (2007), Bolton (1980), Williams and Kasting (1997), Lu et al. (2022), Serreze et al. (2007).
+In tier 2, the wind of the lower layer of the section "Eddies of the zonal model" also carries the heat of the air along the bands of latitude. The total transport is the sum of the mean meridional circulation, the stationary eddies, and the transient eddies (Peixoto and Oort 1992). The westerlies thus bring cold continental air to the east coasts in winter, and mild sea air to the west coasts.
+
+```
+C dT/dt = … − C_a (u_T · ∇T − Z)
+u_T = (u_10 − v_z n) / c_s
+```
+
+`C` is the heat capacity of the cell, `C_a` plus the mixed layer over open water. `u_10` is the surface wind, `v_z n` is the zonal mean of its north wind, and `c_s = 0.8` is the share of the wind of the lower layer that the surface wind has. The mean meridional circulation carries heat mostly in its upper branch, so its surface branch carries none. `Z` is the fit of the change by the hats of the bands of latitude, so the advection changes no zonal mean, and the diffusion keeps all of the transport between the bands. The value at an edge is the limited reconstruction of the upwind cell, and sub-steps keep the Courant number at most 0.5. The removal of `Z` keeps the global heat.
+
+Sources: Hwang and Frierson (2010), Frierson, Held, and Zurita-Gotor (2007), Bolton (1980), Williams and Kasting (1997), Lu et al. (2022), Serreze et al. (2007), Peixoto and Oort (1992).
 
 ### Snow, ice, and albedo feedback
 
@@ -1042,6 +1051,8 @@ North, G. R. (1975). Theory of energy-balance climate models. Journal of the Atm
 North, G. R., Cahalan, R. F., & Coakley, J. A. (1981). Energy balance climate models. Reviews of Geophysics and Space Physics, 19(1), 91–121. https://doi.org/10.1029/rg019i001p00091
 
 Peel, M. C., Finlayson, B. L., & McMahon, T. A. (2007). Updated world map of the Köppen-Geiger climate classification. Hydrology and Earth System Sciences, 11(5), 1633–1644. https://doi.org/10.5194/hess-11-1633-2007
+
+Peixoto, J. P., & Oort, A. H. (1992). Physics of Climate. American Institute of Physics.
 
 Pierrehumbert, R. T. (2010). Principles of Planetary Climate. Cambridge University Press. https://doi.org/10.1017/cbo9780511780783
 

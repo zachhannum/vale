@@ -425,7 +425,7 @@ pub fn gradient(grid: &Grid, q: &[f64], out: &mut [Vector]) {
 
 /// The Barth–Jespersen factor of a cell, from 0 for a constant value to 1
 /// for the full gradient.
-fn barth_jespersen(grid: &Grid, q: &[f64], g: &[Vector], i: usize) -> f64 {
+pub fn barth_jespersen(grid: &Grid, q: &[f64], g: &[Vector], i: usize) -> f64 {
     let edges = grid.edges(i);
     let (mut lo, mut hi) = (q[i], q[i]);
     for e in edges {

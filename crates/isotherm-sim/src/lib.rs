@@ -8,6 +8,7 @@ pub mod derived;
 pub mod fine;
 pub mod grid;
 pub mod gyre;
+pub mod heat;
 pub mod humidity;
 pub mod ledger;
 pub mod memory;

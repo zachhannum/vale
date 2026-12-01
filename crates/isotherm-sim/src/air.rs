@@ -300,6 +300,9 @@ pub struct Air {
     bands: Bands,
     bands_d: Bands,
     projection: Projection,
+    /// The removal of the zonal mean on the grid of the model.
+    projection_model: Projection,
+    bands_heat: Bands,
     spline: Option<SplineTable>,
     /// The land share of each band, and of each cell of the damped mode
     /// after one pass of smoothing.
@@ -355,6 +358,9 @@ impl Air {
         let band_weights = bands.weights(grid.areas());
         let bands_d = Bands::with_count(&grid_d, BANDS.min(2 * n_d));
         let projection = Projection::new(&bands_d, grid_d.areas());
+        // A band of the removal holds cells of the model grid.
+        let bands_heat = Bands::with_count(grid, BANDS.min(2 * n));
+        let projection_model = Projection::new(&bands_heat, grid.areas());
         let land_m: Vec<f64> = setup.land.iter().map(|&l| f64::from(u8::from(l))).collect();
         let land_bands = bands.means(grid.areas(), &land_m);
         // The share of land of each cell of the damped mode, and the area
@@ -420,6 +426,8 @@ impl Air {
             bands,
             bands_d,
             projection,
+            projection_model,
+            bands_heat,
             spline,
             land_bands,
             land_d: share,
@@ -629,6 +637,21 @@ impl Air {
         &self.wind
     }
 
+    /// The wind of the lower layer at cell `i` of `grid`, without the zonal
+    /// mean of the north wind, in m/s: the wind that carries the heat.
+    pub fn heat_wind(&self, grid: &Grid, i: usize) -> Vector {
+        let north = east_north(grid.center(i)).1;
+        let v = self.bands.value(i, &self.zonal.output().v_surface);
+        scale(sub(self.wind[i], scale(north, v)), 1.0 / SURFACE_FACTOR)
+    }
+
+    /// Subtracts from `x`, a value of each cell of the model grid, its fit
+    /// by the bands of latitude, so that each band has the area sum 0.
+    pub fn remove_zonal_mean(&self, grid: &Grid, x: &mut [f64]) {
+        self.projection_model
+            .remove(&self.bands_heat, grid.areas(), x);
+    }
+
     /// The sea-level pressure of each cell, in Pa.
     pub fn pressure(&self) -> &[f64] {
         &self.pressure
@@ -735,7 +758,9 @@ impl Air {
         let bands = self.bands.first.capacity() * 2
             + self.bands.second.capacity() * 4
             + self.bands_d.first.capacity() * 2
-            + self.bands_d.second.capacity() * 4;
+            + self.bands_d.second.capacity() * 4
+            + self.bands_heat.first.capacity() * 2
+            + self.bands_heat.second.capacity() * 4;
         ((f64s + 3 * vectors) * 8 + bands) as u64
             + self.grid_d.heap_bytes()
             + self.solver.heap_bytes()
@@ -758,7 +783,7 @@ impl Air {
         // model grid, and the tables of the bands.
         let f64s = 10 * cells_d + cells;
         let vectors = 3 * (2 * cells_d + cells);
-        let tables = 6 * (cells + cells_d);
+        let tables = 6 * (2 * cells + cells_d);
         let spline = if n > n_d {
             SplineTable::cells_bytes(n_d) + SplineTable::axis_bytes(n)
         } else {

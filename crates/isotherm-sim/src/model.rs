@@ -10,7 +10,8 @@ use isotherm_world::{Atmosphere, World};
 
 use crate::air::Air;
 use crate::circulation::{Circulation, east_north};
-use crate::grid::{Grid, dot};
+use crate::grid::{Grid, dot, scale};
+use crate::heat::Heat;
 use crate::humidity::Humidity;
 use crate::ledger::Ledger;
 use crate::ocean::{Ocean, Water};
@@ -135,6 +136,9 @@ pub struct Params {
     pub ocean_diffusivity: f64,
     /// The share of the heat that the currents carry, 1 for all of it.
     pub current_heat: f64,
+    /// The factor on the wind of the lower layer that carries the heat of
+    /// the air, 0 for no advection of the heat.
+    pub heat_wind: f64,
     /// The largest factor of the diffusivity from a slow rotation.
     pub max_rotation_factor: f64,
     /// The rotation rate of the Earth, in rad/s.
@@ -246,6 +250,7 @@ impl Params {
             eddy_exponent: 2.6,
             reference_gradient: 6.3e-6,
             current_heat: 1.0,
+            heat_wind: 1.0,
             max_rotation_factor: 100.0,
             omega0: 7.292e-5,
             g0: 9.81,
@@ -540,7 +545,8 @@ pub const SNOW_BANDS: usize = 4;
 pub const HUMIDITY_CYCLES: usize = 3;
 
 /// The f64 buffers of a model for each cell, other than the solver.
-pub const F64_PER_CELL: usize = 37 + 3 * SNOW_BANDS + crate::humidity::F64_PER_CELL;
+pub const F64_PER_CELL: usize =
+    37 + 3 * SNOW_BANDS + crate::humidity::F64_PER_CELL + crate::heat::F64_PER_CELL;
 
 /// The parts of a run that a start or a restore makes.
 struct Parts {
@@ -565,6 +571,7 @@ pub struct Model {
     circulation: Circulation,
     air: Air,
     humidity: Humidity,
+    heat: Heat,
     /// The water of each cell.
     moisture: WaterState,
     /// The precipitation, the snowfall, and the runoff of each cell, in
@@ -643,6 +650,7 @@ impl Model {
             circulation,
             air,
             humidity,
+            heat: Heat::new(&grid),
             moisture,
             precip: zeros(),
             snowfall: zeros(),
@@ -1068,6 +1076,7 @@ impl Model {
             }
             st.temperature[i] = t;
         }
+        self.advect_heat();
         self.transport_ocean_heat();
         self.transport_humidity();
         let s = &self.setup;
@@ -1140,6 +1149,35 @@ impl Model {
         self.ledger.end_step(self.grid.areas(), || {
             state.is_healthy() && moisture.is_healthy() && air.is_healthy()
         });
+    }
+
+    /// Carries the heat of the air with the wind of the lower layer. Open
+    /// water shares the temperature of its air, so its mixed layer slows
+    /// the change.
+    fn advect_heat(&mut self) {
+        let s = &self.setup;
+        let factor = s.params.heat_wind;
+        if factor == 0.0 {
+            return;
+        }
+        let (st, air, grid) = (&mut self.state, &self.air, &self.grid);
+        let capacity = &mut self.lap;
+        for (i, c) in capacity.iter_mut().enumerate() {
+            *c = if s.land[i] || st.ice[i] > 0.0 {
+                s.air_capacity
+            } else {
+                s.air_capacity + s.params.ocean_capacity
+            };
+        }
+        self.heat.prepare(
+            grid,
+            s.radius_m,
+            s.dt,
+            |i| scale(air.heat_wind(grid, i), factor),
+            |i| s.air_capacity / capacity[i],
+        );
+        self.heat
+            .advect(grid, air, s.dt, |i| capacity[i], &mut st.temperature);
     }
 
     /// Carries the humidity with the wind of the step, and diffuses it with
@@ -1464,6 +1502,7 @@ impl Model {
             + self.circulation.heap_bytes()
             + self.air.heap_bytes()
             + self.humidity.heap_bytes()
+            + self.heat.heap_bytes()
             + self.moisture.heap_bytes()
     }
 }
