@@ -433,6 +433,31 @@ impl Atmosphere {
         self.l
     }
 
+    /// The amplitude of the terrain spectrum of each core cell.
+    pub fn oro_a1(&self) -> &[f64] {
+        &self.oro_a1
+    }
+
+    /// The steps of the core in a model step of `dt_model` seconds with the
+    /// largest wind `u_max`, after `n_prev` steps in the step before: the
+    /// plan that the CPU makes at the start of a step.
+    pub fn plan_steps(&self, u_max: f64, dt_model: f64, n_prev: usize) -> usize {
+        let u_use = (u_max * WIND_MARGIN).max(WIND_FLOOR);
+        let allowed = max_step(u_use, self.dx_min, self.core.params.omega, self.dt_cap);
+        let need = (dt_model / allowed).ceil().max(1.0) as usize;
+        if n_prev >= need && n_prev as f64 <= KEEP_STEPS * need as f64 {
+            n_prev
+        } else {
+            need
+        }
+    }
+
+    /// The length of a block of physics, in s, and the time between two
+    /// refreshes of the radiation, in s.
+    pub fn block_seconds(&self) -> (f64, f64) {
+        (self.config.physics_step, self.config.radiation_step)
+    }
+
     pub fn diagnostics(&self) -> Diagnostics {
         let mut d = self.diag.clone();
         d.helmholtz_iterations = self.core.iterations;
