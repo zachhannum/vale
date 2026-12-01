@@ -1014,10 +1014,11 @@ fn manual_kernel_profile() {
     }
 }
 
-/// An isothermal atmosphere at rest over mountains stays at rest: the
-/// pressure force over the orography balances in the discrete core to the
-/// truncation error. The GPU core has no more wind than the CPU core plus
-/// 0.1 m/s.
+/// An isothermal atmosphere at rest over mountains of up to 3,500 m stays
+/// at rest: the geopotential and the pressure term of the force cancel at
+/// each edge. The CPU core keeps the tolerance of the solves of the modes,
+/// and the GPU core the rounding of f32 in the geopotential, 1e-7 of a
+/// geopotential of 3e4 m²/s² at an edge of 600 km.
 #[test]
 #[ignore = "gpu"]
 fn the_rest_state_stays_at_rest_over_orography() {
@@ -1025,17 +1026,21 @@ fn the_rest_state_stays_at_rest_over_orography() {
     let grid = Grid::new(n);
     let mesh = Mesh::new(&grid);
     let g0 = 9.80616;
-    let peaks: [(f64, f64, f64); 3] = [(0.7, 0.6, 1200.0), (-0.4, 2.2, 800.0), (0.1, -1.5, 500.0)];
+    let peaks: [(f64, f64, f64, f64); 3] = [
+        (0.7, 0.6, 1200.0, 0.25),
+        (-0.4, 2.2, 800.0, 0.25),
+        (0.5, -1.5, 3500.0, 0.12),
+    ];
     let phis: Vec<f64> = (0..mesh.cells)
         .map(|i| {
             let (lat, lon) = lat_lon(mesh.cell_center[i]);
             peaks
                 .iter()
-                .map(|&(la, lo, h)| {
+                .map(|&(la, lo, h, r)| {
                     let c = (la.sin() * lat.sin() + la.cos() * lat.cos() * (lon - lo).cos())
                         .clamp(-1.0, 1.0)
                         .acos();
-                    g0 * h * (-(c / 0.25).powi(2)).exp()
+                    g0 * h * (-(c / r).powi(2)).exp()
                 })
                 .sum()
         })
@@ -1073,6 +1078,8 @@ fn the_rest_state_stays_at_rest_over_orography() {
         series.push((gw, cpu.max_wind()));
     }
     eprintln!("rest state over mountains, max wind each 5 days, GPU and CPU: {series:.3?}");
-    let (gw, cw) = series[5];
-    assert!(gw < cw + 0.1, "{gw} against {cw}");
+    for (gw, cw) in series {
+        assert!(cw < 5e-3, "CPU {cw}");
+        assert!(gw < 0.05, "GPU {gw}");
+    }
 }

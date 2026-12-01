@@ -147,7 +147,7 @@ fn columns(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) 
     if act {
         m = divf[x];
         tm = terms[x];
-        tk = tabs(x, k);
+        tk = tdev(x, k);
         for (var q = 0u; q < 4u; q++) {
             let e = cA[i].edges[q];
             let pe = 0.5 * (ps[eT[e].cv.x] + ps[eT[e].cv.y]);
@@ -166,7 +166,8 @@ fn columns(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) 
         omp = -(tm.y * above + tm.z * m) / tm.x
             + (l1.y + l1.z / tm.x * tm.y) / tm.x * vgs;
     }
-    // The geopotential, from the ground up.
+    // The geopotential less that of the reference profile at the level,
+    // from the ground up.
     var pos = k;
     var lt = 0.0;
     if act {
@@ -179,7 +180,8 @@ fn columns(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) 
         below = sc0[pos - 1u];
     }
     if act {
-        let phi = cA[i].misc.w + below + tm.z * R_GAS * tk;
+        let base = cA[i].misc.w - ref_phi(log(ps[i] / P.ref_p0));
+        let phi = base + below + tm.z * R_GAS * tk;
         let l0 = lv0(k);
         var mdn = 0.0;
         if k + 1u < l {
@@ -209,15 +211,16 @@ fn tend_u(@builtin(global_invocation_id) id: vec3<u32>) {
     var tend = qe * dot(fe, eT[e].mxt.xyz);
     let b1 = vf[x1].w + cc[x1].x;
     let b2 = vf[x2].w + cc[x2].x;
-    let tbar = 0.5 * (tabs(x1, k) + tabs(x2, k));
+    // -R T δ ln p of the deviation from the reference profile, with
+    // δ ln p_{k+1/2} from B_{k+1/2} times the difference of the surface
+    // pressures, with no cancellation.
+    let tbar = 0.5 * (tdev(x1, k) + tdev(x2, k));
     let t1 = terms[x1];
     let t2 = terms[x2];
     let inv_dp = 1.0 / (0.5 * (t1.x + t2.x));
-    // The pressure differences between the cells are B and dB times the
-    // difference of the surface pressures, with no cancellation.
     let dps_e = ps[c2] - ps[c1];
-    let force = -(R_GAS * tbar * inv_dp)
-        * (0.5 * (t1.y + t2.y) * lv0(k).y + 0.5 * (t1.z + t2.z) * lv1(k).y) * dps_e;
+    let dl = log1p_(lv0(k).w * dps_e / (t1.w + t1.x)) - (t2.z - t1.z);
+    let force = -R_GAS * tbar * dl;
     tend = tend - (b2 - b1) * inv_d + force * inv_d;
     let ue = u[x];
     var adv = 0.0;
@@ -253,8 +256,8 @@ fn tend_t(@builtin(global_invocation_id) id: vec3<u32>) {
 
 // ---------------------------------------------------------------- slow terms
 
-// G = R T_r (ps - p_r) / p_r + sum_j gamma_kj (T_j - T_r), from a surface
-// pressure and a temperature.
+// G = R T_r (ps - p_0) / p_r + sum_j gamma_kj (T_j - T_r), from a surface
+// pressure and a temperature, with p_0 the reference pressure of the levels.
 fn g_of(i: u32, k: u32, s: f32, tsrc: u32) -> f32 {
     let l = P.l;
     var sum = P.rtr * (s - P.p_ref);
@@ -625,14 +628,24 @@ fn apply_u(@builtin(global_invocation_id) id: vec3<u32>) {
     u[x] -= P.h * P.nu4 * (P.fdiv * p.x + p.y);
 }
 
+// The temperature of cell i at level k less the reference profile, plus
+// the mean temperature of the level.
+fn t_damped(i: u32, k: u32) -> f32 {
+    let r = ref_t(x_full(terms_of(k, ps[i])));
+    return t[i * P.l + k] - (r - lv2(k).x);
+}
+
 fn lap_cell(i: u32, k: u32, src: u32) -> f32 {
     let l = P.l;
-    var ti = t[i * l + k];
+    var ti = 0.0;
+    if src == 0u { ti = t_damped(i, k); }
     if src == 1u { ti = lapt[i * l + k]; }
     var s = 0.0;
     for (var q = 0u; q < 4u; q++) {
-        let nx = cA[i].nbr[q] * l + k;
-        var tn = t[nx];
+        let nb = cA[i].nbr[q];
+        let nx = nb * l + k;
+        var tn = 0.0;
+        if src == 0u { tn = t_damped(nb, k); }
         if src == 1u { tn = lapt[nx]; }
         s += cA[i].lapw[q] * (tn - ti);
     }

@@ -20,6 +20,7 @@ struct Params {
     hs_ka: f32, hs_ks: f32, hs_kf: f32, hs_sb: f32,
     hs_dt: f32, hs_dth: f32, hs_tmin: f32, hs_p0: f32,
     frac: u32, pad2: u32, pad3: u32, pad4: u32,
+    ref_t0: f32, ref_p0: f32, ref_c: f32, ref_ttop: f32,
 }
 
 struct SubIdx { s: u32, pad0: u32, pad1: u32, pad2: u32 }
@@ -67,6 +68,60 @@ fn alpha_of(x: f32) -> f32 {
         return sum;
     }
     return 1.0 - log(1.0 + x) / x;
+}
+
+// ln(1 + x), by the formula of Kahan.
+fn log1p_(x: f32) -> f32 {
+    let u1 = 1.0 + x;
+    if u1 == 1.0 { return x; }
+    return log(u1) * x / (u1 - 1.0);
+}
+
+// exp(x) - 1, with a series for a small x.
+fn expm1_(x: f32) -> f32 {
+    if abs(x) < 0.5 {
+        var term = x;
+        var sum = 0.0;
+        for (var j = 2u; j <= 12u; j++) {
+            sum += term;
+            term *= x / f32(j);
+        }
+        return sum;
+    }
+    return exp(x) - 1.0;
+}
+
+// The reference profile of the pressure force, at x = ln(p / p0): see
+// `Reference` of the CPU core.
+fn ref_xtop() -> f32 {
+    if P.ref_c > 0.0 { return log(P.ref_ttop / P.ref_t0) / P.ref_c; }
+    return -1.0e30;
+}
+
+fn ref_t(x: f32) -> f32 {
+    if x <= ref_xtop() { return P.ref_ttop; }
+    return P.ref_t0 * exp(P.ref_c * x);
+}
+
+fn ref_lapse(x: f32) -> f32 {
+    if P.ref_c > 0.0 { return -R_GAS * P.ref_t0 * expm1_(P.ref_c * x) / P.ref_c; }
+    return -R_GAS * P.ref_t0 * x;
+}
+
+fn ref_phi(x: f32) -> f32 {
+    let top = ref_xtop();
+    if x >= top { return ref_lapse(x); }
+    return ref_lapse(top) - R_GAS * P.ref_ttop * (x - top);
+}
+
+// ln(p / p0) of a full level from its terms: ln p_{k+1/2} - alpha_k.
+fn x_full(tm: vec4<f32>) -> f32 {
+    return log((tm.w + tm.x) / P.ref_p0) - tm.z;
+}
+
+// The temperature of cell-level x at level k less the reference profile.
+fn tdev(x: u32, k: u32) -> f32 {
+    return tabs(x, k) - ref_t(x_full(terms[x]));
 }
 
 // (dp, lambda, alpha, p_up) of level k at the surface pressure s. With

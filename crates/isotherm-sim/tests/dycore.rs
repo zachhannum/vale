@@ -32,7 +32,7 @@ fn the_gravity_speeds_of_the_modes_match_the_prototype() {
     ];
     let lamb = (R * 300.0 / (1.0 - KAPPA)).sqrt();
     for (name, levels, reference) in cases {
-        let imp = Implicit::new(&levels, 300.0);
+        let imp = Implicit::with_surface(&levels, 300.0, P0);
         let c = imp.speeds();
         println!(
             "{name}: {:?}, asymmetry {:.1e}, Lamb {lamb:.1}",
@@ -112,13 +112,11 @@ fn the_sigma_levels_reduce_the_terms_to_the_sigma_form() {
     let (p1, p2, t) = (0.98e5, 1.01e5, 270.0);
     for k in 0..10 {
         let (a, b) = (levels.terms(k, p1), levels.terms(k, p2));
+        // On σ levels, `δ ln p` is `δ ln ps` at each level, the top too.
         let force = pressure_force(t, &a, &b);
-        // The top level has α = ln 2 in place of 1 (Simmons and Burridge
-        // 1981), so its force is smaller by that factor.
-        let top = if k == 0 { std::f64::consts::LN_2 } else { 1.0 };
-        let exact = -R * t * top * (p2 - p1) / (0.5 * (p1 + p2));
+        let exact = -R * t * (p2 / p1).ln();
         assert!(
-            (force - exact).abs() < 1e-9 * exact.abs(),
+            (force - exact).abs() < 1e-12 * exact.abs(),
             "level {k}: {force} against {exact}"
         );
         // ω/p has V·∇ps / ps in addition to the divergence terms.
