@@ -357,9 +357,9 @@ fn surface_step(@builtin(global_invocation_id) id: vec3<u32>) {
         let runoff = max(wsum - C.field_cap, 0.0);
         let w_new = wsum - runoff;
         w.y = w_new;
-        runoff_rate = (runoff + dt * spill) / dt;
-        water_out = runoff + dt * spill;
-        energy_out = dt * spill * C.fusion;
+        runoff_rate = (runoff + spill) / dt;
+        water_out = runoff + spill;
+        energy_out = spill * C.fusion;
         let beta = clamp(w_new / (C.wet_share * C.field_cap), 0.0, 1.0);
         let grow = clamp((t2m - C.grow0) / (C.grow1 - C.grow0), 0.0, 1.0);
         let target_lai = C.lai_max * grow * beta;

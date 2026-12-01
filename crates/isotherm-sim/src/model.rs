@@ -1080,9 +1080,10 @@ impl Model {
                 }
                 let (w, runoff) = water::bucket(&p, soil, inflow, dt * e);
                 mo.soil[i] = w;
-                self.runoff[i] = (runoff + dt * spill) / dt;
-                water_out += area * (runoff + dt * spill);
-                energy_export += area * dt * spill * p.fusion;
+                // The spill is the snow over the cap of the step, in kg/m².
+                self.runoff[i] = (runoff + spill) / dt;
+                water_out += area * (runoff + spill);
+                energy_export += area * spill * p.fusion;
                 // The leaves follow the soil water and the temperature, and
                 // the canopy follows the leaves.
                 let beta = water::wetness(&p, w);

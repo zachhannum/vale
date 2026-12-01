@@ -1,6 +1,6 @@
 //! The energy and the water of a model step, and the nesting of the blocks.
 
-use isotherm_sim::{Grid, Model};
+use isotherm_sim::{Grid, Model, Params};
 use isotherm_world::{Heightmap, Planet, World};
 
 const N: usize = 8;
@@ -101,4 +101,18 @@ fn the_carry_stays_small_against_the_flows() {
     // J/m² of a day, against about 4e7 J/m² of the flows of a day.
     assert!(carry < 1e7, "{carry} J/m²");
     assert!(carry > 0.0);
+}
+
+#[test]
+fn snow_over_its_cap_runs_off_and_the_budget_closes() {
+    // A small cap makes the snow of the cold land spill in the steps of the
+    // test.
+    let world = continent();
+    let mut params = Params::earth();
+    params.max_snow_kg = 0.5;
+    let mut model = Model::with_params(&world, N, params);
+    let (energy, water) = worst_closure(&mut model, 60);
+    println!("energy {energy:.2e}, water {water:.2e}");
+    assert!(model.snow_kg().iter().any(|&s| s >= 0.5 - 1e-12));
+    assert!(energy < 1e-10 && water < 1e-10, "{energy:e} {water:e}");
 }
