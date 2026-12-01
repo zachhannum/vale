@@ -8,12 +8,13 @@
 use isotherm_fields::{Means, Output};
 use isotherm_world::{Atmosphere, World};
 
-use crate::air::Air;
+use crate::air::{Air, dynamics_size};
 use crate::circulation::{Circulation, east_north};
 use crate::grid::{Grid, dot};
 use crate::humidity::Humidity;
 use crate::ledger::Ledger;
 use crate::ocean::{Ocean, Water};
+use crate::orographic::Blocks;
 use crate::progress::{RunEnd, YearSummary};
 use crate::setup::{Setup, State};
 pub use crate::setup::{cell_heights, land_cells};
@@ -552,7 +553,7 @@ pub const SNOW_BANDS: usize = 4;
 pub const HUMIDITY_CYCLES: usize = 3;
 
 /// The f64 buffers of a model for each cell, other than the solver.
-pub const F64_PER_CELL: usize = 37 + 3 * SNOW_BANDS + crate::humidity::F64_PER_CELL;
+pub const F64_PER_CELL: usize = 40 + 3 * SNOW_BANDS + crate::humidity::F64_PER_CELL;
 
 /// The parts of a run that a start or a restore makes.
 struct Parts {
@@ -582,6 +583,14 @@ pub struct Model {
     /// The precipitation, the snowfall, and the runoff of each cell, in
     /// kg/(m² s) in a step and in mm/day after it, and its cloud cover.
     precip: Vec<f64>,
+    /// The water that condenses in the column of each cell in a step, in
+    /// kg/(m² s), which falls as the precipitation of its coarse cell.
+    condensation: Vec<f64>,
+    /// The coarse cells of the precipitation, and the upslope wind and
+    /// `C_w` of each cell in a step.
+    blocks: Blocks,
+    upslope: Vec<f64>,
+    rain_weight: Vec<f64>,
     snowfall: Vec<f64>,
     runoff: Vec<f64>,
     cloud: Vec<f64>,
@@ -657,6 +666,10 @@ impl Model {
             humidity,
             moisture,
             precip: zeros(),
+            condensation: zeros(),
+            blocks: Blocks::new(&grid, dynamics_size(grid.n())),
+            upslope: zeros(),
+            rain_weight: zeros(),
             snowfall: zeros(),
             runoff: zeros(),
             cloud: zeros(),
@@ -818,17 +831,30 @@ impl Model {
             let qs = saturation(ta, ps).0;
             let upslope = dot(wind[i], s.slope[i]);
             let column = s.column(i);
-            let precip = water::precipitation(p, q, qs, column, s.dt);
+            self.condensation[i] = water::precipitation(p, q, qs, column, s.dt);
+            self.upslope[i] = upslope;
+            self.rain_weight[i] = s.air_density * qs;
+        }
+        // The water of each coarse cell falls on its windward slopes.
+        self.blocks.downscale(
+            &self.grid,
+            &self.condensation,
+            &self.upslope,
+            &self.rain_weight,
+            &mut self.precip,
+        );
+        for i in 0..n {
+            let q = self.moisture.humidity[i];
+            let ta = self.state.temperature[i] - s.lapse * s.height_m[i];
+            let qs = saturation(ta, ps).0;
+            let upslope = self.upslope[i];
+            let precip = self.precip[i];
             let rise = upslope - p.boundary_layer_m * divergence[i];
-            self.precip[i] = precip;
             self.cloud[i] = water::cloud_cover(p, q / qs, rise, precip);
             if crate::diag::on() {
-                let fall = 1.0 - (-s.dt / p.rain_time_s).exp();
-                let sat = (q - p.rain_humidity * qs).max(0.0) * fall * column / s.dt;
-                let oro = 0.0;
-                let tot = (sat + oro).max(1e-30);
-                crate::diag::add(n, i, 0, precip * sat / tot * DAY_S);
-                crate::diag::add(n, i, 1, precip * oro / tot * DAY_S);
+                let sat = self.condensation[i];
+                crate::diag::add(n, i, 0, sat * DAY_S);
+                crate::diag::add(n, i, 1, (precip - sat) * DAY_S);
                 crate::diag::add(n, i, 2, precip * DAY_S);
                 crate::diag::add(n, i, 4, q / qs);
                 crate::diag::add(n, i, 5, upslope);
@@ -960,6 +986,7 @@ impl Model {
         for i in 0..n {
             let mut t = st.temperature[i] + self.delta[i];
             let precip = self.precip[i];
+            let condensed = self.condensation[i];
             let speed = dot(wind[i], wind[i]).sqrt();
             if !s.land[i] {
                 let mut ice = st.ice[i];
@@ -1037,7 +1064,7 @@ impl Model {
                 let qs = saturation(sst, ps).0;
                 let q = mo.humidity[i];
                 let e;
-                (mo.humidity[i], e) = water::column_step(q, qs, rate, precip, s.column(i), dt);
+                (mo.humidity[i], e) = water::column_step(q, qs, rate, condensed, s.column(i), dt);
                 if crate::diag::on() {
                     crate::diag::add(n, i, 3, e * DAY_S);
                 }
@@ -1079,10 +1106,10 @@ impl Model {
                 let qs = saturation(tg, ps).0;
                 let q = mo.humidity[i];
                 let (mut next, mut evaporation) =
-                    water::column_step(q, qs, rate, precip, s.column(i), dt);
+                    water::column_step(q, qs, rate, condensed, s.column(i), dt);
                 if dt * evaporation > soil + inflow {
                     evaporation = (soil + inflow) / dt;
-                    next = q + dt * (evaporation - precip) / s.column(i);
+                    next = q + dt * (evaporation - condensed) / s.column(i);
                 }
                 mo.humidity[i] = next.max(0.0);
                 if crate::diag::on() {
@@ -1500,5 +1527,10 @@ impl Model {
             + self.air.heap_bytes()
             + self.humidity.heap_bytes()
             + self.moisture.heap_bytes()
+            + self.blocks.heap_bytes()
+            + ((self.condensation.capacity()
+                + self.upslope.capacity()
+                + self.rain_weight.capacity())
+                * 8) as u64
     }
 }

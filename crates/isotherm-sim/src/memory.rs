@@ -35,12 +35,14 @@ fn means_bytes(n: usize) -> u64 {
 pub fn model_bytes(face_size: usize) -> u64 {
     let cells = cells(face_size) as u64;
     let ocean = ((ocean::F64_PER_CELL + circulation::F64_PER_CELL) * 8) as u64;
-    // The land and the water of each cell take a byte each.
-    let own = (model::F64_PER_CELL * 8 + 2) as u64;
+    // The land and the water of each cell take a byte each, and its coarse
+    // cell of the precipitation four.
+    let own = (model::F64_PER_CELL * 8 + 2 + 4) as u64;
     cells * (Grid::bytes_per_cell() + ocean + own)
         + Solver::bytes(face_size)
         + Air::bytes(face_size)
         + crate::gyre::bytes(face_size)
+        + crate::orographic::bytes(face_size)
         + means_bytes(face_size)
 }
 

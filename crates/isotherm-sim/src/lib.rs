@@ -16,6 +16,7 @@ pub mod model;
 pub mod observations;
 pub mod ocean;
 pub mod ops;
+pub mod orographic;
 pub mod progress;
 pub mod rivers;
 pub mod setup;
