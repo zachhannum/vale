@@ -105,7 +105,13 @@ fn manual_other_worlds_stay_finite_with_a_wind_below_60_m_s() {
                     mode = mode.max(dot(*w, *w).sqrt());
                 }
                 if !model.air().is_healthy() {
-                    failures.push(format!("{name} at {n}: not finite"));
+                    let zonal_ok = model.air().zonal().u2.iter().all(|u| u.is_finite());
+                    let mode_ok = model.air().eta().iter().all(|x| x.is_finite());
+                    failures.push(format!(
+                        "{name} at {n}: not finite in step {} (zonal {zonal_ok}, mode {mode_ok}, residual {:e})",
+                        model.step_count(),
+                        model.air().residual()
+                    ));
                     break;
                 }
             }
@@ -178,6 +184,10 @@ fn manual_residual_of_the_solve_of_the_damped_mode() {
         (
             "day of 100 days",
             world(false, |p| p.rotation.sidereal_day_s = 100.0 * 86_164.0),
+        ),
+        (
+            "10 bar",
+            world(false, |p| p.atmosphere.surface_pressure_pa = 1.0e6),
         ),
     ];
     for n in sizes(&[32]) {

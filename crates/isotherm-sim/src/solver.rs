@@ -312,6 +312,10 @@ impl Bicgstab {
                 &mut self.v,
             );
             alpha = rho / dot(&self.r_hat, &self.v);
+            if !alpha.is_finite() {
+                // A breakdown: keep the iterate.
+                return iteration;
+            }
             for i in 0..n {
                 self.s[i] = self.r[i] - alpha * self.v[i];
             }
@@ -334,6 +338,12 @@ impl Bicgstab {
                 &mut self.t,
             );
             omega = dot(&self.t, &self.s) / dot(&self.t, &self.t);
+            if !omega.is_finite() || omega == 0.0 {
+                for (x, y) in x.iter_mut().zip(&self.y) {
+                    *x += alpha * y;
+                }
+                return iteration;
+            }
             for (i, x) in x.iter_mut().enumerate() {
                 *x += alpha * self.y[i] + omega * self.z[i];
                 self.r[i] = self.s[i] - omega * self.t[i];
@@ -536,6 +546,12 @@ impl Solver {
                 levels[0].x.fill(0.0);
                 Self::cycle(levels, grids, grid, c, coarsest, false);
                 zs[j].copy_from_slice(&levels[0].x);
+                if !zs[j].iter().all(|v| v.is_finite()) {
+                    // The x of each direction is kept, so a direction
+                    // without the preconditioner is valid (flexible GMRES).
+                    let direction = basis[j].clone();
+                    zs[j].copy_from_slice(&direction);
+                }
                 let mut v = vec![0.0; n];
                 apply(
                     &levels[0].stencil,
@@ -790,5 +806,32 @@ mod tests {
         }
         // BiCGSTAB needs about twice the iterations for each doubling.
         assert!(cycles.iter().all(|&k| k <= cycles[0] + 2), "{cycles:?}");
+    }
+
+    #[test]
+    fn a_breakdown_of_bicgstab_leaves_a_finite_solution() {
+        // A zero operator: the first step of BiCGSTAB divides 0 by 0.
+        let grid = Grid::new(8);
+        let solver = Solver::new(&grid);
+        let n = grid.len();
+        let (diag, w) = (vec![0.0; n], vec![0.0; n]);
+        let b: Vec<f64> = (0..n).map(|i| grid.center(i)[2]).collect();
+        let mut x = vec![1.0; n];
+        Bicgstab::new(n).solve(solver.stencil(), &diag, 0.0, &w, &b, &mut x, 1e-8);
+        assert!(x.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn gmres_meets_its_tolerance() {
+        let grid = Grid::new(32);
+        let (diag, w, b) = system(&grid);
+        let mut solver = Solver::new(&grid);
+        let mut x = vec![0.0; grid.len()];
+        let (residual, iterations) =
+            solver.solve_gmres(&grid, &diag, 1.0, &w, &b, &mut x, 1e-6, 500);
+        assert!(
+            residual < 1e-6 && iterations < 500,
+            "{residual} {iterations}"
+        );
     }
 }
