@@ -33,11 +33,11 @@ struct Params {
 @group(0) @binding(5) var<storage, read_write> lv: array<vec4<f32>>;
 // (phi_s, a1, dry_tau, 0) and (insolation of the 2 bands, 0, 0) of a column.
 @group(0) @binding(6) var<storage, read_write> cin: array<vec4<f32>>;
-// 3 tiles of 12 values: share, t_s, wetness, z0, albedo 0, albedo 1,
+// 3 tiles of 12 values, each with the column fastest: share, t_s, wetness, z0, albedo 0, albedo 1,
 // capacity, conductance, t_deep.
 @group(0) @binding(7) var<storage, read_write> tiles: array<f32>;
-// The cache of a column: 3 fields (the heating of the longwave and of the
-// shortwave, the clouds) and 16 scalars.
+// The cache of the columns: 3 fields (the heating of the longwave and of the
+// shortwave, the clouds) and 16 scalars, each with the column fastest.
 @group(0) @binding(8) var<storage, read_write> cache: array<f32>;
 @group(0) @binding(9) var<storage, read_write> scr: array<f32>;
 @group(0) @binding(10) var<storage, read_write> outp: array<f32>;
@@ -118,28 +118,26 @@ const O_KE: u32 = 63u;
 const OUT_STRIDE: u32 = 64u;
 
 var<private> ci: u32;
-var<private> sb: u32;
-var<private> cb: u32;
 var<private> psv: f32;
 
 fn begin(id: vec3<u32>) -> bool {
     if id.x >= P.n { return false; }
     ci = id.x;
-    sb = ci * NF * P.stride;
-    cb = ci * (3u * P.stride + 16u);
     psv = ps[ci];
     return true;
 }
 
-fn rd(f: u32, k: u32) -> f32 { return scr[sb + f * P.stride + k]; }
-fn wr(f: u32, k: u32, v: f32) { scr[sb + f * P.stride + k] = v; }
-fn cr(f: u32, k: u32) -> f32 { return cache[cb + f * P.stride + k]; }
-fn cw(f: u32, k: u32, v: f32) { cache[cb + f * P.stride + k] = v; }
-fn cg(j: u32) -> f32 { return cache[cb + 3u * P.stride + j]; }
-fn cs(j: u32, v: f32) { cache[cb + 3u * P.stride + j] = v; }
-fn op(j: u32, v: f32) { outp[ci * OUT_STRIDE + j] = v; }
-fn tl(i: u32, j: u32) -> f32 { return tiles[ci * 36u + i * 12u + j]; }
-fn tls(i: u32, j: u32, v: f32) { tiles[ci * 36u + i * 12u + j] = v; }
+// The arrays of the work of a column have the column as the fastest index, so
+// that the threads of a warp read and write adjacent words.
+fn rd(f: u32, k: u32) -> f32 { return scr[(f * P.stride + k) * P.n + ci]; }
+fn wr(f: u32, k: u32, v: f32) { scr[(f * P.stride + k) * P.n + ci] = v; }
+fn cr(f: u32, k: u32) -> f32 { return cache[(f * P.stride + k) * P.n + ci]; }
+fn cw(f: u32, k: u32, v: f32) { cache[(f * P.stride + k) * P.n + ci] = v; }
+fn cg(j: u32) -> f32 { return cache[(3u * P.stride + j) * P.n + ci]; }
+fn cs(j: u32, v: f32) { cache[(3u * P.stride + j) * P.n + ci] = v; }
+fn op(j: u32, v: f32) { outp[j * P.n + ci] = v; }
+fn tl(i: u32, j: u32) -> f32 { return tiles[(i * 12u + j) * P.n + ci]; }
+fn tls(i: u32, j: u32, v: f32) { tiles[(i * 12u + j) * P.n + ci] = v; }
 fn dpk(k: u32) -> f32 { return lv[k].z + lv[k].w * psv; }
 fn wv(k: u32) -> vec3<f32> { return vec3<f32>(rd(F_W, k), rd(F_W + 1u, k), rd(F_W + 2u, k)); }
 fn wset3(f: u32, k: u32, v: vec3<f32>) {

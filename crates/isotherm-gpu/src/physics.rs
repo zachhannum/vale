@@ -119,7 +119,7 @@ impl GpuPhysics {
     /// `phys`.
     pub fn new(gpu: &Gpu, n: usize, vert: &Levels, phys: &Physics) -> Result<GpuPhysics, String> {
         let l = vert.count();
-        if l > MAX_LEVELS || l < 3 {
+        if !(3..=MAX_LEVELS).contains(&l) {
             return Err(format!(
                 "The column physics has 3 to {MAX_LEVELS} levels, not {l}"
             ));
@@ -205,19 +205,18 @@ impl GpuPhysics {
         ];
         gpu.queue.write_buffer(&params, 0, bytes(&words));
 
-        let module = naga::front::wgsl::parse_str(SRC)
-            .map_err(|e| format!("The physics shader does not parse: {}", e.emit_to_string(SRC)))?;
+        let module = naga::front::wgsl::parse_str(SRC).map_err(|e| {
+            format!(
+                "The physics shader does not parse: {}",
+                e.emit_to_string(SRC)
+            )
+        })?;
         let info = naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
             naga::valid::Capabilities::empty(),
         )
         .validate(&module)
-        .map_err(|e| {
-            format!(
-                "The physics shader is not valid: {}",
-                e.emit_to_string(SRC)
-            )
-        })?;
+        .map_err(|e| format!("The physics shader is not valid: {}", e.emit_to_string(SRC)))?;
         let shader = gpu
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -348,10 +347,11 @@ impl GpuPhysics {
 
     /// The tiles of each column.
     pub fn set_tiles(&self, tiles: &[[Tile; TILES]]) {
-        let mut v = Vec::with_capacity(self.n * 3 * TILE_WORDS);
-        for col in tiles {
-            for t in col {
-                v.extend([
+        let n = self.n;
+        let mut v = vec![0u32; n * 3 * TILE_WORDS];
+        for (c, col) in tiles.iter().enumerate() {
+            for (i, t) in col.iter().enumerate() {
+                let words = [
                     f(t.share),
                     f(t.t_s),
                     f(t.wetness),
@@ -361,10 +361,10 @@ impl GpuPhysics {
                     f(t.capacity),
                     f(t.conductance),
                     f(t.t_deep),
-                    0,
-                    0,
-                    0,
-                ]);
+                ];
+                for (j, w) in words.into_iter().enumerate() {
+                    v[(i * TILE_WORDS + j) * n + c] = w;
+                }
             }
         }
         self.gpu
@@ -374,41 +374,39 @@ impl GpuPhysics {
 
     /// The temperatures of the surface of the tiles, `[i * 3 + tile]`.
     pub fn read_tile_temperatures(&self) -> Vec<f64> {
-        let raw = self
-            .gpu
-            .read_f32(&self.bufs["tiles"], self.n * 3 * TILE_WORDS);
-        (0..self.n * 3)
-            .map(|j| f64::from(raw[j * TILE_WORDS + 1]))
+        let n = self.n;
+        let raw = self.gpu.read_f32(&self.bufs["tiles"], n * 3 * TILE_WORDS);
+        (0..n * 3)
+            .map(|j| f64::from(raw[((j % 3) * TILE_WORDS + 1) * n + j / 3]))
             .collect()
     }
 
     /// The cache of each column, as the CPU keeps it.
     pub fn set_cache(&self, caches: &[Cache]) {
-        let (l, stride) = (self.l, self.l + 1);
-        let width = 3 * stride + 16;
-        let mut v = vec![0.0f32; self.n * width];
+        let (l, stride, n) = (self.l, self.l + 1, self.n);
+        let mut v = vec![0.0f32; n * (3 * stride + 16)];
         for (i, c) in caches.iter().enumerate() {
-            let col = &mut v[i * width..(i + 1) * width];
+            let mut put = |row: usize, x: f64| v[row * n + i] = x as f32;
             for k in 0..l {
-                col[k] = c.lw_heating[k] as f32;
-                col[stride + k] = c.sw_heating[k] as f32;
-                col[2 * stride + k] = c.cloud[k] as f32;
+                put(k, c.lw_heating[k]);
+                put(stride + k, c.sw_heating[k]);
+                put(2 * stride + k, c.cloud[k]);
             }
-            let s = &mut col[3 * stride..];
-            s[0] = f32::from(u8::from(c.valid));
-            s[1] = c.cover as f32;
-            s[2] = c.olr as f32;
-            s[3] = c.lw_down as f32;
-            s[4] = c.lw_up as f32;
-            s[5] = c.sw_air as f32;
-            s[6] = c.sw_down[0] as f32;
-            s[7] = c.sw_down[1] as f32;
-            s[8] = c.reflectance[0] as f32;
-            s[9] = c.reflectance[1] as f32;
-            s[10] = c.conv_rain as f32;
-            s[11] = c.conv_base as f32;
-            s[12] = c.conv_top.map_or(-1.0, |t| t as f32);
-            s[13] = c.lw_mismatch_j as f32;
+            let s = 3 * stride;
+            put(s, f64::from(u8::from(c.valid)));
+            put(s + 1, c.cover);
+            put(s + 2, c.olr);
+            put(s + 3, c.lw_down);
+            put(s + 4, c.lw_up);
+            put(s + 5, c.sw_air);
+            put(s + 6, c.sw_down[0]);
+            put(s + 7, c.sw_down[1]);
+            put(s + 8, c.reflectance[0]);
+            put(s + 9, c.reflectance[1]);
+            put(s + 10, c.conv_rain);
+            put(s + 11, c.conv_base as f64);
+            put(s + 12, c.conv_top.map_or(-1.0, |t| t as f64));
+            put(s + 13, c.lw_mismatch_j);
         }
         self.gpu
             .queue
@@ -419,25 +417,41 @@ impl GpuPhysics {
     /// heating of the longwave, of the shortwave, and the clouds, then the
     /// scalars.
     pub fn read_cache(&self) -> Vec<f32> {
-        self.gpu
-            .read_f32(&self.bufs["cache"], self.n * (3 * (self.l + 1) + 16))
+        let (n, width) = (self.n, 3 * (self.l + 1) + 16);
+        let raw = self.gpu.read_f32(&self.bufs["cache"], n * width);
+        let mut v = vec![0.0; n * width];
+        for i in 0..n {
+            for r in 0..width {
+                v[i * width + r] = raw[r * n + i];
+            }
+        }
+        v
     }
 
     /// The outputs of each column, `[i * out::STRIDE + ...]`.
     pub fn read_out(&self) -> Vec<f32> {
-        self.gpu.read_f32(&self.bufs["outp"], self.n * out::STRIDE)
+        let n = self.n;
+        let raw = self.gpu.read_f32(&self.bufs["outp"], n * out::STRIDE);
+        let mut v = vec![0.0; n * out::STRIDE];
+        for i in 0..n {
+            for j in 0..out::STRIDE {
+                v[i * out::STRIDE + j] = raw[j * n + i];
+            }
+        }
+        v
     }
 
     /// The scratch field `fld` of each column, `[i * (L + 1) + k]`.
     pub fn read_scratch(&self, fld: usize) -> Vec<f32> {
-        let stride = self.l + 1;
+        let (n, stride) = (self.n, self.l + 1);
         let all = self
             .gpu
-            .read_f32(&self.bufs["scr"], self.n * field::COUNT * stride);
-        let mut v = Vec::with_capacity(self.n * stride);
-        for i in 0..self.n {
-            let at = (i * field::COUNT + fld) * stride;
-            v.extend_from_slice(&all[at..at + stride]);
+            .read_f32(&self.bufs["scr"], n * field::COUNT * stride);
+        let mut v = Vec::with_capacity(n * stride);
+        for i in 0..n {
+            for k in 0..stride {
+                v.push(all[(fld * stride + k) * n + i]);
+            }
         }
         v
     }
@@ -446,7 +460,7 @@ impl GpuPhysics {
     /// humidity, and the wind), at `[i * L + k]`: the stages can then start
     /// from the state of another implementation.
     pub fn write_scratch_state(&self, t: &[f64], q: &[f64], w: &[[f64; 3]]) {
-        let (l, stride) = (self.l, self.l + 1);
+        let (l, stride, n) = (self.l, self.l + 1, self.n);
         for (fld, get) in [
             (field::T, 0usize),
             (field::Q, 1),
@@ -454,19 +468,21 @@ impl GpuPhysics {
             (field::W + 1, 3),
             (field::W + 2, 4),
         ] {
-            for i in 0..self.n {
-                let mut v = vec![0.0f32; stride];
+            let mut v = vec![0.0f32; stride * n];
+            for i in 0..n {
                 for k in 0..l {
                     let x = i * l + k;
-                    v[k] = match get {
+                    v[k * n + i] = match get {
                         0 => t[x],
                         1 => q[x],
                         c => w[x][c - 2],
                     } as f32;
                 }
-                let at = ((i * field::COUNT + fld) * stride * 4) as u64;
-                self.gpu.queue.write_buffer(&self.bufs["scr"], at, bytes(&v));
             }
+            let at = (fld * stride * n * 4) as u64;
+            self.gpu
+                .queue
+                .write_buffer(&self.bufs["scr"], at, bytes(&v));
         }
     }
 
@@ -514,7 +530,6 @@ impl GpuPhysics {
         let _ = self.gpu.read(&[(&self.bufs["ps"], 4)]);
     }
 }
-
 
 const COUPLE_SRC: &str = include_str!("shaders/physics_couple.wgsl");
 

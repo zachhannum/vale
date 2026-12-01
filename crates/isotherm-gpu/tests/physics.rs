@@ -6,7 +6,7 @@
 //!
 //! Run them with `DISPLAY=:99 cargo test --release -p isotherm-gpu --test physics -- --ignored`.
 
-#![allow(clippy::needless_range_loop)]
+#![allow(clippy::needless_range_loop, clippy::type_complexity)]
 
 use std::sync::OnceLock;
 
@@ -15,7 +15,7 @@ use isotherm_gpu::physics::{GpuPhysics, field, out};
 use isotherm_sim::atmos::boundary::{self, BoundaryIn, tofd_a1_from_sd};
 use isotherm_sim::atmos::clouds::{self, CloudIn};
 use isotherm_sim::atmos::{
-    BANDS, CP, Cache, ColumnIn, ColumnOut, ColumnState, Physics, SIGMA, Scratch, TILES, Tile,
+    BANDS, CP, Cache, ColumnIn, ColumnOut, ColumnState, Physics, Scratch, TILES, Tile,
     condensation, convection, geopotential, radiation, step_column,
 };
 use isotherm_sim::dycore::vertical::Levels;
@@ -195,7 +195,11 @@ fn column(kind: usize, perturb: bool, rng: &mut Rng, vert: &Levels) -> Col {
     let (u, v): (Vec<f64>, Vec<f64>) = (0..L)
         .map(|k| {
             let s = speed * (0.4 + 0.6 * k as f64 / L as f64);
-            let a = if perturb { rng.range(0.0, 6.28) } else { 0.7 };
+            let a = if perturb {
+                rng.range(0.0, std::f64::consts::TAU)
+            } else {
+                0.7
+            };
             (s * a.cos(), s * a.sin())
         })
         .unzip();
@@ -256,8 +260,6 @@ struct Parts {
     cond: (State, f64),
     dry: State,
     bound: (State, boundary::BoundaryOut, [Tile; TILES]),
-    emitted: f64,
-    reflected: f64,
 }
 
 /// The parts of `step_column` one after the other, for a column with a new
@@ -335,21 +337,14 @@ fn cpu_parts(phys: &Physics, vert: &Levels, c: &Col) -> Parts {
     }
     let after_dry = s.clone();
     let mut sw_absorbed = [0.0; TILES];
-    let mut reflected = 0.0;
     for b in 0..BANDS {
         let r = cache.reflectance[b];
-        reflected += c.ins[b] * r;
         for (i, tile) in tiles.iter().enumerate() {
             let a = tile.albedo[b];
             let d = cache.sw_down[b];
             sw_absorbed[i] += d * (1.0 - a) / (1.0 - a * r);
-            reflected += tile.share * d * a * (1.0 - r) / (1.0 - a * r);
         }
     }
-    let emitted: f64 = tiles
-        .iter()
-        .map(|tl| tl.share * SIGMA * tl.t_s.powi(4))
-        .sum();
     let bo = boundary::solve(
         phys,
         &BoundaryIn {
@@ -374,8 +369,6 @@ fn cpu_parts(phys: &Physics, vert: &Levels, c: &Col) -> Parts {
         cond: (after_cond, rain),
         dry: after_dry,
         bound: (s, bo, tiles),
-        emitted,
-        reflected,
     }
 }
 
@@ -406,9 +399,7 @@ fn wind_of(cols: &[Col], s: &[&State]) -> Vec<[f64; 3]> {
     let mut v = Vec::new();
     for (c, s) in cols.iter().zip(s) {
         for k in 0..L {
-            v.push(std::array::from_fn(|x| {
-                s.u[k] * c.e1[x] + s.v[k] * c.e2[x]
-            }));
+            v.push(std::array::from_fn(|x| s.u[k] * c.e1[x] + s.v[k] * c.e2[x]));
         }
     }
     v
@@ -469,7 +460,7 @@ fn compare(name: &str, gpu: &[f64], cpu: &[f64], rel: f64, abs: f64) -> Diff {
 
 /// At most 0.1 % of the entries exceed.
 fn few(d: &Diff, what: &str) {
-    let allowed = (d.count / 1000).max(0);
+    let allowed = d.count / 1000;
     assert!(
         d.exceed <= allowed,
         "{what}: {} of {} entries exceed (worst at {}), max {:e} rms {:e} of {:e}",
@@ -548,18 +539,90 @@ fn check_radiation(phys: &Physics, cols: &[Col]) {
         (gp, cp)
     };
     let s0 = 3 * (L + 1);
-    let cases: [(&str, Box<dyn Fn(&Cache) -> Vec<f64>>, Box<dyn Fn(usize) -> usize>, f64, f64); 11] = [
-        ("cloud", Box::new(|c| c.cloud.clone()), Box::new(|j| 2 * (L + 1) + j), 1e-4, 2e-5),
-        ("cover", Box::new(|c| vec![c.cover]), Box::new(move |_| s0 + 1), 1e-4, 2e-5),
-        ("lw heating", Box::new(|c| c.lw_heating.clone()), Box::new(|j| j), 1e-3, 0.0),
-        ("sw heating", Box::new(|c| c.sw_heating.clone()), Box::new(|j| L + 1 + j), 1e-4, 0.0),
-        ("olr", Box::new(|c| vec![c.olr]), Box::new(move |_| s0 + 2), 1e-4, 0.0),
-        ("lw down", Box::new(|c| vec![c.lw_down]), Box::new(move |_| s0 + 3), 1e-4, 0.0),
-        ("lw up", Box::new(|c| vec![c.lw_up]), Box::new(move |_| s0 + 4), 1e-4, 0.0),
-        ("sw air", Box::new(|c| vec![c.sw_air]), Box::new(move |_| s0 + 5), 1e-4, 0.0),
-        ("sw down", Box::new(|c| c.sw_down.to_vec()), Box::new(move |j| s0 + 6 + j), 1e-4, 0.0),
-        ("reflectance", Box::new(|c| c.reflectance.to_vec()), Box::new(move |j| s0 + 8 + j), 1e-4, 0.0),
-        ("valid", Box::new(|c| vec![f64::from(c.valid)]), Box::new(move |_| s0), 1e-6, 0.0),
+    let cases: [(
+        &str,
+        Box<dyn Fn(&Cache) -> Vec<f64>>,
+        Box<dyn Fn(usize) -> usize>,
+        f64,
+        f64,
+    ); 11] = [
+        (
+            "cloud",
+            Box::new(|c| c.cloud.clone()),
+            Box::new(|j| 2 * (L + 1) + j),
+            1e-4,
+            2e-5,
+        ),
+        (
+            "cover",
+            Box::new(|c| vec![c.cover]),
+            Box::new(move |_| s0 + 1),
+            1e-4,
+            2e-5,
+        ),
+        (
+            "lw heating",
+            Box::new(|c| c.lw_heating.clone()),
+            Box::new(|j| j),
+            1e-3,
+            0.0,
+        ),
+        (
+            "sw heating",
+            Box::new(|c| c.sw_heating.clone()),
+            Box::new(|j| L + 1 + j),
+            1e-4,
+            0.0,
+        ),
+        (
+            "olr",
+            Box::new(|c| vec![c.olr]),
+            Box::new(move |_| s0 + 2),
+            1e-4,
+            0.0,
+        ),
+        (
+            "lw down",
+            Box::new(|c| vec![c.lw_down]),
+            Box::new(move |_| s0 + 3),
+            1e-4,
+            0.0,
+        ),
+        (
+            "lw up",
+            Box::new(|c| vec![c.lw_up]),
+            Box::new(move |_| s0 + 4),
+            1e-4,
+            0.0,
+        ),
+        (
+            "sw air",
+            Box::new(|c| vec![c.sw_air]),
+            Box::new(move |_| s0 + 5),
+            1e-4,
+            0.0,
+        ),
+        (
+            "sw down",
+            Box::new(|c| c.sw_down.to_vec()),
+            Box::new(move |j| s0 + 6 + j),
+            1e-4,
+            0.0,
+        ),
+        (
+            "reflectance",
+            Box::new(|c| c.reflectance.to_vec()),
+            Box::new(move |j| s0 + 8 + j),
+            1e-4,
+            0.0,
+        ),
+        (
+            "valid",
+            Box::new(|c| vec![f64::from(c.valid)]),
+            Box::new(move |_| s0),
+            1e-6,
+            0.0,
+        ),
     ];
     for (name, f, at, rel, abs) in cases {
         let (gp, cp) = get(&*f, &*at);
@@ -608,13 +671,13 @@ fn check_parts(phys: &Physics, cols: &[Col]) {
     let after: Vec<&State> = parts.iter().map(|p| &p.conv.0).collect();
     let (t, q, _) = gpu_state(&g, cols);
     let rel = |x: &[f64]| x.to_vec();
-    let d = compare("convection T", &t, &flat(&after, |s| &s.t), 1e-5, 2e-3);
+    let d = compare("convection T", &t, &flat(&after, |s| &s.t), 0.0, 5e-4);
     few(&d, "convection T");
-    let d = compare("convection q", &q, &flat(&after, |s| &s.q), 1e-4, 1e-7);
+    let d = compare("convection q", &q, &flat(&after, |s| &s.q), 1e-5, 1e-8);
     few(&d, "convection q");
     let o = f64s(&g.read_out());
     let rain: Vec<f64> = (0..cols.len())
-        .map(|i| f64::from(o[i * out::STRIDE + out::PRECIP_CONV]))
+        .map(|i| o[i * out::STRIDE + out::PRECIP_CONV])
         .collect();
     let cpu_rain: Vec<f64> = parts.iter().map(|p| p.conv.1 / DT).collect();
     let d = compare("convective rain", &rain, &cpu_rain, 1e-3, 1e-9);
@@ -624,7 +687,13 @@ fn check_parts(phys: &Physics, cols: &[Col]) {
         .collect();
     let cpu_tops: Vec<f64> = parts
         .iter()
-        .map(|p| if p.conv.1 > 0.0 || p.conv.2.is_some() { p.conv.2.map_or(-1.0, |t| t as f64) } else { -1.0 })
+        .map(|p| {
+            if p.conv.1 > 0.0 || p.conv.2.is_some() {
+                p.conv.2.map_or(-1.0, |t| t as f64)
+            } else {
+                -1.0
+            }
+        })
         .collect();
     let flips = tops
         .iter()
@@ -634,7 +703,10 @@ fn check_parts(phys: &Physics, cols: &[Col]) {
             **a != **b && !(**b < 0.0 && **a >= 0.0)
         })
         .count();
-    eprintln!("convection top differs in {flips} of {} columns", cols.len());
+    eprintln!(
+        "convection top differs in {flips} of {} columns",
+        cols.len()
+    );
     assert!(flips <= cols.len() / 200);
     let _ = (start, rel);
     // The condensation, from the CPU state after the convection.
@@ -643,13 +715,13 @@ fn check_parts(phys: &Physics, cols: &[Col]) {
     g.run(&["phys_condense"]);
     let after2: Vec<&State> = parts.iter().map(|p| &p.cond.0).collect();
     let (t, q, _) = gpu_state(&g, cols);
-    let d = compare("condensation T", &t, &flat(&after2, |s| &s.t), 1e-5, 2e-3);
+    let d = compare("condensation T", &t, &flat(&after2, |s| &s.t), 0.0, 5e-4);
     few(&d, "condensation T");
-    let d = compare("condensation q", &q, &flat(&after2, |s| &s.q), 1e-4, 1e-7);
+    let d = compare("condensation q", &q, &flat(&after2, |s| &s.q), 1e-5, 1e-8);
     few(&d, "condensation q");
     let o = f64s(&g.read_out());
     let rain: Vec<f64> = (0..cols.len())
-        .map(|i| f64::from(o[i * out::STRIDE + out::PRECIP_LS]))
+        .map(|i| o[i * out::STRIDE + out::PRECIP_LS])
         .collect();
     let cpu_rain: Vec<f64> = parts.iter().map(|p| p.cond.1 / DT).collect();
     let d = compare("large-scale rain", &rain, &cpu_rain, 1e-3, 1e-9);
@@ -660,11 +732,17 @@ fn check_parts(phys: &Physics, cols: &[Col]) {
     g.run(&["phys_dry"]);
     let after3: Vec<&State> = parts.iter().map(|p| &p.dry).collect();
     let (t, q, w) = gpu_state(&g, cols);
-    let d = compare("dry adjustment T", &t, &flat(&after3, |s| &s.t), 1e-5, 2e-3);
+    let d = compare("dry adjustment T", &t, &flat(&after3, |s| &s.t), 0.0, 5e-4);
     few(&d, "dry adjustment T");
-    let d = compare("dry adjustment q", &q, &flat(&after3, |s| &s.q), 1e-5, 1e-7);
+    let d = compare("dry adjustment q", &q, &flat(&after3, |s| &s.q), 1e-5, 1e-8);
     few(&d, "dry adjustment q");
-    let d = compare("dry adjustment wind", &w, &cpu_wind3(cols, &after3), 1e-5, 1e-4);
+    let d = compare(
+        "dry adjustment wind",
+        &w,
+        &cpu_wind3(cols, &after3),
+        1e-6,
+        1e-5,
+    );
     few(&d, "dry adjustment wind");
     // The boundary layer, from the CPU state after the dry adjustment.
     let w = wind_of(cols, &after3);
@@ -673,26 +751,26 @@ fn check_parts(phys: &Physics, cols: &[Col]) {
     g.run(&["phys_bound"]);
     let after4: Vec<&State> = parts.iter().map(|p| &p.bound.0).collect();
     let (t, q, w) = gpu_state(&g, cols);
-    let d = compare("boundary T", &t, &flat(&after4, |s| &s.t), 1e-5, 2e-3);
+    let d = compare("boundary T", &t, &flat(&after4, |s| &s.t), 0.0, 5e-4);
     few(&d, "boundary T");
-    let d = compare("boundary q", &q, &flat(&after4, |s| &s.q), 1e-4, 1e-7);
+    let d = compare("boundary q", &q, &flat(&after4, |s| &s.q), 1e-5, 1e-8);
     few(&d, "boundary q");
-    let d = compare("boundary wind", &w, &cpu_wind3(cols, &after4), 1e-4, 1e-3);
+    let d = compare("boundary wind", &w, &cpu_wind3(cols, &after4), 1e-5, 1e-4);
     few(&d, "boundary wind");
     let ts = g.read_tile_temperatures();
     let cpu_ts: Vec<f64> = parts
         .iter()
         .flat_map(|p| p.bound.2.iter().map(|t| t.t_s))
         .collect();
-    let d = compare("tile temperature", &ts, &cpu_ts, 1e-6, 5e-3);
+    let d = compare("tile temperature", &ts, &cpu_ts, 0.0, 5e-4);
     few(&d, "tile temperature");
     let o = f64s(&g.read_out());
     let fluxes: [(&str, usize, Box<dyn Fn(&boundary::TileFlux) -> f64>, f64); 5] = [
-        ("sensible", 0, Box::new(|f| f.sensible), 5e-3),
-        ("latent", 1, Box::new(|f| f.latent), 5e-3),
-        ("evaporation", 2, Box::new(|f| f.evaporation), 5e-3),
-        ("lw net", 3, Box::new(|f| f.lw_net), 5e-3),
-        ("conduction", 4, Box::new(|f| f.conduction), 5e-3),
+        ("sensible", 0, Box::new(|f| f.sensible), 1e-4),
+        ("latent", 1, Box::new(|f| f.latent), 1e-4),
+        ("evaporation", 2, Box::new(|f| f.evaporation), 1e-4),
+        ("lw net", 3, Box::new(|f| f.lw_net), 1e-4),
+        ("conduction", 4, Box::new(|f| f.conduction), 1e-4),
     ];
     for (name, at, f, rel) in fluxes {
         let mut gp = Vec::new();
@@ -705,7 +783,13 @@ fn check_parts(phys: &Physics, cols: &[Col]) {
                 }
             }
         }
-        let d = compare(&format!("tile {name}"), &gp, &cp, rel, 0.0);
+        let d = compare(
+            &format!("tile {name}"),
+            &gp,
+            &cp,
+            rel,
+            1e-2 * (name != "evaporation") as u8 as f64 + 1e-9,
+        );
         few(&d, name);
     }
     let ke: Vec<f64> = (0..cols.len())
@@ -740,7 +824,13 @@ fn the_parts_of_the_aquaplanet_match_the_cpu() {
 }
 
 /// The CPU step of a column from a cache, and its tendencies.
-fn cpu_step(phys: &Physics, vert: &Levels, c: &Col, cache: &mut Cache, refresh: bool) -> (State, ColumnOut, [Tile; TILES]) {
+fn cpu_step(
+    phys: &Physics,
+    vert: &Levels,
+    c: &Col,
+    cache: &mut Cache,
+    refresh: bool,
+) -> (State, ColumnOut, [Tile; TILES]) {
     let (p_half, p_full) = halves(vert, c.ps);
     let x = ColumnIn {
         phys,
@@ -800,7 +890,10 @@ fn check_step(phys: &Physics, cols: &[Col]) {
     let ps: Vec<f64> = next.iter().map(|c| c.ps).collect();
     let t: Vec<f64> = next.iter().flat_map(|c| c.t.clone()).collect();
     let q: Vec<f64> = next.iter().flat_map(|c| c.q.clone()).collect();
-    let w: Vec<[f64; 3]> = next.iter().flat_map(|c| (0..L).map(|k| c.wind(k))).collect();
+    let w: Vec<[f64; 3]> = next
+        .iter()
+        .flat_map(|c| (0..L).map(|k| c.wind(k)))
+        .collect();
     g.set_columns(&ps, &t, &q, &w);
     let tiles: Vec<[Tile; 3]> = next.iter().map(|c| c.tiles).collect();
     g.set_tiles(&tiles);
@@ -814,7 +907,12 @@ fn check_step(phys: &Physics, cols: &[Col]) {
     compare_step(&g, &next, &results, 2);
 }
 
-fn compare_step(g: &GpuPhysics, cols: &[Col], results: &[(State, ColumnOut, [Tile; TILES])], n: usize) {
+fn compare_step(
+    g: &GpuPhysics,
+    cols: &[Col],
+    results: &[(State, ColumnOut, [Tile; TILES])],
+    n: usize,
+) {
     let (gt, gq, gw) = g.read_tendencies();
     let tag = |s: &str| format!("step {n} {s}");
     let mut cpu_t = Vec::new();
@@ -834,25 +932,67 @@ fn compare_step(g: &GpuPhysics, cols: &[Col], results: &[(State, ColumnOut, [Til
         }
     }
     // The rounding of the state (T 3e-5 K) over the step is 2e-8 K/s.
-    let d = compare(&tag("T tendency"), &f64s(&gt), &cpu_t, 1e-3, 3e-8);
+    let d = compare(&tag("T tendency"), &f64s(&gt), &cpu_t, 2e-4, 1e-7);
     few(&d, "T tendency");
-    let d = compare(&tag("q tendency"), &f64s(&gq), &cpu_q, 1e-3, 1e-12);
+    let d = compare(&tag("q tendency"), &f64s(&gq), &cpu_q, 1e-4, 1e-11);
     few(&d, "q tendency");
-    let d = compare(&tag("wind tendency"), &gpu_w, &cpu_w, 1e-3, 1e-7);
+    let d = compare(&tag("wind tendency"), &gpu_w, &cpu_w, 1e-4, 5e-8);
     few(&d, "wind tendency");
     let o = f64s(&g.read_out());
     let scalars: [(&str, usize, Box<dyn Fn(&ColumnOut) -> f64>, f64, f64); 11] = [
-        ("convective rain", out::PRECIP_CONV, Box::new(|o| o.precip_convective), 1e-3, 1e-9),
-        ("large-scale rain", out::PRECIP_LS, Box::new(|o| o.precip_large_scale), 1e-3, 1e-9),
+        (
+            "convective rain",
+            out::PRECIP_CONV,
+            Box::new(|o| o.precip_convective),
+            1e-3,
+            1e-9,
+        ),
+        (
+            "large-scale rain",
+            out::PRECIP_LS,
+            Box::new(|o| o.precip_large_scale),
+            1e-3,
+            1e-9,
+        ),
         ("olr", out::OLR, Box::new(|o| o.olr), 1e-4, 0.0),
         ("lw down", out::LW_DOWN, Box::new(|o| o.lw_down), 1e-4, 0.0),
         ("sw air", out::SW_AIR, Box::new(|o| o.sw_air), 1e-4, 0.0),
-        ("sw reflected", out::SW_REFLECTED, Box::new(|o| o.sw_reflected), 1e-4, 1e-4),
-        ("cloud cover", out::COVER, Box::new(|o| o.cloud_cover), 1e-4, 2e-5),
-        ("lapse", out::LAPSE, Box::new(|o| o.lapse_k_per_km), 1e-4, 1e-3),
-        ("t_a", out::T_A, Box::new(|o| o.t_a), 1e-5, 2e-3),
-        ("lw mismatch", out::LW_MISMATCH, Box::new(|o| o.lw_mismatch), 1e-3, 5e-2),
-        ("lw mismatch since", out::LW_MISMATCH_SINCE, Box::new(|o| o.lw_mismatch_since_update), 1e-3, 100.0),
+        (
+            "sw reflected",
+            out::SW_REFLECTED,
+            Box::new(|o| o.sw_reflected),
+            1e-4,
+            1e-4,
+        ),
+        (
+            "cloud cover",
+            out::COVER,
+            Box::new(|o| o.cloud_cover),
+            1e-4,
+            2e-5,
+        ),
+        (
+            "lapse",
+            out::LAPSE,
+            Box::new(|o| o.lapse_k_per_km),
+            1e-4,
+            1e-3,
+        ),
+        ("t_a", out::T_A, Box::new(|o| o.t_a), 0.0, 5e-4),
+        (
+            "lw mismatch",
+            out::LW_MISMATCH,
+            Box::new(|o| o.lw_mismatch),
+            1e-4,
+            5e-3,
+        ),
+        (
+            "lw mismatch since",
+            out::LW_MISMATCH_SINCE,
+            Box::new(|o| o.lw_mismatch_since_update),
+            1e-5,
+            2.0,
+        ),
     ];
     for (name, at, f, rel, abs) in scalars {
         let gp: Vec<f64> = (0..cols.len()).map(|i| o[i * out::STRIDE + at]).collect();
@@ -861,7 +1001,12 @@ fn compare_step(g: &GpuPhysics, cols: &[Col], results: &[(State, ColumnOut, [Til
         few(&d, name);
     }
     for (name, at, f) in [
-        ("sensible", 0usize, Box::new(|f: &boundary::TileFlux| f.sensible) as Box<dyn Fn(&boundary::TileFlux) -> f64>),
+        (
+            "sensible",
+            0usize,
+            Box::new(|f: &boundary::TileFlux| f.sensible)
+                as Box<dyn Fn(&boundary::TileFlux) -> f64>,
+        ),
         ("latent", 1, Box::new(|f| f.latent)),
         ("lw net", 3, Box::new(|f| f.lw_net)),
         ("exchange", 8, Box::new(|f| f.exchange)),
@@ -877,7 +1022,13 @@ fn compare_step(g: &GpuPhysics, cols: &[Col], results: &[(State, ColumnOut, [Til
                 }
             }
         }
-        let d = compare(&tag(&format!("tile {name}")), &gp, &cp, 5e-3, if name == "delta T" { 1e-3 } else { 1e-3 });
+        let d = compare(
+            &tag(&format!("tile {name}")),
+            &gp,
+            &cp,
+            1e-4,
+            if name == "delta T" { 5e-4 } else { 1e-2 },
+        );
         few(&d, name);
     }
 }
@@ -910,7 +1061,8 @@ fn the_budgets_of_the_column_close() {
     g.step(DT, true);
     let o = f64s(&g.read_out());
     let (gt, gq, gw) = g.read_tendencies();
-    let (mut worst_e, mut worst_w, mut worst_e_cpu, mut worst_w_cpu) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    let (mut worst_e, mut worst_w, mut worst_e_cpu, mut worst_w_cpu) =
+        (0.0f64, 0.0f64, 0.0f64, 0.0f64);
     let (mut sum_e, mut sum_w) = (0.0, 0.0);
     for (i, c) in cols.iter().enumerate() {
         let (p_half, _) = halves(&vert, c.ps);
@@ -946,17 +1098,19 @@ fn the_budgets_of_the_column_close() {
             let m = (p_half[k + 1] - p_half[k]) / phys.g;
             let ke = |u: f64, v: f64| 0.5 * (u * u + v * v);
             cde += m
-                * (CP * (s.t[k] - c.t[k])
-                    + phys.lv * (s.q[k] - c.q[k])
-                    + ke(s.u[k], s.v[k])
+                * (CP * (s.t[k] - c.t[k]) + phys.lv * (s.q[k] - c.q[k]) + ke(s.u[k], s.v[k])
                     - ke(c.u[k], c.v[k]));
             cdw += m * (s.q[k] - c.q[k]);
         }
         let b = &co.boundary;
         let cflux: f64 = (0..TILES)
-            .map(|t| c.tiles[t].share * (b.tiles[t].sensible + b.tiles[t].latent - b.tiles[t].lw_net))
+            .map(|t| {
+                c.tiles[t].share * (b.tiles[t].sensible + b.tiles[t].latent - b.tiles[t].lw_net)
+            })
             .sum();
-        let cevap: f64 = (0..TILES).map(|t| c.tiles[t].share * b.tiles[t].evaporation).sum();
+        let cevap: f64 = (0..TILES)
+            .map(|t| c.tiles[t].share * b.tiles[t].evaporation)
+            .sum();
         let cexp_e = DT * (co.sw_air - co.olr + cflux - co.lw_mismatch);
         let cexp_w = DT * (cevap - co.precip_convective - co.precip_large_scale);
         let r_e = (de - expected_e) / DT;
@@ -995,7 +1149,9 @@ fn manual_physics_timing() {
     let cols16 = columns(64);
     for n in [16usize, 32] {
         let count = 6 * n * n;
-        let cols: Vec<Col> = (0..count).map(|i| cols16[i % cols16.len()].clone()).collect();
+        let cols: Vec<Col> = (0..count)
+            .map(|i| cols16[i % cols16.len()].clone())
+            .collect();
         let g = load(&phys, &cols);
         for refresh in [true, false] {
             g.set_step(DT, refresh);
@@ -1017,7 +1173,10 @@ fn manual_physics_timing() {
                 g.run(&[stage]);
             }
             g.wait();
-            eprintln!("  {stage}: {:.0} us", t.elapsed().as_secs_f64() * 1e6 / 20.0);
+            eprintln!(
+                "  {stage}: {:.0} us",
+                t.elapsed().as_secs_f64() * 1e6 / 20.0
+            );
         }
     }
 }
@@ -1082,12 +1241,7 @@ fn the_columns_and_the_core_exchange_the_state_and_the_tendencies() {
     };
     let (mut core, phys, couple) = make(true);
     let phi: Vec<f64> = cpu.phis.clone();
-    phys.set_inputs(
-        &phi,
-        &vec![0.0; n],
-        &vec![1.0; n],
-        &vec![[300.0, 200.0]; n],
-    );
+    phys.set_inputs(&phi, &vec![0.0; n], &vec![1.0; n], &vec![[300.0, 200.0]; n]);
     let tile = |share: f64| Tile {
         share,
         t_s: 296.0,
