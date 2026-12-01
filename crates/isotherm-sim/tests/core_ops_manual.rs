@@ -1,0 +1,61 @@
+//! The time of the operators of the core on one level at cs32. Run with
+//! `cargo test --release -p isotherm-sim --test core_ops_manual -- --ignored --nocapture`.
+
+use std::time::Instant;
+
+use isotherm_sim::Grid;
+use isotherm_sim::dycore::Mesh;
+use isotherm_sim::dycore::horizontal::{
+    Work, covariant_to_cells, divergence, gradient, normal_wind, vorticity,
+};
+use isotherm_sim::dycore::step::{laplacian, rot_weights, vector_parts};
+
+fn time(name: &str, mut f: impl FnMut()) {
+    for _ in 0..20 {
+        f();
+    }
+    let mut best = f64::INFINITY;
+    for _ in 0..7 {
+        let t = Instant::now();
+        for _ in 0..100 {
+            f();
+        }
+        best = best.min(t.elapsed().as_secs_f64() / 100.0);
+    }
+    println!("{name}: {:.1} us", best * 1e6);
+}
+
+#[test]
+#[ignore = "manual"]
+fn manual_operators() {
+    let grid = Grid::new(32);
+    let mesh = Mesh::new(&grid);
+    let a = 6.37e6;
+    let (n, ne, nv) = (mesh.cells, mesh.edges, mesh.vertices);
+    let u: Vec<f64> = (0..ne).map(|e| (e as f64 * 0.37).sin()).collect();
+    let mut v = vec![[0.0; 3]; n];
+    let mut un = vec![0.0; ne];
+    let mut dc = vec![0.0; n];
+    let mut z = vec![0.0; nv];
+    let (mut e0, mut e1) = (vec![0.0; ne], vec![0.0; ne]);
+    let mut lap = vec![0.0; n];
+    let vs = rot_weights(&mesh);
+    let t: Vec<f64> = (0..n).map(|i| (i as f64 * 0.11).cos()).collect();
+    time("covariant_to_cells", || {
+        covariant_to_cells(&mesh, &u, &mut v)
+    });
+    time("normal_wind", || normal_wind(&mesh, &u, &v, &mut un));
+    time("divergence", || divergence(&mesh, a, &un, &mut dc));
+    time("vorticity", || vorticity(&mesh, a, &u, &mut z));
+    time("gradient", || gradient(&mesh, a, &t, &mut e0));
+    time("laplacian", || laplacian(&mesh, a, &t, &mut lap));
+    time("vector_parts", || {
+        vector_parts(
+            &mesh, &vs, a, &u, &mut v, &mut un, &mut dc, &mut z, &mut e0, &mut e1,
+        )
+    });
+    let mut w = Work::new(&mesh);
+    let f = vec![1e-4; nv];
+    let mass = vec![1e4; n];
+    time("diagnose", || w.diagnose(&mesh, a, &f, &mass, &u));
+}

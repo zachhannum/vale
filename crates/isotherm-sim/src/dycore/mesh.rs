@@ -39,6 +39,15 @@ pub struct Mesh {
     /// `p[0][k] e1 + p[1][k] e2`.
     pub rec_cov: Vec<[Vector; 4]>,
     pub rec_nrm: Vec<[Vector; 4]>,
+    /// The weight of the flux of each edge of a cell in its divergence on
+    /// the unit sphere: `sign · length / area`.
+    pub div_w: Vec<[f64; 4]>,
+    /// The cells next to a cell, in the order of its edges, with the weight
+    /// `length / distance` of each edge in the Laplacian on the unit sphere,
+    /// and `1 / area`.
+    pub cell_nbr: Vec<[u32; 4]>,
+    pub lap_w: Vec<[f64; 4]>,
+    pub cell_inv_area: Vec<f64>,
 
     pub edges: usize,
     pub edge_cells: Vec<[u32; 2]>,
@@ -50,6 +59,11 @@ pub struct Mesh {
     pub edge_len: Vec<f64>,
     /// The distance between the two cell centers.
     pub edge_dist: Vec<f64>,
+    /// `1 / edge_dist`.
+    pub edge_inv_dist: Vec<f64>,
+    /// `1 / tn`, and `ts / (2 tn)`.
+    pub edge_inv_tn: Vec<f64>,
+    pub edge_ts_half: Vec<f64>,
     pub edge_n: Vec<Vector>,
     pub edge_s: Vec<Vector>,
     pub edge_t: Vec<Vector>,
@@ -69,6 +83,9 @@ pub struct Mesh {
     /// The share of the dual area of the vertex in each cell, which adds up
     /// to 1.
     pub vert_weight: Vec<[f64; VERTEX_WIDTH]>,
+    /// The weight of the wind of each edge of a vertex in its vorticity on
+    /// the unit sphere: `sign · distance / area`.
+    pub vert_circ: Vec<[f64; VERTEX_WIDTH]>,
 }
 
 /// The area of the spherical triangle of three unit vectors.
@@ -119,6 +136,10 @@ impl Mesh {
             p_nrm: Vec::with_capacity(cells),
             rec_cov: Vec::with_capacity(cells),
             rec_nrm: Vec::with_capacity(cells),
+            div_w: Vec::new(),
+            cell_nbr: Vec::new(),
+            lap_w: Vec::new(),
+            cell_inv_area: Vec::new(),
             edges: 0,
             edge_cells: Vec::new(),
             edge_slots: Vec::new(),
@@ -126,6 +147,9 @@ impl Mesh {
             edge_mid: Vec::new(),
             edge_len: Vec::new(),
             edge_dist: Vec::new(),
+            edge_inv_dist: Vec::new(),
+            edge_inv_tn: Vec::new(),
+            edge_ts_half: Vec::new(),
             edge_n: Vec::new(),
             edge_s: Vec::new(),
             edge_t: Vec::new(),
@@ -138,6 +162,7 @@ impl Mesh {
             vert_sign: Vec::new(),
             vert_cells: Vec::new(),
             vert_weight: Vec::new(),
+            vert_circ: Vec::new(),
         };
 
         // The edges, each from the cell with the lower index.
@@ -159,6 +184,7 @@ impl Mesh {
                 mesh.edge_mid.push(m);
                 mesh.edge_len.push(edge.length);
                 mesh.edge_dist.push(edge.distance);
+                mesh.edge_inv_dist.push(1.0 / edge.distance);
                 mesh.edge_n.push(edge.normal);
                 mesh.edge_s.push(cross(m, edge.normal));
                 mesh.edge_t.push(edge.tangent);
@@ -172,7 +198,47 @@ impl Mesh {
         }
         mesh.edges = mesh.edge_cells.len();
 
+        mesh.div_w = (0..cells)
+            .map(|i| {
+                std::array::from_fn(|k| {
+                    let e = mesh.cell_edges[i][k] as usize;
+                    mesh.cell_sign[i][k] * mesh.edge_len[e] / mesh.cell_area[i]
+                })
+            })
+            .collect();
+        mesh.cell_nbr = (0..cells)
+            .map(|i| {
+                std::array::from_fn(|k| {
+                    let [c1, c2] = mesh.edge_cells[mesh.cell_edges[i][k] as usize];
+                    if c1 as usize == i { c2 } else { c1 }
+                })
+            })
+            .collect();
+        mesh.lap_w = (0..cells)
+            .map(|i| {
+                std::array::from_fn(|k| {
+                    let e = mesh.cell_edges[i][k] as usize;
+                    mesh.edge_len[e] / mesh.edge_dist[e]
+                })
+            })
+            .collect();
+        mesh.cell_inv_area = mesh.cell_area.iter().map(|a| 1.0 / a).collect();
+        mesh.edge_inv_tn = mesh.tn.iter().map(|t| 1.0 / t).collect();
+        mesh.edge_ts_half = mesh
+            .ts
+            .iter()
+            .zip(&mesh.tn)
+            .map(|(s, t)| 0.5 * s / t)
+            .collect();
         mesh.build_vertices();
+        mesh.vert_circ = (0..mesh.vertices)
+            .map(|v| {
+                std::array::from_fn(|k| {
+                    let e = mesh.vert_edges[v][k] as usize;
+                    mesh.vert_sign[v][k] * mesh.edge_dist[e] / mesh.vert_area[v]
+                })
+            })
+            .collect();
         mesh.build_reconstruction();
         mesh
     }

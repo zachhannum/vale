@@ -173,7 +173,9 @@ pub struct Core {
     pub hist: History,
     phys: Tendencies,
     /// `+1` if the first vertex of an edge is ahead of the second along `s`.
-    vsign: Vec<f64>,
+    /// `−tn · vsign / length` of each edge, for the rotational part of the
+    /// Laplacian of the wind.
+    rot_w: Vec<f64>,
     sc: Scratch,
     lv: Vec<Level>,
     solvers: Vec<Solver>,
@@ -234,7 +236,7 @@ impl Core {
         assert_eq!(phis.len(), n);
         let imp = Implicit::new(&vert, params.t_ref);
         let f = coriolis(&mesh, params.omega, params.axis);
-        let vsign = vertex_signs(&mesh);
+        let rot_w = rot_weights(&mesh);
         let (nv, nl) = (mesh.vertices, l);
         let lv = (0..nl)
             .map(|_| Level {
@@ -314,7 +316,7 @@ impl Core {
                 q: zeros(n * l),
                 active: false,
             },
-            vsign,
+            rot_w,
             sc,
             lv,
             solvers,
@@ -1031,7 +1033,7 @@ impl Core {
             pool,
             s,
             lv,
-            vsign,
+            rot_w,
             nu4,
             dx_ratio,
             ..
@@ -1044,7 +1046,7 @@ impl Core {
         let (nu4, fdiv) = (*nu4, params.div_factor);
         let top = params.sponge.map(|t| t.max(4.0 * dt));
         let heating = params.heating;
-        let vsign = &*vsign;
+        let vsign = &*rot_w;
         for_each(
             pool,
             lv,
@@ -1178,7 +1180,7 @@ fn neumaier(values: impl Iterator<Item = f64>) -> f64 {
 #[allow(clippy::too_many_arguments)]
 pub fn vector_parts(
     mesh: &Mesh,
-    vsign: &[f64],
+    rot_w: &[f64],
     a: f64,
     u: &[f64],
     v: &mut [Vector],
@@ -1192,13 +1194,22 @@ pub fn vector_parts(
     normal_wind(mesh, u, v, un);
     divergence(mesh, a, un, dc);
     vorticity(mesh, a, u, z);
+    let inv_a = 1.0 / a;
     for e in 0..mesh.edges {
         let [c1, c2] = mesh.edge_cells[e];
         let [v1, v2] = mesh.edge_verts[e];
-        div_out[e] = (dc[c2 as usize] - dc[c1 as usize]) / (mesh.edge_dist[e] * a);
-        rot_out[e] =
-            -mesh.tn[e] * vsign[e] * (z[v2 as usize] - z[v1 as usize]) / (mesh.edge_len[e] * a);
+        div_out[e] = (dc[c2 as usize] - dc[c1 as usize]) * (mesh.edge_inv_dist[e] * inv_a);
+        rot_out[e] = (z[v2 as usize] - z[v1 as usize]) * (rot_w[e] * inv_a);
     }
+}
+
+/// `−tn · sign / length` of each edge, with the sign of [`vertex_signs`].
+pub fn rot_weights(mesh: &Mesh) -> Vec<f64> {
+    vertex_signs(mesh)
+        .iter()
+        .enumerate()
+        .map(|(e, s)| -mesh.tn[e] * s / mesh.edge_len[e])
+        .collect()
 }
 
 /// `+1` if the second vertex of an edge is ahead of the first along `s`.
@@ -1223,7 +1234,7 @@ pub fn damp_wind(mesh: &Mesh, a: f64, tau4: f64, div_factor: f64, u: &mut [f64],
     let nu4 = (a * mean).powi(4) / (64.0 * tau4);
     let nsub = ((div_factor.max(1.0) * (mean / min).powi(4) * dt / tau4).ceil() as usize).max(1);
     let h = dt / nsub as f64;
-    let vsign = vertex_signs(mesh);
+    let vsign = rot_weights(mesh);
     let mut v = vec![[0.0; 3]; mesh.cells];
     let (mut un, mut dc, mut z) = (
         vec![0.0; ne],
@@ -1249,14 +1260,13 @@ pub fn damp_wind(mesh: &Mesh, a: f64, tau4: f64, div_factor: f64, u: &mut [f64],
 
 /// The Laplacian of a cell field.
 pub fn laplacian(mesh: &Mesh, a: f64, t: &[f64], out: &mut [f64]) {
-    for i in 0..mesh.cells {
-        let mut sum = 0.0;
-        for q in 0..4 {
-            let e = mesh.cell_edges[i][q] as usize;
-            let [c1, c2] = mesh.edge_cells[e];
-            let j = if c1 as usize == i { c2 } else { c1 } as usize;
-            sum += mesh.edge_len[e] * (t[j] - t[i]) / mesh.edge_dist[e];
-        }
-        out[i] = sum / (mesh.cell_area[i] * a * a);
+    let inv_a2 = 1.0 / (a * a);
+    for (i, out) in out.iter_mut().enumerate() {
+        let (nb, w, ti) = (&mesh.cell_nbr[i], &mesh.lap_w[i], t[i]);
+        let sum = w[0] * (t[nb[0] as usize] - ti)
+            + w[1] * (t[nb[1] as usize] - ti)
+            + w[2] * (t[nb[2] as usize] - ti)
+            + w[3] * (t[nb[3] as usize] - ti);
+        *out = sum * (mesh.cell_inv_area[i] * inv_a2);
     }
 }

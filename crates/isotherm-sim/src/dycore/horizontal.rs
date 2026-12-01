@@ -9,12 +9,11 @@ use crate::ops::{STENCIL_WIDTH, Stencil};
 
 /// The vector of each cell from the covariant winds of its edges.
 pub fn covariant_to_cells(mesh: &Mesh, u: &[f64], out: &mut [Vector]) {
-    for (i, out) in out.iter_mut().enumerate() {
-        let mut v = [0.0; 3];
-        for (k, r) in mesh.rec_cov[i].iter().enumerate() {
-            v = add(v, scale(*r, u[mesh.cell_edges[i][k] as usize]));
-        }
-        *out = v;
+    for ((out, r), edges) in out.iter_mut().zip(&mesh.rec_cov).zip(&mesh.cell_edges) {
+        let f = edges.map(|e| u[e as usize]);
+        *out = std::array::from_fn(|c| {
+            r[0][c] * f[0] + r[1][c] * f[1] + r[2][c] * f[2] + r[3][c] * f[3]
+        });
     }
 }
 
@@ -35,9 +34,9 @@ pub fn normal_to_cells(mesh: &Mesh, f: &[f64], out: &mut [Vector]) {
 pub fn normal_wind(mesh: &Mesh, u: &[f64], v: &[Vector], un: &mut [f64]) {
     for (e, un) in un.iter_mut().enumerate() {
         let [c1, c2] = mesh.edge_cells[e];
-        let s = mesh.edge_s[e];
-        let along = 0.5 * (dot(v[c1 as usize], s) + dot(v[c2 as usize], s));
-        *un = (u[e] - mesh.ts[e] * along) / mesh.tn[e];
+        let (a, b, s) = (v[c1 as usize], v[c2 as usize], mesh.edge_s[e]);
+        let along = (a[0] + b[0]) * s[0] + (a[1] + b[1]) * s[1] + (a[2] + b[2]) * s[2];
+        *un = u[e] * mesh.edge_inv_tn[e] - mesh.edge_ts_half[e] * along;
     }
 }
 
@@ -62,35 +61,39 @@ pub fn cells_to_vertices(mesh: &Mesh, c: &[f64], out: &mut [f64]) {
 
 /// The divergence of a flux per unit length through the edges, in each cell.
 pub fn divergence(mesh: &Mesh, a: f64, flux: &[f64], out: &mut [f64]) {
-    for (i, out) in out.iter_mut().enumerate() {
-        let mut sum = 0.0;
-        for k in 0..4 {
-            let e = mesh.cell_edges[i][k] as usize;
-            sum += mesh.cell_sign[i][k] * mesh.edge_len[e] * flux[e];
-        }
-        *out = sum / (mesh.cell_area[i] * a);
+    let inv_a = 1.0 / a;
+    for ((out, edges), w) in out.iter_mut().zip(&mesh.cell_edges).zip(&mesh.div_w) {
+        let sum = w[0] * flux[edges[0] as usize]
+            + w[1] * flux[edges[1] as usize]
+            + w[2] * flux[edges[2] as usize]
+            + w[3] * flux[edges[3] as usize];
+        *out = sum * inv_a;
     }
 }
 
 /// The relative vorticity at each vertex, from the circulation of the
 /// covariant wind around the polygon of the cell centers.
 pub fn vorticity(mesh: &Mesh, a: f64, u: &[f64], out: &mut [f64]) {
-    for (v, out) in out.iter_mut().enumerate() {
-        let mut sum = 0.0;
-        for k in 0..4 {
-            let e = mesh.vert_edges[v][k] as usize;
-            sum += mesh.vert_sign[v][k] * u[e] * mesh.edge_dist[e];
-        }
-        *out = sum / (mesh.vert_area[v] * a);
+    let inv_a = 1.0 / a;
+    for ((out, edges), w) in out.iter_mut().zip(&mesh.vert_edges).zip(&mesh.vert_circ) {
+        let sum = w[0] * u[edges[0] as usize]
+            + w[1] * u[edges[1] as usize]
+            + w[2] * u[edges[2] as usize]
+            + w[3] * u[edges[3] as usize];
+        *out = sum * inv_a;
     }
 }
 
 /// The covariant gradient of a cell field along each edge:
 /// `(φ_c2 − φ_c1) / (d a)`.
 pub fn gradient(mesh: &Mesh, a: f64, phi: &[f64], out: &mut [f64]) {
-    for (e, out) in out.iter_mut().enumerate() {
-        let [c1, c2] = mesh.edge_cells[e];
-        *out = (phi[c2 as usize] - phi[c1 as usize]) / (mesh.edge_dist[e] * a);
+    let inv_a = 1.0 / a;
+    for ((out, cells), inv) in out
+        .iter_mut()
+        .zip(&mesh.edge_cells)
+        .zip(&mesh.edge_inv_dist)
+    {
+        *out = (phi[cells[1] as usize] - phi[cells[0] as usize]) * (inv * inv_a);
     }
 }
 
