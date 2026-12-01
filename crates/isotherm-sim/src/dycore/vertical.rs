@@ -144,12 +144,91 @@ impl Levels {
     }
 }
 
-/// The pressure force along an edge between the cells 1 and 2, for the
-/// terms of level `k` at the two cells and the mean temperature: the part of
-/// `-(R T / δp)(λ ∇p_{k-1/2} + α ∇δp)` without the factor `1 / (d a)`.
+/// The reference temperature of the pressure force, a function of the
+/// pressure: `t0` at `p0`, then `T = t0 (p / p0)^c` up to the pressure
+/// where it reaches `t_top`, then `t_top`. The core takes the geopotential
+/// `Φ_r(p)` of the profile out of the geopotential of each level and
+/// computes it exactly (Simmons and Chen 1991), so that a resting
+/// atmosphere with this profile has no pressure force over orography.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reference {
+    pub t0: f64,
+    pub p0: f64,
+    /// `c = R Γ / g` for the lapse rate `Γ`.
+    pub c: f64,
+    pub t_top: f64,
+}
+
+impl Reference {
+    pub fn isothermal(t: f64, p0: f64) -> Reference {
+        Reference {
+            t0: t,
+            p0,
+            c: 0.0,
+            t_top: t,
+        }
+    }
+
+    /// The profile with the lapse rate `lapse` in K/m up to `t_top`.
+    pub fn lapse(t0: f64, p0: f64, lapse: f64, gravity: f64, t_top: f64) -> Reference {
+        Reference {
+            t0,
+            p0,
+            c: R * lapse / gravity,
+            t_top: t_top.min(t0),
+        }
+    }
+
+    /// `ln(p / p0)` at the top of the lapse, or `-∞`.
+    fn x_top(&self) -> f64 {
+        if self.c > 0.0 {
+            (self.t_top / self.t0).ln() / self.c
+        } else {
+            f64::NEG_INFINITY
+        }
+    }
+
+    /// The temperature at `ln p`.
+    pub fn t(&self, ln_p: f64) -> f64 {
+        let x = ln_p - self.p0.ln();
+        if x <= self.x_top() {
+            self.t_top
+        } else {
+            self.t0 * (self.c * x).exp()
+        }
+    }
+
+    /// The geopotential above `p0` at `ln p`.
+    pub fn phi(&self, ln_p: f64) -> f64 {
+        let x = ln_p - self.p0.ln();
+        let lapse = |x: f64| {
+            if self.c > 0.0 {
+                -R * self.t0 * (self.c * x).exp_m1() / self.c
+            } else {
+                -R * self.t0 * x
+            }
+        };
+        let top = self.x_top();
+        if x >= top {
+            lapse(x)
+        } else {
+            lapse(top) - R * self.t_top * (x - top)
+        }
+    }
+}
+
+/// `ln p` of a full level from its terms: `ln p_{k+1/2} - α_k`, the pressure
+/// at which the geopotential of [`Levels::geopotential`] is that of an
+/// isothermal column.
+pub fn ln_full(t: &Terms) -> f64 {
+    (t.up + t.dp).ln() - t.alpha
+}
+
+/// The pressure force along an edge between the cells 1 and 2 of level `k`
+/// without the geopotential, `-R T̄ δ(ln p)`, for the mean temperature and
+/// the terms at the two cells, without the factor `1 / (d a)`. With the
+/// difference of the geopotential of [`Levels::geopotential`], it cancels to
+/// rounding in an isothermal column at rest.
 pub fn pressure_force(t_mean: f64, a: &Terms, b: &Terms) -> f64 {
-    let dp = 0.5 * (a.dp + b.dp);
-    let lam = 0.5 * (a.lam + b.lam);
-    let alpha = 0.5 * (a.alpha + b.alpha);
-    -(R * t_mean / dp) * (lam * (b.up - a.up) + alpha * (b.dp - a.dp))
+    -R * t_mean * (ln_full(b) - ln_full(a))
 }

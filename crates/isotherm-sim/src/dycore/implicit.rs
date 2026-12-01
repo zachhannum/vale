@@ -8,6 +8,17 @@
 
 use crate::dycore::vertical::{KAPPA, Levels, R};
 
+/// The surface pressure of the reference state as a share of the reference
+/// pressure of the levels, over ground that rises above [`HIGH_GROUND`].
+/// There the surface pressure is far below the reference, and a reference at
+/// the mean sea level pressure makes the step unstable, at any step length;
+/// the IFS takes 800 hPa (Simmons, Hoskins and Burridge 1978).
+pub const SURFACE_SHARE: f64 = 0.8;
+
+/// The geopotential of the ground, in m²/s², above which the reference
+/// surface pressure is [`SURFACE_SHARE`] of the reference pressure.
+pub const HIGH_GROUND: f64 = 1.0e4;
+
 /// The matrices of the reference state.
 #[derive(Clone, Debug)]
 pub struct Implicit {
@@ -34,9 +45,18 @@ pub struct Implicit {
 }
 
 impl Implicit {
-    pub fn new(levels: &Levels, t_ref: f64) -> Implicit {
+    /// The reference state of a core over the ground with the geopotentials
+    /// `phis`: `T_r` and the surface pressure [`SURFACE_SHARE`] of `p_ref` of
+    /// the levels over high ground, else `p_ref`.
+    pub fn new(levels: &Levels, t_ref: f64, phis: &[f64]) -> Implicit {
+        let high = phis.iter().any(|&p| p > HIGH_GROUND);
+        let share = if high { SURFACE_SHARE } else { 1.0 };
+        Implicit::with_surface(levels, t_ref, share * levels.p_ref)
+    }
+
+    /// The reference state with the surface pressure `p_ref`.
+    pub fn with_surface(levels: &Levels, t_ref: f64, p_ref: f64) -> Implicit {
         let l = levels.count();
-        let p_ref = levels.p_ref;
         let terms: Vec<_> = (0..l).map(|k| levels.terms(k, p_ref)).collect();
         let dp_ref: Vec<f64> = terms.iter().map(|t| t.dp).collect();
         let mut gamma = vec![0.0; l * l];

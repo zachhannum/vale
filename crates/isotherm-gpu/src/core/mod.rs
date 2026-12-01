@@ -18,7 +18,7 @@ use isotherm_sim::dycore::forcing::HeldSuarez;
 use isotherm_sim::dycore::implicit::Implicit;
 use isotherm_sim::dycore::state::{History, State};
 use isotherm_sim::dycore::step::{MAX_TRACER_STEPS, Params};
-use isotherm_sim::dycore::vertical::{CP, KAPPA, Levels, R};
+use isotherm_sim::dycore::vertical::{CP, KAPPA, Levels, R, Reference};
 use isotherm_sim::grid::Grid;
 
 use crate::device::Gpu;
@@ -146,6 +146,7 @@ pub struct GpuCore {
     tr_count: usize,
     written_class: Option<usize>,
     forcing: Option<HeldSuarez>,
+    reference: Option<Reference>,
     /// The V-cycles of each solve.
     pub cycles: usize,
 }
@@ -202,7 +203,7 @@ impl GpuCore {
         ] {
             gpu.queue.write_buffer(&bufs[name], 0, bytes(words));
         }
-        let imp = Implicit::new(vert, params.t_ref);
+        let imp = Implicit::new(vert, params.t_ref, phis);
         let mut matrices: Vec<f32> = Vec::new();
         for m in [&imp.gamma, &imp.tau, &imp.e, &imp.e_inv] {
             matrices.extend(m.iter().map(|&x| x as f32));
@@ -336,6 +337,7 @@ impl GpuCore {
             tr_count: 0,
             written_class: None,
             forcing: None,
+            reference: None,
             cycles: 3,
         };
         core.write_levels();
@@ -369,6 +371,13 @@ impl GpuCore {
     /// step, or none.
     pub fn set_forcing(&mut self, hs: Option<HeldSuarez>) {
         self.forcing = hs;
+        self.written_class = None;
+    }
+
+    /// The reference profile of the pressure force, as
+    /// [`isotherm_sim::dycore::step::Core::reference`].
+    pub fn set_reference(&mut self, r: Option<Reference>) {
+        self.reference = r;
         self.written_class = None;
     }
 
@@ -596,6 +605,9 @@ impl GpuCore {
         let hs = self.forcing.unwrap_or_default();
         let top = self.p.sponge.map(|t| t.max(4.0 * dt));
         let sponge = top.map_or(1.0, |t| 1.0 / (1.0 + dt / t));
+        let rf = self
+            .reference
+            .unwrap_or_else(|| Reference::isothermal(self.imp.t_ref, self.vert.p_ref));
         let f = |x: f64| (x as f32).to_bits();
         let words: [u32; 48] = [
             self.cells as u32,
@@ -615,7 +627,7 @@ impl GpuCore {
             class as u32,
             self.g as u32,
             f(R * self.imp.t_ref / self.imp.p_ref),
-            f(self.imp.p_ref),
+            f(self.vert.p_ref),
             f(self.imp.t_ref),
             f(KAPPA),
             f(self.nu4),
@@ -642,10 +654,10 @@ impl GpuCore {
             0,
             0,
             0,
-            0,
-            0,
-            0,
-            0,
+            f(rf.t0),
+            f(rf.p0),
+            f(rf.c),
+            f(rf.t_top),
         ];
         self.gpu
             .queue

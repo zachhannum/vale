@@ -24,7 +24,7 @@ use crate::dycore::parallel::{
 };
 use crate::dycore::state::{self, History, State};
 use crate::dycore::tracer::{Reconstruction, Tracer};
-use crate::dycore::vertical::{CP, KAPPA, Levels, R, Terms};
+use crate::dycore::vertical::{CP, KAPPA, Levels, R, Reference, Terms, ln_full};
 use crate::grid::{Grid, Vector, dot};
 use crate::solver::Solver;
 
@@ -119,6 +119,8 @@ struct Damp {
     ke: Vec<f64>,
     lap: Vec<f64>,
     lap2: Vec<f64>,
+    /// The temperature less the reference profile.
+    dev: Vec<f64>,
 }
 
 /// The buffers of one level.
@@ -132,6 +134,10 @@ struct Scratch {
     lam: Vec<f64>,
     alp: Vec<f64>,
     pup: Vec<f64>,
+    /// `ln p` of the levels, see [`ln_full`].
+    lnp: Vec<f64>,
+    /// The temperature less the reference profile.
+    tdev: Vec<f64>,
     divf: Vec<f64>,
     un_n: Vec<f64>,
     mdot: Vec<f64>,
@@ -172,6 +178,9 @@ pub struct Core {
     /// The Coriolis parameter at the vertices.
     pub f: Vec<f64>,
     pub hist: History,
+    /// The reference profile of the pressure force, or `None` for the
+    /// isothermal profile at `t_ref`.
+    pub reference: Option<Reference>,
     phys: Tendencies,
     /// `+1` if the first vertex of an edge is ahead of the second along `s`.
     /// `−tn · vsign / length` of each edge, for the rotational part of the
@@ -245,7 +254,7 @@ impl Core {
         let (n, ne, l) = (mesh.cells, mesh.edges, vert.count());
         assert!(l <= MAX_LEVELS);
         assert_eq!(phis.len(), n);
-        let imp = Implicit::new(&vert, params.t_ref);
+        let imp = Implicit::new(&vert, params.t_ref, &phis);
         let f = coriolis(&mesh, params.omega, params.axis);
         let rot_w = rot_weights(&mesh);
         let (nv, nl) = (mesh.vertices, l);
@@ -269,6 +278,8 @@ impl Core {
             lam: c(),
             alp: c(),
             pup: c(),
+            lnp: c(),
+            tdev: c(),
             divf: c(),
             un_n: e(),
             mdot: zeros(n * (l + 1)),
@@ -313,6 +324,7 @@ impl Core {
             phis,
             f,
             hist,
+            reference: None,
             phys: Tendencies {
                 u: zeros(ne * l),
                 t: zeros(n * l),
@@ -332,6 +344,7 @@ impl Core {
                     ke: zeros(n),
                     lap: zeros(n),
                     lap2: zeros(n),
+                    dev: zeros(n),
                 })
                 .collect(),
             solvers,
@@ -386,7 +399,7 @@ impl Core {
     pub fn restore(&mut self, data: &[f64]) -> Result<(), String> {
         state::restore(&mut self.s, &mut self.hist, data)?;
         if self.hist.t_ref != self.imp.t_ref {
-            self.imp = Implicit::new(&self.vert, self.hist.t_ref);
+            self.imp = Implicit::new(&self.vert, self.hist.t_ref, &self.phis);
         }
         Ok(())
     }
@@ -416,11 +429,14 @@ impl Core {
             f,
             sc,
             lv,
+            reference,
             ..
         } = self;
         let (n, ne, l) = (mesh.cells, mesh.edges, vert.count());
         let a = params.a;
         let _ = phis;
+        let reference =
+            reference.unwrap_or_else(|| Reference::isothermal(params.t_ref, vert.p_ref));
         for_levels(
             pool,
             l,
@@ -429,14 +445,18 @@ impl Core {
                 (&mut sc.lam, n),
                 (&mut sc.alp, n),
                 (&mut sc.pup, n),
+                (&mut sc.lnp, n),
+                (&mut sc.tdev, n),
             ],
-            |k, [dp, lam, alp, pup]| {
+            |k, [dp, lam, alp, pup, lnp, tdev]| {
                 for i in 0..n {
                     let t = vert.terms(k, s.ps[i]);
                     dp[i] = t.dp;
                     lam[i] = t.lam;
                     alp[i] = t.alpha;
                     pup[i] = t.up;
+                    lnp[i] = ln_full(&t);
+                    tdev[i] = s.t[k * n + i] - reference.t(lnp[i]);
                 }
             },
         );
@@ -465,7 +485,7 @@ impl Core {
         // The columns: the surface pressure tendency, the vertical mass
         // flux, the geopotential, and ω/p.
         let (lvr, dp, lam, alp, pup, divf, t) =
-            (&*lv, &sc.dp, &sc.lam, &sc.alp, &sc.pup, &sc.divf, &s.t);
+            (&*lv, &sc.dp, &sc.lam, &sc.alp, &sc.pup, &sc.divf, &sc.tdev);
         let ps = &s.ps;
         let phis = &*phis;
         let inv_a = 1.0 / a;
@@ -516,7 +536,10 @@ impl Core {
                         vgs[k] = sum * inv_a;
                     }
                     dps[0][j] = -total;
-                    vert.geopotential(&terms[..l], &tc[..l], phis[i], &mut ph[..l]);
+                    // The geopotential less that of the reference profile
+                    // at the level: the part of the profile is exact.
+                    let base = phis[i] - reference.phi(ps[i].ln());
+                    vert.geopotential(&terms[..l], &tc[..l], base, &mut ph[..l]);
                     let mut above = 0.0;
                     mdot[0][j] = 0.0;
                     for k in 0..l {
@@ -545,7 +568,7 @@ impl Core {
                 let base = k * n;
                 let bern = |i: usize| w.kinetic[i] + sc_r.phi[base + i];
                 let inv_a = 1.0 / a;
-                let (dp, lam, alp, pup) = (&sc_r.dp, &sc_r.lam, &sc_r.alp, &sc_r.pup);
+                let (dp, lnp, tdev) = (&sc_r.dp, &sc_r.lnp, &sc_r.tdev);
                 let lower = (k + 1 < l).then(|| &sc_r.mdot[(k + 1) * n..(k + 2) * n]);
                 let upper = (k > 0).then(|| &sc_r.mdot[k * n..(k + 1) * n]);
                 for e in 0..ne {
@@ -553,12 +576,12 @@ impl Core {
                     let (c1, c2) = (c1 as usize, c2 as usize);
                     let (x1, x2) = (base + c1, base + c2);
                     let inv_d = mesh.edge_inv_dist[e] * inv_a;
-                    let tbar = 0.5 * (t[x1] + t[x2]);
+                    // `-R T̄ δ ln p` of the deviation from the reference
+                    // profile, whose force is in the geopotential.
+                    let tbar = 0.5 * (tdev[x1] + tdev[x2]);
                     let dpbar = 0.5 * (dp[x1] + dp[x2]);
                     let inv_dp = 1.0 / dpbar;
-                    let force = -(R * tbar * inv_dp)
-                        * (0.5 * (lam[x1] + lam[x2]) * (pup[x2] - pup[x1])
-                            + 0.5 * (alp[x1] + alp[x2]) * (dp[x2] - dp[x1]));
+                    let force = -R * tbar * (lnp[x2] - lnp[x1]);
                     let mut tend = nu[e] - (bern(c2) - bern(c1)) * inv_d + force * inv_d;
                     let ue = u[k * ne + e];
                     let mut adv = 0.0;
@@ -632,6 +655,7 @@ impl Core {
     fn slow(&mut self, _dt: f64) {
         let Core {
             mesh,
+            vert,
             params,
             pool,
             imp,
@@ -644,6 +668,9 @@ impl Core {
         let (n, ne, l) = (mesh.cells, mesh.edges, imp.l);
         let a = params.a;
         let rtr = R * imp.t_ref / imp.p_ref;
+        // G is 0 at the reference pressure of the levels, near the surface
+        // pressure, so that its constant part leaves no error of the solves.
+        let p_zero = vert.p_ref;
         let (ps, t) = (&s.ps, &s.t);
         for_chunks(pool, n, [(&mut sc.g, l)], |c0, [g]| {
             for r in tiles(g[0].len()) {
@@ -651,7 +678,7 @@ impl Core {
                 for k in 0..l {
                     let out = &mut g[k][r.clone()];
                     for (x, p) in out.iter_mut().zip(&ps[cells.clone()]) {
-                        *x = rtr * (p - imp.p_ref);
+                        *x = rtr * (p - p_zero);
                     }
                     for j in 0..l {
                         let c = imp.gamma[k * l + j];
@@ -725,6 +752,7 @@ impl Core {
         let Core {
             grid,
             mesh,
+            vert,
             params,
             pool,
             imp,
@@ -738,6 +766,9 @@ impl Core {
         let (n, ne, l) = (mesh.cells, mesh.edges, imp.l);
         let a = params.a;
         let rtr = R * imp.t_ref / imp.p_ref;
+        // G is 0 at the reference pressure of the levels, near the surface
+        // pressure, so that its constant part leaves no error of the solves.
+        let p_zero = vert.p_ref;
         let slow = (hist.steps + 1).min(3);
         let trap = hist.steps < 2;
         let ws: [f64; 3] = match slow {
@@ -806,7 +837,7 @@ impl Core {
                 for k in 0..l {
                     let out = &mut g[k][r.clone()];
                     for (x, p) in out.iter_mut().zip(&psstar[cells.clone()]) {
-                        *x = rtr * (p - imp.p_ref);
+                        *x = rtr * (p - p_zero);
                     }
                     for j in 0..l {
                         let c = imp.gamma[k * l + j];
@@ -1216,9 +1247,17 @@ impl Core {
             rot_w,
             nu4,
             dx_ratio,
+            vert,
+            reference,
             ..
         } = self;
         let (n, ne) = (mesh.cells, mesh.edges);
+        // The damping of the temperature acts on the deviation from the
+        // reference profile, which a level over orography crosses.
+        let reference =
+            reference.unwrap_or_else(|| Reference::isothermal(params.t_ref, vert.p_ref));
+        let vert = &*vert;
+        let ps = &s.ps;
         let a = params.a;
         let rate = params.div_factor.max(1.0) * dx_ratio.powi(4) / params.tau4;
         let nsub = ((rate * dt).ceil() as usize).max(1);
@@ -1251,7 +1290,10 @@ impl Core {
                     for x in 0..ne {
                         u[x] -= h * nu4 * (fdiv * e3[x] + e0[x]);
                     }
-                    laplacian(mesh, a, t, &mut d.lap);
+                    for i in 0..n {
+                        d.dev[i] = t[i] - reference.t(ln_full(&vert.terms(k, ps[i])));
+                    }
+                    laplacian(mesh, a, &d.dev, &mut d.lap);
                     laplacian(mesh, a, &d.lap, &mut d.lap2);
                     for i in 0..n {
                         t[i] -= h * nu4 * d.lap2[i];
