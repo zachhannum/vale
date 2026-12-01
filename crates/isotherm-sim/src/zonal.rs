@@ -53,10 +53,17 @@ const BREAK_POLEWARD: f64 = 0.2;
 const BOUNDARY_SHARE: f64 = 0.15;
 /// The Coriolis parameter of the Earth at 45°, in 1/s.
 const EARTH_F45: f64 = 2.0 * 7.292e-5 * std::f64::consts::FRAC_1_SQRT_2;
-/// The largest wind that the time step allows for, in m/s.
-const WIND_BOUND: f64 = 40.0;
+/// The smallest wind that the time step allows for, in m/s, and the margin
+/// on the fastest wind of the state.
+const WIND_FLOOR: f64 = 20.0;
+const WIND_MARGIN: f64 = 1.25;
 /// The Courant number of the time step.
 const COURANT: f64 = 0.45;
+/// The largest product of the sub-step with the Coriolis parameter, and
+/// with a rate of damping. The three-stage Runge-Kutta step is stable to
+/// √3 on the imaginary axis and to 2.5 on the negative real axis.
+const INERTIAL_LIMIT: f64 = 1.2;
+const DAMPING_LIMIT: f64 = 1.5;
 
 /// The constants of a planet that the zonal model needs.
 #[derive(Clone, Copy, Debug)]
@@ -183,11 +190,21 @@ impl Params {
         self.density = self.surface_pressure / (self.gas_constant * theta0);
     }
 
-    /// The length of the longest sub-step, in s.
-    fn longest_substep(&self) -> f64 {
+    /// The speed of the internal gravity wave of the two layers, in m/s.
+    fn wave_speed(&self) -> f64 {
+        (self.reduced_gravity * self.depth / 4.0).sqrt()
+    }
+
+    /// The length of the longest sub-step, in s, for the fastest wind
+    /// `wind`, the largest Coriolis parameter `f`, and the largest rate of
+    /// damping `rate`.
+    fn longest_substep(&self, wind: f64, f: f64, rate: f64) -> f64 {
         let dy = self.radius * PI / BANDS as f64;
-        let c = (self.reduced_gravity * self.depth / 4.0).sqrt();
-        COURANT * dy / (c + WIND_BOUND)
+        let wind = (WIND_MARGIN * wind).max(WIND_FLOOR);
+        let advection = COURANT * dy / (self.wave_speed() + wind);
+        advection
+            .min(INERTIAL_LIMIT / f.max(1e-30))
+            .min(DAMPING_LIMIT / rate.max(1e-30))
     }
 }
 
@@ -447,9 +464,20 @@ impl Zonal {
         -PI / 2.0 + (k as f64 + 0.5) * PI / BANDS as f64
     }
 
-    /// The number of sub-steps of a step of `dt_s` seconds.
+    /// The number of sub-steps of a step of `dt_s` seconds, from the
+    /// fastest wind of the state, the rotation, the friction, and the
+    /// relaxation of the interface.
     pub fn substeps(&self, dt_s: f64) -> usize {
-        ((dt_s / self.params.longest_substep()).ceil() as usize).max(1)
+        let s = &self.state;
+        let wind =
+            s.u1.iter()
+                .chain(&s.u2)
+                .fold(0.0_f64, |m, u| m.max(u.abs()));
+        let f = self.geometry.f.iter().fold(0.0_f64, |m, f| m.max(f.abs()));
+        let friction = self.friction_low.iter().fold(0.0_f64, |m, &r| m.max(r));
+        let rate = friction.max(self.params.friction_up) + 1.0 / self.params.relax;
+        let longest = self.params.longest_substep(wind, f, rate);
+        ((dt_s / longest).ceil() as usize).max(1)
     }
 
     /// The depth of the two layers, in m.
@@ -517,9 +545,15 @@ impl Zonal {
     pub fn spin_up(&mut self, forcing: &ZonalForcing, days: f64) {
         self.prepare(forcing);
         self.state.h2 = self.h2e;
-        let dt = days * 86_400.0;
-        let n = self.substeps(dt);
-        self.run(dt / n as f64, n);
+        // One day at a time, so that the sub-step follows the wind.
+        let whole = days.floor() as usize;
+        let rest = days - whole as f64;
+        for dt in
+            std::iter::repeat_n(86_400.0, whole).chain((rest > 0.0).then_some(rest * 86_400.0))
+        {
+            let n = self.substeps(dt);
+            self.run(dt / n as f64, n);
+        }
         self.diagnose();
     }
 

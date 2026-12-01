@@ -312,11 +312,12 @@ mod zonal {
     #[test]
     fn the_sub_steps_follow_the_courant_limit() {
         let z = Zonal::new(&earth(1.0));
-        // 0.45 Δy / (c + 40 m/s), with c = sqrt(g' H / 4) and g' = g H / (θ0 s).
+        // 0.45 Δy / (c + 20 m/s) for a slow wind, with c = sqrt(g' H / 4) and
+        // g' = g H / (θ0 s).
         let dy = 6.371e6 * PI / BANDS as f64;
         let theta0 = 300.0 - 45.0 / 3.0;
         let g_prime: f64 = 9.80665 * 10_000.0 / (theta0 * 140.0);
-        let longest = 0.45 * dy / ((g_prime * 10_000.0 / 4.0).sqrt() + 40.0);
+        let longest = 0.45 * dy / ((g_prime * 10_000.0 / 4.0).sqrt() + 20.0);
         let expected = (YEAR_STEP_S / longest).ceil() as usize;
         let t = equinox();
         let land = [0.0; BANDS];
@@ -330,6 +331,46 @@ mod zonal {
         );
         println!("sub-steps {}, formula {expected}", z.substeps(YEAR_STEP_S));
         assert!(z.substeps(YEAR_STEP_S).abs_diff(expected) <= 2);
+    }
+
+    /// Runs a year of the equinox over land or sea, and returns whether
+    /// the state stays finite and the fastest wind.
+    fn finite_year(planet: &Planet, land: f64) -> (bool, f64) {
+        let mut z = Zonal::new(planet);
+        let t = equinox();
+        let land = [land; BANDS];
+        let f = ZonalForcing {
+            temperature_k: &t,
+            land: &land,
+        };
+        for _ in 0..360 {
+            z.step(&f, YEAR_STEP_S);
+            if !z.is_healthy() {
+                return (false, f64::NAN);
+            }
+        }
+        let o = z.output();
+        let fastest =
+            o.u1.iter()
+                .chain(&o.u2)
+                .fold(0.0_f64, |m, u| m.max(u.abs()));
+        (true, fastest)
+    }
+
+    #[test]
+    fn a_fast_rotator_and_a_thin_air_over_land_stay_finite() {
+        for factor in [15.0, 30.0] {
+            let (finite, fastest) = finite_year(&earth(factor), 0.0);
+            println!("{factor} × Ω: fastest {fastest:.1} m/s");
+            assert!(finite && fastest < 150.0, "{factor}: {fastest}");
+        }
+        let thin = Planet {
+            surface_pressure_pa: 300.0,
+            ..earth(1.0)
+        };
+        let (finite, fastest) = finite_year(&thin, 1.0);
+        println!("300 Pa over land: fastest {fastest:.1} m/s");
+        assert!(finite && fastest < 150.0, "{fastest}");
     }
 
     #[test]
