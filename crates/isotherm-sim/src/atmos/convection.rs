@@ -239,7 +239,7 @@ pub fn dry_adjust(
         for k in (0..l - 1).rev() {
             let (a, b) = (k, k + 1);
             // The tolerance keeps rounding from mixing a neutral pair.
-            if t[a] / pi[a] >= t[b] / pi[b] * (1.0 - 1e-6) {
+            if t[a] / pi[a] >= t[b] / pi[b] * (1.0 - 1e-10) {
                 continue;
             }
             mixed = true;
