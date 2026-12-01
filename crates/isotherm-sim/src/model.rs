@@ -661,6 +661,9 @@ pub struct Model {
     snowfall: Vec<f64>,
     runoff: Vec<f64>,
     evaporation: Vec<f64>,
+    /// The flux into the air of each cell, with the heat of the snowfall,
+    /// in W/m².
+    air_flux: Vec<f64>,
     cloud: Vec<f64>,
     water: Vec<Water>,
     /// The temperature 2 m above the surface of each cell, in K.
@@ -762,6 +765,7 @@ impl Model {
             snowfall: zeros(),
             runoff: zeros(),
             evaporation: zeros(),
+            air_flux: zeros(),
             cloud: zeros(),
             t2m,
             stress_sum: vec![[0.0; 3]; n],
@@ -1222,6 +1226,7 @@ impl Model {
             self.t2m[i] = t2;
             self.snowfall[i] = snowfall;
             self.evaporation[i] = evap;
+            self.air_flux[i] = flux + p.fusion * snowfall;
             model_flux[c] += area * (flux + p.fusion * snowfall);
             model_evap[c] += area * evap;
         }
@@ -1543,6 +1548,12 @@ impl Model {
     /// The runoff of each land cell in the last step, in mm/day.
     pub fn runoff_mm_day(&self) -> &[f64] {
         &self.runoff
+    }
+
+    /// The flux into the air of each cell in the last surface step, with the
+    /// heat of the snowfall, in W/m².
+    pub fn air_flux(&self) -> &[f64] {
+        &self.air_flux
     }
 
     /// The evaporation of each cell in the last step, in kg/(m² s).
