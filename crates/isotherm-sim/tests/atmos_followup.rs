@@ -99,7 +99,8 @@ fn the_dry_adjustment_leaves_a_stable_column_alone() {
 
 #[test]
 fn the_dry_optical_depth_has_a_linear_part_and_a_shorter_stratospheric_time() {
-    let phys = Physics::earth();
+    let mut phys = Physics::earth();
+    phys.gray_profile = Some(radiation::DRY_LINEAR);
     let l = 40;
     let ps = 101_325.0;
     let eta: Vec<f64> = (0..=l).map(|k| k as f64 / l as f64).collect();
@@ -109,16 +110,16 @@ fn the_dry_optical_depth_has_a_linear_part_and_a_shorter_stratospheric_time() {
     radiation::optical_depth(&phys, 1.0, &p_half, &q, &mut tau);
     let fl = radiation::DRY_LINEAR;
     let top = tau[l];
-    // The surface value is the one of the pure σ² profile.
+    // The surface value is the one of the pure σ⁴ profile.
     let factor = phys.diffusivity * (ps / phys.p0).powf(phys.pressure_exponent);
     assert!((top - factor).abs() < 1e-12 * factor);
     for k in 0..=l {
         let s = eta[k];
-        let expect = top * (fl * s + (1.0 - fl) * s * s);
+        let expect = top * (fl * s + (1.0 - fl) * s.powi(4));
         assert!((tau[k] - expect).abs() < 1e-12 * top);
     }
     // The relaxation time at 50 hPa from the cooling of +5 K above 150 hPa,
-    // against the one of the pure σ² profile.
+    // against the one of the pure σ⁴ profile.
     let ts = 288.0_f64;
     let relax = |tau: &[f64]| -> f64 {
         let eq: Vec<f64> = (0..l)
@@ -165,7 +166,7 @@ fn the_dry_optical_depth_has_a_linear_part_and_a_shorter_stratospheric_time() {
             .unwrap();
         5.0 / (h0[k] - h1[k]) / 86_400.0
     };
-    let old: Vec<f64> = eta.iter().map(|s| top * s * s).collect();
+    let old: Vec<f64> = eta.iter().map(|s| top * s.powi(4)).collect();
     let (t_old, t_new) = (relax(&old), relax(&tau));
     println!("relaxation time at 50 hPa: sigma^2 {t_old:.1} d, with the linear part {t_new:.1} d");
     assert!(t_new < t_old);

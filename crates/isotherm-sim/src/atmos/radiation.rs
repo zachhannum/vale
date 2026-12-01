@@ -18,21 +18,40 @@ pub fn column_water(q: &[f64], p_half: &[f64], g: f64) -> f64 {
         / g
 }
 
+/// The constant `a` of the gray longwave optical depth of Byrne and
+/// O'Gorman (2013, J. Climate 26, 4000-4016; Eq. 2.4 of Byrne 2014): the
+/// part that does not follow the water.
+pub const BYRNE_A: f64 = 0.8678;
+/// The constant `b` of the same scheme, for `q` in kg/kg.
+pub const BYRNE_B: f64 = 1997.9;
+/// The dry optical depth of the tier 1 gases of the Earth preset
+/// (`Params::tau0`, with the reference CO2 and CH4).
+pub const DRY_EARTH: f64 = 0.276;
+
 /// The flux optical depth `τ` at the half levels, from the top, in `tau`
 /// (`L + 1` values). `dry` is the dry optical depth at the reference
 /// pressure (tier 1: `τ_0 + k_CO2 ln(c / c_0) + k_CH4 (√c − √c_0)`).
 ///
+/// With the Frierson profile (`gray_profile`):
+///
 /// ```text
-/// τ_s = 1.66 (p_s / p_0)^n [dry + k_H2O ln(1 + W / W_ref)]
-/// τ_dry(σ) ∝ f_l σ + (1 − f_l) σ²,   τ_wv(σ) ∝ ∫ q σ dσ   (follows the q of the column)
+/// τ(σ) = f_l σ + (1 − f_l) σ⁴   times  diffusivity (p_s / p_0)^n dry
 /// ```
+///
+/// Otherwise the scheme of Byrne and O'Gorman (2013), in `σ = p / p_s`:
+///
+/// ```text
+/// dτ/dσ = a μ + b q,   τ_s = a μ + b g W / p_s
+/// ```
+///
+/// `μ = dry / dry_earth` scales the part without water with the gases of the
+/// world. This scaling is our own construction; the paper has `μ = 1`.
 pub fn optical_depth(phys: &Physics, dry: f64, p_half: &[f64], q: &[f64], tau: &mut [f64]) {
     let l = q.len();
     let ps = p_half[l];
-    let w = column_water(q, p_half, phys.g);
-    let factor = phys.diffusivity * (ps / phys.p0).powf(phys.pressure_exponent);
-    let dry_part = factor * dry.max(0.0);
     if let Some(fl) = phys.gray_profile {
+        let factor = phys.diffusivity * (ps / phys.p0).powf(phys.pressure_exponent);
+        let dry_part = factor * dry.max(0.0);
         tau[0] = 0.0;
         for k in 0..l {
             let sigma = p_half[k + 1] / ps;
@@ -40,23 +59,11 @@ pub fn optical_depth(phys: &Physics, dry: f64, p_half: &[f64], q: &[f64], tau: &
         }
         return;
     }
-    let wet_part = factor * phys.k_h2o * (1.0 + w / phys.w_ref).ln();
-    // The weight of the water follows q σ; `tau[k]` holds the running sum.
-    let total: f64 = (0..l)
-        .map(|k| {
-            let p = 0.5 * (p_half[k] + p_half[k + 1]);
-            q[k].max(0.0) * p * (p_half[k + 1] - p_half[k])
-        })
-        .sum();
+    let mu = dry.max(0.0) / DRY_EARTH;
     tau[0] = 0.0;
-    let mut sum = 0.0;
     for k in 0..l {
-        let p = 0.5 * (p_half[k] + p_half[k + 1]);
-        sum += q[k].max(0.0) * p * (p_half[k + 1] - p_half[k]);
-        let sigma = p_half[k + 1] / ps;
-        let wet = if total > 0.0 { sum / total } else { 0.0 };
-        tau[k + 1] =
-            dry_part * (DRY_LINEAR * sigma + (1.0 - DRY_LINEAR) * sigma * sigma) + wet_part * wet;
+        let dsigma = (p_half[k + 1] - p_half[k]) / ps;
+        tau[k + 1] = tau[k] + (BYRNE_A * mu + BYRNE_B * q[k].max(0.0)) * dsigma;
     }
 }
 

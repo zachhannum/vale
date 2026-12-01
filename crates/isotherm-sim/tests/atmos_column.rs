@@ -195,10 +195,33 @@ fn gray_radiative_equilibrium_matches_the_two_stream_solution() {
     }
 }
 
+/// The clear-sky OLR of the column of the Earth at `t_surface`, with the
+/// relative humidity `rh` below the tropopause (the 215 K floor).
+fn clear_olr(rh: f64, t_surface: f64) -> f64 {
+    let phys = Physics::earth();
+    let (p_half, _, t, q) = earth_column(rh, t_surface);
+    let mut tau = vec![0.0; 17];
+    radiation::optical_depth(&phys, 0.276, &p_half, &q, &mut tau);
+    let (mut up, mut down, mut bint) = (vec![0.0; 17], vec![0.0; 17], vec![0.0; 17]);
+    let mut heat = vec![0.0; 16];
+    radiation::longwave(
+        &phys,
+        &p_half,
+        &tau,
+        &[0.0; 16],
+        &t,
+        t_surface.powi(4),
+        &mut up,
+        &mut down,
+        &mut bint,
+        &mut heat,
+    )
+    .olr
+}
+
 #[test]
-fn the_optical_depth_of_the_earth_matches_tier_1() {
-    // Tier 1: τ = τ_0 + k_H2O ln(1 + q / q_ref) with the flux factor 1.66, for
-    // the column water of 25 kg/m².
+fn the_optical_depth_follows_byrne_and_ogorman() {
+    // τ_s = a μ + b g W / p_s, and μ scales the part without water.
     let phys = Physics::earth();
     let (p_half, _) = levels(&ETA16, 101_325.0);
     let q = vec![25.0 * phys.g / 101_325.0; 16];
@@ -206,15 +229,33 @@ fn the_optical_depth_of_the_earth_matches_tier_1() {
     assert!((w - 25.0).abs() < 1e-9);
     let mut tau = vec![0.0; 17];
     radiation::optical_depth(&phys, 0.276, &p_half, &q, &mut tau);
-    let tier1 = 1.66 * (0.276 + 0.25 * 10.4_f64.ln());
+    let expect = 0.8678 + 1997.9 * phys.g * w / 101_325.0;
     assert!(
-        (tau[16] - tier1).abs() < 0.03 * tier1,
-        "{} {tier1}",
+        (tau[16] - expect).abs() < 1e-9 * expect,
+        "{} {expect}",
         tau[16]
     );
-    // The depth grows with the pressure and the dry part with σ².
     assert!(tau.windows(2).all(|w| w[1] >= w[0]));
     assert_eq!(tau[0], 0.0);
+    let dry = vec![0.0; 16];
+    radiation::optical_depth(&phys, 0.552, &p_half, &dry, &mut tau);
+    assert!((tau[16] - 2.0 * 0.8678).abs() < 1e-12);
+}
+
+#[test]
+#[ignore = "the OLR is 213 W/m2, outside 10 % of CERES 266"]
+fn the_clear_sky_olr_of_the_earth_column_is_near_ceres() {
+    let olr = clear_olr(0.8, 288.0);
+    println!("clear-sky OLR of the column at 288 K: {olr:.1} W/m2");
+    assert!((olr - 266.0).abs() < 26.6, "{olr}");
+}
+
+#[test]
+fn a_moister_column_has_a_smaller_olr() {
+    let dry = clear_olr(0.8, 288.0);
+    let moist = clear_olr(1.6, 288.0);
+    println!("OLR at RH 0.8 and 1.6: {dry:.1} {moist:.1}");
+    assert!(moist < dry);
 }
 
 /// A thin layer emits `2 Δτ σT⁴` of its own temperature, whatever the

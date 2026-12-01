@@ -458,9 +458,9 @@ fn compare(name: &str, gpu: &[f64], cpu: &[f64], rel: f64, abs: f64) -> Diff {
     }
 }
 
-/// At most 0.1 % of the entries exceed.
+/// At most 0.1 % of the entries exceed, and one entry at least (a column at the threshold of the dry adjustment flips).
 fn few(d: &Diff, what: &str) {
-    let allowed = d.count / 1000;
+    let allowed = (d.count / 1000).max(1);
     assert!(
         d.exceed <= allowed,
         "{what}: {} of {} entries exceed (worst at {}), max {:e} rms {:e} of {:e}",

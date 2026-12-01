@@ -345,18 +345,12 @@ fn phys_rad(@builtin(global_invocation_id) id: vec3<u32>) {
             wr(F_TAU, k + 1u, dry_part * (P.gray_fl * sg + (1.0 - P.gray_fl) * s2 * s2));
         }
     } else {
-        let wet_part = factor * P.k_h2o * log(1.0 + w / P.w_ref);
-        var total = 0.0;
+        // Byrne and O'Gorman (2013): dtau/dsigma = a mu + b q, mu = dry / dry_earth.
+        let mu = max(cin[2u * ci].z, 0.0) / 0.276;
+        var acc = 0.0;
         for (var k = 0u; k < l; k++) {
-            total += max(rd(F_Q, k), 0.0) * rd(F_PF, k) * dpk(k);
-        }
-        var sum = 0.0;
-        for (var k = 0u; k < l; k++) {
-            sum += max(rd(F_Q, k), 0.0) * rd(F_PF, k) * dpk(k);
-            let sg = rd(F_PH, k + 1u) / psv;
-            var wet = 0.0;
-            if total > 0.0 { wet = sum / total; }
-            wr(F_TAU, k + 1u, dry_part * (DRY_LINEAR * sg + (1.0 - DRY_LINEAR) * sg * sg) + wet_part * wet);
+            acc += (0.8678 * mu + 1997.9 * max(rd(F_Q, k), 0.0)) * (rd(F_PH, k + 1u) - rd(F_PH, k)) / psv;
+            wr(F_TAU, k + 1u, acc);
         }
     }
 
