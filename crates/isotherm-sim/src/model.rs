@@ -29,6 +29,49 @@ pub const SIGMA: f64 = 5.670_374e-8;
 /// not open.
 pub const MODEL_VERSION: u32 = 9;
 
+/// The fluxes at the top of the atmosphere, as means over the planet, in
+/// W/m², with the clouds and with no clouds at the same state.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TopFluxes {
+    pub insolation: f64,
+    pub reflected: f64,
+    pub reflected_clear: f64,
+    pub olr: f64,
+    pub olr_clear: f64,
+    /// The mean cloud cover.
+    pub cloud: f64,
+}
+
+impl TopFluxes {
+    /// The shortwave cloud radiative effect, negative where the clouds cool.
+    pub fn shortwave_effect(&self) -> f64 {
+        self.reflected_clear - self.reflected
+    }
+
+    /// The longwave cloud radiative effect.
+    pub fn longwave_effect(&self) -> f64 {
+        self.olr_clear - self.olr
+    }
+
+    pub fn albedo(&self) -> f64 {
+        self.reflected / self.insolation
+    }
+
+    pub fn clear_albedo(&self) -> f64 {
+        self.reflected_clear / self.insolation
+    }
+
+    /// The sum of the fluxes, each weighted by `w`.
+    pub fn add(&mut self, other: &TopFluxes, w: f64) {
+        self.insolation += w * other.insolation;
+        self.reflected += w * other.reflected;
+        self.reflected_clear += w * other.reflected_clear;
+        self.olr += w * other.olr;
+        self.olr_clear += w * other.olr_clear;
+        self.cloud += w * other.cloud;
+    }
+}
+
 /// The free constants of the model, with the values of the Earth preset.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Params {
@@ -1368,6 +1411,41 @@ impl Model {
             })
             .sum();
         sum / (4.0 * std::f64::consts::PI)
+    }
+
+    /// The fluxes at the top of the atmosphere of the last step, as means
+    /// over the planet, with the clouds of the step and with no clouds at
+    /// the same state.
+    pub fn top_fluxes(&self) -> TopFluxes {
+        self.top_fluxes_with(&self.cloud)
+    }
+
+    /// The fluxes at the top of the atmosphere of the last step, with the
+    /// cloud cover `cloud` of each cell in place of that of the model.
+    pub fn top_fluxes_with(&self, cloud: &[f64]) -> TopFluxes {
+        let s = &self.setup;
+        let st = &self.state;
+        let mut f = TopFluxes::default();
+        for i in 0..self.grid.len() {
+            let w = self.grid.area(i) / (4.0 * std::f64::consts::PI);
+            let ts = st.temperature[i] - s.lapse * s.height_m[i];
+            let canopy = self.moisture.canopy[i];
+            let window = if s.land[i] {
+                s.window(st.ground[i], ts).0
+            } else if st.ice[i] > 0.0 {
+                let tsurf = st.ground[i].min(s.params.melting_k);
+                st.ice_fraction[i] * s.window(tsurf, ts).0
+            } else {
+                0.0
+            };
+            f.insolation += w * self.sun[i];
+            f.reflected += w * self.sun[i] * s.optics(st, i, cloud[i], canopy).albedo;
+            f.reflected_clear += w * self.sun[i] * s.optics(st, i, 0.0, canopy).albedo;
+            f.olr += w * (s.cloudy_olr(ts, cloud[i]).0 + window);
+            f.olr_clear += w * (s.cloudy_olr(ts, 0.0).0 + window);
+            f.cloud += w * cloud[i];
+        }
+        f
     }
 
     /// The mean of a field over the planet, weighted by area.
