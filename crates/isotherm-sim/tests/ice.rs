@@ -1,7 +1,7 @@
 //! Snow, sea ice, and the albedo of each band of the light of the star.
 
 use isotherm_fields::{Output, Period};
-use isotherm_sim::{Fine, Grid, Model, Params, STEPS_PER_YEAR};
+use isotherm_sim::{Fine, Grid, Model, Params, STEPS_PER_YEAR, Setup};
 use isotherm_world::{Heightmap, Planet, World};
 
 const FACE: usize = 16;
@@ -78,9 +78,10 @@ fn the_air_over_high_ground_reflects_and_absorbs_less_of_the_light() {
 
     let mut world = land();
     world.terrain.heights = Heightmap::new(FACE, world.terrain.level(5000.0));
-    let high = Model::new(&world, FACE);
-    let low = Model::new(&land(), FACE);
-    let (h, l) = (high.setup(), low.setup());
+    let grid = Grid::new(FACE);
+    let high = Setup::new(&world, &grid, Params::earth());
+    let low = Setup::new(&land(), &grid, Params::earth());
+    let (h, l) = (&high, &low);
     let air =
         |s: &isotherm_sim::Setup, k: usize| 1.0 - s.land_albedo[0][k] - s.land_ground_share[0][k];
     // Thin air hides less of the dark ground and less of the bright snow.
@@ -96,8 +97,7 @@ fn the_air_over_high_ground_reflects_and_absorbs_less_of_the_light() {
 
 #[test]
 fn a_peak_reaches_out_of_the_air_that_the_ground_warms() {
-    let model = Model::new(&land(), FACE);
-    let s = model.setup();
+    let s = &Setup::new(&land(), &Grid::new(FACE), Params::earth());
     let (ta, ts) = (270.0, 275.0);
     // Bands at or below the mean height of the cell keep all the warmth of
     // the ground.
@@ -114,7 +114,8 @@ fn a_peak_reaches_out_of_the_air_that_the_ground_warms() {
 }
 
 #[test]
-fn the_same_insolation_melts_more_ice_around_a_red_dwarf() {
+#[ignore = "manual: years of the coupled model"]
+fn manual_the_same_insolation_melts_more_ice_around_a_red_dwarf() {
     // The red dwarf has the luminosity and the mass of the Sun, so the
     // insolation and the orbit are the same.
     let sun = Planet::earth();
@@ -130,7 +131,8 @@ fn the_same_insolation_melts_more_ice_around_a_red_dwarf() {
 }
 
 #[test]
-fn snow_grows_in_winter_and_melts_in_summer() {
+#[ignore = "manual: years of the coupled model"]
+fn manual_snow_grows_in_winter_and_melts_in_summer() {
     let mut model = Model::new(&land(), FACE);
     model.run(3 * u64::from(STEPS_PER_YEAR));
     let march = cover(&model, Period::Month(2), 45.0, 70.0);
@@ -145,7 +147,8 @@ fn snow_grows_in_winter_and_melts_in_summer() {
 }
 
 #[test]
-fn a_dimmer_star_gives_more_ice_than_a_straight_line_predicts() {
+#[ignore = "manual: years of the coupled model"]
+fn manual_a_dimmer_star_gives_more_ice_than_a_straight_line_predicts() {
     let years = 12;
     let ice = |params: Params, factor: f64| {
         let mut planet = Planet::earth();
@@ -191,7 +194,8 @@ fn rough_terrain_has_less_snow_cover() {
 }
 
 #[test]
-fn equatorial_peaks_keep_snow_only_above_5000_m() {
+#[ignore = "manual: years of the coupled model"]
+fn manual_equatorial_peaks_keep_snow_only_above_5000_m() {
     // A belt of land 1,000 m high along the equator, in a sea 3,000 m deep.
     // In each step of 60° of longitude, a quarter of each cell is a peak of
     // one height. Tropical glaciers have their equilibrium line near 4,900

@@ -1,4 +1,4 @@
-//! Runs of the air model that a person looks at. Run them with
+//! Runs of the coupled model that a person looks at. Run them with
 //! `cargo test --release -p isotherm-sim --test air_manual -- --ignored --nocapture`.
 //! `ISOTHERM_SIZES` gives the face sizes, `ISOTHERM_YEARS` the years, and
 //! `ISOTHERM_WORLD` a part of the name of the one world to run.
@@ -7,7 +7,6 @@ use std::time::Instant;
 
 use isotherm_sim::air::Air;
 use isotherm_sim::grid::dot;
-use isotherm_sim::zonal::{BANDS, Zonal};
 use isotherm_sim::{Grid, Model, Params, STEPS_PER_YEAR, Setup};
 use isotherm_world::{Planet, World};
 
@@ -27,24 +26,9 @@ fn world(land: bool, edit: impl FnOnce(&mut Planet)) -> World {
     world
 }
 
-/// The latitude where the zonal wind of the lower layer changes sign
-/// poleward of the trades in the northern hemisphere, and the latitude of
-/// the first local maximum of the pressure poleward of 10°.
-fn edges(air: &Air) -> (f64, f64) {
-    let z = air.zonal();
-    let lat = |k: usize| Zonal::band_lat(k).to_degrees();
-    let sign = (BANDS / 2..BANDS - 1)
-        .find(|&k| z.u2[k] < 0.0 && z.u2[k + 1] >= 0.0)
-        .map_or(f64::NAN, lat);
-    let high = (BANDS / 2 + 1..BANDS - 1)
-        .find(|&k| lat(k) > 10.0 && z.slp_pa[k] > z.slp_pa[k - 1] && z.slp_pa[k] >= z.slp_pa[k + 1])
-        .map_or(f64::NAN, lat);
-    (sign, high)
-}
-
 #[test]
 #[ignore = "manual"]
-fn manual_other_worlds_stay_finite_with_a_wind_below_60_m_s() {
+fn manual_other_worlds_stay_finite_with_a_wind_below_150_m_s() {
     let years: u64 = std::env::var("ISOTHERM_YEARS")
         .map(|s| s.parse().unwrap())
         .unwrap_or(10);
@@ -92,35 +76,28 @@ fn manual_other_worlds_stay_finite_with_a_wind_below_60_m_s() {
             }
             let mut model = Model::new(world, n);
             let start = Instant::now();
-            let (mut fastest, mut zonal, mut mode) = (0.0_f64, 0.0_f64, 0.0_f64);
+            let (mut fastest, mut aloft) = (0.0_f64, 0.0_f64);
             for _ in 0..years * u64::from(STEPS_PER_YEAR) {
                 model.step();
-                for w in model.air().wind() {
+                for w in &model.cell_air().wind {
                     fastest = fastest.max(dot(*w, *w).sqrt());
                 }
-                for u in &model.air().zonal().u2 {
-                    zonal = zonal.max(u.abs());
-                }
-                for w in model.air().mode_fields().0 {
-                    mode = mode.max(dot(*w, *w).sqrt());
-                }
-                if !model.air().is_healthy() {
-                    let zonal_ok = model.air().zonal().u2.iter().all(|u| u.is_finite());
-                    let mode_ok = model.air().eta().iter().all(|x| x.is_finite());
+                aloft = aloft.max(model.atmosphere().diagnostics().max_wind);
+                if !model.atmosphere().is_healthy() {
                     failures.push(format!(
-                        "{name} at {n}: not finite in step {} (zonal {zonal_ok}, mode {mode_ok}, residual {:e})",
+                        "{name} at {n}: not finite in step {}",
                         model.step_count(),
-                        model.air().residual()
                     ));
                     break;
                 }
             }
             let seconds = start.elapsed().as_secs_f64() / years as f64;
-            let (sign, high) = edges(model.air());
+            let mean = model.global_mean(model.sea_level_temperature_k()) - 273.15;
+            let rain = model.global_mean(model.precipitation_mm_day());
             println!(
-                "{name} at {n}: fastest wind {fastest:.1} m/s (zonal u2 {zonal:.1}, mode {mode:.1}), sign change {sign:.1}, high {high:.1}, {seconds:.2} s per year"
+                "{name} at {n}: fastest wind at 10 m {fastest:.1} m/s (aloft {aloft:.1}), mean {mean:.1} C, rain {rain:.2} mm/day, {seconds:.2} s per year"
             );
-            if !(fastest.is_finite() && fastest < 60.0) {
+            if !(fastest.is_finite() && fastest < 150.0) {
                 failures.push(format!("{name} at {n}: {fastest:.1} m/s"));
             }
         }

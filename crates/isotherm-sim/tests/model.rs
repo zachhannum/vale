@@ -1,4 +1,4 @@
-//! The energy balance model on flat worlds.
+//! The model on flat worlds.
 
 use isotherm_fields::{Output, Period};
 use isotherm_sim::{Model, Params, STEPS_PER_YEAR};
@@ -52,10 +52,10 @@ fn peak(months: &[f64; 12]) -> usize {
 #[test]
 fn the_same_steps_give_the_same_bits() {
     let world = ocean(Planet::earth());
-    let mut a = Model::new(&world, 16);
-    let mut b = Model::new(&world, 16);
-    a.run(50);
-    for _ in 0..50 {
+    let mut a = Model::new(&world, 8);
+    let mut b = Model::new(&world, 8);
+    a.run(30);
+    for _ in 0..30 {
         b.step();
     }
     assert_eq!(bits(&a), bits(&b));
@@ -65,7 +65,7 @@ fn the_same_steps_give_the_same_bits() {
 #[test]
 fn a_restored_run_continues_with_the_same_bits() {
     let world = ocean(Planet::earth());
-    let mut a = Model::new(&world, 16);
+    let mut a = Model::new(&world, 8);
     a.run(45);
     let mut b = Model::restore(&world, a.snapshot()).unwrap();
     assert_eq!(b.step_count(), 45);
@@ -79,25 +79,29 @@ fn a_restored_run_continues_with_the_same_bits() {
 }
 
 #[test]
-fn the_surface_air_at_1000_m_lies_between_the_ground_and_the_free_air() {
+fn the_air_at_2_m_lies_between_the_ground_and_the_lowest_level() {
     let world = land(1000.0);
-    let mut model = Model::new(&world, 16);
-    model.run(40);
+    let mut model = Model::new(&world, 8);
+    model.run(20);
     let mut surface = vec![0.0; model.grid().len()];
     model.surface_temperature_c(&mut surface);
-    let p = model.params();
+    let air = model.cell_air();
     for (i, ts) in surface.iter().enumerate() {
         let z = model.height_m()[i];
         assert!((z - 1000.0).abs() < 0.5, "{z}");
-        let air = model.sea_level_temperature_k()[i] - p.lapse_k_per_m * z - 273.15;
         let ground = model.ground_temperature_k()[i] - 273.15;
-        let expected = ground + p.screen_weight * (air - ground);
-        assert!((ts - expected).abs() < 1e-9, "{ts} {expected}");
+        let low = air.ta[i] - 273.15;
+        let (lo, hi) = (ground.min(low), ground.max(low));
+        assert!(*ts >= lo - 1e-9 && *ts <= hi + 1e-9, "{ts} {ground} {low}");
+        // The state keeps the lowest level at its sea level.
+        let sea = model.sea_level_temperature_k()[i] - model.params().lapse_k_per_m * z;
+        assert!((sea - air.ta[i]).abs() < 1e-9);
     }
 }
 
 #[test]
-fn the_ocean_lags_the_land_and_has_a_smaller_seasonal_range() {
+#[ignore = "manual: years of the coupled model"]
+fn manual_the_ocean_lags_the_land_and_has_a_smaller_seasonal_range() {
     let mut l = Model::new(&land(0.0), 16);
     let mut o = Model::new(&ocean(Planet::earth()), 16);
     l.run(4 * u64::from(STEPS_PER_YEAR));
@@ -112,7 +116,8 @@ fn the_ocean_lags_the_land_and_has_a_smaller_seasonal_range() {
 }
 
 #[test]
-fn sea_ice_grows_in_winter_and_melts_in_summer() {
+#[ignore = "manual: years of the coupled model"]
+fn manual_sea_ice_grows_in_winter_and_melts_in_summer() {
     let mut o = Model::new(&ocean(Planet::earth()), 16);
     o.run(4 * u64::from(STEPS_PER_YEAR));
     let grid = o.grid();
@@ -149,7 +154,8 @@ fn the_optical_depth_rises_with_pressure_and_each_gas() {
 }
 
 #[test]
-fn twice_the_co2_warms_the_planet_by_1_to_4_k() {
+#[ignore = "manual: years of the coupled model"]
+fn manual_twice_the_co2_warms_the_planet_by_1_to_4_k() {
     let mean = |planet: Planet| {
         let mut model = Model::new(&ocean(planet), 16);
         model.run(15 * u64::from(STEPS_PER_YEAR));

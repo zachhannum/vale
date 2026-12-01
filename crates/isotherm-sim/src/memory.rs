@@ -5,9 +5,8 @@ use std::sync::Arc;
 
 use isotherm_fields::{Field, KEEP_YEARS, Output, cells};
 
-use crate::air::Air;
+use crate::atmos::Atmosphere;
 use crate::grid::Grid;
-use crate::solver::Solver;
 use crate::{circulation, model, ocean};
 
 /// The bytes of the fields of one finished year with all outputs at face
@@ -38,8 +37,8 @@ pub fn model_bytes(face_size: usize) -> u64 {
     // The land and the water of each cell take a byte each.
     let own = (model::F64_PER_CELL * 8 + 2) as u64;
     cells * (Grid::bytes_per_cell() + ocean + own)
-        + Solver::bytes(face_size)
-        + Air::bytes(face_size)
+        + Atmosphere::bytes(face_size)
+        + model::coupling_bytes(face_size)
         + crate::gyre::bytes(face_size)
         + means_bytes(face_size)
 }
@@ -68,7 +67,7 @@ pub fn snapshot_bytes(face_size: usize) -> u64 {
     // the canopy, and the streamfunction of the gyres.
     cells(face_size) as u64 * (8 + crate::model::SNOW_BANDS as u64) * 8
         + cells(crate::gyre::face_size(face_size)) as u64 * 8
-        + Air::state_len(face_size) as u64 * 8
+        + model::air_state_len(face_size) as u64 * 8
         + means_bytes(face_size)
         - (KEEP_YEARS as u64 - 1) * year_bytes(face_size)
 }
@@ -79,19 +78,26 @@ mod tests {
     use crate::Model;
     use isotherm_world::{Planet, World};
 
+    /// A world of sea, which the model keeps stable for years.
+    fn ocean() -> World {
+        let mut world = World::flat("Ocean", Planet::earth(), 16);
+        world.terrain.sea_level_m = 100.0;
+        world
+    }
+
     /// The bytes of a run at each face size, as `docs/isotherm/DESIGN.md`
     /// gives them.
     const TABLE: [(usize, u64, u64); 4] = [
-        (32, 41_103_495, 11_023_439),
-        (64, 143_894_279, 43_906_127),
-        (128, 504_499_207, 174_847_055),
-        (256, 1_946_473_991, 698_610_767),
+        (32, 113_739_895, 36_481_359),
+        (64, 209_789_687, 70_248_783),
+        (128, 543_778_807, 204_728_655),
+        (256, 1_879_732_727, 742_648_143),
     ];
 
     #[test]
     fn model_bytes_counts_every_allocation() {
-        for n in [32, 64, 128] {
-            let world = World::flat("Flat", Planet::earth(), 16);
+        for n in [8, 16] {
+            let world = ocean();
             let mut model = Model::new(&world, n);
             model.run(31);
             // The run has no finished year yet, and a copy of the means
@@ -107,7 +113,7 @@ mod tests {
     #[test]
     fn model_bytes_counts_the_finished_years() {
         let n = 8;
-        let world = World::flat("Flat", Planet::earth(), 16);
+        let world = ocean();
         let mut model = Model::new(&world, n);
         model.run(u64::from(crate::STEPS_PER_YEAR) * (KEEP_YEARS as u64 + 1));
         assert_eq!(model.means().finished_years(), KEEP_YEARS);

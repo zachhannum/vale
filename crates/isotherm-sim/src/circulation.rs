@@ -120,6 +120,51 @@ impl Circulation {
         }
     }
 
+    /// Ends a month from the sums of the month in `means`, with the mean
+    /// stress of the air on the surface in `stress`, in N/m², as a tangent
+    /// vector in each cell. The stress replaces the bulk formula of the mean
+    /// wind.
+    pub fn month_end_from_stress(
+        &mut self,
+        grid: &Grid,
+        setup: &Setup,
+        means: &Means,
+        stress: &[Vector],
+    ) {
+        if let Some([t, _, _]) = partial_month(means) {
+            self.set_density(grid, setup, &sea_level(setup, &t));
+            self.scratch.copy_from_slice(stress);
+            self.apply_stress(grid, setup, true);
+        }
+    }
+
+    /// The circulation of a run that continues `means`, as
+    /// [`Circulation::resume`], with the stress of the last month in
+    /// `stress`.
+    pub fn resume_stress(
+        grid: &Grid,
+        setup: &Setup,
+        start: &[f64],
+        means: &Means,
+        psi: &[f64],
+        stress: &[Vector],
+    ) -> Circulation {
+        let mut circulation = Circulation::new(grid, setup, start);
+        if let Some([t, _, _]) = last_month(means) {
+            circulation.set_density(grid, setup, &sea_level(setup, &t));
+            circulation.gyres.set_streamfunction(psi);
+            circulation.scratch.copy_from_slice(stress);
+            circulation.apply_stress(grid, setup, false);
+        }
+        circulation
+    }
+
+    /// The stress of the air on the surface that the last month ended with,
+    /// in N/m².
+    pub fn stress(&self) -> &[Vector] {
+        &self.scratch
+    }
+
     /// Sets the density of the air at the surface from the sea-level
     /// temperature of each cell, in K.
     fn set_density(&mut self, grid: &Grid, setup: &Setup, temperature: &[f64]) {
@@ -144,17 +189,24 @@ impl Circulation {
         north: &[f64],
         solve: bool,
     ) {
-        let n = grid.len();
-        let a = setup.radius_m;
-        let omega = setup.omega;
         // The wind stress, in N/m², in `scratch`.
-        for i in 0..n {
+        for i in 0..grid.len() {
             let c = grid.center(i);
             let (e, nn) = east_north(c);
             let u = add(scale(e, east[i]), scale(nn, north[i]));
             let speed = (dot(u, u) + GUST * GUST).sqrt();
             self.scratch[i] = scale(u, self.density * DRAG * speed);
         }
+        self.apply_stress(grid, setup, solve);
+    }
+
+    /// Sets the currents from the stress in `scratch`. With `solve`, first
+    /// solves the streamfunction from the one of the month before.
+    #[allow(clippy::needless_range_loop)]
+    fn apply_stress(&mut self, grid: &Grid, setup: &Setup, solve: bool) {
+        let n = grid.len();
+        let a = setup.radius_m;
+        let omega = setup.omega;
         if solve {
             self.gyres.solve(grid, setup, &self.scratch);
         }

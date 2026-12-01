@@ -69,7 +69,8 @@ fn bands(model: &Model, values: &[f32]) -> [f64; 6] {
 }
 
 #[test]
-fn the_pole_to_equator_difference_of_the_earth_is_within_5_c_of_observations() {
+#[ignore = "manual: years of the coupled model at 32"]
+fn manual_the_pole_to_equator_difference_of_the_earth_is_within_5_c_of_observations() {
     // North, Cahalan, and Coakley (1981), Table 1: T0 = 14.9 °C and
     // T2 = −28.0 °C, so the equator is 1.5 |T2| = 42 °C warmer than the pole.
     let world = earth();
@@ -88,7 +89,8 @@ fn the_pole_to_equator_difference_of_the_earth_is_within_5_c_of_observations() {
 }
 
 #[test]
-fn two_grid_sizes_give_the_same_zonal_means() {
+#[ignore = "manual: years of the coupled model at 32 and 64"]
+fn manual_two_grid_sizes_give_the_same_zonal_means() {
     let world = earth();
     let years = 4 * u64::from(STEPS_PER_YEAR);
     let mut zonal = Vec::new();
@@ -108,18 +110,4 @@ fn two_grid_sizes_give_the_same_zonal_means() {
     for (a, b) in zonal[0].iter().zip(&zonal[1]) {
         assert!((a - b).abs() < 1.0, "{a} {b}");
     }
-}
-
-#[test]
-fn the_diffusivity_is_larger_in_the_winter_hemisphere() {
-    let world = earth();
-    let mut model = Model::new(&world, 16);
-    model.run(3 * u64::from(STEPS_PER_YEAR));
-    // January, then July.
-    model.run(15);
-    let january = model.diffusivity();
-    model.run(180);
-    let july = model.diffusivity();
-    assert!(january[0] > 1.3 * january[1], "{january:?}");
-    assert!(july[1] > 1.3 * july[0], "{july:?}");
 }

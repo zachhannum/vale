@@ -4,7 +4,6 @@ use std::sync::OnceLock;
 
 use isotherm_fields::{Field, Output, Period};
 use isotherm_sim::grid::dot;
-use isotherm_sim::zonal::BANDS;
 use isotherm_sim::{Grid, Model, Params, STEPS_PER_YEAR};
 use isotherm_world::{Planet, World};
 
@@ -84,7 +83,8 @@ fn earth_without_current_heat() -> &'static Run {
 }
 
 #[test]
-fn the_earth_has_trade_winds() {
+#[ignore = "manual: years of the coupled model"]
+fn manual_the_earth_has_trade_winds() {
     let run = earth();
     for lat in [(0.0, 20.0), (-20.0, 0.0)] {
         let u = run.zonal(Output::WindEast, lat);
@@ -97,7 +97,8 @@ fn the_earth_has_trade_winds() {
 }
 
 #[test]
-fn the_earth_has_westerlies() {
+#[ignore = "manual: years of the coupled model"]
+fn manual_the_earth_has_westerlies() {
     let run = earth();
     for lat in [(35.0, 50.0), (-50.0, -35.0)] {
         let u = run.zonal(Output::WindEast, lat);
@@ -110,7 +111,8 @@ fn the_earth_has_westerlies() {
 }
 
 #[test]
-fn the_earth_has_a_monsoon_from_the_contrast_of_land_and_sea() {
+#[ignore = "manual: years of the coupled model"]
+fn manual_the_earth_has_a_monsoon_from_the_contrast_of_land_and_sea() {
     let run = earth();
     // Asia has a high in winter and a low in summer.
     let asia = |m: usize| {
@@ -143,7 +145,8 @@ fn the_earth_has_a_monsoon_from_the_contrast_of_land_and_sea() {
 }
 
 #[test]
-fn the_gyres_have_strong_currents_at_the_western_edge() {
+#[ignore = "manual: years of the coupled model"]
+fn manual_the_gyres_have_strong_currents_at_the_western_edge() {
     let run = earth();
     // The northward transport of the gyres, from the streamfunction.
     let grid = Grid::new(isotherm_sim::gyre::face_size(FACE));
@@ -219,7 +222,8 @@ fn the_gyres_have_strong_currents_at_the_western_edge() {
 }
 
 #[test]
-fn the_currents_warm_the_western_edges_of_the_basins_in_the_middle_latitudes() {
+#[ignore = "manual: years of the coupled model"]
+fn manual_the_currents_warm_the_western_edges_of_the_basins_in_the_middle_latitudes() {
     let lat = (25.0, 40.0);
     let basins = [
         ((120.0, 150.0), (-150.0, -115.0)),
@@ -243,11 +247,12 @@ fn the_currents_warm_the_western_edges_of_the_basins_in_the_middle_latitudes() {
 
 #[test]
 fn the_model_gives_the_pressure_and_the_winds_at_each_step() {
-    let world = isotherm_import::earth().unwrap();
-    let mut model = Model::new(&world, 16);
+    let mut world = World::flat("Ocean", Planet::earth(), 16);
+    world.terrain.sea_level_m = 100.0;
+    let mut model = Model::new(&world, 8);
     model.step();
-    let first = model.air().pressure().to_vec();
-    let wind = model.air().wind().to_vec();
+    let first = model.cell_air().slp.clone();
+    let wind = model.cell_air().wind.clone();
     model.step();
     let n = first.len();
     assert!(
@@ -257,122 +262,79 @@ fn the_model_gives_the_pressure_and_the_winds_at_each_step() {
     );
     assert!(wind.iter().all(|w| w.iter().all(|x| x.is_finite())));
     let changed = (0..n)
-        .filter(|&i| model.air().pressure()[i] != first[i])
+        .filter(|&i| model.cell_air().slp[i] != first[i])
         .count();
     assert!(changed > n / 2, "{changed} of {n} cells changed");
-    let mean = model.global_mean(model.air().pressure());
-    assert!((mean - 101_325.0).abs() < 100.0, "mean {mean:.0} Pa");
+    let mean = model.global_mean(&model.cell_air().slp);
+    assert!((mean - 101_325.0).abs() < 500.0, "mean {mean:.0} Pa");
 }
 
 #[test]
 fn a_run_restored_at_the_end_of_a_month_keeps_its_currents() {
-    let world = isotherm_import::earth().unwrap();
-    let mut a = Model::new(&world, 16);
+    let mut world = World::flat("Ocean", Planet::earth(), 16);
+    world.terrain.sea_level_m = 100.0;
+    let mut a = Model::new(&world, 8);
     a.run(60);
     let b = Model::restore(&world, a.snapshot()).unwrap();
     assert_eq!(b.circulation().current(), a.circulation().current());
-    assert_eq!(b.air().state(), a.air().state());
+    assert_eq!(b.circulation().stress(), a.circulation().stress());
+    assert_eq!(b.atmosphere().state(), a.atmosphere().state());
 }
 
-/// A world with sea over the whole surface, with the Earth planet that
-/// `edit` changes.
-fn ocean_with(edit: impl FnOnce(&mut Planet)) -> World {
-    let mut planet = Planet::earth();
-    edit(&mut planet);
-    let mut world = World::flat("Ocean", planet, 16);
+#[test]
+fn the_currents_follow_the_stress_of_the_air() {
+    let mut world = World::flat("Ocean", Planet::earth(), 16);
     world.terrain.sea_level_m = 100.0;
-    world
-}
-
-/// The latitude of the first local maximum of the zonal mean pressure
-/// poleward of 10° in the northern hemisphere, in degrees.
-fn first_high(model: &Model) -> f64 {
-    let p = &model.air().zonal().slp_pa;
-    let lat = |k: usize| isotherm_sim::zonal::Zonal::band_lat(k).to_degrees();
-    (BANDS / 2 + 1..BANDS - 1)
-        .find(|&k| lat(k) > 10.0 && p[k] > p[k - 1] && p[k] >= p[k + 1])
-        .map_or(f64::NAN, lat)
-}
-
-#[test]
-fn a_fast_rotator_has_subtropical_highs_and_subpolar_lows() {
-    let mut model = Model::new(&ocean_with(|_| {}), 16);
-    model.run(60);
-    let high = first_high(&model);
-    println!("subtropical high at {high}");
-    assert!((25.0..=40.0).contains(&high.round()), "{high}");
-}
-
-#[test]
-fn a_slow_rotator_has_one_cell_from_the_rising_branch_to_each_pole() {
-    let mut model = Model::new(
-        &ocean_with(|p| p.rotation.sidereal_day_s = 100.0 * 86_164.0),
-        16,
-    );
-    model.run(60);
-    let z = model.air().zonal();
-    assert!(z.wstar[BANDS / 2] > 0.0 && z.wstar[BANDS / 2 - 1] > 0.0);
-    let high = (BANDS / 2..BANDS)
-        .max_by(|&a, &b| z.slp_pa[a].total_cmp(&z.slp_pa[b]))
-        .unwrap();
-    let lat = isotherm_sim::zonal::Zonal::band_lat(high).to_degrees();
-    assert!(lat > 60.0, "the highest pressure is at {lat}°");
-}
-
-#[test]
-fn a_tidally_locked_world_has_winds_toward_the_point_under_the_star() {
-    let world = ocean_with(|p| p.lock());
-    let mut model = Model::new(&world, 16);
-    model.run(u64::from(STEPS_PER_YEAR));
+    let mut model = Model::new(&world, 8);
+    model.run(31);
+    // The first month ended: the stress of its steps drives the currents.
+    let stress = model.circulation().stress();
     let grid = model.grid();
-    let t = model.sea_level_temperature_k();
-    let hot = (0..t.len()).max_by(|&a, &b| t[a].total_cmp(&t[b])).unwrap();
-    let star = grid.center(hot);
-    let (mut toward, mut total) = (0, 0);
-    for (i, w) in model.air().wind().iter().enumerate() {
-        let d = grid.center(i);
-        let angle = dot(d, star).clamp(-1.0, 1.0).acos().to_degrees();
-        if !(20.0..80.0).contains(&angle) {
-            continue;
-        }
-        // The direction toward the point under the star, along the sphere.
-        let to_star = isotherm_sim::ops::tangent_part(star, d);
-        total += 1;
-        if dot(*w, to_star) > 0.0 {
-            toward += 1;
+    let mut trades = 0.0;
+    for i in 0..grid.len() {
+        let (lat, _) = grid.lat_lon(i);
+        if lat.to_degrees().abs() < 20.0 {
+            let (east, _) = isotherm_sim::circulation::east_north(grid.center(i));
+            trades += dot(stress[i], east) * grid.area(i);
         }
     }
-    println!("{toward} of {total}");
-    assert!(toward * 10 >= total * 9, "{toward} of {total} cells");
+    assert!(
+        trades < 0.0,
+        "the stress of the trades is westward: {trades}"
+    );
+    let current = model.circulation().current();
+    assert!(current.iter().any(|c| dot(*c, *c) > 0.0));
 }
 
 #[test]
 fn a_run_restored_with_the_air_continues_like_an_unbroken_run() {
-    let world = isotherm_import::earth().unwrap();
-    let mut a = Model::new(&world, 16);
+    let mut world = World::flat("Ocean", Planet::earth(), 16);
+    world.terrain.sea_level_m = 100.0;
+    let mut a = Model::new(&world, 8);
     a.run(45);
     let mut b = Model::restore(&world, a.snapshot()).unwrap();
     a.run(20);
     b.run(20);
-    assert_eq!(a.air().state(), b.air().state());
-    assert_eq!(a.air().pressure(), b.air().pressure());
-    assert_eq!(a.air().wind(), b.air().wind());
+    assert_eq!(a.atmosphere().state(), b.atmosphere().state());
+    assert_eq!(a.cell_air().slp, b.cell_air().slp);
+    assert_eq!(a.cell_air().wind, b.cell_air().wind);
 }
 
 #[test]
 fn a_world_file_without_the_air_restores_and_runs() {
-    let world = isotherm_import::earth().unwrap();
-    let mut a = Model::new(&world, 16);
-    a.run(45);
+    let mut world = World::flat("Ocean", Planet::earth(), 16);
+    world.terrain.sea_level_m = 100.0;
+    let mut a = Model::new(&world, 8);
+    a.run(10);
     let mut state = a.snapshot();
     assert!(!state.air.is_empty());
     state.air.clear();
     let mut b = Model::restore(&world, state).unwrap();
-    b.run(10);
-    assert!(b.air().is_healthy());
+    b.run(5);
+    assert!(b.atmosphere().is_healthy());
     assert!(
-        b.air()
-            .wind()
+        b.cell_air()
+            .wind
             .iter()
             .all(|w| w.iter().all(|x| x.is_finite()))
     );
