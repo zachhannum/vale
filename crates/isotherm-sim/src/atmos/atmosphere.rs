@@ -272,6 +272,10 @@ pub struct Atmosphere {
     pub(super) diag: Diagnostics,
     pub timers: Timers,
     pub(super) steps: u64,
+    /// The carry of the model step that the blocks of physics have not given
+    /// the lowest level yet.
+    pub(super) carry_e: Vec<f64>,
+    pub(super) carry_w: Vec<f64>,
 }
 
 impl Atmosphere {
@@ -376,6 +380,8 @@ impl Atmosphere {
             diag: Diagnostics::default(),
             timers: Timers::default(),
             steps: 0,
+            carry_e: vec![0.0; cells],
+            carry_w: vec![0.0; cells],
             core_grid,
             config,
             phys,
@@ -443,7 +449,7 @@ impl Atmosphere {
 
     fn bytes_for(cells: usize, l: usize) -> u64 {
         let state = (Atmosphere::len_for(cells, l) as f64 * 8.0 * 2.6) as u64;
-        let physics = (cells * l * 6 * 8 + cells * l * 3 * 8) as u64;
+        let physics = (cells * l * 6 * 8 + cells * l * 3 * 8 + 2 * cells * 8) as u64;
         let tables = (cells * (size_of::<Column>() + size_of::<Sum>())) as u64;
         state + physics + tables + CoreMeans::new(1).heap_bytes() * cells as u64
     }
@@ -557,6 +563,7 @@ impl Atmosphere {
         let mut u_seen = 0.0_f64;
         let mut first = true;
         let mut blocks = 0;
+        let mut carried = 0.0;
         while first || steps_left > 0 {
             let t0 = Instant::now();
             self.core.flush_tracers();
@@ -586,6 +593,14 @@ impl Atmosphere {
             if refresh {
                 self.since_radiation = 0.0;
             }
+            // The carry goes in with the blocks, evenly over the model step.
+            let share = if steps_left == j {
+                1.0 - carried
+            } else {
+                dt_block / dt_model
+            };
+            carried += share;
+            self.apply_carry(share);
             self.physics(surface, &tau, dt_block, dt_block / dt_model, refresh);
             self.since_radiation += dt_block;
             self.core.params.tracer_every = k.min(crate::dycore::step::MAX_TRACER_STEPS);
@@ -659,7 +674,7 @@ impl Atmosphere {
     /// Sets the tiles from the surface, adds the carry to the lowest level,
     /// and clears the sums.
     fn begin(&mut self, surface: &SurfaceBlocks) {
-        let (n, l) = (self.cells, self.l);
+        let n = self.cells;
         for i in 0..n {
             for t in 0..TILES {
                 self.cols[i].tiles[t] = surface.tile(i, t);
@@ -667,9 +682,18 @@ impl Atmosphere {
             self.sums[i] = Sum::default();
         }
         self.core.flush_tracers();
+        self.carry_e.copy_from_slice(&surface.carry_e);
+        self.carry_w.copy_from_slice(&surface.carry_w);
+        self.means.clear();
+    }
+
+    /// Gives the lowest level the share `share` of the carry of the model
+    /// step, which the surface step could not place in the step before.
+    fn apply_carry(&mut self, share: f64) {
+        let (n, l) = (self.cells, self.l);
         let g = self.phys.g;
         for i in 0..n {
-            let (ce, cw) = (surface.carry_e[i], surface.carry_w[i]);
+            let (ce, cw) = (self.carry_e[i] * share, self.carry_w[i] * share);
             if ce == 0.0 && cw == 0.0 {
                 continue;
             }
@@ -690,7 +714,6 @@ impl Atmosphere {
                 self.core.s.q[k * n + i] -= deficit / dpk;
             }
         }
-        self.means.clear();
     }
 
     /// The wind of the cells in the basis of each cell, and the largest
