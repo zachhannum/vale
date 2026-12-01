@@ -31,7 +31,7 @@ pub enum Reconstruction {
     Quadratic,
 }
 
-const NEIGHBORS: usize = 8;
+pub const NEIGHBORS: usize = 8;
 
 /// The weights of the quadratic fit of each cell, at the midpoints of its
 /// four edges.
@@ -109,6 +109,19 @@ impl Quadratic {
         }
         Quadratic { cells, weights }
     }
+}
+
+/// The quadratic fit of the tracer: for each cell, its 8 neighbors (the
+/// cell itself fills the entries that a cube corner leaves out, with the
+/// weight 0), and for each of its 4 edges the weights of the 8 neighbors
+/// in the value at the midpoint of the edge. For the transport of a tracer
+/// on another device.
+pub fn quadratic_tables(
+    grid: &Grid,
+    mesh: &Mesh,
+) -> (Vec<[u32; NEIGHBORS]>, Vec<[[f64; NEIGHBORS]; 4]>) {
+    let q = Quadratic::new(grid, mesh);
+    (q.cells, q.weights)
 }
 
 /// Solves a 5 by 5 system by Gaussian elimination with pivoting.
