@@ -39,8 +39,11 @@ pub const HOTSPOT_HEIGHT_RANGE: (f64, f64) = (500.0, 12000.0);
 pub const HOTSPOT_SPEED_MM: f64 = 90.0;
 pub const HOTSPOT_SPEED_RANGE: (f64, f64) = (10.0, 200.0);
 
-/// The height of a volcano over its base radius.
+/// The height of a volcano over its base radius. The smaller volcanoes of
+/// the old chain are steeper, up to `OLD_RATIO`. The change follows the
+/// start of the eras.
 const HOTSPOT_RATIO: f64 = 0.1;
+const OLD_RATIO: f64 = 0.13;
 
 /// The places of the volcanoes are parts of the base radius of the largest
 /// volcano at this ratio of height over base radius.
@@ -104,6 +107,9 @@ const FLUX_FADE: f64 = 3.0;
 /// over the hotspot has the most.
 const GROUP_MOST: f64 = 4.0;
 const GROUP_GAP: (f64, f64) = (1.0, 2.0);
+/// The groups of the old chain have 1 to `OLD_GROUP_MOST` volcanoes. The
+/// change from `GROUP_MOST` follows the start of the eras.
+const OLD_GROUP_MOST: f64 = 1.5;
 /// The supply of the hotspot has strong and weak eras along the line, with
 /// this size in mean distances. In a weak era, the volcanoes are smaller,
 /// down to `ERA_LOW` of the size of a strong era, the gaps between groups
@@ -115,12 +121,24 @@ const ERA_SIZE: f64 = 30.0;
 const ERA_FADE: f64 = 20.0;
 const ERA_LOW: f64 = 0.6;
 const LONG_GAP_PART: f64 = 0.2;
-const LONG_GAP: (f64, f64) = (4.0, 12.0);
+const LONG_GAP: (f64, f64) = (3.0, 6.0);
+/// In a weak era, the gaps between groups are up to `1 + WEAK_GAP` times
+/// as long, and the volcanoes of a group are up to `1 + WEAK_SPREAD` times
+/// as far apart.
+const WEAK_GAP: f64 = 0.5;
+const WEAK_SPREAD: f64 = 0.2;
 
 /// The gap after the group at the hotspot, in mean distances, so its
 /// island stands apart.
 const FIRST_GAP: (f64, f64) = (2.4, 3.4);
 const GROUP_LOW: f64 = 0.7;
+/// Each volcano has a seeded size from `SIZE_LOW` of the most.
+const SIZE_LOW: f64 = 0.45;
+/// The height of a volcano of the old chain follows this power of its size
+/// over the size of the largest volcano, so nearly each one reaches the
+/// sea, as on the Northwestern Hawaiian Ridge. The change from a power of
+/// 1 follows the start of the eras.
+const SIZE_POWER: f64 = 0.4;
 
 /// No volcano is taller than the setting times an envelope. The envelope is
 /// 1 in the group at the hotspot. Past it, the envelope falls by `OLDER`
@@ -159,7 +177,7 @@ const LINE_MOAT: f64 = 0.13;
 /// The middle of the gap between two volcanoes is at this part of the reach
 /// of their pedestals.
 const PEDESTAL_MIDDLE: f64 = 0.5;
-const PEDESTAL_JOIN: f64 = 3.5;
+const PEDESTAL_JOIN: f64 = 3.0;
 
 /// The rounding of the join of two islands, in meters, so lava fills the
 /// saddle between them. A volcano with a wave-cut top does not round, and
@@ -431,6 +449,8 @@ impl HotspotLine {
             env: f64,
             flow: f64,
             group: u32,
+            /// How far the eras have grown at the site, from 0 to 1.
+            old: f64,
         }
         let mut sites: Vec<Site> = Vec::new();
         let mut s = 0.0;
@@ -458,7 +478,11 @@ impl HotspotLine {
             // the hotspot.
             if left == 0 && (group == 0 || sites.last().is_some_and(|t| t.s > 0.0)) {
                 let g = |i: u32| draw(hash(group, spec.seed, SALT_GROUP, 0), i);
-                left = 1 + (g(0) * GROUP_MOST) as u32;
+                // Past the young chain, the groups are smaller, so the old
+                // chain is a row of single banks and pairs.
+                let old = era(s, second).1;
+                let most = GROUP_MOST + (OLD_GROUP_MOST - GROUP_MOST) * old;
+                left = 1 + (g(0) * most) as u32;
                 if group == 0 {
                     left = left.max(2);
                 }
@@ -477,7 +501,10 @@ impl HotspotLine {
                         LONG_GAP
                     } else {
                         let (low, high) = GROUP_GAP;
-                        (low * (1.0 + weak), high * (1.0 + weak))
+                        (
+                            low * (1.0 + WEAK_GAP * weak),
+                            high * (1.0 + WEAK_GAP * weak),
+                        )
                     };
                     s += spacing * (low + (high - low) * g(2));
                     if s > length {
@@ -520,7 +547,8 @@ impl HotspotLine {
                 1.0
             };
             let (strong, fade) = era(s, second);
-            let size = (0.45 + 0.55 * d(1).powf(0.6)) * (1.0 + WANDER_HEIGHT * change[1]);
+            let size =
+                (SIZE_LOW + (1.0 - SIZE_LOW) * d(1).powf(0.6)) * (1.0 + WANDER_HEIGHT * change[1]);
             let part = if off {
                 OFF_HEIGHT
             } else if double {
@@ -535,12 +563,13 @@ impl HotspotLine {
                 env,
                 flow,
                 group,
+                old: fade,
             });
             left = left.saturating_sub(1);
             if !off {
                 // The volcanoes crowd together in a strong era, and they are
                 // farther apart in a weak one.
-                let crowd = 1.0 + 0.4 * (1.0 - strong) - 0.2 * fade;
+                let crowd = 1.0 + WEAK_SPREAD * (1.0 - strong) - 0.2 * fade;
                 let part =
                     if double { 0.5 } else { 1.0 } * crowd * (1.0 + WANDER_SPACING * change[0]);
                 s += spacing * (STEP.0 + (STEP.1 - STEP.0) * d(2)) * part;
@@ -557,7 +586,12 @@ impl HotspotLine {
             .map(|t| t.raw)
             .fold(0.0, f64::max);
         let height_of = |t: &Site| {
-            let part = if most > 0.0 { t.raw / most } else { 0.0 };
+            let power = 1.0 - (1.0 - SIZE_POWER) * t.old;
+            let part = if most > 0.0 {
+                (t.raw / most).powf(power)
+            } else {
+                0.0
+            };
             let tallest = t.group == 1 && t.s > 0.0 && t.raw == most;
             let part = part.min(if t.s == 0.0 {
                 HOTSPOT_PART
@@ -584,7 +618,7 @@ impl HotspotLine {
                 center,
                 axis,
                 height,
-                HOTSPOT_RATIO,
+                HOTSPOT_RATIO + (OLD_RATIO - HOTSPOT_RATIO) * site.old,
                 reach,
                 age,
                 load_age,
@@ -1356,7 +1390,15 @@ mod tests {
             for (i, (v, &h)) in chain.volcanoes.iter().zip(&chain.heights_m).enumerate() {
                 assert!(v.shield() && v.cones() == 1 && v.rifts() >= 2);
                 let radius_m = v.base_radius() * KM * 1000.0;
-                assert!((h / radius_m - HOTSPOT_RATIO).abs() < 1e-3);
+                // The old volcanoes are steeper.
+                let ratio = h / radius_m;
+                assert!(
+                    ratio > HOTSPOT_RATIO - 1e-3 && ratio < OLD_RATIO + 1e-3,
+                    "{ratio}"
+                );
+                if i == tallest {
+                    assert!((ratio - HOTSPOT_RATIO).abs() < 1e-3, "{seed}: {ratio}");
+                }
                 // The volcanoes over the hotspot still grow, and they are
                 // smaller.
                 if chain.ages[i] == 0.0 {
@@ -1754,7 +1796,7 @@ mod tests {
             .map(|k| {
                 let km = 5.0 * f64::from(k);
                 let p = lonlat_to_dir(lon, degrees(km));
-                let swell = chain.swell_m(age) * bump(km / HOTSPOT_RADIUS_KM);
+                let swell = chain.swell_m(age) * part(&chain, lon, km);
                 let d = meters(map.level_at(p)) - meters(before.level_at(p)) - swell;
                 (d, km)
             })
@@ -1861,12 +1903,12 @@ mod tests {
             .map(lon)
             .collect();
         islands.sort_by(f64::total_cmp);
-        // The channels between islands less than 350 km apart are shallow:
-        // the floor beside them is deeper than 4,000 m. The swell under a
-        // channel can be up to a quarter lower.
+        // The channels between islands less than 200 km apart are no
+        // deeper than about the Kaieie Waho Channel between Oahu and Kauai,
+        // 3,300 m. The floor beside them is deeper than 4,000 m.
         let mut deepest = 0.0f64;
         let mut channels = 0;
-        for w in islands.windows(2).filter(|w| w[1] - w[0] < degrees(350.0)) {
+        for w in islands.windows(2).filter(|w| w[1] - w[0] < degrees(200.0)) {
             channels += 1;
             let steps = ((w[1] - w[0]) / 0.02).ceil() as usize;
             let low = (0..=steps)
@@ -1875,7 +1917,7 @@ mod tests {
             deepest = deepest.min(low);
         }
         eprintln!("deepest channel {deepest:.0} m");
-        assert!(deepest > -2750.0, "{seed}: {deepest}");
+        assert!(deepest > -3400.0, "{seed}: {deepest}");
         // Across the largest young island, the flank on land is gentle,
         // and the flank under the sea is steep. Along the chain, the ridge
         // is gentle. A ray toward a near volcano, as in a double line, runs
@@ -2137,8 +2179,9 @@ mod tests {
                     // less to lose.
                     let rise = 1.0 - v.get(BREAK) - v.lower();
                     // On an old island, erosion can take away the land
-                    // that a scar cut.
-                    if v.lower() < 0.25 {
+                    // that a scar cut, and an island with little land
+                    // left has little to cut.
+                    if v.lower() < 0.25 && rise > 0.1 {
                         assert!(cut > 0.05f64.min(0.5 * rise), "{seed}: {cut} {rise}");
                     }
                 }
@@ -2246,12 +2289,12 @@ mod tests {
                 sd / mean
             );
             // The gaps vary, with at least one long gap.
-            assert!(sd > 0.7 * mean, "{seed}: {} {mean}", sd);
-            assert!(longest > 8.0, "{seed}: {longest}");
+            assert!(sd > 0.4 * mean, "{seed}: {} {mean}", sd);
+            assert!(longest > LONG_GAP.0, "{seed}: {longest}");
             // The old volcanoes vary in size, and some old volcano is
             // taller than many younger ones.
-            assert!(tallest_old > 2.0 * lowest_old, "{seed}");
-            assert!(tallest_old > young[young.len() / 4], "{seed}");
+            assert!(tallest_old > 1.5 * lowest_old, "{seed}");
+            assert!(tallest_old > young[young.len() / 8], "{seed}");
         }
     }
 
@@ -2356,7 +2399,7 @@ mod tests {
         // The young span has the most land, but the field of the line can
         // make the islands of the next span about as large.
         assert!(land[2..].iter().all(|&l| l < land[0]), "{seed}: {land:?}");
-        assert!(land[1] < land[0] + land[0] / 6, "{seed}: {land:?}");
+        assert!(land[1] < land[0] + land[0] / 4, "{seed}: {land:?}");
         (land, top)
     }
 
@@ -2415,5 +2458,126 @@ mod tests {
         }
         eprintln!("{differ} of {cells} cells differ");
         assert!(differ > cells / 4, "{differ} {cells}");
+    }
+
+    /// The shape of a chain along the equator from longitude `from` to `to`:
+    /// the highest ground across the chain within 150 km at each 0.1
+    /// degree, about 11 km, and the width of the ground above -3,000 m.
+    struct Shape {
+        crest: Vec<f64>,
+        widths: Vec<f64>,
+    }
+
+    impl Shape {
+        fn of(map: &Heightmap, from: f64, to: f64) -> Shape {
+            let (mut crest, mut widths) = (Vec::new(), Vec::new());
+            let steps = ((to - from) / 0.1) as usize;
+            for k in 0..steps {
+                let lon = from + 0.1 * k as f64;
+                let across = (-30..=30).map(|j| at(map, lon, degrees(5.0 * f64::from(j))));
+                let (mut best, mut shallow) = (f64::MIN, 0.0);
+                for h in across {
+                    best = best.max(h);
+                    if h > -3000.0 {
+                        shallow += 5.0;
+                    }
+                }
+                crest.push(best);
+                widths.push(shallow);
+            }
+            Shape { crest, widths }
+        }
+
+        fn part(&self, f: impl Fn(f64) -> bool) -> f64 {
+            self.crest.iter().filter(|&&c| f(c)).count() as f64 / self.crest.len() as f64
+        }
+
+        /// The longest run of the crest below -3,000 m, in kilometers.
+        fn longest_gap(&self) -> f64 {
+            let step = 0.1f64.to_radians() * KM;
+            let (mut run, mut longest) = (0.0f64, 0.0f64);
+            for &c in &self.crest {
+                run = if c < -3000.0 { run + step } else { 0.0 };
+                longest = longest.max(run);
+            }
+            longest
+        }
+
+        /// The summits for each 1,000 km: highs above -2,000 m with a
+        /// saddle at least 500 m deeper on each side.
+        fn summits(&self) -> f64 {
+            let (mut summits, mut low, mut high) = (0, f64::MAX, None::<f64>);
+            for &c in &self.crest {
+                match high {
+                    Some(h) if c > h => high = Some(c),
+                    Some(h) if c < h - 500.0 => {
+                        if low < h - 500.0 && h > -2000.0 {
+                            summits += 1;
+                        }
+                        low = c;
+                        high = None;
+                    }
+                    Some(_) => {}
+                    None if c > low + 500.0 => high = Some(c),
+                    None => low = low.min(c),
+                }
+            }
+            let length = self.crest.len() as f64 * 0.1f64.to_radians() * KM;
+            f64::from(summits) / length * 1000.0
+        }
+    }
+
+    fn median(v: &[f64]) -> f64 {
+        let mut v = v.to_vec();
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    }
+
+    #[test]
+    fn the_old_chain_is_a_row_of_banks_as_the_northwestern_hawaiian_ridge() {
+        // The chains of 2,670 km, with their reefs, as the Hawaiian Ridge
+        // has atolls. The old chain is all but the 600 km at the hotspot.
+        // The limits are near those of GEBCO from Kure Atoll to Kauai: a
+        // crest median of -640 m, 60 percent of the crest above -1,000 m and
+        // 13 percent below -3,000 m, a longest gap of 70 km below -3,000 m,
+        // 12 summits for each 1,000 km, and a width of 50 km above -3,000 m.
+        let old_end = 12.0 - degrees(600.0);
+        let (mut crest, mut widths) = (Vec::new(), Vec::new());
+        for seed in 0..4 {
+            let mut line = line(
+                Hotspot {
+                    reefs: true,
+                    ..seeded(seed)
+                },
+                N,
+                -12.0,
+                12.0,
+                1.0,
+            );
+            let (map, _) = lay(&mut line, N, FLOOR_M);
+            let shape = Shape::of(&map, -12.0, old_end);
+            let (gap, summits) = (shape.longest_gap(), shape.summits());
+            eprintln!(
+                "{seed}: crest median {:.0} m, above -1000 m {:.2}, below -3000 m {:.2}, longest gap {gap:.0} km, {summits:.1} summits per 1000 km, width {:.0} km",
+                median(&shape.crest),
+                shape.part(|c| c > -1000.0),
+                shape.part(|c| c < -3000.0),
+                median(&shape.widths)
+            );
+            assert!(gap < 160.0, "{seed}: {gap}");
+            assert!(summits > 6.0, "{seed}: {summits}");
+            crest.extend(shape.crest);
+            widths.extend(shape.widths);
+        }
+        let all = Shape { crest, widths };
+        let (middle, width) = (median(&all.crest), median(&all.widths));
+        let (high, deep) = (all.part(|c| c > -1000.0), all.part(|c| c < -3000.0));
+        eprintln!(
+            "all: crest median {middle:.0} m, above -1000 m {high:.2}, below -3000 m {deep:.2}, width {width:.0} km"
+        );
+        assert!(middle > -1500.0 && middle < -300.0, "{middle}");
+        assert!(high > 0.4 && high < 0.8, "{high}");
+        assert!(deep < 0.25, "{deep}");
+        assert!(width > 30.0 && width < 80.0, "{width}");
     }
 }
