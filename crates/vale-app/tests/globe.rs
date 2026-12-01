@@ -6689,6 +6689,7 @@ fn the_brush_panel_has_the_trench_mode_and_its_settings() {
     for name in [
         "Draw the axis of the trench.",
         "Age",
+        "Bend",
         &rise,
         "Radius",
         "Flow",
@@ -6710,6 +6711,7 @@ fn the_brush_panel_has_the_trench_mode_and_its_settings() {
         "Dip",
         "Back-arc",
         "Far side",
+        "Gap",
         "Continent",
     ] {
         assert!(h.query_all_by_label(name).next().is_none(), "{name}");
@@ -6732,9 +6734,10 @@ fn the_brush_panel_has_the_trench_mode_and_its_settings() {
     h.get_by_label("Back-arc").click();
     h.run_steps(2);
     assert!(h.state().globe.brush.trench_back_arc);
-    // The back-arc shows the far side.
+    // The back-arc shows the far side and the gap.
     assert_eq!(h.state().globe.brush.trench_far_side, FarSide::RemnantArc);
     assert!(h.query_all_by_label("Remnant arc").next().is_some());
+    assert!(h.query_all_by_label("Gap").next().is_some());
     h.get_by_label("Continent").click();
     h.run_steps(2);
     assert_eq!(h.state().globe.brush.trench_far_side, FarSide::Continent);

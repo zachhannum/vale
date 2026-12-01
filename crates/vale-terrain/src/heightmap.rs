@@ -1720,7 +1720,7 @@ impl Heightmap {
     /// stroke. Thus a second call with the same plan changes nothing. Call
     /// this in a stroke. Returns the number of texels that changed.
     pub fn ridge(&mut self, plan: &RidgePlan) -> usize {
-        self.lay(&plan.line, |start, at, p| {
+        self.lay(&plan.line, |_, start, at, p| {
             plan.level(start, at, plan.noise(p))
         })
     }
@@ -1729,14 +1729,23 @@ impl Heightmap {
     /// stroke, as `ridge` lays an ocean ridge. Returns the number of texels
     /// that changed.
     pub fn range(&mut self, plan: &RangePlan) -> usize {
-        self.lay(&plan.line, |start, at, _| plan.level(start, at))
+        self.lay(&plan.line, |_, start, at, _| plan.level(start, at))
     }
 
     /// Lays the trench of a plan on the ground from before the stroke, as
-    /// `ridge` lays an ocean ridge. Returns the number of texels that
-    /// changed.
+    /// `ridge` lays an ocean ridge. The relief of the ground from before the
+    /// stroke on the incoming plate dents the inner wall. Returns the number
+    /// of texels that changed.
     pub fn trench(&mut self, plan: &TrenchPlan) -> usize {
-        self.lay(&plan.line, |start, at, _| plan.level(start, at))
+        self.lay(&plan.line, |map, start, at, p| {
+            let bends = plan.bends(p, at);
+            let relief = plan
+                .dent_places(start, p, at, bends.axis)
+                .map_or(0.0, |places| {
+                    plan.relief_m(places.map(|q| map.level_before_between(q)))
+                });
+            plan.level(start, at, bends, relief)
+        })
     }
 
     /// Grows the volcanoes of a plan on the ground from before the stroke.
@@ -1786,14 +1795,14 @@ impl Heightmap {
     /// stroke, as `ridge` lays an ocean ridge. Call this in a stroke.
     /// Returns the number of texels that changed.
     pub fn abyssal(&mut self, plan: &AbyssalPlan) -> usize {
-        self.lay(&plan.line, |start, at, p| plan.level(start, at, p))
+        self.lay(&plan.line, |_, start, at, p| plan.level(start, at, p))
     }
 
     /// Lays the scarp of a plan on the ground from before the stroke, as
     /// `abyssal` lays abyssal hills. Call this in a stroke. Returns the
     /// number of texels that changed.
     pub fn scarp(&mut self, plan: &ScarpPlan) -> usize {
-        self.lay(&plan.line, |start, at, p| {
+        self.lay(&plan.line, |_, start, at, p| {
             plan.level(start, at, plan.bend(p), plan.drop(p), plan.width_at(p))
         })
     }
@@ -1843,7 +1852,11 @@ impl Heightmap {
     /// stroke, its place on the line, and its direction. A texel that the
     /// brush does not reach gets its level from before the stroke. Returns
     /// the number of texels that changed.
-    fn lay(&mut self, line: &LinePlan, level: impl Fn(u16, LinePoint, V3) -> u16) -> usize {
+    fn lay(
+        &mut self,
+        line: &LinePlan,
+        level: impl Fn(&Heightmap, u16, LinePoint, V3) -> u16,
+    ) -> usize {
         assert_eq!(line.face_size, self.n, "the face size of the plan");
         let mut changed = 0;
         for (face, rect) in line.rects.into_iter().enumerate() {
@@ -1857,7 +1870,7 @@ impl Heightmap {
                         LinePlace::On(place) => Some(place),
                     };
                     let start = self.level_before(face, x, y);
-                    let new = place.map_or(start, |place| level(start, place, p));
+                    let new = place.map_or(start, |place| level(self, start, place, p));
                     if new != self.texel(face, x, y) {
                         self.set(face, x, y, new);
                         changed += 1;
@@ -1877,6 +1890,26 @@ impl Heightmap {
         let (face, a, b) = face_of(d);
         let at = |a: f64| (warp(a) + 1.0) * 0.5 * self.n as f64 - 0.5;
         self.level_on_face(face, at(a), at(b), past)
+    }
+
+    /// The level from before the stroke at a direction, from the 4 texels
+    /// around it on its face in the ratio of the distances to their
+    /// centers. The texels at the face edge continue.
+    pub(crate) fn level_before_between(&self, d: V3) -> f64 {
+        let (face, a, b) = face_of(d);
+        let n = self.n as i64;
+        let at = |a: f64| (warp(a) + 1.0) * 0.5 * self.n as f64 - 0.5;
+        let (x, y) = (at(a), at(b));
+        let (x0, y0) = (x.floor(), y.floor());
+        let level = |i: f64, j: f64| {
+            let xi = (x0 as i64 + i as i64).clamp(0, n - 1) as usize;
+            let yi = (y0 as i64 + j as i64).clamp(0, n - 1) as usize;
+            f64::from(self.level_before(face, xi, yi))
+        };
+        let (tx, ty) = (x - x0, y - y0);
+        let top = level(0.0, 0.0) + (level(1.0, 0.0) - level(0.0, 0.0)) * tx;
+        let bottom = level(0.0, 1.0) + (level(1.0, 1.0) - level(0.0, 1.0)) * tx;
+        top + (bottom - top) * ty
     }
 
     /// `level_between` for a place on a face in texels. The center of texel

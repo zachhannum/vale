@@ -101,6 +101,8 @@ pub(crate) struct LinePoint {
     pub flow: f64,
     /// The distance along the line to its nearer end, in radians.
     pub end: f64,
+    /// The normal of the great circle of the nearest piece of the line.
+    pub n: V3,
 }
 
 /// What a plan does with a texel.
@@ -565,6 +567,7 @@ impl LinePlan {
                     across,
                     past: (distance * distance - across * across).max(0.0).sqrt(),
                     flow: s.q0 + (s.q1 - s.q0) * along,
+                    n: s.n,
                 });
             }
         }

@@ -26,7 +26,7 @@ use crate::globe::brush::{
     HILL_SCALE, HOTSPOT_SPEED, NOISE_GRAIN, OPACITY as BRUSH_OPACITY, RANGE_SPACING_KM,
     RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM,
     SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG,
-    TERRACE_STEP_M, TRENCH_DEPTH_M, WARP_KM, needs_height, shape_text,
+    TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
 };
 use crate::globe::combine::PolygonMode;
 use crate::globe::sweep;
@@ -1786,8 +1786,17 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
                         ui.selectable_value(&mut brush.trench_far_side, far_side, name);
                     }
                 });
+                number::stepper("Gap", &mut brush.trench_gap_km)
+                    .range(TRENCH_GAP_KM)
+                    .step(10.0)
+                    .decimals(0)
+                    .suffix(" km")
+                    .show(ui);
             }
         }
+        number::slider("Bend", &mut brush.trench_bend, TRENCH_BEND)
+            .percent()
+            .show(ui);
         seed(ui, state);
     } else if globe.brush.mode == Mode::Flatten {
         number::slider("Rate", &mut globe.brush.flatten_rate, FLATTEN_RATE)
