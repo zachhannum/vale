@@ -16,7 +16,9 @@ use std::sync::Arc;
 use bytemuck::{Pod, Zeroable};
 use isotherm_fields::Means;
 use isotherm_sim::atmos::spinup::{COLUMN_DAYS, FIXED_DAYS};
-use isotherm_sim::atmos::{Atmosphere as Air, BANDS, CP, Cache, Config, Planner, TILES, default_core};
+use isotherm_sim::atmos::{
+    Atmosphere as Air, BANDS, CP, Cache, Config, Planner, TILES, default_core,
+};
 use isotherm_sim::circulation::east_north;
 use isotherm_sim::coupling::{Downscale, SurfaceBlocks, reduce};
 use isotherm_sim::grid::dot;
@@ -49,8 +51,7 @@ const SUMS: u64 = 16;
 /// The bytes of the buffers on the GPU for each model cell: the terrain of
 /// the ocean, its cells and edges, the rates, the surface, its outputs, the
 /// air of the cell, and the sums of the month.
-const BYTES_PER_CELL: u64 =
-    64 + 32 + 32 + 16 + 48 + 32 + 16 + 4 + 48 + 8 + 32 + 100 + 4 + 4 * SUMS;
+const BYTES_PER_CELL: u64 = 64 + 32 + 32 + 16 + 48 + 32 + 16 + 4 + 48 + 8 + 32 + 100 + 4 + 4 * SUMS;
 /// The bytes of the buffers on the GPU for each core cell with 16 levels:
 /// the state and the work of the core, its tables, the solve, the physics,
 /// and the coupling.
@@ -307,7 +308,6 @@ fn health_reason(bits: u32, bad_cell: u32, face_size: usize) -> String {
     )
 }
 
-
 struct Pipelines {
     ocean_build: wgpu::ComputePipeline,
     ocean_advance: wgpu::ComputePipeline,
@@ -458,7 +458,9 @@ impl GpuModel {
     ) -> Result<GpuModel, String> {
         let core_n = core.unwrap_or_else(|| default_core(face_size));
         if core_n == 0 || !face_size.is_multiple_of(core_n) {
-            return Err(format!("The core {core_n} does not divide the grid {face_size}"));
+            return Err(format!(
+                "The core {core_n} does not divide the grid {face_size}"
+            ));
         }
         let grid = Grid::new(face_size);
         let setup = Setup::new(world, &grid, params);
@@ -522,7 +524,8 @@ impl GpuModel {
         let cells = grid.len();
         let core_cells = air.core_grid().len();
         let atmosphere = Air::state_len(n);
-        let fits = isotherm_sim::model::air_state_len(n) == air_state.len() && core_n == default_core(n);
+        let fits =
+            isotherm_sim::model::air_state_len(n) == air_state.len() && core_n == default_core(n);
         let spin_up = !fits || air.set_state(&air_state[..atmosphere]).is_err();
         let vectors = |at: usize| -> Vec<Vector> {
             air_state[at..at + 3 * cells].as_chunks::<3>().0.to_vec()
@@ -614,7 +617,10 @@ impl GpuModel {
         core.upload(&c.s, &c.hist);
         core.set_reference(c.reference);
         let physics = GpuPhysics::new(gpu, nc, &c.vert, &air.phys)?;
-        let dry_tau = air.dry_tau.clone().unwrap_or_else(|| vec![setup.dry_tau; nc]);
+        let dry_tau = air
+            .dry_tau
+            .clone()
+            .unwrap_or_else(|| vec![setup.dry_tau; nc]);
         physics.set_inputs(&c.phis, air.oro_a1(), &dry_tau, &vec![[0.0; BANDS]; nc]);
         physics.set_cache(&vec![Cache::new(l); nc]);
         let couple = Arc::new(Couple::new(&physics, &core)?);
@@ -629,7 +635,12 @@ impl GpuModel {
         let lv = air.phys.lv;
         let core_area = c.mesh.cell_area.clone();
         let radius2 = c.params.a * c.params.a;
-        let half = |k: usize| (c.vert.half(k, 0.0), c.vert.half(k, 1.0) - c.vert.half(k, 0.0));
+        let half = |k: usize| {
+            (
+                c.vert.half(k, 0.0),
+                c.vert.half(k, 1.0) - c.vert.half(k, 0.0),
+            )
+        };
         let ab: Vec<[f32; 2]> = (0..=l)
             .map(|k| [half(k).0 as f32, half(k).1 as f32])
             .collect();
@@ -650,9 +661,7 @@ impl GpuModel {
             0.0,
         ];
         let mut head = [0u8; 64];
-        head[..16].copy_from_slice(bytemuck::cast_slice(&[
-            nc as u32, l as u32, n as u32, 0u32,
-        ]));
+        head[..16].copy_from_slice(bytemuck::cast_slice(&[nc as u32, l as u32, n as u32, 0u32]));
         // The share of the carry is at byte 16, then the values.
         head[16..16 + 48].copy_from_slice(bytemuck::cast_slice(&[
             1.0f32, values[0], values[1], values[2], values[3], values[4], values[5], values[6],
@@ -1013,7 +1022,8 @@ impl GpuModel {
             None => self.air_totals()?,
         };
         let lv = self.lv;
-        let (block_seconds, radiation_seconds) = (self.planner.physics_step, self.planner.radiation_step);
+        let (block_seconds, radiation_seconds) =
+            (self.planner.physics_step, self.planner.radiation_step);
         let count = self.planner.steps(u_max, dt_model, self.n_prev);
         self.n_prev = count;
         let dt = dt_model / count as f64;
@@ -1103,11 +1113,15 @@ impl GpuModel {
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
-            self.kit.scale_q.go(&mut pass, self.core_area.len() * self.core.levels());
+            self.kit
+                .scale_q
+                .go(&mut pass, self.core_area.len() * self.core.levels());
         }
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
-            self.kit.shift_t.go(&mut pass, self.core_area.len() * self.core.levels());
+            self.kit
+                .shift_t
+                .go(&mut pass, self.core_area.len() * self.core.levels());
         }
         queue.submit([encoder.finish()]);
         self.coupling.downscale();
@@ -1139,8 +1153,6 @@ impl GpuModel {
         self.encode_surface(&mut encoder);
         gpu.queue.submit([encoder.finish()]);
         self.pending += 1;
-        if self.ledger.step % 30 == 0 {
-        }
         self.ledger.add_energy(absorbed, outgoing);
         if month_end {
             let healthy = self.read_back(month);
@@ -1150,8 +1162,12 @@ impl GpuModel {
                 .iter()
                 .map(|v| [v[0] / k, v[1] / k, v[2] / k])
                 .collect();
-            self.circulation
-                .month_end_from_stress(&self.grid, &self.setup, &self.ledger.means, &mean);
+            self.circulation.month_end_from_stress(
+                &self.grid,
+                &self.setup,
+                &self.ledger.means,
+                &mean,
+            );
             self.stress_sum.fill([0.0; 3]);
             self.stress_count = 0;
             self.upload_circulation();
@@ -1279,7 +1295,11 @@ impl GpuModel {
     /// The state of the run, read back from the GPU.
     pub fn try_state(&self) -> Result<State, String> {
         let n = self.count as usize;
-        let cells = f32s(&self.gpu.read(&[(self.coupling.buffer("mstate"), n as u64 * 32)])?[0]);
+        let cells = f32s(
+            &self
+                .gpu
+                .read(&[(self.coupling.buffer("mstate"), n as u64 * 32)])?[0],
+        );
         let mut state = State {
             temperature: vec![0.0; n],
             ground: vec![0.0; n],
@@ -1303,7 +1323,11 @@ impl GpuModel {
     /// The water of the run, read back from the GPU.
     pub fn try_water(&self) -> Result<WaterState, String> {
         let n = self.count as usize;
-        let cells = f32s(&self.gpu.read(&[(self.coupling.buffer("mwater"), n as u64 * 16)])?[0]);
+        let cells = f32s(
+            &self
+                .gpu
+                .read(&[(self.coupling.buffer("mwater"), n as u64 * 16)])?[0],
+        );
         let column = |k: usize| (0..n).map(|i| f64::from(cells[4 * i + k])).collect();
         Ok(WaterState {
             humidity: column(0),
@@ -1343,9 +1367,11 @@ impl GpuModel {
         let cells: Vec<[f32; 4]> = (0..self.count as usize)
             .map(|i| water_cell(water, i))
             .collect();
-        self.gpu
-            .queue
-            .write_buffer(self.coupling.buffer("mwater"), 0, bytemuck::cast_slice(&cells));
+        self.gpu.queue.write_buffer(
+            self.coupling.buffer("mwater"),
+            0,
+            bytemuck::cast_slice(&cells),
+        );
     }
 
     /// Replaces the state of the run, for tests that start the GPU and the
@@ -1354,9 +1380,11 @@ impl GpuModel {
         let cells: Vec<CellState> = (0..self.count as usize)
             .map(|i| cell_state(state, i))
             .collect();
-        self.gpu
-            .queue
-            .write_buffer(self.coupling.buffer("mstate"), 0, bytemuck::cast_slice(&cells));
+        self.gpu.queue.write_buffer(
+            self.coupling.buffer("mstate"),
+            0,
+            bytemuck::cast_slice(&cells),
+        );
     }
 
     /// Moves the ledger to `ledger` and sets the circulation that

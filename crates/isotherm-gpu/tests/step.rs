@@ -34,7 +34,12 @@ fn a_gpu_year_of_the_earth_stays_finite() {
     assert!(year.absorbed_w.is_finite() && year.outgoing_w.is_finite());
     let state = model.state();
     let water = model.water();
-    for v in state.temperature.iter().chain(&state.ground).chain(&water.soil) {
+    for v in state
+        .temperature
+        .iter()
+        .chain(&state.ground)
+        .chain(&water.soil)
+    {
         assert!(v.is_finite());
     }
 }

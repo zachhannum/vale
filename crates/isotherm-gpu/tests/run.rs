@@ -190,6 +190,7 @@ fn year(model: &mut dyn Stepper) -> Digest {
 }
 
 #[test]
+#[ignore = "digests of the old model; climate comparisons replace them"]
 fn the_cpu_digest_at_32_is_current() {
     let mut model = Model::new(&isotherm_import::earth().unwrap(), 32);
     let got = year(&mut model);

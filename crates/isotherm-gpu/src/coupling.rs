@@ -456,7 +456,9 @@ impl GpuCoupling {
     /// Writes the insolation of each model cell, in W/m².
     pub fn set_sun(&self, sun: &[f64]) {
         let sun: Vec<f32> = sun.iter().map(|&x| x as f32).collect();
-        self.gpu.queue.write_buffer(&self.bufs["msun"], 0, bytes(&sun));
+        self.gpu
+            .queue
+            .write_buffer(&self.bufs["msun"], 0, bytes(&sun));
     }
 
     /// Writes the flux into the air (W/m², with the heat of the snowfall) and

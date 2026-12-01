@@ -330,7 +330,9 @@ impl Simulation {
         gpu: Option<&Gpu>,
         core: Option<usize>,
     ) -> Result<Simulation, String> {
-        if let Some(Ok(model)) = gpu.map(|gpu| GpuModel::restore_with_core(gpu, world, state.clone(), core)) {
+        if let Some(Ok(model)) =
+            gpu.map(|gpu| GpuModel::restore_with_core(gpu, world, state.clone(), core))
+        {
             return Ok(Simulation::with_model(Box::new(model), true, threaded));
         }
         Ok(Simulation::with_model(
