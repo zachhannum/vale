@@ -171,7 +171,11 @@ fn mass_and_a_uniform_tracer_are_kept() {
     for _ in 0..40 {
         c.step(1800.0);
     }
-    let moved = c.s.ps.iter().zip(&ps0).fold(0.0_f64, |m, (a, b)| m.max((a - b).abs()));
+    let moved =
+        c.s.ps
+            .iter()
+            .zip(&ps0)
+            .fold(0.0_f64, |m, (a, b)| m.max((a - b).abs()));
     assert!(moved > 10.0, "ps moved by {moved}");
     let rel = c.mass() / mass - 1.0;
     println!("mass change {rel:.2e}, ps moved by {moved:.1} Pa");

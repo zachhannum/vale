@@ -322,8 +322,13 @@ impl Core {
             lv,
             [(&mut sc.divf, n), (&mut sc.un_n, ne)],
             |k, lvl, [divf, un]| {
-                lvl.w
-                    .diagnose(mesh, a, f, &dp[k * n..(k + 1) * n], &u[k * ne..(k + 1) * ne]);
+                lvl.w.diagnose(
+                    mesh,
+                    a,
+                    f,
+                    &dp[k * n..(k + 1) * n],
+                    &u[k * ne..(k + 1) * ne],
+                );
                 divergence(mesh, a, &lvl.w.flux, divf);
                 un.copy_from_slice(&lvl.w.un);
             },
@@ -418,8 +423,7 @@ impl Core {
                     let (c1, c2) = (c1 as usize, c2 as usize);
                     let d = mesh.edge_dist[e] * a;
                     let tbar = 0.5 * (t[base + c1] + t[base + c2]);
-                    let mut tend = nu[e]
-                        - (bern(c2) - bern(c1)) / d
+                    let mut tend = nu[e] - (bern(c2) - bern(c1)) / d
                         + pressure_force(tbar, &term(c1), &term(c2)) / d;
                     let dpbar = 0.5 * (sc_r.dp[base + c1] + sc_r.dp[base + c2]);
                     let ue = u[k * ne + e];
@@ -537,20 +541,15 @@ impl Core {
         let [sf, _, _] = &mut hist.slow_f;
         let (nu, nt, lin_u, lin_t, un) = (&sc.nu, &sc.nt, &sc.lin_u, &sc.lin_t, &sc.un_n);
         let flux = |k: usize, e: usize, lvr: &Vec<Level>| lvr[k].w.flux[e];
-        for_levels(
-            th,
-            l,
-            [(su, ne), (st, n), (sf, ne)],
-            |k, [su, st, sf]| {
-                for e in 0..ne {
-                    su[e] = nu[k * ne + e] - lin_u[k * ne + e];
-                    sf[e] = flux(k, e, lvr) - imp.dp_ref[k] * un[k * ne + e];
-                }
-                for i in 0..n {
-                    st[i] = nt[k * n + i] - lin_t[k * n + i];
-                }
-            },
-        );
+        for_levels(th, l, [(su, ne), (st, n), (sf, ne)], |k, [su, st, sf]| {
+            for e in 0..ne {
+                su[e] = nu[k * ne + e] - lin_u[k * ne + e];
+                sf[e] = flux(k, e, lvr) - imp.dp_ref[k] * un[k * ne + e];
+            }
+            for i in 0..n {
+                st[i] = nt[k * n + i] - lin_t[k * n + i];
+            }
+        });
     }
 
     /// The predictor, the Helmholtz solves, and the new wind, temperature,
@@ -592,11 +591,7 @@ impl Core {
             for_levels(
                 th,
                 l,
-                [
-                    (&mut sc.ustar, ne),
-                    (&mut sc.tstar, n),
-                    (&mut sc.fstar, ne),
-                ],
+                [(&mut sc.ustar, ne), (&mut sc.tstar, n), (&mut sc.fstar, ne)],
                 |k, [us, ts, fs]| {
                     for e in 0..ne {
                         let x = k * ne + e;
@@ -676,16 +671,8 @@ impl Core {
                 let m = t * per + j;
                 let c = beta * beta * imp_r.lambda[m] / (a * a);
                 let tol = if m == 0 { 1e-8 } else { 1e-6 };
-                let (_, it) = solver.solve_gmres(
-                    grid,
-                    ones,
-                    c,
-                    ones,
-                    &rho[m * n..(m + 1) * n],
-                    gm,
-                    tol,
-                    200,
-                );
+                let (_, it) =
+                    solver.solve_gmres(grid, ones, c, ones, &rho[m * n..(m + 1) * n], gm, tol, 200);
                 worst = worst.max(it);
             }
             worst
@@ -801,11 +788,8 @@ impl Core {
             let [mass, q] = o;
             for j in 0..mass[0].len() {
                 let i = c0 + j;
-                let (mut m, mut qq, mut dv) = (
-                    [0.0; MAX_LEVELS],
-                    [0.0; MAX_LEVELS],
-                    [0.0; MAX_LEVELS],
-                );
+                let (mut m, mut qq, mut dv) =
+                    ([0.0; MAX_LEVELS], [0.0; MAX_LEVELS], [0.0; MAX_LEVELS]);
                 let mut mdot = [0.0; MAX_LEVELS + 1];
                 let mut total = 0.0;
                 for k in 0..l {
@@ -877,51 +861,44 @@ impl Core {
         let top = params.sponge.map(|t| t.max(4.0 * dt));
         let heating = params.heating;
         let vsign = &*vsign;
-        for_each(
-            th,
-            lv,
-            [(&mut s.u, ne), (&mut s.t, n)],
-            |k, lvl, [u, t]| {
-                let Level { w, d } = lvl;
+        for_each(th, lv, [(&mut s.u, ne), (&mut s.t, n)], |k, lvl, [u, t]| {
+            let Level { w, d } = lvl;
+            covariant_to_cells(mesh, u, &mut w.v);
+            for i in 0..n {
+                d.ke[i] = 0.5 * dot(w.v[i], w.v[i]);
+            }
+            for _ in 0..nsub {
+                let Damp {
+                    v, un, dc, z, e, ..
+                } = &mut *d;
+                let [e0, e1, e2, e3] = e;
+                vector_parts(mesh, vsign, a, u, v, un, dc, z, e0, e1);
+                for x in 0..ne {
+                    e2[x] = e0[x] + e1[x];
+                }
+                vector_parts(mesh, vsign, a, e2, v, un, dc, z, e3, e0);
+                for x in 0..ne {
+                    u[x] -= h * nu4 * (fdiv * e3[x] + e0[x]);
+                }
+                laplacian(mesh, a, t, &mut d.lap);
+                laplacian(mesh, a, &d.lap, &mut d.lap2);
+                for i in 0..n {
+                    t[i] -= h * nu4 * d.lap2[i];
+                }
+            }
+            if let (0, Some(tau)) = (k, top) {
+                let f = 1.0 / (1.0 + dt / tau);
+                for x in u.iter_mut() {
+                    *x *= f;
+                }
+            }
+            if heating {
                 covariant_to_cells(mesh, u, &mut w.v);
                 for i in 0..n {
-                    d.ke[i] = 0.5 * dot(w.v[i], w.v[i]);
+                    t[i] += (d.ke[i] - 0.5 * dot(w.v[i], w.v[i])) / CP;
                 }
-                for _ in 0..nsub {
-                    let Damp {
-                        v, un, dc, z, e, ..
-                    } = &mut *d;
-                    let [e0, e1, e2, e3] = e;
-                    vector_parts(mesh, vsign, a, u, v, un, dc, z, e0, e1);
-                    for x in 0..ne {
-                        e2[x] = e0[x] + e1[x];
-                    }
-                    vector_parts(mesh, vsign, a, e2, v, un, dc, z, e3, e0);
-                    for x in 0..ne {
-                        u[x] -= h * nu4 * (fdiv * e3[x] + e0[x]);
-                    }
-                    laplacian(mesh, a, t, &mut d.lap);
-                    laplacian(mesh, a, &d.lap, &mut d.lap2);
-                    for i in 0..n {
-                        t[i] -= h * nu4 * d.lap2[i];
-                    }
-                }
-                if k == 0 {
-                    if let Some(tau) = top {
-                        let f = 1.0 / (1.0 + dt / tau);
-                        for x in u.iter_mut() {
-                            *x *= f;
-                        }
-                    }
-                }
-                if heating {
-                    covariant_to_cells(mesh, u, &mut w.v);
-                    for i in 0..n {
-                        t[i] += (d.ke[i] - 0.5 * dot(w.v[i], w.v[i])) / CP;
-                    }
-                }
-            },
-        );
+            }
+        });
     }
 
     /// The energy of the air, from the kinetic energy of the cell vectors.
@@ -1059,14 +1036,22 @@ pub fn damp_wind(mesh: &Mesh, a: f64, tau4: f64, div_factor: f64, u: &mut [f64],
     let h = dt / nsub as f64;
     let vsign = vertex_signs(mesh);
     let mut v = vec![[0.0; 3]; mesh.cells];
-    let (mut un, mut dc, mut z) = (vec![0.0; ne], vec![0.0; mesh.cells], vec![0.0; mesh.vertices]);
+    let (mut un, mut dc, mut z) = (
+        vec![0.0; ne],
+        vec![0.0; mesh.cells],
+        vec![0.0; mesh.vertices],
+    );
     let [mut e0, mut e1, mut e2, mut e3] = [(); 4].map(|_| vec![0.0; ne]);
     for _ in 0..nsub {
-        vector_parts(mesh, &vsign, a, u, &mut v, &mut un, &mut dc, &mut z, &mut e0, &mut e1);
+        vector_parts(
+            mesh, &vsign, a, u, &mut v, &mut un, &mut dc, &mut z, &mut e0, &mut e1,
+        );
         for x in 0..ne {
             e2[x] = e0[x] + e1[x];
         }
-        vector_parts(mesh, &vsign, a, &e2, &mut v, &mut un, &mut dc, &mut z, &mut e3, &mut e0);
+        vector_parts(
+            mesh, &vsign, a, &e2, &mut v, &mut un, &mut dc, &mut z, &mut e3, &mut e0,
+        );
         for x in 0..ne {
             u[x] -= h * nu4 * (div_factor * e3[x] + e0[x]);
         }

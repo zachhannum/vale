@@ -1,15 +1,17 @@
 //! The baroclinic test of Jablonowski and Williamson (2006): the balanced
 //! state stays steady, and the perturbed state grows a wave.
 
+#![allow(clippy::needless_range_loop)]
+
 use std::time::Instant;
 
 use isotherm_sim::Grid;
+use isotherm_sim::dycore::Mesh;
 use isotherm_sim::dycore::cases::lat_lon;
 use isotherm_sim::dycore::forcing::{jw_initial, jw_orography};
 use isotherm_sim::dycore::step::{Core, Params};
 use isotherm_sim::dycore::vertical::Levels;
-use isotherm_sim::dycore::Mesh;
-use isotherm_sim::grid::{dot, normalize, cross};
+use isotherm_sim::grid::{cross, dot, normalize};
 
 const DAY: f64 = 86400.0;
 
@@ -97,12 +99,11 @@ fn the_balanced_state_of_jw06_stays_steady_for_5_days_at_cs16() {
         })
         .unwrap();
     let worst = errors.iter().cloned().fold(0.0, f64::max);
-    let dt_err = c
-        .s
-        .t
-        .iter()
-        .zip(&t0)
-        .fold(0.0_f64, |m, (a, b)| m.max((a - b).abs()));
+    let dt_err =
+        c.s.t
+            .iter()
+            .zip(&t0)
+            .fold(0.0_f64, |m, (a, b)| m.max((a - b).abs()));
     let asym = asymmetry(&c, mid);
     println!(
         "JW06 steady, cs16, 5 days: l2 of the wind {:.3} m/s at level {mid}, worst level {worst:.3} m/s, max T change {dt_err:.2} K, asymmetry {asym:.3} m/s, {:.1} s",

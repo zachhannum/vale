@@ -48,7 +48,8 @@ impl HeldSuarez {
     pub fn equilibrium(&self, lat: f64, p: f64) -> f64 {
         let (s, c) = lat.sin_cos();
         let pr = p / self.p0;
-        let t = (315.0 - self.delta_t * s * s - self.delta_theta * pr.ln() * c * c) * pr.powf(KAPPA);
+        let t =
+            (315.0 - self.delta_t * s * s - self.delta_theta * pr.ln() * c * c) * pr.powf(KAPPA);
         t.max(self.t_min)
     }
 
@@ -134,10 +135,10 @@ pub fn jw_zonal_wind(lat: f64, eta: f64) -> f64 {
 pub fn jw_temperature(lat: f64, eta: f64) -> f64 {
     let (s, c) = lat.sin_cos();
     let v = eta_v(eta);
-    let first = (-2.0 * s.powi(6) * (c * c + 1.0 / 3.0) + 10.0 / 63.0) * 2.0 * U0 * v.cos().powf(1.5);
+    let first =
+        (-2.0 * s.powi(6) * (c * c + 1.0 / 3.0) + 10.0 / 63.0) * 2.0 * U0 * v.cos().powf(1.5);
     let second = (8.0 / 5.0 * c.powi(3) * (s * s + 2.0 / 3.0) - PI / 4.0) * A * OMEGA;
-    mean_temperature(eta)
-        + 0.75 * eta * PI * U0 / R * v.sin() * v.cos().sqrt() * (first + second)
+    mean_temperature(eta) + 0.75 * eta * PI * U0 / R * v.sin() * v.cos().sqrt() * (first + second)
 }
 
 /// The geopotential of the balanced state.

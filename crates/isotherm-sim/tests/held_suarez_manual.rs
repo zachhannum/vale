@@ -115,7 +115,8 @@ pub fn run(n: usize, levels: Levels, threads: usize, days: f64, discard: f64, dt
                 let w = core.wind(k);
                 let u: Vec<f64> = (0..nc).map(|i| dot(w[i], east[i])).collect();
                 let v: Vec<f64> = (0..nc).map(|i| dot(w[i], north[i])).collect();
-                let (mut mu, mut mv, mut mt) = (vec![0.0; BANDS], vec![0.0; BANDS], vec![0.0; BANDS]);
+                let (mut mu, mut mv, mut mt) =
+                    (vec![0.0; BANDS], vec![0.0; BANDS], vec![0.0; BANDS]);
                 for i in 0..nc {
                     let (b, a) = (cell_band[i], core.mesh.cell_area[i]);
                     mu[b] += a * u[i];
@@ -130,7 +131,10 @@ pub fn run(n: usize, levels: Levels, threads: usize, days: f64, discard: f64, dt
                     acc.t[k][b] += mt[b];
                 }
                 for i in 0..nc {
-                    let (b, a) = (cell_band[i], core.mesh.cell_area[i] / band_area[cell_band[i]]);
+                    let (b, a) = (
+                        cell_band[i],
+                        core.mesh.cell_area[i] / band_area[cell_band[i]],
+                    );
                     let (du, dv) = (u[i] - mu[b], v[i] - mv[b]);
                     let e = 0.5 * (du * du + dv * dv);
                     acc.eke[k][b] += a * e;
@@ -230,10 +234,18 @@ fn report(name: &str, m: &Means) {
         j[0].0, j[0].1, j[0].2, j[1].0, j[1].1, j[1].2, m.seconds
     );
     let mid = (0..m.sigma.len())
-        .min_by(|&a, &b| (m.sigma[a] - 0.5).abs().total_cmp(&(m.sigma[b] - 0.5).abs()))
+        .min_by(|&a, &b| {
+            (m.sigma[a] - 0.5)
+                .abs()
+                .total_cmp(&(m.sigma[b] - 0.5).abs())
+        })
         .unwrap();
     let low = (0..m.sigma.len())
-        .min_by(|&a, &b| (m.sigma[a] - 0.8).abs().total_cmp(&(m.sigma[b] - 0.8).abs()))
+        .min_by(|&a, &b| {
+            (m.sigma[a] - 0.8)
+                .abs()
+                .total_cmp(&(m.sigma[b] - 0.8).abs())
+        })
         .unwrap();
     println!(
         "{name}: corner eddy kinetic energy against the band mean: sigma {:.2}: {:.3}, sigma {:.2}: {:.3}",
