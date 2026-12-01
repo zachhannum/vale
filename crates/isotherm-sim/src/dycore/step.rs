@@ -355,6 +355,18 @@ impl Core {
         &mut self.phys
     }
 
+    /// The pool of threads of the core.
+    pub fn pool(&self) -> &Pool {
+        &self.pool
+    }
+
+    /// Fills the tendencies of the physics on the pool of the core. The
+    /// closure gets the pool, the mesh, and the tendencies.
+    pub fn with_physics<R>(&mut self, f: impl FnOnce(&Pool, &Mesh, &mut Tendencies) -> R) -> R {
+        self.phys.active = true;
+        f(&self.pool, &self.mesh, &mut self.phys)
+    }
+
     /// Sets the tendencies of the physics to 0.
     pub fn clear_physics(&mut self) {
         let p = &mut self.phys;

@@ -27,6 +27,14 @@ pub fn optical_depth(phys: &Physics, dry: f64, p_half: &[f64], q: &[f64], tau: &
     let w = column_water(q, p_half, phys.g);
     let factor = phys.diffusivity * (ps / phys.p0).powf(phys.pressure_exponent);
     let dry_part = factor * dry.max(0.0);
+    if let Some(fl) = phys.gray_profile {
+        tau[0] = 0.0;
+        for k in 0..l {
+            let sigma = p_half[k + 1] / ps;
+            tau[k + 1] = dry_part * (fl * sigma + (1.0 - fl) * sigma.powi(4));
+        }
+        return;
+    }
     let wet_part = factor * phys.k_h2o * (1.0 + w / phys.w_ref).ln();
     // The weight of the water follows q σ; `tau[k]` holds the running sum.
     let total: f64 = (0..l)

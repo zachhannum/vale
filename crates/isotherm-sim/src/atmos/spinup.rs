@@ -1,0 +1,142 @@
+//! The spin-up of the atmosphere (PLAN 7.1): each column goes to a
+//! radiative-convective state at rest over its fixed surface, then the
+//! atmosphere runs with the surface fixed.
+
+use super::atmosphere::{Atmosphere, Work, range};
+use super::{BANDS, ColumnIn, ColumnState, TILES, step_column};
+use crate::coupling::SurfaceBlocks;
+use crate::dycore::parallel::SyncSlice;
+use crate::model::saturation;
+use crate::setup::Setup;
+
+/// The days of the columns alone and of the atmosphere with a fixed surface.
+pub const COLUMN_DAYS: f64 = 30.0;
+pub const FIXED_DAYS: f64 = 60.0;
+
+/// The step of the columns, in s.
+const COLUMN_STEP: f64 = 3600.0;
+
+impl Atmosphere {
+    /// Rest with a radiative-convective column in each cell, then 60 days
+    /// with the surface fixed.
+    pub fn spin_up(&mut self, setup: &Setup, surface: &SurfaceBlocks) {
+        self.spin_up_days(setup, surface, COLUMN_DAYS, FIXED_DAYS);
+    }
+
+    pub fn spin_up_days(
+        &mut self,
+        setup: &Setup,
+        surface: &SurfaceBlocks,
+        column_days: f64,
+        fixed_days: f64,
+    ) {
+        self.rest_columns(setup, surface, column_days);
+        let steps = (fixed_days * 86_400.0 / setup.dt).round() as usize;
+        for _ in 0..steps {
+            self.step(setup, surface, setup.dt);
+        }
+    }
+
+    /// Puts the air at rest in a radiative-convective state of each column
+    /// over its surface, with the surface temperature fixed.
+    pub fn rest_columns(&mut self, setup: &Setup, surface: &SurfaceBlocks, days: f64) {
+        let (n, l) = (self.cells, self.l);
+        let mut new_t = vec![0.0; n * l];
+        let mut new_q = vec![0.0; n * l];
+        let tau: Vec<f64> = match &self.dry_tau {
+            Some(v) => v.clone(),
+            None => vec![setup.dry_tau; n],
+        };
+        let steps = (days * 86_400.0 / COLUMN_STEP).round() as usize;
+        {
+            let Atmosphere {
+                core,
+                cols,
+                work,
+                phys,
+                oro_a1,
+                ..
+            } = self;
+            let core: &crate::dycore::step::Core = core;
+            let pool = core.pool();
+            let threads = pool.threads();
+            let cols_s = SyncSlice::new(cols);
+            let work_s = SyncSlice::new(work);
+            let nt = SyncSlice::new(&mut new_t);
+            let nq = SyncSlice::new(&mut new_q);
+            let phys: &super::Physics = phys;
+            pool.run(&|t| {
+                // SAFETY: each thread has its own buffer and its own cells.
+                let w: &mut Work = unsafe { &mut work_s.part(t, 1)[0] };
+                for i in range(n, threads, t) {
+                    let col = unsafe { &mut cols_s.part(i, 1)[0] };
+                    for tile in 0..TILES {
+                        col.tiles[tile] = surface.tile(i, tile);
+                    }
+                    let ps = core.s.ps[i];
+                    for k in 0..=l {
+                        w.p_half[k] = core.vert.half(k, ps);
+                    }
+                    let t_s: f64 = col.tiles.iter().map(|t| t.share * t.t_s).sum();
+                    for k in 0..l {
+                        w.p_full[k] = 0.5 * (w.p_half[k] + w.p_half[k + 1]);
+                        w.t[k] = (t_s * (w.p_full[k] / ps).powf(0.19)).max(210.0);
+                        w.q[k] = 0.5 * saturation(w.t[k], w.p_full[k]).0;
+                        w.u[k] = 0.0;
+                        w.v[k] = 0.0;
+                    }
+                    col.cache.valid = false;
+                    let tiles0 = col.tiles;
+                    for s in 0..steps {
+                        let x = ColumnIn {
+                            phys,
+                            p_half: &w.p_half,
+                            p_full: &w.p_full,
+                            phi_s: core.phis[i],
+                            oro_a1: oro_a1[i],
+                            insolation: [
+                                surface.insolation[i * BANDS],
+                                surface.insolation[i * BANDS + 1],
+                            ],
+                            dry_tau: tau[i],
+                            dt: COLUMN_STEP,
+                            update_radiation: s % 3 == 0,
+                        };
+                        col.tiles = tiles0;
+                        let mut st = ColumnState {
+                            t: &mut w.t,
+                            q: &mut w.q,
+                            u: &mut w.u,
+                            v: &mut w.v,
+                            tiles: &mut col.tiles,
+                        };
+                        step_column(&x, &mut st, &mut col.cache, &mut w.scratch, &mut w.out);
+                        w.u.fill(0.0);
+                        w.v.fill(0.0);
+                    }
+                    col.tiles = tiles0;
+                    for k in 0..l {
+                        unsafe {
+                            nt.part(k * n + i, 1)[0] = w.t[k];
+                            nq.part(k * n + i, 1)[0] = w.q[k];
+                        }
+                    }
+                }
+            });
+        }
+        self.core.s.t.copy_from_slice(&new_t);
+        self.core.s.q.copy_from_slice(&new_q);
+        self.core.s.u.fill(0.0);
+        // A small wave of wavenumber 5 lets the free air leave symmetry.
+        if self.perturbation != 0.0 {
+            for k in 0..l {
+                for i in 0..n {
+                    let (lat, lon) = crate::dycore::cases::lat_lon(self.core.mesh.cell_center[i]);
+                    self.core.s.t[k * n + i] += self.perturbation * (5.0 * lon).sin() * lat.cos();
+                }
+            }
+        }
+        self.since_radiation = f64::INFINITY;
+        self.n_prev = 0;
+    }
+}

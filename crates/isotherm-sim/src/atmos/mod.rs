@@ -10,13 +10,16 @@
     clippy::field_reassign_with_default
 )]
 
+pub mod atmosphere;
 pub mod boundary;
 pub mod clouds;
 pub mod column;
 pub mod condensation;
 pub mod convection;
 pub mod radiation;
+pub mod spinup;
 
+pub use atmosphere::{Atmosphere, Config, Diagnostics, Timers, max_step, sea_level_pressure};
 pub use column::{Cache, ColumnIn, ColumnOut, ColumnState, step_column};
 
 /// The gas constant of dry air, in J/(kg K), on all worlds. PLAN 2.1.
@@ -141,6 +144,16 @@ pub struct Physics {
     /// The constants of the turbulent orographic form drag (Beljaars, Brown,
     /// and Wood 2004; ECMWF Tech. Memo. 419): `α`, `β`, `C_md`, `C_corr`.
     pub tofd: [f64; 4],
+
+    /// Whether the diagnostic clouds act. Off for the aquaplanet of Frierson
+    /// et al. (2006).
+    pub clouds: bool,
+    /// The share `f_l` of the linear term in the vertical profile of the
+    /// optical depth of Frierson et al. (2006),
+    /// `τ(σ) = τ_s (f_l σ + (1 − f_l) σ⁴)`, instead of the profile of tier 1.
+    /// With it, `dry_tau` is the optical depth `τ_s` of the whole column
+    /// (times the diffusivity factor) and the water vapor adds none.
+    pub gray_profile: Option<f64>,
 }
 
 impl Physics {
@@ -172,6 +185,8 @@ impl Physics {
             f_b: 0.1,
             gust: 1.0,
             tofd: [12.0, 1.0, 0.005, 0.6],
+            clouds: true,
+            gray_profile: None,
         }
     }
 }

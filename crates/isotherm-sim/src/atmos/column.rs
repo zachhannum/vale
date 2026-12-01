@@ -166,6 +166,9 @@ pub fn step_column(
             },
             &mut cache.cloud,
         );
+        if !phys.clouds {
+            cache.cloud.iter_mut().for_each(|c| *c = 0.0);
+        }
         cache.cover = clouds::total_cover(&cache.cloud);
         radiation::optical_depth(phys, x.dry_tau, x.p_half, st.q, &mut scratch.tau);
         let t4: f64 = st.tiles.iter().map(|tl| tl.share * tl.t_s.powi(4)).sum();
