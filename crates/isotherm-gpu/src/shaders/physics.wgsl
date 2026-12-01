@@ -986,7 +986,7 @@ fn phys_finish(@builtin(global_invocation_id) id: vec3<u32>) {
     op(O_WA + 2u, wa.z);
     if l >= 3u {
         let dz = (rd(F_PHI, l - 3u) - rd(F_PHI, l - 1u)) / P.g;
-        op(O_LAPSE, clamp((rd(F_T, l - 3u) - rd(F_T, l - 1u)) / dz * 1000.0, 2.0, 9.8));
+        op(O_LAPSE, clamp((rd(F_T, l - 1u) - rd(F_T, l - 3u)) / dz * 1000.0, 2.0, 9.8));
     }
     for (var k = 0u; k < l; k++) {
         let x = ci * l + k;
