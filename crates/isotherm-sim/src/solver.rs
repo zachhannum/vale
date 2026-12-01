@@ -356,12 +356,49 @@ impl Bicgstab {
     }
 }
 
+/// The restart length of GMRES.
+const RESTART: usize = 40;
+
+/// The Krylov basis and the work vectors of GMRES. They are allocated at
+/// the first solve and reused.
+#[derive(Default)]
+struct Krylov {
+    weighted: Vec<f64>,
+    ax: Vec<f64>,
+    v: Vec<f64>,
+    basis: Vec<Vec<f64>>,
+    zs: Vec<Vec<f64>>,
+}
+
+impl Krylov {
+    fn fit(&mut self, n: usize) {
+        if self.weighted.len() == n && self.basis.len() == RESTART + 1 {
+            return;
+        }
+        let vector = || vec![0.0; n];
+        self.weighted = vector();
+        self.ax = vector();
+        self.v = vector();
+        self.basis = (0..=RESTART).map(|_| vector()).collect();
+        self.zs = (0..RESTART).map(|_| vector()).collect();
+    }
+
+    fn heap_bytes(&self) -> u64 {
+        let n = self.weighted.capacity();
+        (n * (3 + self.basis.len() + self.zs.len()) * 8) as u64
+    }
+}
+
 /// The grids and the work buffers of the solver.
 pub struct Solver {
     /// The coarse grids. The finest grid is the grid of the model.
     grids: Vec<Grid>,
     levels: Vec<Level>,
     coarsest: Bicgstab,
+    krylov: Krylov,
+    /// The coarse grids hold the restriction of the diagonal and `w` of the
+    /// last solve.
+    restricted: bool,
 }
 
 impl Solver {
@@ -388,6 +425,8 @@ impl Solver {
             grids,
             levels,
             coarsest,
+            krylov: Krylov::default(),
+            restricted: false,
         }
     }
 
@@ -395,6 +434,7 @@ impl Solver {
         self.grids.iter().map(Grid::heap_bytes).sum::<u64>()
             + self.levels.iter().map(Level::heap_bytes).sum::<u64>()
             + self.coarsest.heap_bytes()
+            + self.krylov.heap_bytes()
     }
 
     /// The heap bytes of a solver at face size `n`.
@@ -500,21 +540,26 @@ impl Solver {
         tolerance: f64,
         max_iterations: usize,
     ) -> (f64, usize) {
-        const RESTART: usize = 40;
         let n = b.len();
         let levels = &mut self.levels;
+        let same = self.restricted && levels[0].diag == diag && levels[0].w == w;
         levels[0].diag.copy_from_slice(diag);
         levels[0].w.copy_from_slice(w);
-        Self::prepare(levels, &self.grids, grid, c);
+        Self::prepare(levels, &self.grids, grid, c, same);
+        self.restricted = true;
         let size = dot(b, b).sqrt();
         if size == 0.0 {
             x.fill(0.0);
             return (0.0, 0);
         }
-        let mut weighted = vec![0.0; n];
-        let mut ax = vec![0.0; n];
-        let mut basis: Vec<Vec<f64>> = vec![vec![0.0; n]; RESTART + 1];
-        let mut zs: Vec<Vec<f64>> = vec![vec![0.0; n]; RESTART];
+        self.krylov.fit(n);
+        let Krylov {
+            weighted,
+            ax,
+            v,
+            basis,
+            zs,
+        } = &mut self.krylov;
         let mut h = vec![[0.0; RESTART + 1]; RESTART];
         let (mut cs, mut sn, mut g) = ([0.0; RESTART], [0.0; RESTART], [0.0; RESTART + 1]);
         let mut iterations = 0;
@@ -522,7 +567,7 @@ impl Solver {
         let coarsest = &mut self.coarsest;
         let mut residual;
         loop {
-            apply(&levels[0].stencil, diag, c, w, x, &mut weighted, &mut ax);
+            apply(&levels[0].stencil, diag, c, w, x, weighted, ax);
             for i in 0..n {
                 basis[0][i] = b[i] - ax[i];
             }
@@ -552,16 +597,7 @@ impl Solver {
                     let direction = basis[j].clone();
                     zs[j].copy_from_slice(&direction);
                 }
-                let mut v = vec![0.0; n];
-                apply(
-                    &levels[0].stencil,
-                    diag,
-                    c,
-                    w,
-                    &zs[j],
-                    &mut weighted,
-                    &mut v,
-                );
+                apply(&levels[0].stencil, diag, c, w, &zs[j], weighted, v);
                 // Modified Gram-Schmidt.
                 for k in 0..=j {
                     h[j][k] = dot(&v, &basis[k]);
@@ -574,6 +610,8 @@ impl Solver {
                     for i in 0..n {
                         basis[j + 1][i] = v[i] / h[j][j + 1];
                     }
+                } else {
+                    basis[j + 1].fill(0.0);
                 }
                 // The Givens rotations of the columns before, then a new one.
                 for k in 0..j {
@@ -616,8 +654,11 @@ impl Solver {
 
     /// Restricts the diagonal and `w` to the coarse grids and sets the
     /// inverse diagonals.
-    fn prepare(levels: &mut [Level], grids: &[Grid], grid: &Grid, c: f64) {
+    fn prepare(levels: &mut [Level], grids: &[Grid], grid: &Grid, c: f64, same: bool) {
         for k in 1..levels.len() {
+            if same {
+                break;
+            }
             let fine_grid = if k == 1 { grid } else { &grids[k - 2] };
             let coarse_grid = &grids[k - 1];
             let (fine, coarse) = levels.split_at_mut(k);
@@ -656,11 +697,13 @@ impl Solver {
         max_cycles: usize,
     ) -> usize {
         let levels = &mut self.levels;
+        let same = self.restricted && levels[0].diag == diag && levels[0].w == w;
         levels[0].diag.copy_from_slice(diag);
         levels[0].w.copy_from_slice(w);
         levels[0].b.copy_from_slice(b);
         levels[0].x.fill(0.0);
-        Self::prepare(levels, &self.grids, grid, c);
+        Self::prepare(levels, &self.grids, grid, c, same);
+        self.restricted = true;
         let limit = TOLERANCE * dot(b, b).sqrt();
         let mut cycles = 0;
         if limit > 0.0 {
