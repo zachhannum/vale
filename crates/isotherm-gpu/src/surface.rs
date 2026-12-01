@@ -191,12 +191,7 @@ impl GpuSurface {
             naga::valid::Capabilities::empty(),
         )
         .validate(&module)
-        .map_err(|e| {
-            format!(
-                "The surface shader is not valid: {}",
-                e.emit_to_string(SRC)
-            )
-        })?;
+        .map_err(|e| format!("The surface shader is not valid: {}", e.emit_to_string(SRC)))?;
         let shader = gpu
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
