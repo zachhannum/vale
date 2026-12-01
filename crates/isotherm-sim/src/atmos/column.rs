@@ -241,6 +241,12 @@ pub fn step_column_timed(
     out.precip_large_scale = condensation::condense(phys, x.p_half, x.p_full, st.t, st.q) / dt;
 
     lap(2, &mut times);
+    // The aquaplanet of Frierson et al. (2006) has no dry adjustment: the
+    // scheme of Betts and Miller alone sets its profile.
+    if phys.gray_profile.is_none() {
+        convection::dry_adjust(x.p_half, x.p_full, st.t, st.q, st.u, st.v);
+    }
+
     // The boundary layer. The geopotential is the one of the start of the
     // step; the physics holds it fixed.
     let mut sw_absorbed = [0.0; TILES];

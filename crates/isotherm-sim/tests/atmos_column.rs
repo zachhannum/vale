@@ -807,7 +807,10 @@ fn a_full_column_step_closes_the_energy_and_light_budgets() {
             "step {step}"
         );
         assert!(out.precip_convective >= 0.0 && out.precip_large_scale >= 0.0);
-        assert!(t.iter().all(|x| x.is_finite() && *x > 150.0 && *x < 400.0));
+        assert!(
+            t.iter().all(|x| x.is_finite() && *x > 150.0 && *x < 400.0),
+            "step {step}: {t:?}"
+        );
         assert!(q.iter().all(|&x| (0.0..0.1).contains(&x)));
     }
     assert!((0.0..=1.0).contains(&out.cloud_cover));
