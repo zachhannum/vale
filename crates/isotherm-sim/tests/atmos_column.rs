@@ -379,12 +379,35 @@ fn the_shortwave_of_the_vapor_scales_with_pressure_as_chou_and_suarez() {
         .map(|b| 500.0 * phys.a_clear[b] * (w / phys.w_ref).sqrt())
         .sum();
     let earth = vapor_shortwave(&phys, phys.p0);
-    assert!((earth - expected).abs() < 1e-9 * expected, "{earth} {expected}");
+    assert!(
+        (earth - expected).abs() < 1e-9 * expected,
+        "{earth} {expected}"
+    );
     // At 0.1 bar the same q has a tenth of the mass, and the scaled amount
     // (p_s / p_0)^0.8 of that: A falls by sqrt(0.1^1.8).
     let thin = vapor_shortwave(&phys, 0.1 * phys.p0);
     let ratio = thin / earth;
     assert!((ratio - 0.1f64.powf(0.9)).abs() < 1e-9, "{ratio}");
+}
+
+#[test]
+fn the_longwave_of_the_vapor_grows_as_q_times_the_square_of_the_pressure() {
+    let phys = Physics::earth();
+    let surface = |ps: f64, q: f64| {
+        let (p_half, _) = levels(&ETA16, ps);
+        let q = [q; 16];
+        let mut tau = vec![0.0; 17];
+        radiation::optical_depth(&phys, 0.0, &p_half, &q, &mut tau);
+        (tau[16], radiation::column_water(&q, &p_half, phys.g))
+    };
+    // The Earth keeps the water term of tier 1 with W.
+    let (tau, w) = surface(phys.p0, 5e-3);
+    let expect = phys.diffusivity * phys.k_h2o * (1.0 + w / phys.w_ref).ln();
+    assert!((tau - expect).abs() < 1e-12, "{tau} {expect}");
+    // A thin vapor at a tenth of the pressure has a hundredth of the depth,
+    // as the dry gas has (Robinson and Catling 2012).
+    let ratio = surface(0.1 * phys.p0, 1e-7).0 / surface(phys.p0, 1e-7).0;
+    assert!((ratio - 0.01).abs() < 1e-4, "{ratio}");
 }
 
 #[test]

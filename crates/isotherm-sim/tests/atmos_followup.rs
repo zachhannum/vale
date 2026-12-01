@@ -185,7 +185,10 @@ fn the_radiative_time_of_the_stratosphere_is_in_the_published_range() {
     let phys = Physics::earth();
     let (t50, t5) = (relaxation_days(&phys, 5.0e3), relaxation_days(&phys, 5.0e2));
     assert!((20.0..80.0).contains(&t50), "50 hPa: {t50:.0} days");
-    assert!(t5 <= 1.01 * t50, "5 hPa: {t5:.0} days, 50 hPa: {t50:.0} days");
+    assert!(
+        t5 <= 1.01 * t50,
+        "5 hPa: {t5:.0} days, 50 hPa: {t50:.0} days"
+    );
     let mut old = phys.clone();
     old.dry_linear = 0.1;
     assert!(relaxation_days(&old, 5.0e3) > 80.0);
