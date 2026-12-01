@@ -77,10 +77,8 @@ struct Level {
     /// the diagonal, so that the sweeps do not grow the error of an operator
     /// that is mostly skew.
     l1: bool,
-    /// The cell at the diagonal of each corner of each cell, in the order
-    /// −x−y, +x−y, −x+y, +x+y, or `u32::MAX` at a corner of the cube. Empty
-    /// on the finest grid.
-    diagonal: Arc<Vec<[u32; 4]>>,
+    /// The tables of the coarse levels. Empty on the finest grid.
+    maps: Arc<Maps>,
     diag: Vec<f64>,
     w: Vec<f64>,
     inv: Vec<f64>,
@@ -92,18 +90,61 @@ struct Level {
     unit: bool,
 }
 
-impl Level {
-    fn new(grid: &Grid, coarse: bool, stencil: Stencil, l1: bool) -> Level {
+/// The tables of a coarse grid for the transfers between it and the grid
+/// above it.
+#[derive(Default)]
+struct Maps {
+    /// The cell at the diagonal of each corner of each cell, in the order
+    /// −x−y, +x−y, −x+y, +x+y, or `u32::MAX` at a corner of the cube.
+    diagonal: Vec<[u32; 4]>,
+    /// The neighbors of each cell: −x, +x, −y, +y.
+    neighbor: Vec<[u32; 4]>,
+    /// The area of each cell.
+    area: Vec<f64>,
+    /// The coarse cell of each cell of the grid above, and its area.
+    parent: Vec<u32>,
+    fine_area: Vec<f64>,
+}
+
+impl Maps {
+    fn new(grid: &Grid, fine: &Grid) -> Maps {
         let n = grid.len();
-        let diagonal = if coarse {
-            Arc::new((0..n).map(|i| diagonals(grid, i)).collect())
-        } else {
-            Arc::new(Vec::new())
-        };
+        let nf = fine.n();
+        let mut parent = vec![0; fine.len()];
+        for face in 0..crate::grid::FACES {
+            for y in 0..nf {
+                for x in 0..nf {
+                    parent[fine.index(face, x, y)] = grid.index(face, x / 2, y / 2) as u32;
+                }
+            }
+        }
+        Maps {
+            diagonal: (0..n).map(|i| diagonals(grid, i)).collect(),
+            neighbor: (0..n)
+                .map(|i| std::array::from_fn(|k| grid.edges(i)[k].neighbor))
+                .collect(),
+            area: (0..n).map(|i| grid.area(i)).collect(),
+            parent,
+            fine_area: (0..fine.len()).map(|i| fine.area(i)).collect(),
+        }
+    }
+
+    fn heap_bytes(&self) -> u64 {
+        ((self.diagonal.capacity() + self.neighbor.capacity()) * size_of::<[u32; 4]>()
+            + (self.area.capacity() + self.fine_area.capacity()) * 8
+            + self.parent.capacity() * 4) as u64
+    }
+}
+
+impl Level {
+    /// A level on `grid`, below the grid `fine` unless it is the finest.
+    fn new(grid: &Grid, fine: Option<&Grid>, stencil: Stencil, l1: bool) -> Level {
+        let n = grid.len();
+        let maps = Arc::new(fine.map(|f| Maps::new(grid, f)).unwrap_or_default());
         Level {
             stencil: Arc::new(stencil),
             l1,
-            diagonal,
+            maps,
             diag: vec![0.0; n],
             w: vec![0.0; n],
             inv: vec![0.0; n],
@@ -128,8 +169,7 @@ impl Level {
         .iter()
         .map(|v| v.capacity())
         .sum::<usize>();
-        (f64s * 8 + self.diagonal.capacity() * size_of::<[u32; 4]>()) as u64
-            + self.stencil.heap_bytes()
+        (f64s * 8) as u64 + self.maps.heap_bytes() + self.stencil.heap_bytes()
     }
 
     /// `r = b − A x`.
@@ -180,6 +220,17 @@ pub(crate) fn restrict(fine_grid: &Grid, coarse_grid: &Grid, fine: &[f64], coars
     }
 }
 
+/// [`restrict`] with the tables of the coarse grid.
+fn restrict_maps(maps: &Maps, fine: &[f64], coarse: &mut [f64]) {
+    coarse.fill(0.0);
+    for ((&p, &a), &f) in maps.parent.iter().zip(&maps.fine_area).zip(fine) {
+        coarse[p as usize] += a * f;
+    }
+    for (c, a) in coarse.iter_mut().zip(&maps.area) {
+        *c /= a;
+    }
+}
+
 /// The diagonal neighbors of cell `i`: the common neighbor of the two
 /// neighbors of each corner, other than `i`.
 pub fn diagonals(grid: &Grid, i: usize) -> [u32; 4] {
@@ -199,27 +250,23 @@ pub fn diagonals(grid: &Grid, i: usize) -> [u32; 4] {
 /// from the coarse cell, its two neighbors on the side of the fine cell, and
 /// the diagonal cell between them. At a corner of the cube, the three cells
 /// there interpolate linearly.
-fn prolong(
-    fine_grid: &Grid,
-    coarse_grid: &Grid,
-    diagonal: &[[u32; 4]],
-    coarse: &[f64],
-    fine: &mut [f64],
-) {
-    let n = fine_grid.n();
+fn prolong(fine_n: usize, maps: &Maps, coarse: &[f64], fine: &mut [f64]) {
+    let nc = fine_n / 2;
+    let mut at = 0;
     for face in 0..crate::grid::FACES {
-        for y in 0..n {
-            for x in 0..n {
-                let c = coarse_grid.index(face, x / 2, y / 2);
-                let edges = coarse_grid.edges(c);
-                let cx = edges[x % 2].neighbor as usize;
-                let cy = edges[2 + y % 2].neighbor as usize;
-                let d = diagonal[c][x % 2 + 2 * (y % 2)];
-                fine[fine_grid.index(face, x, y)] += if d == u32::MAX {
+        for y in 0..fine_n {
+            for x in 0..fine_n {
+                let c = (face * nc + y / 2) * nc + x / 2;
+                let nb = &maps.neighbor[c];
+                let cx = nb[x % 2] as usize;
+                let cy = nb[2 + y % 2] as usize;
+                let d = maps.diagonal[c][x % 2 + 2 * (y % 2)];
+                fine[at] += if d == u32::MAX {
                     0.5 * coarse[c] + 0.25 * (coarse[cx] + coarse[cy])
                 } else {
                     (9.0 * coarse[c] + 3.0 * (coarse[cx] + coarse[cy]) + coarse[d as usize]) / 16.0
                 };
+                at += 1;
             }
         }
     }
@@ -431,8 +478,11 @@ impl Solver {
     fn build(grid: &Grid, operator: impl Fn(&Grid) -> Stencil, l1: bool) -> Solver {
         let sizes = face_sizes(grid.n());
         let grids: Vec<Grid> = sizes[1..].iter().map(|&n| Grid::new(n)).collect();
-        let mut levels = vec![Level::new(grid, false, operator(grid), l1)];
-        levels.extend(grids.iter().map(|g| Level::new(g, true, operator(g), l1)));
+        let mut levels = vec![Level::new(grid, None, operator(grid), l1)];
+        for (k, g) in grids.iter().enumerate() {
+            let fine = if k == 0 { grid } else { &grids[k - 1] };
+            levels.push(Level::new(g, Some(fine), operator(g), l1));
+        }
         let coarsest = Bicgstab::new(grids.last().unwrap_or(grid).len());
         Solver {
             grids: Arc::new(grids),
@@ -454,7 +504,7 @@ impl Solver {
                 Level {
                     stencil: l.stencil.clone(),
                     l1: l.l1,
-                    diagonal: l.diagonal.clone(),
+                    maps: l.maps.clone(),
                     diag: vec![0.0; n],
                     w: vec![0.0; n],
                     inv: vec![0.0; n],
@@ -511,14 +561,7 @@ impl Solver {
 
     /// One V-cycle from the level `levels[0]` on `grid`. `fresh`: the
     /// residual of `levels[0]` is up to date.
-    fn cycle(
-        levels: &mut [Level],
-        grids: &[Grid],
-        grid: &Grid,
-        c: f64,
-        coarsest: &mut Bicgstab,
-        fresh: bool,
-    ) {
+    fn cycle(levels: &mut [Level], fine_n: usize, c: f64, coarsest: &mut Bicgstab, fresh: bool) {
         let (fine, rest) = levels.split_first_mut().expect("a level");
         let Some(coarse) = rest.first_mut() else {
             coarsest.solve(
@@ -536,17 +579,10 @@ impl Solver {
             fine.relax(c, sweep == 0 && fresh);
         }
         fine.residual(c);
-        let coarse_grid = &grids[0];
-        restrict(grid, coarse_grid, &fine.r, &mut coarse.b);
+        restrict_maps(&coarse.maps, &fine.r, &mut coarse.b);
         coarse.x.fill(0.0);
-        Self::cycle(rest, &grids[1..], coarse_grid, c, coarsest, false);
-        prolong(
-            grid,
-            coarse_grid,
-            &rest[0].diagonal,
-            &rest[0].x,
-            &mut fine.x,
-        );
+        Self::cycle(rest, fine_n / 2, c, coarsest, false);
+        prolong(fine_n, &rest[0].maps, &rest[0].x, &mut fine.x);
         for _ in 0..SWEEPS {
             fine.relax(c, false);
         }
@@ -590,7 +626,7 @@ impl Solver {
         let same = self.restricted && levels[0].diag == diag && levels[0].w == w;
         levels[0].diag.copy_from_slice(diag);
         levels[0].w.copy_from_slice(w);
-        Self::prepare(levels, &self.grids, grid, c, same);
+        Self::prepare(levels, c, same);
         self.restricted = true;
         let size = dot(b, b).sqrt();
         if size == 0.0 {
@@ -608,7 +644,6 @@ impl Solver {
         let mut h = vec![[0.0; RESTART + 1]; RESTART];
         let (mut cs, mut sn, mut g) = ([0.0; RESTART], [0.0; RESTART], [0.0; RESTART + 1]);
         let mut iterations = 0;
-        let grids = &self.grids;
         let coarsest = &mut self.coarsest;
         let mut residual;
         loop {
@@ -638,7 +673,7 @@ impl Solver {
                 iterations += 1;
                 levels[0].b.copy_from_slice(&basis[j]);
                 levels[0].x.fill(0.0);
-                Self::cycle(levels, grids, grid, c, coarsest, false);
+                Self::cycle(levels, grid.n(), c, coarsest, false);
                 zs[j].copy_from_slice(&levels[0].x);
                 if !zs[j].iter().all(|v| v.is_finite()) {
                     // The x of each direction is kept, so a direction
@@ -707,17 +742,15 @@ impl Solver {
 
     /// Restricts the diagonal and `w` to the coarse grids and sets the
     /// inverse diagonals.
-    fn prepare(levels: &mut [Level], grids: &[Grid], grid: &Grid, c: f64, same: bool) {
+    fn prepare(levels: &mut [Level], c: f64, same: bool) {
         for k in 1..levels.len() {
             if same {
                 break;
             }
-            let fine_grid = if k == 1 { grid } else { &grids[k - 2] };
-            let coarse_grid = &grids[k - 1];
             let (fine, coarse) = levels.split_at_mut(k);
             let (fine, coarse) = (&fine[k - 1], &mut coarse[0]);
-            restrict(fine_grid, coarse_grid, &fine.diag, &mut coarse.diag);
-            restrict(fine_grid, coarse_grid, &fine.w, &mut coarse.w);
+            restrict_maps(&coarse.maps, &fine.diag, &mut coarse.diag);
+            restrict_maps(&coarse.maps, &fine.w, &mut coarse.w);
         }
         for level in levels.iter_mut() {
             if !same {
@@ -759,7 +792,7 @@ impl Solver {
         levels[0].w.copy_from_slice(w);
         levels[0].b.copy_from_slice(b);
         levels[0].x.fill(0.0);
-        Self::prepare(levels, &self.grids, grid, c, same);
+        Self::prepare(levels, c, same);
         self.restricted = true;
         let limit = TOLERANCE * dot(b, b).sqrt();
         let mut cycles = 0;
@@ -770,7 +803,7 @@ impl Solver {
                 if dot(r, r).sqrt() < limit || cycles == max_cycles {
                     break;
                 }
-                Self::cycle(levels, &self.grids, grid, c, &mut self.coarsest, true);
+                Self::cycle(levels, grid.n(), c, &mut self.coarsest, true);
                 cycles += 1;
             }
         }
