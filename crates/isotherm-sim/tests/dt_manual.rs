@@ -74,6 +74,13 @@ fn run(dt: f64, threads: usize) {
         let day = (s + 1) as f64 * dt / DAY;
         if s % (6.0 * 3600.0 / dt).round().max(1.0) as usize == 0 {
             let w = core.max_wind();
+            if s % (10.0 * DAY / dt) as usize == 0 {
+                println!(
+                    "  day {day:.0}: wind {w:.1}, iterations {}, {:.0} s",
+                    core.iterations,
+                    t0.elapsed().as_secs_f64()
+                );
+            }
             if !w.is_finite() || w > 300.0 {
                 verdict = format!("blew up on day {day:.1} (wind {w:.0} m/s)");
                 break;
