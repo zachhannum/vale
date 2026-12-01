@@ -39,8 +39,11 @@ const VISCOSITY_V: f64 = 1.0e6;
 /// The diffusivity of the thickness at 45° of the Earth over the diffusivity
 /// of moist static energy of the energy balance.
 const EDDY_FACTOR: f64 = 3.0;
-/// The largest deformation radius, in m.
-const RADIUS_MAX_M: f64 = 3.0e6;
+/// The largest deformation radius, as a share of the radius of the planet.
+const RADIUS_MAX_SHARE: f64 = 0.33;
+/// The largest distance of the breaking toward the equator, as a share of
+/// the distance from the source to the equator.
+const BREAK_SPAN: f64 = 0.8;
 /// The largest mixing length, in deformation radii at 45°.
 const MIXING_MAX: f64 = 1.6;
 /// The width of the smoothing of the interface, in deformation radii.
@@ -308,7 +311,7 @@ fn smooth(x: &mut [f64; BANDS], passes: usize) {
 /// wave over `|f|`.
 fn deformation_radius(p: &Params, g: &Geometry) -> [f64; BANDS] {
     let c = p.wave_speed();
-    g.f.map(|f| (c / f.abs()).min(RADIUS_MAX_M))
+    g.f.map(|f| (c / f.abs()).min(RADIUS_MAX_SHARE * p.radius))
 }
 
 /// The mixing length of band `k` over that at 45°: the deformation radius
@@ -318,9 +321,13 @@ fn mixing(g: &Geometry, k: usize) -> f64 {
 }
 
 /// The sink of wave activity of each band for the source `source`, with the
-/// deformation radius `radius`. Each band sends its source a distance
-/// `BREAK_DISTANCE` radii toward the equator and toward the pole, and the
-/// sum of `cos²φ` times the sink equals that of the source.
+/// deformation radius `lr`. Each band sends its source a distance
+/// `BREAK_DISTANCE` radii toward the equator, at most [`BREAK_SPAN`] of the
+/// way, and toward the pole. The waves break at critical latitudes on their
+/// own side of the equator, so the sink stays in the hemisphere of the
+/// source, and the sum of `cos²φ` times the sink over that hemisphere equals
+/// that of the source. The eddies thus conserve the angular momentum of
+/// each hemisphere.
 fn wave_sink(
     g: &Geometry,
     radius_m: f64,
@@ -336,13 +343,22 @@ fn wave_sink(
         }
         let sign = g.phi[ks].signum();
         let distance = BREAK_DISTANCE * lr[ks];
-        let width = BREAK_WIDTH * distance;
-        for (dir, share) in [(-sign, 1.0 - BREAK_POLEWARD), (sign, BREAK_POLEWARD)] {
+        let toward_equator = distance.min(BREAK_SPAN * g.phi[ks].abs() * radius_m);
+        for (dir, share, distance) in [
+            (-sign, 1.0 - BREAK_POLEWARD, toward_equator),
+            (sign, BREAK_POLEWARD, distance),
+        ] {
             let center = g.phi[ks] * radius_m + dir * distance;
+            let width = BREAK_WIDTH * distance;
             let mut total = 0.0;
             for k in 0..BANDS {
                 let d = (g.phi[k] * radius_m - center) / width;
-                w[k] = (-0.5 * d * d).exp() * cos2[k];
+                let same_side = g.phi[k].signum() == sign;
+                w[k] = if same_side {
+                    (-0.5 * d * d).exp() * cos2[k]
+                } else {
+                    0.0
+                };
                 total += w[k];
             }
             for k in 0..BANDS {
@@ -899,6 +915,30 @@ mod tests {
                 .unwrap();
             assert!((mixing(&g, k45) - 1.0).abs() < 0.05, "{}", mixing(&g, k45));
             assert!((mixing(&g, BANDS / 2) - MIXING_MAX).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn the_waves_break_in_the_hemisphere_of_their_source() {
+        for (factor, radius) in [(0.36, 6.371e6), (0.1, 6.371e6), (1.0, 3.39e6)] {
+            let planet = Planet {
+                radius_m: radius,
+                omega: 7.292e-5 * factor,
+                ..earth()
+            };
+            let p = Params::new(&planet);
+            let g = Geometry::new(radius, planet.omega);
+            let lr = deformation_radius(&p, &g);
+            let ks = BANDS / 2 + 22;
+            let mut source = [0.0; BANDS];
+            source[ks] = 1.0;
+            let sink = wave_sink(&g, radius, &lr, &source);
+            let cos2 = |k: usize| g.cos[k].powi(2);
+            let other: f64 = (0..BANDS / 2).map(|k| sink[k] * cos2(k)).sum::<f64>() / cos2(ks);
+            let total: f64 = (0..BANDS).map(|k| sink[k] * cos2(k)).sum::<f64>() / cos2(ks);
+            println!("{factor} × Ω, radius {radius}: other hemisphere {other:.3}");
+            assert!(other < 0.05, "{other}");
+            assert!((total - 1.0).abs() < 1e-12, "{total}");
         }
     }
 }
