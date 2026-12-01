@@ -1,12 +1,13 @@
 //! The energy budget of the northeast Atlantic and the northward heat
 //! transport of the Atlantic ocean in the Earth preset. Run it with
 //! `cargo test --release -p isotherm-sim --test budget_manual -- --ignored --nocapture`.
-//! `ISOTHERM_SIZES` gives the face size, and `ISOTHERM_YEARS` the years
-//! before the year of the budget.
+//! `ISOTHERM_SIZES` gives the face size, `ISOTHERM_YEARS` the most years
+//! before the year of the budget, and `ISOTHERM_OVERTURNING_SV` the
+//! overturning of each hemisphere, in Sv.
 
 use isotherm_sim::budget::Term;
 use isotherm_sim::grid::Grid;
-use isotherm_sim::{Model, STEPS_PER_YEAR};
+use isotherm_sim::{Model, Params, STEPS_PER_YEAR};
 
 const TERMS: [(Term, &str); 7] = [
     (Term::Absorbed, "light"),
@@ -39,11 +40,18 @@ fn manual_northeast_atlantic_budget() {
     let years: u64 = std::env::var("ISOTHERM_YEARS")
         .map(|s| s.parse().unwrap())
         .unwrap_or(30);
+    let mut params = Params::earth();
+    if let Ok(sv) = std::env::var("ISOTHERM_OVERTURNING_SV") {
+        params.overturning_m3_s = sv.parse::<f64>().unwrap() * 1e6;
+    }
     let world = isotherm_import::earth().unwrap();
-    let mut model = Model::new(&world, n);
+    let mut model = Model::with_params(&world, n, params);
+    // The run stops early when its climate is stable.
     model.run(years * u64::from(STEPS_PER_YEAR));
     model.track_budget();
-    model.run(u64::from(STEPS_PER_YEAR));
+    for _ in 0..STEPS_PER_YEAR {
+        model.step();
+    }
     let grid = model.grid().clone();
     let land = model.land().to_vec();
     let b = model.budget().unwrap();
