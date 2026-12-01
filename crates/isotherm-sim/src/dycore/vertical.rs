@@ -55,7 +55,12 @@ impl Levels {
     /// The half levels of the plan for 12 or 16 levels, as hybrid levels
     /// with `B = η^1.3`.
     pub fn plan(l: usize, p_ref: f64) -> Levels {
-        let eta: &[f64] = match l {
+        Levels::hybrid(Levels::plan_eta(l), p_ref, 1.3)
+    }
+
+    /// The half levels `η` of the plan for 12 or 16 levels.
+    pub fn plan_eta(l: usize) -> &'static [f64] {
+        match l {
             12 => &[
                 0.0, 0.015, 0.05, 0.10, 0.17, 0.26, 0.37, 0.50, 0.63, 0.76, 0.87, 0.95, 1.0,
             ],
@@ -64,8 +69,7 @@ impl Levels {
                 0.89, 0.95, 1.0,
             ],
             _ => panic!("no plan levels for {l} levels"),
-        };
-        Levels::hybrid(eta, p_ref, 1.3)
+        }
     }
 
     pub fn count(&self) -> usize {

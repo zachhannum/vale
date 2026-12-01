@@ -54,6 +54,13 @@ impl ShallowWater {
         }
     }
 
+    /// The `∇⁴` damping of the wind for a step of `dt`, with the rule of
+    /// the 3D core: the grid-scale wave decays in `tau4`, and the divergence
+    /// has `div_factor` times that.
+    pub fn damp(&self, u: &mut [f64], dt: f64, tau4: f64, div_factor: f64) {
+        crate::dycore::step::damp_wind(&self.mesh, self.a, tau4, div_factor, u, dt);
+    }
+
     /// The tendencies `dh` and `du` of the whole equations. Leaves the
     /// diagnostics of `u` in the work buffers.
     pub fn tendency(&mut self, h: &[f64], u: &[f64], dh: &mut [f64], du: &mut [f64]) {

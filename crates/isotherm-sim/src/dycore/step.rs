@@ -163,13 +163,7 @@ impl Core {
         assert_eq!(phis.len(), n);
         let imp = Implicit::new(&vert, params.t_ref);
         let f = coriolis(&mesh, params.omega, params.axis);
-        let vsign = (0..ne)
-            .map(|e| {
-                let [v1, v2] = mesh.edge_verts[e];
-                let d = crate::grid::sub(mesh.vert_pos[v2 as usize], mesh.vert_pos[v1 as usize]);
-                dot(mesh.edge_s[e], d).signum()
-            })
-            .collect();
+        let vsign = vertex_signs(&mesh);
         let (nv, nl) = (mesh.vertices, l);
         let lv = (0..nl)
             .map(|_| Level {
@@ -1038,6 +1032,44 @@ pub fn vector_parts(
         div_out[e] = (dc[c2 as usize] - dc[c1 as usize]) / (mesh.edge_dist[e] * a);
         rot_out[e] =
             -mesh.tn[e] * vsign[e] * (z[v2 as usize] - z[v1 as usize]) / (mesh.edge_len[e] * a);
+    }
+}
+
+/// `+1` if the second vertex of an edge is ahead of the first along `s`.
+pub fn vertex_signs(mesh: &Mesh) -> Vec<f64> {
+    (0..mesh.edges)
+        .map(|e| {
+            let [v1, v2] = mesh.edge_verts[e];
+            let d = crate::grid::sub(mesh.vert_pos[v2 as usize], mesh.vert_pos[v1 as usize]);
+            dot(mesh.edge_s[e], d).signum()
+        })
+        .collect()
+}
+
+/// The `∇⁴` damping of one level of covariant wind for a step of `dt`, with
+/// the coefficient of the core: `ν₄ = Δx̄⁴ / (64 τ₄)`, and `div_factor`
+/// times that on the divergence.
+pub fn damp_wind(mesh: &Mesh, a: f64, tau4: f64, div_factor: f64, u: &mut [f64], dt: f64) {
+    let ne = mesh.edges;
+    let dist = &mesh.edge_dist;
+    let mean = dist.iter().sum::<f64>() / dist.len() as f64;
+    let min = dist.iter().cloned().fold(f64::INFINITY, f64::min);
+    let nu4 = (a * mean).powi(4) / (64.0 * tau4);
+    let nsub = ((div_factor.max(1.0) * (mean / min).powi(4) * dt / tau4).ceil() as usize).max(1);
+    let h = dt / nsub as f64;
+    let vsign = vertex_signs(mesh);
+    let mut v = vec![[0.0; 3]; mesh.cells];
+    let (mut un, mut dc, mut z) = (vec![0.0; ne], vec![0.0; mesh.cells], vec![0.0; mesh.vertices]);
+    let [mut e0, mut e1, mut e2, mut e3] = [(); 4].map(|_| vec![0.0; ne]);
+    for _ in 0..nsub {
+        vector_parts(mesh, &vsign, a, u, &mut v, &mut un, &mut dc, &mut z, &mut e0, &mut e1);
+        for x in 0..ne {
+            e2[x] = e0[x] + e1[x];
+        }
+        vector_parts(mesh, &vsign, a, &e2, &mut v, &mut un, &mut dc, &mut z, &mut e3, &mut e0);
+        for x in 0..ne {
+            u[x] -= h * nu4 * (div_factor * e3[x] + e0[x]);
+        }
     }
 }
 

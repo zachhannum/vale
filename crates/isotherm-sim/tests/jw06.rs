@@ -149,4 +149,21 @@ fn wave(n: usize, levels: Levels, threads: usize, dt: f64) {
 fn manual_jw06_wave() {
     wave(32, Levels::plan(16, 1.0e5), 8, 1200.0);
     wave(32, Levels::equal_sigma(20, 1.0e5), 8, 1200.0);
+    wave(64, Levels::plan(16, 1.0e5), 8, 600.0);
+}
+
+#[test]
+#[ignore = "manual"]
+fn manual_jw06_steady_30_days_at_cs32() {
+    let mut c = jw_core(32, Levels::plan(16, 1.0e5), 8, false);
+    let start = winds(&c);
+    let dt = 1200.0;
+    for s in 1..=(30.0 * DAY / dt) as usize {
+        c.step(dt);
+        if s % 144 == 0 {
+            let l = c.levels();
+            let worst = (0..l).map(|k| l2(&c, k, &start)).fold(0.0, f64::max);
+            println!("day {}: worst level l2 {worst:.3} m/s", s as f64 * dt / DAY);
+        }
+    }
 }
