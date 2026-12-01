@@ -179,10 +179,26 @@ impl Projection {
     }
 
     fn emit(&self, frame_points: &[LonLat]) -> Vec<Point> {
-        frame_points
-            .iter()
-            .filter_map(|p| self.forward_raw(self.frame.from_frame(*p)))
-            .collect()
+        // Near the pole of a polar frame, the points of a line can be much
+        // closer than a renderer can tell apart, so they merge.
+        let closest = self.radius_m * 1e-7;
+        let mut out: Vec<Point> = Vec::with_capacity(frame_points.len());
+        for p in frame_points {
+            let Some(q) = self.forward_raw(self.frame.from_frame(*p)) else {
+                continue;
+            };
+            let n = out.len();
+            if n > 0 && (q - out[n - 1]).hypot() < closest {
+                // The first point stays, and a later point moves to the
+                // newest place, so the line keeps its ends.
+                if n > 1 {
+                    out[n - 1] = q;
+                }
+            } else {
+                out.push(q);
+            }
+        }
+        out
     }
 
     /// Adds points along each edge, which is straight in longitude and
@@ -578,6 +594,26 @@ mod tests {
                 assert!((end - north).hypot() < 1e-9, "{kind:?} {lon0} {lat0}");
             }
         }
+    }
+
+    #[test]
+    fn a_line_through_the_center_of_an_azimuthal_map_has_no_tiny_steps() {
+        let p = Projection::new(spec(ProjectionKind::Orthographic, 0.0, 0.0), 6_371_000.0).unwrap();
+        let equator: Vec<LonLat> = (-80..=80).map(|lon| [f64::from(lon), 0.0]).collect();
+        let pieces = p.project_line(&equator);
+        assert_eq!(pieces.len(), 1);
+        for w in pieces[0].windows(2) {
+            assert!((w[1] - w[0]).hypot() >= 0.6, "{w:?}");
+        }
+        let ends = [
+            p.forward([-80.0, 0.0]).unwrap(),
+            p.forward([80.0, 0.0]).unwrap(),
+        ];
+        let got = [pieces[0][0], *pieces[0].last().unwrap()];
+        assert!(
+            got.iter().zip(ends).all(|(a, b)| (*a - b).hypot() < 1e-3),
+            "{got:?}"
+        );
     }
 
     #[test]
