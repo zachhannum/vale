@@ -549,6 +549,7 @@ mod tests {
     /// the distance `s` to the right of the trace, inside the line.
     fn at(plan: &ScarpPlan, ur: f64, s: f64) -> LinePoint {
         LinePoint {
+            n: [0.0, 0.0, 1.0],
             u: ur * plan.radius,
             across: -s,
             past: 0.0,
@@ -669,6 +670,7 @@ mod tests {
             let past = RADIUS * f64::from(k) / 50.0;
             let s = c + 0.1 * (RADIUS - c);
             let place = LinePoint {
+                n: [0.0, 0.0, 1.0],
                 past,
                 end: 0.0,
                 ..at(&plan, ur, s)
@@ -694,6 +696,7 @@ mod tests {
         let bend = 0.0;
         let change = |across: f64| {
             let place = LinePoint {
+                n: [0.0, 0.0, 1.0],
                 across,
                 ..at(&plan, ur, 0.0)
             };

@@ -4,7 +4,10 @@
 //! floor. It is a line brush, as the Ocean ridge brush is: the pen draws a
 //! line, and each texel near the line gets a place on it, the distance
 //! along the line and the distance across it. The hills are a function of
-//! that place, so the faults run along the stroke and bend with it. A plan
+//! that place, so the faults run along the stroke and bend with it. The
+//! line field of the Ocean ridge mode bends that place, so the faults also
+//! bend at each scale on a straight stroke, and they are as long as the
+//! faults of a ridge. A plan
 //! lays the hills on the ground from before the stroke, so a later plan can
 //! lay the part near the new points again.
 
@@ -14,11 +17,15 @@ use std::ops::Deref;
 use crate::cube::Elevation;
 use crate::heightmap::{Limits, MAX_BRUSH_RADIUS, falloff};
 use crate::line::{LinePlan, LinePoint, REACH, StrokeLine, TAPER, smoothstep};
+use crate::line_field::LineField;
 use crate::math::V3;
 use crate::ridge::{
-    Faulting, HILL_LENGTH_RANGE, HILL_WARP_RANGE, RidgePlan, TAPER_WIDTH, fit_of, hill_place,
-    patch_noise, patch_of,
+    Faulting, HILL_LENGTH_RANGE, HILL_WARP_RANGE, LINE_ALONG_FINE, LINE_ALONG_SLOPE, LINE_COARSE,
+    LINE_SLOPE, RIDGE_HILL_LENGTH, RidgePlan, TAPER_WIDTH, fit_of, hill_place, patch_noise,
+    patch_of,
 };
+
+const SALT_LINE: u32 = 0x6162_6c66;
 
 /// The settings of an abyssal hills stroke.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -196,14 +203,28 @@ impl AbyssalPlan {
     pub(crate) fn hills(&self, at: LinePoint, p: V3) -> f64 {
         let f = &self.faulting;
         let (seed, km) = (self.spec.seed, self.spec.world_km);
-        let across = at.across * km;
-        let shape = [self.spec.length, self.spec.warp, f.fit];
-        let place = hill_place(seed, [at.u * km, across], across, shape);
+        let bend = self.line_field().bend(p);
+        let across = (at.across + bend[0]) * km;
+        let shape = [self.spec.length * RIDGE_HILL_LENGTH, self.spec.warp, f.fit];
+        let place = hill_place(seed, [(at.u + bend[1]) * km, across], across, shape);
         let patch = patch_of(patch_noise(p, km / f.fit.sqrt(), seed));
         let height = RidgePlan::hills(seed, f, 0, 0, place, patch)
             + RidgePlan::texture(seed, f, 0, 0, place, patch[0])
             - f.hill_mean * patch[0] * patch[1];
         height * f.level
+    }
+
+    /// The field that bends the hills, as the line field of a ridge.
+    pub(crate) fn line_field(&self) -> LineField {
+        let r = self.radius;
+        LineField {
+            seed: self.spec.seed ^ SALT_LINE,
+            coarse: LINE_COARSE * r,
+            texel: FRAC_PI_2 / self.line.face_size as f64,
+            along_fine: LINE_ALONG_FINE * r,
+            slope: LINE_SLOPE,
+            along_slope: LINE_ALONG_SLOPE,
+        }
     }
 
     /// The weight of the hills at a place on the line: the flow, times the
@@ -466,6 +487,7 @@ mod tests {
         let (none, one, two) = (plan(0.0), plan(1.0), plan(2.0));
         for i in 0..50 {
             let at = LinePoint {
+                n: [0.0, 0.0, 1.0],
                 u: 0.0003 * f64::from(i),
                 across: 0.01,
                 past: 0.0,
@@ -492,6 +514,7 @@ mod tests {
 
     fn line_point(u: f64, across: f64) -> LinePoint {
         LinePoint {
+            n: [0.0, 0.0, 1.0],
             u,
             across,
             past: 0.0,
@@ -508,7 +531,10 @@ mod tests {
             let (u, across) = (0.0003 * f64::from(i), 0.01);
             let p = lonlat_to_dir(0.02 * f64::from(i), 0.5);
             let short = half.hills(line_point(u, across), p);
-            assert_eq!(short, one.hills(line_point(2.0 * u, across), p));
+            // The line field moves both places along the line by `b`.
+            let b = one.line_field().bend(p)[1];
+            let long = one.hills(line_point(2.0 * u + b, across), p);
+            assert!((short - long).abs() < 1e-6, "{short} {long}");
             if short != one.hills(line_point(u, across), p) {
                 differ += 1;
             }

@@ -1973,10 +1973,10 @@ const SLOW_SIZE: f64 = 1.7;
 // amplitude of each octave over its size, across the line and along it.
 // The move along the line grows over `ALONG_FROM` of the brush radius from
 // the line.
-const LINE_COARSE: f64 = 2.0;
-const LINE_ALONG_FINE: f64 = 0.1;
-const LINE_SLOPE: f64 = 0.07;
-const LINE_ALONG_SLOPE: f64 = 0.03;
+pub(crate) const LINE_COARSE: f64 = 2.0;
+pub(crate) const LINE_ALONG_FINE: f64 = 0.1;
+pub(crate) const LINE_SLOPE: f64 = 0.07;
+pub(crate) const LINE_ALONG_SLOPE: f64 = 0.03;
 const ALONG_FROM: f64 = 0.3;
 
 /// At the reach, the slow noise moves the distance along the line by up to
@@ -2505,7 +2505,7 @@ const FIT_TEXEL_KM: f64 = 0.5;
 /// On a ridge, a texel is `RIDGE_FIT_TEXEL_KM` at the real size, and the
 /// faults are `RIDGE_HILL_LENGTH` of their length in the Abyssal hills mode.
 const RIDGE_FIT_TEXEL_KM: f64 = 1.0;
-const RIDGE_HILL_LENGTH: f64 = 0.6;
+pub(crate) const RIDGE_HILL_LENGTH: f64 = 0.6;
 const FIT_HEIGHT_FULL: f64 = 2.0;
 const FIT_HEIGHT_MAX: f64 = 3.0;
 
@@ -2872,6 +2872,7 @@ mod tests {
 
     fn at(u: f64, across: f64) -> LinePoint {
         LinePoint {
+            n: [0.0, 0.0, 1.0],
             u,
             across,
             past: 0.0,
@@ -3015,6 +3016,7 @@ mod tests {
         for across in [0.0, 0.01, 0.03, 0.08] {
             let rise = |flow: f64| {
                 let point = LinePoint {
+                    n: [0.0, 0.0, 1.0],
                     flow,
                     ..at(u, across)
                 };
@@ -4053,6 +4055,7 @@ mod tests {
                 let u = middle(&plan, k);
                 let near = |end: f64, across: f64, noise: RidgeNoise| {
                     let point = LinePoint {
+                        n: [0.0, 0.0, 1.0],
                         end,
                         ..at(u, across)
                     };
@@ -4063,6 +4066,7 @@ mod tests {
                     assert_eq!(near(0.0, across, calm()), ground);
                     assert_eq!(near(0.0, across, wild()), ground);
                     let crack = LinePoint {
+                        n: [0.0, 0.0, 1.0],
                         end: 0.0,
                         ..at(boundary(&plan, k), across)
                     };

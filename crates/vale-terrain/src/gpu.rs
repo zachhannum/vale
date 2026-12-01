@@ -26,7 +26,7 @@ use crate::line::{LINE_SEGMENTS, LinePlan, REACH};
 use crate::margin::{FIELD_CELLS, FIELD_FLOATS, MARGIN_CELLS, MarginPlan};
 use crate::plateau::{PLATEAU_FLOATS, PlateauPlan};
 use crate::range::RangePlan;
-use crate::ridge::{GUIDE_EXCLUDED, GUIDE_SAMPLES, MAX_RIDGE_GUIDES, RidgePlan};
+use crate::ridge::{GUIDE_EXCLUDED, GUIDE_SAMPLES, MAX_RIDGE_GUIDES, RIDGE_HILL_LENGTH, RidgePlan};
 use crate::scarp::{LINE_RADIUS, ScarpPlan};
 use crate::seamount::{PLAN_VOLCANOES, SeamountPlan, VOLCANO_FLOATS};
 use crate::tiles::{Pool, TILES_WGSL, tiles_layout};
@@ -1707,7 +1707,8 @@ impl GpuHeightmap {
     }
 
     /// Adds the trench of a plan to `enc`, as `ridge` adds an ocean ridge.
-    /// The result is that of `Heightmap::trench`.
+    /// The result is that of `Heightmap::trench`. Call `begin_stroke` at the
+    /// start of each stroke, before its first plan.
     pub fn trench(
         &self,
         queue: &wgpu::Queue,
@@ -1756,6 +1757,10 @@ impl GpuHeightmap {
                 FarSide::RemnantArc => 0.0,
                 FarSide::Continent => 1.0,
             },
+            // The Bend and Gap settings go in numbers that the trench does
+            // not use otherwise.
+            magma: spec.bend as f32,
+            foot: spec.gap_km as f32,
             ..bytemuck::Zeroable::zeroed()
         };
         // The sea level and the highest level of the sea after the stroke
@@ -1763,6 +1768,16 @@ impl GpuHeightmap {
         let range = plan.elevation;
         let (sea, top) = plan.sea_levels();
         let elevation = [range.min as f32, range.max as f32, sea as f32, top as f32];
+        // The dent of the inner wall reads the ground from before the
+        // stroke in the start set of the pool.
+        {
+            let state = &mut *self.state();
+            for (face, rect) in plan.line.rects.iter().enumerate() {
+                if let Some(rect) = *rect {
+                    self.keep_start(queue, enc, state, face, rect);
+                }
+            }
+        }
         self.line_pass(
             queue,
             enc,
@@ -2094,7 +2109,7 @@ impl GpuHeightmap {
             texture_height: f.texture_height as f32,
             segment_km: (cell * spec.world_km) as f32,
             range_height: plan.hardness as f32,
-            hill_short: (1.0 / spec.length) as f32,
+            hill_short: (1.0 / (spec.length * RIDGE_HILL_LENGTH)) as f32,
             hill_warp: spec.warp as f32,
             ..bytemuck::Zeroable::zeroed()
         };

@@ -86,6 +86,11 @@ pub const HILL_LENGTH: std::ops::RangeInclusive<f64> =
     vale_terrain::HILL_LENGTH_RANGE[0]..=vale_terrain::HILL_LENGTH_RANGE[1];
 pub const HILL_BEND: std::ops::RangeInclusive<f64> =
     vale_terrain::HILL_WARP_RANGE[0]..=vale_terrain::HILL_WARP_RANGE[1];
+/// The limits of the bend of the axis of the trench mode.
+pub const TRENCH_BEND: std::ops::RangeInclusive<f64> = vale_terrain::TRENCH_BEND_RANGE;
+/// The limits of the gap between the arc and the back-arc basin of the
+/// trench mode, in kilometers.
+pub const TRENCH_GAP_KM: std::ops::RangeInclusive<f64> = vale_terrain::TRENCH_GAP_KM_RANGE;
 /// The limits of the depth of the shelf break of the margin mode, in
 /// meters.
 pub const MARGIN_SHELF_M: std::ops::RangeInclusive<f64> = SHELF_DEPTH_RANGE.0..=SHELF_DEPTH_RANGE.1;
@@ -282,6 +287,11 @@ pub struct BrushSettings {
     pub trench_arc: bool,
     /// The dip of the sinking plate of the trench mode, in degrees.
     pub trench_dip_deg: f64,
+    /// The bend of the axis of the trench mode, from 0 to 2.
+    pub trench_bend: f64,
+    /// The gap between the volcanic front and the back-arc basin of the
+    /// trench mode, in kilometers.
+    pub trench_gap_km: f64,
     /// Whether the trench mode makes a back-arc basin behind the arc.
     pub trench_back_arc: bool,
     /// The ground on the far side of the back-arc basin of the trench mode.
@@ -380,6 +390,8 @@ impl Default for BrushSettings {
             trench_margin: TrenchMargin::Accretionary,
             trench_arc: false,
             trench_dip_deg: 30.0,
+            trench_bend: 1.0,
+            trench_gap_km: 60.0,
             trench_back_arc: false,
             trench_far_side: FarSide::RemnantArc,
             scarp_drop_m: SCARP_DROP_M,
@@ -675,6 +687,8 @@ impl BrushSettings {
             dip_deg: clamped(self.trench_dip_deg, TRENCH_DIP_DEG),
             back_arc: self.trench_arc && self.trench_back_arc,
             far_side: self.trench_far_side,
+            bend: clamped(self.trench_bend, TRENCH_BEND),
+            gap_km: clamped(self.trench_gap_km, TRENCH_GAP_KM),
             world_km,
             seed,
             limits: self.limits(),
