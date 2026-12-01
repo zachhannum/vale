@@ -25,6 +25,8 @@ const EARTH_SCALE_HEIGHT_M: f64 = 287.053 * 288.15 / 9.80665;
 const EARTH_SENSITIVITY: f64 = 140.0;
 /// The time scale of the relaxation of the interface on the Earth, in s.
 const RELAX_S: f64 = 5.0 * 86_400.0;
+/// The speed of the convective plumes, in m/s (Stull 1988).
+const CONVECTIVE_SPEED: f64 = 1.0;
 /// The friction of the lower layer over the sea, in 1/s, and the factor of
 /// a band of land.
 const FRICTION_LOW: f64 = 1.0 / (4.0 * 86_400.0);
@@ -54,6 +56,10 @@ const BREAK_DISTANCE: f64 = 3.5;
 const BREAK_WIDTH: f64 = 0.5;
 /// The share of the wave activity that breaks poleward of the source.
 const BREAK_POLEWARD: f64 = 0.2;
+/// The speed of the internal wave of the Earth, `sqrt(g H² / (4 θ₀ s))`, in
+/// m/s, and its Coriolis parameter at 45°, in 1/s.
+const EARTH_WAVE_SPEED: f64 = 77.96;
+const EARTH_F45: f64 = 2.0 * 7.292e-5 * std::f64::consts::FRAC_1_SQRT_2;
 /// The depth of the boundary layer, as a share of the depth of the layers.
 const BOUNDARY_SHARE: f64 = 0.15;
 /// The smallest wind that the time step allows for, in m/s, and the margin
@@ -83,8 +89,8 @@ pub struct Planet {
     pub lapse: f64,
     /// The temperature that sets the depth of the layers, in K.
     pub reference_temperature_k: f64,
-    /// The diffusivity of the eddies, north first, in m²/s, divided by
-    /// `p_s / p₀`.
+    /// The diffusivity of the eddies on the Earth, north first, in m²/s.
+    /// The model scales it with the deformation radius at 45°.
     pub eddy_diffusivity: [f64; 2],
 }
 
@@ -169,9 +175,12 @@ impl Params {
             gravity: planet.gravity,
             depth,
             sensitivity,
-            relax: RELAX_S * pressure,
-            // The drag on the column grows as its mass falls.
-            friction_low: FRICTION_LOW / pressure,
+            // A thin air follows the ground no faster than convection carries
+            // heat through the depth of the layers.
+            relax: (RELAX_S * pressure).max(depth / CONVECTIVE_SPEED),
+            // The drag on a column, `ρ_s C_D |v| u`, over its mass, `p_s / g`,
+            // does not depend on `p_s`.
+            friction_low: FRICTION_LOW,
             friction_up: FRICTION_UP,
             viscosity: VISCOSITY,
             eddy: planet.eddy_diffusivity,
@@ -182,6 +191,15 @@ impl Params {
             density: 0.0,
         };
         params.set_theta(planet.reference_temperature_k);
+        // The eddy diffusivity is a mixing length times an eddy velocity
+        // (Stone 1972; Held and Larichev 1996), with no direct dependence on
+        // the mass of the air. The mixing length is the deformation radius
+        // at 45°. The thermal wind, which sets the eddy velocity, enters
+        // through the slope of the interface.
+        let f45 = 2.0 * planet.omega.abs() * std::f64::consts::FRAC_1_SQRT_2;
+        let radius45 = (params.wave_speed() / f45).min(RADIUS_MAX_SHARE * planet.radius_m);
+        let earth45 = EARTH_WAVE_SPEED / EARTH_F45;
+        params.eddy = planet.eddy_diffusivity.map(|d| d * radius45 / earth45);
         params
     }
 
@@ -962,5 +980,25 @@ mod tests {
         let k45 = BANDS / 2 + 22;
         let ratio = e.thickness[k45] * g.f[k45] / e.stress[k45];
         assert!((ratio - 1.0).abs() < 1e-12, "{ratio}");
+    }
+
+    #[test]
+    fn the_eddy_diffusivity_follows_the_deformation_radius_and_not_the_mass_of_the_air() {
+        let base = Params::new(&earth());
+        for (k, d) in base.eddy.iter().zip(earth().eddy_diffusivity) {
+            assert!((k / d - 1.0).abs() < 1e-3, "{k} {d}");
+        }
+        for pressure in [600.0, 1.0e6] {
+            let p = Params::new(&Planet {
+                surface_pressure_pa: pressure,
+                ..earth()
+            });
+            assert!((p.eddy[0] / base.eddy[0] - 1.0).abs() < 1e-12);
+        }
+        let fast = Params::new(&Planet {
+            omega: 4.0 * 7.292e-5,
+            ..earth()
+        });
+        assert!((fast.eddy[0] / base.eddy[0] - 0.25).abs() < 1e-3);
     }
 }

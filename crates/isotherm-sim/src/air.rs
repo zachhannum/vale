@@ -345,7 +345,7 @@ impl Air {
             cp: setup.params.cp,
             lapse: setup.lapse,
             reference_temperature_k: setup.params.standard_temperature_k,
-            eddy_diffusivity: [setup.params.d0 / pressure_ratio; 2],
+            eddy_diffusivity: [setup.params.d0; 2],
         };
         let zonal = Zonal::new(&planet);
         let bands = Bands::new(grid);
@@ -379,9 +379,11 @@ impl Air {
                 0.5 * land_d[i] + 0.125 * around
             })
             .collect();
+        // As in the zonal model, the drag does not depend on `p_s`.
+        let friction_sea = FRICTION_SEA;
         let friction: Vec<f64> = share
             .iter()
-            .map(|l| FRICTION_SEA * (1.0 + (FRICTION_LAND_FACTOR - 1.0) * l))
+            .map(|l| friction_sea * (1.0 + (FRICTION_LAND_FACTOR - 1.0) * l))
             .collect();
         let up = FRICTION_UP;
         let omega = planet.omega;
@@ -394,7 +396,7 @@ impl Air {
             let (a, b): (Vec<f64>, Vec<f64>) = (0..g.len())
                 .map(|i| {
                     let eps =
-                        0.5 * (FRICTION_SEA * (1.0 + (FRICTION_LAND_FACTOR - 1.0) * land[i]) + up);
+                        0.5 * (friction_sea * (1.0 + (FRICTION_LAND_FACTOR - 1.0) * land[i]) + up);
                     let f = 2.0 * omega * g.center(i)[2];
                     let d = eps * eps + f * f;
                     (-eps / d, -f / d)

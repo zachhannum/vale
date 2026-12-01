@@ -374,6 +374,26 @@ mod zonal {
     }
 
     #[test]
+    fn thin_and_thick_air_have_plausible_winds() {
+        for pressure in [600.0, 1.0e6] {
+            let planet = Planet {
+                surface_pressure_pa: pressure,
+                ..earth(1.0)
+            };
+            let mut z = Zonal::new(&planet);
+            run(&mut z, |_| equinox(), 360);
+            assert!(z.is_healthy());
+            let o = z.output();
+            let surface = o.u2.iter().fold(0.0_f64, |m, u| m.max(u.abs()));
+            let upper = o.u1.iter().fold(0.0_f64, |m, u| m.max(u.abs()));
+            println!("{pressure} Pa: fastest u2 {surface:.1} m/s, u1 {upper:.1} m/s");
+
+            assert!((1.0..40.0).contains(&surface), "{pressure}: {surface}");
+            assert!(upper < 120.0, "{pressure}: {upper}");
+        }
+    }
+
+    #[test]
     fn the_state_has_one_attractor() {
         let forcing = equinox();
         let land = [0.0; BANDS];
