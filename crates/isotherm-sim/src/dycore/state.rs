@@ -43,6 +43,11 @@ pub struct History {
     pub modes: Vec<f64>,
     /// The temperature of the reference state.
     pub t_ref: f64,
+    /// The steps of the core that the tracers have not moved with yet: the
+    /// number, the sum of their mass fluxes, and the mass at the start.
+    pub tr_count: usize,
+    pub tr_flux: Vec<f64>,
+    pub tr_mass: Vec<f64>,
 }
 
 impl History {
@@ -60,6 +65,9 @@ impl History {
             un: e(),
             modes: c(),
             t_ref,
+            tr_count: 0,
+            tr_flux: e(),
+            tr_mass: c(),
         }
     }
 
@@ -68,7 +76,14 @@ impl History {
         v.extend(self.slow_u.iter());
         v.extend(self.slow_t.iter());
         v.extend(self.slow_f.iter());
-        v.extend([&self.lin_u, &self.lin_t, &self.un, &self.modes]);
+        v.extend([
+            &self.lin_u,
+            &self.lin_t,
+            &self.un,
+            &self.modes,
+            &self.tr_flux,
+            &self.tr_mass,
+        ]);
         v
     }
 
@@ -82,6 +97,8 @@ impl History {
             &mut self.lin_t,
             &mut self.un,
             &mut self.modes,
+            &mut self.tr_flux,
+            &mut self.tr_mass,
         ]);
         v
     }
@@ -91,10 +108,10 @@ impl History {
 pub fn saved_len(cells: usize, edges: usize, levels: usize) -> usize {
     let c = cells * levels;
     let e = edges * levels;
-    // The state, the history, and the three scalars. The history has 8
-    // arrays of edges (slow_u, slow_f, lin_u, un) and 5 of cells (slow_t,
-    // lin_t, modes).
-    (cells + e + 2 * c) + 8 * e + 5 * c + 3
+    // The state, the history, and the four scalars. The history has 9
+    // arrays of edges (slow_u, slow_f, lin_u, un, tr_flux) and 6 of cells
+    // (slow_t, lin_t, modes, tr_mass).
+    (cells + e + 2 * c) + 9 * e + 6 * c + 4
 }
 
 /// Appends the state and the history to `out`.
@@ -106,7 +123,7 @@ pub fn save(s: &State, h: &History, out: &mut Vec<f64>) {
     for a in h.arrays() {
         out.extend_from_slice(a);
     }
-    out.extend_from_slice(&[h.steps as f64, h.dt, h.t_ref]);
+    out.extend_from_slice(&[h.steps as f64, h.dt, h.t_ref, h.tr_count as f64]);
 }
 
 /// Reads what [`save`] wrote.
@@ -135,5 +152,6 @@ pub fn restore(s: &mut State, h: &mut History, data: &[f64]) -> Result<(), Strin
     h.steps = data[at] as usize;
     h.dt = data[at + 1];
     h.t_ref = data[at + 2];
+    h.tr_count = data[at + 3] as usize;
     Ok(())
 }

@@ -26,6 +26,13 @@ use crate::dycore::vertical::{CP, KAPPA, Levels, R, Terms, pressure_force};
 use crate::grid::{Grid, Vector, dot};
 use crate::solver::Solver;
 
+/// The most steps of the core in one step of the tracers.
+pub const MAX_TRACER_STEPS: usize = 4;
+
+/// The largest outflow of a cell in one step of the transport of a tracer, as
+/// a share of its mass.
+const TRACER_COURANT: f64 = 0.8;
+
 /// The most levels of a core.
 pub const MAX_LEVELS: usize = 64;
 
@@ -48,6 +55,14 @@ pub struct Params {
     pub sponge: Option<f64>,
     /// The kinetic energy that the damping removes heats the air.
     pub heating: bool,
+    /// The step of the transport of the tracers in s. The tracers move
+    /// every few steps of the core with the sum of the mass fluxes of those
+    /// steps.
+    pub tracer_step: f64,
+    /// The number of steps of the core between two transports of the
+    /// tracers, or 0 for the number that makes `tracer_step`, at most
+    /// [`MAX_TRACER_STEPS`].
+    pub tracer_every: usize,
     pub threads: usize,
 }
 
@@ -63,6 +78,8 @@ impl Params {
             div_factor: 2.5,
             sponge: None,
             heating: false,
+            tracer_step: 3600.0,
+            tracer_every: 0,
             threads: 1,
         }
     }
@@ -510,6 +527,7 @@ impl Core {
     /// One step of `dt` seconds.
     pub fn step(&mut self, dt: f64) {
         if (dt - self.hist.dt).abs() > 1e-9 * dt {
+            self.flush_tracers();
             self.hist.steps = 0;
             self.hist.dt = dt;
         }
@@ -799,8 +817,51 @@ impl Core {
         lap.mark(4);
     }
 
-    /// The transport of `q` with the mass fluxes of the step.
+    /// The steps of the core in one step of the tracers.
+    fn tracer_every(&self, dt: f64) -> usize {
+        match self.params.tracer_every {
+            0 => {
+                ((self.params.tracer_step / dt + 0.25).floor() as usize).clamp(1, MAX_TRACER_STEPS)
+            }
+            k => k,
+        }
+    }
+
+    /// Adds the mass fluxes of the step to the fluxes of the tracers, and
+    /// moves the tracers after the last step of a window.
     fn transport(&mut self, dt: f64, lap: &mut Lap) {
+        let (ne, l) = (self.mesh.edges, self.levels());
+        if self.hist.tr_count == 0 {
+            self.hist.tr_mass.copy_from_slice(&self.sc.dp);
+        }
+        let feff = &self.sc.feff;
+        for_levels(&self.pool, l, [(&mut self.hist.tr_flux, ne)], |k, [sum]| {
+            for (x, f) in sum.iter_mut().zip(&feff[k * ne..(k + 1) * ne]) {
+                *x += f;
+            }
+        });
+        self.hist.tr_count += 1;
+        if self.hist.tr_count >= self.tracer_every(dt) {
+            self.move_tracers(lap);
+        } else {
+            lap.mark(5);
+            lap.mark(6);
+        }
+    }
+
+    /// Moves the tracers now with the fluxes of the steps since the last
+    /// move. Call it before the code reads or changes `s.q`.
+    pub fn flush_tracers(&mut self) {
+        if self.hist.tr_count > 0 {
+            let mut lap = Lap::new();
+            self.move_tracers(&mut lap);
+        }
+    }
+
+    /// The transport of `q` with the sum of the mass fluxes of the steps of
+    /// the window. A step of `dt` with the sum of `count` fluxes moves the
+    /// mass as `count` steps of `dt` with one flux each.
+    fn move_tracers(&mut self, lap: &mut Lap) {
         let Core {
             grid,
             mesh,
@@ -809,19 +870,26 @@ impl Core {
             vert,
             s,
             sc,
+            hist,
             tracers,
             ..
         } = self;
         let (n, ne, l) = (mesh.cells, mesh.edges, vert.count());
         let a = params.a;
-        sc.mass.copy_from_slice(&sc.dp);
-        let feff = &sc.feff;
+        let dt = hist.dt;
+        sc.mass.copy_from_slice(&hist.tr_mass);
+        let feff = &hist.tr_flux;
         for_each(
             pool,
             tracers,
             [(&mut sc.mass, n), (&mut s.q, n)],
             |k, tr, [m, q]| {
-                tr.step_rk3(grid, mesh, a, &feff[k * ne..(k + 1) * ne], m, q, dt);
+                let flux = &feff[k * ne..(k + 1) * ne];
+                let c = tr.courant(mesh, a, flux, m, dt);
+                let sub = ((c / TRACER_COURANT).ceil() as usize).max(1);
+                for _ in 0..sub {
+                    tr.step_rk3(grid, mesh, a, flux, m, q, dt / sub as f64);
+                }
             },
         );
         lap.mark(5);
@@ -883,6 +951,8 @@ impl Core {
             }
         });
         lap.mark(6);
+        hist.tr_count = 0;
+        hist.tr_flux.fill(0.0);
     }
 
     /// The `∇⁴` damping of the wind and the temperature, the sponge, and the

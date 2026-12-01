@@ -177,6 +177,7 @@ fn mass_and_a_uniform_tracer_are_kept() {
             .zip(&ps0)
             .fold(0.0_f64, |m, (a, b)| m.max((a - b).abs()));
     assert!(moved > 10.0, "ps moved by {moved}");
+    c.flush_tracers();
     let rel = c.mass() / mass - 1.0;
     println!("mass change {rel:.2e}, ps moved by {moved:.1} Pa");
     assert!(rel.abs() < 1e-14, "{rel}");
@@ -201,10 +202,77 @@ fn the_tracer_mass_is_kept_for_a_varying_q() {
     for _ in 0..40 {
         c.step(1800.0);
     }
+    c.flush_tracers();
     let rel = c.tracer_mass() / m0 - 1.0;
     println!("tracer mass change {rel:.2e}");
     assert!(rel.abs() < 1e-12, "{rel}");
     assert!(c.s.q.iter().all(|&q| q >= 0.0));
+}
+
+fn core_every(every: usize) -> Core {
+    let grid = Grid::new(8);
+    let params = Params {
+        tracer_every: every,
+        ..Params::earth()
+    };
+    Core::new(&grid, Levels::plan(16, P0), params, vec![0.0; grid.len()])
+}
+
+#[test]
+fn tracers_that_move_every_few_steps_keep_a_uniform_q_and_the_mass() {
+    for every in [2, 3, 4] {
+        let mut c = core_every(every);
+        perturb(&mut c);
+        c.s.q.fill(0.37);
+        for _ in 0..41 {
+            c.step(1800.0);
+        }
+        c.flush_tracers();
+        let off = c.s.q.iter().fold(0.0_f64, |m, q| m.max((q - 0.37).abs()));
+        assert!(off < 1e-13, "every {every}: uniform q off by {off:.2e}");
+        let mut v = core_every(every);
+        perturb(&mut v);
+        let m0 = v.tracer_mass();
+        for _ in 0..41 {
+            v.step(1800.0);
+        }
+        v.flush_tracers();
+        let rel = v.tracer_mass() / m0 - 1.0;
+        assert!(rel.abs() < 1e-12, "every {every}: {rel:.2e}");
+        assert!(v.s.q.iter().all(|&q| q >= 0.0));
+    }
+}
+
+#[test]
+fn a_restore_in_the_middle_of_a_tracer_step_gives_the_same_state() {
+    let mut c = core_every(3);
+    perturb(&mut c);
+    for _ in 0..8 {
+        c.step(1800.0);
+    }
+    let saved = c.save();
+    for _ in 0..4 {
+        c.step(1800.0);
+    }
+    let mut d = core_every(3);
+    d.restore(&saved).unwrap();
+    for _ in 0..4 {
+        d.step(1800.0);
+    }
+    assert!(d.save() == c.save(), "the states differ");
+}
+
+#[test]
+fn the_tracers_do_not_change_the_dry_state() {
+    let run = |every: usize| {
+        let mut c = core_every(every);
+        perturb(&mut c);
+        for _ in 0..12 {
+            c.step(1800.0);
+        }
+        (c.s.ps.clone(), c.s.u.clone(), c.s.t.clone())
+    };
+    assert!(run(1) == run(4));
 }
 
 #[test]

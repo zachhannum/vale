@@ -232,6 +232,22 @@ impl Tracer {
         }
     }
 
+    /// The largest share of its mass that a cell loses in a step of `dt`
+    /// with the flux through its edges: the Courant number of the
+    /// transport.
+    pub fn courant(&self, mesh: &Mesh, a: f64, flux: &[f64], m: &[f64], dt: f64) -> f64 {
+        let mut worst: f64 = 0.0;
+        for i in 0..mesh.cells {
+            let mut out = 0.0;
+            for k in 0..4 {
+                let e = mesh.cell_edges[i][k] as usize;
+                out += (mesh.cell_sign[i][k] * flux[e] * mesh.edge_len[e]).max(0.0);
+            }
+            worst = worst.max(out * dt / (mesh.cell_area[i] * a * m[i]));
+        }
+        worst
+    }
+
     /// One forward step of the mass `m` and `mq = δp q` into `m_out` and
     /// `mq_out`.
     #[allow(clippy::too_many_arguments)]
