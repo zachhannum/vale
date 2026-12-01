@@ -16,7 +16,8 @@ pub fn relative_humidity(q_g_kg: f64, t_c: f64, pressure_pa: f64) -> f64 {
 /// the pressure `pressure_pa`, in °C: the inverse of the saturation vapor
 /// pressure of Bolton (1980).
 pub fn dew_point_c(q_g_kg: f64, pressure_pa: f64) -> f64 {
-    let e = (q_g_kg / 1000.0 * pressure_pa / 0.622).max(1e-6);
+    let q = q_g_kg / 1000.0;
+    let e = (q * pressure_pa / (0.622 + 0.378 * q)).max(1e-6);
     let x = (e / 611.2).ln();
     243.5 * x / (17.67 - x)
 }
