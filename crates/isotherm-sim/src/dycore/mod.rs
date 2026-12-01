@@ -5,6 +5,7 @@
 #![allow(clippy::needless_range_loop)]
 
 pub mod cases;
+pub mod forcing;
 pub mod horizontal;
 pub mod implicit;
 pub mod mesh;
