@@ -57,6 +57,10 @@ pub struct Config {
     pub t_ref: f64,
     /// The e-folding time of the shortest wave under the `∇⁴` damping, in s.
     pub tau4: f64,
+    /// The passes of the smoothing of the height of the core cells, which
+    /// the pressure force over the steps of the Earth at the core of 32
+    /// needs.
+    pub smooth_orography: usize,
 }
 
 impl Default for Config {
@@ -71,6 +75,7 @@ impl Default for Config {
             radiation_step: RADIATION_STEP,
             t_ref: 300.0,
             tau4: 7200.0,
+            smooth_orography: 2,
         }
     }
 }
@@ -311,7 +316,8 @@ impl Atmosphere {
         let l = config.levels;
         let a = setup.radius_m;
         let p_ref = setup.atmosphere.surface_pressure_pa;
-        let (phis, variance) = terrain_blocks(model_grid, &core_grid, setup, ratio);
+        let (mut phis, variance) = terrain_blocks(model_grid, &core_grid, setup, ratio);
+        smooth_heights(&core_grid, &mut phis, config.smooth_orography);
         let params = CoreParams {
             a,
             omega: setup.omega,
@@ -908,6 +914,18 @@ pub(super) fn fixed_sum(values: impl Iterator<Item = f64>) -> f64 {
         sum = t;
     }
     sum + lost
+}
+
+/// `passes` passes of the mean of each cell, with twice the weight of the cell,
+/// and its four neighbors.
+fn smooth_heights(grid: &Grid, phis: &mut [f64], passes: usize) {
+    for _ in 0..passes {
+        let old = phis.to_vec();
+        for (i, p) in phis.iter_mut().enumerate() {
+            let around: f64 = grid.edges(i).iter().map(|e| old[e.neighbor as usize]).sum();
+            *p = (2.0 * old[i] + around) / 6.0;
+        }
+    }
 }
 
 /// The mean geopotential of the ground of each core cell and the variance
