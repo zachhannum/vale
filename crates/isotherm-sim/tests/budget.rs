@@ -89,6 +89,15 @@ fn the_carry_stays_small_against_the_flows() {
         .map(|c| blocks.carry_e[c].abs())
         .sum::<f64>()
         / blocks.cells() as f64;
+    let rms = (0..blocks.cells())
+        .map(|c| blocks.carry_e[c].powi(2))
+        .sum::<f64>()
+        .sqrt()
+        / (blocks.cells() as f64).sqrt();
+    println!(
+        "carry: mean |ΔE| {carry:.3e} J/m², RMS {rms:.3e} J/m² ({:.1} W/m²)",
+        rms / model.dt_s()
+    );
     // J/m² of a day, against about 4e7 J/m² of the flows of a day.
     assert!(carry < 1e7, "{carry} J/m²");
     assert!(carry > 0.0);
