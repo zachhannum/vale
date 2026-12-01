@@ -902,7 +902,15 @@ impl Model {
     /// Advances the run by one step.
     #[allow(clippy::needless_range_loop)]
     pub fn step(&mut self) {
-        let n = self.grid.len();
+        self.step_air();
+        let (absorbed, outgoing) = self.step_surface();
+        self.finish_step(absorbed, outgoing);
+    }
+
+    /// The first half of a step: the insolation, the blocks, the atmosphere,
+    /// and the air of each cell. A test of the surface step calls it and
+    /// then `step_surface`.
+    pub fn step_air(&mut self) {
         let dt = self.setup.dt;
         self.reduce_surface(self.ledger.step);
         self.air.step(&self.setup, &self.blocks, dt);
@@ -914,6 +922,16 @@ impl Model {
             means,
             &mut self.cell_air,
         );
+    }
+
+    /// The second half of a step: the surface of each cell with the air of
+    /// `step_air`, and the carry. Returns the light that the planet absorbs
+    /// and the infrared that it emits, in W/m². The outputs of the step
+    /// follow in `finish_step`.
+    pub fn step_surface(&mut self) -> (f64, f64) {
+        let n = self.grid.len();
+        let dt = self.setup.dt;
+        let means = self.air.means();
         let core_cells = self.blocks.cells();
         let block = self.downscale.block();
         let sphere = 4.0 * std::f64::consts::PI;
@@ -1228,7 +1246,13 @@ impl Model {
         self.flow.water_out += r2 * water_out;
         self.flow.energy_gross += r2 * dt * (absorbed + outgoing);
         self.flow.water_gross += r2 * rain;
-        self.finish_step(absorbed, outgoing);
+        (absorbed, outgoing)
+    }
+
+    /// The temperature 2 m above the surface of each cell in the last
+    /// surface step, in K.
+    pub fn air_2m_k(&self) -> &[f64] {
+        &self.t2m
     }
 
     /// The monthly means, the currents at the end of a month, and the
