@@ -168,3 +168,64 @@ fn the_face_size_chooses_the_air_and_a_saved_preview_restores_as_a_preview() {
     assert_eq!(restored.step_count(), 3);
     assert!(GpuModel::restore_with_core(gpu(), &world, saved, Some(16)).is_err());
 }
+
+fn range(v: &[f64]) -> (f64, f64) {
+    v.iter()
+        .fold((f64::MAX, f64::MIN), |(lo, hi), &x| (lo.min(x), hi.max(x)))
+}
+
+/// The flat world on the CPU core and on the GPU core: the largest wind and
+/// the range of the temperature at sea level, each 5 steps.
+#[test]
+#[ignore = "gpu"]
+fn manual_flat_world_cpu_and_gpu() {
+    use isotherm_sim::Model;
+    use isotherm_sim::model::Params;
+    let only = std::env::var("FLAT").unwrap_or_default();
+    for (n, core) in [(32, 32), (64, 32), (64, 16)] {
+        if !only.is_empty() && only != format!("{n},{core}") {
+            continue;
+        }
+        let world = isotherm_world::World::flat("Flat", isotherm_world::Planet::earth(), n);
+        let mut cpu = Model::with_core(&world, n, Params::earth(), core);
+        let mut gpu_model = GpuModel::with_core(gpu(), &world, n, Some(core)).unwrap();
+        eprintln!("== n={n} core={core}");
+        let mut dead = false;
+        for step in 1..=60u64 {
+            cpu.step();
+            if !dead {
+                gpu_model.step();
+            }
+            if step <= 3 || step % 5 == 0 {
+                let c = cpu.atmosphere().diagnostics();
+                let g = if dead {
+                    Err(String::new())
+                } else {
+                    gpu_model.air_totals()
+                };
+                let ct = range(&cpu.state().temperature);
+                let gt = if dead {
+                    (f64::NAN, f64::NAN)
+                } else {
+                    gpu_model
+                        .try_state()
+                        .map(|s| range(&s.temperature))
+                        .unwrap_or((f64::NAN, f64::NAN))
+                };
+                eprintln!(
+                    "step {step:2}: cpu wind {:6.1} T {:.1}..{:.1} | gpu wind {} T {:.1}..{:.1}",
+                    c.max_wind,
+                    ct.0,
+                    ct.1,
+                    g.map_or("NaN".to_owned(), |g| format!("{:6.1}", g.2)),
+                    gt.0,
+                    gt.1
+                );
+            }
+            if !dead && gpu_model.air_totals().is_err() {
+                eprintln!("gpu not finite at step {step}");
+                dead = true;
+            }
+        }
+    }
+}
