@@ -105,8 +105,8 @@ fn a_painted_world_opens_again_with_the_same_pixels() {
     session
         .flush(&mut doc.project, &mut maps(&mut map))
         .unwrap();
-    assert!(session.last_save.tiles_written > 3);
-    assert_eq!(session.last_save.tiles_written, map.allocated_tiles());
+    assert!(session.last_save().tiles_written > 3);
+    assert_eq!(session.last_save().tiles_written, map.allocated_tiles());
     assert!(!map.has_changes());
     drop(session);
 
@@ -318,6 +318,7 @@ fn one_hold_of_a_control_is_one_undo_step() {
     doc.project.world.name = "Held".to_string();
     let tick = session.tick(&mut doc.project, &mut maps(&mut map), false, start);
     assert_eq!(tick.unwrap(), None);
+    session.wait_for_save();
     assert_eq!(ProjectFile::open(&path).unwrap().1, doc.project);
 
     assert!(session.undo(&mut doc, &mut maps(&mut map)).unwrap());
@@ -574,7 +575,7 @@ fn a_save_after_one_stroke_writes_only_the_changed_tiles() {
     );
     let painted = map.allocated_tiles();
     assert!(painted > 20, "{painted} tiles");
-    assert_eq!(session.last_save.tiles_written, painted);
+    assert_eq!(session.last_save().tiles_written, painted);
 
     // One small stroke on the painted ground.
     paint(&mut map, 45.0, 35.3, 0.01);
@@ -582,16 +583,168 @@ fn a_save_after_one_stroke_writes_only_the_changed_tiles() {
     assert!((1..=4).contains(&stroke.len()), "{stroke:?}");
     assert_eq!(map.allocated_tiles(), painted);
     session.flush(project, &mut maps(&mut map)).unwrap();
-    assert_eq!(session.last_save.tiles_written, stroke.len());
-    assert_eq!(session.last_save.tiles_deleted, 0);
+    assert_eq!(session.last_save().tiles_written, stroke.len());
+    assert_eq!(session.last_save().tiles_deleted, 0);
 
     // A change of the bands writes the record and no tile.
     map.bands.add(77.0).unwrap();
     session.flush(project, &mut maps(&mut map)).unwrap();
-    assert_eq!(session.last_save, Default::default());
+    assert_eq!(session.last_save(), Default::default());
     drop(session);
     let (_, _, loaded) = reopen(&path);
     assert_eq!(loaded.bands, map.bands);
+    assert!(
+        texels(&loaded) == texels(&map),
+        "the texels are not the same"
+    );
+}
+
+/// One stroke of a thin line of stamps from one place to another.
+fn paint_line(map: &mut Heightmap, from: (f64, f64), to: (f64, f64), radius: f64) {
+    map.begin_stroke();
+    let steps = 400;
+    for i in 0..=steps {
+        let t = f64::from(i) / f64::from(steps);
+        let (lon, lat) = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+        map.stamp(&Stamp {
+            center: lonlat_to_dir(lon, lat),
+            radius,
+            hardness: 0.5,
+            flow: 1.0,
+            mode: Mode::Raise,
+            level: 0,
+            strength: 9000.0,
+            lower: 0.0,
+            talus: 0.0,
+            scale: 0.0,
+            seed: 0,
+            motion: [0.0; 3],
+            ridged: false,
+            relief: 0.0,
+            grain: 0.0,
+            channel: vale_terrain::ChannelShape::default(),
+            invert: false,
+            limits: Limits::default(),
+        });
+    }
+    assert!(map.end_stroke());
+}
+
+#[test]
+fn a_thin_stroke_saves_only_its_tiles_and_an_undo_restores_only_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("project.gpkg");
+    let mut doc = Document::sample();
+    let mut session = Session::open(&path, &mut doc).unwrap();
+    let mut map = Heightmap::new(8192, BASE);
+    map.set_undo_steps(false);
+    add_height(&mut doc, &map);
+    session
+        .flush(&mut doc.project, &mut maps(&mut map))
+        .unwrap();
+
+    // A thin diagonal line across most of one face.
+    paint_line(&mut map, (-30.0, -20.0), (30.0, 25.0), 0.002);
+    let stroke: Vec<usize> = map.changed().collect();
+    let keys: Vec<_> = stroke.iter().map(|&index| map.tile_key(index)).collect();
+    assert!(keys.iter().all(|&(face, _, _)| face == keys[0].0));
+    let span = |of: fn(&(usize, usize, usize)) -> usize| {
+        let values = keys.iter().map(of);
+        values.clone().max().unwrap() - values.min().unwrap() + 1
+    };
+    let around = span(|k| k.1) * span(|k| k.2);
+    assert!(stroke.len() * 4 < around, "{} of {around}", stroke.len());
+    session
+        .flush(&mut doc.project, &mut maps(&mut map))
+        .unwrap();
+    assert_eq!(session.last_save().tiles_written, stroke.len());
+
+    // The undo frees the tiles of the stroke, and the GPU gets only them.
+    map.take_reset();
+    map.take_dirty_parts();
+    assert!(session.undo(&mut doc, &mut maps(&mut map)).unwrap());
+    assert_eq!(map.allocated_tiles(), 0);
+    let parts = map.take_dirty_parts();
+    let area: usize = parts
+        .iter()
+        .map(|(_, r)| (r.x1 - r.x0) * (r.y1 - r.y0))
+        .sum();
+    assert_eq!(area, stroke.len() * map.tile_size() * map.tile_size());
+
+    // The redo puts the tiles back.
+    assert!(session.redo(&mut doc, &mut maps(&mut map)).unwrap());
+    assert_eq!(map.changed().count(), 0);
+    let mut restored: Vec<usize> = map.allocated().collect();
+    restored.sort_unstable();
+    assert_eq!(restored, stroke);
+}
+
+#[test]
+fn a_save_on_its_thread_is_in_the_file_before_an_undo_and_after_wait_for_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("project.gpkg");
+    let (mut session, mut doc, mut map) = start(&path);
+    session
+        .flush(&mut doc.project, &mut maps(&mut map))
+        .unwrap();
+    paint(&mut map, 45.0, 35.3, 0.2);
+    let painted = texels(&map);
+    session
+        .start_save(&mut doc.project, &mut maps(&mut map))
+        .unwrap();
+    assert!(!map.has_changes());
+    // A stroke after the start of the save is not in the save.
+    paint(&mut map, -100.0, 5.0, 0.05);
+    session
+        .start_save(&mut doc.project, &mut maps(&mut map))
+        .unwrap();
+    assert!(session.undo(&mut doc, &mut maps(&mut map)).unwrap());
+    assert!(texels(&map) == painted, "the texels are not the same");
+    assert!(session.can_undo() && session.can_redo());
+
+    session
+        .start_save(&mut doc.project, &mut maps(&mut map))
+        .unwrap();
+    session.wait_for_save();
+    let (reader, project) = vale_store::read_project(&path).unwrap();
+    let mut tiles = 0;
+    let raster = project.raster(HEIGHT).unwrap();
+    reader.load_tiles(raster, |_, _| tiles += 1).unwrap();
+    assert_eq!(tiles, map.allocated_tiles());
+    assert!(tiles > 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_next_save_writes_the_tiles_of_a_save_that_failed() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("project.gpkg");
+    let (mut session, mut doc, mut map) = start(&path);
+    session
+        .flush(&mut doc.project, &mut maps(&mut map))
+        .unwrap();
+    paint(&mut map, 45.0, 35.3, 0.2);
+    // The folder takes no new file, so the save fails.
+    let mode = |m| std::fs::Permissions::from_mode(m);
+    std::fs::set_permissions(dir.path(), mode(0o555)).unwrap();
+    session
+        .start_save(&mut doc.project, &mut maps(&mut map))
+        .unwrap();
+    session.wait_for_save();
+    std::fs::set_permissions(dir.path(), mode(0o755)).unwrap();
+    assert!(!map.has_changes());
+    let tick = session.tick(&mut doc.project, &mut maps(&mut map), false, Instant::now());
+    assert!(tick.is_err());
+    // The change waits for the next save.
+    let tick = session.tick(&mut doc.project, &mut maps(&mut map), false, Instant::now());
+    assert_eq!(tick.unwrap(), Some(SAVE_DELAY));
+    session
+        .flush(&mut doc.project, &mut maps(&mut map))
+        .unwrap();
+    assert_eq!(session.last_save().tiles_written, map.allocated_tiles());
+    drop(session);
+    let (_, _, loaded) = reopen(&path);
     assert!(
         texels(&loaded) == texels(&map),
         "the texels are not the same"
@@ -624,7 +777,7 @@ fn a_heightmap_opens_again_with_its_face_size() {
     session
         .flush(&mut doc.project, &mut maps(&mut small))
         .unwrap();
-    assert_eq!(session.last_save, Default::default());
+    assert_eq!(session.last_save(), Default::default());
     assert!(small.has_changes());
     drop(session);
     let (_, doc, again) = reopen(&path);
@@ -661,6 +814,7 @@ fn a_world_is_the_same_after_a_close_and_an_open() {
     assert_eq!(tick(&mut doc, start + half), Some(half));
     assert_ne!(ProjectFile::open(&path).unwrap().1, doc.project);
     assert_eq!(tick(&mut doc, start + SAVE_DELAY), None);
+    session.wait_for_save();
     assert_eq!(ProjectFile::open(&path).unwrap().1, doc.project);
 
     // The app stops with no exit call. The next start has the same world,
@@ -846,7 +1000,7 @@ fn the_project_file_stores_each_raster_layer() {
     let mut both = [(height, &mut ground), (rain, &mut wet)];
     session.flush(project, &mut both).unwrap();
     let tiles = ground.allocated_tiles() + wet.allocated_tiles();
-    assert_eq!(session.last_save.tiles_written, tiles);
+    assert_eq!(session.last_save().tiles_written, tiles);
     assert!(!ground.has_changes() && !wet.has_changes());
     drop(session);
 

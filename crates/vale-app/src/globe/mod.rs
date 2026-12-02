@@ -3848,14 +3848,18 @@ impl Globe {
                     let Some(active) = self.stroke.as_mut().filter(|a| a.id == stroke) else {
                         continue;
                     };
-                    self.map.store_rect(face as usize, rect, &data);
-                    self.rivers.update(&self.map, face as usize, rect);
-                    // The reduced heightmap and the reduced copy of the
-                    // layer get the stroke.
+                    // Only the tiles that the stroke changed go to the
+                    // rivers, the reduced heightmap, and the reduced copy
+                    // of the layer.
+                    let face = face as usize;
+                    let changed = self.map.store_rect_changed(face, rect, &data);
+                    for &rect in &changed {
+                        self.rivers.update(&self.map, face, rect);
+                    }
                     let budget = self.uploads.budget;
                     let stored = Changes {
                         reset: false,
-                        rects: vec![(face as usize, rect)],
+                        rects: changed.into_iter().map(|rect| (face, rect)).collect(),
                     };
                     let layer = self.layers.iter_mut().find(|l| Some(l.id) == self.raster);
                     if let Some(layer) = layer {

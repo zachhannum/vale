@@ -681,7 +681,9 @@ impl AppState {
             None => {
                 self.save_edit();
                 let record = self.doc.project.raster(raster)?.clone();
-                let database = self.session.as_ref()?.database().to_path_buf();
+                let session = self.session.as_ref()?;
+                session.wait_for_save();
+                let database = session.database().to_path_buf();
                 Source::File(database, record)
             }
         };

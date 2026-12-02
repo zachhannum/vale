@@ -97,6 +97,11 @@ const WORLD_SRS: i32 = 100_000;
 /// The number of tiles that one step of a save or a load holds in memory.
 const TILE_BATCH: usize = 256;
 
+/// The size of the page cache of a project file. The tiles of one stroke
+/// fit in it, so SQLite writes no page to the file before the commit, and an
+/// undo reads no page twice.
+const PAGE_CACHE_BYTES: usize = 64 << 20;
+
 const WGS84: &str = r#"GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563,AUTHORITY["EPSG","7030"]],AUTHORITY["EPSG","6326"]],PRIMEM["Greenwich",0,AUTHORITY["EPSG","8901"]],UNIT["degree",0.0174532925199433,AUTHORITY["EPSG","9122"]],AXIS["Latitude",NORTH],AXIS["Longitude",EAST],AUTHORITY["EPSG","4326"]]"#;
 
 /// An error from a project file.
@@ -469,6 +474,7 @@ impl ProjectFile {
     }
 
     fn with(conn: Connection, project: Project) -> Result<ProjectFile, StoreError> {
+        conn.execute_batch(&format!("PRAGMA cache_size = -{}", PAGE_CACHE_BYTES / 1024))?;
         let mut file = ProjectFile {
             conn,
             project,
@@ -722,6 +728,35 @@ impl ProjectFile {
         Ok(Some(pixels.ok_or_else(|| {
             corrupt(format!("the pixels of raster tile {key:?}"))
         })?))
+    }
+
+    /// Reads tiles of rasters, as `load_tile` reads one, and decodes them
+    /// on several threads.
+    pub fn load_tile_list(
+        &self,
+        keys: &[(RasterId, TileKey)],
+    ) -> Result<Vec<Option<Vec<u16>>>, StoreError> {
+        use rusqlite::OptionalExtension;
+        let mut read = self.conn.prepare(
+            "SELECT data FROM vale_raster_tile WHERE raster_id = ?1 AND level = ?2
+               AND face = ?3 AND tile_column = ?4 AND tile_row = ?5",
+        )?;
+        let blobs = keys.iter().map(|(raster, key)| {
+            let at = params![raster.0, key.level, key.face, key.column, key.row];
+            read.query_row(at, |r| r.get::<_, Vec<u8>>(0)).optional()
+        });
+        let blobs: Vec<Option<Vec<u8>>> = blobs.collect::<Result<_, _>>()?;
+        let pixels = tile::parallel_map(&blobs, |blob| blob.as_deref().map(tile::decode));
+        let tiles = pixels
+            .into_iter()
+            .zip(keys)
+            .map(|(pixels, (_, key))| match pixels {
+                None => Ok(None),
+                Some(pixels) => pixels
+                    .map(Some)
+                    .ok_or_else(|| corrupt(format!("the pixels of raster tile {key:?}"))),
+            });
+        tiles.collect()
     }
 
     /// Reads each tile of a raster, in key order. `tile` gets `TILE_SIZE` by
@@ -3060,6 +3095,7 @@ fn write_tiles(
     step: Option<i64>,
     stats: &mut SaveStats,
 ) -> Result<(), StoreError> {
+    use rusqlite::OptionalExtension;
     let raster = change.raster.0;
     let mut keep = tx.prepare(undo::KEEP_TILE)?;
     if change.all {
@@ -3085,9 +3121,9 @@ fn write_tiles(
         stats.tiles_deleted +=
             delete.execute(params![raster, key.level, key.face, key.column, key.row])?;
     }
-    let mut same = tx.prepare(
-        "SELECT EXISTS (SELECT 1 FROM vale_raster_tile WHERE raster_id = ?1 AND level = ?2
-           AND face = ?3 AND tile_column = ?4 AND tile_row = ?5 AND data = ?6)",
+    let mut old = tx.prepare(
+        "SELECT data FROM vale_raster_tile WHERE raster_id = ?1 AND level = ?2
+           AND face = ?3 AND tile_column = ?4 AND tile_row = ?5",
     )?;
     let mut put = tx.prepare(
         "INSERT INTO vale_raster_tile (raster_id, level, face, tile_column, tile_row, data)
@@ -3097,16 +3133,19 @@ fn write_tiles(
     for batch in change.put.chunks(TILE_BATCH) {
         let blobs = tile::parallel_map(batch, |(_, pixels)| tile::encode(pixels));
         for ((key, _), blob) in batch.iter().zip(blobs) {
-            let at = params![raster, key.level, key.face, key.column, key.row, blob];
-            if same.query_row(at, |r| r.get(0))? {
+            let at = params![raster, key.level, key.face, key.column, key.row];
+            let image: Option<Vec<u8>> = old.query_row(at, |r| r.get(0)).optional()?;
+            if image.as_deref() == Some(&blob[..]) {
                 continue;
             }
             if let Some(step) = step {
                 keep.execute(params![
-                    step, raster, key.level, key.face, key.column, key.row
+                    step, raster, key.level, key.face, key.column, key.row, image
                 ])?;
             }
-            put.execute(at)?;
+            put.execute(params![
+                raster, key.level, key.face, key.column, key.row, blob
+            ])?;
             stats.tiles_written += 1;
         }
     }
@@ -7948,6 +7987,9 @@ mod tests {
             file.load_tile(height, key(2, 3, 4)).unwrap(),
             Some(pixels(2))
         );
+        let list = file.load_tile_list(&restored.tiles).unwrap();
+        let one = |(raster, key): &(RasterId, TileKey)| file.load_tile(*raster, *key).unwrap();
+        assert_eq!(list, restored.tiles.iter().map(one).collect::<Vec<_>>());
         assert_eq!(file.undo().unwrap().unwrap().tiles, []);
         let restored = file.undo().unwrap().unwrap();
         assert_eq!(restored.tiles.len(), 3);
@@ -9005,5 +9047,52 @@ mod tests {
         drop(file);
         let (_, reopened) = ProjectFile::open(&path(&dir)).unwrap();
         assert_eq!(reopened, next);
+    }
+
+    /// Prints the times of a save, an undo, and a redo of a stroke that
+    /// changes 126 tiles of a raster with faces of 8,192 pixels and 1,500
+    /// tiles in the file.
+    #[test]
+    #[ignore = "manual"]
+    fn manual_save_and_undo_times_of_a_stroke() {
+        use std::time::Instant;
+        // Ground with a slope and some noise, as the brushes make it.
+        let ground = |seed: u32| -> Vec<u16> {
+            let noise = noise(seed);
+            (0..TILE_SIZE * TILE_SIZE)
+                .map(|i| (20_000 + 3 * (i % TILE_SIZE) + (noise[i] >> 10) as usize) as u16)
+                .collect()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (project, height, _) = rasters();
+        let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
+        let base: Vec<(TileKey, Vec<u16>)> = (0..1500)
+            .map(|i| (key((i / 1024) as u8, i % 32, i / 32 % 32), ground(i)))
+            .collect();
+        file.save_base(&project).unwrap();
+        file.save_tiles(&project, &[put(height, &base, vec![])])
+            .unwrap();
+        file.save_base(&project).unwrap();
+        for round in 0..3 {
+            let stroke: Vec<(TileKey, Vec<u16>)> = (0..126)
+                .map(|i| {
+                    (
+                        key(0, i % 32, i / 32 * 3 + round),
+                        ground(5000 + i + 200 * round),
+                    )
+                })
+                .collect();
+            let at = Instant::now();
+            file.save_tiles(&project, &[put(height, &stroke, vec![])])
+                .unwrap();
+            let save = at.elapsed();
+            let at = Instant::now();
+            file.undo().unwrap().unwrap();
+            let undo = at.elapsed();
+            let at = Instant::now();
+            file.redo().unwrap().unwrap();
+            let redo = at.elapsed();
+            println!("save {save:?}, undo {undo:?}, redo {redo:?}");
+        }
     }
 }

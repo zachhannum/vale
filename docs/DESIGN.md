@@ -191,6 +191,8 @@ The pixels of a tile are one compressed blob, and the compression loses nothing.
 
 A save writes the tiles that changed and removes the tiles that have no pixels now. The tiles and the Raster record go to the file in one transaction. If a raster gets a new face size, the save removes its old tiles.
 
+The save after a stroke runs on a thread of its own, so the UI does not wait for it. An undo, a redo, and a write-back of the working copy wait for the save that runs. If the save fails, the next save writes its tiles again.
+
 The tiles of an image never change after the import, and they are not in the undo log. The import writes them while it runs, and the new layer and its Image record are one undo step after that. An undo step that holds an Image record keeps its tiles. When the file opens, when the undo log is emptied, and when an undo step goes, the store removes the tiles of each image that no record holds.
 
 Overrides belong to a map frame and not to the feature. A label that you move in one frame stays where the engine put it in each other frame, also in another frame of the same map.
@@ -203,7 +205,7 @@ A step also holds the selection from before the edit and the selection from afte
 
 The log has a size limit, which is 256 MB of images. If the log goes over the limit, the oldest undo steps go first. A step that is larger than the limit goes at once.
 
-The project file holds all the data of the project. The app does not edit the file in place. When you open a project, the app copies the file into its private storage and edits that working copy. Each edit is on disk in the working copy when the edit ends.
+The project file holds all the data of the project. The app does not edit the file in place. When you open a project, the app copies the file into its private storage and edits that working copy. Each edit is on disk in the working copy a short time after the edit ends.
 
 The app saves with no action from you. It writes the working copy back as one whole file, in one atomic step. It does this when you close the project, when the app goes to the background, 15 seconds after the last change, and at most two minutes after the first change. The app also has a Save command, because people expect one. The command writes the working copy back at once. A small mark shows the state of the save. The mark turns during a save, and it is a tick when the file holds each change. On Apple platforms, the write uses file coordination. A sync service such as iCloud Drive then sees only complete files.
 

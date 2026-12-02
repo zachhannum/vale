@@ -11149,3 +11149,98 @@ fn the_layer_budget_counts_each_drawn_layer_once() {
     assert!(one.0 > 0 && one.0 < both.0, "{one:?} and {both:?}");
     assert!(!budget::too_large(&h.ctx, red) && !budget::too_large(&h.ctx, blue));
 }
+
+/// Prints the times of the save and of the undo of an ocean ridge stroke and
+/// of a paint stroke on a project with faces of 8,192 texels: the longest
+/// frame after pen up, the save on the UI thread and to its end, the undo,
+/// and the frames after the undo.
+#[test]
+#[ignore = "manual"]
+fn manual_save_and_undo_times_of_a_large_stroke() {
+    use std::time::Instant;
+    let _gpu = one_gpu_test();
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state();
+    state.session = Some(Session::open(&dir.path().join("project.gpkg"), &mut state.doc).unwrap());
+    let spec = RasterSpec {
+        name: "Height".to_string(),
+        unit: vale_store::HEIGHT_UNIT.to_string(),
+        min: -6000.0,
+        max: 6000.0,
+        face_size: 8192,
+    };
+    let id = state.add_raster(spec).unwrap();
+    state.select(Some(LayerRef::Raster(id)));
+    state.save_waiting().unwrap();
+    let setup = egui_kittest::wgpu::default_wgpu_setup();
+    let mut h = headless::ui_harness(state, (1400.0, 1000.0), 1.0, setup);
+    h.set_render_every_step(true);
+    load(&mut h);
+    h.state_mut().globe.preview.graticule = false;
+    assert_eq!(h.state().globe.raster_map(id).unwrap().face_size(), 8192);
+    let ms = |at: Instant| at.elapsed().as_secs_f64() * 1000.0;
+    for (name, mode, radius_km) in [
+        ("ocean ridge", Mode::OceanRidge, 300.0),
+        ("raise", Mode::Raise, 60.0),
+    ] {
+        h.state_mut().globe.brush.mode = mode;
+        h.run_steps(2);
+        let world_km = h.state().globe.world_km;
+        h.state_mut().globe.pen_down();
+        for i in 0..=72 {
+            let (lon, lat) = ridge_shot_place(f64::from(i) / 72.0);
+            let sample = vale_app::globe::brush::Sample {
+                dir: Some(lonlat_to_dir(lon, lat)),
+                flow: 0.5,
+                radius: radius_km / world_km,
+            };
+            let globe = &mut h.state_mut().globe;
+            globe.pen_sample(sample, Instant::now());
+            h.step();
+        }
+        h.state_mut().globe.pen_up();
+        let mut longest = 0.0f64;
+        for _ in 0..400 {
+            let at = Instant::now();
+            h.step();
+            longest = longest.max(ms(at));
+            let globe = &mut h.state_mut().globe;
+            if globe.holding().is_some() {
+                globe.apply_held();
+            }
+            if !h.state().globe.busy() {
+                break;
+            }
+        }
+        // The save after the stroke, as the frame after pen up starts it.
+        let at = Instant::now();
+        h.state_mut().save_tick(false, Instant::now());
+        let save = ms(at);
+        let session = h.state_mut().session.as_mut().unwrap();
+        session.wait_for_save();
+        let thread = ms(at);
+        let stats = session.last_save();
+        let at = Instant::now();
+        h.state_mut().undo();
+        let undo = ms(at);
+        let at = Instant::now();
+        let mut frames = 0;
+        for _ in 0..400 {
+            h.step();
+            frames += 1;
+            let globe = &h.state().globe;
+            if !globe.busy() && !globe.loading() {
+                break;
+            }
+        }
+        let after = ms(at);
+        println!(
+            "{name}: longest frame after pen up {longest:.0} ms, save on the UI thread \
+             {save:.0} ms, save to its end {thread:.0} ms ({} tiles written), undo {undo:.0} ms, \
+             {frames} frames after the undo in {after:.0} ms",
+            stats.tiles_written
+        );
+        h.state_mut().redo();
+        h.run_steps(5);
+    }
+}

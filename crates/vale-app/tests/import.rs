@@ -741,7 +741,7 @@ fn an_imported_heightmap_opens_again_from_the_project_file() {
         let busy = globe.busy();
         let maps = &mut [(id, &mut globe.map)];
         let tick = session.tick(&mut doc.project, maps, busy, now);
-        (tick.unwrap(), session.last_save.tiles_written)
+        (tick.unwrap(), session.last_save().tiles_written)
     };
     assert_eq!(tick(&mut globe, start), (Some(SAVE_DELAY), 0));
     assert!(tick(&mut globe, start + SAVE_DELAY).0.is_some());

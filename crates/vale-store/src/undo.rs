@@ -80,13 +80,12 @@ pub(crate) fn v3(tx: &Transaction) -> rusqlite::Result<()> {
     )
 }
 
-/// The SQL that keeps the image of one tile for a step. The image is NULL if
-/// the file has no such tile. The first image of a tile in a step stays.
+/// The SQL that keeps the image `?7` of one tile for a step. The image is
+/// NULL if the file has no such tile. The first image of a tile in a step
+/// stays.
 pub(crate) const KEEP_TILE: &str = "INSERT OR IGNORE INTO vale_undo_tile
        (step_id, raster_id, level, face, tile_column, tile_row, data)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6,
-       (SELECT data FROM vale_raster_tile WHERE raster_id = ?2 AND level = ?3 AND face = ?4
-          AND tile_column = ?5 AND tile_row = ?6))";
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
 
 /// The SQL that keeps the image of one tile that the file holds.
 pub(crate) const KEEP_OLD_TILE: &str = "INSERT OR IGNORE INTO vale_undo_tile

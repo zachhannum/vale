@@ -511,19 +511,23 @@ pub fn is_height(raster: &Raster) -> bool {
 
 /// Saves each change that waits as one undo step, and then the picture of
 /// the globe. The picture stays if the globe does not hold each raster
-/// layer of the project.
+/// layer of the project. With `background`, the save runs on its thread.
 fn save_session(
     session: &mut Session,
     doc: &mut Document,
     globe: &mut Globe,
     pipeline: &mut Pipeline,
+    background: bool,
 ) -> Result<(), StoreError> {
     // A new map and a new layer get their styles in the same undo step.
     doc.fill_map_styles();
     let project = &mut doc.project;
     globe.sync_maps();
     sync_reduced(project, globe);
-    session.flush(project, &mut globe.raster_maps())?;
+    match background {
+        true => session.start_save(project, &mut globe.raster_maps())?,
+        false => session.flush(project, &mut globe.raster_maps())?,
+    }
     let held = |raster: &Raster| globe.holds(raster.id);
     if project.rasters().iter().all(held) {
         let view = globe.view;
@@ -1359,6 +1363,7 @@ impl AppState {
                         self.status = format!("Loading {name}…");
                         let (send, done) = mpsc::sync_channel(1);
                         let stop = Arc::new(AtomicBool::new(false));
+                        session.wait_for_save();
                         let (database, record) = (session.database().to_path_buf(), record.clone());
                         let flag = Arc::clone(&stop);
                         std::thread::spawn(move || {
@@ -1428,7 +1433,13 @@ impl AppState {
         let Some(session) = &mut self.session else {
             return;
         };
-        match save_session(session, &mut self.doc, &mut self.globe, &mut self.pipeline) {
+        match save_session(
+            session,
+            &mut self.doc,
+            &mut self.globe,
+            &mut self.pipeline,
+            false,
+        ) {
             Ok(()) => self.selection_before = self.step_selection(),
             Err(e) => self.status = format!("Could not save project: {e}"),
         }
@@ -2825,7 +2836,7 @@ impl AppState {
         let result = if edits != self.saved_edits {
             // The edit is one undo step, with no part of the next stroke.
             self.saved_edits = edits;
-            save_session(session, &mut self.doc, globe, &mut self.pipeline).map(|()| None)
+            save_session(session, &mut self.doc, globe, &mut self.pipeline, true).map(|()| None)
         } else {
             let project = &mut self.doc.project;
             let hold = hold || globe.busy();
@@ -2950,7 +2961,7 @@ impl AppState {
             return Ok(());
         }
         self.saved_edits = edits;
-        let saved = save_session(session, &mut self.doc, globe, &mut self.pipeline);
+        let saved = save_session(session, &mut self.doc, globe, &mut self.pipeline, false);
         // The system can stop the app in the background, so the project
         // file gets the working copy now.
         if saved.is_ok() {
@@ -3120,7 +3131,7 @@ impl AppState {
         if globe.busy() {
             globe.map.cancel_stroke();
         }
-        let saved = save_session(session, &mut self.doc, globe, &mut self.pipeline);
+        let saved = save_session(session, &mut self.doc, globe, &mut self.pipeline, false);
         match saved.and_then(|()| self.write_back()) {
             Ok(()) => true,
             Err(e) => {
@@ -4245,7 +4256,13 @@ impl AppState {
             return;
         };
         self.saved_edits = edits;
-        match save_session(session, &mut self.doc, &mut self.globe, &mut self.pipeline) {
+        match save_session(
+            session,
+            &mut self.doc,
+            &mut self.globe,
+            &mut self.pipeline,
+            false,
+        ) {
             Ok(()) => {
                 self.saved_at = Some(std::time::Instant::now());
                 self.selection_before = self.step_selection();

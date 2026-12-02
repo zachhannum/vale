@@ -3354,10 +3354,7 @@ pub fn take_changes(map: &mut Heightmap) -> Changes {
     let rects = if reset {
         map.allocated_rects().collect()
     } else {
-        let dirty = map.take_dirty().into_iter().enumerate();
-        dirty
-            .filter_map(|(face, rect)| Some((face, rect?)))
-            .collect()
+        map.take_dirty_parts()
     };
     Changes { reset, rects }
 }
@@ -3925,6 +3922,24 @@ pub fn nearest_places(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_changes_of_restored_tiles_are_the_tiles() {
+        let mut map = Heightmap::new(1024, 100);
+        take_changes(&mut map);
+        let tile = vec![7; 256 * 256];
+        map.load_tile(0, 0, 0, &tile);
+        map.load_tile(0, 3, 3, &tile);
+        let changes = take_changes(&mut map);
+        assert!(!changes.reset);
+        let rect = |x0, y0| TexelRect {
+            x0,
+            y0,
+            x1: x0 + 256,
+            y1: y0 + 256,
+        };
+        assert_eq!(changes.rects, [(0, rect(0, 0)), (0, rect(768, 768))]);
+    }
 
     #[test]
     fn a_readback_of_a_picture_224_pixels_wide_loses_the_row_padding() {
