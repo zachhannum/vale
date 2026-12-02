@@ -197,13 +197,15 @@ fn hover_input(globe: &mut Globe, events: &[(egui::Pos2, PenEvent)]) {
 /// the brush can paint. In the line tool, they draw a line in the selected
 /// line layer. With a pen queue, the pen comes from the queue and not from
 /// egui. Without a queue, a touch with a force is a pen. With the setting
-/// "Paint with finger", one finger also paints.
+/// "Paint with finger", one finger also paints. While an undo or a redo
+/// runs, nothing paints or draws.
 fn brush_input(
     ui: &egui::Ui,
     rect: egui::Rect,
     resp: &egui::Response,
     globe: &mut Globe,
     now: Instant,
+    stepping: bool,
 ) -> Painting {
     // The queue gives view points. A zoom of the UI changes the egui points.
     let zoom = ui.ctx().zoom_factor();
@@ -221,7 +223,7 @@ fn brush_input(
     }
     hover_input(globe, &queue);
     let brushing = globe.brushing() && globe.format.is_some();
-    if !(brushing || globe.stroking() || globe.placing()) || globe.importing() {
+    if !(brushing || globe.stroking() || globe.placing()) || globe.importing() || stepping {
         if globe.input.pen.take().is_some() || std::mem::take(&mut globe.input.mouse) {
             release(globe);
             globe.pen.stats.up();
@@ -234,7 +236,7 @@ fn brush_input(
         if (globe.selecting() || globe.region) && !globe.importing() {
             return select_input(ui, rect, resp, globe, &queue, from_queue);
         }
-        if globe.vertexing() && !globe.importing() {
+        if globe.vertexing() && !globe.importing() && !stepping {
             return vertex_input(ui, rect, resp, globe, &queue, from_queue);
         }
         return Painting::default();
@@ -2104,8 +2106,9 @@ pub(super) fn canvas_input(
         return None;
     }
     state.refresh_vertex_handles();
+    let stepping = state.stepping();
     let globe = &mut state.globe;
-    let painting = brush_input(ui, rect, &resp, globe, now);
+    let painting = brush_input(ui, rect, &resp, globe, now, stepping);
     match globe.world_view {
         WorldView::Globe => globe.nav.update(ui, rect, &resp, &mut globe.view, painting),
         WorldView::Flat => {

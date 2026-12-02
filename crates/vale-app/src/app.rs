@@ -402,6 +402,7 @@ pub fn run_window(
     };
     let mut state = state;
     state.session = session;
+    state.wait_steps = false;
     let app = ValeApp {
         state: Rc::new(RefCell::new(state)),
         smoke_frames,
