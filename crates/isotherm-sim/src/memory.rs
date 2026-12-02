@@ -98,7 +98,7 @@ mod tests {
     fn model_bytes_counts_every_allocation() {
         for n in [8, 16] {
             let world = ocean();
-            let mut model = Model::new(&world, n);
+            let mut model = Model::new_core(&world, n);
             model.run(31);
             // The run has no finished year yet, and a copy of the means
             // has no room for them.
@@ -116,7 +116,7 @@ mod tests {
         let world = ocean();
         // A run with the means of all the years that it keeps, from a saved
         // run whose means hold made-up years.
-        let mut state = Model::new(&world, n).snapshot();
+        let mut state = Model::new_core(&world, n).snapshot();
         let zeros = vec![0.0; cells(n)];
         let values: Vec<&[f64]> = vec![&zeros; Output::ALL.len()];
         let mut means = isotherm_fields::Means::new(n, &Output::ALL);

@@ -1850,6 +1850,11 @@ impl Model {
         )))
     }
 
+    /// A run with the core on its default grid, at any face size.
+    pub fn new_core(world: &World, face_size: usize) -> Model {
+        Model::with_core(world, face_size, Params::earth(), default_core(face_size))
+    }
+
     /// A run of the core with no spin-up of the air.
     pub fn unspun(world: &World, face_size: usize, core_n: usize) -> Model {
         Model::Core(Box::new(CoreModel::unspun(world, face_size, core_n)))

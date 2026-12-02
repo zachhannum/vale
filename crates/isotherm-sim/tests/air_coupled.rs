@@ -108,7 +108,7 @@ fn a_uniform_surface_gives_no_circulation() {
 #[test]
 fn a_restored_state_gives_the_same_next_step() {
     let world = world(false, |_| {});
-    let mut a = Model::new(&world, 8);
+    let mut a = Model::new_core(&world, 8);
     a.run(12);
     let mut b = Model::restore(&world, a.snapshot()).unwrap();
     a.step();

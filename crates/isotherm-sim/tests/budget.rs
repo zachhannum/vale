@@ -55,7 +55,7 @@ fn the_energy_and_the_water_close_each_step_over_land_sea_and_ice() {
     // The run starts in the northern autumn, so the polar sea freezes and
     // the snow falls and melts in the steps of the test.
     let world = continent();
-    let mut model = Model::new(&world, N);
+    let mut model = Model::new_core(&world, N);
     model.run(3);
     let mut state = model.snapshot();
     state.step = 240;
@@ -74,7 +74,7 @@ fn a_world_of_land_closes_its_budget() {
     let mut world = World::flat("Land", Planet::earth(), 16);
     let level = world.terrain.level(500.0);
     world.terrain.heights = Heightmap::new(16, level);
-    let mut model = Model::new(&world, N);
+    let mut model = Model::new_core(&world, N);
     let (energy, water) = worst_closure(&mut model, 20);
     println!("energy {energy:.2e}, water {water:.2e}");
     assert!(energy < 1e-10 && water < 1e-10, "{energy:e} {water:e}");
@@ -82,7 +82,7 @@ fn a_world_of_land_closes_its_budget() {
 
 #[test]
 fn the_carry_stays_small_against_the_flows() {
-    let mut model = Model::new(&continent(), N);
+    let mut model = Model::new_core(&continent(), N);
     model.run(10);
     let blocks = model.blocks();
     let carry: f64 = (0..blocks.cells())
@@ -110,7 +110,7 @@ fn snow_over_its_cap_runs_off_and_the_budget_closes() {
     let world = continent();
     let mut params = Params::earth();
     params.max_snow_kg = 0.5;
-    let mut model = Model::with_params(&world, N, params);
+    let mut model = Model::with_core(&world, N, params, isotherm_sim::atmos::default_core(N));
     let (energy, water) = worst_closure(&mut model, 60);
     println!("energy {energy:.2e}, water {water:.2e}");
     assert!(model.snow_kg().iter().any(|&s| s >= 0.5 - 1e-12));

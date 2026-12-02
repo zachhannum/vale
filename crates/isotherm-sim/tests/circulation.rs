@@ -251,7 +251,7 @@ fn manual_the_currents_warm_the_western_edges_of_the_basins_in_the_middle_latitu
 fn the_model_gives_the_pressure_and_the_winds_at_each_step() {
     let mut world = World::flat("Ocean", Planet::earth(), 16);
     world.terrain.sea_level_m = 100.0;
-    let mut model = Model::new(&world, 8);
+    let mut model = Model::new_core(&world, 8);
     model.step();
     let first = model.cell_air().slp.clone();
     let wind = model.cell_air().wind.clone();
@@ -275,7 +275,7 @@ fn the_model_gives_the_pressure_and_the_winds_at_each_step() {
 fn a_run_restored_at_the_end_of_a_month_keeps_its_currents() {
     let mut world = World::flat("Ocean", Planet::earth(), 16);
     world.terrain.sea_level_m = 100.0;
-    let mut a = Model::new(&world, 8);
+    let mut a = Model::new_core(&world, 8);
     a.run(60);
     let b = Model::restore(&world, a.snapshot()).unwrap();
     assert_eq!(b.circulation().current(), a.circulation().current());
@@ -287,7 +287,7 @@ fn a_run_restored_at_the_end_of_a_month_keeps_its_currents() {
 fn the_currents_follow_the_stress_of_the_air() {
     let mut world = World::flat("Ocean", Planet::earth(), 16);
     world.terrain.sea_level_m = 100.0;
-    let mut model = Model::new(&world, 8);
+    let mut model = Model::new_core(&world, 8);
     model.run(31);
     // The first month ended: the stress of its steps drives the currents.
     let stress = model.circulation().stress();
@@ -312,7 +312,7 @@ fn the_currents_follow_the_stress_of_the_air() {
 fn a_run_restored_with_the_air_continues_like_an_unbroken_run() {
     let mut world = World::flat("Ocean", Planet::earth(), 16);
     world.terrain.sea_level_m = 100.0;
-    let mut a = Model::new(&world, 8);
+    let mut a = Model::new_core(&world, 8);
     a.run(45);
     let mut b = Model::restore(&world, a.snapshot()).unwrap();
     a.run(20);
@@ -326,12 +326,13 @@ fn a_run_restored_with_the_air_continues_like_an_unbroken_run() {
 fn a_world_file_without_the_air_restores_and_runs() {
     let mut world = World::flat("Ocean", Planet::earth(), 16);
     world.terrain.sea_level_m = 100.0;
-    let mut a = Model::new(&world, 8);
+    let mut a = Model::new_core(&world, 8);
     a.run(10);
     let mut state = a.snapshot();
     assert!(!state.air.is_empty());
     state.air.clear();
-    let mut b = Model::restore(&world, state).unwrap();
+    let mut b = Model::restore_with_core(&world, state, Some(isotherm_sim::atmos::default_core(8)))
+        .unwrap();
     b.run(5);
     assert!(b.atmosphere().is_healthy());
     assert!(

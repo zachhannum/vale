@@ -81,7 +81,7 @@ fn a_restored_run_continues_with_the_same_bits() {
 #[test]
 fn the_air_at_2_m_lies_between_the_ground_and_the_lowest_level() {
     let world = land(1000.0);
-    let mut model = Model::new(&world, 8);
+    let mut model = Model::new_core(&world, 8);
     model.run(20);
     let mut surface = vec![0.0; model.grid().len()];
     model.surface_temperature_c(&mut surface);
