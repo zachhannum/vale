@@ -260,3 +260,140 @@ fn a_warm_land_patch_has_a_low_and_a_cold_one_has_a_high() {
     assert!(result[0].1 < -2.0, "warm patch {} hPa", result[0].1);
     assert!(result[1].1 > 2.0, "cold patch {} hPa", result[1].1);
 }
+
+#[test]
+#[ignore = "manual"]
+fn manual_warm_patch_probe() {
+    let (grid, setup) = earth();
+    let (lat0, lon0, radius) = (10.0_f64.to_radians(), 1.5, 0.5);
+    let sst = |lat: f64| 273.15 + 27.0 * (1.0 - lat.sin().powi(2)).max(0.0) + 2.0;
+    let mut surface = earth_surface(&setup, &grid);
+    land_patch(&grid, &mut surface, lat0, lon0, radius, sst(lat0) + 20.0);
+    let mut atm = Atmosphere::with_core(&grid, &setup, N);
+    atm.rest_columns(&setup, &surface, 20.0);
+    let cg = atm.core_grid().clone();
+    let n = cg.len();
+    let l = atm.levels();
+    let find = |lat: f64, lon: f64| {
+        let p = [lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()];
+        (0..n)
+            .max_by(|&a, &b| dot(cg.center(a), p).total_cmp(&dot(cg.center(b), p)))
+            .unwrap()
+    };
+    let show = |atm: &Atmosphere, tag: &str| {
+        let st = atm.state();
+        let e = (st.len() - n) / l; // rough; recomputed below
+        let _ = e;
+        let edges = 2 * n;
+        let t0 = n + edges * l;
+        let q0 = t0 + n * l;
+        for (name, lat, lon) in [
+            ("patch", lat0, lon0),
+            ("eq", 0.0, -1.5),
+            ("45", 0.785, -1.5),
+            ("np", 1.5, 0.0),
+            ("sp", -1.5, 0.0),
+        ] {
+            let i = find(lat, lon);
+            let t: Vec<f64> = (0..l).map(|k| st[t0 + k * n + i].round()).collect();
+            let q: Vec<String> = (0..4)
+                .map(|k| format!("{:.1e}", st[q0 + k * n + i]))
+                .collect();
+            eprintln!("PROBE {tag} {name} ps {:.0} T {t:?} q0-3 {q:?}", st[i]);
+            let base = n + 10 * edges * l + 8 * n * l + 4;
+            let stride = 3 * l + 14;
+            let c = base + i * stride;
+            let h: Vec<f64> = (0..4)
+                .map(|k| ((st[c + k] + st[c + l + k]) * 864000.0).round() / 10.0)
+                .collect();
+            let sw: Vec<f64> = (0..4)
+                .map(|k| (st[c + l + k] * 864000.0).round() / 10.0)
+                .collect();
+            eprintln!("PROBE {tag} {name} net rad K/day {h:?} sw {sw:?}");
+        }
+        for k in 0..l {
+            let u = &st[n + k * edges..n + (k + 1) * edges];
+            let (j, um) = u.iter().enumerate().fold((0, 0.0_f64), |a, (j, &x)| {
+                if x.abs() > a.1.abs() { (j, x) } else { a }
+            });
+            let t = &st[t0 + k * n..t0 + (k + 1) * n];
+            let tmin = t.iter().cloned().fold(f64::MAX, f64::min);
+            let tmax = t.iter().cloned().fold(f64::MIN, f64::max);
+            let q = &st[q0 + k * n..q0 + (k + 1) * n];
+            let qmax = q.iter().cloned().fold(f64::MIN, f64::max);
+            eprintln!(
+                "PROBE {tag} k{k}: umax {um:.1} at {j} T {tmin:.1}..{tmax:.1} qmax {qmax:.1e}"
+            );
+        }
+    };
+    show(&atm, "rest");
+    for s in 0..4 {
+        atm.step(&setup, &surface, setup.dt);
+        eprintln!(
+            "PROBE day {s}: residual {}",
+            atm.diagnostics().energy_residual
+        );
+        show(&atm, &format!("d{s}"));
+    }
+}
+
+#[test]
+#[ignore = "manual"]
+fn manual_warm_patch_variants() {
+    let (grid, setup) = earth();
+    let (lat0, lon0, radius) = (10.0_f64.to_radians(), 1.5, 0.5);
+    let sst = |lat: f64| 273.15 + 27.0 * (1.0 - lat.sin().powi(2)).max(0.0) + 2.0;
+    let mut surface = earth_surface(&setup, &grid);
+    land_patch(&grid, &mut surface, lat0, lon0, radius, sst(lat0) + 20.0);
+    let variant = std::env::var("VARIANT").unwrap_or_default();
+    let t_ref = if variant == "tref" { 400.0 } else { 300.0 };
+    let mut atm = Atmosphere::with_config(
+        &grid,
+        &setup,
+        isotherm_sim::atmos::atmosphere::Config {
+            core_n: Some(N),
+            t_ref,
+            ..Default::default()
+        },
+    );
+    atm.rest_columns(
+        &setup,
+        &surface,
+        if variant == "short" { 2.0 } else { 20.0 },
+    );
+    let n = atm.core_grid().len();
+    let l = atm.levels();
+    if variant == "flat" {
+        for i in 0..n {
+            atm.core.s.t[i] = atm.core.s.t[n + i];
+        }
+    }
+    let report = |atm: &Atmosphere, tag: String| {
+        let st = atm.state();
+        let edges = 2 * n;
+        let t0 = n + edges * l;
+        let mut line = String::new();
+        for k in 0..5 {
+            let u = &st[n + k * edges..n + (k + 1) * edges];
+            let um = u.iter().fold(0.0_f64, |a, &x| a.max(x.abs()));
+            let t = &st[t0 + k * n..t0 + (k + 1) * n];
+            let tmin = t.iter().cloned().fold(f64::MAX, f64::min);
+            let tmax = t.iter().cloned().fold(f64::MIN, f64::max);
+            line += &format!(" k{k} u{um:.0} T{tmin:.0}..{tmax:.0}");
+        }
+        eprintln!("PROBE {variant} {tag}:{line}");
+    };
+    for s in 0..16 {
+        if variant == "core" {
+            for _ in 0..(21600 / 300) {
+                atm.core.step(300.0);
+            }
+        } else {
+            atm.step(&setup, &surface, setup.dt / 4.0);
+        }
+        report(&atm, format!("q{s}"));
+        if !atm.state().iter().all(|x| x.is_finite()) {
+            break;
+        }
+    }
+}

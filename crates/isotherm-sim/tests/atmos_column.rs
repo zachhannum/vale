@@ -1202,3 +1202,136 @@ fn the_lapse_rate_is_positive_where_the_temperature_falls_with_height() {
     assert!(lapse > 2.0, "the column falls by {lapse} K/km");
     assert!((out.lapse_k_per_km - lapse.clamp(2.0, 9.8)).abs() < 1e-9);
 }
+
+#[test]
+#[ignore = "manual"]
+fn manual_rest_column_probe() {
+    let phys = Physics::earth();
+    for (name, ts, s) in [
+        ("tibet", 275.0, [200.0, 150.0]),
+        ("antarctic summer", 240.0, [280.0, 220.0]),
+        ("eq", 300.0, [230.0, 180.0]),
+        ("45", 285.0, [170.0, 130.0]),
+        ("summer pole", 273.0, [280.0, 220.0]),
+        ("winter pole", 245.0, [0.0, 0.0]),
+    ] {
+        let (mut p_half, mut p_full, mut t, mut q) = earth_column(0.6, ts);
+        let ps: f64 = match name {
+            "tibet" => 58_000.0,
+            "antarctic summer" => 68_000.0,
+            _ => 101_325.0,
+        };
+        for x in p_half.iter_mut().chain(p_full.iter_mut()) {
+            *x *= ps / 101_325.0;
+        }
+        for k in 0..16 {
+            t[k] = (ts * (p_full[k] / ps).powf(0.19)).max(210.0);
+            q[k] = isotherm_sim::atmos::spinup::initial_humidity(t[k], p_full[k], ps);
+        }
+        let mut tl = tiles();
+        for x in tl.iter_mut() {
+            x.t_s = ts;
+            x.t_deep = ts;
+        }
+        if name == "patch" {
+            tl[0].share = 1.0;
+            tl[1].share = 0.0;
+            tl[2].share = 0.0;
+            tl[0].wetness = 0.1;
+        }
+        let (mut u, mut v) = (vec![0.0; 16], vec![0.0; 16]);
+        let mut cache = Cache::new(16);
+        let mut scratch = Scratch::new(16);
+        let mut out = ColumnOut::default();
+        let tiles0 = tl;
+        for step in 0..720 {
+            let x = ColumnIn {
+                phys: &phys,
+                p_half: &p_half,
+                p_full: &p_full,
+                phi_s: 0.0,
+                oro_a1: 0.0,
+                insolation: s,
+                dry_tau: 0.276,
+                dt: 3600.0,
+                update_radiation: step % 3 == 0,
+            };
+            tl = tiles0;
+            let mut st = ColumnState {
+                t: &mut t,
+                q: &mut q,
+                u: &mut u,
+                v: &mut v,
+                tiles: &mut tl,
+            };
+            step_column(&x, &mut st, &mut cache, &mut scratch, &mut out);
+            u.fill(0.0);
+            v.fill(0.0);
+            if step % 24 == 23 && (step < 120 || step % 120 == 119) || step >= 714 {
+                eprintln!(
+                    "PROBE {name} h{step}: {:?}",
+                    t[..5]
+                        .iter()
+                        .map(|x| (x * 10.0).round() / 10.0)
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
+        eprintln!(
+            "PROBE {name} final: {:?}",
+            t.iter().map(|x| x.round()).collect::<Vec<_>>()
+        );
+        eprintln!(
+            "PROBE {name} q: {:?}",
+            q.iter().map(|x| format!("{x:.1e}")).collect::<Vec<_>>()
+        );
+        // Radiative relaxation time of each level: -1 / d(heating_k)/dT_k.
+        let cloud = vec![0.0; 16];
+        let heat = |t: &[f64]| {
+            let (mut up, mut dn, mut h) = (vec![0.0; 17], vec![0.0; 17], vec![0.0; 16]);
+            let mut buf = radiation::LwBuf::new(16);
+            radiation::longwave(
+                &phys,
+                0.276,
+                &p_half,
+                &q,
+                &cloud,
+                t,
+                ts.powi(4),
+                &mut buf,
+                &mut up,
+                &mut dn,
+                &mut h,
+            );
+            let mut hs = vec![0.0; 16];
+            radiation::shortwave(
+                &phys,
+                &p_half,
+                &q,
+                t,
+                &cloud,
+                0.0,
+                s,
+                radiation::MU0_EFFECTIVE,
+                &mut hs,
+            );
+            (h, hs)
+        };
+        let (h0, s0) = heat(&t);
+        for k in 0..6 {
+            let mut tp = t.clone();
+            tp[k] += 1.0;
+            let (h1, s1) = heat(&tp);
+            let d = (h1[k] + s1[k]) - (h0[k] + s0[k]);
+            eprintln!(
+                "PROBE {name} k{k}: T {:.1} lw {:.2} sw {:.2} K/day, tau_rad {:.0} s, dlw_above {:.3e} below {:.3e}",
+                t[k],
+                h0[k] * 86400.0,
+                s0[k] * 86400.0,
+                -1.0 / d,
+                if k > 0 { h1[k - 1] - h0[k - 1] } else { 0.0 },
+                h1[k + 1] - h0[k + 1]
+            );
+        }
+    }
+}
