@@ -49,7 +49,7 @@ pub use bands::{
     Area, Band, Bands, MAX_BANDS, MIN_BAND, Part, RampColors, Rgb, Round, SEA_LEVEL, SERIES, Stop,
     StopLine, default_interval, sample_ramp, sea_colors,
 };
-pub use basin::{BASIN_DENSITY_KM, BasinCut, BasinLine, BasinSpec, basin};
+pub use basin::{BASIN_DENSITY_KM, BasinCut, BasinLine, BasinSpec, basin, basin_until};
 pub use channel::{
     CHANNEL_WIDTH_KM, CHANNEL_WIDTHS_KM, CURVE_FLOATS, ChannelBuffers, ChannelCurve, ChannelCut,
     ChannelLines, ChannelPlace, ChannelShape, FLOODPLAIN_KM, FLOODPLAINS_KM, PLAIN_AREAS_KM2,
