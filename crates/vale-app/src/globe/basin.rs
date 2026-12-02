@@ -264,8 +264,8 @@ mod timing {
 
     /// Prints the times of a held basin on a face of `N` texels (8192 by
     /// default), with a river added each `GAP` seconds (2 by default), as on
-    /// an iPad: the time from the first request to the last basin, and the
-    /// CPU time. Run it in release.
+    /// an iPad: the time from the last request to its basin, and the CPU
+    /// time of all requests. Run it in release.
     #[test]
     #[ignore = "manual"]
     fn manual_basin_requests() {
@@ -332,30 +332,26 @@ mod timing {
         }
         let mut basiner = Basiner::new(false);
         let (start, cpu) = (Instant::now(), cpu_seconds());
-        for line in &lines {
-            basiner.request(map.snapshot(), line.clone());
-            let next = Instant::now() + gap;
-            while Instant::now() < next {
-                if basiner.poll().is_some() {
-                    break;
-                }
+        let mut last = start;
+        for (k, line) in lines.iter().enumerate() {
+            let at = start + gap * k as u32;
+            while Instant::now() < at {
+                basiner.poll();
                 std::thread::sleep(Duration::from_millis(5));
             }
+            last = Instant::now();
+            basiner.request(map.snapshot(), line.clone());
         }
-        while basiner.pending() {
-            if basiner.poll().is_some() {
-                break;
-            }
+        while basiner.poll().is_none() {
             std::thread::sleep(Duration::from_millis(5));
         }
-        let wall = start.elapsed().as_secs_f64();
-        // The stale threads can still run.
-        std::thread::sleep(Duration::from_secs(1));
+        let wall = last.elapsed().as_secs_f64();
+        // The threads of old requests can still run.
+        std::thread::sleep(Duration::from_secs(2));
         println!(
-            "4 requests {:.1} s apart: last basin after {wall:.2} s, CPU {:.2} s in {:.2} s",
+            "4 requests {:.1} s apart: last basin {wall:.2} s after the last request, CPU {:.2} s",
             gap.as_secs_f64(),
             cpu_seconds() - cpu,
-            start.elapsed().as_secs_f64(),
         );
     }
 }

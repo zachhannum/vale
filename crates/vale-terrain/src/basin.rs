@@ -498,6 +498,9 @@ pub fn basin_until(
             let place = &place;
             scope.spawn(move || {
                 for (j, slot) in chunk.iter_mut().enumerate() {
+                    if j % 1024 == 0 && stop() {
+                        return;
+                    }
                     *slot = place(k * part + j);
                 }
             });
