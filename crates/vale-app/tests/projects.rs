@@ -620,6 +620,7 @@ fn the_file_menu_has_the_actions_and_the_recent_list() {
     h.state_mut().save_tick(false, std::time::Instant::now());
     let later = std::time::Instant::now() + vale_app::session::SAVE_DELAY;
     h.state_mut().save_tick(false, later);
+    h.state().session.as_ref().unwrap().wait_for_save();
     assert_eq!(vale_store::summary(&path).unwrap().name, "Cassia");
 
     // Copy: the copy has the changes of the open project.
@@ -866,6 +867,7 @@ fn the_save_mark_turns_after_an_automatic_save() {
     let saved = now + SAVE_DELAY;
     // The tick asks for a frame at the end of the turn of the mark.
     assert_eq!(h.state_mut().save_tick(false, saved), Some(SAVE_MARK_TIME));
+    h.state().session.as_ref().unwrap().wait_for_save();
     assert_eq!(vale_store::summary(&path).unwrap().name, "Cassia");
     assert_eq!(h.state().save_mark(saved), Some(SaveMark::Saving));
     assert_eq!(
