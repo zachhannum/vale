@@ -188,6 +188,34 @@ pub fn diffusivity(phys: &Physics, u_star: f64, ri: f64, ln_z0: f64, h: f64, z: 
     }
 }
 
+/// The asymptotic length of the free-atmosphere diffusion, in m (Holtslag and
+/// Boville 1993, as in CCM3).
+pub const FREE_LENGTH: f64 = 30.0;
+
+/// The stability function of the free-atmosphere diffusion for the gradient
+/// Richardson number `ri` (Holtslag and Boville 1993, Eq. 3.5):
+/// `1 / (1 + 10 Ri (1 + 8 Ri))` for `Ri > 0`, else `sqrt(1 − 18 Ri)`.
+pub fn free_stability(ri: f64) -> f64 {
+    if ri > 0.0 {
+        1.0 / (1.0 + 10.0 * ri * (1.0 + 8.0 * ri))
+    } else {
+        (1.0 - 18.0 * ri).sqrt()
+    }
+}
+
+/// The diffusivity of the free atmosphere at an interface, `K = l² |S| F(Ri)`,
+/// from the squared shear `shear2` and the squared buoyancy frequency `n2`.
+pub fn free_diffusivity(shear2: f64, n2: f64) -> f64 {
+    let l2 = FREE_LENGTH * FREE_LENGTH;
+    if n2 <= 0.0 {
+        // |S| sqrt(1 − 18 N²/S²) without the division.
+        l2 * (shear2 - 18.0 * n2).sqrt()
+    } else {
+        let s2 = shear2.max(1e-12);
+        l2 * s2.sqrt() * free_stability(n2 / s2)
+    }
+}
+
 /// The input of the solve.
 pub struct BoundaryIn<'a> {
     pub p_half: &'a [f64],
@@ -321,7 +349,17 @@ pub fn solve(
     // level between `k` and `k + 1` is `scratch.phi_half[k + 1]`.
     for k in 0..b {
         let z = (scratch.phi_half[k + 1] - x.phi_s) / g;
-        let kdiff = diffusivity(phys, u_star, ri_mean, ln_z0, height, z);
+        let mut kdiff = diffusivity(phys, u_star, ri_mean, ln_z0, height, z);
+        if z >= height {
+            // Above the boundary layer: the free atmosphere, from the shear
+            // and the virtual dry static energy between the two levels.
+            let dz = ((scratch.phi[k] - scratch.phi[k + 1]) / g).max(1.0);
+            let (du, dv) = (u[k] - u[k + 1], v[k] - v[k + 1]);
+            let tv = 0.5 * (t[k] * (1.0 + 0.608 * q[k]) + t[k + 1] * (1.0 + 0.608 * q[k + 1]));
+            let ds = s_v(scratch, k) - s_v(scratch, k + 1);
+            let n2 = g * ds / (CP * tv * dz);
+            kdiff = free_diffusivity((du * du + dv * dv) / (dz * dz), n2);
+        }
         let tm = 0.5 * (t[k] + t[k + 1]);
         let rho = x.p_half[k + 1] / (R_D * tm);
         scratch.cond[k] = rho * rho * g * kdiff / (x.p_full[k + 1] - x.p_full[k]);

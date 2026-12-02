@@ -1640,3 +1640,67 @@ fn the_clouds_of_adjacent_layers_overlap_at_most_and_groups_apart_at_random() {
             < 1e-15
     );
 }
+
+#[test]
+fn the_free_atmosphere_diffusivity_follows_holtslag_and_boville() {
+    use boundary::{FREE_LENGTH, free_diffusivity, free_stability};
+    assert_eq!(free_stability(0.0), 1.0);
+    let mut previous = 1.0;
+    for ri in [0.05, 0.1, 0.25, 0.5, 1.0, 3.0] {
+        let f = free_stability(ri);
+        assert!((f - 1.0 / (1.0 + 10.0 * ri * (1.0 + 8.0 * ri))).abs() < 1e-15);
+        assert!(f < previous && f > 0.0);
+        previous = f;
+    }
+    for ri in [-0.01, -0.1, -1.0] {
+        assert!((free_stability(ri) - (1.0_f64 - 18.0 * ri).sqrt()).abs() < 1e-15);
+    }
+    // K = l² |S| F(Ri), with Ri = N² / S².
+    let s: f64 = 0.01;
+    for n2 in [-1e-5, 0.0, 1e-5, 4e-4] {
+        let want = FREE_LENGTH * FREE_LENGTH * s * free_stability(n2 / (s * s));
+        let got = free_diffusivity(s * s, n2);
+        assert!(
+            (got - want).abs() < 1e-12 * want.max(1e-9),
+            "{n2} {got} {want}"
+        );
+    }
+    assert_eq!(free_diffusivity(0.0, 0.0), 0.0);
+}
+
+#[test]
+fn a_wind_spike_of_two_levels_in_the_free_air_decays_in_a_day() {
+    let phys = Physics::earth();
+    let (p_half, p_full, mut t, mut q) = earth_column(0.7, 290.0);
+    let (mut u, mut v) = (vec![0.0; 16], vec![0.0; 16]);
+    u[6] = 50.0;
+    u[7] = -50.0;
+    let mut tl = tiles();
+    let dt = 600.0;
+    for _ in 0..144 {
+        let mut scratch = scratch_for(&p_half, &t, 0.0);
+        let x = BoundaryIn {
+            p_half: &p_half,
+            p_full: &p_full,
+            phi_s: 0.0,
+            lw_down: 330.0,
+            sw_absorbed: [0.0; 3],
+            oro_a1: 0.0,
+            dt,
+        };
+        boundary::solve(
+            &phys,
+            &x,
+            &mut t,
+            &mut q,
+            &mut u,
+            &mut v,
+            &mut tl,
+            &mut scratch,
+        );
+    }
+    let spike = (u[6] - u[7]).abs();
+    // Without the free diffusion the spike stays at 100 m/s.
+    assert!(spike < 60.0, "{spike}");
+    assert!(u.iter().all(|x| x.is_finite() && x.abs() < 50.0));
+}

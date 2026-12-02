@@ -911,6 +911,14 @@ fn diffusivity(u_star: f32, ri: f32, ln_z0: f32, h: f32, z: f32) -> f32 {
     return k_b(u_star, ri, ln_z0, zb) * (z / zb) * r * r;
 }
 
+fn free_diffusivity(shear2: f32, n2: f32) -> f32 {
+    let l2 = 900.0;
+    if n2 <= 0.0 { return l2 * sqrt(shear2 - 18.0 * n2); }
+    let s2 = max(shear2, 1e-12);
+    let ri = n2 / s2;
+    return l2 * sqrt(s2) / (1.0 + 10.0 * ri * (1.0 + 8.0 * ri));
+}
+
 @compute @workgroup_size(64)
 fn phys_bound(@builtin(global_invocation_id) id: vec3<u32>) {
     if !begin(id) { return; }
@@ -991,7 +999,18 @@ fn phys_bound(@builtin(global_invocation_id) id: vec3<u32>) {
     // The conductance between the levels.
     for (var k = 0u; k < b; k++) {
         let z = rd(F_PHH, k + 1u) / g;
-        let kd = diffusivity(u_star, ri_mean, ln_z0, height, z);
+        var kd = diffusivity(u_star, ri_mean, ln_z0, height, z);
+        if z >= height {
+            let dz = max((rd(F_PHI, k) - rd(F_PHI, k + 1u)) / g, 1.0);
+            let dw = wv(k) - wv(k + 1u);
+            let qk = rd(F_Q, k);
+            let qn = rd(F_Q, k + 1u);
+            let tv = 0.5 * (rd(F_T, k) * (1.0 + 0.608 * qk) + rd(F_T, k + 1u) * (1.0 + 0.608 * qn));
+            let svk = CP * rd(F_T, k) * (1.0 + 0.608 * qk) + rd(F_PHI, k);
+            let svn = CP * rd(F_T, k + 1u) * (1.0 + 0.608 * qn) + rd(F_PHI, k + 1u);
+            let n2 = g * (svk - svn) / (CP * tv * dz);
+            kd = free_diffusivity(dot(dw, dw) / (dz * dz), n2);
+        }
         let tm = 0.5 * (rd(F_T, k) + rd(F_T, k + 1u));
         let rho = rd(F_PH, k + 1u) / (R_D * tm);
         wr(F_COND, k, rho * rho * g * kd / (rd(F_PF, k + 1u) - rd(F_PF, k)));

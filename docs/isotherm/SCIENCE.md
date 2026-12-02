@@ -817,6 +817,21 @@ The layer of the classes can also show As, tropical with a dry summer, which Bec
 
 Sources: Beck et al. (2023), Peel, Finlayson, and McMahon (2007).
 
+### Vertical diffusion of the free air
+
+Above the boundary layer, the air column mixes momentum, dry static energy, and humidity with the diffusivity of Holtslag and Boville (1993), as in CCM3 (Kiehl et al. 1998). At each interface between two levels:
+
+```text
+K = l² |∂V/∂z| F(Ri)
+F(Ri) = 1 / (1 + 10 Ri (1 + 8 Ri))    Ri > 0
+F(Ri) = sqrt(1 − 18 Ri)               Ri ≤ 0
+Ri = (g/θ_v) (∂θ_v/∂z) / |∂V/∂z|²
+```
+
+`V` is the horizontal wind, `θ_v` is the virtual potential temperature, and the gradients are finite differences between the two levels. `l = 30 m` is the asymptotic length of Holtslag and Boville. The boundary layer keeps its own K-profile, and this K applies only at the interfaces above its top. The mixing damps a wind that changes sign between adjacent levels. Without it, an inertial instability at the equator grows at the scale of one level.
+
+Sources: Holtslag and Boville (1993), Kiehl et al. (1998).
+
 ## Values of the cards
 
 ### Habitable zone
@@ -1037,6 +1052,8 @@ Hersbach, H., Bell, B., Berrisford, P., Hirahara, S., Horányi, A., Muñoz-Sabat
 Hibler, W. D., & Ackley, S. F. (1982). On modeling the Weddell Sea pack ice. Annals of Glaciology, 3, 125–130. https://doi.org/10.3189/S0260305500002640
 
 Hock, R. (2003). Temperature index melt modelling in mountain areas. Journal of Hydrology, 282(1–4), 104–115. https://doi.org/10.1016/S0022-1694(03)00257-9
+
+Holtslag, A. A. M., & Boville, B. A. (1993). Local versus nonlocal boundary-layer diffusion in a global climate model. Journal of Climate, 6(10), 1825–1842. https://doi.org/10.1175/1520-0442(1993)006<1825:LVNBLD>2.0.CO;2
 
 Holton, J. R., & Hakim, G. J. (2013). An Introduction to Dynamic Meteorology (5th ed.). Academic Press.
 
