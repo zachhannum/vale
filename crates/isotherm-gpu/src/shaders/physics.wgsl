@@ -21,6 +21,9 @@ struct Params {
     kappa_vk: f32, ri_c: f32, f_b: f32, gust: f32,
     tofd0: f32, tofd1: f32, tofd2: f32, tofd3: f32,
     gray_fl: f32, gray_on: u32, pad0: u32, pad1: u32,
+    byrne_a: f32, byrne_b: f32, dry_earth: f32, mu0: f32,
+    sun_vis: f32, sun_ir: f32, cloud_w0: f32, cloud_ha: f32,
+    cloud_d: f32, cloud_kl: f32, pad2: u32, pad3: u32,
 }
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -75,6 +78,16 @@ const F_W0: u32 = 28u;   // 3 fields
 const F_BINT: u32 = 31u;
 const F_HEAT: u32 = 32u;
 const F_PI: u32 = 33u;
+// The longwave and the shortwave use the fields of the boundary layer as work
+// space; `phys_bound` writes them before it reads them.
+const F_TAUW: u32 = 17u;
+const F_FW: u32 = 18u;
+const F_UPW: u32 = 19u;
+const F_DNW: u32 = 20u;
+const F_PATH: u32 = 21u;
+const F_PATH2: u32 = 22u;
+const F_CD: u32 = 23u;
+const F_RF: u32 = 24u;
 
 // The scalars of the cache.
 const C_VALID: u32 = 0u;
@@ -252,30 +265,179 @@ fn stratus_c() -> f32 {
     return clamp(P.st0 * lts - P.st1, 0.0, 1.0);
 }
 
-fn bb(k: u32) -> f32 {
+// The share of the Planck emission that falls in the window band (833 to
+// 1250 cm^-1), by the quadrature of 6 points, as `radiation::window_share`.
+// The wavenumber is in units of 1e5 per metre, so that the radiation constant
+// and the cube of the wavenumber stay in range. The exponent is limited to
+// 80: e^80 = 5.5e34 is within f32 and the term is 0 there.
+fn window_share(t_in: f32) -> f32 {
+    let t = max(t_in, 20.0);
+    let mid = 1.0416667;
+    let half = 0.20833333;
+    var sum = 0.0;
+    for (var i = 0u; i < 3u; i++) {
+        var gx = 0.2386192;
+        var gw = 0.46791393;
+        if i == 1u { gx = 0.6612094; gw = 0.36076157; }
+        if i == 2u { gx = 0.9324695; gw = 0.17132449; }
+        for (var s = 0u; s < 2u; s++) {
+            var x = mid + half * gx;
+            if s == 1u { x = mid - half * gx; }
+            let e = exp(min(1438.7769 * x / t, 80.0));
+            sum += gw * 0.37417719 * x * x * x / (e - 1.0);
+        }
+    }
+    let t2 = t * t;
+    return sum * half * 1.0e5 / (SIGMA * t2 * t2);
+}
+
+// The source of layer k in the window band or in the rest.
+fn bsrc(k: u32, win: bool) -> f32 {
     let t = rd(F_T, k);
     let t2 = t * t;
-    return SIGMA * t2 * t2;
+    let b = SIGMA * t2 * t2;
+    let f = rd(F_FW, k);
+    if win { return b * f; }
+    return b * (1.0 - f);
 }
-fn tmid(k: u32) -> f32 { return 0.5 * (rd(F_TAU, k) + rd(F_TAU, k + 1u)); }
-fn slope_of(k0: u32, k1: u32) -> f32 {
-    let span = tmid(k1) - tmid(k0);
-    if span > 1e-12 { return (bb(k1) - bb(k0)) / span; }
+fn tmid(tf: u32, k: u32) -> f32 { return 0.5 * (rd(tf, k) + rd(tf, k + 1u)); }
+fn slope_of(tf: u32, win: bool, k0: u32, k1: u32) -> f32 {
+    let span = tmid(tf, k1) - tmid(tf, k0);
+    if span > 1e-12 { return (bsrc(k1, win) - bsrc(k0, win)) / span; }
     return 0.0;
 }
 
-// (transmissivity, (1 - t) / dtau) of layer k, with the cloud depth in F_HEAT.
-fn layer(k: u32) -> vec2<f32> {
-    let dtc = rd(F_TAU, k + 1u) - rd(F_TAU, k);
-    let c = cr(2u, k);
-    let clear = exp(-dtc);
-    let cc = c * (-expm1_(-rd(F_HEAT, k)));
-    let trans = clear * (1.0 - cc);
-    let dtau = dtc - log1p_(-cc);
-    let one_minus = -expm1_(-dtc) + clear * cc;
+// (transmissivity, (1 - t) / dtau) of the clear or the cloudy part of layer k.
+// The cloud depth is in F_HEAT. (1 - t) is computed as -expm1(-dtau), which
+// does not lose the digits for a thin layer.
+fn layer(tf: u32, k: u32, cloudy: bool) -> vec2<f32> {
+    var dtau = rd(tf, k + 1u) - rd(tf, k);
+    if cloudy { dtau += rd(F_HEAT, k); }
+    let trans = exp(-dtau);
     var phi = 1.0 - 0.5 * dtau;
-    if dtau > 1e-6 { phi = one_minus / dtau; }
+    if dtau > 1e-6 { phi = -expm1_(-dtau) / dtau; }
     return vec2<f32>(trans, phi);
+}
+
+// The split of the streams (cloudy, clear) of a layer with the cloud fraction
+// a into the next layer with the fraction b, as `radiation::overlap`.
+fn overlap(cld: f32, clr: f32, a: f32, b: f32) -> vec2<f32> {
+    let m = min(a, b);
+    var cc = 0.0;
+    if a > 1e-12 { cc = cld * m / a; }
+    var rc = 0.0;
+    if a < 1.0 - 1e-12 { rc = clr * (b - m) / (1.0 - a); }
+    return vec2<f32>(cc + rc, cld - cc + clr - rc);
+}
+
+// The solve of one band, as `solve_band`: `tf` the field of the optical depth,
+// `win` the band, `ground` the source of the ground, the fluxes in `fu` and
+// `fd`.
+fn solve_band(tf: u32, win: bool, ground: f32, fu: u32, fd: u32) {
+    let l = P.l;
+    for (var k = 0u; k < l; k++) {
+        var s = 0.0;
+        if k > 0u && k + 1u < l {
+            let lo = slope_of(tf, win, k - 1u, k);
+            let hi = slope_of(tf, win, k, k + 1u);
+            if lo * hi > 0.0 {
+                let m = min(min(abs(0.5 * (lo + hi)), 2.0 * abs(lo)), 2.0 * abs(hi));
+                s = select(-m, m, lo > 0.0);
+            }
+        } else if k == 0u && k + 1u < l {
+            s = slope_of(tf, win, k, k + 1u);
+        } else if k > 0u {
+            s = slope_of(tf, win, k - 1u, k);
+        }
+        let d = s * (rd(tf, k + 1u) - rd(tf, k));
+        let b = bsrc(k, win);
+        wr(F_BINT, k, clamp(d, -2.0 * b, 2.0 * b));
+    }
+    var cld = 0.0;
+    var clr = 0.0;
+    var a = 0.0;
+    wr(fd, 0u, 0.0);
+    for (var k = 0u; k < l; k++) {
+        let c = clamp(cr(2u, k), 0.0, 1.0);
+        let o = overlap(cld, clr, a, c);
+        cld = o.x;
+        clr = o.y;
+        let bk = bsrc(k, win);
+        let b0 = bk - 0.5 * rd(F_BINT, k);
+        let b1 = bk + 0.5 * rd(F_BINT, k);
+        let t0 = layer(tf, k, false);
+        clr = max(clr * t0.x + (1.0 - c) * (b1 - b0 * t0.x - (b1 - b0) * t0.y), 0.0);
+        // With no cloud in the layer the cloudy stream is 0 (the overlap
+        // gives it 0), and the exact result of the line is 0 too.
+        if c > 0.0 {
+            let t1 = layer(tf, k, true);
+            cld = max(cld * t1.x + c * (b1 - b0 * t1.x - (b1 - b0) * t1.y), 0.0);
+        } else {
+            cld = 0.0;
+        }
+        wr(fd, k + 1u, clr + cld);
+        a = c;
+    }
+    wr(fu, l, ground);
+    cld = 0.0;
+    clr = ground;
+    a = 0.0;
+    for (var kk = 0u; kk < l; kk++) {
+        let k = l - 1u - kk;
+        let c = clamp(cr(2u, k), 0.0, 1.0);
+        let o = overlap(cld, clr, a, c);
+        cld = o.x;
+        clr = o.y;
+        let bk = bsrc(k, win);
+        let b0 = bk - 0.5 * rd(F_BINT, k);
+        let b1 = bk + 0.5 * rd(F_BINT, k);
+        let t0 = layer(tf, k, false);
+        clr = max(clr * t0.x + (1.0 - c) * (b0 - b1 * t0.x + (b1 - b0) * t0.y), 0.0);
+        if c > 0.0 {
+            let t1 = layer(tf, k, true);
+            cld = max(cld * t1.x + c * (b0 - b1 * t1.x + (b1 - b0) * t1.y), 0.0);
+        } else {
+            cld = 0.0;
+        }
+        wr(fu, k, clr + cld);
+        a = c;
+    }
+}
+
+// The shortwave of Lacis and Hansen (1974), as in `radiation.rs`.
+fn ozone_absorption(x: f32) -> f32 {
+    if x <= 0.0 { return 0.0; }
+    let y = 103.63 * x;
+    return 0.02118 * x / (1.0 + 0.042 * x + 0.000323 * x * x)
+        + 1.08173 * x / pow(1.0 + 138.57 * x, 0.805)
+        + 0.0658 * x / (1.0 + y * y * y);
+}
+fn water_absorption(y: f32) -> f32 {
+    if y <= 0.0 { return 0.0; }
+    return 2.9 * y / (pow(1.0 + 141.5 * y, 0.635) + 5.925 * y);
+}
+fn ozone_above(p: f32) -> f32 {
+    if p <= 0.0 { return 0.0; }
+    let z = 7.3e3 * log(P.p0 / p);
+    return 0.3 * (1.0 + exp(-4.0)) / (1.0 + exp((z - 20.0e3) / 5.0e3));
+}
+// The absorbed share of the Sun in the band for the path x.
+fn band_abs(b: u32, x: f32) -> f32 {
+    if b == 0u { return ozone_absorption(x) / P.sun_vis; }
+    return water_absorption(x) / P.sun_ir;
+}
+// The absorption of the beam that goes up from the edge `edge`.
+fn add_refl(b: u32, edge: u32, flux: f32, m: f32, back: f32) {
+    if flux <= 0.0 { return; }
+    let pr = rd(F_PATH, edge);
+    var x_top = m * pr + back * (pr - rd(F_PATH, 0u));
+    var a_top = band_abs(b, x_top);
+    for (var k = 0u; k < edge; k++) {
+        let x_bot = m * pr + back * (pr - rd(F_PATH, k + 1u));
+        let a_bot = band_abs(b, x_bot);
+        wr(F_RF, k, rd(F_RF, k) + flux * (a_top - a_bot));
+        a_top = a_bot;
+    }
 }
 
 @compute @workgroup_size(64)
@@ -352,79 +514,77 @@ fn phys_rad(@builtin(global_invocation_id) id: vec3<u32>) {
     let factor = P.diffusivity * pow(psv / P.p0, P.pexp);
     let dry_part = factor * max(cin[2u * ci].z, 0.0);
     wr(F_TAU, 0u, 0.0);
+    wr(F_TAUW, 0u, 0.0);
     if P.gray_on != 0u {
         for (var k = 0u; k < l; k++) {
             let sg = rd(F_PH, k + 1u) / psv;
             let s2 = sg * sg;
             wr(F_TAU, k + 1u, dry_part * (P.gray_fl * sg + (1.0 - P.gray_fl) * s2 * s2));
+            wr(F_TAUW, k + 1u, 0.0);
         }
     } else {
-        // Byrne and O'Gorman (2013): dtau/dsigma = a mu + b q, mu = dry / dry_earth.
-        let mu = max(cin[2u * ci].z, 0.0) / 0.276;
+        // Byrne and O'Gorman (2013) for the rest band, and the water vapour
+        // continuum of Williams (2025) for the window band.
+        let mu = max(cin[2u * ci].z, 0.0) / P.dry_earth;
         var acc = 0.0;
+        var accw = 0.0;
         for (var k = 0u; k < l; k++) {
-            acc += (0.8678 * mu + 379.8 * max(rd(F_Q, k), 0.0)) * (rd(F_PH, k + 1u) - rd(F_PH, k)) / psv;
+            let dp = rd(F_PH, k + 1u) - rd(F_PH, k);
+            let qk = max(rd(F_Q, k), 0.0);
+            acc += (P.byrne_a * mu + P.byrne_b * qk) * dp / psv;
             wr(F_TAU, k + 1u, acc);
+            let p = 0.5 * (rd(F_PH, k) + rd(F_PH, k + 1u));
+            let pv = qk * p / (0.622 + 0.378 * qk);
+            let kappa = 0.004 * (pv / 223.85) * exp(0.02 * (260.0 - rd(F_T, k)));
+            accw += 1.5 * kappa * qk * dp / g;
+            wr(F_TAUW, k + 1u, accw);
         }
     }
 
+    // The cloud optical depth of CCM3 (Kiehl et al. 1998), in F_HEAT.
+    let h = P.cloud_ha * log1p_(w);
+    var zc = 0.0;
+    for (var kk = 0u; kk < l; kk++) {
+        let k = l - 1u - kk;
+        let dz = R_D * rd(F_T, k) / g * log(rd(F_PH, k + 1u) / max(rd(F_PH, k), 1e-9));
+        let zm = zc + 0.5 * dz;
+        zc += dz;
+        var d = 0.0;
+        if cr(2u, k) > 0.0 && h > 0.0 {
+            let cwp = P.cloud_w0 * exp(-zm / h) * dz;
+            let fi = clamp(-0.05 * (rd(F_T, k) - 273.15 + 10.0), 0.0, 1.0);
+            let sg = 0.5 * (rd(F_PH, k) + rd(F_PH, k + 1u)) / rd(F_PH, l);
+            var rei = 30.0 - 20.0 * sg / 0.4;
+            if sg > 0.4 { rei = 10.0; }
+            let kappa = P.cloud_kl * (1.0 - fi) + (0.005 + 1.0 / rei) * fi;
+            d = P.cloud_d * kappa * cwp;
+        }
+        wr(F_HEAT, k, d);
+    }
+
     // The longwave.
-    for (var k = 0u; k < l; k++) {
-        var s = 0.0;
-        if k > 0u && k + 1u < l {
-            let lo = slope_of(k - 1u, k);
-            let hi = slope_of(k, k + 1u);
-            if lo * hi > 0.0 {
-                let m = min(min(abs(0.5 * (lo + hi)), 2.0 * abs(lo)), 2.0 * abs(hi));
-                s = select(-m, m, lo > 0.0);
-            }
-        } else if k == 0u && k + 1u < l {
-            s = slope_of(k, k + 1u);
-        } else if k > 0u {
-            s = slope_of(k - 1u, k);
-        }
-        let d = s * (rd(F_TAU, k + 1u) - rd(F_TAU, k));
-        wr(F_BINT, k, clamp(d, -2.0 * bb(k), 2.0 * bb(k)));
-    }
-    // The cloud depth of each layer: each group of adjacent cloudy layers.
-    var k0 = 0u;
-    loop {
-        if k0 >= l { break; }
-        if cr(2u, k0) <= 0.0 {
-            wr(F_HEAT, k0, 0.0);
-            k0++;
-            continue;
-        }
-        var end = k0;
-        loop {
-            if end + 1u < l && cr(2u, end + 1u) > 0.0 { end++; } else { break; }
-        }
-        let dp = rd(F_PH, end + 1u) - rd(F_PH, k0);
-        for (var j = k0; j <= end; j++) {
-            wr(F_HEAT, j, P.tau_cloud * dpk(j) / dp);
-        }
-        k0 = end + 1u;
-    }
+    let windowed = P.gray_on == 0u;
     var t4 = 0.0;
     for (var i = 0u; i < 3u; i++) {
         let ts = tl(i, 1u);
         let t2 = ts * ts;
         t4 += tl(i, 0u) * t2 * t2;
     }
-    wr(F_DN, 0u, 0.0);
+    var fg = 0.0;
     for (var k = 0u; k < l; k++) {
-        let lt = layer(k);
-        let b0 = bb(k) - 0.5 * rd(F_BINT, k);
-        let b1 = bb(k) + 0.5 * rd(F_BINT, k);
-        wr(F_DN, k + 1u, max(rd(F_DN, k) * lt.x + b1 - b0 * lt.x - (b1 - b0) * lt.y, 0.0));
+        var f = 0.0;
+        if windowed { f = window_share(rd(F_T, k)); }
+        wr(F_FW, k, f);
     }
-    wr(F_UP, l, SIGMA * t4);
-    for (var kk = 0u; kk < l; kk++) {
-        let k = l - 1u - kk;
-        let lt = layer(k);
-        let b0 = bb(k) - 0.5 * rd(F_BINT, k);
-        let b1 = bb(k) + 0.5 * rd(F_BINT, k);
-        wr(F_UP, k, max(rd(F_UP, k + 1u) * lt.x + b0 - b1 * lt.x + (b1 - b0) * lt.y, 0.0));
+    if windowed { fg = window_share(sqrt(sqrt(max(t4, 0.0)))); }
+    let ground = SIGMA * t4;
+    solve_band(F_TAU, false, ground * (1.0 - fg), F_UP, F_DN);
+    if windowed {
+        solve_band(F_TAUW, true, ground * fg, F_UPW, F_DNW);
+        for (var k = 0u; k <= l; k++) {
+            wr(F_UP, k, rd(F_UP, k) + rd(F_UPW, k));
+            wr(F_DN, k, rd(F_DN, k) + rd(F_DNW, k));
+        }
     }
     for (var k = 0u; k < l; k++) {
         let below = rd(F_UP, k + 1u) - rd(F_DN, k + 1u);
@@ -436,32 +596,45 @@ fn phys_rad(@builtin(global_invocation_id) id: vec3<u32>) {
     cs(C_LWU, rd(F_UP, l));
 
     // The shortwave.
-    var wet_sw = 1.0;
-    if P.gray_on == 0u { wet_sw = sqrt(max(w / P.w_ref, 0.0)); }
     var air = 0.0;
-    var wq = 0.0;
     var wc = 0.0;
     for (var k = 0u; k < l; k++) {
-        wq += max(rd(F_Q, k), 0.0) * dpk(k);
         wc += cr(2u, k) * dpk(k);
         cw(1u, k, 0.0);
     }
-    let ptot = rd(F_PH, l) - rd(F_PH, 0u);
+    var top = l;
+    for (var k = 0u; k < l; k++) {
+        if cr(2u, k) > 0.0 { top = k; break; }
+    }
+    let m = 35.0 / sqrt(1224.0 * max(P.mu0, 0.01) * max(P.mu0, 0.01) + 1.0);
+    if P.gray_on == 0u {
+        // The paths above each edge of the water vapour in cm, scaled by the
+        // pressure and 1 / sqrt(T); `p1^2 - p0^2` is written as a product.
+        var yw = 0.0;
+        wr(F_PATH2, 0u, 0.0);
+        for (var k = 0u; k < l; k++) {
+            let dp2 = dpk(k) * (rd(F_PH, k) + rd(F_PH, k + 1u));
+            let scale = sqrt(273.0 / max(rd(F_T, k), 100.0));
+            yw += 0.1 * max(rd(F_Q, k), 0.0) * scale * dp2 / (2.0 * P.p0 * g);
+            wr(F_PATH2, k + 1u, yw);
+        }
+        for (var n = 0u; n <= l; n++) { wr(F_PATH, n, ozone_above(rd(F_PH, n))); }
+    }
     for (var b = 0u; b < 2u; b++) {
         let s = cin[2u * ci + 1u][b];
-        let r = min(pick(P.r_clear0, P.r_clear1, b) + pick(P.r_cloud0, P.r_cloud1, b) * cover, 1.0);
-        var clear = pick(P.a_clear0, P.a_clear1, b) * wet_sw;
-        var cloudy = pick(P.a_cloud0, P.a_cloud1, b) * cover;
-        let room = max(1.0 - r, 0.0);
-        if clear + cloudy > room {
-            let sc = room / (clear + cloudy);
-            clear *= sc;
-            cloudy *= sc;
-        }
-        cs(C_REF + b, r);
-        cs(C_SWD + b, s * (1.0 - r - clear - cloudy));
-        air += s * (clear + cloudy);
         if P.gray_on != 0u {
+            let r = min(pick(P.r_clear0, P.r_clear1, b) + pick(P.r_cloud0, P.r_cloud1, b) * cover, 1.0);
+            var clear = pick(P.a_clear0, P.a_clear1, b);
+            var cloudy = pick(P.a_cloud0, P.a_cloud1, b) * cover;
+            let room = max(1.0 - r, 0.0);
+            if clear + cloudy > room {
+                let sc = room / (clear + cloudy);
+                clear *= sc;
+                cloudy *= sc;
+            }
+            cs(C_REF + b, r);
+            cs(C_SWD + b, s * (1.0 - r - clear - cloudy));
+            air += s * (clear + cloudy);
             let tau0 = -log1p_(-min(clear, 0.999));
             for (var k = 0u; k < l; k++) {
                 let a0 = rd(F_PH, k) / psv;
@@ -472,15 +645,47 @@ fn phys_rad(@builtin(global_invocation_id) id: vec3<u32>) {
             }
             continue;
         }
+        // The visible band: ozone. The infrared band: water vapour. The path
+        // of the band is in F_PATH.
+        if b == 1u {
+            for (var n = 0u; n <= l; n++) { wr(F_PATH, n, rd(F_PATH2, n)); }
+        }
+        let rc = min(pick(P.r_cloud0, P.r_cloud1, b) * cover, 1.0);
+        let r = min(pick(P.r_clear0, P.r_clear1, b) + rc, 1.0);
+        let ac = pick(P.a_cloud0, P.a_cloud1, b) * cover;
+        let pass_f = max(1.0 - rc - ac, 0.0);
+        var back = 1.9;
+        if b == 1u { back = 1.66; }
+        var dir = ac;
+        var a_prev = band_abs(b, m * rd(F_PATH, 0u));
+        for (var k = 0u; k < l; k++) {
+            var f = 1.0;
+            if k >= top { f = pass_f; }
+            let a_next = band_abs(b, m * rd(F_PATH, k + 1u));
+            let cd = f * (a_next - a_prev);
+            a_prev = a_next;
+            wr(F_CD, k, cd);
+            wr(F_RF, k, 0.0);
+            dir += cd;
+        }
+        add_refl(b, l, pick(P.r_clear0, P.r_clear1, b) * pass_f * pass_f, m, back);
+        if top < l { add_refl(b, top, rc, m, back); }
+        let room = max(1.0 - r, 0.0);
+        var scale = 1.0;
+        if dir > room { scale = room / dir; }
+        var rsum = 0.0;
+        for (var k = 0u; k < l; k++) { rsum += rd(F_RF, k); }
+        var rscale = 1.0;
+        if rsum > r { rscale = r / rsum; }
+        cs(C_REF + b, r - rsum * rscale);
+        cs(C_SWD + b, s * (1.0 - r - dir * scale));
         for (var k = 0u; k < l; k++) {
             let dp = dpk(k);
-            let by_mass = dp / ptot;
-            var wet_share = by_mass;
-            if wq > 0.0 { wet_share = max(rd(F_Q, k), 0.0) * dp / wq; }
-            var cloud_share = by_mass;
+            var cloud_share = dp / (rd(F_PH, l) - rd(F_PH, 0u));
             if wc > 0.0 { cloud_share = cr(2u, k) * dp / wc; }
-            let share = s * clear * wet_share + s * cloudy * cloud_share;
-            cw(1u, k, cr(1u, k) + share * g / (CP * dp));
+            let a = rd(F_CD, k) * scale + rd(F_RF, k) * rscale + ac * scale * cloud_share;
+            air += s * a;
+            cw(1u, k, cr(1u, k) + s * a * g / (CP * dp));
         }
     }
     cs(C_SWA, air);

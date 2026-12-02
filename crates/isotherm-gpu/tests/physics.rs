@@ -98,6 +98,9 @@ fn column(kind: usize, perturb: bool, rng: &mut Rng, vert: &Levels) -> Col {
         0 => (300.0, 0.19, 0.25, 0.7),
         1 => (295.0, 0.20, 0.05, 0.1),
         2 => (240.0, 0.12, 0.5, 0.2),
+        4 => (302.0, 0.19, 0.5, 0.85),
+        5 => (291.0, 0.19, 0.3, 0.3),
+        6 => (232.0, 0.12, 0.4, 0.4),
         _ => (289.0, 0.19, 0.5, 0.45),
     };
     let jitter = |rng: &mut Rng, s: f64| if perturb { rng.normal() * s } else { 0.0 };
@@ -135,6 +138,14 @@ fn column(kind: usize, perturb: bool, rng: &mut Rng, vert: &Levels) -> Col {
         if kind == 3 && sigma > 0.8 {
             rh = 0.97;
         }
+        // 4: moist, with a deep run of adjacent cloudy layers. 5: two cloud
+        // groups apart, with clear air between. 6: ice cloud of a cold column.
+        match kind {
+            4 if (0.3..0.92).contains(&sigma) => rh = 0.98,
+            5 if (0.78..0.9).contains(&sigma) || (0.36..0.48).contains(&sigma) => rh = 0.99,
+            6 if (0.4..0.85).contains(&sigma) => rh = 0.99,
+            _ => {}
+        }
         if kind == 0 && k == L - 1 {
             rh = 0.97;
         }
@@ -153,7 +164,7 @@ fn column(kind: usize, perturb: bool, rng: &mut Rng, vert: &Levels) -> Col {
         t_deep: if cond > 0.0 { 271.0 } else { t_s },
     };
     let (tiles, ins, phi_s) = match kind {
-        0 => (
+        0 | 4 => (
             [
                 tile(0.0, 300.0, 0.5, 0.05, 0.2, 2e6, 0.0),
                 tile(1.0, 302.0, 1.0, 2e-4, 0.07, 4e6, 0.0),
@@ -171,13 +182,13 @@ fn column(kind: usize, perturb: bool, rng: &mut Rng, vert: &Levels) -> Col {
             [380.0, 260.0],
             if perturb { rng.range(0.0, 2.5e4) } else { 0.0 },
         ),
-        2 => (
+        2 | 6 => (
             [
                 tile(0.0, 240.0, 0.8, 0.05, 0.8, 2e6, 0.0),
                 tile(0.2, 271.3, 1.0, 2e-4, 0.07, 4e6, 0.0),
                 tile(0.8, 238.0, 1.0, 1e-3, 0.6, 0.0, 2.0),
             ],
-            [0.0, 0.0],
+            if kind == 6 { [120.0, 80.0] } else { [0.0, 0.0] },
             0.0,
         ),
         _ => (
@@ -228,10 +239,16 @@ fn column(kind: usize, perturb: bool, rng: &mut Rng, vert: &Levels) -> Col {
 }
 
 fn columns(per_kind: usize) -> Vec<Col> {
+    columns_of(per_kind, 4)
+}
+
+/// The columns of the first `kinds` kinds, 7 with the moist, the cloudy, and
+/// the cold columns of the radiation tests.
+fn columns_of(per_kind: usize, kinds: usize) -> Vec<Col> {
     let vert = levels();
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
     let mut v = Vec::new();
-    for kind in 0..4 {
+    for kind in 0..kinds {
         for i in 0..per_kind {
             v.push(column(kind, i > 0, &mut rng, &vert));
         }
@@ -265,6 +282,11 @@ struct Parts {
 /// The parts of `step_column` one after the other, for a column with a new
 /// cache and the radiation computed.
 fn cpu_parts(phys: &Physics, vert: &Levels, c: &Col) -> Parts {
+    cpu_parts_mu(phys, vert, c, radiation::MU0_EFFECTIVE)
+}
+
+/// As `cpu_parts`, with the cosine of the zenith angle `mu0` of the shortwave.
+fn cpu_parts_mu(phys: &Physics, vert: &Levels, c: &Col, mu0: f64) -> Parts {
     let (p_half, p_full) = halves(vert, c.ps);
     let mut sc = Scratch::new(L);
     let mut cache = Cache::new(L);
@@ -326,7 +348,7 @@ fn cpu_parts(phys: &Physics, vert: &Levels, c: &Col) -> Parts {
         &cache.cloud,
         cache.cover,
         c.ins,
-        radiation::MU0_EFFECTIVE,
+        mu0,
         &mut cache.sw_heating,
     );
     cache.olr = lw.olr;
@@ -530,10 +552,15 @@ fn cache_scalars(g: &GpuPhysics) -> Vec<f32> {
     g.read_cache()
 }
 
-fn check_radiation(phys: &Physics, cols: &[Col]) {
+fn check_radiation(phys: &Physics, cols: &[Col], mu0: f64) {
+    eprintln!("mu0 {mu0}");
     let vert = levels();
-    let parts: Vec<Parts> = cols.iter().map(|c| cpu_parts(phys, &vert, c)).collect();
+    let parts: Vec<Parts> = cols
+        .iter()
+        .map(|c| cpu_parts_mu(phys, &vert, c, mu0))
+        .collect();
     let g = load(phys, cols);
+    g.set_mu0(mu0);
     g.set_step(DT, true);
     g.run(&["phys_prep", "phys_rad"]);
     let raw = cache_scalars(&g);
@@ -646,7 +673,10 @@ fn check_radiation(phys: &Physics, cols: &[Col]) {
 #[test]
 #[ignore = "gpu"]
 fn the_radiation_matches_the_cpu() {
-    check_radiation(&earth(), &columns(64));
+    // The sun low, at the mean of the lit half, and high.
+    for mu0 in [0.1, radiation::MU0_EFFECTIVE, 0.95] {
+        check_radiation(&earth(), &columns_of(40, 7), mu0);
+    }
 }
 
 #[test]
@@ -656,7 +686,19 @@ fn the_gray_radiation_matches_the_cpu() {
     for c in &mut cols {
         c.dry_tau = 6.0;
     }
-    check_radiation(&aqua(), &cols);
+    check_radiation(&aqua(), &cols, radiation::MU0_EFFECTIVE);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_gray_radiation_with_clouds_matches_the_cpu() {
+    let mut cols = columns_of(24, 7);
+    for c in &mut cols {
+        c.dry_tau = 6.0;
+    }
+    let mut phys = aqua();
+    phys.clouds = true;
+    check_radiation(&phys, &cols, radiation::MU0_EFFECTIVE);
 }
 
 /// Runs each part on the GPU from the CPU state before the part, and
