@@ -313,6 +313,7 @@ impl Session {
     }
 
     /// Waits for the save that runs, and returns its error.
+    #[tracing::instrument(name = "session.finish_save", skip_all)]
     fn finish_save(&mut self) -> Result<(), StoreError> {
         let Some(saving) = self.saving.take() else {
             return Ok(());
@@ -660,6 +661,7 @@ impl Session {
     /// Starts the save of a change, as one undo step, on a thread of its
     /// own. The heightmaps keep their tiles in memory that the thread
     /// shares. Each later call that uses the file waits for the save.
+    #[tracing::instrument(name = "session.start_save", skip_all)]
     pub fn start_save(&mut self, project: &mut Project, maps: &mut Maps) -> Result<(), StoreError> {
         self.changed_at = None;
         self.finish_save()?;
