@@ -321,12 +321,13 @@ mod timing {
             lines.push(line.clone());
         }
         for (k, line) in lines.iter().enumerate() {
-            let start = Instant::now();
+            let (start, cpu) = (Instant::now(), cpu_seconds());
             let _ = basin(&map, line);
             println!(
-                "one basin of {} rivers: {:.2} s",
+                "one basin of {} rivers: {:.2} s, CPU {:.2} s",
                 k + 1,
-                start.elapsed().as_secs_f64()
+                start.elapsed().as_secs_f64(),
+                cpu_seconds() - cpu,
             );
         }
         let mut basiner = Basiner::new(false);
