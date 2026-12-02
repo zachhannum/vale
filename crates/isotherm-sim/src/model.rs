@@ -15,6 +15,7 @@ use crate::coupling::{CellAir, Downscale, SurfaceBlocks, cell_tiles, reduce};
 use crate::grid::{Grid, Vector, dot};
 use crate::ledger::Ledger;
 use crate::ocean::{Ocean, Water};
+use crate::preview::{PREVIEW_TAG, PreviewModel};
 use crate::progress::{RunEnd, YearSummary};
 use crate::setup::{Setup, State};
 pub use crate::setup::{cell_heights, land_cells};
@@ -641,7 +642,7 @@ struct Saved {
 }
 
 /// A run of the model on one world, on the CPU.
-pub struct Model {
+pub struct CoreModel {
     setup: Setup,
     state: State,
     ledger: Ledger,
@@ -708,26 +709,26 @@ struct Skin {
     ps: f64,
 }
 
-impl Model {
+impl CoreModel {
     /// A run that starts at the local radiative balance of each cell.
-    pub fn new(world: &World, face_size: usize) -> Model {
-        Model::with_params(world, face_size, Params::earth())
+    pub fn new(world: &World, face_size: usize) -> CoreModel {
+        CoreModel::with_params(world, face_size, Params::earth())
     }
 
-    pub fn with_params(world: &World, face_size: usize, params: Params) -> Model {
-        Model::with_core(world, face_size, params, default_core(face_size))
+    pub fn with_params(world: &World, face_size: usize, params: Params) -> CoreModel {
+        CoreModel::with_core(world, face_size, params, default_core(face_size))
     }
 
     /// A run with the atmosphere on the core grid of `core_n` cells along a
     /// face, which divides `face_size`.
-    pub fn with_core(world: &World, face_size: usize, params: Params, core_n: usize) -> Model {
-        Model::start(world, face_size, params, core_n, true)
+    pub fn with_core(world: &World, face_size: usize, params: Params, core_n: usize) -> CoreModel {
+        CoreModel::start(world, face_size, params, core_n, true)
     }
 
     /// A run with no spin-up of the air: the air starts at rest. For the
     /// measure of the speed of a device, not for a run.
-    pub fn unspun(world: &World, face_size: usize, core_n: usize) -> Model {
-        let mut model = Model::start(world, face_size, Params::earth(), core_n, false);
+    pub fn unspun(world: &World, face_size: usize, core_n: usize) -> CoreModel {
+        let mut model = CoreModel::start(world, face_size, Params::earth(), core_n, false);
         model.reduce_surface(model.ledger.step);
         model.air.rest_columns(&model.setup, &model.blocks, 0.0);
         model
@@ -739,7 +740,7 @@ impl Model {
         params: Params,
         core_n: usize,
         spin_up_air: bool,
-    ) -> Model {
+    ) -> CoreModel {
         let grid = Grid::new(face_size);
         let setup = Setup::new(world, &grid, params);
         let state = setup.initial_state(&grid);
@@ -755,10 +756,10 @@ impl Model {
             spin_up_air,
             saved: None,
         };
-        Model::build(grid, setup, parts)
+        CoreModel::build(grid, setup, parts)
     }
 
-    fn build(grid: Grid, setup: Setup, parts: Parts) -> Model {
+    fn build(grid: Grid, setup: Setup, parts: Parts) -> CoreModel {
         let Parts {
             state,
             moisture,
@@ -773,7 +774,7 @@ impl Model {
         let core_cells = air.core_grid().len();
         let downscale = Downscale::new(&grid, air.core_grid(), &setup);
         let t2m = (0..n).map(|i| setup.surface_air_k(&state, i)).collect();
-        let mut model = Model {
+        let mut model = CoreModel {
             circulation,
             blocks: SurfaceBlocks::new(core_cells),
             downscale,
@@ -1652,8 +1653,8 @@ impl Model {
     }
 
     /// A run that continues a saved state on `world`.
-    pub fn restore(world: &World, state: RunState) -> Result<Model, String> {
-        Model::restore_with_core(world, state, None)
+    pub fn restore(world: &World, state: RunState) -> Result<CoreModel, String> {
+        CoreModel::restore_with_core(world, state, None)
     }
 
     /// The same with the core grid `core_n` (it divides the face size), or
@@ -1662,7 +1663,7 @@ impl Model {
         world: &World,
         state: RunState,
         core_n: Option<usize>,
-    ) -> Result<Model, String> {
+    ) -> Result<CoreModel, String> {
         let n = state.face_size;
         if n < 2 {
             return Err(format!("A grid of {n} cells is too small."));
@@ -1727,7 +1728,7 @@ impl Model {
             spin_up_air,
             saved,
         };
-        Ok(Model::build(grid, setup, parts))
+        Ok(CoreModel::build(grid, setup, parts))
     }
 
     /// The bytes that the run allocates on the heap.
@@ -1766,5 +1767,269 @@ impl Model {
             + self.downscale.heap_bytes()
             + self.cell_air.heap_bytes()
             + self.moisture.heap_bytes()
+    }
+}
+
+/// The kind of air that a run has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AirKind {
+    /// The statistical-dynamical air of tier 2, a fast preview.
+    Preview,
+    /// The primitive-equation core.
+    Core,
+}
+
+impl AirKind {
+    /// The face size from which a run has the core.
+    pub const CORE_FROM: usize = 64;
+
+    /// The kind that the default constructors choose at the face size
+    /// `face_size`: the preview below [`AirKind::CORE_FROM`], the core from it.
+    pub fn for_face_size(face_size: usize) -> AirKind {
+        if face_size < AirKind::CORE_FROM {
+            AirKind::Preview
+        } else {
+            AirKind::Core
+        }
+    }
+}
+
+/// A run of the model on one world, on the CPU, with the preview or with the
+/// core.
+///
+/// [`Model::new`] and [`Model::with_params`] choose the air by the face size:
+/// the preview below [`AirKind::CORE_FROM`] (the Coarse grid, and the small
+/// grids of the tests), the core from it. An explicit core grid
+/// ([`Model::with_core`], [`Model::unspun`], and [`Model::restore_with_core`])
+/// always gives the core, at any face size. A restore keeps the kind of the
+/// saved air: a saved preview restores as a preview, and a saved core as a
+/// core. A saved preview does not load on an explicit core. A state with no
+/// saved air, or with an air of another size, restores with a cold start of the
+/// air of the default kind.
+///
+/// The parts that only the core has (`atmosphere`, `cell_air`, `blocks`,
+/// `core_steps`, `step_air`, `step_surface`) panic on a preview.
+pub enum Model {
+    Core(Box<CoreModel>),
+    Preview(Box<PreviewModel>),
+}
+
+macro_rules! both {
+    ($($(#[$m:meta])* fn $name:ident(&self $(, $arg:ident: $ty:ty)*) $(-> $ret:ty)?;)*) => {
+        $($(#[$m])* pub fn $name(&self $(, $arg: $ty)*) $(-> $ret)? {
+            match self {
+                Model::Core(m) => m.$name($($arg),*),
+                Model::Preview(m) => m.$name($($arg),*),
+            }
+        })*
+    };
+}
+
+impl Model {
+    /// A run that starts at the local radiative balance of each cell.
+    pub fn new(world: &World, face_size: usize) -> Model {
+        Model::with_params(world, face_size, Params::earth())
+    }
+
+    pub fn with_params(world: &World, face_size: usize, params: Params) -> Model {
+        match AirKind::for_face_size(face_size) {
+            AirKind::Preview => Model::Preview(Box::new(PreviewModel::with_params(
+                world, face_size, params,
+            ))),
+            AirKind::Core => {
+                Model::Core(Box::new(CoreModel::with_params(world, face_size, params)))
+            }
+        }
+    }
+
+    /// A run with the core on the grid of `core_n` cells along a face, which
+    /// divides `face_size`, at any face size.
+    pub fn with_core(world: &World, face_size: usize, params: Params, core_n: usize) -> Model {
+        Model::Core(Box::new(CoreModel::with_core(
+            world, face_size, params, core_n,
+        )))
+    }
+
+    /// A run of the core with no spin-up of the air.
+    pub fn unspun(world: &World, face_size: usize, core_n: usize) -> Model {
+        Model::Core(Box::new(CoreModel::unspun(world, face_size, core_n)))
+    }
+
+    /// A run that continues a saved state on `world`.
+    pub fn restore(world: &World, state: RunState) -> Result<Model, String> {
+        Model::restore_with_core(world, state, None)
+    }
+
+    /// The same with the core grid `core_n`, or the kind of the saved air if
+    /// `None`.
+    pub fn restore_with_core(
+        world: &World,
+        mut state: RunState,
+        core_n: Option<usize>,
+    ) -> Result<Model, String> {
+        let n = state.face_size;
+        let core_len = air_state_len(n);
+        if state.air.last() == Some(&PREVIEW_TAG) && state.air.len() != core_len {
+            if core_n.is_some() {
+                return Err("A saved preview run does not load on the core.".to_owned());
+            }
+            state.air.pop();
+            return PreviewModel::restore(world, state).map(|m| Model::Preview(Box::new(m)));
+        }
+        let kind = if core_n.is_some() || state.air.len() == core_len {
+            AirKind::Core
+        } else {
+            AirKind::for_face_size(n)
+        };
+        match kind {
+            AirKind::Preview => {
+                PreviewModel::restore(world, state).map(|m| Model::Preview(Box::new(m)))
+            }
+            AirKind::Core => {
+                CoreModel::restore_with_core(world, state, core_n).map(|m| Model::Core(Box::new(m)))
+            }
+        }
+    }
+
+    /// The kind of air of the run.
+    pub fn air_kind(&self) -> AirKind {
+        match self {
+            Model::Core(_) => AirKind::Core,
+            Model::Preview(_) => AirKind::Preview,
+        }
+    }
+
+    /// The run if it has the core.
+    pub fn as_core(&self) -> Option<&CoreModel> {
+        match self {
+            Model::Core(m) => Some(m),
+            Model::Preview(_) => None,
+        }
+    }
+
+    fn core(&self) -> &CoreModel {
+        self.as_core()
+            .expect("The run has the preview, not the core.")
+    }
+
+    fn core_mut(&mut self) -> &mut CoreModel {
+        match self {
+            Model::Core(m) => m,
+            Model::Preview(_) => panic!("The run has the preview, not the core."),
+        }
+    }
+
+    /// Advances the run by one step.
+    pub fn step(&mut self) {
+        match self {
+            Model::Core(m) => m.step(),
+            Model::Preview(m) => m.step(),
+        }
+    }
+
+    /// Advances the run by up to `steps` steps, and stops early when the
+    /// run ends. Returns the steps that it took.
+    pub fn run(&mut self, steps: u64) -> u64 {
+        match self {
+            Model::Core(m) => m.run(steps),
+            Model::Preview(m) => m.run(steps),
+        }
+    }
+
+    pub fn set_settings_key(&mut self, key: u64) {
+        match self {
+            Model::Core(m) => m.set_settings_key(key),
+            Model::Preview(m) => m.set_settings_key(key),
+        }
+    }
+
+    /// The energy and the water that the run holds, and what crossed its
+    /// boundary. The preview does not keep the budget and gives zeros.
+    pub fn budget(&mut self) -> Budget {
+        match self {
+            Model::Core(m) => m.budget(),
+            Model::Preview(_) => Budget::default(),
+        }
+    }
+
+    /// The first half of a core step.
+    pub fn step_air(&mut self) {
+        self.core_mut().step_air();
+    }
+
+    /// The second half of a core step.
+    pub fn step_surface(&mut self) -> (f64, f64) {
+        self.core_mut().step_surface()
+    }
+
+    /// The atmosphere of a core run.
+    pub fn atmosphere(&self) -> &Air {
+        self.core().atmosphere()
+    }
+
+    pub fn atmosphere_mut(&mut self) -> &mut Air {
+        self.core_mut().atmosphere_mut()
+    }
+
+    /// The air of each cell in the last step of a core run.
+    pub fn cell_air(&self) -> &CellAir {
+        self.core().cell_air()
+    }
+
+    /// The surface of each core cell in the last step of a core run.
+    pub fn blocks(&self) -> &SurfaceBlocks {
+        self.core().blocks()
+    }
+
+    /// The steps of the core in the last model step.
+    pub fn core_steps(&self) -> usize {
+        self.core().core_steps()
+    }
+
+    both! {
+        fn end(&self) -> Option<RunEnd>;
+        fn years(&self) -> &[YearSummary];
+        fn settings_key(&self) -> u64;
+        fn grid(&self) -> &Grid;
+        fn params(&self) -> &Params;
+        fn setup(&self) -> &Setup;
+        fn state(&self) -> &State;
+        fn circulation(&self) -> &Circulation;
+        fn ledger(&self) -> &Ledger;
+        fn dt_s(&self) -> f64;
+        fn step_count(&self) -> u64;
+        fn year(&self) -> u64;
+        fn month(&self) -> usize;
+        fn iterations(&self) -> usize;
+        fn means(&self) -> &Means;
+        fn sea_level_temperature_k(&self) -> &[f64];
+        fn ground_temperature_k(&self) -> &[f64];
+        fn ice_fraction(&self) -> &[f64];
+        fn ice_m(&self) -> &[f64];
+        fn snow_kg(&self) -> &[f64];
+        fn water(&self) -> &WaterState;
+        fn precipitation_mm_day(&self) -> &[f64];
+        fn snowfall_mm_day(&self) -> &[f64];
+        fn runoff_mm_day(&self) -> &[f64];
+        fn air_flux(&self) -> &[f64];
+        fn evaporation(&self) -> &[f64];
+        fn air_2m_k(&self) -> &[f64];
+        fn cloud_cover(&self) -> &[f64];
+        fn ice_cover(&self, out: &mut [f64]);
+        fn height_m(&self) -> &[f64];
+        fn land(&self) -> &[bool];
+        fn surface_temperature_c(&self, out: &mut [f64]);
+        fn mean_olr(&self) -> f64;
+        fn global_mean(&self, values: &[f64]) -> f64;
+        fn snapshot(&self) -> RunState;
+        fn heap_bytes(&self) -> u64;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn years_capacity(&self) -> usize {
+        match self {
+            Model::Core(m) => m.years_capacity(),
+            Model::Preview(m) => m.years_capacity(),
+        }
     }
 }
