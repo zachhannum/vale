@@ -4,6 +4,7 @@
 //! `DISPLAY=:99 cargo test --release -p isotherm-gpu --test bar01_manual -- --ignored --nocapture`.
 
 use isotherm_gpu::{Gpu, GpuModel};
+use isotherm_sim::Stepper;
 
 fn build(grid: usize, edit: impl FnOnce(&mut isotherm_world::Planet)) -> Result<GpuModel, String> {
     let gpu = Gpu::new(true).expect("the GPU tests need a wgpu adapter");
@@ -23,15 +24,23 @@ fn manual_gpu_01bar_build_256() {
 #[test]
 #[ignore = "manual: the spin-up of the GPU core on a slow rotator, grid 64"]
 fn manual_gpu_slow_build_64() {
-    if let Err(e) = build(64, |p| p.rotation.sidereal_day_s = 100.0 * 86_400.0) {
-        panic!("grid 64 slow: {e}");
+    match build(64, |p| p.rotation.sidereal_day_s = 100.0 * 86_400.0) {
+        Ok(mut model) => {
+            model.run(30);
+            assert_eq!(model.end(), None, "{:?}", model.failure());
+        }
+        Err(e) => panic!("grid 64 slow: {e}"),
     }
 }
 
 #[test]
 #[ignore = "manual: the spin-up of the GPU core on a tidally locked world, grid 64"]
 fn manual_gpu_locked_build_64() {
-    if let Err(e) = build(64, |p| p.lock()) {
-        panic!("grid 64 locked: {e}");
+    match build(64, |p| p.lock()) {
+        Ok(mut model) => {
+            model.run(30);
+            assert_eq!(model.end(), None, "{:?}", model.failure());
+        }
+        Err(e) => panic!("grid 64 locked: {e}"),
     }
 }

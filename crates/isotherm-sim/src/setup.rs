@@ -99,6 +99,9 @@ pub struct Optics {
     pub sea: f64,
 }
 
+/// The rotation rate of the Earth, in rad/s.
+pub const EARTH_OMEGA: f64 = 7.292e-5;
+
 /// The state of each cell that a step changes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct State {
@@ -222,9 +225,19 @@ impl Setup {
         }
     }
 
+    /// The share of the contrast of the start that a world keeps,
+    /// `Ω / Ω_Earth`, at most 1.
+    pub fn contrast_share(&self) -> f64 {
+        (self.omega.abs() / EARTH_OMEGA).min(1.0)
+    }
+
     /// The state at the balance of the yearly mean insolation and the
     /// outgoing infrared of each cell, with no snow and no ice, and with
-    /// open water no colder than its freezing point.
+    /// open water no colder than its freezing point. On a world that turns
+    /// slower than the Earth, the difference of each temperature from the
+    /// area mean is scaled by `contrast_share`: a local balance with no
+    /// transport, such as a sea at 399 K under a fixed sun, would boil the
+    /// air. Our own construction.
     pub fn initial_state(&self, grid: &Grid) -> State {
         let n = grid.len();
         let samples = 72;
@@ -259,6 +272,21 @@ impl Setup {
             }
             temperature[i] = t;
             ground[i] = t - self.lapse * z;
+        }
+        let share = self.contrast_share();
+        if share < 1.0 {
+            let area = grid.areas();
+            let total: f64 = area.iter().sum();
+            let mean = temperature
+                .iter()
+                .zip(area)
+                .map(|(t, a)| t * a)
+                .sum::<f64>()
+                / total;
+            for i in 0..n {
+                temperature[i] = mean + share * (temperature[i] - mean);
+                ground[i] = temperature[i] - self.lapse * self.height_m[i];
+            }
         }
         State {
             temperature,

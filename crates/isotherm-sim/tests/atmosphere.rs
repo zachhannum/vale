@@ -314,30 +314,30 @@ fn a_slow_world_with_a_hot_day_side_starts_without_a_storm() {
 }
 
 #[test]
-fn a_locked_earth_spins_up_without_boiling_the_air() {
-    let grid = Grid::new(N);
-    let setup = setup_of(&ocean_world(|p| p.lock()), &grid);
-    // The local balance of the sun with no transport.
-    let day = |lat: f64, lon: f64| (lat.cos() * lon.cos()).max(0.0);
-    let surface = sea_surface(
-        &setup,
-        &grid,
-        |lat, lon| 240.0 + 159.0 * day(lat, lon),
-        |lat, lon| 1361.0 * day(lat, lon),
-    );
-    let mut atm = Atmosphere::with_core(&grid, &setup, N);
-    atm.spin_up(&setup, &surface);
-    assert!(atm.is_healthy());
-    let q_max = atm.core.s.q.iter().fold(0.0_f64, |a, &q| a.max(q));
-    assert!(q_max < 0.1, "humidity up to {q_max} kg/kg");
+fn the_initial_surface_of_a_locked_world_has_less_contrast() {
+    let (grid, setup) = earth();
+    let locked = setup_of(&ocean_world(|p| p.lock()), &grid);
+    assert_eq!(setup.contrast_share(), 1.0);
+    let spread = |t: &[f64]| {
+        let (lo, hi) = t
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(l, h), &x| (l.min(x), h.max(x)));
+        hi - lo
+    };
+    let a = setup.initial_state(&grid).temperature;
+    let b = locked.initial_state(&grid).temperature;
+    assert!(spread(&b) < 0.5 * spread(&a));
 }
 
 #[test]
-fn the_spin_up_surface_of_the_earth_is_the_surface() {
-    let (grid, setup) = earth();
-    let surface = earth_surface(&setup, &grid);
-    let atm = Atmosphere::with_core(&grid, &setup, N);
-    assert_eq!(atm.spin_up_surface(&setup, &surface), surface);
-    let locked = setup_of(&ocean_world(|p| p.lock()), &grid);
-    assert_ne!(atm.spin_up_surface(&locked, &surface), surface);
+fn a_locked_earth_runs_its_first_model_steps() {
+    let world = ocean_world(|p| p.lock());
+    let mut model = isotherm_sim::model::Model::new_core(&world, 16);
+    for _ in 0..30 {
+        model.step();
+    }
+    let atm = model.as_core().unwrap().atmosphere();
+    assert!(atm.is_healthy());
+    let q_max = atm.core.s.q.iter().fold(0.0_f64, |a, &q| a.max(q));
+    assert!(q_max < 0.1, "humidity up to {q_max} kg/kg");
 }
