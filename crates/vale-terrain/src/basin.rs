@@ -435,8 +435,19 @@ struct River {
 /// Makes the basin of an outline and its rivers on the ground of `map`. A
 /// basin with no river of two points or more in the outline is empty.
 pub fn basin(map: &Heightmap, line: &BasinLine) -> BasinCut {
+    basin_until(map, line, &|| false).expect("the basin does not stop")
+}
+
+/// Makes the basin, as `basin` does, and stops when `stop` returns true.
+/// `stop` is called between the steps of the work. A basin that stops is
+/// `None`.
+pub fn basin_until(
+    map: &Heightmap,
+    line: &BasinLine,
+    stop: &(dyn Fn() -> bool + Sync),
+) -> Option<BasinCut> {
     if !line.has_river() || !line.has_outline() {
-        return BasinCut::default();
+        return Some(BasinCut::default());
     }
     let spec = line.spec;
     let n = map.face_size();
@@ -454,7 +465,7 @@ pub fn basin(map: &Heightmap, line: &BasinLine) -> BasinCut {
     let rivers = prepare_rivers(&line.rivers, &outline, &window, land, JOIN * cell);
     let (chains, ends) = river_chains(&rivers, &window, &vec![true; rivers.len()]);
     let Some(main) = chains.iter().find(|chain| chain.len() >= 2) else {
-        return BasinCut::default();
+        return Some(BasinCut::default());
     };
     let old = WindowHeights::new(map, window);
     let dirs: Vec<V3> = (0..count)
@@ -471,16 +482,30 @@ pub fn basin(map: &Heightmap, line: &BasinLine) -> BasinCut {
     let all_chains: Vec<usize> = chains.concat();
     // The distance to the nearest river, the river, and the distance along
     // it. A cell of a river takes the place on its own river.
-    let places: Vec<(f64, usize, f64)> = (0..count)
-        .map(|i| {
-            if on_chain[i] {
-                let (d, u) = rivers[river_of[i]].line.nearest(dirs[i]);
-                (d, river_of[i], u)
-            } else {
-                nearest_river(&rivers, &chains, dirs[i])
-            }
-        })
-        .collect();
+    let place = |i: usize| {
+        if on_chain[i] {
+            let (d, u) = rivers[river_of[i]].line.nearest(dirs[i]);
+            (d, river_of[i], u)
+        } else {
+            nearest_river(&rivers, &chains, dirs[i])
+        }
+    };
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let mut places = vec![(0.0, 0, 0.0); count];
+    let part = count.div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        for (k, chunk) in places.chunks_mut(part).enumerate() {
+            let place = &place;
+            scope.spawn(move || {
+                for (j, slot) in chunk.iter_mut().enumerate() {
+                    *slot = place(k * part + j);
+                }
+            });
+        }
+    });
+    if stop() {
+        return None;
+    }
     // The distance of each cell to the outline. It is less than zero outside
     // the outline. A cell of the area is inside the outline with all its
     // texels, so its whole cell changes.
@@ -595,6 +620,9 @@ pub fn basin(map: &Heightmap, line: &BasinLine) -> BasinCut {
     // exponent.
     let mut area = vec![0.0; count];
     for step in 0..=ITERATIONS {
+        if stop() {
+            return None;
+        }
         if step > 0 {
             let old_receivers = std::mem::take(&mut flow.receiver);
             flow = flood(&window, &chains, &ends, &inside, &rim, &h);
@@ -846,10 +874,19 @@ pub fn basin(map: &Heightmap, line: &BasinLine) -> BasinCut {
     let creep = CREEP * CREEP_RANGE.powf(2.0 * spec.age - 1.0);
     let levels = grid.levels.clone();
     while grid.window.cell > 1 && 2 * grid.window.cells <= FINE_CELLS {
+        if stop() {
+            return None;
+        }
         let rough_at = |p: V3, e: f64, size: f64| fractal(p, size, seed) * fade(e) * gap(p);
         grid = grid.finer(map, &rivers, rough, rough_at);
+        if stop() {
+            return None;
+        }
         grid.erode(rough, erodibility, creep);
         rough *= ROUGH_FALLOFF;
+    }
+    if stop() {
+        return None;
     }
     // Old land has flat floors along its large streams, and lakes stand
     // behind dams on the streams.
@@ -866,6 +903,9 @@ pub fn basin(map: &Heightmap, line: &BasinLine) -> BasinCut {
         grid.lakes(count, density, min_area / fine_solid, seed);
     }
 
+    if stop() {
+        return None;
+    }
     // The channels of the rivers and the tributaries of the network, on the
     // finest level.
     let fine = grid.flow();
@@ -993,9 +1033,11 @@ pub fn basin(map: &Heightmap, line: &BasinLine) -> BasinCut {
         Some(ease(old, old + (new - old) * smoothstep(e / edge_width)))
     };
 
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     let mut rects = Vec::new();
     for (face, rect) in basin_rects(&window, &inside, n) {
+        if stop() {
+            return None;
+        }
         let mut data = Vec::with_capacity((rect.x1 - rect.x0) * (rect.y1 - rect.y0));
         map.read_rect(face, rect, &mut data);
         let width = rect.x1 - rect.x0;
@@ -1005,6 +1047,9 @@ pub fn basin(map: &Heightmap, line: &BasinLine) -> BasinCut {
                 let texel = &texel;
                 scope.spawn(move || {
                     for (k, level) in chunk.iter_mut().enumerate() {
+                        if k % width == 0 && stop() {
+                            return;
+                        }
                         let (x, y) = (rect.x0 + k % width, rect.y0 + part * rows + k / width);
                         let old = f64::from(*level);
                         if let Some(new) = texel(map.texel_dir(face, x, y), old) {
@@ -1015,13 +1060,16 @@ pub fn basin(map: &Heightmap, line: &BasinLine) -> BasinCut {
                 });
             }
         });
+        if stop() {
+            return None;
+        }
         rects.push((face, rect, data));
     }
     let mut net_area: Vec<f32> = area.iter().map(|&a| (a * mean_solid) as f32).collect();
     for &c in &all_chains {
         net_area[c] = net_area[c].max(min_area as f32);
     }
-    BasinCut {
+    Some(BasinCut {
         rects,
         net: Some(BasinNet {
             window,
@@ -1034,7 +1082,7 @@ pub fn basin(map: &Heightmap, line: &BasinLine) -> BasinCut {
             min_area,
             rivers: rivers.into_iter().map(|r| r.line).collect(),
         }),
-    }
+    })
 }
 
 /// The window of the cells of a basin. The cell is the smallest that holds
@@ -3318,6 +3366,29 @@ mod tests {
                 bed < bank,
                 "the bed is {bed}, the ground {side} texels to the side {bank}"
             );
+        }
+    }
+
+    #[test]
+    fn a_basin_that_stops_is_none() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+        let ground = ground();
+        let line = rivers_of(N, spec(2.0, 7), &[TRUNK, TRIBUTARY]);
+        let calls = AtomicUsize::new(0);
+        let whole = basin_until(&ground, &line, &|| {
+            calls.fetch_add(1, Relaxed);
+            false
+        })
+        .unwrap();
+        assert!(whole.rects == basin(&ground, &line).rects);
+        let calls = calls.into_inner();
+        assert!(calls > 5);
+        // The basin stops at each check.
+        for last in [0, 1, calls / 2, calls - 1] {
+            let count = AtomicUsize::new(0);
+            let stop = || count.fetch_add(1, Relaxed) >= last;
+            assert!(basin_until(&ground, &line, &stop).is_none());
         }
     }
 
