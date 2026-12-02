@@ -34,6 +34,7 @@ pub mod line;
 pub mod mask;
 pub mod merge;
 pub mod polygon;
+pub mod pressure;
 pub mod region;
 pub mod reshape;
 pub mod rivers;
