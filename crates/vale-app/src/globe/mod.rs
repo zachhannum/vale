@@ -2033,6 +2033,7 @@ impl Globe {
     /// Puts one tile of the whole heightmap of a raster layer into its
     /// reduced heightmap, after the project file got the tile back. `pixels`
     /// is `None` if the file has no such tile.
+    #[tracing::instrument(name = "globe.restore_tile", skip_all)]
     pub fn restore_tile(
         &mut self,
         id: RasterId,
@@ -3397,6 +3398,7 @@ impl Globe {
 
     /// Asks for the rivers of the heightmap as it is now. A heightmap with
     /// no heights in meters has no rivers.
+    #[tracing::instrument(name = "globe.request_rivers", skip_all)]
     fn request_rivers(&mut self) {
         if !self.height {
             return;
@@ -3412,6 +3414,7 @@ impl Globe {
     /// reduced heightmap. With a renderer, the changes also go to the queues
     /// of the GPU and to the rivers. `attach` gives a new renderer each
     /// texel.
+    #[tracing::instrument(name = "globe.sync_maps", skip_all)]
     pub fn sync_maps(&mut self) {
         if self.map.elevation() != self.range {
             self.range_changed();
@@ -3782,6 +3785,7 @@ impl Globe {
 
     /// Runs the brush for one frame. `now` is the start of the frame. Returns
     /// `true` if the brush needs one more frame.
+    #[tracing::instrument(name = "globe.advance", skip_all)]
     pub fn advance(&mut self, now: Instant) -> bool {
         // Another tool or another mode drops the outline of the next basin.
         if self.tool != Tool::Brush || self.brush.mode != Mode::Basin {
@@ -3832,6 +3836,7 @@ impl Globe {
         zooming || in_flight || busy || compiling || self.rivers.pending() || self.export.is_some()
     }
 
+    #[tracing::instrument(name = "globe.read_events", skip_all)]
     fn read_events(&mut self) {
         while let Ok(event) = self.events.try_recv() {
             match event {
@@ -3850,14 +3855,24 @@ impl Globe {
                     let Some(active) = self.stroke.as_mut().filter(|a| a.id == stroke) else {
                         continue;
                     };
+                    let _span = tracing::info_span!(
+                        "globe.texels",
+                        face,
+                        width = rect.x1 - rect.x0,
+                        height = rect.y1 - rect.y0
+                    )
+                    .entered();
                     // Only the tiles that the stroke changed go to the
                     // rivers, the reduced heightmap, and the reduced copy
                     // of the layer.
                     let face = face as usize;
-                    let changed = self.map.store_rect_changed(face, rect, &data);
-                    for &rect in &changed {
-                        self.rivers.update(&self.map, face, rect);
-                    }
+                    let changed = tracing::info_span!("heightmap.store_rect")
+                        .in_scope(|| self.map.store_rect_changed(face, rect, &data));
+                    tracing::info_span!("rivers.update", tiles = changed.len()).in_scope(|| {
+                        for &rect in &changed {
+                            self.rivers.update(&self.map, face, rect);
+                        }
+                    });
                     let budget = self.uploads.budget;
                     let stored = Changes {
                         reset: false,
@@ -3865,12 +3880,14 @@ impl Globe {
                     };
                     let layer = self.layers.iter_mut().find(|l| Some(l.id) == self.raster);
                     if let Some(layer) = layer {
+                        let _span = tracing::info_span!("layer.changed").entered();
                         layer.changed(Some(&self.map), &stored, budget);
                     }
                     let left = active.reading.get_or_insert(1);
                     *left -= 1;
                     if *left == 0 {
                         self.request_rivers();
+                        let _span = tracing::info_span!("heightmap.end_stroke").entered();
                         self.edits += u64::from(self.map.end_stroke());
                         self.stroke = None;
                     }
@@ -3915,6 +3932,7 @@ impl Globe {
         self.test = Some(test);
     }
 
+    #[tracing::instrument(name = "globe.read_inputs", skip_all)]
     fn read_inputs(&mut self) {
         while let Some(&input) = self.inputs.front() {
             match input {
@@ -4581,6 +4599,7 @@ impl Globe {
     /// they hold at most `LINE_TEXELS_PER_FRAME` texels after the first
     /// one. An ocean ridge, a trench, and a hotspot track go to the GPU after
     /// the pen goes up.
+    #[tracing::instrument(name = "globe.ridge", skip_all)]
     fn ridge(&mut self, now: Instant, in_flight: bool) {
         let tag = self.tag();
         let Some(active) = &mut self.stroke else {
@@ -4599,7 +4618,8 @@ impl Globe {
             let plan = match ridge.pieces.pop_front() {
                 Some(piece) => piece,
                 None => {
-                    let (plan, end) = ridge.line.plan(ridge.sent);
+                    let (plan, end) =
+                        tracing::info_span!("line.plan").in_scope(|| ridge.line.plan(ridge.sent));
                     ridge.sent = end;
                     match plan {
                         LineOp::Ridge(plan) => {
@@ -4626,7 +4646,8 @@ impl Globe {
                 let Some(rect) = *rect else { continue };
                 active.touched[face] = Some(union(active.touched[face], rect));
                 let mut data = Vec::new();
-                self.map.read_rect(face, rect, &mut data);
+                tracing::info_span!("heightmap.read_rect")
+                    .in_scope(|| self.map.read_rect(face, rect, &mut data));
                 ground.push((face as u32, rect, data));
             }
             if ground.is_empty() {
@@ -4635,6 +4656,7 @@ impl Globe {
             let count: usize = ground.iter().map(|(_, _, data)| data.len()).sum();
             texels += count;
             self.stats.stamps(active.id, 1, count as u64);
+            tracing::info!(texels = count, queued = ridge.pieces.len(), "line.push");
             let stroke = active.id;
             let op = Op::Line {
                 plan,
@@ -4897,6 +4919,7 @@ impl Globe {
     /// Sends the stamps of this frame to the GPU. After the last stamp of a
     /// stroke and the last step of an erode stroke or of an uplift stroke, asks for the texels that
     /// the stroke changed.
+    #[tracing::instrument(name = "globe.send_stamps", skip_all)]
     fn send_stamps(&mut self, now: Instant) {
         let tag = self.tag();
         let Some(active) = &mut self.stroke else {
@@ -5632,6 +5655,7 @@ impl Globe {
 
     /// Gives the detail maps the tiles that they need from the main memory,
     /// for a limited time.
+    #[tracing::instrument(name = "globe.load_memory_tiles", skip_all)]
     fn load_memory_tiles(&mut self) {
         let link = self.format.map(|_| &self.link);
         let start = Instant::now();

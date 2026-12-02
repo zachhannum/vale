@@ -141,6 +141,7 @@ impl WorkCopy {
     /// change. The database of the copy must have no open transaction. If
     /// the source changed after the copy, the copy goes to a new file
     /// beside the source, and that file is the source from then on.
+    #[tracing::instrument(name = "workcopy.write_back", skip_all)]
     pub fn write_back(&mut self, files: &dyn Files, project: &dyn Project) -> io::Result<()> {
         if self.dirty.is_none() {
             return Ok(());

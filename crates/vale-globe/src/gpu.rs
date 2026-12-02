@@ -3057,6 +3057,27 @@ pub enum Op {
     Window(Option<Arc<ChannelWindow>>),
 }
 
+impl Op {
+    /// The name of the kind of the operation, for the trace.
+    fn kind(&self) -> &'static str {
+        match self {
+            Op::Reset(_) => "reset",
+            Op::Upload { .. } => "upload",
+            Op::Stamp { .. } => "stamp",
+            Op::Sea { .. } => "sea",
+            Op::Erode { .. } => "erode",
+            Op::Line { .. } => "line",
+            Op::Readback { .. } => "readback",
+            Op::UploadLevel { .. } => "upload_level",
+            Op::ReleaseTile { .. } => "release_tile",
+            Op::BeginStroke => "begin_stroke",
+            Op::LayerChannels(_) => "layer_channels",
+            Op::Channels(_) => "channels",
+            Op::Window(_) => "window",
+        }
+    }
+}
+
 /// A result of the GPU work. The UI reads the results at the next frame.
 pub enum Event {
     /// The GPU work for the stamps of one pen sample is done.
@@ -3456,15 +3477,18 @@ impl Batch<'_> {
         let Some(encoder) = self.encoder.take() else {
             return;
         };
-        self.queue.submit([encoder.finish()]);
+        tracing::info_span!("gpu.submit").in_scope(|| self.queue.submit([encoder.finish()]));
         let mut stamps = std::mem::take(&mut self.stamps);
         if let Some(heights) = self.heights.filter(|_| !stamps.is_empty()) {
             heights.begin_batch();
             // The stamps of one pen sample give one delay.
             stamps.dedup();
             let (events, token) = (self.link.events.clone(), self.link.busy.token());
+            let submitted = Instant::now();
             self.queue.on_submitted_work_done(move || {
                 let done = Instant::now();
+                let gpu_ms = (done - submitted).as_secs_f64() * 1000.0;
+                tracing::info!(gpu_ms, "gpu.done");
                 for (stroke, sample) in stamps {
                     let _ = events.send(Event::Done {
                         stroke,
@@ -3613,6 +3637,7 @@ impl Batch<'_> {
         let Some(heights) = self.heights else {
             return;
         };
+        let _span = tracing::info_span!("gpu.op", kind = op.kind()).entered();
         if let Some(key) = self.full {
             self.levels_follow(key, &op);
         }
@@ -3721,6 +3746,7 @@ impl Batch<'_> {
 /// Runs the changes that wait in the queue, on the heightmaps of the frame.
 /// The first callback of a frame finds the changes, and each other one finds
 /// an empty queue.
+#[tracing::instrument(name = "gpu.run_ops", skip_all)]
 fn run_ops(device: &wgpu::Device, queue: &wgpu::Queue, res: &mut Resources, frame: &Frame) {
     res.sync(device, frame);
     res.sync_extent(device, queue, frame.extent.as_ref());
@@ -3802,6 +3828,7 @@ fn run_ops(device: &wgpu::Device, queue: &wgpu::Queue, res: &mut Resources, fram
 }
 
 impl egui_wgpu::CallbackTrait for GlobeCallback {
+    #[tracing::instrument(name = "gpu.prepare", skip_all)]
     fn prepare(
         &self,
         device: &wgpu::Device,

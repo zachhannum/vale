@@ -50,6 +50,7 @@ const BACKGROUND: egui::Color32 = egui::Color32::from_rgb(22, 25, 31);
 /// The largest angle between two drawn points of a highlight on the flat map.
 const FLAT_STEP: f64 = std::f64::consts::PI / 180.0;
 
+#[tracing::instrument(name = "globe_ui.draw", skip_all)]
 pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE)
@@ -2360,6 +2361,7 @@ fn tessellate_at(
 
 /// Paints the globe into `rect`. A change of the state before this call
 /// shows in the same frame.
+#[tracing::instrument(name = "globe_ui.paint_canvas", skip_all)]
 pub(super) fn paint_canvas(
     ui: &egui::Ui,
     state: &mut AppState,

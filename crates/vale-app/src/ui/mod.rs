@@ -512,6 +512,7 @@ pub fn is_height(raster: &Raster) -> bool {
 /// Saves each change that waits as one undo step, and then the picture of
 /// the globe. The picture stays if the globe does not hold each raster
 /// layer of the project. With `background`, the save runs on its thread.
+#[tracing::instrument(name = "app.save_session", skip_all)]
 fn save_session(
     session: &mut Session,
     doc: &mut Document,
@@ -520,7 +521,7 @@ fn save_session(
     background: bool,
 ) -> Result<(), StoreError> {
     // A new map and a new layer get their styles in the same undo step.
-    doc.fill_map_styles();
+    tracing::info_span!("app.fill_map_styles").in_scope(|| doc.fill_map_styles());
     let project = &mut doc.project;
     globe.sync_maps();
     sync_reduced(project, globe);
@@ -2677,6 +2678,7 @@ impl AppState {
 
     /// Gives the globe the heightmap of each raster layer that an undo or a
     /// redo put back, and takes away each heightmap with no raster layer.
+    #[tracing::instrument(name = "app.restore_rasters", skip_all)]
     fn restore_rasters(&mut self) -> Result<(), StoreError> {
         let project = &self.doc.project;
         for id in self.globe.rasters() {
@@ -2762,6 +2764,7 @@ impl AppState {
         self.step(true);
     }
 
+    #[tracing::instrument(name = "app.undo_step", skip_all)]
     fn step(&mut self, redo: bool) {
         if self.measuring() {
             if redo {
@@ -5391,6 +5394,7 @@ fn draw_wait(
 }
 
 /// Draws the whole UI.
+#[tracing::instrument(name = "app.draw", skip_all)]
 pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     let regions = vale_shell::reserved::Regions {
         camera: state.pad.camera,
