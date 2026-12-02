@@ -74,7 +74,7 @@ impl ShallowWater {
             *b = self.work.kinetic[i] + self.g * (h[i] + self.hs[i]);
         }
         gradient(mesh, self.a, &self.bernoulli, &mut self.grad);
-        horizontal::vorticity_term(mesh, &self.work.q, &self.work.flux_cell, &mut self.cor);
+        horizontal::vorticity_term(mesh, &self.work.q, &self.work.flux, &mut self.cor);
         for e in 0..mesh.edges {
             du[e] = self.cor[e] - self.grad[e];
         }

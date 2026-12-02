@@ -107,7 +107,7 @@ pub const BUFFERS: &[(&str, Ty, Sz)] = &[
     ("cC", Struct("CellC", 192), C),
     ("qd", Struct("QuadT", 160), C),
     ("eT", Struct("EdgeT", 112), E),
-    ("eM", Struct("EdgeM", 144), E),
+    ("eM", Struct("EdgeM", 208), E),
     ("vT", Struct("VertT", 80), V),
     ("lev", Vec4, L(3)),
     ("imp", F32, Imp),

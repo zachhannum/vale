@@ -110,6 +110,14 @@ pub struct Mesh {
     /// The weight of the wind of each edge of a vertex in its vorticity on
     /// the unit sphere: `sign · distance / area`.
     pub vert_circ: Vec<[f64; VERTEX_WIDTH]>,
+    /// The six other edges of the two cells of each edge, and the weight of
+    /// the flux of each in the tangential flux of the edge. The weights are
+    /// the antisymmetric part of those of the mean of the two cell vectors
+    /// of [`normal_to_cells`](crate::dycore::horizontal::normal_to_cells),
+    /// in the inner product `Σ length · distance`, made exact for a uniform
+    /// flux, as in Thuburn et al. (2009) and Ringler et al. (2010).
+    pub cor_edges: Vec<[u32; 6]>,
+    pub cor_w: Vec<[f64; 6]>,
 }
 
 /// The area of the spherical triangle of three unit vectors.
@@ -194,6 +202,8 @@ impl Mesh {
             vert_cells: Vec::new(),
             vert_weight: Vec::new(),
             vert_circ: Vec::new(),
+            cor_edges: Vec::new(),
+            cor_w: Vec::new(),
         };
 
         // The edges, each from the cell with the lower index.
@@ -340,7 +350,127 @@ impl Mesh {
             mesh.mid_w.push(mid);
             mesh.geo_w.push(geo);
         }
+        mesh.build_coriolis();
         mesh
+    }
+
+    /// The weights of [`Mesh::cor_edges`]. `M(e, e′)` is the weight of the
+    /// flux of `e′` in the mean of the two cell vectors of `e`, along
+    /// `m × t`, times `l d` of `e`. Its antisymmetric part does no work, and
+    /// the smallest antisymmetric change to it, by least squares, makes
+    /// the term exact for a uniform flux, as `M` is. The weight is the sum
+    /// over `l d`.
+    fn build_coriolis(&mut self) {
+        let ne = self.edges;
+        let others = |e: usize| -> [usize; 6] {
+            let mut out = [e; 6];
+            let mut j = 0;
+            for c in self.edge_cells[e] {
+                for &e2 in &self.cell_edges[c as usize] {
+                    if e2 as usize != e {
+                        out[j] = e2 as usize;
+                        j += 1;
+                    }
+                }
+            }
+            assert_eq!(j, 6, "the edge {e} has {j} other edges in its cells");
+            out
+        };
+        let raw = |e: usize, e2: usize| -> f64 {
+            let mut w = 0.0;
+            for c in self.edge_cells[e] {
+                let c = c as usize;
+                for k in 0..4 {
+                    if self.cell_edges[c][k] as usize == e2 {
+                        w += 0.5 * dot(self.rec_nrm[c][k], self.edge_mxt[e]);
+                    }
+                }
+            }
+            w * self.edge_len[e] * self.edge_dist[e]
+        };
+        let nbr: Vec<[usize; 6]> = (0..ne).map(others).collect();
+        // The antisymmetric part, and the residual of the uniform fluxes
+        // along `n` and `s` of each edge: the work of the symmetric part and
+        // of the diagonal.
+        let mut anti = vec![[0.0; 6]; ne];
+        let mut rhs = vec![0.0; 2 * ne];
+        for e in 0..ne {
+            let basis = [self.edge_n[e], self.edge_s[e]];
+            for (j, &e2) in nbr[e].iter().enumerate() {
+                let (a, b) = (raw(e, e2), raw(e2, e));
+                anti[e][j] = 0.5 * (a - b);
+                for (r, v) in basis.iter().enumerate() {
+                    rhs[2 * e + r] += 0.5 * (a + b) * dot(*v, self.edge_n[e2]);
+                }
+            }
+            let d = raw(e, e);
+            for (r, v) in basis.iter().enumerate() {
+                rhs[2 * e + r] += d * dot(*v, self.edge_n[e]);
+            }
+        }
+        // The change `x(e, e′) = −x(e′, e)` of least norm with `C x = rhs`,
+        // as `x = Cᵀ λ` with `C Cᵀ λ = rhs`, by conjugate gradients.
+        let apply_ct = |lam: &[f64]| -> Vec<[f64; 6]> {
+            let mut x = vec![[0.0; 6]; ne];
+            for e in 0..ne {
+                for (j, &e2) in nbr[e].iter().enumerate() {
+                    let mut v = 0.0;
+                    for r in 0..2 {
+                        let b = if r == 0 {
+                            self.edge_n[e]
+                        } else {
+                            self.edge_s[e]
+                        };
+                        v += lam[2 * e + r] * dot(b, self.edge_n[e2]);
+                    }
+                    x[e][j] += v;
+                    // The same pair seen from `e′`, with the other sign.
+                    let k = nbr[e2].iter().position(|&o| o == e).expect("a pair");
+                    x[e2][k] -= v;
+                }
+            }
+            x
+        };
+        let apply_c = |x: &[[f64; 6]]| -> Vec<f64> {
+            let mut out = vec![0.0; 2 * ne];
+            for e in 0..ne {
+                for (j, &e2) in nbr[e].iter().enumerate() {
+                    out[2 * e] += x[e][j] * dot(self.edge_n[e], self.edge_n[e2]);
+                    out[2 * e + 1] += x[e][j] * dot(self.edge_s[e], self.edge_n[e2]);
+                }
+            }
+            out
+        };
+        let dotv = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+        let mut lam = vec![0.0; 2 * ne];
+        let mut r = rhs.clone();
+        let mut p = r.clone();
+        let mut rr = dotv(&r, &r);
+        let goal = 1e-24 * rr.max(f64::MIN_POSITIVE);
+        for _ in 0..10 * ne {
+            if rr <= goal {
+                break;
+            }
+            let ap = apply_c(&apply_ct(&p));
+            let alpha = rr / dotv(&p, &ap);
+            for i in 0..2 * ne {
+                lam[i] += alpha * p[i];
+                r[i] -= alpha * ap[i];
+            }
+            let next = dotv(&r, &r);
+            let beta = next / rr;
+            rr = next;
+            for i in 0..2 * ne {
+                p[i] = r[i] + beta * p[i];
+            }
+        }
+        let x = apply_ct(&lam);
+        for e in 0..ne {
+            let ld = self.edge_len[e] * self.edge_dist[e];
+            self.cor_edges.push(nbr[e].map(|o| o as u32));
+            self.cor_w
+                .push(std::array::from_fn(|j| (anti[e][j] + x[e][j]) / ld));
+        }
     }
 
     fn build_vertices(&mut self) {

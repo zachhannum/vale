@@ -840,6 +840,8 @@ The grids from 64 have a free atmosphere: the hydrostatic primitive equations on
 
 The horizontal grid is a C-grid with the covariant wind at the edges of the cells and the mass at the cell centers. The core has 16 cells on each face. The model grid gives the surface to the core as block means, and a spline brings the means of the core down to the cells of the model. The vertical coordinate has 16 hybrid levels with the half levels `A + B p_s`, `B = η^s` and `s = 1.3`. The vertical terms are the energy and angular momentum conserving terms of Simmons and Burridge (1981). The top level has `α = ln 2`. The pressure gradient has the reference profile removed (Simmons and Chen 1991).
 
+The Coriolis and vorticity term of an edge is the potential vorticity times the tangential mass flux, `Σ w_ee′ (q_e + q_e′)/2 F_e′`, over the six other edges of the two cells of the edge. `q_e` is the mean of the potential vorticity at the two vertices of an edge, and `F_e′` is the normal mass flux. The weights `w` start from the mean of the two cell vectors that a least-squares fit makes from the normal fluxes. The core keeps the antisymmetric part of these weights in the inner product `Σ l d`, with `l` the length of an edge and `d` the distance between its cells. A least-squares change of smallest norm that keeps the weights antisymmetric makes the term exact for a uniform flux. With antisymmetric weights and a symmetric potential vorticity, the term does no work (Thuburn et al. 2009; Ringler et al. 2010). Without this property, the term makes energy at the grid scale, most where the equivalent depth is small, which is in the modes of a short vertical scale.
+
 The time step is of the third order: Adams–Bashforth for the slow terms, and the scheme AI2* of Durran and Blossey (2012) for the gravity waves. The gravity waves are the linear part about a resting isothermal atmosphere. A Helmholtz problem for each vertical mode gives the implicit part. The step follows the largest wind, with a safety of 0.7 on the limit of the scheme. The physics runs about every 30 minutes, and its tendencies act as constants in the steps of the core inside it.
 
 The humidity moves with the mass fluxes of the core. The transport is of the third order in time (Shu and Osher 1988), with a limiter that keeps the mass of the tracer positive (Zalesak 1979; Skamarock 2006).
@@ -848,7 +850,7 @@ A `∇⁴` hyperdiffusion damps the wind and the temperature. Its coefficient is
 
 The core passes the tests of Held and Suarez (1994), which gives two jets at 43.5° of 33.8 and 33.0 m/s, and of Jablonowski and Williamson (2006) for a steady flow and a wave.
 
-Sources: Simmons and Burridge (1981), Simmons and Chen (1991), Durran and Blossey (2012), Shu and Osher (1988), Zalesak (1979), Skamarock (2006), Held and Suarez (1994), Jablonowski and Williamson (2006).
+Sources: Simmons and Burridge (1981), Simmons and Chen (1991), Thuburn et al. (2009), Ringler et al. (2010), Durran and Blossey (2012), Shu and Osher (1988), Zalesak (1979), Skamarock (2006), Held and Suarez (1994), Jablonowski and Williamson (2006).
 
 ### Convection, condensation, and dry adjustment
 
@@ -1223,6 +1225,8 @@ Rančić, M., Purser, R. J., & Mesinger, F. (1996). A global shallow-water model
 
 Reeh, N. (1991). Parameterization of melt rate and surface temperature on the Greenland ice sheet. Polarforschung, 59(3), 113–128. https://doi.org/10.2312/polarforschung.59.3.113
 
+Ringler, T. D., Thuburn, J., Klemp, J. B., & Skamarock, W. C. (2010). A unified approach to energy conservation and potential vorticity dynamics for arbitrarily-structured C-grids. Journal of Computational Physics, 229(9), 3065–3090. https://doi.org/10.1016/j.jcp.2009.12.007
+
 Robinson, T. D., & Catling, D. C. (2012). An analytic radiative-convective model for planetary atmospheres. The Astrophysical Journal, 757(1), 104. https://doi.org/10.1088/0004-637X/757/1/104
 
 Roe, G. H. (2005). Orographic precipitation. Annual Review of Earth and Planetary Sciences, 33, 645–671. https://doi.org/10.1146/annurev.earth.33.092203.122541
@@ -1274,6 +1278,8 @@ Stull, R. (2017). Practical Meteorology: An Algebra-based Survey of Atmospheric 
 Sverdrup, H. U. (1947). Wind-driven currents in a baroclinic ocean; with application to the equatorial currents of the eastern Pacific. Proceedings of the National Academy of Sciences, 33(11), 318–326. https://doi.org/10.1073/pnas.33.11.318
 
 Thornthwaite, C. W. (1948). An approach toward a rational classification of climate. Geographical Review, 38(1), 55–94. https://doi.org/10.2307/210739
+
+Thuburn, J., Ringler, T. D., Skamarock, W. C., & Klemp, J. B. (2009). Numerical representation of geostrophic modes on arbitrarily structured C-grids. Journal of Computational Physics, 228(22), 8321–8335. https://doi.org/10.1016/j.jcp.2009.08.006
 
 Trottenberg, U., Oosterlee, C. W., & Schüller, A. (2001). Multigrid. Academic Press.
 

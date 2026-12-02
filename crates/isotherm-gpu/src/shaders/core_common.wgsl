@@ -36,7 +36,10 @@ struct EdgeT {
     cv: vec4<u32>, a: vec4<f32>, b: vec4<f32>,
     s: vec4<f32>, t: vec4<f32>, mxt: vec4<f32>, slot: vec4<u32>,
 }
-struct EdgeM { c: array<vec4<u32>, 3>, mw: array<vec4<f32>, 3>, gw: array<vec4<f32>, 3> }
+struct EdgeM {
+    c: array<vec4<u32>, 3>, mw: array<vec4<f32>, 3>, gw: array<vec4<f32>, 3>,
+    ce: array<vec4<u32>, 2>, cw: array<vec4<f32>, 2>,
+}
 struct VertT { e: vec4<u32>, c: vec4<u32>, circ: vec4<f32>, w: vec4<f32>, f: vec4<f32> }
 
 const R_GAS: f32 = 287.04;

@@ -216,16 +216,23 @@ pub fn gradient(mesh: &Mesh, a: f64, phi: &[f64], out: &mut [f64]) {
     }
 }
 
-/// The Coriolis and vorticity term of each edge: the potential vorticity of
-/// the edge times the mass flux across it, `q̄ F̃·(m × t)`. `q` is at the
-/// vertices, and `f` is the vector of each cell from [`normal_to_cells`].
-pub fn vorticity_term(mesh: &Mesh, q: &[f64], f: &[Vector], out: &mut [f64]) {
+/// The Coriolis and vorticity term of each edge: the potential vorticity
+/// times the tangential mass flux, `Σ w (q̄_e + q̄_e′)/2 F_e′` over the
+/// edges `e′` of [`Mesh::cor_edges`], with `q̄` the mean of the two vertices
+/// of an edge. The weights are antisymmetric and the potential vorticity is
+/// symmetric in `e` and `e′`, so the term does no work (Ringler et al.
+/// 2010). `q` is at the vertices, and `flux` is the normal mass flux.
+pub fn vorticity_term(mesh: &Mesh, q: &[f64], flux: &[f64], out: &mut [f64]) {
     for (e, out) in out.iter_mut().enumerate() {
-        let [c1, c2] = mesh.edge_cells[e];
         let [v1, v2] = mesh.edge_verts[e];
         let qe = 0.5 * (q[v1 as usize] + q[v2 as usize]);
-        let fe = scale(add(f[c1 as usize], f[c2 as usize]), 0.5);
-        *out = qe * dot(fe, mesh.edge_mxt[e]);
+        let mut sum = 0.0;
+        for (&e2, &w) in mesh.cor_edges[e].iter().zip(&mesh.cor_w[e]) {
+            let [u1, u2] = mesh.edge_verts[e2 as usize];
+            let q2 = 0.5 * (q[u1 as usize] + q[u2 as usize]);
+            sum += w * 0.5 * (qe + q2) * flux[e2 as usize];
+        }
+        *out = sum;
     }
 }
 

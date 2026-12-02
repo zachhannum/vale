@@ -583,7 +583,7 @@ impl Core {
             [(&mut nu_buf, ne), (&mut nt_buf, n)],
             |k, [nu, nt]| {
                 let w = &lvr[k].w;
-                vorticity_term(mesh, &w.q, &w.flux_cell, nu);
+                vorticity_term(mesh, &w.q, &w.flux, nu);
                 let base = k * n;
                 let bern = |i: usize| w.kinetic[i] + sc_r.phi[base + i];
                 let inv_a = 1.0 / a;

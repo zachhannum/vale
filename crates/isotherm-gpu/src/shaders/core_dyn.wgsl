@@ -207,8 +207,13 @@ fn tend_u(@builtin(global_invocation_id) id: vec3<u32>) {
     let x2 = c2 * l + k;
     let inv_d = eT[e].a.x * P.inv_a;
     let qe = 0.5 * (qv[eT[e].cv.z * l + k] + qv[eT[e].cv.w * l + k]);
-    let fe = 0.5 * (fcell[x1].xyz + fcell[x2].xyz);
-    var tend = qe * dot(fe, eT[e].mxt.xyz);
+    // The tangential mass flux from the antisymmetric weights of the mesh.
+    var tend = 0.0;
+    for (var j = 0u; j < 6u; j++) {
+        let e2 = eM[e].ce[j / 4u][j % 4u];
+        let q2 = 0.5 * (qv[eT[e2].cv.z * l + k] + qv[eT[e2].cv.w * l + k]);
+        tend += eM[e].cw[j / 4u][j % 4u] * 0.5 * (qe + q2) * edd[e2 * l + k].x;
+    }
     let b1 = vf[x1].w + cc[x1].x;
     let b2 = vf[x2].w + cc[x2].x;
     // -R T δ ln p of the deviation from the reference profile, with

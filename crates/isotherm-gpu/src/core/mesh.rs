@@ -23,7 +23,8 @@ pub struct Tables {
     pub quad: Vec<u32>,
     /// `EdgeT`: 7 vec4.
     pub edge_t: Vec<u32>,
-    /// `EdgeM`: 9 vec4: the 12 slots of the cells (10 used), `mid_w`, `geo_w`.
+    /// `EdgeM`: 13 vec4: the 12 slots of the cells (10 used), `mid_w`, `geo_w`,
+    /// and the 8 slots (6 used) of `cor_edges` and `cor_w`.
     pub edge_m: Vec<u32>,
     /// `VertT`: 5 vec4.
     pub vert_t: Vec<u32>,
@@ -89,7 +90,7 @@ pub fn tables(grid: &Grid, mesh: &Mesh, omega: f64, axis: [f64; 3], phis: &[f64]
     let ne = mesh.edges;
     let rot = rot_weights(mesh);
     let mut edge_t = Vec::with_capacity(ne * 28);
-    let mut edge_m = Vec::with_capacity(ne * 36);
+    let mut edge_m = Vec::with_capacity(ne * 52);
     for e in 0..ne {
         edge_t.extend([
             mesh.edge_cells[e][0],
@@ -121,6 +122,16 @@ pub fn tables(grid: &Grid, mesh: &Mesh, omega: f64, axis: [f64; 3], phis: &[f64]
         }
         for j in 0..12 {
             edge_m.push(if j < 10 { f(mesh.geo_w[e][j]) } else { 0 });
+        }
+        for j in 0..8 {
+            edge_m.push(if j < 6 {
+                mesh.cor_edges[e][j]
+            } else {
+                e as u32
+            });
+        }
+        for j in 0..8 {
+            edge_m.push(if j < 6 { f(mesh.cor_w[e][j]) } else { 0 });
         }
     }
     let cor = coriolis(mesh, omega, axis);
