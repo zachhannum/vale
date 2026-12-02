@@ -763,6 +763,12 @@ fn the_gpu_step_runs_a_month_of_a_simulation() {
     let mut worker = on_gpu.threaded();
     worker.run_steps(month);
     assert!(worker.on_gpu());
-    assert!(worker.step_count() >= 2 * month);
+    assert!(
+        worker.step_count() >= 2 * month,
+        "{} steps, {:?}, {:?}",
+        worker.step_count(),
+        worker.phase(),
+        worker.failure()
+    );
     assert_eq!(worker.snapshot().unwrap().step, worker.step_count());
 }
