@@ -499,7 +499,7 @@ On the iPad, the mode cell is the first control cell of the polygon tool. It sho
 
 #### Polygon brush
 
-The Polygon brush paints polygon area with a round brush, for example the channel of a river. It is a tool of a polygon layer, next to the polygon tool. Each point within the brush radius of the smoothed stroke is in the area, and the two ends are round. A tap paints a round dot. The radius is the Size slider, in points on the screen, from 1 to 60. Apple Pencil pressure makes the radius smaller, down to 15 percent of the slider value. A mouse and a finger paint at the full radius.
+The Polygon brush paints polygon area with a round brush, for example the channel of a river. It is a tool of a polygon layer, next to the polygon tool. Each point within the brush radius of the smoothed stroke is in the area, and the two ends are round. A tap paints a round dot. The radius is the Size slider, in points on the screen, from 1 to 60. If Size is on in its pressure settings, Apple Pencil pressure makes the radius smaller, down to 15 percent of the slider value. A mouse and a finger paint at the full radius.
 
 The outline of the area is a ring around the stroke. A round join goes around the outer side of each turn, and the inner side goes through the center of the brush. The area is each part of the sphere that the ring goes around, so a stroke that crosses itself is one area, and a loop keeps its middle as a hole. The outline is simplified so that no vertex moves more than 0.25 points, and each edge gets a vertex at each degree of arc. The result is valid across the 180 degree meridian and around a pole.
 
