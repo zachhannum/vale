@@ -10,7 +10,12 @@ use super::number::Number;
 use super::rules::HEIGHT_LAYER;
 use super::widgets::{self, Controls, PANEL_ROW};
 use super::{TOOLBOX, filter, panels, theme};
+use crate::globe::enclose::LimitChoice;
 use crate::ui::AppState;
+use crate::ui::enclose::{
+    COLOR_STOP, GAP as GAP_ROW, LIMIT, LINES_TO_POLYGONS, LINES_TO_POLYGONS_ABOUT, MAX_GAP_KM,
+    POINTS, STALE,
+};
 use crate::ui::orient::{self, ORIENT_ABOUT, ORIENT_DOWNHILL};
 use crate::ui::polygonize::{
     self, ABOVE, BASE, BELOW, CANCEL, COLOR_STOPS, INPUT, INTERVAL, LEVELS, Levels, NEEDS_RASTER,
@@ -46,6 +51,7 @@ pub const GROUPS: [(&str, &[(&str, Icon)]); 3] = [
         "Lines",
         &[
             (ORIENT_DOWNHILL, Icon::Orient),
+            (LINES_TO_POLYGONS, Icon::LinesToPolygons),
             ("Smooth", Icon::SmoothLine),
             ("Simplify", Icon::Simplify),
         ],
@@ -59,7 +65,7 @@ pub const GROUPS: [(&str, &[(&str, Icon)]); 3] = [
 /// True for an operation that exists. The tile of another operation is
 /// faded and takes no tap.
 pub fn exists(name: &str) -> bool {
-    name == ORIENT_DOWNHILL || name == POLYGONIZE
+    name == ORIENT_DOWNHILL || name == POLYGONIZE || name == LINES_TO_POLYGONS
 }
 
 /// A page of the Toolbox panel.
@@ -77,6 +83,17 @@ pub enum ToolPage {
     PolygonizeLevels,
     /// The collection of the output layers of "Polygonize".
     PolygonizeCollection,
+    Enclose,
+    /// The line layers of "Lines to polygons".
+    EncloseLines,
+    /// The point layers of "Lines to polygons".
+    EnclosePoints,
+    /// The limits of "Lines to polygons".
+    EncloseLimit,
+    /// The color stops of the raster layer of the limit.
+    EncloseStop,
+    /// The collection of the output layer of "Lines to polygons".
+    EncloseCollection,
 }
 
 /// The state of the Toolbox panel.
@@ -103,6 +120,16 @@ pub(super) fn head(page: Option<ToolPage>) -> (&'static str, &'static str, Optio
             collection_choice::COLLECTION,
             Some(POLYGONIZE),
         ),
+        Some(ToolPage::Enclose) => ("pad-enclose", LINES_TO_POLYGONS, Some(TOOLBOX)),
+        Some(ToolPage::EncloseLines) => ("pad-enclose-lines", LINES, Some(LINES_TO_POLYGONS)),
+        Some(ToolPage::EnclosePoints) => ("pad-enclose-points", POINTS, Some(LINES_TO_POLYGONS)),
+        Some(ToolPage::EncloseLimit) => ("pad-enclose-limit", LIMIT, Some(LINES_TO_POLYGONS)),
+        Some(ToolPage::EncloseStop) => ("pad-enclose-stop", COLOR_STOP, Some(LINES_TO_POLYGONS)),
+        Some(ToolPage::EncloseCollection) => (
+            "pad-enclose-collection",
+            collection_choice::COLLECTION,
+            Some(LINES_TO_POLYGONS),
+        ),
     }
 }
 
@@ -114,6 +141,13 @@ pub(super) fn back(state: &mut AppState) {
         Some(
             ToolPage::PolygonizeInput | ToolPage::PolygonizeLevels | ToolPage::PolygonizeCollection,
         ) => Some(ToolPage::Polygonize),
+        Some(
+            ToolPage::EncloseLines
+            | ToolPage::EnclosePoints
+            | ToolPage::EncloseLimit
+            | ToolPage::EncloseStop
+            | ToolPage::EncloseCollection,
+        ) => Some(ToolPage::Enclose),
         _ => None,
     };
 }
@@ -129,6 +163,12 @@ pub(super) fn body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Contr
         Some(ToolPage::PolygonizeInput) => input_body(ui, state, controls),
         Some(ToolPage::PolygonizeLevels) => levels_body(ui, state, controls),
         Some(ToolPage::PolygonizeCollection) => collection_body(ui, state, controls),
+        Some(ToolPage::Enclose) => enclose_body(ui, state, controls),
+        Some(ToolPage::EncloseLines) => enclose_lines_body(ui, state, controls),
+        Some(ToolPage::EnclosePoints) => enclose_points_body(ui, state, controls),
+        Some(ToolPage::EncloseLimit) => enclose_limit_body(ui, state, controls),
+        Some(ToolPage::EncloseStop) => enclose_stop_body(ui, state, controls),
+        Some(ToolPage::EncloseCollection) => enclose_collection_body(ui, state, controls),
     }
 }
 
@@ -159,6 +199,7 @@ fn grid_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         let page = match tiles(ui, controls, &ops) {
             Some(ORIENT_DOWNHILL) => Some(ToolPage::Orient),
             Some(POLYGONIZE) => Some(ToolPage::Polygonize),
+            Some(LINES_TO_POLYGONS) => Some(ToolPage::Enclose),
             _ => None,
         };
         if page.is_some() {
@@ -527,6 +568,206 @@ fn height_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls)
             state.orient.height = Some(id);
             state.toolbox_note = None;
         }
+    }
+}
+
+/// The name of a layer, or "None".
+fn name_of(state: &AppState, id: Option<vale_store::LayerId>) -> String {
+    id.and_then(|id| state.doc.layer(id))
+        .map_or(NONE.to_owned(), |l| l.name.clone())
+}
+
+/// The value of the Limit row.
+fn limit_text(state: &AppState, limit: &LimitChoice) -> String {
+    match limit {
+        LimitChoice::None => NONE.to_owned(),
+        LimitChoice::Polygons(id) => name_of(state, Some(*id)),
+        LimitChoice::Raster { raster, .. } => {
+            let layer = state.doc.project.raster_layer(*raster);
+            layer.map_or(NONE.to_owned(), |l| l.name.clone())
+        }
+    }
+}
+
+/// A value of a raster layer with its unit.
+fn stop_text(state: &AppState, raster: vale_store::RasterId, value: f64) -> String {
+    let unit = state
+        .doc
+        .project
+        .raster(raster)
+        .map_or("", |r| r.unit.as_str());
+    let number = crate::color_key::number_text(value);
+    match unit {
+        "" => number,
+        unit => format!("{number} {unit}"),
+    }
+}
+
+fn enclose_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
+    hero(ui, Icon::LinesToPolygons, LINES_TO_POLYGONS_ABOUT);
+    let lines = state.enclose_lines();
+    let lines_text = match lines.as_slice() {
+        [] => NONE.to_owned(),
+        [id] => name_of(state, Some(*id)),
+        many => format!("{} layers", many.len()),
+    };
+    ui.spacing_mut().item_spacing.y = 0.0;
+    if widgets::open_row(ui, controls, LINES, &lines_text).clicked() {
+        state.pad.toolbox.page = Some(ToolPage::EncloseLines);
+    }
+    let points = name_of(state, state.enclose_points());
+    if widgets::open_row(ui, controls, POINTS, &points).clicked() {
+        state.pad.toolbox.page = Some(ToolPage::EnclosePoints);
+    }
+    let limit = state.enclose_limit();
+    if widgets::open_row(ui, controls, LIMIT, &limit_text(state, &limit)).clicked() {
+        state.pad.toolbox.page = Some(ToolPage::EncloseLimit);
+    }
+    if let LimitChoice::Raster { raster, value } = limit {
+        let text = stop_text(state, raster, value);
+        if widgets::open_row(ui, controls, COLOR_STOP, &text).clicked() {
+            state.pad.toolbox.page = Some(ToolPage::EncloseStop);
+        }
+    }
+    let gap = Number::new(GAP_ROW, state.enclose.gap_km, 0.0..=MAX_GAP_KM)
+        .text(|km| polygonize::distance_text(km * 1000.0))
+        .step(0.1)
+        .slider(ui, controls);
+    if let Some(gap) = gap {
+        state.enclose.gap_km = gap;
+    }
+    widgets::list_heading(ui, OUTPUT);
+    let stale = state.enclose_stale();
+    if stale {
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new(STALE).color(theme::MUTE));
+    }
+    let choice = state.enclose.collection.clone();
+    if collection_choice::row(ui, state, controls, choice.as_ref()) {
+        state.pad.toolbox.page = Some(ToolPage::EncloseCollection);
+    }
+    ui.add_space(12.0);
+    if widgets::button_row(ui, controls, RUN, state.can_enclose()).clicked() {
+        state.run_enclose();
+    }
+    ui.add_space(8.0);
+    let taken = !state.collection_choice_is_valid(choice.as_ref());
+    let note = if lines.is_empty() {
+        Some(orient::NEEDS_LINES)
+    } else if taken {
+        Some(COLLECTION_NAME_TAKEN)
+    } else {
+        state.toolbox_note.as_deref().filter(|_| !stale)
+    };
+    if let Some(note) = note {
+        ui.label(egui::RichText::new(note).color(theme::MUTE));
+    }
+}
+
+fn enclose_lines_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
+    let current = state.enclose_lines();
+    ui.spacing_mut().item_spacing.y = 0.0;
+    ui.add_space(8.0);
+    let layers = state.layers_of(vale_store::GeometryKind::Line);
+    if layers.is_empty() {
+        ui.label(egui::RichText::new(orient::NEEDS_LINES).color(theme::MUTE));
+    }
+    for (id, name) in layers {
+        let on = current.contains(&id);
+        if widgets::option_row(ui, controls, &name, &name, &[], on).clicked() {
+            let mut chosen = current.clone();
+            match on {
+                // The operation keeps one line layer at least.
+                true if chosen.len() > 1 => chosen.retain(|l| *l != id),
+                true => {}
+                false => chosen.push(id),
+            }
+            state.enclose.lines = chosen;
+            state.toolbox_note = None;
+        }
+    }
+}
+
+fn enclose_points_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
+    let current = state.enclose_points();
+    ui.spacing_mut().item_spacing.y = 0.0;
+    ui.add_space(8.0);
+    if widgets::option_row(ui, controls, NONE, NONE, &[], current.is_none()).clicked() {
+        state.enclose.points = None;
+        state.toolbox_note = None;
+    }
+    for (id, name) in state.layers_of(vale_store::GeometryKind::Point) {
+        let on = current == Some(id);
+        if widgets::option_row(ui, controls, &name, &name, &[], on).clicked() {
+            state.enclose.points = Some(id);
+            state.toolbox_note = None;
+        }
+    }
+}
+
+fn enclose_limit_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
+    let current = state.enclose_limit();
+    ui.spacing_mut().item_spacing.y = 0.0;
+    ui.add_space(8.0);
+    let none = current == LimitChoice::None;
+    if widgets::option_row(ui, controls, NONE, NONE, &[], none).clicked() {
+        state.enclose.limit = LimitChoice::None;
+        state.toolbox_note = None;
+    }
+    for (id, name) in state.layers_of(vale_store::GeometryKind::Polygon) {
+        let on = current == LimitChoice::Polygons(id);
+        if widgets::option_row(ui, controls, &name, &name, &[], on).clicked() {
+            state.enclose.limit = LimitChoice::Polygons(id);
+            state.toolbox_note = None;
+        }
+    }
+    for (raster, name) in state.raster_layers() {
+        let on = matches!(current, LimitChoice::Raster { raster: r, .. } if r == raster);
+        if widgets::option_row(ui, controls, &name, &name, &[], on).clicked() && !on {
+            state.enclose.limit = state.raster_limit(raster);
+            state.toolbox_note = None;
+        }
+    }
+}
+
+fn enclose_stop_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
+    let LimitChoice::Raster { raster, value } = state.enclose_limit() else {
+        state.pad.toolbox.page = Some(ToolPage::Enclose);
+        return;
+    };
+    ui.spacing_mut().item_spacing.y = 0.0;
+    ui.add_space(8.0);
+    let mut stops = state.inner_stops(raster);
+    if !stops.iter().any(|s| *s == value) {
+        stops.push(value);
+        stops.sort_by(f64::total_cmp);
+    }
+    for stop in stops {
+        let text = stop_text(state, raster, stop);
+        if widgets::option_row(ui, controls, &text, &text, &[], stop == value).clicked() {
+            state.enclose.limit = LimitChoice::Raster {
+                raster,
+                value: stop,
+            };
+            state.toolbox_note = None;
+        }
+    }
+}
+
+/// The picker of the collection of the output layer of "Lines to
+/// polygons".
+fn enclose_collection_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
+    let default = state.default_layer_collection();
+    let picked = collection_choice::picker(
+        ui,
+        &state.doc.project,
+        default,
+        controls,
+        &mut state.pad.collection_picker,
+        &mut state.enclose.collection,
+    );
+    if picked {
+        state.pad.toolbox.page = Some(ToolPage::Enclose);
     }
 }
 

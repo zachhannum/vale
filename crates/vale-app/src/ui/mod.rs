@@ -47,6 +47,7 @@ pub mod budget;
 pub mod collection_choice;
 pub mod dock;
 pub mod elevation;
+pub mod enclose;
 pub mod export_form;
 pub mod export_thumbs;
 pub mod expr_field;
@@ -707,6 +708,7 @@ pub struct AppState {
     /// The inputs that the user chose for "Orient lines downhill".
     pub orient: orient::OrientInputs,
     pub polygonize: polygonize::PolygonizeState,
+    pub enclose: enclose::EncloseState,
     /// The tiles of the images of a project with no file.
     pub image_tiles: ImageTiles,
     pub export_layer: Option<RasterId>,
@@ -921,6 +923,7 @@ impl AppState {
             toolbox_note: None,
             orient: orient::OrientInputs::default(),
             polygonize: polygonize::PolygonizeState::default(),
+            enclose: enclose::EncloseState::default(),
             image_tiles: ImageTiles::new(),
             export_layer: None,
             share_exports: false,

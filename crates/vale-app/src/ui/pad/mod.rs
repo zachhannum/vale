@@ -4178,6 +4178,19 @@ fn vector_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls,
         }
         ui.add_space(8.0);
     }
+    if state.is_stale_enclose_output(id) {
+        use crate::ui::polygonize::{RUN_AGAIN, STALE_LAYER};
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new(STALE_LAYER).color(theme::MUTE));
+        ui.add_space(8.0);
+        if widgets::button_row(ui, controls, RUN_AGAIN, state.can_enclose()).clicked() {
+            state.run_enclose_again();
+            if let Some(new) = state.enclose_output() {
+                state.pad.layer = Some(LayerRef::Vector(new));
+            }
+        }
+        ui.add_space(8.0);
+    }
     if widgets::open_row(ui, controls, table::FEATURES, &features).clicked() {
         state.open_table(id);
     }

@@ -8,7 +8,9 @@
 //! the limit stay. Without a limit, the largest area of each group of
 //! connected lines is outside.
 
-use vale_store::{Feature, Geometry, Layer, LonLat};
+use vale_store::{
+    Feature, Geometry, GeometryKind, Layer, LayerId, LonLat, Project, Raster, RasterId,
+};
 use vale_terrain::{Heightmap, Trace, polygonize};
 
 use super::line::chains;
@@ -96,6 +98,67 @@ pub fn lines_to_polygons(inputs: &Inputs) -> Vec<Feature> {
             Feature::new(Geometry::Polygons(polygons), attributes)
         })
         .collect()
+}
+
+/// The limit that the user chose.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum LimitChoice {
+    #[default]
+    None,
+    /// A polygon layer.
+    Polygons(LayerId),
+    /// A raster layer, and the value of a color stop in its unit.
+    Raster { raster: RasterId, value: f64 },
+}
+
+/// The inputs of a run on the layers of a project.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Params {
+    pub lines: Vec<LayerId>,
+    pub points: Option<LayerId>,
+    pub limit: LimitChoice,
+    /// The largest gap that a line end closes, in kilometers.
+    pub gap_km: f64,
+}
+
+/// The level of a value of a raster layer, from 0 to 65,535.
+pub fn level_of(raster: &Raster, value: f64) -> f64 {
+    let span = raster.value_max - raster.value_min;
+    ((value - raster.value_min) / span).clamp(0.0, 1.0) * 65535.0
+}
+
+/// The polygon features of a run on the layers of a project. `map` is the
+/// whole heightmap of the raster layer of the limit. `None` if an input is
+/// missing or has the wrong kind.
+pub fn run_project(
+    project: &Project,
+    map: Option<&Heightmap>,
+    params: &Params,
+) -> Option<Vec<Feature>> {
+    let kind =
+        |id: LayerId, kind: GeometryKind| project.layer(id).filter(|l| l.geometry() == Some(kind));
+    let lines = (params.lines.iter())
+        .map(|&id| kind(id, GeometryKind::Line))
+        .collect::<Option<Vec<_>>>()?;
+    let points = match params.points {
+        Some(id) => Some(kind(id, GeometryKind::Point)?),
+        None => None,
+    };
+    let limit = match &params.limit {
+        LimitChoice::None => Limit::None,
+        LimitChoice::Polygons(id) => Limit::Polygons(kind(*id, GeometryKind::Polygon)?),
+        LimitChoice::Raster { raster, value } => Limit::Raster {
+            map: map?,
+            level: level_of(project.raster(*raster)?, *value),
+        },
+    };
+    let gap = params.gap_km.max(0.0) / project.world.radius_km;
+    Some(lines_to_polygons(&Inputs {
+        lines,
+        points,
+        limit,
+        gap,
+    }))
 }
 
 /// The closed rings of the outline of a limit, with the limit on the left,
