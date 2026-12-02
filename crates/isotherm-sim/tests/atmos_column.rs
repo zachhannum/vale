@@ -940,6 +940,10 @@ fn the_cloud_overlap_is_maximum_in_a_group_and_random_between_groups() {
         (clouds::total_cover(&[0.2, 0.0, 0.5, 0.0, 0.5]) - (1.0 - 0.8 * 0.5 * 0.5)).abs() < 1e-15
     );
     assert_eq!(clouds::total_cover(&[0.0; 5]), 0.0);
+    // A group with a smaller fraction in its middle: the cloud under it
+    // overlaps the upper one only in part.
+    let c = 1.0 - 0.44 * (1.0 - 0.45) / (1.0 - 0.29);
+    assert!((clouds::total_cover(&[0.56, 0.29, 0.45]) - c).abs() < 1e-15);
     assert_eq!(clouds::total_cover(&[1.0, 0.2]), 1.0);
 }
 
