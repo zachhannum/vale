@@ -18,7 +18,7 @@ use vale_style::LabelClass;
 use vale_terrain::{Bands, Elevation, Heightmap, Mode, RangeMode};
 
 use crate::atlas_export::{ExportOptions, ExportStep, PdfExport};
-use crate::document::{Document, Target};
+use crate::document::{Document, Target, Tracked};
 use crate::files::{Availability, ExportEvent, Files, PlainFiles, SystemEvents};
 use crate::globe::combine::{PolygonMode, StrokeArea};
 use crate::globe::fit;
@@ -545,8 +545,16 @@ fn save_session(
 
 /// Puts the bands of each raster layer that has only its reduced heightmap
 /// into its record, for a save.
-fn sync_reduced(project: &mut Project, globe: &Globe) {
+/// A record that has the values of its heightmap keeps the revision of the
+/// project.
+fn sync_reduced(project: &mut Tracked, globe: &Globe) {
     for (id, map) in globe.reduced_maps() {
+        if project
+            .raster(id)
+            .is_none_or(|r| session::record_is_current(r, map))
+        {
+            continue;
+        }
         if let Some(raster) = project.raster_mut(id) {
             session::sync_record(raster, map);
         }
@@ -3724,7 +3732,8 @@ impl AppState {
         if removed && shown {
             let project = &mut self.doc.project;
             if project.globe_collections().is_empty() {
-                project.check_collection(project.world_collection(), true);
+                let world = project.world_collection();
+                project.check_collection(world, true);
             }
         }
         self.redraw_collections(removed);
