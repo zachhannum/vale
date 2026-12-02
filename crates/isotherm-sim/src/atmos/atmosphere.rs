@@ -322,6 +322,9 @@ pub struct Atmosphere {
     pub(super) means: CoreMeans,
     /// The seconds since the radiation was refreshed.
     pub(super) since_radiation: f64,
+    pub(super) probe_done: bool,
+    #[allow(clippy::type_complexity)]
+    pub(super) probe_prev: Option<(Vec<f64>, Vec<f64>, Vec<(Vec<f64>, Vec<f64>)>, Vec<f64>, Vec<f64>)>,
     /// The steps of the core in the last model step.
     pub(super) n_prev: usize,
     pub(super) dx_min: f64,
@@ -436,6 +439,8 @@ impl Atmosphere {
             wind: vec![0.0; cells * l * 2],
             means: CoreMeans::new(cells),
             since_radiation: f64::INFINITY,
+            probe_done: false,
+            probe_prev: None,
             n_prev: 0,
             dx_min,
             dt_cap: 1800.0 * (32.0 / core_n as f64) * (a / EARTH_RADIUS),
@@ -685,13 +690,24 @@ impl Atmosphere {
             };
             carried += share;
             self.apply_carry(share);
+            let probe = std::env::var_os("ISO_PROBE").is_some();
+            if probe {
+                self.probe_check("before physics", dt, u_max, j);
+            }
             self.physics(surface, &tau, dt_block, dt_block / dt_model, refresh);
+            if probe {
+                self.probe_check("after physics", dt, u_max, j);
+                self.probe_prev = Some((self.tend_t.clone(), self.tend_q.clone(), self.cols.iter().map(|c| (c.cache.lw_heating.clone(), c.cache.sw_heating.clone())).collect(), self.core.s.t.clone(), self.core.s.q.clone()));
+            }
             self.since_radiation += dt_block;
             self.core.params.tracer_every = k.min(crate::dycore::step::MAX_TRACER_STEPS);
             t_phys += t0.elapsed().as_secs_f64();
             let t1 = Instant::now();
             for _ in 0..j {
                 self.core.step(dt);
+                if probe {
+                    self.probe_check("after core step", dt, u_max, j);
+                }
             }
             t_dyn += t1.elapsed().as_secs_f64();
             steps_left -= j;
@@ -807,6 +823,110 @@ impl Atmosphere {
                 self.core.s.q[k * n + i] -= deficit / dpk;
             }
         }
+    }
+
+    /// Probe: reports the first bad value of the state.
+    fn probe_check(&mut self, tag: &str, dt: f64, u_max: f64, j: usize) {
+        if self.probe_done {
+            return;
+        }
+        let (n, l) = (self.cells, self.l);
+        if tag == "after physics" && self.steps >= 200 {
+            let ne0 = self.core.mesh.edges;
+            let mut bu = (0.0_f64, 0, 0);
+            for k in 0..l {
+                for e in 0..ne0 {
+                    let u = self.core.s.u[k * ne0 + e].abs();
+                    if u > bu.0 {
+                        bu = (u, k, e);
+                    }
+                }
+            }
+            let mut bt = (0.0_f64, 0, 0);
+            for k in 0..l {
+                for i in 0..n {
+                    let v = self.tend_t[k * n + i].abs();
+                    if v > bt.0 {
+                        bt = (v, k, i);
+                    }
+                }
+            }
+            let c = self.core.mesh.edge_cells[bu.2][0] as usize;
+            let (la, lo) = self.core.grid.lat_lon(c);
+            let (la2, lo2) = self.core.grid.lat_lon(bt.2);
+            eprintln!("BLK step {} umax {:.1} lev {} cell {} ({:.1},{:.1}) | tend_t max {:.2e} lev {} cell {} ({:.1},{:.1}) dt {:.0}", self.steps, bu.0, bu.1, c, la.to_degrees(), lo.to_degrees(), bt.0, bt.1, bt.2, la2.to_degrees(), lo2.to_degrees(), dt);
+        }
+        let ne = self.core.mesh.edges;
+        let s = &self.core.s;
+        let mut bad: Option<(String, usize, usize)> = None;
+        for k in 0..l {
+            for i in 0..n {
+                let t = s.t[k * n + i];
+                let q = s.q[k * n + i];
+                if !(t.is_finite() && (100.0..=400.0).contains(&t)) {
+                    bad = Some((format!("T={t}"), i, k));
+                } else if !(q.is_finite() && (-1.0e-4..=0.1).contains(&q)) {
+                    bad = Some((format!("q={q}"), i, k));
+                }
+                if bad.is_some() {
+                    break;
+                }
+            }
+            if bad.is_some() {
+                break;
+            }
+        }
+        if bad.is_none() {
+            for i in 0..n {
+                let p = s.ps[i];
+                if !(p.is_finite() && (30000.0..=120000.0).contains(&p)) {
+                    bad = Some((format!("ps={p}"), i, 0));
+                    break;
+                }
+            }
+        }
+        if bad.is_none() {
+            'o: for k in 0..l {
+                for e in 0..ne {
+                    let u = s.u[k * ne + e];
+                    if !(u.is_finite() && u.abs() <= 250.0) {
+                        bad = Some((format!("u={u} edge {e}"), self.core.mesh.edge_cells[e][0] as usize, k));
+                        break 'o;
+                    }
+                }
+            }
+        }
+        let Some((what, i, k)) = bad else { return };
+        self.probe_done = true;
+        let (lat, lon) = self.core.grid.lat_lon(i);
+        eprintln!("PROBE FIRST BAD step {} {tag}: {what} cell {i} level {k} lat {:.2} lon {:.2} dt {dt} substeps_in_block {j} u_max_before {u_max} n_cells {n}", self.steps, lat.to_degrees(), lon.to_degrees());
+        let col = |v: &[f64], z: usize| (0..l).map(|k| format!("{:.4e}", v[k * n + z])).collect::<Vec<_>>().join(" ");
+        eprintln!("T now  : {}", col(&s.t, i));
+        eprintln!("q now  : {}", col(&s.q, i));
+        eprintln!("ps now {}", s.ps[i]);
+        eprintln!("tend_t : {}", col(&self.tend_t, i));
+        eprintln!("tend_q : {}", col(&self.tend_q, i));
+        let c = &self.cols[i].cache;
+        eprintln!("lw_heating K/s: {:?}", c.lw_heating);
+        eprintln!("sw_heating K/s: {:?}", c.sw_heating);
+        eprintln!("cloud {:?} olr {} lw_down {} lw_up {} conv_base {} conv_top {:?}", c.cloud, c.olr, c.lw_down, c.lw_up, c.conv_base, c.conv_top);
+        if let Some((tt, tq, lws, t, q)) = &self.probe_prev {
+            eprintln!("PREVIOUS BLOCK at this cell:");
+            eprintln!("T prev : {}", col(t, i));
+            eprintln!("q prev : {}", col(q, i));
+            eprintln!("tend_t : {}", col(tt, i));
+            eprintln!("tend_q : {}", col(tq, i));
+            eprintln!("lw_heating K/s: {:?}", lws[i].0);
+            eprintln!("sw_heating K/s: {:?}", lws[i].1);
+        }
+        // the neighbors' wind
+        let edges = &self.core.mesh.cell_edges[i];
+        for e in edges {
+            eprintln!("edge {e} u by level: {}", (0..l).map(|k| format!("{:.1}", s.u[k * ne + *e as usize])).collect::<Vec<_>>().join(" "));
+        }
+        let tmax = (0..n * l).map(|x| s.t[x]).filter(|v| v.is_finite()).fold(f64::MIN, f64::max);
+        let nbad = (0..n * l).filter(|&x| !s.t[x].is_finite()).count();
+        eprintln!("count nonfinite T {nbad} of {}; max finite T {tmax}", n * l);
     }
 
     /// The wind of the cells in the basis of each cell, and the largest
