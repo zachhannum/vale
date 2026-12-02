@@ -3466,7 +3466,7 @@ pub(super) fn brush_slider(
         let unit = state.shown_unit().to_string();
         let defaults = BrushSettings::default();
         let brush = &mut state.globe.brush;
-        let world = &mut state.doc.project.world;
+        let project = &mut state.doc.project;
         // A height in meters as a value of the layer.
         let factor = brush.meters_value(1.0);
         let span = brush.value_range.1 - brush.value_range.0;
@@ -3657,8 +3657,12 @@ pub(super) fn brush_slider(
                 set(number, &mut brush.branching);
             }
             Slider::RainShadow => {
-                let number = fraction(world.rain_shadow.clamp(0.0, 1.0), 0.0..=1.0);
-                set(number, &mut world.rain_shadow);
+                let mut shadow = project.world.rain_shadow;
+                set(fraction(shadow.clamp(0.0, 1.0), 0.0..=1.0), &mut shadow);
+                // A borrow of the project for writing marks it changed.
+                if shadow != project.world.rain_shadow {
+                    project.world.rain_shadow = shadow;
+                }
             }
             Slider::Magma => {
                 let number = fraction(brush.ridge_magma, RIDGE_MAGMA)
