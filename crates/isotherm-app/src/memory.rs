@@ -7,7 +7,7 @@ use isotherm_fields::cells;
 use isotherm_gpu::{Gpu, GpuModel};
 use isotherm_sim::memory::{ledger_bytes, model_bytes, setup_bytes, snapshot_bytes};
 use isotherm_sim::ops::Stencil;
-use isotherm_sim::{Fine, Grid, Model, STEPS_PER_YEAR, Stepper};
+use isotherm_sim::{AirKind, Fine, Grid, Model, STEPS_PER_YEAR, Stepper};
 use isotherm_world::World;
 pub use vale_shell::memory::set_test_available;
 
@@ -121,18 +121,18 @@ fn desktop_free() -> Option<u64> {
 /// seconds.
 pub const YEAR_LIMIT_S: f64 = 60.0;
 
-/// The time of a step at each face size of [`QUALITIES`], relative to 32,
+/// The time of a core step at face sizes 64, 128, and 256, relative to 64,
 /// as a desktop CPU measures it.
-pub const STEP_FACTORS: [f64; 4] = [1.0, 5.1, 30.0, 183.0];
+pub const STEP_FACTORS: [f64; 3] = [1.0, 5.9, 35.9];
 
-/// The time of a model year at face size `n`, in seconds, from the time of
-/// a step at 32 in milliseconds.
-pub fn year_seconds(ms_per_step_32: f64, face_size: usize) -> f64 {
-    let factor = QUALITIES
+/// The time of a core step at face size `n` on the CPU, in milliseconds,
+/// from the time of a step at 64. Infinite below 64 and outside
+/// [`QUALITIES`].
+pub fn core_ms_per_step(ms_per_step_64: f64, face_size: usize) -> f64 {
+    QUALITIES[1..]
         .iter()
         .position(|&n| n == face_size)
-        .map_or(f64::INFINITY, |i| STEP_FACTORS[i]);
-    ms_per_step_32 * factor * f64::from(STEPS_PER_YEAR) / 1000.0
+        .map_or(f64::INFINITY, |i| ms_per_step_64 * STEP_FACTORS[i])
 }
 
 /// The steps of the core in a model day of a settled Earth run for each
@@ -152,30 +152,44 @@ fn settled_ms(ms: f64, core_steps: f64, core_n: usize, step_days: f64) -> f64 {
     ms * settled / core_steps.max(1.0)
 }
 
-/// The core of the CPU measure. A core of 16 costs a fraction of a core of
-/// 32 and has the same code.
+/// The core of the CPU measure of the core. A core of 16 costs a fraction
+/// of a core of 32 and has the same code.
 const CPU_MEASURE_CORE: usize = 16;
 
+/// The face size of the CPU measure of the core, the smallest one with the
+/// core.
+const CORE_MEASURE_FACE: usize = AirKind::CORE_FROM;
+
 /// The time of a settled model year at a core of 32 over the time at a
-/// core of 16, at grid 32 on the CPU: 1,000 to 1,400 s and 210 to 240 s.
+/// core of 16, on the CPU: 1,000 to 1,400 s and 210 to 240 s.
 const CORE_32_OVER_16: f64 = 5.3;
 
 /// The time of a settled step over the time of a step of the air at rest,
 /// for the same steps of the core, on the CPU. The air at rest has no
-/// storms, so its physics costs less. A settled year at grid 32 and a core
-/// of 16 took 210 to 240 s, and the scaled steps of the air at rest gave
-/// 90 s.
+/// storms, so its physics costs less. A settled year at a core of 16 took
+/// 210 to 240 s, and the scaled steps of the air at rest gave 90 s.
 const CPU_SETTLED_OVER_REST: f64 = 2.4;
 
 /// The model steps of the CPU measure after one that warms the caches.
 const CPU_MEASURE_STEPS: u64 = 2;
 
-/// The time of a step at 32 of a settled run on this device, in
-/// milliseconds: the mean of a few steps of the air at rest on a core of
+/// The time of a step of the preview at 32 on this device, in
+/// milliseconds: the mean of a few steps after one that warms the caches.
+/// The preview has no spin-up, so the build is short.
+pub fn measure_preview_ms_per_step(world: &World) -> f64 {
+    let mut model = Model::new(world, QUALITIES[0]);
+    model.run(1);
+    let start = Instant::now();
+    model.run(CPU_MEASURE_STEPS);
+    start.elapsed().as_secs_f64() * 1000.0 / CPU_MEASURE_STEPS as f64
+}
+
+/// The time of a step of a settled run of the core at 64 on this device,
+/// in milliseconds: the mean of a few steps of the air at rest on a core of
 /// 16, scaled by the ratio of the steps of the core, and by the ratio of a
 /// core of 32 to a core of 16. The model has no spin-up.
 pub fn measure_ms_per_step(world: &World) -> f64 {
-    let mut model = Model::unspun(world, 32, CPU_MEASURE_CORE);
+    let mut model = Model::unspun(world, CORE_MEASURE_FACE, CPU_MEASURE_CORE);
     model.run(1);
     let (mut core_steps, start) = (0.0, Instant::now());
     for _ in 0..CPU_MEASURE_STEPS {
@@ -217,18 +231,19 @@ pub fn measure_gpu_ms_per_step(gpu: &Gpu, world: &World, face_size: usize) -> Op
     ))
 }
 
-/// The measured time of a GPU step at 32 and 128, in milliseconds.
+/// The measured time of a GPU step of the core at 64 and 128, in
+/// milliseconds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GpuSpeed {
-    pub ms_32: f64,
+    pub ms_64: f64,
     pub ms_128: f64,
 }
 
 impl GpuSpeed {
-    /// Measures the GPU step at 32 and 128.
+    /// Measures the GPU step at 64 and 128.
     pub fn measure(gpu: &Gpu, world: &World) -> Option<GpuSpeed> {
         Some(GpuSpeed {
-            ms_32: measure_gpu_ms_per_step(gpu, world, 32)?,
+            ms_64: measure_gpu_ms_per_step(gpu, world, 64)?,
             ms_128: measure_gpu_ms_per_step(gpu, world, 128)?,
         })
     }
@@ -237,9 +252,9 @@ impl GpuSpeed {
     /// dispatches and a time for each cell, through the two measured
     /// points.
     pub fn ms(&self, face_size: usize) -> f64 {
-        let (c32, c128) = (cells(32) as f64, cells(128) as f64);
-        let per_cell = ((self.ms_128 - self.ms_32) / (c128 - c32)).max(0.0);
-        let fixed = self.ms_32 - per_cell * c32;
+        let (c64, c128) = (cells(64) as f64, cells(128) as f64);
+        let per_cell = ((self.ms_128 - self.ms_64) / (c128 - c64)).max(0.0);
+        let fixed = self.ms_64 - per_cell * c64;
         fixed + per_cell * cells(face_size) as f64
     }
 }
@@ -251,41 +266,47 @@ pub enum Engine {
     Gpu,
 }
 
-/// The measured speed of the CPU step and, once measured, the GPU step.
+/// The measured speed of the CPU steps and, once measured, the GPU step.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Speed {
-    /// The time of a CPU step at 32, in milliseconds.
+    /// The time of a step of the preview at 32, in milliseconds.
     pub cpu_ms_32: f64,
+    /// The time of a step of the core at 64 on the CPU, in milliseconds.
+    pub cpu_ms_64: f64,
     pub gpu: Option<GpuSpeed>,
 }
 
 impl Speed {
-    /// The speed of a device with the CPU step only.
-    pub fn cpu(ms_32: f64) -> Speed {
+    /// The speed of a device with the CPU steps only.
+    pub fn cpu(ms_32: f64, ms_64: f64) -> Speed {
         Speed {
             cpu_ms_32: ms_32,
+            cpu_ms_64: ms_64,
             gpu: None,
         }
     }
 
     /// The time of a step of `engine` at face size `n`, in milliseconds.
-    /// Infinite for a GPU with no measure, or a size outside [`QUALITIES`]
-    /// on the CPU.
+    /// The preview runs on the CPU on both engines. Infinite for a GPU with
+    /// no measure, or a size outside [`QUALITIES`] on the CPU.
     pub fn ms_per_step(&self, engine: Engine, face_size: usize) -> f64 {
+        if AirKind::for_face_size(face_size) == AirKind::Preview {
+            return self.cpu_ms_32;
+        }
         match (engine, self.gpu) {
-            (Engine::Cpu, _) => {
-                year_seconds(self.cpu_ms_32, face_size) * 1000.0 / f64::from(STEPS_PER_YEAR)
-            }
+            (Engine::Cpu, _) => core_ms_per_step(self.cpu_ms_64, face_size),
             (Engine::Gpu, Some(gpu)) => gpu.ms(face_size),
             (Engine::Gpu, None) => f64::INFINITY,
         }
     }
 
     /// The engine of a run at face size `n`: the faster engine whose run
-    /// fits in `available`. The GPU only once it has a measure.
+    /// fits in `available`. The CPU for the preview, and the GPU only once
+    /// it has a measure.
     pub fn engine_for(&self, face_size: usize, available: Option<u64>) -> Engine {
         let gpu = self.ms_per_step(Engine::Gpu, face_size);
-        if self.gpu.is_some()
+        if AirKind::for_face_size(face_size) == AirKind::Core
+            && self.gpu.is_some()
             && fits(Engine::Gpu, face_size, available)
             && (gpu < self.ms_per_step(Engine::Cpu, face_size)
                 || !fits(Engine::Cpu, face_size, available))
@@ -425,7 +446,7 @@ mod tests {
         let memory = Some(desktop_share(16 << 30));
         assert_eq!(offered(memory), QUALITIES.to_vec());
         assert_eq!(
-            qualities(memory, Some(&Speed::cpu(0.3))),
+            qualities(memory, Some(&Speed::cpu(0.3, 1.5))),
             QUALITIES.to_vec()
         );
         // 2 GB free: 1.5 GB, so 128 and not 256.
@@ -481,37 +502,37 @@ mod tests {
         // 4 ms per step: a year takes 1.4 s at 32, 7.3 s at 64, 43 s at 128,
         // and 264 s at 256.
         let all = Some(u64::MAX);
-        let cpu = |ms| Some(Speed::cpu(ms));
+        let cpu = |ms| Some(Speed::cpu(ms, ms * 5.0));
         assert_eq!(qualities(all, cpu(4.0).as_ref()), vec![32, 64, 128]);
         assert_eq!(qualities(all, cpu(0.3).as_ref()), QUALITIES.to_vec());
         assert_eq!(qualities(all, cpu(1000.0).as_ref()), vec![32]);
         assert_eq!(qualities(all, None), vec![32]);
         // The memory still limits the grids of a fast device.
         assert_eq!(qualities(Some(0), cpu(0.1).as_ref()), vec![32]);
-        assert!((year_seconds(4.0, 32) - 1.44).abs() < 1e-9);
-        assert!((year_seconds(4.0, 128) - 43.2).abs() < 1e-9);
+        assert!((core_ms_per_step(20.0, 128) - 118.0).abs() < 1e-9);
+        assert!(core_ms_per_step(20.0, 32).is_infinite());
         assert_eq!(default_quality(&qualities(None, None)), 32);
     }
 
     /// A GPU of llvmpipe: 12 ms at 32 and 51 ms at 128, so 175.8 ms at 256.
     const LLVMPIPE: GpuSpeed = GpuSpeed {
-        ms_32: 12.0,
+        ms_64: 12.0,
         ms_128: 51.0,
     };
 
     #[test]
     fn the_gpu_time_is_a_fixed_time_and_a_time_for_each_cell() {
-        assert!((LLVMPIPE.ms(32) - 12.0).abs() < 1e-9);
+        assert!((LLVMPIPE.ms(64) - 12.0).abs() < 1e-9);
         assert!((LLVMPIPE.ms(128) - 51.0).abs() < 1e-9);
         assert!(
             (LLVMPIPE.ms(256) - 175.8).abs() < 1e-9,
             "{}",
             LLVMPIPE.ms(256)
         );
-        assert!(LLVMPIPE.ms(64) > 12.0 && LLVMPIPE.ms(64) < 51.0);
+        assert!(LLVMPIPE.ms(96) > 12.0 && LLVMPIPE.ms(96) < 51.0);
         // A faster large grid does not give a negative time for each cell.
         let flat = GpuSpeed {
-            ms_32: 10.0,
+            ms_64: 10.0,
             ms_128: 9.0,
         };
         assert_eq!(flat.ms(256), 10.0);
@@ -523,6 +544,7 @@ mod tests {
         // A CPU of 4 ms at 32: 4, 20.4, 120, and 732 ms a step.
         let speed = Speed {
             cpu_ms_32: 4.0,
+            cpu_ms_64: 20.0,
             gpu: Some(LLVMPIPE),
         };
         assert_eq!(speed.engine_for(32, all), Engine::Cpu);
@@ -540,12 +562,13 @@ mod tests {
         // A slow GPU is never used, and no GPU is never used.
         let slow = Speed {
             cpu_ms_32: 4.0,
+            cpu_ms_64: 20.0,
             gpu: Some(GpuSpeed {
-                ms_32: 100.0,
+                ms_64: 100.0,
                 ms_128: 4000.0,
             }),
         };
-        let none = Speed::cpu(4.0);
+        let none = Speed::cpu(4.0, 20.0);
         for n in QUALITIES {
             assert_eq!(slow.engine_for(n, all), Engine::Cpu);
             assert_eq!(none.engine_for(n, all), Engine::Cpu);
@@ -553,8 +576,9 @@ mod tests {
         // A faster GPU whose run does not fit is not used.
         let fast = Speed {
             cpu_ms_32: 4.0,
+            cpu_ms_64: 20.0,
             gpu: Some(GpuSpeed {
-                ms_32: 1.0,
+                ms_64: 1.0,
                 ms_128: 2.0,
             }),
         };
@@ -570,7 +594,7 @@ mod tests {
     #[test]
     fn a_fast_gpu_offers_256_where_the_cpu_alone_does_not() {
         let all = Some(u64::MAX);
-        let cpu = Speed::cpu(4.0);
+        let cpu = Speed::cpu(4.0, 20.0);
         assert_eq!(qualities(all, Some(&cpu)), vec![32, 64, 128]);
         // 175.8 ms a step: a year takes 63 s. 157 ms a step: 57 s.
         let llvmpipe = Speed {
@@ -580,7 +604,7 @@ mod tests {
         assert_eq!(qualities(all, Some(&llvmpipe)), vec![32, 64, 128]);
         let fast = Speed {
             gpu: Some(GpuSpeed {
-                ms_32: 10.0,
+                ms_64: 10.0,
                 ms_128: 45.0,
             }),
             ..cpu
@@ -590,7 +614,7 @@ mod tests {
         // The GPU does not take away a grid that the CPU runs.
         let slow = Speed {
             gpu: Some(GpuSpeed {
-                ms_32: 100.0,
+                ms_64: 100.0,
                 ms_128: 4000.0,
             }),
             ..cpu

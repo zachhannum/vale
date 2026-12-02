@@ -304,7 +304,7 @@ pub struct IsothermApp {
     /// The measure of the GPU on its thread, until it ends.
     gpu_measure: Option<std::sync::mpsc::Receiver<Option<(isotherm_gpu::Gpu, memory::GpuSpeed)>>>,
     /// The measure of the CPU step, while it runs on its thread.
-    cpu_measure: Option<std::sync::mpsc::Receiver<f64>>,
+    cpu_measure: Option<std::sync::mpsc::Receiver<(f64, f64)>>,
     /// The face size of the next run.
     pub quality: usize,
     /// A new run steps on a worker thread.
@@ -449,7 +449,10 @@ impl IsothermApp {
             .name("isotherm-cpu-measure".to_owned())
             .spawn(move || {
                 let world = isotherm_world::World::flat("Measure", planet, 8);
-                let _ = send.send(memory::measure_ms_per_step(&world));
+                let _ = send.send((
+                    memory::measure_preview_ms_per_step(&world),
+                    memory::measure_ms_per_step(&world),
+                ));
             });
         if spawned.is_ok() {
             self.cpu_measure = Some(receive);
@@ -473,14 +476,14 @@ impl IsothermApp {
             let gpu = self.speed.and_then(|speed| speed.gpu);
             self.speed = Some(memory::Speed {
                 gpu,
-                ..memory::Speed::cpu(ms)
+                ..memory::Speed::cpu(ms.0, ms.1)
             });
             self.qualities = memory::qualities(self.memory_budget(), self.speed.as_ref());
         }
         true
     }
 
-    /// Starts the measure of the GPU step at 32 and 128 on a thread of its
+    /// Starts the measure of the GPU step at 64 and 128 on a thread of its
     /// own. Each frame takes its result.
     pub fn measure_gpu(&mut self) {
         let (send, receive) = std::sync::mpsc::channel();
@@ -521,6 +524,7 @@ impl IsothermApp {
             None => {
                 self.speed = Some(memory::Speed {
                     cpu_ms_32: f64::INFINITY,
+                    cpu_ms_64: f64::INFINITY,
                     gpu: Some(gpu_speed),
                 });
             }

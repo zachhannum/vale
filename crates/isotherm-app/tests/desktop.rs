@@ -96,7 +96,7 @@ fn the_parts_of_the_desktop_sit_at_their_places() {
     assert!(canvas.contains_rect(legend));
     assert!(legend.top() - canvas.top() < 20.0);
     assert!(canvas.right() - legend.right() < 20.0);
-    assert_eq!(h.state().legend_name(true), "Temperature · July");
+    assert_eq!(h.state().legend_name(true), "Temperature · July · Preview");
     let month = card(&h, MONTH_BAR);
     assert!(canvas.contains_rect(month));
     assert!((month.center().x - canvas.center().x).abs() < 1.0);

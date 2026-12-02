@@ -184,7 +184,7 @@ fn a_closed_header_shows_a_summary() {
     let app = h.state();
     // The Legend is open, and the other panels are closed.
     assert!(!app.dock.folded(Panel::Legend));
-    assert_eq!(app.summary(Panel::Legend), "Temperature · July");
+    assert_eq!(app.summary(Panel::Legend), "Temperature · July · Preview");
     assert_eq!(app.summary(Panel::Layers), "Temperature");
     let point = app.summary(Panel::Point);
     assert!(point.ends_with(" °C"), "{point}");
@@ -341,7 +341,7 @@ fn the_globe_and_the_month_bar_stay_at_the_middle_when_the_dock_opens_and_closes
 fn the_legend_shows_the_layer_the_month_and_the_ramp_with_its_unit() {
     let h = harness(sample(Some(zonal_means())));
     let texts = painted(&h);
-    assert!(texts.iter().any(|t| t == "Temperature · July"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Temperature · July · Preview"), "{texts:?}");
     assert!(texts.iter().any(|t| t == "°C"), "{texts:?}");
     assert!(card(&h, STRIPES).is_none());
 }
@@ -351,7 +351,7 @@ fn during_a_run_the_legend_has_the_year() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(run_app(dir.path()));
     let name = h.state().legend_name(true);
-    assert_eq!(name, "Temperature · July · year 1");
+    assert_eq!(name, "Temperature · July · year 1 · Preview");
     assert!(painted(&h).contains(&name));
 }
 
@@ -792,4 +792,30 @@ fn a_tap_on_the_warning_sign_opens_the_reason_of_a_failed_run() {
         tap(&mut h, egui::pos2(size.0 / 2.0, size.1 * 0.7));
         assert!(card(&h, FAILURE_CARD).is_none(), "{size:?}");
     }
+}
+
+/// Twelve months of a flat temperature at face size `face_size`.
+fn flat_means(face_size: usize) -> Means {
+    let values = vec![15.0; isotherm_fields::cells(face_size)];
+    let mut means = Means::new(face_size, &[Output::Temperature]);
+    for month in 0..12 {
+        means.add(month, &[&values]);
+    }
+    means.close();
+    means
+}
+
+#[test]
+fn the_legend_names_a_result_of_the_preview_and_not_one_of_the_core() {
+    let preview = harness(sample(Some(flat_means(32))));
+    assert!(preview.state().preview_result());
+    let name = preview.state().legend_name(true);
+    assert_eq!(name, "Temperature · July · Preview");
+    assert!(painted(&preview).contains(&name));
+    let core = harness(sample(Some(flat_means(64))));
+    assert!(!core.state().preview_result());
+    assert_eq!(core.state().legend_name(true), "Temperature · July");
+    assert!(!painted(&core).iter().any(|t| t.contains("Preview")));
+    let none = harness(sample(None));
+    assert!(!none.state().preview_result());
 }

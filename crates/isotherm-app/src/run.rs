@@ -119,6 +119,11 @@ impl Maps {
         self.fields.get(i)
     }
 
+    /// The face size of the maps.
+    pub fn face_size(&self) -> Option<usize> {
+        self.fields.first().map(|f| f.face_size)
+    }
+
     /// A copy of the maps of `outputs` that the run makes.
     pub fn only(&self, outputs: &[Output]) -> Maps {
         let (outputs, fields) = (outputs.iter())

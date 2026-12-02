@@ -23,6 +23,10 @@ fn the_measure_ends_soon_and_gives_a_finite_year_for_each_grid() {
         assert!(year.is_finite() && year > 0.0, "grid {n}: {year}");
         eprintln!("grid {n}: {year:.1} s a year");
     }
+    // The preview at 32 costs less than the core at 64.
+    assert!(speed.year_seconds(32, None) < speed.year_seconds(64, None));
+    let offered = memory::qualities(None, Some(&speed));
+    assert_eq!(offered.first(), Some(&32));
     eprintln!("the measure took {:.2?}", start.elapsed());
 }
 
@@ -42,7 +46,7 @@ fn the_gpu_measure_gives_a_finite_year_for_each_grid() {
     eprintln!("the GPU measure took {:.2?}", start.elapsed());
     let speed = memory::Speed {
         gpu: Some(gpu_speed),
-        ..memory::Speed::cpu(f64::INFINITY)
+        ..memory::Speed::cpu(1.0, f64::INFINITY)
     };
     for n in memory::QUALITIES {
         let year = speed.year_seconds(n, Some(1 << 40));
