@@ -265,11 +265,20 @@ fn run() -> anyhow::Result<u8> {
 
 fn main() -> ExitCode {
     vale_app::trace::install();
-    match run() {
+    // A trace of the whole run goes to the folder that VALE_TRACE_DIR names.
+    if let Some(dir) = std::env::var_os("VALE_TRACE_DIR") {
+        match vale_app::trace::start(std::path::Path::new(&dir)) {
+            Ok(path) => eprintln!("trace: {}", path.display()),
+            Err(e) => eprintln!("trace: {e}"),
+        }
+    }
+    let code = match run() {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
             eprintln!("error: {e:#}");
             ExitCode::from(1)
         }
-    }
+    };
+    vale_app::trace::stop();
+    code
 }

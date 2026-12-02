@@ -207,6 +207,14 @@ All builds have the same bundle ID, so a new build installs over the old one and
 
 The app writes a log to `vale-log.txt` in its Documents folder. The Files app shows the file under "On My iPad > Vale" or "On My iPhone > Vale". The log holds the warnings and the errors, the panics, the normal exit, the memory use, and the changes between the foreground and the background. If the app closes with no crash notice, send this file.
 
+To record a performance trace on the iPad, turn on "Debug" at the bottom of the toolbox, and tap "Start trace". Do the slow action, and then tap "Stop trace". The app writes the trace to `vale-trace-<time>.json` in the same folder as the log. The trace holds the time of each frame, of the brush work, of the saves and the undo steps, and of the GPU work. On the desktop, set `VALE_TRACE_DIR` to a folder to record a trace of the whole run. This command prints a summary of a trace:
+
+```sh
+scripts/trace-summary.py vale-trace-1764000000.json
+```
+
+You can also open the file in Perfetto, at ui.perfetto.dev.
+
 The job `testflight` in `.github/workflows/ios.yml` does the work, with `scripts/testflight/testflight.py`.
 
 ## What the prototype leaves out
