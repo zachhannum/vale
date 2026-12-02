@@ -327,6 +327,23 @@ fn saturation(t_in: f32) -> vec2<f32> {
     return vec2(q, q * 17.67 * 243.5 / ((t - 29.65) * (t - 29.65)));
 }
 
+// The saturation of `Setup`, which the energy balance of the surface uses:
+// `q_s = ε e_s / (p − (1 − ε) e_s)`, and its slope.
+fn saturation_setup(t_in: f32) -> vec2<f32> {
+    let t = max(t_in, 100.0);
+    let es = 611.2 * exp(17.67 * (t - 273.15) / (t - 29.65));
+    let room = C.ps - 0.378 * es;
+    if es >= C.ps || room <= 0.0 {
+        return vec2(1.0, 0.0);
+    }
+    let q = 0.622 * es / room;
+    if q >= 1.0 {
+        return vec2(1.0, 0.0);
+    }
+    let dln = 17.67 * 243.5 / ((t - 29.65) * (t - 29.65));
+    return vec2(q, q * dln * C.ps / room);
+}
+
 fn snow_share(t: f32) -> f32 {
     return 0.5 * erfc_((t - C.rain_snow) / (SQRT_2 * C.temperature_sd));
 }
@@ -353,7 +370,7 @@ fn tau_of(q: f32) -> f32 {
 // The outgoing infrared at `ts` and its derivative under the cloud cover
 // `cloud`.
 fn olr(ts: f32, cloud: f32) -> vec2<f32> {
-    let s = saturation(ts);
+    let s = saturation_setup(ts);
     let q = C.rh * s.x;
     let k = C.pressure_factor * C.k_h2o;
     let clouds = C.cloud_tau * (cloud - C.mean_cloud);
@@ -367,8 +384,8 @@ fn olr(ts: f32, cloud: f32) -> vec2<f32> {
 // The flux from the ground at `tg` to the air at `ta`, and its derivatives
 // by `tg` and by `ta`.
 fn ground_flux(tg: f32, ta: f32, wetness: f32) -> vec3<f32> {
-    let sa = saturation(ta);
-    let sg = saturation(tg);
+    let sa = saturation_setup(ta);
+    let sg = saturation_setup(tg);
     let q = C.rh * sa.x;
     let emissivity = 1.0 - exp(-1.66 * tau_of(q));
     let k = C.ground_exchange;
@@ -382,7 +399,7 @@ fn ground_flux(tg: f32, ta: f32, wetness: f32) -> vec3<f32> {
 // The infrared of the surface at `tg` that goes through the air at `ta` to
 // space, beyond that of a surface at `ta`, and its derivatives.
 fn window(tg: f32, ta: f32) -> vec3<f32> {
-    let q = C.rh * saturation(ta).x;
+    let q = C.rh * saturation_setup(ta).x;
     let through = exp(-1.66 * tau_of(q));
     return vec3(
         through * SIGMA * (tg * tg * tg * tg - ta * ta * ta * ta),

@@ -6,7 +6,8 @@
 
 use std::sync::OnceLock;
 
-use isotherm_gpu::{Gpu, GpuModel};
+use isotherm_gpu::{Gpu, GpuCoreModel, GpuModel};
+use isotherm_sim::model::AirKind;
 use isotherm_sim::{RunEnd, STEPS_PER_MONTH, STEPS_PER_YEAR, Stepper};
 
 fn gpu() -> &'static Gpu {
@@ -98,8 +99,8 @@ fn month_steps() -> u64 {
 #[ignore = "gpu"]
 fn the_memory_of_a_gpu_run_matches_its_estimate() {
     for n in [16, 32] {
-        let model = GpuModel::new(gpu(), &earth(), n).unwrap();
-        let (heap, estimate) = (model.heap_bytes(), GpuModel::host_bytes(n));
+        let model = GpuModel::with_core(gpu(), &earth(), n, None).unwrap();
+        let (heap, estimate) = (model.heap_bytes(), GpuCoreModel::host_bytes(n));
         eprintln!("n={n}: {heap} bytes on the heap, {estimate} estimated");
         assert!(heap <= estimate && heap * 100 >= estimate * 90, "n={n}");
     }
@@ -142,4 +143,28 @@ fn manual_step_times() {
             model.gpu_bytes() >> 20
         );
     }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_face_size_chooses_the_air_and_a_saved_preview_restores_as_a_preview() {
+    let world = earth();
+    for (n, kind) in [
+        (16, AirKind::Preview),
+        (32, AirKind::Preview),
+        (64, AirKind::Core),
+    ] {
+        let model = GpuModel::new(gpu(), &world, n).unwrap();
+        assert_eq!(model.air_kind(), kind, "n={n}");
+        assert_eq!(AirKind::for_face_size(n), kind);
+    }
+    let core = GpuModel::with_core(gpu(), &world, 16, None).unwrap();
+    assert_eq!(core.air_kind(), AirKind::Core);
+    let mut preview = GpuModel::new(gpu(), &world, 16).unwrap();
+    preview.run(3);
+    let saved = preview.snapshot();
+    let restored = GpuModel::restore(gpu(), &world, saved.clone()).unwrap();
+    assert_eq!(restored.air_kind(), AirKind::Preview);
+    assert_eq!(restored.step_count(), 3);
+    assert!(GpuModel::restore_with_core(gpu(), &world, saved, Some(16)).is_err());
 }

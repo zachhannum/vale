@@ -178,6 +178,15 @@ impl GpuModel {
         }
     }
 
+    /// The energy and the water of the air of a core run. A preview has no
+    /// such totals.
+    pub fn air_totals(&mut self) -> Result<(f64, f64, f64), String> {
+        match self {
+            GpuModel::Core(m) => m.air_totals(),
+            GpuModel::Preview(_) => Err("The run has the preview, not the core.".to_owned()),
+        }
+    }
+
     pub fn step(&mut self) {
         both!(self, m => m.step())
     }

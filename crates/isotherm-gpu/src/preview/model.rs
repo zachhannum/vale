@@ -24,8 +24,8 @@ use isotherm_sim::{
 };
 use isotherm_world::World;
 
-use crate::device::{Gpu, f32s};
 use super::solve::{GpuSolver, SolveStats, stats_of};
+use crate::device::{Gpu, f32s};
 
 /// The WGSL source of the step, other than the solve.
 pub const MODEL_WGSL: &str = include_str!("../shaders/preview_model.wgsl");
@@ -502,7 +502,10 @@ impl GpuPreviewModel {
         let grid = Grid::new(n);
         let mut saved = saved;
         let psi = saved.streamfunction.clone();
-        let air_state = std::mem::take(&mut saved.air);
+        let mut air_state = std::mem::take(&mut saved.air);
+        if air_state.last() == Some(&isotherm_sim::preview::PREVIEW_TAG) {
+            air_state.pop();
+        }
         let water = std::mem::take(&mut saved.water);
         let (state, ledger) = saved.into_parts(grid.len())?;
         let setup = Setup::new(world, &grid, Params::earth());

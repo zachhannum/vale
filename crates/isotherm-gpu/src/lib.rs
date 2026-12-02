@@ -15,8 +15,8 @@ pub use coupling::GpuCoupling;
 pub use device::Gpu;
 pub use engine::GpuModel;
 pub use model::GpuCoreModel;
-pub use preview::GpuPreviewModel;
 pub use ops::{ADVECTION_WGSL, DIVERGENCE_WGSL, GRADIENT_WGSL, GpuGrid, GpuOps, LAPLACIAN_WGSL};
+pub use preview::GpuPreviewModel;
 pub use surface::GpuSurface;
 
 /// The daily mean insolation of each cell, as in
