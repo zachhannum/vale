@@ -17,7 +17,7 @@ use vale_terrain::{
     ErodeStep, FACES, Heightmap, HotspotLine, LinePlan, MarginPlan, MarginStroke, Mode,
     PlateauStroke, Pyramid, Rain, RangeLine, Ridge, RidgeLine, SEA_LEVEL, ScarpStroke,
     SeamountStroke, Stamp, TexelRect, Trench, TrenchLine, TrenchSide, Window, WindowHeights,
-    hotspot_window, margin_window, max_level, reduced_cap, reduced_face_size, trench_window,
+    hotspot_windows, margin_window, max_level, reduced_cap, reduced_face_size, trench_window,
 };
 
 pub mod basin;
@@ -4743,26 +4743,33 @@ impl Globe {
         }
         if !erosion.asked {
             let n = self.map.face_size();
+            // The heightmap holds the ground from before the stroke.
+            let map = &self.map;
             let work = match &ridge.line {
-                BrushLine::Hotspot(line) if line.is_finished() => Some((
-                    hotspot_window(line, n),
-                    Lift::Hotspot(Arc::new(line.clone())),
-                    line.spec().limits,
-                )),
+                _ if erosion.amount <= 0.0 => None,
+                BrushLine::Hotspot(line) if line.is_finished() => {
+                    let windows = hotspot_windows(line, n);
+                    let parts = (windows.parts.iter())
+                        .map(|&part| WindowHeights::new(map, part))
+                        .collect();
+                    Some((
+                        Ground::Islands(windows, parts),
+                        Lift::Hotspot(Arc::new(line.clone())),
+                        line.spec().limits,
+                    ))
+                }
                 BrushLine::Trench(line) if line.spec().arc && !line.is_empty() => Some((
-                    trench_window(line, n),
+                    Ground::Alone(WindowHeights::new(map, trench_window(line, n))),
                     Lift::Trench(Arc::new(line.clone())),
                     line.spec().limits,
                 )),
                 _ => None,
             };
-            let Some((window, lift, limits)) = work.filter(|_| erosion.amount > 0.0) else {
+            let Some((ground, lift, limits)) = work else {
                 erosion.done = true;
                 return;
             };
-            // The heightmap holds the ground from before the stroke.
-            let heights = WindowHeights::new(&self.map, window);
-            self.eroder.begin(Ground::Alone(heights));
+            self.eroder.begin(ground);
             self.eroder.set_rain(self.world_rain);
             self.eroder
                 .set_branching(self.world_seed, erosion.branching);
