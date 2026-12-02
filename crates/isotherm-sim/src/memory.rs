@@ -5,11 +5,11 @@ use std::sync::Arc;
 
 use isotherm_fields::{Field, KEEP_YEARS, Output, cells};
 
+use crate::AirKind;
 use crate::air::Air;
 use crate::atmos::Atmosphere;
 use crate::grid::Grid;
 use crate::solver::Solver;
-use crate::AirKind;
 use crate::{circulation, model, ocean};
 
 /// The bytes of the fields of one finished year with all outputs at face
@@ -17,6 +17,12 @@ use crate::{circulation, model, ocean};
 fn year_bytes(n: usize) -> u64 {
     let k = Output::ALL.len();
     (k * cells(n) * 13 * 4 + k * size_of::<Field>() + 16 + size_of::<Vec<Field>>()) as u64
+}
+
+/// The bytes of the finished years that a run keeps in its means, which a
+/// new model does not hold yet.
+pub fn history_bytes(n: usize) -> u64 {
+    KEEP_YEARS as u64 * year_bytes(n)
 }
 
 /// The bytes of [`isotherm_fields::Means`] with all outputs at face size

@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use isotherm_fields::cells;
 use isotherm_gpu::{Gpu, GpuModel};
-use isotherm_sim::memory::{ledger_bytes, model_bytes, setup_bytes, snapshot_bytes};
+use isotherm_sim::memory::{ledger_bytes, run_model_bytes, run_snapshot_bytes, setup_bytes};
 use isotherm_sim::ops::Stencil;
 use isotherm_sim::{AirKind, Fine, Grid, Model, STEPS_PER_YEAR, Stepper};
 use isotherm_world::World;
@@ -345,7 +345,7 @@ pub fn budget(available: Option<u64>, terrain_face_size: usize) -> Option<u64> {
 /// copy of the state during a save, and the tables of the fine values of
 /// its grid.
 pub fn run_bytes(face_size: usize) -> u64 {
-    model_bytes(face_size) + snapshot_bytes(face_size) + Fine::grid_bytes(face_size)
+    run_model_bytes(face_size) + run_snapshot_bytes(face_size) + Fine::grid_bytes(face_size)
 }
 
 /// The memory that a run of face size `n` on the GPU needs at its peak: the
@@ -364,7 +364,7 @@ pub fn gpu_run_bytes(face_size: usize) -> u64 {
     let start = n * (Grid::bytes_per_cell() * 4 / 3 + Stencil::BYTES_PER_CELL + 12 * 8 + 288)
         + Stencil::mixed_bytes(face_size)
         + setup_bytes(face_size);
-    kept + snapshot_bytes(face_size).max(start)
+    kept + run_snapshot_bytes(face_size).max(start)
 }
 
 /// True if a run of `engine` at face size `n` fits in `available` with
@@ -419,7 +419,7 @@ mod tests {
     #[test]
     fn a_run_holds_the_model_and_a_snapshot() {
         for n in QUALITIES {
-            assert!(run_bytes(n) >= model_bytes(n) + snapshot_bytes(n));
+            assert!(run_bytes(n) >= run_model_bytes(n) + run_snapshot_bytes(n));
         }
     }
 
@@ -471,10 +471,49 @@ mod tests {
     fn the_memory_of_a_run_is_the_table_of_the_design() {
         // The table "Memory of a run" in `docs/isotherm/DESIGN.md`, in MB of
         // 2^20 bytes.
-        let table = [(32, 43.3), (64, 172.8), (128, 642.4), (256, 2520.2)];
+        let table = [(32, 50.57), (64, 190.82), (128, 638.23), (256, 2427.85)];
         for (n, mb) in table {
             let got = run_bytes(n) as f64 / f64::from(1 << 20);
             assert!((got - mb).abs() < 0.05, "{n}: {got:.2} MB");
+        }
+    }
+
+    #[test]
+    fn the_memory_of_a_run_grows_with_the_grid() {
+        for pair in QUALITIES.windows(2) {
+            assert!(run_bytes(pair[0]) < run_bytes(pair[1]));
+            assert!(gpu_run_bytes(pair[0]) < gpu_run_bytes(pair[1]));
+        }
+        // The core grid is capped, so from 64 the memory grows with the
+        // cells of the model grid, a little less than four times for each
+        // step of the face size.
+        for pair in QUALITIES[1..].windows(2) {
+            let ratio = run_bytes(pair[1]) as f64 / run_bytes(pair[0]) as f64;
+            assert!((2.5..4.1).contains(&ratio), "{pair:?}: {ratio:.2}");
+        }
+        // The preview of 32 has its own memory, not the core's.
+        assert_eq!(
+            run_model_bytes(32),
+            isotherm_sim::memory::preview_model_bytes(32)
+        );
+        assert_eq!(run_model_bytes(64), isotherm_sim::memory::model_bytes(64));
+    }
+
+    #[test]
+    fn the_estimate_is_close_to_the_bytes_of_a_built_model() {
+        use isotherm_sim::memory::history_bytes;
+        let world = World::flat("Flat", isotherm_world::Planet::earth(), 16);
+        for n in [32, 64] {
+            let mut model = Model::new(&world, n);
+            model.run(1);
+            let kind = AirKind::for_face_size(n);
+            assert_eq!(model.air_kind(), kind);
+            let built = (model.heap_bytes() + history_bytes(n)) as f64;
+            let ratio = built / run_model_bytes(n) as f64;
+            assert!((0.9..=1.1).contains(&ratio), "{n}: {ratio:.3}");
+            let snapshot = model.snapshot().heap_bytes() as f64;
+            assert!(snapshot < run_snapshot_bytes(n) as f64, "{n}");
+            assert!(snapshot > 0.5 * run_snapshot_bytes(n) as f64, "{n}");
         }
     }
 
@@ -490,7 +529,7 @@ mod tests {
 
     #[test]
     fn the_memory_of_a_gpu_run_is_the_table_of_the_design() {
-        let table = [(32, 41.8), (64, 166.9), (128, 618.7), (256, 2425.9)];
+        let table = [(32, 47.96), (64, 179.69), (128, 618.03), (256, 2371.37)];
         for (n, mb) in table {
             let got = gpu_run_bytes(n) as f64 / f64::from(1 << 20);
             assert!((got - mb).abs() < 0.05, "{n}: {got:.2} MB");
@@ -634,7 +673,7 @@ mod tests {
     #[test]
     fn the_memory_of_a_gpu_run_holds_the_buffers_on_the_gpu() {
         for n in QUALITIES {
-            let floor = GpuModel::bytes(n) + ledger_bytes(n) + snapshot_bytes(n);
+            let floor = GpuModel::bytes(n) + ledger_bytes(n) + run_snapshot_bytes(n);
             assert!(gpu_run_bytes(n) >= floor, "{n}");
             assert!(GpuModel::bytes(n) > 0);
         }
