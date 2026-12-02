@@ -7,7 +7,9 @@ use vale_app::memory;
 use vale_app::pipeline::Quality;
 use vale_app::ramps::DraftFrom;
 use vale_app::session::{SAVE_DELAY, Session, latest_project, new_project_path, worlds};
-use vale_app::ui::{Action, AppState, LayerRef, RampApply, RampSource, RasterSpec, Workspace};
+use vale_app::ui::{
+    Action, AppState, LayerRef, Layout, RampApply, RampSource, RasterSpec, Workspace,
+};
 use vale_store::{
     BlendMode, GeometryKind, Hillshade, Project, ProjectFile, RasterDisplay, RasterId, Smoothing,
     Units, World,
@@ -2831,26 +2833,42 @@ fn saved_sample(path: &std::path::Path) -> AppState {
     state
 }
 
-#[test]
-fn a_frame_with_no_change_does_not_check_the_project() {
-    let dir = tempfile::tempdir().unwrap();
+/// The UI of a saved sample world in a layout, after some frames.
+fn idle_ui(state: AppState, layout: Layout) -> egui_kittest::Harness<'static, AppState> {
+    let mut state = state;
+    state.set_layout(layout);
+    // The state of the app in the trace of an iPad.
+    state.globe.debug = true;
     let mut h = egui_kittest::Harness::builder()
-        .with_size(eframe::egui::vec2(1280.0, 800.0))
+        .with_size(eframe::egui::vec2(1194.0, 834.0))
         .build_ui_state(
             |ui, state: &mut AppState| vale_app::ui::draw(ui, state),
-            saved_sample(&dir.path().join("project.gpkg")),
+            state,
         );
     let now = Instant::now() + SAVE_DELAY * 8;
     for _ in 0..3 {
         h.step();
         h.state_mut().save_tick(false, now);
     }
-    let checks = h.state().session.as_ref().unwrap().checks();
-    for _ in 0..3 {
-        h.step();
-        h.state_mut().save_tick(false, now);
+    h
+}
+
+#[test]
+fn a_frame_with_no_change_does_not_check_the_project() {
+    for layout in [Layout::Desktop, Layout::Pad] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = idle_ui(saved_sample(&dir.path().join("project.gpkg")), layout);
+        let now = Instant::now() + SAVE_DELAY * 8;
+        let checks = h.state().session.as_ref().unwrap().checks();
+        let revision = h.state().doc.project.revision();
+        for _ in 0..3 {
+            h.step();
+            h.state_mut().save_tick(false, now);
+        }
+        assert_eq!(h.state().doc.project.revision(), revision, "{layout:?}");
+        let session = h.state().session.as_ref().unwrap();
+        assert_eq!(session.checks(), checks, "{layout:?}");
     }
-    assert_eq!(h.state().session.as_ref().unwrap().checks(), checks);
 }
 
 #[test]
@@ -2914,4 +2932,26 @@ fn manual_save_tick_times() {
         state.save_tick(false, now);
     }
     println!("save_tick with no change: {:?}", start.elapsed() / frames);
+}
+
+/// Prints the time of `save_tick` in frames of the UI with no change.
+#[test]
+fn manual_save_tick_times_of_the_ui() {
+    for layout in [Layout::Desktop, Layout::Pad] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = idle_ui(saved_sample(&dir.path().join("project.gpkg")), layout);
+        let now = Instant::now() + SAVE_DELAY * 8;
+        let frames = 200;
+        let mut time = std::time::Duration::ZERO;
+        for _ in 0..frames {
+            h.step();
+            let start = Instant::now();
+            h.state_mut().save_tick(false, now);
+            time += start.elapsed();
+        }
+        println!(
+            "{layout:?}: save_tick in a frame with no change: {:?}",
+            time / frames
+        );
+    }
 }
