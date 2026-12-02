@@ -890,7 +890,7 @@ The desktop layout has the workspaces, switches, tools, and panels of the iPad l
 The window has five places, from top to bottom:
 
 - The title bar and the tool bar are one bar. At the left, it holds the window buttons, the name of the world, the name of the file with the save mark, and the workspace switch. At the center, it holds the view switch in the World workspace, and the page controls and "Add" in the Atlas workspace. At the right, it holds undo, redo, and the button that shows or hides the dock. These actions are the same in each workspace.
-- The options bar holds the settings of the active tool. For a brush mode, these are the Size slider, the Flow slider, the Hardness slider, a pressure switch, and the button "Brush…". That button opens the Brush panel as a popover.
+- The options bar holds the settings of the active tool. For a brush mode, these are the Size slider, the Flow slider, the Hardness slider, and the button "Brush…". That button opens the Brush panel as a popover.
 - The tool rail at the left edge holds the tools and the More button.
 - The canvas is between the tool rail and the dock.
 - The status bar holds the position readout, the scale, and the zoom.
