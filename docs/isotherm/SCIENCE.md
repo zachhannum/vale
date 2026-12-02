@@ -1241,7 +1241,7 @@ Simmons, A. J., & Burridge, D. M. (1981). An energy and angular momentum conserv
 
 Simmons, A. J., & Chen, J. (1991). The calculation of geopotential and the pressure gradient in the ECMWF atmospheric model: Influence on the simulation of the polar atmosphere and on temperature analyses. Quarterly Journal of the Royal Meteorological Society, 117(497), 29–58. https://doi.org/10.1002/qj.49711749703
 
-Skamarock, W. C. (2006). Positive-definite and monotonic limiters for unrestricted-time-step transport schemes. Monthly Weather Review, 134(8), 2241–2242. https://doi.org/10.1175/MWR3170.1
+Skamarock, W. C. (2006). Positive-definite and monotonic limiters for unrestricted-time-step transport schemes. Monthly Weather Review, 134(8), 2241–2250. https://doi.org/10.1175/MWR3170.1
 
 Stone, P. H. (1972). A simplified radiative-dynamical model for the static stability of rotating atmospheres. Journal of the Atmospheric Sciences, 29(3), 405–418. https://doi.org/10.1175/1520-0469(1972)029<0405:ASRDMF>2.0.CO;2
 
