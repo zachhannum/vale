@@ -462,6 +462,7 @@ fn the_top_row_fits_an_iphone_in_each_state_of_the_run() {
     let mut h = phone();
     h.get_by_label(RUN_CLIMATE);
     check_top_row(&h, "no run");
+    h.state_mut().quality = 8;
     h.state_mut().start_run();
     h.run_steps(2);
     check_top_row(&h, "running");
@@ -517,6 +518,7 @@ fn the_controls_of_each_panel_and_card_are_touch_size() {
 fn a_tap_on_the_capsule_text_opens_the_run_panel_in_the_sheet() {
     let mut app = phone_app();
     app.dock.close_all();
+    app.quality = 8;
     app.start_run();
     app.pause();
     let mut h = phone_with(app);

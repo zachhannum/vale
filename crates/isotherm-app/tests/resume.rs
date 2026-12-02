@@ -25,6 +25,7 @@ fn a_saved_run_continues_when_the_world_opens_again() {
     WorldFile::create(&path, &World::flat("Resume", Planet::earth(), 16), "").unwrap();
 
     let mut h = harness_with((1194.0, 834.0), app(&path));
+    h.state_mut().quality = 8;
     h.state_mut().toggle_run();
     while steps(h.state()) < 400 {
         h.step();
