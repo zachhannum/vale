@@ -15,7 +15,7 @@ Isotherm is the working name. A final name must not contain "World Climate Lab" 
 ## Non-goals
 
 - A copy of the code, the text, the names, or the art of World Climate Lab.
-- A research-grade general circulation model (a full 3D model of the atmosphere, as climate scientists use). The model is of intermediate complexity, tuned for speed and for plausible results.
+- A research-grade climate model that is tuned to match a specific general circulation model. The model has a free 3D atmosphere, but its goal is plausible climates for invented planets, not a copy of one model.
 - A terrain editor or procedural world generation. Vale is the tool for terrain. Isotherm imports a heightmap, and it sets the sea level.
 
 ## Sources
@@ -107,18 +107,19 @@ The model runs on a cube-sphere grid. A cube sphere is a cube whose six faces ar
 
 ### Grid, time step, and memory
 
-The quality setting gives the number of cells on each face of the grid: 32 (Coarse), 64 (Medium), 128 (Fine), or 256 (Finest). A new run uses 32, the grid of the live view. A larger grid is for a final run, which takes longer. Coarse (and any face size below 64) has the air of the preview, a statistical-dynamical model. The grids from 64 have the primitive-equation core.
+The quality setting gives the number of cells on each face of the grid: 32 (Coarse), 64 (Medium), 128 (Fine), or 256 (Finest). A new run uses 32, the grid of the live view. A larger grid is for a final run, which takes longer. Coarse (and any face size below 64) has the air of the preview, a statistical-dynamical model. The grids from 64 have the primitive-equation core. The methods of the model are the current choices. They change with evidence.
 
-A year has 360 steps, and a month has 30 steps. The time step is the orbital period divided by 360, so a step of the Earth is about 1.01 days. The step is implicit, so it is stable at each grid size and on each orbit. The run has no speed setting. A worker thread runs the model, with the GPU step of `isotherm-gpu` or the CPU step of `isotherm-sim`. While a run is on, the worker steps with no wait for the UI, and it sends a report when each month ends. It reads a pause, a request for a copy of the state, and the end of the app between two steps. The UI takes the reports at each frame, so the rate of a run does not depend on the frame rate. A slow device thus takes longer but gets the same result.
+A year has 360 steps, and a month has 30 steps. The time step is the orbital period divided by 360, so a step of the Earth is about 1.01 days. The step is implicit, so it is stable at each grid size and on each orbit. The core takes smaller steps inside each model step. Their length follows the largest wind, and it is 15 to 30 minutes on the Earth. The physics runs about every 30 minutes, and the radiation every 3 hours. The run has no speed setting. Quality comes before speed. The targets are recent devices: a recent iPhone, iPad, or laptop. A full run at the finest grid can take about an hour on them. Old hardware is not a target. Each decision of speed comes from GPU timings on a quiet machine. A worker thread runs the model, with the GPU step of `isotherm-gpu` or the CPU step of `isotherm-sim`. While a run is on, the worker steps with no wait for the UI, and it sends a report when each month ends. It reads a pause, a request for a copy of the state, and the end of the app between two steps. The UI takes the reports at each frame, so the rate of a run does not depend on the frame rate. A slow device thus takes longer but gets the same result.
 
-A multigrid solves the implicit step, so a solve takes about the same number of cycles at each grid size. The sub-steps of the advection of the humidity grow with the face size, so the time of a step grows about 5 to 6 times for each doubling of the face size. This table gives the time of a model year of the Earth preset. The desktop has an AMD Ryzen 7 5800X and an NVIDIA GeForce GTX 1080. The times of the iPhone CPU are estimates: the desktop times times 0.37, the ratio of a step at 32 on an iPhone Duo to a step on the desktop.
+The time of a model year of the Earth preset depends on the grid and on the core. At grid 32, the preview takes 9.1 s on the CPU and 22.6 s on the GPU, so the app uses the CPU. From grid 64, the core takes most of the time, and it grows more slowly than the grid, because the core grid stays at 16 cells on each face. This table gives the time of a model year on the GPU, after the spin-up, at a core grid of 16 and of 32, on a quiet machine. The desktop has an AMD Ryzen 7 5800X and an NVIDIA GeForce GTX 1080.
 
-| Cells on each face | Desktop CPU | Desktop GPU | iPhone CPU |
+| Cells on each face | Core grid 16 | Core grid 32 | Memory of the GPU at core grid 16 |
 | --- | --- | --- | --- |
-| 32 | 2.4 s | 1.4 s | 0.9 s |
-| 64 | 12 s | 3.4 s | 4.6 s |
-| 128 | 73 s | 13 s | 27 s |
-| 256 | 445 s | 53 s | 165 s |
+| 64 | 32 s | 127 s | 55 MB |
+| 128 | 36 s | 129 s | 90 MB |
+| 256 | 52 s | 143 s | 231 MB |
+
+A run needs about 15 to 35 model years to become stable, so a run at the finest grid takes about half an hour on this GPU.
 
 The GPU step has a fixed time for each step, for its dispatches, and a time for each cell. Thus a large grid gains more from the GPU than a small grid, and on a slow GPU the CPU step is faster at a small grid.
 
@@ -159,22 +160,31 @@ At the end of tier 1, the model gives monthly temperatures and ice cover.
 
 ### Tier 2: circulation and water
 
-- Surface pressure and winds from a diagnostic model. The Hadley cell width scales with the rotation rate, as Held and Hou describe. The Coriolis force, surface friction, and land-sea heating contrasts give the trade winds, the westerlies, and monsoons.
-- A slow-rotator regime and a day-night regime for tidally locked worlds, chosen by the Rossby number (the ratio of inertia to the Coriolis force).
-- The GPU step gives the pressure and the winds at each step. The solve of the currents runs on the CPU at the end of each month, for both steps, and the GPU step carries the heat with the currents of the month. Both steps carry the humidity with the wind of each step, in sub-steps that the mean wind of the month before sets.
-- Humidity carried by the winds, with evaporation from the sea and from wet soil.
-- Precipitation where the air saturates, with a stronger effect where the wind climbs a slope. This gives rain shadows.
-- Rain and snow split by temperature.
-- A soil water bucket, and runoff to the rivers of the flow network.
+The air of tier 2 has two forms. The grids from 64 have a free primitive-equation core. Grid 32 has the preview.
+
+The core:
+
+- The hydrostatic primitive equations on the cube sphere, on a C-grid, with 16 levels of a hybrid pressure coordinate. The core grid has 16 cells on each face, whatever the grid of the model. The model grid gives the surface to the core as block means, and the core gives back its means, which a spline brings down to the cells of the model.
+- A free atmosphere: no winds or pressures come from a diagnostic. The Hadley cells, the jets, the trade winds, the monsoons, and the storms come from the equations, the rotation, and the heating.
+- Humidity as a tracer that the core transports.
+- Column physics at each cell of the core, in this order: radiation, convection, large-scale condensation, dry adjustment, and the boundary layer with the free-air diffusion and the drag of the terrain.
+- A radiation with a two-band longwave (a gray band and a window band), the longwave and the shortwave effects of the clouds, and the shortwave of water vapor and ozone.
+- Clouds from the relative humidity, the convection, and the stability of the low air, with maximum-random overlap.
+- A soil water bucket, rain and snow, and runoff to the rivers of the flow network.
 - A vegetation cover in each land cell that follows its soil water and its temperature, and a canopy that hides the snow.
 - Wind-driven ocean currents from Ekman and Sverdrup theory, with stronger currents at the western edge of each basin. The currents carry heat.
-- Clouds as a function of humidity and lift, with an effect on albedo and on the infrared.
+
+The preview of grid 32 has the diagnostic air of earlier versions:
+
+- Surface pressure and winds from a zonal model with two layers and a damped mode. The Hadley cell width scales with the rotation rate, as Held and Hou describe. A slow-rotator regime and a day-night regime are chosen by the Rossby number (the ratio of inertia to the Coriolis force).
+- Humidity carried by the winds, precipitation where the air saturates, with a stronger effect where the wind climbs a slope, and clouds as a function of humidity and lift.
+- The preview runs on the CPU or on the GPU. The app picks the faster step.
+- The legend of a result of the preview says "Preview". Its climate differs from the climate of the core.
 
 At the end of tier 2, the model gives the outputs that the Köppen classes need, so the classes are first in this tier.
 
 ### Tier 3: detail
 
-- A two-layer shallow-water model of the atmosphere on the GPU, in place of the diagnostic winds.
 - A deep ocean with a few layers and an overturning circulation, as an experimental option.
 - Tides from the moons and the star, over the bathymetry.
 - A runaway test: the energy balance of the Run panel shows whether the planet is in balance, warming, cooling, or in a runaway greenhouse.
@@ -200,8 +210,8 @@ The Köppen score alone is not sufficient. A class depends only on the monthly t
 | 2 | Surface air temperature over the sea | ERA5 | RMS error of the seasonal range | 5 K |
 | 2 | Sea ice | ERA5 | Error of the extent of each hemisphere in the month of the largest extent, and of the Antarctic in the month of the smallest extent | 30 % |
 | 3 | Sea ice | ERA5 | Error of the extent of the Arctic in the month of the smallest extent | 30 % |
-| 2 | Surface air temperature over land | Climatology of Beck et al. (2023) | RMS error of the yearly mean of each land cell, at the mean height of the cell | No worse than its last value |
-| 2 | Surface air temperature over land | 1° climatology of Beck et al. (2023), with the heights of ETOPO 2022 | RMS error of the yearly mean of each land point, from the temperature at the resolution of the terrain at the mean height of the point | No worse than its last value |
+| 2 | Surface air temperature over land | Climatology of Beck et al. (2023) | RMS error of the yearly mean of each land cell, at the mean height of the cell | 3 K |
+| 2 | Surface air temperature over land | 1° climatology of Beck et al. (2023), with the heights of ETOPO 2022 | RMS error of the yearly mean of each land point, from the temperature at the resolution of the terrain at the mean height of the point | 3.5 K |
 | 3 | Precipitation | Climatology of Beck et al. (2023) over land, GPCP over the sea | Latitude of the zonal-mean peak near the equator, in January and July | 5° |
 | 3 | Precipitation over land | Climatology of Beck et al. (2023) | Pattern correlation of the yearly mean | 0.6 |
 | 3 | Precipitation over land | Climatology of Beck et al. (2023) | Share of cells where more than 70 % of the yearly precipitation falls in the same half of the year as in the observations, or in neither half in both | 70 % |
@@ -211,7 +221,20 @@ The Köppen score alone is not sufficient. A class depends only on the monthly t
 | 3 | Sea surface temperature | ERA5 | RMS error of the yearly mean | 2.5 K |
 | 3 | Ocean currents | Hourly drifter data of the NOAA Global Drifter Program | Pattern correlation of the yearly mean surface current | 0.5 |
 | 3 | Ocean currents | Hourly drifter data of the NOAA Global Drifter Program | Ratio of the mean speed of the western boundary currents to the mean speed of the interior of each basin, in the model and in the observations | Within a factor of 2 |
-| 3 | Each output with observations | As above | RMS error of the monthly values of each cell, over land and over the sea | No worse than its last value; the later task of tuning sets the first targets |
+| 3 | Surface air temperature over land | Climatology of Beck et al. (2023) | RMS error of the monthly temperature of each land cell | 4 K |
+| 3 | Surface air temperature over the sea | ERA5 | RMS error of the monthly temperature of each sea cell | 2.5 K |
+| 3 | Sea surface temperature | ERA5 | RMS error of the monthly value of each sea cell | 2 K |
+| 3 | Precipitation over land | Climatology of Beck et al. (2023) | RMS error of the monthly value of each land cell | 2.5 mm/day |
+| 3 | Precipitation over the sea | GPCP | RMS error of the monthly value of each sea cell | 2 mm/day |
+| 3 | Sea-level pressure over land | ERA5 | RMS error of the monthly value of each land cell | 4 hPa |
+| 3 | Sea-level pressure over the sea | ERA5 | RMS error of the monthly value of each sea cell | 4 hPa |
+| 3 | Surface wind over land | ERA5 | RMS error of the monthly wind vector of each land cell | 2 m/s |
+| 3 | Surface wind over the sea | ERA5 | RMS error of the monthly wind vector of each sea cell | 2.5 m/s |
+| 3 | Cloud cover over land | ERA5 | RMS error of the monthly value of each land cell | 0.15 |
+| 3 | Cloud cover over the sea | ERA5 | RMS error of the monthly value of each sea cell | 0.15 |
+| 3 | Dew point over land | ERA5 | RMS error of the monthly value of each land cell | 5 K |
+| 3 | Dew point over the sea | ERA5 | RMS error of the monthly value of each sea cell | 4 K |
+| 3 | Snowfall, soil water, and runoff | As above | RMS error of the monthly values of each cell, over land and over the sea | No worse than its last value |
 | 3 | Precipitation over land | Climatology of Beck et al. (2023) | Mean bias of the year in the Sahara, Arabia, the Australian interior, the Amazon, the Indian monsoon, and the dry middle latitudes of Asia | No worse than its last value |
 
 The checks and the Köppen score use the same reference, so a model cannot pass one and fail the other for a reason in the data:
@@ -258,7 +281,21 @@ A run of the checks with `--warm-start` starts from the last state of the same w
 
 `ISOTHERM_UPDATE_LAST=1` writes the new last values of the grid of the run to `crates/isotherm-sim/data/observations/last-<grid>.txt`.
 
-The checks of the core allow a margin for the noise from year to year; the table of the margins comes from a control run. <!-- TODO margins -->
+A run is stable when the least-squares slope of the last 8 yearly means of the global temperature is below 0.02 K per year. A stable run stops.
+
+The core is chaotic, so its checks vary from run to run. On the grids from 64, a check fails only if it is worse than its last value by more than its margin. A check also fails if its last value met its first target and it misses the target now by more than the margin. A check that misses a first target that its last value never met does not fail.
+
+The margin of a check is two times the spread of the check over three runs of the Earth at 128 with the same model: one cold run, and two warm runs of 8 years after it. The GPU run is deterministic, so the spread comes from the trajectory of the model. The grids below 64 have no margin. The code (`CORE_MARGINS` in `crates/isotherm-sim/src/observations/mod.rs`) holds the margin of each check. This table has the main ones.
+
+| Check | Margin |
+| --- | --- |
+| Global mean temperature | 0.71 K |
+| Köppen, five main classes | 4.3 points |
+| RMS error of the temperature of the land cells | 0.2 K |
+| RMS error of the temperature of the sea cells | 0.14 K |
+| RMS error of the sea surface temperature | 0.17 K |
+| RMS error of the precipitation of the land cells | 0.11 mm/day |
+| RMS error of the wind of the sea cells | 0.073 m/s |
 
 ## Outputs
 
@@ -436,11 +473,11 @@ Each phase has a "done when" list in its GitHub issue, as in Vale. From phase 1 
 | 0 | Specification and skeleton | `docs/isotherm/DESIGN.md` and `docs/isotherm/SCIENCE.md` exist. `vale-globe` and `vale-shell` exist, and Vale builds and passes its tests with them. Isotherm shows a sample world on the globe on four platforms in CI, and each PR arrives on an iPad and an iPhone through TestFlight. |
 | 1 | World and globe | You import a heightmap, set the sea level, and see the world on the globe and the flat map, on desktop, iPad, and iPhone. The project file saves and opens. |
 | 2 | Energy balance | Tier 1 runs on the GPU with a CPU reference. You set the star, the orbit, the tilt, and the day length, and you see the temperature and the ice, month by month. The temperature and the sea ice of the Earth preset pass the checks of phase 2 against observations in CI. |
-| 3 | Circulation and water | Tier 2 runs. Winds, rain, snow, currents, and clouds show. The Köppen classes show, and the Earth preset reaches 70 % agreement in CI. The precipitation, the pressure, the winds, the clouds, the sea surface temperature, and the currents of the Earth preset pass their checks against observations in CI, and so do the temperature over land and the Arctic sea ice in September. |
+| 3 | Circulation and water | Tier 2 runs: the preview at 32, and the core from 64. Winds, rain, snow, currents, and clouds show. The Köppen classes show, and the Earth preset reaches 70 % agreement in CI. The precipitation, the pressure, the winds, the clouds, the sea surface temperature, and the currents of the Earth preset pass their checks against observations in CI, and so do the temperature over land and the Arctic sea ice in September. |
 | 4 | Vector export | GeoJSON and GeoPackage export of all output kinds, from the app and from the command line. The Vale project export works, and Vale opens the file. |
 | 5 | Other worlds | Classes for slow rotators and tidally locked worlds, binary stars, moons and tidal heating, thick and thin atmospheres, and the habitability profile. |
 | 6 | Presentation | The satellite view, posters with a title and a legend, and animations of a year. |
-| 7 | Tier 3 | Shallow-water winds, the deep ocean option, tides, and the runaway test. The Earth preset reaches 80 %, and each check against observations has a stricter target. |
+| 7 | Tier 3 | The deep ocean option, tides, and the runaway test. The Earth preset reaches 80 %, and each check against observations has a stricter target. |
 | 8 | Version 1 release | The App Store, a notarized macOS build, and Windows and Linux builds. |
 
 Phase 4 comes before phase 5 on purpose. The GeoJSON export then exists early, and the export of each later output is a small step.
@@ -460,7 +497,7 @@ The Vale repository holds both apps. These rules of the repository apply to Isot
 
 | Risk | Answer |
 | --- | --- |
-| The model is too slow on an iPhone. | The grid scales from 32 to 256 cells per face. The live view uses a coarse grid, and a final run can take longer. Tier 1 and tier 2 are 2D, and they fit a phone GPU. |
+| The model is too slow on an iPhone. | The grid scales from 32 to 256 cells per face. The live view uses a coarse grid, and a final run can take longer. The preview at 32 and the core at a core grid of 16 fit a phone GPU. |
 | iOS memory limits. | Keep each grid in f16 on the GPU where the precision allows. Keep only the monthly means, not each step. A unit test counts the memory of each grid, and the app offers only the grids that fit in the memory that the system gives at the start. On a desktop system, that is 75 % of the free memory. |
 | The results are not plausible. | The checks of the Earth preset against observations in CI from phase 2, the Köppen score from phase 3, and a gallery of reference worlds (a desert world, an ocean world, a tidally locked world) with screenshot tests. |
 | The GPU results differ by vendor. | The CPU reference and the tolerance tests. The class maps compare by agreement, not by exact pixels. |
