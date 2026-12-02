@@ -492,19 +492,19 @@ fn phys_rad(@builtin(global_invocation_id) id: vec3<u32>) {
     if P.clouds == 0u {
         for (var k = 0u; k < l; k++) { cw(2u, k, 0.0); }
     }
-    // The cover, with maximum-random overlap.
+    // The cover, with the overlap of Geleyn and Hollingsworth (1979), as
+    // `clouds::total_cover`.
     var clear_c = 1.0;
-    var group = 0.0;
+    var above = 0.0;
+    var full = false;
     for (var k = 0u; k < l; k++) {
-        let c = cr(2u, k);
-        if c > 0.0 {
-            group = max(group, c);
-        } else {
-            clear_c *= 1.0 - group;
-            group = 0.0;
-        }
+        let c = clamp(cr(2u, k), 0.0, 1.0);
+        if above >= 1.0 { full = true; break; }
+        clear_c *= (1.0 - max(c, above)) / (1.0 - above);
+        above = c;
     }
-    let cover = 1.0 - clear_c * (1.0 - group);
+    var cover = 1.0 - clear_c;
+    if full { cover = 1.0; }
     cs(C_COVER, cover);
 
     // The optical depth.
