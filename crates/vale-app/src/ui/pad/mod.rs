@@ -24,6 +24,9 @@ use crate::globe::brush::{
 use crate::globe::brush::{BrushSettings, brush_radius};
 use crate::globe::combine::PolygonMode;
 use crate::globe::line::{DEFAULT_SMOOTHING, LineSettings};
+use crate::globe::pressure::{
+    POLYGON_BRUSH_TARGETS, Pressure, PressureCurve, PressureTarget, pressure_targets,
+};
 use crate::globe::snap;
 use crate::globe::sweep;
 use crate::globe::{Finish, Tool};
@@ -39,6 +42,7 @@ pub mod classify;
 pub mod collection;
 pub mod collection_choice;
 pub mod copy_style;
+pub mod curve;
 pub mod dock_ui;
 pub mod edge_labels;
 pub mod expression;
@@ -612,6 +616,9 @@ pub struct PadState {
     pub style: raster::StyleState,
     /// The Style section of the panel of a vector layer.
     pub rules: rules::RulesState,
+    /// The selected point of the pressure curve, and its brush mode.
+    /// `None` for the mode: the Polygon brush.
+    pub pressure_point: Option<(Option<Mode>, usize)>,
 }
 
 impl PadState {
@@ -3032,6 +3039,16 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
             if let Some(value) = number.slider(ui, controls) {
                 state.globe.line.brush_size = value as f32;
             }
+            let pressure = &mut state.globe.line.brush_pressure;
+            let point = &mut state.pad.pressure_point;
+            let default = Pressure::polygon_brush().curve;
+            pressure_rows(
+                ui,
+                controls,
+                pressure,
+                (None, POLYGON_BRUSH_TARGETS, default),
+                point,
+            );
             return;
         }
         if !(stroke || vertexing) {
@@ -3345,6 +3362,71 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         }
     }
     flatten_rows(ui, controls, &mut state.globe, &unit);
+    let pressure = &mut state.globe.brush.pressure;
+    let point = &mut state.pad.pressure_point;
+    let default = Pressure::for_mode(mode).curve;
+    let of = (Some(mode), pressure_targets(mode), default);
+    pressure_rows(ui, controls, pressure, of, point);
+}
+
+/// The name of the heading of the pressure settings, and the start of the
+/// names of their controls.
+pub const PRESSURE: &str = "Pressure";
+/// The row that removes the selected point of the pressure curve.
+pub const DELETE_POINT: &str = "Delete point";
+/// The row that gives back the default pressure curve of the brush.
+pub const RESET_CURVE: &str = "Reset curve";
+
+/// The name of the toggle of a pressure target.
+pub fn pressure_name(target: PressureTarget) -> String {
+    format!("{PRESSURE} {}", target.label())
+}
+
+/// The Pressure section of the Brush panel: a toggle for each target that
+/// the brush offers, the curve, and its rows. `of` is the brush mode, or
+/// `None` for the Polygon brush, its targets, and its default curve. A
+/// brush with no targets has no section.
+fn pressure_rows(
+    ui: &mut egui::Ui,
+    controls: &mut Controls,
+    pressure: &mut Pressure,
+    (owner, targets, default): (Option<Mode>, &[PressureTarget], PressureCurve),
+    point: &mut Option<(Option<Mode>, usize)>,
+) {
+    if targets.is_empty() {
+        return;
+    }
+    widgets::list_heading(ui, PRESSURE);
+    let names: Vec<String> = targets.iter().map(|t| pressure_name(*t)).collect();
+    let chips: Vec<(&str, &str)> = (names.iter().zip(targets))
+        .map(|(name, t)| (name.as_str(), t.label()))
+        .collect();
+    let mut on: Vec<bool> = targets
+        .iter()
+        .map(|t| pressure.targets.contains(*t))
+        .collect();
+    if let Some(i) = widgets::toggle_chips(ui, controls, &chips, &mut on) {
+        pressure.targets.set(targets[i], on[i]);
+    }
+    let enabled = targets.iter().any(|t| pressure.targets.contains(*t));
+    let mut selected = point.filter(|p| p.0 == owner).map(|p| p.1);
+    let curve = &mut pressure.curve;
+    curve::pressure_curve(ui, controls, PRESSURE, curve, &mut selected, enabled);
+    let len = curve.points().len();
+    let inner = selected.filter(|&i| enabled && i > 0 && i + 1 < len);
+    let row = widgets::text_row(ui, controls, DELETE_POINT, 0.0, false, inner.is_some());
+    if row.clicked()
+        && let Some(i) = inner
+        && curve.remove(i)
+    {
+        selected = None;
+    }
+    let changed = enabled && *curve != default;
+    if widgets::text_row(ui, controls, RESET_CURVE, 0.0, false, changed).clicked() {
+        *curve = default;
+        selected = None;
+    }
+    *point = selected.map(|i| (owner, i));
 }
 
 /// Where `brush_slider` adds a slider: as a row of the Brush panel with a
