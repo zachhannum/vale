@@ -828,7 +828,7 @@ F(Ri) = sqrt(1 − 18 Ri)               Ri ≤ 0
 Ri = (g/θ_v) (∂θ_v/∂z) / |∂V/∂z|²
 ```
 
-`V` is the horizontal wind, `θ_v` is the virtual potential temperature, and the gradients are finite differences between the two levels. `l = 30 m` is the asymptotic length of Holtslag and Boville. The boundary layer keeps its own K-profile, and this K applies only at the interfaces above its top. The mixing damps a wind that changes sign between adjacent levels. Without it, an inertial instability at the equator grows at the scale of one level.
+`V` is the horizontal wind, `θ_v` is the virtual potential temperature, and the gradients are finite differences between the two levels. The mixing length `l` follows `1/l = 1/(κ z) + 1/λ`, with `κ = 0.4` and `λ = 30 m`, and `z` is the height of the interface above the ground. The boundary layer keeps its own K-profile. At every interface, the model uses the larger of the boundary-layer K and this K, as CCM3 does. The mixing damps a wind that changes sign between adjacent levels. Without it, an inertial instability at the equator grows at the scale of one level.
 
 Sources: Holtslag and Boville (1993), Kiehl et al. (1998).
 

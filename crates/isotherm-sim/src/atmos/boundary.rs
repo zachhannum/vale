@@ -203,10 +203,22 @@ pub fn free_stability(ri: f64) -> f64 {
     }
 }
 
-/// The diffusivity of the free atmosphere at an interface, `K = l² |S| F(Ri)`,
-/// from the squared shear `shear2` and the squared buoyancy frequency `n2`.
-pub fn free_diffusivity(shear2: f64, n2: f64) -> f64 {
-    let l2 = FREE_LENGTH * FREE_LENGTH;
+/// The von Kármán constant of the mixing length.
+pub const FREE_KARMAN: f64 = 0.4;
+
+/// The mixing length at the height `z` above the ground, in m:
+/// `1/l = 1/(κ z) + 1/λ` (Holtslag and Boville 1993).
+pub fn free_length(z: f64) -> f64 {
+    let kz = FREE_KARMAN * z.max(0.0);
+    kz * FREE_LENGTH / (kz + FREE_LENGTH)
+}
+
+/// The diffusivity of the free atmosphere at an interface at the height `z`
+/// above the ground, `K = l² |S| F(Ri)`, from the squared shear `shear2` and
+/// the squared buoyancy frequency `n2`.
+pub fn free_diffusivity(shear2: f64, n2: f64, z: f64) -> f64 {
+    let l = free_length(z);
+    let l2 = l * l;
     if n2 <= 0.0 {
         // |S| sqrt(1 − 18 N²/S²) without the division.
         l2 * (shear2 - 18.0 * n2).sqrt()
@@ -350,15 +362,16 @@ pub fn solve(
     for k in 0..b {
         let z = (scratch.phi_half[k + 1] - x.phi_s) / g;
         let mut kdiff = diffusivity(phys, u_star, ri_mean, ln_z0, height, z);
-        if z >= height {
-            // Above the boundary layer: the free atmosphere, from the shear
-            // and the virtual dry static energy between the two levels.
+        {
+            // The free atmosphere, from the shear and the virtual dry static
+            // energy between the two levels. The larger of the two
+            // diffusivities applies (CCM3).
             let dz = ((scratch.phi[k] - scratch.phi[k + 1]) / g).max(1.0);
             let (du, dv) = (u[k] - u[k + 1], v[k] - v[k + 1]);
             let tv = 0.5 * (t[k] * (1.0 + 0.608 * q[k]) + t[k + 1] * (1.0 + 0.608 * q[k + 1]));
             let ds = s_v(scratch, k) - s_v(scratch, k + 1);
             let n2 = g * ds / (CP * tv * dz);
-            kdiff = free_diffusivity((du * du + dv * dv) / (dz * dz), n2);
+            kdiff = kdiff.max(free_diffusivity((du * du + dv * dv) / (dz * dz), n2, z));
         }
         let tm = 0.5 * (t[k] + t[k + 1]);
         let rho = x.p_half[k + 1] / (R_D * tm);

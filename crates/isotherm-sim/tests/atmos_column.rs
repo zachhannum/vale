@@ -1643,7 +1643,7 @@ fn the_clouds_of_adjacent_layers_overlap_at_most_and_groups_apart_at_random() {
 
 #[test]
 fn the_free_atmosphere_diffusivity_follows_holtslag_and_boville() {
-    use boundary::{FREE_LENGTH, free_diffusivity, free_stability};
+    use boundary::{FREE_KARMAN, FREE_LENGTH, free_diffusivity, free_length, free_stability};
     assert_eq!(free_stability(0.0), 1.0);
     let mut previous = 1.0;
     for ri in [0.05, 0.1, 0.25, 0.5, 1.0, 3.0] {
@@ -1657,15 +1657,38 @@ fn the_free_atmosphere_diffusivity_follows_holtslag_and_boville() {
     }
     // K = l² |S| F(Ri), with Ri = N² / S².
     let s: f64 = 0.01;
+    let z = 5000.0;
+    let l = free_length(z);
     for n2 in [-1e-5, 0.0, 1e-5, 4e-4] {
-        let want = FREE_LENGTH * FREE_LENGTH * s * free_stability(n2 / (s * s));
-        let got = free_diffusivity(s * s, n2);
+        let want = l * l * s * free_stability(n2 / (s * s));
+        let got = free_diffusivity(s * s, n2, z);
         assert!(
             (got - want).abs() < 1e-12 * want.max(1e-9),
             "{n2} {got} {want}"
         );
     }
-    assert_eq!(free_diffusivity(0.0, 0.0), 0.0);
+    assert_eq!(free_diffusivity(0.0, 0.0, z), 0.0);
+    // The mixing length: 1/l = 1/(κ z) + 1/λ.
+    assert_eq!(free_length(0.0), 0.0);
+    assert!((free_length(0.01) / (FREE_KARMAN * 0.01) - 1.0).abs() < 1e-3);
+    assert!((free_length(1.0e6) / FREE_LENGTH - 1.0).abs() < 1e-3);
+    for z in [10.0, 100.0, 1000.0] {
+        let want = 1.0 / (1.0 / (FREE_KARMAN * z) + 1.0 / FREE_LENGTH);
+        assert!((free_length(z) - want).abs() < 1e-12 * want);
+    }
+}
+
+#[test]
+fn the_free_diffusivity_at_one_interface_matches_the_hand_value() {
+    // dz = 1780 m, S = 0.056 1/s (du = 99.7 m/s), N² = 1.5e-4 1/s², z = 9000 m.
+    // l = 1 / (1/(0.4 · 9000) + 1/30) = 29.75 m, so l² = 885.2 m².
+    // Ri = N² / S² = 1.5e-4 / 3.136e-3 = 0.04783.
+    // F = 1 / (1 + 10 Ri (1 + 8 Ri)) = 1 / (1 + 0.4783 · 1.3827) = 0.6019.
+    // K = l² S F = 885.2 · 0.056 · 0.6019 = 29.84 m²/s.
+    let dz = 1780.0;
+    let du = 0.056 * dz;
+    let k = boundary::free_diffusivity(du * du / (dz * dz), 1.5e-4, 9000.0);
+    assert!((k / 29.84 - 1.0).abs() < 0.05, "{k}");
 }
 
 #[test]
@@ -1700,7 +1723,8 @@ fn a_wind_spike_of_two_levels_in_the_free_air_decays_in_a_day() {
         );
     }
     let spike = (u[6] - u[7]).abs();
-    // Without the free diffusion the spike stays at 100 m/s.
-    assert!(spike < 60.0, "{spike}");
+    // Without the free diffusion the spike stays at 100 m/s. The bounds fail for a K 3x too large (28) or 3x too small (above 60).
+    assert!(spike < 55.0, "{spike}");
+    assert!(spike > 36.0, "{spike}");
     assert!(u.iter().all(|x| x.is_finite() && x.abs() < 50.0));
 }
