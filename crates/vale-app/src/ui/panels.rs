@@ -29,6 +29,9 @@ use crate::globe::brush::{
     TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
 };
 use crate::globe::combine::PolygonMode;
+use crate::globe::pressure::{
+    POLYGON_BRUSH_TARGETS, Pressure, PressureCurve, PressureTarget, pressure_targets,
+};
 use crate::globe::sweep;
 use crate::globe::{Globe, Tool, WorldView, rivers, snap, stats, stroke_test, zoom_test};
 use crate::projects;
@@ -266,6 +269,14 @@ pub fn toolbar(ui: &mut egui::Ui, state: &mut AppState) {
                             .step(1.0)
                             .suffix(" pt")
                             .show(ui);
+                        let stay = egui::containers::menu::MenuConfig::new()
+                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                        let menu = egui::containers::menu::MenuButton::new(pad::PRESSURE);
+                        menu.config(stay).ui(ui, |ui| {
+                            let pressure = &mut globe.line.brush_pressure;
+                            let default = Pressure::polygon_brush().curve;
+                            pressure_section(ui, pressure, POLYGON_BRUSH_TARGETS, default);
+                        });
                     }
                     if globe.filling() || globe.sweeping() {
                         let mode = &mut globe.line.polygon_mode;
@@ -1523,8 +1534,127 @@ pub fn brush(ui: &mut egui::Ui, state: &mut AppState) {
                 brush_size(ui, state);
                 brush_limits(ui, state);
                 brush_settings(ui, state);
+                let mode = state.globe.brush.mode;
+                let targets = pressure_targets(mode);
+                if !targets.is_empty() {
+                    egui::CollapsingHeader::new(pad::PRESSURE).show(ui, |ui| {
+                        let pressure = &mut state.globe.brush.pressure;
+                        pressure_section(ui, pressure, targets, Pressure::for_mode(mode).curve);
+                    });
+                }
             });
         });
+}
+
+/// The pressure settings of a brush: a checkbox for each of its
+/// `targets`, the curve, and a button that gives back the `default` curve.
+fn pressure_section(
+    ui: &mut egui::Ui,
+    pressure: &mut Pressure,
+    targets: &[PressureTarget],
+    default: PressureCurve,
+) {
+    for target in targets {
+        let mut on = pressure.targets.contains(*target);
+        if ui.checkbox(&mut on, target.label()).changed() {
+            pressure.targets.set(*target, on);
+        }
+    }
+    let enabled = targets.iter().any(|t| pressure.targets.contains(*t));
+    ui.add_enabled_ui(enabled, |ui| {
+        curve_graph(ui, &mut pressure.curve);
+        let changed = pressure.curve != default;
+        if (ui.add_enabled(changed, egui::Button::new(pad::RESET_CURVE))).clicked() {
+            pressure.curve = default;
+        }
+    });
+}
+
+/// A graph of a pressure curve. A drag moves a point, a click adds a
+/// point, and a secondary click removes an inner point.
+fn curve_graph(ui: &mut egui::Ui, curve: &mut PressureCurve) {
+    const SIDE: f32 = 160.0;
+    const REACH: f32 = 8.0;
+    let size = egui::vec2(SIDE, SIDE);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+    let to_screen = |p: [f64; 2]| {
+        egui::pos2(
+            rect.left() + p[0] as f32 * SIDE,
+            rect.bottom() - p[1] as f32 * SIDE,
+        )
+    };
+    let to_curve = |at: egui::Pos2| {
+        let x = ((at.x - rect.left()) / SIDE).clamp(0.0, 1.0);
+        let y = ((rect.bottom() - at.y) / SIDE).clamp(0.0, 1.0);
+        (f64::from(x), f64::from(y))
+    };
+    let nearest = |curve: &PressureCurve, at: egui::Pos2| {
+        let points = curve.points().iter().map(|p| to_screen(*p));
+        (points.enumerate())
+            .map(|(i, p)| (i, p.distance(at)))
+            .filter(|(_, d)| *d <= REACH)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    };
+    let held = resp.id.with("held");
+    if resp.drag_started() {
+        let origin = ui.input(|i| i.pointer.press_origin());
+        let index = origin.and_then(|at| nearest(curve, at));
+        ui.data_mut(|d| d.insert_temp(held, index));
+    }
+    let index = ui.data(|d| d.get_temp::<Option<usize>>(held)).flatten();
+    if resp.dragged()
+        && let (Some(i), Some(at)) = (index, resp.interact_pointer_pos())
+    {
+        let (x, y) = to_curve(at);
+        curve.move_point(i, x, y);
+    }
+    if resp.drag_stopped() {
+        ui.data_mut(|d| d.remove::<Option<usize>>(held));
+    }
+    if let Some(at) = resp.interact_pointer_pos() {
+        if resp.clicked() && nearest(curve, at).is_none() {
+            let (x, y) = to_curve(at);
+            curve.insert(x, y);
+        }
+        if resp.secondary_clicked()
+            && let Some(i) = nearest(curve, at)
+        {
+            curve.remove(i);
+        }
+    }
+
+    let visuals = ui.style().interact(&resp);
+    let painter = ui.painter_at(rect.expand(REACH));
+    painter.rect_filled(rect, 2.0, ui.visuals().extreme_bg_color);
+    let grid = egui::Stroke::new(1.0, ui.visuals().faint_bg_color);
+    for k in 1..4 {
+        let t = k as f32 * SIDE / 4.0;
+        let (x, y) = (rect.left() + t, rect.top() + t);
+        painter.line_segment(
+            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+            grid,
+        );
+        painter.line_segment(
+            [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+            grid,
+        );
+    }
+    let line: Vec<egui::Pos2> = (0..=64)
+        .map(|k| {
+            let x = f64::from(k) / 64.0;
+            to_screen([x, curve.eval(x)])
+        })
+        .collect();
+    let ink = if ui.is_enabled() {
+        ui.visuals().selection.bg_fill
+    } else {
+        visuals.fg_stroke.color
+    };
+    painter.add(egui::Shape::line(line, egui::Stroke::new(2.0, ink)));
+    for p in curve.points() {
+        painter.circle_filled(to_screen(*p), 4.0, visuals.fg_stroke.color);
+    }
 }
 
 /// The buttons of the brush modes. Without `height`, the modes that need
