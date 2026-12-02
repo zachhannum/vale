@@ -100,11 +100,9 @@ pub struct Physics {
     /// `ln(1 + q / q_ref)` = 2.34 at the Earth humidity; the Earth column of
     /// 25 kg/m² gives the same with `W_ref` = 25 / (exp(2.34) − 1) = 2.7.
     pub w_ref: f64,
-    /// The optical depth that a cloud adds: one value for each group of
-    /// adjacent cloudy layers, split by mass (`radiation::cloud_depths`).
-    /// 3.5: a flux optical depth of a cloud of 16 g/m² or more of liquid water
-    /// (`1.66 κ LWP`, κ about 0.13 m²/g, Stephens 1978), tuned to the
-    /// longwave cloud effect of CERES EBAF (+28 W/m²).
+    /// Not used by the CPU model, which has `radiation::cloud_depths`. The
+    /// GPU step still has the old depth of one cloud (3.5, tuned to the
+    /// longwave cloud effect of CERES EBAF).
     pub tau_cloud: f64,
     /// The reflection of clear air at the ground (tier 1 `clear_reflectance`)
     /// and of the clouds per unit of cover (tier 1: `(0.264 − 0.107) / 0.6`),
@@ -207,6 +205,10 @@ pub struct Scratch {
     pub phi_half: Vec<f64>,
     /// The optical depth at the half levels (`L + 1`).
     pub tau: Vec<f64>,
+    /// The optical depth of the window band, and the work space of the
+    /// longwave.
+    pub tau_w: Vec<f64>,
+    pub lw_work: Vec<f64>,
     /// The longwave fluxes at the half levels (`L + 1`).
     pub up: Vec<f64>,
     pub down: Vec<f64>,
@@ -232,6 +234,8 @@ impl Scratch {
             phi: v(levels),
             phi_half: v(levels + 1),
             tau: v(levels + 1),
+            tau_w: v(levels + 1),
+            lw_work: v(radiation::lw_work_len(levels)),
             up: v(levels + 1),
             down: v(levels + 1),
             t_ref: v(levels),

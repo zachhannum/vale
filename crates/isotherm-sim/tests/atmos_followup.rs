@@ -107,7 +107,16 @@ fn the_dry_optical_depth_has_a_linear_part_and_a_shorter_stratospheric_time() {
     let (p_half, p_full) = levels(&eta, ps);
     let q = vec![0.0; l];
     let mut tau = vec![0.0; l + 1];
-    radiation::optical_depth(&phys, 1.0, &p_half, &q, &mut tau);
+    let mut tau_w = vec![0.0; l + 1];
+    radiation::optical_depth(
+        &phys,
+        1.0,
+        &p_half,
+        &q,
+        &vec![250.0; l],
+        &mut tau,
+        &mut tau_w,
+    );
     let fl = radiation::DRY_LINEAR;
     let top = tau[l];
     // The surface value is the one of the pure σ⁴ profile.
@@ -130,12 +139,14 @@ fn the_dry_optical_depth_has_a_linear_part_and_a_shorter_stratospheric_time() {
             .collect();
         let cool = |t: &[f64]| {
             let (mut up, mut down) = (vec![0.0; l + 1], vec![0.0; l + 1]);
-            let mut bint = vec![0.0; l + 1];
+            let mut bint = vec![0.0; radiation::lw_work_len(l)];
             let mut heat = vec![0.0; l];
             radiation::longwave(
                 &phys,
                 &p_half,
                 tau,
+                &tau_w,
+                &vec![0.0; l],
                 &vec![0.0; l],
                 t,
                 ts.powi(4),

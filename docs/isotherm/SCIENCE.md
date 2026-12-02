@@ -673,6 +673,45 @@ R = m(z) R_clear + (R_0 − R_clear) c / c_0
 
 Sources: Slingo (1987), Donohoe and Battisti (2011), Loeb et al. (2018).
 
+### Radiation of the air column
+
+The longwave of the air has two bands. The window band is 833 to 1250 cm⁻¹ (8 to 12 µm). Its share of the Planck emission is `f_w(T) = ∫ π B_ν dν / σT⁴`, which a Gauss-Legendre quadrature of 6 points gives within 0.2 % at 200 K to 330 K (Abramowitz and Stegun 1964, Table 25.4). The source of the band is `f_w σT⁴`, and the source of the other band is `(1 − f_w) σT⁴`. Each band has the two-stream solution of its optical depth, with the exact transmissivity of each layer and a source that is linear in `τ`, limited by a slope limiter.
+
+```
+window:      dτ_w = D κ q (p_v / p_v,ref) exp(0.02 (260 − T)) dp / g
+other band:  dτ = (a μ + b q) dp / p_s
+```
+
+The window has only the water vapor continuum of Williams (2025), Eq. 6 and Eqs. 7 to 9: `κ = 0.004` m²/kg at 260 K, the scaling with the vapor pressure `p_v` after Mlawer et al. (1997), and `D = 1.5`. `p_v,ref` is the saturation vapor pressure at 260 K, 223.85 Pa; the paper does not state it, and this is our reading. The lines add less than 0.2 W/m² in the window, so the band has none. The other band is the gray scheme of Byrne and O'Gorman (2013) with their `a = 0.8678` and `b = 1997.9`. `μ` scales `a` with the dry optical depth of the world (our own construction). The join of the two schemes in two bands is our own construction. The clouds have the same optical depth in both bands. The optical depth of a cloudy layer comes from the cloud water of CCM3 (Kiehl et al. 1998, Eqs. 3, 4, 6, 7, 13 to 15):
+
+```
+ρ = ρ_0 exp(−z / h),  h = 700 m · ln(1 + W)
+CWP = ρ Δz
+τ_cl = D κ CWP,  ε = 1 − exp(−τ_cl)
+κ = κ_l (1 − f_ice) + κ_i f_ice,  κ_i = 0.005 + 1 / r_ei
+```
+
+`ρ_0 = 0.21 g/m³`, `W` is the column water vapor in kg/m², `z` is the height of the middle of the layer above the ground, and `D = 1.66`. `κ_l = 0.090361 m²/g`, so `D κ_l = 0.15`. `f_ice` is 0 above −10 °C, 1 below −30 °C, and linear between. `r_ei` in µm is 10 above the pressure share 0.4 and rises linearly to 30 at the top. A cloud of 1 km at the ground of the Earth is black, and a cloud of 1.5 km at 10 km has `ε` of 0.3 to 0.6. The ground emits in the two bands with the window share of the temperature of its mean `T⁴`.
+
+For the Earth column of the tests (288 K, 6.5 K/km up to 11 km, relative humidity 0.95 below `σ = 0.5` and falling to 0 at the top, 280 ppm CO2), the clear-sky OLR is 269 W/m² and the downward flux at the ground is 308 W/m². The feedback at fixed relative humidity is 2.1 W/m²/K at 280 K to 288 K and 0.8 W/m²/K at 300 K to 310 K, as the window closes. A gray band alone cannot give the OLR and the downward flux at the ground together.
+
+The shortwave of the clear air is the absorption of water vapor of Lacis and Hansen (1974), as in NASA TM 83901, Sect. 2.4, Eq. 2.4.1:
+
+```
+A(y) = 2.9 y / ((1 + 141.5 y)^0.635 + 5.925 y)
+y = ∫ q (p / p_0) (T_0 / T)^0.5 dp / g,   p_0 = 101325 Pa,   T_0 = 273 K
+```
+
+`y` is in cm of water, along the slant path of the direct beam with the magnification `M = 35 / sqrt(1224 μ_0² + 1)`. The column gets the flux of the mean day, so `μ_0 = 0.5`. The beam that the ground and the clouds reflect goes up through the path from its reflector with the factor 1.66. `p_0` and `T_0` of the scaling are our choice. The infrared band of the Sun takes the water absorption. The visible band, which here is all light below 0.7 µm, takes the ozone absorption of Lacis and Hansen (1974), as in NASA TM 83901, Sect. 2.3, with `x` the ozone path in cm NTP along the slant:
+
+```
+A(x) = 0.02118 x / (1 + 0.042 x + 0.000323 x²) + 1.08173 x / (1 + 138.57 x)^0.805 + 0.0658 x / (1 + (103.63 x)³)
+```
+
+The beam that the ground and the clouds reflect goes up through the ozone with the factor 1.9. The ozone above the height `z` is the profile of Green (1964), `u(z) = a (1 + e^(−b/c)) / (1 + e^((z − b)/c))`, with `a = 0.3` cm, `b = 20` km, `c = 5` km, and `z = H ln(p_0 / p)` with `H = 7.3` km. The values of `a`, `b`, `c`, and `H` are our choice. Every world has this Earth-like ozone column for now. O2 and CO2 do not absorb. The clear Earth column absorbs 60 to 85 W/m² at 340 W/m² and `μ_0 = 0.5` (test bounds); Wild et al. (2019) give 73 W/m² for clear sky. In a single column at rest, with convection, the top layer (0 to 10 hPa) reaches 217 to 242 K with the ozone and 190 to 204 K without it; the longwave cooling of the gray band balances the ozone heating of 3 to 5 K/day.
+
+Sources: Byrne and O'Gorman (2013), Williams (2025), Mlawer et al. (1997), Lacis and Hansen (1974), NASA TM 83901, Wild et al. (2019), Abramowitz and Stegun (1964).
+
 ### Rivers
 
 The runoff of the model flows down the flow network of `vale-terrain`. The flow network has the resolution of the terrain, with at most 512 cells on each face. Its sea is below the sea level of the world. Each cell of the flow network takes the runoff of the model cell that holds its center, over its share of the area of that cell. The flow of a cell, in m³/s, is its own water plus the flow of the cells that drain into it, and at least 0.
@@ -969,6 +1008,8 @@ Ferziger, J. H., & Perić, M. (2002). Computational Methods for Fluid Dynamics (
 
 Forgan, D. (2014). Assessing circumbinary habitable zones using latitudinal energy balance modelling. Monthly Notices of the Royal Astronomical Society, 437(2), 1352–1361. https://doi.org/10.1093/mnras/stt1964
 
+Byrne, M. P., & O'Gorman, P. A. (2013). Land-ocean warming contrast over a wide range of climates: Convective quasi-equilibrium theory and idealized simulations. Journal of Climate, 26(12), 4000–4016. https://doi.org/10.1175/jcli-d-12-00262.1
+
 Frierson, D. M. W., Held, I. M., & Zurita-Gotor, P. (2006). A gray-radiation aquaplanet moist GCM. Part I: Static stability and eddy scale. Journal of the Atmospheric Sciences, 63(10), 2548–2566. https://doi.org/10.1175/jas3753.1
 
 Frierson, D. M. W., Held, I. M., & Zurita-Gotor, P. (2007). A gray-radiation aquaplanet moist GCM. Part II: Energy transports in altered climates. Journal of the Atmospheric Sciences, 64(5), 1680–1693. https://doi.org/10.1175/jas3913.1
@@ -1011,6 +1052,8 @@ Joshi, M. M., & Haberle, R. M. (2012). Suppression of the water ice and snow alb
 
 Karger, D. N., Conrad, O., Böhner, J., Kawohl, T., Kreft, H., Soria-Auza, R. W., Zimmermann, N. E., Linder, H. P., & Kessler, M. (2017). Climatologies at high resolution for the earth's land surface areas. Scientific Data, 4, 170122. https://doi.org/10.1038/sdata.2017.122
 
+Kiehl, J. T., Hack, J. J., Bonan, G. B., Boville, B. A., Briegleb, B. P., Williamson, D. L., & Rasch, P. J. (1998). The National Center for Atmospheric Research Community Climate Model: CCM3. Journal of Climate, 11(6), 1131–1149. https://doi.org/10.1175/1520-0442(1998)011<1131:TNCFAR>2.0.CO;2
+
 Kopparapu, R. K., Ramirez, R., Kasting, J. F., Eymet, V., Robinson, T. D., Mahadevan, S., Terrien, R. C., Domagal-Goldman, S., Meadows, V., & Deshpande, R. (2013). Habitable zones around main-sequence stars: New estimates. The Astrophysical Journal, 765(2), 131. https://doi.org/10.1088/0004-637x/765/2/131
 
 Kopparapu, R. K., Ramirez, R. M., SchottelKotte, J., Kasting, J. F., Domagal-Goldman, S., & Eymet, V. (2014). Habitable zones around main-sequence stars: Dependence on planetary mass. The Astrophysical Journal Letters, 787(2), L29. https://doi.org/10.1088/2041-8205/787/2/l29
@@ -1020,6 +1063,8 @@ Large, W. G., & Pond, S. (1981). Open ocean momentum flux measurements in modera
 Lindzen, R. S., & Hou, A. Y. (1988). Hadley circulations for zonally averaged heating centered off the equator. Journal of the Atmospheric Sciences, 45(17), 2416–2427. https://doi.org/10.1175/1520-0469(1988)045<2416:hcfzah>2.0.co;2
 
 Lindzen, R. S., & Nigam, S. (1987). On the role of sea surface temperature gradients in forcing low-level winds and convergence in the tropics. Journal of the Atmospheric Sciences, 44(17), 2418–2436. https://doi.org/10.1175/1520-0469(1987)044<2418:otross>2.0.co;2
+
+Lacis, A. A., & Hansen, J. (1974). A parameterization for the absorption of solar radiation in the Earth's atmosphere. Journal of the Atmospheric Sciences, 31(1), 118–133. https://doi.org/10.1175/1520-0469(1974)031<0118:apftao>2.0.co;2
 
 Loeb, N. G., Doelling, D. R., Wang, H., Su, W., Nguyen, C., Corbett, J. G., Liang, L., Mitrescu, C., Rose, F. G., & Kato, S. (2018). Clouds and the Earth's Radiant Energy System (CERES) Energy Balanced and Filled (EBAF) Top-of-Atmosphere (TOA) Edition-4.0 data product. Journal of Climate, 31(2), 895–918. https://doi.org/10.1175/JCLI-D-17-0208.1
 
@@ -1032,6 +1077,8 @@ Merlis, T. M., & Schneider, T. (2010). Atmospheric dynamics of Earth-like tidall
 Monsi, M., & Saeki, T. (1953). Über den Lichtfaktor in den Pflanzengesellschaften und seine Bedeutung für die Stoffproduktion. Japanese Journal of Botany, 14, 22–52.
 
 Murray, C. D., & Dermott, S. F. (1999). Solar System Dynamics. Cambridge University Press. https://doi.org/10.1017/cbo9781139174817
+
+Mlawer, E. J., Taubman, S. J., Brown, P. D., Iacono, M. J., & Clough, S. A. (1997). Radiative transfer for inhomogeneous atmospheres: RRTM, a validated correlated-k model for the longwave. Journal of Geophysical Research, 102(D14), 16663–16682. https://doi.org/10.1029/97jd00237
 
 Myhre, G., Highwood, E. J., Shine, K. P., & Stordal, F. (1998). New estimates of radiative forcing due to well mixed greenhouse gases. Geophysical Research Letters, 25(14), 2715–2718. https://doi.org/10.1029/98gl01908
 
@@ -1108,6 +1155,10 @@ Vallis, G. K. (2017). Atmospheric and Oceanic Fluid Dynamics (2nd ed.). Cambridg
 van der Vorst, H. A. (1992). Bi-CGSTAB: A fast and smoothly converging variant of Bi-CG for the solution of nonsymmetric linear systems. SIAM Journal on Scientific and Statistical Computing, 13(2), 631–644. https://doi.org/10.1137/0913035
 
 Widger, W. K., & Woodall, M. P. (1976). Integration of the Planck blackbody radiation function. Bulletin of the American Meteorological Society, 57(10), 1217–1219. https://doi.org/10.1175/1520-0477(1976)057<1217:iotpbr>2.0.co;2
+
+Wild, M., Hakuba, M. Z., Folini, D., Dütsch, M., Schär, C., & Ohmura, A. (2019). The cloud-free global energy balance and inferred cloud radiative effects: An assessment based on direct observations and climate models. Climate Dynamics, 52, 4787–4812. https://doi.org/10.1007/s00382-018-4413-y
+
+Williams, D. M. (2025). arXiv:2508.09353.
 
 Williams, D. M., & Kasting, J. F. (1997). Habitable planets with high obliquities. Icarus, 129(1), 254–267. https://doi.org/10.1006/icar.1997.5759
 

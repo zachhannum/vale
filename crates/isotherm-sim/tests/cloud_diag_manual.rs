@@ -30,9 +30,6 @@ fn manual_zonal_clouds() {
     let env = |k: &str| std::env::var(k).ok().and_then(|s| s.parse::<f64>().ok());
     {
         let p = &mut model.atmosphere_mut().phys;
-        if let Some(v) = env("DIAG_TAU") {
-            p.tau_cloud = v;
-        }
         if let Some(v) = env("DIAG_R") {
             p.r_cloud = [v, v];
         }
@@ -129,7 +126,17 @@ fn manual_zonal_clouds() {
             let ins = [b.insolation[2 * i], b.insolation[2 * i + 1]];
             let (mut h1, mut h2) = (vec![0.0; l], vec![0.0; l]);
             let absorbed = |cl: &[f64], cov: f64, h: &mut [f64]| {
-                let sw = radiation::shortwave(phys, &ph, &q, cl, cov, ins, h);
+                let sw = radiation::shortwave(
+                    phys,
+                    &ph,
+                    &q,
+                    &t,
+                    cl,
+                    cov,
+                    ins,
+                    radiation::MU0_EFFECTIVE,
+                    h,
+                );
                 let mut s = sw.air;
                 for bd in 0..BANDS {
                     for tl in 0..TILES {
@@ -142,8 +149,8 @@ fn manual_zonal_clouds() {
             };
             let zero = vec![0.0; l];
             let sw_cre = absorbed(&cloud, cover, &mut h1) - absorbed(&zero, 0.0, &mut h2);
-            let mut tau = vec![0.0; l + 1];
-            radiation::optical_depth(phys, dry, &ph, &q, &mut tau);
+            let (mut tau, mut tau_w) = (vec![0.0; l + 1], vec![0.0; l + 1]);
+            radiation::optical_depth(phys, dry, &ph, &q, &t, &mut tau, &mut tau_w);
             let t4: f64 = (0..TILES)
                 .map(|tl| b.share[i * TILES + tl] * b.ts[i * TILES + tl].powi(4))
                 .sum();
@@ -151,11 +158,11 @@ fn manual_zonal_clouds() {
                 let (mut up, mut dn, mut bi, mut h) = (
                     vec![0.0; l + 1],
                     vec![0.0; l + 1],
-                    vec![0.0; l + 1],
+                    vec![0.0; radiation::lw_work_len(l)],
                     vec![0.0; l],
                 );
                 radiation::longwave(
-                    phys, &ph, &tau, cl, &t, t4, &mut up, &mut dn, &mut bi, &mut h,
+                    phys, &ph, &tau, &tau_w, cl, &q, &t, t4, &mut up, &mut dn, &mut bi, &mut h,
                 )
                 .olr
             };
