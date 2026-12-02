@@ -11152,7 +11152,8 @@ fn the_layer_budget_counts_each_drawn_layer_once() {
 
 /// Prints the times of the save and of the undo of an ocean ridge stroke and
 /// of a paint stroke on a project with faces of 8,192 texels: the longest
-/// frame after pen up, the save, the undo, and the frames after the undo.
+/// frame after pen up, the save on the UI thread and to its end, the undo,
+/// and the frames after the undo.
 #[test]
 #[ignore = "manual"]
 fn manual_save_and_undo_times_of_a_large_stroke() {
@@ -11211,10 +11212,14 @@ fn manual_save_and_undo_times_of_a_large_stroke() {
                 break;
             }
         }
+        // The save after the stroke, as the frame after pen up starts it.
         let at = Instant::now();
-        h.state_mut().save_waiting().unwrap();
+        h.state_mut().save_tick(false, Instant::now());
         let save = ms(at);
-        let stats = h.state_mut().session.as_mut().unwrap().last_save();
+        let session = h.state_mut().session.as_mut().unwrap();
+        session.wait_for_save();
+        let thread = ms(at);
+        let stats = session.last_save();
         let at = Instant::now();
         h.state_mut().undo();
         let undo = ms(at);
@@ -11230,8 +11235,9 @@ fn manual_save_and_undo_times_of_a_large_stroke() {
         }
         let after = ms(at);
         println!(
-            "{name}: longest frame after pen up {longest:.0} ms, save {save:.0} ms \
-             ({} tiles written), undo {undo:.0} ms, {frames} frames after the undo in {after:.0} ms",
+            "{name}: longest frame after pen up {longest:.0} ms, save on the UI thread \
+             {save:.0} ms, save to its end {thread:.0} ms ({} tiles written), undo {undo:.0} ms, \
+             {frames} frames after the undo in {after:.0} ms",
             stats.tiles_written
         );
         h.state_mut().redo();
