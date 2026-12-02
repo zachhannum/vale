@@ -166,10 +166,12 @@ const TC2_45: [(usize, [f64; 3]); 3] = [
 
 /// The share by which an error norm of test 2 may exceed that of the
 /// prototype. The vorticity term of the core does no work, and the
-/// prototype's does not. Its mean of the potential vorticity of two edges
-/// doubles the error of the flow over the corners of the cube.
+/// prototype's does not. At 45 degrees, its mean of the potential vorticity
+/// of two edges adds an error over the whole sphere: l1 is 1.7 times and l2
+/// 1.4 times that of the prototype, and linf is about the same. At 0
+/// degrees, the errors are below those of the prototype.
 fn test2_tolerance(alpha_deg: f64) -> f64 {
-    if alpha_deg == 0.0 { 0.05 } else { 1.2 }
+    if alpha_deg == 0.0 { 0.05 } else { 0.75 }
 }
 
 fn test2_at(n: usize, alpha_deg: f64, table: &[(usize, [f64; 3]); 3]) -> f64 {

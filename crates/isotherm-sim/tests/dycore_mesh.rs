@@ -220,3 +220,34 @@ fn the_corrected_operators_match_their_definitions() {
         assert!((mid[e] - want).abs() < 1e-12, "midpoint {e}");
     }
 }
+
+/// The weights of the vorticity term are antisymmetric in the inner
+/// product `Σ l d`, and their first moment is at most about a seventh of
+/// the distance, at the corners of the cube, and falls with the size
+/// elsewhere.
+#[test]
+fn the_vorticity_weights_are_antisymmetric_with_a_small_first_moment() {
+    let mut last = f64::INFINITY;
+    for n in [8, 16, 32] {
+        let mesh = Mesh::new(&Grid::new(n));
+        let ld = |e: usize| mesh.edge_len[e] * mesh.edge_dist[e];
+        for e in 0..mesh.edges {
+            for (j, &e2) in mesh.cor_edges[e].iter().enumerate() {
+                let e2 = e2 as usize;
+                let k = mesh.cor_edges[e2]
+                    .iter()
+                    .position(|&o| o as usize == e)
+                    .unwrap();
+                let (a, b) = (ld(e) * mesh.cor_w[e][j], ld(e2) * mesh.cor_w[e2][k]);
+                assert!((a + b).abs() < 1e-12 * ld(e), "{e} {e2}: {a} {b}");
+            }
+        }
+        let m = mesh.coriolis_moment();
+        let max = m.iter().cloned().fold(0.0, f64::max);
+        let rms = (m.iter().map(|x| x * x).sum::<f64>() / m.len() as f64).sqrt();
+        println!("cs{n}: first moment max {max:.3}, rms {rms:.4}");
+        assert!(max < 0.15, "max {max}");
+        assert!(rms < 0.8 * last, "rms {rms} after {last}");
+        last = rms;
+    }
+}

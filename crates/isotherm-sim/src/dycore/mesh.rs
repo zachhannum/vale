@@ -112,10 +112,12 @@ pub struct Mesh {
     pub vert_circ: Vec<[f64; VERTEX_WIDTH]>,
     /// The six other edges of the two cells of each edge, and the weight of
     /// the flux of each in the tangential flux of the edge. The weights are
-    /// the antisymmetric part of those of the mean of the two cell vectors
-    /// of [`normal_to_cells`](crate::dycore::horizontal::normal_to_cells),
-    /// in the inner product `Σ length · distance`, made exact for a uniform
-    /// flux, as in Thuburn et al. (2009) and Ringler et al. (2010).
+    /// antisymmetric in the inner product `Σ length · distance` and exact
+    /// for a uniform flux, as in Thuburn et al. (2009) and Ringler et al.
+    /// (2010). They start from the antisymmetric part of those of the mean
+    /// of the two cell vectors of
+    /// [`normal_to_cells`](crate::dycore::horizontal::normal_to_cells), and
+    /// a least squares makes their first moment small.
     pub cor_edges: Vec<[u32; 6]>,
     pub cor_w: Vec<[f64; 6]>,
 }
@@ -356,10 +358,11 @@ impl Mesh {
 
     /// The weights of [`Mesh::cor_edges`]. `M(e, e′)` is the weight of the
     /// flux of `e′` in the mean of the two cell vectors of `e`, along
-    /// `m × t`, times `l d` of `e`. Its antisymmetric part does no work, and
-    /// the smallest antisymmetric change to it, by least squares, makes
-    /// the term exact for a uniform flux, as `M` is. The weight is the sum
-    /// over `l d`.
+    /// `m × t`, times `l d` of `e`. The weights are antisymmetric, so the
+    /// term does no work, and exact for a uniform flux, as `M` is. Within
+    /// these two conditions, they make the first moment of
+    /// [`Mesh::coriolis_moment`] small by least squares, and they stay near
+    /// the antisymmetric part of `M`. The weight is the sum over `l d`.
     fn build_coriolis(&mut self) {
         let ne = self.edges;
         let others = |e: usize| -> [usize; 6] {
@@ -389,88 +392,143 @@ impl Mesh {
             w * self.edge_len[e] * self.edge_dist[e]
         };
         let nbr: Vec<[usize; 6]> = (0..ne).map(others).collect();
-        // The antisymmetric part, and the residual of the uniform fluxes
-        // along `n` and `s` of each edge: the work of the symmetric part and
-        // of the diagonal.
-        let mut anti = vec![[0.0; 6]; ne];
-        let mut rhs = vec![0.0; 2 * ne];
+        let ld: Vec<f64> = (0..ne)
+            .map(|e| self.edge_len[e] * self.edge_dist[e])
+            .collect();
+
+        // One unknown `u` for each pair of edges: `M(e, e′) = L u` and
+        // `M(e′, e) = −L u`, with `L` the geometric mean of `l d`. The weight
+        // of `e′` in `e` is `coef · u`. It starts as the antisymmetric part.
+        let mut slot = vec![[0usize; 6]; ne];
+        let mut coef = vec![[0.0; 6]; ne];
+        let mut u0 = Vec::with_capacity(3 * ne);
         for e in 0..ne {
-            let basis = [self.edge_n[e], self.edge_s[e]];
             for (j, &e2) in nbr[e].iter().enumerate() {
-                let (a, b) = (raw(e, e2), raw(e2, e));
-                anti[e][j] = 0.5 * (a - b);
-                for (r, v) in basis.iter().enumerate() {
-                    rhs[2 * e + r] += 0.5 * (a + b) * dot(*v, self.edge_n[e2]);
+                if e2 < e {
+                    continue;
                 }
-            }
-            let d = raw(e, e);
-            for (r, v) in basis.iter().enumerate() {
-                rhs[2 * e + r] += d * dot(*v, self.edge_n[e]);
+                let k = nbr[e2].iter().position(|&o| o == e).expect("a pair");
+                let l = (ld[e] * ld[e2]).sqrt();
+                let p = u0.len();
+                u0.push(0.5 * (raw(e, e2) - raw(e2, e)) / l);
+                (slot[e][j], coef[e][j]) = (p, l / ld[e]);
+                (slot[e2][k], coef[e2][k]) = (p, -l / ld[e2]);
             }
         }
-        // The change `x(e, e′) = −x(e′, e)` of least norm with `C x = rhs`,
-        // as `x = Cᵀ λ` with `C Cᵀ λ = rhs`, by conjugate gradients.
-        let apply_ct = |lam: &[f64]| -> Vec<[f64; 6]> {
-            let mut x = vec![[0.0; 6]; ne];
-            for e in 0..ne {
-                for (j, &e2) in nbr[e].iter().enumerate() {
-                    let mut v = 0.0;
-                    for r in 0..2 {
-                        let b = if r == 0 {
-                            self.edge_n[e]
-                        } else {
-                            self.edge_s[e]
-                        };
-                        v += lam[2 * e + r] * dot(b, self.edge_n[e2]);
-                    }
-                    x[e][j] += v;
-                    // The same pair seen from `e′`, with the other sign.
-                    let k = nbr[e2].iter().position(|&o| o == e).expect("a pair");
-                    x[e2][k] -= v;
-                }
-            }
-            x
+        let np = u0.len();
+        let weights = |u: &[f64]| -> Vec<[f64; 6]> {
+            (0..ne)
+                .map(|e| std::array::from_fn(|j| coef[e][j] * u[slot[e][j]]))
+                .collect()
         };
-        let apply_c = |x: &[[f64; 6]]| -> Vec<f64> {
-            let mut out = vec![0.0; 2 * ne];
+        let gather = |g: &[[f64; 6]]| -> Vec<f64> {
+            let mut out = vec![0.0; np];
             for e in 0..ne {
-                for (j, &e2) in nbr[e].iter().enumerate() {
-                    out[2 * e] += x[e][j] * dot(self.edge_n[e], self.edge_n[e2]);
-                    out[2 * e + 1] += x[e][j] * dot(self.edge_s[e], self.edge_n[e2]);
+                for j in 0..6 {
+                    out[slot[e][j]] += coef[e][j] * g[e][j];
                 }
             }
             out
         };
-        let dotv = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
-        let mut lam = vec![0.0; 2 * ne];
-        let mut r = rhs.clone();
-        let mut p = r.clone();
-        let mut rr = dotv(&r, &r);
-        let goal = 1e-24 * rr.max(f64::MIN_POSITIVE);
-        for _ in 0..10 * ne {
-            if rr <= goal {
-                break;
-            }
-            let ap = apply_c(&apply_ct(&p));
-            let alpha = rr / dotv(&p, &ap);
-            for i in 0..2 * ne {
-                lam[i] += alpha * p[i];
-                r[i] -= alpha * ap[i];
-            }
-            let next = dotv(&r, &r);
-            let beta = next / rr;
-            rr = next;
-            for i in 0..2 * ne {
-                p[i] = r[i] + beta * p[i];
-            }
-        }
-        let x = apply_ct(&lam);
+
+        // The exactness for the uniform fluxes along `n` and `s` of each
+        // edge, with the target of `M`, and the first moments.
+        let mut exact = vec![[[0.0; 6]; 2]; ne];
+        let mut target = vec![0.0; 2 * ne];
+        let mut moment = vec![[[0.0; 6]; 4]; ne];
         for e in 0..ne {
-            let ld = self.edge_len[e] * self.edge_dist[e];
-            self.cor_edges.push(nbr[e].map(|o| o as u32));
-            self.cor_w
-                .push(std::array::from_fn(|j| (anti[e][j] + x[e][j]) / ld));
+            let basis = [self.edge_n[e], self.edge_s[e]];
+            for (j, &e2) in nbr[e].iter().enumerate() {
+                let w = raw(e, e2) / ld[e];
+                for (r, b) in basis.iter().enumerate() {
+                    exact[e][r][j] = dot(*b, self.edge_n[e2]);
+                    target[2 * e + r] += w * exact[e][r][j];
+                }
+                let m = self.moment_row(e, e2);
+                for q in 0..4 {
+                    moment[e][q][j] = m[q];
+                }
+            }
+            for (r, b) in basis.iter().enumerate() {
+                target[2 * e + r] += raw(e, e) / ld[e] * dot(*b, self.edge_n[e]);
+            }
         }
+        let c = |u: &[f64]| apply_rows(&exact, &weights(u));
+        let ct = |lam: &[f64]| gather(&rows_t(&exact, lam));
+        let tnorm = target.iter().map(|x| x * x).sum::<f64>().sqrt();
+        // The smallest change `Cᵀ λ` that makes `u` exact.
+        let project = |u: &mut Vec<f64>| {
+            let rhs: Vec<f64> = c(u).iter().zip(&target).map(|(a, b)| b - a).collect();
+            let mut lam = vec![0.0; 2 * ne];
+            conjugate_gradients(|x| c(&ct(x)), &rhs, &mut lam, 1e-13 * tnorm, 10 * ne);
+            for (u, d) in u.iter_mut().zip(ct(&lam)) {
+                *u += d;
+            }
+            let res = c(u)
+                .iter()
+                .zip(&target)
+                .map(|(a, b)| (a - b).powi(2))
+                .sum::<f64>();
+            assert!(
+                res.sqrt() <= 1e-10 * tnorm,
+                "the weights of the vorticity term are not exact for a uniform flux: \
+                 residual {:.2e} of {tnorm:.2e}",
+                res.sqrt()
+            );
+        };
+        let mut start = u0;
+        project(&mut start);
+        // The least squares of the moment, with a penalty on the exactness
+        // and a pull toward the start, then the exact projection.
+        let (mu, eps) = (CORIOLIS_PENALTY, CORIOLIS_PULL);
+        let ctt = ct(&target);
+        let b: Vec<f64> = (0..np).map(|p| mu * ctt[p] + eps * start[p]).collect();
+        let normal = |u: &[f64]| -> Vec<f64> {
+            let w = weights(u);
+            let a = gather(&rows_t(&moment, &apply_rows(&moment, &w)));
+            let cc = ct(&apply_rows(&exact, &w));
+            (0..np).map(|p| a[p] + mu * cc[p] + eps * u[p]).collect()
+        };
+        let mut u = start.clone();
+        let bnorm = b.iter().map(|x| x * x).sum::<f64>().sqrt();
+        let goal = CORIOLIS_TOLERANCE * bnorm;
+        conjugate_gradients(normal, &b, &mut u, goal, CORIOLIS_ITERATIONS);
+        project(&mut u);
+        let w = weights(&u);
+        for e in 0..ne {
+            self.cor_edges.push(nbr[e].map(|o| o as u32));
+            self.cor_w.push(w[e]);
+        }
+    }
+
+    /// The first moment of the weight of `e2` in the tangential flux of
+    /// `e`, over the distance of `e`: `(b · n′) (g · (m′ − m)) / 2d` for
+    /// `b` and `g` each `n` and `s` of `e`, in the order `bg` = `nn`, `ns`,
+    /// `sn`, `ss`. With the mean of the potential vorticity of two edges,
+    /// the sum of the weights times these rows is the error of the term for
+    /// a uniform flux and a uniform gradient of the potential vorticity.
+    fn moment_row(&self, e: usize, e2: usize) -> [f64; 4] {
+        let basis = [self.edge_n[e], self.edge_s[e]];
+        let dm = sub(self.edge_mid[e2], self.edge_mid[e]);
+        let scale = 0.5 / self.edge_dist[e];
+        std::array::from_fn(|q| dot(basis[q / 2], self.edge_n[e2]) * dot(basis[q % 2], dm) * scale)
+    }
+
+    /// The size of the first moment of the weights of each edge: the
+    /// Frobenius norm of the four sums of [`Mesh::moment_row`].
+    pub fn coriolis_moment(&self) -> Vec<f64> {
+        (0..self.edges)
+            .map(|e| {
+                let mut m = [0.0; 4];
+                for (&e2, &w) in self.cor_edges[e].iter().zip(&self.cor_w[e]) {
+                    let r = self.moment_row(e, e2 as usize);
+                    for q in 0..4 {
+                        m[q] += w * r[q];
+                    }
+                }
+                m.iter().map(|x| x * x).sum::<f64>().sqrt()
+            })
+            .collect()
     }
 
     fn build_vertices(&mut self) {
@@ -562,4 +620,68 @@ impl Mesh {
             self.rec_nrm.push(vectors[1]);
         }
     }
+}
+
+/// The weight of the exactness in the least squares of the weights of the
+/// vorticity term.
+const CORIOLIS_PENALTY: f64 = 10.0;
+/// The pull of the weights of the vorticity term toward their start.
+const CORIOLIS_PULL: f64 = 1e-5;
+/// The relative residual and the most iterations of the least squares of
+/// the weights.
+const CORIOLIS_TOLERANCE: f64 = 1e-6;
+const CORIOLIS_ITERATIONS: usize = 4000;
+
+/// `R` rows of six weights for each edge, times the weights of each edge.
+fn apply_rows<const R: usize>(a: &[[[f64; 6]; R]], w: &[[f64; 6]]) -> Vec<f64> {
+    let mut out = vec![0.0; R * a.len()];
+    for (e, a) in a.iter().enumerate() {
+        for r in 0..R {
+            out[R * e + r] = (0..6).map(|j| a[r][j] * w[e][j]).sum();
+        }
+    }
+    out
+}
+
+/// The transpose of [`apply_rows`].
+fn rows_t<const R: usize>(a: &[[[f64; 6]; R]], lam: &[f64]) -> Vec<[f64; 6]> {
+    a.iter()
+        .enumerate()
+        .map(|(e, a)| std::array::from_fn(|j| (0..R).map(|r| a[r][j] * lam[R * e + r]).sum()))
+        .collect()
+}
+
+/// Solves `A x = b` for a symmetric positive semidefinite `A` by conjugate
+/// gradients from the given `x`, until the residual is at most `goal`.
+/// Returns the iterations.
+fn conjugate_gradients(
+    apply: impl Fn(&[f64]) -> Vec<f64>,
+    b: &[f64],
+    x: &mut [f64],
+    goal: f64,
+    most: usize,
+) -> usize {
+    let dotv = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+    let ax = apply(x);
+    let mut r: Vec<f64> = b.iter().zip(&ax).map(|(b, a)| b - a).collect();
+    let mut p = r.clone();
+    let mut rr = dotv(&r, &r);
+    for it in 0..most {
+        if rr <= goal * goal {
+            return it;
+        }
+        let ap = apply(&p);
+        let alpha = rr / dotv(&p, &ap);
+        for i in 0..x.len() {
+            x[i] += alpha * p[i];
+            r[i] -= alpha * ap[i];
+        }
+        let next = dotv(&r, &r);
+        let beta = next / rr;
+        rr = next;
+        for i in 0..x.len() {
+            p[i] = r[i] + beta * p[i];
+        }
+    }
+    most
 }
