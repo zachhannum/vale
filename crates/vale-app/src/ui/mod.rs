@@ -1435,6 +1435,8 @@ impl AppState {
             return;
         }
         self.pass_step_selection();
+        // The undo or the redo that runs ends before the save.
+        self.finish_step(true);
         let Some(session) = &mut self.session else {
             return;
         };
@@ -2992,6 +2994,8 @@ impl AppState {
         self.save_resume();
         let edits = self.edits();
         self.pass_step_selection();
+        // The undo or the redo that runs ends before the save.
+        self.finish_step(true);
         let Some(session) = &mut self.session else {
             return Ok(());
         };
@@ -3161,6 +3165,8 @@ impl AppState {
     pub fn save_now(&mut self) -> bool {
         self.commit_new_feature();
         self.pass_step_selection();
+        // The undo or the redo that runs ends before the save.
+        self.finish_step(true);
         let Some(session) = &mut self.session else {
             return true;
         };
@@ -4291,6 +4297,8 @@ impl AppState {
         // The next edit must not join this undo step.
         let edits = self.edits();
         self.pass_step_selection();
+        // The undo or the redo that runs ends before the save.
+        self.finish_step(true);
         let Some(session) = self.session.as_mut() else {
             return;
         };
