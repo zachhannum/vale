@@ -25,6 +25,7 @@ pub mod brush;
 pub mod combine;
 #[cfg(test)]
 mod detail_tests;
+pub mod enclose;
 pub mod erode;
 pub mod export;
 pub mod fit;

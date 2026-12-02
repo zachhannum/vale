@@ -185,6 +185,96 @@ pub(super) fn overlay_open(
         .collect()
 }
 
+/// The areas that open and closed paths enclose, each as its simple rings
+/// with the area on the left. In each group of connected paths, the largest
+/// area is outside. An area of one group that holds another group has a
+/// hole for it. With `keep`, each area that `keep` holds is in the output,
+/// and the area outside all groups too. Without `keep`, each area but the
+/// outside is in the output. `keep` gets a point inside an area.
+pub(super) fn enclosed(
+    open: &[Vec<PathVertex>],
+    closed: &[Vec<PathVertex>],
+    keep: Option<&dyn Fn(V3) -> bool>,
+) -> Vec<Vec<Vec<PathVertex>>> {
+    let mut paths: Vec<(Vec<Node>, bool)> = (closed.iter())
+        .map(|p| (unspike(p, true), true))
+        .filter(|c| c.0.len() >= 3)
+        .collect();
+    paths.extend(
+        open.iter()
+            .map(|p| (unspike(p, false), false))
+            .filter(|c| c.0.len() >= 2),
+    );
+    if paths.is_empty() {
+        return Vec::new();
+    }
+    let graph = Graph::new(&paths);
+    let faces = graph.faces();
+    let face_of = graph.face_of(&faces);
+    let mut rings: Vec<Vec<Vec<PathVertex>>> = vec![Vec::new(); faces.len()];
+    for (h, walk) in graph.walk(|h| face_of[h] != face_of[h ^ 1]) {
+        rings[face_of[h]].extend(walk);
+    }
+    let mut parent: Vec<usize> = (0..graph.points.len()).collect();
+    for e in &graph.half {
+        union(&mut parent, e.from, e.to);
+    }
+    let group: Vec<usize> = (faces.iter())
+        .map(|f| find(&mut parent, graph.half[f[0]].from))
+        .collect();
+    let area: Vec<f64> = (rings.iter())
+        .map(|r| {
+            (r.iter())
+                .map(|r| signed_area(&dirs(r)).rem_euclid(2.0 * TAU))
+                .sum()
+        })
+        .collect();
+    // The outside of each group.
+    let mut outside = vec![usize::MAX; graph.points.len()];
+    for f in 0..faces.len() {
+        let o = &mut outside[group[f]];
+        if *o == usize::MAX || area[f] > area[*o] {
+            *o = f;
+        }
+    }
+    let is_outside = |f: usize| outside[group[f]] == f;
+    let shapes: Vec<Vec<Vec<V3>>> = rings
+        .iter()
+        .map(|r| r.iter().map(|r| dirs(r)).collect())
+        .collect();
+    let mut out: Vec<Option<Vec<Vec<PathVertex>>>> = (0..faces.len())
+        .map(|f| {
+            let kept = !is_outside(f) && !rings[f].is_empty();
+            let kept = kept && keep.is_none_or(|k| k(graph.inside(&faces[f])));
+            kept.then(|| rings[f].clone())
+        })
+        .collect();
+    let mut top: Vec<usize> = Vec::new();
+    for o in (0..faces.len()).filter(|&f| is_outside(f) && !rings[f].is_empty()) {
+        let p = graph.points[graph.half[faces[o][0]].from];
+        // The smallest area of another group that holds this group.
+        let holder = (0..faces.len())
+            .filter(|&f| !is_outside(f) && group[f] != group[o])
+            .filter(|&f| super::vector::contains(&shapes[f], p))
+            .min_by(|&a, &b| area[a].total_cmp(&area[b]));
+        match holder {
+            Some(f) => {
+                if let Some(rings_f) = &mut out[f] {
+                    rings_f.extend(rings[o].iter().cloned());
+                }
+            }
+            None => top.push(o),
+        }
+    }
+    let mut areas: Vec<Vec<Vec<PathVertex>>> = out.into_iter().flatten().collect();
+    if let (Some(k), Some(&o)) = (keep, top.first())
+        && k(graph.inside(&faces[o]))
+    {
+        areas.push(top.iter().flat_map(|&o| rings[o].iter().cloned()).collect());
+    }
+    areas
+}
+
 /// The pieces of the area between closed paths that `inside` holds, where
 /// an open path cuts it from side to side. Each piece is its simple rings,
 /// with the inside on the left. Two pieces share the vertices of the cut.
