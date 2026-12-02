@@ -69,7 +69,17 @@ fn cloud_effects(model: &Model) -> (Vec<f64>, Vec<f64>) {
         let ins = [b.insolation[2 * i], b.insolation[2 * i + 1]];
         let absorbed = |cl: &[f64], cov: f64| {
             let mut h = vec![0.0; l];
-            let s = radiation::shortwave(phys, &ph, &q, cl, cov, ins, &mut h);
+            let s = radiation::shortwave(
+                phys,
+                &ph,
+                &q,
+                &t,
+                cl,
+                cov,
+                ins,
+                radiation::MU0_EFFECTIVE,
+                &mut h,
+            );
             let mut a = s.air;
             for bd in 0..BANDS {
                 for tl in 0..TILES {
@@ -82,8 +92,8 @@ fn cloud_effects(model: &Model) -> (Vec<f64>, Vec<f64>) {
         };
         let zero = vec![0.0; l];
         sw[i] = absorbed(&cloud, cover) - absorbed(&zero, 0.0);
-        let mut tau = vec![0.0; l + 1];
-        radiation::optical_depth(phys, dry, &ph, &q, &mut tau);
+        let (mut tau, mut tau_w) = (vec![0.0; l + 1], vec![0.0; l + 1]);
+        radiation::optical_depth(phys, dry, &ph, &q, &t, &mut tau, &mut tau_w);
         let t4: f64 = (0..TILES)
             .map(|tl| b.share[i * TILES + tl] * b.ts[i * TILES + tl].powi(4))
             .sum();
@@ -91,11 +101,11 @@ fn cloud_effects(model: &Model) -> (Vec<f64>, Vec<f64>) {
             let (mut up, mut dn, mut bi, mut h) = (
                 vec![0.0; l + 1],
                 vec![0.0; l + 1],
-                vec![0.0; l + 1],
+                vec![0.0; radiation::lw_work_len(l)],
                 vec![0.0; l],
             );
             radiation::longwave(
-                phys, &ph, &tau, cl, &t, t4, &mut up, &mut dn, &mut bi, &mut h,
+                phys, &ph, &tau, &tau_w, cl, &t, t4, &mut up, &mut dn, &mut bi, &mut h,
             )
             .olr
         };

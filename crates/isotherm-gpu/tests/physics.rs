@@ -294,27 +294,38 @@ fn cpu_parts(phys: &Physics, vert: &Levels, c: &Col) -> Parts {
         cache.cloud.iter_mut().for_each(|x| *x = 0.0);
     }
     cache.cover = clouds::total_cover(&cache.cloud);
-    radiation::optical_depth(phys, c.dry_tau, &p_half, &s.q, &mut sc.tau);
+    radiation::optical_depth(
+        phys,
+        c.dry_tau,
+        &p_half,
+        &s.q,
+        &s.t,
+        &mut sc.tau,
+        &mut sc.tau_w,
+    );
     let t4: f64 = tiles.iter().map(|tl| tl.share * tl.t_s.powi(4)).sum();
     let lw = radiation::longwave(
         phys,
         &p_half,
         &sc.tau,
+        &sc.tau_w,
         &cache.cloud,
         &s.t,
         t4,
         &mut sc.up,
         &mut sc.down,
-        &mut sc.cond,
+        &mut sc.lw_work,
         &mut cache.lw_heating,
     );
     let sw = radiation::shortwave(
         phys,
         &p_half,
         &s.q,
+        &s.t,
         &cache.cloud,
         cache.cover,
         c.ins,
+        radiation::MU0_EFFECTIVE,
         &mut cache.sw_heating,
     );
     cache.olr = lw.olr;

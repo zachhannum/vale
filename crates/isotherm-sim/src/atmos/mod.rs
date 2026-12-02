@@ -207,6 +207,10 @@ pub struct Scratch {
     pub phi_half: Vec<f64>,
     /// The optical depth at the half levels (`L + 1`).
     pub tau: Vec<f64>,
+    /// The optical depth of the window band, and the work space of the
+    /// longwave.
+    pub tau_w: Vec<f64>,
+    pub lw_work: Vec<f64>,
     /// The longwave fluxes at the half levels (`L + 1`).
     pub up: Vec<f64>,
     pub down: Vec<f64>,
@@ -232,6 +236,8 @@ impl Scratch {
             phi: v(levels),
             phi_half: v(levels + 1),
             tau: v(levels + 1),
+            tau_w: v(levels + 1),
+            lw_work: v(radiation::lw_work_len(levels)),
             up: v(levels + 1),
             down: v(levels + 1),
             t_ref: v(levels),

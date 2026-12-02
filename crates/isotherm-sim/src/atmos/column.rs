@@ -194,27 +194,38 @@ pub fn step_column_timed(
             cache.cloud.iter_mut().for_each(|c| *c = 0.0);
         }
         cache.cover = clouds::total_cover(&cache.cloud);
-        radiation::optical_depth(phys, x.dry_tau, x.p_half, st.q, &mut scratch.tau);
+        radiation::optical_depth(
+            phys,
+            x.dry_tau,
+            x.p_half,
+            st.q,
+            st.t,
+            &mut scratch.tau,
+            &mut scratch.tau_w,
+        );
         let t4: f64 = st.tiles.iter().map(|tl| tl.share * tl.t_s.powi(4)).sum();
         let lw = radiation::longwave(
             phys,
             x.p_half,
             &scratch.tau,
+            &scratch.tau_w,
             &cache.cloud,
             st.t,
             t4,
             &mut scratch.up,
             &mut scratch.down,
-            &mut scratch.cond,
+            &mut scratch.lw_work,
             &mut cache.lw_heating,
         );
         let sw = radiation::shortwave(
             phys,
             x.p_half,
             st.q,
+            st.t,
             &cache.cloud,
             cache.cover,
             x.insolation,
+            radiation::MU0_EFFECTIVE,
             &mut cache.sw_heating,
         );
         cache.olr = lw.olr;
