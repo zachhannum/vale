@@ -13,7 +13,7 @@ use vale_store::{
 };
 use vale_terrain::{Bands, FACES, Heightmap, Stop, StopLine, reduced_face_size};
 
-use crate::document::Document;
+use crate::document::{Document, Tracked};
 use crate::files::Files;
 use crate::globe::detail::{self, DetailRequest};
 use crate::globe::view::GlobeView;
@@ -135,6 +135,11 @@ pub struct Session {
     changed_at: Option<Instant>,
     /// The last `tick` had `hold`.
     held: bool,
+    /// The revision of the project at the last check that found no change.
+    /// `None`: the file changed after that check.
+    clean: Option<u64>,
+    /// The count of the checks of the project for a change.
+    checks: u64,
     /// The tile rows that the last save changed.
     pub last_save: SaveStats,
     /// The count of the saves that changed the file.
@@ -229,6 +234,8 @@ impl Session {
             thumbnail_stale: thumbnail.is_none(),
             changed_at: None,
             held: false,
+            clean: None,
+            checks: 0,
             last_save: SaveStats::default(),
             saves: 0,
             last_restored: Vec::new(),
@@ -257,6 +264,7 @@ impl Session {
     }
 
     fn mark_changed(&mut self) {
+        self.clean = None;
         if let Some(work) = &mut self.work {
             work.mark_changed(Instant::now());
         }
@@ -485,14 +493,19 @@ impl Session {
     /// The changes of one hold are one save, at the end of the hold.
     pub fn tick(
         &mut self,
-        project: &mut Project,
+        project: &mut Tracked,
         maps: &mut Maps,
         hold: bool,
         now: Instant,
     ) -> Result<Option<Duration>, StoreError> {
         let released = self.held && !hold;
         self.held = hold;
+        if self.is_clean(project, maps) {
+            self.changed_at = None;
+            return Ok(None);
+        }
         if !self.changed(project, maps) {
+            self.clean = Some(project.revision());
             self.changed_at = None;
             return Ok(None);
         }
@@ -548,6 +561,22 @@ impl Session {
     /// The count of the saves that changed the file.
     pub fn saves(&self) -> u64 {
         self.saves
+    }
+
+    /// The count of the checks of the project for a change.
+    pub fn checks(&self) -> u64 {
+        self.checks
+    }
+
+    /// True if the last check found no change, and the project and the
+    /// heightmaps did not change after it.
+    fn is_clean(&self, project: &Tracked, maps: &Maps) -> bool {
+        self.clean == Some(project.revision())
+            && maps.iter().all(|(id, map)| {
+                let raster = project.raster(*id);
+                let raster = raster.filter(|r| r.face_size as usize == map.face_size());
+                raster.is_none_or(|r| !map.has_changes() && record_is_current(r, map))
+            })
     }
 
     /// True if a change waits for its save.
@@ -667,7 +696,8 @@ impl Session {
     /// saved state has a style for each layer in each map with no map style
     /// and in each map style. Returns `true`
     /// if the file does not hold the project or a heightmap.
-    fn changed(&self, project: &mut Project, maps: &Maps) -> bool {
+    fn changed(&mut self, project: &mut Project, maps: &Maps) -> bool {
+        self.checks += 1;
         let mut painted = false;
         for (id, map) in maps {
             let raster = project.raster_mut(*id);
@@ -859,18 +889,8 @@ pub fn sync_record(raster: &mut Raster, map: &Heightmap) {
     raster.value_min = map.bands.min();
     raster.value_max = map.bands.max();
     raster.base = map.base();
-    let stops = map.bands.stops();
-    let same = raster.stops.len() == stops.len()
-        && raster.stops.iter().zip(stops).all(|(a, b)| {
-            a.value == b.value
-                && a.line.on == b.line.on
-                && a.line.weight == b.line.weight
-                && a.line.color == b.line.color
-                && a.line.darker == b.line.darker
-                && a.line.darken == b.line.darken
-        });
-    if !same {
-        raster.stops = record_stops(stops);
+    if !same_stops(&raster.stops, map.bands.stops()) {
+        raster.stops = record_stops(map.bands.stops());
     }
     if raster.colors != map.bands.colors() {
         raster.colors = map.bands.colors().to_vec();
@@ -878,6 +898,28 @@ pub fn sync_record(raster: &mut Raster, map: &Heightmap) {
     if raster.names != map.bands.names() {
         raster.names = map.bands.names().to_vec();
     }
+}
+
+/// True if `sync_record` does not change the record.
+pub fn record_is_current(raster: &Raster, map: &Heightmap) -> bool {
+    raster.value_min == map.bands.min()
+        && raster.value_max == map.bands.max()
+        && raster.base == map.base()
+        && same_stops(&raster.stops, map.bands.stops())
+        && raster.colors == map.bands.colors()
+        && raster.names == map.bands.names()
+}
+
+fn same_stops(record: &[vale_store::Stop], stops: &[Stop]) -> bool {
+    record.len() == stops.len()
+        && record.iter().zip(stops).all(|(a, b)| {
+            a.value == b.value
+                && a.line.on == b.line.on
+                && a.line.weight == b.line.weight
+                && a.line.color == b.line.color
+                && a.line.darker == b.line.darker
+                && a.line.darken == b.line.darken
+        })
 }
 
 /// Puts the stops, the band colors, and the band names of `bands` into a

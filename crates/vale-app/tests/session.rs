@@ -2663,3 +2663,101 @@ fn a_layer_with_only_its_reduced_heightmap_changes_its_range() {
     assert_eq!(record_range(&state, height), (old.min, old.max));
     assert!(same_tiles(&stored_map(&state, height), &before));
 }
+
+/// The sample world with a project file and a height layer, after its
+/// first save.
+fn saved_sample(path: &std::path::Path) -> AppState {
+    let mut state = AppState::new(Document::sample()).unwrap();
+    state.headless = true;
+    state.session = Some(Session::open(path, &mut state.doc).unwrap());
+    state
+        .add_raster(RasterSpec::height("Height", 1024))
+        .unwrap();
+    state.save_tick(false, Instant::now() + SAVE_DELAY * 4);
+    state
+}
+
+#[test]
+fn a_frame_with_no_change_does_not_check_the_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(eframe::egui::vec2(1280.0, 800.0))
+        .build_ui_state(
+            |ui, state: &mut AppState| vale_app::ui::draw(ui, state),
+            saved_sample(&dir.path().join("project.gpkg")),
+        );
+    let now = Instant::now() + SAVE_DELAY * 8;
+    for _ in 0..3 {
+        h.step();
+        h.state_mut().save_tick(false, now);
+    }
+    let checks = h.state().session.as_ref().unwrap().checks();
+    for _ in 0..3 {
+        h.step();
+        h.state_mut().save_tick(false, now);
+    }
+    assert_eq!(h.state().session.as_ref().unwrap().checks(), checks);
+}
+
+#[test]
+fn an_edit_after_frames_with_no_change_is_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("project.gpkg");
+    let mut state = saved_sample(&path);
+    let start = Instant::now() + SAVE_DELAY * 8;
+    state.save_tick(false, start);
+    let saves = state.session.as_ref().unwrap().saves();
+
+    state.doc.project.world.name = "Edited".to_string();
+    assert!(state.save_tick(false, start).is_some());
+    assert_eq!(state.session.as_ref().unwrap().saves(), saves);
+    state.save_tick(false, start + SAVE_DELAY);
+    assert_eq!(state.session.as_ref().unwrap().saves(), saves + 1);
+    assert_eq!(ProjectFile::open(&path).unwrap().1.world.name, "Edited");
+}
+
+#[test]
+fn a_change_of_the_bands_after_a_tick_with_no_change_is_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("project.gpkg");
+    let (mut session, mut doc, mut map) = start(&path);
+    paint(&mut map, 45.0, 35.3, 0.2);
+    session
+        .flush(&mut doc.project, &mut maps(&mut map))
+        .unwrap();
+    let now = Instant::now();
+    for _ in 0..2 {
+        let tick = session.tick(&mut doc.project, &mut maps(&mut map), false, now);
+        assert_eq!(tick.unwrap(), None);
+    }
+
+    assert!(map.bands.set_color(2, [1, 2, 3]));
+    let tick = session.tick(&mut doc.project, &mut maps(&mut map), false, now);
+    assert_eq!(tick.unwrap(), Some(SAVE_DELAY));
+    let tick = session.tick(
+        &mut doc.project,
+        &mut maps(&mut map),
+        false,
+        now + SAVE_DELAY,
+    );
+    assert_eq!(tick.unwrap(), None);
+    let project = ProjectFile::open(&path).unwrap().1;
+    assert_eq!(project.rasters()[0].colors[2], [1, 2, 3]);
+    assert!(session.undo(&mut doc, &mut maps(&mut map)).unwrap());
+    assert_ne!(map.bands.colors()[2], [1, 2, 3]);
+}
+
+/// Prints the time of `save_tick` in a frame with no change.
+#[test]
+fn manual_save_tick_times() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = saved_sample(&dir.path().join("project.gpkg"));
+    let now = Instant::now() + SAVE_DELAY * 8;
+    state.save_tick(false, now);
+    let frames = 1000;
+    let start = Instant::now();
+    for _ in 0..frames {
+        state.save_tick(false, now);
+    }
+    println!("save_tick with no change: {:?}", start.elapsed() / frames);
+}

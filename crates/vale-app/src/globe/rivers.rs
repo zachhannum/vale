@@ -79,7 +79,7 @@ pub fn cell_angle(window: &Window) -> f64 {
 /// Each job has the radius of the world in kilometers. A global job also has
 /// the smallest lake in steradians.
 enum Job {
-    Global(u64, CoarseHeights, f64, f64),
+    Global(u64, Arc<CoarseHeights>, f64, f64),
     Window(u64, WindowHeights, f64),
 }
 
@@ -102,8 +102,10 @@ impl Count {
 }
 
 pub struct Rivers {
-    /// The coarse copy of the heightmap that the flow comes from.
-    coarse: CoarseHeights,
+    /// The coarse copy of the heightmap that the flow comes from. A request
+    /// shares it with the worker, and an update copies it only while the
+    /// worker holds it.
+    coarse: Arc<CoarseHeights>,
     /// A request computes its result on the thread that asks, so the result
     /// is ready at the next poll.
     sync: bool,
@@ -170,7 +172,7 @@ impl Rivers {
     pub fn new(map: &Heightmap, sync: bool) -> Rivers {
         let (done, results) = mpsc::channel();
         Rivers {
-            coarse: CoarseHeights::new(map),
+            coarse: Arc::new(CoarseHeights::new(map)),
             sync,
             flow: None,
             has_flow: false,
@@ -218,12 +220,12 @@ impl Rivers {
 
     /// Reads the whole heightmap again.
     pub fn rebuild(&mut self, map: &Heightmap) {
-        self.coarse = CoarseHeights::new(map);
+        self.coarse = Arc::new(CoarseHeights::new(map));
     }
 
     /// Reads the texels of one rectangle again.
     pub fn update(&mut self, map: &Heightmap, face: usize, rect: TexelRect) {
-        self.coarse.update(map, face, rect);
+        Arc::make_mut(&mut self.coarse).update(map, face, rect);
     }
 
     fn send(&mut self, job: Job) {
@@ -243,7 +245,7 @@ impl Rivers {
     pub fn request(&mut self) {
         self.global.sent += 1;
         self.has_flow = true;
-        let (number, heights) = (self.global.sent, self.coarse.clone());
+        let (number, heights) = (self.global.sent, Arc::clone(&self.coarse));
         if self.sync {
             let flow = self
                 .flow
@@ -377,6 +379,26 @@ mod tests {
 
         // The whole heightmap is sea again.
         rivers.rebuild(&map);
+        rivers.request();
+        assert!(!wait(&mut rivers).0.unwrap().has_rivers());
+    }
+
+    #[test]
+    fn an_update_after_a_request_does_not_change_its_heights() {
+        const N: usize = 64;
+        let mut map = hill(N);
+        let mut rivers = Rivers::new(&map, false);
+        rivers.request();
+        let sea = Elevation::default().level(-100.0);
+        (0..N).for_each(|y| (0..N).for_each(|x| map.set(0, x, y, sea)));
+        let all = TexelRect {
+            x0: 0,
+            y0: 0,
+            x1: N,
+            y1: N,
+        };
+        rivers.update(&map, 0, all);
+        assert!(wait(&mut rivers).0.unwrap().has_rivers());
         rivers.request();
         assert!(!wait(&mut rivers).0.unwrap().has_rivers());
     }
@@ -542,5 +564,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Prints the time that a request takes on the calling thread.
+    #[test]
+    fn manual_request_times() {
+        let map = hill(2048);
+        let mut rivers = Rivers::new(&map, false);
+        rivers.set_world_km(6371.0);
+        let middle = lonlat_to_dir(0.0, 0.0);
+        let times = 20;
+        let start = std::time::Instant::now();
+        for _ in 0..times {
+            rivers.request();
+        }
+        let global = start.elapsed() / times;
+        let window = choose_window(middle, 0.05, map.face_size(), None).unwrap();
+        let start = std::time::Instant::now();
+        for _ in 0..times {
+            rivers.request_window(&map, window);
+        }
+        println!("request_window: {:?}", start.elapsed() / times);
+        println!("request: {global:?}");
+        wait(&mut rivers);
     }
 }
