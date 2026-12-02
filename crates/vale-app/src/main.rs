@@ -264,6 +264,7 @@ fn run() -> anyhow::Result<u8> {
 }
 
 fn main() -> ExitCode {
+    vale_app::trace::install();
     match run() {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
