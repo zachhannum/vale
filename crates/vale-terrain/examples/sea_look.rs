@@ -6,7 +6,7 @@
 //! ```
 //!
 //! MODE is `abyssal`, `seamounts`, `ridge`, `plateau`, `scarp`, `trench`,
-//! `backarc`, `hotspot`, `margin`, `chain`, or `all`. SEED is 0 if it is not given. The picture
+//! `backarc`, `hotspot`, `margin`, `chain`, `islands`, or `all`. SEED is 0 if it is not given. The picture
 //! is `target/sea-look/MODE-SEED.png`, with the painted floor on the left.
 //! The GEBCO regions go to `target/gebco/look`, and `curl` fetches each
 //! region that is not there yet.
@@ -20,7 +20,9 @@
 //!
 //! The mode `chain` is the Hotspot track mode with its reefs on, along a
 //! stroke of 2,550 km, next to the Hawaiian Ridge from Kure Atoll to the
-//! Big Island, with cells of 6 km.
+//! Big Island, with cells of 6 km. The mode `islands` is the stroke of
+//! `chain` around its highest island from 2.8 to 7.8 million years old,
+//! next to Kauai and Oahu, with cells of 463 m.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -66,7 +68,7 @@ const BACK_ARC_TRENCH_KM: f64 = 300.0;
 /// A GEBCO region: the name, and the center as a longitude and a latitude.
 struct Region(&'static str, f64, f64);
 
-const MODES: [(&str, Region); 10] = [
+const MODES: [(&str, Region); 11] = [
     ("abyssal", Region("epr", -105.35, 11.6)),
     ("seamounts", Region("epr", -105.35, 11.6)),
     ("ridge", Region("mar", -45.0, 26.5)),
@@ -77,6 +79,7 @@ const MODES: [(&str, Region); 10] = [
     ("hotspot", Region("hawaii", -157.3, 20.6)),
     ("margin", Region("useast", -72.4, 38.3)),
     ("chain", Region("hawaiian-ridge", -164.4, 24.0)),
+    ("islands", Region("kauai-oahu", -158.75, 21.75)),
 ];
 
 /// The stroke of the mode `chain`, in kilometers east and north of the
@@ -88,6 +91,8 @@ const CHAIN_STROKE: [(f64, f64); 2] = [(-1200.0, 500.0), (1150.0, -490.0)];
 fn scale_of(mode: &str) -> (usize, f64) {
     if mode == "chain" {
         (CHAIN_STRIDE, CHAIN_CELL_M)
+    } else if mode == "islands" {
+        (1, CELL_M / 3.0)
     } else {
         (3, CELL_M)
     }
@@ -118,6 +123,7 @@ fn main() {
                 let n: Vec<f64> = v.split(',').map(|x| x.parse().unwrap()).collect();
                 (at(n[0], n[1]), n[2])
             }
+            Err(_) if *name == "islands" => (old_island(&map), cell_m),
             Err(_) => (lonlat_to_dir(0.0, 0.0), cell_m),
         };
         let patch = Patch::from_heightmap(&map, center, KM, SIZE, cell_m);
@@ -139,7 +145,7 @@ fn main() {
 }
 
 /// Draws a grid with row 0 at the south, with tints from -6,000 m to 0 m,
-/// land in tan, and a hillshade from the northwest with a vertical
+/// land in tints from green-brown at 0 m to pale at 3,000 m, and a hillshade from the northwest with a vertical
 /// exaggeration of 2.
 fn draw(heights: &[f32], cell_m: f64) -> image::RgbImage {
     let n = SIZE;
@@ -153,7 +159,8 @@ fn draw(heights: &[f32], cell_m: f64) -> image::RgbImage {
             let shade = ((dx - dy) * 0.707 + 1.0) / (1.0 + dx * dx + dy * dy).sqrt() * 0.707;
             let t = ((z + 6000.0) / 6000.0).clamp(0.0, 1.0);
             let tint = if z > 0.0 {
-                [150.0, 140.0, 110.0]
+                let h = (z / 3000.0).clamp(0.0, 1.0);
+                [120.0 + 100.0 * h, 135.0 + 75.0 * h, 90.0 + 100.0 * h]
             } else {
                 [30.0 + 140.0 * t, 60.0 + 140.0 * t, 130.0 + 100.0 * t]
             };
@@ -239,10 +246,32 @@ fn paint(mode: &str, seed: u32) -> Heightmap {
         "hotspot" => s.hotspot(&[(-600.0, 150.0), (250.0, -100.0)], false, -5000.0),
         // The floor of the chain is at the depth of floor of the Age
         // setting by GDH1, as the floor near Hawaii is.
-        "chain" => s.hotspot(&CHAIN_STROKE, true, -5448.0),
+        "chain" | "islands" => s.hotspot(&CHAIN_STROKE, true, -5448.0),
         "margin" => s.margin(),
         _ => unreachable!(),
     }
+}
+
+/// The highest place within 80 km of the stroke of `chain`, from 250 to 700
+/// km before its end. The plate speed is 90 mm/yr, so the islands there are
+/// 2.8 to 7.8 million years old.
+fn old_island(map: &Heightmap) -> V3 {
+    let [(x0, y0), (x1, y1)] = CHAIN_STROKE;
+    let length = (x1 - x0).hypot(y1 - y0);
+    let (ex, ey) = ((x1 - x0) / length, (y1 - y0) / length);
+    let mut best = (0, lonlat_to_dir(0.0, 0.0));
+    for back in (250..=700).step_by(2) {
+        for side in (-80..=80).step_by(2) {
+            let (b, s) = (f64::from(back), f64::from(side));
+            let d = at(x1 - b * ex - s * ey, y1 - b * ey + s * ex);
+            let (face, x, y) = map.texel_of(d);
+            let level = map.get(face, x as i64, y as i64);
+            if level > best.0 {
+                best = (level, d);
+            }
+        }
+    }
+    best.1
 }
 
 fn elev() -> Elevation {
