@@ -1243,6 +1243,8 @@ Simmons, A. J., & Chen, J. (1991). The calculation of geopotential and the press
 
 Skamarock, W. C. (2006). Positive-definite and monotonic limiters for unrestricted-time-step transport schemes. Monthly Weather Review, 134(8), 2241–2250. https://doi.org/10.1175/MWR3170.1
 
+Slingo, J. M. (1987). The development and verification of a cloud prediction scheme for the ECMWF model. Quarterly Journal of the Royal Meteorological Society, 113(477), 899–927. https://doi.org/10.1002/qj.49711347710
+
 Stone, P. H. (1972). A simplified radiative-dynamical model for the static stability of rotating atmospheres. Journal of the Atmospheric Sciences, 29(3), 405–418. https://doi.org/10.1175/1520-0469(1972)029<0405:ASRDMF>2.0.CO;2
 
 Stull, R. B. (1988). An Introduction to Boundary Layer Meteorology. Kluwer Academic Publishers. https://doi.org/10.1007/978-94-009-3027-8
