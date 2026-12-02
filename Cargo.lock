@@ -4333,6 +4333,7 @@ dependencies = [
  "bytemuck",
  "image",
  "pollster 0.4.0",
+ "tracing",
  "wgpu",
 ]
 

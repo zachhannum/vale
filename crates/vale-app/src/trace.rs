@@ -34,6 +34,7 @@ fn targets() -> Targets {
         .with_target("vale_globe", LevelFilter::INFO)
         .with_target("vale_store", LevelFilter::INFO)
         .with_target("vale_shell", LevelFilter::INFO)
+        .with_target("vale_terrain", LevelFilter::INFO)
         .with_target("eframe", LevelFilter::INFO)
         .with_target("egui_wgpu", LevelFilter::INFO)
 }

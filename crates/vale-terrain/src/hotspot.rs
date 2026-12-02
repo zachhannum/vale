@@ -1268,6 +1268,8 @@ pub fn erode_islands(
                 };
                 let mut slot = slots[i].lock().expect("a part is not poisoned");
                 let (part, step) = &mut *slot;
+                let _span =
+                    tracing::info_span!("erode.island", cells = part.levels().len()).entered();
                 **step = Some(erode_with(part, line, &plan, &brushes, amount));
             }
         };
