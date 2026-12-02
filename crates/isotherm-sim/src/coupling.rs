@@ -114,6 +114,23 @@ impl SurfaceBlocks {
         }
     }
 
+    /// Scales the difference of each tile temperature from the area mean of
+    /// the cell temperatures by `share`.
+    pub fn scale_contrast(&mut self, share: f64, area: &[f64]) {
+        let cell = |i: usize| -> f64 {
+            (0..TILES)
+                .map(|t| self.share[i * TILES + t] * self.ts[i * TILES + t])
+                .sum()
+        };
+        let total: f64 = area.iter().sum();
+        let mean = (0..self.cells).map(|i| cell(i) * area[i]).sum::<f64>() / total;
+        for (j, ts) in self.ts.iter_mut().enumerate() {
+            if self.share[j] > 0.0 {
+                *ts = mean + share * (*ts - mean);
+            }
+        }
+    }
+
     /// True when the shares of each cell sum to 1 and the values are finite.
     pub fn is_valid(&self) -> bool {
         (0..self.cells).all(|i| {

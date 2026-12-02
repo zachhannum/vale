@@ -48,16 +48,38 @@ impl Atmosphere {
         fixed_days: f64,
     ) {
         self.rest_columns(setup, surface, column_days);
+        let seen = self.spin_up_surface(setup, surface);
         let steps = (fixed_days * 86_400.0 / setup.dt).round() as usize;
         for _ in 0..steps {
-            self.step(setup, surface, setup.dt);
+            self.step(setup, &seen, setup.dt);
         }
+    }
+
+    /// The share of the contrast that the start of the air keeps,
+    /// `Ω / Ω_Earth`, at most 1.
+    pub fn contrast_share(setup: &Setup) -> f64 {
+        (setup.omega.abs() / EARTH_OMEGA).min(1.0)
+    }
+
+    /// The surface that the air sees during the spin-up: the temperature of
+    /// each tile has its difference from the area mean scaled by the share of
+    /// the contrast, as the air does. A local balance with no transport, such
+    /// as a sea at 399 K under a fixed sun, would boil the air of a world
+    /// that turns slowly. Our own construction.
+    pub fn spin_up_surface(&self, setup: &Setup, surface: &SurfaceBlocks) -> SurfaceBlocks {
+        let mut seen = surface.clone();
+        let share = Self::contrast_share(setup);
+        if share < 1.0 {
+            seen.scale_contrast(share, &self.core.mesh.cell_area);
+        }
+        seen
     }
 
     /// Puts the air at rest in the radiative-convective states of the columns
     /// over their fixed surfaces, with the contrast of each level scaled
     /// down on a world that turns slower than the Earth.
     pub fn rest_columns(&mut self, setup: &Setup, surface: &SurfaceBlocks, days: f64) {
+        let surface = &self.spin_up_surface(setup, surface);
         let (n, l) = (self.cells, self.l);
         let mut new_t = vec![0.0; n * l];
         let mut new_q = vec![0.0; n * l];
@@ -160,7 +182,7 @@ impl Atmosphere {
         // the core turns that contrast into winds of 400 m/s at the top in
         // hours. With the surface fixed, the physics builds the contrast again
         // at the pace of the heating. Our own construction.
-        let share = (setup.omega.abs() / EARTH_OMEGA).min(1.0);
+        let share = Self::contrast_share(setup);
         let area = &self.core.mesh.cell_area;
         let total: f64 = area.iter().sum();
         for k in (0..l).filter(|_| share < 1.0) {

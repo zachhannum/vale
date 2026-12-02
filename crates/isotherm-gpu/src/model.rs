@@ -417,6 +417,8 @@ pub struct GpuCoreModel {
     totals: Option<(f64, f64, f64)>,
     /// The blocks of the last step, with the carry that the step applies.
     blocks: SurfaceBlocks,
+    /// The share of the contrast that the air sees at the next reduction, for the spin-up.
+    spin_share: Option<f64>,
     /// The steps of the core in the last model step.
     n_prev: usize,
     /// The model steps left in which the plan of the core is checked
@@ -898,6 +900,7 @@ impl GpuCoreModel {
             radius2,
             totals: None,
             blocks,
+            spin_share: None,
             n_prev: 0,
             careful: CAREFUL_STEPS,
             since_radiation: f64::INFINITY,
@@ -916,6 +919,9 @@ impl GpuCoreModel {
         if spin_up {
             // The air runs for some days with the surface fixed.
             let steps = (FIXED_DAYS * 86_400.0 / dt).round() as usize;
+            model.spin_share = Some(isotherm_sim::atmos::Atmosphere::contrast_share(
+                &model.setup,
+            ));
             for k in 0..steps {
                 model.atmosphere_step(k == 0)?;
             }
@@ -1047,6 +1053,13 @@ impl GpuCoreModel {
         queue.submit([encoder.finish()]);
         if reduce {
             self.blocks = self.coupling.read_blocks();
+            // The air sees the scaled contrast of the surface in the spin-up.
+            if let Some(share) = self.spin_share.take().filter(|s| *s < 1.0) {
+                let mut seen = self.blocks.clone();
+                seen.scale_contrast(share, &self.core_area);
+                self.coupling.write_ts(&seen);
+                self.coupling.run(&["pack_physics"]);
+            }
         }
         let (e0, w0, u_max) = match self.totals {
             Some(totals) => totals,

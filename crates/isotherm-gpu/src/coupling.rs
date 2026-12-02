@@ -503,6 +503,17 @@ impl GpuCoupling {
         self.gpu.queue.write_buffer(&self.bufs["blk"], 0, bytes(&v));
     }
 
+    /// Writes the surface temperatures of the blocks.
+    pub fn write_ts(&self, b: &SurfaceBlocks) {
+        for c in 0..self.nc {
+            let v: Vec<f32> = (0..TILES).map(|t| b.ts[c * TILES + t] as f32).collect();
+            let at = ((c * block::STRIDE + block::TS) * 4) as u64;
+            self.gpu
+                .queue
+                .write_buffer(&self.bufs["blk"], at, bytes(&v));
+        }
+    }
+
     /// The blocks: the surface of the core cells and the carry.
     pub fn read_blocks(&self) -> SurfaceBlocks {
         let nc = self.nc;

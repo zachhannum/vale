@@ -312,3 +312,32 @@ fn a_slow_world_with_a_hot_day_side_starts_without_a_storm() {
     }
     assert!(worst < 60.0, "wind {worst} m/s");
 }
+
+#[test]
+fn a_locked_earth_spins_up_without_boiling_the_air() {
+    let grid = Grid::new(N);
+    let setup = setup_of(&ocean_world(|p| p.lock()), &grid);
+    // The local balance of the sun with no transport.
+    let day = |lat: f64, lon: f64| (lat.cos() * lon.cos()).max(0.0);
+    let surface = sea_surface(
+        &setup,
+        &grid,
+        |lat, lon| 240.0 + 159.0 * day(lat, lon),
+        |lat, lon| 1361.0 * day(lat, lon),
+    );
+    let mut atm = Atmosphere::with_core(&grid, &setup, N);
+    atm.spin_up(&setup, &surface);
+    assert!(atm.is_healthy());
+    let q_max = atm.core.s.q.iter().fold(0.0_f64, |a, &q| a.max(q));
+    assert!(q_max < 0.1, "humidity up to {q_max} kg/kg");
+}
+
+#[test]
+fn the_spin_up_surface_of_the_earth_is_the_surface() {
+    let (grid, setup) = earth();
+    let surface = earth_surface(&setup, &grid);
+    let atm = Atmosphere::with_core(&grid, &setup, N);
+    assert_eq!(atm.spin_up_surface(&setup, &surface), surface);
+    let locked = setup_of(&ocean_world(|p| p.lock()), &grid);
+    assert_ne!(atm.spin_up_surface(&locked, &surface), surface);
+}
