@@ -20,6 +20,14 @@ def load(path):
     return json.loads(text)
 
 
+def number(value):
+    """A field of the trace, which can hold a number as text."""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def event_name(event):
     args = event.get("args") or {}
     return args.get("message") or event.get("name", "?")
@@ -124,13 +132,13 @@ def gpu(instants):
     times = [e["ts"] for e in instants if event_name(e) == "line.push"]
     if len(times) > 1:
         gaps = [ms(b - a) for a, b in zip(times, times[1:])]
-        texels = sum((e.get("args") or {}).get("texels", 0) for e in instants if event_name(e) == "line.push")
+        texels = sum(number((e.get("args") or {}).get("texels")) or 0 for e in instants if event_name(e) == "line.push")
         print(
             f"Line pieces: {len(times)}, {texels / 1e6:.1f} M texels, "
             f"{ms(times[-1] - times[0]) / 1000:.1f} s from first to last, "
             f"gap median {statistics.median(gaps):.1f} ms, worst {max(gaps):.1f} ms"
         )
-    done = [(e.get("args") or {}).get("gpu_ms") for e in instants if event_name(e) == "gpu.done"]
+    done = [number((e.get("args") or {}).get("gpu_ms")) for e in instants if event_name(e) == "gpu.done"]
     done = [d for d in done if d is not None]
     if not done and len(times) < 2:
         print("No GPU work of a brush.")
