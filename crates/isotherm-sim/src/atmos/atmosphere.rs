@@ -31,8 +31,9 @@ pub const PHYSICS_STEP: f64 = 1800.0;
 pub const RADIATION_STEP: f64 = 3.0 * 3600.0;
 /// The levels of the core.
 pub const LEVELS: usize = 16;
-/// The largest core grid of a model grid.
-pub const CORE_MAX: usize = 32;
+/// The largest default core grid of a model grid. A larger core is a choice of
+/// the command line.
+pub const CORE_MAX: usize = 16;
 /// The radius of the Earth, for the cap of the step.
 const EARTH_RADIUS: f64 = 6.371_229e6;
 /// The wind of the margin: the step length never assumes less.
@@ -1008,7 +1009,8 @@ impl Atmosphere {
 const COLUMN_SCALARS: usize = 14;
 const GLOBAL_SCALARS: usize = 2;
 
-/// The core grid of the model grid `n`: the largest divisor of `n` up to 32.
+/// The core grid of the model grid `n`: the largest divisor of `n` up to
+/// [`CORE_MAX`].
 pub fn default_core(n: usize) -> usize {
     (1..=CORE_MAX.min(n))
         .rev()
