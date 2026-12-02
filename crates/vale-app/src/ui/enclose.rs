@@ -9,7 +9,7 @@ use vale_terrain::Heightmap;
 
 use super::AppState;
 use super::collection_choice::CollectionChoice;
-use crate::globe::enclose::{LimitChoice, Params, run_project};
+use crate::globe::enclose::{LimitChoice, Params, output_name, run_project};
 use crate::globe::snap::LayerTargets;
 
 /// The name of the operation in the toolbox.
@@ -309,10 +309,7 @@ impl AppState {
             replaced.and_then(|id| self.doc.project.layers().iter().position(|l| l.id == id));
         let name = match replaced.and_then(|id| self.doc.layer(id)) {
             Some(layer) => layer.name.clone(),
-            None => {
-                let first = self.doc.layer(params.lines[0]).map_or("Lines", |l| &l.name);
-                format!("{first} polygons")
-            }
+            None => output_name(&self.doc.project, &params),
         };
         self.commit_selection_form();
         self.commit_new_feature();

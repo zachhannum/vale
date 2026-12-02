@@ -23801,3 +23801,267 @@ fn the_scarp_mode_fits_on_the_smallest_ipad() {
         screenshot::save(&mut h, &format!("pad-scarp-{}", board.1));
     }
 }
+
+/// The islands world, with a line layer "Borders" of these lines and a
+/// point layer "Capitals" of these named points.
+fn borders_pad(
+    lines: &[&[[f64; 2]]],
+    points: &[([f64; 2], &str)],
+) -> (Pad, vale_store::LayerId, RasterId) {
+    let (mut h, height) = islands_pad();
+    let state = h.state_mut();
+    let features: Vec<String> = (lines.iter())
+        .map(|line| {
+            let coords: Vec<String> = line.iter().map(|[x, y]| format!("[{x},{y}]")).collect();
+            format!(
+                r#"{{"type":"Feature","properties":{{}},"geometry":{{"type":"LineString","coordinates":[{}]}}}}"#,
+                coords.join(",")
+            )
+        })
+        .collect();
+    let text = format!(
+        r#"{{"type":"FeatureCollection","features":[{}]}}"#,
+        features.join(",")
+    );
+    let imported = vale_import::geojson::read_str("Borders", &text).unwrap();
+    let borders = state.doc.add_imported(imported, None)[0];
+    let features: Vec<String> = (points.iter())
+        .map(|([x, y], name)| {
+            format!(
+                r#"{{"type":"Feature","properties":{{"name":"{name}"}},"geometry":{{"type":"Point","coordinates":[{x},{y}]}}}}"#
+            )
+        })
+        .collect();
+    if !features.is_empty() {
+        let text = format!(
+            r#"{{"type":"FeatureCollection","features":[{}]}}"#,
+            features.join(",")
+        );
+        let imported = vale_import::geojson::read_str("Capitals", &text).unwrap();
+        state.doc.add_imported(imported, None);
+    }
+    h.run_steps(2);
+    (h, borders, height)
+}
+
+/// Two borders across the island at the 180 degree meridian. They make
+/// three countries on the island.
+const BORDERS: [&[[f64; 2]]; 2] = [
+    &[[170.0, -40.0], [170.0, 40.0]],
+    &[[-170.0, -40.0], [-170.0, 40.0]],
+];
+
+/// True if a polygon feature holds a place.
+fn feature_holds(f: &vale_store::Feature, p: [f64; 2]) -> bool {
+    use vale_app::globe::vector::{contains, ring};
+    let vale_store::Geometry::Polygons(polygons) = &f.geometry else {
+        return false;
+    };
+    let d = vale_terrain::math::lonlat_to_dir(p[0], p[1]);
+    polygons.iter().any(|polygon| {
+        let rings: Vec<_> = (polygon.iter().enumerate())
+            .map(|(i, r)| ring(r, i > 0))
+            .collect();
+        contains(&rings, d)
+    })
+}
+
+/// Opens the Toolbox panel and the page of "Lines to polygons".
+fn open_enclose(h: &mut Pad) {
+    use vale_app::ui::enclose::LINES_TO_POLYGONS;
+    h.state_mut().pad.open(Panel::Toolbox);
+    h.run_steps(2);
+    tap(h, LINES_TO_POLYGONS);
+}
+
+#[test]
+fn lines_to_polygons_runs_from_the_toolbox_with_the_coast_as_the_limit() {
+    use vale_app::ui::enclose::{COLOR_STOP, LIMIT};
+    use vale_app::ui::pad::toolbox::{LINES, RUN};
+    use vale_store::{GeometryKind, Value};
+    let capitals = [([175.0, 5.0], "Middle"), ([160.0, 0.0], "West")];
+    let (mut h, borders, _) = borders_pad(&BORDERS, &capitals);
+    let dir = tempfile::tempdir().unwrap();
+    let state = h.state_mut();
+    state.session = Some(Session::open(&dir.path().join("w.gpkg"), &mut state.doc).unwrap());
+    state.save_waiting().unwrap();
+    let count = h.state().doc.project.layers().len();
+    open_enclose(&mut h);
+    // The sample world has a line layer too.
+    tap(&mut h, LINES);
+    tap(&mut h, "Borders");
+    tap(&mut h, "Rivers");
+    assert_eq!(h.state().enclose_lines(), [borders]);
+    tap(&mut h, "Back to Lines to polygons");
+    check_controls(&h, "the page of Lines to polygons");
+    // The coast at 0 m is the limit.
+    tap(&mut h, LIMIT);
+    tap(&mut h, "Height");
+    h.run_steps(2);
+    tap(&mut h, "Back to Lines to polygons");
+    assert!(h.query_by_label_contains(COLOR_STOP).is_some());
+    let limit = h.state().enclose_limit();
+    assert!(matches!(
+        limit,
+        vale_app::globe::enclose::LimitChoice::Raster { value: 0.0, .. }
+    ));
+    let state = h.state_mut();
+    let points = state.layers_of(GeometryKind::Point);
+    let capitals = points.iter().find(|(_, name)| name == "Capitals");
+    state.enclose.points = capitals.map(|(id, _)| *id);
+    h.run_steps(2);
+    screenshot::save(&mut h, "pad-lines-to-polygons");
+    tap(&mut h, RUN);
+    // The three countries, the island at the cube corner, and the island
+    // in its lake.
+    assert!(h.query_by_label("Made 5 polygons.").is_some());
+    let state = h.state();
+    let out = state.enclose_output().unwrap();
+    let layer = state.doc.layer(out).unwrap();
+    assert_eq!(layer.geometry(), Some(GeometryKind::Polygon));
+    assert_eq!(layer.features.len(), 5);
+    // Each country is on the island, and the sea is in none.
+    for p in [[165.0, 0.0], [179.0, 0.0], [-179.0, 0.0], [-165.0, 0.0]] {
+        let n = layer
+            .features
+            .iter()
+            .filter(|f| feature_holds(f, p))
+            .count();
+        assert_eq!(n, 1, "{p:?}");
+    }
+    // The middle country is one feature on both sides of the meridian.
+    let middle = layer
+        .features
+        .iter()
+        .find(|f| feature_holds(f, [179.0, 0.0]));
+    assert!(feature_holds(middle.unwrap(), [-179.0, 0.0]));
+    assert!(
+        layer
+            .features
+            .iter()
+            .all(|f| !feature_holds(f, [180.0, 30.0]))
+    );
+    let name = |p: [f64; 2]| {
+        let f = layer.features.iter().find(|f| feature_holds(f, p)).unwrap();
+        f.attributes.get("name").cloned()
+    };
+    assert_eq!(name([-178.0, 0.0]), Some(Value::Text("Middle".into())));
+    assert_eq!(name([165.0, 0.0]), Some(Value::Text("West".into())));
+    assert!(matches!(name([-165.0, 0.0]), None | Some(Value::Null)));
+    assert_eq!(h.state().doc.project.layers().len(), count + 1);
+    // One undo takes the layer away.
+    h.state_mut().undo();
+    h.run_steps(2);
+    assert!(h.state().doc.layer(out).is_none());
+    assert_eq!(h.state().doc.project.layers().len(), count);
+}
+
+#[test]
+fn an_out_of_date_lines_to_polygons_layer_runs_again_from_its_panel() {
+    use vale_app::globe::enclose::LimitChoice;
+    use vale_app::ui::enclose::STALE;
+    use vale_app::ui::polygonize::{RUN_AGAIN, STALE_LAYER};
+    use vale_store::Geometry;
+    let (mut h, borders, height) = borders_pad(&BORDERS, &[]);
+    let dir = tempfile::tempdir().unwrap();
+    let state = h.state_mut();
+    state.session = Some(Session::open(&dir.path().join("w.gpkg"), &mut state.doc).unwrap());
+    state.save_waiting().unwrap();
+    state.enclose.lines = vec![borders];
+    state.enclose.limit = state.raster_limit(height);
+    assert!(matches!(
+        state.enclose.limit,
+        LimitChoice::Raster { value: 0.0, .. }
+    ));
+    state.run_enclose();
+    let old = h.state().enclose_output().unwrap();
+    let count = h.state().doc.project.layers().len();
+    open_enclose(&mut h);
+    assert!(h.query_by_label(STALE).is_none());
+    // Move one border.
+    let state = h.state_mut();
+    let uuid = state.doc.layer(borders).unwrap().features[0].uuid();
+    let moved = Geometry::Lines(vec![vec![[165.0, -40.0], [165.0, 40.0]]]);
+    assert!(state.doc.project.set_geometry(borders, uuid, moved));
+    assert!(state.enclose_stale());
+    h.run_steps(2);
+    assert!(h.query_by_label(STALE).is_some());
+    let pad = &mut h.state_mut().pad;
+    pad.layer = Some(LayerRef::Vector(old));
+    pad.open(Panel::Layers);
+    h.run_steps(2);
+    assert!(h.query_by_label(STALE_LAYER).is_some());
+    check_controls(&h, "the panel of an out-of-date layer");
+    tap(&mut h, RUN_AGAIN);
+    let new = h.state().enclose_output().unwrap();
+    assert_ne!(new, old);
+    assert!(h.state().doc.layer(old).is_none());
+    assert_eq!(h.state().pad.layer, Some(LayerRef::Vector(new)));
+    assert_eq!(h.state().doc.project.layers().len(), count);
+    assert!(h.query_by_label(STALE_LAYER).is_none());
+    // The new layer has the moved border.
+    let layer = h.state().doc.layer(new).unwrap();
+    let west = layer
+        .features
+        .iter()
+        .find(|f| feature_holds(f, [162.0, 0.0]))
+        .unwrap();
+    assert!(!feature_holds(west, [167.0, 0.0]));
+    // One undo puts back the old layer.
+    h.state_mut().undo();
+    h.run_steps(2);
+    assert!(h.state().doc.layer(old).is_some());
+    assert!(h.state().doc.layer(new).is_none());
+}
+
+#[test]
+fn lines_to_polygons_runs_from_the_command_line_with_the_same_result() {
+    use clap::Parser;
+    use vale_app::cli::{Args, lines_to_polygons};
+    use vale_app::globe::enclose::Params;
+    let (mut h, borders, height) = borders_pad(&BORDERS, &[]);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("w.gpkg");
+    let state = h.state_mut();
+    state.session = Some(Session::open(&path, &mut state.doc).unwrap());
+    state.save_waiting().unwrap();
+    state.session = None;
+    let args = Args::try_parse_from([
+        "vale-app",
+        "--project",
+        path.to_str().unwrap(),
+        "--lines-to-polygons",
+        "--input-lines",
+        "Borders",
+        "--limit",
+        "Height",
+        "--limit-value",
+        "0",
+        "--gap",
+        "2",
+    ])
+    .unwrap();
+    let done = lines_to_polygons(&args).unwrap().unwrap();
+    assert_eq!(done.polygons, 5);
+    assert_eq!(done.layer, "Borders polygons");
+    let mut doc = Document::empty();
+    let _session = Session::open(&path, &mut doc).unwrap();
+    let layer = (doc.project.layers().iter())
+        .find(|l| l.name == done.layer)
+        .unwrap();
+    let cli: Vec<_> = layer.features.iter().map(|f| f.geometry.clone()).collect();
+    let state = h.state_mut();
+    let limit = state.raster_limit(height);
+    let (id, _) = state
+        .enclose(Params {
+            lines: vec![borders],
+            points: None,
+            limit,
+            gap_km: 2.0,
+        })
+        .unwrap();
+    let app: Vec<_> = (state.doc.layer(id).unwrap().features.iter())
+        .map(|f| f.geometry.clone())
+        .collect();
+    assert_eq!(cli, app);
+}

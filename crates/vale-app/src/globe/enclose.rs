@@ -161,6 +161,13 @@ pub fn run_project(
     }))
 }
 
+/// The name of a new output layer: the name of the first line layer and
+/// "polygons".
+pub fn output_name(project: &Project, params: &Params) -> String {
+    let first = params.lines.first().and_then(|id| project.layer(*id));
+    format!("{} polygons", first.map_or("Lines", |l| l.name.as_str()))
+}
+
 /// The closed rings of the outline of a limit, with the limit on the left,
 /// the region of the limit, and true if the limit holds the whole sphere.
 fn limit_outline(limit: &Limit) -> (Vec<Vec<PathVertex>>, Option<Region>, bool) {
