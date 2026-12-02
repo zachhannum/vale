@@ -129,18 +129,20 @@ fn stratus(phys: &Physics, x: &CloudIn) -> f64 {
     (phys.stratus[0] * lts - phys.stratus[1]).clamp(0.0, 1.0)
 }
 
-/// The total cloud cover with maximum-random overlap: the largest fraction
-/// of each group of adjacent cloudy levels, and `C = 1 − Π (1 − c_group)`.
+/// The total cloud cover with maximum-random overlap (Geleyn and
+/// Hollingsworth 1979): `C = 1 − Π (1 − max(c_k, c_k−1)) / (1 − c_k−1)`,
+/// the cover that the streams of the longwave see. The clouds of adjacent
+/// layers overlap as much as they can, and groups apart overlap at random.
 pub fn total_cover(cloud: &[f64]) -> f64 {
     let mut clear = 1.0;
-    let mut group = 0.0_f64;
+    let mut above = 0.0_f64;
     for &c in cloud {
-        if c > 0.0 {
-            group = group.max(c);
-        } else {
-            clear *= 1.0 - group;
-            group = 0.0;
+        let c = c.clamp(0.0, 1.0);
+        if above >= 1.0 {
+            return 1.0;
         }
+        clear *= (1.0 - c.max(above)) / (1.0 - above);
+        above = c;
     }
-    1.0 - clear * (1.0 - group)
+    1.0 - clear
 }

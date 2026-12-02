@@ -172,7 +172,8 @@ pub fn lw_work_len(l: usize) -> usize {
 /// above and `b` below: the clouds of adjacent layers overlap as much as
 /// they can, and the flux is even across each part (Geleyn and Hollingsworth
 /// 1979). A clear layer thus mixes the streams, and the clouds of groups
-/// apart overlap at random, as in [`total_cover`](super::clouds::total_cover).
+/// apart overlap at random. [`total_cover`](super::clouds::total_cover) gives
+/// the same cover.
 #[allow(clippy::too_many_arguments)]
 fn solve_band(
     tau: &[f64],

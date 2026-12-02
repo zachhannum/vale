@@ -79,6 +79,9 @@ fn a_uniform_surface_gives_no_circulation() {
     let sun = vec![340.0; grid.len()];
     let mut atmosphere = Atmosphere::with_core(&grid, &setup, n);
     atmosphere.perturbation = 0.0;
+    // The longwave effect of the clouds aggregates the convection of a
+    // world with no rotation (Muller and Held 2012), so the clouds are off.
+    atmosphere.phys.clouds = false;
     let mut blocks = SurfaceBlocks::new(atmosphere.core_grid().len());
     reduce(
         &grid,
