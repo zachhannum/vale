@@ -70,6 +70,10 @@ fn manual_zonal_clouds() {
         let mut tp = [0.0_f64; 12];
         let mut rht = vec![[0.0_f64; 2]; l];
         let mut area_all = 0.0;
+        // Per band and range: cover, kind sums rh conv strat, emis num, cloud sum, rh sum, level count.
+        let mut hr = [[[0.0_f64; 8]; 3]; 12];
+        // Per band: top T, top p, weight.
+        let mut tops = [[0.0_f64; 3]; 12];
         for i in 0..cells {
             let a = core.area(i);
             let band = (((core.center(i)[2].asin().to_degrees() + 90.0) / 15.0) as usize).min(11);
@@ -103,6 +107,42 @@ fn manual_zonal_clouds() {
                 lev[k][2] += a * sr[k];
             }
             area_all += a;
+            {
+                let mut td = vec![0.0; l];
+                radiation::cloud_depths(phys, &ph, &q, &t, &cloud, &mut td);
+                let rng = |p: f64| {
+                    if p < 44000.0 {
+                        0
+                    } else if p < 68000.0 {
+                        1
+                    } else {
+                        2
+                    }
+                };
+                for r in 0..3 {
+                    let ks: Vec<usize> = (0..l).filter(|&k| rng(pf[k]) == r).collect();
+                    if ks.is_empty() {
+                        continue;
+                    }
+                    let h = &mut hr[band][r];
+                    let cl: Vec<f64> = ks.iter().map(|&k| cloud[k]).collect();
+                    h[0] += a * total_cover(&cl);
+                    for &k in &ks {
+                        h[1] += a * rh[k];
+                        h[2] += a * cv[k];
+                        h[3] += a * sr[k];
+                        h[4] += a * cloud[k] * (1.0 - (-td[k]).exp());
+                        h[5] += a * cloud[k];
+                        h[6] += a * q[k] / isotherm_sim::model::saturation(t[k], pf[k]).0;
+                    }
+                    h[7] += a * ks.len() as f64;
+                }
+                if let Some(k) = (0..l).find(|&k| cloud[k] > 0.05) {
+                    tops[band][0] += a * cover * t[k];
+                    tops[band][1] += a * cover * pf[k];
+                    tops[band][2] += a * cover;
+                }
+            }
             for k in 0..l {
                 if band == 5 || band == 6 {
                     rht[k][0] += a * q[k] / isotherm_sim::model::saturation(t[k], pf[k]).0;
@@ -208,6 +248,48 @@ fn manual_zonal_clouds() {
             tot[4] / area_all,
             tot[5] / area_all
         );
+        println!(
+            "month {} ranges (saturation over liquid water at all T, Bolton)",
+            month + 1
+        );
+        println!(
+            "lat | cover hi mid low | rh-share hi mid low | conv-share | strat-share | emis hi mid low | RH hi mid low | top T K, p hPa"
+        );
+        for bi in 0..12 {
+            let lat = -82.5 + 15.0 * bi as f64;
+            let ar = z[bi][6];
+            let sh = |kind: usize| {
+                (0..3)
+                    .map(|r| {
+                        let h = &hr[bi][r];
+                        let tot = h[1] + h[2] + h[3];
+                        format!("{:.2}", h[kind] / tot.max(1e-12))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            let em = (0..3)
+                .map(|r| format!("{:.2}", hr[bi][r][4] / hr[bi][r][5].max(1e-12)))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let rhs = (0..3)
+                .map(|r| format!("{:.2}", hr[bi][r][6] / hr[bi][r][7].max(1e-12)))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let cv3 = (0..3)
+                .map(|r| format!("{:.2}", hr[bi][r][0] / ar))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let w = tops[bi][2].max(1e-12);
+            println!(
+                "{lat:6.1} | {cv3} | rh {} | conv {} | strat {} | emis {em} | RH {rhs} | {:.0} {:.0}",
+                sh(1),
+                sh(2),
+                sh(3),
+                tops[bi][0] / w,
+                tops[bi][1] / w / 100.0
+            );
+        }
         if month == 0 {
             let ltsz: Vec<String> = lts
                 .iter()
