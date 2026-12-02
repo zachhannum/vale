@@ -140,6 +140,8 @@ pub enum Icon {
     Contours,
     /// A line that bends down to an arrowhead at its lower end.
     Orient,
+    /// A frame cut into three areas, for Lines to polygons.
+    LinesToPolygons,
     /// A smooth wave, for the Smooth operation of lines.
     SmoothLine,
     /// Three stacked bars, for the collections of the Layers panel.
@@ -300,6 +302,7 @@ impl Icon {
                 "M4 12c3-6 6 1 9-4s5-2 7-4M4 16c3-6 6 2 9-4s5-3 7-5M4 20c3-5 6 1 9-3s5-2 7-4"
             }
             Icon::Orient => "M4 4c4 2 3 7 7 9s5 5 9 7M15 20h5v-5",
+            Icon::LinesToPolygons => "M4 4h16v16H4zM10 4c1 5-1 11 0 16M10 12c4-1 6 1 10 0",
             Icon::SmoothLine => "M3 17c3-8 6-8 9-4s6 4 9-4",
             Icon::Collections => "M4 4h16v2.5H4zM4 10.75h16v2.5H4zM4 17.5h16v2.5H4z",
             Icon::Simplify => "M3 17l5-7 4 4 4-8 5 9",
@@ -765,6 +768,7 @@ mod tests {
             Icon::Polygonize,
             Icon::Contours,
             Icon::Orient,
+            Icon::LinesToPolygons,
             Icon::SmoothLine,
             Icon::Collections,
             Icon::Simplify,

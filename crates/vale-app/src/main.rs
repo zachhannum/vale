@@ -19,6 +19,10 @@ use vale_app::ui::{Action, AppState};
 
 fn run() -> anyhow::Result<u8> {
     let args = Args::parse();
+    if let Some(done) = vale_app::cli::lines_to_polygons(&args)? {
+        println!("wrote layer {} ({} polygons)", done.layer, done.polygons);
+        return Ok(0);
+    }
     if let Some(done) = export_heightmap(&args)? {
         let path = done.path.display();
         println!("wrote {path} ({} x {})", done.width, done.height);

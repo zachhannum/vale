@@ -253,6 +253,33 @@ pub struct Args {
     /// file, or to a 16-bit PNG file if the name ends in `.png`, and exit.
     #[arg(long, value_name = "FILE", requires = "project")]
     pub export_heightmap: Option<PathBuf>,
+    /// Headless: run the toolbox operation "Lines to polygons" on the
+    /// project, save its output layer to the project file, and exit.
+    #[arg(long, requires = "project", requires = "input_lines")]
+    pub lines_to_polygons: bool,
+    /// A line layer of `--lines-to-polygons`, by name. Give the flag once
+    /// for each layer.
+    #[arg(long, value_name = "LAYER")]
+    pub input_lines: Vec<String>,
+    /// The point layer of `--lines-to-polygons`, by name.
+    #[arg(long, value_name = "LAYER")]
+    pub input_points: Option<String>,
+    /// The limit of `--lines-to-polygons`: a polygon layer or a raster
+    /// layer, by name.
+    #[arg(long, value_name = "LAYER")]
+    pub limit: Option<String>,
+    /// The value of the color stop of a raster limit, in the unit of the
+    /// layer.
+    #[arg(
+        long,
+        value_name = "VALUE",
+        requires = "limit",
+        allow_negative_numbers = true
+    )]
+    pub limit_value: Option<f64>,
+    /// The largest gap that a line end closes, in kilometers.
+    #[arg(long, value_name = "KM", default_value_t = crate::ui::enclose::DEFAULT_GAP_KM)]
+    pub gap: f64,
     /// Headless: paint a fixed stroke on the globe, print the stroke delay,
     /// and exit.
     #[arg(long)]
@@ -793,6 +820,94 @@ pub fn export_heightmap(args: &Args) -> anyhow::Result<Option<Exported>> {
         .with_context(|| format!("{}", path.display()))?;
     let done = write_heightmap(&map, &project.world, Some(raster), out, &|_| {});
     done.map(Some).map_err(|text| anyhow!("{text}"))
+}
+
+/// The output of `--lines-to-polygons`: the name of the new layer and its
+/// number of polygons.
+pub struct Enclosed {
+    pub layer: String,
+    pub polygons: usize,
+}
+
+/// Runs `--lines-to-polygons`. The call needs no window and no GPU.
+/// `None`: the run has no such flag.
+pub fn lines_to_polygons(args: &Args) -> anyhow::Result<Option<Enclosed>> {
+    use crate::globe::enclose::{LimitChoice, Params, output_name, run_project};
+    use vale_store::GeometryKind;
+    let (true, Some(path)) = (args.lines_to_polygons, &args.project) else {
+        return Ok(None);
+    };
+    if !path.is_file() {
+        bail!("the project file {} does not exist", path.display());
+    }
+    let mut doc = Document::empty();
+    let mut session =
+        Session::open(path, &mut doc).with_context(|| format!("{}", path.display()))?;
+    let project = &doc.project;
+    let find = |name: &str, kind: GeometryKind| {
+        let layer = project.layers().iter().find(|l| l.name == name);
+        let layer = layer.ok_or_else(|| anyhow!("the project has no layer {name}"))?;
+        match layer.geometry() == Some(kind) {
+            true => Ok(layer.id),
+            false => Err(anyhow!("the layer {name} is not a {kind:?} layer")),
+        }
+    };
+    let lines = (args.input_lines.iter())
+        .map(|name| find(name, GeometryKind::Line))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let points = (args.input_points.as_deref())
+        .map(|name| find(name, GeometryKind::Point))
+        .transpose()?;
+    let mut map = None;
+    let limit = match args.limit.as_deref() {
+        None => LimitChoice::None,
+        Some(name) => {
+            let layer = project.layers().iter().find(|l| l.name == name);
+            let layer = layer.ok_or_else(|| anyhow!("the project has no layer {name}"))?;
+            match layer.raster() {
+                Some(raster) => {
+                    let record = project.raster(raster).expect("the raster of a layer");
+                    let value = args
+                        .limit_value
+                        .ok_or_else(|| anyhow!("a raster limit needs --limit-value"))?;
+                    map = Some(
+                        session
+                            .load_map(record)
+                            .with_context(|| format!("{}", path.display()))?,
+                    );
+                    LimitChoice::Raster { raster, value }
+                }
+                None => LimitChoice::Polygons(find(name, GeometryKind::Polygon)?),
+            }
+        }
+    };
+    let params = Params {
+        lines,
+        points,
+        limit,
+        gap_km: args.gap,
+    };
+    let features = run_project(project, map.as_ref(), &params)
+        .ok_or_else(|| anyhow!("the inputs of --lines-to-polygons are not ready"))?;
+    let name = output_name(project, &params);
+    let polygons = features.len();
+    let imported = vale_import::Imported {
+        layers: vec![vale_import::ImportedLayer {
+            name: name.clone(),
+            kind: GeometryKind::Polygon,
+            features,
+        }],
+        skipped: 0,
+    };
+    doc.add_imported(imported, None);
+    doc.fill_map_styles();
+    session
+        .flush(&mut doc.project, &mut [])
+        .with_context(|| format!("{}", path.display()))?;
+    Ok(Some(Enclosed {
+        layer: name,
+        polygons,
+    }))
 }
 
 /// Applies `--zoom` and `--look-at` to the view of the document.

@@ -2161,6 +2161,7 @@ fn toolbox_section(ui: &mut egui::Ui, state: &mut AppState) {
             match name {
                 orient::ORIENT_DOWNHILL => orient_form(ui, state),
                 polygonize::POLYGONIZE => polygonize_form(ui, state),
+                crate::ui::enclose::LINES_TO_POLYGONS => enclose_form(ui, state),
                 _ => {}
             }
         }
@@ -2216,6 +2217,126 @@ fn orient_form(ui: &mut egui::Ui, state: &mut AppState) {
         if let Some(hint) = state.orient_hint() {
             ui.weak(hint);
         } else if let Some(note) = &state.toolbox_note {
+            ui.weak(note);
+        }
+    });
+}
+
+/// The inputs of "Lines to polygons", its Run button, and its result.
+fn enclose_form(ui: &mut egui::Ui, state: &mut AppState) {
+    use crate::globe::enclose::LimitChoice;
+    use crate::ui::enclose::{COLOR_STOP, GAP, LIMIT, MAX_GAP_KM, POINTS, STALE};
+    use pad::toolbox::{LINES, NONE, RUN};
+    use vale_store::GeometryKind;
+    ui.indent("enclose", |ui| {
+        let lines = state.enclose_lines();
+        for (id, name) in state.layers_of(GeometryKind::Line) {
+            let mut on = lines.contains(&id);
+            if ui.checkbox(&mut on, format!("{LINES}: {name}")).changed() {
+                let mut chosen = lines.clone();
+                match on {
+                    true => chosen.push(id),
+                    false => chosen.retain(|l| *l != id),
+                }
+                state.enclose.lines = chosen;
+                state.toolbox_note = None;
+            }
+        }
+        let points = state.enclose_points();
+        let mut chosen = points;
+        let layers = state.layers_of(GeometryKind::Point);
+        let name = |id: Option<LayerId>| {
+            let found = layers.iter().find(|(l, _)| Some(*l) == id);
+            found.map_or(NONE, |(_, name)| name.as_str()).to_owned()
+        };
+        egui::ComboBox::from_label(POINTS)
+            .selected_text(name(points))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut chosen, None, NONE);
+                for (id, layer) in &layers {
+                    ui.selectable_value(&mut chosen, Some(*id), layer);
+                }
+            });
+        if chosen != points {
+            state.enclose.points = chosen;
+            state.toolbox_note = None;
+        }
+        let limit = state.enclose_limit();
+        let polygons = state.layers_of(GeometryKind::Polygon);
+        let rasters = state.raster_layers();
+        let text = match &limit {
+            LimitChoice::None => NONE.to_owned(),
+            LimitChoice::Polygons(id) => state
+                .doc
+                .layer(*id)
+                .map_or(NONE.to_owned(), |l| l.name.clone()),
+            LimitChoice::Raster { raster, .. } => {
+                let found = rasters.iter().find(|(r, _)| r == raster);
+                found.map_or(NONE.to_owned(), |(_, n)| n.clone())
+            }
+        };
+        let mut picked = None;
+        egui::ComboBox::from_label(LIMIT)
+            .selected_text(text)
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(limit == LimitChoice::None, NONE)
+                    .clicked()
+                {
+                    picked = Some(LimitChoice::None);
+                }
+                for (id, name) in &polygons {
+                    let on = limit == LimitChoice::Polygons(*id);
+                    if ui.selectable_label(on, name).clicked() {
+                        picked = Some(LimitChoice::Polygons(*id));
+                    }
+                }
+                for (raster, name) in &rasters {
+                    let on = matches!(limit, LimitChoice::Raster { raster: r, .. } if r == *raster);
+                    if ui.selectable_label(on, name).clicked() && !on {
+                        picked = Some(state.raster_limit(*raster));
+                    }
+                }
+            });
+        if let LimitChoice::Raster { raster, value } = limit {
+            let mut stops = state.inner_stops(raster);
+            if !stops.contains(&value) {
+                stops.push(value);
+                stops.sort_by(f64::total_cmp);
+            }
+            egui::ComboBox::from_label(COLOR_STOP)
+                .selected_text(crate::color_key::number_text(value))
+                .show_ui(ui, |ui| {
+                    for stop in stops {
+                        let text = crate::color_key::number_text(stop);
+                        if ui.selectable_label(stop == value, text).clicked() {
+                            picked = Some(LimitChoice::Raster {
+                                raster,
+                                value: stop,
+                            });
+                        }
+                    }
+                });
+        }
+        if let Some(limit) = picked {
+            state.enclose.limit = limit;
+            state.toolbox_note = None;
+        }
+        let gap = egui::Slider::new(&mut state.enclose.gap_km, 0.0..=MAX_GAP_KM)
+            .suffix(" km")
+            .text(GAP);
+        ui.add(gap);
+        let stale = state.enclose_stale();
+        if stale {
+            ui.weak(STALE);
+        }
+        let run = egui::Button::new(RUN);
+        if ui.add_enabled(state.can_enclose(), run).clicked() {
+            state.run_enclose();
+        }
+        if lines.is_empty() {
+            ui.weak(orient::NEEDS_LINES);
+        } else if let Some(note) = state.toolbox_note.as_ref().filter(|_| !stale) {
             ui.weak(note);
         }
     });
