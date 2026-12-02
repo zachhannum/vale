@@ -77,7 +77,13 @@ impl Basiner {
                     if stale() {
                         continue;
                     }
-                    let Some(cut) = basin_until(&map, &line, &stale) else {
+                    let cut =
+                        tracing::info_span!("basin.compute", stopped = false).in_scope(|| {
+                            let cut = basin_until(&map, &line, &stale);
+                            tracing::Span::current().record("stopped", cut.is_none());
+                            cut
+                        });
+                    let Some(cut) = cut else {
                         continue;
                     };
                     #[cfg(test)]

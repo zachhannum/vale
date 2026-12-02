@@ -149,6 +149,18 @@ def gpu(instants):
         )
 
 
+def strokes(instants, start):
+    begins = [e for e in instants if event_name(e) == "stroke.begin"]
+    if not begins:
+        print("No strokes.")
+    for e in begins:
+        args = e.get("args") or {}
+        print(
+            f"{ms(e['ts'] - start) / 1000:8.2f} s  {args.get('tool', '?')} {args.get('mode', '?')}, "
+            f"{args.get('queued', '?')} inputs queued behind it"
+        )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("trace")
@@ -161,6 +173,8 @@ def main():
         sys.exit("The trace has no spans.")
     print("== Spans by total time\n")
     table(spans, threads, args.top)
+    print("\n== Strokes\n")
+    strokes(instants, min(s["ts"] for s in spans))
     print("\n== GPU\n")
     gpu(instants)
     print("\n== Longest frames\n")

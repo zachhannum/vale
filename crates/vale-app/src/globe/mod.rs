@@ -4001,6 +4001,13 @@ impl Globe {
                         break;
                     }
                     self.strokes += 1;
+                    // `queued` counts the inputs that wait behind this one.
+                    tracing::info!(
+                        mode = ?self.brush.mode,
+                        tool = ?self.tool,
+                        queued = self.inputs.len() - 1,
+                        "stroke.begin"
+                    );
                     self.map.begin_stroke();
                     if matches!(
                         self.brush.mode,
@@ -4773,9 +4780,12 @@ impl Globe {
                 _ if erosion.amount <= 0.0 => None,
                 BrushLine::Hotspot(line) if line.is_finished() => {
                     let windows = hotspot_windows(line, n);
-                    let parts = (windows.parts.iter())
-                        .map(|&part| WindowHeights::new(map, part))
-                        .collect();
+                    let span = tracing::info_span!("window_heights", windows = windows.parts.len());
+                    let parts = span.in_scope(|| {
+                        (windows.parts.iter())
+                            .map(|&part| WindowHeights::new(map, part))
+                            .collect()
+                    });
                     Some((
                         Ground::Islands(windows, parts),
                         Lift::Hotspot(Arc::new(line.clone())),
@@ -4893,8 +4903,8 @@ impl Globe {
                 return;
             }
             // The heightmap holds the ground from before the stroke.
-            self.basiner
-                .request(self.map.snapshot(), basin.line.clone());
+            let map = tracing::info_span!("heightmap.snapshot").in_scope(|| self.map.snapshot());
+            self.basiner.request(map, basin.line.clone());
             basin.asked = true;
         }
         let Some(cut) = self.basiner.poll() else {
