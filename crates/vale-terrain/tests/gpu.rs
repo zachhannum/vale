@@ -3668,6 +3668,7 @@ trait LineSpec: Copy {
     fn plan(line: &Self::Line, from: usize) -> Self::Plan;
     fn margin(line: &Self::Line, p: V3) -> f64;
     fn lay(map: &mut Heightmap, plan: &Self::Plan);
+    fn line_of(plan: &mut Self::Plan) -> &mut LinePlan;
     /// Ends the line after its last point, on the ground from before the
     /// stroke.
     fn finish(_line: &mut Self::Line, _map: &Heightmap) {}
@@ -3703,6 +3704,9 @@ impl LineSpec for Ridge {
     fn lay(map: &mut Heightmap, plan: &RidgePlan) {
         map.ridge(plan);
     }
+    fn line_of(plan: &mut RidgePlan) -> &mut LinePlan {
+        &mut plan.line
+    }
     fn pass(
         map: &GpuHeightmap,
         queue: &wgpu::Queue,
@@ -3737,6 +3741,9 @@ impl LineSpec for RangeSpec {
     fn lay(map: &mut Heightmap, plan: &RangePlan) {
         map.range(plan);
     }
+    fn line_of(plan: &mut RangePlan) -> &mut LinePlan {
+        &mut plan.line
+    }
     fn pass(
         map: &GpuHeightmap,
         queue: &wgpu::Queue,
@@ -3770,6 +3777,9 @@ impl LineSpec for Hotspot {
     }
     fn lay(map: &mut Heightmap, plan: &HotspotPlan) {
         map.hotspot(plan);
+    }
+    fn line_of(plan: &mut HotspotPlan) -> &mut LinePlan {
+        &mut plan.line
     }
     fn finish(line: &mut HotspotLine, map: &Heightmap) {
         line.finish(map);
@@ -3810,6 +3820,9 @@ impl LineSpec for Trench {
     }
     fn lay(map: &mut Heightmap, plan: &TrenchPlan) {
         map.trench(plan);
+    }
+    fn line_of(plan: &mut TrenchPlan) -> &mut LinePlan {
+        &mut plan.line
     }
     fn pass(
         map: &GpuHeightmap,
@@ -3975,6 +3988,174 @@ fn ridge_run<S: LineSpec>(
         run.levels.push(expected);
     }
     run
+}
+
+/// The plans of the full line of a stroke through `places` on `start`.
+fn line_plans<S: LineSpec>(start: &Heightmap, spec: S, places: &[(f64, f64)]) -> Vec<S::Plan> {
+    let mut line = ridge_line_in(spec, start.face_size(), places, start.elevation());
+    S::finish(&mut line, start);
+    let mut plans = vec![S::plan(&line, 0)];
+    while plans[plans.len() - 1].end < S::len(&line) {
+        plans.push(S::plan(&line, plans[plans.len() - 1].end));
+    }
+    plans
+}
+
+/// Each plan whole, or in the parts of `LinePlan::pieces` with `texels`
+/// texels at most, as the app sends them.
+fn line_parts<S: LineSpec>(plans: &[S::Plan], texels: Option<usize>) -> Vec<S::Plan>
+where
+    S::Plan: Clone,
+{
+    let Some(texels) = texels else {
+        return plans.to_vec();
+    };
+    let parts = plans.iter().flat_map(|plan| {
+        plan.pieces(texels, true).into_iter().map(move |piece| {
+            let mut part = plan.clone();
+            *S::line_of(&mut part) = piece;
+            part
+        })
+    });
+    parts.collect()
+}
+
+/// The number of texels in the rectangles of the plans.
+fn plan_texels<S: LineSpec>(plans: &[S::Plan]) -> usize {
+    let rects = plans.iter().flat_map(|plan| plan.rects.iter().flatten());
+    rects.map(|r| (r.x1 - r.x0) * (r.y1 - r.y0)).sum()
+}
+
+/// The parts of the plans of a stroke give the same levels as the whole
+/// plans, on the GPU and on the CPU. Returns the GPU texels.
+fn assert_pieces_match<S: LineSpec>(
+    name: &str,
+    start: &Heightmap,
+    spec: S,
+    places: &[(f64, f64)],
+) -> Vec<Vec<u16>>
+where
+    S::Plan: Clone,
+{
+    let gpu = gpu();
+    let plans = line_plans(start, spec, places);
+    let mut results = Vec::new();
+    for texels in [None, Some(1 << 14)] {
+        let parts = line_parts::<S>(&plans, texels);
+        let map = gpu.copy_of(start);
+        map.begin_stroke(&gpu.queue);
+        for part in &parts {
+            gpu.ridge::<S>(&map, start, part);
+        }
+        let mut cpu = gpu.read_all(&map);
+        let mut map = Heightmap::new(start.face_size(), start.base());
+        map.bands = start.bands.clone();
+        for (face, rect) in start.allocated_rects() {
+            let mut data = Vec::new();
+            start.read_rect(face, rect, &mut data);
+            map.store_rect(face, rect, &data);
+        }
+        map.begin_stroke();
+        for part in &parts {
+            S::lay(&mut map, part);
+        }
+        map.end_stroke();
+        for (face, levels) in cpu.iter_mut().enumerate() {
+            let mut expected = Vec::new();
+            map.read_rect(face, full(start.face_size()), &mut expected);
+            levels.extend(expected);
+        }
+        eprintln!(
+            "{name}: {} parts, {} texels",
+            parts.len(),
+            plan_texels::<S>(&parts)
+        );
+        results.push((cpu, plan_texels::<S>(&parts)));
+    }
+    let (whole, parts) = (&results[0], &results[1]);
+    assert!(parts.1 < whole.1, "{name}: {} texels", parts.1);
+    let mut before = Vec::new();
+    start.read_rect(0, full(start.face_size()), &mut before);
+    let changed = whole.0[0].iter().zip(&before).filter(|(a, b)| a != b);
+    assert!(changed.count() > 200, "{name}");
+    for (face, (a, b)) in whole.0.iter().zip(&parts.0).enumerate() {
+        let differ = a.iter().zip(b).filter(|(a, b)| a != b).count();
+        assert_eq!(differ, 0, "{name}: face {face}");
+    }
+    let n = start.face_size() * start.face_size();
+    whole.0.iter().map(|levels| levels[..n].to_vec()).collect()
+}
+
+/// The GPU gets the parts of each plan of a line brush, and they give the
+/// levels of the whole plans.
+#[test]
+#[ignore = "gpu"]
+fn gpu_line_pieces_match_whole_plans() {
+    let start = smooth_ground(512);
+    let cross = [(-10.0, -5.0), (8.0, 5.0), (8.0, -5.0), (-10.0, 5.0)];
+    assert_pieces_match("ridge, S-bend", &start, ridge_spec(0.05), &RIDGE_BEND);
+    assert_pieces_match("ridge, crossing", &start, ridge_spec(0.1), &cross);
+    assert_pieces_match("range", &start, range_spec(0.05), &RIDGE_BEND);
+    let trench = Trench {
+        arc: true,
+        back_arc: true,
+        ..trench_spec(0.06, TrenchSide::Left, TrenchMargin::Eroding)
+    };
+    assert_pieces_match("trench", &sea_ground(512), trench, &RIDGE_BEND);
+    let places = [(20.0, -10.0), (40.0, 2.0), (56.0, 8.0)];
+    assert_pieces_match("hotspot", &deep_floor(512), hotspot_spec(), &places);
+}
+
+/// Times the GPU passes of a long ocean ridge on a face of 8,192 texels:
+/// the whole plans, then the parts that the app sends. Each plan or part
+/// goes in one submit. The first time has a wait for the GPU after each
+/// submit, and the second time has one wait at the end.
+#[test]
+#[ignore = "gpu"]
+fn manual_ridge_time_on_a_large_face() {
+    let gpu = gpu();
+    let n = 8192;
+    let start = Heightmap::new(n, 12000);
+    let places = [(-50.0, -10.0), (-10.0, 15.0), (30.0, -5.0), (60.0, 10.0)];
+    for radius in [0.05, 0.1] {
+        let plans = line_plans(&start, ridge_spec(radius), &places);
+        for texels in [None, Some(1 << 20)] {
+            let parts = line_parts::<Ridge>(&plans, texels);
+            let wait = || {
+                gpu.device
+                    .poll(wgpu::PollType::wait_indefinitely())
+                    .expect("the device answers");
+            };
+            let mut times = Vec::new();
+            let mut slowest = std::time::Duration::ZERO;
+            for each in [true, false] {
+                let map = gpu.copy_of(&start);
+                map.begin_stroke(&gpu.queue);
+                wait();
+                let time = std::time::Instant::now();
+                for part in &parts {
+                    let one = std::time::Instant::now();
+                    gpu.ridge::<Ridge>(&map, &start, part);
+                    if each {
+                        wait();
+                        slowest = slowest.max(one.elapsed());
+                    }
+                }
+                wait();
+                times.push(time.elapsed().as_secs_f64());
+            }
+            eprintln!(
+                "radius {radius}, {}: {} submits, {} texels, {:.2} s, {:.2} s with one wait, \
+                 slowest submit {:.0} ms",
+                if texels.is_some() { "parts" } else { "whole" },
+                parts.len(),
+                plan_texels::<Ridge>(&parts),
+                times[0],
+                times[1],
+                slowest.as_secs_f64() * 1000.0
+            );
+        }
+    }
 }
 
 fn assert_ridge(name: &str, run: &RidgeRun, faces: &[usize]) -> u16 {
