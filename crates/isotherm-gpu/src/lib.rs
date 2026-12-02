@@ -3,15 +3,19 @@
 pub mod core;
 pub mod coupling;
 mod device;
+pub mod engine;
 pub mod model;
 mod ops;
 pub mod physics;
+pub mod preview;
 pub mod surface;
 
 pub use core::GpuCore;
 pub use coupling::GpuCoupling;
 pub use device::Gpu;
-pub use model::GpuModel;
+pub use engine::GpuModel;
+pub use model::GpuCoreModel;
+pub use preview::GpuPreviewModel;
 pub use ops::{ADVECTION_WGSL, DIVERGENCE_WGSL, GRADIENT_WGSL, GpuGrid, GpuOps, LAPLACIAN_WGSL};
 pub use surface::GpuSurface;
 
@@ -95,7 +99,8 @@ mod tests {
 
     #[test]
     fn model_shader_is_valid() {
-        validate(model::MODEL_WGSL);
+        validate(preview::model::MODEL_WGSL);
+        validate(preview::solve::SOLVE_WGSL);
     }
 
     #[test]

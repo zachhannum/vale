@@ -383,7 +383,7 @@ struct Init {
 }
 
 /// A run of the model on the GPU.
-pub struct GpuModel {
+pub struct GpuCoreModel {
     gpu: Gpu,
     /// The terrain of the setup keeps only the land and the mean height,
     /// for the circulation.
@@ -440,10 +440,10 @@ pub struct GpuModel {
     gpu_bytes: u64,
 }
 
-impl GpuModel {
+impl GpuCoreModel {
     /// A run that starts at the fixed initial state of `world`.
-    pub fn new(gpu: &Gpu, world: &World, face_size: usize) -> Result<GpuModel, String> {
-        GpuModel::with_core(gpu, world, face_size, None)
+    pub fn new(gpu: &Gpu, world: &World, face_size: usize) -> Result<GpuCoreModel, String> {
+        GpuCoreModel::with_core(gpu, world, face_size, None)
     }
 
     /// The same with the core grid `core` (it divides the face size), or the
@@ -453,8 +453,8 @@ impl GpuModel {
         world: &World,
         face_size: usize,
         core: Option<usize>,
-    ) -> Result<GpuModel, String> {
-        GpuModel::with_params(gpu, world, face_size, Params::earth(), core)
+    ) -> Result<GpuCoreModel, String> {
+        GpuCoreModel::with_params(gpu, world, face_size, Params::earth(), core)
     }
 
     pub fn with_params(
@@ -463,14 +463,14 @@ impl GpuModel {
         face_size: usize,
         params: Params,
         core: Option<usize>,
-    ) -> Result<GpuModel, String> {
-        GpuModel::start(gpu, world, face_size, params, core, true)
+    ) -> Result<GpuCoreModel, String> {
+        GpuCoreModel::start(gpu, world, face_size, params, core, true)
     }
 
     /// A run with no spin-up of the air: the air starts at rest. For the
     /// measure of the speed of a device, not for a run.
-    pub fn unspun(gpu: &Gpu, world: &World, face_size: usize) -> Result<GpuModel, String> {
-        GpuModel::start(gpu, world, face_size, Params::earth(), None, false)
+    pub fn unspun(gpu: &Gpu, world: &World, face_size: usize) -> Result<GpuCoreModel, String> {
+        GpuCoreModel::start(gpu, world, face_size, Params::earth(), None, false)
     }
 
     fn start(
@@ -480,7 +480,7 @@ impl GpuModel {
         params: Params,
         core: Option<usize>,
         spin_up: bool,
-    ) -> Result<GpuModel, String> {
+    ) -> Result<GpuCoreModel, String> {
         let core_n = core.unwrap_or_else(|| default_core(face_size));
         if core_n == 0 || !face_size.is_multiple_of(core_n) {
             return Err(format!(
@@ -493,7 +493,7 @@ impl GpuModel {
         let water = setup.initial_water(&state);
         let circulation = Circulation::new(&grid, &setup, &state.temperature);
         let air = Air::with_config(&grid, &setup, config(core_n));
-        GpuModel::build(
+        GpuCoreModel::build(
             gpu,
             Init {
                 ledger: Ledger::new(face_size),
@@ -512,8 +512,8 @@ impl GpuModel {
     }
 
     /// A run that continues a saved state on `world`.
-    pub fn restore(gpu: &Gpu, world: &World, saved: RunState) -> Result<GpuModel, String> {
-        GpuModel::restore_with_core(gpu, world, saved, None)
+    pub fn restore(gpu: &Gpu, world: &World, saved: RunState) -> Result<GpuCoreModel, String> {
+        GpuCoreModel::restore_with_core(gpu, world, saved, None)
     }
 
     /// The same with the core grid `core`, or the default one.
@@ -522,7 +522,7 @@ impl GpuModel {
         world: &World,
         saved: RunState,
         core: Option<usize>,
-    ) -> Result<GpuModel, String> {
+    ) -> Result<GpuCoreModel, String> {
         let n = saved.face_size;
         if n < 2 {
             return Err(format!("A grid of {n} cells is too small."));
@@ -580,7 +580,7 @@ impl GpuModel {
                 Circulation::resume(&grid, &setup, &start.temperature, &ledger.means, &psi),
             )
         };
-        GpuModel::build(
+        GpuCoreModel::build(
             gpu,
             Init {
                 grid,
@@ -598,7 +598,7 @@ impl GpuModel {
         )
     }
 
-    fn build(gpu: &Gpu, init: Init) -> Result<GpuModel, String> {
+    fn build(gpu: &Gpu, init: Init) -> Result<GpuCoreModel, String> {
         let Init {
             grid,
             mut setup,
@@ -871,9 +871,9 @@ impl GpuModel {
                 ],
             ),
         };
-        let gpu_bytes = GpuModel::bytes(grid.n());
+        let gpu_bytes = GpuCoreModel::bytes(grid.n());
         let (stress_sum, stress_count) = stress.unwrap_or_else(|| (vec![[0.0; 3]; n], 0));
-        let mut model = GpuModel {
+        let mut model = GpuCoreModel {
             gpu: gpu.clone(),
             face_size: grid.n(),
             grid,
@@ -1466,7 +1466,7 @@ impl GpuModel {
     }
 }
 
-impl Stepper for GpuModel {
+impl Stepper for GpuCoreModel {
     fn run(&mut self, steps: u64) -> u64 {
         for k in 0..steps {
             if self.ledger.end.is_some() {
