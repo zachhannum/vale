@@ -738,7 +738,7 @@ fn enclose_stop_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Con
     ui.spacing_mut().item_spacing.y = 0.0;
     ui.add_space(8.0);
     let mut stops = state.inner_stops(raster);
-    if !stops.iter().any(|s| *s == value) {
+    if !stops.contains(&value) {
         stops.push(value);
         stops.sort_by(f64::total_cmp);
     }

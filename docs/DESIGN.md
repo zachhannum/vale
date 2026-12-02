@@ -463,7 +463,7 @@ The Gap control sets a distance on the ground, from 0 to 500 km. A line end that
 
 The Limit row chooses a polygon layer or a raster layer. For a raster layer, the Color stop row chooses a stop, and the limit is the area at or above that stop. On a height layer, the default stop is 0 m, so the limit is the land. The outline of the limit divides the areas too, and only the areas inside the limit stay. A line end also closes on the outline of the limit within the gap.
 
-A run writes new polygons, so attributes that you type into the output do not stay. The Points row chooses a point layer for the attributes. Each polygon takes the attributes of the one point inside it. A polygon with no point or with two or more points has no attributes.
+A run writes new polygons, so attributes that you type into the output do not stay. The row "Point layer" chooses a point layer for the attributes. Each polygon takes the attributes of the one point inside it. A polygon with no point or with two or more points has no attributes.
 
 When an input layer, the limit, or the heightmap of the limit changes, the page and the panel of the output layer show that the layer is out of date. Run again in the panel runs the operation on the inputs of the last run. A new run on the same line layers replaces the output layer, as one undo step.
 
