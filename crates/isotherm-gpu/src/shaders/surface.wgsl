@@ -409,15 +409,22 @@ fn surface_step(@builtin(global_invocation_id) id: vec3<u32>) {
         var melt_mass = 0.0;
         var fl = 0.0;
         var e_f = 0.0;
+        // The linear step can pass the melting point where the heat at the
+        // melting point is a deficit. Then the surface keeps the linear step.
+        var melting = false;
         if ts1 >= C.melting {
-            ts1 = C.melting;
-            let m = turbulence(ts1, ex, floe.wet, sk);
-            let m4 = ts1 * ts1 * ts1 * ts1;
-            let surplus = light + k * (C.freezing - ts1) + sk.lw_dn - SIGMA * m4 - m.h - m.le;
-            melt_mass = dt * max(surplus, 0.0) / C.fusion;
-            fl = m.h + m.le + SIGMA * m4 - sk.lw_dn;
-            e_f = m.e;
-        } else {
+            let m = turbulence(C.melting, ex, floe.wet, sk);
+            let m4 = C.melting * C.melting * C.melting * C.melting;
+            let surplus = light + k * (C.freezing - C.melting) + sk.lw_dn - SIGMA * m4 - m.h - m.le;
+            if surplus > 0.0 {
+                melting = true;
+                ts1 = C.melting;
+                melt_mass = dt * surplus / C.fusion;
+                fl = m.h + m.le + SIGMA * m4 - sk.lw_dn;
+                e_f = m.e;
+            }
+        }
+        if !melting {
             let dtemp = ts1 - ts;
             e_f = f.e + f.de * dtemp;
             fl = f.h + f.dh * dtemp + C.lv * e_f + SIGMA * ts3 * ts + 4.0 * SIGMA * ts3 * dtemp - sk.lw_dn;
