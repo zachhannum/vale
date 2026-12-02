@@ -1158,17 +1158,24 @@ impl CoreModel {
                 let den = k + 4.0 * SIGMA * ts.powi(3) + f[3] + f[4];
                 let (mut ts1, mut melt_mass) = (ts + net / den, 0.0);
                 let (fl, e_f);
-                if ts1 >= p.melting_k {
-                    // A melting surface stays at the melting point and the
-                    // heat that it does not give or conduct melts the snow,
-                    // then the ice.
-                    ts1 = p.melting_k;
+                let at_melting = |ts1: f64| {
                     let m = turbulence(lv, ts1, ex, floe.wetness, &air);
                     let surplus = light + k * (p.freezing_k - ts1) + air.lw_dn
                         - SIGMA * ts1.powi(4)
                         - m[0]
                         - m[1];
-                    melt_mass = dt * surplus.max(0.0) / p.fusion;
+                    (m, surplus)
+                };
+                // The linear step can pass the melting point where the
+                // heat at the melting point is a deficit. Then the surface
+                // keeps the linear step, so that the heat closes.
+                if ts1 >= p.melting_k && at_melting(p.melting_k).1 > 0.0 {
+                    // A melting surface stays at the melting point and the
+                    // heat that it does not give or conduct melts the snow,
+                    // then the ice.
+                    ts1 = p.melting_k;
+                    let (m, surplus) = at_melting(ts1);
+                    melt_mass = dt * surplus / p.fusion;
                     fl = m[0] + m[1] + SIGMA * ts1.powi(4) - air.lw_dn;
                     e_f = m[2];
                 } else {
