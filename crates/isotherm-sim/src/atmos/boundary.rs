@@ -53,7 +53,9 @@ pub fn tofd_a1_from_sd(sd: f64) -> f64 {
 
 /// The variance of the terrain that the spectrum with `a1 = 1` holds between
 /// the wavenumbers `k_lo` and `k_hi`, in 1/m: the integral of `F(k)` over the
-/// band, clipped below at `k_0`.
+/// band. The power law `a1 k^n1` holds below `k_0` too, as in the variance
+/// of Beljaars et al., which starts at `k_flt` < `k_0`; only the stress starts
+/// at `k_0`.
 pub fn tofd_band_integral(k_lo: f64, k_hi: f64) -> f64 {
     let power = |lo: f64, hi: f64, n: f64| {
         if hi <= lo {
@@ -62,7 +64,7 @@ pub fn tofd_band_integral(k_lo: f64, k_hi: f64) -> f64 {
             (hi.powf(n + 1.0) - lo.powf(n + 1.0)) / (n + 1.0)
         }
     };
-    let lo = k_lo.max(TOFD_K0);
+    let lo = k_lo;
     let first = power(lo, k_hi.min(TOFD_K1), TOFD_N1);
     let second = TOFD_K1.powf(TOFD_N1 - TOFD_N2) * power(lo.max(TOFD_K1), k_hi, TOFD_N2);
     first + second

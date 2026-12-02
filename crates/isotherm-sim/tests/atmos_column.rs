@@ -1324,6 +1324,19 @@ fn the_terrain_spectrum_gives_the_amplitude_from_a_band_variance() {
     let k1 = boundary::TOFD_K1;
     assert!((k1.powf(n1) - k1.powf(n1 - n2) * k1.powf(n2)).abs() < 1e-9 * k1.powf(n1));
     assert_eq!(boundary::tofd_a1_from_band(1.0, 1.0, 1.0), 0.0);
+    // The band of the model: from a core cell of 16 per face to the terrain
+    // pixel, an eighth of a model cell. The amplitude of one terrain is not
+    // 0 at any grid and changes little with the grid.
+    let dx_core = 6.371e6 * (4.0 * std::f64::consts::PI / (6.0 * 256.0_f64)).sqrt();
+    let a1: Vec<f64> = [4.0, 8.0, 16.0]
+        .iter()
+        .map(|ratio| {
+            let hi = std::f64::consts::PI / (dx_core / ratio / 8.0);
+            boundary::tofd_a1_from_band(1.0e5, std::f64::consts::TAU / dx_core, hi)
+        })
+        .collect();
+    assert!(a1.iter().all(|&a| a > 0.0), "{a1:?}");
+    assert!(a1[0] / a1[2] < 1.5, "{a1:?}");
 }
 
 #[test]
