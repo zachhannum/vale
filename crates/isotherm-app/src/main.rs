@@ -18,10 +18,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let warm = args
             .warm_start
             .then(|| isotherm_app::warm::path(&isotherm_app::warm::dir(), &ran.doc, args.grid));
-        let core = args
-            .core
-            .unwrap_or_else(|| isotherm_sim::atmos::default_core(args.grid));
-        println!("core {core} cells on each face");
+        if args.core.is_some()
+            || isotherm_sim::AirKind::for_face_size(args.grid) == isotherm_sim::AirKind::Core
+        {
+            let core = args
+                .core
+                .unwrap_or_else(|| isotherm_sim::atmos::default_core(args.grid));
+            println!("core {core} cells on each face");
+        }
         let text =
             ran.run_years_core(years, args.grid, gpu.as_ref(), warm.as_deref(), args.core)?;
         println!("{text}");
