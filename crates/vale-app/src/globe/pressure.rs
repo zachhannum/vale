@@ -1,6 +1,8 @@
 //! The pressure settings of the brush: the curve from pen pressure to the
 //! part of a setting, and the settings that pressure changes.
 
+use vale_terrain::Mode;
+
 /// The most points of a pressure curve.
 pub const MAX_CURVE_POINTS: usize = 8;
 /// The least distance between the x values of two points of a curve.
@@ -180,9 +182,261 @@ impl Default for PressureCurve {
     }
 }
 
+/// A setting that the pressure of a pen can change during a stroke.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PressureTarget {
+    Size,
+    Hardness,
+    Flow,
+    Opacity,
+    Raise,
+    Lower,
+}
+
+/// The least part of the size that a pen gives.
+pub const SIZE_FLOOR: f64 = 0.15;
+
+impl PressureTarget {
+    pub const ALL: [PressureTarget; 6] = [
+        PressureTarget::Size,
+        PressureTarget::Hardness,
+        PressureTarget::Flow,
+        PressureTarget::Opacity,
+        PressureTarget::Raise,
+        PressureTarget::Lower,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PressureTarget::Size => "Size",
+            PressureTarget::Hardness => "Hardness",
+            PressureTarget::Flow => "Flow",
+            PressureTarget::Opacity => "Opacity",
+            PressureTarget::Raise => "Raise",
+            PressureTarget::Lower => "Lower",
+        }
+    }
+
+    /// The name in a file.
+    pub fn key(self) -> &'static str {
+        match self {
+            PressureTarget::Size => "size",
+            PressureTarget::Hardness => "hardness",
+            PressureTarget::Flow => "flow",
+            PressureTarget::Opacity => "opacity",
+            PressureTarget::Raise => "raise",
+            PressureTarget::Lower => "lower",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<PressureTarget> {
+        PressureTarget::ALL.into_iter().find(|t| t.key() == key)
+    }
+
+    /// The part of the setting at no pressure.
+    pub fn floor(self) -> f64 {
+        match self {
+            PressureTarget::Size => SIZE_FLOOR,
+            _ => 0.0,
+        }
+    }
+
+    fn bit(self) -> u8 {
+        1 << self as u8
+    }
+}
+
+/// A set of pressure targets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PressureTargets(u8);
+
+impl PressureTargets {
+    pub const NONE: PressureTargets = PressureTargets(0);
+
+    pub fn of(targets: &[PressureTarget]) -> PressureTargets {
+        PressureTargets(targets.iter().fold(0, |bits, t| bits | t.bit()))
+    }
+
+    pub fn contains(self, target: PressureTarget) -> bool {
+        self.0 & target.bit() != 0
+    }
+
+    pub fn set(&mut self, target: PressureTarget, on: bool) {
+        if on {
+            self.0 |= target.bit();
+        } else {
+            self.0 &= !target.bit();
+        }
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// The targets of the set, in the order of `PressureTarget::ALL`.
+    pub fn iter(self) -> impl Iterator<Item = PressureTarget> {
+        PressureTarget::ALL
+            .into_iter()
+            .filter(move |&t| self.contains(t))
+    }
+}
+
+/// The pressure targets that a brush mode offers. A mode whose stroke takes
+/// its size from the first sample does not offer the size or the hardness.
+pub fn pressure_targets(mode: Mode) -> &'static [PressureTarget] {
+    use PressureTarget::*;
+    match mode {
+        Mode::Raise
+        | Mode::Lower
+        | Mode::Smooth
+        | Mode::Flatten
+        | Mode::Terrace
+        | Mode::Shape
+        | Mode::Carve
+        | Mode::Ridge
+        | Mode::Deposit
+        | Mode::Erode
+        | Mode::Weather
+        | Mode::Uplift
+        | Mode::Warp
+        | Mode::Push => &[Size, Hardness, Flow],
+        Mode::Noise => &[Size, Hardness, Flow, Raise, Lower],
+        Mode::Paint => &[Size, Hardness, Flow, Opacity],
+        Mode::OceanRidge
+        | Mode::Range
+        | Mode::Hotspot
+        | Mode::Trench
+        | Mode::AbyssalHills
+        | Mode::Scarp
+        | Mode::Seamounts
+        | Mode::Plateau
+        | Mode::Margin => &[Flow],
+        Mode::Basin => &[],
+    }
+}
+
+/// The pressure targets of the Polygon brush.
+pub const POLYGON_BRUSH_TARGETS: &[PressureTarget] = &[PressureTarget::Size];
+
+/// The pressure settings of one brush: the settings that pressure changes,
+/// and the curve.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pressure {
+    pub targets: PressureTargets,
+    pub curve: PressureCurve,
+}
+
+impl Pressure {
+    /// The default pressure settings of a brush mode.
+    pub fn for_mode(mode: Mode) -> Pressure {
+        let flow = pressure_targets(mode).contains(&PressureTarget::Flow);
+        let knee = matches!(
+            mode,
+            Mode::Paint | Mode::OceanRidge | Mode::Range | Mode::Hotspot | Mode::Trench
+        );
+        Pressure {
+            targets: if flow {
+                PressureTargets::of(&[PressureTarget::Flow])
+            } else {
+                PressureTargets::NONE
+            },
+            curve: if knee {
+                PressureCurve::KNEE
+            } else {
+                PressureCurve::LINEAR
+            },
+        }
+    }
+
+    /// The default pressure settings of the Polygon brush.
+    pub fn polygon_brush() -> Pressure {
+        Pressure {
+            targets: PressureTargets::of(&[PressureTarget::Size]),
+            curve: PressureCurve::LINEAR,
+        }
+    }
+
+    /// The part of the setting `target` that a sample gives. `pen` is the
+    /// pressure of a pen, or `None` for a mouse or a finger. With no pen or
+    /// with `target` off, the part is 1. Else it goes along the curve from
+    /// the floor of `target` to 1.
+    pub fn scale(&self, target: PressureTarget, pen: Option<f64>) -> f64 {
+        match pen {
+            Some(p) if self.targets.contains(target) => {
+                let floor = target.floor();
+                floor + (1.0 - floor) * self.curve.eval(p)
+            }
+            _ => 1.0,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MODES: [Mode; 26] = [
+        Mode::Raise,
+        Mode::Lower,
+        Mode::Smooth,
+        Mode::Flatten,
+        Mode::Paint,
+        Mode::Terrace,
+        Mode::Shape,
+        Mode::Carve,
+        Mode::Ridge,
+        Mode::Deposit,
+        Mode::Erode,
+        Mode::Weather,
+        Mode::Uplift,
+        Mode::Warp,
+        Mode::OceanRidge,
+        Mode::Range,
+        Mode::Push,
+        Mode::Noise,
+        Mode::Basin,
+        Mode::Seamounts,
+        Mode::AbyssalHills,
+        Mode::Margin,
+        Mode::Hotspot,
+        Mode::Plateau,
+        Mode::Trench,
+        Mode::Scarp,
+    ];
+
+    #[test]
+    fn each_mode_lists_its_targets_and_has_the_flow_on() {
+        for mode in MODES {
+            let list = pressure_targets(mode);
+            let defaults = Pressure::for_mode(mode).targets;
+            assert!(defaults.iter().all(|t| list.contains(&t)), "{mode:?}");
+            if mode == Mode::Basin {
+                assert!(list.is_empty() && defaults.is_empty());
+            } else {
+                assert!(list.contains(&PressureTarget::Flow), "{mode:?}");
+                assert_eq!(defaults, PressureTargets::of(&[PressureTarget::Flow]));
+            }
+        }
+        let polygon = Pressure::polygon_brush();
+        assert_eq!(polygon.targets, PressureTargets::of(POLYGON_BRUSH_TARGETS));
+        assert_eq!(polygon.curve, PressureCurve::LINEAR);
+    }
+
+    #[test]
+    fn a_target_goes_from_its_floor_to_one() {
+        let pressure = Pressure {
+            targets: PressureTargets::of(&[PressureTarget::Size, PressureTarget::Flow]),
+            curve: PressureCurve::LINEAR,
+        };
+        assert_eq!(pressure.scale(PressureTarget::Size, Some(0.0)), SIZE_FLOOR);
+        assert_eq!(pressure.scale(PressureTarget::Size, Some(1.0)), 1.0);
+        assert_eq!(pressure.scale(PressureTarget::Flow, Some(0.0)), 0.0);
+        assert_eq!(pressure.scale(PressureTarget::Hardness, Some(0.0)), 1.0);
+        assert_eq!(pressure.scale(PressureTarget::Size, None), 1.0);
+        for t in PressureTarget::ALL {
+            assert_eq!(PressureTarget::from_key(t.key()), Some(t));
+        }
+    }
 
     #[test]
     fn a_curve_of_two_points_is_a_line() {

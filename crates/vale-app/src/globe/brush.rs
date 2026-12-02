@@ -16,6 +16,7 @@ use vale_terrain::{
 };
 
 use super::math::{V3, add, angle, arc_motion, normalize, scale};
+use super::pressure::{Pressure, PressureTarget, pressure_targets};
 
 /// The distance between stamps, as a part of the brush radius.
 pub const STAMP_SPACING: f64 = 0.12;
@@ -326,6 +327,8 @@ pub struct BrushSettings {
     /// range of a height layer, or else the default range. `set_layer`
     /// sets it.
     pub elevation: Elevation,
+    /// The pressure settings of the mode.
+    pub pressure: Pressure,
 }
 
 impl Default for BrushSettings {
@@ -406,6 +409,7 @@ impl Default for BrushSettings {
             ceiling_m: 1000.0,
             value_range: (Elevation::default().min, Elevation::default().max),
             elevation: Elevation::default(),
+            pressure: Pressure::for_mode(Mode::Raise),
         }
     }
 }
@@ -458,7 +462,57 @@ fn clamped(value: f64, limits: std::ops::RangeInclusive<f64>) -> f64 {
 /// The smallest locked radius, in radians.
 const MIN_LOCK_RADIUS: f64 = 1e-4;
 
+/// The flow input of a mouse, which has no pressure.
+fn mouse_flow(mode: Mode) -> f64 {
+    match mode {
+        // The flow of a mouse gives the full height of the ridge, the full
+        // depth of the trench, and the full change of the paint mode.
+        Mode::OceanRidge
+        | Mode::Range
+        | Mode::Basin
+        | Mode::Paint
+        | Mode::Hotspot
+        | Mode::Trench => 1.0,
+        _ => FIXED_FLOW,
+    }
+}
+
 impl BrushSettings {
+    /// True if the mode offers `target` and the pressure settings have it
+    /// on.
+    fn pressure_on(&self, target: PressureTarget) -> bool {
+        pressure_targets(self.mode).contains(&target) && self.pressure.targets.contains(target)
+    }
+
+    /// The part of the setting `target` that a sample gives. `pen` is the
+    /// pressure of a pen, or `None` for a mouse or a finger.
+    pub fn pressure_scale(&self, target: PressureTarget, pen: Option<f64>) -> f64 {
+        if self.pressure_on(target) {
+            self.pressure.scale(target, pen)
+        } else {
+            1.0
+        }
+    }
+
+    /// The flow input of a sample, before the flow setting: the pressure
+    /// curve for a pen with the flow on, else the flow of a mouse.
+    pub fn input_flow(&self, pen: Option<f64>) -> f64 {
+        match pen {
+            Some(p) if self.pressure_on(PressureTarget::Flow) => self.pressure.curve.eval(p),
+            _ => mouse_flow(self.mode),
+        }
+    }
+
+    /// The radius of a sample with the brush radius `radius`.
+    pub fn sample_radius(&self, radius: f64, pen: Option<f64>) -> f64 {
+        radius * self.pressure_scale(PressureTarget::Size, pen)
+    }
+
+    /// The hardness of a sample.
+    pub fn sample_hardness(&self, pen: Option<f64>) -> f64 {
+        self.hardness * self.pressure_scale(PressureTarget::Hardness, pen)
+    }
+
     /// The zoom does not change the size of the mode, because the size sets
     /// the width of the ridge, of the swell, or of the trench.
     pub fn size_is_fixed(&self) -> bool {
@@ -919,7 +973,7 @@ pub fn brush_radius(size_points: f32, globe_radius: f64) -> f64 {
     (f64::from(size_points) / globe_radius).clamp(1e-4, MAX_BRUSH_RADIUS)
 }
 
-/// The flow of a pen with this force.
+/// The pressure of a pen with this force.
 pub fn pen_flow(force: f32) -> f64 {
     (f64::from(force) * PRESSURE_GAIN).clamp(0.0, 1.0)
 }
@@ -942,16 +996,36 @@ pub fn slerp(a: V3, b: V3, t: f64) -> V3 {
 pub struct Sample {
     /// The place under the pen, or `None` off the globe.
     pub dir: Option<V3>,
-    /// From 0 to 1.
-    pub flow: f64,
+    /// The pressure of a pen, from 0 to 1, or `None` for a mouse or a
+    /// finger.
+    pub pressure: Option<f64>,
     /// The brush radius in radians.
     pub radius: f64,
+}
+
+impl Sample {
+    pub fn mouse(dir: Option<V3>, radius: f64) -> Sample {
+        Sample {
+            dir,
+            pressure: None,
+            radius,
+        }
+    }
+
+    pub fn pen(dir: Option<V3>, pressure: f64, radius: f64) -> Sample {
+        Sample {
+            dir,
+            pressure: Some(pressure),
+            radius,
+        }
+    }
 }
 
 /// The most straight parts of one curve of a stroke.
 const CURVE_PARTS: f64 = 64.0;
 
-/// A place on the path of a stroke, and the flow there.
+/// A place on the path of a stroke, and the pressure there. The pressure of
+/// a mouse is 1.
 type Point = (V3, f64);
 
 /// The state of one stroke between samples.
@@ -970,6 +1044,8 @@ pub struct Stroke {
     carry: f64,
     /// The brush radius of the last sample, in radians.
     radius: f64,
+    /// The samples come from a pen.
+    pen: bool,
     level: Option<u16>,
     /// The center of the last stamp of the line.
     last_center: Option<V3>,
@@ -981,27 +1057,33 @@ pub struct Stroke {
 /// The values that each stamp of one sample gets.
 struct Tip<'a> {
     brush: &'a BrushSettings,
+    /// The brush radius, before the pressure.
     radius: f64,
+    pen: bool,
     spacing: f64,
     level: u16,
 }
 
 impl Tip<'_> {
     /// A stamp at `center`. `motion` is the move from the stamp before it.
-    fn stamp(&self, center: V3, flow: f64, motion: V3) -> Stamp {
-        let input = flow;
-        let flow = flow * self.brush.flow;
+    /// `pressure` is the pressure at `center`.
+    fn stamp(&self, center: V3, pressure: f64, motion: V3) -> Stamp {
+        let pen = self.pen.then_some(pressure);
+        let input = self.brush.input_flow(pen);
+        let flow = input * self.brush.flow;
         let span = self.brush.elevation.meters_per_level();
         let strength = self.brush.strength();
         let noise = self.brush.noise_limits();
         let (raise, lower) = (
-            self.brush.noise_raise_m.clamp(*noise.start(), *noise.end()),
-            self.brush.noise_lower_m.clamp(*noise.start(), *noise.end()),
+            self.brush.noise_raise_m.clamp(*noise.start(), *noise.end())
+                * self.brush.pressure_scale(PressureTarget::Raise, pen),
+            self.brush.noise_lower_m.clamp(*noise.start(), *noise.end())
+                * self.brush.pressure_scale(PressureTarget::Lower, pen),
         );
         Stamp {
             center,
-            radius: self.radius,
-            hardness: self.brush.hardness,
+            radius: self.brush.sample_radius(self.radius, pen),
+            hardness: self.brush.sample_hardness(pen),
             flow: match self.brush.mode {
                 Mode::Raise
                 | Mode::Lower
@@ -1017,16 +1099,13 @@ impl Tip<'_> {
                 | Mode::AbyssalHills
                 | Mode::Margin
                 | Mode::Plateau
-                | Mode::Scarp => flow,
-                // The flow of a mouse gives the full height of the ridge, the
-                // full depth of the trench, and the full change of the paint
-                // mode.
-                Mode::OceanRidge
+                | Mode::Scarp
+                | Mode::OceanRidge
                 | Mode::Range
                 | Mode::Basin
                 | Mode::Paint
                 | Mode::Hotspot
-                | Mode::Trench => (input / FIXED_FLOW).min(1.0) * self.brush.flow,
+                | Mode::Trench => flow,
                 // These modes move toward a target, so each stamp does less.
                 Mode::Flatten => flow * self.brush.flatten_rate,
                 Mode::Smooth | Mode::Terrace | Mode::Deposit => flow * 0.3,
@@ -1049,7 +1128,10 @@ impl Tip<'_> {
                         * (1.0 + UPLIFT_GAIN * self.brush.erosion.clamp(0.0, 1.0))
                 }
                 Mode::Noise => STAMP_SPACING / span * raise,
-                Mode::Paint => self.brush.opacity.clamp(0.0, 1.0),
+                Mode::Paint => {
+                    self.brush.opacity.clamp(0.0, 1.0)
+                        * self.brush.pressure_scale(PressureTarget::Opacity, pen)
+                }
                 _ => STAMP_SPACING / span * strength,
             },
             lower: lower * STAMP_SPACING / span,
@@ -1121,10 +1203,10 @@ fn curve(a: Point, control: Point, b: Point, t: f64) -> Point {
 
 impl Stroke {
     /// Adds a stamp at `center` to `out`.
-    fn put(&mut self, tip: &Tip, center: V3, flow: f64, out: &mut Vec<Stamp>) {
+    fn put(&mut self, tip: &Tip, center: V3, pressure: f64, out: &mut Vec<Stamp>) {
         let last = self.last_center.replace(center);
         let motion = last.map_or([0.0; 3], |last| arc_motion(last, center));
-        let stamp = tip.stamp(center, flow, motion);
+        let stamp = tip.stamp(center, pressure, motion);
         if last.is_none() && stamp.grain > 0.0 {
             self.held = Some(stamp);
             return;
@@ -1136,15 +1218,24 @@ impl Stroke {
         out.push(stamp);
     }
 
-    fn tip<'a>(&self, brush: &'a BrushSettings, face_size: usize, level: u16) -> Tip<'a> {
+    /// The tip of a sample with `pressure`.
+    fn tip<'a>(
+        &self,
+        brush: &'a BrushSettings,
+        face_size: usize,
+        level: u16,
+        pressure: f64,
+    ) -> Tip<'a> {
         let texel = FRAC_PI_2 / face_size as f64;
+        let radius = brush.sample_radius(self.radius, self.pen.then_some(pressure));
         let spacing = match brush.mode {
             Mode::Basin => texel * BASIN_SPACING_TEXELS,
-            mode => (self.radius * stamp_spacing(mode)).max(texel * 0.5),
+            mode => (radius * stamp_spacing(mode)).max(texel * 0.5),
         };
         Tip {
             brush,
             radius: self.radius,
+            pen: self.pen,
             spacing,
             level,
         }
@@ -1192,11 +1283,13 @@ impl Stroke {
         };
         self.level = Some(level);
         self.radius = sample.radius;
-        let tip = self.tip(brush, face_size, level);
-        let point = (dir, sample.flow);
+        self.pen = sample.pressure.is_some();
+        let pressure = sample.pressure.unwrap_or(1.0);
+        let tip = self.tip(brush, face_size, level, pressure);
+        let point = (dir, pressure);
         match (self.last.replace(point), self.end) {
             (Some(last), Some(end)) => {
-                let middle = (normalize(add(last.0, dir)), (last.1 + sample.flow) * 0.5);
+                let middle = (normalize(add(last.0, dir)), (last.1 + pressure) * 0.5);
                 let len = angle(end.0, last.0) + angle(last.0, middle.0);
                 let parts = (len / tip.spacing).ceil().clamp(1.0, CURVE_PARTS);
                 for part in 1..=parts as u32 {
@@ -1205,7 +1298,7 @@ impl Stroke {
                 }
             }
             _ => {
-                self.put(&tip, dir, sample.flow, out);
+                self.put(&tip, dir, pressure, out);
                 self.carry = tip.spacing;
                 self.end = Some(point);
             }
@@ -1216,7 +1309,7 @@ impl Stroke {
     /// when the pen goes up.
     pub fn finish(&mut self, brush: &BrushSettings, face_size: usize, out: &mut Vec<Stamp>) {
         if let (Some(last), Some(level)) = (self.last, self.level) {
-            let tip = self.tip(brush, face_size, level);
+            let tip = self.tip(brush, face_size, level, last.1);
             self.line_to(&tip, last, out);
             // The line of a ridge, a range, a hotspot track, a trench, or a
             // basin ends at the last sample.
@@ -1318,6 +1411,7 @@ mod tests {
 
     use super::*;
     use crate::globe::math::{dot, length, lonlat_to_dir};
+    use crate::globe::pressure::{PressureCurve, PressureTargets, SIZE_FLOOR};
 
     #[test]
     fn the_specs_of_the_hills_carry_their_scale_and_fit() {
@@ -1365,7 +1459,7 @@ mod tests {
     fn sample(lon: f64, radius: f64) -> Sample {
         Sample {
             dir: Some(lonlat_to_dir(lon, 0.0)),
-            flow: 1.0,
+            pressure: Some(1.0),
             radius,
         }
     }
@@ -1518,16 +1612,99 @@ mod tests {
         assert_eq!(out[count].motion, [0.0; 3]);
     }
 
-    /// The first stamp of a stroke with one sample of `flow` and a level of
-    /// 7 under the brush.
-    fn first_stamp(brush: &BrushSettings, flow: f64) -> Stamp {
+    /// The first stamp of a stroke with one sample of `pressure` and a level
+    /// of 7 under the brush.
+    fn first_stamp(brush: &BrushSettings, pressure: Option<f64>) -> Stamp {
         let mut out = Vec::new();
         let sample = Sample {
-            flow,
+            pressure,
             ..sample(0.0, 0.1)
         };
         Stroke::default().add_sample(brush, 1024, sample, |_| 7, &mut out);
         out[0]
+    }
+
+    /// A brush of `mode` with the pressure targets `targets` on.
+    fn pressure_brush(mode: Mode, targets: &[PressureTarget]) -> BrushSettings {
+        BrushSettings {
+            mode,
+            pressure: Pressure {
+                targets: PressureTargets::of(targets),
+                ..Pressure::for_mode(mode)
+            },
+            ..BrushSettings::default()
+        }
+    }
+
+    #[test]
+    fn pen_pressure_scales_the_size_of_a_stamp() {
+        let brush = pressure_brush(Mode::Raise, &[PressureTarget::Size]);
+        assert!((first_stamp(&brush, Some(0.0)).radius - SIZE_FLOOR * 0.1).abs() < 1e-12);
+        assert!((first_stamp(&brush, Some(1.0)).radius - 0.1).abs() < 1e-12);
+        let half = first_stamp(&brush, Some(0.5)).radius;
+        assert!((half - (SIZE_FLOOR + (1.0 - SIZE_FLOOR) * 0.5) * 0.1).abs() < 1e-12);
+    }
+
+    #[test]
+    fn pen_pressure_scales_the_hardness_of_a_stamp() {
+        let brush = pressure_brush(Mode::Smooth, &[PressureTarget::Hardness]);
+        let hardness = brush.hardness;
+        assert!((first_stamp(&brush, Some(0.5)).hardness - 0.5 * hardness).abs() < 1e-12);
+        assert_eq!(first_stamp(&brush, Some(0.0)).hardness, 0.0);
+        assert_eq!(first_stamp(&brush, Some(1.0)).radius, 0.1);
+    }
+
+    #[test]
+    fn the_raise_and_lower_of_noise_follow_the_pressure() {
+        let raise = pressure_brush(Mode::Noise, &[PressureTarget::Raise]);
+        let (full, half) = (
+            first_stamp(&raise, Some(1.0)),
+            first_stamp(&raise, Some(0.5)),
+        );
+        assert!((half.strength - 0.5 * full.strength).abs() < 1e-12);
+        assert_eq!(half.lower, full.lower);
+        let lower = pressure_brush(Mode::Noise, &[PressureTarget::Lower]);
+        let (full, half) = (
+            first_stamp(&lower, Some(1.0)),
+            first_stamp(&lower, Some(0.5)),
+        );
+        assert!((half.lower - 0.5 * full.lower).abs() < 1e-12);
+        assert_eq!(half.strength, full.strength);
+    }
+
+    #[test]
+    fn a_pen_with_the_flow_off_has_the_flow_of_a_mouse() {
+        for mode in [Mode::Raise, Mode::Range, Mode::Paint] {
+            let brush = pressure_brush(mode, &[]);
+            let mouse = first_stamp(&brush, None).flow;
+            assert_eq!(first_stamp(&brush, Some(0.2)).flow, mouse, "{mode:?}");
+            assert_eq!(first_stamp(&brush, Some(1.0)).flow, mouse, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_mouse_ignores_the_pressure_settings() {
+        let mut brush = pressure_brush(Mode::Noise, &PressureTarget::ALL);
+        brush.flow = 0.6;
+        brush.pressure.curve = PressureCurve::from_points(&[[0.0, 0.0], [1.0, 0.0]]).unwrap();
+        let plain = BrushSettings {
+            pressure: Pressure {
+                targets: PressureTargets::NONE,
+                ..brush.pressure
+            },
+            ..brush
+        };
+        let stamp = first_stamp(&brush, None);
+        assert_eq!(stamp.radius, 0.1);
+        assert_eq!(stamp.hardness, brush.hardness);
+        assert_eq!(stamp.flow, FIXED_FLOW * 0.6);
+        let same = first_stamp(&plain, None);
+        let values = |s: Stamp| (s.radius, s.hardness, s.flow, s.strength, s.lower);
+        assert_eq!(values(stamp), values(same));
+        // The flat curve gives a pen the least of each setting.
+        let pen = first_stamp(&brush, Some(1.0));
+        assert_eq!(pen.radius, SIZE_FLOOR * 0.1);
+        assert_eq!((pen.hardness, pen.flow, pen.strength), (0.0, 0.0, 0.0));
     }
 
     #[test]
@@ -1538,12 +1715,12 @@ mod tests {
             ..BrushSettings::default()
         };
         assert_eq!(brush.flatten_rate, 0.3);
-        assert!((first_stamp(&brush, 0.8).flow - 0.8 * 0.5 * 0.3).abs() < 1e-12);
+        assert!((first_stamp(&brush, Some(0.8)).flow - 0.8 * 0.5 * 0.3).abs() < 1e-12);
         brush.flatten_rate = 0.9;
-        assert!((first_stamp(&brush, 0.8).flow - 0.8 * 0.5 * 0.9).abs() < 1e-12);
+        assert!((first_stamp(&brush, Some(0.8)).flow - 0.8 * 0.5 * 0.9).abs() < 1e-12);
         // The rate is for the flatten mode only.
         brush.mode = Mode::Smooth;
-        assert!((first_stamp(&brush, 0.8).flow - 0.8 * 0.5 * 0.3).abs() < 1e-12);
+        assert!((first_stamp(&brush, Some(0.8)).flow - 0.8 * 0.5 * 0.3).abs() < 1e-12);
     }
 
     #[test]
@@ -1556,21 +1733,23 @@ mod tests {
         };
         assert!(!needs_height(Mode::Paint));
         // The stamp paints the paint level, not the level under the start.
-        let stamp = first_stamp(&brush, FIXED_FLOW);
+        let stamp = first_stamp(&brush, None);
         assert_eq!(
             (stamp.mode, stamp.level, stamp.strength),
             (Mode::Paint, 40_000, 0.4)
         );
-        // A mouse at full flow gives the full flow.
+        // A mouse gives the full flow.
         assert_eq!(stamp.flow, 1.0);
-        assert_eq!(first_stamp(&brush, FIXED_FLOW / 2.0).flow, 0.5);
+        brush.pressure = Pressure::for_mode(Mode::Paint);
+        let knee = PressureCurve::KNEE.eval(0.25);
+        assert_eq!(first_stamp(&brush, Some(0.25)).flow, knee);
 
         // The paint mode has its own level.
         brush.flatten_level = Some(100);
-        assert_eq!(first_stamp(&brush, 1.0).level, 40_000);
+        assert_eq!(first_stamp(&brush, Some(1.0)).level, 40_000);
         brush.mode = Mode::Flatten;
         assert_eq!(brush.target_level(), Some(100));
-        assert_eq!(first_stamp(&brush, 1.0).level, 100);
+        assert_eq!(first_stamp(&brush, Some(1.0)).level, 100);
     }
 
     #[test]
@@ -1685,7 +1864,7 @@ mod tests {
         let mut stroke = Stroke::default();
         let mut out = Vec::new();
         let first = Sample {
-            flow: 0.0,
+            pressure: Some(0.0),
             ..sample(0.0, 0.1)
         };
         stroke.add_sample(&brush, 1024, first, |_| 0, &mut out);
@@ -1764,15 +1943,16 @@ mod tests {
         let brush = BrushSettings {
             mode: Mode::Range,
             flow: 0.8,
+            pressure: Pressure::for_mode(Mode::Range),
             ..BrushSettings::default()
         };
-        let flows = |pressure: [f64; 2]| {
+        let flows = |pressure: [Option<f64>; 2]| {
             let mut stroke = Stroke::default();
             let mut out = Vec::new();
             let arc = 0.03_f64.to_degrees();
-            for (lon, flow) in [(0.0, pressure[0]), (arc, pressure[1])] {
+            for (lon, pressure) in [(0.0, pressure[0]), (arc, pressure[1])] {
                 let at = Sample {
-                    flow,
+                    pressure,
                     ..sample(lon, 0.1)
                 };
                 stroke.add_sample(&brush, 1024, at, |_| 0, &mut out);
@@ -1781,15 +1961,23 @@ mod tests {
             out
         };
         // The flow of a mouse gives the full height.
-        let mouse = flows([FIXED_FLOW; 2]);
+        let mouse = flows([None; 2]);
         assert!(mouse.iter().all(|s| (s.flow - 0.8).abs() < 1e-9));
-        // A light pen gives a lower range, and a firm pen the full height.
-        let pen = flows([0.1, 0.4]);
-        assert!((pen[0].flow - 0.8 * 0.2).abs() < 1e-9, "{}", pen[0].flow);
+        // A light pen gives a lower range, along the knee of the curve, and
+        // a firm pen the full height.
+        let knee = PressureCurve::KNEE;
+        let pen = flows([Some(0.1), Some(0.4)]);
+        let first = 0.8 * knee.eval(0.1);
+        assert!((pen[0].flow - first).abs() < 1e-9, "{}", pen[0].flow);
         assert!(pen.windows(2).all(|w| w[1].flow > w[0].flow));
         let last = pen.last().unwrap();
-        assert!((last.flow - 0.8 * 0.8).abs() < 1e-9, "{}", last.flow);
-        assert!(flows([1.0; 2]).iter().all(|s| (s.flow - 0.8).abs() < 1e-9));
+        assert!(
+            (last.flow - 0.8 * knee.eval(0.4)).abs() < 1e-9,
+            "{}",
+            last.flow
+        );
+        let full = flows([Some(1.0); 2]);
+        assert!(full.iter().all(|s| (s.flow - 0.8).abs() < 1e-9));
         // The stamps are the points of the line, and the last one is at the
         // last sample.
         let step = angle(pen[0].center, pen[1].center);
@@ -1837,7 +2025,7 @@ mod tests {
             let (lon, lat) = (0.1 * turn.cos(), 0.1 * turn.sin());
             let at = Sample {
                 dir: Some(lonlat_to_dir(lon.to_degrees(), lat.to_degrees())),
-                flow: 1.0,
+                pressure: Some(1.0),
                 radius,
             };
             stroke.add_sample(&brush, 4096, at, |_| 0, &mut out);

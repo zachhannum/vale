@@ -13,7 +13,7 @@ use vale_terrain::Mode;
 
 use crate::document::Document;
 use crate::globe::Canvas;
-use crate::globe::brush::{FIXED_FLOW, Sample, pen_flow, slerp};
+use crate::globe::brush::{Sample, pen_flow, slerp};
 use crate::globe::combine::PolygonMode;
 use crate::globe::flat::FlatView;
 use crate::globe::math::V3;
@@ -247,7 +247,6 @@ fn brush_input(
     let sample = |globe: &mut Globe, pos: egui::Pos2, force: Option<f32>| {
         let dir = globe.unproject(pos);
         globe.input.pos = Some(pos);
-        let flow = force.map_or(FIXED_FLOW, pen_flow);
         if globe.stroking() {
             let pressure = force.map_or(1.0, |f| (pen_flow(f) as f32).max(sweep::MIN_PRESSURE));
             globe.line_sample(pos, dir, pressure);
@@ -256,7 +255,11 @@ fn brush_input(
         } else if globe.input.picking {
             globe.pick(dir);
         } else {
-            globe.pen_sample(Sample { dir, flow, radius }, now);
+            let sample = match force {
+                Some(f) => Sample::pen(dir, pen_flow(f), radius),
+                None => Sample::mouse(dir, radius),
+            };
+            globe.pen_sample(sample, now);
         }
     };
     for (pos, event) in &queue {
