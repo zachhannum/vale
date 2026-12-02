@@ -191,7 +191,7 @@ The pixels of a tile are one compressed blob, and the compression loses nothing.
 
 A save writes the tiles that changed and removes the tiles that have no pixels now. The tiles and the Raster record go to the file in one transaction. If a raster gets a new face size, the save removes its old tiles.
 
-The save after a stroke runs on a thread of its own, so the UI does not wait for it. An undo, a redo, and a write-back of the working copy wait for the save that runs. If the save fails, the next save writes its tiles again.
+The save after a stroke runs on a thread of its own, so the UI does not wait for it. An undo and a redo also run on that thread, after the save that runs. The undo and redo buttons are off until the result arrives, and the pen does not paint or draw. A write-back of the working copy waits for the save and the undo that run. If the save fails, the next save writes its tiles again, and the undo does not run.
 
 The tiles of an image never change after the import, and they are not in the undo log. The import writes them while it runs, and the new layer and its Image record are one undo step after that. An undo step that holds an Image record keeps its tiles. When the file opens, when the undo log is emptied, and when an undo step goes, the store removes the tiles of each image that no record holds.
 
