@@ -147,6 +147,52 @@ impl ErodeStep {
         true
     }
 
+    /// The step on the cells of the window `whole` with the drops of `parts`.
+    /// Each part is a step on a window of the cells of `whole`, and no two
+    /// parts have a cell in common. A cell of no part has no drop. With no
+    /// parts, the step has `limits` and `channel`.
+    pub(crate) fn of_parts(
+        whole: Window,
+        parts: &[ErodeStep],
+        limits: Limits,
+        channel: ChannelShape,
+    ) -> ErodeStep {
+        let mut drops = vec![0; whole.cells * whole.cells];
+        let mut rects = [None; FACES];
+        for part in parts {
+            let ErodeGrid::Window(window) = part.grid else {
+                panic!("a part is not on a window");
+            };
+            assert!(
+                window.face == whole.face && window.cell == whole.cell,
+                "a part has other cells"
+            );
+            let cell = whole.cell as i64;
+            let x = ((window.x0 - whole.x0) / cell) as usize;
+            let y = ((window.y0 - whole.y0) / cell) as usize;
+            for (row, drop) in part.drops.chunks_exact(window.cells).enumerate() {
+                let start = (y + row) * whole.cells + x;
+                drops[start..start + window.cells].copy_from_slice(drop);
+            }
+            for (rect, add) in rects.iter_mut().zip(part.rects) {
+                *rect = match (*rect, add) {
+                    (Some(a), Some(b)) => Some(TexelRect::union(a, b)),
+                    (a, b) => a.or(b),
+                };
+            }
+        }
+        let first = parts.first();
+        ErodeStep {
+            grid: ErodeGrid::Window(whole),
+            drops,
+            rects,
+            limits: first.map_or(limits, |p| p.limits),
+            hill: Vec::new(),
+            lines: None,
+            channel: first.map_or(channel, |p| p.channel),
+        }
+    }
+
     /// The drop of a cell. `x` and `y` can be one cell past the end of the
     /// grid. Past a face edge of the global grid, the cell is the nearest
     /// cell of the face that is there. A cell past the side of a window has
@@ -508,6 +554,134 @@ fn lowest_in(heights: &WindowHeights, corners: [V3; 4], middle: usize) -> usize 
     best.2
 }
 
+/// The flat coordinate of each cell center of a window along `u` and along
+/// `v`.
+fn window_flat(window: &Window) -> [Vec<f64>; 2] {
+    let flat = |first: i64| {
+        let cells = 0..window.cells;
+        let flat = cells.map(|i| unwarp(window.angle_at(first, i as f64 + 0.5)));
+        flat.collect::<Vec<f64>>()
+    };
+    [flat(window.x0), flat(window.y0)]
+}
+
+/// The solid angle of each cell of a window, in row order.
+fn window_solid(window: &Window, flat_u: &[f64], flat_v: &[f64]) -> Vec<f64> {
+    // The steps of `Window::cell_solid_angle`.
+    let step = |f: f64| (1.0 + f * f) * FRAC_PI_2 * window.cell as f64 / window.face_size as f64;
+    let mut solid = Vec::with_capacity(window.cells * window.cells);
+    for &fv in flat_v {
+        for &fu in flat_u {
+            let r = 1.0 + fu * fu + fv * fv;
+            solid.push(step(fu) * step(fv) / (r * r.sqrt()));
+        }
+    }
+    solid
+}
+
+/// Calls `visit` for each cell in the circle of each brush, as
+/// `Erosion::cells_under`, on cells with the flat coordinates `flat` along
+/// `u` and along `v`, `side` cells along one side, and the faces `faces`.
+fn cells_under(
+    [flat_u, flat_v]: [&[f64]; 2],
+    side: usize,
+    faces: std::ops::Range<usize>,
+    global: bool,
+    brushes: &[ErodeBrush],
+    mut visit: impl FnMut(usize, usize, usize, f64),
+) {
+    for (index, brush) in brushes.iter().enumerate() {
+        let radius = brush.radius.clamp(1e-6, MAX_BRUSH_RADIUS);
+        let hard = brush.hardness.clamp(0.0, 0.999);
+        let (sin_radius, cos_radius) = radius.sin_cos();
+        let c = brush.center;
+        for (square, face) in faces.clone().enumerate() {
+            let axis = face / 2;
+            let sign = if face.is_multiple_of(2) { 1.0 } else { -1.0 };
+            let (cn, cu, cv) = (c[axis] * sign, c[(axis + 1) % 3], c[(axis + 2) % 3]);
+            // A face point is at most 54.74 degrees from the face center.
+            if global && cn < (0.9554 + radius).cos() {
+                continue;
+            }
+            // The rows or the columns that the brush circle can touch. A
+            // row is on a great circle.
+            let near = |flat: &[f64], along: f64| {
+                let touches = |&f: &f64| (along - f * cn).abs() < sin_radius * (1.0 + f * f).sqrt();
+                let first = flat.iter().position(touches)?;
+                Some(first..=flat.iter().rposition(touches)?)
+            };
+            let (Some(xs), Some(ys)) = (near(flat_u, cu), near(flat_v, cv)) else {
+                continue;
+            };
+            for y in ys {
+                let fv = flat_v[y];
+                let row = square * side + y;
+                for x in xs.clone() {
+                    let fu = flat_u[x];
+                    let cos_angle = (cn + fu * cu + fv * cv) / (1.0 + fu * fu + fv * fv).sqrt();
+                    if cos_angle <= cos_radius {
+                        continue;
+                    }
+                    let k = cos_angle.min(1.0).acos() / radius;
+                    visit(index, row, x, falloff(k, hard) * brush.flow);
+                }
+            }
+        }
+    }
+}
+
+/// The rectangle of `Erosion::near` on cells with `side` cells along one
+/// side.
+fn near_rect(spans: &[Option<(usize, usize)>], side: usize) -> (usize, usize, usize, usize) {
+    let rows = || {
+        spans
+            .iter()
+            .enumerate()
+            .filter_map(|(y, span)| Some((y, (*span)?)))
+    };
+    let (mut x0, mut x1, mut y0, mut y1) = (usize::MAX, 0, usize::MAX, 0);
+    for (y, (first, last)) in rows() {
+        (x0, x1) = (x0.min(first), x1.max(last));
+        (y0, y1) = (y0.min(y), y1.max(y));
+    }
+    let room = ((x1 - x0).max(y1 - y0) / 4).max(NEAR_ROOM);
+    let last = side - 1;
+    let (x0, y0) = (x0.saturating_sub(room), y0.saturating_sub(room));
+    let (x1, y1) = ((x1 + room).min(last), (y1 + room).min(last));
+    (x0, y0, x1 - x0 + 1, y1 - y0 + 1)
+}
+
+/// The first cell of the rectangle of the flow of a step with `brushes` on
+/// the cells of `window`, as `Erosion::near` gives it. `None`: no brush has
+/// an effect on a cell.
+pub(crate) fn near_start(window: &Window, brushes: &[ErodeBrush]) -> Option<[usize; 2]> {
+    let side = window.cells;
+    let [flat_u, flat_v] = window_flat(window);
+    let mut spans = vec![None; side];
+    let faces = window.face..window.face + 1;
+    cells_under(
+        [&flat_u, &flat_v],
+        side,
+        faces,
+        false,
+        brushes,
+        |_, y, x, weight| {
+            // The fade of `Erosion::weights` at the sides of a window.
+            let edge = x.min(y).min(side - 1 - x).min(side - 1 - y);
+            if weight * (edge.min(FADE) as f64) <= 0.0 {
+                return;
+            }
+            let (first, last) = spans[y].unwrap_or((x, x));
+            spans[y] = Some((first.min(x), last.max(x)));
+        },
+    );
+    if spans.iter().all(Option::is_none) {
+        return None;
+    }
+    let (x0, y0, _, _) = near_rect(&spans, side);
+    Some([x0, y0])
+}
+
 /// The cells of one stroke of the erode brush. The heights are fractions of
 /// a level, so a weak brush adds up over the steps.
 pub struct Erosion {
@@ -540,6 +714,9 @@ pub struct Erosion {
     /// The rain of each cell, from the heights of the first step after a
     /// change of `rain`. It is empty when each cell gets the same rain.
     rain_cells: Vec<f32>,
+    /// A cell of the window on the rain grid. `None`: the rain grid starts
+    /// at the first cell of the rain.
+    rain_grid: Option<[i64; 2]>,
     /// The seed of the noise of the flow.
     route_seed: u32,
     /// The noise of the flow is this many times the slope over `ROUTE_CELLS`
@@ -599,22 +776,8 @@ impl Erosion {
 
     fn of_window(heights: &WindowHeights, inflow: Vec<(usize, f64)>) -> Erosion {
         let window = heights.window;
-        let flat = |first: i64| {
-            let cells = 0..window.cells;
-            let flat = cells.map(|i| unwarp(window.angle_at(first, i as f64 + 0.5)));
-            flat.collect::<Vec<f64>>()
-        };
-        let (flat_u, flat_v) = (flat(window.x0), flat(window.y0));
-        // The steps of `Window::cell_solid_angle`.
-        let step =
-            |f: f64| (1.0 + f * f) * FRAC_PI_2 * window.cell as f64 / window.face_size as f64;
-        let mut solid = Vec::with_capacity(window.cells * window.cells);
-        for &fv in &flat_v {
-            for &fu in &flat_u {
-                let r = 1.0 + fu * fu + fv * fv;
-                solid.push(step(fu) * step(fv) / (r * r.sqrt()));
-            }
-        }
+        let [flat_u, flat_v] = window_flat(&window);
+        let solid = window_solid(&window, &flat_u, &flat_v);
         let min_area = RIVER_MIN_CELLS * solid.iter().sum::<f64>() / solid.len() as f64;
         let cells = Cells::Window {
             window,
@@ -712,12 +875,30 @@ impl Erosion {
             channel: ChannelShape::default(),
             rain: Rain::default(),
             rain_cells: Vec::new(),
+            rain_grid: None,
             route_seed: 0,
             route_amount: 0.0,
             route: Vec::new(),
             dry: None,
             elevation,
         }
+    }
+
+    /// Sets the cell of the window on which a corner of the rain grid of
+    /// each later step falls. The cell can be outside the window.
+    pub(crate) fn set_rain_grid(&mut self, cell: [i64; 2]) {
+        if self.rain_grid != Some(cell) {
+            self.rain_grid = Some(cell);
+            self.rain_cells.clear();
+        }
+    }
+
+    /// Gives the rivers of a window the stream power that they have in the
+    /// larger window `whole`, which holds the cells of the window.
+    pub(crate) fn share_rivers(&mut self, whole: &Window) {
+        let [flat_u, flat_v] = window_flat(whole);
+        let solid = window_solid(whole, &flat_u, &flat_v);
+        self.min_area = RIVER_MIN_CELLS * solid.iter().sum::<f64>() / solid.len() as f64;
     }
 
     /// Sets the level from which the cells get no rain in each later step of
@@ -820,13 +1001,18 @@ impl Erosion {
                 Some(blend(0, u - 0.5, v - 0.5))
             }
         };
-        // The corner places along one side, in cells from the first cell.
-        let corners = |count: usize| {
-            let mut places: Vec<usize> = (0..count).step_by(RAIN_STRIDE).collect();
+        // The corner places along one side, in cells from the first cell:
+        // the first cell, each cell on the rain grid, and the end.
+        let corners = |count: usize, first: usize, anchor: Option<i64>| {
+            let anchor = anchor.unwrap_or(first as i64);
+            let on_grid = |k: &usize| (first as i64 + *k as i64 - anchor) % RAIN_STRIDE as i64 == 0;
+            let mut places = vec![0];
+            places.extend((1..count).filter(on_grid));
             places.push(count);
             places
         };
-        let (us, vs) = (corners(width), corners(height));
+        let us = corners(width, x0, self.rain_grid.map(|g| g[0]));
+        let vs = corners(height, y0, self.rain_grid.map(|g| g[1]));
         let mut rain = Vec::with_capacity(self.faces().len() * width * height);
         for face in self.faces() {
             let dir = |x: usize, y: usize| match &self.cells {
@@ -849,7 +1035,8 @@ impl Erosion {
             }
             // The corner before a place and the part of the way to the next.
             let between = |places: &[usize], p: f64| {
-                let k = ((p / RAIN_STRIDE as f64) as usize).min(places.len() - 2);
+                let k = places.partition_point(|&q| q as f64 <= p);
+                let k = k.saturating_sub(1).min(places.len() - 2);
                 let (a, b) = (places[k] as f64, places[k + 1] as f64);
                 (k, ((p - a) / (b - a)).clamp(0.0, 1.0))
             };
@@ -971,49 +1158,10 @@ impl Erosion {
     /// Calls `visit` for each cell in the circle of each brush. It gives the
     /// index of the brush, the row and the column of the cell, and the effect
     /// of the brush there.
-    fn cells_under(&self, brushes: &[ErodeBrush], mut visit: impl FnMut(usize, usize, usize, f64)) {
-        let side = self.side;
-        let faces = self.faces();
+    fn cells_under(&self, brushes: &[ErodeBrush], visit: impl FnMut(usize, usize, usize, f64)) {
         let global = matches!(self.cells, Cells::Global(_));
-        for (index, brush) in brushes.iter().enumerate() {
-            let radius = brush.radius.clamp(1e-6, MAX_BRUSH_RADIUS);
-            let hard = brush.hardness.clamp(0.0, 0.999);
-            let (sin_radius, cos_radius) = radius.sin_cos();
-            let c = brush.center;
-            for (square, face) in faces.clone().enumerate() {
-                let axis = face / 2;
-                let sign = if face.is_multiple_of(2) { 1.0 } else { -1.0 };
-                let (cn, cu, cv) = (c[axis] * sign, c[(axis + 1) % 3], c[(axis + 2) % 3]);
-                // A face point is at most 54.74 degrees from the face center.
-                if global && cn < (0.9554 + radius).cos() {
-                    continue;
-                }
-                // The rows or the columns that the brush circle can touch. A
-                // row is on a great circle.
-                let near = |flat: &[f64], along: f64| {
-                    let touches =
-                        |&f: &f64| (along - f * cn).abs() < sin_radius * (1.0 + f * f).sqrt();
-                    let first = flat.iter().position(touches)?;
-                    Some(first..=flat.iter().rposition(touches)?)
-                };
-                let (Some(xs), Some(ys)) = (near(&self.flat_u, cu), near(&self.flat_v, cv)) else {
-                    continue;
-                };
-                for y in ys {
-                    let fv = self.flat_v[y];
-                    let row = square * side + y;
-                    for x in xs.clone() {
-                        let fu = self.flat_u[x];
-                        let cos_angle = (cn + fu * cu + fv * cv) / (1.0 + fu * fu + fv * fv).sqrt();
-                        if cos_angle <= cos_radius {
-                            continue;
-                        }
-                        let k = cos_angle.min(1.0).acos() / radius;
-                        visit(index, row, x, falloff(k, hard) * brush.flow);
-                    }
-                }
-            }
-        }
+        let flat = [&self.flat_u[..], &self.flat_v[..]];
+        cells_under(flat, self.side, self.faces(), global, brushes, visit);
     }
 
     /// The effect of the brushes at each cell.
@@ -1260,22 +1408,7 @@ impl Erosion {
     /// cell and the size. The room at each side is a quarter of the larger
     /// side of the cells, and `NEAR_ROOM` cells at least.
     fn near(&self, spans: &[Option<(usize, usize)>]) -> (usize, usize, usize, usize) {
-        let rows = || {
-            spans
-                .iter()
-                .enumerate()
-                .filter_map(|(y, span)| Some((y, (*span)?)))
-        };
-        let (mut x0, mut x1, mut y0, mut y1) = (usize::MAX, 0, usize::MAX, 0);
-        for (y, (first, last)) in rows() {
-            (x0, x1) = (x0.min(first), x1.max(last));
-            (y0, y1) = (y0.min(y), y1.max(y));
-        }
-        let room = ((x1 - x0).max(y1 - y0) / 4).max(NEAR_ROOM);
-        let last = self.side - 1;
-        let (x0, y0) = (x0.saturating_sub(room), y0.saturating_sub(room));
-        let (x1, y1) = ((x1 + room).min(last), (y1 + room).min(last));
-        (x0, y0, x1 - x0 + 1, y1 - y0 + 1)
+        near_rect(spans, self.side)
     }
 
     /// One step. If `near` is true and the cells are those of a window, the

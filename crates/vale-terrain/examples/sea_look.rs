@@ -29,11 +29,11 @@ use vale_terrain::math::{V3, add, angle, cross, lonlat_to_dir, normalize, scale}
 use vale_terrain::{
     AbyssalHills, AbyssalStroke, CHANNEL_WIDTH_KM, ChannelShape, Elevation, Erosion, FLOODPLAIN_KM,
     FarSide, HOTSPOT_HEIGHT_M, HOTSPOT_RADIUS_KM, HOTSPOT_SPEED_MM, Heightmap, Hotspot,
-    HotspotLine, LINE_SPACING, Limits, MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, Margin, MarginStroke,
-    PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, Patch, Plateau, PlateauStroke, Rain, Ridge, RidgeLine,
-    SCARP_DROP_M, SCARP_WIDTH_KM, Scarp, ScarpStroke, SeamountStroke, Seamounts, Trench,
-    TrenchLine, TrenchMargin, TrenchSide, Window, WindowHeights, erode_hotspot, erode_margin,
-    erode_trench, hotspot_window, margin_window, trench_window,
+    HotspotLine, IslandErosion, LINE_SPACING, Limits, MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, Margin,
+    MarginStroke, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, Patch, Plateau, PlateauStroke, Rain, Ridge,
+    RidgeLine, SCARP_DROP_M, SCARP_WIDTH_KM, Scarp, ScarpStroke, SeamountStroke, Seamounts, Trench,
+    TrenchLine, TrenchMargin, TrenchSide, Window, WindowHeights, erode_islands, erode_margin,
+    erode_trench, hotspot_windows, margin_window, trench_window,
 };
 
 /// The radius of the world, in kilometers.
@@ -602,8 +602,16 @@ impl Strokes {
         }
         // The heightmap holds the ground from before the stroke.
         line.finish(&map);
-        let mut erosion = erosion(&map, hotspot_window(&line, FACE), self.seed);
-        let step = erode_hotspot(&mut erosion, &line, EROSION);
+        let windows = hotspot_windows(&line, FACE);
+        let parts: Vec<WindowHeights> = (windows.parts.iter())
+            .map(|&part| WindowHeights::new(&map, part))
+            .collect();
+        let mut erosion = IslandErosion::new(&windows, &parts);
+        erosion.set_rain(Rain::default());
+        erosion.set_channel(ChannelShape::new(CHANNEL_WIDTH_KM, FLOODPLAIN_KM, KM));
+        erosion.set_branching(self.seed, 0.5);
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let step = erode_islands(&mut erosion, &line, EROSION, threads);
         map.begin_stroke();
         let mut from = 0;
         while from < line.len() {

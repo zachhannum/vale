@@ -10,16 +10,19 @@
 use std::cell::Cell;
 use std::f64::consts::FRAC_PI_2;
 use std::ops::Deref;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
+use crate::channel::ChannelShape;
 use crate::cube::{Elevation, FACES};
-use crate::erode::{ErodeBrush, ErodeStep, Erosion};
-use crate::flow::Window;
+use crate::erode::{ErodeBrush, ErodeGrid, ErodeStep, Erosion, near_start};
+use crate::flow::{Window, WindowHeights};
 use crate::heightmap::{Heightmap, Limits, hash};
 use crate::line::{LinePlace, LinePlan, LinePoint, REACH, StrokeLine, bump, noise1, smoothstep};
 use crate::line_field::{LineField, wander};
 use crate::margin::{circle_window, smooth_min};
 use crate::math::{V3, add, angle, cross, dot, normalize, scale};
+use crate::rain::Rain;
 use crate::seamount::{
     BREAK, CAP, FLEX, GROWTH, HEIGHT, LAGOON, NO_CAP, PEDESTAL_ALONG, PLAN_VOLCANOES, REEF, RIM,
     SHORE, Volcano, draw, gdh1_age, gdh1_depth, shield_volcano,
@@ -984,6 +987,18 @@ pub fn erode_hotspot(erosion: &mut Erosion, line: &HotspotLine, amount: f64) -> 
     if brushes.is_empty() {
         return erosion.drops_since(erosion.levels(), &brushes);
     }
+    erode_with(erosion, line, &line.plan_all(), &brushes, amount)
+}
+
+/// `erode_hotspot` with the plan of all of the line and the erode brushes
+/// of all of the islands.
+fn erode_with(
+    erosion: &mut Erosion,
+    line: &HotspotLine,
+    plan: &HotspotPlan,
+    brushes: &[ErodeBrush],
+    amount: f64,
+) -> ErodeStep {
     let limits = line.spec.limits;
     let elevation = line
         .chain
@@ -994,7 +1009,6 @@ pub fn erode_hotspot(erosion: &mut Erosion, line: &HotspotLine, amount: f64) -> 
         floor: limits.floor.max(sea),
         ..limits
     });
-    let plan = line.plan_all();
     let speed = plan.chain.as_ref().map_or(1.0, |chain| chain.speed);
     let ages: Vec<Cell<f64>> = erosion.levels().iter().map(|_| Cell::new(0.0)).collect();
     let sides: Vec<Cell<f64>> = erosion.levels().iter().map(|_| Cell::new(1.0)).collect();
@@ -1004,7 +1018,7 @@ pub fn erode_hotspot(erosion: &mut Erosion, line: &HotspotLine, amount: f64) -> 
     } else {
         WINDWARD * rain.shadow.min(1.0)
     };
-    erosion.lift_cells(&brushes, |i, dir, now| match plan.line.place(dir) {
+    erosion.lift_cells(brushes, |i, dir, now| match plan.line.place(dir) {
         LinePlace::On(at) => {
             ages[i].set((plan.line.length - at.u).max(0.0) / speed);
             // The side of the nearest island that the cell is on.
@@ -1026,7 +1040,7 @@ pub fn erode_hotspot(erosion: &mut Erosion, line: &HotspotLine, amount: f64) -> 
     let lifted = erosion.levels().to_vec();
     let radius = brushes.iter().map(|b| b.radius).fold(0.0, f64::max);
     let rate = amount * HOTSPOT_ERODE_RATE * (radius / erosion.cell_angle() / 16.0).sqrt();
-    erosion.steps(&brushes, rate, HOTSPOT_ERODE_STEPS);
+    erosion.steps(brushes, rate, HOTSPOT_ERODE_STEPS);
     let kept: Vec<u16> = (lifted
         .iter()
         .zip(erosion.levels())
@@ -1042,7 +1056,231 @@ pub fn erode_hotspot(erosion: &mut Erosion, line: &HotspotLine, amount: f64) -> 
         before - drop.min(room).round() as u16
     })
     .collect();
-    erosion.drops_since_to(&lifted, &kept, &brushes)
+    erosion.drops_since_to(&lifted, &kept, brushes)
+}
+
+/// The room around the erode brush of an island in the window of its
+/// part, as a part of the radius of the brush, and the least room in cells.
+const PART_ROOM: f64 = 0.15;
+const PART_ROOM_CELLS: f64 = 4.0;
+
+/// The windows of the erosion of a finished hotspot track.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HotspotWindows {
+    /// The window of all of the chain, as `hotspot_window`. The step of the
+    /// erosion has its cells.
+    pub whole: Window,
+    /// The windows of the cells that erode, on the cells of `whole`. Each
+    /// holds the erode brushes of one island or of a group of islands, and
+    /// room for the flow. No two parts have a cell in common, so each part
+    /// erodes alone.
+    pub parts: Vec<Window>,
+}
+
+/// The windows of the erosion of a finished hotspot track: the window of
+/// all of the chain, and a part of it around each island. The islands
+/// whose parts overlap share one part.
+pub fn hotspot_windows(line: &HotspotLine, face_size: usize) -> HotspotWindows {
+    let whole = hotspot_window(line, face_size);
+    let side = whole.cells as i64;
+    let down = |c: f64| c.floor() as i64;
+    let up = |c: f64| c.ceil() as i64;
+    // The cells of each part from its first cell to past its last cell:
+    // x0, y0, x1, and y1.
+    let mut parts: Vec<[i64; 4]> = Vec::new();
+    for brush in line.island_brushes() {
+        let reach = brush.radius * (1.0 + PART_ROOM);
+        let c = brush.center;
+        let other = if c[0].abs() < 0.9 {
+            [1.0, 0.0, 0.0]
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        let e1 = normalize(cross(c, other));
+        let e2 = cross(c, e1);
+        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for k in 0..64 {
+            let a = std::f64::consts::TAU * k as f64 / 64.0;
+            let side = add(scale(e1, a.cos()), scale(e2, a.sin()));
+            let d = add(scale(c, reach.cos()), scale(side, reach.sin()));
+            if let Some((u, v)) = whole.place(d) {
+                lo = [lo[0].min(u), lo[1].min(v)];
+                hi = [hi[0].max(u), hi[1].max(v)];
+            }
+        }
+        if lo[0] > hi[0] {
+            continue;
+        }
+        let room = PART_ROOM_CELLS;
+        let part = [
+            down(lo[0] - room).clamp(0, side),
+            down(lo[1] - room).clamp(0, side),
+            up(hi[0] + room).clamp(0, side),
+            up(hi[1] + room).clamp(0, side),
+        ];
+        if part[0] < part[2] && part[1] < part[3] {
+            parts.push(part);
+        }
+    }
+    // Makes each part square and joins the parts that overlap, until no
+    // two overlap.
+    let square = |part: &mut [i64; 4]| {
+        let size = (part[2] - part[0]).max(part[3] - part[1]);
+        for axis in 0..2 {
+            part[axis] = part[axis].min(side - size);
+            part[axis + 2] = part[axis] + size;
+        }
+    };
+    loop {
+        parts.iter_mut().for_each(square);
+        let overlap =
+            |a: &[i64; 4], b: &[i64; 4]| a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+        let pair = (0..parts.len())
+            .flat_map(|i| (i + 1..parts.len()).map(move |j| (i, j)))
+            .find(|&(i, j)| overlap(&parts[i], &parts[j]));
+        let Some((i, j)) = pair else {
+            break;
+        };
+        let b = parts.swap_remove(j);
+        let a = &mut parts[i];
+        *a = [
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ];
+    }
+    parts.sort_unstable_by_key(|p| (p[1], p[0]));
+    let cell = whole.cell as i64;
+    let parts = parts
+        .iter()
+        .map(|p| Window {
+            x0: whole.x0 + p[0] * cell,
+            y0: whole.y0 + p[1] * cell,
+            cells: (p[2] - p[0]) as usize,
+            ..whole
+        })
+        .collect();
+    HotspotWindows { whole, parts }
+}
+
+/// The cells of the erosion of a finished hotspot track: one erosion for
+/// each part of its `HotspotWindows`.
+pub struct IslandErosion {
+    whole: Window,
+    parts: Vec<Erosion>,
+    limits: Limits,
+    channel: ChannelShape,
+}
+
+impl IslandErosion {
+    /// An erosion of the parts of `windows`. `parts` has the cells of each
+    /// part, in the order of the parts. No river comes into a part from
+    /// outside. A river has the stream power that it has in the whole
+    /// window.
+    pub fn new(windows: &HotspotWindows, parts: &[WindowHeights]) -> IslandErosion {
+        assert_eq!(windows.parts.len(), parts.len(), "the number of parts");
+        let parts = (windows.parts.iter().zip(parts))
+            .map(|(&window, heights)| {
+                assert_eq!(heights.window(), window, "the window of a part");
+                let mut erosion = Erosion::window_alone(heights);
+                erosion.share_rivers(&windows.whole);
+                erosion
+            })
+            .collect();
+        IslandErosion {
+            whole: windows.whole,
+            parts,
+            limits: Limits::default(),
+            channel: ChannelShape::default(),
+        }
+    }
+
+    /// The window of the cells of each step.
+    pub fn whole(&self) -> Window {
+        self.whole
+    }
+
+    /// As `Erosion::set_limits`.
+    pub fn set_limits(&mut self, limits: Limits) {
+        self.limits = limits;
+        self.parts.iter_mut().for_each(|p| p.set_limits(limits));
+    }
+
+    /// As `Erosion::set_rain`.
+    pub fn set_rain(&mut self, rain: Rain) {
+        self.parts.iter_mut().for_each(|p| p.set_rain(rain));
+    }
+
+    /// As `Erosion::set_channel`.
+    pub fn set_channel(&mut self, channel: ChannelShape) {
+        self.channel = channel;
+        self.parts.iter_mut().for_each(|p| p.set_channel(channel));
+    }
+
+    /// As `Erosion::set_branching`.
+    pub fn set_branching(&mut self, seed: u32, branching: f64) {
+        (self.parts.iter_mut()).for_each(|p| p.set_branching(seed, branching));
+    }
+}
+
+/// Erodes the islands of a finished hotspot track as `erode_hotspot` does,
+/// with each part of the erosion on its own cells. The sea stops the water
+/// between the parts, so the parts erode on up to `threads` threads at the
+/// same time. The result does not depend on `threads`. Returns the drops on
+/// the cells of the whole window.
+pub fn erode_islands(
+    erosion: &mut IslandErosion,
+    line: &HotspotLine,
+    amount: f64,
+    threads: usize,
+) -> ErodeStep {
+    let brushes = line.island_brushes();
+    let count = erosion.parts.len();
+    let mut steps: Vec<Option<ErodeStep>> = (0..count).map(|_| None).collect();
+    if !brushes.is_empty() && count > 0 {
+        // The rain grid of each part is that of the whole window.
+        if let Some([x, y]) = near_start(&erosion.whole, &brushes) {
+            let whole = erosion.whole;
+            let cell = whole.cell as i64;
+            for part in &mut erosion.parts {
+                let ErodeGrid::Window(window) = part.grid() else {
+                    continue;
+                };
+                let (dx, dy) = ((window.x0 - whole.x0) / cell, (window.y0 - whole.y0) / cell);
+                part.set_rain_grid([x as i64 - dx, y as i64 - dy]);
+            }
+        }
+        let plan = line.plan_all();
+        // The largest parts start first.
+        let mut order: Vec<usize> = (0..count).collect();
+        order.sort_by_key(|&i| std::cmp::Reverse(erosion.parts[i].side()));
+        let slots: Vec<Mutex<(&mut Erosion, &mut Option<ErodeStep>)>> =
+            (erosion.parts.iter_mut().zip(steps.iter_mut()))
+                .map(Mutex::new)
+                .collect();
+        let next = AtomicUsize::new(0);
+        let work = || {
+            loop {
+                let k = next.fetch_add(1, Ordering::Relaxed);
+                let Some(&i) = order.get(k) else {
+                    break;
+                };
+                let mut slot = slots[i].lock().expect("a part is not poisoned");
+                let (part, step) = &mut *slot;
+                **step = Some(erode_with(part, line, &plan, &brushes, amount));
+            }
+        };
+        let threads = threads.clamp(1, count);
+        std::thread::scope(|scope| {
+            for _ in 1..threads {
+                scope.spawn(work);
+            }
+            work();
+        });
+    }
+    let steps: Vec<ErodeStep> = steps.into_iter().flatten().collect();
+    ErodeStep::of_parts(erosion.whole, &steps, erosion.limits, erosion.channel)
 }
 
 /// The field that moves the volcanoes of a chain with seed `seed` across
@@ -1192,10 +1430,8 @@ impl Heightmap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::flow::WindowHeights;
     use crate::line::LINE_SPACING;
     use crate::math::lonlat_to_dir;
-    use crate::rain::Rain;
 
     const KM: f64 = 6371.0;
     const N: usize = 2048;
@@ -1265,11 +1501,7 @@ mod tests {
     fn lay_eroded_in(line: &mut HotspotLine, n: usize, amount: f64, rain: Rain) -> Heightmap {
         let mut map = Heightmap::new(n, test_level(FLOOR_M));
         line.finish(&map);
-        let window = hotspot_window(line, n);
-        let mut erosion = Erosion::window_alone(&WindowHeights::new(&map, window));
-        erosion.set_branching(line.spec().seed, 0.5);
-        erosion.set_rain(rain);
-        let step = erode_hotspot(&mut erosion, line, amount);
+        let step = island_step(line, &map, amount, rain, 4);
         map.begin_stroke();
         let mut from = 0;
         while from < line.len() {
@@ -1280,6 +1512,137 @@ mod tests {
         map.erode(&step);
         map.end_stroke();
         map
+    }
+
+    /// The erosion of a finished line on the ground of `map`, on `threads`
+    /// threads.
+    fn island_step(
+        line: &HotspotLine,
+        map: &Heightmap,
+        amount: f64,
+        rain: Rain,
+        threads: usize,
+    ) -> ErodeStep {
+        let windows = hotspot_windows(line, map.face_size());
+        let parts: Vec<WindowHeights> = (windows.parts.iter())
+            .map(|&w| WindowHeights::new(map, w))
+            .collect();
+        let mut erosion = IslandErosion::new(&windows, &parts);
+        erosion.set_branching(line.spec().seed, 0.5);
+        erosion.set_rain(rain);
+        erode_islands(&mut erosion, line, amount, threads)
+    }
+
+    #[test]
+    fn the_islands_of_a_chain_erode_in_separate_windows_on_any_number_of_threads() {
+        let mut line = line(spec(), N, -10.0, 10.0, 1.0);
+        let map = Heightmap::new(N, test_level(FLOOR_M));
+        line.finish(&map);
+        let windows = hotspot_windows(&line, N);
+        let whole = windows.whole;
+        let parts = &windows.parts;
+        assert!(parts.len() > 1, "{} parts", parts.len());
+        let span = |p: &Window| {
+            let end = (p.cells * p.cell) as i64;
+            (p.x0, p.y0, p.x0 + end, p.y0 + end)
+        };
+        let all = span(&whole);
+        let cell = whole.cell as i64;
+        for part in parts {
+            let p = span(part);
+            assert_eq!(part.cell, whole.cell);
+            assert_eq!(((p.0 - all.0) % cell, (p.1 - all.1) % cell), (0, 0));
+            assert!(p.0 >= all.0 && p.1 >= all.1 && p.2 <= all.2 && p.3 <= all.3);
+        }
+        let area: usize = parts.iter().map(|p| p.cells * p.cells).sum();
+        assert!(area < whole.cells * whole.cells);
+        // No two parts have a cell in common.
+        for (i, a) in parts.iter().enumerate() {
+            for b in &parts[i + 1..] {
+                let (a, b) = (span(a), span(b));
+                assert!(a.2 <= b.0 || b.2 <= a.0 || a.3 <= b.1 || b.3 <= a.1);
+            }
+        }
+        // Each island is in the window of one part.
+        for brush in line.island_brushes() {
+            let holds = |p: &&Window| {
+                let (u, v) = p.place(brush.center).unwrap();
+                (0.0..p.cells as f64).contains(&u) && (0.0..p.cells as f64).contains(&v)
+            };
+            assert_eq!(parts.iter().filter(holds).count(), 1);
+        }
+        let rain = Rain {
+            wind: 45.0,
+            shadow: 0.6,
+        };
+        let one = island_step(&line, &map, 0.5, rain, 1);
+        assert_eq!(one.grid(), ErodeGrid::Window(whole));
+        assert!(one.drops().iter().any(|&d| d > 0));
+        for threads in [2, 3, 16] {
+            let many = island_step(&line, &map, 0.5, rain, threads);
+            assert!(one.drops() == many.drops(), "{threads} threads");
+            assert_eq!(one.rects(), many.rects());
+        }
+    }
+
+    /// The time of the erosion of a long chain at a face of 8,192 on one
+    /// window and on the windows of the islands, and the difference of the
+    /// heights of the two.
+    #[test]
+    #[ignore = "manual"]
+    fn manual_island_erosion_time() {
+        let n = 8192;
+        let mut line = line(spec(), n, -17.0, 17.0, 1.0);
+        let map = Heightmap::new(n, test_level(FLOOR_M));
+        line.finish(&map);
+        let rain = Rain {
+            wind: 45.0,
+            shadow: 0.6,
+        };
+        let time = std::time::Instant::now();
+        let mut erosion =
+            Erosion::window_alone(&WindowHeights::new(&map, hotspot_window(&line, n)));
+        erosion.set_branching(line.spec().seed, 0.5);
+        erosion.set_rain(rain);
+        let old = erode_hotspot(&mut erosion, &line, 0.5);
+        let old_s = time.elapsed().as_secs_f64();
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let time = std::time::Instant::now();
+        island_step(&line, &map, 0.5, rain, 1);
+        let one_s = time.elapsed().as_secs_f64();
+        let time = std::time::Instant::now();
+        let new = island_step(&line, &map, 0.5, rain, threads);
+        let new_s = time.elapsed().as_secs_f64();
+        let windows = hotspot_windows(&line, n);
+        let whole = windows.whole;
+        let cells: usize = windows.parts.iter().map(|p| p.cells * p.cells).sum();
+        println!(
+            "window {} cells of {} texels, {} parts with {:.1} % of the cells",
+            whole.cells,
+            whole.cell,
+            windows.parts.len(),
+            100.0 * cells as f64 / (whole.cells * whole.cells) as f64
+        );
+        println!(
+            "one window {old_s:.2} s, the islands on 1 thread {one_s:.2} s, \
+             on {threads} threads {new_s:.2} s"
+        );
+        let meters = Elevation::default().meters_per_level();
+        let eroded = old.drops().iter().filter(|&&d| d > 0).count();
+        let diffs: Vec<i32> = (old.drops().iter().zip(new.drops()))
+            .map(|(&a, &b)| i32::from(a) - i32::from(b))
+            .collect();
+        let changed = diffs.iter().filter(|&&d| d != 0).count();
+        let largest = diffs.iter().map(|d| d.abs()).max().unwrap_or(0);
+        let sum: f64 = diffs.iter().map(|&d| f64::from(d).abs()).sum();
+        let drops: f64 = old.drops().iter().map(|&d| f64::from(d)).sum();
+        println!(
+            "{eroded} eroded cells, largest drop {:.0} m; {changed} cells differ, \
+             by {:.1} m at most; the differences are {:.3} % of the sum of the drops",
+            f64::from(*old.drops().iter().max().unwrap()) * meters,
+            f64::from(largest) * meters,
+            100.0 * sum / drops.max(1.0)
+        );
     }
 
     #[test]
