@@ -882,7 +882,7 @@ impl IsothermApp {
             .snapshot()?;
         crate::checks::write(dir, "years.tsv", &crate::checks::years_tsv(&state.years))?;
         crate::checks::write_world(dir, &self.doc, state)?;
-        Ok((text, failures(&checks, &last)))
+        Ok((text, failures(&checks, &last, self.quality)))
     }
 
     /// Sets the face size of the next run. A running run pauses, and its

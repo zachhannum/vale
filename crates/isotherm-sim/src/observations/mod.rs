@@ -120,9 +120,10 @@ impl Goal {
         }
     }
 
-    /// True if `value` is worse than `last` by more than the tolerance.
-    pub fn worse(self, value: f64, last: f64) -> bool {
-        let tolerance = LAST_TOLERANCE.max(LAST_RELATIVE * last.abs());
+    /// True if `value` is worse than `last` by more than the tolerance and
+    /// the margin `margin`.
+    pub fn worse(self, value: f64, last: f64, margin: f64) -> bool {
+        let tolerance = LAST_TOLERANCE.max(LAST_RELATIVE * last.abs()).max(margin);
         if self.higher_better() {
             value < last - tolerance
         } else {
@@ -247,27 +248,103 @@ const LAST_TOLERANCE: f64 = 0.01;
 /// The relative tolerance of the comparison with the last values.
 const LAST_RELATIVE: f64 = 0.002;
 
+/// The smallest grid of the primitive-equation core. A run of the core is
+/// chaotic, so its checks allow a margin for the noise from year to year.
+pub const CORE_FACE_SIZE: usize = 64;
+
+/// The margin of each check of the core: two times the spread of the check
+/// over three runs of the Earth at 128 with the same model, a cold run and
+/// two warm runs of 8 years after it. A check that is not in the table has
+/// no margin.
+const CORE_MARGINS: &[(&str, f64)] = &[
+    ("global_mean", 0.71),
+    ("land_range", 0.89),
+    ("sea_range", 0.2),
+    ("ice_north_max", 18.0),
+    ("ice_north_min", 27.0),
+    ("ice_south_max", 4.2),
+    ("land_cells", 0.2),
+    ("land_cells_month", 0.29),
+    ("sea_cells", 0.14),
+    ("land_points", 0.2),
+    ("precip_land_cells", 0.11),
+    ("precip_sea_cells", 0.068),
+    ("pressure_land_cells", 0.58),
+    ("pressure_sea_cells", 0.42),
+    ("wind_land_cells", 0.045),
+    ("wind_sea_cells", 0.073),
+    ("cloud_land_cells", 0.0041),
+    ("cloud_sea_cells", 0.0081),
+    ("sst_cells", 0.17),
+    ("dew_point_land_cells", 0.27),
+    ("dew_point_sea_cells", 0.31),
+    ("snowfall_land_cells", 0.0081),
+    ("snowfall_sea_cells", 0.0021),
+    ("soil_water_cells", 2.8),
+    ("runoff_cells", 0.12),
+    ("precip_bias_sahara", 0.55),
+    ("precip_bias_arabia", 0.36),
+    ("precip_bias_australia", 0.74),
+    ("precip_bias_amazon", 0.93),
+    ("precip_bias_india", 0.28),
+    ("precip_bias_central_asia", 0.14),
+    ("precip_peak_jan", 12.0),
+    ("precip_peak_jul", 20.0),
+    ("precip_land_pattern", 0.14),
+    ("precip_land_season", 5.5),
+    ("pressure_high_south", 1.1),
+    ("wind_sign_north", 7.7),
+    ("wind_sign_south", 0.85),
+    ("wind_pattern", 0.13),
+    ("sst_year", 0.17),
+    ("current_pattern", 0.033),
+    ("wbc_north_atlantic", 0.63),
+    ("wbc_north_pacific", 0.11),
+    ("wbc_south_atlantic", 0.67),
+    ("wbc_indian", 1.8),
+    ("wbc_south_pacific", 1.1),
+    ("koppen_main", 4.3),
+    ("koppen_full", 3.3),
+    ("koppen_map_main", 4.4),
+    ("koppen_map_full", 3.3),
+];
+
+/// The margin of the check `key` on the grid `face_size`.
+pub fn margin(key: &str, face_size: usize) -> f64 {
+    if face_size < CORE_FACE_SIZE {
+        return 0.0;
+    }
+    CORE_MARGINS
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map_or(0.0, |(_, m)| *m)
+}
+
 fn last_of(last: &[(String, f64)], key: &str) -> Option<f64> {
     last.iter().find(|(k, _)| k == key).map(|(_, v)| *v)
 }
 
 /// The checks that fail, as lines of text. A check fails if it is worse
-/// than its last value, if its last value met the target and it misses it
-/// now. A check with no value or no last value does not fail.
-pub fn failures(checks: &[Check], last: &[(String, f64)]) -> Vec<String> {
+/// than its last value by more than its margin on the grid `face_size`, or
+/// if its last value met the target and it misses it now by more than the
+/// margin. A check with no value or no last value does not fail.
+pub fn failures(checks: &[Check], last: &[(String, f64)], face_size: usize) -> Vec<String> {
     let mut out = Vec::new();
     for c in checks {
         let Some(value) = c.value else { continue };
         let misses = !c.goal.passes(value);
+        let m = margin(c.key, face_size);
         let line = |why: String| format!("{}: {value:.3} {} {why}", c.name, c.unit);
         match last_of(last, c.key) {
-            Some(l) if c.goal.worse(value, l) => {
+            Some(l) if c.goal.worse(value, l, m) => {
                 out.push(line(format!("is worse than the last value, {l:.3}")))
             }
-            Some(l) if misses && c.goal.passes(l) => out.push(line(format!(
-                "misses the target of {}, which the last value, {l:.3}, met",
-                target_text(c)
-            ))),
+            Some(l) if misses && c.goal.passes(l) && (value - l).abs() > m => {
+                out.push(line(format!(
+                    "misses the target of {}, which the last value, {l:.3}, met",
+                    target_text(c)
+                )))
+            }
             _ => {}
         }
     }
@@ -357,7 +434,7 @@ mod tests {
                 0.6,
             ),
         ];
-        let f = failures(&checks, &last);
+        let f = failures(&checks, &last, 32);
         assert_eq!(f.len(), 1, "{f:?}");
         assert!(f[0].starts_with("a:"));
         let checks = [check(
@@ -368,7 +445,7 @@ mod tests {
             3,
             0.4,
         )];
-        assert_eq!(failures(&checks, &last).len(), 1);
+        assert_eq!(failures(&checks, &last, 32).len(), 1);
         // Within the tolerance.
         let checks = [check(
             "a",
@@ -378,21 +455,41 @@ mod tests {
             3,
             1.005,
         )];
-        assert!(failures(&checks, &last).is_empty());
+        assert!(failures(&checks, &last, 32).is_empty());
+    }
+
+    #[test]
+    fn a_check_of_the_core_allows_the_noise_from_year_to_year() {
+        let c = [check("koppen_main", Goal::AtLeast(70.0), PHASE + 1, 57.0)];
+        let last = [("koppen_main".to_owned(), 59.0)];
+        // Worse by 2 points: a failure on the preview, noise on the core.
+        assert_eq!(failures(&c, &last, 32).len(), 1);
+        assert!(failures(&c, &last, CORE_FACE_SIZE).is_empty());
+        assert!(failures(&c, &last, 256).is_empty());
+        // Worse by more than the margin.
+        let c = [check("koppen_main", Goal::AtLeast(70.0), PHASE + 1, 54.0)];
+        assert_eq!(failures(&c, &last, 128).len(), 1);
+        // A met target that a run of the core misses within the margin.
+        let c = [check("global_mean", Goal::AtMost(0.5), PHASE, 0.7)];
+        let last = [("global_mean".to_owned(), 0.4)];
+        assert_eq!(failures(&c, &last, 32).len(), 1);
+        assert!(failures(&c, &last, 64).is_empty());
+        assert_eq!(margin("koppen_main", 32), 0.0);
+        assert_eq!(margin("no_such_check", 128), 0.0);
     }
 
     #[test]
     fn a_check_fails_on_a_miss_only_after_it_met_its_target() {
         // A first miss is not a failure.
         let c = [check("a", Goal::AtLeast(0.7), PHASE + 1, 0.6)];
-        assert!(failures(&c, &[]).is_empty());
-        assert!(failures(&c, &[("a".to_owned(), 0.6)]).is_empty());
+        assert!(failures(&c, &[], 32).is_empty());
+        assert!(failures(&c, &[("a".to_owned(), 0.6)], 32).is_empty());
         // A last value that met the target, and a miss now within the
         // tolerance of it.
         let c = [check("a", Goal::AtLeast(0.7), PHASE + 1, 0.695)];
-        assert_eq!(failures(&c, &[("a".to_owned(), 0.701)]).len(), 1);
+        assert_eq!(failures(&c, &[("a".to_owned(), 0.701)], 32).len(), 1);
         let c = [check("a", Goal::AtMost(2.0), PHASE, 2.5)];
-        assert!(failures(&c, &[]).is_empty());
+        assert!(failures(&c, &[], 32).is_empty());
     }
 
     #[test]
@@ -405,7 +502,7 @@ mod tests {
             PHASE,
             Err("the run has no wind_east".to_owned()),
         )];
-        assert!(failures(&c, &[("a".to_owned(), 0.5)]).is_empty());
+        assert!(failures(&c, &[("a".to_owned(), 0.5)], 32).is_empty());
         let text = report(&c, &[("a".to_owned(), 0.5)]);
         assert!(text.starts_with("skip"), "{text}");
         assert!(text.contains("last 0.500"), "{text}");
