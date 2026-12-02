@@ -200,6 +200,23 @@ pub struct Core {
     pub iterations: usize,
     /// The seconds of each phase of the steps so far, see [`PHASES`].
     pub phase_time: [f64; PHASES.len()],
+    /// Whether each step records its Courant numbers into `courant`.
+    pub track_courant: bool,
+    /// The largest Courant numbers of the steps since the last
+    /// `reset_courant`.
+    pub courant: Courant,
+}
+
+/// The largest Courant numbers of the steps of the core.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Courant {
+    /// For each half level `k` (`0` is the top, `levels` the ground): the
+    /// largest `|mdot| dt / dp` with `dp` of the thinner layer next to it.
+    pub vertical: Vec<f64>,
+    /// The largest `|u| dt / d` over the edges and levels.
+    pub horizontal: f64,
+    /// The length of the last step, in s.
+    pub dt: f64,
 }
 
 /// The clock of the phases of one step.
@@ -354,6 +371,8 @@ impl Core {
             dx_ratio: mean / min,
             iterations: 0,
             phase_time: [0.0; PHASES.len()],
+            track_courant: false,
+            courant: Courant::default(),
         }
     }
 
@@ -620,6 +639,36 @@ impl Core {
         sc.nt = nt_buf;
     }
 
+    /// Clears the largest Courant numbers.
+    pub fn reset_courant(&mut self) {
+        self.courant = Courant::default();
+    }
+
+    /// Folds the Courant numbers of a step of `dt` seconds with the fluxes of
+    /// the last `tendency` into `courant`.
+    fn record_courant(&mut self, dt: f64) {
+        let (n, ne, l) = (self.mesh.cells, self.mesh.edges, self.levels());
+        let sc = &self.sc;
+        let c = &mut self.courant;
+        c.vertical.resize(l + 1, 0.0);
+        c.dt = dt;
+        for k in 1..l {
+            let mut best = c.vertical[k];
+            for i in 0..n {
+                let thin = sc.dp[(k - 1) * n + i].min(sc.dp[k * n + i]);
+                best = best.max(sc.mdot[k * n + i].abs() * dt / thin);
+            }
+            c.vertical[k] = best;
+        }
+        let inv_a = 1.0 / self.params.a;
+        for k in 0..l {
+            for e in 0..ne {
+                let x = self.s.u[k * ne + e].abs() * dt * self.mesh.edge_inv_dist[e] * inv_a;
+                c.horizontal = c.horizontal.max(x);
+            }
+        }
+    }
+
     /// One step of `dt` seconds.
     pub fn step(&mut self, dt: f64) {
         if (dt - self.hist.dt).abs() > 1e-9 * dt {
@@ -629,6 +678,9 @@ impl Core {
         }
         let mut lap = Lap::new();
         self.tendency();
+        if self.track_courant {
+            self.record_courant(dt);
+        }
         lap.mark(0);
         self.slow(dt);
         lap.mark(1);

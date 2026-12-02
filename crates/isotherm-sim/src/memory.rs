@@ -57,7 +57,7 @@ pub fn model_bytes(face_size: usize) -> u64 {
 /// of the air above the mean height, and the slope.
 pub fn setup_bytes(face_size: usize) -> u64 {
     let bands = 2 * size_of::<[f64; model::SNOW_BANDS]>() as u64;
-    cells(face_size) as u64 * (8 + bands + 1 + 8 + 24)
+    cells(face_size) as u64 * (8 + bands + 1 + 8 + 8 + 24)
 }
 
 /// The heap bytes of a [`crate::Ledger`] at face size `n`, with all of its
@@ -141,10 +141,10 @@ mod tests {
     /// The bytes of a run at each face size: the preview at 32, and the core
     /// from 64.
     const TABLE: [(usize, u64, u64); 4] = [
-        (32, 41_939_079, 11_023_439),
-        (64, 148_514_960, 51_337_551),
-        (128, 482_504_080, 185_817_423),
-        (256, 1_818_458_000, 723_736_911),
+        (32, 41_988_231, 11_023_439),
+        (64, 148_711_568, 51_337_551),
+        (128, 483_290_512, 185_817_423),
+        (256, 1_821_603_728, 723_736_911),
     ];
 
     #[test]
