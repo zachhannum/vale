@@ -222,19 +222,18 @@ fn a_warm_land_patch_has_a_low_and_a_cold_one_has_a_high() {
     let sst = |lat: f64| 273.15 + 27.0 * (1.0 - lat.sin().powi(2)).max(0.0) + 2.0;
     let mut result = Vec::new();
     for (name, shift) in [("warm", 20.0), ("cold", -20.0)] {
+        // The air starts at rest over the surface without the patch, so the
+        // patch heats or cools the air through the boundary layer.
         let mut surface = earth_surface(&setup, &grid);
-        land_patch(&grid, &mut surface, lat0, lon0, radius, sst(lat0) + shift);
         let mut atm = Atmosphere::with_core(&grid, &setup, N);
         atm.rest_columns(&setup, &surface, 20.0);
+        land_patch(&grid, &mut surface, lat0, lon0, radius, sst(lat0) + shift);
         let mut slp = vec![0.0; grid.len()];
         let days = 60;
         for s in 0..days {
             atm.step(&setup, &surface, setup.dt);
             let r = atm.diagnostics().energy_residual;
-            // The first days after the rest state have the largest errors
-            // of the time scheme: one step has 20 W/m² at the first refresh
-            // of the radiation.
-            assert!(r.abs() < if s < 12 { 25.0 } else { 0.5 }, "{name} {s}: {r}");
+            assert!(r.abs() < 1.0, "{name} {s}: {r}");
             let m = atm.means();
             if s >= days - 30 {
                 for i in 0..grid.len() {
