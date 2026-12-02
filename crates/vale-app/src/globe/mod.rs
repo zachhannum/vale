@@ -171,13 +171,13 @@ pub enum Finish {
 /// The plans of a line that go to the GPU in one frame hold at most this
 /// number of texels of ground, after the first plan. A large ridge at a
 /// large face size has many plans, and each plan holds megabytes.
-const LINE_TEXELS_PER_FRAME: usize = 1 << 20;
+const LINE_TEXELS_PER_FRAME: usize = 1 << 19;
 
-/// An ocean ridge plan or a trench plan goes to the GPU in strips of at most
-/// this number of texels. A texel of a ridge or a trench depends only on its
-/// ground, so a strip gives the texels of the whole plan. Thus the GPU work of one frame is small,
-/// and the frames of the UI do not wait for a large plan.
-const RIDGE_PIECE_TEXELS: usize = 1 << 20;
+/// An ocean ridge plan or a trench plan goes to the GPU in the parts of
+/// `LinePlan::pieces`, with at most this number of texels in each. Thus the
+/// GPU work of one frame is small, and the frames of the UI do not wait for
+/// a large plan.
+const RIDGE_PIECE_TEXELS: usize = 1 << 19;
 
 /// A stroke that starts closer to the line of a held ocean ridge than this
 /// many radii of the ridge draws a fracture zone of it.
@@ -771,28 +771,20 @@ impl HeldSpec {
     }
 }
 
-/// The strips of each rectangle of `plan`, with `RIDGE_PIECE_TEXELS` texels
-/// at most, each as a plan of its own. `line` gives the line of a plan.
+/// The parts of `plan` from `LinePlan::pieces`, with `RIDGE_PIECE_TEXELS`
+/// texels at most, each as a plan of its own. `line` gives the line of a
+/// plan. With `complete`, each plan of the line comes from the line with all
+/// its points.
 fn line_pieces<P: Clone + std::ops::Deref<Target = LinePlan>>(
     plan: &P,
     line: fn(&mut P) -> &mut LinePlan,
+    complete: bool,
 ) -> impl Iterator<Item = Box<P>> + '_ {
-    let rects = plan.rects.iter().enumerate();
-    let rects = rects.filter_map(|(face, rect)| Some((face, (*rect)?)));
-    rects.flat_map(move |(face, rect)| {
-        let width = (rect.x1 - rect.x0).max(1);
-        let rows = (RIDGE_PIECE_TEXELS / width).max(1);
-        (rect.y0..rect.y1).step_by(rows).map(move |y0| {
-            let mut piece = plan.clone();
-            let rects = &mut line(&mut piece).rects;
-            *rects = [None; FACES];
-            rects[face] = Some(TexelRect {
-                y0,
-                y1: (y0 + rows).min(rect.y1),
-                ..rect
-            });
-            Box::new(piece)
-        })
+    let parts = plan.pieces(RIDGE_PIECE_TEXELS, complete).into_iter();
+    parts.map(move |part| {
+        let mut piece = plan.clone();
+        *line(&mut piece) = part;
+        Box::new(piece)
     })
 }
 
@@ -4454,11 +4446,11 @@ impl Globe {
                     _ => return,
                 };
                 ridge.resend();
-                // Each plan writes the ground from before the stroke and
-                // then the ridge into its rectangles, and with the same
-                // line, a radius that is not smaller gives rectangles that
-                // are not smaller. Thus the old ridge shows until the new
-                // one covers it. A smaller ridge needs the ground back
+                // Each part of a plan writes the ground from before the
+                // stroke and then the ridge into its rectangle. With the
+                // same line, the parts of a radius that is not smaller
+                // cover each texel in the reach of the old line. Thus the
+                // old ridge shows until the new one covers it. A smaller ridge needs the ground back
                 // first.
                 if smaller {
                     restore(&self.map, &self.link, tag, &mut active.touched);
@@ -4605,17 +4597,17 @@ impl Globe {
                     ridge.sent = end;
                     match plan {
                         LineOp::Ridge(plan) => {
-                            let pieces = line_pieces(&*plan, |p| &mut p.line);
+                            let pieces = line_pieces(&*plan, |p| &mut p.line, later);
                             ridge.pieces.extend(pieces.map(LineOp::Ridge));
                             continue;
                         }
                         LineOp::Hotspot(plan) => {
-                            let pieces = line_pieces(&*plan, |p| &mut p.line);
+                            let pieces = line_pieces(&*plan, |p| &mut p.line, later);
                             ridge.pieces.extend(pieces.map(LineOp::Hotspot));
                             continue;
                         }
                         LineOp::Trench(plan) => {
-                            let pieces = line_pieces(&*plan, |p| &mut p.line);
+                            let pieces = line_pieces(&*plan, |p| &mut p.line, later);
                             ridge.pieces.extend(pieces.map(LineOp::Trench));
                             continue;
                         }
@@ -6259,7 +6251,7 @@ mod tests {
     }
 
     #[test]
-    fn the_pieces_of_a_ridge_plan_cover_its_rectangles_once() {
+    fn the_pieces_of_a_ridge_plan_are_small_parts_of_its_rectangles() {
         let brush = BrushSettings::default();
         let n = 8192;
         let mut line = RidgeLine::new(brush.ridge_spec(0.1, 6371.0, 7), n, Elevation::default());
@@ -6272,26 +6264,24 @@ mod tests {
         let texels = |r: TexelRect| (r.x1 - r.x0) * (r.y1 - r.y0);
         let whole: usize = plan.rects.iter().flatten().map(|&r| texels(r)).sum();
         assert!(whole > 4 * RIDGE_PIECE_TEXELS, "{whole}");
-        let pieces: Vec<_> = line_pieces(&*plan, |p| &mut p.line).collect();
-        let mut sum = 0;
+        let pieces: Vec<_> = line_pieces(&*plan, |p| &mut p.line, true).collect();
+        assert!(pieces.len() > 4, "{}", pieces.len());
+        let mut parts: Vec<(usize, TexelRect)> = Vec::new();
         for piece in &pieces {
-            let rects: Vec<_> = piece
-                .rects
-                .iter()
-                .enumerate()
-                .filter(|(_, r)| r.is_some())
-                .collect();
+            let rects: Vec<_> = piece.rects.iter().enumerate().collect();
+            let rects: Vec<_> = rects.into_iter().filter(|(_, r)| r.is_some()).collect();
             assert_eq!(rects.len(), 1);
             let (face, rect) = (rects[0].0, rects[0].1.unwrap());
             let whole = plan.rects[face].unwrap();
             assert!(texels(rect) <= RIDGE_PIECE_TEXELS);
-            assert!((rect.x0, rect.x1) == (whole.x0, whole.x1));
+            assert!(rect.x0 >= whole.x0 && rect.x1 <= whole.x1);
             assert!(rect.y0 >= whole.y0 && rect.y1 <= whole.y1);
-            assert_eq!(piece.segments.len(), plan.segments.len());
-            sum += texels(rect);
+            let overlaps = |(f, r): &(usize, TexelRect)| {
+                *f == face && r.x0 < rect.x1 && rect.x0 < r.x1 && r.y0 < rect.y1 && rect.y0 < r.y1
+            };
+            assert!(!parts.iter().any(overlaps));
+            parts.push((face, rect));
         }
-        // The strips of a face follow one another with no gap.
-        assert_eq!(sum, whole);
     }
 
     #[test]
