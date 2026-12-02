@@ -514,7 +514,7 @@ mod tests {
         assert_eq!(default_quality(&qualities(None, None)), 32);
     }
 
-    /// A GPU of llvmpipe: 12 ms at 32 and 51 ms at 128, so 175.8 ms at 256.
+    /// A GPU of llvmpipe: 12 ms at 64 and 51 ms at 128, so 207 ms at 256.
     const LLVMPIPE: GpuSpeed = GpuSpeed {
         ms_64: 12.0,
         ms_128: 51.0,
@@ -525,7 +525,7 @@ mod tests {
         assert!((LLVMPIPE.ms(64) - 12.0).abs() < 1e-9);
         assert!((LLVMPIPE.ms(128) - 51.0).abs() < 1e-9);
         assert!(
-            (LLVMPIPE.ms(256) - 175.8).abs() < 1e-9,
+            (LLVMPIPE.ms(256) - 207.0).abs() < 1e-9,
             "{}",
             LLVMPIPE.ms(256)
         );
@@ -596,7 +596,7 @@ mod tests {
         let all = Some(u64::MAX);
         let cpu = Speed::cpu(4.0, 20.0);
         assert_eq!(qualities(all, Some(&cpu)), vec![32, 64, 128]);
-        // 175.8 ms a step: a year takes 63 s. 157 ms a step: 57 s.
+        // 207 ms a step: a year takes 74 s.
         let llvmpipe = Speed {
             gpu: Some(LLVMPIPE),
             ..cpu
@@ -604,8 +604,8 @@ mod tests {
         assert_eq!(qualities(all, Some(&llvmpipe)), vec![32, 64, 128]);
         let fast = Speed {
             gpu: Some(GpuSpeed {
-                ms_64: 10.0,
-                ms_128: 45.0,
+                ms_64: 5.0,
+                ms_128: 25.0,
             }),
             ..cpu
         };
