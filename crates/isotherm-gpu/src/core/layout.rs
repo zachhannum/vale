@@ -117,7 +117,6 @@ pub const BUFFERS: &[(&str, Ty, Sz)] = &[
     ("vp", Vec4, CL),
     ("vf", Vec4, CL),
     ("vcov", Vec4, CL),
-    ("fcell", Vec4, CL),
     ("cc", Vec4, CL),
     ("edd", Vec4, EL),
     ("qv", F32, VL),

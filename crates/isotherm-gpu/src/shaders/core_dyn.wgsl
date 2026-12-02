@@ -116,17 +116,14 @@ fn cell_div(@builtin(global_invocation_id) id: vec3<u32>) {
     let k = x % l;
     var m = 0.0;
     var ft = 0.0;
-    var fc = vec3<f32>(0.0);
     for (var q = 0u; q < 4u; q++) {
         let ex = edd[cA[i].edges[q] * l + k];
         let w = cA[i].divw[q];
         m += w * ex.x;
         ft += w * ex.y;
-        fc += cB[i].rn[q].xyz * ex.x;
     }
     m *= P.inv_a;
     divf[x] = m;
-    fcell[x] = vec4<f32>(fc, 0.0);
     nt[x] = -(ft * P.inv_a - tabs(x, k) * m) / terms[x].x;
 }
 

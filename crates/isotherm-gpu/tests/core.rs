@@ -215,11 +215,6 @@ fn compare_all(n: usize) -> HashMap<&'static str, (f64, f64, f64)> {
         named(&probe, "u_moved"),
     );
     put("q", scalar(&g, "qv", nv), named(&probe, "q"));
-    put(
-        "flux_cell",
-        field(&g, "fcell", 4, &[0, 1, 2], nc),
-        named(&probe, "flux_cell"),
-    );
     put("dp", field(&g, "terms", 4, &[0], nc), named(&probe, "dp"));
     put("lam", field(&g, "terms", 4, &[1], nc), named(&probe, "lam"));
     put("alp", field(&g, "terms", 4, &[2], nc), named(&probe, "alp"));
@@ -359,7 +354,7 @@ fn diag_matches_the_cpu() {
         let r = compare_all(n);
         assert_rms(
             &r,
-            &["v", "kinetic", "un_w", "flux", "u_moved", "q", "flux_cell"],
+            &["v", "kinetic", "un_w", "flux", "u_moved", "q"],
             1e-5,
             &format!("cs{n}"),
         );
