@@ -379,12 +379,12 @@ fn each_cloud_has_the_optical_depth_of_tier_1_whatever_its_depth() {
 #[test]
 fn the_shortwave_budget_closes() {
     let phys = Physics::earth();
-    let (p_half, _, _, q) = earth_column(0.7, 288.0);
+    let (p_half, _, t, q) = earth_column(0.7, 288.0);
     let cloud: Vec<f64> = (0..16).map(|k| if k > 8 { 0.4 } else { 0.0 }).collect();
     let cover = clouds::total_cover(&cloud);
     let s = [600.0, 400.0];
     let mut heat = vec![0.0; 16];
-    let out = radiation::shortwave(&phys, &p_half, &q, &cloud, cover, s, &mut heat);
+    let out = radiation::shortwave(&phys, &p_half, &q, &t, &cloud, cover, s, 0.5, &mut heat);
     // The heating of the levels is the light that the air absorbs.
     let sum: f64 = (0..16)
         .map(|k| heat[k] * CP * mass(&phys, &p_half, k))
@@ -1112,18 +1112,22 @@ fn the_radiation_clamps_negative_humidity() {
         &phys,
         &p_half,
         &negative,
+        &t,
         &cloud,
         0.0,
         [500.0, 300.0],
+        0.5,
         &mut ha,
     );
     let sb = radiation::shortwave(
         &phys,
         &p_half,
         &clamped,
+        &t,
         &cloud,
         0.0,
         [500.0, 300.0],
+        0.5,
         &mut hb,
     );
     assert_eq!((sa, ha), (sb, hb));

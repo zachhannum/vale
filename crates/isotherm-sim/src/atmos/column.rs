@@ -213,9 +213,11 @@ pub fn step_column_timed(
             phys,
             x.p_half,
             st.q,
+            st.t,
             &cache.cloud,
             cache.cover,
             x.insolation,
+            radiation::MU0_EFFECTIVE,
             &mut cache.sw_heating,
         );
         cache.olr = lw.olr;

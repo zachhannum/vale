@@ -69,7 +69,17 @@ fn cloud_effects(model: &Model) -> (Vec<f64>, Vec<f64>) {
         let ins = [b.insolation[2 * i], b.insolation[2 * i + 1]];
         let absorbed = |cl: &[f64], cov: f64| {
             let mut h = vec![0.0; l];
-            let s = radiation::shortwave(phys, &ph, &q, cl, cov, ins, &mut h);
+            let s = radiation::shortwave(
+                phys,
+                &ph,
+                &q,
+                &t,
+                cl,
+                cov,
+                ins,
+                radiation::MU0_EFFECTIVE,
+                &mut h,
+            );
             let mut a = s.air;
             for bd in 0..BANDS {
                 for tl in 0..TILES {

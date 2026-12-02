@@ -129,7 +129,17 @@ fn manual_zonal_clouds() {
             let ins = [b.insolation[2 * i], b.insolation[2 * i + 1]];
             let (mut h1, mut h2) = (vec![0.0; l], vec![0.0; l]);
             let absorbed = |cl: &[f64], cov: f64, h: &mut [f64]| {
-                let sw = radiation::shortwave(phys, &ph, &q, cl, cov, ins, h);
+                let sw = radiation::shortwave(
+                    phys,
+                    &ph,
+                    &q,
+                    &t,
+                    cl,
+                    cov,
+                    ins,
+                    radiation::MU0_EFFECTIVE,
+                    h,
+                );
                 let mut s = sw.air;
                 for bd in 0..BANDS {
                     for tl in 0..TILES {

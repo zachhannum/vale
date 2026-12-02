@@ -414,6 +414,70 @@ pub fn layer_transmissivity(phys: &Physics, dtau: f64, c: f64) -> f64 {
     (1.0 - c) * clear + c * clear * (-phys.tau_cloud).exp()
 }
 
+/// The absorption of ozone as a share of the flux at the top, for the path
+/// `x` in cm NTP: the visible (Chappuis) part and the ultraviolet (Hartley
+/// and Huggins) part of Lacis and Hansen (1974), as given in NASA TM 83901
+/// (Sect. 2.3, Eq. 2.3.1 and the function AOZONE of its listing).
+pub fn ozone_absorption(x: f64) -> f64 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    0.02118 * x / (1.0 + 0.042 * x + 0.000323 * x * x)
+        + 1.08173 * x / (1.0 + 138.57 * x).powf(0.805)
+        + 0.0658 * x / (1.0 + (103.63 * x).powi(3))
+}
+
+/// The absorption of water vapor as a share of the flux at the top, for the
+/// effective path `y` in cm: Lacis and Hansen (1974), as given in NASA TM
+/// 83901, Sect. 2.4, Eq. 2.4.1.
+pub fn water_absorption(y: f64) -> f64 {
+    if y <= 0.0 {
+        return 0.0;
+    }
+    2.9 * y / ((1.0 + 141.5 * y).powf(0.635) + 5.925 * y)
+}
+
+/// The magnification of the slant path and of the refraction of the direct
+/// beam, `M = 35 / sqrt(1224 μ0² + 1)` (Lacis and Hansen 1974, as given in
+/// NASA TM 83901, Sect. 2.1).
+pub fn magnification(mu0: f64) -> f64 {
+    35.0 / (1224.0 * mu0 * mu0 + 1.0).sqrt()
+}
+
+/// The ozone above the pressure `p` in cm NTP, the profile of Green (1964)
+/// in the form `u(z) = a (1 + e^(−b/c)) / (1 + e^((z − b)/c))` that Lacis
+/// and Hansen (1974) use. The values `a` = 0.3 cm (the Earth mean column),
+/// `b` = 20 km and `c` = 5 km, and the height `z = H ln(p0 / p)` with the
+/// fixed scale height `H` = 7.3 km (R T / g at 250 K), are our choice; the sources at hand do not
+/// give them.
+pub fn ozone_above(phys: &Physics, p: f64) -> f64 {
+    const A: f64 = 0.3;
+    const B: f64 = 20.0e3;
+    const C: f64 = 5.0e3;
+    const H: f64 = 7.3e3;
+    if p <= 0.0 {
+        return 0.0;
+    }
+    let z = H * (phys.p0 / p).ln();
+    A * (1.0 + (-B / C).exp()) / (1.0 + ((z - B) / C).exp())
+}
+
+/// The reference temperature of the scaled water path, in K (our choice).
+const WATER_T0: f64 = 273.0;
+
+/// The effective water path of each layer in cm for the absorption of
+/// Lacis and Hansen (1974): `q (p / p0) sqrt(T0 / T) δp / g`. TM 83901
+/// (Sect. 2.4) scales the path by `p` and by `1 / sqrt(T)`; `p0` and `T0`
+/// are our choice.
+fn water_paths(phys: &Physics, p_half: &[f64], q: &[f64], t: &[f64], out: &mut [f64]) {
+    for k in 0..q.len() {
+        let dp2 = p_half[k + 1].powi(2) - p_half[k].powi(2);
+        let scale = (WATER_T0 / t[k].max(100.0)).sqrt();
+        // kg/m² to cm: 0.1.
+        out[k] = 0.1 * q[k].max(0.0) * scale * dp2 / (2.0 * phys.p0 * phys.g);
+    }
+}
+
 /// The result of the shortwave solve, in W/m² per band where it says so.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ShortwaveOut {
@@ -421,59 +485,70 @@ pub struct ShortwaveOut {
     pub air: f64,
     /// The first pass of the light to the ground, `S (1 − R − A)`, per band.
     pub down_surface: [f64; BANDS],
-    /// The reflection `R` of the air, per band.
+    /// The reflection of the air that leaves at the top, per band: `R` less
+    /// what the air absorbs of the reflected beam.
     pub reflectance: [f64; BANDS],
 }
+
+/// The cosine of the zenith angle of the shortwave of the model. The column
+/// gets the mean flux of the day, so the absorption uses one effective angle:
+/// 0.5 is the mean of `μ0` over the lit half of the globe.
+pub const MU0_EFFECTIVE: f64 = 0.5;
 
 /// The two bands of the shortwave. `insolation` is the flux at the top in
 /// each band and `cover` the total cloud cover `C`. `heating` gets the tendency of `T` in K/s.
 ///
-/// ```text
-/// R = R_clear + r_cl C,   A = A_clear sqrt(W / W_ref) + a_cl C
-/// the ground absorbs S (1 − R − A)(1 − α)/(1 − α R)
-/// ```
+/// Visible band: the ozone absorbs. Infrared band: the water vapor absorbs.
+/// Both use Lacis and Hansen (1974): the absorbed share `A(x)` of the flux at
+/// the top for the path `x` along the slant, `M` times the path above a level
+/// for the direct beam. The beam that the air reflects goes up through the
+/// path from its reflector: `M u_r + 1.9 (u_r − u)` for ozone and
+/// `M y_r + 1.66 (y_r − y)` for water (TM 83901, Sect. 2.3 and the listing of
+/// its code). The reflectors are the cloud top, for the cloud reflection,
+/// and the ground, for the clear air. The ground that the first pass reaches
+/// reflects a beam too; the column handles it and the air does not absorb it.
+/// `A` is a share of the whole flux of the Sun; the band takes
+/// `A / share of the Sun in the band`, so for the Sun the absorbed flux is `A`.
 ///
-/// `A` is limited so that `R + A ≤ 1`. The clear part goes to the levels in
-/// proportion to `q δp`, the cloud part in proportion to `c δp`.
+/// The clear air above the cloud top does not feel the cloud. Below it the
+/// clear absorption of the direct beam is scaled by the flux that the cloud
+/// passes, `1 − r_cl C − a_cl C`. The cloud adds `R = r_clear + r_cl C` of
+/// reflection and `a_cl C` of absorption, in proportion to `c δp`.
+///
+/// The sum of the levels, the ground and the reflection is the insolation.
+/// `R + A ≤ 1` holds by a scale of the absorption.
+#[allow(clippy::too_many_arguments)]
 pub fn shortwave(
     phys: &Physics,
     p_half: &[f64],
     q: &[f64],
+    t: &[f64],
     cloud: &[f64],
     cover: f64,
     insolation: [f64; BANDS],
+    mu0: f64,
     heating: &mut [f64],
 ) -> ShortwaveOut {
     let l = q.len();
-    let w = column_water(q, p_half, phys.g);
-    let gray = phys.gray_profile.is_some();
-    let wet = if gray {
-        1.0
-    } else {
-        (w / phys.w_ref).max(0.0).sqrt()
-    };
     let mut out = ShortwaveOut::default();
     heating.iter_mut().for_each(|h| *h = 0.0);
-    let wq: f64 = (0..l)
-        .map(|k| q[k].max(0.0) * (p_half[k + 1] - p_half[k]))
-        .sum();
     let wc: f64 = (0..l).map(|k| cloud[k] * (p_half[k + 1] - p_half[k])).sum();
-    for b in 0..BANDS {
-        let s = insolation[b];
-        let r = (phys.r_clear[b] + phys.r_cloud[b] * cover).min(1.0);
-        let clear = phys.a_clear[b] * wet;
-        let cloudy = phys.a_cloud[b] * cover;
-        let room = (1.0 - r).max(0.0);
-        let scale = if clear + cloudy > room {
-            room / (clear + cloudy)
-        } else {
-            1.0
-        };
-        let (clear, cloudy) = (clear * scale, cloudy * scale);
-        out.reflectance[b] = r;
-        out.down_surface[b] = s * (1.0 - r - clear - cloudy);
-        out.air += s * (clear + cloudy);
-        if gray {
+    if phys.gray_profile.is_some() {
+        for b in 0..BANDS {
+            let s = insolation[b];
+            let r = (phys.r_clear[b] + phys.r_cloud[b] * cover).min(1.0);
+            let cloudy = phys.a_cloud[b] * cover;
+            let clear = phys.a_clear[b];
+            let room = (1.0 - r).max(0.0);
+            let scale = if clear + cloudy > room {
+                room / (clear + cloudy)
+            } else {
+                1.0
+            };
+            let (clear, cloudy) = (clear * scale, cloudy * scale);
+            out.reflectance[b] = r;
+            out.down_surface[b] = s * (1.0 - r - clear - cloudy);
+            out.air += s * (clear + cloudy);
             // The beam of Frierson (2007, Eq. 16 and 18):
             // D_S = S exp(−τ_S0 σ⁴), with `a_clear` the share absorbed in all.
             let tau0 = -(1.0 - clear.min(0.999)).ln();
@@ -483,24 +558,84 @@ pub fn shortwave(
                 let dp = p_half[k + 1] - p_half[k];
                 heating[k] += s * (beam(k) - beam(k + 1)) * phys.g / (CP * dp);
             }
-            continue;
         }
+        return out;
+    }
+
+    // The paths above each edge, in cm.
+    let m = magnification(mu0.max(0.01));
+    let mut y = vec![0.0; l + 1];
+    let mut dy = vec![0.0; l];
+    water_paths(phys, p_half, q, t, &mut dy);
+    for k in 0..l {
+        y[k + 1] = y[k] + dy[k];
+    }
+    let u: Vec<f64> = (0..=l).map(|n| ozone_above(phys, p_half[n])).collect();
+    // The shares of the Sun in the bands.
+    let vis_sun = isotherm_world::black_body_fraction(isotherm_world::VISIBLE_EDGE_M, 5772.0);
+    let share = [vis_sun, 1.0 - vis_sun];
+    // The first layer with cloud; the layers from it down are below the top.
+    let top = (0..l).find(|&k| cloud[k] > 0.0);
+    for b in 0..BANDS {
+        let s = insolation[b];
+        let rc = (phys.r_cloud[b] * cover).min(1.0);
+        let r = (phys.r_clear[b] + rc).min(1.0);
+        let ac = phys.a_cloud[b] * cover;
+        let pass = (1.0 - rc - ac).max(0.0);
+        let a_of = |x: f64| {
+            if b == 0 {
+                ozone_absorption(x) / share[0]
+            } else {
+                water_absorption(x) / share[1]
+            }
+        };
+        let path = |n: usize| if b == 0 { u[n] } else { y[n] };
+        let back = if b == 0 { 1.9 } else { 1.66 };
+        // The absorption of the direct beam in each layer, as a share of the
+        // flux at the top of the band.
+        let mut clear_dir = vec![0.0; l];
+        for k in 0..l {
+            let f = if top.is_some_and(|c| k >= c) {
+                pass
+            } else {
+                1.0
+            };
+            clear_dir[k] = f * (a_of(m * path(k + 1)) - a_of(m * path(k)));
+        }
+        // The absorption of the beams that go up from the reflectors.
+        let mut refl = vec![0.0; l];
+        let mut add_refl = |edge: usize, flux: f64| {
+            if flux <= 0.0 {
+                return;
+            }
+            let pr = path(edge);
+            for k in 0..edge {
+                let x_top = m * pr + back * (pr - path(k));
+                let x_bot = m * pr + back * (pr - path(k + 1));
+                refl[k] += flux * (a_of(x_top) - a_of(x_bot));
+            }
+        };
+        add_refl(l, phys.r_clear[b] * pass * pass);
+        if let Some(c) = top {
+            add_refl(c, rc);
+        }
+        let dir: f64 = clear_dir.iter().sum::<f64>() + ac;
+        let room = (1.0 - r).max(0.0);
+        let scale = if dir > room { room / dir } else { 1.0 };
+        let rsum: f64 = refl.iter().sum();
+        let rscale = if rsum > r { r / rsum } else { 1.0 };
+        out.reflectance[b] = r - rsum * rscale;
+        out.down_surface[b] = s * (1.0 - r - dir * scale);
         for k in 0..l {
             let dp = p_half[k + 1] - p_half[k];
-            // With no vapor or no cloud, the part goes to the levels by mass.
-            let by_mass = dp / (p_half[l] - p_half[0]);
-            let wet_share = if wq > 0.0 {
-                q[k].max(0.0) * dp / wq
-            } else {
-                by_mass
-            };
             let cloud_share = if wc > 0.0 {
                 cloud[k] * dp / wc
             } else {
-                by_mass
+                dp / (p_half[l] - p_half[0])
             };
-            let share = s * clear * wet_share + s * cloudy * cloud_share;
-            heating[k] += share * phys.g / (CP * dp);
+            let a = clear_dir[k] * scale + refl[k] * rscale + ac * scale * cloud_share;
+            out.air += s * a;
+            heating[k] += s * a * phys.g / (CP * dp);
         }
     }
     out

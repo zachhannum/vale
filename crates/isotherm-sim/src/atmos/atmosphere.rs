@@ -324,7 +324,13 @@ pub struct Atmosphere {
     pub(super) since_radiation: f64,
     pub(super) probe_done: bool,
     #[allow(clippy::type_complexity)]
-    pub(super) probe_prev: Option<(Vec<f64>, Vec<f64>, Vec<(Vec<f64>, Vec<f64>)>, Vec<f64>, Vec<f64>)>,
+    pub(super) probe_prev: Option<(
+        Vec<f64>,
+        Vec<f64>,
+        Vec<(Vec<f64>, Vec<f64>)>,
+        Vec<f64>,
+        Vec<f64>,
+    )>,
     /// The steps of the core in the last model step.
     pub(super) n_prev: usize,
     pub(super) dx_min: f64,
@@ -697,7 +703,16 @@ impl Atmosphere {
             self.physics(surface, &tau, dt_block, dt_block / dt_model, refresh);
             if probe {
                 self.probe_check("after physics", dt, u_max, j);
-                self.probe_prev = Some((self.tend_t.clone(), self.tend_q.clone(), self.cols.iter().map(|c| (c.cache.lw_heating.clone(), c.cache.sw_heating.clone())).collect(), self.core.s.t.clone(), self.core.s.q.clone()));
+                self.probe_prev = Some((
+                    self.tend_t.clone(),
+                    self.tend_q.clone(),
+                    self.cols
+                        .iter()
+                        .map(|c| (c.cache.lw_heating.clone(), c.cache.sw_heating.clone()))
+                        .collect(),
+                    self.core.s.t.clone(),
+                    self.core.s.q.clone(),
+                ));
             }
             self.since_radiation += dt_block;
             self.core.params.tracer_every = k.min(crate::dycore::step::MAX_TRACER_STEPS);
@@ -854,7 +869,21 @@ impl Atmosphere {
             let c = self.core.mesh.edge_cells[bu.2][0] as usize;
             let (la, lo) = self.core.grid.lat_lon(c);
             let (la2, lo2) = self.core.grid.lat_lon(bt.2);
-            eprintln!("BLK step {} umax {:.1} lev {} cell {} ({:.1},{:.1}) | tend_t max {:.2e} lev {} cell {} ({:.1},{:.1}) dt {:.0}", self.steps, bu.0, bu.1, c, la.to_degrees(), lo.to_degrees(), bt.0, bt.1, bt.2, la2.to_degrees(), lo2.to_degrees(), dt);
+            eprintln!(
+                "BLK step {} umax {:.1} lev {} cell {} ({:.1},{:.1}) | tend_t max {:.2e} lev {} cell {} ({:.1},{:.1}) dt {:.0}",
+                self.steps,
+                bu.0,
+                bu.1,
+                c,
+                la.to_degrees(),
+                lo.to_degrees(),
+                bt.0,
+                bt.1,
+                bt.2,
+                la2.to_degrees(),
+                lo2.to_degrees(),
+                dt
+            );
         }
         let ne = self.core.mesh.edges;
         let s = &self.core.s;
@@ -890,7 +919,11 @@ impl Atmosphere {
                 for e in 0..ne {
                     let u = s.u[k * ne + e];
                     if !(u.is_finite() && u.abs() <= 250.0) {
-                        bad = Some((format!("u={u} edge {e}"), self.core.mesh.edge_cells[e][0] as usize, k));
+                        bad = Some((
+                            format!("u={u} edge {e}"),
+                            self.core.mesh.edge_cells[e][0] as usize,
+                            k,
+                        ));
                         break 'o;
                     }
                 }
@@ -899,8 +932,18 @@ impl Atmosphere {
         let Some((what, i, k)) = bad else { return };
         self.probe_done = true;
         let (lat, lon) = self.core.grid.lat_lon(i);
-        eprintln!("PROBE FIRST BAD step {} {tag}: {what} cell {i} level {k} lat {:.2} lon {:.2} dt {dt} substeps_in_block {j} u_max_before {u_max} n_cells {n}", self.steps, lat.to_degrees(), lon.to_degrees());
-        let col = |v: &[f64], z: usize| (0..l).map(|k| format!("{:.4e}", v[k * n + z])).collect::<Vec<_>>().join(" ");
+        eprintln!(
+            "PROBE FIRST BAD step {} {tag}: {what} cell {i} level {k} lat {:.2} lon {:.2} dt {dt} substeps_in_block {j} u_max_before {u_max} n_cells {n}",
+            self.steps,
+            lat.to_degrees(),
+            lon.to_degrees()
+        );
+        let col = |v: &[f64], z: usize| {
+            (0..l)
+                .map(|k| format!("{:.4e}", v[k * n + z]))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
         eprintln!("T now  : {}", col(&s.t, i));
         eprintln!("q now  : {}", col(&s.q, i));
         eprintln!("ps now {}", s.ps[i]);
@@ -909,7 +952,10 @@ impl Atmosphere {
         let c = &self.cols[i].cache;
         eprintln!("lw_heating K/s: {:?}", c.lw_heating);
         eprintln!("sw_heating K/s: {:?}", c.sw_heating);
-        eprintln!("cloud {:?} olr {} lw_down {} lw_up {} conv_base {} conv_top {:?}", c.cloud, c.olr, c.lw_down, c.lw_up, c.conv_base, c.conv_top);
+        eprintln!(
+            "cloud {:?} olr {} lw_down {} lw_up {} conv_base {} conv_top {:?}",
+            c.cloud, c.olr, c.lw_down, c.lw_up, c.conv_base, c.conv_top
+        );
         if let Some((tt, tq, lws, t, q)) = &self.probe_prev {
             eprintln!("PREVIOUS BLOCK at this cell:");
             eprintln!("T prev : {}", col(t, i));
@@ -922,9 +968,18 @@ impl Atmosphere {
         // the neighbors' wind
         let edges = &self.core.mesh.cell_edges[i];
         for e in edges {
-            eprintln!("edge {e} u by level: {}", (0..l).map(|k| format!("{:.1}", s.u[k * ne + *e as usize])).collect::<Vec<_>>().join(" "));
+            eprintln!(
+                "edge {e} u by level: {}",
+                (0..l)
+                    .map(|k| format!("{:.1}", s.u[k * ne + *e as usize]))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
         }
-        let tmax = (0..n * l).map(|x| s.t[x]).filter(|v| v.is_finite()).fold(f64::MIN, f64::max);
+        let tmax = (0..n * l)
+            .map(|x| s.t[x])
+            .filter(|v| v.is_finite())
+            .fold(f64::MIN, f64::max);
         let nbad = (0..n * l).filter(|&x| !s.t[x].is_finite()).count();
         eprintln!("count nonfinite T {nbad} of {}; max finite T {tmax}", n * l);
     }
