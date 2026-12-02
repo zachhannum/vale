@@ -9,6 +9,7 @@ use vale_store::{Feature, Geometry, LonLat, Uuid};
 
 use super::combine::PolygonMode;
 use super::math::{V3, add, angle, dir_to_lonlat, lonlat_to_dir, normalize, scale};
+use super::pressure::Pressure;
 use super::snap::{PathVertex, Run, append, distance_to_arc};
 
 /// The smoothing of a new line tool, from 0 to 1.
@@ -47,6 +48,8 @@ pub struct LineSettings {
     pub polygon_mode: PolygonMode,
     /// The radius of the Polygon brush, in points.
     pub brush_size: f32,
+    /// The pressure settings of the Polygon brush.
+    pub brush_pressure: Pressure,
 }
 
 impl Default for LineSettings {
@@ -59,6 +62,7 @@ impl Default for LineSettings {
             reshape_shared: true,
             polygon_mode: PolygonMode::New,
             brush_size: super::sweep::DEFAULT_SIZE,
+            brush_pressure: Pressure::polygon_brush(),
         }
     }
 }

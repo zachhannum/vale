@@ -26,9 +26,6 @@ use super::vector::arcs_cross;
 pub const SIZE: RangeInclusive<f32> = 1.0..=60.0;
 /// The brush radius of a new Polygon brush, in points.
 pub const DEFAULT_SIZE: f32 = 6.0;
-/// The smallest pressure. A lighter touch paints at this fraction of the
-/// radius.
-pub const MIN_PRESSURE: f32 = 0.15;
 /// The largest distance of the outline from the true edge of the brush.
 const TOLERANCE: f64 = 0.25;
 /// The largest brush radius, in radians.
@@ -63,8 +60,9 @@ impl Sweep {
 }
 
 /// The area that a brush with a radius of `size` points covers along the
-/// pen samples. `pressure` has one value for each sample, from 0 to 1. A
-/// missing value is full pressure. `strength` is the smoothing, from 0 to 1.
+/// pen samples. `pressure` has one value for each sample: the part of the
+/// radius that the pressure settings give, from 0 to 1. A missing value is
+/// the full radius. `strength` is the smoothing, from 0 to 1.
 pub fn sweep(
     samples: &[V3],
     pressure: &[f32],
@@ -375,6 +373,7 @@ mod tests {
     use crate::globe::combine::StrokeArea;
     use crate::globe::math::lonlat_to_dir;
     use crate::globe::polygon::tests::{assert_valid, inside};
+    use crate::globe::pressure::{Pressure, PressureTarget, PressureTargets, SIZE_FLOOR};
     use crate::globe::snap::slerp;
 
     /// Points per radian: a sphere with a radius of 300 points on screen.
@@ -456,29 +455,55 @@ mod tests {
         }
     }
 
+    /// The part of the radius at each pen pressure, with these pressure
+    /// settings.
+    fn radius_parts(pressure: &Pressure, pen: &[f64]) -> Vec<f32> {
+        pen.iter()
+            .map(|&p| pressure.scale(PressureTarget::Size, Some(p)) as f32)
+            .collect()
+    }
+
     #[test]
     fn pressure_makes_the_radius_smaller() {
         let s = samples(&[[0.0, 0.0], [10.0, 0.0]]);
         let n = s.len();
+        let settings = Pressure::polygon_brush();
         // Light at the start, full at the end.
-        let pressure: Vec<f32> = (0..n)
-            .map(|i| 0.25 + 0.75 * i as f32 / (n - 1) as f32)
-            .collect();
-        let p = sweep(&s, &pressure, DEFAULT_SIZE, SCALE, SMOOTHING)
+        let pen: Vec<f64> = (0..n).map(|i| i as f64 / (n - 1) as f64).collect();
+        let parts = radius_parts(&settings, &pen);
+        assert_eq!(parts[0], SIZE_FLOOR as f32);
+        let p = sweep(&s, &parts, DEFAULT_SIZE, SCALE, SMOOTHING)
             .expect("an area")
             .polygons();
         assert_valid(&p);
         let r = radius();
         assert!(!inside(&p, [0.5, 0.5 * r]));
-        assert!(inside(&p, [0.5, 0.2 * r]));
+        assert!(inside(&p, [0.5, 0.1 * r]));
         assert!(inside(&p, [9.5, 0.9 * r]));
         // The same stroke at half pressure.
-        let half = vec![0.5; n];
+        let half = radius_parts(&settings, &vec![0.5; n]);
         let p = sweep(&s, &half, DEFAULT_SIZE, SCALE, SMOOTHING)
             .expect("an area")
             .polygons();
-        assert!(inside(&p, [5.0, 0.4 * r]));
-        assert!(!inside(&p, [5.0, 0.6 * r]));
+        assert!(inside(&p, [5.0, 0.5 * r]));
+        assert!(!inside(&p, [5.0, 0.65 * r]));
+    }
+
+    #[test]
+    fn with_the_size_off_pressure_gives_the_full_radius() {
+        let s = samples(&[[0.0, 0.0], [10.0, 0.0]]);
+        let settings = Pressure {
+            targets: PressureTargets::NONE,
+            ..Pressure::polygon_brush()
+        };
+        let parts = radius_parts(&settings, &vec![0.0; s.len()]);
+        let p = sweep(&s, &parts, DEFAULT_SIZE, SCALE, SMOOTHING)
+            .expect("an area")
+            .polygons();
+        let r = radius();
+        assert!(inside(&p, [0.5, 0.9 * r]));
+        assert!(inside(&p, [5.0, 0.9 * r]));
+        assert!(!inside(&p, [5.0, 1.1 * r]));
     }
 
     #[test]

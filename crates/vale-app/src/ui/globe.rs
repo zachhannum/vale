@@ -19,13 +19,13 @@ use crate::globe::flat::FlatView;
 use crate::globe::math::V3;
 use crate::globe::math::{angle, dir_to_lonlat, lonlat_to_dir};
 use crate::globe::nav::{Nav, Painting, TAP_SECONDS, TAP_SLOP, Tap, on_canvas};
+use crate::globe::pressure::PressureTarget;
 use crate::globe::select::Pointer;
 use crate::globe::shapes::{
     self, Directions, DrawKey, Feature, LayerShapes, OnScreen, Out, ViewKey, Work,
 };
 use crate::globe::snap::Highlight;
 use crate::globe::stroke_group;
-use crate::globe::sweep;
 use crate::globe::symbol::{GlobeScatter, SymbolMesh, append_missing, view_places};
 use crate::globe::vector;
 use crate::globe::view::GlobeView;
@@ -248,7 +248,10 @@ fn brush_input(
         let dir = globe.unproject(pos);
         globe.input.pos = Some(pos);
         if globe.stroking() {
-            let pressure = force.map_or(1.0, |f| (pen_flow(f) as f32).max(sweep::MIN_PRESSURE));
+            let pressure = force.map_or(1.0, |f| {
+                let size = PressureTarget::Size;
+                globe.line.brush_pressure.scale(size, Some(pen_flow(f))) as f32
+            });
             globe.line_sample(pos, dir, pressure);
         } else if globe.placing() {
             globe.point_sample(dir);
