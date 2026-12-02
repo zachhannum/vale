@@ -797,6 +797,10 @@ pub struct AppState {
     /// The threads that make the regions of the raster masks.
     /// False: the tool bar has no buttons for GeoJSON files and for exports.
     pub file_buttons: bool,
+    /// True: an undo and a redo end before the call returns. False: the
+    /// thread of the file runs them, and a later frame puts the result into
+    /// the world.
+    pub wait_steps: bool,
     pub frames: u64,
     /// The open project file. `None`: the app saves nothing.
     pub session: Option<Session>,
@@ -966,6 +970,7 @@ impl AppState {
             reduce_motion: false,
             text_size: crate::text_size::TextSize::Large,
             file_buttons: true,
+            wait_steps: true,
             frames: 0,
             session: None,
             projects: Locations::default(),
@@ -1430,6 +1435,8 @@ impl AppState {
             return;
         }
         self.pass_step_selection();
+        // The undo or the redo that runs ends before the save.
+        self.finish_step(true);
         let Some(session) = &mut self.session else {
             return;
         };
@@ -2764,6 +2771,9 @@ impl AppState {
             }
             return;
         }
+        if self.stepping() {
+            return;
+        }
         self.commit_new_feature();
         self.commit_selection_form();
         let able = if redo {
@@ -2791,10 +2801,34 @@ impl AppState {
         };
         sync_reduced(&mut self.doc.project, &self.globe);
         let maps = &mut self.globe.raster_maps();
-        let result = if redo {
-            session.redo(&mut self.doc, maps)
-        } else {
-            session.undo(&mut self.doc, maps)
+        match session.start_step(&mut self.doc.project, maps, redo) {
+            Ok(()) => {
+                self.finish_step(self.wait_steps);
+            }
+            Err(e) => self.step_failed(redo, &e),
+        }
+    }
+
+    /// True while an undo or a redo runs on the thread of the file.
+    pub fn stepping(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|s| s.stepping().is_some())
+    }
+
+    /// Puts the result of the undo or the redo that ended into the world.
+    /// With `wait`, it waits for the step. Returns `true` while the step
+    /// runs.
+    fn finish_step(&mut self, wait: bool) -> bool {
+        let Some(session) = self.session.as_mut() else {
+            return false;
+        };
+        let Some(redo) = session.stepping() else {
+            return false;
+        };
+        let maps = &mut self.globe.raster_maps();
+        let Some(result) = session.finish_step(&mut self.doc, maps, wait) else {
+            return true;
         };
         let restored = session.restored_selection.take();
         match result.and_then(|_| self.restore_rasters()) {
@@ -2809,11 +2843,14 @@ impl AppState {
                 self.pipeline.reset();
                 self.touch();
             }
-            Err(e) => {
-                let what = if redo { "Redo" } else { "Undo" };
-                self.status = format!("{what} failed: {e}");
-            }
+            Err(e) => self.step_failed(redo, &e),
         }
+        false
+    }
+
+    fn step_failed(&mut self, redo: bool, e: &StoreError) {
+        let what = if redo { "Redo" } else { "Undo" };
+        self.status = format!("{what} failed: {e}");
     }
 
     /// Call this in each frame, after the changes of the frame. It saves the
@@ -2823,6 +2860,10 @@ impl AppState {
     /// save.
     pub fn save_tick(&mut self, hold: bool, now: Instant) -> Option<Duration> {
         self.globe.set_memory_undo(!self.file_log());
+        // A change waits for the undo or the redo that runs.
+        if self.finish_step(self.wait_steps) {
+            return Some(session::STEP_POLL);
+        }
         // A new feature waits for its values.
         let hold = hold || self.new_feature.is_some();
         let resume_wait = self.resume_tick(hold, now);
@@ -2953,6 +2994,8 @@ impl AppState {
         self.save_resume();
         let edits = self.edits();
         self.pass_step_selection();
+        // The undo or the redo that runs ends before the save.
+        self.finish_step(true);
         let Some(session) = &mut self.session else {
             return Ok(());
         };
@@ -3122,6 +3165,8 @@ impl AppState {
     pub fn save_now(&mut self) -> bool {
         self.commit_new_feature();
         self.pass_step_selection();
+        // The undo or the redo that runs ends before the save.
+        self.finish_step(true);
         let Some(session) = &mut self.session else {
             return true;
         };
@@ -4252,6 +4297,8 @@ impl AppState {
         // The next edit must not join this undo step.
         let edits = self.edits();
         self.pass_step_selection();
+        // The undo or the redo that runs ends before the save.
+        self.finish_step(true);
         let Some(session) = self.session.as_mut() else {
             return;
         };

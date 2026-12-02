@@ -6,7 +6,7 @@ use vale_app::document::Document;
 use vale_app::memory;
 use vale_app::pipeline::Quality;
 use vale_app::ramps::DraftFrom;
-use vale_app::session::{SAVE_DELAY, Session, latest_project, new_project_path, worlds};
+use vale_app::session::{SAVE_DELAY, STEP_POLL, Session, latest_project, new_project_path, worlds};
 use vale_app::ui::{
     Action, AppState, LayerRef, Layout, RampApply, RampSource, RasterSpec, Workspace,
 };
@@ -2956,4 +2956,132 @@ fn manual_save_tick_times_of_the_ui() {
             time / frames
         );
     }
+}
+
+/// Two strokes in the file, and the texels after each one.
+fn two_strokes(path: &std::path::Path) -> (Session, Document, Heightmap, [Vec<u16>; 2]) {
+    let (mut session, mut doc, mut map) = start(path);
+    paint(&mut map, 45.0, 35.3, 0.2);
+    session
+        .flush(&mut doc.project, &mut maps(&mut map))
+        .unwrap();
+    let first = texels(&map);
+    paint(&mut map, -100.0, 5.0, 0.05);
+    session
+        .flush(&mut doc.project, &mut maps(&mut map))
+        .unwrap();
+    let second = texels(&map);
+    (session, doc, map, [first, second])
+}
+
+#[test]
+fn an_undo_during_a_running_save_takes_away_the_saved_stroke() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("project.gpkg");
+    let (mut session, mut doc, mut map, [_, second]) = two_strokes(&path);
+    paint(&mut map, 10.0, -20.0, 0.1);
+    let third = texels(&map);
+    session
+        .start_save(&mut doc.project, &mut maps(&mut map))
+        .unwrap();
+    session
+        .start_step(&mut doc.project, &mut maps(&mut map), false)
+        .unwrap();
+    assert_eq!(session.stepping(), Some(false));
+    assert!(!session.can_undo() && !session.can_redo());
+    let done = session.finish_step(&mut doc, &mut maps(&mut map), true);
+    assert!(done.unwrap().unwrap());
+    assert_eq!(session.stepping(), None);
+    assert!(texels(&map) == second, "the texels are not the same");
+    // The file has the third stroke as its redo step.
+    assert!(session.can_undo() && session.can_redo());
+    assert!(session.redo(&mut doc, &mut maps(&mut map)).unwrap());
+    assert!(texels(&map) == third, "the texels are not the same");
+}
+
+#[test]
+fn an_undo_saves_a_change_that_waits_and_takes_it_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("project.gpkg");
+    let (mut session, mut doc, mut map, [_, second]) = two_strokes(&path);
+    paint(&mut map, 10.0, -20.0, 0.1);
+    let third = texels(&map);
+    session
+        .start_step(&mut doc.project, &mut maps(&mut map), false)
+        .unwrap();
+    let done = session.finish_step(&mut doc, &mut maps(&mut map), true);
+    assert!(done.unwrap().unwrap());
+    assert!(texels(&map) == second, "the texels are not the same");
+    assert!(session.redo(&mut doc, &mut maps(&mut map)).unwrap());
+    assert!(texels(&map) == third, "the texels are not the same");
+}
+
+#[test]
+fn a_second_undo_or_a_redo_during_a_running_undo_does_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("project.gpkg");
+    let (mut session, mut doc, mut map, [first, _]) = two_strokes(&path);
+    session
+        .start_step(&mut doc.project, &mut maps(&mut map), false)
+        .unwrap();
+    for redo in [false, true] {
+        session
+            .start_step(&mut doc.project, &mut maps(&mut map), redo)
+            .unwrap();
+        assert_eq!(session.stepping(), Some(false));
+    }
+    let done = session.finish_step(&mut doc, &mut maps(&mut map), true);
+    assert!(done.unwrap().unwrap());
+    assert!(texels(&map) == first, "the texels are not the same");
+    assert!(session.can_undo() && session.can_redo());
+    assert!(
+        session
+            .finish_step(&mut doc, &mut maps(&mut map), true)
+            .is_none()
+    );
+}
+
+#[test]
+fn a_tick_during_a_running_undo_does_not_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("project.gpkg");
+    let (mut session, mut doc, mut map, [first, _]) = two_strokes(&path);
+    let saves = session.saves();
+    session
+        .start_step(&mut doc.project, &mut maps(&mut map), false)
+        .unwrap();
+    let later = Instant::now() + SAVE_DELAY * 4;
+    let tick = session.tick(&mut doc.project, &mut maps(&mut map), false, later);
+    assert_eq!(tick.unwrap(), Some(STEP_POLL));
+    assert_eq!(session.saves(), saves);
+    let done = session.finish_step(&mut doc, &mut maps(&mut map), true);
+    assert!(done.unwrap().unwrap());
+    assert!(texels(&map) == first, "the texels are not the same");
+}
+
+#[test]
+fn an_undo_in_the_window_ends_in_a_later_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("project.gpkg");
+    let mut state = saved_sample(&path);
+    state.wait_steps = false;
+    let name = state.doc.project.world.name.clone();
+    state.doc.project.world.name = "Edited".to_string();
+    let mut now = Instant::now() + SAVE_DELAY * 8;
+    state.save_tick(false, now);
+    now += SAVE_DELAY;
+    state.save_tick(false, now);
+    assert!(state.can_undo());
+    state.undo();
+    // While the step runs, the buttons are off and a frame waits for it.
+    while state.stepping() {
+        assert!(!state.can_undo() && !state.can_redo());
+        let wait = state.save_tick(false, now);
+        if state.stepping() {
+            assert_eq!(wait, Some(STEP_POLL));
+        }
+        std::thread::sleep(STEP_POLL);
+    }
+    assert_eq!(state.doc.project.world.name, name);
+    assert!(state.can_redo());
 }

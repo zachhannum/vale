@@ -28,6 +28,7 @@ use crate::gpkg::{
     Reader, StoreError, TileKey, V13Stop, corrupt, decode_geometry, encode_geometry,
     remove_image_tiles, v14_bands,
 };
+use crate::tile;
 use crate::{
     BlendMode, Collection, CollectionId, Feature, Field, FieldType, GeometryKind, Hillshade, Image,
     ImageId, Layer, LayerId, LayerKind, Project, Raster, RasterDisplay, RasterId, Rgba, Smoothing,
@@ -399,14 +400,12 @@ pub(crate) fn swap_records(
 }
 
 /// Swaps the tile images of a step with the tiles of the file. Returns the
-/// keys of the tiles.
-pub(crate) fn swap_tiles(
-    tx: &Transaction,
-    step: i64,
-) -> Result<Vec<(RasterId, TileKey)>, StoreError> {
-    let keys: Vec<(u32, TileKey)> = tx
+/// key and the pixels of each tile that the file holds after the swap. The
+/// pixels decode on other threads while the database writes.
+pub(crate) fn swap_tiles(tx: &Transaction, step: i64) -> Result<Vec<SwappedTile>, StoreError> {
+    let rows: Vec<(u32, TileKey, Option<Vec<u8>>)> = tx
         .prepare(
-            "SELECT raster_id, level, face, tile_column, tile_row FROM vale_undo_tile
+            "SELECT raster_id, level, face, tile_column, tile_row, data FROM vale_undo_tile
              WHERE step_id = ?1 ORDER BY raster_id, level, face, tile_row, tile_column",
         )?
         .query_map([step], |r| {
@@ -416,14 +415,13 @@ pub(crate) fn swap_tiles(
                 column: r.get(3)?,
                 row: r.get(4)?,
             };
-            Ok((r.get(0)?, key))
+            Ok((r.get(0)?, key, r.get(5)?))
         })?
         .collect::<Result<_, _>>()?;
     const IMAGE: &str = "step_id = ?1 AND raster_id = ?2 AND level = ?3 AND face = ?4
         AND tile_column = ?5 AND tile_row = ?6";
     const TILE: &str = "raster_id = ?2 AND level = ?3 AND face = ?4
         AND tile_column = ?5 AND tile_row = ?6";
-    let mut read = tx.prepare(&format!("SELECT data FROM vale_undo_tile WHERE {IMAGE}"))?;
     let mut keep = tx.prepare(&format!(
         "UPDATE vale_undo_tile SET data = (SELECT data FROM vale_raster_tile WHERE {TILE})
          WHERE {IMAGE}"
@@ -437,19 +435,39 @@ pub(crate) fn swap_tiles(
         "DELETE FROM vale_raster_tile WHERE raster_id = ?1 AND level = ?2 AND face = ?3
            AND tile_column = ?4 AND tile_row = ?5",
     )?;
-    for (raster, key) in &keys {
-        let at = params![step, raster, key.level, key.face, key.column, key.row];
-        let image: Option<Vec<u8>> = read.query_row(at, |r| r.get(0))?;
-        keep.execute(at)?;
-        match image {
-            Some(blob) => put.execute(params![
-                raster, key.level, key.face, key.column, key.row, blob
-            ])?,
-            None => delete.execute(params![raster, key.level, key.face, key.column, key.row])?,
+    let pixels = std::thread::scope(|scope| -> Result<_, StoreError> {
+        let rows = &rows;
+        let decode = scope.spawn(move || {
+            tile::parallel_map(rows, |(_, _, image)| image.as_deref().map(tile::decode))
+        });
+        for (raster, key, image) in rows {
+            let at = params![step, raster, key.level, key.face, key.column, key.row];
+            keep.execute(at)?;
+            match image {
+                Some(blob) => put.execute(params![
+                    raster, key.level, key.face, key.column, key.row, blob
+                ])?,
+                None => {
+                    delete.execute(params![raster, key.level, key.face, key.column, key.row])?
+                }
+            };
+        }
+        Ok(decode.join().expect("a decode thread"))
+    })?;
+    let tiles = rows.iter().zip(pixels).map(|((raster, key, _), pixels)| {
+        let pixels = match pixels {
+            None => None,
+            Some(None) => return Err(corrupt(format!("the pixels of raster tile {key:?}"))),
+            Some(pixels) => pixels,
         };
-    }
-    Ok(keys.into_iter().map(|(r, k)| (RasterId(r), k)).collect())
+        Ok((RasterId(*raster), *key, pixels))
+    });
+    tiles.collect()
 }
+
+/// A tile that an undo or a redo put back: its raster, its key, and its
+/// pixels. `None`: the file has no such tile.
+pub(crate) type SwappedTile = (RasterId, TileKey, Option<Vec<u16>>);
 
 /// Ends an undo or a redo. The step is a redo step after an undo.
 pub(crate) fn moved(tx: &Transaction, step: i64, redo: bool, limit: u64) -> Result<(), StoreError> {

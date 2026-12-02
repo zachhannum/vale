@@ -209,6 +209,9 @@ pub struct SaveStats {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Restored {
     pub tiles: Vec<(RasterId, TileKey)>,
+    /// The pixels of each tile in `tiles`. `None`: the file has no such
+    /// tile.
+    pub pixels: Vec<Option<Vec<u16>>>,
     /// The selection from before the step after an undo, and from after it
     /// after a redo.
     pub selection: Option<StepSelection>,
@@ -667,7 +670,10 @@ impl ProjectFile {
         if !project.same_collections(&self.project) {
             write_collections(&tx, &project)?;
         }
-        let tiles = undo::swap_tiles(&tx, step)?;
+        let (tiles, pixels) = undo::swap_tiles(&tx, step)?
+            .into_iter()
+            .map(|(raster, key, pixels)| ((raster, key), pixels))
+            .unzip();
         let selection = undo::selection(&tx, step, redo)?;
         remove_rasters(&tx, &project)?;
         remove_images(&tx, &project)?;
@@ -675,7 +681,11 @@ impl ProjectFile {
         tx.commit()?;
         self.project = project;
         self.read_log()?;
-        Ok(Some(Restored { tiles, selection }))
+        Ok(Some(Restored {
+            tiles,
+            pixels,
+            selection,
+        }))
     }
 
     /// The size of the undo log, in bytes of compressed images.
@@ -3130,26 +3140,37 @@ fn write_tiles(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT DO UPDATE SET data = excluded.data",
     )?;
-    for batch in change.put.chunks(TILE_BATCH) {
-        let blobs = tile::parallel_map(batch, |(_, pixels)| tile::encode(pixels));
-        for ((key, _), blob) in batch.iter().zip(blobs) {
-            let at = params![raster, key.level, key.face, key.column, key.row];
-            let image: Option<Vec<u8>> = old.query_row(at, |r| r.get(0)).optional()?;
-            if image.as_deref() == Some(&blob[..]) {
-                continue;
-            }
-            if let Some(step) = step {
-                keep.execute(params![
-                    step, raster, key.level, key.face, key.column, key.row, image
+    let encode = |batch: &[(TileKey, &[u16])]| tile::parallel_map(batch, |(_, p)| tile::encode(p));
+    // The next batch encodes while the database writes this one.
+    let batches: Vec<_> = change.put.chunks(TILE_BATCH).collect();
+    std::thread::scope(|scope| -> Result<(), StoreError> {
+        let mut next = batches.first().map(|&b| scope.spawn(move || encode(b)));
+        for (i, batch) in batches.iter().enumerate() {
+            let blobs = next
+                .take()
+                .expect("a batch")
+                .join()
+                .expect("an encode thread");
+            next = batches.get(i + 1).map(|&b| scope.spawn(move || encode(b)));
+            for ((key, _), blob) in batch.iter().zip(blobs) {
+                let at = params![raster, key.level, key.face, key.column, key.row];
+                let image: Option<Vec<u8>> = old.query_row(at, |r| r.get(0)).optional()?;
+                if image.as_deref() == Some(&blob[..]) {
+                    continue;
+                }
+                if let Some(step) = step {
+                    keep.execute(params![
+                        step, raster, key.level, key.face, key.column, key.row, image
+                    ])?;
+                }
+                put.execute(params![
+                    raster, key.level, key.face, key.column, key.row, blob
                 ])?;
+                stats.tiles_written += 1;
             }
-            put.execute(params![
-                raster, key.level, key.face, key.column, key.row, blob
-            ])?;
-            stats.tiles_written += 1;
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 fn load_rasters(conn: &Connection) -> Result<Vec<Raster>, StoreError> {
@@ -7990,9 +8011,18 @@ mod tests {
         let list = file.load_tile_list(&restored.tiles).unwrap();
         let one = |(raster, key): &(RasterId, TileKey)| file.load_tile(*raster, *key).unwrap();
         assert_eq!(list, restored.tiles.iter().map(one).collect::<Vec<_>>());
+        // The pixels of an undo are the tiles of the file.
+        assert_eq!(restored.pixels, list);
         assert_eq!(file.undo().unwrap().unwrap().tiles, []);
         let restored = file.undo().unwrap().unwrap();
         assert_eq!(restored.tiles.len(), 3);
+        assert_eq!(
+            restored.pixels,
+            file.load_tile_list(&restored.tiles).unwrap()
+        );
+        let redone = file.redo().unwrap().unwrap();
+        assert_eq!(redone.pixels, file.load_tile_list(&redone.tiles).unwrap());
+        file.undo().unwrap().unwrap();
         assert!(restored.tiles.contains(&(rain, key(5, 3, 3))));
         assert_eq!(content(&file), states[0]);
 
@@ -9094,5 +9124,49 @@ mod tests {
             let redo = at.elapsed();
             println!("save {save:?}, undo {undo:?}, redo {redo:?}");
         }
+    }
+
+    /// Prints the times of the saves and the undos of two strokes that
+    /// change 583 tiles of a raster with faces of 8,192 pixels and 3,072
+    /// tiles in the file. The second stroke follows an undo of the first, so
+    /// its save removes a redo step.
+    #[test]
+    #[ignore = "manual"]
+    fn manual_save_and_undo_times_of_a_large_stroke() {
+        use std::time::Instant;
+        let ground = |seed: u32| -> Vec<u16> {
+            let noise = noise(seed);
+            (0..TILE_SIZE * TILE_SIZE)
+                .map(|i| (20_000 + 3 * (i % TILE_SIZE) + (noise[i] >> 10) as usize) as u16)
+                .collect()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (project, height, _) = rasters();
+        let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
+        let base: Vec<(TileKey, Vec<u16>)> = (0..3072)
+            .map(|i| (key((i / 1024) as u8, i % 32, i / 32 % 32), ground(i)))
+            .collect();
+        file.save_tiles(&project, &[put(height, &base, vec![])])
+            .unwrap();
+        file.save_base(&project).unwrap();
+        let stroke = |seed: u32| -> Vec<(TileKey, Vec<u16>)> {
+            (0..583)
+                .map(|i| (key(1, i % 32, i / 32), ground(10_000 * seed + i)))
+                .collect()
+        };
+        let ms = |at: Instant| at.elapsed().as_secs_f64() * 1000.0;
+        for round in 1..=3 {
+            let at = Instant::now();
+            file.save_tiles(&project, &[put(height, &stroke(round), vec![])])
+                .unwrap();
+            let save = ms(at);
+            let at = Instant::now();
+            file.undo().unwrap().unwrap();
+            let undo = ms(at);
+            println!("round {round}: save {save:.0} ms, undo {undo:.0} ms");
+        }
+        let at = Instant::now();
+        file.redo().unwrap().unwrap();
+        println!("redo {:.0} ms", ms(at));
     }
 }

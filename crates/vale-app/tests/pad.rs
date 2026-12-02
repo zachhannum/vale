@@ -5271,6 +5271,62 @@ fn the_undo_button_works_after_the_app_stops_and_starts() {
     assert!(control(&h, "Redo").is_none());
 }
 
+/// While an undo runs on the thread of the file, the pen does not paint.
+/// A test frame does not call `save_tick`, so the undo runs until the test
+/// calls it.
+#[test]
+#[ignore = "gpu"]
+fn the_pen_does_not_paint_while_an_undo_runs() {
+    let _gpu = one_gpu_test();
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = file_pad(&dir.path().join("project.gpkg"));
+    h.state_mut().wait_steps = false;
+    let level_at = |h: &Pad, pos: Pos2| {
+        let globe = &h.state().globe;
+        let first = h.state().doc.project.rasters().first();
+        let map = first.and_then(|raster| globe.raster_map(raster.id));
+        map.unwrap_or(&globe.map)
+            .sample(globe.unproject(pos).unwrap())
+    };
+    let c = h.state().globe.rect.center();
+    // The first stroke makes the height layer.
+    let first = c - vec2(0.0, 120.0);
+    drag(
+        &mut h,
+        first - vec2(40.0, 0.0),
+        first + vec2(40.0, 0.0),
+        Some(0.5),
+    );
+    settle_and_save(&mut h);
+    let level = middle_level(&h);
+    drag(&mut h, c - vec2(40.0, 0.0), c + vec2(40.0, 0.0), Some(0.5));
+    settle_and_save(&mut h);
+    assert!(middle_level(&h) > level);
+    let away = c + vec2(0.0, 120.0);
+    let level_away = level_at(&h, away);
+    h.state_mut().undo();
+    assert!(h.state().stepping());
+    drag(
+        &mut h,
+        away - vec2(40.0, 0.0),
+        away + vec2(40.0, 0.0),
+        Some(0.5),
+    );
+    for _ in 0..20 {
+        h.step();
+    }
+    assert!(!h.state().globe.busy());
+    assert_eq!(level_at(&h, away), level_away);
+    while h.state().stepping() {
+        h.state_mut().save_tick(false, std::time::Instant::now());
+        std::thread::sleep(vale_app::session::STEP_POLL);
+    }
+    settle_and_save(&mut h);
+    assert_eq!(middle_level(&h), level);
+    assert_eq!(level_at(&h, away), level_away);
+    assert!(h.state().can_redo());
+}
+
 #[test]
 fn the_view_popover_switches_the_view_and_the_tool_and_the_panels_stay() {
     let mut h = pad(BOARDS[0]);
