@@ -5,8 +5,11 @@ use std::sync::Arc;
 
 use isotherm_fields::{Field, KEEP_YEARS, Output, cells};
 
+use crate::air::Air;
 use crate::atmos::Atmosphere;
 use crate::grid::Grid;
+use crate::solver::Solver;
+use crate::AirKind;
 use crate::{circulation, model, ocean};
 
 /// The bytes of the fields of one finished year with all outputs at face
@@ -72,6 +75,50 @@ pub fn snapshot_bytes(face_size: usize) -> u64 {
         - (KEEP_YEARS as u64 - 1) * year_bytes(face_size)
 }
 
+/// The heap bytes of a model with the preview at face size `n`: the grid
+/// tables, the cell data, the state, the solver, the air, and the means of
+/// all outputs.
+pub fn preview_model_bytes(face_size: usize) -> u64 {
+    let cells = cells(face_size) as u64;
+    let ocean = ((ocean::F64_PER_CELL + circulation::F64_PER_CELL) * 8) as u64;
+    // The land and the water of each cell take a byte each.
+    let own = (model::F64_PER_CELL * 8 + 2) as u64;
+    cells * (Grid::bytes_per_cell() + ocean + own)
+        + Solver::bytes(face_size)
+        + Air::bytes(face_size)
+        + crate::gyre::bytes(face_size)
+        + means_bytes(face_size)
+}
+
+/// The heap bytes of one [`crate::RunState`] of the preview at face size
+/// `n`, beside the model that it copies, as [`snapshot_bytes`] for the
+/// core.
+pub fn preview_snapshot_bytes(face_size: usize) -> u64 {
+    cells(face_size) as u64 * (8 + model::SNOW_BANDS as u64) * 8
+        + cells(crate::gyre::face_size(face_size)) as u64 * 8
+        + Air::state_len(face_size) as u64 * 8
+        + means_bytes(face_size)
+        - (KEEP_YEARS as u64 - 1) * year_bytes(face_size)
+}
+
+/// The heap bytes of the model that a run has at face size `n`: the
+/// preview below [`AirKind::CORE_FROM`], the core from it.
+pub fn run_model_bytes(face_size: usize) -> u64 {
+    match AirKind::for_face_size(face_size) {
+        AirKind::Preview => preview_model_bytes(face_size),
+        AirKind::Core => model_bytes(face_size),
+    }
+}
+
+/// The heap bytes of a copy of the state of the run that has the model of
+/// [`run_model_bytes`].
+pub fn run_snapshot_bytes(face_size: usize) -> u64 {
+    match AirKind::for_face_size(face_size) {
+        AirKind::Preview => preview_snapshot_bytes(face_size),
+        AirKind::Core => snapshot_bytes(face_size),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -85,13 +132,13 @@ mod tests {
         world
     }
 
-    /// The bytes of a run at each face size, as `docs/isotherm/DESIGN.md`
-    /// gives them.
+    /// The bytes of a run at each face size: the preview at 32, and the core
+    /// from 64.
     const TABLE: [(usize, u64, u64); 4] = [
-        (32, 113_739_895, 36_481_359),
-        (64, 209_789_687, 70_248_783),
-        (128, 543_778_807, 204_728_655),
-        (256, 1_879_732_727, 742_648_143),
+        (32, 41_939_079, 11_023_439),
+        (64, 148_514_960, 51_337_551),
+        (128, 482_504_080, 185_817_423),
+        (256, 1_818_458_000, 723_736_911),
     ];
 
     #[test]
@@ -107,6 +154,22 @@ mod tests {
             assert_eq!(model.heap_bytes() + history, model_bytes(n), "{n}");
             let snapshot = model.snapshot().heap_bytes();
             assert_eq!(snapshot + year_bytes(n) + room, snapshot_bytes(n), "{n}");
+        }
+    }
+
+    #[test]
+    fn the_preview_bytes_are_close_to_a_built_model() {
+        let world = ocean();
+        for n in [16, 32] {
+            let mut model = Model::new(&world, n);
+            model.run(31);
+            let history = KEEP_YEARS as u64 * year_bytes(n);
+            let got = (model.heap_bytes() + history) as f64 / preview_model_bytes(n) as f64;
+            assert!((0.9..=1.1).contains(&got), "{n}: {got:.3}");
+            let room = (KEEP_YEARS * size_of::<Arc<Vec<Field>>>()) as u64;
+            let snapshot = (model.snapshot().heap_bytes() + year_bytes(n) + room) as f64;
+            let got = snapshot / preview_snapshot_bytes(n) as f64;
+            assert!((0.9..=1.1).contains(&got), "{n} snapshot: {got:.3}");
         }
     }
 
@@ -152,7 +215,7 @@ mod tests {
     fn the_bytes_of_each_grid_size_match_the_design_table() {
         for (n, model, snapshot) in TABLE {
             assert_eq!(
-                (model_bytes(n), snapshot_bytes(n)),
+                (run_model_bytes(n), run_snapshot_bytes(n)),
                 (model, snapshot),
                 "{n}"
             );
