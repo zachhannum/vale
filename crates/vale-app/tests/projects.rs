@@ -965,7 +965,10 @@ fn a_save_that_failed_shows_a_banner_at_the_top_in_both_workspaces_of_the_ipad_l
     let mode = |m| std::fs::Permissions::from_mode(m);
     std::fs::set_permissions(dir.path(), mode(0o555)).unwrap();
     h.state_mut().save_tick(false, now + SAVE_DELAY);
+    // The save runs on its thread, and the next tick gives its result.
+    h.state().session.as_ref().unwrap().wait_for_save();
     std::fs::set_permissions(dir.path(), mode(0o755)).unwrap();
+    h.state_mut().save_tick(false, now + SAVE_DELAY);
     assert_eq!(h.state().save_mark(now), Some(SaveMark::Failed));
     for workspace in [Workspace::Globe, Workspace::Atlas] {
         h.state_mut().workspace = workspace;

@@ -11214,7 +11214,7 @@ fn manual_save_and_undo_times_of_a_large_stroke() {
         let at = Instant::now();
         h.state_mut().save_waiting().unwrap();
         let save = ms(at);
-        let stats = h.state().session.as_ref().unwrap().last_save;
+        let stats = h.state_mut().session.as_mut().unwrap().last_save();
         let at = Instant::now();
         h.state_mut().undo();
         let undo = ms(at);
