@@ -195,6 +195,7 @@ fn uniform_sea_and_no_rotation_leave_the_air_at_rest() {
     let surface = sea_surface(&setup, &grid, |_, _| 300.0, |_, _| S0 / 4.0);
     let mut atm = Atmosphere::with_core(&grid, &setup, N);
     atm.perturbation = 0.0;
+    atm.rest_insolation = Some(S0 / 4.0);
     atm.rest_columns(&setup, &surface, 20.0);
     let mut worst: f64 = 0.0;
     // A uniform world with no rotation has a state of radiative-convective
@@ -281,4 +282,30 @@ fn a_locked_world_starts_with_air_in_a_sane_range() {
         .iter()
         .fold((f64::MAX, f64::MIN), |(a, b), &t| (a.min(t), b.max(t)));
     assert!(lo > 150.0 && hi < 350.0, "air from {lo} to {hi} K");
+}
+
+#[test]
+fn a_slow_world_with_a_hot_day_side_starts_without_a_storm() {
+    let grid = Grid::new(N);
+    let setup = setup_of(
+        &ocean_world(|p| p.rotation.sidereal_day_s = 100.0 * 86_400.0),
+        &grid,
+    );
+    let day = |lat: f64, lon: f64| (lat.cos() * lon.cos()).max(0.0);
+    let surface = sea_surface(
+        &setup,
+        &grid,
+        |lat, lon| 240.0 + 90.0 * day(lat, lon),
+        |lat, lon| 1361.0 * day(lat, lon),
+    );
+    let mut atm = Atmosphere::with_core(&grid, &setup, N);
+    atm.rest_columns(&setup, &surface, 30.0);
+    // Half a day of the dry core from the start, at a step that the wind
+    // allows.
+    let mut worst: f64 = 0.0;
+    for _ in 0..72 {
+        atm.core.step(600.0);
+        worst = worst.max(atm.core.max_wind());
+    }
+    assert!(worst < 60.0, "wind {worst} m/s");
 }

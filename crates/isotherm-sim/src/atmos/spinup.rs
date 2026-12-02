@@ -1,11 +1,13 @@
 //! The spin-up of the atmosphere (PLAN 7.1): each column goes to a
-//! radiative-convective state at rest over its fixed surface, then the
-//! atmosphere runs with the surface fixed.
+//! radiative-convective state at rest over its fixed surface, the air at rest
+//! starts with the mean of the columns on each level, and then the atmosphere
+//! runs with the surface fixed.
 
 use super::atmosphere::{Atmosphere, Work, range};
 use super::{BANDS, ColumnIn, ColumnState, TILES, step_column};
 use crate::coupling::SurfaceBlocks;
 use crate::dycore::parallel::SyncSlice;
+use crate::dycore::vertical::ln_full;
 use crate::model::saturation;
 use crate::setup::Setup;
 
@@ -49,8 +51,8 @@ impl Atmosphere {
         }
     }
 
-    /// Puts the air at rest in a radiative-convective state of each column
-    /// over its surface, with the surface temperature fixed.
+    /// Puts the air at rest with the mean of the radiative-convective states
+    /// of the columns over their fixed surfaces on each level.
     pub fn rest_columns(&mut self, setup: &Setup, surface: &SurfaceBlocks, days: f64) {
         let (n, l) = (self.cells, self.l);
         let mut new_t = vec![0.0; n * l];
@@ -145,6 +147,26 @@ impl Atmosphere {
                     }
                 }
             });
+        }
+        // The air starts with the mean temperature of the columns on each
+        // level, and with the mean humidity, at most the first guess at that
+        // temperature. The columns differ by up to 200 K between the day side and
+        // the night side of a slow or locked world, and no wind balances that
+        // contrast: from rest, the core turns it into winds of 400 m/s at the
+        // top in hours. With the surface fixed, the physics builds the
+        // contrast again at the pace of the heating, and the winds follow.
+        let area = &self.core.mesh.cell_area;
+        let total: f64 = area.iter().sum();
+        for k in 0..l {
+            let mean = |x: &[f64]| x.iter().zip(area).map(|(x, a)| x * a).sum::<f64>() / total;
+            let t = mean(&new_t[k * n..(k + 1) * n]);
+            let q = mean(&new_q[k * n..(k + 1) * n]);
+            new_t[k * n..(k + 1) * n].fill(t);
+            for i in 0..n {
+                let ps = self.core.s.ps[i];
+                let p = ln_full(&self.core.vert.terms(k, ps)).exp();
+                new_q[k * n + i] = q.min(initial_humidity(t, p, ps));
+            }
         }
         self.core.s.t.copy_from_slice(&new_t);
         self.core.s.q.copy_from_slice(&new_q);
