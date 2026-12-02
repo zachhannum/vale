@@ -13,8 +13,9 @@ use super::islands::{ChainTexels, joined, texels_of};
 use super::line::DEFAULT_SMOOTHING;
 use super::math::{V3, scale};
 use super::polygon::{MIN_AREA, dirs, overlay, signed_area};
+use super::pressure::SIZE_FLOOR;
 use super::snap::PathVertex;
-use super::sweep::{MIN_PRESSURE, inside_rings, sweep};
+use super::sweep::{inside_rings, sweep};
 
 /// The brush radius of the band in the units of `sweep`. The band is as
 /// wide on the ground as the brush.
@@ -32,7 +33,7 @@ pub fn band(points: &[(V3, f64)], radius: f64) -> Rings {
     };
     let samples: Vec<V3> = points.iter().map(|p| p.0).collect();
     let pressure: Vec<f32> = (points.iter())
-        .map(|p| (p.1 as f32).clamp(MIN_PRESSURE, 1.0))
+        .map(|p| (p.1 as f32).clamp(SIZE_FLOOR as f32, 1.0))
         .collect();
     let per_radian = f64::from(BAND_POINTS) / radius.max(1e-9);
     let Some(sweep) = sweep(
