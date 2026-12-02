@@ -1436,3 +1436,78 @@ fn the_lapse_rate_is_positive_where_the_temperature_falls_with_height() {
     assert!(lapse > 2.0, "the column falls by {lapse} K/km");
     assert!((out.lapse_k_per_km - lapse.clamp(2.0, 9.8)).abs() < 1e-9);
 }
+
+/// The OLR of the Earth column at 288 K with the cloud fractions `cloud`.
+fn earth_olr_with(cloud: &[f64]) -> f64 {
+    let phys = Physics::earth();
+    let (p_half, t, q) = earth_lw_column(288.0);
+    let (mut tau, mut tau_w) = (vec![0.0; 17], vec![0.0; 17]);
+    radiation::optical_depth(
+        &phys,
+        radiation::DRY_EARTH,
+        &p_half,
+        &q,
+        &t,
+        &mut tau,
+        &mut tau_w,
+    );
+    let (mut up, mut down, mut work) = (
+        vec![0.0; 17],
+        vec![0.0; 17],
+        vec![0.0; radiation::lw_work_len(16)],
+    );
+    let mut heat = vec![0.0; 16];
+    radiation::longwave(
+        &phys,
+        &p_half,
+        &tau,
+        &tau_w,
+        cloud,
+        &q,
+        &t,
+        288.0_f64.powi(4),
+        &mut up,
+        &mut down,
+        &mut work,
+        &mut heat,
+    )
+    .olr
+}
+
+#[test]
+fn the_clouds_of_adjacent_layers_overlap_at_most_and_groups_apart_at_random() {
+    // One cloud of fraction 0.3 over five adjacent layers of the middle
+    // troposphere acts as one cloud of cover 0.3: its effect is 0.3 times
+    // that of the overcast, and not that of a cover 1 − 0.7⁵ = 0.83.
+    let clear = earth_olr_with(&[0.0; 16]);
+    let mut overcast = [0.0; 16];
+    let mut part = [0.0; 16];
+    for k in 6..11 {
+        overcast[k] = 1.0;
+        part[k] = 0.3;
+    }
+    let full = clear - earth_olr_with(&overcast);
+    let effect = clear - earth_olr_with(&part);
+    assert!(full > 20.0, "overcast effect {full}");
+    assert!(
+        (effect / full - 0.3).abs() < 0.01,
+        "effect {effect} of an overcast {full}"
+    );
+    // Two clouds of 0.5 with a clear layer between overlap at random: the
+    // cover is 0.75, and the effect lies between that of 0.5 and of 1 of the
+    // two together.
+    let mut two = [0.0; 16];
+    two[5] = 0.5;
+    two[9] = 0.5;
+    let mut both = [0.0; 16];
+    both[5] = 1.0;
+    both[9] = 1.0;
+    let e2 = clear - earth_olr_with(&two);
+    let e_both = clear - earth_olr_with(&both);
+    assert!(e2 > 0.5 * e_both && e2 < 0.8 * e_both, "{e2} of {e_both}");
+    assert!(
+        (radiation::overlap(0.2, 0.8, 0.3, 0.6).0 + radiation::overlap(0.2, 0.8, 0.3, 0.6).1 - 1.0)
+            .abs()
+            < 1e-15
+    );
+}

@@ -164,8 +164,15 @@ pub fn lw_work_len(l: usize) -> usize {
 /// `B_1 − B_0 t − (B_1 − B_0)(1 − t)/Δτ` going down and the mirror image
 /// going up, with `B_0` and `B_1` the source at its top and its bottom. A
 /// thin layer thus emits `2 Δτ B` of its own temperature, and a layer cannot
-/// cool far below the skin temperature. A cloudy layer has
-/// `t = (1 − c) e^{−Δτ} + c e^{−Δτ − τ_cl}`, and `Δτ = −ln t`.
+/// cool far below the skin temperature.
+///
+/// The flux runs in two streams, one in the clear part and one in the cloudy
+/// part of each layer, with `Δτ + τ_cl` in the cloudy part. At each
+/// interface the streams split by the overlap of the cloud fractions `a`
+/// above and `b` below: the clouds of adjacent layers overlap as much as
+/// they can, and the flux is even across each part (Geleyn and Hollingsworth
+/// 1979). A clear layer thus mixes the streams, and the clouds of groups
+/// apart overlap at random, as in [`total_cover`](super::clouds::total_cover).
 #[allow(clippy::too_many_arguments)]
 fn solve_band(
     tau: &[f64],
@@ -212,11 +219,10 @@ fn solve_band(
     }
     bint[l] = 0.0;
     let edges = |k: usize| (b(k) - 0.5 * bint[k], b(k) + 0.5 * bint[k]);
-    let layer = |k: usize| {
-        let clear = (-(tau[k + 1] - tau[k])).exp();
-        let trans = (1.0 - cloud[k]) * clear + cloud[k] * clear * (-tau_cl[k]).exp();
-        let dtau = -trans.max(1e-300).ln();
-        // (1 − t) / Δτ, with its limit for a thin layer.
+    // The transmissivity and `(1 − t) / Δτ` of the clear or the cloudy part.
+    let layer = |k: usize, cloudy: bool| {
+        let dtau = tau[k + 1] - tau[k] + if cloudy { tau_cl[k] } else { 0.0 };
+        let trans = (-dtau).exp();
         let phi = if dtau > 1e-9 {
             (1.0 - trans) / dtau
         } else {
@@ -224,18 +230,51 @@ fn solve_band(
         };
         (trans, phi)
     };
+    let frac = |k: usize| cloud[k].clamp(0.0, 1.0);
+    // The streams are area-weighted fluxes: (cloudy, clear).
+    let (mut cld, mut clr) = (0.0, 0.0);
+    let mut a = 0.0;
     down[0] = 0.0;
     for k in 0..l {
-        let (trans, phi) = layer(k);
+        let c = frac(k);
+        (cld, clr) = overlap(cld, clr, a, c);
         let (b0, b1) = edges(k);
-        down[k + 1] = (down[k] * trans + b1 - b0 * trans - (b1 - b0) * phi).max(0.0);
+        let (t0, p0) = layer(k, false);
+        let (t1, p1) = layer(k, true);
+        clr = (clr * t0 + (1.0 - c) * (b1 - b0 * t0 - (b1 - b0) * p0)).max(0.0);
+        cld = (cld * t1 + c * (b1 - b0 * t1 - (b1 - b0) * p1)).max(0.0);
+        down[k + 1] = clr + cld;
+        a = c;
     }
     up[l] = ground;
+    let (mut cld, mut clr) = (0.0, ground);
+    let mut a = 0.0;
     for k in (0..l).rev() {
-        let (trans, phi) = layer(k);
+        let c = frac(k);
+        (cld, clr) = overlap(cld, clr, a, c);
         let (b0, b1) = edges(k);
-        up[k] = (up[k + 1] * trans + b0 - b1 * trans + (b1 - b0) * phi).max(0.0);
+        let (t0, p0) = layer(k, false);
+        let (t1, p1) = layer(k, true);
+        clr = (clr * t0 + (1.0 - c) * (b0 - b1 * t0 + (b1 - b0) * p0)).max(0.0);
+        cld = (cld * t1 + c * (b0 - b1 * t1 + (b1 - b0) * p1)).max(0.0);
+        up[k] = clr + cld;
+        a = c;
     }
+}
+
+/// The split of the streams `(cloudy, clear)` of a layer with the cloud
+/// fraction `a` into the next layer with the fraction `b`, with maximum
+/// overlap and an even flux across each part (Geleyn and Hollingsworth
+/// 1979). The sum of the streams is kept.
+pub fn overlap(cld: f64, clr: f64, a: f64, b: f64) -> (f64, f64) {
+    let m = a.min(b);
+    let cld_cld = if a > 1e-12 { cld * m / a } else { 0.0 };
+    let clr_cld = if a < 1.0 - 1e-12 {
+        clr * (b - m) / (1.0 - a)
+    } else {
+        0.0
+    };
+    (cld_cld + clr_cld, cld - cld_cld + clr - clr_cld)
 }
 
 /// The longwave of two bands: the window band (`tau_w`, the share `f_w(T)`
