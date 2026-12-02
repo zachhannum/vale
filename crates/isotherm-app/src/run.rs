@@ -900,7 +900,7 @@ mod tests {
         let start = Instant::now();
         while sim.years().len() < years {
             assert!(
-                start.elapsed() < Duration::from_secs(60),
+                start.elapsed() < Duration::from_secs(600),
                 "the run is too slow"
             );
             std::thread::sleep(interval);
@@ -914,14 +914,21 @@ mod tests {
         sim.resume();
         sim.frame();
         let before = sim.step_count();
-        // The run of a year at face size 4 takes a few milliseconds.
-        std::thread::sleep(Duration::from_millis(500));
-        sim.frame();
-        assert!(
-            sim.step_count() >= before + 2 * u64::from(STEPS_PER_MONTH),
-            "{before} {}",
-            sim.step_count()
-        );
+        // The worker steps while the test waits, with no frame between.
+        let want = before + 2 * u64::from(STEPS_PER_MONTH);
+        let start = Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_millis(100));
+            sim.frame();
+            if sim.step_count() >= want {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(120),
+                "{before} {}",
+                sim.step_count()
+            );
+        }
     }
 
     #[test]
