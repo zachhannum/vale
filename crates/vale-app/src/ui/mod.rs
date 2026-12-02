@@ -2809,7 +2809,9 @@ impl AppState {
 
     /// True while an undo or a redo runs on the thread of the file.
     pub fn stepping(&self) -> bool {
-        self.session.as_ref().is_some_and(|s| s.stepping().is_some())
+        self.session
+            .as_ref()
+            .is_some_and(|s| s.stepping().is_some())
     }
 
     /// Puts the result of the undo or the redo that ended into the world.
