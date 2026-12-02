@@ -341,7 +341,10 @@ fn the_globe_and_the_month_bar_stay_at_the_middle_when_the_dock_opens_and_closes
 fn the_legend_shows_the_layer_the_month_and_the_ramp_with_its_unit() {
     let h = harness(sample(Some(zonal_means())));
     let texts = painted(&h);
-    assert!(texts.iter().any(|t| t == "Temperature · July · Preview"), "{texts:?}");
+    assert!(
+        texts.iter().any(|t| t == "Temperature · July · Preview"),
+        "{texts:?}"
+    );
     assert!(texts.iter().any(|t| t == "°C"), "{texts:?}");
     assert!(card(&h, STRIPES).is_none());
 }

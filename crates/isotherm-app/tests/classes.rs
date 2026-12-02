@@ -113,7 +113,10 @@ fn the_legend_lists_the_classes_with_their_share_of_the_land() {
     assert!((total - 1.0).abs() < 1e-9, "{total}");
     assert!(shares.windows(2).all(|w| w[0].1 >= w[1].1), "{shares:?}");
     let texts = painted(&h);
-    assert!(texts.iter().any(|t| t == "Climate class · Preview"), "{texts:?}");
+    assert!(
+        texts.iter().any(|t| t == "Climate class · Preview"),
+        "{texts:?}"
+    );
     // The first five classes show with their code, name, and share.
     for (class, share) in &shares[..5] {
         for text in [class.code(), class.name(), &share_text(*share)] {
