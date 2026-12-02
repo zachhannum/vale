@@ -49,7 +49,7 @@ const KEEP_STEPS: f64 = 1.3;
 pub struct Config {
     pub levels: usize,
     pub threads: usize,
-    /// The core grid. `None` is `min(n, 32)` of the model grid.
+    /// The core grid. `None` is [`default_core`] of the model grid.
     pub core_n: Option<usize>,
     pub physics_step: f64,
     pub radiation_step: f64,
@@ -344,7 +344,7 @@ pub struct Atmosphere {
 
 impl Atmosphere {
     /// The atmosphere of a world on the model grid, with the core grid
-    /// `min(n, 32)`.
+    /// [`default_core`].
     pub fn new(model_grid: &Grid, setup: &Setup) -> Atmosphere {
         Atmosphere::with_config(model_grid, setup, Config::default())
     }
