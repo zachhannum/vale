@@ -22,7 +22,7 @@ pub struct ColumnIn<'a> {
     /// The geopotential of the ground, in m²/s².
     pub phi_s: f64,
     /// The amplitude `a1` of the terrain spectrum of the column
-    /// (`boundary::tofd_a1_from_band`).
+    /// (`boundary::tofd_a1_from_difference`).
     pub oro_a1: f64,
     /// The flux of the star at the top in the visible and the infrared
     /// band, averaged over the day, in W/m².

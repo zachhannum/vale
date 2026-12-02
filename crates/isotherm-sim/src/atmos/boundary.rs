@@ -51,38 +51,86 @@ pub fn tofd_a1_from_sd(sd: f64) -> f64 {
     sd * sd / (TOFD_I_H * TOFD_K_FLT.powf(TOFD_N1))
 }
 
-/// The variance of the terrain that the spectrum with `a1 = 1` holds between
-/// the wavenumbers `k_lo` and `k_hi`, in 1/m: the integral of `F(k)` over the
-/// band. The power law `a1 k^n1` holds below `k_0` too, as in the variance
-/// of Beljaars et al., which starts at `k_flt` < `k_0`; only the stress starts
-/// at `k_0`.
-pub fn tofd_band_integral(k_lo: f64, k_hi: f64) -> f64 {
-    let power = |lo: f64, hi: f64, n: f64| {
-        if hi <= lo {
-            0.0
-        } else {
-            (hi.powf(n + 1.0) - lo.powf(n + 1.0)) / (n + 1.0)
-        }
+/// The integral of `x^a (1 − cos x)` from `x0` to `x1`, by composite
+/// Gauss-Legendre panels of at most one radian. For `x0 = 0` the first panel
+/// uses `x = x1 u^4`, which smooths the branch point of `x^a` at 0.
+fn tofd_phase_integral(x0: f64, x1: f64, a: f64) -> f64 {
+    // The nodes and the weights of the 8-point rule on [-1, 1].
+    const NODE: [f64; 4] = [
+        0.183_434_642_495_649_8,
+        0.525_532_409_916_329,
+        0.796_666_477_413_626_7,
+        0.960_289_856_497_536_3,
+    ];
+    const WEIGHT: [f64; 4] = [
+        0.362_683_783_378_362,
+        0.313_706_645_877_887_3,
+        0.222_381_034_453_374_5,
+        0.101_228_536_290_376_26,
+    ];
+    let f = |x: f64| x.powf(a) * (1.0 - x.cos());
+    let rule = |g: &dyn Fn(f64) -> f64, lo: f64, hi: f64| {
+        let (m, h) = (0.5 * (lo + hi), 0.5 * (hi - lo));
+        h * (0..4)
+            .map(|i| WEIGHT[i] * (g(m + h * NODE[i]) + g(m - h * NODE[i])))
+            .sum::<f64>()
     };
-    let lo = k_lo;
-    let first = power(lo, k_hi.min(TOFD_K1), TOFD_N1);
-    let second = TOFD_K1.powf(TOFD_N1 - TOFD_N2) * power(lo.max(TOFD_K1), k_hi, TOFD_N2);
-    first + second
+    let mut total = 0.0;
+    let mut lo = x0;
+    if x0 == 0.0 {
+        let top = x1.min(1.0);
+        let g = |u: f64| 4.0 * top * u.powi(3) * f(top * u.powi(4));
+        total += rule(&g, 0.0, 1.0);
+        lo = top;
+    }
+    if x1 > lo {
+        let panels = ((x1 - lo).ceil() as usize).max(1);
+        let w = (x1 - lo) / panels as f64;
+        for p in 0..panels {
+            total += rule(&f, lo + w * p as f64, lo + w * (p + 1) as f64);
+        }
+    }
+    total
 }
 
-/// The amplitude `a1` of the terrain spectrum from the variance `variance`
-/// (m²) of the terrain that lies between the wavenumbers `k_lo` and `k_hi`
-/// (1/m): the finest terrain pixel and the core cell. Our own construction
-/// from the spectrum of Beljaars et al.: `a1` is the variance over the
-/// integral of the spectrum across the band. The spectrum then carries the
-/// terrain below the resolution of the data, down to `k_flt`.
-pub fn tofd_a1_from_band(variance: f64, k_lo: f64, k_hi: f64) -> f64 {
-    let integral = tofd_band_integral(k_lo, k_hi);
-    if integral > 0.0 {
-        variance.max(0.0) / integral
-    } else {
-        0.0
-    }
+/// The integral from `x0` to infinity of `x^a (1 − cos x)`, for `a < −1`: the
+/// panels up to `2π · 100`, the integral of `x^a` above it, and the
+/// oscillating part there, which is below `|a| (2π · 100)^(a − 1)`.
+fn tofd_phase_tail(x0: f64, a: f64) -> f64 {
+    let top = (std::f64::consts::TAU * 100.0).max(x0);
+    tofd_phase_integral(x0, top, a) - top.powf(a + 1.0) / (a + 1.0)
+}
+
+/// `J = ∫ x^n1 (1 − cos x) dx` from 0 to infinity: the structure function of
+/// the pure power law `k^n1` is `2 J Δ^(−1−n1)`. Its closed form is
+/// `−Γ(n1 + 1) cos(π (n1 + 1) / 2)`.
+pub fn tofd_power_law_integral() -> f64 {
+    tofd_phase_tail(0.0, TOFD_N1)
+}
+
+/// The structure function of the terrain spectrum with `a1 = 1` at the lag
+/// `delta` in m, in m²: `G(Δ) = 2 ∫ F(k) (1 − cos kΔ) dk` over `k` from 0 to
+/// infinity. The substitution `x = kΔ` gives
+/// `2 Δ^(−1−n1) ∫0^(k1 Δ) x^n1 (1 − cos x) dx
+///  + 2 k1^(n1−n2) Δ^(−1−n2) ∫(k1 Δ)^∞ x^n2 (1 − cos x) dx`.
+pub fn tofd_structure(delta: f64) -> f64 {
+    let x1 = TOFD_K1 * delta;
+    let below = tofd_phase_integral(0.0, x1, TOFD_N1);
+    let above = tofd_phase_tail(x1, TOFD_N2);
+    2.0 * (delta.powf(-1.0 - TOFD_N1) * below
+        + TOFD_K1.powf(TOFD_N1 - TOFD_N2) * delta.powf(-1.0 - TOFD_N2) * above)
+}
+
+/// The amplitude `a1` of the terrain spectrum from the mean squared height
+/// difference `diff2` (m²) of terrain points a lag `delta` (m) apart, with
+/// the sea at sea level. Our own construction from the spectrum of Beljaars
+/// et al.: for a one-dimensional spectrum `F`, `D(Δ) = <(h(x + Δ) − h(x))²>
+/// = 2 ∫ F(k) (1 − cos kΔ) dk = a1 G(Δ)`, so `a1 = D / G`. A difference at
+/// one lag does not see the scales much larger than the lag: a regional slope
+/// or a coast adds little to it.
+pub fn tofd_a1_from_difference(diff2: f64, delta: f64) -> f64 {
+    let g = tofd_structure(delta);
+    if g > 0.0 { diff2.max(0.0) / g } else { 0.0 }
 }
 
 /// `a2 = a1 k_1^(n1 − n2)` of the turbulent orographic form drag.
@@ -151,7 +199,7 @@ pub struct BoundaryIn<'a> {
     /// The shortwave that each tile absorbs, in W/m².
     pub sw_absorbed: [f64; TILES],
     /// The amplitude `a1` of the terrain spectrum of the column
-    /// ([`tofd_a1_from_band`]).
+    /// ([`tofd_a1_from_difference`]).
     pub oro_a1: f64,
     pub dt: f64,
 }

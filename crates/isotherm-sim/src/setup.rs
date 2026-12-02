@@ -65,6 +65,12 @@ pub struct Setup {
     /// deviation of the heights in each band, in m.
     pub band_height_m: Vec<[f64; SNOW_BANDS]>,
     pub band_relief_m: Vec<[f64; SNOW_BANDS]>,
+    /// The mean of the squared height differences of adjacent terrain
+    /// texels whose first texel lies in each cell, in m², with the sea at
+    /// sea level, and the distance between the centers of adjacent texels
+    /// on the sphere, in m.
+    pub texel_diff2_m2: Vec<f64>,
+    pub texel_m: f64,
     /// The share of the light of the star in the visible band.
     pub visible: f64,
     /// The share of the mass of the air of sea level above the mean height
@@ -210,6 +216,8 @@ impl Setup {
             height_m: terrain.height_m,
             band_height_m: terrain.band_height_m,
             band_relief_m: terrain.band_relief_m,
+            texel_diff2_m2: terrain.texel_diff2_m2,
+            texel_m: terrain.texel_m,
             params,
         }
     }
@@ -493,8 +501,10 @@ impl Setup {
     pub fn heap_bytes(&self) -> u64 {
         let bands = (self.band_height_m.capacity() + self.band_relief_m.capacity())
             * size_of::<[f64; SNOW_BANDS]>();
-        let cells = (self.height_m.capacity() + self.air_mass.capacity()) * 8
-            + self.slope.capacity() * size_of::<Vector>();
+        let cells =
+            (self.height_m.capacity() + self.air_mass.capacity() + self.texel_diff2_m2.capacity())
+                * 8
+                + self.slope.capacity() * size_of::<Vector>();
         (cells + bands + self.land.capacity()) as u64
     }
 }
@@ -517,6 +527,8 @@ pub(crate) struct CellTerrain {
     pub(crate) height_m: Vec<f64>,
     band_height_m: Vec<[f64; SNOW_BANDS]>,
     band_relief_m: Vec<[f64; SNOW_BANDS]>,
+    pub(crate) texel_diff2_m2: Vec<f64>,
+    pub(crate) texel_m: f64,
 }
 
 /// A cell is land if half of its texels or more are at or above the sea
@@ -532,7 +544,13 @@ pub(crate) fn sample_terrain(world: &World, grid: &Grid) -> CellTerrain {
         height_m: Vec::with_capacity(grid.len()),
         band_height_m: Vec::with_capacity(grid.len()),
         band_relief_m: Vec::with_capacity(grid.len()),
+        texel_diff2_m2: Vec::with_capacity(grid.len()),
+        // The area of the sphere over the texels of the six faces.
+        texel_m: world.planet.radius_m * (2.0 * std::f64::consts::PI / 3.0).sqrt() / big as f64,
     };
+    let sea_m = terrain.sea_level_m;
+    let mut ext = Vec::new();
+    let mut up = Vec::new();
     let span = |c: usize| {
         let lo = c * big / n;
         (lo, ((c + 1) * big / n).max(lo + 1))
@@ -555,6 +573,36 @@ pub(crate) fn sample_terrain(world: &World, grid: &Grid) -> CellTerrain {
                         .filter(|&&l| l >= sea)
                         .map(|&l| terrain.meters(l) - terrain.sea_level_m),
                 );
+                let (ex, ey) = ((x1 + 1).min(big), (y1 + 1).min(big));
+                ext.clear();
+                terrain.heights.read_rect(
+                    face,
+                    TexelRect {
+                        x0,
+                        y0,
+                        x1: ex,
+                        y1: ey,
+                    },
+                    &mut ext,
+                );
+                up.clear();
+                up.extend(ext.iter().map(|&l| terrain.meters(l).max(sea_m)));
+                let w = ex - x0;
+                let (mut sum, mut pairs) = (0.0, 0usize);
+                for j in 0..y1 - y0 {
+                    for i in 0..x1 - x0 {
+                        let h = up[j * w + i];
+                        if x0 + i + 1 < ex {
+                            sum += (up[j * w + i + 1] - h).powi(2);
+                            pairs += 1;
+                        }
+                        if y0 + j + 1 < ey {
+                            sum += (up[(j + 1) * w + i] - h).powi(2);
+                            pairs += 1;
+                        }
+                    }
+                }
+                out.texel_diff2_m2.push(sum / pairs.max(1) as f64);
                 let is_land = 2 * meters.len() >= texels.len();
                 let mut heights = [0.0; SNOW_BANDS];
                 let mut reliefs = [0.0; SNOW_BANDS];

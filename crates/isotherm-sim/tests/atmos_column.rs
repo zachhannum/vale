@@ -1301,42 +1301,154 @@ fn the_boundary_layer_height_is_measured_from_the_lowest_level() {
 }
 
 #[test]
-fn the_terrain_spectrum_gives_the_amplitude_from_a_band_variance() {
+fn the_terrain_spectrum_gives_the_amplitude_from_a_structure_function() {
     // σ_flt² = a1 I_H k_flt^n1 (Beljaars et al. 2004).
     let a1 = boundary::tofd_a1_from_sd(50.0);
     assert!((boundary::tofd_filtered_variance(a1) - 2500.0).abs() < 1e-9);
-    // The variance that the spectrum holds in a band returns its amplitude.
-    for (lo, hi) in [(2.0e-4, 3.0e-3), (6.28e-4, 6.28e-3), (1.0e-3, 2.0e-2)] {
-        let var = a1 * boundary::tofd_band_integral(lo, hi);
-        assert!(var > 0.0);
-        let back = boundary::tofd_a1_from_band(var, lo, hi);
-        assert!((back - a1).abs() < 1e-12 * a1, "{lo} {hi}");
-        let sd = boundary::tofd_filtered_variance(back).sqrt();
-        assert!((sd - 50.0).abs() < 1e-9);
-    }
-    // A wider band holds more of the same terrain, so it gives a smaller amplitude.
-    let var = 400.0;
-    assert!(
-        boundary::tofd_a1_from_band(var, 1e-3, 1e-2) > boundary::tofd_a1_from_band(var, 1e-3, 1e-1)
-    );
     // The two branches meet at k_1.
     let (n1, n2) = (boundary::TOFD_N1, boundary::TOFD_N2);
     let k1 = boundary::TOFD_K1;
     assert!((k1.powf(n1) - k1.powf(n1 - n2) * k1.powf(n2)).abs() < 1e-9 * k1.powf(n1));
-    assert_eq!(boundary::tofd_a1_from_band(1.0, 1.0, 1.0), 0.0);
-    // The band of the model: from a core cell of 16 per face to the terrain
-    // pixel, an eighth of a model cell. The amplitude of one terrain is not
-    // 0 at any grid and changes little with the grid.
-    let dx_core = 6.371e6 * (4.0 * std::f64::consts::PI / (6.0 * 256.0_f64)).sqrt();
-    let a1: Vec<f64> = [4.0, 8.0, 16.0]
+    // J = −Γ(n1 + 1) cos(π (n1 + 1) / 2) with Γ(−0.9) = Γ(0.1) / −0.9 and
+    // Γ(0.1) = 9.513507699.
+    let j = boundary::tofd_power_law_integral();
+    let closed = 9.513_507_699 / 0.9 * (0.45 * std::f64::consts::PI).cos();
+    assert!((j / closed - 1.0).abs() < 1e-6, "{j} {closed}");
+    // At a lag far above 1/k_1 the spectrum is the pure power law, so G
+    // approaches 2 J Δ^(−1−n1); the steeper branch above k_1 adds a
+    // deficit that falls as (k_1 Δ)^(n1 + 1).
+    let mut previous = f64::INFINITY;
+    for delta in [3.0e5, 3.0e6, 3.0e7] {
+        let g = boundary::tofd_structure(delta);
+        let power = 2.0 * j * delta.powf(-1.0 - n1);
+        let error = (g / power - 1.0).abs();
+        eprintln!("G({delta:e}) = {g:.4e}, power law {power:.4e}, error {error:.4}");
+        assert!(error < 0.05 && error < previous, "{delta} {error}");
+        previous = error;
+    }
+    // The quadrature has converged: a lag at the Earth texel gives the same
+    // value from the structure function of a spectrum at twice the lag only
+    // through the scaling of each branch.
+    let delta = 9.0e3;
+    let g = boundary::tofd_structure(delta);
+    assert!(g > 0.0 && g.is_finite());
+    let g_fine = boundary::tofd_structure(delta * (1.0 + 1e-9));
+    assert!((g_fine / g - 1.0).abs() < 1e-6);
+    let a = boundary::tofd_a1_from_difference(2.0 * g, delta);
+    assert!((a - 2.0).abs() < 1e-12);
+    assert_eq!(boundary::tofd_a1_from_difference(-1.0, delta), 0.0);
+    eprintln!("J = {j:.6}, G(9 km) = {g:.4e} m²");
+}
+
+/// The mean of `oro_a1` of an atmosphere with a terrain of the face size
+/// `size` that `height` gives at the texel, in m, over a model grid of 16.
+fn a1_of_terrain(size: usize, height: impl Fn(usize, usize, usize) -> f64) -> f64 {
+    use isotherm_sim::Setup;
+    use isotherm_sim::model::Params;
+    let mut world = isotherm_world::World::flat("t", isotherm_world::Planet::earth(), size);
+    world.terrain.sea_level_m = -1000.0;
+    for face in 0..6 {
+        for y in 0..size {
+            for x in 0..size {
+                let level = world.terrain.level(height(face, x, y));
+                world.terrain.heights.set(face, x, y, level);
+            }
+        }
+    }
+    let grid = isotherm_sim::Grid::new(16);
+    let setup = Setup::new(&world, &grid, Params::earth());
+    let config = isotherm_sim::atmos::Config {
+        core_n: Some(16),
+        ..Default::default()
+    };
+    let atm = isotherm_sim::atmos::Atmosphere::with_config(&grid, &setup, config);
+    let a1 = atm.oro_a1();
+    a1.iter().sum::<f64>() / a1.len() as f64
+}
+
+#[test]
+fn a_plane_slope_gives_a_small_amplitude_and_rough_terrain_a_large_one() {
+    // The texel of the Earth at 2048 per face is 4.5 km.
+    let size = 2048;
+    let texel = 6.371e6 * (2.0 * std::f64::consts::PI / 3.0_f64).sqrt() / size as f64;
+    // A slope of 300 m per 300 km.
+    let slope = a1_of_terrain(size, |_, x, _| 2000.0 + 300.0 / 3.0e5 * texel * x as f64);
+    // Independent heights with an RMS texel difference of 300 m: the
+    // difference of two heights of the standard deviation `sd` has an RMS of
+    // `sd √2`.
+    let sd = 300.0 / 2.0_f64.sqrt();
+    let noise = |f: usize, x: usize, y: usize| {
+        let mut h = ((f * size + y) * size + x) as u64 ^ 0x9E37_79B9_7F4A_7C15;
+        h = (h ^ (h >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        h = (h ^ (h >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        h ^= h >> 31;
+        (h >> 11) as f64 / (1u64 << 53) as f64 - 0.5
+    };
+    let rough = a1_of_terrain(size, |f, x, y| {
+        3000.0 + noise(f, x, y) * sd * 12.0_f64.sqrt()
+    });
+    eprintln!("a1 of the slope {slope:.4}, a1 of the rough terrain {rough:.2}");
+    assert!(slope < 0.2, "{slope}");
+    assert!(rough > 10.0, "{rough}");
+}
+
+#[test]
+fn the_amplitude_of_the_earth_changes_little_with_the_model_grid() {
+    use isotherm_sim::Setup;
+    use isotherm_sim::model::Params;
+    let world = isotherm_import::earth().unwrap();
+    let places = [
+        ("Alps", 46.5_f64, 10.0_f64),
+        ("Great Plains", 40.0, -100.0),
+        ("Tibet", 33.0, 88.0),
+    ];
+    let mut means = Vec::new();
+    for n in [64, 128, 256] {
+        let grid = isotherm_sim::Grid::new(n);
+        let setup = Setup::new(&world, &grid, Params::earth());
+        let config = isotherm_sim::atmos::Config {
+            core_n: Some(16),
+            ..Default::default()
+        };
+        let atm = isotherm_sim::atmos::Atmosphere::with_config(&grid, &setup, config);
+        let core = atm.core_grid();
+        let ratio = atm.ratio();
+        // The land share of each core cell.
+        let mut land = vec![0.0; core.len()];
+        for i in 0..grid.len() {
+            let (f, x, y) = grid.face_xy(i);
+            land[core.index(f, x / ratio, y / ratio)] += f64::from(u8::from(setup.land[i]));
+        }
+        let per = (ratio * ratio) as f64;
+        let a1 = atm.oro_a1();
+        let (mut sum, mut count) = (0.0, 0.0);
+        for c in 0..core.len() {
+            if land[c] / per >= 0.5 {
+                sum += a1[c];
+                count += 1.0;
+            }
+        }
+        let mean = sum / count;
+        let mut text = format!("n = {n}: land mean a1 = {mean:.3}");
+        for (name, lat, lon) in places {
+            let (lat, lon) = (lat.to_radians(), lon.to_radians());
+            let p = [lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()];
+            let c = (0..core.len())
+                .max_by(|&a, &b| {
+                    isotherm_sim::grid::dot(core.center(a), p)
+                        .total_cmp(&isotherm_sim::grid::dot(core.center(b), p))
+                })
+                .unwrap();
+            let sigma = boundary::tofd_filtered_variance(a1[c]).sqrt();
+            text += &format!("; {name} a1 = {:.2} (sigma_flt {sigma:.1} m)", a1[c]);
+        }
+        eprintln!("{text}");
+        means.push(mean);
+    }
+    let (lo, hi) = means
         .iter()
-        .map(|ratio| {
-            let hi = std::f64::consts::PI / (dx_core / ratio / 8.0);
-            boundary::tofd_a1_from_band(1.0e5, std::f64::consts::TAU / dx_core, hi)
-        })
-        .collect();
-    assert!(a1.iter().all(|&a| a > 0.0), "{a1:?}");
-    assert!(a1[0] / a1[2] < 1.5, "{a1:?}");
+        .fold((f64::MAX, 0.0_f64), |(l, h), &m| (l.min(m), h.max(m)));
+    assert!(lo > 0.0 && hi / lo < 1.5, "{means:?}");
 }
 
 #[test]

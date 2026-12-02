@@ -11,7 +11,7 @@
 
 use std::time::Instant;
 
-use super::boundary::{BoundaryOut, tofd_a1_from_band};
+use super::boundary::{BoundaryOut, tofd_a1_from_difference};
 use super::column::{PartTimes, step_column_timed};
 use super::{
     BANDS, CP, Cache, ColumnIn, ColumnOut, ColumnState, KAPPA, Physics, R_D, Scratch, TILES, Tile,
@@ -372,7 +372,7 @@ impl Atmosphere {
         let l = config.levels;
         let a = setup.radius_m;
         let p_ref = setup.atmosphere.surface_pressure_pa;
-        let (mut phis, variance) = terrain_blocks(model_grid, &core_grid, setup, ratio);
+        let (mut phis, diff2) = terrain_blocks(model_grid, &core_grid, setup, ratio);
         smooth_heights(&core_grid, &mut phis, config.smooth_orography);
         let params = CoreParams {
             a,
@@ -390,15 +390,9 @@ impl Atmosphere {
         };
         let vert = Levels::plan(l, p_ref);
         let mut core = Core::new(&core_grid, vert, params, phis.clone());
-        let dx_core = a * (4.0 * std::f64::consts::PI / cells as f64).sqrt();
-        let dx_model = dx_core / ratio as f64;
-        let (k_lo, k_hi) = (
-            std::f64::consts::TAU / dx_core,
-            std::f64::consts::PI / (dx_model / 8.0),
-        );
-        let oro_a1: Vec<f64> = variance
+        let oro_a1: Vec<f64> = diff2
             .iter()
-            .map(|&v| tofd_a1_from_band(v, k_lo, k_hi))
+            .map(|&d| tofd_a1_from_difference(d, setup.texel_m))
             .collect();
         // The surface pressure of a core cell: the hydrostatic pressure of
         // its mean height in an isothermal atmosphere of 288 K.
@@ -1045,37 +1039,24 @@ fn smooth_heights(grid: &Grid, phis: &mut [f64], passes: usize) {
     }
 }
 
-/// The mean geopotential of the ground of each core cell and the variance
-/// of its terrain, in m²/s² and m²: the variance inside each model cell
-/// from its height bands, and the variance of the cell means in the block.
+/// The mean geopotential of the ground of each core cell, in m²/s², and the
+/// mean squared height difference of adjacent terrain texels in the cell, in
+/// m², the mean over its model cells.
 fn terrain_blocks(model: &Grid, core: &Grid, setup: &Setup, ratio: usize) -> (Vec<f64>, Vec<f64>) {
     let cells = core.len();
     let mut count = vec![0.0; cells];
-    let (mut sum, mut sum2, mut inner) = (vec![0.0; cells], vec![0.0; cells], vec![0.0; cells]);
+    let (mut sum, mut diff) = (vec![0.0; cells], vec![0.0; cells]);
     for i in 0..model.len() {
         let (f, x, y) = model.face_xy(i);
         let c = core.index(f, x / ratio, y / ratio);
-        let h = setup.height_m[i];
-        let bands = &setup.band_height_m[i];
-        let relief = &setup.band_relief_m[i];
-        let within: f64 = (0..bands.len())
-            .map(|b| relief[b] * relief[b] + (bands[b] - h).powi(2))
-            .sum::<f64>()
-            / bands.len() as f64;
         count[c] += 1.0;
-        sum[c] += h;
-        sum2[c] += h * h;
-        inner[c] += if setup.land[i] { within } else { 0.0 };
+        sum[c] += setup.height_m[i];
+        diff[c] += setup.texel_diff2_m2[i];
     }
     let g = setup.gravity;
-    let mut phis = vec![0.0; cells];
-    let mut var = vec![0.0; cells];
-    for c in 0..cells {
-        let mean = sum[c] / count[c];
-        phis[c] = g * mean;
-        var[c] = inner[c] / count[c] + (sum2[c] / count[c] - mean * mean).max(0.0);
-    }
-    (phis, var)
+    let phis = (0..cells).map(|c| g * sum[c] / count[c]).collect();
+    let diff2 = (0..cells).map(|c| diff[c] / count[c]).collect();
+    (phis, diff2)
 }
 
 /// The physics of one column for one block. It fills the buffers of the
