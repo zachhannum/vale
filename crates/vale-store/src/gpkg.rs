@@ -730,6 +730,35 @@ impl ProjectFile {
         })?))
     }
 
+    /// Reads tiles of rasters, as `load_tile` reads one, and decodes them
+    /// on several threads.
+    pub fn load_tile_list(
+        &self,
+        keys: &[(RasterId, TileKey)],
+    ) -> Result<Vec<Option<Vec<u16>>>, StoreError> {
+        use rusqlite::OptionalExtension;
+        let mut read = self.conn.prepare(
+            "SELECT data FROM vale_raster_tile WHERE raster_id = ?1 AND level = ?2
+               AND face = ?3 AND tile_column = ?4 AND tile_row = ?5",
+        )?;
+        let blobs = keys.iter().map(|(raster, key)| {
+            let at = params![raster.0, key.level, key.face, key.column, key.row];
+            read.query_row(at, |r| r.get::<_, Vec<u8>>(0)).optional()
+        });
+        let blobs: Vec<Option<Vec<u8>>> = blobs.collect::<Result<_, _>>()?;
+        let pixels = tile::parallel_map(&blobs, |blob| blob.as_deref().map(tile::decode));
+        let tiles = pixels
+            .into_iter()
+            .zip(keys)
+            .map(|(pixels, (_, key))| match pixels {
+                None => Ok(None),
+                Some(pixels) => pixels
+                    .map(Some)
+                    .ok_or_else(|| corrupt(format!("the pixels of raster tile {key:?}"))),
+            });
+        tiles.collect()
+    }
+
     /// Reads each tile of a raster, in key order. `tile` gets `TILE_SIZE` by
     /// `TILE_SIZE` pixels, row by row.
     pub fn load_tiles(
@@ -3114,7 +3143,9 @@ fn write_tiles(
                     step, raster, key.level, key.face, key.column, key.row, image
                 ])?;
             }
-            put.execute(params![raster, key.level, key.face, key.column, key.row, blob])?;
+            put.execute(params![
+                raster, key.level, key.face, key.column, key.row, blob
+            ])?;
             stats.tiles_written += 1;
         }
     }
@@ -7956,6 +7987,9 @@ mod tests {
             file.load_tile(height, key(2, 3, 4)).unwrap(),
             Some(pixels(2))
         );
+        let list = file.load_tile_list(&restored.tiles).unwrap();
+        let one = |(raster, key): &(RasterId, TileKey)| file.load_tile(*raster, *key).unwrap();
+        assert_eq!(list, restored.tiles.iter().map(one).collect::<Vec<_>>());
         assert_eq!(file.undo().unwrap().unwrap().tiles, []);
         let restored = file.undo().unwrap().unwrap();
         assert_eq!(restored.tiles.len(), 3);
@@ -9036,14 +9070,21 @@ mod tests {
             .map(|i| (key((i / 1024) as u8, i % 32, i / 32 % 32), ground(i)))
             .collect();
         file.save_base(&project).unwrap();
-        file.save_tiles(&project, &[put(height, &base, vec![])]).unwrap();
+        file.save_tiles(&project, &[put(height, &base, vec![])])
+            .unwrap();
         file.save_base(&project).unwrap();
         for round in 0..3 {
             let stroke: Vec<(TileKey, Vec<u16>)> = (0..126)
-                .map(|i| (key(0, i % 32, i / 32 * 3 + round), ground(5000 + i + 200 * round)))
+                .map(|i| {
+                    (
+                        key(0, i % 32, i / 32 * 3 + round),
+                        ground(5000 + i + 200 * round),
+                    )
+                })
                 .collect();
             let at = Instant::now();
-            file.save_tiles(&project, &[put(height, &stroke, vec![])]).unwrap();
+            file.save_tiles(&project, &[put(height, &stroke, vec![])])
+                .unwrap();
             let save = at.elapsed();
             let at = Instant::now();
             file.undo().unwrap().unwrap();
