@@ -1,7 +1,7 @@
 //! The spin-up of the atmosphere (PLAN 7.1): each column goes to a
 //! radiative-convective state at rest over its fixed surface, the air at rest
-//! starts with the mean of the columns on each level, and then the atmosphere
-//! runs with the surface fixed.
+//! starts with the columns, their contrast scaled down on a slow rotator, and
+//! then the atmosphere runs with the surface fixed.
 
 use super::atmosphere::{Atmosphere, Work, range};
 use super::{BANDS, ColumnIn, ColumnState, TILES, step_column};
@@ -30,6 +30,9 @@ pub fn initial_humidity(t: f64, p: f64, p_s: f64) -> f64 {
 /// The water vapor of the stratosphere, in kg/kg.
 pub const STRATOSPHERE_Q: f64 = 3.0e-6;
 
+/// The rotation rate of the Earth, in rad/s.
+const EARTH_OMEGA: f64 = 7.292e-5;
+
 impl Atmosphere {
     /// Rest with a radiative-convective column in each cell, then 60 days
     /// with the surface fixed.
@@ -51,8 +54,9 @@ impl Atmosphere {
         }
     }
 
-    /// Puts the air at rest with the mean of the radiative-convective states
-    /// of the columns over their fixed surfaces on each level.
+    /// Puts the air at rest in the radiative-convective states of the columns
+    /// over their fixed surfaces, with the contrast of each level scaled
+    /// down on a world that turns slower than the Earth.
     pub fn rest_columns(&mut self, setup: &Setup, surface: &SurfaceBlocks, days: f64) {
         let (n, l) = (self.cells, self.l);
         let mut new_t = vec![0.0; n * l];
@@ -148,24 +152,27 @@ impl Atmosphere {
                 }
             });
         }
-        // The air starts with the mean temperature of the columns on each
-        // level, and with the mean humidity, at most the first guess at that
-        // temperature. The columns differ by up to 200 K between the day side and
-        // the night side of a slow or locked world, and no wind balances that
-        // contrast: from rest, the core turns it into winds of 400 m/s at the
-        // top in hours. With the surface fixed, the physics builds the
-        // contrast again at the pace of the heating, and the winds follow.
+        // On each level, the air starts with the mean of the columns plus
+        // their contrast times `Ω / Ω_Earth`, at most 1. A balanced wind grows
+        // with the contrast over `f`, so each world starts with about the
+        // winds of the Earth. The columns of a slow or locked world differ by
+        // up to 200 K between the day side and the night side, and from rest
+        // the core turns that contrast into winds of 400 m/s at the top in
+        // hours. With the surface fixed, the physics builds the contrast again
+        // at the pace of the heating. Our own construction.
+        let share = (setup.omega.abs() / EARTH_OMEGA).min(1.0);
         let area = &self.core.mesh.cell_area;
         let total: f64 = area.iter().sum();
-        for k in 0..l {
+        for k in (0..l).filter(|_| share < 1.0) {
             let mean = |x: &[f64]| x.iter().zip(area).map(|(x, a)| x * a).sum::<f64>() / total;
             let t = mean(&new_t[k * n..(k + 1) * n]);
             let q = mean(&new_q[k * n..(k + 1) * n]);
-            new_t[k * n..(k + 1) * n].fill(t);
             for i in 0..n {
+                let j = k * n + i;
+                new_t[j] = t + share * (new_t[j] - t);
                 let ps = self.core.s.ps[i];
                 let p = ln_full(&self.core.vert.terms(k, ps)).exp();
-                new_q[k * n + i] = q.min(initial_humidity(t, p, ps));
+                new_q[j] = (q + share * (new_q[j] - q)).min(initial_humidity(new_t[j], p, ps));
             }
         }
         self.core.s.t.copy_from_slice(&new_t);
