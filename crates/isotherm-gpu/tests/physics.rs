@@ -552,6 +552,12 @@ fn cache_scalars(g: &GpuPhysics) -> Vec<f32> {
     g.read_cache()
 }
 
+/// The GPU is in f32 and the CPU in f64, with the same order of operations. The
+/// largest differences are 5e-5 of the RMS of the heating (the flux
+/// differences of layers of thin optical depth lose digits), 3e-6 of the RMS
+/// for the fluxes, and 1e-5 for the clouds. An entry exceeds at 2e-4 of the
+/// RMS for the longwave heating, 1e-4 for the shortwave heating and the
+/// reflectance, and 1e-5 for the fluxes.
 fn check_radiation(phys: &Physics, cols: &[Col], mu0: f64) {
     eprintln!("mu0 {mu0}");
     let vert = levels();
@@ -603,7 +609,7 @@ fn check_radiation(phys: &Physics, cols: &[Col], mu0: f64) {
             "lw heating",
             Box::new(|c| c.lw_heating.clone()),
             Box::new(|j| j),
-            1e-3,
+            2e-4,
             0.0,
         ),
         (
@@ -617,35 +623,35 @@ fn check_radiation(phys: &Physics, cols: &[Col], mu0: f64) {
             "olr",
             Box::new(|c| vec![c.olr]),
             Box::new(move |_| s0 + 2),
-            1e-4,
+            1e-5,
             0.0,
         ),
         (
             "lw down",
             Box::new(|c| vec![c.lw_down]),
             Box::new(move |_| s0 + 3),
-            1e-4,
+            1e-5,
             0.0,
         ),
         (
             "lw up",
             Box::new(|c| vec![c.lw_up]),
             Box::new(move |_| s0 + 4),
-            1e-4,
+            1e-5,
             0.0,
         ),
         (
             "sw air",
             Box::new(|c| vec![c.sw_air]),
             Box::new(move |_| s0 + 5),
-            1e-4,
+            1e-5,
             0.0,
         ),
         (
             "sw down",
             Box::new(|c| c.sw_down.to_vec()),
             Box::new(move |j| s0 + 6 + j),
-            1e-4,
+            1e-5,
             0.0,
         ),
         (

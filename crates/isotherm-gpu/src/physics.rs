@@ -324,7 +324,7 @@ impl GpuPhysics {
     pub fn set_mu0(&self, mu0: f64) {
         self.gpu
             .queue
-            .write_buffer(&self.params, 204, bytes(&[f(mu0)]));
+            .write_buffer(&self.params, 188, bytes(&[f(mu0)]));
     }
 
     /// The surface pressure of each column, and the temperature, the
