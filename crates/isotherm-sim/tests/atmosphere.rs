@@ -183,7 +183,7 @@ fn the_state_length_is_what_state_returns() {
     assert_eq!(atm.state().len(), Atmosphere::state_len(N));
     assert_eq!(atm.ratio(), 1);
     assert_eq!(atm.core_grid().n(), N);
-    assert!(Atmosphere::bytes(32) > Atmosphere::bytes(16));
+    assert!(Atmosphere::bytes(16) > Atmosphere::bytes(8));
     assert!(atm.heap_bytes() > 0);
 }
 
