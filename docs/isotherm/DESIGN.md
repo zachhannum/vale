@@ -369,7 +369,7 @@ The run capsule is the only run control. A tap on its text opens the Run panel. 
 These rules apply to the run:
 
 - The legend names a result that the preview made with "Preview", for example "Temperature · July · Preview". The face size of the result decides it, so a saved result at 32 shows it after a restart. The label is the same in both layouts.
-- A run stops when the yearly global mean temperature changes by less than 0.05 K for 3 years.
+- A run stops when the trend of the yearly global mean temperature over the last 8 years is below 0.02 K per year. The trend is the slope of the least-squares line. The yearly mean of the free core varies by about 0.1 K from year to year, so the change of one year does not decide.
 - The year in the capsule and the legend is the number of finished model years, so a new run shows year 0.
 - A world keeps one run. A change to a setting makes its result out of date. The globe then dims, and the ramp of the legend has stripes. The result stays until the next run replaces it. When an undo or a redo brings back the settings of the run, the result is current again.
 - A run starts from a fixed initial state, so the result does not depend on the order of the edits.
