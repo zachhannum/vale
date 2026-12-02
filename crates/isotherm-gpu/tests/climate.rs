@@ -91,3 +91,90 @@ fn the_climate_of_year_two_at_64_matches_the_cpu() {
     }
     assert!((on_gpu.cycle / cpu.cycle - 1.0).abs() < CYCLE_SHARE);
 }
+
+/// The global and tropical means of each output of year 2, CPU against GPU,
+/// to find which part of the climate differs.
+fn means_of(model: &mut dyn Stepper) -> Vec<(Output, f64, f64)> {
+    model.run(2 * u64::from(STEPS_PER_YEAR));
+    let grid = Grid::new(model.face_size());
+    let mut out = Vec::new();
+    for o in Output::ALL {
+        let f = model.means().field(o);
+        let (mut g, mut gw, mut t, mut tw) = (0.0, 0.0, 0.0, 0.0);
+        for i in 0..grid.len() {
+            let a = grid.area(i);
+            let v: f64 = (0..12).map(|m| f64::from(f.months[m][i])).sum::<f64>() / 12.0;
+            g += a * v;
+            gw += a;
+            if grid.lat_lon(i).0.abs() < PI / 6.0 {
+                t += a * v;
+                tw += a;
+            }
+        }
+        out.push((o, g / gw, t / tw));
+    }
+    out
+}
+
+#[test]
+#[ignore = "manual"]
+fn manual_climate_outputs() {
+    let gpu = Gpu::new(true).expect("the GPU tests need a wgpu adapter");
+    let world = isotherm_import::earth().unwrap();
+    let cpu = means_of(&mut Model::with_core(&world, FACE, Params::earth(), CORE));
+    let on_gpu = means_of(&mut GpuModel::with_core(&gpu, &world, FACE, Some(CORE)).unwrap());
+    for (c, g) in cpu.iter().zip(&on_gpu) {
+        eprintln!(
+            "{:?}: global cpu {:.3} gpu {:.3}; tropics cpu {:.3} gpu {:.3}",
+            c.0, c.1, g.1, c.2, g.2
+        );
+    }
+}
+
+/// One coupled step from the same saved state on the CPU and on the GPU:
+/// the difference of the saved state of the core, by block.
+#[test]
+#[ignore = "manual"]
+fn manual_coupled_step_from_one_state() {
+    let gpu = Gpu::new(true).expect("the GPU tests need a wgpu adapter");
+    let world = isotherm_import::earth().unwrap();
+    let mut start = Model::with_core(&world, FACE, Params::earth(), CORE);
+    start.run(60);
+    let saved = start.snapshot();
+    let cells = 6 * CORE * CORE;
+    let l = start.as_core().unwrap().atmosphere().levels();
+    let blocks = [
+        ("ps", 0, cells),
+        ("u", cells, 2 * cells * l),
+        ("t", cells + 2 * cells * l, cells * l),
+        ("q", cells + 2 * cells * l + cells * l, cells * l),
+    ];
+    for steps in [1u64, 10] {
+        let mut c = Model::restore_with_core(&world, saved.clone(), Some(CORE)).unwrap();
+        let mut g = GpuModel::restore_with_core(&gpu, &world, saved.clone(), Some(CORE)).unwrap();
+        c.run(steps);
+        g.run(steps);
+        let a = c.snapshot().air;
+        let st = g.as_core().unwrap().core().read_state();
+        let b: Vec<f64> = [st.ps, st.u, st.t, st.q].concat();
+        for (name, off, len) in blocks {
+            let (mut d2, mut r2, mut dm) = (0.0f64, 0.0f64, 0.0f64);
+            let (mut sa, mut sb) = (0.0f64, 0.0f64);
+            for i in off..off + len {
+                let d = a[i] - b[i];
+                d2 += d * d;
+                r2 += a[i] * a[i];
+                dm = dm.max(d.abs());
+                sa += a[i];
+                sb += b[i];
+            }
+            eprintln!(
+                "{steps} steps {name}: rms diff/rms {:.2e}, max {:.2e}, mean cpu {:.6e} gpu {:.6e}",
+                (d2 / r2).sqrt(),
+                dm,
+                sa / len as f64,
+                sb / len as f64
+            );
+        }
+    }
+}
