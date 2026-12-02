@@ -164,6 +164,7 @@ fn gray_radiative_equilibrium_matches_the_two_stream_solution() {
                 &tau,
                 &tau_w,
                 &cloud,
+                &q,
                 t,
                 ts.powi(4),
                 &mut up,
@@ -226,6 +227,7 @@ fn clear_olr(rh: f64, t_surface: f64) -> f64 {
         &tau,
         &tau_w,
         &[0.0; 16],
+        &q,
         &t,
         t_surface.powi(4),
         &mut up,
@@ -329,6 +331,7 @@ fn earth_lw(t_surface: f64) -> (f64, f64) {
         &tau,
         &tau_w,
         &[0.0; 16],
+        &q,
         &t,
         t_surface.powi(4),
         &mut up,
@@ -392,6 +395,7 @@ fn the_two_bands_of_the_emission_sum_to_the_black_body() {
         &tau,
         &tau_w,
         &[0.0; 16],
+        &[0.0; 16],
         &[250.0; 16],
         300.0_f64.powi(4),
         &mut up,
@@ -454,6 +458,7 @@ fn a_thin_layer_at_the_top_of_the_clear_column_relaxes_to_the_skin_temperature()
             &tau,
             &tau_w,
             &[0.0; 16],
+            &q,
             &t,
             288.0_f64.powi(4),
             &mut up,
@@ -514,6 +519,7 @@ fn a_cold_thin_layer_between_warm_ones_warms() {
             &tau,
             &tau_w,
             &cloud,
+            &q,
             t,
             250.0_f64.powi(4),
             &mut up,
@@ -550,73 +556,72 @@ fn a_cold_thin_layer_between_warm_ones_warms() {
     }
 }
 
-#[test]
-fn clouds_make_a_layer_opaque() {
-    let phys = Physics::earth();
-    let clear = radiation::layer_transmissivity(&phys, 0.3, 0.0);
-    let full = radiation::layer_transmissivity(&phys, 0.3, 1.0);
-    let half = radiation::layer_transmissivity(&phys, 0.3, 0.5);
-    assert!((clear - (-0.3_f64).exp()).abs() < 1e-15);
-    assert!((full - (-0.3 - phys.tau_cloud).exp()).abs() < 1e-15);
-    assert!((half - 0.5 * (clear + full)).abs() < 1e-15);
+/// The emissivity of a layer of cloud: `1 − exp(−τ)` of its optical depth.
+fn cloud_emissivity(phys: &Physics, p_half: &[f64], q: &[f64], t: &[f64], k: usize) -> f64 {
+    let mut cloud = vec![0.0; t.len()];
+    cloud[k] = 1.0;
+    let mut tau = vec![0.0; t.len()];
+    radiation::cloud_depths(phys, p_half, q, t, &cloud, &mut tau);
+    1.0 - (-tau[k]).exp()
 }
 
-/// A deep cloud has the optical depth of one cloud of tier 1, so the top of
-/// a saturated troposphere does not take the cooling of nine clouds.
-#[test]
-fn each_cloud_has_the_optical_depth_of_tier_1_whatever_its_depth() {
-    let mut phys = Physics::earth();
-    phys.tau_cloud = 0.59;
-    let (p_half, _, _, _) = earth_column(0.8, 295.0);
-    let mut cloud = [0.0; 16];
-    for k in 5..14 {
-        cloud[k] = 1.0;
+/// A column with layer edges at 0, 1, ..., 8, 9.25, 10.75, and 12 km, from
+/// the top down, a lapse rate of 6.5 K/km (at least 216 K), and `w` kg/m² of
+/// water vapor in the lowest two layers. The layer of 1 km at the ground is
+/// the last; the layer of 1.5 km centered at 10 km is `HIGH`.
+const EDGES: [f64; 12] = [
+    0.0, 1e3, 2e3, 3e3, 4e3, 5e3, 6e3, 7e3, 8e3, 9.25e3, 10.75e3, 12e3,
+];
+const HIGH: usize = 1;
+fn thick_column(w: f64) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+    let temp = |z: f64| (288.0 - 6.5e-3 * z).max(216.0);
+    let n = EDGES.len() - 1;
+    // Pressure at each edge by the hydrostatic integral, from the ground.
+    let mut p_edge = vec![101_325.0; EDGES.len()];
+    for i in 1..EDGES.len() {
+        let zm = 0.5 * (EDGES[i] + EDGES[i - 1]);
+        p_edge[i] = p_edge[i - 1] * (-9.81 * (EDGES[i] - EDGES[i - 1]) / (287.04 * temp(zm))).exp();
     }
-    cloud[15] = 0.4;
-    let mut tau = [0.0; 16];
-    radiation::cloud_depths(&phys, &p_half, &cloud, &mut tau);
-    let deep: f64 = tau[5..14].iter().sum();
-    assert!((deep - phys.tau_cloud).abs() < 1e-12, "{deep}");
-    assert!(tau[5] < 0.2 * phys.tau_cloud);
-    assert!((tau[15] - phys.tau_cloud).abs() < 1e-12);
-    assert_eq!((tau[4], tau[14]), (0.0, 0.0));
-    // The top of a deck from 400 to 900 hPa cools about as much as clear
-    // air; one cloud layer there, with all of `tau_cloud`, cools more.
-    let (_, _, t, q) = earth_column(0.8, 295.0);
-    let mut depth = vec![0.0; 17];
-    let mut depth_w = vec![0.0; 17];
-    radiation::optical_depth(&phys, 0.276, &p_half, &q, &t, &mut depth, &mut depth_w);
-    let heating = |cloud: &[f64]| {
-        let (mut up, mut down, mut b, mut h) = (
-            vec![0.0; 17],
-            vec![0.0; 17],
-            vec![0.0; radiation::lw_work_len(16)],
-            vec![0.0; 16],
-        );
-        radiation::longwave(
-            &phys,
-            &p_half,
-            &depth,
-            &depth_w,
-            cloud,
-            &t,
-            295.0_f64.powi(4),
-            &mut up,
-            &mut down,
-            &mut b,
-            &mut h,
-        );
-        h[8] * 86_400.0
-    };
-    let mut deck = [0.0; 16];
-    deck[8..15].fill(1.0);
-    let mut one = [0.0; 16];
-    one[8] = 1.0;
-    let (clear, deck, one) = (heating(&[0.0; 16]), heating(&deck), heating(&one));
-    assert!(
-        (deck - clear).abs() < 1.0 && one < deck - 0.5,
-        "K/day: clear {clear:.2}, deck {deck:.2}, one layer {one:.2}"
-    );
+    // Layers from the top (index 0) to the ground (index n − 1).
+    let p_half: Vec<f64> = (0..=n).map(|k| p_edge[n - k]).collect();
+    let t: Vec<f64> = (0..n)
+        .map(|k| temp(0.5 * (EDGES[n - k] + EDGES[n - k - 1])))
+        .collect();
+    let mut q = vec![0.0; n];
+    q[n - 1] = 1.0;
+    q[n - 2] = 1.0;
+    let raw: f64 = (n - 2..n).map(|k| p_half[k + 1] - p_half[k]).sum::<f64>() / 9.81;
+    q.iter_mut().for_each(|x| *x *= w / raw);
+    (p_half, t, q)
+}
+
+/// A thick cloud near the ground is black; a cloud at 10 km is thin; the
+/// cloud of a dry world is thinner than that of the Earth at the same height.
+#[test]
+fn the_cloud_water_follows_ccm3() {
+    let phys = Physics::earth();
+    let (p_half, t, q) = thick_column(25.0);
+    let low = t.len() - 1;
+    let e_low = cloud_emissivity(&phys, &p_half, &q, &t, low);
+    let e_high = cloud_emissivity(&phys, &p_half, &q, &t, HIGH);
+    assert!(e_low > 0.95, "low {e_low}");
+    assert!((0.3..0.6).contains(&e_high), "high {e_high}");
+    let (_, _, q_dry) = thick_column(2.0);
+    let e_dry = cloud_emissivity(&phys, &p_half, &q_dry, &t, low);
+    let e_dry_high = cloud_emissivity(&phys, &p_half, &q_dry, &t, HIGH);
+    assert!(e_dry < e_low, "{e_dry} {e_low}");
+    assert!(e_dry_high < e_high, "{e_dry_high} {e_high}");
+    eprintln!("eps: low {e_low:.4} high {e_high:.4} dry low {e_dry:.4} dry high {e_dry_high:.4}");
+}
+
+/// The ice share and the ice radius of CCM3.
+#[test]
+fn the_ice_share_and_radius_follow_ccm3() {
+    assert_eq!(radiation::ice_share(273.15), 0.0);
+    assert!((radiation::ice_share(263.15 - 10.0) - 0.5).abs() < 1e-12);
+    assert_eq!(radiation::ice_share(230.0), 1.0);
+    assert_eq!(radiation::ice_radius(0.9), 10.0);
+    assert!((radiation::ice_radius(0.0) - 30.0).abs() < 1e-12);
 }
 
 #[test]

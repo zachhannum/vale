@@ -310,6 +310,7 @@ fn cpu_parts(phys: &Physics, vert: &Levels, c: &Col) -> Parts {
         &sc.tau,
         &sc.tau_w,
         &cache.cloud,
+        &s.q,
         &s.t,
         t4,
         &mut sc.up,

@@ -210,6 +210,7 @@ pub fn step_column_timed(
             &scratch.tau,
             &scratch.tau_w,
             &cache.cloud,
+            st.q,
             st.t,
             t4,
             &mut scratch.up,

@@ -682,7 +682,16 @@ window:      dτ_w = D κ q (p_v / p_v,ref) exp(0.02 (260 − T)) dp / g
 other band:  dτ = (a μ + b q) dp / p_s
 ```
 
-The window has only the water vapor continuum of Williams (2025), Eq. 6 and Eqs. 7 to 9: `κ = 0.004` m²/kg at 260 K, the scaling with the vapor pressure `p_v` after Mlawer et al. (1997), and `D = 1.5`. `p_v,ref` is the saturation vapor pressure at 260 K, 223.85 Pa; the paper does not state it, and this is our reading. The lines add less than 0.2 W/m² in the window, so the band has none. The other band is the gray scheme of Byrne and O'Gorman (2013) with their `a = 0.8678` and `b = 1997.9`. `μ` scales `a` with the dry optical depth of the world (our own construction). The join of the two schemes in two bands is our own construction. The clouds have the same optical depth in both bands. The ground emits in the two bands with the window share of the temperature of its mean `T⁴`.
+The window has only the water vapor continuum of Williams (2025), Eq. 6 and Eqs. 7 to 9: `κ = 0.004` m²/kg at 260 K, the scaling with the vapor pressure `p_v` after Mlawer et al. (1997), and `D = 1.5`. `p_v,ref` is the saturation vapor pressure at 260 K, 223.85 Pa; the paper does not state it, and this is our reading. The lines add less than 0.2 W/m² in the window, so the band has none. The other band is the gray scheme of Byrne and O'Gorman (2013) with their `a = 0.8678` and `b = 1997.9`. `μ` scales `a` with the dry optical depth of the world (our own construction). The join of the two schemes in two bands is our own construction. The clouds have the same optical depth in both bands. The optical depth of a cloudy layer comes from the cloud water of CCM3 (Kiehl et al. 1998, Eqs. 3, 4, 6, 7, 13 to 15):
+
+```
+ρ = ρ_0 exp(−z / h),  h = 700 m · ln(1 + W)
+CWP = ρ Δz
+τ_cl = D κ CWP,  ε = 1 − exp(−τ_cl)
+κ = κ_l (1 − f_ice) + κ_i f_ice,  κ_i = 0.005 + 1 / r_ei
+```
+
+`ρ_0 = 0.21 g/m³`, `W` is the column water vapor in kg/m², `z` is the height of the middle of the layer above the ground, and `D = 1.66`. `κ_l = 0.090361 m²/g`, so `D κ_l = 0.15`. `f_ice` is 0 above −10 °C, 1 below −30 °C, and linear between. `r_ei` in µm is 10 above the pressure share 0.4 and rises linearly to 30 at the top. A cloud of 1 km at the ground of the Earth is black, and a cloud of 1.5 km at 10 km has `ε` of 0.3 to 0.6. The ground emits in the two bands with the window share of the temperature of its mean `T⁴`.
 
 For the Earth column of the tests (288 K, 6.5 K/km up to 11 km, relative humidity 0.95 below `σ = 0.5` and falling to 0 at the top, 280 ppm CO2), the clear-sky OLR is 269 W/m² and the downward flux at the ground is 308 W/m². The feedback at fixed relative humidity is 2.1 W/m²/K at 280 K to 288 K and 0.8 W/m²/K at 300 K to 310 K, as the window closes. A gray band alone cannot give the OLR and the downward flux at the ground together.
 
@@ -1036,6 +1045,8 @@ Jolly, W. M., Nemani, R., & Running, S. W. (2005). A generalized, bioclimatic in
 Joshi, M. M., & Haberle, R. M. (2012). Suppression of the water ice and snow albedo feedback on planets orbiting red dwarf stars and the subsequent widening of the habitable zone. Astrobiology, 12(1), 3–8. https://doi.org/10.1089/ast.2011.0668
 
 Karger, D. N., Conrad, O., Böhner, J., Kawohl, T., Kreft, H., Soria-Auza, R. W., Zimmermann, N. E., Linder, H. P., & Kessler, M. (2017). Climatologies at high resolution for the earth's land surface areas. Scientific Data, 4, 170122. https://doi.org/10.1038/sdata.2017.122
+
+Kiehl, J. T., Hack, J. J., Bonan, G. B., Boville, B. A., Briegleb, B. P., Williamson, D. L., & Rasch, P. J. (1998). The National Center for Atmospheric Research Community Climate Model: CCM3. Journal of Climate, 11(6), 1131–1149. https://doi.org/10.1175/1520-0442(1998)011<1131:TNCFAR>2.0.CO;2
 
 Kopparapu, R. K., Ramirez, R., Kasting, J. F., Eymet, V., Robinson, T. D., Mahadevan, S., Terrien, R. C., Domagal-Goldman, S., Meadows, V., & Deshpande, R. (2013). Habitable zones around main-sequence stars: New estimates. The Astrophysical Journal, 765(2), 131. https://doi.org/10.1088/0004-637x/765/2/131
 

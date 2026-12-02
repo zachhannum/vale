@@ -105,7 +105,7 @@ fn cloud_effects(model: &Model) -> (Vec<f64>, Vec<f64>) {
                 vec![0.0; l],
             );
             radiation::longwave(
-                phys, &ph, &tau, &tau_w, cl, &t, t4, &mut up, &mut dn, &mut bi, &mut h,
+                phys, &ph, &tau, &tau_w, cl, &q, &t, t4, &mut up, &mut dn, &mut bi, &mut h,
             )
             .olr
         };

@@ -147,6 +147,7 @@ fn the_dry_optical_depth_has_a_linear_part_and_a_shorter_stratospheric_time() {
                 tau,
                 &tau_w,
                 &vec![0.0; l],
+                &vec![0.0; l],
                 t,
                 ts.powi(4),
                 &mut up,

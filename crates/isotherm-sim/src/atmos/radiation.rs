@@ -2,7 +2,7 @@
 //! bands of the shortwave of tier 1 (Donohoe and Battisti 2011) with the
 //! light split between the levels and the ground. PLAN 4.1 and 4.2.
 
-use super::{BANDS, CP, Physics, SIGMA};
+use super::{BANDS, CP, Physics, R_D, SIGMA};
 
 /// The share of the dry optical depth that is linear in `σ` (the `f_l` of
 /// Frierson et al. 2006, Eq. 4), which shortens the radiative time of the
@@ -240,8 +240,8 @@ fn solve_band(
 
 /// The longwave of two bands: the window band (`tau_w`, the share `f_w(T)`
 /// of the emission) and the rest (`tau`, the share `1 − f_w`), each solved by
-/// `solve_band`. `cloud` is the cloud fraction of each layer; the cloud
-/// optical depth of [`cloud_depths`] is the same in both bands. `surface_t4`
+/// `solve_band`. `cloud` is the cloud fraction of each layer and `q` the humidity; the
+/// cloud optical depth of [`cloud_depths`] is the same in both bands. `surface_t4`
 /// is the mean of `T⁴` of the ground; its window share is that of the
 /// temperature of this mean. With the Frierson profile there is one band.
 /// `heating` gets the tendency of `T` in K/s. `up` and `down` (`L + 1`) get
@@ -254,6 +254,7 @@ pub fn longwave(
     tau: &[f64],
     tau_w: &[f64],
     cloud: &[f64],
+    q: &[f64],
     t: &[f64],
     surface_t4: f64,
     up: &mut [f64],
@@ -267,7 +268,7 @@ pub fn longwave(
     let (src_n, rest) = rest.split_at_mut(l);
     let (up_w, down_w) = rest.split_at_mut(l + 1);
     // The cloud optical depth of each layer, in `heating` until the end.
-    cloud_depths(phys, p_half, cloud, heating);
+    cloud_depths(phys, p_half, q, t, cloud, heating);
     let tau_cl: &[f64] = heating;
     let windowed = phys.gray_profile.is_none();
     for k in 0..l {
@@ -311,36 +312,73 @@ pub fn longwave(
     }
 }
 
-/// The cloud optical depth of each layer in `out`: each group of adjacent
-/// cloudy layers, one cloud in the maximum overlap of `clouds::total_cover`,
-/// has the optical depth `tau_cloud` of a cloud of tier 1, split between its
-/// layers by mass.
-pub fn cloud_depths(phys: &Physics, p_half: &[f64], cloud: &[f64], out: &mut [f64]) {
-    let l = cloud.len();
-    let mut k = 0;
-    while k < l {
-        if cloud[k] <= 0.0 {
-            out[k] = 0.0;
-            k += 1;
-            continue;
-        }
-        let mut end = k;
-        while end + 1 < l && cloud[end + 1] > 0.0 {
-            end += 1;
-        }
-        let dp = p_half[end + 1] - p_half[k];
-        for j in k..=end {
-            out[j] = phys.tau_cloud * (p_half[j + 1] - p_half[j]) / dp;
-        }
-        k = end + 1;
+/// The in-cloud liquid water density at the ground, in g/m³: `ρ_l0` of
+/// Kiehl et al. (1998, J. Climate 11, 1131-1149), Eq. 3.
+pub const CLOUD_WATER_0: f64 = 0.21;
+/// The scale height of the cloud water, `a ln(1 + b W)` with `W` the column
+/// water vapor in kg/m²: `a` = 700 m and `b` = 1 m²/kg (Kiehl et al. 1998,
+/// Eq. 4).
+pub const CLOUD_HEIGHT_A: f64 = 700.0;
+/// The diffusivity factor `D` of the cloud emissivity (Kiehl et al. 1998,
+/// Eq. 13, after Stephens 1984).
+pub const CLOUD_DIFFUSIVITY: f64 = 1.66;
+/// The longwave absorption coefficient of liquid cloud water, in m²/g
+/// (Kiehl et al. 1998, Eq. 14: `D κ_l` = 0.15).
+pub const CLOUD_KAPPA_LIQUID: f64 = 0.090361;
+
+/// The share of the cloud water that is ice at `t` kelvin: 0 above −10 °C,
+/// 1 below −30 °C, linear between (Kiehl et al. 1998, Eq. 7).
+pub fn ice_share(t: f64) -> f64 {
+    (-0.05 * (t - 273.15 + 10.0)).clamp(0.0, 1.0)
+}
+
+/// The effective radius of the ice particles in µm at the pressure share
+/// `p / p_s`: 10 µm below the share 0.4, linear to 30 µm at the top
+/// (Kiehl et al. 1998, Eq. 6 with `rei_max` = 30, `rei_min` = 10,
+/// `p_high` = 0.4, `p_low` = 0).
+pub fn ice_radius(sigma: f64) -> f64 {
+    if sigma > 0.4 {
+        10.0
+    } else {
+        30.0 - 20.0 * sigma / 0.4
     }
 }
 
-/// The transmissivity of a layer of optical depth `dtau` with the cloud
-/// fraction `c`, for a cloud of one layer (PLAN 4.1).
-pub fn layer_transmissivity(phys: &Physics, dtau: f64, c: f64) -> f64 {
-    let clear = (-dtau).exp();
-    (1.0 - c) * clear + c * clear * (-phys.tau_cloud).exp()
+/// The longwave optical depth `D κ CWP` of each cloudy layer in `out`, after
+/// CCM3 (Kiehl et al. 1998): the in-cloud water density is
+/// `ρ_l0 exp(−z / h)` at the height `z` of the middle of the layer above the
+/// ground, with `h = 700 m · ln(1 + W)`, and the water path is that density
+/// times the thickness of the layer. The absorption coefficient mixes the
+/// liquid `κ_l` and the ice `κ_i = 0.005 + 1 / r_ei` (m²/g, `r_ei` in µm;
+/// Eq. 15) by the ice share of the temperature of the layer. A layer with no
+/// cloud has 0.
+pub fn cloud_depths(
+    phys: &Physics,
+    p_half: &[f64],
+    q: &[f64],
+    t: &[f64],
+    cloud: &[f64],
+    out: &mut [f64],
+) {
+    let l = cloud.len();
+    let g = phys.g;
+    let h = CLOUD_HEIGHT_A * (1.0 + column_water(q, p_half, g)).ln();
+    let p_s = p_half[l];
+    let mut z = 0.0;
+    for k in (0..l).rev() {
+        let dz = R_D * t[k] / g * (p_half[k + 1] / p_half[k].max(1e-9)).ln();
+        let zm = z + 0.5 * dz;
+        z += dz;
+        out[k] = 0.0;
+        if cloud[k] <= 0.0 || h <= 0.0 {
+            continue;
+        }
+        let cwp = CLOUD_WATER_0 * (-zm / h).exp() * dz;
+        let fi = ice_share(t[k]);
+        let sigma = 0.5 * (p_half[k] + p_half[k + 1]) / p_s;
+        let kappa = CLOUD_KAPPA_LIQUID * (1.0 - fi) + (0.005 + 1.0 / ice_radius(sigma)) * fi;
+        out[k] = CLOUD_DIFFUSIVITY * kappa * cwp;
+    }
 }
 
 /// The absorption of water vapor as a share of the flux at the top, for the

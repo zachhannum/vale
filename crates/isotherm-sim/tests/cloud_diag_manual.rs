@@ -30,9 +30,6 @@ fn manual_zonal_clouds() {
     let env = |k: &str| std::env::var(k).ok().and_then(|s| s.parse::<f64>().ok());
     {
         let p = &mut model.atmosphere_mut().phys;
-        if let Some(v) = env("DIAG_TAU") {
-            p.tau_cloud = v;
-        }
         if let Some(v) = env("DIAG_R") {
             p.r_cloud = [v, v];
         }
@@ -165,7 +162,7 @@ fn manual_zonal_clouds() {
                     vec![0.0; l],
                 );
                 radiation::longwave(
-                    phys, &ph, &tau, &tau_w, cl, &t, t4, &mut up, &mut dn, &mut bi, &mut h,
+                    phys, &ph, &tau, &tau_w, cl, &q, &t, t4, &mut up, &mut dn, &mut bi, &mut h,
                 )
                 .olr
             };
