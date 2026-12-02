@@ -381,6 +381,19 @@ pub fn cloud_depths(
     }
 }
 
+/// The absorption of ozone as a share of the flux at the top, for the path
+/// `x` in cm NTP: the visible (Chappuis) part and the ultraviolet (Hartley
+/// and Huggins) part of Lacis and Hansen (1974), as given in NASA TM 83901
+/// (Sect. 2.3, Eq. 2.3.1 and the function AOZONE of its listing).
+pub fn ozone_absorption(x: f64) -> f64 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    0.02118 * x / (1.0 + 0.042 * x + 0.000323 * x * x)
+        + 1.08173 * x / (1.0 + 138.57 * x).powf(0.805)
+        + 0.0658 * x / (1.0 + (103.63 * x).powi(3))
+}
+
 /// The absorption of water vapor as a share of the flux at the top, for the
 /// effective path `y` in cm: Lacis and Hansen (1974), as given in NASA TM
 /// 83901, Sect. 2.4, Eq. 2.4.1.
@@ -396,6 +409,24 @@ pub fn water_absorption(y: f64) -> f64 {
 /// NASA TM 83901, Sect. 2.1).
 pub fn magnification(mu0: f64) -> f64 {
     35.0 / (1224.0 * mu0 * mu0 + 1.0).sqrt()
+}
+
+/// The ozone above the pressure `p` in cm NTP, the profile of Green (1964)
+/// in the form `u(z) = a (1 + e^(−b/c)) / (1 + e^((z − b)/c))` that Lacis
+/// and Hansen (1974) use. The values `a` = 0.3 cm (the Earth mean column),
+/// `b` = 20 km and `c` = 5 km, and the height `z = H ln(p0 / p)` with the
+/// fixed scale height `H` = 7.3 km (R T / g at 250 K), are our choice; the sources at hand do not
+/// give them.
+pub fn ozone_above(phys: &Physics, p: f64) -> f64 {
+    const A: f64 = 0.3;
+    const B: f64 = 20.0e3;
+    const C: f64 = 5.0e3;
+    const H: f64 = 7.3e3;
+    if p <= 0.0 {
+        return 0.0;
+    }
+    let z = H * (phys.p0 / p).ln();
+    A * (1.0 + (-B / C).exp()) / (1.0 + ((z - B) / C).exp())
 }
 
 /// The reference temperature of the scaled water path, in K (our choice).
@@ -434,7 +465,7 @@ pub const MU0_EFFECTIVE: f64 = 0.5;
 /// The two bands of the shortwave. `insolation` is the flux at the top in
 /// each band and `cover` the total cloud cover `C`. `heating` gets the tendency of `T` in K/s.
 ///
-/// Visible band: no clear-air absorption. Infrared band: the water vapor
+/// Visible band: the ozone absorbs. Infrared band: the water vapor
 /// absorbs, after Lacis and Hansen (1974): the absorbed share `A(x)` of the
 /// flux at the top for the path `x` along the slant, `M` times the path above a level
 /// for the direct beam. The beam that the air reflects goes up through the
@@ -504,6 +535,7 @@ pub fn shortwave(
     for k in 0..l {
         y[k + 1] = y[k] + dy[k];
     }
+    let u: Vec<f64> = (0..=l).map(|n| ozone_above(phys, p_half[n])).collect();
     // The shares of the Sun in the bands.
     let vis_sun = isotherm_world::black_body_fraction(isotherm_world::VISIBLE_EDGE_M, 5772.0);
     let share = [vis_sun, 1.0 - vis_sun];
@@ -515,16 +547,15 @@ pub fn shortwave(
         let r = (phys.r_clear[b] + rc).min(1.0);
         let ac = phys.a_cloud[b] * cover;
         let pass = (1.0 - rc - ac).max(0.0);
-        // The visible band has no clear-air absorber.
         let a_of = |x: f64| {
             if b == 0 {
-                0.0
+                ozone_absorption(x) / share[0]
             } else {
                 water_absorption(x) / share[1]
             }
         };
-        let path = |n: usize| if b == 0 { 0.0 } else { y[n] };
-        let back = 1.66;
+        let path = |n: usize| if b == 0 { u[n] } else { y[n] };
+        let back = if b == 0 { 1.9 } else { 1.66 };
         // The absorption of the direct beam in each layer, as a share of the
         // flux at the top of the band.
         let mut clear_dir = vec![0.0; l];

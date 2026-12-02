@@ -1,6 +1,6 @@
-//! The shortwave of Lacis and Hansen (1974): the water vapor.
+//! The shortwave of Lacis and Hansen (1974): the water vapor and the ozone.
 
-use isotherm_sim::atmos::radiation::{self, water_absorption};
+use isotherm_sim::atmos::radiation::{self, ozone_absorption, water_absorption};
 use isotherm_sim::atmos::{CP, Physics};
 
 const G: f64 = 9.81;
@@ -55,29 +55,48 @@ fn setup(total: f64) -> (Physics, Vec<f64>, Vec<f64>, Vec<f64>) {
 }
 
 #[test]
-fn the_water_absorption_matches_lacis_and_hansen() {
+fn the_ozone_and_water_absorption_match_lacis_and_hansen() {
     let near = |a: f64, b: f64| (a - b).abs() < 1e-4 * b;
+    for (x, a) in [(0.01, 0.005895158), (0.1, 0.014437982), (0.3, 0.022117174)] {
+        assert!(near(ozone_absorption(x), a), "{x}: {}", ozone_absorption(x));
+    }
     for (y, a) in [(0.1, 0.046697030), (1.0, 0.099172466), (2.5, 0.128494181)] {
         assert!(near(water_absorption(y), a), "{y}: {}", water_absorption(y));
     }
 }
 
 #[test]
-fn the_clear_earth_column_absorbs_the_light_of_the_water_vapor_only() {
+fn the_clear_earth_column_absorbs_about_73_w_m2() {
     let (phys, p_half, t, q) = setup(25.0);
     let n = q.len();
     let v = isotherm_world::black_body_fraction(isotherm_world::VISIBLE_EDGE_M, 5772.0);
     let s = [340.0 * v, 340.0 * (1.0 - v)];
     let mut h = vec![0.0; n];
     let out = radiation::shortwave(&phys, &p_half, &q, &t, &vec![0.0; n], 0.0, s, 0.5, &mut h);
-    println!(
-        "clear-sky absorption of the Earth column {:.1} W/m2",
-        out.air
-    );
-    assert!((40.0..75.0).contains(&out.air), "{}", out.air);
-    // The visible band has no clear-air absorber: the ground gets the light
-    // that the air does not reflect.
-    assert!((out.down_surface[0] - s[0] * (1.0 - out.reflectance[0])).abs() < 1e-9 * s[0]);
+    assert!((60.0..85.0).contains(&out.air), "{}", out.air);
+}
+
+#[test]
+fn the_ozone_heats_the_stratopause() {
+    let (phys, p_half, t, q) = setup(25.0);
+    let n = q.len();
+    let s = [1360.0 * 0.6, 1360.0 * 0.4];
+    let mut h = vec![0.0; n];
+    let dry = vec![0.0; n];
+    radiation::shortwave(&phys, &p_half, &dry, &t, &vec![0.0; n], 0.0, s, 0.8, &mut h);
+    let mut seen = 0;
+    for k in 0..n {
+        let p = 0.5 * (p_half[k] + p_half[k + 1]);
+        let day = h[k] * 86_400.0;
+        if (100.0..=500.0).contains(&p) {
+            seen += 1;
+            assert!((5.0..=20.0).contains(&day), "{p} Pa: {day} K/day");
+        }
+        if p > 20_000.0 {
+            assert!(day < 1.0, "{p} Pa: {day} K/day");
+        }
+    }
+    assert!(seen > 0);
 }
 
 #[test]

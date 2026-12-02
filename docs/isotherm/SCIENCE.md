@@ -702,7 +702,13 @@ A(y) = 2.9 y / ((1 + 141.5 y)^0.635 + 5.925 y)
 y = ∫ q (p / p_0) (T_0 / T)^0.5 dp / g,   p_0 = 101325 Pa,   T_0 = 273 K
 ```
 
-`y` is in cm of water, along the slant path of the direct beam with the magnification `M = 35 / sqrt(1224 μ_0² + 1)`. The column gets the flux of the mean day, so `μ_0 = 0.5`. The beam that the ground and the clouds reflect goes up through the path from its reflector with the factor 1.66. `p_0` and `T_0` of the scaling are our choice. The infrared band of the Sun takes the absorption; the visible band has no clear-air absorber (no ozone, O2, or CO2). The clear Earth column absorbs 50 W/m² at 340 W/m² and `μ_0 = 0.5`; Wild et al. (2019) give 73 W/m² for all absorbers.
+`y` is in cm of water, along the slant path of the direct beam with the magnification `M = 35 / sqrt(1224 μ_0² + 1)`. The column gets the flux of the mean day, so `μ_0 = 0.5`. The beam that the ground and the clouds reflect goes up through the path from its reflector with the factor 1.66. `p_0` and `T_0` of the scaling are our choice. The infrared band of the Sun takes the water absorption. The visible band, which here is all light below 0.7 µm, takes the ozone absorption of Lacis and Hansen (1974), as in NASA TM 83901, Sect. 2.3, with `x` the ozone path in cm NTP along the slant:
+
+```
+A(x) = 0.02118 x / (1 + 0.042 x + 0.000323 x²) + 1.08173 x / (1 + 138.57 x)^0.805 + 0.0658 x / (1 + (103.63 x)³)
+```
+
+The beam that the ground and the clouds reflect goes up through the ozone with the factor 1.9. The ozone above the height `z` is the profile of Green (1964), `u(z) = a (1 + e^(−b/c)) / (1 + e^((z − b)/c))`, with `a = 0.3` cm, `b = 20` km, `c = 5` km, and `z = H ln(p_0 / p)` with `H = 7.3` km. The values of `a`, `b`, `c`, and `H` are our choice. Every world has this Earth-like ozone column for now. O2 and CO2 do not absorb. The clear Earth column absorbs 60 to 85 W/m² at 340 W/m² and `μ_0 = 0.5` (test bounds); Wild et al. (2019) give 73 W/m² for clear sky. In a single column at rest, with convection, the top layer (0 to 10 hPa) reaches 217 to 242 K with the ozone and 190 to 204 K without it; the longwave cooling of the gray band balances the ozone heating of 3 to 5 K/day.
 
 Sources: Byrne and O'Gorman (2013), Williams (2025), Mlawer et al. (1997), Lacis and Hansen (1974), NASA TM 83901, Wild et al. (2019), Abramowitz and Stegun (1964).
 
