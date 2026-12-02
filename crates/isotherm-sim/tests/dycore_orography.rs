@@ -5,7 +5,7 @@
 use isotherm_sim::atmos::Atmosphere;
 use isotherm_sim::dycore::cases::lat_lon;
 use isotherm_sim::dycore::step::{Core, Params};
-use isotherm_sim::dycore::vertical::{Levels, R, Reference, ln_full};
+use isotherm_sim::dycore::vertical::{CP, Levels, R, Reference, ln_full};
 use isotherm_sim::grid::dot;
 use isotherm_sim::{Grid, Setup};
 
@@ -198,4 +198,128 @@ fn a_cold_atmosphere_at_rest_over_the_earth_keeps_a_small_wind() {
 fn manual_standard_atmosphere_over_the_earth_with_the_isothermal_reference() {
     let mut c = rest_core(32, earth_orography(32), STANDARD);
     run(&mut c, 10.0, 1200.0, "isothermal reference");
+}
+
+/// The standard atmosphere at rest on flat ground, with the frictional
+/// heating of the atmosphere, and a heating of the top two levels over a
+/// patch at the equator.
+fn top_heating_core(n: usize, sponge: Option<f64>) -> Core {
+    let grid = Grid::new(n);
+    let params = Params {
+        threads: 4,
+        sponge,
+        heating: true,
+        ..Params::earth()
+    };
+    let cells = grid.len();
+    let mut c = Core::new(&grid, Levels::plan(16, P0), params, vec![0.0; cells]);
+    c.reference = Some(standard_reference());
+    let cells = c.mesh.cells;
+    for i in 0..cells {
+        c.s.ps[i] = P0;
+        for k in 0..16 {
+            let p = ln_full(&c.vert.terms(k, P0)).exp();
+            c.s.t[k * cells + i] = STANDARD.t(p);
+        }
+    }
+    // The sun stands over the equator at 80° E.
+    let sun = [1.4_f64.cos(), 1.4_f64.sin(), 0.0];
+    let mu: Vec<f64> = (0..cells)
+        .map(|i| dot(c.mesh.cell_center[i], sun).max(0.0))
+        .collect();
+    let p = c.physics_mut();
+    for (i, mu) in mu.into_iter().enumerate() {
+        p.t[i] = 3.4 / DAY * mu;
+        p.t[cells + i] = 1.1 / DAY * mu;
+    }
+    c
+}
+
+/// The energy that the heating `q` in K/s of the top two levels adds in
+/// one step of `dt`.
+fn heating_input(c: &Core, q: &[f64], dt: f64) -> f64 {
+    let (n, a) = (c.mesh.cells, c.params.a);
+    let dp = c.dp();
+    let mut sum = 0.0;
+    for x in 0..2 * n {
+        let m = c.mesh.cell_area[x % n] * a * a * dp[x] / c.params.gravity;
+        sum += m * CP * q[x] * dt;
+    }
+    sum
+}
+
+/// The largest wind over `days`. It prints the place where the wind first
+/// passes 30 m/s, and stops at 1,000 m/s.
+/// It adds the energy of the heating `q` to `input`.
+fn run_top(c: &mut Core, q: &[f64], input: &mut f64, days: f64, dt: f64, what: &str) -> f64 {
+    let steps = (days * DAY / dt).round() as usize;
+    let every = (DAY / dt).round() as usize;
+    let mut most: f64 = 0.0;
+    let mut told = false;
+    for s in 1..=steps {
+        *input += heating_input(c, q, dt);
+        c.step(dt);
+        let (w, k, lat, lon, _) = worst(c);
+        let alarm = w > 30.0 || w.is_nan();
+        if (alarm && !told) || s % every == 0 {
+            told |= alarm;
+            println!(
+                "{what} step {s} ({:.2} d): max wind {w:.2e} at level {k}, {lat:.1}, {lon:.1}",
+                s as f64 * dt / DAY
+            );
+        }
+        most = if w.is_nan() { w } else { most.max(w) };
+        if w.is_nan() || w > 1e3 {
+            return f64::NAN;
+        }
+    }
+    most
+}
+
+/// A heating of the day side of up to 3.4 K/day in the top level and
+/// 1.1 K/day in the next, with no cooling, drives a wind of a few m/s for
+/// 5 days, and the energy of the air grows by the energy of the heating.
+#[test]
+fn a_heating_of_the_top_levels_drives_a_modest_wind() {
+    let (wind, gain, input) = top_heating(16, Some(DAY), 1.0, 5.0, 1200.0);
+    assert!(wind < 15.0, "{wind}");
+    assert!((gain / input - 1.0).abs() < 1e-3, "{gain} against {input}");
+}
+
+/// The case of the test above with the face size `N`, the sponge time
+/// `SPONGE` in days (0 for none), the factor `AMP` of the heating, `DAYS`
+/// and the step `DT` from the environment.
+#[test]
+#[ignore = "manual"]
+fn manual_top_heating() {
+    let env = |k: &str, d: f64| {
+        std::env::var(k)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(d)
+    };
+    let sp = env("SPONGE", 1.0);
+    top_heating(
+        env("N", 16.0) as usize,
+        (sp > 0.0).then_some(sp * DAY),
+        env("AMP", 1.0),
+        env("DAYS", 5.0),
+        env("DT", 1200.0),
+    );
+}
+
+/// The largest wind, the energy gain and the energy of the heating of a run
+/// of [`top_heating_core`] with the heating times `amp`.
+fn top_heating(n: usize, sponge: Option<f64>, amp: f64, days: f64, dt: f64) -> (f64, f64, f64) {
+    let mut c = top_heating_core(n, sponge);
+    for x in c.physics_mut().t.iter_mut() {
+        *x *= amp;
+    }
+    let q = c.physics_mut().t.clone();
+    let e0 = c.energy().total;
+    let mut input = 0.0;
+    let wind = run_top(&mut c, &q, &mut input, days, dt, "top heating");
+    let gain = c.energy().total - e0;
+    println!("energy gain {gain:.5e} J, heating {input:.5e} J");
+    (wind, gain, input)
 }
