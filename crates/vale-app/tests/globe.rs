@@ -3948,7 +3948,7 @@ fn pen_stroke_on_the_equator(h: &mut Harness<'static, AppState>) -> Vec<u16> {
     for i in 0..=24 {
         let sample = vale_app::globe::brush::Sample {
             dir: Some(lonlat_to_dir(f64::from(i) - 12.0, 0.0)),
-            flow: 0.5,
+            pressure: None,
             radius: 0.06,
         };
         let globe = &mut h.state_mut().globe;
@@ -3959,6 +3959,40 @@ fn pen_stroke_on_the_equator(h: &mut Harness<'static, AppState>) -> Vec<u16> {
     h.step();
     settle(h);
     all_levels(h)
+}
+
+#[test]
+fn a_light_pen_with_size_pressure_changes_fewer_texels_than_a_mouse() {
+    use vale_app::globe::brush::{BrushSettings, Sample, Stroke};
+    use vale_app::globe::pressure::{PressureTarget, PressureTargets};
+    let mut brush = BrushSettings::default();
+    brush.pressure.targets = PressureTargets::of(&[PressureTarget::Size]);
+    let changed = |pressure: Option<f64>| {
+        let n = 256;
+        let start = vale_terrain::Heightmap::new(n, 30_000);
+        let mut map = start.snapshot();
+        let (mut stroke, mut stamps) = (Stroke::default(), Vec::new());
+        for i in 0..=10 {
+            let dir = Some(lonlat_to_dir(f64::from(i) * 2.0, 0.0));
+            let sample = Sample {
+                pressure,
+                ..Sample::mouse(dir, 0.1)
+            };
+            stroke.add_sample(&brush, n, sample, |_| 30_000, &mut stamps);
+        }
+        stroke.finish(&brush, n, &mut stamps);
+        for stamp in &stamps {
+            map.stamp(stamp);
+        }
+        (0..6 * n * n)
+            .filter(|&i| {
+                let (face, x, y) = (i / (n * n), (i % n) as i64, (i / n % n) as i64);
+                map.get(face, x, y) != start.get(face, x, y)
+            })
+            .count()
+    };
+    let (mouse, pen) = (changed(None), changed(Some(0.1)));
+    assert!(pen > 0 && pen < mouse, "pen {pen}, mouse {mouse}");
 }
 
 #[test]
@@ -4738,7 +4772,7 @@ fn ridge_samples_of(radius: f64) -> Vec<vale_app::globe::brush::Sample> {
     places
         .map(|(lon, lat)| vale_app::globe::brush::Sample {
             dir: Some(lonlat_to_dir(lon, lat)),
-            flow: 0.5,
+            pressure: None,
             radius,
         })
         .collect()
@@ -5068,7 +5102,7 @@ fn fracture_samples() -> Vec<vale_app::globe::brush::Sample> {
     places
         .map(|(lon, lat)| vale_app::globe::brush::Sample {
             dir: Some(lonlat_to_dir(lon, lat)),
-            flow: 0.5,
+            pressure: None,
             radius: 0.1,
         })
         .collect()
@@ -5210,7 +5244,7 @@ fn a_short_stroke_far_from_a_held_ocean_ridge_applies_it() {
     wait_held(&mut h);
     let far = (0..5).map(|i| vale_app::globe::brush::Sample {
         dir: Some(lonlat_to_dir(50.0 + 0.5 * f64::from(i), 40.0)),
-        flow: 0.5,
+        pressure: None,
         radius: 0.1,
     });
     pen_line_of(&mut h, far.collect(), |_| {});
@@ -6180,7 +6214,7 @@ fn basin_samples(from: f64, to: f64, lat: f64, radius: f64) -> Vec<vale_app::glo
                 from + (to - from) * k as f64 / steps as f64,
                 lat,
             )),
-            flow: 0.5,
+            pressure: None,
             radius,
         })
         .collect()
@@ -6714,7 +6748,7 @@ fn ridge_shot(
         let (lon, lat) = ridge_shot_place(f64::from(i) / 72.0);
         let sample = vale_app::globe::brush::Sample {
             dir: Some(lonlat_to_dir(lon, lat)),
-            flow: 0.5,
+            pressure: None,
             radius: 1000.0 / world_km,
         };
         let globe = &mut h.state_mut().globe;
@@ -7294,7 +7328,7 @@ fn the_axis_of_a_trench_has_teeth_on_the_side_of_the_overriding_plate() {
         let lon = -10.0 + f64::from(i);
         let sample = vale_app::globe::brush::Sample {
             dir: Some(lonlat_to_dir(lon, 0.0)),
-            flow: 0.5,
+            pressure: None,
             radius: 0.05,
         };
         h.state_mut()
@@ -11496,7 +11530,7 @@ fn ridge_shot_stroke(h: &mut Harness<'static, AppState>, mode: Mode, radius_km: 
         let (lon, lat) = ridge_shot_place(f64::from(i) / 72.0);
         let sample = vale_app::globe::brush::Sample {
             dir: Some(lonlat_to_dir(lon, lat)),
-            flow: 0.5,
+            pressure: None,
             radius: radius_km / world_km,
         };
         let globe = &mut h.state_mut().globe;
@@ -11636,7 +11670,7 @@ fn mountains_samples(from: f64, to: f64) -> Vec<vale_app::globe::brush::Sample> 
                 from + (to - from) * k as f64 / steps as f64,
                 0.0,
             )),
-            flow: 0.5,
+            pressure: None,
             radius: MOUNTAINS_RADIUS,
         })
         .collect()
@@ -12420,7 +12454,7 @@ fn manual_frame_times_of_an_area_stroke() {
             for i in sent..due {
                 let sample = vale_app::globe::brush::Sample {
                     dir: Some(place(i)),
-                    flow: 0.5,
+                    pressure: None,
                     radius: 7.5 * size / world_km,
                 };
                 h.state_mut().globe.pen_sample(sample, Instant::now());

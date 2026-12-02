@@ -17277,7 +17277,7 @@ fn a_held_ocean_ridge_has_its_buttons_on_the_canvas() {
         let t = f64::from(i);
         let sample = vale_app::globe::brush::Sample {
             dir: Some(lonlat_to_dir(-25.0 + 1.6 * t, (t - 15.0).abs() * 0.8 - 6.0)),
-            flow: 0.5,
+            pressure: None,
             radius: 0.08,
         };
         h.state_mut()
@@ -17301,7 +17301,7 @@ fn a_held_ocean_ridge_has_its_buttons_on_the_canvas() {
     for i in 0..=20 {
         let sample = vale_app::globe::brush::Sample {
             dir: Some(lonlat_to_dir(-1.0, -11.0 + 0.5 * f64::from(i))),
-            flow: 0.5,
+            pressure: None,
             radius: 0.08,
         };
         h.state_mut()
@@ -17346,7 +17346,7 @@ fn pen_places(h: &mut Pad, places: impl IntoIterator<Item = (f64, f64)>) {
     for (lon, lat) in places {
         let sample = vale_app::globe::brush::Sample {
             dir: Some(lonlat_to_dir(lon, lat)),
-            flow: 0.5,
+            pressure: None,
             radius: 0.05,
         };
         h.state_mut()
@@ -24136,7 +24136,7 @@ fn hotspot_pen_line(h: &mut Pad) {
         let t = f64::from(i);
         let sample = vale_app::globe::brush::Sample {
             dir: Some(lonlat_to_dir(-25.0 + 1.6 * t, 0.3 * t - 5.0)),
-            flow: 0.8,
+            pressure: None,
             radius: 0.08,
         };
         h.state_mut()
@@ -24227,7 +24227,7 @@ fn pen_strokes_while_a_stroke_finishes_do_not_wait() {
         for i in 0..10 {
             let sample = vale_app::globe::brush::Sample {
                 dir: Some(lonlat_to_dir(f64::from(i), 10.0)),
-                flow: 0.8,
+                pressure: None,
                 radius: 0.08,
             };
             globe.pen_sample(sample, std::time::Instant::now());
@@ -24720,7 +24720,7 @@ fn a_held_mountains_area_has_its_buttons_on_the_canvas() {
         for i in 0..=30 {
             let sample = vale_app::globe::brush::Sample {
                 dir: Some(lonlat_to_dir(-15.0 + f64::from(i), 0.0)),
-                flow: 0.5,
+                pressure: None,
                 radius: 0.05,
             };
             h.state_mut()

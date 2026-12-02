@@ -339,9 +339,9 @@ impl Eroding {
     fn sample(&mut self, brush: &BrushSettings, sample: Sample) {
         self.held = sample.dir.map(|center| ErodeBrush {
             center,
-            radius: sample.radius,
-            hardness: brush.hardness,
-            flow: sample.flow * brush.flow,
+            radius: brush.sample_radius(sample.radius, sample.pressure),
+            hardness: brush.sample_hardness(sample.pressure),
+            flow: brush.input_flow(sample.pressure) * brush.flow,
         });
         let Some(new) = self.held else {
             return;
@@ -4448,11 +4448,7 @@ impl Globe {
         }
         let radius = (test.radius()).unwrap_or_else(|| self.brush.radius(self.radius()));
         for dir in test.due(now) {
-            let sample = Sample {
-                dir: Some(dir),
-                flow: brush::FIXED_FLOW,
-                radius,
-            };
+            let sample = Sample::mouse(Some(dir), radius);
             self.inputs.push_back(Input::Sample(sample, now));
         }
         if test.end_if_complete(now) {

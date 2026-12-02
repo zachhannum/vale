@@ -386,7 +386,9 @@ The paint mode paints the value of its Value slider, as a paint brush paints a c
 
 The flatten mode moves the ground toward the value under the start of the stroke, or toward a value that you set or pick from the globe.
 
-A pen sets the flow from pressure. A mouse uses a fixed flow. The brush size follows the zoom unless you lock it.
+Each brush mode and the Polygon brush have their own pressure settings. These are the settings that the pen pressure can change during a stroke: Size, Hardness, Flow, and in some modes Opacity, Raise, or Lower. Flow is on in each mode, and Size is on in the Polygon brush. Basin has no pressure settings. With a pen, each setting that is on follows the pressure curve, from its least value to the value of its slider. The least value is 15 percent for the size and zero for each other setting. More pressure never gives less. A mouse and a finger have no pressure, so each setting has the value of its slider, and the flow is fixed. A setting that is off gives a pen the value of a mouse.
+
+The brush size follows the zoom unless you lock it.
 
 Some modes do most of their work after the pen goes up, for example the line of a Hotspot track stroke and its erosion. If that work takes more than half a second, a card at the bottom of the canvas shows its state with a spinner: Drawing, Eroding, or Finishing. While the line goes to the GPU, the card also shows a progress bar. The card takes no touch. While the card shows, a new pen stroke does nothing, so strokes do not wait in a queue. A held stroke shows its own card instead.
 
