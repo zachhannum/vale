@@ -60,6 +60,19 @@ impl Atmosphere {
             None => vec![setup.dry_tau; n],
         };
         let steps = (days * 86_400.0 / COLUMN_STEP).round() as usize;
+        // The columns have no transport, so each gets the mean of a day at
+        // the start, not the one-sided light of a step on a slow world.
+        let start = setup.sky.sun_at(0.0);
+        let s0 = setup.sky.s_star * start.distance_factor;
+        let daily: Vec<[f64; BANDS]> = (0..n)
+            .map(|i| {
+                let (lat, _) = crate::dycore::cases::lat_lon(self.core.mesh.cell_center[i]);
+                let q = self
+                    .rest_insolation
+                    .unwrap_or_else(|| crate::daily_mean_insolation(s0, lat, start.declination));
+                [q * setup.visible, q * (1.0 - setup.visible)]
+            })
+            .collect();
         {
             let Atmosphere {
                 core,
@@ -106,10 +119,7 @@ impl Atmosphere {
                             p_full: &w.p_full,
                             phi_s: core.phis[i],
                             oro_a1: oro_a1[i],
-                            insolation: [
-                                surface.insolation[i * BANDS],
-                                surface.insolation[i * BANDS + 1],
-                            ],
+                            insolation: daily[i],
                             dry_tau: tau[i],
                             dt: COLUMN_STEP,
                             update_radiation: s % 3 == 0,

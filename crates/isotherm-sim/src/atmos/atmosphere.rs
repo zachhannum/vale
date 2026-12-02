@@ -309,6 +309,9 @@ pub struct Atmosphere {
     /// adds to the temperature, in K, so that a free atmosphere leaves its
     /// symmetry.
     pub perturbation: f64,
+    /// A uniform insolation for the rest state, in W/m², in place of the
+    /// daily mean of each latitude. For tests.
+    pub rest_insolation: Option<f64>,
     pub(super) oro_a1: Vec<f64>,
     pub(super) cols: Vec<Column>,
     pub(super) sums: Vec<Sum>,
@@ -444,6 +447,7 @@ impl Atmosphere {
             phys,
             dry_tau: None,
             perturbation: 0.05,
+            rest_insolation: None,
             oro_a1,
         }
     }

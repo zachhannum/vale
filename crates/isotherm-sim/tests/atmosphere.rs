@@ -260,3 +260,25 @@ fn a_warm_land_patch_has_a_low_and_a_cold_one_has_a_high() {
     assert!(result[0].1 < -2.0, "warm patch {} hPa", result[0].1);
     assert!(result[1].1 > 2.0, "cold patch {} hPa", result[1].1);
 }
+
+#[test]
+fn a_locked_world_starts_with_air_in_a_sane_range() {
+    let grid = Grid::new(N);
+    let setup = setup_of(&ocean_world(|p| p.lock()), &grid);
+    // One-sided light: the sun stands over the cell at lon 0, lat 0.
+    let surface = sea_surface(
+        &setup,
+        &grid,
+        |_, _| 288.0,
+        |lat, lon| 1361.0 * (lat.cos() * lon.cos()).max(0.0),
+    );
+    let mut atm = Atmosphere::with_core(&grid, &setup, N);
+    atm.rest_columns(&setup, &surface, 30.0);
+    let (lo, hi) = atm
+        .core
+        .s
+        .t
+        .iter()
+        .fold((f64::MAX, f64::MIN), |(a, b), &t| (a.min(t), b.max(t)));
+    assert!(lo > 150.0 && hi < 350.0, "air from {lo} to {hi} K");
+}
