@@ -92,10 +92,10 @@ A run uses the energy balance of tier 1, the winds and the ocean currents, and t
 cargo run --release -p isotherm-app -- --project world.gpkg --run-years 10
 ```
 
-This command runs the Earth preset at the grid of the CI job and prints its checks against observations and its Köppen score. `scripts/isotherm-data/` has the scripts that make the terrain of the preset and the reference values. The section "Testing a change of the model" of `docs/isotherm/DESIGN.md` gives the runs at 128 and 256 on the GPU, and the warm start:
+This command runs the Earth preset at the coarse grid of 32, with the preview air model, as the CI job does. It prints the checks against observations and the Köppen score. The grids 64, 128, and 256 run the primitive-equation core, which is too slow for CI. Their checks run locally on the GPU before a PR that changes the model. `scripts/isotherm-data/` has the scripts that make the terrain of the preset and the reference values. The section "Testing a change of the model" of `docs/isotherm/DESIGN.md` gives the local runs at 64, 128, and 256 on the GPU, and the warm start:
 
 ```sh
-cargo run --release -p isotherm-app -- --preset earth --grid 64 --run-years 30 --score-observations --score-koppen
+cargo run --release -p isotherm-app -- --preset earth --grid 32 --run-years 30 --score-observations --score-koppen
 ```
 
 ## Rules

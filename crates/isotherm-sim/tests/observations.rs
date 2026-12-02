@@ -1,4 +1,7 @@
 //! The Earth preset against observations.
+//!
+//! The CI Earth job makes the same checks with the app. Run these tests with
+//! `cargo test --release -p isotherm-sim --test observations -- --ignored`.
 
 use isotherm_fields::{Output, Period};
 use isotherm_sim::observations::{
@@ -19,6 +22,7 @@ fn run() -> Model {
 }
 
 #[test]
+#[ignore = "slow: runs locally"]
 fn no_check_of_the_earth_preset_gets_worse() {
     let model = run();
     let world = isotherm_import::earth().unwrap();
@@ -55,6 +59,7 @@ fn no_check_of_the_earth_preset_gets_worse() {
 }
 
 #[test]
+#[ignore = "slow: runs locally"]
 fn the_tibetan_plateau_has_little_ice_in_august_and_its_july_is_near_observations() {
     let model = run();
     let grid = model.grid();

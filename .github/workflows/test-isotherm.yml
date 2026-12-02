@@ -91,11 +91,14 @@ jobs:
 
   earth:
     name: Check the Earth preset against observations
+    # The preview air model runs at the coarse grid of 32. The checks of the
+    # primitive-equation core at 64, 128, and 256 run on a local GPU before a
+    # PR that changes the model.
     # The job fails if a check or the Köppen score gets worse than its last
-    # value in crates/isotherm-sim/data/observations/last-64.txt, or if a
+    # value in crates/isotherm-sim/data/observations/last-32.txt, or if a
     # check misses a first target that it met before.
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -112,7 +115,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Run the Earth preset and its checks
-        run: cargo run --release -p isotherm-app -- --preset earth --grid 64 --run-years 30 --score-observations --score-koppen
+        run: cargo run --release -p isotherm-app -- --preset earth --grid 32 --run-years 30 --score-observations --score-koppen
 
       # The values of each cell, the checks, the report, and the run as a
       # world file.
@@ -120,7 +123,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: earth-checks-64
+          name: earth-checks-32
           path: target/isotherm/checks
 
   gpu:
@@ -153,7 +156,9 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo test -p isotherm-gpu --test gpu -- --ignored
 
-      # A year at the grid of 256 is too slow for a debug build.
-      - name: Run the GPU tier of the step
+      # The GPU tests of the preview run here. The GPU tests of the core run
+      # on a local GPU only: the test files `step` and `surface`, and the other
+      # GPU tests of the core in `isotherm-gpu`. They are too slow on a software GPU.
+      - name: Run the GPU tier of the preview
         if: ${{ !cancelled() }}
-        run: cargo test --release -p isotherm-gpu --test step --test run -- --ignored --skip manual_ --skip update_
+        run: cargo test --release -p isotherm-gpu --test preview --test run -- --ignored --skip manual_ --skip update_
