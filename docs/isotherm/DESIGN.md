@@ -129,9 +129,9 @@ Each grid size has a fixed memory. A unit test counts the bytes that the model a
 | Cells on each face | Cells | Memory of a run on the CPU | Memory of a run on the GPU |
 | --- | --- | --- | --- |
 | 32 | 6,144 | 50.6 MB | 48.0 MB |
-| 64 | 24,576 | 190.8 MB | 179.7 MB |
-| 128 | 98,304 | 638.2 MB | 618.0 MB |
-| 256 | 393,216 | 2,427.9 MB | 2,371.4 MB |
+| 64 | 24,576 | 191.0 MB | 179.7 MB |
+| 128 | 98,304 | 639.0 MB | 618.0 MB |
+| 256 | 393,216 | 2,430.9 MB | 2,371.4 MB |
 
 A run on the GPU keeps its state and the work buffers of the solve on the GPU. On iOS, the memory of the GPU counts against the memory of the app, so the table adds the buffers on the GPU to the main memory of the run. The peak of a run on the GPU is at its start, while it makes the tables of the grids and sends them to the GPU.
 
