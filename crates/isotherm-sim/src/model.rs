@@ -721,6 +721,25 @@ impl Model {
     /// A run with the atmosphere on the core grid of `core_n` cells along a
     /// face, which divides `face_size`.
     pub fn with_core(world: &World, face_size: usize, params: Params, core_n: usize) -> Model {
+        Model::start(world, face_size, params, core_n, true)
+    }
+
+    /// A run with no spin-up of the air: the air starts at rest. For the
+    /// measure of the speed of a device, not for a run.
+    pub fn unspun(world: &World, face_size: usize, core_n: usize) -> Model {
+        let mut model = Model::start(world, face_size, Params::earth(), core_n, false);
+        model.reduce_surface(model.ledger.step);
+        model.air.rest_columns(&model.setup, &model.blocks, 0.0);
+        model
+    }
+
+    fn start(
+        world: &World,
+        face_size: usize,
+        params: Params,
+        core_n: usize,
+        spin_up_air: bool,
+    ) -> Model {
         let grid = Grid::new(face_size);
         let setup = Setup::new(world, &grid, params);
         let state = setup.initial_state(&grid);
@@ -733,7 +752,7 @@ impl Model {
             ledger: Ledger::new(face_size),
             circulation,
             air,
-            spin_up_air: true,
+            spin_up_air,
             saved: None,
         };
         Model::build(grid, setup, parts)
@@ -1491,6 +1510,11 @@ impl Model {
     /// The month of the next step, from 0 to 11.
     pub fn month(&self) -> usize {
         self.ledger.month()
+    }
+
+    /// The steps of the core in the last model step.
+    pub fn core_steps(&self) -> usize {
+        self.air.diagnostics().substeps
     }
 
     /// The most iterations of a solve of the atmosphere in the last step.

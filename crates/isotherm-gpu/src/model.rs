@@ -376,6 +376,8 @@ struct Init {
     air: Air,
     /// True if the air starts from a spin-up.
     spin_up: bool,
+    /// True if the air starts at rest, with no spin-up.
+    unspun: bool,
     carry: Option<(Vec<f64>, Vec<f64>)>,
     stress: Option<(Vec<Vector>, u32)>,
 }
@@ -462,6 +464,23 @@ impl GpuModel {
         params: Params,
         core: Option<usize>,
     ) -> Result<GpuModel, String> {
+        GpuModel::start(gpu, world, face_size, params, core, true)
+    }
+
+    /// A run with no spin-up of the air: the air starts at rest. For the
+    /// measure of the speed of a device, not for a run.
+    pub fn unspun(gpu: &Gpu, world: &World, face_size: usize) -> Result<GpuModel, String> {
+        GpuModel::start(gpu, world, face_size, Params::earth(), None, false)
+    }
+
+    fn start(
+        gpu: &Gpu,
+        world: &World,
+        face_size: usize,
+        params: Params,
+        core: Option<usize>,
+        spin_up: bool,
+    ) -> Result<GpuModel, String> {
         let core_n = core.unwrap_or_else(|| default_core(face_size));
         if core_n == 0 || !face_size.is_multiple_of(core_n) {
             return Err(format!(
@@ -484,7 +503,8 @@ impl GpuModel {
                 water,
                 circulation,
                 air,
-                spin_up: true,
+                spin_up,
+                unspun: !spin_up,
                 carry: None,
                 stress: None,
             },
@@ -571,6 +591,7 @@ impl GpuModel {
                 circulation,
                 air,
                 spin_up,
+                unspun: false,
                 carry,
                 stress,
             },
@@ -587,6 +608,7 @@ impl GpuModel {
             circulation,
             mut air,
             spin_up,
+            unspun,
             carry,
             stress,
         } = init;
@@ -614,6 +636,8 @@ impl GpuModel {
         }
         if spin_up {
             air.rest_columns(&setup, &blocks, COLUMN_DAYS);
+        } else if unspun {
+            air.rest_columns(&setup, &blocks, 0.0);
         }
 
         // The atmosphere.

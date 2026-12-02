@@ -303,6 +303,8 @@ pub struct IsothermApp {
     pub gpu: Option<isotherm_gpu::Gpu>,
     /// The measure of the GPU on its thread, until it ends.
     gpu_measure: Option<std::sync::mpsc::Receiver<Option<(isotherm_gpu::Gpu, memory::GpuSpeed)>>>,
+    /// The measure of the CPU step, while it runs on its thread.
+    cpu_measure: Option<std::sync::mpsc::Receiver<f64>>,
     /// The face size of the next run.
     pub quality: usize,
     /// A new run steps on a worker thread.
@@ -421,6 +423,7 @@ impl IsothermApp {
             speed: None,
             gpu: None,
             gpu_measure: None,
+            cpu_measure: None,
             quality,
             threaded: false,
             #[cfg(target_os = "ios")]
@@ -436,12 +439,45 @@ impl IsothermApp {
         app
     }
 
-    /// Measures the time of a CPU step on this device, and offers the grids
-    /// that it runs.
+    /// Starts the measure of the CPU step on a thread of its own. Until it
+    /// ends, the quality setting offers 32 only. Each frame takes its
+    /// result.
     pub fn measure_device(&mut self) {
-        let ms = memory::measure_ms_per_step(&self.doc.world);
-        self.speed = Some(memory::Speed::cpu(ms));
-        self.qualities = memory::qualities(self.memory_budget(), self.speed.as_ref());
+        let (send, receive) = std::sync::mpsc::channel();
+        let planet = self.doc.world.planet.clone();
+        let spawned = std::thread::Builder::new()
+            .name("isotherm-cpu-measure".to_owned())
+            .spawn(move || {
+                let world = isotherm_world::World::flat("Measure", planet, 8);
+                let _ = send.send(memory::measure_ms_per_step(&world));
+            });
+        if spawned.is_ok() {
+            self.cpu_measure = Some(receive);
+        }
+    }
+
+    /// Takes the result of the measure of the CPU, if it ended, and offers
+    /// the grids that it runs. True once the measure is over.
+    pub fn take_device_measure(&mut self) -> bool {
+        let Some(receive) = &self.cpu_measure else {
+            return true;
+        };
+        let ms = match receive.try_recv() {
+            Ok(ms) => Some(ms),
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+        };
+        self.cpu_measure = None;
+        if let Some(ms) = ms {
+            // The GPU measure can end first.
+            let gpu = self.speed.and_then(|speed| speed.gpu);
+            self.speed = Some(memory::Speed {
+                gpu,
+                ..memory::Speed::cpu(ms)
+            });
+            self.qualities = memory::qualities(self.memory_budget(), self.speed.as_ref());
+        }
+        true
     }
 
     /// Starts the measure of the GPU step at 32 and 128 on a thread of its
@@ -479,8 +515,15 @@ impl IsothermApp {
             return;
         };
         self.gpu = Some(gpu);
-        if let Some(speed) = &mut self.speed {
-            speed.gpu = Some(gpu_speed);
+        match &mut self.speed {
+            Some(speed) => speed.gpu = Some(gpu_speed),
+            // The CPU measure is not over: the CPU step counts as infinite.
+            None => {
+                self.speed = Some(memory::Speed {
+                    cpu_ms_32: f64::INFINITY,
+                    gpu: Some(gpu_speed),
+                });
+            }
         }
         self.qualities = memory::qualities(self.memory_budget(), self.speed.as_ref());
     }
@@ -856,7 +899,7 @@ impl IsothermApp {
     /// opens the last world in the state folder `state`, at its last view.
     /// With no last world, it opens the start screen over the sample world.
     pub fn from_args(args: &Args, state: Option<&Path>) -> Result<IsothermApp, String> {
-        IsothermApp::from_args_in(args, state, None, Box::new(PlainFiles))
+        IsothermApp::from_args_with(args, state, None, Box::new(PlainFiles), false)
     }
 
     /// `from_args` with the folders of the worlds. The last world opens
@@ -871,7 +914,7 @@ impl IsothermApp {
     }
 
     /// `from_args_in`, and `measure`: the app measures the speed of the CPU
-    /// before it opens, which takes a model build and a few steps.
+    /// on a thread of its own, from a few steps with no spin-up.
     pub fn from_args_with(
         args: &Args,
         state: Option<&Path>,
@@ -1505,6 +1548,10 @@ impl IsothermApp {
     /// Draws one frame.
     pub fn draw(&mut self, ui: &mut egui::Ui) {
         self.take_gpu_measure();
+        if !self.take_device_measure() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(250));
+        }
         let cloud = self.cloud_dir.lock().ok().and_then(|mut dir| dir.take());
         if let (Some(dir), Some(folders)) = (cloud, &mut self.folders) {
             folders.set_cloud(dir);

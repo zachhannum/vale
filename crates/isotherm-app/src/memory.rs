@@ -7,7 +7,7 @@ use isotherm_fields::cells;
 use isotherm_gpu::{Gpu, GpuModel};
 use isotherm_sim::memory::{ledger_bytes, model_bytes, setup_bytes, snapshot_bytes};
 use isotherm_sim::ops::Stencil;
-use isotherm_sim::{Fine, Grid, Model, STEPS_PER_MONTH, STEPS_PER_YEAR, Stepper};
+use isotherm_sim::{Fine, Grid, Model, STEPS_PER_YEAR, Stepper};
 use isotherm_world::World;
 pub use vale_shell::memory::set_test_available;
 
@@ -135,30 +135,86 @@ pub fn year_seconds(ms_per_step_32: f64, face_size: usize) -> f64 {
     ms_per_step_32 * factor * f64::from(STEPS_PER_YEAR) / 1000.0
 }
 
-/// The time of a step at 32 on this device, in milliseconds: the mean of a
-/// few steps of `world`, after two steps that warm the caches.
-pub fn measure_ms_per_step(world: &World) -> f64 {
-    let mut model = Model::new(world, 32);
-    model.run(2);
-    let steps = 8;
-    let start = Instant::now();
-    model.run(steps);
-    start.elapsed().as_secs_f64() * 1000.0 / steps as f64
+/// The steps of the core in a model day of a settled Earth run for each
+/// cell along a face of the core. The runs of the Earth preset on the GTX
+/// 1080 took 71 to 81 steps at a core of 16 and 132 to 152 at a core of 32.
+pub const SETTLED_CORE_STEPS_PER_DAY_PER_CELL: f64 = 4.5;
+
+/// The model steps that a measure times, after one that warms the caches
+/// and compiles the shaders.
+const MEASURE_STEPS: u64 = 4;
+
+/// The time of a model step of a settled run, in milliseconds, from the
+/// time of the steps of an air at rest. The steps of the core set the time
+/// of a step, so the time scales with their ratio.
+fn settled_ms(ms: f64, core_steps: f64, core_n: usize, step_days: f64) -> f64 {
+    let settled = SETTLED_CORE_STEPS_PER_DAY_PER_CELL * core_n as f64 * step_days;
+    ms * settled / core_steps.max(1.0)
 }
 
-/// The time of a step of the GPU model at face size `n` on `gpu`, in
-/// milliseconds: the time of one month after a month that compiles the
-/// shaders. A month ends with a readback, so the time holds all of its
-/// work. `None` if the model does not start or its run ends.
+/// The core of the CPU measure. A core of 16 costs a fraction of a core of
+/// 32 and has the same code.
+const CPU_MEASURE_CORE: usize = 16;
+
+/// The time of a settled model year at a core of 32 over the time at a
+/// core of 16, at grid 32 on the CPU: 1,000 to 1,400 s and 210 to 240 s.
+const CORE_32_OVER_16: f64 = 5.3;
+
+/// The time of a settled step over the time of a step of the air at rest,
+/// for the same steps of the core, on the CPU. The air at rest has no
+/// storms, so its physics costs less. A settled year at grid 32 and a core
+/// of 16 took 210 to 240 s, and the scaled steps of the air at rest gave
+/// 90 s.
+const CPU_SETTLED_OVER_REST: f64 = 2.4;
+
+/// The model steps of the CPU measure after one that warms the caches.
+const CPU_MEASURE_STEPS: u64 = 2;
+
+/// The time of a step at 32 of a settled run on this device, in
+/// milliseconds: the mean of a few steps of the air at rest on a core of
+/// 16, scaled by the ratio of the steps of the core, and by the ratio of a
+/// core of 32 to a core of 16. The model has no spin-up.
+pub fn measure_ms_per_step(world: &World) -> f64 {
+    let mut model = Model::unspun(world, 32, CPU_MEASURE_CORE);
+    model.run(1);
+    let (mut core_steps, start) = (0.0, Instant::now());
+    for _ in 0..CPU_MEASURE_STEPS {
+        model.run(1);
+        core_steps += model.core_steps() as f64;
+    }
+    let ms = start.elapsed().as_secs_f64() * 1000.0 / CPU_MEASURE_STEPS as f64;
+    let step_days = model.setup().dt / 86_400.0;
+    let core_steps = core_steps / CPU_MEASURE_STEPS as f64;
+    CPU_SETTLED_OVER_REST
+        * CORE_32_OVER_16
+        * settled_ms(ms, core_steps, CPU_MEASURE_CORE, step_days)
+}
+
+/// The time of a step of a settled run of the GPU model at face size `n` on
+/// `gpu`, in milliseconds, from a few steps of the air at rest as for
+/// [`measure_ms_per_step`]. `None` if the model does not start or its run
+/// ends.
 pub fn measure_gpu_ms_per_step(gpu: &Gpu, world: &World, face_size: usize) -> Option<f64> {
-    let mut model = GpuModel::new(gpu, world, face_size).ok()?;
-    let month = u64::from(STEPS_PER_MONTH);
-    if Stepper::run(&mut model, month) < month {
+    let mut model = GpuModel::unspun(gpu, world, face_size).ok()?;
+    if Stepper::run(&mut model, 1) < 1 {
         return None;
     }
-    let start = Instant::now();
-    let took = Stepper::run(&mut model, month);
-    (took == month).then(|| start.elapsed().as_secs_f64() * 1000.0 / month as f64)
+    let (mut core_steps, start) = (0.0, Instant::now());
+    for _ in 0..MEASURE_STEPS {
+        if Stepper::run(&mut model, 1) < 1 {
+            return None;
+        }
+        core_steps += model.core_steps() as f64;
+    }
+    let ms = start.elapsed().as_secs_f64() * 1000.0 / MEASURE_STEPS as f64;
+    let step_days = model.setup().dt / 86_400.0;
+    let core_n = isotherm_sim::atmos::default_core(face_size);
+    Some(settled_ms(
+        ms,
+        core_steps / MEASURE_STEPS as f64,
+        core_n,
+        step_days,
+    ))
 }
 
 /// The measured time of a GPU step at 32 and 128, in milliseconds.
