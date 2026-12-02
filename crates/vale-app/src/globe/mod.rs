@@ -153,6 +153,21 @@ const UPLIFT_WEATHER_EVERY: usize = 4;
 /// time, so a slider drag does not start a redraw in each frame.
 const HOLD_SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
 
+/// The default of `Globe::finish_show`.
+const FINISH_SHOW: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// The work of a stroke after the pen goes up, or after a held stroke is
+/// applied.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Finish {
+    /// The line goes to the GPU, with the share of its points that went.
+    Drawing(f32),
+    /// A worker erodes the ground of the stroke.
+    Eroding,
+    /// The stamps, the steps, or the texels of the stroke are on the way.
+    Finishing,
+}
+
 /// The plans of a line that go to the GPU in one frame hold at most this
 /// number of texels of ground, after the first plan. A large ridge at a
 /// large face size has many plans, and each plan holds megabytes.
@@ -710,6 +725,8 @@ struct Active {
     /// The number of rectangles that the GPU has not given back. `None`: the
     /// stroke did not ask for its texels yet.
     reading: Option<usize>,
+    /// The time of the first frame with the pen up and no held stroke.
+    finishing: Option<Instant>,
 }
 
 /// An ocean ridge, a trench, or a basin that shows on the GPU. After the pen goes up,
@@ -1429,6 +1446,12 @@ pub struct Globe {
     events: mpsc::Receiver<Event>,
     /// Pen input that waits for the stroke before it.
     inputs: VecDeque<Input>,
+    /// The pen went down while the stroke before it finished, and the
+    /// samples until the pen goes up do nothing.
+    refused: bool,
+    /// The work of a stroke after the pen goes up shows after this time, so
+    /// a short wait for the texels shows nothing.
+    pub finish_show: std::time::Duration,
     stroke: Option<Active>,
     backlog: Backlog,
     strokes: u64,
@@ -1582,6 +1605,8 @@ impl Globe {
             link,
             events,
             inputs: VecDeque::new(),
+            refused: false,
+            finish_show: FINISH_SHOW,
             stroke: None,
             backlog: Backlog::default(),
             strokes: 0,
@@ -3066,17 +3091,27 @@ impl Globe {
         self.line_done.take()
     }
 
+    /// Starts a stroke. While the stroke before it shows its work, the pen
+    /// does nothing until it goes up.
     pub fn pen_down(&mut self) {
-        self.inputs.push_back(Input::Down);
+        self.refused = self.finishing().is_some();
+        if !self.refused {
+            self.inputs.push_back(Input::Down);
+        }
     }
 
     /// Adds one sample to the stroke. `time` is the start of the frame that
     /// read the sample.
     pub fn pen_sample(&mut self, sample: Sample, time: Instant) {
-        self.inputs.push_back(Input::Sample(sample, time));
+        if !self.refused {
+            self.inputs.push_back(Input::Sample(sample, time));
+        }
     }
 
     pub fn pen_up(&mut self) {
+        if std::mem::take(&mut self.refused) {
+            return;
+        }
         self.inputs.push_back(Input::Up);
     }
 
@@ -3791,6 +3826,12 @@ impl Globe {
         self.margin();
         self.basin();
         self.send_stamps(now);
+        if let Some(active) = &mut self.stroke
+            && active.ended
+            && active.held.is_none()
+        {
+            active.finishing.get_or_insert(now);
+        }
         // A held stroke with no work in progress needs no frames.
         let busy = (self.busy() && !self.held_idle()) || self.loading() || self.details_loading();
         let compiling = compile::compiling();
@@ -3986,6 +4027,7 @@ impl Globe {
                         held: None,
                         ended: false,
                         reading: None,
+                        finishing: None,
                     });
                 }
                 Input::Sample(sample, time) => {
@@ -4456,6 +4498,26 @@ impl Globe {
     /// True while the held stroke follows a change of the settings.
     pub fn held_updating(&self) -> bool {
         self.holding().is_some() && !self.held_idle()
+    }
+
+    /// The work of the stroke after the pen goes up or the held stroke is
+    /// applied, if it takes longer than `finish_show`.
+    pub fn finishing(&self) -> Option<Finish> {
+        let active = self
+            .stroke
+            .as_ref()
+            .filter(|a| a.ended && a.held.is_none())?;
+        if active.finishing?.elapsed() < self.finish_show {
+            return None;
+        }
+        if let Some(ridge) = active.ridge.as_ref().filter(|r| !r.all_sent()) {
+            let share = ridge.sent as f32 / ridge.line.len().max(1) as f32;
+            return Some(Finish::Drawing(share));
+        }
+        if self.eroder.pending() {
+            return Some(Finish::Eroding);
+        }
+        Some(Finish::Finishing)
     }
 
     /// The mode of the held stroke. After the pen goes up, an ocean ridge, a

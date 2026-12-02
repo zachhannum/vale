@@ -103,6 +103,10 @@ pub const DISCARD: &str = "Discard";
 /// the settings and after.
 pub const UPDATING: &str = "Updating…";
 pub const READY: &str = "Ready";
+/// The state on the canvas of a stroke that works after the pen goes up.
+pub const DRAWING: &str = "Drawing…";
+pub const ERODING: &str = "Eroding…";
+pub const FINISHING: &str = "Finishing…";
 
 /// The hint of the basin mode.
 pub fn basin_hint(globe: &crate::globe::Globe) -> &'static str {

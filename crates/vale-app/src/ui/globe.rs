@@ -29,7 +29,7 @@ use crate::globe::sweep;
 use crate::globe::symbol::{GlobeScatter, SymbolMesh, append_missing, view_places};
 use crate::globe::vector;
 use crate::globe::view::GlobeView;
-use crate::globe::{FingerPress, Globe, Paint, RasterMask, WorldView};
+use crate::globe::{FingerPress, Finish, Globe, Paint, RasterMask, WorldView};
 use crate::lod;
 use crate::mask::MaskedFeature;
 use crate::measure::{DENSIFY_DEG, MOUSE, Measure, TapPress};
@@ -2001,7 +2001,7 @@ fn held_buttons(ui: &egui::Ui, state: &mut AppState, rect: egui::Rect) {
     let outline = globe.brushing() && globe.brush.mode == Mode::Basin;
     let outline = outline && globe.basin_outline().is_some();
     if globe.holding().is_none() && !outline {
-        return;
+        return finish_state(ui, globe, rect);
     }
     let at = rect.center_bottom() - egui::vec2(0.0, 24.0);
     egui::Area::new(egui::Id::new("held-buttons"))
@@ -2036,6 +2036,37 @@ fn held_buttons(ui: &egui::Ui, state: &mut AppState, rect: egui::Rect) {
                     }
                     if ui.button(APPLY).clicked() {
                         globe.apply_held();
+                    }
+                });
+            });
+        });
+}
+
+/// The state of a stroke that works after the pen goes up, at the bottom of
+/// the canvas: a spinner, the state, and the progress of a line that goes to
+/// the GPU.
+fn finish_state(ui: &egui::Ui, globe: &Globe, rect: egui::Rect) {
+    use super::panels::{DRAWING, ERODING, FINISHING};
+    let Some(finish) = globe.finishing() else {
+        return;
+    };
+    let at = rect.center_bottom() - egui::vec2(0.0, 24.0);
+    egui::Area::new(egui::Id::new("finish-state"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(at)
+        .pivot(egui::Align2::CENTER_BOTTOM)
+        .interactable(false)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new());
+                    match finish {
+                        Finish::Drawing(share) => {
+                            ui.label(DRAWING);
+                            ui.add(egui::ProgressBar::new(share).desired_width(96.0));
+                        }
+                        Finish::Eroding => _ = ui.label(ERODING),
+                        Finish::Finishing => _ = ui.label(FINISHING),
                     }
                 });
             });
