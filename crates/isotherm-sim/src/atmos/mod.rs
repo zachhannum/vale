@@ -21,6 +21,7 @@ pub mod spinup;
 
 pub use atmosphere::{
     Atmosphere, Config, Diagnostics, Planner, Timers, default_core, max_step, sea_level_pressure,
+    tracer_steps,
 };
 pub use column::{Cache, ColumnIn, ColumnOut, ColumnState, step_column};
 

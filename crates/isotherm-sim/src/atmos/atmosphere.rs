@@ -124,6 +124,13 @@ impl Planner {
     }
 }
 
+/// The steps of the core in one move of the tracers, for a block of
+/// physics of `block_steps` steps of the core. The CPU and the GPU use this
+/// one rule.
+pub fn tracer_steps(block_steps: usize) -> usize {
+    block_steps.clamp(1, crate::dycore::step::MAX_TRACER_STEPS)
+}
+
 /// The sea-level pressure of Trenberth, Berry, and Buja (1993), in the form
 /// of the CCM3: the temperature of the ground is the one of the lowest level
 /// extrapolated by 6.5 K/km, and the limits of 290.5 K and 255 K bound the
@@ -685,7 +692,7 @@ impl Atmosphere {
             self.apply_carry(share);
             self.physics(surface, &tau, dt_block, dt_block / dt_model, refresh);
             self.since_radiation += dt_block;
-            self.core.params.tracer_every = k.min(crate::dycore::step::MAX_TRACER_STEPS);
+            self.core.params.tracer_every = tracer_steps(k);
             t_phys += t0.elapsed().as_secs_f64();
             let t1 = Instant::now();
             for _ in 0..j {

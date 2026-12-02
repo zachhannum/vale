@@ -17,7 +17,7 @@ use bytemuck::{Pod, Zeroable};
 use isotherm_fields::Means;
 use isotherm_sim::atmos::spinup::{COLUMN_DAYS, FIXED_DAYS};
 use isotherm_sim::atmos::{
-    Atmosphere as Air, BANDS, CP, Cache, Config, Planner, TILES, default_core,
+    Atmosphere as Air, BANDS, CP, Cache, Config, Planner, TILES, default_core, tracer_steps,
 };
 use isotherm_sim::circulation::east_north;
 use isotherm_sim::coupling::{Downscale, SurfaceBlocks, reduce};
@@ -1106,6 +1106,7 @@ impl GpuCoreModel {
             }
             queue.submit([encoder.finish()]);
             self.since_radiation += dt_block;
+            self.core.set_tracer_every(tracer_steps(k));
             self.core.step(j, dt);
             left -= j;
         }

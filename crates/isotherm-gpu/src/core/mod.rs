@@ -580,6 +580,23 @@ impl GpuCore {
         out
     }
 
+    /// The length of the last step, in s.
+    pub fn step_length(&self) -> f64 {
+        self.dt
+    }
+
+    /// Sets the steps of the core in one move of the tracers; 0 takes them
+    /// from the tracer step of the parameters.
+    pub fn set_tracer_every(&mut self, steps: usize) {
+        self.p.tracer_every = steps;
+    }
+
+    /// The steps of the core in one move of the tracers that the model set,
+    /// or 0.
+    pub fn tracer_setting(&self) -> usize {
+        self.p.tracer_every
+    }
+
     fn tracer_every(&self, dt: f64) -> usize {
         match self.p.tracer_every {
             0 => ((self.p.tracer_step / dt + 0.25).floor() as usize).clamp(1, MAX_TRACER_STEPS),

@@ -8,6 +8,8 @@ use std::f64::consts::PI;
 use isotherm_fields::Output;
 use isotherm_gpu::{Gpu, GpuModel};
 
+use isotherm_sim::atmos::atmosphere::PHYSICS_STEP;
+use isotherm_sim::atmos::tracer_steps;
 use isotherm_sim::{Grid, Model, Params, STEPS_PER_YEAR, Stepper};
 
 const FACE: usize = 64;
@@ -90,6 +92,21 @@ fn the_climate_of_year_two_at_64_matches_the_cpu() {
         assert!((cpu.zonal[b] - on_gpu.zonal[b]).abs() < ZONAL_K, "band {b}");
     }
     assert!((on_gpu.cycle / cpu.cycle - 1.0).abs() < CYCLE_SHARE);
+}
+
+/// The GPU moves the tracers once in each block of physics, as the CPU
+/// does, and not once in each tracer step of the parameters.
+#[test]
+#[ignore = "gpu"]
+fn the_tracers_move_once_in_each_block_as_on_the_cpu() {
+    let gpu = Gpu::new(true).expect("the GPU tests need a wgpu adapter");
+    let world = isotherm_import::earth().unwrap();
+    let mut model = GpuModel::with_core(&gpu, &world, FACE, Some(CORE)).unwrap();
+    model.run(3);
+    let core = model.as_core().unwrap().core();
+    let dt = core.step_length();
+    let block = ((PHYSICS_STEP / dt).round() as usize).max(1);
+    assert_eq!(core.tracer_setting(), tracer_steps(block));
 }
 
 /// The global and tropical means of each output of year 2, CPU against GPU,
