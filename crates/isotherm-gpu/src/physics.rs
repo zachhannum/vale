@@ -12,6 +12,7 @@
 
 use std::collections::HashMap;
 
+use isotherm_sim::atmos::radiation;
 use isotherm_sim::atmos::{BANDS, Cache, Physics, TILES, Tile};
 use isotherm_sim::dycore::vertical::Levels;
 
@@ -155,8 +156,9 @@ impl GpuPhysics {
             table.extend([f(vert.a[k]), f(vert.b[k]), f(da), f(db)]);
         }
         gpu.queue.write_buffer(&bufs["lv"], 0, bytes(&table));
-        let params = gpu.uniform("physics params", &[0u8; 192]);
+        let params = gpu.uniform("physics params", &[0u8; 256]);
         let gray = phys.gray_profile;
+        let vis_sun = isotherm_world::black_body_fraction(isotherm_world::VISIBLE_EDGE_M, 5772.0);
         let words: Vec<u32> = vec![
             n as u32,
             l as u32,
@@ -200,6 +202,18 @@ impl GpuPhysics {
             f(phys.tofd[3]),
             f(gray.unwrap_or(0.0)),
             u32::from(gray.is_some()),
+            0,
+            0,
+            f(radiation::BYRNE_A),
+            f(radiation::BYRNE_B),
+            f(radiation::DRY_EARTH),
+            f(radiation::MU0_EFFECTIVE),
+            f(vis_sun),
+            f(1.0 - vis_sun),
+            f(radiation::CLOUD_WATER_0),
+            f(radiation::CLOUD_HEIGHT_A),
+            f(radiation::CLOUD_DIFFUSIVITY),
+            f(radiation::CLOUD_KAPPA_LIQUID),
             0,
             0,
         ];
@@ -303,6 +317,14 @@ impl GpuPhysics {
         self.gpu
             .queue
             .write_buffer(&self.params, 8, bytes(&[u32::from(refresh)]));
+    }
+
+    /// Sets the cosine of the zenith angle of the shortwave
+    /// (`radiation::MU0_EFFECTIVE` at the start).
+    pub fn set_mu0(&self, mu0: f64) {
+        self.gpu
+            .queue
+            .write_buffer(&self.params, 188, bytes(&[f(mu0)]));
     }
 
     /// The surface pressure of each column, and the temperature, the
