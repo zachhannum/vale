@@ -2885,6 +2885,7 @@ fn an_edit_after_frames_with_no_change_is_saved() {
     assert_eq!(state.session.as_ref().unwrap().saves(), saves);
     state.save_tick(false, start + SAVE_DELAY);
     assert_eq!(state.session.as_ref().unwrap().saves(), saves + 1);
+    state.session.as_ref().unwrap().wait_for_save();
     assert_eq!(ProjectFile::open(&path).unwrap().1.world.name, "Edited");
 }
 
@@ -2913,6 +2914,7 @@ fn a_change_of_the_bands_after_a_tick_with_no_change_is_saved() {
         now + SAVE_DELAY,
     );
     assert_eq!(tick.unwrap(), None);
+    session.wait_for_save();
     let project = ProjectFile::open(&path).unwrap().1;
     assert_eq!(project.rasters()[0].colors[2], [1, 2, 3]);
     assert!(session.undo(&mut doc, &mut maps(&mut map)).unwrap());
