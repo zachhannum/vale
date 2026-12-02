@@ -1,7 +1,7 @@
 //! The iPad layout of the world workspace: a full-screen canvas with
 //! floating cards.
 
-use eframe::egui::{self, Order, Rect, pos2, vec2};
+use eframe::egui::{self, Order, Rect, Vec2, pos2, vec2};
 use vale_sphere::LonLat;
 use vale_store::{CollectionId, GeometryKind, ImageId, Layer, LayerId, LayerKind, MapId, RasterId};
 use vale_terrain::{Mode, TRENCH_DIP_DEG};
@@ -13,7 +13,6 @@ use super::raster_form::{self, RasterForm};
 use super::select;
 use super::world_form::{self, WorldForm};
 use super::{Action, AppState, Note, SaveMark, Workspace, globe, is_height, panels};
-use crate::globe::Tool;
 use crate::globe::brush::{
     ABYSSAL_RATE_MM, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BRANCHING, CHANNEL_KM, EROSION,
     FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND, HILL_LENGTH, HILL_SCALE,
@@ -27,6 +26,7 @@ use crate::globe::combine::PolygonMode;
 use crate::globe::line::{DEFAULT_SMOOTHING, LineSettings};
 use crate::globe::snap;
 use crate::globe::sweep;
+use crate::globe::{Finish, Tool};
 use crate::session::{WorldFile, worlds_of};
 use crate::strip::{self, Slider};
 use crate::world;
@@ -4406,7 +4406,7 @@ fn held_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls,
     let card = match globe.holding() {
         Some(_) => HeldCard::Held(globe.held_updating()),
         None if outline && globe.basin_outline().is_some() => HeldCard::Outline,
-        None => return,
+        None => return finish_card(ctx, state, rects),
     };
     let mut buttons = vec![(panels::DISCARD, theme::WARN)];
     if globe.basin_rivers() >= 2 {
@@ -4441,20 +4441,7 @@ fn held_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls,
     }
     let button = HELD_BUTTON.min((room - width(slot, 0.0)) / count).floor();
     let size = vec2(width(slot, button), PANEL_ROW + 2.0 * PAD);
-    let mut bottom = rects.screen.bottom() - rects.bands.bottom - geometry::GAP;
-    for top in [rects.readout, rects.sheet, rects.bar]
-        .into_iter()
-        .flatten()
-        .map(|r| r.top())
-    {
-        bottom = bottom.min(top - geometry::GAP);
-    }
-    let middle = geometry::canvas_part(rects.screen, rects.fold).center().x;
-    let mut rect = Rect::from_min_size(pos2(middle - size.x / 2.0, bottom - size.y), size);
-    let panels = &state.pad.panels;
-    if let Some((_, panel)) = panels.iter().find(|(_, panel)| panel.intersects(rect)) {
-        rect = rect.translate(vec2(panel.right() + geometry::GAP - rect.left(), 0.0));
-    }
+    let rect = canvas_card_rect(state, rects, size);
     let mut clicked = None;
     // The card grows from the place where the pen left the canvas.
     let hold = ctx
@@ -4504,6 +4491,96 @@ fn held_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls,
         Some(panels::FLIP_SIDE) => globe.flip_trench(),
         _ => {}
     }
+}
+
+/// The place of a card of size `size` at the bottom of the canvas, above the
+/// readout. An open panel pushes the card to its right.
+fn canvas_card_rect(state: &AppState, rects: &Rects, size: Vec2) -> Rect {
+    let mut bottom = rects.screen.bottom() - rects.bands.bottom - geometry::GAP;
+    for top in [rects.readout, rects.sheet, rects.bar]
+        .into_iter()
+        .flatten()
+        .map(|r| r.top())
+    {
+        bottom = bottom.min(top - geometry::GAP);
+    }
+    let middle = geometry::canvas_part(rects.screen, rects.fold).center().x;
+    let mut rect = Rect::from_min_size(pos2(middle - size.x / 2.0, bottom - size.y), size);
+    let panels = &state.pad.panels;
+    if let Some((_, panel)) = panels.iter().find(|(_, panel)| panel.intersects(rect)) {
+        rect = rect.translate(vec2(panel.right() + geometry::GAP - rect.left(), 0.0));
+    }
+    rect
+}
+
+/// The width of the progress bar of the card of a finishing stroke.
+const FINISH_BAR: f32 = 96.0;
+
+/// The card of a stroke that works after the pen goes up, in the place of
+/// the card of a held stroke: a spinner and the state, and the progress bar
+/// of a line that goes to the GPU. It takes no touch.
+fn finish_card(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
+    let Some(finish) = state.globe.finishing() else {
+        return;
+    };
+    let (text, share) = match finish {
+        Finish::Drawing(share) => (panels::DRAWING, Some(share)),
+        Finish::Eroding => (panels::ERODING, None),
+        Finish::Finishing => (panels::FINISHING, None),
+    };
+    let lead = 24.0;
+    let text_width = ctx.fonts_mut(|fonts| {
+        let galley = fonts.layout_no_wrap(text.to_string(), theme::body(), theme::MUTE);
+        galley.size().x.ceil()
+    });
+    let bar = if share.is_some() {
+        FINISH_BAR + BODY_PAD
+    } else {
+        0.0
+    };
+    let size = vec2(
+        lead + text_width + bar + 2.0 * BODY_PAD,
+        PANEL_ROW + 2.0 * PAD,
+    );
+    let rect = canvas_card_rect(state, rects, size);
+    let hold = ctx
+        .input(|i| i.pointer.latest_pos())
+        .unwrap_or(rect.center_top());
+    widgets::card_from(
+        ctx,
+        state.globe.backdrop(),
+        "pad-finish",
+        rect,
+        Order::Middle,
+        theme::CARD_RADIUS.into(),
+        hold.clamp(rect.min, rect.max),
+        |ui| {
+            let middle = rect.center().y;
+            let left = rect.left() + BODY_PAD;
+            let spin = Rect::from_center_size(pos2(left + 8.0, middle), vec2(16.0, 16.0));
+            ui.put(spin, egui::Spinner::new().size(16.0).color(theme::MUTE));
+            let place = Rect::from_min_size(
+                pos2(left + lead, rect.top()),
+                vec2(text_width, rect.height()),
+            );
+            let label = egui::RichText::new(text)
+                .font(theme::body())
+                .color(theme::MUTE);
+            let label = egui::Label::new(label).selectable(false);
+            ui.put(place, label.wrap_mode(egui::TextWrapMode::Extend));
+            if let Some(share) = share {
+                let x = rect.right() - BODY_PAD - FINISH_BAR;
+                let place =
+                    Rect::from_min_size(pos2(x, rect.top()), vec2(FINISH_BAR, rect.height()));
+                let mut ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(place)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                toolbox::progress_bar(&mut ui, share);
+            }
+        },
+    );
 }
 
 /// The workspace menu of the compact layout: the two workspaces, the Worlds
