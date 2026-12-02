@@ -157,8 +157,8 @@ jobs:
         run: cargo test -p isotherm-gpu --test gpu -- --ignored
 
       # The GPU tests of the preview run here. The GPU tests of the core run
-      # on a local GPU only: `step`, `surface`, `core`, `physics`, and
-      # `coupling` of `isotherm-gpu`. They are too slow on a software GPU.
+      # on a local GPU only: the test files `step` and `surface`, and the other
+      # GPU tests of the core in `isotherm-gpu`. They are too slow on a software GPU.
       - name: Run the GPU tier of the preview
         if: ${{ !cancelled() }}
         run: cargo test --release -p isotherm-gpu --test preview --test run -- --ignored --skip manual_ --skip update_
