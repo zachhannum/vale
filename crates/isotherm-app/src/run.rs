@@ -352,9 +352,11 @@ impl Simulation {
         core: Option<usize>,
     ) -> Simulation {
         let mut failure = None;
-        let (mut model, on_gpu): (Box<dyn Stepper>, bool) = match gpu
-            .map(|gpu| GpuModel::with_core(gpu, world, face_size, core))
-        {
+        // With no core grid, the face size picks the air, as on the CPU.
+        let (mut model, on_gpu): (Box<dyn Stepper>, bool) = match gpu.map(|gpu| match core {
+            Some(_) => GpuModel::with_core(gpu, world, face_size, core),
+            None => GpuModel::new(gpu, world, face_size),
+        }) {
             Some(Ok(model)) => (Box::new(model), true),
             failed => {
                 if let Some(Err(error)) = failed {
