@@ -8,8 +8,9 @@ use std::f64::consts::FRAC_PI_2;
 
 use vale_terrain::{
     ChannelShape, CoarseHeights, ErodeBrush, ErodeGrid, ErodeStep, Erosion, FlowMap, HotspotLine,
-    Limits, MarginPlan, OuterFlow, Rain, RangeLine, RangeSpec, TrenchLine, WINDOW_CELLS, Window,
-    WindowHeights, erode_hotspot, erode_margin, erode_range, erode_trench,
+    HotspotWindows, IslandErosion, Limits, MarginPlan, OuterFlow, Rain, RangeLine, RangeSpec,
+    TrenchLine, WINDOW_CELLS, Window, WindowHeights, erode_hotspot, erode_islands, erode_margin,
+    erode_range, erode_trench,
 };
 
 use super::math::V3;
@@ -115,11 +116,20 @@ pub enum Ground {
     /// The cells of a window in the ground of the view of the stroke. The
     /// stroke began on `Nested` ground.
     Follow(WindowHeights),
+    /// The cells of the parts of the windows of a hotspot track, in the
+    /// order of the parts. Only a `Lift::Hotspot` erodes them.
+    Islands(HotspotWindows, Vec<WindowHeights>),
+}
+
+/// The cells of the erosion of a stroke.
+enum Cells {
+    One(Box<Erosion>),
+    Islands(IslandErosion),
 }
 
 /// The erosion of a stroke.
 struct Work {
-    erosion: Erosion,
+    erosion: Cells,
     /// The flow of the ground of the view at the start of the stroke.
     /// `Some`: its water comes into the window of the stroke.
     outer: Option<OuterFlow>,
@@ -141,6 +151,12 @@ impl Ground {
             _ => None,
         };
         let erosion = match (self, &outer) {
+            (Ground::Islands(windows, parts), _) => {
+                return Work {
+                    erosion: Cells::Islands(IslandErosion::new(windows, parts)),
+                    outer,
+                };
+            }
             (Ground::Global { heights, face_size }, _) => Erosion::global(heights, *face_size),
             (Ground::Window { heights, global }, _) => {
                 Erosion::window(heights, &FlowMap::new(global))
@@ -151,7 +167,10 @@ impl Ground {
                 _,
             ) => Erosion::window_alone(heights),
         };
-        Work { erosion, outer }
+        Work {
+            erosion: Cells::One(Box::new(erosion)),
+            outer,
+        }
     }
 
     /// Gives this ground to a stroke that goes on. If the stroke has the
@@ -159,14 +178,17 @@ impl Ground {
     /// of the stroke keep their heights. On `Follow` ground, the water of
     /// the view of the stroke still comes in.
     fn move_work(&self, work: &mut Work) {
-        let window = matches!(work.erosion.grid(), ErodeGrid::Window(_));
-        match self {
-            Ground::Alone(heights) if window => {
-                work.erosion = work.erosion.moved(heights, None);
+        let window = match &work.erosion {
+            Cells::One(erosion) if matches!(erosion.grid(), ErodeGrid::Window(_)) => Some(erosion),
+            _ => None,
+        };
+        match (self, window) {
+            (Ground::Alone(heights), Some(erosion)) => {
+                work.erosion = Cells::One(Box::new(erosion.moved(heights, None)));
                 work.outer = None;
             }
-            Ground::Follow(heights) if window => {
-                work.erosion = work.erosion.moved(heights, work.outer.as_ref());
+            (Ground::Follow(heights), Some(erosion)) => {
+                work.erosion = Cells::One(Box::new(erosion.moved(heights, work.outer.as_ref())));
             }
             _ => *work = self.begin(),
         }
@@ -208,9 +230,11 @@ pub enum Lift {
     /// stroke is the ground from before the margin.
     Margin(Arc<Vec<MarginPlan>>),
     /// The cells under the islands of the finished line take the chain, and
-    /// the steps erode it, as `erode_hotspot`. The rate of the request is
-    /// the erosion setting, and the request has no brushes. The ground of
-    /// the stroke is the ground from before the stroke.
+    /// the steps erode it, as `erode_hotspot`. On `Islands` ground, the
+    /// islands erode as `erode_islands`, on a thread for each core. The rate
+    /// of the request is the erosion setting, and the request has no
+    /// brushes. The ground of the stroke is the ground from before the
+    /// stroke.
     Hotspot(Arc<HotspotLine>),
     /// The cells under the volcanoes of the arc of the finished trench take
     /// the arc, and the steps erode it, as `erode_trench`. The rest is as
@@ -252,12 +276,27 @@ const UPLIFT_STEPS: usize = 4;
 /// and it has no flow noise. A margin and a hotspot track set their own
 /// limits.
 fn step(
-    erosion: &mut Erosion,
+    erosion: &mut Cells,
     brushes: &[ErodeBrush],
     rate: f64,
     lift: Lift,
     settings: StepSettings,
 ) -> ErodeStep {
+    let erosion = match erosion {
+        Cells::One(erosion) => erosion,
+        Cells::Islands(islands) => {
+            let Lift::Hotspot(line) = lift else {
+                unreachable!("only a hotspot track erodes the cells of islands");
+            };
+            islands.set_limits(settings.limits);
+            islands.set_rain(settings.rain);
+            islands.set_channel(settings.channel);
+            let (seed, branching) = settings.branching;
+            islands.set_branching(seed, branching);
+            let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+            return erode_islands(islands, &line, rate, threads);
+        }
+    };
     erosion.set_limits(settings.limits);
     erosion.set_rain(settings.rain);
     erosion.set_channel(settings.channel);
