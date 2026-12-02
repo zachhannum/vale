@@ -19,7 +19,7 @@ pub const LINES_TO_POLYGONS_ABOUT: &str = "Makes a polygon for each area that th
 pub const POINTS: &str = "Point layer";
 pub const LIMIT: &str = "Limit";
 pub const COLOR_STOP: &str = "Color stop";
-pub const GAP: &str = "Gap";
+pub const GAP: &str = "Snap distance";
 /// The note of the page when the output layer is out of date.
 pub const STALE: &str = "An input changed after the last run. A new run replaces the layer.";
 /// The default gap, in kilometers.

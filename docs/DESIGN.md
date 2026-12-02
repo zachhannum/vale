@@ -459,9 +459,9 @@ The polygons are an output layer of the toolbox. When the heightmap changes, the
 
 The operation "Lines to polygons" takes one or more line layers, and it writes one polygon layer. Each area that the lines close is one polygon feature. You draw the borders of countries as lines, and the operation makes the countries. Two neighbors share the vertices of their border, so they have no gap and no overlap. The edges are great-circle arcs, so an area across the 180 degree meridian, around a pole, or across a face edge is one feature.
 
-The Gap control sets a distance on the ground, from 0 to 500 km. A line end that is no farther than the gap from another line goes on to the nearest point of that line. In each group of connected lines, the largest area is outside, and it is not a polygon. If a group of lines is inside an area of another group, that area has a hole for the group.
+The Snap distance control sets a distance on the ground, from 0 to 500 km. A line end that is no farther than this distance from another line goes on to the nearest point of that line. In each group of connected lines, the largest area is outside, and it is not a polygon. If a group of lines is inside an area of another group, that area has a hole for the group.
 
-The Limit row chooses a polygon layer or a raster layer. For a raster layer, the Color stop row chooses a stop, and the limit is the area at or above that stop. On a height layer, the default stop is 0 m, so the limit is the land. The outline of the limit divides the areas too, and only the areas inside the limit stay. A line end also closes on the outline of the limit within the gap.
+The Limit row chooses a polygon layer or a raster layer. For a raster layer, the Color stop row chooses a stop, and the limit is the area at or above that stop. On a height layer, the default stop is 0 m, so the limit is the land. The outline of the limit divides the areas too, and only the areas inside the limit stay. A line end also closes on the outline of the limit within the snap distance.
 
 A run writes new polygons, so attributes that you type into the output do not stay. The row "Point layer" chooses a point layer for the attributes. Each polygon takes the attributes of the one point inside it. A polygon with no point or with two or more points has no attributes.
 
