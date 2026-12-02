@@ -11,6 +11,10 @@ use crate::globe::Tool;
 use crate::globe::brush::{AreaPaint, BrushSettings, FLOW, SAVED_STRENGTH_M, SIZE_POINTS};
 use crate::globe::combine::PolygonMode;
 use crate::globe::line::LineSettings;
+use crate::globe::pressure::{
+    POLYGON_BRUSH_TARGETS, Pressure, PressureCurve, PressureTarget, PressureTargets,
+    pressure_targets,
+};
 use crate::globe::snap::SnapSettings;
 use crate::globe::sweep;
 use crate::pen::PenSwitch;
@@ -200,6 +204,7 @@ struct ModeSettings {
     hardness: f64,
     flow: f64,
     strength_m: f64,
+    pressure: Pressure,
 }
 
 impl ModeSettings {
@@ -210,6 +215,15 @@ impl ModeSettings {
             hardness: brush.hardness,
             flow: brush.flow,
             strength_m: brush.strength_m,
+            pressure: brush.pressure,
+        }
+    }
+
+    /// The settings of a new brush of `mode`.
+    fn new(mode: Mode) -> ModeSettings {
+        ModeSettings {
+            pressure: Pressure::for_mode(mode),
+            ..ModeSettings::of(&BrushSettings::default())
         }
     }
 
@@ -218,6 +232,7 @@ impl ModeSettings {
         brush.lock = self.lock;
         brush.hardness = self.hardness;
         brush.flow = self.flow;
+        brush.pressure = self.pressure;
         let limits = brush.strength_limits();
         brush.strength_m = self.strength_m.clamp(*limits.start(), *limits.end());
     }
@@ -306,7 +321,7 @@ impl Tools {
             Some(held) if held != brush.mode => {
                 self.keep(held, ModeSettings::of(brush));
                 let new = self.mode(brush.mode);
-                let new = new.unwrap_or_else(|| ModeSettings::of(&BrushSettings::default()));
+                let new = new.unwrap_or_else(|| ModeSettings::new(brush.mode));
                 changed |= new != ModeSettings::of(brush);
                 new.apply(brush);
             }
@@ -436,6 +451,7 @@ impl Tools {
                 "mode {name} {} {lock} {} {} {}",
                 s.size_points, s.hardness, s.flow, s.strength_m
             ));
+            lines.push(pressure_line(name, &s.pressure));
         }
         let mut brush = *brush;
         for (key, field) in FLOATS {
@@ -473,6 +489,7 @@ impl Tools {
         lines.push(format!("reshape_shared {}", line.reshape_shared));
         lines.push(format!("polygon_mode {}", mode_name(polygon_mode)));
         lines.push(format!("polygon_brush_size {}", line.brush_size));
+        lines.push(pressure_line(POLYGON_BRUSH, &line.brush_pressure));
         lines.push(format!("snap {}", snap.on));
         lines.push(format!("snap_distance {}", snap.distance));
         lines.push(format!("focus_new_features {}", self.focus_new));
@@ -563,8 +580,35 @@ impl Tools {
         if let Some(steps) = value("scarp_steps").and_then(|v| v.parse::<u32>().ok()) {
             brush.scarp_steps = steps;
         }
-        if let Some(settings) = self.mode(brush.mode) {
-            settings.apply(brush);
+        // A file of an older version has no pressure lines, so each mode
+        // keeps the pressure settings of a new brush.
+        for (_, text) in pairs().filter(|(key, _)| *key == "pressure") {
+            let Some((name, rest)) = text.split_once(' ') else {
+                continue;
+            };
+            if name == POLYGON_BRUSH {
+                if let Some(pressure) = parse_pressure(rest, POLYGON_BRUSH_TARGETS) {
+                    line.brush_pressure = pressure;
+                }
+                continue;
+            }
+            let Some(&(mode, _)) = MODES.iter().find(|(_, n)| *n == name) else {
+                continue;
+            };
+            if let Some(pressure) = parse_pressure(rest, pressure_targets(mode)) {
+                let settings = self.mode(mode).unwrap_or_else(|| ModeSettings::new(mode));
+                self.keep(
+                    mode,
+                    ModeSettings {
+                        pressure,
+                        ..settings
+                    },
+                );
+            }
+        }
+        match self.mode(brush.mode) {
+            Some(settings) => settings.apply(brush),
+            None => brush.pressure = Pressure::for_mode(brush.mode),
         }
         self.held = Some(brush.mode);
 
@@ -664,8 +708,52 @@ fn parse_mode(text: &str) -> Option<(Mode, ModeSettings)> {
         hardness: float(hardness)?.clamp(0.0, 1.0),
         flow: float(flow)?.clamp(*FLOW.start(), *FLOW.end()),
         strength_m: float(strength)?.clamp(*SAVED_STRENGTH_M.start(), *SAVED_STRENGTH_M.end()),
+        pressure: Pressure::for_mode(mode),
     };
     Some((mode, settings))
+}
+
+/// The name of the Polygon brush in a pressure line.
+const POLYGON_BRUSH: &str = "polygon_brush";
+
+/// The pressure line of the brush or the mode `name`: the name, the targets
+/// or `none`, and the points of the curve.
+fn pressure_line(name: &str, pressure: &Pressure) -> String {
+    let targets: Vec<&str> = pressure.targets.iter().map(PressureTarget::key).collect();
+    let targets = if targets.is_empty() {
+        "none".to_string()
+    } else {
+        targets.join(",")
+    };
+    let mut line = format!("pressure {name} {targets}");
+    for [x, y] in pressure.curve.points() {
+        line.push_str(&format!(" {x}:{y}"));
+    }
+    line
+}
+
+/// The pressure settings of a pressure line after its name. A target that
+/// this version does not know, or that `offered` does not hold, is left
+/// out. A bad point gives `None`.
+fn parse_pressure(text: &str, offered: &[PressureTarget]) -> Option<Pressure> {
+    let mut words = text.split(' ');
+    let mut targets = PressureTargets::NONE;
+    match words.next()? {
+        "none" => {}
+        list => {
+            let known = list.split(',').filter_map(PressureTarget::from_key);
+            for target in known.filter(|t| offered.contains(t)) {
+                targets.set(target, true);
+            }
+        }
+    }
+    let point = |word: &str| {
+        let (x, y) = word.split_once(':')?;
+        Some([x.parse::<f64>().ok()?, y.parse::<f64>().ok()?])
+    };
+    let points: Option<Vec<[f64; 2]>> = words.map(point).collect();
+    let curve = PressureCurve::from_points(&points?)?;
+    Some(Pressure { targets, curve })
 }
 
 /// The text of the file in the state folder `dir`. `None`: the folder
@@ -1121,6 +1209,107 @@ mod tests {
         assert_eq!(globe.line.smoothing, 0.7);
         globe.choose(Choice::Tool(Tool::Line));
         assert_eq!(globe.line.smoothing, 0.2);
+    }
+
+    /// The pressure settings with these targets on and the curve through
+    /// (0.35, 0.6).
+    fn changed_pressure(targets: &[PressureTarget]) -> Pressure {
+        Pressure {
+            targets: PressureTargets::of(targets),
+            curve: PressureCurve::from_points(&[[0.0, 0.0], [0.35, 0.6], [1.0, 1.0]]).unwrap(),
+        }
+    }
+
+    /// The tools of a new globe after a load of `text`.
+    fn loaded(text: &str) -> Globe {
+        let mut globe = Globe::new();
+        let mut snap = SnapSettings::default();
+        let (brush, line) = (&mut globe.brush, &mut globe.line);
+        globe
+            .tools
+            .load(text, &mut Tool::Pan, brush, line, &mut snap);
+        globe
+    }
+
+    #[test]
+    fn the_pressure_settings_of_each_mode_stay_after_a_write_and_a_read() {
+        let mut globe = Globe::new();
+        let mut wanted = Vec::new();
+        for (mode, _) in MODES {
+            globe.choose(Choice::Brush(mode));
+            assert_eq!(globe.brush.pressure, Pressure::for_mode(mode), "{mode:?}");
+            let offered = pressure_targets(mode);
+            let pressure = changed_pressure(&offered[..offered.len().min(2)]);
+            globe.brush.pressure = pressure;
+            wanted.push((mode, pressure));
+        }
+        globe.choose(Choice::Tool(Tool::PolygonBrush));
+        globe.line.brush_pressure = changed_pressure(&[]);
+        let text = globe
+            .tools
+            .text(&globe.brush, &globe.line, &SnapSettings::default());
+        assert!(text.contains("pressure raise size,hardness 0:0 0.35:0.6 1:1"));
+        assert!(text.contains("pressure basin none 0:0 0.35:0.6 1:1"));
+        assert!(text.contains("pressure polygon_brush none 0:0 0.35:0.6 1:1"));
+
+        let mut read = loaded(&text);
+        assert_eq!(read.line.brush_pressure, changed_pressure(&[]));
+        for (mode, pressure) in wanted {
+            read.choose(Choice::Brush(mode));
+            assert_eq!(read.brush.pressure, pressure, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_file_with_no_pressure_lines_loads_the_defaults() {
+        let mut globe = loaded(
+            "brush_mode trench
+mode raise 50 none 0.5 0.8 1500",
+        );
+        assert_eq!(globe.brush.mode, Mode::Trench);
+        assert_eq!(globe.brush.pressure, Pressure::for_mode(Mode::Trench));
+        assert_eq!(globe.line.brush_pressure, Pressure::polygon_brush());
+        globe.choose(Choice::Brush(Mode::Raise));
+        assert_eq!(globe.brush.size_points, 50.0);
+        assert_eq!(globe.brush.pressure, Pressure::for_mode(Mode::Raise));
+    }
+
+    #[test]
+    fn a_bad_pressure_line_has_no_effect() {
+        let mut globe = loaded(
+            &[
+                "pressure raise size 0:0 0.5:2 1:1",
+                "pressure lower size 0.1:0 1:1",
+                "pressure smooth size 0:0 x 1:1",
+                "pressure polygon_brush none 0:0 0.5",
+                "pressure lake size 0:0 1:1",
+                "pressure trench size,flow,tilt 0:0 1:1",
+            ]
+            .join("\n"),
+        );
+        assert_eq!(globe.brush.pressure, Pressure::for_mode(Mode::Raise));
+        assert_eq!(globe.line.brush_pressure, Pressure::polygon_brush());
+        for mode in [Mode::Lower, Mode::Smooth] {
+            globe.choose(Choice::Brush(mode));
+            assert_eq!(globe.brush.pressure, Pressure::for_mode(mode), "{mode:?}");
+        }
+        // A target that the mode does not offer, or that this version does
+        // not know, is left out.
+        globe.choose(Choice::Brush(Mode::Trench));
+        let flow = PressureTargets::of(&[PressureTarget::Flow]);
+        assert_eq!(globe.brush.pressure.targets, flow);
+        assert_eq!(globe.brush.pressure.curve, PressureCurve::LINEAR);
+    }
+
+    #[test]
+    fn each_mode_keeps_its_own_pressure_settings() {
+        let mut globe = Globe::new();
+        let raise = changed_pressure(&[PressureTarget::Size]);
+        globe.brush.pressure = raise;
+        globe.choose(Choice::Brush(Mode::Lower));
+        assert_eq!(globe.brush.pressure, Pressure::for_mode(Mode::Lower));
+        globe.choose(Choice::Brush(Mode::Raise));
+        assert_eq!(globe.brush.pressure, raise);
     }
 
     #[test]
