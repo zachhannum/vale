@@ -190,7 +190,7 @@ The GPU step uses f32, and the CPU step uses f64. These tests compare them:
 
 On Lavapipe and on a GTX 1080, the differences are about 100 times smaller than these tolerances.
 
-The Earth preset is the main test. It uses public data only: ETOPO 2022 for the terrain (public domain) and the Köppen-Geiger maps of Beck et al. (2023) for 1991 to 2020 (CC BY 4.0), with the monthly temperature and precipitation that the maps come from. A CI job runs the preset at 64 cells on each face and fails if the agreement of the land classes drops below its last value. The score counts the agreement of the five main classes and of the 30 classes. The first target is 70 % of land cells in the five main classes, and the later target is 80 %. The score of the 30 classes has no fixed target, but it must not drop below its last value. Beck et al. report that their own maps of 1991 to 2020 agree with weather stations in 92 % of the main classes and 79 % of the 30 classes.
+The Earth preset is the main test. It uses public data only: ETOPO 2022 for the terrain (public domain) and the Köppen-Geiger maps of Beck et al. (2023) for 1991 to 2020 (CC BY 4.0), with the monthly temperature and precipitation that the maps come from. A CI job runs the preset at 32 cells on each face, with the preview air model, and fails if the agreement of the land classes drops below its last value. The score counts the agreement of the five main classes and of the 30 classes. The first target is 70 % of land cells in the five main classes, and the later target is 80 %. The score of the 30 classes has no fixed target, but it must not drop below its last value. Beck et al. report that their own maps of 1991 to 2020 agree with weather stations in 92 % of the main classes and 79 % of the 30 classes.
 
 The Köppen score alone is not sufficient. A class depends only on the monthly temperature and precipitation, so errors that cancel can give the right class, and wrong winds, currents, or clouds can still give plausible classes. Each output of the Earth preset therefore has its own check against observations, from the phase that adds the output.
 
@@ -232,6 +232,8 @@ The checks compare the cells, not the zonal means, because a zonal mean hides th
 
 ### Testing a change of the model
 
+CI runs the fast tier, the UI tier, the cheap tests of the core, and the Earth checks of the preview at 32. The core is too slow for the CPU of a CI runner, so its Earth checks run on a local GPU at 64, 128, and 256 before each PR that changes the model. The PR gives their results. The last values of 64, 128, and 256 come from those runs, and the last values of 32 come from the CI command.
+
 A run of the checks with `--warm-start` starts from the last state of the same world at the same grid, so a run after a small change of the model takes about 3 to 5 years instead of about 15. The states are in `target/isotherm/warm`. Test a change of the model with these runs:
 
 - After each change, make a warm run at 128 on the GPU:
@@ -240,21 +242,23 @@ A run of the checks with `--warm-start` starts from the last state of the same w
   DISPLAY=:99 cargo run --release -p isotherm-app -- --preset earth --grid 128 --engine gpu --run-years 30 --warm-start --score-observations --score-koppen
   ```
 
-- After a group of changes, make the same run at 256:
+- After a group of changes, make the same run at 256.
+
+- Before a PR, make cold runs at 64, 128, and 256, without `--warm-start`, with `ISOTHERM_UPDATE_LAST=1` when the change improves a check:
 
   ```sh
-  DISPLAY=:99 cargo run --release -p isotherm-app -- --preset earth --grid 256 --engine gpu --run-years 30 --warm-start --score-observations --score-koppen
+  DISPLAY=:99 cargo run --release -p isotherm-app -- --preset earth --grid <g> --engine gpu --run-years 30 --score-observations --score-koppen
   ```
 
-- Before a PR, make cold runs at 128 and 256, without `--warm-start`, and the run of the CI job at 64:
+- The run of the CI job at 32:
 
   ```sh
-  DISPLAY=:99 cargo run --release -p isotherm-app -- --preset earth --grid 128 --engine gpu --run-years 30 --score-observations --score-koppen
-  DISPLAY=:99 cargo run --release -p isotherm-app -- --preset earth --grid 256 --engine gpu --run-years 30 --score-observations --score-koppen
-  cargo run --release -p isotherm-app -- --preset earth --grid 64 --run-years 30 --score-observations --score-koppen
+  cargo run --release -p isotherm-app -- --preset earth --grid 32 --run-years 30 --score-observations --score-koppen
   ```
 
-When a change improves a check, `ISOTHERM_UPDATE_LAST=1` writes the new last values of the grid of the run to `crates/isotherm-sim/data/observations/last-<grid>.txt`.
+`ISOTHERM_UPDATE_LAST=1` writes the new last values of the grid of the run to `crates/isotherm-sim/data/observations/last-<grid>.txt`.
+
+The checks of the core allow a margin for the noise from year to year; the table of the margins comes from a control run. <!-- TODO margins -->
 
 ## Outputs
 
