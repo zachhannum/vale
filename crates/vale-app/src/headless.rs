@@ -244,6 +244,7 @@ pub fn stroke_test(
     mut state: crate::ui::AppState,
     size: (f64, f64),
     pixel_ratio: f64,
+    kind: crate::globe::stroke_test::Kind,
 ) -> anyhow::Result<String> {
     state.workspace = crate::ui::Workspace::Globe;
     let mut harness = ui_harness(state, size, pixel_ratio, hardware_setup());
@@ -258,7 +259,7 @@ pub fn stroke_test(
     // The test paints a height layer.
     harness.state_mut().select_height();
     let globe = &mut harness.state_mut().globe;
-    globe.start_stroke_test(crate::globe::stroke_test::SECONDS);
+    globe.start_stroke_test(kind);
     let start = std::time::Instant::now();
     while harness.state().globe.busy() {
         if start.elapsed() > STROKE_TEST_LIMIT {

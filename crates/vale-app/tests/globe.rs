@@ -972,7 +972,8 @@ fn the_stroke_test_runs_and_gives_the_stroke_delay() {
     h.get_by_label("Debug").click();
     h.run_steps(2);
     let brush = h.state().globe.brush;
-    h.state_mut().globe.start_stroke_test(0.25);
+    let kind = vale_app::globe::stroke_test::Kind::Brush(0.25);
+    h.state_mut().globe.start_stroke_test(kind);
     assert!(h.state().globe.busy());
     settle(&mut h);
     h.run_steps(2);
@@ -995,6 +996,32 @@ fn the_stroke_test_runs_and_gives_the_stroke_delay() {
     std::fs::create_dir_all("../../target/app").unwrap();
     let frame = h.render().unwrap();
     frame.save("../../target/app/test-brush-debug.png").unwrap();
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_ridge_test_applies_one_ridge_and_gives_its_time() {
+    let _gpu = one_gpu_test();
+    let mut h = gpu_harness();
+    h.get_by_label("Debug").click();
+    h.run_steps(2);
+    let brush = h.state().globe.brush;
+    let before = h.state().globe.map.sample(lonlat_to_dir(45.0, 20.0));
+    assert!(h.query_by_label("Run ridge test").is_some());
+    h.state_mut().select_height();
+    let kind = vale_app::globe::stroke_test::Kind::Ridge;
+    h.state_mut().globe.start_stroke_test(kind);
+    assert!(h.state().globe.busy());
+    settle(&mut h);
+    h.run_steps(2);
+    let globe = &h.state().globe;
+    let report = globe.test_report.as_deref().unwrap();
+    assert!(report.contains("Stroke 1 (OceanRidge): "), "{report}");
+    assert!(report.contains(" s from pen up to done"), "{report}");
+    assert_eq!(globe.brush, brush);
+    assert_eq!(globe.holding(), None);
+    // The ridge is applied to the CPU heightmap.
+    assert_ne!(globe.map.sample(lonlat_to_dir(45.0, 20.0)), before);
 }
 
 #[test]

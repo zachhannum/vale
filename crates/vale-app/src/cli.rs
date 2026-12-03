@@ -257,6 +257,10 @@ pub struct Args {
     /// and exit.
     #[arg(long)]
     pub stroke_test: bool,
+    /// Headless: draw a fixed Ocean ridge stroke at the face size of the
+    /// window, apply it, print the time from pen up to the end, and exit.
+    #[arg(long)]
+    pub ridge_test: bool,
     /// Headless: zoom the globe in and out, print the frame times, and
     /// exit.
     #[arg(long)]

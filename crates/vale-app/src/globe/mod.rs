@@ -1343,9 +1343,8 @@ pub struct Globe {
     /// The GPU has the channel map of the layer that the brush paints, for
     /// the picture.
     channels_sent: bool,
-    /// The length of the stroke test that starts after the brush has its
-    /// raster layer.
-    test_wanted: Option<f64>,
+    /// The stroke test that starts after the brush has its raster layer.
+    test_wanted: Option<stroke_test::Kind>,
     /// The face size of the empty heightmap, and of a raster layer that the
     /// app makes with no choice of the user.
     new_face_size: usize,
@@ -1888,9 +1887,9 @@ impl Globe {
             self.switch(id);
             self.set_paintable(self.paint_wanted);
         }
-        if let Some(seconds) = self.test_wanted.filter(|_| self.pending.is_none()) {
+        if let Some(kind) = self.test_wanted.filter(|_| self.pending.is_none()) {
             self.test_wanted = None;
-            self.start_stroke_test(seconds);
+            self.start_stroke_test(kind);
         }
     }
 
@@ -3720,17 +3719,17 @@ impl Globe {
         }
     }
 
-    /// Starts the stroke test. A slow stroke is `seconds` long.
-    pub fn start_stroke_test(&mut self, seconds: f64) {
+    /// Starts the stroke test or the ridge test.
+    pub fn start_stroke_test(&mut self, kind: stroke_test::Kind) {
         // The test paints the raster layer that waits for the brush.
         if self.pending.is_some() {
-            self.test_wanted = Some(seconds);
+            self.test_wanted = Some(kind);
             return;
         }
         // The first stroke waits for the texels that go to the GPU.
         let free = !self.switch_blocked() && self.import.is_none();
         if self.format.is_some() && free {
-            self.test = Some(StrokeTest::new(self.brush, seconds));
+            self.test = Some(StrokeTest::new(self.brush, kind));
             self.test_report = None;
         }
     }
@@ -3898,8 +3897,16 @@ impl Globe {
         let Some(mut test) = self.test.take() else {
             return;
         };
+        // A held stroke of the test is applied after its pen up.
+        if test.waiting() {
+            let active = self.stroke.as_mut().filter(|a| a.ended);
+            if let Some(held) = active.and_then(|a| a.held.as_mut()) {
+                held.apply = true;
+            }
+        }
         let idle = self.stroke.is_none() && self.inputs.is_empty();
         if !test.drawing() && idle {
+            test.finish(now);
             match test.next() {
                 Some(part) => {
                     self.brush = test.brush(part);
@@ -3910,12 +3917,14 @@ impl Globe {
                 None if in_flight => {}
                 None => {
                     self.brush = test.saved;
-                    self.test_report = Some(self.stats.report(stroke_test::PARTS.len()));
+                    let mut report = self.stats.report(test.count());
+                    report.push_str(&test.times_report());
+                    self.test_report = Some(report);
                     return;
                 }
             }
         }
-        let radius = self.brush.radius(self.radius());
+        let radius = (test.radius()).unwrap_or_else(|| self.brush.radius(self.radius()));
         for dir in test.due(now) {
             let sample = Sample {
                 dir: Some(dir),
@@ -3924,7 +3933,7 @@ impl Globe {
             };
             self.inputs.push_back(Input::Sample(sample, now));
         }
-        if test.end_if_complete() {
+        if test.end_if_complete(now) {
             self.inputs.push_back(Input::Up);
         }
         self.test = Some(test);
