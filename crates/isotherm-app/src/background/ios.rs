@@ -37,13 +37,16 @@ const LIVE_YEARS: usize = 48;
 unsafe extern "C" {
     /// Starts the Live Activity of a run. `LiveRun.swift` has it.
     fn isotherm_live_start(world: *const c_char) -> bool;
-    /// Updates the Live Activity. `state` is 0 while the run goes on, 1 when
-    /// it is stable, 2 when it failed, and 3 when it paused. A state other
-    /// than 0 ends the activity.
+    /// Updates the Live Activity. `year_part` is the part of the model year
+    /// that is done, and `year_left` the seconds left in the year, or -1.
+    /// `state` is 0 while the run goes on, 1 when it is stable, 2 when it
+    /// failed, and 3 when it paused. A state other than 0 ends the activity.
     fn isotherm_live_update(
         year: i32,
         mean_c: f64,
         closeness: f64,
+        year_part: f64,
+        year_left: f64,
         means: *const f64,
         count: isize,
         state: i32,
@@ -80,14 +83,14 @@ pub struct Task {
 unsafe impl Send for Task {}
 
 impl Task {
-    /// Shows the progress `closeness`, from 0 to 1, and the text.
-    pub fn progress(&self, closeness: f64, title: &str, subtitle: &str) {
+    /// Shows the progress `part` of the model year, from 0 to 1, and the
+    /// text. The bar starts again at each year.
+    pub fn progress(&self, part: f64, title: &str, subtitle: &str) {
         // SAFETY: NSProgress and the task have these methods.
         unsafe {
             if let Some(progress) = &self.progress {
-                let done = (closeness * PROGRESS_UNITS as f64).round() as i64;
-                let before: i64 = msg_send![progress, completedUnitCount];
-                let _: () = msg_send![progress, setCompletedUnitCount: done.max(before)];
+                let done = (part * PROGRESS_UNITS as f64).round() as i64;
+                let _: () = msg_send![progress, setCompletedUnitCount: done];
             }
             let known: bool =
                 msg_send![&self.task, respondsToSelector: sel!(updateTitle:subtitle:)];
@@ -266,7 +269,41 @@ pub fn start(run: Rc<RefCell<Run>>, state: Rc<RefCell<State>>, save: Rc<dyn Fn()
     // The notification center does not retain its observer, and the
     // observer lasts as long as the app.
     std::mem::forget(observer);
-    event(&format!("app started; support {:?}", support()));
+    event(&format!(
+        "app started; {}; support {:?}",
+        device(),
+        support()
+    ));
+}
+
+/// The model and the system of the device, for example
+/// "iPhone17,1; iOS 26.2".
+fn device() -> String {
+    // SAFETY: `uname` fills the zeroed struct with text that ends with a
+    // zero byte.
+    let machine = unsafe {
+        let mut name: libc::utsname = std::mem::zeroed();
+        if libc::uname(&mut name) == 0 {
+            CStr::from_ptr(name.machine.as_ptr())
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            "unknown".to_owned()
+        }
+    };
+    let system = class(c"UIDevice").map_or_else(
+        |_| "unknown".to_owned(),
+        |cls| {
+            // SAFETY: UIDevice has these methods.
+            unsafe {
+                let device: Retained<AnyObject> = msg_send![cls, currentDevice];
+                let name: Retained<NSString> = msg_send![&device, systemName];
+                let version: Retained<NSString> = msg_send![&device, systemVersion];
+                format!("{name} {version}")
+            }
+        },
+    );
+    format!("{machine}; {system}")
 }
 
 /// What the system offers for a continued processing task.
@@ -351,7 +388,7 @@ fn expired() {
         if let Some(handle) = state.handle.take() {
             handle.complete(false);
         }
-        live_update(year, &[], 0.0, Phase::Paused);
+        live_update(year, &[], 0.0, 0.0, None, Phase::Paused);
         let body = format!("iOS stopped the run in year {year}. Open Isotherm to continue.");
         notify("Run paused", &body);
         state.event("expired; run paused and saved");
@@ -370,7 +407,7 @@ pub fn continue_in_background(state: &mut State, sim: &Simulation) {
     match submit(&state.world, gpu) {
         Ok(()) => {
             state.task = true;
-            state.years_shown = usize::MAX;
+            (state.progress_at, state.live_at) = (None, None);
             let world = CString::new(state.world.replace('\0', "")).unwrap_or_default();
             // SAFETY: The text ends with a zero byte and lives for the call.
             let live = unsafe { isotherm_live_start(world.as_ptr()) };
@@ -424,7 +461,14 @@ fn submit(world: &str, gpu: bool) -> Result<(), String> {
 }
 
 /// Updates the Live Activity with the last yearly means.
-pub fn live_update(year: u64, means: &[f64], closeness: f64, phase: Phase) {
+pub fn live_update(
+    year: u64,
+    means: &[f64],
+    closeness: f64,
+    year_part: f64,
+    year_left: Option<f64>,
+    phase: Phase,
+) {
     let state = match phase {
         Phase::Running => 0,
         Phase::Stable => 1,
@@ -440,6 +484,8 @@ pub fn live_update(year: u64, means: &[f64], closeness: f64, phase: Phase) {
             year.min(i32::MAX as u64) as i32,
             mean,
             closeness,
+            year_part,
+            year_left.unwrap_or(-1.0),
             last.as_ptr(),
             last.len() as isize,
             state,

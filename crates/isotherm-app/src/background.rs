@@ -25,6 +25,10 @@ pub enum Support {
 
 /// The units of the progress of a task.
 pub const PROGRESS_UNITS: i64 = 1000;
+/// The seconds between two changes of the progress of a task.
+const PROGRESS_SECS: f64 = 1.0;
+/// The seconds between two changes of the Live Activity.
+const LIVE_SECS: f64 = 5.0;
 
 /// How close a run is to stable, from 0 to 1: the share of the years that
 /// the test of stability needs, times the share of the trend that is left
@@ -36,9 +40,21 @@ pub fn closeness(means: &[f64], month: u32) -> f64 {
 }
 
 /// The subtitle of the progress of a task, for example
-/// "Year 12 · 14.2 °C · nearly stable".
-pub fn subtitle(year: u64, means: &[f64], phase: Phase, closeness: f64) -> String {
+/// "Year 12 · 45 s left in year · 14.2 °C · nearly stable". `left`: the time
+/// left in the year, in seconds.
+pub fn subtitle(
+    year: u64,
+    means: &[f64],
+    phase: Phase,
+    closeness: f64,
+    left: Option<f64>,
+) -> String {
     let mut text = format!("Year {year}");
+    if let (Phase::Running, Some(left)) = (phase, left) {
+        text.push_str(" · ");
+        text.push_str(&crate::app::duration_text(left));
+        text.push_str(" left in year");
+    }
     if let Some(mean) = means.last() {
         text.push_str(" · ");
         text.push_str(&celsius_text(*mean as f32));
@@ -95,8 +111,9 @@ pub struct State {
     /// Whether the app asked for notifications.
     #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
     asked: bool,
-    /// The count of years that the Live Activity shows.
-    years_shown: usize,
+    /// When the progress of the task and the Live Activity last changed.
+    progress_at: Option<std::time::Instant>,
+    live_at: Option<std::time::Instant>,
     phase: Option<Phase>,
     /// The engine and the grid of the run, for the log.
     engine: &'static str,
@@ -128,7 +145,8 @@ impl State {
         self.engine = if sim.on_gpu() { "gpu" } else { "cpu" };
         self.grid = sim.face_size();
         let task = if self.task { "yes" } else { "no" };
-        for month in sim.take_months() {
+        let months = sim.take_months();
+        for month in &months {
             log::write(log::Row {
                 kind: "month",
                 step: month.step,
@@ -157,23 +175,42 @@ impl State {
         if !self.task {
             return;
         }
+        // The task and the Live Activity change once a month, and at the
+        // end of the run.
+        // iOS ends a task whose progress does not move, so the progress
+        // changes each second. The Live Activity changes each few seconds.
+        let now = std::time::Instant::now();
+        let ended = phase != Phase::Running;
+        let due = |last: Option<std::time::Instant>, every: f64| {
+            last.is_none_or(|t| now.duration_since(t).as_secs_f64() >= every)
+        };
+        if !ended && !due(self.progress_at, PROGRESS_SECS) {
+            return;
+        }
+        self.progress_at = Some(now);
+        let live = ended || due(self.live_at, LIVE_SECS);
+        if live {
+            self.live_at = Some(now);
+        }
+        let step = sim.step_count();
         let means: Vec<f64> = sim.years().iter().map(|y| y.mean_c).collect();
-        let month = (sim.step_count() % u64::from(isotherm_sim::STEPS_PER_YEAR)
-            / u64::from(isotherm_sim::STEPS_PER_MONTH)) as u32;
+        let day = crate::run::Progress::of_step(step).day;
+        let year_part = f64::from(day) / f64::from(isotherm_sim::STEPS_PER_YEAR);
         let close = if phase == Phase::Stable {
             1.0
         } else {
-            closeness(&means, month)
+            closeness(&means, day / isotherm_sim::STEPS_PER_MONTH)
         };
-        let text = subtitle(sim.year(), &means, phase, close);
+        let left = sim.year_left_secs();
+        let text = subtitle(sim.year(), &means, phase, close, left);
         #[cfg(target_os = "ios")]
-        if let Some(handle) = &self.handle {
-            handle.progress(close, &self.world, &text);
-        }
-        if means.len() != self.years_shown || phase != Phase::Running {
-            self.years_shown = means.len();
-            #[cfg(target_os = "ios")]
-            ios::live_update(sim.year(), &means, close, phase);
+        {
+            if let Some(handle) = &self.handle {
+                handle.progress(year_part, &self.world, &text);
+            }
+            if live {
+                ios::live_update(sim.year(), &means, close, year_part, left, phase);
+            }
         }
         match phase {
             Phase::Running => {}
@@ -258,11 +295,14 @@ mod tests {
 
     #[test]
     fn the_subtitle_names_the_year_the_mean_and_the_state() {
-        let text = subtitle(12, &[14.24], Phase::Running, 0.6);
-        assert_eq!(text, "Year 12 · 14.2 °C · nearly stable");
-        assert_eq!(subtitle(0, &[], Phase::Running, 0.0), "Year 0");
+        let text = subtitle(12, &[14.24], Phase::Running, 0.6, Some(44.0));
         assert_eq!(
-            subtitle(30, &[-1.0], Phase::Stable, 1.0),
+            text,
+            "Year 12 · 45 s left in year · 14.2 °C · nearly stable"
+        );
+        assert_eq!(subtitle(0, &[], Phase::Running, 0.0, None), "Year 0");
+        assert_eq!(
+            subtitle(30, &[-1.0], Phase::Stable, 1.0, Some(5.0)),
             "Year 30 · −1.0 °C · stable"
         );
     }

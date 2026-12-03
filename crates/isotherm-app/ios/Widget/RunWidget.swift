@@ -32,10 +32,7 @@ struct RunActivity: Widget {
                         Sparkline(values: context.state.means)
                             .stroke(Color.teal, lineWidth: 2)
                             .frame(height: 28)
-                        ProgressView(value: context.state.closeness) {
-                            Text(stateText(context.state)).font(.caption)
-                        }
-                        .tint(.teal)
+                        YearBar(state: context.state)
                     }
                 }
             } compactLeading: {
@@ -66,12 +63,44 @@ struct LockScreen: View {
                     .stroke(Color.teal, lineWidth: 2)
                     .frame(height: 36)
             }
-            ProgressView(value: state.closeness) {
-                Text(stateText(state)).font(.caption)
-            }
-            .tint(.teal)
+            YearBar(state: state)
         }
         .foregroundStyle(.white)
+    }
+}
+
+/// The bar of the model year, with the time left in the year and the state
+/// of the run. While the run goes on, the bar and the time move by
+/// themselves between two updates.
+struct YearBar: View {
+    let state: RunAttributes.ContentState
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if state.state == 0, let start = state.yearStart, let end = state.yearEnd, end > start {
+                ProgressView(timerInterval: start...end, countsDown: false) {
+                    EmptyView()
+                } currentValueLabel: {
+                    EmptyView()
+                }
+                .tint(.teal)
+                HStack(spacing: 4) {
+                    Text(timerInterval: Date()...end, countsDown: true)
+                        .monospacedDigit()
+                    Text("left in year")
+                    Spacer()
+                    Text(stateText(state))
+                }
+                .font(.caption)
+            } else {
+                ProgressView(value: state.yearPart).tint(.teal)
+                HStack {
+                    Text(stateText(state))
+                    Spacer()
+                }
+                .font(.caption)
+            }
+        }
     }
 }
 

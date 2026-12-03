@@ -1065,16 +1065,9 @@ fn spawn(build: Box<dyn FnOnce() -> Built + Send>, ping: Arc<Mutex<Option<Ping>>
                 if matches!(job, Some(Job::Snapshot)) {
                     replies.push(Reply::Snapshot(Box::new(model.snapshot())));
                 }
-                // The ping wakes the app once a month, at the end, and at a
-                // pause.
-                let reported = replies.iter().any(|reply| match reply {
-                    Reply::Report(r) => {
-                        r.end.is_some()
-                            || r.step.is_multiple_of(u64::from(STEPS_PER_MONTH))
-                            || matches!(job, Some(Job::Pause))
-                    }
-                    _ => false,
-                });
+                let reported = replies
+                    .iter()
+                    .any(|reply| matches!(reply, Reply::Report(_)));
                 if replies.into_iter().any(|reply| outbox.send(reply).is_err()) {
                     break;
                 }
@@ -1234,7 +1227,7 @@ mod tests {
     }
 
     #[test]
-    fn a_worker_pings_after_each_month_and_keeps_the_months() {
+    fn a_worker_pings_after_each_report_and_keeps_the_months() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let mut sim = Simulation::new(&world(), 4, 0, true, None);
         let pings = Arc::new(AtomicUsize::new(0));
@@ -1244,20 +1237,19 @@ mod tests {
         })));
         assert!(sim.has_ping());
         sim.resume();
-        let start = Instant::now();
-        while pings.load(Ordering::SeqCst) < 2 {
+        let (start, mut months) = (Instant::now(), Vec::new());
+        while months.len() < 2 {
             assert!(start.elapsed() < Duration::from_secs(120));
             std::thread::sleep(Duration::from_millis(20));
+            sim.frame();
+            months.extend(sim.take_months());
         }
         sim.pause();
-        sim.frame();
-        let months = sim.take_months();
         let per_month = u64::from(STEPS_PER_MONTH);
-        assert!(months.len() >= 2);
         assert_eq!(months[0].step, per_month);
         assert_eq!(months[1].step, 2 * per_month);
         assert!(months.iter().all(|m| m.ms_per_step > 0.0));
-        assert!(sim.take_months().is_empty());
+        assert!(pings.load(Ordering::SeqCst) >= 2);
     }
 
     /// Polls `sim` every `interval` until it has `years` finished years.
