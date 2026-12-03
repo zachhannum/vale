@@ -3,13 +3,15 @@ name: IsothermApp
 options:
   bundleIdPrefix: dev.vale
   deploymentTarget:
-    iOS: "16.0"
+    iOS: "16.2"
 targets:
   IsothermApp:
     type: application
     platform: iOS
     sources:
       - main.m
+      - LiveRun.swift
+      - Widget/RunAttributes.swift
       - Assets.xcassets
     info:
       path: Info.plist
@@ -59,6 +61,11 @@ targets:
                 - gpkg
               public.mime-type:
                 - application/geopackage+sqlite3
+        # A run continues in the background in a continued processing task.
+        # Each task has its own identifier under this prefix.
+        BGTaskSchedulerPermittedIdentifiers:
+          - dev.vale.isotherm.run.*
+        NSSupportsLiveActivities: true
         UIApplicationSupportsIndirectInputEvents: true
         CADisableMinimumFrameDurationOnPhone: true
         UISupportedInterfaceOrientations~iphone:
@@ -83,6 +90,8 @@ targets:
         # On a device with enough RAM, iOS stops the app at a higher footprint.
         # The App ID needs the capability "Increased Memory Limit".
         com.apple.developer.kernel.increased-memory-limit: true
+        # A background run can use the GPU on a device that offers it.
+        com.apple.developer.background-tasks.continued-processing.gpu: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.vale.isotherm
@@ -94,6 +103,7 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_STYLE: Automatic
         ENABLE_USER_SCRIPT_SANDBOXING: false
+        SWIFT_VERSION: "5.0"
         # PROJ is in the Rust library. It needs the C++ library and SQLite.
         OTHER_LDFLAGS: -lisotherm_app -lc++ -lsqlite3
         "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": $(PROJECT_DIR)/../../../target/aarch64-apple-ios/release
@@ -110,3 +120,34 @@ targets:
       - sdk: CoreText.framework
       - sdk: QuartzCore.framework
       - sdk: Metal.framework
+      - sdk: BackgroundTasks.framework
+      - sdk: UserNotifications.framework
+      - sdk: ActivityKit.framework
+      - target: IsothermWidgets
+  # The Live Activity of a run.
+  IsothermWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Widget
+    info:
+      path: IsothermWidgets-Info.plist
+      properties:
+        CFBundleDisplayName: Isotherm
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.vale.isotherm.widgets
+        TARGETED_DEVICE_FAMILY: "1,2"
+        MARKETING_VERSION: 0.1.0
+        CURRENT_PROJECT_VERSION: 1
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_VERSION: "5.0"
+        APPLICATION_EXTENSION_API_ONLY: true
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+      - sdk: ActivityKit.framework

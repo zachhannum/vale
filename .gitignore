@@ -10,3 +10,4 @@ __pycache__/
 /crates/isotherm-app/ios/IsothermApp.xcodeproj/
 /crates/isotherm-app/ios/Info.plist
 /crates/isotherm-app/ios/IsothermApp.entitlements
+/crates/isotherm-app/ios/IsothermWidgets-Info.plist

@@ -168,6 +168,18 @@ jobs:
             grep -q CloudDocuments "$RUNNER_TEMP/entitlements.txt" || { echo "::error::The archive has no iCloud entitlement"; exit 1; }
           fi
           grep -q increased-memory-limit "$RUNNER_TEMP/entitlements.txt" || { echo "::error::The archive has no increased memory limit"; exit 1; }
+          # An Isotherm run continues in a background task, with a Live Activity.
+          if [ "${{ inputs.app }}" = isotherm ]; then
+            grep -q continued-processing.gpu "$RUNNER_TEMP/entitlements.txt" || { echo "::error::The archive has no entitlement for the GPU in the background"; exit 1; }
+            expect NSSupportsLiveActivities true
+            expect BGTaskSchedulerPermittedIdentifiers.0 'dev.vale.isotherm.run.*'
+            ext="$app/PlugIns/IsothermWidgets.appex"
+            test -d "$ext" || { echo "::error::The archive has no widget extension"; exit 1; }
+            ext_key() { plutil -extract "$1" raw "$ext/Info.plist"; }
+            test "$(ext_key NSExtension.NSExtensionPointIdentifier)" = com.apple.widgetkit-extension
+            test "$(ext_key CFBundleShortVersionString)" = "${{ steps.version.outputs.version }}"
+            test "$(ext_key CFBundleVersion)" = "${{ steps.version.outputs.build }}"
+          fi
           # The app is for iPhone and iPad, so the icon name is in both keys.
           /usr/libexec/PlistBuddy -c "Print :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName" "$app/Info.plist"
           /usr/libexec/PlistBuddy -c "Print :CFBundleIcons~ipad:CFBundlePrimaryIcon:CFBundleIconName" "$app/Info.plist"
