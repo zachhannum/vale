@@ -581,6 +581,13 @@ impl Gyres {
     }
 }
 
+/// An allowance for the shores of the islands of the gyres of a model at
+/// face size `n`, in bytes: one edge of 16 bytes for every second cell of
+/// the gyres.
+pub fn shore_bytes(n: usize) -> u64 {
+    (crate::grid::FACES * face_size(n).pow(2)) as u64 * 8
+}
+
 /// The land cells of each landmass that is not the largest, as one unknown
 /// each after the `grid.len()` cells, and the edges between each of them and
 /// the sea.

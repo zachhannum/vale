@@ -280,7 +280,11 @@ fn manual_warm_gyres() {
         ekman += dot(e, e).sqrt() * model.grid().area(i);
         gyre += dot(g, g).sqrt() * model.grid().area(i);
     }
-    eprintln!("Ekman {:.3} m/s, gyres {:.3} m/s", ekman / area, gyre / area);
+    eprintln!(
+        "Ekman {:.3} m/s, gyres {:.3} m/s",
+        ekman / area,
+        gyre / area
+    );
 }
 
 #[test]
