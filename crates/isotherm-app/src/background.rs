@@ -23,8 +23,22 @@ pub enum Support {
     Available { gpu: bool },
 }
 
-/// The units of the progress of a task.
-pub const PROGRESS_UNITS: i64 = 1000;
+/// The steps of the expected length of a run, 30 model years, as the first
+/// total of the progress of a task.
+pub const EXPECTED_STEPS: i64 = 30 * isotherm_sim::STEPS_PER_YEAR as i64;
+
+/// The progress of a task at `step` of the run, and its total, from the
+/// last total. iOS ends a task whose progress goes back or reaches its
+/// total, so the progress is the step, and the total grows by 5 model years
+/// before the step reaches it.
+pub fn progress_units(step: u64, total: i64) -> (i64, i64) {
+    let done = step as i64;
+    let mut total = total.max(EXPECTED_STEPS);
+    while done >= total - 1 {
+        total += 5 * isotherm_sim::STEPS_PER_YEAR as i64;
+    }
+    (done, total)
+}
 /// The seconds between two changes of the progress of a task.
 const PROGRESS_SECS: f64 = 1.0;
 /// The seconds between two changes of the Live Activity.
@@ -205,8 +219,12 @@ impl State {
         let text = subtitle(sim.year(), &means, phase, close, left);
         #[cfg(target_os = "ios")]
         {
-            if let Some(handle) = &self.handle {
-                handle.progress(year_part, &self.world, &text);
+            let grew = self
+                .handle
+                .as_mut()
+                .and_then(|handle| handle.progress(step, &self.world, &text));
+            if let Some(total) = grew {
+                self.event(&format!("progress total {total} steps"));
             }
             if live {
                 ios::live_update(sim.year(), &means, close, year_part, left, phase);
@@ -299,6 +317,20 @@ mod tests {
         // A trend of 0.2 K per year, ten times the limit.
         let drift: Vec<f64> = (0..10).map(|i| 10.0 + 0.2 * i as f64).collect();
         assert!((closeness(&drift, 0) - 0.1).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_progress_of_a_task_only_grows_and_stays_below_its_total() {
+        assert_eq!(progress_units(0, 0), (0, EXPECTED_STEPS));
+        let (done, total) = progress_units(EXPECTED_STEPS as u64 - 1, EXPECTED_STEPS);
+        assert_eq!(done, EXPECTED_STEPS - 1);
+        assert_eq!(total, EXPECTED_STEPS + 1800);
+        let mut last = (0, 0);
+        for step in (0..40_000).step_by(7) {
+            let next = progress_units(step, last.1);
+            assert!(next.0 >= last.0 && next.1 >= last.1 && next.0 < next.1);
+            last = next;
+        }
     }
 
     #[test]

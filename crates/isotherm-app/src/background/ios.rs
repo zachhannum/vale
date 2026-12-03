@@ -20,7 +20,7 @@ use objc2_foundation::{
 };
 
 use super::log::Status;
-use super::{PROGRESS_UNITS, State, Support};
+use super::{EXPECTED_STEPS, State, Support, progress_units};
 use crate::run::{Phase, Ping, Run, Simulation};
 
 /// The prefix of the identifiers of the tasks. `BGTaskSchedulerPermittedIdentifiers`
@@ -77,26 +77,28 @@ thread_local! {
 pub struct Task {
     task: Retained<AnyObject>,
     progress: Option<Retained<AnyObject>>,
+    /// The total of the progress.
+    total: i64,
 }
 
 // SAFETY: See the type.
 unsafe impl Send for Task {}
 
 impl Task {
-    /// Shows the progress `part` of the model year, from 0 to 1, and the
-    /// text. The bar starts again at each year.
-    pub fn progress(&self, part: f64, title: &str, subtitle: &str) {
+    /// Shows the progress at `step` of the run, and the text. Returns the
+    /// new total if it grew.
+    pub fn progress(&mut self, step: u64, title: &str, subtitle: &str) -> Option<i64> {
+        let mut grew = None;
         // SAFETY: NSProgress and the task have these methods.
         unsafe {
             if let Some(progress) = &self.progress {
-                // A progress at its total is finished, and iOS then ends
-                // the task, so the bar stops short of the end of the year.
-                let done = ((part * PROGRESS_UNITS as f64).round() as i64).min(PROGRESS_UNITS - 1);
-                let before: i64 = msg_send![progress, completedUnitCount];
-                let _: () = msg_send![progress, setCompletedUnitCount: done];
-                if done < before {
-                    event(&format!("year bar starts again: {before} to {done}"));
+                let (done, total) = progress_units(step, self.total);
+                if total != self.total {
+                    self.total = total;
+                    grew = Some(total);
+                    let _: () = msg_send![progress, setTotalUnitCount: total];
                 }
+                let _: () = msg_send![progress, setCompletedUnitCount: done];
             }
             let known: bool =
                 msg_send![&self.task, respondsToSelector: sel!(updateTitle:subtitle:)];
@@ -106,6 +108,7 @@ impl Task {
                 let _: () = msg_send![&self.task, updateTitle: &*title, subtitle: &*subtitle];
             }
         }
+        grew
     }
 
     /// Ends the task.
@@ -375,13 +378,17 @@ fn launched(task: NonNull<AnyObject>) {
         let known: bool = msg_send![&task, respondsToSelector: sel!(progress)];
         if known {
             let progress: Retained<AnyObject> = msg_send![&task, progress];
-            let _: () = msg_send![&progress, setTotalUnitCount: PROGRESS_UNITS];
+            let _: () = msg_send![&progress, setTotalUnitCount: EXPECTED_STEPS];
             Some(progress)
         } else {
             None
         }
     };
-    let task = Task { task, progress };
+    let task = Task {
+        task,
+        progress,
+        total: EXPECTED_STEPS,
+    };
     on_main(move || {
         MAIN.with(|main| {
             let main = main.borrow();
