@@ -123,6 +123,9 @@ pub struct Args {
     /// target/isotherm/warm, or in ISOTHERM_WARM_DIR.
     #[arg(long, requires = "run_years")]
     pub warm_start: bool,
+    /// Turn "Terrain detail" off: the layers show the values of the cells.
+    #[arg(long)]
+    pub no_terrain_detail: bool,
 }
 
 /// A preset world.
