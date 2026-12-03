@@ -677,14 +677,23 @@ Sources: Slingo (1987), Donohoe and Battisti (2011), Loeb et al. (2018).
 
 ### Radiation of the air column
 
-The longwave of the air has two bands. The window band is 833 to 1250 cm⁻¹ (8 to 12 µm). Its share of the Planck emission is `f_w(T) = ∫ π B_ν dν / σT⁴`, which a Gauss-Legendre quadrature of 6 points gives within 0.2 % at 200 K to 330 K (Abramowitz and Stegun 1964, Table 25.4). The source of the band is `f_w σT⁴`, and the source of the other band is `(1 − f_w) σT⁴`. Each band has the two-stream solution of its optical depth, with the exact transmissivity of each layer and a source that is linear in `τ`, limited by a slope limiter.
+The longwave of the air has three bands. The window band is 833 to 1250 cm⁻¹ (8 to 12 µm), less the ozone band. Its share of the Planck emission is `f_w(T) = ∫ π B_ν dν / σT⁴`, which a Gauss-Legendre quadrature of 6 points gives within 0.2 % at 200 K to 330 K (Abramowitz and Stegun 1964, Table 25.4). The source of the band is `f_w σT⁴`, and the source of the other band is `(1 − f_w) σT⁴`. Each band has the two-stream solution of its optical depth, with the exact transmissivity of each layer and a source that is linear in `τ`, limited by a slope limiter.
 
 ```
 window:      dτ_w = D κ q (p_v / p_v,ref) exp(0.02 (260 − T)) dp / g
 other band:  dτ = (a μ + b q) dp / p_s
 ```
 
-The window has only the water vapor continuum of Williams (2025), Eq. 6 and Eqs. 7 to 9: `κ = 0.004` m²/kg at 260 K, the scaling with the vapor pressure `p_v` after Mlawer et al. (1997), and `D = 1.5`. `p_v,ref` is the saturation vapor pressure at 260 K, 223.85 Pa; the paper does not state it, and this is our reading. The lines add less than 0.2 W/m² in the window, so the band has none. The other band is the gray scheme of Byrne and O'Gorman (2013) with their `a = 0.8678` and `b = 1997.9`. `μ` scales `a` with the dry optical depth of the world (our own construction). The join of the two schemes in two bands is our own construction. The clouds have the same optical depth in both bands. The optical depth of a cloudy layer comes from the cloud water of CCM3 (Kiehl et al. 1998, Eqs. 3, 4, 6, 7, 13 to 15):
+The window has the water vapor continuum of Williams (2025), Eq. 6 and Eqs. 7 to 9: `κ = 0.004` m²/kg at 260 K, the scaling with the vapor pressure `p_v` after Mlawer et al. (1997), and `D = 1.5`. `p_v,ref` is the saturation vapor pressure at 260 K, 223.85 Pa; the paper does not state it, and this is our reading. The lines of water vapor add less than 0.2 W/m² in the window, so the band has none of them.
+
+The ozone band of 980 to 1100 cm⁻¹ is a third band, which the window gives up. Its share of the emission is the Planck integral over the band, as for the window. It has the continuum of the window and the ozone. The flux transmittance of the ozone is a sum of three terms, each with its own solve:
+
+```
+T = Σ a_i exp(−k_i ∫ (p / 25 hPa)^m_i du)
+a = (0.5887, 0.3239, 0.0863),  k = (0.168, 2.513, 33.59) per cm NTP,  m = (0.483, 0.559, 0.189)
+```
+
+`u` is the ozone path of the profile of the shortwave, in cm NTP. The terms are our fit to the table of the band in Chou et al. (2001), Sect. 4.2 and Table 8, at 250 K. The table is in the code of the scheme (the Goddard longwave of WRF), not in the report. The fit has an RMS error of 0.005 over 1 to 316 hPa and 10⁻⁶ to 1 cm NTP. The table is of the flux, so the diffusivity is in `k_i`. In a warm state of the Earth preset, the ozone band lowers the clear-sky OLR by about 8 W/m². Kiehl and Trenberth (1997) give 10 W/m² for the clear-sky greenhouse effect of ozone. The other band is the gray scheme of Byrne and O'Gorman (2013) with their `a = 0.8678` and `b = 1997.9`. `μ` scales `a` with the dry optical depth of the world (our own construction). The join of the two schemes in two bands is our own construction. The clouds have the same optical depth in both bands. The optical depth of a cloudy layer comes from the cloud water of CCM3 (Kiehl et al. 1998, Eqs. 3, 4, 6, 7, 13 to 15):
 
 ```
 ρ = ρ_0 exp(−z / h),  h = 700 m · ln(1 + W)
@@ -723,7 +732,7 @@ A(x) = 0.02118 x / (1 + 0.042 x + 0.000323 x²) + 1.08173 x / (1 + 138.57 x)^0.8
 
 The beam that the ground and the clouds reflect goes up through the ozone with the factor 1.9. The ozone above the height `z` is the profile of Green (1964), `u(z) = a (1 + e^(−b/c)) / (1 + e^((z − b)/c))`, with `a = 0.3` cm, `b = 20` km, `c = 5` km, and `z = H ln(p_0 / p)` with `H = 7.3` km. The values of `a`, `b`, `c`, and `H` are our choice. Every world has this Earth-like ozone column for now. O2 and CO2 do not absorb. The clear Earth column absorbs 60 to 85 W/m² at 340 W/m² and `μ_0 = 0.5` (test bounds); Wild et al. (2019) give 73 W/m² for clear sky. In a single column at rest, with convection, the top layer (0 to 10 hPa) reaches 217 to 242 K with the ozone and 190 to 204 K without it; the longwave cooling of the gray band balances the ozone heating of 3 to 5 K/day.
 
-Sources: Byrne and O'Gorman (2013), Williams (2025), Mlawer et al. (1997), Lacis and Hansen (1974), NASA TM 83901, Wild et al. (2019), Abramowitz and Stegun (1964), Kiehl et al. (1998), Rossow and Schiffer (1999), Stephens (1978), Sagan and Pollack (1967), Cahalan et al. (1994), Tiedtke (1996), King et al. (2013).
+Sources: Byrne and O'Gorman (2013), Williams (2025), Mlawer et al. (1997), Chou et al. (2001), Kiehl and Trenberth (1997), Lacis and Hansen (1974), NASA TM 83901, Wild et al. (2019), Abramowitz and Stegun (1964), Kiehl et al. (1998), Rossow and Schiffer (1999), Stephens (1978), Sagan and Pollack (1967), Cahalan et al. (1994), Tiedtke (1996), King et al. (2013).
 
 ### Rivers
 
@@ -1106,6 +1115,8 @@ Cahalan, R. F., Ridgway, W., Wiscombe, W. J., Bell, T. L., & Snider, J. B. (1994
 
 Calov, R., & Greve, R. (2005). A semi-analytical solution for the positive degree-day model with stochastic temperature variations. Journal of Glaciology, 51(172), 173–175. https://doi.org/10.3189/172756505781829601
 
+Chou, M.-D., Suarez, M. J., Liang, X.-Z., & Yan, M. M.-H. (2001). A thermal infrared radiation parameterization for atmospheric studies. NASA Technical Memorandum 2001-104606, Vol. 19. NASA Goddard Space Flight Center.
+
 Copernicus Climate Change Service. (2019). ERA5 monthly averaged data on single levels from 1940 to present. Copernicus Climate Change Service (C3S) Climate Data Store (CDS). https://doi.org/10.24381/cds.f17050d7
 
 DeCosmo, J., Katsaros, K. B., Smith, S. D., Anderson, R. J., Oost, W. A., Bumke, K., & Chadwick, H. (1996). Air-sea exchange of water vapor and sensible heat: The Humidity Exchange Over the Sea (HEXOS) results. Journal of Geophysical Research: Oceans, 101(C5), 12001–12016. https://doi.org/10.1029/95JC03796
@@ -1183,6 +1194,8 @@ Jolly, W. M., Nemani, R., & Running, S. W. (2005). A generalized, bioclimatic in
 Joshi, M. M., & Haberle, R. M. (2012). Suppression of the water ice and snow albedo feedback on planets orbiting red dwarf stars and the subsequent widening of the habitable zone. Astrobiology, 12(1), 3–8. https://doi.org/10.1089/ast.2011.0668
 
 Karger, D. N., Conrad, O., Böhner, J., Kawohl, T., Kreft, H., Soria-Auza, R. W., Zimmermann, N. E., Linder, H. P., & Kessler, M. (2017). Climatologies at high resolution for the earth's land surface areas. Scientific Data, 4, 170122. https://doi.org/10.1038/sdata.2017.122
+
+Kiehl, J. T., & Trenberth, K. E. (1997). Earth's annual global mean energy budget. Bulletin of the American Meteorological Society, 78(2), 197–208. https://doi.org/10.1175/1520-0477(1997)078<0197:EAGMEB>2.0.CO;2
 
 Kiehl, J. T., Hack, J. J., Bonan, G. B., Boville, B. A., Briegleb, B. P., Williamson, D. L., & Rasch, P. J. (1998). The National Center for Atmospheric Research Community Climate Model: CCM3. Journal of Climate, 11(6), 1131–1149. https://doi.org/10.1175/1520-0442(1998)011<1131:TNCFAR>2.0.CO;2
 

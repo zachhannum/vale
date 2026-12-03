@@ -306,9 +306,10 @@ pub fn overlap(cld: f64, clr: f64, a: f64, b: f64) -> (f64, f64) {
     (cld_cld + clr_cld, cld - cld_cld + clr - clr_cld)
 }
 
-/// The longwave of two bands: the window band (`tau_w`, the share `f_w(T)`
-/// of the emission) and the rest (`tau`, the share `1 − f_w`), each solved by
-/// `solve_band`. `cloud` is the cloud fraction of each layer and `q` the humidity; the
+/// The longwave of three bands, each solved by `solve_band`: the window band
+/// without the ozone band (`tau_w`, the share `f_w(T) − f_o(T)` of the
+/// emission), the ozone band (`tau_w` and the ozone of [`OZONE_TERMS`], the
+/// share `f_o`), and the rest (`tau`, the share `1 − f_w`). `cloud` is the cloud fraction of each layer and `q` the humidity; the
 /// cloud optical depth of [`cloud_depths`] is the same in both bands. `surface_t4`
 /// is the mean of `T⁴` of the ground; its window share is that of the
 /// temperature of this mean. With the Frierson profile there is one band.
