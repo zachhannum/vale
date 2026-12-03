@@ -327,12 +327,10 @@ pub fn pressure_targets(mode: Mode) -> &'static [PressureTarget] {
         Mode::Seamounts => &[Size, Hardness, Flow, Height, Density],
         Mode::Plateau | Mode::Margin => &[Size, Hardness, Flow],
         Mode::OceanRidge => &[Flow, Hills],
-        Mode::Range
-        | Mode::Hotspot
-        | Mode::Trench
-        | Mode::AbyssalHills
-        | Mode::Scarp
-        | Mode::IslandChain => &[Flow],
+        Mode::Range | Mode::Hotspot | Mode::Trench | Mode::AbyssalHills | Mode::IslandChain => {
+            &[Flow]
+        }
+        Mode::Scarp => &[Flow, Width],
         Mode::Basin | Mode::Mountains | Mode::Island => &[Size],
     }
 }

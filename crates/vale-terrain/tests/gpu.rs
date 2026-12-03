@@ -5462,6 +5462,17 @@ fn scarp_spec(steps: u32, scars: bool) -> Scarp {
 /// Paints a scarp at stamp centers on `start`, on the CPU and on the GPU,
 /// as one stroke. One `ScarpStroke` makes the plans for both.
 fn scarp_run(start: &Heightmap, spec: Scarp, centers: &[V3], radius: f64) -> AbyssalRun {
+    scarp_run_with(start, spec, centers, radius, |_| 1.0)
+}
+
+/// `scarp_run` with the part of the width at each center.
+fn scarp_run_with(
+    start: &Heightmap,
+    spec: Scarp,
+    centers: &[V3],
+    radius: f64,
+    width: impl Fn(usize) -> f64,
+) -> AbyssalRun {
     let gpu = gpu();
     let n = start.face_size();
     let mut cpu = start.snapshot();
@@ -5471,8 +5482,8 @@ fn scarp_run(start: &Heightmap, spec: Scarp, centers: &[V3], radius: f64) -> Aby
     cpu.begin_stroke();
     let mut enc = gpu.encoder();
     let mut batches = 1;
-    for &center in centers {
-        let plan = stroke.stamp(start, center, radius, 0.4, 0.8);
+    for (i, &center) in centers.iter().enumerate() {
+        let plan = stroke.stamp_pressed(start, center, radius, 0.4, 0.8, width(i));
         cpu.scarp(&plan);
         if !map.scarp(&gpu.queue, &mut enc, &plan) {
             gpu.submit(std::mem::replace(&mut enc, gpu.encoder()));
@@ -5535,6 +5546,25 @@ fn gpu_scarp_matches_cpu_for_a_curved_stroke_with_steps_and_scars() {
     );
     assert!(run.batches > 1, "{} batches", run.batches);
     assert!(changed > 6000, "{changed} texels changed");
+    assert!(run.difference <= SCARP_TOLERANCE, "{}", run.difference);
+}
+
+/// A stroke whose width grows along the line, with steps.
+#[test]
+#[ignore = "gpu"]
+fn gpu_scarp_with_a_width_along_the_line_matches_cpu() {
+    let start = Heightmap::new(1024, vale_terrain::Elevation::default().level(-2000.0));
+    let centers: Vec<V3> = (0..=20)
+        .map(|i| lonlat_to_dir(6.0 + 0.4 * f64::from(i), 5.0))
+        .collect();
+    let width = |i: usize| 0.2 + 0.04 * i as f64;
+    let run = scarp_run_with(&start, scarp_spec(2, false), &centers, 0.04, width);
+    let changed: usize = run.changed.iter().sum();
+    eprintln!(
+        "scarp width along the line: {changed} texels, difference {}",
+        run.difference
+    );
+    assert!(changed > 2000, "{changed} texels changed");
     assert!(run.difference <= SCARP_TOLERANCE, "{}", run.difference);
 }
 
