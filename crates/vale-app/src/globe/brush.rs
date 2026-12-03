@@ -1156,6 +1156,7 @@ impl Tip<'_> {
                     self.brush.pressure_scale(PressureTarget::Height, pen),
                 ],
                 Mode::OceanRidge => [self.brush.pressure_scale(PressureTarget::Hills, pen), 1.0],
+                Mode::Scarp => [self.brush.pressure_scale(PressureTarget::Width, pen), 1.0],
                 _ => [1.0; 2],
             },
             channel: ChannelShape::default(),
@@ -1740,6 +1741,15 @@ mod tests {
         assert_eq!(first_stamp(&brush, Some(0.4)).extra, [0.4, 1.0]);
         assert_eq!(first_stamp(&brush, Some(1.0)).extra, [1.0; 2]);
         let off = pressure_brush(Mode::OceanRidge, &[]);
+        assert_eq!(first_stamp(&off, Some(0.4)).extra, [1.0; 2]);
+    }
+
+    #[test]
+    fn the_width_of_a_scarp_follows_the_pressure() {
+        let brush = pressure_brush(Mode::Scarp, &[PressureTarget::Width]);
+        assert_eq!(first_stamp(&brush, Some(0.4)).extra, [0.4, 1.0]);
+        assert_eq!(first_stamp(&brush, None).extra, [1.0; 2]);
+        let off = pressure_brush(Mode::Scarp, &[]);
         assert_eq!(first_stamp(&off, Some(0.4)).extra, [1.0; 2]);
     }
 

@@ -1888,7 +1888,13 @@ impl Heightmap {
     /// number of texels that changed.
     pub fn scarp(&mut self, plan: &ScarpPlan) -> usize {
         self.lay(&plan.line, |_, start, at, p| {
-            plan.level(start, at, plan.bend(p), plan.drop(p), plan.width_at(p))
+            plan.level(
+                start,
+                at,
+                plan.bend(p),
+                plan.drop(p),
+                plan.width_at(p, at.aux),
+            )
         })
     }
 

@@ -1774,7 +1774,7 @@ fn scarp_level(at: RidgePoint, p: vec3<f32>, old: f32) -> f32 {
     let q = p * (1.0 / r);
     let width_seed = seed ^ SALT_SCARP_WIDTH;
     let width = clamp(
-        ridge.crest * (1.0 + SCARP_WIDTH_CHANGE * (0.6 * noise3(q, width_seed).y
+        ridge.crest * at.aux * (1.0 + SCARP_WIDTH_CHANGE * (0.6 * noise3(q, width_seed).y
             + 0.4 * noise3(q * 2.0, width_seed).z)),
         SCARP_MIN_WIDTH_TEXELS * ridge.texel,
         r,
