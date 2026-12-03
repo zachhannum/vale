@@ -1670,7 +1670,11 @@ fn the_lapse_rate_is_positive_where_the_temperature_falls_with_height() {
 
 /// The OLR of the Earth column at 288 K with the cloud fractions `cloud`.
 fn earth_olr_with(cloud: &[f64]) -> f64 {
-    let phys = Physics::earth();
+    earth_olr_of(&Physics::earth(), cloud)
+}
+
+fn earth_olr_of(phys: &Physics, cloud: &[f64]) -> f64 {
+    let phys = phys.clone();
     let (p_half, t, q) = earth_lw_column(288.0);
     let (mut tau, mut tau_w) = (vec![0.0; 17], vec![0.0; 17]);
     radiation::optical_depth(
@@ -1829,4 +1833,22 @@ fn a_wind_spike_of_two_levels_in_the_free_air_decays_in_a_day() {
     assert!(spike < 55.0, "{spike}");
     assert!(spike > 36.0, "{spike}");
     assert!(u.iter().all(|x| x.is_finite() && x.abs() < 50.0));
+}
+
+/// The ozone band lowers the clear-sky OLR of the Earth column by about the
+/// 10 W/m² of Kiehl and Trenberth (1997), and the transmittance of its terms
+/// is 1 with no ozone.
+#[test]
+fn the_ozone_band_lowers_the_clear_sky_olr() {
+    let clear = [0.0; 16];
+    let with = earth_olr_with(&clear);
+    let none = Physics {
+        ozone_lw: 0.0,
+        ..Physics::earth()
+    };
+    let without = earth_olr_of(&none, &clear);
+    let drop = without - with;
+    assert!((5.0..12.0).contains(&drop), "{drop} W/m²");
+    let shares: f64 = radiation::OZONE_TERMS.iter().map(|t| t[0]).sum();
+    assert!((shares - 1.0).abs() < 2e-3, "{shares}");
 }
