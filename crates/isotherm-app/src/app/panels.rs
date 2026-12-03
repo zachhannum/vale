@@ -69,6 +69,13 @@ pub const TIME_LEFT: &str = "Time left in year";
 pub const ENERGY_BALANCE: &str = "Energy balance";
 pub const ABSORBED: &str = "Absorbed sunlight";
 pub const OUTGOING: &str = "Outgoing heat";
+/// The button that keeps a run going in a task of the system.
+pub const CONTINUE_IN_BACKGROUND: &str = "Continue in background";
+/// The result line while the run goes on in a task of the system.
+pub const IN_BACKGROUND: &str = "The run continues in the background.";
+/// The warning on a GPU run when the system does not offer the GPU.
+pub const NO_BACKGROUND_GPU: &str = "This device does not offer the GPU to background runs.";
+pub const MOVE_TO_CPU: &str = "Move run to CPU";
 /// The heading of the switches of the overlays in the Layers panel.
 pub const OVERLAYS: &str = "Overlays";
 /// The switch of the overlay of the rivers.
@@ -679,12 +686,47 @@ impl IsothermApp {
             |w: Option<f64>| w.map_or_else(|| NO_VALUE.to_owned(), |w| format!("{w:.1} W/m²"));
         value_row(ui, ABSORBED, &watts(years.last().map(|y| y.absorbed_w)));
         value_row(ui, OUTGOING, &watts(years.last().map(|y| y.outgoing_w)));
+        self.background_rows(ui, controls);
         if let Some(text) = &self.status {
             ui.add_space(4.0);
             let text = egui::RichText::new(text)
                 .font(theme::hint())
                 .color(theme::WARN);
             ui.add(egui::Label::new(text).wrap());
+        }
+    }
+
+    /// The rows of a run in the background. They show only where the system
+    /// has the continued processing task.
+    fn background_rows(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
+        let on_gpu = self.run.borrow().sim.as_ref().is_some_and(|s| s.on_gpu());
+        let (support, task) = {
+            let state = self.background.borrow();
+            (state.support, state.task)
+        };
+        let rows = crate::background::rows(support, self.phase(), on_gpu, task);
+        let line = |ui: &mut egui::Ui, text: &str, color| {
+            let text = egui::RichText::new(text).font(theme::hint()).color(color);
+            ui.add(egui::Label::new(text).wrap());
+        };
+        if rows.in_background {
+            ui.add_space(4.0);
+            line(ui, IN_BACKGROUND, theme::MUTE);
+        }
+        if let Some(enabled) = rows.continue_button {
+            ui.add_space(4.0);
+            if widgets::button_row(ui, controls, CONTINUE_IN_BACKGROUND, enabled).clicked() {
+                self.continue_in_background();
+            }
+        }
+        if rows.no_gpu {
+            ui.add_space(4.0);
+            line(ui, NO_BACKGROUND_GPU, theme::WARN);
+        }
+        if let Some(enabled) = rows.move_to_cpu
+            && widgets::button_row(ui, controls, MOVE_TO_CPU, enabled).clicked()
+        {
+            self.move_run_to_cpu();
         }
     }
 

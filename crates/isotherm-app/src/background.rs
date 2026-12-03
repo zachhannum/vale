@@ -67,7 +67,7 @@ pub struct Rows {
 
 /// The rows of the Run panel for `support`, the phase of the run, whether
 /// the run is on the GPU, and whether a task runs.
-pub fn rows(support: Support, phase: Option<Phase>, on_gpu: bool, task: bool) -> Rows {
+pub fn rows(support: Support, phase: Phase, on_gpu: bool, task: bool) -> Rows {
     let Support::Available { gpu } = support else {
         return Rows::default();
     };
@@ -79,10 +79,10 @@ pub fn rows(support: Support, phase: Option<Phase>, on_gpu: bool, task: bool) ->
     }
     let no_gpu = on_gpu && !gpu;
     Rows {
-        continue_button: Some(phase == Some(Phase::Running)),
+        continue_button: Some(phase == Phase::Running),
         in_background: false,
         no_gpu,
-        move_to_cpu: no_gpu.then_some(phase.is_some()),
+        move_to_cpu: no_gpu.then_some(phase != Phase::None),
     }
 }
 
@@ -270,14 +270,14 @@ mod tests {
     #[test]
     fn the_run_panel_offers_a_background_run_only_where_the_system_has_it() {
         let gpu = Support::Available { gpu: true };
-        let running = Some(Phase::Running);
+        let running = Phase::Running;
         assert_eq!(
             rows(Support::Missing, running, true, false),
             Rows::default()
         );
         assert_eq!(rows(gpu, running, true, false).continue_button, Some(true));
         assert_eq!(
-            rows(gpu, Some(Phase::Paused), true, false).continue_button,
+            rows(gpu, Phase::Paused, true, false).continue_button,
             Some(false)
         );
         let task = rows(gpu, running, true, true);

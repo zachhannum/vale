@@ -8,9 +8,10 @@ use clap::Parser;
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
 use isotherm_app::app::{
-    ABSORBED, CHART, COASTLINE, CONTOURS, DETAIL, DIM, DOCK, FAILURE_CARD, GLOBAL_MEAN, GRATICULE,
-    HEIGHT, IsothermApp, Layout, MARKER, MONTH_BAR, NO_VALUE, OUTGOING, PANELS, PLACE, Panel,
-    RIVERS, RUN_CLIMATE, SHOW_REASON, STRIPES, VIEW, layer_control,
+    ABSORBED, CHART, COASTLINE, CONTINUE_IN_BACKGROUND, CONTOURS, DETAIL, DIM, DOCK, FAILURE_CARD,
+    GLOBAL_MEAN, GRATICULE, HEIGHT, IN_BACKGROUND, IsothermApp, Layout, MARKER, MONTH_BAR,
+    NO_VALUE, OUTGOING, PANELS, PLACE, Panel, RIVERS, RUN_CLIMATE, SHOW_REASON, STRIPES, VIEW,
+    layer_control,
 };
 use isotherm_app::cli::Args;
 use isotherm_app::document::Document;
@@ -347,6 +348,30 @@ fn the_legend_shows_the_layer_the_month_and_the_ramp_with_its_unit() {
     );
     assert!(texts.iter().any(|t| t == "°C"), "{texts:?}");
     assert!(card(&h, STRIPES).is_none());
+}
+
+#[test]
+fn the_run_panel_offers_a_background_run_only_where_the_system_has_it() {
+    use isotherm_app::background::Support;
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(only(run_app(dir.path()), Panel::Run));
+    assert!(h.query_by_label(CONTINUE_IN_BACKGROUND).is_none());
+    let other = tempfile::tempdir().unwrap();
+    let mut app = only(run_app(other.path()), Panel::Run);
+    app.background.borrow_mut().support = Support::Available { gpu: true };
+    let mut h = harness(app);
+    // The run is paused, so the button is off.
+    assert!(h.query_by_label(CONTINUE_IN_BACKGROUND).is_some());
+    assert!(control(&h, CONTINUE_IN_BACKGROUND).is_none());
+    h.state_mut().play();
+    h.state_mut().background.borrow_mut().task = true;
+    h.run_steps(3);
+    assert!(h.query_by_label(CONTINUE_IN_BACKGROUND).is_none());
+    assert!(painted(&h).iter().any(|t| t == IN_BACKGROUND));
+    // A pause ends the task.
+    h.state_mut().pause();
+    h.run_steps(3);
+    assert!(!h.state().background.borrow().task);
 }
 
 #[test]

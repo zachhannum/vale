@@ -43,8 +43,9 @@ pub use desktop::{
 };
 pub use month_bar::{COMPACT_MONTH_BAR, MONTH_BAR, MONTH_BAR_HEIGHT, MONTH_KNOB, month_bar_width};
 pub use panels::{
-    ABSORBED, ALL_CLASSES, CHART, DIM, ENERGY_BALANCE, FEWER_CLASSES, GLOBAL_MEAN, HEIGHT, MARKER,
-    NO_VALUE, OUTGOING, PLACE, Panel, RIVERS, STRIPES, duration_text, first_dock, layer_control,
+    ABSORBED, ALL_CLASSES, CHART, CONTINUE_IN_BACKGROUND, DIM, ENERGY_BALANCE, FEWER_CLASSES,
+    GLOBAL_MEAN, HEIGHT, IN_BACKGROUND, MARKER, MOVE_TO_CPU, NO_BACKGROUND_GPU, NO_VALUE, OUTGOING,
+    PLACE, Panel, RIVERS, STRIPES, duration_text, first_dock, layer_control,
 };
 pub use presets_card::PRESET_HIGHLIGHT;
 pub use rail::RAIL_WIDTH;
