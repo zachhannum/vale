@@ -653,13 +653,7 @@ f_e = sqrt(f² + r_e²)
 
 The gyres carry the heat of the mixed layer. A gyre moves the warm water of the whole thermocline, so the transport of heat uses the full transport of the gyre.
 
-The Ekman transport also carries heat, with the 1.5-layer scheme of Codron (2012, Sect. 2.2). The Ekman flow carries the temperature `T` of the mixed layer, and its return flow below carries `T_d = α T + (1 − α) T_f`, with `α = 2/3` (Codron 2012, Eq. 4) and `T_f` the freezing point of sea water. The heat flux is thus `(1 − α) M_E (T − T_f)`, with the upstream `T` at each edge (Codron 2012, Eq. 6):
-
-```
-C_ocean ∂T/∂t = … − ρ_w c_w (k × ∇ψ) · ∇T − ρ_w c_w (1 − α) ∇ · (M_E (T − T_f)) + ∇·(K_o ∇T)
-```
-
-In the form of the upwind step, the inflow of each edge carries `T_j − T_i`, and the convergence of the Ekman transport of a cell acts on its own `T_i − T_f`. The scheme keeps the heat, because the two cells of an edge use the same flux.
+The Ekman transport also carries heat, with the 1.5-layer scheme of Codron (2012, Sect. 2.2). The Ekman flow carries the temperature `T` of the mixed layer from its upstream cell. Its return flow below runs the other way and carries `T_d = α T + (1 − α) T_f` of the cell that it leaves, with `T_f` the freezing point of sea water (Codron 2012, Eq. 4). The heat flux through an edge from cell `j` to cell `i` is thus `ρ_w c_w M_E (T_j − T_d,i)` (Codron 2012, Eq. 5). The weight `α` of a cell goes from 1/3 where the Ekman transport only leaves it, through 2/3 where it passes, to 1 where it only enters it, as `α = (2 + c) / 3` with `c = (M_in − M_out) / (M_in + M_out)` (Codron 2012, Sect. 2.2). A cell where the Ekman transport converges against a coast thus gains no heat from it. In the upwind step, each term is a rate times `T_j − T_i` or `T_i − T_f` with a negative sign on `T_i`, so the step is stable, and the two cells of an edge use the same flux, so it keeps the heat.
 
 The advection is an upwind step, in sub-steps that keep the Courant number at most 1, with at most 32 sub-steps. Water that flows in from a cell under ice is at the freezing point. Heat that flows into a cell under ice melts the ice from below.
 

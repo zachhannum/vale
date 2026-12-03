@@ -317,3 +317,69 @@ fn the_transport_of_the_gyres_through_the_edges_has_no_divergence() {
         }
     }
 }
+
+#[test]
+fn the_return_flow_takes_the_weight_of_codron() {
+    use isotherm_sim::circulation::return_weight;
+    assert!((return_weight(0.0, 1.0) - 1.0 / 3.0).abs() < 1e-12);
+    assert!((return_weight(1.0, 1.0) - 2.0 / 3.0).abs() < 1e-12);
+    assert!((return_weight(1.0, 0.0) - 1.0).abs() < 1e-12);
+    assert!((return_weight(0.0, 0.0) - 2.0 / 3.0).abs() < 1e-12);
+}
+
+#[test]
+fn the_ekman_flow_into_a_coast_keeps_the_heat_and_stays_bounded() {
+    // Westerlies push the Ekman transport toward the equator, against a
+    // coast of land along the equator.
+    let (grid, mut setup) = ocean();
+    let n = grid.len();
+    for i in 0..n {
+        setup.land[i] = grid.lat_lon(i).0.to_degrees().abs() < 10.0;
+    }
+    let freezing = setup.params.freezing_k;
+    let mut circulation = Circulation::new(&grid, &setup, &vec![288.0; n]);
+    circulation.set_stress(&grid, &setup, &westerlies(&grid, 0.2));
+    let water: Vec<Water> = (0..n)
+        .map(|i| {
+            if setup.land[i] {
+                Water::Land
+            } else {
+                Water::Open
+            }
+        })
+        .collect();
+    let mut t: Vec<f64> = (0..n)
+        .map(|i| freezing + 30.0 * grid.lat_lon(i).0.cos().powi(2))
+        .collect();
+    let sea = |t: &[f64]| -> f64 {
+        (0..n)
+            .filter(|&i| !setup.land[i])
+            .map(|i| (t[i] - freezing) * grid.area(i))
+            .sum()
+    };
+    let (total, hottest) = (sea(&t), 30.0 + freezing);
+    let mut frozen = vec![0.0; n];
+    for _ in 0..360 {
+        circulation.advect(
+            &grid,
+            &water,
+            freezing,
+            setup.params.ocean_capacity,
+            setup.dt,
+            &mut t,
+            &mut frozen,
+        );
+    }
+    // The upwind step of the gyres loses a little heat at a coast, where
+    // the transport through the coast is left out.
+    assert!(((sea(&t) - total) / total).abs() < 1e-3, "the heat is kept");
+    for i in 0..n {
+        if !setup.land[i] {
+            assert!(
+                t[i] <= hottest + 1e-9 && t[i] >= freezing - 1e-9,
+                "cell {i}: {}",
+                t[i]
+            );
+        }
+    }
+}
