@@ -214,6 +214,18 @@ fn tile_light(i: u32, a0: f32, a1: f32) -> f32 {
 }
 
 // The scale of the light of each block.
+// The humidity 2 m above the tile `t` of the cell `i` with the evaporation
+// `e`, as `humidity_2m` of `CoreModel::step_surface`.
+fn humidity_2m(i: u32, qa: f32, e: f32, t: u32) -> f32 {
+    let nm = P.nm;
+    let c = air[(A_EXCHANGE + t) * nm + i];
+    var excess = 0.0;
+    if c > 0.0 {
+        excess = (1.0 - air[(A_W2M + t) * nm + i]) * e / c;
+    }
+    return max(qa + excess, 0.0);
+}
+
 @compute @workgroup_size(64)
 fn surface_light(@builtin(global_invocation_id) id: vec3<u32>) {
     let c = id.x;
@@ -295,6 +307,7 @@ fn surface_step(@builtin(global_invocation_id) id: vec3<u32>) {
 
     var flux = 0.0;
     var evap = 0.0;
+    var q2 = 0.0;
     var snowfall = 0.0;
     var t2 = 0.0;
     var water_out = 0.0;
@@ -312,7 +325,7 @@ fn surface_step(@builtin(global_invocation_id) id: vec3<u32>) {
         let first = land_balance(tg, ex, beta_t, sw, sk, false, 0.0);
         var dtemp = first.d;
         let tg1 = tg + dtemp;
-        let t2m = tg1 + air[A_W2M * nm + i] * (ta - tg1);
+        let t2m = tg1 + air[A_W2M * nm + i] * (sk.t_ref - tg1);
         var melted = 0.0;
         var spill = 0.0;
         var fall = 0.0;
@@ -366,7 +379,8 @@ fn surface_step(@builtin(global_invocation_id) id: vec3<u32>) {
         w.z = w.z + (target_lai - w.z) * C.lai_rel;
         w.w = w.w + (w.z - w.w) * C.can_rel;
         mstate[b] = ta + C.lapse * height;
-        t2 = g_new + air[A_W2M * nm + i] * (ta - g_new);
+        t2 = g_new + air[A_W2M * nm + i] * (sk.t_ref - g_new);
+        q2 = humidity_2m(i, sk.qa, e, 0u);
     } else if mstate[b + 2u] <= 0.0 {
         let sw = scale * tile_light(i, tl[1].a0, tl[1].a1);
         sw_cell = sw;
@@ -382,7 +396,8 @@ fn surface_step(@builtin(global_invocation_id) id: vec3<u32>) {
         evap = e;
         var t1 = t + dtemp;
         water_out = dt * (precip - e);
-        t2 = t1 + air[(A_W2M + 1u) * nm + i] * (ta - t1);
+        t2 = t1 + air[(A_W2M + 1u) * nm + i] * (sk.t_ref - t1);
+        q2 = humidity_2m(i, sk.qa, e, 1u);
         if t1 < C.freezing {
             let ice = C.cap_sea * (C.freezing - t1) / latent;
             mstate[b + 2u] = ice;
@@ -437,8 +452,9 @@ fn surface_step(@builtin(global_invocation_id) id: vec3<u32>) {
         flux = a * fl + (1.0 - a) * fl_lead;
         evap = a * e_f + (1.0 - a) * e_lead;
         sw_cell = a * light + (1.0 - a) * sw_lead;
-        let air2 = ts1 + air[(A_W2M + 2u) * nm + i] * (ta - ts1);
-        t2 = a * air2 + (1.0 - a) * (tf + air[(A_W2M + 1u) * nm + i] * (ta - tf));
+        let air2 = ts1 + air[(A_W2M + 2u) * nm + i] * (sk.t_ref - ts1);
+        t2 = a * air2 + (1.0 - a) * (tf + air[(A_W2M + 1u) * nm + i] * (sk.t_ref - tf));
+        q2 = a * humidity_2m(i, sk.qa, e_f, 2u) + (1.0 - a) * humidity_2m(i, sk.qa, e_lead, 1u);
         let fall = precip * a * snow_share(air2);
         snowfall = fall;
         let snow_melt = min(melt_mass, snow0);
@@ -486,7 +502,7 @@ fn surface_step(@builtin(global_invocation_id) id: vec3<u32>) {
         mstate[b + 1u] = select(C.freezing, ts1, ice1 > 0.0);
         mstate[b] = t_ocean;
     }
-    mwater[i] = vec4<f32>(sk.qa, w.y, w.z, w.w);
+    mwater[i] = vec4<f32>(q2, w.y, w.z, w.w);
     cflux[i] = flux + C.fusion * snowfall;
     cevap[i] = evap;
     sout[O_T2M * nm + i] = t2;

@@ -299,7 +299,7 @@ T_2m = T_g + w (T_a − T_g)
 w = ln((z_2 + z_0m) / z_0h) / ln((z_n + z_0m) / z_0h)
 ```
 
-This is Eq. 3.88 of ECMWF (2021), p. 51, with a neutral profile. `z_2` is 2 m, and `z_n` is the height of the air. Tier 1 has no roughness lengths, so `w = 0.55` is tuned to the checks of the Earth preset. Over sea ice, the floes and the open water each give a surface air temperature, weighted by their shares. A high plateau absorbs sunlight on its ground, so its ground and its surface air are warmer than the free air at the same height.
+This is Eq. 3.88 of ECMWF (2021), p. 51, with a neutral profile. `z_2` is 2 m, and `z_n` is the height of the air. Tier 1 has no roughness lengths, so `w = 0.55` is tuned to the checks of the Earth preset. Over sea ice, the floes and the open water each give a surface air temperature, weighted by their shares. ECMWF (2021) interpolates the dry static energy on this profile. Thus, in the core, `T_a` is the temperature of the lowest level brought down to the ground along the dry adiabat, `T_a + g z_n / c_p`. The humidity 2 m above a tile follows the same profile, `q_2m = q_a + (1 − w) E / c`, with the evaporation `E = c β (q_s − q_a)` and the exchange `c` of the tile. A high plateau absorbs sunlight on its ground, so its ground and its surface air are warmer than the free air at the same height.
 
 The view, the readouts, and the export show the temperature at the resolution of the terrain. On the Earth, a cell of the grid of 32 is about 300 km wide, and the terrain has many more texels than the grid. A texel takes the temperature at sea level from a cubic B-spline over the 4 by 4 cells around it, less `Γ` times its height:
 
