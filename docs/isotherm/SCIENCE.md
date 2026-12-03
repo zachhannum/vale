@@ -844,7 +844,7 @@ The Coriolis and vorticity term of an edge is the potential vorticity times the 
 
 The time step is of the third order: Adams–Bashforth for the slow terms, and the scheme AI2* of Durran and Blossey (2012) for the gravity waves. The gravity waves are the linear part about a resting isothermal atmosphere. A Helmholtz problem for each vertical mode gives the implicit part. The step follows the largest wind, with a safety of 0.7 on the limit of the scheme. The physics runs about every 30 minutes, and its tendencies act as constants in the steps of the core inside it.
 
-The humidity moves with the mass fluxes of the core. The transport is of the third order in time (Shu and Osher 1988), with a limiter that keeps the mass of the tracer positive (Zalesak 1979; Skamarock 2006).
+The humidity moves with the mass fluxes of the core. The transport is of the third order in time (Shu and Osher 1988), with a limiter that keeps the mass of the tracer positive (Zalesak 1979; Skamarock 2006). The humidity moves once in each group of core steps, with the mean mass fluxes of the group. A group has the core steps of one block of physics, and at most 4. The CPU and the GPU use the same groups.
 
 A `∇⁴` hyperdiffusion damps the wind and the temperature. Its coefficient is `ν₄ = (a Δ)⁴ / (64 τ₄)`, with the mean distance `Δ` between the edges in radians, the radius `a`, and `τ₄ = 7200 s`, the e-folding time of the shortest wave. The damping of the divergence is 2.5 times stronger. The kinetic energy that the damping removes heats the air. The top level has a sponge: a damping of its wind with the time of one sidereal day, at most 10⁷ s, and at least 4 time steps. `τ₄`, the factor 2.5, and the sponge are our choice.
 

@@ -115,9 +115,9 @@ The time of a model year of the Earth preset depends on the grid and on the core
 
 | Cells on each face | Core grid 16 | Core grid 32 | Memory of the GPU at core grid 16 |
 | --- | --- | --- | --- |
-| 64 | 32 s | 127 s | 55 MB |
-| 128 | 36 s | 129 s | 90 MB |
-| 256 | 52 s | 143 s | 231 MB |
+| 64 | 30 s | 127 s | 55 MB |
+| 128 | 34 s | 129 s | 90 MB |
+| 256 | 49 s | 143 s | 231 MB |
 
 A run needs about 15 to 35 model years to become stable, so a run at the finest grid takes about half an hour on this GPU. A limit of 180 s for a model year keeps a run of 30 years under about 90 minutes.
 
@@ -270,8 +270,10 @@ A run of the checks with `--warm-start` starts from the last state of the same w
 - Before a PR, make cold runs at 64, 128, and 256, without `--warm-start`, with `ISOTHERM_UPDATE_LAST=1` when the change improves a check:
 
   ```sh
-  DISPLAY=:99 cargo run --release -p isotherm-app -- --preset earth --grid <g> --engine gpu --run-years 30 --score-observations --score-koppen
+  DISPLAY=:99 cargo run --release -p isotherm-app -- --preset earth --grid <g> --engine gpu --run-years 50 --score-observations --score-koppen
   ```
+
+  A cold run of the core becomes stable after 25 to 35 years.
 
 - The run of the CI job at 32:
 
