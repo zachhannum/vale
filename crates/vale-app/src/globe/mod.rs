@@ -169,11 +169,59 @@ pub enum Finish {
 }
 
 /// The plans of a line that go to the GPU in one frame hold at most this
-/// number of texels of ground, after the first plan. A large ridge at a
-/// large face size has many plans, and each plan holds megabytes. A texel of
-/// an ocean ridge takes about 0.35 µs on an iPad, so the parts of one frame
-/// take at most about 17 ms.
+/// number of texels of ground, before the first measure of the GPU time of a
+/// texel. A texel of an ocean ridge takes about 0.35 µs on an iPad.
 const LINE_TEXELS_PER_FRAME: usize = 1 << 15;
+
+/// The plans of a line that go to the GPU in one frame take about this GPU
+/// time, after the first measure of the GPU time of a texel.
+const LINE_GPU_TIME: std::time::Duration = std::time::Duration::from_millis(16);
+
+/// The plans of a line that go to the GPU in one frame hold at most this
+/// number of texels.
+const LINE_TEXELS_MAX: usize = 1 << 20;
+
+/// The plans of a line that go to the GPU in one frame can hold this number
+/// of texels at least. Thus a frame sends two plans, and the second plan
+/// gives a measure of the GPU time of a texel.
+const LINE_TEXELS_MIN: usize = 2 * RIDGE_PIECE_TEXELS;
+
+/// The GPU works on the line plans of at most this number of frames at a
+/// time. A frame sends no plans while the plans of this number of earlier
+/// frames are not done.
+const LINE_FRAMES_IN_FLIGHT: usize = 3;
+
+/// The frames that sent line plans that the GPU did not finish. Each holds
+/// the count of `LineFlow::sent` after the frame.
+#[derive(Default)]
+struct LineFrames(VecDeque<u64>);
+
+impl LineFrames {
+    /// True if a frame can send line plans, after the GPU finished `done`
+    /// plans.
+    fn open(&mut self, done: u64) -> bool {
+        self.0.retain(|&sent| sent > done);
+        self.0.len() < LINE_FRAMES_IN_FLIGHT
+    }
+
+    /// Counts a frame that sent line plans, with `sent` plans in all after
+    /// it.
+    fn add(&mut self, sent: u64) {
+        self.0.push_back(sent);
+    }
+}
+
+/// The number of texels of the line plans of one frame, for the GPU time
+/// `texel_time` of a texel in seconds.
+fn line_budget(texel_time: Option<f64>) -> usize {
+    match texel_time {
+        Some(time) if time > 0.0 => {
+            let texels = LINE_GPU_TIME.as_secs_f64() / time;
+            (texels.min(LINE_TEXELS_MAX as f64) as usize).max(LINE_TEXELS_MIN)
+        }
+        _ => LINE_TEXELS_PER_FRAME,
+    }
+}
 
 /// An ocean ridge plan or a trench plan goes to the GPU in the parts of
 /// `LinePlan::pieces`, with at most this number of texels in each. Thus the
@@ -1425,6 +1473,7 @@ pub struct Globe {
     /// The next press on the globe picks the flatten level.
     pub pick_level: bool,
     pub stats: Stats,
+    line_frames: LineFrames,
     /// The brush debug panel is open.
     pub debug: bool,
     /// The cards of the iPad layout are glass. If not, they have a plain
@@ -1591,6 +1640,7 @@ impl Globe {
             pen: Pen::default(),
             pick_level: false,
             stats: Stats::new(face_size as u32),
+            line_frames: LineFrames::default(),
             debug: false,
             glass: true,
             test_report: None,
@@ -3818,7 +3868,7 @@ impl Globe {
         self.erode(now);
         self.uplift(now);
         self.hold(now, in_flight);
-        self.ridge(now, in_flight);
+        self.ridge(now);
         self.range();
         self.volcanoes();
         self.margin();
@@ -4602,12 +4652,13 @@ impl Globe {
     /// stroke, which the heightmap holds until the texels of the stroke come
     /// back.
     ///
-    /// The plans of a frame go after the GPU did the plans before them, and
-    /// they hold at most `LINE_TEXELS_PER_FRAME` texels after the first
-    /// one. An ocean ridge, a trench, and a hotspot track go to the GPU after
-    /// the pen goes up.
+    /// A frame sends plans while the GPU works on the plans of fewer than
+    /// `LINE_FRAMES_IN_FLIGHT` earlier frames. The plans of a frame take
+    /// about `LINE_GPU_TIME` on the GPU, from the measured GPU time of a
+    /// texel. An ocean ridge, a trench, and a hotspot track go to the GPU
+    /// after the pen goes up.
     #[tracing::instrument(name = "globe.ridge", skip_all)]
-    fn ridge(&mut self, now: Instant, in_flight: bool) {
+    fn ridge(&mut self, now: Instant) {
         let tag = self.tag();
         let Some(active) = &mut self.stroke else {
             return;
@@ -4616,12 +4667,17 @@ impl Globe {
             return;
         };
         let later = active.held.is_some() || matches!(ridge.line, BrushLine::Hotspot(_));
-        if in_flight || (later && !active.ended) {
+        if later && !active.ended {
             return;
         }
+        let flow = &self.link.lines;
+        if !self.line_frames.open(flow.done()) {
+            return;
+        }
+        let budget = line_budget(flow.texel_time());
         let time = active.sampled.unwrap_or(now);
         let mut texels = 0;
-        while !ridge.all_sent() && texels < LINE_TEXELS_PER_FRAME {
+        while !ridge.all_sent() {
             let plan = match ridge.pieces.pop_front() {
                 Some(piece) => piece,
                 None => {
@@ -4648,6 +4704,11 @@ impl Globe {
                     }
                 }
             };
+            let count = rect_texels(plan.rects()) as usize;
+            if texels > 0 && texels + count > budget {
+                ridge.pieces.push_front(plan);
+                break;
+            }
             let mut ground = Vec::new();
             for (face, rect) in plan.rects().iter().enumerate() {
                 let Some(rect) = *rect else { continue };
@@ -4660,7 +4721,6 @@ impl Globe {
             if ground.is_empty() {
                 continue;
             }
-            let count: usize = ground.iter().map(|(_, _, data)| data.len()).sum();
             texels += count;
             self.stats.stamps(active.id, 1, count as u64);
             tracing::info!(texels = count, queued = ridge.pieces.len(), "line.push");
@@ -4670,8 +4730,12 @@ impl Globe {
                 ground,
                 stroke,
                 time,
+                batch: self.link.line_batch(count),
             };
             self.link.push(tag, op);
+        }
+        if texels > 0 {
+            self.line_frames.add(flow.sent());
         }
     }
 
@@ -6295,6 +6359,50 @@ mod tests {
         );
         let base = |p: &Pos2| p.y == 0.0 && p.x > 8.5 && p.x < 19.5;
         assert!(!outline.iter().any(base));
+    }
+
+    #[test]
+    fn a_frame_sends_line_plans_while_fewer_frames_are_in_flight_than_the_limit() {
+        let (link, _events) = Link::new();
+        let mut frames = LineFrames::default();
+        let mut batches = VecDeque::new();
+        // The GPU finishes nothing: the frames send until the limit.
+        for _ in 0..LINE_FRAMES_IN_FLIGHT {
+            assert!(frames.open(link.lines.done()));
+            batches.push_back([link.line_batch(10), link.line_batch(10)]);
+            frames.add(link.lines.sent());
+        }
+        for _ in 0..3 {
+            assert!(!frames.open(link.lines.done()));
+        }
+        // The GPU finishes the first plan of the first frame only.
+        let [first, second] = batches.pop_front().unwrap();
+        drop(first);
+        assert!(!frames.open(link.lines.done()));
+        // The GPU finishes the first frame, and the others are in flight.
+        drop(second);
+        assert!(frames.open(link.lines.done()));
+        batches.push_back([link.line_batch(10), link.line_batch(10)]);
+        frames.add(link.lines.sent());
+        assert!(!frames.open(link.lines.done()));
+        batches.clear();
+        assert!(frames.open(link.lines.done()));
+    }
+
+    #[test]
+    fn the_line_budget_of_a_frame_follows_the_gpu_time_of_a_texel() {
+        assert_eq!(line_budget(None), LINE_TEXELS_PER_FRAME);
+        // The iPad: about 0.35 µs for a texel.
+        let budget = line_budget(Some(0.35e-6));
+        let time = budget as f64 * 0.35e-6;
+        assert!(
+            (time - LINE_GPU_TIME.as_secs_f64()).abs() < 1e-6,
+            "{budget}"
+        );
+        let half = line_budget(Some(0.175e-6));
+        assert!(half.abs_diff(2 * budget) <= 2, "{half} and {budget}");
+        assert_eq!(line_budget(Some(1e-12)), LINE_TEXELS_MAX);
+        assert_eq!(line_budget(Some(1.0)), LINE_TEXELS_MIN);
     }
 
     #[test]

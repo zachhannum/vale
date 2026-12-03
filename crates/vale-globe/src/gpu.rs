@@ -3025,6 +3025,7 @@ pub enum Op {
         ground: Vec<(u32, TexelRect, Vec<u16>)>,
         stroke: u64,
         time: Instant,
+        batch: LineBatch,
     },
     /// Reads texels back for the CPU heightmap.
     Readback {
@@ -3129,6 +3130,92 @@ impl Busy {
 /// One result that the GPU has not given yet. A callback of wgpu holds it.
 struct Token(Arc<Busy>);
 
+/// The weight of a new measure in the moving means of `LineFlow`.
+const LINE_MEAN_WEIGHT: f64 = 0.125;
+
+/// The count of the line plans that went to the GPU and that the GPU
+/// finished, and the GPU time of one texel of a line plan.
+#[derive(Default)]
+pub struct LineFlow {
+    state: Mutex<LineState>,
+}
+
+#[derive(Default)]
+struct LineState {
+    sent: u64,
+    done: u64,
+    /// The time when the GPU finished the last plan.
+    last: Option<Instant>,
+    /// The moving means of the measured GPU times in seconds and of their
+    /// texels.
+    seconds: f64,
+    texels: f64,
+}
+
+impl LineFlow {
+    fn state(&self) -> std::sync::MutexGuard<'_, LineState> {
+        self.state.lock().expect("no panic holds the lock")
+    }
+
+    /// The number of plans that `Link::line_batch` gave.
+    pub fn sent(&self) -> u64 {
+        self.state().sent
+    }
+
+    /// The number of plans that the GPU finished or that the queue dropped.
+    /// The GPU finishes the plans in the order of `sent`.
+    pub fn done(&self) -> u64 {
+        self.state().done
+    }
+
+    /// The GPU time of one texel of a line plan in seconds, or `None`
+    /// before the first measure.
+    pub fn texel_time(&self) -> Option<f64> {
+        let state = self.state();
+        (state.texels > 0.0).then(|| state.seconds / state.texels)
+    }
+
+    /// Adds a measure of `seconds` of GPU time for `texels` texels.
+    pub fn measure(&self, texels: usize, seconds: f64) {
+        let state = &mut *self.state();
+        let texels = texels as f64;
+        if state.texels > 0.0 {
+            let keep = 1.0 - LINE_MEAN_WEIGHT;
+            state.seconds = keep * state.seconds + LINE_MEAN_WEIGHT * seconds;
+            state.texels = keep * state.texels + LINE_MEAN_WEIGHT * texels;
+        } else {
+            (state.seconds, state.texels) = (seconds, texels);
+        }
+    }
+}
+
+/// One line plan from `Link::line_batch` until the GPU finishes it. A drop
+/// counts the plan as done.
+pub struct LineBatch {
+    flow: Arc<LineFlow>,
+    texels: usize,
+}
+
+impl LineBatch {
+    /// The GPU finished the plan at `done`. With `follows`, the submit of
+    /// the plan came right after the submit of the last plan, so the GPU
+    /// worked on this plan from the end of the last one or from `submitted`.
+    fn finish(self, submitted: Instant, done: Instant, follows: bool) {
+        let start = self.flow.state().last.replace(done);
+        if follows {
+            let start = start.map_or(submitted, |last| last.max(submitted));
+            let seconds = done.saturating_duration_since(start).as_secs_f64();
+            self.flow.measure(self.texels, seconds);
+        }
+    }
+}
+
+impl Drop for LineBatch {
+    fn drop(&mut self) {
+        self.flow.state().done += 1;
+    }
+}
+
 impl Drop for Token {
     fn drop(&mut self) {
         *self.0.count.lock().expect("no panic holds the lock") -= 1;
@@ -3205,6 +3292,7 @@ pub struct Link {
     vtiles: Arc<Mutex<(Vec<VTileUpload>, Vec<VTilePage>)>>,
     events: mpsc::Sender<Event>,
     pub busy: Arc<Busy>,
+    pub lines: Arc<LineFlow>,
     /// True when the core pipelines of the globe are ready, or when their
     /// compile failed.
     ready: Arc<AtomicBool>,
@@ -3222,6 +3310,7 @@ impl Link {
             vtiles: Arc::default(),
             events,
             busy: Arc::default(),
+            lines: Arc::default(),
             ready: Arc::default(),
             copy_bytes: Arc::default(),
         };
@@ -3231,6 +3320,15 @@ impl Link {
     /// True when the core pipelines of the globe are ready.
     pub fn ready(&self) -> bool {
         self.ready.load(Ordering::Relaxed)
+    }
+
+    /// Counts a line plan of `texels` texels for `Op::Line`.
+    pub fn line_batch(&self, texels: usize) -> LineBatch {
+        self.lines.state().sent += 1;
+        LineBatch {
+            flow: self.lines.clone(),
+            texels,
+        }
     }
 
     pub fn push(&self, map: MapKey, op: Op) {
@@ -3471,6 +3569,11 @@ struct Batch<'a> {
     readbacks: Vec<(u64, u32, TexelRect, Readback)>,
     /// The number of stamp passes of each stroke.
     passes: Vec<(u64, u32)>,
+    /// The line plan in the encoder, and true if the submit before it held
+    /// a line plan.
+    line: Option<(LineBatch, bool)>,
+    /// The last submit held a line plan.
+    after_line: bool,
 }
 
 impl Batch<'_> {
@@ -3489,6 +3592,8 @@ impl Batch<'_> {
             return;
         };
         tracing::info_span!("gpu.submit").in_scope(|| self.queue.submit([encoder.finish()]));
+        let line = self.line.take();
+        self.after_line = line.is_some();
         let mut stamps = std::mem::take(&mut self.stamps);
         if let Some(heights) = self.heights.filter(|_| !stamps.is_empty()) {
             heights.begin_batch();
@@ -3506,6 +3611,9 @@ impl Batch<'_> {
                         sample,
                         done,
                     });
+                }
+                if let Some((line, follows)) = line {
+                    line.finish(submitted, done, follows);
                 }
                 drop(token);
             });
@@ -3684,11 +3792,15 @@ impl Batch<'_> {
                 ground,
                 stroke,
                 time,
+                batch,
             } => {
                 // The pass reads the ground that the writes give. A write
                 // runs before the commands of the next submit, so the
                 // commands before it go first, and a submit holds one plan.
+                // The queue runs the writes and the submits in order, so
+                // the plans before it can still be on the GPU.
                 self.submit();
+                self.line = Some((batch, self.after_line));
                 let queue = self.queue;
                 for (face, rect, data) in &ground {
                     heights.upload(queue, *face, *rect, data);
@@ -3706,6 +3818,9 @@ impl Batch<'_> {
                 let passes = rects.iter().flatten().count() as u32;
                 self.count_passes(stroke, passes);
                 self.stamps.push((stroke, time));
+                // The submit holds only the plan, so its time measures the
+                // plan.
+                self.submit();
             }
             Op::Sea { plan, stroke, time } => {
                 let queue = self.queue;
@@ -3794,6 +3909,8 @@ fn run_ops(device: &wgpu::Device, queue: &wgpu::Queue, res: &mut Resources, fram
         stamps: Vec::new(),
         readbacks: Vec::new(),
         passes: Vec::new(),
+        line: None,
+        after_line: false,
     };
     // The stamps that follow one another in the queue.
     let (mut plans, mut samples) = (Vec::new(), Vec::new());
@@ -3960,6 +4077,38 @@ pub fn nearest_places(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_batch_counts_as_done_when_it_finishes_or_drops() {
+        let (link, _events) = Link::new();
+        let (a, b) = (link.line_batch(100), link.line_batch(100));
+        assert_eq!((link.lines.sent(), link.lines.done()), (2, 0));
+        let t = Instant::now();
+        a.finish(t, t + Duration::from_millis(3), false);
+        assert_eq!(link.lines.done(), 1);
+        drop(b);
+        assert_eq!((link.lines.sent(), link.lines.done()), (2, 2));
+    }
+
+    #[test]
+    fn a_line_batch_that_follows_another_measures_from_its_end() {
+        let (link, _events) = Link::new();
+        let t = Instant::now();
+        let ms = |ms: u64| t + Duration::from_millis(ms);
+        // The first plan of a frame waits for the drawing of the last
+        // frame, so it gives no measure.
+        link.line_batch(1000).finish(t, ms(40), false);
+        assert_eq!(link.lines.texel_time(), None);
+        // The next plan went to the queue at 1 ms, behind the first one.
+        link.line_batch(1000).finish(ms(1), ms(44), true);
+        let time = link.lines.texel_time().unwrap();
+        assert!((time - 4e-6).abs() < 1e-9, "{time}");
+        // A plan that went to an idle GPU measures from its submit.
+        link.line_batch(2000).finish(ms(100), ms(102), true);
+        let mean = (0.875 * 4e-3 + 0.125 * 2e-3) / (0.875 * 1000.0 + 0.125 * 2000.0);
+        let time = link.lines.texel_time().unwrap();
+        assert!((time - mean).abs() < 1e-12, "{time} and {mean}");
+    }
 
     #[test]
     fn the_changes_of_restored_tiles_are_the_tiles() {
