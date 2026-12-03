@@ -367,3 +367,44 @@ fn manual_a_tidally_locked_world_has_winds_toward_the_point_under_the_star() {
     println!("{toward} of {total}");
     assert!(toward * 10 >= total * 7, "{toward} of {total} cells");
 }
+
+/// The 2 m values of open water lie on the profile from the surface to the
+/// lowest level: the temperature between the sea and the lowest level
+/// brought down along the dry adiabat, and the humidity between the lowest
+/// level and the saturation at the sea.
+#[test]
+fn the_2m_values_lie_between_the_sea_and_the_lowest_level() {
+    let world = world(false, |_| {});
+    let mut m = Model::new_core(&world, 8);
+    m.run(20);
+    let air = m.cell_air();
+    let (sea, t2, q2) = (
+        m.sea_level_temperature_k(),
+        m.air_2m_k(),
+        &m.water().humidity,
+    );
+    // The transport of the sea moves its temperature after the surface step
+    // by a few mK.
+    let (tol_t, tol_q) = (0.05, 1e-5);
+    let mut checked = 0;
+    for i in 0..sea.len() {
+        if m.ice_fraction()[i] > 0.0 {
+            continue;
+        }
+        let (lo, hi) = (sea[i].min(air.t_ref[i]), sea[i].max(air.t_ref[i]));
+        assert!(
+            t2[i] >= lo - tol_t && t2[i] <= hi + tol_t,
+            "cell {i}: {} not in [{lo}, {hi}]",
+            t2[i]
+        );
+        let qs = isotherm_sim::model::saturation(sea[i], air.ps[i]).0;
+        let (lo, hi) = (air.qa[i].min(qs), air.qa[i].max(qs));
+        assert!(
+            q2[i] >= lo - tol_q && q2[i] <= hi + tol_q,
+            "cell {i}: {} not in [{lo}, {hi}]",
+            q2[i]
+        );
+        checked += 1;
+    }
+    assert!(checked > 0);
+}

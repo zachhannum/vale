@@ -15,3 +15,4 @@ vale-terrain.workspace = true
 
 [dev-dependencies]
 isotherm-import.workspace = true
+isotherm-store.workspace = true

@@ -139,7 +139,8 @@ fn output(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let north = cross(c, east);
     let wind = vec3<f32>(air[(A_WIND) * n + i], air[(A_WIND + 1u) * n + i], air[(A_WIND + 2u) * n + i]);
-    let qa = air[A_QA * n + i];
+    // The humidity 2 m above the surface, from the surface step.
+    let qa = wt.x;
     osums[i] += sout[O_T2M * n + i] - 273.15;
     osums[n + i] += cover;
     osums[2u * n + i] += air[A_SLP * n + i] / 100.0;
@@ -156,7 +157,6 @@ fn output(@builtin(global_invocation_id) id: vec3<u32>) {
     osums[13u * n + i] += air[A_STRESS * n + i];
     osums[14u * n + i] += air[(A_STRESS + 1u) * n + i];
     osums[15u * n + i] += air[(A_STRESS + 2u) * n + i];
-    mwater[i] = vec4<f32>(qa, wt.y, wt.z, wt.w);
     if P.check != 0u {
         let s = vec4<f32>(mstate[b + 4u], mstate[b + 5u], mstate[b + 6u], mstate[b + 7u]);
         var bits = 0u;

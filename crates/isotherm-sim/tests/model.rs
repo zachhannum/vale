@@ -90,7 +90,8 @@ fn the_air_at_2_m_lies_between_the_ground_and_the_lowest_level() {
         let z = model.height_m()[i];
         assert!((z - 1000.0).abs() < 0.5, "{z}");
         let ground = model.ground_temperature_k()[i] - 273.15;
-        let low = air.ta[i] - 273.15;
+        // The lowest level at 2 m, with its dry static energy.
+        let low = air.t_ref[i] - 273.15;
         let (lo, hi) = (ground.min(low), ground.max(low));
         assert!(*ts >= lo - 1e-9 && *ts <= hi + 1e-9, "{ts} {ground} {low}");
         // The state keeps the lowest level at its sea level.

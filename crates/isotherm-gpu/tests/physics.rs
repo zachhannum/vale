@@ -557,7 +557,10 @@ fn cache_scalars(g: &GpuPhysics) -> Vec<f32> {
 /// differences of layers of thin optical depth lose digits), 3e-6 of the RMS
 /// for the fluxes, and 1e-5 for the clouds. An entry exceeds at 2e-4 of the
 /// RMS for the longwave heating, 1e-4 for the shortwave heating and the
-/// reflectance, and 1e-5 for the fluxes.
+/// reflectance, 1e-5 for the longwave fluxes, and 5e-5 for the shortwave
+/// fluxes: the reflection of a thick cloud changes with its fraction about
+/// as much as the flux, so the shortwave fluxes carry the error of the
+/// clouds.
 fn check_radiation(phys: &Physics, cols: &[Col], mu0: f64) {
     eprintln!("mu0 {mu0}");
     let vert = levels();
@@ -644,14 +647,14 @@ fn check_radiation(phys: &Physics, cols: &[Col], mu0: f64) {
             "sw air",
             Box::new(|c| vec![c.sw_air]),
             Box::new(move |_| s0 + 5),
-            1e-5,
+            5e-5,
             0.0,
         ),
         (
             "sw down",
             Box::new(|c| c.sw_down.to_vec()),
             Box::new(move |j| s0 + 6 + j),
-            1e-5,
+            5e-5,
             0.0,
         ),
         (

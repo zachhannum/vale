@@ -168,7 +168,7 @@ The core:
 - A free atmosphere: no winds or pressures come from a diagnostic. The Hadley cells, the jets, the trade winds, the monsoons, and the storms come from the equations, the rotation, and the heating.
 - Humidity as a tracer that the core transports.
 - Column physics at each cell of the core, in this order: radiation, convection, large-scale condensation, dry adjustment, and the boundary layer with the free-air diffusion and the drag of the terrain.
-- A radiation with a two-band longwave (a gray band and a window band), the longwave and the shortwave effects of the clouds, and the shortwave of water vapor and ozone.
+- A radiation with a three-band longwave (a gray band, a window band, and the ozone band), the longwave and the shortwave effects of the clouds from one cloud water, and the shortwave of water vapor and ozone.
 - Clouds from the relative humidity, the convection, and the stability of the low air, with maximum-random overlap.
 - A soil water bucket, rain and snow, and runoff to the rivers of the flow network.
 - A vegetation cover in each land cell that follows its soil water and its temperature, and a canopy that hides the snow.

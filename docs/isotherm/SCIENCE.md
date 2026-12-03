@@ -299,7 +299,7 @@ T_2m = T_g + w (T_a − T_g)
 w = ln((z_2 + z_0m) / z_0h) / ln((z_n + z_0m) / z_0h)
 ```
 
-This is Eq. 3.88 of ECMWF (2021), p. 51, with a neutral profile. `z_2` is 2 m, and `z_n` is the height of the air. Tier 1 has no roughness lengths, so `w = 0.55` is tuned to the checks of the Earth preset. Over sea ice, the floes and the open water each give a surface air temperature, weighted by their shares. A high plateau absorbs sunlight on its ground, so its ground and its surface air are warmer than the free air at the same height.
+This is Eq. 3.88 of ECMWF (2021), p. 51, with a neutral profile. `z_2` is 2 m, and `z_n` is the height of the air. Tier 1 has no roughness lengths, so `w = 0.55` is tuned to the checks of the Earth preset. Over sea ice, the floes and the open water each give a surface air temperature, weighted by their shares. ECMWF (2021) interpolates the dry static energy on this profile. Thus, in the core, `T_a` is the temperature of the lowest level brought down to the ground along the dry adiabat, `T_a + g z_n / c_p`. The humidity 2 m above a tile follows the same profile, `q_2m = q_a + (1 − w) E / c`, with the evaporation `E = c β (q_s − q_a)` and the exchange `c` of the tile. A high plateau absorbs sunlight on its ground, so its ground and its surface air are warmer than the free air at the same height.
 
 The view, the readouts, and the export show the temperature at the resolution of the terrain. On the Earth, a cell of the grid of 32 is about 300 km wide, and the terrain has many more texels than the grid. A texel takes the temperature at sea level from a cubic B-spline over the 4 by 4 cells around it, less `Γ` times its height:
 
@@ -677,14 +677,23 @@ Sources: Slingo (1987), Donohoe and Battisti (2011), Loeb et al. (2018).
 
 ### Radiation of the air column
 
-The longwave of the air has two bands. The window band is 833 to 1250 cm⁻¹ (8 to 12 µm). Its share of the Planck emission is `f_w(T) = ∫ π B_ν dν / σT⁴`, which a Gauss-Legendre quadrature of 6 points gives within 0.2 % at 200 K to 330 K (Abramowitz and Stegun 1964, Table 25.4). The source of the band is `f_w σT⁴`, and the source of the other band is `(1 − f_w) σT⁴`. Each band has the two-stream solution of its optical depth, with the exact transmissivity of each layer and a source that is linear in `τ`, limited by a slope limiter.
+The longwave of the air has three bands. The window band is 833 to 1250 cm⁻¹ (8 to 12 µm), less the ozone band. Its share of the Planck emission is `f_w(T) = ∫ π B_ν dν / σT⁴`, which a Gauss-Legendre quadrature of 6 points gives within 0.2 % at 200 K to 330 K (Abramowitz and Stegun 1964, Table 25.4). The source of the band is `f_w σT⁴`, and the source of the other band is `(1 − f_w) σT⁴`. Each band has the two-stream solution of its optical depth, with the exact transmissivity of each layer and a source that is linear in `τ`, limited by a slope limiter.
 
 ```
 window:      dτ_w = D κ q (p_v / p_v,ref) exp(0.02 (260 − T)) dp / g
 other band:  dτ = (a μ + b q) dp / p_s
 ```
 
-The window has only the water vapor continuum of Williams (2025), Eq. 6 and Eqs. 7 to 9: `κ = 0.004` m²/kg at 260 K, the scaling with the vapor pressure `p_v` after Mlawer et al. (1997), and `D = 1.5`. `p_v,ref` is the saturation vapor pressure at 260 K, 223.85 Pa; the paper does not state it, and this is our reading. The lines add less than 0.2 W/m² in the window, so the band has none. The other band is the gray scheme of Byrne and O'Gorman (2013) with their `a = 0.8678` and `b = 1997.9`. `μ` scales `a` with the dry optical depth of the world (our own construction). The join of the two schemes in two bands is our own construction. The clouds have the same optical depth in both bands. The optical depth of a cloudy layer comes from the cloud water of CCM3 (Kiehl et al. 1998, Eqs. 3, 4, 6, 7, 13 to 15):
+The window has the water vapor continuum of Williams (2025), Eq. 6 and Eqs. 7 to 9: `κ = 0.004` m²/kg at 260 K, the scaling with the vapor pressure `p_v` after Mlawer et al. (1997), and `D = 1.5`. `p_v,ref` is the saturation vapor pressure at 260 K, 223.85 Pa; the paper does not state it, and this is our reading. The lines of water vapor add less than 0.2 W/m² in the window, so the band has none of them.
+
+The ozone band of 980 to 1100 cm⁻¹ is a third band, which the window gives up. Its share of the emission is the Planck integral over the band, as for the window. It has the continuum of the window and the ozone. The flux transmittance of the ozone is a sum of three terms, each with its own solve:
+
+```
+T = Σ a_i exp(−k_i ∫ (p / 25 hPa)^m_i du)
+a = (0.5887, 0.3239, 0.0863),  k = (0.168, 2.513, 33.59) per cm NTP,  m = (0.483, 0.559, 0.189)
+```
+
+`u` is the ozone path of the profile of the shortwave, in cm NTP. The terms are our fit to the table of the band in Chou et al. (2001), Sect. 4.2 and Table 8, at 250 K. The table is in the code of the scheme (the Goddard longwave of WRF), not in the report. The fit has an RMS error of 0.005 over 1 to 316 hPa and 10⁻⁶ to 1 cm NTP. The table is of the flux, so the diffusivity is in `k_i`. In a warm state of the Earth preset, the ozone band lowers the clear-sky OLR by about 8 W/m². Kiehl and Trenberth (1997) give 10 W/m² for the clear-sky greenhouse effect of ozone. The other band is the gray scheme of Byrne and O'Gorman (2013) with their `a = 0.8678` and `b = 1997.9`. `μ` scales `a` with the dry optical depth of the world (our own construction). The join of the two schemes in two bands is our own construction. The clouds have the same optical depth in both bands. The optical depth of a cloudy layer comes from the cloud water of CCM3 (Kiehl et al. 1998, Eqs. 3, 4, 6, 7, 13 to 15):
 
 ```
 ρ = ρ_0 exp(−z / h),  h = 700 m · ln(1 + W)
@@ -693,9 +702,22 @@ CWP = ρ Δz
 κ = κ_l (1 − f_ice) + κ_i f_ice,  κ_i = 0.005 + 1 / r_ei
 ```
 
-`ρ_0 = 0.21 g/m³`, `W` is the column water vapor in kg/m², `z` is the height of the middle of the layer above the ground, and `D = 1.66`. `κ_l = 0.090361 m²/g`, so `D κ_l = 0.15`. `f_ice` is 0 above −10 °C, 1 below −30 °C, and linear between. `r_ei` in µm is 10 above the pressure share 0.4 and rises linearly to 30 at the top. A cloud of 1 km at the ground of the Earth is black, and a cloud of 1.5 km at 10 km has `ε` of 0.3 to 0.6. The ground emits in the two bands with the window share of the temperature of its mean `T⁴`.
+`W` is the column water vapor in kg/m², `z` is the height of the middle of the layer above the ground, and `D = 1.66`. CCM3 has `ρ_0 = 0.21 g/m³`. With it, the mean in-cloud water path of the Earth preset is about 100 g/m², and ISCCP gives 65 g/m² (Rossow and Schiffer 1999, Table 4). The model has `ρ_0 = 0.11 g/m³`, which scales the profile of CCM3 to the water path of ISCCP. `κ_l = 0.090361 m²/g`, so `D κ_l = 0.15`. `f_ice` is 0 above −10 °C, 1 below −30 °C, and linear between. `r_ei` in µm is 10 above the pressure share 0.4 and rises linearly to 30 at the top. With the `ρ_0` of CCM3, a cloud of 1 km at the ground of the Earth is black, and a cloud of 1.5 km at 10 km has `ε` of 0.3 to 0.6. The ground emits in the two bands with the window share of the temperature of its mean `T⁴`.
 
 For the Earth column of the tests (288 K, 6.5 K/km up to 11 km, relative humidity 0.95 below `σ = 0.5` and falling to 0 at the top, 280 ppm CO2), the clear-sky OLR is 269 W/m² and the downward flux at the ground is 308 W/m². The feedback at fixed relative humidity is 2.1 W/m²/K at 280 K to 288 K and 0.8 W/m²/K at 300 K to 310 K, as the window closes. A gray band alone cannot give the OLR and the downward flux at the ground together.
+
+The clouds reflect the shortwave with the same cloud water. The optical depth of a cloudy layer is that of the drops of the effective radius `r_e` (Stephens 1978), and the clouds of the column reflect as one layer with the mean in-cloud optical depth of the cover `C`:
+
+```
+τ_k = 3 CWP_k / (2 ρ r_e),   r_e = 14 µm (liquid),  r_ei (ice, ρ of ice 0.917 g/cm³)
+τ_c = Σ c_k τ_k / C
+R_cl = x / (1 + x),  x = 0.75 (1 − g) χ τ_c,  g = 0.85,  χ = 0.7
+R = R_clear + R_cl C
+```
+
+`R_cl` is the two-stream reflectance of a layer that does not absorb, for diffuse light (Sagan and Pollack 1967, as in NASA TM 83901, Sect. 2.7). `τ_c` keeps the water of the column. The liquid radius is the 14 µm of CAM3 over the sea, near the mean of 14.9 µm of MODIS over the sea (King et al. 2013). `χ = 0.7` is the reduction of the optical depth of clouds that are not uniform (Cahalan et al. 1994), as in the model of ECMWF (Tiedtke 1996). The absorption of the clouds, `a_cl C`, does not change.
+
+`R_clear` has the Rayleigh albedo of the clear sky of Lacis and Hansen (1974), Eq. 41, `0.28 / (1 + 6.43 μ_0)` of the whole flux of the Sun, or 0.066 at `μ_0 = 0.5`. Rayleigh scattering acts below about 0.9 µm, so the visible band has all of it: 0.136 in the visible band, which has 0.488 of the flux of the Sun. The aerosols add 0.016 to `R_clear` in both bands. That is about −5.3 W/m² of 340 W/m², the clear-sky effect of the aerosols at the top of the air of Yu et al. (2006): −5.5 W/m² over the sea and −4.9 W/m² over land. `R_clear` is thus 0.152 in the visible band and 0.016 in the infrared band.
 
 The shortwave of the clear air is the absorption of water vapor of Lacis and Hansen (1974), as in NASA TM 83901, Sect. 2.4, Eq. 2.4.1:
 
@@ -712,7 +734,7 @@ A(x) = 0.02118 x / (1 + 0.042 x + 0.000323 x²) + 1.08173 x / (1 + 138.57 x)^0.8
 
 The beam that the ground and the clouds reflect goes up through the ozone with the factor 1.9. The ozone above the height `z` is the profile of Green (1964), `u(z) = a (1 + e^(−b/c)) / (1 + e^((z − b)/c))`, with `a = 0.3` cm, `b = 20` km, `c = 5` km, and `z = H ln(p_0 / p)` with `H = 7.3` km. The values of `a`, `b`, `c`, and `H` are our choice. Every world has this Earth-like ozone column for now. O2 and CO2 do not absorb. The clear Earth column absorbs 60 to 85 W/m² at 340 W/m² and `μ_0 = 0.5` (test bounds); Wild et al. (2019) give 73 W/m² for clear sky. In a single column at rest, with convection, the top layer (0 to 10 hPa) reaches 217 to 242 K with the ozone and 190 to 204 K without it; the longwave cooling of the gray band balances the ozone heating of 3 to 5 K/day.
 
-Sources: Byrne and O'Gorman (2013), Williams (2025), Mlawer et al. (1997), Lacis and Hansen (1974), NASA TM 83901, Wild et al. (2019), Abramowitz and Stegun (1964).
+Sources: Byrne and O'Gorman (2013), Williams (2025), Mlawer et al. (1997), Chou et al. (2001), Kiehl and Trenberth (1997), Lacis and Hansen (1974), NASA TM 83901, Wild et al. (2019), Abramowitz and Stegun (1964), Kiehl et al. (1998), Rossow and Schiffer (1999), Stephens (1978), Sagan and Pollack (1967), Cahalan et al. (1994), Tiedtke (1996), King et al. (2013), Yu et al. (2006).
 
 ### Rivers
 
@@ -858,8 +880,10 @@ The convection is the simplified Betts–Miller scheme of Frierson (2007). The p
 
 ```
 ΔT = −(T − T_ref) Δt/τ
-Δq = −(q − q_ref) Δt/τ,  q_ref = RH q_s(T_ref),  RH = 0.7
+Δq = −(q − q_ref) Δt/τ,  q_ref = RH q_s(T_ref),  RH = 0.8
 ```
+
+`RH = 0.8` is inside the range of reference humidities of Frierson (2007).
 
 If both precipitations, `P_T = (c_p/L_v) Σ ΔT m` and `P_q = −Σ Δq m`, are positive, the convection is deep, and a constant shift of `T_ref` makes them equal. If `P_q ≤ 0`, the shallow scheme of Frierson scales `q_ref` and shifts `T_ref` so that both net tendencies are 0, and no rain falls. If `P_T ≤ 0`, there is no convection.
 
@@ -874,12 +898,12 @@ Sources: Frierson (2007), Frierson, Held, and Zurita-Gotor (2006), Manabe, Smago
 Each level has three kinds of cloud. The cloud of a level is the largest of them.
 
 ```
-layer:       c = clamp((RH − 0.8) / 0.2, 0, 1)²           troposphere only
+layer:       c = clamp((RH − 0.9) / 0.1, 0, 1)²           troposphere only
 convective:  c = clamp(0.245 + 0.125 ln P, 0, 0.8)         from the base to the top of the convection
 stratus:     c = f_w clamp(0.057 LTS − 0.5573, 0, 1)       one level near 0.85 p_s
 ```
 
-`P` is the convective rain in mm/day, `f_w` is the share of open water in the cell, and `LTS` is the potential temperature at `0.7 p_s` minus that of the lowest level. The layer cloud and the convective cloud are those of Slingo (1987), and the stratus is the fit of Klein and Hartmann (1993). The troposphere starts at the level above the lowest layer over `0.3 p_s` where the lapse rate drops below 2 K/km. The levels of the stratus and the troposphere are our choice.
+`P` is the convective rain in mm/day, `f_w` is the share of open water in the cell, and `LTS` is the potential temperature at `0.7 p_s` minus that of the lowest level. The layer cloud and the convective cloud are those of Slingo (1987), and the stratus is the fit of Klein and Hartmann (1993). The critical humidity 0.9 of the layer cloud is the value of CCM3 (`RH_min` of the code `cldfrc` of CCM3, tuned in that model), so that the cloud fraction and the cloud water of the radiation come from the same model. The troposphere starts at the level above the lowest layer over `0.3 p_s` where the lapse rate drops below 2 K/km. The levels of the stratus and the troposphere are our choice.
 
 The clouds overlap at most in adjacent layers and at random between groups of layers that clear layers separate (Geleyn and Hollingsworth 1979). The cover of the column is
 
@@ -889,7 +913,7 @@ C = 1 − Π_k (1 − max(c_k, c_{k−1})) / (1 − c_{k−1})
 
 In the longwave, two streams run through the column, the clear stream and the cloudy stream. At the interface between a layer with the cloud fraction `a` and the next with `b`, the cloudy stream keeps the part `min(a, b)/a` in the cloud, and the clear stream gives the part `(b − min(a, b))/(1 − a)` to the cloud of the next layer. The sum of the streams does not change. The cover of the shortwave is the same `C`, so the longwave and the shortwave see the same overlap.
 
-Sources: Slingo (1987), Klein and Hartmann (1993), Geleyn and Hollingsworth (1979).
+Sources: Slingo (1987), Klein and Hartmann (1993), Geleyn and Hollingsworth (1979), Kiehl et al. (1998).
 
 ### Turbulent orographic form drag
 
@@ -1089,7 +1113,11 @@ Briggs, W. L., Henson, V. E., & McCormick, S. F. (2000). A Multigrid Tutorial (2
 
 Budyko, M. I. (1969). The effect of solar radiation variations on the climate of the Earth. Tellus, 21(5), 611–619. https://doi.org/10.1111/j.2153-3490.1969.tb00466.x
 
+Cahalan, R. F., Ridgway, W., Wiscombe, W. J., Bell, T. L., & Snider, J. B. (1994). The albedo of fractal stratocumulus clouds. Journal of the Atmospheric Sciences, 51(16), 2434–2455. https://doi.org/10.1175/1520-0469(1994)051<2434:TAOFSC>2.0.CO;2
+
 Calov, R., & Greve, R. (2005). A semi-analytical solution for the positive degree-day model with stochastic temperature variations. Journal of Glaciology, 51(172), 173–175. https://doi.org/10.3189/172756505781829601
+
+Chou, M.-D., Suarez, M. J., Liang, X.-Z., & Yan, M. M.-H. (2001). A thermal infrared radiation parameterization for atmospheric studies. NASA Technical Memorandum 2001-104606, Vol. 19. NASA Goddard Space Flight Center.
 
 Copernicus Climate Change Service. (2019). ERA5 monthly averaged data on single levels from 1940 to present. Copernicus Climate Change Service (C3S) Climate Data Store (CDS). https://doi.org/10.24381/cds.f17050d7
 
@@ -1169,7 +1197,11 @@ Joshi, M. M., & Haberle, R. M. (2012). Suppression of the water ice and snow alb
 
 Karger, D. N., Conrad, O., Böhner, J., Kawohl, T., Kreft, H., Soria-Auza, R. W., Zimmermann, N. E., Linder, H. P., & Kessler, M. (2017). Climatologies at high resolution for the earth's land surface areas. Scientific Data, 4, 170122. https://doi.org/10.1038/sdata.2017.122
 
+Kiehl, J. T., & Trenberth, K. E. (1997). Earth's annual global mean energy budget. Bulletin of the American Meteorological Society, 78(2), 197–208. https://doi.org/10.1175/1520-0477(1997)078<0197:EAGMEB>2.0.CO;2
+
 Kiehl, J. T., Hack, J. J., Bonan, G. B., Boville, B. A., Briegleb, B. P., Williamson, D. L., & Rasch, P. J. (1998). The National Center for Atmospheric Research Community Climate Model: CCM3. Journal of Climate, 11(6), 1131–1149. https://doi.org/10.1175/1520-0442(1998)011<1131:TNCFAR>2.0.CO;2
+
+King, M. D., Platnick, S., Menzel, W. P., Ackerman, S. A., & Hubanks, P. A. (2013). Spatial and temporal distribution of clouds observed by MODIS onboard the Terra and Aqua satellites. IEEE Transactions on Geoscience and Remote Sensing, 51(7), 3826–3852. https://doi.org/10.1109/TGRS.2012.2227333
 
 Klein, S. A., & Hartmann, D. L. (1993). The seasonal cycle of low stratiform clouds. Journal of Climate, 6(8), 1587–1606. https://doi.org/10.1175/1520-0442(1993)006<1587:TSCOLS>2.0.CO;2
 
@@ -1219,6 +1251,8 @@ Popp, M., & Eggl, S. (2017). Climate variations on Earth-like circumbinary plane
 
 Rabatel, A., et al. (2013). Current state of glaciers in the tropical Andes: a multi-century perspective on glacier evolution and climate change. The Cryosphere, 7, 81–102. https://doi.org/10.5194/tc-7-81-2013
 
+Rossow, W. B., & Schiffer, R. A. (1999). Advances in understanding clouds from ISCCP. Bulletin of the American Meteorological Society, 80(11), 2261–2287. https://doi.org/10.1175/1520-0477(1999)080<2261:AIUCFI>2.0.CO;2
+
 Räisänen, P., et al. (2014). Evaluation of North Eurasian snow-off dates in the ECHAM5.4 atmospheric general circulation model. Geoscientific Model Development, 7, 3037–3057. https://doi.org/10.5194/gmd-7-3037-2014
 
 Rančić, M., Purser, R. J., & Mesinger, F. (1996). A global shallow-water model using an expanded spherical cube: Gnomonic versus conformal coordinates. Quarterly Journal of the Royal Meteorological Society, 122(532), 959–982. https://doi.org/10.1002/qj.49712253209
@@ -1239,6 +1273,8 @@ Saad, Y. (2003). Iterative Methods for Sparse Linear Systems (2nd ed.). SIAM. ht
 
 Saad, Y., & Schultz, M. H. (1986). GMRES: A generalized minimal residual algorithm for solving nonsymmetric linear systems. SIAM Journal on Scientific and Statistical Computing, 7(3), 856–869. https://doi.org/10.1137/0907058
 
+Sagan, C., & Pollack, J. B. (1967). Anisotropic nonconservative scattering and the clouds of Venus. Journal of Geophysical Research, 72(2), 469–477. https://doi.org/10.1029/JZ072i002p00469
+
 Shu, C.-W., & Osher, S. (1988). Efficient implementation of essentially non-oscillatory shock-capturing schemes. Journal of Computational Physics, 77(2), 439–471. https://doi.org/10.1016/0021-9991(88)90177-5
 
 Simmons, A. J., & Burridge, D. M. (1981). An energy and angular momentum conserving vertical finite-difference scheme and hybrid vertical coordinates. Monthly Weather Review, 109(4), 758–766. https://doi.org/10.1175/1520-0493(1981)109<0758:AEAAMC>2.0.CO;2
@@ -1248,6 +1284,8 @@ Simmons, A. J., & Chen, J. (1991). The calculation of geopotential and the press
 Skamarock, W. C. (2006). Positive-definite and monotonic limiters for unrestricted-time-step transport schemes. Monthly Weather Review, 134(8), 2241–2250. https://doi.org/10.1175/MWR3170.1
 
 Slingo, J. M. (1987). The development and verification of a cloud prediction scheme for the ECMWF model. Quarterly Journal of the Royal Meteorological Society, 113(477), 899–927. https://doi.org/10.1002/qj.49711347710
+
+Stephens, G. L. (1978). Radiation profiles in extended water clouds. II: Parameterization schemes. Journal of the Atmospheric Sciences, 35(11), 2123–2132. https://doi.org/10.1175/1520-0469(1978)035<2123:RPIEWC>2.0.CO;2
 
 Stone, P. H. (1972). A simplified radiative-dynamical model for the static stability of rotating atmospheres. Journal of the Atmospheric Sciences, 29(3), 405–418. https://doi.org/10.1175/1520-0469(1972)029<0405:ASRDMF>2.0.CO;2
 
@@ -1281,11 +1319,15 @@ Thornthwaite, C. W. (1948). An approach toward a rational classification of clim
 
 Thuburn, J., Ringler, T. D., Skamarock, W. C., & Klemp, J. B. (2009). Numerical representation of geostrophic modes on arbitrarily structured C-grids. Journal of Computational Physics, 228(22), 8321–8335. https://doi.org/10.1016/j.jcp.2009.08.006
 
+Tiedtke, M. (1996). An extension of cloud-radiation parameterization in the ECMWF model: The representation of subgrid-scale variations of optical depth. Monthly Weather Review, 124(4), 745–750. https://doi.org/10.1175/1520-0493(1996)124<0745:AEOCRP>2.0.CO;2
+
 Trottenberg, U., Oosterlee, C. W., & Schüller, A. (2001). Multigrid. Academic Press.
 
 UNEP. (1992). World Atlas of Desertification (N. Middleton & D. S. G. Thomas, Eds.). Edward Arnold.
 
 Vallis, G. K. (2017). Atmospheric and Oceanic Fluid Dynamics (2nd ed.). Cambridge University Press. https://doi.org/10.1017/9781107588417
+
+Yu, H., Kaufman, Y. J., Chin, M., Feingold, G., Remer, L. A., Anderson, T. L., Balkanski, Y., Bellouin, N., Boucher, O., Christopher, S., DeCola, P., Kahn, R., Koch, D., Loeb, N., Reddy, M. S., Schulz, M., Takemura, T., & Zhou, M. (2006). A review of measurement-based assessments of the aerosol direct radiative effect and forcing. Atmospheric Chemistry and Physics, 6(3), 613–666. https://doi.org/10.5194/acp-6-613-2006
 
 van der Vorst, H. A. (1992). Bi-CGSTAB: A fast and smoothly converging variant of Bi-CG for the solution of nonsymmetric linear systems. SIAM Journal on Scientific and Statistical Computing, 13(2), 631–644. https://doi.org/10.1137/0913035
 

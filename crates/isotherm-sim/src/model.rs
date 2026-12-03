@@ -1041,7 +1041,18 @@ impl CoreModel {
             rain += area * dt * precip;
             // The flux into the air, the evaporation, and the snowfall of
             // the cell, per m² of the cell.
-            let (flux, evap, snowfall, t2);
+            let (flux, evap, snowfall, t2, q2);
+            // The humidity 2 m above a tile with the evaporation `e`, on the
+            // log profile of the lowest level, as the temperature.
+            let humidity_2m = |e: f64, t: usize| -> f64 {
+                let c = ca.exchange[i][t];
+                let excess = if c > 0.0 {
+                    (1.0 - ca.weight_2m[i][t]) * e / c
+                } else {
+                    0.0
+                };
+                (ca.qa[i] + excess).max(0.0)
+            };
             if s.land[i] {
                 let tile = &tiles[0];
                 let sw = absorb(0);
@@ -1059,7 +1070,7 @@ impl CoreModel {
                 };
                 let (dtemp, _) = balance(tg, None);
                 let tg1 = tg + dtemp;
-                let t2m = tg1 + ca.weight_2m[i][0] * (ca.ta[i] - tg1);
+                let t2m = tg1 + ca.weight_2m[i][0] * (air.t_ref - tg1);
                 // The snow of each band of height.
                 let (mut melted, mut spill, mut fall) = (0.0, 0.0, 0.0);
                 let bands = s.band_shares(i);
@@ -1112,7 +1123,8 @@ impl CoreModel {
                 mo.canopy[i] = water::relax(mo.canopy[i], mo.lai[i], dt, p.canopy_time_s);
                 st.temperature[i] = ca.ta[i] + s.lapse * s.height_m[i];
                 let ground = st.ground[i];
-                t2 = ground + ca.weight_2m[i][0] * (ca.ta[i] - ground);
+                t2 = ground + ca.weight_2m[i][0] * (air.t_ref - ground);
+                q2 = humidity_2m(e, 0);
             } else if st.ice[i] <= 0.0 {
                 let tile = &tiles[1];
                 let sw = absorb(1);
@@ -1132,7 +1144,8 @@ impl CoreModel {
                 snowfall = 0.0;
                 let mut t1 = t + dtemp;
                 water_out += area * dt * (precip - e);
-                t2 = t1 + ca.weight_2m[i][1] * (ca.ta[i] - t1);
+                t2 = t1 + ca.weight_2m[i][1] * (air.t_ref - t1);
+                q2 = humidity_2m(e, 1);
                 if t1 < p.freezing_k {
                     let ice = p.ocean_capacity * (p.freezing_k - t1) / latent;
                     st.ice[i] = ice;
@@ -1197,8 +1210,9 @@ impl CoreModel {
                 flux = a * fl + (1.0 - a) * fl_lead;
                 evap = a * e_f + (1.0 - a) * e_lead;
                 // The snow on the floes: the mass of the cell is `a S`.
-                let air2 = ts1 + ca.weight_2m[i][2] * (ca.ta[i] - ts1);
-                t2 = a * air2 + (1.0 - a) * (tf + ca.weight_2m[i][1] * (ca.ta[i] - tf));
+                let air2 = ts1 + ca.weight_2m[i][2] * (air.t_ref - ts1);
+                t2 = a * air2 + (1.0 - a) * (tf + ca.weight_2m[i][1] * (air.t_ref - tf));
+                q2 = a * humidity_2m(e_f, 2) + (1.0 - a) * humidity_2m(e_lead, 1);
                 let fall = precip * a * p.snow_share(air2);
                 snowfall = fall;
                 let snow_melt = melt_mass.min(snow0);
@@ -1252,6 +1266,7 @@ impl CoreModel {
                 self.runoff[i] = 0.0;
             }
             self.t2m[i] = t2;
+            mo.humidity[i] = q2;
             self.snowfall[i] = snowfall;
             self.evaporation[i] = evap;
             self.air_flux[i] = flux + p.fusion * snowfall;
@@ -1300,7 +1315,7 @@ impl CoreModel {
             self.out_t[i] = self.t2m[i] - 273.15;
             self.out_ice[i] = s.cover(&self.state, i);
             self.cloud[i] = ca.cloud[i];
-            self.out_q[i] = ca.qa[i] * 1000.0;
+            self.out_q[i] = self.moisture.humidity[i] * 1000.0;
             let st = self.stress_sum[i];
             let v = ca.stress[i];
             self.stress_sum[i] = [st[0] + v[0], st[1] + v[1], st[2] + v[2]];
@@ -1331,7 +1346,6 @@ impl CoreModel {
             self.snowfall[i] *= DAY_S;
             self.runoff[i] *= DAY_S;
         }
-        self.moisture.humidity.copy_from_slice(&ca.qa);
         let mo = &self.moisture;
         let month = self.ledger.month();
         self.ledger.means.add(

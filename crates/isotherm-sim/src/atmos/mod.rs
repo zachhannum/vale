@@ -105,23 +105,44 @@ pub struct Physics {
     /// GPU step still has the old depth of one cloud (3.5, tuned to the
     /// longwave cloud effect of CERES EBAF).
     pub tau_cloud: f64,
-    /// The reflection of clear air at the ground (tier 1 `clear_reflectance`)
-    /// and of the clouds per unit of cover (tier 1: `(0.264 − 0.107) / 0.6`),
-    /// in each band. 0.28 gives the shortwave cloud effect of CERES EBAF
-    /// (−47 W/m²) at the cover of the model.
+    /// The reflection of clear air in each band. The Earth has the Rayleigh
+    /// albedo of Lacis and Hansen (1974, Eq. 41), `0.28 / (1 + 6.43 μ0)` of
+    /// the flux of the Sun at `μ0 = 0.5`, all in the visible band (0.0664
+    /// over the share 0.488 of the Sun below 0.7 µm), and the reflection of
+    /// the aerosols in both bands: 0.016, the clear-sky effect of about
+    /// −5.3 W/m² of 340 W/m² (Yu et al. 2006: −5.5 over the sea, −4.9 over
+    /// land).
     pub r_clear: [f64; BANDS],
+    /// The reflection of the clouds per unit of cover with the gray profile
+    /// of Frierson et al. (2006). The model of the Earth gets it from the
+    /// cloud water (`radiation::cloud_reflectance`).
     pub r_cloud: [f64; BANDS],
+    /// The in-cloud water density at the ground, in g/m³, of the profile of
+    /// Kiehl et al. (1998, Eq. 3). CCM3 has 0.21. 0.11 gives the mean
+    /// in-cloud water path of ISCCP, 65 g/m² (Rossow and Schiffer 1999).
+    pub cloud_water: f64,
+    /// The effective radius of the liquid cloud droplets, in µm: 14 µm, as
+    /// CAM3 over the sea and near the 14.9 µm of MODIS (King et al. 2013).
+    pub cloud_radius: f64,
+    /// The reduction of the shortwave optical depth of a cloud that is not
+    /// uniform (Cahalan et al. 1994: 0.7).
+    pub cloud_inhomogeneity: f64,
+    /// The factor of the absorption of ozone in its band of the longwave
+    /// (`radiation::OZONE_TERMS`): 1 for the ozone of the Earth, 0 for none.
+    pub ozone_lw: f64,
     /// The absorption of clear air at the Earth column, per `sqrt(W / W_ref)`,
     /// and of the clouds per unit of cover. Placeholders; step 9 tunes them.
     pub a_clear: [f64; BANDS],
     pub a_cloud: [f64; BANDS],
 
-    /// The relative humidity of the reference profile of the convection
-    /// (Frierson 2007), and its relaxation time, in s.
+    /// The relative humidity of the reference profile of the convection, 0.8
+    /// in the range of Frierson (2007), and its relaxation time, in s.
     pub rh_sbm: f64,
     pub tau_sbm: f64,
 
-    /// The critical relative humidity of the layer cloud (Slingo 1987).
+    /// The critical relative humidity of the layer cloud of Slingo (1987):
+    /// 0.9, the value of CCM3 (`RH_min` of `cldfrc`, tuned in CCM3), the
+    /// model of the cloud water.
     pub rh_crit: f64,
     /// The convective cloud `a + b ln P`, with `P` in mm/day, and its
     /// maximum (Slingo 1987).
@@ -173,13 +194,17 @@ impl Physics {
             k_h2o: 0.25,
             w_ref: 2.7,
             tau_cloud: 3.5,
-            r_clear: [0.107, 0.107],
+            r_clear: [0.152, 0.016],
             r_cloud: [0.28, 0.28],
+            cloud_water: 0.11,
+            cloud_radius: 14.0,
+            cloud_inhomogeneity: 0.7,
+            ozone_lw: 1.0,
             a_clear: [0.065, 0.065],
             a_cloud: [0.05, 0.05],
-            rh_sbm: 0.7,
+            rh_sbm: 0.8,
             tau_sbm: 7200.0,
-            rh_crit: 0.8,
+            rh_crit: 0.9,
             conv_cloud: [0.245, 0.125],
             conv_cloud_max: 0.8,
             stratus: [0.057, 0.5573],
