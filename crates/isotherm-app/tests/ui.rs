@@ -755,6 +755,11 @@ fn the_capsule_shows_preparing_then_the_ring_and_the_month_in_each_layout() {
         assert!(text.starts_with("Year 0 · "), "{text}");
         assert!(h.query_by_label(&text).is_some(), "{text} at {size:?}");
         assert!(has_ring(&h), "{size:?}");
+        // The time left is in the ring, except on a compact screen.
+        let left = h.state().year_times().1.expect("the time left in the year");
+        let time = isotherm_app::app::duration_text(left);
+        let shows_time = h.query_by_label(&time).is_some();
+        assert_eq!(shows_time, size.0 >= 600.0, "{time} at {size:?}");
 
         h.state_mut().pause();
         h.run_steps(1);

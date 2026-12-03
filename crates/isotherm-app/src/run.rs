@@ -418,6 +418,39 @@ fn build(
     (model, on_gpu, failure)
 }
 
+/// The time of the model days of a run, in the current year and in the
+/// finished years. The first day of a run is not timed.
+#[derive(Default)]
+struct YearTiming {
+    year_ms: f64,
+    year_days: u64,
+    /// The timing of the current year started at its start, not after a
+    /// restore in the middle of the year.
+    from_start: bool,
+    done_ms: f64,
+    done_days: u64,
+}
+
+impl YearTiming {
+    /// The timing of a run that starts or continues after `step` steps.
+    fn at(step: u64) -> YearTiming {
+        YearTiming {
+            from_start: step.is_multiple_of(u64::from(STEPS_PER_YEAR)),
+            ..YearTiming::default()
+        }
+    }
+
+    /// Adds the days of the year that ended to the finished years. A year
+    /// that the run timed only in part does not count.
+    fn end_year(&mut self) {
+        if self.from_start {
+            self.done_ms += self.year_ms;
+            self.done_days += self.year_days;
+        }
+        (self.year_ms, self.year_days, self.from_start) = (0.0, 0, true);
+    }
+}
+
 /// The model days over which the pace of a run is a mean.
 const PACE_DAYS: f64 = 30.0;
 
@@ -431,6 +464,7 @@ pub struct Simulation {
     /// The time of one step, in milliseconds, as a mean of the last model
     /// days. `None` before the second day.
     pace_ms: Option<f64>,
+    timing: YearTiming,
     years: Vec<YearSummary>,
     /// The maps of a year that ended, until the app takes them.
     news: Option<Maps>,
@@ -481,6 +515,7 @@ impl Simulation {
                 step: 0,
                 ms_per_step: 0.0,
                 pace_ms: None,
+                timing: YearTiming::at(0),
                 years: Vec::new(),
                 news: None,
                 on_gpu: false,
@@ -539,6 +574,7 @@ impl Simulation {
             step: model.step_count(),
             ms_per_step: 0.0,
             pace_ms: None,
+            timing: YearTiming::at(model.step_count()),
             years: model.years().to_vec(),
             news,
             on_gpu,
@@ -587,11 +623,12 @@ impl Simulation {
         }
     }
 
-    /// The estimated time of one model year, in seconds, from the pace of
-    /// the last model days.
+    /// The mean time of one model year, in seconds, over the finished years
+    /// that this run timed. `None` before the first timed year ends.
     pub fn year_secs(&self) -> Option<f64> {
-        self.pace_ms
-            .map(|ms| ms * f64::from(STEPS_PER_YEAR) / 1000.0)
+        let t = &self.timing;
+        (t.done_days > 0)
+            .then(|| t.done_ms / t.done_days as f64 * f64::from(STEPS_PER_YEAR) / 1000.0)
     }
 
     /// The estimated time to the end of the current model year, in
@@ -679,6 +716,14 @@ impl Simulation {
             let ms = report.ms_per_step;
             let weight = 1.0 - (-(steps as f64) / PACE_DAYS).exp();
             self.pace_ms = Some(self.pace_ms.map_or(ms, |pace| pace + weight * (ms - pace)));
+            self.timing.year_ms += ms * steps as f64;
+            self.timing.year_days += steps;
+        }
+        // A report ends at the end of a month at the latest, so its steps
+        // are in one year.
+        let per_year = u64::from(STEPS_PER_YEAR);
+        if report.step / per_year > self.step / per_year {
+            self.timing.end_year();
         }
         self.step = report.step;
         self.ms_per_step = report.ms_per_step;
@@ -1082,6 +1127,35 @@ mod tests {
         inline.run_steps(b.step);
         assert_eq!(inline.snapshot().unwrap(), b);
         assert_eq!(b.settings_key, 7);
+    }
+
+    #[test]
+    fn the_time_per_year_is_the_mean_of_the_finished_years() {
+        let per_year = u64::from(STEPS_PER_YEAR);
+        let mut sim = Simulation::new(&world(), 4, 0, false, None);
+        sim.run_steps(per_year - 30);
+        assert_eq!(sim.year_secs(), None);
+        assert!(sim.year_left_secs().is_some());
+        sim.run_steps(30);
+        let one = sim.year_secs().expect("the time of year 0");
+        assert!(one > 0.0);
+        sim.run_steps(per_year);
+        let t = &sim.timing;
+        // The first report holds the spin-up, so it is not timed.
+        assert_eq!(t.done_days, 2 * per_year - 30);
+        let mean = t.done_ms / t.done_days as f64 * per_year as f64 / 1000.0;
+        assert_eq!(sim.year_secs(), Some(mean));
+    }
+
+    #[test]
+    fn a_year_that_the_run_timed_in_part_does_not_count() {
+        let mut timing = YearTiming::at(100);
+        (timing.year_ms, timing.year_days) = (100.0, 260);
+        timing.end_year();
+        assert_eq!(timing.done_days, 0);
+        timing.year_days = 360;
+        timing.end_year();
+        assert_eq!(timing.done_days, 360);
     }
 
     /// Polls `sim` every `interval` until it has `years` finished years.

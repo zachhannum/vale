@@ -619,9 +619,9 @@ impl IsothermApp {
             .map_or_else(Vec::new, |sim| sim.years().to_vec())
     }
 
-    /// The estimated time of one model year and the time left in the
-    /// current year, in seconds, from the pace of the last model days. The
-    /// time left is `None` unless the run goes on.
+    /// The mean time of the finished model years, and the estimated time
+    /// left in the current year from the pace of the last model days, in
+    /// seconds. The time left is `None` unless the run goes on.
     pub fn year_times(&self) -> (Option<f64>, Option<f64>) {
         let run = self.run.borrow();
         let Some(sim) = run.sim.as_ref().filter(|_| !self.stale()) else {

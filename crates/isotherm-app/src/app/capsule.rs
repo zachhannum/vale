@@ -27,8 +27,14 @@ const FAILURE_WIDTH: f32 = 340.0;
 
 /// The id of the ring of the progress through the model year.
 pub const RING: &str = "capsule-ring";
-/// The radius of the ring.
+/// The id of the time left in the year, in the ring.
+pub const TIME_LEFT: &str = "capsule-time";
+/// The radius of the ring, and of the ends of a ring around the time left.
 const RING_RADIUS: f32 = 15.0;
+/// The space between the ring and the cell.
+const RING_INSET: f32 = 3.0;
+/// The space between the time left and the ends of its ring.
+const RING_TEXT_PAD: f32 = 8.0;
 
 /// The size of the icons of the capsule.
 const ICON: f32 = 18.0;
@@ -47,6 +53,8 @@ enum Part {
     /// The amber dot of a result that is out of date.
     Amber,
     Text,
+    /// The time left in the year, in the ring.
+    Time,
     /// An icon button.
     Button(&'static str, Icon),
     /// A button on the accent color with an icon and a text.
@@ -63,7 +71,8 @@ enum Mark {
 
 /// The parts of the capsule. On a compact screen, the capsule fits in the
 /// top row: a run has no spinner, and the buttons have no divider.
-fn parts(state: CapsuleState, compact: bool) -> Vec<Part> {
+fn parts(look: &Look) -> Vec<Part> {
+    let (state, compact) = (look.state, look.compact);
     use Part::*;
     if compact {
         match state {
@@ -93,6 +102,13 @@ fn parts(state: CapsuleState, compact: bool) -> Vec<Part> {
     }
     match state {
         CapsuleState::NoRun => vec![Accent(RUN_CLIMATE, Some(Icon::Play))],
+        CapsuleState::Running(_) if look.time.is_some() => vec![
+            Time,
+            Text,
+            Button(PAUSE, Icon::Pause),
+            Divider,
+            Button(RESTART, Icon::Restart),
+        ],
         CapsuleState::Preparing | CapsuleState::Running(_) => vec![
             Mark(self::Mark::Spinner),
             Text,
@@ -154,36 +170,70 @@ fn text_width(ui: &egui::Ui, state: CapsuleState, compact: bool) -> f32 {
     }
 }
 
-fn part_width(ui: &egui::Ui, part: Part, text_w: f32, compact: bool) -> f32 {
-    let pad = if compact { COMPACT_TEXT_PAD } else { TEXT_PAD };
-    match part {
-        Part::Mark(_) | Part::Button(..) => TOUCH,
-        Part::Amber => 28.0,
-        Part::Text => text_w + 2.0 * pad,
-        Part::Accent(name, icon) => accent_width(ui, name, icon),
-        Part::Divider => DIVIDER,
+/// The width of the ring of the time left: the width of "00 min", or of a
+/// longer time.
+fn time_width(ui: &egui::Ui, time: Option<&str>) -> f32 {
+    let w = |t: &str| widgets::text_width(ui, t, theme::hint());
+    let text = w("00 min").max(time.map_or(0.0, w));
+    (text + 2.0 * RING_TEXT_PAD + 2.0 * RING_INSET).max(TOUCH)
+}
+
+/// What the capsule shows: its state, its text, whether it is compact, and
+/// the time left in the year while the run goes on.
+struct Look {
+    state: CapsuleState,
+    text: String,
+    compact: bool,
+    time: Option<String>,
+}
+
+impl Look {
+    fn part_width(&self, ui: &egui::Ui, part: Part) -> f32 {
+        let pad = if self.compact {
+            COMPACT_TEXT_PAD
+        } else {
+            TEXT_PAD
+        };
+        match part {
+            Part::Mark(_) | Part::Button(..) => TOUCH,
+            Part::Amber => 28.0,
+            Part::Text => text_width(ui, self.state, self.compact) + 2.0 * pad,
+            Part::Time => time_width(ui, self.time.as_deref()),
+            Part::Accent(name, icon) => accent_width(ui, name, icon),
+            Part::Divider => DIVIDER,
+        }
     }
 }
 
 impl IsothermApp {
-    /// The state of the capsule, its text, and whether it is compact.
-    fn capsule_parts(&self, ctx: &egui::Context) -> (CapsuleState, String, bool) {
+    /// What the capsule shows. The compact capsule has no room for the
+    /// time left.
+    fn capsule_look(&self, ctx: &egui::Context) -> Look {
         let state = self.capsule();
         let compact = self.is_compact(ctx);
         let text = match compact {
             true => state.short_text(),
             false => state.text(),
         };
-        (state, text, compact)
+        let time = match (compact, state) {
+            (false, CapsuleState::Running(_)) => {
+                self.year_times().1.map(super::panels::duration_text)
+            }
+            _ => None,
+        };
+        Look {
+            state,
+            text,
+            compact,
+            time,
+        }
     }
 
     /// The width of the run capsule in its state.
     pub(super) fn capsule_width(&self, ui: &egui::Ui) -> f32 {
-        let (state, _, compact) = self.capsule_parts(ui.ctx());
-        let parts = parts(state, compact);
-        let text_w = text_width(ui, state, compact);
-        let width = |&p: &Part| part_width(ui, p, text_w, compact);
-        parts.iter().map(width).sum::<f32>() + 2.0 * PAD
+        let look = self.capsule_look(ui.ctx());
+        let width = |&p: &Part| look.part_width(ui, p);
+        parts(&look).iter().map(width).sum::<f32>() + 2.0 * PAD
     }
 
     /// The run capsule with its middle at `center_x` and its top at `top`.
@@ -196,9 +246,9 @@ impl IsothermApp {
         top: f32,
     ) -> Rect {
         let ctx = ui.ctx().clone();
-        let (state, text, compact) = self.capsule_parts(&ctx);
+        let look = self.capsule_look(&ctx);
+        let (state, text, compact) = (look.state, look.text.clone(), look.compact);
         let width = self.capsule_width(ui);
-        let text_w = text_width(ui, state, compact);
         let rect = Rect::from_min_size(
             pos2(center_x - width / 2.0, top),
             vec2(width, TOUCH + 2.0 * PAD),
@@ -221,12 +271,13 @@ impl IsothermApp {
             |ui| {
                 let mut x = rect.left() + PAD;
                 let y = rect.center().y;
-                for (i, part) in parts(state, compact).into_iter().enumerate() {
-                    let w = part_width(ui, part, text_w, compact);
+                for (i, part) in parts(&look).into_iter().enumerate() {
+                    let w = look.part_width(ui, part);
                     let cell = Rect::from_min_size(pos2(x, y - TOUCH / 2.0), vec2(w, TOUCH));
                     x += w;
                     // The ring of the progress through the year goes around
-                    // the first part: the spinner, Pause, or Play.
+                    // the first part: the time left, the spinner, Pause, or
+                    // Play.
                     if i == 0
                         && let Some(fraction) = ring
                     {
@@ -234,6 +285,21 @@ impl IsothermApp {
                         ring_rect = Some(cell);
                     }
                     match part {
+                        Part::Time => {
+                            let time = look.time.as_deref().unwrap_or_default();
+                            let id = ui.id().with(TIME_LEFT);
+                            let resp = ui.interact(cell, id, Sense::hover());
+                            resp.widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::WidgetType::Label, true, time)
+                            });
+                            ui.painter().text(
+                                cell.center(),
+                                Align2::CENTER_CENTER,
+                                time,
+                                theme::hint(),
+                                theme::TEXT,
+                            );
+                        }
                         Part::Mark(Mark::Warning) if has_reason => {
                             let resp = widgets::hit(
                                 ui,
@@ -463,27 +529,49 @@ fn paint_mark(ui: &egui::Ui, rect: Rect, mark: Mark) {
 }
 
 /// The ring around `rect`: a faint track, and an arc from the top, clockwise,
-/// over `fraction` of the circle.
+/// over `fraction` of the way round. A cell wider than the touch size has a
+/// ring in the shape of a pill.
 fn paint_ring(ui: &egui::Ui, rect: Rect, fraction: f32) {
-    let (c, p) = (rect.center(), ui.painter());
-    p.circle_stroke(
-        c,
-        RING_RADIUS,
-        egui::Stroke::new(2.0, theme::TEXT.gamma_multiply(0.15)),
-    );
+    let p = ui.painter();
+    let half = (rect.width() / 2.0 - RING_INSET - RING_RADIUS).max(0.0);
+    let path = pill_path(rect.center(), half, RING_RADIUS);
+    let track = egui::Stroke::new(2.0, theme::TEXT.gamma_multiply(0.15));
+    p.add(egui::Shape::closed_line(path.clone(), track));
     let fraction = fraction.clamp(0.0, 1.0);
     if fraction <= 0.0 {
         return;
     }
-    let count = (fraction * 64.0).ceil().max(2.0) as usize;
-    let points = (0..=count)
-        .map(|i| {
-            let angle = std::f32::consts::TAU * fraction * i as f32 / count as f32;
-            c + vec2(angle.sin(), -angle.cos()) * RING_RADIUS
-        })
-        .collect();
+    let lengths: Vec<f32> = path.windows(2).map(|w| w[0].distance(w[1])).collect();
+    let mut left = fraction * lengths.iter().sum::<f32>();
+    let mut points = vec![path[0]];
+    for (w, len) in path.windows(2).zip(lengths) {
+        if left >= len {
+            points.push(w[1]);
+            left -= len;
+        } else {
+            points.push(w[0] + (w[1] - w[0]) * (left / len.max(f32::EPSILON)));
+            break;
+        }
+    }
     p.add(egui::Shape::line(
         points,
         egui::Stroke::new(2.5, theme::ACCENT),
     ));
+}
+
+/// The outline of a pill with its middle at `c`: two half circles of radius
+/// `r` whose centers are `half` to the left and to the right of `c`. It
+/// starts at the top middle, goes clockwise, and ends at its start.
+fn pill_path(c: egui::Pos2, half: f32, r: f32) -> Vec<egui::Pos2> {
+    use std::f32::consts::PI;
+    const ARC: usize = 32;
+    let mut path = vec![pos2(c.x, c.y - r)];
+    for (center, start) in [(c.x + half, -PI / 2.0), (c.x - half, PI / 2.0)] {
+        for i in 0..=ARC {
+            let a = start + PI * i as f32 / ARC as f32;
+            path.push(pos2(center + r * a.cos(), c.y + r * a.sin()));
+        }
+    }
+    path.push(path[0]);
+    path
 }
