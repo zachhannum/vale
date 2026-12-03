@@ -1482,7 +1482,13 @@ pub(super) fn debug_controls(ui: &mut egui::Ui, state: &mut AppState) {
     if ui.add_enabled(!globe.busy(), test).clicked() {
         // The test paints a height layer.
         state.select_height();
-        state.globe.start_stroke_test(stroke_test::SECONDS);
+        let kind = stroke_test::Kind::Brush(stroke_test::SECONDS);
+        state.globe.start_stroke_test(kind);
+    }
+    let test = egui::Button::new("Run ridge test");
+    if ui.add_enabled(!state.globe.busy(), test).clicked() {
+        state.select_height();
+        state.globe.start_stroke_test(stroke_test::Kind::Ridge);
     }
     if let Some(report) = &state.globe.test_report {
         ui.separator();

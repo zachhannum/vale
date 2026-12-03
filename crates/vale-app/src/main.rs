@@ -7,6 +7,7 @@ use vale_app::cli::{
     Args, apply_export_form, apply_frame, apply_globe, apply_import, apply_measure, apply_tool,
     apply_view, export_heightmap, parse_pair,
 };
+use vale_app::globe::stroke_test::Kind as StrokeKind;
 use vale_app::globe::{FACE_SIZE, WINDOW_FACE_SIZE};
 use vale_app::headless;
 use vale_app::pipeline::Pipeline;
@@ -50,6 +51,7 @@ fn run() -> anyhow::Result<u8> {
         || !args.probe.is_empty()
         || args.report
         || args.stroke_test
+        || args.ridge_test
         || args.zoom_test;
     let new_state = |doc, face_size| -> anyhow::Result<AppState> {
         let mut state = AppState::new(doc)?;
@@ -181,7 +183,15 @@ fn run() -> anyhow::Result<u8> {
     }
     if args.stroke_test {
         let state = new_state(doc.clone(), FACE_SIZE)?;
-        print!("{}", headless::stroke_test(state, size, ratio)?);
+        let kind = StrokeKind::Brush(vale_app::globe::stroke_test::SECONDS);
+        print!("{}", headless::stroke_test(state, size, ratio, kind)?);
+    }
+    if args.ridge_test {
+        let state = new_state(doc.clone(), WINDOW_FACE_SIZE)?;
+        print!(
+            "{}",
+            headless::stroke_test(state, size, ratio, StrokeKind::Ridge)?
+        );
     }
     if args.zoom_test {
         let state = new_state(doc.clone(), FACE_SIZE)?;
