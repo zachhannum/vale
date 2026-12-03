@@ -393,13 +393,14 @@ Each preset has the perihelion of the Earth, 282.9°. The Earth values of the ti
 
 ### Run
 
-The run capsule is the only run control. A tap on its text opens the Run panel. A run has no known end, so the capsule shows no progress and no time left.
+The run capsule is the only run control. A tap on its text opens the Run panel. A run has no known end, so the capsule shows no progress toward the end of the run. It shows the progress through the current model year: a ring around the spinner, or around Play or Pause, fills from the top, clockwise, with the model days of the year that are done. The text names the current month of the model year. The text has the width of the longest month, so the capsule keeps its size through the year.
 
 | State | Capsule |
 | --- | --- |
 | No run | "Run climate" |
-| Running | A spinner, "Year 14", Pause, and Restart |
-| Paused | Play, "Paused · year 14", and Restart |
+| Preparing | A spinner, "Preparing…", Pause, and Restart. This is the time from the start of a run to the first model day: the build of the model and the spin-up. |
+| Running | A spinner in the ring, "Year 14 · June", Pause, and Restart |
+| Paused | Play in the ring, "Paused · year 14 · June", and Restart |
 | Stable | A check mark and "Stable · year 32" |
 | Out of date | An amber dot and "Run" |
 | Runaway | A warning sign and "Runaway · year 9". The run stops. This is a result, not an error. |
@@ -414,7 +415,7 @@ These rules apply to the run:
 - A run starts from a fixed initial state, so the result does not depend on the order of the edits.
 - The month bar selects one of 13 maps of the result: the mean of each month, and the annual mean. It is a control of the view, not of the run. It always works, also during a run. During a run, the globe shows the chosen month of the last finished model year and updates at the end of each model year, and the legend reads "Temperature · July · year 14". A stable result shows the mean of each month over the last years of the run.
 
-Restart discards the run and starts again from year 0. The Run panel holds the quality, the global mean with a chart of each year, and the energy balance (absorbed sunlight and outgoing heat). A grid that does not fit in memory, or whose model year takes more than 180 s, is off.
+Restart discards the run and starts again from year 0. The Run panel holds the quality, the time per year and the time left in the year, the global mean with a chart of each year, and the energy balance (absorbed sunlight and outgoing heat). The time per year is an estimate from the time of the last model days, as a mean with a weight that halves over about 21 days. The first model day holds a part of the spin-up, so it is not in the mean. The time left in the year shows only while the run goes on. A grid that does not fit in memory, or whose model year takes more than 180 s, is off.
 
 ### Climate panels
 
@@ -446,7 +447,7 @@ On iOS, the app saves the state of the model to the world file when the app leav
 
 ### Compact and desktop layouts
 
-Below 600 points, the app has the compact layout of Vale, from `vale-shell`. The globe fills the screen. The top row holds a card with the world menu button and the view button, the run capsule, and a card with undo and the Panels button. The first row of the world menu is "Worlds". The capsule has short texts, for example "Year 14" and "Stable".
+Below 600 points, the app has the compact layout of Vale, from `vale-shell`. The globe fills the screen. The top row holds a card with the world menu button and the view button, the run capsule, and a card with undo and the Panels button. The first row of the world menu is "Worlds". The capsule has short texts, for example "Stable". During a run, the text has two lines: the year, and the short name of the month below it.
 
 The sheet shows one panel. The open panels are the tabs of its header, and its Close button closes the panel that shows. The Panels menu opens a panel in the sheet. The legend is a panel, as on the iPad. A tap on the text of the capsule opens the Run panel. A drag on the header moves the sheet to one of three places: the full height, the half height, or the title row.
 

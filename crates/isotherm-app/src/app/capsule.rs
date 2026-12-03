@@ -25,6 +25,11 @@ pub const FAILURE_CARD: &str = "failure-card";
 /// The width of the card of the reason of a failed run.
 const FAILURE_WIDTH: f32 = 340.0;
 
+/// The id of the ring of the progress through the model year.
+pub const RING: &str = "capsule-ring";
+/// The radius of the ring.
+const RING_RADIUS: f32 = 15.0;
+
 /// The size of the icons of the capsule.
 const ICON: f32 = 18.0;
 /// The space at each side of the text.
@@ -62,7 +67,7 @@ fn parts(state: CapsuleState, compact: bool) -> Vec<Part> {
     use Part::*;
     if compact {
         match state {
-            CapsuleState::Running(_) => {
+            CapsuleState::Preparing | CapsuleState::Running(_) => {
                 return vec![
                     Button(PAUSE, Icon::Pause),
                     Text,
@@ -88,7 +93,7 @@ fn parts(state: CapsuleState, compact: bool) -> Vec<Part> {
     }
     match state {
         CapsuleState::NoRun => vec![Accent(RUN_CLIMATE, Some(Icon::Play))],
-        CapsuleState::Running(_) => vec![
+        CapsuleState::Preparing | CapsuleState::Running(_) => vec![
             Mark(self::Mark::Spinner),
             Text,
             Button(PAUSE, Icon::Pause),
@@ -117,12 +122,44 @@ fn accent_width(ui: &egui::Ui, name: &str, icon: Option<Icon>) -> f32 {
     widgets::text_width(ui, name, theme::body()) + icon + 36.0
 }
 
-fn part_width(ui: &egui::Ui, part: Part, text: &str, compact: bool) -> f32 {
+/// The width of the text of the capsule. A run with a month has the width of
+/// its longest month, so the capsule keeps its size through the year.
+fn text_width(ui: &egui::Ui, state: CapsuleState, compact: bool) -> f32 {
+    if compact && let Some(p) = state.progress() {
+        // Two lines: the year, and the month below it.
+        let year = widgets::text_width(ui, &format!("Year {}", p.year), theme::body());
+        let month = (crate::explore::MONTHS.iter())
+            .map(|m| widgets::text_width(ui, m, theme::hint()))
+            .fold(0.0, f32::max);
+        return year.max(month);
+    }
+    let label = |state: CapsuleState| match compact {
+        true => state.short_text(),
+        false => state.text(),
+    };
+    let width = |state: CapsuleState| widgets::text_width(ui, &label(state), theme::body());
+    match state {
+        CapsuleState::Running(p) | CapsuleState::Paused(p) => (0..12)
+            .map(|month| {
+                let day = month * isotherm_sim::STEPS_PER_MONTH;
+                let p = crate::run::Progress { day, ..p };
+                match state {
+                    CapsuleState::Running(_) => CapsuleState::Running(p),
+                    _ => CapsuleState::Paused(p),
+                }
+            })
+            .map(width)
+            .fold(0.0, f32::max),
+        _ => width(state),
+    }
+}
+
+fn part_width(ui: &egui::Ui, part: Part, text_w: f32, compact: bool) -> f32 {
     let pad = if compact { COMPACT_TEXT_PAD } else { TEXT_PAD };
     match part {
         Part::Mark(_) | Part::Button(..) => TOUCH,
         Part::Amber => 28.0,
-        Part::Text => widgets::text_width(ui, text, theme::body()) + 2.0 * pad,
+        Part::Text => text_w + 2.0 * pad,
         Part::Accent(name, icon) => accent_width(ui, name, icon),
         Part::Divider => DIVIDER,
     }
@@ -142,9 +179,10 @@ impl IsothermApp {
 
     /// The width of the run capsule in its state.
     pub(super) fn capsule_width(&self, ui: &egui::Ui) -> f32 {
-        let (state, text, compact) = self.capsule_parts(ui.ctx());
+        let (state, _, compact) = self.capsule_parts(ui.ctx());
         let parts = parts(state, compact);
-        let width = |&p: &Part| part_width(ui, p, &text, compact);
+        let text_w = text_width(ui, state, compact);
+        let width = |&p: &Part| part_width(ui, p, text_w, compact);
         parts.iter().map(width).sum::<f32>() + 2.0 * PAD
     }
 
@@ -160,6 +198,7 @@ impl IsothermApp {
         let ctx = ui.ctx().clone();
         let (state, text, compact) = self.capsule_parts(&ctx);
         let width = self.capsule_width(ui);
+        let text_w = text_width(ui, state, compact);
         let rect = Rect::from_min_size(
             pos2(center_x - width / 2.0, top),
             vec2(width, TOUCH + 2.0 * PAD),
@@ -170,6 +209,8 @@ impl IsothermApp {
         let mut text_rect = None;
         let mut warning_rect = None;
         let has_reason = self.run_failure().is_some();
+        let ring = state.progress().map(|p| p.fraction());
+        let mut ring_rect = None;
         widgets::card(
             &ctx,
             backdrop,
@@ -180,10 +221,18 @@ impl IsothermApp {
             |ui| {
                 let mut x = rect.left() + PAD;
                 let y = rect.center().y;
-                for part in parts(state, compact) {
-                    let w = part_width(ui, part, &text, compact);
+                for (i, part) in parts(state, compact).into_iter().enumerate() {
+                    let w = part_width(ui, part, text_w, compact);
                     let cell = Rect::from_min_size(pos2(x, y - TOUCH / 2.0), vec2(w, TOUCH));
                     x += w;
+                    // The ring of the progress through the year goes around
+                    // the first part: the spinner, Pause, or Play.
+                    if i == 0
+                        && let Some(fraction) = ring
+                    {
+                        paint_ring(ui, cell, fraction);
+                        ring_rect = Some(cell);
+                    }
                     match part {
                         Part::Mark(Mark::Warning) if has_reason => {
                             let resp = widgets::hit(
@@ -210,16 +259,44 @@ impl IsothermApp {
                             p.circle_filled(dot, 5.0, theme::WARN);
                         }
                         Part::Text => {
-                            let resp =
-                                widgets::hit(ui, controls, cell, &text, Sense::click(), true, None);
+                            // The id stays while the month in the text
+                            // changes.
+                            let id = ui.id().with(CAPSULE_TEXT);
+                            let resp = ui.interact(cell, id, Sense::click());
+                            resp.widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &text)
+                            });
+                            widgets::push(ui, controls, cell, &text);
                             widgets::fill(ui, cell, &resp, false);
-                            ui.painter().text(
-                                cell.center(),
-                                Align2::CENTER_CENTER,
-                                &text,
-                                theme::body(),
-                                theme::TEXT,
-                            );
+                            match (compact, state.progress()) {
+                                (true, Some(p)) => {
+                                    let c = cell.center();
+                                    let painter = ui.painter();
+                                    painter.text(
+                                        c - vec2(0.0, 8.0),
+                                        Align2::CENTER_CENTER,
+                                        format!("Year {}", p.year),
+                                        theme::body(),
+                                        theme::TEXT,
+                                    );
+                                    painter.text(
+                                        c + vec2(0.0, 10.0),
+                                        Align2::CENTER_CENTER,
+                                        crate::explore::MONTHS[p.month()],
+                                        theme::hint(),
+                                        theme::MUTE,
+                                    );
+                                }
+                                _ => {
+                                    ui.painter().text(
+                                        cell.center(),
+                                        Align2::CENTER_CENTER,
+                                        &text,
+                                        theme::body(),
+                                        theme::TEXT,
+                                    );
+                                }
+                            }
                             text_rect = Some(cell);
                             if resp.clicked() {
                                 action = Some(Action::OpenPanel);
@@ -248,6 +325,9 @@ impl IsothermApp {
         );
         if let Some(cell) = text_rect {
             self.cards.push((CAPSULE_TEXT, cell));
+        }
+        if let Some(cell) = ring_rect {
+            self.cards.push((RING, cell));
         }
         self.failure_anchor = warning_rect;
         match action {
@@ -365,8 +445,8 @@ fn paint_mark(ui: &egui::Ui, rect: Rect, mark: Mark) {
         Mark::Tick => icons::paint(ui.painter(), rect, Icon::Tick, 22.0, theme::ACCENT),
         Mark::Warning => icons::paint(ui.painter(), rect, Icon::Warning, 22.0, theme::WARN),
         Mark::Spinner => {
-            // Eight spokes that turn, with no progress: a run has no known
-            // end.
+            // Eight spokes that turn. The ring around them shows the
+            // progress through the year.
             let time = ui.input(|i| i.time);
             let turn = (time * 8.0).floor() as usize % 8;
             let c = rect.center();
@@ -380,4 +460,30 @@ fn paint_mark(ui: &egui::Ui, rect: Rect, mark: Mark) {
             }
         }
     }
+}
+
+/// The ring around `rect`: a faint track, and an arc from the top, clockwise,
+/// over `fraction` of the circle.
+fn paint_ring(ui: &egui::Ui, rect: Rect, fraction: f32) {
+    let (c, p) = (rect.center(), ui.painter());
+    p.circle_stroke(
+        c,
+        RING_RADIUS,
+        egui::Stroke::new(2.0, theme::TEXT.gamma_multiply(0.15)),
+    );
+    let fraction = fraction.clamp(0.0, 1.0);
+    if fraction <= 0.0 {
+        return;
+    }
+    let count = (fraction * 64.0).ceil().max(2.0) as usize;
+    let points = (0..=count)
+        .map(|i| {
+            let angle = std::f32::consts::TAU * fraction * i as f32 / count as f32;
+            c + vec2(angle.sin(), -angle.cos()) * RING_RADIUS
+        })
+        .collect();
+    p.add(egui::Shape::line(
+        points,
+        egui::Stroke::new(2.5, theme::ACCENT),
+    ));
 }

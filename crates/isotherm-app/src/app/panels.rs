@@ -64,6 +64,8 @@ impl Panel {
 pub const PLACE: &str = "Place";
 pub const HEIGHT: &str = "Height";
 pub const GLOBAL_MEAN: &str = "Global mean";
+pub const TIME_PER_YEAR: &str = "Time per year";
+pub const TIME_LEFT: &str = "Time left in year";
 pub const ENERGY_BALANCE: &str = "Energy balance";
 pub const ABSORBED: &str = "Absorbed sunlight";
 pub const OUTGOING: &str = "Outgoing heat";
@@ -617,10 +619,24 @@ impl IsothermApp {
             .map_or_else(Vec::new, |sim| sim.years().to_vec())
     }
 
-    /// The Run panel: the quality, the global mean with a chart of each
-    /// year, and the energy balance of the last year. A quality whose grid
-    /// does not fit in the memory of the device, or whose model year takes
-    /// more than a minute, is off.
+    /// The estimated time of one model year and the time left in the
+    /// current year, in seconds, from the pace of the last model days. The
+    /// time left is `None` unless the run goes on.
+    pub fn year_times(&self) -> (Option<f64>, Option<f64>) {
+        let run = self.run.borrow();
+        let Some(sim) = run.sim.as_ref().filter(|_| !self.stale()) else {
+            return (None, None);
+        };
+        let left = (sim.phase() == Phase::Running)
+            .then(|| sim.year_left_secs())
+            .flatten();
+        (sim.year_secs(), left)
+    }
+
+    /// The Run panel: the quality, the time of a model year, the global
+    /// mean with a chart of each year, and the energy balance of the last
+    /// year. A quality whose grid does not fit in the memory of the device,
+    /// or whose model year takes more than a minute, is off.
     pub fn run_body(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
         heading(ui, super::QUALITY);
         let items: Vec<(&str, bool)> = QUALITY_NAMES
@@ -639,6 +655,11 @@ impl IsothermApp {
         if let Some(i) = segments_fill(&mut child, controls, &items, active) {
             self.set_quality(QUALITY_NAMES[i].0);
         }
+        let (year_secs, left_secs) = self.year_times();
+        let time = |secs: Option<f64>| secs.map_or_else(|| NO_VALUE.to_owned(), duration_text);
+        ui.add_space(8.0);
+        value_row(ui, TIME_PER_YEAR, &time(year_secs));
+        value_row(ui, TIME_LEFT, &time(left_secs));
         let years = self.years();
         let mean = years.last().map_or_else(
             || NO_VALUE.to_owned(),
@@ -951,4 +972,20 @@ fn chart(ui: &mut egui::Ui, means: &[f64]) -> Rect {
 /// "Terrain layer".
 pub fn layer_control(layer: Layer) -> String {
     format!("{} layer", layer.name())
+}
+
+/// A time estimate, for example "45 s" or "4 min": to 1 s below 10 s, to 5 s
+/// below 90 s, else to the minute.
+pub fn duration_text(secs: f64) -> String {
+    if secs < 9.5 {
+        format!("{:.0} s", secs.max(1.0))
+    } else if secs < 87.5 {
+        format!("{:.0} s", (secs / 5.0).round() * 5.0)
+    } else {
+        let minutes = (secs / 60.0).round() as u64;
+        match minutes / 60 {
+            0 => format!("{minutes} min"),
+            hours => format!("{hours} h {} min", minutes % 60),
+        }
+    }
 }

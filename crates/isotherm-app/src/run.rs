@@ -18,6 +18,9 @@ use vale_shell::workcopy::WorkCopy;
 
 use crate::worlds::IsothermWorld;
 
+/// The longest time between two reports of a worker.
+const REPORT_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// The steps of each frame of an inline run: one model month.
 const INLINE_STEPS: u64 = STEPS_PER_MONTH as u64;
 
@@ -34,13 +37,45 @@ pub enum Phase {
     Failed,
 }
 
-/// What the run capsule shows. A year is the count of finished model
-/// years.
+/// How far a run is: the count of finished model years, and the model days
+/// that are done in the current year.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Progress {
+    pub year: u64,
+    pub day: u32,
+}
+
+impl Progress {
+    /// The progress after `step` steps. A step is one model day.
+    pub fn of_step(step: u64) -> Progress {
+        let per_year = u64::from(STEPS_PER_YEAR);
+        Progress {
+            year: step / per_year,
+            day: (step % per_year) as u32,
+        }
+    }
+
+    /// The fraction of the days of the year that are done.
+    pub fn fraction(self) -> f32 {
+        self.day as f32 / STEPS_PER_YEAR as f32
+    }
+
+    /// The current month of the year, from 0 to 11.
+    pub fn month(self) -> usize {
+        (self.day / STEPS_PER_MONTH).min(11) as usize
+    }
+}
+
+/// What the run capsule shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CapsuleState {
     NoRun,
-    Running(u64),
-    Paused(u64),
+    /// A run that has no finished model day: the build of the model and
+    /// the spin-up.
+    Preparing,
+    Running(Progress),
+    Paused(Progress),
+    /// A stable run, with its count of finished years.
     Stable(u64),
     /// The settings changed after the run.
     OutOfDate,
@@ -48,27 +83,39 @@ pub enum CapsuleState {
 }
 
 impl CapsuleState {
-    /// The state of the capsule for a run in `phase` at `year`. `stale`:
-    /// the settings differ from the settings of the run.
-    pub fn of(phase: Phase, year: u64, stale: bool) -> CapsuleState {
+    /// The state of the capsule for a run in `phase` after `step` steps.
+    /// `stale`: the settings differ from the settings of the run.
+    pub fn of(phase: Phase, step: u64, stale: bool) -> CapsuleState {
         if stale && phase != Phase::None {
             return CapsuleState::OutOfDate;
         }
+        let progress = Progress::of_step(step);
         match phase {
             Phase::None => CapsuleState::NoRun,
-            Phase::Running => CapsuleState::Running(year),
-            Phase::Paused => CapsuleState::Paused(year),
-            Phase::Stable => CapsuleState::Stable(year),
+            Phase::Running if step == 0 => CapsuleState::Preparing,
+            Phase::Running => CapsuleState::Running(progress),
+            Phase::Paused => CapsuleState::Paused(progress),
+            Phase::Stable => CapsuleState::Stable(progress.year),
             Phase::Failed => CapsuleState::Failed,
+        }
+    }
+
+    /// The progress through the year that the ring of the capsule shows.
+    pub fn progress(self) -> Option<Progress> {
+        match self {
+            CapsuleState::Running(p) | CapsuleState::Paused(p) => Some(p),
+            _ => None,
         }
     }
 
     /// The text of the capsule.
     pub fn text(self) -> String {
+        let month = |p: Progress| crate::app::MONTH_NAMES[p.month()];
         match self {
             CapsuleState::NoRun => "Run climate".to_owned(),
-            CapsuleState::Running(year) => format!("Year {year}"),
-            CapsuleState::Paused(year) => format!("Paused · year {year}"),
+            CapsuleState::Preparing => PREPARING.to_owned(),
+            CapsuleState::Running(p) => format!("Year {} · {}", p.year, month(p)),
+            CapsuleState::Paused(p) => format!("Paused · year {} · {}", p.year, month(p)),
             CapsuleState::Stable(year) => format!("Stable · year {year}"),
             CapsuleState::OutOfDate => "Run".to_owned(),
             CapsuleState::Failed => "Run failed".to_owned(),
@@ -78,13 +125,18 @@ impl CapsuleState {
     /// The text of the capsule on a compact screen.
     pub fn short_text(self) -> String {
         match self {
-            CapsuleState::Running(year) | CapsuleState::Paused(year) => format!("Year {year}"),
+            CapsuleState::Running(p) | CapsuleState::Paused(p) => {
+                format!("Year {} · {}", p.year, crate::explore::MONTHS[p.month()])
+            }
             CapsuleState::Stable(_) => "Stable".to_owned(),
             CapsuleState::Failed => "Failed".to_owned(),
             _ => self.text(),
         }
     }
 }
+
+/// The text of the capsule while the model builds and spins up.
+pub const PREPARING: &str = "Preparing…";
 
 /// The monthly and yearly maps of each output that the globe shows.
 #[derive(Clone, Debug, PartialEq)]
@@ -185,20 +237,35 @@ enum Job {
 }
 
 enum Reply {
+    /// The model is built. `on_gpu`: it runs on the GPU. `failure`: why it
+    /// did not build.
+    Built {
+        on_gpu: bool,
+        failure: Option<String>,
+    },
     Report(Report),
     Snapshot(Box<RunState>),
 }
+
+/// A model, whether it runs on the GPU, and why it did not build.
+type Built = (Box<dyn Stepper>, bool, Option<String>);
 
 struct Worker {
     jobs: Option<Sender<Job>>,
     replies: Receiver<Reply>,
     thread: Option<JoinHandle<()>>,
+    /// The model of the thread is built.
+    built: bool,
 }
 
 impl Drop for Worker {
+    /// Waits for the thread to end. A thread that still builds its model
+    /// ends on its own after the build.
     fn drop(&mut self) {
         self.jobs = None;
-        if let Some(thread) = self.thread.take() {
+        if let Some(thread) = self.thread.take()
+            && self.built
+        {
             let _ = thread.join();
         }
     }
@@ -309,6 +376,51 @@ impl Stepper for Broken {
     }
 }
 
+/// Builds the model of a new run at face size `face_size`, on `gpu` if it is
+/// given and the GPU model starts, else on the CPU with the core grid
+/// `core`. A model that does not build is a failed run.
+fn build(
+    world: &World,
+    face_size: usize,
+    settings_key: u64,
+    gpu: Option<&Gpu>,
+    core: Option<usize>,
+) -> Built {
+    let mut failure = None;
+    // With no core grid, the face size picks the air, as on the CPU.
+    let (mut model, on_gpu): (Box<dyn Stepper>, bool) = match gpu.map(|gpu| match core {
+        Some(_) => GpuModel::with_core(gpu, world, face_size, core),
+        None => GpuModel::new(gpu, world, face_size),
+    }) {
+        Some(Ok(model)) => (Box::new(model), true),
+        failed => {
+            if let Some(Err(error)) = failed {
+                eprintln!("The GPU model did not start: {error}");
+            }
+            // A world with no number in a parameter can panic in the first
+            // state.
+            let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match core {
+                Some(core) => Model::with_core(world, face_size, Params::earth(), core),
+                None => Model::new(world, face_size),
+            }));
+            match built {
+                Ok(model) => (Box::new(model) as Box<dyn Stepper>, false),
+                Err(panic) => {
+                    let text = panic_text(panic.as_ref());
+                    eprintln!("isotherm run failed: {text}");
+                    failure = Some(OUT_OF_RANGE.to_owned());
+                    (Box::new(Broken::new(face_size)), false)
+                }
+            }
+        }
+    };
+    model.set_settings_key(settings_key);
+    (model, on_gpu, failure)
+}
+
+/// The model days over which the pace of a run is a mean.
+const PACE_DAYS: f64 = 30.0;
+
 /// A run of the model and its controls.
 pub struct Simulation {
     phase: Phase,
@@ -316,6 +428,9 @@ pub struct Simulation {
     settings_key: u64,
     step: u64,
     ms_per_step: f64,
+    /// The time of one step, in milliseconds, as a mean of the last model
+    /// days. `None` before the second day.
+    pace_ms: Option<f64>,
     years: Vec<YearSummary>,
     /// The maps of a year that ended, until the app takes them.
     news: Option<Maps>,
@@ -351,36 +466,30 @@ impl Simulation {
         gpu: Option<&Gpu>,
         core: Option<usize>,
     ) -> Simulation {
-        let mut failure = None;
-        // With no core grid, the face size picks the air, as on the CPU.
-        let (mut model, on_gpu): (Box<dyn Stepper>, bool) = match gpu.map(|gpu| match core {
-            Some(_) => GpuModel::with_core(gpu, world, face_size, core),
-            None => GpuModel::new(gpu, world, face_size),
-        }) {
-            Some(Ok(model)) => (Box::new(model), true),
-            failed => {
-                if let Some(Err(error)) = failed {
-                    eprintln!("The GPU model did not start: {error}");
-                }
-                // A world with no number in a parameter can panic in
-                // the first state.
-                let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match core {
-                    Some(core) => Model::with_core(world, face_size, Params::earth(), core),
-                    None => Model::new(world, face_size),
-                }));
-                match built {
-                    Ok(model) => (Box::new(model) as Box<dyn Stepper>, false),
-                    Err(panic) => {
-                        let text = panic_text(panic.as_ref());
-                        eprintln!("isotherm run failed: {text}");
-                        failure = Some(OUT_OF_RANGE.to_owned());
-                        (Box::new(Broken::new(face_size)), false)
-                    }
-                }
-            }
-        };
-        model.set_settings_key(settings_key);
-        let mut sim = Simulation::with_model(model, on_gpu, threaded);
+        if threaded {
+            // The build and the spin-up of the model run on the worker, so
+            // the window stays live.
+            let world = world.copy();
+            let gpu = gpu.cloned();
+            let worker = spawn(Box::new(move || {
+                build(&world, face_size, settings_key, gpu.as_ref(), core)
+            }));
+            return Simulation {
+                phase: Phase::Paused,
+                face_size,
+                settings_key,
+                step: 0,
+                ms_per_step: 0.0,
+                pace_ms: None,
+                years: Vec::new(),
+                news: None,
+                on_gpu: false,
+                failure: None,
+                engine: Engine::Worker(worker),
+            };
+        }
+        let (model, on_gpu, failure) = build(world, face_size, settings_key, gpu, core);
+        let mut sim = Simulation::with_model(model, on_gpu, false);
         sim.failure = failure;
         sim
     }
@@ -429,6 +538,7 @@ impl Simulation {
             settings_key: model.settings_key(),
             step: model.step_count(),
             ms_per_step: 0.0,
+            pace_ms: None,
             years: model.years().to_vec(),
             news,
             on_gpu,
@@ -469,6 +579,28 @@ impl Simulation {
         self.ms_per_step
     }
 
+    /// The model is built, and the run can take steps.
+    pub fn ready(&self) -> bool {
+        match &self.engine {
+            Engine::Inline(_) => true,
+            Engine::Worker(worker) => worker.built,
+        }
+    }
+
+    /// The estimated time of one model year, in seconds, from the pace of
+    /// the last model days.
+    pub fn year_secs(&self) -> Option<f64> {
+        self.pace_ms
+            .map(|ms| ms * f64::from(STEPS_PER_YEAR) / 1000.0)
+    }
+
+    /// The estimated time to the end of the current model year, in
+    /// seconds.
+    pub fn year_left_secs(&self) -> Option<f64> {
+        let left = STEPS_PER_YEAR - Progress::of_step(self.step).day;
+        self.pace_ms.map(|ms| ms * f64::from(left) / 1000.0)
+    }
+
     /// The global means of each finished year.
     pub fn years(&self) -> &[YearSummary] {
         &self.years
@@ -501,6 +633,7 @@ impl Simulation {
     pub fn frame(&mut self) {
         let running = self.phase == Phase::Running;
         let mut reports = Vec::new();
+        let mut failure = None;
         match &mut self.engine {
             Engine::Inline(model) => {
                 if running {
@@ -509,6 +642,14 @@ impl Simulation {
             }
             Engine::Worker(worker) => loop {
                 match worker.replies.try_recv() {
+                    Ok(Reply::Built {
+                        on_gpu,
+                        failure: why,
+                    }) => {
+                        worker.built = true;
+                        self.on_gpu = on_gpu;
+                        failure = why;
+                    }
                     Ok(Reply::Report(report)) => reports.push(report),
                     Ok(Reply::Snapshot(_)) => {}
                     Err(TryRecvError::Empty) => break,
@@ -522,12 +663,23 @@ impl Simulation {
                 }
             },
         }
+        if let Some(why) = failure {
+            self.phase = Phase::Failed;
+            self.failure = Some(why);
+        }
         for report in reports {
             self.take_report(report);
         }
     }
 
     fn take_report(&mut self, report: Report) {
+        let steps = report.step.saturating_sub(self.step);
+        // The first day holds a part of the spin-up, so it does not count.
+        if steps > 0 && self.step > 0 && report.ms_per_step > 0.0 {
+            let ms = report.ms_per_step;
+            let weight = 1.0 - (-(steps as f64) / PACE_DAYS).exp();
+            self.pace_ms = Some(self.pace_ms.map_or(ms, |pace| pace + weight * (ms - pace)));
+        }
         self.step = report.step;
         self.ms_per_step = report.ms_per_step;
         if let Some(year) = report.year {
@@ -573,6 +725,15 @@ impl Simulation {
                     send(worker, Job::Resume);
                     loop {
                         match worker.replies.recv() {
+                            Ok(Reply::Built { on_gpu, failure }) => {
+                                worker.built = true;
+                                self.on_gpu = on_gpu;
+                                if failure.is_some() {
+                                    self.phase = Phase::Failed;
+                                    self.failure = failure;
+                                    break None;
+                                }
+                            }
                             Ok(Reply::Report(report)) => break Some(report),
                             Ok(Reply::Snapshot(_)) => {}
                             Err(_) => break None,
@@ -582,6 +743,7 @@ impl Simulation {
             };
             match report {
                 Some(report) => self.take_report(report),
+                None if self.phase == Phase::Failed => {}
                 None => {
                     self.phase = Phase::Failed;
                     self.failure.get_or_insert_with(|| STOPPED.to_owned());
@@ -597,7 +759,8 @@ impl Simulation {
     pub fn threaded(self) -> Simulation {
         match self.engine {
             Engine::Inline(model) => {
-                let worker = spawn(model);
+                let on_gpu = self.on_gpu;
+                let worker = spawn(Box::new(move || (model, on_gpu, None)));
                 if self.phase == Phase::Running {
                     send(&worker, Job::Resume);
                 }
@@ -628,6 +791,10 @@ impl Simulation {
         let mut reports = Vec::new();
         let state = loop {
             match worker.replies.recv().map_err(|_| lost())? {
+                Reply::Built { on_gpu, .. } => {
+                    worker.built = true;
+                    self.on_gpu = on_gpu;
+                }
                 Reply::Report(report) => reports.push(report),
                 Reply::Snapshot(state) => break *state,
             }
@@ -679,11 +846,15 @@ pub struct Run {
 
 impl Run {
     /// Writes the state of the run to the world file. A run of a world with
-    /// no file is not saved.
+    /// no file, or whose model still builds, is not saved.
     pub fn save(&mut self) -> Result<(), String> {
         let (Some(sim), Some(path)) = (self.sim.as_mut(), &self.path) else {
             return Ok(());
         };
+        // A model that still builds has no state to save.
+        if !sim.ready() {
+            return Ok(());
+        }
         let state = sim.snapshot()?;
         isotherm_store::RunFile::open(path)
             .and_then(|mut file| file.save_run(&state))
@@ -721,20 +892,26 @@ fn send(worker: &Worker, job: Job) -> bool {
         .is_some_and(|jobs| jobs.send(job).is_ok())
 }
 
-/// The thread of a run. While the run goes on, it steps with no wait, reads
-/// its jobs between two steps, and sends a report at the end of each month.
+/// The thread of a run. It builds the model first. While the run goes on, it
+/// steps with no wait, reads its jobs between two steps, and sends a report
+/// at the end of each month and at least every [`REPORT_EVERY`].
 /// It stops at the end of the run.
-fn spawn(mut model: Box<dyn Stepper>) -> Worker {
+fn spawn(build: Box<dyn FnOnce() -> Built + Send>) -> Worker {
     let (jobs, inbox) = mpsc::channel::<Job>();
     let (outbox, replies) = mpsc::channel();
     let thread = std::thread::Builder::new()
         .name("isotherm-model".to_owned())
         .spawn(move || {
+            let (mut model, on_gpu, failure) = build();
+            if outbox.send(Reply::Built { on_gpu, failure }).is_err() {
+                return;
+            }
             let mut resumed = false;
-            // The report of the last step, before the month ends, and the
-            // time of the steps of the month so far.
+            let mut sent = Instant::now();
+            // The report of the last step that is not sent, and the time
+            // of the steps since the last report.
             let mut pending: Option<Report> = None;
-            let (mut month_ms, mut month_steps) = (0.0, 0u32);
+            let (mut part_ms, mut part_steps) = (0.0, 0u32);
             loop {
                 let job = if resumed {
                     match inbox.try_recv() {
@@ -755,26 +932,30 @@ fn spawn(mut model: Box<dyn Stepper>) -> Worker {
                     Some(Job::Snapshot) => {}
                     None => {
                         let report = advance(model.as_mut(), 1);
-                        month_ms += report.ms_per_step;
-                        month_steps += 1;
+                        part_ms += report.ms_per_step;
+                        part_steps += 1;
                         if report.end.is_some() {
                             resumed = false;
                         }
                         pending = Some(report);
                     }
                 }
-                // A month that ends, a pause, or a snapshot sends the
-                // report of the steps so far.
+                // A month that ends, the first day, a part of a second, a
+                // pause, or a snapshot sends the report of the steps so far.
                 let send_report = match job {
                     None => pending.as_ref().is_some_and(|r| {
-                        r.end.is_some() || r.step.is_multiple_of(u64::from(STEPS_PER_MONTH))
+                        r.end.is_some()
+                            || r.step == 1
+                            || r.step.is_multiple_of(u64::from(STEPS_PER_MONTH))
+                            || sent.elapsed() >= REPORT_EVERY
                     }),
                     Some(Job::Resume) => false,
                     Some(Job::Pause | Job::Snapshot) => true,
                 };
                 if send_report && let Some(mut report) = pending.take() {
-                    report.ms_per_step = month_ms / f64::from(month_steps);
-                    (month_ms, month_steps) = (0.0, 0);
+                    report.ms_per_step = part_ms / f64::from(part_steps.max(1));
+                    (part_ms, part_steps) = (0.0, 0);
+                    sent = Instant::now();
                     replies.push(Reply::Report(report));
                 }
                 if matches!(job, Some(Job::Snapshot)) {
@@ -790,6 +971,7 @@ fn spawn(mut model: Box<dyn Stepper>) -> Worker {
         jobs: Some(jobs),
         replies,
         thread,
+        built: false,
     }
 }
 
@@ -985,17 +1167,24 @@ mod tests {
 
     #[test]
     fn the_capsule_text_of_each_state() {
+        // Year 14, 10 days into June.
+        let step = 14 * 360 + 5 * 30 + 10;
         let cases = [
-            (Phase::None, false, "Run climate"),
-            (Phase::Running, false, "Year 14"),
-            (Phase::Paused, false, "Paused · year 14"),
-            (Phase::Stable, false, "Stable · year 14"),
-            (Phase::Failed, false, "Run failed"),
-            (Phase::Stable, true, "Run"),
-            (Phase::None, true, "Run climate"),
+            (Phase::None, step, false, "Run climate"),
+            (Phase::Running, 0, false, "Preparing…"),
+            (Phase::Running, step, false, "Year 14 · June"),
+            (Phase::Paused, step, false, "Paused · year 14 · June"),
+            (Phase::Paused, 0, false, "Paused · year 0 · January"),
+            (Phase::Stable, step, false, "Stable · year 14"),
+            (Phase::Failed, step, false, "Run failed"),
+            (Phase::Stable, step, true, "Run"),
+            (Phase::None, step, true, "Run climate"),
         ];
-        for (phase, stale, text) in cases {
-            assert_eq!(CapsuleState::of(phase, 14, stale).text(), text);
+        for (phase, step, stale, text) in cases {
+            assert_eq!(CapsuleState::of(phase, step, stale).text(), text);
         }
+        let running = CapsuleState::of(Phase::Running, step, false);
+        assert_eq!(running.short_text(), "Year 14 · Jun");
+        assert_eq!(running.progress().map(|p| p.day), Some(160));
     }
 }

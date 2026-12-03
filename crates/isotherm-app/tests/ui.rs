@@ -716,3 +716,50 @@ fn the_world_menu_card_and_the_capsule_do_not_overlap() {
         }
     }
 }
+
+#[test]
+fn the_capsule_shows_preparing_then_the_ring_and_the_month_in_each_layout() {
+    use isotherm_app::app::RING;
+    use isotherm_app::run::{CapsuleState, PREPARING};
+    for (size, layout) in [
+        ((1194.0, 834.0), Layout::Pad),
+        ((393.0, 852.0), Layout::Pad),
+        ((1440.0, 900.0), Layout::Desktop),
+    ] {
+        // The model of a threaded run builds and spins up on its worker,
+        // which takes much longer than one frame.
+        let mut app = IsothermApp::sample(layout).unwrap();
+        app.set_threaded();
+        app.start_run();
+        let mut h = harness_with(size, app);
+        h.run_steps(1);
+        assert_eq!(h.state().capsule(), CapsuleState::Preparing, "{size:?}");
+        assert!(h.query_by_label(PREPARING).is_some(), "{size:?}");
+        let has_ring = |h: &egui_kittest::Harness<'_, IsothermApp>| {
+            h.state().cards.iter().any(|(id, _)| *id == RING)
+        };
+        assert!(!has_ring(&h), "{size:?}");
+
+        // An inline run steps one month in each frame.
+        let mut app = IsothermApp::sample(layout).unwrap();
+        app.start_run();
+        let mut h = harness_with(size, app);
+        h.run_steps(3);
+        let state = h.state().capsule();
+        let progress = state.progress().expect("the progress of the run");
+        assert!(progress.day > 0, "{size:?}");
+        let text = match size.0 < 600.0 {
+            true => state.short_text(),
+            false => state.text(),
+        };
+        assert!(text.starts_with("Year 0 · "), "{text}");
+        assert!(h.query_by_label(&text).is_some(), "{text} at {size:?}");
+        assert!(has_ring(&h), "{size:?}");
+
+        h.state_mut().pause();
+        h.run_steps(1);
+        let paused = h.state().capsule();
+        assert_eq!(paused.progress(), Some(progress), "{size:?}");
+        assert!(has_ring(&h), "{size:?}");
+    }
+}

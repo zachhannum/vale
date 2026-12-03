@@ -73,10 +73,18 @@ pub fn render(harness: &mut Harness<'_, IsothermApp>) -> Result<image::RgbaImage
 /// Renders the UI that the arguments ask for to an image. `app`: an app
 /// that the arguments already made.
 pub fn screenshot(args: &Args, app: Option<IsothermApp>) -> Result<image::RgbaImage, String> {
-    let app = match app {
+    let mut app = match app {
         Some(app) => app,
         None => IsothermApp::from_args(args, None)?,
     };
+    if let Some(days) = args.run_days {
+        app.start_run();
+        if let Some(sim) = app.run.borrow_mut().sim.as_mut() {
+            sim.run_steps(days);
+        }
+        app.update_run();
+        app.play();
+    }
     let mut harness = gpu_harness_with(args.size, app);
     render(&mut harness)
 }

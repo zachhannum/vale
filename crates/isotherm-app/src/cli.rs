@@ -87,6 +87,11 @@ pub struct Args {
     /// 409,9,30,30.
     #[arg(long, value_name = "X,Y,W,H", value_parser = parse_region)]
     pub camera_region: Option<egui::Rect>,
+    /// Start a run of the world for the screenshot, and run it for this
+    /// many model days before the first frame. Each frame of the
+    /// screenshot then runs one more model month.
+    #[arg(long, value_name = "N", requires = "screenshot")]
+    pub run_days: Option<u64>,
     /// Run the model for this many years with no window, save the run to
     /// the world file of `--project`, and print the yearly means.
     #[arg(long, value_name = "N")]

@@ -33,7 +33,7 @@ mod view_menu;
 mod world_menu;
 
 pub use capsule::{
-    CAPSULE_TEXT, FAILURE_CARD, PAUSE, PLAY, RESTART, RUN, RUN_CLIMATE, SHOW_REASON,
+    CAPSULE_TEXT, FAILURE_CARD, PAUSE, PLAY, RESTART, RING, RUN, RUN_CLIMATE, SHOW_REASON,
 };
 pub use compact::{SECTION_ROW, SHEET};
 pub use desktop::{
@@ -642,7 +642,13 @@ impl IsothermApp {
 
     /// What the run capsule shows.
     pub fn capsule(&self) -> CapsuleState {
-        CapsuleState::of(self.phase(), self.run_year(), self.stale())
+        let step = self
+            .run
+            .borrow()
+            .sim
+            .as_ref()
+            .map_or(0, Simulation::step_count);
+        CapsuleState::of(self.phase(), step, self.stale())
     }
 
     /// Starts a new run of the world at the quality setting, from year 0.
@@ -694,7 +700,7 @@ impl IsothermApp {
     /// paused run that is current, else start a new run.
     pub fn toggle_run(&mut self) {
         match self.capsule() {
-            CapsuleState::Running(_) => self.pause(),
+            CapsuleState::Preparing | CapsuleState::Running(_) => self.pause(),
             CapsuleState::Paused(_) => self.play(),
             CapsuleState::Stable(_) => {}
             CapsuleState::NoRun | CapsuleState::OutOfDate | CapsuleState::Failed => {
