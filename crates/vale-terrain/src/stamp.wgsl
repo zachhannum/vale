@@ -2432,10 +2432,21 @@ fn ridge_link(base: u32, fault: u32, m: i32, r: f32) -> vec2<f32> {
     let half_relay = 0.5 * RELAY;
     let ramp = smooth_between(-half_relay, half_relay, r)
         * (1.0 - smooth_between(1.0 - half_relay, 1.0 + half_relay, r));
+    if ramp <= 0.0 {
+        return vec2<f32>(0.0);
+    }
     let u = unit(hash(vec3<u32>(bitcast<u32>(m), fault, 0u), seed));
     let link_throw = smooth_between(LINK_GAP, LINK_GAP + 0.3, u) * (0.5 + u);
     let place = 2.0 * unit(hash(vec3<u32>(bitcast<u32>(m), fault, 1u), seed)) - 1.0;
     return vec2<f32>(link_throw * ramp, place);
+}
+
+// `noise1` with the weight `w`, or zero without the noise if `w` is zero.
+fn fine_noise(w: f32, x: f32, a: u32, b: u32, seed: u32) -> f32 {
+    if w <= 0.0 {
+        return 0.0;
+    }
+    return w * noise1(x, a, b, seed).x;
 }
 
 // The face of a scarp of `RidgePlan::hill_sum`.
@@ -2477,6 +2488,33 @@ fn ridge_hills(base: u32, band_group: i32, side: u32, along_in: f32, across_fit:
             let at = vec2<u32>(bitcast<u32>(i), bitcast<u32>(j));
             for (var n = 0u; n < HILLS; n++) {
                 let key = side * 64u + n * 16u;
+                let middle = (f32(i) + unit(hash(vec3<u32>(at, key), seed))) * cell_along;
+                let t = along - middle;
+                // A fault is at most `reach_along` long on each side.
+                if abs(t) >= reach_along * 1.001 {
+                    continue;
+                }
+                let place = (f32(j) + unit(hash(vec3<u32>(at, key + 1u), seed))) * cell_across;
+                // The faces of the fault are zero past these distances across.
+                let kind = unit(hash(vec3<u32>(at, key + 7u), seed));
+                let tilt = HILL_TILT * (2.0 * unit(hash(vec3<u32>(at, key + 6u), seed)) - 1.0);
+                let back_base = ridge_mix(BACK_TILT.x, BACK_TILT.y, unit(hash(vec3<u32>(at, key + 5u), seed))) * s;
+                let back_most = back_base * (1.0 + VARY.x);
+                let loose = STEP_KM * s + ROUGH_KM + FACE_ROUGH_KM + blur + 1e-3;
+                let y_mid = across - place - tilt * t;
+                var y_low = -SCARP_KM * (1.0 + SHARP) - loose;
+                var y_high = back_most + loose;
+                if kind < GRABENS {
+                    y_high += 0.5 * ridge_mix(GRABEN.x, GRABEN.y, kind / GRABENS) * (1.0 + VARY.x);
+                    y_low = -y_high;
+                } else if kind >= GRABENS + INWARD * (1.0 - GRABENS) {
+                    let low = -y_high;
+                    y_high = -y_low;
+                    y_low = low;
+                }
+                if y_mid <= y_low || y_mid >= y_high {
+                    continue;
+                }
                 let shown = smooth_between(
                     -SHOW_SOFT,
                     SHOW_SOFT,
@@ -2485,21 +2523,18 @@ fn ridge_hills(base: u32, band_group: i32, side: u32, along_in: f32, across_fit:
                 if shown <= 0.0 {
                     continue;
                 }
-                let middle = (f32(i) + unit(hash(vec3<u32>(at, key), seed))) * cell_along;
-                let place = (f32(j) + unit(hash(vec3<u32>(at, key + 1u), seed))) * cell_across;
                 let longer = max(
                     unit(hash(vec3<u32>(at, key + 2u), seed)),
                     unit(hash(vec3<u32>(at, key + 3u), seed)),
                 );
                 let fault_length = FAULT_LENGTH.x * s * pow_precise(ratio, longer);
                 let long = length(vec2<f32>(fault_length, blur));
-                let q = 2.0 * (along - middle) / long;
+                let q = 2.0 * t / long;
                 if abs(q) >= 1.0 {
                     continue;
                 }
                 let tall = THROW_MIN + (1.0 - THROW_MIN)
                     * min(-ln_precise(1.0 - unit(hash(vec3<u32>(at, key + 4u), seed))), THROW_MAX);
-                let t = along - middle;
                 let fault = hash(vec3<u32>(at, key + 9u), seed);
                 let z = t / (LINK_KM * s) + unit(hash(vec3<u32>(at, key + 10u), seed));
                 let zk = floor(z);
@@ -2507,17 +2542,15 @@ fn ridge_hills(base: u32, band_group: i32, side: u32, along_in: f32, across_fit:
                 let k = i32(zk);
                 let vary = 1.0
                     + VARY.x * noise1(t / (VARY_KM.x * s), fault, 3u, seed).x
-                    + fine_vary * noise1(t / (VARY_KM.y * s), fault, 4u, seed).x;
+                    + fine_noise(fine_vary, t / (VARY_KM.y * s), fault, 4u, seed);
                 let units = area.x * tall * (fault_length / long) * (1.0 - q * q) * vary;
-                let back = ridge_mix(BACK_TILT.x, BACK_TILT.y, unit(hash(vec3<u32>(at, key + 5u), seed))) * s
+                let back = back_base
                     * (1.0 + VARY.x * noise1(t / (VARY_KM.x * s), fault, 5u, seed).x);
-                let scarp = SCARP_KM * (1.0 + SHARP * fine_face * noise1(t / FACE_KM, fault, 6u, seed).x);
-                let tilt = HILL_TILT * (2.0 * unit(hash(vec3<u32>(at, key + 6u), seed)) - 1.0);
-                let rough = fine_rough * noise1(t / ROUGH_ALONG, fault, 2u, seed).x
-                    + FACE_ROUGH_KM * fine_face * noise1(t / FACE_KM, fault, 7u, seed).x;
+                let scarp = SCARP_KM * (1.0 + fine_noise(SHARP * fine_face, t / FACE_KM, fault, 6u, seed));
+                let rough = fine_noise(fine_rough, t / ROUGH_ALONG, fault, 2u, seed)
+                    + fine_noise(FACE_ROUGH_KM * fine_face, t / FACE_KM, fault, 7u, seed);
                 let y0 = across - place - tilt * t - rough;
-                let gully = fine_gully * noise1(t / GULLY_KM, fault, 8u, seed).x;
-                let kind = unit(hash(vec3<u32>(at, key + 7u), seed));
+                let gully = fine_noise(fine_gully, t / GULLY_KM, fault, 8u, seed);
                 let half_gap = 0.5 * ridge_mix(GRABEN.x, GRABEN.y, kind / GRABENS)
                     * (1.0 + VARY.x * noise1(t / (VARY_KM.x * s), fault, 9u, seed).x);
                 var shape = 0.0;
