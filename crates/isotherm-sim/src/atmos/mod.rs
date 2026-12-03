@@ -124,6 +124,9 @@ pub struct Physics {
     /// The reduction of the shortwave optical depth of a cloud that is not
     /// uniform (Cahalan et al. 1994: 0.7).
     pub cloud_inhomogeneity: f64,
+    /// The factor of the absorption of ozone in its band of the longwave
+    /// (`radiation::OZONE_TERMS`): 1 for the ozone of the Earth, 0 for none.
+    pub ozone_lw: f64,
     /// The absorption of clear air at the Earth column, per `sqrt(W / W_ref)`,
     /// and of the clouds per unit of cover. Placeholders; step 9 tunes them.
     pub a_clear: [f64; BANDS],
@@ -193,6 +196,7 @@ impl Physics {
             cloud_water: 0.11,
             cloud_radius: 14.0,
             cloud_inhomogeneity: 0.7,
+            ozone_lw: 1.0,
             a_clear: [0.065, 0.065],
             a_cloud: [0.05, 0.05],
             rh_sbm: 0.8,

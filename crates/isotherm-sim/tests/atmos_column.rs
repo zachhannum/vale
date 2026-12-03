@@ -361,10 +361,18 @@ fn the_clear_sky_feedback_at_fixed_humidity_is_near_two_and_falls_in_the_warm() 
 
 #[test]
 fn the_window_share_is_the_planck_integral() {
-    // A fine trapezoid of π B_ν over 833.33 to 1250 cm⁻¹.
-    for t in [200.0_f64, 230.0, 260.0, 288.0, 310.0, 330.0] {
+    // A fine trapezoid of π B_ν over 833.33 to 1250 cm⁻¹, and over the
+    // ozone band of 980 to 1100 cm⁻¹.
+    for (t, ozone) in [200.0_f64, 230.0, 260.0, 288.0, 310.0, 330.0]
+        .into_iter()
+        .flat_map(|t| [(t, false), (t, true)])
+    {
         let n = 20_000;
-        let (lo, hi) = (1.0e6 / 12.0, 1.0e6 / 8.0);
+        let (lo, hi) = if ozone {
+            (98_000.0, 110_000.0)
+        } else {
+            (1.0e6 / 12.0, 1.0e6 / 8.0)
+        };
         let h = (hi - lo) / n as f64;
         let f =
             |nu: f64| 3.741_771_852e-16 * nu.powi(3) / ((1.438_776_877e-2 * nu / t).exp() - 1.0);
@@ -372,14 +380,19 @@ fn the_window_share_is_the_planck_integral() {
             .map(|i| 0.5 * h * (f(lo + i as f64 * h) + f(lo + (i + 1) as f64 * h)))
             .sum::<f64>()
             / (SIGMA * t.powi(4));
-        let fast = radiation::window_share(t);
+        let fast = if ozone {
+            radiation::ozone_share(t)
+        } else {
+            radiation::window_share(t)
+        };
         assert!((fast - fine).abs() < 2e-3 * fine, "{t} K: {fast} {fine}");
     }
 }
 
 #[test]
-fn the_two_bands_of_the_emission_sum_to_the_black_body() {
-    // A column with no air: the OLR is σ T_s⁴ whatever the shares.
+fn the_bands_of_the_emission_sum_to_the_black_body() {
+    // A column with no water and no gray absorber: the OLR is σ T_s⁴ less
+    // what the ozone takes from its band.
     let phys = Physics::earth();
     let (p_half, _) = levels(&ETA16, 101_325.0);
     let (tau, tau_w) = (vec![0.0; 17], vec![0.0; 17]);
@@ -404,9 +417,10 @@ fn the_two_bands_of_the_emission_sum_to_the_black_body() {
         &mut heat,
     );
     let exact = SIGMA * 300.0_f64.powi(4);
+    let band = exact * radiation::ozone_share(300.0);
     assert!(
-        (out.olr - exact).abs() < 1e-9 * exact,
-        "{} {exact}",
+        out.olr < exact - 0.1 * band && out.olr > exact - band,
+        "{} {exact} {band}",
         out.olr
     );
 }
@@ -490,7 +504,10 @@ fn a_moister_column_has_a_smaller_olr() {
 /// coupled Earth where the stratosphere fell to 45 K.
 #[test]
 fn a_cold_thin_layer_between_warm_ones_warms() {
-    let phys = Physics::earth();
+    let phys = Physics {
+        ozone_lw: 0.0,
+        ..Physics::earth()
+    };
     let (p_half, _) = levels(&ETA16, 101_887.0);
     let mut t = vec![
         303.6, 344.7, 344.3, 111.7, 224.8, 203.0, 252.1, 225.2, 248.9, 243.5, 246.7, 247.1, 249.2,

@@ -1102,6 +1102,9 @@ fn apply_env(model: &mut Model) {
     if let Some(v) = env("DIAG_RHC") {
         p.rh_crit = v;
     }
+    if let Some(v) = env("DIAG_O3K") {
+        p.ozone_lw = v;
+    }
     if let Some(v) = env("DIAG_W0") {
         p.cloud_water = v;
     }

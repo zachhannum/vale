@@ -216,6 +216,10 @@ impl GpuPhysics {
             f(radiation::CLOUD_KAPPA_LIQUID),
             f(phys.cloud_radius),
             f(phys.cloud_inhomogeneity),
+            f(phys.ozone_lw),
+            0,
+            0,
+            0,
         ];
         gpu.queue.write_buffer(&params, 0, bytes(&words));
 

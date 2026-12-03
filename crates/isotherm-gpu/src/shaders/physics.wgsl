@@ -24,6 +24,7 @@ struct Params {
     byrne_a: f32, byrne_b: f32, dry_earth: f32, mu0: f32,
     sun_vis: f32, sun_ir: f32, cloud_w0: f32, cloud_ha: f32,
     cloud_d: f32, cloud_kl: f32, cloud_re: f32, cloud_chi: f32,
+    oz_scale: f32, pad4: u32, pad5: u32, pad6: u32,
 }
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -88,6 +89,15 @@ const F_PATH: u32 = 21u;
 const F_PATH2: u32 = 22u;
 const F_CD: u32 = 23u;
 const F_RF: u32 = 24u;
+const F_FO: u32 = 25u;
+const F_TAUO: u32 = 26u;
+// The share, the coefficient, and the pressure exponent of each term of the
+// ozone band, as `radiation::OZONE_TERMS`.
+const OZONE_TERMS = array<vec3<f32>, 3>(
+    vec3<f32>(0.5887, 0.168, 0.483),
+    vec3<f32>(0.3239, 2.513, 0.559),
+    vec3<f32>(0.0863, 33.59, 0.189),
+);
 
 // The scalars of the cache.
 const C_VALID: u32 = 0u;
@@ -270,10 +280,11 @@ fn stratus_c() -> f32 {
 // The wavenumber is in units of 1e5 per metre, so that the radiation constant
 // and the cube of the wavenumber stay in range. The exponent is limited to
 // 80: e^80 = 5.5e34 is within f32 and the term is 0 there.
-fn window_share(t_in: f32) -> f32 {
+fn window_share(t_in: f32) -> f32 { return band_share(t_in, 1.0416667, 0.20833333); }
+// The share of the ozone band, 980 to 1100 cm⁻¹, as `radiation::ozone_share`.
+fn ozone_share(t_in: f32) -> f32 { return band_share(t_in, 1.04, 0.06); }
+fn band_share(t_in: f32, mid: f32, half: f32) -> f32 {
     let t = max(t_in, 20.0);
-    let mid = 1.0416667;
-    let half = 0.20833333;
     var sum = 0.0;
     for (var i = 0u; i < 3u; i++) {
         var gx = 0.2386192;
@@ -291,19 +302,22 @@ fn window_share(t_in: f32) -> f32 {
     return sum * half * 1.0e5 / (SIGMA * t2 * t2);
 }
 
-// The source of layer k in the window band or in the rest.
-fn bsrc(k: u32, win: bool) -> f32 {
+// The source of layer k in the band: 0 the rest, 1 the window without the
+// ozone band, 2 the ozone band.
+fn bsrc(k: u32, band: u32) -> f32 {
     let t = rd(F_T, k);
     let t2 = t * t;
     let b = SIGMA * t2 * t2;
     let f = rd(F_FW, k);
-    if win { return b * f; }
+    let fo = rd(F_FO, k);
+    if band == 1u { return b * (f - fo); }
+    if band == 2u { return b * fo; }
     return b * (1.0 - f);
 }
 fn tmid(tf: u32, k: u32) -> f32 { return 0.5 * (rd(tf, k) + rd(tf, k + 1u)); }
-fn slope_of(tf: u32, win: bool, k0: u32, k1: u32) -> f32 {
+fn slope_of(tf: u32, band: u32, k0: u32, k1: u32) -> f32 {
     let span = tmid(tf, k1) - tmid(tf, k0);
-    if span > 1e-12 { return (bsrc(k1, win) - bsrc(k0, win)) / span; }
+    if span > 1e-12 { return (bsrc(k1, band) - bsrc(k0, band)) / span; }
     return 0.0;
 }
 
@@ -331,26 +345,26 @@ fn overlap(cld: f32, clr: f32, a: f32, b: f32) -> vec2<f32> {
 }
 
 // The solve of one band, as `solve_band`: `tf` the field of the optical depth,
-// `win` the band, `ground` the source of the ground, the fluxes in `fu` and
+// `band` the band of `bsrc`, `ground` the source of the ground, the fluxes in `fu` and
 // `fd`.
-fn solve_band(tf: u32, win: bool, ground: f32, fu: u32, fd: u32) {
+fn solve_band(tf: u32, band: u32, ground: f32, fu: u32, fd: u32) {
     let l = P.l;
     for (var k = 0u; k < l; k++) {
         var s = 0.0;
         if k > 0u && k + 1u < l {
-            let lo = slope_of(tf, win, k - 1u, k);
-            let hi = slope_of(tf, win, k, k + 1u);
+            let lo = slope_of(tf, band, k - 1u, k);
+            let hi = slope_of(tf, band, k, k + 1u);
             if lo * hi > 0.0 {
                 let m = min(min(abs(0.5 * (lo + hi)), 2.0 * abs(lo)), 2.0 * abs(hi));
                 s = select(-m, m, lo > 0.0);
             }
         } else if k == 0u && k + 1u < l {
-            s = slope_of(tf, win, k, k + 1u);
+            s = slope_of(tf, band, k, k + 1u);
         } else if k > 0u {
-            s = slope_of(tf, win, k - 1u, k);
+            s = slope_of(tf, band, k - 1u, k);
         }
         let d = s * (rd(tf, k + 1u) - rd(tf, k));
-        let b = bsrc(k, win);
+        let b = bsrc(k, band);
         wr(F_BINT, k, clamp(d, -2.0 * b, 2.0 * b));
     }
     var cld = 0.0;
@@ -362,7 +376,7 @@ fn solve_band(tf: u32, win: bool, ground: f32, fu: u32, fd: u32) {
         let o = overlap(cld, clr, a, c);
         cld = o.x;
         clr = o.y;
-        let bk = bsrc(k, win);
+        let bk = bsrc(k, band);
         let b0 = bk - 0.5 * rd(F_BINT, k);
         let b1 = bk + 0.5 * rd(F_BINT, k);
         let t0 = layer(tf, k, false);
@@ -388,7 +402,7 @@ fn solve_band(tf: u32, win: bool, ground: f32, fu: u32, fd: u32) {
         let o = overlap(cld, clr, a, c);
         cld = o.x;
         clr = o.y;
-        let bk = bsrc(k, win);
+        let bk = bsrc(k, band);
         let b0 = bk - 0.5 * rd(F_BINT, k);
         let b1 = bk + 0.5 * rd(F_BINT, k);
         let t0 = layer(tf, k, false);
@@ -574,19 +588,50 @@ fn phys_rad(@builtin(global_invocation_id) id: vec3<u32>) {
         t4 += tl(i, 0u) * t2 * t2;
     }
     var fg = 0.0;
+    var fgo = 0.0;
     for (var k = 0u; k < l; k++) {
         var f = 0.0;
-        if windowed { f = window_share(rd(F_T, k)); }
+        var fo = 0.0;
+        if windowed {
+            f = window_share(rd(F_T, k));
+            fo = ozone_share(rd(F_T, k));
+        }
         wr(F_FW, k, f);
+        wr(F_FO, k, fo);
     }
-    if windowed { fg = window_share(sqrt(sqrt(max(t4, 0.0)))); }
-    let ground = SIGMA * t4;
-    solve_band(F_TAU, false, ground * (1.0 - fg), F_UP, F_DN);
     if windowed {
-        solve_band(F_TAUW, true, ground * fg, F_UPW, F_DNW);
+        let ts = sqrt(sqrt(max(t4, 0.0)));
+        fg = window_share(ts);
+        fgo = ozone_share(ts);
+    }
+    let ground = SIGMA * t4;
+    solve_band(F_TAU, 0u, ground * (1.0 - fg), F_UP, F_DN);
+    if windowed {
+        solve_band(F_TAUW, 1u, ground * (fg - fgo), F_UPW, F_DNW);
         for (var k = 0u; k <= l; k++) {
             wr(F_UP, k, rd(F_UP, k) + rd(F_UPW, k));
             wr(F_DN, k, rd(F_DN, k) + rd(F_DNW, k));
+        }
+        // The ozone band, one solve for each term of `radiation::OZONE_TERMS`:
+        // the continuum and the scaled ozone path above the edge.
+        for (var i = 0u; i < 3u; i++) {
+            var terms = OZONE_TERMS;
+            let term = terms[i];
+            var acc = 0.0;
+            var u_top = 0.0;
+            wr(F_TAUO, 0u, rd(F_TAUW, 0u));
+            for (var k = 0u; k < l; k++) {
+                let u_bot = ozone_above(rd(F_PH, k + 1u));
+                let p = 0.5 * (rd(F_PH, k) + rd(F_PH, k + 1u));
+                acc += P.oz_scale * term.y * pow(p / 2500.0, term.z) * (u_bot - u_top);
+                u_top = u_bot;
+                wr(F_TAUO, k + 1u, rd(F_TAUW, k + 1u) + acc);
+            }
+            solve_band(F_TAUO, 2u, ground * fgo, F_UPW, F_DNW);
+            for (var k = 0u; k <= l; k++) {
+                wr(F_UP, k, rd(F_UP, k) + term.x * rd(F_UPW, k));
+                wr(F_DN, k, rd(F_DN, k) + term.x * rd(F_DNW, k));
+            }
         }
     }
     for (var k = 0u; k < l; k++) {

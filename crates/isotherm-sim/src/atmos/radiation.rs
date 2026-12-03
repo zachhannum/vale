@@ -51,11 +51,39 @@ const GL_W: [f64; 3] = [
     0.171_324_492_379_170_4,
 ];
 
+/// The ozone band in the window, in cm⁻¹ (OZONE_BAND_SOURCE).
+const OZONE_LO: f64 = 980.0;
+const OZONE_HI: f64 = 1100.0;
+/// The flux transmittance of ozone in the ozone band as a sum of three
+/// terms, `Σ a_i exp(−k_i ∫ (p / 25 hPa)^m_i du)`, with `u` in cm NTP: a
+/// fit to the table of the band 980 to 1100 cm⁻¹ of Chou et al. (2001,
+/// NASA TM-2001-104606 Vol. 19, Sect. 4.2, Table 8) at 250 K, as the table
+/// is in the code of Chou (module_ra_goddard of WRF). The table is of the
+/// flux, so the diffusivity is in `k_i`. The fit is our own: RMS error 0.005
+/// over 1 to 316 hPa and 1e-6 to 1 cm NTP.
+pub const OZONE_TERMS: [[f64; 3]; 3] = [
+    [0.5887, 0.168, 0.483],
+    [0.3239, 2.513, 0.559],
+    [0.0863, 33.59, 0.189],
+];
+/// The reference pressure of the fit, in Pa.
+pub const OZONE_P_REF: f64 = 2500.0;
+
 /// The share of the Planck emission `σT⁴` that falls in the window band,
 /// `f_w(T) = ∫ π B_ν dν / σ T⁴`, by the quadrature of 6 points.
 pub fn window_share(t: f64) -> f64 {
+    band_share(t, WINDOW_LO, WINDOW_HI)
+}
+
+/// The share of the Planck emission that falls in the ozone band.
+pub fn ozone_share(t: f64) -> f64 {
+    band_share(t, OZONE_LO, OZONE_HI)
+}
+
+/// The share of the Planck emission in the band from `lo` to `hi` cm⁻¹.
+fn band_share(t: f64, lo: f64, hi: f64) -> f64 {
     let t = t.max(20.0);
-    let (lo, hi) = (WINDOW_LO * 100.0, WINDOW_HI * 100.0);
+    let (lo, hi) = (lo * 100.0, hi * 100.0);
     let (mid, half) = (0.5 * (hi + lo), 0.5 * (hi - lo));
     let f = |nu: f64| PLANCK_C1 * nu.powi(3) / ((PLANCK_C2 * nu / t).exp() - 1.0);
     let mut sum = 0.0;
@@ -152,7 +180,7 @@ pub struct LongwaveOut {
 
 /// The length of the work space of [`longwave`] for `l` levels.
 pub fn lw_work_len(l: usize) -> usize {
-    5 * l + 3
+    7 * l + 4
 }
 
 /// The two-stream solve of one band with the exact transmissivity of each
@@ -306,6 +334,8 @@ pub fn longwave(
     let (bint, rest) = work.split_at_mut(l + 1);
     let (src_w, rest) = rest.split_at_mut(l);
     let (src_n, rest) = rest.split_at_mut(l);
+    let (src_o, rest) = rest.split_at_mut(l);
+    let (tau_o, rest) = rest.split_at_mut(l + 1);
     let (up_w, down_w) = rest.split_at_mut(l + 1);
     // The cloud optical depth of each layer, in `heating` until the end.
     cloud_depths(phys, p_half, q, t, cloud, heating);
@@ -313,15 +343,21 @@ pub fn longwave(
     let windowed = phys.gray_profile.is_none();
     for k in 0..l {
         let b = SIGMA * t[k].powi(4);
-        let f = if windowed { window_share(t[k]) } else { 0.0 };
-        src_w[k] = b * f;
+        let (f, fo) = if windowed {
+            (window_share(t[k]), ozone_share(t[k]))
+        } else {
+            (0.0, 0.0)
+        };
+        src_w[k] = b * (f - fo);
+        src_o[k] = b * fo;
         src_n[k] = b * (1.0 - f);
     }
     let ground = SIGMA * surface_t4;
-    let fg = if windowed {
-        window_share(surface_t4.max(0.0).powf(0.25))
+    let (fg, fgo) = if windowed {
+        let ts = surface_t4.max(0.0).powf(0.25);
+        (window_share(ts), ozone_share(ts))
     } else {
-        0.0
+        (0.0, 0.0)
     };
     solve_band(
         tau,
@@ -334,10 +370,50 @@ pub fn longwave(
         bint,
     );
     if windowed {
-        solve_band(tau_w, tau_cl, cloud, src_w, ground * fg, up_w, down_w, bint);
+        solve_band(
+            tau_w,
+            tau_cl,
+            cloud,
+            src_w,
+            ground * (fg - fgo),
+            up_w,
+            down_w,
+            bint,
+        );
         for k in 0..=l {
             up[k] += up_w[k];
             down[k] += down_w[k];
+        }
+        // The ozone band: one solve for each term of the transmittance,
+        // with the share `a_i` of the band.
+        for [a, kappa, m] in OZONE_TERMS {
+            tau_o[0] = 0.0;
+            let mut u_top = 0.0;
+            for k in 0..l {
+                let u_bot = ozone_above(phys, p_half[k + 1]);
+                let p = 0.5 * (p_half[k] + p_half[k + 1]);
+                let path = (p / OZONE_P_REF).powf(m) * (u_bot - u_top);
+                tau_o[k + 1] = tau_o[k] + phys.ozone_lw * kappa * path;
+                u_top = u_bot;
+            }
+            for k in 0..=l {
+                tau_o[k] += tau_w[k];
+            }
+            // The solve is linear in the sources, so the share scales the fluxes.
+            solve_band(
+                tau_o,
+                tau_cl,
+                cloud,
+                src_o,
+                ground * fgo,
+                up_w,
+                down_w,
+                bint,
+            );
+            for k in 0..=l {
+                up[k] += a * up_w[k];
+                down[k] += a * down_w[k];
+            }
         }
     }
     for k in 0..l {
