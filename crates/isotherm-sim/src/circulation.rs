@@ -499,7 +499,7 @@ impl Circulation {
     }
 
     pub fn heap_bytes(&self) -> u64 {
-        let f64s = [&self.old, &self.convergence]
+        let f64s = [&self.old, &self.convergence, &self.alpha, &self.stability]
             .iter()
             .map(|v| v.capacity())
             .sum::<usize>();
