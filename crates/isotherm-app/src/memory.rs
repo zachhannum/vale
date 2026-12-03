@@ -119,7 +119,7 @@ fn desktop_free() -> Option<u64> {
 
 /// The longest time of a model year that the quality setting offers, in
 /// seconds.
-pub const YEAR_LIMIT_S: f64 = 60.0;
+pub const YEAR_LIMIT_S: f64 = 180.0;
 
 /// The time of a core step at face sizes 64, 128, and 256, relative to 64,
 /// as a desktop CPU measures it.
@@ -635,12 +635,16 @@ mod tests {
         let all = Some(u64::MAX);
         let cpu = Speed::cpu(4.0, 20.0);
         assert_eq!(qualities(all, Some(&cpu)), vec![32, 64, 128]);
-        // 207 ms a step: a year takes 74 s.
-        let llvmpipe = Speed {
-            gpu: Some(LLVMPIPE),
+        // 520 ms a step at 256: a year takes 187 s.
+        let slow_gpu = Speed {
+            gpu: Some(GpuSpeed {
+                ms_64: 30.0,
+                ms_128: 128.0,
+            }),
             ..cpu
         };
-        assert_eq!(qualities(all, Some(&llvmpipe)), vec![32, 64, 128]);
+        assert!(slow_gpu.year_seconds(256, all) > YEAR_LIMIT_S);
+        assert_eq!(qualities(all, Some(&slow_gpu)), vec![32, 64, 128]);
         let fast = Speed {
             gpu: Some(GpuSpeed {
                 ms_64: 5.0,
