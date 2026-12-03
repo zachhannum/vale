@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod arrows;
+pub mod background;
 pub mod build;
 pub mod checks;
 pub mod classes;
@@ -96,7 +97,10 @@ pub fn run(args: cli::Args) -> eframe::Result {
                         let _ = worlds::remember(dir, path, *view);
                     }
                 });
-                app.lifecycle = vale_shell::lifecycle::Observer::new(save);
+                let save: std::rc::Rc<dyn Fn()> = std::rc::Rc::from(save as Box<dyn Fn()>);
+                let (run, background) = (app.run.clone(), app.background.clone());
+                background::start(run, background, save.clone());
+                app.lifecycle = vale_shell::lifecycle::Observer::new(Box::new(move || save()));
             }
             Ok(Box::new(app))
         }),

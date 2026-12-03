@@ -39,7 +39,7 @@ pub use model::{
     AirKind, CoreModel, MODEL_VERSION, Model, Params, RunState, cell_heights, land_cells,
 };
 pub use ops::Ops;
-pub use progress::{RunEnd, YearSummary, is_stable, result_fields, settings_key};
+pub use progress::{RunEnd, YearSummary, is_stable, result_fields, settings_key, trend};
 pub use setup::{Setup, State};
 pub use stepper::Stepper;
 pub use water::WaterState;

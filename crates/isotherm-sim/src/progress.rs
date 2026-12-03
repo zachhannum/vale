@@ -58,13 +58,19 @@ impl RunEnd {
     }
 }
 
-/// True when the trend of the last [`STABLE_YEARS`] yearly means, the slope
-/// of their least-squares line, is below [`STABLE_K`] per year. The trend
-/// and not each change of a year decides, because the yearly mean of the
-/// free core varies from year to year by about 0.1 K.
+/// True when the trend of the last [`STABLE_YEARS`] yearly means is below
+/// [`STABLE_K`] per year. The trend and not each change of a year decides,
+/// because the yearly mean of the free core varies from year to year by
+/// about 0.1 K.
 pub fn is_stable(means: &[f64]) -> bool {
+    trend(means).is_some_and(|slope| slope.abs() < STABLE_K)
+}
+
+/// The trend of the last [`STABLE_YEARS`] yearly means, the slope of their
+/// least-squares line, in K per year. `None` before [`STABLE_YEARS`] years.
+pub fn trend(means: &[f64]) -> Option<f64> {
     if means.len() < STABLE_YEARS {
-        return false;
+        return None;
     }
     let last = &means[means.len() - STABLE_YEARS..];
     let n = STABLE_YEARS as f64;
@@ -76,7 +82,7 @@ pub fn is_stable(means: &[f64]) -> bool {
         sxy += dt * (y - y_mean);
         sxx += dt * dt;
     }
-    (sxy / sxx).abs() < STABLE_K
+    Some(sxy / sxx)
 }
 
 /// The FNV-1a hash of the settings that a run depends on: the planet, the
@@ -144,6 +150,13 @@ mod tests {
         assert!(!is_stable(&drift));
         let slow: Vec<f64> = (0..10).map(|i| 10.0 - 0.01 * i as f64).collect();
         assert!(is_stable(&slow));
+    }
+
+    #[test]
+    fn the_trend_is_the_slope_of_the_last_eight_years() {
+        assert_eq!(trend(&[10.0; 7]), None);
+        let drift: Vec<f64> = (0..12).map(|i| 10.0 - 0.5 * i as f64).collect();
+        assert!((trend(&drift).unwrap() + 0.5).abs() < 1e-12);
     }
 
     #[test]

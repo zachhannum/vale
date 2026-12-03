@@ -1916,6 +1916,7 @@ checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 name = "isotherm-app"
 version = "0.1.0"
 dependencies = [
+ "block2 0.6.2",
  "bytemuck",
  "clap",
  "eframe",
@@ -1929,6 +1930,8 @@ dependencies = [
  "isotherm-store",
  "isotherm-world",
  "libc",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "objc2-ui-kit 0.3.2",
  "png",
  "rusqlite",
@@ -1938,19 +1941,6 @@ dependencies = [
  "vale-sphere",
  "vale-store",
  "vale-terrain",
-]
-
-[[package]]
-name = "isotherm-bg-proto"
-version = "0.1.0"
-dependencies = [
- "block2 0.6.2",
- "eframe",
- "isotherm-gpu",
- "isotherm-sim",
- "isotherm-world",
- "objc2 0.6.5",
- "objc2-foundation 0.3.2",
 ]
 
 [[package]]

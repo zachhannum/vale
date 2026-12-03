@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
@@ -454,6 +455,21 @@ impl YearTiming {
 /// The model days over which the pace of a run is a mean.
 const PACE_DAYS: f64 = 30.0;
 
+/// A call that the thread of a run makes after each report, so that the app
+/// can take the reports while it draws no frames, in the background.
+pub type Ping = Arc<dyn Fn() + Send + Sync>;
+
+/// The time of the steps of one model month.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Month {
+    /// The step at the end of the month.
+    pub step: u64,
+    pub ms_per_step: f64,
+}
+
+/// The months that a run keeps until the app takes them.
+const KEEP_MONTHS: usize = 256;
+
 /// A run of the model and its controls.
 pub struct Simulation {
     phase: Phase,
@@ -472,6 +488,11 @@ pub struct Simulation {
     /// Why the run failed, once it failed.
     failure: Option<String>,
     engine: Engine,
+    ping: Arc<Mutex<Option<Ping>>>,
+    months: Vec<Month>,
+    /// The time and the steps of the month so far, from the reports.
+    month_ms: f64,
+    month_steps: u64,
 }
 
 impl Simulation {
@@ -505,9 +526,11 @@ impl Simulation {
             // the window stays live.
             let world = world.copy();
             let gpu = gpu.cloned();
-            let worker = spawn(Box::new(move || {
-                build(&world, face_size, settings_key, gpu.as_ref(), core)
-            }));
+            let ping: Arc<Mutex<Option<Ping>>> = Arc::default();
+            let worker = spawn(
+                Box::new(move || build(&world, face_size, settings_key, gpu.as_ref(), core)),
+                ping.clone(),
+            );
             return Simulation {
                 phase: Phase::Paused,
                 face_size,
@@ -521,6 +544,10 @@ impl Simulation {
                 on_gpu: false,
                 failure: None,
                 engine: Engine::Worker(worker),
+                ping,
+                months: Vec::new(),
+                month_ms: 0.0,
+                month_steps: 0,
             };
         }
         let (model, on_gpu, failure) = build(world, face_size, settings_key, gpu, core);
@@ -580,6 +607,10 @@ impl Simulation {
             on_gpu,
             failure: None,
             engine: Engine::Inline(model),
+            ping: Arc::default(),
+            months: Vec::new(),
+            month_ms: 0.0,
+            month_steps: 0,
         };
         if threaded { sim.threaded() } else { sim }
     }
@@ -727,6 +758,18 @@ impl Simulation {
         }
         self.step = report.step;
         self.ms_per_step = report.ms_per_step;
+        self.month_ms += report.ms_per_step * steps as f64;
+        self.month_steps += steps;
+        let month_end = report.step.is_multiple_of(u64::from(STEPS_PER_MONTH));
+        if (month_end || report.end.is_some()) && self.month_steps > 0 {
+            if self.months.len() < KEEP_MONTHS {
+                self.months.push(Month {
+                    step: report.step,
+                    ms_per_step: self.month_ms / self.month_steps as f64,
+                });
+            }
+            (self.month_ms, self.month_steps) = (0.0, 0);
+        }
         if let Some(year) = report.year {
             if let Some(summary) = year.summary
                 && self.years.len() < (self.step / u64::from(STEPS_PER_YEAR)) as usize
@@ -805,7 +848,7 @@ impl Simulation {
         match self.engine {
             Engine::Inline(model) => {
                 let on_gpu = self.on_gpu;
-                let worker = spawn(Box::new(move || (model, on_gpu, None)));
+                let worker = spawn(Box::new(move || (model, on_gpu, None)), self.ping.clone());
                 if self.phase == Phase::Running {
                     send(&worker, Job::Resume);
                 }
@@ -816,6 +859,22 @@ impl Simulation {
             }
             Engine::Worker(_) => self,
         }
+    }
+
+    /// The months that ended since the last call.
+    pub fn take_months(&mut self) -> Vec<Month> {
+        std::mem::take(&mut self.months)
+    }
+
+    /// Sets the call that the thread of the run makes after each report.
+    pub fn set_ping(&self, ping: Option<Ping>) {
+        if let Ok(mut slot) = self.ping.lock() {
+            *slot = ping;
+        }
+    }
+
+    pub fn has_ping(&self) -> bool {
+        self.ping.lock().is_ok_and(|slot| slot.is_some())
     }
 
     /// The maps of a year that ended since the last call.
@@ -941,7 +1000,7 @@ fn send(worker: &Worker, job: Job) -> bool {
 /// steps with no wait, reads its jobs between two steps, and sends a report
 /// at the end of each month and at least every [`REPORT_EVERY`].
 /// It stops at the end of the run.
-fn spawn(build: Box<dyn FnOnce() -> Built + Send>) -> Worker {
+fn spawn(build: Box<dyn FnOnce() -> Built + Send>, ping: Arc<Mutex<Option<Ping>>>) -> Worker {
     let (jobs, inbox) = mpsc::channel::<Job>();
     let (outbox, replies) = mpsc::channel();
     let thread = std::thread::Builder::new()
@@ -1006,8 +1065,24 @@ fn spawn(build: Box<dyn FnOnce() -> Built + Send>) -> Worker {
                 if matches!(job, Some(Job::Snapshot)) {
                     replies.push(Reply::Snapshot(Box::new(model.snapshot())));
                 }
+                // The ping wakes the app once a month, at the end, and at a
+                // pause.
+                let reported = replies.iter().any(|reply| match reply {
+                    Reply::Report(r) => {
+                        r.end.is_some()
+                            || r.step.is_multiple_of(u64::from(STEPS_PER_MONTH))
+                            || matches!(job, Some(Job::Pause))
+                    }
+                    _ => false,
+                });
                 if replies.into_iter().any(|reply| outbox.send(reply).is_err()) {
                     break;
+                }
+                if reported {
+                    let call = ping.lock().ok().and_then(|slot| slot.clone());
+                    if let Some(call) = call {
+                        call();
+                    }
                 }
             }
         })
@@ -1156,6 +1231,33 @@ mod tests {
         timing.year_days = 360;
         timing.end_year();
         assert_eq!(timing.done_days, 360);
+    }
+
+    #[test]
+    fn a_worker_pings_after_each_month_and_keeps_the_months() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let mut sim = Simulation::new(&world(), 4, 0, true, None);
+        let pings = Arc::new(AtomicUsize::new(0));
+        let count = pings.clone();
+        sim.set_ping(Some(Arc::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        })));
+        assert!(sim.has_ping());
+        sim.resume();
+        let start = Instant::now();
+        while pings.load(Ordering::SeqCst) < 2 {
+            assert!(start.elapsed() < Duration::from_secs(120));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        sim.pause();
+        sim.frame();
+        let months = sim.take_months();
+        let per_month = u64::from(STEPS_PER_MONTH);
+        assert!(months.len() >= 2);
+        assert_eq!(months[0].step, per_month);
+        assert_eq!(months[1].step, 2 * per_month);
+        assert!(months.iter().all(|m| m.ms_per_step > 0.0));
+        assert!(sim.take_months().is_empty());
     }
 
     /// Polls `sim` every `interval` until it has `years` finished years.

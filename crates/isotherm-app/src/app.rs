@@ -296,6 +296,8 @@ pub struct IsothermApp {
     pub rivers: crate::rivers::RiverOverlay,
     /// The run of the model. The save of the iOS life cycle shares it.
     pub run: Rc<RefCell<Run>>,
+    /// The run in the background. The main thread of iOS shares it.
+    pub background: Rc<RefCell<crate::background::State>>,
     /// The face sizes that the quality setting offers.
     pub qualities: Vec<usize>,
     /// The measured speed of a step on this device.
@@ -420,6 +422,7 @@ impl IsothermApp {
             classes: None,
             rivers: Default::default(),
             run: Rc::new(RefCell::new(run)),
+            background: Rc::new(RefCell::new(crate::background::State::new())),
             qualities,
             speed: None,
             gpu: None,
@@ -588,6 +591,10 @@ impl IsothermApp {
             let mut run = self.run.borrow_mut();
             run.sim.as_mut().is_some_and(|sim| {
                 sim.frame();
+                if let Ok(mut background) = self.background.try_borrow_mut() {
+                    background.set_run(&self.doc.world.name, self.gpu.as_ref());
+                    background.after_frame(sim);
+                }
                 sim.phase() == Phase::Running
             })
         };
@@ -661,6 +668,49 @@ impl IsothermApp {
         sim.resume();
         self.run.borrow_mut().sim = Some(sim);
         self.set_maps(None);
+    }
+
+    /// Keeps the run going in a task of the system while the app is in the
+    /// background.
+    pub fn continue_in_background(&mut self) {
+        #[cfg(target_os = "ios")]
+        {
+            let run = self.run.borrow();
+            if let (Some(sim), Ok(mut background)) =
+                (run.sim.as_ref(), self.background.try_borrow_mut())
+            {
+                background.set_run(&self.doc.world.name, self.gpu.as_ref());
+                crate::background::continue_in_background(&mut background, sim);
+            }
+        }
+    }
+
+    /// Moves the run from the GPU to the CPU, from its state at this step.
+    pub fn move_run_to_cpu(&mut self) {
+        let result = {
+            let mut run = self.run.borrow_mut();
+            match run.sim.as_mut() {
+                Some(sim) if sim.on_gpu() => {
+                    let running = sim.phase() == Phase::Running;
+                    sim.pause();
+                    sim.snapshot()
+                        .and_then(|state| {
+                            Simulation::restore(&self.doc.world, state, self.threaded, None)
+                        })
+                        .map(|mut moved| {
+                            if running {
+                                moved.resume();
+                            }
+                            run.sim = Some(moved);
+                        })
+                }
+                _ => Ok(()),
+            }
+        };
+        match result {
+            Ok(()) => self.background.borrow().event("run moved to the CPU"),
+            Err(e) => self.status = Some(e),
+        }
     }
 
     /// Discards the run and starts again from year 0.
