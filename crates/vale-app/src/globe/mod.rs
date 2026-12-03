@@ -3919,7 +3919,7 @@ impl Globe {
                 None if in_flight => {}
                 None => {
                     self.brush = test.saved;
-                    let mut report = self.stats.report(test.len());
+                    let mut report = self.stats.report(test.count());
                     report.push_str(&test.times_report());
                     self.test_report = Some(report);
                     return;

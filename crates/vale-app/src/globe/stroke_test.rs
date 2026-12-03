@@ -125,7 +125,7 @@ impl StrokeTest {
     }
 
     /// The number of strokes of the test.
-    pub fn len(&self) -> usize {
+    pub fn count(&self) -> usize {
         self.parts.len()
     }
 
@@ -278,7 +278,7 @@ mod tests {
             ..BrushSettings::default()
         };
         let mut test = StrokeTest::new(saved, Kind::Ridge);
-        assert_eq!(test.len(), 1);
+        assert_eq!(test.count(), 1);
         let part = test.next().unwrap();
         let brush = test.brush(part);
         assert_eq!(brush.mode, Mode::OceanRidge);
