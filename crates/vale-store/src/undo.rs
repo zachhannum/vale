@@ -492,6 +492,7 @@ pub(crate) fn state(conn: &rusqlite::Connection) -> Result<(bool, bool, u64), St
 }
 
 /// Sets the size of a step from its images.
+#[tracing::instrument(name = "store.measure", skip_all)]
 fn measure(tx: &Transaction, step: i64) -> rusqlite::Result<()> {
     tx.execute(
         "UPDATE vale_undo_step SET bytes =
@@ -505,6 +506,7 @@ fn measure(tx: &Transaction, step: i64) -> rusqlite::Result<()> {
 
 /// Removes steps until the log is inside the limit. The oldest undo steps go
 /// first. The redo steps go after them, and the next redo goes last.
+#[tracing::instrument(name = "store.trim", skip_all)]
 fn trim(tx: &Transaction, limit: u64) -> Result<(), StoreError> {
     loop {
         let bytes: u64 = tx.query_row(

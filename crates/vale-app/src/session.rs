@@ -313,6 +313,7 @@ impl Session {
     }
 
     /// Waits for the save that runs, and returns its error.
+    #[tracing::instrument(name = "session.finish_save", skip_all)]
     fn finish_save(&mut self) -> Result<(), StoreError> {
         let Some(saving) = self.saving.take() else {
             return Ok(());
@@ -412,6 +413,7 @@ impl Session {
     /// Writes the picture of the globe for the list of projects, if the
     /// file changed after the last picture. `layers` gives the visible
     /// layers, from the bottom, for a picture of `thumbnail::SIZE` pixels.
+    #[tracing::instrument(name = "session.save_thumbnail", skip_all)]
     pub fn save_thumbnail<'a>(
         &mut self,
         layers: impl FnOnce() -> Vec<thumbnail::Layer<'a>>,
@@ -604,6 +606,7 @@ impl Session {
     /// heightmap there keeps the tiles of the file. With `hold`, there is no
     /// save: a heightmap waits for texels of a stroke, or a control is held.
     /// The changes of one hold are one save, at the end of the hold.
+    #[tracing::instrument(name = "session.tick", skip_all)]
     pub fn tick(
         &mut self,
         project: &mut Tracked,
@@ -649,6 +652,7 @@ impl Session {
     }
 
     /// Saves a change now, as one undo step.
+    #[tracing::instrument(name = "session.flush", skip_all)]
     pub fn flush(&mut self, project: &mut Project, maps: &mut Maps) -> Result<(), StoreError> {
         self.start_save(project, maps)?;
         self.finish_save()
@@ -657,10 +661,11 @@ impl Session {
     /// Starts the save of a change, as one undo step, on a thread of its
     /// own. The heightmaps keep their tiles in memory that the thread
     /// shares. Each later call that uses the file waits for the save.
+    #[tracing::instrument(name = "session.start_save", skip_all)]
     pub fn start_save(&mut self, project: &mut Project, maps: &mut Maps) -> Result<(), StoreError> {
         self.changed_at = None;
         self.finish_save()?;
-        if !self.changed(project, maps) {
+        if !tracing::info_span!("session.changed").in_scope(|| self.changed(project, maps)) {
             return Ok(());
         }
         let mut changes = Vec::new();
@@ -678,7 +683,13 @@ impl Session {
                 .flat_map(|(_, _, keys)| keys.iter().copied())
                 .collect();
             if all || map.has_changes() || !retry.is_empty() {
-                changes.push(tile_changes(raster, map, all, &retry));
+                let span = tracing::info_span!("session.tile_changes", put = tracing::field::Empty);
+                let change = span.in_scope(|| {
+                    let change = tile_changes(raster, map, all, &retry);
+                    tracing::Span::current().record("put", change.put.len());
+                    change
+                });
+                changes.push(change);
             }
         }
         self.in_flight = changes.iter().map(SharedChanges::keys).collect();
@@ -775,12 +786,14 @@ impl Session {
     ///
     /// A raster layer that the step brings back has no heightmap in `maps`.
     /// `load_map` gives it.
+    #[tracing::instrument(name = "session.undo", skip_all)]
     pub fn undo(&mut self, doc: &mut Document, maps: &mut Maps) -> Result<bool, StoreError> {
         self.start_step(&mut doc.project, maps, false)?;
         self.finish_step(doc, maps, true).unwrap_or(Ok(false))
     }
 
     /// Puts back the edit that the last `undo` took away.
+    #[tracing::instrument(name = "session.redo", skip_all)]
     pub fn redo(&mut self, doc: &mut Document, maps: &mut Maps) -> Result<bool, StoreError> {
         self.start_step(&mut doc.project, maps, true)?;
         self.finish_step(doc, maps, true).unwrap_or(Ok(false))
@@ -870,6 +883,7 @@ impl Session {
 
     /// Puts the project of the file into the document, and the record and
     /// the restored tiles of each raster into its heightmap.
+    #[tracing::instrument(name = "session.apply", skip_all)]
     fn apply(
         &mut self,
         restored: Restored,

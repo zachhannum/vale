@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Prints a summary of a trace file of Vale: the spans with the most time,
+the longest frames and their parts, and the times of the GPU work.
+
+Usage: scripts/trace-summary.py vale-trace-1764000000.json [--top 40]
+"""
+
+import argparse
+import json
+import statistics
+import sys
+from collections import defaultdict
+
+
+def load(path):
+    """Reads the events. A file of a trace that did not stop has no end."""
+    text = open(path, encoding="utf-8").read().rstrip()
+    if not text.endswith("]"):
+        text = text.rstrip(",") + "]"
+    return json.loads(text)
+
+
+def number(value):
+    """A field of the trace, which can hold a number as text."""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def event_name(event):
+    args = event.get("args") or {}
+    return args.get("message") or event.get("name", "?")
+
+
+def spans_of(events):
+    """Pairs each begin with its end on the same thread. Returns the spans
+    as dicts with the name, the thread, the start, the length, the fields,
+    the depth, and the time of the children, and the instant events."""
+    stacks = defaultdict(list)
+    spans, instants = [], []
+    threads = {}
+    for e in events:
+        ph, tid = e.get("ph"), e.get("tid")
+        if ph == "M":
+            threads[tid] = (e.get("args") or {}).get("name", str(tid))
+        elif ph == "B":
+            stacks[tid].append(e)
+        elif ph == "E":
+            stack = stacks[tid]
+            if not stack:
+                continue
+            begin = stack.pop()
+            span = {
+                "name": begin["name"],
+                "tid": tid,
+                "ts": begin["ts"],
+                "dur": e["ts"] - begin["ts"],
+                "args": {**(begin.get("args") or {}), **(e.get("args") or {})},
+                "depth": len(stack),
+                "child": 0.0,
+                "children": [],
+            }
+            for child in begin.get("_children", []):
+                span["child"] += child["dur"]
+                span["children"].append(child)
+            if stack:
+                stack[-1].setdefault("_children", []).append(span)
+            spans.append(span)
+        elif ph == "i":
+            instants.append(e)
+    return spans, instants, threads
+
+
+def ms(us):
+    return us / 1000.0
+
+
+def label(span):
+    fields = {k: v for k, v in span["args"].items() if k != "message"}
+    if not fields:
+        return span["name"]
+    inner = ", ".join(f"{k}={v}" for k, v in fields.items())
+    return f"{span['name']} ({inner})"
+
+
+def table(spans, threads, top):
+    groups = defaultdict(list)
+    for s in spans:
+        key = s["name"]
+        if s["name"] == "gpu.op":
+            key = f"gpu.op {s['args'].get('kind', '?')}"
+        groups[(key, threads.get(s["tid"], s["tid"]))].append(s)
+    rows = []
+    for (name, thread), items in groups.items():
+        durs = [s["dur"] for s in items]
+        self_time = sum(s["dur"] - s["child"] for s in items)
+        rows.append((sum(durs), self_time, len(items), max(durs), name, thread))
+    rows.sort(reverse=True)
+    print(f"{'total ms':>10} {'self ms':>10} {'count':>7} {'max ms':>9}  span [thread]")
+    for total, self_time, count, worst, name, thread in rows[:top]:
+        print(f"{ms(total):10.1f} {ms(self_time):10.1f} {count:7d} {ms(worst):9.1f}  {name} [{thread}]")
+
+
+def tree(span, out, depth=0, least=0.5):
+    out.append(f"{'  ' * depth}{ms(span['dur']):9.1f} ms  {label(span)}")
+    for child in sorted(span["children"], key=lambda c: -c["dur"]):
+        if ms(child["dur"]) >= least:
+            tree(child, out, depth + 1, least)
+
+
+def frames(spans, count):
+    frames = [s for s in spans if s["name"] == "frame"]
+    if not frames:
+        print("No frames.")
+        return
+    durs = sorted(ms(s["dur"]) for s in frames)
+    p = lambda q: durs[min(len(durs) - 1, int(q * len(durs)))]
+    print(
+        f"{len(frames)} frames: median {p(0.5):.1f} ms, p95 {p(0.95):.1f} ms, "
+        f"worst {durs[-1]:.1f} ms, {sum(d > 33.4 for d in durs)} over 33 ms"
+    )
+    start = min(s["ts"] for s in frames)
+    for s in sorted(frames, key=lambda s: -s["dur"])[:count]:
+        print(f"\nFrame at {ms(s['ts'] - start) / 1000:.2f} s:")
+        out = []
+        tree(s, out)
+        print("\n".join(out))
+
+
+def gpu(instants):
+    times = [e["ts"] for e in instants if event_name(e) == "line.push"]
+    if len(times) > 1:
+        gaps = [ms(b - a) for a, b in zip(times, times[1:])]
+        texels = sum(number((e.get("args") or {}).get("texels")) or 0 for e in instants if event_name(e) == "line.push")
+        print(
+            f"Line pieces: {len(times)}, {texels / 1e6:.1f} M texels, "
+            f"{ms(times[-1] - times[0]) / 1000:.1f} s from first to last, "
+            f"gap median {statistics.median(gaps):.1f} ms, worst {max(gaps):.1f} ms"
+        )
+    done = [number((e.get("args") or {}).get("gpu_ms")) for e in instants if event_name(e) == "gpu.done"]
+    done = [d for d in done if d is not None]
+    if not done and len(times) < 2:
+        print("No GPU work of a brush.")
+    if done:
+        print(
+            f"GPU submits with stamps: {len(done)}, median {statistics.median(done):.1f} ms, "
+            f"worst {max(done):.1f} ms, total {sum(done) / 1000:.1f} s"
+        )
+
+
+def strokes(instants, start):
+    begins = [e for e in instants if event_name(e) == "stroke.begin"]
+    if not begins:
+        print("No strokes.")
+    for e in begins:
+        args = e.get("args") or {}
+        print(
+            f"{ms(e['ts'] - start) / 1000:8.2f} s  {args.get('tool', '?')} {args.get('mode', '?')}, "
+            f"{args.get('queued', '?')} inputs queued behind it"
+        )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("trace")
+    parser.add_argument("--top", type=int, default=40)
+    parser.add_argument("--frames", type=int, default=8, help="the count of the longest frames")
+    args = parser.parse_args()
+    events = load(args.trace)
+    spans, instants, threads = spans_of(events)
+    if not spans:
+        sys.exit("The trace has no spans.")
+    print("== Spans by total time\n")
+    table(spans, threads, args.top)
+    print("\n== Strokes\n")
+    strokes(instants, min(s["ts"] for s in spans))
+    print("\n== GPU\n")
+    gpu(instants)
+    print("\n== Longest frames\n")
+    frames(spans, args.frames)
+
+
+if __name__ == "__main__":
+    main()

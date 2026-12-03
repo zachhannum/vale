@@ -275,6 +275,7 @@ const UPLIFT_STEPS: usize = 4;
 /// and the flow noise of `branching`. A range keeps the limits of its line,
 /// and it has no flow noise. A margin and a hotspot track set their own
 /// limits.
+#[tracing::instrument(name = "erode.step", skip_all, fields(rate = rate))]
 fn step(
     erosion: &mut Cells,
     brushes: &[ErodeBrush],
@@ -326,7 +327,10 @@ fn work(jobs: mpsc::Receiver<Job>, done: mpsc::Sender<Done>) {
     let mut work: Option<(u64, Work)> = None;
     for job in jobs {
         match job {
-            Job::Begin(stroke, ground) => work = Some((stroke, ground.begin())),
+            Job::Begin(stroke, ground) => {
+                let _span = tracing::info_span!("erode.begin").entered();
+                work = Some((stroke, ground.begin()));
+            }
             Job::Move(stroke, ground) => {
                 if let Some((_, work)) = work.as_mut().filter(|(id, _)| *id == stroke) {
                     ground.move_work(work);

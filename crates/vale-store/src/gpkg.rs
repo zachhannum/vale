@@ -490,6 +490,7 @@ impl ProjectFile {
         Ok(file)
     }
 
+    #[tracing::instrument(name = "store.read_log", skip_all)]
     fn read_log(&mut self) -> Result<(), StoreError> {
         (self.can_undo, self.can_redo, self.undo_bytes) = undo::state(&self.conn)?;
         Ok(())
@@ -610,6 +611,7 @@ impl ProjectFile {
 
     /// `save_tiles`, and the step keeps the selection from before and from
     /// after the edit.
+    #[tracing::instrument(name = "store.save_step", skip_all)]
     pub fn save_step(
         &mut self,
         project: &Project,
@@ -657,6 +659,7 @@ impl ProjectFile {
         self.step(true)
     }
 
+    #[tracing::instrument(name = "store.undo_step", skip_all)]
     fn step(&mut self, redo: bool) -> Result<Option<Restored>, StoreError> {
         let tx = self.conn.transaction()?;
         let Some(step) = undo::next(&tx, redo)? else {
@@ -3099,6 +3102,7 @@ pub(crate) fn remove_image_tiles(conn: &Connection) -> Result<usize, StoreError>
 /// Writes the changed tiles of one raster. A step keeps the image of each
 /// tile from before the change. A tile with the pixels that the file holds
 /// is not a change.
+#[tracing::instrument(name = "store.write_tiles", skip_all)]
 fn write_tiles(
     tx: &Transaction,
     change: &TileChanges,
