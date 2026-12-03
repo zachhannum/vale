@@ -169,6 +169,7 @@ fn stamp(mode: Mode, center: [f64; 3], radius: f64, flow: f64, strength: f64) ->
         invert: false,
         relief: 0.0,
         grain: 0.0,
+        extra: [1.0; 2],
         channel: ChannelShape::default(),
         limits: Limits::default(),
     }

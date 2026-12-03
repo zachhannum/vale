@@ -71,6 +71,20 @@ pub struct SeamountPlan {
     pub grown: usize,
 }
 
+/// The parts of the density and of the height of the seamounts that the
+/// pressure of a pen gives one stamp, each from 0 to 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SeamountPressure {
+    /// The part of the points of the field that the stamp grows. The
+    /// points of a lower part are among the points of a higher part.
+    pub density: f64,
+}
+
+impl SeamountPressure {
+    /// Each point of the field at its full height.
+    pub const FULL: SeamountPressure = SeamountPressure { density: 1.0 };
+}
+
 /// The volcanoes of one stroke, and their growth.
 #[derive(Clone, Debug)]
 pub struct SeamountStroke {
@@ -342,6 +356,7 @@ pub const FABRIC_COHERENCE: f64 = 0.25;
 
 const SALT_FIELD: u32 = 0x3c6e_f372;
 const SALT_SHAPE: u32 = 0xa54f_f53a;
+const SALT_THIN: u32 = 0x510e_527f;
 
 impl Volcano {
     pub(crate) fn get(&self, i: usize) -> f64 {
@@ -789,6 +804,20 @@ impl SeamountStroke {
         hardness: f64,
         flow: f64,
     ) -> SeamountPlan {
+        self.stamp_pressed(map, center, radius, hardness, flow, SeamountPressure::FULL)
+    }
+
+    /// `stamp` with the parts of the density and of the height that the
+    /// pressure of a pen gives.
+    pub fn stamp_pressed(
+        &mut self,
+        map: &Heightmap,
+        center: V3,
+        radius: f64,
+        hardness: f64,
+        flow: f64,
+        pressure: SeamountPressure,
+    ) -> SeamountPlan {
         let n = self.face_size;
         let step = FRAC_PI_2 / n as f64;
         let radius = radius.max(2.0 * step);
@@ -799,6 +828,9 @@ impl SeamountStroke {
         let levels_per_m = 1.0 / map.elevation().meters_per_level();
         let mut changed = Vec::new();
         for (key, place, height_m) in field(&self.spec, n, center, radius) {
+            if !kept(&self.spec, key, pressure.density) {
+                continue;
+            }
             let w = falloff(angle(place, center) / radius, hardness) * flow.clamp(0.0, 1.0);
             if w <= 0.0 {
                 continue;
@@ -1090,6 +1122,13 @@ fn field(spec: &Seamounts, n: usize, center: V3, radius: f64) -> Vec<(u64, V3, f
         }
     }
     points
+}
+
+/// Whether a stamp with the part `density` of the density grows the point
+/// of the field with `key`. Each point has a fixed number from 0 to 1, and
+/// the stamp grows the points whose number is below `density`.
+fn kept(spec: &Seamounts, key: u64, density: f64) -> bool {
+    density >= 1.0 || unit(hash(key as u32, (key >> 32) as u32, spec.seed, SALT_THIN)) < density
 }
 
 /// The solid angle of cell `(x, y)` of a face with `cells` cells along a
@@ -1897,6 +1936,22 @@ mod tests {
         stroke
     }
 
+    /// `paint` with the pressure of each stamp.
+    fn paint_pressed(
+        map: &mut Heightmap,
+        centers: &[V3],
+        pressure: impl Fn(usize) -> SeamountPressure,
+    ) -> SeamountStroke {
+        let mut stroke = SeamountStroke::new(spec(), map.face_size());
+        map.begin_stroke();
+        for (i, &c) in centers.iter().enumerate() {
+            let plan = stroke.stamp_pressed(map, c, 0.02, 0.5, 0.6, pressure(i));
+            map.seamounts(&plan);
+        }
+        map.end_stroke();
+        stroke
+    }
+
     fn line(from: (f64, f64), to: (f64, f64), count: usize) -> Vec<V3> {
         (0..count)
             .map(|i| {
@@ -1993,5 +2048,46 @@ mod tests {
         assert!(!same(&map, &before));
         assert!(map.undo());
         assert!(same(&map, &before));
+    }
+
+    #[test]
+    fn a_light_pen_grows_fewer_seamounts() {
+        let centers = line((8.0, 4.0), (12.0, 6.0), 30);
+        let light = SeamountPressure { density: 0.2 };
+        let (mut a, mut b) = (slope(), slope());
+        let thin = paint_pressed(&mut a, &centers, |_| light);
+        paint_pressed(&mut b, &centers, |_| light);
+        assert!(same(&a, &b), "equal input gives equal output");
+        let mut full = slope();
+        let all = paint_pressed(&mut full, &centers, |_| SeamountPressure::FULL);
+        assert!(thin.volcanoes().len() < all.volcanoes().len());
+        assert!(!thin.volcanoes().is_empty());
+        // Each volcano of the light stroke is in the full stroke.
+        assert!(thin.keys.keys().all(|k| all.keys.contains_key(k)));
+    }
+
+    #[test]
+    fn the_full_density_keeps_each_seamount() {
+        let centers = line((8.0, 4.0), (12.0, 6.0), 30);
+        let (mut a, mut b) = (slope(), slope());
+        paint(&mut a, spec(), &centers, 0.02);
+        paint_pressed(&mut b, &centers, |_| SeamountPressure { density: 1.0 });
+        assert!(same(&a, &b));
+    }
+
+    #[test]
+    fn a_seamount_that_a_light_stamp_drops_can_grow_under_a_firm_one() {
+        let centers = line((8.0, 4.0), (12.0, 6.0), 30);
+        let mut map = slope();
+        let half = centers.len() / 2;
+        // The second half goes back over the first half with a firm pen.
+        let mut path = centers[..half].to_vec();
+        path.extend(centers[..half].iter().rev());
+        let stroke = paint_pressed(&mut map, &path, |i| SeamountPressure {
+            density: if i < half { 0.1 } else { 1.0 },
+        });
+        let mut full = slope();
+        let firm = paint_pressed(&mut full, &centers[..half], |_| SeamountPressure::FULL);
+        assert_eq!(stroke.volcanoes().len(), firm.volcanoes().len());
     }
 }

@@ -37,6 +37,7 @@ fn paint(map: &mut Heightmap, lon: f64, lat: f64, radius: f64) {
         ridged: false,
         relief: 0.0,
         grain: 0.0,
+        extra: [1.0; 2],
         channel: vale_terrain::ChannelShape::default(),
         invert: false,
         limits: Limits::default(),
