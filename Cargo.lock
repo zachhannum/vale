@@ -1998,6 +1998,7 @@ dependencies = [
  "isotherm-classify",
  "isotherm-fields",
  "isotherm-import",
+ "isotherm-store",
  "isotherm-world",
  "vale-terrain",
 ]
