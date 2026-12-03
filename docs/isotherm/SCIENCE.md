@@ -173,11 +173,11 @@ The mixed layer carries heat between the sea cells, with no flux across a coast.
 C_ocean dT/dt = … + ∇·(C_ocean K_o ∇T)
 ```
 
-A cell under ice holds its water at `T_f`, and the heat that reaches it melts the ice from below. `K_o = 3.6 × 10⁴ m²/s` is tuned to the sea-ice extent of the checks, with the heat that the currents carry. The flux between two cells uses the difference of their temperatures over the distance between their centers, so the diffusion conserves heat and its matrix is symmetric. Conjugate gradients with a Jacobi preconditioner solve it after the step of the air, to a relative residual of 10⁻¹⁰.
+A cell under ice holds its water at `T_f`, and the heat that reaches it melts the ice from below. `K_o = 2.6 × 10³ m²/s` is the global mean eddy diffusivity at the surface of Roach et al. (2018), from pairs of drifters. The diffusion stands for the eddies only, because the gyres and the Ekman transport carry the rest of the heat. The flux between two cells uses the difference of their temperatures over the distance between their centers, so the diffusion conserves heat and its matrix is symmetric. Conjugate gradients with a Jacobi preconditioner solve it after the step of the air, to a relative residual of 10⁻¹⁰.
 
 On the GPU, a Chebyshev iteration with a Jacobi preconditioner solves the diffusion, because it needs no sums over all cells. The unknown is the change of the temperature of each open cell. With the preconditioner, the eigenvalues of the system are in `[1 − s, 1 + s]`. `s` is the largest share of the edge terms in the diagonal of a sea cell, with the edges to all its sea neighbors. Thus the bound holds for each state of the ice. The iteration count decreases the error by a factor of 2 × 10⁶, with at most 200 iterations. The Earth preset needs 6 iterations at `n = 32` and 33 at `n = 256`.
 
-Sources: Hibler and Ackley (1982), Briegleb et al. (2004), ECMWF (2021), Saad (2003).
+Sources: Hibler and Ackley (1982), Briegleb et al. (2004), ECMWF (2021), Saad (2003), Roach et al. (2018).
 
 ### Transport of moist static energy
 
@@ -340,7 +340,7 @@ Each constant of tier 1 has a source, is a physical constant, or is tuned. The v
 | `ρ c_p C_H \|U\|`, `β` | 13.7 W/(m² K), 0.25 | Tuned to the checks of the Earth preset |
 | Weight of the air in the surface air temperature `w` | 0.55 | Tuned to the checks of the Earth preset |
 | `h_0`, `A_max` | 1.48 m, 0.89 | Tuned to the sea-ice extent of the checks |
-| `K_o` | 3.6 × 10⁴ m²/s | Tuned to the sea-ice extent of the checks, with the currents |
+| `K_o` | 2.6 × 10³ m²/s | Roach et al. (2018), the global mean at the surface |
 | Surface albedos | Table of "Snow, ice, and albedo feedback" | Séférian et al. (2018), Dickinson et al. (1993), Briegleb et al. (2004) |
 | `R_0`, `A_0` | 0.264, 0.25 | Tuned to the checks of the Earth preset |
 | `T_s` | 1 °C | Jennings et al. (2018) |
@@ -628,7 +628,7 @@ r_o ∇²ψ + β_R ∂ψ/∂x = k · ∇ × τ_w / ρ_w
 
 `ψ` is the streamfunction of the transport of the upper ocean, in m³/s, so the northward transport is `∂ψ/∂x`. Far from the coasts, the equation is the Sverdrup balance `β_R V = k · ∇ × τ_w / ρ_w`. `β_R = 2Ω cos φ / a` is the change of `f` with latitude. The friction `r_o` of Stommel (1948) makes the currents strong at the western edge of each basin, in a layer of width `δ = r_o / β_R`.
 
-`r_o` is the bottom friction `6.3 × 10⁻⁷ s⁻¹` of the model of the circumpolar current of Gill (1968): his eddy viscosity of 0.1 m²/s, as the friction `sqrt(A f / 2) / H` of a bottom Ekman layer at 60° S, with `H = 4000 m`. With central differences, a layer narrower than half a cell oscillates (a cell Péclet number above 2, Patankar 1980). So `r_o` is at least `2Ω Δx / (2a)`, with `Δx` the mean width of a cell of the grid of the gyres. On the grid of 128 of the core, this limit is `8.9 × 10⁻⁷ s⁻¹`, and the layer is about 40 km wide at the equator.
+`r_o` is the bottom friction `6.3 × 10⁻⁷ s⁻¹` of the model of the circumpolar current of Gill (1968): his eddy viscosity of 0.1 m²/s, as the friction `sqrt(A f / 2) / H` of a bottom Ekman layer at 60° S, with `H = 4000 m`. With central differences, a layer narrower than half a cell oscillates (a cell Péclet number above 2, Patankar 1980). So `r_o` is at least `2Ω Δx / (2a)`, with `Δx` the mean width of a cell of the grid of the gyres. On the grid of 128 of the core, this limit is `8.9 × 10⁻⁷ s⁻¹`, and the layer is about 40 km wide at the equator. The grid of the preview does not resolve such a layer, so there `r_o = 2 Δx · 2Ω / a`, and the layer is two cells wide.
 
 Each landmass is an island with its own constant `ψ`, except the largest, which has `ψ = 0`. The constant of an island comes from the circulation of the momentum equation around its coast (Pedlosky et al. 1997, Eq. 2.2). The pressure must be single-valued, so in a steady state the friction balances the wind around the coast:
 
@@ -638,12 +638,12 @@ r_o ∮ ∂ψ/∂n ds = ∮ τ_w · t ds / ρ_w
 
 The term of `f` drops out on the coast, because no water flows through it. The island rule of Godfrey (1989) is this condition in the limit of a thin western boundary layer. In the model, an island is one unknown, and its row is the sum of the rows of its cells times their areas. Water thus flows around Antarctica, and through the passages between the continents. A world with no land has no gyres.
 
-The model solves the equation on a grid of 128 cells on each face for the core, and on the grid of the model for the preview. A cell of a coarser grid is sea if at least half of the cells of the model in it are sea. A cell of a finer grid takes the land and the stress of the cell of the model that holds it. BiCGSTAB (the biconjugate gradient method, stabilized) with a Jacobi preconditioner solves it to a relative residual of 10⁻⁶, from the `ψ` of the month before. The solve uses the mean wind of each month, at the end of the month. The currents of a month drive the heat of the next month. On a finer grid of the model, each cell takes the transport of the cells of the gyres near it, with weights that fall to 0 at the distance of one cell of the gyres. On a coarser grid, each cell takes the mean of the cells of the gyres in it.
+The model solves the equation on a grid of 128 cells on each face for the core, and on the grid of the model for the preview. A cell of a coarser grid is sea if at least half of the cells of the model in it are sea. A cell of a finer grid takes the land and the stress of the cell of the model that holds it. BiCGSTAB (the biconjugate gradient method, stabilized) with a Jacobi preconditioner solves it to a relative residual of 10⁻⁶, from the `ψ` of the month before. The solve uses the mean wind of each month, at the end of the month. The currents of a month drive the heat of the next month. The transport through each edge of a cell of the model is `ψ` at the start of the edge minus `ψ` at its end, as on the C grid of Arakawa and Lamb (1977). The transports of a cell thus sum to 0, and a western boundary current narrower than a cell keeps its full transport. `ψ` at a corner is the mean of the cells of the gyres near it, with weights that fall to 0 at the distance of one cell of the gyres. Both cells of an edge use the same `ψ` at its corners.
 
-The surface current is the current at 15 m, the depth of the drogues of the drifters of the Global Drifter Program. It is the geostrophic current, uniform over the thermocline as in a reduced-gravity model of the upper ocean (Vallis 2017), plus the Ekman current at 15 m of Ralph and Niiler (1999):
+The surface current is the current at 15 m, the depth of the drogues of the drifters of the Global Drifter Program. It is the geostrophic current, uniform over the thermocline as in a reduced-gravity model of the upper ocean (Vallis 2017), plus the Ekman current at 15 m of Ralph and Niiler (1999). The geostrophic current of a cell comes from the normal speed of its four edges, `u_g = Σ (F_e / (L_e H_c)) n_e / 2`, with `F_e` the transport through the edge, `L_e` its length, and `n_e` its outward normal.
 
 ```
-u_o = k × ∇ψ / H_c + β_D sqrt(|τ_w| / ρ_w) / sqrt(f_e) R(θ_e) τ̂_w
+u_o = u_g + β_D sqrt(|τ_w| / ρ_w) / sqrt(f_e) R(θ_e) τ̂_w
 f_e = sqrt(f² + r_e²)
 θ_e = θ_D |f| / f_e
 ```
@@ -660,7 +660,7 @@ C_ocean ∂T/∂t = … − ρ_w c_w (k × ∇ψ) · ∇T − ρ_w c_w (1 − α
 
 In the form of the upwind step, the inflow of each edge carries `T_j − T_i`, and the convergence of the Ekman transport of a cell acts on its own `T_i − T_f`. The scheme keeps the heat, because the two cells of an edge use the same flux.
 
-Sources: Ekman (1905), Sverdrup (1947), Stommel (1948), Gill (1968), Large and Pond (1981), Patankar (1980), Godfrey (1989), Pedlosky et al. (1997), Ralph and Niiler (1999), Codron (2012), Vallis (2017).
+Sources: Ekman (1905), Sverdrup (1947), Stommel (1948), Gill (1968), Arakawa and Lamb (1977), Large and Pond (1981), Patankar (1980), Godfrey (1989), Pedlosky et al. (1997), Ralph and Niiler (1999), Codron (2012), Vallis (2017).
 
 ### Clouds
 
@@ -1107,6 +1107,8 @@ Adler, R., Wang, J.-J., Sapiano, M., Huffman, G., Chiu, L., Xie, P.-P., Ferraro,
 
 Allen, R. G., Pereira, L. S., Raes, D., & Smith, M. (1998). Crop evapotranspiration: Guidelines for computing crop water requirements (FAO Irrigation and Drainage Paper 56). Food and Agriculture Organization of the United Nations. https://www.fao.org/3/X0490E/x0490e00.htm
 
+Arakawa, A., & Lamb, V. R. (1977). Computational design of the basic dynamical processes of the UCLA general circulation model. Methods in Computational Physics, 17, 173–265. https://doi.org/10.1016/B978-0-12-460817-7.50009-4
+
 Armour, K. C., Siler, N., Donohoe, A., & Roe, G. H. (2019). Meridional atmospheric heat transport constrained by energetics and mediated by large-scale diffusion. Journal of Climate, 32(12), 3655–3680. https://doi.org/10.1175/JCLI-D-18-0563.1. The model uses the revised manuscript of January 2019: https://eartharxiv.org/repository/object/1237/download/2843/
 
 Barth, T. J., & Jespersen, D. C. (1989). The design and application of upwind schemes on unstructured meshes. AIAA Paper 89-0366. https://doi.org/10.2514/6.1989-366
@@ -1276,6 +1278,8 @@ Popp, M., & Eggl, S. (2017). Climate variations on Earth-like circumbinary plane
 Rabatel, A., et al. (2013). Current state of glaciers in the tropical Andes: a multi-century perspective on glacier evolution and climate change. The Cryosphere, 7, 81–102. https://doi.org/10.5194/tc-7-81-2013
 
 Ralph, E. A., & Niiler, P. P. (1999). Wind-driven currents in the tropical Pacific. Journal of Physical Oceanography, 29(9), 2121–2129.
+
+Roach, C. J., Balwada, D., & Speer, K. (2018). Global observations of horizontal mixing from Argo float and surface drifter trajectories. Journal of Geophysical Research: Oceans, 123(7), 4560–4575. https://doi.org/10.1029/2018JC013750
 
 Rossow, W. B., & Schiffer, R. A. (1999). Advances in understanding clouds from ISCCP. Bulletin of the American Meteorological Society, 80(11), 2261–2287. https://doi.org/10.1175/1520-0477(1999)080<2261:AIUCFI>2.0.CO;2
 

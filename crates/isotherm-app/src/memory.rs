@@ -471,7 +471,7 @@ mod tests {
     fn the_memory_of_a_run_is_the_table_of_the_design() {
         // The table "Memory of a run" in `docs/isotherm/DESIGN.md`, in MB of
         // 2^20 bytes.
-        let table = [(32, 50.87), (64, 241.61), (128, 691.55), (256, 2492.42)];
+        let table = [(32, 50.78), (64, 239.54), (128, 690.05), (256, 2493.17)];
         for (n, mb) in table {
             let got = run_bytes(n) as f64 / f64::from(1 << 20);
             assert!((got - mb).abs() < 0.05, "{n}: {got:.2} MB");
@@ -529,7 +529,7 @@ mod tests {
 
     #[test]
     fn the_memory_of_a_gpu_run_is_the_table_of_the_design() {
-        let table = [(32, 48.22), (64, 230.48), (128, 671.35), (256, 2435.94)];
+        let table = [(32, 48.12), (64, 228.42), (128, 669.85), (256, 2436.69)];
         for (n, mb) in table {
             let got = gpu_run_bytes(n) as f64 / f64::from(1 << 20);
             assert!((got - mb).abs() < 0.05, "{n}: {got:.2} MB");

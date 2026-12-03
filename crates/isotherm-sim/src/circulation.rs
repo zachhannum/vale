@@ -29,7 +29,7 @@ const DROGUE_FACTOR: f64 = 0.065;
 const DROGUE_ANGLE_DEG: f64 = 55.0;
 const MAX_SUBSTEPS: usize = 32;
 /// The f64 buffers of the circulation for each cell.
-pub const F64_PER_CELL: usize = 18;
+pub const F64_PER_CELL: usize = 19;
 
 /// The currents of a run.
 pub struct Circulation {
@@ -38,8 +38,9 @@ pub struct Circulation {
     scratch: Vec<Vector>,
     gyres: Gyres,
     current: Vec<Vector>,
-    /// The velocity that carries the heat of the mixed layer, in m/s.
-    heat: Vec<Vector>,
+    /// The transport of the gyres out of each cell through each edge, in
+    /// m³/s.
+    transport: Vec<[f64; 4]>,
     /// The rate of the inflow of the heat of each edge of a sea cell, in
     /// 1/s.
     inflow: Vec<[f64; 4]>,
@@ -63,6 +64,11 @@ pub fn east_north(c: Vector) -> (Vector, Vector) {
         [0.0, 1.0, 0.0]
     };
     (east, cross(c, east))
+}
+
+/// The part of `v` in the plane that touches the sphere at `c`.
+fn tangent(v: Vector, c: Vector) -> Vector {
+    sub(v, scale(c, dot(v, c)))
 }
 
 /// `x` with `(friction + f k×) x = g`, at the unit vector `c`.
@@ -104,7 +110,7 @@ impl Circulation {
             scratch: vec![[0.0; 3]; n],
             gyres: Gyres::new(grid, setup),
             current: vec![[0.0; 3]; n],
-            heat: vec![[0.0; 3]; n],
+            transport: vec![[0.0; 4]; n],
             inflow: vec![[0.0; 4]; n],
             convergence: zeros(),
             ekman: vec![[0.0; 3]; n],
@@ -257,29 +263,27 @@ impl Circulation {
         if solve {
             self.gyres.solve(grid, setup, &self.scratch);
         }
-        // The transport of the gyres, then the velocity of the heat, in
-        // `heat`.
-        let heat = &mut self.heat;
-        self.gyres.transport(grid, setup, heat);
+        self.gyres.edge_transport(grid, setup, &mut self.transport);
         let depth = setup.params.ocean_capacity / (WATER_DENSITY * WATER_HEAT);
         for i in 0..n {
             if setup.land[i] {
                 self.current[i] = [0.0; 3];
                 self.ekman[i] = [0.0; 3];
-                heat[i] = [0.0; 3];
                 continue;
             }
             let c = grid.center(i);
-            let transport = heat[i];
+            // The geostrophic current from the normal speed of each edge:
+            // for the four edges of a cell, u = Σ (u · n) n / 2.
+            let mut geostrophic = [0.0; 3];
+            for (e, &flux) in grid.edges(i).iter().zip(&self.transport[i]) {
+                let speed = flux / (a * e.length * THERMOCLINE_M);
+                geostrophic = add(geostrophic, scale(e.normal, speed / 2.0));
+            }
             let tau = scale(self.scratch[i], 1.0 / WATER_DENSITY);
             let ekman = balance(tau, c, EKMAN_DAMPING, 2.0 * omega * c[2]);
             self.ekman[i] = ekman;
             let f = 2.0 * omega * c[2];
-            self.current[i] = add(
-                scale(transport, 1.0 / THERMOCLINE_M),
-                drogue_current(tau, c, f),
-            );
-            heat[i] = scale(transport, setup.params.current_heat / depth);
+            self.current[i] = add(tangent(geostrophic, c), drogue_current(tau, c, f));
         }
         // The rates of the inflow through each edge. The Ekman transport
         // carries the temperature of the mixed layer, and its return flow
@@ -295,15 +299,16 @@ impl Circulation {
             if setup.land[i] {
                 continue;
             }
+            let volume = grid.area(i) * a * a;
             let (mut sum, mut ekman_in, mut ekman_out) = (0.0, 0.0, 0.0);
             for (k, e) in grid.edges(i).iter().enumerate() {
                 let j = e.neighbor as usize;
                 if setup.land[j] {
                     continue;
                 }
+                let rate =
+                    (-self.transport[i][k]).max(0.0) * setup.params.current_heat / (volume * depth);
                 let width = e.length / (grid.area(i) * a);
-                let speed = dot(scale(add(heat[i], heat[j]), 0.5), e.normal);
-                let rate = (-speed).max(0.0) * width;
                 let flow = share * dot(scale(add(self.ekman[i], self.ekman[j]), 0.5), e.normal);
                 let inflow = (-flow).max(0.0) * width;
                 ekman_in += inflow;
@@ -403,6 +408,12 @@ impl Circulation {
         &self.convergence
     }
 
+    /// The transport of the gyres out of each cell through each edge, in
+    /// m³/s.
+    pub fn transport(&self) -> &[[f64; 4]] {
+        &self.transport
+    }
+
     /// The Ekman transport of each cell, as a tangent vector in m²/s.
     pub fn ekman(&self) -> &[Vector] {
         &self.ekman
@@ -417,11 +428,8 @@ impl Circulation {
             .iter()
             .map(|v| v.capacity())
             .sum::<usize>();
-        let vectors = self.scratch.capacity()
-            + self.current.capacity()
-            + self.heat.capacity()
-            + self.ekman.capacity();
-        let rows = self.inflow.capacity();
+        let vectors = self.scratch.capacity() + self.current.capacity() + self.ekman.capacity();
+        let rows = self.inflow.capacity() + self.transport.capacity();
         ((f64s + 3 * vectors + 4 * rows) * 8) as u64 + self.gyres.heap_bytes()
     }
 }

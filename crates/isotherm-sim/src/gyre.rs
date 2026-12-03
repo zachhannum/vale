@@ -7,7 +7,7 @@ use std::f64::consts::PI;
 use crate::Setup;
 use crate::circulation::east_north;
 use crate::grid::{Grid, Vector, add, cross, dot, scale};
-use crate::ops::{gradient, tangent_part};
+use crate::ops::tangent_part;
 
 /// The face size of the grid of the gyres of the core.
 pub const CORE_FACE: usize = 128;
@@ -16,6 +16,9 @@ pub const CORE_FACE: usize = 128;
 /// Gill (1968), as the friction √(A f / 2) / H of a bottom Ekman layer, with
 /// f = 1.26e-4 1/s at 60° S and a depth H of 4000 m.
 const BOTTOM_FRICTION: f64 = 6.3e-7;
+/// The width of the western boundary layer of the preview, in cells of its
+/// grid.
+const PREVIEW_BOUNDARY_CELLS: f64 = 2.0;
 const MAX_ITERATIONS: usize = 4000;
 const TOLERANCE: f64 = 1e-6;
 const WATER_DENSITY: f64 = 1025.0;
@@ -27,14 +30,18 @@ pub fn face_size(n: usize) -> usize {
     if n < 64 { n } else { CORE_FACE }
 }
 
-/// The friction of the gyres on a grid of face size `m`, in 1/s: the
-/// [`BOTTOM_FRICTION`], or the least friction whose boundary layer at the
-/// equator, r / β, is half a cell wide. With central differences, a
-/// boundary layer narrower than that oscillates (a cell Péclet number above
-/// 2, Patankar 1980).
+/// The friction of the gyres on a grid of face size `m`, in 1/s. On the
+/// grid of the core, it is the [`BOTTOM_FRICTION`], or the least friction
+/// whose boundary layer at the equator, r / β, is half a cell wide. With
+/// central differences, a boundary layer narrower than that oscillates (a
+/// cell Péclet number above 2, Patankar 1980). The coarse grid of the
+/// preview resolves no such layer, so its layer is two of its cells wide.
 fn friction(setup: &Setup, m: usize) -> f64 {
     let dx = setup.radius_m * PI / 2.0 / m as f64;
     let beta = 2.0 * setup.omega.abs() / setup.radius_m;
+    if m < CORE_FACE {
+        return beta * dx * PREVIEW_BOUNDARY_CELLS;
+    }
     BOTTOM_FRICTION.max(beta * dx / 2.0)
 }
 
@@ -68,7 +75,6 @@ pub struct Gyres {
     psi: Vec<f64>,
     stress: Vec<Vector>,
     weight: Vec<f64>,
-    flow: Vec<Vector>,
     rhs: Vec<f64>,
     r: Vec<f64>,
     r0: Vec<f64>,
@@ -169,7 +175,6 @@ impl Gyres {
             psi: vec![0.0; k],
             stress: vec![[0.0; 3]; k],
             weight: vec![0.0; k],
-            flow: vec![[0.0; 3]; k],
             rhs: zeros(),
             r: zeros(),
             r0: zeros(),
@@ -288,63 +293,64 @@ impl Gyres {
         &self.grid
     }
 
-    /// The transport of the upper ocean at each cell of the model, in m²/s,
-    /// from the streamfunction. 0 on land.
-    pub fn transport(&mut self, fine: &Grid, setup: &Setup, out: &mut [Vector]) {
-        let a = setup.radius_m;
-        gradient(&self.grid, &self.psi, &mut self.flow);
-        for i in 0..self.grid.len() {
-            let c = self.grid.center(i);
-            self.flow[i] = if self.land[i] {
-                [0.0; 3]
-            } else {
-                cross(c, scale(tangent_part(self.flow[i], c), 1.0 / a))
-            };
-        }
-        if !self.owner.is_empty() {
-            // The mean of the cells of the gyres in each cell of the model.
-            let mut area = vec![0.0; fine.len()];
-            out.fill([0.0; 3]);
-            for (g, &o) in self.owner.iter().enumerate() {
-                let o = o as usize;
-                let w = self.grid.area(g);
-                out[o] = add(out[o], scale(self.flow[g], w));
-                area[o] += w;
+    /// The streamfunction at the unit vector `p`: the mean of the cells of
+    /// the gyres within two edges of the cell of `p`, with weights that fall
+    /// to 0 at the distance of one cell. The weights of the cells further
+    /// away are 0, so the value is continuous in `p`.
+    pub fn psi_at(&self, p: Vector) -> f64 {
+        let g = &self.grid;
+        let own = g.cell_of(p);
+        let mut block = [own as u32; 13];
+        let mut count = 1;
+        for e in g.edges(own) {
+            for c in std::iter::once(e.neighbor)
+                .chain(g.edges(e.neighbor as usize).iter().map(|f| f.neighbor))
+            {
+                if !block[..count].contains(&c) && count < block.len() {
+                    block[count] = c;
+                    count += 1;
+                }
             }
-            for (i, out) in out.iter_mut().enumerate() {
-                *out = if setup.land[i] || area[i] == 0.0 {
-                    [0.0; 3]
-                } else {
-                    tangent_part(scale(*out, 1.0 / area[i]), fine.center(i))
-                };
-            }
-            return;
         }
-        // A tent over the cell of the gyres and its neighbors, with a
-        // radius of one cell of the gyres.
-        let radius = PI / 2.0 / self.grid.n() as f64;
-        for (i, out) in out.iter_mut().enumerate() {
-            *out = [0.0; 3];
+        let radius = PI / 2.0 / g.n() as f64;
+        let (mut sum, mut total) = (0.0, 0.0);
+        for &c in &block[..count] {
+            let dist = dot(p, g.center(c as usize)).clamp(-1.0, 1.0).acos();
+            let w = (1.0 - dist / radius).max(0.0);
+            sum += w * self.psi[c as usize];
+            total += w;
+        }
+        if total > 0.0 {
+            sum / total
+        } else {
+            self.psi[own]
+        }
+    }
+
+    /// The transport of the upper ocean out of each cell of the model
+    /// through each of its edges, in m³/s: the streamfunction at the start
+    /// of the edge minus the one at its end. The transports of a cell sum to
+    /// 0, so the flow has no divergence however narrow its currents are.
+    /// 0 through a coast.
+    pub fn edge_transport(&self, fine: &Grid, setup: &Setup, out: &mut [[f64; 4]]) {
+        for (i, row) in out.iter_mut().enumerate() {
+            *row = [0.0; 4];
             if setup.land[i] {
                 continue;
             }
-            let d = fine.center(i);
-            let p = self.parent[i] as usize;
-            let mut sum = [0.0; 3];
-            let mut total = 0.0;
-            let cells =
-                std::iter::once(p).chain(self.grid.edges(p).iter().map(|e| e.neighbor as usize));
-            for j in cells {
-                if self.land[j] {
+            let c = fine.center(i);
+            for (k, e) in fine.edges(i).iter().enumerate() {
+                if setup.land[e.neighbor as usize] {
                     continue;
                 }
-                let dist = dot(d, self.grid.center(j)).clamp(-1.0, 1.0).acos();
-                let w = (1.0 - dist / radius).max(0.0);
-                sum = add(sum, scale(self.flow[j], w));
-                total += w;
-            }
-            if total > 0.0 {
-                *out = tangent_part(scale(sum, 1.0 / total), d);
+                let mid = crate::grid::normalize(add(c, e.mid_offset));
+                // Along the edge, with the outward normal to the right of
+                // the direction of travel seen from outside the sphere.
+                let along = crate::grid::normalize(cross(mid, e.normal));
+                let half = e.length / 2.0;
+                let start = add(scale(mid, half.cos()), scale(along, -half.sin()));
+                let end = add(scale(mid, half.cos()), scale(along, half.sin()));
+                row[k] = self.psi_at(start) - self.psi_at(end);
             }
         }
     }
@@ -467,7 +473,7 @@ impl Gyres {
         .iter()
         .map(|v| v.capacity())
         .sum::<usize>();
-        let vectors = self.stress.capacity() + self.flow.capacity();
+        let vectors = self.stress.capacity();
         let shores: usize = self.shores.iter().map(|s| s.capacity() * 8).sum::<usize>()
             + self
                 .shore_coef
@@ -547,9 +553,9 @@ pub fn bytes(n: usize) -> u64 {
     let m = face_size(n);
     let k = (crate::grid::FACES * m * m) as u64;
     let cells = (crate::grid::FACES * n * n) as u64;
-    // The grid, the land, the node, the operator, the vectors, and the f64
+    // The grid, the land, the node, the operator, the stress, and the f64
     // buffers.
-    let per = Grid::bytes_per_cell() + 1 + 4 + 32 + 2 * 24 + 12 * 8;
+    let per = Grid::bytes_per_cell() + 1 + 4 + 32 + 24 + 12 * 8;
     // The parent of each cell of the model, or the owner of each cell of
     // the gyres.
     let map = if m <= n { cells } else { k };

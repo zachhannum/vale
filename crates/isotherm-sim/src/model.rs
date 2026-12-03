@@ -250,7 +250,7 @@ impl Params {
             ch4_ref_ppm: 0.722,
             pressure_exponent: 2.0,
             d0: 0.88e6,
-            ocean_diffusivity: 3.6e4,
+            ocean_diffusivity: 2.6e3,
             eddy_exponent: 2.6,
             reference_gradient: 6.3e-6,
             current_heat: 1.0,

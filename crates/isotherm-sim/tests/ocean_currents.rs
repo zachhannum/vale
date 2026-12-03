@@ -263,3 +263,34 @@ fn manual_warm_gyres() {
     }
     eprintln!("mean speed {:.3} m/s", sum / area);
 }
+
+#[test]
+fn the_transport_of_the_gyres_through_the_edges_has_no_divergence() {
+    let (grid, setup, circulation) = channel(0.1);
+    let transport = circulation.transport();
+    let largest = transport
+        .iter()
+        .flatten()
+        .fold(0.0f64, |m, x| m.max(x.abs()));
+    assert!(largest > 1e5, "{largest}");
+    for i in 0..grid.len() {
+        if setup.land[i] {
+            continue;
+        }
+        // Each cell keeps its water, and the two cells of an edge agree.
+        let sum: f64 = transport[i].iter().sum();
+        let coast = grid
+            .edges(i)
+            .iter()
+            .any(|e| setup.land[e.neighbor as usize]);
+        if !coast {
+            assert!(sum.abs() < 1e-6 * largest, "cell {i}: {sum}");
+        }
+        for (k, e) in grid.edges(i).iter().enumerate() {
+            let back = transport[e.neighbor as usize][e.back as usize];
+            if !setup.land[e.neighbor as usize] {
+                assert!((transport[i][k] + back).abs() < 1e-6 * largest);
+            }
+        }
+    }
+}
