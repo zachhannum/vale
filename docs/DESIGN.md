@@ -388,7 +388,7 @@ The flatten mode moves the ground toward the value under the start of the stroke
 
 A pen sets the flow from pressure. A mouse uses a fixed flow. The brush size follows the zoom unless you lock it.
 
-Some modes do most of their work after the pen goes up, for example the line of a Hotspot track stroke and its erosion. If that work takes more than half a second, a card at the bottom of the canvas shows its state with a spinner: Drawing, Eroding, or Finishing. While the line goes to the GPU, the card also shows a progress bar. The card takes no touch. While the card shows, a new pen stroke does nothing, so strokes do not wait in a queue. A held stroke shows its own card instead.
+Some modes do most of their work after the pen goes up, for example the line of a Hotspot track stroke and its erosion. If that work takes more than half a second, a card at the bottom of the canvas shows its state with a spinner: Drawing, Eroding, or Finishing. While the line goes to the GPU, the card also shows a progress bar. With glass cards, while the line goes to the GPU and the view holds still, the globe draws four times per second, and the frames between show a copy of the canvas. The GPU then has more time for the line. A touch or a move of the view draws the globe in each frame. The card takes no touch. While the card shows, a new pen stroke does nothing, so strokes do not wait in a queue. A held stroke shows its own card instead.
 
 One stroke is one undo step. The step holds only the tiles that the stroke changed. With a project file, the step is in the undo log of the file. With no project file, the steps are in memory, and they use 256 MB at most. If a new step goes over that limit, the oldest steps go.
 

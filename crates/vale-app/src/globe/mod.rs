@@ -168,6 +168,45 @@ pub enum Finish {
     Finishing,
 }
 
+/// The default of `Globe::line_draw_step`.
+const LINE_DRAW_STEP: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// What the canvas draws in a frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CanvasFrame {
+    /// The globe draws.
+    Draw,
+    /// The globe draws, and `Globe::kept` gets a copy of the canvas.
+    Keep,
+    /// The changes go to the GPU, and the copy in `Globe::kept` shows.
+    Kept,
+}
+
+/// The canvas frame at `now` after the copy at `kept_at`, and the time of
+/// the copy after it. `quiet`: the line of an ended stroke goes to the GPU
+/// and the view holds still. The globe draws once in `step`. `ready`: the
+/// copy is stored.
+fn next_canvas_frame(
+    kept_at: Option<(Instant, Rect, f32)>,
+    now: Instant,
+    quiet: bool,
+    step: std::time::Duration,
+    (rect, ppp): (Rect, f32),
+    ready: bool,
+) -> (CanvasFrame, Option<(Instant, Rect, f32)>) {
+    if !quiet {
+        return (CanvasFrame::Draw, None);
+    }
+    let fresh = kept_at.is_none_or(|(at, kept_rect, kept_ppp)| {
+        now.duration_since(at) >= step || kept_rect != rect || kept_ppp != ppp || !ready
+    });
+    if fresh {
+        (CanvasFrame::Keep, Some((now, rect, ppp)))
+    } else {
+        (CanvasFrame::Kept, kept_at)
+    }
+}
+
 /// The plans of a line that go to the GPU in one frame hold at most this
 /// number of texels of ground, after the first plan. A large ridge at a
 /// large face size has many plans, and each plan holds megabytes.
@@ -1434,6 +1473,12 @@ pub struct Globe {
     /// The changed texels that wait for the full heightmap on the GPU.
     pub uploads: Uploads,
     link: Link,
+    /// The copy of the canvas that shows while the globe draws less often.
+    pub kept: backdrop::Kept,
+    /// The time of the last copy in `kept`, with its canvas and its pixels
+    /// per point.
+    kept_at: Option<(Instant, Rect, f32)>,
+    last_canvas_frame: CanvasFrame,
     events: mpsc::Receiver<Event>,
     /// Pen input that waits for the stroke before it.
     inputs: VecDeque<Input>,
@@ -1443,6 +1488,10 @@ pub struct Globe {
     /// The work of a stroke after the pen goes up shows after this time, so
     /// a short wait for the texels shows nothing.
     pub finish_show: std::time::Duration,
+    /// While the line of an ended stroke goes to the GPU and the view holds
+    /// still, the globe draws once in this time. The frames between show a
+    /// copy of the canvas, so the GPU has more time for the line.
+    pub line_draw_step: std::time::Duration,
     stroke: Option<Active>,
     backlog: Backlog,
     strokes: u64,
@@ -1594,10 +1643,14 @@ impl Globe {
             zoom_report: None,
             uploads: Uploads::default(),
             link,
+            kept: Default::default(),
+            kept_at: None,
+            last_canvas_frame: CanvasFrame::Draw,
             events,
             inputs: VecDeque::new(),
             refused: false,
             finish_show: FINISH_SHOW,
+            line_draw_step: LINE_DRAW_STEP,
             stroke: None,
             backlog: Backlog::default(),
             strokes: 0,
@@ -4510,6 +4563,34 @@ impl Globe {
         }
     }
 
+    /// True while the line of an ended stroke goes to the GPU: a ridge, a
+    /// trench, a hotspot track, or a range.
+    pub fn line_finishing(&self) -> bool {
+        let active = self.stroke.as_ref().filter(|a| a.ended);
+        active
+            .and_then(|a| a.ridge.as_ref())
+            .is_some_and(|r| !r.all_sent())
+    }
+
+    /// What the canvas `rect` draws in the frame at `now`. While the line of
+    /// an ended stroke goes to the GPU and the view is `still`, the globe
+    /// draws once in each `line_draw_step`, and the frames between show
+    /// the copy in `kept`.
+    pub fn canvas_frame(&mut self, now: Instant, still: bool, rect: Rect, ppp: f32) -> CanvasFrame {
+        let quiet = still && self.line_finishing();
+        let (step, ready) = (self.line_draw_step, self.kept.ready());
+        let canvas = (rect, ppp);
+        let frame;
+        (frame, self.kept_at) = next_canvas_frame(self.kept_at, now, quiet, step, canvas, ready);
+        self.last_canvas_frame = frame;
+        frame
+    }
+
+    /// What the canvas drew in the last frame.
+    pub fn last_canvas_frame(&self) -> CanvasFrame {
+        self.last_canvas_frame
+    }
+
     /// True if a stroke is held, its texels follow the settings, and no
     /// work of it waits on the CPU. Its last work can still be on the GPU.
     pub fn held_idle(&self) -> bool {
@@ -6267,6 +6348,46 @@ mod tests {
 
     use super::*;
     use math::lonlat_to_dir;
+
+    #[test]
+    fn the_canvas_draws_less_often_while_a_line_finishes() {
+        use super::{CanvasFrame, LINE_DRAW_STEP, next_canvas_frame};
+        let canvas = (Rect::from_min_size(Pos2::ZERO, Vec2::splat(500.0)), 2.0);
+        let start = Instant::now();
+        let step = LINE_DRAW_STEP / 10;
+        let mut kept = None;
+        let mut frames = Vec::new();
+        for i in 0..30 {
+            let now = start + step * i;
+            let frame;
+            (frame, kept) = next_canvas_frame(kept, now, true, LINE_DRAW_STEP, canvas, true);
+            frames.push(frame);
+        }
+        let draws = frames.iter().filter(|f| **f == CanvasFrame::Keep).count();
+        assert_eq!(draws, 3, "{frames:?}");
+        assert!(!frames.contains(&CanvasFrame::Draw));
+        // The work ends, or the view moves: each frame draws.
+        let later = start + step * 31;
+        assert_eq!(
+            next_canvas_frame(kept, later, false, LINE_DRAW_STEP, canvas, true).0,
+            CanvasFrame::Draw
+        );
+        // A copy that is not stored, or a new size of the canvas, draws.
+        assert_eq!(
+            next_canvas_frame(kept, later, true, LINE_DRAW_STEP, canvas, false).0,
+            CanvasFrame::Keep
+        );
+        let wide = (canvas.0.expand(10.0), canvas.1);
+        assert_eq!(
+            next_canvas_frame(kept, later, true, LINE_DRAW_STEP, wide, true).0,
+            CanvasFrame::Keep
+        );
+        let sharp = (canvas.0, 3.0);
+        assert_eq!(
+            next_canvas_frame(kept, later, true, LINE_DRAW_STEP, sharp, true).0,
+            CanvasFrame::Keep
+        );
+    }
 
     #[test]
     fn the_teeth_of_a_trench_are_on_the_side_of_the_overriding_plate() {

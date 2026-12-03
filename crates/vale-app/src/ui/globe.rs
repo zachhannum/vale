@@ -16,6 +16,7 @@ use crate::globe::Canvas;
 use crate::globe::brush::{FIXED_FLOW, Sample, pen_flow, slerp};
 use crate::globe::combine::PolygonMode;
 use crate::globe::flat::FlatView;
+use crate::globe::gpu::Job as GpuJob;
 use crate::globe::math::V3;
 use crate::globe::math::{angle, dir_to_lonlat, lonlat_to_dir};
 use crate::globe::nav::{Nav, Painting, TAP_SECONDS, TAP_SLOP, Tap, on_canvas};
@@ -29,7 +30,7 @@ use crate::globe::sweep;
 use crate::globe::symbol::{GlobeScatter, SymbolMesh, append_missing, view_places};
 use crate::globe::vector;
 use crate::globe::view::GlobeView;
-use crate::globe::{FingerPress, Finish, Globe, Paint, RasterMask, WorldView};
+use crate::globe::{CanvasFrame, FingerPress, Finish, Globe, Paint, RasterMask, WorldView};
 use crate::lod;
 use crate::mask::MaskedFeature;
 use crate::measure::{DENSIFY_DEG, MOUSE, Measure, TapPress};
@@ -2400,7 +2401,25 @@ pub(super) fn paint_canvas(
         ui.ctx().request_repaint();
     }
     let format = globe.format;
-    match globe.paint(canvas) {
+    // While the line of an ended stroke goes to the GPU, most frames only
+    // send the changes and show the last copy of the canvas.
+    let still = !globe.nav.active() && ui.ctx().input(|i| i.events.is_empty());
+    let frame = globe.canvas_frame(Instant::now(), still, rect, pixels_per_point);
+    tracing::info!(?frame, "canvas.frame");
+    let mut paints = globe.paint(canvas);
+    let send = paints.as_mut().and_then(|paints| {
+        let at = paints
+            .iter()
+            .position(|p| matches!(p, Paint::Callback(_)))?;
+        (frame == CanvasFrame::Kept).then(|| paints.swap_remove(at))
+    });
+    if let Some(Paint::Callback(mut send)) = send {
+        send.job = GpuJob::Send;
+        painter.add(egui_wgpu::Callback::new_paint_callback(rect, send));
+        painter.add(globe.kept.shape(rect));
+        paints = Some(Vec::new());
+    }
+    match paints {
         Some(paints) => {
             for paint in paints {
                 match paint {
@@ -2464,6 +2483,9 @@ pub(super) fn paint_canvas(
                 egui::Color32::GRAY,
             );
         }
+    }
+    if frame == CanvasFrame::Keep {
+        painter.extend(globe.kept.marker(rect));
     }
     // A basin takes its size from its outline, and the pen draws the center
     // line of an ocean ridge or a trench, so they have no brush circle.

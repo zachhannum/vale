@@ -23941,6 +23941,131 @@ fn the_work_of_a_hotspot_stroke_after_pen_up_shows_on_the_canvas() {
     assert!(h.state().globe.can_undo());
 }
 
+/// Runs the ridge test in the layout of the iPad, with glass cards or with
+/// plain cards. Renders each frame. Returns the canvas frames after pen up,
+/// the images of the first frame that keeps a copy and of the frame after
+/// it, and the texels of the heightmap.
+fn ridge_test_pad(glass: bool) -> RidgeRun {
+    use vale_app::globe::CanvasFrame;
+    let mut state = state();
+    state.globe.set_face_size(vale_app::globe::WINDOW_FACE_SIZE);
+    state.add_height();
+    state.globe.glass = glass;
+    // The frames of the test are slow, so the globe draws only in the first
+    // frame of the line.
+    state.globe.line_draw_step = std::time::Duration::from_secs(3600);
+    let setup = egui_kittest::wgpu::default_wgpu_setup();
+    let mut h = headless::ui_harness(state, (1194.0, 834.0), 1.0, setup);
+    h.set_render_every_step(false);
+    h.state_mut().globe.set_rivers_sync(false);
+    for _ in 0..3 {
+        h.step();
+        h.render().unwrap();
+    }
+    h.state_mut().select_height();
+    let globe = &mut h.state_mut().globe;
+    globe.start_stroke_test(vale_app::globe::stroke_test::Kind::Ridge);
+    let mut run = RidgeRun::default();
+    for _ in 0..4000 {
+        h.step();
+        let image = h.render().unwrap();
+        let globe = &h.state().globe;
+        let frame = globe.last_canvas_frame();
+        run.frames.push(frame);
+        match (frame, &mut run.pair) {
+            (CanvasFrame::Keep, None | Some((_, None))) if glass => {
+                run.pair = Some((image, None));
+                // A new draw of the next frame shows the turn of the view.
+                let globe = &mut h.state_mut().globe;
+                let zoom = globe.view.zoom;
+                globe.view = GlobeView::centered(60.0, 10.0);
+                globe.view.zoom = zoom;
+            }
+            (CanvasFrame::Kept, Some((_, kept @ None))) => *kept = Some(image),
+            _ => {}
+        }
+        let globe = &h.state().globe;
+        if !globe.busy() {
+            break;
+        }
+    }
+    assert!(!h.state().globe.busy(), "the ridge test did not end");
+    let map = &h.state().globe.map;
+    run.texels = (map.allocated())
+        .map(|i| (i, map.tile(i).unwrap().to_vec()))
+        .collect();
+    run
+}
+
+#[derive(Default)]
+struct RidgeRun {
+    frames: Vec<vale_app::globe::CanvasFrame>,
+    pair: Option<(image::RgbaImage, Option<image::RgbaImage>)>,
+    texels: Vec<(usize, Vec<u16>)>,
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_globe_draws_less_often_while_a_ridge_finishes() {
+    use vale_app::globe::CanvasFrame;
+    let _gpu = one_gpu_test();
+    let kept = ridge_test_pad(true);
+    let count = |run: &RidgeRun, kind| run.frames.iter().filter(|f| **f == kind).count();
+    let (keep, shown) = (
+        count(&kept, CanvasFrame::Keep),
+        count(&kept, CanvasFrame::Kept),
+    );
+    assert!(keep <= 2 && shown > 2, "{:?}", kept.frames);
+    // The frames after the line draw at the normal rate.
+    assert_eq!(kept.frames.last(), Some(&CanvasFrame::Draw));
+    // A frame that shows the copy shows the globe of the frame that kept
+    // it, and not the turn of the view after it. The cards and the line of
+    // the ridge above the globe can change.
+    let (first, Some(next)) = kept.pair.as_ref().expect("a frame keeps a copy") else {
+        panic!("no frame shows the copy");
+    };
+    let globe = |image: &image::RgbaImage| {
+        let part = image::imageops::crop_imm(image, 300, 480, 600, 260);
+        part.to_image().into_raw()
+    };
+    assert!(globe(first) == globe(next));
+    // Plain cards have no copy, so each frame draws. The heights are the
+    // same.
+    let drawn = ridge_test_pad(false);
+    assert_eq!(count(&drawn, CanvasFrame::Kept), 0);
+    assert!(kept.texels == drawn.texels);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_globe_draws_each_frame_while_the_view_moves() {
+    use vale_app::globe::CanvasFrame;
+    let _gpu = one_gpu_test();
+    let mut h = hotspot_pad_at((1194.0, 834.0), vale_app::globe::WINDOW_FACE_SIZE, 1.0);
+    hotspot_pen_line(&mut h);
+    let mut moved = 0;
+    for i in 0..4000 {
+        // A touch in each second frame.
+        let touch = i % 2 == 1;
+        if touch {
+            h.event(egui::Event::PointerMoved(pos2(
+                500.0,
+                400.0 + i as f32 % 7.0,
+            )));
+        }
+        h.step();
+        let globe = &h.state().globe;
+        if !globe.line_finishing() {
+            break;
+        }
+        if touch {
+            assert_eq!(globe.last_canvas_frame(), CanvasFrame::Draw);
+            moved += 1;
+        }
+    }
+    assert!(moved > 0);
+}
+
 #[test]
 #[ignore = "gpu"]
 fn pen_strokes_while_a_stroke_finishes_do_not_wait() {
