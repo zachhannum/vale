@@ -170,16 +170,14 @@ pub enum Finish {
 
 /// The plans of a line that go to the GPU in one frame hold at most this
 /// number of texels of ground, after the first plan. A large ridge at a
-/// large face size has many plans, and each plan holds megabytes. A texel of
-/// an ocean ridge takes about 0.35 µs on an iPad, so the parts of one frame
-/// take at most about 17 ms.
-const LINE_TEXELS_PER_FRAME: usize = 1 << 15;
+/// large face size has many plans, and each plan holds megabytes.
+const LINE_TEXELS_PER_FRAME: usize = 1 << 19;
 
 /// An ocean ridge plan or a trench plan goes to the GPU in the parts of
 /// `LinePlan::pieces`, with at most this number of texels in each. Thus the
 /// GPU work of one frame is small, and the frames of the UI do not wait for
 /// a large plan.
-const RIDGE_PIECE_TEXELS: usize = 1 << 14;
+const RIDGE_PIECE_TEXELS: usize = 1 << 19;
 
 /// A stroke that starts closer to the line of a held ocean ridge than this
 /// many radii of the ridge draws a fracture zone of it.
