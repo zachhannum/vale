@@ -3444,6 +3444,8 @@ pub enum Job {
     /// Draws the passes into a target of their own, and puts it on the
     /// screen.
     Group(Box<Group>),
+    /// Sends the changes in the queue and draws nothing.
+    Send,
 }
 
 /// One callback of a frame of the globe. egui calls it inside its own
@@ -3861,6 +3863,9 @@ impl egui_wgpu::CallbackTrait for GlobeCallback {
             return Vec::new();
         }
         run_ops(device, queue, res, frame);
+        if matches!(self.job, Job::Send) {
+            return Vec::new();
+        }
         if let Some(mesh) = &frame.flat {
             res.ensure_mesh(device, mesh);
         }
@@ -3893,6 +3898,7 @@ impl egui_wgpu::CallbackTrait for GlobeCallback {
             Job::Group(group) => {
                 let _ = res.render_group(device, queue, egui_encoder, size, group);
             }
+            Job::Send => {}
         }
         Vec::new()
     }
@@ -3914,7 +3920,7 @@ impl egui_wgpu::CallbackTrait for GlobeCallback {
             Job::Group(group) if group.capture.is_none() => {
                 res.composite(render_pass, group.target, info.screen_size_px)
             }
-            Job::Group(_) => {}
+            Job::Group(_) | Job::Send => {}
         }
     }
 }
