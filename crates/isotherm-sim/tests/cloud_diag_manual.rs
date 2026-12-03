@@ -470,6 +470,7 @@ fn manual_warm_radiation() {
         .expect("a warm state");
     let world = isotherm_import::earth().unwrap();
     let mut model = Model::restore_with_core(&world, state, Some(16)).unwrap();
+    apply_env(&mut model);
     let months: usize = std::env::var("DIAG_MONTHS")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -692,6 +693,7 @@ fn manual_warm_cloud_kinds() {
         .expect("a warm state");
     let world = isotherm_import::earth().unwrap();
     let mut model = Model::restore_with_core(&world, state, Some(16)).unwrap();
+    apply_env(&mut model);
     let months: usize = std::env::var("DIAG_MONTHS")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -790,7 +792,7 @@ fn optics_column(model: &Model, i: usize) -> [f64; 10] {
         if cloud[k] <= 0.0 || h <= 0.0 {
             continue;
         }
-        let cwp = radiation::CLOUD_WATER_0 * (-zm / h).exp() * dz;
+        let cwp = phys.cloud_water * (-zm / h).exp() * dz;
         let fi = radiation::ice_share(t[k]);
         let sigma = 0.5 * (ph[k] + ph[k + 1]) / ps;
         let tau_l = 3.0 * cwp / (2.0 * 1.0e6 * 10.0e-6);
@@ -863,6 +865,7 @@ fn manual_warm_cloud_optics() {
         .expect("a warm state");
     let world = isotherm_import::earth().unwrap();
     let mut model = Model::restore_with_core(&world, state, Some(16)).unwrap();
+    apply_env(&mut model);
     let months: usize = std::env::var("DIAG_MONTHS")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -913,4 +916,196 @@ fn manual_warm_cloud_optics() {
         g[6] / g[9],
         g[7] / g[9]
     );
+}
+
+/// The profile of the clouds by level of the settled Earth at grid 128 from
+/// the warm state `DIAG_WARM`, at the end of each of `DIAG_MONTHS` months
+/// (12), in three regions: the tropics (|φ| < 20°), the middle latitudes
+/// (30° to 60°), and the poles (> 60°). Per level: the pressure, the
+/// temperature, the relative humidity, the layer cloud, the share of columns
+/// with a layer cloud over 0.5 and with `RH` ≥ 0.98, the cloud of the level,
+/// and the LW and SW cloud effects that the cloud of the level adds to the
+/// rest of the column.
+#[test]
+#[ignore = "manual: warm state at 128"]
+fn manual_warm_cloud_levels() {
+    let path = std::env::var("DIAG_WARM")
+        .unwrap_or_else(|_| "/tmp/764runs/warm-base/earth-128.run".to_owned());
+    let state = isotherm_store::load_warm_state(std::path::Path::new(&path))
+        .unwrap()
+        .expect("a warm state");
+    let world = isotherm_import::earth().unwrap();
+    let mut model = Model::restore_with_core(&world, state, Some(16)).unwrap();
+    apply_env(&mut model);
+    let months: usize = std::env::var("DIAG_MONTHS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(12);
+    let l = LEVELS;
+    const NV: usize = 10;
+    let mut z = vec![[[0.0_f64; NV]; 3]; l];
+    let mut area = [0.0_f64; 3];
+    for _ in 0..months {
+        for _ in 0..STEPS_PER_MONTH {
+            model.step();
+        }
+        let atm = model.atmosphere();
+        let core = atm.core_grid();
+        let cells = core.len();
+        let st = atm.state();
+        let (t0, e, c) = (cells + 2 * cells * l, 2 * cells * l, cells * l);
+        let q0 = t0 + cells * l;
+        let phys = &atm.phys;
+        let b = model.blocks();
+        for i in 0..cells {
+            let lat = core.center(i)[2].asin().to_degrees().abs();
+            let r = if lat < 20.0 {
+                0
+            } else if (30.0..60.0).contains(&lat) {
+                1
+            } else if lat > 60.0 {
+                2
+            } else {
+                continue;
+            };
+            let a = core.area(i);
+            area[r] += a;
+            let base = cells + e + 2 * c + 9 * e + 6 * c + 4 + i * (3 * l + 14);
+            let ps = st[i];
+            let ph: Vec<f64> = (0..=l).map(|k| atm.half_pressure(k, ps)).collect();
+            let pf: Vec<f64> = (0..l).map(|k| 0.5 * (ph[k] + ph[k + 1])).collect();
+            let t: Vec<f64> = (0..l).map(|k| st[t0 + k * cells + i]).collect();
+            let q: Vec<f64> = (0..l).map(|k| st[q0 + k * cells + i]).collect();
+            let cloud: Vec<f64> = st[base + 2 * l..base + 3 * l].to_vec();
+            let rain = st[base + 3 * l + 10];
+            let ct = st[base + 3 * l + 12];
+            let x = CloudIn {
+                p_full: &pf,
+                t: &t,
+                q: &q,
+                p_s: ps,
+                conv_rain: rain,
+                conv_base: st[base + 3 * l + 11] as usize,
+                conv_top: if ct >= 0.0 { Some(ct as usize) } else { None },
+                water_share: b.share[i * TILES + 1],
+            };
+            let (mut rh, mut cv, mut sr) = (vec![0.0; l], vec![0.0; l], vec![0.0; l]);
+            cloud_types(phys, &x, &mut rh, &mut cv, &mut sr);
+            let ins = [b.insolation[2 * i], b.insolation[2 * i + 1]];
+            let absorbed = |cl: &[f64]| {
+                let mut h = vec![0.0; l];
+                let o = radiation::shortwave(
+                    phys,
+                    &ph,
+                    &q,
+                    &t,
+                    cl,
+                    total_cover(cl),
+                    ins,
+                    radiation::MU0_EFFECTIVE,
+                    &mut h,
+                );
+                let mut s = o.air;
+                for bd in 0..BANDS {
+                    for tl in 0..TILES {
+                        let al = b.albedo[(i * TILES + tl) * BANDS + bd];
+                        s += b.share[i * TILES + tl] * o.down_surface[bd] * (1.0 - al)
+                            / (1.0 - al * o.reflectance[bd]);
+                    }
+                }
+                s
+            };
+            let (mut tau, mut tau_w) = (vec![0.0; l + 1], vec![0.0; l + 1]);
+            radiation::optical_depth(
+                phys,
+                model.setup().dry_tau,
+                &ph,
+                &q,
+                &t,
+                &mut tau,
+                &mut tau_w,
+            );
+            let t4: f64 = (0..TILES)
+                .map(|tl| b.share[i * TILES + tl] * b.ts[i * TILES + tl].powi(4))
+                .sum();
+            let olr = |cl: &[f64]| {
+                let (mut up, mut dn, mut w, mut h) = (
+                    vec![0.0; l + 1],
+                    vec![0.0; l + 1],
+                    vec![0.0; radiation::lw_work_len(l)],
+                    vec![0.0; l],
+                );
+                radiation::longwave(
+                    phys, &ph, &tau, &tau_w, cl, &q, &t, t4, &mut up, &mut dn, &mut w, &mut h,
+                )
+                .olr
+            };
+            let (olr_all, asr_all) = (olr(&cloud), absorbed(&cloud));
+            for k in 0..l {
+                let relh = q[k] / isotherm_sim::model::saturation(t[k], pf[k]).0;
+                let mut without = cloud.clone();
+                without[k] = 0.0;
+                let (lw, sw) = if cloud[k] > 0.0 {
+                    (olr(&without) - olr_all, asr_all - absorbed(&without))
+                } else {
+                    (0.0, 0.0)
+                };
+                let v = [
+                    pf[k] / 100.0,
+                    t[k],
+                    relh,
+                    rh[k],
+                    (rh[k] > 0.5) as u8 as f64,
+                    (relh >= 0.98) as u8 as f64,
+                    cloud[k],
+                    lw,
+                    sw,
+                    cv[k],
+                ];
+                for (s, v) in z[k][r].iter_mut().zip(v) {
+                    *s += a * v;
+                }
+            }
+        }
+    }
+    for (r, name) in ["tropics", "middle latitudes", "poles"].iter().enumerate() {
+        println!(
+            "{name}: level p T RH layer f(layer>0.5) f(RH>=0.98) cloud conv | LW SW added by the level"
+        );
+        let mut sum = [0.0; 2];
+        for (k, zk) in z.iter().enumerate() {
+            let v: Vec<f64> = zk[r].iter().map(|s| s / area[r]).collect();
+            sum[0] += v[7];
+            sum[1] += v[8];
+            println!(
+                "{k:2} {:6.0} {:5.1} {:.2} {:.3} {:.3} {:.3} {:.3} {:.3} | {:5.1} {:6.1}",
+                v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[9], v[7], v[8]
+            );
+        }
+        println!("sum of the levels: LW {:.1} SW {:.1}", sum[0], sum[1]);
+    }
+}
+
+/// Sets the constants of the clouds of `model` from the variables
+/// `DIAG_RE` (liquid radius), `DIAG_CHI` (inhomogeneity), `DIAG_RHC`
+/// (critical humidity), and `DIAG_SBM` (humidity of the convection), so
+/// that a test can try a change offline.
+fn apply_env(model: &mut Model) {
+    let env = |k: &str| std::env::var(k).ok().and_then(|s| s.parse::<f64>().ok());
+    let p = &mut model.atmosphere_mut().phys;
+    if let Some(v) = env("DIAG_RE") {
+        p.cloud_radius = v;
+    }
+    if let Some(v) = env("DIAG_CHI") {
+        p.cloud_inhomogeneity = v;
+    }
+    if let Some(v) = env("DIAG_RHC") {
+        p.rh_crit = v;
+    }
+    if let Some(v) = env("DIAG_W0") {
+        p.cloud_water = v;
+    }
+    if let Some(v) = env("DIAG_SBM") {
+        p.rh_sbm = v;
+    }
 }
