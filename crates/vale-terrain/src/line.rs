@@ -36,6 +36,31 @@ const PIECE_BLOCK: (usize, usize) = (32, 128);
 /// rounding of the shader.
 const PIECE_MARGIN: f64 = 1.02;
 
+/// The number of steps of the second value of a line point above 0. The
+/// value goes to the shader with 10 bits, and the CPU uses the same steps.
+const AUX_STEPS: f64 = 1023.0;
+
+/// The nearest step of a second value from 0 to 1.
+pub(crate) fn quantize_aux(aux: f64) -> f64 {
+    (aux.clamp(0.0, 1.0) * AUX_STEPS).round() / AUX_STEPS
+}
+
+/// Two second values in one 32-bit number: the steps of `a0` times 1024
+/// plus the steps of `a1`. The number is a whole number below 2^20, so a
+/// 32-bit float holds it exactly. `aux_ends` in `stamp.wgsl` reads it.
+pub(crate) fn pack_aux(a0: f64, a1: f64) -> f32 {
+    let step = |a: f64| (a.clamp(0.0, 1.0) * AUX_STEPS).round();
+    (step(a0) * 1024.0 + step(a1)) as f32
+}
+
+/// The two second values of `pack_aux`.
+#[cfg(test)]
+pub(crate) fn unpack_aux(packed: f32) -> (f64, f64) {
+    let packed = f64::from(packed);
+    let high = (packed / 1024.0).floor();
+    (high / AUX_STEPS, (packed - high * 1024.0) / AUX_STEPS)
+}
+
 /// The cosine of the sharpest turn that has a miter. At a sharper turn, each
 /// of the two segments ends with a round cap.
 const SHARP_TURN: f64 = -0.5;
@@ -59,6 +84,9 @@ pub struct LineSegment {
     /// The flow at the start and at the end of the piece.
     pub q0: f64,
     pub q1: f64,
+    /// The second value at the start and at the end of the piece.
+    pub a0: f64,
+    pub a1: f64,
     /// The piece has a round cap at its start.
     pub first: bool,
     /// The piece has a round cap at its end.
@@ -68,7 +96,8 @@ pub struct LineSegment {
 impl LineSegment {
     /// The segment as 4 vectors of 4 numbers: `n` and the rest of `u0`,
     /// `m0` and `len`, `m1` and `q0`, then `q1`, the caps, the cell of `u0`,
-    /// and a zero. The caps are 1 for `first` plus 2 for `last`.
+    /// and `a0` and `a1` in one number by `pack_aux`. The caps are 1 for
+    /// `first` plus 2 for `last`.
     ///
     /// A 32-bit number cannot hold a long distance along the line to a part
     /// of a texel step. Thus `u0` goes as the nearest multiple of `cell`,
@@ -79,11 +108,13 @@ impl LineSegment {
         let whole = (self.u0 / cell + 0.5).floor();
         let rest = self.u0 - whole * cell;
         let [n, m0, m1] = [self.n, self.m0, self.m1];
-        [
+        let mut numbers = [
             n[0], n[1], n[2], rest, m0[0], m0[1], m0[2], self.len, m1[0], m1[1], m1[2], self.q0,
             self.q1, caps, whole, 0.0,
         ]
-        .map(|v| v as f32)
+        .map(|v| v as f32);
+        numbers[15] = pack_aux(self.a0, self.a1);
+        numbers
     }
 
     /// The two ends of the piece.
@@ -120,6 +151,8 @@ pub(crate) struct LinePoint {
     pub past: f64,
     /// The flow, from 0 to 1.
     pub flow: f64,
+    /// The second value of the line, from 0 to 1.
+    pub aux: f64,
     /// The distance along the line to its nearer end, in radians.
     pub end: f64,
     /// The normal of the great circle of the nearest piece of the line.
@@ -141,6 +174,8 @@ pub(crate) enum LinePlace {
 struct Vertex {
     dir: V3,
     flow: f64,
+    /// The second value, as `quantize_aux` gives it.
+    aux: f64,
     /// The distance along the line, in radians.
     u: f64,
 }
@@ -194,9 +229,16 @@ impl StrokeLine {
         }
     }
 
-    /// Adds a point with a flow from 0 to 1. A point closer to the last
-    /// point than a quarter of a texel step is not added.
+    /// Adds a point with a flow from 0 to 1 and a second value of 1. A
+    /// point closer to the last point than a quarter of a texel step is not
+    /// added.
     pub fn push(&mut self, dir: V3, flow: f64) {
+        self.push_aux(dir, flow, 1.0);
+    }
+
+    /// `push` with a second value from 0 to 1. A line brush uses it for a
+    /// setting that changes along the line.
+    pub fn push_aux(&mut self, dir: V3, flow: f64, aux: f64) {
         let dir = normalize(dir);
         let u = match self.points.last() {
             Some(last) => {
@@ -209,7 +251,8 @@ impl StrokeLine {
             None => 0.0,
         };
         let flow = flow.clamp(0.0, 1.0);
-        self.points.push(Vertex { dir, flow, u });
+        let aux = quantize_aux(aux);
+        self.points.push(Vertex { dir, flow, aux, u });
     }
 
     /// The number of points.
@@ -278,6 +321,8 @@ impl StrokeLine {
             m1,
             q0: a.flow,
             q1: b.flow,
+            a0: a.aux,
+            a1: b.aux,
             first,
             last,
         }
@@ -680,6 +725,7 @@ impl LinePlan {
                     across,
                     past: (distance * distance - across * across).max(0.0).sqrt(),
                     flow: s.q0 + (s.q1 - s.q0) * along,
+                    aux: s.a0 + (s.a1 - s.a0) * along,
                     n: s.n,
                 });
             }
@@ -734,4 +780,28 @@ pub(crate) fn bump(q: f64) -> f64 {
 pub(crate) fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_second_values_go_to_the_shader_and_back() {
+        for (a0, a1) in [(0.0, 1.0), (1.0, 0.0), (0.25, 0.8), (0.123, 0.999)] {
+            let (b0, b1) = unpack_aux(pack_aux(a0, a1));
+            assert_eq!((b0, b1), (quantize_aux(a0), quantize_aux(a1)));
+            assert!((b0 - a0).abs() <= 0.5 / AUX_STEPS && (b1 - a1).abs() <= 0.5 / AUX_STEPS);
+        }
+        assert_eq!(unpack_aux(pack_aux(1.0, 1.0)), (1.0, 1.0));
+        assert_eq!(quantize_aux(1.0), 1.0);
+        // The values of a line point are the ones that the shader reads.
+        let mut line = StrokeLine::new(0.01, 256);
+        line.push_aux([1.0, 0.0, 0.0], 1.0, 0.3);
+        line.push([0.0, 1.0, 0.0], 1.0);
+        let segment = line.segment(0);
+        let (a0, a1) = unpack_aux(segment.to_f32(1.0)[15]);
+        assert_eq!((segment.a0, segment.a1), (a0, a1));
+        assert_eq!(a1, 1.0);
+    }
 }

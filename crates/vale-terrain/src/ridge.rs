@@ -2878,6 +2878,7 @@ mod tests {
             across,
             past: 0.0,
             flow: 1.0,
+            aux: 1.0,
             end: f64::MAX,
         }
     }
@@ -4144,8 +4145,10 @@ mod tests {
         let numbers = second.to_f32(0.1);
         assert!((numbers[2] - 1.0).abs() < 1e-6 && (numbers[3] - (len - 0.1)).abs() < 1e-6);
         assert!((numbers[7] - len).abs() < 1e-6);
-        assert_eq!(numbers[11..], [0.5, 0.5, 2.0, 1.0, 0.0]);
-        assert_eq!(first.to_f32(0.1)[13..], [1.0, 0.0, 0.0]);
+        // The last number holds the second values, 1 at each end.
+        let aux = 1023.0 * 1024.0 + 1023.0;
+        assert_eq!(numbers[11..], [0.5, 0.5, 2.0, 1.0, aux]);
+        assert_eq!(first.to_f32(0.1)[13..], [1.0, 0.0, aux]);
         // The plane at the shared point is the same for the two segments.
         assert!(length(add(first.m1, scale(second.m0, -1.0))) < 1e-12);
     }

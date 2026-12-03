@@ -554,6 +554,7 @@ mod tests {
             across: -s,
             past: 0.0,
             flow: 1.0,
+            aux: 1.0,
             end: 1.0,
         }
     }
