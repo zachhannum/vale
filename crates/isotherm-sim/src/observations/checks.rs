@@ -9,6 +9,7 @@ use super::stats::{
 };
 use super::{ANTARCTICA_DEG, Check, Goal, RunMeans, stats};
 use crate::Fine;
+use crate::grid::Grid;
 
 /// The width of a band of latitude of the checks of the latitude of a
 /// feature, in degrees. A grid with cells wider than this uses the width
@@ -643,7 +644,7 @@ fn temperature_cell_checks(c: &Cells) -> Vec<Check> {
             "land_cells",
             "RMS error of the yearly mean of each land cell",
             "K",
-            LOWER,
+            Goal::AtMost(3.0),
             2,
             year(),
         ),
@@ -651,7 +652,7 @@ fn temperature_cell_checks(c: &Cells) -> Vec<Check> {
             "land_cells_month",
             "RMS error of the monthly temperature of each land cell",
             "K",
-            LOWER,
+            Goal::AtMost(4.0),
             TIER2,
             monthly(&c.land),
         ),
@@ -659,7 +660,7 @@ fn temperature_cell_checks(c: &Cells) -> Vec<Check> {
             "sea_cells",
             "RMS error of the monthly temperature of each sea cell",
             "K",
-            LOWER,
+            Goal::AtMost(2.5),
             TIER2,
             monthly(&c.sea),
         ),
@@ -669,7 +670,7 @@ fn temperature_cell_checks(c: &Cells) -> Vec<Check> {
             "land_points",
             "RMS error of the yearly mean of each land point of 1°",
             "K",
-            LOWER,
+            Goal::AtMost(3.5),
             2,
             c.run
                 .year(Output::Temperature)
@@ -706,7 +707,7 @@ fn cell_checks(c: &Cells) -> Vec<Check> {
             "precip_land_cells",
             "RMS error of the monthly precipitation of each land cell",
             "mm/day",
-            LOWER,
+            Goal::AtMost(2.5),
             TIER2,
             rms_of("precipitation", land),
         ),
@@ -714,7 +715,7 @@ fn cell_checks(c: &Cells) -> Vec<Check> {
             "precip_sea_cells",
             "RMS error of the monthly precipitation of each sea cell",
             "mm/day",
-            LOWER,
+            Goal::AtMost(2.0),
             TIER2,
             rms_of("precipitation", sea),
         ),
@@ -722,7 +723,7 @@ fn cell_checks(c: &Cells) -> Vec<Check> {
             "pressure_land_cells",
             "RMS error of the monthly sea-level pressure of each land cell",
             "hPa",
-            LOWER,
+            Goal::AtMost(4.0),
             TIER2,
             rms_of("pressure", land),
         ),
@@ -730,7 +731,7 @@ fn cell_checks(c: &Cells) -> Vec<Check> {
             "pressure_sea_cells",
             "RMS error of the monthly sea-level pressure of each sea cell",
             "hPa",
-            LOWER,
+            Goal::AtMost(4.0),
             TIER2,
             rms_of("pressure", sea),
         ),
@@ -738,7 +739,7 @@ fn cell_checks(c: &Cells) -> Vec<Check> {
             "wind_land_cells",
             "RMS error of the monthly wind vector of each land cell",
             "m/s",
-            LOWER,
+            Goal::AtMost(2.0),
             TIER2,
             rms_of("wind", land),
         ),
@@ -746,7 +747,7 @@ fn cell_checks(c: &Cells) -> Vec<Check> {
             "wind_sea_cells",
             "RMS error of the monthly wind vector of each sea cell",
             "m/s",
-            LOWER,
+            Goal::AtMost(2.5),
             TIER2,
             rms_of("wind", sea),
         ),
@@ -754,7 +755,7 @@ fn cell_checks(c: &Cells) -> Vec<Check> {
             "cloud_land_cells",
             "RMS error of the monthly cloud cover of each land cell",
             "",
-            LOWER,
+            Goal::AtMost(0.15),
             TIER2,
             rms_of("cloud_cover", land),
         ),
@@ -762,7 +763,7 @@ fn cell_checks(c: &Cells) -> Vec<Check> {
             "cloud_sea_cells",
             "RMS error of the monthly cloud cover of each sea cell",
             "",
-            LOWER,
+            Goal::AtMost(0.15),
             TIER2,
             rms_of("cloud_cover", sea),
         ),
@@ -770,7 +771,7 @@ fn cell_checks(c: &Cells) -> Vec<Check> {
             "sst_cells",
             "RMS error of the monthly sea surface temperature of each cell",
             "K",
-            LOWER,
+            Goal::AtMost(2.0),
             TIER2,
             rms_of("sea_surface_temperature", sea),
         ),
@@ -778,7 +779,7 @@ fn cell_checks(c: &Cells) -> Vec<Check> {
             "dew_point_land_cells",
             "RMS error of the monthly dew point of each land cell",
             "K",
-            LOWER,
+            Goal::AtMost(5.0),
             TIER2,
             rms_of("dew_point", land),
         ),
@@ -786,7 +787,7 @@ fn cell_checks(c: &Cells) -> Vec<Check> {
             "dew_point_sea_cells",
             "RMS error of the monthly dew point of each sea cell",
             "K",
-            LOWER,
+            Goal::AtMost(4.0),
             TIER2,
             rms_of("dew_point", sea),
         ),
@@ -1076,34 +1077,108 @@ fn mean_speed(w: &[f64], u: &[f64], v: &[f64]) -> Option<f64> {
     mean(w, &speed)
 }
 
-fn current_checks(c: &Cells) -> Vec<Check> {
-    let fields = || -> Result<[Plane; 4], String> {
-        Ok([
+/// The largest grid on which the checks compare the currents. A cell of a
+/// finer grid holds few hours of drifter data, so the checks of a finer grid
+/// compare the area means over the cells of this grid.
+pub const CURRENT_FACE_SIZE: usize = 64;
+
+/// The yearly currents of the sea cells with drifter data, on the grid of
+/// the checks of the currents.
+pub(super) struct Currents {
+    /// The model east, model north, observed east, and observed north.
+    pub(super) fields: [Plane; 4],
+    /// The area of the sea cells with drifter data in each cell.
+    pub(super) weight: Vec<f64>,
+    pub(super) lat: Vec<f64>,
+    pub(super) lon: Vec<f64>,
+}
+
+impl Currents {
+    pub(super) fn new(c: &Cells) -> Result<Currents, String> {
+        let fine = [
             c.model_year(Output::CurrentEast)?,
             c.model_year(Output::CurrentNorth)?,
             c.obs_year("current_east")?,
             c.obs_year("current_north")?,
-        ])
-    };
-    let fields = fields();
-    // The sea cells with drifter data.
-    let weights = |f: &[Plane; 4], area: Option<&LatLonBox>| -> Vec<f64> {
-        (0..c.area.len())
+        ];
+        let weight: Vec<f64> = (0..c.area.len())
             .map(|i| {
-                let inside = area.is_none_or(|b| b.contains(c.lat[i], c.lon[i]));
-                if c.sea[i] && inside && f[2][i].is_finite() && f[3][i].is_finite() {
-                    c.area[i]
+                let ok = c.sea[i] && fine.iter().all(|f| f[i].is_finite());
+                if ok { c.area[i] } else { 0.0 }
+            })
+            .collect();
+        let grid = c.run.grid;
+        if grid.n() <= CURRENT_FACE_SIZE {
+            return Ok(Currents {
+                fields: fine,
+                weight,
+                lat: c.lat.clone(),
+                lon: c.lon.clone(),
+            });
+        }
+        let coarse = Grid::new(CURRENT_FACE_SIZE);
+        let mut fields = [(); 4].map(|_| vec![0.0; coarse.len()]);
+        let mut sum = vec![0.0; coarse.len()];
+        for (i, &w) in weight.iter().enumerate() {
+            if w > 0.0 {
+                let k = coarse.cell_of(grid.center(i));
+                sum[k] += w;
+                for (f, v) in fields.iter_mut().zip(&fine) {
+                    f[k] += w * v[i];
+                }
+            }
+        }
+        for (k, &s) in sum.iter().enumerate() {
+            for f in &mut fields {
+                f[k] = if s > 0.0 { f[k] / s } else { f64::NAN };
+            }
+        }
+        let (lat, lon) = (0..coarse.len())
+            .map(|k| {
+                let (a, b) = coarse.lat_lon(k);
+                (a.to_degrees(), b.to_degrees())
+            })
+            .unzip();
+        Ok(Currents {
+            fields,
+            weight: sum,
+            lat,
+            lon,
+        })
+    }
+
+    /// The weights of the cells inside `area`, or of all cells.
+    fn weights(&self, area: Option<&LatLonBox>) -> Vec<f64> {
+        (0..self.weight.len())
+            .map(|i| {
+                let inside = area.is_none_or(|b| b.contains(self.lat[i], self.lon[i]));
+                if inside { self.weight[i] } else { 0.0 }
+            })
+            .collect()
+    }
+}
+
+fn current_checks(c: &Cells) -> Vec<Check> {
+    let currents = Currents::new(c);
+    let f = || currents.as_ref().map_err(Clone::clone);
+    let cells = || -> Result<f64, String> {
+        let c = f()?;
+        let [mu, mv, ou, ov] = &c.fields;
+        let error: Vec<f64> = (0..c.weight.len())
+            .map(|i| {
+                if c.weight[i] > 0.0 {
+                    (mu[i] - ou[i]).hypot(mv[i] - ov[i])
                 } else {
                     0.0
                 }
             })
-            .collect()
+            .collect();
+        rms(&c.weight, &error).ok_or_else(no_cells)
     };
-    let f = || fields.as_ref().map_err(Clone::clone);
-    let cells = || c.pair_rms(&pair(c, "current")?, &c.sea);
     let pattern = || -> Result<f64, String> {
-        let f = f()?;
-        vector_correlation(&weights(f, None), (&f[0], &f[1]), (&f[2], &f[3])).ok_or_else(no_cells)
+        let c = f()?;
+        let [mu, mv, ou, ov] = &c.fields;
+        vector_correlation(&c.weights(None), (mu, mv), (ou, ov)).ok_or_else(no_cells)
     };
     let mut out = vec![
         Check::new(
@@ -1125,14 +1200,15 @@ fn current_checks(c: &Cells) -> Vec<Check> {
     ];
     for (key, name, current, interior) in BASINS {
         let factor = || -> Result<f64, String> {
-            let f = f()?;
-            let (wc, wi) = (weights(f, Some(&current)), weights(f, Some(&interior)));
+            let c = f()?;
+            let [mu, mv, ou, ov] = &c.fields;
+            let (wc, wi) = (c.weights(Some(&current)), c.weights(Some(&interior)));
             let ratio = |u: &Plane, v: &Plane| -> Result<f64, String> {
                 let a = mean_speed(&wc, u, v).ok_or_else(no_cells)?;
                 let b = mean_speed(&wi, u, v).ok_or_else(no_cells)?;
                 Ok(a / b)
             };
-            let r = ratio(&f[0], &f[1])? / ratio(&f[2], &f[3])?;
+            let r = ratio(mu, mv)? / ratio(ou, ov)?;
             Ok(r.max(1.0 / r))
         };
         out.push(Check::new(

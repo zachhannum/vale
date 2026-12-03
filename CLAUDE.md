@@ -86,16 +86,22 @@ This command builds the app and starts it on a connected iPad or iPhone:
 scripts/isotherm-ipad.sh
 ```
 
-A run uses the energy balance of tier 1, the winds and the ocean currents, and the water cycle and the clouds of tier 2. The app runs it on the GPU at each grid where the GPU step is faster than the CPU step, and on the CPU elsewhere. A run stops when the climate is stable. This command runs the model for 10 years on the CPU with no window, saves the run to the world file, and prints the yearly means. Add `--engine gpu` to run it on the GPU:
+A run uses the energy balance of tier 1, and the air, the water cycle, and the clouds of tier 2. The grids from 64 have a free primitive-equation core with column physics. The grid 32 has the preview, a statistical-dynamical air model. The app runs it on the GPU at each grid where the GPU step is faster than the CPU step, and on the CPU elsewhere. A run stops when the climate is stable. This command runs the model for 10 years on the CPU with no window, saves the run to the world file, and prints the yearly means. Add `--engine gpu` to run it on the GPU:
 
 ```sh
 cargo run --release -p isotherm-app -- --project world.gpkg --run-years 10
 ```
 
-This command runs the Earth preset at the grid of the CI job and prints its checks against observations and its Köppen score. `scripts/isotherm-data/` has the scripts that make the terrain of the preset and the reference values. The section "Testing a change of the model" of `docs/isotherm/DESIGN.md` gives the runs at 128 and 256 on the GPU, and the warm start:
+This command runs the Earth preset at the coarse grid of 32, with the preview air model, as the CI job does. It prints the checks against observations and the Köppen score. The grids 64, 128, and 256 run the primitive-equation core, which is too slow for CI. Their checks run locally on the GPU before a PR that changes the model. `scripts/isotherm-data/` has the scripts that make the terrain of the preset and the reference values. The section "Testing a change of the model" of `docs/isotherm/DESIGN.md` gives the local runs at 64, 128, and 256 on the GPU, and the warm start:
 
 ```sh
-cargo run --release -p isotherm-app -- --preset earth --grid 64 --run-years 30 --score-observations --score-koppen
+cargo run --release -p isotherm-app -- --preset earth --grid 32 --run-years 30 --score-observations --score-koppen
+```
+
+This command runs the checks of the core on the GPU. Run it at 64, 128, and 256 before a PR that changes the model:
+
+```sh
+DISPLAY=:99 cargo run --release -p isotherm-app -- --preset earth --grid 128 --engine gpu --run-years 30 --score-observations --score-koppen
 ```
 
 ## Rules
@@ -112,6 +118,7 @@ cargo run --release -p isotherm-app -- --preset earth --grid 64 --run-years 30 -
 - All UI is iPad first. Design each screen, panel, and dialog for the iPad layout, with the theme and the widgets of `ui/pad` and with touch-size controls. A feature is not done until its iPad UI is done. The desktop UI follows the desktop mockups in `docs/mockups` and the section "Desktop layout" of `docs/DESIGN.md`. If no mockup shows a screen, use the patterns of the nearest desktop mockup. Until the app has the desktop layout, a plain desktop version is sufficient.
 - A mockup in `docs/mockups` commits its HTML and its scripts. Do not commit the rendered screens or other pictures that a script or the app can make. The README of the mockup gives the commands that make them.
 - If a change contradicts `docs/DESIGN.md` or `docs/isotherm/DESIGN.md`, update the document in the same change.
+- The design documents describe the current choices, not fixed rules. If another method or design gives a better result, propose it with the evidence. Do not reject a change, and do not argue against the user, only because a design document says otherwise.
 - Reference files for the demo are updated with `VALE_UPDATE_REFERENCE=1`.
 
 ## Work tracking

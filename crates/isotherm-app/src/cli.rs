@@ -94,6 +94,10 @@ pub struct Args {
     /// The cells on each face of the grid of `--run-years`.
     #[arg(long, value_name = "N", default_value_t = 32, value_parser = parse_grid)]
     pub grid: usize,
+    /// The cells on each face of the core of the atmosphere in a run of
+    /// `--run-years`: 16, 32, or 64. It divides `--grid`.
+    #[arg(long, value_name = "N", value_parser = parse_core)]
+    pub core: Option<usize>,
     /// The hardware that runs the steps of `--run-years`.
     #[arg(long, value_enum, default_value_t)]
     pub engine: EngineArg,
@@ -185,6 +189,30 @@ fn parse_grid(text: &str) -> Result<usize, String> {
         ));
     }
     Ok(n)
+}
+
+fn parse_core(text: &str) -> Result<usize, String> {
+    let n: usize = text.trim().parse().map_err(|e| format!("{e}"))?;
+    if ![16, 32, 64].contains(&n) {
+        return Err(format!("the core must have 16, 32, or 64 cells, got {n}"));
+    }
+    Ok(n)
+}
+
+impl Args {
+    /// An error if `--core` does not fit `--grid` or `--engine`.
+    pub fn check_core(&self) -> Result<(), String> {
+        let Some(core) = self.core else {
+            return Ok(());
+        };
+        if !self.grid.is_multiple_of(core) {
+            return Err(format!(
+                "the core {core} does not divide the grid {}",
+                self.grid
+            ));
+        }
+        Ok(())
+    }
 }
 
 fn parse_size(text: &str) -> Result<(f32, f32), String> {
@@ -333,6 +361,31 @@ mod tests {
         for bad in ["1", "200,0", "0,x"] {
             assert!(Args::try_parse_from(["isotherm-app", "--point", bad]).is_err());
         }
+    }
+
+    #[test]
+    fn the_core_parses() {
+        assert_eq!(Args::none().core, None);
+        for ok in ["16", "32", "64"] {
+            let args =
+                Args::try_parse_from(["isotherm-app", "--grid", "64", "--core", ok]).unwrap();
+            assert_eq!(args.core, Some(ok.parse().unwrap()));
+            assert!(args.check_core().is_ok());
+        }
+        assert!(Args::try_parse_from(["isotherm-app", "--core", "8"]).is_err());
+        let args = Args::try_parse_from(["isotherm-app", "--grid", "48", "--core", "32"]).unwrap();
+        assert!(args.check_core().is_err());
+        let args = Args::try_parse_from([
+            "isotherm-app",
+            "--grid",
+            "32",
+            "--core",
+            "16",
+            "--engine",
+            "gpu",
+        ])
+        .unwrap();
+        assert!(args.check_core().is_ok());
     }
 
     #[test]

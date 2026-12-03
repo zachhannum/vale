@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use isotherm_fields::Period;
+use isotherm_fields::{Output, Period};
 
 use super::checks::{Cells, LatLonBox, PAIRS, Pair, REGIONS, pair};
 use super::reference::{Kind, Reference};
@@ -467,6 +467,229 @@ pub fn diagnose_report(outputs: &[OutputDiagnosis]) -> String {
         s.push('\n');
     }
     s.trim_end().to_owned()
+}
+
+/// The bands of the absolute latitude of the table of the speeds, in
+/// degrees.
+pub const SPEED_BANDS: [(f64, f64); 3] = [(0.0, 5.0), (5.0, 20.0), (20.0, 60.0)];
+
+/// The classes of cells of the table of the speeds.
+pub const SPEED_CLASSES: [&str; 4] = ["sea near land", "land near sea", "open sea", "inland"];
+
+/// The speeds in one class of cells and one band of latitude. A mean is
+/// area-weighted. The speeds of the wind are of the monthly mean wind vector.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpeedRow {
+    pub class: &'static str,
+    pub band: (f64, f64),
+    /// The cells that have a wind in the model and in the observations.
+    pub wind_cells: usize,
+    /// The mean wind speed of the 12 months, in the model and in ERA5, and
+    /// the largest monthly speed of the model, in m/s.
+    pub wind_model: f64,
+    pub wind_obs: f64,
+    pub wind_max: f64,
+    /// The sea cells that have a yearly current in the model and in the
+    /// drifter data. Zero for a class of land.
+    pub current_cells: usize,
+    /// The mean speed of the yearly current in the model and in the drifter
+    /// data, and the largest speed of the model, in m/s.
+    pub current_model: f64,
+    pub current_obs: f64,
+    pub current_max: f64,
+}
+
+/// A class of a cell: sea or land, and next to the other or not. Uses the
+/// land of the model.
+fn speed_class(c: &Cells, i: usize) -> usize {
+    let land = c.run.land[i];
+    let near = c
+        .run
+        .grid
+        .edges(i)
+        .iter()
+        .any(|e| c.run.land[e.neighbor as usize] != land);
+    match (land, near) {
+        (false, true) => 0,
+        (true, true) => 1,
+        (false, false) => 2,
+        (true, false) => 3,
+    }
+}
+
+/// The accumulator of a mean speed.
+#[derive(Clone, Copy)]
+struct Mean {
+    sum: f64,
+    weight: f64,
+}
+
+impl Mean {
+    fn add(&mut self, w: f64, v: f64) {
+        self.sum += w * v;
+        self.weight += w;
+    }
+
+    fn get(self) -> f64 {
+        if self.weight > 0.0 {
+            self.sum / self.weight
+        } else {
+            f64::NAN
+        }
+    }
+}
+
+fn speed(u: f32, v: f32) -> f64 {
+    f64::from(u).hypot(f64::from(v))
+}
+
+/// The speeds of the winds and of the currents in the classes of cells,
+/// by band of latitude. The currents are on the grid of the run.
+pub fn speeds(run: &RunMeans, reference: &Reference) -> Result<Vec<SpeedRow>, String> {
+    let c = Cells::new(run, reference)?;
+    let months = |key: &str| {
+        reference
+            .field(key)
+            .and_then(|f| f.months())
+            .ok_or_else(|| format!("the reference has no monthly {key}"))
+    };
+    let year = |key: &str| {
+        reference
+            .field(key)
+            .map(|f| f.year())
+            .ok_or_else(|| format!("the reference has no {key}"))
+    };
+    let (u, v) = (
+        run.months(Output::WindEast)?,
+        run.months(Output::WindNorth)?,
+    );
+    let (uo, vo) = (months("wind_east")?, months("wind_north")?);
+    let (ce, cn) = (
+        run.year(Output::CurrentEast)?,
+        run.year(Output::CurrentNorth)?,
+    );
+    let (ceo, cno) = (year("current_east")?, year("current_north")?);
+    let mut rows = Vec::new();
+    for (class, name) in SPEED_CLASSES.iter().enumerate() {
+        for &band in &SPEED_BANDS {
+            let (mut wm, mut wo, mut cm, mut co) = (
+                Mean {
+                    sum: 0.0,
+                    weight: 0.0,
+                },
+                Mean {
+                    sum: 0.0,
+                    weight: 0.0,
+                },
+                Mean {
+                    sum: 0.0,
+                    weight: 0.0,
+                },
+                Mean {
+                    sum: 0.0,
+                    weight: 0.0,
+                },
+            );
+            let (mut wind_cells, mut current_cells) = (0, 0);
+            let (mut wind_max, mut current_max) = (f64::NAN, f64::NAN);
+            for i in 0..c.lat.len() {
+                let lat = c.lat[i].abs();
+                let last = band.1 == SPEED_BANDS[SPEED_BANDS.len() - 1].1;
+                if lat < band.0 || lat > band.1 || (lat == band.1 && !last) {
+                    continue;
+                }
+                if speed_class(&c, i) != class {
+                    continue;
+                }
+                let m: Vec<f64> = (0..12).map(|k| speed(u[k][i], v[k][i])).collect();
+                let o: Vec<f64> = (0..12).map(|k| speed(uo[k][i], vo[k][i])).collect();
+                if m.iter().chain(&o).all(|x| x.is_finite()) {
+                    wind_cells += 1;
+                    let a = c.area[i];
+                    wm.add(a, m.iter().sum::<f64>() / 12.0);
+                    wo.add(a, o.iter().sum::<f64>() / 12.0);
+                    wind_max = m.iter().copied().fold(wind_max, f64::max);
+                }
+                if class == 0 || class == 2 {
+                    let (m, o) = (speed(ce[i], cn[i]), speed(ceo[i], cno[i]));
+                    if m.is_finite() && o.is_finite() {
+                        current_cells += 1;
+                        cm.add(c.area[i], m);
+                        co.add(c.area[i], o);
+                        current_max = f64::max(current_max, m);
+                    }
+                }
+            }
+            rows.push(SpeedRow {
+                class: name,
+                band,
+                wind_cells,
+                wind_model: wm.get(),
+                wind_obs: wo.get(),
+                wind_max,
+                current_cells,
+                current_model: cm.get(),
+                current_obs: co.get(),
+                current_max,
+            });
+        }
+    }
+    Ok(rows)
+}
+
+/// The table of the speeds as text.
+pub fn speeds_report(rows: &[SpeedRow]) -> String {
+    let mut s = String::from(
+        "Speeds of the wind (monthly mean vector, 12 months) and of the current (year), in m/s\n",
+    );
+    let _ = writeln!(
+        s,
+        "  {:<14} {:<7} {:>5} {:>6} {:>6} {:>6} {:>5} {:>6} {:>6} {:>6}",
+        "class", "lat", "cells", "wind", "ERA5", "max", "cells", "curr", "drift", "max"
+    );
+    for r in rows {
+        let _ = writeln!(
+            s,
+            "  {:<14} {:<7} {:>5} {:>6.2} {:>6.2} {:>6.2} {:>5} {:>6.3} {:>6.3} {:>6.3}",
+            r.class,
+            format!("{}-{}", r.band.0, r.band.1),
+            r.wind_cells,
+            r.wind_model,
+            r.wind_obs,
+            r.wind_max,
+            r.current_cells,
+            r.current_model,
+            r.current_obs,
+            r.current_max
+        );
+    }
+    s.trim_end().to_owned()
+}
+
+/// The table of the speeds as the text of a TSV file.
+pub fn speeds_tsv(rows: &[SpeedRow]) -> String {
+    let mut s = String::from(
+        "class\tlat_min\tlat_max\twind_cells\twind_model\twind_era5\twind_model_max\t\
+         current_cells\tcurrent_model\tcurrent_drifters\tcurrent_model_max\n",
+    );
+    for r in rows {
+        let _ = writeln!(
+            s,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            r.class,
+            r.band.0,
+            r.band.1,
+            r.wind_cells,
+            num(r.wind_model),
+            num(r.wind_obs),
+            num(r.wind_max),
+            r.current_cells,
+            num(r.current_model),
+            num(r.current_obs),
+            num(r.current_max)
+        );
+    }
+    s
 }
 
 /// A value with 3 decimals, or `nan`.

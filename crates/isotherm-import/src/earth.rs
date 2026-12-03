@@ -8,7 +8,7 @@ use crate::{ImportError, Samples, Scale, read_image, to_terrain};
 const EARTH_PNG: &[u8] = include_bytes!("../data/earth.png");
 
 /// The face size of the terrain of the Earth preset.
-pub const EARTH_FACE_SIZE: usize = 256;
+pub const EARTH_FACE_SIZE: usize = 512;
 
 /// The Earth preset.
 pub fn earth() -> Result<World, ImportError> {

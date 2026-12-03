@@ -12,7 +12,7 @@ use isotherm_sim::solver::{COARSEST, OMEGA, diagonals, face_sizes};
 use crate::device::Gpu;
 
 /// The WGSL source of the solve.
-pub const SOLVE_WGSL: &str = include_str!("shaders/solve.wgsl");
+pub const SOLVE_WGSL: &str = include_str!("../shaders/preview_solve.wgsl");
 
 /// The residual, relative to `b`, where a solve on the GPU stops.
 pub const TOLERANCE: f32 = 1e-5;
@@ -207,8 +207,8 @@ impl GpuSolver {
             });
         }
         let pipelines = Pipelines {
-            prepare_fine: gpu.pipeline("isotherm prepare fine", SOLVE_WGSL, "prepare_fine"),
-            prepare_coarse: gpu.pipeline("isotherm prepare coarse", SOLVE_WGSL, "prepare_coarse"),
+            prepare_fine: gpu.pipeline("preview prepare fine", SOLVE_WGSL, "prepare_fine"),
+            prepare_coarse: gpu.pipeline("preview prepare coarse", SOLVE_WGSL, "prepare_coarse"),
             sweep: gpu.pipeline("isotherm sweep", SOLVE_WGSL, "sweep"),
             restrict: gpu.pipeline("isotherm restrict", SOLVE_WGSL, "restrict_residual"),
             prolong: gpu.pipeline("isotherm prolong", SOLVE_WGSL, "prolong"),

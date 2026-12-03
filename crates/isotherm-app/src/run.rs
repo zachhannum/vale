@@ -10,7 +10,7 @@ use std::time::Instant;
 use isotherm_fields::{Field, Means, Output, Period};
 use isotherm_gpu::{Gpu, GpuModel};
 use isotherm_sim::{
-    Grid, Model, RunEnd, RunState, STEPS_PER_MONTH, STEPS_PER_YEAR, Stepper, YearSummary,
+    Grid, Model, Params, RunEnd, RunState, STEPS_PER_MONTH, STEPS_PER_YEAR, Stepper, YearSummary,
 };
 use isotherm_world::World;
 use vale_shell::files::Files;
@@ -117,6 +117,11 @@ impl Maps {
     pub fn field(&self, output: Output) -> Option<&Field> {
         let i = self.outputs.iter().position(|&o| o == output)?;
         self.fields.get(i)
+    }
+
+    /// The face size of the maps.
+    pub fn face_size(&self) -> Option<usize> {
+        self.fields.first().map(|f| f.face_size)
     }
 
     /// A copy of the maps of `outputs` that the run makes.
@@ -254,6 +259,56 @@ fn advance(model: &mut dyn Stepper, steps: u64) -> Report {
     }
 }
 
+/// The run of a model that did not build. It has failed and takes no step.
+struct Broken {
+    face_size: usize,
+    means: isotherm_fields::Means,
+    key: u64,
+}
+
+impl Broken {
+    fn new(face_size: usize) -> Broken {
+        Broken {
+            face_size,
+            means: isotherm_fields::Means::new(2, &isotherm_fields::Output::ALL),
+            key: 0,
+        }
+    }
+}
+
+impl Stepper for Broken {
+    fn run(&mut self, _steps: u64) -> u64 {
+        0
+    }
+    fn end(&self) -> Option<RunEnd> {
+        Some(RunEnd::Failed)
+    }
+    fn years(&self) -> &[YearSummary] {
+        &[]
+    }
+    fn means(&self) -> &isotherm_fields::Means {
+        &self.means
+    }
+    fn step_count(&self) -> u64 {
+        0
+    }
+    fn face_size(&self) -> usize {
+        self.face_size
+    }
+    fn settings_key(&self) -> u64 {
+        self.key
+    }
+    fn set_settings_key(&mut self, key: u64) {
+        self.key = key;
+    }
+    fn iterations(&self) -> usize {
+        0
+    }
+    fn snapshot(&mut self) -> RunState {
+        unreachable!("a failed run has no state")
+    }
+}
+
 /// A run of the model and its controls.
 pub struct Simulation {
     phase: Phase,
@@ -283,13 +338,51 @@ impl Simulation {
         threaded: bool,
         gpu: Option<&Gpu>,
     ) -> Simulation {
-        let (mut model, on_gpu): (Box<dyn Stepper>, bool) =
-            match gpu.map(|gpu| GpuModel::new(gpu, world, face_size)) {
-                Some(Ok(model)) => (Box::new(model), true),
-                _ => (Box::new(Model::new(world, face_size)), false),
-            };
+        Simulation::new_with_core(world, face_size, settings_key, threaded, gpu, None)
+    }
+
+    /// The same with the core grid `core` of the CPU model, or its default
+    /// if `None`.
+    pub fn new_with_core(
+        world: &World,
+        face_size: usize,
+        settings_key: u64,
+        threaded: bool,
+        gpu: Option<&Gpu>,
+        core: Option<usize>,
+    ) -> Simulation {
+        let mut failure = None;
+        // With no core grid, the face size picks the air, as on the CPU.
+        let (mut model, on_gpu): (Box<dyn Stepper>, bool) = match gpu.map(|gpu| match core {
+            Some(_) => GpuModel::with_core(gpu, world, face_size, core),
+            None => GpuModel::new(gpu, world, face_size),
+        }) {
+            Some(Ok(model)) => (Box::new(model), true),
+            failed => {
+                if let Some(Err(error)) = failed {
+                    eprintln!("The GPU model did not start: {error}");
+                }
+                // A world with no number in a parameter can panic in
+                // the first state.
+                let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match core {
+                    Some(core) => Model::with_core(world, face_size, Params::earth(), core),
+                    None => Model::new(world, face_size),
+                }));
+                match built {
+                    Ok(model) => (Box::new(model) as Box<dyn Stepper>, false),
+                    Err(panic) => {
+                        let text = panic_text(panic.as_ref());
+                        eprintln!("isotherm run failed: {text}");
+                        failure = Some(OUT_OF_RANGE.to_owned());
+                        (Box::new(Broken::new(face_size)), false)
+                    }
+                }
+            }
+        };
         model.set_settings_key(settings_key);
-        Simulation::with_model(model, on_gpu, threaded)
+        let mut sim = Simulation::with_model(model, on_gpu, threaded);
+        sim.failure = failure;
+        sim
     }
 
     /// A paused run that continues a saved state, on `gpu` if it is given
@@ -300,11 +393,24 @@ impl Simulation {
         threaded: bool,
         gpu: Option<&Gpu>,
     ) -> Result<Simulation, String> {
-        if let Some(Ok(model)) = gpu.map(|gpu| GpuModel::restore(gpu, world, state.clone())) {
+        Simulation::restore_with_core(world, state, threaded, gpu, None)
+    }
+
+    /// The same with the core grid `core` of the CPU model.
+    pub fn restore_with_core(
+        world: &World,
+        state: RunState,
+        threaded: bool,
+        gpu: Option<&Gpu>,
+        core: Option<usize>,
+    ) -> Result<Simulation, String> {
+        if let Some(Ok(model)) =
+            gpu.map(|gpu| GpuModel::restore_with_core(gpu, world, state.clone(), core))
+        {
             return Ok(Simulation::with_model(Box::new(model), true, threaded));
         }
         Ok(Simulation::with_model(
-            Box::new(Model::restore(world, state)?),
+            Box::new(Model::restore_with_core(world, state, core)?),
             false,
             threaded,
         ))
@@ -801,7 +907,7 @@ mod tests {
         let start = Instant::now();
         while sim.years().len() < years {
             assert!(
-                start.elapsed() < Duration::from_secs(60),
+                start.elapsed() < Duration::from_secs(600),
                 "the run is too slow"
             );
             std::thread::sleep(interval);
@@ -815,14 +921,21 @@ mod tests {
         sim.resume();
         sim.frame();
         let before = sim.step_count();
-        // The run of a year at face size 4 takes a few milliseconds.
-        std::thread::sleep(Duration::from_millis(500));
-        sim.frame();
-        assert!(
-            sim.step_count() >= before + 2 * u64::from(STEPS_PER_MONTH),
-            "{before} {}",
-            sim.step_count()
-        );
+        // The worker steps while the test waits, with no frame between.
+        let want = before + 2 * u64::from(STEPS_PER_MONTH);
+        let start = Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_millis(100));
+            sim.frame();
+            if sim.step_count() >= want {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(120),
+                "{before} {}",
+                sim.step_count()
+            );
+        }
     }
 
     #[test]

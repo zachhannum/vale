@@ -4,12 +4,11 @@
 use isotherm_fields::{Field, KEEP_YEARS, Means};
 use isotherm_world::Planet;
 
-/// The largest change of the yearly global mean temperature of a stable
-/// run, in K.
-pub const STABLE_K: f64 = 0.05;
-/// The number of year-to-year changes below [`STABLE_K`] that make a run
-/// stable.
-pub const STABLE_YEARS: usize = 3;
+/// The largest drift of the yearly global mean temperature of a stable run,
+/// in K per year.
+pub const STABLE_K: f64 = 0.02;
+/// The number of the last years whose trend decides that a run is stable.
+pub const STABLE_YEARS: usize = 8;
 
 /// The fields of the result of a run: the mean of the last years of a
 /// stable run, else the last finished year. `None` before the first year
@@ -59,13 +58,25 @@ impl RunEnd {
     }
 }
 
-/// True when each of the last [`STABLE_YEARS`] year-to-year changes of the
-/// yearly means is below [`STABLE_K`].
+/// True when the trend of the last [`STABLE_YEARS`] yearly means, the slope
+/// of their least-squares line, is below [`STABLE_K`] per year. The trend
+/// and not each change of a year decides, because the yearly mean of the
+/// free core varies from year to year by about 0.1 K.
 pub fn is_stable(means: &[f64]) -> bool {
-    means.len() > STABLE_YEARS
-        && means[means.len() - STABLE_YEARS - 1..]
-            .windows(2)
-            .all(|w| (w[1] - w[0]).abs() < STABLE_K)
+    if means.len() < STABLE_YEARS {
+        return false;
+    }
+    let last = &means[means.len() - STABLE_YEARS..];
+    let n = STABLE_YEARS as f64;
+    let t_mean = (n - 1.0) / 2.0;
+    let y_mean = last.iter().sum::<f64>() / n;
+    let (mut sxy, mut sxx) = (0.0, 0.0);
+    for (i, y) in last.iter().enumerate() {
+        let dt = i as f64 - t_mean;
+        sxy += dt * (y - y_mean);
+        sxx += dt * dt;
+    }
+    (sxy / sxx).abs() < STABLE_K
 }
 
 /// The FNV-1a hash of the settings that a run depends on: the planet, the
@@ -121,13 +132,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_run_is_stable_after_three_small_changes() {
+    fn a_run_is_stable_when_the_trend_of_eight_years_is_small() {
         assert!(!is_stable(&[]));
-        assert!(!is_stable(&[10.0, 10.0, 10.0]));
-        assert!(is_stable(&[10.0, 10.0, 10.0, 10.0]));
-        assert!(is_stable(&[5.0, 10.0, 10.04, 10.08, 10.12]));
-        assert!(!is_stable(&[10.0, 10.0, 10.06, 10.06]));
-        assert!(!is_stable(&[10.0, 10.0, 10.0, 9.9]));
+        assert!(!is_stable(&[10.0; 7]));
+        assert!(is_stable(&[10.0; 8]));
+        // Noise of ±0.1 K around a flat mean is stable.
+        let noisy = [5.0, 10.1, 9.9, 10.1, 9.9, 10.1, 9.9, 10.1, 9.9];
+        assert!(is_stable(&noisy));
+        // A drift of 0.03 K per year is not, even with changes below 0.05 K.
+        let drift: Vec<f64> = (0..10).map(|i| 10.0 - 0.03 * i as f64).collect();
+        assert!(!is_stable(&drift));
+        let slow: Vec<f64> = (0..10).map(|i| 10.0 - 0.01 * i as f64).collect();
+        assert!(is_stable(&slow));
     }
 
     #[test]

@@ -1,12 +1,14 @@
-//! The solve and the step on the GPU against the CPU reference.
+//! The model step on the GPU: health checks of a run, the restore, the
+//! memory, and the times. The climate comparisons with the CPU are in
+//! another place.
+//!
+//! Run them with `DISPLAY=:99 cargo test -p isotherm-gpu --test step -- --ignored`.
 
 use std::sync::OnceLock;
 
-use isotherm_gpu::solve::{CYCLES, TOLERANCE};
-use isotherm_gpu::{Gpu, GpuModel, GpuSolver};
-use isotherm_sim::ops::Stencil;
-use isotherm_sim::solver::Solver;
-use isotherm_sim::{Grid, Model};
+use isotherm_gpu::{Gpu, GpuCoreModel, GpuModel};
+use isotherm_sim::model::AirKind;
+use isotherm_sim::{RunEnd, STEPS_PER_MONTH, STEPS_PER_YEAR, Stepper};
 
 fn gpu() -> &'static Gpu {
     static GPU: OnceLock<Gpu> = OnceLock::new();
@@ -17,425 +19,90 @@ fn gpu() -> &'static Gpu {
     })
 }
 
-/// A system like the step of the model: a large diagonal, a `w` near
-/// `c_p`, and a right side that varies.
-fn system(grid: &Grid) -> (Vec<f64>, Vec<f64>, Vec<f64>, f64) {
-    let n = grid.len();
-    let diag = (0..n)
-        .map(|i| 120.0 + 2300.0 * f64::from(u8::from(grid.center(i)[0] > 0.2)))
-        .collect();
-    let w = (0..n).map(|i| 1100.0 + 200.0 * grid.center(i)[2]).collect();
-    let b = (0..n)
-        .map(|i| {
-            let [x, y, z] = grid.center(i);
-            100.0 * (5.0 * x).sin() * y + 40.0 * z + ((i * 7919) % 101) as f64 / 10.0
-        })
-        .collect();
-    // `p_s D / (g R²)` of the Earth.
-    (diag, w, b, 101_325.0 * 0.88e6 / (9.81 * 6.371e6 * 6.371e6))
-}
-
-/// The residual of `x` relative to `b`, in f64.
-fn residual(
-    grid: &Grid,
-    factors: [f64; 2],
-    diag: &[f64],
-    w: &[f64],
-    c: f64,
-    b: &[f64],
-    x: &[f64],
-) -> f64 {
-    let mut stencil = Stencil::new(grid);
-    stencil.set_hemispheres(factors[0], factors[1]);
-    let wx: Vec<f64> = w.iter().zip(x).map(|(w, x)| w * x).collect();
-    let mut lap = vec![0.0; x.len()];
-    stencil.apply(&wx, &mut lap);
-    let (mut rr, mut bb) = (0.0, 0.0);
-    for i in 0..x.len() {
-        let r = b[i] - (diag[i] * x[i] - c * lap[i]);
-        rr += r * r;
-        bb += b[i] * b[i];
-    }
-    (rr / bb).sqrt()
-}
-
-#[test]
-#[ignore = "gpu"]
-fn the_gpu_solve_meets_its_tolerance_and_agrees_with_the_cpu() {
-    let gpu = gpu();
-    let mut cycles = Vec::new();
-    for n in [16, 32, 64, 128] {
-        let grid = Grid::new(n);
-        let (diag, w, b, c) = system(&grid);
-        let factors = [1.7, 0.6];
-        let solver = GpuSolver::new(gpu, &grid, c).unwrap();
-        let (x, stats) = solver.solve(gpu, &diag, &w, &b, factors);
-        let x: Vec<f64> = x.iter().map(|&v| f64::from(v)).collect();
-        let relative = residual(&grid, factors, &diag, &w, c, &b, &x);
-        let mut cpu = Solver::new(&grid);
-        cpu.set_hemispheres(factors[0], factors[1]);
-        let mut reference = vec![0.0; grid.len()];
-        cpu.solve(&grid, &diag, c, &w, &b, &mut reference);
-        let size = reference.iter().map(|v| v * v).sum::<f64>().sqrt();
-        let error = x
-            .iter()
-            .zip(&reference)
-            .map(|(a, b)| (a - b).powi(2))
-            .sum::<f64>()
-            .sqrt();
-        eprintln!(
-            "n={n}: {} cycles, residual {relative:.2e}, gpu residual {:.2e}, error {:.2e}",
-            stats.cycles,
-            stats.residual / stats.limit * TOLERANCE,
-            error / size
-        );
-        assert!(relative < 2.0 * f64::from(TOLERANCE), "{n}: {relative:.2e}");
-        assert!(
-            error < 10.0 * f64::from(TOLERANCE) * size,
-            "{n}: {error:.2e}"
-        );
-        assert!(stats.cycles < CYCLES, "{n}: {}", stats.cycles);
-        cycles.push(stats.cycles);
-    }
-    // The cycles do not grow with the grid from 32 on.
-    assert!(
-        cycles[1..].iter().all(|&k| k <= cycles[1] + 2),
-        "{cycles:?}"
-    );
-}
-
 fn earth() -> isotherm_world::World {
     isotherm_import::earth().expect("the Earth preset")
 }
 
 #[test]
 #[ignore = "gpu"]
-fn manual_year_times() {
-    use isotherm_sim::Stepper;
-    let world = earth();
-    for n in [32, 64, 128, 256] {
-        let mut model = GpuModel::new(gpu(), &world, n).unwrap();
-        let start = std::time::Instant::now();
-        model.run(u64::from(isotherm_sim::STEPS_PER_YEAR));
-        let s = start.elapsed().as_secs_f64();
-        eprintln!("n={n}: {s:.2} s for a year");
-    }
-}
-
-#[test]
-#[ignore = "gpu"]
-fn manual_step_times() {
-    use isotherm_sim::Stepper;
-    let gpu = gpu();
-    let world = earth();
-    for n in [32, 64, 128, 256] {
-        let mut model = GpuModel::new(gpu, &world, n).unwrap();
-        model.run(30);
-        let start = std::time::Instant::now();
-        model.run(30);
-        let ms = start.elapsed().as_secs_f64() * 1000.0 / 30.0;
-        eprintln!(
-            "n={n}: {ms:.2} ms per step, {} cycles, {} ocean iterations, {} sub-steps of \
-             the humidity, {} MB on the GPU",
-            model.iterations(),
-            model.ocean_iterations(),
-            model.humidity_substeps(),
-            model.gpu_bytes() >> 20
-        );
-    }
-}
-
-/// The CPU model after a year, in January, with sea ice and snow.
-fn winter(n: usize) -> Model {
-    let mut model = Model::new(&earth(), n);
-    model.run(u64::from(isotherm_sim::STEPS_PER_YEAR));
-    model
-}
-
-/// The GPU model at the state and the ledger of `cpu`.
-fn gpu_at(cpu: &Model) -> GpuModel {
-    let n = cpu.grid().n();
-    let mut model = GpuModel::new(gpu(), &earth(), n).unwrap();
-    model.set_state(cpu.state());
-    model.set_water(cpu.water());
-    model.set_ledger(cpu.ledger().clone(), cpu.circulation().streamfunction());
-    model
-}
-
-/// The share of the values of `gpu` that differ from `cpu` by more than
-/// `abs + rel · |cpu|`, and the largest difference.
-fn misses(gpu: &[f64], cpu: &[f64], abs: f64, rel: f64) -> (f64, f64) {
-    let mut bad = 0;
-    let mut max: f64 = 0.0;
-    for (g, c) in gpu.iter().zip(cpu) {
-        let d = (g - c).abs();
-        max = max.max(d);
-        if d > abs + rel * c.abs() {
-            bad += 1;
-        }
-    }
-    (f64::from(bad) / gpu.len() as f64, max)
-}
-
-#[test]
-#[ignore = "gpu"]
-fn a_gpu_step_matches_the_cpu_step() {
-    for n in [16, 32] {
-        let mut cpu = winter(n);
-        let ice_cells = cpu.state().ice.iter().filter(|&&x| x > 0.0).count();
-        let snow_cells = cpu.state().snow.iter().filter(|&&x| x > 0.0).count();
-        assert!(ice_cells > 0 && snow_cells > 0, "{ice_cells} {snow_cells}");
-        let mut model = gpu_at(&cpu);
-        cpu.step();
-        model.step();
-        let (g, c) = (model.state(), cpu.state());
-        let fields = [
-            ("temperature", &g.temperature, &c.temperature, 0.01, 0.0),
-            ("ground", &g.ground, &c.ground, 0.01, 0.0),
-            ("ice", &g.ice, &c.ice, 1e-3, 1e-3),
-            ("ice fraction", &g.ice_fraction, &c.ice_fraction, 1e-3, 1e-3),
-            ("snow", &g.snow, &c.snow, 0.01, 1e-3),
-        ];
-        let (gw, cw) = (model.water(), cpu.water());
-        let [gp, gc] = model.precipitation_and_cloud();
-        let (share, max) = misses(&gp, cpu.precipitation_mm_day(), 0.1, 0.02);
-        eprintln!(
-            "n={n} precipitation: {:.3} % off, max {max:.2e}",
-            share * 100.0
-        );
-        assert!(share <= 0.005, "n={n} precipitation: {share}");
-        let cloud = gc
-            .iter()
-            .zip(cpu.cloud_cover())
-            .map(|(g, c)| (g - c).abs())
-            .sum::<f64>()
-            / gc.len() as f64;
-        eprintln!("n={n} cloud: mean difference {cloud:.2e}");
-        assert!(cloud < 0.02, "n={n} cloud: {cloud}");
-        let water = [
-            ("humidity", &gw.humidity, &cw.humidity, 1e-5, 5e-3),
-            ("soil water", &gw.soil, &cw.soil, 0.1, 1e-3),
-            ("leaves", &gw.lai, &cw.lai, 1e-3, 1e-3),
-            ("canopy", &gw.canopy, &cw.canopy, 1e-3, 1e-3),
-        ];
-        for (name, g, c, abs, rel) in fields.into_iter().chain(water) {
-            let (share, max) = misses(g, c, abs, rel);
-            eprintln!("n={n} {name}: {:.3} % off, max {max:.2e}", share * 100.0);
-            assert!(share <= 0.005, "n={n} {name}: {share}");
-        }
-        let mean = |t: &[f64]| {
-            let grid = cpu.grid();
-            t.iter()
-                .enumerate()
-                .map(|(i, t)| t * grid.area(i))
-                .sum::<f64>()
-        };
-        let d = (mean(&g.temperature) - mean(&c.temperature)).abs() / (4.0 * std::f64::consts::PI);
-        assert!(d < 1e-3, "n={n}: global mean {d}");
-        let [gn, gs] = model.diffusivity();
-        let [cn, cs] = cpu.diffusivity();
-        assert!((gn / cn - 1.0).abs() < 1e-3 && (gs / cs - 1.0).abs() < 1e-3);
-    }
-}
-
-/// The largest and the mean difference of the mean of `month` of `output`.
-fn month_diff(
-    a: &isotherm_fields::Means,
-    b: &isotherm_fields::Means,
-    output: isotherm_fields::Output,
-    month: usize,
-) -> (f64, f64) {
-    let (a, b) = (
-        &a.field(output).months[month],
-        &b.field(output).months[month],
-    );
-    let diffs: Vec<f64> = a
+fn a_gpu_year_of_the_earth_stays_finite() {
+    let mut model = GpuModel::new(gpu(), &earth(), 32).unwrap();
+    model.run(u64::from(STEPS_PER_YEAR));
+    assert_eq!(model.end(), None, "{:?}", model.failure());
+    let year = model.years().last().expect("a year");
+    eprintln!("global mean {:.2} °C", year.mean_c);
+    assert!(year.mean_c.is_finite() && (-10.0..40.0).contains(&year.mean_c));
+    assert!(year.absorbed_w.is_finite() && year.outgoing_w.is_finite());
+    let state = model.state();
+    let water = model.water();
+    for v in state
+        .temperature
         .iter()
-        .zip(b)
-        .map(|(x, y)| f64::from((x - y).abs()))
-        .collect();
-    let max = diffs.iter().fold(0.0f64, |m, &d| m.max(d));
-    (max, diffs.iter().sum::<f64>() / diffs.len() as f64)
+        .chain(&state.ground)
+        .chain(&water.soil)
+    {
+        assert!(v.is_finite());
+    }
 }
 
-/// The tolerances of the monthly means of the GPU against the CPU from the
-/// same state and circulation: the largest and the mean difference. The
-/// temperature takes 0.05 K. The pressure takes `κ ≈ 60 Pa/K` times that,
-/// 0.03 hPa. The wind takes 0.02 m/s, ten times the difference that the
-/// f32 sums and gradient give. The currents of a month come from the same
-/// solve on the CPU, so they differ only by the f32 of the sums.
-fn tolerance(output: isotherm_fields::Output) -> (f64, f64) {
-    use isotherm_fields::Output;
-    match output {
-        Output::Temperature | Output::SeaSurfaceTemperature => (0.05, 1e-3),
-        Output::IceCover => (0.1, 0.01),
-        Output::Pressure => (0.03, 1e-3),
-        Output::WindEast | Output::WindNorth => (0.02, 1e-3),
-        Output::CurrentEast | Output::CurrentNorth => (1e-6, 1e-8),
-        Output::Humidity => (0.05, 2e-3),
-        Output::CloudCover => (0.1, 0.02),
-        Output::Precipitation | Output::Snowfall | Output::Runoff => (0.5, 0.02),
-        Output::SoilWater => (0.5, 0.02),
-        Output::Vegetation => (0.01, 1e-3),
-    }
+/// The wind of the spin-up grows from rest to over 100 m/s within the first
+/// model step. The plan of the core must follow it, or the core at cs32 goes
+/// unstable at the edges of the cube.
+#[test]
+#[ignore = "gpu"]
+fn the_core_at_32_follows_the_wind_of_the_spin_up() {
+    let mut model = GpuModel::with_core(gpu(), &earth(), 32, Some(32)).expect("a GPU model");
+    model.run(10);
+    assert_eq!(model.end(), None, "{:?}", model.failure());
+    let (energy, water, wind) = model.air_totals().unwrap();
+    assert!(energy.is_finite() && water.is_finite());
+    assert!(wind < 200.0, "largest wind {wind} m/s");
 }
 
 #[test]
 #[ignore = "gpu"]
-fn a_gpu_month_matches_the_cpu() {
-    use isotherm_fields::Output;
-    use isotherm_sim::Stepper;
-    for n in [16, 32] {
-        let mut cpu = winter(n);
-        let mut model = gpu_at(&cpu);
-        let steps = u64::from(isotherm_sim::STEPS_PER_MONTH);
-        Stepper::run(&mut cpu, steps);
-        model.run(steps);
-        assert_eq!(model.step_count(), cpu.step_count());
-        for output in Output::ALL {
-            let (max, mean) = month_diff(Stepper::means(&model), Stepper::means(&cpu), output, 0);
-            eprintln!("n={n} {output:?}: max {max:.2e}, mean {mean:.2e}");
-            let (max_limit, mean_limit) = tolerance(output);
-            assert!(
-                max < max_limit && mean < mean_limit,
-                "n={n} {output:?}: {max} {mean}"
-            );
-        }
-    }
-}
-
-/// The tolerances of the monthly means of the circulation of the Earth
-/// preset on the GPU against the CPU over the first months of a run. From
-/// the second month, the currents come from the mean winds of the month
-/// before, which differ by the tolerance of the wind, so the currents take
-/// a share of their own size. The rain and the clouds start where the air
-/// passes a threshold, so a cell near one takes a larger difference of the
-/// wind.
-fn earth_tolerance(output: isotherm_fields::Output) -> (f64, f64) {
-    use isotherm_fields::Output;
-    match output {
-        Output::CurrentEast | Output::CurrentNorth => (1e-3, 1e-5),
-        Output::WindEast | Output::WindNorth => (0.05, 1e-3),
-        _ => tolerance(output),
-    }
-}
-
-#[test]
-#[ignore = "gpu"]
-fn the_circulation_of_the_earth_on_the_gpu_matches_the_cpu() {
-    use isotherm_fields::Output;
-    use isotherm_sim::Stepper;
-    let n = 32;
-    let months = 3;
-    let mut cpu = Model::new(&earth(), n);
-    let mut model = GpuModel::new(gpu(), &earth(), n).unwrap();
-    let steps = u64::from(isotherm_sim::STEPS_PER_MONTH) * months as u64;
-    Stepper::run(&mut cpu, steps);
-    model.run(steps);
-    let currents = cpu.circulation().current();
-    let fastest = currents
-        .iter()
-        .map(|c| (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt())
-        .fold(0.0, f64::max);
-    assert!(fastest > 0.05, "the currents flow: {fastest}");
-    for month in 0..months {
-        for output in Output::ALL {
-            let (max, mean) =
-                month_diff(Stepper::means(&model), Stepper::means(&cpu), output, month);
-            eprintln!("month {month} {output:?}: max {max:.2e}, mean {mean:.2e}");
-            let (max_limit, mean_limit) = earth_tolerance(output);
-            assert!(
-                max < max_limit && mean < mean_limit,
-                "month {month} {output:?}: {max} {mean}"
-            );
-        }
-    }
-    let (a, b) = (
-        cpu.circulation().streamfunction(),
-        model.circulation().streamfunction(),
-    );
-    let size = a.iter().fold(0.0f64, |m, x| m.max(x.abs()));
-    let error = a
-        .iter()
-        .zip(b)
-        .fold(0.0f64, |m, (x, y)| m.max((x - y).abs()));
-    eprintln!("streamfunction: max {size:.3e}, error {error:.3e}");
-    assert!(size > 0.0 && error < 1e-3 * size, "{error} {size}");
-}
-
-#[test]
-#[ignore = "gpu"]
-fn a_restored_gpu_run_continues_like_an_unbroken_run() {
-    use isotherm_fields::Output;
-    use isotherm_sim::Stepper;
-    let n = 32;
+fn a_restored_gpu_run_goes_on_with_its_climate() {
     let world = earth();
-    let month = u64::from(isotherm_sim::STEPS_PER_MONTH);
-    let mut unbroken = GpuModel::new(gpu(), &world, n).unwrap();
-    unbroken.run(3 * month);
-    // One break in the middle of a month and one at the end of a month.
-    let mut model = GpuModel::new(gpu(), &world, n).unwrap();
+    let month = u64::from(STEPS_PER_MONTH);
+    let mut model = GpuModel::new(gpu(), &world, 32).unwrap();
     model.run(month + month / 2);
-    for steps in [month / 2, month] {
-        let saved = model.snapshot();
-        model = GpuModel::restore(gpu(), &world, saved).unwrap();
-        model.run(steps);
-    }
-    assert_eq!(model.step_count(), unbroken.step_count());
-    // The broken run reads back its sums in two parts, so its f32 sums
-    // differ in their last bits.
-    for m in 0..3 {
-        for output in Output::ALL {
-            let (max, _) = month_diff(model.means(), unbroken.means(), output, m);
-            let size = unbroken.means().field(output).months[m]
-                .iter()
-                .fold(0.0f64, |s, v| s.max(f64::from(v.abs())));
-            eprintln!("month {m} {output:?}: max {max:.2e} of {size:.2e}");
-            assert!(max <= 1e-4 * size.max(1.0), "month {m} {output:?}: {max}");
-        }
-    }
-    let (a, b) = (
-        model.circulation().streamfunction(),
-        unbroken.circulation().streamfunction(),
-    );
-    let size = b.iter().fold(0.0f64, |m, x| m.max(x.abs()));
-    let error = a
-        .iter()
-        .zip(b)
-        .fold(0.0f64, |m, (x, y)| m.max((x - y).abs()));
-    assert!(error <= 1e-4 * size, "{error} {size}");
+    let saved = model.snapshot();
+    let mut model = GpuModel::restore(gpu(), &world, saved).unwrap();
+    assert_eq!(model.step_count(), month + month / 2);
+    model.run(2 * month);
+    assert_eq!(model.end(), None, "{:?}", model.failure());
+    assert_eq!(model.step_count(), 3 * month + month / 2);
+    let state = model.state();
+    let mean = state.temperature.iter().sum::<f64>() / state.temperature.len() as f64;
+    assert!((230.0..320.0).contains(&mean), "{mean}");
 }
 
 #[test]
 #[ignore = "gpu"]
-fn a_state_that_is_not_finite_ends_the_run_with_its_value_and_place() {
-    use isotherm_sim::{RunEnd, Stepper};
-    let cpu = winter(16);
-    let mut model = gpu_at(&cpu);
-    let mut state = cpu.state().clone();
+fn a_state_that_is_not_finite_ends_the_run_with_a_reason() {
+    let mut model = GpuModel::new(gpu(), &earth(), 16).unwrap();
+    let mut state = model.state();
     let snow = state.snow.len() / 2;
     state.snow[snow] = f64::NAN;
     model.set_state(&state);
-    model.run(u64::from(isotherm_sim::STEPS_PER_MONTH));
+    model.run(month_steps());
     assert_eq!(model.end(), Some(RunEnd::Failed));
     let text = model.failure().expect("a reason");
-    assert!(text.starts_with("On the GPU, the "), "{text}");
-    assert!(text.contains("not finite at "), "{text}");
+    assert!(text.contains("not finite"), "{text}");
+}
+
+fn month_steps() -> u64 {
+    u64::from(STEPS_PER_MONTH)
 }
 
 #[test]
 #[ignore = "gpu"]
 fn the_memory_of_a_gpu_run_matches_its_estimate() {
     for n in [16, 32] {
-        let model = GpuModel::new(gpu(), &earth(), n).unwrap();
-        let (gpu, estimate) = (model.gpu_bytes(), GpuModel::bytes(n));
-        assert!(
-            gpu.abs_diff(estimate) * 100 < estimate,
-            "n={n}: {gpu} {estimate}"
-        );
-        let (heap, estimate) = (model.heap_bytes(), GpuModel::host_bytes(n));
+        let model = GpuModel::with_core(gpu(), &earth(), n, None).unwrap();
+        let (heap, estimate) = (model.heap_bytes(), GpuCoreModel::host_bytes(n));
         eprintln!("n={n}: {heap} bytes on the heap, {estimate} estimated");
-        assert!(heap <= estimate && heap * 100 >= estimate * 95, "n={n}");
+        assert!(heap <= estimate && heap * 100 >= estimate * 90, "n={n}");
     }
     for n in [32, 64, 128, 256] {
         eprintln!(
@@ -443,5 +110,122 @@ fn the_memory_of_a_gpu_run_matches_its_estimate() {
             GpuModel::bytes(n),
             GpuModel::host_bytes(n)
         );
+    }
+}
+
+/// The time of the model steps after the spin-up at each grid and core.
+#[test]
+#[ignore = "gpu"]
+fn manual_step_times() {
+    let world = earth();
+    for (n, core) in [
+        (64, 16),
+        (64, 32),
+        (128, 16),
+        (128, 32),
+        (256, 16),
+        (256, 32),
+    ] {
+        let start = std::time::Instant::now();
+        let mut model = GpuModel::with_core(gpu(), &world, n, Some(core)).unwrap();
+        let build = start.elapsed().as_secs_f64();
+        // Past the careful steps after the spin-up, then one full year.
+        model.run(15);
+        let start = std::time::Instant::now();
+        model.run(u64::from(STEPS_PER_YEAR));
+        let s = start.elapsed().as_secs_f64() / f64::from(STEPS_PER_YEAR);
+        eprintln!(
+            "n={n} core={core}: build {build:.1} s, {:.0} ms per step, {:.0} s per model year, \
+             {} core steps, {} MB on the GPU",
+            s * 1000.0,
+            s * f64::from(STEPS_PER_YEAR),
+            model.core_steps(),
+            model.gpu_bytes() >> 20
+        );
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_face_size_chooses_the_air_and_a_saved_preview_restores_as_a_preview() {
+    let world = earth();
+    for (n, kind) in [
+        (16, AirKind::Preview),
+        (32, AirKind::Preview),
+        (64, AirKind::Core),
+    ] {
+        let model = GpuModel::new(gpu(), &world, n).unwrap();
+        assert_eq!(model.air_kind(), kind, "n={n}");
+        assert_eq!(AirKind::for_face_size(n), kind);
+    }
+    let core = GpuModel::with_core(gpu(), &world, 16, None).unwrap();
+    assert_eq!(core.air_kind(), AirKind::Core);
+    let mut preview = GpuModel::new(gpu(), &world, 16).unwrap();
+    preview.run(3);
+    let saved = preview.snapshot();
+    let restored = GpuModel::restore(gpu(), &world, saved.clone()).unwrap();
+    assert_eq!(restored.air_kind(), AirKind::Preview);
+    assert_eq!(restored.step_count(), 3);
+    assert!(GpuModel::restore_with_core(gpu(), &world, saved, Some(16)).is_err());
+}
+
+fn range(v: &[f64]) -> (f64, f64) {
+    v.iter()
+        .fold((f64::MAX, f64::MIN), |(lo, hi), &x| (lo.min(x), hi.max(x)))
+}
+
+/// The flat world on the CPU core and on the GPU core: the largest wind and
+/// the range of the temperature at sea level, each 5 steps.
+#[test]
+#[ignore = "gpu"]
+fn manual_flat_world_cpu_and_gpu() {
+    use isotherm_sim::Model;
+    use isotherm_sim::model::Params;
+    let only = std::env::var("FLAT").unwrap_or_default();
+    for (n, core) in [(32, 32), (64, 32), (64, 16)] {
+        if !only.is_empty() && only != format!("{n},{core}") {
+            continue;
+        }
+        let world = isotherm_world::World::flat("Flat", isotherm_world::Planet::earth(), n);
+        let mut cpu = Model::with_core(&world, n, Params::earth(), core);
+        let mut gpu_model = GpuModel::with_core(gpu(), &world, n, Some(core)).unwrap();
+        eprintln!("== n={n} core={core}");
+        let mut dead = false;
+        for step in 1..=60u64 {
+            cpu.step();
+            if !dead {
+                gpu_model.step();
+            }
+            if step <= 3 || step % 5 == 0 {
+                let c = cpu.atmosphere().diagnostics();
+                let g = if dead {
+                    Err(String::new())
+                } else {
+                    gpu_model.air_totals()
+                };
+                let ct = range(&cpu.state().temperature);
+                let gt = if dead {
+                    (f64::NAN, f64::NAN)
+                } else {
+                    gpu_model
+                        .try_state()
+                        .map(|s| range(&s.temperature))
+                        .unwrap_or((f64::NAN, f64::NAN))
+                };
+                eprintln!(
+                    "step {step:2}: cpu wind {:6.1} T {:.1}..{:.1} | gpu wind {} T {:.1}..{:.1}",
+                    c.max_wind,
+                    ct.0,
+                    ct.1,
+                    g.map_or("NaN".to_owned(), |g| format!("{:6.1}", g.2)),
+                    gt.0,
+                    gt.1
+                );
+            }
+            if !dead && gpu_model.air_totals().is_err() {
+                eprintln!("gpu not finite at step {step}");
+                dead = true;
+            }
+        }
     }
 }

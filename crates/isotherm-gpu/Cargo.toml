@@ -13,8 +13,8 @@ isotherm-world.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true
 pollster.workspace = true
+naga = { version = "30.0.1", features = ["wgsl-in"] }
 
 [dev-dependencies]
 isotherm-import.workspace = true
 wgpu = { workspace = true, features = ["vulkan", "metal", "gles"] }
-naga = { version = "30.0.1", features = ["wgsl-in"] }

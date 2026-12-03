@@ -303,6 +303,8 @@ pub struct IsothermApp {
     pub gpu: Option<isotherm_gpu::Gpu>,
     /// The measure of the GPU on its thread, until it ends.
     gpu_measure: Option<std::sync::mpsc::Receiver<Option<(isotherm_gpu::Gpu, memory::GpuSpeed)>>>,
+    /// The measure of the CPU step, while it runs on its thread.
+    cpu_measure: Option<std::sync::mpsc::Receiver<(f64, f64)>>,
     /// The face size of the next run.
     pub quality: usize,
     /// A new run steps on a worker thread.
@@ -421,6 +423,7 @@ impl IsothermApp {
             speed: None,
             gpu: None,
             gpu_measure: None,
+            cpu_measure: None,
             quality,
             threaded: false,
             #[cfg(target_os = "ios")]
@@ -436,15 +439,51 @@ impl IsothermApp {
         app
     }
 
-    /// Measures the time of a CPU step on this device, and offers the grids
-    /// that it runs.
+    /// Starts the measure of the CPU step on a thread of its own. Until it
+    /// ends, the quality setting offers 32 only. Each frame takes its
+    /// result.
     pub fn measure_device(&mut self) {
-        let ms = memory::measure_ms_per_step(&self.doc.world);
-        self.speed = Some(memory::Speed::cpu(ms));
-        self.qualities = memory::qualities(self.memory_budget(), self.speed.as_ref());
+        let (send, receive) = std::sync::mpsc::channel();
+        let planet = self.doc.world.planet.clone();
+        let spawned = std::thread::Builder::new()
+            .name("isotherm-cpu-measure".to_owned())
+            .spawn(move || {
+                let world = isotherm_world::World::flat("Measure", planet, 8);
+                let _ = send.send((
+                    memory::measure_preview_ms_per_step(&world),
+                    memory::measure_ms_per_step(&world),
+                ));
+            });
+        if spawned.is_ok() {
+            self.cpu_measure = Some(receive);
+        }
     }
 
-    /// Starts the measure of the GPU step at 32 and 128 on a thread of its
+    /// Takes the result of the measure of the CPU, if it ended, and offers
+    /// the grids that it runs. True once the measure is over.
+    pub fn take_device_measure(&mut self) -> bool {
+        let Some(receive) = &self.cpu_measure else {
+            return true;
+        };
+        let ms = match receive.try_recv() {
+            Ok(ms) => Some(ms),
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+        };
+        self.cpu_measure = None;
+        if let Some(ms) = ms {
+            // The GPU measure can end first.
+            let gpu = self.speed.and_then(|speed| speed.gpu);
+            self.speed = Some(memory::Speed {
+                gpu,
+                ..memory::Speed::cpu(ms.0, ms.1)
+            });
+            self.qualities = memory::qualities(self.memory_budget(), self.speed.as_ref());
+        }
+        true
+    }
+
+    /// Starts the measure of the GPU step at 64 and 128 on a thread of its
     /// own. Each frame takes its result.
     pub fn measure_gpu(&mut self) {
         let (send, receive) = std::sync::mpsc::channel();
@@ -479,8 +518,16 @@ impl IsothermApp {
             return;
         };
         self.gpu = Some(gpu);
-        if let Some(speed) = &mut self.speed {
-            speed.gpu = Some(gpu_speed);
+        match &mut self.speed {
+            Some(speed) => speed.gpu = Some(gpu_speed),
+            // The CPU measure is not over: the CPU step counts as infinite.
+            None => {
+                self.speed = Some(memory::Speed {
+                    cpu_ms_32: f64::INFINITY,
+                    cpu_ms_64: f64::INFINITY,
+                    gpu: Some(gpu_speed),
+                });
+            }
         }
         self.qualities = memory::qualities(self.memory_budget(), self.speed.as_ref());
     }
@@ -690,14 +737,26 @@ impl IsothermApp {
         gpu: Option<&isotherm_gpu::Gpu>,
         warm: Option<&Path>,
     ) -> Result<String, String> {
+        self.run_years_core(years, face_size, gpu, warm, None)
+    }
+
+    /// The same with the core grid `core` of the CPU model.
+    pub fn run_years_core(
+        &mut self,
+        years: u64,
+        face_size: usize,
+        gpu: Option<&isotherm_gpu::Gpu>,
+        warm: Option<&Path>,
+        core: Option<usize>,
+    ) -> Result<String, String> {
         self.quality = face_size;
         let key = self.doc.settings_key(face_size);
         let world = &self.doc.world;
-        let cold = || Simulation::new(world, face_size, key, false, gpu);
+        let cold = || Simulation::new_with_core(world, face_size, key, false, gpu, core);
         let (sim, start) = match warm {
             None => (cold(), None),
             Some(path) => match crate::warm::load(path, face_size, key)
-                .and_then(|state| Simulation::restore(world, state, false, gpu))
+                .and_then(|state| Simulation::restore_with_core(world, state, false, gpu, core))
             {
                 Ok(sim) => (sim, Some(format!("warm start from {}", path.display()))),
                 Err(why) => (
@@ -761,7 +820,8 @@ impl IsothermApp {
     ) -> Result<(String, Vec<String>), String> {
         use isotherm_sim::observations::{
             Reference, RunMeans, checks, checks_tsv, diagnose, diagnose_report, failures, koppen,
-            koppen_report, last_values, report, update_last_values, write_cells, write_grid,
+            koppen_report, last_values, report, speeds, speeds_report, speeds_tsv,
+            update_last_values, write_cells, write_grid,
         };
         let maps = self.maps().ok_or("The run is shorter than one year.")?;
         let reference = Reference::earth(self.quality)?;
@@ -799,6 +859,8 @@ impl IsothermApp {
         if with_checks {
             text.push(String::new());
             text.push(diagnose_report(&diagnose(&run, &reference)?));
+            text.push(String::new());
+            text.push(speeds_report(&speeds(&run, &reference)?));
         }
         let text = text.join("\n");
         let _ = std::fs::remove_dir_all(dir);
@@ -807,6 +869,9 @@ impl IsothermApp {
         write_cells(dir, &run, &reference)?;
         write_grid(dir, &run, &reference)?;
         crate::checks::write(dir, "checks.tsv", &checks_tsv(&checks, &last))?;
+        if with_checks {
+            crate::checks::write(dir, "speeds.tsv", &speeds_tsv(&speeds(&run, &reference)?))?;
+        }
         crate::checks::write(dir, "report.txt", &format!("{run_text}\n{text}\n"))?;
         let state = self
             .run
@@ -817,7 +882,7 @@ impl IsothermApp {
             .snapshot()?;
         crate::checks::write(dir, "years.tsv", &crate::checks::years_tsv(&state.years))?;
         crate::checks::write_world(dir, &self.doc, state)?;
-        Ok((text, failures(&checks, &last)))
+        Ok((text, failures(&checks, &last, self.quality)))
     }
 
     /// Sets the face size of the next run. A running run pauses, and its
@@ -838,7 +903,7 @@ impl IsothermApp {
     /// opens the last world in the state folder `state`, at its last view.
     /// With no last world, it opens the start screen over the sample world.
     pub fn from_args(args: &Args, state: Option<&Path>) -> Result<IsothermApp, String> {
-        IsothermApp::from_args_in(args, state, None, Box::new(PlainFiles))
+        IsothermApp::from_args_with(args, state, None, Box::new(PlainFiles), false)
     }
 
     /// `from_args` with the folders of the worlds. The last world opens
@@ -848,6 +913,18 @@ impl IsothermApp {
         state: Option<&Path>,
         folders: Option<Folders>,
         files: Box<dyn Files>,
+    ) -> Result<IsothermApp, String> {
+        IsothermApp::from_args_with(args, state, folders, files, true)
+    }
+
+    /// `from_args_in`, and `measure`: the app measures the speed of the CPU
+    /// on a thread of its own, from a few steps with no spin-up.
+    pub fn from_args_with(
+        args: &Args,
+        state: Option<&Path>,
+        folders: Option<Folders>,
+        files: Box<dyn Files>,
+        measure: bool,
     ) -> Result<IsothermApp, String> {
         let last = state.and_then(worlds::last_world);
         let last = last.filter(|_| args.preset.is_none());
@@ -865,7 +942,9 @@ impl IsothermApp {
             && args.preset.is_none()
             && doc.file.is_none();
         let mut app = IsothermApp::new(doc, args.layout());
-        app.measure_device();
+        if measure {
+            app.measure_device();
+        }
         app.set_work(work);
         app.folders = folders;
         app.files = files;
@@ -1473,6 +1552,10 @@ impl IsothermApp {
     /// Draws one frame.
     pub fn draw(&mut self, ui: &mut egui::Ui) {
         self.take_gpu_measure();
+        if !self.take_device_measure() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(250));
+        }
         let cloud = self.cloud_dir.lock().ok().and_then(|mut dir| dir.take());
         if let (Some(dir), Some(folders)) = (cloud, &mut self.folders) {
             folders.set_cloud(dir);

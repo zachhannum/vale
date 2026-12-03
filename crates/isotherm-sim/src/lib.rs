@@ -2,8 +2,12 @@
 
 use std::f64::consts::PI;
 
+pub mod air;
+pub mod atmos;
 pub mod circulation;
+pub mod coupling;
 pub mod derived;
+pub mod dycore;
 pub mod fine;
 pub mod grid;
 pub mod gyre;
@@ -14,20 +18,26 @@ pub mod model;
 pub mod observations;
 pub mod ocean;
 pub mod ops;
+pub mod preview;
 pub mod progress;
 pub mod rivers;
 pub mod setup;
 pub mod solver;
+mod spline;
 pub mod stepper;
 pub mod summary;
 pub mod sun;
 pub mod water;
+pub mod zonal;
 
-pub use circulation::{Circulation, Regime};
+pub use air::Air;
+pub use circulation::Circulation;
 pub use fine::{Fine, Months, Threshold};
 pub use grid::{Edge, Grid, Vector};
 pub use ledger::Ledger;
-pub use model::{MODEL_VERSION, Model, Params, RunState, cell_heights, land_cells};
+pub use model::{
+    AirKind, CoreModel, MODEL_VERSION, Model, Params, RunState, cell_heights, land_cells,
+};
 pub use ops::Ops;
 pub use progress::{RunEnd, YearSummary, is_stable, result_fields, settings_key};
 pub use setup::{Setup, State};

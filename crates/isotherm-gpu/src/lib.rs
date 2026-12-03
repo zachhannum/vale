@@ -1,14 +1,23 @@
 //! The wgpu compute shaders of the steps of `isotherm-sim`.
 
+pub mod core;
+pub mod coupling;
 mod device;
+pub mod engine;
 pub mod model;
 mod ops;
-pub mod solve;
+pub mod physics;
+pub mod preview;
+pub mod surface;
 
+pub use core::GpuCore;
+pub use coupling::GpuCoupling;
 pub use device::Gpu;
-pub use model::GpuModel;
+pub use engine::GpuModel;
+pub use model::GpuCoreModel;
 pub use ops::{ADVECTION_WGSL, DIVERGENCE_WGSL, GRADIENT_WGSL, GpuGrid, GpuOps, LAPLACIAN_WGSL};
-pub use solve::GpuSolver;
+pub use preview::GpuPreviewModel;
+pub use surface::GpuSurface;
 
 /// The daily mean insolation of each cell, as in
 /// `isotherm_sim::daily_mean_insolation`. Each invocation reads the latitude
@@ -90,12 +99,19 @@ mod tests {
 
     #[test]
     fn model_shader_is_valid() {
-        validate(model::MODEL_WGSL);
+        validate(preview::model::MODEL_WGSL);
+        validate(preview::solve::SOLVE_WGSL);
     }
 
     #[test]
-    fn solve_shader_is_valid() {
-        validate(solve::SOLVE_WGSL);
+    fn core_shader_is_valid() {
+        validate(&core::core_wgsl());
+        validate(core::modes::MODES_WGSL);
+    }
+
+    #[test]
+    fn coupling_shader_is_valid() {
+        validate(include_str!("shaders/coupling.wgsl"));
     }
 
     #[test]

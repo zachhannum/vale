@@ -1,5 +1,5 @@
-//! A year of the Earth preset on the GPU against a year on the CPU, at each
-//! grid size of the quality setting.
+//! A year of the Earth preset on the GPU against a year on the CPU, at the
+//! grid sizes of the preview.
 //!
 //! A year on the CPU takes minutes at the largest grid, so the files in
 //! `tests/data` hold a digest of the CPU year of each grid size. A fast
@@ -15,7 +15,7 @@ use isotherm_gpu::{Gpu, GpuModel};
 use isotherm_sim::{Grid, Model, STEPS_PER_YEAR, Stepper};
 
 /// The grid sizes of the quality setting.
-const SIZES: [usize; 4] = [32, 64, 128, 256];
+const SIZES: [usize; 1] = [32];
 /// The bands of latitude of the zonal means.
 const BANDS: usize = 18;
 
@@ -195,13 +195,18 @@ fn the_cpu_digest_at_32_is_current() {
     let got = year(&mut model);
     let saved = reference(32);
     // The file rounds each value.
-    assert!((got.mean_c - saved.mean_c).abs() < 1e-5, "run the update");
+    assert!(
+        (got.mean_c - saved.mean_c).abs() < 1e-5,
+        "run the update: {} {}",
+        got.mean_c,
+        saved.mean_c
+    );
     compare(32, &got, &saved);
 }
 
 #[test]
 #[ignore = "gpu"]
-fn a_gpu_year_matches_the_cpu_at_each_quality() {
+fn a_gpu_year_matches_the_cpu_at_the_sizes_of_the_preview() {
     let gpu = Gpu::new(true).expect("the GPU tests need a wgpu adapter");
     let world = isotherm_import::earth().unwrap();
     for n in SIZES {

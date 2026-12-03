@@ -6,6 +6,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     let mut app = None;
     if let Some(years) = args.run_years {
+        args.check_core()?;
         let mut ran = IsothermApp::from_args(&args, None)?;
         let gpu = match args.engine {
             EngineArg::Gpu => Some(
@@ -17,7 +18,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let warm = args
             .warm_start
             .then(|| isotherm_app::warm::path(&isotherm_app::warm::dir(), &ran.doc, args.grid));
-        let text = ran.run_years_on(years, args.grid, gpu.as_ref(), warm.as_deref())?;
+        if args.core.is_some()
+            || isotherm_sim::AirKind::for_face_size(args.grid) == isotherm_sim::AirKind::Core
+        {
+            let core = args
+                .core
+                .unwrap_or_else(|| isotherm_sim::atmos::default_core(args.grid));
+            println!("core {core} cells on each face");
+        }
+        let text =
+            ran.run_years_core(years, args.grid, gpu.as_ref(), warm.as_deref(), args.core)?;
         println!("{text}");
         if args.score_observations || args.score_koppen {
             let dir = isotherm_app::checks::dir(&ran.doc, args.grid);

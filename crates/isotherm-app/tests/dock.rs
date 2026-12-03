@@ -17,8 +17,9 @@ use isotherm_app::document::Document;
 use isotherm_app::explore::{self, Flow, Layer};
 use isotherm_app::headless::harness_with;
 use isotherm_app::rivers::{self, MIN_DISCHARGE};
+use isotherm_app::run::Simulation;
 use isotherm_fields::{Means, Output, Period};
-use isotherm_sim::STEPS_PER_YEAR;
+use isotherm_sim::{RunState, STEPS_PER_YEAR};
 use isotherm_store::WorldFile;
 use isotherm_world::{Planet, World};
 use vale_shell::dock::menu::{CLOSE_ALL, RESET_LAYOUT};
@@ -124,16 +125,36 @@ fn start_place(h: &H) -> egui::Pos2 {
 /// The face size of the runs of the tests.
 const RUN_FACE: usize = 4;
 
-/// An app with a world file in `dir` and a paused run of one year.
-fn run_app(dir: &std::path::Path) -> IsothermApp {
+/// The core grid of the runs of the tests.
+const RUN_CORE: usize = 2;
+
+/// The state of a run of one year of the flat world, which the first test
+/// that needs it makes.
+static YEAR: std::sync::OnceLock<RunState> = std::sync::OnceLock::new();
+
+fn world_file(dir: &std::path::Path) -> IsothermApp {
     let path = dir.join("world.gpkg");
     WorldFile::create(&path, &World::flat("Run", Planet::earth(), 16), "").unwrap();
     let mut app = IsothermApp::new(Document::open(&path).unwrap(), Layout::Pad);
     app.quality = RUN_FACE;
-    app.start_run();
-    let steps = |app: &IsothermApp| app.run.borrow().sim.as_ref().unwrap().step_count();
-    while steps(&app) < u64::from(STEPS_PER_YEAR) && app.update_run() {}
-    app.pause();
+    app
+}
+
+/// An app with a world file in `dir` and a paused run of one year.
+fn run_app(dir: &std::path::Path) -> IsothermApp {
+    let mut app = world_file(dir);
+    let year = YEAR.get_or_init(|| {
+        let key = app.doc.settings_key(RUN_FACE);
+        let mut sim =
+            Simulation::new_with_core(&app.doc.world, RUN_FACE, key, false, None, Some(RUN_CORE));
+        sim.run_steps(u64::from(STEPS_PER_YEAR));
+        sim.snapshot().unwrap()
+    });
+    let sim =
+        Simulation::restore_with_core(&app.doc.world, year.clone(), false, None, Some(RUN_CORE))
+            .unwrap();
+    app.run.borrow_mut().sim = Some(sim);
+    app.update_run();
     app
 }
 
@@ -163,7 +184,7 @@ fn a_closed_header_shows_a_summary() {
     let app = h.state();
     // The Legend is open, and the other panels are closed.
     assert!(!app.dock.folded(Panel::Legend));
-    assert_eq!(app.summary(Panel::Legend), "Temperature · July");
+    assert_eq!(app.summary(Panel::Legend), "Temperature · July · Preview");
     assert_eq!(app.summary(Panel::Layers), "Temperature");
     let point = app.summary(Panel::Point);
     assert!(point.ends_with(" °C"), "{point}");
@@ -229,7 +250,8 @@ fn the_panel_flag_opens_a_panel() {
         let name = panel.name().to_lowercase();
         let args =
             Args::try_parse_from(["isotherm-app", "--layout", "pad", "--panel", &name]).unwrap();
-        let app = IsothermApp::from_args(&args, None).unwrap();
+        let files = Box::new(vale_shell::files::PlainFiles);
+        let app = IsothermApp::from_args_with(&args, None, None, files, false).unwrap();
         assert!(app.dock.shows(panel) && !app.dock.folded(panel), "{name}");
         assert!(app.dock_open);
     }
@@ -285,7 +307,9 @@ fn the_overlay_has_the_resolution_of_the_terrain() {
 
 #[test]
 fn the_month_bar_works_during_a_run() {
-    let mut h = harness(sample(None));
+    let mut app = sample(None);
+    app.quality = RUN_FACE;
+    let mut h = harness(app);
     click(&mut h, RUN_CLIMATE);
     assert!(h.state().running());
     click(&mut h, "Mar");
@@ -317,7 +341,10 @@ fn the_globe_and_the_month_bar_stay_at_the_middle_when_the_dock_opens_and_closes
 fn the_legend_shows_the_layer_the_month_and_the_ramp_with_its_unit() {
     let h = harness(sample(Some(zonal_means())));
     let texts = painted(&h);
-    assert!(texts.iter().any(|t| t == "Temperature · July"), "{texts:?}");
+    assert!(
+        texts.iter().any(|t| t == "Temperature · July · Preview"),
+        "{texts:?}"
+    );
     assert!(texts.iter().any(|t| t == "°C"), "{texts:?}");
     assert!(card(&h, STRIPES).is_none());
 }
@@ -327,7 +354,7 @@ fn during_a_run_the_legend_has_the_year() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(run_app(dir.path()));
     let name = h.state().legend_name(true);
-    assert_eq!(name, "Temperature · July · year 1");
+    assert_eq!(name, "Temperature · July · year 1 · Preview");
     assert!(painted(&h).contains(&name));
 }
 
@@ -768,4 +795,30 @@ fn a_tap_on_the_warning_sign_opens_the_reason_of_a_failed_run() {
         tap(&mut h, egui::pos2(size.0 / 2.0, size.1 * 0.7));
         assert!(card(&h, FAILURE_CARD).is_none(), "{size:?}");
     }
+}
+
+/// Twelve months of a flat temperature at face size `face_size`.
+fn flat_means(face_size: usize) -> Means {
+    let values = vec![15.0; isotherm_fields::cells(face_size)];
+    let mut means = Means::new(face_size, &[Output::Temperature]);
+    for month in 0..12 {
+        means.add(month, &[&values]);
+    }
+    means.close();
+    means
+}
+
+#[test]
+fn the_legend_names_a_result_of_the_preview_and_not_one_of_the_core() {
+    let preview = harness(sample(Some(flat_means(32))));
+    assert!(preview.state().preview_result());
+    let name = preview.state().legend_name(true);
+    assert_eq!(name, "Temperature · July · Preview");
+    assert!(painted(&preview).contains(&name));
+    let core = harness(sample(Some(flat_means(64))));
+    assert!(!core.state().preview_result());
+    assert_eq!(core.state().legend_name(true), "Temperature · July");
+    assert!(!painted(&core).iter().any(|t| t.contains("Preview")));
+    let none = harness(sample(None));
+    assert!(!none.state().preview_result());
 }

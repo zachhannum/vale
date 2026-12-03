@@ -6,7 +6,7 @@
 //! value at an edge is the mean of the two linear reconstructions from the
 //! cells on its sides, not the mean of the two cell values.
 
-use crate::grid::{Grid, Vector, add, dot, scale, sub};
+use crate::grid::{Grid, Vector, add, cross, dot, normalize, scale, sub};
 
 /// The operators of one grid, with scratch space.
 pub struct Ops<'g> {
@@ -170,20 +170,6 @@ impl Stencil {
         let mut columns = Vec::with_capacity(n);
         let mut weights = Vec::with_capacity(n);
         let mut row: Vec<(u32, f64)> = Vec::with_capacity(32);
-        fn add(row: &mut Vec<(u32, f64)>, cell: usize, w: f64) {
-            match row.iter_mut().find(|(c, _)| *c as usize == cell) {
-                Some((_, v)) => *v += w,
-                None => row.push((cell as u32, w)),
-            }
-        }
-        // `s` times the gradient of cell `c` dotted with `m`.
-        let add_gradient = |row: &mut Vec<(u32, f64)>, c: usize, m: Vector, s: f64| {
-            for (e, w) in grid.edges(c).iter().zip(grid.lsq(c)) {
-                let coefficient = s * dot(m, *w);
-                add(row, e.neighbor as usize, coefficient);
-                add(row, c, -coefficient);
-            }
-        };
         // The share of the north in the coefficient of each cell.
         let north = |c: usize| if grid.center(c)[2] > 0.0 { 1.0 } else { 0.0 };
         let mut class = Vec::with_capacity(n);
@@ -194,7 +180,7 @@ impl Stencil {
             let mut c = [i as u32; STENCIL_WIDTH];
             for (pass, out) in rows.iter_mut().enumerate() {
                 row.clear();
-                add(&mut row, i, 0.0);
+                put(&mut row, i, 0.0);
                 let scale_i = 1.0 / grid.area(i);
                 for e in grid.edges(i) {
                     let j = e.neighbor as usize;
@@ -206,10 +192,10 @@ impl Stencil {
                     let nt = dot(e.normal, e.tangent);
                     let m = sub(e.normal, scale(e.tangent, nt));
                     let s = k * e.length * scale_i;
-                    add(&mut row, j, s * nt / e.distance);
-                    add(&mut row, i, -s * nt / e.distance);
-                    add_gradient(&mut row, i, m, 0.5 * s);
-                    add_gradient(&mut row, j, m, 0.5 * s);
+                    put(&mut row, j, s * nt / e.distance);
+                    put(&mut row, i, -s * nt / e.distance);
+                    add_gradient(grid, &mut row, i, m, 0.5 * s);
+                    add_gradient(grid, &mut row, j, m, 0.5 * s);
                 }
                 assert!(row.len() <= STENCIL_WIDTH, "a row has {} cells", row.len());
                 for (k, &(cell, weight)) in row.iter().enumerate() {
@@ -239,6 +225,118 @@ impl Stencil {
             weights,
             class,
             mixed,
+            factor: [1.0; 3],
+        }
+    }
+
+    /// The flux operator `−∇·(A ∇q) + ∇·(B k×∇q)` on a sphere of radius
+    /// `radius`, with `A` and `B` given in each cell. `k` is the unit
+    /// vector up. The coefficient of an edge is the mean of the two cells.
+    ///
+    /// The `A` flux is that of [`Stencil::new`]. The flux of the `B` part
+    /// through an edge is the difference of `q` between the two ends of the
+    /// edge, with `q` at a corner the mean of the cells that meet there. The
+    /// fluxes of the edges of a cell then cancel for a constant `B`, and an
+    /// edge carries the same flux out of one cell and into the other. A
+    /// constant `q` gives 0 in each row.
+    pub fn damped(grid: &Grid, a: &[f64], b: &[f64], radius: f64) -> Stencil {
+        let n = grid.len();
+        let mut columns = Vec::with_capacity(n);
+        let mut weights = Vec::with_capacity(n);
+        let mut row: Vec<(u32, f64)> = Vec::with_capacity(32);
+        // The corners of a cell at each end of its edges, in the order of
+        // the edges, and the corners as `crate::solver::diagonals` orders
+        // them: −x−y, +x−y, −x+y, +x+y.
+        const ENDS: [[usize; 2]; 4] = [[0, 2], [1, 3], [0, 1], [2, 3]];
+        for i in 0..n {
+            row.clear();
+            put(&mut row, i, 0.0);
+            let c = grid.center(i);
+            let edges = grid.edges(i);
+            let scale_i = 1.0 / (grid.area(i) * radius * radius);
+            // The cells that meet at each corner, and its direction.
+            let diagonal = crate::solver::diagonals(grid, i);
+            let meeting: [Vec<usize>; 4] = std::array::from_fn(|k| {
+                let mut cells = vec![
+                    i,
+                    edges[k % 2].neighbor as usize,
+                    edges[2 + k / 2].neighbor as usize,
+                ];
+                if diagonal[k] != u32::MAX {
+                    cells.push(diagonal[k] as usize);
+                }
+                cells
+            });
+            let corner: [Vector; 4] = std::array::from_fn(|k| {
+                normalize(
+                    meeting[k]
+                        .iter()
+                        .fold([0.0; 3], |s, &j| add(s, grid.center(j))),
+                )
+            });
+            for (k, e) in edges.iter().enumerate() {
+                let j = e.neighbor as usize;
+                let (a_e, b_e) = (0.5 * (a[i] + a[j]), 0.5 * (b[i] + b[j]));
+                let nt = dot(e.normal, e.tangent);
+                let m = sub(e.normal, scale(e.tangent, nt));
+                let s = e.length * scale_i;
+                put(&mut row, j, -a_e * s * nt / e.distance);
+                put(&mut row, i, a_e * s * nt / e.distance);
+                add_gradient(grid, &mut row, i, m, -0.5 * a_e * s);
+                add_gradient(grid, &mut row, j, m, -0.5 * a_e * s);
+                // The B flux runs along `n × k`, so the end of the edge on
+                // that side counts with the sign +.
+                let up = normalize(add(c, e.mid_offset));
+                let along = cross(e.normal, up);
+                let [first, second] = ENDS[k];
+                let (start, end) = if dot(sub(corner[second], corner[first]), along) > 0.0 {
+                    (first, second)
+                } else {
+                    (second, first)
+                };
+                for (corner, sign) in [(end, 1.0), (start, -1.0)] {
+                    let cells = &meeting[corner];
+                    for &cell in cells {
+                        put(&mut row, cell, sign * b_e * scale_i / cells.len() as f64);
+                    }
+                }
+            }
+            assert!(row.len() <= STENCIL_WIDTH, "a row has {} cells", row.len());
+            let mut cols = [i as u32; STENCIL_WIDTH];
+            let mut w = [0.0; STENCIL_WIDTH];
+            for (k, &(cell, weight)) in row.iter().enumerate() {
+                cols[k] = cell;
+                w[k] = weight;
+            }
+            columns.push(cols);
+            weights.push(w);
+        }
+        Stencil {
+            columns,
+            weights,
+            class: vec![0; n],
+            mixed: Vec::new(),
+            factor: [1.0; 3],
+        }
+    }
+
+    /// A stencil from its rows: the cells and the weights of each row. The
+    /// first entry of a row is the cell itself. A row with fewer cells
+    /// repeats the cell, with the weight 0.
+    pub fn from_rows(
+        columns: Vec<[u32; STENCIL_WIDTH]>,
+        weights: Vec<[f64; STENCIL_WIDTH]>,
+    ) -> Stencil {
+        assert_eq!(columns.len(), weights.len());
+        for (i, c) in columns.iter().enumerate() {
+            assert_eq!(c[0] as usize, i, "the first entry of a row is the cell");
+        }
+        let n = columns.len();
+        Stencil {
+            columns,
+            weights,
+            class: vec![0; n],
+            mixed: Vec::new(),
             factor: [1.0; 3],
         }
     }
@@ -293,6 +391,24 @@ impl Stencil {
         }
     }
 
+    /// `out = q − c ∇²q`, in one pass.
+    pub fn apply_shifted(&self, q: &[f64], c: f64, out: &mut [f64]) {
+        for ((((out, cols), w), class), qi) in out
+            .iter_mut()
+            .zip(&self.columns)
+            .zip(&self.weights)
+            .zip(&self.class)
+            .zip(q)
+        {
+            let mut sum = 0.0;
+            for k in 0..STENCIL_WIDTH {
+                sum += w[k] * q[cols[k] as usize];
+            }
+            let lap = sum * self.factor[*class as usize];
+            *out = qi - c * lap;
+        }
+    }
+
     /// The weight of the cell itself in its row. The first entry of a row
     /// is the cell.
     pub fn diagonal(&self, i: usize) -> f64 {
@@ -318,6 +434,23 @@ impl Stencil {
     }
 }
 
+/// Adds `w` to the entry of `cell` in a row.
+fn put(row: &mut Vec<(u32, f64)>, cell: usize, w: f64) {
+    match row.iter_mut().find(|(c, _)| *c as usize == cell) {
+        Some((_, v)) => *v += w,
+        None => row.push((cell as u32, w)),
+    }
+}
+
+/// Adds `s` times the gradient of cell `c` dotted with `m` to a row.
+fn add_gradient(grid: &Grid, row: &mut Vec<(u32, f64)>, c: usize, m: Vector, s: f64) {
+    for (e, w) in grid.edges(c).iter().zip(grid.lsq(c)) {
+        let coefficient = s * dot(m, *w);
+        put(row, e.neighbor as usize, coefficient);
+        put(row, c, -coefficient);
+    }
+}
+
 /// The least-squares gradient of `q`, on the unit sphere.
 pub fn gradient(grid: &Grid, q: &[f64], out: &mut [Vector]) {
     for (i, out) in out.iter_mut().enumerate() {
@@ -331,7 +464,7 @@ pub fn gradient(grid: &Grid, q: &[f64], out: &mut [Vector]) {
 
 /// The Barth–Jespersen factor of a cell, from 0 for a constant value to 1
 /// for the full gradient.
-fn barth_jespersen(grid: &Grid, q: &[f64], g: &[Vector], i: usize) -> f64 {
+pub(crate) fn barth_jespersen(grid: &Grid, q: &[f64], g: &[Vector], i: usize) -> f64 {
     let edges = grid.edges(i);
     let (mut lo, mut hi) = (q[i], q[i]);
     for e in edges {
@@ -353,4 +486,21 @@ fn barth_jespersen(grid: &Grid, q: &[f64], g: &[Vector], i: usize) -> f64 {
 /// The tangent part of a vector at the unit vector `c`.
 pub fn tangent_part(v: Vector, c: Vector) -> Vector {
     sub(v, scale(c, dot(v, c)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stencil_from_the_rows_of_another_gives_the_same_result() {
+        let grid = Grid::new(8);
+        let a = Stencil::new(&grid);
+        let b = Stencil::from_rows(a.columns().to_vec(), a.weights().to_vec());
+        let q: Vec<f64> = (0..grid.len()).map(|i| grid.center(i)[0].sin()).collect();
+        let (mut x, mut y) = (vec![0.0; q.len()], vec![0.0; q.len()]);
+        a.apply(&q, &mut x);
+        b.apply(&q, &mut y);
+        assert_eq!(x, y);
+    }
 }

@@ -137,6 +137,9 @@ pub(crate) fn write_run(tx: &Transaction, state: &RunState) -> Result<(), StoreE
         "streamfunction",
         deflate_f64(&state.streamfunction)?
     ])?;
+    if !state.air.is_empty() {
+        grid.execute(params!["air", deflate_f64(&state.air)?])?;
+    }
     let water = &state.water;
     if !water.humidity.is_empty() {
         grid.execute(params!["humidity", deflate_f64(&water.humidity)?])?;
@@ -242,6 +245,19 @@ fn read_run_of(conn: &Connection, any_version: bool) -> Result<Option<RunState>,
         Ok(values)
     };
     let grid = |name: &str| sized(name, len);
+    // The size of the air depends on the grid of the damped mode, so the
+    // model checks it. An older run has none.
+    let air_blob: Option<Vec<u8>> = conn
+        .query_row(
+            "SELECT data FROM isotherm_run_grid WHERE name = 'air'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let air = match air_blob {
+        Some(blob) => inflate_f64(&blob)?,
+        None => Vec::new(),
+    };
     // A run with no water grids starts its water from the start of a run.
     let has_water: bool = conn.query_row(
         "SELECT count(*) > 0 FROM isotherm_run_grid WHERE name = 'humidity'",
@@ -344,6 +360,7 @@ fn read_run_of(conn: &Connection, any_version: bool) -> Result<Option<RunState>,
             "streamfunction",
             6 * isotherm_sim::gyre::face_size(n).pow(2),
         )?,
+        air,
         settings_key: head.settings_key,
         end: head.end,
         years: years.into_iter().map(|(_, y)| y).collect(),

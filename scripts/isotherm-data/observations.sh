@@ -33,8 +33,9 @@ fetch() {
 	return 1
 }
 
-# The 0.5° and 1° climatologies and the Köppen-Geiger maps of Beck et al.
-# (2023), version 2 on figshare.
+# The 0.1°, 0.5°, and 1° climatologies and the Köppen-Geiger maps of Beck et
+# al. (2023), version 2 on figshare. The grids 128 and 256 use 0.1°.
+fetch "https://ndownloader.figshare.com/files/61012831" "$data/climate_data_0p1.zip"
 fetch "https://ndownloader.figshare.com/files/61012816" "$data/climate_data_0p5.zip"
 fetch "https://ndownloader.figshare.com/files/61012813" "$data/climate_data_1p0.zip"
 fetch "https://ndownloader.figshare.com/files/61012822" "$data/koppen_geiger_tif.zip"
