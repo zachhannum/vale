@@ -42,6 +42,10 @@ pub struct Setup {
     /// The conductance of the diffusion of the ocean on the unit sphere,
     /// in W/K.
     pub ocean_conductance: f64,
+    /// The ocean of the preview: gyres with a wall on every coast and a
+    /// boundary layer of two cells, no heat of the Ekman transport, and the
+    /// diffusivity of the preview.
+    pub preview_ocean: bool,
     /// The albedo of each surface at sea level at the top of the
     /// atmosphere, for the light of the star.
     pub albedo_sea: f64,
@@ -139,6 +143,15 @@ impl State {
 }
 
 impl Setup {
+    /// The setup with the ocean of the preview.
+    pub fn for_preview(mut self) -> Setup {
+        let p = &self.params;
+        self.ocean_conductance =
+            p.ocean_capacity * p.preview_ocean_diffusivity / (self.radius_m * self.radius_m);
+        self.preview_ocean = true;
+        self
+    }
+
     pub fn new(world: &World, grid: &Grid, params: Params) -> Setup {
         let planet: &Planet = &world.planet;
         let sky = Sky::new(planet);
@@ -198,6 +211,7 @@ impl Setup {
             ground_share_ice: params.ground_share(params.albedo_ice, visible),
             sky,
             ocean_conductance: params.ocean_capacity * params.ocean_diffusivity / (r * r),
+            preview_ocean: false,
             atmosphere,
             dt: sky.period_s() / f64::from(STEPS_PER_YEAR),
             diffusion: ps * d / (g * r * r),

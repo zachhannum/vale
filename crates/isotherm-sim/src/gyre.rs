@@ -7,7 +7,7 @@ use std::f64::consts::PI;
 use crate::Setup;
 use crate::circulation::east_north;
 use crate::grid::{Grid, Vector, add, cross, dot, scale};
-use crate::ops::tangent_part;
+use crate::ops::{gradient, tangent_part};
 
 /// The face size of the grid of the gyres of the core.
 pub const CORE_FACE: usize = 128;
@@ -39,7 +39,7 @@ pub fn face_size(n: usize) -> usize {
 fn friction(setup: &Setup, m: usize) -> f64 {
     let dx = setup.radius_m * PI / 2.0 / m as f64;
     let beta = 2.0 * setup.omega.abs() / setup.radius_m;
-    if m < CORE_FACE {
+    if setup.preview_ocean {
         return beta * dx * PREVIEW_BOUNDARY_CELLS;
     }
     BOTTOM_FRICTION.max(beta * dx / 2.0)
@@ -67,6 +67,11 @@ pub struct Gyres {
     diag: Vec<f64>,
     coef: Vec<[f64; 4]>,
     shore_coef: Vec<Vec<f64>>,
+    /// The transport of each cell of the gyres of the preview, in m²/s.
+    flow: Vec<Vector>,
+    /// The transport of each cell of the model of the preview, in m²/s.
+    cell: Vec<Vector>,
+    preview: bool,
     /// The unknowns: the streamfunction of each sea cell, then the
     /// constant of each island.
     x: Vec<f64>,
@@ -119,7 +124,15 @@ impl Gyres {
             let land = owner.iter().map(|&o| setup.land[o as usize]).collect();
             (Vec::new(), owner, land)
         };
-        let (node, shores) = islands(&grid, &land);
+        let (node, shores) = if setup.preview_ocean {
+            // Every coast of the preview is a wall.
+            let node = (0..k)
+                .map(|i| if land[i] { NONE } else { i as u32 })
+                .collect();
+            (node, Vec::new())
+        } else {
+            islands(&grid, &land)
+        };
         let islands = shores.len();
         let a = setup.radius_m;
         let omega = setup.omega;
@@ -171,6 +184,17 @@ impl Gyres {
             diag,
             coef,
             shore_coef,
+            flow: if setup.preview_ocean {
+                vec![[0.0; 3]; k]
+            } else {
+                Vec::new()
+            },
+            cell: if setup.preview_ocean {
+                vec![[0.0; 3]; fine.len()]
+            } else {
+                Vec::new()
+            },
+            preview: setup.preview_ocean,
             x: zeros(),
             psi: vec![0.0; k],
             stress: vec![[0.0; 3]; k],
@@ -332,7 +356,11 @@ impl Gyres {
     /// of the edge minus the one at its end. The transports of a cell sum to
     /// 0, so the flow has no divergence however narrow its currents are.
     /// 0 through a coast.
-    pub fn edge_transport(&self, fine: &Grid, setup: &Setup, out: &mut [[f64; 4]]) {
+    pub fn edge_transport(&mut self, fine: &Grid, setup: &Setup, out: &mut [[f64; 4]]) {
+        if self.preview {
+            self.preview_transport(fine, setup, out);
+            return;
+        }
         for (i, row) in out.iter_mut().enumerate() {
             *row = [0.0; 4];
             if setup.land[i] {
@@ -353,6 +381,71 @@ impl Gyres {
                 row[k] = self.psi_at(start) - self.psi_at(end);
             }
         }
+    }
+
+    /// The transport through each edge of the preview: the mean of the
+    /// transports of its two cells, from the gradient of the streamfunction
+    /// on the grid of the gyres, spread to each cell of the model with
+    /// weights that fall to 0 at the distance of one cell of the gyres.
+    fn preview_transport(&mut self, fine: &Grid, setup: &Setup, out: &mut [[f64; 4]]) {
+        let a = setup.radius_m;
+        gradient(&self.grid, &self.psi, &mut self.flow);
+        for i in 0..self.grid.len() {
+            let c = self.grid.center(i);
+            self.flow[i] = if self.land[i] {
+                [0.0; 3]
+            } else {
+                cross(c, scale(tangent_part(self.flow[i], c), 1.0 / a))
+            };
+        }
+        let radius = PI / 2.0 / self.grid.n() as f64;
+        let mut cell = std::mem::take(&mut self.cell);
+        for (i, out) in cell.iter_mut().enumerate() {
+            *out = {
+                if setup.land[i] {
+                    *out = [0.0; 3];
+                    continue;
+                }
+                let d = fine.center(i);
+                let p = self.parent[i] as usize;
+                let mut sum = [0.0; 3];
+                let mut total = 0.0;
+                let cells = std::iter::once(p)
+                    .chain(self.grid.edges(p).iter().map(|e| e.neighbor as usize));
+                for j in cells {
+                    if self.land[j] {
+                        continue;
+                    }
+                    let dist = dot(d, self.grid.center(j)).clamp(-1.0, 1.0).acos();
+                    let w = (1.0 - dist / radius).max(0.0);
+                    sum = add(sum, scale(self.flow[j], w));
+                    total += w;
+                }
+                if total > 0.0 {
+                    tangent_part(scale(sum, 1.0 / total), d)
+                } else {
+                    [0.0; 3]
+                }
+            };
+        }
+        for (i, row) in out.iter_mut().enumerate() {
+            *row = [0.0; 4];
+            if setup.land[i] {
+                continue;
+            }
+            for (k, e) in fine.edges(i).iter().enumerate() {
+                let j = e.neighbor as usize;
+                if !setup.land[j] {
+                    row[k] = dot(scale(add(cell[i], cell[j]), 0.5), e.normal) * e.length * a;
+                }
+            }
+        }
+        self.cell = cell;
+    }
+
+    /// The transport of each cell of the model of the preview, in m²/s.
+    pub fn preview_cells(&self) -> &[Vector] {
+        &self.cell
     }
 
     /// BiCGSTAB with a Jacobi preconditioner. Returns the iterations.
@@ -473,7 +566,7 @@ impl Gyres {
         .iter()
         .map(|v| v.capacity())
         .sum::<usize>();
-        let vectors = self.stress.capacity();
+        let vectors = self.stress.capacity() + self.flow.capacity() + self.cell.capacity();
         let shores: usize = self.shores.iter().map(|s| s.capacity() * 8).sum::<usize>()
             + self
                 .shore_coef

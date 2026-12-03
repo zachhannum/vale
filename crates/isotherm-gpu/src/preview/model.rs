@@ -478,7 +478,7 @@ impl GpuPreviewModel {
         params: Params,
     ) -> Result<GpuPreviewModel, String> {
         let grid = Grid::new(face_size);
-        let setup = Setup::new(world, &grid, params);
+        let setup = Setup::new(world, &grid, params).for_preview();
         let state = setup.initial_state(&grid);
         let water = setup.initial_water(&state);
         let circulation = Circulation::new(&grid, &setup, &state.temperature);
@@ -508,7 +508,7 @@ impl GpuPreviewModel {
         }
         let water = std::mem::take(&mut saved.water);
         let (state, ledger) = saved.into_parts(grid.len())?;
-        let setup = Setup::new(world, &grid, Params::earth());
+        let setup = Setup::new(world, &grid, Params::earth()).for_preview();
         let water = if water.humidity.is_empty() {
             setup.initial_water(&state)
         } else if water.fits(grid.len()) {

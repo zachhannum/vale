@@ -23,6 +23,9 @@ const EKMAN_DAMPING: f64 = 1e-5;
 /// The weight α of the temperature of the mixed layer in the temperature of
 /// the return flow of the Ekman transport, of Codron (2012, Eq. 4).
 const RETURN_WEIGHT: f64 = 2.0 / 3.0;
+/// The latitude of the rate that limits the Ekman transport that the
+/// preview shows.
+const PREVIEW_EKMAN_LATITUDE_DEG: f64 = 5.0;
 /// The factor β of the Ekman current at the depth of the drogues of 15 m,
 /// in 1/√s, and its angle to the stress, of Ralph and Niiler (1999).
 const DROGUE_FACTOR: f64 = 0.065;
@@ -283,7 +286,17 @@ impl Circulation {
             let ekman = balance(tau, c, EKMAN_DAMPING, 2.0 * omega * c[2]);
             self.ekman[i] = ekman;
             let f = 2.0 * omega * c[2];
-            self.current[i] = add(tangent(geostrophic, c), drogue_current(tau, c, f));
+            self.current[i] = if setup.preview_ocean {
+                // The preview shows the gyres over the thermocline and the
+                // Ekman transport over the mixed layer.
+                let rate = 2.0 * omega.abs() * PREVIEW_EKMAN_LATITUDE_DEG.to_radians().sin();
+                add(
+                    scale(self.gyres.preview_cells()[i], 1.0 / THERMOCLINE_M),
+                    scale(balance(tau, c, rate, f), 1.0 / depth),
+                )
+            } else {
+                add(tangent(geostrophic, c), drogue_current(tau, c, f))
+            };
         }
         // The rates of the inflow through each edge. The Ekman transport
         // carries the temperature of the mixed layer, and its return flow
@@ -291,7 +304,9 @@ impl Circulation {
         // (1 − α) (T − T_f) (Codron 2012, Eqs. 4 and 6). In the form of the
         // inflow, the outflow and the inflow of a cell differ by the
         // convergence, which acts on its own T − T_f.
-        let share = (1.0 - RETURN_WEIGHT) * setup.params.current_heat / depth;
+        // The preview carries no heat with the Ekman transport.
+        let ekman_heat = if setup.preview_ocean { 0.0 } else { 1.0 };
+        let share = ekman_heat * (1.0 - RETURN_WEIGHT) * setup.params.current_heat / depth;
         let mut worst: f64 = 0.0;
         for i in 0..n {
             self.inflow[i] = [0.0; 4];
