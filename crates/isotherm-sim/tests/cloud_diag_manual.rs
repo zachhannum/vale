@@ -6,6 +6,7 @@
 //! Reference, by 15 degree band from the south (approximate, read from
 //! plots): total cover from ISCCP-H and ERA5 climatologies; the cloud
 //! effects from the CERES EBAF annual zonal means (Loeb et al. 2018).
+#![allow(clippy::needless_range_loop)]
 
 use isotherm_sim::atmos::atmosphere::LEVELS;
 use isotherm_sim::atmos::clouds::{CloudIn, cloud_types, first_tropospheric_level, total_cover};
