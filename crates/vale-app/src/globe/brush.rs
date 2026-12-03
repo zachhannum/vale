@@ -1145,7 +1145,9 @@ impl Tip<'_> {
             invert: self.brush.noise_inverted,
             relief: self.brush.noise_relief,
             grain: match self.brush.mode {
-                Mode::Noise => self.brush.noise_grain,
+                Mode::Noise => {
+                    self.brush.noise_grain * self.brush.pressure_scale(PressureTarget::Grain, pen)
+                }
                 _ => 0.0,
             },
             channel: ChannelShape::default(),
@@ -1670,6 +1672,45 @@ mod tests {
         );
         assert!((half.lower - 0.5 * full.lower).abs() < 1e-12);
         assert_eq!(half.strength, full.strength);
+    }
+
+    #[test]
+    fn the_grain_of_noise_follows_the_pressure() {
+        let mut brush = pressure_brush(Mode::Noise, &[PressureTarget::Grain]);
+        brush.noise_grain = 4.0;
+        // A stamp with grain waits for the next one, so a tap ends the
+        // stroke.
+        let grain = |pressure: f64| {
+            let mut out = Vec::new();
+            let mut stroke = Stroke::default();
+            let sample = Sample {
+                pressure: Some(pressure),
+                ..sample(0.0, 0.1)
+            };
+            stroke.add_sample(&brush, 1024, sample, |_| 7, &mut out);
+            stroke.finish(&brush, 1024, &mut out);
+            out[0].grain
+        };
+        assert_eq!(grain(1.0), 4.0);
+        assert!((grain(0.25) - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_size_and_hardness_of_a_sea_floor_stamp_follow_the_pressure() {
+        for mode in [Mode::Seamounts, Mode::Plateau, Mode::Margin] {
+            let targets = [PressureTarget::Size, PressureTarget::Hardness];
+            let brush = pressure_brush(mode, &targets);
+            let (full, half) = (
+                first_stamp(&brush, Some(1.0)),
+                first_stamp(&brush, Some(0.5)),
+            );
+            let size = SIZE_FLOOR + (1.0 - SIZE_FLOOR) * 0.5;
+            assert!((half.radius - size * full.radius).abs() < 1e-12, "{mode:?}");
+            assert!(
+                (half.hardness - 0.5 * full.hardness).abs() < 1e-12,
+                "{mode:?}"
+            );
+        }
     }
 
     #[test]
