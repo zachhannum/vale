@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -3025,6 +3025,7 @@ pub enum Op {
         ground: Vec<(u32, TexelRect, Vec<u16>)>,
         stroke: u64,
         time: Instant,
+        batch: Arc<LineBatch>,
     },
     /// Reads texels back for the CPU heightmap.
     Readback {
@@ -3135,6 +3136,30 @@ impl Drop for Token {
     }
 }
 
+/// The count of the batches of line plans that went to the GPU and that the
+/// GPU did not finish.
+#[derive(Default)]
+pub struct LineFlow {
+    count: AtomicUsize,
+}
+
+impl LineFlow {
+    pub fn in_flight(&self) -> usize {
+        self.count.load(Ordering::Relaxed)
+    }
+}
+
+/// The line plans of one frame, from `Link::line_batch` until the GPU
+/// finishes the last of them, or until they drop. Each `Op::Line` of the
+/// frame holds it.
+pub struct LineBatch(Arc<LineFlow>);
+
+impl Drop for LineBatch {
+    fn drop(&mut self) {
+        self.0.count.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// A thread that polls the device while results are in flight. wgpu runs a
 /// callback only during a submit or a poll, so without the thread a result
 /// arrives one frame late.
@@ -3205,6 +3230,7 @@ pub struct Link {
     vtiles: Arc<Mutex<(Vec<VTileUpload>, Vec<VTilePage>)>>,
     events: mpsc::Sender<Event>,
     pub busy: Arc<Busy>,
+    pub lines: Arc<LineFlow>,
     /// True when the core pipelines of the globe are ready, or when their
     /// compile failed.
     ready: Arc<AtomicBool>,
@@ -3222,6 +3248,7 @@ impl Link {
             vtiles: Arc::default(),
             events,
             busy: Arc::default(),
+            lines: Arc::default(),
             ready: Arc::default(),
             copy_bytes: Arc::default(),
         };
@@ -3231,6 +3258,17 @@ impl Link {
     /// True when the core pipelines of the globe are ready.
     pub fn ready(&self) -> bool {
         self.ready.load(Ordering::Relaxed)
+    }
+
+    /// Counts a batch of line plans for `Op::Line`.
+    pub fn line_batch(&self) -> Arc<LineBatch> {
+        self.lines.count.fetch_add(1, Ordering::Relaxed);
+        Arc::new(LineBatch(self.lines.clone()))
+    }
+
+    /// Takes the changes that wait for the GPU, for a test with no GPU.
+    pub fn take_ops(&self) -> Vec<(MapKey, Op)> {
+        std::mem::take(&mut *self.ops.lock().expect("no panic holds the lock"))
     }
 
     pub fn push(&self, map: MapKey, op: Op) {
@@ -3471,6 +3509,8 @@ struct Batch<'a> {
     readbacks: Vec<(u64, u32, TexelRect, Readback)>,
     /// The number of stamp passes of each stroke.
     passes: Vec<(u64, u32)>,
+    /// The line plans in the encoder.
+    lines: Vec<Arc<LineBatch>>,
 }
 
 impl Batch<'_> {
@@ -3490,6 +3530,7 @@ impl Batch<'_> {
         };
         tracing::info_span!("gpu.submit").in_scope(|| self.queue.submit([encoder.finish()]));
         let mut stamps = std::mem::take(&mut self.stamps);
+        let lines = std::mem::take(&mut self.lines);
         if let Some(heights) = self.heights.filter(|_| !stamps.is_empty()) {
             heights.begin_batch();
             // The stamps of one pen sample give one delay.
@@ -3507,6 +3548,7 @@ impl Batch<'_> {
                         done,
                     });
                 }
+                drop(lines);
                 drop(token);
             });
         }
@@ -3684,6 +3726,7 @@ impl Batch<'_> {
                 ground,
                 stroke,
                 time,
+                batch,
             } => {
                 // The pass reads the ground that the writes give. A write
                 // runs before the commands of the next submit, so the
@@ -3706,6 +3749,7 @@ impl Batch<'_> {
                 let passes = rects.iter().flatten().count() as u32;
                 self.count_passes(stroke, passes);
                 self.stamps.push((stroke, time));
+                self.lines.push(batch);
             }
             Op::Sea { plan, stroke, time } => {
                 let queue = self.queue;
@@ -3794,6 +3838,7 @@ fn run_ops(device: &wgpu::Device, queue: &wgpu::Queue, res: &mut Resources, fram
         stamps: Vec::new(),
         readbacks: Vec::new(),
         passes: Vec::new(),
+        lines: Vec::new(),
     };
     // The stamps that follow one another in the queue.
     let (mut plans, mut samples) = (Vec::new(), Vec::new());
@@ -3960,6 +4005,20 @@ pub fn nearest_places(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_batch_is_in_flight_until_its_last_plan_drops() {
+        let (link, _events) = Link::new();
+        let (a, b) = (link.line_batch(), link.line_batch());
+        let plan = a.clone();
+        assert_eq!(link.lines.in_flight(), 2);
+        drop(a);
+        assert_eq!(link.lines.in_flight(), 2);
+        drop(plan);
+        assert_eq!(link.lines.in_flight(), 1);
+        drop(b);
+        assert_eq!(link.lines.in_flight(), 0);
+    }
 
     #[test]
     fn the_changes_of_restored_tiles_are_the_tiles() {

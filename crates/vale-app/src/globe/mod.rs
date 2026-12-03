@@ -179,6 +179,11 @@ const LINE_TEXELS_PER_FRAME: usize = 1 << 19;
 /// a large plan.
 const RIDGE_PIECE_TEXELS: usize = 1 << 19;
 
+/// The GPU works on the line plans of at most this number of frames at a
+/// time. Thus the plans of the next frame wait in the queue while the GPU
+/// works on the plans of a frame, and the GPU does not wait for the app.
+const LINE_BATCHES_IN_FLIGHT: usize = 2;
+
 /// A stroke that starts closer to the line of a held ocean ridge than this
 /// many radii of the ridge draws a fracture zone of it.
 const FRACTURE_REACH: f64 = 1.5;
@@ -3815,7 +3820,7 @@ impl Globe {
         self.erode(now);
         self.uplift(now);
         self.hold(now, in_flight);
-        self.ridge(now, in_flight);
+        self.ridge(now);
         self.range();
         self.volcanoes();
         self.margin();
@@ -4609,12 +4614,12 @@ impl Globe {
     /// stroke, which the heightmap holds until the texels of the stroke come
     /// back.
     ///
-    /// The plans of a frame go after the GPU did the plans before them, and
-    /// they hold at most `LINE_TEXELS_PER_FRAME` texels after the first
-    /// one. An ocean ridge, a trench, and a hotspot track go to the GPU after
-    /// the pen goes up.
+    /// A frame sends plans while the GPU works on the plans of fewer than
+    /// `LINE_BATCHES_IN_FLIGHT` frames, and the plans of a frame hold at most
+    /// `LINE_TEXELS_PER_FRAME` texels after the first one. An ocean ridge, a
+    /// trench, and a hotspot track go to the GPU after the pen goes up.
     #[tracing::instrument(name = "globe.ridge", skip_all)]
-    fn ridge(&mut self, now: Instant, in_flight: bool) {
+    fn ridge(&mut self, now: Instant) {
         let tag = self.tag();
         let Some(active) = &mut self.stroke else {
             return;
@@ -4623,11 +4628,13 @@ impl Globe {
             return;
         };
         let later = active.held.is_some() || matches!(ridge.line, BrushLine::Hotspot(_));
-        if in_flight || (later && !active.ended) {
+        let full = self.link.lines.in_flight() >= LINE_BATCHES_IN_FLIGHT;
+        if full || (later && !active.ended) {
             return;
         }
         let time = active.sampled.unwrap_or(now);
         let mut texels = 0;
+        let mut batch = None;
         while !ridge.all_sent() && texels < LINE_TEXELS_PER_FRAME {
             let plan = match ridge.pieces.pop_front() {
                 Some(piece) => piece,
@@ -4677,6 +4684,7 @@ impl Globe {
                 ground,
                 stroke,
                 time,
+                batch: batch.get_or_insert_with(|| self.link.line_batch()).clone(),
             };
             self.link.push(tag, op);
         }
@@ -6302,6 +6310,62 @@ mod tests {
         );
         let base = |p: &Pos2| p.y == 0.0 && p.x > 8.5 && p.x < 19.5;
         assert!(!outline.iter().any(base));
+    }
+
+    #[test]
+    fn the_next_line_plan_goes_out_while_the_gpu_works_on_a_plan() {
+        // With no GPU, the plans stay in flight.
+        let mut globe = Globe::with_face_size(2048);
+        globe.format = Some(wgpu::TextureFormat::Rgba8Unorm);
+        globe.tool = Tool::Brush;
+        globe.brush.mode = Mode::OceanRidge;
+        globe.pen_down();
+        let mut counts = Vec::new();
+        for i in 0..=45 {
+            let sample = Sample {
+                dir: Some(lonlat_to_dir(20.0 + 2.0 * f64::from(i), 0.0)),
+                flow: 0.5,
+                radius: 0.3,
+            };
+            globe.pen_sample(sample, Instant::now());
+            globe.advance(Instant::now());
+            counts.push(globe.link.lines.in_flight());
+        }
+        globe.pen_up();
+        for _ in 0..20 {
+            if let Some(held) = globe.stroke.as_mut().and_then(|a| a.held.as_mut()) {
+                held.apply = true;
+            }
+            globe.advance(Instant::now());
+            counts.push(globe.link.lines.in_flight());
+        }
+        // One frame sends plans, the next frame sends plans while the first
+        // ones are in flight, and then no frame sends more.
+        let first = counts.iter().position(|&n| n > 0).expect("a plan went out");
+        assert_eq!(counts[first], 1, "{counts:?}");
+        assert_eq!(counts[first + 1], LINE_BATCHES_IN_FLIGHT, "{counts:?}");
+        assert!(counts.iter().all(|&n| n <= LINE_BATCHES_IN_FLIGHT));
+        let ridge = |globe: &Globe| {
+            let ridge = globe.stroke.as_ref().and_then(|a| a.ridge.as_ref());
+            ridge.is_some_and(|r| !r.all_sent())
+        };
+        assert!(ridge(&globe), "the ridge has more plans");
+        // The GPU finishes the plans of the first frame. The next frame
+        // sends plans while the others are in flight.
+        let mut ops = globe.link.take_ops();
+        let batch = |(_, op): &(MapKey, Op)| match op {
+            Op::Line { batch, .. } => Some(batch.clone()),
+            _ => None,
+        };
+        let line = |op: &(MapKey, Op)| batch(op).is_some();
+        let first = ops.iter().find_map(batch).expect("a line plan");
+        ops.retain(|op| batch(op).is_none_or(|b| !Arc::ptr_eq(&b, &first)));
+        drop(first);
+        assert_eq!(globe.link.lines.in_flight(), LINE_BATCHES_IN_FLIGHT - 1);
+        globe.advance(Instant::now());
+        assert_eq!(globe.link.lines.in_flight(), LINE_BATCHES_IN_FLIGHT);
+        assert!(globe.link.take_ops().iter().any(line));
+        assert!(ridge(&globe), "the ridge has more plans");
     }
 
     #[test]
