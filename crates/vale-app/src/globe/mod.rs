@@ -16,8 +16,9 @@ use vale_terrain::{
     AbyssalStroke, Bands, BasinLine, BasinSpec, ChannelMap, ChannelWindow, Elevation, ErodeBrush,
     ErodeStep, FACES, Heightmap, HotspotLine, IslandLine, LinePlan, MarginPlan, MarginStroke, Mode,
     PlateauStroke, Pyramid, Rain, RangeLine, Ridge, RidgeLine, SEA_LEVEL, ScarpStroke,
-    SeamountStroke, Stamp, TexelRect, Trench, TrenchLine, TrenchSide, Window, WindowHeights,
-    hotspot_windows, margin_window, max_level, reduced_cap, reduced_face_size, trench_window,
+    SeamountPressure, SeamountStroke, Stamp, TexelRect, Trench, TrenchLine, TrenchSide, Window,
+    WindowHeights, hotspot_windows, margin_window, max_level, reduced_cap, reduced_face_size,
+    trench_window,
 };
 
 pub mod area;
@@ -1014,7 +1015,10 @@ impl SeaStroke {
             let (center, radius, hardness, flow) = (s.center, s.radius, s.hardness, s.flow);
             let plan = match &mut self.brush {
                 SeaBrush::Seamounts(stroke) => {
-                    let plan = stroke.stamp(map, center, radius, hardness, flow);
+                    let pressure = SeamountPressure {
+                        density: s.extra[0],
+                    };
+                    let plan = stroke.stamp_pressed(map, center, radius, hardness, flow, pressure);
                     (!plan.is_empty()).then(|| SeaOp::Seamounts(Box::new(plan)))
                 }
                 SeaBrush::Abyssal(stroke) => {

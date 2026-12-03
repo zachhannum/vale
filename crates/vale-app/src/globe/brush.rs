@@ -1318,6 +1318,10 @@ impl Tip<'_> {
                 }
                 _ => 0.0,
             },
+            extra: match self.brush.mode {
+                Mode::Seamounts => [self.brush.pressure_scale(PressureTarget::Density, pen), 1.0],
+                _ => [1.0; 2],
+            },
             channel: ChannelShape::default(),
             limits: self.brush.limits(),
         }
@@ -1889,6 +1893,16 @@ mod tests {
                 "{mode:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_density_of_seamounts_follows_the_pressure() {
+        let brush = pressure_brush(Mode::Seamounts, &[PressureTarget::Density]);
+        assert_eq!(first_stamp(&brush, Some(1.0)).extra, [1.0; 2]);
+        assert_eq!(first_stamp(&brush, Some(0.3)).extra, [0.3, 1.0]);
+        assert_eq!(first_stamp(&brush, None).extra, [1.0; 2]);
+        let off = pressure_brush(Mode::Seamounts, &[]);
+        assert_eq!(first_stamp(&off, Some(0.3)).extra, [1.0; 2]);
     }
 
     #[test]
@@ -2666,6 +2680,7 @@ mod tests {
             ridged: false,
             relief: 0.0,
             grain: 0.0,
+            extra: [1.0; 2],
             channel: vale_terrain::ChannelShape::default(),
             invert: false,
             limits: Limits::default(),
