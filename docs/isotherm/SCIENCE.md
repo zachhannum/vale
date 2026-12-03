@@ -717,7 +717,7 @@ R = R_clear + R_cl C
 
 `R_cl` is the two-stream reflectance of a layer that does not absorb, for diffuse light (Sagan and Pollack 1967, as in NASA TM 83901, Sect. 2.7). `τ_c` keeps the water of the column. The liquid radius is the 14 µm of CAM3 over the sea, near the mean of 14.9 µm of MODIS over the sea (King et al. 2013). `χ = 0.7` is the reduction of the optical depth of clouds that are not uniform (Cahalan et al. 1994), as in the model of ECMWF (Tiedtke 1996). The absorption of the clouds, `a_cl C`, does not change.
 
-`R_clear` is the Rayleigh albedo of the clear sky of Lacis and Hansen (1974), Eq. 41, `0.28 / (1 + 6.43 μ_0)` of the whole flux of the Sun, or 0.066 at `μ_0 = 0.5`. Rayleigh scattering acts below about 0.9 µm, so the visible band has all of it: `R_clear` is 0.136 in the visible band, which has 0.488 of the flux of the Sun, and 0 in the infrared band. The model has no aerosols, as in the paper.
+`R_clear` has the Rayleigh albedo of the clear sky of Lacis and Hansen (1974), Eq. 41, `0.28 / (1 + 6.43 μ_0)` of the whole flux of the Sun, or 0.066 at `μ_0 = 0.5`. Rayleigh scattering acts below about 0.9 µm, so the visible band has all of it: 0.136 in the visible band, which has 0.488 of the flux of the Sun. The aerosols add 0.016 to `R_clear` in both bands. That is about −5.3 W/m² of 340 W/m², the clear-sky effect of the aerosols at the top of the air of Yu et al. (2006): −5.5 W/m² over the sea and −4.9 W/m² over land. `R_clear` is thus 0.152 in the visible band and 0.016 in the infrared band.
 
 The shortwave of the clear air is the absorption of water vapor of Lacis and Hansen (1974), as in NASA TM 83901, Sect. 2.4, Eq. 2.4.1:
 
@@ -734,7 +734,7 @@ A(x) = 0.02118 x / (1 + 0.042 x + 0.000323 x²) + 1.08173 x / (1 + 138.57 x)^0.8
 
 The beam that the ground and the clouds reflect goes up through the ozone with the factor 1.9. The ozone above the height `z` is the profile of Green (1964), `u(z) = a (1 + e^(−b/c)) / (1 + e^((z − b)/c))`, with `a = 0.3` cm, `b = 20` km, `c = 5` km, and `z = H ln(p_0 / p)` with `H = 7.3` km. The values of `a`, `b`, `c`, and `H` are our choice. Every world has this Earth-like ozone column for now. O2 and CO2 do not absorb. The clear Earth column absorbs 60 to 85 W/m² at 340 W/m² and `μ_0 = 0.5` (test bounds); Wild et al. (2019) give 73 W/m² for clear sky. In a single column at rest, with convection, the top layer (0 to 10 hPa) reaches 217 to 242 K with the ozone and 190 to 204 K without it; the longwave cooling of the gray band balances the ozone heating of 3 to 5 K/day.
 
-Sources: Byrne and O'Gorman (2013), Williams (2025), Mlawer et al. (1997), Chou et al. (2001), Kiehl and Trenberth (1997), Lacis and Hansen (1974), NASA TM 83901, Wild et al. (2019), Abramowitz and Stegun (1964), Kiehl et al. (1998), Rossow and Schiffer (1999), Stephens (1978), Sagan and Pollack (1967), Cahalan et al. (1994), Tiedtke (1996), King et al. (2013).
+Sources: Byrne and O'Gorman (2013), Williams (2025), Mlawer et al. (1997), Chou et al. (2001), Kiehl and Trenberth (1997), Lacis and Hansen (1974), NASA TM 83901, Wild et al. (2019), Abramowitz and Stegun (1964), Kiehl et al. (1998), Rossow and Schiffer (1999), Stephens (1978), Sagan and Pollack (1967), Cahalan et al. (1994), Tiedtke (1996), King et al. (2013), Yu et al. (2006).
 
 ### Rivers
 
@@ -1326,6 +1326,8 @@ Trottenberg, U., Oosterlee, C. W., & Schüller, A. (2001). Multigrid. Academic P
 UNEP. (1992). World Atlas of Desertification (N. Middleton & D. S. G. Thomas, Eds.). Edward Arnold.
 
 Vallis, G. K. (2017). Atmospheric and Oceanic Fluid Dynamics (2nd ed.). Cambridge University Press. https://doi.org/10.1017/9781107588417
+
+Yu, H., Kaufman, Y. J., Chin, M., Feingold, G., Remer, L. A., Anderson, T. L., Balkanski, Y., Bellouin, N., Boucher, O., Christopher, S., DeCola, P., Kahn, R., Koch, D., Loeb, N., Reddy, M. S., Schulz, M., Takemura, T., & Zhou, M. (2006). A review of measurement-based assessments of the aerosol direct radiative effect and forcing. Atmospheric Chemistry and Physics, 6(3), 613–666. https://doi.org/10.5194/acp-6-613-2006
 
 van der Vorst, H. A. (1992). Bi-CGSTAB: A fast and smoothly converging variant of Bi-CG for the solution of nonsymmetric linear systems. SIAM Journal on Scientific and Statistical Computing, 13(2), 631–644. https://doi.org/10.1137/0913035
 

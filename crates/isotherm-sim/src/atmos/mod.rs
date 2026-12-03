@@ -107,9 +107,11 @@ pub struct Physics {
     pub tau_cloud: f64,
     /// The reflection of clear air in each band. The Earth has the Rayleigh
     /// albedo of Lacis and Hansen (1974, Eq. 41), `0.28 / (1 + 6.43 μ0)` of
-    /// the flux of the Sun at `μ0 = 0.5`, all in the visible band: 0.0664
-    /// over the share 0.488 of the Sun below 0.7 µm. The infrared band has
-    /// none.
+    /// the flux of the Sun at `μ0 = 0.5`, all in the visible band (0.0664
+    /// over the share 0.488 of the Sun below 0.7 µm), and the reflection of
+    /// the aerosols in both bands: 0.016, the clear-sky effect of about
+    /// −5.3 W/m² of 340 W/m² (Yu et al. 2006: −5.5 over the sea, −4.9 over
+    /// land).
     pub r_clear: [f64; BANDS],
     /// The reflection of the clouds per unit of cover with the gray profile
     /// of Frierson et al. (2006). The model of the Earth gets it from the
@@ -192,7 +194,7 @@ impl Physics {
             k_h2o: 0.25,
             w_ref: 2.7,
             tau_cloud: 3.5,
-            r_clear: [0.136, 0.0],
+            r_clear: [0.152, 0.016],
             r_cloud: [0.28, 0.28],
             cloud_water: 0.11,
             cloud_radius: 14.0,
