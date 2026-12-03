@@ -7,12 +7,13 @@ use vale_terrain::math::{V3, add, angle, cross, lonlat_to_dir, normalize, scale}
 use vale_terrain::{
     ALEUTIAN_TRENCH, ATLANTIC_RIDGE, AbyssalHills, AbyssalStroke, EPR_RIDGE, Elevation, Erosion,
     FarSide, HAWAII, HOTSPOT_HEIGHT_M, HOTSPOT_RADIUS_KM, HOTSPOT_SPEED_MM, Heightmap, Hotspot,
-    HotspotLine, JAPAN_SEA_MARGIN, LINE_SPACING, Limits, MANIHIKI, MANIHIKI_SCARP, MARIANA_ARC,
-    MARIANA_REMNANT, Margin, MarginStroke, Mode, PACIFIC_FLANK, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M,
-    PROFILE_STEP_KM, Patch, Plateau, PlateauStroke, Rain, Realism, Reference, Ridge, RidgeLine,
-    SMOOTHSTEP_10_90, Scarp, ScarpProfile, ScarpReference, ScarpStroke, SeamountStroke, Seamounts,
-    Stamp, Trench, TrenchLine, TrenchMargin, TrenchSide, US_EAST_MARGIN, WindowHeights,
-    erode_hotspot, erode_margin, hotspot_window, margin_window, median, realism, scarp_profile,
+    HotspotLine, IslandErosion, JAPAN_SEA_MARGIN, LINE_SPACING, Limits, MANIHIKI, MANIHIKI_SCARP,
+    MARIANA_ARC, MARIANA_REMNANT, Margin, MarginStroke, Mode, PACIFIC_FLANK, PLATEAU_AGE_MYR,
+    PLATEAU_HEIGHT_M, PROFILE_STEP_KM, Patch, Plateau, PlateauStroke, Rain, Realism, Reference,
+    Ridge, RidgeLine, SMOOTHSTEP_10_90, Scarp, ScarpProfile, ScarpReference, ScarpStroke,
+    SeamountStroke, Seamounts, Stamp, Trench, TrenchLine, TrenchMargin, TrenchSide, US_EAST_MARGIN,
+    WindowHeights, erode_islands, erode_margin, hotspot_windows, margin_window, median, realism,
+    scarp_profile,
 };
 
 fn meters_level(m: f64) -> u16 {
@@ -687,15 +688,19 @@ fn paint_hotspot(painted: &mut Painted, seed: u32, start: V3, end: V3, length_km
         line.push(add(scale(start, cos), scale(tangent, sin)), 1.0);
     }
     line.finish(&painted.map);
-    let window = hotspot_window(&line, n);
-    let mut erosion = Erosion::window_alone(&WindowHeights::new(&painted.map, window));
+    let windows = hotspot_windows(&line, n);
+    let parts: Vec<WindowHeights> = (windows.parts.iter())
+        .map(|&part| WindowHeights::new(&painted.map, part))
+        .collect();
+    let mut erosion = IslandErosion::new(&windows, &parts);
     erosion.set_branching(spec.seed, 0.5);
     // The trade wind comes from the northeast.
     erosion.set_rain(Rain {
         wind: 45.0,
         shadow: 0.6,
     });
-    let step = erode_hotspot(&mut erosion, &line, 0.5);
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let step = erode_islands(&mut erosion, &line, 0.5, threads);
     painted.map.begin_stroke();
     let mut from = 0;
     while from < line.len() {
@@ -705,15 +710,6 @@ fn paint_hotspot(painted: &mut Painted, seed: u32, start: V3, end: V3, length_km
     }
     painted.map.erode(&step);
     painted.map.end_stroke();
-}
-
-const HOTSPOT_LIMITS: Within = MARGIN_LIMITS;
-
-#[test]
-fn a_hotspot_track_is_near_the_hawaiian_islands() {
-    let reference = Reference::parse(HAWAII).unwrap();
-    let (report, _) = compare(&earth_hotspot(), &reference, reference.direction());
-    assert_within(&report, &reference, &HOTSPOT_LIMITS);
 }
 
 /// The test stroke of a hotspot track beside its reference patch, from

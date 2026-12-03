@@ -55,6 +55,7 @@ pub mod strip;
 pub mod table;
 pub mod text_size;
 pub mod tools;
+pub mod trace;
 pub mod ui;
 pub mod vector_tiles;
 pub mod view;
@@ -68,6 +69,7 @@ pub extern "C" fn vale_app_main() {
     if let Some(dir) = projects::default_dir() {
         let _ = log_file::install(&dir.join(log_file::FILE_NAME));
     }
+    trace::install();
     files::clear_exports();
     // The layers of a file take the styles of the sample.
     let result = ui::AppState::new(document::Document::sample()).and_then(|mut state| {

@@ -5271,6 +5271,62 @@ fn the_undo_button_works_after_the_app_stops_and_starts() {
     assert!(control(&h, "Redo").is_none());
 }
 
+/// While an undo runs on the thread of the file, the pen does not paint.
+/// A test frame does not call `save_tick`, so the undo runs until the test
+/// calls it.
+#[test]
+#[ignore = "gpu"]
+fn the_pen_does_not_paint_while_an_undo_runs() {
+    let _gpu = one_gpu_test();
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = file_pad(&dir.path().join("project.gpkg"));
+    h.state_mut().wait_steps = false;
+    let level_at = |h: &Pad, pos: Pos2| {
+        let globe = &h.state().globe;
+        let first = h.state().doc.project.rasters().first();
+        let map = first.and_then(|raster| globe.raster_map(raster.id));
+        map.unwrap_or(&globe.map)
+            .sample(globe.unproject(pos).unwrap())
+    };
+    let c = h.state().globe.rect.center();
+    // The first stroke makes the height layer.
+    let first = c - vec2(0.0, 120.0);
+    drag(
+        &mut h,
+        first - vec2(40.0, 0.0),
+        first + vec2(40.0, 0.0),
+        Some(0.5),
+    );
+    settle_and_save(&mut h);
+    let level = middle_level(&h);
+    drag(&mut h, c - vec2(40.0, 0.0), c + vec2(40.0, 0.0), Some(0.5));
+    settle_and_save(&mut h);
+    assert!(middle_level(&h) > level);
+    let away = c + vec2(0.0, 120.0);
+    let level_away = level_at(&h, away);
+    h.state_mut().undo();
+    assert!(h.state().stepping());
+    drag(
+        &mut h,
+        away - vec2(40.0, 0.0),
+        away + vec2(40.0, 0.0),
+        Some(0.5),
+    );
+    for _ in 0..20 {
+        h.step();
+    }
+    assert!(!h.state().globe.busy());
+    assert_eq!(level_at(&h, away), level_away);
+    while h.state().stepping() {
+        h.state_mut().save_tick(false, std::time::Instant::now());
+        std::thread::sleep(vale_app::session::STEP_POLL);
+    }
+    settle_and_save(&mut h);
+    assert_eq!(middle_level(&h), level);
+    assert_eq!(level_at(&h, away), level_away);
+    assert!(h.state().can_redo());
+}
+
 #[test]
 fn the_view_popover_switches_the_view_and_the_tool_and_the_panels_stay() {
     let mut h = pad(BOARDS[0]);
@@ -23799,5 +23855,168 @@ fn the_scarp_mode_fits_on_the_smallest_ipad() {
         let name = format!("{} high with the Scarp panel", board.1);
         check_controls(&h, &name);
         screenshot::save(&mut h, &format!("pad-scarp-{}", board.1));
+    }
+}
+
+/// Draws a hotspot track with the pen API, one sample in each frame, and
+/// lifts the pen. The track and its erosion run after the pen goes up.
+fn hotspot_pen_line(h: &mut Pad) {
+    use vale_app::globe::math::lonlat_to_dir;
+    h.state_mut().globe.pen_down();
+    for i in 0..=30 {
+        let t = f64::from(i);
+        let sample = vale_app::globe::brush::Sample {
+            dir: Some(lonlat_to_dir(-25.0 + 1.6 * t, 0.3 * t - 5.0)),
+            flow: 0.8,
+            radius: 0.08,
+        };
+        h.state_mut()
+            .globe
+            .pen_sample(sample, std::time::Instant::now());
+        h.step();
+    }
+    h.state_mut().globe.pen_up();
+}
+
+/// A harness in the Hotspot track mode on an ocean floor, with the erosion
+/// on its worker thread, and with the work of a stroke shown at once.
+fn hotspot_pad() -> Pad {
+    hotspot_pad_at((1194.0, 834.0), 256, 1.0)
+}
+
+fn hotspot_pad_at(size: (f32, f32), face_size: usize, scale: f64) -> Pad {
+    let mut state = state();
+    state.globe.set_face_size(face_size);
+    state.add_height();
+    let setup = egui_kittest::wgpu::default_wgpu_setup();
+    let size = (f64::from(size.0), f64::from(size.1));
+    let mut h = headless::ui_harness(state, size, scale, setup);
+    h.set_render_every_step(true);
+    let globe = &mut h.state_mut().globe;
+    globe.map.fill(Elevation::default().level(-4500.0));
+    globe.set_rivers_sync(false);
+    globe.tool = Tool::Brush;
+    globe.brush.mode = Mode::Hotspot;
+    globe.brush.erosion = 1.0;
+    globe.finish_show = std::time::Duration::ZERO;
+    h.run_steps(3);
+    h
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_work_of_a_hotspot_stroke_after_pen_up_shows_on_the_canvas() {
+    use vale_app::globe::Finish;
+    let _gpu = one_gpu_test();
+    let mut h = hotspot_pad();
+    hotspot_pen_line(&mut h);
+    let (mut eroding, mut card) = (false, false);
+    for _ in 0..4000 {
+        h.step();
+        // The card shows the state of this frame or of the frame before.
+        if h.query_by_label(panels::ERODING).is_some() {
+            if !card {
+                screenshot::save(&mut h, "pad-finish-eroding");
+            }
+            card = true;
+        }
+        let globe = &h.state().globe;
+        match globe.finishing() {
+            None => break,
+            Some(Finish::Drawing(share)) => assert!((0.0..=1.0).contains(&share), "{share}"),
+            Some(Finish::Eroding) => {
+                assert!(globe.erode_pending());
+                eroding = true;
+            }
+            Some(Finish::Finishing) => {}
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(eroding && card, "{eroding} {card}");
+    assert!(!h.state().globe.busy());
+    h.run_steps(4);
+    for text in [panels::DRAWING, panels::ERODING, panels::FINISHING] {
+        assert!(h.query_by_label(text).is_none(), "{text}");
+    }
+    assert!(h.state().globe.can_undo());
+}
+
+#[test]
+#[ignore = "gpu"]
+fn pen_strokes_while_a_stroke_finishes_do_not_wait() {
+    use vale_app::globe::math::lonlat_to_dir;
+    let _gpu = one_gpu_test();
+    let mut h = hotspot_pad();
+    let edits = h.state().globe.edits();
+    hotspot_pen_line(&mut h);
+    h.step();
+    assert!(h.state().globe.finishing().is_some());
+    // Three more strokes while the first one works. None of them waits.
+    for _ in 0..3 {
+        let globe = &mut h.state_mut().globe;
+        globe.pen_down();
+        for i in 0..10 {
+            let sample = vale_app::globe::brush::Sample {
+                dir: Some(lonlat_to_dir(f64::from(i), 10.0)),
+                flow: 0.8,
+                radius: 0.08,
+            };
+            globe.pen_sample(sample, std::time::Instant::now());
+        }
+        globe.pen_up();
+    }
+    assert!(h.state().globe.finishing().is_some());
+    settle(&mut h);
+    assert_eq!(h.state().globe.edits(), edits + 1);
+    // After the work, the pen draws again.
+    hotspot_pen_line(&mut h);
+    h.step();
+    assert!(h.state().globe.busy());
+    settle(&mut h);
+    assert_eq!(h.state().globe.edits(), edits + 2);
+}
+
+/// Saves the pictures of the card of a hotspot stroke that works after pen
+/// up, on an iPad and on an iPhone, for each state that lasts 2 frames or
+/// more.
+#[test]
+#[ignore = "gpu"]
+fn manual_finish_card_pictures() {
+    use vale_app::globe::Finish;
+    let _gpu = one_gpu_test();
+    let ((width, height), [top, right, bottom, left]) = IPHONES[0];
+    let phone = ((width as f32, height as f32), [top, right, bottom, left]);
+    for (name, (size, [top, right, bottom, left])) in
+        [("pad", ((1194.0, 834.0), [0.0; 4])), ("phone", phone)]
+    {
+        let mut h = hotspot_pad_at(size, 2048, 2.0);
+        let insets = egui::epaint::MarginF32 {
+            left,
+            right,
+            top,
+            bottom,
+        };
+        h.input_mut().safe_area_insets = Some(egui::SafeAreaInsets(insets));
+        hotspot_pen_line(&mut h);
+        let mut last = None;
+        for _ in 0..20000 {
+            h.step();
+            let finish = h.state().globe.finishing();
+            let Some(finish) = finish else {
+                break;
+            };
+            let kind = std::mem::discriminant(&finish);
+            let same = last.replace(kind) == Some(kind);
+            let state = match finish {
+                Finish::Drawing(_) => "drawing",
+                Finish::Eroding => "eroding",
+                Finish::Finishing => "finishing",
+            };
+            // The card shows the state of the frame before, and the last
+            // picture of a state has the card after it fades in.
+            if same {
+                screenshot::save(&mut h, &format!("{name}-finish-{state}"));
+            }
+        }
     }
 }

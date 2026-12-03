@@ -3,8 +3,10 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem::take;
+use std::ops::{Deref, DerefMut};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use vale_import::ImportError;
 use vale_import::geojson::{self, Imported};
@@ -40,9 +42,67 @@ pub struct MapFrame {
     pub style: MapStyle,
 }
 
+/// The source of the revisions of all projects. Two states of a project
+/// never get the same revision.
+static REVISIONS: AtomicU64 = AtomicU64::new(1);
+
+/// A project with a revision. Each mutable borrow gives it a new revision,
+/// so a project with the same revision has no change.
+#[derive(Clone, Debug)]
+pub struct Tracked {
+    project: Project,
+    revision: u64,
+}
+
+impl Tracked {
+    pub fn new(project: Project) -> Tracked {
+        Tracked {
+            project,
+            revision: REVISIONS.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+}
+
+impl Deref for Tracked {
+    type Target = Project;
+
+    fn deref(&self) -> &Project {
+        &self.project
+    }
+}
+
+impl DerefMut for Tracked {
+    fn deref_mut(&mut self) -> &mut Project {
+        self.revision = REVISIONS.fetch_add(1, Ordering::Relaxed);
+        &mut self.project
+    }
+}
+
+impl PartialEq for Tracked {
+    fn eq(&self, other: &Tracked) -> bool {
+        self.project == other.project
+    }
+}
+
+impl PartialEq<Project> for Tracked {
+    fn eq(&self, other: &Project) -> bool {
+        self.project == *other
+    }
+}
+
+impl PartialEq<Tracked> for Project {
+    fn eq(&self, other: &Tracked) -> bool {
+        *self == other.project
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Document {
-    pub project: Project,
+    pub project: Tracked,
     pub frame: MapFrame,
     symbols: SymbolLibrary,
 }
@@ -107,7 +167,7 @@ impl Document {
         let project = Project::new(World::default());
         Document {
             symbols: SymbolLibrary::of(&project),
-            project,
+            project: Tracked::new(project),
             frame: MapFrame {
                 view: None,
                 entries: Vec::new(),
@@ -265,7 +325,7 @@ impl Document {
     /// with its ID and its kind. Each other layer gets a new entry.
     pub fn set_project(&mut self, project: Project) {
         let projection = self.projection(self.first_map());
-        let old = std::mem::replace(&mut self.project, project);
+        let old = std::mem::replace(&mut *self.project, project);
         if old.world.radius_km != self.project.world.radius_km
             || projection != self.projection(self.first_map())
         {

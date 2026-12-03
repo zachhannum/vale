@@ -27,6 +27,15 @@ const NEW_SEGMENTS: usize = 16;
 /// brush radii.
 pub(crate) const REACH: f64 = 1.5;
 
+/// The smallest and the largest side of a block of `LinePlan::pieces`, in
+/// texels.
+const PIECE_BLOCK: (usize, usize) = (32, 128);
+
+/// A segment reaches a part of `LinePlan::pieces` if it is closer to the
+/// part than this number of times the reach. The rest is room for the
+/// rounding of the shader.
+const PIECE_MARGIN: f64 = 1.02;
+
 /// The cosine of the sharpest turn that has a miter. At a sharper turn, each
 /// of the two segments ends with a round cap.
 const SHARP_TURN: f64 = -0.5;
@@ -83,6 +92,18 @@ impl LineSegment {
             normalize(cross(self.m0, self.n)),
             normalize(cross(self.m1, self.n)),
         )
+    }
+
+    /// The distance from a direction to the piece, in radians.
+    fn distance(&self, p: V3) -> f64 {
+        let (a, b) = self.ends();
+        if dot(p, cross(self.n, a)) < 0.0 {
+            angle(p, a)
+        } else if dot(p, cross(self.n, b)) > 0.0 {
+            angle(p, b)
+        } else {
+            dot(p, self.n).clamp(-1.0, 1.0).asin().abs()
+        }
     }
 }
 
@@ -151,6 +172,9 @@ pub struct LinePlan {
     /// change, as a range of `segments`. Only a texel closer to one of them
     /// than 1.5 brush radii changes.
     pub tail: Range<usize>,
+    /// The number of segments at the start of `segments` that were in the
+    /// new part of a plan before this one.
+    pub done: usize,
     /// The number of points of the line that the plan covers. If it is less
     /// than the length of the line, make the next plan from it.
     pub end: usize,
@@ -374,7 +398,13 @@ impl StrokeLine {
             }
         }
         let stop = (start + NEW_SEGMENTS).max(from).min(count);
-        self.plan_of(start, stop)
+        let mut plan = self.plan_of(start, stop);
+        // The plans before this one hold the segments before point `from`
+        // minus 1 in their new parts.
+        if let Some(old) = from.checked_sub(1).and_then(|i| self.points.get(i)) {
+            plan.done = plan.segments.partition_point(|s| s.u0 < old.u);
+        }
+        plan
     }
 
     /// The difference between the two smallest distances from a unit
@@ -452,6 +482,7 @@ impl StrokeLine {
             rects,
             segments: indices.into_iter().map(|j| self.segment(j)).collect(),
             tail: tail..tail + (stop - start),
+            done: 0,
             end: if stop < count {
                 stop + 1
             } else {
@@ -462,31 +493,32 @@ impl StrokeLine {
     }
 }
 
-/// A circle around each rectangle: its center and its radius. The sides of a
-/// rectangle are great circles, so the corner that is farthest from the
-/// center gives the radius.
+/// A circle around each rectangle: its center and its radius.
 fn rect_circles(n: usize, rects: &[Option<TexelRect>; FACES]) -> Vec<(V3, f64)> {
+    let rects = rects.iter().enumerate();
     rects
-        .iter()
-        .enumerate()
-        .filter_map(|(face, rect): (usize, &Option<TexelRect>)| {
-            let rect = (*rect)?;
-            let flat = |x: usize| unwarp(x as f64 / n as f64 * 2.0 - 1.0);
-            let corners = [
-                (rect.x0, rect.y0),
-                (rect.x1, rect.y0),
-                (rect.x0, rect.y1),
-                (rect.x1, rect.y1),
-            ]
-            .map(|(x, y)| face_dir(face, flat(x), flat(y)));
-            let center = normalize(corners.into_iter().fold([0.0; 3], add));
-            let radius = corners
-                .map(|c| angle(center, c))
-                .into_iter()
-                .fold(0.0, f64::max);
-            Some((center, radius))
-        })
+        .filter_map(|(face, rect)| Some(rect_circle(n, face, (*rect)?)))
         .collect()
+}
+
+/// A circle around a rectangle of a face: its center and its radius. The
+/// sides of a rectangle are great circles, so the corner that is farthest
+/// from the center gives the radius.
+fn rect_circle(n: usize, face: usize, rect: TexelRect) -> (V3, f64) {
+    let flat = |x: usize| unwarp(x as f64 / n as f64 * 2.0 - 1.0);
+    let corners = [
+        (rect.x0, rect.y0),
+        (rect.x1, rect.y0),
+        (rect.x0, rect.y1),
+        (rect.x1, rect.y1),
+    ]
+    .map(|(x, y)| face_dir(face, flat(x), flat(y)));
+    let center = normalize(corners.into_iter().fold([0.0; 3], add));
+    let radius = corners
+        .map(|c| angle(center, c))
+        .into_iter()
+        .fold(0.0, f64::max);
+    (center, radius)
 }
 
 impl LinePlan {
@@ -494,6 +526,87 @@ impl LinePlan {
     /// radians.
     pub(crate) fn circles(&self) -> Vec<(V3, f64)> {
         rect_circles(self.face_size, &self.rects)
+    }
+
+    /// The parts of the plan for the GPU, each with one rectangle of at
+    /// most `texels` texels. The parts cover each block of texels near the
+    /// new part of the line, and a texel outside them keeps its level, as
+    /// `LinePlace::Far`. A part holds only the segments that can reach its
+    /// rectangle, in the order of the plan, so a texel of a part gets the
+    /// level that the whole plan gives it.
+    ///
+    /// With `complete`, each plan of the line came from the line with all
+    /// its points, and the plans before this one went to the GPU. Then the
+    /// texels that those plans gave keep their levels, and the parts leave
+    /// out each block that is in the reach of one of their new segments.
+    pub fn pieces(&self, texels: usize, complete: bool) -> Vec<LinePlan> {
+        let n = self.face_size;
+        let reach = REACH * self.radius;
+        // A block is about a quarter of the reach, so the blocks follow the
+        // line closely, and a plan has few parts.
+        let reach_texels = reach / self.step();
+        let block = ((0.25 * reach_texels) as usize)
+            .next_power_of_two()
+            .clamp(PIECE_BLOCK.0, PIECE_BLOCK.1);
+        let done = if complete { self.done } else { 0 };
+        let tail = &self.segments[self.tail.start.max(done)..self.tail.end];
+        let done = &self.segments[..done];
+        // For each segment, whether it can reach a texel of a rectangle.
+        fn near<'a>(
+            (n, reach): (usize, f64),
+            face: usize,
+            rect: TexelRect,
+            segments: &'a [LineSegment],
+        ) -> impl Iterator<Item = bool> + 'a {
+            let (center, radius) = rect_circle(n, face, rect);
+            let limit = radius + PIECE_MARGIN * reach;
+            segments.iter().map(move |s| s.distance(center) < limit)
+        }
+        let mut pieces = Vec::new();
+        let mut piece = |face: usize, rect: TexelRect| {
+            let keep: Vec<bool> = near((n, reach), face, rect, &self.segments).collect();
+            let before = |i: usize| keep[..i].iter().filter(|&&k| k).count();
+            let segments = self.segments.iter().zip(&keep);
+            let mut rects = [None; FACES];
+            rects[face] = Some(rect);
+            pieces.push(LinePlan {
+                rects,
+                segments: segments.filter(|(_, k)| **k).map(|(s, _)| *s).collect(),
+                tail: before(self.tail.start)..before(self.tail.end),
+                ..self.clone()
+            });
+        };
+        for (face, rect) in self.rects.iter().enumerate() {
+            let Some(rect) = *rect else { continue };
+            for by in (rect.y0 / block * block..rect.y1).step_by(block) {
+                let (y0, y1) = (by.max(rect.y0), (by + block).min(rect.y1));
+                let width = (texels / (y1 - y0)).max(1);
+                // The runs of blocks near the new part of the line.
+                let mut runs: Vec<(usize, usize)> = Vec::new();
+                for bx in (rect.x0 / block * block..rect.x1).step_by(block) {
+                    let (x0, x1) = (bx.max(rect.x0), (bx + block).min(rect.x1));
+                    let block = TexelRect { x0, y0, x1, y1 };
+                    if !near((n, reach), face, block, tail).any(|k| k) {
+                        continue;
+                    }
+                    let (center, radius) = rect_circle(n, face, block);
+                    if done.iter().any(|s| s.distance(center) + radius < reach) {
+                        continue;
+                    }
+                    match runs.last_mut() {
+                        Some(run) if run.1 == x0 => run.1 = x1,
+                        _ => runs.push((x0, x1)),
+                    }
+                }
+                for (x0, x1) in runs {
+                    for x in (x0..x1).step_by(width) {
+                        let x1 = (x + width).min(x1);
+                        piece(face, TexelRect { x0: x, y0, x1, y1 });
+                    }
+                }
+            }
+        }
+        pieces
     }
 
     /// The texel step at the center of a face, in radians.

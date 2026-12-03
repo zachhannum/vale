@@ -103,6 +103,10 @@ pub const DISCARD: &str = "Discard";
 /// the settings and after.
 pub const UPDATING: &str = "Updating…";
 pub const READY: &str = "Ready";
+/// The state on the canvas of a stroke that works after the pen goes up.
+pub const DRAWING: &str = "Drawing…";
+pub const ERODING: &str = "Eroding…";
+pub const FINISHING: &str = "Finishing…";
 
 /// The hint of the basin mode.
 pub fn basin_hint(globe: &crate::globe::Globe) -> &'static str {
@@ -1378,7 +1382,40 @@ pub fn screen_lines(screen: egui::Rect, safe: egui::Rect, pixels_per_point: f32)
     ]
 }
 
+/// The button that starts and stops the performance trace, and the name
+/// of the last trace file or the error.
+fn trace_controls(ui: &mut egui::Ui, state: &mut AppState) {
+    let id = egui::Id::new("trace_result");
+    match crate::trace::running_seconds() {
+        Some(seconds) => {
+            if !state.headless {
+                ui.ctx().request_repaint();
+            }
+            if ui.button(format!("Stop trace ({seconds:.0} s)")).clicked() {
+                let result = crate::trace::stop().map(|path| file_label(&path));
+                ui.data_mut(|d| d.insert_temp(id, result));
+            }
+        }
+        None => {
+            if ui.button("Start trace").clicked() {
+                let result = crate::trace::start(&crate::trace::dir()).err();
+                ui.data_mut(|d| d.insert_temp(id, result));
+            }
+            if let Some(Some(text)) = ui.data(|d| d.get_temp::<Option<String>>(id)) {
+                ui.label(text);
+            }
+        }
+    }
+    ui.separator();
+}
+
+fn file_label(path: &std::path::Path) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    format!("Saved {name}")
+}
+
 pub(super) fn debug_controls(ui: &mut egui::Ui, state: &mut AppState) {
+    trace_controls(ui, state);
     let ctx = ui.ctx().clone();
     for line in screen_lines(
         ctx.viewport_rect(),

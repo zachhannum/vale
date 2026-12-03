@@ -3057,6 +3057,38 @@ pub enum Op {
     Window(Option<Arc<ChannelWindow>>),
 }
 
+impl Op {
+    /// The name of the kind of the operation, for the trace.
+    fn kind(&self) -> &'static str {
+        match self {
+            Op::Reset(_) => "reset",
+            Op::Upload { .. } => "upload",
+            Op::Stamp { .. } => "stamp",
+            Op::Sea { plan, .. } => match plan {
+                SeaOp::Seamounts(_) => "sea seamounts",
+                SeaOp::Abyssal(_) => "sea abyssal",
+                SeaOp::Margin(_) => "sea margin",
+                SeaOp::Plateau(_) => "sea plateau",
+                SeaOp::Scarp(_) => "sea scarp",
+            },
+            Op::Erode { .. } => "erode",
+            Op::Line { plan, .. } => match plan {
+                LineOp::Ridge(_) => "line ridge",
+                LineOp::Range(_) => "line range",
+                LineOp::Hotspot(_) => "line hotspot",
+                LineOp::Trench(_) => "line trench",
+            },
+            Op::Readback { .. } => "readback",
+            Op::UploadLevel { .. } => "upload_level",
+            Op::ReleaseTile { .. } => "release_tile",
+            Op::BeginStroke => "begin_stroke",
+            Op::LayerChannels(_) => "layer_channels",
+            Op::Channels(_) => "channels",
+            Op::Window(_) => "window",
+        }
+    }
+}
+
 /// A result of the GPU work. The UI reads the results at the next frame.
 pub enum Event {
     /// The GPU work for the stamps of one pen sample is done.
@@ -3354,10 +3386,7 @@ pub fn take_changes(map: &mut Heightmap) -> Changes {
     let rects = if reset {
         map.allocated_rects().collect()
     } else {
-        let dirty = map.take_dirty().into_iter().enumerate();
-        dirty
-            .filter_map(|(face, rect)| Some((face, rect?)))
-            .collect()
+        map.take_dirty_parts()
     };
     Changes { reset, rects }
 }
@@ -3459,15 +3488,18 @@ impl Batch<'_> {
         let Some(encoder) = self.encoder.take() else {
             return;
         };
-        self.queue.submit([encoder.finish()]);
+        tracing::info_span!("gpu.submit").in_scope(|| self.queue.submit([encoder.finish()]));
         let mut stamps = std::mem::take(&mut self.stamps);
         if let Some(heights) = self.heights.filter(|_| !stamps.is_empty()) {
             heights.begin_batch();
             // The stamps of one pen sample give one delay.
             stamps.dedup();
             let (events, token) = (self.link.events.clone(), self.link.busy.token());
+            let submitted = Instant::now();
             self.queue.on_submitted_work_done(move || {
                 let done = Instant::now();
+                let gpu_ms = (done - submitted).as_secs_f64() * 1000.0;
+                tracing::info!(gpu_ms, "gpu.done");
                 for (stroke, sample) in stamps {
                     let _ = events.send(Event::Done {
                         stroke,
@@ -3616,6 +3648,7 @@ impl Batch<'_> {
         let Some(heights) = self.heights else {
             return;
         };
+        let _span = tracing::info_span!("gpu.op", kind = op.kind()).entered();
         if let Some(key) = self.full {
             self.levels_follow(key, &op);
         }
@@ -3724,6 +3757,7 @@ impl Batch<'_> {
 /// Runs the changes that wait in the queue, on the heightmaps of the frame.
 /// The first callback of a frame finds the changes, and each other one finds
 /// an empty queue.
+#[tracing::instrument(name = "gpu.run_ops", skip_all)]
 fn run_ops(device: &wgpu::Device, queue: &wgpu::Queue, res: &mut Resources, frame: &Frame) {
     res.sync(device, frame);
     res.sync_extent(device, queue, frame.extent.as_ref());
@@ -3805,6 +3839,7 @@ fn run_ops(device: &wgpu::Device, queue: &wgpu::Queue, res: &mut Resources, fram
 }
 
 impl egui_wgpu::CallbackTrait for GlobeCallback {
+    #[tracing::instrument(name = "gpu.prepare", skip_all)]
     fn prepare(
         &self,
         device: &wgpu::Device,
@@ -3925,6 +3960,24 @@ pub fn nearest_places(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_changes_of_restored_tiles_are_the_tiles() {
+        let mut map = Heightmap::new(1024, 100);
+        take_changes(&mut map);
+        let tile = vec![7; 256 * 256];
+        map.load_tile(0, 0, 0, &tile);
+        map.load_tile(0, 3, 3, &tile);
+        let changes = take_changes(&mut map);
+        assert!(!changes.reset);
+        let rect = |x0, y0| TexelRect {
+            x0,
+            y0,
+            x1: x0 + 256,
+            y1: y0 + 256,
+        };
+        assert_eq!(changes.rects, [(0, rect(0, 0)), (0, rect(768, 768))]);
+    }
 
     #[test]
     fn a_readback_of_a_picture_224_pixels_wide_loses_the_row_padding() {

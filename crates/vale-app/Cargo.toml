@@ -29,6 +29,11 @@ earcut = "0.4.11"
 log = "0.4.34"
 i_overlay.workspace = true
 image.workspace = true
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["registry", "std"] }
+tracing-chrome = "0.7.2"
+# Turns on the timers of egui and eframe for the trace.
+profiling = { version = "1.0.18", features = ["profile-with-tracing"] }
 
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 egui_kittest.workspace = true

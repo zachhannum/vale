@@ -1,10 +1,11 @@
 //! The open project file. It saves the project and the changed tiles of each
 //! raster layer a short time after a change. Each save is one step of the undo
-//! log of the file.
+//! log of the file, and it runs on a thread of its own.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use vale_store::{
@@ -13,7 +14,7 @@ use vale_store::{
 };
 use vale_terrain::{Bands, FACES, Heightmap, Stop, StopLine, reduced_face_size};
 
-use crate::document::Document;
+use crate::document::{Document, Tracked};
 use crate::files::Files;
 use crate::globe::detail::{self, DetailRequest};
 use crate::globe::view::GlobeView;
@@ -122,8 +123,50 @@ pub fn worlds_of(paths: impl IntoIterator<Item = PathBuf>) -> Vec<WorldFile> {
     worlds
 }
 
+/// The result of a save on its thread: the tile rows that it changed.
+type SaveResult = Result<SaveStats, StoreError>;
+
+/// The time between two looks at an undo or a redo that runs.
+pub const STEP_POLL: Duration = Duration::from_millis(16);
+
+/// The result of the save thread, or an error if it stopped.
+fn join_save(saving: JoinHandle<SaveResult>) -> SaveResult {
+    saving
+        .join()
+        .unwrap_or_else(|_| Err(StoreError::Corrupt("the save stopped".to_string())))
+}
+
+/// The result of an undo or a redo on its thread: the result of the save
+/// before it, and the tiles that the step put back. `None`: the log had no
+/// step.
+type StepResult = (Option<SaveResult>, Result<Option<Restored>, StoreError>);
+
+/// An undo or a redo on the thread of the file.
+struct Stepping {
+    redo: bool,
+    thread: Option<JoinHandle<StepResult>>,
+    /// The result, after a wait for the thread.
+    result: Option<StepResult>,
+}
+
 pub struct Session {
-    file: ProjectFile,
+    /// The thread of a save holds the lock while it writes.
+    file: Arc<Mutex<ProjectFile>>,
+    /// The save that runs on its thread.
+    saving: Option<JoinHandle<SaveResult>>,
+    /// The undo or the redo that runs on its thread, after the save.
+    stepping: Option<Stepping>,
+    /// The project that the file holds, or that the running save writes.
+    saved: Arc<Project>,
+    /// The size of the undo log of the file before the running save.
+    undo_bytes: u64,
+    /// The limit of the size of the undo log of the file.
+    undo_limit: u64,
+    /// The tiles that the running save writes, for each raster, and true
+    /// if it writes all tiles of the raster.
+    in_flight: Vec<(RasterId, bool, Vec<TileKey>)>,
+    /// The tiles of the saves that failed. The next save writes them.
+    unsaved: Vec<(RasterId, bool, Vec<TileKey>)>,
     /// The working copy that holds the database, for a project in a folder
     /// that a sync service owns.
     work: Option<WorkCopy>,
@@ -135,8 +178,13 @@ pub struct Session {
     changed_at: Option<Instant>,
     /// The last `tick` had `hold`.
     held: bool,
+    /// The revision of the project at the last check that found no change.
+    /// `None`: the file changed after that check.
+    clean: Option<u64>,
+    /// The count of the checks of the project for a change.
+    checks: u64,
     /// The tile rows that the last save changed.
-    pub last_save: SaveStats,
+    last_save: SaveStats,
     /// The count of the saves that changed the file.
     saves: u64,
     /// The tiles that the last undo or redo put back in the file for the
@@ -223,12 +271,21 @@ impl Session {
         }
         let thumbnail = vale_store::summary(database)?.thumbnail;
         Ok(Session {
-            file,
+            saving: None,
+            stepping: None,
+            in_flight: Vec::new(),
+            unsaved: Vec::new(),
+            saved: Arc::new(file.project().clone()),
+            undo_bytes: file.undo_bytes(),
+            undo_limit: file.undo_limit(),
+            file: Arc::new(Mutex::new(file)),
             work,
             path: path.to_path_buf(),
             thumbnail_stale: thumbnail.is_none(),
             changed_at: None,
             held: false,
+            clean: None,
+            checks: 0,
             last_save: SaveStats::default(),
             saves: 0,
             last_restored: Vec::new(),
@@ -240,6 +297,51 @@ impl Session {
     /// The path of the project file.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The project file. The call waits for a save that runs.
+    fn file(&self) -> MutexGuard<'_, ProjectFile> {
+        self.file
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Waits for the save that runs, so that another connection to the
+    /// database reads its changes.
+    pub fn wait_for_save(&self) {
+        drop(self.file());
+    }
+
+    /// Waits for the save that runs, and returns its error.
+    #[tracing::instrument(name = "session.finish_save", skip_all)]
+    fn finish_save(&mut self) -> Result<(), StoreError> {
+        let Some(saving) = self.saving.take() else {
+            return Ok(());
+        };
+        self.end_save(join_save(saving))
+    }
+
+    /// Takes the result of a save that ended.
+    fn end_save(&mut self, result: SaveResult) -> Result<(), StoreError> {
+        let in_flight = std::mem::take(&mut self.in_flight);
+        if result.is_err() {
+            // The next save writes the project and the tiles again.
+            self.unsaved.extend(in_flight);
+            self.reload_saved();
+        }
+        let bytes = self.file().undo_bytes();
+        self.undo_bytes = bytes;
+        self.last_save = result?;
+        Ok(())
+    }
+
+    /// Takes the project of the file after a change of the file on this
+    /// thread.
+    fn reload_saved(&mut self) {
+        let file = self.file();
+        let (saved, bytes) = (Arc::new(file.project().clone()), file.undo_bytes());
+        drop(file);
+        (self.saved, self.undo_bytes) = (saved, bytes);
     }
 
     /// The path of the database: the working copy, or else the project
@@ -257,6 +359,7 @@ impl Session {
     }
 
     fn mark_changed(&mut self) {
+        self.clean = None;
         if let Some(work) = &mut self.work {
             work.mark_changed(Instant::now());
         }
@@ -296,6 +399,8 @@ impl Session {
     /// beside it. That file is the project file from then on, and this
     /// returns `true`.
     pub fn write_back(&mut self, files: &dyn Files) -> Result<bool, StoreError> {
+        self.wait_for_step();
+        self.finish_save()?;
         let Some(work) = &mut self.work else {
             return Ok(false);
         };
@@ -308,6 +413,7 @@ impl Session {
     /// Writes the picture of the globe for the list of projects, if the
     /// file changed after the last picture. `layers` gives the visible
     /// layers, from the bottom, for a picture of `thumbnail::SIZE` pixels.
+    #[tracing::instrument(name = "session.save_thumbnail", skip_all)]
     pub fn save_thumbnail<'a>(
         &mut self,
         layers: impl FnOnce() -> Vec<thumbnail::Layer<'a>>,
@@ -317,7 +423,22 @@ impl Session {
             return Ok(());
         }
         let picture = thumbnail::render(&layers(), view, thumbnail::SIZE);
-        self.file.set_thumbnail(&picture)?;
+        // The picture follows the save that runs, on its thread.
+        if let Some(saving) = self.saving.take() {
+            self.thumbnail_stale = false;
+            self.mark_changed();
+            let file = Arc::clone(&self.file);
+            self.saving = Some(std::thread::spawn(move || {
+                let stats = join_save(saving)?;
+                let mut file = file
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                file.set_thumbnail(&picture)?;
+                Ok(stats)
+            }));
+            return Ok(());
+        }
+        self.file().set_thumbnail(&picture)?;
         self.thumbnail_stale = false;
         self.mark_changed();
         Ok(())
@@ -326,14 +447,16 @@ impl Session {
     /// Writes the snap targets of each layer of `project`, with no undo
     /// step.
     pub fn save_snap_targets(&mut self, project: &Project) -> Result<(), StoreError> {
-        self.file.set_snap_targets(project)?;
+        self.file().set_snap_targets(project)?;
+        self.reload_saved();
         self.mark_changed();
         Ok(())
     }
 
     /// Writes the collapsed state of each collection with no undo step.
     pub fn save_collapsed_collections(&mut self, project: &Project) -> Result<(), StoreError> {
-        self.file.set_collapsed_collections(project)?;
+        self.file().set_collapsed_collections(project)?;
+        self.reload_saved();
         self.mark_changed();
         Ok(())
     }
@@ -342,7 +465,7 @@ impl Session {
     /// project. A heightmap has the face size, the base level, the bands,
     /// and the tiles that the file holds.
     pub fn load_maps(&self) -> Result<Vec<(RasterId, Heightmap)>, StoreError> {
-        let rasters = self.file.project().rasters().iter();
+        let rasters = self.saved.rasters().iter();
         rasters
             .map(|raster| Ok((raster.id, self.load_map(raster)?)))
             .collect()
@@ -377,7 +500,7 @@ impl Session {
             column: column as u32,
             row: row as u32,
         };
-        self.file.load_tile(raster, key)
+        self.file().load_tile(raster, key)
     }
 
     /// Writes tiles of an image as `(level, column, row, png)`, with no undo
@@ -387,7 +510,7 @@ impl Session {
         id: ImageId,
         tiles: &[(u32, u32, u32, Vec<u8>)],
     ) -> Result<(), StoreError> {
-        self.file.put_image_tiles(id, tiles)
+        self.file().put_image_tiles(id, tiles)
     }
 
     /// The PNG of one tile of an image, or `None` if the file has no such
@@ -399,14 +522,14 @@ impl Session {
         column: u32,
         row: u32,
     ) -> Result<Option<Vec<u8>>, StoreError> {
-        self.file.load_image_tile(id, level, column, row)
+        self.file().load_image_tile(id, level, column, row)
     }
 
     /// The heightmap of the picture of each raster layer of the file: the
     /// whole heightmap of a layer with a face of `DISPLAY_CAP` or less, or
     /// else the reduced heightmap.
     pub fn load_display_maps(&self) -> Result<Vec<(RasterId, Heightmap)>, StoreError> {
-        let rasters = self.file.project().rasters().iter();
+        let rasters = self.saved.rasters().iter();
         rasters
             .map(|raster| Ok((raster.id, self.load_display_map(raster)?)))
             .collect()
@@ -426,7 +549,7 @@ impl Session {
         map.bands = whole.bands;
         let factor = raster.face_size.div_ceil(reduced as u32) as usize;
         let tile = vale_store::TILE_SIZE;
-        self.file.load_tiles(raster, |key, pixels| {
+        self.file().load_tiles(raster, |key, pixels| {
             let (face, column, row) = (key.face as usize, key.column as usize, key.row as usize);
             let base = map.base();
             let block = reduce_tile(Some(&pixels), base, tile, face_size, factor, column, row);
@@ -441,7 +564,7 @@ impl Session {
     /// The heightmap of one raster layer of the file.
     pub fn load_map(&self, raster: &Raster) -> Result<Heightmap, StoreError> {
         let mut map = Session::empty_map(raster)?;
-        self.file.load_tiles(raster, |key, pixels| {
+        self.file().load_tiles(raster, |key, pixels| {
             map.load_tile(
                 key.face as usize,
                 key.column as usize,
@@ -483,16 +606,31 @@ impl Session {
     /// heightmap there keeps the tiles of the file. With `hold`, there is no
     /// save: a heightmap waits for texels of a stroke, or a control is held.
     /// The changes of one hold are one save, at the end of the hold.
+    #[tracing::instrument(name = "session.tick", skip_all)]
     pub fn tick(
         &mut self,
-        project: &mut Project,
+        project: &mut Tracked,
         maps: &mut Maps,
         hold: bool,
         now: Instant,
     ) -> Result<Option<Duration>, StoreError> {
+        // A change waits for the undo or the redo that runs.
+        if self.stepping.is_some() {
+            return Ok(Some(STEP_POLL));
+        }
+        // A save that ended gives its result.
+        let ended = self.saving.as_ref().is_some_and(JoinHandle::is_finished);
+        if ended || (self.saving.is_some() && self.free_file().is_some()) {
+            self.finish_save()?;
+        }
         let released = self.held && !hold;
         self.held = hold;
+        if self.is_clean(project, maps) {
+            self.changed_at = None;
+            return Ok(None);
+        }
         if !self.changed(project, maps) {
+            self.clean = Some(project.revision());
             self.changed_at = None;
             return Ok(None);
         }
@@ -503,7 +641,7 @@ impl Session {
         if !released && age < SAVE_DELAY {
             return Ok(Some(SAVE_DELAY - age));
         }
-        self.flush(project, maps)?;
+        self.start_save(project, maps)?;
         Ok(None)
     }
 
@@ -514,26 +652,63 @@ impl Session {
     }
 
     /// Saves a change now, as one undo step.
+    #[tracing::instrument(name = "session.flush", skip_all)]
     pub fn flush(&mut self, project: &mut Project, maps: &mut Maps) -> Result<(), StoreError> {
+        self.start_save(project, maps)?;
+        self.finish_save()
+    }
+
+    /// Starts the save of a change, as one undo step, on a thread of its
+    /// own. The heightmaps keep their tiles in memory that the thread
+    /// shares. Each later call that uses the file waits for the save.
+    #[tracing::instrument(name = "session.start_save", skip_all)]
+    pub fn start_save(&mut self, project: &mut Project, maps: &mut Maps) -> Result<(), StoreError> {
         self.changed_at = None;
-        if !self.changed(project, maps) {
+        self.finish_save()?;
+        if !tracing::info_span!("session.changed").in_scope(|| self.changed(project, maps)) {
             return Ok(());
         }
         let mut changes = Vec::new();
+        let unsaved = std::mem::take(&mut self.unsaved);
         for (id, map) in maps.iter() {
             let Some(raster) = record(project, *id, map) else {
                 continue;
             };
             // The file has no tile of a raster that is new to it.
-            let stored = self.file.project().raster(*id);
+            let stored = self.saved.raster(*id);
             let new = stored.is_none_or(|stored| stored.face_size != raster.face_size);
-            if new || map.has_changes() {
-                changes.push(tile_changes(raster, map, new));
+            let retry = unsaved.iter().filter(|(of, _, _)| of == id);
+            let all = new || retry.clone().any(|(_, all, _)| *all);
+            let retry: Vec<TileKey> = retry
+                .flat_map(|(_, _, keys)| keys.iter().copied())
+                .collect();
+            if all || map.has_changes() || !retry.is_empty() {
+                let span = tracing::info_span!("session.tile_changes", put = tracing::field::Empty);
+                let change = span.in_scope(|| {
+                    let change = tile_changes(raster, map, all, &retry);
+                    tracing::Span::current().record("put", change.put.len());
+                    change
+                });
+                changes.push(change);
             }
         }
-        let selection = self.step_selection.as_ref().map(|(b, a)| (b, a));
-        self.last_save = self.file.save_step(project, &changes, selection)?;
-        drop(changes);
+        self.in_flight = changes.iter().map(SharedChanges::keys).collect();
+        let saved = Arc::new(project.clone());
+        self.saved = Arc::clone(&saved);
+        let selection = self.step_selection.clone();
+        let file = Arc::clone(&self.file);
+        let (locked, wait) = mpsc::sync_channel(0);
+        self.saving = Some(std::thread::spawn(move || {
+            let mut file = file
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _ = locked.send(());
+            let changes: Vec<TileChanges> = changes.iter().map(SharedChanges::borrow).collect();
+            let selection = selection.as_ref().map(|(b, a)| (b, a));
+            file.save_step(&saved, &changes, selection)
+        }));
+        // A read of the file after this waits for the save.
+        let _ = wait.recv();
         self.saves += 1;
         self.thumbnail_stale = true;
         self.mark_changed();
@@ -545,9 +720,33 @@ impl Session {
         Ok(())
     }
 
+    /// The tile rows that the last save changed. The call waits for the
+    /// save that runs. After a save that failed, they are the rows of the
+    /// save before it.
+    pub fn last_save(&mut self) -> SaveStats {
+        let _ = self.finish_save();
+        self.last_save
+    }
+
     /// The count of the saves that changed the file.
     pub fn saves(&self) -> u64 {
         self.saves
+    }
+
+    /// The count of the checks of the project for a change.
+    pub fn checks(&self) -> u64 {
+        self.checks
+    }
+
+    /// True if the last check found no change, and the project and the
+    /// heightmaps did not change after it.
+    fn is_clean(&self, project: &Tracked, maps: &Maps) -> bool {
+        self.clean == Some(project.revision())
+            && maps.iter().all(|(id, map)| {
+                let raster = project.raster(*id);
+                let raster = raster.filter(|r| r.face_size as usize == map.face_size());
+                raster.is_none_or(|r| !map.has_changes() && record_is_current(r, map))
+            })
     }
 
     /// True if a change waits for its save.
@@ -556,14 +755,28 @@ impl Session {
     }
 
     /// True if the file has an edit to undo, or a change waits for its save.
+    /// While a save runs, it is true. While an undo or a redo runs, it is
+    /// false.
     pub fn can_undo(&self) -> bool {
-        self.file.can_undo() || self.changed_at.is_some()
+        self.stepping.is_none()
+            && (self.changed_at.is_some() || self.free_file().is_none_or(|file| file.can_undo()))
     }
 
     /// True if the file has an edit to redo. A change that waits for its
-    /// save makes the redo steps invalid.
+    /// save makes the redo steps invalid. While a save runs, it is false.
     pub fn can_redo(&self) -> bool {
-        self.file.can_redo() && self.changed_at.is_none()
+        self.stepping.is_none()
+            && self.changed_at.is_none()
+            && self.free_file().is_some_and(|file| file.can_redo())
+    }
+
+    /// The project file. `None`: a save runs.
+    fn free_file(&self) -> Option<MutexGuard<'_, ProjectFile>> {
+        match self.file.try_lock() {
+            Ok(file) => Some(file),
+            Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
     }
 
     /// Puts back the project and the heightmaps from before the last edit.
@@ -573,31 +786,104 @@ impl Session {
     ///
     /// A raster layer that the step brings back has no heightmap in `maps`.
     /// `load_map` gives it.
+    #[tracing::instrument(name = "session.undo", skip_all)]
     pub fn undo(&mut self, doc: &mut Document, maps: &mut Maps) -> Result<bool, StoreError> {
-        self.flush(&mut doc.project, maps)?;
-        self.mark_changed();
-        self.last_restored.clear();
-        self.restored_selection = None;
-        match self.file.undo()? {
-            Some(restored) => self.apply(restored, doc, maps).map(|()| true),
-            None => Ok(false),
-        }
+        self.start_step(&mut doc.project, maps, false)?;
+        self.finish_step(doc, maps, true).unwrap_or(Ok(false))
     }
 
     /// Puts back the edit that the last `undo` took away.
+    #[tracing::instrument(name = "session.redo", skip_all)]
     pub fn redo(&mut self, doc: &mut Document, maps: &mut Maps) -> Result<bool, StoreError> {
-        self.flush(&mut doc.project, maps)?;
+        self.start_step(&mut doc.project, maps, true)?;
+        self.finish_step(doc, maps, true).unwrap_or(Ok(false))
+    }
+
+    /// Starts an undo, or with `redo`, a redo, on a thread of its own.
+    /// A change that waits for its save is saved first, so it is the edit.
+    /// The step waits for the save that runs. `finish_step` puts the result
+    /// into the document. While the step runs, a second call does nothing.
+    pub fn start_step(
+        &mut self,
+        project: &mut Project,
+        maps: &mut Maps,
+        redo: bool,
+    ) -> Result<(), StoreError> {
+        if self.stepping.is_some() {
+            return Ok(());
+        }
+        // A change after the save that runs waits for that save.
+        let running = self.saving.as_ref().is_some_and(|s| !s.is_finished());
+        if !running || self.changed(project, maps) {
+            self.start_save(project, maps)?;
+        }
         self.mark_changed();
+        let saving = self.saving.take();
+        let file = Arc::clone(&self.file);
+        let thread = std::thread::spawn(move || {
+            let save = saving.map(join_save);
+            if save.as_ref().is_some_and(Result::is_err) {
+                return (save, Ok(None));
+            }
+            let mut file = file
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let step = if redo { file.redo() } else { file.undo() };
+            (save, step)
+        });
+        self.stepping = Some(Stepping {
+            redo,
+            thread: Some(thread),
+            result: None,
+        });
+        Ok(())
+    }
+
+    /// `Some(true)` while a redo runs, and `Some(false)` while an undo runs.
+    pub fn stepping(&self) -> Option<bool> {
+        self.stepping.as_ref().map(|s| s.redo)
+    }
+
+    /// Waits for the undo or the redo that runs. The next `finish_step`
+    /// gives its result.
+    fn wait_for_step(&mut self) {
+        if let Some(stepping) = &mut self.stepping
+            && let Some(thread) = stepping.thread.take()
+        {
+            stepping.result = Some(thread.join().unwrap_or_else(|_| {
+                let stopped = StoreError::Corrupt("the undo stopped".to_string());
+                (None, Err(stopped))
+            }));
+        }
+    }
+
+    /// Puts the result of the undo or the redo into the document and the
+    /// heightmaps. Without `wait`, a step that runs gives `None`. `None`:
+    /// no step ended. `Some(false)`: the log had no step.
+    pub fn finish_step(
+        &mut self,
+        doc: &mut Document,
+        maps: &mut Maps,
+        wait: bool,
+    ) -> Option<Result<bool, StoreError>> {
+        let ended = self.stepping.as_ref()?.thread.as_ref();
+        if !wait && ended.is_some_and(|thread| !thread.is_finished()) {
+            return None;
+        }
+        self.wait_for_step();
+        let (save, step) = self.stepping.take()?.result?;
         self.last_restored.clear();
         self.restored_selection = None;
-        match self.file.redo()? {
+        let result = save.map_or(Ok(()), |save| self.end_save(save));
+        Some(result.and(step).and_then(|restored| match restored {
             Some(restored) => self.apply(restored, doc, maps).map(|()| true),
             None => Ok(false),
-        }
+        }))
     }
 
     /// Puts the project of the file into the document, and the record and
     /// the restored tiles of each raster into its heightmap.
+    #[tracing::instrument(name = "session.apply", skip_all)]
     fn apply(
         &mut self,
         restored: Restored,
@@ -605,7 +891,8 @@ impl Session {
         maps: &mut Maps,
     ) -> Result<(), StoreError> {
         self.restored_selection = restored.selection;
-        doc.set_project(self.file.project().clone());
+        self.reload_saved();
+        doc.set_project((*self.saved).clone());
         load_raster_styles(&mut doc.project);
         load_image_styles(&mut doc.project);
         crate::map_styles::fill(&mut doc.project);
@@ -616,11 +903,12 @@ impl Session {
             }
         }
         self.last_restored.clear();
-        for (id, key) in restored.tiles {
-            let Some((_, map)) = maps.iter_mut().find(|(of, _)| *of == id) else {
+        for ((id, key), pixels) in restored.tiles.into_iter().zip(restored.pixels) {
+            let Some(at) = maps.iter().position(|(of, _)| *of == id) else {
                 self.last_restored.push((id, key));
                 continue;
             };
+            let map = &mut maps[at].1;
             let (face, column, row) = (key.face as usize, key.column as usize, key.row as usize);
             let side = map.face_size().div_ceil(map.tile_size());
             if face >= FACES || column >= side || row >= side {
@@ -630,7 +918,7 @@ impl Session {
             // heightmap.
             let pixels = match project.raster(id) {
                 Some(raster) if raster.face_size as usize != map.face_size() => continue,
-                Some(_) => self.file.load_tile(id, key)?,
+                Some(_) => pixels,
                 None => None,
             };
             match pixels {
@@ -643,23 +931,24 @@ impl Session {
 
     /// The size of the undo log of the file, in bytes.
     pub fn undo_bytes(&self) -> u64 {
-        self.file.undo_bytes()
+        self.undo_bytes
     }
 
     /// The limit of the size of the undo log of the file, in bytes.
     pub fn undo_limit(&self) -> u64 {
-        self.file.undo_limit()
+        self.undo_limit
     }
 
     /// Sets the limit of the size of the undo log of the file, in bytes.
     pub fn set_undo_limit(&mut self, bytes: u64) {
-        self.file.set_undo_limit(bytes);
+        self.undo_limit = bytes;
+        self.file().set_undo_limit(bytes);
     }
 
     /// The size of the undo step of a change to each tile of a raster that
     /// the file holds, in bytes.
     pub fn raster_tile_bytes(&self, id: RasterId) -> Result<u64, StoreError> {
-        self.file.raster_tile_bytes(id)
+        self.file().raster_tile_bytes(id)
     }
 
     /// Updates the record of each raster from its heightmap, the style of
@@ -667,7 +956,8 @@ impl Session {
     /// saved state has a style for each layer in each map with no map style
     /// and in each map style. Returns `true`
     /// if the file does not hold the project or a heightmap.
-    fn changed(&self, project: &mut Project, maps: &Maps) -> bool {
+    fn changed(&mut self, project: &mut Project, maps: &Maps) -> bool {
+        self.checks += 1;
         let mut painted = false;
         for (id, map) in maps {
             let raster = project.raster_mut(*id);
@@ -681,7 +971,14 @@ impl Session {
         store_raster_styles(project);
         store_image_styles(project);
         crate::map_styles::fill(project);
-        painted || project != self.file.project()
+        painted || !self.unsaved.is_empty() || project != &*self.saved
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.wait_for_step();
+        let _ = self.finish_save();
     }
 }
 
@@ -859,18 +1156,8 @@ pub fn sync_record(raster: &mut Raster, map: &Heightmap) {
     raster.value_min = map.bands.min();
     raster.value_max = map.bands.max();
     raster.base = map.base();
-    let stops = map.bands.stops();
-    let same = raster.stops.len() == stops.len()
-        && raster.stops.iter().zip(stops).all(|(a, b)| {
-            a.value == b.value
-                && a.line.on == b.line.on
-                && a.line.weight == b.line.weight
-                && a.line.color == b.line.color
-                && a.line.darker == b.line.darker
-                && a.line.darken == b.line.darken
-        });
-    if !same {
-        raster.stops = record_stops(stops);
+    if !same_stops(&raster.stops, map.bands.stops()) {
+        raster.stops = record_stops(map.bands.stops());
     }
     if raster.colors != map.bands.colors() {
         raster.colors = map.bands.colors().to_vec();
@@ -878,6 +1165,28 @@ pub fn sync_record(raster: &mut Raster, map: &Heightmap) {
     if raster.names != map.bands.names() {
         raster.names = map.bands.names().to_vec();
     }
+}
+
+/// True if `sync_record` does not change the record.
+pub fn record_is_current(raster: &Raster, map: &Heightmap) -> bool {
+    raster.value_min == map.bands.min()
+        && raster.value_max == map.bands.max()
+        && raster.base == map.base()
+        && same_stops(&raster.stops, map.bands.stops())
+        && raster.colors == map.bands.colors()
+        && raster.names == map.bands.names()
+}
+
+fn same_stops(record: &[vale_store::Stop], stops: &[Stop]) -> bool {
+    record.len() == stops.len()
+        && record.iter().zip(stops).all(|(a, b)| {
+            a.value == b.value
+                && a.line.on == b.line.on
+                && a.line.weight == b.line.weight
+                && a.line.color == b.line.color
+                && a.line.darker == b.line.darker
+                && a.line.darken == b.line.darken
+        })
 }
 
 /// Puts the stops, the band colors, and the band names of `bands` into a
@@ -903,17 +1212,60 @@ pub(crate) fn record_stops(stops: &[Stop]) -> Vec<vale_store::Stop> {
     stops.iter().map(stop).collect()
 }
 
-/// The tiles of the heightmap that the file does not hold. With `all`, they
-/// are all the tiles.
-fn tile_changes<'a>(raster: &Raster, map: &'a Heightmap, all: bool) -> TileChanges<'a> {
+/// The tiles of one raster that a save writes, in memory that the heightmap
+/// shares.
+struct SharedChanges {
+    raster: RasterId,
+    all: bool,
+    put: Vec<(TileKey, Arc<[u16]>)>,
+    delete: Vec<TileKey>,
+}
+
+impl SharedChanges {
+    /// The raster, `all`, and the key of each tile.
+    fn keys(&self) -> (RasterId, bool, Vec<TileKey>) {
+        let put = self.put.iter().map(|(key, _)| *key);
+        let keys = put.chain(self.delete.iter().copied()).collect();
+        (self.raster, self.all, keys)
+    }
+
+    fn borrow(&self) -> TileChanges<'_> {
+        TileChanges {
+            raster: self.raster,
+            all: self.all,
+            put: self
+                .put
+                .iter()
+                .map(|(key, pixels)| (*key, &pixels[..]))
+                .collect(),
+            delete: self.delete.clone(),
+        }
+    }
+}
+
+/// The tiles of the heightmap that the file does not hold, with the tiles of
+/// `retry`. With `all`, they are all the tiles.
+fn tile_changes(raster: &Raster, map: &Heightmap, all: bool, retry: &[TileKey]) -> SharedChanges {
     assert_eq!(map.tile_size(), vale_store::TILE_SIZE, "the tile size");
     let all = all || map.changed_all();
     let indexes: Vec<usize> = if all {
         map.allocated().collect()
     } else {
-        map.changed().collect()
+        let side = map.face_size().div_ceil(map.tile_size());
+        let index = |key: &TileKey| {
+            let (face, column, row) = (key.face as usize, key.column as usize, key.row as usize);
+            (face < FACES && column < side && row < side)
+                .then_some((face * side + row) * side + column)
+        };
+        let mut indexes: Vec<usize> = map
+            .changed()
+            .chain(retry.iter().filter_map(index))
+            .collect();
+        indexes.sort_unstable();
+        indexes.dedup();
+        indexes
     };
-    let mut changes = TileChanges {
+    let mut changes = SharedChanges {
         raster: raster.id,
         all,
         put: Vec::new(),
@@ -927,7 +1279,7 @@ fn tile_changes<'a>(raster: &Raster, map: &'a Heightmap, all: bool) -> TileChang
             column: column as u32,
             row: row as u32,
         };
-        match map.tile(index) {
+        match map.shared_tile(index) {
             Some(pixels) => changes.put.push((key, pixels)),
             None => changes.delete.push(key),
         }

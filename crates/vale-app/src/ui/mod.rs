@@ -18,7 +18,7 @@ use vale_style::LabelClass;
 use vale_terrain::{Bands, Elevation, Heightmap, Mode, RangeMode};
 
 use crate::atlas_export::{ExportOptions, ExportStep, PdfExport};
-use crate::document::{Document, Target};
+use crate::document::{Document, Target, Tracked};
 use crate::files::{Availability, ExportEvent, Files, PlainFiles, SystemEvents};
 use crate::globe::combine::{PolygonMode, StrokeArea};
 use crate::globe::fit;
@@ -511,19 +511,24 @@ pub fn is_height(raster: &Raster) -> bool {
 
 /// Saves each change that waits as one undo step, and then the picture of
 /// the globe. The picture stays if the globe does not hold each raster
-/// layer of the project.
+/// layer of the project. With `background`, the save runs on its thread.
+#[tracing::instrument(name = "app.save_session", skip_all)]
 fn save_session(
     session: &mut Session,
     doc: &mut Document,
     globe: &mut Globe,
     pipeline: &mut Pipeline,
+    background: bool,
 ) -> Result<(), StoreError> {
     // A new map and a new layer get their styles in the same undo step.
-    doc.fill_map_styles();
+    tracing::info_span!("app.fill_map_styles").in_scope(|| doc.fill_map_styles());
     let project = &mut doc.project;
     globe.sync_maps();
     sync_reduced(project, globe);
-    session.flush(project, &mut globe.raster_maps())?;
+    match background {
+        true => session.start_save(project, &mut globe.raster_maps())?,
+        false => session.flush(project, &mut globe.raster_maps())?,
+    }
     let held = |raster: &Raster| globe.holds(raster.id);
     if project.rasters().iter().all(held) {
         let view = globe.view;
@@ -545,8 +550,16 @@ fn save_session(
 
 /// Puts the bands of each raster layer that has only its reduced heightmap
 /// into its record, for a save.
-fn sync_reduced(project: &mut Project, globe: &Globe) {
+/// A record that has the values of its heightmap keeps the revision of the
+/// project.
+fn sync_reduced(project: &mut Tracked, globe: &Globe) {
     for (id, map) in globe.reduced_maps() {
+        if project
+            .raster(id)
+            .is_none_or(|r| session::record_is_current(r, map))
+        {
+            continue;
+        }
         if let Some(raster) = project.raster_mut(id) {
             session::sync_record(raster, map);
         }
@@ -785,6 +798,10 @@ pub struct AppState {
     /// The threads that make the regions of the raster masks.
     /// False: the tool bar has no buttons for GeoJSON files and for exports.
     pub file_buttons: bool,
+    /// True: an undo and a redo end before the call returns. False: the
+    /// thread of the file runs them, and a later frame puts the result into
+    /// the world.
+    pub wait_steps: bool,
     pub frames: u64,
     /// The open project file. `None`: the app saves nothing.
     pub session: Option<Session>,
@@ -954,6 +971,7 @@ impl AppState {
             reduce_motion: false,
             text_size: crate::text_size::TextSize::Large,
             file_buttons: true,
+            wait_steps: true,
             frames: 0,
             session: None,
             projects: Locations::default(),
@@ -1351,6 +1369,7 @@ impl AppState {
                         self.status = format!("Loading {name}…");
                         let (send, done) = mpsc::sync_channel(1);
                         let stop = Arc::new(AtomicBool::new(false));
+                        session.wait_for_save();
                         let (database, record) = (session.database().to_path_buf(), record.clone());
                         let flag = Arc::clone(&stop);
                         std::thread::spawn(move || {
@@ -1417,10 +1436,18 @@ impl AppState {
             return;
         }
         self.pass_step_selection();
+        // The undo or the redo that runs ends before the save.
+        self.finish_step(true);
         let Some(session) = &mut self.session else {
             return;
         };
-        match save_session(session, &mut self.doc, &mut self.globe, &mut self.pipeline) {
+        match save_session(
+            session,
+            &mut self.doc,
+            &mut self.globe,
+            &mut self.pipeline,
+            false,
+        ) {
             Ok(()) => self.selection_before = self.step_selection(),
             Err(e) => self.status = format!("Could not save project: {e}"),
         }
@@ -2651,6 +2678,7 @@ impl AppState {
 
     /// Gives the globe the heightmap of each raster layer that an undo or a
     /// redo put back, and takes away each heightmap with no raster layer.
+    #[tracing::instrument(name = "app.restore_rasters", skip_all)]
     fn restore_rasters(&mut self) -> Result<(), StoreError> {
         let project = &self.doc.project;
         for id in self.globe.rasters() {
@@ -2736,6 +2764,7 @@ impl AppState {
         self.step(true);
     }
 
+    #[tracing::instrument(name = "app.undo_step", skip_all)]
     fn step(&mut self, redo: bool) {
         if self.measuring() {
             if redo {
@@ -2743,6 +2772,9 @@ impl AppState {
             } else {
                 self.measure.undo();
             }
+            return;
+        }
+        if self.stepping() {
             return;
         }
         self.commit_new_feature();
@@ -2772,10 +2804,34 @@ impl AppState {
         };
         sync_reduced(&mut self.doc.project, &self.globe);
         let maps = &mut self.globe.raster_maps();
-        let result = if redo {
-            session.redo(&mut self.doc, maps)
-        } else {
-            session.undo(&mut self.doc, maps)
+        match session.start_step(&mut self.doc.project, maps, redo) {
+            Ok(()) => {
+                self.finish_step(self.wait_steps);
+            }
+            Err(e) => self.step_failed(redo, &e),
+        }
+    }
+
+    /// True while an undo or a redo runs on the thread of the file.
+    pub fn stepping(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|s| s.stepping().is_some())
+    }
+
+    /// Puts the result of the undo or the redo that ended into the world.
+    /// With `wait`, it waits for the step. Returns `true` while the step
+    /// runs.
+    fn finish_step(&mut self, wait: bool) -> bool {
+        let Some(session) = self.session.as_mut() else {
+            return false;
+        };
+        let Some(redo) = session.stepping() else {
+            return false;
+        };
+        let maps = &mut self.globe.raster_maps();
+        let Some(result) = session.finish_step(&mut self.doc, maps, wait) else {
+            return true;
         };
         let restored = session.restored_selection.take();
         match result.and_then(|_| self.restore_rasters()) {
@@ -2790,11 +2846,14 @@ impl AppState {
                 self.pipeline.reset();
                 self.touch();
             }
-            Err(e) => {
-                let what = if redo { "Redo" } else { "Undo" };
-                self.status = format!("{what} failed: {e}");
-            }
+            Err(e) => self.step_failed(redo, &e),
         }
+        false
+    }
+
+    fn step_failed(&mut self, redo: bool, e: &StoreError) {
+        let what = if redo { "Redo" } else { "Undo" };
+        self.status = format!("{what} failed: {e}");
     }
 
     /// Call this in each frame, after the changes of the frame. It saves the
@@ -2804,6 +2863,10 @@ impl AppState {
     /// save.
     pub fn save_tick(&mut self, hold: bool, now: Instant) -> Option<Duration> {
         self.globe.set_memory_undo(!self.file_log());
+        // A change waits for the undo or the redo that runs.
+        if self.finish_step(self.wait_steps) {
+            return Some(session::STEP_POLL);
+        }
         // A new feature waits for its values.
         let hold = hold || self.new_feature.is_some();
         let resume_wait = self.resume_tick(hold, now);
@@ -2817,7 +2880,7 @@ impl AppState {
         let result = if edits != self.saved_edits {
             // The edit is one undo step, with no part of the next stroke.
             self.saved_edits = edits;
-            save_session(session, &mut self.doc, globe, &mut self.pipeline).map(|()| None)
+            save_session(session, &mut self.doc, globe, &mut self.pipeline, true).map(|()| None)
         } else {
             let project = &mut self.doc.project;
             let hold = hold || globe.busy();
@@ -2934,6 +2997,8 @@ impl AppState {
         self.save_resume();
         let edits = self.edits();
         self.pass_step_selection();
+        // The undo or the redo that runs ends before the save.
+        self.finish_step(true);
         let Some(session) = &mut self.session else {
             return Ok(());
         };
@@ -2942,7 +3007,7 @@ impl AppState {
             return Ok(());
         }
         self.saved_edits = edits;
-        let saved = save_session(session, &mut self.doc, globe, &mut self.pipeline);
+        let saved = save_session(session, &mut self.doc, globe, &mut self.pipeline, false);
         // The system can stop the app in the background, so the project
         // file gets the working copy now.
         if saved.is_ok() {
@@ -3103,6 +3168,8 @@ impl AppState {
     pub fn save_now(&mut self) -> bool {
         self.commit_new_feature();
         self.pass_step_selection();
+        // The undo or the redo that runs ends before the save.
+        self.finish_step(true);
         let Some(session) = &mut self.session else {
             return true;
         };
@@ -3112,7 +3179,7 @@ impl AppState {
         if globe.busy() {
             globe.map.cancel_stroke();
         }
-        let saved = save_session(session, &mut self.doc, globe, &mut self.pipeline);
+        let saved = save_session(session, &mut self.doc, globe, &mut self.pipeline, false);
         match saved.and_then(|()| self.write_back()) {
             Ok(()) => true,
             Err(e) => {
@@ -3724,7 +3791,8 @@ impl AppState {
         if removed && shown {
             let project = &mut self.doc.project;
             if project.globe_collections().is_empty() {
-                project.check_collection(project.world_collection(), true);
+                let world = project.world_collection();
+                project.check_collection(world, true);
             }
         }
         self.redraw_collections(removed);
@@ -4232,11 +4300,19 @@ impl AppState {
         // The next edit must not join this undo step.
         let edits = self.edits();
         self.pass_step_selection();
+        // The undo or the redo that runs ends before the save.
+        self.finish_step(true);
         let Some(session) = self.session.as_mut() else {
             return;
         };
         self.saved_edits = edits;
-        match save_session(session, &mut self.doc, &mut self.globe, &mut self.pipeline) {
+        match save_session(
+            session,
+            &mut self.doc,
+            &mut self.globe,
+            &mut self.pipeline,
+            false,
+        ) {
             Ok(()) => {
                 self.saved_at = Some(std::time::Instant::now());
                 self.selection_before = self.step_selection();
@@ -5318,6 +5394,7 @@ fn draw_wait(
 }
 
 /// Draws the whole UI.
+#[tracing::instrument(name = "app.draw", skip_all)]
 pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     let regions = vale_shell::reserved::Regions {
         camera: state.pad.camera,

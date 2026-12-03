@@ -17,7 +17,7 @@ use vale_terrain::{
     ErodeStep, FACES, Heightmap, HotspotLine, LinePlan, MarginPlan, MarginStroke, Mode,
     PlateauStroke, Pyramid, Rain, RangeLine, Ridge, RidgeLine, SEA_LEVEL, ScarpStroke,
     SeamountStroke, Stamp, TexelRect, Trench, TrenchLine, TrenchSide, Window, WindowHeights,
-    hotspot_window, margin_window, max_level, reduced_cap, reduced_face_size, trench_window,
+    hotspot_windows, margin_window, max_level, reduced_cap, reduced_face_size, trench_window,
 };
 
 pub mod basin;
@@ -153,16 +153,33 @@ const UPLIFT_WEATHER_EVERY: usize = 4;
 /// time, so a slider drag does not start a redraw in each frame.
 const HOLD_SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
 
+/// The default of `Globe::finish_show`.
+const FINISH_SHOW: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// The work of a stroke after the pen goes up, or after a held stroke is
+/// applied.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Finish {
+    /// The line goes to the GPU, with the share of its points that went.
+    Drawing(f32),
+    /// A worker erodes the ground of the stroke.
+    Eroding,
+    /// The stamps, the steps, or the texels of the stroke are on the way.
+    Finishing,
+}
+
 /// The plans of a line that go to the GPU in one frame hold at most this
 /// number of texels of ground, after the first plan. A large ridge at a
-/// large face size has many plans, and each plan holds megabytes.
-const LINE_TEXELS_PER_FRAME: usize = 1 << 20;
+/// large face size has many plans, and each plan holds megabytes. A texel of
+/// an ocean ridge takes about 0.35 µs on an iPad, so the parts of one frame
+/// take at most about 17 ms.
+const LINE_TEXELS_PER_FRAME: usize = 1 << 15;
 
-/// An ocean ridge plan or a trench plan goes to the GPU in strips of at most
-/// this number of texels. A texel of a ridge or a trench depends only on its
-/// ground, so a strip gives the texels of the whole plan. Thus the GPU work of one frame is small,
-/// and the frames of the UI do not wait for a large plan.
-const RIDGE_PIECE_TEXELS: usize = 1 << 20;
+/// An ocean ridge plan or a trench plan goes to the GPU in the parts of
+/// `LinePlan::pieces`, with at most this number of texels in each. Thus the
+/// GPU work of one frame is small, and the frames of the UI do not wait for
+/// a large plan.
+const RIDGE_PIECE_TEXELS: usize = 1 << 14;
 
 /// A stroke that starts closer to the line of a held ocean ridge than this
 /// many radii of the ridge draws a fracture zone of it.
@@ -710,6 +727,8 @@ struct Active {
     /// The number of rectangles that the GPU has not given back. `None`: the
     /// stroke did not ask for its texels yet.
     reading: Option<usize>,
+    /// The time of the first frame with the pen up and no held stroke.
+    finishing: Option<Instant>,
 }
 
 /// An ocean ridge, a trench, or a basin that shows on the GPU. After the pen goes up,
@@ -754,28 +773,20 @@ impl HeldSpec {
     }
 }
 
-/// The strips of each rectangle of `plan`, with `RIDGE_PIECE_TEXELS` texels
-/// at most, each as a plan of its own. `line` gives the line of a plan.
+/// The parts of `plan` from `LinePlan::pieces`, with `RIDGE_PIECE_TEXELS`
+/// texels at most, each as a plan of its own. `line` gives the line of a
+/// plan. With `complete`, each plan of the line comes from the line with all
+/// its points.
 fn line_pieces<P: Clone + std::ops::Deref<Target = LinePlan>>(
     plan: &P,
     line: fn(&mut P) -> &mut LinePlan,
+    complete: bool,
 ) -> impl Iterator<Item = Box<P>> + '_ {
-    let rects = plan.rects.iter().enumerate();
-    let rects = rects.filter_map(|(face, rect)| Some((face, (*rect)?)));
-    rects.flat_map(move |(face, rect)| {
-        let width = (rect.x1 - rect.x0).max(1);
-        let rows = (RIDGE_PIECE_TEXELS / width).max(1);
-        (rect.y0..rect.y1).step_by(rows).map(move |y0| {
-            let mut piece = plan.clone();
-            let rects = &mut line(&mut piece).rects;
-            *rects = [None; FACES];
-            rects[face] = Some(TexelRect {
-                y0,
-                y1: (y0 + rows).min(rect.y1),
-                ..rect
-            });
-            Box::new(piece)
-        })
+    let parts = plan.pieces(RIDGE_PIECE_TEXELS, complete).into_iter();
+    parts.map(move |part| {
+        let mut piece = plan.clone();
+        *line(&mut piece) = part;
+        Box::new(piece)
     })
 }
 
@@ -1429,6 +1440,12 @@ pub struct Globe {
     events: mpsc::Receiver<Event>,
     /// Pen input that waits for the stroke before it.
     inputs: VecDeque<Input>,
+    /// The pen went down while the stroke before it finished, and the
+    /// samples until the pen goes up do nothing.
+    refused: bool,
+    /// The work of a stroke after the pen goes up shows after this time, so
+    /// a short wait for the texels shows nothing.
+    pub finish_show: std::time::Duration,
     stroke: Option<Active>,
     backlog: Backlog,
     strokes: u64,
@@ -1582,6 +1599,8 @@ impl Globe {
             link,
             events,
             inputs: VecDeque::new(),
+            refused: false,
+            finish_show: FINISH_SHOW,
             stroke: None,
             backlog: Backlog::default(),
             strokes: 0,
@@ -2014,6 +2033,7 @@ impl Globe {
     /// Puts one tile of the whole heightmap of a raster layer into its
     /// reduced heightmap, after the project file got the tile back. `pixels`
     /// is `None` if the file has no such tile.
+    #[tracing::instrument(name = "globe.restore_tile", skip_all)]
     pub fn restore_tile(
         &mut self,
         id: RasterId,
@@ -3066,17 +3086,27 @@ impl Globe {
         self.line_done.take()
     }
 
+    /// Starts a stroke. While the stroke before it shows its work, the pen
+    /// does nothing until it goes up.
     pub fn pen_down(&mut self) {
-        self.inputs.push_back(Input::Down);
+        self.refused = self.finishing().is_some();
+        if !self.refused {
+            self.inputs.push_back(Input::Down);
+        }
     }
 
     /// Adds one sample to the stroke. `time` is the start of the frame that
     /// read the sample.
     pub fn pen_sample(&mut self, sample: Sample, time: Instant) {
-        self.inputs.push_back(Input::Sample(sample, time));
+        if !self.refused {
+            self.inputs.push_back(Input::Sample(sample, time));
+        }
     }
 
     pub fn pen_up(&mut self) {
+        if std::mem::take(&mut self.refused) {
+            return;
+        }
         self.inputs.push_back(Input::Up);
     }
 
@@ -3368,6 +3398,7 @@ impl Globe {
 
     /// Asks for the rivers of the heightmap as it is now. A heightmap with
     /// no heights in meters has no rivers.
+    #[tracing::instrument(name = "globe.request_rivers", skip_all)]
     fn request_rivers(&mut self) {
         if !self.height {
             return;
@@ -3383,6 +3414,7 @@ impl Globe {
     /// reduced heightmap. With a renderer, the changes also go to the queues
     /// of the GPU and to the rivers. `attach` gives a new renderer each
     /// texel.
+    #[tracing::instrument(name = "globe.sync_maps", skip_all)]
     pub fn sync_maps(&mut self) {
         if self.map.elevation() != self.range {
             self.range_changed();
@@ -3753,6 +3785,7 @@ impl Globe {
 
     /// Runs the brush for one frame. `now` is the start of the frame. Returns
     /// `true` if the brush needs one more frame.
+    #[tracing::instrument(name = "globe.advance", skip_all)]
     pub fn advance(&mut self, now: Instant) -> bool {
         // Another tool or another mode drops the outline of the next basin.
         if self.tool != Tool::Brush || self.brush.mode != Mode::Basin {
@@ -3791,12 +3824,19 @@ impl Globe {
         self.margin();
         self.basin();
         self.send_stamps(now);
+        if let Some(active) = &mut self.stroke
+            && active.ended
+            && active.held.is_none()
+        {
+            active.finishing.get_or_insert(now);
+        }
         // A held stroke with no work in progress needs no frames.
         let busy = (self.busy() && !self.held_idle()) || self.loading() || self.details_loading();
         let compiling = compile::compiling();
         zooming || in_flight || busy || compiling || self.rivers.pending() || self.export.is_some()
     }
 
+    #[tracing::instrument(name = "globe.read_events", skip_all)]
     fn read_events(&mut self) {
         while let Ok(event) = self.events.try_recv() {
             match event {
@@ -3815,23 +3855,39 @@ impl Globe {
                     let Some(active) = self.stroke.as_mut().filter(|a| a.id == stroke) else {
                         continue;
                     };
-                    self.map.store_rect(face as usize, rect, &data);
-                    self.rivers.update(&self.map, face as usize, rect);
-                    // The reduced heightmap and the reduced copy of the
-                    // layer get the stroke.
+                    let _span = tracing::info_span!(
+                        "globe.texels",
+                        face,
+                        width = rect.x1 - rect.x0,
+                        height = rect.y1 - rect.y0
+                    )
+                    .entered();
+                    // Only the tiles that the stroke changed go to the
+                    // rivers, the reduced heightmap, and the reduced copy
+                    // of the layer.
+                    let face = face as usize;
+                    let changed = tracing::info_span!("heightmap.store_rect")
+                        .in_scope(|| self.map.store_rect_changed(face, rect, &data));
+                    tracing::info_span!("rivers.update", tiles = changed.len()).in_scope(|| {
+                        for &rect in &changed {
+                            self.rivers.update(&self.map, face, rect);
+                        }
+                    });
                     let budget = self.uploads.budget;
                     let stored = Changes {
                         reset: false,
-                        rects: vec![(face as usize, rect)],
+                        rects: changed.into_iter().map(|rect| (face, rect)).collect(),
                     };
                     let layer = self.layers.iter_mut().find(|l| Some(l.id) == self.raster);
                     if let Some(layer) = layer {
+                        let _span = tracing::info_span!("layer.changed").entered();
                         layer.changed(Some(&self.map), &stored, budget);
                     }
                     let left = active.reading.get_or_insert(1);
                     *left -= 1;
                     if *left == 0 {
                         self.request_rivers();
+                        let _span = tracing::info_span!("heightmap.end_stroke").entered();
                         self.edits += u64::from(self.map.end_stroke());
                         self.stroke = None;
                     }
@@ -3876,6 +3932,7 @@ impl Globe {
         self.test = Some(test);
     }
 
+    #[tracing::instrument(name = "globe.read_inputs", skip_all)]
     fn read_inputs(&mut self) {
         while let Some(&input) = self.inputs.front() {
             match input {
@@ -3944,6 +4001,13 @@ impl Globe {
                         break;
                     }
                     self.strokes += 1;
+                    // `queued` counts the inputs that wait behind this one.
+                    tracing::info!(
+                        mode = ?self.brush.mode,
+                        tool = ?self.tool,
+                        queued = self.inputs.len() - 1,
+                        "stroke.begin"
+                    );
                     self.map.begin_stroke();
                     if matches!(
                         self.brush.mode,
@@ -3986,6 +4050,7 @@ impl Globe {
                         held: None,
                         ended: false,
                         reading: None,
+                        finishing: None,
                     });
                 }
                 Input::Sample(sample, time) => {
@@ -4412,11 +4477,11 @@ impl Globe {
                     _ => return,
                 };
                 ridge.resend();
-                // Each plan writes the ground from before the stroke and
-                // then the ridge into its rectangles, and with the same
-                // line, a radius that is not smaller gives rectangles that
-                // are not smaller. Thus the old ridge shows until the new
-                // one covers it. A smaller ridge needs the ground back
+                // Each part of a plan writes the ground from before the
+                // stroke and then the ridge into its rectangle. With the
+                // same line, the parts of a radius that is not smaller
+                // cover each texel in the reach of the old line. Thus the
+                // old ridge shows until the new one covers it. A smaller ridge needs the ground back
                 // first.
                 if smaller {
                     restore(&self.map, &self.link, tag, &mut active.touched);
@@ -4456,6 +4521,26 @@ impl Globe {
     /// True while the held stroke follows a change of the settings.
     pub fn held_updating(&self) -> bool {
         self.holding().is_some() && !self.held_idle()
+    }
+
+    /// The work of the stroke after the pen goes up or the held stroke is
+    /// applied, if it takes longer than `finish_show`.
+    pub fn finishing(&self) -> Option<Finish> {
+        let active = self
+            .stroke
+            .as_ref()
+            .filter(|a| a.ended && a.held.is_none())?;
+        if active.finishing?.elapsed() < self.finish_show {
+            return None;
+        }
+        if let Some(ridge) = active.ridge.as_ref().filter(|r| !r.all_sent()) {
+            let share = ridge.sent as f32 / ridge.line.len().max(1) as f32;
+            return Some(Finish::Drawing(share));
+        }
+        if self.eroder.pending() {
+            return Some(Finish::Eroding);
+        }
+        Some(Finish::Finishing)
     }
 
     /// The mode of the held stroke. After the pen goes up, an ocean ridge, a
@@ -4521,6 +4606,7 @@ impl Globe {
     /// they hold at most `LINE_TEXELS_PER_FRAME` texels after the first
     /// one. An ocean ridge, a trench, and a hotspot track go to the GPU after
     /// the pen goes up.
+    #[tracing::instrument(name = "globe.ridge", skip_all)]
     fn ridge(&mut self, now: Instant, in_flight: bool) {
         let tag = self.tag();
         let Some(active) = &mut self.stroke else {
@@ -4539,21 +4625,22 @@ impl Globe {
             let plan = match ridge.pieces.pop_front() {
                 Some(piece) => piece,
                 None => {
-                    let (plan, end) = ridge.line.plan(ridge.sent);
+                    let (plan, end) =
+                        tracing::info_span!("line.plan").in_scope(|| ridge.line.plan(ridge.sent));
                     ridge.sent = end;
                     match plan {
                         LineOp::Ridge(plan) => {
-                            let pieces = line_pieces(&*plan, |p| &mut p.line);
+                            let pieces = line_pieces(&*plan, |p| &mut p.line, later);
                             ridge.pieces.extend(pieces.map(LineOp::Ridge));
                             continue;
                         }
                         LineOp::Hotspot(plan) => {
-                            let pieces = line_pieces(&*plan, |p| &mut p.line);
+                            let pieces = line_pieces(&*plan, |p| &mut p.line, later);
                             ridge.pieces.extend(pieces.map(LineOp::Hotspot));
                             continue;
                         }
                         LineOp::Trench(plan) => {
-                            let pieces = line_pieces(&*plan, |p| &mut p.line);
+                            let pieces = line_pieces(&*plan, |p| &mut p.line, later);
                             ridge.pieces.extend(pieces.map(LineOp::Trench));
                             continue;
                         }
@@ -4566,7 +4653,8 @@ impl Globe {
                 let Some(rect) = *rect else { continue };
                 active.touched[face] = Some(union(active.touched[face], rect));
                 let mut data = Vec::new();
-                self.map.read_rect(face, rect, &mut data);
+                tracing::info_span!("heightmap.read_rect")
+                    .in_scope(|| self.map.read_rect(face, rect, &mut data));
                 ground.push((face as u32, rect, data));
             }
             if ground.is_empty() {
@@ -4575,6 +4663,7 @@ impl Globe {
             let count: usize = ground.iter().map(|(_, _, data)| data.len()).sum();
             texels += count;
             self.stats.stamps(active.id, 1, count as u64);
+            tracing::info!(texels = count, queued = ridge.pieces.len(), "line.push");
             let stroke = active.id;
             let op = Op::Line {
                 plan,
@@ -4685,26 +4774,36 @@ impl Globe {
         }
         if !erosion.asked {
             let n = self.map.face_size();
+            // The heightmap holds the ground from before the stroke.
+            let map = &self.map;
             let work = match &ridge.line {
-                BrushLine::Hotspot(line) if line.is_finished() => Some((
-                    hotspot_window(line, n),
-                    Lift::Hotspot(Arc::new(line.clone())),
-                    line.spec().limits,
-                )),
+                _ if erosion.amount <= 0.0 => None,
+                BrushLine::Hotspot(line) if line.is_finished() => {
+                    let windows = hotspot_windows(line, n);
+                    let span = tracing::info_span!("window_heights", windows = windows.parts.len());
+                    let parts = span.in_scope(|| {
+                        (windows.parts.iter())
+                            .map(|&part| WindowHeights::new(map, part))
+                            .collect()
+                    });
+                    Some((
+                        Ground::Islands(windows, parts),
+                        Lift::Hotspot(Arc::new(line.clone())),
+                        line.spec().limits,
+                    ))
+                }
                 BrushLine::Trench(line) if line.spec().arc && !line.is_empty() => Some((
-                    trench_window(line, n),
+                    Ground::Alone(WindowHeights::new(map, trench_window(line, n))),
                     Lift::Trench(Arc::new(line.clone())),
                     line.spec().limits,
                 )),
                 _ => None,
             };
-            let Some((window, lift, limits)) = work.filter(|_| erosion.amount > 0.0) else {
+            let Some((ground, lift, limits)) = work else {
                 erosion.done = true;
                 return;
             };
-            // The heightmap holds the ground from before the stroke.
-            let heights = WindowHeights::new(&self.map, window);
-            self.eroder.begin(Ground::Alone(heights));
+            self.eroder.begin(ground);
             self.eroder.set_rain(self.world_rain);
             self.eroder
                 .set_branching(self.world_seed, erosion.branching);
@@ -4804,8 +4903,8 @@ impl Globe {
                 return;
             }
             // The heightmap holds the ground from before the stroke.
-            self.basiner
-                .request(self.map.snapshot(), basin.line.clone());
+            let map = tracing::info_span!("heightmap.snapshot").in_scope(|| self.map.snapshot());
+            self.basiner.request(map, basin.line.clone());
             basin.asked = true;
         }
         let Some(cut) = self.basiner.poll() else {
@@ -4830,6 +4929,7 @@ impl Globe {
     /// Sends the stamps of this frame to the GPU. After the last stamp of a
     /// stroke and the last step of an erode stroke or of an uplift stroke, asks for the texels that
     /// the stroke changed.
+    #[tracing::instrument(name = "globe.send_stamps", skip_all)]
     fn send_stamps(&mut self, now: Instant) {
         let tag = self.tag();
         let Some(active) = &mut self.stroke else {
@@ -5565,6 +5665,7 @@ impl Globe {
 
     /// Gives the detail maps the tiles that they need from the main memory,
     /// for a limited time.
+    #[tracing::instrument(name = "globe.load_memory_tiles", skip_all)]
     fn load_memory_tiles(&mut self) {
         let link = self.format.map(|_| &self.link);
         let start = Instant::now();
@@ -6197,7 +6298,7 @@ mod tests {
     }
 
     #[test]
-    fn the_pieces_of_a_ridge_plan_cover_its_rectangles_once() {
+    fn the_pieces_of_a_ridge_plan_are_small_parts_of_its_rectangles() {
         let brush = BrushSettings::default();
         let n = 8192;
         let mut line = RidgeLine::new(brush.ridge_spec(0.1, 6371.0, 7), n, Elevation::default());
@@ -6210,26 +6311,24 @@ mod tests {
         let texels = |r: TexelRect| (r.x1 - r.x0) * (r.y1 - r.y0);
         let whole: usize = plan.rects.iter().flatten().map(|&r| texels(r)).sum();
         assert!(whole > 4 * RIDGE_PIECE_TEXELS, "{whole}");
-        let pieces: Vec<_> = line_pieces(&*plan, |p| &mut p.line).collect();
-        let mut sum = 0;
+        let pieces: Vec<_> = line_pieces(&*plan, |p| &mut p.line, true).collect();
+        assert!(pieces.len() > 4, "{}", pieces.len());
+        let mut parts: Vec<(usize, TexelRect)> = Vec::new();
         for piece in &pieces {
-            let rects: Vec<_> = piece
-                .rects
-                .iter()
-                .enumerate()
-                .filter(|(_, r)| r.is_some())
-                .collect();
+            let rects: Vec<_> = piece.rects.iter().enumerate().collect();
+            let rects: Vec<_> = rects.into_iter().filter(|(_, r)| r.is_some()).collect();
             assert_eq!(rects.len(), 1);
             let (face, rect) = (rects[0].0, rects[0].1.unwrap());
             let whole = plan.rects[face].unwrap();
             assert!(texels(rect) <= RIDGE_PIECE_TEXELS);
-            assert!((rect.x0, rect.x1) == (whole.x0, whole.x1));
+            assert!(rect.x0 >= whole.x0 && rect.x1 <= whole.x1);
             assert!(rect.y0 >= whole.y0 && rect.y1 <= whole.y1);
-            assert_eq!(piece.segments.len(), plan.segments.len());
-            sum += texels(rect);
+            let overlaps = |(f, r): &(usize, TexelRect)| {
+                *f == face && r.x0 < rect.x1 && rect.x0 < r.x1 && r.y0 < rect.y1 && rect.y0 < r.y1
+            };
+            assert!(!parts.iter().any(overlaps));
+            parts.push((face, rect));
         }
-        // The strips of a face follow one another with no gap.
-        assert_eq!(sum, whole);
     }
 
     #[test]

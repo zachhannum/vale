@@ -49,7 +49,7 @@ pub use bands::{
     Area, Band, Bands, MAX_BANDS, MIN_BAND, Part, RampColors, Rgb, Round, SEA_LEVEL, SERIES, Stop,
     StopLine, default_interval, sample_ramp, sea_colors,
 };
-pub use basin::{BASIN_DENSITY_KM, BasinCut, BasinLine, BasinSpec, basin};
+pub use basin::{BASIN_DENSITY_KM, BasinCut, BasinLine, BasinSpec, basin, basin_until};
 pub use channel::{
     CHANNEL_WIDTH_KM, CHANNEL_WIDTHS_KM, CURVE_FLOATS, ChannelBuffers, ChannelCurve, ChannelCut,
     ChannelLines, ChannelPlace, ChannelShape, FLOODPLAIN_KM, FLOODPLAINS_KM, PLAIN_AREAS_KM2,
@@ -77,7 +77,7 @@ pub use heightmap::{
 pub use hotspot::{
     HOTSPOT_ERODE_RATE, HOTSPOT_ERODE_STEPS, HOTSPOT_HEIGHT_M, HOTSPOT_HEIGHT_RANGE,
     HOTSPOT_RADIUS_KM, HOTSPOT_SPEED_MM, HOTSPOT_SPEED_RANGE, Hotspot, HotspotLine, HotspotPlan,
-    erode_hotspot, hotspot_window,
+    HotspotWindows, IslandErosion, erode_hotspot, erode_islands, hotspot_window, hotspot_windows,
 };
 pub use lake::LAKE_MIN_AREA;
 pub use line::{LINE_SEGMENTS, LINE_SPACING, LinePlan, LineSegment, StrokeLine};

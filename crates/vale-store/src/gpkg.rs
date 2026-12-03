@@ -97,6 +97,11 @@ const WORLD_SRS: i32 = 100_000;
 /// The number of tiles that one step of a save or a load holds in memory.
 const TILE_BATCH: usize = 256;
 
+/// The size of the page cache of a project file. The tiles of one stroke
+/// fit in it, so SQLite writes no page to the file before the commit, and an
+/// undo reads no page twice.
+const PAGE_CACHE_BYTES: usize = 64 << 20;
+
 const WGS84: &str = r#"GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563,AUTHORITY["EPSG","7030"]],AUTHORITY["EPSG","6326"]],PRIMEM["Greenwich",0,AUTHORITY["EPSG","8901"]],UNIT["degree",0.0174532925199433,AUTHORITY["EPSG","9122"]],AXIS["Latitude",NORTH],AXIS["Longitude",EAST],AUTHORITY["EPSG","4326"]]"#;
 
 /// An error from a project file.
@@ -204,6 +209,9 @@ pub struct SaveStats {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Restored {
     pub tiles: Vec<(RasterId, TileKey)>,
+    /// The pixels of each tile in `tiles`. `None`: the file has no such
+    /// tile.
+    pub pixels: Vec<Option<Vec<u16>>>,
     /// The selection from before the step after an undo, and from after it
     /// after a redo.
     pub selection: Option<StepSelection>,
@@ -469,6 +477,7 @@ impl ProjectFile {
     }
 
     fn with(conn: Connection, project: Project) -> Result<ProjectFile, StoreError> {
+        conn.execute_batch(&format!("PRAGMA cache_size = -{}", PAGE_CACHE_BYTES / 1024))?;
         let mut file = ProjectFile {
             conn,
             project,
@@ -481,6 +490,7 @@ impl ProjectFile {
         Ok(file)
     }
 
+    #[tracing::instrument(name = "store.read_log", skip_all)]
     fn read_log(&mut self) -> Result<(), StoreError> {
         (self.can_undo, self.can_redo, self.undo_bytes) = undo::state(&self.conn)?;
         Ok(())
@@ -601,6 +611,7 @@ impl ProjectFile {
 
     /// `save_tiles`, and the step keeps the selection from before and from
     /// after the edit.
+    #[tracing::instrument(name = "store.save_step", skip_all)]
     pub fn save_step(
         &mut self,
         project: &Project,
@@ -648,6 +659,7 @@ impl ProjectFile {
         self.step(true)
     }
 
+    #[tracing::instrument(name = "store.undo_step", skip_all)]
     fn step(&mut self, redo: bool) -> Result<Option<Restored>, StoreError> {
         let tx = self.conn.transaction()?;
         let Some(step) = undo::next(&tx, redo)? else {
@@ -661,7 +673,10 @@ impl ProjectFile {
         if !project.same_collections(&self.project) {
             write_collections(&tx, &project)?;
         }
-        let tiles = undo::swap_tiles(&tx, step)?;
+        let (tiles, pixels) = undo::swap_tiles(&tx, step)?
+            .into_iter()
+            .map(|(raster, key, pixels)| ((raster, key), pixels))
+            .unzip();
         let selection = undo::selection(&tx, step, redo)?;
         remove_rasters(&tx, &project)?;
         remove_images(&tx, &project)?;
@@ -669,7 +684,11 @@ impl ProjectFile {
         tx.commit()?;
         self.project = project;
         self.read_log()?;
-        Ok(Some(Restored { tiles, selection }))
+        Ok(Some(Restored {
+            tiles,
+            pixels,
+            selection,
+        }))
     }
 
     /// The size of the undo log, in bytes of compressed images.
@@ -722,6 +741,35 @@ impl ProjectFile {
         Ok(Some(pixels.ok_or_else(|| {
             corrupt(format!("the pixels of raster tile {key:?}"))
         })?))
+    }
+
+    /// Reads tiles of rasters, as `load_tile` reads one, and decodes them
+    /// on several threads.
+    pub fn load_tile_list(
+        &self,
+        keys: &[(RasterId, TileKey)],
+    ) -> Result<Vec<Option<Vec<u16>>>, StoreError> {
+        use rusqlite::OptionalExtension;
+        let mut read = self.conn.prepare(
+            "SELECT data FROM vale_raster_tile WHERE raster_id = ?1 AND level = ?2
+               AND face = ?3 AND tile_column = ?4 AND tile_row = ?5",
+        )?;
+        let blobs = keys.iter().map(|(raster, key)| {
+            let at = params![raster.0, key.level, key.face, key.column, key.row];
+            read.query_row(at, |r| r.get::<_, Vec<u8>>(0)).optional()
+        });
+        let blobs: Vec<Option<Vec<u8>>> = blobs.collect::<Result<_, _>>()?;
+        let pixels = tile::parallel_map(&blobs, |blob| blob.as_deref().map(tile::decode));
+        let tiles = pixels
+            .into_iter()
+            .zip(keys)
+            .map(|(pixels, (_, key))| match pixels {
+                None => Ok(None),
+                Some(pixels) => pixels
+                    .map(Some)
+                    .ok_or_else(|| corrupt(format!("the pixels of raster tile {key:?}"))),
+            });
+        tiles.collect()
     }
 
     /// Reads each tile of a raster, in key order. `tile` gets `TILE_SIZE` by
@@ -3054,12 +3102,14 @@ pub(crate) fn remove_image_tiles(conn: &Connection) -> Result<usize, StoreError>
 /// Writes the changed tiles of one raster. A step keeps the image of each
 /// tile from before the change. A tile with the pixels that the file holds
 /// is not a change.
+#[tracing::instrument(name = "store.write_tiles", skip_all)]
 fn write_tiles(
     tx: &Transaction,
     change: &TileChanges,
     step: Option<i64>,
     stats: &mut SaveStats,
 ) -> Result<(), StoreError> {
+    use rusqlite::OptionalExtension;
     let raster = change.raster.0;
     let mut keep = tx.prepare(undo::KEEP_TILE)?;
     if change.all {
@@ -3085,32 +3135,46 @@ fn write_tiles(
         stats.tiles_deleted +=
             delete.execute(params![raster, key.level, key.face, key.column, key.row])?;
     }
-    let mut same = tx.prepare(
-        "SELECT EXISTS (SELECT 1 FROM vale_raster_tile WHERE raster_id = ?1 AND level = ?2
-           AND face = ?3 AND tile_column = ?4 AND tile_row = ?5 AND data = ?6)",
+    let mut old = tx.prepare(
+        "SELECT data FROM vale_raster_tile WHERE raster_id = ?1 AND level = ?2
+           AND face = ?3 AND tile_column = ?4 AND tile_row = ?5",
     )?;
     let mut put = tx.prepare(
         "INSERT INTO vale_raster_tile (raster_id, level, face, tile_column, tile_row, data)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT DO UPDATE SET data = excluded.data",
     )?;
-    for batch in change.put.chunks(TILE_BATCH) {
-        let blobs = tile::parallel_map(batch, |(_, pixels)| tile::encode(pixels));
-        for ((key, _), blob) in batch.iter().zip(blobs) {
-            let at = params![raster, key.level, key.face, key.column, key.row, blob];
-            if same.query_row(at, |r| r.get(0))? {
-                continue;
-            }
-            if let Some(step) = step {
-                keep.execute(params![
-                    step, raster, key.level, key.face, key.column, key.row
+    let encode = |batch: &[(TileKey, &[u16])]| tile::parallel_map(batch, |(_, p)| tile::encode(p));
+    // The next batch encodes while the database writes this one.
+    let batches: Vec<_> = change.put.chunks(TILE_BATCH).collect();
+    std::thread::scope(|scope| -> Result<(), StoreError> {
+        let mut next = batches.first().map(|&b| scope.spawn(move || encode(b)));
+        for (i, batch) in batches.iter().enumerate() {
+            let blobs = next
+                .take()
+                .expect("a batch")
+                .join()
+                .expect("an encode thread");
+            next = batches.get(i + 1).map(|&b| scope.spawn(move || encode(b)));
+            for ((key, _), blob) in batch.iter().zip(blobs) {
+                let at = params![raster, key.level, key.face, key.column, key.row];
+                let image: Option<Vec<u8>> = old.query_row(at, |r| r.get(0)).optional()?;
+                if image.as_deref() == Some(&blob[..]) {
+                    continue;
+                }
+                if let Some(step) = step {
+                    keep.execute(params![
+                        step, raster, key.level, key.face, key.column, key.row, image
+                    ])?;
+                }
+                put.execute(params![
+                    raster, key.level, key.face, key.column, key.row, blob
                 ])?;
+                stats.tiles_written += 1;
             }
-            put.execute(at)?;
-            stats.tiles_written += 1;
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 fn load_rasters(conn: &Connection) -> Result<Vec<Raster>, StoreError> {
@@ -7948,9 +8012,21 @@ mod tests {
             file.load_tile(height, key(2, 3, 4)).unwrap(),
             Some(pixels(2))
         );
+        let list = file.load_tile_list(&restored.tiles).unwrap();
+        let one = |(raster, key): &(RasterId, TileKey)| file.load_tile(*raster, *key).unwrap();
+        assert_eq!(list, restored.tiles.iter().map(one).collect::<Vec<_>>());
+        // The pixels of an undo are the tiles of the file.
+        assert_eq!(restored.pixels, list);
         assert_eq!(file.undo().unwrap().unwrap().tiles, []);
         let restored = file.undo().unwrap().unwrap();
         assert_eq!(restored.tiles.len(), 3);
+        assert_eq!(
+            restored.pixels,
+            file.load_tile_list(&restored.tiles).unwrap()
+        );
+        let redone = file.redo().unwrap().unwrap();
+        assert_eq!(redone.pixels, file.load_tile_list(&redone.tiles).unwrap());
+        file.undo().unwrap().unwrap();
         assert!(restored.tiles.contains(&(rain, key(5, 3, 3))));
         assert_eq!(content(&file), states[0]);
 
@@ -9005,5 +9081,96 @@ mod tests {
         drop(file);
         let (_, reopened) = ProjectFile::open(&path(&dir)).unwrap();
         assert_eq!(reopened, next);
+    }
+
+    /// Prints the times of a save, an undo, and a redo of a stroke that
+    /// changes 126 tiles of a raster with faces of 8,192 pixels and 1,500
+    /// tiles in the file.
+    #[test]
+    #[ignore = "manual"]
+    fn manual_save_and_undo_times_of_a_stroke() {
+        use std::time::Instant;
+        // Ground with a slope and some noise, as the brushes make it.
+        let ground = |seed: u32| -> Vec<u16> {
+            let noise = noise(seed);
+            (0..TILE_SIZE * TILE_SIZE)
+                .map(|i| (20_000 + 3 * (i % TILE_SIZE) + (noise[i] >> 10) as usize) as u16)
+                .collect()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (project, height, _) = rasters();
+        let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
+        let base: Vec<(TileKey, Vec<u16>)> = (0..1500)
+            .map(|i| (key((i / 1024) as u8, i % 32, i / 32 % 32), ground(i)))
+            .collect();
+        file.save_base(&project).unwrap();
+        file.save_tiles(&project, &[put(height, &base, vec![])])
+            .unwrap();
+        file.save_base(&project).unwrap();
+        for round in 0..3 {
+            let stroke: Vec<(TileKey, Vec<u16>)> = (0..126)
+                .map(|i| {
+                    (
+                        key(0, i % 32, i / 32 * 3 + round),
+                        ground(5000 + i + 200 * round),
+                    )
+                })
+                .collect();
+            let at = Instant::now();
+            file.save_tiles(&project, &[put(height, &stroke, vec![])])
+                .unwrap();
+            let save = at.elapsed();
+            let at = Instant::now();
+            file.undo().unwrap().unwrap();
+            let undo = at.elapsed();
+            let at = Instant::now();
+            file.redo().unwrap().unwrap();
+            let redo = at.elapsed();
+            println!("save {save:?}, undo {undo:?}, redo {redo:?}");
+        }
+    }
+
+    /// Prints the times of the saves and the undos of two strokes that
+    /// change 583 tiles of a raster with faces of 8,192 pixels and 3,072
+    /// tiles in the file. The second stroke follows an undo of the first, so
+    /// its save removes a redo step.
+    #[test]
+    #[ignore = "manual"]
+    fn manual_save_and_undo_times_of_a_large_stroke() {
+        use std::time::Instant;
+        let ground = |seed: u32| -> Vec<u16> {
+            let noise = noise(seed);
+            (0..TILE_SIZE * TILE_SIZE)
+                .map(|i| (20_000 + 3 * (i % TILE_SIZE) + (noise[i] >> 10) as usize) as u16)
+                .collect()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (project, height, _) = rasters();
+        let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
+        let base: Vec<(TileKey, Vec<u16>)> = (0..3072)
+            .map(|i| (key((i / 1024) as u8, i % 32, i / 32 % 32), ground(i)))
+            .collect();
+        file.save_tiles(&project, &[put(height, &base, vec![])])
+            .unwrap();
+        file.save_base(&project).unwrap();
+        let stroke = |seed: u32| -> Vec<(TileKey, Vec<u16>)> {
+            (0..583)
+                .map(|i| (key(1, i % 32, i / 32), ground(10_000 * seed + i)))
+                .collect()
+        };
+        let ms = |at: Instant| at.elapsed().as_secs_f64() * 1000.0;
+        for round in 1..=3 {
+            let at = Instant::now();
+            file.save_tiles(&project, &[put(height, &stroke(round), vec![])])
+                .unwrap();
+            let save = ms(at);
+            let at = Instant::now();
+            file.undo().unwrap().unwrap();
+            let undo = ms(at);
+            println!("round {round}: save {save:.0} ms, undo {undo:.0} ms");
+        }
+        let at = Instant::now();
+        file.redo().unwrap().unwrap();
+        println!("redo {:.0} ms", ms(at));
     }
 }

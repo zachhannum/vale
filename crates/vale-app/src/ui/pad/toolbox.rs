@@ -419,7 +419,7 @@ fn collection_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Contr
 const PROGRESS_HEIGHT: f32 = 6.0;
 
 /// A bar that fills from the left with the share of the work that is done.
-fn progress_bar(ui: &mut egui::Ui, share: f32) {
+pub(super) fn progress_bar(ui: &mut egui::Ui, share: f32) {
     let size = vec2(ui.available_width(), PROGRESS_HEIGHT);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let radius = PROGRESS_HEIGHT / 2.0;

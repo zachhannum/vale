@@ -11149,3 +11149,156 @@ fn the_layer_budget_counts_each_drawn_layer_once() {
     assert!(one.0 > 0 && one.0 < both.0, "{one:?} and {both:?}");
     assert!(!budget::too_large(&h.ctx, red) && !budget::too_large(&h.ctx, blue));
 }
+
+/// A project with a height layer of 8,192 texels on a face, in a harness.
+fn large_project(dir: &std::path::Path) -> Harness<'static, AppState> {
+    let mut state = state();
+    state.session = Some(Session::open(&dir.join("project.gpkg"), &mut state.doc).unwrap());
+    let spec = RasterSpec {
+        name: "Height".to_string(),
+        unit: vale_store::HEIGHT_UNIT.to_string(),
+        min: -6000.0,
+        max: 6000.0,
+        face_size: 8192,
+    };
+    let id = state.add_raster(spec).unwrap();
+    state.select(Some(LayerRef::Raster(id)));
+    state.save_waiting().unwrap();
+    let setup = egui_kittest::wgpu::default_wgpu_setup();
+    let mut h = headless::ui_harness(state, (1400.0, 1000.0), 1.0, setup);
+    h.set_render_every_step(true);
+    load(&mut h);
+    h.state_mut().globe.preview.graticule = false;
+    assert_eq!(h.state().globe.raster_map(id).unwrap().face_size(), 8192);
+    h
+}
+
+/// Draws a stroke of a brush mode along the line of `ridge_shot_place`,
+/// and runs the frames until the brush is idle. Returns the time of the
+/// longest frame after pen up, in milliseconds.
+fn ridge_shot_stroke(h: &mut Harness<'static, AppState>, mode: Mode, radius_km: f64) -> f64 {
+    use std::time::Instant;
+    h.state_mut().globe.brush.mode = mode;
+    h.run_steps(2);
+    let world_km = h.state().globe.world_km;
+    h.state_mut().globe.pen_down();
+    for i in 0..=72 {
+        let (lon, lat) = ridge_shot_place(f64::from(i) / 72.0);
+        let sample = vale_app::globe::brush::Sample {
+            dir: Some(lonlat_to_dir(lon, lat)),
+            flow: 0.5,
+            radius: radius_km / world_km,
+        };
+        let globe = &mut h.state_mut().globe;
+        globe.pen_sample(sample, Instant::now());
+        h.step();
+    }
+    h.state_mut().globe.pen_up();
+    let mut longest = 0.0f64;
+    for _ in 0..400 {
+        let at = Instant::now();
+        h.step();
+        longest = longest.max(at.elapsed().as_secs_f64() * 1000.0);
+        let globe = &mut h.state_mut().globe;
+        if globe.holding().is_some() {
+            globe.apply_held();
+        }
+        if !h.state().globe.busy() {
+            break;
+        }
+    }
+    longest
+}
+
+/// Prints the times of an undo that starts while the save of a large
+/// stroke runs, on a project with faces of 8,192 texels: the longest call
+/// on the UI thread, and the time until the undo is in the world.
+#[test]
+#[ignore = "manual"]
+fn manual_undo_during_the_save_of_a_large_stroke() {
+    use std::time::Instant;
+    let _gpu = one_gpu_test();
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = large_project(dir.path());
+    let ms = |at: Instant| at.elapsed().as_secs_f64() * 1000.0;
+    for (name, mode, radius_km) in [
+        ("ocean ridge", Mode::OceanRidge, 300.0),
+        ("wide ocean ridge", Mode::OceanRidge, 900.0),
+        ("raise", Mode::Raise, 60.0),
+    ] {
+        ridge_shot_stroke(&mut h, mode, radius_km);
+        // The frame after pen up starts the save, and the undo follows it.
+        h.state_mut().save_tick(false, Instant::now());
+        h.state_mut().wait_steps = false;
+        let start = Instant::now();
+        h.state_mut().undo();
+        let mut longest = ms(start);
+        while h.state().stepping() {
+            let at = Instant::now();
+            h.state_mut().save_tick(false, Instant::now());
+            longest = longest.max(ms(at));
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let applied = ms(start);
+        h.state_mut().wait_steps = true;
+        let session = h.state_mut().session.as_mut().unwrap();
+        let tiles = session.last_save().tiles_written;
+        println!(
+            "{name}: undo during the save of {tiles} tiles: longest call on the UI thread \
+             {longest:.0} ms, undo in the world after {applied:.0} ms"
+        );
+        h.state_mut().redo();
+        h.run_steps(5);
+        h.state_mut().session.as_ref().unwrap().wait_for_save();
+    }
+}
+
+/// Prints the times of the save and of the undo of an ocean ridge stroke and
+/// of a paint stroke on a project with faces of 8,192 texels: the longest
+/// frame after pen up, the save on the UI thread and to its end, the undo,
+/// and the frames after the undo.
+#[test]
+#[ignore = "manual"]
+fn manual_save_and_undo_times_of_a_large_stroke() {
+    use std::time::Instant;
+    let _gpu = one_gpu_test();
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = large_project(dir.path());
+    let ms = |at: Instant| at.elapsed().as_secs_f64() * 1000.0;
+    for (name, mode, radius_km) in [
+        ("ocean ridge", Mode::OceanRidge, 300.0),
+        ("raise", Mode::Raise, 60.0),
+    ] {
+        let longest = ridge_shot_stroke(&mut h, mode, radius_km);
+        // The save after the stroke, as the frame after pen up starts it.
+        let at = Instant::now();
+        h.state_mut().save_tick(false, Instant::now());
+        let save = ms(at);
+        let session = h.state_mut().session.as_mut().unwrap();
+        session.wait_for_save();
+        let thread = ms(at);
+        let stats = session.last_save();
+        let at = Instant::now();
+        h.state_mut().undo();
+        let undo = ms(at);
+        let at = Instant::now();
+        let mut frames = 0;
+        for _ in 0..400 {
+            h.step();
+            frames += 1;
+            let globe = &h.state().globe;
+            if !globe.busy() && !globe.loading() {
+                break;
+            }
+        }
+        let after = ms(at);
+        println!(
+            "{name}: longest frame after pen up {longest:.0} ms, save on the UI thread \
+             {save:.0} ms, save to its end {thread:.0} ms ({} tiles written), undo {undo:.0} ms, \
+             {frames} frames after the undo in {after:.0} ms",
+            stats.tiles_written
+        );
+        h.state_mut().redo();
+        h.run_steps(5);
+    }
+}

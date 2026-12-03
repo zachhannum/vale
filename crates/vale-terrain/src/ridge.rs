@@ -228,6 +228,7 @@ impl RidgeLine {
                 rects: [None; FACES],
                 segments: Vec::new(),
                 tail: 0..0,
+                done: 0,
                 end: 0,
                 length: self.line.length(),
             },
@@ -4370,6 +4371,53 @@ mod tests {
             assert_eq!(map.ridge(&line.plan(0)), 0, "{name}");
             for from in [1, line.len() / 2, line.len()] {
                 assert_eq!(map.ridge(&line.plan(from)), 0, "{name}");
+            }
+        }
+    }
+
+    /// The parts of the plans of `LinePlan::pieces` give the levels of the
+    /// whole plans: on the full line, and in steps as the line grows.
+    #[test]
+    fn the_pieces_of_the_plans_give_the_levels_of_the_whole_plans() {
+        let n = 128;
+        let flow = |i: usize| 0.6 + 0.4 * (i as f64 * 0.3).sin();
+        // Lays the plans whole and in parts, and returns the levels of each
+        // and the number of parts.
+        let lay = |plans: &[RidgePlan], complete: bool| {
+            let (mut whole, mut parts) = (ground(n), ground(n));
+            whole.begin_stroke();
+            parts.begin_stroke();
+            let mut count = 0;
+            for plan in plans {
+                whole.ridge(plan);
+                for piece in plan.pieces(1 << 10, complete) {
+                    let line = piece;
+                    parts.ridge(&RidgePlan {
+                        line,
+                        ..plan.clone()
+                    });
+                    count += 1;
+                }
+            }
+            (levels(&whole), levels(&parts), count)
+        };
+        for (name, dirs) in strokes() {
+            let mut line = RidgeLine::new(full(), n, Elevation::default());
+            let mut steps = Vec::new();
+            for (i, &dir) in dirs.iter().enumerate() {
+                let from = line.len();
+                line.push(dir, flow(i));
+                steps.push(line.plan(from));
+            }
+            let mut plans = vec![line.plan(0)];
+            while plans[plans.len() - 1].end < line.len() {
+                plans.push(line.plan(plans[plans.len() - 1].end));
+            }
+            for (plans, complete) in [(steps, false), (plans, true)] {
+                let (whole, parts, count) = lay(&plans, complete);
+                assert!(count > plans.len(), "{name}: {count}");
+                assert!(whole != levels(&ground(n)), "{name}");
+                assert!(whole == parts, "{name}, complete {complete}");
             }
         }
     }

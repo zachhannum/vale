@@ -29,7 +29,7 @@ use crate::globe::sweep;
 use crate::globe::symbol::{GlobeScatter, SymbolMesh, append_missing, view_places};
 use crate::globe::vector;
 use crate::globe::view::GlobeView;
-use crate::globe::{FingerPress, Globe, Paint, RasterMask, WorldView};
+use crate::globe::{FingerPress, Finish, Globe, Paint, RasterMask, WorldView};
 use crate::lod;
 use crate::mask::MaskedFeature;
 use crate::measure::{DENSIFY_DEG, MOUSE, Measure, TapPress};
@@ -50,6 +50,7 @@ const BACKGROUND: egui::Color32 = egui::Color32::from_rgb(22, 25, 31);
 /// The largest angle between two drawn points of a highlight on the flat map.
 const FLAT_STEP: f64 = std::f64::consts::PI / 180.0;
 
+#[tracing::instrument(name = "globe_ui.draw", skip_all)]
 pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE)
@@ -197,13 +198,15 @@ fn hover_input(globe: &mut Globe, events: &[(egui::Pos2, PenEvent)]) {
 /// the brush can paint. In the line tool, they draw a line in the selected
 /// line layer. With a pen queue, the pen comes from the queue and not from
 /// egui. Without a queue, a touch with a force is a pen. With the setting
-/// "Paint with finger", one finger also paints.
+/// "Paint with finger", one finger also paints. While an undo or a redo
+/// runs, nothing paints or draws.
 fn brush_input(
     ui: &egui::Ui,
     rect: egui::Rect,
     resp: &egui::Response,
     globe: &mut Globe,
     now: Instant,
+    stepping: bool,
 ) -> Painting {
     // The queue gives view points. A zoom of the UI changes the egui points.
     let zoom = ui.ctx().zoom_factor();
@@ -221,7 +224,7 @@ fn brush_input(
     }
     hover_input(globe, &queue);
     let brushing = globe.brushing() && globe.format.is_some();
-    if !(brushing || globe.stroking() || globe.placing()) || globe.importing() {
+    if !(brushing || globe.stroking() || globe.placing()) || globe.importing() || stepping {
         if globe.input.pen.take().is_some() || std::mem::take(&mut globe.input.mouse) {
             release(globe);
             globe.pen.stats.up();
@@ -234,7 +237,7 @@ fn brush_input(
         if (globe.selecting() || globe.region) && !globe.importing() {
             return select_input(ui, rect, resp, globe, &queue, from_queue);
         }
-        if globe.vertexing() && !globe.importing() {
+        if globe.vertexing() && !globe.importing() && !stepping {
             return vertex_input(ui, rect, resp, globe, &queue, from_queue);
         }
         return Painting::default();
@@ -2001,7 +2004,7 @@ fn held_buttons(ui: &egui::Ui, state: &mut AppState, rect: egui::Rect) {
     let outline = globe.brushing() && globe.brush.mode == Mode::Basin;
     let outline = outline && globe.basin_outline().is_some();
     if globe.holding().is_none() && !outline {
-        return;
+        return finish_state(ui, globe, rect);
     }
     let at = rect.center_bottom() - egui::vec2(0.0, 24.0);
     egui::Area::new(egui::Id::new("held-buttons"))
@@ -2042,6 +2045,37 @@ fn held_buttons(ui: &egui::Ui, state: &mut AppState, rect: egui::Rect) {
         });
 }
 
+/// The state of a stroke that works after the pen goes up, at the bottom of
+/// the canvas: a spinner, the state, and the progress of a line that goes to
+/// the GPU.
+fn finish_state(ui: &egui::Ui, globe: &Globe, rect: egui::Rect) {
+    use super::panels::{DRAWING, ERODING, FINISHING};
+    let Some(finish) = globe.finishing() else {
+        return;
+    };
+    let at = rect.center_bottom() - egui::vec2(0.0, 24.0);
+    egui::Area::new(egui::Id::new("finish-state"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(at)
+        .pivot(egui::Align2::CENTER_BOTTOM)
+        .interactable(false)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new());
+                    match finish {
+                        Finish::Drawing(share) => {
+                            ui.label(DRAWING);
+                            ui.add(egui::ProgressBar::new(share).desired_width(96.0));
+                        }
+                        Finish::Eroding => _ = ui.label(ERODING),
+                        Finish::Finishing => _ = ui.label(FINISHING),
+                    }
+                });
+            });
+        });
+}
+
 /// Fills the free space of `ui` with the background and reads the input of
 /// the globe. Returns the rectangle of the canvas, or `None` if it is too
 /// small to draw.
@@ -2073,8 +2107,9 @@ pub(super) fn canvas_input(
         return None;
     }
     state.refresh_vertex_handles();
+    let stepping = state.stepping();
     let globe = &mut state.globe;
-    let painting = brush_input(ui, rect, &resp, globe, now);
+    let painting = brush_input(ui, rect, &resp, globe, now, stepping);
     match globe.world_view {
         WorldView::Globe => globe.nav.update(ui, rect, &resp, &mut globe.view, painting),
         WorldView::Flat => {
@@ -2326,6 +2361,7 @@ fn tessellate_at(
 
 /// Paints the globe into `rect`. A change of the state before this call
 /// shows in the same frame.
+#[tracing::instrument(name = "globe_ui.paint_canvas", skip_all)]
 pub(super) fn paint_canvas(
     ui: &egui::Ui,
     state: &mut AppState,

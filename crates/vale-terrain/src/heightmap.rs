@@ -428,6 +428,14 @@ pub struct StampPlan {
 /// that makes a copy.
 type Tile = Arc<[u16]>;
 
+/// The most rectangles that `Heightmap::take_dirty_parts` gives for one
+/// face.
+const MAX_DIRTY_PARTS: usize = 256;
+
+fn no_parts() -> [Option<Vec<TexelRect>>; FACES] {
+    std::array::from_fn(|_| Some(Vec::new()))
+}
+
 /// How `Heightmap::set_range` treats the levels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RangeMode {
@@ -479,6 +487,9 @@ pub struct Heightmap {
     /// The flat face coordinate at each texel center.
     flat: Vec<f64>,
     dirty: [Option<TexelRect>; FACES],
+    /// The rectangles that make up `dirty`, while they are few. `None`: the
+    /// face has too many, and `dirty` is the change.
+    dirty_parts: [Option<Vec<TexelRect>>; FACES],
     /// The base level or the full set of tiles is new.
     reset: bool,
     stroke: Option<Saved>,
@@ -523,6 +534,7 @@ impl Heightmap {
                 .map(|i| unwarp((i as f64 + 0.5) / n as f64 * 2.0 - 1.0))
                 .collect(),
             dirty: [None; FACES],
+            dirty_parts: no_parts(),
             reset: true,
             stroke: None,
             undo: VecDeque::new(),
@@ -551,6 +563,7 @@ impl Heightmap {
             tiles: self.tiles.clone(),
             flat: self.flat.clone(),
             dirty: [None; FACES],
+            dirty_parts: no_parts(),
             reset: false,
             stroke: None,
             undo: VecDeque::new(),
@@ -650,6 +663,12 @@ impl Heightmap {
         self.tiles[index].as_deref()
     }
 
+    /// The texels of a tile as `tile` gives them, in memory that the
+    /// heightmap shares. A later change copies the tile first.
+    pub fn shared_tile(&self, index: usize) -> Option<Arc<[u16]>> {
+        self.tiles[index].clone()
+    }
+
     /// Sets the texels of one tile from a saved copy. The call makes no undo
     /// step, and it does not mark the tile for a save.
     pub fn load_tile(&mut self, face: usize, column: usize, row: usize, data: &[u16]) {
@@ -747,6 +766,18 @@ impl Heightmap {
             Some(d) => d.union(rect),
             None => rect,
         });
+        let Some(parts) = &mut self.dirty_parts[face] else {
+            return;
+        };
+        // A rectangle that goes on from the last one in its row joins it.
+        let len = parts.len();
+        match parts.last_mut() {
+            Some(last) if (last.y0, last.y1, last.x1) == (rect.y0, rect.y1, rect.x0) => {
+                last.x1 = rect.x1;
+            }
+            _ if len < MAX_DIRTY_PARTS => parts.push(rect),
+            _ => self.dirty_parts[face] = None,
+        }
     }
 
     fn mark_all_dirty(&mut self) {
@@ -757,6 +788,7 @@ impl Heightmap {
             y1: self.n,
         };
         self.dirty = [Some(all); FACES];
+        self.dirty_parts = [const { None }; FACES];
     }
 
     /// Marks each texel for a new upload, so the next `take_reset` is `true`.
@@ -767,7 +799,24 @@ impl Heightmap {
 
     /// Takes the rectangle of changed texels of each face.
     pub fn take_dirty(&mut self) -> [Option<TexelRect>; FACES] {
+        self.dirty_parts = no_parts();
         std::mem::take(&mut self.dirty)
+    }
+
+    /// Takes the changed texels as rectangles with their faces. A face with
+    /// a few changed rectangles, for example the tiles of an undo, gives
+    /// each of them. A face with many gives the rectangle around them.
+    pub fn take_dirty_parts(&mut self) -> Vec<(usize, TexelRect)> {
+        let parts = std::mem::replace(&mut self.dirty_parts, no_parts());
+        let dirty = std::mem::take(&mut self.dirty).into_iter().zip(parts);
+        let faces = dirty.enumerate().filter_map(|(face, (rect, parts))| {
+            let rects = match parts.filter(|parts| !parts.is_empty()) {
+                Some(parts) => parts,
+                None => vec![rect?],
+            };
+            Some(rects.into_iter().map(move |rect| (face, rect)))
+        });
+        faces.flatten().collect()
     }
 
     /// Returns `true` one time after the base level or the full set of tiles
@@ -777,6 +826,7 @@ impl Heightmap {
     pub fn take_reset(&mut self) -> bool {
         if self.reset {
             self.dirty = [None; FACES];
+            self.dirty_parts = no_parts();
         }
         std::mem::take(&mut self.reset)
     }
@@ -1031,6 +1081,29 @@ impl Heightmap {
     /// copy of the heightmap that is already up to date, so the call marks
     /// nothing as changed. A tile with no changed texel takes no memory.
     pub fn store_rect(&mut self, face: usize, rect: TexelRect, data: &[u16]) {
+        self.store_rect_in(face, rect, data, None);
+    }
+
+    /// `store_rect`, and returns the parts of `rect` in the tiles that
+    /// changed.
+    pub fn store_rect_changed(
+        &mut self,
+        face: usize,
+        rect: TexelRect,
+        data: &[u16],
+    ) -> Vec<TexelRect> {
+        let mut changed = Vec::new();
+        self.store_rect_in(face, rect, data, Some(&mut changed));
+        changed
+    }
+
+    fn store_rect_in(
+        &mut self,
+        face: usize,
+        rect: TexelRect,
+        data: &[u16],
+        mut changed: Option<&mut Vec<TexelRect>>,
+    ) {
         let (t, base) = (self.tile, self.base);
         let width = rect.x1 - rect.x0;
         assert_eq!(data.len(), width * (rect.y1 - rect.y0), "the data size");
@@ -1060,6 +1133,14 @@ impl Heightmap {
                 let tile = Arc::make_mut(tile.get_or_insert_with(|| vec![base; t * t].into()));
                 for (new, to) in rows {
                     tile[to].copy_from_slice(new);
+                }
+                if let Some(changed) = changed.as_deref_mut() {
+                    // A part that goes on from the last one in its row
+                    // joins it.
+                    match changed.last_mut() {
+                        Some(last) if (last.y0, last.y1, last.x1) == (y0, y1, x0) => last.x1 = x1,
+                        _ => changed.push(TexelRect { x0, y0, x1, y1 }),
+                    }
                 }
             }
         }
@@ -2711,6 +2792,67 @@ mod tests {
         assert!(map.undo());
         assert_eq!(map.allocated_tiles(), 0);
         assert_eq!(map.sample(center), 100);
+    }
+
+    fn rect(x0: usize, y0: usize, x1: usize, y1: usize) -> TexelRect {
+        TexelRect { x0, y0, x1, y1 }
+    }
+
+    #[test]
+    fn the_dirty_parts_of_loaded_tiles_are_the_tiles() {
+        let mut map = Heightmap::with_tile_size(64, 16, 100);
+        map.take_dirty_parts();
+        let tile = vec![7; 16 * 16];
+        // Two tiles side by side in one row, and one far from them.
+        map.load_tile(1, 0, 0, &tile);
+        map.load_tile(1, 1, 0, &tile);
+        map.load_tile(1, 3, 3, &tile);
+        map.clear_tile(2, 2, 1);
+        assert_eq!(
+            map.take_dirty_parts(),
+            [(1, rect(0, 0, 32, 16)), (1, rect(48, 48, 64, 64))]
+        );
+        assert!(map.take_dirty_parts().is_empty());
+        map.mark_reset();
+        assert_eq!(map.take_dirty_parts().len(), FACES);
+    }
+
+    #[test]
+    fn many_dirty_parts_become_the_rectangle_around_them() {
+        let n = 2 * MAX_DIRTY_PARTS;
+        let mut map = Heightmap::with_tile_size(n, 1, 100);
+        map.take_dirty_parts();
+        for i in 0..=MAX_DIRTY_PARTS {
+            map.load_tile(0, i, i, &[7]);
+        }
+        let all = rect(0, 0, MAX_DIRTY_PARTS + 1, MAX_DIRTY_PARTS + 1);
+        assert_eq!(map.take_dirty_parts(), [(0, all)]);
+    }
+
+    #[test]
+    fn store_rect_changed_gives_the_parts_in_the_changed_tiles() {
+        let mut map = Heightmap::with_tile_size(64, 16, 100);
+        let whole = rect(4, 4, 60, 60);
+        let mut data = vec![100; 56 * 56];
+        // Texels in the tiles of columns 1 and 2 of row 1, and of row 3.
+        data[(20 - 4) * 56 + (20 - 4)] = 5;
+        data[(20 - 4) * 56 + (40 - 4)] = 5;
+        data[(50 - 4) * 56 + (10 - 4)] = 5;
+        let changed = map.store_rect_changed(0, whole, &data);
+        assert_eq!(changed, [rect(16, 16, 48, 32), rect(4, 48, 16, 60)]);
+        assert_eq!(map.get(0, 20, 20), 5);
+        assert!(map.store_rect_changed(0, whole, &data).is_empty());
+    }
+
+    #[test]
+    fn a_shared_tile_keeps_its_texels_after_a_change() {
+        let mut map = Heightmap::with_tile_size(64, 16, 100);
+        assert!(map.shared_tile(0).is_none());
+        map.set(0, 1, 1, 5);
+        let shared = map.shared_tile(0).unwrap();
+        map.set(0, 1, 1, 9);
+        assert_eq!(shared[16 + 1], 5);
+        assert_eq!(map.tile(0).unwrap()[16 + 1], 9);
     }
 
     #[test]

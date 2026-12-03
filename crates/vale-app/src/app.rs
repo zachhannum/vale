@@ -68,6 +68,7 @@ struct ValeApp {
 
 impl eframe::App for ValeApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let _span = tracing::info_span!("frame").entered();
         let state = &mut *self.state.borrow_mut();
         state.poll_system();
         #[cfg(target_os = "ios")]
@@ -402,6 +403,7 @@ pub fn run_window(
     };
     let mut state = state;
     state.session = session;
+    state.wait_steps = false;
     let app = ValeApp {
         state: Rc::new(RefCell::new(state)),
         smoke_frames,

@@ -125,7 +125,7 @@ fn the_entries_follow_the_order_of_the_project_and_keep_their_styles() {
     assert_eq!(d.entry(ids[0]).unwrap().style, style);
 
     // An undo gives the document an older project.
-    let mut older = d.project.clone();
+    let mut older = (*d.project).clone();
     older.move_layer(ids[0], 0);
     d.set_project(older);
     let order: Vec<_> = d.frame.entries.iter().map(|e| e.layer).collect();

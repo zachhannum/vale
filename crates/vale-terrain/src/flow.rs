@@ -1634,6 +1634,36 @@ impl Grid for Window {
     }
 }
 
+/// The tiles of one row of texels of a face.
+struct FaceRow<'a> {
+    tiles: Vec<Option<&'a [u16]>>,
+    tile: usize,
+    /// The first texel of the row in a tile.
+    start: usize,
+    base: u16,
+}
+
+impl FaceRow<'_> {
+    fn new(map: &Heightmap, face: usize, y: usize) -> FaceRow<'_> {
+        let tile = map.tile_size();
+        let per_side = map.face_size().div_ceil(tile);
+        let first = (face * per_side + y / tile) * per_side;
+        FaceRow {
+            tiles: (first..first + per_side).map(|i| map.tile(i)).collect(),
+            tile,
+            start: (y % tile) * tile,
+            base: map.base(),
+        }
+    }
+
+    fn get(&self, x: usize) -> u16 {
+        match self.tiles[x / self.tile] {
+            Some(tile) => tile[self.start + x % self.tile],
+            None => self.base,
+        }
+    }
+}
+
 /// The levels of the cells of a window.
 #[derive(Clone)]
 pub struct WindowHeights {
@@ -1651,18 +1681,49 @@ impl WindowHeights {
         assert_eq!(map.face_size(), window.face_size, "the face size");
         let cell = window.cell as i64;
         let face = window.face;
+        let n = map.face_size() as i64;
+        let cells = window.cells as i64;
         let mut levels = Vec::with_capacity(window.cells * window.cells);
-        for cy in 0..window.cells as i64 {
-            for cx in 0..window.cells as i64 {
-                let (x, y) = (window.x0 + cx * cell, window.y0 + cy * cell);
-                levels.push(if cell == 1 {
-                    map.get(face, x, y)
-                } else {
-                    let (near, far) = (cell / 4, cell * 3 / 4);
-                    let at = |dx: i64, dy: i64| u32::from(map.get(face, x + dx, y + dy));
-                    let sum = at(near, near) + at(far, near) + at(near, far) + at(far, far);
-                    ((sum + 2) / 4) as u16
-                });
+        let row = |y: i64| {
+            (0..n)
+                .contains(&y)
+                .then(|| FaceRow::new(map, face, y as usize))
+        };
+        let at = |row: &Option<FaceRow>, x: i64, y: i64| match row {
+            Some(row) if (0..n).contains(&x) => row.get(x as usize),
+            _ => map.get(face, x, y),
+        };
+        for cy in 0..cells {
+            let y = window.y0 + cy * cell;
+            if cell == 1 {
+                // The part of the row on the face is one read.
+                let (x0, x1) = (window.x0.clamp(0, n), (window.x0 + cells).clamp(0, n));
+                if !(0..n).contains(&y) || x0 == x1 {
+                    levels.extend((0..cells).map(|cx| map.get(face, window.x0 + cx, y)));
+                    continue;
+                }
+                levels.extend((window.x0..x0).map(|x| map.get(face, x, y)));
+                let rect = TexelRect {
+                    x0: x0 as usize,
+                    y0: y as usize,
+                    x1: x1 as usize,
+                    y1: y as usize + 1,
+                };
+                map.read_rect(face, rect, &mut levels);
+                levels.extend((x1..window.x0 + cells).map(|x| map.get(face, x, y)));
+                continue;
+            }
+            let (near, far) = (cell / 4, cell * 3 / 4);
+            let (top, bottom) = (row(y + near), row(y + far));
+            for cx in 0..cells {
+                let x = window.x0 + cx * cell;
+                let level =
+                    |row: &Option<FaceRow>, dx: i64, dy: i64| u32::from(at(row, x + dx, y + dy));
+                let sum = level(&top, near, near)
+                    + level(&top, far, near)
+                    + level(&bottom, near, far)
+                    + level(&bottom, far, far);
+                levels.push(((sum + 2) / 4) as u16);
             }
         }
         WindowHeights {
@@ -1918,6 +1979,54 @@ pub(crate) mod tests {
     pub(crate) const WORLD_KM: f64 = 6371.0;
 
     pub(crate) const OCEAN: f64 = -1000.0;
+
+    #[test]
+    fn window_heights_read_each_texel_as_get_does() {
+        // 100 texels a side in tiles of 32: the last tiles are clipped.
+        let n = 100;
+        let mut map = Heightmap::with_tile_size(n, 32, 7);
+        for face in 0..FACES {
+            for y in 0..n {
+                for x in 0..n {
+                    // The tiles of face 1 that this skips keep the base level.
+                    if face != 1 || (x / 32 + y / 32) % 2 == 0 {
+                        map.set(face, x, y, (face * 10007 + y * 131 + x * 7) as u16);
+                    }
+                }
+            }
+        }
+        let edge = n as i64 - 40;
+        for face in [0, 1] {
+            for cell in [1, 2, 4] {
+                for (x0, y0) in [(0, 0), (-40, 8), (edge, -40), (-40, edge)] {
+                    let window = Window {
+                        face,
+                        x0: x0 / cell * cell,
+                        y0: y0 / cell * cell,
+                        cell: cell as usize,
+                        cells: 72 / cell as usize,
+                        face_size: n,
+                    };
+                    let heights = WindowHeights::new(&map, window);
+                    for cy in 0..window.cells {
+                        for cx in 0..window.cells {
+                            let x = window.x0 + (cx as i64) * cell;
+                            let y = window.y0 + (cy as i64) * cell;
+                            let want = if cell == 1 {
+                                map.get(face, x, y)
+                            } else {
+                                let (near, far) = (cell / 4, cell * 3 / 4);
+                                let at = |dx, dy| u32::from(map.get(face, x + dx, y + dy));
+                                let sum = at(near, near) + at(far, near) + at(near, far);
+                                ((sum + at(far, far) + 2) / 4) as u16
+                            };
+                            assert_eq!(heights.level(cx, cy), want, "{window:?} {cx} {cy}");
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     /// Heights from a function of the cell. The function gives meters.
     pub(crate) fn from_cells(
