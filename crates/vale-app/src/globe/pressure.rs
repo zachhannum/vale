@@ -191,19 +191,29 @@ pub enum PressureTarget {
     Opacity,
     Raise,
     Lower,
+    Grain,
+    Density,
+    Height,
+    Hills,
+    Width,
 }
 
 /// The least part of the size that a pen gives.
 pub const SIZE_FLOOR: f64 = 0.15;
 
 impl PressureTarget {
-    pub const ALL: [PressureTarget; 6] = [
+    pub const ALL: [PressureTarget; 11] = [
         PressureTarget::Size,
         PressureTarget::Hardness,
         PressureTarget::Flow,
         PressureTarget::Opacity,
         PressureTarget::Raise,
         PressureTarget::Lower,
+        PressureTarget::Grain,
+        PressureTarget::Density,
+        PressureTarget::Height,
+        PressureTarget::Hills,
+        PressureTarget::Width,
     ];
 
     pub fn label(self) -> &'static str {
@@ -214,6 +224,11 @@ impl PressureTarget {
             PressureTarget::Opacity => "Opacity",
             PressureTarget::Raise => "Raise",
             PressureTarget::Lower => "Lower",
+            PressureTarget::Grain => "Grain",
+            PressureTarget::Density => "Density",
+            PressureTarget::Height => "Height",
+            PressureTarget::Hills => "Hills",
+            PressureTarget::Width => "Width",
         }
     }
 
@@ -226,6 +241,11 @@ impl PressureTarget {
             PressureTarget::Opacity => "opacity",
             PressureTarget::Raise => "raise",
             PressureTarget::Lower => "lower",
+            PressureTarget::Grain => "grain",
+            PressureTarget::Density => "density",
+            PressureTarget::Height => "height",
+            PressureTarget::Hills => "hills",
+            PressureTarget::Width => "width",
         }
     }
 
@@ -241,14 +261,14 @@ impl PressureTarget {
         }
     }
 
-    fn bit(self) -> u8 {
-        1 << self as u8
+    fn bit(self) -> u16 {
+        1 << self as u16
     }
 }
 
 /// A set of pressure targets.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PressureTargets(u8);
+pub struct PressureTargets(u16);
 
 impl PressureTargets {
     pub const NONE: PressureTargets = PressureTargets(0);
@@ -281,8 +301,9 @@ impl PressureTargets {
     }
 }
 
-/// The pressure targets that a brush mode offers. A mode whose stroke takes
-/// its size from the first sample does not offer the size or the hardness.
+/// The pressure targets that a brush mode offers. The line modes and the
+/// abyssal hills and scarp modes take their size and hardness from the
+/// first sample, so they do not offer the size or the hardness.
 /// In a mode that paints an area, the size is the width of the band.
 pub fn pressure_targets(mode: Mode) -> &'static [PressureTarget] {
     use PressureTarget::*;
@@ -301,17 +322,15 @@ pub fn pressure_targets(mode: Mode) -> &'static [PressureTarget] {
         | Mode::Uplift
         | Mode::Warp
         | Mode::Push => &[Size, Hardness, Flow],
-        Mode::Noise => &[Size, Hardness, Flow, Raise, Lower],
+        Mode::Noise => &[Size, Hardness, Flow, Raise, Lower, Grain],
         Mode::Paint => &[Size, Hardness, Flow, Opacity],
+        Mode::Seamounts | Mode::Plateau | Mode::Margin => &[Size, Hardness, Flow],
         Mode::OceanRidge
         | Mode::Range
         | Mode::Hotspot
         | Mode::Trench
         | Mode::AbyssalHills
         | Mode::Scarp
-        | Mode::Seamounts
-        | Mode::Plateau
-        | Mode::Margin
         | Mode::IslandChain => &[Flow],
         Mode::Basin | Mode::Mountains | Mode::Island => &[Size],
     }
@@ -434,6 +453,23 @@ mod tests {
         let polygon = Pressure::polygon_brush();
         assert_eq!(polygon.targets, PressureTargets::of(POLYGON_BRUSH_TARGETS));
         assert_eq!(polygon.curve, PressureCurve::LINEAR);
+    }
+
+    #[test]
+    fn the_sea_floor_modes_and_the_noise_list_their_targets() {
+        use PressureTarget::*;
+        assert_eq!(
+            pressure_targets(Mode::Noise),
+            &[Size, Hardness, Flow, Raise, Lower, Grain]
+        );
+        for mode in [Mode::Seamounts, Mode::Plateau, Mode::Margin] {
+            assert!(pressure_targets(mode).starts_with(&[Size, Hardness, Flow]));
+        }
+        for mode in [Mode::Range, Mode::Hotspot, Mode::Trench, Mode::AbyssalHills] {
+            assert_eq!(pressure_targets(mode), &[Flow]);
+        }
+        let all = PressureTargets::of(&PressureTarget::ALL);
+        assert_eq!(all.iter().count(), PressureTarget::ALL.len());
     }
 
     #[test]

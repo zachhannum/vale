@@ -1249,7 +1249,7 @@ mod tests {
             .tools
             .text(&globe.brush, &globe.line, &SnapSettings::default());
         assert!(text.contains("pressure raise size,hardness 0:0 0.35:0.6 1:1"));
-        assert!(text.contains("pressure basin none 0:0 0.35:0.6 1:1"));
+        assert!(text.contains("pressure basin size 0:0 0.35:0.6 1:1"));
         assert!(text.contains("pressure polygon_brush none 0:0 0.35:0.6 1:1"));
 
         let mut read = loaded(&text);
