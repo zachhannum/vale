@@ -3071,7 +3071,7 @@ fn ridge_level(at: RidgePoint, noise: RidgeNoise, old: f32) -> f32 {
     }
     let axis = level * low * taper;
     let room = ABOVE_CREST * ridge.valley * axis;
-    let capped = soft_cap(hills + ridges * axis * fade, max(lift - rise, 0.0) + room);
+    let capped = soft_cap(hills * at.aux + ridges * axis * fade, max(lift - rise, 0.0) + room);
     let up = min(rise + capped, lift + room) - deep * axis * fade + above;
     let change = at.flow * up;
     return clamp(old + floor(change + 0.5), 0.0, 65535.0);

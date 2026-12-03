@@ -144,6 +144,12 @@ impl RidgeLine {
         self.line.push(dir, flow);
     }
 
+    /// `push` with the part of the height of the hills at the point, from
+    /// 0 to 1.
+    pub fn push_hills(&mut self, dir: V3, flow: f64, hills: f64) {
+        self.line.push_aux(dir, flow, hills);
+    }
+
     /// The number of points.
     pub fn len(&self) -> usize {
         self.line.len()
@@ -1593,7 +1599,8 @@ impl RidgePlan {
         }
         let axis = f.level * low * taper;
         let deep = deep * axis * fade;
-        let hills = hills + ridges * axis * fade;
+        // The second value of the line scales the hills.
+        let hills = hills * at.aux + ridges * axis * fade;
         // The highest blocks bend down below the Crest setting. The rift
         // mountains can go above it by `ABOVE_CREST` of the depth of the
         // axial valley, and the axial high goes above it.
@@ -4771,5 +4778,38 @@ mod tests {
             let sides = level(&plan, u - off, across).min(level(&plan, u + off, across));
             assert!(low + 300.0 < sides, "{across}: {low} {sides}");
         }
+    }
+
+    /// `lay` with the part of the hills at each point.
+    fn lay_hills(map: &mut Heightmap, dirs: &[V3], hills: impl Fn(usize) -> f64) -> RidgeLine {
+        let mut line = RidgeLine::new(full(), map.face_size(), map.elevation());
+        map.begin_stroke();
+        for (i, &dir) in dirs.iter().enumerate() {
+            let from = line.len();
+            line.push_hills(dir, 0.6 + 0.4 * (i as f64 * 0.3).sin(), hills(i));
+            map.ridge(&line.plan(from));
+        }
+        line
+    }
+
+    #[test]
+    fn full_hills_give_the_levels_of_a_plain_line() {
+        let n = 128;
+        let (_, dirs) = &strokes()[0];
+        let mut plain = ground(n);
+        lay(&mut plain, full(), dirs);
+        let mut full_hills = ground(n);
+        lay_hills(&mut full_hills, dirs, |_| 1.0);
+        assert!(levels(&plain) == levels(&full_hills));
+        // The hills of a line point change the levels, and equal input
+        // gives equal output.
+        let ramp = |i: usize| (i as f64 / dirs.len() as f64).min(1.0);
+        let (mut a, mut b) = (ground(n), ground(n));
+        let line = lay_hills(&mut a, dirs, ramp);
+        lay_hills(&mut b, dirs, ramp);
+        assert!(levels(&a) == levels(&b));
+        assert!(levels(&a) != levels(&plain));
+        // A stroke in steps gives the levels of the full line.
+        assert!(levels(&a) == expected(&ground(n), &line));
     }
 }

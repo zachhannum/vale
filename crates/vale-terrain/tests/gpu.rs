@@ -3718,6 +3718,47 @@ impl LineSpec for Ridge {
     }
 }
 
+/// An ocean ridge whose hills change along the line with its flow.
+#[derive(Clone, Copy)]
+struct RidgeHills(Ridge);
+
+impl LineSpec for RidgeHills {
+    type Line = RidgeLine;
+    type Plan = RidgePlan;
+    fn line(self, n: usize) -> RidgeLine {
+        RidgeLine::new(self.0, n, vale_terrain::Elevation::default())
+    }
+    fn radius(line: &RidgeLine) -> f64 {
+        line.spec().radius
+    }
+    fn push(line: &mut RidgeLine, dir: V3, flow: f64) {
+        line.push_hills(dir, flow, (flow - 0.4) / 0.6);
+    }
+    fn len(line: &RidgeLine) -> usize {
+        line.len()
+    }
+    fn plan(line: &RidgeLine, from: usize) -> RidgePlan {
+        line.plan(from)
+    }
+    fn margin(line: &RidgeLine, p: V3) -> f64 {
+        line.margin(p)
+    }
+    fn lay(map: &mut Heightmap, plan: &RidgePlan) {
+        map.ridge(plan);
+    }
+    fn line_of(plan: &mut RidgePlan) -> &mut LinePlan {
+        &mut plan.line
+    }
+    fn pass(
+        map: &GpuHeightmap,
+        queue: &wgpu::Queue,
+        enc: &mut wgpu::CommandEncoder,
+        plan: &RidgePlan,
+    ) -> bool {
+        map.ridge(queue, enc, plan)
+    }
+}
+
 impl LineSpec for RangeSpec {
     type Line = RangeLine;
     type Plan = RangePlan;
@@ -4247,6 +4288,16 @@ fn gpu_ridge_matches_cpu_for_a_straight_stroke() {
             assert_eq!(run.skipped, 0);
         }
     }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn gpu_ridge_with_hills_along_the_line_matches_cpu() {
+    let start = smooth_ground(256);
+    let spec = RidgeHills(ridge_spec(0.1));
+    let run = ridge_run(&start, spec, &[(-12.0, 5.0), (13.0, -3.0)], false, false);
+    assert_ridge("hills along the line", &run, &[0]);
+    assert_eq!(run.skipped, 0);
 }
 
 /// A stroke through places in degrees of longitude and latitude, with

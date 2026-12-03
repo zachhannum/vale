@@ -1155,6 +1155,7 @@ impl Tip<'_> {
                     self.brush.pressure_scale(PressureTarget::Density, pen),
                     self.brush.pressure_scale(PressureTarget::Height, pen),
                 ],
+                Mode::OceanRidge => [self.brush.pressure_scale(PressureTarget::Hills, pen), 1.0],
                 _ => [1.0; 2],
             },
             channel: ChannelShape::default(),
@@ -1730,6 +1731,16 @@ mod tests {
         assert_eq!(first_stamp(&off, Some(0.3)).extra, [1.0; 2]);
         let height = pressure_brush(Mode::Seamounts, &[PressureTarget::Height]);
         assert_eq!(first_stamp(&height, Some(0.3)).extra, [1.0, 0.3]);
+    }
+
+    #[test]
+    fn the_hills_of_an_ocean_ridge_follow_the_pressure() {
+        let mut brush = pressure_brush(Mode::OceanRidge, &[PressureTarget::Hills]);
+        brush.pressure.curve = PressureCurve::LINEAR;
+        assert_eq!(first_stamp(&brush, Some(0.4)).extra, [0.4, 1.0]);
+        assert_eq!(first_stamp(&brush, Some(1.0)).extra, [1.0; 2]);
+        let off = pressure_brush(Mode::OceanRidge, &[]);
+        assert_eq!(first_stamp(&off, Some(0.4)).extra, [1.0; 2]);
     }
 
     #[test]
