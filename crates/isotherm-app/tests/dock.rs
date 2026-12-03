@@ -357,7 +357,7 @@ fn the_run_panel_offers_a_background_run_only_where_the_system_has_it() {
     let h = harness(only(run_app(dir.path()), Panel::Run));
     assert!(h.query_by_label(CONTINUE_IN_BACKGROUND).is_none());
     let other = tempfile::tempdir().unwrap();
-    let mut app = only(run_app(other.path()), Panel::Run);
+    let app = only(run_app(other.path()), Panel::Run);
     app.background.borrow_mut().support = Support::Available { gpu: true };
     let mut h = harness(app);
     // The run is paused, so the button is off.
