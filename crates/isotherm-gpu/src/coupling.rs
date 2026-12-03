@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 
 use isotherm_sim::atmos::{BANDS, TILES};
-use isotherm_sim::coupling::{CellAir, CoreMeans, Downscale, SurfaceBlocks};
+use isotherm_sim::coupling::{CellAir, CoreMeans, Downscale, RAIN_PASSES, SurfaceBlocks};
 use isotherm_sim::setup::{Setup, State};
 use isotherm_sim::water::WaterState;
 use isotherm_sim::{Grid, Vector};
@@ -111,11 +111,39 @@ pub struct SurfaceBuffers {
     pub sun: wgpu::Buffer,
 }
 
+/// The stages that give the rain of the model cells the water of the core,
+/// after `downscale`, with the passes of `isotherm_sim::coupling::RAIN_PASSES`.
+pub const RAIN: [&str; 21] = [
+    "precip_init",
+    "precip_fill",
+    "precip_update",
+    "precip_fill",
+    "precip_update",
+    "precip_fill",
+    "precip_update",
+    "precip_fill",
+    "precip_update",
+    "precip_fill",
+    "precip_update",
+    "precip_fill",
+    "precip_update",
+    "precip_fill",
+    "precip_update",
+    "precip_fill",
+    "precip_update",
+    "precip_fill",
+    "precip_blocks",
+    "precip_total",
+    "precip_finish",
+];
+const _: () = assert!(RAIN.len() == 5 + 2 * RAIN_PASSES);
+
 struct Kernel {
     pipeline: wgpu::ComputePipeline,
     group: wgpu::BindGroup,
-    /// True for a kernel with one thread for each model cell.
-    per_model_cell: bool,
+    /// The threads of the kernel: one for each model cell, one for each core
+    /// cell, or one.
+    threads: usize,
 }
 
 /// The coupling of a model grid of `n` cells to a core grid.
@@ -246,6 +274,7 @@ impl GpuCoupling {
         bufs.insert("sp_w", gpu.storage("spline weights", bytes(&aw)));
         bufs.insert("cflux", gpu.zeros("coupling flux", size(nm)));
         bufs.insert("cevap", gpu.zeros("coupling evaporation", size(nm)));
+        bufs.insert("prain", gpu.zeros("coupling rain", size(3 * nc + 1)));
         for name in ["outp", "tiles", "ps", "cin", "scr"] {
             bufs.insert(name, phys.buffer(name).clone());
         }
@@ -368,7 +397,11 @@ impl GpuCoupling {
                 Kernel {
                     pipeline,
                     group,
-                    per_model_cell: ep.name == "downscale",
+                    threads: match ep.name.as_str() {
+                        "downscale" | "precip_fill" | "precip_finish" => nm,
+                        "precip_total" => 1,
+                        _ => nc,
+                    },
                 },
             );
         }
@@ -627,17 +660,16 @@ impl GpuCoupling {
 
     /// Encodes the kernels in a pass. The names are `reduce_blocks`,
     /// `pack_physics`, `carry_blocks`, `means_clear`, `means_add`,
-    /// `means_finish`, `downscale`, and `precip_scale`. A kernel that reads
+    /// `means_finish`, `downscale`, and the stages of [`RAIN`]. A kernel that reads
     /// what an earlier one writes needs a pass of its own after it, as the
     /// pass boundary orders the writes (dispatches in one pass are ordered
     /// too, when they bind the same buffer as read-write).
     pub fn encode(&self, pass: &mut wgpu::ComputePass<'_>, stages: &[&str]) {
         for s in stages {
             let k = &self.kernels[*s];
-            let n = if k.per_model_cell { self.nm } else { self.nc };
             pass.set_pipeline(&k.pipeline);
             pass.set_bind_group(0, &k.group, &[]);
-            pass.dispatch_workgroups((n as u32).div_ceil(64), 1, 1);
+            pass.dispatch_workgroups((k.threads as u32).div_ceil(64), 1, 1);
         }
     }
 
@@ -659,11 +691,15 @@ impl GpuCoupling {
 
     /// The means of the step to the model cells.
     pub fn down(&self) {
-        self.run(&["means_finish", "downscale", "precip_scale"]);
+        let mut stages = vec!["means_finish", "downscale"];
+        stages.extend(RAIN);
+        self.run(&stages);
     }
 
     /// The means as they are in the buffer to the model cells.
     pub fn downscale(&self) {
-        self.run(&["downscale", "precip_scale"]);
+        let mut stages = vec!["downscale"];
+        stages.extend(RAIN);
+        self.run(&stages);
     }
 }
