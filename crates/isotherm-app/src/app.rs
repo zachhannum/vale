@@ -483,6 +483,10 @@ impl IsothermApp {
                 gpu,
                 ..memory::Speed::cpu(ms.0, ms.1)
             });
+            self.background.borrow().event(&format!(
+                "speed test of the CPU: {:.0} ms per step at 32, {:.0} ms at 64",
+                ms.0, ms.1
+            ));
             self.qualities = memory::qualities(self.memory_budget(), self.speed.as_ref());
         }
         true
@@ -520,8 +524,15 @@ impl IsothermApp {
         };
         self.gpu_measure = None;
         let Some((gpu, gpu_speed)) = measured else {
+            self.background
+                .borrow()
+                .event("speed test of the GPU failed");
             return;
         };
+        self.background.borrow().event(&format!(
+            "speed test of the GPU: {:.0} ms per step at 64, {:.0} ms at 128",
+            gpu_speed.ms_64, gpu_speed.ms_128
+        ));
         self.gpu = Some(gpu);
         match &mut self.speed {
             Some(speed) => speed.gpu = Some(gpu_speed),
@@ -541,6 +552,26 @@ impl IsothermApp {
     fn memory_budget(&self) -> Option<u64> {
         let terrain_face_size = self.doc.world.terrain.heights.face_size();
         memory::budget(memory::available(), terrain_face_size)
+    }
+
+    /// Why a run at face size `n` is on its engine, for the log of a
+    /// background run.
+    pub fn engine_reason(&self, n: usize) -> String {
+        let Some(speed) = &self.speed else {
+            return format!("grid {n}: CPU, no speed test yet");
+        };
+        let budget = self.memory_budget();
+        let (cpu, gpu) = (memory::Engine::Cpu, memory::Engine::Gpu);
+        format!(
+            "grid {n}: {:?}; full model {}; GPU tested {}; GPU fits {}; CPU fits {}; CPU {:.0} ms, GPU {:.0} ms per step",
+            speed.engine_for(n, budget),
+            isotherm_sim::AirKind::for_face_size(n) == isotherm_sim::AirKind::Core,
+            speed.gpu.is_some(),
+            memory::fits(gpu, n, budget),
+            memory::fits(cpu, n, budget),
+            speed.ms_per_step(cpu, n),
+            speed.ms_per_step(gpu, n),
+        )
     }
 
     /// The GPU of a run at face size `n`, if the GPU step is faster there.
@@ -667,6 +698,10 @@ impl IsothermApp {
         let gpu = self.gpu_for(self.quality);
         let mut sim = Simulation::new(&self.doc.world, self.quality, key, self.threaded, gpu);
         sim.resume();
+        let reason = self.engine_reason(self.quality);
+        self.background
+            .borrow()
+            .event(&format!("run started; {reason}"));
         self.run.borrow_mut().sim = Some(sim);
         self.set_maps(None);
     }
@@ -677,6 +712,10 @@ impl IsothermApp {
         #[cfg(target_os = "ios")]
         {
             let run = self.run.borrow();
+            let reason = self.engine_reason(self.quality);
+            if let Ok(background) = self.background.try_borrow() {
+                background.event(&format!("background asked; {reason}"));
+            }
             if let (Some(sim), Ok(mut background)) =
                 (run.sim.as_ref(), self.background.try_borrow_mut())
             {
