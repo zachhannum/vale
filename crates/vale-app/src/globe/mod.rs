@@ -175,7 +175,7 @@ const LINE_TEXELS_PER_FRAME: usize = 1 << 15;
 
 /// The plans of a line that go to the GPU in one frame take about this GPU
 /// time, after the first measure of the GPU time of a texel.
-const LINE_GPU_TIME: std::time::Duration = std::time::Duration::from_millis(16);
+const LINE_GPU_TIME: std::time::Duration = std::time::Duration::from_millis(66);
 
 /// The plans of a line that go to the GPU in one frame hold at most this
 /// number of texels.
