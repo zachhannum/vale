@@ -1,6 +1,6 @@
 //! The wind-driven gyres of the sea: the Stommel equation for the
 //! streamfunction of the transport of the upper ocean, on a grid of at most
-//! [`MAX_FACE`] cells on each face.
+//! [`CORE_FACE`] cells on each face for the core.
 
 use std::f64::consts::PI;
 
@@ -9,30 +9,62 @@ use crate::circulation::east_north;
 use crate::grid::{Grid, Vector, add, cross, dot, scale};
 use crate::ops::{gradient, tangent_part};
 
-/// The largest face size of the grid of the gyres.
-pub const MAX_FACE: usize = 64;
-/// The width of the western boundary layer, in cells of the grid of the
-/// gyres.
-const BOUNDARY_CELLS: f64 = 2.0;
+/// The face size of the grid of the gyres of the core.
+pub const CORE_FACE: usize = 128;
+/// The rate of the linear bottom friction of the barotropic flow, in 1/s:
+/// the eddy viscosity of 0.1 m²/s of the model of the circumpolar current of
+/// Gill (1968), as the friction √(A f / 2) / H of a bottom Ekman layer, with
+/// f = 1.26e-4 1/s at 60° S and a depth H of 4000 m.
+const BOTTOM_FRICTION: f64 = 6.3e-7;
 const MAX_ITERATIONS: usize = 4000;
 const TOLERANCE: f64 = 1e-6;
 const WATER_DENSITY: f64 = 1025.0;
+const NONE: u32 = u32::MAX;
 
-/// The face size of the grid of the gyres of a model at face size `n`.
+/// The face size of the grid of the gyres of a model at face size `n`:
+/// that of the model below 64, and [`CORE_FACE`] from 64.
 pub fn face_size(n: usize) -> usize {
-    n.min(MAX_FACE)
+    if n < 64 { n } else { CORE_FACE }
+}
+
+/// The friction of the gyres on a grid of face size `m`, in 1/s: the
+/// [`BOTTOM_FRICTION`], or the least friction whose boundary layer at the
+/// equator, r / β, is half a cell wide. With central differences, a
+/// boundary layer narrower than that oscillates (a cell Péclet number above
+/// 2, Patankar 1980).
+fn friction(setup: &Setup, m: usize) -> f64 {
+    let dx = setup.radius_m * PI / 2.0 / m as f64;
+    let beta = 2.0 * setup.omega.abs() / setup.radius_m;
+    BOTTOM_FRICTION.max(beta * dx / 2.0)
 }
 
 /// The solver of the gyres, with its grid.
 pub struct Gyres {
     grid: Grid,
     land: Vec<bool>,
-    /// The cell of the grid of the gyres that holds each cell of the model.
+    /// The cell of the grid of the gyres that holds each cell of the model,
+    /// if the grid of the gyres is not finer than the grid of the model.
     parent: Vec<u32>,
-    /// The operator on the sea cells: the diagonal and the weight of each
-    /// edge.
+    /// The cell of the model that holds each cell of the grid of the gyres,
+    /// if the grid of the gyres is finer.
+    owner: Vec<u32>,
+    /// The unknown of each cell: its own index for a sea cell, the index
+    /// of its island for a land cell, or [`NONE`] for the land of the
+    /// largest landmass, whose streamfunction is 0.
+    node: Vec<u32>,
+    /// The edges between each island and the sea: the land cell and the
+    /// slot of the edge.
+    shores: Vec<Vec<(u32, u8)>>,
+    /// The operator: the diagonal of each unknown, the weight of each edge
+    /// of a sea cell, and the weight of each shore of an island.
     diag: Vec<f64>,
     coef: Vec<[f64; 4]>,
+    shore_coef: Vec<Vec<f64>>,
+    /// The unknowns: the streamfunction of each sea cell, then the
+    /// constant of each island.
+    x: Vec<f64>,
+    /// The streamfunction of each cell, with the constant of its island on
+    /// land.
     psi: Vec<f64>,
     stress: Vec<Vector>,
     weight: Vec<f64>,
@@ -52,55 +84,91 @@ impl Gyres {
     pub fn new(fine: &Grid, setup: &Setup) -> Gyres {
         let m = face_size(fine.n());
         let grid = Grid::new(m);
-        let ratio = fine.n() / m;
-        let parent: Vec<u32> = (0..fine.len())
-            .map(|i| {
-                let (face, x, y) = fine.face_xy(i);
-                grid.index(face, x / ratio, y / ratio) as u32
-            })
-            .collect();
         let k = grid.len();
-        let mut count = vec![0usize; k];
-        for (i, &p) in parent.iter().enumerate() {
-            if !setup.land[i] {
-                count[p as usize] += 1;
+        let (parent, owner, land): (Vec<u32>, Vec<u32>, Vec<bool>) = if m <= fine.n() {
+            let ratio = fine.n() / m;
+            let parent: Vec<u32> = (0..fine.len())
+                .map(|i| {
+                    let (face, x, y) = fine.face_xy(i);
+                    grid.index(face, x / ratio, y / ratio) as u32
+                })
+                .collect();
+            let mut count = vec![0usize; k];
+            for (i, &p) in parent.iter().enumerate() {
+                if !setup.land[i] {
+                    count[p as usize] += 1;
+                }
             }
-        }
-        // A cell of the gyres is sea if at least half of its cells are.
-        let land: Vec<bool> = count.iter().map(|&c| 2 * c < ratio * ratio).collect();
+            // A cell of the gyres is sea if at least half of its cells are.
+            let land = count.iter().map(|&c| 2 * c < ratio * ratio).collect();
+            (parent, Vec::new(), land)
+        } else {
+            let ratio = m / fine.n();
+            let owner: Vec<u32> = (0..k)
+                .map(|g| {
+                    let (face, x, y) = grid.face_xy(g);
+                    fine.index(face, x / ratio, y / ratio) as u32
+                })
+                .collect();
+            let land = owner.iter().map(|&o| setup.land[o as usize]).collect();
+            (Vec::new(), owner, land)
+        };
+        let (node, shores) = islands(&grid, &land);
+        let islands = shores.len();
         let a = setup.radius_m;
         let omega = setup.omega;
-        let dx = a * PI / 2.0 / m as f64;
-        let friction = BOUNDARY_CELLS * dx * 2.0 * omega.abs() / a;
-        let mut diag = vec![0.0; k];
+        let friction = friction(setup, m);
+        // The weight of the edge `e` of the cell `i` in the row of `i`
+        // times the area of `i`.
+        let weight = |i: usize, e: &crate::grid::Edge| -> f64 {
+            let c = grid.center(i);
+            let (east, _) = east_north(c);
+            let beta = 2.0 * omega * (1.0 - c[2] * c[2]).max(0.0).sqrt() / a;
+            friction * e.length / (e.distance * a * a)
+                + beta * e.length * dot(e.normal, east) / (2.0 * a)
+        };
+        let mut diag = vec![0.0; k + islands];
         let mut coef = vec![[0.0; 4]; k];
         for i in 0..k {
             if land[i] {
                 continue;
             }
-            let c = grid.center(i);
-            let (east, _) = east_north(c);
-            let beta = 2.0 * omega * (1.0 - c[2] * c[2]).max(0.0).sqrt() / a;
             let area = grid.area(i);
             for (slot, e) in grid.edges(i).iter().enumerate() {
-                let w = e.length / (e.distance * area * a * a);
-                let b = e.length * dot(e.normal, east) / (2.0 * area * a);
-                let weight = friction * w + beta * b;
-                diag[i] += weight;
-                if !land[e.neighbor as usize] {
-                    coef[i][slot] = -weight;
+                let w = weight(i, e) / area;
+                diag[i] += w;
+                if node[e.neighbor as usize] != NONE {
+                    coef[i][slot] = -w;
                 }
             }
         }
-        let zeros = || vec![0.0; k];
+        // The row of an island is the sum of the rows of its cells times
+        // their areas: the circulation of the momentum equation around its
+        // coast, which keeps the pressure single-valued (Kelvin's condition
+        // of Godfrey 1989 and Pedlosky et al. 1997).
+        let mut shore_coef = vec![Vec::new(); islands];
+        for (s, list) in shores.iter().enumerate() {
+            for &(cell, slot) in list {
+                let e = &grid.edges(cell as usize)[slot as usize];
+                let w = weight(cell as usize, e);
+                diag[k + s] += w;
+                shore_coef[s].push(-w);
+            }
+        }
+        let zeros = || vec![0.0; k + islands];
         Gyres {
             land,
             parent,
+            owner,
+            node,
+            shores,
             diag,
             coef,
-            psi: zeros(),
+            shore_coef,
+            x: zeros(),
+            psi: vec![0.0; k],
             stress: vec![[0.0; 3]; k],
-            weight: zeros(),
+            weight: vec![0.0; k],
             flow: vec![[0.0; 3]; k],
             rhs: zeros(),
             r: zeros(),
@@ -122,11 +190,18 @@ impl Gyres {
     }
 
     /// Sets the streamfunction, if it has the size of the grid of the
-    /// gyres.
-    pub fn set_streamfunction(&mut self, psi: &[f64]) {
-        if psi.len() == self.psi.len() {
+    /// gyres. Returns whether it has.
+    pub fn set_streamfunction(&mut self, psi: &[f64]) -> bool {
+        let fits = psi.len() == self.psi.len();
+        if fits {
             self.psi.copy_from_slice(psi);
+            for (i, &node) in self.node.iter().enumerate() {
+                if node != NONE {
+                    self.x[node as usize] = psi[i];
+                }
+            }
         }
+        fits
     }
 
     pub fn iterations(&self) -> usize {
@@ -137,34 +212,80 @@ impl Gyres {
     /// model, in N/m², from the streamfunction of the last solve.
     pub fn solve(&mut self, fine: &Grid, setup: &Setup, stress: &[Vector]) {
         let k = self.grid.len();
-        self.stress.fill([0.0; 3]);
-        self.weight.fill(0.0);
-        for (i, &p) in self.parent.iter().enumerate() {
-            let w = fine.area(i);
-            let p = p as usize;
-            self.stress[p] = add(self.stress[p], scale(stress[i], w));
-            self.weight[p] += w;
+        if self.owner.is_empty() {
+            self.stress.fill([0.0; 3]);
+            self.weight.fill(0.0);
+            for (i, &p) in self.parent.iter().enumerate() {
+                let w = fine.area(i);
+                let p = p as usize;
+                self.stress[p] = add(self.stress[p], scale(stress[i], w));
+                self.weight[p] += w;
+            }
+            for i in 0..k {
+                let c = self.grid.center(i);
+                self.stress[i] = tangent_part(scale(self.stress[i], 1.0 / self.weight[i]), c);
+            }
+        } else {
+            for (g, &o) in self.owner.iter().enumerate() {
+                self.stress[g] = tangent_part(stress[o as usize], self.grid.center(g));
+            }
         }
-        for i in 0..k {
-            let c = self.grid.center(i);
-            self.stress[i] = tangent_part(scale(self.stress[i], 1.0 / self.weight[i]), c);
-        }
-        // The curl of the stress, with the sign of the system.
+        // The curl of the stress, with the sign of the system, times the
+        // area of each cell.
         let a = setup.radius_m;
+        let circulation = |i: usize, e: &crate::grid::Edge| -> f64 {
+            let c = self.grid.center(i);
+            let tau = scale(add(self.stress[i], self.stress[e.neighbor as usize]), 0.5);
+            -e.length * dot(tau, cross(c, e.normal)) / (a * WATER_DENSITY)
+        };
+        self.rhs.fill(0.0);
         for i in 0..k {
-            self.rhs[i] = 0.0;
             if self.land[i] {
                 continue;
             }
-            let c = self.grid.center(i);
-            let mut sum = 0.0;
-            for e in self.grid.edges(i) {
-                let tau = scale(add(self.stress[i], self.stress[e.neighbor as usize]), 0.5);
-                sum += e.length * dot(tau, cross(c, e.normal));
-            }
-            self.rhs[i] = -sum / (a * self.grid.area(i) * WATER_DENSITY);
+            let sum: f64 = self.grid.edges(i).iter().map(|e| circulation(i, e)).sum();
+            self.rhs[i] = sum / self.grid.area(i);
+        }
+        for (s, list) in self.shores.iter().enumerate() {
+            self.rhs[k + s] = list
+                .iter()
+                .map(|&(cell, slot)| {
+                    circulation(
+                        cell as usize,
+                        &self.grid.edges(cell as usize)[slot as usize],
+                    )
+                })
+                .sum();
         }
         self.iterations = self.bicgstab();
+        for (i, &node) in self.node.iter().enumerate() {
+            self.psi[i] = if node == NONE {
+                0.0
+            } else {
+                self.x[node as usize]
+            };
+        }
+    }
+
+    /// The constant of the streamfunction on the land of each island, in
+    /// m³/s, and the number of its cells. The largest landmass has 0 and is
+    /// not in the list.
+    pub fn islands(&self) -> Vec<(f64, usize)> {
+        let k = self.grid.len();
+        let mut count = vec![0; self.shores.len()];
+        for &node in &self.node {
+            if node != NONE && node as usize >= k {
+                count[node as usize - k] += 1;
+            }
+        }
+        (0..self.shores.len())
+            .map(|s| (self.x[k + s], count[s]))
+            .collect()
+    }
+
+    /// The grid of the gyres.
+    pub fn grid(&self) -> &Grid {
+        &self.grid
     }
 
     /// The transport of the upper ocean at each cell of the model, in m²/s,
@@ -179,6 +300,25 @@ impl Gyres {
             } else {
                 cross(c, scale(tangent_part(self.flow[i], c), 1.0 / a))
             };
+        }
+        if !self.owner.is_empty() {
+            // The mean of the cells of the gyres in each cell of the model.
+            let mut area = vec![0.0; fine.len()];
+            out.fill([0.0; 3]);
+            for (g, &o) in self.owner.iter().enumerate() {
+                let o = o as usize;
+                let w = self.grid.area(g);
+                out[o] = add(out[o], scale(self.flow[g], w));
+                area[o] += w;
+            }
+            for (i, out) in out.iter_mut().enumerate() {
+                *out = if setup.land[i] || area[i] == 0.0 {
+                    [0.0; 3]
+                } else {
+                    tangent_part(scale(*out, 1.0 / area[i]), fine.center(i))
+                };
+            }
+            return;
         }
         // A tent over the cell of the gyres and its neighbors, with a
         // radius of one cell of the gyres.
@@ -213,33 +353,51 @@ impl Gyres {
     fn bicgstab(&mut self) -> usize {
         let grid = &self.grid;
         let land = &self.land;
-        let n = grid.len();
+        let node = &self.node;
+        let shores = &self.shores;
+        let shore_coef = &self.shore_coef;
+        let k = grid.len();
+        let n = k + shores.len();
         let apply = |coef: &[[f64; 4]], diag: &[f64], x: &[f64], out: &mut [f64]| {
-            for i in 0..n {
+            for i in 0..k {
                 if land[i] {
                     out[i] = 0.0;
                     continue;
                 }
                 let mut v = diag[i] * x[i];
                 for (e, w) in grid.edges(i).iter().zip(coef[i]) {
-                    v += w * x[e.neighbor as usize];
+                    if w != 0.0 {
+                        v += w * x[node[e.neighbor as usize] as usize];
+                    }
                 }
                 out[i] = v;
+            }
+            for (s, list) in shores.iter().enumerate() {
+                let mut v = diag[k + s] * x[k + s];
+                for (&(cell, slot), w) in list.iter().zip(&shore_coef[s]) {
+                    let j = grid.edges(cell as usize)[slot as usize].neighbor as usize;
+                    v += w * x[j];
+                }
+                out[k + s] = v;
             }
         };
         let pre = |diag: &[f64], x: &[f64], out: &mut [f64]| {
             for i in 0..n {
-                out[i] = if land[i] { 0.0 } else { x[i] / diag[i] };
+                out[i] = if i < k && land[i] {
+                    0.0
+                } else {
+                    x[i] / diag[i]
+                };
             }
         };
         let dotp = |a: &[f64], b: &[f64]| -> f64 { a.iter().zip(b).map(|(x, y)| x * y).sum() };
         let norm_b = dotp(&self.rhs, &self.rhs).sqrt();
         // With no coast, the streamfunction has no boundary and no gyres.
         if norm_b == 0.0 || !land.iter().any(|&l| l) {
-            self.psi.fill(0.0);
+            self.x.fill(0.0);
             return 0;
         }
-        apply(&self.coef, &self.diag, &self.psi, &mut self.v);
+        apply(&self.coef, &self.diag, &self.x, &mut self.v);
         for i in 0..n {
             self.r[i] = self.rhs[i] - self.v[i];
         }
@@ -266,7 +424,7 @@ impl Gyres {
             alpha = rho / dotp(&self.r0, &self.v);
             for i in 0..n {
                 self.s[i] = self.r[i] - alpha * self.v[i];
-                self.psi[i] += alpha * self.y[i];
+                self.x[i] += alpha * self.y[i];
             }
             iterations += 1;
             if dotp(&self.s, &self.s).sqrt() <= TOLERANCE * norm_b {
@@ -281,7 +439,7 @@ impl Gyres {
                 0.0
             };
             for i in 0..n {
-                self.psi[i] += omega * self.y[i];
+                self.x[i] += omega * self.y[i];
                 self.r[i] = self.s[i] - omega * self.t[i];
             }
             if omega == 0.0 {
@@ -294,6 +452,7 @@ impl Gyres {
     pub fn heap_bytes(&self) -> u64 {
         let f64s = [
             &self.diag,
+            &self.x,
             &self.psi,
             &self.weight,
             &self.rhs,
@@ -309,19 +468,90 @@ impl Gyres {
         .map(|v| v.capacity())
         .sum::<usize>();
         let vectors = self.stress.capacity() + self.flow.capacity();
+        let shores: usize = self.shores.iter().map(|s| s.capacity() * 8).sum::<usize>()
+            + self
+                .shore_coef
+                .iter()
+                .map(|s| s.capacity() * 8)
+                .sum::<usize>()
+            + (self.shores.capacity() + self.shore_coef.capacity()) * 24;
         self.grid.heap_bytes()
-            + (f64s * 8 + vectors * 24 + self.coef.capacity() * 32) as u64
+            + (f64s * 8 + vectors * 24 + self.coef.capacity() * 32 + shores) as u64
             + self.land.capacity() as u64
-            + self.parent.capacity() as u64 * 4
+            + (self.parent.capacity() + self.owner.capacity() + self.node.capacity()) as u64 * 4
     }
 }
 
-/// The heap bytes of the gyres of a model at face size `n`.
+/// The land cells of each landmass that is not the largest, as one unknown
+/// each after the `grid.len()` cells, and the edges between each of them and
+/// the sea.
+fn islands(grid: &Grid, land: &[bool]) -> (Vec<u32>, Vec<Vec<(u32, u8)>>) {
+    let k = grid.len();
+    let mut mass = vec![NONE; k];
+    let mut sizes = Vec::new();
+    let mut stack = Vec::new();
+    for start in 0..k {
+        if !land[start] || mass[start] != NONE {
+            continue;
+        }
+        let id = sizes.len() as u32;
+        let mut size = 0;
+        mass[start] = id;
+        stack.push(start);
+        while let Some(i) = stack.pop() {
+            size += 1;
+            for e in grid.edges(i) {
+                let j = e.neighbor as usize;
+                if land[j] && mass[j] == NONE {
+                    mass[j] = id;
+                    stack.push(j);
+                }
+            }
+        }
+        sizes.push(size);
+    }
+    let largest = (0..sizes.len()).max_by_key(|&m| (sizes[m], usize::MAX - m));
+    // The index of each landmass among the islands.
+    let mut index = vec![NONE; sizes.len()];
+    let mut count = 0;
+    for (m, slot) in index.iter_mut().enumerate() {
+        if Some(m) != largest {
+            *slot = count;
+            count += 1;
+        }
+    }
+    let mut shores = vec![Vec::new(); count as usize];
+    let node = (0..k)
+        .map(|i| {
+            if !land[i] {
+                return i as u32;
+            }
+            let s = index[mass[i] as usize];
+            if s == NONE {
+                return NONE;
+            }
+            for (slot, e) in grid.edges(i).iter().enumerate() {
+                if !land[e.neighbor as usize] {
+                    shores[s as usize].push((i as u32, slot as u8));
+                }
+            }
+            k as u32 + s
+        })
+        .collect();
+    (node, shores)
+}
+
+/// The heap bytes of the gyres of a model at face size `n`, without the
+/// shores of the islands.
 pub fn bytes(n: usize) -> u64 {
     let m = face_size(n);
-    let k = crate::grid::FACES * m * m;
-    let cells = crate::grid::FACES * n * n;
-    // The grid, the land, the operator, the vectors, and the f64 buffers.
-    let per = Grid::bytes_per_cell() + 1 + 8 + 32 + 2 * 24 + 10 * 8;
-    k as u64 * per + cells as u64 * 4
+    let k = (crate::grid::FACES * m * m) as u64;
+    let cells = (crate::grid::FACES * n * n) as u64;
+    // The grid, the land, the node, the operator, the vectors, and the f64
+    // buffers.
+    let per = Grid::bytes_per_cell() + 1 + 4 + 32 + 2 * 24 + 12 * 8;
+    // The parent of each cell of the model, or the owner of each cell of
+    // the gyres.
+    let map = if m <= n { cells } else { k };
+    k * per + map * 4
 }

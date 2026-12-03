@@ -798,7 +798,7 @@ impl GpuCoreModel {
         let consts = gpu.uniform("isotherm constants", bytemuck::bytes_of(&consts));
         let terrain = gpu.storage("isotherm terrain", bytemuck::cast_slice(&terrain));
         let circ_uniform = gpu.uniform("isotherm circulation", &[0; size_of::<CircUniform>()]);
-        let rates = gpu.zeros("isotherm rates", n as u64 * 16);
+        let rates = gpu.zeros("isotherm rates", n as u64 * 32);
         let ocean_cells = gpu.zeros("isotherm ocean", n as u64 * 32);
         let edges = gpu.storage("isotherm edges", bytemuck::cast_slice(&edges));
         let coefficients: Vec<wgpu::Buffer> = chebyshev(s)
@@ -928,7 +928,14 @@ impl GpuCoreModel {
         let s = &self.setup;
         let (inflow, substeps) = self.circulation.inflow();
         self.substeps = substeps;
-        let rates: Vec<[f32; 4]> = inflow.iter().map(|r| r.map(|x| x as f32)).collect();
+        let rates: Vec<[f32; 8]> = inflow
+            .iter()
+            .zip(self.circulation.convergence())
+            .map(|(r, &c)| {
+                let [a, b, d, e] = r.map(|x| x as f32);
+                [a, b, d, e, c as f32, 0.0, 0.0, 0.0]
+            })
+            .collect();
         let [ce, cn] = &mut self.current;
         for (i, c) in self.circulation.current().iter().enumerate() {
             let (east, north) = east_north(self.grid.center(i));

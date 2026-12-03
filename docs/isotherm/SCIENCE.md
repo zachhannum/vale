@@ -624,31 +624,43 @@ The wind stress drives the currents.
 r_o ∇²ψ + β_R ∂ψ/∂x = k · ∇ × τ_w / ρ_w
 ```
 
-`C_D = 1.3 × 10⁻³` is the drag coefficient of Large and Pond (1981). `u` is the mean wind of a month, and the gust speed `w_g = 5 m/s` adds the stress of the winds about that mean. `M_E` is the Ekman transport, at a right angle to the wind. The rate `r_e = 2Ω sin 5°` limits the Ekman transport near the equator, where `f` is small.
+`C_D = 1.3 × 10⁻³` is the drag coefficient of Large and Pond (1981). `u` is the mean wind of a month, and the gust speed `w_g = 5 m/s` adds the stress of the winds about that mean. `M_E` is the Ekman transport, in m²/s. The linear drag `r_e = 10⁻⁵ s⁻¹` of Codron (2012, Sect. 5.1) limits it near the equator, where `f` is small. There, `M_E` turns toward the direction of the stress.
 
-`ψ` is the streamfunction of the transport of the upper ocean, in m³/s, so the northward transport is `∂ψ/∂x`. Far from the coasts, the equation is the Sverdrup balance `β_R V = k · ∇ × τ_w / ρ_w`. `β_R = 2Ω cos φ / a` is the change of `f` with latitude. The friction `r_o` of Stommel (1948) makes the currents strong at the western edge of each basin, in a layer of width `δ = r_o / β`. The grid must resolve that layer, so `r_o = 2 Δx · 2Ω / a`, with `Δx` the mean width of a cell. `ψ` is 0 on land, so each coast is a wall. A world with no land has no gyres.
+`ψ` is the streamfunction of the transport of the upper ocean, in m³/s, so the northward transport is `∂ψ/∂x`. Far from the coasts, the equation is the Sverdrup balance `β_R V = k · ∇ × τ_w / ρ_w`. `β_R = 2Ω cos φ / a` is the change of `f` with latitude. The friction `r_o` of Stommel (1948) makes the currents strong at the western edge of each basin, in a layer of width `δ = r_o / β_R`.
 
-The model solves the equation on a grid of at most 64 cells on each face. A cell of that grid is sea if at least half of the cells of the model in it are sea. BiCGSTAB (the biconjugate gradient method, stabilized) with a Jacobi preconditioner solves it to a relative residual of 10⁻⁶, from the `ψ` of the month before. The solve uses the mean wind of each month, at the end of the month. The currents of a month drive the heat of the next month. Each cell of the model takes the transport of the cells of the coarse grid near it, with weights that fall to 0 at the distance of one coarse cell.
+`r_o` is the bottom friction `6.3 × 10⁻⁷ s⁻¹` of the model of the circumpolar current of Gill (1968): his eddy viscosity of 0.1 m²/s, as the friction `sqrt(A f / 2) / H` of a bottom Ekman layer at 60° S, with `H = 4000 m`. With central differences, a layer narrower than half a cell oscillates (a cell Péclet number above 2, Patankar 1980). So `r_o` is at least `2Ω Δx / (2a)`, with `Δx` the mean width of a cell of the grid of the gyres. On the grid of 128 of the core, this limit is `8.9 × 10⁻⁷ s⁻¹`, and the layer is about 40 km wide at the equator.
 
-The surface current is the sum of the geostrophic current over the thermocline and the Ekman current in the mixed layer.
+Each landmass is an island with its own constant `ψ`, except the largest, which has `ψ = 0`. The constant of an island comes from the circulation of the momentum equation around its coast (Pedlosky et al. 1997, Eq. 2.2). The pressure must be single-valued, so in a steady state the friction balances the wind around the coast:
 
 ```
-u_o = k × ∇ψ / H_c + M_E / h
+r_o ∮ ∂ψ/∂n ds = ∮ τ_w · t ds / ρ_w
 ```
 
-`H_c = 500 m` is the depth of the thermocline, and `h = C_ocean / (ρ_w c_w)` is the depth of the mixed layer.
+The term of `f` drops out on the coast, because no water flows through it. The island rule of Godfrey (1989) is this condition in the limit of a thin western boundary layer. In the model, an island is one unknown, and its row is the sum of the rows of its cells times their areas. Water thus flows around Antarctica, and through the passages between the continents. A world with no land has no gyres.
+
+The model solves the equation on a grid of 128 cells on each face for the core, and on the grid of the model for the preview. A cell of a coarser grid is sea if at least half of the cells of the model in it are sea. A cell of a finer grid takes the land and the stress of the cell of the model that holds it. BiCGSTAB (the biconjugate gradient method, stabilized) with a Jacobi preconditioner solves it to a relative residual of 10⁻⁶, from the `ψ` of the month before. The solve uses the mean wind of each month, at the end of the month. The currents of a month drive the heat of the next month. On a finer grid of the model, each cell takes the transport of the cells of the gyres near it, with weights that fall to 0 at the distance of one cell of the gyres. On a coarser grid, each cell takes the mean of the cells of the gyres in it.
+
+The surface current is the current at 15 m, the depth of the drogues of the drifters of the Global Drifter Program. It is the geostrophic current, uniform over the thermocline as in a reduced-gravity model of the upper ocean (Vallis 2017), plus the Ekman current at 15 m of Ralph and Niiler (1999):
+
+```
+u_o = k × ∇ψ / H_c + β_D sqrt(|τ_w| / ρ_w) / sqrt(f_e) R(θ_e) τ̂_w
+f_e = sqrt(f² + r_e²)
+θ_e = θ_D |f| / f_e
+```
+
+`H_c = 500 m` is the depth of the thermocline. `β_D = 0.065 s^-1/2` and `θ_D = 55°` are the fit of Ralph and Niiler (1999) to drogued drifters. `R(θ)` turns the direction of the stress `τ̂_w` by `θ` to the right in the north and to the left in the south. Near the equator, the drag `r_e` of the Ekman transport limits the speed, and the current turns toward the stress.
 
 The gyres carry the heat of the mixed layer. A gyre moves the warm water of the whole thermocline, so the transport of heat uses the full transport of the gyre.
 
+The Ekman transport also carries heat, with the 1.5-layer scheme of Codron (2012, Sect. 2.2). The Ekman flow carries the temperature `T` of the mixed layer, and its return flow below carries `T_d = α T + (1 − α) T_f`, with `α = 2/3` (Codron 2012, Eq. 4) and `T_f` the freezing point of sea water. The heat flux is thus `(1 − α) M_E (T − T_f)`, with the upstream `T` at each edge (Codron 2012, Eq. 6):
+
 ```
-C_ocean ∂T/∂t = … − ρ_w c_w (k × ∇ψ) · ∇T + ∇·(K_o ∇T)
+C_ocean ∂T/∂t = … − ρ_w c_w (k × ∇ψ) · ∇T − ρ_w c_w (1 − α) ∇ · (M_E (T − T_f)) + ∇·(K_o ∇T)
 ```
 
-The Ekman transport carries no heat in the model, because its return flow at depth is not in the model.
+In the form of the upwind step, the inflow of each edge carries `T_j − T_i`, and the convergence of the Ekman transport of a cell acts on its own `T_i − T_f`. The scheme keeps the heat, because the two cells of an edge use the same flux.
 
-The advection is an upwind step, in sub-steps that keep the Courant number at most 1, with at most 32 sub-steps. Water that flows in from a cell under ice is at the freezing point. Heat that flows into a cell under ice melts the ice from below.
-
-Sources: Ekman (1905), Sverdrup (1947), Stommel (1948), Large and Pond (1981), Vallis (2017).
+Sources: Ekman (1905), Sverdrup (1947), Stommel (1948), Gill (1968), Large and Pond (1981), Patankar (1980), Godfrey (1989), Pedlosky et al. (1997), Ralph and Niiler (1999), Codron (2012), Vallis (2017).
 
 ### Clouds
 
@@ -1123,6 +1135,8 @@ Chou, M.-D., Suarez, M. J., Liang, X.-Z., & Yan, M. M.-H. (2001). A thermal infr
 
 Copernicus Climate Change Service. (2019). ERA5 monthly averaged data on single levels from 1940 to present. Copernicus Climate Change Service (C3S) Climate Data Store (CDS). https://doi.org/10.24381/cds.f17050d7
 
+Codron, F. (2012). Ekman heat transport for slab oceans. Climate Dynamics, 38(1–2), 379–389. https://doi.org/10.1007/s00382-011-1031-3
+
 DeCosmo, J., Katsaros, K. B., Smith, S. D., Anderson, R. J., Oost, W. A., Bumke, K., & Chadwick, H. (1996). Air-sea exchange of water vapor and sensible heat: The Humidity Exchange Over the Sea (HEXOS) results. Journal of Geophysical Research: Oceans, 101(C5), 12001–12016. https://doi.org/10.1029/95JC03796
 
 Dickinson, R. E., Henderson-Sellers, A., & Kennedy, P. J. (1993). Biosphere-Atmosphere Transfer Scheme (BATS) Version 1e as coupled to the NCAR Community Climate Model (NCAR Technical Note NCAR/TN-387+STR). https://doi.org/10.5065/D67W6959
@@ -1160,6 +1174,10 @@ Frierson, D. M. W., Lu, J., & Chen, G. (2007). Width of the Hadley cell in simpl
 Geleyn, J.-F., & Hollingsworth, A. (1979). An economical analytical method for the computation of the interaction between scattering and line absorption of radiation. Contributions to Atmospheric Physics, 52, 1–16.
 
 Gent, P. R., & McWilliams, J. C. (1990). Isopycnal mixing in ocean circulation models. Journal of Physical Oceanography, 20(1), 150–155. https://doi.org/10.1175/1520-0485(1990)020<0150:IMIOCM>2.0.CO;2
+
+Gill, A. E. (1968). A linear model of the Antarctic Circumpolar Current. Journal of Fluid Mechanics, 32(3), 465–488. https://doi.org/10.1017/S0022112068000868
+
+Godfrey, J. S. (1989). A Sverdrup model of the depth-integrated flow for the world ocean allowing for island circulations. Geophysical and Astrophysical Fluid Dynamics, 45(1–2), 89–112. https://doi.org/10.1080/03091928908208894
 
 Green, J. S. A. (1970). Transfer properties of the large-scale eddies and the general circulation of the atmosphere. Quarterly Journal of the Royal Meteorological Society, 96(408), 157–185. https://doi.org/10.1002/qj.49709640802
 
@@ -1243,6 +1261,10 @@ North, G. R. (1975). Theory of energy-balance climate models. Journal of the Atm
 
 North, G. R., Cahalan, R. F., & Coakley, J. A. (1981). Energy balance climate models. Reviews of Geophysics and Space Physics, 19(1), 91–121. https://doi.org/10.1029/rg019i001p00091
 
+Patankar, S. V. (1980). Numerical Heat Transfer and Fluid Flow. Hemisphere Publishing.
+
+Pedlosky, J., Pratt, L. J., Spall, M. A., & Helfrich, K. R. (1997). Circulation around islands and ridges. Journal of Marine Research, 55(6), 1199–1251.
+
 Peel, M. C., Finlayson, B. L., & McMahon, T. A. (2007). Updated world map of the Köppen-Geiger climate classification. Hydrology and Earth System Sciences, 11(5), 1633–1644. https://doi.org/10.5194/hess-11-1633-2007
 
 Pierrehumbert, R. T. (2010). Principles of Planetary Climate. Cambridge University Press. https://doi.org/10.1017/cbo9780511780783
@@ -1252,6 +1274,8 @@ Pierrehumbert, R. T. (2011). A palette of climates for Gliese 581g. The Astrophy
 Popp, M., & Eggl, S. (2017). Climate variations on Earth-like circumbinary planets. Nature Communications, 8, 14957. https://doi.org/10.1038/ncomms14957
 
 Rabatel, A., et al. (2013). Current state of glaciers in the tropical Andes: a multi-century perspective on glacier evolution and climate change. The Cryosphere, 7, 81–102. https://doi.org/10.5194/tc-7-81-2013
+
+Ralph, E. A., & Niiler, P. P. (1999). Wind-driven currents in the tropical Pacific. Journal of Physical Oceanography, 29(9), 2121–2129.
 
 Rossow, W. B., & Schiffer, R. A. (1999). Advances in understanding clouds from ISCCP. Bulletin of the American Meteorological Society, 80(11), 2261–2287. https://doi.org/10.1175/1520-0477(1999)080<2261:AIUCFI>2.0.CO;2
 

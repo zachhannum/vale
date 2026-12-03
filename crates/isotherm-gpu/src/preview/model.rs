@@ -670,7 +670,7 @@ impl GpuPreviewModel {
                 gpu.zeros("isotherm spline axis", 16),
             ),
         };
-        let rates = gpu.zeros("isotherm rates", n as u64 * 16);
+        let rates = gpu.zeros("isotherm rates", n as u64 * 32);
         let ocean_cells = gpu.zeros("isotherm ocean", n as u64 * 32);
         let edges = gpu.storage("isotherm edges", bytemuck::cast_slice(&edges));
         let water_buffer = gpu.storage("isotherm water", bytemuck::cast_slice(&waters));
@@ -995,7 +995,14 @@ impl GpuPreviewModel {
         let (inflow, substeps) = self.circulation.inflow();
         self.substeps = substeps;
         self.humidity_substeps = humidity::substeps(&self.grid, s, Some(&self.ledger.means));
-        let rates: Vec<[f32; 4]> = inflow.iter().map(|r| r.map(|x| x as f32)).collect();
+        let rates: Vec<[f32; 8]> = inflow
+            .iter()
+            .zip(self.circulation.convergence())
+            .map(|(r, &c)| {
+                let [a, b, d, e] = r.map(|x| x as f32);
+                [a, b, d, e, c as f32, 0.0, 0.0, 0.0]
+            })
+            .collect();
         let [ce, cn] = &mut self.current;
         for (i, c) in self.circulation.current().iter().enumerate() {
             let (east, north) = east_north(self.grid.center(i));

@@ -356,10 +356,16 @@ fn read_run_of(conn: &Connection, any_version: bool) -> Result<Option<RunState>,
         ice_fraction: grid("ice_fraction")?,
         snow_kg: sized("snow_kg", len * isotherm_sim::model::SNOW_BANDS)?,
         means,
-        streamfunction: sized(
+        // A streamfunction of another grid of the gyres is left out, and
+        // the model solves it again.
+        streamfunction: match sized(
             "streamfunction",
             6 * isotherm_sim::gyre::face_size(n).pow(2),
-        )?,
+        ) {
+            Ok(psi) => psi,
+            Err(StoreError::Corrupt(_)) => Vec::new(),
+            Err(e) => return Err(e),
+        },
         air,
         settings_key: head.settings_key,
         end: head.end,

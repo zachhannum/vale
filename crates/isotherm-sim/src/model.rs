@@ -526,7 +526,9 @@ impl RunState {
             && self.ice_m.len() == cells
             && self.ice_fraction.len() == cells
             && self.snow_kg.len() == cells * SNOW_BANDS
-            && self.streamfunction.len() == crate::grid::FACES * crate::gyre::face_size(n).pow(2)
+            && (self.streamfunction.is_empty()
+                || self.streamfunction.len()
+                    == crate::grid::FACES * crate::gyre::face_size(n).pow(2))
             && self.means.outputs() == Output::ALL
             && self.means.fields().iter().all(|f| f.face_size == n);
         if !fits {
