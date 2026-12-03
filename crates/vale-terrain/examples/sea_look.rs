@@ -18,6 +18,13 @@
 //! and seamounts on the incoming plate. The mode `backarc` is the Trench
 //! mode with its back-arc basin on, next to the Mariana Trough.
 //!
+//! With the feature `gpu` and the variable `SEA_LOOK_GPU` set, the mode
+//! `ridge` paints with the GPU shader in place of the CPU steps:
+//!
+//! ```sh
+//! SEA_LOOK_GPU=1 cargo run --release -p vale-terrain --features gpu --example sea_look -- ridge
+//! ```
+//!
 //! The mode `chain` is the Hotspot track mode with its reefs on, along a
 //! stroke of 2,550 km, next to the Hawaiian Ridge from Kure Atoll to the
 //! Big Island, with cells of 6 km. The mode `islands` is the stroke of
@@ -425,12 +432,17 @@ impl Strokes {
         for p in path(&[(-east, -north), (east, north)], LINE_SPACING * radius) {
             line.push(p, FLOW);
         }
+        let mut plans = vec![line.plan(0)];
+        while plans[plans.len() - 1].end < line.len() {
+            plans.push(line.plan(plans[plans.len() - 1].end));
+        }
+        #[cfg(feature = "gpu")]
+        if std::env::var_os("SEA_LOOK_GPU").is_some() {
+            return ridge_on_gpu(map, &plans);
+        }
         map.begin_stroke();
-        let mut from = 0;
-        while from < line.len() {
-            let plan = line.plan(from);
-            map.ridge(&plan);
-            from = plan.end;
+        for plan in &plans {
+            map.ridge(plan);
         }
         map.end_stroke();
         map
@@ -707,4 +719,68 @@ impl Strokes {
         map.end_stroke();
         map
     }
+}
+
+/// Lays the plans of a ridge on `start` with the GPU shader.
+#[cfg(feature = "gpu")]
+fn ridge_on_gpu(mut start: Heightmap, plans: &[vale_terrain::RidgePlan]) -> Heightmap {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter =
+        pollster::block_on(instance.request_adapter(&Default::default())).expect("a wgpu adapter");
+    eprintln!("adapter: {}", adapter.get_info().name);
+    let (device, queue) =
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+            .expect("the adapter gives a device");
+    let map = vale_terrain::GpuHeightmap::new(&device, FACE as u32);
+    map.clear(&queue, start.base());
+    map.begin_stroke(&queue);
+    let mut changed: [Option<vale_terrain::TexelRect>; 6] = [None; 6];
+    for plan in plans {
+        for (face, rect) in plan.rects.iter().enumerate() {
+            let Some(rect) = *rect else { continue };
+            let mut data = Vec::new();
+            start.read_rect(face, rect, &mut data);
+            map.upload(&queue, face as u32, rect, &data);
+            changed[face] = Some(changed[face].map_or(rect, |r| vale_terrain::TexelRect {
+                x0: r.x0.min(rect.x0),
+                y0: r.y0.min(rect.y0),
+                x1: r.x1.max(rect.x1),
+                y1: r.y1.max(rect.y1),
+            }));
+        }
+        let mut enc = device.create_command_encoder(&Default::default());
+        assert!(map.ridge(&queue, &mut enc, plan));
+        queue.submit([enc.finish()]);
+        map.begin_batch();
+    }
+    let mut enc = device.create_command_encoder(&Default::default());
+    let reads: Vec<_> = changed
+        .iter()
+        .enumerate()
+        .filter_map(|(face, rect)| Some((face, (*rect)?)))
+        .map(|(face, rect)| {
+            (
+                face,
+                rect,
+                map.read_rect(&device, &mut enc, face as u32, rect),
+            )
+        })
+        .collect();
+    queue.submit([enc.finish()]);
+    let receivers: Vec<_> = reads
+        .into_iter()
+        .map(|(face, rect, readback)| {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            readback.map(move |levels| sender.send(levels).expect("the reader waits"));
+            (face, rect, receiver)
+        })
+        .collect();
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("the device answers");
+    for (face, rect, receiver) in receivers {
+        let levels = receiver.recv().expect("the readback runs");
+        start.store_rect(face, rect, &levels);
+    }
+    start
 }
