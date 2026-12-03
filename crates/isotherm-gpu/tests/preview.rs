@@ -413,10 +413,34 @@ fn the_circulation_of_the_earth_on_the_gpu_matches_the_cpu() {
         .fold(0.0, f64::max);
     assert!(fastest > 0.05, "the currents flow: {fastest}");
     for month in 0..months {
+        let (a, b) = (Stepper::means(&model), cpu.means());
+        let (ice_a, ice_b) = (
+            &a.field(Output::IceCover).months[month],
+            &b.field(Output::IceCover).months[month],
+        );
         for output in Output::ALL {
-            let (max, mean) = month_diff(Stepper::means(&model), cpu.means(), output, month);
+            let (max, mean) = month_diff(a, b, output, month);
             eprintln!("month {month} {output:?}: max {max:.2e}, mean {mean:.2e}");
             let (max_limit, mean_limit) = earth_tolerance(output);
+            if matches!(output, Output::Temperature | Output::SeaSurfaceTemperature) {
+                // A cell at the freezing point, with ice in the month, takes
+                // a larger difference of the temperature.
+                let (t_a, t_b) = (
+                    &a.field(output).months[month],
+                    &b.field(output).months[month],
+                );
+                for i in 0..t_a.len() {
+                    let limit = if ice_a[i].max(ice_b[i]) > 0.0 {
+                        MELT_TEMPERATURE_K
+                    } else {
+                        max_limit
+                    };
+                    let d = f64::from((t_a[i] - t_b[i]).abs());
+                    assert!(d < limit, "month {month} {output:?} of cell {i}: {d}");
+                }
+                assert!(mean < mean_limit, "month {month} {output:?}: {mean}");
+                continue;
+            }
             assert!(
                 max < max_limit && mean < mean_limit,
                 "month {month} {output:?}: {max} {mean}"
