@@ -89,8 +89,14 @@ impl Task {
         // SAFETY: NSProgress and the task have these methods.
         unsafe {
             if let Some(progress) = &self.progress {
-                let done = (part * PROGRESS_UNITS as f64).round() as i64;
+                // A progress at its total is finished, and iOS then ends
+                // the task, so the bar stops short of the end of the year.
+                let done = ((part * PROGRESS_UNITS as f64).round() as i64).min(PROGRESS_UNITS - 1);
+                let before: i64 = msg_send![progress, completedUnitCount];
                 let _: () = msg_send![progress, setCompletedUnitCount: done];
+                if done < before {
+                    event(&format!("year bar starts again: {before} to {done}"));
+                }
             }
             let known: bool =
                 msg_send![&self.task, respondsToSelector: sel!(updateTitle:subtitle:)];
