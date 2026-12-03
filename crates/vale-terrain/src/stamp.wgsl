@@ -2731,10 +2731,32 @@ fn ridge_age(d: f32) -> f32 {
     return sqrt(a * a + ridge.round * ridge.round) - ridge.round;
 }
 
+// The abyssal hills and the texture of a crest segment at a texel. The
+// part of the blocks of the segment that they give is
+// `scale * (pond(grow * hills, fill) + grow * texture * buried)`.
+struct RidgeHillCall {
+    side: u32,
+    along: f32,
+    across: f32,
+    area: vec2<f32>,
+    scale: f32,
+    grow: f32,
+    fill: f32,
+    buried: f32,
+}
+
+// The parts of a crest segment without its hills and texture, and the call
+// that gives them. Outside the loop over the segments, the hills need fewer
+// registers.
+struct RidgeCrestPart {
+    parts: vec3<f32>,
+    hill: RidgeHillCall,
+}
+
 // The rise, the blocks, and the axial high of crest segment `k`, from the
 // trace `lower` at its start to the trace `upper` at its end. The steps are
 // those of `segment` in `RidgePlan::level_in`.
-fn ridge_crest_segment(at: RidgeTexel, k: i32, lower: f32, upper: f32, overlap: vec2<f32>) -> vec3<f32> {
+fn ridge_crest_segment(at: RidgeTexel, k: i32, lower: f32, upper: f32, overlap: vec2<f32>) -> RidgeCrestPart {
     let km = ridge.world_km;
     let v = ridge.spread;
     let level = ridge.level;
@@ -2829,13 +2851,11 @@ fn ridge_crest_segment(at: RidgeTexel, k: i32, lower: f32, upper: f32, overlap: 
     );
     let line_along = hill_at.x;
     let hill_across = max(hill_at.y, 0.0);
-    let hills = grow * grown * ridge_hills(ridge.seed, 0, hill_side, line_along, hill_across, area);
     let held = ridge.hill_mean * local * grow * grown;
     let fill = max(2.0 * SEDIMENT_RATE * tau - HILL_LOW * held, 0.0);
-    let texture = ridge_texture(ridge.seed, 0, hill_side, line_along, hill_across, area.x);
     let buried = ridge.hill_height / max(ridge.hill_height + fill, 1e-9);
-    let blocks = pond(hills, fill) - (pond(held, fill) - held)
-        + grow * grown * (texture + at.bumps * area.x * ridge_mix(1.0, BUMP_OLD, smooth_between(0.0, BUMP_MYR, tau))) * buried
+    let blocks = -(pond(held, fill) - held)
+        + grow * grown * (at.bumps * area.x * ridge_mix(1.0, BUMP_OLD, smooth_between(0.0, BUMP_MYR, tau))) * buried
         + grow * MAGMA_RELIEF * 0.5 * (1.0 + band.x);
     let valley = ridge.valley * (1.0 + VALLEY_ALONG * (2.0 * ends - 1.0));
     let down = DOWN * valley * (1.0 - VALLEY_END * fade_out) * bump(from_axis / DOWN_KM)
@@ -2858,10 +2878,10 @@ fn ridge_crest_segment(at: RidgeTexel, k: i32, lower: f32, upper: f32, overlap: 
     let young = BAND * valley * past_walls * bump(from_axis / ridge.band_km);
     let relief = stairs - down + young + floor_height * (1.0 - fade_out);
     let axis = level * at.low * at.taper;
-    return vec3<f32>(
-        rise,
-        blocks * level * at.low * at.taper * at.fade + relief * axis,
-        ridge.high * bump(from_axis / HIGH_KM) * axis,
+    let scale = level * at.low * at.taper * at.fade;
+    return RidgeCrestPart(
+        vec3<f32>(rise, blocks * scale + relief * axis, ridge.high * bump(from_axis / HIGH_KM) * axis),
+        RidgeHillCall(hill_side, line_along, hill_across, area, scale, grow * grown, fill, buried),
     );
 }
 
@@ -2938,6 +2958,10 @@ fn ridge_level(at: RidgePoint, noise: RidgeNoise, old: f32) -> f32 {
     var below = 0.0;
     var before = 0.0;
     var overlap_below = 0.0;
+    // One call for each segment with a weight, at most one less than the
+    // boundaries of the search.
+    var calls: array<RidgeHillCall, 7>;
+    var count = 0u;
     for (var j = i - 1 - wide; j <= i + 2 + wide; j++) {
         var turn_j = turn;
         if ridge.guide_count > 0u {
@@ -2963,16 +2987,22 @@ fn ridge_level(at: RidgePoint, noise: RidgeNoise, old: f32) -> f32 {
         if j > i - 1 - wide {
             let weight = before - past;
             if weight > 0.0 {
-                let parts = ridge_crest_segment(
+                let segment = ridge_crest_segment(
                     texel,
                     j - 1,
                     below,
                     trace.x,
                     vec2<f32>(overlap_below, overlap),
                 );
+                let parts = segment.parts;
                 rise += weight * parts.x;
                 hills += weight * parts.y;
                 above += weight * parts.z;
+                if segment.hill.scale != 0.0 {
+                    calls[count] = segment.hill;
+                    calls[count].scale *= weight;
+                    count++;
+                }
             }
         }
         below = trace.x;
@@ -3005,6 +3035,12 @@ fn ridge_level(at: RidgePoint, noise: RidgeNoise, old: f32) -> f32 {
                 deep += nodal * bump(sqrt(a * a + b * b));
             }
         }
+    }
+    for (var c = 0u; c < count; c++) {
+        let call = calls[c];
+        let blocks = call.grow * ridge_hills(ridge.seed, 0, call.side, call.along, call.across, call.area);
+        let texture = ridge_texture(ridge.seed, 0, call.side, call.along, call.across, call.area.x);
+        hills += call.scale * (pond(blocks, call.fill) + call.grow * texture * call.buried);
     }
     let axis = level * low * taper;
     let room = ABOVE_CREST * ridge.valley * axis;
