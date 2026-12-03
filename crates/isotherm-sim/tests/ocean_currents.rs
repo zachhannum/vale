@@ -262,6 +262,25 @@ fn manual_warm_gyres() {
         }
     }
     eprintln!("mean speed {:.3} m/s", sum / area);
+    // The parts of the current: the Ekman current at the depth of the
+    // drogues, and the rest from the gyres.
+    let (mut ekman, mut gyre) = (0.0, 0.0);
+    let setup = model.setup();
+    for (i, c) in circulation.current().iter().enumerate() {
+        if setup.land[i] {
+            continue;
+        }
+        let p = model.grid().center(i);
+        let e = isotherm_sim::circulation::drogue_current(
+            scale(stress[i], 1.0 / 1025.0),
+            p,
+            2.0 * setup.omega * p[2],
+        );
+        let g = isotherm_sim::grid::sub(*c, e);
+        ekman += dot(e, e).sqrt() * model.grid().area(i);
+        gyre += dot(g, g).sqrt() * model.grid().area(i);
+    }
+    eprintln!("Ekman {:.3} m/s, gyres {:.3} m/s", ekman / area, gyre / area);
 }
 
 #[test]
