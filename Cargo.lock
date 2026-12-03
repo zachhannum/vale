@@ -1941,6 +1941,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "isotherm-bg-proto"
+version = "0.1.0"
+dependencies = [
+ "block2 0.6.2",
+ "eframe",
+ "isotherm-gpu",
+ "isotherm-sim",
+ "isotherm-world",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
 name = "isotherm-classify"
 version = "0.1.0"
 dependencies = [
