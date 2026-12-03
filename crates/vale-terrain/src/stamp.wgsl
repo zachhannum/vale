@@ -2639,6 +2639,10 @@ fn ridge_texture(base: u32, band_group: i32, side: u32, along_in: f32, across_in
 
 // `RidgePlan::walls`.
 fn ridge_walls(band_group: i32, side: u32, along: f32, x: f32, floor_half: f32, wall: f32) -> f32 {
+    // The last fault is less than `wall` past the floor.
+    if x >= floor_half + wall + MOUNT_KM + ridge.half_texel {
+        return 0.0;
+    }
     let seed = ridge.seed ^ SALT_WALL;
     let key = (bitcast<u32>(band_group) * 2u + side) * 8u;
     let row = wall / f32(WALL_FAULTS);
@@ -2869,7 +2873,10 @@ fn ridge_crest_segment(at: RidgeTexel, k: i32, lower: f32, upper: f32, overlap: 
         * ridge_walls(band_group, valley_side, group_along, from_axis, floor_half, wall);
     let on_floor = 1.0 - smooth_between(floor_half, floor_half + 0.5 * wall, from_axis);
     let cell = max(LUMP_KM, 2.0 * LUMP_TEXELS * ridge.half_texel);
-    let lumps = ridge_lumps(band_group, group_along, valley_off * km, cell);
+    var lumps = 0.0;
+    if on_floor > 0.0 {
+        lumps = ridge_lumps(band_group, group_along, valley_off * km, cell);
+    }
     let gaps = noise1(group_along / AVR_PIECE_KM, bitcast<u32>(k), 9u, magma_seed).x;
     let ridge_top = smooth_between(AVR_END, 0.5, near) * smooth_between(-AVR_GAPS, AVR_GAPS, gaps);
     let axial_ridge = AVR_HEIGHT * ridge_top * bump(from_axis / AVR_KM);
@@ -2925,8 +2932,10 @@ fn ridge_level(at: RidgePoint, noise: RidgeNoise, old: f32) -> f32 {
         let a = line_km / (BUMP_ASPECT * size);
         let b = across * km / size;
         let place = vec3<f32>(c * a - s * b, s * a + c * b, 0.5 + f32(o));
-        let value = noise3(place, ridge.seed ^ (SALT_BUMP + o)).x;
-        bumps += weight * smooth_between(2.0 * texel_km, 4.0 * texel_km, size) * value;
+        let keep = smooth_between(2.0 * texel_km, 4.0 * texel_km, size);
+        if keep > 0.0 {
+            bumps += weight * keep * noise3(place, ridge.seed ^ (SALT_BUMP + o)).x;
+        }
         total += weight;
         weight *= BUMP_GAIN;
     }
@@ -3009,13 +3018,18 @@ fn ridge_level(at: RidgePoint, noise: RidgeNoise, old: f32) -> f32 {
         before = past;
         overlap_below = overlap;
         let offset_km = abs(shift_after - shift_before) * km;
-        let fz = ridge_fracture(j, offset_km, is_transform, trace.z, noise.fracture);
-        let width = 0.5 * blend_width + fz.y / km;
-        let ragged = off + RAGGED_KM / km * noise.piece.y;
-        let whole = smooth_between(-PIECE_EDGE, PIECE_EDGE, noise.piece.x + PIECE_KEEP);
-        deep += fz.x * whole * (1.0 - smooth_between(TROUGH_FLOOR, 1.0, abs(ragged / width)));
-        let ridge_at = off - fz.w * TRANSVERSE_AT * width;
-        ridges += fz.z * bump(ridge_at / (TRANSVERSE_WIDTH * width));
+        // The trough and its ridge are at most `width_most` wide.
+        let width_most = 0.5 * blend_width + TROUGH_KM_RANGE.y / km;
+        let ragged_most = RAGGED_KM / km * abs(noise.piece.y);
+        if abs(off) < (TRANSVERSE_AT + TRANSVERSE_WIDTH) * width_most * 1.001 + ragged_most {
+            let fz = ridge_fracture(j, offset_km, is_transform, trace.z, noise.fracture);
+            let width = 0.5 * blend_width + fz.y / km;
+            let ragged = off + RAGGED_KM / km * noise.piece.y;
+            let whole = smooth_between(-PIECE_EDGE, PIECE_EDGE, noise.piece.x + PIECE_KEEP);
+            deep += fz.x * whole * (1.0 - smooth_between(TROUGH_FLOOR, 1.0, abs(ragged / width)));
+            let ridge_at = off - fz.w * TRANSVERSE_AT * width;
+            ridges += fz.z * bump(ridge_at / (TRANSVERSE_WIDTH * width));
+        }
         if is_transform {
             let nodal = min(NODAL_DEPTH * offset_km, NODAL_MAX);
             let size = blend_width + NODAL_KM / km;
