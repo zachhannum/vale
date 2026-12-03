@@ -546,6 +546,7 @@ impl IsothermApp {
             }
         }
         self.qualities = memory::qualities(self.memory_budget(), self.speed.as_ref());
+        self.move_run_to_faster_gpu();
     }
 
     /// The memory that the system gives a run of the open world.
@@ -727,29 +728,70 @@ impl IsothermApp {
 
     /// Moves the run from the GPU to the CPU, from its state at this step.
     pub fn move_run_to_cpu(&mut self) {
+        self.move_run(false);
+    }
+
+    /// Moves the run to the GPU, or to the CPU, from its state at this
+    /// step. A run that is on that engine, or whose model still builds,
+    /// stays.
+    fn move_run(&mut self, to_gpu: bool) {
+        let gpu = if to_gpu {
+            let Some(gpu) = self.gpu.as_ref() else {
+                return;
+            };
+            Some(gpu)
+        } else {
+            None
+        };
         let result = {
             let mut run = self.run.borrow_mut();
             match run.sim.as_mut() {
-                Some(sim) if sim.on_gpu() => {
+                Some(sim)
+                    if sim.on_gpu() != to_gpu && sim.ready() && sim.phase() != Phase::None =>
+                {
                     let running = sim.phase() == Phase::Running;
                     sim.pause();
                     sim.snapshot()
                         .and_then(|state| {
-                            Simulation::restore(&self.doc.world, state, self.threaded, None)
+                            Simulation::restore(&self.doc.world, state, self.threaded, gpu)
                         })
                         .map(|mut moved| {
                             if running {
                                 moved.resume();
                             }
+                            let on_gpu = moved.on_gpu();
                             run.sim = Some(moved);
+                            Some(on_gpu)
                         })
                 }
-                _ => Ok(()),
+                _ => Ok(None),
             }
         };
         match result {
-            Ok(()) => self.background.borrow().event("run moved to the CPU"),
+            Ok(Some(on_gpu)) => {
+                let engine = if on_gpu { "GPU" } else { "CPU" };
+                self.background
+                    .borrow()
+                    .event(&format!("run moved to the {engine}"));
+            }
+            Ok(None) => {}
             Err(e) => self.status = Some(e),
+        }
+    }
+
+    /// Moves a run on the CPU to the GPU if the GPU is faster at its grid,
+    /// for example a run that the app restored before the speed test of
+    /// the GPU ended.
+    fn move_run_to_faster_gpu(&mut self) {
+        // A task that runs may not have the GPU.
+        if self.background.borrow().task {
+            return;
+        }
+        let grid = self.run.borrow().sim.as_ref().map(Simulation::face_size);
+        if let Some(grid) = grid
+            && self.gpu_for(grid).is_some()
+        {
+            self.move_run(true);
         }
     }
 
