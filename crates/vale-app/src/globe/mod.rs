@@ -641,6 +641,7 @@ impl SeaStroke {
                 SeaBrush::Seamounts(stroke) => {
                     let pressure = SeamountPressure {
                         density: s.extra[0],
+                        height: s.extra[1],
                     };
                     let plan = stroke.stamp_pressed(map, center, radius, hardness, flow, pressure);
                     (!plan.is_empty()).then(|| SeaOp::Seamounts(Box::new(plan)))
