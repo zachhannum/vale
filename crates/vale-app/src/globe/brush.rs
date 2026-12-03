@@ -1319,7 +1319,10 @@ impl Tip<'_> {
                 _ => 0.0,
             },
             extra: match self.brush.mode {
-                Mode::Seamounts => [self.brush.pressure_scale(PressureTarget::Density, pen), 1.0],
+                Mode::Seamounts => [
+                    self.brush.pressure_scale(PressureTarget::Density, pen),
+                    self.brush.pressure_scale(PressureTarget::Height, pen),
+                ],
                 _ => [1.0; 2],
             },
             channel: ChannelShape::default(),
@@ -1896,13 +1899,15 @@ mod tests {
     }
 
     #[test]
-    fn the_density_of_seamounts_follows_the_pressure() {
+    fn the_density_and_height_of_seamounts_follow_the_pressure() {
         let brush = pressure_brush(Mode::Seamounts, &[PressureTarget::Density]);
         assert_eq!(first_stamp(&brush, Some(1.0)).extra, [1.0; 2]);
         assert_eq!(first_stamp(&brush, Some(0.3)).extra, [0.3, 1.0]);
         assert_eq!(first_stamp(&brush, None).extra, [1.0; 2]);
         let off = pressure_brush(Mode::Seamounts, &[]);
         assert_eq!(first_stamp(&off, Some(0.3)).extra, [1.0; 2]);
+        let height = pressure_brush(Mode::Seamounts, &[PressureTarget::Height]);
+        assert_eq!(first_stamp(&height, Some(0.3)).extra, [1.0, 0.3]);
     }
 
     #[test]
