@@ -3,8 +3,11 @@
 //! A card puts a marker in the paint jobs. At the marker, egui ends its
 //! render pass, and the hook copies the frame drawn so far and gives the
 //! copy a light blur. Then each card draws the copy through its glass.
+//!
+//! A keep marker makes the hook store a plain copy of the frame instead.
+//! A later frame draws that copy in place of the shapes that it holds.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
@@ -64,7 +67,45 @@ struct State {
     targets: Option<Targets>,
     /// True when the copy holds a blur of this frame.
     captured: bool,
+    /// The keep marker of this frame waits for the hook.
+    keep: Option<Kept>,
+    /// The plain copy of a frame from a keep marker, with its size and a
+    /// view and a bind group that reads it.
+    kept: Option<([u32; 2], wgpu::TextureView, wgpu::BindGroup)>,
 }
+
+/// The copy of the frame that a keep marker asks for. It is ready when the
+/// hook stored the copy.
+#[derive(Clone, Default)]
+pub struct Kept(Arc<AtomicBool>);
+
+impl Kept {
+    /// True when the copy of the last keep marker is stored.
+    pub fn ready(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    /// A keep marker in `rect`, and the shapes before it in the frame, go
+    /// to a copy. The copy is not ready until the hook stores it.
+    pub fn marker(&self, rect: egui::Rect) -> [egui::Shape; 2] {
+        self.0.store(false, Ordering::Relaxed);
+        let request = KeepCallback(self.clone());
+        [
+            egui::Shape::Callback(egui_wgpu::Callback::new_paint_callback(rect, request)),
+            egui_wgpu::BackdropLevel(KEEP_LEVEL).shape(rect),
+        ]
+    }
+
+    /// Draws the copy of the last keep marker in `rect`, at the place where
+    /// the frame drew it.
+    pub fn shape(&self, rect: egui::Rect) -> egui::Shape {
+        egui::Shape::Callback(egui_wgpu::Callback::new_paint_callback(rect, KeptCallback))
+    }
+}
+
+/// The level of a keep marker. It is below the levels of the cards, so a
+/// keep marker comes before the first card of the frame.
+const KEEP_LEVEL: u32 = 0;
 
 /// The part of the backdrop that the hook and the cards share.
 struct Shared {
@@ -233,6 +274,8 @@ impl Backdrop {
                 pixels_per_point: 1.0,
                 targets: None,
                 captured: false,
+                keep: None,
+                kept: None,
             }),
         };
         Backdrop {
@@ -315,6 +358,60 @@ impl Shared {
         }
     }
 
+    /// Copies `frame` to the kept copy.
+    fn keep(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        state: &mut State,
+        copy: &wgpu::RenderPipeline,
+        frame: &wgpu::TextureView,
+        size: [u32; 2],
+    ) {
+        let size = size.map(|s| s.max(1));
+        if state.kept.as_ref().is_none_or(|(s, _, _)| *s != size) {
+            let view = self.kept_view(device, size);
+            state.kept = Some((size, view.clone(), self.bind(device, 0, &view)));
+        }
+        let (_, view, _) = state.kept.as_ref().expect("set above");
+        let from_frame = self.bind(device, 0, frame);
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("backdrop keep"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(copy);
+        pass.set_bind_group(0, &from_frame, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    /// The texture of the kept copy.
+    fn kept_view(&self, device: &wgpu::Device, size: [u32; 2]) -> wgpu::TextureView {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("backdrop kept"),
+            size: wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        texture.create_view(&wgpu::TextureViewDescriptor::default())
+    }
+
     /// Makes the textures for a frame of this size, and writes the values of
     /// the shader, unless the state has them.
     fn resize(
@@ -361,10 +458,17 @@ impl egui_wgpu::BackdropHook for Hook {
         size: [u32; 2],
     ) {
         let shared = &*self.0;
+        // The keep marker is the first marker of its frame.
+        let keep = shared.state().keep.take();
         let Some(pipelines) = shared.pipelines.get() else {
             return;
         };
         let mut state = shared.state();
+        if let Some(kept) = keep {
+            shared.keep(device, encoder, &mut state, &pipelines.copy, frame, size);
+            kept.0.store(true, Ordering::Relaxed);
+            return;
+        }
         let pixels_per_point = state.pixels_per_point;
         shared.resize(device, queue, &mut state, size, pixels_per_point);
         let targets = state.targets.as_ref().expect("set above");
@@ -526,5 +630,65 @@ impl egui_wgpu::CallbackTrait for CardCallback {
         pass.set_bind_group(0, &targets.from_blur, &[]);
         pass.set_vertex_buffer(0, backdrop.card_buffer.slice(..));
         pass.draw(0..3, index..index + 1);
+    }
+}
+
+/// Asks the hook to store a plain copy at the next marker of the frame.
+struct KeepCallback(Kept);
+
+impl egui_wgpu::CallbackTrait for KeepCallback {
+    fn prepare(
+        &self,
+        _device: &wgpu::Device,
+        _queue: &wgpu::Queue,
+        _screen_descriptor: &egui_wgpu::ScreenDescriptor,
+        _egui_encoder: &mut wgpu::CommandEncoder,
+        resources: &mut egui_wgpu::CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        if let Some(backdrop) = resources.get::<Backdrop>() {
+            backdrop.shared.state().keep = Some(self.0.clone());
+        }
+        Vec::new()
+    }
+
+    fn paint(
+        &self,
+        _info: egui::PaintCallbackInfo,
+        _pass: &mut wgpu::RenderPass<'static>,
+        _resources: &egui_wgpu::CallbackResources,
+    ) {
+    }
+}
+
+/// Draws the kept copy at its place on the screen.
+struct KeptCallback;
+
+impl egui_wgpu::CallbackTrait for KeptCallback {
+    fn paint(
+        &self,
+        info: egui::PaintCallbackInfo,
+        pass: &mut wgpu::RenderPass<'static>,
+        resources: &egui_wgpu::CallbackResources,
+    ) {
+        let Some(backdrop) = resources.get::<Backdrop>() else {
+            return;
+        };
+        let shared = &backdrop.shared;
+        let Some(pipelines) = shared.pipelines.get() else {
+            return;
+        };
+        let state = shared.state();
+        let Some((_, _, bind_group)) =
+            (state.kept.as_ref()).filter(|(s, _, _)| *s == info.screen_size_px)
+        else {
+            return;
+        };
+        // The copy shader reads the texel at the place of each pixel, so
+        // the viewport is the whole screen. The clip rect stays.
+        let [width, height] = info.screen_size_px.map(|s| s as f32);
+        pass.set_viewport(0.0, 0.0, width, height, 0.0, 1.0);
+        pass.set_pipeline(&pipelines.copy);
+        pass.set_bind_group(0, bind_group, &[]);
+        pass.draw(0..3, 0..1);
     }
 }
