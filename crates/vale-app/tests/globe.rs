@@ -11210,6 +11210,82 @@ fn ridge_shot_stroke(h: &mut Harness<'static, AppState>, mode: Mode, radius_km: 
     longest
 }
 
+/// Prints the speed of the line brushes on a project with faces of 8,192
+/// texels: the time from pen up until the brush is idle, the frames in that
+/// time, the texels that went to the GPU, and a hash of all levels.
+#[test]
+#[ignore = "manual"]
+fn manual_line_brush_speed_on_a_large_face() {
+    use std::hash::{Hash, Hasher};
+    use std::time::Instant;
+    let _gpu = one_gpu_test();
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = large_project(dir.path());
+    for (name, mode, radius_km) in [
+        ("ocean ridge", Mode::OceanRidge, 300.0),
+        ("wide ocean ridge", Mode::OceanRidge, 600.0),
+        ("trench", Mode::Trench, 300.0),
+        ("hotspot track", Mode::Hotspot, 300.0),
+        ("range", Mode::Range, 300.0),
+    ] {
+        h.state_mut().globe.brush.mode = mode;
+        h.run_steps(2);
+        let world_km = h.state().globe.world_km;
+        h.state_mut().globe.pen_down();
+        for i in 0..=72 {
+            let (lon, lat) = ridge_shot_place(f64::from(i) / 72.0);
+            let sample = vale_app::globe::brush::Sample {
+                dir: Some(lonlat_to_dir(lon, lat)),
+                flow: 0.5,
+                radius: radius_km / world_km,
+            };
+            let globe = &mut h.state_mut().globe;
+            globe.pen_sample(sample, Instant::now());
+            h.step();
+        }
+        h.state_mut().globe.pen_up();
+        let start = Instant::now();
+        let mut frames = 0;
+        while h.state().globe.busy() {
+            h.step();
+            frames += 1;
+            let globe = &mut h.state_mut().globe;
+            if globe.holding().is_some() {
+                globe.apply_held();
+            }
+            assert!(frames < 100_000, "the stroke did not end");
+        }
+        let seconds = start.elapsed().as_secs_f64();
+        let globe = &h.state().globe;
+        let texels = globe
+            .stats
+            .last()
+            .map_or(0.0, |s| s.texels.mean() * f64::from(s.texels.count));
+        let map = &globe.map;
+        let n = map.face_size();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut data = Vec::new();
+        for face in 0..6 {
+            let rect = vale_terrain::TexelRect {
+                x0: 0,
+                y0: 0,
+                x1: n,
+                y1: n,
+            };
+            map.read_rect(face, rect, &mut data);
+            data.hash(&mut hasher);
+        }
+        println!(
+            "{name}: {:.1} M texels in {seconds:.2} s ({:.2} M/s), {frames} frames \
+             ({:.1} per second), hash {:016x}",
+            texels / 1e6,
+            texels / 1e6 / seconds,
+            f64::from(frames) / seconds,
+            hasher.finish()
+        );
+    }
+}
+
 /// Prints the times of an undo that starts while the save of a large
 /// stroke runs, on a project with faces of 8,192 texels: the longest call
 /// on the UI thread, and the time until the undo is in the world.
