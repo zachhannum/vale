@@ -210,12 +210,12 @@ impl GpuPhysics {
             f(radiation::MU0_EFFECTIVE),
             f(vis_sun),
             f(1.0 - vis_sun),
-            f(radiation::CLOUD_WATER_0),
+            f(phys.cloud_water),
             f(radiation::CLOUD_HEIGHT_A),
             f(radiation::CLOUD_DIFFUSIVITY),
             f(radiation::CLOUD_KAPPA_LIQUID),
-            0,
-            0,
+            f(phys.cloud_radius),
+            f(phys.cloud_inhomogeneity),
         ];
         gpu.queue.write_buffer(&params, 0, bytes(&words));
 

@@ -352,9 +352,6 @@ pub fn longwave(
     }
 }
 
-/// The in-cloud liquid water density at the ground, in g/m³: `ρ_l0` of
-/// Kiehl et al. (1998, J. Climate 11, 1131-1149), Eq. 3.
-pub const CLOUD_WATER_0: f64 = 0.21;
 /// The scale height of the cloud water, `a ln(1 + b W)` with `W` the column
 /// water vapor in kg/m²: `a` = 700 m and `b` = 1 m²/kg (Kiehl et al. 1998,
 /// Eq. 4).
@@ -384,15 +381,12 @@ pub fn ice_radius(sigma: f64) -> f64 {
     }
 }
 
-/// The longwave optical depth `D κ CWP` of each cloudy layer in `out`, after
+/// The in-cloud water path in g/m² of each cloudy layer in `out`, after
 /// CCM3 (Kiehl et al. 1998): the in-cloud water density is
 /// `ρ_l0 exp(−z / h)` at the height `z` of the middle of the layer above the
 /// ground, with `h = 700 m · ln(1 + W)`, and the water path is that density
-/// times the thickness of the layer. The absorption coefficient mixes the
-/// liquid `κ_l` and the ice `κ_i = 0.005 + 1 / r_ei` (m²/g, `r_ei` in µm;
-/// Eq. 15) by the ice share of the temperature of the layer. A layer with no
-/// cloud has 0.
-pub fn cloud_depths(
+/// times the thickness of the layer. A layer with no cloud has 0.
+pub fn cloud_water(
     phys: &Physics,
     p_half: &[f64],
     q: &[f64],
@@ -403,22 +397,85 @@ pub fn cloud_depths(
     let l = cloud.len();
     let g = phys.g;
     let h = CLOUD_HEIGHT_A * (1.0 + column_water(q, p_half, g)).ln();
-    let p_s = p_half[l];
     let mut z = 0.0;
     for k in (0..l).rev() {
         let dz = R_D * t[k] / g * (p_half[k + 1] / p_half[k].max(1e-9)).ln();
         let zm = z + 0.5 * dz;
         z += dz;
-        out[k] = 0.0;
-        if cloud[k] <= 0.0 || h <= 0.0 {
-            continue;
-        }
-        let cwp = CLOUD_WATER_0 * (-zm / h).exp() * dz;
+        out[k] = if cloud[k] <= 0.0 || h <= 0.0 {
+            0.0
+        } else {
+            phys.cloud_water * (-zm / h).exp() * dz
+        };
+    }
+}
+
+/// The longwave optical depth `D κ CWP` of each cloudy layer in `out`, with
+/// the water path of [`cloud_water`]. The absorption coefficient mixes the
+/// liquid `κ_l` and the ice `κ_i = 0.005 + 1 / r_ei` (m²/g, `r_ei` in µm;
+/// Kiehl et al. 1998, Eq. 15) by the ice share of the temperature of the
+/// layer.
+pub fn cloud_depths(
+    phys: &Physics,
+    p_half: &[f64],
+    q: &[f64],
+    t: &[f64],
+    cloud: &[f64],
+    out: &mut [f64],
+) {
+    cloud_water(phys, p_half, q, t, cloud, out);
+    let p_s = p_half[cloud.len()];
+    for (k, d) in out.iter_mut().enumerate() {
         let fi = ice_share(t[k]);
         let sigma = 0.5 * (p_half[k] + p_half[k + 1]) / p_s;
         let kappa = CLOUD_KAPPA_LIQUID * (1.0 - fi) + (0.005 + 1.0 / ice_radius(sigma)) * fi;
-        out[k] = CLOUD_DIFFUSIVITY * kappa * cwp;
+        *d *= CLOUD_DIFFUSIVITY * kappa;
     }
+}
+
+/// The asymmetry factor of the cloud droplets in the reflectance of a cloud
+/// (NASA TM 83901, Sect. 2.7).
+pub const CLOUD_ASYMMETRY: f64 = 0.85;
+
+/// The shortwave optical depth of a cloud of the water path `cwp` (g/m²) of
+/// the ice share `fi`: `τ = 3 CWP / (2 ρ r_e)` (Stephens 1978), with the
+/// liquid radius `cloud_radius` and the ice radius of [`ice_radius`] at the
+/// pressure share `sigma`, and the densities of water and ice.
+pub fn cloud_sw_depth(phys: &Physics, cwp: f64, fi: f64, sigma: f64) -> f64 {
+    1.5 * cwp * ((1.0 - fi) / phys.cloud_radius + fi / (0.917 * ice_radius(sigma)))
+}
+
+/// The reflectance of the clouds of a column, per unit of cover: the
+/// two-stream reflectance of a conservative layer for diffuse light,
+/// `R = x / (1 + x)` with `x = 0.75 (1 − g) χ τ_c` (Sagan and Pollack 1967,
+/// as in NASA TM 83901, Sect. 2.7). `τ_c = Σ c_k τ_k / C` is the mean
+/// in-cloud optical depth of the cover `C`, which keeps the water of the
+/// column, and `χ` is the reduction of the optical depth of a cloud that is
+/// not uniform (Cahalan et al. 1994).
+pub fn cloud_reflectance(
+    phys: &Physics,
+    p_half: &[f64],
+    q: &[f64],
+    t: &[f64],
+    cloud: &[f64],
+    cover: f64,
+) -> f64 {
+    if cover <= 0.0 {
+        return 0.0;
+    }
+    let l = cloud.len();
+    let mut cwp = vec![0.0; l];
+    cloud_water(phys, p_half, q, t, cloud, &mut cwp);
+    let p_s = p_half[l];
+    let mut sum = 0.0;
+    for k in 0..l {
+        if cwp[k] > 0.0 {
+            let sigma = 0.5 * (p_half[k] + p_half[k + 1]) / p_s;
+            sum += cloud[k].clamp(0.0, 1.0) * cloud_sw_depth(phys, cwp[k], ice_share(t[k]), sigma);
+        }
+    }
+    let x = 0.75 * (1.0 - CLOUD_ASYMMETRY) * phys.cloud_inhomogeneity * sum / cover;
+    x / (1.0 + x)
 }
 
 /// The absorption of ozone as a share of the flux at the top, for the path
@@ -581,9 +638,10 @@ pub fn shortwave(
     let share = [vis_sun, 1.0 - vis_sun];
     // The first layer with cloud; the layers from it down are below the top.
     let top = (0..l).find(|&k| cloud[k] > 0.0);
+    let r_cl = cloud_reflectance(phys, p_half, q, t, cloud, cover);
     for b in 0..BANDS {
         let s = insolation[b];
-        let rc = (phys.r_cloud[b] * cover).min(1.0);
+        let rc = (r_cl * cover).min(1.0);
         let r = (phys.r_clear[b] + rc).min(1.0);
         let ac = phys.a_cloud[b] * cover;
         let pass = (1.0 - rc - ac).max(0.0);

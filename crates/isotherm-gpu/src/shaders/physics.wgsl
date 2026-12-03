@@ -23,7 +23,7 @@ struct Params {
     gray_fl: f32, gray_on: u32, pad0: u32, pad1: u32,
     byrne_a: f32, byrne_b: f32, dry_earth: f32, mu0: f32,
     sun_vis: f32, sun_ir: f32, cloud_w0: f32, cloud_ha: f32,
-    cloud_d: f32, cloud_kl: f32, pad2: u32, pad3: u32,
+    cloud_d: f32, cloud_kl: f32, cloud_re: f32, cloud_chi: f32,
 }
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -541,9 +541,11 @@ fn phys_rad(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
 
-    // The cloud optical depth of CCM3 (Kiehl et al. 1998), in F_HEAT.
+    // The cloud optical depth of CCM3 (Kiehl et al. 1998), in F_HEAT, and
+    // the sum of `c τ` of the shortwave, as `radiation::cloud_reflectance`.
     let h = P.cloud_ha * log1p_(w);
     var zc = 0.0;
+    var sw_sum = 0.0;
     for (var kk = 0u; kk < l; kk++) {
         let k = l - 1u - kk;
         let dz = R_D * rd(F_T, k) / g * log(rd(F_PH, k + 1u) / max(rd(F_PH, k), 1e-9));
@@ -558,6 +560,7 @@ fn phys_rad(@builtin(global_invocation_id) id: vec3<u32>) {
             if sg > 0.4 { rei = 10.0; }
             let kappa = P.cloud_kl * (1.0 - fi) + (0.005 + 1.0 / rei) * fi;
             d = P.cloud_d * kappa * cwp;
+            sw_sum += min(cr(2u, k), 1.0) * 1.5 * cwp * ((1.0 - fi) / P.cloud_re + fi / (0.917 * rei));
         }
         wr(F_HEAT, k, d);
     }
@@ -620,6 +623,13 @@ fn phys_rad(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         for (var n = 0u; n <= l; n++) { wr(F_PATH, n, ozone_above(rd(F_PH, n))); }
     }
+    // The reflectance of the clouds per unit of cover (Sagan and Pollack
+    // 1967, NASA TM 83901, Sect. 2.7), with the asymmetry factor 0.85.
+    var r_cl = 0.0;
+    if cover > 0.0 {
+        let x = 0.75 * (1.0 - 0.85) * P.cloud_chi * sw_sum / cover;
+        r_cl = x / (1.0 + x);
+    }
     for (var b = 0u; b < 2u; b++) {
         let s = cin[2u * ci + 1u][b];
         if P.gray_on != 0u {
@@ -650,7 +660,7 @@ fn phys_rad(@builtin(global_invocation_id) id: vec3<u32>) {
         if b == 1u {
             for (var n = 0u; n <= l; n++) { wr(F_PATH, n, rd(F_PATH2, n)); }
         }
-        let rc = min(pick(P.r_cloud0, P.r_cloud1, b) * cover, 1.0);
+        let rc = min(r_cl * cover, 1.0);
         let r = min(pick(P.r_clear0, P.r_clear1, b) + rc, 1.0);
         let ac = pick(P.a_cloud0, P.a_cloud1, b) * cover;
         let pass_f = max(1.0 - rc - ac, 0.0);

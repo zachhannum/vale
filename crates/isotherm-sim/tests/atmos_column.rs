@@ -595,11 +595,16 @@ fn thick_column(w: f64) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
     (p_half, t, q)
 }
 
-/// A thick cloud near the ground is black; a cloud at 10 km is thin; the
-/// cloud of a dry world is thinner than that of the Earth at the same height.
+/// With the water density of CCM3, a thick cloud near the ground is black, a
+/// cloud at 10 km is thin, and the cloud of a dry world is thinner than that
+/// of the Earth at the same height. The water of the model is thinner.
 #[test]
 fn the_cloud_water_follows_ccm3() {
-    let phys = Physics::earth();
+    let earth = Physics::earth();
+    let phys = Physics {
+        cloud_water: 0.21,
+        ..earth.clone()
+    };
     let (p_half, t, q) = thick_column(25.0);
     let low = t.len() - 1;
     let e_low = cloud_emissivity(&phys, &p_half, &q, &t, low);
@@ -611,7 +616,84 @@ fn the_cloud_water_follows_ccm3() {
     let e_dry_high = cloud_emissivity(&phys, &p_half, &q_dry, &t, HIGH);
     assert!(e_dry < e_low, "{e_dry} {e_low}");
     assert!(e_dry_high < e_high, "{e_dry_high} {e_high}");
+    let e_model = cloud_emissivity(&earth, &p_half, &q, &t, HIGH);
+    assert!(e_model < e_high, "{e_model} {e_high}");
     eprintln!("eps: low {e_low:.4} high {e_high:.4} dry low {e_dry:.4} dry high {e_dry_high:.4}");
+}
+
+/// The reflectance of the clouds is the two-stream reflectance of NASA TM
+/// 83901 (Sect. 2.7) of the optical depth `3 CWP / (2 ρ r_e)` of the cloud
+/// water, scaled by the inhomogeneity: no cloud reflects nothing, a cloud
+/// with more water or smaller drops reflects more, and a cloud of the same
+/// water at half the cover has the same in-cloud optical depth.
+#[test]
+fn the_cloud_reflectance_follows_the_cloud_water() {
+    let phys = Physics::earth();
+    assert_eq!(phys.cloud_water, 0.11);
+    assert_eq!(phys.cloud_radius, 14.0);
+    assert_eq!(phys.cloud_inhomogeneity, 0.7);
+    let (p_half, t, q) = thick_column(25.0);
+    let n = t.len();
+    let low = n - 1;
+    let none = vec![0.0; n];
+    assert_eq!(
+        radiation::cloud_reflectance(&phys, &p_half, &q, &t, &none, 0.0),
+        0.0
+    );
+    let mut cloud = vec![0.0; n];
+    cloud[low] = 1.0;
+    let mut cwp = vec![0.0; n];
+    radiation::cloud_water(&phys, &p_half, &q, &t, &cloud, &mut cwp);
+    let tau = 1.5 * cwp[low] / 14.0;
+    let x = 0.75 * 0.15 * 0.7 * tau;
+    let r = radiation::cloud_reflectance(&phys, &p_half, &q, &t, &cloud, 1.0);
+    assert!((r - x / (1.0 + x)).abs() < 1e-12, "{r} {}", x / (1.0 + x));
+    // Half the cover: the same in-cloud depth.
+    cloud[low] = 0.5;
+    let half = radiation::cloud_reflectance(&phys, &p_half, &q, &t, &cloud, 0.5);
+    assert!((half - r).abs() < 1e-12, "{half} {r}");
+    // Smaller drops and more water reflect more.
+    cloud[low] = 1.0;
+    let mut small = phys.clone();
+    small.cloud_radius = 7.0;
+    let wet = Physics {
+        cloud_water: 0.21,
+        ..phys.clone()
+    };
+    let r_small = radiation::cloud_reflectance(&small, &p_half, &q, &t, &cloud, 1.0);
+    let r_wet = radiation::cloud_reflectance(&wet, &p_half, &q, &t, &cloud, 1.0);
+    assert!(r_small > r && r_wet > r, "{r} {r_small} {r_wet}");
+    // The water of the column below the cover: a thin high ice cloud
+    // reflects less than the low cloud.
+    let mut high = vec![0.0; n];
+    high[HIGH] = 1.0;
+    let r_high = radiation::cloud_reflectance(&phys, &p_half, &q, &t, &high, 1.0);
+    assert!(r_high > 0.0 && r_high < r, "{r_high} {r}");
+    eprintln!("R: low {r:.3} high {r_high:.3} small drops {r_small:.3} ccm3 water {r_wet:.3}");
+}
+
+/// The shortwave of the air reflects the cloud reflectance times the cover.
+#[test]
+fn the_shortwave_reflects_with_the_cloud_water() {
+    let phys = Physics::earth();
+    let (p_half, _, t, q) = earth_column(0.7, 288.0);
+    let mut cloud = vec![0.0; 16];
+    cloud[13] = 0.5;
+    let cover = clouds::total_cover(&cloud);
+    let r_cl = radiation::cloud_reflectance(&phys, &p_half, &q, &t, &cloud, cover);
+    let mut heat = vec![0.0; 16];
+    let zero = vec![0.0; 16];
+    let s = [600.0, 400.0];
+    let clear = radiation::shortwave(&phys, &p_half, &q, &t, &zero, 0.0, s, 0.5, &mut heat);
+    let cloudy = radiation::shortwave(&phys, &p_half, &q, &t, &cloud, cover, s, 0.5, &mut heat);
+    for b in 0..2 {
+        // The reflected beam of the cloud loses a little to the air above it.
+        let gain = cloudy.reflectance[b] - clear.reflectance[b];
+        assert!(
+            gain > 0.8 * r_cl * cover && gain < r_cl * cover,
+            "{b} {gain} {r_cl}"
+        );
+    }
 }
 
 /// The ice share and the ice radius of CCM3.
@@ -681,10 +763,11 @@ fn the_betts_miller_scheme_conserves_enthalpy_and_balances_the_precipitations() 
 
 #[test]
 fn the_betts_miller_scheme_relaxes_to_the_reference_profile_of_frierson() {
-    // Frierson (2007): RH_ref = 0.7 and τ = 2 h. With Δt = τ the column
-    // reaches q_ref = 0.7 q_s(T_ref) and T_ref plus one constant shift.
+    // Frierson (2007): RH_ref = 0.8, in the range of the paper, and τ = 2 h.
+    // With Δt = τ the column reaches q_ref = 0.8 q_s(T_ref) and T_ref plus
+    // one constant shift.
     let phys = Physics::earth();
-    assert_eq!(phys.rh_sbm, 0.7);
+    assert_eq!(phys.rh_sbm, 0.8);
     assert_eq!(phys.tau_sbm, 7200.0);
     let (p_half, p_full, mut t, mut q, mut scratch) = convecting_column(&phys);
     let out = convection::sbm(
@@ -701,7 +784,7 @@ fn the_betts_miller_scheme_relaxes_to_the_reference_profile_of_frierson() {
     let shift = t[15] - scratch.t_ref[15];
     for k in top..16 {
         assert!((t[k] - scratch.t_ref[k] - shift).abs() < 1e-9, "{k}");
-        let want = 0.7 * saturation(scratch.t_ref[k], p_full[k]).0;
+        let want = 0.8 * saturation(scratch.t_ref[k], p_full[k]).0;
         assert!((q[k] - want).abs() < 1e-12 * want.max(1e-9), "{k}");
     }
     // The parcel is dry below its lifting condensation level, and the
@@ -950,9 +1033,11 @@ fn the_cloud_overlap_is_maximum_in_a_group_and_random_between_groups() {
 #[test]
 fn the_layer_cloud_follows_slingo_and_klein_and_hartmann() {
     let phys = Physics::earth();
+    // The critical humidity of CCM3.
+    assert_eq!(phys.rh_crit, 0.9);
     let (_, p_full, t, mut q) = earth_column(1.0, 288.0);
     for k in 0..16 {
-        q[k] = 0.9 * saturation(t[k], p_full[k]).0;
+        q[k] = 0.95 * saturation(t[k], p_full[k]).0;
     }
     let mut cloud = vec![0.0; 16];
     let mut x = CloudIn {
@@ -966,7 +1051,7 @@ fn the_layer_cloud_follows_slingo_and_klein_and_hartmann() {
         water_share: 0.0,
     };
     clouds::layer_clouds(&phys, &x, &mut cloud);
-    // (0.9 − 0.8) / (1 − 0.8) = 0.5, squared, in the troposphere. The
+    // (0.95 − 0.9) / (1 − 0.9) = 0.5, squared, in the troposphere. The
     // isothermal air above 181 hPa has no layer cloud.
     let first = clouds::first_tropospheric_level(&x);
     assert_eq!(first, 5, "{cloud:?}");

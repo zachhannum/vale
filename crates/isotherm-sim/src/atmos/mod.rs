@@ -110,18 +110,33 @@ pub struct Physics {
     /// in each band. 0.28 gives the shortwave cloud effect of CERES EBAF
     /// (−47 W/m²) at the cover of the model.
     pub r_clear: [f64; BANDS],
+    /// The reflection of the clouds per unit of cover with the gray profile
+    /// of Frierson et al. (2006). The model of the Earth gets it from the
+    /// cloud water (`radiation::cloud_reflectance`).
     pub r_cloud: [f64; BANDS],
+    /// The in-cloud water density at the ground, in g/m³, of the profile of
+    /// Kiehl et al. (1998, Eq. 3). CCM3 has 0.21. 0.11 gives the mean
+    /// in-cloud water path of ISCCP, 65 g/m² (Rossow and Schiffer 1999).
+    pub cloud_water: f64,
+    /// The effective radius of the liquid cloud droplets, in µm: 14 µm, as
+    /// CAM3 over the sea and near the 14.9 µm of MODIS (King et al. 2013).
+    pub cloud_radius: f64,
+    /// The reduction of the shortwave optical depth of a cloud that is not
+    /// uniform (Cahalan et al. 1994: 0.7).
+    pub cloud_inhomogeneity: f64,
     /// The absorption of clear air at the Earth column, per `sqrt(W / W_ref)`,
     /// and of the clouds per unit of cover. Placeholders; step 9 tunes them.
     pub a_clear: [f64; BANDS],
     pub a_cloud: [f64; BANDS],
 
-    /// The relative humidity of the reference profile of the convection
-    /// (Frierson 2007), and its relaxation time, in s.
+    /// The relative humidity of the reference profile of the convection, 0.8
+    /// in the range of Frierson (2007), and its relaxation time, in s.
     pub rh_sbm: f64,
     pub tau_sbm: f64,
 
-    /// The critical relative humidity of the layer cloud (Slingo 1987).
+    /// The critical relative humidity of the layer cloud of Slingo (1987):
+    /// 0.9, the value of CCM3 (`RH_min` of `cldfrc`, tuned in CCM3), the
+    /// model of the cloud water.
     pub rh_crit: f64,
     /// The convective cloud `a + b ln P`, with `P` in mm/day, and its
     /// maximum (Slingo 1987).
@@ -175,11 +190,14 @@ impl Physics {
             tau_cloud: 3.5,
             r_clear: [0.107, 0.107],
             r_cloud: [0.28, 0.28],
+            cloud_water: 0.11,
+            cloud_radius: 14.0,
+            cloud_inhomogeneity: 0.7,
             a_clear: [0.065, 0.065],
             a_cloud: [0.05, 0.05],
-            rh_sbm: 0.7,
+            rh_sbm: 0.8,
             tau_sbm: 7200.0,
-            rh_crit: 0.8,
+            rh_crit: 0.9,
             conv_cloud: [0.245, 0.125],
             conv_cloud_max: 0.8,
             stratus: [0.057, 0.5573],
