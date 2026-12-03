@@ -82,6 +82,50 @@ pub fn subtitle(
     text
 }
 
+/// The seconds over which the pace of the progress of a task follows a
+/// change of the speed of the run.
+const PACE_SECS: f64 = 300.0;
+
+/// The progress that a task shows, in steps of the run. iOS asks the user
+/// whether to continue a task whose progress is slower than expected, so
+/// the progress moves at a steady pace: it follows a change of the speed of
+/// the run over [`PACE_SECS`], it grows at each update, and it stays at
+/// most one model year ahead of the run.
+#[derive(Clone, Debug, Default)]
+pub struct Pace {
+    shown: f64,
+    /// Steps per second.
+    rate: f64,
+    last: Option<(u64, f64)>,
+}
+
+impl Pace {
+    /// The progress at `step` of the run at `now`, in seconds. `ms_per_step`:
+    /// the time of a step that the run measured, for the first pace.
+    pub fn advance(&mut self, step: u64, now: f64, ms_per_step: f64) -> u64 {
+        let Some((last_step, last_at)) = self.last else {
+            self.last = Some((step, now));
+            self.shown = step as f64;
+            self.rate = if ms_per_step > 0.0 {
+                1000.0 / ms_per_step
+            } else {
+                0.0
+            };
+            return step;
+        };
+        let dt = now - last_at;
+        if dt <= 0.0 {
+            return self.shown as u64;
+        }
+        let measured = step.saturating_sub(last_step) as f64 / dt;
+        self.rate += (measured - self.rate) * (1.0 - (-dt / PACE_SECS).exp());
+        self.last = Some((step, now));
+        let ahead = step as f64 + f64::from(isotherm_sim::STEPS_PER_YEAR);
+        self.shown = (self.shown + (self.rate * dt).max(1.0)).min(ahead.max(self.shown + 1.0));
+        self.shown as u64
+    }
+}
+
 /// The rows that the Run panel shows for a run in the background.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Rows {
@@ -128,6 +172,8 @@ pub struct State {
     /// When the progress of the task and the Live Activity last changed.
     progress_at: Option<std::time::Instant>,
     live_at: Option<std::time::Instant>,
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    pace: Pace,
     phase: Option<Phase>,
     /// The engine and the grid of the run, for the log.
     engine: &'static str,
@@ -219,10 +265,10 @@ impl State {
         let text = subtitle(sim.year(), &means, phase, close, left);
         #[cfg(target_os = "ios")]
         {
-            let grew = self
-                .handle
-                .as_mut()
-                .and_then(|handle| handle.progress(step, &self.world, &text));
+            let grew = self.handle.as_mut().and_then(|handle| {
+                let shown = self.pace.advance(step, log::now(), sim.ms_per_step());
+                handle.progress(shown, &self.world, &text)
+            });
             if let Some(total) = grew {
                 self.event(&format!("progress total {total} steps"));
             }
@@ -241,24 +287,30 @@ impl State {
                     self.world,
                     means.len()
                 );
-                self.end_task(true, "Run stable", &body);
+                let last = format!("Stable in year {}", sim.year());
+                self.end_task(true, "Run stable", &body, &last);
             }
             Phase::Failed => {
                 let body = sim.failure().unwrap_or("The run failed.").to_owned();
-                self.end_task(false, "Run failed", &body);
+                let last = format!("Failed in year {}", sim.year());
+                self.end_task(false, "Run failed", &body, &last);
             }
-            Phase::Paused | Phase::None => self.end_task(false, "", "ended by pause"),
+            Phase::Paused | Phase::None => {
+                let last = format!("Paused in year {}", sim.year());
+                self.end_task(true, "", "ended by pause", &last);
+            }
         }
     }
 
-    /// Ends the task. An empty `title` posts no notification and logs
-    /// `body`.
-    fn end_task(&mut self, success: bool, title: &str, body: &str) {
+    /// Ends the task, with `last` as the last subtitle of its progress. An
+    /// empty `title` posts no notification and logs `body`.
+    #[cfg_attr(not(target_os = "ios"), allow(unused_variables))]
+    fn end_task(&mut self, success: bool, title: &str, body: &str, last: &str) {
         self.task = false;
         #[cfg(target_os = "ios")]
         {
             if let Some(handle) = self.handle.take() {
-                handle.complete(success);
+                handle.finish(&self.world, last, success);
             }
             if !title.is_empty() {
                 ios::notify(title, body);
@@ -317,6 +369,30 @@ mod tests {
         // A trend of 0.2 K per year, ten times the limit.
         let drift: Vec<f64> = (0..10).map(|i| 10.0 + 0.2 * i as f64).collect();
         assert!((closeness(&drift, 0) - 0.1).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_pace_of_the_progress_changes_slowly_and_only_grows() {
+        let mut pace = Pace::default();
+        // 10 steps per second, then 4 times slower.
+        assert_eq!(pace.advance(0, 0.0, 100.0), 0);
+        let mut last = 0;
+        for t in 1..=60 {
+            last = pace.advance(10 * t, t as f64, 100.0);
+        }
+        assert!((590..=610).contains(&last), "{last}");
+        let mut gains = Vec::new();
+        for t in 61..=120 {
+            let step = 600 + 2 * (t - 60) + (t - 60) / 2;
+            let next = pace.advance(step, t as f64, 400.0);
+            assert!(next > last);
+            assert!(next as i64 <= step as i64 + 360);
+            gains.push(next - last);
+            last = next;
+        }
+        // The pace falls over minutes, not at once.
+        assert!(gains[0] >= 9, "{gains:?}");
+        assert!(gains[59] < gains[0], "{gains:?}");
     }
 
     #[test]

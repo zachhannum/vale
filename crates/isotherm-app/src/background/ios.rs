@@ -100,6 +100,15 @@ impl Task {
                 }
                 let _: () = msg_send![progress, setCompletedUnitCount: done];
             }
+        }
+        self.text(title, subtitle);
+        grew
+    }
+
+    /// Shows the title and the subtitle of the task.
+    fn text(&self, title: &str, subtitle: &str) {
+        // SAFETY: A task on iOS 26 has the method.
+        unsafe {
             let known: bool =
                 msg_send![&self.task, respondsToSelector: sel!(updateTitle:subtitle:)];
             if known {
@@ -108,7 +117,12 @@ impl Task {
                 let _: () = msg_send![&self.task, updateTitle: &*title, subtitle: &*subtitle];
             }
         }
-        grew
+    }
+
+    /// Shows `subtitle` as the last text of the task, and ends it.
+    pub fn finish(self, title: &str, subtitle: &str, success: bool) {
+        self.text(title, subtitle);
+        self.complete(success);
     }
 
     /// Ends the task.
@@ -427,8 +441,10 @@ fn expired() {
         (main.save)();
         let mut state = main.state.borrow_mut();
         state.task = false;
+        // The run is paused and saved, not failed.
+        let world = state.world.clone();
         if let Some(handle) = state.handle.take() {
-            handle.complete(false);
+            handle.finish(&world, &format!("Paused in year {year}"), true);
         }
         live_update(year, &[], 0.0, 0.0, None, Phase::Paused);
         let body = format!("iOS stopped the run in year {year}. Open Isotherm to continue.");
@@ -450,6 +466,7 @@ pub fn continue_in_background(state: &mut State, sim: &Simulation) {
         Ok(()) => {
             state.task = true;
             (state.progress_at, state.live_at) = (None, None);
+            state.pace = super::Pace::default();
             let world = CString::new(state.world.replace('\0', "")).unwrap_or_default();
             // SAFETY: The text ends with a zero byte and lives for the call.
             let live = unsafe { isotherm_live_start(world.as_ptr()) };
