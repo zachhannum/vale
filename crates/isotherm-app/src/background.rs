@@ -277,7 +277,15 @@ impl State {
 }
 
 #[cfg(target_os = "ios")]
-pub use ios::{continue_in_background, start};
+pub use ios::{continue_in_background, finish_in_background, start};
+
+/// Runs `work` on a thread of its own.
+#[cfg(not(target_os = "ios"))]
+pub fn finish_in_background(work: Box<dyn FnOnce() + Send>) {
+    let _ = std::thread::Builder::new()
+        .name("isotherm-save".to_owned())
+        .spawn(work);
+}
 
 #[cfg(test)]
 mod tests {

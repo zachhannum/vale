@@ -83,12 +83,16 @@ pub fn run(args: cli::Args) -> eframe::Result {
                 // one does not stop the save. The save also writes the working
                 // copy to iCloud Drive, and the view for the next start.
                 let (run, resume) = (app.run.clone(), app.resume.clone());
+                // The main thread takes the state of the run, and another
+                // thread writes it, so iOS does not stop the app for a slow
+                // write. The working copy goes to iCloud Drive at a later
+                // frame.
                 let save = Box::new(move || {
                     if let Ok(mut run) = run.try_borrow_mut() {
-                        let saved = run.save();
-                        let written = run.write_back(&vale_shell::cloud::CloudFiles);
-                        if let Err(e) = saved.and(written) {
-                            eprintln!("isotherm-app: {e}");
+                        match run.save_detached() {
+                            Ok(Some(write)) => background::finish_in_background(write),
+                            Ok(None) => {}
+                            Err(e) => eprintln!("isotherm-app: {e}"),
                         }
                     }
                     if let (Some(dir), Ok(resume)) = (&state, resume.try_borrow())
@@ -99,8 +103,22 @@ pub fn run(args: cli::Args) -> eframe::Result {
                 });
                 let save: std::rc::Rc<dyn Fn()> = std::rc::Rc::from(save as Box<dyn Fn()>);
                 let (run, background) = (app.run.clone(), app.background.clone());
+                let app_background = background.clone();
                 background::start(run, background, save.clone());
-                app.lifecycle = vale_shell::lifecycle::Observer::new(Box::new(move || save()));
+                // A run in a background task goes on, and the task saves it
+                // at its end. Else the app saves once when it leaves.
+                let last = std::cell::Cell::new(None::<std::time::Instant>);
+                let leave = Box::new(move || {
+                    if app_background.try_borrow().is_ok_and(|state| state.task) {
+                        return;
+                    }
+                    if last.get().is_some_and(|t| t.elapsed().as_secs_f64() < 5.0) {
+                        return;
+                    }
+                    last.set(Some(std::time::Instant::now()));
+                    save();
+                });
+                app.lifecycle = vale_shell::lifecycle::Observer::new(leave);
             }
             Ok(Box::new(app))
         }),

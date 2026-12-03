@@ -146,6 +146,35 @@ fn on_ping() {
     });
 }
 
+/// Runs `work` on a thread of its own, with the extra time that iOS gives
+/// an app that leaves the foreground.
+pub fn finish_in_background(work: Box<dyn FnOnce() + Send>) {
+    let Ok(cls) = class(c"UIApplication") else {
+        return;
+    };
+    // SAFETY: UIApplication has the method. A nil handler is allowed.
+    let id: usize = unsafe {
+        let app: Retained<AnyObject> = msg_send![cls, sharedApplication];
+        msg_send![&app, beginBackgroundTaskWithExpirationHandler: None::<&Block<dyn Fn()>>]
+    };
+    let spawned = std::thread::Builder::new()
+        .name("isotherm-save".to_owned())
+        .spawn(move || {
+            work();
+            on_main(move || {
+                // SAFETY: The identifier came from the call above.
+                unsafe {
+                    let app: Retained<AnyObject> = msg_send![cls, sharedApplication];
+                    let _: () = msg_send![&app, endBackgroundTask: id];
+                }
+                event("save written");
+            });
+        });
+    if spawned.is_err() {
+        event("save thread did not start");
+    }
+}
+
 /// Gives the run its ping, if it has none.
 pub fn install_ping(sim: &Simulation) {
     if !sim.has_ping() {

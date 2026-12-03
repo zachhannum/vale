@@ -960,11 +960,29 @@ impl Run {
             return Ok(());
         }
         let state = sim.snapshot()?;
-        isotherm_store::RunFile::open(path)
-            .and_then(|mut file| file.save_run(&state))
-            .map_err(|e| format!("Could not save the run: {e}."))?;
+        write_run(path, &state)?;
         self.changed();
         Ok(())
+    }
+
+    /// Takes the state of the run, and gives the write of it to the world
+    /// file, to run on another thread. `None` if the run has nothing to
+    /// save.
+    pub fn save_detached(&mut self) -> Result<Option<Box<dyn FnOnce() + Send>>, String> {
+        let (Some(sim), Some(path)) = (self.sim.as_mut(), &self.path) else {
+            return Ok(None);
+        };
+        if !sim.ready() {
+            return Ok(None);
+        }
+        let state = sim.snapshot()?;
+        let path = path.clone();
+        self.changed();
+        Ok(Some(Box::new(move || {
+            if let Err(e) = write_run(&path, &state) {
+                eprintln!("isotherm-app: {e}");
+            }
+        })))
     }
 
     /// Notes a change of the working copy.
@@ -987,6 +1005,15 @@ impl Run {
         work.write_back(files, &IsothermWorld)
             .map_err(|e| format!("Could not save the world to iCloud Drive: {e}."))
     }
+}
+
+/// Writes `state` to the world file at `path`. One write runs at a time.
+fn write_run(path: &std::path::Path, state: &RunState) -> Result<(), String> {
+    static WRITE: Mutex<()> = Mutex::new(());
+    let _one = WRITE.lock();
+    isotherm_store::RunFile::open(path)
+        .and_then(|mut file| file.save_run(state))
+        .map_err(|e| format!("Could not save the run: {e}."))
 }
 
 fn send(worker: &Worker, job: Job) -> bool {
