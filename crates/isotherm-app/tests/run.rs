@@ -3,7 +3,7 @@
 
 use isotherm_app::app::{IsothermApp, Layout};
 use isotherm_app::document::Document;
-use isotherm_app::run::{CapsuleState, Maps, Phase};
+use isotherm_app::run::{CapsuleState, Maps, Phase, Progress};
 use isotherm_fields::{KEEP_YEARS, Output, Period};
 use isotherm_sim::{RunState, STEPS_PER_YEAR};
 use isotherm_store::{RunStatus, WorldFile};
@@ -66,16 +66,22 @@ fn the_capsule_shows_each_state_of_the_run() {
     assert_eq!(app.capsule(), CapsuleState::NoRun);
     assert_eq!(app.capsule().text(), "Run climate");
     app.start_run();
-    assert_eq!(app.capsule(), CapsuleState::Running(0));
-    run_to(&mut app, u64::from(STEPS_PER_YEAR));
-    assert_eq!(app.capsule().text(), "Year 1");
+    assert_eq!(app.capsule(), CapsuleState::Preparing);
+    assert_eq!(app.capsule().text(), "Preparing…");
+    // Five months into year 1.
+    run_to(&mut app, u64::from(STEPS_PER_YEAR) + 5 * 30);
+    let june = Progress { year: 1, day: 150 };
+    assert_eq!(app.capsule(), CapsuleState::Running(june));
+    assert_eq!(app.capsule().text(), "Year 1 · June");
+    assert_eq!(app.capsule().short_text(), "Year 1 · Jun");
     app.pause();
-    assert_eq!(app.capsule().text(), "Paused · year 1");
+    assert_eq!(app.capsule(), CapsuleState::Paused(june));
+    assert_eq!(app.capsule().text(), "Paused · year 1 · June");
     set_tilt(&mut app, 40.0);
     assert_eq!(app.capsule(), CapsuleState::OutOfDate);
     assert_eq!(app.capsule().text(), "Run");
     app.restart();
-    assert_eq!(app.capsule(), CapsuleState::Running(0));
+    assert_eq!(app.capsule(), CapsuleState::Preparing);
 }
 
 #[test]
@@ -129,7 +135,10 @@ fn an_undo_back_to_the_settings_of_the_run_makes_it_current_again() {
     assert!(app.stale());
     app.undo();
     assert!(!app.stale());
-    assert_eq!(app.capsule(), CapsuleState::Paused(0));
+    assert_eq!(
+        app.capsule(),
+        CapsuleState::Paused(Progress { year: 0, day: 30 })
+    );
     app.redo();
     assert!(app.stale());
     app.undo();
@@ -298,7 +307,10 @@ fn the_world_file_keeps_the_result_and_its_out_of_date_state() {
     assert_eq!(app.capsule(), CapsuleState::OutOfDate);
     assert_eq!(app.maps(), Some(&maps));
     app.undo();
-    assert_eq!(app.capsule(), CapsuleState::Paused(1));
+    assert_eq!(
+        app.capsule(),
+        CapsuleState::Paused(Progress { year: 1, day: 30 })
+    );
     app.flush();
     drop(app);
     assert_eq!(

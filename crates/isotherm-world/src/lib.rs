@@ -331,6 +331,36 @@ impl World {
             terrain,
         }
     }
+
+    /// A copy of the planet and the heights, with no undo steps.
+    pub fn copy(&self) -> World {
+        let from = &self.terrain.heights;
+        let n = from.face_size();
+        let mut heights = Heightmap::new(n, 0);
+        heights.set_undo_steps(false);
+        let full = TexelRect {
+            x0: 0,
+            y0: 0,
+            x1: n,
+            y1: n,
+        };
+        let mut levels = Vec::with_capacity(n * n);
+        for face in 0..FACES {
+            levels.clear();
+            from.read_rect(face, full, &mut levels);
+            heights.store_face(face, &levels);
+        }
+        World {
+            name: self.name.clone(),
+            planet: self.planet.clone(),
+            terrain: Terrain {
+                heights,
+                low_m: self.terrain.low_m,
+                high_m: self.terrain.high_m,
+                sea_level_m: self.terrain.sea_level_m,
+            },
+        }
+    }
 }
 
 #[cfg(test)]
@@ -475,5 +505,20 @@ mod tests {
     fn a_range_above_zero_puts_the_sea_in_the_middle() {
         let terrain = Terrain::flat(4, 100.0, 900.0, 0);
         assert_eq!(terrain.sea_level_m, 500.0);
+    }
+
+    #[test]
+    fn a_copy_has_the_same_heights() {
+        let mut world = World::flat("Copy", Planet::default(), 8);
+        world.terrain.heights.set(2, 3, 4, 1234);
+        world.terrain.sea_level_m = 250.0;
+        let copy = world.copy();
+        assert_eq!(copy.terrain.heights.get(2, 3, 4), 1234);
+        assert_eq!(
+            copy.terrain.heights.get(0, 0, 0),
+            world.terrain.heights.get(0, 0, 0)
+        );
+        assert_eq!(copy.terrain.sea_level_m, 250.0);
+        assert_eq!(copy.planet, world.planet);
     }
 }
