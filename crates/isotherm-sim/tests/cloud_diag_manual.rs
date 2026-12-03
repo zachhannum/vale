@@ -1102,6 +1102,12 @@ fn apply_env(model: &mut Model) {
     if let Some(v) = env("DIAG_RHC") {
         p.rh_crit = v;
     }
+    if let Some(v) = env("DIAG_RCLR0") {
+        p.r_clear[0] = v;
+    }
+    if let Some(v) = env("DIAG_RCLR1") {
+        p.r_clear[1] = v;
+    }
     if let Some(v) = env("DIAG_O3K") {
         p.ozone_lw = v;
     }

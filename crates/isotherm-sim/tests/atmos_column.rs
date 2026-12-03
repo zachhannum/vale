@@ -1852,3 +1852,15 @@ fn the_ozone_band_lowers_the_clear_sky_olr() {
     let shares: f64 = radiation::OZONE_TERMS.iter().map(|t| t[0]).sum();
     assert!((shares - 1.0).abs() < 2e-3, "{shares}");
 }
+
+/// The clear air of the Earth reflects the Rayleigh albedo of Lacis and
+/// Hansen (1974, Eq. 41) at `μ0 = 0.5`, all of it in the visible band.
+#[test]
+fn the_clear_air_reflects_the_rayleigh_albedo() {
+    let phys = Physics::earth();
+    let vis = isotherm_world::black_body_fraction(isotherm_world::VISIBLE_EDGE_M, 5772.0);
+    let rayleigh = 0.28 / (1.0 + 6.43 * radiation::MU0_EFFECTIVE);
+    let whole = phys.r_clear[0] * vis + phys.r_clear[1] * (1.0 - vis);
+    assert!((whole - rayleigh).abs() < 1e-3, "{whole} {rayleigh}");
+    assert_eq!(phys.r_clear[1], 0.0);
+}

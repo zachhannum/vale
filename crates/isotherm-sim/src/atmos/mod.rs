@@ -105,10 +105,11 @@ pub struct Physics {
     /// GPU step still has the old depth of one cloud (3.5, tuned to the
     /// longwave cloud effect of CERES EBAF).
     pub tau_cloud: f64,
-    /// The reflection of clear air at the ground (tier 1 `clear_reflectance`)
-    /// and of the clouds per unit of cover (tier 1: `(0.264 − 0.107) / 0.6`),
-    /// in each band. 0.28 gives the shortwave cloud effect of CERES EBAF
-    /// (−47 W/m²) at the cover of the model.
+    /// The reflection of clear air in each band. The Earth has the Rayleigh
+    /// albedo of Lacis and Hansen (1974, Eq. 41), `0.28 / (1 + 6.43 μ0)` of
+    /// the flux of the Sun at `μ0 = 0.5`, all in the visible band: 0.0664
+    /// over the share 0.488 of the Sun below 0.7 µm. The infrared band has
+    /// none.
     pub r_clear: [f64; BANDS],
     /// The reflection of the clouds per unit of cover with the gray profile
     /// of Frierson et al. (2006). The model of the Earth gets it from the
@@ -191,7 +192,7 @@ impl Physics {
             k_h2o: 0.25,
             w_ref: 2.7,
             tau_cloud: 3.5,
-            r_clear: [0.107, 0.107],
+            r_clear: [0.136, 0.0],
             r_cloud: [0.28, 0.28],
             cloud_water: 0.11,
             cloud_radius: 14.0,

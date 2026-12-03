@@ -717,6 +717,8 @@ R = R_clear + R_cl C
 
 `R_cl` is the two-stream reflectance of a layer that does not absorb, for diffuse light (Sagan and Pollack 1967, as in NASA TM 83901, Sect. 2.7). `τ_c` keeps the water of the column. The liquid radius is the 14 µm of CAM3 over the sea, near the mean of 14.9 µm of MODIS over the sea (King et al. 2013). `χ = 0.7` is the reduction of the optical depth of clouds that are not uniform (Cahalan et al. 1994), as in the model of ECMWF (Tiedtke 1996). The absorption of the clouds, `a_cl C`, does not change.
 
+`R_clear` is the Rayleigh albedo of the clear sky of Lacis and Hansen (1974), Eq. 41, `0.28 / (1 + 6.43 μ_0)` of the whole flux of the Sun, or 0.066 at `μ_0 = 0.5`. Rayleigh scattering acts below about 0.9 µm, so the visible band has all of it: `R_clear` is 0.136 in the visible band, which has 0.488 of the flux of the Sun, and 0 in the infrared band. The model has no aerosols, as in the paper.
+
 The shortwave of the clear air is the absorption of water vapor of Lacis and Hansen (1974), as in NASA TM 83901, Sect. 2.4, Eq. 2.4.1:
 
 ```
