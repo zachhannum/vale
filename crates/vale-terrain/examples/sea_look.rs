@@ -30,6 +30,14 @@
 //! Big Island, with cells of 6 km. The mode `islands` is the stroke of
 //! `chain` around its highest island from 2.8 to 7.8 million years old,
 //! next to Kauai and Oahu, with cells of 463 m.
+//!
+//! The modes `seamounts-density`, `seamounts-height`, `ridge-hills`, and
+//! `scarp-width` show a pressure setting, and `pressure` shows all four.
+//! The pen pressure goes from 0.1 to 1 along the stroke, and the setting
+//! follows it on a straight curve. The picture is
+//! `target/sea-look/MODE-SEED.png`. Its top row is the whole stroke, and
+//! its bottom row is a near view of the middle. The left side has the
+//! setting off, and the right side has it on.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -40,9 +48,9 @@ use vale_terrain::{
     FarSide, HOTSPOT_HEIGHT_M, HOTSPOT_RADIUS_KM, HOTSPOT_SPEED_MM, Heightmap, Hotspot,
     HotspotLine, IslandErosion, LINE_SPACING, Limits, MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, Margin,
     MarginStroke, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, Patch, Plateau, PlateauStroke, Rain, Ridge,
-    RidgeLine, SCARP_DROP_M, SCARP_WIDTH_KM, Scarp, ScarpStroke, SeamountStroke, Seamounts, Trench,
-    TrenchLine, TrenchMargin, TrenchSide, Window, WindowHeights, erode_islands, erode_margin,
-    erode_trench, hotspot_windows, margin_window, trench_window,
+    RidgeLine, SCARP_DROP_M, SCARP_WIDTH_KM, Scarp, ScarpStroke, SeamountPressure, SeamountStroke,
+    Seamounts, Trench, TrenchLine, TrenchMargin, TrenchSide, Window, WindowHeights, erode_islands,
+    erode_margin, erode_trench, hotspot_windows, margin_window, trench_window,
 };
 
 /// The radius of the world, in kilometers.
@@ -111,6 +119,16 @@ fn main() {
     let mode = args.first().expect(usage).as_str();
     let seed: u32 = args.get(1).map_or(0, |s| s.parse().expect(usage));
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    let pressed: Vec<_> = PRESSURE_MODES
+        .iter()
+        .filter(|(name, ..)| mode == "pressure" || *name == mode)
+        .collect();
+    if !pressed.is_empty() {
+        for &(name, setting, whole_m) in pressed {
+            pressure_look(&root, name, setting, whole_m, seed);
+        }
+        return;
+    }
     let modes: Vec<_> = MODES
         .iter()
         .filter(|(name, _)| mode == "all" || *name == mode)
@@ -148,6 +166,59 @@ fn main() {
         let path = dir.join(format!("{name}-{seed}.png"));
         out.save(&path).unwrap();
         eprintln!("{} in {:.0} s", path.display(), t.elapsed().as_secs_f64());
+    }
+}
+
+/// The pressure modes: the name, the setting that the pressure sets, and
+/// the cell of the picture of the whole stroke, in meters.
+const PRESSURE_MODES: [(&str, &str, f64); 4] = [
+    ("seamounts-density", "density", 2200.0),
+    ("seamounts-height", "height", 2200.0),
+    ("ridge-hills", "hills", CHAIN_CELL_M),
+    ("scarp-width", "width", 2000.0),
+];
+
+/// Paints the stroke of a pressure mode with the setting off and on, and
+/// saves the picture.
+fn pressure_look(root: &Path, name: &str, setting: &'static str, whole_m: f64, seed: u32) {
+    let t = std::time::Instant::now();
+    let mode = name.split('-').next().unwrap();
+    let off = paint_with(mode, Strokes { seed, pen: None });
+    let on = paint_with(
+        mode,
+        Strokes {
+            seed,
+            pen: Some(setting),
+        },
+    );
+    let center = lonlat_to_dir(0.0, 0.0);
+    let gap = 12;
+    let side = 2 * SIZE as u32 + gap;
+    let mut out = image::RgbImage::from_pixel(side, side, image::Rgb([255, 255, 255]));
+    for (row, cell_m) in [whole_m, CELL_M].into_iter().enumerate() {
+        for (column, map) in [&off, &on].into_iter().enumerate() {
+            let patch = Patch::from_heightmap(map, center, KM, SIZE, cell_m);
+            let x = column as u32 * (SIZE as u32 + gap);
+            let y = row as u32 * (SIZE as u32 + gap);
+            let picture = draw(&patch.heights, cell_m);
+            image::imageops::replace(&mut out, &picture, i64::from(x), i64::from(y));
+        }
+    }
+    let dir = root.join("sea-look");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{name}-{seed}.png"));
+    out.save(&path).unwrap();
+    eprintln!("{} in {:.0} s", path.display(), t.elapsed().as_secs_f64());
+}
+
+/// The part of a setting at stamp `i` of `count`: with the pen of
+/// `strokes` on `setting`, the pressure, which goes from 0.1 to 1 along
+/// the stroke, else 1.
+fn part(strokes: &Strokes, setting: &str, i: usize, count: usize) -> f64 {
+    if strokes.pen == Some(setting) {
+        0.1 + 0.9 * i as f64 / (count.max(2) - 1) as f64
+    } else {
+        1.0
     }
 }
 
@@ -241,7 +312,10 @@ fn fetch(path: &PathBuf, lon: f64, lat: f64, stride: usize) {
 }
 
 fn paint(mode: &str, seed: u32) -> Heightmap {
-    let s = Strokes { seed };
+    paint_with(mode, Strokes { seed, pen: None })
+}
+
+fn paint_with(mode: &str, s: Strokes) -> Heightmap {
     match mode {
         "abyssal" => s.abyssal(),
         "seamounts" => s.seamounts(),
@@ -347,6 +421,8 @@ fn erosion(map: &Heightmap, window: Window, seed: u32) -> Erosion {
 /// The strokes of the modes, with the seed of the strokes.
 struct Strokes {
     seed: u32,
+    /// The setting that the pen pressure sets, if any.
+    pen: Option<&'static str>,
 }
 
 impl Strokes {
@@ -390,9 +466,18 @@ impl Strokes {
         };
         let r = BRUSH_KM / KM;
         let mut stroke = SeamountStroke::new(spec, FACE);
-        let plans: Vec<_> = path(&passes(400.0, 160.0), r * STAMP_SPACING)
+        let centers = path(&passes(400.0, 160.0), r * STAMP_SPACING);
+        let count = centers.len();
+        let plans: Vec<_> = centers
             .into_iter()
-            .map(|c| stroke.stamp(&map, c, r, HARDNESS, FLOW))
+            .enumerate()
+            .map(|(i, c)| {
+                let pressure = SeamountPressure {
+                    density: part(self, "density", i, count),
+                    height: part(self, "height", i, count),
+                };
+                stroke.stamp_pressed(&map, c, r, HARDNESS, FLOW, pressure)
+            })
             .filter(|p| !p.is_empty())
             .collect();
         map.begin_stroke();
@@ -429,8 +514,10 @@ impl Strokes {
             1500.0 * 22f64.to_radians().sin(),
             1500.0 * 22f64.to_radians().cos(),
         );
-        for p in path(&[(-east, -north), (east, north)], LINE_SPACING * radius) {
-            line.push(p, FLOW);
+        let points = path(&[(-east, -north), (east, north)], LINE_SPACING * radius);
+        let count = points.len();
+        for (i, p) in points.into_iter().enumerate() {
+            line.push_hills(p, FLOW, part(self, "hills", i, count));
         }
         let mut plans = vec![line.plan(0)];
         while plans[plans.len() - 1].end < line.len() {
@@ -494,9 +581,15 @@ impl Strokes {
         };
         let r = BRUSH_KM / KM;
         let mut stroke = ScarpStroke::new(spec, FACE, elev());
-        let plans: Vec<_> = path(&[(0.0, -450.0), (0.0, 450.0)], r * STAMP_SPACING)
+        let centers = path(&[(0.0, -450.0), (0.0, 450.0)], r * STAMP_SPACING);
+        let count = centers.len();
+        let plans: Vec<_> = centers
             .into_iter()
-            .map(|c| stroke.stamp(&map, c, r, HARDNESS, FLOW))
+            .enumerate()
+            .map(|(i, c)| {
+                let width = part(self, "width", i, count);
+                stroke.stamp_pressed(&map, c, r, HARDNESS, FLOW, width)
+            })
             .filter(|p| !p.is_empty())
             .collect();
         map.begin_stroke();
