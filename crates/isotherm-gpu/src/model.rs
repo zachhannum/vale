@@ -52,9 +52,11 @@ const CAREFUL_STEPS: usize = 10;
 /// The sums of the month: the 13 outputs and the 3 values of the stress.
 const SUMS: u64 = 16;
 /// The bytes of the buffers on the GPU for each model cell: the terrain of
-/// the ocean, its cells and edges, the rates, the surface, its outputs, the
-/// air of the cell, and the sums of the month.
-const BYTES_PER_CELL: u64 = 64 + 32 + 32 + 16 + 48 + 32 + 16 + 4 + 48 + 8 + 32 + 100 + 4 + 4 * SUMS;
+/// the ocean, its cells and edges, the rates, the deep layer and its rates,
+/// the surface, its outputs, the air of the cell, and the sums of the
+/// month.
+const BYTES_PER_CELL: u64 =
+    64 + 32 + 32 + 16 + 48 + 32 + 20 + 16 + 4 + 48 + 8 + 32 + 100 + 4 + 4 * SUMS;
 /// The bytes of the buffers on the GPU for each core cell with 16 levels:
 /// the state and the work of the core, its tables, the solve, the physics,
 /// and the coupling.
@@ -75,7 +77,7 @@ struct CircUniform {
     h: f32,
     share: f32,
     hq: f32,
-    pad: f32,
+    deep_capacity: f32,
 }
 
 #[repr(C)]
@@ -319,6 +321,7 @@ struct Pipelines {
     advect_copy: wgpu::ComputePipeline,
     advect: wgpu::ComputePipeline,
     ocean_melt: wgpu::ComputePipeline,
+    ocean_mix: wgpu::ComputePipeline,
 }
 
 struct Groups {
@@ -329,6 +332,7 @@ struct Groups {
     advect_copy: wgpu::BindGroup,
     advect: wgpu::BindGroup,
     ocean_melt: wgpu::BindGroup,
+    ocean_mix: wgpu::BindGroup,
 }
 
 /// A kernel of `air.wgsl` and its bind group.
@@ -396,6 +400,10 @@ pub struct GpuCoreModel {
     substeps: usize,
     circ_uniform: wgpu::Buffer,
     rates: wgpu::Buffer,
+    /// The rates of the inflow into the deep layer through each edge.
+    deep_rates: wgpu::Buffer,
+    /// The temperature of the deep layer of each cell, in K.
+    deep: wgpu::Buffer,
     areas: Vec<f64>,
     face_size: usize,
     count: u32,
@@ -799,6 +807,9 @@ impl GpuCoreModel {
         let terrain = gpu.storage("isotherm terrain", bytemuck::cast_slice(&terrain));
         let circ_uniform = gpu.uniform("isotherm circulation", &[0; size_of::<CircUniform>()]);
         let rates = gpu.zeros("isotherm rates", n as u64 * 32);
+        let deep_rates = gpu.zeros("isotherm deep rates", n as u64 * 16);
+        let deep_values: Vec<f32> = state.deep.iter().map(|&x| x as f32).collect();
+        let deep = gpu.storage("isotherm deep", bytemuck::cast_slice(&deep_values));
         let ocean_cells = gpu.zeros("isotherm ocean", n as u64 * 32);
         let edges = gpu.storage("isotherm edges", bytemuck::cast_slice(&edges));
         let coefficients: Vec<wgpu::Buffer> = chebyshev(s)
@@ -814,6 +825,7 @@ impl GpuCoreModel {
             advect_copy: pipeline("advect_copy"),
             advect: pipeline("advect"),
             ocean_melt: pipeline("ocean_melt"),
+            ocean_mix: pipeline("ocean_mix"),
         };
         let p = &pipelines;
         let state_buffer = coupling.buffer("mstate");
@@ -847,7 +859,12 @@ impl GpuCoreModel {
             ),
             advect_copy: gpu.group(
                 &p.advect_copy,
-                &[(0, &consts), (3, state_buffer), (13, &ocean_cells)],
+                &[
+                    (0, &consts),
+                    (3, state_buffer),
+                    (13, &ocean_cells),
+                    (20, &deep),
+                ],
             ),
             advect: gpu.group(
                 &p.advect,
@@ -858,6 +875,8 @@ impl GpuCoreModel {
                     (15, &edges),
                     (16, &circ_uniform),
                     (19, &rates),
+                    (20, &deep),
+                    (21, &deep_rates),
                 ],
             ),
             ocean_melt: gpu.group(
@@ -868,6 +887,18 @@ impl GpuCoreModel {
                     (3, state_buffer),
                     (13, &ocean_cells),
                     (15, &edges),
+                    (16, &circ_uniform),
+                    (20, &deep),
+                ],
+            ),
+            ocean_mix: gpu.group(
+                &p.ocean_mix,
+                &[
+                    (0, &consts),
+                    (3, state_buffer),
+                    (13, &ocean_cells),
+                    (16, &circ_uniform),
+                    (20, &deep),
                 ],
             ),
         };
@@ -882,6 +913,8 @@ impl GpuCoreModel {
             substeps: 1,
             circ_uniform,
             rates,
+            deep_rates,
+            deep,
             count: n as u32,
             areas,
             setup,
@@ -923,19 +956,23 @@ impl GpuCoreModel {
         Ok(model)
     }
 
-    /// Uploads the circulation of the month: the rates of the inflow, and the currents.
+    /// Uploads the circulation of the month: the rates of the inflow and of
+    /// the vertical flow, and the currents.
     fn upload_circulation(&mut self) {
         let s = &self.setup;
         let (inflow, substeps) = self.circulation.inflow();
         self.substeps = substeps;
+        let (deep_inflow, downwelling) = self.circulation.deep_inflow();
         let rates: Vec<[f32; 8]> = inflow
             .iter()
-            .zip(self.circulation.convergence())
-            .map(|(r, &c)| {
+            .zip(self.circulation.upwelling())
+            .zip(downwelling)
+            .map(|((r, &up), &down)| {
                 let [a, b, d, e] = r.map(|x| x as f32);
-                [a, b, d, e, c as f32, 0.0, 0.0, 0.0]
+                [a, b, d, e, up as f32, down as f32, 0.0, 0.0]
             })
             .collect();
+        let deep_rates: Vec<[f32; 4]> = deep_inflow.iter().map(|r| r.map(|x| x as f32)).collect();
         let [ce, cn] = &mut self.current;
         for (i, c) in self.circulation.current().iter().enumerate() {
             let (east, north) = east_north(self.grid.center(i));
@@ -946,10 +983,11 @@ impl GpuCoreModel {
             h: (s.dt / substeps as f64) as f32,
             share: (1.0 / substeps as f64) as f32,
             hq: 0.0,
-            pad: 0.0,
+            deep_capacity: self.circulation.deep_capacity() as f32,
         };
         let queue = &self.gpu.queue;
         queue.write_buffer(&self.rates, 0, bytemuck::cast_slice(&rates));
+        queue.write_buffer(&self.deep_rates, 0, bytemuck::cast_slice(&deep_rates));
         queue.write_buffer(&self.circ_uniform, 0, bytemuck::bytes_of(&uniform));
     }
 
@@ -1273,6 +1311,9 @@ impl GpuCoreModel {
         pass.set_pipeline(&p.ocean_melt);
         pass.set_bind_group(0, &g.ocean_melt, &[]);
         pass.dispatch_workgroups(cells, 1, 1);
+        pass.set_pipeline(&p.ocean_mix);
+        pass.set_bind_group(0, &g.ocean_mix, &[]);
+        pass.dispatch_workgroups(cells, 1, 1);
         self.kit.output.go(&mut pass, self.count as usize);
     }
 
@@ -1353,16 +1394,17 @@ impl GpuCoreModel {
     /// The state of the run, read back from the GPU.
     pub fn try_state(&self) -> Result<State, String> {
         let n = self.count as usize;
-        let cells = f32s(
-            &self
-                .gpu
-                .read(&[(self.coupling.buffer("mstate"), n as u64 * 32)])?[0],
-        );
+        let read = self.gpu.read(&[
+            (self.coupling.buffer("mstate"), n as u64 * 32),
+            (&self.deep, n as u64 * 4),
+        ])?;
+        let cells = f32s(&read[0]);
         let mut state = State {
             temperature: vec![0.0; n],
             ground: vec![0.0; n],
             ice: vec![0.0; n],
             ice_fraction: vec![0.0; n],
+            deep: f32s(&read[1]).iter().map(|&x| f64::from(x)).collect(),
             snow: vec![0.0; n * SNOW_BANDS],
         };
         for i in 0..n {
@@ -1443,6 +1485,10 @@ impl GpuCoreModel {
             0,
             bytemuck::cast_slice(&cells),
         );
+        let deep: Vec<f32> = state.deep.iter().map(|&x| x as f32).collect();
+        self.gpu
+            .queue
+            .write_buffer(&self.deep, 0, bytemuck::cast_slice(&deep));
     }
 
     /// Moves the ledger to `ledger` and sets the circulation that
@@ -1535,6 +1581,7 @@ impl Stepper for GpuCoreModel {
                     ground: vec![0.0; n],
                     ice: vec![0.0; n],
                     ice_fraction: vec![0.0; n],
+                    deep: vec![0.0; n],
                     snow: vec![0.0; n * SNOW_BANDS],
                 };
                 (state, WaterState::default())
