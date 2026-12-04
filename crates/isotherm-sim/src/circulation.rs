@@ -41,7 +41,7 @@ const PREVIEW_EKMAN_LATITUDE_DEG: f64 = 5.0;
 /// in 1/√s, and its angle to the stress, of Ralph and Niiler (1999).
 const DROGUE_FACTOR: f64 = 0.065;
 const DROGUE_ANGLE_DEG: f64 = 55.0;
-const MAX_SUBSTEPS: usize = 32;
+const MAX_SUBSTEPS: usize = 128;
 /// The f64 buffers of the circulation for each cell.
 pub const F64_PER_CELL: usize = 25;
 

@@ -262,6 +262,84 @@ fn manual_warm_gyres() {
         }
     }
     eprintln!("mean speed {:.3} m/s", sum / area);
+    {
+        let tr = circulation.transport();
+        let big = tr.iter().flatten().fold(0.0f64, |m, x| m.max(x.abs()));
+        let (mut count, mut worst, mut coast) = (0, 0.0f64, 0);
+        for i in 0..tr.len() {
+            if model.setup().land[i] {
+                continue;
+            }
+            let d: f64 = tr[i].iter().sum();
+            if d.abs() > 1e-6 * big {
+                count += 1;
+                worst = worst.max(d.abs());
+                if model
+                    .grid()
+                    .edges(i)
+                    .iter()
+                    .any(|e| model.setup().land[e.neighbor as usize])
+                {
+                    coast += 1;
+                }
+            }
+        }
+        eprintln!(
+            "divergent cells {count} ({coast} on a coast), worst {worst:.3e} of {big:.3e} m³/s"
+        );
+    }
+    let (_, substeps) = circulation.inflow();
+    eprintln!("sub-steps {substeps}");
+    let setup = model.setup();
+    // The heat that one day of the advection gains or loses, over the open
+    // sea, in W/m².
+    let n = model.grid().len();
+    let state = model.state();
+    let water: Vec<Water> = (0..n)
+        .map(|i| {
+            if setup.land[i] {
+                Water::Land
+            } else if state.ice[i] > 0.0 {
+                Water::Frozen
+            } else {
+                Water::Open
+            }
+        })
+        .collect();
+    let mut t = state.temperature.clone();
+    let mut frozen = vec![0.0; n];
+    let capacity = setup.params.ocean_capacity;
+    let heat = |t: &[f64], frozen: &[f64]| -> f64 {
+        (0..n)
+            .filter(|&i| water[i] != Water::Land)
+            .map(|i| {
+                let a = model.grid().area(i);
+                if water[i] == Water::Open {
+                    capacity * t[i] * a
+                } else {
+                    frozen[i] * setup.dt * a
+                }
+            })
+            .sum()
+    };
+    let sea: f64 = (0..n)
+        .filter(|&i| !setup.land[i])
+        .map(|i| model.grid().area(i))
+        .sum();
+    let before = heat(&t, &frozen);
+    circulation.advect(
+        model.grid(),
+        &water,
+        setup.params.freezing_k,
+        capacity,
+        setup.dt,
+        &mut t,
+        &mut frozen,
+    );
+    eprintln!(
+        "heat of the advection {:.3} W/m²",
+        (heat(&t, &frozen) - before) / (sea * setup.dt)
+    );
     // The parts of the current: the Ekman current at the depth of the
     // drogues, and the rest from the gyres.
     let (mut ekman, mut gyre) = (0.0, 0.0);
@@ -370,9 +448,7 @@ fn the_ekman_flow_into_a_coast_keeps_the_heat_and_stays_bounded() {
             &mut frozen,
         );
     }
-    // The upwind step of the gyres loses a little heat at a coast, where
-    // the transport through the coast is left out.
-    assert!(((sea(&t) - total) / total).abs() < 1e-3, "the heat is kept");
+    assert!(((sea(&t) - total) / total).abs() < 1e-9, "the heat is kept");
     for i in 0..n {
         if !setup.land[i] {
             assert!(
@@ -382,4 +458,20 @@ fn the_ekman_flow_into_a_coast_keeps_the_heat_and_stays_bounded() {
             );
         }
     }
+}
+
+#[test]
+fn two_landmasses_that_touch_at_a_corner_are_one_island() {
+    let (grid, mut setup) = ocean();
+    let n = grid.len();
+    // A continent, and two blocks of land that touch at one corner.
+    let a = grid.index(0, 4, 4);
+    let b = grid.index(0, 5, 5);
+    for i in 0..n {
+        setup.land[i] = grid.lat_lon(i).0.to_degrees() > 60.0 || i == a || i == b;
+    }
+    let circulation = Circulation::new(&grid, &setup, &vec![288.0; n]);
+    let islands = circulation.gyres().islands();
+    assert_eq!(islands.len(), 1, "{islands:?}");
+    assert_eq!(islands[0].1, 2);
 }

@@ -23,6 +23,8 @@ const MAX_ITERATIONS: usize = 4000;
 const TOLERANCE: f64 = 1e-6;
 const WATER_DENSITY: f64 = 1025.0;
 const NONE: u32 = u32::MAX;
+/// The mark of a landmass of the model that takes the local streamfunction.
+const LOCAL: u32 = 1 << 31;
 
 /// The face size of the grid of the gyres of a model at face size `n`:
 /// that of the model below 64, and [`CORE_FACE`] from 64.
@@ -71,6 +73,14 @@ pub struct Gyres {
     flow: Vec<Vector>,
     /// The transport of each cell of the model of the preview, in m²/s.
     cell: Vec<Vector>,
+    /// The sea cells of the model with a corner on a coast, in order: the
+    /// cell, and for the start and the end of each edge, a land cell of the
+    /// model at that corner or [`NONE`].
+    coast: Vec<(u32, [u32; 8])>,
+    /// The unknown of the landmass of each land cell of a model that is
+    /// finer than the grid of the gyres, so that each landmass of the model
+    /// has one streamfunction.
+    fine_node: Vec<u32>,
     preview: bool,
     /// The unknowns: the streamfunction of each sea cell, then the
     /// constant of each island.
@@ -174,6 +184,11 @@ impl Gyres {
                 shore_coef[s].push(-w);
             }
         }
+        let fine_node = if setup.preview_ocean || m >= fine.n() {
+            Vec::new()
+        } else {
+            fine_nodes(fine, setup, &grid, &node)
+        };
         let zeros = || vec![0.0; k + islands];
         Gyres {
             land,
@@ -195,6 +210,12 @@ impl Gyres {
                 Vec::new()
             },
             preview: setup.preview_ocean,
+            coast: if setup.preview_ocean {
+                Vec::new()
+            } else {
+                coast_corners(fine, setup)
+            },
+            fine_node,
             x: zeros(),
             psi: vec![0.0; k],
             stress: vec![[0.0; 3]; k],
@@ -361,11 +382,19 @@ impl Gyres {
             self.preview_transport(fine, setup, out);
             return;
         }
+        let mut coast = self.coast.iter().peekable();
         for (i, row) in out.iter_mut().enumerate() {
             *row = [0.0; 4];
             if setup.land[i] {
                 continue;
             }
+            let corners = match coast.peek() {
+                Some((cell, corners)) if *cell as usize == i => {
+                    coast.next();
+                    Some(corners)
+                }
+                _ => None,
+            };
             let c = fine.center(i);
             for (k, e) in fine.edges(i).iter().enumerate() {
                 if setup.land[e.neighbor as usize] {
@@ -378,9 +407,45 @@ impl Gyres {
                 let half = e.length / 2.0;
                 let start = add(scale(mid, half.cos()), scale(along, -half.sin()));
                 let end = add(scale(mid, half.cos()), scale(along, half.sin()));
-                row[k] = self.psi_at(start) - self.psi_at(end);
+                // A corner on a coast takes the constant of its land, so no
+                // water flows through the coast.
+                let at = |p: Vector, land: u32| -> f64 {
+                    if land == NONE {
+                        self.psi_at(p)
+                    } else {
+                        self.land_psi(fine, land as usize)
+                    }
+                };
+                let (a0, a1) = corners.map_or((NONE, NONE), |c| (c[2 * k], c[2 * k + 1]));
+                row[k] = at(start, a0) - at(end, a1);
             }
         }
+    }
+
+    /// The streamfunction of the land cell `cell` of the model: that of its
+    /// landmass, or of the cell of the gyres at its center, or of a land
+    /// cell next to it if that cell is sea.
+    fn land_psi(&self, fine: &Grid, cell: usize) -> f64 {
+        if !self.fine_node.is_empty() {
+            let node = self.fine_node[cell];
+            return if node == NONE {
+                0.0
+            } else if node & LOCAL != 0 {
+                self.psi_at(fine.center((node & !LOCAL) as usize))
+            } else {
+                self.x[node as usize]
+            };
+        }
+        let g = self.grid.cell_of(fine.center(cell));
+        if self.land[g] {
+            return self.psi[g];
+        }
+        self.grid
+            .edges(g)
+            .iter()
+            .map(|e| e.neighbor as usize)
+            .find(|&j| self.land[j])
+            .map_or(self.psi[g], |j| self.psi[j])
     }
 
     /// The transport through each edge of the preview: the mean of the
@@ -567,6 +632,7 @@ impl Gyres {
         .map(|v| v.capacity())
         .sum::<usize>();
         let vectors = self.stress.capacity() + self.flow.capacity() + self.cell.capacity();
+        let coast = self.coast.capacity() * 36 + self.fine_node.capacity() * 4;
         let shores: usize = self.shores.iter().map(|s| s.capacity() * 8).sum::<usize>()
             + self
                 .shore_coef
@@ -575,17 +641,163 @@ impl Gyres {
                 .sum::<usize>()
             + (self.shores.capacity() + self.shore_coef.capacity()) * 24;
         self.grid.heap_bytes()
-            + (f64s * 8 + vectors * 24 + self.coef.capacity() * 32 + shores) as u64
+            + (f64s * 8 + vectors * 24 + self.coef.capacity() * 32 + shores + coast) as u64
             + self.land.capacity() as u64
             + (self.parent.capacity() + self.owner.capacity() + self.node.capacity()) as u64 * 4
     }
 }
 
+/// The two ends of the edge `e` of the cell at `c`.
+fn edge_ends(c: Vector, e: &crate::grid::Edge) -> (Vector, Vector) {
+    let mid = crate::grid::normalize(add(c, e.mid_offset));
+    let along = crate::grid::normalize(cross(mid, e.normal));
+    let half = e.length / 2.0;
+    (
+        add(scale(mid, half.cos()), scale(along, -half.sin())),
+        add(scale(mid, half.cos()), scale(along, half.sin())),
+    )
+}
+
+/// The unknown of the landmass of each land cell of the model `fine`: the
+/// island that most of its cells fall in on the grid of the gyres, or
+/// [`NONE`] for the largest landmass and for sea, or [`LOCAL`] and a cell of
+/// the landmass.
+fn fine_nodes(fine: &Grid, setup: &Setup, grid: &Grid, node: &[u32]) -> Vec<u32> {
+    let n = fine.len();
+    let k = grid.len() as u32;
+    let mut out = vec![NONE; n];
+    let mut seen = vec![false; n];
+    let mut stack = Vec::new();
+    for start in 0..n {
+        if !setup.land[start] || seen[start] {
+            continue;
+        }
+        let mut cells = Vec::new();
+        seen[start] = true;
+        stack.push(start);
+        while let Some(i) = stack.pop() {
+            cells.push(i);
+            for j in touching(fine, i) {
+                if setup.land[j] && !seen[j] {
+                    seen[j] = true;
+                    stack.push(j);
+                }
+            }
+        }
+        // The unknowns of the land cells of the gyres under the landmass:
+        // an island, or NONE for the largest landmass.
+        let mut count: Vec<(u32, usize)> = Vec::new();
+        for &i in &cells {
+            let g = node[grid.cell_of(fine.center(i))];
+            if g == NONE || g >= k {
+                match count.iter_mut().find(|(key, _)| *key == g) {
+                    Some((_, c)) => *c += 1,
+                    None => count.push((g, 1)),
+                }
+            }
+        }
+        // A landmass with no land of the gyres under it takes the local
+        // streamfunction at its first cell.
+        let best = count
+            .iter()
+            .max_by_key(|(_, c)| *c)
+            .map_or(LOCAL | cells[0] as u32, |(key, _)| *key);
+        for &i in &cells {
+            out[i] = best;
+        }
+    }
+    out
+}
+
+/// The sea cells of the model with a corner on a coast, and a land cell at
+/// each such corner. The cells at a corner are those that hold the points a
+/// quarter of a cell away from it, in eight directions.
+fn coast_corners(fine: &Grid, setup: &Setup) -> Vec<(u32, [u32; 8])> {
+    let step = PI / 2.0 / fine.n() as f64 / 4.0;
+    let land_at = |p: Vector| -> u32 {
+        let helper = if p[2].abs() < 0.9 {
+            [0.0, 0.0, 1.0]
+        } else {
+            [1.0, 0.0, 0.0]
+        };
+        let e1 = crate::grid::normalize(cross(helper, p));
+        let e2 = cross(p, e1);
+        for (x, y) in [
+            (1.0, 0.0),
+            (-1.0, 0.0),
+            (0.0, 1.0),
+            (0.0, -1.0),
+            (1.0, 1.0),
+            (1.0, -1.0),
+            (-1.0, 1.0),
+            (-1.0, -1.0),
+        ] {
+            let q = crate::grid::normalize(add(p, add(scale(e1, x * step), scale(e2, y * step))));
+            let cell = fine.cell_of(q);
+            if setup.land[cell] {
+                return cell as u32;
+            }
+        }
+        NONE
+    };
+    let mut out = Vec::new();
+    for i in 0..fine.len() {
+        if setup.land[i] {
+            continue;
+        }
+        let near = fine.edges(i).iter().any(|e| {
+            let j = e.neighbor as usize;
+            setup.land[j]
+                || fine
+                    .edges(j)
+                    .iter()
+                    .any(|f| setup.land[f.neighbor as usize])
+        });
+        if !near {
+            continue;
+        }
+        let c = fine.center(i);
+        let mut corners = [NONE; 8];
+        for (k, e) in fine.edges(i).iter().enumerate() {
+            let (start, end) = edge_ends(c, e);
+            corners[2 * k] = land_at(start);
+            corners[2 * k + 1] = land_at(end);
+        }
+        if corners.iter().any(|&c| c != NONE) {
+            out.push((i as u32, corners));
+        }
+    }
+    out
+}
+
 /// An allowance for the shores of the islands of the gyres of a model at
 /// face size `n`, in bytes: one edge of 16 bytes for every second cell of
-/// the gyres.
+/// the gyres, and the corners on a coast of one in each 4.5 cells of the
+/// model.
 pub fn shore_bytes(n: usize) -> u64 {
-    (crate::grid::FACES * face_size(n).pow(2)) as u64 * 8
+    (crate::grid::FACES * face_size(n).pow(2)) as u64 * 8 + (crate::grid::FACES * n * n) as u64 * 8
+}
+
+/// The cells that share an edge or a corner with the cell `i`. Two land
+/// cells that touch at a corner belong to one landmass, because no water
+/// flows through a corner.
+fn touching(grid: &Grid, i: usize) -> Vec<usize> {
+    let near: Vec<usize> = grid.edges(i).iter().map(|e| e.neighbor as usize).collect();
+    let mut out = near.clone();
+    for (x, &a) in near.iter().enumerate() {
+        for &b in &near[x + 1..] {
+            for e in grid.edges(a) {
+                let c = e.neighbor as usize;
+                if c != i
+                    && !out.contains(&c)
+                    && grid.edges(b).iter().any(|f| f.neighbor as usize == c)
+                {
+                    out.push(c);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The land cells of each landmass that is not the largest, as one unknown
@@ -606,8 +818,7 @@ fn islands(grid: &Grid, land: &[bool]) -> (Vec<u32>, Vec<Vec<(u32, u8)>>) {
         stack.push(start);
         while let Some(i) = stack.pop() {
             size += 1;
-            for e in grid.edges(i) {
-                let j = e.neighbor as usize;
+            for j in touching(grid, i) {
                 if land[j] && mass[j] == NONE {
                     mass[j] = id;
                     stack.push(j);
