@@ -1364,11 +1364,13 @@ impl GpuCoreModel {
             (&p.drift_limit, &g.drift_limit),
         ];
         for pass in 0..isotherm_sim::ice_drift::ROOM_PASSES {
-            drift.push(if (isotherm_sim::ice_drift::ROOM_PASSES - pass) % 2 == 0 {
-                (&p.drift_take_b, &g.drift_take_b)
-            } else {
-                (&p.drift_take, &g.drift_take)
-            });
+            drift.push(
+                if (isotherm_sim::ice_drift::ROOM_PASSES - pass).is_multiple_of(2) {
+                    (&p.drift_take_b, &g.drift_take_b)
+                } else {
+                    (&p.drift_take, &g.drift_take)
+                },
+            );
         }
         drift.push((&p.drift_apply, &g.drift_apply));
         for (pipeline, group) in drift {
