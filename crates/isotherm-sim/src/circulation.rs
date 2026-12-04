@@ -17,11 +17,30 @@ const WATER_DENSITY: f64 = 1025.0;
 const WATER_HEAT: f64 = 3990.0;
 /// The depth of the thermocline, in m.
 const THERMOCLINE_M: f64 = 500.0;
-/// The latitude of the rate that limits the Ekman transport.
-const EKMAN_LATITUDE_DEG: f64 = 5.0;
-const MAX_SUBSTEPS: usize = 32;
+/// The rate of the linear drag of the Ekman layer, ε, in 1/s, of Codron
+/// (2012, Sect. 5.1). It limits the Ekman transport near the equator.
+const EKMAN_DAMPING: f64 = 1e-5;
+/// The weight α of the temperature of the mixed layer in the temperature of
+/// the return flow of the Ekman transport below a cell, from the Ekman
+/// transport into and out of the cell: 1/3 where the transport only
+/// diverges, 2/3 where it passes, and 1 where it only converges (Codron
+/// 2012, Sect. 2.2).
+pub fn return_weight(inflow: f64, outflow: f64) -> f64 {
+    let total = inflow + outflow;
+    let index = if total > 0.0 {
+        (inflow - outflow) / total
+    } else {
+        0.0
+    };
+    (2.0 + index) / 3.0
+}
+/// The factor β of the Ekman current at the depth of the drogues of 15 m,
+/// in 1/√s, and its angle to the stress, of Ralph and Niiler (1999).
+const DROGUE_FACTOR: f64 = 0.065;
+const DROGUE_ANGLE_DEG: f64 = 55.0;
+const MAX_SUBSTEPS: usize = 128;
 /// The f64 buffers of the circulation for each cell.
-pub const F64_PER_CELL: usize = 14;
+pub const F64_PER_CELL: usize = 25;
 
 /// The currents of a run.
 pub struct Circulation {
@@ -30,11 +49,26 @@ pub struct Circulation {
     scratch: Vec<Vector>,
     gyres: Gyres,
     current: Vec<Vector>,
-    /// The velocity that carries the heat of the mixed layer, in m/s.
-    heat: Vec<Vector>,
+    /// The transport of the gyres out of each cell through each edge, in
+    /// m³/s.
+    transport: Vec<[f64; 4]>,
     /// The rate of the inflow of the heat of each edge of a sea cell, in
     /// 1/s.
     inflow: Vec<[f64; 4]>,
+    /// The rate of the convergence of the heat of the Ekman transport of
+    /// each sea cell, in 1/s. It acts on the temperature above the freezing
+    /// point.
+    convergence: Vec<f64>,
+    /// The Ekman transport of each cell, in m²/s.
+    ekman: Vec<Vector>,
+    /// The Ekman transport out of each cell through each edge, as a rate of
+    /// the mixed layer in 1/s.
+    ekman_flow: Vec<[f64; 4]>,
+    /// The weight α of each cell.
+    alpha: Vec<f64>,
+    /// The rate of the change of the own temperature of each cell, in 1/s,
+    /// whose product with a sub-step must stay at most 1.
+    stability: Vec<f64>,
     substeps: usize,
     /// The temperature before a sub-step of the advection.
     old: Vec<f64>,
@@ -51,10 +85,37 @@ pub fn east_north(c: Vector) -> (Vector, Vector) {
     (east, cross(c, east))
 }
 
+/// The part of `v` in the plane that touches the sphere at `c`.
+fn tangent(v: Vector, c: Vector) -> Vector {
+    sub(v, scale(c, dot(v, c)))
+}
+
 /// `x` with `(friction + f k×) x = g`, at the unit vector `c`.
 fn balance(g: Vector, c: Vector, friction: f64, f: f64) -> Vector {
     let d = friction * friction + f * f;
     scale(sub(scale(g, friction), scale(cross(c, g), f)), 1.0 / d)
+}
+
+/// The Ekman current at the depth of the drogues, in m/s, from the
+/// kinematic stress `tau`, in m²/s², at the unit vector `c` with the
+/// Coriolis parameter `f`: β u* / √|f| at an angle θ to the right of the
+/// stress in the north (Ralph and Niiler 1999). Near the equator, |f| is
+/// √(f² + ε²) with the drag ε of the Ekman transport, and the angle shrinks
+/// with |f| / √(f² + ε²), so the current runs with the stress at the equator.
+pub fn drogue_current(tau: Vector, c: Vector, f: f64) -> Vector {
+    let size = dot(tau, tau).sqrt();
+    if size == 0.0 {
+        return [0.0; 3];
+    }
+    let reach = (f * f + EKMAN_DAMPING * EKMAN_DAMPING).sqrt();
+    let speed = DROGUE_FACTOR * size.sqrt() / reach.sqrt();
+    let angle = DROGUE_ANGLE_DEG.to_radians() * f.abs() / reach;
+    let unit = scale(tau, 1.0 / size);
+    let turned = sub(
+        scale(unit, angle.cos()),
+        scale(cross(c, unit), angle.sin() * f.signum()),
+    );
+    scale(turned, speed)
 }
 
 impl Circulation {
@@ -68,8 +129,13 @@ impl Circulation {
             scratch: vec![[0.0; 3]; n],
             gyres: Gyres::new(grid, setup),
             current: vec![[0.0; 3]; n],
-            heat: vec![[0.0; 3]; n],
+            transport: vec![[0.0; 4]; n],
             inflow: vec![[0.0; 4]; n],
+            convergence: zeros(),
+            ekman: vec![[0.0; 3]; n],
+            ekman_flow: vec![[0.0; 4]; n],
+            alpha: zeros(),
+            stability: zeros(),
             substeps: 1,
             old: zeros(),
         };
@@ -91,8 +157,8 @@ impl Circulation {
         let mut circulation = Circulation::new(grid, setup, start);
         if let Some([t, east, north]) = last_month(means) {
             circulation.set_density(grid, setup, &sea_level(setup, &t));
-            circulation.gyres.set_streamfunction(psi);
-            circulation.update_currents(grid, setup, &east, &north, false);
+            let fits = circulation.gyres.set_streamfunction(psi);
+            circulation.update_currents(grid, setup, &east, &north, !fits);
         }
         circulation
     }
@@ -152,11 +218,20 @@ impl Circulation {
         let mut circulation = Circulation::new(grid, setup, start);
         if let Some([t, _, _]) = last_month(means) {
             circulation.set_density(grid, setup, &sea_level(setup, &t));
-            circulation.gyres.set_streamfunction(psi);
+            // A streamfunction of another grid of the gyres is solved again.
+            let fits = circulation.gyres.set_streamfunction(psi);
             circulation.scratch.copy_from_slice(stress);
-            circulation.apply_stress(grid, setup, false);
+            circulation.apply_stress(grid, setup, !fits);
         }
         circulation
+    }
+
+    /// Sets the currents from the stress of the air on the surface, in
+    /// N/m², as a tangent vector in each cell, and solves the
+    /// streamfunction.
+    pub fn set_stress(&mut self, grid: &Grid, setup: &Setup, stress: &[Vector]) {
+        self.scratch.copy_from_slice(stress);
+        self.apply_stress(grid, setup, true);
     }
 
     /// The stress of the air on the surface that the last month ended with,
@@ -210,56 +285,107 @@ impl Circulation {
         if solve {
             self.gyres.solve(grid, setup, &self.scratch);
         }
-        // The transport of the gyres, then the velocity of the heat, in
-        // `heat`.
-        let heat = &mut self.heat;
-        self.gyres.transport(grid, setup, heat);
+        self.gyres.edge_transport(grid, setup, &mut self.transport);
         let depth = setup.params.ocean_capacity / (WATER_DENSITY * WATER_HEAT);
-        let ekman_rate = 2.0 * omega.abs() * EKMAN_LATITUDE_DEG.to_radians().sin();
         for i in 0..n {
             if setup.land[i] {
                 self.current[i] = [0.0; 3];
-                heat[i] = [0.0; 3];
+                self.ekman[i] = [0.0; 3];
                 continue;
             }
             let c = grid.center(i);
-            let transport = heat[i];
+            // The geostrophic current from the normal speed of each edge:
+            // for the four edges of a cell, u = Σ (u · n) n / 2.
+            let mut geostrophic = [0.0; 3];
+            for (e, &flux) in grid.edges(i).iter().zip(&self.transport[i]) {
+                let speed = flux / (a * e.length * THERMOCLINE_M);
+                geostrophic = add(geostrophic, scale(e.normal, speed / 2.0));
+            }
             let tau = scale(self.scratch[i], 1.0 / WATER_DENSITY);
-            let ekman = balance(tau, c, ekman_rate, 2.0 * omega * c[2]);
-            self.current[i] = add(
-                scale(transport, 1.0 / THERMOCLINE_M),
-                scale(ekman, 1.0 / depth),
-            );
-            heat[i] = scale(transport, setup.params.current_heat / depth);
+            let ekman = balance(tau, c, EKMAN_DAMPING, 2.0 * omega * c[2]);
+            self.ekman[i] = ekman;
+            let f = 2.0 * omega * c[2];
+            self.current[i] = add(tangent(geostrophic, c), drogue_current(tau, c, f));
         }
-        // The rates of the inflow through each edge.
-        let mut worst: f64 = 0.0;
+        // The Ekman transport out of each cell through each edge, as a rate
+        // in 1/s of the mixed layer, and the weight α of each cell.
+        let ekman_heat = setup.params.current_heat;
         for i in 0..n {
-            self.inflow[i] = [0.0; 4];
+            self.ekman_flow[i] = [0.0; 4];
             if setup.land[i] {
                 continue;
             }
-            let mut sum = 0.0;
+            let (mut inflow, mut outflow) = (0.0, 0.0);
             for (k, e) in grid.edges(i).iter().enumerate() {
                 let j = e.neighbor as usize;
                 if setup.land[j] {
                     continue;
                 }
-                let speed = dot(scale(add(heat[i], heat[j]), 0.5), e.normal);
-                let rate = (-speed).max(0.0) * e.length / (grid.area(i) * a);
-                self.inflow[i][k] = rate;
-                sum += rate;
+                let width = e.length / (grid.area(i) * a);
+                let flow = dot(scale(add(self.ekman[i], self.ekman[j]), 0.5), e.normal);
+                let rate = ekman_heat * flow * width / depth;
+                self.ekman_flow[i][k] = rate;
+                inflow += (-rate).max(0.0);
+                outflow += rate.max(0.0);
             }
-            worst = worst.max(sum * setup.dt);
+            self.alpha[i] = return_weight(inflow, outflow);
+        }
+        // The rates of the inflow through each edge, and the rate that acts
+        // on the own T − T_f. The Ekman flow carries the upstream T, and its
+        // return flow below carries T_d = α T + (1 − α) T_f of the cell that
+        // it leaves (Codron 2012, Eqs. 4 and 5). Through an edge from j to
+        // i, the heat flux is thus M (T_j − T_d,i), which is
+        // M (T_j − T_i) + M (1 − α_i) (T_i − T_f) for cell i, and through an
+        // edge from i to k, it is M (T_i − T_d,k), which is
+        // M α_k (T_i − T_k) + M (1 − α_k) (T_i − T_f) out of cell i.
+        let mut worst: f64 = 0.0;
+        for i in 0..n {
+            self.inflow[i] = [0.0; 4];
+            self.convergence[i] = 0.0;
+            self.stability[i] = 0.0;
+            if setup.land[i] {
+                continue;
+            }
+            let volume = grid.area(i) * a * a;
+            let mut total = 0.0;
+            for (k, e) in grid.edges(i).iter().enumerate() {
+                let j = e.neighbor as usize;
+                if setup.land[j] {
+                    continue;
+                }
+                let rate =
+                    (-self.transport[i][k]).max(0.0) * setup.params.current_heat / (volume * depth);
+                let flow = self.ekman_flow[i][k];
+                let mut edge = rate;
+                total += rate;
+                if flow < 0.0 {
+                    edge -= flow;
+                    self.convergence[i] -= flow * (1.0 - self.alpha[i]);
+                    total -= flow * self.alpha[i];
+                } else {
+                    edge += flow * self.alpha[j];
+                    self.convergence[i] -= flow * (1.0 - self.alpha[j]);
+                    total += flow;
+                }
+                self.inflow[i][k] = edge;
+            }
+            self.stability[i] = total;
+            worst = worst.max(total * setup.dt);
         }
         self.substeps = (worst.ceil() as usize).clamp(1, MAX_SUBSTEPS);
         let dt = setup.dt / self.substeps as f64;
-        for row in &mut self.inflow {
-            let sum: f64 = row.iter().sum::<f64>() * dt;
+        for ((row, conv), total) in self
+            .inflow
+            .iter_mut()
+            .zip(&mut self.convergence)
+            .zip(&self.stability)
+        {
+            let sum = total * dt;
             if sum > 1.0 {
                 for r in row.iter_mut() {
                     *r /= sum;
                 }
+                *conv /= sum;
             }
         }
     }
@@ -304,6 +430,7 @@ impl Circulation {
                     }
                 }
                 if water[i] == Water::Open {
+                    sum += self.convergence[i] * (self.old[i] - freezing_k);
                     t[i] = self.old[i] + h * sum;
                 } else {
                     heat[i] += sum * capacity / self.substeps as f64;
@@ -317,6 +444,11 @@ impl Circulation {
         &self.current
     }
 
+    /// The solver of the gyres.
+    pub fn gyres(&self) -> &Gyres {
+        &self.gyres
+    }
+
     /// The streamfunction of the transport, in m³/s.
     pub fn streamfunction(&self) -> &[f64] {
         self.gyres.streamfunction()
@@ -328,14 +460,34 @@ impl Circulation {
         (&self.inflow, self.substeps)
     }
 
+    /// The rate of the convergence of the heat of the Ekman transport of
+    /// each cell, in 1/s.
+    pub fn convergence(&self) -> &[f64] {
+        &self.convergence
+    }
+
+    /// The transport of the gyres out of each cell through each edge, in
+    /// m³/s.
+    pub fn transport(&self) -> &[[f64; 4]] {
+        &self.transport
+    }
+
+    /// The Ekman transport of each cell, as a tangent vector in m²/s.
+    pub fn ekman(&self) -> &[Vector] {
+        &self.ekman
+    }
+
     pub fn iterations(&self) -> usize {
         self.gyres.iterations()
     }
 
     pub fn heap_bytes(&self) -> u64 {
-        let f64s = [&self.old].iter().map(|v| v.capacity()).sum::<usize>();
-        let vectors = self.scratch.capacity() + self.current.capacity() + self.heat.capacity();
-        let rows = self.inflow.capacity();
+        let f64s = [&self.old, &self.convergence, &self.alpha, &self.stability]
+            .iter()
+            .map(|v| v.capacity())
+            .sum::<usize>();
+        let vectors = self.scratch.capacity() + self.current.capacity() + self.ekman.capacity();
+        let rows = self.inflow.capacity() + self.transport.capacity() + self.ekman_flow.capacity();
         ((f64s + 3 * vectors + 4 * rows) * 8) as u64 + self.gyres.heap_bytes()
     }
 }

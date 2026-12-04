@@ -250,7 +250,7 @@ impl Params {
             ch4_ref_ppm: 0.722,
             pressure_exponent: 2.0,
             d0: 0.88e6,
-            ocean_diffusivity: 3.6e4,
+            ocean_diffusivity: 2.6e3,
             eddy_exponent: 2.6,
             reference_gradient: 6.3e-6,
             current_heat: 1.0,
@@ -526,7 +526,9 @@ impl RunState {
             && self.ice_m.len() == cells
             && self.ice_fraction.len() == cells
             && self.snow_kg.len() == cells * SNOW_BANDS
-            && self.streamfunction.len() == crate::grid::FACES * crate::gyre::face_size(n).pow(2)
+            && (self.streamfunction.is_empty()
+                || self.streamfunction.len()
+                    == crate::grid::FACES * crate::gyre::face_size(n).pow(2))
             && self.means.outputs() == Output::ALL
             && self.means.fields().iter().all(|f| f.face_size == n);
         if !fits {

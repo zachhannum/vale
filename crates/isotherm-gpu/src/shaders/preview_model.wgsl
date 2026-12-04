@@ -254,8 +254,13 @@ struct Chebyshev {
 @group(0) @binding(14) var<uniform> O: Chebyshev;
 @group(0) @binding(15) var<storage, read> edges: array<Edges>;
 @group(0) @binding(16) var<uniform> A: Circ;
-// The rate of the inflow of heat through each edge, in 1/s.
-@group(0) @binding(19) var<storage, read> rates: array<vec4<f32>>;
+// The rate of the inflow of heat through each edge, in 1/s, and the rate of
+// the convergence of the heat of the Ekman transport, in 1/s, in `c.x`.
+struct Rates {
+    edge: vec4<f32>,
+    c: vec4<f32>,
+}
+@group(0) @binding(19) var<storage, read> rates: array<Rates>;
 // The humidity, in kg/kg, the soil water, in kg/m², the leaf area index,
 // and the canopy of each cell.
 @group(0) @binding(20) var<storage, read_write> water: array<vec4<f32>>;
@@ -975,7 +980,7 @@ fn advect(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let e = edges[i];
-    let rate = rates[i];
+    let rate = rates[i].edge;
     let own = select(C.freezing, ocean[i].x, water == OPEN);
     var sum = 0.0;
     for (var k = 0u; k < 4u; k++) {
@@ -991,6 +996,7 @@ fn advect(@builtin(global_invocation_id) id: vec3<u32>) {
         sum += rate[k] * (value - own);
     }
     if water == OPEN {
+        sum += rates[i].c.x * (own - C.freezing);
         state[i].t = own + A.h * sum;
     } else {
         ocean[i].r += sum * (C.air_capacity + C.ocean_capacity) * A.share;
