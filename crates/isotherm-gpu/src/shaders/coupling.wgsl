@@ -25,6 +25,7 @@ struct Consts {
     a_land1: f32, a_snow0: f32, a_snow1: f32, a_can0: f32,
     a_can1: f32, a_sea0: f32, a_sea1: f32, a_ice0: f32,
     a_ice1: f32, g_over_cp: f32, ps_ref: f32, own_kind: f32,
+    m_ice0: f32, m_ice1: f32, m_snow0: f32, m_snow1: f32,
 }
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -184,9 +185,14 @@ fn cell_tiles(i: u32) -> array<Tile, 3> {
     );
     let floe = max(ice / a, C.min_ice);
     let k = 1.0 / (floe / C.ice_k + depth / C.snow_k);
+    // The albedo of the floes drops over the last kelvin below the melting
+    // point, as `Params::floe_albedo`.
+    let t_s = min(g, C.melting);
+    let melt = clamp(t_s - (C.melting - 1.0), 0.0, 1.0);
     out[2] = Tile(
-        a, min(g, C.melting), C.evap_factor, C.r_ice,
-        C.a_ice0 * (1.0 - s) + C.a_snow0 * s, C.a_ice1 * (1.0 - s) + C.a_snow1 * s,
+        a, t_s, C.evap_factor, C.r_ice,
+        (C.a_ice0 - melt * C.m_ice0) * (1.0 - s) + (C.a_snow0 - melt * C.m_snow0) * s,
+        (C.a_ice1 - melt * C.m_ice1) * (1.0 - s) + (C.a_snow1 - melt * C.m_snow1) * s,
         0.0, k, C.freezing,
     );
     return out;

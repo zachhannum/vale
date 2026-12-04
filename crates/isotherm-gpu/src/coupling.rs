@@ -313,6 +313,10 @@ impl GpuCoupling {
             f(setup.gravity / p.cp),
             f(setup.atmosphere.surface_pressure_pa),
             f(0.05),
+            f(p.albedo_melt_ice[0]),
+            f(p.albedo_melt_ice[1]),
+            f(p.albedo_melt_snow[0]),
+            f(p.albedo_melt_snow[1]),
         ];
         let consts = gpu.uniform("coupling constants", bytes(&consts));
         let words = [

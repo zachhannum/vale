@@ -219,6 +219,8 @@ Each surface has an albedo `α_s` in the visible band and in the near-infrared b
 | Snow | 0.96 | 0.68 | Briegleb et al. (2004), Eq. 28, p. 18 |
 | Sea ice | 0.73 | 0.33 | Briegleb et al. (2004), Eq. 32, p. 19 |
 
+In the core, the floes get darker as they melt. Over the last kelvin below the melting point, the albedo of bare ice drops linearly by up to 0.075 in both bands, and the albedo of the snow on the ice drops by up to 0.10 in the visible band and 0.15 in the near-infrared band. The drop stands for the melt ponds and the wet snow. The values are those of the CCSM3 sea ice of Briegleb et al. (2004), as the CICE 4.1 manual gives them for its option `ccsm3` (Hunke and Lipscomb 2010, pp. 27–28).
+
 The albedo at the top of the atmosphere in each band comes from the single-layer model of Donohoe and Battisti (2011). One pass through the air and the clouds reflects a share `R` of the light and absorbs a share `A`. The rest goes through, and the reflections between the surface and the atmosphere repeat:
 
 ```
@@ -1235,6 +1237,8 @@ Hock, R. (2003). Temperature index melt modelling in mountain areas. Journal of 
 Holtslag, A. A. M., & Boville, B. A. (1993). Local versus nonlocal boundary-layer diffusion in a global climate model. Journal of Climate, 6(10), 1825–1842. https://doi.org/10.1175/1520-0442(1993)006<1825:LVNBLD>2.0.CO;2
 
 Holton, J. R., & Hakim, G. J. (2013). An Introduction to Dynamic Meteorology (5th ed.). Academic Press.
+
+Hunke, E. C., & Lipscomb, W. H. (2010). CICE: the Los Alamos sea ice model documentation and software user's manual, version 4.1 (LA-CC-06-012). Los Alamos National Laboratory.
 
 Hwang, Y.-T., & Frierson, D. M. W. (2010). Increasing atmospheric poleward energy transport with global warming. Geophysical Research Letters, 37(24), L24807. https://doi.org/10.1029/2010gl045440
 

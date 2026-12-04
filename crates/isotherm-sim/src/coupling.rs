@@ -367,12 +367,13 @@ pub fn cell_tiles(setup: &Setup, st: &State, moisture: &WaterState, i: usize) ->
         t_deep: p.freezing_k,
         ..open
     };
+    let t_s = st.ground[i].min(p.melting_k);
     tiles[2] = Tile {
         share: a,
-        t_s: st.ground[i].min(p.melting_k),
+        t_s,
         wetness: factor,
         z0: p.roughness_ice_m,
-        albedo: std::array::from_fn(|b| p.albedo_ice[b] * (1.0 - s) + p.albedo_snow[b] * s),
+        albedo: p.floe_albedo(s, t_s),
         capacity: 0.0,
         conductance: setup.floe_conductance(st, i),
         t_deep: p.freezing_k,

@@ -80,6 +80,11 @@ pub struct Params {
     pub albedo_land: [f64; 2],
     pub albedo_snow: [f64; 2],
     pub albedo_ice: [f64; 2],
+    /// The drop of the albedo of bare sea ice and of the snow on it at the
+    /// melting point, in the visible band and in the infrared band. The drop
+    /// grows linearly over the last kelvin below the melting point.
+    pub albedo_melt_ice: [f64; 2],
+    pub albedo_melt_snow: [f64; 2],
     /// The share of the light of the star that one pass through the air
     /// and the clouds reflects, and the share that it absorbs.
     pub air_reflectance: f64,
@@ -240,6 +245,8 @@ impl Params {
             albedo_land: [0.10, 0.30],
             albedo_snow: [0.96, 0.68],
             albedo_ice: [0.73, 0.33],
+            albedo_melt_ice: [0.075, 0.075],
+            albedo_melt_snow: [0.10, 0.15],
             air_reflectance: 0.264,
             air_absorption: 0.25,
             gas_constant: 287.053,
@@ -314,6 +321,17 @@ impl Params {
         let t0 = self.standard_temperature_k;
         let base = (1.0 - lapse * z.max(0.0) / t0).max(0.0);
         base.powf(g / (self.gas_constant * lapse))
+    }
+
+    /// The albedo of the floes in each band, with the share `snow` of the
+    /// floes under snow and the surface temperature `t_s` of the floes.
+    pub fn floe_albedo(&self, snow: f64, t_s: f64) -> [f64; 2] {
+        let melt = (t_s - (self.melting_k - 1.0)).clamp(0.0, 1.0);
+        std::array::from_fn(|b| {
+            let ice = self.albedo_ice[b] - melt * self.albedo_melt_ice[b];
+            let cover = self.albedo_snow[b] - melt * self.albedo_melt_snow[b];
+            ice * (1.0 - snow) + cover * snow
+        })
     }
 
     /// The albedo of a surface at the top of the atmosphere, with the share
