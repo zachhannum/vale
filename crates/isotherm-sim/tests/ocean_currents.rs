@@ -65,14 +65,18 @@ fn the_ekman_transport_carries_heat_toward_the_equator_and_keeps_it() {
         .map(|i| freezing + 30.0 * grid.lat_lon(i).0.cos().powi(2))
         .collect();
     let water = vec![Water::Open; n];
-    let heat = |t: &[f64]| -> f64 { (0..n).map(|i| t[i] * grid.area(i)).sum() };
+    let mut deep: Vec<f64> = t.iter().map(|t| (2.0 * t + freezing) / 3.0).collect();
+    let (cs, cd) = (setup.params.ocean_capacity, circulation.deep_capacity());
+    let heat = |t: &[f64], d: &[f64]| -> f64 {
+        (0..n).map(|i| (cs * t[i] + cd * d[i]) * grid.area(i)).sum()
+    };
     let band = |t: &[f64]| -> f64 {
         (0..n)
             .filter(|&i| grid.lat_lon(i).0.to_degrees().abs() > 45.0)
             .map(|i| t[i] * grid.area(i))
             .sum()
     };
-    let (total, polar) = (heat(&t), band(&t));
+    let (total, polar) = (heat(&t, &deep), band(&t));
     let mut frozen = vec![0.0; n];
     for _ in 0..10 {
         circulation.advect(
@@ -82,11 +86,12 @@ fn the_ekman_transport_carries_heat_toward_the_equator_and_keeps_it() {
             setup.params.ocean_capacity,
             setup.dt,
             &mut t,
+            &mut deep,
             &mut frozen,
         );
     }
     assert!(
-        ((heat(&t) - total) / total).abs() < 1e-12,
+        ((heat(&t, &deep) - total) / total).abs() < 1e-12,
         "the heat is kept"
     );
     assert!(band(&t) < polar, "the cold water moves toward the poles");
@@ -346,7 +351,15 @@ fn manual_warm_gyres() {
         .filter(|&i| !setup.land[i])
         .map(|i| model.grid().area(i))
         .sum();
-    let before = heat(&t, &frozen);
+    let mut deep = state.deep.clone();
+    let cd = circulation.deep_capacity();
+    let deep_heat = |d: &[f64]| -> f64 {
+        (0..n)
+            .filter(|&i| water[i] != Water::Land)
+            .map(|i| cd * d[i] * model.grid().area(i))
+            .sum()
+    };
+    let before = heat(&t, &frozen) + deep_heat(&deep);
     circulation.advect(
         model.grid(),
         &water,
@@ -354,11 +367,12 @@ fn manual_warm_gyres() {
         capacity,
         setup.dt,
         &mut t,
+        &mut deep,
         &mut frozen,
     );
     eprintln!(
         "heat of the advection {:.3} W/m²",
-        (heat(&t, &frozen) - before) / (sea * setup.dt)
+        (heat(&t, &frozen) + deep_heat(&deep) - before) / (sea * setup.dt)
     );
     // The parts of the current: the Ekman current at the depth of the
     // drogues, and the rest from the gyres.
@@ -416,23 +430,21 @@ fn the_transport_of_the_gyres_through_the_edges_has_no_divergence() {
     }
 }
 
-#[test]
-fn the_return_flow_takes_the_weight_of_codron() {
-    use isotherm_sim::circulation::return_weight;
-    assert!((return_weight(0.0, 1.0) - 1.0 / 3.0).abs() < 1e-12);
-    assert!((return_weight(1.0, 1.0) - 2.0 / 3.0).abs() < 1e-12);
-    assert!((return_weight(1.0, 0.0) - 1.0).abs() < 1e-12);
-    assert!((return_weight(0.0, 0.0) - 2.0 / 3.0).abs() < 1e-12);
-}
-
-#[test]
-fn the_ekman_flow_into_a_coast_keeps_the_heat_and_stays_bounded() {
-    // Westerlies push the Ekman transport toward the equator, against a
-    // coast of land along the equator.
-    let (grid, mut setup) = ocean();
+/// The Ekman flow of westerlies of 0.2 N/m² against a coast of land along
+/// the equator, on a grid of face size `face`, for `steps` steps. Returns
+/// the largest heating of the surface layer of a cell next to the coast in
+/// the first step, in W/m², and the change of the heat of the sea over the
+/// steps, as a share of the heat above the freezing point. Checks that each
+/// temperature stays between the coldest and the warmest at the start.
+fn coast(face: usize, steps: usize) -> (f64, f64) {
+    let mut world = World::flat("Ocean", Planet::earth(), 16);
+    world.terrain.sea_level_m = 100.0;
+    let grid = Grid::new(face);
+    let mut setup = Setup::new(&world, &grid, Params::earth());
     let n = grid.len();
     for i in 0..n {
         setup.land[i] = grid.lat_lon(i).0.to_degrees().abs() < 10.0;
+        setup.sea_depth_m[i] = if setup.land[i] { 0.0 } else { 4000.0 };
     }
     let freezing = setup.params.freezing_k;
     let mut circulation = Circulation::new(&grid, &setup, &vec![288.0; n]);
@@ -449,35 +461,68 @@ fn the_ekman_flow_into_a_coast_keeps_the_heat_and_stays_bounded() {
     let mut t: Vec<f64> = (0..n)
         .map(|i| freezing + 30.0 * grid.lat_lon(i).0.cos().powi(2))
         .collect();
-    let sea = |t: &[f64]| -> f64 {
+    let mut deep: Vec<f64> = t.iter().map(|t| (2.0 * t + freezing) / 3.0).collect();
+    let (cs, cd) = (setup.params.ocean_capacity, circulation.deep_capacity());
+    let sea = |t: &[f64], d: &[f64]| -> f64 {
         (0..n)
             .filter(|&i| !setup.land[i])
-            .map(|i| (t[i] - freezing) * grid.area(i))
+            .map(|i| (cs * (t[i] - freezing) + cd * (d[i] - freezing)) * grid.area(i))
             .sum()
     };
-    let (total, hottest) = (sea(&t), 30.0 + freezing);
+    let (lo, hi) = (freezing, freezing + 30.0);
+    let total = sea(&t, &deep);
     let mut frozen = vec![0.0; n];
-    for _ in 0..360 {
+    let mut heating: f64 = 0.0;
+    for step in 0..steps {
+        let before = t.clone();
         circulation.advect(
             &grid,
             &water,
             freezing,
-            setup.params.ocean_capacity,
+            cs,
             setup.dt,
             &mut t,
+            &mut deep,
             &mut frozen,
         );
+        if step == 0 {
+            for i in 0..n {
+                let coastal = !setup.land[i]
+                    && grid
+                        .edges(i)
+                        .iter()
+                        .any(|e| setup.land[e.neighbor as usize]);
+                if coastal {
+                    heating = heating.max((cs * (t[i] - before[i]) / setup.dt).abs());
+                }
+            }
+        }
     }
-    assert!(((sea(&t) - total) / total).abs() < 1e-9, "the heat is kept");
-    for i in 0..n {
-        if !setup.land[i] {
+    for i in (0..n).filter(|&i| !setup.land[i]) {
+        for v in [t[i], deep[i]] {
             assert!(
-                t[i] <= hottest + 1e-9 && t[i] >= freezing - 1e-9,
-                "cell {i}: {}",
-                t[i]
+                v <= hi + 1e-9 && v >= lo - 1e-9,
+                "face {face}, cell {i}: {v}"
             );
         }
     }
+    (heating, (sea(&t, &deep) - total) / total)
+}
+
+#[test]
+fn the_ekman_flow_into_a_coast_keeps_the_heat_and_stays_bounded() {
+    let (coarse, kept_coarse) = coast(16, 360);
+    let (fine, kept_fine) = coast(32, 360);
+    eprintln!("coast heating {coarse:.1} W/m² at 16, {fine:.1} W/m² at 32");
+    assert!(
+        kept_coarse.abs() < 1e-9 && kept_fine.abs() < 1e-9,
+        "the heat is kept"
+    );
+    // The heating next to the coast does not grow as the cells get smaller.
+    assert!(
+        fine <= 1.2 * coarse,
+        "{fine:.1} W/m² at 32 against {coarse:.1} W/m² at 16"
+    );
 }
 
 #[test]
@@ -580,17 +625,24 @@ fn heat_budget(model: &isotherm_sim::Model, full: bool) -> [[f64; 4]; 16] {
             p.freezing_k
         }
     };
-    // The convergence of each part in each cell, in W.
-    let converge = |t: &[f64], heat: &[f64]| -> Vec<f64> {
+    // The convergence of each part in each cell, with the deep layer, in W.
+    let cd = circulation.deep_capacity();
+    let converge = |t: &[f64], d: &[f64], heat: &[f64]| -> Vec<f64> {
         (0..n)
-            .map(|i| match water[i] {
-                Water::Land => 0.0,
-                Water::Open => capacity * (t[i] - st.temperature[i]) / setup.dt * grid.area(i) * a2,
-                Water::Frozen => heat[i] * grid.area(i) * a2,
+            .map(|i| {
+                let deep = cd * (d[i] - st.deep[i]) / setup.dt * grid.area(i) * a2;
+                match water[i] {
+                    Water::Land => 0.0,
+                    Water::Open => {
+                        capacity * (t[i] - st.temperature[i]) / setup.dt * grid.area(i) * a2 + deep
+                    }
+                    Water::Frozen => heat[i] * grid.area(i) * a2 + deep,
+                }
             })
             .collect()
     };
     let mut t = st.temperature.clone();
+    let mut d = st.deep.clone();
     let mut heat = vec![0.0; n];
     circulation.advect(
         grid,
@@ -599,9 +651,10 @@ fn heat_budget(model: &isotherm_sim::Model, full: bool) -> [[f64; 4]; 16] {
         capacity,
         setup.dt,
         &mut t,
+        &mut d,
         &mut heat,
     );
-    let advection = converge(&t, &heat);
+    let advection = converge(&t, &d, &heat);
     let depth = capacity / (1025.0 * 3990.0);
     let transport = circulation.transport();
     let gyres: Vec<f64> = (0..n)
@@ -635,7 +688,7 @@ fn heat_budget(model: &isotherm_sim::Model, full: bool) -> [[f64; 4]; 16] {
         &mut t,
         &mut heat,
     );
-    let diffusion = converge(&t, &heat);
+    let diffusion = converge(&t, &st.deep, &heat);
     if let Ok(list) = std::env::var("DIAG_CELLS") {
         for i in list.split(',').filter_map(|c| c.parse::<usize>().ok()) {
             let a = grid.area(i) * a2;
@@ -645,14 +698,14 @@ fn heat_budget(model: &isotherm_sim::Model, full: bool) -> [[f64; 4]; 16] {
                 .map(|e| setup.land[e.neighbor as usize])
                 .collect();
             eprintln!(
-                "cell {i}: T {:.1} °C, ice {:.2}, W/m² gyres {:.0}, Ekman {:.0}, diffusion {:.0}, land edges {land:?}, transport {:?}, convergence {:.2e}",
+                "cell {i}: T {:.1} °C, ice {:.2}, W/m² gyres {:.0}, Ekman {:.0}, diffusion {:.0}, land edges {land:?}, transport {:?}, upwelling {:.2e}",
                 st.temperature[i] - 273.15,
                 st.ice[i],
                 gyres[i] / a,
                 (advection[i] - gyres[i]) / a,
                 diffusion[i] / a,
                 transport[i].map(|x| (x / 1e5).round() / 10.0),
-                circulation.convergence()[i],
+                circulation.upwelling()[i],
             );
             let (rates, sub) = circulation.inflow();
             for (k, e) in grid.edges(i).iter().enumerate() {

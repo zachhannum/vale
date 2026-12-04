@@ -116,6 +116,9 @@ pub struct State {
     pub ice: Vec<f64>,
     /// The share of each sea cell under ice.
     pub ice_fraction: Vec<f64>,
+    /// The temperature of the deep layer of the ocean below the mixed
+    /// layer of each sea cell, in K.
+    pub deep: Vec<f64>,
     /// The snow of each band of height of each land cell, and the snow on
     /// the floes of each sea cell in its first band, in kg/m².
     pub snow: Vec<f64>,
@@ -127,6 +130,7 @@ impl State {
         self.temperature.iter().all(|t| t.is_finite() && *t > 0.0)
             && self.ground.iter().all(|t| t.is_finite())
             && self.ice.iter().all(|x| x.is_finite())
+            && self.deep.iter().all(|t| t.is_finite() && *t > 0.0)
             && self.snow.iter().all(|x| x.is_finite())
     }
 
@@ -135,6 +139,7 @@ impl State {
             + self.ground.capacity()
             + self.ice.capacity()
             + self.ice_fraction.capacity()
+            + self.deep.capacity()
             + self.snow.capacity())
             * 8) as u64
     }
@@ -291,11 +296,16 @@ impl Setup {
                 ground[i] = temperature[i] - self.lapse * self.height_m[i];
             }
         }
+        // The deep layer starts at the temperature of the return flow of
+        // the 1.5-layer scheme of Codron (2012, Eq. 4), with α = 2/3.
+        let tf = self.params.freezing_k;
+        let deep = temperature.iter().map(|t| (2.0 * t + tf) / 3.0).collect();
         State {
             temperature,
             ground,
             ice: vec![0.0; n],
             ice_fraction: vec![0.0; n],
+            deep,
             snow: vec![0.0; n * SNOW_BANDS],
         }
     }
