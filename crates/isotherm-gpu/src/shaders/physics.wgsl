@@ -939,15 +939,14 @@ fn phys_dry(@builtin(global_invocation_id) id: vec3<u32>) {
 // ---------------------------------------------------------------------------
 // The boundary layer and the surface fluxes of the tiles.
 
-fn drag_coefficient(z_a: f32, z0: f32, ri: f32) -> f32 {
+// The drag coefficients for momentum and for heat: the stable functions of
+// Viterbo et al. (1999) with b = 5 and d = 1, as `drag_coefficients` of the CPU.
+fn drag_coefficients(z_a: f32, z0: f32, ri: f32) -> vec2<f32> {
     let r = P.kappa_vk / log(max(z_a / z0, 1.0 + 1e-6));
     let neutral = r * r;
-    if ri <= 0.0 { return neutral; }
-    if ri < P.ri_c {
-        let x = 1.0 - ri / P.ri_c;
-        return neutral * x * x;
-    }
-    return 0.0;
+    if ri <= 0.0 { return vec2<f32>(neutral, neutral); }
+    let root = sqrt(1.0 + ri);
+    return vec2<f32>(neutral / (1.0 + 10.0 * ri / root), neutral / (1.0 + 10.0 * ri * root));
 }
 
 fn k_b(u_star: f32, ri: f32, ln_z0: f32, z: f32) -> f32 {
@@ -1015,6 +1014,7 @@ fn phys_bound(@builtin(global_invocation_id) id: vec3<u32>) {
     let rho_a = rd(F_PF, b) / (R_D * t_b);
     let s_a = CP * t_b + rd(F_PHI, b);
     var c_h = array<f32, 3>(0.0, 0.0, 0.0);
+    var c_m = array<f32, 3>(0.0, 0.0, 0.0);
     var drag_mean = 0.0;
     var ri_mean = 0.0;
     var ln_z0 = 0.0;
@@ -1023,9 +1023,10 @@ fn phys_bound(@builtin(global_invocation_id) id: vec3<u32>) {
         if share <= 0.0 { continue; }
         let s_s = CP * tl(i, 1u);
         let ri = g * z_a * (s_a - s_s) / (CP * t_b * speed_a * speed_a);
-        let cd = drag_coefficient(z_a, tl(i, 3u), ri);
-        c_h[i] = rho_a * cd * speed_a;
-        drag_mean += share * cd;
+        let cd = drag_coefficients(z_a, tl(i, 3u), ri);
+        c_h[i] = rho_a * cd.y * speed_a;
+        c_m[i] = rho_a * cd.x * speed_a;
+        drag_mean += share * cd.x;
         ri_mean += share * ri;
         ln_z0 += share * log(tl(i, 3u));
     }
@@ -1161,7 +1162,7 @@ fn phys_bound(@builtin(global_invocation_id) id: vec3<u32>) {
     xs[0] = (r1 * a22 - a12 * r2) / det;
     xs[1] = (a11 * r2 - a21 * r1) / det;
     var drag_sfc = 0.0;
-    for (var i = 0u; i < 3u; i++) { drag_sfc += tl(i, 0u) * c_h[i]; }
+    for (var i = 0u; i < 3u; i++) { drag_sfc += tl(i, 0u) * c_m[i]; }
     for (var n = 2u; n < 5u; n++) {
         let old = rd(F_W + n - 2u, b);
         let e_n = rd(F_E + n, b - 1u);
@@ -1205,7 +1206,7 @@ fn phys_bound(@builtin(global_invocation_id) id: vec3<u32>) {
         op(o + 2u, evap);
         op(o + 3u, lw_down - SIGMA * t3 * ts - 4.0 * SIGMA * t3 * dtemp);
         op(o + 4u, tl(i, 7u) * (tl(i, 8u) - ts - dtemp));
-        let st = ch * w_new_b;
+        let st = c_m[i] * w_new_b;
         op(o + 5u, st.x);
         op(o + 6u, st.y);
         op(o + 7u, st.z);

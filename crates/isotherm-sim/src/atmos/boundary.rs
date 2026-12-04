@@ -13,20 +13,28 @@
 use super::{CP, Physics, R_D, SIGMA, Scratch, TILES, Tile};
 use crate::model::saturation;
 
-/// The drag coefficient of the surface layer for the bulk Richardson number
-/// `ri` of the lowest level: `κ² / ln²(z_a / z_0)` for `ri ≤ 0`, times
-/// `(1 − ri / Ri_c)²` for `0 < ri < Ri_c`, and 0 above `Ri_c` (Frierson et
-/// al. 2006). The same coefficient serves momentum, heat, and water, with
-/// `z_0h = z_0`.
-pub fn drag_coefficient(phys: &Physics, z_a: f64, z0: f64, ri: f64) -> f64 {
+/// The constants `b` and `d` of the stable functions of the surface layer
+/// (Viterbo et al. 1999; ECMWF IFS documentation CY25r1, Part IV, Eqs. 3.32
+/// and 3.33).
+pub const STABLE_B: f64 = 5.0;
+pub const STABLE_D: f64 = 1.0;
+
+/// The drag coefficients of the surface layer for momentum and for heat and
+/// water, for the bulk Richardson number `ri` of the lowest level:
+/// `κ² / ln²(z_a / z_0)` for `ri ≤ 0` (Frierson et al. 2006), times the
+/// stable functions of Viterbo et al. (1999) for `ri > 0`:
+/// `1 / (1 + 2 b ri / √(1 + d ri))` for momentum and
+/// `1 / (1 + 2 b ri √(1 + d ri))` for heat, with `z_0h = z_0`.
+pub fn drag_coefficients(phys: &Physics, z_a: f64, z0: f64, ri: f64) -> [f64; 2] {
     let neutral = (phys.kappa_vk / (z_a / z0).max(1.0 + 1e-6).ln()).powi(2);
     if ri <= 0.0 {
-        neutral
-    } else if ri < phys.ri_c {
-        neutral * (1.0 - ri / phys.ri_c).powi(2)
-    } else {
-        0.0
+        return [neutral; 2];
     }
+    let root = (1.0 + STABLE_D * ri).sqrt();
+    [
+        neutral / (1.0 + 2.0 * STABLE_B * ri / root),
+        neutral / (1.0 + 2.0 * STABLE_B * ri * root),
+    ]
 }
 
 /// The constants of the terrain spectrum of Beljaars, Brown, and Wood (2004;
@@ -316,6 +324,7 @@ pub fn solve(
     let rho_a = x.p_full[b] / (R_D * t[b]);
     let s_a = CP * t[b] + scratch.phi[b];
     let mut c_h = [0.0; TILES];
+    let mut c_m = [0.0; TILES];
     let (mut drag_mean, mut ri_mean, mut ln_z0) = (0.0, 0.0, 0.0);
     for (i, tile) in tiles.iter().enumerate() {
         if tile.share <= 0.0 {
@@ -323,9 +332,10 @@ pub fn solve(
         }
         let s_s = CP * tile.t_s + x.phi_s;
         let ri = g * z_a * (s_a - s_s) / (CP * t[b] * speed_a * speed_a);
-        let cd = drag_coefficient(phys, z_a, tile.z0, ri);
-        c_h[i] = rho_a * cd * speed_a;
-        drag_mean += tile.share * cd;
+        let [cm, ch] = drag_coefficients(phys, z_a, tile.z0, ri);
+        c_h[i] = rho_a * ch * speed_a;
+        c_m[i] = rho_a * cm * speed_a;
+        drag_mean += tile.share * cm;
         ri_mean += tile.share * ri;
         ln_z0 += tile.share * tile.z0.ln();
     }
@@ -462,7 +472,7 @@ pub fn solve(
     let mut xs = [0.0; 4];
     xs[0] = (r1 * a22 - a12 * r2) / det;
     xs[1] = (a11 * r2 - a21 * r1) / det;
-    let drag_sfc: f64 = (0..TILES).map(|i| tiles[i].share * c_h[i]).sum();
+    let drag_sfc: f64 = (0..TILES).map(|i| tiles[i].share * c_m[i]).sum();
     for n in 2..4 {
         let old = if n == 2 { u[b] } else { v[b] };
         let (e_n, f_n) = (scratch.elim[n][b - 1], scratch.elim[4 + n][b - 1]);
@@ -505,7 +515,7 @@ pub fn solve(
         flux.latent = phys.lv * evaporation;
         flux.lw_net = x.lw_down - SIGMA * tile.t_s.powi(4) - 4.0 * SIGMA * tile.t_s.powi(3) * dtemp;
         flux.conduction = tile.conductance * (tile.t_deep - tile.t_s - dtemp);
-        flux.stress = [ch * new_bottom[2], ch * new_bottom[3]];
+        flux.stress = [c_m[i] * new_bottom[2], c_m[i] * new_bottom[3]];
         flux.exchange = ch;
         stress[0] += w * flux.stress[0];
         stress[1] += w * flux.stress[1];

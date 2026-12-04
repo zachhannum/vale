@@ -863,6 +863,19 @@ The layer of the classes can also show As, tropical with a dry summer, which Bec
 
 Sources: Beck et al. (2023), Peel, Finlayson, and McMahon (2007).
 
+### Surface layer of the core
+
+The flux of each tile to the lowest level of the core uses the bulk formula `F = ρ C |V| Δ`, with the bulk Richardson number `Ri` of the lowest level and a speed of at least 1 m/s. In unstable air, `C` is the neutral coefficient `κ² / ln²(z_a / z_0)` of Frierson et al. (2006). In stable air, `C` has the stable functions of Viterbo et al. (1999), with `b = 5` and `d = 1`, as the IFS documentation CY25r1 (ECMWF 2003, Part IV, Eqs. 3.32 and 3.33) gives them:
+
+```text
+C_M = C_N / (1 + 2 b Ri / sqrt(1 + d Ri))    momentum
+C_H = C_N / (1 + 2 b Ri sqrt(1 + d Ri))      heat and water
+```
+
+The lowest level of the core is about 150 to 200 m above the ground, so its bulk Richardson number over winter sea ice and snow is often above 1. A function with a cutoff then stops the exchange, and the surface cools without a limit. Beljaars (2012) gives this run-away cooling as the reason for the long tail of these functions, and he reports that the change to them reduced the winter cold bias of the ECMWF model.
+
+Sources: Frierson et al. (2006), Viterbo et al. (1999), ECMWF (2003), Beljaars (2012).
+
 ### Vertical diffusion of the free air
 
 Above the boundary layer, the air column mixes momentum, dry static energy, and humidity with the diffusivity of Holtslag and Boville (1993), as in CCM3 (Kiehl et al. 1998). At each interface between two levels:
@@ -1125,6 +1138,8 @@ Barth, T. J., & Jespersen, D. C. (1989). The design and application of upwind sc
 
 Beck, H. E., McVicar, T. R., Vergopolan, N., Berg, A., Lutsko, N. J., Dufour, A., Zeng, Z., Jiang, X., van Dijk, A. I. J. M., & Miralles, D. G. (2023). High-resolution (1 km) Köppen-Geiger maps for 1901–2099 based on constrained CMIP6 projections. Scientific Data, 10, 724. https://doi.org/10.1038/s41597-023-02549-6
 
+Beljaars, A. (2012). The stable boundary layer in the ECMWF model. ECMWF/GABLS Workshop on Diurnal Cycles and the Stable Boundary Layer, 7–10 November 2011, 1–10.
+
 Beljaars, A. C. M., Brown, A. R., & Wood, N. (2004). A new parametrization of turbulent orographic form drag. Quarterly Journal of the Royal Meteorological Society, 130(599), 1327–1347. https://doi.org/10.1256/qj.03.73
 
 Berger, A. L. (1978). Long-term variations of daily insolation and Quaternary climatic changes. Journal of the Atmospheric Sciences, 35(12), 2362–2367. https://doi.org/10.1175/1520-0469(1978)035<2362:ltvodi>2.0.co;2
@@ -1136,6 +1151,8 @@ Braithwaite, R. J. (1995). Positive degree-day factors for ablation on the Green
 Briegleb, B. P., Bitz, C. M., Hunke, E. C., Lipscomb, W. H., Holland, M. M., Schramm, J. L., & Moritz, R. E. (2004). Scientific description of the sea ice component in the Community Climate System Model, Version 3 (NCAR Technical Note NCAR/TN-463+STR). National Center for Atmospheric Research. https://doi.org/10.5065/D6HH6H1P
 
 Briggs, W. L., Henson, V. E., & McCormick, S. F. (2000). A Multigrid Tutorial (2nd ed.). SIAM. https://doi.org/10.1137/1.9780898719505
+
+Brunette, C., Tremblay, L. B., & Newton, R. (2022). A new state-dependent parameterization for the free drift of sea ice. The Cryosphere, 16(2), 533–557. https://doi.org/10.5194/tc-16-533-2022
 
 Budyko, M. I. (1969). The effect of solar radiation variations on the climate of the Earth. Tellus, 21(5), 611–619. https://doi.org/10.1111/j.2153-3490.1969.tb00466.x
 
@@ -1157,6 +1174,8 @@ Donohoe, A., & Battisti, D. S. (2011). Atmospheric and surface contributions to 
 
 Durran, D. R., & Blossey, P. N. (2012). Implicit–explicit multistep methods for fast-wave–slow-wave problems. Monthly Weather Review, 140(4), 1307–1325. https://doi.org/10.1175/MWR-D-11-00088.1
 
+ECMWF (2003). IFS documentation CY25r1, Part IV: Physical processes. European Centre for Medium-Range Weather Forecasts.
+
 ECMWF. (2021). IFS Documentation CY47R3 – Part IV: Physical processes. European Centre for Medium-Range Weather Forecasts. https://doi.org/10.21957/eyrpir4vj
 
 Ekman, V. W. (1905). On the influence of the earth's rotation on ocean-currents. Arkiv för Matematik, Astronomi och Fysik, 2(11), 1–52.
@@ -1170,6 +1189,8 @@ Elipot, S., Sykulski, A., Lumpkin, R., Centurioni, L., & Pazos, M. (2022). Hourl
 European Centre for Medium-Range Weather Forecasts. (2019). ERA5 Reanalysis (Monthly Mean 0.25 Degree Latitude-Longitude Grid). NSF National Center for Atmospheric Research. https://doi.org/10.5065/P8GT-0R61
 
 Ferziger, J. H., & Perić, M. (2002). Computational Methods for Fluid Dynamics (3rd ed.). Springer.
+
+Flato, G. M., & Hibler, W. D. (1992). Modeling pack ice as a cavitating fluid. Journal of Physical Oceanography, 22(6), 626–651. https://doi.org/10.1175/1520-0485(1992)022<0626:MPIAAC>2.0.CO;2
 
 Forgan, D. (2014). Assessing circumbinary habitable zones using latitudinal energy balance modelling. Monthly Notices of the Royal Astronomical Society, 437(2), 1352–1361. https://doi.org/10.1093/mnras/stt1964
 
@@ -1232,6 +1253,8 @@ Karger, D. N., Conrad, O., Böhner, J., Kawohl, T., Kreft, H., Soria-Auza, R. W.
 Kiehl, J. T., & Trenberth, K. E. (1997). Earth's annual global mean energy budget. Bulletin of the American Meteorological Society, 78(2), 197–208. https://doi.org/10.1175/1520-0477(1997)078<0197:EAGMEB>2.0.CO;2
 
 Kiehl, J. T., Hack, J. J., Bonan, G. B., Boville, B. A., Briegleb, B. P., Williamson, D. L., & Rasch, P. J. (1998). The National Center for Atmospheric Research Community Climate Model: CCM3. Journal of Climate, 11(6), 1131–1149. https://doi.org/10.1175/1520-0442(1998)011<1131:TNCFAR>2.0.CO;2
+
+Kimura, N. (2004). Sea ice motion in response to surface wind and ocean current in the Southern Ocean. Journal of the Meteorological Society of Japan, 82(4), 1223–1231. https://doi.org/10.2151/jmsj.2004.1223
 
 King, M. D., Platnick, S., Menzel, W. P., Ackerman, S. A., & Hubanks, P. A. (2013). Spatial and temporal distribution of clouds observed by MODIS onboard the Terra and Aqua satellites. IEEE Transactions on Geoscience and Remote Sensing, 51(7), 3826–3852. https://doi.org/10.1109/TGRS.2012.2227333
 
@@ -1355,6 +1378,8 @@ Stull, R. (2017). Practical Meteorology: An Algebra-based Survey of Atmospheric 
 
 Sverdrup, H. U. (1947). Wind-driven currents in a baroclinic ocean; with application to the equatorial currents of the eastern Pacific. Proceedings of the National Academy of Sciences, 33(11), 318–326. https://doi.org/10.1073/pnas.33.11.318
 
+Thorndike, A. S., & Colony, R. (1982). Sea ice motion in response to geostrophic winds. Journal of Geophysical Research, 87(C8), 5845–5852. https://doi.org/10.1029/JC087iC08p05845
+
 Thornthwaite, C. W. (1948). An approach toward a rational classification of climate. Geographical Review, 38(1), 55–94. https://doi.org/10.2307/210739
 
 Thuburn, J., Ringler, T. D., Skamarock, W. C., & Klemp, J. B. (2009). Numerical representation of geostrophic modes on arbitrarily structured C-grids. Journal of Computational Physics, 228(22), 8321–8335. https://doi.org/10.1016/j.jcp.2009.08.006
@@ -1366,6 +1391,8 @@ Trottenberg, U., Oosterlee, C. W., & Schüller, A. (2001). Multigrid. Academic P
 UNEP. (1992). World Atlas of Desertification (N. Middleton & D. S. G. Thomas, Eds.). Edward Arnold.
 
 Vallis, G. K. (2017). Atmospheric and Oceanic Fluid Dynamics (2nd ed.). Cambridge University Press. https://doi.org/10.1017/9781107588417
+
+Viterbo, P., Beljaars, A., Mahfouf, J.-F., & Teixeira, J. (1999). The representation of soil moisture freezing and its impact on the stable boundary layer. Quarterly Journal of the Royal Meteorological Society, 125(559), 2401–2426. https://doi.org/10.1002/qj.49712555904
 
 Yu, H., Kaufman, Y. J., Chin, M., Feingold, G., Remer, L. A., Anderson, T. L., Balkanski, Y., Bellouin, N., Boucher, O., Christopher, S., DeCola, P., Kahn, R., Koch, D., Loeb, N., Reddy, M. S., Schulz, M., Takemura, T., & Zhou, M. (2006). A review of measurement-based assessments of the aerosol direct radiative effect and forcing. Atmospheric Chemistry and Physics, 6(3), 613–666. https://doi.org/10.5194/acp-6-613-2006
 

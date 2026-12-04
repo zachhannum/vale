@@ -859,23 +859,28 @@ fn the_saturation_humidity_follows_clausius_clapeyron() {
 }
 
 #[test]
-fn the_drag_decreases_with_the_richardson_number_and_is_zero_above_the_critical_one() {
+fn the_drag_decreases_with_the_richardson_number_and_keeps_a_long_tail() {
     let phys = Physics::earth();
     let (z_a, z0) = (250.0_f64, 3.21e-5_f64);
     let neutral = (0.4 / (z_a / z0).ln()).powi(2);
-    assert!((boundary::drag_coefficient(&phys, z_a, z0, 0.0) - neutral).abs() < 1e-15);
-    assert_eq!(boundary::drag_coefficient(&phys, z_a, z0, -5.0), neutral);
-    let mut last = neutral;
-    for i in 1..100 {
-        let ri = i as f64 / 100.0 * phys.ri_c;
-        let c = boundary::drag_coefficient(&phys, z_a, z0, ri);
-        assert!(c < last, "{ri}");
-        last = c;
+    let c = |ri: f64| boundary::drag_coefficients(&phys, z_a, z0, ri);
+    assert!((c(0.0)[0] - neutral).abs() < 1e-15 && (c(0.0)[1] - neutral).abs() < 1e-15);
+    assert_eq!(c(-5.0), [neutral; 2]);
+    let mut last = [neutral; 2];
+    for i in 1..400 {
+        let ri = i as f64 / 100.0;
+        let now = c(ri);
+        assert!(now[0] < last[0] && now[1] < last[1], "{ri}");
+        // Heat mixes less than momentum in stable air, and neither stops.
+        assert!(now[1] < now[0] && now[1] > 0.0, "{ri}");
+        last = now;
     }
-    assert_eq!(boundary::drag_coefficient(&phys, z_a, z0, phys.ri_c), 0.0);
-    assert_eq!(boundary::drag_coefficient(&phys, z_a, z0, 3.0), 0.0);
+    // The values of Viterbo et al. (1999) with b = 5 and d = 1.
+    let f = |ri: f64| c(ri).map(|x| x / neutral);
+    assert!((f(1.0)[1] - 1.0 / (1.0 + 10.0 * 2f64.sqrt())).abs() < 1e-12);
+    assert!((f(1.0)[0] - 1.0 / (1.0 + 10.0 / 2f64.sqrt())).abs() < 1e-12);
     // A rougher surface drags more.
-    assert!(boundary::drag_coefficient(&phys, z_a, 0.1, 0.0) > neutral);
+    assert!(boundary::drag_coefficients(&phys, z_a, 0.1, 0.0)[0] > neutral);
     // Neutral drag over the sea is of the order of 1e-3 (Frierson et al. 2006).
     assert!(neutral > 5e-4 && neutral < 2e-3, "{neutral}");
 }
