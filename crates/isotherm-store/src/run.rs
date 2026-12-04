@@ -132,6 +132,7 @@ pub(crate) fn write_run(tx: &Transaction, state: &RunState) -> Result<(), StoreE
     grid.execute(params!["ground", deflate_f64(&state.ground_k)?])?;
     grid.execute(params!["ice_m", deflate_f64(&state.ice_m)?])?;
     grid.execute(params!["ice_fraction", deflate_f64(&state.ice_fraction)?])?;
+    grid.execute(params!["deep", deflate_f64(&state.deep_k)?])?;
     grid.execute(params!["snow_kg", deflate_f64(&state.snow_kg)?])?;
     grid.execute(params![
         "streamfunction",
@@ -354,6 +355,12 @@ fn read_run_of(conn: &Connection, any_version: bool) -> Result<Option<RunState>,
         ground_k: grid("ground")?,
         ice_m: grid("ice_m")?,
         ice_fraction: grid("ice_fraction")?,
+        // A run from before the deep layer starts it from the temperature.
+        deep_k: match grid("deep") {
+            Ok(deep) => deep,
+            Err(StoreError::Corrupt(_)) => Vec::new(),
+            Err(e) => return Err(e),
+        },
         snow_kg: sized("snow_kg", len * isotherm_sim::model::SNOW_BANDS)?,
         means,
         // A streamfunction of another grid of the gyres is left out, and

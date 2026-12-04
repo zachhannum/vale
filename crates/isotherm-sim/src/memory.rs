@@ -53,11 +53,11 @@ pub fn model_bytes(face_size: usize) -> u64 {
 }
 
 /// The heap bytes of the terrain of a [`crate::Setup`] at face size `n`:
-/// the land, the mean height, the height and relief of each band, the mass
-/// of the air above the mean height, and the slope.
+/// the land, the mean height, the depth of the sea, the height and relief
+/// of each band, the mass of the air above the mean height, and the slope.
 pub fn setup_bytes(face_size: usize) -> u64 {
     let bands = 2 * size_of::<[f64; model::SNOW_BANDS]>() as u64;
-    cells(face_size) as u64 * (8 + bands + 1 + 8 + 8 + 24)
+    cells(face_size) as u64 * (8 + 8 + bands + 1 + 8 + 8 + 24)
 }
 
 /// The heap bytes of a [`crate::Ledger`] at face size `n`, with all of its
@@ -72,9 +72,9 @@ pub fn ledger_bytes(face_size: usize) -> u64 {
 /// copy.
 pub fn snapshot_bytes(face_size: usize) -> u64 {
     // Grids of f64: the temperature, the ground, the ice, the ice fraction,
-    // the snow of each band, the humidity, the soil water, the leaves, and
-    // the canopy, and the streamfunction of the gyres.
-    cells(face_size) as u64 * (8 + crate::model::SNOW_BANDS as u64) * 8
+    // the deep layer, the snow of each band, the humidity, the soil water,
+    // the leaves, and the canopy, and the streamfunction of the gyres.
+    cells(face_size) as u64 * (9 + crate::model::SNOW_BANDS as u64) * 8
         + cells(crate::gyre::face_size(face_size)) as u64 * 8
         + model::air_state_len(face_size) as u64 * 8
         + means_bytes(face_size)
@@ -100,7 +100,7 @@ pub fn preview_model_bytes(face_size: usize) -> u64 {
 /// `n`, beside the model that it copies, as [`snapshot_bytes`] for the
 /// core.
 pub fn preview_snapshot_bytes(face_size: usize) -> u64 {
-    cells(face_size) as u64 * (8 + model::SNOW_BANDS as u64) * 8
+    cells(face_size) as u64 * (9 + model::SNOW_BANDS as u64) * 8
         + cells(crate::gyre::face_size(face_size)) as u64 * 8
         + Air::state_len(face_size) as u64 * 8
         + means_bytes(face_size)
@@ -141,10 +141,10 @@ mod tests {
     /// The bytes of a run at each face size: the preview at 32, and the core
     /// from 64.
     const TABLE: [(usize, u64, u64); 4] = [
-        (32, 42_455_175, 11_023_439),
-        (64, 200_198_288, 51_927_375),
-        (128, 540_970_384, 186_407_247),
-        (256, 1_905_235_856, 724_326_735),
+        (32, 42_799_239, 11_072_591),
+        (64, 201_574_544, 52_123_983),
+        (128, 546_475_408, 187_193_679),
+        (256, 1_927_255_952, 727_472_463),
     ];
 
     #[test]

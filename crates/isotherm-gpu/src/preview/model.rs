@@ -44,11 +44,11 @@ const SUMS: u64 = 13;
 /// The bytes of the buffers on the GPU for each cell, other than the
 /// solve: the terrain, the state, the work, the ocean, the edges, the
 /// the sea-level temperature, the lists and the table of the bands, the
-/// rates of the inflow, the water, the rain, the wind, the faces of the
-/// edges, the outflow, the inflow, the share kept, and the two buffers of
-/// the humidity, and the sums of the month.
+/// rates of the inflow, the deep layer and its rates, the water, the rain,
+/// the wind, the faces of the edges, the outflow, the inflow, the share
+/// kept, and the two buffers of the humidity, and the sums of the month.
 const BYTES_PER_CELL: u64 =
-    64 + 32 + 32 + 32 + 32 + 4 + 16 + 8 + 16 + 16 + 16 + 16 + 64 + 16 + 16 + 4 + 8 + 4 * SUMS;
+    64 + 32 + 32 + 32 + 32 + 4 + 16 + 8 + 36 + 16 + 16 + 16 + 64 + 16 + 16 + 4 + 8 + 4 * SUMS;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -74,7 +74,7 @@ struct CircUniform {
     h: f32,
     share: f32,
     hq: f32,
-    pad: f32,
+    deep_capacity: f32,
 }
 
 #[repr(C)]
@@ -369,6 +369,7 @@ struct Pipelines {
     advect_copy: wgpu::ComputePipeline,
     advect: wgpu::ComputePipeline,
     ocean_melt: wgpu::ComputePipeline,
+    ocean_mix: wgpu::ComputePipeline,
     output: wgpu::ComputePipeline,
     air_tsl: wgpu::ComputePipeline,
     air_band_sums: wgpu::ComputePipeline,
@@ -396,6 +397,7 @@ struct Groups {
     advect_copy: wgpu::BindGroup,
     advect: wgpu::BindGroup,
     ocean_melt: wgpu::BindGroup,
+    ocean_mix: wgpu::BindGroup,
     output: wgpu::BindGroup,
     air_reduce: [wgpu::BindGroup; 3],
     air_wind: wgpu::BindGroup,
@@ -442,6 +444,10 @@ pub struct GpuPreviewModel {
     /// readback, the dynamics on the CPU, and the upload.
     air_seconds: [f64; 3],
     rates: wgpu::Buffer,
+    /// The rates of the inflow into the deep layer through each edge.
+    deep_rates: wgpu::Buffer,
+    /// The temperature of the deep layer of each cell, in K.
+    deep: wgpu::Buffer,
     areas: Vec<f64>,
     face_size: usize,
     count: u32,
@@ -671,6 +677,9 @@ impl GpuPreviewModel {
             ),
         };
         let rates = gpu.zeros("isotherm rates", n as u64 * 32);
+        let deep_rates = gpu.zeros("isotherm deep rates", n as u64 * 16);
+        let deep_values: Vec<f32> = state.deep.iter().map(|&x| x as f32).collect();
+        let deep = gpu.storage("isotherm deep", bytemuck::cast_slice(&deep_values));
         let ocean_cells = gpu.zeros("isotherm ocean", n as u64 * 32);
         let edges = gpu.storage("isotherm edges", bytemuck::cast_slice(&edges));
         let water_buffer = gpu.storage("isotherm water", bytemuck::cast_slice(&waters));
@@ -700,6 +709,7 @@ impl GpuPreviewModel {
             advect_copy: pipeline("advect_copy"),
             advect: pipeline("advect"),
             ocean_melt: pipeline("ocean_melt"),
+            ocean_mix: pipeline("ocean_mix"),
             output: pipeline("output"),
             air_tsl: pipeline("air_tsl"),
             air_band_sums: pipeline("air_band_sums"),
@@ -793,7 +803,12 @@ impl GpuPreviewModel {
             ),
             advect_copy: gpu.group(
                 &p.advect_copy,
-                &[(0, &consts), (3, &state_buffer), (13, &ocean_cells)],
+                &[
+                    (0, &consts),
+                    (3, &state_buffer),
+                    (13, &ocean_cells),
+                    (42, &deep),
+                ],
             ),
             advect: gpu.group(
                 &p.advect,
@@ -804,6 +819,8 @@ impl GpuPreviewModel {
                     (15, &edges),
                     (16, &circ_uniform),
                     (19, &rates),
+                    (42, &deep),
+                    (43, &deep_rates),
                 ],
             ),
             ocean_melt: gpu.group(
@@ -814,6 +831,18 @@ impl GpuPreviewModel {
                     (3, &state_buffer),
                     (13, &ocean_cells),
                     (15, &edges),
+                    (16, &circ_uniform),
+                    (42, &deep),
+                ],
+            ),
+            ocean_mix: gpu.group(
+                &p.ocean_mix,
+                &[
+                    (0, &consts),
+                    (3, &state_buffer),
+                    (13, &ocean_cells),
+                    (16, &circ_uniform),
+                    (42, &deep),
                 ],
             ),
             output: gpu.group(
@@ -960,6 +989,8 @@ impl GpuPreviewModel {
             humidity_substeps: 1,
             circ_uniform,
             rates,
+            deep_rates,
+            deep,
             face_size: (n / 6).isqrt(),
             count: n as u32,
             areas,
@@ -989,20 +1020,24 @@ impl GpuPreviewModel {
         Ok(model)
     }
 
-    /// Uploads the circulation of the month: the rates of the inflow, and the currents.
+    /// Uploads the circulation of the month: the rates of the inflow and of
+    /// the vertical flow, and the currents.
     fn upload_circulation(&mut self) {
         let s = &self.setup;
         let (inflow, substeps) = self.circulation.inflow();
         self.substeps = substeps;
         self.humidity_substeps = humidity::substeps(&self.grid, s, Some(&self.ledger.means));
+        let (deep_inflow, downwelling) = self.circulation.deep_inflow();
         let rates: Vec<[f32; 8]> = inflow
             .iter()
-            .zip(self.circulation.convergence())
-            .map(|(r, &c)| {
+            .zip(self.circulation.upwelling())
+            .zip(downwelling)
+            .map(|((r, &up), &down)| {
                 let [a, b, d, e] = r.map(|x| x as f32);
-                [a, b, d, e, c as f32, 0.0, 0.0, 0.0]
+                [a, b, d, e, up as f32, down as f32, 0.0, 0.0]
             })
             .collect();
+        let deep_rates: Vec<[f32; 4]> = deep_inflow.iter().map(|r| r.map(|x| x as f32)).collect();
         let [ce, cn] = &mut self.current;
         for (i, c) in self.circulation.current().iter().enumerate() {
             let (east, north) = east_north(self.grid.center(i));
@@ -1013,10 +1048,11 @@ impl GpuPreviewModel {
             h: (s.dt / substeps as f64) as f32,
             share: (1.0 / substeps as f64) as f32,
             hq: (s.dt / self.humidity_substeps as f64) as f32,
-            pad: 0.0,
+            deep_capacity: self.circulation.deep_capacity() as f32,
         };
         let queue = &self.gpu.queue;
         queue.write_buffer(&self.rates, 0, bytemuck::cast_slice(&rates));
+        queue.write_buffer(&self.deep_rates, 0, bytemuck::cast_slice(&deep_rates));
         queue.write_buffer(&self.circ_uniform, 0, bytemuck::bytes_of(&uniform));
     }
 
@@ -1026,12 +1062,12 @@ impl GpuPreviewModel {
     }
 
     /// The heap bytes that a run at face size `n` keeps on the CPU, other
-    /// than the ledger: the areas, the grid, the land, the mean height and
-    /// the air mass, the circulation, and the currents of the month.
+    /// than the ledger: the areas, the grid, the land, the mean height, the
+    /// depth of the sea, the air mass, the circulation, and the currents of the month.
     pub fn host_bytes(n: usize) -> u64 {
         use isotherm_sim::{circulation, gyre};
         let per_cell =
-            8 + Grid::bytes_per_cell() + 1 + 2 * 8 + (circulation::F64_PER_CELL * 8) as u64 + 2 * 4;
+            8 + Grid::bytes_per_cell() + 1 + 3 * 8 + (circulation::F64_PER_CELL * 8) as u64 + 2 * 4;
         (6 * n * n) as u64 * per_cell + gyre::bytes(n) + Air::bytes(n)
     }
 
@@ -1236,6 +1272,9 @@ impl GpuPreviewModel {
         pass.set_pipeline(&p.ocean_melt);
         pass.set_bind_group(0, &g.ocean_melt, &[]);
         pass.dispatch_workgroups(cells, 1, 1);
+        pass.set_pipeline(&p.ocean_mix);
+        pass.set_bind_group(0, &g.ocean_mix, &[]);
+        pass.dispatch_workgroups(cells, 1, 1);
         // The humidity goes with the wind and diffuses with the eddies.
         pass.set_pipeline(&p.humid_inflow);
         pass.set_bind_group(0, &g.humid_inflow, &[]);
@@ -1352,12 +1391,16 @@ impl GpuPreviewModel {
     /// The state of the run, read back from the GPU.
     pub fn try_state(&self) -> Result<State, String> {
         let n = self.count as usize;
-        let cells = f32s(&self.gpu.read(&[(&self.state, n as u64 * 32)])?[0]);
+        let read = self
+            .gpu
+            .read(&[(&self.state, n as u64 * 32), (&self.deep, n as u64 * 4)])?;
+        let cells = f32s(&read[0]);
         let mut state = State {
             temperature: vec![0.0; n],
             ground: vec![0.0; n],
             ice: vec![0.0; n],
             ice_fraction: vec![0.0; n],
+            deep: f32s(&read[1]).iter().map(|&x| f64::from(x)).collect(),
             snow: vec![0.0; n * SNOW_BANDS],
         };
         for i in 0..n {
@@ -1445,6 +1488,10 @@ impl GpuPreviewModel {
         self.gpu
             .queue
             .write_buffer(&self.state, 0, bytemuck::cast_slice(&cells));
+        let deep: Vec<f32> = state.deep.iter().map(|&x| x as f32).collect();
+        self.gpu
+            .queue
+            .write_buffer(&self.deep, 0, bytemuck::cast_slice(&deep));
     }
 
     /// Replaces the state of the air with the state of a CPU run, for tests
@@ -1547,6 +1594,7 @@ impl Stepper for GpuPreviewModel {
                     ground: vec![0.0; n],
                     ice: vec![0.0; n],
                     ice_fraction: vec![0.0; n],
+                    deep: vec![0.0; n],
                     snow: vec![0.0; n * SNOW_BANDS],
                 };
                 (state, WaterState::default())

@@ -621,19 +621,19 @@ The wind stress drives the currents.
 ```
 τ_w = ρ_a C_D sqrt(|u|² + w_g²) u
 (r_e + f k×) M_E = τ_w / ρ_w
-r_o ∇²ψ + β_R ∂ψ/∂x = k · ∇ × τ_w / ρ_w
+∇ · (r_o ∇ψ) + β_R ∂ψ/∂x = k · ∇ × τ_w / ρ_w
 ```
 
 `C_D = 1.3 × 10⁻³` is the drag coefficient of Large and Pond (1981). `u` is the mean wind of a month, and the gust speed `w_g = 5 m/s` adds the stress of the winds about that mean. `M_E` is the Ekman transport, in m²/s. The linear drag `r_e = 10⁻⁵ s⁻¹` of Codron (2012, Sect. 5.1) limits it near the equator, where `f` is small. There, `M_E` turns toward the direction of the stress.
 
 `ψ` is the streamfunction of the transport of the upper ocean, in m³/s, so the northward transport is `∂ψ/∂x`. Far from the coasts, the equation is the Sverdrup balance `β_R V = k · ∇ × τ_w / ρ_w`. `β_R = 2Ω cos φ / a` is the change of `f` with latitude. The friction `r_o` of Stommel (1948) makes the currents strong at the western edge of each basin, in a layer of width `δ = r_o / β_R`.
 
-`r_o` is the bottom friction `6.3 × 10⁻⁷ s⁻¹` of the model of the circumpolar current of Gill (1968): his eddy viscosity of 0.1 m²/s, as the friction `sqrt(A f / 2) / H` of a bottom Ekman layer at 60° S, with `H = 4000 m`. With central differences, a layer narrower than half a cell oscillates (a cell Péclet number above 2, Patankar 1980). So `r_o` is at least `2Ω Δx / (2a)`, with `Δx` the mean width of a cell of the grid of the gyres. On the grid of 128 of the core, this limit is `8.9 × 10⁻⁷ s⁻¹`, and the layer is about 40 km wide at the equator.
+`r_o` is the bottom friction of the model of the circumpolar current of Gill (1968): his eddy viscosity `A` of 0.1 m²/s, as the friction `sqrt(A f / 2) / H` of a bottom Ekman layer. With `f` at 60° S, this is `6.3 × 10⁻⁷ s⁻¹ × 4000 m / H`. `H` is the depth of the sea at each edge of the grid of the gyres: the mean depth of the sea of the shallower cell, or of the sea cell on a coast. `H` is at least the depth of the bottom Ekman layer `sqrt(2 A / f)`, 40 m. A shallow strait, such as the Bering Strait, thus holds back the flow between two landmasses, and a shelf sea has weak gyres. With central differences, a layer narrower than half a cell oscillates (a cell Péclet number above 2, Patankar 1980). So `r_o` is at least `2Ω Δx / (2a)`, with `Δx` the mean width of a cell of the grid of the gyres. On the grid of 128 of the core, this limit is `8.9 × 10⁻⁷ s⁻¹`, and the layer is about 40 km wide at the equator.
 
 Each landmass is an island with its own constant `ψ`, except the largest, which has `ψ = 0`. Two land cells that touch at a corner belong to one landmass, because the advection carries no water through a corner. The constant of an island comes from the circulation of the momentum equation around its coast (Pedlosky et al. 1997, Eq. 2.2). The pressure must be single-valued, so in a steady state the friction balances the wind around the coast:
 
 ```
-r_o ∮ ∂ψ/∂n ds = ∮ τ_w · t ds / ρ_w
+∮ r_o ∂ψ/∂n ds = ∮ τ_w · t ds / ρ_w
 ```
 
 The term of `f` drops out on the coast, because no water flows through it. The island rule of Godfrey (1989) is this condition in the limit of a thin western boundary layer. In the model, an island is one unknown, and its row is the sum of the rows of its cells times their areas. Water thus flows around Antarctica, and through the passages between the continents. A world with no land has no gyres.
@@ -652,7 +652,7 @@ f_e = sqrt(f² + r_e²)
 
 The gyres carry the heat of the mixed layer. A gyre moves the warm water of the whole thermocline, so the transport of heat uses the full transport of the gyre.
 
-The Ekman transport also carries heat, with the 1.5-layer scheme of Codron (2012, Sect. 2.2). The Ekman flow carries the temperature `T` of the mixed layer from its upstream cell. Its return flow below runs the other way and carries `T_d = α T + (1 − α) T_f` of the cell that it leaves, with `T_f` the freezing point of sea water (Codron 2012, Eq. 4). The heat flux through an edge from cell `j` to cell `i` is thus `ρ_w c_w M_E (T_j − T_d,i)` (Codron 2012, Eq. 5). The weight `α` of a cell goes from 1/3 where the Ekman transport only leaves it, through 2/3 where it passes, to 1 where it only enters it, as `α = (2 + c) / 3` with `c = (M_in − M_out) / (M_in + M_out)` (Codron 2012, Sect. 2.2). A cell where the Ekman transport converges against a coast thus gains no heat from it. In the upwind step, each term is a rate times `T_j − T_i` or `T_i − T_f` with a negative sign on `T_i`, so the step is stable, and the two cells of an edge use the same flux, so it keeps the heat.
+The Ekman transport also carries heat, with the 2-layer scheme of Codron (2012, Sect. 2.3). Below the mixed layer, a deep layer of `H_d = 350 m` has its own temperature `T_d`. Codron gives 150 to 350 m for this layer, and 350 m is the upper end of that range. The Ekman flow in the mixed layer carries the temperature `T` of its upstream cell. Its return flow in the deep layer runs the other way and carries `T_d` of its upstream cell. The divergence of the Ekman transport of a cell is a vertical flow `W`. Where the transport diverges, deep water rises into the mixed layer with its `T_d`. Where it converges, mixed-layer water sinks into the deep layer with its `T`. A cell under ice gives the water at `T_f`, the freezing point of sea water, and the heat that reaches it melts the ice. After the step, a deep layer that is warmer than the mixed layer mixes with it, the convective adjustment of Codron (2012, Sect. 2.3). Under ice, the heat of a deep layer above `T_f` melts the ice. Each term of the step is a rate times the difference of an upstream temperature and the own temperature, so no cell gets warmer than its sources, also next to a coast, and each flux leaves one cell and enters another, so the step keeps the heat. A new run starts the deep layer at `(2 T + T_f) / 3`, the temperature of the return flow of the 1.5-layer scheme of Codron (2012, Eq. 4) with `α = 2/3`.
 
 The advection is an upwind step, in sub-steps that keep the Courant number at most 1, with at most 128 sub-steps. Water that flows in from a cell under ice is at the freezing point. Heat that flows into a cell under ice melts the ice from below.
 

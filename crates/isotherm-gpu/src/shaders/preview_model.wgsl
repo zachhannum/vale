@@ -189,7 +189,8 @@ struct OceanCell {
     d: f32,
     x: f32,
     water: u32,
-    pad0: u32,
+    // The deep temperature at the start of a sub-step of the advection.
+    old_deep: f32,
     pad1: u32,
     pad2: u32,
 }
@@ -209,7 +210,8 @@ struct Circ {
     share: f32,
     // The time of a sub-step of the advection of the humidity, in s.
     hq: f32,
-    pad0: f32,
+    // The heat capacity of the deep layer, in J/(m² K).
+    deep_capacity: f32,
 }
 
 // The air: the sizes of the grids and the share of the wind of the lower
@@ -254,13 +256,19 @@ struct Chebyshev {
 @group(0) @binding(14) var<uniform> O: Chebyshev;
 @group(0) @binding(15) var<storage, read> edges: array<Edges>;
 @group(0) @binding(16) var<uniform> A: Circ;
-// The rate of the inflow of heat through each edge, in 1/s, and the rate of
-// the convergence of the heat of the Ekman transport, in 1/s, in `c.x`.
+// The rate of the inflow of heat into the surface layer through each edge,
+// in 1/s, the rate of the upwelling into it in `c.x`, and the rate of the
+// downwelling into the deep layer in `c.y`, in 1/s of the deep layer.
 struct Rates {
     edge: vec4<f32>,
     c: vec4<f32>,
 }
 @group(0) @binding(19) var<storage, read> rates: array<Rates>;
+// The temperature of the deep layer of each cell, in K.
+@group(0) @binding(42) var<storage, read_write> deep: array<f32>;
+// The rate of the inflow into the deep layer through each edge, in 1/s of
+// the deep layer.
+@group(0) @binding(43) var<storage, read> deep_rates: array<vec4<f32>>;
 // The humidity, in kg/kg, the soil water, in kg/m², the leaf area index,
 // and the canopy of each cell.
 @group(0) @binding(20) var<storage, read_write> water: array<vec4<f32>>;
@@ -891,7 +899,7 @@ fn ocean_build(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let water = water_of(i);
-    var cell = OceanCell(1.0, 0.0, 0.0, 0.0, water, 0u, 0u, 0u);
+    var cell = OceanCell(1.0, 0.0, 0.0, 0.0, water, 0.0, 0u, 0u);
     if water == OPEN {
         let t = state[i].t;
         var diag = terrain[i].area * (C.air_capacity + C.ocean_capacity) / C.dt;
@@ -957,18 +965,22 @@ fn ocean_apply(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 // Keeps the temperature of each open cell before a sub-step of the
-// advection in `x`.
+// advection in `x`, and the deep temperature of each sea cell in `old_deep`.
 @compute @workgroup_size(64)
 fn advect_copy(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
-    if i >= C.count || ocean[i].water != OPEN {
+    if i >= C.count || ocean[i].water == LAND {
         return;
     }
-    ocean[i].x = state[i].t;
+    ocean[i].old_deep = deep[i];
+    if ocean[i].water == OPEN {
+        ocean[i].x = state[i].t;
+    }
 }
 
-// One upwind sub-step of the advection of the open water by the currents.
-// The heat that flows into a frozen cell adds to its `r`, in W/m².
+// One upwind sub-step of the advection of the surface and the deep layer
+// by the currents. The heat that flows into a frozen cell adds to its `r`,
+// in W/m².
 @compute @workgroup_size(64)
 fn advect(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
@@ -981,12 +993,12 @@ fn advect(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let e = edges[i];
     let rate = rates[i].edge;
+    let deep_rate = deep_rates[i];
     let own = select(C.freezing, ocean[i].x, water == OPEN);
+    let own_deep = ocean[i].old_deep;
     var sum = 0.0;
+    var deep_sum = 0.0;
     for (var k = 0u; k < 4u; k++) {
-        if rate[k] == 0.0 {
-            continue;
-        }
         let j = e.n[k];
         let other = ocean[j].water;
         if other == LAND {
@@ -994,22 +1006,29 @@ fn advect(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         let value = select(C.freezing, ocean[j].x, other == OPEN);
         sum += rate[k] * (value - own);
+        deep_sum += deep_rate[k] * (ocean[j].old_deep - own_deep);
     }
+    sum += rates[i].c.x * (own_deep - own);
+    deep_sum += rates[i].c.y * (own - own_deep);
+    deep[i] = own_deep + A.h * deep_sum;
     if water == OPEN {
-        sum += rates[i].c.x * (own - C.freezing);
         state[i].t = own + A.h * sum;
     } else {
         ocean[i].r += sum * (C.air_capacity + C.ocean_capacity) * A.share;
     }
 }
 
-// The heat that reaches a cell under ice by the diffusion and the currents
-// melts the ice from below.
+// The heat that reaches a cell under ice by the diffusion, the currents,
+// and a deep layer warmer than the freezing point melts the ice from below.
 @compute @workgroup_size(64)
 fn ocean_melt(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
     if i >= C.count || ocean[i].water != FROZEN {
         return;
+    }
+    if deep[i] > C.freezing {
+        ocean[i].r += A.deep_capacity * (deep[i] - C.freezing) / C.dt;
+        deep[i] = C.freezing;
     }
     let e = edges[i];
     var sum = 0.0;
@@ -1032,6 +1051,24 @@ fn ocean_melt(@builtin(global_invocation_id) id: vec3<u32>) {
         let a = state[i].frac;
         state[i].frac = max(a - a / (2.0 * ice) * melt, 1e-3);
         state[i].ice = ice - melt;
+    }
+}
+
+// Mixes a deep layer that is warmer than the open water above it into it
+// (the convective adjustment of Codron 2012, Sect. 2.3).
+@compute @workgroup_size(64)
+fn ocean_mix(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if i >= C.count || ocean[i].water != OPEN {
+        return;
+    }
+    let t = state[i].t;
+    let d = deep[i];
+    if d > t {
+        let capacity = C.air_capacity + C.ocean_capacity;
+        let mixed = (capacity * t + A.deep_capacity * d) / (capacity + A.deep_capacity);
+        state[i].t = mixed;
+        deep[i] = mixed;
     }
 }
 

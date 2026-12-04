@@ -20,27 +20,13 @@ const THERMOCLINE_M: f64 = 500.0;
 /// The rate of the linear drag of the Ekman layer, ε, in 1/s, of Codron
 /// (2012, Sect. 5.1). It limits the Ekman transport near the equator.
 const EKMAN_DAMPING: f64 = 1e-5;
-/// The weight α of the temperature of the mixed layer in the temperature of
-/// the return flow of the Ekman transport below a cell, from the Ekman
-/// transport into and out of the cell: 1/3 where the transport only
-/// diverges, 2/3 where it passes, and 1 where it only converges (Codron
-/// 2012, Sect. 2.2).
-pub fn return_weight(inflow: f64, outflow: f64) -> f64 {
-    let total = inflow + outflow;
-    let index = if total > 0.0 {
-        (inflow - outflow) / total
-    } else {
-        0.0
-    };
-    (2.0 + index) / 3.0
-}
 /// The factor β of the Ekman current at the depth of the drogues of 15 m,
 /// in 1/√s, and its angle to the stress, of Ralph and Niiler (1999).
 const DROGUE_FACTOR: f64 = 0.065;
 const DROGUE_ANGLE_DEG: f64 = 55.0;
 const MAX_SUBSTEPS: usize = 128;
 /// The f64 buffers of the circulation for each cell.
-pub const F64_PER_CELL: usize = 25;
+pub const F64_PER_CELL: usize = 30;
 
 /// The currents of a run.
 pub struct Circulation {
@@ -55,23 +41,31 @@ pub struct Circulation {
     /// The rate of the inflow of the heat of each edge of a sea cell, in
     /// 1/s.
     inflow: Vec<[f64; 4]>,
-    /// The rate of the convergence of the heat of the Ekman transport of
-    /// each sea cell, in 1/s. It acts on the temperature above the freezing
-    /// point.
-    convergence: Vec<f64>,
+    /// The rate of the upwelling into the surface layer of each sea cell,
+    /// in 1/s of the surface layer. It acts on the deep temperature minus
+    /// the surface temperature.
+    upwelling: Vec<f64>,
+    /// The rate of the inflow of the return flow into the deep layer of
+    /// each sea cell through each edge, in 1/s of the deep layer.
+    deep_inflow: Vec<[f64; 4]>,
+    /// The rate of the downwelling into the deep layer of each sea cell, in
+    /// 1/s of the deep layer. It acts on the surface temperature minus the
+    /// deep temperature.
+    downwelling: Vec<f64>,
+    /// The heat capacity of the deep layer, in J/(m² K).
+    deep_capacity: f64,
     /// The Ekman transport of each cell, in m²/s.
     ekman: Vec<Vector>,
     /// The Ekman transport out of each cell through each edge, as a rate of
     /// the mixed layer in 1/s.
     ekman_flow: Vec<[f64; 4]>,
-    /// The weight α of each cell.
-    alpha: Vec<f64>,
     /// The rate of the change of the own temperature of each cell, in 1/s,
     /// whose product with a sub-step must stay at most 1.
     stability: Vec<f64>,
     substeps: usize,
-    /// The temperature before a sub-step of the advection.
+    /// The temperatures before a sub-step of the advection.
     old: Vec<f64>,
+    old_deep: Vec<f64>,
 }
 
 /// The unit vectors east and north at the unit vector `c`.
@@ -131,13 +125,16 @@ impl Circulation {
             current: vec![[0.0; 3]; n],
             transport: vec![[0.0; 4]; n],
             inflow: vec![[0.0; 4]; n],
-            convergence: zeros(),
+            upwelling: zeros(),
+            deep_inflow: vec![[0.0; 4]; n],
+            downwelling: zeros(),
+            deep_capacity: WATER_DENSITY * WATER_HEAT * setup.params.ocean_deep_m,
             ekman: vec![[0.0; 3]; n],
             ekman_flow: vec![[0.0; 4]; n],
-            alpha: zeros(),
             stability: zeros(),
             substeps: 1,
             old: zeros(),
+            old_deep: zeros(),
         };
         circulation.set_density(grid, setup, temperature);
         circulation
@@ -308,14 +305,14 @@ impl Circulation {
             self.current[i] = add(tangent(geostrophic, c), drogue_current(tau, c, f));
         }
         // The Ekman transport out of each cell through each edge, as a rate
-        // in 1/s of the mixed layer, and the weight α of each cell.
+        // of the surface layer in 1/s.
         let ekman_heat = setup.params.current_heat;
+        let deep_share = depth / setup.params.ocean_deep_m;
         for i in 0..n {
             self.ekman_flow[i] = [0.0; 4];
             if setup.land[i] {
                 continue;
             }
-            let (mut inflow, mut outflow) = (0.0, 0.0);
             for (k, e) in grid.edges(i).iter().enumerate() {
                 let j = e.neighbor as usize;
                 if setup.land[j] {
@@ -323,77 +320,67 @@ impl Circulation {
                 }
                 let width = e.length / (grid.area(i) * a);
                 let flow = dot(scale(add(self.ekman[i], self.ekman[j]), 0.5), e.normal);
-                let rate = ekman_heat * flow * width / depth;
-                self.ekman_flow[i][k] = rate;
-                inflow += (-rate).max(0.0);
-                outflow += rate.max(0.0);
+                self.ekman_flow[i][k] = ekman_heat * flow * width / depth;
             }
-            self.alpha[i] = return_weight(inflow, outflow);
         }
-        // The rates of the inflow through each edge, and the rate that acts
-        // on the own T − T_f. The Ekman flow carries the upstream T, and its
-        // return flow below carries T_d = α T + (1 − α) T_f of the cell that
-        // it leaves (Codron 2012, Eqs. 4 and 5). Through an edge from j to
-        // i, the heat flux is thus M (T_j − T_d,i), which is
-        // M (T_j − T_i) + M (1 − α_i) (T_i − T_f) for cell i, and through an
-        // edge from i to k, it is M (T_i − T_d,k), which is
-        // M α_k (T_i − T_k) + M (1 − α_k) (T_i − T_f) out of cell i.
+        // The two layers of Codron (2012, Sect. 2.3). The Ekman flow in the
+        // surface layer carries the upstream surface temperature, and the
+        // return flow in the deep layer carries the upstream deep
+        // temperature. The divergence of the Ekman flow is a vertical flow
+        // that carries the temperature of the layer that it leaves: deep
+        // water up where the flow diverges, and surface water down where it
+        // converges.
         let mut worst: f64 = 0.0;
         for i in 0..n {
             self.inflow[i] = [0.0; 4];
-            self.convergence[i] = 0.0;
+            self.deep_inflow[i] = [0.0; 4];
+            self.upwelling[i] = 0.0;
+            self.downwelling[i] = 0.0;
             self.stability[i] = 0.0;
             if setup.land[i] {
                 continue;
             }
             let volume = grid.area(i) * a * a;
+            let (mut inflow, mut outflow) = (0.0, 0.0);
             let mut total = 0.0;
-            for (k, e) in grid.edges(i).iter().enumerate() {
-                let j = e.neighbor as usize;
-                if setup.land[j] {
-                    continue;
-                }
-                let rate =
+            for k in 0..4 {
+                let gyre =
                     (-self.transport[i][k]).max(0.0) * setup.params.current_heat / (volume * depth);
                 let flow = self.ekman_flow[i][k];
-                let mut edge = rate;
-                total += rate;
-                if flow < 0.0 {
-                    edge -= flow;
-                    self.convergence[i] -= flow * (1.0 - self.alpha[i]);
-                    total -= flow * self.alpha[i];
-                } else {
-                    edge += flow * self.alpha[j];
-                    self.convergence[i] -= flow * (1.0 - self.alpha[j]);
-                    total += flow;
-                }
-                self.inflow[i][k] = edge;
+                self.inflow[i][k] = gyre + (-flow).max(0.0);
+                self.deep_inflow[i][k] = flow.max(0.0) * deep_share;
+                inflow += (-flow).max(0.0);
+                outflow += flow.max(0.0);
+                total += self.inflow[i][k];
             }
-            self.stability[i] = total;
-            worst = worst.max(total * setup.dt);
+            self.upwelling[i] = (outflow - inflow).max(0.0);
+            self.downwelling[i] = (inflow - outflow).max(0.0) * deep_share;
+            total += self.upwelling[i];
+            let deep_total = outflow * deep_share + self.downwelling[i];
+            self.stability[i] = total.max(deep_total);
+            worst = worst.max(self.stability[i] * setup.dt);
         }
         self.substeps = (worst.ceil() as usize).clamp(1, MAX_SUBSTEPS);
         let dt = setup.dt / self.substeps as f64;
-        for ((row, conv), total) in self
-            .inflow
-            .iter_mut()
-            .zip(&mut self.convergence)
-            .zip(&self.stability)
-        {
-            let sum = total * dt;
+        for i in 0..n {
+            let sum = self.stability[i] * dt;
             if sum > 1.0 {
-                for r in row.iter_mut() {
-                    *r /= sum;
+                for k in 0..4 {
+                    self.inflow[i][k] /= sum;
+                    self.deep_inflow[i][k] /= sum;
                 }
-                *conv /= sum;
+                self.upwelling[i] /= sum;
+                self.downwelling[i] /= sum;
             }
         }
     }
 
-    /// Carries the temperature `t` of the open water with the currents for
-    /// one step. `capacity` is the heat capacity of the open water, in
-    /// J/(m² K). Adds the heat that flows into each frozen cell to `heat`,
-    /// in W/m².
+    /// Carries the surface temperature `t` of the open water and the deep
+    /// temperature `deep` of each sea cell with the currents for one step,
+    /// and then mixes a deep layer that is warmer than the surface into it
+    /// (the convective adjustment of Codron 2012, Sect. 2.3). `capacity`
+    /// is the heat capacity of the open water, in J/(m² K). Adds the heat
+    /// that flows into each frozen cell to `heat`, in W/m².
     #[allow(clippy::too_many_arguments)]
     pub fn advect(
         &mut self,
@@ -403,38 +390,58 @@ impl Circulation {
         capacity: f64,
         dt: f64,
         t: &mut [f64],
+        deep: &mut [f64],
         heat: &mut [f64],
     ) {
         let n = grid.len();
         let h = dt / self.substeps as f64;
         for _ in 0..self.substeps {
             self.old.copy_from_slice(t);
+            self.old_deep.copy_from_slice(deep);
             for i in 0..n {
                 if water[i] == Water::Land {
                     continue;
                 }
-                let mut sum = 0.0;
-                for (e, rate) in grid.edges(i).iter().zip(self.inflow[i]) {
-                    if rate == 0.0 {
-                        continue;
-                    }
+                let own = match water[i] {
+                    Water::Open => self.old[i],
+                    _ => freezing_k,
+                };
+                let own_deep = self.old_deep[i];
+                let (mut sum, mut deep_sum) = (0.0, 0.0);
+                for (k, e) in grid.edges(i).iter().enumerate() {
                     let j = e.neighbor as usize;
                     let value = match water[j] {
                         Water::Open => self.old[j],
                         Water::Frozen => freezing_k,
                         Water::Land => continue,
                     };
-                    match water[i] {
-                        Water::Open => sum += rate * (value - self.old[i]),
-                        _ => sum += rate * (value - freezing_k),
-                    }
+                    sum += self.inflow[i][k] * (value - own);
+                    deep_sum += self.deep_inflow[i][k] * (self.old_deep[j] - own_deep);
                 }
+                sum += self.upwelling[i] * (own_deep - own);
+                deep_sum += self.downwelling[i] * (own - own_deep);
+                deep[i] = own_deep + h * deep_sum;
                 if water[i] == Water::Open {
-                    sum += self.convergence[i] * (self.old[i] - freezing_k);
-                    t[i] = self.old[i] + h * sum;
+                    t[i] = own + h * sum;
                 } else {
                     heat[i] += sum * capacity / self.substeps as f64;
                 }
+            }
+        }
+        let deep_capacity = self.deep_capacity;
+        for i in 0..n {
+            match water[i] {
+                Water::Open if deep[i] > t[i] => {
+                    let mixed =
+                        (capacity * t[i] + deep_capacity * deep[i]) / (capacity + deep_capacity);
+                    t[i] = mixed;
+                    deep[i] = mixed;
+                }
+                Water::Frozen if deep[i] > freezing_k => {
+                    heat[i] += deep_capacity * (deep[i] - freezing_k) / dt;
+                    deep[i] = freezing_k;
+                }
+                _ => {}
             }
         }
     }
@@ -460,10 +467,22 @@ impl Circulation {
         (&self.inflow, self.substeps)
     }
 
-    /// The rate of the convergence of the heat of the Ekman transport of
-    /// each cell, in 1/s.
-    pub fn convergence(&self) -> &[f64] {
-        &self.convergence
+    /// The rate of the upwelling into the surface layer of each cell, in
+    /// 1/s of the surface layer.
+    pub fn upwelling(&self) -> &[f64] {
+        &self.upwelling
+    }
+
+    /// The rate of the inflow of the return flow into the deep layer of
+    /// each cell through each edge, in 1/s of the deep layer, and the rate
+    /// of the downwelling into it.
+    pub fn deep_inflow(&self) -> (&[[f64; 4]], &[f64]) {
+        (&self.deep_inflow, &self.downwelling)
+    }
+
+    /// The heat capacity of the deep layer, in J/(m² K).
+    pub fn deep_capacity(&self) -> f64 {
+        self.deep_capacity
     }
 
     /// The transport of the gyres out of each cell through each edge, in
@@ -482,12 +501,21 @@ impl Circulation {
     }
 
     pub fn heap_bytes(&self) -> u64 {
-        let f64s = [&self.old, &self.convergence, &self.alpha, &self.stability]
-            .iter()
-            .map(|v| v.capacity())
-            .sum::<usize>();
+        let f64s = [
+            &self.old,
+            &self.old_deep,
+            &self.upwelling,
+            &self.downwelling,
+            &self.stability,
+        ]
+        .iter()
+        .map(|v| v.capacity())
+        .sum::<usize>();
         let vectors = self.scratch.capacity() + self.current.capacity() + self.ekman.capacity();
-        let rows = self.inflow.capacity() + self.transport.capacity() + self.ekman_flow.capacity();
+        let rows = self.inflow.capacity()
+            + self.transport.capacity()
+            + self.ekman_flow.capacity()
+            + self.deep_inflow.capacity();
         ((f64s + 3 * vectors + 4 * rows) * 8) as u64 + self.gyres.heap_bytes()
     }
 }

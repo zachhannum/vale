@@ -136,6 +136,10 @@ pub struct Params {
     pub ocean_diffusivity: f64,
     /// The share of the heat that the currents carry, 1 for all of it.
     pub current_heat: f64,
+    /// The depth of the deep layer of the ocean that carries the return
+    /// flow of the Ekman transport, in m: the upper end of the range of 150 to
+    /// 350 m of Codron (2012, Sect. 2.3).
+    pub ocean_deep_m: f64,
     /// The largest factor of the diffusivity from a slow rotation.
     pub max_rotation_factor: f64,
     /// The rotation rate of the Earth, in rad/s.
@@ -251,6 +255,7 @@ impl Params {
             pressure_exponent: 2.0,
             d0: 0.88e6,
             ocean_diffusivity: 2.6e3,
+            ocean_deep_m: 350.0,
             eddy_exponent: 2.6,
             reference_gradient: 6.3e-6,
             current_heat: 1.0,
@@ -455,6 +460,9 @@ pub struct RunState {
     pub ice_m: Vec<f64>,
     /// The share of each sea cell under ice.
     pub ice_fraction: Vec<f64>,
+    /// The temperature of the deep layer of the ocean of each cell, in K.
+    /// Empty: the deep layer starts at the temperature at sea level.
+    pub deep_k: Vec<f64>,
     /// The snow of each band of height of each land cell, and the snow on
     /// the floes of each sea cell in its first band, in kg/m².
     pub snow_kg: Vec<f64>,
@@ -496,6 +504,7 @@ impl RunState {
             ground_k: state.ground.clone(),
             ice_m: state.ice.clone(),
             ice_fraction: state.ice_fraction.clone(),
+            deep_k: state.deep.clone(),
             snow_kg: state.snow.clone(),
             means: ledger.means.clone(),
             streamfunction: streamfunction.to_vec(),
@@ -525,6 +534,7 @@ impl RunState {
             && self.ground_k.len() == cells
             && self.ice_m.len() == cells
             && self.ice_fraction.len() == cells
+            && (self.deep_k.is_empty() || self.deep_k.len() == cells)
             && self.snow_kg.len() == cells * SNOW_BANDS
             && (self.streamfunction.is_empty()
                 || self.streamfunction.len()
@@ -534,11 +544,17 @@ impl RunState {
         if !fits {
             return Err("The saved run does not match its grid.".to_owned());
         }
+        let deep = if self.deep_k.is_empty() {
+            self.temperature_k.clone()
+        } else {
+            self.deep_k
+        };
         let state = State {
             temperature: self.temperature_k,
             ground: self.ground_k,
             ice: self.ice_m,
             ice_fraction: self.ice_fraction,
+            deep,
             snow: self.snow_kg,
         };
         let ledger = Ledger {
@@ -557,6 +573,7 @@ impl RunState {
             + self.ground_k.capacity()
             + self.ice_m.capacity()
             + self.ice_fraction.capacity()
+            + self.deep_k.capacity()
             + self.snow_kg.capacity()
             + self.streamfunction.capacity()
             + self.air.capacity())
@@ -577,7 +594,7 @@ pub const HUMIDITY_CYCLES: usize = 3;
 /// The f64 buffers of a model for each cell, other than the ones of the
 /// ocean and the circulation: the terrain, the state, the water, the
 /// coupling, and the outputs.
-pub const F64_PER_CELL: usize = 61 + 3 * SNOW_BANDS;
+pub const F64_PER_CELL: usize = 63 + 3 * SNOW_BANDS;
 
 /// The values that the run saves after the state of the atmosphere: the
 /// carry of each core cell, and the stress of the month and of the last month
@@ -892,6 +909,7 @@ impl CoreModel {
             capacity,
             s.dt,
             &mut st.temperature,
+            &mut st.deep,
             &mut self.rhs,
         );
         let mut water_out = 0.0;
@@ -1430,6 +1448,7 @@ impl CoreModel {
                 let snow = if st.ice[i] > 0.0 { snow } else { 0.0 };
                 e_surface += a
                     * (p.ocean_capacity * st.temperature[i]
+                        + self.circulation.deep_capacity() * st.deep[i]
                         - p.ice_density * p.fusion * st.ice[i]
                         - p.fusion * snow);
                 w_surface += a * snow;
