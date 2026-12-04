@@ -204,7 +204,9 @@ fn check_reduction(s: &Surface, core_n: usize) {
     let band: Vec<bool> = tile.iter().flat_map(|&x| [x; BANDS]).collect();
     compare("share", &g.share, &c.share, 1e-6, 1e-6, &[]);
     compare("ts", &g.ts, &c.ts, 1e-6, 1e-4, &tile);
-    compare("albedo", &g.albedo, &c.albedo, 1e-6, 1e-6, &band);
+    // The melt albedo of the floes changes by up to 0.15 per kelvin, and f32
+    // resolves the surface temperature to about 3e-5 K.
+    compare("albedo", &g.albedo, &c.albedo, 1e-6, 5e-6, &band);
     compare("wetness", &g.wetness, &c.wetness, 1e-6, 1e-6, &tile);
     compare("ln z0", &g.ln_z0, &c.ln_z0, 1e-6, 1e-5, &tile);
     compare("capacity", &g.capacity, &c.capacity, 1e-6, 1e-3, &tile);
