@@ -202,15 +202,15 @@ struct DriftGeo {
 }
 @group(0) @binding(22) var<storage, read> drift_geo: array<DriftGeo>;
 // The drift of a cell: the velocity of the ice, in m/s, the share of the
-// content that may leave in the step, the share of the inflow that the cell
-// takes, and the thickness, the share, the mass of the snow, and the
-// temperature of the floes at the start of the step.
+// content that may leave in the step, the thickness, the share, the mass of
+// the snow, and the temperature of the floes at the start of the step, and the
+// share of the inflow that the cell takes, in two slots for the passes.
 struct DriftCell {
     v: vec3<f32>,
     limit: f32,
     old: vec4<f32>,
     take: f32,
-    pad0: f32,
+    take_b: f32,
     pad1: f32,
     pad2: f32,
 }
@@ -230,8 +230,8 @@ fn water_of(j: u32) -> u32 {
     return select(OPEN, FROZEN, state[j].ice > 0.0);
 }
 
-// The drift of the sea ice, as `ice_drift::Drift::step` of the CPU, in four
-// passes. Each pass reads what the pass before wrote at the neighbors.
+// The drift of the sea ice, as `ice_drift::Drift::step` of the CPU. Each
+// kernel reads what the kernel before wrote at the neighbors.
 
 // The area of the unit sphere that crosses edge `k` of cell `i` toward the
 // neighbor `j` in the step.
@@ -270,7 +270,7 @@ fn drift_velocity(@builtin(global_invocation_id) id: vec3<u32>) {
         h = st.ice;
         a = st.frac;
     }
-    drift[i] = DriftCell(v, 1.0, vec4<f32>(h, a, a * st.snow.x, st.g), 1.0, 0.0, 0.0, 0.0);
+    drift[i] = DriftCell(v, 1.0, vec4<f32>(h, a, a * st.snow.x, st.g), 0.0, 0.0, 0.0, 0.0);
 }
 
 // The outflow of each cell, as a share of its content, at most 1.
@@ -289,13 +289,10 @@ fn drift_limit(@builtin(global_invocation_id) id: vec3<u32>) {
     drift[i].limit = select(1.0, 1.0 / out, out > 1.0);
 }
 
-// The share of the inflow that each cell has room for.
-@compute @workgroup_size(64)
-fn drift_take(@builtin(global_invocation_id) id: vec3<u32>) {
-    let i = id.x;
-    if i >= C.count {
-        return;
-    }
+// The share of the inflow that each cell has room for, from the take of the
+// pass before at the neighbors. The passes alternate between the two slots,
+// and the last pass writes `take`.
+fn drift_room(i: u32, b_to_a: bool) -> f32 {
     let e = edges[i];
     let a = drift[i].old.y;
     var out = 0.0;
@@ -304,13 +301,32 @@ fn drift_take(@builtin(global_invocation_id) id: vec3<u32>) {
         let j = e.n[k];
         let m = drift_moved(i, k, j);
         if m > 0.0 {
-            out += m * drift[i].limit * a;
+            let take = select(drift[j].take, drift[j].take_b, b_to_a);
+            out += m * drift[i].limit * a * take;
         } else {
             inflow += -m * drift[j].limit * drift[j].old.y;
         }
     }
     let room = max((C.max_ice_fraction - a) * terrain[i].area + out, 0.0);
-    drift[i].take = select(1.0, room / inflow, inflow > room);
+    return select(1.0, room / inflow, inflow > room);
+}
+
+@compute @workgroup_size(64)
+fn drift_take(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if i >= C.count {
+        return;
+    }
+    drift[i].take = drift_room(i, true);
+}
+
+@compute @workgroup_size(64)
+fn drift_take_b(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if i >= C.count {
+        return;
+    }
+    drift[i].take_b = drift_room(i, false);
 }
 
 // The new ice of each sea cell.

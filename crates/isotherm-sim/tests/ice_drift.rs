@@ -159,16 +159,8 @@ fn compact_ice_does_not_converge_and_ice_does_not_cross_a_coast() {
             assert_eq!(ice.h[i], 0.0);
         }
     }
-    // The pack is compact, so its northern cells keep their ice, and the
-    // ice at the southern edge leaves.
-    let edge: Vec<usize> = (0..n)
-        .filter(|&i| (60.0..62.0).contains(&lat(grid.center(i))))
-        .collect();
-    let top: Vec<usize> = (0..n)
-        .filter(|&i| (78.0..80.0).contains(&lat(grid.center(i))))
-        .collect();
-    assert!(edge.iter().all(|&i| ice.h[i] < h0[i]));
-    for &i in &top {
+    // The pack is compact and the coast blocks it, so no cell changes.
+    for i in 0..n {
         assert!(
             (ice.h[i] - h0[i]).abs() <= 1e-9,
             "cell {i}: {} against {}",
@@ -176,4 +168,80 @@ fn compact_ice_does_not_converge_and_ice_does_not_cross_a_coast() {
             h0[i]
         );
     }
+}
+
+fn lon(r: Vector) -> f64 {
+    r[1].atan2(r[0]).to_degrees()
+}
+
+/// The wind of `speed` m/s toward the north-east at each cell.
+fn north_east_wind(grid: &Grid, speed: f64) -> Vec<Vector> {
+    (0..grid.len())
+        .map(|i| {
+            let r = grid.center(i);
+            let e = [-r[1], r[0], 0.0];
+            let le = (e[0] * e[0] + e[1] * e[1]).sqrt().max(1e-12);
+            let north = [-r[0] * r[2], -r[1] * r[2], 1.0 - r[2] * r[2]];
+            let ln = (north[0] * north[0] + north[1] * north[1] + north[2] * north[2])
+                .sqrt()
+                .max(1e-12);
+            std::array::from_fn(|k| speed * (e[k] / le + north[k] / ln) / 2f64.sqrt())
+        })
+        .collect()
+}
+
+#[test]
+fn a_compact_pack_in_a_corner_of_the_coast_does_not_pile_up() {
+    let grid = Grid::new(32);
+    let n = grid.len();
+    // Land north of 75°N and east of 60°E, and a wind that pushes the pack
+    // into the corner for a year.
+    let land: Vec<bool> = (0..n)
+        .map(|i| {
+            let r = grid.center(i);
+            lat(r) >= 75.0 || (lat(r) >= 40.0 && lon(r) >= 60.0 && lon(r) <= 150.0)
+        })
+        .collect();
+    let wind = north_east_wind(&grid, 10.0);
+    let p = params(0.89);
+    let mut ice = band(&grid, 50.0, 75.0, 0.89);
+    for i in 0..n {
+        if land[i] {
+            ice.h[i] = 0.0;
+            ice.a[i] = 0.0;
+        }
+    }
+    let before = totals(&grid, &ice);
+    let start = ice.h.iter().cloned().fold(0.0, f64::max);
+    step(&grid, &land, &wind, &p, &mut ice, 365);
+    let after = totals(&grid, &ice);
+    assert!((after[0] - before[0]).abs() <= 1e-9 * before[0]);
+    let largest = ice.h.iter().cloned().fold(0.0, f64::max);
+    assert!(
+        largest <= 1.01 * start,
+        "the thickest cell has {largest} m against {start} m at the start"
+    );
+}
+
+#[test]
+fn a_wide_compact_pack_in_open_sea_drifts() {
+    let grid = Grid::new(32);
+    let land = vec![false; grid.len()];
+    let wind = east_wind(&grid, 10.0);
+    // A compact band and a loose band of the same place move by about the
+    // same distance.
+    let mut moved = [0.0; 2];
+    for (k, a) in [0.89, 0.3].into_iter().enumerate() {
+        let mut ice = band(&grid, 55.0, 85.0, a);
+        let before = totals(&grid, &ice);
+        step(&grid, &land, &wind, &params(0.89), &mut ice, 30);
+        let after = totals(&grid, &ice);
+        moved[k] = after[3] / after[1] - before[3] / before[1];
+    }
+    assert!(
+        moved[0] < -0.1 && moved[0] <= 0.8 * moved[1],
+        "the compact band moved {}° and the loose band {}°",
+        moved[0],
+        moved[1]
+    );
 }

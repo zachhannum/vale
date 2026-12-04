@@ -326,6 +326,7 @@ struct Pipelines {
     drift_velocity: wgpu::ComputePipeline,
     drift_limit: wgpu::ComputePipeline,
     drift_take: wgpu::ComputePipeline,
+    drift_take_b: wgpu::ComputePipeline,
     drift_apply: wgpu::ComputePipeline,
     ocean_build: wgpu::ComputePipeline,
     ocean_advance: wgpu::ComputePipeline,
@@ -341,6 +342,7 @@ struct Groups {
     drift_velocity: wgpu::BindGroup,
     drift_limit: wgpu::BindGroup,
     drift_take: wgpu::BindGroup,
+    drift_take_b: wgpu::BindGroup,
     drift_apply: wgpu::BindGroup,
     ocean_build: wgpu::BindGroup,
     ocean_advance: wgpu::BindGroup,
@@ -852,6 +854,7 @@ impl GpuCoreModel {
             drift_velocity: pipeline("drift_velocity"),
             drift_limit: pipeline("drift_limit"),
             drift_take: pipeline("drift_take"),
+            drift_take_b: pipeline("drift_take_b"),
             drift_apply: pipeline("drift_apply"),
             ocean_build: pipeline("ocean_build"),
             ocean_advance: pipeline("ocean_advance"),
@@ -890,6 +893,7 @@ impl GpuCoreModel {
             ),
             drift_limit: drift_group(&p.drift_limit),
             drift_take: drift_group(&p.drift_take),
+            drift_take_b: drift_group(&p.drift_take_b),
             drift_apply: gpu.group(
                 &p.drift_apply,
                 &[
@@ -1353,12 +1357,21 @@ impl GpuCoreModel {
         let cells = self.count.div_ceil(GROUP);
         let mut pass = encoder.begin_compute_pass(&Default::default());
         self.coupling.encode(&mut pass, &["carry_blocks"]);
-        for (pipeline, group) in [
+        // The passes of the room alternate between the two slots of the
+        // take, and the last one writes `take`, which the apply reads.
+        let mut drift: Vec<(&wgpu::ComputePipeline, &wgpu::BindGroup)> = vec![
             (&p.drift_velocity, &g.drift_velocity),
             (&p.drift_limit, &g.drift_limit),
-            (&p.drift_take, &g.drift_take),
-            (&p.drift_apply, &g.drift_apply),
-        ] {
+        ];
+        for pass in 0..isotherm_sim::ice_drift::ROOM_PASSES {
+            drift.push(if (isotherm_sim::ice_drift::ROOM_PASSES - pass) % 2 == 0 {
+                (&p.drift_take_b, &g.drift_take_b)
+            } else {
+                (&p.drift_take, &g.drift_take)
+            });
+        }
+        drift.push((&p.drift_apply, &g.drift_apply));
+        for (pipeline, group) in drift {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, group, &[]);
             pass.dispatch_workgroups(cells, 1, 1);

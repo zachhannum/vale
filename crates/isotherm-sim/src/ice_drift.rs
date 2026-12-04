@@ -2,12 +2,19 @@
 //! share of the wind of the lowest level, turned to the right in the north
 //! and to the left in the south. Compact ice does not converge: the ice that
 //! flows into a cell fills at most the room that the cell has below the
-//! largest share of ice, after its own outflow. An upwind step on the edges
+//! largest share of ice, after the outflow that its neighbors take. The room
+//! comes from a fixed number of passes that start with no outflow, so each
+//! pass gives a room that is at most the true room, and the share of a cell
+//! never goes above the largest share. An upwind step on the edges
 //! of the cells moves the share of ice, its volume, the mass of its snow, and
 //! the temperature of its surface. Each step is a gather over the edges of a
 //! cell, so the GPU does the same in one thread per cell.
 
 use crate::grid::{Grid, Vector};
+
+/// The passes of the room of the cells. Each pass carries the room one cell
+/// farther from a cell that is open.
+pub const ROOM_PASSES: usize = 8;
 
 /// The constants of the drift.
 #[derive(Clone, Copy, Debug)]
@@ -46,6 +53,7 @@ pub struct Drift {
     limit: Vec<f64>,
     /// The share of the inflow of each cell that it takes.
     take: Vec<f64>,
+    next: Vec<f64>,
     old: Vec<[f64; 4]>,
 }
 
@@ -72,6 +80,7 @@ impl Drift {
         self.velocity.resize(n, [0.0; 3]);
         self.limit.resize(n, 0.0);
         self.take.resize(n, 0.0);
+        self.next.resize(n, 0.0);
         self.old.resize(n, [0.0; 4]);
         for i in 0..n {
             self.velocity[i] = if land[i] {
@@ -106,23 +115,30 @@ impl Drift {
             let out: f64 = (0..4).map(|k| moved(self, i, k).max(0.0)).sum::<f64>() / grid.area(i);
             self.limit[i] = if out > 1.0 { 1.0 / out } else { 1.0 };
         }
-        // The room of each cell for the ice that flows in.
-        for i in 0..n {
-            let area = grid.area(i);
-            let a = self.old[i][1];
-            let mut out = 0.0;
-            let mut inflow = 0.0;
-            for (k, e) in grid.edges(i).iter().enumerate() {
-                let m = moved(self, i, k);
-                let j = e.neighbor as usize;
-                if m > 0.0 {
-                    out += m * self.limit[i] * a;
-                } else {
-                    inflow += -m * self.limit[j] * self.old[j][1];
+        // The room of each cell for the ice that flows in. The first pass
+        // counts none of the outflow of a cell, and each next pass counts the
+        // outflow that the neighbors took in the pass before. The take only
+        // grows from pass to pass, so the last take fits in the room.
+        self.take.fill(0.0);
+        for _ in 0..ROOM_PASSES {
+            for i in 0..n {
+                let area = grid.area(i);
+                let a = self.old[i][1];
+                let mut out = 0.0;
+                let mut inflow = 0.0;
+                for (k, e) in grid.edges(i).iter().enumerate() {
+                    let m = moved(self, i, k);
+                    let j = e.neighbor as usize;
+                    if m > 0.0 {
+                        out += m * self.limit[i] * a * self.take[j];
+                    } else {
+                        inflow += -m * self.limit[j] * self.old[j][1];
+                    }
                 }
+                let room = ((p.max_fraction - a) * area + out).max(0.0);
+                self.next[i] = if inflow > room { room / inflow } else { 1.0 };
             }
-            let room = ((p.max_fraction - a) * area + out).max(0.0);
-            self.take[i] = if inflow > room { room / inflow } else { 1.0 };
+            std::mem::swap(&mut self.take, &mut self.next);
         }
         // The new state of each cell.
         for i in 0..n {
