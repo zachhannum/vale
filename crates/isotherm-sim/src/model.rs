@@ -134,10 +134,6 @@ pub struct Params {
     pub reference_gradient: f64,
     /// The diffusivity of heat in the mixed layer of the ocean, in m²/s.
     pub ocean_diffusivity: f64,
-    /// The diffusivity of heat in the mixed layer of the preview, in m²/s.
-    /// The coarse grid of the preview does not resolve the western boundary
-    /// currents, so its diffusion also stands for their heat.
-    pub preview_ocean_diffusivity: f64,
     /// The share of the heat that the currents carry, 1 for all of it.
     pub current_heat: f64,
     /// The largest factor of the diffusivity from a slow rotation.
@@ -255,7 +251,6 @@ impl Params {
             pressure_exponent: 2.0,
             d0: 0.88e6,
             ocean_diffusivity: 2.6e3,
-            preview_ocean_diffusivity: 3.6e4,
             eddy_exponent: 2.6,
             reference_gradient: 6.3e-6,
             current_heat: 1.0,

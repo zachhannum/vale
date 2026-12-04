@@ -34,9 +34,6 @@ pub fn return_weight(inflow: f64, outflow: f64) -> f64 {
     };
     (2.0 + index) / 3.0
 }
-/// The latitude of the rate that limits the Ekman transport that the
-/// preview shows.
-const PREVIEW_EKMAN_LATITUDE_DEG: f64 = 5.0;
 /// The factor β of the Ekman current at the depth of the drogues of 15 m,
 /// in 1/√s, and its angle to the stress, of Ralph and Niiler (1999).
 const DROGUE_FACTOR: f64 = 0.065;
@@ -308,25 +305,11 @@ impl Circulation {
             let ekman = balance(tau, c, EKMAN_DAMPING, 2.0 * omega * c[2]);
             self.ekman[i] = ekman;
             let f = 2.0 * omega * c[2];
-            self.current[i] = if setup.preview_ocean {
-                // The preview shows the gyres over the thermocline and the
-                // Ekman transport over the mixed layer.
-                let rate = 2.0 * omega.abs() * PREVIEW_EKMAN_LATITUDE_DEG.to_radians().sin();
-                add(
-                    scale(self.gyres.preview_cells()[i], 1.0 / THERMOCLINE_M),
-                    scale(balance(tau, c, rate, f), 1.0 / depth),
-                )
-            } else {
-                add(tangent(geostrophic, c), drogue_current(tau, c, f))
-            };
+            self.current[i] = add(tangent(geostrophic, c), drogue_current(tau, c, f));
         }
         // The Ekman transport out of each cell through each edge, as a rate
         // in 1/s of the mixed layer, and the weight α of each cell.
-        let ekman_heat = if setup.preview_ocean {
-            0.0
-        } else {
-            setup.params.current_heat
-        };
+        let ekman_heat = setup.params.current_heat;
         for i in 0..n {
             self.ekman_flow[i] = [0.0; 4];
             if setup.land[i] {

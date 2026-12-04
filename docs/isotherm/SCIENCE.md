@@ -341,7 +341,6 @@ Each constant of tier 1 has a source, is a physical constant, or is tuned. The v
 | Weight of the air in the surface air temperature `w` | 0.55 | Tuned to the checks of the Earth preset |
 | `h_0`, `A_max` | 1.48 m, 0.89 | Tuned to the sea-ice extent of the checks |
 | `K_o` | 2.6 × 10³ m²/s | Roach et al. (2018), the global mean at the surface |
-| `K_o` of the preview | 3.6 × 10⁴ m²/s | Tuned to the sea-ice extent of the checks of the preview, with its currents |
 | Surface albedos | Table of "Snow, ice, and albedo feedback" | Séférian et al. (2018), Dickinson et al. (1993), Briegleb et al. (2004) |
 | `R_0`, `A_0` | 0.264, 0.25 | Tuned to the checks of the Earth preset |
 | `T_s` | 1 °C | Jennings et al. (2018) |
@@ -656,8 +655,6 @@ The gyres carry the heat of the mixed layer. A gyre moves the warm water of the 
 The Ekman transport also carries heat, with the 1.5-layer scheme of Codron (2012, Sect. 2.2). The Ekman flow carries the temperature `T` of the mixed layer from its upstream cell. Its return flow below runs the other way and carries `T_d = α T + (1 − α) T_f` of the cell that it leaves, with `T_f` the freezing point of sea water (Codron 2012, Eq. 4). The heat flux through an edge from cell `j` to cell `i` is thus `ρ_w c_w M_E (T_j − T_d,i)` (Codron 2012, Eq. 5). The weight `α` of a cell goes from 1/3 where the Ekman transport only leaves it, through 2/3 where it passes, to 1 where it only enters it, as `α = (2 + c) / 3` with `c = (M_in − M_out) / (M_in + M_out)` (Codron 2012, Sect. 2.2). A cell where the Ekman transport converges against a coast thus gains no heat from it. In the upwind step, each term is a rate times `T_j − T_i` or `T_i − T_f` with a negative sign on `T_i`, so the step is stable, and the two cells of an edge use the same flux, so it keeps the heat.
 
 The advection is an upwind step, in sub-steps that keep the Courant number at most 1, with at most 128 sub-steps. Water that flows in from a cell under ice is at the freezing point. Heat that flows into a cell under ice melts the ice from below.
-
-The preview keeps a simpler ocean, because its coarse grid does not resolve the western boundary currents. Its `r_o = 2 Δx · 2Ω / a`, so the boundary layer is two cells wide. Each coast is a wall with `ψ = 0`. Each cell of the model takes the transport of the cells of the gyres near it, with weights that fall to 0 at the distance of one cell of the gyres, and the transport through an edge is the mean of its two cells. The Ekman transport carries no heat. The diffusion also stands for the heat of the boundary currents, so its `K_o = 3.6 × 10⁴ m²/s` is tuned to the sea-ice extent of the checks of the preview. The preview shows `u_o = U / H_c + M_E / h`, with `U` the transport of the gyres, `h` the depth of the mixed layer, and the rate `2Ω sin 5°` in place of `r_e`.
 
 Sources: Ekman (1905), Sverdrup (1947), Stommel (1948), Gill (1968), Arakawa and Lamb (1977), Large and Pond (1981), Patankar (1980), Godfrey (1989), Pedlosky et al. (1997), Ralph and Niiler (1999), Codron (2012), Vallis (2017).
 

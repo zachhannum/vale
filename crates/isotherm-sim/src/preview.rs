@@ -120,7 +120,7 @@ impl PreviewModel {
 
     pub fn with_params(world: &World, face_size: usize, params: Params) -> PreviewModel {
         let grid = Grid::new(face_size);
-        let setup = Setup::new(world, &grid, params).for_preview();
+        let setup = Setup::new(world, &grid, params);
         let state = setup.initial_state(&grid);
         let moisture = setup.initial_water(&state);
         let circulation = Circulation::new(&grid, &setup, &state.temperature);
@@ -915,7 +915,7 @@ impl PreviewModel {
         let air_state = std::mem::take(&mut state.air);
         let water = std::mem::take(&mut state.water);
         let (state, ledger) = state.into_parts(grid.len())?;
-        let setup = Setup::new(world, &grid, Params::earth()).for_preview();
+        let setup = Setup::new(world, &grid, Params::earth());
         let moisture = if water.humidity.is_empty() {
             setup.initial_water(&state)
         } else if water.fits(grid.len()) {
