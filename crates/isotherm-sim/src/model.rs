@@ -137,7 +137,7 @@ pub struct Params {
     /// The share of the heat that the currents carry, 1 for all of it.
     pub current_heat: f64,
     /// The depth of the deep layer of the ocean that carries the return
-    /// flow of the Ekman transport, in m: the middle of the range of 150 to
+    /// flow of the Ekman transport, in m: the upper end of the range of 150 to
     /// 350 m of Codron (2012, Sect. 2.3).
     pub ocean_deep_m: f64,
     /// The largest factor of the diffusivity from a slow rotation.
@@ -255,7 +255,7 @@ impl Params {
             pressure_exponent: 2.0,
             d0: 0.88e6,
             ocean_diffusivity: 2.6e3,
-            ocean_deep_m: 250.0,
+            ocean_deep_m: 350.0,
             eddy_exponent: 2.6,
             reference_gradient: 6.3e-6,
             current_heat: 1.0,
