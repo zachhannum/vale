@@ -950,13 +950,15 @@ pub struct Run {
 
 impl Run {
     /// Writes the state of the run to the world file. A run of a world with
-    /// no file, or whose model still builds, is not saved.
+    /// no file, a run whose model still builds, and a failed run are not
+    /// saved.
     pub fn save(&mut self) -> Result<(), String> {
         let (Some(sim), Some(path)) = (self.sim.as_mut(), &self.path) else {
             return Ok(());
         };
-        // A model that still builds has no state to save.
-        if !sim.ready() {
+        // A model that still builds has no state to save, and the state of a
+        // failed run is not finite.
+        if !sim.ready() || sim.phase() == Phase::Failed {
             return Ok(());
         }
         let state = sim.snapshot()?;
@@ -972,7 +974,7 @@ impl Run {
         let (Some(sim), Some(path)) = (self.sim.as_mut(), &self.path) else {
             return Ok(None);
         };
-        if !sim.ready() {
+        if !sim.ready() || sim.phase() == Phase::Failed {
             return Ok(None);
         }
         let state = sim.snapshot()?;
@@ -1196,6 +1198,23 @@ mod tests {
                 assert_eq!(sim.failure(), Some(reason), "{kind} {threaded}");
             }
         }
+    }
+
+    #[test]
+    fn a_failed_run_is_not_saved() {
+        let path =
+            std::env::temp_dir().join(format!("isotherm-failed-{}.gpkg", std::process::id()));
+        let mut sim = faulty(2, false);
+        sim.run_steps(30);
+        assert_eq!(sim.phase(), Phase::Failed);
+        let mut run = Run {
+            sim: Some(sim),
+            path: Some(path.clone()),
+            work: None,
+        };
+        assert_eq!(run.save(), Ok(()));
+        assert!(matches!(run.save_detached(), Ok(None)));
+        assert!(!path.exists());
     }
 
     #[test]

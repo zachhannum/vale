@@ -103,16 +103,33 @@ pub fn run(args: cli::Args) -> eframe::Result {
                 });
                 let save: std::rc::Rc<dyn Fn()> = std::rc::Rc::from(save as Box<dyn Fn()>);
                 let (run, background) = (app.run.clone(), app.background.clone());
-                let app_background = background.clone();
+                let (app_run, app_background) = (run.clone(), background.clone());
                 background::start(run, background, save.clone());
                 // A run in a background task goes on, and the task saves it
-                // at its end. Else the app saves once when it leaves.
+                // at its end. Else the app saves once when it leaves. iOS
+                // does not allow GPU work in the background, so a run on the
+                // GPU pauses first, and continues when the app is active
+                // again.
                 let last = std::cell::Cell::new(None::<std::time::Instant>);
                 let leave = Box::new(move || {
-                    if app_background.try_borrow().is_ok_and(|state| state.task) {
-                        return;
+                    let mut paused = false;
+                    if let Ok(mut state) = app_background.try_borrow_mut() {
+                        if state.task {
+                            return;
+                        }
+                        if let Ok(mut run) = app_run.try_borrow_mut()
+                            && let Some(sim) = run.sim.as_mut()
+                            && sim.on_gpu()
+                            && sim.phase() == run::Phase::Running
+                        {
+                            sim.pause();
+                            paused = true;
+                            state.paused_on_leave = true;
+                            state.event("GPU run paused on leaving");
+                        }
                     }
-                    if last.get().is_some_and(|t| t.elapsed().as_secs_f64() < 5.0) {
+                    // The save of a paused run waits for its last step.
+                    if !paused && last.get().is_some_and(|t| t.elapsed().as_secs_f64() < 5.0) {
                         return;
                     }
                     last.set(Some(std::time::Instant::now()));
