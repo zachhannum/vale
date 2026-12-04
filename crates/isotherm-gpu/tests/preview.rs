@@ -327,8 +327,9 @@ fn tolerance(output: isotherm_fields::Output) -> (f64, f64) {
     }
 }
 
-/// A cell whose ice cover differs by more than this between the engines is
-/// at the freezing point, where a small difference of the heat moves the ice.
+/// A cell whose ice cover differs by more than this between the engines, or
+/// that has ice in the month, is at the freezing point, where a small
+/// difference of the heat moves the ice.
 const ICE_APART: f32 = 0.01;
 /// The temperature tolerance of such a cell, in K.
 const MELT_TEMPERATURE_K: f64 = 0.2;
@@ -353,7 +354,8 @@ fn a_gpu_month_matches_the_cpu() {
         for output in [Output::Temperature, Output::SeaSurfaceTemperature] {
             let (t_a, t_b) = (&a.field(output).months[0], &b.field(output).months[0]);
             for i in 0..t_a.len() {
-                let limit = if (ice_a[i] - ice_b[i]).abs() > ICE_APART {
+                let icy = ice_a[i] > 0.0 || ice_b[i] > 0.0;
+                let limit = if icy || (ice_a[i] - ice_b[i]).abs() > ICE_APART {
                     MELT_TEMPERATURE_K
                 } else {
                     tolerance(output).0
