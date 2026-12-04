@@ -62,6 +62,12 @@ pub struct Params {
     pub new_ice_m: f64,
     /// The largest share of a sea cell under ice.
     pub max_ice_fraction: f64,
+    /// The speed of the drift of the sea ice over the speed of the wind of
+    /// the lowest level of the core.
+    pub ice_drift_factor: f64,
+    /// The angle between the drift of the sea ice and the wind, in degrees,
+    /// to the right in the north and to the left in the south.
+    pub ice_drift_angle_deg: f64,
     /// The density of snow on sea ice, in kg/m³.
     pub snow_density: f64,
     /// The conductivity of snow, in W/(m K).
@@ -225,6 +231,8 @@ impl Params {
             min_ice_m: 0.05,
             new_ice_m: 1.48,
             max_ice_fraction: 0.89,
+            ice_drift_factor: 0.008,
+            ice_drift_angle_deg: 18.0,
             snow_density: 330.0,
             snow_conductivity: 0.31,
             snow_cover_m: 0.02,
@@ -667,6 +675,9 @@ pub struct CoreModel {
     ledger: Ledger,
     grid: Grid,
     ocean: Ocean,
+    drift: crate::ice_drift::Drift,
+    /// The heat of the open water that drifting ice reached, in W/m².
+    ice_heat: Vec<f64>,
     circulation: Circulation,
     air: Air,
     blocks: SurfaceBlocks,
@@ -811,6 +822,8 @@ impl CoreModel {
             stress_count: 0,
             out_circulation: std::array::from_fn(|_| zeros()),
             ocean: Ocean::new(&grid),
+            drift: Default::default(),
+            ice_heat: zeros(),
             water: vec![Water::Land; n],
             sun: zeros(),
             lap: zeros(),
@@ -878,6 +891,34 @@ impl CoreModel {
         let n = self.grid.len();
         let capacity = p.ocean_capacity;
         let latent = p.ice_density * p.fusion;
+        let drift = crate::ice_drift::DriftParams {
+            factor: p.ice_drift_factor,
+            angle: p.ice_drift_angle_deg.to_radians(),
+            max_fraction: p.max_ice_fraction,
+            radius_m: s.radius_m,
+        };
+        self.drift.step(
+            &self.grid,
+            &s.land,
+            &self.cell_air.wind,
+            &drift,
+            s.dt,
+            &mut st.ice,
+            &mut st.ice_fraction,
+            &mut st.snow,
+            SNOW_BANDS,
+            &mut st.ground,
+        );
+        // The ice that drifts into open water takes the heat of the water
+        // above the freezing point, which melts it from below with the heat
+        // of the transport.
+        for i in 0..n {
+            self.ice_heat[i] = 0.0;
+            if !s.land[i] && st.ice[i] > 0.0 && st.temperature[i] > p.freezing_k {
+                self.ice_heat[i] = capacity * (st.temperature[i] - p.freezing_k) / s.dt;
+                st.temperature[i] = p.freezing_k;
+            }
+        }
         for i in 0..n {
             self.water[i] = if s.land[i] {
                 Water::Land
@@ -917,7 +958,7 @@ impl CoreModel {
             if self.water[i] != Water::Frozen {
                 continue;
             }
-            let melt = s.dt * self.rhs[i] / latent;
+            let melt = s.dt * (self.rhs[i] + self.ice_heat[i]) / latent;
             let ice = st.ice[i];
             let a = st.ice_fraction[i];
             // The snow of the floes has the mass `a S`, which a change of the
