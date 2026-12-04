@@ -277,6 +277,7 @@ impl PreviewModel {
             capacity,
             s.dt,
             &mut st.temperature,
+            &mut st.deep,
             &mut self.rhs,
         );
         let latent = p.ice_density * p.fusion;
