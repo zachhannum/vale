@@ -4158,6 +4158,51 @@ fn manual_ridge_time_on_a_large_face() {
     }
 }
 
+/// The GPU time of the ridge shader on the parts of one stroke: the best
+/// of five runs, with one wait at the end of each. A hash of the heights
+/// shows whether a change of the shader changes them.
+#[test]
+#[ignore = "gpu"]
+fn manual_ridge_shader_time() {
+    let gpu = gpu();
+    let n = 8192;
+    let start = Heightmap::new(n, 12000);
+    let places = [(-50.0, -10.0), (-10.0, 15.0), (30.0, -5.0), (60.0, 10.0)];
+    let wait = || {
+        gpu.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("the device answers");
+    };
+    for radius in [0.05, 0.1] {
+        let plans = line_plans(&start, ridge_spec(radius), &places);
+        let parts = line_parts::<Ridge>(&plans, Some(1 << 20));
+        let mut best = f64::INFINITY;
+        let mut hash = 0u64;
+        for _ in 0..5 {
+            let map = gpu.copy_of(&start);
+            map.begin_stroke(&gpu.queue);
+            wait();
+            let time = std::time::Instant::now();
+            for part in &parts {
+                gpu.ridge::<Ridge>(&map, &start, part);
+            }
+            wait();
+            best = best.min(time.elapsed().as_secs_f64());
+            hash = gpu
+                .read_all(&map)
+                .iter()
+                .flatten()
+                .fold(0xcbf2_9ce4_8422_2325, |h, &v| {
+                    (h ^ u64::from(v)).wrapping_mul(0x100_0000_01b3)
+                });
+        }
+        eprintln!(
+            "radius {radius}: {} texels, best {best:.3} s, heights {hash:016x}",
+            plan_texels::<Ridge>(&parts)
+        );
+    }
+}
+
 fn assert_ridge(name: &str, run: &RidgeRun, faces: &[usize]) -> u16 {
     assert_ridge_within(name, run, faces, RIDGE_TOLERANCE)
 }

@@ -2432,10 +2432,21 @@ fn ridge_link(base: u32, fault: u32, m: i32, r: f32) -> vec2<f32> {
     let half_relay = 0.5 * RELAY;
     let ramp = smooth_between(-half_relay, half_relay, r)
         * (1.0 - smooth_between(1.0 - half_relay, 1.0 + half_relay, r));
+    if ramp <= 0.0 {
+        return vec2<f32>(0.0);
+    }
     let u = unit(hash(vec3<u32>(bitcast<u32>(m), fault, 0u), seed));
     let link_throw = smooth_between(LINK_GAP, LINK_GAP + 0.3, u) * (0.5 + u);
     let place = 2.0 * unit(hash(vec3<u32>(bitcast<u32>(m), fault, 1u), seed)) - 1.0;
     return vec2<f32>(link_throw * ramp, place);
+}
+
+// `noise1` with the weight `w`, or zero without the noise if `w` is zero.
+fn fine_noise(w: f32, x: f32, a: u32, b: u32, seed: u32) -> f32 {
+    if w <= 0.0 {
+        return 0.0;
+    }
+    return w * noise1(x, a, b, seed).x;
 }
 
 // The face of a scarp of `RidgePlan::hill_sum`.
@@ -2477,6 +2488,33 @@ fn ridge_hills(base: u32, band_group: i32, side: u32, along_in: f32, across_fit:
             let at = vec2<u32>(bitcast<u32>(i), bitcast<u32>(j));
             for (var n = 0u; n < HILLS; n++) {
                 let key = side * 64u + n * 16u;
+                let middle = (f32(i) + unit(hash(vec3<u32>(at, key), seed))) * cell_along;
+                let t = along - middle;
+                // A fault is at most `reach_along` long on each side.
+                if abs(t) >= reach_along * 1.001 {
+                    continue;
+                }
+                let place = (f32(j) + unit(hash(vec3<u32>(at, key + 1u), seed))) * cell_across;
+                // The faces of the fault are zero past these distances across.
+                let kind = unit(hash(vec3<u32>(at, key + 7u), seed));
+                let tilt = HILL_TILT * (2.0 * unit(hash(vec3<u32>(at, key + 6u), seed)) - 1.0);
+                let back_base = ridge_mix(BACK_TILT.x, BACK_TILT.y, unit(hash(vec3<u32>(at, key + 5u), seed))) * s;
+                let back_most = back_base * (1.0 + VARY.x);
+                let loose = STEP_KM * s + ROUGH_KM + FACE_ROUGH_KM + blur + 1e-3;
+                let y_mid = across - place - tilt * t;
+                var y_low = -SCARP_KM * (1.0 + SHARP) - loose;
+                var y_high = back_most + loose;
+                if kind < GRABENS {
+                    y_high += 0.5 * ridge_mix(GRABEN.x, GRABEN.y, kind / GRABENS) * (1.0 + VARY.x);
+                    y_low = -y_high;
+                } else if kind >= GRABENS + INWARD * (1.0 - GRABENS) {
+                    let low = -y_high;
+                    y_high = -y_low;
+                    y_low = low;
+                }
+                if y_mid <= y_low || y_mid >= y_high {
+                    continue;
+                }
                 let shown = smooth_between(
                     -SHOW_SOFT,
                     SHOW_SOFT,
@@ -2485,21 +2523,18 @@ fn ridge_hills(base: u32, band_group: i32, side: u32, along_in: f32, across_fit:
                 if shown <= 0.0 {
                     continue;
                 }
-                let middle = (f32(i) + unit(hash(vec3<u32>(at, key), seed))) * cell_along;
-                let place = (f32(j) + unit(hash(vec3<u32>(at, key + 1u), seed))) * cell_across;
                 let longer = max(
                     unit(hash(vec3<u32>(at, key + 2u), seed)),
                     unit(hash(vec3<u32>(at, key + 3u), seed)),
                 );
                 let fault_length = FAULT_LENGTH.x * s * pow_precise(ratio, longer);
                 let long = length(vec2<f32>(fault_length, blur));
-                let q = 2.0 * (along - middle) / long;
+                let q = 2.0 * t / long;
                 if abs(q) >= 1.0 {
                     continue;
                 }
                 let tall = THROW_MIN + (1.0 - THROW_MIN)
                     * min(-ln_precise(1.0 - unit(hash(vec3<u32>(at, key + 4u), seed))), THROW_MAX);
-                let t = along - middle;
                 let fault = hash(vec3<u32>(at, key + 9u), seed);
                 let z = t / (LINK_KM * s) + unit(hash(vec3<u32>(at, key + 10u), seed));
                 let zk = floor(z);
@@ -2507,17 +2542,15 @@ fn ridge_hills(base: u32, band_group: i32, side: u32, along_in: f32, across_fit:
                 let k = i32(zk);
                 let vary = 1.0
                     + VARY.x * noise1(t / (VARY_KM.x * s), fault, 3u, seed).x
-                    + fine_vary * noise1(t / (VARY_KM.y * s), fault, 4u, seed).x;
+                    + fine_noise(fine_vary, t / (VARY_KM.y * s), fault, 4u, seed);
                 let units = area.x * tall * (fault_length / long) * (1.0 - q * q) * vary;
-                let back = ridge_mix(BACK_TILT.x, BACK_TILT.y, unit(hash(vec3<u32>(at, key + 5u), seed))) * s
+                let back = back_base
                     * (1.0 + VARY.x * noise1(t / (VARY_KM.x * s), fault, 5u, seed).x);
-                let scarp = SCARP_KM * (1.0 + SHARP * fine_face * noise1(t / FACE_KM, fault, 6u, seed).x);
-                let tilt = HILL_TILT * (2.0 * unit(hash(vec3<u32>(at, key + 6u), seed)) - 1.0);
-                let rough = fine_rough * noise1(t / ROUGH_ALONG, fault, 2u, seed).x
-                    + FACE_ROUGH_KM * fine_face * noise1(t / FACE_KM, fault, 7u, seed).x;
+                let scarp = SCARP_KM * (1.0 + fine_noise(SHARP * fine_face, t / FACE_KM, fault, 6u, seed));
+                let rough = fine_noise(fine_rough, t / ROUGH_ALONG, fault, 2u, seed)
+                    + fine_noise(FACE_ROUGH_KM * fine_face, t / FACE_KM, fault, 7u, seed);
                 let y0 = across - place - tilt * t - rough;
-                let gully = fine_gully * noise1(t / GULLY_KM, fault, 8u, seed).x;
-                let kind = unit(hash(vec3<u32>(at, key + 7u), seed));
+                let gully = fine_noise(fine_gully, t / GULLY_KM, fault, 8u, seed);
                 let half_gap = 0.5 * ridge_mix(GRABEN.x, GRABEN.y, kind / GRABENS)
                     * (1.0 + VARY.x * noise1(t / (VARY_KM.x * s), fault, 9u, seed).x);
                 var shape = 0.0;
@@ -2606,6 +2639,10 @@ fn ridge_texture(base: u32, band_group: i32, side: u32, along_in: f32, across_in
 
 // `RidgePlan::walls`.
 fn ridge_walls(band_group: i32, side: u32, along: f32, x: f32, floor_half: f32, wall: f32) -> f32 {
+    // The last fault is less than `wall` past the floor.
+    if x >= floor_half + wall + MOUNT_KM + ridge.half_texel {
+        return 0.0;
+    }
     let seed = ridge.seed ^ SALT_WALL;
     let key = (bitcast<u32>(band_group) * 2u + side) * 8u;
     let row = wall / f32(WALL_FAULTS);
@@ -2698,10 +2735,32 @@ fn ridge_age(d: f32) -> f32 {
     return sqrt(a * a + ridge.round * ridge.round) - ridge.round;
 }
 
+// The abyssal hills and the texture of a crest segment at a texel. The
+// part of the blocks of the segment that they give is
+// `scale * (pond(grow * hills, fill) + grow * texture * buried)`.
+struct RidgeHillCall {
+    side: u32,
+    along: f32,
+    across: f32,
+    area: vec2<f32>,
+    scale: f32,
+    grow: f32,
+    fill: f32,
+    buried: f32,
+}
+
+// The parts of a crest segment without its hills and texture, and the call
+// that gives them. Outside the loop over the segments, the hills need fewer
+// registers.
+struct RidgeCrestPart {
+    parts: vec3<f32>,
+    hill: RidgeHillCall,
+}
+
 // The rise, the blocks, and the axial high of crest segment `k`, from the
 // trace `lower` at its start to the trace `upper` at its end. The steps are
 // those of `segment` in `RidgePlan::level_in`.
-fn ridge_crest_segment(at: RidgeTexel, k: i32, lower: f32, upper: f32, overlap: vec2<f32>) -> vec3<f32> {
+fn ridge_crest_segment(at: RidgeTexel, k: i32, lower: f32, upper: f32, overlap: vec2<f32>) -> RidgeCrestPart {
     let km = ridge.world_km;
     let v = ridge.spread;
     let level = ridge.level;
@@ -2796,13 +2855,11 @@ fn ridge_crest_segment(at: RidgeTexel, k: i32, lower: f32, upper: f32, overlap: 
     );
     let line_along = hill_at.x;
     let hill_across = max(hill_at.y, 0.0);
-    let hills = grow * grown * ridge_hills(ridge.seed, 0, hill_side, line_along, hill_across, area);
     let held = ridge.hill_mean * local * grow * grown;
     let fill = max(2.0 * SEDIMENT_RATE * tau - HILL_LOW * held, 0.0);
-    let texture = ridge_texture(ridge.seed, 0, hill_side, line_along, hill_across, area.x);
     let buried = ridge.hill_height / max(ridge.hill_height + fill, 1e-9);
-    let blocks = pond(hills, fill) - (pond(held, fill) - held)
-        + grow * grown * (texture + at.bumps * area.x * ridge_mix(1.0, BUMP_OLD, smooth_between(0.0, BUMP_MYR, tau))) * buried
+    let blocks = -(pond(held, fill) - held)
+        + grow * grown * (at.bumps * area.x * ridge_mix(1.0, BUMP_OLD, smooth_between(0.0, BUMP_MYR, tau))) * buried
         + grow * MAGMA_RELIEF * 0.5 * (1.0 + band.x);
     let valley = ridge.valley * (1.0 + VALLEY_ALONG * (2.0 * ends - 1.0));
     let down = DOWN * valley * (1.0 - VALLEY_END * fade_out) * bump(from_axis / DOWN_KM)
@@ -2816,7 +2873,10 @@ fn ridge_crest_segment(at: RidgeTexel, k: i32, lower: f32, upper: f32, overlap: 
         * ridge_walls(band_group, valley_side, group_along, from_axis, floor_half, wall);
     let on_floor = 1.0 - smooth_between(floor_half, floor_half + 0.5 * wall, from_axis);
     let cell = max(LUMP_KM, 2.0 * LUMP_TEXELS * ridge.half_texel);
-    let lumps = ridge_lumps(band_group, group_along, valley_off * km, cell);
+    var lumps = 0.0;
+    if on_floor > 0.0 {
+        lumps = ridge_lumps(band_group, group_along, valley_off * km, cell);
+    }
     let gaps = noise1(group_along / AVR_PIECE_KM, bitcast<u32>(k), 9u, magma_seed).x;
     let ridge_top = smooth_between(AVR_END, 0.5, near) * smooth_between(-AVR_GAPS, AVR_GAPS, gaps);
     let axial_ridge = AVR_HEIGHT * ridge_top * bump(from_axis / AVR_KM);
@@ -2825,10 +2885,10 @@ fn ridge_crest_segment(at: RidgeTexel, k: i32, lower: f32, upper: f32, overlap: 
     let young = BAND * valley * past_walls * bump(from_axis / ridge.band_km);
     let relief = stairs - down + young + floor_height * (1.0 - fade_out);
     let axis = level * at.low * at.taper;
-    return vec3<f32>(
-        rise,
-        blocks * level * at.low * at.taper * at.fade + relief * axis,
-        ridge.high * bump(from_axis / HIGH_KM) * axis,
+    let scale = level * at.low * at.taper * at.fade;
+    return RidgeCrestPart(
+        vec3<f32>(rise, blocks * scale + relief * axis, ridge.high * bump(from_axis / HIGH_KM) * axis),
+        RidgeHillCall(hill_side, line_along, hill_across, area, scale, grow * grown, fill, buried),
     );
 }
 
@@ -2872,8 +2932,10 @@ fn ridge_level(at: RidgePoint, noise: RidgeNoise, old: f32) -> f32 {
         let a = line_km / (BUMP_ASPECT * size);
         let b = across * km / size;
         let place = vec3<f32>(c * a - s * b, s * a + c * b, 0.5 + f32(o));
-        let value = noise3(place, ridge.seed ^ (SALT_BUMP + o)).x;
-        bumps += weight * smooth_between(2.0 * texel_km, 4.0 * texel_km, size) * value;
+        let keep = smooth_between(2.0 * texel_km, 4.0 * texel_km, size);
+        if keep > 0.0 {
+            bumps += weight * keep * noise3(place, ridge.seed ^ (SALT_BUMP + o)).x;
+        }
         total += weight;
         weight *= BUMP_GAIN;
     }
@@ -2905,6 +2967,10 @@ fn ridge_level(at: RidgePoint, noise: RidgeNoise, old: f32) -> f32 {
     var below = 0.0;
     var before = 0.0;
     var overlap_below = 0.0;
+    // One call for each segment with a weight, at most one less than the
+    // boundaries of the search.
+    var calls: array<RidgeHillCall, 7>;
+    var count = 0u;
     for (var j = i - 1 - wide; j <= i + 2 + wide; j++) {
         var turn_j = turn;
         if ridge.guide_count > 0u {
@@ -2930,29 +2996,40 @@ fn ridge_level(at: RidgePoint, noise: RidgeNoise, old: f32) -> f32 {
         if j > i - 1 - wide {
             let weight = before - past;
             if weight > 0.0 {
-                let parts = ridge_crest_segment(
+                let segment = ridge_crest_segment(
                     texel,
                     j - 1,
                     below,
                     trace.x,
                     vec2<f32>(overlap_below, overlap),
                 );
+                let parts = segment.parts;
                 rise += weight * parts.x;
                 hills += weight * parts.y;
                 above += weight * parts.z;
+                if segment.hill.scale != 0.0 {
+                    calls[count] = segment.hill;
+                    calls[count].scale *= weight;
+                    count++;
+                }
             }
         }
         below = trace.x;
         before = past;
         overlap_below = overlap;
         let offset_km = abs(shift_after - shift_before) * km;
-        let fz = ridge_fracture(j, offset_km, is_transform, trace.z, noise.fracture);
-        let width = 0.5 * blend_width + fz.y / km;
-        let ragged = off + RAGGED_KM / km * noise.piece.y;
-        let whole = smooth_between(-PIECE_EDGE, PIECE_EDGE, noise.piece.x + PIECE_KEEP);
-        deep += fz.x * whole * (1.0 - smooth_between(TROUGH_FLOOR, 1.0, abs(ragged / width)));
-        let ridge_at = off - fz.w * TRANSVERSE_AT * width;
-        ridges += fz.z * bump(ridge_at / (TRANSVERSE_WIDTH * width));
+        // The trough and its ridge are at most `width_most` wide.
+        let width_most = 0.5 * blend_width + TROUGH_KM_RANGE.y / km;
+        let ragged_most = RAGGED_KM / km * abs(noise.piece.y);
+        if abs(off) < (TRANSVERSE_AT + TRANSVERSE_WIDTH) * width_most * 1.001 + ragged_most {
+            let fz = ridge_fracture(j, offset_km, is_transform, trace.z, noise.fracture);
+            let width = 0.5 * blend_width + fz.y / km;
+            let ragged = off + RAGGED_KM / km * noise.piece.y;
+            let whole = smooth_between(-PIECE_EDGE, PIECE_EDGE, noise.piece.x + PIECE_KEEP);
+            deep += fz.x * whole * (1.0 - smooth_between(TROUGH_FLOOR, 1.0, abs(ragged / width)));
+            let ridge_at = off - fz.w * TRANSVERSE_AT * width;
+            ridges += fz.z * bump(ridge_at / (TRANSVERSE_WIDTH * width));
+        }
         if is_transform {
             let nodal = min(NODAL_DEPTH * offset_km, NODAL_MAX);
             let size = blend_width + NODAL_KM / km;
@@ -2972,6 +3049,12 @@ fn ridge_level(at: RidgePoint, noise: RidgeNoise, old: f32) -> f32 {
                 deep += nodal * bump(sqrt(a * a + b * b));
             }
         }
+    }
+    for (var c = 0u; c < count; c++) {
+        let call = calls[c];
+        let blocks = call.grow * ridge_hills(ridge.seed, 0, call.side, call.along, call.across, call.area);
+        let texture = ridge_texture(ridge.seed, 0, call.side, call.along, call.across, call.area.x);
+        hills += call.scale * (pond(blocks, call.fill) + call.grow * texture * call.buried);
     }
     let axis = level * low * taper;
     let room = ABOVE_CREST * ridge.valley * axis;
