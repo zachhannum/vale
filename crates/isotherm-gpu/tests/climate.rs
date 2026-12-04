@@ -195,3 +195,99 @@ fn manual_coupled_step_from_one_state() {
         }
     }
 }
+
+/// Twenty steps of the drift of a compact pack on the GPU match the drift of
+/// the CPU from the same state and the same wind.
+#[test]
+#[ignore = "gpu"]
+fn the_drift_of_a_compact_pack_matches_the_cpu() {
+    use isotherm_sim::ice_drift::{Drift, DriftParams, melt_at_once};
+    use isotherm_sim::model::SNOW_BANDS;
+
+    let gpu = Gpu::new(true).expect("the GPU tests need a wgpu adapter");
+    let world = isotherm_import::earth().unwrap();
+    let mut model = GpuModel::with_core(&gpu, &world, FACE, Some(CORE)).unwrap();
+    model.run(u64::from(STEPS_PER_YEAR) / 36);
+    let core = model.as_core().unwrap();
+    let grid = Grid::new(FACE);
+    let setup = core.setup().clone();
+    let p = &setup.params;
+    let mut state = core.state();
+    for i in 0..grid.len() {
+        let lat = grid.center(i)[2].asin().to_degrees();
+        if !setup.land[i] && lat.abs() > 55.0 {
+            state.ice[i] = 2.0 + 0.05 * (lat.abs() - 55.0);
+            state.ice_fraction[i] = p.max_ice_fraction;
+            state.snow[i * SNOW_BANDS] = 300.0;
+            state.ground[i] = 260.0;
+            state.temperature[i] = p.freezing_k;
+        }
+    }
+    core.set_state(&state);
+    let (wind, _) = core.wind_and_pressure();
+    let drift = DriftParams {
+        factor: p.ice_drift_factor,
+        angle: p.ice_drift_angle_deg.to_radians(),
+        max_fraction: p.max_ice_fraction,
+        radius_m: setup.radius_m,
+    };
+    let mut cpu = Drift::default();
+    for _ in 0..20 {
+        core.drift_only();
+        cpu.step(
+            &grid,
+            &setup.land,
+            &wind,
+            &drift,
+            setup.dt,
+            &mut state.ice,
+            &mut state.ice_fraction,
+            &mut state.snow,
+            SNOW_BANDS,
+            &mut state.ground,
+        );
+        for i in 0..grid.len() {
+            if state.ice[i] <= 0.0 {
+                continue;
+            }
+            if let Some(t) = melt_at_once(
+                state.temperature[i],
+                state.ice[i],
+                state.ice_fraction[i] * state.snow[i * SNOW_BANDS],
+                p.freezing_k,
+                p.ocean_capacity,
+                p.ice_density * p.fusion,
+                p.fusion,
+            ) {
+                state.temperature[i] = t;
+                state.ice[i] = 0.0;
+                state.ice_fraction[i] = 0.0;
+                state.snow[i * SNOW_BANDS] = 0.0;
+            }
+        }
+    }
+    let on_gpu = core.state();
+    let area = |s: &isotherm_sim::State| -> (f64, f64) {
+        (0..grid.len())
+            .map(|i| (grid.area(i) * s.ice[i], grid.area(i) * s.ice_fraction[i]))
+            .fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1))
+    };
+    let (vc, ac) = area(&state);
+    let (vg, ag) = area(&on_gpu);
+    let mut worst = [0.0f64; 3];
+    for i in 0..grid.len() {
+        worst[0] = worst[0].max((state.ice[i] - on_gpu.ice[i]).abs());
+        worst[1] = worst[1].max((state.ice_fraction[i] - on_gpu.ice_fraction[i]).abs());
+        // The mass of the snow per area of the cell, as a film of ice in
+        // f32 flushes to zero.
+        let mass = |s: &isotherm_sim::State| s.ice_fraction[i] * s.snow[i * SNOW_BANDS];
+        let d = (mass(&state) - mass(&on_gpu)).abs() / 300.0;
+        worst[2] = worst[2].max(d);
+    }
+    eprintln!("volume: cpu {vc:.6} gpu {vg:.6}; cover: cpu {ac:.6} gpu {ag:.6}");
+    eprintln!(
+        "worst: ice {:.2e} m, share {:.2e}, snow {:.2e}",
+        worst[0], worst[1], worst[2]
+    );
+    assert!(worst[0] < 1e-3 && worst[1] < 1e-3 && worst[2] < 1e-3);
+}

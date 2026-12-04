@@ -246,3 +246,67 @@ fn a_wide_compact_pack_in_open_sea_drifts() {
         moved[1]
     );
 }
+
+/// Ice that drifts into water above the freezing point melts at once when
+/// the heat of the water is enough, so the front of a pack leaves no film of
+/// ice on warm water, and the heat of the water and the ice is kept.
+#[test]
+fn ice_that_drifts_into_warm_water_melts_at_once() {
+    use isotherm_sim::ice_drift::melt_at_once;
+    const FREEZING: f64 = 271.35;
+    const CAPACITY: f64 = 4.0e6 * 50.0;
+    const ICE_LATENT: f64 = 917.0 * 3.34e5;
+    const FUSION: f64 = 3.34e5;
+    let grid = Grid::new(32);
+    let land = vec![false; grid.len()];
+    let wind = east_wind(&grid, 10.0);
+    let mut ice = band(&grid, 60.0, 80.0, 0.89);
+    let mut t: Vec<f64> = (0..grid.len())
+        .map(|i| {
+            if lat(grid.center(i)) < 60.0 {
+                FREEZING + 0.5
+            } else {
+                FREEZING
+            }
+        })
+        .collect();
+    let energy = |ice: &Ice, t: &[f64]| -> f64 {
+        (0..grid.len())
+            .map(|i| {
+                let snow = ice.a[i] * ice.snow[2 * i];
+                grid.area(i) * (CAPACITY * t[i] - ice.h[i] * ICE_LATENT - snow * FUSION)
+            })
+            .sum()
+    };
+    let before = energy(&ice, &t);
+    let mut melted = 0;
+    for _ in 0..60 {
+        step(&grid, &land, &wind, &params(0.89), &mut ice, 1);
+        for i in 0..grid.len() {
+            if ice.h[i] <= 0.0 {
+                continue;
+            }
+            let snow = ice.a[i] * ice.snow[2 * i];
+            if let Some(t1) =
+                melt_at_once(t[i], ice.h[i], snow, FREEZING, CAPACITY, ICE_LATENT, FUSION)
+            {
+                assert!(t1 >= FREEZING);
+                t[i] = t1;
+                ice.h[i] = 0.0;
+                ice.a[i] = 0.0;
+                ice.snow[2 * i] = 0.0;
+                melted += 1;
+            }
+        }
+    }
+    let after = energy(&ice, &t);
+    assert!(melted > 0);
+    assert!(
+        (after - before).abs() <= 1e-12 * before.abs(),
+        "{before} {after}"
+    );
+    let films = (0..grid.len())
+        .filter(|&i| ice.h[i] > 0.0 && ice.h[i] < 1e-6 && t[i] > FREEZING)
+        .count();
+    assert_eq!(films, 0);
+}

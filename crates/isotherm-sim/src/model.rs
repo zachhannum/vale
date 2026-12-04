@@ -928,13 +928,32 @@ impl CoreModel {
             &mut st.ground,
         );
         // The ice that drifts into open water takes the heat of the water
-        // above the freezing point, which melts it from below with the heat
-        // of the transport.
+        // above the freezing point. If that heat melts the ice and its snow,
+        // they melt at once and the water stays open. Otherwise the heat
+        // melts the ice from below with the heat of the transport.
+        let mut water_out = 0.0;
         for i in 0..n {
             self.ice_heat[i] = 0.0;
             if !s.land[i] && st.ice[i] > 0.0 && st.temperature[i] > p.freezing_k {
-                self.ice_heat[i] = capacity * (st.temperature[i] - p.freezing_k) / s.dt;
-                st.temperature[i] = p.freezing_k;
+                let mass = st.ice_fraction[i] * st.snow[i * SNOW_BANDS];
+                if let Some(t) = crate::ice_drift::melt_at_once(
+                    st.temperature[i],
+                    st.ice[i],
+                    mass,
+                    p.freezing_k,
+                    capacity,
+                    latent,
+                    p.fusion,
+                ) {
+                    st.ice[i] = 0.0;
+                    st.ice_fraction[i] = 0.0;
+                    st.snow[i * SNOW_BANDS] = 0.0;
+                    water_out += self.grid.area(i) * mass;
+                    st.temperature[i] = t;
+                } else {
+                    self.ice_heat[i] = capacity * (st.temperature[i] - p.freezing_k) / s.dt;
+                    st.temperature[i] = p.freezing_k;
+                }
             }
         }
         for i in 0..n {
@@ -971,7 +990,6 @@ impl CoreModel {
             &mut st.deep,
             &mut self.rhs,
         );
-        let mut water_out = 0.0;
         for i in 0..n {
             if self.water[i] != Water::Frozen {
                 continue;

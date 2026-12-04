@@ -20,6 +20,26 @@ pub fn room_passes(face: usize) -> usize {
     (face / 2).max(8)
 }
 
+/// The temperature of the water after the ice of a cell melts at once, if
+/// the heat of the water above the freezing point `freezing` melts the mean
+/// thickness `ice` and the snow mass `snow_mass` per area of the cell. The
+/// water has the heat capacity `capacity` per area, the ice the latent heat
+/// `ice_latent` per volume, and the snow the latent heat `fusion` per mass.
+/// Ice that drifts into warm water melts this way, so the cell stays open.
+pub fn melt_at_once(
+    t: f64,
+    ice: f64,
+    snow_mass: f64,
+    freezing: f64,
+    capacity: f64,
+    ice_latent: f64,
+    fusion: f64,
+) -> Option<f64> {
+    let need = ice * ice_latent + snow_mass * fusion;
+    let heat = capacity * (t - freezing);
+    (t > freezing && heat >= need).then(|| freezing + (heat - need) / capacity)
+}
+
 /// The constants of the drift.
 #[derive(Clone, Copy, Debug)]
 pub struct DriftParams {

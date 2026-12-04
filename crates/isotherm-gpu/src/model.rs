@@ -1348,15 +1348,11 @@ impl GpuCoreModel {
         }
     }
 
-    /// The surface step, the transport of the heat of the sea, and the sums
-    /// of the month.
-    fn encode_surface(&self, encoder: &mut wgpu::CommandEncoder) {
-        self.surface.encode(encoder);
+    /// The drift of the sea ice.
+    fn encode_drift(&self, pass: &mut wgpu::ComputePass) {
         let p = &self.pipelines;
         let g = &self.groups;
         let cells = self.count.div_ceil(GROUP);
-        let mut pass = encoder.begin_compute_pass(&Default::default());
-        self.coupling.encode(&mut pass, &["carry_blocks"]);
         // The passes of the room alternate between the two slots of the
         // take, and the last one writes `take`, which the apply reads.
         let mut drift: Vec<(&wgpu::ComputePipeline, &wgpu::BindGroup)> = vec![
@@ -1364,8 +1360,8 @@ impl GpuCoreModel {
             (&p.drift_limit, &g.drift_limit),
         ];
         let passes = isotherm_sim::ice_drift::room_passes(self.face_size);
-        for pass in 0..passes {
-            drift.push(if (passes - pass).is_multiple_of(2) {
+        for k in 0..passes {
+            drift.push(if (passes - k).is_multiple_of(2) {
                 (&p.drift_take_b, &g.drift_take_b)
             } else {
                 (&p.drift_take, &g.drift_take)
@@ -1377,6 +1373,30 @@ impl GpuCoreModel {
             pass.set_bind_group(0, group, &[]);
             pass.dispatch_workgroups(cells, 1, 1);
         }
+    }
+
+    /// Moves the sea ice of one step with the drift alone, for the tests that
+    /// compare the drift with the CPU.
+    #[doc(hidden)]
+    pub fn drift_only(&mut self) {
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            self.encode_drift(&mut pass);
+        }
+        self.gpu.queue.submit([encoder.finish()]);
+    }
+
+    /// The surface step, the transport of the heat of the sea, and the sums
+    /// of the month.
+    fn encode_surface(&self, encoder: &mut wgpu::CommandEncoder) {
+        self.surface.encode(encoder);
+        let p = &self.pipelines;
+        let g = &self.groups;
+        let cells = self.count.div_ceil(GROUP);
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        self.coupling.encode(&mut pass, &["carry_blocks"]);
+        self.encode_drift(&mut pass);
         pass.set_pipeline(&p.ocean_build);
         pass.set_bind_group(0, &g.ocean_build, &[]);
         pass.dispatch_workgroups(cells, 1, 1);

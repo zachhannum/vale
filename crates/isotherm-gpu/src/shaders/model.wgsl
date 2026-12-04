@@ -369,10 +369,26 @@ fn drift_apply(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let a1 = min(cover / area, C.max_ice_fraction);
-    state[i].ice = vol / area;
-    state[i].frac = a1;
-    state[i].snow.x = max(snow_mass / area, 0.0) / a1;
+    let h = vol / area;
+    let s = max(snow_mass / area, 0.0) / a1;
     state[i].g = (max(stay, 0.0) * own.w + heat) / cover;
+    // If the heat of the water above the freezing point melts the ice and
+    // its snow, they melt at once and the water stays open.
+    let t = state[i].t;
+    if t > C.freezing {
+        let need = h * C.ice_density * C.fusion + a1 * s * C.fusion;
+        let warmth = C.ocean_capacity * (t - C.freezing);
+        if warmth >= need {
+            state[i].ice = 0.0;
+            state[i].frac = 0.0;
+            state[i].snow.x = 0.0;
+            state[i].t = C.freezing + (warmth - need) / C.ocean_capacity;
+            return;
+        }
+    }
+    state[i].ice = h;
+    state[i].frac = a1;
+    state[i].snow.x = s;
 }
 
 // The diagonal of the diffusion of the open water and its residual at the
