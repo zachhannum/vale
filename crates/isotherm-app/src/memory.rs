@@ -471,7 +471,7 @@ mod tests {
     fn the_memory_of_a_run_is_the_table_of_the_design() {
         // The table "Memory of a run" in `docs/isotherm/DESIGN.md`, in MB of
         // 2^20 bytes.
-        let table = [(32, 51.06), (64, 240.67), (128, 694.55), (256, 2511.17)];
+        let table = [(32, 51.11), (64, 240.86), (128, 695.30), (256, 2514.17)];
         for (n, mb) in table {
             let got = run_bytes(n) as f64 / f64::from(1 << 20);
             assert!((got - mb).abs() < 0.05, "{n}: {got:.2} MB");

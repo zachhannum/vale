@@ -60,6 +60,8 @@ pub struct Setup {
     pub land_ground_share: Vec<[f64; 2]>,
     /// The mean height of the land of each cell, in m. A sea cell has 0.
     pub height_m: Vec<f64>,
+    /// The mean depth of the sea of each sea cell, in m. A land cell has 0.
+    pub sea_depth_m: Vec<f64>,
     /// The mean height of each band of the land of each cell, the quarters
     /// of its land from the lowest to the highest, and the standard
     /// deviation of the heights in each band, in m.
@@ -217,6 +219,7 @@ impl Setup {
             dry_tau: params.dry_optical_depth(&atmosphere),
             land: terrain.land,
             height_m: terrain.height_m,
+            sea_depth_m: terrain.sea_depth_m,
             band_height_m: terrain.band_height_m,
             band_relief_m: terrain.band_relief_m,
             texel_diff2_m2: terrain.texel_diff2_m2,
@@ -529,10 +532,12 @@ impl Setup {
     pub fn heap_bytes(&self) -> u64 {
         let bands = (self.band_height_m.capacity() + self.band_relief_m.capacity())
             * size_of::<[f64; SNOW_BANDS]>();
-        let cells =
-            (self.height_m.capacity() + self.air_mass.capacity() + self.texel_diff2_m2.capacity())
-                * 8
-                + self.slope.capacity() * size_of::<Vector>();
+        let cells = (self.height_m.capacity()
+            + self.sea_depth_m.capacity()
+            + self.air_mass.capacity()
+            + self.texel_diff2_m2.capacity())
+            * 8
+            + self.slope.capacity() * size_of::<Vector>();
         (cells + bands + self.land.capacity()) as u64
     }
 }
@@ -553,6 +558,7 @@ pub fn cell_heights(world: &World, grid: &Grid) -> Vec<f64> {
 pub(crate) struct CellTerrain {
     pub(crate) land: Vec<bool>,
     pub(crate) height_m: Vec<f64>,
+    pub(crate) sea_depth_m: Vec<f64>,
     band_height_m: Vec<[f64; SNOW_BANDS]>,
     band_relief_m: Vec<[f64; SNOW_BANDS]>,
     pub(crate) texel_diff2_m2: Vec<f64>,
@@ -570,6 +576,7 @@ pub(crate) fn sample_terrain(world: &World, grid: &Grid) -> CellTerrain {
     let mut out = CellTerrain {
         land: Vec::with_capacity(grid.len()),
         height_m: Vec::with_capacity(grid.len()),
+        sea_depth_m: Vec::with_capacity(grid.len()),
         band_height_m: Vec::with_capacity(grid.len()),
         band_relief_m: Vec::with_capacity(grid.len()),
         texel_diff2_m2: Vec::with_capacity(grid.len()),
@@ -651,7 +658,16 @@ pub(crate) fn sample_terrain(world: &World, grid: &Grid) -> CellTerrain {
                         reliefs[b] = v.sqrt();
                     }
                 }
+                let mut depth = 0.0;
+                if !is_land {
+                    let wet = texels.iter().filter(|&&l| l < sea);
+                    let (sum, count) = wet.fold((0.0, 0usize), |(s, c), &l| {
+                        (s + sea_m - terrain.meters(l), c + 1)
+                    });
+                    depth = sum / count.max(1) as f64;
+                }
                 out.land.push(is_land);
+                out.sea_depth_m.push(depth.max(0.0));
                 out.height_m.push(mean.max(0.0));
                 out.band_height_m.push(heights);
                 out.band_relief_m.push(reliefs);

@@ -127,11 +127,17 @@ fn the_shown_current_is_the_ekman_current_at_the_depth_of_the_drogues() {
 /// and a cap of land south of 65° S, with westerlies of 0.1 N/m² over the
 /// sea between them.
 fn channel(tau: f64) -> (Grid, Setup, Circulation) {
+    channel_with_depth(tau, |_, _| 4000.0)
+}
+
+/// The [`channel`] with the depth `depth(lat, lon)` of the sea, in m.
+fn channel_with_depth(tau: f64, depth: impl Fn(f64, f64) -> f64) -> (Grid, Setup, Circulation) {
     let (grid, mut setup) = ocean();
     for i in 0..grid.len() {
         let (lat, lon) = grid.lat_lon(i);
         let (lat, lon) = (lat.to_degrees(), lon.to_degrees());
         setup.land[i] = lat < -65.0 || (lon.abs() < 20.0 && (-35.0..70.0).contains(&lat));
+        setup.sea_depth_m[i] = if setup.land[i] { 0.0 } else { depth(lat, lon) };
     }
     let n = grid.len();
     let stress: Vec<Vector> = (0..n)
@@ -202,6 +208,20 @@ fn the_water_flows_around_an_island_with_a_constant_streamfunction() {
     let (_, _, back) = channel(-0.1);
     let (other, _) = back.gyres().islands()[0];
     assert!((other + cap).abs() < 1e-6 * cap.abs(), "{other} {cap}");
+}
+
+#[test]
+fn a_shallow_strait_holds_back_the_flow_around_an_island() {
+    let (_, _, deep) = channel(0.1);
+    let (through_deep, _) = deep.gyres().islands()[0];
+    // A shelf of 50 m between the cap and the continent.
+    let (_, _, shallow) = channel_with_depth(0.1, |lat, _| if lat < -35.0 { 50.0 } else { 4000.0 });
+    let (through_shallow, _) = shallow.gyres().islands()[0];
+    assert!(through_deep > 1e6, "{through_deep:.3e} m³/s");
+    assert!(
+        through_shallow.abs() < 0.3 * through_deep,
+        "the sill holds back the flow: {through_shallow:.3e} against {through_deep:.3e} m³/s"
+    );
 }
 
 /// The gyres of the settled Earth at grid 128 from the warm state
@@ -474,4 +494,265 @@ fn two_landmasses_that_touch_at_a_corner_are_one_island() {
     let islands = circulation.gyres().islands();
     assert_eq!(islands.len(), 1, "{islands:?}");
     assert_eq!(islands[0].1, 2);
+}
+
+/// The northward heat transport of the sea by latitude, in PW, from the warm
+/// state `DIAG_WARM`, split into the gyres, the Ekman flow, and the
+/// diffusion. Also the heat that each part brings into the sea north of
+/// 66°N, in W/m² of that sea, over the open water and under the ice.
+#[test]
+#[ignore = "manual: warm state"]
+fn manual_warm_heat_transport() {
+    let path = std::env::var("DIAG_WARM").expect("DIAG_WARM");
+    let state = isotherm_store::load_warm_state(std::path::Path::new(&path))
+        .unwrap()
+        .expect("a warm state");
+    let world = isotherm_import::earth().unwrap();
+    let mut model = if state.face_size < 64 {
+        isotherm_sim::Model::restore(&world, state).unwrap()
+    } else {
+        isotherm_sim::Model::restore_with_core(&world, state, Some(16)).unwrap()
+    };
+    let months: usize = std::env::var("DIAG_MONTHS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let first = heat_budget(&model, months == 0);
+    let mut mean = [[0.0; 4]; 16];
+    for month in 0..months {
+        for _ in 0..isotherm_sim::STEPS_PER_MONTH {
+            model.step();
+        }
+        eprintln!("after month {}", month + 1);
+        let rows = heat_budget(&model, false);
+        for (m, r) in mean.iter_mut().zip(rows) {
+            for (a, b) in m.iter_mut().zip(r) {
+                *a += b / months as f64;
+            }
+        }
+    }
+    if months > 0 {
+        eprintln!("mean of {months} months: lat total gyres ekman diffusion (PW)");
+        for (k, r) in mean.iter().enumerate() {
+            eprintln!(
+                "{:4} {:6.2} {:6.2} {:6.2} {:6.2}",
+                -70 + 10 * k as i32,
+                r[0],
+                r[1],
+                r[2],
+                r[3]
+            );
+        }
+    }
+    let _ = first;
+}
+
+/// Prints the heat budget of [`manual_warm_heat_transport`] for the state of
+/// `model`, with the transport by latitude if `full`. Returns the total,
+/// the gyres, the Ekman flow, and the diffusion at each 10° from 70° S.
+fn heat_budget(model: &isotherm_sim::Model, full: bool) -> [[f64; 4]; 16] {
+    use isotherm_sim::ocean::Ocean;
+    let grid = model.grid();
+    let setup = model.setup();
+    let p = &setup.params;
+    let n = grid.len();
+    let st = model.state();
+    let stress = model.circulation().stress().to_vec();
+    let mut circulation = Circulation::new(grid, setup, &vec![288.0; n]);
+    circulation.set_stress(grid, setup, &stress);
+    let water: Vec<Water> = (0..n)
+        .map(|i| {
+            if setup.land[i] {
+                Water::Land
+            } else if st.ice[i] > 0.0 {
+                Water::Frozen
+            } else {
+                Water::Open
+            }
+        })
+        .collect();
+    let capacity = p.ocean_capacity;
+    let a2 = setup.radius_m * setup.radius_m;
+    let value = |i: usize| -> f64 {
+        if water[i] == Water::Open {
+            st.temperature[i]
+        } else {
+            p.freezing_k
+        }
+    };
+    // The convergence of each part in each cell, in W.
+    let converge = |t: &[f64], heat: &[f64]| -> Vec<f64> {
+        (0..n)
+            .map(|i| match water[i] {
+                Water::Land => 0.0,
+                Water::Open => capacity * (t[i] - st.temperature[i]) / setup.dt * grid.area(i) * a2,
+                Water::Frozen => heat[i] * grid.area(i) * a2,
+            })
+            .collect()
+    };
+    let mut t = st.temperature.clone();
+    let mut heat = vec![0.0; n];
+    circulation.advect(
+        grid,
+        &water,
+        p.freezing_k,
+        capacity,
+        setup.dt,
+        &mut t,
+        &mut heat,
+    );
+    let advection = converge(&t, &heat);
+    let depth = capacity / (1025.0 * 3990.0);
+    let transport = circulation.transport();
+    let gyres: Vec<f64> = (0..n)
+        .map(|i| {
+            if water[i] == Water::Land {
+                return 0.0;
+            }
+            let mut sum = 0.0;
+            for (k, e) in grid.edges(i).iter().enumerate() {
+                let j = e.neighbor as usize;
+                if setup.land[j] {
+                    continue;
+                }
+                let inflow =
+                    (-transport[i][k]).max(0.0) * p.current_heat / (grid.area(i) * a2 * depth);
+                sum += inflow * (value(j) - value(i));
+            }
+            sum * capacity * grid.area(i) * a2
+        })
+        .collect();
+    let mut t = st.temperature.clone();
+    let mut heat = vec![0.0; n];
+    let mut ocean = Ocean::new(grid);
+    ocean.diffuse(
+        grid,
+        &water,
+        setup.ocean_conductance,
+        &vec![capacity; n],
+        setup.dt,
+        p.freezing_k,
+        &mut t,
+        &mut heat,
+    );
+    let diffusion = converge(&t, &heat);
+    if let Ok(list) = std::env::var("DIAG_CELLS") {
+        for i in list.split(',').filter_map(|c| c.parse::<usize>().ok()) {
+            let a = grid.area(i) * a2;
+            let land: Vec<bool> = grid
+                .edges(i)
+                .iter()
+                .map(|e| setup.land[e.neighbor as usize])
+                .collect();
+            eprintln!(
+                "cell {i}: T {:.1} °C, ice {:.2}, W/m² gyres {:.0}, Ekman {:.0}, diffusion {:.0}, land edges {land:?}, transport {:?}, convergence {:.2e}",
+                st.temperature[i] - 273.15,
+                st.ice[i],
+                gyres[i] / a,
+                (advection[i] - gyres[i]) / a,
+                diffusion[i] / a,
+                transport[i].map(|x| (x / 1e5).round() / 10.0),
+                circulation.convergence()[i],
+            );
+            let (rates, sub) = circulation.inflow();
+            for (k, e) in grid.edges(i).iter().enumerate() {
+                let j = e.neighbor as usize;
+                eprintln!(
+                    "  edge {k}: neighbor {j} land {} T {:.1} °C, inflow rate {:.2e} 1/s, ekman {:.2} m²/s, sub-steps {sub}",
+                    setup.land[j],
+                    st.temperature[j] - 273.15,
+                    rates[i][k],
+                    dot(circulation.ekman()[i], e.normal),
+                );
+            }
+        }
+    }
+    let lat: Vec<f64> = (0..n).map(|i| grid.lat_lon(i).0.to_degrees()).collect();
+    let north = |c: &[f64], edge: f64| -> f64 {
+        (0..n).filter(|&i| lat[i] > edge).map(|i| c[i]).sum::<f64>() / 1e15
+    };
+    if full {
+        eprintln!("lat   total  gyres  ekman  diffusion (PW)");
+    }
+    let mut rows = [[0.0; 4]; 16];
+    for (k, edge) in (-70..=80).step_by(10).enumerate() {
+        let e = edge as f64;
+        let (adv, gyr, dif) = (north(&advection, e), north(&gyres, e), north(&diffusion, e));
+        rows[k] = [adv + dif, gyr, adv - gyr, dif];
+        if !full {
+            continue;
+        }
+        eprintln!(
+            "{edge:4} {:6.2} {:6.2} {:6.2} {:6.2}",
+            adv + dif,
+            gyr,
+            adv - gyr,
+            dif
+        );
+    }
+    // The flow of the gyres across 66°N by sector, in Sv, and its heat
+    // above the freezing point, in TW.
+    for (name, lo, hi) in [
+        ("Bering", 150.0f64, 210.0f64),
+        ("Fram and Barents", -45.0, 60.0),
+        ("Canada", 210.0, 315.0),
+    ] {
+        let (mut volume, mut warmth) = (0.0, 0.0);
+        for i in 0..n {
+            if setup.land[i] || lat[i] >= 66.0 {
+                continue;
+            }
+            let lon = grid.lat_lon(i).1.to_degrees().rem_euclid(360.0);
+            let (lo, hi) = (lo.rem_euclid(360.0), hi.rem_euclid(360.0));
+            let inside = if lo < hi {
+                lon >= lo && lon < hi
+            } else {
+                lon >= lo || lon < hi
+            };
+            if !inside {
+                continue;
+            }
+            for (k, e) in grid.edges(i).iter().enumerate() {
+                let j = e.neighbor as usize;
+                if setup.land[j] || lat[j] < 66.0 {
+                    continue;
+                }
+                let f = transport[i][k] * p.current_heat;
+                let up = if f > 0.0 { value(i) } else { value(j) };
+                volume += f;
+                warmth += 1025.0 * 3990.0 * f * (up - p.freezing_k);
+            }
+        }
+        eprintln!(
+            "gyres across 66°N, {name}: {:.2} Sv, {:.1} TW",
+            volume / 1e6,
+            warmth / 1e12
+        );
+    }
+    for (name, edge) in [("north of 66°N", 66.0), ("north of 80°N", 80.0)] {
+        let cells: Vec<usize> = (0..n)
+            .filter(|&i| lat[i] > edge && !setup.land[i])
+            .collect();
+        let area: f64 = cells.iter().map(|&i| grid.area(i) * a2).sum();
+        let part = |c: &[f64], w: Water| -> f64 {
+            cells
+                .iter()
+                .filter(|&&i| water[i] == w)
+                .map(|&i| c[i])
+                .sum::<f64>()
+                / area
+        };
+        let frozen = cells.iter().filter(|&&i| water[i] == Water::Frozen).count();
+        eprintln!(
+            "{name}: {} cells, {frozen} frozen; W/m² open/frozen: gyres {:.1}/{:.1}, Ekman {:.1}/{:.1}, diffusion {:.1}/{:.1}",
+            cells.len(),
+            part(&gyres, Water::Open),
+            part(&gyres, Water::Frozen),
+            part(&advection, Water::Open) - part(&gyres, Water::Open),
+            part(&advection, Water::Frozen) - part(&gyres, Water::Frozen),
+            part(&diffusion, Water::Open),
+            part(&diffusion, Water::Frozen),
+        );
+    }
+    rows
 }
