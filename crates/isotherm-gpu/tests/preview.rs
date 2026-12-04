@@ -238,6 +238,7 @@ fn a_gpu_step_matches_the_cpu_step() {
         let (g, c) = (model.state(), cpu.state());
         let fields = [
             ("temperature", &g.temperature, &c.temperature, 0.01, 0.0),
+            ("deep", &g.deep, &c.deep, 0.01, 0.0),
             ("ground", &g.ground, &c.ground, 0.01, 0.0),
             ("ice", &g.ice, &c.ice, 1e-3, 1e-3),
             ("ice fraction", &g.ice_fraction, &c.ice_fraction, 1e-3, 1e-3),
