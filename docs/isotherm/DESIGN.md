@@ -267,13 +267,13 @@ A run of the checks with `--warm-start` starts from the last state of the same w
 
 - After a group of changes, make the same run at 256.
 
-- Before a PR, make cold runs at 64, 128, and 256, without `--warm-start`, with `ISOTHERM_UPDATE_LAST=1` when the change improves a check:
+- Before a PR, make cold runs at 64, 128, and 256, without `--warm-start` and with `ISOTHERM_UPDATE_LAST=1`:
 
   ```sh
-  DISPLAY=:99 cargo run --release -p isotherm-app -- --preset earth --grid <g> --engine gpu --run-years 50 --score-observations --score-koppen
+  ISOTHERM_UPDATE_LAST=1 DISPLAY=:99 cargo run --release -p isotherm-app -- --preset earth --grid <g> --engine gpu --run-years 50 --score-observations --score-koppen
   ```
 
-  A cold run of the core becomes stable after 25 to 35 years.
+  A cold run of the core becomes stable after 15 to 35 years. Each PR that changes the model writes the last values of 64, 128, and 256 from its cold runs. The last values of a grid are all the values of one cold run, also the values that got worse. Do not mix the values of two runs or two models in one file. The PR lists each check that got worse by more than its margin.
 
 - The run of the CI job at 32:
 
@@ -281,7 +281,7 @@ A run of the checks with `--warm-start` starts from the last state of the same w
   cargo run --release -p isotherm-app -- --preset earth --grid 32 --run-years 30 --score-observations --score-koppen
   ```
 
-`ISOTHERM_UPDATE_LAST=1` writes the new last values of the grid of the run to `crates/isotherm-sim/data/observations/last-<grid>.txt`.
+`ISOTHERM_UPDATE_LAST=1` writes all the values of the run to `crates/isotherm-sim/data/observations/last-<grid>.txt`.
 
 A run is stable when the least-squares slope of the last 8 yearly means of the global temperature is below 0.02 K per year. A stable run stops.
 
