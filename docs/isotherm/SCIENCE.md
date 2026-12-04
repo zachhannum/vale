@@ -658,6 +658,20 @@ The advection is an upwind step, in sub-steps that keep the Courant number at mo
 
 Sources: Ekman (1905), Sverdrup (1947), Stommel (1948), Gill (1968), Arakawa and Lamb (1977), Large and Pond (1981), Patankar (1980), Godfrey (1989), Pedlosky et al. (1997), Ralph and Niiler (1999), Codron (2012), Vallis (2017).
 
+### Drift of the sea ice
+
+In the core, the sea ice moves with the wind in free drift. The drift velocity is a share of the wind of the lowest level of the core, turned to the right in the north and to the left in the south.
+
+```
+u_ice = a R(∓θ) u_wind
+```
+
+Thorndike and Colony (1982) fit the drift of the Arctic ice to the geostrophic wind. Their factor is 0.8 % in fall, winter, and spring and 1.1 % in summer, and the angle is 5° in winter and 18° in summer, to the right of the wind. The model uses `a = 0.008` and `θ = 18°`, inside these ranges, as Brunette et al. (2022, Sect. 1) cite them. The wind of the lowest level stands for the geostrophic wind. In the Antarctic, the ice turns 10° to 20° to the left of the wind (Kimura 2004, Fig. 3).
+
+Compact ice resists convergence but not divergence, as in the cavitating fluid of Flato and Hibler (1992). The model applies this as a limit: the ice that flows into a cell fills at most the room below `A_max` that the cell has after its own outflow. A cell sends at most its own ice in one step. An upwind step on the edges of the cells moves the share `A`, the volume `h`, the mass of the snow, and the temperature of the surface of the floes, so the volume and the snow are kept. Ice that drifts into open water above `T_f` takes the heat of the water, which melts it from below.
+
+Sources: Thorndike and Colony (1982), Brunette et al. (2022), Kimura (2004), Flato and Hibler (1992).
+
 ### Clouds
 
 The cloud cover follows the relative humidity and the vertical motion, after Slingo (1987):

@@ -1,6 +1,6 @@
 // The transport of the heat of the sea on the GPU, as `Model::transport_ocean_heat`
-// of the CPU: the diffusion of the open water, the advection by the currents,
-// and the melt of the ice from below.
+// of the CPU: the drift of the sea ice, the diffusion of the open water, the
+// advection by the currents, and the melt of the ice from below.
 
 struct Consts {
     count: u32,
@@ -92,8 +92,10 @@ struct Consts {
     lai_relax: f32,
     canopy_relax: f32,
     light_extinction: f32,
-    pad_f3: f32,
-    pad_f4: f32,
+    // The speed of the drift of the sea ice over the speed of the wind, and
+    // the angle between them, in radians.
+    drift_factor: f32,
+    drift_angle: f32,
     // `H_q`, in m.
     humidity_depth: f32,
     pad_f1: f32,
@@ -192,7 +194,30 @@ struct Rates {
 // The rate of the inflow into the deep layer through each edge, in 1/s of
 // the deep layer.
 @group(0) @binding(21) var<storage, read> deep_rates: array<vec4<f32>>;
-// The humidity, in kg/kg, the soil water, in kg/m², the leaf area index,
+// The outward unit normal of each edge on the unit sphere and its length,
+// and the unit center of the cell.
+struct DriftGeo {
+    e: array<vec4<f32>, 4>,
+    center: vec4<f32>,
+}
+@group(0) @binding(22) var<storage, read> drift_geo: array<DriftGeo>;
+// The drift of a cell: the velocity of the ice, in m/s, the share of the
+// content that may leave in the step, the share of the inflow that the cell
+// takes, and the thickness, the share, the mass of the snow, and the
+// temperature of the floes at the start of the step.
+struct DriftCell {
+    v: vec3<f32>,
+    limit: f32,
+    old: vec4<f32>,
+    take: f32,
+    pad0: f32,
+    pad1: f32,
+    pad2: f32,
+}
+@group(0) @binding(23) var<storage, read_write> drift: array<DriftCell>;
+// The air of the model cells, by field.
+@group(0) @binding(24) var<storage, read> cell_air: array<f32>;
+const A_WIND: u32 = 19u;
 
 const LAND: u32 = 0u;
 const OPEN: u32 = 1u;
@@ -203,6 +228,135 @@ fn water_of(j: u32) -> u32 {
         return LAND;
     }
     return select(OPEN, FROZEN, state[j].ice > 0.0);
+}
+
+// The drift of the sea ice, as `ice_drift::Drift::step` of the CPU, in four
+// passes. Each pass reads what the pass before wrote at the neighbors.
+
+// The area of the unit sphere that crosses edge `k` of cell `i` toward the
+// neighbor `j` in the step.
+fn drift_moved(i: u32, k: u32, j: u32) -> f32 {
+    if terrain[i].land != 0u || terrain[j].land != 0u {
+        return 0.0;
+    }
+    let e = drift_geo[i].e[k];
+    return dot(0.5 * (drift[i].v + drift[j].v), e.xyz) * e.w * (C.dt / C.radius);
+}
+
+// The velocity of the ice of each cell, and its state at the start.
+@compute @workgroup_size(64)
+fn drift_velocity(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if i >= C.count {
+        return;
+    }
+    var v = vec3<f32>(0.0);
+    if terrain[i].land == 0u {
+        let n = C.count;
+        let r = drift_geo[i].center.xyz;
+        let w = vec3<f32>(
+            cell_air[A_WIND * n + i],
+            cell_air[(A_WIND + 1u) * n + i],
+            cell_air[(A_WIND + 2u) * n + i],
+        );
+        // The turn is to the right in the north.
+        let phi = select(C.drift_angle, -C.drift_angle, r.z >= 0.0);
+        v = C.drift_factor * (cos(phi) * w + sin(phi) * cross(r, w));
+    }
+    let st = state[i];
+    var h = 0.0;
+    var a = 0.0;
+    if st.ice > 0.0 {
+        h = st.ice;
+        a = st.frac;
+    }
+    drift[i] = DriftCell(v, 1.0, vec4<f32>(h, a, a * st.snow.x, st.g), 1.0, 0.0, 0.0, 0.0);
+}
+
+// The outflow of each cell, as a share of its content, at most 1.
+@compute @workgroup_size(64)
+fn drift_limit(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if i >= C.count {
+        return;
+    }
+    let e = edges[i];
+    var out = 0.0;
+    for (var k = 0u; k < 4u; k++) {
+        out += max(drift_moved(i, k, e.n[k]), 0.0);
+    }
+    out /= terrain[i].area;
+    drift[i].limit = select(1.0, 1.0 / out, out > 1.0);
+}
+
+// The share of the inflow that each cell has room for.
+@compute @workgroup_size(64)
+fn drift_take(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if i >= C.count {
+        return;
+    }
+    let e = edges[i];
+    let a = drift[i].old.y;
+    var out = 0.0;
+    var inflow = 0.0;
+    for (var k = 0u; k < 4u; k++) {
+        let j = e.n[k];
+        let m = drift_moved(i, k, j);
+        if m > 0.0 {
+            out += m * drift[i].limit * a;
+        } else {
+            inflow += -m * drift[j].limit * drift[j].old.y;
+        }
+    }
+    let room = max((C.max_ice_fraction - a) * terrain[i].area + out, 0.0);
+    drift[i].take = select(1.0, room / inflow, inflow > room);
+}
+
+// The new ice of each sea cell.
+@compute @workgroup_size(64)
+fn drift_apply(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if i >= C.count || terrain[i].land != 0u {
+        return;
+    }
+    let area = terrain[i].area;
+    let own = drift[i].old;
+    var vol = own.x * area;
+    var cover = own.y * area;
+    var snow_mass = own.z * area;
+    var heat = 0.0;
+    var stay = cover;
+    let e = edges[i];
+    for (var k = 0u; k < 4u; k++) {
+        let j = e.n[k];
+        let m = drift_moved(i, k, j);
+        if m > 0.0 {
+            let w = -m * drift[i].limit * drift[j].take;
+            vol += w * own.x;
+            cover += w * own.y;
+            snow_mass += w * own.z;
+            stay += w * own.y;
+        } else {
+            let c = drift[j].old;
+            let w = -m * drift[j].limit * drift[i].take;
+            vol += w * c.x;
+            cover += w * c.y;
+            snow_mass += w * c.z;
+            heat += w * c.y * c.w;
+        }
+    }
+    if vol <= 0.0 || cover <= 0.0 {
+        state[i].ice = 0.0;
+        state[i].frac = 0.0;
+        state[i].snow.x = 0.0;
+        return;
+    }
+    let a1 = min(cover / area, C.max_ice_fraction);
+    state[i].ice = vol / area;
+    state[i].frac = a1;
+    state[i].snow.x = max(snow_mass / area, 0.0) / a1;
+    state[i].g = (max(stay, 0.0) * own.w + heat) / cover;
 }
 
 // The diagonal of the diffusion of the open water and its residual at the
@@ -236,6 +390,11 @@ fn ocean_build(@builtin(global_invocation_id) id: vec3<u32>) {
         cell.diag = diag;
         cell.r = r;
         cell.d = r / diag;
+    } else if water == FROZEN && state[i].t > C.freezing {
+        // The ice that drifted into open water takes the heat of the water
+        // above the freezing point, in W/m², which melts it from below.
+        cell.r = C.ocean_capacity * (state[i].t - C.freezing) / C.dt;
+        state[i].t = C.freezing;
     }
     ocean[i] = cell;
 }

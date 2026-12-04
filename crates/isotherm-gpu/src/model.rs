@@ -53,10 +53,10 @@ const CAREFUL_STEPS: usize = 10;
 const SUMS: u64 = 16;
 /// The bytes of the buffers on the GPU for each model cell: the terrain of
 /// the ocean, its cells and edges, the rates, the deep layer and its rates,
-/// the surface, its outputs, the air of the cell, and the sums of the
-/// month.
+/// the surface, its outputs, the air of the cell, the sums of the month,
+/// and the geometry and the work of the drift of the sea ice.
 const BYTES_PER_CELL: u64 =
-    64 + 32 + 32 + 16 + 48 + 32 + 20 + 16 + 4 + 48 + 8 + 32 + 100 + 4 + 4 * SUMS;
+    64 + 32 + 32 + 16 + 48 + 32 + 20 + 16 + 4 + 48 + 8 + 32 + 100 + 4 + 4 * SUMS + 80 + 48;
 /// The bytes of the buffers on the GPU for each core cell with 16 levels:
 /// the state and the work of the core, its tables, the solve, the physics,
 /// and the coupling.
@@ -114,6 +114,15 @@ struct CellState {
 struct Edges {
     n: [u32; 4],
     kw: [f32; 4],
+}
+
+/// The normal and the length of each edge, and the center of the cell, for
+/// the drift of the sea ice.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct DriftGeo {
+    e: [[f32; 4]; 4],
+    center: [f32; 4],
 }
 
 /// The constants of `Consts` in `model.wgsl`, after `count`, in order.
@@ -195,8 +204,8 @@ fn consts(setup: &Setup, count: usize, band_w: [f64; 4]) -> Consts {
         1.0 - (-dt / p.lai_time_s).exp(),
         1.0 - (-dt / p.canopy_time_s).exp(),
         p.light_extinction,
-        0.0,
-        0.0,
+        p.ice_drift_factor,
+        p.ice_drift_angle_deg.to_radians(),
         p.humidity_depth_m,
         0.0,
         0.0,
@@ -314,6 +323,10 @@ fn health_reason(bits: u32, bad_cell: u32, face_size: usize) -> String {
 }
 
 struct Pipelines {
+    drift_velocity: wgpu::ComputePipeline,
+    drift_limit: wgpu::ComputePipeline,
+    drift_take: wgpu::ComputePipeline,
+    drift_apply: wgpu::ComputePipeline,
     ocean_build: wgpu::ComputePipeline,
     ocean_advance: wgpu::ComputePipeline,
     ocean_direction: wgpu::ComputePipeline,
@@ -325,6 +338,10 @@ struct Pipelines {
 }
 
 struct Groups {
+    drift_velocity: wgpu::BindGroup,
+    drift_limit: wgpu::BindGroup,
+    drift_take: wgpu::BindGroup,
+    drift_apply: wgpu::BindGroup,
     ocean_build: wgpu::BindGroup,
     ocean_advance: wgpu::BindGroup,
     ocean_direction: Vec<wgpu::BindGroup>,
@@ -812,12 +829,30 @@ impl GpuCoreModel {
         let deep = gpu.storage("isotherm deep", bytemuck::cast_slice(&deep_values));
         let ocean_cells = gpu.zeros("isotherm ocean", n as u64 * 32);
         let edges = gpu.storage("isotherm edges", bytemuck::cast_slice(&edges));
+        let drift_geo: Vec<DriftGeo> = (0..n)
+            .map(|i| {
+                let c = grid.center(i);
+                DriftGeo {
+                    e: grid.edges(i).map(|e| {
+                        let v = e.normal;
+                        [v[0] as f32, v[1] as f32, v[2] as f32, e.length as f32]
+                    }),
+                    center: [c[0] as f32, c[1] as f32, c[2] as f32, 0.0],
+                }
+            })
+            .collect();
+        let drift_geo = gpu.storage("isotherm drift geometry", bytemuck::cast_slice(&drift_geo));
+        let drift = gpu.zeros("isotherm drift", n as u64 * 48);
         let coefficients: Vec<wgpu::Buffer> = chebyshev(s)
             .iter()
             .map(|c| gpu.uniform("isotherm chebyshev", bytemuck::cast_slice(c)))
             .collect();
         let pipeline = |entry: &str| gpu.pipeline(entry, MODEL_WGSL, entry);
         let pipelines = Pipelines {
+            drift_velocity: pipeline("drift_velocity"),
+            drift_limit: pipeline("drift_limit"),
+            drift_take: pipeline("drift_take"),
+            drift_apply: pipeline("drift_apply"),
             ocean_build: pipeline("ocean_build"),
             ocean_advance: pipeline("ocean_advance"),
             ocean_direction: pipeline("ocean_direction"),
@@ -829,7 +864,43 @@ impl GpuCoreModel {
         };
         let p = &pipelines;
         let state_buffer = coupling.buffer("mstate");
+        let drift_group = |pipeline: &wgpu::ComputePipeline| {
+            gpu.group(
+                pipeline,
+                &[
+                    (0, &consts),
+                    (2, &terrain),
+                    (15, &edges),
+                    (22, &drift_geo),
+                    (23, &drift),
+                ],
+            )
+        };
         let groups = Groups {
+            drift_velocity: gpu.group(
+                &p.drift_velocity,
+                &[
+                    (0, &consts),
+                    (2, &terrain),
+                    (3, state_buffer),
+                    (22, &drift_geo),
+                    (23, &drift),
+                    (24, coupling.buffer("air")),
+                ],
+            ),
+            drift_limit: drift_group(&p.drift_limit),
+            drift_take: drift_group(&p.drift_take),
+            drift_apply: gpu.group(
+                &p.drift_apply,
+                &[
+                    (0, &consts),
+                    (2, &terrain),
+                    (3, state_buffer),
+                    (15, &edges),
+                    (22, &drift_geo),
+                    (23, &drift),
+                ],
+            ),
             ocean_build: gpu.group(
                 &p.ocean_build,
                 &[
@@ -1282,6 +1353,16 @@ impl GpuCoreModel {
         let cells = self.count.div_ceil(GROUP);
         let mut pass = encoder.begin_compute_pass(&Default::default());
         self.coupling.encode(&mut pass, &["carry_blocks"]);
+        for (pipeline, group) in [
+            (&p.drift_velocity, &g.drift_velocity),
+            (&p.drift_limit, &g.drift_limit),
+            (&p.drift_take, &g.drift_take),
+            (&p.drift_apply, &g.drift_apply),
+        ] {
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, group, &[]);
+            pass.dispatch_workgroups(cells, 1, 1);
+        }
         pass.set_pipeline(&p.ocean_build);
         pass.set_bind_group(0, &g.ocean_build, &[]);
         pass.dispatch_workgroups(cells, 1, 1);
