@@ -700,9 +700,10 @@ impl IsothermApp {
         let mut sim = Simulation::new(&self.doc.world, self.quality, key, self.threaded, gpu);
         sim.resume();
         let reason = self.engine_reason(self.quality);
-        self.background
-            .borrow()
-            .event(&format!("run started; {reason}"));
+        if let Ok(mut background) = self.background.try_borrow_mut() {
+            background.user_changed_run();
+            background.event(&format!("run started; {reason}"));
+        }
         self.run.borrow_mut().sim = Some(sim);
         self.set_maps(None);
     }
@@ -721,7 +722,7 @@ impl IsothermApp {
                 (run.sim.as_ref(), self.background.try_borrow_mut())
             {
                 background.set_run(&self.doc.world.name, self.gpu.as_ref());
-                crate::background::continue_in_background(&mut background, sim);
+                let _ = crate::background::continue_in_background(&mut background, sim);
             }
         }
     }
@@ -808,10 +809,16 @@ impl IsothermApp {
         if let Some(sim) = self.run.borrow_mut().sim.as_mut() {
             sim.resume();
         }
+        if let Ok(mut background) = self.background.try_borrow_mut() {
+            background.user_changed_run();
+        }
     }
 
     /// Pauses a running run and saves it.
     pub fn pause(&mut self) {
+        if let Ok(mut background) = self.background.try_borrow_mut() {
+            background.user_changed_run();
+        }
         let result = {
             let mut run = self.run.borrow_mut();
             match run.sim.as_mut() {

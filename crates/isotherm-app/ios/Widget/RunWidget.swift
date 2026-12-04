@@ -33,6 +33,7 @@ struct RunActivity: Widget {
                             .stroke(Color.teal, lineWidth: 2)
                             .frame(height: 28)
                         YearBar(state: context.state)
+                        ContinueButton(state: context.state)
                     }
                 }
             } compactLeading: {
@@ -64,8 +65,26 @@ struct LockScreen: View {
                     .frame(height: 36)
             }
             YearBar(state: state)
+            ContinueButton(state: state)
         }
         .foregroundStyle(.white)
+    }
+}
+
+/// The button that continues a paused run in a new background task.
+struct ContinueButton: View {
+    let state: RunAttributes.ContentState
+
+    var body: some View {
+        if state.state == 3 {
+            if #available(iOS 17.0, *) {
+                Button(intent: ContinueRunIntent()) {
+                    Label("Continue", systemImage: "play.fill")
+                }
+                .buttonStyle(.bordered)
+                .tint(.teal)
+            }
+        }
     }
 }
 

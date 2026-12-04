@@ -6,10 +6,38 @@ import Foundation
 
 private var current: Activity<RunAttributes>?
 
+@_silgen_name("isotherm_continue_from_activity")
+private func continueFromActivity()
+
+/// Connects the action "Continue" of the Live Activity to the run.
+@_cdecl("isotherm_live_setup")
+public func liveSetup() {
+    ContinueRun.hook = { continueFromActivity() }
+}
+
 @_cdecl("isotherm_live_start")
 public func liveStart(_ world: UnsafePointer<CChar>) -> Bool {
+    let world = String(cString: world)
+    // The activity of a paused run stays, and the next task takes it.
+    if current == nil {
+        current = Activity<RunAttributes>.activities.first {
+            $0.activityState == .active || $0.activityState == .stale
+        }
+    }
+    if let activity = current {
+        if activity.attributes.world == world,
+           activity.activityState == .active || activity.activityState == .stale {
+            var state = activity.content.state
+            state.state = 0
+            (state.yearEnd, state.yearStart) = (nil, nil)
+            Task { await activity.update(ActivityContent(state: state, staleDate: nil)) }
+            return true
+        }
+        current = nil
+        Task { await activity.end(nil, dismissalPolicy: .immediate) }
+    }
     guard ActivityAuthorizationInfo().areActivitiesEnabled else { return false }
-    let attributes = RunAttributes(world: String(cString: world))
+    let attributes = RunAttributes(world: world)
     let state = RunAttributes.ContentState(
         year: 0, meanC: 0, closeness: 0, yearPart: 0, yearEnd: nil, yearStart: nil,
         means: [], state: 0
@@ -64,7 +92,8 @@ public func liveUpdate(
         state: Int(state)
     )
     let content = ActivityContent(state: next, staleDate: nil)
-    if state == 0 {
+    // A paused run keeps its activity, with the button "Continue".
+    if state == 0 || state == 3 {
         Task { await activity.update(content) }
     } else {
         current = nil

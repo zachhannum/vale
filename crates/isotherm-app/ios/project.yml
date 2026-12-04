@@ -12,6 +12,7 @@ targets:
       - main.m
       - LiveRun.swift
       - Widget/RunAttributes.swift
+      - Widget/ContinueRunIntent.swift
       - Assets.xcassets
     info:
       path: Info.plist
@@ -123,6 +124,7 @@ targets:
       - sdk: BackgroundTasks.framework
       - sdk: UserNotifications.framework
       - sdk: ActivityKit.framework
+      - sdk: AppIntents.framework
       - target: IsothermWidgets
   # The Live Activity of a run.
   IsothermWidgets:
@@ -151,3 +153,4 @@ targets:
       - sdk: WidgetKit.framework
       - sdk: SwiftUI.framework
       - sdk: ActivityKit.framework
+      - sdk: AppIntents.framework

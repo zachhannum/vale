@@ -35,12 +35,17 @@ const STRATEGY_FAIL: isize = 0;
 const LIVE_YEARS: usize = 48;
 
 unsafe extern "C" {
-    /// Starts the Live Activity of a run. `LiveRun.swift` has it.
+    /// Connects the button "Continue" of the Live Activity to
+    /// [`isotherm_continue_from_activity`]. `LiveRun.swift` has it.
+    fn isotherm_live_setup();
+    /// Starts the Live Activity of a run, or takes the current one.
+    /// `LiveRun.swift` has it.
     fn isotherm_live_start(world: *const c_char) -> bool;
     /// Updates the Live Activity. `year_part` is the part of the model year
     /// that is done, and `year_left` the seconds left in the year, or -1.
     /// `state` is 0 while the run goes on, 1 when it is stable, 2 when it
-    /// failed, and 3 when it paused. A state other than 0 ends the activity.
+    /// failed, and 3 when it paused. A stable or failed run ends the
+    /// activity, and a paused run keeps it, with the button "Continue".
     fn isotherm_live_update(
         year: i32,
         mean_c: f64,
@@ -286,6 +291,9 @@ define_class!(
             }
             read_battery();
             event(text);
+            if name == "UIApplicationDidBecomeActiveNotification" {
+                became_active();
+            }
         }
     }
 );
@@ -298,6 +306,8 @@ pub fn start(run: Rc<RefCell<Run>>, state: Rc<RefCell<State>>, save: Rc<dyn Fn()
     };
     read_battery();
     MAIN.with(|main| *main.borrow_mut() = Some(Main { run, state, save }));
+    // SAFETY: The function takes no arguments.
+    unsafe { isotherm_live_setup() };
     let this = Observer::alloc(mtm).set_ivars(());
     // SAFETY: NSObject has the initializer `init`.
     let observer: Retained<Observer> = unsafe { msg_send![super(this), init] };
@@ -441,6 +451,7 @@ fn expired() {
         (main.save)();
         let mut state = main.state.borrow_mut();
         state.task = false;
+        state.expired = true;
         // The run is paused and saved, not failed.
         let world = state.world.clone();
         if let Some(handle) = state.handle.take() {
@@ -453,9 +464,78 @@ fn expired() {
     });
 }
 
+/// The app becomes active: a run that the system or the app paused in the
+/// background continues. After an expired task, a new task starts.
+fn became_active() {
+    MAIN.with(|main| {
+        let main = main.borrow();
+        let Some(main) = main.as_ref() else {
+            return;
+        };
+        let (Ok(mut run), Ok(mut state)) = (main.run.try_borrow_mut(), main.state.try_borrow_mut())
+        else {
+            return;
+        };
+        let (expired, paused_on_leave) = (state.expired, state.paused_on_leave);
+        state.user_changed_run();
+        let Some(sim) = run.sim.as_mut().filter(|sim| sim.phase() == Phase::Paused) else {
+            return;
+        };
+        if expired {
+            sim.resume();
+            let result = continue_in_background(&mut state, sim);
+            state.event(&match result {
+                Ok(()) => "continued on open after expiry".to_owned(),
+                Err(err) => format!("continued on open after expiry; submit failed: {err}"),
+            });
+        } else if paused_on_leave {
+            sim.resume();
+            state.event("GPU run continued on open");
+        }
+    });
+}
+
+/// Continues a paused run in a new task, when the user taps "Continue" in
+/// the Live Activity. `ContinueRunIntent.swift` calls it, on any thread.
+#[unsafe(no_mangle)]
+pub extern "C" fn isotherm_continue_from_activity() {
+    on_main(continue_from_activity);
+}
+
+fn continue_from_activity() {
+    MAIN.with(|main| {
+        let main = main.borrow();
+        let Some(main) = main.as_ref() else {
+            return;
+        };
+        let (Ok(mut run), Ok(mut state)) = (main.run.try_borrow_mut(), main.state.try_borrow_mut())
+        else {
+            return;
+        };
+        if state.task {
+            state.event("continue from activity: a task runs");
+            return;
+        }
+        let Some(sim) = run.sim.as_mut().filter(|sim| sim.phase() == Phase::Paused) else {
+            state.event("continue from activity: no paused run");
+            return;
+        };
+        // The run continues only in a task, as the app can be in the
+        // background.
+        match continue_in_background(&mut state, sim) {
+            Ok(()) => {
+                sim.resume();
+                state.user_changed_run();
+                state.event("continue from activity: submitted");
+            }
+            Err(err) => state.event(&format!("continue from activity: submit failed: {err}")),
+        }
+    });
+}
+
 /// Submits a task that keeps the run going in the background. The app
 /// must be in the foreground, and the user must have tapped.
-pub fn continue_in_background(state: &mut State, sim: &Simulation) {
+pub fn continue_in_background(state: &mut State, sim: &Simulation) -> Result<(), String> {
     if !state.asked {
         state.asked = true;
         request_notifications();
@@ -465,6 +545,7 @@ pub fn continue_in_background(state: &mut State, sim: &Simulation) {
     match submit(&state.world, gpu) {
         Ok(()) => {
             state.task = true;
+            state.expired = false;
             (state.progress_at, state.live_at) = (None, None);
             state.pace = super::Pace::default();
             let world = CString::new(state.world.replace('\0', "")).unwrap_or_default();
@@ -474,8 +555,12 @@ pub fn continue_in_background(state: &mut State, sim: &Simulation) {
                 "submitted; gpu offered {:?}, requested {gpu}; live activity {live}",
                 state.support
             ));
+            Ok(())
         }
-        Err(err) => state.event(&format!("submit failed: {err}")),
+        Err(err) => {
+            state.event(&format!("submit failed: {err}"));
+            Err(err)
+        }
     }
 }
 

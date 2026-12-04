@@ -166,6 +166,12 @@ pub struct State {
     pub support: Support,
     /// Whether the user tapped the button and the task did not end.
     pub task: bool,
+    /// Whether the system ended the last task, and the run waits to
+    /// continue in a new one.
+    pub expired: bool,
+    /// Whether the app paused a run on the GPU when it left the foreground
+    /// with no task.
+    pub paused_on_leave: bool,
     /// Whether the app asked for notifications.
     #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
     asked: bool,
@@ -322,6 +328,13 @@ impl State {
             format!("task completed, success {success}; notified: {title}")
         };
         self.event(&text);
+    }
+
+    /// Notes that the user started, continued, or paused the run, so the
+    /// app does not continue it by itself.
+    pub fn user_changed_run(&mut self) {
+        self.expired = false;
+        self.paused_on_leave = false;
     }
 
     /// Logs an event of the run.
