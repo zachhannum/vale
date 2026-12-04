@@ -758,6 +758,15 @@ struct Held {
     apply: bool,
 }
 
+impl Held {
+    /// True when `Globe::hold` restarts the line for new settings, after
+    /// the GPU work in flight. The line sends no plans until then.
+    fn restarting(&self, now: Instant) -> bool {
+        let settled = now.saturating_duration_since(self.changed) >= HOLD_SETTLE;
+        self.wanted != (self.spec, self.flow) && (self.apply || settled)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum HeldSpec {
     Ridge(Ridge),
@@ -4629,7 +4638,8 @@ impl Globe {
         };
         let later = active.held.is_some() || matches!(ridge.line, BrushLine::Hotspot(_));
         let full = self.link.lines.in_flight() >= LINE_BATCHES_IN_FLIGHT;
-        if full || (later && !active.ended) {
+        let restarting = active.held.as_ref().is_some_and(|h| h.restarting(now));
+        if full || restarting || (later && !active.ended) {
             return;
         }
         let time = active.sampled.unwrap_or(now);
@@ -6366,6 +6376,40 @@ mod tests {
         assert_eq!(globe.link.lines.in_flight(), LINE_BATCHES_IN_FLIGHT);
         assert!(globe.link.take_ops().iter().any(line));
         assert!(ridge(&globe), "the ridge has more plans");
+    }
+
+    #[test]
+    fn a_held_ridge_sends_no_plans_until_it_follows_new_settings() {
+        // With no GPU, the plans stay in flight.
+        let mut globe = Globe::with_face_size(2048);
+        globe.format = Some(wgpu::TextureFormat::Rgba8Unorm);
+        globe.tool = Tool::Brush;
+        globe.brush.mode = Mode::OceanRidge;
+        globe.pen_down();
+        for i in 0..=45 {
+            let sample = Sample {
+                dir: Some(lonlat_to_dir(20.0 + 2.0 * f64::from(i), 0.0)),
+                flow: 0.5,
+                radius: 0.3,
+            };
+            globe.pen_sample(sample, Instant::now());
+            globe.advance(Instant::now());
+        }
+        globe.pen_up();
+        globe.read_inputs();
+        let now = Instant::now();
+        // A new flow, which the stroke follows when it is applied.
+        let held = globe.stroke.as_mut().and_then(|a| a.held.as_mut()).unwrap();
+        held.wanted.1 = held.flow / 2.0;
+        held.apply = true;
+        globe.ridge(now);
+        assert_eq!(globe.link.lines.in_flight(), 0);
+        // The line follows the new flow, and then it sends plans.
+        globe.hold(now, false);
+        let held = globe.stroke.as_ref().and_then(|a| a.held.as_ref()).unwrap();
+        assert!(!held.restarting(now));
+        globe.ridge(now);
+        assert_eq!(globe.link.lines.in_flight(), 1);
     }
 
     #[test]
