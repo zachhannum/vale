@@ -499,7 +499,7 @@ pub struct CellAir {
     /// The sea-level pressure, in Pa, and the cloud cover.
     pub slp: Vec<f64>,
     pub cloud: Vec<f64>,
-    /// The rain of the cell, in kg/(m² s), with the exact total of each block.
+    /// The rain of the cell, in kg/(m² s), with the exact global total.
     pub precip: Vec<f64>,
     /// `ρ C |V_a|` and the weight of the lowest level in the temperature at
     /// 2 m, of each tile.
@@ -630,8 +630,8 @@ impl Downscale {
 
     /// Fills `out` from the means of the core, with the lapse-rate
     /// adjustment of the temperature to the height of each cell, relative
-    /// humidity for the humidity, and the rain rescaled so that each block
-    /// has the water of the core.
+    /// humidity for the humidity, and the rain rescaled so that it has the
+    /// water of the core.
     pub fn apply(
         &self,
         model: &Grid,
@@ -655,7 +655,6 @@ impl Downscale {
         let lapse = setup.params.lapse(setup.gravity);
         let _ = lapse;
         let n = model.n();
-        let mut rain_sum = vec![0.0; cells];
         for i in 0..model.len() {
             let (f, x, y) = model.face_xy(i);
             let corners = self.table.corners(f, x, y);
@@ -696,22 +695,66 @@ impl Downscale {
             };
             out.wind[i] = vector(&means.wind10);
             out.stress[i] = vector(&means.stress);
-            let rain = mean(&means.precip).max(0.0);
-            out.precip[i] = rain;
-            rain_sum[c0] += rain * model.area(i);
         }
         let _ = n;
-        for i in 0..model.len() {
-            let c = self.block[i] as usize;
-            let mean = rain_sum[c] / self.block_area[c];
-            out.precip[i] = if mean > 0.0 {
-                out.precip[i] * means.precip[c] / mean
-            } else {
-                means.precip[c]
-            };
+        self.rain(model, setup, &land_core, means, &mut out.precip);
+    }
+
+    /// The rain of the model cells, with the water of the core and no steps
+    /// at the edges of the blocks. The spline of the coefficients of the
+    /// core cells gives the rain, at least 0. The coefficients start at the
+    /// rain of the core, and each of [`RAIN_PASSES`] passes adds to the
+    /// coefficient of a core cell the rain of the core less the mean rain of
+    /// its block. One global factor then makes the total exact.
+    fn rain(
+        &self,
+        model: &Grid,
+        setup: &Setup,
+        land_core: &[bool],
+        means: &CoreMeans,
+        precip: &mut [f64],
+    ) {
+        let cells = means.cells();
+        let target: Vec<f64> = means.precip.iter().map(|p| p.max(0.0)).collect();
+        let fill = |coef: &[f64], precip: &mut [f64]| {
+            for (i, p) in precip.iter_mut().enumerate() {
+                let (f, x, y) = model.face_xy(i);
+                let corners = self.table.corners(f, x, y);
+                *p = kind_mean(&corners, land_core, setup.land[i], |c| coef[c]).max(0.0);
+            }
+        };
+        let mut coef = target.clone();
+        let mut water = vec![0.0; cells];
+        for _ in 0..RAIN_PASSES {
+            fill(&coef, precip);
+            water.iter_mut().for_each(|w| *w = 0.0);
+            for (i, p) in precip.iter().enumerate() {
+                water[self.block[i] as usize] += p * model.area(i);
+            }
+            for c in 0..cells {
+                coef[c] += target[c] - water[c] / self.block_area[c];
+            }
+        }
+        fill(&coef, precip);
+        let total: f64 = precip
+            .iter()
+            .enumerate()
+            .map(|(i, p)| p * model.area(i))
+            .sum();
+        let all: f64 = (0..cells).map(|c| target[c] * self.block_area[c]).sum();
+        if total > 0.0 {
+            let scale = all / total;
+            precip.iter_mut().for_each(|p| *p *= scale);
+        } else {
+            for (i, p) in precip.iter_mut().enumerate() {
+                *p = target[self.block[i] as usize];
+            }
         }
     }
 }
+
+/// The passes of the coefficients of the rain of the core cells.
+pub const RAIN_PASSES: usize = 8;
 
 /// The weighted mean of `v` over the corners of the kind `land`: the cells
 /// of the other kind add only where the cells of the kind have too little

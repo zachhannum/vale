@@ -1,7 +1,7 @@
 // The coupling of the model grid and the core grid on the GPU, as
 // `isotherm_sim::coupling`: the block means that go up (`reduce_blocks`), the
 // time means of the core (`means_*`), the spline that brings them down to the
-// model cells (`downscale`, `precip_scale`), and the carry of the energy and
+// model cells (`downscale`, `precip_*`), and the carry of the energy and
 // the water of each block (`carry_blocks`).
 //
 // A core cell of a face is a block of `ratio` by `ratio` model cells. The
@@ -56,6 +56,10 @@ struct Consts {
 @group(0) @binding(17) var<storage, read> ps: array<f32>;
 @group(0) @binding(18) var<storage, read_write> cin: array<vec4<f32>>;
 @group(0) @binding(19) var<storage, read> scr: array<f32>;
+// The rain of the blocks: the coefficient of each core cell, the water of the
+// cells of each block, the water of the core in each block, and the global
+// factor.
+@group(0) @binding(20) var<storage, read_write> prain: array<f32>;
 
 const B: u32 = 32u;
 const B_SHARE: u32 = 0u;
@@ -486,7 +490,8 @@ fn corners(i: u32) {
 
 // The value of a field at a corner. `mode` 0: the field `idx` of the means,
 // 1: the temperature of the lowest level at sea level, 2: the ratio of the
-// pressure of the lowest level to the surface pressure.
+// pressure of the lowest level to the surface pressure, 3: the coefficient of
+// the rain.
 fn fetch(mode: u32, idx: u32, c: u32) -> f32 {
     let n = P.nc;
     if mode == 1u {
@@ -495,6 +500,9 @@ fn fetch(mode: u32, idx: u32, c: u32) -> f32 {
     }
     if mode == 2u {
         return means[M_PRESSURE_A * n + c] / means[M_PS * n + c];
+    }
+    if mode == 3u {
+        return prain[c];
     }
     return means[idx * n + c];
 }
@@ -610,7 +618,6 @@ fn downscale(@builtin(global_invocation_id) id: vec3<u32>) {
         air[(A_WIND + a) * nm + i] = wind[a];
         air[(A_STRESS + a) * nm + i] = stress[a];
     }
-    air[A_PRECIP * nm + i] = max(mean_of(M_PRECIP, land), 0.0);
 }
 
 // The core cell of a model cell.
@@ -622,14 +629,9 @@ fn i_block(i: u32) -> u32 {
     return (f * P.cn + y / P.ratio) * P.cn + x / P.ratio;
 }
 
-// Scales the rain of the cells of each block so that the block has the rain
-// of the core.
-@compute @workgroup_size(64)
-fn precip_scale(@builtin(global_invocation_id) id: vec3<u32>) {
-    let c = id.x;
-    if c >= P.nc {
-        return;
-    }
+// The sum of the area and of the rain times the area over the cells of the
+// block `c`.
+fn rain_of_block(c: u32) -> vec2<f32> {
     var area = vec2<f32>(0.0, 0.0);
     var rain = vec2<f32>(0.0, 0.0);
     for (var dy = 0u; dy < P.ratio; dy++) {
@@ -640,16 +642,86 @@ fn precip_scale(@builtin(global_invocation_id) id: vec3<u32>) {
             rain = add2(rain, a * air[A_PRECIP * P.nm + i]);
         }
     }
-    let mean = (rain.x + rain.y) / (area.x + area.y);
-    let target_rain = means[M_PRECIP * P.nc + c];
-    for (var dy = 0u; dy < P.ratio; dy++) {
-        for (var dx = 0u; dx < P.ratio; dx++) {
-            let i = block_cell(c, dx, dy);
-            if mean > 0.0 {
-                air[A_PRECIP * P.nm + i] = air[A_PRECIP * P.nm + i] * target_rain / mean;
-            } else {
-                air[A_PRECIP * P.nm + i] = target_rain;
-            }
-        }
+    return vec2<f32>(area.x + area.y, rain.x + rain.y);
+}
+
+// The first coefficient of the rain of each core cell: its rain.
+@compute @workgroup_size(64)
+fn precip_init(@builtin(global_invocation_id) id: vec3<u32>) {
+    let c = id.x;
+    if c >= P.nc {
+        return;
+    }
+    prain[c] = max(means[M_PRECIP * P.nc + c], 0.0);
+}
+
+// The rain of each model cell: the spline of the coefficients, at least 0.
+@compute @workgroup_size(64)
+fn precip_fill(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if i >= P.nm {
+        return;
+    }
+    corners(i);
+    let land = mterr[i * T] > 0.5;
+    air[A_PRECIP * P.nm + i] = max(kind_mean(3u, 0u, land), 0.0);
+}
+
+// One pass of the coefficient of each core cell: it adds the rain of the
+// core less the mean rain of the block.
+@compute @workgroup_size(64)
+fn precip_update(@builtin(global_invocation_id) id: vec3<u32>) {
+    let c = id.x;
+    if c >= P.nc {
+        return;
+    }
+    let sums = rain_of_block(c);
+    prain[c] += max(means[M_PRECIP * P.nc + c], 0.0) - sums.y / sums.x;
+}
+
+// The water of the rain of each block, and the water of the core in it.
+@compute @workgroup_size(64)
+fn precip_blocks(@builtin(global_invocation_id) id: vec3<u32>) {
+    let c = id.x;
+    if c >= P.nc {
+        return;
+    }
+    let sums = rain_of_block(c);
+    prain[P.nc + c] = sums.y;
+    prain[2u * P.nc + c] = max(means[M_PRECIP * P.nc + c], 0.0) * sums.x;
+}
+
+// The factor that makes the total of the rain the water of the core, or -1
+// where the cells have no rain.
+@compute @workgroup_size(64)
+fn precip_total(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x != 0u {
+        return;
+    }
+    var total = vec2<f32>(0.0, 0.0);
+    var target_total = vec2<f32>(0.0, 0.0);
+    for (var c = 0u; c < P.nc; c++) {
+        total = add2(total, prain[P.nc + c]);
+        target_total = add2(target_total, prain[2u * P.nc + c]);
+    }
+    let t = total.x + total.y;
+    var scale = -1.0;
+    if t > 0.0 {
+        scale = (target_total.x + target_total.y) / t;
+    }
+    prain[3u * P.nc] = scale;
+}
+
+@compute @workgroup_size(64)
+fn precip_finish(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if i >= P.nm {
+        return;
+    }
+    let scale = prain[3u * P.nc];
+    if scale >= 0.0 {
+        air[A_PRECIP * P.nm + i] *= scale;
+    } else {
+        air[A_PRECIP * P.nm + i] = max(means[M_PRECIP * P.nc + i_block(i)], 0.0);
     }
 }

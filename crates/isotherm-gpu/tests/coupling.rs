@@ -411,7 +411,7 @@ fn the_downscale_matches_the_cpu() {
         compare("r up", &flat2(&g.r_up), &flat2(&c.r_up), 1e-5, 1e-6, &[]);
         compare("slp", &g.slp, &c.slp, 1e-6, 0.05, &[]);
         compare("cloud", &g.cloud, &c.cloud, 1e-5, 1e-6, &[]);
-        compare("precip", &g.precip, &c.precip, 2e-5, 1e-12, &[]);
+        compare("precip", &g.precip, &c.precip, 2e-5, 1e-9, &[]);
         let ex = |a: &CellAir| -> Vec<f64> { a.exchange.iter().flatten().copied().collect() };
         let w2 = |a: &CellAir| -> Vec<f64> { a.weight_2m.iter().flatten().copied().collect() };
         compare("exchange", &ex(&g), &ex(&c), 1e-5, 1e-8, &[]);
@@ -430,30 +430,19 @@ fn the_downscale_matches_the_cpu() {
 
 #[test]
 #[ignore = "gpu"]
-fn the_rain_of_each_block_is_the_rain_of_the_core() {
+fn the_rain_keeps_the_global_water_of_the_core() {
     let s = surface(64);
     let (g, _, r) = check_downscale(&s, 16, 5);
     let means = r.coupling.read_means();
     let b = r.downscale.block();
-    let mut sum = vec![0.0; r.core.len()];
-    let mut area = vec![0.0; r.core.len()];
+    let (mut got, mut want) = (0.0, 0.0);
     for i in 0..s.grid.len() {
-        sum[b[i] as usize] += s.grid.area(i) * g.precip[i];
-        area[b[i] as usize] += s.grid.area(i);
+        got += s.grid.area(i) * g.precip[i];
+        want += s.grid.area(i) * means.precip[b[i] as usize].max(0.0);
     }
-    let mut worst = 0.0f64;
-    let mut dry = 0;
-    for c in 0..r.core.len() {
-        let want = means.precip[c];
-        if want == 0.0 {
-            dry += 1;
-        }
-        let got = sum[c] / area[c];
-        let e = (got - want).abs() / want.abs().max(1e-12);
-        worst = worst.max(if want == 0.0 { got.abs() * 1e6 } else { e });
-    }
-    eprintln!("{dry} dry blocks; the block rain differs from the core by {worst:.2e} relative");
-    assert!(worst < 2e-6, "{worst}");
+    let e = (got - want).abs() / want;
+    eprintln!("the total rain differs from the core by {e:.2e} relative");
+    assert!(e < 2e-6, "{e}");
     assert!(g.precip.iter().all(|&x| x >= 0.0));
 }
 

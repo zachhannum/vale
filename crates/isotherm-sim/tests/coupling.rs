@@ -194,7 +194,7 @@ fn the_downscale_of_a_constant_is_the_constant() {
 }
 
 #[test]
-fn the_rain_of_each_block_has_the_water_of_the_core() {
+fn the_rain_keeps_the_global_water_of_the_core() {
     let (grid, core) = (Grid::new(N), Grid::new(CORE));
     let world = world();
     let setup = setup(&world, &grid);
@@ -223,22 +223,21 @@ fn the_rain_of_each_block_has_the_water_of_the_core() {
     let down = Downscale::new(&grid, &core, &setup);
     let mut air = CellAir::new(grid.len());
     down.apply(&grid, &setup, &blocks, &m, &mut air);
-    let mut total = vec![0.0; core.len()];
-    let mut area = vec![0.0; core.len()];
+    let mut total = 0.0;
     for i in 0..grid.len() {
-        let c = block[i] as usize;
         assert!(air.precip[i] >= 0.0);
-        total[c] += air.precip[i] * grid.area(i);
-        area[c] += grid.area(i);
+        total += air.precip[i] * grid.area(i);
     }
-    for c in 0..core.len() {
-        let want = m.precip[c] * area[c];
-        assert!(
-            (total[c] - want).abs() <= 1e-12 * want.max(1e-30),
-            "block {c}: {} against {want}",
-            total[c]
-        );
-    }
+    let want: f64 = down
+        .block_area()
+        .iter()
+        .zip(&m.precip)
+        .map(|(a, p)| a * p)
+        .sum();
+    assert!(
+        (total - want).abs() <= 1e-12 * want,
+        "{total} against {want}"
+    );
     // The rain follows the spline inside a block that has rain.
     let wet = (0..core.len()).find(|&c| m.precip[c] > 0.0).unwrap();
     let cells: Vec<usize> = (0..grid.len())
@@ -248,6 +247,75 @@ fn the_rain_of_each_block_has_the_water_of_the_core() {
         (lo.min(air.precip[i]), hi.max(air.precip[i]))
     });
     assert!(hi > lo, "the rain of a block is not uniform");
+}
+
+#[test]
+fn the_rain_has_no_steps_at_the_edges_of_the_blocks() {
+    let (n, ratio) = (32, 4);
+    let (grid, core) = (Grid::new(n), Grid::new(n / ratio));
+    // A sea with no relief, so that the land and the height add no steps.
+    let mut world = World::flat("Test", Planet::earth(), 2 * n);
+    world.terrain.heights = Heightmap::new(2 * n, world.terrain.level(-100.0));
+    let setup = setup(&world, &grid);
+    let state = setup.initial_state(&grid);
+    let moisture = setup.initial_water(&state);
+    let block = block_of(&grid, &core);
+    let mut blocks = SurfaceBlocks::new(core.len());
+    reduce(
+        &grid,
+        &core,
+        &block,
+        &setup,
+        &state,
+        &moisture,
+        &vec![0.0; grid.len()],
+        &mut blocks,
+    );
+    // A smooth rain with bands of a few blocks.
+    let m = means(&core, |c| {
+        let (lat, lon) = core.lat_lon(c);
+        0.8 * (3.0 * lat).cos() * (2.0 * lon).sin()
+    });
+    let down = Downscale::new(&grid, &core, &setup);
+    let mut air = CellAir::new(grid.len());
+    down.apply(&grid, &setup, &blocks, &m, &mut air);
+    // The mean jump between two neighbor cells of a face along x, across
+    // the edge of a block and inside a block.
+    let (mut edge, mut inside) = ((0.0, 0), (0.0, 0));
+    for f in 0..6 {
+        for y in 0..n {
+            for x in 0..n - 1 {
+                let i = (f * n + y) * n + x;
+                let jump = (air.precip[i + 1] - air.precip[i]).abs();
+                let sum = if x % ratio == ratio - 1 {
+                    &mut edge
+                } else {
+                    &mut inside
+                };
+                sum.0 += jump;
+                sum.1 += 1;
+            }
+        }
+    }
+    let ratio = (edge.0 / f64::from(edge.1)) / (inside.0 / f64::from(inside.1));
+    assert!(
+        ratio < 1.2,
+        "the jump at the edges is {ratio} times the jump inside"
+    );
+    // Each block has about the water of its core cell: within 5 % of the
+    // mean rain.
+    let mut water = vec![0.0; core.len()];
+    for i in 0..grid.len() {
+        water[block[i] as usize] += air.precip[i] * grid.area(i);
+    }
+    for c in 0..core.len() {
+        let got = water[c] / down.block_area()[c];
+        assert!(
+            (got - m.precip[c]).abs() <= 0.05 * 3e-5,
+            "block {c}: {got} against {}",
+            m.precip[c]
+        );
+    }
 }
 
 #[test]

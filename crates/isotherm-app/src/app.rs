@@ -960,6 +960,9 @@ impl IsothermApp {
         if let Some(layer) = args.layer {
             app.explore.layer = layer;
         }
+        if args.no_terrain_detail {
+            app.explore.detail = false;
+        }
         for &overlay in &args.overlays {
             overlay.turn_on(&mut app.explore);
         }
