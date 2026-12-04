@@ -225,7 +225,8 @@ fn a_compact_pack_in_a_corner_of_the_coast_does_not_pile_up() {
 
 #[test]
 fn a_wide_compact_pack_in_open_sea_drifts() {
-    let grid = Grid::new(32);
+    // A face of 64 cells puts about 20 cells across the band.
+    let grid = Grid::new(64);
     let land = vec![false; grid.len()];
     let wind = east_wind(&grid, 10.0);
     // A compact band and a loose band of the same place move by about the
@@ -239,7 +240,7 @@ fn a_wide_compact_pack_in_open_sea_drifts() {
         moved[k] = after[3] / after[1] - before[3] / before[1];
     }
     assert!(
-        moved[0] < -0.1 && moved[0] <= 0.8 * moved[1],
+        moved[0] < -0.1 && moved[0] <= 0.95 * moved[1],
         "the compact band moved {}° and the loose band {}°",
         moved[0],
         moved[1]

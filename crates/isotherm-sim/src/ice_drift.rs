@@ -3,7 +3,7 @@
 //! and to the left in the south. Compact ice does not converge: the ice that
 //! flows into a cell fills at most the room that the cell has below the
 //! largest share of ice, after the outflow that its neighbors take. The room
-//! comes from a fixed number of passes that start with no outflow, so each
+//! comes from passes that start with no outflow, so each
 //! pass gives a room that is at most the true room, and the share of a cell
 //! never goes above the largest share. An upwind step on the edges
 //! of the cells moves the share of ice, its volume, the mass of its snow, and
@@ -12,9 +12,13 @@
 
 use crate::grid::{Grid, Vector};
 
-/// The passes of the room of the cells. Each pass carries the room one cell
-/// farther from a cell that is open.
-pub const ROOM_PASSES: usize = 8;
+/// The passes of the room of the cells on a grid of `face` cells on each
+/// face: half a face, and at least 8. Each pass carries the room one cell
+/// farther from a cell that is open, so a compact pack drifts freely over the
+/// same distance on each grid.
+pub fn room_passes(face: usize) -> usize {
+    (face / 2).max(8)
+}
 
 /// The constants of the drift.
 #[derive(Clone, Copy, Debug)]
@@ -120,7 +124,7 @@ impl Drift {
         // outflow that the neighbors took in the pass before. The take only
         // grows from pass to pass, so the last take fits in the room.
         self.take.fill(0.0);
-        for _ in 0..ROOM_PASSES {
+        for _ in 0..room_passes(grid.n()) {
             for i in 0..n {
                 let area = grid.area(i);
                 let a = self.old[i][1];
