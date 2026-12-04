@@ -621,19 +621,19 @@ The wind stress drives the currents.
 ```
 τ_w = ρ_a C_D sqrt(|u|² + w_g²) u
 (r_e + f k×) M_E = τ_w / ρ_w
-r_o ∇²ψ + β_R ∂ψ/∂x = k · ∇ × τ_w / ρ_w
+∇ · (r_o ∇ψ) + β_R ∂ψ/∂x = k · ∇ × τ_w / ρ_w
 ```
 
 `C_D = 1.3 × 10⁻³` is the drag coefficient of Large and Pond (1981). `u` is the mean wind of a month, and the gust speed `w_g = 5 m/s` adds the stress of the winds about that mean. `M_E` is the Ekman transport, in m²/s. The linear drag `r_e = 10⁻⁵ s⁻¹` of Codron (2012, Sect. 5.1) limits it near the equator, where `f` is small. There, `M_E` turns toward the direction of the stress.
 
 `ψ` is the streamfunction of the transport of the upper ocean, in m³/s, so the northward transport is `∂ψ/∂x`. Far from the coasts, the equation is the Sverdrup balance `β_R V = k · ∇ × τ_w / ρ_w`. `β_R = 2Ω cos φ / a` is the change of `f` with latitude. The friction `r_o` of Stommel (1948) makes the currents strong at the western edge of each basin, in a layer of width `δ = r_o / β_R`.
 
-`r_o` is the bottom friction `6.3 × 10⁻⁷ s⁻¹` of the model of the circumpolar current of Gill (1968): his eddy viscosity of 0.1 m²/s, as the friction `sqrt(A f / 2) / H` of a bottom Ekman layer at 60° S, with `H = 4000 m`. With central differences, a layer narrower than half a cell oscillates (a cell Péclet number above 2, Patankar 1980). So `r_o` is at least `2Ω Δx / (2a)`, with `Δx` the mean width of a cell of the grid of the gyres. On the grid of 128 of the core, this limit is `8.9 × 10⁻⁷ s⁻¹`, and the layer is about 40 km wide at the equator.
+`r_o` is the bottom friction of the model of the circumpolar current of Gill (1968): his eddy viscosity `A` of 0.1 m²/s, as the friction `sqrt(A f / 2) / H` of a bottom Ekman layer. With `f` at 60° S, this is `6.3 × 10⁻⁷ s⁻¹ × 4000 m / H`. `H` is the depth of the sea at each edge of the grid of the gyres: the mean depth of the sea of the shallower cell, or of the sea cell on a coast. `H` is at least the depth of the bottom Ekman layer `sqrt(2 A / f)`, 40 m. A shallow strait, such as the Bering Strait, thus holds back the flow between two landmasses, and a shelf sea has weak gyres. With central differences, a layer narrower than half a cell oscillates (a cell Péclet number above 2, Patankar 1980). So `r_o` is at least `2Ω Δx / (2a)`, with `Δx` the mean width of a cell of the grid of the gyres. On the grid of 128 of the core, this limit is `8.9 × 10⁻⁷ s⁻¹`, and the layer is about 40 km wide at the equator.
 
 Each landmass is an island with its own constant `ψ`, except the largest, which has `ψ = 0`. Two land cells that touch at a corner belong to one landmass, because the advection carries no water through a corner. The constant of an island comes from the circulation of the momentum equation around its coast (Pedlosky et al. 1997, Eq. 2.2). The pressure must be single-valued, so in a steady state the friction balances the wind around the coast:
 
 ```
-r_o ∮ ∂ψ/∂n ds = ∮ τ_w · t ds / ρ_w
+∮ r_o ∂ψ/∂n ds = ∮ τ_w · t ds / ρ_w
 ```
 
 The term of `f` drops out on the coast, because no water flows through it. The island rule of Godfrey (1989) is this condition in the limit of a thin western boundary layer. In the model, an island is one unknown, and its row is the sum of the rows of its cells times their areas. Water thus flows around Antarctica, and through the passages between the continents. A world with no land has no gyres.

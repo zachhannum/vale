@@ -11,11 +11,17 @@ use crate::ops::tangent_part;
 
 /// The face size of the grid of the gyres of the core.
 pub const CORE_FACE: usize = 128;
-/// The rate of the linear bottom friction of the barotropic flow, in 1/s:
-/// the eddy viscosity of 0.1 m²/s of the model of the circumpolar current of
-/// Gill (1968), as the friction √(A f / 2) / H of a bottom Ekman layer, with
-/// f = 1.26e-4 1/s at 60° S and a depth H of 4000 m.
+/// The rate of the linear bottom friction of the barotropic flow, in 1/s,
+/// at the depth [`GILL_DEPTH_M`]: the eddy viscosity of 0.1 m²/s of the
+/// model of the circumpolar current of Gill (1968), as the friction
+/// √(A f / 2) / H of a bottom Ekman layer, with f = 1.26e-4 1/s at 60° S
+/// and a depth H of 4000 m. At the depth H of an edge, the friction is
+/// this rate times 4000 m / H.
 const BOTTOM_FRICTION: f64 = 6.3e-7;
+const GILL_DEPTH_M: f64 = 4000.0;
+/// The least depth of the friction, in m: the depth of the bottom Ekman
+/// layer √(2 A / f) of the same viscosity.
+const MIN_DEPTH_M: f64 = 40.0;
 const MAX_ITERATIONS: usize = 4000;
 const TOLERANCE: f64 = 1e-6;
 const WATER_DENSITY: f64 = 1025.0;
@@ -29,15 +35,21 @@ pub fn face_size(n: usize) -> usize {
     if n < 64 { n } else { CORE_FACE }
 }
 
-/// The friction of the gyres on a grid of face size `m`, in 1/s: the
-/// [`BOTTOM_FRICTION`], or the least friction
-/// whose boundary layer at the equator, r / β, is half a cell wide. With
-/// central differences, a boundary layer narrower than that oscillates (a
-/// cell Péclet number above 2, Patankar 1980).
-fn friction(setup: &Setup, m: usize) -> f64 {
+/// The least friction of the gyres on a grid of face size `m`, in 1/s:
+/// the friction whose boundary layer at the equator, r / β, is half a cell
+/// wide. With central differences, a boundary layer narrower than that
+/// oscillates (a cell Péclet number above 2, Patankar 1980).
+fn least_friction(setup: &Setup, m: usize) -> f64 {
     let dx = setup.radius_m * PI / 2.0 / m as f64;
     let beta = 2.0 * setup.omega.abs() / setup.radius_m;
-    BOTTOM_FRICTION.max(beta * dx / 2.0)
+    beta * dx / 2.0
+}
+
+/// The friction of the gyres through an edge of depth `depth_m`, in 1/s:
+/// the bottom friction √(A f / 2) / H of Gill (1968) at that depth, and at
+/// least the friction `least`.
+fn friction(depth_m: f64, least: f64) -> f64 {
+    (BOTTOM_FRICTION * GILL_DEPTH_M / depth_m.max(MIN_DEPTH_M)).max(least)
 }
 
 /// The solver of the gyres, with its grid.
@@ -122,14 +134,39 @@ impl Gyres {
             let land = owner.iter().map(|&o| setup.land[o as usize]).collect();
             (Vec::new(), owner, land)
         };
+        // The mean depth of the sea of each cell of the gyres.
+        let depth: Vec<f64> = if m <= fine.n() {
+            let mut sum = vec![(0.0, 0usize); k];
+            for (i, &p) in parent.iter().enumerate() {
+                if !setup.land[i] {
+                    sum[p as usize].0 += setup.sea_depth_m[i];
+                    sum[p as usize].1 += 1;
+                }
+            }
+            sum.iter().map(|&(d, c)| d / c.max(1) as f64).collect()
+        } else {
+            owner
+                .iter()
+                .map(|&o| setup.sea_depth_m[o as usize])
+                .collect()
+        };
         let (node, shores) = islands(&grid, &land);
         let islands = shores.len();
         let a = setup.radius_m;
         let omega = setup.omega;
-        let friction = friction(setup, m);
+        let least = least_friction(setup, m);
         // The weight of the edge `e` of the cell `i` in the row of `i`
-        // times the area of `i`.
+        // times the area of `i`. The depth of an edge between two sea cells
+        // is that of the shallower one, and the depth of an edge on a coast
+        // is that of its sea cell.
         let weight = |i: usize, e: &crate::grid::Edge| -> f64 {
+            let j = e.neighbor as usize;
+            let h = match (land[i], land[j]) {
+                (false, false) => depth[i].min(depth[j]),
+                (false, true) => depth[i],
+                (true, _) => depth[j],
+            };
+            let friction = friction(h, least);
             let c = grid.center(i);
             let (east, _) = east_north(c);
             let beta = 2.0 * omega * (1.0 - c[2] * c[2]).max(0.0).sqrt() / a;
