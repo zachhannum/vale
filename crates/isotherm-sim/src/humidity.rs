@@ -7,7 +7,7 @@ use isotherm_fields::Means;
 
 use crate::Setup;
 use crate::circulation::{east_north, last_month, partial_month};
-use crate::grid::{Grid, Vector, add, dot, scale};
+use crate::grid::{Grid, Vector, add, dot, scale, sub};
 
 /// The most sub-steps of the advection of a step.
 pub const MAX_SUBSTEPS: usize = 64;
@@ -30,13 +30,34 @@ pub struct Humidity {
 }
 
 /// The speed of the wind `wind` through each edge of each cell, outward,
-/// in m/s: the mean of the wind of the two cells along the normal.
+/// in m/s: the mean of the winds that the two cells reconstruct at the
+/// midpoint of the edge, along the normal. The plain mean of the two cell
+/// winds is the wind halfway between the centers, which at a face edge
+/// lies off the midpoint of the edge, and gives a smooth wind a false
+/// divergence there.
 fn edge_speed(grid: &Grid, wind: &[Vector], i: usize, k: usize) -> f64 {
     let e = &grid.edges(i)[k];
-    dot(
-        scale(add(wind[i], wind[e.neighbor as usize]), 0.5),
-        e.normal,
-    )
+    let j = e.neighbor as usize;
+    let mid = add(at_edge(grid, wind, i, k), at_edge(grid, wind, j, e.back as usize));
+    0.5 * dot(mid, e.normal)
+}
+
+/// The wind of cell `i` at the midpoint of its edge `k`, from its
+/// least-squares gradient.
+fn at_edge(grid: &Grid, wind: &[Vector], i: usize, k: usize) -> Vector {
+    let weights = edge_weights(grid, i, k);
+    let mut v = wind[i];
+    for (e, w) in grid.edges(i).iter().zip(weights) {
+        v = add(v, scale(sub(wind[e.neighbor as usize], wind[i]), w));
+    }
+    v
+}
+
+/// The weights of the differences to the four neighbors of cell `i` in the
+/// value at the midpoint of its edge `k`.
+pub fn edge_weights(grid: &Grid, i: usize, k: usize) -> [f64; 4] {
+    let offset = grid.edges(i)[k].mid_offset;
+    grid.lsq(i).map(|w| dot(offset, w))
 }
 
 /// The share of the water of cell `i` that leaves through its edge `k` in
@@ -178,5 +199,44 @@ impl Humidity {
     pub fn heap_bytes(&self) -> u64 {
         ((self.outflow.capacity() * 4 + self.divergence.capacity() + self.old.capacity()) * 8)
             as u64
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use isotherm_world::{Planet, World};
+
+    use super::*;
+    use crate::grid::{cross, normalize};
+    use crate::model::Params;
+
+    #[test]
+    fn a_uniform_humidity_stays_uniform_under_a_tilted_solid_body_wind() {
+        let world = World::flat("Ocean", Planet::earth(), 32);
+        let grid = Grid::new(32);
+        let setup = Setup::new(&world, &grid, Params::earth());
+        // A solid-body rotation of 20 m/s at its equator, about an axis
+        // that no face is symmetric about. It has no divergence.
+        let axis = normalize([0.3, 0.2, 1.0]);
+        let speed = 20.0;
+        let wind: Vec<Vector> = (0..grid.len())
+            .map(|i| scale(cross(axis, grid.center(i)), speed))
+            .collect();
+        let mut humidity = Humidity::new(&grid, &setup, None);
+        humidity.substeps = substeps_for(&grid, &setup, |i, k| edge_speed(&grid, &wind, i, k));
+        humidity.prepare(&grid, &setup, &wind);
+        let rotation = speed / setup.radius_m;
+        let worst = humidity.divergence().iter().fold(0.0, |a: f64, d| a.max(d.abs()));
+        assert!(worst < 0.01 * rotation, "{}", worst / rotation);
+
+        let q0 = 0.01;
+        let mut q = vec![q0; grid.len()];
+        let steps = (30.0 * 86_400.0 / setup.dt).round() as usize;
+        for _ in 0..steps {
+            humidity.advect(&grid, &setup.air_mass, setup.dt, &mut q);
+        }
+        let error = q.iter().fold(0.0, |a: f64, v| a.max((v / q0 - 1.0).abs()));
+        assert!(error < 1e-3, "{error}");
     }
 }

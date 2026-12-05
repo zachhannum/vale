@@ -68,7 +68,7 @@ const BYTES_PER_CELL: u64 = 64
     + 16
     + 16
     + 16
-    + 64
+    + 128
     + 16
     + 16
     + 4
@@ -684,12 +684,19 @@ impl GpuPreviewModel {
                 }
             })
             .collect();
-        let faces: Vec<[[f32; 4]; 4]> = (0..n)
+        // The normal and the length of each edge, then the weights of the
+        // wind at the midpoint of each edge.
+        let faces: Vec<[[f32; 4]; 8]> = (0..n)
             .map(|i| {
                 let scale = 1.0 / (grid.area(i) * setup.radius_m);
-                grid.edges(i).map(|e| {
-                    let v = e.normal;
-                    [v[0], v[1], v[2], e.length * scale].map(|x| x as f32)
+                let edges = grid.edges(i);
+                std::array::from_fn(|r| {
+                    if r < 4 {
+                        let v = edges[r].normal;
+                        [v[0], v[1], v[2], edges[r].length * scale].map(|x| x as f32)
+                    } else {
+                        humidity::edge_weights(&grid, i, r - 4).map(|x| x as f32)
+                    }
                 })
             })
             .collect();
