@@ -321,7 +321,8 @@ struct Rates {
 @group(0) @binding(46) var<storage, read> rain_wts: array<vec2<f32>>;
 @group(0) @binding(47) var<storage, read_write> rain_sums: array<vec4<f32>>;
 @group(0) @binding(48) var<storage, read> rain_kernel: array<f32>;
-// The surface wind of the step, in m/s.
+// The surface wind of the step, in m/s, and the streamfunction of the
+// lower layer, in m²/s.
 @group(0) @binding(22) var<storage, read_write> wind_v: array<vec4<f32>>;
 // The outward normal of each edge, and its length over the area of the
 // cell and the radius, in 1/m.
@@ -351,10 +352,12 @@ struct Rates {
 // The weighted sums of the temperature in each band, then its mean in each
 // cell of the damped mode.
 @group(0) @binding(36) var<storage, read_write> air_in: array<f32>;
-// The wind and the pressure of the damped mode, in m/s and Pa.
+// The wind and the pressure of the damped mode, in m/s and Pa, then its
+// streamfunction of the lower layer in `x`, in m²/s, for each cell.
 @group(0) @binding(37) var<storage, read> air_coarse: array<vec4<f32>>;
-// The zonal wind, the meridional wind at the surface, and the sea-level
-// pressure less `p_s` of each band.
+// The zonal wind, the meridional wind at the surface, the sea-level
+// pressure less `p_s`, and the streamfunction of the zonal wind of the
+// lower layer of each band.
 @group(0) @binding(38) var<storage, read> air_bands: array<vec4<f32>>;
 // The first band of each cell and the weight of the second.
 @group(0) @binding(39) var<storage, read> cell_band: array<vec2<f32>>;
@@ -1754,8 +1757,9 @@ fn air_blocks(@builtin(global_invocation_id) id: vec3<u32>) {
     air_in[AU.bands + d] = sum / area;
 }
 
-// The surface wind and the sea-level pressure of each cell: the zonal part
-// from the bands, and the damped mode carried to the cell by the spline.
+// The surface wind, the sea-level pressure, and the streamfunction of the
+// lower layer of each cell: the zonal part from the bands, and the damped
+// mode carried to the cell by the spline.
 // Adds the pressure, in hPa less `p_s`, and the wind east and north to the
 // sums of the month.
 @compute @workgroup_size(64)
@@ -1769,10 +1773,12 @@ fn air_wind(@builtin(global_invocation_id) id: vec3<u32>) {
     let c = vec3(tr.cos_lat * cos(tr.lon), tr.cos_lat * sin(tr.lon), tr.sin_lat);
     var mode = vec3(0.0);
     var pressure = 0.0;
+    var psi = 0.0;
     if AU.direct != 0u {
-        let a = air_coarse[i];
+        let a = air_coarse[2u * i];
         mode = a.xyz;
         pressure = a.w;
+        psi = air_coarse[2u * i + 1u].x;
     } else {
         let face = i / (n * n);
         let x = i % n;
@@ -1786,10 +1792,12 @@ fn air_wind(@builtin(global_invocation_id) id: vec3<u32>) {
             let row = u32(fy + i32(dj) + 1);
             for (var di = 0u; di < 4u; di++) {
                 let col = u32(fx + i32(di) + 1);
-                let a = air_coarse[spline_cells[(face * w + row) * w + col]];
+                let cell = spline_cells[(face * w + row) * w + col];
+                let a = air_coarse[2u * cell];
                 let weight = wx[di] * wy[dj];
                 mode += weight * a.xyz;
                 pressure += weight * a.w;
+                psi += weight * air_coarse[2u * cell + 1u].x;
             }
         }
         mode -= c * dot(mode, c);
@@ -1806,7 +1814,7 @@ fn air_wind(@builtin(global_invocation_id) id: vec3<u32>) {
     let factor = select(AU.surface, AU.surface_land, tr.land != 0u);
     let u = factor * zonal.x * east + zonal.y * north + mode;
     pressure += zonal.z;
-    wind_v[i] = vec4(u, 0.0);
+    wind_v[i] = vec4(u, zonal.w + psi);
     sums[2u * C.count + i] += pressure / 100.0;
     sums[3u * C.count + i] += dot(u, east);
     sums[4u * C.count + i] += dot(u, north);
@@ -1926,4 +1934,194 @@ fn prepare(@builtin(global_invocation_id) id: vec3<u32>) {
     let p = precipitation(q, qs, C.column * tr.slope.w);
     let rise = up - C.boundary_layer * divergence;
     rain[i] = vec4(p, cloud_cover(q / qs_cloud, rise, p), 0.0, 0.0);
+}
+
+// The transport of the heat of the columns by the rotational part of the
+// wind of the lower layer, as `isotherm_sim::advection::Advection` does it.
+
+// The most bands of the fit.
+const MAX_FIT_BANDS: u32 = 90u;
+
+struct HeatU {
+    // The sub-step times the heat capacity of the moving air over the
+    // square of the radius, in J s/(m⁴ K).
+    k: f32,
+    // The number of bands of the fit.
+    bands: u32,
+    pad0: u32,
+    pad1: u32,
+}
+
+// The cells that meet at each corner of a cell, in increasing order, with
+// `0xffffffff` after the last one, the corners at the end and the start of
+// each edge, 4 bits for each edge, and the first band of the fit and the
+// weight of the second.
+struct HeatTable {
+    corner: array<vec4<u32>, 4>,
+    ends: u32,
+    band: u32,
+    weight: f32,
+    pad: u32,
+}
+
+// The flux of each edge out of the cell, in m²/s, the heat capacity of the
+// cell, in J/(m² K), the share of its heat that leaves per unit flux in a
+// sub-step, its temperature at the start, and the change of its heat, in
+// J/m².
+struct HeatCell {
+    flux: vec4<f32>,
+    capacity: f32,
+    scale: f32,
+    start: f32,
+    change: f32,
+}
+
+@group(0) @binding(49) var<uniform> HU: HeatU;
+@group(0) @binding(50) var<storage, read> heat_table: array<HeatTable>;
+@group(0) @binding(51) var<storage, read_write> heat: array<HeatCell>;
+// The temperature before and after a sub-step.
+@group(0) @binding(52) var<storage, read_write> heat_src: array<f32>;
+@group(0) @binding(53) var<storage, read_write> heat_dst: array<f32>;
+// The cells of each band of the fit and their weights, with the area. The
+// entries of band `k` are `fit_start[k]` to `fit_start[k + 1]`.
+@group(0) @binding(54) var<storage, read> fit_start: array<u32>;
+@group(0) @binding(55) var<storage, read> fit_cells: array<u32>;
+@group(0) @binding(56) var<storage, read> fit_wts: array<f32>;
+// The diagonal and the off-diagonal of the normal equations of the fit,
+// 1 if the band holds cells, and the right side, then the fit.
+@group(0) @binding(57) var<storage, read_write> fit: array<vec4<f32>>;
+
+// The streamfunction at a corner: the mean of the cells that meet there,
+// summed in their order.
+fn corner_psi(cells: vec4<u32>) -> f32 {
+    var sum = 0.0;
+    var count = 0.0;
+    for (var k = 0u; k < 4u; k++) {
+        if cells[k] != 0xffffffffu {
+            sum += wind_v[cells[k]].w;
+            count += 1.0;
+        }
+    }
+    return sum / count;
+}
+
+// The capacity and the fluxes of each cell, and the temperature at the
+// start in `heat_dst`.
+@compute @workgroup_size(64)
+fn heat_prepare(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if i >= C.count {
+        return;
+    }
+    let tb = heat_table[i];
+    let st = state[i];
+    let tr = terrain[i];
+    var psi: array<f32, 4>;
+    for (var c = 0u; c < 4u; c++) {
+        psi[c] = corner_psi(tb.corner[c]);
+    }
+    var flux = vec4(0.0);
+    for (var k = 0u; k < 4u; k++) {
+        let bits = tb.ends >> (4u * k);
+        flux[k] = psi[bits & 3u] - psi[(bits >> 2u) & 3u];
+    }
+    let capacity = select(C.air_capacity + C.ocean_capacity, C.air_capacity, tr.land != 0u || st.ice > 0.0);
+    heat[i] = HeatCell(flux, capacity, HU.k / (tr.area * capacity), st.t, 0.0);
+    heat_dst[i] = st.t;
+}
+
+// One upwind sub-step in flux form.
+@compute @workgroup_size(64)
+fn heat_advect(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if i >= C.count {
+        return;
+    }
+    let h = heat[i];
+    let n = edges[i].n;
+    let own = heat_src[i];
+    var gain = 0.0;
+    for (var k = 0u; k < 4u; k++) {
+        let phi = h.flux[k];
+        if phi > 0.0 {
+            gain -= phi * own;
+        } else {
+            gain -= phi * heat_src[n[k]];
+        }
+    }
+    heat_dst[i] = own + h.scale * gain;
+}
+
+// The change of the heat of each cell in the step.
+@compute @workgroup_size(64)
+fn heat_change(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if i >= C.count {
+        return;
+    }
+    let h = heat[i];
+    heat[i].change = h.capacity * (heat_src[i] - h.start);
+}
+
+// The right side of the fit of each band, in one workgroup for each band.
+@compute @workgroup_size(256)
+fn heat_bands(
+    @builtin(workgroup_id) wg: vec3<u32>,
+    @builtin(local_invocation_index) li: u32,
+) {
+    let k = wg.x;
+    var sum = 0.0;
+    for (var e = fit_start[k] + li; e < fit_start[k + 1u]; e += 256u) {
+        sum += fit_wts[e] * heat[fit_cells[e]].change;
+    }
+    part[li] = sum;
+    for (var s = 128u; s > 0u; s >>= 1u) {
+        workgroupBarrier();
+        if li < s {
+            part[li] += part[li + s];
+        }
+    }
+    if li == 0u {
+        fit[k].w = part[0];
+    }
+}
+
+// The fit of the bands: the Thomas algorithm for the tridiagonal normal
+// equations. The right side of a band that holds no cells is 0.
+@compute @workgroup_size(1)
+fn heat_fit() {
+    let count = HU.bands;
+    var c: array<f32, MAX_FIT_BANDS>;
+    var d: array<f32, MAX_FIT_BANDS>;
+    var b = fit[0];
+    var m = b.x;
+    c[0] = b.y / m;
+    d[0] = b.z * b.w / m;
+    for (var k = 1u; k < count; k++) {
+        let a = fit[k - 1u].y;
+        b = fit[k];
+        m = b.x - a * c[k - 1u];
+        c[k] = b.y / m;
+        d[k] = (b.z * b.w - a * d[k - 1u]) / m;
+    }
+    var next = d[count - 1u];
+    fit[count - 1u].w = next;
+    for (var k = i32(count) - 2; k >= 0; k--) {
+        next = d[k] - c[k] * next;
+        fit[k].w = next;
+    }
+}
+
+// Takes the fit of the bands from the change of heat, and sets the
+// temperature.
+@compute @workgroup_size(64)
+fn heat_apply(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if i >= C.count {
+        return;
+    }
+    let h = heat[i];
+    let tb = heat_table[i];
+    let mean = (1.0 - tb.weight) * fit[tb.band].w + tb.weight * fit[tb.band + 1u].w;
+    state[i].t = h.start + (h.change - mean) / h.capacity;
 }
