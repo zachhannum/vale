@@ -726,15 +726,15 @@ impl Chain {
         if f > 0.05 {
             // The large sizes are everywhere, and the small ones only on the
             // rough stretches.
-            let large = rough(p, OUTLINE_SIZE * r, self.seed ^ SALT_OUTLINE, 3, false);
+            let large = rough(p, OUTLINE_SIZE * r, self.seed ^ SALT_OUTLINE, 2, false);
             let fine = rough(
                 p,
-                0.125 * OUTLINE_SIZE * r,
+                0.25 * OUTLINE_SIZE * r,
                 self.seed ^ SALT_OUTLINE ^ 9,
-                4,
+                6,
                 false,
             );
-            let n = large + 0.6 * rough_part * fine;
+            let n = large + 0.75 * rough_part * fine;
             f += OUTLINE * n * smoothstep(0.05, 0.6, f);
         }
 
@@ -850,14 +850,79 @@ fn rough(p: V3, size: f64, seed: u32, octaves: usize, folded: bool) -> f64 {
     let mut amount = 1.0;
     let mut size = size;
     for i in 0..octaves {
-        let n = noise3(scale(p, 1.0 / size), seed.wrapping_add(i as u32))[0];
+        // Each octave turns, so the octaves do not line up, and the steps
+        // between them are not exactly two.
+        let q = turn(scale(p, 1.0 / size), i as u32);
+        let n = gradient(q, seed.wrapping_add(i as u32));
         let v = if folded { 1.0 - 2.0 * n.abs() } else { n };
         sum += amount * v;
         total += amount;
         amount *= 0.62;
-        size *= 0.5;
+        size *= 0.47;
     }
     sum / total
+}
+
+/// A point turned about a seeded axis by an angle that changes with `k`.
+fn turn(p: V3, k: u32) -> V3 {
+    let a = 0.9 + 1.3 * f64::from(k);
+    let (s, c) = a.sin_cos();
+    // About the axis (1, 1, 1) / sqrt(3), with the formula of Rodrigues.
+    let n = [0.577_350_269_189_625_8; 3];
+    let d = n[0] * p[0] + n[1] * p[1] + n[2] * p[2];
+    let x = [
+        n[1] * p[2] - n[2] * p[1],
+        n[2] * p[0] - n[0] * p[2],
+        n[0] * p[1] - n[1] * p[0],
+    ];
+    [0, 1, 2].map(|i| p[i] * c + x[i] * s + n[i] * d * (1.0 - c))
+}
+
+/// Gradient noise at a point, from about -1 to 1 (Perlin 2002). Each
+/// lattice point has a gradient of the 12 directions to the middles of the
+/// edges of a cube, and a quintic curve joins the 8 lattice points around
+/// the point. Its features are less round than those of `noise3`.
+fn gradient(p: V3, seed: u32) -> f64 {
+    const DIRS: [[f64; 3]; 12] = [
+        [1.0, 1.0, 0.0],
+        [-1.0, 1.0, 0.0],
+        [1.0, -1.0, 0.0],
+        [-1.0, -1.0, 0.0],
+        [1.0, 0.0, 1.0],
+        [-1.0, 0.0, 1.0],
+        [1.0, 0.0, -1.0],
+        [-1.0, 0.0, -1.0],
+        [0.0, 1.0, 1.0],
+        [0.0, -1.0, 1.0],
+        [0.0, 1.0, -1.0],
+        [0.0, -1.0, -1.0],
+    ];
+    let cell = p.map(f64::floor);
+    let [ix, iy, iz] = cell.map(|c| c as i32 as u32);
+    let t = [0, 1, 2].map(|k| p[k] - cell[k]);
+    let fade = |t: f64| t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+    let [fx, fy, fz] = t.map(fade);
+    let corner = |dx: u32, dy: u32, dz: u32| {
+        let h = hash(
+            ix.wrapping_add(dx),
+            iy.wrapping_add(dy),
+            iz.wrapping_add(dz),
+            seed,
+        );
+        let g = DIRS[(h % 12) as usize];
+        let d = [
+            t[0] - f64::from(dx),
+            t[1] - f64::from(dy),
+            t[2] - f64::from(dz),
+        ];
+        g[0] * d[0] + g[1] * d[1] + g[2] * d[2]
+    };
+    let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
+    let x00 = lerp(corner(0, 0, 0), corner(1, 0, 0), fx);
+    let x10 = lerp(corner(0, 1, 0), corner(1, 1, 0), fx);
+    let x01 = lerp(corner(0, 0, 1), corner(1, 0, 1), fx);
+    let x11 = lerp(corner(0, 1, 1), corner(1, 1, 1), fx);
+    lerp(lerp(x00, x10, fy), lerp(x01, x11, fy), fz)
 }
 
 /// Noise of `octaves` octaves from features of `size`, with the first
