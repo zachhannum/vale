@@ -84,8 +84,7 @@ pub fn precipitation(
     dt: f64,
 ) -> f64 {
     let fall = 1.0 - (-dt / p.rain_time_s).exp();
-    let saturated =
-        excess(q, p.rain_humidity * qs, p.rain_spread * qs) * fall * column / dt;
+    let saturated = excess(q, p.rain_humidity * qs, p.rain_spread * qs) * fall * column / dt;
     let orographic = (p.orographic * density * q * upslope).max(0.0);
     (saturated + orographic).min(q.max(0.0) * column / dt)
 }
