@@ -2288,6 +2288,7 @@ mod tests {
             across: x / km * plan.toward(),
             past: 0.0,
             flow: 1.0,
+            aux: 1.0,
             end: 1.0,
         }
     }

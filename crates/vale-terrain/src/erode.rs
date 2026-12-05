@@ -2908,6 +2908,7 @@ mod tests {
             ridged: false,
             relief: 0.0,
             grain: 0.0,
+            extra: [1.0; 2],
             channel: crate::channel::ChannelShape::default(),
             invert: false,
             limits: Limits::default(),

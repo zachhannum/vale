@@ -578,6 +578,12 @@ fn check_controls(h: &Pad, what: &str) {
                 c.name.starts_with("Condition ") || c.name.starts_with("Group ")
             };
             let covered = covered || condition(a) || condition(b);
+            // The points of the pressure curve are over the graph, and the
+            // nearest point takes a touch.
+            let curve = |c: &vale_app::ui::pad::widgets::Control| {
+                c.name == pressure_curve() || c.name.starts_with("Pressure point ")
+            };
+            let covered = covered || curve(a) && curve(b);
             // The row of a band on the page of the color stops is under the
             // values of the stops at its edges and under its button.
             let numbered = |c: &vale_app::ui::pad::widgets::Control, prefix: &str| {
@@ -16998,7 +17004,7 @@ fn a_held_ocean_ridge_has_its_buttons_on_the_canvas() {
         let t = f64::from(i);
         let sample = vale_app::globe::brush::Sample {
             dir: Some(lonlat_to_dir(-25.0 + 1.6 * t, (t - 15.0).abs() * 0.8 - 6.0)),
-            flow: 0.5,
+            pressure: None,
             radius: 0.08,
         };
         h.state_mut()
@@ -17022,7 +17028,7 @@ fn a_held_ocean_ridge_has_its_buttons_on_the_canvas() {
     for i in 0..=20 {
         let sample = vale_app::globe::brush::Sample {
             dir: Some(lonlat_to_dir(-1.0, -11.0 + 0.5 * f64::from(i))),
-            flow: 0.5,
+            pressure: None,
             radius: 0.08,
         };
         h.state_mut()
@@ -17067,7 +17073,7 @@ fn pen_places(h: &mut Pad, places: impl IntoIterator<Item = (f64, f64)>) {
     for (lon, lat) in places {
         let sample = vale_app::globe::brush::Sample {
             dir: Some(lonlat_to_dir(lon, lat)),
-            flow: 0.5,
+            pressure: None,
             radius: 0.05,
         };
         h.state_mut()
@@ -17813,7 +17819,7 @@ fn on_an_iphone_a_panel_that_opens_is_a_new_tab_of_the_sheet() {
 }
 
 #[test]
-fn on_an_iphone_the_brush_sheet_has_no_pressure_settings() {
+fn on_an_iphone_the_brush_sheet_has_the_pressure_settings() {
     let mut h = phone_pad();
     quick_tap(&mut h, SCULPT);
     // The list of the modes covers the canvas.
@@ -17824,9 +17830,15 @@ fn on_an_iphone_the_brush_sheet_has_no_pressure_settings() {
     assert_eq!(panel(&h, Panel::Brush).unwrap().top(), 127.0);
     let controls = &h.state().pad.controls;
     assert!(controls.iter().any(|c| c.name == "Brush hardness"));
-    for c in controls {
-        assert!(!c.name.to_lowercase().contains("pressure"), "{}", c.name);
+    // "Paint with finger" is below the Pressure section.
+    scroll_brush_to(&mut h, "Paint with finger");
+    let card = panel(&h, Panel::Brush).unwrap();
+    for name in ["Pressure Flow".to_string(), pressure_curve()] {
+        let rect = control(&h, &name).unwrap_or_else(|| panic!("no {name}"));
+        assert!(card.contains_rect(rect), "{name} is {rect:?}");
     }
+    check_controls(&h, "the Pressure section on a phone");
+    screenshot::save(&mut h, "phone-pressure");
 }
 
 #[test]
@@ -17996,6 +18008,7 @@ fn with_paint_with_finger_off_one_finger_turns_the_globe_on_a_phone_and_the_penc
     let mut h = pad(BOARDS[0]);
     h.state_mut().globe.tool = Tool::Brush;
     open_panel(&mut h, "Brush");
+    scroll_brush_to(&mut h, FINGER_PAINT);
     assert!(control(&h, FINGER_PAINT).is_some());
     assert!(!h.state().finger_paints());
     screenshot::save(&mut h, "pad-finger-paint");
@@ -23867,7 +23880,7 @@ fn hotspot_pen_line(h: &mut Pad) {
         let t = f64::from(i);
         let sample = vale_app::globe::brush::Sample {
             dir: Some(lonlat_to_dir(-25.0 + 1.6 * t, 0.3 * t - 5.0)),
-            flow: 0.8,
+            pressure: None,
             radius: 0.08,
         };
         h.state_mut()
@@ -23958,7 +23971,7 @@ fn pen_strokes_while_a_stroke_finishes_do_not_wait() {
         for i in 0..10 {
             let sample = vale_app::globe::brush::Sample {
                 dir: Some(lonlat_to_dir(f64::from(i), 10.0)),
-                flow: 0.8,
+                pressure: None,
                 radius: 0.08,
             };
             globe.pen_sample(sample, std::time::Instant::now());
@@ -24019,4 +24032,150 @@ fn manual_finish_card_pictures() {
             }
         }
     }
+}
+
+/// The name of the graph of the pressure curve.
+fn pressure_curve() -> String {
+    vale_app::ui::pad::curve::curve_name(vale_app::ui::pad::PRESSURE)
+}
+
+/// The name of point `index` of the pressure curve, from 0.
+fn pressure_point(index: usize) -> String {
+    vale_app::ui::pad::curve::point_name(vale_app::ui::pad::PRESSURE, index)
+}
+
+/// The iPad layout with the Brush panel of the Raise mode open, scrolled
+/// to the Pressure section.
+fn pressure_pad() -> Pad {
+    let mut h = pad(BOARDS[0]);
+    tap(&mut h, "Brush settings");
+    assert_eq!(h.state().globe.brush.mode, Mode::Raise);
+    // "Paint with finger" is below the Pressure section.
+    scroll_brush_to(&mut h, "Paint with finger");
+    let card = panel(&h, Panel::Brush).unwrap();
+    let graph = control(&h, &pressure_curve()).expect("no pressure curve");
+    assert!(card.contains_rect(graph), "{graph:?} is outside {card:?}");
+    h
+}
+
+#[test]
+fn the_pressure_chips_toggle_a_target() {
+    use vale_app::globe::pressure::PressureTarget;
+    let mut h = pressure_pad();
+    let targets = h.state().globe.brush.pressure.targets;
+    assert!(!targets.contains(PressureTarget::Size));
+    assert!(targets.contains(PressureTarget::Flow));
+    tap(&mut h, "Pressure Size");
+    let targets = h.state().globe.brush.pressure.targets;
+    assert!(targets.contains(PressureTarget::Size));
+    assert!(targets.contains(PressureTarget::Flow));
+    tap(&mut h, "Pressure Size");
+    let targets = h.state().globe.brush.pressure.targets;
+    assert!(!targets.contains(PressureTarget::Size));
+    check_controls(&h, "the Pressure section");
+    screenshot::save(&mut h, "pad-pressure");
+}
+
+#[test]
+fn a_drag_moves_a_point_of_the_pressure_curve() {
+    let mut h = pressure_pad();
+    let chip = control(&h, "Pressure Size").unwrap();
+    let point = control(&h, &pressure_point(0)).unwrap();
+    assert_eq!(h.state().globe.brush.pressure.curve.points()[0], [0.0, 0.0]);
+    drag(
+        &mut h,
+        point.center(),
+        point.center() - vec2(0.0, 60.0),
+        None,
+    );
+    let [x, y] = h.state().globe.brush.pressure.curve.points()[0];
+    assert_eq!(x, 0.0);
+    assert!(y > 0.1, "{y}");
+    // The panel does not scroll.
+    assert_eq!(control(&h, "Pressure Size"), Some(chip));
+}
+
+#[test]
+fn a_tap_adds_a_point_and_delete_point_removes_it() {
+    use vale_app::ui::pad::DELETE_POINT;
+    let mut h = pressure_pad();
+    assert!(disabled(&h, DELETE_POINT));
+    let chip = control(&h, "Pressure Size").unwrap();
+    tap(&mut h, &pressure_curve());
+    let curve = h.state().globe.brush.pressure.curve;
+    assert_eq!(curve.points().len(), 3);
+    assert!((curve.points()[1][0] - 0.5).abs() < 0.02);
+    assert_eq!(control(&h, "Pressure Size"), Some(chip));
+    assert!(control(&h, &pressure_point(1)).is_some());
+    screenshot::save(&mut h, "pad-pressure-point");
+    tap(&mut h, DELETE_POINT);
+    assert_eq!(h.state().globe.brush.pressure.curve.points().len(), 2);
+    assert!(disabled(&h, DELETE_POINT));
+}
+
+#[test]
+fn a_drag_out_of_the_graph_removes_a_point() {
+    let mut h = pressure_pad();
+    tap(&mut h, &pressure_curve());
+    assert_eq!(h.state().globe.brush.pressure.curve.points().len(), 3);
+    let point = control(&h, &pressure_point(1)).unwrap();
+    let graph = control(&h, &pressure_curve()).unwrap();
+    let out = pos2(point.center().x, graph.top() - 60.0);
+    drag(&mut h, point.center(), out, None);
+    assert_eq!(h.state().globe.brush.pressure.curve.points().len(), 2);
+}
+
+#[test]
+fn reset_curve_gives_back_the_default_curve() {
+    use vale_app::globe::pressure::Pressure;
+    use vale_app::ui::pad::RESET_CURVE;
+    let mut h = pressure_pad();
+    let default = Pressure::for_mode(Mode::Raise).curve;
+    assert!(disabled(&h, RESET_CURVE));
+    tap(&mut h, &pressure_curve());
+    assert_ne!(h.state().globe.brush.pressure.curve, default);
+    tap(&mut h, RESET_CURVE);
+    assert_eq!(h.state().globe.brush.pressure.curve, default);
+}
+
+#[test]
+fn the_basin_mode_has_no_pressure_section() {
+    let mut h = pad(BOARDS[0]);
+    tap(&mut h, "Brush settings");
+    scroll_brush_to(&mut h, "Pressure Flow");
+    assert!(control(&h, "Pressure Flow").is_some());
+    choose_mode(&mut h, "Basin");
+    assert_eq!(h.state().globe.brush.mode, Mode::Basin);
+    for _ in 0..4 {
+        let card = panel(&h, Panel::Brush).unwrap();
+        let from = clear_of_handle(&h, pos2(card.left() + 6.0, card.bottom() - 60.0));
+        drag(&mut h, from, from - vec2(0.0, 120.0), None);
+    }
+    assert!(
+        !h.state()
+            .pad
+            .controls
+            .iter()
+            .any(|c| c.name.starts_with("Pressure"))
+    );
+}
+
+#[test]
+fn the_polygon_brush_shows_its_pressure_size() {
+    use vale_app::globe::pressure::PressureTarget;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, picks) = select_pad(WorldView::Globe, dir.path());
+    select_layer(&mut h, picks.polygon.layer);
+    choose_polygon_brush(&mut h);
+    h.state_mut().pad.open(Panel::Brush);
+    h.run_steps(2);
+    scroll_brush_to(&mut h, "Pressure Size");
+    for name in ["Pressure Flow", "Pressure Hardness"] {
+        assert!(control(&h, name).is_none(), "{name}");
+    }
+    let targets = h.state().globe.line.brush_pressure.targets;
+    assert!(targets.contains(PressureTarget::Size));
+    tap(&mut h, "Pressure Size");
+    let targets = h.state().globe.line.brush_pressure.targets;
+    assert!(!targets.contains(PressureTarget::Size));
 }

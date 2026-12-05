@@ -71,6 +71,26 @@ pub struct SeamountPlan {
     pub grown: usize,
 }
 
+/// The parts of the density and of the height of the seamounts that the
+/// pressure of a pen gives one stamp, each from 0 to 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SeamountPressure {
+    /// The part of the points of the field that the stamp grows. The
+    /// points of a lower part are among the points of a higher part.
+    pub density: f64,
+    /// The part of the height of each volcano. A volcano keeps the highest
+    /// part that a stamp of the stroke gave it.
+    pub height: f64,
+}
+
+impl SeamountPressure {
+    /// Each point of the field at its full height.
+    pub const FULL: SeamountPressure = SeamountPressure {
+        density: 1.0,
+        height: 1.0,
+    };
+}
+
 /// The volcanoes of one stroke, and their growth.
 #[derive(Clone, Debug)]
 pub struct SeamountStroke {
@@ -80,6 +100,9 @@ pub struct SeamountStroke {
     volcanoes: Vec<Volcano>,
     /// The index of each volcano in `volcanoes`, by its key in the field.
     keys: HashMap<u64, usize>,
+    /// The reach and the part of the height of each volcano, as `volcano`
+    /// got them.
+    made: Vec<(f64, f64)>,
 }
 
 // The places in `Volcano`.
@@ -342,6 +365,7 @@ pub const FABRIC_COHERENCE: f64 = 0.25;
 
 const SALT_FIELD: u32 = 0x3c6e_f372;
 const SALT_SHAPE: u32 = 0xa54f_f53a;
+const SALT_THIN: u32 = 0x510e_527f;
 
 impl Volcano {
     pub(crate) fn get(&self, i: usize) -> f64 {
@@ -764,6 +788,7 @@ impl SeamountStroke {
             floor: None,
             volcanoes: Vec::new(),
             keys: HashMap::new(),
+            made: Vec::new(),
         }
     }
 
@@ -789,6 +814,20 @@ impl SeamountStroke {
         hardness: f64,
         flow: f64,
     ) -> SeamountPlan {
+        self.stamp_pressed(map, center, radius, hardness, flow, SeamountPressure::FULL)
+    }
+
+    /// `stamp` with the parts of the density and of the height that the
+    /// pressure of a pen gives.
+    pub fn stamp_pressed(
+        &mut self,
+        map: &Heightmap,
+        center: V3,
+        radius: f64,
+        hardness: f64,
+        flow: f64,
+        pressure: SeamountPressure,
+    ) -> SeamountPlan {
         let n = self.face_size;
         let step = FRAC_PI_2 / n as f64;
         let radius = radius.max(2.0 * step);
@@ -799,26 +838,48 @@ impl SeamountStroke {
         let levels_per_m = 1.0 / map.elevation().meters_per_level();
         let mut changed = Vec::new();
         for (key, place, height_m) in field(&self.spec, n, center, radius) {
+            if !kept(&self.spec, key, pressure.density) {
+                continue;
+            }
             let w = falloff(angle(place, center) / radius, hardness) * flow.clamp(0.0, 1.0);
             if w <= 0.0 {
                 continue;
             }
+            let part = pressure.height.clamp(0.0, 1.0);
+            let make = |reach: f64| {
+                volcano(
+                    &self.spec,
+                    &floor,
+                    key,
+                    place,
+                    height_m * part,
+                    reach,
+                    n,
+                    levels_per_m,
+                )
+            };
+            let mut higher = false;
             let index = match self.keys.get(&key) {
-                Some(&index) => index,
+                Some(&index) => {
+                    // A firmer pen makes the volcano higher, with the same
+                    // shape and growth.
+                    let (reach, made) = self.made[index];
+                    if part > made
+                        && let Some(mut v) = make(reach)
+                    {
+                        v.0[GROWTH] = self.volcanoes[index].0[GROWTH];
+                        self.volcanoes[index] = v;
+                        self.made[index].1 = part;
+                        higher = true;
+                    }
+                    index
+                }
                 None => {
-                    let Some(v) = volcano(
-                        &self.spec,
-                        &floor,
-                        key,
-                        place,
-                        height_m,
-                        radius,
-                        n,
-                        levels_per_m,
-                    ) else {
+                    let Some(v) = make(radius) else {
                         continue;
                     };
                     self.volcanoes.push(v);
+                    self.made.push((radius, part));
                     self.keys.insert(key, self.volcanoes.len() - 1);
                     self.volcanoes.len() - 1
                 }
@@ -826,7 +887,7 @@ impl SeamountStroke {
             let v = &mut self.volcanoes[index];
             let g = v.growth();
             let grown = g + w * (1.0 - g);
-            if (grown as f32) != v.0[GROWTH] {
+            if (grown as f32) != v.0[GROWTH] || higher {
                 v.0[GROWTH] = grown as f32;
                 changed.push(index);
             }
@@ -1090,6 +1151,13 @@ fn field(spec: &Seamounts, n: usize, center: V3, radius: f64) -> Vec<(u64, V3, f
         }
     }
     points
+}
+
+/// Whether a stamp with the part `density` of the density grows the point
+/// of the field with `key`. Each point has a fixed number from 0 to 1, and
+/// the stamp grows the points whose number is below `density`.
+fn kept(spec: &Seamounts, key: u64, density: f64) -> bool {
+    density >= 1.0 || unit(hash(key as u32, (key >> 32) as u32, spec.seed, SALT_THIN)) < density
 }
 
 /// The solid angle of cell `(x, y)` of a face with `cells` cells along a
@@ -1897,6 +1965,22 @@ mod tests {
         stroke
     }
 
+    /// `paint` with the pressure of each stamp.
+    fn paint_pressed(
+        map: &mut Heightmap,
+        centers: &[V3],
+        pressure: impl Fn(usize) -> SeamountPressure,
+    ) -> SeamountStroke {
+        let mut stroke = SeamountStroke::new(spec(), map.face_size());
+        map.begin_stroke();
+        for (i, &c) in centers.iter().enumerate() {
+            let plan = stroke.stamp_pressed(map, c, 0.02, 0.5, 0.6, pressure(i));
+            map.seamounts(&plan);
+        }
+        map.end_stroke();
+        stroke
+    }
+
     fn line(from: (f64, f64), to: (f64, f64), count: usize) -> Vec<V3> {
         (0..count)
             .map(|i| {
@@ -1993,5 +2077,108 @@ mod tests {
         assert!(!same(&map, &before));
         assert!(map.undo());
         assert!(same(&map, &before));
+    }
+
+    #[test]
+    fn a_light_pen_grows_fewer_seamounts() {
+        let centers = line((8.0, 4.0), (12.0, 6.0), 30);
+        let light = SeamountPressure {
+            density: 0.2,
+            ..SeamountPressure::FULL
+        };
+        let (mut a, mut b) = (slope(), slope());
+        let thin = paint_pressed(&mut a, &centers, |_| light);
+        paint_pressed(&mut b, &centers, |_| light);
+        assert!(same(&a, &b), "equal input gives equal output");
+        let mut full = slope();
+        let all = paint_pressed(&mut full, &centers, |_| SeamountPressure::FULL);
+        assert!(thin.volcanoes().len() < all.volcanoes().len());
+        assert!(!thin.volcanoes().is_empty());
+        // Each volcano of the light stroke is in the full stroke.
+        assert!(thin.keys.keys().all(|k| all.keys.contains_key(k)));
+    }
+
+    #[test]
+    fn the_full_density_keeps_each_seamount() {
+        let centers = line((8.0, 4.0), (12.0, 6.0), 30);
+        let (mut a, mut b) = (slope(), slope());
+        paint(&mut a, spec(), &centers, 0.02);
+        paint_pressed(&mut b, &centers, |_| SeamountPressure {
+            density: 1.0,
+            height: 1.0,
+        });
+        assert!(same(&a, &b));
+    }
+
+    #[test]
+    fn a_seamount_that_a_light_stamp_drops_can_grow_under_a_firm_one() {
+        let centers = line((8.0, 4.0), (12.0, 6.0), 30);
+        let mut map = slope();
+        let half = centers.len() / 2;
+        // The second half goes back over the first half with a firm pen.
+        let mut path = centers[..half].to_vec();
+        path.extend(centers[..half].iter().rev());
+        let stroke = paint_pressed(&mut map, &path, |i| SeamountPressure {
+            density: if i < half { 0.1 } else { 1.0 },
+            ..SeamountPressure::FULL
+        });
+        let mut full = slope();
+        let firm = paint_pressed(&mut full, &centers[..half], |_| SeamountPressure::FULL);
+        assert_eq!(stroke.volcanoes().len(), firm.volcanoes().len());
+    }
+
+    #[test]
+    fn a_light_pen_grows_lower_seamounts_and_equal_input_gives_equal_output() {
+        let centers = line((8.0, 4.0), (12.0, 6.0), 30);
+        let ramp = |i: usize| SeamountPressure {
+            height: 0.2 + 0.8 * i as f64 / 29.0,
+            ..SeamountPressure::FULL
+        };
+        let (mut a, mut b) = (slope(), slope());
+        let first = paint_pressed(&mut a, &centers, ramp);
+        paint_pressed(&mut b, &centers, ramp);
+        assert!(same(&a, &b));
+        let mut full = slope();
+        let all = paint_pressed(&mut full, &centers, |_| SeamountPressure::FULL);
+        let height = |s: &SeamountStroke, k: &u64| s.volcanoes[s.keys[k]].height();
+        assert!(
+            first
+                .keys
+                .keys()
+                .any(|k| height(&first, k) < height(&all, k))
+        );
+        assert!(
+            first
+                .keys
+                .keys()
+                .all(|k| height(&first, k) <= height(&all, k))
+        );
+    }
+
+    #[test]
+    fn a_seamount_never_gets_lower_under_a_lighter_stamp() {
+        let centers = line((8.0, 4.0), (12.0, 6.0), 30);
+        let mut map = slope();
+        let half = centers.len() / 2;
+        // Firm over the first half, then light back over it.
+        let mut path = centers[..half].to_vec();
+        path.extend(centers[..half].iter().rev());
+        let mut stroke = SeamountStroke::new(spec(), map.face_size());
+        let mut heights = HashMap::new();
+        map.begin_stroke();
+        for (i, &c) in path.iter().enumerate() {
+            let pressure = SeamountPressure {
+                height: if i < half { 0.9 } else { 0.3 },
+                ..SeamountPressure::FULL
+            };
+            map.seamounts(&stroke.stamp_pressed(&map, c, 0.02, 0.5, 0.6, pressure));
+            for (k, &index) in &stroke.keys {
+                let h = stroke.volcanoes[index].height();
+                let last = heights.insert(*k, h).unwrap_or(0.0);
+                assert!(h >= last);
+            }
+        }
+        map.end_stroke();
+        assert!(!heights.is_empty());
     }
 }
