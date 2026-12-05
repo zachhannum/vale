@@ -1,0 +1,298 @@
+//! The orographic rain of the linear model of Smith and Barstad (2004).
+
+use crate::fft::{Complex, Fft};
+
+/// The gas constant of water vapor, in J/(kg K).
+const R_V: f64 = 461.5;
+/// The latent heat of condensation, in J/kg.
+const LATENT: f64 = 2.5e6;
+/// The ratio of the gas constants of water vapor and of dry air.
+const EPSILON: f64 = 0.622;
+
+/// The times of condensation and of fallout, in s, from Smith and Barstad
+/// (2004), who give 200 to 2,000 s.
+pub const TAU_S: f64 = 1000.0;
+
+/// The constants of the model for one tile.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Moist {
+    /// The coefficient of the uplift sensitivity, `C_w = ρ_vs Γ_m / γ`, in
+    /// kg/m³.
+    pub cw: f64,
+    /// The depth of the moist layer, `H_w = R_v T² / (L γ)`, in m.
+    pub hw: f64,
+    /// The moist buoyancy frequency, in 1/s.
+    pub nm: f64,
+    /// The time of condensation, in s.
+    pub tau_c: f64,
+    /// The time of fallout, in s.
+    pub tau_f: f64,
+}
+
+/// The air of one tile: the planet and the surface air.
+#[derive(Clone, Copy, Debug)]
+pub struct Air {
+    /// The surface air temperature at sea level, in K.
+    pub temperature_k: f64,
+    pub pressure_pa: f64,
+    /// The lapse rate of the environment, in K/m.
+    pub lapse: f64,
+    pub gravity: f64,
+    /// The gas constant of the air, in J/(kg K).
+    pub gas_constant: f64,
+    pub cp: f64,
+}
+
+/// The saturation vapor pressure at `t`, in K, after Bolton (1980), in Pa.
+fn vapor_pressure(t: f64) -> f64 {
+    611.2 * (17.67 * (t - 273.15) / (t - 29.65)).exp()
+}
+
+/// The moist adiabatic lapse rate, in K/m:
+/// `Γ_m = g (1 + L r_s / (R_d T)) / (c_p + L² r_s ε / (R_d T²))`.
+pub fn moist_lapse(air: &Air) -> f64 {
+    let t = air.temperature_k.max(150.0);
+    let es = vapor_pressure(t).min(0.5 * air.pressure_pa);
+    let rs = EPSILON * es / (air.pressure_pa - es);
+    let rd = air.gas_constant;
+    air.gravity * (1.0 + LATENT * rs / (rd * t))
+        / (air.cp + LATENT * LATENT * rs * EPSILON / (rd * t * t))
+}
+
+impl Moist {
+    /// The constants of the air of a tile. `C_w` and `H_w` are those of
+    /// Smith and Barstad (2004). The moist buoyancy frequency is the
+    /// saturated form of Durran and Klemp (1982), without the term
+    /// of the gradient of the total water: `N_m² = (g/T)(Γ_m − γ)(1 + L q_s
+    /// / (R_d T))`, and 0 where it is negative.
+    pub fn new(air: &Air) -> Moist {
+        let t = air.temperature_k.max(150.0);
+        let gamma = air.lapse.max(1e-4);
+        let gm = moist_lapse(air);
+        let es = vapor_pressure(t).min(0.5 * air.pressure_pa);
+        let rho_vs = es / (R_V * t);
+        let qs = EPSILON * es / (air.pressure_pa - (1.0 - EPSILON) * es);
+        let n2 = air.gravity / t * (gm - gamma) * (1.0 + LATENT * qs / (air.gas_constant * t));
+        Moist {
+            cw: rho_vs * gm / gamma,
+            hw: R_V * t * t / (LATENT * gamma),
+            nm: n2.max(0.0).sqrt(),
+            tau_c: TAU_S,
+            tau_f: TAU_S,
+        }
+    }
+}
+
+/// The work arrays of a tile.
+#[derive(Default)]
+pub struct Scratch {
+    grid: Vec<Complex>,
+    column: Vec<Complex>,
+}
+
+impl Scratch {
+    pub fn heap_bytes(&self) -> u64 {
+        ((self.grid.capacity() + self.column.capacity()) * 8) as u64
+    }
+}
+
+/// The orographic rain over a square tile of heights `h`, in m, row by
+/// row, with the spacing `dx` along a row and `dy` across the rows, in m,
+/// and the wind `(u, v)` along those axes, in m/s. The answer goes to `out`,
+/// in kg/(m² s), and has the mean 0 over the tile. It is the transfer
+/// function of Smith and Barstad (2004):
+///
+/// `P̂(k, l) = C_w i σ ĥ / ((1 − i m H_w)(1 + i σ τ_c)(1 + i σ τ_f))`,
+///
+/// with `σ = U k + V l` and `m² = (N_m² − σ²) (k² + l²) / σ²`. Where `m²`
+/// is positive, the waves propagate and `m` has the sign of `σ`. Elsewhere
+/// they decay and `m` is positive imaginary.
+#[allow(clippy::too_many_arguments)]
+pub fn rain(
+    fft: &Fft,
+    h: &[f32],
+    dx: f64,
+    dy: f64,
+    wind: (f64, f64),
+    moist: &Moist,
+    scratch: &mut Scratch,
+    out: &mut [f32],
+) {
+    let n = fft.len();
+    debug_assert_eq!(h.len(), n * n);
+    let grid = &mut scratch.grid;
+    grid.clear();
+    grid.extend(h.iter().map(|&v| Complex::new(v, 0.0)));
+    fft.transform_2d(grid, &mut scratch.column, false);
+    let wave = |i: usize, d: f64| {
+        let f = if i < n / 2 {
+            i as f64
+        } else {
+            i as f64 - n as f64
+        };
+        2.0 * std::f64::consts::PI * f / (n as f64 * d)
+    };
+    let (u, v) = wind;
+    let nm2 = moist.nm * moist.nm;
+    let scale = 1.0 / (n * n) as f64;
+    for j in 0..n {
+        let l = wave(j, dy);
+        for i in 0..n {
+            let k = wave(i, dx);
+            let sigma = u * k + v * l;
+            let c = &mut grid[j * n + i];
+            if sigma == 0.0 {
+                *c = Complex::ZERO;
+                continue;
+            }
+            let k2 = k * k + l * l;
+            let m2 = (nm2 - sigma * sigma) * k2 / (sigma * sigma);
+            let layer = if m2 >= 0.0 {
+                Complex::new(1.0, (-sigma.signum() * m2.sqrt() * moist.hw) as f32)
+            } else {
+                Complex::new((1.0 + (-m2).sqrt() * moist.hw) as f32, 0.0)
+            };
+            let delay = |tau: f64| Complex::new(1.0, (sigma * tau) as f32);
+            let top = Complex::new(0.0, (moist.cw * sigma * scale) as f32);
+            let bottom = layer * delay(moist.tau_c) * delay(moist.tau_f);
+            *c = (top * *c).over(bottom);
+        }
+    }
+    fft.transform_2d(grid, &mut scratch.column, true);
+    for (o, c) in out.iter_mut().zip(grid.iter()) {
+        *o = c.re;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const N: usize = 256;
+    const DX: f64 = 2000.0;
+    const A: f64 = 20_000.0;
+    const H0: f64 = 1000.0;
+
+    fn hill() -> Vec<f32> {
+        let mut h = vec![0.0; N * N];
+        for j in 0..N {
+            for i in 0..N {
+                let x = (i as f64 - N as f64 / 2.0) * DX;
+                let y = (j as f64 - N as f64 / 2.0) * DX;
+                h[j * N + i] = (H0 * (-(x * x + y * y) / (A * A)).exp()) as f32;
+            }
+        }
+        h
+    }
+
+    /// A Gaussian ridge along the rows, `h0 exp(−x²/a²)`.
+    fn ridge() -> Vec<f32> {
+        let mut h = vec![0.0; N * N];
+        for j in 0..N {
+            for i in 0..N {
+                let x = (i as f64 - N as f64 / 2.0) * DX;
+                h[j * N + i] = (H0 * (-(x * x) / (A * A)).exp()) as f32;
+            }
+        }
+        h
+    }
+
+    fn solve(h: &[f32], wind: (f64, f64), moist: &Moist) -> Vec<f32> {
+        let fft = Fft::new(N);
+        let mut out = vec![0.0; N * N];
+        rain(
+            &fft,
+            h,
+            DX,
+            DX,
+            wind,
+            moist,
+            &mut Scratch::default(),
+            &mut out,
+        );
+        out
+    }
+
+    /// With no delay and no moist layer, the model of Smith and Barstad
+    /// (2004) is the upslope model `P = C_w U·∇h`, which has a closed form
+    /// on a Gaussian hill.
+    #[test]
+    fn gives_the_upslope_rain_of_a_gaussian_hill() {
+        let moist = Moist {
+            cw: 0.01,
+            hw: 0.0,
+            nm: 0.0,
+            tau_c: 0.0,
+            tau_f: 0.0,
+        };
+        let (u, v) = (10.0, 5.0);
+        let p = solve(&hill(), (u, v), &moist);
+        let peak = moist.cw * (u * u + v * v).sqrt() * H0 * 2.0f64.sqrt() / A * (-0.5f64).exp();
+        let mut worst = 0.0f64;
+        for j in 0..N {
+            for i in 0..N {
+                let x = (i as f64 - N as f64 / 2.0) * DX;
+                let y = (j as f64 - N as f64 / 2.0) * DX;
+                let h = H0 * (-(x * x + y * y) / (A * A)).exp();
+                let exact = moist.cw * (u * -2.0 * x / (A * A) + v * -2.0 * y / (A * A)) * h;
+                worst = worst.max((p[j * N + i] as f64 - exact).abs());
+            }
+        }
+        assert!(worst < 0.01 * peak, "error {worst} of the peak {peak}");
+    }
+
+    /// With one delay `τ`, the model across a ridge is the lag of the upslope
+    /// rain: `P(x) = ∫₀^∞ C_w U h′(x − s) e^{−s/(Uτ)} ds / (Uτ)`, as in Smith
+    /// and Barstad (2004), Sect. 2.
+    #[test]
+    fn delays_the_rain_over_a_gaussian_ridge() {
+        let tau = 1000.0;
+        let moist = Moist {
+            cw: 0.01,
+            hw: 0.0,
+            nm: 0.0,
+            tau_c: tau,
+            tau_f: 0.0,
+        };
+        let u = 10.0;
+        let p = solve(&ridge(), (u, 0.0), &moist);
+        let d = u * tau;
+        let slope = |x: f64| -2.0 * x / (A * A) * H0 * (-(x * x) / (A * A)).exp();
+        let mut worst = 0.0f64;
+        let mut peak = 0.0f64;
+        for i in 0..N {
+            let x = (i as f64 - N as f64 / 2.0) * DX;
+            let ds = 50.0;
+            let exact: f64 = (0..4000)
+                .map(|s| {
+                    let s = (s as f64 + 0.5) * ds;
+                    moist.cw * u * slope(x - s) * (-s / d).exp() * ds / d
+                })
+                .sum();
+            peak = peak.max(exact.abs());
+            worst = worst.max((p[N / 2 * N + i] as f64 - exact).abs());
+        }
+        assert!(worst < 0.02 * peak, "error {worst} of the peak {peak}");
+    }
+
+    /// The rain falls on the slope that faces the wind, and the rain of
+    /// the lee side is negative, so the sum with the background rain makes
+    /// the rain shadow.
+    #[test]
+    fn rains_on_the_windward_side() {
+        let air = Air {
+            temperature_k: 283.0,
+            pressure_pa: 101_325.0,
+            lapse: 0.0065,
+            gravity: 9.81,
+            gas_constant: 287.0,
+            cp: 1004.0,
+        };
+        let moist = Moist::new(&air);
+        let p = solve(&hill(), (10.0, 0.0), &moist);
+        let row = N / 2 * N;
+        let west = p[row + N / 2 - 10];
+        let east = p[row + N / 2 + 10];
+        assert!(west > 0.0 && east < 0.0, "west {west}, east {east}");
+    }
+}

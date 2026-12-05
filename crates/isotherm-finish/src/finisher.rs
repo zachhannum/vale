@@ -1,0 +1,702 @@
+//! The finishing step: the temperature, the rain, and the snow of a month
+//! on the finishing grid, from the monthly means on the simulation grid.
+
+use std::f64::consts::FRAC_PI_4;
+
+use isotherm_sim::circulation::east_north;
+use isotherm_sim::grid::{FACES, Grid, Vector, dot, face_dir, face_of, normalize, sub};
+use isotherm_sim::{Fine, Params};
+use isotherm_world::World;
+use vale_terrain::TexelRect;
+
+use crate::fft::Fft;
+use crate::orographic::{self, Air, Moist, Scratch};
+
+/// Seconds in a day.
+const DAY_S: f64 = 86_400.0;
+/// The wind below which a tile has no orographic rain, in m/s.
+const CALM_M_S: f64 = 0.5;
+
+/// The constants of the planet that the step needs.
+#[derive(Clone, Copy, Debug)]
+pub struct Constants {
+    pub radius_m: f64,
+    pub gravity: f64,
+    pub pressure_pa: f64,
+    pub gas_constant: f64,
+    pub cp: f64,
+    /// The lapse rate of the model, in K/m.
+    pub lapse: f64,
+    pub rain_snow_k: f64,
+    pub temperature_sd_k: f64,
+}
+
+impl Constants {
+    pub fn new(world: &World, params: &Params) -> Constants {
+        let planet = &world.planet;
+        Constants {
+            radius_m: planet.radius_m,
+            gravity: planet.gravity,
+            pressure_pa: planet.atmosphere.surface_pressure_pa,
+            gas_constant: params.gas_constant,
+            cp: params.cp,
+            lapse: params.lapse(planet.gravity),
+            rain_snow_k: params.rain_snow_k,
+            temperature_sd_k: params.temperature_sd_k,
+        }
+    }
+
+    /// The share of the precipitation that falls as snow at `t`, in K, as
+    /// in the model.
+    fn snow_share(&self, t: f64) -> f64 {
+        0.5 * isotherm_sim::model::erfc(
+            (t - self.rain_snow_k) / (std::f64::consts::SQRT_2 * self.temperature_sd_k),
+        )
+    }
+}
+
+/// The monthly means of the simulation grid that the step reads.
+#[derive(Clone, Copy, Debug)]
+pub struct MonthInputs<'a> {
+    /// In °C.
+    pub temperature: &'a [f32],
+    /// In mm/day.
+    pub precipitation: &'a [f32],
+    /// In m/s.
+    pub wind_east: &'a [f32],
+    pub wind_north: &'a [f32],
+}
+
+/// The values of one month on the finishing grid, face by face.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FinishedMonth {
+    /// The surface air temperature, in °C.
+    pub temperature: Vec<f32>,
+    /// The rain and the snow, as water, in mm/day.
+    pub precipitation: Vec<f32>,
+    /// The snow, as water, in mm/day.
+    pub snowfall: Vec<f32>,
+}
+
+/// The geometry of one tile of the orographic rain.
+#[derive(Clone, Copy, Debug)]
+struct Tile {
+    /// The first cell of the core on its face.
+    x0: usize,
+    y0: usize,
+    /// The spacing of the cells along x and y, in m.
+    dx: f64,
+    dy: f64,
+    /// The unit vectors along x and y at the center.
+    ex: Vector,
+    ey: Vector,
+    east: Vector,
+    north: Vector,
+}
+
+/// The tables of the finishing grid of one world.
+pub struct Finisher {
+    constants: Constants,
+    /// The face size of the simulation grid.
+    n: usize,
+    /// The face size of the finishing grid, a multiple of `n`.
+    size: usize,
+    land: Vec<bool>,
+    /// The mean height of the land of each cell, in m. 0 on the sea.
+    height_m: Vec<f32>,
+    /// The relative area of each cell.
+    area: Vec<f32>,
+    /// The sum of `area` of the cells in each cell of the simulation grid.
+    parent_area: Vec<f64>,
+    /// The orographic rain, if the grid is finer than the simulation grid.
+    rain: Option<Rain>,
+}
+
+/// The tables of the orographic rain.
+struct Rain {
+    fft: Fft,
+    core: usize,
+    margin: usize,
+    /// The height of each cell of a face and of its margin, with the sea at
+    /// 0, face by face, rows of `size + 2 margin`.
+    padded: Vec<f32>,
+    /// The taper of the heights at the edges of a tile.
+    window: Vec<f32>,
+    tiles: Vec<Tile>,
+}
+
+/// The direction of the center of a cell of face coordinates `(sx, sy)`,
+/// from −1 to 1 across the face, and beyond in the margin.
+fn direction(face: usize, sx: f64, sy: f64) -> Vector {
+    face_dir(face, (sx * FRAC_PI_4).tan(), (sy * FRAC_PI_4).tan())
+}
+
+/// The face coordinate of the center of cell `i` of `size`.
+fn coord(i: f64, size: usize) -> f64 {
+    (2.0 * i + 1.0) / size as f64 - 1.0
+}
+
+/// The cell of `size` that holds a direction.
+fn cell_of(d: Vector, size: usize) -> usize {
+    let (face, a, b) = face_of(d);
+    let index = |f: f64| {
+        let s = f.atan() / FRAC_PI_4;
+        (((s + 1.0) / 2.0 * size as f64).floor() as isize).clamp(0, size as isize - 1) as usize
+    };
+    (face * size + index(b)) * size + index(a)
+}
+
+impl Finisher {
+    /// The face size of the finishing grid of the quality `quality` for a
+    /// world with the terrain of face size `terrain` and the simulation
+    /// grid of face size `n`: the quality, or the terrain if it is smaller,
+    /// and never less than `n`.
+    pub fn size_for(quality: usize, terrain: usize, n: usize) -> usize {
+        let mut size = n;
+        while size * 2 <= quality.min(terrain) {
+            size *= 2;
+        }
+        size
+    }
+
+    /// The tables of `world` for the simulation grid `grid` and the
+    /// finishing grid of face size `size`, a power of two times the face
+    /// size of `grid`.
+    pub fn new(world: &World, grid: &Grid, size: usize, constants: Constants) -> Finisher {
+        let n = grid.n();
+        assert!(
+            size >= n && size.is_multiple_of(n) && (size / n).is_power_of_two(),
+            "the finishing grid is a power of two times the simulation grid"
+        );
+        let cells = FACES * size * size;
+        let (land, height_m, relief) = sample(world, size);
+        let mut area = Vec::with_capacity(cells);
+        let mut parent_area = vec![0.0; grid.len()];
+        for face in 0..FACES {
+            for y in 0..size {
+                for x in 0..size {
+                    let a = (coord(x as f64, size) * FRAC_PI_4).tan();
+                    let b = (coord(y as f64, size) * FRAC_PI_4).tan();
+                    let w =
+                        ((1.0 + a * a) * (1.0 + b * b) / (1.0 + a * a + b * b).powf(1.5)) as f32;
+                    area.push(w);
+                    let r = size / n;
+                    parent_area[grid.index(face, x / r, y / r)] += f64::from(w);
+                }
+            }
+        }
+        let rain = (size > n).then(|| Rain::new(&relief, size, constants.radius_m));
+        Finisher {
+            constants,
+            n,
+            size,
+            land,
+            height_m,
+            area,
+            parent_area,
+            rain,
+        }
+    }
+
+    pub fn size(&self) -> usize {
+        self.size
+    }
+
+    /// The relative area of each cell.
+    pub fn areas(&self) -> &[f32] {
+        &self.area
+    }
+
+    /// True for each land cell.
+    pub fn land(&self) -> &[bool] {
+        &self.land
+    }
+
+    /// The index on the simulation grid of the cell that holds cell `i`.
+    pub fn parent(&self, i: usize) -> usize {
+        let s = self.size;
+        let (face, y, x) = (i / (s * s), i / s % s, i % s);
+        let r = s / self.n;
+        (face * self.n + y / r) * self.n + x / r
+    }
+
+    /// The bytes that the tables allocate on the heap.
+    pub fn heap_bytes(&self) -> u64 {
+        let rain = self.rain.as_ref().map_or(0, |r| {
+            r.fft.heap_bytes()
+                + (r.padded.capacity() + r.window.capacity()) as u64 * 4
+                + (r.tiles.capacity() * std::mem::size_of::<Tile>()) as u64
+        });
+        (self.land.capacity() + self.height_m.capacity() * 4 + self.area.capacity() * 4) as u64
+            + self.parent_area.capacity() as u64 * 8
+            + rain
+    }
+
+    /// The estimate of the bytes of the tables of a finishing grid of face
+    /// size `size` for the simulation grid of face size `n`: the land, the
+    /// height, and the area of each cell, the padded heights of the faces,
+    /// the area of each cell of the simulation grid, and the tiles.
+    pub fn table_bytes(size: usize, n: usize) -> u64 {
+        let cells = (FACES * size * size) as u64;
+        cells * 9
+            + cells * 25 / 16 * 4
+            + (FACES * n * n) as u64 * 8
+            + (FACES * 16 * std::mem::size_of::<Tile>()) as u64
+    }
+
+    /// The estimate of the bytes of the work of one month on a finishing
+    /// grid of face size `size`: the temperature, the background rain, and
+    /// the orographic rain of each cell, and the arrays of a tile on the
+    /// thread of each face.
+    pub fn work_bytes(size: usize) -> u64 {
+        let cells = (FACES * size * size) as u64;
+        let tile = (size as u64 / 2).pow(2);
+        cells * 12 + FACES as u64 * tile * 16
+    }
+
+    /// The bytes of the results of one month on a finishing grid of face
+    /// size `size`.
+    pub fn month_bytes(size: usize) -> u64 {
+        (FACES * size * size) as u64 * 12
+    }
+
+    /// The values of one month on the finishing grid. `fine` holds the
+    /// tables of the terrain for the simulation grid.
+    pub fn finish(&self, fine: &Fine, inputs: &MonthInputs) -> FinishedMonth {
+        let s = self.size;
+        let per_face = s * s;
+        let mut faces: Vec<FinishedMonth> = Vec::with_capacity(FACES);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..FACES)
+                .map(|face| scope.spawn(move || self.finish_face(fine, inputs, face)))
+                .collect();
+            for h in handles {
+                faces.push(h.join().expect("a face of the finishing step"));
+            }
+        });
+        let mut out = FinishedMonth {
+            temperature: Vec::with_capacity(FACES * per_face),
+            precipitation: Vec::with_capacity(FACES * per_face),
+            snowfall: Vec::with_capacity(FACES * per_face),
+        };
+        for f in faces {
+            out.temperature.extend(f.temperature);
+            out.precipitation.extend(f.precipitation);
+            out.snowfall.extend(f.snowfall);
+        }
+        out
+    }
+
+    fn finish_face(&self, fine: &Fine, inputs: &MonthInputs, face: usize) -> FinishedMonth {
+        let s = self.size;
+        let first = face * s * s;
+        let mut temperature = Vec::with_capacity(s * s);
+        let mut background = Vec::with_capacity(s * s);
+        for y in 0..s {
+            for x in 0..s {
+                let i = first + y * s + x;
+                let d = direction(face, coord(x as f64, s), coord(y as f64, s));
+                let land = self.land[i];
+                temperature.push(fine.temperature_at_height(
+                    inputs.temperature,
+                    d,
+                    self.height_m[i],
+                    land,
+                ));
+                background.push(fine.value_at(inputs.precipitation, d, land).max(0.0));
+            }
+        }
+        let mut weight = background;
+        if let Some(rain) = &self.rain {
+            let orographic = rain.face(self, face, inputs, &temperature);
+            for (w, o) in weight.iter_mut().zip(orographic) {
+                *w = (*w + o).max(0.0);
+            }
+        }
+        // The rain of each cell of the simulation grid goes to its cells in
+        // proportion to the weight.
+        let r = s / self.n;
+        let n = self.n;
+        let mut sums = vec![0.0f64; n * n];
+        for y in 0..s {
+            for x in 0..s {
+                let k = y * s + x;
+                sums[(y / r) * n + x / r] += f64::from(self.area[first + k] * weight[k]);
+            }
+        }
+        let mut precipitation = Vec::with_capacity(s * s);
+        let mut snowfall = Vec::with_capacity(s * s);
+        for y in 0..s {
+            for x in 0..s {
+                let k = y * s + x;
+                let local = (y / r) * n + x / r;
+                let parent = face * n * n + local;
+                let pc = f64::from(inputs.precipitation[parent].max(0.0));
+                let p = if sums[local] > 0.0 {
+                    pc * f64::from(weight[k]) * self.parent_area[parent] / sums[local]
+                } else {
+                    pc
+                };
+                let t = f64::from(temperature[k]) + 273.15;
+                precipitation.push(p as f32);
+                snowfall.push((p * self.constants.snow_share(t)) as f32);
+            }
+        }
+        FinishedMonth {
+            temperature,
+            precipitation,
+            snowfall,
+        }
+    }
+}
+
+impl Rain {
+    fn new(relief: &[f32], size: usize, radius_m: f64) -> Rain {
+        let core = size / 4;
+        let margin = size / 8;
+        let tile = core + 2 * margin;
+        let width = size + 2 * margin;
+        let mut padded = Vec::with_capacity(FACES * width * width);
+        for face in 0..FACES {
+            for py in 0..width {
+                for px in 0..width {
+                    let (x, y) = (px as isize - margin as isize, py as isize - margin as isize);
+                    let i = if (0..size as isize).contains(&x) && (0..size as isize).contains(&y) {
+                        (face * size + y as usize) * size + x as usize
+                    } else {
+                        let d = direction(face, coord(x as f64, size), coord(y as f64, size));
+                        cell_of(d, size)
+                    };
+                    padded.push(relief[i]);
+                }
+            }
+        }
+        let window = (0..tile)
+            .map(|i| {
+                let edge = i.min(tile - 1 - i);
+                if edge >= margin {
+                    1.0
+                } else {
+                    let t = (edge as f64 + 0.5) / margin as f64;
+                    (0.5 - 0.5 * (std::f64::consts::PI * t).cos()) as f32
+                }
+            })
+            .collect();
+        let step = 2.0 / size as f64;
+        let mut tiles = Vec::new();
+        for face in 0..FACES {
+            for ty in 0..4 {
+                for tx in 0..4 {
+                    let (x0, y0) = (tx * core, ty * core);
+                    let cx = coord(x0 as f64 + core as f64 / 2.0 - 0.5, size);
+                    let cy = coord(y0 as f64 + core as f64 / 2.0 - 0.5, size);
+                    let c = direction(face, cx, cy);
+                    let gx = sub(direction(face, cx + step, cy), c);
+                    let gy = sub(direction(face, cx, cy + step), c);
+                    let (east, north) = east_north(c);
+                    tiles.push(Tile {
+                        x0,
+                        y0,
+                        dx: dot(gx, gx).sqrt() * radius_m,
+                        dy: dot(gy, gy).sqrt() * radius_m,
+                        ex: normalize(gx),
+                        ey: normalize(gy),
+                        east,
+                        north,
+                    });
+                }
+            }
+        }
+        Rain {
+            fft: Fft::new(tile),
+            core,
+            margin,
+            padded,
+            window,
+            tiles,
+        }
+    }
+
+    /// The orographic rain of each cell of a face, in mm/day.
+    fn face(
+        &self,
+        f: &Finisher,
+        face: usize,
+        inputs: &MonthInputs,
+        temperature: &[f32],
+    ) -> Vec<f32> {
+        let s = f.size;
+        let tile = self.fft.len();
+        let width = s + 2 * self.margin;
+        let mut out = vec![0.0; s * s];
+        let mut h = vec![0.0f32; tile * tile];
+        let mut rain = vec![0.0f32; tile * tile];
+        let mut scratch = Scratch::default();
+        let c = &f.constants;
+        for t in &self.tiles[face * 16..face * 16 + 16] {
+            // The mean wind and sea-level temperature over the core.
+            let (mut ue, mut vn, mut temp, mut total) = (0.0, 0.0, 0.0, 0.0);
+            for y in t.y0..t.y0 + self.core {
+                for x in t.x0..t.x0 + self.core {
+                    let i = (face * s + y) * s + x;
+                    let a = f64::from(f.area[i]);
+                    let p = f.parent(i);
+                    ue += a * f64::from(inputs.wind_east[p]);
+                    vn += a * f64::from(inputs.wind_north[p]);
+                    let local = y * s + x;
+                    temp +=
+                        a * (f64::from(temperature[local]) + c.lapse * f64::from(f.height_m[i]));
+                    total += a;
+                }
+            }
+            let (ue, vn, temp) = (ue / total, vn / total, temp / total + 273.15);
+            let wind = [
+                ue * t.east[0] + vn * t.north[0],
+                ue * t.east[1] + vn * t.north[1],
+                ue * t.east[2] + vn * t.north[2],
+            ];
+            let (u, v) = (dot(wind, t.ex), dot(wind, t.ey));
+            if (u * u + v * v).sqrt() < CALM_M_S {
+                continue;
+            }
+            for j in 0..tile {
+                let row = (face * width + t.y0 + j) * width + t.x0;
+                for i in 0..tile {
+                    h[j * tile + i] = self.padded[row + i] * self.window[i] * self.window[j];
+                }
+            }
+            let moist = Moist::new(&Air {
+                temperature_k: temp,
+                pressure_pa: c.pressure_pa,
+                lapse: c.lapse,
+                gravity: c.gravity,
+                gas_constant: c.gas_constant,
+                cp: c.cp,
+            });
+            orographic::rain(
+                &self.fft,
+                &h,
+                t.dx,
+                t.dy,
+                (u, v),
+                &moist,
+                &mut scratch,
+                &mut rain,
+            );
+            for y in 0..self.core {
+                for x in 0..self.core {
+                    let p = rain[(y + self.margin) * tile + x + self.margin];
+                    out[(t.y0 + y) * s + t.x0 + x] = (f64::from(p) * DAY_S) as f32;
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The land, the mean height of the land, and the mean height with the sea
+/// at 0, of each cell of the grid of face size `size`, from the terrain.
+/// A cell is land if most of its texels are land.
+fn sample(world: &World, size: usize) -> (Vec<bool>, Vec<f32>, Vec<f32>) {
+    let t = &world.terrain;
+    let big = t.heights.face_size();
+    let sea = t.level(t.sea_level_m);
+    let cells = FACES * size * size;
+    let mut land = Vec::with_capacity(cells);
+    let mut height = Vec::with_capacity(cells);
+    let mut relief = Vec::with_capacity(cells);
+    let span = |c: usize| {
+        let lo = c * big / size;
+        (lo, ((c + 1) * big / size).max(lo + 1))
+    };
+    let mut texels = Vec::new();
+    for face in 0..FACES {
+        for y in 0..size {
+            for x in 0..size {
+                let (x0, x1) = span(x);
+                let (y0, y1) = span(y);
+                texels.clear();
+                t.heights
+                    .read_rect(face, TexelRect { x0, y0, x1, y1 }, &mut texels);
+                let (mut count, mut sum) = (0usize, 0.0f64);
+                for &l in &texels {
+                    if l >= sea {
+                        count += 1;
+                        sum += (t.meters(l) - t.sea_level_m).max(0.0);
+                    }
+                }
+                let is_land = 2 * count >= texels.len();
+                land.push(is_land);
+                height.push(if is_land && count > 0 {
+                    (sum / count as f64) as f32
+                } else {
+                    0.0
+                });
+                relief.push((sum / texels.len() as f64) as f32);
+            }
+        }
+    }
+    (land, height, relief)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn earth() -> World {
+        isotherm_import::earth().expect("the Earth preset")
+    }
+
+    fn inputs(grid: &Grid) -> [Vec<f32>; 4] {
+        let mut t = Vec::new();
+        let mut p = Vec::new();
+        let mut ue = Vec::new();
+        let mut vn = Vec::new();
+        for i in 0..grid.len() {
+            let (lat, lon) = grid.lat_lon(i);
+            t.push((30.0 * lat.cos() - 10.0) as f32);
+            p.push((2.0 + 1.5 * (3.0 * lon).sin()) as f32);
+            ue.push((10.0 * (2.0 * lat).sin().abs()) as f32);
+            vn.push(2.0);
+        }
+        [t, p, ue, vn]
+    }
+
+    fn finish(world: &World, n: usize, size: usize) -> (Grid, Finisher, FinishedMonth) {
+        let grid = Grid::new(n);
+        let params = Params::earth();
+        let constants = Constants::new(world, &params);
+        let fine = Fine::new(world, &grid, constants.lapse);
+        let finisher = Finisher::new(world, &grid, size, constants);
+        let [t, p, ue, vn] = inputs(&grid);
+        let month = finisher.finish(
+            &fine,
+            &MonthInputs {
+                temperature: &t,
+                precipitation: &p,
+                wind_east: &ue,
+                wind_north: &vn,
+            },
+        );
+        (grid, finisher, month)
+    }
+
+    #[test]
+    fn the_size_follows_the_quality_and_the_terrain() {
+        assert_eq!(Finisher::size_for(128, 512, 32), 128);
+        assert_eq!(Finisher::size_for(256, 128, 32), 128);
+        assert_eq!(Finisher::size_for(32, 512, 32), 32);
+        assert_eq!(Finisher::size_for(256, 16, 32), 32);
+    }
+
+    /// The finished rain of each cell of the simulation grid, as a mean by
+    /// area over its cells, is the rain of the cell.
+    #[test]
+    fn keeps_the_rain_of_each_cell() {
+        let world = earth();
+        let (grid, finisher, month) = finish(&world, 8, 64);
+        let [_, p, _, _] = inputs(&grid);
+        let mut sums = vec![(0.0f64, 0.0f64); grid.len()];
+        for (i, &v) in month.precipitation.iter().enumerate() {
+            let a = f64::from(finisher.areas()[i]);
+            let s = &mut sums[finisher.parent(i)];
+            s.0 += a * f64::from(v);
+            s.1 += a;
+        }
+        for (c, &(rain, area)) in sums.iter().enumerate() {
+            let mean = rain / area;
+            let want = f64::from(p[c]);
+            assert!(
+                (mean - want).abs() <= 1e-5 * want.max(1e-3),
+                "cell {c}: {mean} for {want}"
+            );
+        }
+        // The rain moves inside the cells.
+        let moved = month
+            .precipitation
+            .iter()
+            .enumerate()
+            .filter(|&(i, &v)| (v - p[finisher.parent(i)]).abs() > 0.1)
+            .count();
+        assert!(
+            moved > month.precipitation.len() / 10,
+            "{moved} cells moved"
+        );
+    }
+
+    #[test]
+    fn the_snow_is_a_share_of_the_rain() {
+        let world = earth();
+        let (_, _, month) = finish(&world, 8, 32);
+        for ((&p, &s), &t) in month
+            .precipitation
+            .iter()
+            .zip(&month.snowfall)
+            .zip(&month.temperature)
+        {
+            assert!((0.0..=p + 1e-6).contains(&s));
+            if t > 20.0 {
+                assert!(s < 1e-3 * p.max(1.0));
+            }
+        }
+    }
+
+    #[test]
+    fn the_coarse_grid_keeps_the_rain() {
+        let world = earth();
+        let (grid, _, month) = finish(&world, 8, 8);
+        let [_, p, _, _] = inputs(&grid);
+        for (a, b) in month.precipitation.iter().zip(&p) {
+            assert!((a - b).abs() < 1e-5);
+        }
+    }
+
+    /// The estimate of the tables is within 10 % of the bytes that they
+    /// allocate.
+    #[test]
+    fn the_bytes_are_close_to_the_tables() {
+        let world = earth();
+        let grid = Grid::new(32);
+        let constants = Constants::new(&world, &Params::earth());
+        for size in [64, 128] {
+            let finisher = Finisher::new(&world, &grid, size, constants);
+            let got = finisher.heap_bytes() as f64;
+            let estimate = Finisher::table_bytes(size, 32) as f64;
+            assert!(
+                (0.9..=1.1).contains(&(got / estimate)),
+                "{size}: {got} for {estimate}"
+            );
+        }
+    }
+
+    /// The time of the step for one month at each quality, on the Earth
+    /// preset with the simulation grid of 32.
+    #[test]
+    #[ignore = "manual"]
+    fn manual_finish_time() {
+        let world = earth();
+        for size in [64, 128, 256] {
+            let start = std::time::Instant::now();
+            let (_, finisher, _) = finish(&world, 32, size);
+            let built = start.elapsed();
+            let grid = Grid::new(32);
+            let fine = Fine::new(&world, &grid, finisher.constants.lapse);
+            let [t, p, ue, vn] = inputs(&grid);
+            let inputs = MonthInputs {
+                temperature: &t,
+                precipitation: &p,
+                wind_east: &ue,
+                wind_north: &vn,
+            };
+            let start = std::time::Instant::now();
+            for _ in 0..5 {
+                finisher.finish(&fine, &inputs);
+            }
+            println!(
+                "{size}: tables and one month {:.0} ms, one month {:.1} ms",
+                built.as_secs_f64() * 1e3,
+                start.elapsed().as_secs_f64() * 1e3 / 5.0
+            );
+        }
+    }
+}
