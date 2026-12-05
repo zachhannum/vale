@@ -264,12 +264,10 @@ pub fn failures(checks: &[Check], last: &[(String, f64)]) -> Vec<String> {
             Some(l) if c.goal.worse(value, l) => {
                 out.push(line(format!("is worse than the last value, {l:.3}")))
             }
-            Some(l) if misses && c.goal.passes(l) => {
-                out.push(line(format!(
-                    "misses the target of {}, which the last value, {l:.3}, met",
-                    target_text(c)
-                )))
-            }
+            Some(l) if misses && c.goal.passes(l) => out.push(line(format!(
+                "misses the target of {}, which the last value, {l:.3}, met",
+                target_text(c)
+            ))),
             _ => {}
         }
     }
@@ -433,10 +431,8 @@ mod tests {
     }
 
     #[test]
-    fn each_grid_has_a_file_of_last_values() {
-        for n in [32, 64, 128, 256] {
-            assert!(last_path(n).exists(), "{n}");
-            last_values(n).unwrap();
-        }
+    fn the_simulation_grid_has_a_file_of_last_values() {
+        assert!(last_path(32).exists());
+        assert!(!last_values(32).unwrap().is_empty());
     }
 }

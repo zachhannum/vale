@@ -607,7 +607,9 @@ impl Model {
     }
 
     pub fn with_params(world: &World, face_size: usize, params: Params) -> Model {
-        Model(Box::new(PreviewModel::with_params(world, face_size, params)))
+        Model(Box::new(PreviewModel::with_params(
+            world, face_size, params,
+        )))
     }
 
     /// A run that continues a saved state on `world`.

@@ -14,11 +14,7 @@ use vale_shell::pad::widgets::{self, Controls, PANEL_ROW};
 
 use super::{IsothermApp, PANELS, QUALITY_NAMES, segments_fill};
 use crate::explore::{self, Flow, GROUPS, Layer};
-use crate::run::{Maps, Phase};
-use isotherm_sim::AirKind;
-
-/// The label of a result that the preview made.
-pub const PREVIEW: &str = "Preview";
+use crate::run::Phase;
 
 /// A panel of the dock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, clap::ValueEnum)]
@@ -415,18 +411,7 @@ impl IsothermApp {
                 name += &format!(" · year {}", self.run_year());
             }
         }
-        if layer != Layer::Terrain && self.preview_result() {
-            name += &format!(" · {PREVIEW}");
-        }
         name
-    }
-
-    /// True if the shown result comes from the preview air, which the face
-    /// size of the result decides.
-    pub fn preview_result(&self) -> bool {
-        (self.maps.as_ref())
-            .and_then(Maps::face_size)
-            .is_some_and(|n| AirKind::for_face_size(n) == AirKind::Preview)
     }
 
     /// The Legend panel: the name of the layer and the month, and the ramp

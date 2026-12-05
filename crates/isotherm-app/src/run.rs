@@ -10,7 +10,7 @@ use std::time::Instant;
 use isotherm_fields::{Field, Means, Output, Period};
 use isotherm_gpu::{Gpu, GpuModel};
 use isotherm_sim::{
-    Grid, Model, Params, RunEnd, RunState, STEPS_PER_MONTH, STEPS_PER_YEAR, Stepper, YearSummary,
+    Grid, Model, RunEnd, RunState, STEPS_PER_MONTH, STEPS_PER_YEAR, Stepper, YearSummary,
 };
 use isotherm_world::World;
 use vale_shell::files::Files;
@@ -326,6 +326,43 @@ fn advance(model: &mut dyn Stepper, steps: u64) -> Report {
     }
 }
 
+/// The saved state of a run with no model. It keeps its result and takes
+/// no step.
+struct Kept(RunState);
+
+impl Stepper for Kept {
+    fn run(&mut self, _steps: u64) -> u64 {
+        0
+    }
+    fn end(&self) -> Option<RunEnd> {
+        self.0.end
+    }
+    fn years(&self) -> &[YearSummary] {
+        &self.0.years
+    }
+    fn means(&self) -> &isotherm_fields::Means {
+        &self.0.means
+    }
+    fn step_count(&self) -> u64 {
+        self.0.step
+    }
+    fn face_size(&self) -> usize {
+        self.0.face_size
+    }
+    fn settings_key(&self) -> u64 {
+        self.0.settings_key
+    }
+    fn set_settings_key(&mut self, key: u64) {
+        self.0.settings_key = key;
+    }
+    fn iterations(&self) -> usize {
+        0
+    }
+    fn snapshot(&mut self) -> RunState {
+        self.0.clone()
+    }
+}
+
 /// The run of a model that did not build. It has failed and takes no step.
 struct Broken {
     face_size: usize,
@@ -377,43 +414,33 @@ impl Stepper for Broken {
 }
 
 /// Builds the model of a new run at face size `face_size`, on `gpu` if it is
-/// given and the GPU model starts, else on the CPU with the core grid
-/// `core`. A model that does not build is a failed run.
-fn build(
-    world: &World,
-    face_size: usize,
-    settings_key: u64,
-    gpu: Option<&Gpu>,
-    core: Option<usize>,
-) -> Built {
+/// given and the GPU model starts, else on the CPU. A model that does not
+/// build is a failed run.
+fn build(world: &World, face_size: usize, settings_key: u64, gpu: Option<&Gpu>) -> Built {
     let mut failure = None;
-    // With no core grid, the face size picks the air, as on the CPU.
-    let (mut model, on_gpu): (Box<dyn Stepper>, bool) = match gpu.map(|gpu| match core {
-        Some(_) => GpuModel::with_core(gpu, world, face_size, core),
-        None => GpuModel::new(gpu, world, face_size),
-    }) {
-        Some(Ok(model)) => (Box::new(model), true),
-        failed => {
-            if let Some(Err(error)) = failed {
-                eprintln!("The GPU model did not start: {error}");
-            }
-            // A world with no number in a parameter can panic in the first
-            // state.
-            let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match core {
-                Some(core) => Model::with_core(world, face_size, Params::earth(), core),
-                None => Model::new(world, face_size),
-            }));
-            match built {
-                Ok(model) => (Box::new(model) as Box<dyn Stepper>, false),
-                Err(panic) => {
-                    let text = panic_text(panic.as_ref());
-                    eprintln!("isotherm run failed: {text}");
-                    failure = Some(OUT_OF_RANGE.to_owned());
-                    (Box::new(Broken::new(face_size)), false)
+    let (mut model, on_gpu): (Box<dyn Stepper>, bool) =
+        match gpu.map(|gpu| GpuModel::new(gpu, world, face_size)) {
+            Some(Ok(model)) => (Box::new(model), true),
+            failed => {
+                if let Some(Err(error)) = failed {
+                    eprintln!("The GPU model did not start: {error}");
+                }
+                // A world with no number in a parameter can panic in the first
+                // state.
+                let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    Model::new(world, face_size)
+                }));
+                match built {
+                    Ok(model) => (Box::new(model) as Box<dyn Stepper>, false),
+                    Err(panic) => {
+                        let text = panic_text(panic.as_ref());
+                        eprintln!("isotherm run failed: {text}");
+                        failure = Some(OUT_OF_RANGE.to_owned());
+                        (Box::new(Broken::new(face_size)), false)
+                    }
                 }
             }
-        }
-    };
+        };
     model.set_settings_key(settings_key);
     (model, on_gpu, failure)
 }
@@ -487,26 +514,13 @@ impl Simulation {
         threaded: bool,
         gpu: Option<&Gpu>,
     ) -> Simulation {
-        Simulation::new_with_core(world, face_size, settings_key, threaded, gpu, None)
-    }
-
-    /// The same with the core grid `core` of the CPU model, or its default
-    /// if `None`.
-    pub fn new_with_core(
-        world: &World,
-        face_size: usize,
-        settings_key: u64,
-        threaded: bool,
-        gpu: Option<&Gpu>,
-        core: Option<usize>,
-    ) -> Simulation {
         if threaded {
             // The build and the spin-up of the model run on the worker, so
             // the window stays live.
             let world = world.copy();
             let gpu = gpu.cloned();
             let worker = spawn(Box::new(move || {
-                build(&world, face_size, settings_key, gpu.as_ref(), core)
+                build(&world, face_size, settings_key, gpu.as_ref())
             }));
             return Simulation {
                 phase: Phase::Paused,
@@ -523,7 +537,7 @@ impl Simulation {
                 engine: Engine::Worker(worker),
             };
         }
-        let (model, on_gpu, failure) = build(world, face_size, settings_key, gpu, core);
+        let (model, on_gpu, failure) = build(world, face_size, settings_key, gpu);
         let mut sim = Simulation::with_model(model, on_gpu, false);
         sim.failure = failure;
         sim
@@ -537,27 +551,19 @@ impl Simulation {
         threaded: bool,
         gpu: Option<&Gpu>,
     ) -> Result<Simulation, String> {
-        Simulation::restore_with_core(world, state, threaded, gpu, None)
-    }
-
-    /// The same with the core grid `core` of the CPU model.
-    pub fn restore_with_core(
-        world: &World,
-        state: RunState,
-        threaded: bool,
-        gpu: Option<&Gpu>,
-        core: Option<usize>,
-    ) -> Result<Simulation, String> {
-        if let Some(Ok(model)) =
-            gpu.map(|gpu| GpuModel::restore_with_core(gpu, world, state.clone(), core))
-        {
+        if let Some(Ok(model)) = gpu.map(|gpu| GpuModel::restore(gpu, world, state.clone())) {
             return Ok(Simulation::with_model(Box::new(model), true, threaded));
         }
         Ok(Simulation::with_model(
-            Box::new(Model::restore_with_core(world, state, core)?),
+            Box::new(Model::restore(world, state)?),
             false,
             threaded,
         ))
+    }
+
+    /// A run that keeps the result of a saved state and takes no step.
+    pub fn kept(state: RunState) -> Simulation {
+        Simulation::with_model(Box::new(Kept(state)), false, false)
     }
 
     fn with_model(model: Box<dyn Stepper>, on_gpu: bool, threaded: bool) -> Simulation {
