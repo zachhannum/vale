@@ -65,6 +65,16 @@ pub struct Params {
     pub albedo_land: [f64; 2],
     pub albedo_snow: [f64; 2],
     pub albedo_ice: [f64; 2],
+    /// The drop of the albedo of bare sea ice and of the snow on it, in each
+    /// band, at the melting point. The drop grows over the last kelvin below
+    /// the melting point.
+    pub albedo_melt_ice: [f64; 2],
+    pub albedo_melt_snow: [f64; 2],
+    /// The speed of the drift of the sea ice over the speed of the wind at
+    /// 10 m, and the angle of the drift to the right of the wind in the
+    /// north and to the left in the south, in degrees.
+    pub ice_drift_factor: f64,
+    pub ice_drift_angle_deg: f64,
     /// The share of the light of the star that one pass through the air
     /// and the clouds reflects, and the share that it absorbs.
     pub air_reflectance: f64,
@@ -257,6 +267,10 @@ impl Params {
             albedo_land: [0.10, 0.30],
             albedo_snow: [0.96, 0.68],
             albedo_ice: [0.73, 0.33],
+            albedo_melt_ice: [0.075, 0.075],
+            albedo_melt_snow: [0.10, 0.15],
+            ice_drift_factor: 0.02,
+            ice_drift_angle_deg: 25.0,
             air_reflectance: clear_reflectance
                 + mean_cloud * cloud_reflectance(cloud_optical_depth, cloud_asymmetry),
             air_absorption: 0.25,
@@ -340,6 +354,17 @@ impl Params {
         let t0 = self.standard_temperature_k;
         let base = (1.0 - lapse * z.max(0.0) / t0).max(0.0);
         base.powf(g / (self.gas_constant * lapse))
+    }
+
+    /// The albedo of the floes in each band, with the share `snow` of the
+    /// floes under snow and the surface temperature `t_s` of the floes.
+    pub fn floe_albedo(&self, snow: f64, t_s: f64) -> [f64; 2] {
+        let melt = (t_s - (self.melting_k - 1.0)).clamp(0.0, 1.0);
+        std::array::from_fn(|b| {
+            let ice = self.albedo_ice[b] - melt * self.albedo_melt_ice[b];
+            let cover = self.albedo_snow[b] - melt * self.albedo_melt_snow[b];
+            ice * (1.0 - snow) + cover * snow
+        })
     }
 
     /// The albedo of a surface at the top of the atmosphere, with the share
@@ -601,6 +626,26 @@ impl RunState {
             clear: self.clear,
         };
         Ok((state, ledger))
+    }
+
+    /// The share of the volume of the sea ice in the cells whose floes are
+    /// thicker than `limit_m`, and the thickness of the thickest floes, in
+    /// m. The floes of a cell are its ice over its share under ice.
+    pub fn thick_ice(&self, grid: &Grid, limit_m: f64) -> (f64, f64) {
+        let (mut all, mut thick, mut most) = (0.0, 0.0, 0.0_f64);
+        for (i, (&ice, &a)) in self.ice_m.iter().zip(&self.ice_fraction).enumerate() {
+            if ice <= 0.0 || a <= 0.0 {
+                continue;
+            }
+            let volume = ice * grid.area(i);
+            let floe = ice / a;
+            all += volume;
+            if floe > limit_m {
+                thick += volume;
+            }
+            most = most.max(floe);
+        }
+        (if all > 0.0 { thick / all } else { 0.0 }, most)
     }
 
     pub fn heap_bytes(&self) -> u64 {
