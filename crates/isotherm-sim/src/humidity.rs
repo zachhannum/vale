@@ -33,13 +33,19 @@ pub struct Humidity {
 /// in m/s: the mean of the winds that the two cells reconstruct at the
 /// midpoint of the edge, along the normal.
 fn edge_speed(grid: &Grid, wind: &[Vector], i: usize, k: usize) -> f64 {
+    dot(edge_wind(grid, wind, i, k), grid.edges(i)[k].normal)
+}
+
+/// The wind `wind` at the midpoint of edge `k` of cell `i`: the mean of the
+/// winds that the two cells reconstruct there.
+pub fn edge_wind(grid: &Grid, wind: &[Vector], i: usize, k: usize) -> Vector {
     let e = &grid.edges(i)[k];
     let j = e.neighbor as usize;
     let mid = add(
         at_edge(grid, wind, i, k),
         at_edge(grid, wind, j, e.back as usize),
     );
-    0.5 * dot(mid, e.normal)
+    scale(mid, 0.5)
 }
 
 /// The wind of cell `i` at the midpoint of its edge `k`, from its

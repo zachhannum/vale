@@ -7,6 +7,7 @@
 use isotherm_fields::Means;
 use isotherm_world::World;
 
+use crate::advection::Advection;
 use crate::air::Air;
 use crate::circulation::{Circulation, east_north};
 use crate::grid::{Grid, dot};
@@ -114,6 +115,13 @@ pub struct PreviewModel {
     circulation: Circulation,
     air: Air,
     humidity: Humidity,
+    /// The transport of the heat of the columns by the wind.
+    advection: Advection,
+    /// The heat capacity of each cell in the transport of heat.
+    capacity: Vec<f64>,
+    /// Whether each year prints the sub-steps of the transport of heat, if
+    /// `ISOTHERM_LOG_TRANSPORT` is set.
+    log_transport: bool,
     /// The water of each cell.
     moisture: WaterState,
     /// The precipitation, the snowfall, and the runoff of each cell, in
@@ -254,6 +262,9 @@ impl PreviewModel {
             .collect();
         let rain_kernel = rain_kernel(wave_speed, setup.omega, setup.radius_m);
         let mut model = PreviewModel {
+            advection: Advection::new(&grid),
+            capacity: zeros(),
+            log_transport: std::env::var_os("ISOTHERM_LOG_TRANSPORT").is_some(),
             circulation,
             air,
             humidity,
@@ -835,6 +846,7 @@ impl PreviewModel {
             }
             st.temperature[i] = t;
         }
+        self.transport_heat();
         self.transport_ocean_heat();
         self.bound_sea_evaporation();
         self.transport_humidity();
@@ -900,6 +912,13 @@ impl PreviewModel {
                 &self.runoff,
             ],
         );
+        if self.log_transport && (self.ledger.step + 1).is_multiple_of(u64::from(STEPS_PER_YEAR)) {
+            eprintln!(
+                "year {}: {}",
+                (self.ledger.step + 1) / u64::from(STEPS_PER_YEAR),
+                self.advection.take_log()
+            );
+        }
         if (self.ledger.step + 1).is_multiple_of(u64::from(STEPS_PER_MONTH)) {
             self.circulation
                 .month_end_from(&self.grid, s, &self.ledger.means);
@@ -912,6 +931,37 @@ impl PreviewModel {
         self.ledger.end_step(self.grid.areas(), || {
             state.is_healthy() && moisture.is_healthy() && air.is_healthy()
         });
+    }
+
+    /// Carries the heat of the columns with the rotational part of the wind
+    /// of the lower layer. The air crosses the edges, and open water adds
+    /// its heat capacity to that of its cell. The ground and the floes keep
+    /// their temperatures.
+    fn transport_heat(&mut self) {
+        let s = &self.setup;
+        let p = &s.params;
+        for i in 0..self.grid.len() {
+            self.capacity[i] = if s.land[i] || self.state.ice[i] > 0.0 {
+                s.air_capacity
+            } else {
+                s.air_capacity + p.ocean_capacity
+            };
+        }
+        let substeps = self.air.heat_substeps(s.dt);
+        self.advection.prepare(&self.grid, self.air.psi(), substeps);
+        self.advection.advect(
+            &self.grid,
+            s.radius_m,
+            s.moving_capacity,
+            &self.capacity,
+            s.dt,
+            &mut self.state.temperature,
+        );
+    }
+
+    /// The transport of the heat of the columns.
+    pub fn advection(&self) -> &Advection {
+        &self.advection
     }
 
     /// Takes back the evaporation of the open sea above the equilibrium
@@ -1267,6 +1317,7 @@ impl PreviewModel {
             &self.rain_share,
             &self.rain_kernel,
             &self.rain_t,
+            &self.capacity,
         ]
         .iter()
         .map(|v| v.capacity())
@@ -1287,6 +1338,7 @@ impl PreviewModel {
             + self.circulation.heap_bytes()
             + self.air.heap_bytes()
             + self.humidity.heap_bytes()
+            + self.advection.heap_bytes()
             + self.moisture.heap_bytes()
     }
 }

@@ -547,6 +547,12 @@ impl Solver {
         bytes + cells(*sizes.last().unwrap()) * (BICGSTAB_F64_PER_CELL * 8) as u64
     }
 
+    /// The heap bytes of the buffers of GMRES at face size `n`, which the
+    /// first call of [`Solver::solve_gmres`] makes.
+    pub fn krylov_bytes(n: usize) -> u64 {
+        (crate::grid::FACES * n * n * (3 + 2 * RESTART + 1) * 8) as u64
+    }
+
     /// The Laplacian of the grid.
     pub fn stencil(&self) -> &Stencil {
         &self.levels[0].stencil

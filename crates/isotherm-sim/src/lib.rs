@@ -2,6 +2,7 @@
 
 use std::f64::consts::PI;
 
+pub mod advection;
 pub mod air;
 pub mod circulation;
 pub mod derived;
