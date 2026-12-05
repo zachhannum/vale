@@ -801,8 +801,8 @@ impl IsothermApp {
             _ => format!("year {year}"),
         };
         let mut text = format!(
-            "{head}: global mean {mean:.1} °C, equator minus pole {diff:.1} °C\n\
-             sea ice: {:.1} % of the volume in floes thicker than 10 m, thickest {:.1} m",
+            "{head}: global mean {mean:.1} °C, equator minus pole {diff:.1} °C, \
+             {:.1} % of the sea ice in floes thicker than 10 m, thickest {:.1} m",
             100.0 * ice.0,
             ice.1
         );
