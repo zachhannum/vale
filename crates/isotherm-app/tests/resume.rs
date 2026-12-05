@@ -3,6 +3,7 @@
 use isotherm_app::app::{IsothermApp, Layout, Screen};
 use isotherm_app::document::Document;
 use isotherm_app::headless::harness_with;
+use isotherm_fields::{Means, Output};
 use isotherm_store::WorldFile;
 use isotherm_world::{Planet, World};
 
@@ -73,6 +74,47 @@ fn run_years_saves_the_run_and_gives_the_yearly_means() {
     let run = file.load_run().unwrap().expect("a saved run");
     assert_eq!(run.step, 360);
     assert_eq!(run.face_size, 8);
+}
+
+/// A world file keeps the result of a run at a grid of the retired
+/// primitive-equation core. It opens with its result, and a new run uses the
+/// simulation grid.
+#[test]
+fn a_result_of_another_grid_opens_and_a_new_run_uses_the_simulation_grid() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("world.gpkg");
+    WorldFile::create(&path, &World::flat("Core", Planet::earth(), 16), "").unwrap();
+    {
+        // A saved run at 64 with a finished year and the air of the core,
+        // which has another length and no tag.
+        let world = World::flat("Core", Planet::earth(), 16);
+        let mut run = isotherm_sim::Model::new(&world, 64).snapshot();
+        let zeros = vec![0.0; isotherm_fields::cells(64)];
+        let values: Vec<&[f64]> = vec![&zeros; Output::ALL.len()];
+        let mut means = Means::new(64, &Output::ALL);
+        for month in 0..12 {
+            for _ in 0..isotherm_sim::STEPS_PER_MONTH {
+                means.add(month, &values);
+            }
+            means.close();
+        }
+        run.means = means;
+        run.step = 360;
+        run.air = vec![1.0; 5000];
+        let (mut file, _) = WorldFile::open(&path).unwrap();
+        file.save_run(&run).unwrap();
+    }
+    let mut h = harness_with((1194.0, 834.0), app(&path));
+    assert_eq!(h.state().quality, isotherm_app::memory::SIM_GRID);
+    let face = |app: &IsothermApp| app.run.borrow().sim.as_ref().map(|sim| sim.face_size());
+    assert_eq!(face(h.state()), Some(64));
+    assert_eq!(steps(h.state()), 360);
+    assert!(h.state().maps().is_some());
+    assert!(h.state().stale());
+    h.state_mut().toggle_run();
+    h.run_steps(2);
+    assert_eq!(face(h.state()), Some(32));
+    assert!(steps(h.state()) < 360);
 }
 
 #[test]

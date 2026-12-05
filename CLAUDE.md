@@ -86,22 +86,16 @@ This command builds the app and starts it on a connected iPad or iPhone:
 scripts/isotherm-ipad.sh
 ```
 
-A run uses the energy balance of tier 1, and the air, the water cycle, and the clouds of tier 2. The grids from 64 have a free primitive-equation core with column physics. The grid 32 has the preview, a statistical-dynamical air model. The app runs it on the GPU at each grid where the GPU step is faster than the CPU step, and on the CPU elsewhere. A run stops when the climate is stable. This command runs the model for 10 years on the CPU with no window, saves the run to the world file, and prints the yearly means. Add `--engine gpu` to run it on the GPU:
+A run uses the energy balance of tier 1, and the statistical-dynamical air, water cycle, and clouds of tier 2, at grid 32. The app runs it on the GPU if the GPU step is faster than the CPU step, and on the CPU if not. A run stops when the climate is stable. This command runs the model for 10 years on the CPU with no window, saves the run to the world file, and prints the yearly means. Add `--engine gpu` to run it on the GPU:
 
 ```sh
 cargo run --release -p isotherm-app -- --project world.gpkg --run-years 10
 ```
 
-This command runs the Earth preset at the coarse grid of 32, with the preview air model, as the CI job does. It prints the checks against observations and the Köppen score. The grids 64, 128, and 256 run the primitive-equation core, which is too slow for CI. Their checks run locally on the GPU before a PR that changes the model. `scripts/isotherm-data/` has the scripts that make the terrain of the preset and the reference values. The section "Testing a change of the model" of `docs/isotherm/DESIGN.md` gives the local runs at 64, 128, and 256 on the GPU, and the warm start:
+This command runs the Earth preset at grid 32, as the CI job does. It prints the checks against observations and the Köppen score. `scripts/isotherm-data/` has the scripts that make the terrain of the preset and the reference values. The section "Testing a change of the model" of `docs/isotherm/DESIGN.md` gives the runs before a PR that changes the model:
 
 ```sh
 cargo run --release -p isotherm-app -- --preset earth --grid 32 --run-years 30 --score-observations --score-koppen
-```
-
-This command runs the checks of the core on the GPU. Run it at 64, 128, and 256 before a PR that changes the model:
-
-```sh
-DISPLAY=:99 cargo run --release -p isotherm-app -- --preset earth --grid 128 --engine gpu --run-years 30 --score-observations --score-koppen
 ```
 
 ## Rules
@@ -191,7 +185,7 @@ A feature session keeps its context small on purpose.
 - The development machine has an NVIDIA GeForce GTX 1080. A headless Xorg server runs on display `:99`, and Vulkan finds the GPU only through that display. Set `DISPLAY=:99` for each command that uses the GPU: the GPU tests of Vale and Isotherm, the screenshots, and a model run with `--engine gpu`. Without it, wgpu uses the software renderer llvmpipe, which is slow. The warning `libEGL warning: failed to open /dev/dri/...` is normal. To make sure that a command uses the GPU, run `nvidia-smi` while the command runs, and find the process in its list. This command runs the Earth preset of Isotherm on the GPU:
 
   ```sh
-  DISPLAY=:99 cargo run --release -p isotherm-app -- --preset earth --run-years 10 --engine gpu --grid 128
+  DISPLAY=:99 cargo run --release -p isotherm-app -- --preset earth --run-years 10 --engine gpu --grid 32
   ```
 
 - Put a new test that reads GPU pixels in the GPU tier. If a test needs a GPU only for a picture that a person looks at, save the picture with `screenshot::save`. It renders only when the variable `VALE_SCREENSHOTS` is set. A test that only saves pictures or gives times has the prefix `manual_`, and CI skips it.

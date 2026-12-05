@@ -82,7 +82,7 @@ fn the_climate_class_layer_is_in_the_climate_group_and_ignores_the_month() {
     click(&mut h, &layer_control(Layer::ClimateClass));
     let app = h.state();
     assert_eq!(app.shown_layer(), Layer::ClimateClass);
-    assert_eq!(app.legend_name(true), "Climate class · Preview");
+    assert_eq!(app.legend_name(true), "Climate class");
     // The globe shows the picture of the classes, at the resolution of the
     // terrain, in place of the overlay.
     assert!(app.globe.shows_classes());
@@ -113,10 +113,7 @@ fn the_legend_lists_the_classes_with_their_share_of_the_land() {
     assert!((total - 1.0).abs() < 1e-9, "{total}");
     assert!(shares.windows(2).all(|w| w[0].1 >= w[1].1), "{shares:?}");
     let texts = painted(&h);
-    assert!(
-        texts.iter().any(|t| t == "Climate class · Preview"),
-        "{texts:?}"
-    );
+    assert!(texts.iter().any(|t| t == "Climate class"), "{texts:?}");
     // The first five classes show with their code, name, and share.
     for (class, share) in &shares[..5] {
         for text in [class.code(), class.name(), &share_text(*share)] {

@@ -1,10 +1,8 @@
-//! The preview of the climate model on the Coarse grid: the statistical-dynamical
-//! air of tier 2 in place of the primitive-equation core.
+//! The climate model with the statistical-dynamical air of tier 2.
 //!
-//! The run has the surface, the ocean, the water, and the ledger of the core
-//! run. Its air is the zonal model with the damped mode of `air.rs`, and the
-//! energy balance of each cell is solved for the sea-level temperature of the
-//! cell.
+//! The run has the surface, the ocean, the water, and the ledger. Its air is
+//! the zonal model with the damped mode of `air.rs`, and the energy balance of
+//! each cell is solved for the sea-level temperature of the cell.
 
 use isotherm_fields::Means;
 use isotherm_world::World;
@@ -92,8 +90,8 @@ pub struct PreviewModel {
     iterations: usize,
 }
 
-/// The last value of the saved air of a preview run. The saved air of a core run
-/// has no such tag, so a state of one kind does not load as the other.
+/// The last value of the saved air of a run. A saved air with no tag, or of
+/// another length, does not fit, and the run starts its air cold.
 pub const PREVIEW_TAG: f64 = 7.59e3;
 
 impl PreviewModel {

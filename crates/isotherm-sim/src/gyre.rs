@@ -1,6 +1,6 @@
 //! The wind-driven gyres of the sea: the Stommel equation for the
 //! streamfunction of the transport of the upper ocean, on a grid of at most
-//! [`CORE_FACE`] cells on each face for the core.
+//! [`MAX_FACE`] cells on each face.
 
 use std::f64::consts::PI;
 
@@ -9,8 +9,8 @@ use crate::circulation::east_north;
 use crate::grid::{Grid, Vector, add, cross, dot, scale};
 use crate::ops::tangent_part;
 
-/// The face size of the grid of the gyres of the core.
-pub const CORE_FACE: usize = 128;
+/// The largest face size of the grid of the gyres.
+pub const MAX_FACE: usize = 128;
 /// The rate of the linear bottom friction of the barotropic flow, in 1/s,
 /// at the depth [`GILL_DEPTH_M`]: the eddy viscosity of 0.1 m²/s of the
 /// model of the circumpolar current of Gill (1968), as the friction
@@ -30,9 +30,9 @@ const NONE: u32 = u32::MAX;
 const LOCAL: u32 = 1 << 31;
 
 /// The face size of the grid of the gyres of a model at face size `n`:
-/// that of the model below 64, and [`CORE_FACE`] from 64.
+/// that of the model below 64, and [`MAX_FACE`] from 64.
 pub fn face_size(n: usize) -> usize {
-    if n < 64 { n } else { CORE_FACE }
+    if n < 64 { n } else { MAX_FACE }
 }
 
 /// The least friction of the gyres on a grid of face size `m`, in 1/s:

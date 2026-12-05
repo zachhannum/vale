@@ -91,9 +91,7 @@ jobs:
 
   earth:
     name: Check the Earth preset against observations
-    # The preview air model runs at the coarse grid of 32. The checks of the
-    # primitive-equation core at 64, 128, and 256 run on a local GPU before a
-    # PR that changes the model.
+    # The statistical-dynamical air model runs at the grid of 32.
     # The job fails if a check or the Köppen score gets worse than its last
     # value in crates/isotherm-sim/data/observations/last-32.txt, or if a
     # check misses a first target that it met before.
@@ -152,13 +150,6 @@ jobs:
       - name: Run the GPU tier
         run: cargo test -p isotherm-app --test gpu -- --ignored --skip manual_ --test-threads=1
 
-      - name: Run the GPU tier of the compute shaders
+      - name: Run the GPU tier of the model
         if: ${{ !cancelled() }}
-        run: cargo test -p isotherm-gpu --test gpu -- --ignored
-
-      # The GPU tests of the preview run here. The GPU tests of the core run
-      # on a local GPU only: the test files `step` and `surface`, and the other
-      # GPU tests of the core in `isotherm-gpu`. They are too slow on a software GPU.
-      - name: Run the GPU tier of the preview
-        if: ${{ !cancelled() }}
-        run: cargo test --release -p isotherm-gpu --test preview --test run -- --ignored --skip manual_ --skip update_
+        run: cargo test --release -p isotherm-gpu --test preview --test run --test step -- --ignored --skip manual_ --skip update_

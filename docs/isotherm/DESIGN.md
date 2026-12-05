@@ -107,7 +107,7 @@ The model runs on a cube-sphere grid. A cube sphere is a cube whose six faces ar
 
 ### Grid, time step, and memory
 
-The simulation runs on a grid of 32 cells on each face. A finishing step brings the monthly results to a finer grid. The quality setting gives the number of cells on each face of that finishing grid: 32 (Coarse), 64 (Medium), 128 (Fine), or 256 (Finest). The methods of the model are the current choices. They change with evidence.
+The simulation runs on a grid of 32 cells on each face. A finishing step brings the monthly results to a finer grid. The quality setting gives the number of cells on each face of that finishing grid: 32 (Coarse), 64 (Medium), 128 (Fine), or 256 (Finest). Until the finishing step exists, the quality setting offers only Coarse. A world file can hold the saved result of a run at 64, 128, or 256. The world opens and shows that result, and a new run uses the SD model at 32. The methods of the model are the current choices. They change with evidence.
 
 A year has 360 steps, and a month has 30 steps. The time step is the orbital period divided by 360, so a step of the Earth is about 1.01 days. The step is implicit, so it is stable on each orbit. The run has no speed setting. The targets are recent devices: a recent iPhone, iPad, or laptop. Each decision of speed comes from timings on a quiet machine. A worker thread runs the model, with the GPU step of `isotherm-gpu` or the CPU step of `isotherm-sim`. While a run is on, the worker steps with no wait for the UI, and it sends a report when each month ends. It reads a pause, a request for a copy of the state, and the end of the app between two steps. The UI takes the reports at each frame, so the rate of a run does not depend on the frame rate.
 
@@ -123,13 +123,13 @@ At 64 and 128, the solve of the gyres takes most of the time. A run becomes stab
 
 The GPU step has a fixed time for each step, for its dispatches, and a time for each cell. Thus on a slow GPU the CPU step is faster at a small grid.
 
-At the start, the app measures the device on worker threads, so the start never waits for it. The measure times 2 steps of the SD model on the CPU and 4 steps on the GPU. A run uses the GPU step if its time is less than the time of the CPU step and its memory fits. The app does not use a software GPU. Before the GPU measure ends, and on a device with no GPU, the app uses the CPU step.
+At the start, the app measures the device on worker threads, so the start never waits for it. The measure times 4 steps of the SD model at 32 on the CPU and on the GPU. A run uses the GPU step if its time is less than the time of the CPU step and its memory fits. The app does not use a software GPU. Before the GPU measure ends, and on a device with no GPU, the app uses the CPU step.
 
-Each grid size has a fixed memory. A unit test counts the bytes that the model allocates, and the table gives these counts, in MB of 2²⁰ bytes. The count includes the grid tables, the state, the work buffers of the solver, the monthly and yearly means of the run and of its last 3 years, one copy of the state while the app saves it, and the tables of the values at the resolution of the terrain.
+Each grid size has a fixed memory. The table gives the estimate of the memory of a run, in MB of 2²⁰ bytes. A unit test makes sure that the estimate is within 10 % of the bytes that a model allocates. The count includes the grid tables, the state, the work buffers of the solver, the monthly and yearly means of the run and of its last 3 years, one copy of the state while the app saves it, and the tables of the values at the resolution of the terrain.
 
 | Cells on each face | Cells | Memory of a run on the CPU | Memory of a run on the GPU |
 | --- | --- | --- | --- |
-| 32 | 6,144 | 51.4 MB | 48.8 MB |
+| 32 | 6,144 | 51.4 MB | 48.9 MB |
 
 The memory of the finishing grids is not yet measured.
 
@@ -198,11 +198,11 @@ Each GPU step has a CPU reference version in `isotherm-sim`. A test runs both on
 The GPU step uses f32, and the CPU step uses f64. These tests compare them:
 
 - One step and one month of the Earth preset at 16 and 32 cells on each face, from the state in January after a year, with sea ice and snow. After one step, at least 99.5 % of the cells agree within 0.01 K in the temperature of the air and of the ground, within 1 mm plus 0.1 % in the thickness of the ice, within 0.01 kg/m² plus 0.1 % in the snow, within 10⁻⁵ kg/kg plus 0.5 % in the humidity, within 0.1 kg/m² plus 0.1 % in the soil water, and within 0.1 mm/day plus 2 % in the precipitation. The cloud cover agrees within 0.02 on average. After one month, the monthly mean temperature of each cell agrees within 0.05 K, or within 0.2 K in a cell whose ice cover differs by more than 0.01, because a cell at the freezing point amplifies a small difference of heat, and the ice cover agrees within 0.01 on average and within 0.1 in each cell.
-- The first year of the Earth preset at the simulation grid. The global mean temperature agrees within 0.02 K, the absorbed light and the outgoing infrared within 0.05 W/m², the zonal mean temperature of each month within an RMS of 0.1 K, the ice extent of each hemisphere in each month within 2 %, and the zonal mean precipitation of each month within an RMS of 0.05 mm/day. A year on the CPU at 256 takes minutes, so the test compares with a stored digest of the CPU year. A fast test makes sure that the digest at 32 matches the CPU model.
+- The first year of the Earth preset at the simulation grid. The global mean temperature agrees within 0.02 K, the absorbed light and the outgoing infrared within 0.05 W/m², the zonal mean temperature of each month within an RMS of 0.1 K, the ice extent of each hemisphere in each month within 2 %, and the zonal mean precipitation of each month within an RMS of 0.05 mm/day. The test compares with a stored digest of the CPU year. A fast test makes sure that the digest matches the CPU model.
 
 On Lavapipe and on a GTX 1080, the differences are about 100 times smaller than these tolerances.
 
-The Earth preset is the main test. It uses public data only: ETOPO 2022 for the terrain (public domain) and the Köppen-Geiger maps of Beck et al. (2023) for 1991 to 2020 (CC BY 4.0), with the monthly temperature and precipitation that the maps come from. A CI job runs the preset at 32 cells on each face, with the preview air model, and fails if the agreement of the land classes drops below its last value. The score counts the agreement of the five main classes and of the 30 classes. The first target is 70 % of land cells in the five main classes, and the later target is 80 %. The score of the 30 classes has no fixed target, but it must not drop below its last value. Beck et al. report that their own maps of 1991 to 2020 agree with weather stations in 92 % of the main classes and 79 % of the 30 classes.
+The Earth preset is the main test. It uses public data only: ETOPO 2022 for the terrain (public domain) and the Köppen-Geiger maps of Beck et al. (2023) for 1991 to 2020 (CC BY 4.0), with the monthly temperature and precipitation that the maps come from. A CI job runs the preset at 32 cells on each face and fails if the agreement of the land classes drops below its last value. The score counts the agreement of the five main classes and of the 30 classes. The first target is 70 % of land cells in the five main classes, and the later target is 80 %. The score of the 30 classes has no fixed target, but it must not drop below its last value. Beck et al. report that their own maps of 1991 to 2020 agree with weather stations in 92 % of the main classes and 79 % of the 30 classes.
 
 The Köppen score alone is not sufficient. A class depends only on the monthly temperature and precipitation, so errors that cancel can give the right class, and wrong winds, currents, or clouds can still give plausible classes. Each output of the Earth preset therefore has its own check against observations, from the phase that adds the output.
 
@@ -383,14 +383,13 @@ The run capsule is the only run control. A tap on its text opens the Run panel. 
 
 These rules apply to the run:
 
-- The legend names a result that the preview made with "Preview", for example "Temperature · July · Preview". The face size of the result decides it, so a saved result at 32 shows it after a restart. The label is the same in both layouts.
-- A run stops when the trend of the yearly global mean temperature over the last 8 years is below 0.02 K per year. The trend is the slope of the least-squares line. The yearly mean of the free core varies by about 0.1 K from year to year, so the change of one year does not decide.
+- A run stops when the trend of the yearly global mean temperature over the last 8 years is below 0.02 K per year. The trend is the slope of the least-squares line.
 - The year in the capsule and the legend is the number of finished model years, so a new run shows year 0.
 - A world keeps one run. A change to a setting makes its result out of date. The globe then dims, and the ramp of the legend has stripes. The result stays until the next run replaces it. When an undo or a redo brings back the settings of the run, the result is current again.
 - A run starts from a fixed initial state, so the result does not depend on the order of the edits.
 - The month bar selects one of 13 maps of the result: the mean of each month, and the annual mean. It is a control of the view, not of the run. It always works, also during a run. During a run, the globe shows the chosen month of the last finished model year and updates at the end of each model year, and the legend reads "Temperature · July · year 14". A stable result shows the mean of each month over the last years of the run.
 
-Restart discards the run and starts again from year 0. The Run panel holds the quality, the time per year and the time left in the year, the global mean with a chart of each year, and the energy balance (absorbed sunlight and outgoing heat). The time per year is the mean time of the finished model years of the run, from the first one that the app timed in full. The time left in the year is the estimate of the capsule, and shows only while the run goes on. A grid that does not fit in memory, or whose model year takes more than 180 s, is off.
+Restart discards the run and starts again from year 0. The Run panel holds the quality, the time per year and the time left in the year, the global mean with a chart of each year, and the energy balance (absorbed sunlight and outgoing heat). The time per year is the mean time of the finished model years of the run, from the first one that the app timed in full. The time left in the year is the estimate of the capsule, and shows only while the run goes on. A quality that does not fit in memory is off.
 
 ### Climate panels
 
@@ -436,9 +435,9 @@ Headless commands run the same crates as the app, as in Vale:
 
 ```sh
 cargo run --release -p isotherm-app -- --project world.gpkg --run-years 30 --export-geojson koppen zones.geojson
-cargo run --release -p isotherm-app -- --project world.gpkg --run-years 30 --grid 64
-cargo run --release -p isotherm-app -- --preset earth --grid 64 --run-years 30 --score-observations
-cargo run --release -p isotherm-app -- --preset earth --grid 64 --run-years 30 --score-koppen
+cargo run --release -p isotherm-app -- --project world.gpkg --run-years 30
+cargo run --release -p isotherm-app -- --preset earth --grid 32 --run-years 30 --score-observations
+cargo run --release -p isotherm-app -- --preset earth --grid 32 --run-years 30 --score-koppen
 cargo run --release -p isotherm-app -- --layout pad --screenshot target/app/pad.png --size 1194x834
 ```
 

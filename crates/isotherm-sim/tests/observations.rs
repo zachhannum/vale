@@ -54,7 +54,7 @@ fn no_check_of_the_earth_preset_gets_worse() {
         koppen_report(&score)
     );
     update_last_values(OBSERVATION_FACE_SIZE, &checks).unwrap();
-    let failures = failures(&checks, &last, OBSERVATION_FACE_SIZE);
+    let failures = failures(&checks, &last);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
