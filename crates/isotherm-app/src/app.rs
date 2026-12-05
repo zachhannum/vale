@@ -870,6 +870,23 @@ impl IsothermApp {
             text.push(isotherm_sim::observations::regions_report(
                 &run, &reference,
             )?);
+            if let Some(n) = std::env::var("ISOTHERM_FINISH")
+                .ok()
+                .and_then(|v| v.parse().ok())
+            {
+                use isotherm_fields::Output as O;
+                let get = |o| maps.field(o).ok_or(format!("no {o:?}"));
+                text.push(String::new());
+                text.push(crate::finish::report(
+                    &self.doc.world,
+                    self.quality,
+                    get(O::Temperature)?,
+                    get(O::Precipitation)?,
+                    get(O::WindEast)?,
+                    get(O::WindNorth)?,
+                    n,
+                )?);
+            }
             text.push(String::new());
             text.push(speeds_report(&speeds(&run, &reference)?));
         }
