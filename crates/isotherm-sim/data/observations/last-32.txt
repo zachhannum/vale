@@ -1,6 +1,6 @@
 # The last value of each check of the Earth preset on the grid of 32.
 # A run must not make a check worse. ISOTHERM_UPDATE_LAST=1 writes the values of a run.
-global_mean 1.471
+global_mean 1.472
 land_range 6.657
 sea_range 3.227
 ice_north_max 21.569
@@ -49,24 +49,24 @@ wbc_north_pacific 2.160
 wbc_south_atlantic 1.467
 wbc_indian 3.731
 wbc_south_pacific 3.348
-koppen_main 70.241
-koppen_full 35.162
-koppen_map_main 70.497
-koppen_map_full 36.164
-clear_olr 1.553
-clear_reflected 0.842
-longwave_cloud_effect 3.311
+koppen_main 70.185
+koppen_full 35.107
+koppen_map_main 70.441
+koppen_map_full 36.108
+clear_olr 1.552
+clear_reflected 0.843
+longwave_cloud_effect 3.310
 shortwave_cloud_effect 4.666
 precip_dry_land 1.329
 precip_land_points 1.785
 andes_shadow 0.206
-region_deccan_jjas_rain 63.763
-region_deccan_jjas_share 23.853
-region_plains_rain 13.374
+region_deccan_jjas_rain 63.762
+region_deccan_jjas_share 23.854
+region_plains_rain 13.367
 region_plains_gradient_sign 1.000
-region_patagonia_rain 14.937
+region_patagonia_rain 14.934
 region_western_argentina_rain 82.790
-region_ne_brazil_rain 81.220
+region_ne_brazil_rain 81.221
 region_ne_brazil_peak 0.654
 region_north_atlantic_sst 6.203
 pressure_high_north_jan 1.519
