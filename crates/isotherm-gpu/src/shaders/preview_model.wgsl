@@ -297,8 +297,15 @@ struct Rates {
 // and the canopy of each cell.
 @group(0) @binding(20) var<storage, read_write> water: array<vec4<f32>>;
 // The precipitation, in kg/(m² s), the cloud cover, the snowfall, and the
-// runoff, in kg/(m² s), of each cell in the step.
+// runoff, in kg/(m² s), of each cell in the step. Before `prepare`, the
+// third value is the mean sea-level temperature of the rain band of the
+// cell, in K.
 @group(0) @binding(21) var<storage, read_write> rain: array<vec4<f32>>;
+// The cells of each rain band of 2° of latitude and their areas. The
+// entries of band `k` are `rain_start[k]` to `rain_start[k + 1]`.
+@group(0) @binding(44) var<storage, read> rain_start: array<u32>;
+@group(0) @binding(45) var<storage, read> rain_cells: array<u32>;
+@group(0) @binding(46) var<storage, read> rain_wts: array<f32>;
 // The surface wind of the step, in m/s.
 @group(0) @binding(22) var<storage, read_write> wind_v: array<vec4<f32>>;
 // The outward normal of each edge, and its length over the area of the
@@ -1697,6 +1704,33 @@ fn air_wind(@builtin(global_invocation_id) id: vec3<u32>) {
     sums[4u * C.count + i] += dot(u, north);
 }
 
+// The mean sea-level temperature of each rain band, in the third value of
+// `rain` of each of its cells, in one workgroup for each band.
+@compute @workgroup_size(256)
+fn rain_bands(
+    @builtin(workgroup_id) wg: vec3<u32>,
+    @builtin(local_invocation_index) li: u32,
+) {
+    let k = wg.x;
+    var sum = vec2(0.0);
+    for (var e = rain_start[k] + li; e < rain_start[k + 1u]; e += 256u) {
+        sum += rain_wts[e] * vec2(state[rain_cells[e]].t, 1.0);
+    }
+    red_w[li] = sum;
+    for (var s = 128u; s > 0u; s >>= 1u) {
+        workgroupBarrier();
+        if li < s {
+            red_w[li] += red_w[li + s];
+        }
+    }
+    workgroupBarrier();
+    let total = red_w[0];
+    let mean = select(0.0, total.x / total.y, total.y > 0.0);
+    for (var e = rain_start[k] + li; e < rain_start[k + 1u]; e += 256u) {
+        rain[rain_cells[e]].z = mean;
+    }
+}
+
 // The rates of the transport of the humidity from the wind of the step,
 // and the precipitation and the cloud cover of each cell. The outflow of a
 // cell in a sub-step takes at most all of its water.
@@ -1725,7 +1759,9 @@ fn prepare(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     outflow[i] = out;
     let q = water[i].x;
-    let qs = saturation(state[i].t - C.lapse * tr.height).x;
+    // The rain comes from the free troposphere, so the saturation takes the
+    // mean sea-level temperature of the band of the cell.
+    let qs = saturation(rain[i].z - C.lapse * tr.height).x;
     let up = dot(u, tr.slope.xyz);
     let p = precipitation(q, qs, up, C.column * tr.slope.w);
     let rise = up - C.boundary_layer * divergence;

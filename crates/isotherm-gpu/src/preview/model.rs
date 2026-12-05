@@ -16,6 +16,7 @@ use isotherm_fields::Means;
 use isotherm_sim::circulation::east_north;
 use isotherm_sim::grid::dot;
 use isotherm_sim::model::SNOW_BANDS;
+use isotherm_sim::preview::{RAIN_BANDS, rain_band};
 use isotherm_sim::water::DAY_S;
 use isotherm_sim::zonal::BANDS;
 use isotherm_sim::{
@@ -56,7 +57,7 @@ const SUMS: u64 = 13;
 /// kept, and the two buffers of the humidity, the sums of the month, and
 /// the drift of the sea ice.
 const BYTES_PER_CELL: u64 =
-    64 + 32 + 32 + 32 + 32 + 4 + 16 + 8 + 36 + 16 + 16 + 16 + 64 + 16 + 16 + 4 + 8 + 4 * SUMS + 48;
+    64 + 32 + 32 + 32 + 32 + 4 + 16 + 8 + 36 + 16 + 16 + 16 + 64 + 16 + 16 + 4 + 8 + 8 + 4 * SUMS + 48;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -378,6 +379,22 @@ fn band_lists(grid: &Grid, air: &Air) -> (Vec<u32>, Vec<u32>, Vec<f32>) {
     (start, cells, weights)
 }
 
+/// The cells of each rain band with their areas, in cell order: the start
+/// of each band in the list, the cell, and its area.
+fn rain_lists(grid: &Grid) -> (Vec<u32>, Vec<u32>, Vec<f32>) {
+    let mut lists: Vec<Vec<(u32, f32)>> = vec![Vec::new(); RAIN_BANDS];
+    for i in 0..grid.len() {
+        lists[rain_band(grid.lat_lon(i).0)].push((i as u32, grid.area(i) as f32));
+    }
+    let mut start = vec![0];
+    for list in &lists {
+        start.push(start.last().copied().unwrap_or(0) + list.len() as u32);
+    }
+    let cells = lists.iter().flatten().map(|e| e.0).collect();
+    let areas = lists.iter().flatten().map(|e| e.1).collect();
+    (start, cells, areas)
+}
+
 struct Pipelines {
     drift_velocity: wgpu::ComputePipeline,
     drift_limit: wgpu::ComputePipeline,
@@ -401,6 +418,7 @@ struct Pipelines {
     air_band_sums: wgpu::ComputePipeline,
     air_blocks: wgpu::ComputePipeline,
     air_wind: wgpu::ComputePipeline,
+    rain_bands: wgpu::ComputePipeline,
     prepare: wgpu::ComputePipeline,
     humid_inflow: wgpu::ComputePipeline,
     humid_load: wgpu::ComputePipeline,
@@ -432,6 +450,7 @@ struct Groups {
     output: wgpu::BindGroup,
     air_reduce: [wgpu::BindGroup; 3],
     air_wind: wgpu::BindGroup,
+    rain_bands: wgpu::BindGroup,
     prepare: wgpu::BindGroup,
     humid_inflow: wgpu::BindGroup,
     humid_load: wgpu::BindGroup,
@@ -676,6 +695,16 @@ impl GpuPreviewModel {
         let band_start = gpu.storage("isotherm band starts", bytemuck::cast_slice(&band_start));
         let band_cells = gpu.storage("isotherm band cells", bytemuck::cast_slice(&band_cells));
         let band_wts = gpu.storage("isotherm band weights", bytemuck::cast_slice(&band_wts));
+        let (rain_start, rain_cells, rain_wts) = rain_lists(&grid);
+        let rain_start = gpu.storage(
+            "isotherm rain band starts",
+            bytemuck::cast_slice(&rain_start),
+        );
+        let rain_cells = gpu.storage(
+            "isotherm rain band cells",
+            bytemuck::cast_slice(&rain_cells),
+        );
+        let rain_wts = gpu.storage("isotherm rain band areas", bytemuck::cast_slice(&rain_wts));
         let air_in = gpu.zeros("isotherm air inputs", ((BANDS + cells_d) * 4) as u64);
         let air_coarse = gpu.zeros("isotherm air modes", cells_d as u64 * 16);
         let air_bands = gpu.zeros("isotherm air bands", BANDS as u64 * 16);
@@ -750,6 +779,7 @@ impl GpuPreviewModel {
             air_band_sums: pipeline("air_band_sums"),
             air_blocks: pipeline("air_blocks"),
             air_wind: pipeline("air_wind"),
+            rain_bands: pipeline("rain_bands"),
             prepare: pipeline("prepare"),
             humid_inflow: pipeline("humid_inflow"),
             humid_load: pipeline("humid_load"),
@@ -977,6 +1007,16 @@ impl GpuPreviewModel {
                     (39, &cell_band),
                     (40, &spline_cells),
                     (41, &spline_axis),
+                ],
+            ),
+            rain_bands: gpu.group(
+                &p.rain_bands,
+                &[
+                    (3, &state_buffer),
+                    (21, &rain),
+                    (44, &rain_start),
+                    (45, &rain_cells),
+                    (46, &rain_wts),
                 ],
             ),
             prepare: gpu.group(
@@ -1310,6 +1350,9 @@ impl GpuPreviewModel {
             pass.set_pipeline(&p.air_wind);
             pass.set_bind_group(0, &g.air_wind, &[]);
             pass.dispatch_workgroups(cells, 1, 1);
+            pass.set_pipeline(&p.rain_bands);
+            pass.set_bind_group(0, &g.rain_bands, &[]);
+            pass.dispatch_workgroups(RAIN_BANDS as u32, 1, 1);
             pass.set_pipeline(&p.prepare);
             pass.set_bind_group(0, &g.prepare, &[]);
             pass.dispatch_workgroups(cells, 1, 1);
