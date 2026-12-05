@@ -283,10 +283,12 @@ pub struct IsothermApp {
     overlay_shown: Option<(Layer, Period, u64, bool)>,
     /// The tables of the outputs at the resolution of the terrain, with the
     /// key of the terrain, the grid, and the planet that they are for.
-    fine: Option<(FineKey, Arc<isotherm_sim::Fine>)>,
+    /// One entry for each grid that the maps show.
+    fine: Vec<(FineKey, Arc<isotherm_sim::Fine>)>,
     /// The land of each cell of the grid of the maps, with the key of the
     /// terrain and the grid that it is for.
-    land: Option<(FineKey, Arc<Vec<bool>>)>,
+    /// One entry for each grid that the maps show.
+    land: Vec<(FineKey, Arc<Vec<bool>>)>,
     /// The overlay that a worker makes for the globe.
     overlay_job: Option<std::sync::mpsc::Receiver<Picture>>,
     /// The classes on the globe, while it shows a layer of classes.
@@ -305,7 +307,9 @@ pub struct IsothermApp {
     gpu_measure: Option<std::sync::mpsc::Receiver<Option<(isotherm_gpu::Gpu, f64)>>>,
     /// The measure of the CPU step, while it runs on its thread.
     cpu_measure: Option<std::sync::mpsc::Receiver<f64>>,
-    /// The face size of the next run.
+    /// The face size of the grid of the next run.
+    pub grid: usize,
+    /// The face size of the finishing grid of the quality setting.
     pub quality: usize,
     /// A new run steps on a worker thread.
     pub threaded: bool,
@@ -355,9 +359,11 @@ impl IsothermApp {
     /// The app with `doc` open.
     pub fn new(doc: Document, layout: Layout) -> IsothermApp {
         let globe = Globe::new(&doc.world.terrain.heights);
-        let qualities = memory::qualities();
+        let terrain = doc.world.terrain.heights.face_size();
+        let qualities = memory::qualities(memory::budget(memory::available(), terrain));
         let sim = restored_run(&doc, false, |_| None);
-        let quality = resumed_quality(sim.as_ref(), &qualities);
+        let grid = resumed_grid(sim.as_ref());
+        let quality = memory::default_quality(&qualities);
         let run = Run {
             sim,
             path: doc.path.clone(),
@@ -411,8 +417,8 @@ impl IsothermApp {
             maps_generation: 0,
             explore: Explore::default(),
             overlay_shown: None,
-            fine: None,
-            land: None,
+            fine: Vec::new(),
+            land: Vec::new(),
             overlay_job: None,
             classes: None,
             rivers: Default::default(),
@@ -422,6 +428,7 @@ impl IsothermApp {
             gpu: None,
             gpu_measure: None,
             cpu_measure: None,
+            grid,
             quality,
             threaded: false,
             #[cfg(target_os = "ios")]
@@ -434,6 +441,7 @@ impl IsothermApp {
             #[cfg(target_os = "ios")]
             picked: Default::default(),
         };
+        app.refinish();
         app.take_maps();
         app
     }
@@ -536,10 +544,10 @@ impl IsothermApp {
         if !self.has_run() {
             return Some(budget);
         }
-        let open = if self.gpu_for(self.quality).is_some() {
-            memory::gpu_run_bytes(self.quality)
+        let open = if self.gpu_for(self.grid).is_some() {
+            memory::gpu_run_bytes(self.grid)
         } else {
-            memory::run_bytes(self.quality)
+            memory::run_bytes(self.grid)
         };
         Some(budget.saturating_sub(open))
     }
@@ -643,7 +651,7 @@ impl IsothermApp {
             .borrow()
             .sim
             .as_ref()
-            .is_some_and(|sim| sim.settings_key() != self.doc.settings_key(self.quality))
+            .is_some_and(|sim| sim.settings_key() != self.doc.settings_key(self.grid))
     }
 
     /// The count of finished years of the run.
@@ -669,9 +677,10 @@ impl IsothermApp {
         if crate::bench::busy() {
             return;
         }
-        let key = self.doc.settings_key(self.quality);
-        let gpu = self.gpu_for(self.quality);
-        let mut sim = Simulation::new(&self.doc.world, self.quality, key, self.threaded, gpu);
+        let key = self.doc.settings_key(self.grid);
+        let gpu = self.gpu_for(self.grid);
+        let mut sim = Simulation::new(&self.doc.world, self.grid, key, self.threaded, gpu);
+        sim.set_finishing(self.finishing());
         sim.resume();
         self.run.borrow_mut().sim = Some(sim);
         self.set_maps(None);
@@ -759,7 +768,7 @@ impl IsothermApp {
         gpu: Option<&isotherm_gpu::Gpu>,
         warm: Option<&Path>,
     ) -> Result<String, String> {
-        self.quality = face_size;
+        self.grid = face_size;
         let key = self.doc.settings_key(face_size);
         let world = &self.doc.world;
         let cold = || Simulation::new(world, face_size, key, false, gpu);
@@ -779,6 +788,7 @@ impl IsothermApp {
             return Err("The model could not start on the GPU.".to_owned());
         }
         let mut sim = sim;
+        sim.set_finishing(self.finishing());
         sim.run_steps(years * u64::from(isotherm_sim::STEPS_PER_YEAR));
         let (phase, year) = (sim.phase(), sim.year());
         let warm_state = match warm {
@@ -834,13 +844,26 @@ impl IsothermApp {
             speeds_tsv, update_last_values, write_cells, write_grid,
         };
         let maps = self.maps().ok_or("The run is shorter than one year.")?;
-        let reference = Reference::earth(self.quality)?;
-        let grid = isotherm_sim::Grid::new(self.quality);
+        let reference = Reference::earth(self.grid)?;
+        let grid = isotherm_sim::Grid::new(self.grid);
         let land = isotherm_sim::land_cells(&self.doc.world, &grid);
         let height = isotherm_sim::cell_heights(&self.doc.world, &grid);
         let world = &self.doc.world;
         let lapse = isotherm_sim::Params::earth().lapse(world.planet.gravity);
         let fine = isotherm_sim::Fine::new(world, &grid, lapse);
+        let finished_maps = maps.finished.as_deref();
+        let finished_fine = (finished_maps.and_then(Maps::face_size))
+            .map(|n| isotherm_sim::Fine::new(world, &isotherm_sim::Grid::new(n), lapse));
+        let finished = match (finished_maps, &finished_fine) {
+            (Some(f), Some(fine)) => Some(isotherm_sim::observations::Finished {
+                fine,
+                temperature: f
+                    .field(Output::Temperature)
+                    .ok_or("no finished temperature")?,
+                precipitation: f.field(Output::Precipitation).ok_or("no finished rain")?,
+            }),
+            _ => None,
+        };
         let run = RunMeans {
             grid: &grid,
             land: &land,
@@ -851,6 +874,7 @@ impl IsothermApp {
                 .collect(),
             radius_m: self.doc.world.planet.radius_m,
             fine: Some(&fine),
+            finished,
         };
         let state = self
             .run
@@ -872,8 +896,8 @@ impl IsothermApp {
             checks.extend(score.checks.iter().cloned());
             text.push(koppen_report(&score));
         }
-        let last = last_values(self.quality)?;
-        update_last_values(self.quality, &checks)?;
+        let last = last_values(self.grid)?;
+        update_last_values(self.grid, &checks)?;
         text.insert(0, report(&checks, &last));
         if with_checks {
             text.push(String::new());
@@ -896,21 +920,41 @@ impl IsothermApp {
         crate::checks::write_world(dir, &self.doc, state)?;
         let mut failed = failures(&checks, &last);
         if last.is_empty() {
-            failed.push(format!(
-                "There are no last values at grid {}.",
-                self.quality
-            ));
+            failed.push(format!("There are no last values at grid {}.", self.grid));
         }
         Ok((text, failed))
     }
 
-    /// Sets the face size of the next run. A running run pauses, and its
-    /// result is out of date at another size.
+    /// Sets the face size of the finishing grid. The result of the run
+    /// stays, and the finishing step gives its values again.
     pub fn set_quality(&mut self, face_size: usize) {
         if face_size != self.quality {
             self.quality = face_size;
-            self.edited();
+            self.refinish();
         }
+    }
+
+    /// The finishing step of the open world at the quality setting, or
+    /// `None` if the finishing grid is the grid of the run.
+    pub fn finishing(&self) -> Option<Arc<crate::finish::Finishing>> {
+        let terrain = self.doc.world.terrain.heights.face_size();
+        let size = isotherm_finish::Finisher::size_for(self.quality, terrain, self.grid);
+        (size > self.grid).then(|| {
+            Arc::new(crate::finish::Finishing::new(
+                &self.doc.world,
+                self.grid,
+                self.quality,
+            ))
+        })
+    }
+
+    /// Gives the run the finishing step of the quality setting.
+    fn refinish(&mut self) {
+        let finishing = self.finishing();
+        if let Some(sim) = self.run.borrow_mut().sim.as_mut() {
+            sim.set_finishing(finishing);
+        }
+        self.take_maps();
     }
 
     /// The app with the sample world.
@@ -969,6 +1013,13 @@ impl IsothermApp {
         app.files = files;
         app.state_dir = state.map(Path::to_path_buf);
         app.open_section = args.section;
+        if let Some(quality) = args.quality {
+            if !app.qualities.contains(&quality) {
+                app.qualities.push(quality);
+                app.qualities.sort_unstable();
+            }
+            app.set_quality(quality);
+        }
         if let Some(layer) = args.layer {
             app.explore.layer = layer;
         }
@@ -1213,14 +1264,14 @@ impl IsothermApp {
     fn install(&mut self, doc: Document, work: Option<WorkCopy>) {
         self.globe.set_terrain(&doc.world.terrain.heights);
         let sim = restored_run(&doc, self.threaded, |n| self.gpu_for(n));
-        self.quality = resumed_quality(sim.as_ref(), &self.qualities);
+        self.grid = resumed_grid(sim.as_ref());
         // The old database closes before its working copy goes.
         let old = std::mem::replace(&mut self.doc, doc);
         drop(old);
         self.run.borrow_mut().sim = sim;
         self.set_work(work);
         self.set_maps(None);
-        self.take_maps();
+        self.refinish();
         self.overlay_shown = None;
         self.explore.pin = None;
     }
@@ -1280,38 +1331,57 @@ impl IsothermApp {
         self.maps.as_ref()
     }
 
-    /// The field of the shown layer, if the run makes it.
-    fn field(&self) -> Option<&isotherm_fields::Field> {
-        self.maps.as_ref()?.field(self.shown_layer().output()?)
+    /// The maps that `layer` reads: the finished maps if they hold all the
+    /// outputs of the layer.
+    pub fn layer_maps(&self, layer: Layer) -> Option<&Maps> {
+        Some(self.maps.as_ref()?.for_outputs(&layer.outputs()))
     }
 
-    /// Makes the tables of the fine values for the terrain and the grid of
+    /// The field of the shown layer, if the run makes it.
+    fn field(&self) -> Option<&isotherm_fields::Field> {
+        let layer = self.shown_layer();
+        self.layer_maps(layer)?.field(layer.output()?)
+    }
+
+    /// The face sizes of the grids that the maps show: the grid of the run,
+    /// and the finishing grid.
+    fn shown_grids(&self) -> Vec<usize> {
+        let Some(maps) = self.maps.as_ref() else {
+            return Vec::new();
+        };
+        let finished = maps.finished.as_deref();
+        [Some(maps), finished]
+            .into_iter()
+            .flatten()
+            .filter_map(Maps::face_size)
+            .collect()
+    }
+
+    /// Makes the tables of the fine values for the terrain and each grid of
     /// the maps, if they changed. A run that steps needs no tables.
     fn sync_fine(&mut self) {
         if self.running() || !self.explore.detail {
             return;
         }
-        let Some(n) = self
-            .maps
-            .as_ref()
-            .and_then(|maps| maps.field(Output::Temperature))
-            .map(|field| field.face_size)
-        else {
-            return;
-        };
         let world = &self.doc.world;
-        let key = FineKey {
-            terrain: self.globe.uploads(),
-            grid: n,
-            gravity: world.planet.gravity.to_bits(),
-            sea_level: world.terrain.sea_level_m.to_bits(),
-        };
-        if self.fine.as_ref().is_some_and(|(k, _)| *k == key) {
-            return;
+        let keys: Vec<FineKey> = (self.shown_grids().into_iter())
+            .map(|n| FineKey {
+                terrain: self.globe.uploads(),
+                grid: n,
+                gravity: world.planet.gravity.to_bits(),
+                sea_level: world.terrain.sea_level_m.to_bits(),
+            })
+            .collect();
+        self.fine.retain(|(k, _)| keys.contains(k));
+        for key in keys {
+            if self.fine.iter().any(|(k, _)| *k == key) {
+                continue;
+            }
+            let lapse = isotherm_sim::Params::earth().lapse(world.planet.gravity);
+            let grid = isotherm_sim::Grid::new(key.grid);
+            let fine = isotherm_sim::Fine::new(world, &grid, lapse);
+            self.fine.push((key, Arc::new(fine)));
         }
-        let lapse = isotherm_sim::Params::earth().lapse(world.planet.gravity);
-        let fine = isotherm_sim::Fine::new(world, &isotherm_sim::Grid::new(n), lapse);
-        self.fine = Some((key, Arc::new(fine)));
     }
 
     /// The tables of the fine values for the grid of `field`. While the run
@@ -1322,8 +1392,8 @@ impl IsothermApp {
         if self.running() || !self.explore.detail {
             return None;
         }
-        let (_, fine) = self.fine.as_ref()?;
-        (fine.grid_size() == field.face_size).then_some(fine)
+        let (_, fine) = (self.fine.iter()).find(|(k, _)| k.grid == field.face_size)?;
+        Some(fine)
     }
 
     /// The value of the shown layer at a place in the shown period, at the
@@ -1333,7 +1403,7 @@ impl IsothermApp {
         let period = self.explore.period;
         let layer = self.shown_layer();
         let output = layer.output()?;
-        let maps = self.maps.as_ref()?;
+        let maps = self.layer_maps(layer)?;
         let field = maps.field(output)?;
         if layer.classes() {
             return self.class_at(d).map(explore::class_value);
@@ -1363,36 +1433,33 @@ impl IsothermApp {
         })
     }
 
-    /// Makes the land of the cells of the grid of the maps, if the terrain
+    /// Makes the land of the cells of each grid of the maps, if the terrain
     /// or the grid changed.
     fn sync_land(&mut self) {
-        let Some(n) = self
-            .maps
-            .as_ref()
-            .and_then(|maps| maps.fields.first())
-            .map(|field| field.face_size)
-        else {
-            return;
-        };
         let world = &self.doc.world;
-        let key = FineKey {
-            terrain: self.globe.uploads(),
-            grid: n,
-            gravity: 0,
-            sea_level: world.terrain.sea_level_m.to_bits(),
-        };
-        if self.land.as_ref().is_some_and(|(k, _)| *k == key) {
-            return;
+        let keys: Vec<FineKey> = (self.shown_grids().into_iter())
+            .map(|n| FineKey {
+                terrain: self.globe.uploads(),
+                grid: n,
+                gravity: 0,
+                sea_level: world.terrain.sea_level_m.to_bits(),
+            })
+            .collect();
+        self.land.retain(|(k, _)| keys.contains(k));
+        for key in keys {
+            if self.land.iter().any(|(k, _)| *k == key) {
+                continue;
+            }
+            let land = isotherm_sim::land_cells(world, &isotherm_sim::Grid::new(key.grid));
+            self.land.push((key, Arc::new(land)));
         }
-        let land = isotherm_sim::land_cells(world, &isotherm_sim::Grid::new(n));
-        self.land = Some((key, Arc::new(land)));
     }
 
     /// The land of each cell of a grid of `face_size`, if `sync_land` made
     /// it.
     pub fn land_for(&self, face_size: usize) -> Option<&Arc<Vec<bool>>> {
-        let (key, land) = self.land.as_ref()?;
-        (key.grid == face_size).then_some(land)
+        let (_, land) = (self.land.iter()).find(|(k, _)| k.grid == face_size)?;
+        Some(land)
     }
 
     /// The work that makes the overlay of the shown layer and period at the
@@ -1402,7 +1469,7 @@ impl IsothermApp {
         let period = self.explore.period;
         let layer = self.shown_layer();
         let output = layer.output()?;
-        let maps = self.maps.as_ref()?;
+        let maps = self.layer_maps(layer)?;
         let field = maps.field(output)?;
         let face_size = field.face_size;
         if !derived::ready(maps, layer, period) {
@@ -1471,7 +1538,7 @@ impl IsothermApp {
     /// over the sea and before the run fills the twelve months of the
     /// temperature and the precipitation.
     pub fn class_at(&self, d: vale_terrain::math::V3) -> Option<isotherm_classify::Class> {
-        let maps = self.maps.as_ref()?;
+        let maps = (self.maps.as_ref()?).for_outputs(&[Output::Temperature, Output::Precipitation]);
         let monthly = Monthly::of(maps)?;
         let field = maps.field(Output::Temperature)?;
         match self.fine_for(field) {
@@ -1937,12 +2004,12 @@ fn row_top(screen: Rect, safe: Rect) -> f32 {
         }
 }
 
-/// The face size of the next run: the size of a saved run that continues,
-/// else the default.
-fn resumed_quality(sim: Option<&Simulation>, qualities: &[usize]) -> usize {
+/// The face size of the grid of the next run: the size of a saved run that
+/// continues, else the simulation grid.
+fn resumed_grid(sim: Option<&Simulation>) -> usize {
     match sim.map(Simulation::face_size) {
         Some(n) if n <= memory::SIM_GRID => n,
-        _ => memory::default_quality(qualities),
+        _ => memory::SIM_GRID,
     }
 }
 

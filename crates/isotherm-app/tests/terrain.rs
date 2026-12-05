@@ -32,7 +32,7 @@ fn sample_in(dir: &std::path::Path) -> IsothermApp {
 /// open.
 fn file_world(dir: &std::path::Path) -> IsothermApp {
     let mut app = IsothermApp::new(Document::new_earth(dir).unwrap(), Layout::Pad);
-    app.quality = 8;
+    app.grid = 8;
     app.open_section = Some(Section::Terrain);
     app
 }

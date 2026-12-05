@@ -4,9 +4,9 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
@@ -19,6 +19,7 @@ use isotherm_world::World;
 use vale_shell::files::Files;
 use vale_shell::workcopy::WorkCopy;
 
+use crate::finish::Finishing;
 use crate::worlds::IsothermWorld;
 
 /// The longest time between two reports of a worker.
@@ -146,6 +147,8 @@ pub const PREPARING: &str = "Preparing…";
 pub struct Maps {
     pub outputs: Vec<Output>,
     pub fields: Vec<Field>,
+    /// The maps of the finishing step, on the finishing grid.
+    pub finished: Option<Box<Maps>>,
 }
 
 impl Maps {
@@ -156,6 +159,7 @@ impl Maps {
         Some(Maps {
             outputs: means.outputs().to_vec(),
             fields,
+            finished: None,
         })
     }
 
@@ -165,6 +169,7 @@ impl Maps {
         Maps {
             outputs: means.outputs().to_vec(),
             fields: means.fields().to_vec(),
+            finished: None,
         }
     }
 
@@ -184,7 +189,72 @@ impl Maps {
         let (outputs, fields) = (outputs.iter())
             .filter_map(|&o| Some((o, self.field(o)?.clone())))
             .unzip();
-        Maps { outputs, fields }
+        Maps {
+            outputs,
+            fields,
+            finished: None,
+        }
+    }
+
+    /// The maps that a layer of `outputs` reads: the finished maps if they
+    /// hold all of `outputs`, else these maps.
+    pub fn for_outputs(&self, outputs: &[Output]) -> &Maps {
+        match &self.finished {
+            Some(f) if !outputs.is_empty() && outputs.iter().all(|o| f.outputs.contains(o)) => f,
+            _ => self,
+        }
+    }
+}
+
+/// The finishing step of a run, and the months of the year that it
+/// finished so far.
+#[derive(Default)]
+struct Finish {
+    finishing: Option<Arc<Finishing>>,
+    year: Option<Maps>,
+}
+
+impl Finish {
+    /// Sets the finishing step, and gives the finished maps of the result
+    /// of `model`.
+    fn set(&mut self, finishing: Option<Arc<Finishing>>, model: &dyn Stepper) -> Option<Maps> {
+        self.finishing = finishing.filter(|f| f.grid() == model.face_size());
+        self.year = None;
+        let mut maps = Maps::of(model.means(), model.end())?;
+        self.attach(&mut maps, model.end());
+        Some(maps)
+    }
+
+    /// Finishes the month that ended at the last step of `model`.
+    fn month_end(&mut self, model: &dyn Stepper) {
+        let Some(finishing) = &self.finishing else {
+            return;
+        };
+        let step = model.step_count();
+        let per_month = u64::from(STEPS_PER_MONTH);
+        if step == 0 || !step.is_multiple_of(per_month) {
+            return;
+        }
+        let m = ((step / per_month - 1) % 12) as usize;
+        let year = self.year.get_or_insert_with(|| finishing.empty());
+        finishing.month_of(model.means(), m, year);
+    }
+
+    /// Puts the finished maps into `maps`, the maps of a year that ended.
+    /// The maps of the last year are the months that the step finished.
+    /// A stable run shows the mean of its last years, which the step
+    /// finishes at once.
+    fn attach(&mut self, maps: &mut Maps, end: Option<RunEnd>) {
+        let Some(finishing) = &self.finishing else {
+            return;
+        };
+        let year = self.year.as_ref().filter(|y| {
+            end != Some(RunEnd::Stable) && y.fields.iter().all(|f| f.filled.iter().all(|&m| m))
+        });
+        maps.finished = match year {
+            Some(year) => Some(Box::new(year.clone())),
+            None => finishing.maps(maps).map(Box::new),
+        };
     }
 }
 
@@ -237,6 +307,8 @@ enum Job {
     Resume,
     Pause,
     Snapshot,
+    /// A new finishing step, or none.
+    Finish(Option<Arc<Finishing>>),
 }
 
 enum Reply {
@@ -248,6 +320,8 @@ enum Reply {
     },
     Report(Report),
     Snapshot(Box<RunState>),
+    /// The maps of the result with the values of a new finishing step.
+    Maps(Box<Maps>),
 }
 
 /// A model, whether it runs on the GPU, and why it did not build.
@@ -281,7 +355,7 @@ enum Engine {
 
 /// Runs up to `steps` steps, at most to the end of the month, and gives the
 /// report. A panic of the model ends the run with its message.
-fn advance(model: &mut dyn Stepper, steps: u64) -> Report {
+fn advance(model: &mut dyn Stepper, steps: u64, finish: &mut Finish) -> Report {
     let start = Instant::now();
     let before = model.step_count();
     let per_month = u64::from(STEPS_PER_MONTH);
@@ -307,9 +381,15 @@ fn advance(model: &mut dyn Stepper, steps: u64) -> Report {
     let per_year = u64::from(STEPS_PER_YEAR);
     let year_ended = model.step_count() / per_year != before / per_year;
     let end = model.end();
+    if took > 0 && end != Some(RunEnd::Failed) {
+        finish.month_end(model);
+    }
     let year = (year_ended || end == Some(RunEnd::Stable)).then(|| YearReport {
         summary: model.years().last().copied(),
-        maps: Maps::of(model.means(), end),
+        maps: Maps::of(model.means(), end).map(|mut maps| {
+            finish.attach(&mut maps, end);
+            maps
+        }),
     });
     let failure = (end == Some(RunEnd::Failed)).then(|| {
         model.failure().map_or_else(
@@ -502,6 +582,8 @@ pub struct Simulation {
     /// Why the run failed, once it failed.
     failure: Option<String>,
     engine: Engine,
+    /// The finishing step of an inline run.
+    finish: Finish,
 }
 
 impl Simulation {
@@ -522,9 +604,10 @@ impl Simulation {
             // the window stays live.
             let world = world.copy();
             let gpu = gpu.cloned();
-            let worker = spawn(Box::new(move || {
-                build(&world, face_size, settings_key, gpu.as_ref())
-            }));
+            let worker = spawn(
+                Box::new(move || build(&world, face_size, settings_key, gpu.as_ref())),
+                Finish::default(),
+            );
             return Simulation {
                 phase: Phase::Paused,
                 face_size,
@@ -538,6 +621,7 @@ impl Simulation {
                 on_gpu: false,
                 failure: None,
                 engine: Engine::Worker(worker),
+                finish: Finish::default(),
             };
         }
         let (model, on_gpu, failure) = build(world, face_size, settings_key, gpu);
@@ -589,6 +673,7 @@ impl Simulation {
             on_gpu,
             failure: None,
             engine: Engine::Inline(model),
+            finish: Finish::default(),
         };
         if threaded { sim.threaded() } else { sim }
     }
@@ -691,7 +776,7 @@ impl Simulation {
         match &mut self.engine {
             Engine::Inline(model) => {
                 if running {
-                    reports.push(advance(model.as_mut(), INLINE_STEPS));
+                    reports.push(advance(model.as_mut(), INLINE_STEPS, &mut self.finish));
                 }
             }
             Engine::Worker(worker) => loop {
@@ -706,6 +791,7 @@ impl Simulation {
                     }
                     Ok(Reply::Report(report)) => reports.push(report),
                     Ok(Reply::Snapshot(_)) => {}
+                    Ok(Reply::Maps(maps)) => self.news = Some(*maps),
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
                         if running {
@@ -781,7 +867,7 @@ impl Simulation {
         while self.phase == Phase::Running && self.step < target {
             let left = target - self.step;
             let report = match &mut self.engine {
-                Engine::Inline(model) => Some(advance(model.as_mut(), left)),
+                Engine::Inline(model) => Some(advance(model.as_mut(), left, &mut self.finish)),
                 Engine::Worker(worker) => {
                     // A worker runs whole months, so it can pass the target.
                     send(worker, Job::Resume);
@@ -798,6 +884,7 @@ impl Simulation {
                             }
                             Ok(Reply::Report(report)) => break Some(report),
                             Ok(Reply::Snapshot(_)) => {}
+                            Ok(Reply::Maps(maps)) => self.news = Some(*maps),
                             Err(_) => break None,
                         }
                     }
@@ -818,11 +905,12 @@ impl Simulation {
     }
 
     /// The same run on a worker thread.
-    pub fn threaded(self) -> Simulation {
+    pub fn threaded(mut self) -> Simulation {
         match self.engine {
             Engine::Inline(model) => {
                 let on_gpu = self.on_gpu;
-                let worker = spawn(Box::new(move || (model, on_gpu, None)));
+                let finish = std::mem::take(&mut self.finish);
+                let worker = spawn(Box::new(move || (model, on_gpu, None)), finish);
                 if self.phase == Phase::Running {
                     send(&worker, Job::Resume);
                 }
@@ -832,6 +920,22 @@ impl Simulation {
                 }
             }
             Engine::Worker(_) => self,
+        }
+    }
+
+    /// Sets the finishing step of the run. The maps of the result then
+    /// come again with the finished values. A worker sets it between two
+    /// steps.
+    pub fn set_finishing(&mut self, finishing: Option<Arc<Finishing>>) {
+        match &mut self.engine {
+            Engine::Inline(model) => {
+                if let Some(maps) = self.finish.set(finishing, model.as_ref()) {
+                    self.news = Some(maps);
+                }
+            }
+            Engine::Worker(worker) => {
+                send(worker, Job::Finish(finishing));
+            }
         }
     }
 
@@ -859,6 +963,7 @@ impl Simulation {
                 }
                 Reply::Report(report) => reports.push(report),
                 Reply::Snapshot(state) => break *state,
+                Reply::Maps(maps) => self.news = Some(*maps),
             }
         };
         for report in reports {
@@ -1025,7 +1130,7 @@ fn send(worker: &Worker, job: Job) -> bool {
 /// steps with no wait, reads its jobs between two steps, and sends a report
 /// at the end of each month and at least every [`REPORT_EVERY`].
 /// It stops at the end of the run.
-fn spawn(build: Box<dyn FnOnce() -> Built + Send>) -> Worker {
+fn spawn(build: Box<dyn FnOnce() -> Built + Send>, mut finish: Finish) -> Worker {
     let (jobs, inbox) = mpsc::channel::<Job>();
     let (outbox, replies) = mpsc::channel();
     let thread = std::thread::Builder::new()
@@ -1059,8 +1164,13 @@ fn spawn(build: Box<dyn FnOnce() -> Built + Send>) -> Worker {
                     Some(Job::Resume) => resumed = model.end().is_none(),
                     Some(Job::Pause) => resumed = false,
                     Some(Job::Snapshot) => {}
+                    Some(Job::Finish(ref finishing)) => {
+                        if let Some(maps) = finish.set(finishing.clone(), model.as_ref()) {
+                            replies.push(Reply::Maps(Box::new(maps)));
+                        }
+                    }
                     None => {
-                        let report = advance(model.as_mut(), 1);
+                        let report = advance(model.as_mut(), 1, &mut finish);
                         part_ms += report.ms_per_step;
                         part_steps += 1;
                         if report.end.is_some() {
@@ -1078,7 +1188,7 @@ fn spawn(build: Box<dyn FnOnce() -> Built + Send>) -> Worker {
                             || r.step.is_multiple_of(u64::from(STEPS_PER_MONTH))
                             || sent.elapsed() >= REPORT_EVERY
                     }),
-                    Some(Job::Resume) => false,
+                    Some(Job::Resume | Job::Finish(_)) => false,
                     Some(Job::Pause | Job::Snapshot) => true,
                 };
                 if send_report && let Some(mut report) = pending.take() {
@@ -1112,6 +1222,23 @@ mod tests {
 
     fn world() -> World {
         World::flat("Sim", Planet::earth(), 8)
+    }
+
+    #[test]
+    fn the_finishing_step_runs_at_the_end_of_each_month() {
+        let world = world();
+        let mut sim = Simulation::new(&world, 4, 0, false, None);
+        sim.set_finishing(Some(Arc::new(Finishing::new(&world, 4, 8))));
+        let filled = |sim: &Simulation, m: usize| {
+            let year = sim.finish.year.as_ref();
+            year.is_some_and(|y| y.fields.iter().all(|f| f.filled[m] && f.face_size == 8))
+        };
+        sim.run_steps(u64::from(STEPS_PER_MONTH) - 1);
+        assert!(!filled(&sim, 0));
+        sim.run_steps(1);
+        assert!(filled(&sim, 0) && !filled(&sim, 1));
+        sim.run_steps(u64::from(STEPS_PER_MONTH));
+        assert!(filled(&sim, 1));
     }
 
     /// A run that fails in its first step: by a panic, by an error of its

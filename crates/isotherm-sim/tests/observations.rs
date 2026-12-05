@@ -41,6 +41,7 @@ fn no_check_of_the_earth_preset_gets_worse() {
             .collect(),
         radius_m: world.planet.radius_m,
         fine: Some(&fine),
+        finished: None,
     };
     let reference = Reference::earth(OBSERVATION_FACE_SIZE).unwrap();
     let mut checks = checks(&run, &reference).unwrap();

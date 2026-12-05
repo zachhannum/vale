@@ -10,6 +10,7 @@ pub mod cli;
 pub mod derived;
 pub mod document;
 pub mod explore;
+pub mod finish;
 pub mod globe;
 #[cfg(not(target_os = "ios"))]
 pub mod headless;
