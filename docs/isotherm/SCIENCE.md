@@ -798,13 +798,13 @@ The app derives these values from the monthly means:
 
 ### Constants of the experiments
 
-An experiment can change only these constants, and only inside their ranges. A range with a source comes from that source. A constant marked tuned has no published range, and its range is that of the experiments, about ±30 % of its value or the physical limit.
+An experiment can change only these constants, and only inside their ranges. A range with a source comes from that source. A constant marked tuned has no published range. Its range is the span of the experiments, chosen around its Earth value.
 
 | Constant | Field of `Params` | Earth value | Range | Origin of the range |
 | --- | --- | --- | --- | --- |
-| `γ` | `rain_spread` | 0.3 | 0.075 to 0.3 | Rosch et al. (2015), after Smith (1990): 0.075 to 0.1 near the ground, 0.15 to 0.3 in the free troposphere |
+| `γ` | `rain_spread` | 0.3 | 0.15 to 0.3 | Rosch et al. (2015), after Smith (1990): 0.15 to 0.3 in the free troposphere, the `γ` of the model |
 | `H_d` | `ocean_deep_m` | 350 m | 150 to 350 m | Codron (2012, Sect. 2.3) |
-| `C_E` | `exchange` | 1.3 × 10⁻³ | 0.9 × 10⁻³ to 1.5 × 10⁻³ | The mean of DeCosmo et al. (1996), 1.2 × 10⁻³, with its spread of about 25 % |
+| `C_E` | `exchange` | 1.3 × 10⁻³ | 0.9 × 10⁻³ to 1.5 × 10⁻³ | Tuned. The range holds the values of DeCosmo et al. (1996) |
 | The factor 3 of `D` | `eddy_factor` | 3 | 1.5 to 4.5 | Tuned |
 | The width of the smoothing of `h2e` | `smooth_width` | 1.4 `L_R` | 0.7 to 2.1 `L_R` | Tuned |
 | The distance of the breaking | `break_distance` | 3.5 `L_R` | 2 to 5 `L_R` | Tuned |
@@ -985,7 +985,7 @@ The regional checks use these boxes. A land box counts only land cells, and a se
 | Northeast Brazil | Land | 15° S to 2° S | 45° W to 35° W | The yearly rain, and the month of its peak |
 | North Atlantic | Sea | 40° N to 65° N | 60° W to 5° W | The yearly sea surface temperature |
 
-The error of a rain is `|P_model − P_obs| / P_obs`. The error of the difference of the Great Plains is the same ratio of the two differences, so an error below 100 % has the sign of the observations. The month of a peak is the phase of the first harmonic of the twelve monthly means, and its error is the shortest distance on the circle of the year. The checks of the subtropical high and of the edge of the trade winds in January and July use the monthly zonal means, as the yearly checks do.
+The error of a rain is `|P_model − P_obs| / P_obs`. The check of the difference of the Great Plains is 1 if the model has the sign of the observations, and 0 otherwise. The report gives both differences. The rain of the model counts only the cells and months that have an observation. The month of a peak is the phase of the first harmonic of the twelve monthly means, and its error is the shortest distance on the circle of the year. The checks of the subtropical high and of the edge of the trade winds in January and July use the monthly zonal means, as the yearly checks do.
 
 The diagnosis of a run gives the error of each output in these boxes and in the boxes above. A land box counts only land cells, and a sea box counts only sea cells. A box with a height counts only the cells whose land has that mean height or more in the model.
 

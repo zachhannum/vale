@@ -247,7 +247,7 @@ The Köppen score alone is not sufficient. A class depends only on the monthly t
 | 3 | Precipitation over land | Climatology of Beck et al. (2023) | Relative error of the rain of June to September on the Deccan plateau | 30 % |
 | 3 | Precipitation over land | Climatology of Beck et al. (2023) | Error of the share of the yearly rain of the Deccan plateau in June to September | 10 percentage points |
 | 3 | Precipitation over land | Climatology of Beck et al. (2023) | Relative error of the yearly rain of the US Great Plains, of Patagonia east of the Andes, of western Argentina, and of northeast Brazil | 30 % |
-| 3 | Precipitation over land | Climatology of Beck et al. (2023) | Relative error of the difference of the yearly rain between the east and the west of the US Great Plains | 100 %, the sign of the observations |
+| 3 | Precipitation over land | Climatology of Beck et al. (2023) | Sign of the difference of the yearly rain between the east and the west of the US Great Plains | The sign of the observations |
 | 3 | Precipitation over land | Climatology of Beck et al. (2023) | Error of the month of the peak of the rain of northeast Brazil | 1 month |
 | 3 | Sea surface temperature | ERA5 | Error of the yearly mean of the North Atlantic from 40° N to 65° N | 2 K |
 

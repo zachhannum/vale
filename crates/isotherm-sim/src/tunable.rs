@@ -37,9 +37,9 @@ const TUNED: bool = true;
 /// The constants that an experiment can change.
 pub const TUNABLES: &[Tunable] = &[
     // Sources with a range.
-    tunable!(rain_spread, 0.075, 0.3, SOURCE),
+    tunable!(rain_spread, 0.15, 0.3, SOURCE),
     tunable!(ocean_deep_m, 150.0, 350.0, SOURCE),
-    tunable!(exchange, 0.9e-3, 1.5e-3, SOURCE),
+    tunable!(exchange, 0.9e-3, 1.5e-3, TUNED),
     // The eddy closure of the zonal model.
     tunable!(eddy_factor, 1.5, 4.5, TUNED),
     tunable!(smooth_width, 0.7, 2.1, TUNED),
