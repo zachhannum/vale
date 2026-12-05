@@ -129,7 +129,7 @@ Each grid size has a fixed memory. The table gives the estimate of the memory of
 
 | Cells on each face | Cells | Memory of a run on the CPU | Memory of a run on the GPU |
 | --- | --- | --- | --- |
-| 32 | 6,144 | 57.1 MB | 54.4 MB |
+| 32 | 6,144 | 57.2 MB | 54.5 MB |
 
 The finishing step adds its tables, the work of one month, three copies of the finished maps (the year of the worker, the copy in its report, and the old maps of the app), and the tables of the fine values of the finishing grid. A unit test makes sure that the estimate of its tables is within 10 % of the bytes that they allocate. The table gives the memory of a run at 32 on the engine that needs more, with the finishing step at each quality, in MB of 2²⁰ bytes.
 

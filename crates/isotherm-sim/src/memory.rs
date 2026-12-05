@@ -72,7 +72,7 @@ pub fn model_bytes(face_size: usize) -> u64 {
 /// and the model replaces at most one of them while the app saves the
 /// copy.
 pub fn snapshot_bytes(face_size: usize) -> u64 {
-    cells(face_size) as u64 * (9 + model::SNOW_BANDS as u64) * 8
+    cells(face_size) as u64 * (10 + model::SNOW_BANDS as u64) * 8
         + cells(crate::gyre::face_size(face_size)) as u64 * 8
         + Air::state_len(face_size) as u64 * 8
         + means_bytes(face_size)
@@ -94,10 +94,10 @@ mod tests {
 
     /// The bytes of a model and of a copy of its state at each face size.
     const TABLE: [(usize, u64, u64); 4] = [
-        (32, 48_789_639, 11_072_591),
-        (64, 319_661_831, 44_692_559),
-        (128, 707_177_479, 176_223_311),
-        (256, 2_257_974_791, 702_346_319),
+        (32, 48_838_791, 11_121_743),
+        (64, 319_858_439, 44_889_167),
+        (128, 707_963_911, 177_009_743),
+        (256, 2_261_120_519, 705_492_047),
     ];
 
     /// True if `got` is within 10 % of `estimate`.

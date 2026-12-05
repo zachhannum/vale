@@ -56,8 +56,26 @@ const SUMS: u64 = 13;
 /// the wind, the faces of the edges, the outflow, the inflow, the share
 /// kept, and the two buffers of the humidity, the sums of the month, and
 /// the drift of the sea ice.
-const BYTES_PER_CELL: u64 =
-    64 + 32 + 32 + 32 + 32 + 4 + 16 + 8 + 36 + 16 + 16 + 16 + 64 + 16 + 16 + 4 + 8 + 12 + 4 * SUMS + 48;
+const BYTES_PER_CELL: u64 = 64
+    + 32
+    + 32
+    + 32
+    + 32
+    + 4
+    + 16
+    + 8
+    + 36
+    + 16
+    + 16
+    + 16
+    + 64
+    + 16
+    + 16
+    + 4
+    + 8
+    + 12
+    + 4 * SUMS
+    + 48;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
