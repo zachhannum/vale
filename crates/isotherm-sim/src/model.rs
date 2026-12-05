@@ -13,6 +13,7 @@ use crate::progress::{ClearSky, RunEnd, YearSummary};
 use crate::setup::{Setup, State};
 pub use crate::setup::{cell_heights, land_cells};
 use crate::water::WaterState;
+use crate::zonal::Closure;
 
 /// The Stefan–Boltzmann constant, in W/(m² K⁴).
 pub const SIGMA: f64 = 5.670_374e-8;
@@ -129,6 +130,12 @@ pub struct Params {
     pub pressure_exponent: f64,
     /// The diffusivity of moist static energy on the Earth, in m²/s.
     pub d0: f64,
+    /// The diffusivity of the thickness over `d0`, the width of the
+    /// smoothing of the interface, and the distance of the breaking of the
+    /// Rossby waves, of the eddy closure of the zonal model.
+    pub eddy_factor: f64,
+    pub smooth_width: f64,
+    pub break_distance: f64,
     /// The exponent of the gradient of the temperature in the diffusivity,
     /// after Lu et al. (2022).
     pub eddy_exponent: f64,
@@ -296,6 +303,9 @@ impl Params {
             ch4_ref_ppm: 0.722,
             pressure_exponent: 2.0,
             d0: 0.88e6,
+            eddy_factor: Closure::EARTH.eddy_factor,
+            smooth_width: Closure::EARTH.smooth_width,
+            break_distance: Closure::EARTH.break_distance,
             ocean_diffusivity: 2.6e3,
             ocean_deep_m: 350.0,
             eddy_exponent: 2.6,

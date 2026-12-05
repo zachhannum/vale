@@ -38,9 +38,6 @@ const VISCOSITY: f64 = 2.0e5;
 /// The diffusion of the meridional wind, in m²/s. A smaller value lets waves
 /// of the size of the grid grow near the pole of a fast rotator.
 const VISCOSITY_V: f64 = 1.0e6;
-/// The diffusivity of the thickness at 45° of the Earth over the diffusivity
-/// of moist static energy of the energy balance.
-const EDDY_FACTOR: f64 = 3.0;
 /// The largest deformation radius, as a share of the radius of the planet.
 const RADIUS_MAX_SHARE: f64 = 0.33;
 /// The largest distance of the breaking toward the equator, as a share of
@@ -48,12 +45,30 @@ const RADIUS_MAX_SHARE: f64 = 0.33;
 const BREAK_SPAN: f64 = 0.8;
 /// The largest mixing length, in deformation radii at 45°.
 const MIXING_MAX: f64 = 1.6;
-/// The width of the smoothing of the interface, in deformation radii.
-const SMOOTH_WIDTH: f64 = 1.4;
-/// The distance at which the Rossby waves break, in deformation radii of
-/// the source, and the width of the breaking, in those distances.
-const BREAK_DISTANCE: f64 = 3.5;
+/// The width of the breaking of the Rossby waves, in distances of the
+/// breaking.
 const BREAK_WIDTH: f64 = 0.5;
+
+/// The constants of the eddy closure that no source gives.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Closure {
+    /// The diffusivity of the thickness at 45° of the Earth over the
+    /// diffusivity of moist static energy of the energy balance.
+    pub eddy_factor: f64,
+    /// The width of the smoothing of the interface, in deformation radii.
+    pub smooth_width: f64,
+    /// The distance at which the Rossby waves break, in deformation radii
+    /// of the source.
+    pub break_distance: f64,
+}
+
+impl Closure {
+    pub const EARTH: Closure = Closure {
+        eddy_factor: 3.0,
+        smooth_width: 1.4,
+        break_distance: 3.5,
+    };
+}
 /// The share of the wave activity that breaks poleward of the source.
 const BREAK_POLEWARD: f64 = 0.2;
 /// The speed of the internal wave of the Earth, `sqrt(g H² / (4 θ₀ s))`, in
@@ -92,6 +107,7 @@ pub struct Planet {
     /// The diffusivity of the eddies on the Earth, north first, in m²/s.
     /// The model scales it with the deformation radius at 45°.
     pub eddy_diffusivity: [f64; 2],
+    pub closure: Closure,
 }
 
 /// The forcing of one step, for each band.
@@ -152,6 +168,7 @@ struct Params {
     viscosity: f64,
     /// The diffusivity of the eddies in each hemisphere, north first.
     eddy: [f64; 2],
+    closure: Closure,
     gas_constant: f64,
     surface_pressure: f64,
     /// The mean temperature of the forcing, in K.
@@ -184,6 +201,7 @@ impl Params {
             friction_up: FRICTION_UP,
             viscosity: VISCOSITY,
             eddy: planet.eddy_diffusivity,
+            closure: planet.closure,
             gas_constant: planet.gas_constant,
             surface_pressure: planet.surface_pressure_pa,
             theta0: 0.0,
@@ -349,6 +367,7 @@ fn mixing(g: &Geometry, k: usize) -> f64 {
 fn wave_sink(
     g: &Geometry,
     radius_m: f64,
+    break_distance: f64,
     lr: &[f64; BANDS],
     source: &[f64; BANDS],
 ) -> [f64; BANDS] {
@@ -360,7 +379,7 @@ fn wave_sink(
             continue;
         }
         let sign = g.phi[ks].signum();
-        let distance = BREAK_DISTANCE * lr[ks];
+        let distance = break_distance * lr[ks];
         let toward_equator = distance.min(BREAK_SPAN * g.phi[ks].abs() * radius_m);
         for (dir, share, distance) in [
             (-sign, 1.0 - BREAK_POLEWARD, toward_equator),
@@ -414,7 +433,7 @@ fn eddy_forcing(p: &Params, g: &Geometry, h2e: &[f64; BANDS]) -> EddyForcing {
     let smooth_h: [f64; BANDS] = std::array::from_fn(|k| {
         let (mut sum, mut weight) = (0.0, 0.0);
         for i in 0..BANDS {
-            let d = (g.phi[i] - g.phi[k]) * p.radius / (SMOOTH_WIDTH * lr[k]);
+            let d = (g.phi[i] - g.phi[k]) * p.radius / (p.closure.smooth_width * lr[k]);
             let w = (-0.5 * d * d).exp() * g.cos[i];
             sum += w * h2e[i];
             weight += w;
@@ -425,7 +444,7 @@ fn eddy_forcing(p: &Params, g: &Geometry, h2e: &[f64; BANDS]) -> EddyForcing {
     for k in 1..BANDS - 1 {
         let slope = (smooth_h[k + 1] - smooth_h[k - 1]) / (2.0 * g.dy);
         let hemisphere = usize::from(g.phi[k] < 0.0);
-        thickness[k] = EDDY_FACTOR * p.eddy[hemisphere] * mixing(g, k) * slope;
+        thickness[k] = p.closure.eddy_factor * p.eddy[hemisphere] * mixing(g, k) * slope;
     }
     smooth(&mut thickness, 2);
     let stress: [f64; BANDS] = std::array::from_fn(|k| g.f[k] * thickness[k]);
@@ -435,7 +454,7 @@ fn eddy_forcing(p: &Params, g: &Geometry, h2e: &[f64; BANDS]) -> EddyForcing {
     let f_cap = g.f45 / MIXING_MAX;
     let thickness = std::array::from_fn(|k| thickness[k] * (g.f[k].abs() / f_cap).min(1.0));
     let source = stress.map(f64::abs);
-    let sink = wave_sink(g, p.radius, &lr, &source);
+    let sink = wave_sink(g, p.radius, p.closure.break_distance, &lr, &source);
     EddyForcing {
         stress,
         flux: std::array::from_fn(|k| source[k] - sink[k]),
@@ -833,6 +852,7 @@ mod tests {
             lapse: 0.0065,
             reference_temperature_k: 288.15,
             eddy_diffusivity: [1.2e6, 0.7e6],
+            closure: Closure::EARTH,
         }
     }
 
@@ -889,7 +909,7 @@ mod tests {
                 .unwrap();
             let mut source = [0.0; BANDS];
             source[ks] = 1.0;
-            let sink = wave_sink(&g, p.radius, &lr, &source);
+            let sink = wave_sink(&g, p.radius, Closure::EARTH.break_distance, &lr, &source);
             let cos2 = |k: usize| g.cos[k].powi(2);
             let total: f64 = (0..BANDS).map(|k| sink[k] * cos2(k)).sum();
             assert!((total - cos2(ks)).abs() < 1e-12, "{total}");
@@ -902,7 +922,7 @@ mod tests {
                 moment += sink[k] * cos2(k) * (g.phi[ks] - g.phi[k]).abs() * p.radius;
             }
             let distance = moment / (share * cos2(ks));
-            let expected = BREAK_DISTANCE * lr[ks];
+            let expected = Closure::EARTH.break_distance * lr[ks];
             println!("{source_lat}: share {share:.3}, distance {distance:.0} m, {expected:.0} m");
             assert!(share > 0.7, "{share}");
             assert!(
@@ -956,7 +976,7 @@ mod tests {
             let ks = BANDS / 2 + 22;
             let mut source = [0.0; BANDS];
             source[ks] = 1.0;
-            let sink = wave_sink(&g, radius, &lr, &source);
+            let sink = wave_sink(&g, radius, Closure::EARTH.break_distance, &lr, &source);
             let cos2 = |k: usize| g.cos[k].powi(2);
             let other: f64 = (0..BANDS / 2).map(|k| sink[k] * cos2(k)).sum::<f64>() / cos2(ks);
             let total: f64 = (0..BANDS).map(|k| sink[k] * cos2(k)).sum::<f64>() / cos2(ks);
