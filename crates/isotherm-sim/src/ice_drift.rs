@@ -247,10 +247,12 @@ impl Drift {
                     heat += w * c[1] * c[3];
                 }
             }
+            // A value that is not finite stays for the check of the run.
             if vol <= 0.0 {
-                ice[i] = 0.0;
-                fraction[i] = 0.0;
-                snow[i * snow_stride] = 0.0;
+                let zero = |x: f64| if x.is_finite() { 0.0 } else { x };
+                ice[i] = zero(ice[i]);
+                fraction[i] = zero(fraction[i]);
+                snow[i * snow_stride] = zero(snow[i * snow_stride]);
                 continue;
             }
             // Rounding can leave a little ice with no cover. The ice stays,
@@ -262,7 +264,9 @@ impl Drift {
             };
             ice[i] = vol / area;
             fraction[i] = a1;
-            snow[i * snow_stride] = (snow_mass / area).max(0.0) / a1;
+            // `f64::max` drops a NaN, and the comparison keeps it.
+            let mass = snow_mass / area;
+            snow[i * snow_stride] = if mass < 0.0 { 0.0 } else { mass } / a1;
             ground[i] = if cover > 0.0 {
                 (stay.max(0.0) * ts + heat) / cover
             } else {

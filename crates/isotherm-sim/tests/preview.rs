@@ -1,6 +1,6 @@
 //! The run with the statistical-dynamical air.
 
-use isotherm_sim::{Model, STEPS_PER_YEAR};
+use isotherm_sim::{Model, RunEnd, STEPS_PER_MONTH, STEPS_PER_YEAR};
 use isotherm_world::World;
 
 fn earth() -> World {
@@ -44,4 +44,19 @@ fn a_saved_run_with_the_air_of_another_model_restores_with_a_cold_air() {
         let t = restored.sea_level_temperature_k();
         assert!(t.iter().all(|t| t.is_finite()));
     }
+}
+
+#[test]
+fn a_snow_that_is_not_finite_on_open_sea_fails_the_run() {
+    let world = earth();
+    let mut model = Model::new(&world, 16);
+    model.run(u64::from(STEPS_PER_YEAR));
+    let mut state = model.snapshot();
+    // The cell of the GPU test: a cell of open sea near the equator.
+    let cell = state.snow_kg.len() / 2;
+    assert!(state.ice_m[cell / 4] <= 0.0);
+    state.snow_kg[cell] = f64::NAN;
+    let mut model = Model::restore(&world, state).unwrap();
+    model.run(u64::from(STEPS_PER_MONTH));
+    assert_eq!(model.end(), Some(RunEnd::Failed));
 }
