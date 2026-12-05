@@ -373,8 +373,6 @@ const LAND: u32 = 0u;
 const OPEN: u32 = 1u;
 const FROZEN: u32 = 2u;
 
-// The complementary error function, after Abramowitz and Stegun (1964),
-// 7.1.26.
 // `x` and at least `lo`, and `x` and at most `hi`. Unlike `max` and `min`,
 // they keep a NaN for the check of the run.
 fn at_least(x: f32, lo: f32) -> f32 {
@@ -390,6 +388,8 @@ fn zero_or_bad(x: f32) -> f32 {
     return select(0.0, x, bad(x));
 }
 
+// The complementary error function, after Abramowitz and Stegun (1964),
+// 7.1.26.
 fn erfc_(x: f32) -> f32 {
     let z = abs(x);
     let t = 1.0 / (1.0 + 0.3275911 * z);

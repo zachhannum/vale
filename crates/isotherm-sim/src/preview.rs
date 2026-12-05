@@ -22,8 +22,6 @@ use crate::sun::insolation;
 use crate::water::{self, DAY_S, WaterState};
 use crate::{STEPS_PER_MONTH, STEPS_PER_YEAR};
 
-/// Bolton (1980), as the preview was tuned with it: `q_s = min(0.622 e_s / p, 1)`
-/// and its slope by the temperature.
 /// `x` and at least `lo`. Unlike `f64::max`, it keeps a NaN for the check
 /// of the run.
 fn at_least(x: f64, lo: f64) -> f64 {
@@ -40,6 +38,8 @@ fn zero_or_bad(x: f64) -> f64 {
     if x.is_finite() { 0.0 } else { x }
 }
 
+/// Bolton (1980), as the preview was tuned with it: `q_s = min(0.622 e_s / p, 1)`
+/// and its slope by the temperature.
 fn saturation(t: f64, pressure_pa: f64) -> (f64, f64) {
     let t = t.max(100.0);
     let es = 611.2 * (17.67 * (t - 273.15) / (t - 29.65)).exp();
