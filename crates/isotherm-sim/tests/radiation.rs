@@ -33,6 +33,29 @@ fn the_derivative_of_the_outgoing_infrared_matches_its_slope() {
 }
 
 #[test]
+fn drier_air_lets_more_infrared_out_at_the_same_temperature() {
+    let s = setup();
+    let (dry, wet) = (s.longwave_at(0.4), s.longwave_at(0.8));
+    assert_eq!(s.params.relative_humidity, 0.8);
+    for ts in [260.0, 288.0, 300.0] {
+        for cloud in [0.0, 0.5] {
+            assert!(dry.cloudy_olr(ts, cloud).0 > wet.cloudy_olr(ts, cloud).0 + 1.0);
+            assert_eq!(wet.cloudy_olr(ts, cloud), s.cloudy_olr(ts, cloud));
+        }
+        assert!(dry.gray_tau(ts, 0.0).0 < wet.gray_tau(ts, 0.0).0);
+        assert!(dry.window_tau(ts).0 < wet.window_tau(ts).0);
+        assert!(dry.through(ts, 0.0) > wet.through(ts, 0.0));
+        // The latent heat of the ground keeps the humidity of tier 1.
+        let flux = |lw| s.ground_flux_at(lw, ts + 5.0, ts, 1.0, 0.0).0;
+        let infrared = |lw: &isotherm_sim::setup::Longwave| {
+            (1.0 - lw.through(ts, 0.0)) * 5.670374e-8 * ((ts + 5.0).powi(4) - ts.powi(4))
+        };
+        let latent = |lw| flux(lw) - infrared(lw);
+        assert!((latent(&dry) - latent(&wet)).abs() < 1e-9);
+    }
+}
+
+#[test]
 fn the_window_band_takes_the_planck_share_between_its_edges() {
     let s = setup();
     let (f, df) = s.window_share(288.0);

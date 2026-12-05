@@ -374,9 +374,12 @@ impl PreviewModel {
             let ts = t - s.lapse * s.height_m[i];
             let ice = st.ice[i];
             let cloud = self.cloud[i];
+            // The infrared takes the humidity of the model.
+            let rh = (self.moisture.humidity[i] / saturation(ts, ps).0).clamp(0.05, 1.0);
+            let lw = s.longwave_at(rh);
             let optics = s.optics(st, i, cloud, self.moisture.canopy[i]);
             let albedo = optics.albedo;
-            let (olr, dolr) = s.cloudy_olr(ts, cloud);
+            let (olr, dolr) = lw.cloudy_olr(ts, cloud);
             let area = self.grid.area(i);
             absorbed += self.sun[i] * (1.0 - albedo) * area;
             outgoing += olr * area;
@@ -384,7 +387,7 @@ impl PreviewModel {
             let clear_albedo = s.optics(st, i, 0.0, self.moisture.canopy[i]).albedo;
             clear[0] += self.sun[i] * area;
             clear[1] += self.sun[i] * (1.0 - clear_albedo) * area;
-            clear[2] += (s.cloudy_olr(ts, 0.0).0 - olr) * area;
+            clear[2] += (lw.cloudy_olr(ts, 0.0).0 - olr) * area;
             let (qs, dqs) = saturation(t, ps);
             self.h[i] = p.cp * t + p.lv * p.relative_humidity * qs;
             self.dh[i] = p.cp + p.lv * p.relative_humidity * dqs;
@@ -404,14 +407,14 @@ impl PreviewModel {
                 let to_ground = self.sun[i] * optics.ground;
                 let tg = st.ground[i];
                 let wetness = p.ground_wetness * water::wetness(&p, self.moisture.soil[i]);
-                let (flux, fg, fa) = s.ground_flux(tg, ts, wetness, cloud);
-                let (w, wg, wa) = s.window(tg, ts, cloud);
+                let (flux, fg, fa) = s.ground_flux_at(&lw, tg, ts, wetness, cloud);
+                let (w, wg, wa) = s.window_at(&lw, tg, ts, cloud);
                 let a = p.land_capacity / dt + fg + wg;
                 let rg = to_ground - flux - w;
                 net += flux - to_ground + fg * rg / a;
                 diag += -fa + fg * (fa + wa) / a;
                 outgoing += w * area;
-                clear[2] += (s.window(tg, ts, 0.0).0 - w) * area;
+                clear[2] += (s.window_at(&lw, tg, ts, 0.0).0 - w) * area;
                 self.ground_a[i] = a;
                 self.ground_r[i] = rg;
                 self.ground_f[i] = fa + wa;
@@ -425,18 +428,18 @@ impl PreviewModel {
                 let k = s.floe_conductance(st, i);
                 let light = self.sun[i] * optics.ground;
                 let tsurf = st.ground[i].min(p.melting_k);
-                let (flux, fg, fa) = s.ground_flux(tsurf, ts, 1.0, cloud);
-                let (w, wg, wa) = s.window(tsurf, ts, cloud);
+                let (flux, fg, fa) = s.ground_flux_at(&lw, tsurf, ts, 1.0, cloud);
+                let (w, wg, wa) = s.window_at(&lw, tsurf, ts, cloud);
                 let ai = k + fg + wg;
                 let ri = light + k * (p.freezing_k - tsurf) - flux - w;
                 if tsurf + ri / ai >= p.melting_k {
                     // A melting surface stays at the melting point.
-                    let (flux, _, fa) = s.ground_flux(p.melting_k, ts, 1.0, cloud);
-                    let (w, _, wa) = s.window(p.melting_k, ts, cloud);
+                    let (flux, _, fa) = s.ground_flux_at(&lw, p.melting_k, ts, 1.0, cloud);
+                    let (w, _, wa) = s.window_at(&lw, p.melting_k, ts, cloud);
                     net += a * flux;
                     diag -= a * fa;
                     outgoing += a * w * area;
-                    clear[2] += a * (s.window(p.melting_k, ts, 0.0).0 - w) * area;
+                    clear[2] += a * (s.window_at(&lw, p.melting_k, ts, 0.0).0 - w) * area;
                     self.ground_a[i] = f64::INFINITY;
                     self.ground_r[i] = flux + w;
                     self.ground_f[i] = fa + wa;
@@ -444,7 +447,7 @@ impl PreviewModel {
                     net += a * (flux + fg * ri / ai);
                     diag += a * (-fa + fg * (fa + wa) / ai);
                     outgoing += a * w * area;
-                    clear[2] += a * (s.window(tsurf, ts, 0.0).0 - w) * area;
+                    clear[2] += a * (s.window_at(&lw, tsurf, ts, 0.0).0 - w) * area;
                     self.ground_a[i] = ai;
                     self.ground_r[i] = ri;
                     self.ground_f[i] = fa + wa;
@@ -454,12 +457,12 @@ impl PreviewModel {
                 // point. It takes its share of the light and gives heat to
                 // the air.
                 let water = self.sun[i] * optics.sea;
-                let (flux, _, fa) = s.ground_flux(p.freezing_k, ts, 1.0, cloud);
-                let (w, _, wa) = s.window(p.freezing_k, ts, cloud);
+                let (flux, _, fa) = s.ground_flux_at(&lw, p.freezing_k, ts, 1.0, cloud);
+                let (w, _, wa) = s.window_at(&lw, p.freezing_k, ts, cloud);
                 net += (1.0 - a) * (flux - water);
                 diag -= (1.0 - a) * fa;
                 outgoing += (1.0 - a) * w * area;
-                clear[2] += (1.0 - a) * (s.window(p.freezing_k, ts, 0.0).0 - w) * area;
+                clear[2] += (1.0 - a) * (s.window_at(&lw, p.freezing_k, ts, 0.0).0 - w) * area;
                 self.lead_q[i] = (1.0 - a) * (flux + w - water);
                 self.lead_dq[i] = (1.0 - a) * (fa + wa);
             }
