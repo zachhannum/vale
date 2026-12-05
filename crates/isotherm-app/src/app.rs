@@ -312,6 +312,9 @@ pub struct IsothermApp {
     /// The save of the run when the app leaves the foreground.
     #[cfg(target_os = "ios")]
     pub lifecycle: Option<vale_shell::lifecycle::Observer>,
+    /// The save of the run when the app leaves the foreground. The
+    /// observer of the life cycle shares it.
+    pub leave: Rc<crate::leave::Leave>,
     /// The reader of the camera region.
     #[cfg(target_os = "ios")]
     pub reserved: Option<vale_shell::reserved::uikit::Reader>,
@@ -423,6 +426,7 @@ impl IsothermApp {
             threaded: false,
             #[cfg(target_os = "ios")]
             lifecycle: None,
+            leave: Rc::default(),
             #[cfg(target_os = "ios")]
             reserved: None,
             #[cfg(target_os = "ios")]
@@ -575,6 +579,7 @@ impl IsothermApp {
     pub fn update_run(&mut self) -> bool {
         let running = {
             let mut run = self.run.borrow_mut();
+            self.leave.resume(&mut run);
             run.sim.as_mut().is_some_and(|sim| {
                 sim.frame();
                 sim.phase() == Phase::Running
