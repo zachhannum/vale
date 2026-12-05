@@ -65,6 +65,8 @@ pub struct MonthInputs<'a> {
     /// In m/s.
     pub wind_east: &'a [f32],
     pub wind_north: &'a [f32],
+    /// The specific humidity of the air near the ground, in g/kg.
+    pub humidity: Option<&'a [f32]>,
 }
 
 /// The values of one month on the finishing grid, face by face.
@@ -313,40 +315,60 @@ impl Finisher {
                 *w = (*w + o).max(0.0);
             }
         }
-        // The rain of each cell of the simulation grid goes to its cells in
-        // proportion to the weight.
-        let r = s / self.n;
-        let n = self.n;
-        let mut sums = vec![0.0f64; n * n];
-        for y in 0..s {
-            for x in 0..s {
-                let k = y * s + x;
-                sums[(y / r) * n + x / r] += f64::from(self.area[first + k] * weight[k]);
-            }
-        }
-        let mut precipitation = Vec::with_capacity(s * s);
-        let mut snowfall = Vec::with_capacity(s * s);
-        for y in 0..s {
-            for x in 0..s {
-                let k = y * s + x;
-                let local = (y / r) * n + x / r;
-                let parent = face * n * n + local;
-                let pc = f64::from(inputs.precipitation[parent].max(0.0));
-                let p = if sums[local] > 0.0 {
-                    pc * f64::from(weight[k]) * self.parent_area[parent] / sums[local]
-                } else {
-                    pc
-                };
-                let t = f64::from(temperature[k]) + 273.15;
-                precipitation.push(p as f32);
-                snowfall.push((p * self.constants.snow_share(t)) as f32);
-            }
-        }
+        let precipitation = self.budget(face, inputs.precipitation, &weight);
+        let snowfall = (precipitation.iter().zip(&temperature))
+            .map(|(&p, &t)| {
+                (f64::from(p) * self.constants.snow_share(f64::from(t) + 273.15)) as f32
+            })
+            .collect();
         FinishedMonth {
             temperature,
             precipitation,
             snowfall,
         }
+    }
+}
+
+impl Finisher {
+    /// The mean of `values` over the cells of each cell of the simulation
+    /// grid on a face, by area.
+    fn cell_means(&self, face: usize, values: &[f32]) -> Vec<f64> {
+        let (s, n) = (self.size, self.n);
+        let r = s / n;
+        let first = face * s * s;
+        let mut sums = vec![0.0f64; n * n];
+        for y in 0..s {
+            for x in 0..s {
+                let k = y * s + x;
+                sums[(y / r) * n + x / r] += f64::from(self.area[first + k] * values[k]);
+            }
+        }
+        for (local, sum) in sums.iter_mut().enumerate() {
+            *sum /= self.parent_area[face * n * n + local];
+        }
+        sums
+    }
+
+    /// The finished precipitation of each cell of a face: the
+    /// precipitation of its cell of the simulation grid, times its weight
+    /// over the mean weight of that cell, by area. A cell of the simulation
+    /// grid with no weight spreads its rain evenly.
+    fn budget(&self, face: usize, precipitation: &[f32], weight: &[f32]) -> Vec<f32> {
+        let (s, n) = (self.size, self.n);
+        let r = s / n;
+        let means = self.cell_means(face, weight);
+        (0..s * s)
+            .map(|k| {
+                let local = (k / s / r) * n + (k % s) / r;
+                let pc = f64::from(precipitation[face * n * n + local].max(0.0));
+                let p = if means[local] > 0.0 {
+                    pc * f64::from(weight[k]) / means[local]
+                } else {
+                    pc
+                };
+                p as f32
+            })
+            .collect()
     }
 }
 
@@ -436,6 +458,7 @@ impl Rain {
         for t in &self.tiles[face * 16..face * 16 + 16] {
             // The mean wind and sea-level temperature over the core.
             let (mut ue, mut vn, mut temp, mut total) = (0.0, 0.0, 0.0, 0.0);
+            let mut q = 0.0;
             for y in t.y0..t.y0 + self.core {
                 for x in t.x0..t.x0 + self.core {
                     let i = (face * s + y) * s + x;
@@ -443,6 +466,7 @@ impl Rain {
                     let p = f.parent(i);
                     ue += a * f64::from(inputs.wind_east[p]);
                     vn += a * f64::from(inputs.wind_north[p]);
+                    q += a * inputs.humidity.map_or(0.0, |h| f64::from(h[p]) * 1e-3);
                     let local = y * s + x;
                     temp +=
                         a * (f64::from(temperature[local]) + c.lapse * f64::from(f.height_m[i]));
@@ -450,6 +474,7 @@ impl Rain {
                 }
             }
             let (ue, vn, temp) = (ue / total, vn / total, temp / total + 273.15);
+            let q = q / total;
             let wind = [
                 ue * t.east[0] + vn * t.north[0],
                 ue * t.east[1] + vn * t.north[1],
@@ -472,6 +497,7 @@ impl Rain {
                 gravity: c.gravity,
                 gas_constant: c.gas_constant,
                 cp: c.cp,
+                humidity: inputs.humidity.is_some().then_some(q),
             });
             orographic::rain(
                 &self.fft,
@@ -576,6 +602,7 @@ mod tests {
                 precipitation: &p,
                 wind_east: &ue,
                 wind_north: &vn,
+                humidity: None,
             },
         );
         (grid, finisher, month)
@@ -687,6 +714,7 @@ mod tests {
                 precipitation: &p,
                 wind_east: &ue,
                 wind_north: &vn,
+                humidity: None,
             };
             let start = std::time::Instant::now();
             for _ in 0..5 {

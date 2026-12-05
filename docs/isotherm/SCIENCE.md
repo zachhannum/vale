@@ -780,23 +780,19 @@ The precipitation has three parts. The first part is the background field `P_bg`
 P̂_oro(k, l) = C_w i σ ĥ(k, l) / ((1 − i m H_w)(1 + i σ τ_c)(1 + i σ τ_f))
 σ = U k + V l
 m² = (N_m² − σ²)(k² + l²) / σ²
-C_w = ρ_vs Γ_m / Γ
+C_w = ρ_v Γ_m / Γ
 H_w = R_v T² / (L Γ)
 ```
 
-`ĥ` is the Fourier transform of the heights, with the sea at 0. `(U, V)` is the monthly surface wind. Where `m²` is positive, the waves propagate, and `m` has the sign of `σ`. Elsewhere, the waves decay, and `m` is positive imaginary. `ρ_vs` is the density of water vapor at saturation at the temperature `T` at sea level, from the saturation pressure of Bolton (1980). `Γ` is the lapse rate of the model. `Γ_m` is the moist adiabatic lapse rate (Stull 2017):
+`ĥ` is the Fourier transform of the heights, with the sea at 0. `(U, V)` is the monthly surface wind. Where `m²` is positive, the waves propagate, and `m` has the sign of `σ`. Elsewhere, the waves decay, and `m` is positive imaginary. `ρ_v = ρ_vs min(q / q_s, 1)` is the density of the water vapor of the air. `ρ_vs` is its density at saturation at the temperature `T` at sea level, from the saturation pressure of Bolton (1980), and `q` is the monthly humidity of the model. The model of Smith and Barstad assumes saturated air. The upslope term of the section "Precipitation" also takes the humidity of the model in place of `q_s`. `Γ` is the lapse rate of the model. `Γ_m` is the moist adiabatic lapse rate (Stull 2017):
 
 ```
 Γ_m = g (1 + L r_s / (R_d T)) / (c_p + L² ε r_s / (R_d T²))
 ```
 
-`r_s` is the mixing ratio at saturation. The moist buoyancy frequency is the saturated form of Durran and Klemp (1982), without the term of the gradient of the total water, and 0 where it is negative:
+`r_s` is the mixing ratio at saturation. The moist buoyancy frequency `N_m` is the constant of Smith and Barstad (2004). The lapse rate of the model is fixed, so it gives no moist stability of its own.
 
-```
-N_m² = (g / T)(Γ_m − Γ)(1 + L q_s / (R_d T))
-```
-
-The model solves the equation on tiles. Each face has 4 by 4 tiles. A tile has a core of a quarter of the face and a margin of an eighth of the face on each side, from the next faces where it passes the edge. A Hann window takes the heights to 0 across the margin. The wind and `T` of a tile are the means over its core, by area. A tile with a wind below 0.5 m/s has no orographic rain. The model keeps the values of the core.
+The model solves the equation on tiles. Each face has 4 by 4 tiles. A tile has a core of a quarter of the face and a margin of an eighth of the face on each side, from the next faces where it passes the edge. A Hann window takes the heights to 0 across the margin. The wind, `T`, and `q` of a tile are the means over its core, by area. A tile with a wind below 0.5 m/s has no orographic rain. The model keeps the values of the core.
 
 The third part makes the water budget. The weight of a cell is `w = max(P_bg + P_oro, 0)`. The finished precipitation of cell `i` in cell `c` of the simulation grid is:
 
@@ -811,13 +807,14 @@ The snowfall is `P_i` times the share of snow of the section "Rain and snow" at 
 | Constant | Value | Source |
 | --- | --- | --- |
 | `τ_c`, `τ_f` | 1,000 s | Smith and Barstad (2004), who give 200 to 2,000 s |
+| `N_m` | 0.005 1/s | Smith and Barstad (2004) |
 | `R_v` | 461.5 J/(kg K) | Stull (2017) |
 | `L` | 2.5 × 10⁶ J/kg | Stull (2017) |
 | `ε` | 0.622 | Stull (2017) |
 
-The sources of Smith and Barstad (2004) and Durran and Klemp (1982) are not yet checked against their full text.
+The source of Smith and Barstad (2004) is not yet checked against its full text.
 
-Sources: Smith and Barstad (2004), Durran and Klemp (1982), Bolton (1980), Stull (2017).
+Sources: Smith and Barstad (2004), Bolton (1980), Stull (2017).
 
 ### Constants of the water cycle
 
@@ -1092,8 +1089,6 @@ DeCosmo, J., Katsaros, K. B., Smith, S. D., Anderson, R. J., Oost, W. A., Bumke,
 Dickinson, R. E., Henderson-Sellers, A., & Kennedy, P. J. (1993). Biosphere-Atmosphere Transfer Scheme (BATS) Version 1e as coupled to the NCAR Community Climate Model (NCAR Technical Note NCAR/TN-387+STR). https://doi.org/10.5065/D67W6959
 
 Donohoe, A., & Battisti, D. S. (2011). Atmospheric and surface contributions to planetary albedo. Journal of Climate, 24(16), 4402–4418. https://doi.org/10.1175/2011JCLI3946.1. The model uses the revised manuscript of 12 November 2010: https://atmos.uw.edu/~david/Donohoe_Battisti_Albedo.pdf
-
-Durran, D. R., & Klemp, J. B. (1982). On the effects of moisture on the Brunt-Väisälä frequency. Journal of the Atmospheric Sciences, 39(10), 2152–2158. https://doi.org/10.1175/1520-0469(1982)039<2152:OTEOMO>2.0.CO;2
 
 ECMWF. (2021). IFS Documentation CY47R3 – Part IV: Physical processes. European Centre for Medium-Range Weather Forecasts. https://doi.org/10.21957/eyrpir4vj
 

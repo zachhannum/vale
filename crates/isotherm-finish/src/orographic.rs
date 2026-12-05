@@ -13,10 +13,13 @@ const EPSILON: f64 = 0.622;
 /// (2004), who give 200 to 2,000 s.
 pub const TAU_S: f64 = 1000.0;
 
+/// The moist buoyancy frequency, in 1/s, from Smith and Barstad (2004).
+pub const N_M: f64 = 0.005;
+
 /// The constants of the model for one tile.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Moist {
-    /// The coefficient of the uplift sensitivity, `C_w = ρ_vs Γ_m / γ`, in
+    /// The coefficient of the uplift sensitivity, `C_w = ρ_v Γ_m / γ`, in
     /// kg/m³.
     pub cw: f64,
     /// The depth of the moist layer, `H_w = R_v T² / (L γ)`, in m.
@@ -41,6 +44,9 @@ pub struct Air {
     /// The gas constant of the air, in J/(kg K).
     pub gas_constant: f64,
     pub cp: f64,
+    /// The specific humidity of the surface air, in kg/kg. `None`: the air
+    /// is saturated.
+    pub humidity: Option<f64>,
 }
 
 /// The saturation vapor pressure at `t`, in K, after Bolton (1980), in Pa.
@@ -61,22 +67,21 @@ pub fn moist_lapse(air: &Air) -> f64 {
 
 impl Moist {
     /// The constants of the air of a tile. `C_w` and `H_w` are those of
-    /// Smith and Barstad (2004). The moist buoyancy frequency is the
-    /// saturated form of Durran and Klemp (1982), without the term
-    /// of the gradient of the total water: `N_m² = (g/T)(Γ_m − γ)(1 + L q_s
-    /// / (R_d T))`, and 0 where it is negative.
+    /// Smith and Barstad (2004), with the density of the water vapor of the
+    /// air `ρ_v = ρ_vs min(q / q_s, 1)` in place of its density at
+    /// saturation `ρ_vs`.
     pub fn new(air: &Air) -> Moist {
         let t = air.temperature_k.max(150.0);
         let gamma = air.lapse.max(1e-4);
         let gm = moist_lapse(air);
         let es = vapor_pressure(t).min(0.5 * air.pressure_pa);
-        let rho_vs = es / (R_V * t);
         let qs = EPSILON * es / (air.pressure_pa - (1.0 - EPSILON) * es);
-        let n2 = air.gravity / t * (gm - gamma) * (1.0 + LATENT * qs / (air.gas_constant * t));
+        let share = air.humidity.map_or(1.0, |q| (q / qs).clamp(0.0, 1.0));
+        let rho_v = share * es / (R_V * t);
         Moist {
-            cw: rho_vs * gm / gamma,
+            cw: rho_v * gm / gamma,
             hw: R_V * t * t / (LATENT * gamma),
-            nm: n2.max(0.0).sqrt(),
+            nm: N_M,
             tau_c: TAU_S,
             tau_f: TAU_S,
         }
@@ -287,6 +292,7 @@ mod tests {
             gravity: 9.81,
             gas_constant: 287.0,
             cp: 1004.0,
+            humidity: None,
         };
         let moist = Moist::new(&air);
         let p = solve(&hill(), (10.0, 0.0), &moist);
