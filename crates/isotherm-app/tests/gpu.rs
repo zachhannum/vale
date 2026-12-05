@@ -739,7 +739,7 @@ fn model_gpu() -> &'static isotherm_gpu::Gpu {
 fn the_gpu_step_has_a_measured_time() {
     let gpu = model_gpu();
     let world = isotherm_world::World::flat("Flat", isotherm_world::Planet::earth(), 8);
-    let ms = isotherm_app::memory::measure_gpu_ms_per_step(gpu, &world, 32).expect("a time");
+    let ms = isotherm_app::memory::measure_gpu_ms_per_step(gpu, &world).expect("a time");
     assert!(ms > 0.0 && ms.is_finite(), "{ms}");
 }
 

@@ -6,7 +6,7 @@ use isotherm_app::app::{IsothermApp, Layout};
 use isotherm_app::memory;
 
 #[test]
-fn the_measure_ends_soon_and_gives_a_finite_year_for_each_grid() {
+fn the_measure_ends_soon_and_gives_a_finite_year() {
     let start = Instant::now();
     let mut app = IsothermApp::sample(Layout::Pad).unwrap();
     app.measure_device();
@@ -18,21 +18,16 @@ fn the_measure_ends_soon_and_gives_a_finite_year_for_each_grid() {
         std::thread::sleep(Duration::from_millis(20));
     }
     let speed = app.speed.expect("a speed");
-    for n in memory::QUALITIES {
-        let year = speed.year_seconds(n, None);
-        assert!(year.is_finite() && year > 0.0, "grid {n}: {year}");
-        eprintln!("grid {n}: {year:.1} s a year");
-    }
-    // The preview at 32 costs less than the core at 64.
-    assert!(speed.year_seconds(32, None) < speed.year_seconds(64, None));
-    let offered = memory::qualities(None, Some(&speed));
-    assert_eq!(offered.first(), Some(&32));
+    let year = speed.year_seconds(None);
+    assert!(year.is_finite() && year > 0.0, "{year}");
+    eprintln!("{year:.1} s a year");
+    assert_eq!(memory::qualities(), vec![memory::SIM_GRID]);
     eprintln!("the measure took {:.2?}", start.elapsed());
 }
 
 #[test]
 #[ignore = "gpu"]
-fn the_gpu_measure_gives_a_finite_year_for_each_grid() {
+fn the_gpu_measure_gives_a_finite_year() {
     let start = Instant::now();
     let gpu = isotherm_gpu::Gpu::new(false).expect("a GPU");
     let planet = IsothermApp::sample(Layout::Pad)
@@ -42,15 +37,13 @@ fn the_gpu_measure_gives_a_finite_year_for_each_grid() {
         .planet
         .clone();
     let world = isotherm_world::World::flat("Measure", planet, 8);
-    let gpu_speed = memory::GpuSpeed::measure(&gpu, &world).expect("a measure");
+    let ms = memory::measure_gpu_ms_per_step(&gpu, &world).expect("a measure");
     eprintln!("the GPU measure took {:.2?}", start.elapsed());
     let speed = memory::Speed {
-        gpu: Some(gpu_speed),
-        ..memory::Speed::cpu(1.0, f64::INFINITY)
+        cpu_ms: f64::INFINITY,
+        gpu_ms: Some(ms),
     };
-    for n in memory::QUALITIES {
-        let year = speed.year_seconds(n, Some(1 << 40));
-        assert!(year.is_finite() && year > 0.0, "grid {n}: {year}");
-        eprintln!("grid {n}: {year:.1} s a year");
-    }
+    let year = speed.year_seconds(Some(1 << 40));
+    assert!(year.is_finite() && year > 0.0, "{year}");
+    eprintln!("{year:.1} s a year");
 }

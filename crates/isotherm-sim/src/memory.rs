@@ -115,7 +115,10 @@ mod tests {
             assert!(close(got, model_bytes(n)), "{n}: {got}");
             let room = (KEEP_YEARS * size_of::<Arc<Vec<Field>>>()) as u64;
             let snapshot = model.snapshot().heap_bytes() + year_bytes(n) + room;
-            assert!(close(snapshot, snapshot_bytes(n)), "{n} snapshot: {snapshot}");
+            assert!(
+                close(snapshot, snapshot_bytes(n)),
+                "{n} snapshot: {snapshot}"
+            );
         }
     }
 
