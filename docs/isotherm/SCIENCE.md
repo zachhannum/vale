@@ -653,7 +653,7 @@ Each landmass is an island with its own constant `ψ`, except the largest, which
 
 The term of `f` drops out on the coast, because no water flows through it. The island rule of Godfrey (1989) is this condition in the limit of a thin western boundary layer. In the model, an island is one unknown, and its row is the sum of the rows of its cells times their areas. Water thus flows around Antarctica, and through the passages between the continents. A world with no land has no gyres.
 
-The model solves the equation on the grid of the model. BiCGSTAB (the biconjugate gradient method, stabilized) with a Jacobi preconditioner solves it to a relative residual of 10⁻⁶, from the `ψ` of the month before. The solve uses the mean wind of each month, at the end of the month. The currents of a month drive the heat of the next month. The transport through each edge of a cell of the model is `ψ` at the start of the edge minus `ψ` at its end, as on the C grid of Arakawa and Lamb (1977). The transports of a cell thus sum to 0, and a western boundary current narrower than a cell keeps its full transport. `ψ` at a corner is the mean of the cells of the gyres near it, with weights that fall to 0 at the distance of one cell of the gyres. A corner on a coast takes the `ψ` of its land, so no water flows through a coast. Both cells of an edge use the same `ψ` at its corners. The upwind step thus keeps the heat exactly.
+The model solves the equation on the grid of the model. A sparse LU factorization without pivoting solves it. The operator does not change during a run, so the model factors it once at the start of the run, and each month takes two triangular solves. With the least friction above, the weights of the neighbors in each row are not positive and the diagonal is at least their sum, so the elimination without pivoting is stable (Golub and Van Loan 2013, section 3.4). A nested dissection orders the unknowns (George 1973). It splits the unknowns at the median of the coordinate with the largest spread, and puts the unknowns of one half that touch the other half after both halves. An island sits at the mean of the centers of its shore cells. A row with more than 16 entries, such as the row of a large island, comes last, as a dense row does in the ordering of Amestoy et al. (1996). The factorization is the up-looking method of Davis (2006) for Cholesky, which computes each row of `L` and the same column of `U` together. If a pivot is 0, or if the factors do not fit their memory, BiCGSTAB (the biconjugate gradient method, stabilized) with a Jacobi preconditioner solves the system instead, to a relative residual of 10⁻⁶, from the `ψ` of the month before. The solve uses the mean wind of each month, at the end of the month. The currents of a month drive the heat of the next month. The transport through each edge of a cell of the model is `ψ` at the start of the edge minus `ψ` at its end, as on the C grid of Arakawa and Lamb (1977). The transports of a cell thus sum to 0, and a western boundary current narrower than a cell keeps its full transport. `ψ` at a corner is the mean of the cells of the gyres near it, with weights that fall to 0 at the distance of one cell of the gyres. A corner on a coast takes the `ψ` of its land, so no water flows through a coast. Both cells of an edge use the same `ψ` at its corners. The upwind step thus keeps the heat exactly.
 
 The surface current is the current at 15 m, the depth of the drogues of the drifters of the Global Drifter Program. It is the geostrophic current, uniform over the thermocline as in a reduced-gravity model of the upper ocean (Vallis 2017), plus the Ekman current at 15 m of Ralph and Niiler (1999). The geostrophic current of a cell comes from the normal speed of its four edges, `u_g = Σ (F_e / (L_e H_c)) n_e / 2`, with `F_e` the transport through the edge, `L_e` its length, and `n_e` its outward normal.
 
@@ -955,6 +955,8 @@ Adler, R., Wang, J.-J., Sapiano, M., Huffman, G., Chiu, L., Xie, P.-P., Ferraro,
 
 Allen, R. G., Pereira, L. S., Raes, D., & Smith, M. (1998). Crop evapotranspiration: Guidelines for computing crop water requirements (FAO Irrigation and Drainage Paper 56). Food and Agriculture Organization of the United Nations. https://www.fao.org/3/X0490E/x0490e00.htm
 
+Amestoy, P. R., Davis, T. A., & Duff, I. S. (1996). An approximate minimum degree ordering algorithm. SIAM Journal on Matrix Analysis and Applications, 17(4), 886–905. https://doi.org/10.1137/S0895479894278952
+
 Arakawa, A., & Lamb, V. R. (1977). Computational design of the basic dynamical processes of the UCLA general circulation model. Methods in Computational Physics, 17, 173–265. https://doi.org/10.1016/B978-0-12-460817-7.50009-4
 
 Armour, K. C., Siler, N., Donohoe, A., & Roe, G. H. (2019). Meridional atmospheric heat transport constrained by energetics and mediated by large-scale diffusion. Journal of Climate, 32(12), 3655–3680. https://doi.org/10.1175/JCLI-D-18-0563.1. The model uses the revised manuscript of January 2019: https://eartharxiv.org/repository/object/1237/download/2843/
@@ -980,6 +982,8 @@ Calov, R., & Greve, R. (2005). A semi-analytical solution for the positive degre
 Copernicus Climate Change Service. (2019). ERA5 monthly averaged data on single levels from 1940 to present. Copernicus Climate Change Service (C3S) Climate Data Store (CDS). https://doi.org/10.24381/cds.f17050d7
 
 Codron, F. (2012). Ekman heat transport for slab oceans. Climate Dynamics, 38(1–2), 379–389. https://doi.org/10.1007/s00382-011-1031-3
+
+Davis, T. A. (2006). Direct Methods for Sparse Linear Systems. SIAM. https://doi.org/10.1137/1.9780898718881
 
 DeCosmo, J., Katsaros, K. B., Smith, S. D., Anderson, R. J., Oost, W. A., Bumke, K., & Chadwick, H. (1996). Air-sea exchange of water vapor and sensible heat: The Humidity Exchange Over the Sea (HEXOS) results. Journal of Geophysical Research: Oceans, 101(C5), 12001–12016. https://doi.org/10.1029/95JC03796
 
@@ -1011,9 +1015,13 @@ Frierson, D. M. W., Lu, J., & Chen, G. (2007). Width of the Hadley cell in simpl
 
 Gent, P. R., & McWilliams, J. C. (1990). Isopycnal mixing in ocean circulation models. Journal of Physical Oceanography, 20(1), 150–155. https://doi.org/10.1175/1520-0485(1990)020<0150:IMIOCM>2.0.CO;2
 
+George, A. (1973). Nested dissection of a regular finite element mesh. SIAM Journal on Numerical Analysis, 10(2), 345–363. https://doi.org/10.1137/0710032
+
 Gill, A. E. (1968). A linear model of the Antarctic Circumpolar Current. Journal of Fluid Mechanics, 32(3), 465–488. https://doi.org/10.1017/S0022112068000868
 
 Godfrey, J. S. (1989). A Sverdrup model of the depth-integrated flow for the world ocean allowing for island circulations. Geophysical and Astrophysical Fluid Dynamics, 45(1–2), 89–112. https://doi.org/10.1080/03091928908208894
+
+Golub, G. H., & Van Loan, C. F. (2013). Matrix Computations (4th ed.). Johns Hopkins University Press.
 
 Green, J. S. A. (1970). Transfer properties of the large-scale eddies and the general circulation of the atmosphere. Quarterly Journal of the Royal Meteorological Society, 96(408), 157–185. https://doi.org/10.1002/qj.49709640802
 

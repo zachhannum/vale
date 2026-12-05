@@ -528,6 +528,22 @@ impl IsothermApp {
         memory::budget(memory::available(), terrain_face_size)
     }
 
+    /// The memory for a run of the measure of the Time model button: the
+    /// budget less the run of the open world, which keeps its memory while
+    /// it pauses.
+    pub fn bench_budget(&self) -> Option<u64> {
+        let budget = self.memory_budget()?;
+        if !self.has_run() {
+            return Some(budget);
+        }
+        let open = if self.gpu_for(self.quality).is_some() {
+            memory::gpu_run_bytes(self.quality)
+        } else {
+            memory::run_bytes(self.quality)
+        };
+        Some(budget.saturating_sub(open))
+    }
+
     /// The GPU of a run at face size `n`, if `n` is the simulation grid and
     /// the GPU step is faster.
     pub fn gpu_for(&self, face_size: usize) -> Option<&isotherm_gpu::Gpu> {
@@ -647,8 +663,12 @@ impl IsothermApp {
     }
 
     /// Starts a new run of the world at the quality setting, from year 0.
-    /// The result of the old run goes at once.
+    /// The result of the old run goes at once. Nothing starts during a
+    /// measure of the Time model button.
     pub fn start_run(&mut self) {
+        if crate::bench::busy() {
+            return;
+        }
         let key = self.doc.settings_key(self.quality);
         let gpu = self.gpu_for(self.quality);
         let mut sim = Simulation::new(&self.doc.world, self.quality, key, self.threaded, gpu);
@@ -662,9 +682,10 @@ impl IsothermApp {
         self.start_run();
     }
 
-    /// Continues a paused run whose settings are current.
+    /// Continues a paused run whose settings are current, except during a
+    /// measure of the Time model button.
     pub fn play(&mut self) {
-        if self.stale() {
+        if self.stale() || crate::bench::busy() {
             return;
         }
         if let Some(sim) = self.run.borrow_mut().sim.as_mut() {

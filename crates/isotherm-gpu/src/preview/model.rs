@@ -1066,7 +1066,7 @@ impl GpuPreviewModel {
         use isotherm_sim::{circulation, gyre};
         let per_cell =
             8 + Grid::bytes_per_cell() + 1 + 3 * 8 + (circulation::F64_PER_CELL * 8) as u64 + 2 * 4;
-        (6 * n * n) as u64 * per_cell + gyre::bytes(n) + Air::bytes(n)
+        (6 * n * n) as u64 * per_cell + gyre::bytes(n) + gyre::factor_bytes(n) + Air::bytes(n)
     }
 
     /// The heap bytes that this run keeps on the CPU, other than the
