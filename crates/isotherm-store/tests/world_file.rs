@@ -90,6 +90,18 @@ fn a_world_round_trips() {
 }
 
 #[test]
+fn the_quality_round_trips_with_no_undo_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut file = WorldFile::create(path(&dir), &world(), "").unwrap();
+    assert_eq!(file.quality().unwrap(), None);
+    file.set_quality(256).unwrap();
+    drop(file);
+    let (file, _) = reopen(&path(&dir));
+    assert_eq!(file.quality().unwrap(), Some(256));
+    assert!(!file.can_undo());
+}
+
+#[test]
 fn create_refuses_a_path_that_exists() {
     let dir = tempfile::tempdir().unwrap();
     WorldFile::create(path(&dir), &world(), "").unwrap();
