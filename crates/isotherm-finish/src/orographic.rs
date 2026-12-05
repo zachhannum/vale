@@ -301,4 +301,74 @@ mod tests {
         let east = p[row + N / 2 + 10];
         assert!(west > 0.0 && east < 0.0, "west {west}, east {east}");
     }
+
+    fn air(humidity: Option<f64>) -> Air {
+        Air {
+            temperature_k: 288.0,
+            pressure_pa: 101_325.0,
+            lapse: 0.0065,
+            gravity: 9.81,
+            gas_constant: 287.0,
+            cp: 1004.0,
+            humidity,
+        }
+    }
+
+    /// `C_w` scales with the humidity of the air up to saturation, and the
+    /// other constants do not depend on it.
+    #[test]
+    fn the_uplift_sensitivity_takes_the_humidity_of_the_air() {
+        let saturated = Moist::new(&air(None));
+        let es = vapor_pressure(288.0);
+        let qs = EPSILON * es / (101_325.0 - (1.0 - EPSILON) * es);
+        let half = Moist::new(&air(Some(0.5 * qs)));
+        assert!((half.cw / saturated.cw - 0.5).abs() < 1e-9, "{half:?}");
+        assert_eq!((half.hw, half.nm), (saturated.hw, saturated.nm));
+        assert_eq!(Moist::new(&air(Some(2.0 * qs))), saturated);
+        assert_eq!(Moist::new(&air(Some(0.0))).cw, 0.0);
+    }
+
+    /// Over a sinusoidal ridge `h0 cos(k x)` in a wind `U` across it, the
+    /// rain is one wave: `P = Re[C_w i U k h0 e^{ikx} / ((1 − i m H_w)
+    /// (1 + i U k τ_c)(1 + i U k τ_f))]`, with `m = N_m / U` in the
+    /// hydrostatic limit `U k ≪ N_m` (Smith and Barstad 2004, Sect. 2).
+    #[test]
+    fn gives_the_rain_of_a_sinusoidal_ridge() {
+        let moist = Moist {
+            cw: 0.004,
+            hw: 2500.0,
+            nm: 0.005,
+            tau_c: 1000.0,
+            tau_f: 1500.0,
+        };
+        let u = 10.0;
+        let k = 2.0 * std::f64::consts::PI / (N as f64 * DX);
+        let mut h = vec![0.0; N * N];
+        for j in 0..N {
+            for i in 0..N {
+                h[j * N + i] = (H0 * (k * i as f64 * DX).cos()) as f32;
+            }
+        }
+        let p = solve(&h, (u, 0.0), &moist);
+        let sigma = u * k;
+        assert!(sigma / moist.nm < 0.03, "hydrostatic");
+        let m = moist.nm / u;
+        // The transfer function as (re, im) pairs.
+        let mul = |a: (f64, f64), b: (f64, f64)| (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0);
+        let bottom = mul(
+            mul((1.0, -m * moist.hw), (1.0, sigma * moist.tau_c)),
+            (1.0, sigma * moist.tau_f),
+        );
+        let norm = bottom.0 * bottom.0 + bottom.1 * bottom.1;
+        let top = (0.0, moist.cw * sigma * H0);
+        let t = mul(top, (bottom.0 / norm, -bottom.1 / norm));
+        let amplitude = (t.0 * t.0 + t.1 * t.1).sqrt();
+        let mut worst = 0.0f64;
+        for i in 0..N {
+            let phase = k * i as f64 * DX;
+            let exact = t.0 * phase.cos() - t.1 * phase.sin();
+            worst = worst.max((f64::from(p[N / 3 * N + i]) - exact).abs());
+        }
+        assert!(worst < 0.01 * amplitude, "error {worst} of {amplitude}");
+    }
 }
