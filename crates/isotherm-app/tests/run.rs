@@ -3,6 +3,7 @@
 
 use isotherm_app::app::{IsothermApp, Layout};
 use isotherm_app::document::Document;
+use isotherm_app::explore::Layer;
 use isotherm_app::run::{CapsuleState, Maps, Phase, Progress};
 use isotherm_fields::{KEEP_YEARS, Output, Period};
 use isotherm_sim::{RunState, STEPS_PER_YEAR};
@@ -20,7 +21,7 @@ fn world_file(dir: &std::path::Path) -> std::path::PathBuf {
 
 fn open(path: &std::path::Path) -> IsothermApp {
     let mut app = IsothermApp::new(Document::open(path).unwrap(), Layout::Pad);
-    app.quality = FACE;
+    app.grid = FACE;
     app
 }
 
@@ -145,12 +146,10 @@ fn an_undo_back_to_the_settings_of_the_run_makes_it_current_again() {
     app.play();
     assert_eq!(app.phase(), Phase::Running);
 
-    // A new quality makes the result out of date, and the old one makes it
-    // current again.
-    app.set_quality(8);
-    assert_eq!(app.phase(), Phase::Paused);
-    assert!(app.stale());
-    app.set_quality(FACE);
+    // A new quality only changes the finishing grid, so the run goes on and
+    // its result stays current.
+    app.set_quality(64);
+    assert_eq!(app.phase(), Phase::Running);
     assert!(!app.stale());
 }
 
@@ -303,7 +302,7 @@ fn the_world_file_keeps_the_result_and_its_out_of_date_state() {
     );
 
     let mut app = IsothermApp::new(Document::open(&path).unwrap(), Layout::Pad);
-    assert_eq!(app.quality, FACE);
+    assert_eq!(app.grid, FACE);
     assert_eq!(app.capsule(), CapsuleState::OutOfDate);
     assert_eq!(app.maps(), Some(&maps));
     app.undo();
@@ -386,4 +385,41 @@ fn a_warm_start_from_the_state_of_another_grid_starts_cold() {
         "{text}"
     );
     assert!(text.ends_with(", not stable"), "{text}");
+}
+
+#[test]
+fn the_finishing_step_gives_the_temperature_the_rain_and_the_snow_on_its_grid() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = open(&world_file(dir.path()));
+    app.set_quality(16);
+    app.start_run();
+    run_to(&mut app, u64::from(STEPS_PER_YEAR));
+    let maps = app.maps().expect("the maps of a year");
+    let finished = maps.finished.as_deref().expect("the finished maps");
+    assert_eq!(finished.face_size(), Some(16));
+    for output in [Output::Temperature, Output::Precipitation, Output::Snowfall] {
+        let field = finished.field(output).expect("a finished output");
+        assert!(field.get(Period::Year).is_some(), "{output:?}");
+    }
+    // The layers of the temperature and the rain read the finished maps,
+    // and the others read the maps of the run.
+    for layer in [
+        Layer::Temperature,
+        Layer::Precipitation,
+        Layer::Snow,
+        Layer::ClimateClass,
+    ] {
+        assert_eq!(
+            app.layer_maps(layer).unwrap().face_size(),
+            Some(16),
+            "{layer:?}"
+        );
+    }
+    assert_eq!(
+        app.layer_maps(Layer::Humidity).unwrap().face_size(),
+        Some(FACE)
+    );
+    // At the grid of the run, there is no finishing step.
+    app.set_quality(FACE);
+    assert!(app.maps().unwrap().finished.is_none());
 }

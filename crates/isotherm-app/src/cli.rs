@@ -101,6 +101,10 @@ pub struct Args {
     /// grid as a result that takes no step.
     #[arg(long, value_name = "N", default_value_t = 32, value_parser = parse_grid)]
     pub grid: usize,
+    /// The cells on each face of the finishing grid: 32, 64, 128, or 256.
+    /// With none, the app takes the default quality that fits.
+    #[arg(long, value_name = "N", value_parser = parse_quality)]
+    pub quality: Option<usize>,
     /// The hardware that runs the steps of `--run-years`.
     #[arg(long, value_enum, default_value_t)]
     pub engine: EngineArg,
@@ -193,6 +197,14 @@ fn parse_grid(text: &str) -> Result<usize, String> {
         return Err(format!(
             "the grid must have 4 to 256 cells on each face, got {n}"
         ));
+    }
+    Ok(n)
+}
+
+fn parse_quality(text: &str) -> Result<usize, String> {
+    let n: usize = text.trim().parse().map_err(|e| format!("{e}"))?;
+    if !crate::memory::QUALITIES.contains(&n) {
+        return Err(format!("the quality must be 32, 64, 128, or 256, got {n}"));
     }
     Ok(n)
 }

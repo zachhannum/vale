@@ -21,6 +21,7 @@ vale-store.workspace = true
 vale-terrain.workspace = true
 isotherm-classify.workspace = true
 isotherm-fields.workspace = true
+isotherm-finish.workspace = true
 isotherm-gpu.workspace = true
 isotherm-import.workspace = true
 isotherm-sim.workspace = true

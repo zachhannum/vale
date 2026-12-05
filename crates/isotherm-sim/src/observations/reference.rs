@@ -107,9 +107,12 @@ pub struct PointReference {
     pub height_m: f64,
     /// The yearly mean surface air temperature, in °C.
     pub year_c: f64,
+    /// The yearly mean precipitation, in mm/day, if the file has it.
+    pub precipitation: Option<f64>,
 }
 
-/// Reads a file of points: rows `point LAT LON HEIGHT_M YEAR_C`. Lines that
+/// Reads a file of points: rows `point LAT LON HEIGHT_M YEAR_C`, with the
+/// precipitation in mm/day as a fifth number if the file has it. Lines that
 /// start with `#` are comments.
 pub fn parse_points(text: &str) -> Result<Vec<PointReference>, String> {
     let mut points = Vec::new();
@@ -126,14 +129,17 @@ pub fn parse_points(text: &str) -> Result<Vec<PointReference>, String> {
         let numbers: Vec<f64> = words
             .map(|w| w.parse::<f64>().map_err(|_| error()))
             .collect::<Result<_, _>>()?;
-        let [lat, lon, height_m, year_c] = numbers[..] else {
-            return Err(error());
+        let (lat, lon, height_m, year_c, precipitation) = match numbers[..] {
+            [lat, lon, h, t] => (lat, lon, h, t, None),
+            [lat, lon, h, t, p] => (lat, lon, h, t, Some(p)),
+            _ => return Err(error()),
         };
         points.push(PointReference {
             lat,
             lon,
             height_m,
             year_c,
+            precipitation,
         });
     }
     Ok(points)

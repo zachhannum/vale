@@ -133,7 +133,7 @@ fn world_file(dir: &std::path::Path) -> IsothermApp {
     let path = dir.join("world.gpkg");
     WorldFile::create(&path, &World::flat("Run", Planet::earth(), 16), "").unwrap();
     let mut app = IsothermApp::new(Document::open(&path).unwrap(), Layout::Pad);
-    app.quality = RUN_FACE;
+    app.grid = RUN_FACE;
     app
 }
 
@@ -302,7 +302,7 @@ fn the_overlay_has_the_resolution_of_the_terrain() {
 #[test]
 fn the_month_bar_works_during_a_run() {
     let mut app = sample(None);
-    app.quality = RUN_FACE;
+    app.grid = RUN_FACE;
     let mut h = harness(app);
     click(&mut h, RUN_CLIMATE);
     assert!(h.state().running());
@@ -751,6 +751,22 @@ fn a_quality_of_the_run_panel_sets_the_quality() {
     let mut h = harness(app);
     click(&mut h, "Medium");
     assert_eq!(h.state().quality, 64);
+    assert!(!h.state().stale());
+}
+
+#[test]
+fn the_quality_setting_has_four_touch_size_segments() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = only(run_app(dir.path()), Panel::Run);
+    app.qualities = isotherm_app::memory::QUALITIES.to_vec();
+    let h = harness(app);
+    for name in ["Coarse", "Medium", "Fine", "Finest"] {
+        let rect = control(&h, name).unwrap_or_else(|| panic!("{name}"));
+        assert!(
+            rect.height() >= vale_shell::pad::metrics::TOUCH,
+            "{name}: {rect:?}"
+        );
+    }
 }
 
 /// The sample world with a run that failed: its star has no number for a

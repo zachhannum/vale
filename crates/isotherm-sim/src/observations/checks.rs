@@ -1,14 +1,12 @@
 //! The checks of a run against the reference of its grid.
 
 use isotherm_fields::Output;
-use vale_terrain::math::lonlat_to_dir;
 
-use super::reference::{Kind, PointReference, Reference};
+use super::reference::{Kind, Reference};
 use super::stats::{
     mean, peak_latitude, rms, sign_change_latitude, vector_correlation, zonal_means,
 };
 use super::{ANTARCTICA_DEG, Check, Goal, RunMeans, stats};
-use crate::Fine;
 use crate::grid::Grid;
 
 /// The width of a band of latitude of the checks of the latitude of a
@@ -61,7 +59,7 @@ impl LatLonBox {
     }
 }
 
-const fn bx(south: f64, north: f64, west: f64, east: f64) -> LatLonBox {
+pub(super) const fn bx(south: f64, north: f64, west: f64, east: f64) -> LatLonBox {
     LatLonBox {
         south,
         north,
@@ -665,32 +663,10 @@ fn temperature_cell_checks(c: &Cells) -> Vec<Check> {
             monthly(&c.sea),
         ),
     ];
-    if let (Some(fine), false) = (c.run.fine, c.reference.points.is_empty()) {
-        out.push(Check::new(
-            "land_points",
-            "RMS error of the yearly mean of each land point of 1°",
-            "K",
-            Goal::AtMost(3.5),
-            2,
-            c.run
-                .year(Output::Temperature)
-                .map(|year| point_rms(fine, year, &c.reference.points)),
-        ));
+    if !c.reference.points.is_empty() {
+        out.extend(super::finished::point_checks(c.run, &c.reference.points));
     }
     out
-}
-
-/// The RMS error of the fine yearly mean at the mean height of each land
-/// point, weighted by the area of the point.
-fn point_rms(fine: &Fine, year: &[f32], points: &[PointReference]) -> f64 {
-    let (sum, weight) = points.iter().fold((0.0, 0.0), |(s, w), p| {
-        let d = lonlat_to_dir(p.lon, p.lat);
-        let model = f64::from(fine.temperature_at_height(year, d, p.height_m as f32, true));
-        let area = p.lat.to_radians().cos();
-        let e = model - p.year_c;
-        (s + e * e * area, w + area)
-    });
-    (sum / weight).sqrt()
 }
 
 /// The RMS errors of the monthly values of each cell of the outputs other
