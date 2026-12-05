@@ -1195,6 +1195,9 @@ impl IsothermApp {
         if let Some(view) = view {
             app.apply_view(&view);
         }
+        if let Some(period) = args.period {
+            app.explore.period = period;
+        }
         if start_screen {
             app.screen = Screen::Start;
         }

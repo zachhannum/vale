@@ -512,7 +512,7 @@ The north wind at 10 m carries the Eulerian mean flux of the lower layer in the 
 
 The zonal model steps in sub-steps. Each sub-step is a three-stage Runge-Kutta step that keeps the total variation (Shu and Osher 1988).
 
-The damped mode, which gives the wind and the pressure that vary with longitude, is solved with restarted GMRES (Saad and Schultz 1986), with one V-cycle as the preconditioner, to a relative residual of 10⁻⁶. Its pressure at the ground is `ρ g′ η / 2`: under a rigid lid with no flow of the whole column, a rise `η` of the interface changes the pressure at the ground by `ρ g′ η h₁ / H`.
+The damped mode, which gives the wind and the pressure that vary with longitude, is solved with restarted GMRES (Saad and Schultz 1986), with one V-cycle as the preconditioner, to a relative residual of 10⁻⁶. The wind of the damped mode takes the gradient of `η` from a weighted least-squares fit of a quadratic to the cells around each cell (the 4 neighbors and the 4 cells at the corners). Its error is of second order on each cell. The linear fit to the 4 neighbors is of first order next to a face edge, so the divergence of its wind has an error there that does not shrink with the grid. Its pressure at the ground is `ρ g′ η / 2`: under a rigid lid with no flow of the whole column, a rise `η` of the interface changes the pressure at the ground by `ρ g′ η h₁ / H`.
 
 Sources: Gent and McWilliams (1990), Green (1970), Held (1975), Held (2000), Held and Larichev (1996), Held and Suarez (1994), Saad and Schultz (1986), Shu and Osher (1988), Stone (1972), Stull (1988), Vallis (2017).
 
@@ -535,7 +535,7 @@ C ∂q/∂t = −∇·(ρ_a H_t m_e q u) + C K ∇²q + E − P
 
 `u` is the surface wind of the step. `H_t = 820 m` is the depth of the air that the surface wind moves. The return flow above that air carries less water, so `H_t` is less than `H_q`. `H_t` is tuned to the runoff of the land of the Earth preset. `m_e` is the smaller `m` of the two cells of an edge. Only the air above both cells crosses the edge, so a plateau takes less water from the low ground beside it. `K` is the diffusivity of moist static energy of each hemisphere, from the section "Transport of moist static energy".
 
-The transport is a first-order upwind step in flux form, so the water is conserved. The convergence of the wind brings water to a cell. The sub-steps keep the outflow of each cell in one sub-step at most all of its water, with the mean wind of the month before. A sub-step never takes more than the water of a cell.
+The transport is a first-order upwind step in flux form, so the water is conserved. The wind through an edge is the mean of the winds that the two cells reconstruct at the midpoint of the edge with their least-squares gradients. At a face edge, the point halfway between the two cell centers is not on the midpoint of the edge, so the plain mean of the two winds gives a smooth wind a false divergence there. The convergence of the wind brings water to a cell. The sub-steps keep the outflow of each cell in one sub-step at most all of its water, with the mean wind of the month before. A sub-step never takes more than the water of a cell.
 
 The diffusion is an implicit step of `∂q/∂t = K ∇²q`. The multigrid of the energy balance solves it in 3 V-cycles, from no change. The solve finds the change of one step, so 3 V-cycles are sufficient. This step does not keep the water exactly, because the column `C` differs between cells. After the step, one factor on `q` in all cells gives back the water of the air before the step.
 
