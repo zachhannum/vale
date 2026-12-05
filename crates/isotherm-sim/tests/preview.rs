@@ -60,3 +60,22 @@ fn a_snow_that_is_not_finite_on_open_sea_fails_the_run() {
     model.run(u64::from(STEPS_PER_MONTH));
     assert_eq!(model.end(), Some(RunEnd::Failed));
 }
+
+#[test]
+fn a_share_of_ice_that_is_not_finite_fails_the_run() {
+    let world = earth();
+    let mut model = Model::new(&world, 16);
+    model.run(u64::from(STEPS_PER_YEAR));
+    let base = model.snapshot();
+    let open = base.ice_m.len() / 2;
+    let iced = (0..base.ice_m.len())
+        .find(|&i| base.ice_m[i] > 0.0)
+        .unwrap();
+    for cell in [open, iced] {
+        let mut state = base.clone();
+        state.ice_fraction[cell] = f64::NAN;
+        let mut model = Model::restore(&world, state).unwrap();
+        model.run(u64::from(STEPS_PER_MONTH));
+        assert_eq!(model.end(), Some(RunEnd::Failed), "cell {cell}");
+    }
+}

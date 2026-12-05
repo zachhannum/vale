@@ -67,7 +67,9 @@ pub fn settle(frozen: bool, cell: [f64; 4], h: &Heat) -> [f64; 4] {
     }
     if ice <= 0.0 && frozen {
         let t1 = (h.air_capacity * t + h.ocean_capacity * h.freezing_k) / capacity;
-        return [0.0, 0.0, 0.0, t1];
+        // A snow that is not finite stays for the check of the run.
+        let snow = if snow.is_finite() { 0.0 } else { snow };
+        return [0.0, 0.0, snow, t1];
     }
     cell
 }
@@ -225,6 +227,12 @@ impl Drift {
             if land[i] {
                 continue;
             }
+            // A cell with a value that is not finite keeps its state for the
+            // check of the run.
+            let own = [ice[i], fraction[i], snow[i * snow_stride], ground[i]];
+            if !own.iter().all(|x| x.is_finite()) {
+                continue;
+            }
             let area = grid.area(i);
             let [h, a, mass, ts] = self.old[i];
             let (mut vol, mut cover, mut snow_mass) = (h * area, a * area, mass * area);
@@ -247,12 +255,10 @@ impl Drift {
                     heat += w * c[1] * c[3];
                 }
             }
-            // A value that is not finite stays for the check of the run.
             if vol <= 0.0 {
-                let zero = |x: f64| if x.is_finite() { 0.0 } else { x };
-                ice[i] = zero(ice[i]);
-                fraction[i] = zero(fraction[i]);
-                snow[i * snow_stride] = zero(snow[i * snow_stride]);
+                ice[i] = 0.0;
+                fraction[i] = 0.0;
+                snow[i * snow_stride] = 0.0;
                 continue;
             }
             // Rounding can leave a little ice with no cover. The ice stays,

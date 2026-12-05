@@ -150,6 +150,7 @@ impl State {
         self.temperature.iter().all(|t| t.is_finite() && *t > 0.0)
             && self.ground.iter().all(|t| t.is_finite())
             && self.ice.iter().all(|x| x.is_finite())
+            && self.ice_fraction.iter().all(|x| x.is_finite())
             && self.deep.iter().all(|t| t.is_finite() && *t > 0.0)
             && self.snow.iter().all(|x| x.is_finite())
     }

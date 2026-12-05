@@ -439,3 +439,53 @@ fn a_step_of_the_sd_model_drifts_its_ice_with_its_wind() {
     let r = dot / (xx * yy).sqrt();
     assert!(yy > 0.0 && r > 0.95, "correlation {r}");
 }
+
+/// A value that is not finite in a cell that the ice flows into, or that
+/// the ice leaves, stays for the check of the run.
+#[test]
+fn a_value_that_is_not_finite_stays_through_the_drift() {
+    let grid = Grid::new(16);
+    let land = vec![false; grid.len()];
+    let wind = east_wind(&grid, 20.0);
+    let p = params(1.0);
+    let start = band(&grid, 55.0, 80.0, 0.5);
+    let cell = (0..grid.len())
+        .find(|&i| (64.0..70.0).contains(&lat(grid.center(i))))
+        .unwrap();
+    for bad in [f64::NAN, f64::NEG_INFINITY, f64::INFINITY] {
+        for field in 0..4 {
+            let mut ice = Ice {
+                h: start.h.clone(),
+                a: start.a.clone(),
+                snow: start.snow.clone(),
+                ts: start.ts.clone(),
+            };
+            match field {
+                0 => ice.h[cell] = bad,
+                1 => ice.a[cell] = bad,
+                2 => ice.snow[2 * cell] = bad,
+                _ => ice.ts[cell] = bad,
+            }
+            step(&grid, &land, &wind, &p, &mut ice, 1);
+            let kept = [ice.h[cell], ice.a[cell], ice.snow[2 * cell], ice.ts[cell]];
+            assert!(
+                kept[field].to_bits() == bad.to_bits(),
+                "field {field}, value {bad}: {kept:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn settling_keeps_a_snow_that_is_not_finite() {
+    use isotherm_sim::ice_drift::{Heat, settle};
+    let h = Heat {
+        freezing_k: 271.35,
+        air_capacity: 1.0e7,
+        ocean_capacity: 2.0e8,
+        ice_latent: 917.0 * 3.34e5,
+        fusion: 3.34e5,
+    };
+    let left = settle(true, [0.0, 0.0, f64::NAN, 250.0], &h);
+    assert!(left[2].is_nan(), "{left:?}");
+}

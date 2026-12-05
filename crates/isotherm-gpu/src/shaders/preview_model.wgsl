@@ -1144,6 +1144,12 @@ fn drift_apply(@builtin(global_invocation_id) id: vec3<u32>) {
     if i >= C.count || terrain[i].land != 0u {
         return;
     }
+    // A cell with a value that is not finite keeps its state for the check
+    // of the run.
+    let st = state[i];
+    if bad(st.ice) || bad(st.frac) || bad(st.snow.x) || bad(st.g) {
+        return;
+    }
     let own = drift[i].old;
     var vol = own.x;
     var cover = own.y;
@@ -1172,12 +1178,10 @@ fn drift_apply(@builtin(global_invocation_id) id: vec3<u32>) {
     let frozen = own.x > 0.0;
     let capacity = C.air_capacity + C.ocean_capacity;
     let t = state[i].t;
-    // A value that is not finite stays for the check of the run.
     if vol <= 0.0 {
-        let st = state[i];
-        state[i].ice = select(0.0, st.ice, bad(st.ice));
-        state[i].frac = select(0.0, st.frac, bad(st.frac));
-        state[i].snow.x = select(0.0, st.snow.x, bad(st.snow.x));
+        state[i].ice = 0.0;
+        state[i].frac = 0.0;
+        state[i].snow.x = 0.0;
         if frozen {
             state[i].t = (C.air_capacity * t + C.ocean_capacity * C.freezing) / capacity;
         }
