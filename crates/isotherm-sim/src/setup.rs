@@ -486,18 +486,24 @@ impl Setup {
 
     /// The longwave of the run, with the relative humidity of tier 1.
     pub fn longwave(&self) -> Longwave<'_> {
-        self.longwave_at(self.params.relative_humidity)
-    }
-
-    /// The longwave of the run with the relative humidity `rh` of the air.
-    pub fn longwave_at(&self, rh: f64) -> Longwave<'_> {
         Longwave {
             params: &self.params,
             pressure_factor: self.pressure_factor,
             dry_tau: self.dry_tau,
             surface_pressure_pa: self.atmosphere.surface_pressure_pa,
             lapse: self.lapse,
+            relative_humidity: self.params.relative_humidity,
+            fixed_vapor: false,
+        }
+    }
+
+    /// The longwave of the run with the relative humidity `rh` of the air
+    /// of a cell. The derivatives keep the humidity of the cell.
+    pub fn longwave_at(&self, rh: f64) -> Longwave<'_> {
+        Longwave {
             relative_humidity: rh,
+            fixed_vapor: true,
+            ..self.longwave()
         }
     }
 
@@ -758,6 +764,9 @@ pub struct Longwave<'a> {
     /// The relative humidity of the air of the gray band and of the
     /// continuum of the window band.
     pub relative_humidity: f64,
+    /// The derivatives by the temperature keep the vapor, not the relative
+    /// humidity.
+    pub fixed_vapor: bool,
 }
 
 impl<'a> Longwave<'a> {
@@ -772,6 +781,7 @@ impl<'a> Longwave<'a> {
             surface_pressure_pa: atmosphere.surface_pressure_pa,
             lapse: params.lapse(gravity),
             relative_humidity: params.relative_humidity,
+            fixed_vapor: false,
         }
     }
 
@@ -821,7 +831,11 @@ impl<'a> Longwave<'a> {
         let q = rh * qs;
         let k = self.pressure_factor * p.k_h2o;
         let tau = self.pressure_factor * self.dry_tau + k * (1.0 + q / p.q_ref).ln();
-        let dtau = k * rh * dqs / (p.q_ref + q);
+        let dtau = if self.fixed_vapor {
+            0.0
+        } else {
+            k * rh * dqs / (p.q_ref + q)
+        };
         ((tau + p.cloud_tau * cloud).max(0.0), dtau)
     }
 
@@ -845,12 +859,13 @@ impl<'a> Longwave<'a> {
         let es = 611.2 * (17.67 * (t - 273.15) / (t - 29.65)).exp();
         let dln_es = 17.67 * 243.5 / ((t - 29.65) * (t - 29.65));
         let e = self.relative_humidity * es;
+        let dln_e = if self.fixed_vapor { 0.0 } else { dln_es };
         let n = e / (BOLTZMANN * t);
         let n_exp = p.continuum_exponent;
         let tau = p.continuum * (296.0 / t).powf(n_exp) * e / ATM_PA * n * p.humidity_depth_m / 2.0;
         (
             self.pressure_factor * p.ozone_tau + tau,
-            tau * (2.0 * dln_es - (n_exp + 1.0) / t),
+            tau * (2.0 * dln_e - (n_exp + 1.0) / t),
         )
     }
 

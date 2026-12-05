@@ -289,14 +289,15 @@ struct Rates {
 @group(0) @binding(20) var<storage, read_write> water: array<vec4<f32>>;
 // The precipitation, in kg/(m² s), the cloud cover, the snowfall, and the
 // runoff, in kg/(m² s), of each cell in the step. Before `prepare`, the
-// third value is the mean sea-level temperature of the rain band of the
-// cell, in K.
+// third value is the sea-level temperature of the rain of the cell and the
+// fourth that of the cell, in K.
 @group(0) @binding(21) var<storage, read_write> rain: array<vec4<f32>>;
-// The cells of each rain band of 2° of latitude and their areas. The
-// entries of band `k` are `rain_start[k]` to `rain_start[k + 1]`.
+// The cells of each rain band of 2° of latitude, their areas, and the
+// share of the band mean in the temperature of their rain. The entries of
+// band `k` are `rain_start[k]` to `rain_start[k + 1]`.
 @group(0) @binding(44) var<storage, read> rain_start: array<u32>;
 @group(0) @binding(45) var<storage, read> rain_cells: array<u32>;
-@group(0) @binding(46) var<storage, read> rain_wts: array<f32>;
+@group(0) @binding(46) var<storage, read> rain_wts: array<vec2<f32>>;
 // The surface wind of the step, in m/s.
 @group(0) @binding(22) var<storage, read_write> wind_v: array<vec4<f32>>;
 // The outward normal of each edge, and its length over the area of the
@@ -402,13 +403,12 @@ fn snow_cover(snow_kg: f32, relief_m: f32) -> f32 {
 
 // The optical depth outside the window band at `ts` under the cloud
 // cover `cloud`, with the relative humidity `rh` of the air at `ts`, and
-// its derivative.
+// its derivative at the fixed humidity of the cell, which is 0.
 fn gray_tau(ts: f32, cloud: f32, rh: f32) -> vec2<f32> {
-    let s = saturation_setup(ts);
-    let q = rh * s.x;
+    let q = rh * saturation_setup(ts).x;
     let k = C.pressure_factor * C.k_h2o;
     let tau = C.pressure_factor * C.dry_tau + k * log(1.0 + q / C.q_ref);
-    return vec2(max(tau + C.cloud_tau * cloud, 0.0), k * rh * s.y / (C.q_ref + q));
+    return vec2(max(tau + C.cloud_tau * cloud, 0.0), 0.0);
 }
 
 // The share of the emission of a black body below the wavelength of `x` =
@@ -441,14 +441,13 @@ fn window_share(t_in: f32) -> vec2<f32> {
 }
 
 // The optical depth of the window band above air at `t` with the relative
-// humidity `rh`, and its derivative: the ozone and the self-continuum of
-// the water vapor.
+// humidity `rh`, and its derivative at the fixed humidity of the cell: the
+// ozone and the self-continuum of the water vapor.
 fn window_tau(t_in: f32, rh: f32) -> vec2<f32> {
     let t = max(t_in, 100.0);
     let e = rh * 611.2 * exp(17.67 * (t - 273.15) / (t - 29.65));
-    let dln = 17.67 * 243.5 / ((t - 29.65) * (t - 29.65));
     let tau = C.continuum * pow(296.0 / t, C.continuum_exponent) * e * e / t;
-    return vec2(C.ozone_tau + tau, tau * (2.0 * dln - (C.continuum_exponent + 1.0) / t));
+    return vec2(C.ozone_tau + tau, -tau * (C.continuum_exponent + 1.0) / t);
 }
 
 // A band `f E / (1 + 3τ/4)` and its derivative, from the share `f`, the
@@ -697,7 +696,7 @@ fn physics(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocati
         let wt = water[i];
         let cloud = rain[i].y;
         // The infrared takes the humidity of the model.
-        let rh = clamp(wt.x / saturation(ts).x, 0.05, 1.0);
+        let rh = clamp(wt.x / saturation_setup(ts).x, 0.05, 1.0);
         let op = optics(st, tr, cloud, wt.w);
         let albedo = op.x;
         let o = olr(ts, cloud, rh);
@@ -1504,8 +1503,9 @@ fn air_wind(@builtin(global_invocation_id) id: vec3<u32>) {
     sums[4u * C.count + i] += dot(u, north);
 }
 
-// The mean sea-level temperature of each rain band, in the third value of
-// `rain` of each of its cells, in one workgroup for each band.
+// The sea-level temperature of the rain of each cell, from the mean of its
+// rain band, in the third value of `rain`, and the temperature of the cell
+// in the fourth, in one workgroup for each band.
 @compute @workgroup_size(256)
 fn rain_bands(
     @builtin(workgroup_id) wg: vec3<u32>,
@@ -1514,7 +1514,7 @@ fn rain_bands(
     let k = wg.x;
     var sum = vec2(0.0);
     for (var e = rain_start[k] + li; e < rain_start[k + 1u]; e += 256u) {
-        sum += rain_wts[e] * vec2(state[rain_cells[e]].t, 1.0);
+        sum += rain_wts[e].x * vec2(state[rain_cells[e]].t, 1.0);
     }
     red_w[li] = sum;
     for (var s = 128u; s > 0u; s >>= 1u) {
@@ -1527,7 +1527,11 @@ fn rain_bands(
     let total = red_w[0];
     let mean = select(0.0, total.x / total.y, total.y > 0.0);
     for (var e = rain_start[k] + li; e < rain_start[k + 1u]; e += 256u) {
-        rain[rain_cells[e]].z = mean;
+        let i = rain_cells[e];
+        let w = rain_wts[e].y;
+        let t = state[i].t;
+        rain[i].z = w * mean + (1.0 - w) * t;
+        rain[i].w = t;
     }
 }
 
@@ -1559,11 +1563,14 @@ fn prepare(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     outflow[i] = out;
     let q = water[i].x;
-    // The rain comes from the free troposphere, so the saturation takes the
-    // mean sea-level temperature of the band of the cell.
-    let qs = saturation(rain[i].z - C.lapse * tr.height).x;
+    // The rain comes from the free troposphere. Near the equator, its
+    // saturation takes the mean sea-level temperature of the band of the
+    // cell. The cloud keeps the temperature of the cell.
+    let lift = C.lapse * tr.height;
+    let qs = saturation(rain[i].z - lift).x;
+    let qs_cloud = saturation(rain[i].w - lift).x;
     let up = dot(u, tr.slope.xyz);
     let p = precipitation(q, qs, up, C.column * tr.slope.w);
     let rise = up - C.boundary_layer * divergence;
-    rain[i] = vec4(p, cloud_cover(q / qs, rise, p), 0.0, 0.0);
+    rain[i] = vec4(p, cloud_cover(q / qs_cloud, rise, p), 0.0, 0.0);
 }

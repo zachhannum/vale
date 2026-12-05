@@ -325,6 +325,12 @@ fn smooth(x: &mut [f64; BANDS], passes: usize) {
     }
 }
 
+/// The speed of the internal gravity wave of the two layers of `planet` at
+/// its reference temperature, in m/s.
+pub fn reference_wave_speed(planet: &Planet) -> f64 {
+    Params::new(planet).wave_speed()
+}
+
 /// The deformation radius of each band, in m: the speed of the internal
 /// wave over `|f|`.
 fn deformation_radius(p: &Params, g: &Geometry) -> [f64; BANDS] {

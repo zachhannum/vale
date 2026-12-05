@@ -30,9 +30,10 @@ pub const PRECIP_HEATING: bool = false;
 /// `ln(10 / z₀) / ln(h / z₀)`, which is 0.8 for the roughness length
 /// z₀ = 0.2 mm of the sea and the top h = 150 m of the surface layer.
 pub const SURFACE_FACTOR: f64 = 0.8;
-/// The share of [`SURFACE_FACTOR`] over land: the same law with the
-/// roughness length z₀ = 0.1 m of farmland (Stull 1988, table of roughness
-/// lengths) gives 0.63.
+/// The share of the east wind of the lower layer that the wind at 10 m has
+/// over land: the same law with the roughness length z₀ = 0.1 m of
+/// farmland (Stull 1988, table of roughness lengths) gives 0.63. The law
+/// takes the same wind at h over land and sea, so 0.63 is an upper bound.
 pub const SURFACE_FACTOR_LAND: f64 = 0.63;
 
 /// The share of the east wind of the lower layer that the wind at 10 m has
@@ -657,6 +658,12 @@ impl Air {
     /// The density of the air at the surface of the last step, in kg/m³.
     pub fn density(&self) -> f64 {
         self.zonal.density()
+    }
+
+    /// The speed of the internal gravity wave of the two layers at the
+    /// reference temperature of the planet, in m/s.
+    pub fn reference_wave_speed(&self) -> f64 {
+        crate::zonal::reference_wave_speed(&self.planet)
     }
 
     /// The outputs of the zonal model.

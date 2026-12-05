@@ -31,9 +31,9 @@ fn saturation(t: f64, pressure_pa: f64) -> (f64, f64) {
 }
 
 /// The relative humidity of the infrared of a cell with the humidity `q`
-/// and the free air at `ts`.
+/// and the free air at `ts`, with the saturation of the gray band.
 pub fn infrared_humidity(q: f64, ts: f64, pressure_pa: f64) -> f64 {
-    (q / saturation(ts, pressure_pa).0).clamp(0.05, 1.0)
+    (q / crate::model::saturation(ts, pressure_pa).0).clamp(0.05, 1.0)
 }
 
 /// The bands of 2° of latitude of the air that rains.
@@ -42,6 +42,19 @@ pub const RAIN_BANDS: usize = 90;
 /// The band of [`RAIN_BANDS`] of the latitude `lat`, in radians.
 pub fn rain_band(lat: f64) -> usize {
     (((lat.to_degrees() + 90.0) / 2.0) as usize).min(RAIN_BANDS - 1)
+}
+
+/// The share of the band mean in the temperature of the rain at the
+/// latitude `lat`, in radians: `exp(−y² / 2L²)`, the meridional shape of
+/// the equatorial Kelvin wave, with the equatorial deformation radius
+/// `L = sqrt(c / β)` of the gravity wave speed `c`.
+pub fn rain_share(lat: f64, wave_speed: f64, omega: f64, radius_m: f64) -> f64 {
+    let beta = 2.0 * omega.abs() / radius_m;
+    if beta <= 0.0 {
+        return 1.0;
+    }
+    let y = radius_m * lat;
+    (-y * y * beta / (2.0 * wave_speed)).exp()
 }
 
 /// The parts of a run that a start or a restore makes.
@@ -75,9 +88,11 @@ pub struct PreviewModel {
     snowfall: Vec<f64>,
     runoff: Vec<f64>,
     cloud: Vec<f64>,
-    /// The rain band of each cell, the area of each band, and the mean
-    /// sea-level temperature of each band in the step, in K.
+    /// The rain band of each cell, the share of the band mean in the
+    /// temperature of the rain of each cell, the area of each band, and the
+    /// mean sea-level temperature of each band in the step, in K.
     rain_band: Vec<u8>,
+    rain_share: Vec<f64>,
     rain_area: Vec<f64>,
     rain_t: Vec<f64>,
     zeros: Vec<f64>,
@@ -168,6 +183,10 @@ impl PreviewModel {
         let n = grid.len();
         let zeros = || vec![0.0; n];
         let rain_band: Vec<u8> = (0..n).map(|i| rain_band(grid.lat_lon(i).0) as u8).collect();
+        let wave_speed = air.reference_wave_speed();
+        let rain_share = (0..n)
+            .map(|i| rain_share(grid.lat_lon(i).0, wave_speed, setup.omega, setup.radius_m))
+            .collect();
         let mut rain_area = vec![0.0; RAIN_BANDS];
         for (i, &k) in rain_band.iter().enumerate() {
             rain_area[usize::from(k)] += grid.area(i);
@@ -182,6 +201,7 @@ impl PreviewModel {
             runoff: zeros(),
             cloud: zeros(),
             rain_band,
+            rain_share,
             rain_area,
             rain_t: vec![0.0; RAIN_BANDS],
             zeros: zeros(),
@@ -338,8 +358,9 @@ impl PreviewModel {
         let p = &s.params;
         let ps = s.atmosphere.surface_pressure_pa;
         let divergence = self.humidity.divergence();
-        // The rain comes from the free troposphere, so the saturation takes
-        // the mean sea-level temperature of the band of the cell.
+        // The rain comes from the free troposphere. Near the equator, its
+        // saturation takes the mean sea-level temperature of the band of the
+        // cell.
         self.rain_t.fill(0.0);
         for (i, &k) in self.rain_band.iter().enumerate() {
             self.rain_t[usize::from(k)] += self.grid.area(i) * self.state.temperature[i];
@@ -349,14 +370,19 @@ impl PreviewModel {
         }
         for i in 0..n {
             let q = self.moisture.humidity[i];
-            let ta = self.rain_t[usize::from(self.rain_band[i])] - s.lapse * s.height_m[i];
-            let qs = saturation(ta, ps).0;
+            let w = self.rain_share[i];
+            let t = self.state.temperature[i];
+            let band = self.rain_t[usize::from(self.rain_band[i])];
+            let lift = s.lapse * s.height_m[i];
+            let qs = saturation(w * band + (1.0 - w) * t - lift, ps).0;
+            // The cloud keeps the temperature of the cell.
+            let qs_cloud = saturation(t - lift, ps).0;
             let upslope = dot(wind[i], s.slope[i]);
             let column = s.column(i);
             let precip = water::precipitation(p, q, qs, upslope, column, s.air_density, s.dt);
             let rise = upslope - p.boundary_layer_m * divergence[i];
             self.precip[i] = precip;
-            self.cloud[i] = water::cloud_cover(p, q / qs, rise, precip);
+            self.cloud[i] = water::cloud_cover(p, q / qs_cloud, rise, precip);
         }
     }
 
@@ -1011,6 +1037,7 @@ impl PreviewModel {
             &self.snowfall,
             &self.runoff,
             &self.cloud,
+            &self.rain_share,
             &self.rain_area,
             &self.rain_t,
         ]
@@ -1046,45 +1073,52 @@ mod tests {
     }
 
     #[test]
-    fn the_rain_of_a_cell_follows_the_temperature_of_its_band_not_its_own() {
-        let mut a = ocean();
-        let mut b = ocean();
+    fn the_band_mean_of_the_rain_fades_with_the_equatorial_deformation_radius() {
+        let (c, omega, a): (f64, f64, f64) = (78.0, 7.292e-5, 6.371e6);
+        let l = (c * a / (2.0 * omega)).sqrt();
+        assert_eq!(rain_share(0.0, c, omega, a), 1.0);
+        let at_l = rain_share(l / a, c, omega, a);
+        assert!((at_l - (-0.5f64).exp()).abs() < 1e-12, "{at_l}");
+        assert!(rain_share(-l / a, c, omega, a) == at_l);
+        assert!(rain_share(60f64.to_radians(), c, omega, a) < 0.01);
+        // With no rotation, the whole planet has the band mean.
+        assert_eq!(rain_share(1.0, c, 0.0, a), 1.0);
+    }
+
+    #[test]
+    fn the_rain_follows_the_band_with_a_share_of_1_and_the_cell_with_0() {
         // Two sea cells at the same latitude on two faces of the equator,
         // with the same area.
-        let n = a.grid.n();
+        let probe = ocean();
+        let n = probe.grid.n();
         let (i, j) = (n * n / 2 + n / 3, n * n + n * n / 2 + n / 3);
-        assert_eq!(a.rain_band[i], a.rain_band[j]);
-        assert!((a.grid.area(i) - a.grid.area(j)).abs() < 1e-12 * a.grid.area(i));
-        assert!(!a.setup.land[i] && !a.setup.land[j]);
-        for m in [&mut a, &mut b] {
+        assert_eq!(probe.rain_band[i], probe.rain_band[j]);
+        assert!((probe.grid.area(i) - probe.grid.area(j)).abs() < 1e-12 * probe.grid.area(i));
+        assert!(!probe.setup.land[i] && !probe.setup.land[j]);
+        // The rain of cell `i` with the share `w`, after the change `dt_i`
+        // of its own temperature and `dt_j` of that of cell `j`.
+        let rain = |w: f64, dt_i: f64, dt_j: f64| {
+            let mut m = ocean();
+            m.rain_share.fill(w);
             let qs = saturation(
                 m.state.temperature[i],
                 m.setup.atmosphere.surface_pressure_pa,
             )
             .0;
             m.moisture.humidity[i] = 0.9 * qs;
-        }
-        b.state.temperature[i] += 5.0;
-        b.state.temperature[j] -= 5.0;
-        a.start_water();
-        b.start_water();
-        assert!(a.precip[i] > 0.0);
-        assert!((a.precip[i] - b.precip[i]).abs() <= 1e-9 * a.precip[i]);
-        // The band as a whole sets the rain.
-        let mut c = ocean();
-        let band = c.rain_band[i];
-        for k in 0..c.grid.len() {
-            if c.rain_band[k] == band {
-                c.state.temperature[k] += 5.0;
-            }
-        }
-        c.moisture.humidity[i] = a.moisture.humidity[i];
-        c.start_water();
-        assert!(
-            c.precip[i] < 0.5 * a.precip[i],
-            "{} {}",
-            c.precip[i],
-            a.precip[i]
-        );
+            m.state.temperature[i] += dt_i;
+            m.state.temperature[j] += dt_j;
+            m.start_water();
+            m.precip[i]
+        };
+        let base = rain(1.0, 0.0, 0.0);
+        assert!(base > 0.0);
+        // With the band mean, a swap of heat in the band leaves the rain.
+        assert!((rain(1.0, 5.0, -5.0) - base).abs() <= 1e-9 * base);
+        // With the temperature of the cell, the rain of `i` follows `i`
+        // alone.
+        let own = rain(0.0, 0.0, 0.0);
+        assert!(rain(0.0, 5.0, -5.0) < 0.5 * own);
+        assert!((rain(0.0, 0.0, -5.0) - own).abs() <= 1e-9 * own);
     }
 }
