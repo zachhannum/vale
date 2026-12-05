@@ -223,6 +223,7 @@ The Köppen score alone is not sufficient. A class depends only on the monthly t
 | 2 | Surface air temperature over land | 1° climatology of Beck et al. (2023), with the heights of ETOPO 2022 | RMS error of the yearly mean of each land point, from the temperature at the resolution of the terrain at the mean height of the point | 3.5 K |
 | 3 | Precipitation | Climatology of Beck et al. (2023) over land, GPCP over the sea | Latitude of the zonal-mean peak near the equator, in January and July | 5° |
 | 3 | Precipitation over land | Climatology of Beck et al. (2023) | Pattern correlation of the yearly mean | 0.6 |
+| 3 | Precipitation over land | Climatology of Beck et al. (2023) | Factor between the share of the land with less than 10 mm a year in the model and in the observations | 2 |
 | 3 | Precipitation over land | Climatology of Beck et al. (2023) | Share of cells where more than 70 % of the yearly precipitation falls in the same half of the year as in the observations, or in neither half in both | 70 % |
 | 3 | Sea-level pressure | ERA5 | Latitude of the subtropical highs in the zonal mean | 5° |
 | 3 | Surface wind | ERA5 | Latitude where the zonal-mean east-west wind changes sign, between the trade winds and the westerlies | 5° |
