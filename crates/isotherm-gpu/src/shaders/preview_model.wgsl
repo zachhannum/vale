@@ -251,8 +251,9 @@ struct AirU {
     width: u32,
     // 1 if the damped mode has the grid of the model.
     direct: u32,
+    // The share of the zonal wind at 10 m over the sea and over land.
     surface: f32,
-    pad0: f32,
+    surface_land: f32,
 }
 
 struct Chebyshev {
@@ -1687,7 +1688,8 @@ fn air_wind(@builtin(global_invocation_id) id: vec3<u32>) {
     let zonal = (1.0 - cb.y) * air_bands[k] + cb.y * air_bands[k + 1u];
     // The zonal wind of the lower layer takes the factor of the wind at
     // 10 m. The north wind of the zonal model is already at 10 m.
-    let u = AU.surface * zonal.x * east + zonal.y * north + mode;
+    let factor = select(AU.surface, AU.surface_land, tr.land != 0u);
+    let u = factor * zonal.x * east + zonal.y * north + mode;
     pressure += zonal.z;
     wind_v[i] = vec4(u, 0.0);
     sums[2u * C.count + i] += pressure / 100.0;

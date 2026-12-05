@@ -825,4 +825,35 @@ mod mode {
         }
         assert_eq!(BANDS, 90);
     }
+
+    #[test]
+    fn over_land_the_east_wind_at_10_m_is_0_63_of_the_wind_and_over_the_sea_0_8() {
+        use isotherm_sim::air::{SURFACE_FACTOR, SURFACE_FACTOR_LAND};
+        let (grid, sea) = setup(16, |_| {});
+        let mut land = setup(16, |_| {}).1;
+        land.land.iter_mut().for_each(|l| *l = true);
+        let t = temperature(&grid, waves);
+        let over_sea = air(&grid, &sea, &t);
+        // The same air with land cells only in the step that sets the wind.
+        let mut over_land = Air::new(&grid, &sea);
+        over_land.spin_up(&grid, &land, &t);
+        let bands = Bands::new(&grid);
+        let zonal = over_sea.zonal();
+        let mut largest: f64 = 0.0;
+        for i in 0..grid.len() {
+            let (east, north) = isotherm_sim::circulation::east_north(grid.center(i));
+            let u2 = bands.value(i, &zonal.u2);
+            let du = dot(over_land.wind()[i], east) - dot(over_sea.wind()[i], east);
+            let dv = dot(over_land.wind()[i], north) - dot(over_sea.wind()[i], north);
+            assert!(
+                (du - (SURFACE_FACTOR_LAND - SURFACE_FACTOR) * u2).abs() < 1e-9,
+                "{i}"
+            );
+            assert!(dv.abs() < 1e-9, "{i}");
+            largest = largest.max(u2.abs());
+        }
+        assert!(largest > 1.0, "{largest}");
+        assert_eq!(SURFACE_FACTOR, 0.8);
+        assert_eq!(SURFACE_FACTOR_LAND, 0.63);
+    }
 }
