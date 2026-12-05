@@ -119,7 +119,7 @@ This table gives the time of a model year of the Earth preset. The desktop has a
 | 64 | 22.4 s | 10.6 s | not measured | not measured |
 | 128 | 94.9 s | 23.4 s | not measured | not measured |
 
-The Run panel has a button that times the model on the device. At 128, the air and the solve of the heat take most of the time. The gyres take one factorization at the start of a run and two triangular solves each month. On the grid of the gyres of 128, the factors of the Earth take 55 MB, the factorization takes 0.5 s, and a solve takes about 10 ms. A run becomes stable after about 20 years, so a full run at 32 takes about 2 minutes on an iPhone. The finishing step of one month of the Earth preset takes 2.2 ms at 64, 8.5 ms at 128, and 36 ms at 256 on the desktop CPU, on one thread for each face. It runs on the CPU.
+The Run panel has a button that times the model on the device. At 128, the air and the solve of the heat take most of the time. The gyres take one factorization at the start of a run and two triangular solves each month. On the grid of the gyres of 128, the factors of the Earth take 55 MB, the factorization takes 0.5 s, and a solve takes about 10 ms. A run becomes stable after about 20 years, so a full run at 32 takes about 2 minutes on an iPhone. The finishing step of one month of the Earth preset takes 1.6 ms at 64, 5.7 ms at 128, and 23 ms at 256 on the desktop CPU, on one thread for each face. It runs on the CPU.
 
 The GPU step has a fixed time for each step, for its dispatches, and a time for each cell. Thus on a slow GPU the CPU step is faster at a small grid.
 
