@@ -21,6 +21,9 @@ const CALM_M_S: f64 = 0.5;
 /// of the simulation grid.
 const SMOOTH_PASSES: usize = 6;
 
+/// The bounds of the last scale of each cell of the simulation grid.
+const CAP: (f64, f64) = (0.8, 1.25);
+
 /// The constants of the planet that the step needs.
 #[derive(Clone, Copy, Debug)]
 pub struct Constants {
@@ -251,13 +254,13 @@ impl Finisher {
     }
 
     /// The estimate of the bytes of the work of one month on a finishing
-    /// grid of face size `size`: the temperature, the weight, and two
+    /// grid of face size `size`: the temperature, the weight, and three
     /// copies of the rain of each cell, and the arrays of a tile on the
     /// thread of each face.
     pub fn work_bytes(size: usize) -> u64 {
         let cells = (FACES * size * size) as u64;
         let tile = (size as u64 / 2).pow(2);
-        cells * 16 + FACES as u64 * tile * 16
+        cells * 20 + FACES as u64 * tile * 16
     }
 
     /// The bytes of the results of one month on a finishing grid of face
@@ -335,7 +338,8 @@ impl Finisher {
     /// simulation grid over its mean weight, and [`SMOOTH_PASSES`] passes
     /// scale them by the rain of the cell over its mean finished rain, as
     /// in the smooth interpolation of Tobler (1979). A last scale of each
-    /// cell of the simulation grid makes its mean exact.
+    /// cell of the simulation grid, within [`CAP`], brings its mean near
+    /// its rain, and one scale of all cells makes the total exact.
     fn smooth_budget(
         &self,
         fine: &Fine,
@@ -366,18 +370,77 @@ impl Finisher {
             }
             finished = self.each_face(|face| self.scale_face(fine, &factor, face, &weight[face]));
         }
-        self.each_face(|face| self.budget(face, precipitation, &finished[face]))
+        let capped =
+            self.each_face(|face| self.capped_budget(face, precipitation, &finished[face]));
+        let means = self.each_face(|face| self.cell_means(face, &capped[face]));
+        let n = self.n;
+        let block: Vec<f32> = (0..FACES * n2)
+            .map(|c| {
+                let (face, x, y) = (c / n2, (c % n2 % n) as isize, (c % n2 / n) as isize);
+                let (mut want, mut got) = (0.0, 0.0);
+                for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        let d =
+                            direction(face, coord((x + dx) as f64, n), coord((y + dy) as f64, n));
+                        let b = cell_of(d, n);
+                        want += self.parent_area[b] * rain(b);
+                        got += self.parent_area[b] * means[b / n2][b % n2];
+                    }
+                }
+                if got > 0.0 { (want / got) as f32 } else { 1.0 }
+            })
+            .collect();
+        let mut finished =
+            self.each_face(|face| self.scale_face(fine, &block, face, &capped[face]));
+        let (mut want, mut got) = (0.0f64, 0.0f64);
+        for (face, values) in finished.iter().enumerate() {
+            let means = self.cell_means(face, values);
+            for (local, m) in means.iter().enumerate() {
+                let c = face * n2 + local;
+                want += self.parent_area[c] * rain(c);
+                got += self.parent_area[c] * m;
+            }
+        }
+        if got > 0.0 {
+            let scale = (want / got) as f32;
+            for p in finished.iter_mut().flatten() {
+                *p *= scale;
+            }
+        }
+        finished
     }
 
-    /// The weight of each cell of a face times the spline of `factor`.
+    /// The precipitation of each cell of a face, `values` times the rain of
+    /// its cell of the simulation grid over the mean of `values` there, by
+    /// area, with that scale in [`CAP`]. A cell of the simulation grid with
+    /// no rain in `values` spreads its rain evenly.
+    fn capped_budget(&self, face: usize, precipitation: &[f32], values: &[f32]) -> Vec<f32> {
+        let (s, n) = (self.size, self.n);
+        let r = s / n;
+        let means = self.cell_means(face, values);
+        (0..s * s)
+            .map(|k| {
+                let local = (k / s / r) * n + (k % s) / r;
+                let pc = f64::from(precipitation[face * n * n + local].max(0.0));
+                let p = if means[local] > 0.0 {
+                    f64::from(values[k]) * (pc / means[local]).clamp(CAP.0, CAP.1)
+                } else {
+                    pc
+                };
+                p as f32
+            })
+            .collect()
+    }
+
+    /// The weight of each cell of a face times the spline of `factor`,
+    /// over the cells of both kinds.
     fn scale_face(&self, fine: &Fine, factor: &[f32], face: usize, weight: &[f32]) -> Vec<f32> {
         let s = self.size;
-        let first = face * s * s;
         (0..s * s)
             .map(|k| {
                 let (x, y) = (k % s, k / s);
                 let d = direction(face, coord(x as f64, s), coord(y as f64, s));
-                weight[k] * fine.value_at(factor, d, self.land[first + k]).max(0.0)
+                weight[k] * fine.spline_at(factor, d).max(0.0)
             })
             .collect()
     }
@@ -670,12 +733,15 @@ mod tests {
         assert_eq!(Finisher::size_for(256, 16, 32), 32);
     }
 
-    /// The finished rain of each cell of the simulation grid, as a mean by
-    /// area over its cells, is the rain of the cell.
+    /// The total of the finished rain, by area, is the total of the rain of
+    /// the simulation grid, and the mean of the finished rain over each
+    /// cell of the simulation grid is within 25 % of the rain of the cell
+    /// in at least 85 % of the cells. The test winds and the saturated air
+    /// give more orographic rain than a run.
     #[test]
     fn keeps_the_rain_of_each_cell() {
         let world = earth();
-        let (grid, finisher, month) = finish(&world, 8, 64);
+        let (grid, finisher, month) = finish(&world, 32, 128);
         let [_, p, _, _] = inputs(&grid);
         let mut sums = vec![(0.0f64, 0.0f64); grid.len()];
         for (i, &v) in month.precipitation.iter().enumerate() {
@@ -684,14 +750,19 @@ mod tests {
             s.0 += a * f64::from(v);
             s.1 += a;
         }
-        for (c, &(rain, area)) in sums.iter().enumerate() {
-            let mean = rain / area;
-            let want = f64::from(p[c]);
-            assert!(
-                (mean - want).abs() <= 1e-5 * want.max(1e-3),
-                "cell {c}: {mean} for {want}"
-            );
-        }
+        let total: f64 = sums.iter().map(|s| s.0).sum();
+        let want: f64 = (sums.iter().zip(&p))
+            .map(|(s, &pc)| s.1 * f64::from(pc))
+            .sum();
+        assert!((total / want - 1.0).abs() < 1e-5, "{total} for {want}");
+        let within = (sums.iter().zip(&p))
+            .filter(|&(&(rain, area), &pc)| (rain / area / f64::from(pc) - 1.0).abs() <= 0.25)
+            .count();
+        assert!(
+            within * 100 >= 85 * grid.len(),
+            "{within} of {}",
+            grid.len()
+        );
         // The rain moves inside the cells.
         let moved = month
             .precipitation
