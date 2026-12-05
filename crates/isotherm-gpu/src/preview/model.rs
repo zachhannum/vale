@@ -205,7 +205,7 @@ fn consts(setup: &Setup, count: usize, band_w: [f64; 4]) -> Consts {
         1.0 - (-dt / p.lai_time_s).exp(),
         1.0 - (-dt / p.canopy_time_s).exp(),
         p.light_extinction,
-        0.0,
+        p.rain_spread,
         0.0,
         p.humidity_depth_m,
         0.0,
