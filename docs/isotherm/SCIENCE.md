@@ -792,7 +792,9 @@ H_w = R_v T² / (L Γ)
 
 `r_s` is the mixing ratio at saturation. The moist buoyancy frequency `N_m` is the constant of Smith and Barstad (2004). The lapse rate of the model is fixed, so it gives no moist stability of its own.
 
-The model solves the equation on tiles. Each face has 4 by 4 tiles. A tile has a core of a quarter of the face and a margin of an eighth of the face on each side, from the next faces where it passes the edge. A Hann window takes the heights to 0 across the outer half of the margin. The wind, `T`, and `q` of a tile are the means over its core, by area. The mean wind is the mean of the wind vectors of the cells in 3-D, turned into the axes of the tile at its center. A tile with a wind below 0.5 m/s has no orographic rain.
+The model solves the equation on tiles. Each face has 4 by 4 tiles. A tile has a core of a quarter of the face and a margin of 1.5 cores on each side, from the next faces where it passes the edge, so a tile is as wide as a face. The heights first lose their mean over the tapered cells, and a Hann window then takes them to 0 across the margin outside the band of the blend. The rain depends only on the slopes, so the mean changes nothing, and the taper of a plateau makes no slopes. The airflow term `1 / (1 − i m H_w)` has a long tail upwind and downwind, so the margin is wide.
+
+The spectrum of the rain is multiplied by a Gaussian of one cell, `exp(−((k Δx)² + (l Δy)²) / 2)`. At these grids, each resolved wave is hydrostatic (`σ ≪ N_m`), and a step of the coast at the scale of a cell makes the spectral slope `i σ ĥ` ring with a period of 2 cells. The Gaussian has no negative lobes, so the rain does not ring. The wind, `T`, and `q` of a tile are the means over its core, by area. The mean wind is the mean of the wind vectors of the cells in 3-D, turned into the axes of the tile at its center. A tile with a wind below 0.5 m/s has no orographic rain.
 
 The rain of two tiles blends linearly across the line between them, over a band of half the margin on each side of the line. The rain of two faces blends in the same way across their edge. The rain of a face in its band beyond the edge comes from the tile at the edge. So a change of the wind from one tile to the next gives no step in the rain.
 
@@ -824,7 +826,8 @@ The snowfall is `P_i` times the share of snow of the section "Rain and snow" at 
 | Passes of the smooth factor (`SMOOTH_PASSES`) | 6 | Numerical choice |
 | Floor of the weight (`FLOOR`) | 0.05 of `P_bg` | Numerical choice |
 | Calm wind (`CALM_M_S`) | 0.5 m/s | Numerical choice |
-| Tiles, margin, and band | 4 by 4 tiles on a face, a margin of half the core, a band of a quarter of the core | Numerical choice |
+| Tiles, margin, and band | 4 by 4 tiles on a face, a margin of 1.5 cores, a band of a quarter of the core | Numerical choice |
+| Width of the filter of the spectrum | 1 cell | Numerical choice |
 | `R_v` | 461.5 J/(kg K) | Stull (2017) |
 | `L` | 2.5 × 10⁶ J/kg | Stull (2017) |
 | `ε` | 0.622 | Stull (2017) |

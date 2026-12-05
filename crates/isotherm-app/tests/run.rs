@@ -438,6 +438,10 @@ fn a_thread_builds_the_tables_of_the_finishing_step_and_a_new_run_keeps_them() {
         app.finishing().is_none(),
         "the tables wait for their thread"
     );
+    // While the new tables build, the maps keep finished values.
+    app.update_run();
+    let kept = app.maps().and_then(|m| m.finished.as_deref());
+    assert!(kept.is_some(), "the maps keep finished values");
     let start = std::time::Instant::now();
     let finished = |app: &IsothermApp| {
         (app.maps().and_then(|m| m.finished.as_deref())).is_some_and(|f| f.face_size() == Some(8))
