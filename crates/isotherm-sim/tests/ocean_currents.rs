@@ -801,3 +801,133 @@ fn heat_budget(model: &isotherm_sim::Model, full: bool) -> [[f64; 4]; 16] {
     }
     rows
 }
+
+/// The stress of a year of idealized winds, in N/m², for each month: trade
+/// winds from the east and westerlies, which follow the sun by 5° of
+/// latitude.
+fn seasonal_stress(grid: &Grid, month: usize) -> Vec<Vector> {
+    let shift = 5.0 * (2.0 * std::f64::consts::PI * (month as f64 - 3.0) / 12.0).sin();
+    (0..grid.len())
+        .map(|i| {
+            let lat = grid.lat_lon(i).0.to_degrees() - shift;
+            let (east, _) = east_north(grid.center(i));
+            // -0.07 N/m² at the equator, 0 at 30°, and 0.07 N/m² at 60°.
+            scale(east, -0.07 * (3.0 * lat.to_radians()).cos())
+        })
+        .collect()
+}
+
+/// The yearly mean streamfunction of the Earth at face size `n` with the LU
+/// factors, and with BiCGSTAB.
+fn yearly_mean_streamfunctions(n: usize) -> (Vec<f64>, Vec<f64>) {
+    let world = isotherm_import::earth().unwrap();
+    let grid = Grid::new(n);
+    let setup = Setup::new(&world, &grid, Params::earth());
+    let mut direct = isotherm_sim::gyre::Gyres::new(&grid, &setup);
+    let mut iterative = isotherm_sim::gyre::Gyres::new(&grid, &setup);
+    iterative.use_bicgstab();
+    let k = direct.streamfunction().len();
+    let (mut a, mut b) = (vec![0.0; k], vec![0.0; k]);
+    for month in 0..12 {
+        let stress = seasonal_stress(&grid, month);
+        direct.solve(&grid, &setup, &stress);
+        iterative.solve(&grid, &setup, &stress);
+        assert!(iterative.iterations() > 0);
+        for (sum, &x) in a.iter_mut().zip(direct.streamfunction()) {
+            *sum += x / 12.0;
+        }
+        for (sum, &x) in b.iter_mut().zip(iterative.streamfunction()) {
+            *sum += x / 12.0;
+        }
+    }
+    (a, b)
+}
+
+/// The RMS of `a − b` over the RMS of `b`.
+fn relative_rms(a: &[f64], b: &[f64]) -> f64 {
+    let diff: f64 = a.iter().zip(b).map(|(x, y)| (x - y).powi(2)).sum();
+    let size: f64 = b.iter().map(|y| y * y).sum();
+    (diff / size).sqrt()
+}
+
+#[test]
+fn the_lu_solve_of_the_earth_agrees_with_bicgstab() {
+    let (direct, iterative) = yearly_mean_streamfunctions(32);
+    let largest = iterative.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+    assert!(largest > 1e7, "{largest} m³/s");
+    let rms = relative_rms(&direct, &iterative);
+    assert!(rms < 0.05, "RMS difference {rms:.2e}");
+}
+
+/// [`the_lu_solve_of_the_earth_agrees_with_bicgstab`] on the grid of the
+/// gyres of 128, which BiCGSTAB solves in about 8 s a month.
+#[test]
+#[ignore = "manual: 12 solves of BiCGSTAB at 128"]
+fn manual_the_lu_solve_of_the_earth_agrees_with_bicgstab_at_128() {
+    let (direct, iterative) = yearly_mean_streamfunctions(64);
+    let rms = relative_rms(&direct, &iterative);
+    eprintln!("RMS difference {rms:.2e}");
+    assert!(rms < 0.05, "RMS difference {rms:.2e}");
+}
+
+/// The gyres of a world of sea at face size `n` with one square landmass of
+/// `size` degrees on each side of the point at `lat` and `lon` degrees.
+fn sea_with_land(n: usize, lat0: f64, lon0: f64, size: f64) -> isotherm_sim::gyre::Gyres {
+    let mut world = World::flat("Sea", Planet::earth(), 16);
+    world.terrain.sea_level_m = 100.0;
+    let grid = Grid::new(n);
+    let mut setup = Setup::new(&world, &grid, Params::earth());
+    for i in 0..grid.len() {
+        let (lat, lon) = grid.lat_lon(i);
+        let land = (lat.to_degrees() - lat0).abs() < size && (lon.to_degrees() - lon0).abs() < size;
+        setup.land[i] = land;
+        setup.sea_depth_m[i] = if land { 0.0 } else { 4000.0 };
+    }
+    isotherm_sim::gyre::Gyres::new(&grid, &setup)
+}
+
+/// The factors of the gyres of worlds of sea with one small landmass at the
+/// face size `n` fit the allowance.
+fn factors_of_sea_worlds_fit(n: usize) {
+    let allowance = isotherm_sim::gyre::factor_bytes(n);
+    for (lat, lon, size) in [(0.0, 0.0, 5.0), (0.0, 0.0, 20.0), (45.0, 30.0, 3.0)] {
+        let gyres = sea_with_land(n, lat, lon, size);
+        let bytes = gyres.factor_heap_bytes().expect("factors");
+        assert!(
+            bytes <= allowance,
+            "{n}, {lat}°: {bytes} of {allowance} bytes"
+        );
+    }
+}
+
+#[test]
+fn the_factors_of_a_world_of_sea_fit_the_allowance() {
+    factors_of_sea_worlds_fit(32);
+}
+
+/// [`the_factors_of_a_world_of_sea_fit_the_allowance`] on the grid of the
+/// gyres of 128.
+#[test]
+#[ignore = "manual: three factorizations at 128"]
+fn manual_the_factors_of_a_world_of_sea_fit_the_allowance_at_128() {
+    factors_of_sea_worlds_fit(64);
+}
+
+#[test]
+fn factors_over_the_limit_give_way_to_bicgstab() {
+    let world = isotherm_import::earth().unwrap();
+    let grid = Grid::new(16);
+    let setup = Setup::new(&world, &grid, Params::earth());
+    let stress = seasonal_stress(&grid, 0);
+    let mut direct = isotherm_sim::gyre::Gyres::new(&grid, &setup);
+    assert!(direct.factor_heap_bytes().is_some());
+    direct.solve(&grid, &setup, &stress);
+    assert_eq!(direct.iterations(), 1);
+    let limit = isotherm_sim::gyre::factor_bytes(16) / 10;
+    let mut iterative = isotherm_sim::gyre::Gyres::with_factor_limit(&grid, &setup, limit);
+    assert!(iterative.factor_heap_bytes().is_none());
+    iterative.solve(&grid, &setup, &stress);
+    assert!(iterative.iterations() > 1);
+    let rms = relative_rms(direct.streamfunction(), iterative.streamfunction());
+    assert!(rms < 1e-3, "RMS difference {rms:.2e}");
+}

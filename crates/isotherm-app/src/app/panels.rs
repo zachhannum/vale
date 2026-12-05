@@ -63,6 +63,7 @@ pub const GLOBAL_MEAN: &str = "Global mean";
 pub const TIME_PER_YEAR: &str = "Time per year";
 pub const TIME_LEFT: &str = "Time left in year";
 pub const ENERGY_BALANCE: &str = "Energy balance";
+pub const TIME_MODEL: &str = "Time model";
 pub const ABSORBED: &str = "Absorbed sunlight";
 pub const OUTGOING: &str = "Outgoing heat";
 /// The heading of the switches of the overlays in the Layers panel.
@@ -669,6 +670,20 @@ impl IsothermApp {
                 .font(theme::hint())
                 .color(theme::WARN);
             ui.add(egui::Label::new(text).wrap());
+        }
+        ui.add_space(8.0);
+        let busy = crate::bench::busy();
+        let enabled = !busy && !self.running();
+        if widgets::button_row(ui, controls, TIME_MODEL, enabled).clicked() {
+            crate::bench::start(self.bench_budget());
+        }
+        for line in crate::bench::lines().iter() {
+            let text = egui::RichText::new(line).font(theme::hint());
+            ui.add(egui::Label::new(text).wrap());
+        }
+        if busy {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(500));
         }
     }
 

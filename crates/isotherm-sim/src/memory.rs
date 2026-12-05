@@ -61,6 +61,7 @@ pub fn model_bytes(face_size: usize) -> u64 {
         + Solver::bytes(face_size)
         + Air::bytes(face_size)
         + crate::gyre::bytes(face_size)
+        + crate::gyre::factor_bytes(face_size)
         + means_bytes(face_size)
 }
 
@@ -91,10 +92,10 @@ mod tests {
 
     /// The bytes of a model and of a copy of its state at each face size.
     const TABLE: [(usize, u64, u64); 4] = [
-        (32, 42_799_239, 11_072_591),
-        (64, 200_296_199, 44_692_559),
-        (128, 581_839_879, 176_223_311),
-        (256, 2_108_749_319, 702_346_319),
+        (32, 48_291_975, 11_072_591),
+        (64, 317_671_175, 44_692_559),
+        (128, 699_214_855, 176_223_311),
+        (256, 2_226_124_295, 702_346_319),
     ];
 
     /// True if `got` is within 10 % of `estimate`.
@@ -111,7 +112,9 @@ mod tests {
             // The run has no finished year yet, and a copy of the means
             // has no room for them.
             let history = KEEP_YEARS as u64 * year_bytes(n);
-            let got = model.heap_bytes() + history;
+            // A world of sea has no factors of the gyres.
+            let factors = crate::gyre::factor_bytes(n);
+            let got = model.heap_bytes() + history + factors;
             assert!(close(got, model_bytes(n)), "{n}: {got}");
             let room = (KEEP_YEARS * size_of::<Arc<Vec<Field>>>()) as u64;
             let snapshot = model.snapshot().heap_bytes() + year_bytes(n) + room;
@@ -147,7 +150,11 @@ mod tests {
         // The budget leaves out the small log of the years.
         let log = |years: usize| (years * size_of::<crate::YearSummary>()) as u64;
         let model_log = log(model.years_capacity());
-        assert!(close(model.heap_bytes() - model_log, model_bytes(n)));
+        let factors = crate::gyre::factor_bytes(n);
+        assert!(close(
+            model.heap_bytes() - model_log + factors,
+            model_bytes(n)
+        ));
         assert_eq!(model.setup().heap_bytes(), setup_bytes(n));
         assert_eq!(model.ledger().heap_bytes() - model_log, ledger_bytes(n));
         let snapshot = model.snapshot();

@@ -256,6 +256,8 @@ impl IsothermApp {
         self.cards.push(("capsule", rect));
         let backdrop = self.globe.backdrop();
         let mut action = None;
+        // A measure of the Time model button holds the CPU, the GPU, and memory.
+        let measuring = crate::bench::busy();
         let mut text_rect = None;
         let mut warning_rect = None;
         let has_reason = self.run_failure().is_some();
@@ -369,15 +371,17 @@ impl IsothermApp {
                             }
                         }
                         Part::Button(name, icon) => {
+                            let enabled = name == PAUSE || !measuring;
                             let resp = widgets::icon_button_at(
-                                ui, controls, cell, name, icon, false, true,
+                                ui, controls, cell, name, icon, false, enabled,
                             );
                             if resp.clicked() {
                                 action = Some(Action::Press(name));
                             }
                         }
                         Part::Accent(name, icon) => {
-                            if accent(ui, controls, cell, name, icon).clicked() {
+                            let enabled = name == PAUSE || !measuring;
+                            if accent(ui, controls, cell, name, icon, enabled).clicked() {
                                 action = Some(Action::Press(name));
                             }
                         }
@@ -479,9 +483,12 @@ fn accent(
     rect: Rect,
     name: &str,
     icon: Option<Icon>,
+    enabled: bool,
 ) -> egui::Response {
-    let resp = widgets::hit(ui, controls, rect, name, Sense::click(), true, None);
-    let color = if resp.is_pointer_button_down_on() {
+    let resp = widgets::hit(ui, controls, rect, name, Sense::click(), enabled, None);
+    let color = if !enabled {
+        theme::ACCENT.gamma_multiply(0.4)
+    } else if resp.is_pointer_button_down_on() {
         theme::ACCENT
     } else {
         theme::ACCENT.gamma_multiply(0.8)

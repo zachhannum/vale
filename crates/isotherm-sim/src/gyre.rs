@@ -8,6 +8,7 @@ use crate::Setup;
 use crate::circulation::east_north;
 use crate::grid::{Grid, Vector, add, cross, dot, scale};
 use crate::ops::tangent_part;
+use crate::sparse_lu::SparseLu;
 
 /// The largest face size of the grid of the gyres.
 pub const MAX_FACE: usize = 128;
@@ -85,6 +86,15 @@ pub struct Gyres {
     /// The unknowns: the streamfunction of each sea cell, then the
     /// constant of each island.
     x: Vec<f64>,
+    /// The row of each unknown in the factored system, or [`NONE`] for a
+    /// land cell.
+    row: Vec<u32>,
+    /// The sparse LU factors of the operator, if it has them.
+    lu: Option<SparseLu>,
+    /// The right side of the factored system, then its solution, and the
+    /// work buffer of the solve.
+    b: Vec<f64>,
+    work: Vec<f64>,
     /// The streamfunction of each cell, with the constant of its island on
     /// land.
     psi: Vec<f64>,
@@ -103,6 +113,12 @@ pub struct Gyres {
 
 impl Gyres {
     pub fn new(fine: &Grid, setup: &Setup) -> Gyres {
+        Self::with_factor_limit(fine, setup, factor_bytes(fine.n()))
+    }
+
+    /// [`Gyres::new`] with the LU factors only if they and the buffers of
+    /// their factorization and their solve fit in `max_bytes`.
+    pub fn with_factor_limit(fine: &Grid, setup: &Setup, max_bytes: u64) -> Gyres {
         let m = face_size(fine.n());
         let grid = Grid::new(m);
         let k = grid.len();
@@ -206,7 +222,27 @@ impl Gyres {
         } else {
             fine_nodes(fine, setup, &grid, &node)
         };
-        let zeros = || vec![0.0; k + islands];
+        let (row, lu) = factor(
+            &grid,
+            &land,
+            &node,
+            &shores,
+            &diag,
+            &coef,
+            &shore_coef,
+            max_bytes,
+        );
+        let unknowns = lu.as_ref().map_or(0, SparseLu::len);
+        // BiCGSTAB needs its buffers only without the factors, and a world
+        // with no land needs neither.
+        let zeros = |used: bool| {
+            if used {
+                vec![0.0; k + islands]
+            } else {
+                Vec::new()
+            }
+        };
+        let iterative = lu.is_none() && land.iter().any(|&l| l);
         Gyres {
             land,
             parent,
@@ -218,18 +254,22 @@ impl Gyres {
             shore_coef,
             coast: coast_corners(fine, setup),
             fine_node,
-            x: zeros(),
+            x: zeros(true),
+            row,
+            lu,
+            b: vec![0.0; unknowns],
+            work: vec![0.0; unknowns],
             psi: vec![0.0; k],
             stress: vec![[0.0; 3]; k],
             weight: vec![0.0; k],
-            rhs: zeros(),
-            r: zeros(),
-            r0: zeros(),
-            p: zeros(),
-            v: zeros(),
-            s: zeros(),
-            t: zeros(),
-            y: zeros(),
+            rhs: zeros(true),
+            r: zeros(iterative),
+            r0: zeros(iterative),
+            p: zeros(iterative),
+            v: zeros(iterative),
+            s: zeros(iterative),
+            t: zeros(iterative),
+            y: zeros(iterative),
             iterations: 0,
             grid,
         }
@@ -309,7 +349,11 @@ impl Gyres {
                 })
                 .sum();
         }
-        self.iterations = self.bicgstab();
+        self.iterations = if self.lu.is_some() {
+            self.direct()
+        } else {
+            self.bicgstab()
+        };
         for (i, &node) in self.node.iter().enumerate() {
             self.psi[i] = if node == NONE {
                 0.0
@@ -446,6 +490,56 @@ impl Gyres {
             .map_or(self.psi[g], |j| self.psi[j])
     }
 
+    /// The bytes of the LU factors, the rows, and the buffers of the solve,
+    /// or `None` without factors. [`factor_bytes`] bounds them.
+    pub fn factor_heap_bytes(&self) -> Option<u64> {
+        self.lu.as_ref().map(|lu| {
+            lu.heap_bytes()
+                + self.row.capacity() as u64 * 4
+                + (self.b.capacity() + self.work.capacity()) as u64 * 8
+        })
+    }
+
+    /// Drops the factors, so that each later solve uses BiCGSTAB.
+    pub fn use_bicgstab(&mut self) {
+        self.lu = None;
+        self.row = Vec::new();
+        self.b = Vec::new();
+        self.work = Vec::new();
+        let n = self.x.len();
+        for buffer in [
+            &mut self.r,
+            &mut self.r0,
+            &mut self.p,
+            &mut self.v,
+            &mut self.s,
+            &mut self.t,
+            &mut self.y,
+        ] {
+            buffer.resize(n, 0.0);
+        }
+    }
+
+    /// Solves the system with the LU factors. Returns 1, the count of the
+    /// solves.
+    fn direct(&mut self) -> usize {
+        let Some(lu) = &self.lu else {
+            return 0;
+        };
+        for (u, &r) in self.row.iter().enumerate() {
+            if r != NONE {
+                self.b[r as usize] = self.rhs[u];
+            }
+        }
+        lu.solve(&mut self.b, &mut self.work);
+        for (u, &r) in self.row.iter().enumerate() {
+            if r != NONE {
+                self.x[u] = self.b[r as usize];
+            }
+        }
+        1
+    }
+
     /// BiCGSTAB with a Jacobi preconditioner. Returns the iterations.
     fn bicgstab(&mut self) -> usize {
         let grid = &self.grid;
@@ -548,6 +642,8 @@ impl Gyres {
 
     pub fn heap_bytes(&self) -> u64 {
         let f64s = [
+            &self.b,
+            &self.work,
             &self.diag,
             &self.x,
             &self.psi,
@@ -574,9 +670,73 @@ impl Gyres {
                 .sum::<usize>()
             + (self.shores.capacity() + self.shore_coef.capacity()) * 24;
         self.grid.heap_bytes()
+            + self.lu.as_ref().map_or(0, SparseLu::heap_bytes)
+            + self.row.capacity() as u64 * 4
             + (f64s * 8 + vectors * 24 + self.coef.capacity() * 32 + shores + coast) as u64
             + self.land.capacity() as u64
             + (self.parent.capacity() + self.owner.capacity() + self.node.capacity()) as u64 * 4
+    }
+}
+
+/// The row of each unknown in the system of the gyres, and the sparse LU
+/// factors of the system, or no rows and no factors. An island sits at the mean of the centers of its
+/// shore cells for the ordering. No factors for a world with no land, whose
+/// system has no boundary, or if the factors, the rows, and the buffers of
+/// the solve would take more than `max_bytes`.
+#[allow(clippy::too_many_arguments)]
+fn factor(
+    grid: &Grid,
+    land: &[bool],
+    node: &[u32],
+    shores: &[Vec<(u32, u8)>],
+    diag: &[f64],
+    coef: &[[f64; 4]],
+    shore_coef: &[Vec<f64>],
+    max_bytes: u64,
+) -> (Vec<u32>, Option<SparseLu>) {
+    let k = grid.len();
+    if !land.iter().any(|&l| l) {
+        return (Vec::new(), None);
+    }
+    let mut row = vec![NONE; k + shores.len()];
+    let mut count = 0u32;
+    for (u, slot) in row.iter_mut().enumerate() {
+        if u >= k || !land[u] {
+            *slot = count;
+            count += 1;
+        }
+    }
+    let mut rows: Vec<Vec<(u32, f64)>> = Vec::with_capacity(count as usize);
+    let mut points = Vec::with_capacity(count as usize);
+    for i in 0..k {
+        if land[i] {
+            continue;
+        }
+        let mut list = vec![(row[i], diag[i])];
+        for (e, &w) in grid.edges(i).iter().zip(&coef[i]) {
+            if w != 0.0 {
+                list.push((row[node[e.neighbor as usize] as usize], w));
+            }
+        }
+        rows.push(list);
+        points.push(grid.center(i));
+    }
+    for (s, list) in shores.iter().enumerate() {
+        let mut entries = vec![(row[k + s], diag[k + s])];
+        let mut sum = [0.0; 3];
+        for (&(cell, slot), &w) in list.iter().zip(&shore_coef[s]) {
+            let j = grid.edges(cell as usize)[slot as usize].neighbor as usize;
+            entries.push((row[j], w));
+            sum = add(sum, grid.center(j));
+        }
+        rows.push(entries);
+        points.push(scale(sum, 1.0 / list.len().max(1) as f64));
+    }
+    // The rows, and the right side and the work buffer of the solve.
+    let used = row.len() as u64 * 4 + u64::from(count) * 16;
+    match SparseLu::new(rows, points, max_bytes.saturating_sub(used)) {
+        Some(lu) => (row, Some(lu)),
+        None => (Vec::new(), None),
     }
 }
 
@@ -711,6 +871,18 @@ pub fn shore_bytes(n: usize) -> u64 {
     (crate::grid::FACES * face_size(n).pow(2)) as u64 * 8 + (crate::grid::FACES * n * n) as u64 * 8
 }
 
+/// An allowance for the LU factors of the gyres of a model at face size
+/// `n`, the buffers of their factorization, and the buffers of their solve,
+/// in bytes. The factors grow as `m² log m` on a grid of face size `m`. A
+/// world of sea with one small landmass needs about 136 log₂ m bytes for
+/// each cell of the gyres, and the Earth about 75 log₂ m. The buffers need
+/// about 185 bytes for each cell. Larger factors are not made, and BiCGSTAB
+/// solves the system.
+pub fn factor_bytes(n: usize) -> u64 {
+    let m = face_size(n);
+    (crate::grid::FACES * m * m) as u64 * (150 * u64::from(m.ilog2()) + 200)
+}
+
 /// The cells that share an edge or a corner with the cell `i`. Two land
 /// cells that touch at a corner belong to one landmass, because no water
 /// flows through a corner.
@@ -798,8 +970,8 @@ pub fn bytes(n: usize) -> u64 {
     let k = (crate::grid::FACES * m * m) as u64;
     let cells = (crate::grid::FACES * n * n) as u64;
     // The grid, the land, the node, the operator, the stress, and the f64
-    // buffers.
-    let per = Grid::bytes_per_cell() + 1 + 4 + 32 + 24 + 12 * 8;
+    // buffers. The buffers of the solve are in [`factor_bytes`].
+    let per = Grid::bytes_per_cell() + 1 + 4 + 32 + 24 + 5 * 8;
     // The parent of each cell of the model, or the owner of each cell of
     // the gyres.
     let map = if m <= n { cells } else { k };

@@ -301,7 +301,7 @@ mod tests {
     fn the_memory_of_a_run_is_the_table_of_the_design() {
         // The table "Memory of a run" in `docs/isotherm/DESIGN.md`, in MB of
         // 2^20 bytes.
-        let table = [(32, 51.44), (64, 233.86), (128, 723.81), (256, 2684.29)];
+        let table = [(32, 56.67), (64, 345.80), (128, 835.75), (256, 2796.23)];
         for (n, mb) in table {
             let got = run_bytes(n) as f64 / f64::from(1 << 20);
             assert!((got - mb).abs() < 0.05, "{n}: {got:.2} MB");
@@ -323,7 +323,9 @@ mod tests {
         for n in [32, 64] {
             let mut model = Model::new(&world, n);
             model.run(1);
-            let built = (model.heap_bytes() + history_bytes(n)) as f64;
+            // A world with no land has no factors of the gyres.
+            let factors = isotherm_sim::gyre::factor_bytes(n);
+            let built = (model.heap_bytes() + history_bytes(n) + factors) as f64;
             let ratio = built / model_bytes(n) as f64;
             assert!((0.9..=1.1).contains(&ratio), "{n}: {ratio:.3}");
             let snapshot = model.snapshot().heap_bytes() as f64;
@@ -344,7 +346,7 @@ mod tests {
 
     #[test]
     fn the_memory_of_a_gpu_run_is_the_table_of_the_design() {
-        let table = [(32, 48.85), (64, 223.59), (128, 682.89), (256, 2520.99)];
+        let table = [(32, 54.09), (64, 335.53), (128, 794.83), (256, 2632.93)];
         for (n, mb) in table {
             let got = gpu_run_bytes(n) as f64 / f64::from(1 << 20);
             assert!((got - mb).abs() < 0.05, "{n}: {got:.2} MB");

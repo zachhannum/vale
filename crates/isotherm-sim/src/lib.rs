@@ -20,6 +20,7 @@ pub mod progress;
 pub mod rivers;
 pub mod setup;
 pub mod solver;
+pub mod sparse_lu;
 mod spline;
 pub mod stepper;
 pub mod summary;

@@ -115,8 +115,10 @@ fn earth() -> isotherm_world::World {
 fn manual_year_times() {
     use isotherm_sim::Stepper;
     let world = earth();
-    let n = 32;
-    {
+    let sizes: Vec<usize> = std::env::var("ISOTHERM_SIZES")
+        .map(|s| s.split(',').map(|n| n.parse().unwrap()).collect())
+        .unwrap_or(vec![32]);
+    for n in sizes {
         let mut model = GpuPreviewModel::new(gpu(), &world, n).unwrap();
         model.run(u64::from(isotherm_sim::STEPS_PER_MONTH));
         let start = std::time::Instant::now();

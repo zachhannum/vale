@@ -111,25 +111,25 @@ The simulation runs on a grid of 32 cells on each face. A finishing step brings 
 
 A year has 360 steps, and a month has 30 steps. The time step is the orbital period divided by 360, so a step of the Earth is about 1.01 days. The step is implicit, so it is stable on each orbit. The run has no speed setting. The targets are recent devices: a recent iPhone, iPad, or laptop. Each decision of speed comes from timings on a quiet machine. A worker thread runs the model, with the GPU step of `isotherm-gpu` or the CPU step of `isotherm-sim`. While a run is on, the worker steps with no wait for the UI, and it sends a report when each month ends. It reads a pause, a request for a copy of the state, and the end of the app between two steps. The UI takes the reports at each frame, so the rate of a run does not depend on the frame rate.
 
-This table gives the time of a model year of the Earth preset. The desktop has an AMD Ryzen 7 5800X and an NVIDIA GeForce GTX 1080, and its times are full years. The iPhone times come from one month after a month of warm-up, times 12.
+This table gives the time of a model year of the Earth preset. The desktop has an AMD Ryzen 7 5800X and an NVIDIA GeForce GTX 1080, and its times are full years after one month of warm-up. Other jobs used its CPU during the desktop times, so the times of a quiet desktop are shorter. The iPhone times come from one month after a month of warm-up, times 12.
 
 | Cells on each face | Desktop CPU | Desktop GPU | iPhone CPU | iPhone GPU |
 | --- | --- | --- | --- | --- |
-| 32 | 8.4 s | 9.3 s | 5.05 s | 5.38 s |
-| 64 | 92 to 118 s | 99 s | 32.5 s | 30.8 s |
-| 128 | 169 s | 115 s | 61.2 s | 36.2 s |
+| 32 | 7.5 s | 11.2 s | not measured | not measured |
+| 64 | 22.4 s | 10.6 s | not measured | not measured |
+| 128 | 94.9 s | 23.4 s | not measured | not measured |
 
-At 64 and 128, the solve of the gyres takes most of the time. A run becomes stable after about 20 years, so a full run at 32 takes about 2 minutes on an iPhone. A prototype of the finishing step took about 60 ms for each month at 128 on the desktop.
+The Run panel has a button that times the model on the device. At 128, the air and the solve of the heat take most of the time. The gyres take one factorization at the start of a run and two triangular solves each month. On the grid of the gyres of 128, the factors of the Earth take 55 MB, the factorization takes 0.5 s, and a solve takes about 10 ms. A run becomes stable after about 20 years, so a full run at 32 takes about 2 minutes on an iPhone. A prototype of the finishing step took about 60 ms for each month at 128 on the desktop.
 
 The GPU step has a fixed time for each step, for its dispatches, and a time for each cell. Thus on a slow GPU the CPU step is faster at a small grid.
 
 At the start, the app measures the device on worker threads, so the start never waits for it. The measure times 4 steps of the SD model at 32 on the CPU and on the GPU. A run uses the GPU step if its time is less than the time of the CPU step and its memory fits. The app does not use a software GPU. Before the GPU measure ends, and on a device with no GPU, the app uses the CPU step.
 
-Each grid size has a fixed memory. The table gives the estimate of the memory of a run, in MB of 2²⁰ bytes. A unit test makes sure that the estimate is within 10 % of the bytes that a model allocates. The count includes the grid tables, the state, the work buffers of the solver, the monthly and yearly means of the run and of its last 3 years, one copy of the state while the app saves it, and the tables of the values at the resolution of the terrain.
+Each grid size has a fixed memory. The table gives the estimate of the memory of a run, in MB of 2²⁰ bytes. A unit test makes sure that the estimate is within 10 % of the bytes that a model allocates. The count includes the grid tables, the state, the work buffers of the solver, an allowance for the LU factors of the gyres and the buffers of their factorization, the monthly and yearly means of the run and of its last 3 years, one copy of the state while the app saves it, and the tables of the values at the resolution of the terrain.
 
 | Cells on each face | Cells | Memory of a run on the CPU | Memory of a run on the GPU |
 | --- | --- | --- | --- |
-| 32 | 6,144 | 51.4 MB | 48.9 MB |
+| 32 | 6,144 | 56.7 MB | 54.1 MB |
 
 The memory of the finishing grids is not yet measured.
 
