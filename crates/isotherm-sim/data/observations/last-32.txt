@@ -60,7 +60,7 @@ shortwave_cloud_effect 1.823
 region_deccan_jjas_rain 55.807
 region_deccan_jjas_share 33.047
 region_plains_rain 86.268
-region_plains_gradient 106.179
+region_plains_gradient_sign 0.000
 region_patagonia_rain 68.490
 region_western_argentina_rain 58.823
 region_ne_brazil_rain 66.057
