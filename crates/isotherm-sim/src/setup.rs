@@ -557,16 +557,44 @@ impl Setup {
         cloud: f64,
     ) -> (f64, f64, f64) {
         let p = &self.params;
-        let ps = self.atmosphere.surface_pressure_pa;
-        let (qa, dqa) = saturation(ta, ps);
-        let (qg, dqg) = saturation(tg, ps);
-        let q = p.relative_humidity * qa;
+        let (qa, dqa) = saturation(ta, self.atmosphere.surface_pressure_pa);
+        let humidity = (p.relative_humidity * qa, p.relative_humidity * dqa);
+        self.surface_flux(longwave, tg, ta, wetness, cloud, humidity)
+    }
+
+    /// [`Setup::ground_flux_at`] with the humidity `q` of the air, in
+    /// kg/kg, which does not change with the temperature of the air.
+    pub fn ground_flux_with(
+        &self,
+        longwave: &Longwave,
+        tg: f64,
+        ta: f64,
+        wetness: f64,
+        cloud: f64,
+        q: f64,
+    ) -> (f64, f64, f64) {
+        self.surface_flux(longwave, tg, ta, wetness, cloud, (q, 0.0))
+    }
+
+    /// The flux of [`Setup::ground_flux_at`] with the humidity of the air
+    /// and its derivative by `ta`.
+    fn surface_flux(
+        &self,
+        longwave: &Longwave,
+        tg: f64,
+        ta: f64,
+        wetness: f64,
+        cloud: f64,
+        (q, dq): (f64, f64),
+    ) -> (f64, f64, f64) {
+        let p = &self.params;
+        let (qg, dqg) = saturation(tg, self.atmosphere.surface_pressure_pa);
         let emissivity = 1.0 - longwave.through(ta, cloud);
         let k = p.ground_exchange;
         let wet = k / p.cp * p.lv * wetness;
         let flux = k * (tg - ta) + wet * (qg - q) + emissivity * SIGMA * (tg.powi(4) - ta.powi(4));
         let fg = k + wet * dqg + 4.0 * emissivity * SIGMA * tg.powi(3);
-        let fa = -k - wet * p.relative_humidity * dqa - 4.0 * emissivity * SIGMA * ta.powi(3);
+        let fa = -k - wet * dq - 4.0 * emissivity * SIGMA * ta.powi(3);
         (flux, fg, fa)
     }
 

@@ -166,6 +166,9 @@ pub struct Params {
     pub exchange: f64,
     /// The speed of the gusts about the mean wind, in m/s.
     pub gust_m_s: f64,
+    /// The Priestley–Taylor factor `α` of the bound on the evaporation of
+    /// the open sea.
+    pub priestley_taylor: f64,
     /// The field capacity of the soil bucket, `W_fc`, in kg/m².
     pub field_capacity_kg: f64,
     /// The share of the field capacity above which the soil is wet.
@@ -318,6 +321,7 @@ impl Params {
             transport_depth_m: 820.0,
             exchange: 1.3e-3,
             gust_m_s: 5.0,
+            priestley_taylor: 1.26,
             field_capacity_kg: 150.0,
             wet_share: 0.75,
             rain_time_s: 7200.0,
@@ -773,6 +777,8 @@ impl Model {
         fn runoff_mm_day(&self) -> &[f64];
         fn air_flux(&self) -> &[f64];
         fn evaporation(&self) -> &[f64];
+        fn surface_light_w(&self) -> &[f64];
+        fn evaporation_capped(&self) -> &[f64];
         fn air_2m_k(&self) -> &[f64];
         fn cloud_cover(&self) -> &[f64];
         fn ice_cover(&self, out: &mut [f64]);

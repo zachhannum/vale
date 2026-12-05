@@ -322,3 +322,132 @@ fn the_soil_of_a_world_of_land_stays_between_empty_and_full() {
     let rain = model.global_mean(model.precipitation_mm_day());
     assert!(rain > 0.1, "{rain}");
 }
+
+#[test]
+fn the_latent_heat_of_the_ground_takes_the_humidity_of_the_air() {
+    let world = land(16);
+    let setup = Setup::new(&world, &Grid::new(8), Params::earth());
+    let p = &setup.params;
+    let lw = setup.longwave();
+    let (tg, ta) = (295.0, 290.0);
+    let dry = setup.ground_flux_with(&lw, tg, ta, 1.0, 0.0, 0.005);
+    let humid = setup.ground_flux_with(&lw, tg, ta, 1.0, 0.0, 0.010);
+    let bare = setup.ground_flux_with(&lw, tg, ta, 0.0, 0.0, 0.010);
+    // Moister air takes less latent heat from a wet ground.
+    let latent = p.ground_exchange / p.cp * p.lv * 0.005;
+    assert!(
+        (dry.0 - humid.0 - latent).abs() < 1e-9 * latent,
+        "{dry:?} {humid:?}"
+    );
+    // The humidity of the air does not follow its temperature in the step.
+    assert!((humid.2 - bare.2).abs() < 1e-12, "{humid:?} {bare:?}");
+}
+
+/// The global means of the rain of the tenth year of a tidally locked Earth
+/// at a coarse grid, in mm/day, and of the light that the surface absorbs,
+/// in W/m².
+fn locked_rain(priestley_taylor: f64) -> (f64, f64) {
+    let mut world = isotherm_import::earth().unwrap();
+    isotherm_world::presets::ClimatePreset::TidallyLocked.apply(&mut world.planet);
+    let params = Params {
+        priestley_taylor,
+        ..Params::earth()
+    };
+    let mut model = Model::with_params(&world, 16, params);
+    model.run(9 * u64::from(STEPS_PER_YEAR));
+    let (mut rain, mut light) = (0.0, 0.0);
+    for _ in 0..STEPS_PER_YEAR {
+        model.step();
+        rain += model.global_mean(model.precipitation_mm_day());
+        light += model.global_mean(model.surface_light_w());
+    }
+    let k = f64::from(STEPS_PER_YEAR);
+    (rain / k, light / k)
+}
+
+#[test]
+fn the_energy_of_the_surface_bounds_the_rain_of_a_tidally_locked_world() {
+    // An infinite factor has no bound.
+    let ((bound, light), (free, _)) = std::thread::scope(|scope| {
+        let free = scope.spawn(|| locked_rain(f64::INFINITY));
+        (
+            locked_rain(Params::earth().priestley_taylor),
+            free.join().unwrap(),
+        )
+    });
+    let latent = Params::earth().lv * bound / 86_400.0;
+    assert!(latent <= light, "{latent} {light}");
+    assert!(bound < 0.9 * free, "{bound} {free}");
+}
+
+/// Prints the global means of the rain, the evaporation, the latent heat of
+/// the rain, and the light that the surface absorbs, and the share of the
+/// steps of the sea cells where the equilibrium evaporation bounds the
+/// evaporation, for four worlds at the simulation grid, in the year after
+/// 30 years or after the run is stable.
+#[test]
+#[ignore = "manual"]
+fn manual_water_and_energy_of_the_worlds() {
+    use isotherm_world::presets::ClimatePreset;
+    let earth = || isotherm_import::earth().unwrap();
+    let preset = |p: ClimatePreset| {
+        let mut w = earth();
+        p.apply(&mut w.planet);
+        w
+    };
+    let mut ocean = World::flat("Ocean", Planet::earth(), 256);
+    ocean.terrain.heights = Heightmap::new(256, ocean.terrain.level(-1000.0));
+    let worlds = [
+        ("Earth", earth()),
+        ("Arid", preset(ClimatePreset::Arid)),
+        ("Tidally locked", preset(ClimatePreset::TidallyLocked)),
+        ("Ocean", ocean),
+    ];
+    let lines: Vec<String> = std::thread::scope(|scope| {
+        let runs: Vec<_> = worlds
+            .iter()
+            .map(|(name, world)| {
+                scope.spawn(move || {
+                    let mut model = Model::new(world, 32);
+                    model.run(30 * u64::from(STEPS_PER_YEAR));
+                    let grid = model.grid();
+                    let sea: f64 = (0..grid.len())
+                        .filter(|&i| !model.land()[i])
+                        .map(|i| grid.area(i))
+                        .sum();
+                    let k = f64::from(STEPS_PER_YEAR);
+                    let mut sums = [0.0; 5];
+                    for _ in 0..STEPS_PER_YEAR {
+                        model.step();
+                        let grid = model.grid();
+                        let capped: f64 = (0..grid.len())
+                            .map(|i| grid.area(i) * model.evaporation_capped()[i])
+                            .sum();
+                        sums[0] += model.global_mean(model.precipitation_mm_day()) / k;
+                        sums[1] += model.global_mean(model.evaporation()) / k;
+                        sums[2] += model.global_mean(model.surface_light_w()) / k;
+                        sums[3] += model.years().last().map_or(0.0, |y| y.absorbed_w) / k;
+                        sums[4] += 100.0 * capped / sea / k;
+                    }
+                    let lv = model.params().lv / 86_400.0;
+                    format!(
+                        "{name}: P {:.2} mm/day, E {:.2} mm/day, Lv P {:.1} W/m², surface light {:.1} W/m², absorbed {:.1} W/m², bound {:.1} % of the sea, mean {:.2} °C, {:?} after {} years",
+                        sums[0],
+                        sums[1],
+                        lv * sums[0],
+                        sums[2],
+                        sums[3],
+                        sums[4],
+                        model.years().last().map_or(f64::NAN, |y| y.mean_c),
+                        model.end(),
+                        model.years().len() - 1,
+                    )
+                })
+            })
+            .collect();
+        runs.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+    for line in lines {
+        println!("{line}");
+    }
+}

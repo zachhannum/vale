@@ -119,6 +119,15 @@ pub struct PreviewModel {
     /// The precipitation, the snowfall, and the runoff of each cell, in
     /// kg/(m² s) in a step and in mm/day after it, and its cloud cover.
     precip: Vec<f64>,
+    /// The evaporation of each cell, negative for dew, in the units of
+    /// `precip`.
+    evap: Vec<f64>,
+    /// The light that the surface of each cell absorbs in the step, in
+    /// W/m².
+    surface_light: Vec<f64>,
+    /// 1 where the equilibrium evaporation bounds the evaporation of the
+    /// open sea in the step, else 0.
+    capped: Vec<f64>,
     snowfall: Vec<f64>,
     runoff: Vec<f64>,
     cloud: Vec<f64>,
@@ -174,9 +183,22 @@ impl PreviewModel {
         &self.zeros
     }
 
-    /// The evaporation of each cell. The preview does not have it.
+    /// The evaporation of each cell in the last step, in mm/day, negative
+    /// for dew.
     pub fn evaporation(&self) -> &[f64] {
-        &self.zeros
+        &self.evap
+    }
+
+    /// The light that the surface of each cell absorbed in the last step,
+    /// in W/m².
+    pub fn surface_light_w(&self) -> &[f64] {
+        &self.surface_light
+    }
+
+    /// 1 for each cell where the equilibrium evaporation bounded the
+    /// evaporation of the open sea in the last step, else 0.
+    pub fn evaporation_capped(&self) -> &[f64] {
+        &self.capped
     }
 
     /// A run that starts at the local radiative balance of each cell.
@@ -228,6 +250,9 @@ impl PreviewModel {
             humidity,
             moisture,
             precip: zeros(),
+            evap: zeros(),
+            surface_light: zeros(),
+            capped: zeros(),
             snowfall: zeros(),
             runoff: zeros(),
             cloud: zeros(),
@@ -380,6 +405,9 @@ impl PreviewModel {
             };
             self.lap[i] = capacity;
         }
+        // The temperature before the transport, for the heat that it
+        // brings to each cell.
+        self.h.copy_from_slice(&st.temperature);
         if s.ocean_conductance > 0.0 {
             self.ocean.diffuse(
                 &self.grid,
@@ -404,6 +432,9 @@ impl PreviewModel {
             &mut st.deep,
             &mut self.rhs,
         );
+        for i in 0..n {
+            self.h[i] = capacity * (st.temperature[i] - self.h[i]) / s.dt;
+        }
         let latent = p.ice_density * p.fusion;
         for i in 0..n {
             if self.water[i] != Water::Frozen {
@@ -530,14 +561,19 @@ impl PreviewModel {
             };
             let mut net = self.sun[i] * (1.0 - albedo) - olr;
             let mut diag = (s.air_capacity + surface) / dt + dolr;
+            self.surface_light[i] = self.sun[i] * optics.sea;
             if s.land[i] {
                 // The ground takes its share of the light and gives heat to
                 // the air. Its balance is solved for each cell and folded
                 // into the balance of the air.
                 let to_ground = self.sun[i] * optics.ground;
                 let tg = st.ground[i];
+                self.surface_light[i] = to_ground;
                 let wetness = p.ground_wetness * water::wetness(&p, self.moisture.soil[i]);
-                let (flux, fg, fa) = s.ground_flux_at(&lw, tg, ts, wetness, cloud);
+                // The latent heat takes the humidity of the model, so the
+                // ground pays for the water that it gives to the air.
+                let q = self.moisture.humidity[i];
+                let (flux, fg, fa) = s.ground_flux_with(&lw, tg, ts, wetness, cloud, q);
                 let (w, wg, wa) = s.window_at(&lw, tg, ts, cloud);
                 let a = p.land_capacity / dt + fg + wg;
                 let rg = to_ground - flux - w;
@@ -558,6 +594,7 @@ impl PreviewModel {
                 let k = s.floe_conductance(st, i);
                 let light = self.sun[i] * optics.ground;
                 let tsurf = st.ground[i].min(p.melting_k);
+                self.surface_light[i] = a * light + (1.0 - a) * self.sun[i] * optics.sea;
                 let (flux, fg, fa) = s.ground_flux_at(&lw, tsurf, ts, 1.0, cloud);
                 let (w, wg, wa) = s.window_at(&lw, tsurf, ts, cloud);
                 let ai = k + fg + wg;
@@ -695,7 +732,8 @@ impl PreviewModel {
                 let rate = water::evaporation_rate(&p, speed, 1.0 - a, s.evaporation_factor);
                 let qs = saturation(sst, ps).0;
                 let q = mo.humidity[i];
-                (mo.humidity[i], _) = water::column_step(q, qs, rate, precip, s.column(i), dt);
+                (mo.humidity[i], self.evap[i]) =
+                    water::column_step(q, qs, rate, precip, s.column(i), dt);
             } else {
                 let mut tg = st.ground[i]
                     + (self.ground_r[i] - self.ground_f[i] * self.delta[i]) / self.ground_a[i];
@@ -740,6 +778,7 @@ impl PreviewModel {
                     next = q + dt * (evaporation - precip) / s.column(i);
                 }
                 mo.humidity[i] = next.max(0.0);
+                self.evap[i] = evaporation;
                 let (w, runoff) = water::bucket(&p, soil, inflow, dt * evaporation);
                 mo.soil[i] = w;
                 self.runoff[i] = runoff / dt;
@@ -753,6 +792,7 @@ impl PreviewModel {
             st.temperature[i] = t;
         }
         self.transport_ocean_heat();
+        self.bound_sea_evaporation();
         self.transport_humidity();
         let s = &self.setup;
         for i in 0..n {
@@ -790,6 +830,7 @@ impl PreviewModel {
                 0.0
             };
             self.precip[i] *= DAY_S;
+            self.evap[i] *= DAY_S;
             self.snowfall[i] *= DAY_S;
             self.runoff[i] *= DAY_S;
         }
@@ -826,6 +867,32 @@ impl PreviewModel {
         self.ledger.end_step(self.grid.areas(), || {
             state.is_healthy() && moisture.is_healthy() && air.is_healthy()
         });
+    }
+
+    /// Takes back the evaporation of the open sea above the equilibrium
+    /// evaporation of the energy of its surface: the light that it absorbs
+    /// and the heat that the currents brought to the cell in the step, which
+    /// `transport_ocean_heat` leaves in `h`.
+    fn bound_sea_evaporation(&mut self) {
+        let s = &self.setup;
+        let p = &s.params;
+        let st = &self.state;
+        let mo = &mut self.moisture;
+        for i in 0..self.grid.len() {
+            self.capped[i] = 0.0;
+            if s.land[i] || st.ice[i] > 0.0 {
+                continue;
+            }
+            let dqs = saturation(st.temperature[i], s.atmosphere.surface_pressure_pa).1;
+            let available = self.surface_light[i] + self.h[i].max(0.0);
+            let most = water::equilibrium_evaporation(p, dqs, available);
+            let excess = self.evap[i] - most;
+            if excess > 0.0 {
+                mo.humidity[i] = (mo.humidity[i] - s.dt * excess / s.column(i)).max(0.0);
+                self.evap[i] = most;
+                self.capped[i] = 1.0;
+            }
+        }
     }
 
     /// Carries the humidity with the wind of the step, and diffuses it with
@@ -1145,6 +1212,9 @@ impl PreviewModel {
             &self.out_t,
             &self.out_ice,
             &self.precip,
+            &self.evap,
+            &self.surface_light,
+            &self.capped,
             &self.snowfall,
             &self.runoff,
             &self.cloud,
