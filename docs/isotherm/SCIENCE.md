@@ -792,21 +792,25 @@ H_w = R_v T² / (L Γ)
 
 `r_s` is the mixing ratio at saturation. The moist buoyancy frequency `N_m` is the constant of Smith and Barstad (2004). The lapse rate of the model is fixed, so it gives no moist stability of its own.
 
-The model solves the equation on tiles. Each face has 4 by 4 tiles. A tile has a core of a quarter of the face and a margin of an eighth of the face on each side, from the next faces where it passes the edge. A Hann window takes the heights to 0 across the margin. The wind, `T`, and `q` of a tile are the means over its core, by area. A tile with a wind below 0.5 m/s has no orographic rain. The model keeps the values of the core.
+The model solves the equation on tiles. Each face has 4 by 4 tiles. A tile has a core of a quarter of the face and a margin of an eighth of the face on each side, from the next faces where it passes the edge. A Hann window takes the heights to 0 across the outer half of the margin. The wind, `T`, and `q` of a tile are the means over its core, by area. The mean wind is the mean of the wind vectors of the cells in 3-D, turned into the axes of the tile at its center. A tile with a wind below 0.5 m/s has no orographic rain.
 
-The third part makes the water budget. The weight of a cell is `w = max(P_bg + P_oro, 0)`. The finished precipitation of cell `i` is the weight times a smooth factor:
+The rain of two tiles blends linearly across the line between them, over a band of half the margin on each side of the line. The rain of two faces blends in the same way across their edge. The rain of a face in its band beyond the edge comes from the tile at the edge. So a change of the wind from one tile to the next gives no step in the rain.
+
+The third part makes the water budget. The weight of a cell is `w = max(P_bg + P_oro, 0.05 P_bg)`. The floor keeps some weight in each cell of the simulation grid that has rain, so no cell becomes a flat square. The finished precipitation of cell `i` is the weight times a smooth factor:
 
 ```
 P̃_i = w_i F(x_i)
 ```
 
-`F` is the B-spline of the factor `f_c` of each cell `c` of the simulation grid, over the cells of both kinds. At the start, `f_c = P_c / w̄_c`, where `w̄_c` is the mean weight over `c` by area. Six passes then scale each factor by `P_c` over the mean of `P̃` over `c`, as in the smooth interpolation of Tobler (1979). Three scales end the step:
+`F` is the B-spline of the factor `f_c` of each cell `c` of the simulation grid, over the cells of both kinds. At the start, `f_c = P_c / w̄_c`, where `w̄_c` is the mean weight over `c` by area. Six passes (`SMOOTH_PASSES`) then scale each factor by `P_c` over the mean of `P̃` over `c`, as in the smooth interpolation of Tobler (1979). Three scales end the step:
 
 1. Each cell of `c` is scaled by `s_c = P_c / P̄_c`, bounded to 0.8 to 1.25. `P̄_c` is the mean of `P̃` over `c`, by area. If `P̄_c` is 0, each cell of `c` gets `P_c`.
-2. Each cell is scaled by the B-spline of `b_c`, the total of `P` over the 3 by 3 cells of the simulation grid around `c` over the total of the rain of step 1 there, by area.
+2. Each cell is scaled by the B-spline of `b_c`, the total of `P` over the 3 by 3 cells of the simulation grid around `c` over the total of the rain of step 1 there, by area. At a corner of the cube, the 3 by 3 cells hold 8 cells, and each counts once.
 3. All cells are scaled so that the total of the finished rain, by area, is the total of `P`.
 
-The finishing step is a diagnostic. The water budget of the model stays on the simulation grid, so the finished rain keeps the budget of each cell of the simulation grid only within the bounds of step 1. A smooth field cannot keep the exact budget of a dry cell next to wet cells: the cell would become a square of no rain. Step 2 keeps the extra rain of such a cell in its neighborhood. The bounds of step 1 keep the steps at the edges of the cells to 25 %.
+The finishing step is a diagnostic. The water budget of the model stays on the simulation grid. A smooth field cannot keep the exact budget of a dry cell next to wet cells: the cell would become a square of no rain. Step 2 keeps the extra rain of such a cell in its neighborhood.
+
+The bounds of step 1 hold only for the scale of step 1. Two cells next to each other with the scales 0.8 and 1.25 differ by a factor of up to 1.5625 at their edge after step 1. Steps 2 and 3 come after the cap, so no bound holds for the budget of one cell. The share of the cells within 25 % of their rain is a measure of a run, and the design gives it.
 
 The precipitation of the simulation grid already has an upslope term at the scale of its cells, as the section "Precipitation" says. The rule keeps only the shape of `P_oro` inside each cell, so the orographic rain does not count twice.
 
@@ -816,6 +820,11 @@ The snowfall is `P_i` times the share of snow of the section "Rain and snow" at 
 | --- | --- | --- |
 | `τ_c`, `τ_f` | 1,000 s | Smith and Barstad (2004), who give 200 to 2,000 s |
 | `N_m` | 0.005 1/s | Smith and Barstad (2004) |
+| Bounds of step 1 (`CAP`) | 0.8 to 1.25 | Numerical choice |
+| Passes of the smooth factor (`SMOOTH_PASSES`) | 6 | Numerical choice |
+| Floor of the weight (`FLOOR`) | 0.05 of `P_bg` | Numerical choice |
+| Calm wind (`CALM_M_S`) | 0.5 m/s | Numerical choice |
+| Tiles, margin, and band | 4 by 4 tiles on a face, a margin of half the core, a band of a quarter of the core | Numerical choice |
 | `R_v` | 461.5 J/(kg K) | Stull (2017) |
 | `L` | 2.5 × 10⁶ J/kg | Stull (2017) |
 | `ε` | 0.622 | Stull (2017) |
