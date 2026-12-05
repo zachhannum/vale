@@ -6,7 +6,7 @@
 //! value at an edge is the mean of the two linear reconstructions from the
 //! cells on its sides, not the mean of the two cell values.
 
-use crate::grid::{Grid, Vector, add, cross, dot, normalize, scale, sub};
+use crate::grid::{Grid, Vector, add, basis, cross, dot, gnomonic, normalize, scale, sub};
 
 /// The operators of one grid, with scratch space.
 pub struct Ops<'g> {
@@ -449,6 +449,126 @@ fn add_gradient(grid: &Grid, row: &mut Vec<(u32, f64)>, c: usize, m: Vector, s: 
         put(row, e.neighbor as usize, coefficient);
         put(row, c, -coefficient);
     }
+}
+
+/// The cells around a cell: its four neighbors, then the cells that touch
+/// it at a corner. A cell at a corner of the cube has seven.
+fn cells_around(grid: &Grid, i: usize) -> Vec<usize> {
+    let direct: Vec<usize> = grid.edges(i).iter().map(|e| e.neighbor as usize).collect();
+    let mut out = direct.clone();
+    for &a in &direct {
+        for e in grid.edges(a) {
+            let c = e.neighbor as usize;
+            if c == i || out.contains(&c) {
+                continue;
+            }
+            let touching = direct
+                .iter()
+                .filter(|&&d| grid.edges(d).iter().any(|e| e.neighbor as usize == c))
+                .count();
+            if touching >= 2 {
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
+/// A gradient that a weighted least-squares fit of a quadratic to the cells
+/// around each cell gives, in the gnomonic plane of the cell. Its error is
+/// of second order on every cell. The linear fit of [`gradient`] is of
+/// first order next to a face edge, where the four neighbors are not
+/// symmetric, so the divergence of a wind from it has an error there that
+/// does not shrink with the grid.
+pub struct QuadraticGradient {
+    /// The cells around each cell and the weight vector of the difference
+    /// to each. An unused slot has the weight 0.
+    weights: Vec<[(u32, Vector); 8]>,
+}
+
+impl QuadraticGradient {
+    pub fn new(grid: &Grid) -> QuadraticGradient {
+        let weights = (0..grid.len())
+            .map(|i| {
+                let c = grid.center(i);
+                let (e1, e2) = basis(c);
+                let around = cells_around(grid, i);
+                let rows: Vec<([f64; 5], f64)> = around
+                    .iter()
+                    .map(|&j| {
+                        let r = gnomonic(c, grid.center(j));
+                        let (u, v) = (dot(r, e1), dot(r, e2));
+                        ([u, v, u * u, u * v, v * v], 1.0 / (u * u + v * v))
+                    })
+                    .collect();
+                let mut m = [[0.0; 5]; 5];
+                for (row, w) in &rows {
+                    for a in 0..5 {
+                        for b in 0..5 {
+                            m[a][b] += w * row[a] * row[b];
+                        }
+                    }
+                }
+                let inverse = invert5(m);
+                let mut out = [(i as u32, [0.0; 3]); 8];
+                for (slot, (&j, (row, w))) in out.iter_mut().zip(around.iter().zip(&rows)) {
+                    let a: f64 = (0..5).map(|k| inverse[0][k] * row[k]).sum();
+                    let b: f64 = (0..5).map(|k| inverse[1][k] * row[k]).sum();
+                    *slot = (j as u32, scale(add(scale(e1, a), scale(e2, b)), *w));
+                }
+                out
+            })
+            .collect();
+        QuadraticGradient { weights }
+    }
+
+    /// The gradient of `q`, on the unit sphere.
+    pub fn apply(&self, q: &[f64], out: &mut [Vector]) {
+        for (i, (out, weights)) in out.iter_mut().zip(&self.weights).enumerate() {
+            let mut g = [0.0; 3];
+            for &(j, w) in weights {
+                g = add(g, scale(w, q[j as usize] - q[i]));
+            }
+            *out = g;
+        }
+    }
+
+    pub fn heap_bytes(&self) -> u64 {
+        (self.weights.capacity() * Self::BYTES_PER_CELL as usize) as u64
+    }
+
+    pub const BYTES_PER_CELL: u64 = 8 * 32;
+}
+
+/// The inverse of a symmetric positive definite 5 by 5 matrix, by
+/// Gauss–Jordan elimination with partial pivoting.
+fn invert5(mut m: [[f64; 5]; 5]) -> [[f64; 5]; 5] {
+    let mut inv = [[0.0; 5]; 5];
+    for (k, row) in inv.iter_mut().enumerate() {
+        row[k] = 1.0;
+    }
+    for col in 0..5 {
+        let pivot = (col..5)
+            .max_by(|&a, &b| m[a][col].abs().total_cmp(&m[b][col].abs()))
+            .expect("rows");
+        m.swap(col, pivot);
+        inv.swap(col, pivot);
+        let d = m[col][col];
+        for k in 0..5 {
+            m[col][k] /= d;
+            inv[col][k] /= d;
+        }
+        for row in 0..5 {
+            if row != col {
+                let f = m[row][col];
+                for k in 0..5 {
+                    m[row][k] -= f * m[col][k];
+                    inv[row][k] -= f * inv[col][k];
+                }
+            }
+        }
+    }
+    inv
 }
 
 /// The least-squares gradient of `q`, on the unit sphere.

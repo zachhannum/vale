@@ -209,6 +209,7 @@ mod tests {
 
     use super::*;
     use crate::grid::{cross, normalize};
+    use crate::ops::QuadraticGradient;
     use crate::model::Params;
 
     #[test]
@@ -238,5 +239,40 @@ mod tests {
         }
         let error = q.iter().fold(0.0, |a: f64, v| a.max((v / q0 - 1.0).abs()));
         assert!(error < 1e-3, "{error}");
+    }
+
+    /// A point at the angle `t` from `p` toward the unit tangent `e`.
+    fn toward(p: Vector, e: Vector, t: f64) -> Vector {
+        normalize(add(scale(p, t.cos()), scale(e, t.sin())))
+    }
+
+    #[test]
+    fn the_gradient_wind_of_a_smooth_field_has_its_divergence_at_the_face_edges() {
+        // A smooth field with no symmetry of the faces, and its surface
+        // Laplacian from second differences along two great circles.
+        let f = |p: Vector| p[0] * p[1] + 0.5 * p[2] * p[2] + 0.3 * p[0];
+        let laplacian = |p: Vector| {
+            let (e1, e2) = crate::grid::basis(p);
+            let h: f64 = 1e-4;
+            [e1, e2]
+                .iter()
+                .map(|&e| (f(toward(p, e, h)) - 2.0 * f(p) + f(toward(p, e, -h))) / (h * h))
+                .sum::<f64>()
+        };
+        let grid = Grid::new(32);
+        let q: Vec<f64> = (0..grid.len()).map(|i| f(grid.center(i))).collect();
+        let mut wind = vec![[0.0; 3]; grid.len()];
+        QuadraticGradient::new(&grid).apply(&q, &mut wind);
+        let mut worst: f64 = 0.0;
+        for i in 0..grid.len() {
+            let divergence: f64 = (0..4)
+                .map(|k| edge_speed(&grid, &wind, i, k) * grid.edges(i)[k].length / grid.area(i))
+                .sum();
+            worst = worst.max((divergence - laplacian(grid.center(i))).abs());
+        }
+        // The Laplacian is up to about 3 in size. With the linear gradient
+        // and the mean of the two cell winds, the error is 0.14 next to a
+        // face edge and 0.54 at a corner of the cube.
+        assert!(worst < 0.03, "{worst}");
     }
 }

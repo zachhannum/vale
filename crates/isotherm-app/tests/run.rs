@@ -522,3 +522,68 @@ fn manual_share_of_the_cells_within_25_percent() {
         100.0 * wet_in as f64 / wet as f64
     );
 }
+
+/// The July rain of the cells at the edges between two equatorial faces,
+/// at 20 to 25° S, against the mean of their two neighbors on the line
+/// across the edge, for the saved run of the world file
+/// `ISOTHERM_SEAM_WORLD`. The cells inside the faces in the same band give
+/// the same measure for comparison.
+#[test]
+#[ignore = "manual"]
+fn manual_rain_of_the_cells_at_the_face_edges() {
+    let Ok(path) = std::env::var("ISOTHERM_SEAM_WORLD") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let copy = dir.path().join("world.gpkg");
+    std::fs::copy(&path, &copy).unwrap();
+    let app = IsothermApp::new(Document::open(&copy).unwrap(), Layout::Pad);
+    let maps = app.maps().expect("a saved run");
+    let grid = isotherm_sim::Grid::new(maps.face_size().unwrap());
+    let rain = &maps.field(Output::Precipitation).unwrap().months[6];
+    let equatorial = |i: usize| grid.face_xy(i).0 < 4;
+    let (mut seam, mut inside) = (Vec::new(), Vec::new());
+    for i in 0..grid.len() {
+        let lat = grid.lat_lon(i).0.to_degrees();
+        if !(-25.0..=-20.0).contains(&lat) || !equatorial(i) {
+            continue;
+        }
+        let face = grid.face_xy(i).0;
+        let e = grid.edges(i);
+        // The pair of opposite edges whose neighbors are closest to the
+        // latitude of the cell.
+        let lat_of = |j: usize| grid.lat_lon(j).0;
+        let off = |a: usize, b: usize| {
+            (lat_of(e[a].neighbor as usize) - lat_of(i)).abs()
+                + (lat_of(e[b].neighbor as usize) - lat_of(i)).abs()
+        };
+        let (a, b) = if off(0, 1) < off(2, 3) { (0, 1) } else { (2, 3) };
+        {
+            let (ja, jb) = (e[a].neighbor as usize, e[b].neighbor as usize);
+            if !equatorial(ja) || !equatorial(jb) {
+                continue;
+            }
+            let mean = 0.5 * (f64::from(rain[ja]) + f64::from(rain[jb]));
+            // Dry cells give large shares of small differences.
+            if mean < 0.5 {
+                continue;
+            }
+            let diff = (f64::from(rain[i]) - mean) / mean.max(1e-6);
+            let lon = grid.lat_lon(i).1.to_degrees();
+            let at_seam = grid.face_xy(ja).0 != face || grid.face_xy(jb).0 != face;
+            if at_seam {
+                println!("SEAM lon {lon:7.2} lat {lat:6.2} rain {:6.3} neighbors {mean:6.3} diff {:+6.1} %", rain[i], 100.0 * diff);
+                seam.push(diff.abs());
+            } else {
+                inside.push(diff.abs());
+            }
+        }
+    }
+    let stats = |v: &[f64]| {
+        let max = v.iter().cloned().fold(0.0, f64::max);
+        let mean = v.iter().sum::<f64>() / v.len() as f64;
+        (100.0 * max, 100.0 * mean, v.len())
+    };
+    println!("SEAM cells: max {:.1} %, mean {:.1} %, {} cells", stats(&seam).0, stats(&seam).1, stats(&seam).2);
+    println!("INSIDE cells: max {:.1} %, mean {:.1} %, {} cells", stats(&inside).0, stats(&inside).1, stats(&inside).2);
+}
