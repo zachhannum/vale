@@ -51,7 +51,7 @@ struct Consts {
     // The conductance of the mixed layer, `k`, in W/(m² K) on the unit
     // sphere.
     ocean_k: f32,
-    // The column of humid air `ρ_a H_q`, in kg/m², and `ρ_a`, in kg/m³.
+    // The column of humid air `ρ_a H_q`, in kg/m².
     column: f32,
     // The scale height of the specific humidity, in m.
     humidity_scale: f32,
@@ -180,6 +180,8 @@ struct Work {
     light: f32,
     // The evaporation of a sea cell in the step, in kg/(m² s).
     evap: f32,
+    // The bound on the evaporation of the ground, in kg/(m² s).
+    most: f32,
     melt: u32,
 }
 
@@ -695,8 +697,6 @@ fn cloud_cover(rh: f32, w: f32, p: f32) -> f32 {
     return max(humid * humid, convective);
 }
 
-// The humidity of the column `column`, in kg/m², after a step with the
-// evaporation `a (q_s − q)` implicit, and the evaporation, in kg/(m² s).
 // The equilibrium evaporation of Priestley and Taylor (1972) of the energy
 // `available` at the temperature `t`, in kg/m²/s.
 fn equilibrium(t: f32, available: f32) -> f32 {
@@ -704,6 +704,8 @@ fn equilibrium(t: f32, available: f32) -> f32 {
     return min(C.priestley_taylor * e / (1.0 + e), 1.0) * max(available, 0.0) / C.lv;
 }
 
+// The humidity of the column `column`, in kg/m², after a step with the
+// evaporation `a (q_s − q)` implicit, and the evaporation, in kg/(m² s).
 fn column_step(q: f32, qs: f32, a: f32, p: f32, column: f32) -> vec2<f32> {
     let next = max((q + C.dt * a * qs - C.dt * p / column) / (1.0 + C.dt * a), 0.0);
     return vec2(next, column * (next - q) / C.dt + p);
@@ -796,7 +798,7 @@ fn physics(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocati
         var clear_olr = (olr(ts, 0.0, rh).x - o.x) * area;
         light = sun * area;
         let sat = saturation(t);
-        var w = Work(sun, C.cp * (t - 273.15) + C.lv * C.rh * sat.x, 0.0, 0.0, 0.0, 0.0, 0.0, sun * op.z, 0.0, 0u);
+        var w = Work(sun, C.cp * (t - 273.15) + C.lv * C.rh * sat.x, 0.0, 0.0, 0.0, 0.0, 0.0, sun * op.z, 0.0, 0.0, 0u);
         let dh = C.cp + C.lv * C.rh * sat.y;
         let surface = select(C.ocean_capacity, 0.0, land || ice > 0.0);
         var net = sun * (1.0 - albedo) - o.x;
@@ -807,8 +809,8 @@ fn physics(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocati
             let tg = st.g;
             // The latent heat takes the humidity of the model, and it is at
             // most the equilibrium evaporation of the light of the ground.
-            let most = C.lv * equilibrium(ts, to_ground);
-            let gf = surface_flux(tg, ts, C.ground_wetness * wetness(wt.y), cloud, rh, vec2(q_cell, 0.0), most);
+            w.most = equilibrium(ts, to_ground);
+            let gf = surface_flux(tg, ts, C.ground_wetness * wetness(wt.y), cloud, rh, vec2(q_cell, 0.0), C.lv * w.most);
             let wn = window(tg, ts, cloud, rh);
             let a = C.land_capacity / C.dt + gf.y + wn.y;
             let rg = to_ground - gf.x - wn.x;
@@ -1082,7 +1084,7 @@ fn update(@builtin(global_invocation_id) id: vec3<u32>) {
         var col = column_step(q, saturation(tg).x / f, rate * f, precip, column);
         // At most the equilibrium evaporation of the light of the ground,
         // and at most the water of the soil.
-        let most = equilibrium(ta, work[i].light);
+        let most = work[i].most;
         if col.y > most || C.dt * col.y > soil + inflow {
             col.y = min(most, (soil + inflow) / C.dt);
             col.x = q + C.dt * (col.y - precip) / column;

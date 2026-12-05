@@ -349,19 +349,14 @@ fn the_ground_evaporates_at_most_the_equilibrium_evaporation_of_its_light() {
     let mut bound_steps = 0;
     for _ in 0..u64::from(STEPS_PER_YEAR) / 2 {
         model.step();
-        let s = model.setup();
-        let p = &s.params;
         for i in 0..model.grid().len() {
-            if !s.land[i] {
+            if !model.land()[i] {
                 continue;
             }
-            let ta = model.state().temperature[i] - s.lapse * s.height_m[i];
-            let dqs = isotherm_sim::model::saturation(ta, s.atmosphere.surface_pressure_pa).1;
-            let most =
-                isotherm_sim::water::equilibrium_evaporation(p, dqs, model.surface_light_w()[i]);
+            // The bound of the energy balance of the ground.
+            let most = model.ground_bound()[i];
             let e = model.evaporation()[i] / 86_400.0;
-            // The temperature moves a little after the water step.
-            assert!(e <= 1.05 * most + 1e-12, "{i}: {e} {most}");
+            assert!(e <= most * (1.0 + 1e-12), "{i}: {e} {most}");
             if e > 0.0 && e >= 0.99 * most {
                 bound_steps += 1;
             }

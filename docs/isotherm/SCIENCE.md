@@ -550,10 +550,10 @@ E = ρ_a C_E f_h sqrt(|u|² + w_g²) (1 − a) (q_s(T) − q)
 The ground of a land cell evaporates with the latent heat formula of tier 1, from the section "Energy balance of a cell":
 
 ```
-E = (k_g / c_p) f_h β β_W (q_s(T_g) − q)
+E = (k_g / c_p) f_h β β_W (q_s(T_g) − q_z)
 ```
 
-`k_g = ρ c_p C_H |U|` is the exchange constant of tier 1. `β = r_a / (r_a + r_s)` is the share of the evaporation of a wet surface with no resistance, with the resistance of the air `r_a = ρ_a c_p / k_g`, 90 s/m on the Earth, and the surface resistance `r_s = 70 s/m` of the reference crop of Allen et al. (1998), chapter 2, Eq. 5. Kelliher et al. (1995) give a largest surface conductance of about 20 mm/s for natural vegetation, or `r_s` of about 50 s/m, so 70 s/m is in the range of wet vegetation. On the Earth, `β` is 0.56. `β_W` is the wetness of the soil bucket of the section "Soil water and runoff". `T_g` is the temperature of the ground. The energy balance of the ground uses the same `β β_W` and the same `q` in its latent heat, so the ground pays for the water that it gives to the air. In the step of the temperature, `q` does not change with the temperature of the air. The moist static energy keeps the fixed relative humidity of tier 1.
+`k_g = ρ c_p C_H |U|` is the exchange constant of tier 1. `β = r_a / (r_a + r_s)` is the share of the evaporation of a wet surface with no resistance, with the resistance of the air `r_a = ρ_a c_p / k_g`, 90 s/m on the Earth, and the surface resistance `r_s = 70 s/m` of the reference crop of Allen et al. (1998), chapter 2, Eq. 5. Kelliher et al. (1995) give a largest surface conductance of about 20 mm/s for natural vegetation, or `r_s` of about 50 s/m, so 70 s/m is in the range of wet vegetation. On the Earth, `β` is 0.56. `β_W` is the wetness of the soil bucket of the section "Soil water and runoff". `T_g` is the temperature of the ground. `q_z` is the humidity at the height of the cell, from the section "Precipitation". The energy balance of the ground uses the same `β β_W` and the same `q_z` in its latent heat, so the ground pays for the water that it gives to the air. In the step of the temperature, `q` does not change with the temperature of the air. The moist static energy keeps the fixed relative humidity of tier 1.
 
 The step takes the evaporation implicitly, so that a long step stays stable:
 
@@ -575,7 +575,7 @@ A = max(0, S_s + F_o)
 
 The equilibrium evaporation is the rate of a wet surface with little advection of dry air. The model uses it as an upper bound, not as the rate. `A` has no net infrared of the surface, because the open water shares the temperature of its air, so the model has no net infrared between them. `A` has no heat that the column stores or gives up, because the column loses most of its heat to space and to the transport of the air. The bound is thus looser than the equilibrium evaporation of the net radiation, and it does not bound the evaporation of a warming season. On the Earth preset, it bounds few steps of the sea cells. On a tidally locked Earth, it bounds the evaporation of the day side.
 
-The ground of a land cell has the same bound, with `A = S_g`, the light that the ground absorbs in the step, and `ε` at the temperature of the air at the height of the cell. The bound applies twice. In the energy balance of the ground, a latent heat above `L_v` times the bound stays at that value, with no derivative by the temperatures. In the step of the water, the evaporation is at most the bound. With no bound on the ground, the rain of the air heats the ground, and the ground gives the heat back as evaporation: on a tidally locked Earth at grid 16, the global `L_v P` is then above the light that the surface absorbs.
+The ground of a land cell has the same bound, with `A = S_g`, the light that the ground absorbs in the step, and `ε` at the temperature of the air at the height of the cell. The bound applies twice. In the energy balance of the ground, a latent heat above `L_v` times the bound stays at that value, with no derivative by the temperatures. In the step of the water, the evaporation is at most the same bound, from the temperatures of the energy step. With no bound on the ground, the rain of the air heats the ground, and the ground gives the heat back as evaporation: on a tidally locked Earth at grid 16, the global `L_v P` is then above the light that the surface absorbs.
 
 In the frame of the moist static energy, the latent heat of the evaporation of the sea goes into the air of the same cell. So the bound does not cool the surface. It keeps the air drier than the bulk formula would.
 
@@ -1233,7 +1233,6 @@ Godfrey, J. S. (1989). A Sverdrup model of the depth-integrated flow for the wor
 Golub, G. H., & Van Loan, C. F. (2013). Matrix Computations (4th ed.). Johns Hopkins University Press.
 
 Green, J. S. A. (1970). Transfer properties of the large-scale eddies and the general circulation of the atmosphere. Quarterly Journal of the Royal Meteorological Society, 96(408), 157–185. https://doi.org/10.1002/qj.49709640802
-
 
 Hartmann, D. L. (2016). Global Physical Climatology (2nd ed.). Elsevier.
 

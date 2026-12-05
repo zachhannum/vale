@@ -129,16 +129,16 @@ Each grid size has a fixed memory. The table gives the estimate of the memory of
 
 | Cells on each face | Cells | Memory of a run on the CPU | Memory of a run on the GPU |
 | --- | --- | --- | --- |
-| 32 | 6,144 | 58.7 MB | 56.4 MB |
+| 32 | 6,144 | 58.8 MB | 56.4 MB |
 
 The finishing step adds its tables, the work of one month, three copies of the finished maps (the year of the worker, the copy in its report, and the old maps of the app), and the tables of the fine values of the finishing grid. A unit test makes sure that the estimate of its tables is within 10 % of the bytes that they allocate. The table gives the memory of a run at 32 on the engine that needs more, with the finishing step at each quality, in MB of 2²⁰ bytes.
 
 | Quality | Memory of a run with the finishing step |
 | --- | --- |
-| Coarse | 58.7 MB |
+| Coarse | 58.8 MB |
 | Medium | 83.6 MB |
-| Fine | 157.8 MB |
-| Finest | 454.7 MB |
+| Fine | 157.9 MB |
+| Finest | 454.8 MB |
 
 A run on the GPU keeps its state and the work buffers of the solve on the GPU. On iOS, the memory of the GPU counts against the memory of the app, so the table adds the buffers on the GPU to the main memory of the run. The peak of a run on the GPU is at its start, while it makes the tables of the grids and sends them to the GPU.
 

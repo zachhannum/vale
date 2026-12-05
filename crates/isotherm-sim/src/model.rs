@@ -690,7 +690,7 @@ pub const HUMIDITY_CYCLES: usize = 3;
 /// The f64 buffers of a model for each cell, other than the ones of the
 /// ocean and the circulation: the terrain, the state, the water, the
 /// coupling, and the outputs.
-pub const F64_PER_CELL: usize = 64 + 3 * SNOW_BANDS;
+pub const F64_PER_CELL: usize = 65 + 3 * SNOW_BANDS;
 
 /// Takes the tag off a saved air of the SD model at face size `n`. An air of
 /// another length keeps its last value, so it does not fit the air of the
@@ -778,6 +778,7 @@ impl Model {
         fn air_flux(&self) -> &[f64];
         fn evaporation(&self) -> &[f64];
         fn surface_light_w(&self) -> &[f64];
+        fn ground_bound(&self) -> &[f64];
         fn evaporation_capped(&self) -> &[f64];
         fn air_2m_k(&self) -> &[f64];
         fn cloud_cover(&self) -> &[f64];
