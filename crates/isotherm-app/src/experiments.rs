@@ -477,6 +477,30 @@ mod tests {
     }
 
     #[test]
+    fn constants_and_experiments_need_the_preset() {
+        let years = ["--run-years", "1"];
+        for extra in [
+            ["--set", "rain_spread=0.2"],
+            ["--experiment", "base"],
+            ["--experiments", "x.txt"],
+        ] {
+            for world in [&[][..], &["--project", "x.gpkg"][..]] {
+                let argv = ["isotherm-app"]
+                    .iter()
+                    .chain(world)
+                    .chain(&years)
+                    .chain(&extra);
+                assert!(Args::try_parse_from(argv).is_err(), "{extra:?} {world:?}");
+            }
+            let argv = ["isotherm-app", "--preset", "earth"]
+                .iter()
+                .chain(&years)
+                .chain(&extra);
+            assert!(Args::try_parse_from(argv).is_ok(), "{extra:?}");
+        }
+    }
+
+    #[test]
     fn the_process_of_a_run_gets_its_constants() {
         let args = Args::parse_from(["isotherm-app", "--preset", "earth", "--run-years", "30"]);
         let e = parse_experiment("x rain_spread=0.2").unwrap();

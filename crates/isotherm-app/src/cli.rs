@@ -125,17 +125,17 @@ pub struct Args {
     /// NAME=VALUE, inside its range. Repeat it for more than one. The
     /// constants apply to a cold start only.
     #[arg(long = "set", value_name = "NAME=VALUE", value_parser = parse_setting,
-          requires_all = ["run_years", "preset"], conflicts_with = "warm_start")]
+          requires_all = ["run_years", "preset"], conflicts_with_all = ["warm_start", "project"])]
     pub settings: Vec<(String, f64)>,
     /// Run the experiments of this file on `--preset` in parallel: one line
     /// for each, `NAME [CONSTANT=VALUE]...`. Each is a cold run of
     /// `--run-years` with the checks of `--score-observations` and
     /// `--score-koppen`.
-    #[arg(long, value_name = "FILE", requires_all = ["run_years", "preset"], conflicts_with_all = ["settings", "warm_start"])]
+    #[arg(long, value_name = "FILE", requires_all = ["run_years", "preset"], conflicts_with_all = ["settings", "warm_start", "project"])]
     pub experiments: Option<PathBuf>,
     /// One more experiment, as a line of the file of `--experiments`.
     /// Repeat it for more than one.
-    #[arg(long, value_name = "LINE", requires_all = ["run_years", "preset"], conflicts_with_all = ["settings", "warm_start"])]
+    #[arg(long, value_name = "LINE", requires_all = ["run_years", "preset"], conflicts_with_all = ["settings", "warm_start", "project"])]
     pub experiment: Vec<String>,
     /// The number of experiments that run at the same time. The default is
     /// the number of cores less four.
