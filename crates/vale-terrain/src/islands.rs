@@ -85,8 +85,8 @@ const ISLET_RADIUS: (f64, f64) = (0.025, 0.09);
 
 /// The warp that bends the outline of each block, in brush radii, and the
 /// size of its features.
-const WARP: f64 = 0.07;
-const WARP_SIZE: f64 = 0.35;
+const WARP: f64 = 0.12;
+const WARP_SIZE: f64 = 0.3;
 
 /// The sea level of an ice age, in meters. The rivers cut their valleys to
 /// it, and the sea of now drowns them.
@@ -167,9 +167,9 @@ const EMPTY: f64 = 3.0;
 /// The coves and the small headlands: the band of the footprint near the
 /// coast where they are, their largest size in brush radii, and their
 /// strength.
-const COVE_BAND: f64 = 0.15;
-const COVE_SIZE: f64 = 0.07;
-const COVES: f64 = 0.09;
+const COVE_BAND: f64 = 0.3;
+const COVE_SIZE: f64 = 0.12;
+const COVES: f64 = 0.2;
 
 /// The noise of the outlines: its largest features in brush radii and its
 /// height as a part of the setting. It is largest near sea level, so it
@@ -712,7 +712,7 @@ impl Chain {
             f = soft_max(f, b.level * shape, 0.08);
         }
         if f > 0.05 {
-            let n = fractal_with(p, OUTLINE_SIZE * r, self.seed ^ SALT_OUTLINE, 5, 0);
+            let n = rough(p, OUTLINE_SIZE * r, self.seed ^ SALT_OUTLINE, 7, false);
             f += OUTLINE * n * smoothstep(0.05, 0.6, f);
         }
 
@@ -746,7 +746,7 @@ impl Chain {
         let band = 1.0 - ((f - 1.0) / COVE_BAND).abs().min(1.0);
         if band > 0.0 {
             let rocky = 0.35 + 1.3 * smoothstep(0.0, 0.25 * height, mountains);
-            let n = fractal_with(p, COVE_SIZE * r, self.seed ^ SALT_OUTLINE ^ 3, 4, 0);
+            let n = rough(p, COVE_SIZE * r, self.seed ^ SALT_OUTLINE ^ 3, 5, true);
             f += COVES * rocky * band * n;
         }
         // A massif can reach the coast, and there the coast is steep.
@@ -815,6 +815,26 @@ fn ridged(x: f64, y: f64, seed: u32) -> f64 {
 fn soft_max(a: f64, b: f64, k: f64) -> f64 {
     let h = (0.5 + 0.5 * (b - a) / k).clamp(0.0, 1.0);
     b * h + a * (1.0 - h) + k * h * (1.0 - h)
+}
+
+/// Noise of `octaves` octaves from features of `size`, from about -1 to 1,
+/// with more weight in the small octaves than `fractal_with` gives them, so
+/// a coast is rough at each size. With `folded`, each octave folds at zero,
+/// which gives narrow inlets and sharp points.
+fn rough(p: V3, size: f64, seed: u32, octaves: usize, folded: bool) -> f64 {
+    let mut sum = 0.0;
+    let mut total = 0.0;
+    let mut amount = 1.0;
+    let mut size = size;
+    for i in 0..octaves {
+        let n = noise3(scale(p, 1.0 / size), seed.wrapping_add(i as u32))[0];
+        let v = if folded { 1.0 - 2.0 * n.abs() } else { n };
+        sum += amount * v;
+        total += amount;
+        amount *= 0.62;
+        size *= 0.5;
+    }
+    sum / total
 }
 
 /// Noise of `octaves` octaves from features of `size`, with the first
