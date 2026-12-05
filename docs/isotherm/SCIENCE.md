@@ -568,12 +568,12 @@ The open water of a sea cell with no ice evaporates at most the equilibrium evap
 ```
 E ≤ α ε / (1 + ε) A / L_v
 ε = (L_v / c_p) dq_s/dT
-A = S_s + max(0, −(C_a + C_o) ΔT / Δt)
+A = S_s + max(0, F_o)
 ```
 
-`α = 1.26` is the factor of Priestley and Taylor (1972) for a wet surface. `ε` is the ratio `s / γ` of the slope of the saturation to the psychrometric constant, at the temperature of the water. `S_s` is the light that the open water absorbs in the step. `ΔT` is the change of the temperature of the column in the step of the energy balance, so `A` also has the heat that the column gives up, for example the heat that the currents bring in winter. The heat that the column stores in a warming season does not lower `A`. In that season, dry air that the wind brings keeps the evaporation of the sea at the rate of the bulk formula. With the bound, the bulk formula cannot evaporate more water than the light and the heat of the column allow.
+`α = 1.26` is the factor of Priestley and Taylor (1972) for a wet surface. `ε` is the ratio `s / γ` of the slope of the saturation to the psychrometric constant, at the temperature of the water. `S_s` is the light that the open water absorbs in the step. `F_o` is the heat that the currents and the diffusion of the mixed layer bring to the cell in the step, from the section "Ocean currents". The bound applies after the transport of the heat of the sea, and it takes the evaporation above the bound out of the humidity of the cell.
 
-The equilibrium evaporation is the rate of a wet surface with little advection of dry air. The model uses it as an upper bound, not as the rate. `A` has no net infrared of the surface, because the open water shares the temperature of its air, so the model has no net infrared between them. The bound is thus looser than the equilibrium evaporation of the net radiation. On the Earth preset, it bounds about 0.1 % of the steps of the sea cells. On a tidally locked Earth, it bounds the evaporation of the day side, and the latent heat of the global rain is near the light that the surface absorbs.
+The equilibrium evaporation is the rate of a wet surface with little advection of dry air. The model uses it as an upper bound, not as the rate. `A` has no net infrared of the surface, because the open water shares the temperature of its air, so the model has no net infrared between them. `A` has no heat that the column stores or gives up, because the column loses most of its heat to space and to the transport of the air. The bound is thus looser than the equilibrium evaporation of the net radiation, and it does not bound the evaporation of a warming season. On the Earth preset, it bounds few steps of the sea cells. On a tidally locked Earth, it bounds the evaporation of the day side.
 
 In the frame of the moist static energy, the latent heat of the evaporation of the sea goes into the air of the same cell. So the bound does not cool the surface. It keeps the air drier than the bulk formula would.
 

@@ -140,7 +140,11 @@ pub fn ground_evaporation_rate(p: &Params, wetness: f64, factor: f64, column: f6
 /// A / L_v`, with `ε = (L_v / c_p) dq_s/dT`. `dqs` is `dq_s/dT` at the
 /// temperature of the water, in 1/K, and `available` is the energy `A` that
 /// the surface has for the evaporation, in W/m². No energy, no evaporation.
+/// An infinite factor has no bound.
 pub fn equilibrium_evaporation(p: &Params, dqs: f64, available: f64) -> f64 {
+    if p.priestley_taylor.is_infinite() {
+        return f64::INFINITY;
+    }
     let e = p.lv / p.cp * dqs;
     p.priestley_taylor * e / (1.0 + e) * available.max(0.0) / p.lv
 }

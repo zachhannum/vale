@@ -405,6 +405,9 @@ impl PreviewModel {
             };
             self.lap[i] = capacity;
         }
+        // The temperature before the transport, for the heat that it
+        // brings to each cell.
+        self.h.copy_from_slice(&st.temperature);
         if s.ocean_conductance > 0.0 {
             self.ocean.diffuse(
                 &self.grid,
@@ -429,6 +432,9 @@ impl PreviewModel {
             &mut st.deep,
             &mut self.rhs,
         );
+        for i in 0..n {
+            self.h[i] = capacity * (st.temperature[i] - self.h[i]) / s.dt;
+        }
         let latent = p.ice_density * p.fusion;
         for i in 0..n {
             if self.water[i] != Water::Frozen {
@@ -648,7 +654,6 @@ impl PreviewModel {
         let wind = self.air.wind();
         let mo = &mut self.moisture;
         for i in 0..n {
-            self.capped[i] = 0.0;
             let mut t = st.temperature[i] + self.delta[i];
             let precip = self.precip[i];
             let speed = dot(wind[i], wind[i]).sqrt();
@@ -725,27 +730,10 @@ impl PreviewModel {
                 // The open water evaporates.
                 let sst = if ice > 0.0 { p.freezing_k } else { t };
                 let rate = water::evaporation_rate(&p, speed, 1.0 - a, s.evaporation_factor);
-                let (qs, dqs) = saturation(sst, ps);
+                let qs = saturation(sst, ps).0;
                 let q = mo.humidity[i];
-                let column = s.column(i);
-                let (mut next, mut evaporation) =
-                    water::column_step(q, qs, rate, precip, column, dt);
-                if ice <= 0.0 {
-                    // At most the equilibrium evaporation of the energy of
-                    // the surface: the light that it absorbs and the heat
-                    // that the column gives up in the step.
-                    let capacity = s.air_capacity + p.ocean_capacity;
-                    let release = capacity * (-self.delta[i]).max(0.0) / dt;
-                    let available = self.surface_light[i] + release;
-                    let most = water::equilibrium_evaporation(&p, dqs, available);
-                    if evaporation > most {
-                        evaporation = most;
-                        next = (q + dt * (most - precip) / column).max(0.0);
-                        self.capped[i] = 1.0;
-                    }
-                }
-                mo.humidity[i] = next;
-                self.evap[i] = evaporation;
+                (mo.humidity[i], self.evap[i]) =
+                    water::column_step(q, qs, rate, precip, s.column(i), dt);
             } else {
                 let mut tg = st.ground[i]
                     + (self.ground_r[i] - self.ground_f[i] * self.delta[i]) / self.ground_a[i];
@@ -804,6 +792,7 @@ impl PreviewModel {
             st.temperature[i] = t;
         }
         self.transport_ocean_heat();
+        self.bound_sea_evaporation();
         self.transport_humidity();
         let s = &self.setup;
         for i in 0..n {
@@ -878,6 +867,32 @@ impl PreviewModel {
         self.ledger.end_step(self.grid.areas(), || {
             state.is_healthy() && moisture.is_healthy() && air.is_healthy()
         });
+    }
+
+    /// Takes back the evaporation of the open sea above the equilibrium
+    /// evaporation of the energy of its surface: the light that it absorbs
+    /// and the heat that the currents brought to the cell in the step, which
+    /// `transport_ocean_heat` leaves in `h`.
+    fn bound_sea_evaporation(&mut self) {
+        let s = &self.setup;
+        let p = &s.params;
+        let st = &self.state;
+        let mo = &mut self.moisture;
+        for i in 0..self.grid.len() {
+            self.capped[i] = 0.0;
+            if s.land[i] || st.ice[i] > 0.0 {
+                continue;
+            }
+            let dqs = saturation(st.temperature[i], s.atmosphere.surface_pressure_pa).1;
+            let available = self.surface_light[i] + self.h[i].max(0.0);
+            let most = water::equilibrium_evaporation(p, dqs, available);
+            let excess = self.evap[i] - most;
+            if excess > 0.0 {
+                mo.humidity[i] = (mo.humidity[i] - s.dt * excess / s.column(i)).max(0.0);
+                self.evap[i] = most;
+                self.capped[i] = 1.0;
+            }
+        }
     }
 
     /// Carries the humidity with the wind of the step, and diffuses it with

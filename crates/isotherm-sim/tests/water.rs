@@ -323,11 +323,6 @@ fn the_soil_of_a_world_of_land_stays_between_empty_and_full() {
     assert!(rain > 0.1, "{rain}");
 }
 
-/// Prints the global means of the rain, the evaporation, the latent heat of
-/// the rain, and the light that the surface absorbs, and the share of the
-/// sea where the equilibrium evaporation bounds the evaporation, for four
-/// worlds at the simulation grid, in the year after 30 years or after the
-/// run is stable.
 #[test]
 fn the_latent_heat_of_the_ground_takes_the_humidity_of_the_air() {
     let world = land(16);
@@ -348,9 +343,9 @@ fn the_latent_heat_of_the_ground_takes_the_humidity_of_the_air() {
     assert!((humid.2 - bare.2).abs() < 1e-12, "{humid:?} {bare:?}");
 }
 
-/// The global mean rain of the tenth year of a tidally locked Earth at a
-/// coarse grid, and the share of its steps and sea cells where the
-/// equilibrium evaporation bounds the evaporation.
+/// The global means of the rain of the tenth year of a tidally locked Earth
+/// at a coarse grid, in mm/day, and of the light that the surface absorbs,
+/// in W/m².
 fn locked_rain(priestley_taylor: f64) -> (f64, f64) {
     let mut world = isotherm_import::earth().unwrap();
     isotherm_world::presets::ClimatePreset::TidallyLocked.apply(&mut world.planet);
@@ -360,30 +355,36 @@ fn locked_rain(priestley_taylor: f64) -> (f64, f64) {
     };
     let mut model = Model::with_params(&world, 16, params);
     model.run(9 * u64::from(STEPS_PER_YEAR));
-    let (mut rain, mut bound) = (0.0, 0.0);
+    let (mut rain, mut light) = (0.0, 0.0);
     for _ in 0..STEPS_PER_YEAR {
         model.step();
         rain += model.global_mean(model.precipitation_mm_day());
-        bound += model.global_mean(model.evaporation_capped());
+        light += model.global_mean(model.surface_light_w());
     }
     let k = f64::from(STEPS_PER_YEAR);
-    (rain / k, bound / k)
+    (rain / k, light / k)
 }
 
 #[test]
 fn the_energy_of_the_surface_bounds_the_rain_of_a_tidally_locked_world() {
-    // A huge factor leaves only the bound of a surface with no energy.
-    let ((bound, share), (free, less)) = std::thread::scope(|scope| {
-        let free = scope.spawn(|| locked_rain(1e9));
+    // An infinite factor has no bound.
+    let ((bound, light), (free, _)) = std::thread::scope(|scope| {
+        let free = scope.spawn(|| locked_rain(f64::INFINITY));
         (
             locked_rain(Params::earth().priestley_taylor),
             free.join().unwrap(),
         )
     });
-    assert!(share > less, "{share} {less}");
+    let latent = Params::earth().lv * bound / 86_400.0;
+    assert!(latent <= light, "{latent} {light}");
     assert!(bound < 0.9 * free, "{bound} {free}");
 }
 
+/// Prints the global means of the rain, the evaporation, the latent heat of
+/// the rain, and the light that the surface absorbs, and the share of the
+/// steps of the sea cells where the equilibrium evaporation bounds the
+/// evaporation, for four worlds at the simulation grid, in the year after
+/// 30 years or after the run is stable.
 #[test]
 #[ignore = "manual"]
 fn manual_water_and_energy_of_the_worlds() {
