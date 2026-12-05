@@ -122,7 +122,9 @@ A change of `τ` of 1 changes the OLR of the Earth by about 110 W/m², so `k_CO2
 
 The continuum of the window band is the self-continuum of water vapor. It grows with the vapor pressure `e` and with the number of molecules of vapor above the ground, so it grows with `e²`. `e = RH e_s(T)`, and `N_w = e H_q / (k_B T)` is the column of molecules of vapor, with the scale height `H_q` of the section "Humidity and evaporation". The product of `e` and the number density falls with the scale height `H_q / 2`. Röske et al. (2025) measure the self-continuum in the window band: 9.2 × 10⁻²³ cm² molecule⁻¹ atm⁻¹ at its smallest, near 1166 cm⁻¹, at 294.2 K, with larger values below 900 cm⁻¹. The value of about 1.5 × 10⁻²² at 944 cm⁻¹ is not a measured value. It follows from their result of 13 % below the value of Cormier et al. (2005) at that wavenumber. The model takes `C_s0 = 1.5 × 10⁻²²` cm² molecule⁻¹ atm⁻¹. The temperature exponent `m` of the continuum of MT_CKD 4.2 is 5 to 7 in the window band (Röske et al. 2025), and the model takes `m = 6`. At 300 K, the continuum takes 20 W/m² from the OLR. Röske et al. give 12.8 W/m² for the whole continuum of a tropical atmosphere. The single layer of the model has no fall of the temperature with height, so its continuum takes more.
 
-Kiehl and Trenberth (1997) give a clear-sky greenhouse effect of 125 W/m², of which water vapor gives 75 W/m² and CO2 gives 32 W/m². Ozone, N2O, and CH4 give the other 18 W/m². `τ_O3 = 0.2` is tuned. It makes the ozone take 11.5 W/m² from the OLR at 288 K, within those 18 W/m².
+In tier 1, `q = RH q_s(T)` with the fixed `RH` of the section "Transport of moist static energy". In tier 2, the gray band and the continuum of the window band take the relative humidity of the model, `RH = clamp(q / q_s(T_a), 0.05, 1)`. `q` is the humidity of the cell from the section "Humidity and evaporation", and `T_a` is the free air at the height of the cell. `q_s` is the saturation of the gray band. The bound 0.05 is a numerical limit. The step of the temperature keeps `q` of the cell, so the derivatives of the optical depths by the temperature keep `q`, not `RH`. The latent heat of the ground and the moist static energy keep the fixed `RH`. So do the spin-up and the cards.
+
+Kiehl and Trenberth (1997) give a clear-sky greenhouse effect of 125 W/m², of which water vapor gives 75 W/m² and CO2 gives 32 W/m². The other gases thus give 18 W/m². CH4 is in the gray band, so ozone and N2O have less than 18 W/m². `τ_O3 = 0.2` is tuned. It makes the ozone take 11.5 W/m² from the OLR at 288 K.
 
 A surface that is warmer or colder than its air sends more or less infrared to space. The share of the infrared of the surface that goes through the air is the share through each band, with 1.66 the diffusivity factor for a flux. The clouds are black in the window band, so they close it. The infrared that the air absorbs goes into `F`.
 
@@ -357,10 +359,10 @@ Each constant of tier 1 has a source, is a physical constant, or is tuned. The v
 | Smallest thickness in the conduction through ice | 0.05 m | Numerical limit, so that thin ice does not conduct without bound |
 | Relative humidity `RH` | 0.8 | Armour et al. (2019), p. 4 of the revised manuscript |
 | `τ_0` | 0.23 | Tuned to the clear-sky OLR of CERES, NASA (2021) |
-| `k_H2O`, `q_ref` | 0.25, 0.001 | Tuned with `τ_0` to the clear-sky OLR of CERES |
+| `k_H2O`, `q_ref` | 0.25, 0.001 | Tuned with an earlier `τ_0` to an OLR of 239 W/m² at 288 K |
 | Window band | 8 to 12 µm | Pierrehumbert (2010) |
 | `C_s0`, `m` | 1.5 × 10⁻²² cm² molecule⁻¹ atm⁻¹, 6 | Röske et al. (2025) |
-| `τ_O3` | 0.2 | Tuned, within the share of ozone, N2O, and CH4 of Kiehl and Trenberth (1997) |
+| `τ_O3` | 0.2 | Tuned, below the 18 W/m² of the other gases in Kiehl and Trenberth (1997) |
 | `k_CO2`, `k_CH4` | 5.35 / 110, 1.14 / 110 | Myhre et al. (1998) |
 | Exponent of the pressure `n` | 2 | Robinson and Catling (2012), Eq. 6, p. 3 |
 | `D_0`, `G_0` | 0.88 × 10⁶ m²/s, 6.3 × 10⁻⁶ K/m | Tuned to the checks of the Earth preset |
@@ -506,7 +508,7 @@ E₂  = F_s / h₂ + P / H,     E₁ = −F_s / h₁ + P / H
 
 The upper layer has no drag. The drag of the lower layer is `(1/4 days)(1 + 3 l)`, with `l` the share of land. The drag of Held and Suarez (1994) is 1/day at the surface and 0 above σ = 0.7, which is about 1/3 days over the lower half of the air. The drag on a column, `ρ_s C_D |v| u`, over its mass, `p_s / g`, does not depend on `p_s`. The interface relaxes in `5 days (p_s / p₀)`, and at least in `H / (1 m/s)`, the time in which convective plumes of about 1 m/s cross the layers (Stull 1988). The interface is `H/2 + 0.4 H tanh(x / 0.4 H)` with `x = −s (T − ⟨T⟩)`, so that it stays between the ground and the lid. The damped mode bounds its interface in the same way.
 
-The north wind at 10 m carries the Eulerian mean flux of the lower layer in the boundary layer: `v_10 = (v₂ h₂ + F_s / f) / (0.15 H)`. The east wind at 10 m is `c_s u₂`, with `c_s = 0.8`, because the wind slows in the surface layer (Stull 1988). `v₂` is the residual wind, and `F_s / f = D ∂y ĥ` is the eddy flux of the depth with the sign reversed, so the surface flow of the Ferrel cell is poleward. Equatorward of the bound of the mixing length, this flux falls to 0 with `|f|`, as the form stress does. `0.15 H` is 1.5 km on the Earth.
+The north wind at 10 m carries the Eulerian mean flux of the lower layer in the boundary layer: `v_10 = (v₂ h₂ + F_s / f) / (0.15 H)`. The east wind at 10 m is `c_s u₂`, because the wind slows in the surface layer. The log wind law `u(z) ∝ ln(z / z₀)` (Stull 1988) gives `c_s = ln(10 m / z₀) / ln(h / z₀)`. `h = 150 m` is the top of the surface layer, which is about the lowest 10 % of the boundary layer of 1.5 km (Stull 1988, Section 1.3). The roughness length `z₀` is 0.2 mm over the sea, so `c_s = 0.8`. Over land, `z₀` is 0.1 m, the value of farmland in the table of roughness lengths of Stull (1988), so `c_s = 0.63`. The law takes the same wind at `h` over land and over the sea. Over rough ground, the wind at `h` is slower than over the sea (the geostrophic drag law, Garratt 1992), so 0.63 is an upper bound. Only the zonal-mean east wind takes `c_s`. The jump of `c_s` at a coast gives a convergence of the wind, and thus a vertical speed in the section "Clouds". For an east wind of 10 m/s across a coast at the grid of 32, with cells of about 310 km, this speed is about 0.008 m/s. It depends on the grid. `v₂` is the residual wind, and `F_s / f = D ∂y ĥ` is the eddy flux of the depth with the sign reversed, so the surface flow of the Ferrel cell is poleward. Equatorward of the bound of the mixing length, this flux falls to 0 with `|f|`, as the form stress does. `0.15 H` is 1.5 km on the Earth.
 
 The zonal model steps in sub-steps. Each sub-step is a three-stage Runge-Kutta step that keeps the total variation (Shu and Osher 1988).
 
@@ -586,13 +588,31 @@ So a part of the cell rains while the mean humidity is below `RH_P q_s`, down to
 
 In Smith (1990), the spread is about the saturation `q_s`, so condensation starts at a critical relative humidity `RH_c = 1 − γ`, which is 0.7 to 0.85. The model puts the spread about `RH_P q_s`, so its rain starts at a relative humidity of 0.51, below that range. `RH_P` and `γ` are both tuned. With the spread about `q_s` and `γ = 0.3`, the Earth preset at 32 gets 52.6 % in the main Köppen classes, against 59.5 % with the model values, and 3.9 % of the land of the world Naos gets less than 1 mm a year, against 1.4 %.
 
-`T_a` is the free air at the mean height of the cell, so high ground saturates sooner. `τ_P = 2 h` is the time scale of rain. A step of the Earth is about a day, so nearly all the water above `RH_P q_s` falls in one step. `RH_P = 0.81` is tuned with `γ` to the Köppen score and the checks of the Earth preset. The Earth preset at 32 gives a global mean precipitation of 1.9 mm/day, and GPCP gives 2.7 mm/day (Adler et al. 2018).
+`T_a = T_r − Γ z` is the free air at the mean height `z` of the cell, so high ground saturates sooner. The rain comes from the free troposphere. In the tropics, gravity waves remove the gradients of the temperature of the free troposphere, so that temperature changes little along a latitude (Sobel and Bretherton 2000, the weak temperature gradient). The approximation needs flows smaller than the deformation radius (Polvani and Sobel 2002). The rotation traps the gravity waves within the equatorial deformation radius `L = sqrt(c / β)` of the equator (Matsuno 1966; Gill 1980). So the temperature of the rain is a blend of a mean temperature `T̄` and the temperature `T` of the cell:
+
+```
+T_r = s T̄ + (1 − s) T
+s = exp(−y² / 2L²),  L = sqrt(c / β),  β = 2Ω / a
+```
+
+`y` is the distance from the equator. `s` has the meridional shape of the equatorial Kelvin wave (Matsuno 1966). `c` is the speed of the internal gravity wave of the two layers of the section "Surface pressure and winds", at the reference temperature of the planet. On the Earth, `c = 78 m/s` and `L` is 16.6° of latitude, so `s` is 0.19 at 30° and 0.03 at 45°. A planet with no rotation takes `s = 1`.
+
+Under the weak temperature gradient, the deep convection sets the temperature of the free troposphere, through the moist adiabat of the air that rises (Sobel and Bretherton 2000). The air over a cold surface without convection is warmer than the surface, for example over the night side of a tidally locked planet (Merlis and Schneider 2010). So `T̄` is the mean sea-level temperature weighted by the area and by the rain of the step before. The mean takes the bands of latitude with a weight that falls with the distance between the bands, on the scale of the deformation radius `L`. The share `s` limits the use of `T̄` to the latitudes within about `L` of the equator, where the approximation holds:
+
+```
+T̄ = Σ_j K_j Σ_{i in j} A_i P_i T_i / Σ_j K_j Σ_{i in j} A_i P_i
+K_j = exp(−(y − y_j)² / 2L²)
+```
+
+`j` is a band of 2° of latitude, with the center `y_j`. `A_i`, `P_i`, and `T_i` are the area, the rain of the step before, and the sea-level temperature of cell `i`. The width of 2° of the bands is a numerical choice. With no rain within the deformation radius, `P_i` is 1. A planet with no rotation has one `T̄` for the whole planet. The cloud cover of the section "Clouds" takes the temperature `T` of the cell.
+
+In cold runs of the Earth preset at 32, the share of the land below 10 mm a year is 2.85 % with `T`, 2.42 % with `T_r`, and 1.57 % with the mean of the band, weighted by area, at all latitudes. Beck et al. (2023) give 1.26 %. On the tidally locked preset, the rain falls on the day side, and the night side is dry, as in Merlis and Schneider (2010). `τ_P = 2 h` is the time scale of rain. A step of the Earth is about a day, so nearly all the water above `RH_P q_s` falls in one step. `RH_P = 0.81` is tuned with `γ` to the Köppen score and the checks of the Earth preset. The Earth preset at 32 gives a global mean precipitation of 1.9 mm/day, and GPCP gives 2.7 mm/day (Adler et al. 2018).
 
 `P_oro` is the upslope source of the linear theory of Smith and Barstad (2004), `C_w u·∇h`, with `C_w = ρ_ref q_s Γ_m / γ`. The model takes `Γ_m / γ = 1` and the humidity `q` of the column in place of `q_s`, so `c_oro = 1`. `z_s` is the mean height of the cells. Its gradient is the least-squares gradient of the grid. The model leaves out the delay of the fall of the water. The air that leaves the slope has lost its water, so a rain shadow forms on the far side.
 
 The precipitation of a step comes from `q` at the start of the step. The rain of a step takes at most the water of the column.
 
-Sources: Smith (1990), Rosch et al. (2015), Smith and Barstad (2004), Roe (2005), Adler et al. (2018).
+Sources: Smith (1990), Rosch et al. (2015), Smith and Barstad (2004), Roe (2005), Adler et al. (2018), Sobel and Bretherton (2000), Polvani and Sobel (2002), Matsuno (1966), Gill (1980), Beck et al. (2023).
 
 ### Rain and snow
 
@@ -714,7 +734,7 @@ w = u·∇z_s − H_bl ∇·u
 c_conv = clamp(0.245 + 0.125 ln P, 0, 0.8)
 ```
 
-`RH = q / q_s(T_a)` is the relative humidity of the column. `w` is the vertical speed at the top of the boundary layer. It comes from the climb of the wind over the slope and from the convergence of the wind in the boundary layer, of depth `H_bl = 1.5 km`. `P` is the precipitation of the step in mm/day, and `c_conv` is the convective cloud of Slingo. Rain keeps the relative humidity of the column below `RH_P`. `RH_c0 = 0.25` is thus lower than the critical humidity of a layer of Slingo. It is tuned to a cloud cover near the 0.66 of ERA5. The Earth preset gives a mean cloud cover of 0.59.
+`RH = q / q_s(T − Γ z)` is the relative humidity of the column, with the temperature `T` of the cell at its mean height `z`. `w` is the vertical speed at the top of the boundary layer. It comes from the climb of the wind over the slope and from the convergence of the wind in the boundary layer, of depth `H_bl = 1.5 km`. `P` is the precipitation of the step in mm/day, and `c_conv` is the convective cloud of Slingo. Rain keeps the relative humidity of the column below `RH_P`. `RH_c0 = 0.25` is thus lower than the critical humidity of a layer of Slingo. It is tuned to a cloud cover near the 0.66 of ERA5. The Earth preset gives a mean cloud cover of 0.59.
 
 The clouds change the reflection of the air and the outgoing infrared at each step:
 
@@ -849,6 +869,9 @@ Sources: Smith and Barstad (2004), Bolton (1980), Stull (2017), Tobler (1979).
 | `RH_P` | 0.81 | Tuned with `γ` to the Köppen score and the checks |
 | `γ` | 0.3 | The top of the range of the free troposphere in Rosch et al. (2015), after Smith (1990). Tuned with `RH_P` |
 | `c_oro` | 1 | Smith and Barstad (2004), with `Γ_m / γ = 1` |
+| Bounds of the `RH` of the infrared | 0.05, 1 | Numerical limit, and the saturation |
+| Band of `T̄` | 2° of latitude | Numerical choice |
+| Share `s` of `T̄` | `exp(−y² / 2L²)`, `L = sqrt(c / β)` | Sobel and Bretherton (2000), Polvani and Sobel (2002), Matsuno (1966), Gill (1980) |
 | `RH_c0` | 0.25 | Tuned to the cloud cover of ERA5 |
 | Change of `RH_c` with `w`, scale of `w` | 0.1, 0.01 m/s | After Slingo (1987) |
 | `H_bl` | 1.5 km | The boundary layer of "Surface pressure and winds" |
@@ -1178,11 +1201,15 @@ Frierson, D. M. W., Held, I. M., & Zurita-Gotor, P. (2007). A gray-radiation aqu
 
 Frierson, D. M. W., Lu, J., & Chen, G. (2007). Width of the Hadley cell in simple and comprehensive general circulation models. Geophysical Research Letters, 34(18), L18804. https://doi.org/10.1029/2007gl031115
 
+Garratt, J. R. (1992). The atmospheric boundary layer. Cambridge University Press.
+
 Gent, P. R., & McWilliams, J. C. (1990). Isopycnal mixing in ocean circulation models. Journal of Physical Oceanography, 20(1), 150–155. https://doi.org/10.1175/1520-0485(1990)020<0150:IMIOCM>2.0.CO;2
 
 George, A. (1973). Nested dissection of a regular finite element mesh. SIAM Journal on Numerical Analysis, 10(2), 345–363. https://doi.org/10.1137/0710032
 
 Gill, A. E. (1968). A linear model of the Antarctic Circumpolar Current. Journal of Fluid Mechanics, 32(3), 465–488. https://doi.org/10.1017/S0022112068000868
+
+Gill, A. E. (1980). Some simple solutions for heat-induced tropical circulation. Quarterly Journal of the Royal Meteorological Society, 106(449), 447–462. https://doi.org/10.1002/qj.49710644905
 
 Godfrey, J. S. (1989). A Sverdrup model of the depth-integrated flow for the world ocean allowing for island circulations. Geophysical and Astrophysical Fluid Dynamics, 45(1–2), 89–112. https://doi.org/10.1080/03091928908208894
 
@@ -1240,6 +1267,8 @@ Lu, J., Zhou, W., Kong, H., Leung, L. R., Harrop, B., & Song, F. (2022). On the 
 
 Manabe, S. (1969). Climate and the ocean circulation: I. The atmospheric circulation and the hydrology of the earth's surface. Monthly Weather Review, 97(11), 739–774. https://doi.org/10.1175/1520-0493(1969)097<0739:catoc>2.3.co;2
 
+Matsuno, T. (1966). Quasi-geostrophic motions in the equatorial area. Journal of the Meteorological Society of Japan, 44(1), 25–43. https://doi.org/10.2151/jmsj1965.44.1_25
+
 Meador, W. E., & Weaver, W. R. (1980). Two-stream approximations to radiative transfer in planetary atmospheres: A unified description of existing methods and a new improvement. Journal of the Atmospheric Sciences, 37(3), 630–643. https://doi.org/10.1175/1520-0469(1980)037<0630:TSATRT>2.0.CO;2
 
 Merlis, T. M., & Schneider, T. (2010). Atmospheric dynamics of Earth-like tidally locked aquaplanets. Journal of Advances in Modeling Earth Systems, 2(4), 13. https://doi.org/10.3894/james.2010.2.13
@@ -1269,6 +1298,8 @@ Peel, M. C., Finlayson, B. L., & McMahon, T. A. (2007). Updated world map of the
 Pierrehumbert, R. T. (2010). Principles of Planetary Climate. Cambridge University Press. https://doi.org/10.1017/cbo9780511780783
 
 Pierrehumbert, R. T. (2011). A palette of climates for Gliese 581g. The Astrophysical Journal Letters, 726(1), L8. https://doi.org/10.1088/2041-8205/726/1/l8
+
+Polvani, L. M., & Sobel, A. H. (2002). The Hadley circulation and the weak temperature gradient approximation. Journal of the Atmospheric Sciences, 59(10), 1744–1752. https://doi.org/10.1175/1520-0469(2002)059<1744:THCATW>2.0.CO;2
 
 Popp, M., & Eggl, S. (2017). Climate variations on Earth-like circumbinary planets. Nature Communications, 8, 14957. https://doi.org/10.1038/ncomms14957
 
@@ -1327,6 +1358,8 @@ Slingo, J. M. (1987). The development and verification of a cloud prediction sch
 Smith, R. N. B. (1990). A scheme for predicting layer clouds and their water content in a general circulation model. Quarterly Journal of the Royal Meteorological Society, 116(492), 435–460. https://doi.org/10.1002/qj.49711649210
 
 Smith, R. B., & Barstad, I. (2004). A linear theory of orographic precipitation. Journal of the Atmospheric Sciences, 61(12), 1377–1391. https://doi.org/10.1175/1520-0469(2004)061<1377:altoop>2.0.co;2
+
+Sobel, A. H., & Bretherton, C. S. (2000). Modeling tropical precipitation in a single column. Journal of Climate, 13(24), 4378–4392. https://doi.org/10.1175/1520-0442(2000)013<4378:MTPIAS>2.0.CO;2
 
 Spiegel, D. S., Menou, K., & Scharf, C. A. (2008). Habitable climates. The Astrophysical Journal, 681(2), 1609–1623. https://doi.org/10.1086/588089
 

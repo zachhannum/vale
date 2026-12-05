@@ -1,8 +1,9 @@
 //! The radiation of the SD model: the window band of the longwave, the
 //! clouds, and the radiation of a year against CERES.
 
-use isotherm_sim::model::cloud_reflectance;
+use isotherm_sim::model::{cloud_reflectance, saturation};
 use isotherm_sim::observations::{CERES, radiation_checks};
+use isotherm_sim::preview::infrared_humidity;
 use isotherm_sim::{Grid, Model, Params, Radiation, STEPS_PER_YEAR, Setup};
 use isotherm_world::{Planet, World};
 
@@ -29,6 +30,43 @@ fn the_derivative_of_the_outgoing_infrared_matches_its_slope() {
                 "{ts} {cloud}: {d} {slope}"
             );
         }
+    }
+}
+
+#[test]
+fn drier_air_lets_more_infrared_out_at_the_same_temperature() {
+    let s = setup();
+    let (dry, wet) = (s.longwave_at(0.4), s.longwave_at(0.8));
+    assert_eq!(s.params.relative_humidity, 0.8);
+    for ts in [260.0, 288.0, 300.0] {
+        for cloud in [0.0, 0.5] {
+            assert!(dry.cloudy_olr(ts, cloud).0 > wet.cloudy_olr(ts, cloud).0 + 1.0);
+            assert_eq!(wet.cloudy_olr(ts, cloud).0, s.cloudy_olr(ts, cloud).0);
+            // The derivative keeps the humidity of the cell, not its
+            // relative humidity. The window band takes `e = RH e_s`, which
+            // keeps `e` at a fixed `q` only to within `(1 − ε) e_s / p`.
+            let ps = s.atmosphere.surface_pressure_pa;
+            let q = 0.8 * saturation(ts, ps).0;
+            let olr = |t: f64| {
+                s.longwave_at(q / saturation(t, ps).0)
+                    .cloudy_olr(t, cloud)
+                    .0
+            };
+            let h = 1e-3;
+            let slope = (olr(ts + h) - olr(ts - h)) / (2.0 * h);
+            let d = wet.cloudy_olr(ts, cloud).1;
+            assert!((d - slope).abs() < 0.01 * slope.abs(), "{d} {slope}");
+        }
+        assert!(dry.gray_tau(ts, 0.0).0 < wet.gray_tau(ts, 0.0).0);
+        assert!(dry.window_tau(ts).0 < wet.window_tau(ts).0);
+        assert!(dry.through(ts, 0.0) > wet.through(ts, 0.0));
+        // The latent heat of the ground keeps the humidity of tier 1.
+        let flux = |lw| s.ground_flux_at(lw, ts + 5.0, ts, 1.0, 0.0).0;
+        let infrared = |lw: &isotherm_sim::setup::Longwave| {
+            (1.0 - lw.through(ts, 0.0)) * 5.670374e-8 * ((ts + 5.0).powi(4) - ts.powi(4))
+        };
+        let latent = |lw| flux(lw) - infrared(lw);
+        assert!((latent(&dry) - latent(&wet)).abs() < 1e-9);
     }
 }
 
@@ -131,15 +169,18 @@ fn the_clear_sky_opens_the_window_of_the_surface() {
     let mut copy = Model::restore(&world, model.snapshot()).unwrap();
     copy.step();
     let (s, st, cloud) = (model.setup(), model.state(), copy.cloud_cover());
+    let ps = s.atmosphere.surface_pressure_pa;
     assert!(model.land().iter().all(|&l| l));
     assert!(cloud.iter().any(|&c| c > 0.1), "{cloud:?}");
     let (mut clear, mut opened) = (0.0, 0.0);
     for (i, &c) in cloud.iter().enumerate() {
         let ts = st.temperature[i] - s.lapse * model.height_m()[i];
         let area = model.grid().area(i);
-        let open = s.window(st.ground[i], ts, 0.0).0;
-        clear += (s.cloudy_olr(ts, 0.0).0 + open) * area;
-        opened += (open - s.window(st.ground[i], ts, c).0) * area;
+        let rh = infrared_humidity(model.water().humidity[i], ts, ps);
+        let lw = s.longwave_at(rh);
+        let open = s.window_at(&lw, st.ground[i], ts, 0.0).0;
+        clear += (lw.cloudy_olr(ts, 0.0).0 + open) * area;
+        opened += (open - s.window_at(&lw, st.ground[i], ts, c).0) * area;
     }
     let sphere = 4.0 * std::f64::consts::PI;
     let before = model.ledger().clear.sums[2];

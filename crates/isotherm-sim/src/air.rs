@@ -27,11 +27,26 @@ const SPIN_UP_DAYS: f64 = 60.0;
 /// Whether the precipitation of the step before heats the damped mode. It
 /// does not.
 pub const PRECIP_HEATING: bool = false;
-/// The share of the east wind of the lower layer that the wind at 10 m has.
-/// The wind slows toward the ground in the surface layer, and the 10 m wind
-/// over the sea is about 0.7 to 0.8 of the wind above the boundary layer
-/// (Stull 1988).
+/// The share of the east wind of the lower layer that the wind at 10 m has
+/// over the sea. The log wind law `u(z) ∝ ln(z / z₀)` (Stull 1988) gives
+/// `ln(10 / z₀) / ln(h / z₀)`, which is 0.8 for the roughness length
+/// z₀ = 0.2 mm of the sea and the top h = 150 m of the surface layer.
 pub const SURFACE_FACTOR: f64 = 0.8;
+/// The share of the east wind of the lower layer that the wind at 10 m has
+/// over land: the same law with the roughness length z₀ = 0.1 m of
+/// farmland (Stull 1988, table of roughness lengths) gives 0.63. The law
+/// takes the same wind at h over land and sea, so 0.63 is an upper bound.
+pub const SURFACE_FACTOR_LAND: f64 = 0.63;
+
+/// The share of the east wind of the lower layer that the wind at 10 m has
+/// over land or over the sea.
+pub fn surface_factor(land: bool) -> f64 {
+    if land {
+        SURFACE_FACTOR_LAND
+    } else {
+        SURFACE_FACTOR
+    }
+}
 /// The time scale of the damping of the interface of the damped mode on the
 /// Earth, in s.
 const DAMPING_S: f64 = 3.0 * 86_400.0;
@@ -622,8 +637,9 @@ impl Air {
             };
             let (east, north) = east_north(c);
             // The north wind of the zonal model is already the wind at 10 m.
+            let factor = surface_factor(setup.land[i]);
             let zonal_wind = add(
-                scale(east, SURFACE_FACTOR * self.bands.value(i, &zonal.u2)),
+                scale(east, factor * self.bands.value(i, &zonal.u2)),
                 scale(north, self.bands.value(i, &zonal.v_surface)),
             );
             self.wind[i] = add(zonal_wind, wind_d);
@@ -649,6 +665,12 @@ impl Air {
     /// The density of the air at the surface of the last step, in kg/m³.
     pub fn density(&self) -> f64 {
         self.zonal.density()
+    }
+
+    /// The speed of the internal gravity wave of the two layers at the
+    /// reference temperature of the planet, in m/s.
+    pub fn reference_wave_speed(&self) -> f64 {
+        crate::zonal::reference_wave_speed(&self.planet)
     }
 
     /// The outputs of the zonal model.

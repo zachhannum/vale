@@ -394,6 +394,7 @@ fn a_run_that_equals_the_observations_scores_perfectly() {
         } else if c.key.contains("pattern")
             || c.key.starts_with("wbc_")
             || c.key == "region_plains_gradient_sign"
+            || c.key == "precip_dry_land"
         {
             1.0
         } else {

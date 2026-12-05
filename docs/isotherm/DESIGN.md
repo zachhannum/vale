@@ -129,16 +129,16 @@ Each grid size has a fixed memory. The table gives the estimate of the memory of
 
 | Cells on each face | Cells | Memory of a run on the CPU | Memory of a run on the GPU |
 | --- | --- | --- | --- |
-| 32 | 6,144 | 57.1 MB | 54.4 MB |
+| 32 | 6,144 | 57.2 MB | 54.5 MB |
 
 The finishing step adds its tables, the work of one month, three copies of the finished maps (the year of the worker, the copy in its report, and the old maps of the app), and the tables of the fine values of the finishing grid. A unit test makes sure that the estimate of its tables is within 10 % of the bytes that they allocate. The table gives the memory of a run at 32 on the engine that needs more, with the finishing step at each quality, in MB of 2²⁰ bytes.
 
 | Quality | Memory of a run with the finishing step |
 | --- | --- |
 | Coarse | 57.2 MB |
-| Medium | 82.0 MB |
-| Fine | 156.2 MB |
-| Finest | 453.1 MB |
+| Medium | 82.1 MB |
+| Fine | 156.3 MB |
+| Finest | 453.2 MB |
 
 A run on the GPU keeps its state and the work buffers of the solve on the GPU. On iOS, the memory of the GPU counts against the memory of the app, so the table adds the buffers on the GPU to the main memory of the run. The peak of a run on the GPU is at its start, while it makes the tables of the grids and sends them to the GPU.
 
@@ -223,6 +223,7 @@ The Köppen score alone is not sufficient. A class depends only on the monthly t
 | 2 | Surface air temperature over land | 1° climatology of Beck et al. (2023), with the heights of ETOPO 2022 | RMS error of the yearly mean of each land point, from the temperature at the resolution of the terrain at the mean height of the point | 3.5 K |
 | 3 | Precipitation | Climatology of Beck et al. (2023) over land, GPCP over the sea | Latitude of the zonal-mean peak near the equator, in January and July | 5° |
 | 3 | Precipitation over land | Climatology of Beck et al. (2023) | Pattern correlation of the yearly mean | 0.6 |
+| 3 | Precipitation over land | Climatology of Beck et al. (2023) | Factor between the share of the land with less than 10 mm a year in the model and in the observations | 2 |
 | 3 | Precipitation over land | Climatology of Beck et al. (2023) | Share of cells where more than 70 % of the yearly precipitation falls in the same half of the year as in the observations, or in neither half in both | 70 % |
 | 3 | Sea-level pressure | ERA5 | Latitude of the subtropical highs in the zonal mean | 5° |
 | 3 | Surface wind | ERA5 | Latitude where the zonal-mean east-west wind changes sign, between the trade winds and the westerlies | 5° |
