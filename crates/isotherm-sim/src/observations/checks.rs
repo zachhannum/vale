@@ -11,6 +11,8 @@ use super::{ANTARCTICA_DEG, Check, Goal, RunMeans, stats};
 use crate::Fine;
 use crate::grid::Grid;
 
+mod regions;
+
 /// The width of a band of latitude of the checks of the latitude of a
 /// feature, in degrees. A grid with cells wider than this uses the width
 /// of a cell.
@@ -503,6 +505,7 @@ pub fn checks(run: &RunMeans, reference: &Reference) -> Result<Vec<Check>, Strin
     out.extend(precipitation_checks(&c));
     out.extend(circulation_checks(&c));
     out.extend(current_checks(&c));
+    out.extend(regions::regional_checks(&c));
     Ok(out)
 }
 
