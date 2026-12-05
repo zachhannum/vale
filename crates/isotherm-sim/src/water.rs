@@ -70,7 +70,8 @@ pub fn excess(q: f64, c: f64, b: f64) -> f64 {
 
 /// The precipitation of a cell, in kg/(m² s): the water above the share
 /// `rain_humidity` of the saturation humidity `qs`, with the spread of the
-/// humidity inside the cell, which falls in the time scale of rain, and the upslope source of Smith and Barstad (2004).
+/// humidity inside the cell, which falls in the time scale of rain, and the
+/// upslope source of Smith and Barstad (2004).
 /// `upslope` is `u·∇z_s`, in m/s, `column` is `ρ_a H_q`, in kg/m², and
 /// `density` is `ρ_a`, in kg/m³. The rain of a step takes at most the water
 /// of the column.
@@ -208,7 +209,9 @@ mod tests {
     fn rain_takes_the_water_above_the_threshold_and_at_most_the_column() {
         let p = Params::earth();
         let column = 2400.0;
-        assert_eq!(precipitation(&p, 0.005, 0.01, 0.0, column, 1.2, DT), 0.0);
+        // Below the onset of the spread, no rain falls.
+        let dry = 0.9 * (p.rain_humidity - p.rain_spread) * 0.01;
+        assert_eq!(precipitation(&p, dry, 0.01, 0.0, column, 1.2, DT), 0.0);
         let wet = precipitation(&p, 0.012, 0.01, 0.0, column, 1.2, DT);
         assert!(wet > 0.0);
         let steep = precipitation(&p, 0.012, 0.01, 10.0, column, 1.2, DT);

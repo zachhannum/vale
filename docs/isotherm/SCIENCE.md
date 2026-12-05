@@ -551,9 +551,11 @@ E = b (r + (1 − r)³ / 6)       for 0 < r < 1
 E = x                          for r ≥ 1
 ```
 
-So a part of the cell rains while the mean humidity is below `RH_P q_s`, down to `(RH_P − γ) q_s`. Without the spread, a cell below `RH_P` gets no rain, its soil dries, and the cell stays dry. Rosch et al. (2015) list the half-widths `γ q_s` of the schemes that scale the spread with `q_s`: `γ` is 0.075 to 0.1 near the ground and 0.15 to 0.3 in the free troposphere. The rain of the model comes from the free troposphere. `γ = 0.3` is the top of that range.
+So a part of the cell rains while the mean humidity is below `RH_P q_s`, down to `(RH_P − γ) q_s`. Rosch et al. (2015) list the half-widths `γ q_s` of the schemes that scale the spread with `q_s`: `γ` is 0.075 to 0.1 near the ground and 0.15 to 0.3 in the free troposphere. The model takes `γ = 0.3`, the top of that range, because its rain comes from the free troposphere.
 
-`T_a` is the free air at the mean height of the cell, so high ground saturates sooner. `τ_P = 2 h` is the time scale of rain. A step of the Earth is about a day, so nearly all the water above `RH_P q_s` falls in one step. `RH_P = 0.81` is tuned to the global mean precipitation of 2.7 mm/day of GPCP (Adler et al. 2018). The Earth preset at 32 gives 1.9 mm/day.
+In Smith (1990), the spread is about the saturation `q_s`, so condensation starts at a critical relative humidity `RH_c = 1 − γ`, which is 0.7 to 0.85. The model puts the spread about `RH_P q_s`, so its rain starts at a relative humidity of 0.51, below that range. `RH_P` and `γ` are both tuned. With the spread about `q_s` and `γ = 0.3`, the Earth preset at 32 gets 52.6 % in the main Köppen classes, against 59.5 % with the model values, and 3.9 % of the land of the world Naos gets less than 1 mm a year, against 1.4 %.
+
+`T_a` is the free air at the mean height of the cell, so high ground saturates sooner. `τ_P = 2 h` is the time scale of rain. A step of the Earth is about a day, so nearly all the water above `RH_P q_s` falls in one step. `RH_P = 0.81` is tuned with `γ` to the Köppen score and the checks of the Earth preset. The Earth preset at 32 gives a global mean precipitation of 1.9 mm/day, and GPCP gives 2.7 mm/day (Adler et al. 2018).
 
 `P_oro` is the upslope source of the linear theory of Smith and Barstad (2004), `C_w u·∇h`, with `C_w = ρ_ref q_s Γ_m / γ`. The model takes `Γ_m / γ = 1` and the humidity `q` of the column in place of `q_s`, so `c_oro = 1`. `z_s` is the mean height of the cells. Its gradient is the least-squares gradient of the grid. The model leaves out the delay of the fall of the water. The air that leaves the slope has lost its water, so a rain shadow forms on the far side.
 
@@ -791,8 +793,8 @@ The app derives these values from the monthly means:
 | `f_h` | 0.5, 1, 1.5 | The Humidity setting |
 | `W_fc`, share of `W_fc` for a wet soil | 150 kg/m², 0.75 | Manabe (1969) |
 | `τ_P` | 2 h | Shorter than a step, so the excess falls in one step |
-| `RH_P` | 0.81 | Tuned to the 2.7 mm/day of GPCP (Adler et al. 2018) and to the checks |
-| `γ` | 0.3 | The top of the range of the free troposphere in Rosch et al. (2015), after Smith (1990) |
+| `RH_P` | 0.81 | Tuned with `γ` to the Köppen score and the checks |
+| `γ` | 0.3 | The top of the range of the free troposphere in Rosch et al. (2015), after Smith (1990). Tuned with `RH_P` |
 | `c_oro` | 1 | Smith and Barstad (2004), with `Γ_m / γ = 1` |
 | `RH_c0` | 0.25 | Tuned to the cloud cover of ERA5 |
 | Change of `RH_c` with `w`, scale of `w` | 0.1, 0.01 m/s | After Slingo (1987) |
