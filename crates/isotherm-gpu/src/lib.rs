@@ -27,4 +27,31 @@ mod tests {
         validate(preview::model::MODEL_WGSL);
         validate(preview::solve::SOLVE_WGSL);
     }
+
+    #[test]
+    fn each_kernel_fits_the_storage_buffers_that_the_device_asks_for() {
+        for source in [preview::model::MODEL_WGSL, preview::solve::SOLVE_WGSL] {
+            let module = naga::front::wgsl::parse_str(source).unwrap();
+            let info = naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::empty(),
+            )
+            .validate(&module)
+            .unwrap();
+            for (i, entry) in module.entry_points.iter().enumerate() {
+                let used = info.get_entry_point(i);
+                let count = (module.global_variables.iter())
+                    .filter(|(h, g)| {
+                        matches!(g.space, naga::AddressSpace::Storage { .. })
+                            && !used[*h].is_empty()
+                    })
+                    .count();
+                assert!(
+                    count <= device::MAX_STORAGE_BUFFERS as usize,
+                    "{}: {count}",
+                    entry.name
+                );
+            }
+        }
+    }
 }

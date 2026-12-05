@@ -4,6 +4,7 @@
 use isotherm_fields::{Means, Output};
 use isotherm_world::{Atmosphere, World};
 
+use crate::air::Air;
 use crate::circulation::Circulation;
 use crate::grid::Grid;
 use crate::ledger::Ledger;
@@ -584,6 +585,15 @@ pub const HUMIDITY_CYCLES: usize = 3;
 /// coupling, and the outputs.
 pub const F64_PER_CELL: usize = 63 + 3 * SNOW_BANDS;
 
+/// Takes the tag off a saved air of the SD model at face size `n`. An air of
+/// another length keeps its last value, so it does not fit the air of the
+/// model, and the run starts its air cold.
+pub fn untag_air(air: &mut Vec<f64>, n: usize) {
+    if air.len() == Air::state_len(n) + 1 && air.last() == Some(&PREVIEW_TAG) {
+        air.pop();
+    }
+}
+
 /// A run of the model on one world, on the CPU, with the statistical-dynamical
 /// air of [`PreviewModel`].
 ///
@@ -614,15 +624,8 @@ impl Model {
 
     /// A run that continues a saved state on `world`.
     pub fn restore(world: &World, mut state: RunState) -> Result<Model, String> {
-        if state.air.last() == Some(&PREVIEW_TAG) {
-            state.air.pop();
-        }
+        untag_air(&mut state.air, state.face_size);
         PreviewModel::restore(world, state).map(|m| Model(Box::new(m)))
-    }
-
-    /// The model of the run.
-    pub fn preview(&self) -> &PreviewModel {
-        &self.0
     }
 
     /// Advances the run by one step.

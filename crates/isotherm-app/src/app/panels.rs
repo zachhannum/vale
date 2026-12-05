@@ -620,8 +620,7 @@ impl IsothermApp {
 
     /// The Run panel: the quality, the time of a model year, the global
     /// mean with a chart of each year, and the energy balance of the last
-    /// year. A quality whose grid does not fit in the memory of the device,
-    /// or whose model year takes more than a minute, is off.
+    /// year. A quality that the quality setting does not offer is off.
     pub fn run_body(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
         heading(ui, super::QUALITY);
         let items: Vec<(&str, bool)> = QUALITY_NAMES

@@ -140,7 +140,6 @@ pub const REDO: &str = "Redo";
 pub const PROJECTION: &str = "Projection";
 pub const MONTH: &str = "Month";
 pub const QUALITY: &str = "Quality";
-pub const COARSE_ONLY: &str = "This device has memory for the coarse grid only.";
 /// The names of the face sizes of the quality setting.
 pub const QUALITY_NAMES: [(usize, &str); 4] = [
     (32, "Coarse"),
@@ -867,7 +866,14 @@ impl IsothermApp {
             .snapshot()?;
         crate::checks::write(dir, "years.tsv", &crate::checks::years_tsv(&state.years))?;
         crate::checks::write_world(dir, &self.doc, state)?;
-        Ok((text, failures(&checks, &last)))
+        let mut failed = failures(&checks, &last);
+        if last.is_empty() {
+            failed.push(format!(
+                "There are no last values at grid {}.",
+                self.quality
+            ));
+        }
+        Ok((text, failed))
     }
 
     /// Sets the face size of the next run. A running run pauses, and its

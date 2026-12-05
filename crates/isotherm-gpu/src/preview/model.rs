@@ -509,9 +509,7 @@ impl GpuPreviewModel {
         let mut saved = saved;
         let psi = saved.streamfunction.clone();
         let mut air_state = std::mem::take(&mut saved.air);
-        if air_state.last() == Some(&isotherm_sim::preview::PREVIEW_TAG) {
-            air_state.pop();
-        }
+        isotherm_sim::model::untag_air(&mut air_state, n);
         let water = std::mem::take(&mut saved.water);
         let (state, ledger) = saved.into_parts(grid.len())?;
         let setup = Setup::new(world, &grid, Params::earth());

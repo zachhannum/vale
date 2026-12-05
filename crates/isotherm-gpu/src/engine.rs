@@ -12,14 +12,6 @@ use crate::preview::GpuPreviewModel;
 
 pub struct GpuModel(Box<GpuPreviewModel>);
 
-macro_rules! both {
-    ($self:ident, $m:ident => $e:expr) => {
-        match $self {
-            GpuModel($m) => $e,
-        }
-    };
-}
-
 impl GpuModel {
     /// A run that starts at the fixed initial state of `world`.
     pub fn new(gpu: &Gpu, world: &World, face_size: usize) -> Result<GpuModel, String> {
@@ -45,10 +37,6 @@ impl GpuModel {
         GpuModel(Box::new(m))
     }
 
-    pub fn as_preview(&mut self) -> &mut GpuPreviewModel {
-        &mut self.0
-    }
-
     /// The bytes of the buffers of a run on the GPU at the face size `n`.
     pub fn bytes(n: usize) -> u64 {
         GpuPreviewModel::bytes(n)
@@ -60,112 +48,112 @@ impl GpuModel {
     }
 
     pub fn heap_bytes(&self) -> u64 {
-        both!(self, m => m.heap_bytes())
+        self.0.heap_bytes()
     }
 
     pub fn gpu_bytes(&self) -> u64 {
-        both!(self, m => m.gpu_bytes())
+        self.0.gpu_bytes()
     }
 
     pub fn setup(&self) -> &Setup {
-        both!(self, m => m.setup())
+        self.0.setup()
     }
 
     pub fn ledger(&self) -> &Ledger {
-        both!(self, m => m.ledger())
+        self.0.ledger()
     }
 
     pub fn ocean_iterations(&self) -> usize {
-        both!(self, m => m.ocean_iterations())
+        self.0.ocean_iterations()
     }
 
     pub fn step(&mut self) {
-        both!(self, m => m.step())
+        self.0.step()
     }
 
     pub fn state(&self) -> State {
-        both!(self, m => m.state())
+        self.0.state()
     }
 
     pub fn try_state(&self) -> Result<State, String> {
-        both!(self, m => m.try_state())
+        self.0.try_state()
     }
 
     pub fn try_water(&self) -> Result<WaterState, String> {
-        both!(self, m => m.try_water())
+        self.0.try_water()
     }
 
     pub fn water(&self) -> WaterState {
-        both!(self, m => m.water())
+        self.0.water()
     }
 
     pub fn set_water(&mut self, water: &WaterState) {
-        both!(self, m => m.set_water(water))
+        self.0.set_water(water)
     }
 
     pub fn set_state(&mut self, state: &State) {
-        both!(self, m => m.set_state(state))
+        self.0.set_state(state)
     }
 
     pub fn set_ledger(&mut self, ledger: Ledger, psi: &[f64]) {
-        both!(self, m => m.set_ledger(ledger, psi))
+        self.0.set_ledger(ledger, psi)
     }
 
     pub fn precipitation_and_cloud(&self) -> [Vec<f64>; 2] {
-        both!(self, m => m.precipitation_and_cloud())
+        self.0.precipitation_and_cloud()
     }
 
     pub fn wind_and_pressure(&self) -> (Vec<[f64; 3]>, Vec<f64>) {
-        both!(self, m => m.wind_and_pressure())
+        self.0.wind_and_pressure()
     }
 
     pub fn circulation(&self) -> &Circulation {
-        both!(self, m => m.circulation())
+        self.0.circulation()
     }
 }
 
 impl Stepper for GpuModel {
     fn run(&mut self, steps: u64) -> u64 {
-        both!(self, m => m.run(steps))
+        self.0.run(steps)
     }
 
     fn end(&self) -> Option<RunEnd> {
-        both!(self, m => m.end())
+        self.0.end()
     }
 
     fn years(&self) -> &[YearSummary] {
-        both!(self, m => m.years())
+        self.0.years()
     }
 
     fn means(&self) -> &Means {
-        both!(self, m => m.means())
+        self.0.means()
     }
 
     fn step_count(&self) -> u64 {
-        both!(self, m => m.step_count())
+        self.0.step_count()
     }
 
     fn face_size(&self) -> usize {
-        both!(self, m => m.face_size())
+        self.0.face_size()
     }
 
     fn settings_key(&self) -> u64 {
-        both!(self, m => m.settings_key())
+        self.0.settings_key()
     }
 
     fn set_settings_key(&mut self, key: u64) {
-        both!(self, m => m.set_settings_key(key))
+        self.0.set_settings_key(key)
     }
 
     fn iterations(&self) -> usize {
-        both!(self, m => m.iterations())
+        self.0.iterations()
     }
 
     fn snapshot(&mut self) -> RunState {
-        both!(self, m => m.snapshot())
+        self.0.snapshot()
     }
 
     fn failure(&self) -> Option<String> {
-        both!(self, m => m.failure())
+        self.0.failure()
     }
 }

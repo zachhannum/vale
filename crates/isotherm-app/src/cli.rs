@@ -96,7 +96,9 @@ pub struct Args {
     /// the world file of `--project`, and print the yearly means.
     #[arg(long, value_name = "N")]
     pub run_years: Option<u64>,
-    /// The cells on each face of the grid of `--run-years`.
+    /// The cells on each face of the grid of `--run-years`. A developer
+    /// flag: the app simulates at 32, and it opens a saved run at a larger
+    /// grid as a result that takes no step.
     #[arg(long, value_name = "N", default_value_t = 32, value_parser = parse_grid)]
     pub grid: usize,
     /// The hardware that runs the steps of `--run-years`.
