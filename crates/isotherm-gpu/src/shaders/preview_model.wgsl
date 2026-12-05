@@ -1481,7 +1481,7 @@ fn ocean_mix(@builtin(global_invocation_id) id: vec3<u32>) {
 
 // Takes back the evaporation of the open sea above the equilibrium
 // evaporation of the energy of its surface: the light that it absorbs and
-// the heat that the currents brought to the cell in the step.
+// the heat that the currents brought to or took from the cell in the step.
 @compute @workgroup_size(64)
 fn bound_sea(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
@@ -1493,7 +1493,7 @@ fn bound_sea(@builtin(global_invocation_id) id: vec3<u32>) {
     if ocean[i].water == OPEN {
         gain = (C.air_capacity + C.ocean_capacity) * (t - ocean[i].before) / C.dt;
     }
-    let most = equilibrium(t, work[i].light + max(gain, 0.0));
+    let most = equilibrium(t, work[i].light + gain);
     let excess = work[i].evap - most;
     if excess > 0.0 {
         let column = C.column * terrain[i].slope.w;

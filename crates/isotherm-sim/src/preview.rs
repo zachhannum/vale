@@ -906,7 +906,7 @@ impl PreviewModel {
 
     /// Takes back the evaporation of the open sea above the equilibrium
     /// evaporation of the energy of its surface: the light that it absorbs
-    /// and the heat that the currents brought to the cell in the step, which
+    /// and the heat that the currents brought to or took from the cell in the step, which
     /// `transport_ocean_heat` leaves in `h`.
     fn bound_sea_evaporation(&mut self) {
         let s = &self.setup;
@@ -919,7 +919,7 @@ impl PreviewModel {
                 continue;
             }
             let dqs = saturation(st.temperature[i], s.atmosphere.surface_pressure_pa).1;
-            let available = self.surface_light[i] + self.h[i].max(0.0);
+            let available = self.surface_light[i] + self.h[i];
             let most = water::equilibrium_evaporation(p, dqs, available);
             let excess = self.evap[i] - most;
             if excess > 0.0 {
