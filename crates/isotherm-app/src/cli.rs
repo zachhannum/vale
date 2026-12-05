@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use clap::Parser;
 use eframe::egui;
+use isotherm_fields::Period;
 use vale_sphere::{ProjectionKind, ProjectionSpec};
 
 use crate::app::{Layout, Panel};
@@ -55,6 +56,9 @@ pub struct Args {
     /// The layer on the globe.
     #[arg(long, value_enum, value_name = "NAME")]
     pub layer: Option<Layer>,
+    /// The period of the layer: a month from 1 to 12, or `annual`.
+    #[arg(long, value_name = "PERIOD", value_parser = parse_period)]
+    pub period: Option<Period>,
     /// The place of the point marker: the longitude and the latitude, in
     /// degrees.
     #[arg(long, value_name = "LON,LAT", value_parser = parse_point, allow_hyphen_values = true)]
@@ -227,6 +231,16 @@ impl Args {
     }
 }
 
+fn parse_period(text: &str) -> Result<Period, String> {
+    if text.eq_ignore_ascii_case("annual") {
+        return Ok(Period::Year);
+    }
+    match text.trim().parse::<usize>() {
+        Ok(m @ 1..=12) => Ok(Period::Month(m - 1)),
+        _ => Err("use a month from 1 to 12, or annual".to_owned()),
+    }
+}
+
 fn parse_projection(text: &str) -> Result<ProjectionKind, String> {
     ProjectionKind::from_id(text).ok_or_else(|| {
         let ids: Vec<&str> = ProjectionKind::ALL.iter().map(|k| k.id()).collect();
@@ -363,6 +377,11 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(args.layer, Some(Layer::WindSpeed));
+        let annual = Args::try_parse_from(["isotherm-app", "--period", "annual"]).unwrap();
+        assert_eq!(annual.period, Some(Period::Year));
+        let july = Args::try_parse_from(["isotherm-app", "--period", "7"]).unwrap();
+        assert_eq!(july.period, Some(Period::Month(6)));
+        assert!(Args::try_parse_from(["isotherm-app", "--period", "13"]).is_err());
         assert_eq!(args.overlays, [OverlayName::Wind, OverlayName::Currents]);
         let rivers = Args::try_parse_from(["isotherm-app", "--overlay", "rivers"]).unwrap();
         assert_eq!(rivers.overlays, [OverlayName::Rivers]);
