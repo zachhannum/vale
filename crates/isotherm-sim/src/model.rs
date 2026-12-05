@@ -108,9 +108,6 @@ pub struct Params {
     pub ground_exchange: f64,
     /// The surface resistance of vegetation with wet soil, in s/m.
     pub surface_resistance_s_m: f64,
-    /// The height in which the vapor pressure falls by a factor of 10, in
-    /// m, after Hann.
-    pub vapor_decade_m: f64,
     /// The weight of the air in the temperature 2 m above the ground, from
     /// the profile of the surface layer.
     pub screen_weight: f64,
@@ -299,7 +296,6 @@ impl Params {
             lapse_k_per_m: 6.5e-3,
             ground_exchange: 13.7,
             surface_resistance_s_m: 70.0,
-            vapor_decade_m: 6300.0,
             screen_weight: 0.55,
             tau0: 0.23,
             k_co2: 5.35 / 110.0,

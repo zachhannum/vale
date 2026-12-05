@@ -605,7 +605,7 @@ So a part of the cell rains while the mean humidity is below `RH_P q_s`, down to
 
 In Smith (1990), the spread is about the saturation `q_s`, so condensation starts at a critical relative humidity `RH_c = 1 − γ`, which is 0.7 to 0.85. The model puts the spread about `RH_P q_s`, so its rain starts at a relative humidity of 0.51, below that range. `RH_P` and `γ` are both tuned. With the spread about `q_s` and `γ = 0.3`, the Earth preset at 32 gets 52.6 % in the main Köppen classes, against 59.5 % with the model values, and 3.9 % of the land of the world Naos gets less than 1 mm a year, against 1.4 %.
 
-`T_a = T_r − Γ z` is the free air at the mean height `z` of the cell. The humidity `q` of the model is the humidity of sea level, as its temperature `T` is. At the height of the cell, the humidity is `q_z`. Hann gives the vapor pressure of the free air as `e = e_0 10^(−z / 6300 m)`, so its scale height is `H_e = 6300 m / ln 10 = 2736 m`. The constant of Hann is not yet checked against the book. It comes from texts that cite it. The specific humidity is `q ∝ e / p`, so `H_q = 1 / (1 / H_e − 1 / H_p)`, with the scale height of the pressure `H_p = R T_0 / g`. On the Earth, `H_p` is 8.4 km and `H_q` is 4.1 km. Rain, clouds, the infrared, and the evaporation and latent heat of the ground all take `q_z`. The water of the column stays `C q`. The rain comes from the free troposphere. In the tropics, gravity waves remove the gradients of the temperature of the free troposphere, so that temperature changes little along a latitude (Sobel and Bretherton 2000, the weak temperature gradient). The approximation needs flows smaller than the deformation radius (Polvani and Sobel 2002). The rotation traps the gravity waves within the equatorial deformation radius `L = sqrt(c / β)` of the equator (Matsuno 1966; Gill 1980). So the temperature of the rain is a blend of a mean temperature `T̄` and the temperature `T` of the cell:
+`T_a = T_r − Γ z` is the free air at the mean height `z` of the cell. The humidity `q` of the model is the humidity of sea level, as its temperature `T` is. At the height of the cell, the humidity is `q_z`, with the scale height `H_q` of the column, from the section "Humidity and evaporation". Rain, clouds, the infrared, and the evaporation and latent heat of the ground all take `q_z`. The water of the column stays `C q`. The rain comes from the free troposphere. In the tropics, gravity waves remove the gradients of the temperature of the free troposphere, so that temperature changes little along a latitude (Sobel and Bretherton 2000, the weak temperature gradient). The approximation needs flows smaller than the deformation radius (Polvani and Sobel 2002). The rotation traps the gravity waves within the equatorial deformation radius `L = sqrt(c / β)` of the equator (Matsuno 1966; Gill 1980). So the temperature of the rain is a blend of a mean temperature `T̄` and the temperature `T` of the cell:
 
 ```
 T_r = s T̄ + (1 − s) T
@@ -629,7 +629,7 @@ A slope lifts the air by `u·∇z_s c_oro τ_P` in the time of the rain, and the
 
 The precipitation of a step comes from `q` at the start of the step. The rain of a step takes at most the water of the column.
 
-Sources: Smith (1990), Rosch et al. (2015), Smith and Barstad (2004), Hann (1906), Roe (2005), Adler et al. (2018), Sobel and Bretherton (2000), Polvani and Sobel (2002), Matsuno (1966), Gill (1980), Beck et al. (2023).
+Sources: Smith (1990), Rosch et al. (2015), Smith and Barstad (2004), Roe (2005), Adler et al. (2018), Sobel and Bretherton (2000), Polvani and Sobel (2002), Matsuno (1966), Gill (1980), Beck et al. (2023).
 
 ### Rain and snow
 
@@ -886,7 +886,6 @@ Sources: Smith and Barstad (2004), Bolton (1980), Stull (2017), Tobler (1979).
 | `RH_P` | 0.81 | Tuned with `γ` to the Köppen score and the checks |
 | `γ` | 0.3 | The top of the range of the free troposphere in Rosch et al. (2015), after Smith (1990). Tuned with `RH_P` |
 | `c_oro` | 1 | The time of the lift is the time of the rain `τ_P` |
-| `H_e` | 6300 m / ln 10 | Hann |
 | `r_s` | 70 s/m | Allen et al. (1998); Kelliher et al. (1995) give about 50 s/m |
 | Bounds of the `RH` of the infrared | 0.05, 1 | Numerical limit, and the saturation |
 | Band of `T̄` | 2° of latitude | Numerical choice |
@@ -1235,7 +1234,6 @@ Golub, G. H., & Van Loan, C. F. (2013). Matrix Computations (4th ed.). Johns Hop
 
 Green, J. S. A. (1970). Transfer properties of the large-scale eddies and the general circulation of the atmosphere. Quarterly Journal of the Royal Meteorological Society, 96(408), 157–185. https://doi.org/10.1002/qj.49709640802
 
-Hann, J. (1906). Lehrbuch der Meteorologie (2nd ed.). Tauchnitz.
 
 Hartmann, D. L. (2016). Global Physical Climatology (2nd ed.). Elsevier.
 
