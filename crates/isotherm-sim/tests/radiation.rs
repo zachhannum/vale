@@ -119,3 +119,33 @@ fn the_radiation_checks_give_the_error_against_ceres() {
         assert!((v - want).abs() < 1e-9, "{values:?}");
     }
 }
+
+#[test]
+fn the_clear_sky_opens_the_window_of_the_surface() {
+    let mut world = World::flat("Land", Planet::earth(), 16);
+    world.terrain.sea_level_m = -100.0;
+    let mut model = Model::new(&world, 8);
+    model.run(10);
+    // The clouds of a step come from the state at its start, so a copy
+    // gives the clouds of the next step.
+    let mut copy = Model::restore(&world, model.snapshot()).unwrap();
+    copy.step();
+    let (s, st, cloud) = (model.setup(), model.state(), copy.cloud_cover());
+    assert!(model.land().iter().all(|&l| l));
+    assert!(cloud.iter().any(|&c| c > 0.1), "{cloud:?}");
+    let (mut clear, mut opened) = (0.0, 0.0);
+    for i in 0..model.grid().len() {
+        let ts = st.temperature[i] - s.lapse * model.height_m()[i];
+        let area = model.grid().area(i);
+        let open = s.window(st.ground[i], ts, 0.0).0;
+        clear += (s.cloudy_olr(ts, 0.0).0 + open) * area;
+        opened += (open - s.window(st.ground[i], ts, cloud[i]).0) * area;
+    }
+    let sphere = 4.0 * std::f64::consts::PI;
+    let before = model.ledger().clear.sums[2];
+    model.step();
+    assert_eq!(model.cloud_cover(), copy.cloud_cover());
+    let sum = (model.ledger().clear.sums[2] - before) * sphere;
+    assert!(opened > 0.0, "{opened}");
+    assert!((sum - clear).abs() < 1e-9 * clear, "{sum} {clear}");
+}

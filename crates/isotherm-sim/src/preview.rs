@@ -350,7 +350,7 @@ impl PreviewModel {
             let area = self.grid.area(i);
             absorbed += self.sun[i] * (1.0 - albedo) * area;
             outgoing += olr * area;
-            // The window of the surface does not change with the clouds.
+            // The clear sky also opens the window of the surface below.
             let clear_albedo = s.optics(st, i, 0.0, self.moisture.canopy[i]).albedo;
             clear[0] += self.sun[i] * area;
             clear[1] += self.sun[i] * (1.0 - clear_albedo) * area;
@@ -381,6 +381,7 @@ impl PreviewModel {
                 net += flux - to_ground + fg * rg / a;
                 diag += -fa + fg * (fa + wa) / a;
                 outgoing += w * area;
+                clear[2] += (s.window(tg, ts, 0.0).0 - w) * area;
                 self.ground_a[i] = a;
                 self.ground_r[i] = rg;
                 self.ground_f[i] = fa + wa;
@@ -405,6 +406,7 @@ impl PreviewModel {
                     net += a * flux;
                     diag -= a * fa;
                     outgoing += a * w * area;
+                    clear[2] += a * (s.window(p.melting_k, ts, 0.0).0 - w) * area;
                     self.ground_a[i] = f64::INFINITY;
                     self.ground_r[i] = flux + w;
                     self.ground_f[i] = fa + wa;
@@ -412,6 +414,7 @@ impl PreviewModel {
                     net += a * (flux + fg * ri / ai);
                     diag += a * (-fa + fg * (fa + wa) / ai);
                     outgoing += a * w * area;
+                    clear[2] += a * (s.window(tsurf, ts, 0.0).0 - w) * area;
                     self.ground_a[i] = ai;
                     self.ground_r[i] = ri;
                     self.ground_f[i] = fa + wa;
@@ -426,6 +429,7 @@ impl PreviewModel {
                 net += (1.0 - a) * (flux - water);
                 diag -= (1.0 - a) * fa;
                 outgoing += (1.0 - a) * w * area;
+                clear[2] += (1.0 - a) * (s.window(p.freezing_k, ts, 0.0).0 - w) * area;
                 self.lead_q[i] = (1.0 - a) * (flux + w - water);
                 self.lead_dq[i] = (1.0 - a) * (fa + wa);
             }

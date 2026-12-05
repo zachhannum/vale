@@ -691,10 +691,10 @@ fn physics(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocati
         let area = tr.area;
         var absorbed = sun * (1.0 - albedo) * area;
         var outgoing = o.x * area;
-        // The window of the surface does not change with the clouds.
+        // The clear sky also opens the window of the surface below.
         let clear_albedo = optics(st, tr, 0.0, wt.w).x;
         let clear_absorbed = sun * (1.0 - clear_albedo) * area;
-        let clear_olr = (olr(ts, 0.0).x - o.x) * area;
+        var clear_olr = (olr(ts, 0.0).x - o.x) * area;
         light = sun * area;
         let sat = saturation(t);
         var w = Work(sun, C.cp * (t - 273.15) + C.lv * C.rh * sat.x, 0.0, 0.0, 0.0, 0.0, 0.0, 0u);
@@ -712,6 +712,7 @@ fn physics(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocati
             net += gf.x - to_ground + gf.y * rg / a;
             diag += -gf.z + gf.y * (gf.z + wn.z) / a;
             outgoing += wn.x * area;
+            clear_olr += (window(tg, ts, 0.0).x - wn.x) * area;
             w.ga = a;
             w.gr = rg;
             w.gf = gf.z + wn.z;
@@ -731,6 +732,7 @@ fn physics(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocati
                 net += a * gm.x;
                 diag -= a * gm.z;
                 outgoing += a * wm.x * area;
+                clear_olr += a * (window(C.melting, ts, 0.0).x - wm.x) * area;
                 w.melt = 1u;
                 w.gr = gm.x + wm.x;
                 w.gf = gm.z + wm.z;
@@ -738,6 +740,7 @@ fn physics(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocati
                 net += a * (gf.x + gf.y * ri / ai);
                 diag += a * (-gf.z + gf.y * (gf.z + wn.z) / ai);
                 outgoing += a * wn.x * area;
+                clear_olr += a * (window(tsurf, ts, 0.0).x - wn.x) * area;
                 w.ga = ai;
                 w.gr = ri;
                 w.gf = gf.z + wn.z;
@@ -749,6 +752,7 @@ fn physics(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocati
             net += (1.0 - a) * (gw.x - open);
             diag -= (1.0 - a) * gw.z;
             outgoing += (1.0 - a) * ww.x * area;
+            clear_olr += (1.0 - a) * (window(C.freezing, ts, 0.0).x - ww.x) * area;
             w.lead_q = (1.0 - a) * (gw.x + ww.x - open);
             w.lead_dq = (1.0 - a) * (gw.z + ww.z);
         }
