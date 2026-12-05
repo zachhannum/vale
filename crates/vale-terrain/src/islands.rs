@@ -47,12 +47,12 @@ pub const ISLANDS_ERODE_RATE: f64 = 24.0;
 /// The depth of the crest of the pedestal under the chain, in meters. It
 /// changes along the chain between these depths, over about `SILL_SIZE`
 /// brush radii, so some straits are shallow and some are deep.
-const SILL_M: (f64, f64) = (-90.0, -2200.0);
+const SILL_M: (f64, f64) = (-180.0, -2400.0);
 const SILL_SIZE: f64 = 2.5;
 /// The pedestal is a ridge that reaches the old floor at this part of the
 /// radius from the axis. Its crest is `PEDESTAL_IN` wide.
-const PEDESTAL_IN: f64 = 0.3;
-const PEDESTAL_OUT: f64 = 1.25;
+const PEDESTAL_IN: f64 = 0.0;
+const PEDESTAL_OUT: f64 = 1.15;
 /// The depth of a shoal block, the top of a block that stays under the
 /// sea.
 const SHOAL_M: f64 = -260.0;
@@ -68,9 +68,9 @@ const GAP: (f64, f64) = (0.04, 0.7);
 const BESIDE: f64 = 0.3;
 /// The half-width of a block of length one brush radius, in brush radii,
 /// and the power of the length that sets the width.
-const WIDTH: f64 = 0.17;
+const WIDTH: f64 = 0.24;
 const WIDTH_POWER: f64 = 0.45;
-const WIDTH_MOST: f64 = 0.5;
+const WIDTH_MOST: f64 = 0.6;
 /// The axis of the chain bends across the line by up to this many brush
 /// radii, over about `BEND_SIZE` radii.
 const BEND: f64 = 0.3;
@@ -104,7 +104,7 @@ const LOWSTAND_M: f64 = -130.0;
 /// The shelf of the waves around each island: its width in kilometers on a
 /// world of the size of the Earth for a radius of 120 km, and its depth at
 /// its edge.
-const SHELF_KM: f64 = 6.0;
+const SHELF_KM: f64 = 2.5;
 const SHELF_M: f64 = -55.0;
 /// The part of the depth below the shelf that sediment fills in a drowned
 /// valley.
@@ -323,6 +323,9 @@ impl IslandLine {
             } else {
                 s
             };
+            // The block stays inside the reach of the brush.
+            let room = (0.95 * r - width).max(0.0);
+            side = side.clamp(-room, room);
             // Each block is a little oblique to the line.
             let skew = (2.0 * d(5) - 1.0) * 0.6 * width;
             let flow = line.frame((start + 0.5 * len).clamp(0.0, length)).2;
@@ -475,14 +478,23 @@ impl Chain {
         let wide = 1.0 + 0.35 * noise1(at.u / (1.7 * r), SALT_SILL, 1, self.seed).0;
         let out = out / wide;
         let x = ((out - PEDESTAL_IN) / (PEDESTAL_OUT - PEDESTAL_IN)).clamp(0.0, 1.0);
-        let part = (1.0 - x).powf(2.2) * end;
-        let pedestal = old_m.max(old_m + (sill - old_m) * part);
+        // Nothing changes near the reach of the brush.
+        let edge = 1.0 - smoothstep(PEDESTAL_OUT, REACH - 0.05, at.across.abs() / r);
+        let part = (1.0 - x).powf(2.2) * end * edge;
+        let mut pedestal = old_m.max(old_m + (sill - old_m) * part);
+        // The pedestal has a low relief, so no part of it is flat.
+        let rise = pedestal - old_m;
+        if rise > 0.0 {
+            pedestal += 0.25 * rise * fractal_with(p, 0.35 * r, self.seed ^ SALT_SILL, 4, 1);
+        }
 
         // The blocks, with a soft maximum so two blocks join smoothly.
         let mut top = pedestal;
         let first = self.blocks.partition_point(|b| b.start < u - self.reach);
         for b in &self.blocks[first..] {
-            if b.start > u + 0.2 * b.length {
+            // The blocks are by their start, and a later block can be
+            // longer, so the search stops past the longest reach.
+            if b.start > u + 0.2 * self.reach {
                 break;
             }
             let t = (u - b.start) / b.length;
@@ -509,8 +521,13 @@ impl Chain {
             x *= if x > 0.0 { 1.0 + b.tilt } else { 1.0 - b.tilt };
             // A broad top, so the land takes most of the block, and steep
             // sides under the sea.
-            let shape = 0.75 * bump(x).sqrt() + 0.25 * bump(x / 1.9);
-            let h = pedestal + (b.top_m - pedestal) * shape * taper.sqrt();
+            // A shoal under the sea has a round top.
+            let (shape, taper) = if b.top_m > 0.0 {
+                (0.75 * bump(x).sqrt() + 0.25 * bump(x / 1.9), taper.sqrt())
+            } else {
+                (bump(x), taper)
+            };
+            let h = pedestal + (b.top_m - pedestal) * shape * taper;
             top = soft_max(top, h, 0.04 * height);
         }
 
@@ -529,7 +546,7 @@ impl Chain {
             let relief = fractal(p, RELIEF_SIZE * r, self.seed ^ SALT_RELIEF);
             top += RELIEF * over * relief;
         }
-        top.max(old_m)
+        old_m + (top - old_m).max(0.0) * edge
     }
 }
 
@@ -847,7 +864,7 @@ mod tests {
             height_m: ISLANDS_HEIGHT_M,
             land: ISLANDS_LAND,
             world_km: KM,
-            seed: 0,
+            seed: std::env::var("SEED").map_or(0, |s| s.parse().unwrap()),
             limits: Limits::default(),
         };
         let map = Heightmap::new(n, Elevation::default().level(-4000.0));
@@ -857,8 +874,9 @@ mod tests {
         }
         line.finish(&map);
         let plan = line.plan_all();
+        let lon: f64 = std::env::var("LON").map_or(0.3, |s| s.parse().unwrap());
         for lat in (-20..=20).map(|k| f64::from(k) * 0.1) {
-            let p = lonlat_to_dir(0.3, lat);
+            let p = lonlat_to_dir(lon, lat);
             let LinePlace::On(at) = plan.line.place(p) else {
                 println!("{lat:5.1} off");
                 continue;

@@ -100,7 +100,17 @@ const CHAIN_STROKE: [(f64, f64); 2] = [(-1200.0, 500.0), (1150.0, -490.0)];
 /// The stroke of the modes `islandchain` and `islandnear`, in kilometers
 /// east and north of the middle. It has a gentle curve, as the Lesser Sunda
 /// Islands have.
-const ISLAND_STROKE: [(f64, f64); 3] = [(-1100.0, 120.0), (0.0, -60.0), (1100.0, 150.0)];
+const ISLAND_STROKE: [(f64, f64); 9] = [
+    (-1100.0, 130.0),
+    (-825.0, 50.0),
+    (-550.0, -5.0),
+    (-275.0, -40.0),
+    (0.0, -50.0),
+    (275.0, -40.0),
+    (550.0, -5.0),
+    (825.0, 50.0),
+    (1100.0, 130.0),
+];
 
 /// The stride of the GEBCO grid and the cell of the picture of a mode.
 fn scale_of(mode: &str) -> (usize, f64) {
