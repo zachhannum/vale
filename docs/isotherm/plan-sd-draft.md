@@ -70,7 +70,7 @@ Closing comment:
 
 Closing comment on #796:
 
-> The project retires the primitive-equation core. An SD run at 32 takes about 6 s for each model year on an iPhone and becomes stable after about 21 years, so a full run takes about 2 minutes. A background task with its prompts and its Live Activity is no longer needed. Two faults that the spike found stay, in #[[NEW-G]]: the save on leaving runs on the main thread, and the app can write a failed run over a good run. The prototype of #786 is closed with this issue.
+> The project retires the primitive-equation core. An SD run at 32 takes about 5 s for each model year on an iPhone and becomes stable after about 21 years, so a full run takes about 2 minutes. A background task with its prompts and its Live Activity is no longer needed. Two faults that the spike found stay, in #[[NEW-G]]: the save on leaving runs on the main thread, and the app can write a failed run over a good run. The prototype of #786 is closed with this issue.
 
 Closing comment on PR #786:
 
@@ -378,6 +378,14 @@ Phase 3. Branch `feat/<n>-gyre-solve`.
 
 At grid 64, a model year of the Earth takes 92 to 118 s on the desktop CPU and 99 s on the GPU. The gyre solve takes about 100 s of it. It solves the streamfunction with BiCGSTAB on a gyre grid of 128, and it runs on the CPU also in the GPU path. Without it, a year at 64 on the CPU takes about 17 s. At 128, a year takes 169 s on the CPU (93 s in the gyres, 25 s in the air, 26 s in the heat solve, and 14 s in the ocean heat) and 115 s on the GPU. Without the gyres, a year at 128 on the CPU takes about 76 s. At 32, the air takes 5.9 s of the 8.4 s of a year.
 
+The user's iPhone gives these times for a model year of the Earth preset. Each comes from one month after a month of warm-up, times 12, while the times of the desktop are full years. The phone is faster than the desktop at each grid.
+
+| Grid | CPU | Gyres | Air | Heat solve | Ocean heat | GPU |
+| --- | --- | --- | --- | --- | --- | --- |
+| 32 | 5.05 s | 0.31 s | 3.78 s | 0.61 s | | 5.38 s |
+| 64 | 32.5 s | 22.4 s | 5.65 s | 2.69 s | | 30.8 s |
+| 128 | 61.2 s | 24.1 s | 13.1 s | 13.0 s | 5.5 s | 36.2 s |
+
 This task is done when all of these are true:
 
 - A model year of the Earth preset at 64 takes at most 25 s on the desktop CPU.
@@ -436,7 +444,7 @@ The simulation runs on a grid of 32 cells on each face. A finishing step brings 
 
 A year has 360 steps, and a month has 30 steps. The time step is the orbital period divided by 360, so a step of the Earth is about 1.01 days. The step is implicit, so it is stable on each orbit. The run has no speed setting. The targets are recent devices: a recent iPhone, iPad, or laptop. Each decision of speed comes from timings on a quiet machine. A worker thread runs the model, with the GPU step of `isotherm-gpu` or the CPU step of `isotherm-sim`. While a run is on, the worker steps with no wait for the UI, and it sends a report when each month ends. It reads a pause, a request for a copy of the state, and the end of the app between two steps. The UI takes the reports at each frame, so the rate of a run does not depend on the frame rate.
 
-A model year of the Earth preset at 32 takes 8.4 s on the CPU and 9.3 s on the GPU of the desktop, and about 6 s on an iPhone. The desktop has an AMD Ryzen 7 5800X and an NVIDIA GeForce GTX 1080. A run becomes stable after about 21 years, so a full run takes about 2 minutes on an iPhone. The finishing step takes about 60 ms for each month at Fine on the desktop. `[[EXP: the time at Finest, and the times on an iPhone]]`
+A model year of the Earth preset at 32 takes 8.4 s on the CPU and 9.3 s on the GPU of the desktop, and about 5 s on the CPU of an iPhone, from one month times 12. The desktop has an AMD Ryzen 7 5800X and an NVIDIA GeForce GTX 1080. A run becomes stable after about 21 years, so a full run takes about 2 minutes on an iPhone. The finishing step takes about 60 ms for each month at Fine on the desktop. `[[EXP: the time at Finest, and the times on an iPhone]]`
 
 The GPU step has a fixed time for each step, for its dispatches, and a time for each cell. Thus on a slow GPU the CPU step is faster at a small grid.
 
@@ -522,7 +530,7 @@ A run is stable when the least-squares slope of the last 8 yearly means of the g
 
 | Risk | Answer |
 | --- | --- |
-| The model is too slow on an iPhone. | The SD model at 32 takes about 6 s for each model year on an iPhone, and a run takes about 2 minutes. The finishing step runs once a month. |
+| The model is too slow on an iPhone. | The SD model at 32 takes about 5 s for each model year on an iPhone, and a run takes about 2 minutes. The finishing step runs once a month. |
 | iOS memory limits. | Keep only the monthly means, not each step. A unit test counts the memory of each finishing grid, and the app offers only the qualities that fit in the memory that the system gives at the start. On a desktop system, that is 75 % of the free memory. |
 | The SD model cannot reach the targets, because its winds come from a diagnostic. | The regional checks show where the winds limit the score. Phase 7 can study a two-layer shallow-water model for the winds. |
 | The finishing step moves rain in a way that the simulation does not support. | The finished rain keeps the rain of each cell of the simulation grid, and the checks compare the finished values with the 1° climatology. |
