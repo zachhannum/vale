@@ -176,7 +176,12 @@ fn the_clear_sky_opens_the_window_of_the_surface() {
     for (i, &c) in cloud.iter().enumerate() {
         let ts = st.temperature[i] - s.lapse * model.height_m()[i];
         let area = model.grid().area(i);
-        let rh = infrared_humidity(model.water().humidity[i], ts, ps);
+        let q = isotherm_sim::water::humidity_at_height(
+            model.water().humidity[i],
+            model.height_m()[i],
+            s.humidity_scale_m,
+        );
+        let rh = infrared_humidity(q, ts, ps);
         let lw = s.longwave_at(rh);
         let open = s.window_at(&lw, st.ground[i], ts, 0.0).0;
         clear += (lw.cloudy_olr(ts, 0.0).0 + open) * area;

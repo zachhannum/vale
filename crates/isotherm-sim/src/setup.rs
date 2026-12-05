@@ -107,6 +107,13 @@ pub struct Setup {
     pub column_kg: f64,
     /// The factor of the evaporation of the humidity setting.
     pub evaporation_factor: f64,
+    /// The scale height of the specific humidity, in m: the scale height
+    /// of the vapor pressure of Hann, `H_e`, with the scale height of the
+    /// pressure, `H_p`, as `1 / (1 / H_e − 1 / H_p)`.
+    pub humidity_scale_m: f64,
+    /// The share of the evaporation of a wet surface that the ground
+    /// gives, from its surface resistance.
+    pub ground_wetness: f64,
 }
 
 /// The optical shares of a cell in a step with its cloud cover.
@@ -216,6 +223,12 @@ impl Setup {
             air_density,
             column_kg: air_density * params.humidity_depth_m,
             evaporation_factor: atmosphere.humidity.evaporation_factor(),
+            humidity_scale_m: {
+                let vapor = params.vapor_decade_m / std::f64::consts::LN_10;
+                let pressure = params.gas_constant * params.standard_temperature_k / g;
+                1.0 / (1.0 / vapor - 1.0 / pressure)
+            },
+            ground_wetness: crate::water::ground_wetness(&params, air_density),
             albedo_sea: params.albedo(params.albedo_sea, visible),
             albedo_snow: params.albedo(params.albedo_snow, visible),
             albedo_ice: params.albedo(params.albedo_ice, visible),

@@ -106,9 +106,11 @@ pub struct Params {
     /// `ρ c_p C_H |U|`, the sensible heat flux from the ground to the air
     /// for each K of difference, in W/(m² K).
     pub ground_exchange: f64,
-    /// The wetness of the ground, the share of the evaporation of a wet
-    /// surface that the ground gives.
-    pub ground_wetness: f64,
+    /// The surface resistance of vegetation with wet soil, in s/m.
+    pub surface_resistance_s_m: f64,
+    /// The height in which the vapor pressure falls by a factor of 10, in
+    /// m, after Hann.
+    pub vapor_decade_m: f64,
     /// The weight of the air in the temperature 2 m above the ground, from
     /// the profile of the surface layer.
     pub screen_weight: f64,
@@ -180,7 +182,8 @@ pub struct Params {
     /// The half-width of the spread of the humidity inside a cell, as a
     /// share of the saturation humidity, after Smith (1990).
     pub rain_spread: f64,
-    /// The factor of `ρ_a` in the upslope source of rain.
+    /// The factor of the time of the rain in the lift of the air on a
+    /// slope.
     pub orographic: f64,
     /// The critical relative humidity of clouds over still air, and its
     /// change where the air rises or sinks at much more than
@@ -295,7 +298,8 @@ impl Params {
             max_snow_kg: 1000.0,
             lapse_k_per_m: 6.5e-3,
             ground_exchange: 13.7,
-            ground_wetness: 0.25,
+            surface_resistance_s_m: 70.0,
+            vapor_decade_m: 6300.0,
             screen_weight: 0.55,
             tau0: 0.23,
             k_co2: 5.35 / 110.0,

@@ -81,24 +81,33 @@ pub fn excess(q: f64, c: f64, b: f64) -> f64 {
 
 /// The precipitation of a cell, in kg/(m² s): the water above the share
 /// `rain_humidity` of the saturation humidity `qs`, with the spread of the
-/// humidity inside the cell, which falls in the time scale of rain, and the
-/// upslope source of Smith and Barstad (2004).
-/// `upslope` is `u·∇z_s`, in m/s, `column` is `ρ_a H_q`, in kg/m², and
-/// `density` is `ρ_a`, in kg/m³. The rain of a step takes at most the water
-/// of the column.
-pub fn precipitation(
-    p: &Params,
-    q: f64,
-    qs: f64,
-    upslope: f64,
-    column: f64,
-    density: f64,
-    dt: f64,
-) -> f64 {
+/// humidity inside the cell, which falls in the time scale of rain.
+/// `column` is `ρ_a H_q`, in kg/m². The rain of a step takes at most the
+/// water of the column.
+pub fn precipitation(p: &Params, q: f64, qs: f64, column: f64, dt: f64) -> f64 {
     let fall = 1.0 - (-dt / p.rain_time_s).exp();
     let saturated = excess(q, p.rain_humidity * qs, p.rain_spread * qs) * fall * column / dt;
-    let orographic = (p.orographic * density * q * upslope).max(0.0);
-    (saturated + orographic).min(q.max(0.0) * column / dt)
+    saturated.min(q.max(0.0) * column / dt)
+}
+
+/// The humidity at the height `z`, in m, of the humidity `q` of sea
+/// level: `q e^(−z / H)`, with the scale height `H` of the specific
+/// humidity, in m.
+pub fn humidity_at_height(q: f64, z: f64, scale: f64) -> f64 {
+    q * (-z.max(0.0) / scale).exp()
+}
+
+/// The saturation humidity of air that the slope lifts in the time of the
+/// rain: `q_s e^(−w τ / H_s)`, with the upslope wind `w = u·∇z_s`, in
+/// m/s, `τ` = `orographic` × `rain_time_s`, and the scale height of the
+/// saturation humidity `H_s = q_s / (Γ dq_s/dT)`. `dqs` is `dq_s/dT`, in
+/// 1/K, and `lapse` is `Γ`, in K/m. Sinking air keeps `q_s`.
+pub fn lifted_saturation(p: &Params, qs: f64, dqs: f64, upslope: f64, lapse: f64) -> f64 {
+    if upslope <= 0.0 || dqs <= 0.0 {
+        return qs;
+    }
+    let scale = qs / (lapse * dqs);
+    qs * (-upslope * p.orographic * p.rain_time_s / scale).exp()
 }
 
 /// The cloud cover of a cell after Slingo (1987): the larger of the cloud
@@ -129,10 +138,27 @@ pub fn evaporation_rate(p: &Params, wind: f64, wetness: f64, factor: f64) -> f64
 /// `a` of the evaporation of the ground of a land cell, in 1/s: the latent
 /// heat flux of the ground in the energy balance, `E = (k_g / c_p) w_g β
 /// (q_s(T_g) − q)`, with the humidity `q` of the air, over the column
-/// `column`, in kg/m². `factor` is the evaporation factor of the humidity
-/// setting.
-pub fn ground_evaporation_rate(p: &Params, wetness: f64, factor: f64, column: f64) -> f64 {
-    p.ground_exchange / p.cp * p.ground_wetness * wetness * factor / column
+/// `column`, in kg/m². `ground_wetness` is `w_g` of
+/// [`ground_wetness`], and `factor` is the evaporation factor of the
+/// humidity setting.
+pub fn ground_evaporation_rate(
+    p: &Params,
+    ground_wetness: f64,
+    wetness: f64,
+    factor: f64,
+    column: f64,
+) -> f64 {
+    p.ground_exchange / p.cp * ground_wetness * wetness * factor / column
+}
+
+/// The share `w_g = r_a / (r_a + r_s)` of the evaporation of a wet surface
+/// with no resistance that the ground gives, with the resistance of the
+/// air `r_a = ρ_a c_p / k_g` and the surface resistance `r_s` of
+/// vegetation with wet soil, in s/m (Allen et al. 1998). `density` is
+/// `ρ_a`, in kg/m³.
+pub fn ground_wetness(p: &Params, density: f64) -> f64 {
+    let air = density * p.cp / p.ground_exchange;
+    air / (air + p.surface_resistance_s_m)
 }
 
 /// The bound on the evaporation of the open sea, in kg/(m² s): the
@@ -256,14 +282,51 @@ mod tests {
         let column = 2400.0;
         // Below the onset of the spread, no rain falls.
         let dry = 0.9 * (p.rain_humidity - p.rain_spread) * 0.01;
-        assert_eq!(precipitation(&p, dry, 0.01, 0.0, column, 1.2, DT), 0.0);
-        let wet = precipitation(&p, 0.012, 0.01, 0.0, column, 1.2, DT);
+        assert_eq!(precipitation(&p, dry, 0.01, column, DT), 0.0);
+        let wet = precipitation(&p, 0.012, 0.01, column, DT);
         assert!(wet > 0.0);
-        let steep = precipitation(&p, 0.012, 0.01, 10.0, column, 1.2, DT);
-        assert!(steep > wet);
-        assert!((steep - 0.012 * column / DT).abs() < 1e-12);
-        let lee = precipitation(&p, 0.012, 0.01, -0.5, column, 1.2, DT);
-        assert_eq!(lee, wet);
+        assert!(wet <= 0.012 * column / DT);
+    }
+
+    #[test]
+    fn a_slope_rains_only_from_humid_air() {
+        let p = Params::earth();
+        let column = 2400.0;
+        let (qs, dqs) = (0.01, 6.5e-4);
+        let lapse = 6.5e-3;
+        // `H_s` is near the 2.4 km of the Clausius–Clapeyron relation.
+        let scale = qs / (lapse * dqs);
+        assert!((2000.0..3000.0).contains(&scale), "{scale}");
+        // Rising air lowers the saturation, sinking air does not.
+        let lifted = lifted_saturation(&p, qs, dqs, 0.03, lapse);
+        assert!(lifted < qs);
+        assert_eq!(lifted_saturation(&p, qs, dqs, -0.03, lapse), qs);
+        // Humid air rains more on the slope than on flat ground.
+        let q = 0.007;
+        let flat = precipitation(&p, q, qs, column, DT);
+        let slope = precipitation(&p, q, lifted, column, DT);
+        assert!(slope > flat, "{slope} {flat}");
+        // Dry air gives no rain on the same slope.
+        let dry = 0.3 * qs;
+        assert_eq!(precipitation(&p, dry, lifted, column, DT), 0.0);
+    }
+
+    #[test]
+    fn the_humidity_falls_with_height() {
+        assert_eq!(humidity_at_height(0.01, 0.0, 4000.0), 0.01);
+        assert_eq!(humidity_at_height(0.01, -50.0, 4000.0), 0.01);
+        let high = humidity_at_height(0.01, 4000.0, 4000.0);
+        assert!((high - 0.01 / std::f64::consts::E).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_ground_takes_the_surface_resistance_of_wet_vegetation() {
+        let p = Params::earth();
+        let w = ground_wetness(&p, 1.225);
+        // `r_a` = 1.225 · 1004 / 13.7 ≈ 90 s/m, and `r_s` = 70 s/m.
+        let air = 1.225 * p.cp / p.ground_exchange;
+        assert!((w - air / (air + 70.0)).abs() < 1e-12);
+        assert!((0.5..0.6).contains(&w), "{w}");
     }
 
     #[test]
@@ -296,7 +359,7 @@ mod tests {
         let p = Params::earth();
         let qs = 0.01;
         let q = (p.rain_humidity - 0.5 * p.rain_spread) * qs;
-        assert!(precipitation(&p, q, qs, 0.0, 2400.0, 1.2, DT) > 0.0);
+        assert!(precipitation(&p, q, qs, 2400.0, DT) > 0.0);
     }
 
     #[test]

@@ -55,6 +55,9 @@ pub struct Args {
     /// The layer on the globe.
     #[arg(long, value_enum, value_name = "NAME")]
     pub layer: Option<Layer>,
+    /// Show the yearly mean of the layer.
+    #[arg(long)]
+    pub annual: bool,
     /// The place of the point marker: the longitude and the latitude, in
     /// degrees.
     #[arg(long, value_name = "LON,LAT", value_parser = parse_point, allow_hyphen_values = true)]
