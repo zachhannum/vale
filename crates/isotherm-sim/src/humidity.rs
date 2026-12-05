@@ -38,7 +38,10 @@ pub struct Humidity {
 fn edge_speed(grid: &Grid, wind: &[Vector], i: usize, k: usize) -> f64 {
     let e = &grid.edges(i)[k];
     let j = e.neighbor as usize;
-    let mid = add(at_edge(grid, wind, i, k), at_edge(grid, wind, j, e.back as usize));
+    let mid = add(
+        at_edge(grid, wind, i, k),
+        at_edge(grid, wind, j, e.back as usize),
+    );
     0.5 * dot(mid, e.normal)
 }
 
@@ -202,15 +205,14 @@ impl Humidity {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use isotherm_world::{Planet, World};
 
     use super::*;
     use crate::grid::{cross, normalize};
-    use crate::ops::QuadraticGradient;
     use crate::model::Params;
+    use crate::ops::QuadraticGradient;
 
     #[test]
     fn a_uniform_humidity_stays_uniform_under_a_tilted_solid_body_wind() {
@@ -228,7 +230,10 @@ mod tests {
         humidity.substeps = substeps_for(&grid, &setup, |i, k| edge_speed(&grid, &wind, i, k));
         humidity.prepare(&grid, &setup, &wind);
         let rotation = speed / setup.radius_m;
-        let worst = humidity.divergence().iter().fold(0.0, |a: f64, d| a.max(d.abs()));
+        let worst = humidity
+            .divergence()
+            .iter()
+            .fold(0.0, |a: f64, d| a.max(d.abs()));
         assert!(worst < 0.01 * rotation, "{}", worst / rotation);
 
         let q0 = 0.01;
