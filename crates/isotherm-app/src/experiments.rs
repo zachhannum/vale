@@ -187,7 +187,9 @@ fn result(checks_dir: &Path, grid: usize, success: bool, stdout: &str, stderr: &
         .find(|l| l.contains("global mean"))
         .unwrap_or("")
         .to_owned();
-    let path = checks_dir.join(format!("earth-{grid}")).join("checks.tsv");
+    let path = checks_dir
+        .join(crate::warm::preset_name(grid))
+        .join("checks.tsv");
     let checks = std::fs::read_to_string(path).unwrap_or_default();
     let outcome = if checks.is_empty() {
         let last = stderr
@@ -517,12 +519,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("isotherm-exp-{}", std::process::id()));
         let checks_dir = dir.join("x");
         for grid in [32, 64] {
-            let stale = checks_dir.join(format!("earth-{grid}"));
+            let stale = checks_dir.join(crate::warm::preset_name(grid));
             std::fs::create_dir_all(&stale).unwrap();
             std::fs::write(stale.join("checks.tsv"), checks(["1.000", "2.000"])).unwrap();
         }
         // A run at another grid does not read the checks of 32.
-        std::fs::remove_dir_all(checks_dir.join("earth-32")).unwrap();
+        std::fs::remove_dir_all(checks_dir.join(crate::warm::preset_name(32))).unwrap();
         let other = result(&checks_dir, 32, false, "", "error: x");
         assert_eq!(other.outcome, Outcome::Failed("error: x".to_owned()));
         // A new run clears the checks of the earlier run.

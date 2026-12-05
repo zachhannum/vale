@@ -27,13 +27,18 @@ pub fn path(dir: &Path, doc: &Document, face_size: usize) -> PathBuf {
 /// its files.
 pub fn name(doc: &Document, face_size: usize) -> String {
     match &doc.path {
-        None => format!("earth-{face_size}"),
+        None => preset_name(face_size),
         Some(file) => {
             let stem = file.file_stem().unwrap_or_default().to_string_lossy();
             let hash = doc.settings_key(face_size) as u32;
             format!("{stem}-{hash:08x}-{face_size}")
         }
     }
+}
+
+/// The name of the files of a run of the preset, which has no world file.
+pub fn preset_name(face_size: usize) -> String {
+    format!("earth-{face_size}")
 }
 
 /// The state of the warm file at `path` as the start of a new run at face

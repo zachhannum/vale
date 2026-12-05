@@ -300,7 +300,7 @@ closure eddy_factor=2.5 break_distance=4
 
 `--experiment "NAME CONSTANT=VALUE ..."` adds one experiment on the command line, `--jobs N` sets the number of runs at the same time, and `--experiments-dir DIR` sets the folder of the results. The default folder is `target/isotherm/experiments`. It holds the log and the checks of each run, and `table.tsv`. The table has a column for each run, and a row for each constant that a run changes, the outcome of the run, the count of the checks that meet their first targets, and each check, with its target and its last value. The command also prints the table. A run never writes the last values.
 
-`--set CONSTANT=VALUE` changes a constant of one cold run of `--run-years`. The constants that a run can change, and their ranges, are in "Constants of the experiments" of `docs/isotherm/SCIENCE.md`. A value outside its range is an error.
+`--set CONSTANT=VALUE` changes a constant of one cold run of `--run-years`. `--set`, `--experiments`, and `--experiment` need `--preset`, and they cannot be used with `--project`, so a run with changed constants never saves a world file. The constants that a run can change, and their ranges, are in "Constants of the experiments" of `docs/isotherm/SCIENCE.md`. A value outside its range is an error.
 
 A run is stable when the least-squares slope of the last 8 yearly means of the global temperature is below 0.02 K per year. A stable run stops.
 
