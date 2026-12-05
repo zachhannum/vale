@@ -13,7 +13,7 @@ use crate::grid::{Grid, dot};
 use crate::humidity::Humidity;
 use crate::ice_drift::{self, Drift, DriftParams, Heat};
 use crate::ledger::Ledger;
-use crate::model::{HUMIDITY_CYCLES, Params, RunState, SIGMA, SNOW_BANDS};
+use crate::model::{HUMIDITY_CYCLES, Params, RunState, SNOW_BANDS};
 use crate::ocean::{Ocean, Water};
 use crate::progress::{RunEnd, YearSummary};
 use crate::setup::{Setup, State};
@@ -122,10 +122,12 @@ pub struct PreviewModel {
     /// The evaporation of each cell, negative for dew, in the units of
     /// `precip`.
     evap: Vec<f64>,
-    /// The net radiation at the surface of each cell in the step, in W/m²:
-    /// the light that the surface absorbs, less the infrared of the
-    /// surface that goes through the air to space.
-    surface_net: Vec<f64>,
+    /// The light that the surface of each cell absorbs in the step, in
+    /// W/m².
+    surface_light: Vec<f64>,
+    /// 1 where the equilibrium evaporation bounds the evaporation of the
+    /// open sea in the step, else 0.
+    capped: Vec<f64>,
     snowfall: Vec<f64>,
     runoff: Vec<f64>,
     cloud: Vec<f64>,
@@ -187,10 +189,16 @@ impl PreviewModel {
         &self.evap
     }
 
-    /// The net radiation at the surface of each cell in the last step, in
-    /// W/m².
-    pub fn surface_net_w(&self) -> &[f64] {
-        &self.surface_net
+    /// The light that the surface of each cell absorbed in the last step,
+    /// in W/m².
+    pub fn surface_light_w(&self) -> &[f64] {
+        &self.surface_light
+    }
+
+    /// 1 for each cell where the equilibrium evaporation bounded the
+    /// evaporation of the open sea in the last step, else 0.
+    pub fn evaporation_capped(&self) -> &[f64] {
+        &self.capped
     }
 
     /// A run that starts at the local radiative balance of each cell.
@@ -243,7 +251,8 @@ impl PreviewModel {
             moisture,
             precip: zeros(),
             evap: zeros(),
-            surface_net: zeros(),
+            surface_light: zeros(),
+            capped: zeros(),
             snowfall: zeros(),
             runoff: zeros(),
             cloud: zeros(),
@@ -546,17 +555,19 @@ impl PreviewModel {
             };
             let mut net = self.sun[i] * (1.0 - albedo) - olr;
             let mut diag = (s.air_capacity + surface) / dt + dolr;
-            let through = SIGMA * lw.through(ts, cloud);
-            self.surface_net[i] = self.sun[i] * optics.sea - through * t.powi(4);
+            self.surface_light[i] = self.sun[i] * optics.sea;
             if s.land[i] {
                 // The ground takes its share of the light and gives heat to
                 // the air. Its balance is solved for each cell and folded
                 // into the balance of the air.
                 let to_ground = self.sun[i] * optics.ground;
                 let tg = st.ground[i];
-                self.surface_net[i] = to_ground - through * tg.powi(4);
+                self.surface_light[i] = to_ground;
                 let wetness = p.ground_wetness * water::wetness(&p, self.moisture.soil[i]);
-                let (flux, fg, fa) = s.ground_flux_at(&lw, tg, ts, wetness, cloud);
+                // The latent heat takes the humidity of the model, so the
+                // ground pays for the water that it gives to the air.
+                let q = self.moisture.humidity[i];
+                let (flux, fg, fa) = s.ground_flux_with(&lw, tg, ts, wetness, cloud, q);
                 let (w, wg, wa) = s.window_at(&lw, tg, ts, cloud);
                 let a = p.land_capacity / dt + fg + wg;
                 let rg = to_ground - flux - w;
@@ -577,8 +588,7 @@ impl PreviewModel {
                 let k = s.floe_conductance(st, i);
                 let light = self.sun[i] * optics.ground;
                 let tsurf = st.ground[i].min(p.melting_k);
-                self.surface_net[i] = a * (light - through * tsurf.powi(4))
-                    + (1.0 - a) * (self.sun[i] * optics.sea - through * p.freezing_k.powi(4));
+                self.surface_light[i] = a * light + (1.0 - a) * self.sun[i] * optics.sea;
                 let (flux, fg, fa) = s.ground_flux_at(&lw, tsurf, ts, 1.0, cloud);
                 let (w, wg, wa) = s.window_at(&lw, tsurf, ts, cloud);
                 let ai = k + fg + wg;
@@ -638,6 +648,7 @@ impl PreviewModel {
         let wind = self.air.wind();
         let mo = &mut self.moisture;
         for i in 0..n {
+            self.capped[i] = 0.0;
             let mut t = st.temperature[i] + self.delta[i];
             let precip = self.precip[i];
             let speed = dot(wind[i], wind[i]).sqrt();
@@ -714,10 +725,26 @@ impl PreviewModel {
                 // The open water evaporates.
                 let sst = if ice > 0.0 { p.freezing_k } else { t };
                 let rate = water::evaporation_rate(&p, speed, 1.0 - a, s.evaporation_factor);
-                let qs = saturation(sst, ps).0;
+                let (qs, dqs) = saturation(sst, ps);
                 let q = mo.humidity[i];
-                (mo.humidity[i], self.evap[i]) =
-                    water::column_step(q, qs, rate, precip, s.column(i), dt);
+                let column = s.column(i);
+                let (mut next, mut evaporation) =
+                    water::column_step(q, qs, rate, precip, column, dt);
+                if ice <= 0.0 {
+                    // At most the equilibrium evaporation of the energy of
+                    // the surface: the light that it absorbs and the heat
+                    // that the column gives up in the step.
+                    let capacity = s.air_capacity + p.ocean_capacity;
+                    let available = self.surface_light[i] - capacity * self.delta[i] / dt;
+                    let most = water::equilibrium_evaporation(&p, dqs, available);
+                    if evaporation > most {
+                        evaporation = most;
+                        next = (q + dt * (most - precip) / column).max(0.0);
+                        self.capped[i] = 1.0;
+                    }
+                }
+                mo.humidity[i] = next;
+                self.evap[i] = evaporation;
             } else {
                 let mut tg = st.ground[i]
                     + (self.ground_r[i] - self.ground_f[i] * self.delta[i]) / self.ground_a[i];
@@ -1170,7 +1197,8 @@ impl PreviewModel {
             &self.out_ice,
             &self.precip,
             &self.evap,
-            &self.surface_net,
+            &self.surface_light,
+            &self.capped,
             &self.snowfall,
             &self.runoff,
             &self.cloud,

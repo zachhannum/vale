@@ -324,8 +324,10 @@ fn the_soil_of_a_world_of_land_stays_between_empty_and_full() {
 }
 
 /// Prints the global means of the rain, the evaporation, the latent heat of
-/// the rain, and the net radiation at the surface of four worlds at the
-/// simulation grid, in the year after 30 years or after the run is stable.
+/// the rain, and the light that the surface absorbs, and the share of the
+/// sea where the equilibrium evaporation bounds the evaporation, for four
+/// worlds at the simulation grid, in the year after 30 years or after the
+/// run is stable.
 #[test]
 #[ignore = "manual"]
 fn manual_water_and_energy_of_the_worlds() {
@@ -351,23 +353,35 @@ fn manual_water_and_energy_of_the_worlds() {
                 scope.spawn(move || {
                     let mut model = Model::new(world, 32);
                     model.run(30 * u64::from(STEPS_PER_YEAR));
+                    let grid = model.grid();
+                    let sea: f64 = (0..grid.len())
+                        .filter(|&i| !model.land()[i])
+                        .map(|i| grid.area(i))
+                        .sum();
                     let k = f64::from(STEPS_PER_YEAR);
-                    let mut sums = [0.0; 4];
+                    let mut sums = [0.0; 5];
                     for _ in 0..STEPS_PER_YEAR {
                         model.step();
+                        let grid = model.grid();
+                        let capped: f64 = (0..grid.len())
+                            .map(|i| grid.area(i) * model.evaporation_capped()[i])
+                            .sum();
                         sums[0] += model.global_mean(model.precipitation_mm_day()) / k;
                         sums[1] += model.global_mean(model.evaporation()) / k;
-                        sums[2] += model.global_mean(model.surface_net_w()) / k;
+                        sums[2] += model.global_mean(model.surface_light_w()) / k;
                         sums[3] += model.years().last().map_or(0.0, |y| y.absorbed_w) / k;
+                        sums[4] += 100.0 * capped / sea / k;
                     }
                     let lv = model.params().lv / 86_400.0;
                     format!(
-                        "{name}: P {:.2} mm/day, E {:.2} mm/day, Lv P {:.1} W/m², surface net {:.1} W/m², absorbed {:.1} W/m², stable {:?}",
+                        "{name}: P {:.2} mm/day, E {:.2} mm/day, Lv P {:.1} W/m², surface light {:.1} W/m², absorbed {:.1} W/m², bound {:.1} % of the sea, mean {:.2} °C, {:?}",
                         sums[0],
                         sums[1],
                         lv * sums[0],
                         sums[2],
                         sums[3],
+                        sums[4],
+                        model.years().last().map_or(f64::NAN, |y| y.mean_c),
                         model.end(),
                     )
                 })
