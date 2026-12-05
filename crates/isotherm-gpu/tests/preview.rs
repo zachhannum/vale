@@ -557,8 +557,8 @@ fn the_radiation_of_a_gpu_year_matches_the_cpu() {
     let steps = u64::from(isotherm_sim::STEPS_PER_YEAR);
     cpu.run(steps);
     model.run(steps);
-    let a = model.ledger().radiation.expect("a year on the GPU");
-    let b = cpu.ledger().radiation.expect("a year on the CPU");
+    let a = model.ledger().clear.radiation.expect("a year on the GPU");
+    let b = cpu.ledger().clear.radiation.expect("a year on the CPU");
     eprintln!("GPU {a:?}\nCPU {b:?}");
     for (x, y) in [
         (a.incoming_w, b.incoming_w),

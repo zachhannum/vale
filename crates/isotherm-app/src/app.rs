@@ -835,7 +835,7 @@ impl IsothermApp {
             .snapshot()?;
         let mut checks = if with_checks {
             let mut all = checks(&run, &reference)?;
-            all.extend(radiation_checks(state.radiation));
+            all.extend(radiation_checks(state.clear.radiation));
             all
         } else {
             Vec::new()

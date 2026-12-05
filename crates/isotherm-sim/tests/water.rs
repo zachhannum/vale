@@ -275,8 +275,8 @@ fn trees_hide_the_snow() {
     let setup = &Setup::new(&world, &grid, Params::earth());
     let mut state = setup.initial_state(&grid);
     state.snow.fill(200.0);
-    let bare = setup.optics(&state, 0, 0.5, 0.0);
-    let forest = setup.optics(&state, 0, 0.5, 3.0);
+    let bare = setup.optics(&state, 0, 0.0, 0.0);
+    let forest = setup.optics(&state, 0, 0.0, 3.0);
     println!(
         "albedo under snow: bare {:.3}, forest {:.3}",
         bare.albedo, forest.albedo

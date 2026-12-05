@@ -351,6 +351,11 @@ fn a_warm_start_starts_cold_with_no_state_and_then_from_the_saved_state() {
     );
     let cold_end = snapshot(&app);
     let saved = isotherm_store::load_warm_state(&warm).unwrap().unwrap();
+    // The warm file does not keep the clear sky.
+    let cold_end = isotherm_sim::RunState {
+        clear: Default::default(),
+        ..cold_end
+    };
     assert_eq!(saved, cold_end);
 
     let mut app = open(&path);
