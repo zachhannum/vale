@@ -384,7 +384,10 @@ fn a_run_that_equals_the_observations_scores_perfectly() {
         };
         let expected = if c.unit == "%" {
             100.0
-        } else if c.key.contains("pattern") || c.key.starts_with("wbc_") {
+        } else if c.key.contains("pattern")
+            || c.key.starts_with("wbc_")
+            || c.key == "precip_dry_land"
+        {
             1.0
         } else {
             0.0

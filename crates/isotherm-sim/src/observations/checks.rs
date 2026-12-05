@@ -70,6 +70,9 @@ const fn bx(south: f64, north: f64, west: f64, east: f64) -> LatLonBox {
     }
 }
 
+/// The yearly precipitation below which land is dry, in mm.
+const DRY_MM: f64 = 10.0;
+
 /// The regions of the bias of the precipitation over land: key, name, box.
 pub const REGIONS: [(&str, &str, LatLonBox); 6] = [
     (
@@ -954,6 +957,48 @@ fn precipitation_checks(c: &Cells) -> Vec<Check> {
         TIER2,
         pattern(),
     ));
+    let dry = || -> Result<(f64, String), String> {
+        let (m, o) = pair()?;
+        let (m, o) = (year_of(m), year_of(o));
+        let w: Vec<f64> = (0..c.area.len())
+            .map(|i| {
+                if c.land[i] && o[i].is_finite() && m[i].is_finite() {
+                    c.area[i]
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let share = |p: &[f64]| {
+            let dry: Vec<f64> = p
+                .iter()
+                .map(|v| if v * 365.0 < DRY_MM { 100.0 } else { 0.0 })
+                .collect();
+            mean(&w, &dry).ok_or_else(no_cells)
+        };
+        let (a, b) = (share(&m)?, share(&o)?);
+        let note = format!("model {a:.2} %, observed {b:.2} %");
+        if a == 0.0 && b == 0.0 {
+            Ok((1.0, note))
+        } else if a == 0.0 || b == 0.0 {
+            Err(format!("dry land on one side only: {note}"))
+        } else {
+            Ok(((a / b).max(b / a), note))
+        }
+    };
+    let result = dry();
+    let mut check = Check::new(
+        "precip_dry_land",
+        "Factor of the share of the land below 10 mm a year",
+        "×",
+        Goal::AtMost(2.0),
+        TIER2,
+        result.as_ref().map(|r| r.0).map_err(Clone::clone),
+    );
+    if let Ok((_, note)) = result {
+        check.note = note;
+    }
+    out.push(check);
     let season = || -> Result<f64, String> {
         let (m, o) = pair()?;
         let w = c.weights(&c.land);
