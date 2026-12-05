@@ -18,7 +18,9 @@ mod koppen;
 mod reference;
 pub mod stats;
 
-pub use checks::{BASINS, LatLonBox, PAIRS, Pair, REGIONS, SOIL_FIELD_CAPACITY, checks};
+pub use checks::{
+    BASINS, CERES, LatLonBox, PAIRS, Pair, REGIONS, SOIL_FIELD_CAPACITY, checks, radiation_checks,
+};
 pub use diagnose::{
     DIAGNOSIS_REGIONS, OutputDiagnosis, Region, RegionStats, SPEED_BANDS, SPEED_CLASSES, SpeedRow,
     WORST_CELLS, WorstCell, diagnose, diagnose_report, speeds, speeds_report, speeds_tsv,

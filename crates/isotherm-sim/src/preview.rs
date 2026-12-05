@@ -337,6 +337,7 @@ impl PreviewModel {
         let p = s.params.clone();
         let ps = s.atmosphere.surface_pressure_pa;
         let (mut absorbed, mut outgoing) = (0.0, 0.0);
+        let mut clear = [0.0; 3];
         for i in 0..n {
             let t = st.temperature[i];
             // The outgoing infrared comes from the free air above the cell.
@@ -349,6 +350,11 @@ impl PreviewModel {
             let area = self.grid.area(i);
             absorbed += self.sun[i] * (1.0 - albedo) * area;
             outgoing += olr * area;
+            // The window of the surface does not change with the clouds.
+            let clear_albedo = s.optics(st, i, 0.0, self.moisture.canopy[i]).albedo;
+            clear[0] += self.sun[i] * area;
+            clear[1] += self.sun[i] * (1.0 - clear_albedo) * area;
+            clear[2] += (s.cloudy_olr(ts, 0.0).0 - olr) * area;
             let (qs, dqs) = saturation(t, ps);
             self.h[i] = p.cp * t + p.lv * p.relative_humidity * qs;
             self.dh[i] = p.cp + p.lv * p.relative_humidity * dqs;
@@ -647,6 +653,8 @@ impl PreviewModel {
             self.humidity.month_end(&self.grid, s, &self.ledger.means);
         }
         self.ledger.add_energy(absorbed, outgoing);
+        self.ledger
+            .add_clear(clear[0], clear[1], outgoing + clear[2]);
         let (state, moisture, air) = (&self.state, &self.moisture, &self.air);
         self.ledger.end_step(self.grid.areas(), || {
             state.is_healthy() && moisture.is_healthy() && air.is_healthy()

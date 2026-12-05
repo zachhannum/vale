@@ -37,6 +37,9 @@ pub const OCEAN_TOLERANCE: f64 = 1e-6;
 pub const OCEAN_ITERATIONS: usize = 200;
 const GROUP: u32 = 64;
 const WIDE: u32 = 256;
+/// The bytes of the globals: the head, then the energy and the light of
+/// each step of a readback.
+const GLOBALS: u64 = 32 + 32 * 16 + 32 * 4;
 /// The outputs that the GPU sums: the temperature, the cover, the
 /// pressure, the wind east and north, the temperature of the sea, and the
 /// seven outputs of the water.
@@ -621,9 +624,9 @@ impl GpuPreviewModel {
         let work = gpu.zeros("isotherm work", n as u64 * 32);
         let partials = gpu.zeros(
             "isotherm partials",
-            u64::from((n as u32).div_ceil(WIDE)) * 24,
+            u64::from((n as u32).div_ceil(WIDE)) * 36,
         );
-        let globals = gpu.zeros("isotherm globals", 32 + 32 * 8);
+        let globals = gpu.zeros("isotherm globals", GLOBALS);
         let sums = gpu.zeros("isotherm sums", n as u64 * 4 * SUMS);
         let circ_uniform = gpu.uniform("isotherm circulation", &[0; size_of::<CircUniform>()]);
         let (n_d, ratio) = (air.dynamics_grid().n(), air.ratio());
@@ -1317,7 +1320,7 @@ impl GpuPreviewModel {
         let gpu = &self.gpu;
         let read = gpu.read(&[
             (&self.sums, n as u64 * 4 * SUMS),
-            (&self.globals, 32 + 32 * 8),
+            (&self.globals, GLOBALS),
             (self.solver.state(), 32),
         ]);
         let bytes = match read {
@@ -1369,8 +1372,11 @@ impl GpuPreviewModel {
             self.pending,
         );
         for k in 0..self.pending as usize {
-            let e = &globals[8 + 2 * k..10 + 2 * k];
+            let e = &globals[8 + 4 * k..12 + 4 * k];
+            let light = globals[8 + 4 * 32 + k];
             self.ledger.add_energy(f64::from(e[0]), f64::from(e[1]));
+            self.ledger
+                .add_clear(f64::from(light), f64::from(e[2]), f64::from(e[3]));
         }
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         encoder.clear_buffer(&self.sums, 0, None);

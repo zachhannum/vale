@@ -174,7 +174,10 @@ struct Globals {
     // humidity.
     fix: f32,
     pad2: u32,
-    energy: array<vec2<f32>, 32>,
+    // The absorbed light, the outgoing infrared, and both under a clear
+    // sky, and the light at the top of the atmosphere, of each step.
+    energy: array<vec4<f32>, 32>,
+    light: array<f32, 32>,
 }
 
 struct Hemi {
@@ -319,6 +322,8 @@ const PI: f32 = 3.14159265358979;
 const TAU: f32 = 6.28318530717959;
 const SQRT_2: f32 = 1.41421356237310;
 const SIGMA: f32 = 5.670374e-8;
+// The partial sums of each workgroup of `physics`.
+const PARTS: u32 = 9u;
 const LAND: u32 = 0u;
 const OPEN: u32 = 1u;
 const FROZEN: u32 = 2u;
@@ -587,7 +592,8 @@ fn insolation(tr: Terrain) -> f32 {
 }
 
 var<workgroup> red4: array<vec4<f32>, 256>;
-var<workgroup> red2: array<vec2<f32>, 256>;
+var<workgroup> red_e: array<vec4<f32>, 256>;
+var<workgroup> red_l: array<f32, 256>;
 
 // The energy balance of each cell at the state of the start of the step:
 // the diagonal, `h′`, and the right side of the solve without the
@@ -597,7 +603,8 @@ var<workgroup> red2: array<vec2<f32>, 256>;
 @compute @workgroup_size(256)
 fn physics(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) group: vec3<u32>) {
     let i = id.x;
-    var energy = vec2(0.0);
+    var energy = vec4(0.0);
+    var light = 0.0;
     var bands = vec4(0.0);
     if i < C.count {
         let st = state[i];
@@ -615,6 +622,11 @@ fn physics(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocati
         let area = tr.area;
         var absorbed = sun * (1.0 - albedo) * area;
         var outgoing = o.x * area;
+        // The window of the surface does not change with the clouds.
+        let clear_albedo = optics(st, tr, 0.0, wt.w).x;
+        let clear_absorbed = sun * (1.0 - clear_albedo) * area;
+        let clear_olr = (olr(ts, 0.0).x - o.x) * area;
+        light = sun * area;
         let sat = saturation(t);
         var w = Work(sun, C.cp * (t - 273.15) + C.lv * C.rh * sat.x, 0.0, 0.0, 0.0, 0.0, 0.0, 0u);
         let dh = C.cp + C.lv * C.rh * sat.y;
@@ -675,29 +687,30 @@ fn physics(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocati
         rows[i].diag = diag;
         rows[i].w = dh;
         rows[i].b = net;
-        energy = vec2(absorbed, outgoing);
+        energy = vec4(absorbed, outgoing, clear_absorbed, outgoing + clear_olr);
         if tr.band < 4u {
             bands[tr.band] = (t - 273.15) * area;
         }
     }
     red4[lid] = bands;
-    red2[lid] = energy;
+    red_e[lid] = energy;
+    red_l[lid] = light;
     workgroupBarrier();
     for (var s = 128u; s > 0u; s >>= 1u) {
         if lid < s {
             red4[lid] += red4[lid + s];
-            red2[lid] += red2[lid + s];
+            red_e[lid] += red_e[lid + s];
+            red_l[lid] += red_l[lid + s];
         }
         workgroupBarrier();
     }
     if lid == 0u {
-        let o = group.x * 6u;
-        partials[o] = red2[0].x;
-        partials[o + 1u] = red2[0].y;
-        partials[o + 2u] = red4[0].x;
-        partials[o + 3u] = red4[0].y;
-        partials[o + 4u] = red4[0].z;
-        partials[o + 5u] = red4[0].w;
+        let o = group.x * PARTS;
+        for (var k = 0u; k < 4u; k++) {
+            partials[o + k] = red_e[0][k];
+            partials[o + 4u + k] = red4[0][k];
+        }
+        partials[o + 8u] = red_l[0];
     }
 }
 
@@ -707,27 +720,32 @@ fn physics(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocati
 @compute @workgroup_size(256)
 fn finish(@builtin(local_invocation_index) lid: u32) {
     let groups = (C.count + 255u) / 256u;
-    var e = vec2(0.0);
+    var e = vec4(0.0);
     var b = vec4(0.0);
+    var l = 0.0;
     for (var g = lid; g < groups; g += 256u) {
-        let o = g * 6u;
-        e += vec2(partials[o], partials[o + 1u]);
-        b += vec4(partials[o + 2u], partials[o + 3u], partials[o + 4u], partials[o + 5u]);
+        let o = g * PARTS;
+        e += vec4(partials[o], partials[o + 1u], partials[o + 2u], partials[o + 3u]);
+        b += vec4(partials[o + 4u], partials[o + 5u], partials[o + 6u], partials[o + 7u]);
+        l += partials[o + 8u];
     }
-    red2[lid] = e;
+    red_e[lid] = e;
     red4[lid] = b;
+    red_l[lid] = l;
     workgroupBarrier();
     for (var s = 128u; s > 0u; s >>= 1u) {
         if lid < s {
             red4[lid] += red4[lid + s];
-            red2[lid] += red2[lid + s];
+            red_e[lid] += red_e[lid + s];
+            red_l[lid] += red_l[lid + s];
         }
         workgroupBarrier();
     }
     if lid != 0u {
         return;
     }
-    globals.energy[S.slot] = red2[0];
+    globals.energy[S.slot] = red_e[0];
+    globals.light[S.slot] = red_l[0];
     let mean = red4[0] / C.band_w;
     var eddy: array<f32, 2>;
     for (var h = 0u; h < 2u; h++) {
