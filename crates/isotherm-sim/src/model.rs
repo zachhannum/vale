@@ -72,7 +72,9 @@ pub struct Params {
     pub albedo_melt_snow: [f64; 2],
     /// The speed of the drift of the sea ice over the speed of the wind at
     /// 10 m, and the angle of the drift to the right of the wind in the
-    /// north and to the left in the south, in degrees.
+    /// north and to the left in the south, in degrees: about 2 % and 20° to
+    /// 40° (Nansen 1902), and `a_h` and `θ_h` of Eq. 8 of Brunette et al.
+    /// (2022) without its term of the thickness.
     pub ice_drift_factor: f64,
     pub ice_drift_angle_deg: f64,
     /// The share of the light of the star that one pass through the air

@@ -1024,13 +1024,21 @@ fn update(@builtin(global_invocation_id) id: vec3<u32>) {
 // wrote at the neighbors.
 
 // The share of the area of cell `i` that crosses its edge `k` toward the
-// neighbor `j` in the step.
+// neighbor `j` in the step. The cell with the smaller index gives the flux
+// of an edge, and the other cell takes it with the opposite sign, so the
+// two sides never both send.
 fn drift_moved(i: u32, k: u32, j: u32) -> f32 {
     if terrain[i].land != 0u || terrain[j].land != 0u {
         return 0.0;
     }
-    let f = faces[i][k];
-    return dot(0.5 * (drift[i].v + drift[j].v), f.xyz) * f.w * C.dt;
+    let v = 0.5 * (drift[i].v + drift[j].v);
+    if i < j {
+        let f = faces[i][k];
+        return dot(v, f.xyz) * f.w * C.dt;
+    }
+    let b = (terrain[i].back >> (2u * k)) & 3u;
+    let f = faces[j][b];
+    return -dot(v, f.xyz) * f.w * C.dt * terrain[j].area / terrain[i].area;
 }
 
 // The velocity of the ice of each cell, and its ice at the start.
@@ -1150,7 +1158,7 @@ fn drift_apply(@builtin(global_invocation_id) id: vec3<u32>) {
     let frozen = own.x > 0.0;
     let capacity = C.air_capacity + C.ocean_capacity;
     let t = state[i].t;
-    if vol <= 0.0 || cover <= 0.0 {
+    if vol <= 0.0 {
         state[i].ice = 0.0;
         state[i].frac = 0.0;
         state[i].snow.x = 0.0;
@@ -1159,10 +1167,12 @@ fn drift_apply(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         return;
     }
-    let a1 = min(cover, C.max_ice_fraction);
+    // Rounding can leave a little ice with no cover. The ice stays, under
+    // the smallest share.
+    let a1 = select(1e-3, min(cover, C.max_ice_fraction), cover > 0.0);
     let h = vol;
     let mass = max(snow_mass, 0.0);
-    state[i].g = (max(stay, 0.0) * own.w + heat) / cover;
+    state[i].g = select(own.w, (max(stay, 0.0) * own.w + heat) / cover, cover > 0.0);
     let warmth = capacity * (t - C.freezing);
     if !frozen && warmth > 0.0 {
         let latent = C.ice_density * C.fusion;

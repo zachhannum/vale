@@ -968,6 +968,16 @@ impl PreviewModel {
 
     /// A run that continues a saved state on `world`.
     pub fn restore(world: &World, state: RunState) -> Result<PreviewModel, String> {
+        PreviewModel::restore_with_params(world, state, Params::earth())
+    }
+
+    /// A run that continues a saved state on `world` with the constants
+    /// `params`.
+    pub fn restore_with_params(
+        world: &World,
+        state: RunState,
+        params: Params,
+    ) -> Result<PreviewModel, String> {
         let n = state.face_size;
         if n < 2 {
             return Err(format!("A grid of {n} cells is too small."));
@@ -978,7 +988,7 @@ impl PreviewModel {
         let air_state = std::mem::take(&mut state.air);
         let water = std::mem::take(&mut state.water);
         let (state, ledger) = state.into_parts(grid.len())?;
-        let setup = Setup::new(world, &grid, Params::earth());
+        let setup = Setup::new(world, &grid, params);
         let moisture = if water.humidity.is_empty() {
             setup.initial_water(&state)
         } else if water.fits(grid.len()) {

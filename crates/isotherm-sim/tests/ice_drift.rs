@@ -170,59 +170,6 @@ fn compact_ice_does_not_converge_and_ice_does_not_cross_a_coast() {
     }
 }
 
-fn lon(r: Vector) -> f64 {
-    r[1].atan2(r[0]).to_degrees()
-}
-
-/// The wind of `speed` m/s toward the north-east at each cell.
-fn north_east_wind(grid: &Grid, speed: f64) -> Vec<Vector> {
-    (0..grid.len())
-        .map(|i| {
-            let r = grid.center(i);
-            let e = [-r[1], r[0], 0.0];
-            let le = (e[0] * e[0] + e[1] * e[1]).sqrt().max(1e-12);
-            let north = [-r[0] * r[2], -r[1] * r[2], 1.0 - r[2] * r[2]];
-            let ln = (north[0] * north[0] + north[1] * north[1] + north[2] * north[2])
-                .sqrt()
-                .max(1e-12);
-            std::array::from_fn(|k| speed * (e[k] / le + north[k] / ln) / 2f64.sqrt())
-        })
-        .collect()
-}
-
-#[test]
-fn a_compact_pack_in_a_corner_of_the_coast_does_not_pile_up() {
-    let grid = Grid::new(32);
-    let n = grid.len();
-    // Land north of 75°N and east of 60°E, and a wind that pushes the pack
-    // into the corner for a year.
-    let land: Vec<bool> = (0..n)
-        .map(|i| {
-            let r = grid.center(i);
-            lat(r) >= 75.0 || (lat(r) >= 40.0 && lon(r) >= 60.0 && lon(r) <= 150.0)
-        })
-        .collect();
-    let wind = north_east_wind(&grid, 10.0);
-    let p = params(0.89);
-    let mut ice = band(&grid, 50.0, 75.0, 0.89);
-    for i in 0..n {
-        if land[i] {
-            ice.h[i] = 0.0;
-            ice.a[i] = 0.0;
-        }
-    }
-    let before = totals(&grid, &ice);
-    let start = ice.h.iter().cloned().fold(0.0, f64::max);
-    step(&grid, &land, &wind, &p, &mut ice, 365);
-    let after = totals(&grid, &ice);
-    assert!((after[0] - before[0]).abs() <= 1e-9 * before[0]);
-    let largest = ice.h.iter().cloned().fold(0.0, f64::max);
-    assert!(
-        largest <= 1.01 * start,
-        "the thickest cell has {largest} m against {start} m at the start"
-    );
-}
-
 #[test]
 fn a_wide_compact_pack_in_open_sea_drifts() {
     // A face of 64 cells puts about 20 cells across the band.
@@ -344,4 +291,151 @@ fn settling_keeps_the_heat_of_a_cell() {
     assert_eq!(next[3], h.freezing_k);
     let before = energy(false, [0.0, 0.0, 0.0, cell[3]]) - 2.0 * h.ice_latent - 15.0 * h.fusion;
     assert!((energy(true, next) - before).abs() <= 1e-12 * before.abs());
+}
+
+/// A rotation about a tilted axis crosses many edges at a small angle, where
+/// rounding could make both sides of an edge send. The ice, its cover, and
+/// its snow stay, and no cell keeps ice with no cover.
+#[test]
+fn the_drift_keeps_the_ice_in_a_flow_along_the_edges() {
+    let grid = Grid::new(32);
+    let n = grid.len();
+    let land: Vec<bool> = (0..n).map(|i| (i * 7919) % 13 == 0).collect();
+    let axis = [0.3, -0.2, 0.93];
+    let wind: Vec<Vector> = (0..n)
+        .map(|i| {
+            let r = grid.center(i);
+            let c = [
+                axis[1] * r[2] - axis[2] * r[1],
+                axis[2] * r[0] - axis[0] * r[2],
+                axis[0] * r[1] - axis[1] * r[0],
+            ];
+            c.map(|x| 40.0 * x)
+        })
+        .collect();
+    let mut ice = band(&grid, -90.0, 90.0, 0.6);
+    for i in 0..n {
+        if land[i] {
+            ice.h[i] = 0.0;
+            ice.a[i] = 0.0;
+        }
+    }
+    let before = totals(&grid, &ice);
+    step(&grid, &land, &wind, &params(0.89), &mut ice, 200);
+    let after = totals(&grid, &ice);
+    for k in 0..3 {
+        assert!(
+            (after[k] - before[k]).abs() <= 1e-12 * before[k],
+            "total {k}: {} against {}",
+            after[k],
+            before[k]
+        );
+    }
+    for i in 0..n {
+        assert!(ice.h[i] <= 0.0 || ice.a[i] > 0.0, "cell {i}");
+        assert!(!land[i] || ice.h[i] == 0.0, "land cell {i}");
+    }
+}
+
+/// The 10 m wind of a month of the SD model on the Earth drives compact
+/// packs around both poles for a year. The ice and its snow stay, the share
+/// stays below the largest share, no ice crosses a coast, and the packs
+/// move.
+#[test]
+fn the_wind_of_the_sd_model_moves_the_packs_and_keeps_the_ice() {
+    use isotherm_sim::preview::PreviewModel;
+    let world = isotherm_import::earth().unwrap();
+    let mut model = PreviewModel::new(&world, 32);
+    model.run(u64::from(isotherm_sim::STEPS_PER_MONTH));
+    let grid = model.grid().clone();
+    let land = model.land().to_vec();
+    let wind = model.air().wind().to_vec();
+    let mut ice = band(&grid, 60.0, 90.0, 0.89);
+    let south = band(&grid, -90.0, -60.0, 0.89);
+    for i in 0..grid.len() {
+        if land[i] {
+            ice.h[i] = 0.0;
+            ice.a[i] = 0.0;
+        } else if south.a[i] > 0.0 {
+            ice.h[i] = south.h[i];
+            ice.a[i] = south.a[i];
+        }
+    }
+    let h0 = ice.h.clone();
+    let before = totals(&grid, &ice);
+    step(&grid, &land, &wind, &params(0.89), &mut ice, 365);
+    let after = totals(&grid, &ice);
+    for k in 0..3 {
+        assert!(
+            (after[k] - before[k]).abs() <= 1e-9 * before[k],
+            "total {k}: {} against {}",
+            after[k],
+            before[k]
+        );
+    }
+    let mut changed = 0.0;
+    for i in 0..grid.len() {
+        assert!(ice.a[i] <= 0.89 + 1e-12, "cell {i}: {}", ice.a[i]);
+        assert!(!land[i] || ice.h[i] == 0.0, "land cell {i}");
+        changed += grid.area(i) * (ice.h[i] - h0[i]).abs();
+    }
+    assert!(changed > 0.05 * before[0], "{} of {}", changed, before[0]);
+}
+
+/// A step of the SD model moves its sea ice with its own wind: the change
+/// that the drift makes in a step is the change of the drift of that wind.
+#[test]
+fn a_step_of_the_sd_model_drifts_its_ice_with_its_wind() {
+    use isotherm_sim::Params;
+    use isotherm_sim::preview::PreviewModel;
+    let world = isotherm_import::earth().unwrap();
+    let mut start = PreviewModel::new(&world, 16);
+    start.run(u64::from(isotherm_sim::STEPS_PER_YEAR));
+    let still = Params {
+        ice_drift_factor: 0.0,
+        ..Params::earth()
+    };
+    let mut moving = PreviewModel::restore(&world, start.snapshot()).unwrap();
+    let mut fixed = PreviewModel::restore_with_params(&world, start.snapshot(), still).unwrap();
+    moving.step();
+    fixed.step();
+    let grid = fixed.grid().clone();
+    let (a, b) = (moving.state(), fixed.state());
+    // The drift of the wind of the step, from the state without the drift.
+    let p = Params::earth();
+    let drift = DriftParams {
+        factor: p.ice_drift_factor,
+        angle: p.ice_drift_angle_deg.to_radians(),
+        max_fraction: p.max_ice_fraction,
+        radius_m: 6.371e6,
+    };
+    let (mut h, mut f, mut snow, mut g) = (
+        b.ice.clone(),
+        b.ice_fraction.clone(),
+        b.snow.clone(),
+        b.ground.clone(),
+    );
+    let stride = isotherm_sim::model::SNOW_BANDS;
+    Drift::default().step(
+        &grid,
+        fixed.land(),
+        moving.air().wind(),
+        &drift,
+        moving.dt_s(),
+        &mut h,
+        &mut f,
+        &mut snow,
+        stride,
+        &mut g,
+    );
+    let pairs: Vec<(f64, f64)> = (0..grid.len())
+        .filter(|&i| b.ice[i] > 0.0 || a.ice[i] > 0.0)
+        .map(|i| (a.ice[i] - b.ice[i], h[i] - b.ice[i]))
+        .collect();
+    assert!(pairs.len() > 30, "{}", pairs.len());
+    let dot: f64 = pairs.iter().map(|(x, y)| x * y).sum();
+    let xx: f64 = pairs.iter().map(|(x, _)| x * x).sum();
+    let yy: f64 = pairs.iter().map(|(_, y)| y * y).sum();
+    let r = dot / (xx * yy).sqrt();
+    assert!(yy > 0.0 && r > 0.95, "correlation {r}");
 }

@@ -72,6 +72,9 @@ pub fn settle(frozen: bool, cell: [f64; 4], h: &Heat) -> [f64; 4] {
     cell
 }
 
+/// The smallest share under ice of a cell with ice after the drift.
+pub const MIN_FRACTION: f64 = 1e-3;
+
 /// The constants of the drift.
 #[derive(Clone, Copy, Debug)]
 pub struct DriftParams {
@@ -166,17 +169,26 @@ impl Drift {
         // The area of the unit sphere that crosses an edge in the step, per
         // meter of speed.
         let scale = dt / p.radius_m;
+        // The cell with the smaller index gives the flux of an edge, and
+        // the other cell takes it with the opposite sign, so the two sides
+        // never both send.
         let moved = |s: &Self, i: usize, k: usize| -> f64 {
             let e = &grid.edges(i)[k];
             let j = e.neighbor as usize;
             if land[i] || land[j] {
                 return 0.0;
             }
+            let (from, edge, sign) = if i < j {
+                (i, e, 1.0)
+            } else {
+                (j, &grid.edges(j)[e.back as usize], -1.0)
+            };
+            let to = edge.neighbor as usize;
             let v = &s.velocity;
             let u: f64 = (0..3)
-                .map(|d| 0.5 * (v[i][d] + v[j][d]) * e.normal[d])
+                .map(|d| 0.5 * (v[from][d] + v[to][d]) * edge.normal[d])
                 .sum();
-            u * e.length * scale
+            sign * u * edge.length * scale
         };
         // The outflow of each cell, as a share of its content, at most 1.
         for i in 0..n {
@@ -235,17 +247,27 @@ impl Drift {
                     heat += w * c[1] * c[3];
                 }
             }
-            if vol <= 0.0 || cover <= 0.0 {
+            if vol <= 0.0 {
                 ice[i] = 0.0;
                 fraction[i] = 0.0;
                 snow[i * snow_stride] = 0.0;
                 continue;
             }
-            let a1 = (cover / area).min(p.max_fraction);
+            // Rounding can leave a little ice with no cover. The ice stays,
+            // under the smallest share.
+            let a1 = if cover > 0.0 {
+                (cover / area).min(p.max_fraction)
+            } else {
+                MIN_FRACTION
+            };
             ice[i] = vol / area;
             fraction[i] = a1;
             snow[i * snow_stride] = (snow_mass / area).max(0.0) / a1;
-            ground[i] = (stay.max(0.0) * ts + heat) / cover;
+            ground[i] = if cover > 0.0 {
+                (stay.max(0.0) * ts + heat) / cover
+            } else {
+                ts
+            };
         }
     }
 }

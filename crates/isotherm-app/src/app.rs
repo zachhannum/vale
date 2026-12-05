@@ -781,11 +781,14 @@ impl IsothermApp {
         let mut sim = sim;
         sim.run_steps(years * u64::from(isotherm_sim::STEPS_PER_YEAR));
         let (phase, year) = (sim.phase(), sim.year());
-        let ice = sim
-            .snapshot()
-            .map(|s| s.thick_ice(&isotherm_sim::Grid::new(face_size), 10.0))?;
+        // One copy of the state gives the thick sea ice and the warm state.
+        let state = sim.snapshot();
+        let ice = state
+            .as_ref()
+            .ok()
+            .map(|s| s.thick_ice(&isotherm_sim::Grid::new(face_size), 10.0));
         let warm_state = match warm {
-            Some(path) if phase != Phase::Failed => Some((path, sim.snapshot()?)),
+            Some(path) if phase != Phase::Failed => Some((path, state?)),
             _ => None,
         };
         self.run.borrow_mut().sim = Some(sim);
@@ -800,12 +803,13 @@ impl IsothermApp {
             Phase::Stable => format!("stable at year {year}"),
             _ => format!("year {year}"),
         };
-        let mut text = format!(
-            "{head}: global mean {mean:.1} °C, equator minus pole {diff:.1} °C, \
-             {:.1} % of the sea ice in floes thicker than 10 m, thickest {:.1} m",
-            100.0 * ice.0,
-            ice.1
-        );
+        let mut text = format!("{head}: global mean {mean:.1} °C, equator minus pole {diff:.1} °C");
+        if let Some((share, thickest)) = ice {
+            text.push_str(&format!(
+                ", {:.1} % of the sea ice in floes thicker than 10 m, thickest {thickest:.1} m",
+                100.0 * share
+            ));
+        }
         if let Some(start) = start {
             text = format!("{start}\n{text}");
         }
