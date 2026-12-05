@@ -242,6 +242,14 @@ The Köppen score alone is not sufficient. A class depends only on the monthly t
 | 3 | Dew point over the sea | ERA5 | RMS error of the monthly value of each sea cell | 4 K |
 | 3 | Snowfall, soil water, and runoff | As above | RMS error of the monthly values of each cell, over land and over the sea | No worse than its last value |
 | 3 | Precipitation over land | Climatology of Beck et al. (2023) | Mean bias of the year in the Sahara, Arabia, the Australian interior, the Amazon, the Indian monsoon, and the dry middle latitudes of Asia | No worse than its last value |
+| 3 | Sea-level pressure | ERA5 | Latitude of the subtropical high of each hemisphere in the zonal mean, in January and July | 5° |
+| 3 | Surface wind | ERA5 | Latitude of the edge of the trade winds of each hemisphere, in January and July | 5° |
+| 3 | Precipitation over land | Climatology of Beck et al. (2023) | Relative error of the rain of June to September on the Deccan plateau | 30 % |
+| 3 | Precipitation over land | Climatology of Beck et al. (2023) | Error of the share of the yearly rain of the Deccan plateau in June to September | 10 percentage points |
+| 3 | Precipitation over land | Climatology of Beck et al. (2023) | Relative error of the yearly rain of the US Great Plains, of Patagonia east of the Andes, of western Argentina, and of northeast Brazil | 30 % |
+| 3 | Precipitation over land | Climatology of Beck et al. (2023) | Relative error of the difference of the yearly rain between the east and the west of the US Great Plains | 100 %, the sign of the observations |
+| 3 | Precipitation over land | Climatology of Beck et al. (2023) | Error of the month of the peak of the rain of northeast Brazil | 1 month |
+| 3 | Sea surface temperature | ERA5 | Error of the yearly mean of the North Atlantic from 40° N to 65° N | 2 K |
 
 The checks and the Köppen score use the same reference, so a model cannot pass one and fail the other for a reason in the data:
 
@@ -275,6 +283,24 @@ Test a change of the model with these runs:
 - Before a PR, make one cold run with `ISOTHERM_UPDATE_LAST=1`. It writes all the values of the run to `crates/isotherm-sim/data/observations/last-<grid>.txt`. Do not mix the values of two runs in one file. The PR lists each check that got worse.
 
 A run of the checks with `--warm-start` starts from the last state of the same world, in `target/isotherm/warm`.
+
+A set of experiments runs the Earth preset many times, each run with its own constants. Each run is a cold run in its own process on the CPU, with the checks and the Köppen score. This command runs the experiments of a file, with all cores but four:
+
+```sh
+cargo run --release -p isotherm-app -- --preset earth --grid 32 --run-years 30 --experiments experiments.txt
+```
+
+Each line of the file is one experiment: a name, then `CONSTANT=VALUE` for each constant that the run changes. A line with only a name runs the constants of the Earth. Lines that start with `#` are comments:
+
+```text
+base
+wet relative_humidity=0.85 rain_humidity=0.83
+closure eddy_factor=2.5 break_distance=4
+```
+
+`--experiment "NAME CONSTANT=VALUE ..."` adds one experiment on the command line, `--jobs N` sets the number of runs at the same time, and `--experiments-dir DIR` sets the folder of the results. The default folder is `target/isotherm/experiments`. It holds the log and the checks of each run, and `table.tsv`. The table has a column for each run, and a row for each constant that a run changes, the outcome of the run, the count of the checks that meet their first targets, and each check, with its target and its last value. The command also prints the table. A run never writes the last values.
+
+`--set CONSTANT=VALUE` changes a constant of one cold run of `--run-years`. The constants that a run can change, and their ranges, are in "Constants of the experiments" of `docs/isotherm/SCIENCE.md`. A value outside its range is an error.
 
 A run is stable when the least-squares slope of the last 8 yearly means of the global temperature is below 0.02 K per year. A stable run stops.
 

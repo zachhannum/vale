@@ -13,7 +13,7 @@ use std::time::Instant;
 use isotherm_fields::{Field, Means, Output, Period};
 use isotherm_gpu::{Gpu, GpuModel};
 use isotherm_sim::{
-    Grid, Model, RunEnd, RunState, STEPS_PER_MONTH, STEPS_PER_YEAR, Stepper, YearSummary,
+    Grid, Model, Params, RunEnd, RunState, STEPS_PER_MONTH, STEPS_PER_YEAR, Stepper, YearSummary,
 };
 use isotherm_world::World;
 use vale_shell::files::Files;
@@ -417,12 +417,18 @@ impl Stepper for Broken {
 }
 
 /// Builds the model of a new run at face size `face_size`, on `gpu` if it is
-/// given and the GPU model starts, else on the CPU. A model that does not
-/// build is a failed run.
-fn build(world: &World, face_size: usize, settings_key: u64, gpu: Option<&Gpu>) -> Built {
+/// given and the GPU model starts, else on the CPU, with the constants
+/// `params`. A model that does not build is a failed run.
+fn build(
+    world: &World,
+    face_size: usize,
+    settings_key: u64,
+    gpu: Option<&Gpu>,
+    params: Params,
+) -> Built {
     let mut failure = None;
     let (mut model, on_gpu): (Box<dyn Stepper>, bool) =
-        match gpu.map(|gpu| GpuModel::new(gpu, world, face_size)) {
+        match gpu.map(|gpu| GpuModel::with_params(gpu, world, face_size, params.clone())) {
             Some(Ok(model)) => (Box::new(model), true),
             failed => {
                 if let Some(Err(error)) = failed {
@@ -431,7 +437,7 @@ fn build(world: &World, face_size: usize, settings_key: u64, gpu: Option<&Gpu>) 
                 // A world with no number in a parameter can panic in the first
                 // state.
                 let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    Model::new(world, face_size)
+                    Model::with_params(world, face_size, params)
                 }));
                 match built {
                     Ok(model) => (Box::new(model) as Box<dyn Stepper>, false),
@@ -517,13 +523,33 @@ impl Simulation {
         threaded: bool,
         gpu: Option<&Gpu>,
     ) -> Simulation {
+        Simulation::with_params(
+            world,
+            face_size,
+            settings_key,
+            threaded,
+            gpu,
+            Params::earth(),
+        )
+    }
+
+    /// [`Simulation::new`] with the constants `params` in place of those of
+    /// the Earth.
+    pub fn with_params(
+        world: &World,
+        face_size: usize,
+        settings_key: u64,
+        threaded: bool,
+        gpu: Option<&Gpu>,
+        params: Params,
+    ) -> Simulation {
         if threaded {
             // The build and the spin-up of the model run on the worker, so
             // the window stays live.
             let world = world.copy();
             let gpu = gpu.cloned();
             let worker = spawn(Box::new(move || {
-                build(&world, face_size, settings_key, gpu.as_ref())
+                build(&world, face_size, settings_key, gpu.as_ref(), params)
             }));
             return Simulation {
                 phase: Phase::Paused,
@@ -540,7 +566,7 @@ impl Simulation {
                 engine: Engine::Worker(worker),
             };
         }
-        let (model, on_gpu, failure) = build(world, face_size, settings_key, gpu);
+        let (model, on_gpu, failure) = build(world, face_size, settings_key, gpu, params);
         let mut sim = Simulation::with_model(model, on_gpu, false);
         sim.failure = failure;
         sim
