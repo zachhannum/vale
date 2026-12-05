@@ -94,7 +94,7 @@ struct AirUniform {
     width: u32,
     direct: u32,
     surface: f32,
-    pad: f32,
+    surface_land: f32,
 }
 
 #[repr(C)]
@@ -649,7 +649,7 @@ impl GpuPreviewModel {
             width: air.spline_tables().map_or(0, |t| t.width) as u32,
             direct: u32::from(ratio == 1),
             surface: isotherm_sim::air::SURFACE_FACTOR as f32,
-            pad: 0.0,
+            surface_land: isotherm_sim::air::SURFACE_FACTOR_LAND as f32,
         };
         let air_uniform = gpu.uniform("isotherm air", bytemuck::bytes_of(&air_uniform));
         let tsl = gpu.zeros("isotherm sea-level temperature", n as u64 * 4);
