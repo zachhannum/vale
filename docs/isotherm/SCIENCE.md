@@ -516,6 +516,30 @@ The damped mode, which gives the wind and the pressure that vary with longitude,
 
 Sources: Gent and McWilliams (1990), Green (1970), Held (1975), Held (2000), Held and Larichev (1996), Held and Suarez (1994), Saad and Schultz (1986), Shu and Osher (1988), Stone (1972), Stull (1988), Vallis (2017).
 
+### Transport of heat by the wind
+
+The wind of the lower layer carries the heat of the boundary layer of each column. Only the rotational part of the wind carries it, so a uniform temperature stays uniform. The streamfunction `ψ` of the rotational part has two parts. The zonal wind `u₂` of the lower layer gives `ψ_z = −a ∫ u₂ dφ`, from the south pole. The wind of the lower layer of the damped mode, the wind at 10 m over `c_s`, gives `ψ_d` from its vorticity `ζ` (Holton and Hakim 2013):
+
+```
+∇² ψ_d = ζ
+ψ = ψ_z + ψ_d
+```
+
+The vorticity of a cell of the damped mode is the circulation of the wind at the midpoints of its edges over its area. One solve of GMRES with one V-cycle as the preconditioner gives `ψ_d`, to a relative residual of 10⁻¹⁰. The meridional wind of the zonal model has no rotational part, so it carries no heat.
+
+The flux of an edge is `ψ` at its end minus `ψ` at its start, as on the C grid of Arakawa and Lamb (1977). `ψ` at a corner is the mean of the cells that meet there. The fluxes of a cell thus sum to 0, and both cells of an edge use the same flux. The step is a first-order upwind step in flux form:
+
+```
+C_i ∂T_i/∂t = −(C_m / A_i) Σ_k Φ_k T_up
+C_m = (p_s c_p / g) (1 − exp(−H_bl / H_s))
+```
+
+`Φ_k` is the flux of edge `k` out of the cell, `T_up` is the temperature of the cell upwind of the edge, and `A_i` is the area of the cell. `C_m` is the heat capacity of the air below the top of the boundary layer, `H_bl = 1.5 km`, with the scale height `H_s = R T_0 / g`. Stull (2017), p. 690, gives a depth of 200 m to 4 km for the boundary layer. The land and sea contrast of the temperature in winter is shallow, so the air above the boundary layer carries less of it. `C_i` is the heat capacity of the air, plus that of the mixed layer of the sea over open water. The ground and the floes keep their own temperatures. The sum of `A_i C_i T_i` thus changes only by round-off. The sub-steps keep the outflow of each cell in one sub-step at most 0.8 of its air, with at most 32 sub-steps. The count comes from `ψ` on the grid of the damped mode, times the ratio of the grids.
+
+The diffusion of the moist static energy already carries the zonal-mean heat transport. So the step then takes the least-squares fit of the bands from the change of heat of each cell, as the damped mode does for its forcing. The change thus has no zonal mean.
+
+Sources: Holton and Hakim (2013), Arakawa and Lamb (1977), Stull (2017).
+
 ### Humidity and evaporation
 
 The air of each cell has the specific humidity `q`, in kg/kg. The column of air above a cell holds the water `C q`, in kg/m²:
