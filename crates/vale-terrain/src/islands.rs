@@ -14,6 +14,7 @@
 //! and sediment fills a part of each bay. Each step only lowers the ground
 //! from the blocks, so the steps are the drops of one erode step.
 
+use std::cell::Cell;
 use std::f64::consts::FRAC_PI_2;
 use std::sync::Arc;
 
@@ -91,6 +92,12 @@ const WARP_SIZE: f64 = 0.35;
 /// it, and the sea of now drowns them.
 const LOWSTAND_M: f64 = 1.0;
 
+/// Two groups of islands for the erosion have at least this many brush
+/// radii of sea between them, and the circles of a group reach this many
+/// brush radii from the line.
+const GROUP_GAP: f64 = 0.25;
+const GROUP_RADIUS: f64 = 0.95;
+
 /// The shelf of the waves around each island: its width in kilometers on a
 /// world of the size of the Earth for a radius of 120 km, and its depth at
 /// its edge.
@@ -154,6 +161,15 @@ const HILLS: f64 = 5.0;
 const HILL_LENGTH: (f64, f64) = (0.06, 0.2);
 const HILL_M: (f64, f64) = (60.0, 650.0);
 const SALT_HILLS: u32 = 0x68_696c;
+/// No stretch of the chain longer than this many brush radii is without
+/// land.
+const EMPTY: f64 = 3.0;
+/// The coves and the small headlands: the band of the footprint near the
+/// coast where they are, their largest size in brush radii, and their
+/// strength.
+const COVE_BAND: f64 = 0.15;
+const COVE_SIZE: f64 = 0.07;
+const COVES: f64 = 0.09;
 
 /// The noise of the outlines: its largest features in brush radii and its
 /// height as a part of the setting. It is largest near sea level, so it
@@ -415,6 +431,27 @@ impl IslandLine {
                 SHOAL_LEVEL.0 + (SHOAL_LEVEL.1 - SHOAL_LEVEL.0) * part / cut.max(1e-9)
             };
         }
+        // No long stretch of the chain is without land: in a stretch longer
+        // than `EMPTY` brush radii, the largest shoal rises above the sea.
+        let mut last_land = -0.2 * r;
+        let mut best: Option<usize> = None;
+        for i in 0..raw.len() {
+            let b = &raw[i].block;
+            if b.level > 1.0 {
+                last_land = b.start + b.length;
+                best = None;
+                continue;
+            }
+            if best.is_none_or(|k| raw[k].size < raw[i].size) {
+                best = Some(i);
+            }
+            if b.start + b.length - last_land > EMPTY * r
+                && let Some(k) = best.take()
+            {
+                raw[k].block.level = ISLAND_LEVEL.0;
+                last_land = raw[k].block.start + raw[k].block.length;
+            }
+        }
         let mut blocks: Vec<Block> = raw.into_iter().map(|b| b.block).collect();
 
         // The islets, scattered over the pedestal.
@@ -527,32 +564,77 @@ impl IslandLine {
         }
     }
 
-    /// The circles that hold the pedestal of the chain.
-    fn circles(&self) -> Vec<(V3, f64)> {
+    /// The groups of islands of the erosion. The chain splits at each
+    /// strait wider than `GROUP_GAP` brush radii, so each window is small.
+    /// Each group owns the part of the line from the middle of the strait
+    /// before it to the middle of the strait after it, and it changes only
+    /// the ground of that part.
+    fn groups(&self) -> Vec<Group> {
+        let Some(chain) = &self.chain else {
+            return Vec::new();
+        };
         let r = self.spec.radius;
         let length = self.line.length();
-        let count = (length / r).ceil().max(1.0) as usize;
-        (0..=count)
-            .map(|i| {
-                (
-                    self.line.at(length * i as f64 / count as f64),
-                    PEDESTAL_OUT * r,
-                )
+        let mut spans: Vec<(f64, f64)> = (chain.blocks.iter())
+            .filter(|b| b.level > 1.0)
+            .map(|b| (b.start.max(0.0), (b.start + b.length).min(length)))
+            .filter(|(a, b)| a < b)
+            .collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut joined: Vec<(f64, f64)> = Vec::new();
+        for (a, b) in spans {
+            match joined.last_mut() {
+                Some(last) if a < last.1 + GROUP_GAP * r => last.1 = last.1.max(b),
+                _ => joined.push((a, b)),
+            }
+        }
+        (0..joined.len())
+            .map(|k| {
+                let (a, b) = joined[k];
+                let own = (
+                    if k == 0 {
+                        f64::NEG_INFINITY
+                    } else {
+                        0.5 * (joined[k - 1].1 + a)
+                    },
+                    joined
+                        .get(k + 1)
+                        .map_or(f64::INFINITY, |next| 0.5 * (b + next.0)),
+                );
+                let (a, b) = ((a - 0.3 * r).max(0.0), (b + 0.3 * r).min(length));
+                let count = ((b - a) / (0.5 * r)).ceil().max(1.0) as usize;
+                let circles = (0..=count)
+                    .map(|i| {
+                        (
+                            self.line.at(a + (b - a) * i as f64 / count as f64),
+                            GROUP_RADIUS * r,
+                        )
+                    })
+                    .collect();
+                Group { circles, own }
             })
             .collect()
     }
+}
 
-    /// The erode brushes over the chain.
-    fn brushes(&self) -> Vec<ErodeBrush> {
-        (self.circles().into_iter())
-            .map(|(center, radius)| ErodeBrush {
-                center,
-                radius,
-                hardness: 0.85,
-                flow: 1.0,
-            })
-            .collect()
-    }
+/// A group of islands of the erosion.
+struct Group {
+    /// The circles of its erode brushes.
+    circles: Vec<(V3, f64)>,
+    /// The part of the line that it changes, in radians along the line.
+    own: (f64, f64),
+}
+
+/// The erode brushes of circles.
+fn brushes_of(circles: &[(V3, f64)]) -> Vec<ErodeBrush> {
+    (circles.iter())
+        .map(|&(center, radius)| ErodeBrush {
+            center,
+            radius,
+            hardness: 0.85,
+            flow: 1.0,
+        })
+        .collect()
 }
 
 impl Chain {
@@ -658,6 +740,14 @@ impl Chain {
             let crests = ridged(along / (GRAIN * spacing), side / spacing, m.seed);
             let e = m.height_m * reach * (0.2 + crests);
             mountains = soft_max(mountains, e, 0.03 * height);
+        }
+        // Coves and small headlands near the coast, more where the coast is
+        // rocky.
+        let band = 1.0 - ((f - 1.0) / COVE_BAND).abs().min(1.0);
+        if band > 0.0 {
+            let rocky = 0.35 + 1.3 * smoothstep(0.0, 0.25 * height, mountains);
+            let n = fractal_with(p, COVE_SIZE * r, self.seed ^ SALT_OUTLINE ^ 3, 4, 0);
+            f += COVES * rocky * band * n;
         }
         // A massif can reach the coast, and there the coast is steep.
         mountains *= smoothstep(0.85, 1.08, f);
@@ -792,13 +882,14 @@ impl Heightmap {
     }
 }
 
-/// The window of the cells of the erosion of a finished island chain.
-pub fn island_chain_window(line: &IslandLine, face_size: usize) -> Window {
-    let mut circles = line.circles();
-    if line.is_empty() {
-        circles = vec![([1.0, 0.0, 0.0], line.spec.radius)];
-    }
-    circle_window(&circles, face_size)
+/// The windows of the erosion of a finished island chain: one window for
+/// each group of islands, with cells as small as `circle_window` gives
+/// them. The groups are far apart, so no two windows change the same
+/// ground.
+pub fn island_chain_windows(line: &IslandLine, face_size: usize) -> Vec<Window> {
+    (line.groups().iter())
+        .map(|group| circle_window(&group.circles, face_size))
+        .collect()
 }
 
 /// Erodes a finished island chain and shapes its coasts. `erosion` holds the
@@ -809,16 +900,30 @@ pub fn island_chain_window(line: &IslandLine, face_size: usize) -> Window {
 /// and the sediment shape the coasts. `amount` from 0 to 1 sets the rate of
 /// the rivers. Returns the drops: the levels of the blocks minus the shaped
 /// levels. Lay each plan of the line before the step.
-pub fn erode_island_chain(erosion: &mut Erosion, line: &IslandLine, amount: f64) -> ErodeStep {
-    let brushes = line.brushes();
+pub fn erode_island_chain(
+    erosion: &mut Erosion,
+    line: &IslandLine,
+    part: usize,
+    amount: f64,
+) -> ErodeStep {
+    let groups = line.groups();
+    let brushes = groups
+        .get(part)
+        .map_or_else(Vec::new, |g| brushes_of(&g.circles));
+    let own = groups.get(part).map_or((0.0, 0.0), |g| g.own);
     let Some(chain) = line.chain.clone() else {
         return erosion.drops_since(erosion.levels(), &brushes);
     };
     let elevation = chain.elevation;
     let limits = line.spec.limits;
     let plan = line.plan_all();
-    erosion.lift_cells(&brushes, |_, dir, now| match plan.line.place(dir) {
-        LinePlace::On(at) => Some(plan.level_of(now, at, dir)),
+    // Whether each cell is on the part of the line of the group.
+    let mine: Vec<Cell<bool>> = erosion.levels().iter().map(|_| Cell::new(false)).collect();
+    erosion.lift_cells(&brushes, |i, dir, now| match plan.line.place(dir) {
+        LinePlace::On(at) => {
+            mine[i].set(at.u >= own.0 && at.u < own.1);
+            Some(plan.level_of(now, at, dir))
+        }
         _ => None,
     });
     let lifted = erosion.levels().to_vec();
@@ -836,7 +941,12 @@ pub fn erode_island_chain(erosion: &mut Erosion, line: &IslandLine, amount: f64)
     let eroded = erosion.levels().to_vec();
     let cell_km = erosion.cell_angle() * line.spec.world_km;
     let size = line.spec.radius * line.spec.world_km / ISLANDS_RADIUS_KM;
-    let shaped = coasts(&lifted, &eroded, erosion.side(), cell_km, size, elevation);
+    let mut shaped = coasts(&lifted, &eroded, erosion.side(), cell_km, size, elevation);
+    for (i, level) in shaped.iter_mut().enumerate() {
+        if !mine[i].get() {
+            *level = lifted[i];
+        }
+    }
     erosion.set_limits(limits);
     erosion.drops_since_to(&lifted, &shaped, &brushes)
 }

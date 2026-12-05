@@ -43,7 +43,8 @@ use vale_terrain::{
     PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, Patch, Plateau, PlateauStroke, Rain, Ridge, RidgeLine,
     SCARP_DROP_M, SCARP_WIDTH_KM, Scarp, ScarpStroke, SeamountStroke, Seamounts, Trench,
     TrenchLine, TrenchMargin, TrenchSide, Window, WindowHeights, erode_island_chain, erode_islands,
-    erode_margin, erode_trench, hotspot_windows, island_chain_window, margin_window, trench_window,
+    erode_margin, erode_trench, hotspot_windows, island_chain_windows, margin_window,
+    trench_window,
 };
 
 /// The radius of the world, in kilometers.
@@ -727,9 +728,12 @@ impl Strokes {
             line.push(p, FLOW);
         }
         line.finish(&map);
-        let window = island_chain_window(&line, FACE);
-        let mut erosion = erosion(&map, window, self.seed);
-        let step = erode_island_chain(&mut erosion, &line, EROSION);
+        let steps: Vec<_> = (island_chain_windows(&line, FACE).into_iter().enumerate())
+            .map(|(k, window)| {
+                let mut erosion = erosion(&map, window, self.seed);
+                erode_island_chain(&mut erosion, &line, k, EROSION)
+            })
+            .collect();
         map.begin_stroke();
         let mut from = 0;
         while from < line.len() {
@@ -737,7 +741,9 @@ impl Strokes {
             map.island_chain(&plan);
             from = plan.end;
         }
-        map.erode(&step);
+        for step in &steps {
+            map.erode(step);
+        }
         map.end_stroke();
         map
     }
