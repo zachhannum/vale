@@ -540,17 +540,30 @@ Water falls when the air saturates, and where the wind climbs a slope:
 
 ```
 P = min(C q / Δt, P_sat + P_oro)
-P_sat = max(0, q − RH_P q_s(T_a)) (1 − exp(−Δt / τ_P)) C / Δt
+P_sat = E(q − RH_P q_s(T_a), b) (1 − exp(−Δt / τ_P)) C / Δt
 P_oro = max(0, c_oro ρ_a q u·∇z_s)
 ```
 
-`T_a` is the free air at the mean height of the cell, so high ground saturates sooner. `τ_P = 2 h` is the time scale of rain. A step of the Earth is about a day, so nearly all the water above `RH_P q_s` falls in one step. `RH_P = 0.81` is tuned to the global mean precipitation of 2.7 mm/day of GPCP (Adler et al. 2018). The Earth preset gives 2.5 mm/day.
+The humidity inside a cell spreads about its mean `q` in a triangular distribution of the half-width `b = γ q_s`, after Smith (1990). `E(x, b)` is the mean of the water above the threshold over the distribution, with `r = x / b`:
+
+```
+E = 0                          for r ≤ −1
+E = b (1 + r)³ / 6             for −1 < r ≤ 0
+E = b (r + (1 − r)³ / 6)       for 0 < r < 1
+E = x                          for r ≥ 1
+```
+
+So a part of the cell rains while the mean humidity is below `RH_P q_s`, down to `(RH_P − γ) q_s`. Rosch et al. (2015) list the half-widths `γ q_s` of the schemes that scale the spread with `q_s`: `γ` is 0.075 to 0.1 near the ground and 0.15 to 0.3 in the free troposphere. The model takes `γ = 0.3`, the top of that range, because its rain comes from the free troposphere.
+
+In Smith (1990), the spread is about the saturation `q_s`, so condensation starts at a critical relative humidity `RH_c = 1 − γ`, which is 0.7 to 0.85. The model puts the spread about `RH_P q_s`, so its rain starts at a relative humidity of 0.51, below that range. `RH_P` and `γ` are both tuned. With the spread about `q_s` and `γ = 0.3`, the Earth preset at 32 gets 52.6 % in the main Köppen classes, against 59.5 % with the model values, and 3.9 % of the land of the world Naos gets less than 1 mm a year, against 1.4 %.
+
+`T_a` is the free air at the mean height of the cell, so high ground saturates sooner. `τ_P = 2 h` is the time scale of rain. A step of the Earth is about a day, so nearly all the water above `RH_P q_s` falls in one step. `RH_P = 0.81` is tuned with `γ` to the Köppen score and the checks of the Earth preset. The Earth preset at 32 gives a global mean precipitation of 1.9 mm/day, and GPCP gives 2.7 mm/day (Adler et al. 2018).
 
 `P_oro` is the upslope source of the linear theory of Smith and Barstad (2004), `C_w u·∇h`, with `C_w = ρ_ref q_s Γ_m / γ`. The model takes `Γ_m / γ = 1` and the humidity `q` of the column in place of `q_s`, so `c_oro = 1`. `z_s` is the mean height of the cells. Its gradient is the least-squares gradient of the grid. The model leaves out the delay of the fall of the water. The air that leaves the slope has lost its water, so a rain shadow forms on the far side.
 
 The precipitation of a step comes from `q` at the start of the step. The rain of a step takes at most the water of the column.
 
-Sources: Smith and Barstad (2004), Roe (2005), Adler et al. (2018).
+Sources: Smith (1990), Rosch et al. (2015), Smith and Barstad (2004), Roe (2005), Adler et al. (2018).
 
 ### Rain and snow
 
@@ -721,7 +734,8 @@ The app derives these values from the monthly means:
 | `f_h` | 0.5, 1, 1.5 | The Humidity setting |
 | `W_fc`, share of `W_fc` for a wet soil | 150 kg/m², 0.75 | Manabe (1969) |
 | `τ_P` | 2 h | Shorter than a step, so the excess falls in one step |
-| `RH_P` | 0.81 | Tuned to the 2.7 mm/day of GPCP (Adler et al. 2018) and to the checks |
+| `RH_P` | 0.81 | Tuned with `γ` to the Köppen score and the checks |
+| `γ` | 0.3 | The top of the range of the free troposphere in Rosch et al. (2015), after Smith (1990). Tuned with `RH_P` |
 | `c_oro` | 1 | Smith and Barstad (2004), with `Γ_m / γ = 1` |
 | `RH_c0` | 0.25 | Tuned to the cloud cover of ERA5 |
 | Change of `RH_c` with `w`, scale of `w` | 0.1, 0.01 m/s | After Slingo (1987) |
@@ -1097,6 +1111,8 @@ Roesch, A., Wild, M., Gilgen, H., & Ohmura, A. (2001). A new snow cover fraction
 
 Ronchi, C., Iacono, R., & Paolucci, P. S. (1996). The "cubed sphere": A new method for the solution of partial differential equations in spherical geometry. Journal of Computational Physics, 124(1), 93–114. https://doi.org/10.1006/jcph.1996.0047
 
+Rosch, J., Heus, T., Brueck, M., Salzmann, M., Mülmenstädt, J., Schlemmer, L., & Quaas, J. (2015). Analysis of diagnostic climate model cloud parameterisations using large-eddy simulations. Quarterly Journal of the Royal Meteorological Society, 141(691), 2199–2205. https://doi.org/10.1002/qj.2515
+
 Saad, Y. (2003). Iterative Methods for Sparse Linear Systems (2nd ed.). SIAM. https://doi.org/10.1137/1.9780898718003
 
 Saad, Y., & Schultz, M. H. (1986). GMRES: A generalized minimal residual algorithm for solving nonsymmetric linear systems. SIAM Journal on Scientific and Statistical Computing, 7(3), 856–869. https://doi.org/10.1137/0907058
@@ -1122,6 +1138,8 @@ Shields, A. L., Meadows, V. S., Bitz, C. M., Pierrehumbert, R. T., Joshi, M. M.,
 Showman, A. P., Wordsworth, R. D., Merlis, T. M., & Kaspi, Y. (2013). Atmospheric circulation of terrestrial exoplanets. In S. J. Mackwell, A. A. Simon-Miller, J. W. Harder, & M. A. Bullock (Eds.), Comparative Climatology of Terrestrial Planets (pp. 277–326). University of Arizona Press. https://doi.org/10.2458/azu_uapress_9780816530595-ch12
 
 Slingo, J. M. (1987). The development and verification of a cloud prediction scheme for the ECMWF model. Quarterly Journal of the Royal Meteorological Society, 113(477), 899–927. https://doi.org/10.1002/qj.49711347710
+
+Smith, R. N. B. (1990). A scheme for predicting layer clouds and their water content in a general circulation model. Quarterly Journal of the Royal Meteorological Society, 116(492), 435–460. https://doi.org/10.1002/qj.49711649210
 
 Smith, R. B., & Barstad, I. (2004). A linear theory of orographic precipitation. Journal of the Atmospheric Sciences, 61(12), 1377–1391. https://doi.org/10.1175/1520-0469(2004)061<1377:altoop>2.0.co;2
 

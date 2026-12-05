@@ -155,6 +155,9 @@ pub struct Params {
     pub rain_time_s: f64,
     /// The relative humidity above which water falls.
     pub rain_humidity: f64,
+    /// The half-width of the spread of the humidity inside a cell, as a
+    /// share of the saturation humidity, after Smith (1990).
+    pub rain_spread: f64,
     /// The factor of `ρ_a` in the upslope source of rain.
     pub orographic: f64,
     /// The critical relative humidity of clouds over still air, and its
@@ -261,6 +264,7 @@ impl Params {
             wet_share: 0.75,
             rain_time_s: 7200.0,
             rain_humidity: 0.81,
+            rain_spread: 0.3,
             orographic: 1.0,
             cloud_humidity: 0.25,
             cloud_humidity_shift: 0.1,

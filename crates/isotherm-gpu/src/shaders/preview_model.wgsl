@@ -92,7 +92,8 @@ struct Consts {
     lai_relax: f32,
     canopy_relax: f32,
     light_extinction: f32,
-    pad_f3: f32,
+    // The half-width of the spread of the humidity in a cell over `q_s`.
+    rain_spread: f32,
     pad_f4: f32,
     // `H_q`, in m.
     humidity_depth: f32,
@@ -489,11 +490,30 @@ fn wetness(soil: f32) -> f32 {
     return clamp(soil / C.wet_soil, 0.0, 1.0);
 }
 
+// The mean of `max(q' − c, 0)` over a triangular spread of `q'` about `q`
+// with the half-width `b`, after Smith (1990).
+fn excess(q: f32, c: f32, b: f32) -> f32 {
+    let x = q - c;
+    if b <= 0.0 || x >= b {
+        return max(x, 0.0);
+    }
+    if x <= -b {
+        return 0.0;
+    }
+    let r = x / b;
+    if r <= 0.0 {
+        let u = 1.0 + r;
+        return b * u * u * u / 6.0;
+    }
+    let u = 1.0 - r;
+    return b * (r + u * u * u / 6.0);
+}
+
 // The precipitation of a cell, in kg/(m² s), with the humidity `q`, the
 // saturation humidity `qs`, the upslope wind `up`, in m/s, and the column
 // `column`, in kg/m².
 fn precipitation(q: f32, qs: f32, up: f32, column: f32) -> f32 {
-    let saturated = max(q - C.rain_humidity * qs, 0.0) * C.rain_fall * column / C.dt;
+    let saturated = excess(q, C.rain_humidity * qs, C.rain_spread * qs) * C.rain_fall * column / C.dt;
     let orographic = max(C.orographic * C.air_density * q * up, 0.0);
     return min(saturated + orographic, max(q, 0.0) * column / C.dt);
 }
