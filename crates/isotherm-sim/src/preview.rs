@@ -30,6 +30,12 @@ fn saturation(t: f64, pressure_pa: f64) -> (f64, f64) {
     (q, q * 17.67 * 243.5 / ((t - 29.65) * (t - 29.65)))
 }
 
+/// The relative humidity of the infrared of a cell with the humidity `q`
+/// and the free air at `ts`.
+pub fn infrared_humidity(q: f64, ts: f64, pressure_pa: f64) -> f64 {
+    (q / saturation(ts, pressure_pa).0).clamp(0.05, 1.0)
+}
+
 /// The bands of 2° of latitude of the air that rains.
 pub const RAIN_BANDS: usize = 90;
 
@@ -375,8 +381,7 @@ impl PreviewModel {
             let ice = st.ice[i];
             let cloud = self.cloud[i];
             // The infrared takes the humidity of the model.
-            let rh = (self.moisture.humidity[i] / saturation(ts, ps).0).clamp(0.05, 1.0);
-            let lw = s.longwave_at(rh);
+            let lw = s.longwave_at(infrared_humidity(self.moisture.humidity[i], ts, ps));
             let optics = s.optics(st, i, cloud, self.moisture.canopy[i]);
             let albedo = optics.albedo;
             let (olr, dolr) = lw.cloudy_olr(ts, cloud);

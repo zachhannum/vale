@@ -3,6 +3,7 @@
 
 use isotherm_sim::model::cloud_reflectance;
 use isotherm_sim::observations::{CERES, radiation_checks};
+use isotherm_sim::preview::infrared_humidity;
 use isotherm_sim::{Grid, Model, Params, Radiation, STEPS_PER_YEAR, Setup};
 use isotherm_world::{Planet, World};
 
@@ -154,15 +155,18 @@ fn the_clear_sky_opens_the_window_of_the_surface() {
     let mut copy = Model::restore(&world, model.snapshot()).unwrap();
     copy.step();
     let (s, st, cloud) = (model.setup(), model.state(), copy.cloud_cover());
+    let ps = s.atmosphere.surface_pressure_pa;
     assert!(model.land().iter().all(|&l| l));
     assert!(cloud.iter().any(|&c| c > 0.1), "{cloud:?}");
     let (mut clear, mut opened) = (0.0, 0.0);
     for (i, &c) in cloud.iter().enumerate() {
         let ts = st.temperature[i] - s.lapse * model.height_m()[i];
         let area = model.grid().area(i);
-        let open = s.window(st.ground[i], ts, 0.0).0;
-        clear += (s.cloudy_olr(ts, 0.0).0 + open) * area;
-        opened += (open - s.window(st.ground[i], ts, c).0) * area;
+        let rh = infrared_humidity(model.water().humidity[i], ts, ps);
+        let lw = s.longwave_at(rh);
+        let open = s.window_at(&lw, st.ground[i], ts, 0.0).0;
+        clear += (lw.cloudy_olr(ts, 0.0).0 + open) * area;
+        opened += (open - s.window_at(&lw, st.ground[i], ts, c).0) * area;
     }
     let sphere = 4.0 * std::f64::consts::PI;
     let before = model.ledger().clear.sums[2];
