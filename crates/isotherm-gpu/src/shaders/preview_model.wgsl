@@ -536,18 +536,23 @@ fn through_air(ta: f32, cloud: f32, rh: f32) -> f32 {
 // `cloud`, and its derivatives by `tg` and by `ta`. The infrared takes the
 // relative humidity `rh`, and the latent heat the humidity of tier 1.
 fn ground_flux(tg: f32, ta: f32, wetness: f32, cloud: f32, rh: f32) -> vec3<f32> {
-    return surface_flux(tg, ta, wetness, cloud, rh, C.rh * saturation_setup(ta));
+    return surface_flux(tg, ta, wetness, cloud, rh, C.rh * saturation_setup(ta), 3.0e38);
 }
 
-// `ground_flux` with the humidity of the air and its derivative by `ta`.
-fn surface_flux(tg: f32, ta: f32, wetness: f32, cloud: f32, rh: f32, q: vec2<f32>) -> vec3<f32> {
+// `ground_flux` with the humidity of the air and its derivative by `ta`. A
+// latent heat above `most` stays at `most`.
+fn surface_flux(tg: f32, ta: f32, wetness: f32, cloud: f32, rh: f32, q: vec2<f32>, most: f32) -> vec3<f32> {
     let sg = saturation_setup(tg);
     let emissivity = 1.0 - through_air(ta, cloud, rh);
     let k = C.ground_exchange;
     let wet = k / C.cp * C.lv * wetness;
-    let flux = k * (tg - ta) + wet * (sg.x - q.x) + emissivity * SIGMA * (tg * tg * tg * tg - ta * ta * ta * ta);
-    let fg = k + wet * sg.y + 4.0 * emissivity * SIGMA * tg * tg * tg;
-    let fa = -k - wet * q.y - 4.0 * emissivity * SIGMA * ta * ta * ta;
+    var latent = vec3(wet * (sg.x - q.x), wet * sg.y, wet * q.y);
+    if latent.x > most {
+        latent = vec3(most, 0.0, 0.0);
+    }
+    let flux = k * (tg - ta) + latent.x + emissivity * SIGMA * (tg * tg * tg * tg - ta * ta * ta * ta);
+    let fg = k + latent.y + 4.0 * emissivity * SIGMA * tg * tg * tg;
+    let fa = -k - latent.z - 4.0 * emissivity * SIGMA * ta * ta * ta;
     return vec3(flux, fg, fa);
 }
 
@@ -691,6 +696,13 @@ fn cloud_cover(rh: f32, w: f32, p: f32) -> f32 {
 
 // The humidity of the column `column`, in kg/m², after a step with the
 // evaporation `a (q_s − q)` implicit, and the evaporation, in kg/(m² s).
+// The equilibrium evaporation of Priestley and Taylor (1972) of the energy
+// `available` at the temperature `t`, in kg/m²/s.
+fn equilibrium(t: f32, available: f32) -> f32 {
+    let e = C.lv / C.cp * saturation(t).y;
+    return min(C.priestley_taylor * e / (1.0 + e), 1.0) * max(available, 0.0) / C.lv;
+}
+
 fn column_step(q: f32, qs: f32, a: f32, p: f32, column: f32) -> vec2<f32> {
     let next = max((q + C.dt * a * qs - C.dt * p / column) / (1.0 + C.dt * a), 0.0);
     return vec2(next, column * (next - q) / C.dt + p);
@@ -792,8 +804,10 @@ fn physics(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocati
             let to_ground = sun * op.y;
             w.light = to_ground;
             let tg = st.g;
-            // The latent heat takes the humidity of the model.
-            let gf = surface_flux(tg, ts, C.ground_wetness * wetness(wt.y), cloud, rh, vec2(q_cell, 0.0));
+            // The latent heat takes the humidity of the model, and it is at
+            // most the equilibrium evaporation of the light of the ground.
+            let most = C.lv * equilibrium(ts, to_ground);
+            let gf = surface_flux(tg, ts, C.ground_wetness * wetness(wt.y), cloud, rh, vec2(q_cell, 0.0), most);
             let wn = window(tg, ts, cloud, rh);
             let a = C.land_capacity / C.dt + gf.y + wn.y;
             let rg = to_ground - gf.x - wn.x;
@@ -1065,8 +1079,11 @@ fn update(@builtin(global_invocation_id) id: vec3<u32>) {
         // The ground meets the humidity at its height, `f q`.
         let f = height_share(tr.height);
         var col = column_step(q, saturation(tg).x / f, rate * f, precip, column);
-        if C.dt * col.y > soil + inflow {
-            col.y = (soil + inflow) / C.dt;
+        // At most the equilibrium evaporation of the light of the ground,
+        // and at most the water of the soil.
+        let most = equilibrium(ta, work[i].light);
+        if col.y > most || C.dt * col.y > soil + inflow {
+            col.y = min(most, (soil + inflow) / C.dt);
             col.x = q + C.dt * (col.y - precip) / column;
         }
         wt.x = max(col.x, 0.0);
@@ -1476,9 +1493,7 @@ fn bound_sea(@builtin(global_invocation_id) id: vec3<u32>) {
     if ocean[i].water == OPEN {
         gain = (C.air_capacity + C.ocean_capacity) * (t - ocean[i].before) / C.dt;
     }
-    let available = max(work[i].light + max(gain, 0.0), 0.0);
-    let e = C.lv / C.cp * saturation(t).y;
-    let most = min(C.priestley_taylor * e / (1.0 + e), 1.0) * available / C.lv;
+    let most = equilibrium(t, work[i].light + max(gain, 0.0));
     let excess = work[i].evap - most;
     if excess > 0.0 {
         let column = C.column * terrain[i].slope.w;

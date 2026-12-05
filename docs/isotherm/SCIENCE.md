@@ -575,6 +575,8 @@ A = S_s + max(0, F_o)
 
 The equilibrium evaporation is the rate of a wet surface with little advection of dry air. The model uses it as an upper bound, not as the rate. `A` has no net infrared of the surface, because the open water shares the temperature of its air, so the model has no net infrared between them. `A` has no heat that the column stores or gives up, because the column loses most of its heat to space and to the transport of the air. The bound is thus looser than the equilibrium evaporation of the net radiation, and it does not bound the evaporation of a warming season. On the Earth preset, it bounds few steps of the sea cells. On a tidally locked Earth, it bounds the evaporation of the day side.
 
+The ground of a land cell has the same bound, with `A = S_g`, the light that the ground absorbs in the step, and `ε` at the temperature of the air at the height of the cell. The bound applies twice. In the energy balance of the ground, a latent heat above `L_v` times the bound stays at that value, with no derivative by the temperatures. In the step of the water, the evaporation is at most the bound. With no bound on the ground, the rain of the air heats the ground, and the ground gives the heat back as evaporation: on a tidally locked Earth at grid 16, the global `L_v P` is then above the light that the surface absorbs.
+
 In the frame of the moist static energy, the latent heat of the evaporation of the sea goes into the air of the same cell. So the bound does not cool the surface. It keeps the air drier than the bulk formula would.
 
 Sources: Manabe (1969), DeCosmo et al. (1996), Hartmann (2016), Priestley and Taylor (1972), Allen et al. (1998), Kelliher et al. (1995).

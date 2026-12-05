@@ -590,7 +590,11 @@ impl PreviewModel {
                     s.height_m[i],
                     s.humidity_scale_m,
                 );
-                let (flux, fg, fa) = s.ground_flux_with(&lw, tg, ts, wetness, cloud, q);
+                // The latent heat of the ground is at most the equilibrium
+                // evaporation of the light that the ground absorbs.
+                let most =
+                    p.lv * water::equilibrium_evaporation(&p, saturation(ts, ps).1, to_ground);
+                let (flux, fg, fa) = s.ground_flux_with(&lw, tg, ts, wetness, cloud, q, most);
                 let (w, wg, wa) = s.window_at(&lw, tg, ts, cloud);
                 let a = p.land_capacity / dt + fg + wg;
                 let rg = to_ground - flux - w;
@@ -798,8 +802,13 @@ impl PreviewModel {
                 let q = mo.humidity[i];
                 let (mut next, mut evaporation) =
                     water::column_step(q, qs / f, rate * f, precip, s.column(i), dt);
-                if dt * evaporation > soil + inflow {
-                    evaporation = (soil + inflow) / dt;
+                // The evaporation is at most the equilibrium evaporation of
+                // the light that the ground absorbs, and at most the water
+                // of the soil.
+                let dqs = saturation(ta, ps).1;
+                let most = water::equilibrium_evaporation(&p, dqs, self.surface_light[i]);
+                if evaporation > most || dt * evaporation > soil + inflow {
+                    evaporation = most.min((soil + inflow) / dt);
                     next = q + dt * (evaporation - precip) / s.column(i);
                 }
                 mo.humidity[i] = next.max(0.0);
