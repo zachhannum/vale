@@ -256,14 +256,35 @@ pub fn fits(engine: Engine, face_size: usize, available: Option<u64>) -> bool {
     bytes + RESERVE <= available.unwrap_or(FIXED_BUDGET)
 }
 
-/// The face sizes of the quality setting: the simulation grid only.
-pub fn qualities() -> Vec<usize> {
-    vec![SIM_GRID]
+/// The face size of the finishing grid of a new world: Fine.
+pub const DEFAULT_QUALITY: usize = 128;
+
+/// The memory of a run at the simulation grid, on the engine that needs
+/// more, with the finishing step at the finishing grid of face size
+/// `quality`.
+pub fn finished_run_bytes(quality: usize) -> u64 {
+    run_bytes(SIM_GRID).max(gpu_run_bytes(SIM_GRID))
+        + crate::finish::finish_bytes(quality, SIM_GRID)
 }
 
-/// The face size of a new run: the simulation grid.
+/// The face sizes of the quality setting whose run fits in `budget` with
+/// `RESERVE` left, from [`budget`]. `None`: the fixed budget. Coarse is
+/// always offered.
+pub fn qualities(budget: Option<u64>) -> Vec<usize> {
+    let total = budget.unwrap_or(FIXED_BUDGET);
+    QUALITIES
+        .into_iter()
+        .filter(|&n| n == SIM_GRID || finished_run_bytes(n) + RESERVE <= total)
+        .collect()
+}
+
+/// The quality of a new world: [`DEFAULT_QUALITY`], or the largest offered
+/// quality below it.
 pub fn default_quality(offered: &[usize]) -> usize {
-    offered.first().copied().unwrap_or(SIM_GRID)
+    (offered.iter().copied())
+        .filter(|&n| n <= DEFAULT_QUALITY)
+        .max()
+        .unwrap_or(SIM_GRID)
 }
 
 #[cfg(test)]
@@ -305,6 +326,17 @@ mod tests {
         for (n, mb) in table {
             let got = run_bytes(n) as f64 / f64::from(1 << 20);
             assert!((got - mb).abs() < 0.05, "{n}: {got:.2} MB");
+        }
+    }
+
+    #[test]
+    fn the_memory_of_a_finished_run_is_the_table_of_the_design() {
+        // The table "Memory of a run with the finishing step" in
+        // `docs/isotherm/DESIGN.md`, in MB of 2^20 bytes.
+        let table = [(32, 57.2), (64, 82.0), (128, 156.2), (256, 453.1)];
+        for (n, mb) in table {
+            let got = finished_run_bytes(n) as f64 / f64::from(1 << 20);
+            assert!((got - mb).abs() < 0.06, "{n}: {got:.2} MB");
         }
     }
 
@@ -370,9 +402,13 @@ mod tests {
     }
 
     #[test]
-    fn the_quality_setting_offers_the_simulation_grid() {
-        assert_eq!(qualities(), vec![SIM_GRID]);
-        assert_eq!(default_quality(&qualities()), 32);
+    fn the_quality_setting_offers_the_grids_that_fit() {
+        assert_eq!(qualities(Some(0)), vec![SIM_GRID]);
+        assert_eq!(qualities(Some(u64::MAX)), QUALITIES.to_vec());
+        assert_eq!(default_quality(&qualities(Some(0))), 32);
+        assert_eq!(default_quality(&qualities(Some(u64::MAX))), 128);
+        let fine = finished_run_bytes(128) + RESERVE;
+        assert_eq!(qualities(Some(fine)), vec![32, 64, 128]);
     }
 
     #[test]

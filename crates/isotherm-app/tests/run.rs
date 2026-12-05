@@ -3,6 +3,7 @@
 
 use isotherm_app::app::{IsothermApp, Layout};
 use isotherm_app::document::Document;
+use isotherm_app::explore::Layer;
 use isotherm_app::run::{CapsuleState, Maps, Phase, Progress};
 use isotherm_fields::{KEEP_YEARS, Output, Period};
 use isotherm_sim::{RunState, STEPS_PER_YEAR};
@@ -20,7 +21,7 @@ fn world_file(dir: &std::path::Path) -> std::path::PathBuf {
 
 fn open(path: &std::path::Path) -> IsothermApp {
     let mut app = IsothermApp::new(Document::open(path).unwrap(), Layout::Pad);
-    app.quality = FACE;
+    app.grid = FACE;
     app
 }
 
@@ -145,12 +146,10 @@ fn an_undo_back_to_the_settings_of_the_run_makes_it_current_again() {
     app.play();
     assert_eq!(app.phase(), Phase::Running);
 
-    // A new quality makes the result out of date, and the old one makes it
-    // current again.
-    app.set_quality(8);
-    assert_eq!(app.phase(), Phase::Paused);
-    assert!(app.stale());
-    app.set_quality(FACE);
+    // A new quality only changes the finishing grid, so the run goes on and
+    // its result stays current.
+    app.set_quality(64);
+    assert_eq!(app.phase(), Phase::Running);
     assert!(!app.stale());
 }
 
@@ -303,7 +302,7 @@ fn the_world_file_keeps_the_result_and_its_out_of_date_state() {
     );
 
     let mut app = IsothermApp::new(Document::open(&path).unwrap(), Layout::Pad);
-    assert_eq!(app.quality, FACE);
+    assert_eq!(app.grid, FACE);
     assert_eq!(app.capsule(), CapsuleState::OutOfDate);
     assert_eq!(app.maps(), Some(&maps));
     app.undo();
@@ -386,4 +385,140 @@ fn a_warm_start_from_the_state_of_another_grid_starts_cold() {
         "{text}"
     );
     assert!(text.ends_with(", not stable"), "{text}");
+}
+
+#[test]
+fn the_finishing_step_gives_the_temperature_the_rain_and_the_snow_on_its_grid() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = open(&world_file(dir.path()));
+    app.set_quality(16);
+    app.start_run();
+    run_to(&mut app, u64::from(STEPS_PER_YEAR));
+    let maps = app.maps().expect("the maps of a year");
+    let finished = maps.finished.as_deref().expect("the finished maps");
+    assert_eq!(finished.face_size(), Some(16));
+    for output in [Output::Temperature, Output::Precipitation, Output::Snowfall] {
+        let field = finished.field(output).expect("a finished output");
+        assert!(field.get(Period::Year).is_some(), "{output:?}");
+    }
+    // The layers of the temperature and the rain read the finished maps,
+    // and the others read the maps of the run.
+    for layer in [
+        Layer::Temperature,
+        Layer::Precipitation,
+        Layer::Snow,
+        Layer::ClimateClass,
+    ] {
+        assert_eq!(
+            app.layer_maps(layer).unwrap().face_size(),
+            Some(16),
+            "{layer:?}"
+        );
+    }
+    assert_eq!(
+        app.layer_maps(Layer::Humidity).unwrap().face_size(),
+        Some(FACE)
+    );
+    // At the grid of the run, there is no finishing step.
+    app.set_quality(FACE);
+    assert!(app.maps().unwrap().finished.is_none());
+}
+
+/// In a window, a thread builds the tables of the finishing step, and a
+/// new run keeps the tables of the quality that did not change.
+#[test]
+fn a_thread_builds_the_tables_of_the_finishing_step_and_a_new_run_keeps_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = open(&world_file(dir.path()));
+    app.start_run();
+    run_to(&mut app, u64::from(STEPS_PER_YEAR));
+    app.set_threaded();
+    app.set_quality(8);
+    assert!(
+        app.finishing().is_none(),
+        "the tables wait for their thread"
+    );
+    // While the new tables build, the maps keep finished values.
+    app.update_run();
+    let kept = app.maps().and_then(|m| m.finished.as_deref());
+    assert!(kept.is_some(), "the maps keep finished values");
+    let start = std::time::Instant::now();
+    let finished = |app: &IsothermApp| {
+        (app.maps().and_then(|m| m.finished.as_deref())).is_some_and(|f| f.face_size() == Some(8))
+    };
+    while !finished(&app) {
+        app.update_run();
+        assert!(start.elapsed().as_secs() < 60, "no finished maps");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let tables = app.finishing().expect("the built tables");
+    app.start_run();
+    let again = app.finishing().expect("the same tables");
+    assert!(std::sync::Arc::ptr_eq(&tables, &again));
+}
+
+/// The quality setting is saved in the world file, and the world opens
+/// at it.
+#[test]
+fn the_world_opens_at_its_saved_quality() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = world_file(dir.path());
+    let mut app = open(&path);
+    let Some(&other) = app.qualities.iter().find(|&&q| q != app.quality) else {
+        // The device offers one quality only.
+        return;
+    };
+    app.set_quality(other);
+    drop(app);
+    assert_eq!(open(&path).quality, other);
+}
+
+/// The share of the cells of the simulation grid, over the 12 months,
+/// whose mean finished rain at Fine is within 25 % of their rain, for the
+/// saved run of the world file `ISOTHERM_SHARE_WORLD`.
+#[test]
+#[ignore = "manual"]
+fn manual_share_of_the_cells_within_25_percent() {
+    let Ok(path) = std::env::var("ISOTHERM_SHARE_WORLD") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let copy = dir.path().join("world.gpkg");
+    std::fs::copy(&path, &copy).unwrap();
+    let mut app = IsothermApp::new(Document::open(&copy).unwrap(), Layout::Pad);
+    app.use_quality(128);
+    let maps = app.maps().expect("a saved run");
+    let finished = maps.finished.as_deref().expect("finished maps");
+    let grid = isotherm_sim::Grid::new(maps.face_size().unwrap());
+    let world = &app.doc.world;
+    let constants = isotherm_finish::Constants::new(world, &isotherm_sim::Params::earth());
+    let size = finished.face_size().unwrap();
+    let finisher = isotherm_finish::Finisher::new(world, &grid, size, constants);
+    let coarse = maps.field(Output::Precipitation).unwrap();
+    let fine = finished.field(Output::Precipitation).unwrap();
+    let (mut all, mut all_in, mut wet, mut wet_in) = (0usize, 0usize, 0usize, 0usize);
+    for m in 0..12 {
+        let mut sums = vec![(0.0f64, 0.0f64); grid.len()];
+        for (i, &v) in fine.months[m].iter().enumerate() {
+            let a = f64::from(finisher.areas()[i]);
+            let s = &mut sums[finisher.parent(i)];
+            s.0 += a * f64::from(v);
+            s.1 += a;
+        }
+        for (c, &(rain, area)) in sums.iter().enumerate() {
+            let pc = f64::from(coarse.months[m][c]).max(0.0);
+            let within = (rain / area - pc).abs() <= 0.25 * pc + 1e-6;
+            all += 1;
+            all_in += usize::from(within);
+            if pc > 0.5 {
+                wet += 1;
+                wet_in += usize::from(within);
+            }
+        }
+    }
+    println!(
+        "SHARE {size}: {:.1} % of all cells, {:.1} % of the cells above 0.5 mm/day",
+        100.0 * all_in as f64 / all as f64,
+        100.0 * wet_in as f64 / wet as f64
+    );
 }

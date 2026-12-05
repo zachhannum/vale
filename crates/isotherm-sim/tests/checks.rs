@@ -276,6 +276,7 @@ fn with_run<T>(
         fields: fields.iter().map(|(o, f)| (*o, f)).collect(),
         radius_m: 6.371e6,
         fine: None,
+        finished: None,
     };
     f(&run)
 }

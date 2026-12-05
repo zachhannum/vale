@@ -466,6 +466,30 @@ impl WorldFile {
         Ok(())
     }
 
+    /// Writes the face size of the finishing grid of the quality setting.
+    /// This gets no undo step.
+    pub fn set_quality(&mut self, face_size: usize) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO isotherm_meta (key, value) VALUES ('quality', ?1)",
+            [face_size.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// The face size of the finishing grid of the quality setting, if the
+    /// file has one.
+    pub fn quality(&self) -> Result<Option<usize>, StoreError> {
+        let value: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM isotherm_meta WHERE key = 'quality'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(value.and_then(|v| v.parse().ok()))
+    }
+
     pub fn can_undo(&self) -> bool {
         self.undo_steps > 0
     }

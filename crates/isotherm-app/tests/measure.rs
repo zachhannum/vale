@@ -21,7 +21,7 @@ fn the_measure_ends_soon_and_gives_a_finite_year() {
     let year = speed.year_seconds(None);
     assert!(year.is_finite() && year > 0.0, "{year}");
     eprintln!("{year:.1} s a year");
-    assert_eq!(memory::qualities(), vec![memory::SIM_GRID]);
+    assert!(memory::qualities(None).contains(&memory::SIM_GRID));
     eprintln!("the measure took {:.2?}", start.elapsed());
 }
 

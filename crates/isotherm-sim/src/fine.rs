@@ -268,6 +268,22 @@ impl Fine {
         self.temperature_of(temperature, &self.corners(face, x, y), height_m, land)
     }
 
+    /// The spline of `values` of each cell at a direction, over the cells
+    /// of the kind `land`, with no lapse rate.
+    pub fn value_at(&self, values: &[f32], d: Vector, land: bool) -> f32 {
+        let (face, x, y) = self.texel_of(d);
+        self.blend(&self.corners(face, x, y), land, |c| values[c])
+    }
+
+    /// The spline of `values` of each cell at a direction, over the cells
+    /// of both kinds.
+    pub fn spline_at(&self, values: &[f32], d: Vector) -> f32 {
+        let (face, x, y) = self.texel_of(d);
+        (self.corners(face, x, y).iter())
+            .map(|&(c, w)| w * values[c])
+            .sum()
+    }
+
     /// `map` of the fine temperature of each texel of one face.
     pub fn temperature_face<T>(
         &self,

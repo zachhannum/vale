@@ -26,7 +26,7 @@ fn a_saved_run_continues_when_the_world_opens_again() {
     WorldFile::create(&path, &World::flat("Resume", Planet::earth(), 16), "").unwrap();
 
     let mut h = harness_with((1194.0, 834.0), app(&path));
-    h.state_mut().quality = 8;
+    h.state_mut().grid = 8;
     h.state_mut().toggle_run();
     while steps(h.state()) < 400 {
         h.step();
@@ -110,11 +110,13 @@ fn a_result_of_another_grid_opens_and_a_new_run_uses_the_simulation_grid() {
         file.save_run(&run).unwrap();
     }
     let mut h = harness_with((1194.0, 834.0), app(&path));
-    assert_eq!(h.state().quality, isotherm_app::memory::SIM_GRID);
+    assert_eq!(h.state().grid, isotherm_app::memory::SIM_GRID);
     let face = |app: &IsothermApp| app.run.borrow().sim.as_ref().map(|sim| sim.face_size());
     assert_eq!(face(h.state()), Some(64));
     assert_eq!(steps(h.state()), 360);
     assert!(h.state().maps().is_some());
+    // The result of another grid has no finishing step.
+    assert!(h.state().maps().unwrap().finished.is_none());
     assert!(h.state().stale());
     h.state_mut().toggle_run();
     h.run_steps(2);
@@ -197,4 +199,39 @@ fn the_earth_preset_opens_in_place_of_the_last_world() {
     assert_eq!(app.screen, Screen::World);
     assert_eq!(app.doc.world.name, "Earth");
     assert!(app.doc.file.is_none());
+}
+
+/// A world file saved before the finishing step holds the means of the
+/// simulation grid only. It opens with the finished values of the quality
+/// setting.
+#[test]
+fn a_run_saved_before_the_finishing_step_opens_with_finished_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("world.gpkg");
+    let world = World::flat("Old", Planet::earth(), 16);
+    WorldFile::create(&path, &world, "").unwrap();
+    {
+        let mut run = isotherm_sim::Model::new(&world, 8).snapshot();
+        let ones = vec![1.0; isotherm_fields::cells(8)];
+        let values: Vec<&[f64]> = vec![&ones; Output::ALL.len()];
+        let mut means = Means::new(8, &Output::ALL);
+        for month in 0..12 {
+            for _ in 0..isotherm_sim::STEPS_PER_MONTH {
+                means.add(month, &values);
+            }
+            means.close();
+        }
+        run.means = means;
+        run.step = 360;
+        let (mut file, _) = WorldFile::open(&path).unwrap();
+        file.save_run(&run).unwrap();
+    }
+    let mut app = app(&path);
+    app.set_quality(16);
+    assert_eq!(app.grid, 8);
+    let maps = app.maps().expect("the saved result");
+    let finished = maps.finished.as_deref().expect("the finished values");
+    assert_eq!(finished.face_size(), Some(16));
+    let rain = finished.field(Output::Precipitation).unwrap();
+    assert!(rain.year.iter().all(|&p| (p - 1.0).abs() < 1e-4));
 }

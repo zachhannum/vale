@@ -768,6 +768,74 @@ The app derives these values from the monthly means:
 
 `L` is the hours of daylight, and `N` is the days of the month. `I` is the heat index of the year, and `a` is the cubic function of `I` of Thornthwaite. The fit of Stull holds from 5 % to 99 % of relative humidity and from −20 °C to 50 °C.
 
+### Finishing step
+
+The finishing step brings the monthly means of the simulation grid to the finishing grid of the quality setting, at the end of each month. It gives the surface air temperature, the precipitation, and the snowfall. It does not change the simulation. Each cell of the finishing grid is in one cell of the simulation grid, because the finishing grid has a power of two times the cells of the simulation grid on each face. A cell is land if most of its texels are land. Its height `z` is the mean height of its land texels.
+
+The temperature is the temperature of the section "Lapse rate" at the center of the cell and at its height `z`.
+
+The precipitation has three parts. The first part is the background field `P_bg`, the B-spline of the precipitation of the cells of the kind of the cell, as for the temperature. The second part is the orographic rain `P_oro` of the linear model of Smith and Barstad (2004):
+
+```
+P̂_oro(k, l) = C_w i σ ĥ(k, l) / ((1 − i m H_w)(1 + i σ τ_c)(1 + i σ τ_f))
+σ = U k + V l
+m² = (N_m² − σ²)(k² + l²) / σ²
+C_w = ρ_v Γ_m / Γ
+H_w = R_v T² / (L Γ)
+```
+
+`ĥ` is the Fourier transform of the heights, with the sea at 0. `(U, V)` is the monthly surface wind. Where `m²` is positive, the waves propagate, and `m` has the sign of `σ`. Elsewhere, the waves decay, and `m` is positive imaginary. `ρ_v = ρ_vs min(q / q_s, 1)` is the density of the water vapor of the air. `ρ_vs` is its density at saturation at the temperature `T` at sea level, from the saturation pressure of Bolton (1980), and `q` is the monthly humidity of the model. The model of Smith and Barstad assumes saturated air. The upslope term of the section "Precipitation" also takes the humidity of the model in place of `q_s`. `Γ` is the lapse rate of the model. `Γ_m` is the moist adiabatic lapse rate (Stull 2017):
+
+```
+Γ_m = g (1 + L r_s / (R_d T)) / (c_p + L² ε r_s / (R_d T²))
+```
+
+`r_s` is the mixing ratio at saturation. The moist buoyancy frequency `N_m` is the constant of Smith and Barstad (2004). The lapse rate of the model is fixed, so it gives no moist stability of its own.
+
+The model solves the equation on tiles. Each face has 4 by 4 tiles. A tile has a core of a quarter of the face and a margin of 1.5 cores on each side, from the next faces where it passes the edge, so a tile is as wide as a face. The heights first lose their mean over the tapered cells, and a Hann window then takes them to 0 across the margin outside the band of the blend. The rain depends only on the slopes, so the mean changes nothing, and the taper of a plateau makes no slopes. The airflow term `1 / (1 − i m H_w)` has a long tail upwind and downwind, so the margin is wide.
+
+The spectrum of the rain is multiplied by a Gaussian of one cell, `exp(−((k Δx)² + (l Δy)²) / 2)`. At these grids, each resolved wave is hydrostatic (`σ ≪ N_m`), and a step of the coast at the scale of a cell makes the spectral slope `i σ ĥ` ring with a period of 2 cells. The Gaussian has no negative lobes, so the rain does not ring. The wind, `T`, and `q` of a tile are the means over its core, by area. The mean wind is the mean of the wind vectors of the cells in 3-D, turned into the axes of the tile at its center. A tile with a wind below 0.5 m/s has no orographic rain.
+
+The rain of two tiles blends linearly across the line between them, over a band of a quarter of the core on each side of the line. The rain of two faces blends in the same way across their edge. The rain of a face in its band beyond the edge comes from the tile at the edge. So a change of the wind from one tile to the next gives no step in the rain.
+
+The third part makes the water budget. The weight of a cell is `w = max(P_bg + P_oro, 0.05 P_bg)`. The floor keeps some weight in each cell of the simulation grid that has rain, so no cell becomes a flat square. The finished precipitation of cell `i` is the weight times a smooth factor:
+
+```
+P̃_i = w_i F(x_i)
+```
+
+`F` is the B-spline of the factor `f_c` of each cell `c` of the simulation grid, over the cells of both kinds. At the start, `f_c = P_c / w̄_c`, where `w̄_c` is the mean weight over `c` by area. Six passes (`SMOOTH_PASSES`) then scale each factor by `P_c` over the mean of `P̃` over `c`, as in the smooth interpolation of Tobler (1979). Three scales end the step:
+
+1. Each cell of `c` is scaled by `s_c = P_c / P̄_c`, bounded to 0.8 to 1.25. `P̄_c` is the mean of `P̃` over `c`, by area. If `P̄_c` is 0, each cell of `c` gets `P_c`.
+2. Each cell is scaled by the B-spline of `b_c`, the total of `P` over the 3 by 3 cells of the simulation grid around `c` over the total of the rain of step 1 there, by area. At a corner of the cube, the 3 by 3 cells hold 8 cells, and each counts once.
+3. All cells are scaled so that the total of the finished rain, by area, is the total of `P`.
+
+The finishing step is a diagnostic. The water budget of the model stays on the simulation grid. A smooth field cannot keep the exact budget of a dry cell next to wet cells: the cell would become a square of no rain. Step 2 keeps the extra rain of such a cell in its neighborhood.
+
+The bounds of step 1 hold only for the scale of step 1. Two cells next to each other with the scales 0.8 and 1.25 differ by a factor of up to 1.5625 at their edge after step 1. Steps 2 and 3 come after the cap, so no bound holds for the budget of one cell. The share of the cells within 25 % of their rain is a measure of a run, and the design gives it.
+
+The precipitation of the simulation grid already has an upslope term at the scale of its cells, as the section "Precipitation" says. The rule keeps only the shape of `P_oro` inside each cell, so the orographic rain does not count twice.
+
+The snowfall is `P_i` times the share of snow of the section "Rain and snow" at the finished temperature.
+
+| Constant | Value | Source |
+| --- | --- | --- |
+| `τ_c`, `τ_f` | 1,000 s | Smith and Barstad (2004), who give 200 to 2,000 s |
+| `N_m` | 0.005 1/s | Smith and Barstad (2004) |
+| Bounds of step 1 (`CAP`) | 0.8 to 1.25 | Numerical choice |
+| Passes of the smooth factor (`SMOOTH_PASSES`) | 6 | Numerical choice |
+| Floor of the weight (`FLOOR`) | 0.05 of `P_bg` | Numerical choice |
+| Calm wind (`CALM_M_S`) | 0.5 m/s | Numerical choice |
+| Tiles, margin, and band | 4 by 4 tiles on a face, a margin of 1.5 cores, a band of a quarter of the core | Numerical choice |
+| Width of the filter of the spectrum | 1 cell | Numerical choice |
+| `R_v` | 461.5 J/(kg K) | Stull (2017) |
+| `L` | 2.5 × 10⁶ J/kg | Stull (2017) |
+| `ε` | 0.622 | Stull (2017) |
+
+The source of Smith and Barstad (2004) is not yet checked against its full text.
+
+Sources: Smith and Barstad (2004), Bolton (1980), Stull (2017), Tobler (1979).
+
 ### Constants of the water cycle
 
 | Constant | Value | Origin |
@@ -1030,7 +1098,7 @@ The check of each western boundary current divides the mean speed of the yearly 
 
 The Köppen score classifies the monthly temperature and precipitation of the run on each cell that is land in the model and in the observations, without the cells south of 60° S. It compares the classes with the reference classes and with the map of Beck et al., by area.
 
-`scripts/isotherm-data/points.py` writes the yearly mean temperature of each land point of the 1° climatology of Beck et al., without Antarctica, to the file `earth-points.txt` of `isotherm-sim`. The height of a point is the mean of ETOPO 2022 over the land texels of the point. The check of the land points compares each point with the fine temperature of the model at that height, and it weights each point by its area.
+`scripts/isotherm-data/points.py` writes the yearly mean temperature and the yearly mean precipitation of each land point of the 1° climatology of Beck et al., without Antarctica, to the file `earth-points.txt` of `isotherm-sim`. The height of a point is the mean of ETOPO 2022 over the land texels of the point. The checks of the land points compare each point with the fine temperature of the model at that height and with the B-spline of the precipitation over the land cells. They use the finished values if the run has them, and they weight each point by its area. The check of the rain shadow divides the mean precipitation of the land points at 40 to 50° S from 71 to 66° W by that from 76 to 72.5° W.
 
 North, Cahalan, and Coakley fit the yearly mean as `T(x) = T_0 + T_2 P_2(x)`, with `x` the sine of the latitude, `T_0 = 14.9 °C`, and `T_2 = −28.0 °C`. The equator is then `1.5 |T_2| = 42 °C` warmer than the pole. A test fits the same curve to the model after 12 years on a grid of 32 cells on each face, and it requires a difference within 5 °C of 42 °C.
 
@@ -1269,6 +1337,8 @@ Stull, R. (2017). Practical Meteorology: An Algebra-based Survey of Atmospheric 
 Sverdrup, H. U. (1947). Wind-driven currents in a baroclinic ocean; with application to the equatorial currents of the eastern Pacific. Proceedings of the National Academy of Sciences, 33(11), 318–326. https://doi.org/10.1073/pnas.33.11.318
 
 Thornthwaite, C. W. (1948). An approach toward a rational classification of climate. Geographical Review, 38(1), 55–94. https://doi.org/10.2307/210739
+
+Tobler, W. R. (1979). Smooth pycnophylactic interpolation for geographical regions. Journal of the American Statistical Association, 74(367), 519–530. https://doi.org/10.1080/01621459.1979.10481647
 
 Trottenberg, U., Oosterlee, C. W., & Schüller, A. (2001). Multigrid. Academic Press.
 

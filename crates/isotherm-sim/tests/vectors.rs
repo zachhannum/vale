@@ -185,6 +185,7 @@ fn turned_checks(r: &Reference, turn: fn(f64, f64) -> (f64, f64)) -> Vec<Check> 
         fields: fields.iter().map(|(o, f)| (*o, f)).collect(),
         radius_m: 6.371e6,
         fine: None,
+        finished: None,
     };
     checks(&run, r).unwrap()
 }
@@ -441,6 +442,7 @@ fn the_currents_of_64_score_the_current_checks_of_a_fine_grid() {
             fields: fields.iter().map(|(o, f)| (*o, f)).collect(),
             radius_m: 6.371e6,
             fine: None,
+            finished: None,
         };
         let checks = checks(&run, &r).unwrap();
         let pattern = value(&checks, "current_pattern");
