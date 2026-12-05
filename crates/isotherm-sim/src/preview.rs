@@ -374,8 +374,8 @@ impl PreviewModel {
                 let to_ground = self.sun[i] * optics.ground;
                 let tg = st.ground[i];
                 let wetness = p.ground_wetness * water::wetness(&p, self.moisture.soil[i]);
-                let (flux, fg, fa) = s.ground_flux(tg, ts, wetness);
-                let (w, wg, wa) = s.window(tg, ts);
+                let (flux, fg, fa) = s.ground_flux(tg, ts, wetness, cloud);
+                let (w, wg, wa) = s.window(tg, ts, cloud);
                 let a = p.land_capacity / dt + fg + wg;
                 let rg = to_ground - flux - w;
                 net += flux - to_ground + fg * rg / a;
@@ -394,14 +394,14 @@ impl PreviewModel {
                 let k = s.floe_conductance(st, i);
                 let light = self.sun[i] * optics.ground;
                 let tsurf = st.ground[i].min(p.melting_k);
-                let (flux, fg, fa) = s.ground_flux(tsurf, ts, 1.0);
-                let (w, wg, wa) = s.window(tsurf, ts);
+                let (flux, fg, fa) = s.ground_flux(tsurf, ts, 1.0, cloud);
+                let (w, wg, wa) = s.window(tsurf, ts, cloud);
                 let ai = k + fg + wg;
                 let ri = light + k * (p.freezing_k - tsurf) - flux - w;
                 if tsurf + ri / ai >= p.melting_k {
                     // A melting surface stays at the melting point.
-                    let (flux, _, fa) = s.ground_flux(p.melting_k, ts, 1.0);
-                    let (w, _, wa) = s.window(p.melting_k, ts);
+                    let (flux, _, fa) = s.ground_flux(p.melting_k, ts, 1.0, cloud);
+                    let (w, _, wa) = s.window(p.melting_k, ts, cloud);
                     net += a * flux;
                     diag -= a * fa;
                     outgoing += a * w * area;
@@ -421,8 +421,8 @@ impl PreviewModel {
                 // point. It takes its share of the light and gives heat to
                 // the air.
                 let water = self.sun[i] * optics.sea;
-                let (flux, _, fa) = s.ground_flux(p.freezing_k, ts, 1.0);
-                let (w, _, wa) = s.window(p.freezing_k, ts);
+                let (flux, _, fa) = s.ground_flux(p.freezing_k, ts, 1.0, cloud);
+                let (w, _, wa) = s.window(p.freezing_k, ts, cloud);
                 net += (1.0 - a) * (flux - water);
                 diag -= (1.0 - a) * fa;
                 outgoing += (1.0 - a) * w * area;

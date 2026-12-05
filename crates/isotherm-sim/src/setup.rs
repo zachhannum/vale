@@ -11,6 +11,26 @@ use crate::ops::{gradient, tangent_part};
 use crate::sun::{Sky, insolation};
 use crate::water::{WaterState, snow_under_canopy};
 
+/// The Boltzmann constant, in J/K, and the pressure of one atmosphere, in Pa.
+const BOLTZMANN: f64 = 1.380_649e-23;
+const ATM_PA: f64 = 101_325.0;
+
+/// The second radiation constant `h c / k`, in m K.
+const C2: f64 = 1.438_776_877e-2;
+
+/// The share of the emission of a black body at `t` below the wavelength
+/// `lambda_m`, from the series of Widger and Woodall (1976).
+pub fn black_body_fraction(lambda_m: f64, t: f64) -> f64 {
+    isotherm_world::black_body_fraction(lambda_m, t)
+}
+
+/// The derivative of [`black_body_fraction`] by the temperature:
+/// `(15 / π⁴) x⁴ / ((eˣ − 1) T)`, with `x = h c / (k λ T)`.
+pub fn black_body_slope(lambda_m: f64, t: f64) -> f64 {
+    let x = C2 / (lambda_m * t);
+    15.0 / std::f64::consts::PI.powi(4) * x.powi(4) / (x.exp_m1() * t)
+}
+
 /// The constants and the terrain of a run on one world and one grid.
 #[derive(Clone, Debug)]
 pub struct Setup {
@@ -465,35 +485,104 @@ impl Setup {
     }
 
     /// The outgoing infrared at the surface temperature `ts` and its
-    /// derivative, under the cloud cover `cloud`.
+    /// derivative, under the cloud cover `cloud`. The window band takes the
+    /// share of the emission between the edges of `window_m`. Outside it
+    /// the air is gray and the clouds add to its optical depth. In it the
+    /// ozone and the continuum of water vapor absorb, and the clouds are
+    /// black at their tops.
     pub fn cloudy_olr(&self, ts: f64, cloud: f64) -> (f64, f64) {
+        let p = &self.params;
+        let (tau, dtau) = self.gray_tau(ts, cloud);
+        let (fw, dfw) = self.window_share(ts);
+        let (tw, dtw) = self.window_tau(ts);
+        let tc = ts - self.lapse * p.cloud_top_m;
+        let (fc, dfc) = self.window_share(tc);
+        let (tcw, dtcw) = self.window_tau(tc);
+        let e = SIGMA * ts.powi(4);
+        let de = 4.0 * SIGMA * ts.powi(3);
+        let ec = SIGMA * tc.max(1.0).powi(4);
+        let dec = 4.0 * SIGMA * tc.max(1.0).powi(3);
+        // A band `f E / (1 + 3τ/4)` and its derivative.
+        let band = |f: f64, df: f64, e: f64, de: f64, t: f64, dt: f64| {
+            let d = 1.0 + 0.75 * t;
+            (
+                f * e / d,
+                (df * e + f * de) / d - f * e * 0.75 * dt / (d * d),
+            )
+        };
+        let (gray, dgray) = band(1.0 - fw, -dfw, e, de, tau, dtau);
+        let (clear, dclear) = band(fw, dfw, e, de, tw, dtw);
+        let (top, dtop) = band(fc, dfc, ec, dec, tcw, dtcw);
+        (
+            gray + (1.0 - cloud) * clear + cloud * top,
+            dgray + (1.0 - cloud) * dclear + cloud * dtop,
+        )
+    }
+
+    /// The optical depth outside the window band at the surface
+    /// temperature `ts` under the cloud cover `cloud`, with the humidity of
+    /// the air at `ts`, and its derivative.
+    pub fn gray_tau(&self, ts: f64, cloud: f64) -> (f64, f64) {
         let p = &self.params;
         let ps = self.atmosphere.surface_pressure_pa;
         let (qs, dqs) = saturation(ts, ps);
         let q = p.relative_humidity * qs;
         let k = self.pressure_factor * p.k_h2o;
-        let clouds = p.cloud_tau * (cloud - p.mean_cloud);
-        let tau =
-            (self.pressure_factor * self.dry_tau + k * (1.0 + q / p.q_ref).ln() + clouds).max(0.0);
+        let tau = self.pressure_factor * self.dry_tau + k * (1.0 + q / p.q_ref).ln();
         let dtau = k * p.relative_humidity * dqs / (p.q_ref + q);
-        let d = 1.0 + 0.75 * tau;
-        let emission = SIGMA * ts.powi(4);
-        let olr = emission / d;
-        let derivative = 4.0 * SIGMA * ts.powi(3) / d - emission * 0.75 * dtau / (d * d);
-        (olr, derivative)
+        ((tau + p.cloud_tau * cloud).max(0.0), dtau)
+    }
+
+    /// The share of the emission of a black body at `t` in the window band,
+    /// and its derivative.
+    pub fn window_share(&self, t: f64) -> (f64, f64) {
+        let [short, long] = self.params.window_m;
+        let t = t.max(1.0);
+        let f = black_body_fraction(long, t) - black_body_fraction(short, t);
+        (f, black_body_slope(long, t) - black_body_slope(short, t))
+    }
+
+    /// The optical depth of the window band above air at `t`, and its
+    /// derivative: the ozone, and the self-continuum of the water vapor of
+    /// a column with the scale height `H_q`. The continuum takes the vapor
+    /// pressure `e` times the number density of the vapor, so it grows as
+    /// `e²`.
+    pub fn window_tau(&self, t: f64) -> (f64, f64) {
+        let p = &self.params;
+        let t = t.max(100.0);
+        let es = 611.2 * (17.67 * (t - 273.15) / (t - 29.65)).exp();
+        let dln_es = 17.67 * 243.5 / ((t - 29.65) * (t - 29.65));
+        let e = p.relative_humidity * es;
+        let n = e / (BOLTZMANN * t);
+        let n_exp = p.continuum_exponent;
+        let tau = p.continuum * (296.0 / t).powf(n_exp) * e / ATM_PA * n * p.humidity_depth_m / 2.0;
+        (
+            self.pressure_factor * p.ozone_tau + tau,
+            tau * (2.0 * dln_es - (n_exp + 1.0) / t),
+        )
+    }
+
+    /// The share of the infrared of the surface that goes through the air
+    /// at `ta` under the cloud cover `cloud`: through the gray air outside
+    /// the window band, and through the clear sky of the window band.
+    pub fn through(&self, ta: f64, cloud: f64) -> f64 {
+        let (fw, _) = self.window_share(ta);
+        let (tau, _) = self.gray_tau(ta, cloud);
+        let (tw, _) = self.window_tau(ta);
+        (1.0 - fw) * (-1.66 * tau).exp() + (1.0 - cloud) * fw * (-1.66 * tw).exp()
     }
 
     /// The flux of heat from the ground at `tg` to the air at `ta`, both in
-    /// K, and its derivatives by `tg` and by `ta`: the sensible heat, the
-    /// latent heat, and the net infrared between the ground and the air.
-    pub fn ground_flux(&self, tg: f64, ta: f64, wetness: f64) -> (f64, f64, f64) {
+    /// K, and its derivatives by `tg` and by `ta`, under the cloud cover
+    /// `cloud`: the sensible heat, the latent heat, and the net infrared
+    /// between the ground and the air.
+    pub fn ground_flux(&self, tg: f64, ta: f64, wetness: f64, cloud: f64) -> (f64, f64, f64) {
         let p = &self.params;
         let ps = self.atmosphere.surface_pressure_pa;
         let (qa, dqa) = saturation(ta, ps);
         let (qg, dqg) = saturation(tg, ps);
         let q = p.relative_humidity * qa;
-        let tau = self.pressure_factor * (self.dry_tau + p.k_h2o * (1.0 + q / p.q_ref).ln());
-        let emissivity = 1.0 - (-1.66 * tau).exp();
+        let emissivity = 1.0 - self.through(ta, cloud);
         let k = p.ground_exchange;
         let wet = k / p.cp * p.lv * wetness;
         let flux = k * (tg - ta) + wet * (qg - q) + emissivity * SIGMA * (tg.powi(4) - ta.powi(4));
@@ -503,14 +592,10 @@ impl Setup {
     }
 
     /// The infrared of the surface at `tg` that goes through the air at
-    /// `ta` to space, beyond the infrared of a surface at `ta`, and its
-    /// derivatives by `tg` and by `ta`.
-    pub fn window(&self, tg: f64, ta: f64) -> (f64, f64, f64) {
-        let p = &self.params;
-        let (qa, _) = saturation(ta, self.atmosphere.surface_pressure_pa);
-        let q = p.relative_humidity * qa;
-        let tau = self.pressure_factor * (self.dry_tau + p.k_h2o * (1.0 + q / p.q_ref).ln());
-        let through = (-1.66 * tau).exp();
+    /// `ta` to space under the cloud cover `cloud`, beyond the infrared of a
+    /// surface at `ta`, and its derivatives by `tg` and by `ta`.
+    pub fn window(&self, tg: f64, ta: f64, cloud: f64) -> (f64, f64, f64) {
+        let through = self.through(ta, cloud);
         (
             through * SIGMA * (tg.powi(4) - ta.powi(4)),
             4.0 * through * SIGMA * tg.powi(3),
