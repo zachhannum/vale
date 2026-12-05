@@ -150,7 +150,7 @@ Title: "Show the clouds by height". The task keeps only the cloud picker (Total,
 
 ### 2.3 New issues
 
-The order below is the suggested order of the work. All go under phase 3 (#640), except task G, which also goes under phase 3 because it fixes the run of phase 3.
+The order below is the suggested order of the work. All go under phase 3 (#640). Suggested order: B, E, I, D, with A, G, and H in parallel, then C and F.
 
 #### Task A: Retire the primitive-equation core
 
@@ -158,7 +158,7 @@ Phase 3. Branch `chore/<n>-retire-core`.
 
 The project keeps one air model, the statistical-dynamical (SD) model. This task removes the primitive-equation core and everything that serves only the core: the code in `crates/isotherm-sim/src/atmos/` and `crates/isotherm-sim/src/dycore/`, the coupling of the model grid to the core grid, the GPU code of the core, its tests, its CI steps, its app choices, and its text in the documents.
 
-The quality setting keeps its names Coarse, Medium, Fine, and Finest. They set the resolution of the finishing step of #[[NEW-C]], not the grid of the simulation. The simulation grid is `[[EXP: 32 or 64, by measurement]]` for every quality. Until #[[NEW-C]] lands, the quality setting shows only the simulation grid.
+The quality setting keeps its names Coarse, Medium, Fine, and Finest. They set the resolution of the finishing step of #[[NEW-C]], not the grid of the simulation. The simulation grid is 32 for every quality. A grid of 64 costs about 100 s for each model year on the desktop, mostly in the gyre solve, so it waits for task H. Until #[[NEW-C]] lands, the quality setting shows only the simulation grid.
 
 The world files of runs at 64, 128, and 256 still open. Their saved result shows, and a new run uses the SD model.
 
@@ -190,13 +190,23 @@ Phase 3. Branch `fix/<n>-zero-rain`. Do this task early, before the tuning.
 
 Users see large land areas with 0 mm of rain a year on custom worlds. On Earth, only the driest deserts get less than 10 mm a year, and even they get some rain in most years. A large area at exactly 0 mm comes from a fault of the model, not from the climate.
 
-`[[EXP: which air model shows the fault (SD, core, or both), on which worlds, the size of the area, and the cause if known]]`
+The fault is in the SD air. Its rain is the excess of the humidity over 0.81 of the saturation humidity, plus the rain of the upslope wind. Below a relative humidity of 0.81, a cell gets no rain, its soil dries, and the cell stays dry. On the Earth preset at 32, 7.1 % of the land gets less than 1 mm a year, and on the world Naos also 7.1 %.
+
+A fix that the experiments tested: a spread of the humidity inside the cell after Smith (1990), with a width `w`, so a part of the cell saturates below the mean threshold. With `w = 0.3`, the Earth preset at 32 gives 59.8 % in the main Köppen classes (from 57.2 %), 29.9 % in the 30 classes (from 27.2 %), and 2.5 % of the land below 1 mm a year, but the error of the global mean grows from 0.20 K to 0.55 K. With `w = 0.5`, Naos goes from 7.1 % to 1.6 %. The width needs a published range.
+
+The fix is partial. The interiors of the continents, for example the US Great Plains, stay dry because the transport of the SD air brings too little water vapor. Task I covers that cause.
+
+The rain of Naos also shows the edges of the cube faces.
 
 This task is done when all of these are true:
 
 - The PR names the cause of the 0 mm areas and the change that fixes it.
 
-- A test world that showed the fault, saved in the tests, gives no connected land area of more than `[[N]]` cells with less than 1 mm a year, after a run until it is stable.
+- The rain of the SD air uses a spread of the humidity inside the cell, after Smith (1990), with a width inside a published range, on the CPU and in `preview_model.wgsl`. The GPU matches the CPU.
+
+- On Naos, less than 2 % of the land gets less than 1 mm a year, after a run until it is stable.
+
+- The rain of Naos shows no step at the edges of the cube faces. The PR names the cause.
 
 - On the Earth preset, the share of the land with less than 10 mm a year is within a factor of 2 of its share in the climatology of Beck et al. (2023).
 
@@ -214,7 +224,7 @@ The SD model runs on a coarse grid. A cell at 32 is about 300 km wide on the Ear
 
 - The temperature at the height of each point of the finishing grid, from the lapse rate, as today.
 
-- The orographic rain and the rain shadow from the linear model of Smith and Barstow (2004), with the monthly low wind and the moist stability of the SD model. The model solves a linear equation in Fourier space on each face of the cube, with a margin from the next faces.
+- The orographic rain and the rain shadow from the linear model of Smith and Barstad (2004), with the monthly low wind and the moist stability of the SD model. The model solves a linear equation in Fourier space on each face of the cube, with a margin from the next faces.
 
 - The snow from the finished temperature and rain.
 
@@ -230,17 +240,19 @@ Open decisions for the plan of this task:
 
 - The time of the step on an iPhone at Finest, and whether it runs on the GPU.
 
+Evidence of the prototype at 128 from 32, on the Earth preset: the Köppen score of the main classes was 55.5 % with no detail, 56.7 % with the lapse rate, and 55.1 % with the lapse rate and the orographic rain, all inside the noise margin of 4.3 points. The orographic rain moved the yearly rain of western Argentina from 2.01 to 1.63 mm a day, against 1.37 mm a day in the observations. The errors of the coarse grid decide the score, so this task follows tasks B, D, and I in value, but it can run at the same time.
+
 This task is done when all of these are true:
 
 - At the end of each month of a run, the finishing step gives the temperature, the rain, and the snow on the finishing grid of the quality setting. The layers, the Point panel, the legend, and the Köppen layer read the finished values.
 
-- The orographic rain follows Smith and Barstow (2004), and a unit test compares it with the analytic answer of their paper for a Gaussian hill.
+- The orographic rain follows Smith and Barstad (2004), and a unit test compares it with the analytic answer of their paper for a Gaussian hill.
 
 - The rain shadow shows in the Earth preset: the yearly rain east of the southern Andes, at 40 to 50° S, is less than a third of the rain west of them, at the Fine quality.
 
 - The finished rain keeps the water budget as the plan decides, and a unit test proves it.
 
-- The step for one month at Finest takes at most `[[EXP: time budget]]` on an iPhone 16, and at most 1 s on the desktop.
+- The step for one month at Finest takes at most 1 s on an iPhone 16 and at most 0.2 s on the desktop. A prototype at 128 from the SD model at 32 took about 60 ms a month on the desktop: 22 ms for the interpolation and 39 ms for the rain of Smith and Barstad.
 
 - The CPU and the GPU give the same finished values within the tolerance of the other outputs, if the step runs on the GPU.
 
@@ -274,7 +286,7 @@ These regional checks are added to the checks of the Earth preset, from the clim
 
 - The northern subtropical high and the trade edge: the latitude of the high and of the change of sign of the zonal wind, in January and July. These exist as global checks, and this task adds them for each hemisphere.
 
-Known faults of the SD model that are in scope: the coastal winds are too weak, and the cold bias was about 1.2 K before #794 `[[EXP: the cold bias at 32 now, after #794 it was 0.20 K]]`.
+Known faults of the SD model that are in scope: the coastal winds are too weak, and the error of the global mean was about 1.2 K before #794 and 0.20 K after it. The Earth preset at 32 does not become stable within 30 years. The Deccan monsoon is weak and late, the Great Plains are dry, and the North Atlantic is about 6 K too cold.
 
 This task is done when all of these are true:
 
@@ -289,6 +301,8 @@ This task is done when all of these are true:
 - The Köppen score of the main classes is at least 70 % at the simulation grid. `[[EXP: score after the experiments]]`
 
 - The checks of the precipitation, the pressure, the winds, the clouds, the sea surface temperature, and the currents meet their first targets at the simulation grid, and so do the checks of the temperature over land and of the Arctic sea ice in September.
+
+- The Earth preset at the simulation grid becomes stable within 30 years.
 
 - The North Atlantic SST is within 2 K of ERA5 in the yearly mean.
 
@@ -358,6 +372,40 @@ This task is done when all of these are true:
 
 - A GPU run pauses when the app leaves and continues when it returns, with no loss of work.
 
+#### Task H: Make the gyre solve cheaper
+
+Phase 3. Branch `feat/<n>-gyre-solve`.
+
+At grid 64, a model year of the Earth takes 92 to 118 s on the desktop CPU and 99 s on the GPU. The gyre solve takes about 100 s of it. It solves the streamfunction with BiCGSTAB on a gyre grid of 128, and it runs on the CPU also in the GPU path. Without it, a year at 64 on the CPU takes about 17 s. At 32, the air takes 5.9 s of the 8.4 s of a year.
+
+This task is done when all of these are true:
+
+- A model year of the Earth preset at 64 takes at most 25 s on the desktop CPU.
+
+- The streamfunction of the faster solve agrees with the current solve within `[[N]]` % in the RMS of the yearly mean, and a test proves this on the Earth preset.
+
+- The checks of the currents at 32 do not get worse than their last values.
+
+- The PR gives the times at 32 and 64 on the CPU and the GPU, and on an iPhone, and recommends the simulation grid with the evidence.
+
+- `docs/isotherm/SCIENCE.md` describes the solve.
+
+#### Task I: Bring water vapor to the interiors of the continents
+
+Phase 3. Branch `fix/<n>-interior-moisture`.
+
+After the fix of task B, the interiors of the continents stay too dry. The US Great Plains are the clearest case. The transport of the SD air brings too little water vapor from the sea. The task finds the cause, in the winds, in the transport of the humidity, or in the evaporation and recycling over land, and fixes it from published sources.
+
+This task is done when all of these are true:
+
+- The PR names the cause, with the budget of the water vapor of the Great Plains in the model and in ERA5.
+
+- The yearly rain of the Great Plains is within 30 % of the climatology of Beck et al. (2023), and its gradient from east to west has the right sign.
+
+- The regional checks of task D and the Köppen score do not get worse than their last values.
+
+- Each change has a test and a source in `docs/isotherm/SCIENCE.md`, and the GPU matches the CPU.
+
 ### 2.4 Decision for the user: the draft PR #795
 
 The PR is part 4 of #764. It adds the drift of the sea ice, the long-tail stable functions of Viterbo et al. (1999) in the surface layer of the core, and the melt albedo, for the core. Its runs are not done.
@@ -384,11 +432,11 @@ Closing comment on #795:
 
 #### Grid, time step, and memory (new text)
 
-The simulation runs on a grid of `[[EXP: 32 or 64]]` cells on each face. A finishing step brings the monthly results to a finer grid. The quality setting gives the number of cells on each face of that finishing grid: 32 (Coarse), 64 (Medium), 128 (Fine), or 256 (Finest). The methods of the model are the current choices. They change with evidence.
+The simulation runs on a grid of 32 cells on each face. A finishing step brings the monthly results to a finer grid. The quality setting gives the number of cells on each face of that finishing grid: 32 (Coarse), 64 (Medium), 128 (Fine), or 256 (Finest). The methods of the model are the current choices. They change with evidence.
 
 A year has 360 steps, and a month has 30 steps. The time step is the orbital period divided by 360, so a step of the Earth is about 1.01 days. The step is implicit, so it is stable on each orbit. The run has no speed setting. The targets are recent devices: a recent iPhone, iPad, or laptop. Each decision of speed comes from timings on a quiet machine. A worker thread runs the model, with the GPU step of `isotherm-gpu` or the CPU step of `isotherm-sim`. While a run is on, the worker steps with no wait for the UI, and it sends a report when each month ends. It reads a pause, a request for a copy of the state, and the end of the app between two steps. The UI takes the reports at each frame, so the rate of a run does not depend on the frame rate.
 
-A model year of the Earth preset at 32 takes 9.1 s on the CPU and 22.6 s on the GPU of the desktop, and about 6 s on an iPhone `[[EXP: model of the iPhone, CPU or GPU]]`. The desktop has an AMD Ryzen 7 5800X and an NVIDIA GeForce GTX 1080. A run becomes stable after about 21 years, so a full run takes about 2 minutes on an iPhone. `[[EXP: times at 64, if the simulation grid is 64]]` The finishing step takes `[[EXP]]` for each month at Finest.
+A model year of the Earth preset at 32 takes 8.4 s on the CPU and 9.3 s on the GPU of the desktop, and about 6 s on an iPhone. The desktop has an AMD Ryzen 7 5800X and an NVIDIA GeForce GTX 1080. A run becomes stable after about 21 years, so a full run takes about 2 minutes on an iPhone. The finishing step takes about 60 ms for each month at Fine on the desktop. `[[EXP: the time at Finest, and the times on an iPhone]]`
 
 The GPU step has a fixed time for each step, for its dispatches, and a time for each cell. Thus on a slow GPU the CPU step is faster at a small grid.
 
@@ -425,7 +473,7 @@ A finishing step runs at the end of each month. It brings the temperature, the r
 
 - The temperature at the height of each point, with the lapse rate.
 
-- The orographic rain and the rain shadow from the linear model of Smith and Barstow (2004).
+- The orographic rain and the rain shadow from the linear model of Smith and Barstad (2004).
 
 - `[[TASK C: the other detail that its plan chooses, and the rule of the water budget]]`
 
