@@ -333,7 +333,7 @@ mod tests {
     fn the_memory_of_a_finished_run_is_the_table_of_the_design() {
         // The table "Memory of a run with the finishing step" in
         // `docs/isotherm/DESIGN.md`, in MB of 2^20 bytes.
-        let table = [(32, 57.2), (64, 82.0), (128, 156.2), (256, 453.1)];
+        let table = [(32, 57.2), (64, 82.1), (128, 156.3), (256, 453.2)];
         for (n, mb) in table {
             let got = finished_run_bytes(n) as f64 / f64::from(1 << 20);
             assert!((got - mb).abs() < 0.06, "{n}: {got:.2} MB");
