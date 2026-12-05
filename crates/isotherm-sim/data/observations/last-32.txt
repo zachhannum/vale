@@ -8,7 +8,7 @@ ice_north_min 32.221
 ice_south_max 18.182
 ice_south_min 47.577
 land_cells 4.473
-land_points 4.455
+land_points 4.452
 land_cells_month 5.681
 sea_cells 3.168
 precip_land_cells 2.788
@@ -57,3 +57,5 @@ clear_olr 0.927
 clear_reflected 1.292
 longwave_cloud_effect 0.473
 shortwave_cloud_effect 1.696
+precip_land_points 2.342
+andes_shadow 0.086
