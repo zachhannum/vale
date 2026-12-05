@@ -553,7 +553,7 @@ The ground of a land cell evaporates with the latent heat formula of tier 1, fro
 E = (k_g / c_p) f_h β β_W (q_s(T_g) − q)
 ```
 
-`k_g = ρ c_p C_H |U|` is the exchange constant of tier 1, and `β` is the wetness of tier 1. `β_W` is the wetness of the soil bucket of the section "Soil water and runoff". `T_g` is the temperature of the ground. The energy balance of the ground uses the same `β β_W` and the same `q` in its latent heat, so the ground pays for the water that it gives to the air. In the step of the temperature, `q` does not change with the temperature of the air. The moist static energy keeps the fixed relative humidity of tier 1.
+`k_g = ρ c_p C_H |U|` is the exchange constant of tier 1. `β = r_a / (r_a + r_s)` is the share of the evaporation of a wet surface with no resistance, with the resistance of the air `r_a = ρ_a c_p / k_g`, 90 s/m on the Earth, and the surface resistance `r_s = 70 s/m` of the reference crop of Allen et al. (1998), chapter 2, Eq. 5. Kelliher et al. (1995) give a largest surface conductance of about 20 mm/s for natural vegetation, or `r_s` of about 50 s/m, so 70 s/m is in the range of wet vegetation. On the Earth, `β` is 0.56. `β_W` is the wetness of the soil bucket of the section "Soil water and runoff". `T_g` is the temperature of the ground. The energy balance of the ground uses the same `β β_W` and the same `q` in its latent heat, so the ground pays for the water that it gives to the air. In the step of the temperature, `q` does not change with the temperature of the air. The moist static energy keeps the fixed relative humidity of tier 1.
 
 The step takes the evaporation implicitly, so that a long step stays stable:
 
@@ -577,16 +577,17 @@ The equilibrium evaporation is the rate of a wet surface with little advection o
 
 In the frame of the moist static energy, the latent heat of the evaporation of the sea goes into the air of the same cell. So the bound does not cool the surface. It keeps the air drier than the bulk formula would.
 
-Sources: Manabe (1969), DeCosmo et al. (1996), Hartmann (2016), Priestley and Taylor (1972).
+Sources: Manabe (1969), DeCosmo et al. (1996), Hartmann (2016), Priestley and Taylor (1972), Allen et al. (1998), Kelliher et al. (1995).
 
 ### Precipitation
 
-Water falls when the air saturates, and where the wind climbs a slope:
+Water falls when the air saturates. The wind that climbs a slope lifts the air, so the air saturates sooner:
 
 ```
-P = min(C q / Δt, P_sat + P_oro)
-P_sat = E(q − RH_P q_s(T_a), b) (1 − exp(−Δt / τ_P)) C / Δt
-P_oro = max(0, c_oro ρ_a q u·∇z_s)
+P = min(C q_z / Δt, E(q_z − RH_P q_s', b) (1 − exp(−Δt / τ_P)) C / Δt)
+q_z = q exp(−z / H_q)
+q_s' = q_s(T_a) exp(−max(0, u·∇z_s) c_oro τ_P / H_s)
+H_s = q_s / (Γ dq_s/dT)
 ```
 
 The humidity inside a cell spreads about its mean `q` in a triangular distribution of the half-width `b = γ q_s`, after Smith (1990). `E(x, b)` is the mean of the water above the threshold over the distribution, with `r = x / b`:
@@ -602,7 +603,7 @@ So a part of the cell rains while the mean humidity is below `RH_P q_s`, down to
 
 In Smith (1990), the spread is about the saturation `q_s`, so condensation starts at a critical relative humidity `RH_c = 1 − γ`, which is 0.7 to 0.85. The model puts the spread about `RH_P q_s`, so its rain starts at a relative humidity of 0.51, below that range. `RH_P` and `γ` are both tuned. With the spread about `q_s` and `γ = 0.3`, the Earth preset at 32 gets 52.6 % in the main Köppen classes, against 59.5 % with the model values, and 3.9 % of the land of the world Naos gets less than 1 mm a year, against 1.4 %.
 
-`T_a = T_r − Γ z` is the free air at the mean height `z` of the cell, so high ground saturates sooner. The rain comes from the free troposphere. In the tropics, gravity waves remove the gradients of the temperature of the free troposphere, so that temperature changes little along a latitude (Sobel and Bretherton 2000, the weak temperature gradient). The approximation needs flows smaller than the deformation radius (Polvani and Sobel 2002). The rotation traps the gravity waves within the equatorial deformation radius `L = sqrt(c / β)` of the equator (Matsuno 1966; Gill 1980). So the temperature of the rain is a blend of a mean temperature `T̄` and the temperature `T` of the cell:
+`T_a = T_r − Γ z` is the free air at the mean height `z` of the cell. The humidity `q` of the model is the humidity of sea level, as its temperature `T` is. At the height of the cell, the humidity is `q_z`. Hann gives the vapor pressure of the free air as `e = e_0 10^(−z / 6300 m)`, so its scale height is `H_e = 6300 m / ln 10 = 2736 m`. The constant of Hann is not yet checked against the book. It comes from texts that cite it. The specific humidity is `q ∝ e / p`, so `H_q = 1 / (1 / H_e − 1 / H_p)`, with the scale height of the pressure `H_p = R T_0 / g`. On the Earth, `H_p` is 8.4 km and `H_q` is 4.1 km. Rain, clouds, the infrared, and the evaporation and latent heat of the ground all take `q_z`. The water of the column stays `C q`. The rain comes from the free troposphere. In the tropics, gravity waves remove the gradients of the temperature of the free troposphere, so that temperature changes little along a latitude (Sobel and Bretherton 2000, the weak temperature gradient). The approximation needs flows smaller than the deformation radius (Polvani and Sobel 2002). The rotation traps the gravity waves within the equatorial deformation radius `L = sqrt(c / β)` of the equator (Matsuno 1966; Gill 1980). So the temperature of the rain is a blend of a mean temperature `T̄` and the temperature `T` of the cell:
 
 ```
 T_r = s T̄ + (1 − s) T
@@ -622,11 +623,11 @@ K_j = exp(−(y − y_j)² / 2L²)
 
 In cold runs of the Earth preset at 32, the share of the land below 10 mm a year is 2.85 % with `T`, 2.42 % with `T_r`, and 1.57 % with the mean of the band, weighted by area, at all latitudes. Beck et al. (2023) give 1.26 %. On the tidally locked preset, the rain falls on the day side, and the night side is dry, as in Merlis and Schneider (2010). `τ_P = 2 h` is the time scale of rain. A step of the Earth is about a day, so nearly all the water above `RH_P q_s` falls in one step. `RH_P = 0.81` is tuned with `γ` to the Köppen score and the checks of the Earth preset. The Earth preset at 32 gives a global mean precipitation of 1.9 mm/day, and GPCP gives 2.7 mm/day (Adler et al. 2018).
 
-`P_oro` is the upslope source of the linear theory of Smith and Barstad (2004), `C_w u·∇h`, with `C_w = ρ_ref q_s Γ_m / γ`. The model takes `Γ_m / γ = 1` and the humidity `q` of the column in place of `q_s`, so `c_oro = 1`. `z_s` is the mean height of the cells. Its gradient is the least-squares gradient of the grid. The model leaves out the delay of the fall of the water. The air that leaves the slope has lost its water, so a rain shadow forms on the far side.
+A slope lifts the air by `u·∇z_s c_oro τ_P` in the time of the rain, and the saturation falls with the scale height `H_s` of `q_s` along the lapse rate `Γ`, which is about 2.4 km at 288 K. So only humid air rains on a slope, and dry air does not, as in the saturated upstream air of Smith and Barstad (2004). `z_s` is the mean height of the cells. Its gradient is the least-squares gradient of the grid. The air that leaves the slope has lost its water, so a rain shadow forms on the far side. Sinking air keeps `q_s`.
 
 The precipitation of a step comes from `q` at the start of the step. The rain of a step takes at most the water of the column.
 
-Sources: Smith (1990), Rosch et al. (2015), Smith and Barstad (2004), Roe (2005), Adler et al. (2018), Sobel and Bretherton (2000), Polvani and Sobel (2002), Matsuno (1966), Gill (1980), Beck et al. (2023).
+Sources: Smith (1990), Rosch et al. (2015), Smith and Barstad (2004), Hann (1906), Roe (2005), Adler et al. (2018), Sobel and Bretherton (2000), Polvani and Sobel (2002), Matsuno (1966), Gill (1980), Beck et al. (2023).
 
 ### Rain and snow
 
@@ -818,7 +819,7 @@ C_w = ρ_v Γ_m / Γ
 H_w = R_v T² / (L Γ)
 ```
 
-`ĥ` is the Fourier transform of the heights, with the sea at 0. `(U, V)` is the monthly surface wind. Where `m²` is positive, the waves propagate, and `m` has the sign of `σ`. Elsewhere, the waves decay, and `m` is positive imaginary. `ρ_v = ρ_vs min(q / q_s, 1)` is the density of the water vapor of the air. `ρ_vs` is its density at saturation at the temperature `T` at sea level, from the saturation pressure of Bolton (1980), and `q` is the monthly humidity of the model. The model of Smith and Barstad assumes saturated air. The upslope term of the section "Precipitation" also takes the humidity of the model in place of `q_s`. `Γ` is the lapse rate of the model. `Γ_m` is the moist adiabatic lapse rate (Stull 2017):
+`ĥ` is the Fourier transform of the heights, with the sea at 0. `(U, V)` is the monthly surface wind. Where `m²` is positive, the waves propagate, and `m` has the sign of `σ`. Elsewhere, the waves decay, and `m` is positive imaginary. `ρ_v = ρ_vs min(q / q_s, 1)` is the density of the water vapor of the air. `ρ_vs` is its density at saturation at the temperature `T` at sea level, from the saturation pressure of Bolton (1980), and `q` is the monthly humidity of the model. The model of Smith and Barstad assumes saturated air. `Γ` is the lapse rate of the model. `Γ_m` is the moist adiabatic lapse rate (Stull 2017):
 
 ```
 Γ_m = g (1 + L r_s / (R_d T)) / (c_p + L² ε r_s / (R_d T²))
@@ -882,7 +883,9 @@ Sources: Smith and Barstad (2004), Bolton (1980), Stull (2017), Tobler (1979).
 | `τ_P` | 2 h | Shorter than a step, so the excess falls in one step |
 | `RH_P` | 0.81 | Tuned with `γ` to the Köppen score and the checks |
 | `γ` | 0.3 | The top of the range of the free troposphere in Rosch et al. (2015), after Smith (1990). Tuned with `RH_P` |
-| `c_oro` | 1 | Smith and Barstad (2004), with `Γ_m / γ = 1` |
+| `c_oro` | 1 | The time of the lift is the time of the rain `τ_P` |
+| `H_e` | 6300 m / ln 10 | Hann |
+| `r_s` | 70 s/m | Allen et al. (1998); Kelliher et al. (1995) give about 50 s/m |
 | Bounds of the `RH` of the infrared | 0.05, 1 | Numerical limit, and the saturation |
 | Band of `T̄` | 2° of latitude | Numerical choice |
 | Share `s` of `T̄` | `exp(−y² / 2L²)`, `L = sqrt(c / β)` | Sobel and Bretherton (2000), Polvani and Sobel (2002), Matsuno (1966), Gill (1980) |
@@ -925,7 +928,6 @@ An experiment can change only these constants, and only inside their ranges. A r
 | `H_t` | `transport_depth_m` | 820 m | 500 to 2,000 m | Tuned |
 | `RH_P` | `rain_humidity` | 0.81 | 0.7 to 0.9 | Tuned |
 | `c_oro` | `orographic` | 1 | 0.5 to 1.5 | Tuned |
-| `β` | `ground_wetness` | 0.25 | 0.15 to 0.4 | Tuned |
 | `RH_c0` | `cloud_humidity` | 0.25 | 0.15 to 0.35 | Tuned |
 | `c_0` | `mean_cloud` | 0.6 | 0.5 to 0.7 | Tuned |
 | `Δτ_c` | `cloud_tau` | 0.22 | 0.15 to 0.3 | Tuned |
@@ -1231,6 +1233,8 @@ Golub, G. H., & Van Loan, C. F. (2013). Matrix Computations (4th ed.). Johns Hop
 
 Green, J. S. A. (1970). Transfer properties of the large-scale eddies and the general circulation of the atmosphere. Quarterly Journal of the Royal Meteorological Society, 96(408), 157–185. https://doi.org/10.1002/qj.49709640802
 
+Hann, J. (1906). Lehrbuch der Meteorologie (2nd ed.). Tauchnitz.
+
 Hartmann, D. L. (2016). Global Physical Climatology (2nd ed.). Elsevier.
 
 Held, I. M. (1975). Momentum transport by quasi-geostrophic eddies. Journal of the Atmospheric Sciences, 32(7), 1494–1497. https://doi.org/10.1175/1520-0469(1975)032<1494:MTBQGE>2.0.CO;2
@@ -1264,6 +1268,8 @@ Jolly, W. M., Nemani, R., & Running, S. W. (2005). A generalized, bioclimatic in
 Joshi, M. M., & Haberle, R. M. (2012). Suppression of the water ice and snow albedo feedback on planets orbiting red dwarf stars and the subsequent widening of the habitable zone. Astrobiology, 12(1), 3–8. https://doi.org/10.1089/ast.2011.0668
 
 Karger, D. N., Conrad, O., Böhner, J., Kawohl, T., Kreft, H., Soria-Auza, R. W., Zimmermann, N. E., Linder, H. P., & Kessler, M. (2017). Climatologies at high resolution for the earth's land surface areas. Scientific Data, 4, 170122. https://doi.org/10.1038/sdata.2017.122
+
+Kelliher, F. M., Leuning, R., Raupach, M. R., & Schulze, E.-D. (1995). Maximum conductances for evaporation from global vegetation types. Agricultural and Forest Meteorology, 73(1–2), 1–16. https://doi.org/10.1016/0168-1923(94)02178-M
 
 Kiehl, J. T., & Trenberth, K. E. (1997). Earth's annual global mean energy budget. Bulletin of the American Meteorological Society, 78(2), 197–208. https://doi.org/10.1175/1520-0477(1997)078<0197:EAGMEB>2.0.CO;2
 

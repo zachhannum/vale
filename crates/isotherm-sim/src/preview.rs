@@ -498,17 +498,24 @@ impl PreviewModel {
             };
         }
         for i in 0..n {
-            let q = self.moisture.humidity[i];
+            // The humidity of the cell is that of sea level, as its
+            // temperature is.
+            let q = water::humidity_at_height(
+                self.moisture.humidity[i],
+                s.height_m[i],
+                s.humidity_scale_m,
+            );
             let w = self.rain_share[i];
             let t = self.state.temperature[i];
             let band = self.rain_t[usize::from(self.rain_band[i])];
             let lift = s.lapse * s.height_m[i];
-            let qs = saturation(w * band + (1.0 - w) * t - lift, ps).0;
+            let (qs, dqs) = saturation(w * band + (1.0 - w) * t - lift, ps);
             // The cloud keeps the temperature of the cell.
             let qs_cloud = saturation(t - lift, ps).0;
             let upslope = dot(wind[i], s.slope[i]);
+            let qs = water::lifted_saturation(p, qs, dqs, upslope, s.lapse);
             let column = s.column(i);
-            let precip = water::precipitation(p, q, qs, upslope, column, s.air_density, s.dt);
+            let precip = water::precipitation(p, q, qs, column, s.dt);
             let rise = upslope - p.boundary_layer_m * divergence[i];
             self.precip[i] = precip;
             self.moisture.rain[i] = precip;
@@ -536,8 +543,14 @@ impl PreviewModel {
             let ts = t - s.lapse * s.height_m[i];
             let ice = st.ice[i];
             let cloud = self.cloud[i];
-            // The infrared takes the humidity of the model.
-            let lw = s.longwave_at(infrared_humidity(self.moisture.humidity[i], ts, ps));
+            // The infrared takes the humidity of the model at the height of
+            // the cell.
+            let q = water::humidity_at_height(
+                self.moisture.humidity[i],
+                s.height_m[i],
+                s.humidity_scale_m,
+            );
+            let lw = s.longwave_at(infrared_humidity(q, ts, ps));
             let optics = s.optics(st, i, cloud, self.moisture.canopy[i]);
             let albedo = optics.albedo;
             let (olr, dolr) = lw.cloudy_olr(ts, cloud);
@@ -569,10 +582,14 @@ impl PreviewModel {
                 let to_ground = self.sun[i] * optics.ground;
                 let tg = st.ground[i];
                 self.surface_light[i] = to_ground;
-                let wetness = p.ground_wetness * water::wetness(&p, self.moisture.soil[i]);
+                let wetness = s.ground_wetness * water::wetness(&p, self.moisture.soil[i]);
                 // The latent heat takes the humidity of the model, so the
                 // ground pays for the water that it gives to the air.
-                let q = self.moisture.humidity[i];
+                let q = water::humidity_at_height(
+                    self.moisture.humidity[i],
+                    s.height_m[i],
+                    s.humidity_scale_m,
+                );
                 let (flux, fg, fa) = s.ground_flux_with(&lw, tg, ts, wetness, cloud, q);
                 let (w, wg, wa) = s.window_at(&lw, tg, ts, cloud);
                 let a = p.land_capacity / dt + fg + wg;
@@ -767,12 +784,20 @@ impl PreviewModel {
                 let soil = mo.soil[i];
                 let beta = water::wetness(&p, soil);
                 let inflow = dt * (precip - snowfall) + melted + spill;
-                let rate =
-                    water::ground_evaporation_rate(&p, beta, s.evaporation_factor, s.column(i));
+                let rate = water::ground_evaporation_rate(
+                    &p,
+                    s.ground_wetness,
+                    beta,
+                    s.evaporation_factor,
+                    s.column(i),
+                );
+                // The ground meets the humidity at its height, `f q`, so
+                // the step of `q` takes `a f` and `q_s / f`.
+                let f = water::humidity_at_height(1.0, s.height_m[i], s.humidity_scale_m);
                 let qs = saturation(tg, ps).0;
                 let q = mo.humidity[i];
                 let (mut next, mut evaporation) =
-                    water::column_step(q, qs, rate, precip, s.column(i), dt);
+                    water::column_step(q, qs / f, rate * f, precip, s.column(i), dt);
                 if dt * evaporation > soil + inflow {
                     evaporation = (soil + inflow) / dt;
                     next = q + dt * (evaporation - precip) / s.column(i);
@@ -823,7 +848,8 @@ impl PreviewModel {
             } else {
                 self.state.temperature[i] - 273.15
             };
-            out_q[i] = mo.humidity[i] * 1000.0;
+            out_q[i] = water::humidity_at_height(mo.humidity[i], s.height_m[i], s.humidity_scale_m)
+                * 1000.0;
             out_veg[i] = if s.land[i] {
                 water::vegetation_cover(&p, mo.lai[i])
             } else {

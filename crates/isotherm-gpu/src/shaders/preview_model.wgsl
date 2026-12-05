@@ -53,11 +53,13 @@ struct Consts {
     ocean_k: f32,
     // The column of humid air `ρ_a H_q`, in kg/m², and `ρ_a`, in kg/m³.
     column: f32,
-    air_density: f32,
+    // The scale height of the specific humidity, in m.
+    humidity_scale: f32,
     // The share of the water above the threshold that falls in a step.
     rain_fall: f32,
     rain_humidity: f32,
-    orographic: f32,
+    // The time of the lift of the air on a slope, in s.
+    lift_time: f32,
     // `H_t / H_q`.
     transport: f32,
     boundary_layer: f32,
@@ -651,12 +653,25 @@ fn excess(q: f32, c: f32, b: f32) -> f32 {
 }
 
 // The precipitation of a cell, in kg/(m² s), with the humidity `q`, the
-// saturation humidity `qs`, the upslope wind `up`, in m/s, and the column
-// `column`, in kg/m².
-fn precipitation(q: f32, qs: f32, up: f32, column: f32) -> f32 {
+// saturation humidity `qs`, and the column `column`, in kg/m².
+fn precipitation(q: f32, qs: f32, column: f32) -> f32 {
     let saturated = excess(q, C.rain_humidity * qs, C.rain_spread * qs) * C.rain_fall * column / C.dt;
-    let orographic = max(C.orographic * C.air_density * q * up, 0.0);
-    return min(saturated + orographic, max(q, 0.0) * column / C.dt);
+    return min(saturated, max(q, 0.0) * column / C.dt);
+}
+
+// The share of the humidity of sea level at the height `z`, in m.
+fn height_share(z: f32) -> f32 {
+    return exp(-max(z, 0.0) / C.humidity_scale);
+}
+
+// The saturation humidity `s.x`, with its slope `s.y`, of air that the
+// upslope wind `up`, in m/s, lifts in the time of the lift.
+fn lifted_saturation(s: vec2<f32>, up: f32) -> f32 {
+    if up <= 0.0 || s.y <= 0.0 {
+        return s.x;
+    }
+    let scale = s.x / (C.lapse * s.y);
+    return s.x * exp(-up * C.lift_time / scale);
 }
 
 // The cloud cover of a cell with the relative humidity `rh`, the vertical
@@ -752,8 +767,10 @@ fn physics(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocati
         let ice = st.ice;
         let wt = water[i];
         let cloud = rain[i].y;
-        // The infrared takes the humidity of the model.
-        let rh = clamp(wt.x / saturation_setup(ts).x, 0.05, 1.0);
+        // The infrared takes the humidity of the model at the height of
+        // the cell.
+        let q_cell = wt.x * height_share(tr.height);
+        let rh = clamp(q_cell / saturation_setup(ts).x, 0.05, 1.0);
         let op = optics(st, tr, cloud, wt.w);
         let albedo = op.x;
         let o = olr(ts, cloud, rh);
@@ -776,7 +793,7 @@ fn physics(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocati
             w.light = to_ground;
             let tg = st.g;
             // The latent heat takes the humidity of the model.
-            let gf = surface_flux(tg, ts, C.ground_wetness * wetness(wt.y), cloud, rh, vec2(wt.x, 0.0));
+            let gf = surface_flux(tg, ts, C.ground_wetness * wetness(wt.y), cloud, rh, vec2(q_cell, 0.0));
             let wn = window(tg, ts, cloud, rh);
             let a = C.land_capacity / C.dt + gf.y + wn.y;
             let rg = to_ground - gf.x - wn.x;
@@ -1045,7 +1062,9 @@ fn update(@builtin(global_invocation_id) id: vec3<u32>) {
         let inflow = C.dt * (precip - snowfall) + melted + spill;
         let rate = C.ground_evaporation * wetness(soil) / tr.slope.w;
         let q = wt.x;
-        var col = column_step(q, saturation(tg).x, rate, precip, column);
+        // The ground meets the humidity at its height, `f q`.
+        let f = height_share(tr.height);
+        var col = column_step(q, saturation(tg).x / f, rate * f, precip, column);
         if C.dt * col.y > soil + inflow {
             col.y = (soil + inflow) / C.dt;
             col.x = q + C.dt * (col.y - precip) / column;
@@ -1632,7 +1651,7 @@ fn output(@builtin(global_invocation_id) id: vec3<u32>) {
     if tr.land != 0u {
         vegetation = 1.0 - exp(-C.light_extinction * wt.z);
     }
-    sums[6u * n + i] += wt.x * 1000.0;
+    sums[6u * n + i] += wt.x * height_share(tr.height) * 1000.0;
     sums[7u * n + i] += rn.y;
     sums[8u * n + i] += rn.x * C.day;
     sums[9u * n + i] += rn.z * C.day;
@@ -1878,15 +1897,15 @@ fn prepare(@builtin(global_invocation_id) id: vec3<u32>) {
         out /= sum * A.hq;
     }
     outflow[i] = out;
-    let q = water[i].x;
+    let q = water[i].x * height_share(tr.height);
     // The rain comes from the free troposphere. Near the equator, its
     // saturation takes the mean sea-level temperature of the band of the
     // cell. The cloud keeps the temperature of the cell.
     let lift = C.lapse * tr.height;
-    let qs = saturation(rain[i].z - lift).x;
-    let qs_cloud = saturation(rain[i].w - lift).x;
     let up = dot(u, tr.slope.xyz);
-    let p = precipitation(q, qs, up, C.column * tr.slope.w);
+    let qs = lifted_saturation(saturation(rain[i].z - lift), up);
+    let qs_cloud = saturation(rain[i].w - lift).x;
+    let p = precipitation(q, qs, C.column * tr.slope.w);
     let rise = up - C.boundary_layer * divergence;
     rain[i] = vec4(p, cloud_cover(q / qs_cloud, rise, p), 0.0, 0.0);
 }
