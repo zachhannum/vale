@@ -3,6 +3,7 @@
 //! run, the capsule that shows it, and the maps that the globe shows.
 
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::Instant;
@@ -597,6 +598,14 @@ impl Simulation {
         self.on_gpu
     }
 
+    /// Marks an inline run on the CPU as a run on the GPU, for a test of the
+    /// life cycle with no GPU.
+    #[cfg(test)]
+    pub(crate) fn marked_on_gpu(mut self) -> Simulation {
+        self.on_gpu = true;
+        self
+    }
+
     /// The key of the settings that the run started with.
     pub fn settings_key(&self) -> u64 {
         self.settings_key
@@ -891,21 +900,34 @@ pub struct Run {
 
 impl Run {
     /// Writes the state of the run to the world file. A run of a world with
-    /// no file, or whose model still builds, is not saved.
+    /// no file, a run whose model still builds, and a failed run are not
+    /// saved.
     pub fn save(&mut self) -> Result<(), String> {
+        match self.take_save()? {
+            Some(write) => write.run(),
+            None => Ok(()),
+        }
+    }
+
+    /// Takes the state of the run for a write on another thread, like
+    /// [`Run::save`]. `None`: the run has nothing to save.
+    pub fn take_save(&mut self) -> Result<Option<Write>, String> {
         let (Some(sim), Some(path)) = (self.sim.as_mut(), &self.path) else {
-            return Ok(());
+            return Ok(None);
         };
-        // A model that still builds has no state to save.
-        if !sim.ready() {
-            return Ok(());
+        // A model that still builds has no state to save, and the state of
+        // a failed run is not finite. The reports that come with the
+        // snapshot can end the run.
+        if !sim.ready() || sim.phase() == Phase::Failed {
+            return Ok(None);
         }
         let state = sim.snapshot()?;
-        isotherm_store::RunFile::open(path)
-            .and_then(|mut file| file.save_run(&state))
-            .map_err(|e| format!("Could not save the run: {e}."))?;
+        if sim.phase() == Phase::Failed {
+            return Ok(None);
+        }
+        let path = path.clone();
         self.changed();
-        Ok(())
+        Ok(Some(Write { path, state }))
     }
 
     /// Notes a change of the working copy.
@@ -925,8 +947,35 @@ impl Run {
         let Some(work) = &mut self.work else {
             return Ok(());
         };
+        // The copy waits for a write of the run on another thread.
+        let _one = WRITES.lock();
         work.write_back(files, &IsothermWorld)
             .map_err(|e| format!("Could not save the world to iCloud Drive: {e}."))
+    }
+}
+
+/// Holds one write of the database at a time: a write of the run, or the
+/// copy of the working copy to iCloud Drive.
+static WRITES: Mutex<()> = Mutex::new(());
+
+/// A state of the run that waits for its write to the world file.
+pub struct Write {
+    path: PathBuf,
+    state: RunState,
+}
+
+impl Write {
+    /// The step of the state.
+    pub fn step(&self) -> u64 {
+        self.state.step
+    }
+
+    /// Writes the state. Any thread can call it.
+    pub fn run(self) -> Result<(), String> {
+        let _one = WRITES.lock();
+        isotherm_store::RunFile::open(&self.path)
+            .and_then(|mut file| file.save_run(&self.state))
+            .map_err(|e| format!("Could not save the run: {e}."))
     }
 }
 
