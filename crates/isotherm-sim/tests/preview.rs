@@ -79,3 +79,37 @@ fn a_share_of_ice_that_is_not_finite_fails_the_run() {
         assert_eq!(model.end(), Some(RunEnd::Failed), "cell {cell}");
     }
 }
+
+#[test]
+fn a_value_that_is_not_finite_on_the_floes_fails_the_run() {
+    let world = earth();
+    let mut model = Model::new(&world, 16);
+    model.run(u64::from(STEPS_PER_YEAR));
+    let base = model.snapshot();
+    let iced: Vec<usize> = (0..base.ice_m.len())
+        .filter(|&i| base.ice_m[i] > 0.0)
+        .collect();
+    let thin = *iced
+        .iter()
+        .min_by(|&&a, &&b| base.ice_m[a].total_cmp(&base.ice_m[b]))
+        .unwrap();
+    let thick = *iced
+        .iter()
+        .max_by(|&&a, &&b| base.ice_m[a].total_cmp(&base.ice_m[b]))
+        .unwrap();
+    for (cell, field) in [(thin, 0), (thick, 0), (thin, 1), (thick, 1)] {
+        let mut state = base.clone();
+        if field == 0 {
+            state.ice_fraction[cell] = f64::NAN;
+        } else {
+            state.snow_kg[cell * 4] = f64::NAN;
+        }
+        let mut model = Model::restore(&world, state).unwrap();
+        model.run(u64::from(STEPS_PER_MONTH));
+        assert_eq!(
+            model.end(),
+            Some(RunEnd::Failed),
+            "cell {cell}, field {field}"
+        );
+    }
+}

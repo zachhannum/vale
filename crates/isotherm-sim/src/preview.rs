@@ -24,6 +24,22 @@ use crate::{STEPS_PER_MONTH, STEPS_PER_YEAR};
 
 /// Bolton (1980), as the preview was tuned with it: `q_s = min(0.622 e_s / p, 1)`
 /// and its slope by the temperature.
+/// `x` and at least `lo`. Unlike `f64::max`, it keeps a NaN for the check
+/// of the run.
+fn at_least(x: f64, lo: f64) -> f64 {
+    if x < lo { lo } else { x }
+}
+
+/// `x` and at most `hi`. Unlike `f64::min`, it keeps a NaN.
+fn at_most(x: f64, hi: f64) -> f64 {
+    if x > hi { hi } else { x }
+}
+
+/// 0, or `x` if it is not finite, for the check of the run.
+fn zero_or_bad(x: f64) -> f64 {
+    if x.is_finite() { 0.0 } else { x }
+}
+
 fn saturation(t: f64, pressure_pa: f64) -> (f64, f64) {
     let t = t.max(100.0);
     let es = 611.2 * (17.67 * (t - 273.15) / (t - 29.65)).exp();
@@ -397,11 +413,11 @@ impl PreviewModel {
             let ice = st.ice[i];
             if melt >= ice {
                 st.ice[i] = 0.0;
-                st.ice_fraction[i] = 0.0;
+                st.ice_fraction[i] = zero_or_bad(st.ice_fraction[i]);
                 st.temperature[i] = p.freezing_k + (melt - ice) * latent / capacity;
             } else {
                 let a = st.ice_fraction[i];
-                st.ice_fraction[i] = (a - a / (2.0 * ice) * melt).max(1e-3);
+                st.ice_fraction[i] = at_least(a - a / (2.0 * ice) * melt, 1e-3);
                 st.ice[i] = ice - melt;
             }
         }
@@ -640,7 +656,7 @@ impl PreviewModel {
                     // Snow falls on the floes.
                     air = s.screen(t, tsurf);
                     let snow = &mut st.snow[i * SNOW_BANDS];
-                    *snow = (*snow + dt * precip * p.snow_share(air)).min(p.max_snow_kg);
+                    *snow = at_most(*snow + dt * precip * p.snow_share(air), p.max_snow_kg);
                     // The open water freezes, or its heat melts the floes.
                     let lead = dt * (self.lead_q[i] + self.lead_dq[i] * self.delta[i]) / latent;
                     grow += lead;
@@ -656,12 +672,12 @@ impl PreviewModel {
                     if ice <= 0.0 {
                         let left = -ice * latent;
                         ice = 0.0;
-                        a = 0.0;
-                        st.snow[i * SNOW_BANDS] = 0.0;
+                        a = zero_or_bad(a);
+                        st.snow[i * SNOW_BANDS] = zero_or_bad(st.snow[i * SNOW_BANDS]);
                         t = p.freezing_k + left / (s.air_capacity + p.ocean_capacity);
                     } else {
-                        a = a.clamp((ice / p.new_ice_m).min(1e-3), p.max_ice_fraction);
-                        a = a.max(1e-3);
+                        let lo = (ice / p.new_ice_m).min(1e-3);
+                        a = at_least(at_most(at_least(a, lo), p.max_ice_fraction), 1e-3);
                     }
                 } else if t < p.freezing_k {
                     let capacity = s.air_capacity + p.ocean_capacity;
