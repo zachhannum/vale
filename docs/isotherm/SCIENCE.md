@@ -553,7 +553,7 @@ E = x                          for r ≥ 1
 
 So a part of the cell rains while the mean humidity is below `RH_P q_s`, down to `(RH_P − γ) q_s`. Without the spread, a cell below `RH_P` gets no rain, its soil dries, and the cell stays dry. Rosch et al. (2015) list the half-widths `γ q_s` of the schemes that scale the spread with `q_s`: `γ` is 0.075 to 0.1 near the ground and 0.15 to 0.3 in the free troposphere. The rain of the model comes from the free troposphere. `γ = 0.3` is the top of that range.
 
-`T_a` is the free air at the mean height of the cell, so high ground saturates sooner. `τ_P = 2 h` is the time scale of rain. A step of the Earth is about a day, so nearly all the water above `RH_P q_s` falls in one step. `RH_P = 0.81` is tuned to the global mean precipitation of 2.7 mm/day of GPCP (Adler et al. 2018). The Earth preset gives 2.5 mm/day.
+`T_a` is the free air at the mean height of the cell, so high ground saturates sooner. `τ_P = 2 h` is the time scale of rain. A step of the Earth is about a day, so nearly all the water above `RH_P q_s` falls in one step. `RH_P = 0.81` is tuned to the global mean precipitation of 2.7 mm/day of GPCP (Adler et al. 2018). The Earth preset at 32 gives 1.9 mm/day.
 
 `P_oro` is the upslope source of the linear theory of Smith and Barstad (2004), `C_w u·∇h`, with `C_w = ρ_ref q_s Γ_m / γ`. The model takes `Γ_m / γ = 1` and the humidity `q` of the column in place of `q_s`, so `c_oro = 1`. `z_s` is the mean height of the cells. Its gradient is the least-squares gradient of the grid. The model leaves out the delay of the fall of the water. The air that leaves the slope has lost its water, so a rain shadow forms on the far side.
 
