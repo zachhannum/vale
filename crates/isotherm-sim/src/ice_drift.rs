@@ -67,7 +67,9 @@ pub fn settle(frozen: bool, cell: [f64; 4], h: &Heat) -> [f64; 4] {
     }
     if ice <= 0.0 && frozen {
         let t1 = (h.air_capacity * t + h.ocean_capacity * h.freezing_k) / capacity;
-        return [0.0, 0.0, 0.0, t1];
+        // A snow that is not finite stays for the check of the run.
+        let snow = if snow.is_finite() { 0.0 } else { snow };
+        return [0.0, 0.0, snow, t1];
     }
     cell
 }
@@ -225,6 +227,12 @@ impl Drift {
             if land[i] {
                 continue;
             }
+            // A cell with a value that is not finite keeps its state for the
+            // check of the run.
+            let own = [ice[i], fraction[i], snow[i * snow_stride], ground[i]];
+            if !own.iter().all(|x| x.is_finite()) {
+                continue;
+            }
             let area = grid.area(i);
             let [h, a, mass, ts] = self.old[i];
             let (mut vol, mut cover, mut snow_mass) = (h * area, a * area, mass * area);
@@ -262,7 +270,9 @@ impl Drift {
             };
             ice[i] = vol / area;
             fraction[i] = a1;
-            snow[i * snow_stride] = (snow_mass / area).max(0.0) / a1;
+            // `f64::max` drops a NaN, and the comparison keeps it.
+            let mass = snow_mass / area;
+            snow[i * snow_stride] = if mass < 0.0 { 0.0 } else { mass } / a1;
             ground[i] = if cover > 0.0 {
                 (stay.max(0.0) * ts + heat) / cover
             } else {

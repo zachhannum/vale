@@ -373,6 +373,21 @@ const LAND: u32 = 0u;
 const OPEN: u32 = 1u;
 const FROZEN: u32 = 2u;
 
+// `x` and at least `lo`, and `x` and at most `hi`. Unlike `max` and `min`,
+// they keep a NaN for the check of the run.
+fn at_least(x: f32, lo: f32) -> f32 {
+    return select(x, lo, x < lo);
+}
+
+fn at_most(x: f32, hi: f32) -> f32 {
+    return select(x, hi, x > hi);
+}
+
+// 0, or `x` if it is not finite, for the check of the run.
+fn zero_or_bad(x: f32) -> f32 {
+    return select(0.0, x, bad(x));
+}
+
 // The complementary error function, after Abramowitz and Stegun (1964),
 // 7.1.26.
 fn erfc_(x: f32) -> f32 {
@@ -949,7 +964,7 @@ fn update(@builtin(global_invocation_id) id: vec3<u32>) {
                 g = tsurf;
             }
             air = screen(t, tsurf);
-            snow.x = min(snow.x + C.dt * precip * snow_share(air), C.max_snow);
+            snow.x = at_most(snow.x + C.dt * precip * snow_share(air), C.max_snow);
             let lead = C.dt * (w.lead_q + w.lead_dq * delta) / latent;
             grow += lead;
             if lead > 0.0 {
@@ -962,12 +977,12 @@ fn update(@builtin(global_invocation_id) id: vec3<u32>) {
             if ice <= 0.0 {
                 let left = -ice * latent;
                 ice = 0.0;
-                a = 0.0;
-                snow.x = 0.0;
+                a = zero_or_bad(a);
+                snow.x = zero_or_bad(snow.x);
                 t = C.freezing + left / (C.air_capacity + C.ocean_capacity);
             } else {
-                a = clamp(a, min(ice / C.new_ice, 1e-3), C.max_ice_fraction);
-                a = max(a, 1e-3);
+                let lo = min(ice / C.new_ice, 1e-3);
+                a = at_least(at_most(at_least(a, lo), C.max_ice_fraction), 1e-3);
             }
         } else if t < C.freezing {
             let capacity = C.air_capacity + C.ocean_capacity;
@@ -1144,6 +1159,12 @@ fn drift_apply(@builtin(global_invocation_id) id: vec3<u32>) {
     if i >= C.count || terrain[i].land != 0u {
         return;
     }
+    // A cell with a value that is not finite keeps its state for the check
+    // of the run.
+    let st = state[i];
+    if bad(st.ice) || bad(st.frac) || bad(st.snow.x) || bad(st.g) {
+        return;
+    }
     let own = drift[i].old;
     var vol = own.x;
     var cover = own.y;
@@ -1185,7 +1206,8 @@ fn drift_apply(@builtin(global_invocation_id) id: vec3<u32>) {
     // the smallest share.
     let a1 = select(1e-3, min(cover, C.max_ice_fraction), cover > 0.0);
     let h = vol;
-    let mass = max(snow_mass, 0.0);
+    // `max` can drop a NaN, and the comparison keeps it.
+    let mass = select(snow_mass, 0.0, snow_mass < 0.0);
     state[i].g = select(own.w, (max(stay, 0.0) * own.w + heat) / cover, cover > 0.0);
     let warmth = capacity * (t - C.freezing);
     if !frozen && warmth > 0.0 {
@@ -1375,11 +1397,11 @@ fn ocean_melt(@builtin(global_invocation_id) id: vec3<u32>) {
     let ice = state[i].ice;
     if melt >= ice {
         state[i].ice = 0.0;
-        state[i].frac = 0.0;
+        state[i].frac = zero_or_bad(state[i].frac);
         state[i].t = C.freezing + (melt - ice) * latent / capacity;
     } else {
         let a = state[i].frac;
-        state[i].frac = max(a - a / (2.0 * ice) * melt, 1e-3);
+        state[i].frac = at_least(a - a / (2.0 * ice) * melt, 1e-3);
         state[i].ice = ice - melt;
     }
 }
