@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod arrows;
+pub mod bench;
 pub mod build;
 pub mod checks;
 pub mod classes;

@@ -270,6 +270,7 @@ impl PreviewModel {
         } else {
             self.rhs.fill(0.0);
         }
+        let mut clock = profile::Clock::start();
         self.circulation.advect(
             &self.grid,
             &self.water,
@@ -280,6 +281,7 @@ impl PreviewModel {
             &mut st.deep,
             &mut self.rhs,
         );
+        clock.lap(profile::ADVECT);
         let latent = p.ice_density * p.fusion;
         for i in 0..n {
             if self.water[i] != Water::Frozen {
@@ -329,11 +331,14 @@ impl PreviewModel {
     /// Advances the run by one step.
     #[allow(clippy::needless_range_loop)]
     pub fn step(&mut self) {
+        let mut clock = profile::Clock::start();
         let n = self.grid.len();
         let dt = self.setup.dt;
         let t0 = self.ledger.step as f64 * dt;
         insolation(&self.setup.sky, &self.grid, t0, dt, &mut self.sun);
+        clock.lap(profile::REST);
         self.start_water();
+        clock.lap(profile::AIR);
         let s = &self.setup;
         let st = &mut self.state;
         let p = s.params.clone();
@@ -428,6 +433,7 @@ impl PreviewModel {
             self.diag[i] = diag;
             self.rhs[i] = net;
         }
+        clock.lap(profile::SURFACE);
         let s = &self.setup;
         let st = &mut self.state;
         self.solver.stencil().apply(&self.h, &mut self.lap);
@@ -442,6 +448,7 @@ impl PreviewModel {
             &self.rhs,
             &mut self.delta,
         );
+        clock.lap(profile::SOLVE);
         let latent = p.ice_density * p.fusion;
         let wind = self.air.wind();
         let mo = &mut self.moisture;
@@ -581,8 +588,11 @@ impl PreviewModel {
             }
             st.temperature[i] = t;
         }
+        clock.lap(profile::SURFACE);
         self.transport_ocean_heat();
+        clock.lap(profile::OCEAN);
         self.transport_humidity();
+        clock.lap(profile::AIR);
         let s = &self.setup;
         for i in 0..n {
             self.out_t[i] = s.surface_air_k(&self.state, i) - 273.15;
@@ -644,15 +654,19 @@ impl PreviewModel {
             ],
         );
         if (self.ledger.step + 1).is_multiple_of(u64::from(STEPS_PER_MONTH)) {
+            clock.lap(profile::REST);
             self.circulation
                 .month_end_from(&self.grid, s, &self.ledger.means);
+            clock.lap(profile::GYRES);
             self.humidity.month_end(&self.grid, s, &self.ledger.means);
+            clock.lap(profile::AIR);
         }
         self.ledger.add_energy(absorbed, outgoing);
         let (state, moisture, air) = (&self.state, &self.moisture, &self.air);
         self.ledger.end_step(self.grid.areas(), || {
             state.is_healthy() && moisture.is_healthy() && air.is_healthy()
         });
+        clock.lap(profile::REST);
     }
 
     /// Carries the humidity with the wind of the step, and diffuses it with
@@ -980,5 +994,49 @@ impl PreviewModel {
             + self.air.heap_bytes()
             + self.humidity.heap_bytes()
             + self.moisture.heap_bytes()
+    }
+}
+
+/// Experiment timers of the parts of a step of the preview.
+pub mod profile {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Instant;
+
+    pub const AIR: usize = 0;
+    /// The ocean heat transport, with the advection of [`ADVECT`] in it.
+    pub const OCEAN: usize = 1;
+    pub const SURFACE: usize = 2;
+    pub const SOLVE: usize = 3;
+    pub const REST: usize = 4;
+    pub const ADVECT: usize = 5;
+    pub const GYRES: usize = 6;
+    pub const NAMES: [&str; 7] = [
+        "air",
+        "ocean heat (with advection)",
+        "surface",
+        "heat solve",
+        "rest",
+        "ocean advection",
+        "gyres",
+    ];
+    static NANOS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+
+    pub struct Clock(Instant);
+
+    impl Clock {
+        pub fn start() -> Clock {
+            Clock(Instant::now())
+        }
+
+        pub fn lap(&mut self, part: usize) {
+            let now = Instant::now();
+            NANOS[part].fetch_add((now - self.0).as_nanos() as u64, Ordering::Relaxed);
+            self.0 = now;
+        }
+    }
+
+    /// The seconds of each part since the start.
+    pub fn seconds() -> [f64; 7] {
+        std::array::from_fn(|k| NANOS[k].load(Ordering::Relaxed) as f64 * 1e-9)
     }
 }

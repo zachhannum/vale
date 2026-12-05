@@ -867,6 +867,10 @@ impl IsothermApp {
             text.push(String::new());
             text.push(diagnose_report(&diagnose(&run, &reference)?));
             text.push(String::new());
+            text.push(isotherm_sim::observations::regions_report(
+                &run, &reference,
+            )?);
+            text.push(String::new());
             text.push(speeds_report(&speeds(&run, &reference)?));
         }
         let text = text.join("\n");

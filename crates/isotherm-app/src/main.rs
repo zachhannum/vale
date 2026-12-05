@@ -26,9 +26,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .unwrap_or_else(|| isotherm_sim::atmos::default_core(args.grid));
             println!("core {core} cells on each face");
         }
+        let wall = std::time::Instant::now();
         let text =
             ran.run_years_core(years, args.grid, gpu.as_ref(), warm.as_deref(), args.core)?;
         println!("{text}");
+        let parts = isotherm_sim::preview::profile::seconds();
+        println!(
+            "profile wall {:.2} s: {}",
+            wall.elapsed().as_secs_f64(),
+            isotherm_sim::preview::profile::NAMES
+                .iter()
+                .zip(parts)
+                .map(|(n, t)| format!("{n} {t:.2} s"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
         if args.score_observations || args.score_koppen {
             let dir = isotherm_app::checks::dir(&ran.doc, args.grid);
             let (report, failures) =

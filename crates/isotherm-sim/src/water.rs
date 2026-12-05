@@ -59,6 +59,33 @@ pub fn wetness(p: &Params, soil: f64) -> f64 {
 /// `upslope` is `u·∇z_s`, in m/s, `column` is `ρ_a H_q`, in kg/m², and
 /// `density` is `ρ_a`, in kg/m³. The rain of a step takes at most the water
 /// of the column.
+/// Experiment: the half-width `w` of a uniform spread of the humidity of a
+/// cell about its mean `q`, from `ISOTHERM_RAIN_SPREAD` (0 without it).
+fn rain_spread() -> f64 {
+    static W: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *W.get_or_init(|| {
+        std::env::var("ISOTHERM_RAIN_SPREAD")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0)
+    })
+}
+
+/// The mean of `max(q' - c, 0)` over a uniform spread of `q'` in
+/// `[q (1 - w), q (1 + w)]`.
+pub fn excess(q: f64, c: f64, w: f64) -> f64 {
+    let (a, b) = (q * (1.0 - w), q * (1.0 + w));
+    if w <= 0.0 || q <= 0.0 {
+        (q - c).max(0.0)
+    } else if c >= b {
+        0.0
+    } else if c <= a {
+        q - c
+    } else {
+        (b - c).powi(2) / (2.0 * (b - a))
+    }
+}
+
 pub fn precipitation(
     p: &Params,
     q: f64,
@@ -69,7 +96,7 @@ pub fn precipitation(
     dt: f64,
 ) -> f64 {
     let fall = 1.0 - (-dt / p.rain_time_s).exp();
-    let saturated = (q - p.rain_humidity * qs).max(0.0) * fall * column / dt;
+    let saturated = excess(q, p.rain_humidity * qs, rain_spread()) * fall * column / dt;
     let orographic = (p.orographic * density * q * upslope).max(0.0);
     (saturated + orographic).min(q.max(0.0) * column / dt)
 }

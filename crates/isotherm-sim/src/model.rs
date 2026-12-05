@@ -1828,7 +1828,8 @@ impl AirKind {
     /// The kind that the default constructors choose at the face size
     /// `face_size`: the preview below [`AirKind::CORE_FROM`], the core from it.
     pub fn for_face_size(face_size: usize) -> AirKind {
-        if face_size < AirKind::CORE_FROM {
+        // Experiment switch: `ISOTHERM_SD_ONLY=1` gives the preview at each size.
+        if std::env::var_os("ISOTHERM_SD_ONLY").is_some() || face_size < AirKind::CORE_FROM {
             AirKind::Preview
         } else {
             AirKind::Core

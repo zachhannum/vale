@@ -16,6 +16,7 @@ mod checks;
 mod diagnose;
 mod koppen;
 mod reference;
+mod regions;
 pub mod stats;
 
 pub use checks::{BASINS, LatLonBox, PAIRS, Pair, REGIONS, SOIL_FIELD_CAPACITY, checks};
@@ -29,6 +30,7 @@ pub use reference::{
     CellReference, Kind, MAGIC, PointReference, Reference, ReferenceField, parse_points,
     reference_dir,
 };
+pub use regions::{SCORE_REGIONS, regions_report};
 
 /// The face size of the grid of the test of the checks.
 pub const OBSERVATION_FACE_SIZE: usize = 32;

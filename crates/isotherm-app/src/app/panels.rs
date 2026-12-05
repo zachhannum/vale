@@ -686,6 +686,22 @@ impl IsothermApp {
                 .color(theme::WARN);
             ui.add(egui::Label::new(text).wrap());
         }
+        // Experiment: the time of the statistical-dynamical air.
+        ui.add_space(8.0);
+        let lines = crate::bench::LINES.lock().unwrap().clone();
+        let busy = !lines.is_empty() && lines.last().is_none_or(|l| l != "Done");
+        if widgets::button_row(ui, controls, "Time model", !busy).clicked() {
+            crate::bench::LINES.lock().unwrap().clear();
+            crate::bench::start(crate::bench::LINES.clone());
+        }
+        for line in &lines {
+            let text = egui::RichText::new(line).font(theme::hint());
+            ui.add(egui::Label::new(text).wrap());
+        }
+        if busy {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(500));
+        }
     }
 
     /// The arrows of the overlay of `flow` on the globe in the shown
