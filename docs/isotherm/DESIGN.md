@@ -188,7 +188,7 @@ A finishing step runs at the end of each month. It brings the temperature, the r
 
 - The snow from the finished temperature and rain.
 
-The finishing step is a diagnostic, and the water budget of the model stays on the simulation grid. The finished rain keeps the total rain of each month. It keeps the rain of each cell of the simulation grid within 25 %, except near a dry cell next to wet cells, where it keeps the rain of the neighborhood. Its steps at the edges of the cells are at most 25 %. The layers of the temperature, the precipitation, the snow, the aridity, and the climate classes, the Point panel, and the legend read the finished values. The other layers read the values of the simulation grid.
+The finishing step is a diagnostic, and the water budget of the model stays on the simulation grid. The finished rain keeps the total rain of each month. It keeps the rain of each cell of the simulation grid within 25 %, except near a dry cell next to wet cells, where it keeps the rain of the neighborhood. At Fine, 93.2 % of all cells and 98.6 % of the cells with more than 0.5 mm/day are within 25 % on the Earth preset, and 91.8 % and 98.2 % on the world Naos. Its steps at the edges of the cells are at most 25 %. The layers of the temperature, the precipitation, the snow, the aridity, and the climate classes, the Point panel, and the legend read the finished values. The other layers read the values of the simulation grid.
 
 The finishing step does not change the simulation. At the end of tier 2, the model gives the outputs that the Köppen classes need, so the classes are first in this tier.
 
