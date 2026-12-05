@@ -257,7 +257,7 @@ fn consts(setup: &Setup, count: usize, band_w: [f64; 4]) -> Consts {
         p.albedo_melt_snow[1],
         p.ice_drift_factor,
         p.ice_drift_angle_deg.to_radians(),
-        0.0,
+        p.priestley_taylor,
         0.0,
     ];
     Consts {
@@ -705,7 +705,7 @@ impl GpuPreviewModel {
         let step_uniform = gpu.uniform("isotherm step", &[0; size_of::<StepUniform>()]);
         let terrain = gpu.storage("isotherm terrain", bytemuck::cast_slice(&terrain));
         let state_buffer = gpu.storage("isotherm state", bytemuck::cast_slice(&cells));
-        let work = gpu.zeros("isotherm work", n as u64 * 32);
+        let work = gpu.zeros("isotherm work", n as u64 * 36);
         let partials = gpu.zeros(
             "isotherm partials",
             u64::from((n as u32).div_ceil(WIDE)) * 36,

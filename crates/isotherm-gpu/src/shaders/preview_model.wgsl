@@ -123,7 +123,10 @@ struct Consts {
     // angle to the wind, in radians.
     drift_factor: f32,
     drift_angle: f32,
-    pad_v: vec2<f32>,
+    // The Priestley–Taylor factor of the bound on the evaporation of the
+    // open sea.
+    priestley_taylor: f32,
+    pad_v: f32,
     band_w: vec4<f32>,
 }
 
@@ -171,6 +174,8 @@ struct Work {
     gf: f32,
     lead_q: f32,
     lead_dq: f32,
+    // The light that the surface absorbs, in W/m².
+    light: f32,
     melt: u32,
 }
 
@@ -521,17 +526,20 @@ fn through_air(ta: f32, cloud: f32, rh: f32) -> f32 {
 
 // The flux from the ground at `tg` to the air at `ta` under the cloud cover
 // `cloud`, and its derivatives by `tg` and by `ta`. The infrared takes the
-// relative humidity `rh`, and the latent heat that of tier 1.
+// relative humidity `rh`, and the latent heat the humidity of tier 1.
 fn ground_flux(tg: f32, ta: f32, wetness: f32, cloud: f32, rh: f32) -> vec3<f32> {
-    let sa = saturation_setup(ta);
+    return surface_flux(tg, ta, wetness, cloud, rh, C.rh * saturation_setup(ta));
+}
+
+// `ground_flux` with the humidity of the air and its derivative by `ta`.
+fn surface_flux(tg: f32, ta: f32, wetness: f32, cloud: f32, rh: f32, q: vec2<f32>) -> vec3<f32> {
     let sg = saturation_setup(tg);
-    let q = C.rh * sa.x;
     let emissivity = 1.0 - through_air(ta, cloud, rh);
     let k = C.ground_exchange;
     let wet = k / C.cp * C.lv * wetness;
-    let flux = k * (tg - ta) + wet * (sg.x - q) + emissivity * SIGMA * (tg * tg * tg * tg - ta * ta * ta * ta);
+    let flux = k * (tg - ta) + wet * (sg.x - q.x) + emissivity * SIGMA * (tg * tg * tg * tg - ta * ta * ta * ta);
     let fg = k + wet * sg.y + 4.0 * emissivity * SIGMA * tg * tg * tg;
-    let fa = -k - wet * C.rh * sa.y - 4.0 * emissivity * SIGMA * ta * ta * ta;
+    let fa = -k - wet * q.y - 4.0 * emissivity * SIGMA * ta * ta * ta;
     return vec3(flux, fg, fa);
 }
 
@@ -752,15 +760,17 @@ fn physics(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocati
         var clear_olr = (olr(ts, 0.0, rh).x - o.x) * area;
         light = sun * area;
         let sat = saturation(t);
-        var w = Work(sun, C.cp * (t - 273.15) + C.lv * C.rh * sat.x, 0.0, 0.0, 0.0, 0.0, 0.0, 0u);
+        var w = Work(sun, C.cp * (t - 273.15) + C.lv * C.rh * sat.x, 0.0, 0.0, 0.0, 0.0, 0.0, sun * op.z, 0u);
         let dh = C.cp + C.lv * C.rh * sat.y;
         let surface = select(C.ocean_capacity, 0.0, land || ice > 0.0);
         var net = sun * (1.0 - albedo) - o.x;
         var diag = (C.air_capacity + surface) / C.dt + o.y;
         if land {
             let to_ground = sun * op.y;
+            w.light = to_ground;
             let tg = st.g;
-            let gf = ground_flux(tg, ts, C.ground_wetness * wetness(wt.y), cloud, rh);
+            // The latent heat takes the humidity of the model.
+            let gf = surface_flux(tg, ts, C.ground_wetness * wetness(wt.y), cloud, rh, vec2(wt.x, 0.0));
             let wn = window(tg, ts, cloud, rh);
             let a = C.land_capacity / C.dt + gf.y + wn.y;
             let rg = to_ground - gf.x - wn.x;
@@ -776,6 +786,7 @@ fn physics(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocati
             let a = st.frac;
             let k = floe_conductance(st);
             let light = sun * op.y;
+            w.light = a * light + (1.0 - a) * sun * op.z;
             let tsurf = min(st.g, C.melting);
             let gf = ground_flux(tsurf, ts, 1.0, cloud, rh);
             let wn = window(tsurf, ts, cloud, rh);
@@ -995,7 +1006,20 @@ fn update(@builtin(global_invocation_id) id: vec3<u32>) {
         // The open water evaporates.
         let sst = select(t, C.freezing, ice > 0.0);
         let rate = C.sea_exchange * sqrt(dot(u, u) + C.gust2) * (1.0 - a);
-        wt.x = column_step(wt.x, saturation(sst).x, rate, precip, column).x;
+        let sat_sea = saturation(sst);
+        var col = column_step(wt.x, sat_sea.x, rate, precip, column);
+        if ice <= 0.0 {
+            // At most the equilibrium evaporation of the energy of the
+            // surface: the light that it absorbs and the heat that the
+            // column gives up in the step.
+            let available = w.light - (C.air_capacity + C.ocean_capacity) * delta / C.dt;
+            let e = C.lv / C.cp * sat_sea.y;
+            let most = C.priestley_taylor * e / (1.0 + e) * max(available, 0.0) / C.lv;
+            if col.y > most {
+                col.x = max(wt.x + C.dt * (most - precip) / column, 0.0);
+            }
+        }
+        wt.x = col.x;
     } else {
         var tg = st.g + (w.gr - w.gf * delta) / w.ga;
         let ta = t - C.lapse * tr.height;

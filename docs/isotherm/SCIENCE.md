@@ -122,7 +122,7 @@ A change of `τ` of 1 changes the OLR of the Earth by about 110 W/m², so `k_CO2
 
 The continuum of the window band is the self-continuum of water vapor. It grows with the vapor pressure `e` and with the number of molecules of vapor above the ground, so it grows with `e²`. `e = RH e_s(T)`, and `N_w = e H_q / (k_B T)` is the column of molecules of vapor, with the scale height `H_q` of the section "Humidity and evaporation". The product of `e` and the number density falls with the scale height `H_q / 2`. Röske et al. (2025) measure the self-continuum in the window band: 9.2 × 10⁻²³ cm² molecule⁻¹ atm⁻¹ at its smallest, near 1166 cm⁻¹, at 294.2 K, with larger values below 900 cm⁻¹. The value of about 1.5 × 10⁻²² at 944 cm⁻¹ is not a measured value. It follows from their result of 13 % below the value of Cormier et al. (2005) at that wavenumber. The model takes `C_s0 = 1.5 × 10⁻²²` cm² molecule⁻¹ atm⁻¹. The temperature exponent `m` of the continuum of MT_CKD 4.2 is 5 to 7 in the window band (Röske et al. 2025), and the model takes `m = 6`. At 300 K, the continuum takes 20 W/m² from the OLR. Röske et al. give 12.8 W/m² for the whole continuum of a tropical atmosphere. The single layer of the model has no fall of the temperature with height, so its continuum takes more.
 
-In tier 1, `q = RH q_s(T)` with the fixed `RH` of the section "Transport of moist static energy". In tier 2, the gray band and the continuum of the window band take the relative humidity of the model, `RH = clamp(q / q_s(T_a), 0.05, 1)`. `q` is the humidity of the cell from the section "Humidity and evaporation", and `T_a` is the free air at the height of the cell. `q_s` is the saturation of the gray band. The bound 0.05 is a numerical limit. The step of the temperature keeps `q` of the cell, so the derivatives of the optical depths by the temperature keep `q`, not `RH`. The latent heat of the ground and the moist static energy keep the fixed `RH`. So do the spin-up and the cards.
+In tier 1, `q = RH q_s(T)` with the fixed `RH` of the section "Transport of moist static energy". In tier 2, the gray band and the continuum of the window band take the relative humidity of the model, `RH = clamp(q / q_s(T_a), 0.05, 1)`. `q` is the humidity of the cell from the section "Humidity and evaporation", and `T_a` is the free air at the height of the cell. `q_s` is the saturation of the gray band. The bound 0.05 is a numerical limit. The step of the temperature keeps `q` of the cell, so the derivatives of the optical depths by the temperature keep `q`, not `RH`. The moist static energy keeps the fixed `RH`, and so do the spin-up and the cards. The latent heat of the ground takes `q` of the cell, from the section "Humidity and evaporation".
 
 Kiehl and Trenberth (1997) give a clear-sky greenhouse effect of 125 W/m², of which water vapor gives 75 W/m² and CO2 gives 32 W/m². The other gases thus give 18 W/m². CH4 is in the gray band, so ozone and N2O have less than 18 W/m². `τ_O3 = 0.2` is tuned. It makes the ozone take 11.5 W/m² from the OLR at 288 K.
 
@@ -553,7 +553,7 @@ The ground of a land cell evaporates with the latent heat formula of tier 1, fro
 E = (k_g / c_p) f_h β β_W (q_s(T_g) − q)
 ```
 
-`k_g = ρ c_p C_H |U|` is the exchange constant of tier 1, and `β` is the wetness of tier 1. `β_W` is the wetness of the soil bucket of the section "Soil water and runoff". `T_g` is the temperature of the ground. The energy balance of the ground uses the same `β β_W` in its latent heat, with the fixed relative humidity of tier 1. The water of the ground thus agrees with its energy. The moist static energy and the water vapor of the optical depth keep the fixed relative humidity of tier 1.
+`k_g = ρ c_p C_H |U|` is the exchange constant of tier 1, and `β` is the wetness of tier 1. `β_W` is the wetness of the soil bucket of the section "Soil water and runoff". `T_g` is the temperature of the ground. The energy balance of the ground uses the same `β β_W` and the same `q` in its latent heat, so the ground pays for the water that it gives to the air. In the step of the temperature, `q` does not change with the temperature of the air. The moist static energy keeps the fixed relative humidity of tier 1.
 
 The step takes the evaporation implicitly, so that a long step stays stable:
 
@@ -563,7 +563,21 @@ q' = (q + Δt a_E q_s − Δt P / C) / (1 + Δt a_E)
 
 `a_E` is the factor of `q_s − q` in `E`, over `C`, so `E = C a_E (q_s − q')`. Over land, `E` takes at most the water of the bucket and the rain and the melt of the step. A negative `E` is dew.
 
-Sources: Manabe (1969), DeCosmo et al. (1996), Hartmann (2016).
+The open water of a sea cell with no ice evaporates at most the equilibrium evaporation of Priestley and Taylor (1972):
+
+```
+E ≤ α ε / (1 + ε) A / L_v
+ε = (L_v / c_p) dq_s/dT
+A = max(0, S_s − (C_a + C_o) ΔT / Δt)
+```
+
+`α = 1.26` is the factor of Priestley and Taylor (1972) for a wet surface. `ε` is the ratio `s / γ` of the slope of the saturation to the psychrometric constant, at the temperature of the water. `S_s` is the light that the open water absorbs in the step. `ΔT` is the change of the temperature of the column in the step of the energy balance, so `A` also has the heat that the column gives up. In the mean, this is the heat that the currents bring to the cell. With the bound, the bulk formula cannot evaporate more water than the energy of the surface allows.
+
+The equilibrium evaporation is the rate of a wet surface with little advection of dry air. The model uses it as an upper bound, not as the rate. `A` has no net infrared of the surface, because the open water shares the temperature of its air, so the model has no net infrared between them. The bound is thus looser than the equilibrium evaporation of the net radiation. On the Earth preset, it bounds about 5 % of the steps of the sea cells.
+
+In the frame of the moist static energy, the latent heat of the evaporation of the sea goes into the air of the same cell. So the bound does not cool the surface. It keeps the air drier than the bulk formula would, and the drier air lets more infrared out. On a tidally locked Earth, the bound halves the global rain, and the climate is about 9 K colder than without the bound.
+
+Sources: Manabe (1969), DeCosmo et al. (1996), Hartmann (2016), Priestley and Taylor (1972).
 
 ### Precipitation
 
@@ -1302,6 +1316,8 @@ Pierrehumbert, R. T. (2011). A palette of climates for Gliese 581g. The Astrophy
 Polvani, L. M., & Sobel, A. H. (2002). The Hadley circulation and the weak temperature gradient approximation. Journal of the Atmospheric Sciences, 59(10), 1744–1752. https://doi.org/10.1175/1520-0469(2002)059<1744:THCATW>2.0.CO;2
 
 Popp, M., & Eggl, S. (2017). Climate variations on Earth-like circumbinary planets. Nature Communications, 8, 14957. https://doi.org/10.1038/ncomms14957
+
+Priestley, C. H. B., & Taylor, R. J. (1972). On the assessment of surface heat flux and evaporation using large-scale parameters. Monthly Weather Review, 100(2), 81–92. https://doi.org/10.1175/1520-0493(1972)100<0081:OTAOSH>2.3.CO;2
 
 Rabatel, A., et al. (2013). Current state of glaciers in the tropical Andes: a multi-century perspective on glacier evolution and climate change. The Cryosphere, 7, 81–102. https://doi.org/10.5194/tc-7-81-2013
 
