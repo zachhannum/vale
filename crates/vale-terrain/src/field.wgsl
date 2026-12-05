@@ -38,11 +38,37 @@ fn flat_at(i: i32, m: f32) -> f32 {
     return tan(clamp(s, -1.0, 1.0) * FIELD_QUARTER_PI);
 }
 
-// The texel of the next face at a texel past a face edge. `x` or `y` is one
-// or two texels past the face. The texel one step past the face is the
-// texel of the next face that touches the edge there, and the texel two
-// steps past is the texel after it, away from the edge.
+// The value at a texel past a face edge. `x` or `y` is one or two texels
+// past the face. The grid of the face goes on past the edge, and the value
+// at the center of the texel there is the bilinear blend of the four
+// texels of the next face around it. A face of fewer than 8 texels, and a
+// texel within 2 texels of a cube corner, take the texel of the next face.
+// `across` in `smooth.rs` is the same on the CPU.
 fn across(face: i32, x: i32, y: i32, m: i32, level: u32) -> f32 {
+    let along = select(y, x, x >= 0 && x < m);
+    if m < 8 || along < 2 || along >= m - 2 {
+        return across_texel(face, x, y, m, level);
+    }
+    let axis = face / 2;
+    var d = vec3<f32>(0.0);
+    d[axis] = 1.0 - 2.0 * f32(face % 2);
+    d[(axis + 1) % 3] = tan(((f32(x) + 0.5) / f32(m) * 2.0 - 1.0) * FIELD_QUARTER_PI);
+    d[(axis + 2) % 3] = tan(((f32(y) + 0.5) / f32(m) * 2.0 - 1.0) * FIELD_QUARTER_PI);
+    let p = place(d);
+    let f = p.at * f32(m) - 0.5;
+    let t = f - floor(f);
+    let i0 = clamp(vec2<i32>(floor(f)), vec2<i32>(0), vec2<i32>(m - 1));
+    let i1 = clamp(vec2<i32>(floor(f)) + 1, vec2<i32>(0), vec2<i32>(m - 1));
+    let r0 = mix(level_load(p.face, i0.x, i0.y, level), level_load(p.face, i1.x, i0.y, level), t.x);
+    let r1 = mix(level_load(p.face, i0.x, i1.y, level), level_load(p.face, i1.x, i1.y, level), t.x);
+    return mix(r0, r1, t.y);
+}
+
+// The texel of the next face at a texel past a face edge, on a face of
+// fewer than 8 texels or near a cube corner. The texel one step past the face is the texel of
+// the next face that touches the edge there, and the texel two steps past
+// is the texel after it, away from the edge.
+fn across_texel(face: i32, x: i32, y: i32, m: i32, level: u32) -> f32 {
     let axis = face / 2;
     // The point on the edge, next to the two texels.
     var p: array<f32, 3>;

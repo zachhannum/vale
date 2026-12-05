@@ -321,7 +321,10 @@ struct Rates {
 @group(0) @binding(22) var<storage, read_write> wind_v: array<vec4<f32>>;
 // The outward normal of each edge, and its length over the area of the
 // cell and the radius, in 1/m.
-@group(0) @binding(23) var<storage, read> faces: array<array<vec4<f32>, 4>>;
+// The outward normal and the length over the area of each edge, then the
+// weights of the differences to the four neighbors in the wind at the
+// midpoint of each edge.
+@group(0) @binding(23) var<storage, read> faces: array<array<vec4<f32>, 8>>;
 // The share of the humidity of each cell that leaves through each edge in
 // each second, in 1/s.
 @group(0) @binding(24) var<storage, read_write> outflow: array<vec4<f32>>;
@@ -1836,6 +1839,16 @@ fn rain_mix(
     }
 }
 
+// The wind of cell `i` at the midpoint of its edge `k`, from its
+// least-squares gradient.
+fn wind_at_edge(i: u32, k: u32) -> vec3<f32> {
+    let u = wind_v[i].xyz;
+    let n = edges[i].n;
+    let w = faces[i][4u + k];
+    return u + w.x * (wind_v[n.x].xyz - u) + w.y * (wind_v[n.y].xyz - u)
+        + w.z * (wind_v[n.z].xyz - u) + w.w * (wind_v[n.w].xyz - u);
+}
+
 // The rates of the transport of the humidity from the wind of the step,
 // and the precipitation and the cloud cover of each cell. The outflow of a
 // cell in a sub-step takes at most all of its water.
@@ -1852,7 +1865,9 @@ fn prepare(@builtin(global_invocation_id) id: vec3<u32>) {
     var divergence = 0.0;
     var out = vec4(0.0);
     for (var k = 0u; k < 4u; k++) {
-        let speed = dot(0.5 * (u + wind_v[e.n[k]].xyz), f[k].xyz);
+        let j = e.n[k];
+        let b = (tr.back >> (2u * k)) & 3u;
+        let speed = dot(0.5 * (wind_at_edge(i, k) + wind_at_edge(j, b)), f[k].xyz);
         divergence += speed * f[k].w;
         // The air above both cells crosses the edge.
         let over = min(tr.slope.w, terrain[e.n[k]].slope.w) / tr.slope.w;

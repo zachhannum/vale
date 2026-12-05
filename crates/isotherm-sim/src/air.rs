@@ -8,7 +8,7 @@
 
 use crate::circulation::east_north;
 use crate::grid::{FACES, Grid, Vector, add, cross, scale, sub};
-use crate::ops::{Stencil, gradient, tangent_part};
+use crate::ops::{QuadraticGradient, Stencil, tangent_part};
 use crate::setup::Setup;
 use crate::solver::{self, Solver};
 use crate::spline::SplineTable;
@@ -341,6 +341,8 @@ pub struct Air {
     wind_d: Vec<Vector>,
     pressure_d: Vec<f64>,
     gradients: Vec<Vector>,
+    /// The gradient of the damped mode.
+    gradient: QuadraticGradient,
     wind: Vec<Vector>,
     pressure: Vec<f64>,
     planet: Planet,
@@ -458,6 +460,7 @@ impl Air {
             wind_d: vec![[0.0; 3]; cells],
             pressure_d: vec![0.0; cells],
             gradients: vec![[0.0; 3]; cells],
+            gradient: QuadraticGradient::new(&grid_d),
             wind: vec![[0.0; 3]; grid.len()],
             pressure: vec![planet.surface_pressure_pa; grid.len()],
             grid_d,
@@ -599,7 +602,7 @@ impl Air {
         // The wind of the lower layer and the pressure.
         let (radius, up) = (self.planet.radius_m, FRICTION_UP);
         let density = self.zonal.density();
-        gradient(&self.grid_d, &self.eta, &mut self.gradients);
+        self.gradient.apply(&self.eta, &mut self.gradients);
         for i in 0..self.grid_d.len() {
             let c = self.grid_d.center(i);
             let g = scale(tangent_part(self.gradients[i], c), 1.0 / radius);
@@ -767,6 +770,7 @@ impl Air {
             + self.bands_d.second.capacity() * 4;
         ((f64s + 3 * vectors) * 8 + bands) as u64
             + self.grid_d.heap_bytes()
+            + self.gradient.heap_bytes()
             + self.solver.heap_bytes()
             + self.spline.as_ref().map_or(0, SplineTable::heap_bytes)
     }
@@ -793,6 +797,7 @@ impl Air {
         } else {
             0
         };
-        grid + solver + (f64s + vectors) * 8 + tables + spline
+        let gradient = cells_d * QuadraticGradient::BYTES_PER_CELL;
+        grid + gradient + solver + (f64s + vectors) * 8 + tables + spline
     }
 }

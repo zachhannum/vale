@@ -272,12 +272,12 @@ pub fn face_dir(face: usize, a: f64, b: f64) -> Vector {
 
 /// The point `p` in the plane that touches the sphere at `c`, as an offset
 /// from `c`.
-fn gnomonic(c: Vector, p: Vector) -> Vector {
+pub fn gnomonic(c: Vector, p: Vector) -> Vector {
     sub(scale(p, 1.0 / dot(p, c)), c)
 }
 
 /// Two unit vectors that span the tangent plane at `c`.
-fn basis(c: Vector) -> (Vector, Vector) {
+pub fn basis(c: Vector) -> (Vector, Vector) {
     let helper = if c[2].abs() < 0.9 {
         [0.0, 0.0, 1.0]
     } else {

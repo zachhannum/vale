@@ -522,3 +522,125 @@ fn manual_share_of_the_cells_within_25_percent() {
         100.0 * wet_in as f64 / wet as f64
     );
 }
+
+/// The July rain of the cells at the edges between two equatorial faces,
+/// at 20 to 25° S, against the value that a quadratic in latitude and
+/// longitude, fitted to the cells around, gives at the cell, for the saved
+/// run of the world file `ISOTHERM_SEAM_WORLD`. The cells inside the faces
+/// in the same band give the same measure for comparison. With
+/// `ISOTHERM_SEAM_OUTPUT`, the measure takes another output.
+#[test]
+#[ignore = "manual"]
+fn manual_rain_of_the_cells_at_the_face_edges() {
+    let Ok(path) = std::env::var("ISOTHERM_SEAM_WORLD") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let copy = dir.path().join("world.gpkg");
+    std::fs::copy(&path, &copy).unwrap();
+    let app = IsothermApp::new(Document::open(&copy).unwrap(), Layout::Pad);
+    let maps = app.maps().expect("a saved run");
+    let grid = isotherm_sim::Grid::new(maps.face_size().unwrap());
+    let output = match std::env::var("ISOTHERM_SEAM_OUTPUT").as_deref() {
+        Ok("temperature") => Output::Temperature,
+        Ok("humidity") => Output::Humidity,
+        Ok("cloud") => Output::CloudCover,
+        Ok("east") => Output::WindEast,
+        Ok("north") => Output::WindNorth,
+        _ => Output::Precipitation,
+    };
+    let field = &maps.field(output).unwrap().months[6];
+    let value = |i: usize| f64::from(field[i]);
+    let n = grid.n();
+    let (mut seam, mut inside) = (Vec::new(), Vec::new());
+    for i in 0..grid.len() {
+        let (face, x, y) = grid.face_xy(i);
+        let (lat, lon) = grid.lat_lon(i);
+        if face >= 4 || !(-25.0..=-20.0).contains(&lat.to_degrees()) {
+            continue;
+        }
+        // The cells within two cells along the grid lines, through the
+        // edges of the neighbors.
+        let mut around = vec![i];
+        for _ in 0..2 {
+            let now = around.clone();
+            for &c in &now {
+                for e in grid.edges(c) {
+                    let j = e.neighbor as usize;
+                    if !around.contains(&j) {
+                        around.push(j);
+                    }
+                }
+            }
+        }
+        around.remove(0);
+        // Fit a + b dlon + c dlat + d dlon² + e dlon dlat + f dlat².
+        let mut m = [[0.0f64; 6]; 6];
+        let mut r = [0.0f64; 6];
+        for &j in &around {
+            let (la, lo) = grid.lat_lon(j);
+            let mut dlon = lo - lon;
+            if dlon > std::f64::consts::PI {
+                dlon -= std::f64::consts::TAU;
+            } else if dlon < -std::f64::consts::PI {
+                dlon += std::f64::consts::TAU;
+            }
+            let (u, v) = (dlon * lat.cos(), la - lat);
+            let row = [1.0, u, v, u * u, u * v, v * v];
+            for a in 0..6 {
+                r[a] += row[a] * value(j);
+                for b in 0..6 {
+                    m[a][b] += row[a] * row[b];
+                }
+            }
+        }
+        for col in 0..6 {
+            let p = (col..6)
+                .max_by(|&a, &b| m[a][col].abs().total_cmp(&m[b][col].abs()))
+                .unwrap();
+            m.swap(col, p);
+            r.swap(col, p);
+            for row in 0..6 {
+                if row != col {
+                    let f = m[row][col] / m[col][col];
+                    let pivot = m[col];
+                    for (x, p) in m[row].iter_mut().zip(pivot) {
+                        *x -= f * p;
+                    }
+                    r[row] -= f * r[col];
+                }
+            }
+        }
+        let fit = r[0] / m[0][0];
+        // Dry cells give large shares of small differences.
+        if output == Output::Precipitation && fit < 0.5 {
+            continue;
+        }
+        let diff = (value(i) - fit) / fit.abs().max(1e-6);
+        let at_seam = x == 0 || x == n - 1 || y == 0 || y == n - 1;
+        if at_seam {
+            println!(
+                "SEAM lon {:7.2} lat {:6.2} value {:7.3} fit {fit:7.3} diff {:+6.1} %",
+                lon.to_degrees(),
+                lat.to_degrees(),
+                value(i),
+                100.0 * diff
+            );
+            seam.push(diff.abs());
+        } else {
+            inside.push(diff.abs());
+        }
+    }
+    let stats = |v: &[f64]| {
+        let max = v.iter().copied().fold(0.0, f64::max);
+        let mean = v.iter().sum::<f64>() / v.len() as f64;
+        format!(
+            "max {:.1} %, mean {:.1} %, {} cells",
+            100.0 * max,
+            100.0 * mean,
+            v.len()
+        )
+    };
+    println!("SEAM cells: {}", stats(&seam));
+    println!("INSIDE cells: {}", stats(&inside));
+}

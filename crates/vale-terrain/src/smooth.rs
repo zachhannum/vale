@@ -184,11 +184,46 @@ pub(crate) trait Levels {
         f64::from(self.get(level, face, x as usize, y as usize)) / 65535.0
     }
 
-    /// The texel of the next face at a texel past a face edge. `x` or `y`
-    /// is one or two texels past the face. The texel one step past the face
-    /// is the texel of the next face that touches the edge there, and the
-    /// texel two steps past is the texel after it, away from the edge.
+    /// The value at a texel past a face edge. `x` or `y` is one or two
+    /// texels past the face. The grid of the face goes on past the edge,
+    /// and the value at the center of the texel there is the bilinear blend
+    /// of the four texels of the next face around it. The grid lines bend
+    /// at a face edge, so a texel of the next face is off that center by up
+    /// to half a texel, and a smooth field would get a kink at the edge. A
+    /// face of fewer than 8 texels, and a texel within 2 texels of a cube
+    /// corner, take the texel of the next face.
     fn across(&self, level: u32, face: usize, x: i64, y: i64) -> f64 {
+        let m = i64::from(level_size(self.face_size(), level));
+        let along = if (0..m).contains(&x) { x } else { y };
+        if m < 8 || !(2..m - 2).contains(&along) {
+            return self.across_texel(level, face, x, y);
+        }
+        let axis = face / 2;
+        let center = |i: i64| unwarp((i as f64 + 0.5) / m as f64 * 2.0 - 1.0);
+        let mut d = [0.0; 3];
+        d[axis] = 1.0 - 2.0 * (face % 2) as f64;
+        d[(axis + 1) % 3] = center(x);
+        d[(axis + 2) % 3] = center(y);
+        let (to, a, b) = face_of(d);
+        let at = |f: f64| (warp(f) * 0.5 + 0.5) * m as f64 - 0.5;
+        let (fx, fy) = (at(a), at(b));
+        let (tx, ty) = (fx - fx.floor(), fy - fy.floor());
+        let (x0, y0) = (fx.floor() as i64, fy.floor() as i64);
+        let c = |i: i64| i.clamp(0, m - 1);
+        let (x0, x1, y0, y1) = (c(x0), c(x0 + 1), c(y0), c(y0 + 1));
+        let row = |y: i64| {
+            let l = self.load(level, to, x0, y);
+            l + tx * (self.load(level, to, x1, y) - l)
+        };
+        let r0 = row(y0);
+        r0 + ty * (row(y1) - r0)
+    }
+
+    /// The texel of the next face at a texel past a face edge, on a face of
+    /// fewer than 8 texels or near a cube corner. The texel one step past the face is the texel
+    /// of the next face that touches the edge there, and the texel two
+    /// steps past is the texel after it, away from the edge.
+    fn across_texel(&self, level: u32, face: usize, x: i64, y: i64) -> f64 {
         let m = i64::from(level_size(self.face_size(), level));
         let flat_at = |i: i64| {
             let s = (i as f64 + 0.5) / m as f64 * 2.0 - 1.0;
@@ -755,6 +790,45 @@ mod tests {
             last = value;
         }
         (worst, limit)
+    }
+
+    #[test]
+    fn a_smooth_field_has_no_kink_where_it_crosses_a_face_edge() {
+        // A field that is linear in the direction, so its slope along an
+        // arc changes slowly.
+        let n = 32;
+        let mut map = Heightmap::new(n, 0);
+        let full = TexelRect {
+            x0: 0,
+            y0: 0,
+            x1: n,
+            y1: n,
+        };
+        let axis = normalize([0.2, 0.5, 0.85]);
+        for face in 0..FACES {
+            let data: Vec<u16> = (0..n * n)
+                .map(|i| {
+                    let d = map.texel_dir(face, i % n, i / n);
+                    (32768.0 + 20000.0 * dot(d, axis)) as u16
+                })
+                .collect();
+            map.store_rect(face, full, &data);
+        }
+        let p = Pyramid::new(&map);
+        // The change of the slope over one texel on each side of `at`.
+        let kink = |at: V3, along: V3| {
+            let tangent = normalize(add(along, scale(at, -dot(along, at))));
+            let h = PI / 2.0 / n as f64;
+            let point = |t: f64| normalize(add(scale(at, t.cos()), scale(tangent, t.sin())));
+            let f = |t: f64| p.field(point(t), 0.0);
+            ((f(h) - f(0.0)) - (f(0.0) - f(-h))).abs()
+        };
+        // Across the edge of +x and +y, between its middle and a corner,
+        // where the grid lines bend the most, and across the middle of the
+        // face +x for comparison.
+        let edge = kink(normalize([1.0, 1.0, 0.5]), normalize([1.0, -1.0, 0.0]));
+        let inside = kink(normalize([1.0, 0.0, 0.5]), normalize([0.0, -1.0, 0.0]));
+        assert!(edge < 3.0 * inside.max(1e-6), "{edge} against {inside}");
     }
 
     #[test]
