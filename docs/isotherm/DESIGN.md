@@ -107,7 +107,7 @@ The model runs on a cube-sphere grid. A cube sphere is a cube whose six faces ar
 
 ### Grid, time step, and memory
 
-The simulation runs on a grid of 32 cells on each face. A finishing step brings the monthly results to a finer grid. The quality setting gives the number of cells on each face of that finishing grid: 32 (Coarse), 64 (Medium), 128 (Fine), or 256 (Finest). Until the finishing step exists, the quality setting offers only Coarse. A world file can hold the saved result of a run at 64, 128, or 256. The world opens and shows that result, and a new run uses the SD model at 32. The methods of the model are the current choices. They change with evidence.
+The simulation runs on a grid of 32 cells on each face. A finishing step brings the monthly results to a finer grid. The quality setting gives the number of cells on each face of that finishing grid: 32 (Coarse), 64 (Medium), 128 (Fine), or 256 (Finest). The finishing grid is never finer than the terrain. At Coarse, the finishing grid is the simulation grid, and the step does nothing. A new world starts at Fine, or at the finest quality below it that fits in memory. A change of the quality keeps the result of the run, and the finishing step gives its values again. A world file can hold the saved result of a run at 64, 128, or 256. The world opens and shows that result, and a new run uses the SD model at 32. The methods of the model are the current choices. They change with evidence.
 
 A year has 360 steps, and a month has 30 steps. The time step is the orbital period divided by 360, so a step of the Earth is about 1.01 days. The step is implicit, so it is stable on each orbit. The run has no speed setting. The targets are recent devices: a recent iPhone, iPad, or laptop. Each decision of speed comes from timings on a quiet machine. A worker thread runs the model, with the GPU step of `isotherm-gpu` or the CPU step of `isotherm-sim`. While a run is on, the worker steps with no wait for the UI, and it sends a report when each month ends. It reads a pause, a request for a copy of the state, and the end of the app between two steps. The UI takes the reports at each frame, so the rate of a run does not depend on the frame rate.
 
@@ -119,7 +119,7 @@ This table gives the time of a model year of the Earth preset. The desktop has a
 | 64 | 22.4 s | 10.6 s | not measured | not measured |
 | 128 | 94.9 s | 23.4 s | not measured | not measured |
 
-The Run panel has a button that times the model on the device. At 128, the air and the solve of the heat take most of the time. The gyres take one factorization at the start of a run and two triangular solves each month. On the grid of the gyres of 128, the factors of the Earth take 55 MB, the factorization takes 0.5 s, and a solve takes about 10 ms. A run becomes stable after about 20 years, so a full run at 32 takes about 2 minutes on an iPhone. A prototype of the finishing step took about 60 ms for each month at 128 on the desktop.
+The Run panel has a button that times the model on the device. At 128, the air and the solve of the heat take most of the time. The gyres take one factorization at the start of a run and two triangular solves each month. On the grid of the gyres of 128, the factors of the Earth take 55 MB, the factorization takes 0.5 s, and a solve takes about 10 ms. A run becomes stable after about 20 years, so a full run at 32 takes about 2 minutes on an iPhone. The finishing step of one month of the Earth preset takes 2.2 ms at 64, 8.5 ms at 128, and 36 ms at 256 on the desktop CPU, on one thread for each face. It runs on the CPU.
 
 The GPU step has a fixed time for each step, for its dispatches, and a time for each cell. Thus on a slow GPU the CPU step is faster at a small grid.
 
@@ -131,11 +131,18 @@ Each grid size has a fixed memory. The table gives the estimate of the memory of
 | --- | --- | --- | --- |
 | 32 | 6,144 | 57.1 MB | 54.4 MB |
 
-The memory of the finishing grids is not yet measured.
+The finishing step adds its tables, the work of one month, the finished maps of the worker and of the app, and the tables of the fine values of the finishing grid. A unit test makes sure that the estimate of its tables is within 10 % of the bytes that they allocate. The table gives the memory of a run at 32 on the engine that needs more, with the finishing step at each quality, in MB of 2²⁰ bytes.
+
+| Quality | Memory of a run with the finishing step |
+| --- | --- |
+| Coarse | 56.7 MB |
+| Medium | 77.1 MB |
+| Fine | 137.8 MB |
+| Finest | 380.9 MB |
 
 A run on the GPU keeps its state and the work buffers of the solve on the GPU. On iOS, the memory of the GPU counts against the memory of the app, so the table adds the buffers on the GPU to the main memory of the run. The peak of a run on the GPU is at its start, while it makes the tables of the grids and sends them to the GPU.
 
-At the start, the app reads the memory that the system still gives it. On iOS, this is the value of `os_proc_available_memory`. On macOS, Linux, and Windows, the app reads the physical memory that is free (`MemAvailable` in `/proc/meminfo`, the free, inactive, and purgeable pages of the host statistics, or `ullAvailPhys` of `GlobalMemoryStatusEx`) and uses 75 % of it. If the read fails, the app uses a fixed budget of 1 GB. The layer of the globe has the resolution of the terrain. At its peak, it needs 10 bytes for each texel of the terrain: a copy of the terrain for the values at its resolution, and the levels of the layer on a worker thread, on the globe, on their way to the GPU, and on the GPU. That is 3.8 MB for the Earth preset and 240 MB for a terrain of 2,048 texels on each face. The memory of a run fits if the memory of the run, plus the layer, plus 256 MB for the terrain, the globe, and the rest of the app, fits in that memory. The Coarse quality is always offered. The oldest supported iPhone is the iPhone 8, with 2 GB of memory and iOS 16.
+At the start, the app reads the memory that the system still gives it. On iOS, this is the value of `os_proc_available_memory`. On macOS, Linux, and Windows, the app reads the physical memory that is free (`MemAvailable` in `/proc/meminfo`, the free, inactive, and purgeable pages of the host statistics, or `ullAvailPhys` of `GlobalMemoryStatusEx`) and uses 75 % of it. If the read fails, the app uses a fixed budget of 1 GB. The layer of the globe has the resolution of the terrain. At its peak, it needs 10 bytes for each texel of the terrain: a copy of the terrain for the values at its resolution, and the levels of the layer on a worker thread, on the globe, on their way to the GPU, and on the GPU. That is 3.8 MB for the Earth preset and 240 MB for a terrain of 2,048 texels on each face. The memory of a run fits if the memory of the run with the finishing step, plus the layer, plus 256 MB for the terrain, the globe, and the rest of the app, fits in that memory. The quality setting offers the qualities that fit. The Coarse quality is always offered. The oldest supported iPhone is the iPhone 8, with 2 GB of memory and iOS 16.
 
 `docs/isotherm/SCIENCE.md` gives the equations of the model and the published source of each part.
 
@@ -181,7 +188,7 @@ A finishing step runs at the end of each month. It brings the temperature, the r
 
 - The snow from the finished temperature and rain.
 
-The finished rain keeps the yearly rain of each cell of the simulation grid. The finishing step moves the rain inside the cell.
+The finished rain keeps the rain of each cell of the simulation grid in each month, so it also keeps the yearly rain. The finishing step moves the rain inside the cell. The layers of the temperature, the precipitation, the snow, the aridity, and the climate classes, the Point panel, and the legend read the finished values. The other layers read the values of the simulation grid.
 
 The finishing step does not change the simulation. At the end of tier 2, the model gives the outputs that the Köppen classes need, so the classes are first in this tier.
 
