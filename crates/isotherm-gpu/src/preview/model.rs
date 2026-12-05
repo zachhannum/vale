@@ -16,7 +16,7 @@ use isotherm_fields::Means;
 use isotherm_sim::circulation::east_north;
 use isotherm_sim::grid::dot;
 use isotherm_sim::model::SNOW_BANDS;
-use isotherm_sim::preview::{RAIN_BANDS, rain_band, rain_share};
+use isotherm_sim::preview::{RAIN_BANDS, rain_band, rain_kernel, rain_share};
 use isotherm_sim::water::DAY_S;
 use isotherm_sim::zonal::BANDS;
 use isotherm_sim::{
@@ -283,6 +283,21 @@ fn water_cell(water: &WaterState, i: usize) -> [f32; 4] {
     .map(|x| x as f32)
 }
 
+/// The rain buffer of the GPU from the rain of the last step of `water`:
+/// the rain in the first value of each cell.
+fn rain_buffer(water: &WaterState, n: usize) -> Vec<[f32; 4]> {
+    (0..n)
+        .map(|i| {
+            [
+                water.rain.get(i).copied().unwrap_or(0.0) as f32,
+                0.0,
+                0.0,
+                0.0,
+            ]
+        })
+        .collect()
+}
+
 /// The coefficients of the Chebyshev iteration of the ocean, after Saad
 /// (2003), Algorithm 12.1, with the eigenvalues of the operator with the
 /// Jacobi preconditioner in `[1 − s, 1 + s]`. One pair for each iteration
@@ -421,6 +436,7 @@ struct Pipelines {
     air_blocks: wgpu::ComputePipeline,
     air_wind: wgpu::ComputePipeline,
     rain_bands: wgpu::ComputePipeline,
+    rain_mix: wgpu::ComputePipeline,
     prepare: wgpu::ComputePipeline,
     humid_inflow: wgpu::ComputePipeline,
     humid_load: wgpu::ComputePipeline,
@@ -453,6 +469,7 @@ struct Groups {
     air_reduce: [wgpu::BindGroup; 3],
     air_wind: wgpu::BindGroup,
     rain_bands: wgpu::BindGroup,
+    rain_mix: wgpu::BindGroup,
     prepare: wgpu::BindGroup,
     humid_inflow: wgpu::BindGroup,
     humid_load: wgpu::BindGroup,
@@ -711,6 +728,16 @@ impl GpuPreviewModel {
             "isotherm rain band weights",
             bytemuck::cast_slice(&rain_wts),
         );
+        let rain_sums = gpu.zeros("isotherm rain band sums", RAIN_BANDS as u64 * 16);
+        let rain_kernel: Vec<f32> =
+            rain_kernel(air.reference_wave_speed(), setup.omega, setup.radius_m)
+                .into_iter()
+                .map(|f| f as f32)
+                .collect();
+        let rain_kernel = gpu.storage(
+            "isotherm rain band kernel",
+            bytemuck::cast_slice(&rain_kernel),
+        );
         let air_in = gpu.zeros("isotherm air inputs", ((BANDS + cells_d) * 4) as u64);
         let air_coarse = gpu.zeros("isotherm air modes", cells_d as u64 * 16);
         let air_bands = gpu.zeros("isotherm air bands", BANDS as u64 * 16);
@@ -747,7 +774,10 @@ impl GpuPreviewModel {
         let ocean_cells = gpu.zeros("isotherm ocean", n as u64 * 32);
         let edges = gpu.storage("isotherm edges", bytemuck::cast_slice(&edges));
         let water_buffer = gpu.storage("isotherm water", bytemuck::cast_slice(&waters));
-        let rain = gpu.zeros("isotherm rain", n as u64 * 16);
+        let rain = gpu.storage(
+            "isotherm rain",
+            bytemuck::cast_slice(&rain_buffer(water, n)),
+        );
         let wind = gpu.zeros("isotherm wind", n as u64 * 16);
         let faces = gpu.storage("isotherm faces", bytemuck::cast_slice(&faces));
         let drift = gpu.zeros("isotherm drift", n as u64 * 48);
@@ -786,6 +816,7 @@ impl GpuPreviewModel {
             air_blocks: pipeline("air_blocks"),
             air_wind: pipeline("air_wind"),
             rain_bands: pipeline("rain_bands"),
+            rain_mix: pipeline("rain_mix"),
             prepare: pipeline("prepare"),
             humid_inflow: pipeline("humid_inflow"),
             humid_load: pipeline("humid_load"),
@@ -1023,6 +1054,19 @@ impl GpuPreviewModel {
                     (44, &rain_start),
                     (45, &rain_cells),
                     (46, &rain_wts),
+                    (47, &rain_sums),
+                ],
+            ),
+            rain_mix: gpu.group(
+                &p.rain_mix,
+                &[
+                    (3, &state_buffer),
+                    (21, &rain),
+                    (44, &rain_start),
+                    (45, &rain_cells),
+                    (46, &rain_wts),
+                    (47, &rain_sums),
+                    (48, &rain_kernel),
                 ],
             ),
             prepare: gpu.group(
@@ -1358,6 +1402,9 @@ impl GpuPreviewModel {
             pass.set_pipeline(&p.rain_bands);
             pass.set_bind_group(0, &g.rain_bands, &[]);
             pass.dispatch_workgroups(RAIN_BANDS as u32, 1, 1);
+            pass.set_pipeline(&p.rain_mix);
+            pass.set_bind_group(0, &g.rain_mix, &[]);
+            pass.dispatch_workgroups(RAIN_BANDS as u32, 1, 1);
             pass.set_pipeline(&p.prepare);
             pass.set_bind_group(0, &g.prepare, &[]);
             pass.dispatch_workgroups(cells, 1, 1);
@@ -1578,13 +1625,17 @@ impl GpuPreviewModel {
     /// The water of the run, read back from the GPU.
     pub fn try_water(&self) -> Result<WaterState, String> {
         let n = self.count as usize;
-        let cells = f32s(&self.gpu.read(&[(&self.water, n as u64 * 16)])?[0]);
+        let read = self
+            .gpu
+            .read(&[(&self.water, n as u64 * 16), (&self.rain, n as u64 * 16)])?;
+        let (cells, rain) = (f32s(&read[0]), f32s(&read[1]));
         let column = |k: usize| (0..n).map(|i| f64::from(cells[4 * i + k])).collect();
         Ok(WaterState {
             humidity: column(0),
             soil: column(1),
             lai: column(2),
             canopy: column(3),
+            rain: (0..n).map(|i| f64::from(rain[4 * i])).collect(),
         })
     }
 
@@ -1636,6 +1687,10 @@ impl GpuPreviewModel {
         self.gpu
             .queue
             .write_buffer(&self.water, 0, bytemuck::cast_slice(&cells));
+        let rain = rain_buffer(water, self.count as usize);
+        self.gpu
+            .queue
+            .write_buffer(&self.rain, 0, bytemuck::cast_slice(&rain));
     }
 
     /// Replaces the state of the run, for tests that start the GPU and the

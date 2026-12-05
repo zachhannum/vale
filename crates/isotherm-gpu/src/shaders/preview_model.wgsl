@@ -307,6 +307,8 @@ struct Rates {
 @group(0) @binding(44) var<storage, read> rain_start: array<u32>;
 @group(0) @binding(45) var<storage, read> rain_cells: array<u32>;
 @group(0) @binding(46) var<storage, read> rain_wts: array<vec2<f32>>;
+@group(0) @binding(47) var<storage, read_write> rain_sums: array<vec4<f32>>;
+@group(0) @binding(48) var<storage, read> rain_kernel: array<f32>;
 // The surface wind of the step, in m/s.
 @group(0) @binding(22) var<storage, read_write> wind_v: array<vec4<f32>>;
 // The outward normal of each edge, and its length over the area of the
@@ -1708,29 +1710,61 @@ fn air_wind(@builtin(global_invocation_id) id: vec3<u32>) {
     sums[4u * C.count + i] += dot(u, north);
 }
 
-// The sea-level temperature of the rain of each cell, from the mean of its
-// rain band, in the third value of `rain`, and the temperature of the cell
-// in the fourth, in one workgroup for each band.
+// The sums of each rain band, in one workgroup for each band: the
+// sea-level temperature weighted by area and by the rain of the step before
+// in the first value of `rain`, the weight, the temperature weighted by
+// area, and the area.
 @compute @workgroup_size(256)
 fn rain_bands(
     @builtin(workgroup_id) wg: vec3<u32>,
     @builtin(local_invocation_index) li: u32,
 ) {
     let k = wg.x;
-    var sum = vec2(0.0);
+    var sum = vec4(0.0);
     for (var e = rain_start[k] + li; e < rain_start[k + 1u]; e += 256u) {
-        sum += rain_wts[e].x * vec2(state[rain_cells[e]].t, 1.0);
+        let i = rain_cells[e];
+        let a = rain_wts[e].x;
+        let t = state[i].t;
+        let w = a * rain[i].x;
+        sum += vec4(w * t, w, a * t, a);
     }
-    red_w[li] = sum;
+    red4[li] = sum;
     for (var s = 128u; s > 0u; s >>= 1u) {
         workgroupBarrier();
         if li < s {
-            red_w[li] += red_w[li + s];
+            red4[li] += red4[li + s];
+        }
+    }
+    if li == 0u {
+        rain_sums[k] = red4[0];
+    }
+}
+
+// The sea-level temperature of the rain of each cell in the third value of
+// `rain`, from the sums of the rain bands within the equatorial deformation
+// radius of its band, and the temperature of the cell in the fourth, in one
+// workgroup for each band. With no rain, the mean is weighted by area.
+@compute @workgroup_size(256)
+fn rain_mix(
+    @builtin(workgroup_id) wg: vec3<u32>,
+    @builtin(local_invocation_index) li: u32,
+) {
+    let k = wg.x;
+    let bands = arrayLength(&rain_sums);
+    var sum = vec4(0.0);
+    if li < bands {
+        sum = rain_kernel[k * bands + li] * rain_sums[li];
+    }
+    red4[li] = sum;
+    for (var s = 128u; s > 0u; s >>= 1u) {
+        workgroupBarrier();
+        if li < s {
+            red4[li] += red4[li + s];
         }
     }
     workgroupBarrier();
-    let total = red_w[0];
-    let mean = select(0.0, total.x / total.y, total.y > 0.0);
+    let total = red4[0];
+    let mean = select(total.z / total.w, total.x / total.y, total.y > 0.0);
     for (var e = rain_start[k] + li; e < rain_start[k + 1u]; e += 256u) {
         let i = rain_cells[e];
         let w = rain_wts[e].y;
