@@ -135,10 +135,10 @@ The finishing step adds its tables, the work of one month, three copies of the f
 
 | Quality | Memory of a run with the finishing step |
 | --- | --- |
-| Coarse | 56.7 MB |
-| Medium | 81.5 MB |
-| Fine | 155.8 MB |
-| Finest | 452.7 MB |
+| Coarse | 57.2 MB |
+| Medium | 82.0 MB |
+| Fine | 156.2 MB |
+| Finest | 453.1 MB |
 
 A run on the GPU keeps its state and the work buffers of the solve on the GPU. On iOS, the memory of the GPU counts against the memory of the app, so the table adds the buffers on the GPU to the main memory of the run. The peak of a run on the GPU is at its start, while it makes the tables of the grids and sends them to the GPU.
 
