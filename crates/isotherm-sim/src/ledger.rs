@@ -3,7 +3,7 @@
 
 use isotherm_fields::{Means, Output};
 
-use crate::progress::{RunEnd, YearSummary, is_stable};
+use crate::progress::{Radiation, RunEnd, YearSummary, is_stable};
 use crate::{STEPS_PER_MONTH, STEPS_PER_YEAR};
 
 /// The bookkeeping of a run.
@@ -21,6 +21,14 @@ pub struct Ledger {
     /// The sums over the steps of the current year of the global means of
     /// the absorbed light and of the outgoing infrared, in W/m².
     pub year_energy: [f64; 2],
+    /// The sums over the steps of the current year of the global means of
+    /// the light at the top of the atmosphere and of the absorbed light and
+    /// the outgoing infrared under a clear sky, in W/m², and the count of
+    /// the steps. The ledger keeps them only in memory.
+    pub year_clear: [f64; 3],
+    pub clear_steps: u32,
+    /// The radiation of the last year whose steps all ran in memory.
+    pub radiation: Option<Radiation>,
 }
 
 impl Ledger {
@@ -32,6 +40,9 @@ impl Ledger {
             end: None,
             years: Vec::new(),
             year_energy: [0.0; 2],
+            year_clear: [0.0; 3],
+            clear_steps: 0,
+            radiation: None,
         }
     }
 
@@ -46,6 +57,17 @@ impl Ledger {
         let sphere = 4.0 * std::f64::consts::PI;
         self.year_energy[0] += absorbed / sphere;
         self.year_energy[1] += outgoing / sphere;
+    }
+
+    /// Adds the sums over the planet of the light at the top of the
+    /// atmosphere and of the absorbed light and the outgoing infrared under
+    /// a clear sky of a step, in W.
+    pub fn add_clear(&mut self, incoming: f64, absorbed: f64, outgoing: f64) {
+        let sphere = 4.0 * std::f64::consts::PI;
+        self.year_clear[0] += incoming / sphere;
+        self.year_clear[1] += absorbed / sphere;
+        self.year_clear[2] += outgoing / sphere;
+        self.clear_steps += 1;
     }
 
     /// Counts a step after its means are added. The last step of a month
@@ -83,7 +105,19 @@ impl Ledger {
             absorbed_w: self.year_energy[0] / steps,
             outgoing_w: self.year_energy[1] / steps,
         });
+        if self.clear_steps == STEPS_PER_YEAR {
+            let [incoming, absorbed, outgoing] = self.year_clear.map(|v| v / steps);
+            self.radiation = Some(Radiation {
+                incoming_w: incoming,
+                absorbed_w: self.year_energy[0] / steps,
+                outgoing_w: self.year_energy[1] / steps,
+                clear_absorbed_w: absorbed,
+                clear_outgoing_w: outgoing,
+            });
+        }
         self.year_energy = [0.0; 2];
+        self.year_clear = [0.0; 3];
+        self.clear_steps = 0;
         let means: Vec<f64> = self.years.iter().map(|y| y.mean_c).collect();
         if is_stable(&means) {
             self.end = Some(RunEnd::Stable);

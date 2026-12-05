@@ -35,7 +35,7 @@ pub use grid::{Edge, Grid, Vector};
 pub use ledger::Ledger;
 pub use model::{MODEL_VERSION, Model, Params, RunState, cell_heights, land_cells};
 pub use ops::Ops;
-pub use progress::{RunEnd, YearSummary, is_stable, result_fields, settings_key};
+pub use progress::{Radiation, RunEnd, YearSummary, is_stable, result_fields, settings_key};
 pub use setup::{Setup, State};
 pub use stepper::Stepper;
 pub use water::WaterState;

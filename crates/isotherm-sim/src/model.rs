@@ -9,7 +9,7 @@ use crate::circulation::Circulation;
 use crate::grid::Grid;
 use crate::ledger::Ledger;
 use crate::preview::{PREVIEW_TAG, PreviewModel};
-use crate::progress::{RunEnd, YearSummary};
+use crate::progress::{Radiation, RunEnd, YearSummary};
 use crate::setup::{Setup, State};
 pub use crate::setup::{cell_heights, land_cells};
 use crate::water::WaterState;
@@ -476,6 +476,9 @@ pub struct RunState {
     /// The sums over the steps of the current year of the global means of
     /// the absorbed light and of the outgoing infrared, in W/m².
     pub year_energy: [f64; 2],
+    /// The radiation of the last year that ran in memory. The world file
+    /// does not keep it.
+    pub radiation: Option<Radiation>,
     /// The water of the run. Empty grids: the run starts its water from
     /// the start of a run.
     pub water: WaterState,
@@ -506,6 +509,7 @@ impl RunState {
             end: ledger.end,
             years: ledger.years.clone(),
             year_energy: ledger.year_energy,
+            radiation: ledger.radiation,
             water: WaterState::default(),
         }
     }
@@ -557,6 +561,9 @@ impl RunState {
             end: self.end,
             years: self.years,
             year_energy: self.year_energy,
+            year_clear: [0.0; 3],
+            clear_steps: 0,
+            radiation: self.radiation,
         };
         Ok((state, ledger))
     }
