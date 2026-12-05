@@ -715,9 +715,9 @@ The Earth preset at 32 gives these global means at the top of the atmosphere, in
 
 | Value | Model | CERES |
 | --- | --- | --- |
-| Clear-sky OLR | 264.0 | 265.9 |
+| Clear-sky OLR | 265.0 | 265.9 |
 | Clear-sky reflected light | 55.1 | 53.8 |
-| Longwave cloud effect | 25.3 | 25.8 |
+| Longwave cloud effect | 26.3 | 25.8 |
 | Shortwave cloud effect | −47.0 | −45.3 |
 
 The checks print these values.
