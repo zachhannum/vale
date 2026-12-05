@@ -796,6 +796,37 @@ The app derives these values from the monthly means:
 
 `β`, `H_t`, `RH_P`, `RH_c0`, and `R_clear` were tuned together, by a search of about 300 runs, against the checks of the Earth preset. The Earth preset gives a global mean precipitation of 2.5 mm/day and a mean cloud cover of 0.59.
 
+### Constants of the experiments
+
+An experiment can change only these constants, and only inside their ranges. A range with a source comes from that source. A constant marked tuned has no published range. Its range is the span of the experiments, chosen around its Earth value.
+
+| Constant | Field of `Params` | Earth value | Range | Origin of the range |
+| --- | --- | --- | --- | --- |
+| `γ` | `rain_spread` | 0.3 | 0.15 to 0.3 | Rosch et al. (2015), after Smith (1990): 0.15 to 0.3 in the free troposphere, the `γ` of the model |
+| `H_d` | `ocean_deep_m` | 350 m | 150 to 350 m | Codron (2012, Sect. 2.3) |
+| `C_E` | `exchange` | 1.3 × 10⁻³ | 0.9 × 10⁻³ to 1.5 × 10⁻³ | Tuned. The range holds the values of DeCosmo et al. (1996) |
+| The factor 3 of `D` | `eddy_factor` | 3 | 1.5 to 4.5 | Tuned |
+| The width of the smoothing of `h2e` | `smooth_width` | 1.4 `L_R` | 0.7 to 2.1 `L_R` | Tuned |
+| The distance of the breaking | `break_distance` | 3.5 `L_R` | 2 to 5 `L_R` | Tuned |
+| `D_0` | `d0` | 0.88 × 10⁶ m²/s | 0.6 × 10⁶ to 1.2 × 10⁶ m²/s | Tuned. The range holds the value of Hwang and Frierson (2010), 1.06 × 10⁶ m²/s |
+| `n` | `eddy_exponent` | 2.6 | 2 to 3 | Tuned. The range holds the value of Lu et al. (2022), 3 |
+| `G_0` | `reference_gradient` | 6.3 × 10⁻⁶ K/m | 4 × 10⁻⁶ to 9 × 10⁻⁶ K/m | Tuned |
+| `K_o` | `ocean_diffusivity` | 2.6 × 10³ m²/s | 1.3 × 10³ to 5.2 × 10³ m²/s | Tuned |
+| The share of the heat of the currents | `current_heat` | 1 | 0.5 to 1 | Tuned. 1 carries all of it |
+| `A_0` | `air_absorption` | 0.25 | 0.2 to 0.3 | Tuned |
+| `A_max` | `max_ice_fraction` | 0.89 | 0.8 to 0.95 | Tuned |
+| `RH` | `relative_humidity` | 0.8 | 0.7 to 0.9 | Tuned |
+| `H_q` | `humidity_depth_m` | 2,000 m | 1,500 to 2,500 m | Tuned |
+| `H_t` | `transport_depth_m` | 820 m | 500 to 2,000 m | Tuned |
+| `RH_P` | `rain_humidity` | 0.81 | 0.7 to 0.9 | Tuned |
+| `c_oro` | `orographic` | 1 | 0.5 to 1.5 | Tuned |
+| `β` | `ground_wetness` | 0.25 | 0.15 to 0.4 | Tuned |
+| `RH_c0` | `cloud_humidity` | 0.25 | 0.15 to 0.35 | Tuned |
+| `c_0` | `mean_cloud` | 0.6 | 0.5 to 0.7 | Tuned |
+| `Δτ_c` | `cloud_tau` | 0.22 | 0.15 to 0.3 | Tuned |
+
+A change of `c_0` gives the reflection of the air again from `R_clear`, `c_0`, `τ_c`, and `g`.
+
 ### Köppen-Geiger classes
 
 The classes are the 30 classes of the maps of Beck et al. (2023), with their thresholds exactly. Beck et al. adapt them from Peel, Finlayson, and McMahon (2007). The Earth preset compares its classes with those maps, so `isotherm-classify` must give the same class as Beck et al. for the same monthly temperature and precipitation.
@@ -942,6 +973,19 @@ The precipitation over land has a mean bias, model minus observations, in each o
 | Amazon | 10° S to 5° N | 75° W to 50° W |
 | Indian monsoon | 8° N to 28° N | 70° E to 90° E |
 | Dry middle latitudes of Asia | 35° N to 50° N | 55° E to 110° E |
+
+The regional checks use these boxes. A land box counts only land cells, and a sea box counts only sea cells:
+
+| Region | Kind | Latitude | Longitude | Check |
+| --- | --- | --- | --- | --- |
+| Deccan plateau | Land | 8° N to 24° N | 72° E to 84° E | The rain of June to September, and its share of the yearly rain |
+| US Great Plains | Land | 30° N to 49° N | 105° W to 95° W | The yearly rain, and the yearly rain of the east half, 100° W to 95° W, minus that of the west half |
+| Patagonia, east of the Andes | Land | 50° S to 35° S | 70° W to 62° W | The yearly rain |
+| Western Argentina | Land | 35° S to 22° S | 70° W to 62° W | The yearly rain |
+| Northeast Brazil | Land | 15° S to 2° S | 45° W to 35° W | The yearly rain, and the month of its peak |
+| North Atlantic | Sea | 40° N to 65° N | 60° W to 5° W | The yearly sea surface temperature |
+
+The error of a rain is `|P_model − P_obs| / P_obs`. The check of the difference of the Great Plains is 1 if the model has the sign of the observations, and 0 otherwise. The report gives both differences. The rain of the model counts only the cells and months that have an observation. The month of a peak is the phase of the first harmonic of the twelve monthly means, and its error is the shortest distance on the circle of the year. The checks of the subtropical high and of the edge of the trade winds in January and July use the monthly zonal means, as the yearly checks do.
 
 The diagnosis of a run gives the error of each output in these boxes and in the boxes above. A land box counts only land cells, and a sea box counts only sea cells. A box with a height counts only the cells whose land has that mean height or more in the model.
 

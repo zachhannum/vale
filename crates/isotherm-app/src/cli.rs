@@ -121,9 +121,51 @@ pub struct Args {
     /// target/isotherm/warm, or in ISOTHERM_WARM_DIR.
     #[arg(long, requires = "run_years")]
     pub warm_start: bool,
+    /// Set a constant of the run of `--run-years` of `--preset`, as
+    /// NAME=VALUE, inside its range. Repeat it for more than one. The
+    /// constants apply to a cold start only.
+    #[arg(long = "set", value_name = "NAME=VALUE", value_parser = parse_setting,
+          requires_all = ["run_years", "preset"], conflicts_with_all = ["warm_start", "project"])]
+    pub settings: Vec<(String, f64)>,
+    /// Run the experiments of this file on `--preset` in parallel: one line
+    /// for each, `NAME [CONSTANT=VALUE]...`. Each is a cold run of
+    /// `--run-years` with the checks of `--score-observations` and
+    /// `--score-koppen`.
+    #[arg(long, value_name = "FILE", requires_all = ["run_years", "preset"], conflicts_with_all = ["settings", "warm_start", "project"])]
+    pub experiments: Option<PathBuf>,
+    /// One more experiment, as a line of the file of `--experiments`.
+    /// Repeat it for more than one.
+    #[arg(long, value_name = "LINE", requires_all = ["run_years", "preset"], conflicts_with_all = ["settings", "warm_start", "project"])]
+    pub experiment: Vec<String>,
+    /// The number of experiments that run at the same time. The default is
+    /// the number of cores less four.
+    #[arg(long, value_name = "N")]
+    pub jobs: Option<usize>,
+    /// The folder of the logs, the checks, and the table of the
+    /// experiments. The default is target/isotherm/experiments.
+    #[arg(long, value_name = "DIR")]
+    pub experiments_dir: Option<PathBuf>,
     /// Turn "Terrain detail" off: the layers show the values of the cells.
     #[arg(long)]
     pub no_terrain_detail: bool,
+}
+
+impl Args {
+    /// True if the arguments name experiments.
+    pub fn has_experiments(&self) -> bool {
+        self.experiments.is_some() || !self.experiment.is_empty()
+    }
+
+    /// The constants of the run of `--run-years`.
+    pub fn params(&self) -> Result<isotherm_sim::Params, String> {
+        isotherm_sim::Params::earth().with_settings(&self.settings)
+    }
+}
+
+fn parse_setting(text: &str) -> Result<(String, f64), String> {
+    let setting = isotherm_sim::tunable::parse_setting(text)?;
+    isotherm_sim::Params::earth().with_settings(std::slice::from_ref(&setting))?;
+    Ok(setting)
 }
 
 /// A preset world.

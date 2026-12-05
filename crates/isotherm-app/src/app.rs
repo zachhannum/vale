@@ -759,10 +759,23 @@ impl IsothermApp {
         gpu: Option<&isotherm_gpu::Gpu>,
         warm: Option<&Path>,
     ) -> Result<String, String> {
+        self.run_years_with(years, face_size, gpu, warm, isotherm_sim::Params::earth())
+    }
+
+    /// [`IsothermApp::run_years_on`] with the constants `params`. A warm
+    /// start uses the constants of the Earth.
+    pub fn run_years_with(
+        &mut self,
+        years: u64,
+        face_size: usize,
+        gpu: Option<&isotherm_gpu::Gpu>,
+        warm: Option<&Path>,
+        params: isotherm_sim::Params,
+    ) -> Result<String, String> {
         self.quality = face_size;
         let key = self.doc.settings_key(face_size);
         let world = &self.doc.world;
-        let cold = || Simulation::new(world, face_size, key, false, gpu);
+        let cold = || Simulation::with_params(world, face_size, key, false, gpu, params.clone());
         let (sim, start) = match warm {
             None => (cold(), None),
             Some(path) => match crate::warm::load(path, face_size, key)

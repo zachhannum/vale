@@ -26,6 +26,7 @@ mod spline;
 pub mod stepper;
 pub mod summary;
 pub mod sun;
+pub mod tunable;
 pub mod water;
 pub mod zonal;
 

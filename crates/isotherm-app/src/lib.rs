@@ -9,6 +9,7 @@ pub mod classes;
 pub mod cli;
 pub mod derived;
 pub mod document;
+pub mod experiments;
 pub mod explore;
 pub mod globe;
 #[cfg(not(target_os = "ios"))]
