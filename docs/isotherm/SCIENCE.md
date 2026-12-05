@@ -750,6 +750,57 @@ The app derives these values from the monthly means:
 
 `L` is the hours of daylight, and `N` is the days of the month. `I` is the heat index of the year, and `a` is the cubic function of `I` of Thornthwaite. The fit of Stull holds from 5 % to 99 % of relative humidity and from −20 °C to 50 °C.
 
+### Finishing step
+
+The finishing step brings the monthly means of the simulation grid to the finishing grid of the quality setting, at the end of each month. It gives the surface air temperature, the precipitation, and the snowfall. It does not change the simulation. Each cell of the finishing grid is in one cell of the simulation grid, because the finishing grid has a power of two times the cells of the simulation grid on each face. A cell is land if most of its texels are land. Its height `z` is the mean height of its land texels.
+
+The temperature is the temperature of the section "Lapse rate" at the center of the cell and at its height `z`.
+
+The precipitation has three parts. The first part is the background field `P_bg`, the B-spline of the precipitation of the cells of the kind of the cell, as for the temperature. The second part is the orographic rain `P_oro` of the linear model of Smith and Barstad (2004):
+
+```
+P̂_oro(k, l) = C_w i σ ĥ(k, l) / ((1 − i m H_w)(1 + i σ τ_c)(1 + i σ τ_f))
+σ = U k + V l
+m² = (N_m² − σ²)(k² + l²) / σ²
+C_w = ρ_vs Γ_m / Γ
+H_w = R_v T² / (L Γ)
+```
+
+`ĥ` is the Fourier transform of the heights, with the sea at 0. `(U, V)` is the monthly surface wind. Where `m²` is positive, the waves propagate, and `m` has the sign of `σ`. Elsewhere, the waves decay, and `m` is positive imaginary. `ρ_vs` is the density of water vapor at saturation at the temperature `T` at sea level, from the saturation pressure of Bolton (1980). `Γ` is the lapse rate of the model. `Γ_m` is the moist adiabatic lapse rate (Stull 2017):
+
+```
+Γ_m = g (1 + L r_s / (R_d T)) / (c_p + L² ε r_s / (R_d T²))
+```
+
+`r_s` is the mixing ratio at saturation. The moist buoyancy frequency is the saturated form of Durran and Klemp (1982), without the term of the gradient of the total water, and 0 where it is negative:
+
+```
+N_m² = (g / T)(Γ_m − Γ)(1 + L q_s / (R_d T))
+```
+
+The model solves the equation on tiles. Each face has 4 by 4 tiles. A tile has a core of a quarter of the face and a margin of an eighth of the face on each side, from the next faces where it passes the edge. A Hann window takes the heights to 0 across the margin. The wind and `T` of a tile are the means over its core, by area. A tile with a wind below 0.5 m/s has no orographic rain. The model keeps the values of the core.
+
+The third part makes the water budget. The weight of a cell is `w = max(P_bg + P_oro, 0)`. The finished precipitation of cell `i` in cell `c` of the simulation grid is:
+
+```
+P_i = P_c w_i A_c / Σ_j w_j A_j
+```
+
+`A` is the area of a cell, and `j` goes over the cells in `c`. The mean of the finished precipitation over `c`, by area, is thus `P_c` in each month and in the year. If all the weights of `c` are 0, each of its cells gets `P_c`. The precipitation of the simulation grid already has an upslope term at the scale of its cells, as the section "Precipitation" says. The rule keeps only the shape of `P_oro` inside each cell, so the orographic rain does not count twice.
+
+The snowfall is `P_i` times the share of snow of the section "Rain and snow" at the finished temperature.
+
+| Constant | Value | Source |
+| --- | --- | --- |
+| `τ_c`, `τ_f` | 1,000 s | Smith and Barstad (2004), who give 200 to 2,000 s |
+| `R_v` | 461.5 J/(kg K) | Stull (2017) |
+| `L` | 2.5 × 10⁶ J/kg | Stull (2017) |
+| `ε` | 0.622 | Stull (2017) |
+
+The sources of Smith and Barstad (2004) and Durran and Klemp (1982) are not yet checked against their full text.
+
+Sources: Smith and Barstad (2004), Durran and Klemp (1982), Bolton (1980), Stull (2017).
+
 ### Constants of the water cycle
 
 | Constant | Value | Origin |
@@ -968,7 +1019,7 @@ The check of each western boundary current divides the mean speed of the yearly 
 
 The Köppen score classifies the monthly temperature and precipitation of the run on each cell that is land in the model and in the observations, without the cells south of 60° S. It compares the classes with the reference classes and with the map of Beck et al., by area.
 
-`scripts/isotherm-data/points.py` writes the yearly mean temperature of each land point of the 1° climatology of Beck et al., without Antarctica, to the file `earth-points.txt` of `isotherm-sim`. The height of a point is the mean of ETOPO 2022 over the land texels of the point. The check of the land points compares each point with the fine temperature of the model at that height, and it weights each point by its area.
+`scripts/isotherm-data/points.py` writes the yearly mean temperature and the yearly mean precipitation of each land point of the 1° climatology of Beck et al., without Antarctica, to the file `earth-points.txt` of `isotherm-sim`. The height of a point is the mean of ETOPO 2022 over the land texels of the point. The checks of the land points compare each point with the fine temperature of the model at that height and with the B-spline of the precipitation over the land cells. They use the finished values if the run has them, and they weight each point by its area. The check of the rain shadow divides the mean precipitation of the land points at 40 to 50° S from 71 to 66° W by that from 76 to 72.5° W.
 
 North, Cahalan, and Coakley fit the yearly mean as `T(x) = T_0 + T_2 P_2(x)`, with `x` the sine of the latitude, `T_0 = 14.9 °C`, and `T_2 = −28.0 °C`. The equator is then `1.5 |T_2| = 42 °C` warmer than the pole. A test fits the same curve to the model after 12 years on a grid of 32 cells on each face, and it requires a difference within 5 °C of 42 °C.
 
@@ -1021,6 +1072,8 @@ DeCosmo, J., Katsaros, K. B., Smith, S. D., Anderson, R. J., Oost, W. A., Bumke,
 Dickinson, R. E., Henderson-Sellers, A., & Kennedy, P. J. (1993). Biosphere-Atmosphere Transfer Scheme (BATS) Version 1e as coupled to the NCAR Community Climate Model (NCAR Technical Note NCAR/TN-387+STR). https://doi.org/10.5065/D67W6959
 
 Donohoe, A., & Battisti, D. S. (2011). Atmospheric and surface contributions to planetary albedo. Journal of Climate, 24(16), 4402–4418. https://doi.org/10.1175/2011JCLI3946.1. The model uses the revised manuscript of 12 November 2010: https://atmos.uw.edu/~david/Donohoe_Battisti_Albedo.pdf
+
+Durran, D. R., & Klemp, J. B. (1982). On the effects of moisture on the Brunt-Väisälä frequency. Journal of the Atmospheric Sciences, 39(10), 2152–2158. https://doi.org/10.1175/1520-0469(1982)039<2152:OTEOMO>2.0.CO;2
 
 ECMWF. (2021). IFS Documentation CY47R3 – Part IV: Physical processes. European Centre for Medium-Range Weather Forecasts. https://doi.org/10.21957/eyrpir4vj
 

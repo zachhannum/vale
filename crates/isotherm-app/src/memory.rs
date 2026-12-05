@@ -330,6 +330,17 @@ mod tests {
     }
 
     #[test]
+    fn the_memory_of_a_finished_run_is_the_table_of_the_design() {
+        // The table "Memory of a run with the finishing step" in
+        // `docs/isotherm/DESIGN.md`, in MB of 2^20 bytes.
+        let table = [(32, 56.7), (64, 77.1), (128, 137.8), (256, 380.9)];
+        for (n, mb) in table {
+            let got = finished_run_bytes(n) as f64 / f64::from(1 << 20);
+            assert!((got - mb).abs() < 0.06, "{n}: {got:.2} MB");
+        }
+    }
+
+    #[test]
     fn the_memory_of_a_run_grows_with_the_grid() {
         for pair in QUALITIES.windows(2) {
             assert!(run_bytes(pair[0]) < run_bytes(pair[1]));
