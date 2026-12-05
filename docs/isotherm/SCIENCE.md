@@ -782,13 +782,15 @@ The third part makes the water budget. The weight of a cell is `w = max(P_bg + P
 P̃_i = w_i F(x_i)
 ```
 
-`F` is the B-spline of the factor `f_c` of each cell `c` of the simulation grid, over the cells of the kind of cell `i`, as for `P_bg`. At the start, `f_c = P_c / w̄_c`, where `w̄_c` is the mean weight over `c` by area. Six passes then scale each factor by `P_c` over the mean of `P̃` over `c`. A scale of each cell `c` of the simulation grid ends the step:
+`F` is the B-spline of the factor `f_c` of each cell `c` of the simulation grid, over the cells of both kinds. At the start, `f_c = P_c / w̄_c`, where `w̄_c` is the mean weight over `c` by area. Six passes then scale each factor by `P_c` over the mean of `P̃` over `c`, as in the smooth interpolation of Tobler (1979). Three scales end the step:
 
-```
-P_i = P_c P̃_i A_c / Σ_j P̃_j A_j
-```
+1. Each cell of `c` is scaled by `s_c = P_c / P̄_c`, bounded to 0.8 to 1.25. `P̄_c` is the mean of `P̃` over `c`, by area. If `P̄_c` is 0, each cell of `c` gets `P_c`.
+2. Each cell is scaled by the B-spline of `b_c`, the total of `P` over the 3 by 3 cells of the simulation grid around `c` over the total of the rain of step 1 there, by area.
+3. All cells are scaled so that the total of the finished rain, by area, is the total of `P`.
 
-`A` is the area of a cell, and `j` goes over the cells in `c`. The mean of the finished precipitation over `c`, by area, is thus `P_c` in each month and in the year. If the sum is 0, each cell of `c` gets `P_c`. After the passes, the last scale is close to 1, so the rain has no steps at the edges of the cells of the simulation grid. The method follows the smooth interpolation of Tobler (1979), which keeps the total of each region: a smooth field and a correction of the total of each region in each pass. The precipitation of the simulation grid already has an upslope term at the scale of its cells, as the section "Precipitation" says. The rule keeps only the shape of `P_oro` inside each cell, so the orographic rain does not count twice.
+The finishing step is a diagnostic. The water budget of the model stays on the simulation grid, so the finished rain keeps the budget of each cell of the simulation grid only within the bounds of step 1. A smooth field cannot keep the exact budget of a dry cell next to wet cells: the cell would become a square of no rain. Step 2 keeps the extra rain of such a cell in its neighborhood. The bounds of step 1 keep the steps at the edges of the cells to 25 %.
+
+The precipitation of the simulation grid already has an upslope term at the scale of its cells, as the section "Precipitation" says. The rule keeps only the shape of `P_oro` inside each cell, so the orographic rain does not count twice.
 
 The snowfall is `P_i` times the share of snow of the section "Rain and snow" at the finished temperature.
 
