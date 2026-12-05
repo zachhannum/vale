@@ -186,6 +186,22 @@ On the GPU, a Chebyshev iteration with a Jacobi preconditioner solves the diffus
 
 Sources: Hibler and Ackley (1982), Briegleb et al. (2004), ECMWF (2021), Saad (2003), Roach et al. (2018).
 
+### Drift of the sea ice
+
+The sea ice moves with the wind in free drift. The drift velocity is a share of the wind at 10 m, turned to the right in the north and to the left in the south.
+
+```
+u_ice = a R(∓θ) u_10
+```
+
+Nansen (1902) gives a drift of about 2 % of the near-surface wind, 20° to 40° to the right of it, as Brunette et al. (2022, Sect. 1) cite him. Brunette et al. fit the free drift of the Arctic ice to the 10 m wind of ERA5. With a constant factor, they give 1 % to 2.5 % (Sect. 3.3), and their local fits are from 0 to 2.5 % (Sect. 4.2). Their best fit depends on the thickness `h_i` of the ice, Eq. 8: `a(h_i) = a_h (1 − β_h h_i)` with `a_h = 2.0 %`, `β_h = 0.17 m⁻¹`, and `θ_h = 25°` (Sect. 4.3 and abstract), so the drift falls to 0 at 5.9 m. The model uses the constant form with `a = a_h = 0.02` and `θ = θ_h = 25°`, without the term of the thickness. The floes of the model reach tens of meters, far outside the range of the fit, and with that term a thick pack could never move.
+
+Compact ice resists convergence but not divergence, as in the cavitating fluid of Flato and Hibler (1992). The model applies this as a limit: the ice that flows into a cell fills at most the room below `A_max` that the cell has after the outflow that its neighbors take. A neighbor can refuse a part of that outflow, so the room comes from passes, one for each cell of half a face of the grid and at least 8. A compact pack thus drifts freely over the same distance on each grid. A compact pack that is longer than that number of cells in the direction of its motion drifts more slowly than free drift, because the room does not reach its far end. The first pass counts no outflow, and each next pass counts the outflow that the neighbors took in the pass before. The take grows from pass to pass, so the share of a cell never goes above `A_max`, and compact ice cannot pile up against a coast. A cell sends at most its own ice in one step. An upwind step on the edges of the cells moves the share `A`, the volume `h`, the mass of the snow, and the temperature of the surface of the floes, so the volume and the snow are kept.
+
+Ice that drifts into open water above `T_f` takes the heat of the air and the water above `T_f`, first for its snow and then for the ice, and the cell goes to `T_f`. If the heat melts all the ice and the snow, the water stays open. Otherwise, the upwind step leaves a film of ice ahead of a pack. A cell that the ice leaves mixes its air with the water under the ice, which is at `T_f`. Both rules keep the heat of the cell.
+
+Sources: Brunette et al. (2022), Nansen (1902), Flato and Hibler (1992).
+
 ### Transport of moist static energy
 
 The heat transport is a diffusion of the moist static energy `h` on the sphere.
@@ -232,7 +248,7 @@ The albedo at the top of the atmosphere in each band comes from the single-layer
 α_b = R + α_s,b (1 − R − A)² / (1 − α_s,b R)
 ```
 
-The section "Star spectrum and two bands" weights the two bands. A cell takes `α = α_open + (α_cover − α_open) f`, with `f` the share of the cell under snow or sea ice. The albedo of the floes mixes the ice and its snow in the same way. `R` and `A` are the same in both bands.
+The section "Star spectrum and two bands" weights the two bands. A cell takes `α = α_open + (α_cover − α_open) f`, with `f` the share of the cell under snow or sea ice. The albedo of the floes mixes the ice and its snow in the same way. The floes get darker as they melt. Over the last kelvin below the melting point, the albedo of bare ice drops linearly by up to 0.075 in both bands, and the albedo of the snow on the ice drops by up to 0.10 in the visible band and 0.15 in the near-infrared band. The drop stands for the melt ponds and the wet snow. The values are those of the sea ice of CCSM3, Briegleb et al. (2004), as the CICE 4.1 manual gives them for its option `ccsm3` (Hunke and Lipscomb 2010, pp. 27–28). `R` and `A` are the same in both bands.
 
 The same single layer splits the light that a cell absorbs between the surface and the air. The surface absorbs `S (1 − R − A)(1 − α_s) / (1 − α_s R)` in each band, and the air absorbs the rest. The two parts add up to `S (1 − α_b)`.
 
@@ -286,7 +302,7 @@ with `T(x)` its fine temperature and `ΔT = 2 K`. A cell with partial cover has 
 
 A texel takes the estimate `T*(x)` from the B-spline over the cells with partial cover, among the cells of its kind. Each cell with no cover or full cover takes that estimate within its bound, and the B-spline over all these cells gives `T*(x)`. If no cell with partial cover is near, the texel takes the B-spline of the covers of the cells, 0 or 1. A peak in cells with no cover thus has no cover, and an island in the sea takes the cover of the sea. The cover of a cell goes to its coldest texels: the snow of a land cell to its peaks, and the sea ice of a sea cell to its cold side. The mean of the fine cover over a cell agrees with the cover of the cell within a few hundredths. The project found no published source for this rule.
 
-Sources: Budyko (1969), Spiegel, Menou, and Scharf (2008), Donohoe and Battisti (2011), Stull (2017), Reeh (1991), Calov and Greve (2005), Essery (2006), Räisänen et al. (2014), Séférian et al. (2018), Briegleb et al. (2004).
+Sources: Budyko (1969), Spiegel, Menou, and Scharf (2008), Donohoe and Battisti (2011), Stull (2017), Reeh (1991), Calov and Greve (2005), Essery (2006), Räisänen et al. (2014), Séférian et al. (2018), Briegleb et al. (2004), Hunke and Lipscomb (2010).
 
 ### Lapse rate
 
@@ -333,6 +349,8 @@ Each constant of tier 1 has a source, is a physical constant, or is tuned. The v
 | Density and conductivity of sea ice | 917 kg/m³, 2.0 W/(m K) | Briegleb et al. (2004), p. 65 |
 | Density and conductivity of snow on sea ice | 330 kg/m³, 0.31 W/(m K) | Briegleb et al. (2004), p. 65 |
 | Depth of snow that covers half of the floes | 0.02 m | Briegleb et al. (2004), Eq. 34, p. 20 |
+| Drop of the albedo of melting bare ice and of melting snow on ice | 0.075 in both bands; 0.10 visible, 0.15 near-infrared | Briegleb et al. (2004), as Hunke and Lipscomb (2010), pp. 27–28, give it |
+| Drift of the sea ice over the 10 m wind, and its angle | 2.0 %, 25° | Nansen (1902), about 2 % and 20° to 40°; `a_h` and `θ_h` of Brunette et al. (2022), Eq. 8, without its term of the thickness |
 | Freezing point of sea water `T_f` | 271.35 K | Physical constant |
 | Depth of the mixed layer `H_mix` | 50 m | Popp and Eggl (2017), p. 10 |
 | Heat capacity of the ground `ρ_s c_s H_soil` | 2.1 × 10⁶ J/(m³ K) × 2 m | Allen et al. (1998), chapter 3, Eqs. 41 to 43 |
@@ -1004,6 +1022,8 @@ Briegleb, B. P., Bitz, C. M., Hunke, E. C., Lipscomb, W. H., Holland, M. M., Sch
 
 Briggs, W. L., Henson, V. E., & McCormick, S. F. (2000). A Multigrid Tutorial (2nd ed.). SIAM. https://doi.org/10.1137/1.9780898719505
 
+Brunette, C., Tremblay, L. B., & Newton, R. (2022). A new state-dependent parameterization for the free drift of sea ice. The Cryosphere, 16(2), 533–557. https://doi.org/10.5194/tc-16-533-2022
+
 Budyko, M. I. (1969). The effect of solar radiation variations on the climate of the Earth. Tellus, 21(5), 611–619. https://doi.org/10.1111/j.2153-3490.1969.tb00466.x
 
 Calov, R., & Greve, R. (2005). A semi-analytical solution for the positive degree-day model with stochastic temperature variations. Journal of Glaciology, 51(172), 173–175. https://doi.org/10.3189/172756505781829601
@@ -1035,6 +1055,8 @@ Elipot, S., Sykulski, A., Lumpkin, R., Centurioni, L., & Pazos, M. (2022). Hourl
 European Centre for Medium-Range Weather Forecasts. (2019). ERA5 Reanalysis (Monthly Mean 0.25 Degree Latitude-Longitude Grid). NSF National Center for Atmospheric Research. https://doi.org/10.5065/P8GT-0R61
 
 Ferziger, J. H., & Perić, M. (2002). Computational Methods for Fluid Dynamics (3rd ed.). Springer.
+
+Flato, G. M., & Hibler, W. D. (1992). Modeling pack ice as a cavitating fluid. Journal of Physical Oceanography, 22(6), 626–651. https://doi.org/10.1175/1520-0485(1992)022<0626:MPIAAC>2.0.CO;2
 
 Forgan, D. (2014). Assessing circumbinary habitable zones using latitudinal energy balance modelling. Monthly Notices of the Royal Astronomical Society, 437(2), 1352–1361. https://doi.org/10.1093/mnras/stt1964
 
@@ -1076,6 +1098,8 @@ Hock, R. (2003). Temperature index melt modelling in mountain areas. Journal of 
 
 Holton, J. R., & Hakim, G. J. (2013). An Introduction to Dynamic Meteorology (5th ed.). Academic Press.
 
+Hunke, E. C., & Lipscomb, W. H. (2010). CICE: the Los Alamos sea ice model documentation and software user's manual, version 4.1 (LA-CC-06-012). Los Alamos National Laboratory.
+
 Hwang, Y.-T., & Frierson, D. M. W. (2010). Increasing atmospheric poleward energy transport with global warming. Geophysical Research Letters, 37(24), L24807. https://doi.org/10.1029/2010gl045440
 
 Jasak, H. (1996). Error analysis and estimation for the finite volume method with applications to fluid flows (PhD thesis). Imperial College London.
@@ -1113,6 +1137,8 @@ Monsi, M., & Saeki, T. (1953). Über den Lichtfaktor in den Pflanzengesellschaft
 Murray, C. D., & Dermott, S. F. (1999). Solar System Dynamics. Cambridge University Press. https://doi.org/10.1017/cbo9781139174817
 
 Myhre, G., Highwood, E. J., Shine, K. P., & Stordal, F. (1998). New estimates of radiative forcing due to well mixed greenhouse gases. Geophysical Research Letters, 25(14), 2715–2718. https://doi.org/10.1029/98gl01908
+
+Nansen, F. (1902). Oceanography of the North Polar Basin. The Norwegian North Polar Expedition 1893–1896: Scientific Results, 3(9). Longmans, Green and Co.
 
 NASA (2021). CERES_EBAF_Ed4.1 data quality summary, version 3. NASA Langley Research Center. https://ceres.larc.nasa.gov/documents/DQ_summaries/CERES_EBAF_Ed4.1_DQS.pdf
 

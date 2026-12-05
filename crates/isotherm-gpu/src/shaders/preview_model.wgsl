@@ -115,6 +115,15 @@ struct Consts {
     albedo_ice: vec2<f32>,
     albedo_sea: vec2<f32>,
     albedo_canopy: vec2<f32>,
+    // The drop of the albedo of bare ice and of the snow on it at the
+    // melting point.
+    albedo_melt_ice: vec2<f32>,
+    albedo_melt_snow: vec2<f32>,
+    // The speed of the drift of the sea ice over the wind at 10 m, and its
+    // angle to the wind, in radians.
+    drift_factor: f32,
+    drift_angle: f32,
+    pad_v: vec2<f32>,
     band_w: vec4<f32>,
 }
 
@@ -327,6 +336,21 @@ struct Rates {
 // column or row of texels its weights, then its first column or row.
 @group(0) @binding(40) var<storage, read> spline_cells: array<u32>;
 @group(0) @binding(41) var<storage, read> spline_axis: array<vec4<f32>>;
+// The drift of the sea ice of each cell: its velocity, in m/s, the share
+// of its content that may leave in the step, its ice at the start of the
+// drift (the mean thickness, the share under ice, the snow per area of the
+// cell, and the temperature of the surface), and the share of its inflow
+// that it takes, in two slots for the passes.
+struct DriftCell {
+    v: vec3<f32>,
+    limit: f32,
+    old: vec4<f32>,
+    take: f32,
+    take_b: f32,
+    pad0: f32,
+    pad1: f32,
+}
+@group(0) @binding(44) var<storage, read_write> drift: array<DriftCell>;
 
 const PI: f32 = 3.14159265358979;
 const TAU: f32 = 6.28318530717959;
@@ -553,8 +577,10 @@ fn optics(st: State, tr: Terrain, cloud: f32, canopy: f32) -> vec3<f32> {
         return vec3(sea.x, 0.0, sea.y);
     }
     let s = snow_on_ice(st);
-    let ice = through(C.albedo_ice, 1.0, r);
-    let snow = through(C.albedo_snow, 1.0, r);
+    // The floes get darker over the last kelvin below the melting point.
+    let melt = clamp(st.g - (C.melting - 1.0), 0.0, 1.0);
+    let ice = through(C.albedo_ice - melt * C.albedo_melt_ice, 1.0, r);
+    let snow = through(C.albedo_snow - melt * C.albedo_melt_snow, 1.0, r);
     let floe = ice + (snow - ice) * s;
     return vec3(sea.x + (floe.x - sea.x) * f, floe.y, sea.y);
 }
@@ -991,6 +1017,185 @@ fn update(@builtin(global_invocation_id) id: vec3<u32>) {
     state[i] = State(t, g, ice, a, snow);
     water[i] = wt;
     rain[i] = vec4(precip, rn.y, snowfall, runoff);
+}
+
+// The drift of the sea ice, as `ice_drift::Drift::step` and
+// `ice_drift::settle` of the CPU. Each kernel reads what the kernel before
+// wrote at the neighbors.
+
+// The share of the area of cell `i` that crosses its edge `k` toward the
+// neighbor `j` in the step. The cell with the smaller index gives the flux
+// of an edge, and the other cell takes it with the opposite sign, so the
+// two sides never both send.
+fn drift_moved(i: u32, k: u32, j: u32) -> f32 {
+    if terrain[i].land != 0u || terrain[j].land != 0u {
+        return 0.0;
+    }
+    let v = 0.5 * (drift[i].v + drift[j].v);
+    if i < j {
+        let f = faces[i][k];
+        return dot(v, f.xyz) * f.w * C.dt;
+    }
+    let b = (terrain[i].back >> (2u * k)) & 3u;
+    let f = faces[j][b];
+    return -dot(v, f.xyz) * f.w * C.dt * terrain[j].area / terrain[i].area;
+}
+
+// The velocity of the ice of each cell, and its ice at the start.
+@compute @workgroup_size(64)
+fn drift_velocity(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if i >= C.count {
+        return;
+    }
+    let tr = terrain[i];
+    var v = vec3<f32>(0.0);
+    if tr.land == 0u {
+        let r = vec3(tr.cos_lat * cos(tr.lon), tr.cos_lat * sin(tr.lon), tr.sin_lat);
+        let w = wind_v[i].xyz;
+        // The turn is to the right in the north.
+        let phi = select(C.drift_angle, -C.drift_angle, r.z >= 0.0);
+        v = C.drift_factor * (cos(phi) * w + sin(phi) * cross(r, w));
+    }
+    let st = state[i];
+    var old = vec4(0.0, 0.0, 0.0, st.g);
+    if st.ice > 0.0 {
+        old = vec4(st.ice, st.frac, st.frac * st.snow.x, st.g);
+    }
+    drift[i] = DriftCell(v, 1.0, old, 0.0, 0.0, 0.0, 0.0);
+}
+
+// The outflow of each cell, as a share of its content, at most 1.
+@compute @workgroup_size(64)
+fn drift_limit(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if i >= C.count {
+        return;
+    }
+    let e = edges[i];
+    var out = 0.0;
+    for (var k = 0u; k < 4u; k++) {
+        out += max(drift_moved(i, k, e.n[k]), 0.0);
+    }
+    drift[i].limit = select(1.0, 1.0 / out, out > 1.0);
+}
+
+// The share of the inflow that each cell has room for, from the take of
+// the pass before at the neighbors. The passes alternate between the two
+// slots, and the last pass writes `take`.
+fn drift_room(i: u32, b_to_a: bool) -> f32 {
+    let e = edges[i];
+    let a = drift[i].old.y;
+    var out = 0.0;
+    var inflow = 0.0;
+    for (var k = 0u; k < 4u; k++) {
+        let j = e.n[k];
+        let m = drift_moved(i, k, j);
+        if m > 0.0 {
+            let take = select(drift[j].take, drift[j].take_b, b_to_a);
+            out += m * drift[i].limit * a * take;
+        } else {
+            inflow += -m * drift[j].limit * drift[j].old.y;
+        }
+    }
+    let room = max(C.max_ice_fraction - a + out, 0.0);
+    return select(1.0, room / inflow, inflow > room);
+}
+
+@compute @workgroup_size(64)
+fn drift_take(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if i >= C.count {
+        return;
+    }
+    drift[i].take = drift_room(i, true);
+}
+
+@compute @workgroup_size(64)
+fn drift_take_b(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if i >= C.count {
+        return;
+    }
+    drift[i].take_b = drift_room(i, false);
+}
+
+// The new ice of each sea cell. Ice that drifts into open water takes the
+// heat of the water, first for the snow and then for the ice, and melts at
+// once if the heat is enough. A cell that the ice leaves mixes its air with
+// the water under the ice.
+@compute @workgroup_size(64)
+fn drift_apply(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if i >= C.count || terrain[i].land != 0u {
+        return;
+    }
+    let own = drift[i].old;
+    var vol = own.x;
+    var cover = own.y;
+    var snow_mass = own.z;
+    var heat = 0.0;
+    var stay = cover;
+    let e = edges[i];
+    for (var k = 0u; k < 4u; k++) {
+        let j = e.n[k];
+        let m = drift_moved(i, k, j);
+        if m > 0.0 {
+            let w = -m * drift[i].limit * drift[j].take;
+            vol += w * own.x;
+            cover += w * own.y;
+            snow_mass += w * own.z;
+            stay += w * own.y;
+        } else {
+            let c = drift[j].old;
+            let w = -m * drift[j].limit * drift[i].take;
+            vol += w * c.x;
+            cover += w * c.y;
+            snow_mass += w * c.z;
+            heat += w * c.y * c.w;
+        }
+    }
+    let frozen = own.x > 0.0;
+    let capacity = C.air_capacity + C.ocean_capacity;
+    let t = state[i].t;
+    if vol <= 0.0 {
+        state[i].ice = 0.0;
+        state[i].frac = 0.0;
+        state[i].snow.x = 0.0;
+        if frozen {
+            state[i].t = (C.air_capacity * t + C.ocean_capacity * C.freezing) / capacity;
+        }
+        return;
+    }
+    // Rounding can leave a little ice with no cover. The ice stays, under
+    // the smallest share.
+    let a1 = select(1e-3, min(cover, C.max_ice_fraction), cover > 0.0);
+    let h = vol;
+    let mass = max(snow_mass, 0.0);
+    state[i].g = select(own.w, (max(stay, 0.0) * own.w + heat) / cover, cover > 0.0);
+    let warmth = capacity * (t - C.freezing);
+    if !frozen && warmth > 0.0 {
+        let latent = C.ice_density * C.fusion;
+        let need = h * latent + mass * C.fusion;
+        if warmth >= need {
+            state[i].ice = 0.0;
+            state[i].frac = 0.0;
+            state[i].snow.x = 0.0;
+            state[i].t = C.freezing + (warmth - need) / capacity;
+            return;
+        }
+        let on_snow = min(warmth, mass * C.fusion);
+        let melt = (warmth - on_snow) / latent;
+        let a2 = max(a1 - a1 / (2.0 * h) * melt, 1e-3);
+        state[i].ice = h - melt;
+        state[i].frac = a2;
+        state[i].snow.x = (mass - on_snow / C.fusion) / a2;
+        state[i].t = C.freezing;
+        return;
+    }
+    state[i].ice = h;
+    state[i].frac = a1;
+    state[i].snow.x = mass / a1;
 }
 
 fn water_of(j: u32) -> u32 {

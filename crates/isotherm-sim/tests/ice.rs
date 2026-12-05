@@ -268,3 +268,24 @@ fn manual_equatorial_peaks_keep_snow_only_above_5000_m() {
         assert!(at(3, 3) < 0.1, "month {m}: {}", at(3, 3));
     }
 }
+
+#[test]
+fn the_albedo_of_the_floes_drops_over_the_last_kelvin_below_the_melting_point() {
+    let p = Params::earth();
+    let m = p.melting_k;
+    for snow in [0.0, 0.4, 1.0] {
+        let mix = |a: [f64; 2], b: [f64; 2]| -> [f64; 2] {
+            std::array::from_fn(|k| a[k] * (1.0 - snow) + b[k] * snow)
+        };
+        let dry = mix(p.albedo_ice, p.albedo_snow);
+        assert_eq!(p.floe_albedo(snow, m - 5.0), dry);
+        assert_eq!(p.floe_albedo(snow, m - 1.0), dry);
+        let wet = p.floe_albedo(snow, m);
+        let half = p.floe_albedo(snow, m - 0.5);
+        let drop = mix(p.albedo_melt_ice, p.albedo_melt_snow);
+        for b in 0..2 {
+            assert!((dry[b] - wet[b] - drop[b]).abs() < 1e-12);
+            assert!((half[b] - 0.5 * (dry[b] + wet[b])).abs() < 1e-12);
+        }
+    }
+}

@@ -11,6 +11,7 @@ use crate::air::Air;
 use crate::circulation::{Circulation, east_north};
 use crate::grid::{Grid, dot};
 use crate::humidity::Humidity;
+use crate::ice_drift::{self, Drift, DriftParams, Heat};
 use crate::ledger::Ledger;
 use crate::model::{HUMIDITY_CYCLES, Params, RunState, SNOW_BANDS};
 use crate::ocean::{Ocean, Water};
@@ -50,6 +51,9 @@ pub struct PreviewModel {
     grid: Grid,
     solver: Solver,
     ocean: Ocean,
+    drift: Drift,
+    /// Whether each cell had sea ice before the drift of the step.
+    frozen: Vec<bool>,
     circulation: Circulation,
     air: Air,
     humidity: Humidity,
@@ -161,6 +165,8 @@ impl PreviewModel {
             out_circulation: std::array::from_fn(|_| zeros()),
             solver: Solver::new(&grid),
             ocean: Ocean::new(&grid),
+            drift: Drift::default(),
+            frozen: vec![false; n],
             water: vec![Water::Land; n],
             eddy: [setup.base_diffusivity; 2],
             ground_a: zeros(),
@@ -236,9 +242,55 @@ impl PreviewModel {
         self.solver.set_hemispheres(factor[0], factor[1]);
     }
 
+    /// Moves the sea ice with the wind at 10 m. Ice that drifts into open
+    /// water takes the heat of the water.
+    fn drift_ice(&mut self) {
+        let s = &self.setup;
+        let p = &s.params;
+        let st = &mut self.state;
+        let drift = DriftParams {
+            factor: p.ice_drift_factor,
+            angle: p.ice_drift_angle_deg.to_radians(),
+            max_fraction: p.max_ice_fraction,
+            radius_m: s.radius_m,
+        };
+        for (f, &ice) in self.frozen.iter_mut().zip(&st.ice) {
+            *f = ice > 0.0;
+        }
+        self.drift.step(
+            &self.grid,
+            &s.land,
+            self.air.wind(),
+            &drift,
+            s.dt,
+            &mut st.ice,
+            &mut st.ice_fraction,
+            &mut st.snow,
+            SNOW_BANDS,
+            &mut st.ground,
+        );
+        let heat = Heat {
+            freezing_k: p.freezing_k,
+            air_capacity: s.air_capacity,
+            ocean_capacity: p.ocean_capacity,
+            ice_latent: p.ice_density * p.fusion,
+            fusion: p.fusion,
+        };
+        for i in 0..self.grid.len() {
+            if s.land[i] {
+                continue;
+            }
+            let k = i * SNOW_BANDS;
+            let cell = [st.ice[i], st.ice_fraction[i], st.snow[k], st.temperature[i]];
+            [st.ice[i], st.ice_fraction[i], st.snow[k], st.temperature[i]] =
+                ice_drift::settle(self.frozen[i], cell, &heat);
+        }
+    }
+
     /// Diffuses the heat of the mixed layer between the sea cells. The heat
     /// that reaches a cell under ice melts the ice from below.
     fn transport_ocean_heat(&mut self) {
+        self.drift_ice();
         let s = &self.setup;
         let p = &s.params;
         let st = &mut self.state;
@@ -916,6 +968,16 @@ impl PreviewModel {
 
     /// A run that continues a saved state on `world`.
     pub fn restore(world: &World, state: RunState) -> Result<PreviewModel, String> {
+        PreviewModel::restore_with_params(world, state, Params::earth())
+    }
+
+    /// A run that continues a saved state on `world` with the constants
+    /// `params`.
+    pub fn restore_with_params(
+        world: &World,
+        state: RunState,
+        params: Params,
+    ) -> Result<PreviewModel, String> {
         let n = state.face_size;
         if n < 2 {
             return Err(format!("A grid of {n} cells is too small."));
@@ -926,7 +988,7 @@ impl PreviewModel {
         let air_state = std::mem::take(&mut state.air);
         let water = std::mem::take(&mut state.water);
         let (state, ledger) = state.into_parts(grid.len())?;
-        let setup = Setup::new(world, &grid, Params::earth());
+        let setup = Setup::new(world, &grid, params);
         let moisture = if water.humidity.is_empty() {
             setup.initial_water(&state)
         } else if water.fits(grid.len()) {
@@ -978,7 +1040,7 @@ impl PreviewModel {
         .map(|v| v.capacity())
         .chain(self.out_circulation.iter().map(Vec::capacity))
         .sum::<usize>();
-        let own = f64s * 8 + self.water.capacity() * size_of::<Water>();
+        let own = f64s * 8 + self.water.capacity() * size_of::<Water>() + self.frozen.capacity();
         own as u64
             + self.setup.heap_bytes()
             + self.state.heap_bytes()
@@ -986,6 +1048,7 @@ impl PreviewModel {
             + self.grid.heap_bytes()
             + self.solver.heap_bytes()
             + self.ocean.heap_bytes()
+            + self.drift.heap_bytes()
             + self.circulation.heap_bytes()
             + self.air.heap_bytes()
             + self.humidity.heap_bytes()

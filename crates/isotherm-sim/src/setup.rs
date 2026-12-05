@@ -426,10 +426,14 @@ impl Setup {
                 };
             }
             let s = self.snow_on_ice(state, i);
-            let ice = p.albedo_through(p.albedo_ice, v, 1.0, r);
-            let snow = p.albedo_through(p.albedo_snow, v, 1.0, r);
-            let ice_take = p.ground_share_through(p.albedo_ice, v, 1.0, r);
-            let snow_take = p.ground_share_through(p.albedo_snow, v, 1.0, r);
+            let (bare, white) = (
+                p.floe_albedo(0.0, state.ground[i]),
+                p.floe_albedo(1.0, state.ground[i]),
+            );
+            let ice = p.albedo_through(bare, v, 1.0, r);
+            let snow = p.albedo_through(white, v, 1.0, r);
+            let ice_take = p.ground_share_through(bare, v, 1.0, r);
+            let snow_take = p.ground_share_through(white, v, 1.0, r);
             let floe = ice + (snow - ice) * s;
             Optics {
                 albedo: sea + (floe - sea) * f,
