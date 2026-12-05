@@ -376,7 +376,7 @@ This task is done when all of these are true:
 
 Phase 3. Branch `feat/<n>-gyre-solve`.
 
-At grid 64, a model year of the Earth takes 92 to 118 s on the desktop CPU and 99 s on the GPU. The gyre solve takes about 100 s of it. It solves the streamfunction with BiCGSTAB on a gyre grid of 128, and it runs on the CPU also in the GPU path. Without it, a year at 64 on the CPU takes about 17 s. At 32, the air takes 5.9 s of the 8.4 s of a year.
+At grid 64, a model year of the Earth takes 92 to 118 s on the desktop CPU and 99 s on the GPU. The gyre solve takes about 100 s of it. It solves the streamfunction with BiCGSTAB on a gyre grid of 128, and it runs on the CPU also in the GPU path. Without it, a year at 64 on the CPU takes about 17 s. At 128, a year takes 169 s on the CPU (93 s in the gyres, 25 s in the air, 26 s in the heat solve, and 14 s in the ocean heat) and 115 s on the GPU. Without the gyres, a year at 128 on the CPU takes about 76 s. At 32, the air takes 5.9 s of the 8.4 s of a year.
 
 This task is done when all of these are true:
 
