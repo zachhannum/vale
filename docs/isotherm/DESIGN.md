@@ -146,7 +146,7 @@ The model has three tiers. Each tier is a phase. Each tier works alone, and a la
 - Insolation from the star, the orbit, the tilt, and the day length, for each cell and each step. A tidally locked world and a 3:2 resonance follow from the same geometry.
 - A star spectrum from a black body at the temperature of the star, in a visible band and an infrared band. Snow and ice take a different albedo in each band, so a red dwarf melts ice faster.
 - Binary stars as two light sources.
-- A gray atmosphere: the optical depth comes from the pressure and the amounts of CO2, H2O, and CH4.
+- A gray atmosphere with a window band: the optical depth comes from the pressure and the amounts of CO2, H2O, and CH4. In the window band, ozone and the continuum of water vapor absorb, and the clouds are black at their tops.
 - The air reflects and absorbs the light of the star in proportion to its mass above the ground, so high ground gets more light.
 - Heat capacity of the air, of the ground, and of a slab ocean (a mixed layer of fixed depth). The ground has its own temperature, and it gives heat to the air through the surface layer, so a high plateau warms the air above it.
 - Sea ice with a share of each cell under floes, open water between the floes, and snow on the floes.
@@ -234,6 +234,10 @@ The Köppen score alone is not sufficient. A class depends only on the monthly t
 | 3 | Surface wind over the sea | ERA5 | RMS error of the monthly wind vector of each sea cell | 2.5 m/s |
 | 3 | Cloud cover over land | ERA5 | RMS error of the monthly value of each land cell | 0.15 |
 | 3 | Cloud cover over the sea | ERA5 | RMS error of the monthly value of each sea cell | 0.15 |
+| 3 | Clear-sky outgoing infrared | CERES EBAF Ed4.1 | Error of the yearly global mean | 5 W/m² |
+| 3 | Clear-sky reflected light | CERES EBAF Ed4.1 | Error of the yearly global mean | 5 W/m² |
+| 3 | Longwave cloud effect | CERES EBAF Ed4.1 | Error of the yearly global mean | 5 W/m² |
+| 3 | Shortwave cloud effect | CERES EBAF Ed4.1 | Error of the yearly global mean | 5 W/m² |
 | 3 | Dew point over land | ERA5 | RMS error of the monthly value of each land cell | 5 K |
 | 3 | Dew point over the sea | ERA5 | RMS error of the monthly value of each sea cell | 4 K |
 | 3 | Snowfall, soil water, and runoff | As above | RMS error of the monthly values of each cell, over land and over the sea | No worse than its last value |

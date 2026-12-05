@@ -1223,33 +1223,6 @@ fn current_checks(c: &Cells) -> Vec<Check> {
     out
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_box_across_the_antimeridian_holds_both_sides() {
-        let b = bx(15.0, 40.0, 170.0, -140.0);
-        assert!(b.contains(20.0, 175.0));
-        assert!(b.contains(20.0, -150.0));
-        assert!(!b.contains(20.0, 0.0));
-        assert!(!b.contains(50.0, 175.0));
-        assert!(REGIONS[0].2.contains(23.0, 10.0));
-    }
-
-    #[test]
-    fn the_wet_half_needs_seventy_percent() {
-        let mut p: [Plane; 12] = std::array::from_fn(|_| vec![1.0]);
-        assert_eq!(wet_half(summer_share(&p, 0)), 0.0);
-        for month in &mut p[3..9] {
-            month[0] = 10.0;
-        }
-        assert_eq!(wet_half(summer_share(&p, 0)), 1.0);
-        let dry: [Plane; 12] = std::array::from_fn(|_| vec![0.0]);
-        assert!(wet_half(summer_share(&dry, 0)).is_nan());
-    }
-}
-
 /// The global means of CERES EBAF Ed4.1 at the top of the atmosphere, in
 /// W/m², for July 2005 to June 2015, with the clear sky of the total
 /// region: the clear-sky outgoing infrared, the clear-sky reflected light,
@@ -1308,4 +1281,31 @@ pub fn radiation_checks(radiation: Option<crate::Radiation>) -> Vec<Check> {
             check
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_box_across_the_antimeridian_holds_both_sides() {
+        let b = bx(15.0, 40.0, 170.0, -140.0);
+        assert!(b.contains(20.0, 175.0));
+        assert!(b.contains(20.0, -150.0));
+        assert!(!b.contains(20.0, 0.0));
+        assert!(!b.contains(50.0, 175.0));
+        assert!(REGIONS[0].2.contains(23.0, 10.0));
+    }
+
+    #[test]
+    fn the_wet_half_needs_seventy_percent() {
+        let mut p: [Plane; 12] = std::array::from_fn(|_| vec![1.0]);
+        assert_eq!(wet_half(summer_share(&p, 0)), 0.0);
+        for month in &mut p[3..9] {
+            month[0] = 10.0;
+        }
+        assert_eq!(wet_half(summer_share(&p, 0)), 1.0);
+        let dry: [Plane; 12] = std::array::from_fn(|_| vec![0.0]);
+        assert!(wet_half(summer_share(&dry, 0)).is_nan());
+    }
 }
