@@ -35,9 +35,13 @@ const CAP: (f64, f64) = (0.8, 1.25);
 const FLOOR: f32 = 0.05;
 
 /// The tiles of the orographic rain along each edge of a face. The core of
-/// a tile is `size / TILES` cells wide, and its margin is half the core on
-/// each side.
+/// a tile is `size / TILES` cells wide, and its margin is 1.5 cores on each
+/// side, so the tile is as wide as the face.
 const TILES: usize = 4;
+
+/// The band of the blend of two tiles is `core / BAND` cells on each side
+/// of their line. The rest of the margin is the taper of the heights.
+const BAND: usize = 4;
 
 /// The constants of the planet that the step needs.
 #[derive(Clone, Copy, Debug)]
@@ -321,10 +325,10 @@ impl Finisher {
     /// cells of the bands of the faces.
     pub fn table_bytes(size: usize, n: usize) -> u64 {
         let cells = (FACES * size * size) as u64;
-        let band = (size / TILES / 4) as u64;
+        let band = (size / TILES / BAND).max(1) as u64;
         let bands = FACES as u64 * (4 * band * size as u64 + 4 * band * band);
         cells * 9
-            + cells * 25 / 16 * 4
+            + cells * 49 / 16 * 4
             + (FACES * n * n) as u64 * 8
             + (FACES * TILES * TILES * std::mem::size_of::<Tile>()) as u64
             + bands * std::mem::size_of::<Incoming>() as u64
@@ -336,7 +340,7 @@ impl Finisher {
     /// each cell, and the arrays of a tile on the thread of each face.
     pub fn work_bytes(size: usize) -> u64 {
         let cells = (FACES * size * size) as u64;
-        let tile = (size as u64 / 2).pow(2);
+        let tile = (size as u64).pow(2);
         cells * 20 + cells * 81 / 64 * 4 + FACES as u64 * tile * 16
     }
 
@@ -595,9 +599,7 @@ impl Finisher {
 
 impl Rain {
     fn new(relief: &[f32], size: usize, radius_m: f64) -> Rain {
-        let core = size / TILES;
-        let margin = core / 2;
-        let band = (core / 4).max(1);
+        let (core, margin, band) = layout(size);
         let tile = core + 2 * margin;
         let width = size + 2 * margin;
         let mut padded = Vec::with_capacity(FACES * width * width);
@@ -615,20 +617,7 @@ impl Rain {
                 }
             }
         }
-        // The heights taper to 0 over the outer cells of the margin, so the
-        // tile is periodic. The core and the band have the full heights.
-        let taper = margin - band;
-        let window = (0..tile)
-            .map(|i| {
-                let edge = i.min(tile - 1 - i);
-                if edge >= taper {
-                    1.0
-                } else {
-                    let t = (edge as f64 + 0.5) / taper as f64;
-                    (0.5 - 0.5 * (std::f64::consts::PI * t).cos()) as f32
-                }
-            })
-            .collect();
+        let window = window(tile, margin - band);
         let step = 2.0 / size as f64;
         let mut tiles = Vec::new();
         for face in 0..FACES {
@@ -708,10 +697,9 @@ impl Rain {
             }
             for j in 0..tile {
                 let row = (face * width + t.y0 + j) * width + t.x0;
-                for i in 0..tile {
-                    h[j * tile + i] = self.padded[row + i] * self.window[i] * self.window[j];
-                }
+                h[j * tile..(j + 1) * tile].copy_from_slice(&self.padded[row..row + tile]);
             }
+            taper(&mut h, &self.window);
             let moist = Moist::new(&Air {
                 temperature_k: temp,
                 pressure_pa: c.pressure_pa,
@@ -780,6 +768,52 @@ impl Rain {
         (sum.iter().zip(&weight))
             .map(|(&s, &w)| if w > 0.0 { (s / w) as f32 } else { 0.0 })
             .collect()
+    }
+}
+
+/// The core, the margin, and the band of the tiles of a face of `size`.
+fn layout(size: usize) -> (usize, usize, usize) {
+    let core = size / TILES;
+    (core, 3 * core / 2, (core / BAND).max(1))
+}
+
+/// The taper of the heights of a tile of `tile` cells: 0 to 1 over the
+/// outer `taper` cells on each side, so the tile is periodic. The core and
+/// the band have the full heights.
+fn window(tile: usize, taper: usize) -> Vec<f32> {
+    (0..tile)
+        .map(|i| {
+            let edge = i.min(tile - 1 - i);
+            if edge >= taper {
+                1.0
+            } else {
+                let t = (edge as f64 + 0.5) / taper as f64;
+                (0.5 - 0.5 * (std::f64::consts::PI * t).cos()) as f32
+            }
+        })
+        .collect()
+}
+
+/// Tapers the heights `h` of a square tile with `window`. The heights first
+/// lose their mean over the cells that the window tapers. The rain depends
+/// only on the slopes, so this changes nothing in the core, and the taper of
+/// a plateau makes no slopes.
+fn taper(h: &mut [f32], window: &[f32]) {
+    let n = window.len();
+    let (mut sum, mut count) = (0.0f64, 0usize);
+    for j in 0..n {
+        for i in 0..n {
+            if window[i] < 1.0 || window[j] < 1.0 {
+                sum += f64::from(h[j * n + i]);
+                count += 1;
+            }
+        }
+    }
+    let mean = (sum / count.max(1) as f64) as f32;
+    for j in 0..n {
+        for i in 0..n {
+            h[j * n + i] = (h[j * n + i] - mean) * window[i] * window[j];
+        }
     }
 }
 
@@ -1181,5 +1215,63 @@ mod tests {
                 start.elapsed().as_secs_f64() * 1e3 / 5.0
             );
         }
+    }
+
+    /// A step of 5,000 m in the taper of a tile at Medium, with a plateau
+    /// beyond it, leaks little into the core and the band: there, the rain
+    /// of the tile is close to the rain on a tile four times as wide.
+    #[test]
+    fn a_tall_step_in_the_taper_leaks_little_into_the_band() {
+        let (core, margin, band) = layout(64);
+        let tile = core + 2 * margin;
+        let taper_cells = margin - band;
+        let big = 4 * tile;
+        let air = Air {
+            temperature_k: 288.0,
+            pressure_pa: 101_325.0,
+            lapse: 0.0065,
+            gravity: 9.81,
+            gas_constant: 287.0,
+            cp: 1004.0,
+            humidity: None,
+        };
+        let moist = Moist::new(&air);
+        let dx = 156_000.0;
+        let solve = |n: usize, taper_n: usize, step: usize, u: f64| {
+            let mut h = vec![0.0f32; n * n];
+            for j in 0..n {
+                for i in step..n {
+                    h[j * n + i] = 5000.0;
+                }
+            }
+            taper(&mut h, &window(n, taper_n));
+            let mut p = vec![0.0; n * n];
+            let fft = Fft::new(n);
+            orographic::rain(
+                &fft,
+                &h,
+                dx,
+                dx,
+                (u, 0.0),
+                &moist,
+                &mut Scratch::default(),
+                &mut p,
+            );
+            p[n / 2 * n..n / 2 * n + n].to_vec()
+        };
+        let mut worst = 0.0f32;
+        for u in [10.0, -10.0] {
+            // The step is in the middle of the taper of the small tile. The
+            // big tile holds the small one at its center.
+            let step = tile - taper_cells / 2;
+            let small = solve(tile, taper_cells, step, u);
+            let offset = (big - tile) / 2;
+            let reference = solve(big, tile, offset + step, u);
+            let peak = reference.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
+            for i in taper_cells..tile - taper_cells {
+                worst = worst.max((small[i] - reference[offset + i]).abs() / peak);
+            }
+        }
+        assert!(worst < 0.05, "{worst} of the peak in the band");
     }
 }
