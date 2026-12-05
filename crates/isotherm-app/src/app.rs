@@ -719,7 +719,7 @@ impl IsothermApp {
         let key = self.doc.settings_key(self.grid);
         let gpu = self.gpu_for(self.grid);
         let mut sim = Simulation::new(&self.doc.world, self.grid, key, self.threaded, gpu);
-        sim.set_finishing(self.finishing());
+        sim.set_finishing(self.finishing_or_last());
         sim.resume();
         self.run.borrow_mut().sim = Some(sim);
         self.set_maps(None);
@@ -1055,6 +1055,18 @@ impl IsothermApp {
         None
     }
 
+    /// The finishing step of the quality setting, or, while a thread builds
+    /// its tables, the last tables that the app built for the grid of the
+    /// run. The maps then keep finished values of the old quality until the
+    /// new tables are built.
+    fn finishing_or_last(&mut self) -> Option<Arc<crate::finish::Finishing>> {
+        let key = self.finish_key()?;
+        self.finishing().or_else(|| {
+            let (built, finishing) = self.finishings.built.as_ref()?;
+            (built.1 == key.1).then(|| Arc::clone(finishing))
+        })
+    }
+
     /// Takes the tables of the finishing step that a thread built, and
     /// gives them to the run if they are still those of the quality
     /// setting. True while a thread builds tables.
@@ -1082,7 +1094,7 @@ impl IsothermApp {
 
     /// Gives the run the finishing step of the quality setting.
     fn refinish(&mut self) {
-        let finishing = self.finishing();
+        let finishing = self.finishing_or_last();
         if let Some(sim) = self.run.borrow_mut().sim.as_mut() {
             sim.set_finishing(finishing);
         }

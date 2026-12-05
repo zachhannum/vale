@@ -119,7 +119,7 @@ This table gives the time of a model year of the Earth preset. The desktop has a
 | 64 | 22.4 s | 10.6 s | not measured | not measured |
 | 128 | 94.9 s | 23.4 s | not measured | not measured |
 
-The Run panel has a button that times the model on the device. At 128, the air and the solve of the heat take most of the time. The gyres take one factorization at the start of a run and two triangular solves each month. On the grid of the gyres of 128, the factors of the Earth take 55 MB, the factorization takes 0.5 s, and a solve takes about 10 ms. A run becomes stable after about 20 years, so a full run at 32 takes about 2 minutes on an iPhone. The finishing step of one month of the Earth preset takes 12 ms at 64, 30 ms at 128, and 98 ms at 256 on the desktop CPU, on one thread for each face. It runs on the CPU. The estimate for an iPhone 16 is 3 times the desktop time, so the step adds about 0.4 s to each model year at Medium, 1.1 s at Fine, and 3.5 s at Finest. To a run of about 5 s for each model year, that is about 10 % at Medium, 20 % at Fine, and 70 % at Finest. This estimate is not yet measured on an iPhone. A thread builds the tables of the finishing step, so a change of the quality does not stop the UI. A new run keeps the tables of the quality.
+The Run panel has a button that times the model on the device. At 128, the air and the solve of the heat take most of the time. The gyres take one factorization at the start of a run and two triangular solves each month. On the grid of the gyres of 128, the factors of the Earth take 55 MB, the factorization takes 0.5 s, and a solve takes about 10 ms. A run becomes stable after about 20 years, so a full run at 32 takes about 2 minutes on an iPhone. The finishing step of one month of the Earth preset takes 14 ms at 64, 38 ms at 128, and 133 ms at 256 on the desktop CPU, on one thread for each face. It runs on the CPU. The estimate for an iPhone 16 is 3 times the desktop time, so the step adds about 0.5 s to each model year at Medium, 1.4 s at Fine, and 4.8 s at Finest. To a run of about 5 s for each model year, that is about 10 % at Medium, 30 % at Fine, and 100 % at Finest. This estimate is not yet measured on an iPhone. A thread builds the tables of the finishing step, so a change of the quality does not stop the UI. Until the new tables are built, the maps show the finished values of the old quality. A new run keeps the tables of the quality.
 
 The GPU step has a fixed time for each step, for its dispatches, and a time for each cell. Thus on a slow GPU the CPU step is faster at a small grid.
 
@@ -136,9 +136,9 @@ The finishing step adds its tables, the work of one month, three copies of the f
 | Quality | Memory of a run with the finishing step |
 | --- | --- |
 | Coarse | 56.7 MB |
-| Medium | 81.1 MB |
-| Fine | 154.1 MB |
-| Finest | 445.9 MB |
+| Medium | 81.5 MB |
+| Fine | 155.8 MB |
+| Finest | 452.7 MB |
 
 A run on the GPU keeps its state and the work buffers of the solve on the GPU. On iOS, the memory of the GPU counts against the memory of the app, so the table adds the buffers on the GPU to the main memory of the run. The peak of a run on the GPU is at its start, while it makes the tables of the grids and sends them to the GPU.
 
