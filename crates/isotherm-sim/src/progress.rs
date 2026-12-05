@@ -33,6 +33,49 @@ pub struct YearSummary {
     pub outgoing_w: f64,
 }
 
+/// The global means of the radiation at the top of the atmosphere over one
+/// model year, in W/m². The clear sky is the same step with no cloud.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Radiation {
+    /// The light of the star at the top of the atmosphere.
+    pub incoming_w: f64,
+    pub absorbed_w: f64,
+    pub outgoing_w: f64,
+    pub clear_absorbed_w: f64,
+    pub clear_outgoing_w: f64,
+}
+
+impl Radiation {
+    /// The light that the planet reflects under a clear sky.
+    pub fn clear_reflected_w(&self) -> f64 {
+        self.incoming_w - self.clear_absorbed_w
+    }
+
+    /// The shortwave cloud effect, negative where the clouds cool.
+    pub fn shortwave_effect_w(&self) -> f64 {
+        self.absorbed_w - self.clear_absorbed_w
+    }
+
+    /// The longwave cloud effect, positive where the clouds warm.
+    pub fn longwave_effect_w(&self) -> f64 {
+        self.clear_outgoing_w - self.outgoing_w
+    }
+}
+
+/// The sums of the clear sky of the current year and the radiation of the
+/// last year whose steps all ran in memory. The world file does not keep
+/// them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ClearSky {
+    /// The sums over the steps of the global means of the light at the top
+    /// of the atmosphere and of the absorbed light and the outgoing
+    /// infrared under a clear sky, in W/m².
+    pub sums: [f64; 3],
+    /// The steps of the sums.
+    pub steps: u32,
+    pub radiation: Option<Radiation>,
+}
+
 /// Why a run stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunEnd {

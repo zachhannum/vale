@@ -107,27 +107,34 @@ Source: Forgan (2014).
 
 ### Gray atmosphere
 
-The atmosphere has one optical depth `τ` for the infrared. The outgoing flux follows from the Eddington approximation of a gray atmosphere.
+The infrared has two bands. The window band is the emission between 8 and 12 µm. Its share `f_w(T)` of the emission `σ T⁴` is the difference of the Planck integrals of the section "Star spectrum and two bands" at the two edges. `f_w` is 0.253 at 288 K. Outside the window band, the air is gray. In the window band, ozone and the continuum of water vapor absorb. Each band follows the Eddington approximation of a gray atmosphere:
 
 ```
-OLR = σ T⁴ / (1 + 3τ/4)
+OLR = (1 − f_w(T)) σ T⁴ / (1 + 3τ/4) + f_w(T) σ T⁴ / (1 + 3τ_w/4)
 τ = (p_s / p_0)^n (τ_0 + k_CO2 ln(c_CO2 / c_CO2,0) + k_CH4 (sqrt(c_CH4) − sqrt(c_CH4,0)) + k_H2O ln(1 + q / q_ref))
+τ_w = (p_s / p_0)^n τ_O3 + C_s(T) e N_w / 2
+C_s(T) = C_s0 (296 K / T)^m
 ```
 
-`p_s` is the surface pressure. Pressure broadening makes the lines wider, so the optical depth grows faster than the mass of the air. Robinson and Catling (2012), Eq. 6, p. 3, give `n = 2` for a well-mixed gas with pressure-broadened lines, and `n = 1` only where the opacity does not depend on the pressure. The model uses `n = 2`. The terms in CO2 and CH4 follow the forms of the radiative forcing of Myhre et al. (1998). The term in water vapor uses the specific humidity `q` at the surface temperature of the cell, so the water vapor feedback follows. The forcing of water vapor grows with the logarithm of `q`, as the forcing of CO2 does, so the feedback stays near 1.6 W/m² per K over the temperatures of the Earth.
+`p_s` is the surface pressure. Pressure broadening makes the lines wider, so the optical depth grows faster than the mass of the air. Robinson and Catling (2012), Eq. 6, p. 3, give `n = 2` for a well-mixed gas with pressure-broadened lines, and `n = 1` only where the opacity does not depend on the pressure. The model uses `n = 2`. The terms in CO2 and CH4 follow the forms of the radiative forcing of Myhre et al. (1998). The term in water vapor uses the specific humidity `q` at the surface temperature of the cell, so the water vapor feedback follows. The forcing of water vapor grows with the logarithm of `q`, as the forcing of CO2 does.
 
-A change of `τ` of 1 changes the OLR of the Earth by about 110 W/m², so `k_CO2 = 5.35 / 110` and `k_CH4 = 1.14 / 110`, from the coefficients of Myhre et al. The values `τ_0 = 0.276`, `k_H2O = 0.25`, and `q_ref = 0.001` give `τ = 0.84` and an OLR of 239 W/m² at 288 K.
+A change of `τ` of 1 changes the OLR of the Earth by about 110 W/m², so `k_CO2 = 5.35 / 110` and `k_CH4 = 1.14 / 110`, from the coefficients of Myhre et al. `k_H2O = 0.25` and `q_ref = 0.001`. `τ_0 = 0.23` is tuned to the clear-sky OLR of CERES, 265.9 W/m² (NASA 2021, Table 2-1). At 288 K, the clear sky has `τ = 0.79`, `τ_w = 0.28`, and an OLR of 265 W/m².
 
-A surface that is warmer or colder than its air sends more or less infrared to space. The share of the infrared of the surface that goes through the air is `exp(−1.66 τ)`, with 1.66 the diffusivity factor for a flux. The infrared that the air absorbs goes into `F`.
+The continuum of the window band is the self-continuum of water vapor. It grows with the vapor pressure `e` and with the number of molecules of vapor above the ground, so it grows with `e²`. `e = RH e_s(T)`, and `N_w = e H_q / (k_B T)` is the column of molecules of vapor, with the scale height `H_q` of the section "Humidity and evaporation". The product of `e` and the number density falls with the scale height `H_q / 2`. Röske et al. (2025) measure the self-continuum in the window band: 9.2 × 10⁻²³ cm² molecule⁻¹ atm⁻¹ at its smallest, near 1166 cm⁻¹, at 294.2 K, with larger values below 900 cm⁻¹. The value of about 1.5 × 10⁻²² at 944 cm⁻¹ is not a measured value. It follows from their result of 13 % below the value of Cormier et al. (2005) at that wavenumber. The model takes `C_s0 = 1.5 × 10⁻²²` cm² molecule⁻¹ atm⁻¹. The temperature exponent `m` of the continuum of MT_CKD 4.2 is 5 to 7 in the window band (Röske et al. 2025), and the model takes `m = 6`. At 300 K, the continuum takes 20 W/m² from the OLR. Röske et al. give 12.8 W/m² for the whole continuum of a tropical atmosphere. The single layer of the model has no fall of the temperature with height, so its continuum takes more.
+
+Kiehl and Trenberth (1997) give a clear-sky greenhouse effect of 125 W/m², of which water vapor gives 75 W/m² and CO2 gives 32 W/m². Ozone, N2O, and CH4 give the other 18 W/m². `τ_O3 = 0.2` is tuned. It makes the ozone take 11.5 W/m² from the OLR at 288 K, within those 18 W/m².
+
+A surface that is warmer or colder than its air sends more or less infrared to space. The share of the infrared of the surface that goes through the air is the share through each band, with 1.66 the diffusivity factor for a flux. The clouds are black in the window band, so they close it. The infrared that the air absorbs goes into `F`.
 
 ```
-W = exp(−1.66 τ) σ (T_g⁴ − T_a⁴)
-F_lw = (1 − exp(−1.66 τ)) σ (T_g⁴ − T_a⁴)
+t = (1 − f_w) exp(−1.66 (τ + Δτ_c c)) + (1 − c) f_w exp(−1.66 τ_w)
+W = t σ (T_g⁴ − T_a⁴)
+F_lw = (1 − t) σ (T_g⁴ − T_a⁴)
 ```
 
-`T_a` is the air at the height of the cell. A surface at the temperature of its air adds nothing, so the OLR of the air stays tuned.
+`T_a` is the air at the height of the cell, and `c` is the cloud cover of the section "Clouds". A surface at the temperature of its air adds nothing.
 
-Sources: Pierrehumbert (2010), Frierson, Held, and Zurita-Gotor (2006), Myhre et al. (1998).
+Sources: Pierrehumbert (2010), Frierson, Held, and Zurita-Gotor (2006), Myhre et al. (1998), Kiehl and Trenberth (1997), Röske et al. (2025), Cormier et al. (2005), NASA (2021).
 
 ### Heat capacity
 
@@ -229,7 +236,7 @@ The section "Star spectrum and two bands" weights the two bands. A cell takes `�
 
 The same single layer splits the light that a cell absorbs between the surface and the air. The surface absorbs `S (1 − R − A)(1 − α_s) / (1 − α_s R)` in each band, and the air absorbs the rest. The two parts add up to `S (1 − α_b)`.
 
-The equation is Eq. 1 of Donohoe and Battisti, p. 4404, and the first term `R` is the atmospheric part of the planetary albedo, their Eq. 4 on p. 4405. `R_0 = 0.264` and `A_0 = 0.25` at sea level are tuned to the Earth preset. `R_0` is the reflection at the cloud cover `c_0` of the section "Clouds", and the reflection changes with the cloud cover of each step. Donohoe and Battisti give a global atmospheric part of 0.262 from CERES, with a planetary albedo of 0.298, in their Table 2 on p. 4406. They give an absorption of about 25 % for each pass in the tropics and about 15 % at high latitudes, with still smaller values over the highest topography, on p. 4405.
+The equation is Eq. 1 of Donohoe and Battisti, p. 4404, and the first term `R` is the atmospheric part of the planetary albedo, their Eq. 4 on p. 4405. `R_0 = 0.283` is the reflection at sea level at the cloud cover `c_0` of the section "Clouds", which gives it, and the reflection changes with the cloud cover of each step. `A_0 = 0.25` at sea level is tuned to the Earth preset. Donohoe and Battisti give a global atmospheric part of 0.262 from CERES, with a planetary albedo of 0.298, in their Table 2 on p. 4406. They give an absorption of about 25 % for each pass in the tropics and about 15 % at high latitudes, with still smaller values over the highest topography, on p. 4405.
 
 The air reflects and absorbs in proportion to its mass above the ground, so the ground of a high cell gets more of the light:
 
@@ -331,7 +338,11 @@ Each constant of tier 1 has a source, is a physical constant, or is tuned. The v
 | Heat capacity of the ground `ρ_s c_s H_soil` | 2.1 × 10⁶ J/(m³ K) × 2 m | Allen et al. (1998), chapter 3, Eqs. 41 to 43 |
 | Smallest thickness in the conduction through ice | 0.05 m | Numerical limit, so that thin ice does not conduct without bound |
 | Relative humidity `RH` | 0.8 | Armour et al. (2019), p. 4 of the revised manuscript |
-| `τ_0`, `k_H2O`, `q_ref` | 0.276, 0.25, 0.001 | Tuned to an OLR of 239 W/m² at 288 K |
+| `τ_0` | 0.23 | Tuned to the clear-sky OLR of CERES, NASA (2021) |
+| `k_H2O`, `q_ref` | 0.25, 0.001 | Tuned with `τ_0` to the clear-sky OLR of CERES |
+| Window band | 8 to 12 µm | Pierrehumbert (2010) |
+| `C_s0`, `m` | 1.5 × 10⁻²² cm² molecule⁻¹ atm⁻¹, 6 | Röske et al. (2025) |
+| `τ_O3` | 0.2 | Tuned, within the share of ozone, N2O, and CH4 of Kiehl and Trenberth (1997) |
 | `k_CO2`, `k_CH4` | 5.35 / 110, 1.14 / 110 | Myhre et al. (1998) |
 | Exponent of the pressure `n` | 2 | Robinson and Catling (2012), Eq. 6, p. 3 |
 | `D_0`, `G_0` | 0.88 × 10⁶ m²/s, 6.3 × 10⁻⁶ K/m | Tuned to the checks of the Earth preset |
@@ -342,7 +353,7 @@ Each constant of tier 1 has a source, is a physical constant, or is tuned. The v
 | `h_0`, `A_max` | 1.48 m, 0.89 | Tuned to the sea-ice extent of the checks |
 | `K_o` | 2.6 × 10³ m²/s | Roach et al. (2018), the global mean at the surface |
 | Surface albedos | Table of "Snow, ice, and albedo feedback" | Séférian et al. (2018), Dickinson et al. (1993), Briegleb et al. (2004) |
-| `R_0`, `A_0` | 0.264, 0.25 | Tuned to the checks of the Earth preset |
+| `A_0` | 0.25 | Tuned to the checks of the Earth preset |
 | `T_s` | 1 °C | Jennings et al. (2018) |
 | `σ` | 4.5 K | Tuned to the snow line of the belt of land along the equator |
 | `DDF_snow` | 3 mm/(K day) | Reeh (1991) |
@@ -687,16 +698,31 @@ c_conv = clamp(0.245 + 0.125 ln P, 0, 0.8)
 
 `RH = q / q_s(T_a)` is the relative humidity of the column. `w` is the vertical speed at the top of the boundary layer. It comes from the climb of the wind over the slope and from the convergence of the wind in the boundary layer, of depth `H_bl = 1.5 km`. `P` is the precipitation of the step in mm/day, and `c_conv` is the convective cloud of Slingo. Rain keeps the relative humidity of the column below `RH_P`. `RH_c0 = 0.25` is thus lower than the critical humidity of a layer of Slingo. It is tuned to a cloud cover near the 0.66 of ERA5. The Earth preset gives a mean cloud cover of 0.59.
 
-The clouds change the reflection of the air and the optical depth at each step:
+The clouds change the reflection of the air and the outgoing infrared at each step:
 
 ```
-R = m(z) R_clear + (R_0 − R_clear) c / c_0
-τ = τ_tier1 + Δτ_c (c − c_0)
+R = m(z) R_clear + R_c c
+R_c = γ₁ τ_c / (1 + γ₁ τ_c),  γ₁ = 3 (1 − g) / 4
+OLR = (1 − f_w(T)) σ T⁴ / (1 + 3(τ + Δτ_c c)/4) + (1 − c) f_w(T) σ T⁴ / (1 + 3τ_w/4) + c f_w(T_c) σ T_c⁴ / (1 + 3τ_w(T_c)/4)
+T_c = T − Γ z_c
 ```
 
-`R_0 = 0.264` is the reflection at sea level at the cloud cover `c_0 = 0.6`. `R_clear = 0.107` is the reflection of clear air at sea level, and `Δτ_c = 0.59`. Clear air reflects in proportion to its mass `m(z)` above the cell, as in the section "Snow, ice, and albedo feedback". The clouds of a cell are above its ground, so their part of `R` does not follow `m(z)`. The clear and cloudy values are tuned to the checks of the Earth preset. From a clear sky to the cloud cover `c_0`, the longwave cloud effect is about 110 W/m² × `Δτ_c c_0`, or 40 W/m². The shortwave cloud effect is about −50 W/m². CERES gives about 28 W/m² and −47 W/m² (Loeb et al. 2018). The window of the surface infrared does not change with the clouds.
+`R_c` is the reflection of a cloud that scatters and does not absorb, from the two-stream approximation of Eddington (Meador and Weaver 1980, Table 1), averaged over the angle of the sun. For a direct beam at the cosine `μ₀` of the zenith angle, Eq. 24 of Meador and Weaver gives `R(μ₀) = [γ₁τ_c + (γ₃ − γ₁μ₀)(1 − e^(−τ_c/μ₀))] / (1 + γ₁τ_c)`, with `γ₃ = (2 − 3gμ₀)/4`. Then `γ₃ − γ₁μ₀ = 1/2 − 3μ₀/4`, and its mean over the sky, weighted by `2μ₀`, is zero. Where `τ_c/μ₀` is large, `e^(−τ_c/μ₀)` is small, so the mean of `R(μ₀)` is `γ₁τ_c / (1 + γ₁τ_c)`. At `τ_c = 3.7`, the numerical mean is 0.2948, against 0.2939. A single beam at `μ₀ = 0.5` gives 0.382. The model uses the mean, because the sun of a step moves across the cell. The optical depth of a cloud is `τ_c = 3.7`, the global mean of ISCCP for July 1983 to June 1994 (Rossow and Schiffer 1999). The asymmetry factor of the droplets is `g = 0.85` (Hartmann 2016). So `R_c = 0.294`. `R_clear = 0.107` is the reflection of clear air at sea level, tuned to the checks of the Earth preset. Clear air reflects in proportion to its mass `m(z)` above the cell, as in the section "Snow, ice, and albedo feedback". The clouds of a cell are above its ground, so their part of `R` does not follow `m(z)`. Tier 1 takes the cloud cover `c_0 = 0.6`, so its `R_0 = R_clear + R_c c_0 = 0.283`.
 
-Sources: Slingo (1987), Donohoe and Battisti (2011), Loeb et al. (2018).
+In the window band, a cloud is black and emits at the temperature `T_c` of its top. Above the top, the ozone and the continuum of the vapor at `T_c` absorb. The tops are `z_c = 4,077 m` above the surface: the global mean temperature of the cloud tops of ISCCP is 261.5 K (Rossow and Schiffer 1999), 26.5 K below the global mean surface air of 288 K, and `Γ` is 6.5 K/km on the Earth. Outside the window band, the clouds add `Δτ_c c` to the optical depth of the gray air. `Δτ_c = 0.22` is tuned to the longwave cloud effect of CERES.
+
+The Earth preset at 32 gives these global means at the top of the atmosphere, in W/m², against CERES EBAF Ed4.1 for July 2005 to June 2015, with the clear sky of the whole region (NASA 2021, Tables 2-1 and 4-1):
+
+| Value | Model | CERES |
+| --- | --- | --- |
+| Clear-sky OLR | 265.0 | 265.9 |
+| Clear-sky reflected light | 55.1 | 53.8 |
+| Longwave cloud effect | 26.3 | 25.8 |
+| Shortwave cloud effect | −47.0 | −45.3 |
+
+The checks print these values.
+
+Sources: Slingo (1987), Donohoe and Battisti (2011), Meador and Weaver (1980), Rossow and Schiffer (1999), Hartmann (2016), NASA (2021).
 
 ### Rivers
 
@@ -741,14 +767,16 @@ The app derives these values from the monthly means:
 | Change of `RH_c` with `w`, scale of `w` | 0.1, 0.01 m/s | After Slingo (1987) |
 | `H_bl` | 1.5 km | The boundary layer of "Surface pressure and winds" |
 | `c_conv` | `0.245 + 0.125 ln P`, at most 0.8 | Slingo (1987) |
-| `c_0`, `R_clear`, `Δτ_c` | 0.6, 0.107, 0.59 | Tuned to the checks of the Earth preset |
+| `c_0`, `R_clear` | 0.6, 0.107 | Tuned to the checks of the Earth preset |
+| `τ_c`, `z_c`, `g` | 3.7, 4,077 m, 0.85 | Rossow and Schiffer (1999), Hartmann (2016) |
+| `Δτ_c` | 0.22 | Tuned to the longwave cloud effect of CERES, NASA (2021) |
 | `T_min`, `T_max` | −2 °C, 5 °C | Jolly, Nemani, and Running (2005) |
 | `L_max` | 6 | The trees of BATS, Dickinson et al. (1993), Table 2, p. 21 |
 | `τ_L`, `τ_c` | 21 days, 365 days | Tuned to the season of the leaves |
 | Extinction of light in leaves | 0.5 | Monsi and Saeki (1953) |
 | `α_can` | 0.05, 0.23 | Evergreen needleleaf trees of BATS, Dickinson et al. (1993), Table 2, p. 21 |
 
-`R_0`, `β`, `H_t`, `RH_P`, `RH_c0`, `R_clear`, and `Δτ_c` were tuned together, by a search of about 300 runs, against the checks of the Earth preset. The Earth preset gives a global mean precipitation of 2.5 mm/day and a mean cloud cover of 0.59.
+`β`, `H_t`, `RH_P`, `RH_c0`, and `R_clear` were tuned together, by a search of about 300 runs, against the checks of the Earth preset. The Earth preset gives a global mean precipitation of 2.5 mm/day and a mean cloud cover of 0.59.
 
 ### Köppen-Geiger classes
 
@@ -832,21 +860,21 @@ Sources: Kopparapu et al. (2013), Kopparapu et al. (2014).
 
 ### Greenhouse warming
 
-The Air card shows the greenhouse warming: the mean surface temperature `T_s` under the gray atmosphere less the temperature `T_e` of the same planet with no air. Both use the mean flux over the orbit and the planetary albedo of the Earth, `α = 0.30`.
+The Air card shows the greenhouse warming: the mean surface temperature `T_s` under the atmosphere less the temperature `T_e` of the same planet with no air. Both use the mean flux over the orbit and the planetary albedo of the Earth, `α = 0.30`.
 
 ```
 F = L (1 − α) / (16 π a² sqrt(1 − e²))
 T_e = (F / σ)^(1/4)
-σ T_s⁴ / (1 + 3τ(T_s)/4) = F
+OLR(T_s, c_0) = F
 ```
 
-`τ(T_s)` is the optical depth of the section "Gray atmosphere", with the specific humidity at `T_s`. `T_s` is the lowest root above `T_e`. If no root is below 700 K, the water vapor feedback runs away, and the card shows no value. The Earth gets `T_e = 255 K` and a warming of 33 K, the values of Pierrehumbert (2010), Section 3.1.
+`OLR` is the outgoing infrared of the section "Clouds", with the specific humidity at `T_s` and the cloud cover `c_0` of tier 1. A planet with no air has no vapor and no clouds, so its `T_s` is `T_e`. `T_s` is the lowest root above `T_e`. If no root is below 700 K, the water vapor feedback runs away, and the card shows no value. The Earth gets `T_e = 255 K` and a warming of 34.6 K. Pierrehumbert (2010), Section 3.1, gives 255 K and 33 K. The card takes one temperature and the cloud cover `c_0` for the whole planet, and at 288 K this gives an OLR of 235.8 W/m², 3.9 W/m² below the 239.7 W/m² of a black body at 255 K. The card needs 1.6 K more to give the OLR of 255 K.
 
 Sources: Pierrehumbert (2010).
 
 ## Observations for the checks
 
-The checks of the Earth preset compare its outputs with these data sets. `docs/isotherm/DESIGN.md` lists the checks under "Correctness". Each data set other than the values of North, Cahalan, and Coakley (1981) gives the means of 1991 to 2020.
+The checks of the Earth preset compare its outputs with these data sets. `docs/isotherm/DESIGN.md` lists the checks under "Correctness". Each data set other than the published values gives the means of 1991 to 2020.
 
 | Data set | License | Outputs |
 | --- | --- | --- |
@@ -856,6 +884,7 @@ The checks of the Earth preset compare its outputs with these data sets. `docs/i
 | Hourly drifter data of the NOAA Global Drifter Program, version 2.01 (Elipot et al., 2022), described in Elipot et al. (2016) | Public domain | Ocean currents |
 | ETOPO 2022 at 60 arc seconds (NOAA National Centers for Environmental Information, 2022) | Public domain | The mean height of the land points of the 1° climatology of Beck et al. |
 | Zonal mean sea-level temperature of the northern hemisphere, North, Cahalan, and Coakley (1981), Table 1 | Published values | The pole-to-equator difference of tier 1 |
+| Global means at the top of the atmosphere of CERES EBAF Ed4.1 for July 2005 to June 2015, NASA (2021), Tables 2-1 and 4-1 | Published values | The clear-sky outgoing infrared, the clear-sky reflected light, and the cloud effects |
 
 `scripts/isotherm-data/observations.sh N` averages the data sets onto the cells of the grid of N cells on each face, by area, and writes the reference file `earth-N.bin`. The files of 32 and 64 are in `crates/isotherm-sim/data/observations`. The files of 128 and 256 are in `target/isotherm-data/reference`, and the repository does not hold them. The variable `ISOTHERM_REFERENCE_DIR` sets the folder of all four. Each grid has its own last values, in `last-N.txt` in the folder of the crate. A run with `ISOTHERM_UPDATE_LAST=1` writes its values to that file.
 
@@ -983,6 +1012,8 @@ Copernicus Climate Change Service. (2019). ERA5 monthly averaged data on single 
 
 Codron, F. (2012). Ekman heat transport for slab oceans. Climate Dynamics, 38(1–2), 379–389. https://doi.org/10.1007/s00382-011-1031-3
 
+Cormier, J. G., Hodges, J. T., & Drummond, J. R. (2005). Infrared water vapor continuum absorption at atmospheric temperatures. The Journal of Chemical Physics, 122(11). https://doi.org/10.1063/1.1862623
+
 Davis, T. A. (2006). Direct Methods for Sparse Linear Systems. SIAM. https://doi.org/10.1137/1.9780898718881
 
 DeCosmo, J., Katsaros, K. B., Smith, S. D., Anderson, R. J., Oost, W. A., Bumke, K., & Chadwick, H. (1996). Air-sea exchange of water vapor and sensible heat: The Humidity Exchange Over the Sea (HEXOS) results. Journal of Geophysical Research: Oceans, 101(C5), 12001–12016. https://doi.org/10.1029/95JC03796
@@ -1057,6 +1088,8 @@ Joshi, M. M., & Haberle, R. M. (2012). Suppression of the water ice and snow alb
 
 Karger, D. N., Conrad, O., Böhner, J., Kawohl, T., Kreft, H., Soria-Auza, R. W., Zimmermann, N. E., Linder, H. P., & Kessler, M. (2017). Climatologies at high resolution for the earth's land surface areas. Scientific Data, 4, 170122. https://doi.org/10.1038/sdata.2017.122
 
+Kiehl, J. T., & Trenberth, K. E. (1997). Earth's annual global mean energy budget. Bulletin of the American Meteorological Society, 78(2), 197–208. https://doi.org/10.1175/1520-0477(1997)078<0197:EAGMEB>2.0.CO;2
+
 Kopparapu, R. K., Ramirez, R., Kasting, J. F., Eymet, V., Robinson, T. D., Mahadevan, S., Terrien, R. C., Domagal-Goldman, S., Meadows, V., & Deshpande, R. (2013). Habitable zones around main-sequence stars: New estimates. The Astrophysical Journal, 765(2), 131. https://doi.org/10.1088/0004-637x/765/2/131
 
 Kopparapu, R. K., Ramirez, R. M., SchottelKotte, J., Kasting, J. F., Domagal-Goldman, S., & Eymet, V. (2014). Habitable zones around main-sequence stars: Dependence on planetary mass. The Astrophysical Journal Letters, 787(2), L29. https://doi.org/10.1088/2041-8205/787/2/l29
@@ -1067,11 +1100,11 @@ Lindzen, R. S., & Hou, A. Y. (1988). Hadley circulations for zonally averaged he
 
 Lindzen, R. S., & Nigam, S. (1987). On the role of sea surface temperature gradients in forcing low-level winds and convergence in the tropics. Journal of the Atmospheric Sciences, 44(17), 2418–2436. https://doi.org/10.1175/1520-0469(1987)044<2418:otross>2.0.co;2
 
-Loeb, N. G., Doelling, D. R., Wang, H., Su, W., Nguyen, C., Corbett, J. G., Liang, L., Mitrescu, C., Rose, F. G., & Kato, S. (2018). Clouds and the Earth's Radiant Energy System (CERES) Energy Balanced and Filled (EBAF) Top-of-Atmosphere (TOA) Edition-4.0 data product. Journal of Climate, 31(2), 895–918. https://doi.org/10.1175/JCLI-D-17-0208.1
-
 Lu, J., Zhou, W., Kong, H., Leung, L. R., Harrop, B., & Song, F. (2022). On the diffusivity of moist static energy and implications for the polar amplification response to climate warming. Journal of Climate, 35(21), 3527–3546. https://doi.org/10.1175/JCLI-D-21-0721.1
 
 Manabe, S. (1969). Climate and the ocean circulation: I. The atmospheric circulation and the hydrology of the earth's surface. Monthly Weather Review, 97(11), 739–774. https://doi.org/10.1175/1520-0493(1969)097<0739:catoc>2.3.co;2
+
+Meador, W. E., & Weaver, W. R. (1980). Two-stream approximations to radiative transfer in planetary atmospheres: A unified description of existing methods and a new improvement. Journal of the Atmospheric Sciences, 37(3), 630–643. https://doi.org/10.1175/1520-0469(1980)037<0630:TSATRT>2.0.CO;2
 
 Merlis, T. M., & Schneider, T. (2010). Atmospheric dynamics of Earth-like tidally locked aquaplanets. Journal of Advances in Modeling Earth Systems, 2(4), 13. https://doi.org/10.3894/james.2010.2.13
 
@@ -1080,6 +1113,8 @@ Monsi, M., & Saeki, T. (1953). Über den Lichtfaktor in den Pflanzengesellschaft
 Murray, C. D., & Dermott, S. F. (1999). Solar System Dynamics. Cambridge University Press. https://doi.org/10.1017/cbo9781139174817
 
 Myhre, G., Highwood, E. J., Shine, K. P., & Stordal, F. (1998). New estimates of radiative forcing due to well mixed greenhouse gases. Geophysical Research Letters, 25(14), 2715–2718. https://doi.org/10.1029/98gl01908
+
+NASA (2021). CERES_EBAF_Ed4.1 data quality summary, version 3. NASA Langley Research Center. https://ceres.larc.nasa.gov/documents/DQ_summaries/CERES_EBAF_Ed4.1_DQS.pdf
 
 NOAA National Centers for Environmental Information. (2022). ETOPO 2022 15 Arc-Second Global Relief Model. NOAA National Centers for Environmental Information. https://doi.org/10.25921/fd45-gt74
 
@@ -1117,7 +1152,11 @@ Roe, G. H. (2005). Orographic precipitation. Annual Review of Earth and Planetar
 
 Roesch, A., Wild, M., Gilgen, H., & Ohmura, A. (2001). A new snow cover fraction parametrization for the ECHAM4 GCM. Climate Dynamics, 17(12), 933–946. https://doi.org/10.1007/s003820100153
 
+Röske, C., Birk, M., & Wagner, G. (2025). Water vapor self-continuum measurements in the infrared atmospheric window and ν2 band region (700–2000 cm⁻¹). Journal of Quantitative Spectroscopy and Radiative Transfer, 347, 109602. https://doi.org/10.1016/j.jqsrt.2025.109602
+
 Ronchi, C., Iacono, R., & Paolucci, P. S. (1996). The "cubed sphere": A new method for the solution of partial differential equations in spherical geometry. Journal of Computational Physics, 124(1), 93–114. https://doi.org/10.1006/jcph.1996.0047
+
+Rossow, W. B., & Schiffer, R. A. (1999). Advances in understanding clouds from ISCCP. Bulletin of the American Meteorological Society, 80(11), 2261–2287. https://doi.org/10.1175/1520-0477(1999)080<2261:AIUCFI>2.0.CO;2
 
 Rosch, J., Heus, T., Brueck, M., Salzmann, M., Mülmenstädt, J., Schlemmer, L., & Quaas, J. (2015). Analysis of diagnostic climate model cloud parameterisations using large-eddy simulations. Quarterly Journal of the Royal Meteorological Society, 141(691), 2199–2205. https://doi.org/10.1002/qj.2515
 

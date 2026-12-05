@@ -1223,6 +1223,66 @@ fn current_checks(c: &Cells) -> Vec<Check> {
     out
 }
 
+/// The global means of CERES EBAF Ed4.1 at the top of the atmosphere, in
+/// W/m², for July 2005 to June 2015, with the clear sky of the total
+/// region: the clear-sky outgoing infrared, the clear-sky reflected light,
+/// and the longwave and the shortwave cloud effects. NASA (2021), Tables
+/// 2-1 and 4-1.
+pub const CERES: [f64; 4] = [265.9, 53.8, 25.8, -45.3];
+
+/// The checks of the yearly global means of the radiation at the top of
+/// the atmosphere against CERES. A run with no year in memory has no
+/// values.
+pub fn radiation_checks(radiation: Option<crate::Radiation>) -> Vec<Check> {
+    let names = [
+        (
+            "clear_olr",
+            "Error of the global mean clear-sky outgoing infrared",
+        ),
+        (
+            "clear_reflected",
+            "Error of the global mean clear-sky reflected light",
+        ),
+        (
+            "longwave_cloud_effect",
+            "Error of the global mean longwave cloud effect",
+        ),
+        (
+            "shortwave_cloud_effect",
+            "Error of the global mean shortwave cloud effect",
+        ),
+    ];
+    let model = radiation.map(|r| {
+        [
+            r.clear_outgoing_w,
+            r.clear_reflected_w(),
+            r.longwave_effect_w(),
+            r.shortwave_effect_w(),
+        ]
+    });
+    names
+        .iter()
+        .enumerate()
+        .map(|(k, &(key, name))| {
+            let value = model
+                .map(|m| m[k])
+                .ok_or_else(|| "no year of the run in memory".to_owned());
+            let mut check = Check::new(
+                key,
+                name,
+                "W/m²",
+                Goal::AtMost(5.0),
+                TIER2,
+                value.clone().map(|v| (v - CERES[k]).abs()),
+            );
+            if let Ok(v) = value {
+                check.note = format!("model {v:.1} W/m², CERES {:.1} W/m²", CERES[k]);
+            }
+            check
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

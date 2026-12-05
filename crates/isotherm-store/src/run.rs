@@ -378,6 +378,7 @@ fn read_run_of(conn: &Connection, any_version: bool) -> Result<Option<RunState>,
         end: head.end,
         years: years.into_iter().map(|(_, y)| y).collect(),
         year_energy: [absorbed, outgoing],
+        clear: Default::default(),
         water,
     }))
 }

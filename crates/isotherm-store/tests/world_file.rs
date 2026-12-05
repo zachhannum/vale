@@ -587,7 +587,11 @@ fn summary_gives_the_run_status() {
     let mut model = isotherm_sim::Model::new(&world, 4);
     model.set_settings_key(file.settings_key(4).unwrap());
     model.run(3);
-    let state = model.snapshot();
+    // A file does not keep the clear sky.
+    let state = isotherm_sim::RunState {
+        clear: Default::default(),
+        ..model.snapshot()
+    };
 
     file.save_run(&state).unwrap();
     assert_eq!(run(), RunStatus::Paused);

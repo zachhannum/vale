@@ -55,6 +55,11 @@ fn a_saved_run_continues_when_the_world_opens_again() {
         .unwrap()
         .snapshot()
         .unwrap();
+    // The world file does not keep the clear sky.
+    let saved = isotherm_sim::RunState {
+        clear: Default::default(),
+        ..saved
+    };
     assert_eq!(restored, saved);
     assert!(h.state().maps().is_some());
     h.state_mut().toggle_run();

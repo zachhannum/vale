@@ -830,8 +830,8 @@ impl IsothermApp {
     ) -> Result<(String, Vec<String>), String> {
         use isotherm_sim::observations::{
             Reference, RunMeans, checks, checks_tsv, diagnose, diagnose_report, failures, koppen,
-            koppen_report, last_values, report, speeds, speeds_report, speeds_tsv,
-            update_last_values, write_cells, write_grid,
+            koppen_report, last_values, radiation_checks, report, speeds, speeds_report,
+            speeds_tsv, update_last_values, write_cells, write_grid,
         };
         let maps = self.maps().ok_or("The run is shorter than one year.")?;
         let reference = Reference::earth(self.quality)?;
@@ -852,8 +852,17 @@ impl IsothermApp {
             radius_m: self.doc.world.planet.radius_m,
             fine: Some(&fine),
         };
+        let state = self
+            .run
+            .borrow_mut()
+            .sim
+            .as_mut()
+            .ok_or("The app has no run.")?
+            .snapshot()?;
         let mut checks = if with_checks {
-            checks(&run, &reference)?
+            let mut all = checks(&run, &reference)?;
+            all.extend(radiation_checks(state.clear.radiation));
+            all
         } else {
             Vec::new()
         };
@@ -883,13 +892,6 @@ impl IsothermApp {
             crate::checks::write(dir, "speeds.tsv", &speeds_tsv(&speeds(&run, &reference)?))?;
         }
         crate::checks::write(dir, "report.txt", &format!("{run_text}\n{text}\n"))?;
-        let state = self
-            .run
-            .borrow_mut()
-            .sim
-            .as_mut()
-            .ok_or("The app has no run.")?
-            .snapshot()?;
         crate::checks::write(dir, "years.tsv", &crate::checks::years_tsv(&state.years))?;
         crate::checks::write_world(dir, &self.doc, state)?;
         let mut failed = failures(&checks, &last);

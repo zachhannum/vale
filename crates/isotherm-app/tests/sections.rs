@@ -342,7 +342,11 @@ fn the_air_card_shows_the_greenhouse_warming() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(app_with_file(dir.path()), Some(Section::Air));
     let earth = h.state().greenhouse_text();
-    assert!(earth == "+32 °C" || earth == "+33 °C", "{earth}");
+    // 33 K of Pierrehumbert (2010), within the 2 K of the estimate.
+    assert!(
+        ["+31 °C", "+32 °C", "+33 °C", "+34 °C", "+35 °C"].contains(&earth.as_str()),
+        "{earth}"
+    );
     h.get_by_label(&earth);
     drag_slider(&mut h, "CO₂");
     let more = h.state().greenhouse_text();

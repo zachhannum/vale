@@ -9,7 +9,7 @@ use crate::circulation::Circulation;
 use crate::grid::Grid;
 use crate::ledger::Ledger;
 use crate::preview::{PREVIEW_TAG, PreviewModel};
-use crate::progress::{RunEnd, YearSummary};
+use crate::progress::{ClearSky, RunEnd, YearSummary};
 use crate::setup::{Setup, State};
 pub use crate::setup::{cell_heights, land_cells};
 use crate::water::WaterState;
@@ -174,12 +174,29 @@ pub struct Params {
     pub convective_cloud: [f64; 2],
     pub max_convective_cloud: f64,
     /// The share of the light that one pass through clear air reflects.
-    /// `air_reflectance` is the reflection at the cloud cover `mean_cloud`.
+    /// `air_reflectance` is the reflection at the cloud cover `mean_cloud`,
+    /// with the clouds of [`cloud_reflectance`].
     pub clear_reflectance: f64,
     pub mean_cloud: f64,
-    /// The infrared optical depth of a full cloud cover. The optical depth
-    /// is `cloud_tau (c − mean_cloud)` above that of tier 1.
+    /// The infrared optical depth of a full cloud cover outside the window
+    /// band.
     pub cloud_tau: f64,
+    /// The optical depth of a cloud in the visible band, and the asymmetry
+    /// factor of its droplets. They set the share of the light that a
+    /// cloud reflects, [`cloud_reflectance`].
+    pub cloud_optical_depth: f64,
+    pub cloud_asymmetry: f64,
+    /// The edges of the window band of the infrared, in m.
+    pub window_m: [f64; 2],
+    /// The optical depth of the ozone in the window band.
+    pub ozone_tau: f64,
+    /// The self-continuum of water vapor in the window band at 296 K, in
+    /// m² per molecule and atm, and the exponent of its temperature
+    /// dependence `(296 K / T)^n`.
+    pub continuum: f64,
+    pub continuum_exponent: f64,
+    /// The height of the tops of the clouds above the surface, in m.
+    pub cloud_top_m: f64,
     /// The temperatures at which the growing season starts and is full,
     /// in K.
     pub growing_k: [f64; 2],
@@ -202,8 +219,22 @@ pub struct Params {
     pub roughness_ice_m: f64,
 }
 
+/// The share of the light that a cloud of the optical depth `tau` and the
+/// asymmetry factor `g` reflects: the two-stream reflection of a layer that
+/// scatters and does not absorb, `γ₁ τ / (1 + γ₁ τ)`, with `γ₁ = 3 (1 − g) / 4`
+/// of the Eddington approximation (Meador and Weaver 1980). It is the mean
+/// of their direct-beam reflection (Eq. 24) over the angle of the sun.
+pub fn cloud_reflectance(tau: f64, g: f64) -> f64 {
+    let gamma = 0.75 * (1.0 - g);
+    gamma * tau / (1.0 + gamma * tau)
+}
+
 impl Params {
     pub fn earth() -> Params {
+        let clear_reflectance = 0.107;
+        let mean_cloud = 0.6;
+        let cloud_optical_depth = 3.7;
+        let cloud_asymmetry = 0.85;
         Params {
             p0_pa: 101_325.0,
             cp: 1004.0,
@@ -226,7 +257,8 @@ impl Params {
             albedo_land: [0.10, 0.30],
             albedo_snow: [0.96, 0.68],
             albedo_ice: [0.73, 0.33],
-            air_reflectance: 0.264,
+            air_reflectance: clear_reflectance
+                + mean_cloud * cloud_reflectance(cloud_optical_depth, cloud_asymmetry),
             air_absorption: 0.25,
             gas_constant: 287.053,
             standard_temperature_k: 288.15,
@@ -239,7 +271,7 @@ impl Params {
             ground_exchange: 13.7,
             ground_wetness: 0.25,
             screen_weight: 0.55,
-            tau0: 0.276,
+            tau0: 0.23,
             k_co2: 5.35 / 110.0,
             k_ch4: 1.14 / 110.0,
             k_h2o: 0.25,
@@ -272,9 +304,16 @@ impl Params {
             boundary_layer_m: 1500.0,
             convective_cloud: [0.245, 0.125],
             max_convective_cloud: 0.8,
-            clear_reflectance: 0.107,
-            mean_cloud: 0.6,
-            cloud_tau: 0.59,
+            clear_reflectance,
+            mean_cloud,
+            cloud_optical_depth,
+            cloud_asymmetry,
+            cloud_tau: 0.22,
+            window_m: [8e-6, 12e-6],
+            ozone_tau: 0.2,
+            continuum: 1.5e-26,
+            continuum_exponent: 6.0,
+            cloud_top_m: 4077.0,
             growing_k: [271.15, 278.15],
             lai_max: 6.0,
             lai_time_s: 21.0 * 86_400.0,
@@ -476,6 +515,7 @@ pub struct RunState {
     /// The sums over the steps of the current year of the global means of
     /// the absorbed light and of the outgoing infrared, in W/m².
     pub year_energy: [f64; 2],
+    pub clear: ClearSky,
     /// The water of the run. Empty grids: the run starts its water from
     /// the start of a run.
     pub water: WaterState,
@@ -506,6 +546,7 @@ impl RunState {
             end: ledger.end,
             years: ledger.years.clone(),
             year_energy: ledger.year_energy,
+            clear: ledger.clear,
             water: WaterState::default(),
         }
     }
@@ -557,6 +598,7 @@ impl RunState {
             end: self.end,
             years: self.years,
             year_energy: self.year_energy,
+            clear: self.clear,
         };
         Ok((state, ledger))
     }
