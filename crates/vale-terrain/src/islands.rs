@@ -170,6 +170,12 @@ const EMPTY: f64 = 3.0;
 const COVE_BAND: f64 = 0.3;
 const COVE_SIZE: f64 = 0.12;
 const COVES: f64 = 0.2;
+/// The roughness of the coast: the size of its patches in brush radii, and
+/// the value of its noise where the rough stretches start. About a third of
+/// the coast is rough.
+const ROUGH_SIZE: f64 = 1.2;
+const ROUGH_FROM: f64 = 0.1;
+const SALT_ROUGH: u32 = 0x72_6768;
 
 /// The noise of the outlines: its largest features in brush radii and its
 /// height as a part of the setting. It is largest near sea level, so it
@@ -647,14 +653,20 @@ impl Chain {
     /// The height in meters from sea level at a place on the line, with
     /// `old_m` the ground from before the stroke, at unit direction `p`.
     fn height_m(&self, at: LinePoint, p: V3, old_m: f64, r: f64, height: f64) -> f64 {
-        // A warp bends the outlines.
+        // The roughness of the coast changes slowly: most of the coast is
+        // smooth, and some stretches are rough.
+        let patch = rough(p, ROUGH_SIZE * r, self.seed ^ SALT_ROUGH, 2, false);
+        let rough_part = smoothstep(ROUGH_FROM, ROUGH_FROM + 0.35, patch);
+        // A warp bends the outlines. Its small part is only on the rough
+        // stretches.
         let w = noise3(scale(p, 1.0 / (WARP_SIZE * r)), self.seed ^ SALT_WARP);
         let w2 = noise3(
             scale(p, 1.0 / (0.3 * WARP_SIZE * r)),
             self.seed ^ SALT_WARP ^ 1,
         );
-        let u = at.u + WARP * r * (w[0] + 0.4 * w2[0]);
-        let across = at.across + WARP * r * (w[1] + 0.4 * w2[1]) - self.axis(at.u, r);
+        let small = 0.5 * rough_part;
+        let u = at.u + WARP * r * (w[0] + small * w2[0]);
+        let across = at.across + WARP * r * (w[1] + small * w2[1]) - self.axis(at.u, r);
         let end = smoothstep(0.0, 0.6 * r, at.end) * (1.0 - smoothstep(0.0, 0.5 * r, at.past));
 
         // The pedestal under the chain.
@@ -712,7 +724,17 @@ impl Chain {
             f = soft_max(f, b.level * shape, 0.08);
         }
         if f > 0.05 {
-            let n = rough(p, OUTLINE_SIZE * r, self.seed ^ SALT_OUTLINE, 7, false);
+            // The large sizes are everywhere, and the small ones only on the
+            // rough stretches.
+            let large = rough(p, OUTLINE_SIZE * r, self.seed ^ SALT_OUTLINE, 3, false);
+            let fine = rough(
+                p,
+                0.125 * OUTLINE_SIZE * r,
+                self.seed ^ SALT_OUTLINE ^ 9,
+                4,
+                false,
+            );
+            let n = large + 0.6 * rough_part * fine;
             f += OUTLINE * n * smoothstep(0.05, 0.6, f);
         }
 
@@ -745,9 +767,10 @@ impl Chain {
         // rocky.
         let band = 1.0 - ((f - 1.0) / COVE_BAND).abs().min(1.0);
         if band > 0.0 {
-            let rocky = 0.35 + 1.3 * smoothstep(0.0, 0.25 * height, mountains);
+            let rocky = smoothstep(0.0, 0.25 * height, mountains);
+            let part = (rough_part * (0.7 + 0.6 * rocky)).min(1.0);
             let n = rough(p, COVE_SIZE * r, self.seed ^ SALT_OUTLINE ^ 3, 5, true);
-            f += COVES * rocky * band * n;
+            f += COVES * part * band * n;
         }
         // A massif can reach the coast, and there the coast is steep.
         mountains *= smoothstep(0.85, 1.08, f);
