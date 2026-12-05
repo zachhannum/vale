@@ -525,7 +525,7 @@ C = ρ_a H_q m(z)
 ρ_a = p_s / (R_d T_0)
 ```
 
-`H_q = 2,000 m` is the scale height of water vapor. Hartmann (2016) gives about 2 km. `ρ_a` is the density of the air at sea level, the same in all cells. `m(z)` is the share of the mass of the air above the mean height `z` of the cell, from the section "Snow, ice, and albedo feedback". A high cell thus holds less water above it. The column of a cell does not change in time, so the water of the air is conserved. On the Earth, `C q` is 24 kg/m² at sea level with `q = 0.01`.
+`H_q = 2,400 m` is the scale height of water vapor. Hartmann (2016) gives about 2 km. `H_q` is tuned inside 1,500 to 2,500 m. `ρ_a` is the density of the air at sea level, the same in all cells. `m(z)` is the share of the mass of the air above the mean height `z` of the cell, from the section "Snow, ice, and albedo feedback". A high cell thus holds less water above it. The column of a cell does not change in time, so the water of the air is conserved. On the Earth, `C q` is 24 kg/m² at sea level with `q = 0.01`.
 
 The winds carry the humidity, and the eddies mix it:
 
@@ -601,9 +601,9 @@ E = b (r + (1 − r)³ / 6)       for 0 < r < 1
 E = x                          for r ≥ 1
 ```
 
-So a part of the cell rains while the mean humidity is below `RH_P q_s`, down to `(RH_P − γ) q_s`. Rosch et al. (2015) list the half-widths `γ q_s` of the schemes that scale the spread with `q_s`: `γ` is 0.075 to 0.1 near the ground and 0.15 to 0.3 in the free troposphere. The model takes `γ = 0.3`, the top of that range, because its rain comes from the free troposphere.
+So a part of the cell rains while the mean humidity is below `RH_P q_s`, down to `(RH_P − γ) q_s`. Rosch et al. (2015) list the half-widths `γ q_s` of the schemes that scale the spread with `q_s`: `γ` is 0.075 to 0.1 near the ground and 0.15 to 0.3 in the free troposphere. The model takes `γ = 0.15`, the bottom of the range of the free troposphere, from the tuning.
 
-In Smith (1990), the spread is about the saturation `q_s`, so condensation starts at a critical relative humidity `RH_c = 1 − γ`, which is 0.7 to 0.85. The model puts the spread about `RH_P q_s`, so its rain starts at a relative humidity of 0.51, below that range. `RH_P` and `γ` are both tuned. With the spread about `q_s` and `γ = 0.3`, the Earth preset at 32 gets 52.6 % in the main Köppen classes, against 59.5 % with the model values, and 3.9 % of the land of the world Naos gets less than 1 mm a year, against 1.4 %.
+In Smith (1990), the spread is about the saturation `q_s`, so condensation starts at a critical relative humidity `RH_c = 1 − γ`, which is 0.7 to 0.85. The model puts the spread about `RH_P q_s`, so its rain starts at a relative humidity of 0.56, below that range. `RH_P` and `γ` are both tuned.
 
 `T_a = T_r − Γ z` is the free air at the mean height `z` of the cell. The humidity `q` of the model is the humidity of sea level, as its temperature `T` is. At the height of the cell, the humidity is `q_z`, with the scale height `H_q` of the column, from the section "Humidity and evaporation". Rain, clouds, the infrared, and the evaporation and latent heat of the ground all take `q_z`. The water of the column stays `C q`. The rain comes from the free troposphere. In the tropics, gravity waves remove the gradients of the temperature of the free troposphere, so that temperature changes little along a latitude (Sobel and Bretherton 2000, the weak temperature gradient). The approximation needs flows smaller than the deformation radius (Polvani and Sobel 2002). The rotation traps the gravity waves within the equatorial deformation radius `L = sqrt(c / β)` of the equator (Matsuno 1966; Gill 1980). So the temperature of the rain is a blend of a mean temperature `T̄` and the temperature `T` of the cell:
 
@@ -623,7 +623,7 @@ K_j = exp(−(y − y_j)² / 2L²)
 
 `j` is a band of 2° of latitude, with the center `y_j`. `A_i`, `P_i`, and `T_i` are the area, the rain of the step before, and the sea-level temperature of cell `i`. The width of 2° of the bands is a numerical choice. With no rain within the deformation radius, `P_i` is 1. A planet with no rotation has one `T̄` for the whole planet. The cloud cover of the section "Clouds" takes the temperature `T` of the cell.
 
-In cold runs of the Earth preset at 32, the share of the land below 10 mm a year is 2.85 % with `T`, 2.42 % with `T_r`, and 1.57 % with the mean of the band, weighted by area, at all latitudes. Beck et al. (2023) give 1.26 %. On the tidally locked preset, the rain falls on the day side, and the night side is dry, as in Merlis and Schneider (2010). `τ_P = 2 h` is the time scale of rain. A step of the Earth is about a day, so nearly all the water above `RH_P q_s` falls in one step. `RH_P = 0.81` is tuned with `γ` to the Köppen score and the checks of the Earth preset. The Earth preset at 32 gives a global mean precipitation of 1.9 mm/day, and GPCP gives 2.7 mm/day (Adler et al. 2018).
+In a cold run of the Earth preset at 32, the share of the land below 10 mm a year is 0.85 %, and Beck et al. (2023) give 1.13 % on the same cells. On the tidally locked preset, the rain falls on the day side, and the night side is dry, as in Merlis and Schneider (2010). `τ_P = 2 h` is the time scale of rain. A step of the Earth is about a day, so nearly all the water above `RH_P q_s` falls in one step. `RH_P = 0.71` is tuned with `γ`, `H_q`, and `c_oro` to the Köppen score and the checks of the Earth preset. The Earth preset at 32 gives a global mean precipitation of 2.7 mm/day, and GPCP gives 2.7 mm/day (Adler et al. 2018).
 
 A slope lifts the air by `u·∇z_s c_oro τ_P` in the time of the rain, and the saturation falls with the scale height `H_s` of `q_s` along the lapse rate `Γ`, which is about 2.4 km at 288 K. So only humid air rains on a slope, and dry air does not, as in the saturated upstream air of Smith and Barstad (2004). `z_s` is the mean height of the cells. Its gradient is the least-squares gradient of the grid. The air that leaves the slope has lost its water, so a rain shadow forms on the far side. Air that sinks on a lee slope warms along the same lapse rate, so the same formula raises its `q_s`, and the lee rains less. In the linear theory of Smith and Barstad (2004), the descent of the lee is the sink of the condensate.
 
@@ -877,15 +877,15 @@ Sources: Smith and Barstad (2004), Bolton (1980), Stull (2017), Tobler (1979).
 
 | Constant | Value | Origin |
 | --- | --- | --- |
-| `H_q` | 2,000 m | Hartmann (2016) |
+| `H_q` | 2,400 m | Hartmann (2016) gives about 2 km. Tuned |
 | `H_t` | 820 m | Tuned to the runoff and the precipitation of the Earth preset |
 | `C_E`, `w_g` | 1.3 × 10⁻³, 5 m/s | Within the spread of DeCosmo et al. (1996), and the gust speed of "Ocean currents" |
 | `f_h` | 0.5, 1, 1.5 | The Humidity setting |
 | `W_fc`, share of `W_fc` for a wet soil | 150 kg/m², 0.75 | Manabe (1969) |
 | `τ_P` | 2 h | Shorter than a step, so the excess falls in one step |
-| `RH_P` | 0.81 | Tuned with `γ` to the Köppen score and the checks |
-| `γ` | 0.3 | The top of the range of the free troposphere in Rosch et al. (2015), after Smith (1990). Tuned with `RH_P` |
-| `c_oro` | 1 | The time of the lift is the time of the rain `τ_P` |
+| `RH_P` | 0.71 | Tuned with `γ`, `H_q`, and `c_oro` to the Köppen score and the checks |
+| `γ` | 0.15 | The bottom of the range of the free troposphere in Rosch et al. (2015), after Smith (1990). Tuned with `RH_P` |
+| `c_oro` | 1.5 | Tuned. 1 makes the time of the lift the time of the rain `τ_P` |
 | `r_s` | 70 s/m | Allen et al. (1998); Kelliher et al. (1995) give about 50 s/m |
 | Bounds of the `RH` of the infrared | 0.05, 1 | Numerical limit, and the saturation |
 | Band of `T̄` | 2° of latitude | Numerical choice |
@@ -911,7 +911,7 @@ An experiment can change only these constants, and only inside their ranges. A r
 
 | Constant | Field of `Params` | Earth value | Range | Origin of the range |
 | --- | --- | --- | --- | --- |
-| `γ` | `rain_spread` | 0.3 | 0.15 to 0.3 | Rosch et al. (2015), after Smith (1990): 0.15 to 0.3 in the free troposphere, the `γ` of the model |
+| `γ` | `rain_spread` | 0.15 | 0.15 to 0.3 | Rosch et al. (2015), after Smith (1990): 0.15 to 0.3 in the free troposphere, the `γ` of the model |
 | `H_d` | `ocean_deep_m` | 350 m | 150 to 350 m | Codron (2012, Sect. 2.3) |
 | `C_E` | `exchange` | 1.3 × 10⁻³ | 0.9 × 10⁻³ to 1.5 × 10⁻³ | Tuned. The range holds the values of DeCosmo et al. (1996) |
 | The factor 3 of `D` | `eddy_factor` | 3 | 1.5 to 4.5 | Tuned |
@@ -925,10 +925,10 @@ An experiment can change only these constants, and only inside their ranges. A r
 | `A_0` | `air_absorption` | 0.25 | 0.2 to 0.3 | Tuned |
 | `A_max` | `max_ice_fraction` | 0.89 | 0.8 to 0.95 | Tuned |
 | `RH` | `relative_humidity` | 0.8 | 0.7 to 0.9 | Tuned |
-| `H_q` | `humidity_depth_m` | 2,000 m | 1,500 to 2,500 m | Tuned |
+| `H_q` | `humidity_depth_m` | 2,400 m | 1,500 to 2,500 m | Tuned |
 | `H_t` | `transport_depth_m` | 820 m | 500 to 2,000 m | Tuned |
-| `RH_P` | `rain_humidity` | 0.81 | 0.7 to 0.9 | Tuned |
-| `c_oro` | `orographic` | 1 | 0.5 to 1.5 | Tuned |
+| `RH_P` | `rain_humidity` | 0.71 | 0.7 to 0.9 | Tuned |
+| `c_oro` | `orographic` | 1.5 | 0.5 to 1.5 | Tuned |
 | `RH_c0` | `cloud_humidity` | 0.25 | 0.15 to 0.35 | Tuned |
 | `c_0` | `mean_cloud` | 0.6 | 0.5 to 0.7 | Tuned |
 | `Δτ_c` | `cloud_tau` | 0.22 | 0.15 to 0.3 | Tuned |
