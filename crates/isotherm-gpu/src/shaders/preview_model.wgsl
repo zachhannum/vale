@@ -1012,7 +1012,8 @@ fn update(@builtin(global_invocation_id) id: vec3<u32>) {
             // At most the equilibrium evaporation of the energy of the
             // surface: the light that it absorbs and the heat that the
             // column gives up in the step.
-            let available = w.light - (C.air_capacity + C.ocean_capacity) * delta / C.dt;
+            let release = (C.air_capacity + C.ocean_capacity) * max(-delta, 0.0) / C.dt;
+            let available = w.light + release;
             let e = C.lv / C.cp * sat_sea.y;
             let most = C.priestley_taylor * e / (1.0 + e) * max(available, 0.0) / C.lv;
             if col.y > most {

@@ -735,7 +735,8 @@ impl PreviewModel {
                     // the surface: the light that it absorbs and the heat
                     // that the column gives up in the step.
                     let capacity = s.air_capacity + p.ocean_capacity;
-                    let available = self.surface_light[i] - capacity * self.delta[i] / dt;
+                    let release = capacity * (-self.delta[i]).max(0.0) / dt;
+                    let available = self.surface_light[i] + release;
                     let most = water::equilibrium_evaporation(&p, dqs, available);
                     if evaporation > most {
                         evaporation = most;

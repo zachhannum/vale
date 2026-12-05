@@ -381,7 +381,7 @@ fn the_energy_of_the_surface_bounds_the_rain_of_a_tidally_locked_world() {
         )
     });
     assert!(share > less, "{share} {less}");
-    assert!(bound < 0.8 * free, "{bound} {free}");
+    assert!(bound < 0.9 * free, "{bound} {free}");
 }
 
 #[test]
