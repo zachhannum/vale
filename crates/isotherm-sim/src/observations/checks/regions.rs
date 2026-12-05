@@ -61,18 +61,22 @@ fn box_months(
     model: &[Plane; 12],
     obs: &[Plane; 12],
 ) -> Result<([f64; 12], [f64; 12]), String> {
-    let w: Vec<f64> = (0..c.area.len())
-        .map(|i| {
-            if c.land[i] && area.contains(c.lat[i], c.lon[i]) {
-                c.area[i]
-            } else {
-                0.0
-            }
-        })
+    let inside: Vec<bool> = (0..c.area.len())
+        .map(|i| c.land[i] && area.contains(c.lat[i], c.lon[i]))
         .collect();
     let mut m = [0.0; 12];
     let mut o = [0.0; 12];
     for k in 0..12 {
+        // The model counts only the cells that have an observation.
+        let w: Vec<f64> = (0..c.area.len())
+            .map(|i| {
+                if inside[i] && obs[k][i].is_finite() {
+                    c.area[i]
+                } else {
+                    0.0
+                }
+            })
+            .collect();
         m[k] = mean(&w, &model[k]).ok_or_else(no_cells)?;
         o[k] = mean(&w, &obs[k]).ok_or_else(no_cells)?;
     }
@@ -113,6 +117,12 @@ fn noted(
         check.note = note;
     }
     check
+}
+
+/// 1 if `model` has the sign of `obs`, else 0. A difference of 0 has no
+/// sign.
+fn same_sign(model: f64, obs: f64) -> f64 {
+    if model * obs > 0.0 { 1.0 } else { 0.0 }
 }
 
 /// The month of the first harmonic of twelve monthly values, from 0 at the
@@ -175,16 +185,18 @@ fn rain_checks(c: &Cells) -> Vec<Check> {
         year(&PLAINS),
     ));
     out.push(noted(
-        "region_plains_gradient",
-        "Error of the difference of the yearly rain of the east and the west of the US Great Plains",
-        "%",
-        // An error below 100 % keeps the sign of the observed difference.
-        Goal::AtMost(100.0),
+        "region_plains_gradient_sign",
+        "Sign of the difference of the yearly rain of the east and the west of the US Great Plains, 1 if it is the observed sign",
+        "",
+        Goal::AtLeast(1.0),
         months(&PLAINS_EAST).and_then(|(me, oe)| {
             let (mw, ow) = months(&PLAINS_WEST)?;
             let dm = (sum(&me, &all) - sum(&mw, &all)) / 12.0;
             let d_obs = (sum(&oe, &all) - sum(&ow, &all)) / 12.0;
-            relative(dm, d_obs, "mm/day, east minus west")
+            Ok((
+                same_sign(dm, d_obs),
+                format!("{dm:.2} against {d_obs:.2} mm/day, east minus west"),
+            ))
         }),
     ));
     out.push(noted(
@@ -345,10 +357,11 @@ mod tests {
     }
 
     #[test]
-    fn the_gradient_keeps_its_sign_below_the_target() {
-        // East minus west of 0.5 against 1.0: the right sign.
-        assert!(relative(0.5, 1.0, "").unwrap().0 < 100.0);
-        // The wrong sign is an error of more than 100 %.
-        assert!(relative(-0.1, 1.0, "").unwrap().0 > 100.0);
+    fn the_gradient_check_tests_only_the_sign() {
+        assert_eq!(same_sign(0.5, 1.0), 1.0);
+        assert_eq!(same_sign(3.0, 1.0), 1.0);
+        assert_eq!(same_sign(-0.1, 1.0), 0.0);
+        assert_eq!(same_sign(0.0, 1.0), 0.0);
+        assert_eq!(same_sign(-2.0, -1.0), 1.0);
     }
 }

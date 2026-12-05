@@ -390,7 +390,10 @@ fn a_run_that_equals_the_observations_scores_perfectly() {
         // percent are agreements.
         let expected = if c.unit == "%" && !c.key.starts_with("region_") {
             100.0
-        } else if c.key.contains("pattern") || c.key.starts_with("wbc_") {
+        } else if c.key.contains("pattern")
+            || c.key.starts_with("wbc_")
+            || c.key == "region_plains_gradient_sign"
+        {
             1.0
         } else {
             0.0
