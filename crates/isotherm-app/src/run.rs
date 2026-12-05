@@ -994,10 +994,11 @@ impl Write {
         if self.seq < *last {
             return Ok(());
         }
-        *last = self.seq;
         isotherm_store::RunFile::open(&self.path)
             .and_then(|mut file| file.save_run(&self.state))
-            .map_err(|e| format!("Could not save the run: {e}."))
+            .map_err(|e| format!("Could not save the run: {e}."))?;
+        *last = self.seq;
+        Ok(())
     }
 }
 
@@ -1205,6 +1206,33 @@ mod tests {
         older.run().unwrap();
         let (file, _) = isotherm_store::WorldFile::open(&path).unwrap();
         assert_eq!(file.load_run().unwrap().map(|state| state.step), Some(5));
+    }
+
+    #[test]
+    fn a_failed_write_does_not_hold_back_an_older_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("world.gpkg");
+        isotherm_store::WorldFile::create(&path, &world(), "").unwrap();
+        let mut run = Run {
+            sim: Some(Simulation::new(&world(), 4, 0, false, None)),
+            path: Some(path.clone()),
+            work: None,
+        };
+        run.sim.as_mut().unwrap().run_steps(2);
+        let older = run.take_save().unwrap().unwrap();
+        run.sim.as_mut().unwrap().run_steps(3);
+        let newer = run.take_save().unwrap().unwrap();
+        let read_only = |on| {
+            let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+            permissions.set_readonly(on);
+            std::fs::set_permissions(&path, permissions).unwrap();
+        };
+        read_only(true);
+        assert!(newer.run().is_err());
+        read_only(false);
+        older.run().unwrap();
+        let (file, _) = isotherm_store::WorldFile::open(&path).unwrap();
+        assert_eq!(file.load_run().unwrap().map(|state| state.step), Some(2));
     }
 
     #[test]
