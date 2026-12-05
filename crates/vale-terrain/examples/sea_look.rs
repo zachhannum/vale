@@ -76,7 +76,7 @@ const BACK_ARC_TRENCH_KM: f64 = 300.0;
 /// A GEBCO region: the name, and the center as a longitude and a latitude.
 struct Region(&'static str, f64, f64);
 
-const MODES: [(&str, Region); 13] = [
+const MODES: [(&str, Region); 14] = [
     ("abyssal", Region("epr", -105.35, 11.6)),
     ("seamounts", Region("epr", -105.35, 11.6)),
     ("ridge", Region("mar", -45.0, 26.5)),
@@ -90,6 +90,7 @@ const MODES: [(&str, Region); 13] = [
     ("islands", Region("kauai-oahu", -158.75, 21.75)),
     ("islandchain", Region("lesser-sunda", 119.0, -8.7)),
     ("islandnear", Region("lombok-sumbawa", 117.4, -8.6)),
+    ("islandclose", Region("lombok", 116.35, -8.5)),
 ];
 
 /// The stroke of the mode `chain`, in kilometers east and north of the
@@ -116,7 +117,7 @@ const ISLAND_STROKE: [(f64, f64); 9] = [
 fn scale_of(mode: &str) -> (usize, f64) {
     if mode == "chain" || mode == "islandchain" {
         (CHAIN_STRIDE, CHAIN_CELL_M)
-    } else if mode == "islands" {
+    } else if mode == "islands" || mode == "islandclose" {
         (1, CELL_M / 3.0)
     } else {
         (3, CELL_M)
@@ -152,6 +153,7 @@ fn main() {
                 (at(n[0], n[1]), n[2])
             }
             Err(_) if *name == "islands" => (old_island(&map), cell_m),
+            Err(_) if *name == "islandclose" => (highest(&map), cell_m),
             Err(_) => (lonlat_to_dir(0.0, 0.0), cell_m),
         };
         let patch = Patch::from_heightmap(&map, center, KM, SIZE, cell_m);
@@ -280,7 +282,7 @@ fn paint(mode: &str, seed: u32) -> Heightmap {
         // setting by GDH1, as the floor near Hawaii is.
         "chain" | "islands" => s.hotspot(&CHAIN_STROKE, true, -5448.0),
         "margin" => s.margin(),
-        "islandchain" | "islandnear" => s.island_chain(&ISLAND_STROKE),
+        "islandchain" | "islandnear" | "islandclose" => s.island_chain(&ISLAND_STROKE),
         _ => unreachable!(),
     }
 }
@@ -305,6 +307,20 @@ fn old_island(map: &Heightmap) -> V3 {
         }
     }
     best.1
+}
+
+/// The highest place of the picture of the whole chain.
+fn highest(map: &Heightmap) -> V3 {
+    let patch = Patch::from_heightmap(map, lonlat_to_dir(0.0, 0.0), KM, SIZE, CHAIN_CELL_M);
+    let (k, _) = (patch.heights.iter().enumerate()).fold((0, f32::MIN), |best, (k, &h)| {
+        if h > best.1 { (k, h) } else { best }
+    });
+    let half = SIZE as f64 / 2.0;
+    let km = CHAIN_CELL_M / 1000.0;
+    at(
+        ((k % SIZE) as f64 - half) * km,
+        ((k / SIZE) as f64 - half) * km,
+    )
 }
 
 fn elev() -> Elevation {

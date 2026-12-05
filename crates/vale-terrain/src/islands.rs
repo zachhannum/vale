@@ -41,8 +41,8 @@ pub const ISLANDS_HEIGHT_RANGE: (f64, f64) = (200.0, 6000.0);
 pub const ISLANDS_LAND: f64 = 0.55;
 
 /// The number of erode steps and the rate of the erosion of a chain.
-pub const ISLANDS_ERODE_STEPS: usize = 40;
-pub const ISLANDS_ERODE_RATE: f64 = 5.0;
+pub const ISLANDS_ERODE_STEPS: usize = 60;
+pub const ISLANDS_ERODE_RATE: f64 = 10.0;
 
 /// The depth of the crest of the pedestal under the chain, in meters. It
 /// changes along the chain between these depths, over about `SILL_SIZE`
@@ -82,12 +82,6 @@ const LOBES: [(f64, f64); 3] = [(0.6, 1.3), (0.4, 0.5), (0.18, 0.2)];
 const ISLETS: f64 = 1.4;
 const ISLET_RADIUS: (f64, f64) = (0.025, 0.09);
 
-/// The relief of the blocks: the size of its largest features in brush
-/// radii, its octaves, and its height as a part of the height of the block
-/// over the pedestal.
-const RELIEF_SIZE: f64 = 0.45;
-const RELIEF_OCTAVES: usize = 5;
-const RELIEF: f64 = 0.55;
 /// The warp that bends the outline of each block, in brush radii, and the
 /// size of its features.
 const WARP: f64 = 0.07;
@@ -147,6 +141,19 @@ const MASSIF_LENGTH: (f64, f64) = (0.15, 0.7);
 const MASSIF_WIDTH: (f64, f64) = (0.3, 0.7);
 const MASSIF_ANGLE: f64 = 0.8;
 const MASSIF_OFF: f64 = 0.75;
+/// The foothills of a massif reach this many times its outline.
+const FOOTHILLS: f64 = 1.8;
+/// The mean distance between two crests of a massif in brush radii, and
+/// how many times longer a crest is along the massif than across it.
+const RIDGE_SPACING: f64 = 0.16;
+const GRAIN: f64 = 2.2;
+const RIDGE_OCTAVES: usize = 6;
+/// Groups of hills per brush radius of an island, their half-length in
+/// brush radii, and their height in meters above the lowland.
+const HILLS: f64 = 5.0;
+const HILL_LENGTH: (f64, f64) = (0.06, 0.2);
+const HILL_M: (f64, f64) = (60.0, 650.0);
+const SALT_HILLS: u32 = 0x68_696c;
 
 /// The noise of the outlines: its largest features in brush radii and its
 /// height as a part of the setting. It is largest near sea level, so it
@@ -204,6 +211,8 @@ struct Massif {
     width: f64,
     /// The height in meters above the lowland.
     height_m: f64,
+    /// The seed of its ridges.
+    seed: u32,
 }
 
 /// The blocks of a finished line.
@@ -454,6 +463,7 @@ impl IslandLine {
                     length,
                     width: length * (MASSIF_WIDTH.0 + (MASSIF_WIDTH.1 - MASSIF_WIDTH.0) * d(j, 6)),
                     height_m: raw,
+                    seed: hash(b.seed, j, 7, SALT_MASSIF),
                 });
             }
         }
@@ -466,8 +476,30 @@ impl IslandLine {
         for m in &mut massifs {
             m.height_m *= (spec.height_m - LOWLAND_M) / most;
         }
+        // Hill country: many small low groups of hills over each island, so
+        // the land between the massifs is not flat.
+        for b in blocks.iter().filter(|b| b.level > 1.0) {
+            let d = |i: u32, j: u32| unit(hash(b.seed, i, j, SALT_HILLS));
+            let count = (HILLS * b.length / r).round() as u32;
+            for j in 0..count {
+                let t = d(j, 1);
+                let center = b.across.0 + (b.across.1 - b.across.0) * t;
+                let length = (HILL_LENGTH.0 + (HILL_LENGTH.1 - HILL_LENGTH.0) * d(j, 2)) * r;
+                let angle = (2.0 * d(j, 3) - 1.0) * 1.4;
+                massifs.push(Massif {
+                    u: b.start + t * b.length,
+                    across: center + (2.0 * d(j, 5) - 1.0) * b.width,
+                    cos: angle.cos(),
+                    sin: angle.sin(),
+                    length,
+                    width: length * (0.4 + 0.5 * d(j, 6)),
+                    height_m: HILL_M.0 + (HILL_M.1 - HILL_M.0) * d(j, 4).powi(2),
+                    seed: hash(b.seed, j, 9, SALT_HILLS),
+                });
+            }
+        }
         massifs.sort_by(|a, b| a.u.total_cmp(&b.u));
-        chain.massif_reach = massifs.iter().map(|m| m.length).fold(0.0, f64::max) * 1.2;
+        chain.massif_reach = massifs.iter().map(|m| m.length).fold(0.0, f64::max) * FOOTHILLS * 1.1;
         chain.massifs = massifs;
         chain.reach = blocks.iter().map(|b| b.length).fold(0.0, f64::max) * 1.2;
         chain.blocks = blocks;
@@ -602,7 +634,10 @@ impl Chain {
             f += OUTLINE * n * smoothstep(0.05, 0.6, f);
         }
 
-        // The massifs, near and on the land.
+        // The massifs, near and on the land. A massif sets how high its
+        // ground can rise, and ridged noise along its axis gives the crests,
+        // the spurs, and the valleys between them. Its foothills reach past
+        // its outline and break up into low ridges.
         let mut mountains: f64 = 0.0;
         let first = self
             .massifs
@@ -615,9 +650,14 @@ impl Chain {
             let along = du * m.cos + da * m.sin;
             let side = da * m.cos - du * m.sin;
             let q = ((along / m.length).powi(2) + (side / m.width).powi(2)).sqrt();
-            if q < 1.0 {
-                mountains = soft_max(mountains, m.height_m * bump(q).powf(0.8), 0.05 * height);
+            if q >= FOOTHILLS {
+                continue;
             }
+            let reach = 0.8 * bump(q).powf(0.6) + 0.2 * bump(q / FOOTHILLS);
+            let spacing = RIDGE_SPACING * r;
+            let crests = ridged(along / (GRAIN * spacing), side / spacing, m.seed);
+            let e = m.height_m * reach * (0.2 + crests);
+            mountains = soft_max(mountains, e, 0.03 * height);
         }
         // A massif can reach the coast, and there the coast is steep.
         mountains *= smoothstep(0.85, 1.08, f);
@@ -630,8 +670,7 @@ impl Chain {
                 0.25 * LOWLAND_M * fractal_with(p, 0.12 * r, self.seed ^ SALT_RELIEF ^ 7, 4, 0);
             // The lumps grow inland, so they do not break up the coast.
             let land = plain + lumps.max(-0.5 * plain) * smoothstep(1.05, 1.35, f);
-            let rugged = fractal(p, RELIEF_SIZE * r, self.seed ^ SALT_RELIEF);
-            let peaks = mountains * (1.0 + RELIEF * rugged);
+            let peaks = mountains;
             let sea = pedestal + (-2.0 - pedestal) * shore(f);
             if f >= 1.0 {
                 land + peaks
@@ -654,17 +693,38 @@ fn shore(f: f64) -> f64 {
     0.35 * f.clamp(0.0, 1.0) + 0.65 * x * x
 }
 
+/// Ridged multifractal noise at a point of a plane, from 0 to about 1
+/// (Musgrave 1994). Each octave folds the noise at zero, so it has sharp
+/// crests, and the high parts of an octave weigh the next octave more, so
+/// the valleys stay smooth and the crests get detail.
+fn ridged(x: f64, y: f64, seed: u32) -> f64 {
+    // A warp, so the crests are not straight.
+    let w = noise3([0.5 * x, 0.5 * y, 0.37], seed ^ SALT_WARP);
+    let (x, y) = (x + 0.45 * w[0], y + 0.45 * w[1]);
+    let mut sum = 0.0;
+    let mut total = 0.0;
+    let mut weight: f64 = 1.0;
+    let mut f = 1.0;
+    let mut amount = 1.0;
+    for i in 0..RIDGE_OCTAVES {
+        let n = noise3(
+            [x * f, y * f, 0.71 * f64::from(i as u32)],
+            seed.wrapping_add(i as u32),
+        )[0];
+        let signal = (1.0 - n.abs()).powi(2) * weight;
+        weight = (2.0 * signal).clamp(0.0, 1.0);
+        sum += signal * amount;
+        total += amount;
+        f *= 2.1;
+        amount *= 0.55;
+    }
+    sum / total * 1.6
+}
+
 /// A smooth maximum of two numbers, with a rounding of `k`.
 fn soft_max(a: f64, b: f64, k: f64) -> f64 {
     let h = (0.5 + 0.5 * (b - a) / k).clamp(0.0, 1.0);
     b * h + a * (1.0 - h) + k * h * (1.0 - h)
-}
-
-/// The relief of the blocks, from about -0.6 to 0.6: ridged noise in the
-/// large octaves, so the mountains have crests, and plain noise in the
-/// small ones.
-fn fractal(p: V3, size: f64, seed: u32) -> f64 {
-    fractal_with(p, size, seed, RELIEF_OCTAVES, 3)
 }
 
 /// Noise of `octaves` octaves from features of `size`, with the first
