@@ -219,8 +219,7 @@ fn consts(setup: &Setup, count: usize, band_w: [f64; 4]) -> Consts {
         p.humidity_depth_m,
         C2 / p.window_m[1],
         setup.pressure_factor * p.ozone_tau,
-        p.continuum * p.relative_humidity.powi(2) * p.humidity_depth_m
-            / (2.0 * BOLTZMANN * 101_325.0),
+        p.continuum * p.humidity_depth_m / (2.0 * BOLTZMANN * 101_325.0),
         p.continuum_exponent,
         setup.lapse * p.cloud_top_m,
         0.0,

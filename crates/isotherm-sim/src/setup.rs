@@ -488,14 +488,20 @@ impl Setup {
         self.cloudy_olr(ts, self.params.mean_cloud)
     }
 
-    /// The longwave of the run.
+    /// The longwave of the run, with the relative humidity of tier 1.
     pub fn longwave(&self) -> Longwave<'_> {
+        self.longwave_at(self.params.relative_humidity)
+    }
+
+    /// The longwave of the run with the relative humidity `rh` of the air.
+    pub fn longwave_at(&self, rh: f64) -> Longwave<'_> {
         Longwave {
             params: &self.params,
             pressure_factor: self.pressure_factor,
             dry_tau: self.dry_tau,
             surface_pressure_pa: self.atmosphere.surface_pressure_pa,
             lapse: self.lapse,
+            relative_humidity: rh,
         }
     }
 
@@ -529,12 +535,25 @@ impl Setup {
     /// `cloud`: the sensible heat, the latent heat, and the net infrared
     /// between the ground and the air.
     pub fn ground_flux(&self, tg: f64, ta: f64, wetness: f64, cloud: f64) -> (f64, f64, f64) {
+        self.ground_flux_at(&self.longwave(), tg, ta, wetness, cloud)
+    }
+
+    /// [`Setup::ground_flux`] with the infrared of `longwave`. The latent
+    /// heat keeps the relative humidity of tier 1.
+    pub fn ground_flux_at(
+        &self,
+        longwave: &Longwave,
+        tg: f64,
+        ta: f64,
+        wetness: f64,
+        cloud: f64,
+    ) -> (f64, f64, f64) {
         let p = &self.params;
         let ps = self.atmosphere.surface_pressure_pa;
         let (qa, dqa) = saturation(ta, ps);
         let (qg, dqg) = saturation(tg, ps);
         let q = p.relative_humidity * qa;
-        let emissivity = 1.0 - self.through(ta, cloud);
+        let emissivity = 1.0 - longwave.through(ta, cloud);
         let k = p.ground_exchange;
         let wet = k / p.cp * p.lv * wetness;
         let flux = k * (tg - ta) + wet * (qg - q) + emissivity * SIGMA * (tg.powi(4) - ta.powi(4));
@@ -547,7 +566,12 @@ impl Setup {
     /// `ta` to space under the cloud cover `cloud`, beyond the infrared of a
     /// surface at `ta`, and its derivatives by `tg` and by `ta`.
     pub fn window(&self, tg: f64, ta: f64, cloud: f64) -> (f64, f64, f64) {
-        let through = self.through(ta, cloud);
+        self.window_at(&self.longwave(), tg, ta, cloud)
+    }
+
+    /// [`Setup::window`] with the infrared of `longwave`.
+    pub fn window_at(&self, longwave: &Longwave, tg: f64, ta: f64, cloud: f64) -> (f64, f64, f64) {
+        let through = longwave.through(ta, cloud);
         (
             through * SIGMA * (tg.powi(4) - ta.powi(4)),
             4.0 * through * SIGMA * tg.powi(3),
@@ -735,6 +759,9 @@ pub struct Longwave<'a> {
     pub surface_pressure_pa: f64,
     /// The lapse rate of the free air, in K/m.
     pub lapse: f64,
+    /// The relative humidity of the air of the gray band and of the
+    /// continuum of the window band.
+    pub relative_humidity: f64,
 }
 
 impl<'a> Longwave<'a> {
@@ -748,6 +775,7 @@ impl<'a> Longwave<'a> {
             dry_tau: params.dry_optical_depth(atmosphere),
             surface_pressure_pa: atmosphere.surface_pressure_pa,
             lapse: params.lapse(gravity),
+            relative_humidity: params.relative_humidity,
         }
     }
 
@@ -793,10 +821,11 @@ impl<'a> Longwave<'a> {
         let p = self.params;
         let ps = self.surface_pressure_pa;
         let (qs, dqs) = saturation(ts, ps);
-        let q = p.relative_humidity * qs;
+        let rh = self.relative_humidity;
+        let q = rh * qs;
         let k = self.pressure_factor * p.k_h2o;
         let tau = self.pressure_factor * self.dry_tau + k * (1.0 + q / p.q_ref).ln();
-        let dtau = k * p.relative_humidity * dqs / (p.q_ref + q);
+        let dtau = k * rh * dqs / (p.q_ref + q);
         ((tau + p.cloud_tau * cloud).max(0.0), dtau)
     }
 
@@ -819,7 +848,7 @@ impl<'a> Longwave<'a> {
         let t = t.max(100.0);
         let es = 611.2 * (17.67 * (t - 273.15) / (t - 29.65)).exp();
         let dln_es = 17.67 * 243.5 / ((t - 29.65) * (t - 29.65));
-        let e = p.relative_humidity * es;
+        let e = self.relative_humidity * es;
         let n = e / (BOLTZMANN * t);
         let n_exp = p.continuum_exponent;
         let tau = p.continuum * (296.0 / t).powf(n_exp) * e / ATM_PA * n * p.humidity_depth_m / 2.0;
