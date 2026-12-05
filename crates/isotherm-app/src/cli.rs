@@ -121,20 +121,21 @@ pub struct Args {
     /// target/isotherm/warm, or in ISOTHERM_WARM_DIR.
     #[arg(long, requires = "run_years")]
     pub warm_start: bool,
-    /// Set a constant of the run of `--run-years`, as NAME=VALUE, inside
-    /// its range. Repeat it for more than one. The constants apply to a
-    /// cold start only.
+    /// Set a constant of the run of `--run-years` of `--preset`, as
+    /// NAME=VALUE, inside its range. Repeat it for more than one. The
+    /// constants apply to a cold start only.
     #[arg(long = "set", value_name = "NAME=VALUE", value_parser = parse_setting,
-          requires = "run_years", conflicts_with = "warm_start")]
+          requires_all = ["run_years", "preset"], conflicts_with = "warm_start")]
     pub settings: Vec<(String, f64)>,
-    /// Run the experiments of this file in parallel: one line for each,
-    /// `NAME [CONSTANT=VALUE]...`. Each is a cold run of `--run-years`
-    /// with the checks of `--score-observations` and `--score-koppen`.
-    #[arg(long, value_name = "FILE", requires = "run_years", conflicts_with_all = ["settings", "warm_start"])]
+    /// Run the experiments of this file on `--preset` in parallel: one line
+    /// for each, `NAME [CONSTANT=VALUE]...`. Each is a cold run of
+    /// `--run-years` with the checks of `--score-observations` and
+    /// `--score-koppen`.
+    #[arg(long, value_name = "FILE", requires_all = ["run_years", "preset"], conflicts_with_all = ["settings", "warm_start"])]
     pub experiments: Option<PathBuf>,
     /// One more experiment, as a line of the file of `--experiments`.
     /// Repeat it for more than one.
-    #[arg(long, value_name = "LINE", requires = "run_years", conflicts_with_all = ["settings", "warm_start"])]
+    #[arg(long, value_name = "LINE", requires_all = ["run_years", "preset"], conflicts_with_all = ["settings", "warm_start"])]
     pub experiment: Vec<String>,
     /// The number of experiments that run at the same time. The default is
     /// the number of cores less four.

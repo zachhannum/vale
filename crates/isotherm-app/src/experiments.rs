@@ -115,12 +115,9 @@ pub struct RunResult {
 
 /// The arguments of the process of one experiment.
 fn run_args(args: &Args, e: &Experiment, years: u64) -> Vec<String> {
-    let mut out = Vec::new();
-    match (&args.project, args.preset) {
-        (Some(path), _) => out.extend(["--project".to_owned(), path.display().to_string()]),
-        (None, Some(_)) => out.extend(["--preset".to_owned(), "earth".to_owned()]),
-        (None, None) => {}
-    }
+    // The experiments run only the preset, which has no world file, so no
+    // run saves a world.
+    let mut out = vec!["--preset".to_owned(), "earth".to_owned()];
     out.extend([
         "--grid".to_owned(),
         args.grid.to_string(),
@@ -148,6 +145,9 @@ fn run_one(args: &Args, e: &Experiment, years: u64, out: &Path) -> RunResult {
         Err(e) => return failed(e.to_string()),
     };
     let checks_dir = out.join(&e.name);
+    if let Err(why) = clear(&checks_dir) {
+        return failed(why);
+    }
     let output = Command::new(exe)
         .args(run_args(args, e, years))
         .env("ISOTHERM_CHECKS_DIR", &checks_dir)
@@ -161,14 +161,34 @@ fn run_one(args: &Args, e: &Experiment, years: u64, out: &Path) -> RunResult {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let log = format!("{stdout}\n{stderr}");
     let _ = std::fs::write(out.join(format!("{}.log", e.name)), &log);
+    result(
+        &checks_dir,
+        args.grid,
+        output.status.success(),
+        &stdout,
+        &stderr,
+    )
+}
+
+/// Removes the checks of an earlier run from `checks_dir`.
+fn clear(checks_dir: &Path) -> Result<(), String> {
+    match std::fs::remove_dir_all(checks_dir) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("{}: {e}", checks_dir.display())),
+    }
+}
+
+/// The result of a run of the preset at the grid `grid` that wrote its
+/// checks to `checks_dir`, from its exit status and its output.
+fn result(checks_dir: &Path, grid: usize, success: bool, stdout: &str, stderr: &str) -> RunResult {
     let summary = stdout
         .lines()
         .find(|l| l.contains("global mean"))
         .unwrap_or("")
         .to_owned();
-    let checks = find_file(&checks_dir, "checks.tsv")
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .unwrap_or_default();
+    let path = checks_dir.join(format!("earth-{grid}")).join("checks.tsv");
+    let checks = std::fs::read_to_string(path).unwrap_or_default();
     let outcome = if checks.is_empty() {
         let last = stderr
             .lines()
@@ -177,7 +197,7 @@ fn run_one(args: &Args, e: &Experiment, years: u64, out: &Path) -> RunResult {
             .unwrap_or("no checks")
             .to_owned();
         Outcome::Failed(last)
-    } else if output.status.success() {
+    } else if success {
         Outcome::Ok
     } else {
         Outcome::Worse
@@ -187,19 +207,6 @@ fn run_one(args: &Args, e: &Experiment, years: u64, out: &Path) -> RunResult {
         summary,
         checks,
     }
-}
-
-/// The file `name` in `dir` or in a folder of `dir`.
-fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
-    let direct = dir.join(name);
-    if direct.is_file() {
-        return Some(direct);
-    }
-    std::fs::read_dir(dir)
-        .ok()?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path().join(name))
-        .find(|p| p.is_file())
 }
 
 /// Runs the experiments, `jobs` at a time, and returns the result of each,
@@ -479,6 +486,28 @@ mod tests {
         assert_eq!(child.grid, 32);
         assert_eq!(child.run_years, Some(30));
         assert!(child.score_observations && child.score_koppen);
+    }
+
+    #[test]
+    fn a_failed_run_does_not_report_the_checks_of_an_earlier_run() {
+        let dir = std::env::temp_dir().join(format!("isotherm-exp-{}", std::process::id()));
+        let checks_dir = dir.join("x");
+        for grid in [32, 64] {
+            let stale = checks_dir.join(format!("earth-{grid}"));
+            std::fs::create_dir_all(&stale).unwrap();
+            std::fs::write(stale.join("checks.tsv"), checks(["1.000", "2.000"])).unwrap();
+        }
+        // A run at another grid does not read the checks of 32.
+        std::fs::remove_dir_all(checks_dir.join("earth-32")).unwrap();
+        let other = result(&checks_dir, 32, false, "", "error: x");
+        assert_eq!(other.outcome, Outcome::Failed("error: x".to_owned()));
+        // A new run clears the checks of the earlier run.
+        clear(&checks_dir).unwrap();
+        let failed = result(&checks_dir, 64, false, "", "panic");
+        assert_eq!(failed.outcome, Outcome::Failed("panic".to_owned()));
+        assert!(failed.checks.is_empty());
+        clear(&checks_dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
