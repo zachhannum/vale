@@ -1963,6 +1963,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "isotherm-finish"
+version = "0.1.0"
+dependencies = [
+ "isotherm-fields",
+ "isotherm-import",
+ "isotherm-sim",
+ "isotherm-world",
+ "vale-terrain",
+]
+
+[[package]]
 name = "isotherm-gpu"
 version = "0.1.0"
 dependencies = [

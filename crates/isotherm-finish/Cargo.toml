@@ -1,0 +1,16 @@
+[package]
+name = "isotherm-finish"
+description = "The finishing step of Isotherm: the climate of each month on the fine terrain"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+isotherm-world.workspace = true
+isotherm-fields.workspace = true
+isotherm-sim.workspace = true
+vale-terrain.workspace = true
+
+[dev-dependencies]
+isotherm-import.workspace = true
