@@ -240,11 +240,7 @@ fn manual_warm_gyres() {
         .unwrap()
         .expect("a warm state");
     let world = isotherm_import::earth().unwrap();
-    let model = if state.face_size < 64 {
-        isotherm_sim::Model::restore(&world, state).unwrap()
-    } else {
-        isotherm_sim::Model::restore_with_core(&world, state, Some(16)).unwrap()
-    };
+    let model = isotherm_sim::Model::restore(&world, state).unwrap();
     let stress = model.circulation().stress().to_vec();
     let mut circulation = Circulation::new(model.grid(), model.setup(), &vec![288.0; stress.len()]);
     let start = std::time::Instant::now();
@@ -553,11 +549,7 @@ fn manual_warm_heat_transport() {
         .unwrap()
         .expect("a warm state");
     let world = isotherm_import::earth().unwrap();
-    let mut model = if state.face_size < 64 {
-        isotherm_sim::Model::restore(&world, state).unwrap()
-    } else {
-        isotherm_sim::Model::restore_with_core(&world, state, Some(16)).unwrap()
-    };
+    let mut model = isotherm_sim::Model::restore(&world, state).unwrap();
     let months: usize = std::env::var("DIAG_MONTHS")
         .ok()
         .and_then(|s| s.parse().ok())
