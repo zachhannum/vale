@@ -794,13 +794,19 @@ H_w = R_v T² / (L Γ)
 
 The model solves the equation on tiles. Each face has 4 by 4 tiles. A tile has a core of a quarter of the face and a margin of an eighth of the face on each side, from the next faces where it passes the edge. A Hann window takes the heights to 0 across the margin. The wind, `T`, and `q` of a tile are the means over its core, by area. A tile with a wind below 0.5 m/s has no orographic rain. The model keeps the values of the core.
 
-The third part makes the water budget. The weight of a cell is `w = max(P_bg + P_oro, 0)`. The finished precipitation of cell `i` in cell `c` of the simulation grid is:
+The third part makes the water budget. The weight of a cell is `w = max(P_bg + P_oro, 0)`. The finished precipitation of cell `i` is the weight times a smooth factor:
 
 ```
-P_i = P_c w_i A_c / Σ_j w_j A_j
+P̃_i = w_i F(x_i)
 ```
 
-`A` is the area of a cell, and `j` goes over the cells in `c`. The mean of the finished precipitation over `c`, by area, is thus `P_c` in each month and in the year. If all the weights of `c` are 0, each of its cells gets `P_c`. The precipitation of the simulation grid already has an upslope term at the scale of its cells, as the section "Precipitation" says. The rule keeps only the shape of `P_oro` inside each cell, so the orographic rain does not count twice.
+`F` is the B-spline of the factor `f_c` of each cell `c` of the simulation grid, over the cells of the kind of cell `i`, as for `P_bg`. At the start, `f_c = P_c / w̄_c`, where `w̄_c` is the mean weight over `c` by area. Six passes then scale each factor by `P_c` over the mean of `P̃` over `c`. A scale of each cell `c` of the simulation grid ends the step:
+
+```
+P_i = P_c P̃_i A_c / Σ_j P̃_j A_j
+```
+
+`A` is the area of a cell, and `j` goes over the cells in `c`. The mean of the finished precipitation over `c`, by area, is thus `P_c` in each month and in the year. If the sum is 0, each cell of `c` gets `P_c`. After the passes, the last scale is close to 1, so the rain has no steps at the edges of the cells of the simulation grid. The method follows the smooth interpolation of Tobler (1979), which keeps the total of each region: a smooth field and a correction of the total of each region in each pass. The precipitation of the simulation grid already has an upslope term at the scale of its cells, as the section "Precipitation" says. The rule keeps only the shape of `P_oro` inside each cell, so the orographic rain does not count twice.
 
 The snowfall is `P_i` times the share of snow of the section "Rain and snow" at the finished temperature.
 
@@ -814,7 +820,7 @@ The snowfall is `P_i` times the share of snow of the section "Rain and snow" at 
 
 The source of Smith and Barstad (2004) is not yet checked against its full text.
 
-Sources: Smith and Barstad (2004), Bolton (1980), Stull (2017).
+Sources: Smith and Barstad (2004), Bolton (1980), Stull (2017), Tobler (1979).
 
 ### Constants of the water cycle
 
@@ -1273,6 +1279,8 @@ Stull, R. (2017). Practical Meteorology: An Algebra-based Survey of Atmospheric 
 Sverdrup, H. U. (1947). Wind-driven currents in a baroclinic ocean; with application to the equatorial currents of the eastern Pacific. Proceedings of the National Academy of Sciences, 33(11), 318–326. https://doi.org/10.1073/pnas.33.11.318
 
 Thornthwaite, C. W. (1948). An approach toward a rational classification of climate. Geographical Review, 38(1), 55–94. https://doi.org/10.2307/210739
+
+Tobler, W. R. (1979). Smooth pycnophylactic interpolation for geographical regions. Journal of the American Statistical Association, 74(367), 519–530. https://doi.org/10.1080/01621459.1979.10481647
 
 Trottenberg, U., Oosterlee, C. W., & Schüller, A. (2001). Multigrid. Academic Press.
 
