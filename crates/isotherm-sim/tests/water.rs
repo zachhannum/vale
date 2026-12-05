@@ -322,3 +322,60 @@ fn the_soil_of_a_world_of_land_stays_between_empty_and_full() {
     let rain = model.global_mean(model.precipitation_mm_day());
     assert!(rain > 0.1, "{rain}");
 }
+
+/// Prints the global means of the rain, the evaporation, the latent heat of
+/// the rain, and the net radiation at the surface of four worlds at the
+/// simulation grid, in the year after 30 years or after the run is stable.
+#[test]
+#[ignore = "manual"]
+fn manual_water_and_energy_of_the_worlds() {
+    use isotherm_world::presets::ClimatePreset;
+    let earth = || isotherm_import::earth().unwrap();
+    let preset = |p: ClimatePreset| {
+        let mut w = earth();
+        p.apply(&mut w.planet);
+        w
+    };
+    let mut ocean = World::flat("Ocean", Planet::earth(), 256);
+    ocean.terrain.heights = Heightmap::new(256, ocean.terrain.level(-1000.0));
+    let worlds = [
+        ("Earth", earth()),
+        ("Arid", preset(ClimatePreset::Arid)),
+        ("Tidally locked", preset(ClimatePreset::TidallyLocked)),
+        ("Ocean", ocean),
+    ];
+    let lines: Vec<String> = std::thread::scope(|scope| {
+        let runs: Vec<_> = worlds
+            .iter()
+            .map(|(name, world)| {
+                scope.spawn(move || {
+                    let mut model = Model::new(world, 32);
+                    model.run(30 * u64::from(STEPS_PER_YEAR));
+                    let k = f64::from(STEPS_PER_YEAR);
+                    let mut sums = [0.0; 4];
+                    for _ in 0..STEPS_PER_YEAR {
+                        model.step();
+                        sums[0] += model.global_mean(model.precipitation_mm_day()) / k;
+                        sums[1] += model.global_mean(model.evaporation()) / k;
+                        sums[2] += model.global_mean(model.surface_net_w()) / k;
+                        sums[3] += model.years().last().map_or(0.0, |y| y.absorbed_w) / k;
+                    }
+                    let lv = model.params().lv / 86_400.0;
+                    format!(
+                        "{name}: P {:.2} mm/day, E {:.2} mm/day, Lv P {:.1} W/m², surface net {:.1} W/m², absorbed {:.1} W/m², stable {:?}",
+                        sums[0],
+                        sums[1],
+                        lv * sums[0],
+                        sums[2],
+                        sums[3],
+                        model.end(),
+                    )
+                })
+            })
+            .collect();
+        runs.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+    for line in lines {
+        println!("{line}");
+    }
+}

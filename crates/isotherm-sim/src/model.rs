@@ -773,6 +773,7 @@ impl Model {
         fn runoff_mm_day(&self) -> &[f64];
         fn air_flux(&self) -> &[f64];
         fn evaporation(&self) -> &[f64];
+        fn surface_net_w(&self) -> &[f64];
         fn air_2m_k(&self) -> &[f64];
         fn cloud_cover(&self) -> &[f64];
         fn ice_cover(&self, out: &mut [f64]);

@@ -13,7 +13,7 @@ use crate::grid::{Grid, dot};
 use crate::humidity::Humidity;
 use crate::ice_drift::{self, Drift, DriftParams, Heat};
 use crate::ledger::Ledger;
-use crate::model::{HUMIDITY_CYCLES, Params, RunState, SNOW_BANDS};
+use crate::model::{HUMIDITY_CYCLES, Params, RunState, SIGMA, SNOW_BANDS};
 use crate::ocean::{Ocean, Water};
 use crate::progress::{RunEnd, YearSummary};
 use crate::setup::{Setup, State};
@@ -119,6 +119,13 @@ pub struct PreviewModel {
     /// The precipitation, the snowfall, and the runoff of each cell, in
     /// kg/(m² s) in a step and in mm/day after it, and its cloud cover.
     precip: Vec<f64>,
+    /// The evaporation of each cell, negative for dew, in the units of
+    /// `precip`.
+    evap: Vec<f64>,
+    /// The net radiation at the surface of each cell in the step, in W/m²:
+    /// the light that the surface absorbs, less the infrared of the
+    /// surface that goes through the air to space.
+    surface_net: Vec<f64>,
     snowfall: Vec<f64>,
     runoff: Vec<f64>,
     cloud: Vec<f64>,
@@ -174,9 +181,16 @@ impl PreviewModel {
         &self.zeros
     }
 
-    /// The evaporation of each cell. The preview does not have it.
+    /// The evaporation of each cell in the last step, in mm/day, negative
+    /// for dew.
     pub fn evaporation(&self) -> &[f64] {
-        &self.zeros
+        &self.evap
+    }
+
+    /// The net radiation at the surface of each cell in the last step, in
+    /// W/m².
+    pub fn surface_net_w(&self) -> &[f64] {
+        &self.surface_net
     }
 
     /// A run that starts at the local radiative balance of each cell.
@@ -228,6 +242,8 @@ impl PreviewModel {
             humidity,
             moisture,
             precip: zeros(),
+            evap: zeros(),
+            surface_net: zeros(),
             snowfall: zeros(),
             runoff: zeros(),
             cloud: zeros(),
@@ -530,12 +546,15 @@ impl PreviewModel {
             };
             let mut net = self.sun[i] * (1.0 - albedo) - olr;
             let mut diag = (s.air_capacity + surface) / dt + dolr;
+            let through = SIGMA * lw.through(ts, cloud);
+            self.surface_net[i] = self.sun[i] * optics.sea - through * t.powi(4);
             if s.land[i] {
                 // The ground takes its share of the light and gives heat to
                 // the air. Its balance is solved for each cell and folded
                 // into the balance of the air.
                 let to_ground = self.sun[i] * optics.ground;
                 let tg = st.ground[i];
+                self.surface_net[i] = to_ground - through * tg.powi(4);
                 let wetness = p.ground_wetness * water::wetness(&p, self.moisture.soil[i]);
                 let (flux, fg, fa) = s.ground_flux_at(&lw, tg, ts, wetness, cloud);
                 let (w, wg, wa) = s.window_at(&lw, tg, ts, cloud);
@@ -558,6 +577,8 @@ impl PreviewModel {
                 let k = s.floe_conductance(st, i);
                 let light = self.sun[i] * optics.ground;
                 let tsurf = st.ground[i].min(p.melting_k);
+                self.surface_net[i] = a * (light - through * tsurf.powi(4))
+                    + (1.0 - a) * (self.sun[i] * optics.sea - through * p.freezing_k.powi(4));
                 let (flux, fg, fa) = s.ground_flux_at(&lw, tsurf, ts, 1.0, cloud);
                 let (w, wg, wa) = s.window_at(&lw, tsurf, ts, cloud);
                 let ai = k + fg + wg;
@@ -695,7 +716,8 @@ impl PreviewModel {
                 let rate = water::evaporation_rate(&p, speed, 1.0 - a, s.evaporation_factor);
                 let qs = saturation(sst, ps).0;
                 let q = mo.humidity[i];
-                (mo.humidity[i], _) = water::column_step(q, qs, rate, precip, s.column(i), dt);
+                (mo.humidity[i], self.evap[i]) =
+                    water::column_step(q, qs, rate, precip, s.column(i), dt);
             } else {
                 let mut tg = st.ground[i]
                     + (self.ground_r[i] - self.ground_f[i] * self.delta[i]) / self.ground_a[i];
@@ -740,6 +762,7 @@ impl PreviewModel {
                     next = q + dt * (evaporation - precip) / s.column(i);
                 }
                 mo.humidity[i] = next.max(0.0);
+                self.evap[i] = evaporation;
                 let (w, runoff) = water::bucket(&p, soil, inflow, dt * evaporation);
                 mo.soil[i] = w;
                 self.runoff[i] = runoff / dt;
@@ -790,6 +813,7 @@ impl PreviewModel {
                 0.0
             };
             self.precip[i] *= DAY_S;
+            self.evap[i] *= DAY_S;
             self.snowfall[i] *= DAY_S;
             self.runoff[i] *= DAY_S;
         }
@@ -1145,6 +1169,8 @@ impl PreviewModel {
             &self.out_t,
             &self.out_ice,
             &self.precip,
+            &self.evap,
+            &self.surface_net,
             &self.snowfall,
             &self.runoff,
             &self.cloud,
