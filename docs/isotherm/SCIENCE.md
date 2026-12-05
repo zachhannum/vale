@@ -588,7 +588,7 @@ Water falls when the air saturates. The wind that climbs a slope lifts the air, 
 ```
 P = min(C q_z / Δt, E(q_z − RH_P q_s', b) (1 − exp(−Δt / τ_P)) C / Δt)
 q_z = q exp(−z / H_q)
-q_s' = q_s(T_a) exp(−max(0, u·∇z_s) c_oro τ_P / H_s)
+q_s' = q_s(T_a) exp(−u·∇z_s c_oro τ_P / H_s)
 H_s = q_s / (Γ dq_s/dT)
 ```
 
@@ -625,7 +625,7 @@ K_j = exp(−(y − y_j)² / 2L²)
 
 In cold runs of the Earth preset at 32, the share of the land below 10 mm a year is 2.85 % with `T`, 2.42 % with `T_r`, and 1.57 % with the mean of the band, weighted by area, at all latitudes. Beck et al. (2023) give 1.26 %. On the tidally locked preset, the rain falls on the day side, and the night side is dry, as in Merlis and Schneider (2010). `τ_P = 2 h` is the time scale of rain. A step of the Earth is about a day, so nearly all the water above `RH_P q_s` falls in one step. `RH_P = 0.81` is tuned with `γ` to the Köppen score and the checks of the Earth preset. The Earth preset at 32 gives a global mean precipitation of 1.9 mm/day, and GPCP gives 2.7 mm/day (Adler et al. 2018).
 
-A slope lifts the air by `u·∇z_s c_oro τ_P` in the time of the rain, and the saturation falls with the scale height `H_s` of `q_s` along the lapse rate `Γ`, which is about 2.4 km at 288 K. So only humid air rains on a slope, and dry air does not, as in the saturated upstream air of Smith and Barstad (2004). `z_s` is the mean height of the cells. Its gradient is the least-squares gradient of the grid. The air that leaves the slope has lost its water, so a rain shadow forms on the far side. Sinking air keeps `q_s`.
+A slope lifts the air by `u·∇z_s c_oro τ_P` in the time of the rain, and the saturation falls with the scale height `H_s` of `q_s` along the lapse rate `Γ`, which is about 2.4 km at 288 K. So only humid air rains on a slope, and dry air does not, as in the saturated upstream air of Smith and Barstad (2004). `z_s` is the mean height of the cells. Its gradient is the least-squares gradient of the grid. The air that leaves the slope has lost its water, so a rain shadow forms on the far side. Air that sinks on a lee slope warms along the same lapse rate, so the same formula raises its `q_s`, and the lee rains less. In the linear theory of Smith and Barstad (2004), the descent of the lee is the sink of the condensate.
 
 The precipitation of a step comes from `q` at the start of the step. The rain of a step takes at most the water of the column.
 

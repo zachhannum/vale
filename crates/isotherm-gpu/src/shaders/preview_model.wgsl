@@ -670,9 +670,10 @@ fn height_share(z: f32) -> f32 {
 }
 
 // The saturation humidity `s.x`, with its slope `s.y`, of air that the
-// upslope wind `up`, in m/s, lifts in the time of the lift.
+// upslope wind `up`, in m/s, lifts in the time of the lift. Sinking air
+// warms, so its saturation rises.
 fn lifted_saturation(s: vec2<f32>, up: f32) -> f32 {
-    if up <= 0.0 || s.y <= 0.0 {
+    if s.y <= 0.0 {
         return s.x;
     }
     let scale = s.x / (C.lapse * s.y);

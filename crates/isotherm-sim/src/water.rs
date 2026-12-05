@@ -101,9 +101,10 @@ pub fn humidity_at_height(q: f64, z: f64, scale: f64) -> f64 {
 /// rain: `q_s e^(−w τ / H_s)`, with the upslope wind `w = u·∇z_s`, in
 /// m/s, `τ` = `orographic` × `rain_time_s`, and the scale height of the
 /// saturation humidity `H_s = q_s / (Γ dq_s/dT)`. `dqs` is `dq_s/dT`, in
-/// 1/K, and `lapse` is `Γ`, in K/m. Sinking air keeps `q_s`.
+/// 1/K, and `lapse` is `Γ`, in K/m. Sinking air on a lee slope warms, so
+/// its `q_s` rises by the same formula.
 pub fn lifted_saturation(p: &Params, qs: f64, dqs: f64, upslope: f64, lapse: f64) -> f64 {
-    if upslope <= 0.0 || dqs <= 0.0 {
+    if dqs <= 0.0 {
         return qs;
     }
     let scale = qs / (lapse * dqs);
@@ -297,10 +298,13 @@ mod tests {
         // `H_s` is near the 2.4 km of the Clausius–Clapeyron relation.
         let scale = qs / (lapse * dqs);
         assert!((2000.0..3000.0).contains(&scale), "{scale}");
-        // Rising air lowers the saturation, sinking air does not.
+        // Rising air lowers the saturation, and sinking air raises it by
+        // the same factor.
         let lifted = lifted_saturation(&p, qs, dqs, 0.03, lapse);
-        assert!(lifted < qs);
-        assert_eq!(lifted_saturation(&p, qs, dqs, -0.03, lapse), qs);
+        let sunk = lifted_saturation(&p, qs, dqs, -0.03, lapse);
+        assert!(lifted < qs && sunk > qs);
+        assert!((lifted * sunk / (qs * qs) - 1.0).abs() < 1e-12);
+        assert_eq!(lifted_saturation(&p, qs, dqs, 0.0, lapse), qs);
         // Humid air rains more on the slope than on flat ground.
         let q = 0.007;
         let flat = precipitation(&p, q, qs, column, DT);
