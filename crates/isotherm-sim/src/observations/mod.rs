@@ -14,6 +14,7 @@ use crate::{Fine, Grid};
 
 mod checks;
 mod diagnose;
+mod finished;
 mod koppen;
 mod reference;
 pub mod stats;
@@ -26,6 +27,7 @@ pub use diagnose::{
     WORST_CELLS, WorstCell, diagnose, diagnose_report, speeds, speeds_report, speeds_tsv,
     write_cells, write_grid,
 };
+pub use finished::Finished;
 pub use koppen::{KoppenScore, koppen, koppen_report};
 pub use reference::{
     CellReference, Kind, MAGIC, PointReference, Reference, ReferenceField, parse_points,
@@ -60,6 +62,8 @@ pub struct RunMeans<'a> {
     /// The tables of the values at the resolution of the terrain, for the
     /// check of the land points.
     pub fine: Option<&'a Fine>,
+    /// The values of the finishing step, for the checks of the land points.
+    pub finished: Option<Finished<'a>>,
 }
 
 impl RunMeans<'_> {

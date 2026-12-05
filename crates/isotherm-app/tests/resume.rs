@@ -26,7 +26,7 @@ fn a_saved_run_continues_when_the_world_opens_again() {
     WorldFile::create(&path, &World::flat("Resume", Planet::earth(), 16), "").unwrap();
 
     let mut h = harness_with((1194.0, 834.0), app(&path));
-    h.state_mut().quality = 8;
+    h.state_mut().grid = 8;
     h.state_mut().toggle_run();
     while steps(h.state()) < 400 {
         h.step();
@@ -110,7 +110,7 @@ fn a_result_of_another_grid_opens_and_a_new_run_uses_the_simulation_grid() {
         file.save_run(&run).unwrap();
     }
     let mut h = harness_with((1194.0, 834.0), app(&path));
-    assert_eq!(h.state().quality, isotherm_app::memory::SIM_GRID);
+    assert_eq!(h.state().grid, isotherm_app::memory::SIM_GRID);
     let face = |app: &IsothermApp| app.run.borrow().sim.as_ref().map(|sim| sim.face_size());
     assert_eq!(face(h.state()), Some(64));
     assert_eq!(steps(h.state()), 360);

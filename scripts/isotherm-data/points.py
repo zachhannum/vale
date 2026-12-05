@@ -21,9 +21,9 @@ TEXELS = 60
 
 
 def beck(data):
-    """The yearly mean temperature of each 1° pixel in °C, NaN where the
-    climatology has no land, with the latitude and the longitude of each
-    row and column."""
+    """The yearly mean temperature of each 1° pixel in °C and its yearly
+    mean precipitation in mm/day, NaN where the climatology has no land,
+    with the latitude and the longitude of each row and column."""
     member = "1991_2020/ensemble_mean_1p0.nc"
     path = os.path.join(data, "beck_ensemble_mean_1p0.nc")
     if not os.path.exists(path):
@@ -32,10 +32,12 @@ def beck(data):
                 out.write(src.read())
     with xr.open_dataset(path) as ds:
         t = ds["air_temperature"].transpose("time", "lat", "lon").values.astype(np.float64)
+        p = ds["precipitation"].transpose("time", "lat", "lon").values.astype(np.float64)
         lat, lon = ds["lat"].values, ds["lon"].values
     if t.shape[0] != 12:
         sys.exit(f"{path}: {t.shape[0]} months")
-    return t.mean(axis=0), lat, lon
+    # The precipitation of each month is in mm, so the year is their sum.
+    return t.mean(axis=0), p.sum(axis=0) / 365.0, lat, lon
 
 
 def heights(data):
@@ -58,13 +60,14 @@ def heights(data):
 
 
 def main(data, out):
-    t, lat, lon = beck(data)
+    t, p, lat, lon = beck(data)
     h = heights(data)
     lines = [
         "# The land points of the Earth preset for the check at the resolution",
         "# of the terrain. Written by scripts/isotherm-data/points.py. Do not edit.",
         "#",
-        "# Temperature: the 1° climatology of 1991 to 2020 of Beck et al. (2023),",
+        "# Temperature and precipitation: the 1° climatology of 1991 to 2020 of",
+        "# Beck et al. (2023),",
         "# https://doi.org/10.6084/m9.figshare.21789074, CC BY 4.0. Height: the",
         "# mean of ETOPO 2022 over the land of each point (NOAA National Centers",
         "# for Environmental Information, 2022), https://doi.org/10.25921/fd45-gt74,",
@@ -72,7 +75,8 @@ def main(data, out):
         "# Isotherm project.",
         "#",
         "# A row: the latitude and the longitude of the point, the mean height of",
-        "# its land in m, and the yearly mean surface air temperature in °C.",
+        "# its land in m, the yearly mean surface air temperature in °C, and the",
+        "# yearly mean precipitation in mm/day.",
     ]
     count = 0
     for i, la in enumerate(lat):
@@ -83,7 +87,9 @@ def main(data, out):
             if not np.isfinite(t[i, j]):
                 continue
             col = int(np.floor(lo + 180.0)) % 360
-            lines.append(f"point {la:.2f} {lo:.2f} {h[row, col]:.0f} {t[i, j]:.2f}")
+            lines.append(
+                f"point {la:.2f} {lo:.2f} {h[row, col]:.0f} {t[i, j]:.2f} {p[i, j]:.3f}"
+            )
             count += 1
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with open(out, "w") as f:
