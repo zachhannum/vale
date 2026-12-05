@@ -947,7 +947,6 @@ impl GpuPreviewModel {
                 &[
                     (0, &consts),
                     (2, &terrain),
-                    (3, &state_buffer),
                     (15, &edges),
                     (16, &circ_uniform),
                     (20, &water_buffer),
