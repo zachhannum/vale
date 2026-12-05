@@ -568,13 +568,13 @@ So a part of the cell rains while the mean humidity is below `RH_P q_s`, down to
 
 In Smith (1990), the spread is about the saturation `q_s`, so condensation starts at a critical relative humidity `RH_c = 1 − γ`, which is 0.7 to 0.85. The model puts the spread about `RH_P q_s`, so its rain starts at a relative humidity of 0.51, below that range. `RH_P` and `γ` are both tuned. With the spread about `q_s` and `γ = 0.3`, the Earth preset at 32 gets 52.6 % in the main Köppen classes, against 59.5 % with the model values, and 3.9 % of the land of the world Naos gets less than 1 mm a year, against 1.4 %.
 
-`T_a` is the free air at the mean height of the cell, so high ground saturates sooner. `τ_P = 2 h` is the time scale of rain. A step of the Earth is about a day, so nearly all the water above `RH_P q_s` falls in one step. `RH_P = 0.81` is tuned with `γ` to the Köppen score and the checks of the Earth preset. The Earth preset at 32 gives a global mean precipitation of 1.9 mm/day, and GPCP gives 2.7 mm/day (Adler et al. 2018).
+`T_a = T̄ − Γ z` is the free air at the mean height `z` of the cell, so high ground saturates sooner. `T̄` is the mean sea-level temperature, weighted by area, of the band of 2° of latitude that holds the cell. It is not the temperature of the cell. The rain comes from the free troposphere. In the tropics, the large-scale flow removes the gradients of the temperature of the free troposphere, so that temperature changes little along a latitude (Sobel and Bretherton 2000, the weak temperature gradient). The model uses the band mean at all latitudes. Outside the tropics, this source does not apply, and the band mean is tuned. In cold runs of the Earth preset at 32, the main Köppen classes get 58.49 % with the temperature of the cell, 62.39 % with the band mean, and 60.55 % with the mean of the two. The share of the land below 10 mm a year is 2.85 %, 1.57 %, and 2.23 %. Beck et al. (2023) give 1.26 %. `τ_P = 2 h` is the time scale of rain. A step of the Earth is about a day, so nearly all the water above `RH_P q_s` falls in one step. `RH_P = 0.81` is tuned with `γ` to the Köppen score and the checks of the Earth preset. The Earth preset at 32 gives a global mean precipitation of 1.9 mm/day, and GPCP gives 2.7 mm/day (Adler et al. 2018).
 
 `P_oro` is the upslope source of the linear theory of Smith and Barstad (2004), `C_w u·∇h`, with `C_w = ρ_ref q_s Γ_m / γ`. The model takes `Γ_m / γ = 1` and the humidity `q` of the column in place of `q_s`, so `c_oro = 1`. `z_s` is the mean height of the cells. Its gradient is the least-squares gradient of the grid. The model leaves out the delay of the fall of the water. The air that leaves the slope has lost its water, so a rain shadow forms on the far side.
 
 The precipitation of a step comes from `q` at the start of the step. The rain of a step takes at most the water of the column.
 
-Sources: Smith (1990), Rosch et al. (2015), Smith and Barstad (2004), Roe (2005), Adler et al. (2018).
+Sources: Smith (1990), Rosch et al. (2015), Smith and Barstad (2004), Roe (2005), Adler et al. (2018), Sobel and Bretherton (2000), Beck et al. (2023).
 
 ### Rain and snow
 
@@ -763,6 +763,7 @@ The app derives these values from the monthly means:
 | `RH_P` | 0.81 | Tuned with `γ` to the Köppen score and the checks |
 | `γ` | 0.3 | The top of the range of the free troposphere in Rosch et al. (2015), after Smith (1990). Tuned with `RH_P` |
 | `c_oro` | 1 | Smith and Barstad (2004), with `Γ_m / γ = 1` |
+| Band of `T̄` | 2° of latitude | Sobel and Bretherton (2000) in the tropics. Tuned to the Köppen score outside the tropics |
 | `RH_c0` | 0.25 | Tuned to the cloud cover of ERA5 |
 | Change of `RH_c` with `w`, scale of `w` | 0.1, 0.01 m/s | After Slingo (1987) |
 | `H_bl` | 1.5 km | The boundary layer of "Surface pressure and winds" |
@@ -1189,6 +1190,8 @@ Slingo, J. M. (1987). The development and verification of a cloud prediction sch
 Smith, R. N. B. (1990). A scheme for predicting layer clouds and their water content in a general circulation model. Quarterly Journal of the Royal Meteorological Society, 116(492), 435–460. https://doi.org/10.1002/qj.49711649210
 
 Smith, R. B., & Barstad, I. (2004). A linear theory of orographic precipitation. Journal of the Atmospheric Sciences, 61(12), 1377–1391. https://doi.org/10.1175/1520-0469(2004)061<1377:altoop>2.0.co;2
+
+Sobel, A. H., & Bretherton, C. S. (2000). Modeling tropical precipitation in a single column. Journal of Climate, 13(24), 4378–4392. https://doi.org/10.1175/1520-0442(2000)013<4378:MTPIAS>2.0.CO;2
 
 Spiegel, D. S., Menou, K., & Scharf, C. A. (2008). Habitable climates. The Astrophysical Journal, 681(2), 1609–1623. https://doi.org/10.1086/588089
 

@@ -30,6 +30,14 @@ fn saturation(t: f64, pressure_pa: f64) -> (f64, f64) {
     (q, q * 17.67 * 243.5 / ((t - 29.65) * (t - 29.65)))
 }
 
+/// The bands of 2° of latitude of the air that rains.
+pub const RAIN_BANDS: usize = 90;
+
+/// The band of [`RAIN_BANDS`] of the latitude `lat`, in radians.
+pub fn rain_band(lat: f64) -> usize {
+    (((lat.to_degrees() + 90.0) / 2.0) as usize).min(RAIN_BANDS - 1)
+}
+
 /// The parts of a run that a start or a restore makes.
 struct PreviewParts {
     state: State,
@@ -61,6 +69,11 @@ pub struct PreviewModel {
     snowfall: Vec<f64>,
     runoff: Vec<f64>,
     cloud: Vec<f64>,
+    /// The rain band of each cell, the area of each band, and the mean
+    /// sea-level temperature of each band in the step, in K.
+    rain_band: Vec<u8>,
+    rain_area: Vec<f64>,
+    rain_t: Vec<f64>,
     zeros: Vec<f64>,
     water: Vec<Water>,
     /// The diffusivity of each hemisphere in the last step, north first,
@@ -148,6 +161,11 @@ impl PreviewModel {
         } = parts;
         let n = grid.len();
         let zeros = || vec![0.0; n];
+        let rain_band: Vec<u8> = (0..n).map(|i| rain_band(grid.lat_lon(i).0) as u8).collect();
+        let mut rain_area = vec![0.0; RAIN_BANDS];
+        for (i, &k) in rain_band.iter().enumerate() {
+            rain_area[usize::from(k)] += grid.area(i);
+        }
         let mut model = PreviewModel {
             circulation,
             air,
@@ -157,6 +175,9 @@ impl PreviewModel {
             snowfall: zeros(),
             runoff: zeros(),
             cloud: zeros(),
+            rain_band,
+            rain_area,
+            rain_t: vec![0.0; RAIN_BANDS],
             zeros: zeros(),
             out_circulation: std::array::from_fn(|_| zeros()),
             solver: Solver::new(&grid),
@@ -311,9 +332,18 @@ impl PreviewModel {
         let p = &s.params;
         let ps = s.atmosphere.surface_pressure_pa;
         let divergence = self.humidity.divergence();
+        // The rain comes from the free troposphere, so the saturation takes
+        // the mean sea-level temperature of the band of the cell.
+        self.rain_t.fill(0.0);
+        for (i, &k) in self.rain_band.iter().enumerate() {
+            self.rain_t[usize::from(k)] += self.grid.area(i) * self.state.temperature[i];
+        }
+        for (t, &a) in self.rain_t.iter_mut().zip(&self.rain_area) {
+            *t = if a > 0.0 { *t / a } else { 0.0 };
+        }
         for i in 0..n {
             let q = self.moisture.humidity[i];
-            let ta = self.state.temperature[i] - s.lapse * s.height_m[i];
+            let ta = self.rain_t[usize::from(self.rain_band[i])] - s.lapse * s.height_m[i];
             let qs = saturation(ta, ps).0;
             let upslope = dot(wind[i], s.slope[i]);
             let column = s.column(i);
@@ -973,12 +1003,14 @@ impl PreviewModel {
             &self.snowfall,
             &self.runoff,
             &self.cloud,
+            &self.rain_area,
+            &self.rain_t,
         ]
         .iter()
         .map(|v| v.capacity())
         .chain(self.out_circulation.iter().map(Vec::capacity))
         .sum::<usize>();
-        let own = f64s * 8 + self.water.capacity() * size_of::<Water>();
+        let own = f64s * 8 + self.water.capacity() * size_of::<Water>() + self.rain_band.capacity();
         own as u64
             + self.setup.heap_bytes()
             + self.state.heap_bytes()
@@ -990,5 +1022,61 @@ impl PreviewModel {
             + self.air.heap_bytes()
             + self.humidity.heap_bytes()
             + self.moisture.heap_bytes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use isotherm_world::{Planet, World};
+
+    use super::*;
+
+    fn ocean() -> PreviewModel {
+        let mut world = World::flat("Ocean", Planet::earth(), 16);
+        world.terrain.sea_level_m = 100.0;
+        PreviewModel::new(&world, 16)
+    }
+
+    #[test]
+    fn the_rain_of_a_cell_follows_the_temperature_of_its_band_not_its_own() {
+        let mut a = ocean();
+        let mut b = ocean();
+        // Two sea cells at the same latitude on two faces of the equator,
+        // with the same area.
+        let n = a.grid.n();
+        let (i, j) = (n * n / 2 + n / 3, n * n + n * n / 2 + n / 3);
+        assert_eq!(a.rain_band[i], a.rain_band[j]);
+        assert!((a.grid.area(i) - a.grid.area(j)).abs() < 1e-12 * a.grid.area(i));
+        assert!(!a.setup.land[i] && !a.setup.land[j]);
+        for m in [&mut a, &mut b] {
+            let qs = saturation(
+                m.state.temperature[i],
+                m.setup.atmosphere.surface_pressure_pa,
+            )
+            .0;
+            m.moisture.humidity[i] = 0.9 * qs;
+        }
+        b.state.temperature[i] += 5.0;
+        b.state.temperature[j] -= 5.0;
+        a.start_water();
+        b.start_water();
+        assert!(a.precip[i] > 0.0);
+        assert!((a.precip[i] - b.precip[i]).abs() <= 1e-9 * a.precip[i]);
+        // The band as a whole sets the rain.
+        let mut c = ocean();
+        let band = c.rain_band[i];
+        for k in 0..c.grid.len() {
+            if c.rain_band[k] == band {
+                c.state.temperature[k] += 5.0;
+            }
+        }
+        c.moisture.humidity[i] = a.moisture.humidity[i];
+        c.start_water();
+        assert!(
+            c.precip[i] < 0.5 * a.precip[i],
+            "{} {}",
+            c.precip[i],
+            a.precip[i]
+        );
     }
 }
