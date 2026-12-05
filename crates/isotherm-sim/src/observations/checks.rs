@@ -39,6 +39,9 @@ const TIER2: u8 = 3;
 const LOWER: Goal = Goal::NoWorse {
     higher_better: false,
 };
+const HIGHER: Goal = Goal::NoWorse {
+    higher_better: true,
+};
 
 /// A box of latitude and longitude, in degrees. A box with `west > east`
 /// crosses the antimeridian.
@@ -163,6 +166,13 @@ fn wide(v: &[f32]) -> Plane {
 
 fn months_wide(m: [&[f32]; 12]) -> [Plane; 12] {
     m.map(wide)
+}
+
+/// The mean of the months `months` of each cell.
+fn mean_of(m: &[Plane; 12], months: &[usize]) -> Plane {
+    (0..m[0].len())
+        .map(|i| months.iter().map(|&k| m[k][i]).sum::<f64>() / months.len() as f64)
+        .collect()
 }
 
 /// The mean of the twelve months, as in the yearly mean of a field.
@@ -936,6 +946,61 @@ fn precipitation_checks(c: &Cells) -> Vec<Check> {
         TIER2,
         pattern(),
     ));
+    // The rain of all cells, land and sea, in the year and in two seasons.
+    const YEAR: &[usize] = &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+    for (months, rms_key, rms_name, pattern_key, pattern_name) in [
+        (
+            YEAR,
+            "precip_cells_year",
+            "RMS error of the yearly precipitation of each cell",
+            "precip_pattern_year",
+            "Pattern correlation of the yearly precipitation of all cells",
+        ),
+        (
+            &[5, 6, 7][..],
+            "precip_cells_jja",
+            "RMS error of the precipitation of June to August of each cell",
+            "precip_pattern_jja",
+            "Pattern correlation of the precipitation of June to August of all cells",
+        ),
+        (
+            &[11, 0, 1][..],
+            "precip_cells_djf",
+            "RMS error of the precipitation of December to February of each cell",
+            "precip_pattern_djf",
+            "Pattern correlation of the precipitation of December to February of all cells",
+        ),
+    ] {
+        let both = || -> Result<(Plane, Plane), String> {
+            let (m, o) = pair()?;
+            Ok((mean_of(m, months), mean_of(o, months)))
+        };
+        let error = || -> Result<f64, String> {
+            let (m, o) = both()?;
+            let e: Vec<f64> = m.iter().zip(&o).map(|(m, o)| m - o).collect();
+            stats::rms(&c.all(), &e).ok_or_else(no_cells)
+        };
+        out.push(Check::new(
+            rms_key,
+            rms_name,
+            "mm/day",
+            LOWER,
+            TIER2,
+            error(),
+        ));
+        let pattern = || -> Result<f64, String> {
+            let (m, o) = both()?;
+            stats::pattern_correlation(&c.all(), &m, &o).ok_or_else(no_cells)
+        };
+        out.push(Check::new(
+            pattern_key,
+            pattern_name,
+            "",
+            HIGHER,
+            TIER2,
+            pattern(),
+        ));
+    }
     let dry = || -> Result<(f64, String), String> {
         let (m, o) = pair()?;
         let (m, o) = (year_of(m), year_of(o));
@@ -958,12 +1023,18 @@ fn precipitation_checks(c: &Cells) -> Vec<Check> {
         let (a, b) = (share(&m)?, share(&o)?);
         let note = format!("model {a:.2} %, observed {b:.2} %");
         if a == 0.0 && b == 0.0 {
-            Ok((1.0, note))
-        } else if a == 0.0 || b == 0.0 {
-            Err(format!("dry land on one side only: {note}"))
-        } else {
-            Ok(((a / b).max(b / a), note))
+            return Ok((1.0, note));
         }
+        // A share of 0 counts as the share of the smallest land cell, the
+        // least dry land that the grid shows.
+        let total: f64 = w.iter().sum();
+        let cell = w
+            .iter()
+            .filter(|&&v| v > 0.0)
+            .fold(f64::INFINITY, |x, &v| x.min(v));
+        let least = 100.0 * cell / total;
+        let (a, b) = (a.max(least), b.max(least));
+        Ok(((a / b).max(b / a), note))
     };
     let result = dry();
     let mut check = Check::new(

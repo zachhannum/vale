@@ -688,3 +688,22 @@ fn the_speeds_are_by_class_and_band() {
     assert_eq!(tsv.lines().count(), 13);
     assert!(tsv.starts_with("class\tlat_min\tlat_max\twind_cells"));
 }
+
+#[test]
+fn dry_land_on_one_side_only_fails_the_dry_land_check_with_a_value() {
+    // The made-up world has no dry land, and the run has no rain.
+    let reference = reference();
+    let fields = run_fields(&reference, |o, i, m| {
+        let obs = observed(&reference, o, i, m);
+        match o {
+            Output::Precipitation => 0.0,
+            _ => obs,
+        }
+    });
+    let (checks, _) = score(&reference, &fields);
+    let c = checks.iter().find(|c| c.key == "precip_dry_land").unwrap();
+    let v = c.value.expect("a value");
+    assert!(v > 2.0 && v.is_finite(), "{v}");
+    assert!(!c.passes());
+    assert_eq!(c.note, "model 100.00 %, observed 0.00 %");
+}

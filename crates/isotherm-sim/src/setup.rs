@@ -107,6 +107,12 @@ pub struct Setup {
     pub column_kg: f64,
     /// The factor of the evaporation of the humidity setting.
     pub evaporation_factor: f64,
+    /// The scale height of the specific humidity, in m, which is also the
+    /// depth of the column.
+    pub humidity_scale_m: f64,
+    /// The share of the evaporation of a wet surface that the ground
+    /// gives, from its surface resistance.
+    pub ground_wetness: f64,
 }
 
 /// The optical shares of a cell in a step with its cloud cover.
@@ -216,6 +222,8 @@ impl Setup {
             air_density,
             column_kg: air_density * params.humidity_depth_m,
             evaporation_factor: atmosphere.humidity.evaporation_factor(),
+            humidity_scale_m: params.humidity_depth_m,
+            ground_wetness: crate::water::ground_wetness(&params, air_density),
             albedo_sea: params.albedo(params.albedo_sea, visible),
             albedo_snow: params.albedo(params.albedo_snow, visible),
             albedo_ice: params.albedo(params.albedo_ice, visible),
@@ -559,11 +567,13 @@ impl Setup {
         let p = &self.params;
         let (qa, dqa) = saturation(ta, self.atmosphere.surface_pressure_pa);
         let humidity = (p.relative_humidity * qa, p.relative_humidity * dqa);
-        self.surface_flux(longwave, tg, ta, wetness, cloud, humidity)
+        self.surface_flux(longwave, tg, ta, wetness, cloud, humidity, f64::INFINITY)
     }
 
     /// [`Setup::ground_flux_at`] with the humidity `q` of the air, in
-    /// kg/kg, which does not change with the temperature of the air.
+    /// kg/kg, which does not change with the temperature of the air. The
+    /// latent heat is at most `most_latent`, in W/m².
+    #[allow(clippy::too_many_arguments)]
     pub fn ground_flux_with(
         &self,
         longwave: &Longwave,
@@ -572,12 +582,15 @@ impl Setup {
         wetness: f64,
         cloud: f64,
         q: f64,
+        most_latent: f64,
     ) -> (f64, f64, f64) {
-        self.surface_flux(longwave, tg, ta, wetness, cloud, (q, 0.0))
+        self.surface_flux(longwave, tg, ta, wetness, cloud, (q, 0.0), most_latent)
     }
 
     /// The flux of [`Setup::ground_flux_at`] with the humidity of the air
-    /// and its derivative by `ta`.
+    /// and its derivative by `ta`. A latent heat above `most_latent` stays
+    /// at `most_latent`.
+    #[allow(clippy::too_many_arguments)]
     fn surface_flux(
         &self,
         longwave: &Longwave,
@@ -586,15 +599,20 @@ impl Setup {
         wetness: f64,
         cloud: f64,
         (q, dq): (f64, f64),
+        most_latent: f64,
     ) -> (f64, f64, f64) {
         let p = &self.params;
         let (qg, dqg) = saturation(tg, self.atmosphere.surface_pressure_pa);
         let emissivity = 1.0 - longwave.through(ta, cloud);
         let k = p.ground_exchange;
         let wet = k / p.cp * p.lv * wetness;
-        let flux = k * (tg - ta) + wet * (qg - q) + emissivity * SIGMA * (tg.powi(4) - ta.powi(4));
-        let fg = k + wet * dqg + 4.0 * emissivity * SIGMA * tg.powi(3);
-        let fa = -k - wet * dq - 4.0 * emissivity * SIGMA * ta.powi(3);
+        let mut latent = (wet * (qg - q), wet * dqg, wet * dq);
+        if latent.0 > most_latent {
+            latent = (most_latent, 0.0, 0.0);
+        }
+        let flux = k * (tg - ta) + latent.0 + emissivity * SIGMA * (tg.powi(4) - ta.powi(4));
+        let fg = k + latent.1 + 4.0 * emissivity * SIGMA * tg.powi(3);
+        let fa = -k - latent.2 - 4.0 * emissivity * SIGMA * ta.powi(3);
         (flux, fg, fa)
     }
 

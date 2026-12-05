@@ -31,10 +31,7 @@ pub struct Humidity {
 
 /// The speed of the wind `wind` through each edge of each cell, outward,
 /// in m/s: the mean of the winds that the two cells reconstruct at the
-/// midpoint of the edge, along the normal. The plain mean of the two cell
-/// winds is the wind halfway between the centers, which at a face edge
-/// lies off the midpoint of the edge, and gives a smooth wind a false
-/// divergence there.
+/// midpoint of the edge, along the normal.
 fn edge_speed(grid: &Grid, wind: &[Vector], i: usize, k: usize) -> f64 {
     let e = &grid.edges(i)[k];
     let j = e.neighbor as usize;
@@ -252,7 +249,7 @@ mod tests {
     }
 
     #[test]
-    fn the_gradient_wind_of_a_smooth_field_has_its_divergence_at_the_face_edges() {
+    fn the_divergence_of_the_gradient_wind_of_a_smooth_field_is_its_laplacian() {
         // A smooth field with no symmetry of the faces, and its surface
         // Laplacian from second differences along two great circles.
         let f = |p: Vector| p[0] * p[1] + 0.5 * p[2] * p[2] + 0.3 * p[0];
@@ -275,9 +272,7 @@ mod tests {
                 .sum();
             worst = worst.max((divergence - laplacian(grid.center(i))).abs());
         }
-        // The Laplacian is up to about 3 in size. With the linear gradient
-        // and the mean of the two cell winds, the error is 0.14 next to a
-        // face edge and 0.54 at a corner of the cube.
+        // The Laplacian is up to about 3 in size.
         assert!(worst < 0.03, "{worst}");
     }
 }

@@ -476,10 +476,7 @@ fn cells_around(grid: &Grid, i: usize) -> Vec<usize> {
 
 /// A gradient that a weighted least-squares fit of a quadratic to the cells
 /// around each cell gives, in the gnomonic plane of the cell. Its error is
-/// of second order on every cell. The linear fit of [`gradient`] is of
-/// first order next to a face edge, where the four neighbors are not
-/// symmetric, so the divergence of a wind from it has an error there that
-/// does not shrink with the grid.
+/// of second order on every cell.
 pub struct QuadraticGradient {
     /// The cells around each cell and the weight vector of the difference
     /// to each. An unused slot has the weight 0.

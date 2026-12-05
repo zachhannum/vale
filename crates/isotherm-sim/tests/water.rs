@@ -324,15 +324,57 @@ fn the_soil_of_a_world_of_land_stays_between_empty_and_full() {
 }
 
 #[test]
+fn the_latent_heat_of_the_ground_stays_at_its_bound() {
+    let world = land(16);
+    let setup = Setup::new(&world, &Grid::new(8), Params::earth());
+    let lw = setup.longwave();
+    let (tg, ta) = (300.0, 295.0);
+    let wet = setup.ground_flux_with(&lw, tg, ta, 1.0, 0.0, 0.005, f64::INFINITY);
+    let dry = setup.ground_flux_with(&lw, tg, ta, 0.0, 0.0, 0.005, f64::INFINITY);
+    assert!(wet.0 - dry.0 > 50.0, "{wet:?} {dry:?}");
+    // With a bound of 20 W/m², the latent heat is 20 W/m², and it does not
+    // change with the temperatures.
+    let bound = setup.ground_flux_with(&lw, tg, ta, 1.0, 0.0, 0.005, 20.0);
+    assert!((bound.0 - dry.0 - 20.0).abs() < 1e-9, "{bound:?} {dry:?}");
+    assert!((bound.1 - dry.1).abs() < 1e-12 && (bound.2 - dry.2).abs() < 1e-12);
+    // A bound above the latent heat changes nothing.
+    let high = setup.ground_flux_with(&lw, tg, ta, 1.0, 0.0, 0.005, 1e4);
+    assert_eq!(high, wet);
+}
+
+#[test]
+fn the_ground_evaporates_at_most_the_equilibrium_evaporation_of_its_light() {
+    let world = isotherm_import::earth().unwrap();
+    let mut model = Model::new(&world, 16);
+    let mut bound_steps = 0;
+    for _ in 0..u64::from(STEPS_PER_YEAR) / 2 {
+        model.step();
+        for i in 0..model.grid().len() {
+            if !model.land()[i] {
+                continue;
+            }
+            // The bound of the energy balance of the ground.
+            let most = model.ground_bound()[i];
+            let e = model.evaporation()[i] / 86_400.0;
+            assert!(e <= most * (1.0 + 1e-12), "{i}: {e} {most}");
+            if e > 0.0 && e >= 0.99 * most {
+                bound_steps += 1;
+            }
+        }
+    }
+    assert!(bound_steps > 0);
+}
+
+#[test]
 fn the_latent_heat_of_the_ground_takes_the_humidity_of_the_air() {
     let world = land(16);
     let setup = Setup::new(&world, &Grid::new(8), Params::earth());
     let p = &setup.params;
     let lw = setup.longwave();
     let (tg, ta) = (295.0, 290.0);
-    let dry = setup.ground_flux_with(&lw, tg, ta, 1.0, 0.0, 0.005);
-    let humid = setup.ground_flux_with(&lw, tg, ta, 1.0, 0.0, 0.010);
-    let bare = setup.ground_flux_with(&lw, tg, ta, 0.0, 0.0, 0.010);
+    let dry = setup.ground_flux_with(&lw, tg, ta, 1.0, 0.0, 0.005, f64::INFINITY);
+    let humid = setup.ground_flux_with(&lw, tg, ta, 1.0, 0.0, 0.010, f64::INFINITY);
+    let bare = setup.ground_flux_with(&lw, tg, ta, 0.0, 0.0, 0.010, f64::INFINITY);
     // Moister air takes less latent heat from a wet ground.
     let latent = p.ground_exchange / p.cp * p.lv * 0.005;
     assert!(

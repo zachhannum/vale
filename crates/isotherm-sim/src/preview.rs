@@ -125,6 +125,9 @@ pub struct PreviewModel {
     /// The light that the surface of each cell absorbs in the step, in
     /// W/m².
     surface_light: Vec<f64>,
+    /// The equilibrium evaporation of the light of the ground of each land
+    /// cell in the step, in kg/(m² s), which bounds its evaporation.
+    ground_most: Vec<f64>,
     /// 1 where the equilibrium evaporation bounds the evaporation of the
     /// open sea in the step, else 0.
     capped: Vec<f64>,
@@ -195,6 +198,12 @@ impl PreviewModel {
         &self.surface_light
     }
 
+    /// The bound on the evaporation of the ground of each land cell in the
+    /// last step, in kg/(m² s).
+    pub fn ground_bound(&self) -> &[f64] {
+        &self.ground_most
+    }
+
     /// 1 for each cell where the equilibrium evaporation bounded the
     /// evaporation of the open sea in the last step, else 0.
     pub fn evaporation_capped(&self) -> &[f64] {
@@ -252,6 +261,7 @@ impl PreviewModel {
             precip: zeros(),
             evap: zeros(),
             surface_light: zeros(),
+            ground_most: zeros(),
             capped: zeros(),
             snowfall: zeros(),
             runoff: zeros(),
@@ -498,17 +508,24 @@ impl PreviewModel {
             };
         }
         for i in 0..n {
-            let q = self.moisture.humidity[i];
+            // The humidity of the cell is that of sea level, as its
+            // temperature is.
+            let q = water::humidity_at_height(
+                self.moisture.humidity[i],
+                s.height_m[i],
+                s.humidity_scale_m,
+            );
             let w = self.rain_share[i];
             let t = self.state.temperature[i];
             let band = self.rain_t[usize::from(self.rain_band[i])];
             let lift = s.lapse * s.height_m[i];
-            let qs = saturation(w * band + (1.0 - w) * t - lift, ps).0;
+            let (qs, dqs) = saturation(w * band + (1.0 - w) * t - lift, ps);
             // The cloud keeps the temperature of the cell.
             let qs_cloud = saturation(t - lift, ps).0;
             let upslope = dot(wind[i], s.slope[i]);
+            let qs = water::lifted_saturation(p, qs, dqs, upslope, s.lapse);
             let column = s.column(i);
-            let precip = water::precipitation(p, q, qs, upslope, column, s.air_density, s.dt);
+            let precip = water::precipitation(p, q, qs, column, s.dt);
             let rise = upslope - p.boundary_layer_m * divergence[i];
             self.precip[i] = precip;
             self.moisture.rain[i] = precip;
@@ -536,8 +553,14 @@ impl PreviewModel {
             let ts = t - s.lapse * s.height_m[i];
             let ice = st.ice[i];
             let cloud = self.cloud[i];
-            // The infrared takes the humidity of the model.
-            let lw = s.longwave_at(infrared_humidity(self.moisture.humidity[i], ts, ps));
+            // The infrared takes the humidity of the model at the height of
+            // the cell.
+            let q = water::humidity_at_height(
+                self.moisture.humidity[i],
+                s.height_m[i],
+                s.humidity_scale_m,
+            );
+            let lw = s.longwave_at(infrared_humidity(q, ts, ps));
             let optics = s.optics(st, i, cloud, self.moisture.canopy[i]);
             let albedo = optics.albedo;
             let (olr, dolr) = lw.cloudy_olr(ts, cloud);
@@ -569,11 +592,20 @@ impl PreviewModel {
                 let to_ground = self.sun[i] * optics.ground;
                 let tg = st.ground[i];
                 self.surface_light[i] = to_ground;
-                let wetness = p.ground_wetness * water::wetness(&p, self.moisture.soil[i]);
+                let wetness = s.ground_wetness * water::wetness(&p, self.moisture.soil[i]);
                 // The latent heat takes the humidity of the model, so the
                 // ground pays for the water that it gives to the air.
-                let q = self.moisture.humidity[i];
-                let (flux, fg, fa) = s.ground_flux_with(&lw, tg, ts, wetness, cloud, q);
+                let q = water::humidity_at_height(
+                    self.moisture.humidity[i],
+                    s.height_m[i],
+                    s.humidity_scale_m,
+                );
+                // The latent heat of the ground is at most the equilibrium
+                // evaporation of the light that the ground absorbs.
+                let most = water::equilibrium_evaporation(&p, saturation(ts, ps).1, to_ground);
+                self.ground_most[i] = most;
+                let (flux, fg, fa) =
+                    s.ground_flux_with(&lw, tg, ts, wetness, cloud, q, p.lv * most);
                 let (w, wg, wa) = s.window_at(&lw, tg, ts, cloud);
                 let a = p.land_capacity / dt + fg + wg;
                 let rg = to_ground - flux - w;
@@ -767,14 +799,26 @@ impl PreviewModel {
                 let soil = mo.soil[i];
                 let beta = water::wetness(&p, soil);
                 let inflow = dt * (precip - snowfall) + melted + spill;
-                let rate =
-                    water::ground_evaporation_rate(&p, beta, s.evaporation_factor, s.column(i));
+                let rate = water::ground_evaporation_rate(
+                    &p,
+                    s.ground_wetness,
+                    beta,
+                    s.evaporation_factor,
+                    s.column(i),
+                );
+                // The ground meets the humidity at its height, `f q`, so
+                // the step of `q` takes `a f` and `q_s / f`.
+                let f = water::humidity_at_height(1.0, s.height_m[i], s.humidity_scale_m);
                 let qs = saturation(tg, ps).0;
                 let q = mo.humidity[i];
                 let (mut next, mut evaporation) =
-                    water::column_step(q, qs, rate, precip, s.column(i), dt);
-                if dt * evaporation > soil + inflow {
-                    evaporation = (soil + inflow) / dt;
+                    water::column_step(q, qs / f, rate * f, precip, s.column(i), dt);
+                // The evaporation is at most the equilibrium evaporation of
+                // the light that the ground absorbs, and at most the water
+                // of the soil.
+                let most = self.ground_most[i];
+                if evaporation > most || dt * evaporation > soil + inflow {
+                    evaporation = most.min((soil + inflow) / dt);
                     next = q + dt * (evaporation - precip) / s.column(i);
                 }
                 mo.humidity[i] = next.max(0.0);
@@ -823,7 +867,8 @@ impl PreviewModel {
             } else {
                 self.state.temperature[i] - 273.15
             };
-            out_q[i] = mo.humidity[i] * 1000.0;
+            out_q[i] = water::humidity_at_height(mo.humidity[i], s.height_m[i], s.humidity_scale_m)
+                * 1000.0;
             out_veg[i] = if s.land[i] {
                 water::vegetation_cover(&p, mo.lai[i])
             } else {
@@ -871,7 +916,7 @@ impl PreviewModel {
 
     /// Takes back the evaporation of the open sea above the equilibrium
     /// evaporation of the energy of its surface: the light that it absorbs
-    /// and the heat that the currents brought to the cell in the step, which
+    /// and the heat that the currents brought to or took from the cell in the step, which
     /// `transport_ocean_heat` leaves in `h`.
     fn bound_sea_evaporation(&mut self) {
         let s = &self.setup;
@@ -884,7 +929,7 @@ impl PreviewModel {
                 continue;
             }
             let dqs = saturation(st.temperature[i], s.atmosphere.surface_pressure_pa).1;
-            let available = self.surface_light[i] + self.h[i].max(0.0);
+            let available = self.surface_light[i] + self.h[i];
             let most = water::equilibrium_evaporation(p, dqs, available);
             let excess = self.evap[i] - most;
             if excess > 0.0 {
@@ -1214,6 +1259,7 @@ impl PreviewModel {
             &self.precip,
             &self.evap,
             &self.surface_light,
+            &self.ground_most,
             &self.capped,
             &self.snowfall,
             &self.runoff,

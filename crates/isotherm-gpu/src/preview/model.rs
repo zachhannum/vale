@@ -64,7 +64,7 @@ const BYTES_PER_CELL: u64 = 64
     + 4
     + 16
     + 8
-    + 36
+    + 44
     + 16
     + 16
     + 16
@@ -173,7 +173,7 @@ fn consts(setup: &Setup, count: usize, band_w: [f64; 4]) -> Consts {
         p.q_ref,
         p.k_h2o,
         p.ground_exchange,
-        p.ground_wetness,
+        setup.ground_wetness,
         p.screen_weight,
         p.freezing_k,
         p.melting_k,
@@ -202,10 +202,10 @@ fn consts(setup: &Setup, count: usize, band_w: [f64; 4]) -> Consts {
         setup.omega,
         setup.ocean_conductance,
         setup.column_kg,
-        setup.air_density,
+        setup.humidity_scale_m,
         1.0 - (-dt / p.rain_time_s).exp(),
         p.rain_humidity,
-        p.orographic,
+        p.orographic * p.rain_time_s,
         p.transport_depth_m / p.humidity_depth_m,
         p.boundary_layer_m,
         p.cloud_humidity,
@@ -223,7 +223,7 @@ fn consts(setup: &Setup, count: usize, band_w: [f64; 4]) -> Consts {
         p.cloud_tau,
         p.exchange * factor / p.humidity_depth_m,
         p.gust_m_s * p.gust_m_s,
-        p.ground_exchange / p.cp * p.ground_wetness * factor / setup.column_kg,
+        p.ground_exchange / p.cp * setup.ground_wetness * factor / setup.column_kg,
         p.wet_share * p.field_capacity_kg,
         p.field_capacity_kg,
         p.growing_k[0],
@@ -714,7 +714,7 @@ impl GpuPreviewModel {
         let step_uniform = gpu.uniform("isotherm step", &[0; size_of::<StepUniform>()]);
         let terrain = gpu.storage("isotherm terrain", bytemuck::cast_slice(&terrain));
         let state_buffer = gpu.storage("isotherm state", bytemuck::cast_slice(&cells));
-        let work = gpu.zeros("isotherm work", n as u64 * 40);
+        let work = gpu.zeros("isotherm work", n as u64 * 44);
         let partials = gpu.zeros(
             "isotherm partials",
             u64::from((n as u32).div_ceil(WIDE)) * 36,
