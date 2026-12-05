@@ -1,7 +1,7 @@
 //! The radiation of the SD model: the window band of the longwave, the
 //! clouds, and the radiation of a year against CERES.
 
-use isotherm_sim::model::cloud_reflectance;
+use isotherm_sim::model::{cloud_reflectance, saturation};
 use isotherm_sim::observations::{CERES, radiation_checks};
 use isotherm_sim::preview::infrared_humidity;
 use isotherm_sim::{Grid, Model, Params, Radiation, STEPS_PER_YEAR, Setup};
@@ -41,7 +41,21 @@ fn drier_air_lets_more_infrared_out_at_the_same_temperature() {
     for ts in [260.0, 288.0, 300.0] {
         for cloud in [0.0, 0.5] {
             assert!(dry.cloudy_olr(ts, cloud).0 > wet.cloudy_olr(ts, cloud).0 + 1.0);
-            assert_eq!(wet.cloudy_olr(ts, cloud), s.cloudy_olr(ts, cloud));
+            assert_eq!(wet.cloudy_olr(ts, cloud).0, s.cloudy_olr(ts, cloud).0);
+            // The derivative keeps the humidity of the cell, not its
+            // relative humidity. The window band takes `e = RH e_s`, which
+            // keeps `e` at a fixed `q` only to within `(1 − ε) e_s / p`.
+            let ps = s.atmosphere.surface_pressure_pa;
+            let q = 0.8 * saturation(ts, ps).0;
+            let olr = |t: f64| {
+                s.longwave_at(q / saturation(t, ps).0)
+                    .cloudy_olr(t, cloud)
+                    .0
+            };
+            let h = 1e-3;
+            let slope = (olr(ts + h) - olr(ts - h)) / (2.0 * h);
+            let d = wet.cloudy_olr(ts, cloud).1;
+            assert!((d - slope).abs() < 0.01 * slope.abs(), "{d} {slope}");
         }
         assert!(dry.gray_tau(ts, 0.0).0 < wet.gray_tau(ts, 0.0).0);
         assert!(dry.window_tau(ts).0 < wet.window_tau(ts).0);
