@@ -796,7 +796,7 @@ The model solves the equation on tiles. Each face has 4 by 4 tiles. A tile has a
 
 The spectrum of the rain is multiplied by a Gaussian of one cell, `exp(−((k Δx)² + (l Δy)²) / 2)`. At these grids, each resolved wave is hydrostatic (`σ ≪ N_m`), and a step of the coast at the scale of a cell makes the spectral slope `i σ ĥ` ring with a period of 2 cells. The Gaussian has no negative lobes, so the rain does not ring. The wind, `T`, and `q` of a tile are the means over its core, by area. The mean wind is the mean of the wind vectors of the cells in 3-D, turned into the axes of the tile at its center. A tile with a wind below 0.5 m/s has no orographic rain.
 
-The rain of two tiles blends linearly across the line between them, over a band of half the margin on each side of the line. The rain of two faces blends in the same way across their edge. The rain of a face in its band beyond the edge comes from the tile at the edge. So a change of the wind from one tile to the next gives no step in the rain.
+The rain of two tiles blends linearly across the line between them, over a band of a quarter of the core on each side of the line. The rain of two faces blends in the same way across their edge. The rain of a face in its band beyond the edge comes from the tile at the edge. So a change of the wind from one tile to the next gives no step in the rain.
 
 The third part makes the water budget. The weight of a cell is `w = max(P_bg + P_oro, 0.05 P_bg)`. The floor keeps some weight in each cell of the simulation grid that has rain, so no cell becomes a flat square. The finished precipitation of cell `i` is the weight times a smooth factor:
 

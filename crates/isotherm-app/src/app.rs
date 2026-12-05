@@ -1063,7 +1063,7 @@ impl IsothermApp {
         let key = self.finish_key()?;
         self.finishing().or_else(|| {
             let (built, finishing) = self.finishings.built.as_ref()?;
-            (built.1 == key.1).then(|| Arc::clone(finishing))
+            (built.0 == key.0 && built.1 == key.1).then(|| Arc::clone(finishing))
         })
     }
 
