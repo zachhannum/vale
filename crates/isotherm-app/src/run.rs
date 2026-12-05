@@ -2,8 +2,10 @@
 //! steps while the run goes on. The state of the
 //! run, the capsule that shows it, and the maps that the globe shows.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::Instant;
@@ -926,8 +928,12 @@ impl Run {
             return Ok(None);
         }
         let path = path.clone();
+        // The working copy is dirty from here, and its copy to iCloud Drive
+        // waits for the write.
         self.changed();
-        Ok(Some(Write { path, state }))
+        PENDING.fetch_add(1, Ordering::SeqCst);
+        let seq = NEXT.fetch_add(1, Ordering::SeqCst);
+        Ok(Some(Write { path, state, seq }))
     }
 
     /// Notes a change of the working copy.
@@ -938,8 +944,11 @@ impl Run {
     }
 
     /// True if the working copy waits long enough for its write back.
+    /// A write of the run that waits holds the copy back, so the frame does
+    /// not wait for it.
     pub fn write_back_due(&self) -> bool {
-        self.work.as_ref().is_some_and(|w| w.due(Instant::now()))
+        PENDING.load(Ordering::SeqCst) == 0
+            && self.work.as_ref().is_some_and(|w| w.due(Instant::now()))
     }
 
     /// Copies the changed working copy to the world file.
@@ -948,20 +957,27 @@ impl Run {
             return Ok(());
         };
         // The copy waits for a write of the run on another thread.
-        let _one = WRITES.lock();
+        let _one = WRITES.lock().unwrap_or_else(|e| e.into_inner());
         work.write_back(files, &IsothermWorld)
             .map_err(|e| format!("Could not save the world to iCloud Drive: {e}."))
     }
 }
 
 /// Holds one write of the database at a time: a write of the run, or the
-/// copy of the working copy to iCloud Drive.
-static WRITES: Mutex<()> = Mutex::new(());
+/// copy of the working copy to iCloud Drive. It keeps the number of the
+/// last state that a write of the run wrote to each file.
+static WRITES: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
+/// The number of the next state that the app takes.
+static NEXT: AtomicU64 = AtomicU64::new(1);
+/// The count of the states that wait for their write.
+static PENDING: AtomicUsize = AtomicUsize::new(0);
 
 /// A state of the run that waits for its write to the world file.
 pub struct Write {
     path: PathBuf,
     state: RunState,
+    /// The order in which the app took the state.
+    seq: u64,
 }
 
 impl Write {
@@ -970,12 +986,24 @@ impl Write {
         self.state.step
     }
 
-    /// Writes the state. Any thread can call it.
+    /// Writes the state. Any thread can call it. A state that is older
+    /// than the last state written is not written.
     pub fn run(self) -> Result<(), String> {
-        let _one = WRITES.lock();
+        let mut written = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+        let last = written.entry(self.path.clone()).or_default();
+        if self.seq < *last {
+            return Ok(());
+        }
+        *last = self.seq;
         isotherm_store::RunFile::open(&self.path)
             .and_then(|mut file| file.save_run(&self.state))
             .map_err(|e| format!("Could not save the run: {e}."))
+    }
+}
+
+impl Drop for Write {
+    fn drop(&mut self) {
+        PENDING.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -1132,6 +1160,51 @@ mod tests {
             end: None,
         };
         Simulation::with_model(Box::new(model), kind == 1, threaded)
+    }
+
+    /// The faulty model has no state to give, so the test also proves that
+    /// the save takes no snapshot of a failed run.
+    #[test]
+    fn a_failed_run_is_never_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("world.gpkg");
+        isotherm_store::WorldFile::create(&path, &world(), "").unwrap();
+        for threaded in [false, true] {
+            let mut sim = faulty(2, threaded);
+            sim.run_steps(30);
+            assert_eq!(sim.phase(), Phase::Failed, "{threaded}");
+            let mut run = Run {
+                sim: Some(sim),
+                path: Some(path.clone()),
+                work: None,
+            };
+            assert_eq!(run.save(), Ok(()));
+            assert!(matches!(run.take_save(), Ok(None)));
+            let leave = crate::leave::Leave::default();
+            assert!(matches!(leave.leave(&mut run), Ok(None)));
+            let (file, _) = isotherm_store::WorldFile::open(&path).unwrap();
+            assert!(file.load_run().unwrap().is_none(), "{threaded}");
+        }
+    }
+
+    #[test]
+    fn an_older_state_does_not_replace_a_newer_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("world.gpkg");
+        isotherm_store::WorldFile::create(&path, &world(), "").unwrap();
+        let mut run = Run {
+            sim: Some(Simulation::new(&world(), 4, 0, false, None)),
+            path: Some(path.clone()),
+            work: None,
+        };
+        run.sim.as_mut().unwrap().run_steps(2);
+        let older = run.take_save().unwrap().unwrap();
+        run.sim.as_mut().unwrap().run_steps(3);
+        let newer = run.take_save().unwrap().unwrap();
+        newer.run().unwrap();
+        older.run().unwrap();
+        let (file, _) = isotherm_store::WorldFile::open(&path).unwrap();
+        assert_eq!(file.load_run().unwrap().map(|state| state.step), Some(5));
     }
 
     #[test]

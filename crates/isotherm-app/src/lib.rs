@@ -77,19 +77,18 @@ pub fn run(args: cli::Args) -> eframe::Result {
                     }
                     ctx.request_repaint();
                 });
-                // The system stops the frames in the background, and the run
-                // goes on when they come back. The main thread takes the
-                // state of the run once for each leave, at the first of two
-                // notifications that finds the run free, and another thread
-                // writes it. The working copy goes to iCloud Drive at a later
-                // frame. The view for the next start is saved too.
+                // The system stops the frames in the background. The main
+                // thread takes the state of the run once for each leave, at
+                // the first of two notifications that finds the run free, and
+                // another thread writes it. The working copy goes to iCloud
+                // Drive at a frame after the return, or at the next start if
+                // the system ends the app. The view for the next start is
+                // saved too.
                 let (run, resume) = (app.run.clone(), app.resume.clone());
-                let leave = std::rc::Rc::new(std::cell::RefCell::new(leave::Leave::default()));
+                let leave = app.leave.clone();
                 let (back_run, back_leave) = (run.clone(), leave.clone());
                 let save = Box::new(move || {
-                    if let (Ok(mut run), Ok(mut leave)) =
-                        (run.try_borrow_mut(), leave.try_borrow_mut())
-                    {
+                    if let Ok(mut run) = run.try_borrow_mut() {
                         match leave.leave(&mut run) {
                             Ok(Some(write)) => {
                                 vale_shell::lifecycle::finish_in_background(Box::new(move || {
@@ -108,11 +107,11 @@ pub fn run(args: cli::Args) -> eframe::Result {
                         let _ = worlds::remember(dir, path, *view);
                     }
                 });
+                // A frame continues the paused run if the run is not free here.
                 let back = Box::new(move || {
-                    if let (Ok(mut run), Ok(mut leave)) =
-                        (back_run.try_borrow_mut(), back_leave.try_borrow_mut())
-                    {
-                        leave.back(&mut run);
+                    back_leave.back();
+                    if let Ok(mut run) = back_run.try_borrow_mut() {
+                        back_leave.resume(&mut run);
                     }
                 });
                 app.lifecycle = vale_shell::lifecycle::Observer::with_return(save, back);

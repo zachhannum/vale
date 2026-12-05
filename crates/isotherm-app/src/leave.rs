@@ -3,43 +3,62 @@
 //! too long. The main thread takes the state of the run once for each
 //! leave, and another thread writes it.
 
+use std::cell::Cell;
+
 use crate::run::{Phase, Run, Write};
 
-/// The state of one leave of the foreground.
+/// The state of one leave of the foreground. The notifications change it
+/// with no borrow, so a frame that holds the run does not lose a return.
 #[derive(Debug, Default)]
 pub struct Leave {
     /// The state of the run of this leave is taken.
-    taken: bool,
-    /// The leave paused a run on the GPU.
-    paused: bool,
+    taken: Cell<bool>,
+    /// The leave paused the run.
+    paused: Cell<bool>,
+    /// The app is active again, and the paused run waits to continue.
+    back: Cell<bool>,
 }
 
 impl Leave {
     /// Takes the state of the run at the first call of a leave. iOS does
-    /// not allow GPU work in the background, so a running run on the GPU
-    /// pauses first, at the end of its step. `None`: the state of this
-    /// leave is taken already, or the run has nothing to save.
-    pub fn leave(&mut self, run: &mut Run) -> Result<Option<Write>, String> {
-        if self.taken {
+    /// not allow GPU work in the background, so a running run on the GPU,
+    /// or a running run whose model still builds, pauses first, at the end
+    /// of its step. `None`: the state of this leave is taken already, or
+    /// the run has nothing to save.
+    pub fn leave(&self, run: &mut Run) -> Result<Option<Write>, String> {
+        self.back.set(false);
+        if self.taken.get() {
             return Ok(None);
         }
         if let Some(sim) = run.sim.as_mut()
-            && sim.on_gpu()
+            && (sim.on_gpu() || !sim.ready())
             && sim.phase() == Phase::Running
         {
             sim.pause();
-            self.paused = true;
+            self.paused.set(true);
         }
-        self.taken = true;
-        run.take_save()
+        let write = run.take_save()?;
+        self.taken.set(true);
+        Ok(write)
     }
 
-    /// The app is active again. A run that the leave paused continues.
-    pub fn back(&mut self, run: &mut Run) {
-        self.taken = false;
-        if std::mem::take(&mut self.paused)
-            && let Some(sim) = run.sim.as_mut()
-        {
+    /// The app is active again. The next leave takes the state again, and
+    /// [`Leave::resume`] continues a run that the leave paused.
+    pub fn back(&self) {
+        self.taken.set(false);
+        if self.paused.get() {
+            self.back.set(true);
+        }
+    }
+
+    /// Continues the run that the leave paused, once the app is active
+    /// again. Call it at the return and at each frame.
+    pub fn resume(&self, run: &mut Run) {
+        if !self.back.take() {
+            return;
+        }
+        self.paused.set(false);
+        if let Some(sim) = run.sim.as_mut() {
             sim.resume();
         }
     }
@@ -96,7 +115,7 @@ mod tests {
         let path = world_file(dir.path());
         let mut run = run(Simulation::new(&world(), 4, 0, false, None), &path);
         run.sim.as_mut().unwrap().run_steps(3);
-        let mut leave = Leave::default();
+        let leave = Leave::default();
         // The notifications "will resign active" and "did enter background".
         let write = leave.leave(&mut run).unwrap().expect("a state to write");
         assert!(leave.leave(&mut run).unwrap().is_none());
@@ -107,7 +126,8 @@ mod tests {
             .unwrap();
         assert_eq!(saved_step(&path), Some(3));
         // The next leave takes the state again.
-        leave.back(&mut run);
+        leave.back();
+        leave.resume(&mut run);
         run.sim.as_mut().unwrap().run_steps(2);
         let write = leave.leave(&mut run).unwrap().expect("a state to write");
         assert_eq!(write.step(), 5);
@@ -121,7 +141,7 @@ mod tests {
         let mut run = run(sim.threaded(), &path);
         run.sim.as_mut().unwrap().resume();
         run_past(&mut run, 0);
-        let mut leave = Leave::default();
+        let leave = Leave::default();
         let write = leave.leave(&mut run).unwrap().expect("a state to write");
         let sim = run.sim.as_mut().unwrap();
         assert_eq!(sim.phase(), Phase::Paused);
@@ -133,9 +153,32 @@ mod tests {
         assert_eq!(sim.step_count(), step);
         write.run().unwrap();
         assert_eq!(saved_step(&path), Some(step));
-        leave.back(&mut run);
+        // A frame that holds the run at the return continues it later.
+        leave.back();
+        assert_eq!(run.sim.as_ref().unwrap().phase(), Phase::Paused);
+        leave.resume(&mut run);
         assert_eq!(run.sim.as_ref().unwrap().phase(), Phase::Running);
         run_past(&mut run, step);
+        // A later frame does not continue a run that the user paused.
+        run.sim.as_mut().unwrap().pause();
+        leave.resume(&mut run);
+        assert_eq!(run.sim.as_ref().unwrap().phase(), Phase::Paused);
+    }
+
+    #[test]
+    fn a_leave_pauses_a_run_whose_model_still_builds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = world_file(dir.path());
+        let mut run = run(Simulation::new(&world(), 4, 0, true, None), &path);
+        run.sim.as_mut().unwrap().resume();
+        let leave = Leave::default();
+        assert!(!run.sim.as_ref().unwrap().ready());
+        assert!(leave.leave(&mut run).unwrap().is_none());
+        assert_eq!(run.sim.as_ref().unwrap().phase(), Phase::Paused);
+        leave.back();
+        leave.resume(&mut run);
+        assert_eq!(run.sim.as_ref().unwrap().phase(), Phase::Running);
+        run_past(&mut run, 0);
     }
 
     #[test]
@@ -146,11 +189,12 @@ mod tests {
         let mut run = run(sim, &path);
         run.sim.as_mut().unwrap().resume();
         run_past(&mut run, 0);
-        let mut leave = Leave::default();
+        let leave = Leave::default();
         let write = leave.leave(&mut run).unwrap().expect("a state to write");
         assert_eq!(run.sim.as_ref().unwrap().phase(), Phase::Running);
         run_past(&mut run, write.step());
-        leave.back(&mut run);
+        leave.back();
+        leave.resume(&mut run);
         assert_eq!(run.sim.as_ref().unwrap().phase(), Phase::Running);
         run.sim.as_mut().unwrap().pause();
     }
