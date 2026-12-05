@@ -41,8 +41,8 @@ pub const ISLANDS_HEIGHT_RANGE: (f64, f64) = (200.0, 6000.0);
 pub const ISLANDS_LAND: f64 = 0.55;
 
 /// The number of erode steps and the rate of the erosion of a chain.
-pub const ISLANDS_ERODE_STEPS: usize = 60;
-pub const ISLANDS_ERODE_RATE: f64 = 24.0;
+pub const ISLANDS_ERODE_STEPS: usize = 40;
+pub const ISLANDS_ERODE_RATE: f64 = 5.0;
 
 /// The depth of the crest of the pedestal under the chain, in meters. It
 /// changes along the chain between these depths, over about `SILL_SIZE`
@@ -53,9 +53,6 @@ const SILL_SIZE: f64 = 2.5;
 /// radius from the axis. Its crest is `PEDESTAL_IN` wide.
 const PEDESTAL_IN: f64 = 0.0;
 const PEDESTAL_OUT: f64 = 1.15;
-/// The depth of a shoal block, the top of a block that stays under the
-/// sea.
-const SHOAL_M: f64 = -260.0;
 const SALT_SILL: u32 = 0x73_696c;
 
 /// The lengths of the blocks, in brush radii. Short blocks are common and
@@ -80,11 +77,10 @@ const BEND_SIZE: f64 = 7.0;
 /// island.
 const LOBES: [(f64, f64); 3] = [(0.6, 1.3), (0.4, 0.5), (0.18, 0.2)];
 
-/// Small islets per brush radius of the chain, their radius in brush radii,
-/// and their height as a part of the setting.
+/// Small islets per brush radius of the chain, and their radius in brush
+/// radii.
 const ISLETS: f64 = 1.4;
 const ISLET_RADIUS: (f64, f64) = (0.025, 0.09);
-const ISLET_HEIGHT: (f64, f64) = (0.03, 0.3);
 
 /// The relief of the blocks: the size of its largest features in brush
 /// radii, its octaves, and its height as a part of the height of the block
@@ -99,7 +95,7 @@ const WARP_SIZE: f64 = 0.35;
 
 /// The sea level of an ice age, in meters. The rivers cut their valleys to
 /// it, and the sea of now drowns them.
-const LOWSTAND_M: f64 = -130.0;
+const LOWSTAND_M: f64 = 1.0;
 
 /// The shelf of the waves around each island: its width in kilometers on a
 /// world of the size of the Earth for a radius of 120 km, and its depth at
@@ -121,11 +117,6 @@ const CLIFF_M: f64 = 25.0;
 /// `BEACH_KM` from the coast.
 const BEACH_M: f64 = 30.0;
 const BEACH_KM: f64 = 2.5;
-/// The closing fills inlets narrower than about twice this width, in
-/// kilometers, and the opening takes points narrower than about twice this
-/// width.
-const CLOSE_KM: f64 = 3.0;
-const OPEN_KM: f64 = 2.0;
 
 const SALT_BLOCK: u32 = 0x62_6c6b;
 const SALT_ISLET: u32 = 0x69_736c;
@@ -134,12 +125,34 @@ const SALT_LOBE: u32 = 0x6c_6f62;
 const SALT_RELIEF: u32 = 0x72_6c66;
 const SALT_WARP: u32 = 0x77_7270;
 const SALT_OUTLINE: u32 = 0x6f_746c;
+const SALT_MASSIF: u32 = 0x6d_7366;
+
+/// The strength of the footprint of a block above the sea and of a shoal,
+/// and of an islet.
+const ISLAND_LEVEL: (f64, f64) = (1.35, 2.3);
+const SHOAL_LEVEL: (f64, f64) = (0.35, 0.85);
+const ISLET_LEVEL: (f64, f64) = (0.6, 1.35);
+/// The height of the lowland at its highest, in meters, and the part of the
+/// footprint over 1 over which it rises.
+const LOWLAND_M: f64 = 180.0;
+/// Under the sea, the floor rises fastest from this footprint to the coast.
+const SHORE_FROM: f64 = 0.6;
+const LOWLAND_RISE: f64 = 0.35;
+/// Massifs per brush radius of an island, their half-length in brush radii,
+/// their width as a part of their length, their largest angle to the line
+/// in radians, and how far they sit off the middle of the island as a part
+/// of its half-width.
+const MASSIFS: f64 = 2.6;
+const MASSIF_LENGTH: (f64, f64) = (0.15, 0.7);
+const MASSIF_WIDTH: (f64, f64) = (0.3, 0.7);
+const MASSIF_ANGLE: f64 = 0.8;
+const MASSIF_OFF: f64 = 0.75;
 
 /// The noise of the outlines: its largest features in brush radii and its
 /// height as a part of the setting. It is largest near sea level, so it
 /// moves the coast and gives the islands arms, points, and bays.
-const OUTLINE_SIZE: f64 = 0.8;
-const OUTLINE: f64 = 0.55;
+const OUTLINE_SIZE: f64 = 0.7;
+const OUTLINE: f64 = 0.4;
 
 /// The settings of an island chain stroke.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -167,12 +180,30 @@ struct Block {
     across: (f64, f64),
     /// The half-width, in radians.
     width: f64,
-    /// The height of the top in meters, from sea level.
-    top_m: f64,
+    /// The strength of the footprint. A block above 1 rises above the sea,
+    /// and a block below 1 is a shoal.
+    level: f64,
     /// How much steeper one side is than the other, from -1 to 1.
     tilt: f64,
     /// The seed of the shape.
     seed: u32,
+}
+
+/// A mountain massif on an island: an oval of mountains at an angle to the
+/// line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Massif {
+    /// The place along and across the line, in radians.
+    u: f64,
+    across: f64,
+    /// The cosine and the sine of the angle of its long axis to the line.
+    cos: f64,
+    sin: f64,
+    /// The half-length and the half-width, in radians.
+    length: f64,
+    width: f64,
+    /// The height in meters above the lowland.
+    height_m: f64,
 }
 
 /// The blocks of a finished line.
@@ -183,6 +214,10 @@ struct Chain {
     blocks: Vec<Block>,
     /// The longest reach of a block along the line, in radians.
     reach: f64,
+    /// The massifs, by their place along the line.
+    massifs: Vec<Massif>,
+    /// The longest reach of a massif along the line, in radians.
+    massif_reach: f64,
     elevation: Elevation,
 }
 
@@ -280,6 +315,8 @@ impl IslandLine {
             seed: spec.seed,
             blocks: Vec::new(),
             reach: 0.0,
+            massifs: Vec::new(),
+            massif_reach: 0.0,
             elevation,
         };
         if line.len() < 2 {
@@ -336,7 +373,7 @@ impl IslandLine {
                     length: len,
                     across: (side - skew, side + skew),
                     width,
-                    top_m: 0.0,
+                    level: 0.0,
                     tilt: (2.0 * d(7) - 1.0) * 0.6,
                     seed: hash(h, 9, 0, 0),
                 },
@@ -362,12 +399,11 @@ impl IslandLine {
         }
         for b in &mut raw {
             let part = b.size / most;
-            b.block.top_m = if part > cut {
-                spec.height_m * (part - cut) / (1.0 - cut).max(1e-9)
+            b.block.level = if part > cut {
+                ISLAND_LEVEL.0
+                    + (ISLAND_LEVEL.1 - ISLAND_LEVEL.0) * (part - cut) / (1.0 - cut).max(1e-9)
             } else {
-                // A block below the cut is a shoal between the sill and the
-                // sea.
-                SHOAL_M * (0.15 + 0.85 * (1.0 - part / cut.max(1e-9)))
+                SHOAL_LEVEL.0 + (SHOAL_LEVEL.1 - SHOAL_LEVEL.0) * part / cut.max(1e-9)
             };
         }
         let mut blocks: Vec<Block> = raw.into_iter().map(|b| b.block).collect();
@@ -380,20 +416,59 @@ impl IslandLine {
             let radius = (ISLET_RADIUS.0 + (ISLET_RADIUS.1 - ISLET_RADIUS.0) * d(0).powi(2)) * r;
             let along = d(1) * length;
             let across = (2.0 * d(2) - 1.0) * PEDESTAL_IN * r;
-            let part = ISLET_HEIGHT.0 + (ISLET_HEIGHT.1 - ISLET_HEIGHT.0) * d(3).powi(2);
             // Some islets stay under the sea.
-            let top_m = spec.height_m * part - 0.12 * spec.height_m * d(4);
+            let level = ISLET_LEVEL.0 + (ISLET_LEVEL.1 - ISLET_LEVEL.0) * d(3);
             blocks.push(Block {
                 start: along - radius,
                 length: 2.0 * radius,
                 across: (across, across),
                 width: radius,
-                top_m,
+                level,
                 tilt: 0.0,
                 seed: hash(h, 9, 0, 0),
             });
         }
         blocks.sort_by(|a, b| a.start.total_cmp(&b.start));
+
+        // The massifs of each block above the sea. They sit anywhere on the
+        // island, at an angle to the line, with lowland between them.
+        let mut massifs: Vec<Massif> = Vec::new();
+        for b in blocks.iter().filter(|b| b.level > 1.0) {
+            let d = |i: u32, j: u32| unit(hash(b.seed, i, j, SALT_MASSIF));
+            let count = 1 + (MASSIFS * b.length / r * d(0, 0)).floor() as u32;
+            for j in 1..=count {
+                let t = 0.08 + 0.84 * d(j, 1);
+                let center = b.across.0 + (b.across.1 - b.across.0) * t;
+                let length =
+                    (MASSIF_LENGTH.0 + (MASSIF_LENGTH.1 - MASSIF_LENGTH.0) * d(j, 2).powi(2)) * r;
+                let length = length
+                    .min(0.45 * b.length)
+                    .max(0.5 * b.width.min(MASSIF_LENGTH.0 * r));
+                let angle = (2.0 * d(j, 3) - 1.0) * MASSIF_ANGLE;
+                let raw = (0.3 + 0.7 * d(j, 4)) * (b.level - 1.0).max(0.05).sqrt();
+                massifs.push(Massif {
+                    u: b.start + t * b.length,
+                    across: center + (2.0 * d(j, 5) - 1.0) * MASSIF_OFF * b.width,
+                    cos: angle.cos(),
+                    sin: angle.sin(),
+                    length,
+                    width: length * (MASSIF_WIDTH.0 + (MASSIF_WIDTH.1 - MASSIF_WIDTH.0) * d(j, 6)),
+                    height_m: raw,
+                });
+            }
+        }
+        // The highest massif has the height of the setting.
+        let most = massifs
+            .iter()
+            .map(|m| m.height_m)
+            .fold(0.0, f64::max)
+            .max(1e-9);
+        for m in &mut massifs {
+            m.height_m *= (spec.height_m - LOWLAND_M) / most;
+        }
+        massifs.sort_by(|a, b| a.u.total_cmp(&b.u));
+        chain.massif_reach = massifs.iter().map(|m| m.length).fold(0.0, f64::max) * 1.2;
+        chain.massifs = massifs;
         chain.reach = blocks.iter().map(|b| b.length).fold(0.0, f64::max) * 1.2;
         chain.blocks = blocks;
         self.chain = Some(Arc::new(chain));
@@ -488,8 +563,10 @@ impl Chain {
             pedestal += 0.25 * rise * fractal_with(p, 0.35 * r, self.seed ^ SALT_SILL, 4, 1);
         }
 
-        // The blocks, with a soft maximum so two blocks join smoothly.
-        let mut top = pedestal;
+        // The footprint of the islands: a soft maximum of the blocks, with a
+        // smooth noise that gives the outlines bays and peninsulas. The coast
+        // is where the footprint is 1.
+        let mut f: f64 = 0.0;
         let first = self.blocks.partition_point(|b| b.start < u - self.reach);
         for b in &self.blocks[first..] {
             // The blocks are by their start, and a later block can be
@@ -502,8 +579,6 @@ impl Chain {
                 continue;
             }
             let center = b.across.0 + (b.across.1 - b.across.0) * t;
-            // The width changes along the block, so the coast has bays and
-            // points.
             // Each side has its own lobes, so a bulge on one side is a
             // peninsula.
             let left = across > center;
@@ -516,38 +591,67 @@ impl Chain {
                 .max(-0.85);
             // The ends of a block narrow to points.
             let taper = smoothstep(-0.2, 0.25, t.min(1.0 - t)) * end;
-            let width = b.width * (1.0 + lobes) * (0.25 + 0.75 * taper.sqrt());
+            let width = b.width * (1.0 + lobes) * (0.3 + 0.7 * taper.sqrt());
             let mut x = (across - center) / width.max(1e-9);
             x *= if x > 0.0 { 1.0 + b.tilt } else { 1.0 - b.tilt };
-            // A broad top, so the land takes most of the block, and steep
-            // sides under the sea.
-            // A shoal under the sea has a round top.
-            let (shape, taper) = if b.top_m > 0.0 {
-                (0.75 * bump(x).sqrt() + 0.25 * bump(x / 1.9), taper.sqrt())
-            } else {
-                (bump(x), taper)
-            };
-            let h = pedestal + (b.top_m - pedestal) * shape * taper;
-            top = soft_max(top, h, 0.04 * height);
+            let shape = bump(x).sqrt() * taper.sqrt();
+            f = soft_max(f, b.level * shape, 0.08);
+        }
+        if f > 0.05 {
+            let n = fractal_with(p, OUTLINE_SIZE * r, self.seed ^ SALT_OUTLINE, 5, 0);
+            f += OUTLINE * n * smoothstep(0.05, 0.6, f);
         }
 
-        // The noise of the outlines, near the coast of the blocks.
-        let over = (top - pedestal).max(0.0);
-        if over > 0.0 {
-            let near_coast = 1.0 - smoothstep(0.0, 0.6 * height, top.abs());
-            let reach = smoothstep(0.0, 0.5 * height, over);
-            let n = fractal_with(p, OUTLINE_SIZE * r, self.seed ^ SALT_OUTLINE, 4, 0);
-            top += OUTLINE * height * n * near_coast.max(0.3) * reach;
+        // The massifs, near and on the land.
+        let mut mountains: f64 = 0.0;
+        let first = self
+            .massifs
+            .partition_point(|m| m.u < u - self.massif_reach);
+        for m in &self.massifs[first..] {
+            if m.u > u + self.massif_reach {
+                break;
+            }
+            let (du, da) = (u - m.u, across - m.across);
+            let along = du * m.cos + da * m.sin;
+            let side = da * m.cos - du * m.sin;
+            let q = ((along / m.length).powi(2) + (side / m.width).powi(2)).sqrt();
+            if q < 1.0 {
+                mountains = soft_max(mountains, m.height_m * bump(q).powf(0.8), 0.05 * height);
+            }
         }
-        // The relief grows with the height over the pedestal, so the sea
-        // floor stays calm.
-        let over = (top - pedestal).max(0.0);
-        if over > 0.0 {
-            let relief = fractal(p, RELIEF_SIZE * r, self.seed ^ SALT_RELIEF);
-            top += RELIEF * over * relief;
-        }
+        // A massif can reach the coast, and there the coast is steep.
+        mountains *= smoothstep(0.85, 1.08, f);
+
+        let top = if f >= 1.0 || mountains > 0.0 {
+            // A coastal plain that rises slowly inland, and the massifs on it.
+            let plain =
+                3.0 + (LOWLAND_M - 3.0) * ((f - 1.0) / LOWLAND_RISE).clamp(0.0, 1.0).powf(1.3);
+            let lumps =
+                0.25 * LOWLAND_M * fractal_with(p, 0.12 * r, self.seed ^ SALT_RELIEF ^ 7, 4, 0);
+            // The lumps grow inland, so they do not break up the coast.
+            let land = plain + lumps.max(-0.5 * plain) * smoothstep(1.05, 1.35, f);
+            let rugged = fractal(p, RELIEF_SIZE * r, self.seed ^ SALT_RELIEF);
+            let peaks = mountains * (1.0 + RELIEF * rugged);
+            let sea = pedestal + (-2.0 - pedestal) * shore(f);
+            if f >= 1.0 {
+                land + peaks
+            } else {
+                sea.max(sea + peaks)
+            }
+        } else {
+            // Under the sea, the footprint rises from the pedestal to the
+            // coast, so a shoal block is a bank.
+            pedestal + (-2.0 - pedestal) * shore(f)
+        };
         old_m + (top - old_m).max(0.0) * edge
     }
+}
+
+/// The part of the way from the pedestal to the coast at a footprint `f`:
+/// the sea floor rises near the coast, so the shallow water is narrow.
+fn shore(f: f64) -> f64 {
+    let x = smoothstep(SHORE_FROM, 1.0, f);
+    0.35 * f.clamp(0.0, 1.0) + 0.65 * x * x
 }
 
 /// A smooth maximum of two numbers, with a rounding of `k`.
@@ -694,29 +798,13 @@ fn coasts(
     let mut m: Vec<f64> = eroded.iter().map(|&l| elevation.meters(l)).collect();
     let cap: Vec<f64> = lifted.iter().map(|&l| elevation.meters(l)).collect();
     let mut sea: Vec<bool> = m.iter().map(|&h| h < 0.0).collect();
-    // Beaches and deltas close the narrow inlets, and the waves wear away
-    // the thin points: a closing and an opening of the land.
-    let close = (CLOSE_KM * size.sqrt() / cell_km).max(1.0);
-    let open = (OPEN_KM * size.sqrt() / cell_km).max(1.0);
-    let land: Vec<bool> = sea.iter().map(|&s| !s).collect();
-    let grown = within(&land, side, close);
-    let closed: Vec<bool> = within(&grown.iter().map(|&g| !g).collect::<Vec<_>>(), side, close)
-        .into_iter()
-        .map(|s| !s)
-        .collect();
-    let shrunk: Vec<bool> = within(&closed.iter().map(|&c| !c).collect::<Vec<_>>(), side, open)
-        .into_iter()
-        .map(|s| !s)
-        .collect();
-    let opened = within(&shrunk, side, open);
+    // A hollow under the sea level that does not reach the open sea fills
+    // with sediment to a low plain.
+    let open = open_sea(&sea, side);
     for i in 0..m.len() {
-        if opened[i] && sea[i] && cap[i] > 2.0 {
-            // A filled inlet is a low plain.
-            m[i] = 1.5;
+        if sea[i] && !open[i] && cap[i] > 1.0 {
+            m[i] = 1.0;
             sea[i] = false;
-        } else if !opened[i] && !sea[i] && land_kept(&closed, i) {
-            m[i] = SHELF_M * 0.2;
-            sea[i] = true;
         }
     }
     // The distance of each sea cell to the land, and of each land cell to
@@ -768,15 +856,34 @@ fn coasts(
     out
 }
 
-/// Whether a cell is land after the closing, so the opening can take it.
-fn land_kept(closed: &[bool], i: usize) -> bool {
-    closed[i]
-}
-
-/// The cells within `radius` cells of a cell where `mask` is true.
-fn within(mask: &[bool], side: usize, radius: f64) -> Vec<bool> {
-    let d = distances(mask, side, false);
-    d.into_iter().map(|d| d <= radius).collect()
+/// The sea cells that the sea at the edge of a square of `side` cells
+/// reaches.
+fn open_sea(sea: &[bool], side: usize) -> Vec<bool> {
+    let mut open = vec![false; sea.len()];
+    let mut stack: Vec<usize> = (0..side)
+        .flat_map(|k| [k, (side - 1) * side + k, k * side, k * side + side - 1])
+        .filter(|&i| sea[i])
+        .collect();
+    while let Some(i) = stack.pop() {
+        if open[i] {
+            continue;
+        }
+        open[i] = true;
+        let (x, y) = (i % side, i / side);
+        if x > 0 && sea[i - 1] && !open[i - 1] {
+            stack.push(i - 1);
+        }
+        if x + 1 < side && sea[i + 1] && !open[i + 1] {
+            stack.push(i + 1);
+        }
+        if y > 0 && sea[i - side] && !open[i - side] {
+            stack.push(i - side);
+        }
+        if y + 1 < side && sea[i + side] && !open[i + side] {
+            stack.push(i + side);
+        }
+    }
+    open
 }
 
 /// The distance in cells of each cell to the nearest cell where `mask` is
