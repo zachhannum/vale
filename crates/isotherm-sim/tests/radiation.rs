@@ -134,12 +134,12 @@ fn the_clear_sky_opens_the_window_of_the_surface() {
     assert!(model.land().iter().all(|&l| l));
     assert!(cloud.iter().any(|&c| c > 0.1), "{cloud:?}");
     let (mut clear, mut opened) = (0.0, 0.0);
-    for i in 0..model.grid().len() {
+    for (i, &c) in cloud.iter().enumerate() {
         let ts = st.temperature[i] - s.lapse * model.height_m()[i];
         let area = model.grid().area(i);
         let open = s.window(st.ground[i], ts, 0.0).0;
         clear += (s.cloudy_olr(ts, 0.0).0 + open) * area;
-        opened += (open - s.window(st.ground[i], ts, cloud[i]).0) * area;
+        opened += (open - s.window(st.ground[i], ts, c).0) * area;
     }
     let sphere = 4.0 * std::f64::consts::PI;
     let before = model.ledger().clear.sums[2];
