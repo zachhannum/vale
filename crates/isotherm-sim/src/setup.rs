@@ -357,6 +357,7 @@ impl Setup {
             soil,
             lai: vec![0.0; n],
             canopy: vec![0.0; n],
+            rain: vec![0.0; n],
         }
     }
 

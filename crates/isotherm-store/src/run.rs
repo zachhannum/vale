@@ -147,6 +147,9 @@ pub(crate) fn write_run(tx: &Transaction, state: &RunState) -> Result<(), StoreE
         grid.execute(params!["soil_water", deflate_f64(&water.soil)?])?;
         grid.execute(params!["lai", deflate_f64(&water.lai)?])?;
         grid.execute(params!["canopy", deflate_f64(&water.canopy)?])?;
+        if !water.rain.is_empty() {
+            grid.execute(params!["rain", deflate_f64(&water.rain)?])?;
+        }
     }
     for (output, sum) in state.means.outputs().iter().zip(&partial.sums) {
         grid.execute(params![format!("sum:{}", output.key()), deflate_f64(sum)?])?;
@@ -265,12 +268,19 @@ fn read_run_of(conn: &Connection, any_version: bool) -> Result<Option<RunState>,
         [],
         |r| r.get(0),
     )?;
+    // An older run has no rain of the last step.
+    let has_rain: bool = conn.query_row(
+        "SELECT count(*) > 0 FROM isotherm_run_grid WHERE name = 'rain'",
+        [],
+        |r| r.get(0),
+    )?;
     let water = if has_water {
         WaterState {
             humidity: grid("humidity")?,
             soil: grid("soil_water")?,
             lai: grid("lai")?,
             canopy: grid("canopy")?,
+            rain: if has_rain { grid("rain")? } else { Vec::new() },
         }
     } else {
         WaterState::default()

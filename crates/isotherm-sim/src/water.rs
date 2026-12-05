@@ -22,6 +22,9 @@ pub struct WaterState {
     /// The canopy of each land cell: the leaf area index of the plants
     /// over a year, which hides the snow.
     pub canopy: Vec<f64>,
+    /// The rain of the last step, in kg/m²/s, which sets the temperature
+    /// of the rain of the next step. A run saved with no rain has none.
+    pub rain: Vec<f64>,
 }
 
 impl WaterState {
@@ -30,19 +33,27 @@ impl WaterState {
         [&self.humidity, &self.soil, &self.lai, &self.canopy]
             .iter()
             .all(|v| v.len() == cells)
+            && (self.rain.is_empty() || self.rain.len() == cells)
     }
 
     pub fn is_healthy(&self) -> bool {
-        [&self.humidity, &self.soil, &self.lai, &self.canopy]
-            .iter()
-            .all(|v| v.iter().all(|x| x.is_finite() && *x >= 0.0))
+        [
+            &self.humidity,
+            &self.soil,
+            &self.lai,
+            &self.canopy,
+            &self.rain,
+        ]
+        .iter()
+        .all(|v| v.iter().all(|x| x.is_finite() && *x >= 0.0))
     }
 
     pub fn heap_bytes(&self) -> u64 {
         ((self.humidity.capacity()
             + self.soil.capacity()
             + self.lai.capacity()
-            + self.canopy.capacity())
+            + self.canopy.capacity()
+            + self.rain.capacity())
             * 8) as u64
     }
 }
