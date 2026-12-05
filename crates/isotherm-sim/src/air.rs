@@ -217,7 +217,7 @@ impl Bands {
 /// The removal of the zonal mean from a field: the least-squares fit of the
 /// field by the hats of the bands, subtracted from it. The bands of the
 /// result then have the mean 0.
-pub(crate) struct Projection {
+pub struct Projection {
     diagonal: Vec<f64>,
     off: Vec<f64>,
     valid: Vec<bool>,
@@ -253,6 +253,13 @@ impl Projection {
             off,
             valid,
         }
+    }
+
+    /// The diagonal and the off-diagonal of the normal equations of the
+    /// fit, and whether each band holds cells. The right side of a band
+    /// that holds no cells is 0.
+    pub fn tables(&self) -> (&[f64], &[f64], &[bool]) {
+        (&self.diagonal, &self.off, &self.valid)
     }
 
     /// Subtracts the fit from `x`.

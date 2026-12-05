@@ -264,6 +264,12 @@ impl Advection {
         &self.corners
     }
 
+    /// The bands of the fit that [`Advection::advect`] takes from the
+    /// change of heat, and the normal equations of the fit.
+    pub fn fit(&self) -> (&Bands, &Projection) {
+        (&self.bands, &self.projection)
+    }
+
     /// Sets the fluxes of the edges from the streamfunction `psi` of each
     /// cell, and the count of the sub-steps.
     pub fn prepare(&mut self, grid: &Grid, psi: &[f64], substeps: usize) {
