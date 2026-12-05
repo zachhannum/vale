@@ -102,7 +102,8 @@ pub struct Args {
     #[arg(long, value_name = "N", default_value_t = 32, value_parser = parse_grid)]
     pub grid: usize,
     /// The cells on each face of the finishing grid: 32, 64, 128, or 256.
-    /// With none, the app takes the default quality that fits.
+    /// With none, the app takes the default quality that fits, and
+    /// `--run-years` takes Fine.
     #[arg(long, value_name = "N", value_parser = parse_quality)]
     pub quality: Option<usize>,
     /// The hardware that runs the steps of `--run-years`.

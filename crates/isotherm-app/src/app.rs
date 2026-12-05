@@ -1013,7 +1013,9 @@ impl IsothermApp {
         app.files = files;
         app.state_dir = state.map(Path::to_path_buf);
         app.open_section = args.section;
-        if let Some(quality) = args.quality {
+        // A run with no window does not depend on the memory of the machine.
+        let quality = (args.quality).or(args.run_years.map(|_| memory::DEFAULT_QUALITY));
+        if let Some(quality) = quality {
             if !app.qualities.contains(&quality) {
                 app.qualities.push(quality);
                 app.qualities.sort_unstable();
