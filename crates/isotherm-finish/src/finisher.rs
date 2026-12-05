@@ -17,6 +17,10 @@ const DAY_S: f64 = 86_400.0;
 /// The wind below which a tile has no orographic rain, in m/s.
 const CALM_M_S: f64 = 0.5;
 
+/// The passes of the smooth scale of the rain to the budget of each cell
+/// of the simulation grid.
+const SMOOTH_PASSES: usize = 6;
+
 /// The constants of the planet that the step needs.
 #[derive(Clone, Copy, Debug)]
 pub struct Constants {
@@ -247,13 +251,13 @@ impl Finisher {
     }
 
     /// The estimate of the bytes of the work of one month on a finishing
-    /// grid of face size `size`: the temperature, the background rain, and
-    /// the orographic rain of each cell, and the arrays of a tile on the
+    /// grid of face size `size`: the temperature, the weight, and two
+    /// copies of the rain of each cell, and the arrays of a tile on the
     /// thread of each face.
     pub fn work_bytes(size: usize) -> u64 {
         let cells = (FACES * size * size) as u64;
         let tile = (size as u64 / 2).pow(2);
-        cells * 12 + FACES as u64 * tile * 16
+        cells * 16 + FACES as u64 * tile * 16
     }
 
     /// The bytes of the results of one month on a finishing grid of face
@@ -265,35 +269,43 @@ impl Finisher {
     /// The values of one month on the finishing grid. `fine` holds the
     /// tables of the terrain for the simulation grid.
     pub fn finish(&self, fine: &Fine, inputs: &MonthInputs) -> FinishedMonth {
-        let s = self.size;
-        let per_face = s * s;
-        let mut faces: Vec<FinishedMonth> = Vec::with_capacity(FACES);
-        std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..FACES)
-                .map(|face| scope.spawn(move || self.finish_face(fine, inputs, face)))
-                .collect();
-            for h in handles {
-                faces.push(h.join().expect("a face of the finishing step"));
-            }
-        });
+        let faces = self.each_face(|face| self.weigh_face(fine, inputs, face));
+        let (temperature, weight): (Vec<_>, Vec<_>) = faces.into_iter().unzip();
+        let precipitation = self.smooth_budget(fine, inputs.precipitation, &weight);
         let mut out = FinishedMonth {
-            temperature: Vec::with_capacity(FACES * per_face),
-            precipitation: Vec::with_capacity(FACES * per_face),
-            snowfall: Vec::with_capacity(FACES * per_face),
+            temperature: temperature.concat(),
+            precipitation: precipitation.concat(),
+            snowfall: Vec::new(),
         };
-        for f in faces {
-            out.temperature.extend(f.temperature);
-            out.precipitation.extend(f.precipitation);
-            out.snowfall.extend(f.snowfall);
-        }
+        out.snowfall = (out.precipitation.iter().zip(&out.temperature))
+            .map(|(&p, &t)| {
+                (f64::from(p) * self.constants.snow_share(f64::from(t) + 273.15)) as f32
+            })
+            .collect();
         out
     }
 
-    fn finish_face(&self, fine: &Fine, inputs: &MonthInputs, face: usize) -> FinishedMonth {
+    /// `f` of each face, on one thread for each face.
+    fn each_face<T: Send>(&self, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
+        std::thread::scope(|scope| {
+            let f = &f;
+            let handles: Vec<_> = (0..FACES)
+                .map(|face| scope.spawn(move || f(face)))
+                .collect();
+            (handles.into_iter())
+                .map(|h| h.join().expect("a face of the finishing step"))
+                .collect()
+        })
+    }
+
+    /// The temperature of each cell of a face, and the weight of its rain:
+    /// the spline of the rain of the simulation grid plus the orographic
+    /// rain.
+    fn weigh_face(&self, fine: &Fine, inputs: &MonthInputs, face: usize) -> (Vec<f32>, Vec<f32>) {
         let s = self.size;
         let first = face * s * s;
         let mut temperature = Vec::with_capacity(s * s);
-        let mut background = Vec::with_capacity(s * s);
+        let mut weight = Vec::with_capacity(s * s);
         for y in 0..s {
             for x in 0..s {
                 let i = first + y * s + x;
@@ -305,27 +317,69 @@ impl Finisher {
                     self.height_m[i],
                     land,
                 ));
-                background.push(fine.value_at(inputs.precipitation, d, land).max(0.0));
+                weight.push(fine.value_at(inputs.precipitation, d, land).max(0.0));
             }
         }
-        let mut weight = background;
         if let Some(rain) = &self.rain {
             let orographic = rain.face(self, face, inputs, &temperature);
             for (w, o) in weight.iter_mut().zip(orographic) {
                 *w = (*w + o).max(0.0);
             }
         }
-        let precipitation = self.budget(face, inputs.precipitation, &weight);
-        let snowfall = (precipitation.iter().zip(&temperature))
-            .map(|(&p, &t)| {
-                (f64::from(p) * self.constants.snow_share(f64::from(t) + 273.15)) as f32
+        (temperature, weight)
+    }
+
+    /// The finished precipitation of each face: the weight of each cell
+    /// times a smooth factor, the spline of a factor of each cell of the
+    /// simulation grid. The factors start as the rain of each cell of the
+    /// simulation grid over its mean weight, and [`SMOOTH_PASSES`] passes
+    /// scale them by the rain of the cell over its mean finished rain, as
+    /// in the smooth interpolation of Tobler (1979). A last scale of each
+    /// cell of the simulation grid makes its mean exact.
+    fn smooth_budget(
+        &self,
+        fine: &Fine,
+        precipitation: &[f32],
+        weight: &[Vec<f32>],
+    ) -> Vec<Vec<f32>> {
+        let rain = |c: usize| f64::from(precipitation[c].max(0.0));
+        let n2 = self.n * self.n;
+        let means = self.each_face(|face| self.cell_means(face, &weight[face]));
+        let mut factor: Vec<f32> = (0..FACES * n2)
+            .map(|c| {
+                let m = means[c / n2][c % n2];
+                if m > 0.0 { (rain(c) / m) as f32 } else { 1.0 }
             })
             .collect();
-        FinishedMonth {
-            temperature,
-            precipitation,
-            snowfall,
+        let mut finished =
+            self.each_face(|face| self.scale_face(fine, &factor, face, &weight[face]));
+        if self.size == self.n {
+            return self.each_face(|face| self.budget(face, precipitation, &finished[face]));
         }
+        for _ in 0..SMOOTH_PASSES {
+            let means = self.each_face(|face| self.cell_means(face, &finished[face]));
+            for (c, f) in factor.iter_mut().enumerate() {
+                let m = means[c / n2][c % n2];
+                if m > 0.0 {
+                    *f = (f64::from(*f) * rain(c) / m) as f32;
+                }
+            }
+            finished = self.each_face(|face| self.scale_face(fine, &factor, face, &weight[face]));
+        }
+        self.each_face(|face| self.budget(face, precipitation, &finished[face]))
+    }
+
+    /// The weight of each cell of a face times the spline of `factor`.
+    fn scale_face(&self, fine: &Fine, factor: &[f32], face: usize, weight: &[f32]) -> Vec<f32> {
+        let s = self.size;
+        let first = face * s * s;
+        (0..s * s)
+            .map(|k| {
+                let (x, y) = (k % s, k / s);
+                let d = direction(face, coord(x as f64, s), coord(y as f64, s));
+                weight[k] * fine.value_at(factor, d, self.land[first + k]).max(0.0)
+            })
+            .collect()
     }
 }
 
@@ -649,6 +703,56 @@ mod tests {
             moved > month.precipitation.len() / 10,
             "{moved} cells moved"
         );
+    }
+
+    /// With no orographic rain, the finished rain has no steps at the
+    /// edges of the cells of the simulation grid: on land, the mean change
+    /// of the rain between two cells next to each other across such an
+    /// edge is not much more than inside the cells.
+    #[test]
+    fn the_rain_has_no_steps_at_the_edges_of_the_cells() {
+        let world = earth();
+        let (n, size) = (8, 64);
+        let grid = Grid::new(n);
+        let constants = Constants::new(&world, &Params::earth());
+        let fine = Fine::new(&world, &grid, constants.lapse);
+        let mut finisher = Finisher::new(&world, &grid, size, constants);
+        finisher.rain = None;
+        let [t, p, ue, vn] = inputs(&grid);
+        let month = finisher.finish(
+            &fine,
+            &MonthInputs {
+                temperature: &t,
+                precipitation: &p,
+                wind_east: &ue,
+                wind_north: &vn,
+                humidity: None,
+            },
+        );
+        let r = size / n;
+        let (mut edge, mut inside) = ((0.0f64, 0usize), (0.0f64, 0usize));
+        for face in 0..FACES {
+            for y in 0..size {
+                for x in 0..size - 1 {
+                    let i = (face * size + y) * size + x;
+                    if !(finisher.land[i] && finisher.land[i + 1]) {
+                        continue;
+                    }
+                    let a = f64::from(month.precipitation[i]);
+                    let b = f64::from(month.precipitation[i + 1]);
+                    let change = (a - b).abs() / (0.5 * (a + b)).max(1e-3);
+                    let sum = if (x + 1) % r == 0 {
+                        &mut edge
+                    } else {
+                        &mut inside
+                    };
+                    sum.0 += change;
+                    sum.1 += 1;
+                }
+            }
+        }
+        let (edge, inside) = (edge.0 / edge.1 as f64, inside.0 / inside.1 as f64);
+        assert!(edge < 1.5 * inside, "{edge} at the edges, {inside} inside");
     }
 
     #[test]
