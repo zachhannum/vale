@@ -122,7 +122,7 @@ A change of `τ` of 1 changes the OLR of the Earth by about 110 W/m², so `k_CO2
 
 The continuum of the window band is the self-continuum of water vapor. It grows with the vapor pressure `e` and with the number of molecules of vapor above the ground, so it grows with `e²`. `e = RH e_s(T)`, and `N_w = e H_q / (k_B T)` is the column of molecules of vapor, with the scale height `H_q` of the section "Humidity and evaporation". The product of `e` and the number density falls with the scale height `H_q / 2`. Röske et al. (2025) measure the self-continuum in the window band: 9.2 × 10⁻²³ cm² molecule⁻¹ atm⁻¹ at its smallest, near 1166 cm⁻¹, at 294.2 K, with larger values below 900 cm⁻¹. The value of about 1.5 × 10⁻²² at 944 cm⁻¹ is not a measured value. It follows from their result of 13 % below the value of Cormier et al. (2005) at that wavenumber. The model takes `C_s0 = 1.5 × 10⁻²²` cm² molecule⁻¹ atm⁻¹. The temperature exponent `m` of the continuum of MT_CKD 4.2 is 5 to 7 in the window band (Röske et al. 2025), and the model takes `m = 6`. At 300 K, the continuum takes 20 W/m² from the OLR. Röske et al. give 12.8 W/m² for the whole continuum of a tropical atmosphere. The single layer of the model has no fall of the temperature with height, so its continuum takes more.
 
-Kiehl and Trenberth (1997) give a clear-sky greenhouse effect of 125 W/m², of which water vapor gives 75 W/m² and CO2 gives 32 W/m². Ozone, N2O, and CH4 give the other 18 W/m². `τ_O3 = 0.2` is tuned. It makes the ozone take 11.5 W/m² from the OLR at 288 K, within those 18 W/m².
+Kiehl and Trenberth (1997) give a clear-sky greenhouse effect of 125 W/m², of which water vapor gives 75 W/m² and CO2 gives 32 W/m². The other gases thus give 18 W/m². CH4 is in the gray band, so ozone and N2O have less than 18 W/m². `τ_O3 = 0.2` is tuned. It makes the ozone take 11.5 W/m² from the OLR at 288 K.
 
 A surface that is warmer or colder than its air sends more or less infrared to space. The share of the infrared of the surface that goes through the air is the share through each band, with 1.66 the diffusivity factor for a flux. The clouds are black in the window band, so they close it. The infrared that the air absorbs goes into `F`.
 
@@ -357,10 +357,10 @@ Each constant of tier 1 has a source, is a physical constant, or is tuned. The v
 | Smallest thickness in the conduction through ice | 0.05 m | Numerical limit, so that thin ice does not conduct without bound |
 | Relative humidity `RH` | 0.8 | Armour et al. (2019), p. 4 of the revised manuscript |
 | `τ_0` | 0.23 | Tuned to the clear-sky OLR of CERES, NASA (2021) |
-| `k_H2O`, `q_ref` | 0.25, 0.001 | Tuned with `τ_0` to the clear-sky OLR of CERES |
+| `k_H2O`, `q_ref` | 0.25, 0.001 | Tuned with an earlier `τ_0` to an OLR of 239 W/m² at 288 K |
 | Window band | 8 to 12 µm | Pierrehumbert (2010) |
 | `C_s0`, `m` | 1.5 × 10⁻²² cm² molecule⁻¹ atm⁻¹, 6 | Röske et al. (2025) |
-| `τ_O3` | 0.2 | Tuned, within the share of ozone, N2O, and CH4 of Kiehl and Trenberth (1997) |
+| `τ_O3` | 0.2 | Tuned, below the 18 W/m² of the other gases in Kiehl and Trenberth (1997) |
 | `k_CO2`, `k_CH4` | 5.35 / 110, 1.14 / 110 | Myhre et al. (1998) |
 | Exponent of the pressure `n` | 2 | Robinson and Catling (2012), Eq. 6, p. 3 |
 | `D_0`, `G_0` | 0.88 × 10⁶ m²/s, 6.3 × 10⁻⁶ K/m | Tuned to the checks of the Earth preset |
