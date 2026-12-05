@@ -24,7 +24,7 @@ fn a_run_round_trips_with_its_partial_month() {
     let world = world();
     let mut file = WorldFile::create(&path, &world, "").unwrap();
     assert_eq!(file.load_run().unwrap(), None);
-    let state = model(&world).snapshot();
+    let state = kept(model(&world).snapshot());
     assert_eq!(state.means.partial().count, 7);
     assert!(state.means.fields()[0].filled[0]);
     file.save_run(&state).unwrap();
@@ -39,7 +39,7 @@ fn a_run_keeps_its_water_or_its_lack_of_water() {
     let path = dir.path().join("world.gpkg");
     let world = world();
     let mut file = WorldFile::create(&path, &world, "").unwrap();
-    let state = model(&world).snapshot();
+    let state = kept(model(&world).snapshot());
     assert!(state.water.fits(6 * 4 * 4));
     assert!(state.water.soil.iter().any(|&w| w > 0.0));
     file.save_run(&state).unwrap();
@@ -55,7 +55,7 @@ fn a_run_file_writes_the_run_beside_an_open_world_file() {
     let path = dir.path().join("world.gpkg");
     let world = world();
     let file = WorldFile::create(&path, &world, "").unwrap();
-    let state = model(&world).snapshot();
+    let state = kept(model(&world).snapshot());
     RunFile::open(&path).unwrap().save_run(&state).unwrap();
     assert_eq!(file.load_run().unwrap(), Some(state));
 }
@@ -66,7 +66,7 @@ fn a_change_to_the_world_keeps_the_run() {
     let path = dir.path().join("world.gpkg");
     let world = world();
     let mut file = WorldFile::create(&path, &world, "").unwrap();
-    let state = model(&world).snapshot();
+    let state = kept(model(&world).snapshot());
     file.save_run(&state).unwrap();
 
     let mut planet = Planet::earth();
@@ -94,7 +94,7 @@ fn a_run_of_another_model_version_does_not_load() {
     let path = dir.path().join("world.gpkg");
     let world = world();
     let mut file = WorldFile::create(&path, &world, "").unwrap();
-    file.save_run(&model(&world).snapshot()).unwrap();
+    file.save_run(&kept(model(&world).snapshot())).unwrap();
     Connection::open(&path)
         .unwrap()
         .execute(
@@ -131,7 +131,7 @@ fn a_run_keeps_its_finished_years_its_log_its_key_and_its_end() {
     let mut file = WorldFile::create(&path, &world, "").unwrap();
     let mut model = Model::new(&world, 4);
     model.set_settings_key(u64::MAX - 5);
-    let mut state = model.snapshot();
+    let mut state = kept(model.snapshot());
     // Four finished years and ten steps of the fifth, made up: a small
     // coarse run does not keep its air finite for years.
     let cells = isotherm_fields::cells(4);
@@ -177,7 +177,7 @@ fn a_warm_state_round_trips_and_loads_at_any_model_version() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("earth-4.run");
     assert_eq!(load_warm_state(&path).unwrap(), None);
-    let state = model(&world()).snapshot();
+    let state = kept(model(&world()).snapshot());
     save_warm_state(&path, &state).unwrap();
     assert_eq!(load_warm_state(&path).unwrap().as_ref(), Some(&state));
     let mut later = state.clone();
@@ -198,4 +198,12 @@ fn a_warm_state_round_trips_and_loads_at_any_model_version() {
     )
     .unwrap();
     assert_eq!(load_warm_state(&path).unwrap(), None);
+}
+
+/// The state as a file keeps it, with no clear sky.
+fn kept(state: RunState) -> RunState {
+    RunState {
+        clear: Default::default(),
+        ..state
+    }
 }

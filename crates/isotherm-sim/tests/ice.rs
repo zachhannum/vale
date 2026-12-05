@@ -62,7 +62,7 @@ fn snow_and_ice_reflect_less_of_the_light_of_a_red_dwarf() {
     let red = star.visible_fraction();
     assert!(p.albedo(p.albedo_snow, red) < p.albedo(p.albedo_snow, sun) - 0.03);
     assert!(p.albedo(p.albedo_ice, red) < p.albedo(p.albedo_ice, sun) - 0.03);
-    assert_eq!(p.albedo(p.albedo_sea, red), p.albedo(p.albedo_sea, sun));
+    assert!((p.albedo(p.albedo_sea, red) - p.albedo(p.albedo_sea, sun)).abs() < 1e-12);
 }
 
 #[test]

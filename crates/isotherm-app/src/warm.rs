@@ -57,7 +57,7 @@ pub fn load(path: &Path, face_size: usize, key: u64) -> Result<RunState, String>
         end: None,
         years: Vec::new(),
         year_energy: [0.0; 2],
-        radiation: None,
+        clear: Default::default(),
         ..state
     })
 }

@@ -62,6 +62,20 @@ impl Radiation {
     }
 }
 
+/// The sums of the clear sky of the current year and the radiation of the
+/// last year whose steps all ran in memory. The world file does not keep
+/// them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ClearSky {
+    /// The sums over the steps of the global means of the light at the top
+    /// of the atmosphere and of the absorbed light and the outgoing
+    /// infrared under a clear sky, in W/m².
+    pub sums: [f64; 3],
+    /// The steps of the sums.
+    pub steps: u32,
+    pub radiation: Option<Radiation>,
+}
+
 /// Why a run stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunEnd {

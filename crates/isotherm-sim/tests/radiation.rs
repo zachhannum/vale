@@ -90,9 +90,9 @@ fn the_clouds_reflect_the_light_of_the_mean_optical_depth_of_isccp() {
 fn a_year_gives_the_radiation_at_the_top_of_the_atmosphere() {
     let mut model = Model::new(&ocean(), 8);
     model.run(u64::from(STEPS_PER_YEAR) - 1);
-    assert_eq!(model.ledger().radiation, None);
+    assert_eq!(model.ledger().clear.radiation, None);
     model.run(1);
-    let r = model.ledger().radiation.expect("a year");
+    let r = model.ledger().clear.radiation.expect("a year");
     let year = model.years()[0];
     assert_eq!(r.absorbed_w, year.absorbed_w);
     assert_eq!(r.outgoing_w, year.outgoing_w);
@@ -100,7 +100,7 @@ fn a_year_gives_the_radiation_at_the_top_of_the_atmosphere() {
     assert!(r.longwave_effect_w() > 0.0, "{r:?}");
     assert!(r.shortwave_effect_w() < 0.0, "{r:?}");
     assert!(r.clear_reflected_w() > 0.0, "{r:?}");
-    assert_eq!(model.snapshot().radiation, Some(r));
+    assert_eq!(model.snapshot().clear.radiation, Some(r));
 }
 
 #[test]
