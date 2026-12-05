@@ -101,6 +101,17 @@ impl Scratch {
     }
 }
 
+/// The share of the wave of index `i` of `n` that the rain keeps: a
+/// Gaussian of one cell, `exp(−(k Δx)² / 2)`, which is 0.007 at the
+/// Nyquist wave. Its kernel has no negative lobes, so the step of a coast
+/// at the scale of a cell does not ring. The width of one cell is a
+/// numerical choice.
+pub fn filter(i: usize, n: usize) -> f64 {
+    let f = if i < n / 2 { i } else { n - i };
+    let kdx = 2.0 * std::f64::consts::PI * f as f64 / n as f64;
+    (-0.5 * kdx * kdx).exp()
+}
+
 /// The orographic rain over a square tile of heights `h`, in m, row by
 /// row, with the spacing `dx` along a row and `dy` across the rows, in m,
 /// and the wind `(u, v)` along those axes, in m/s. The answer goes to `out`,
@@ -112,6 +123,9 @@ impl Scratch {
 /// with `σ = U k + V l` and `m² = (N_m² − σ²) (k² + l²) / σ²`. Where `m²`
 /// is positive, the waves propagate and `m` has the sign of `σ`. Elsewhere
 /// they decay and `m` is positive imaginary.
+///
+/// The Gaussian filter [`filter`] damps the waves near the Nyquist wave,
+/// so a step of the terrain at the scale of a cell does not ring.
 #[allow(clippy::too_many_arguments)]
 pub fn rain(
     fft: &Fft,
@@ -138,6 +152,7 @@ pub fn rain(
         2.0 * std::f64::consts::PI * f / (n as f64 * d)
     };
     let (u, v) = wind;
+    let damp: Vec<f64> = (0..n).map(|i| filter(i, n)).collect();
     let nm2 = moist.nm * moist.nm;
     let scale = 1.0 / (n * n) as f64;
     for j in 0..n {
@@ -158,7 +173,7 @@ pub fn rain(
                 Complex::new((1.0 + (-m2).sqrt() * moist.hw) as f32, 0.0)
             };
             let delay = |tau: f64| Complex::new(1.0, (sigma * tau) as f32);
-            let top = Complex::new(0.0, (moist.cw * sigma * scale) as f32);
+            let top = Complex::new(0.0, (moist.cw * sigma * scale * damp[i] * damp[j]) as f32);
             let bottom = layer * delay(moist.tau_c) * delay(moist.tau_f);
             *c = (top * *c).over(bottom);
         }
@@ -220,7 +235,8 @@ mod tests {
 
     /// With no delay and no moist layer, the model of Smith and Barstad
     /// (2004) is the upslope model `P = C_w U·∇h`, which has a closed form
-    /// on a Gaussian hill.
+    /// on a Gaussian hill. The filter of one cell makes the hill a Gaussian
+    /// of `a² + 2 Δx²` with the same volume.
     #[test]
     fn gives_the_upslope_rain_of_a_gaussian_hill() {
         let moist = Moist {
@@ -232,14 +248,17 @@ mod tests {
         };
         let (u, v) = (10.0, 5.0);
         let p = solve(&hill(), (u, v), &moist);
-        let peak = moist.cw * (u * u + v * v).sqrt() * H0 * 2.0f64.sqrt() / A * (-0.5f64).exp();
+        let a2 = A * A + 2.0 * DX * DX;
+        let h0 = H0 * A * A / a2;
+        let peak =
+            moist.cw * (u * u + v * v).sqrt() * h0 * 2.0f64.sqrt() / a2.sqrt() * (-0.5f64).exp();
         let mut worst = 0.0f64;
         for j in 0..N {
             for i in 0..N {
                 let x = (i as f64 - N as f64 / 2.0) * DX;
                 let y = (j as f64 - N as f64 / 2.0) * DX;
-                let h = H0 * (-(x * x + y * y) / (A * A)).exp();
-                let exact = moist.cw * (u * -2.0 * x / (A * A) + v * -2.0 * y / (A * A)) * h;
+                let h = h0 * (-(x * x + y * y) / a2).exp();
+                let exact = moist.cw * (u * -2.0 * x / a2 + v * -2.0 * y / a2) * h;
                 worst = worst.max((p[j * N + i] as f64 - exact).abs());
             }
         }
@@ -370,5 +389,48 @@ mod tests {
             worst = worst.max((f64::from(p[N / 3 * N + i]) - exact).abs());
         }
         assert!(worst < 0.01 * amplitude, "error {worst} of {amplitude}");
+    }
+
+    /// Upwind of a step of the coast at the scale of a cell, the rain does
+    /// not ring: on the sea, the change of sign from one cell to the next
+    /// is small next to the peak of the rain on the slope.
+    #[test]
+    fn a_step_of_the_coast_does_not_ring() {
+        let moist = Moist::new(&air(None));
+        let n = 256;
+        let dx = 78_000.0;
+        let mut h = vec![0.0f32; n * n];
+        for j in 0..n {
+            for i in n / 2..n {
+                h[j * n + i] = 1500.0;
+            }
+        }
+        let fft = Fft::new(n);
+        let mut p = vec![0.0; n * n];
+        rain(
+            &fft,
+            &h,
+            dx,
+            dx,
+            (10.0, 0.0),
+            &moist,
+            &mut Scratch::default(),
+            &mut p,
+        );
+        let row = &p[n / 2 * n..n / 2 * n + n];
+        let peak = row.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
+        // Over the sea up to the coast, the size of each alternation: two
+        // changes from cell to cell of opposite sign.
+        let ring = (n / 2 - 40..n / 2 - 2)
+            .map(|i| {
+                let (a, b) = (row[i + 1] - row[i], row[i + 2] - row[i + 1]);
+                if a * b < 0.0 {
+                    a.abs().min(b.abs())
+                } else {
+                    0.0
+                }
+            })
+            .fold(0.0f32, f32::max);
+        assert!(ring < 0.02 * peak, "ringing {ring} of the peak {peak}");
     }
 }
