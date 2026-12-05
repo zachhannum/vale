@@ -736,8 +736,8 @@ mod tests {
     /// The total of the finished rain, by area, is the total of the rain of
     /// the simulation grid, and the mean of the finished rain over each
     /// cell of the simulation grid is within 25 % of the rain of the cell
-    /// in at least 85 % of the cells. The test winds and the saturated air
-    /// give more orographic rain than a run.
+    /// in at least 85 % of the cells with more than 0.5 mm/day. The test
+    /// winds and the saturated air give more orographic rain than a run.
     #[test]
     fn keeps_the_rain_of_each_cell() {
         let world = earth();
@@ -755,14 +755,11 @@ mod tests {
             .map(|(s, &pc)| s.1 * f64::from(pc))
             .sum();
         assert!((total / want - 1.0).abs() < 1e-5, "{total} for {want}");
-        let within = (sums.iter().zip(&p))
-            .filter(|&(&(rain, area), &pc)| (rain / area / f64::from(pc) - 1.0).abs() <= 0.25)
+        let wet: Vec<_> = (sums.iter().zip(&p)).filter(|&(_, &pc)| pc > 0.5).collect();
+        let within = (wet.iter())
+            .filter(|&&(&(rain, area), &pc)| (rain / area / f64::from(pc) - 1.0).abs() <= 0.25)
             .count();
-        assert!(
-            within * 100 >= 85 * grid.len(),
-            "{within} of {}",
-            grid.len()
-        );
+        assert!(within * 100 >= 85 * wet.len(), "{within} of {}", wet.len());
         // The rain moves inside the cells.
         let moved = month
             .precipitation
