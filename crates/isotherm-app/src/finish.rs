@@ -65,6 +65,7 @@ impl Finishing {
             precipitation: p?,
             wind_east: ue?,
             wind_north: vn?,
+            humidity: get(Output::Humidity),
         };
         Some(self.finisher.finish(&self.fine, &inputs))
     }
