@@ -222,7 +222,8 @@ pub struct Params {
 /// The share of the light that a cloud of the optical depth `tau` and the
 /// asymmetry factor `g` reflects: the two-stream reflection of a layer that
 /// scatters and does not absorb, `γ₁ τ / (1 + γ₁ τ)`, with `γ₁ = 3 (1 − g) / 4`
-/// of the Eddington approximation (Meador and Weaver 1980).
+/// of the Eddington approximation (Meador and Weaver 1980). It is the mean
+/// of their direct-beam reflection (Eq. 24) over the angle of the sun.
 pub fn cloud_reflectance(tau: f64, g: f64) -> f64 {
     let gamma = 0.75 * (1.0 - g);
     gamma * tau / (1.0 + gamma * tau)
