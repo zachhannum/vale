@@ -4,7 +4,8 @@
 use isotherm_world::presets::{AU_M, SUN_LUMINOSITY_W};
 use isotherm_world::{Planet, Star};
 
-use crate::model::{Params, SIGMA, saturation};
+use crate::model::{Params, SIGMA};
+use crate::setup::Longwave;
 
 /// The coefficients of Kopparapu et al. (2014), Table 1, for the recent
 /// Venus and the early Mars: `S_eff,⊙`, `a`, `b`, `c`, and `d`.
@@ -43,17 +44,19 @@ pub fn bare_temperature_k(planet: &Planet) -> f64 {
     (absorbed_flux(planet) / SIGMA).powf(0.25)
 }
 
-/// The mean surface temperature under the gray atmosphere, in K: the
+/// The mean surface temperature under the atmosphere and the cloud cover
+/// `mean_cloud`, in K: the
 /// lowest temperature where the outgoing infrared equals the absorbed
 /// flux. None if the water vapor feedback runs away.
 pub fn gray_surface_k(planet: &Planet, params: &Params) -> Option<f64> {
     let absorbed = absorbed_flux(planet);
     let air = &planet.atmosphere;
-    let excess = |t: f64| {
-        let q = params.relative_humidity * saturation(t, air.surface_pressure_pa).0;
-        let tau = params.optical_depth(air, q);
-        SIGMA * t.powi(4) / (1.0 + 0.75 * tau) - absorbed
-    };
+    // With no air, the planet holds no vapor and no clouds.
+    if air.surface_pressure_pa <= 0.0 {
+        return Some(bare_temperature_k(planet));
+    }
+    let longwave = Longwave::new(params, air, planet.gravity);
+    let excess = |t: f64| longwave.cloudy_olr(t, params.mean_cloud).0 - absorbed;
     // The outgoing infrared is at most σT⁴, so the root is above the bare
     // temperature.
     let mut lo = bare_temperature_k(planet);

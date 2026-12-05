@@ -37,6 +37,10 @@ pub const OCEAN_TOLERANCE: f64 = 1e-6;
 pub const OCEAN_ITERATIONS: usize = 200;
 const GROUP: u32 = 64;
 const WIDE: u32 = 256;
+/// The second radiation constant `h c / k`, in m K, and the Boltzmann
+/// constant, in J/K.
+const C2: f64 = 1.438_776_877e-2;
+const BOLTZMANN: f64 = 1.380_649e-23;
 /// The bytes of the globals: the head, then the energy and the light of
 /// each step of a readback.
 const GLOBALS: u64 = 32 + 32 * 16 + 32 * 4;
@@ -58,7 +62,7 @@ const BYTES_PER_CELL: u64 =
 struct Consts {
     count: u32,
     pad_u: [u32; 3],
-    values: [f32; 88],
+    values: [f32; 92],
     band_w: [f32; 4],
 }
 
@@ -209,9 +213,14 @@ fn consts(setup: &Setup, count: usize, band_w: [f64; 4]) -> Consts {
         1.0 - (-dt / p.canopy_time_s).exp(),
         p.light_extinction,
         p.rain_spread,
-        0.0,
+        C2 / p.window_m[0],
         p.humidity_depth_m,
-        0.0,
+        C2 / p.window_m[1],
+        setup.pressure_factor * p.ozone_tau,
+        p.continuum * p.relative_humidity.powi(2) * p.humidity_depth_m
+            / (2.0 * BOLTZMANN * 101_325.0),
+        p.continuum_exponent,
+        setup.lapse * p.cloud_top_m,
         0.0,
         p.albedo_land[0],
         p.albedo_land[1],

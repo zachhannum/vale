@@ -547,3 +547,26 @@ fn the_memory_of_a_gpu_run_matches_its_estimate() {
         );
     }
 }
+
+#[test]
+#[ignore = "gpu"]
+fn the_radiation_of_a_gpu_year_matches_the_cpu() {
+    use isotherm_sim::Stepper;
+    let mut cpu = winter(16);
+    let mut model = gpu_at(&cpu);
+    let steps = u64::from(isotherm_sim::STEPS_PER_YEAR);
+    cpu.run(steps);
+    model.run(steps);
+    let a = model.ledger().radiation.expect("a year on the GPU");
+    let b = cpu.ledger().radiation.expect("a year on the CPU");
+    eprintln!("GPU {a:?}\nCPU {b:?}");
+    for (x, y) in [
+        (a.incoming_w, b.incoming_w),
+        (a.absorbed_w, b.absorbed_w),
+        (a.outgoing_w, b.outgoing_w),
+        (a.clear_absorbed_w, b.clear_absorbed_w),
+        (a.clear_outgoing_w, b.clear_outgoing_w),
+    ] {
+        assert!((x - y).abs() < 0.5, "{a:?} {b:?}");
+    }
+}
