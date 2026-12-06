@@ -897,8 +897,23 @@ impl PreviewModel {
             self.air.set_mode_heat(&heat);
         }
         self.air.step(&self.grid, s, &self.lap);
+        // R12 loop: ISOTHERM_QWIND=1 carries the vapor with the wind at the
+        // height of the water vapor (Willeit et al. 2022; the flux of the
+        // vapor peaks near 850 hPa, Peixoto and Oort 1992). 2: as 1, with
+        // the convergence of the rain from the surface wind.
+        let qwind = std::env::var("ISOTHERM_QWIND")
+            .ok()
+            .and_then(|v| v.parse::<u8>().ok())
+            .unwrap_or(0);
+        if qwind > 0 {
+            self.humidity.prepare(&self.grid, s, self.air.vapor_wind());
+            if qwind == 2 {
+                self.humidity.set_divergence(&self.grid, s, self.air.wind());
+            }
+        } else {
+            self.humidity.prepare(&self.grid, s, self.air.wind());
+        }
         let wind = self.air.wind();
-        self.humidity.prepare(&self.grid, s, wind);
         let p = &s.params;
         let ps = s.atmosphere.surface_pressure_pa;
         let divergence = self.humidity.divergence();

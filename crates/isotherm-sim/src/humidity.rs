@@ -193,6 +193,18 @@ impl Humidity {
     }
 
     /// The divergence of the wind of the step, in 1/s.
+    /// R12 loop: sets only the divergence from `wind`.
+    pub fn set_divergence(&mut self, grid: &Grid, setup: &Setup, wind: &[Vector]) {
+        for i in 0..grid.len() {
+            let scale = 1.0 / (grid.area(i) * setup.radius_m);
+            let mut divergence = 0.0;
+            for k in 0..4 {
+                divergence += edge_speed(grid, wind, i, k) * grid.edges(i)[k].length * scale;
+            }
+            self.divergence[i] = divergence;
+        }
+    }
+
     pub fn divergence(&self) -> &[f64] {
         &self.divergence
     }

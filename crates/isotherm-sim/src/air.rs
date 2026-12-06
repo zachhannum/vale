@@ -369,6 +369,7 @@ pub struct Air {
     /// The gradient of the damped mode.
     gradient: QuadraticGradient,
     wind: Vec<Vector>,
+    vapor_wind: Vec<Vector>,
     pressure: Vec<f64>,
     /// The solve of the streamfunction on the grid of the damped mode.
     poisson: Streamfunction,
@@ -523,6 +524,7 @@ impl Air {
             gradients: vec![[0.0; 3]; cells],
             gradient: QuadraticGradient::new(&grid_d),
             wind: vec![[0.0; 3]; grid.len()],
+            vapor_wind: vec![[0.0; 3]; grid.len()],
             pressure: vec![planet.surface_pressure_pa; grid.len()],
             poisson: Streamfunction::new(&grid_d, planet.radius_m),
             psi_d: vec![0.0; cells],
@@ -899,6 +901,15 @@ impl Air {
                 scale(north, self.bands.value(i, &zonal.v_surface)),
             );
             self.wind[i] = add(zonal_wind, wind_d);
+            // R12 loop: the wind at the height of the water vapor, the
+            // lower layer without the factor of the surface layer.
+            self.vapor_wind[i] = add(
+                add(
+                    scale(east, self.bands.value(i, &zonal.u2)),
+                    scale(north, self.bands.value(i, &zonal.v_surface)),
+                ),
+                wind_d,
+            );
             self.pressure[i] = ps + self.bands.value(i, &zonal.slp_pa) + pressure_d;
         }
     }
@@ -906,6 +917,11 @@ impl Air {
     /// The surface wind of each cell, as a tangent vector in m/s.
     pub fn wind(&self) -> &[Vector] {
         &self.wind
+    }
+
+    /// R12 loop: the wind at the height of the water vapor.
+    pub fn vapor_wind(&self) -> &[Vector] {
+        &self.vapor_wind
     }
 
     /// The streamfunction of the rotational part of the wind of the lower
