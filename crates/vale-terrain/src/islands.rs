@@ -1088,7 +1088,7 @@ fn gradient(p: V3, seed: u32) -> f64 {
 
 /// Noise of `octaves` octaves from features of `size`, with the first
 /// `ridged` octaves ridged.
-fn fractal_with(p: V3, size: f64, seed: u32, octaves: usize, ridged: usize) -> f64 {
+pub(crate) fn fractal_with(p: V3, size: f64, seed: u32, octaves: usize, ridged: usize) -> f64 {
     let mut sum = 0.0;
     let mut amount = 0.5;
     let mut size = size;

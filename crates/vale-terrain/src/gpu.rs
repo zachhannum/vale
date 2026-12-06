@@ -25,7 +25,6 @@ use crate::hotspot::HotspotPlan;
 use crate::line::{LINE_SEGMENTS, LinePlan, REACH};
 use crate::margin::{FIELD_CELLS, FIELD_FLOATS, MARGIN_CELLS, MarginPlan};
 use crate::plateau::{PLATEAU_FLOATS, PlateauPlan};
-use crate::range::RangePlan;
 use crate::ridge::{GUIDE_EXCLUDED, GUIDE_SAMPLES, MAX_RIDGE_GUIDES, RIDGE_HILL_LENGTH, RidgePlan};
 use crate::scarp::{LINE_RADIUS, ScarpPlan};
 use crate::seamount::{PLAN_VOLCANOES, SeamountPlan, VOLCANO_FLOATS};
@@ -344,9 +343,9 @@ struct RidgeUniforms {
     flat_floor: f32,
     band_km: f32,
     segment_depth: f32,
-    /// The numbers of a range pass: the height, the ridge spacing, the
-    /// piece length, and the tilt of a crest. An abyssal hills pass has its
-    /// hardness as the height. A margin pass has the depth of the floor as
+    /// Numbers that several line passes share, named the height, the
+    /// spacing, the piece length, and the tilt. An abyssal hills pass has
+    /// its hardness as the height. A margin pass has the depth of the floor as
     /// the spacing, the depth and the width of the shelf as `crest` and
     /// `segment`, the texel width in kilometers as `spacing`, and the field
     /// and the stamp in the first two segments. A trench pass has the
@@ -1661,46 +1660,6 @@ impl GpuHeightmap {
             &plan.line,
             cell,
             10,
-            spec.limits,
-            header,
-            None,
-            [0.0; 4],
-        )
-    }
-
-    /// Adds the mountain range of a plan to `enc`, as `ridge` adds an ocean
-    /// ridge. The result is that of `Heightmap::range`.
-    pub fn range(
-        &self,
-        queue: &wgpu::Queue,
-        enc: &mut wgpu::CommandEncoder,
-        plan: &RangePlan,
-    ) -> bool {
-        let spec = &plan.range;
-        let cell = plan.piece();
-        let length_cell = (plan.length / cell + 0.5).floor();
-        let header = RidgeUniforms {
-            length: [
-                length_cell as f32,
-                (plan.length - length_cell * cell) as f32,
-            ],
-            radius: spec.radius as f32,
-            segment: cell as f32,
-            texel: (2.0 * FRAC_PI_4 / f64::from(self.face_size)) as f32,
-            sin_reach: (REACH * spec.radius).sin() as f32,
-            seed: plan.seed(),
-            range_height: spec.height as f32,
-            range_spacing: spec.spacing as f32,
-            range_piece: cell as f32,
-            range_tilt: plan.tilt() as f32,
-            ..bytemuck::Zeroable::zeroed()
-        };
-        self.line_pass(
-            queue,
-            enc,
-            &plan.line,
-            cell,
-            11,
             spec.limits,
             header,
             None,

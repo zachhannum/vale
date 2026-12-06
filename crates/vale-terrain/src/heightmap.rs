@@ -17,7 +17,6 @@ use crate::flow::{ChannelMap, ChannelWindow};
 use crate::line::{LinePlace, LinePlan, LinePoint};
 use crate::margin::MarginPlan;
 use crate::math::{V3, add, angle, cross, dot, length, normalize, scale};
-use crate::range::RangePlan;
 use crate::ridge::RidgePlan;
 use crate::scarp::ScarpPlan;
 use crate::seamount::{SeamountPlan, Volcano};
@@ -1811,13 +1810,6 @@ impl Heightmap {
         })
     }
 
-    /// Lays the mountain range of a plan on the ground from before the
-    /// stroke, as `ridge` lays an ocean ridge. Returns the number of texels
-    /// that changed.
-    pub fn range(&mut self, plan: &RangePlan) -> usize {
-        self.lay(&plan.line, |_, start, at, _| plan.level(start, at))
-    }
-
     /// Lays the trench of a plan on the ground from before the stroke, as
     /// `ridge` lays an ocean ridge. The relief of the ground from before the
     /// stroke on the incoming plate dents the inner wall. Returns the number
@@ -2341,7 +2333,6 @@ mod tests {
         window_channels,
     };
     use crate::math::{angle, arc_motion, dir_to_lonlat, lonlat_to_dir};
-    use crate::range::{RangeLine, RangeSpec};
     use crate::ridge::{Ridge, RidgeLine};
 
     fn raise(center: V3, radius: f64) -> Stamp {
@@ -5697,84 +5688,6 @@ mod tests {
         assert_eq!(map.stamp(&stamp), 0);
         assert!(!map.end_stroke());
         assert!(all_levels(&map) == before);
-    }
-
-    /// The line of a range between two places, each in degrees of
-    /// longitude and latitude.
-    fn range_line(n: usize, from: (f64, f64), to: (f64, f64)) -> RangeLine {
-        let spec = RangeSpec {
-            radius: 0.1,
-            height: 20000.0,
-            spacing: 0.04,
-            seed: 7,
-            limits: Limits::default(),
-        };
-        let mut line = RangeLine::new(spec, n);
-        for i in 0..=20 {
-            let k = f64::from(i) / 20.0;
-            let (lon, lat) = (from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k);
-            line.push(lonlat_to_dir(lon, lat), 1.0);
-        }
-        line
-    }
-
-    /// Lays a range near the stroke between two places, one plan for each
-    /// point.
-    fn lay_range(map: &mut Heightmap, from: (f64, f64), to: (f64, f64)) {
-        let spec = range_line(map.face_size(), from, to).spec();
-        let mut line = RangeLine::new(spec, map.face_size());
-        map.begin_stroke();
-        for i in 0..=20 {
-            let k = f64::from(i) / 20.0;
-            let (lon, lat) = (from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k);
-            let before = line.len();
-            line.push(lonlat_to_dir(lon, lat), 1.0);
-            map.range(&line.plan(before));
-        }
-        map.end_stroke();
-    }
-
-    #[test]
-    fn a_range_leaves_no_seam_at_a_face_edge() {
-        let n = 256;
-        let mut map = smooth_ground(n);
-        let before = all_levels(&map);
-        // Face 0 and face 2 meet at longitude 45.
-        lay_range(&mut map, (37.0, -6.0), (53.0, 10.0));
-        let after = all_levels(&map);
-        for m in (118..150).step_by(4) {
-            // The texels at the edge, on each face.
-            let changed = [(m + 1) * n - 1, (2 * n + n - 1) * n + m].map(|i| after[i] != before[i]);
-            assert!(changed[0] && changed[1], "{m}");
-            assert_no_seam(&map, 0, m);
-        }
-    }
-
-    #[test]
-    fn a_range_leaves_no_seam_at_a_cube_corner() {
-        let n = 256;
-        let mut map = smooth_ground(n);
-        // Faces 0, 2, and 4 meet at longitude 45 and latitude 35.264.
-        lay_range(&mut map, (38.0, 29.0), (52.0, 41.0));
-        for face in [0, 2, 4] {
-            for m in [236, 243, 249] {
-                assert_no_seam(&map, face, m);
-            }
-        }
-    }
-
-    #[test]
-    fn a_range_plan_twice_changes_nothing() {
-        let n = 128;
-        let mut map = smooth_ground(n);
-        let line = range_line(n, (-10.0, 0.0), (10.0, 5.0));
-        map.begin_stroke();
-        let plan = line.plan(0);
-        assert!(map.range(&plan) > 100);
-        let once = all_levels(&map);
-        assert_eq!(map.range(&plan), 0);
-        assert!(all_levels(&map) == once);
-        map.end_stroke();
     }
 
     /// Smooth ground with a different bump on each texel, so each mode moves

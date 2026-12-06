@@ -25,12 +25,12 @@ mod line;
 mod line_field;
 mod margin;
 pub mod math;
+mod mountains;
 mod plateau;
 mod polygonize;
 #[cfg(feature = "gpu")]
 mod pyramid;
 mod rain;
-mod range;
 mod realism;
 mod reduce;
 mod ridge;
@@ -99,7 +99,6 @@ pub use polygonize::{BandRings, Contours, Trace, polygonize};
 #[cfg(feature = "gpu")]
 pub use pyramid::{FIELD_WGSL, GpuPyramid, PyramidPipelines, pyramid_layout};
 pub use rain::Rain;
-pub use range::{RANGE_ERODE_RATE, RANGE_STEPS, RangeLine, RangePlan, RangeSpec, erode_range};
 pub use realism::{
     ALEUTIAN_TRENCH, ATLANTIC_RIDGE, EPR_RIDGE, HAWAII, JAPAN_SEA_MARGIN, MANIHIKI, MARIANA_ARC,
     MARIANA_REMNANT, MIN_WAVELENGTH_CELLS, PACIFIC_FLANK, Patch, Realism, Reference,
@@ -143,4 +142,8 @@ const _: fn() = || {
     fn send_sync<T: Send + Sync>() {}
     send_sync::<PyramidPipelines>();
     send_sync::<StampPipeline>();
+};
+pub use mountains::{
+    MOUNTAINS_ERODE_RATE, MOUNTAINS_ERODE_STEPS, MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE,
+    MountainArea, MountainChanges, Mountains, erode_mountains, mountains_window,
 };
