@@ -5801,6 +5801,55 @@ fn an_island_chain_goes_into_the_heightmap_at_pen_up_as_one_undo_step() {
     assert!(canvas_image(&mut h).as_raw() == after.1.as_raw());
 }
 
+/// The canvas above the card at its bottom.
+fn canvas_top(h: &mut Harness<'static, AppState>) -> Vec<u8> {
+    let image = canvas_image(h);
+    let rows = image.height().saturating_sub(100);
+    image::imageops::crop_imm(&image, 0, 0, image.width(), rows)
+        .to_image()
+        .into_raw()
+}
+
+#[test]
+#[ignore = "gpu"]
+fn cancel_stops_an_island_chain_with_no_change() {
+    use vale_app::globe::Finish;
+    use vale_app::ui::panels::CANCEL_FINISH;
+    let _gpu = one_gpu_test();
+    let mut h = island_chain_harness(7);
+    let globe = &mut h.state_mut().globe;
+    globe.finish_show = std::time::Duration::ZERO;
+    globe.set_rivers_sync(true);
+    globe.hold_island_erosion(true);
+    let before = (
+        all_levels(&h),
+        canvas_image(&mut h),
+        h.state().globe.edits(),
+    );
+    pen_line(&mut h, |_| {});
+    h.run_steps(2);
+    // The laid chain shows, and its erosion waits.
+    let globe = &h.state().globe;
+    assert_eq!(globe.finishing(), Some(Finish::Eroding));
+    assert!(globe.can_cancel_finish());
+    let top = canvas_top(&mut h);
+    let rows = before.1.height().saturating_sub(100);
+    let old_top = image::imageops::crop_imm(&before.1, 0, 0, before.1.width(), rows);
+    assert!(top != old_top.to_image().into_raw());
+
+    h.get_by_label(CANCEL_FINISH).click();
+    h.step();
+    h.state_mut().globe.hold_island_erosion(false);
+    run_until_idle(&mut h);
+    let globe = &h.state().globe;
+    assert!(globe.finishing().is_none() && !globe.can_cancel_finish());
+    assert!(!globe.can_undo());
+    assert_eq!(globe.edits(), before.2);
+    assert!(all_levels(&h) == before.0);
+    assert!(canvas_image(&mut h).as_raw() == before.1.as_raw());
+    assert!(h.query_by_label(CANCEL_FINISH).is_none());
+}
+
 #[test]
 #[ignore = "gpu"]
 fn two_equal_island_chain_strokes_give_equal_results() {
