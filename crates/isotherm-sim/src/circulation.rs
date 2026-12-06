@@ -339,7 +339,16 @@ impl Circulation {
                 geostrophic = add(geostrophic, scale(e.normal, speed / 2.0));
             }
             let tau = scale(self.scratch[i], 1.0 / WATER_DENSITY);
-            let mut ekman = balance(tau, c, EKMAN_DAMPING, 2.0 * omega * c[2]);
+            // R4 loop: ISOTHERM_EKD scales ε.
+            static EKD: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+            let ekd = EKMAN_DAMPING
+                * *EKD.get_or_init(|| {
+                    std::env::var("ISOTHERM_EKD")
+                        .ok()
+                        .and_then(|v| v.parse::<f64>().ok())
+                        .unwrap_or(1.0)
+                });
+            let mut ekman = balance(tau, c, ekd, 2.0 * omega * c[2]);
             if let Some(eps) = self.moc {
                 // O1 loop: the thermal overturning of the frictional
                 // zonal-momentum balance (Wright and Stocker 1991): the
