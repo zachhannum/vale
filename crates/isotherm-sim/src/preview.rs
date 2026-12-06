@@ -139,6 +139,16 @@ pub struct PreviewModel {
     /// 1 where the equilibrium evaporation bounds the evaporation of the
     /// open sea in the step, else 0.
     capped: Vec<f64>,
+    /// The water that the transport and the evaporation of the step
+    /// before brought to each column, `C + E`, in kg/(m² s).
+    supply: Vec<f64>,
+    dbg_r: Vec<f64>,
+    evap_prev: Vec<f64>,
+    conv: Vec<f64>,
+    conv_tmp: Vec<f64>,
+    conv_avg: Vec<f64>,
+    mass_mode: bool,
+    dbg: [[f64; 5]; 4],
     snowfall: Vec<f64>,
     runoff: Vec<f64>,
     cloud: Vec<f64>,
@@ -274,6 +284,14 @@ impl PreviewModel {
             surface_light: zeros(),
             ground_most: zeros(),
             capped: zeros(),
+            supply: zeros(),
+            dbg_r: zeros(),
+            evap_prev: zeros(),
+            conv: zeros(),
+            conv_tmp: zeros(),
+            conv_avg: zeros(),
+            mass_mode: std::env::var("ISOTHERM_RAIN_C").is_ok_and(|v| v == "mass"),
+            dbg: [[0.0; 5]; 4],
             snowfall: zeros(),
             runoff: zeros(),
             cloud: zeros(),
@@ -536,9 +554,18 @@ impl PreviewModel {
             let upslope = dot(wind[i], s.slope[i]);
             let qs = water::lifted_saturation(p, qs, dqs, upslope, s.lapse);
             let column = s.column(i);
-            let precip = water::precipitation(p, q, qs, column, s.dt);
+            let supply = if self.mass_mode {
+                // The water that the convergence of the wind brings to the
+                // column: `−ρ_a H_t q ∇·v`, and the evaporation.
+                let carried = column * p.transport_depth_m / p.humidity_depth_m;
+                p.convergence_factor * carried * q * (-divergence[i]).max(0.0) + self.evap_prev[i]
+            } else {
+                self.supply[i]
+            };
+            let precip = water::precipitation(p, q, qs, supply, s.land[i], column, s.dt);
             let rise = upslope - p.boundary_layer_m * divergence[i];
             self.precip[i] = precip;
+            self.dbg_r[i] = q / qs;
             self.moisture.rain[i] = precip;
             self.cloud[i] = water::cloud_cover(p, q / qs_cloud, rise, precip);
         }
@@ -995,6 +1022,7 @@ impl PreviewModel {
     /// multigrid of the energy balance.
     fn transport_humidity(&mut self) {
         let s = &self.setup;
+        self.supply.copy_from_slice(&self.moisture.humidity);
         self.humidity
             .advect(&self.grid, &s.air_mass, s.dt, &mut self.moisture.humidity);
         // `dq/dt = K ∇²(q + dq)`. A factor on all cells then keeps the
@@ -1029,6 +1057,77 @@ impl PreviewModel {
         if after > 0.0 {
             let fix = before / after;
             self.moisture.humidity.iter_mut().for_each(|q| *q *= fix);
+        }
+        // The convergence of the transport and the evaporation.
+        let factor = s.params.convergence_factor;
+        for i in 0..self.grid.len() {
+            let c = s.column(i) * (self.moisture.humidity[i] - self.supply[i]) / s.dt;
+            self.conv[i] = factor * c;
+            self.evap_prev[i] = self.evap[i];
+            let (lat, lon) = self.grid.lat_lon(i);
+            let (lat, lon) = (lat.to_degrees(), lon.to_degrees());
+            let b = if (-10.0..0.0).contains(&lat) && (-70.0..-50.0).contains(&lon) {
+                0
+            } else if (15.0..30.0).contains(&lat) && (0.0..30.0).contains(&lon) {
+                1
+            } else if (40.0..55.0).contains(&lat) && (-50.0..-20.0).contains(&lon) {
+                2
+            } else if (15.0..30.0).contains(&lat) && (-140.0..-120.0).contains(&lon) {
+                3
+            } else {
+                continue;
+            };
+            let d = &mut self.dbg[b];
+            d[0] += 1.0;
+            d[1] += c * DAY_S;
+            d[2] += self.evap[i] * DAY_S;
+            d[3] += self.dbg_r[i];
+            d[4] += self.precip[i] * DAY_S;
+        }
+        // Smooth the convergence: conservative passes between neighbors,
+        // then a relaxation in time.
+        let passes: usize = std::env::var("ISOTHERM_C_SMOOTH")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        let tau_days: f64 = std::env::var("ISOTHERM_C_TAU")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0);
+        for _ in 0..passes {
+            self.conv_tmp.copy_from_slice(&self.conv);
+            for i in 0..self.grid.len() {
+                let ai = self.grid.area(i);
+                let mut d = 0.0;
+                for e in self.grid.edges(i) {
+                    let j = e.neighbor as usize;
+                    let w = ai.min(self.grid.area(j)) / ai;
+                    d += 0.2 * w * (self.conv_tmp[j] - self.conv_tmp[i]);
+                }
+                self.conv[i] = self.conv_tmp[i] + d;
+            }
+        }
+        let relax = if tau_days > 0.0 {
+            1.0 - (-s.dt / (tau_days * DAY_S)).exp()
+        } else {
+            1.0
+        };
+        for i in 0..self.grid.len() {
+            self.conv_avg[i] += relax * (self.conv[i] - self.conv_avg[i]);
+            self.supply[i] = self.conv_avg[i] + self.evap[i];
+        }
+        if self.ledger.step % (360 * 86_400 / s.dt as u64) == 0 {
+            for (k, d) in self.dbg.iter().enumerate() {
+                let n = d[0];
+                eprintln!(
+                    "dbg box {k}: C {:.2} E {:.2} r {:.2} P {:.2} mm/day",
+                    d[1] / n,
+                    d[2] / n,
+                    d[3] / n,
+                    d[4] / n
+                );
+            }
+            self.dbg = [[0.0; 5]; 4];
         }
     }
 

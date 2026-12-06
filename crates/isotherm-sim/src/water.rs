@@ -79,15 +79,34 @@ pub fn excess(q: f64, c: f64, b: f64) -> f64 {
     }
 }
 
-/// The precipitation of a cell, in kg/(m² s): the water above the share
-/// `rain_humidity` of the saturation humidity `qs`, with the spread of the
-/// humidity inside the cell, which falls in the time scale of rain.
-/// `column` is `ρ_a H_q`, in kg/m². The rain of a step takes at most the
-/// water of the column.
-pub fn precipitation(p: &Params, q: f64, qs: f64, column: f64, dt: f64) -> f64 {
+/// The precipitation of a cell, in kg/(m² s), after Willeit et al. (2022),
+/// Eq. A44: the water that enters the column, `supply` = `C + E` in
+/// kg/(m² s), falls in the share `r / r_max` of the relative humidity
+/// `r = q / q_s`, and over land the water of the column falls at the rate
+/// `drizzle_rate r`. The water above the share `rain_humidity` of `qs`,
+/// with the spread of the humidity inside the cell after Smith (1990),
+/// falls in the time scale of rain. `column` is `ρ_a H_q`, in kg/m². The
+/// rain of a step takes at most the water of the column.
+pub fn precipitation(
+    p: &Params,
+    q: f64,
+    qs: f64,
+    supply: f64,
+    land: bool,
+    column: f64,
+    dt: f64,
+) -> f64 {
+    let r = (q / qs).max(0.0);
+    let share = (r / p.rain_max_humidity).min(1.0);
+    let converged = supply.max(0.0) * share;
+    let drizzle = if land {
+        p.drizzle_rate * r.min(1.0) * q.max(0.0) * column
+    } else {
+        0.0
+    };
     let fall = 1.0 - (-dt / p.rain_time_s).exp();
     let saturated = excess(q, p.rain_humidity * qs, p.rain_spread * qs) * fall * column / dt;
-    saturated.min(q.max(0.0) * column / dt)
+    (converged + drizzle + saturated).min(q.max(0.0) * column / dt)
 }
 
 /// The humidity at the height `z`, in m, of the humidity `q` of sea

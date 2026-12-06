@@ -179,6 +179,14 @@ pub struct Params {
     /// The half-width of the spread of the humidity inside a cell, as a
     /// share of the saturation humidity, after Smith (1990).
     pub rain_spread: f64,
+    /// The relative humidity `r_max` at which all of the water that enters
+    /// a column falls as rain, after Willeit et al. (2022).
+    pub rain_max_humidity: f64,
+    /// The factor of the convergence of the humidity in the rain.
+    pub convergence_factor: f64,
+    /// The rate at which the water of the air over land falls as rain at
+    /// saturation, `1 / τ_p`, in 1/s, after Willeit et al. (2022).
+    pub drizzle_rate: f64,
     /// The factor of the time of the rain in the lift of the air on a
     /// slope.
     pub orographic: f64,
@@ -325,8 +333,11 @@ impl Params {
             field_capacity_kg: 150.0,
             wet_share: 0.75,
             rain_time_s: 7200.0,
-            rain_humidity: 0.71,
+            rain_humidity: 0.95,
             rain_spread: 0.15,
+            rain_max_humidity: 0.95,
+            convergence_factor: 1.0,
+            drizzle_rate: 0.0,
             orographic: 1.5,
             cloud_humidity: 0.25,
             cloud_humidity_shift: 0.1,
