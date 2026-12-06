@@ -28,7 +28,7 @@ use vale_app::headless;
 use vale_app::pen::{PenEvent, PenPhase, PenQueue};
 use vale_app::session::Session;
 use vale_app::ui::gradient::{DESKTOP, GRADIENT, band_row, stop_x};
-use vale_app::ui::panels::{BASIN_OUTLINE_HINT, BASIN_RIVER_HINT, CLEAR_OUTLINE};
+use vale_app::ui::panels::{BASIN_HELD_HINT, BASIN_OUTLINE_HINT};
 use vale_app::ui::{AppState, LayerRef, RasterSpec, Workspace, draw};
 use vale_import::geojson;
 use vale_store::{RasterDisplay, RasterId};
@@ -6156,7 +6156,7 @@ fn basin_outline_samples() -> Vec<vale_app::globe::brush::Sample> {
 }
 
 /// Draws the outline of `basin_outline_samples` with the pen API, one
-/// sample in each frame.
+/// sample in each frame, and waits for the held basin of the outline.
 fn pen_outline(h: &mut Harness<'static, AppState>) {
     h.state_mut().globe.pen_down();
     for sample in basin_outline_samples() {
@@ -6166,7 +6166,7 @@ fn pen_outline(h: &mut Harness<'static, AppState>) {
     }
     h.state_mut().globe.pen_up();
     h.step();
-    settle(h);
+    wait_held(h);
 }
 
 /// The points of a line of a basin stroke of these samples on the CPU.
@@ -6188,30 +6188,40 @@ fn basin_points(
 
 #[test]
 #[ignore = "gpu"]
-fn the_outline_stroke_waits_for_the_first_river_of_the_basin() {
+fn the_outline_stroke_makes_a_held_basin_with_no_rivers() {
     let _gpu = one_gpu_test();
     let mut h = basin_harness(7);
+    let ground = h.state().globe.map.snapshot();
     let before = all_levels(&h);
-    // The first stroke draws the outline. It changes no texels and makes
-    // no undo step.
+    // The outline alone makes a basin, which is held until it is applied.
     pen_outline(&mut h);
     let globe = &h.state().globe;
+    assert_eq!(globe.holding(), Some(Mode::Basin));
+    assert_eq!(globe.basin_rivers(), 0);
     assert!(all_levels(&h) == before);
-    assert!(!globe.can_undo());
-    let outline = basin_points(&h, basin_outline_samples());
-    assert_eq!(globe.basin_outline(), Some(outline.as_slice()));
-    let (closed, river) = globe.basin_preview().unwrap();
-    assert!(closed.len() > 20 && river.is_empty(), "{}", closed.len());
-    // The second stroke draws the first river, and the basin follows.
-    pen_line(&mut h, |_| {});
-    settle(&mut h);
+    let (closed, rivers) = globe.basin_preview().unwrap();
+    assert!(closed.len() > 20 && rivers.is_empty(), "{}", closed.len());
+    // A tap draws no river.
+    h.state_mut().globe.pen_down();
+    let tap = ridge_samples()[0];
+    let globe = &mut h.state_mut().globe;
+    globe.pen_sample(tap, std::time::Instant::now());
+    h.step();
+    h.state_mut().globe.pen_up();
+    wait_held(&mut h);
+    assert_eq!(h.state().globe.basin_rivers(), 0);
+    assert_eq!(h.state().globe.holding(), Some(Mode::Basin));
+
+    h.state_mut().globe.apply_held();
+    run_until_idle(&mut h);
     let globe = &h.state().globe;
-    assert!(globe.basin_outline().is_none());
+    assert!(globe.holding().is_none());
     assert!(globe.basin_preview().is_none());
-    assert!(all_levels(&h) != before);
-    assert!(globe.can_undo());
-    // One undo takes the basin away.
-    assert!(h.state_mut().globe.undo());
+    let cpu = cpu_basin(&h, &ground, Vec::new());
+    assert!(all_levels(&h) == cpu);
+    // A basin that changes the ground is one undo step.
+    let changed = cpu != before;
+    assert_eq!(h.state_mut().globe.undo(), changed);
     h.run_steps(2);
     assert!(all_levels(&h) == before);
     assert!(!h.state().globe.can_undo());
@@ -6257,25 +6267,35 @@ fn a_held_basin_follows_the_settings_until_it_is_applied() {
 }
 
 #[test]
-fn another_mode_or_tool_drops_the_outline_of_the_basin() {
-    let outline: Vec<V3> = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]
-        .iter()
-        .map(|&(lon, lat)| lonlat_to_dir(lon, lat))
-        .collect();
+#[ignore = "gpu"]
+fn another_mode_or_tool_applies_a_held_basin() {
+    let _gpu = one_gpu_test();
     for change in [
         (|g: &mut vale_app::globe::Globe| g.brush.mode = Mode::Range) as fn(&mut _),
         |g| g.tool = Tool::Pan,
     ] {
-        let mut h = harness();
-        let globe = &mut h.state_mut().globe;
-        globe.tool = Tool::Brush;
-        globe.brush.mode = Mode::Basin;
-        globe.set_basin_outline(Some(outline.clone()));
-        h.run_steps(2);
-        assert!(h.state().globe.basin_outline().is_some());
+        let mut h = basin_harness(7);
+        let ground = h.state().globe.map.snapshot();
+        let before = all_levels(&h);
+        pen_outline(&mut h);
+        assert_eq!(h.state().globe.holding(), Some(Mode::Basin));
+        pen_line(&mut h, |_| {});
+        wait_held(&mut h);
+        assert_eq!(h.state().globe.basin_rivers(), 1);
+        // The lines of the basin follow the brush of the basin mode.
+        let cpu = cpu_basin(&h, &ground, vec![ridge_samples()]);
         change(&mut h.state_mut().globe);
+        run_until_idle(&mut h);
+        let globe = &h.state().globe;
+        assert!(globe.holding().is_none());
+        assert!(globe.basin_preview().is_none());
+        let app = all_levels(&h);
+        assert!(app != before);
+        assert!(app == cpu);
+        // The basin is one undo step.
+        assert!(h.state_mut().globe.undo());
         h.run_steps(2);
-        assert!(h.state().globe.basin_outline().is_none());
+        assert!(all_levels(&h) == before);
     }
 }
 
@@ -6321,7 +6341,8 @@ fn a_basin_stroke_gives_the_levels_of_the_cpu_basin() {
     let changed = cpu.iter().zip(&before).filter(|(a, b)| a != b).count();
     assert!(changed > 2000, "{changed}");
     assert!(app == cpu);
-    assert_eq!(globe.stats.last().unwrap().id, 2);
+    // The outline and the river are one stroke.
+    assert_eq!(globe.stats.last().unwrap().id, 1);
 }
 
 #[test]
@@ -6353,7 +6374,7 @@ fn painting_does_not_wait_for_the_basin() {
     assert!(!globe.basin_pending());
     assert!(globe.can_undo());
     assert!(all_levels(&h) != before);
-    assert_eq!(globe.stats.last().unwrap().id, 2);
+    assert_eq!(globe.stats.last().unwrap().id, 1);
 }
 
 /// The samples of the second river of the basin tests: a line from the
@@ -6402,6 +6423,7 @@ fn cpu_basin(
 /// second river while the basin is held.
 fn two_river_basin(h: &mut Harness<'static, AppState>) {
     pen_outline(h);
+    assert_eq!(h.state().globe.basin_rivers(), 0);
     pen_line(h, |_| {});
     wait_held(h);
     assert_eq!(h.state().globe.basin_rivers(), 1);
@@ -6435,9 +6457,9 @@ fn a_second_river_stroke_adds_a_river_to_the_held_basin() {
     let one = cpu_basin(&h, &ground, vec![ridge_samples()]);
     assert!(cpu != one, "the second river changes the basin");
     assert!(app == cpu);
-    // Both rivers are one stroke and one undo step.
+    // The outline and both rivers are one stroke and one undo step.
     let globe = &h.state().globe;
-    assert_eq!(globe.stats.last().unwrap().id, 2);
+    assert_eq!(globe.stats.last().unwrap().id, 1);
     assert!(h.state_mut().globe.undo());
     h.run_steps(2);
     assert!(all_levels(&h) == before);
@@ -6456,13 +6478,18 @@ fn undo_river_gives_the_basin_of_the_rivers_before_it() {
     let globe = &h.state().globe;
     assert_eq!(globe.holding(), Some(Mode::Basin));
     assert_eq!(globe.basin_rivers(), 1);
-    // A basin with one river has no river to take away.
+    // Undo river on the last river gives the basin of the outline.
     h.state_mut().globe.undo_river();
-    assert_eq!(h.state().globe.basin_rivers(), 1);
+    wait_held(&mut h);
+    let globe = &h.state().globe;
+    assert_eq!(globe.holding(), Some(Mode::Basin));
+    assert_eq!(globe.basin_rivers(), 0);
+    h.state_mut().globe.undo_river();
+    assert_eq!(h.state().globe.basin_rivers(), 0);
 
     h.state_mut().globe.apply_held();
     run_until_idle(&mut h);
-    assert!(all_levels(&h) == cpu_basin(&h, &ground, vec![ridge_samples()]));
+    assert!(all_levels(&h) == cpu_basin(&h, &ground, Vec::new()));
 }
 
 /// Draws the outline of a basin around the stroke of the uplift tests with
@@ -6488,7 +6515,7 @@ fn mouse_outline(h: &mut Harness<'static, AppState>) {
     }
     button(h, egui::PointerButton::Primary, corners[0], false);
     h.step();
-    settle(h);
+    wait_held(h);
 }
 
 #[test]
@@ -6498,12 +6525,13 @@ fn one_undo_puts_back_the_ground_from_before_a_basin_stroke() {
     let mut h = basin_harness(7);
     let before = (all_levels(&h), canvas_image(&mut h));
     mouse_outline(&mut h);
-    assert!(h.state().globe.basin_outline().is_some());
+    assert_eq!(h.state().globe.holding(), Some(Mode::Basin));
     assert!(all_levels(&h) == before.0);
+    // A river, and then the basin is applied.
     let basin = (uplift_stroke(&mut h), canvas_image(&mut h));
     assert!(basin.0 != before.0);
     assert!(basin.1.as_raw() != before.1.as_raw());
-    assert_eq!(h.state().globe.stats.last().unwrap().id, 2);
+    assert_eq!(h.state().globe.stats.last().unwrap().id, 1);
 
     assert!(h.state_mut().globe.undo());
     assert!(all_levels(&h) == before.0);
@@ -6552,22 +6580,12 @@ fn the_brush_panel_has_the_basin_mode_and_its_sliders() {
         "Channel width",
         "Floodplain",
         "Strength",
-        CLEAR_OUTLINE,
+        "Undo river",
+        "Apply",
+        BASIN_HELD_HINT,
     ] {
         assert!(h.query_all_by_label(name).next().is_none(), "{name}");
     }
-    // An outline that waits for its first river has a button that drops it.
-    let outline = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)];
-    let outline = outline.map(|(lon, lat)| lonlat_to_dir(lon, lat)).to_vec();
-    h.state_mut().globe.set_basin_outline(Some(outline));
-    h.run_steps(2);
-    // The hint shows in the panel and on the canvas, beside the button.
-    assert_eq!(h.query_all_by_label(BASIN_RIVER_HINT).count(), 2);
-    h.get_by_label(CLEAR_OUTLINE).click();
-    h.run_steps(2);
-    assert!(h.state().globe.basin_outline().is_none());
-    assert!(h.query_by_label(BASIN_OUTLINE_HINT).is_some());
-    assert!(h.query_by_label(CLEAR_OUTLINE).is_none());
     // The sliders set the density and the seed of the world.
     set_slider(&mut h, "Density", 120.0);
     set_slider(&mut h, "Seed", 42.0);

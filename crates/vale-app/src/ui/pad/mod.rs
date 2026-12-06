@@ -4410,46 +4410,31 @@ fn image_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, 
 const HELD_BUTTON: f32 = 120.0;
 const HELD_STATE: f32 = 132.0;
 
-/// What the card of a basin or an ocean ridge shows.
-#[derive(Clone, Copy, PartialEq)]
-enum HeldCard {
-    /// The outline of the next basin waits for its first river.
-    Outline,
-    /// A stroke is held, and the flag is true while it follows the settings.
-    Held(bool),
-}
-
 /// The card of a held ocean ridge or basin, at the bottom of the canvas
 /// above the readout: its state, and the Discard and Apply buttons. A held
-/// basin with 2 rivers or more also has the Undo river button. The outline
-/// of the next basin shows the hint of its first river and the Clear
-/// button. An open panel pushes the card to its right. On a narrow screen,
-/// the card leaves out the text of the state, and the buttons get narrower.
+/// basin with a river also has the Undo river button. An open panel pushes
+/// the card to its right. On a narrow screen, the card leaves out the text
+/// of the state, and the buttons get narrower.
 fn held_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, rects: &Rects) {
     let globe = &state.globe;
-    let outline = globe.brushing() && globe.brush.mode == Mode::Basin;
-    let card = match globe.holding() {
-        Some(_) => HeldCard::Held(globe.held_updating()),
-        None if outline && globe.basin_outline().is_some() => HeldCard::Outline,
-        None => return finish_card(ctx, state, controls, rects),
-    };
+    if globe.holding().is_none() {
+        return finish_card(ctx, state, controls, rects);
+    }
+    // The stroke follows the settings.
+    let spinner = globe.held_updating();
     let mut buttons = vec![(panels::DISCARD, theme::WARN)];
-    if globe.basin_rivers() >= 2 {
+    if globe.basin_rivers() > 0 {
         buttons.push((panels::UNDO_RIVER, theme::ACCENT));
     }
     if globe.holding() == Some(Mode::Trench) {
         buttons.push((panels::FLIP_SIDE, theme::ACCENT));
     }
     buttons.push((panels::APPLY, theme::ACCENT));
-    let text = match card {
-        HeldCard::Outline => {
-            buttons = vec![(panels::CLEAR_OUTLINE, theme::WARN)];
-            panels::BASIN_RIVER_HINT
-        }
-        HeldCard::Held(true) => panels::UPDATING,
-        HeldCard::Held(false) => panels::READY,
+    let text = if spinner {
+        panels::UPDATING
+    } else {
+        panels::READY
     };
-    let spinner = card == HeldCard::Held(true);
     let lead = if spinner { 24.0 } else { 0.0 };
     let text_width = ctx.fonts_mut(|fonts| {
         let galley = fonts.layout_no_wrap(text.to_string(), theme::body(), theme::MUTE);
@@ -4509,7 +4494,6 @@ fn held_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls,
     );
     let globe = &mut state.globe;
     match clicked {
-        Some(panels::CLEAR_OUTLINE) => globe.set_basin_outline(None),
         Some(panels::DISCARD) => globe.discard_held(),
         Some(panels::APPLY) => globe.apply_held(),
         Some(panels::UNDO_RIVER) => globe.undo_river(),

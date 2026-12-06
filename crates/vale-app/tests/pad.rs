@@ -4509,29 +4509,19 @@ fn the_ocean_ridge_panel_has_no_buttons_before_a_stroke() {
 
 #[test]
 fn the_basin_panel_shows_the_step_of_the_outline() {
-    use vale_app::globe::math::lonlat_to_dir;
     for size in [BOARDS[0], BOARDS[1]] {
         let mut h = pad(size);
         tap(&mut h, "Brush settings");
         choose_mode(&mut h, "Basin");
         assert!(h.query_by_label(panels::BASIN_OUTLINE_HINT).is_some());
-        assert!(control(&h, panels::CLEAR_OUTLINE).is_none());
+        assert!(h.query_by_label(panels::BASIN_HELD_HINT).is_none());
+        // The card of a held basin shows only after the outline.
+        for name in [panels::DISCARD, panels::UNDO_RIVER, panels::APPLY] {
+            assert!(control(&h, name).is_none(), "{size:?}: {name}");
+        }
         // The outline sets the size, so the strip has no size slider.
         assert!(control(&h, STRIP_SIZE).is_none(), "{size:?}");
-        // An outline waits for its main river.
-        let outline = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)];
-        let outline = outline.map(|(lon, lat)| lonlat_to_dir(lon, lat)).to_vec();
-        h.state_mut().globe.set_basin_outline(Some(outline));
-        h.run_steps(2);
-        assert!(h.query_by_label(panels::BASIN_RIVER_HINT).is_some());
-        let button = control(&h, panels::CLEAR_OUTLINE).unwrap();
-        assert!(button.height() >= 44.0, "{size:?}: {button:?}");
-        check_controls(&h, &format!("{size:?} with an outline"));
-        screenshot::save(&mut h, &format!("pad-basin-outline-{}", size.0));
-        tap(&mut h, panels::CLEAR_OUTLINE);
-        assert!(h.state().globe.basin_outline().is_none());
-        assert!(h.query_by_label(panels::BASIN_OUTLINE_HINT).is_some());
-        assert!(control(&h, panels::CLEAR_OUTLINE).is_none());
+        check_controls(&h, &format!("{size:?} before the outline"));
     }
 }
 
@@ -17201,7 +17191,7 @@ fn pen_places(h: &mut Pad, places: impl IntoIterator<Item = (f64, f64)>) {
 
 #[test]
 #[ignore = "gpu"]
-fn a_held_basin_with_two_rivers_has_three_buttons_that_fit() {
+fn a_held_basin_has_the_buttons_of_its_rivers_and_they_fit() {
     let _gpu = one_gpu_test();
     let ((width, height), safe) = IPHONES[0];
     let sizes = BOARDS.map(|size| (size, [0.0; 4]));
@@ -17233,10 +17223,16 @@ fn a_held_basin_with_two_rivers_has_three_buttons_that_fit() {
             }
         }
         outline.push(corners[0]);
+        // The outline alone makes a held basin with no rivers.
         pen_places(&mut h, outline);
-        assert!(h.state().globe.basin_outline().is_some(), "{size:?}");
-        pen_places(&mut h, (0..=20).map(|i| (-15.0 + 1.5 * f64::from(i), 0.0)));
+        assert_eq!(h.state().globe.holding(), Some(Mode::Basin), "{size:?}");
+        assert_eq!(h.state().globe.basin_rivers(), 0, "{size:?}");
         assert!(control(&h, panels::UNDO_RIVER).is_none(), "{size:?}");
+        for name in [panels::DISCARD, panels::APPLY] {
+            assert!(control(&h, name).is_some(), "{size:?}: {name}");
+        }
+        pen_places(&mut h, (0..=20).map(|i| (-15.0 + 1.5 * f64::from(i), 0.0)));
+        assert!(control(&h, panels::UNDO_RIVER).is_some(), "{size:?}");
         pen_places(&mut h, (0..=10).map(|i| (5.0, 12.0 - f64::from(i))));
         let globe = &h.state().globe;
         assert_eq!(globe.holding(), Some(Mode::Basin), "{size:?}");
@@ -17247,9 +17243,13 @@ fn a_held_basin_with_two_rivers_has_three_buttons_that_fit() {
         }
         check_controls(&h, &format!("{size:?} with a held basin"));
         screenshot::save(&mut h, &format!("pad-held-basin-{}", size.0));
-        // Undo river leaves one river, and its button goes away.
+        // Undo river takes the rivers away one by one, and the basin of
+        // the outline stays held.
         tap(&mut h, panels::UNDO_RIVER);
         assert_eq!(h.state().globe.basin_rivers(), 1, "{size:?}");
+        h.run_steps(2);
+        tap(&mut h, panels::UNDO_RIVER);
+        assert_eq!(h.state().globe.basin_rivers(), 0, "{size:?}");
         h.run_steps(2);
         assert!(control(&h, panels::UNDO_RIVER).is_none(), "{size:?}");
         assert_eq!(h.state().globe.holding(), Some(Mode::Basin), "{size:?}");

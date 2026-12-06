@@ -1498,9 +1498,6 @@ pub struct Globe {
     islander: Islander,
     /// The elevation range of `map` that the brush and the rivers follow.
     range: Elevation,
-    /// The outline of the next basin. The next basin stroke draws its first
-    /// river.
-    basin_outline: Option<Vec<V3>>,
     /// The newest channel map that went to the GPU.
     channels: Option<Arc<ChannelMap>>,
     /// The window of small rivers that the view asks for.
@@ -1569,7 +1566,6 @@ impl Globe {
             basiner: Basiner::new(false),
             islander: Islander::new(false),
             range: Elevation::default(),
-            basin_outline: None,
             channels: None,
             chosen: None,
             window: None,
@@ -2476,7 +2472,6 @@ impl Globe {
         self.eroder.cancel();
         self.basiner.cancel();
         self.islander.cancel();
-        self.basin_outline = None;
         self.channels = None;
         self.channels_sent = false;
         self.chosen = None;
@@ -2505,7 +2500,6 @@ impl Globe {
         self.eroder.cancel();
         self.basiner.cancel();
         self.islander.cancel();
-        self.basin_outline = None;
         self.channels = None;
         self.channels_sent = false;
         self.window = None;
@@ -2979,9 +2973,8 @@ impl Globe {
     }
 
     /// The lines of a basin in screen points: the outline, which closes,
-    /// and the rivers. The outline shows while the pen draws it and while
-    /// it waits for its first river. The rivers show until their basin goes
-    /// to the GPU, and while the basin is held.
+    /// and the rivers. They show until their basin goes to the GPU, and
+    /// while the basin is held.
     pub fn basin_preview(&self) -> Option<(Vec<Pos2>, Vec<Vec<Pos2>>)> {
         // A point closer to the last point than 1.5 points is left out.
         let screen = |dirs: &[V3]| -> Vec<Pos2> {
@@ -3006,8 +2999,7 @@ impl Globe {
                 (screen(basin.line.outline()), rivers.collect())
             });
         }
-        let outline = self.basin_outline.as_ref()?;
-        Some((screen(outline), Vec::new()))
+        None
     }
 
     /// The center line of an ocean ridge or a trench in screen points, while
@@ -3127,17 +3119,6 @@ impl Globe {
             }
         }
         Some(points)
-    }
-
-    /// The outline of the next basin. The next basin stroke draws its first
-    /// river.
-    pub fn basin_outline(&self) -> Option<&[V3]> {
-        self.basin_outline.as_deref()
-    }
-
-    /// Sets the outline of the next basin. `None` clears it.
-    pub fn set_basin_outline(&mut self, outline: Option<Vec<V3>>) {
-        self.basin_outline = outline;
     }
 
     /// The last stroke of the line or polygon tool that ended.
@@ -3854,10 +3835,6 @@ impl Globe {
     /// `true` if the brush needs one more frame.
     #[tracing::instrument(name = "globe.advance", skip_all)]
     pub fn advance(&mut self, now: Instant) -> bool {
-        // Another tool or another mode drops the outline of the next basin.
-        if self.tool != Tool::Brush || self.brush.mode != Mode::Basin {
-            self.basin_outline = None;
-        }
         let zooming = self.run_zoom_test(now);
         self.details.idle_frame();
         if self.format.is_none() {
@@ -4147,33 +4124,10 @@ impl Globe {
                                     Islanding::new(&self.brush, km, seed, n, sample.radius);
                                 active.island = Some(island);
                             }
-                            // The first basin stroke draws the outline, and
-                            // the second one draws the first river.
+                            // A basin stroke draws the outline. The later
+                            // strokes of the held basin draw its rivers.
                             if self.brush.mode == Mode::Basin {
-                                match self.basin_outline.take() {
-                                    Some(outline) => {
-                                        let rain = self.world_rain;
-                                        let spec = self.brush.basin_spec(km, seed, rain);
-                                        active.basin = Some(Basining {
-                                            line: BasinLine::new(spec, &outline, n),
-                                            asked: false,
-                                            done: false,
-                                            shown: false,
-                                        });
-                                        active.held = Some(Held {
-                                            mode: Mode::Basin,
-                                            size: (self.brush.size_points, self.brush.lock),
-                                            radius: sample.radius,
-                                            drawn_flow: self.brush.flow,
-                                            flow: self.brush.flow,
-                                            spec: HeldSpec::Basin(spec),
-                                            wanted: (HeldSpec::Basin(spec), self.brush.flow),
-                                            changed: time,
-                                            apply: false,
-                                        });
-                                    }
-                                    None => active.outline = Some(Vec::new()),
-                                }
+                                active.outline = Some(Vec::new());
                             }
                             let spec = match &active.ridge {
                                 Some(Ridging {
@@ -4254,6 +4208,7 @@ impl Globe {
                     }
                 }
                 Input::Up => {
+                    let radius = self.brush.radius(self.radius());
                     if let Some(active) = self.stroke.as_mut().filter(|a| !a.ended) {
                         active.ended = true;
                         let map = &self.map;
@@ -4281,19 +4236,42 @@ impl Globe {
                         if let Some(basin) = &mut active.basin {
                             basin.extend(&stamps);
                             stamps.clear();
+                            // A tap draws no river.
+                            if basin.line.len() < 2 {
+                                basin.line.pop_river();
+                            }
                         }
                         if let Some(island) = &mut active.island {
                             island.extend(&stamps);
                             stamps.clear();
                         }
-                        // An outline with an area waits for its first river.
+                        // An outline with an area makes a held basin with no
+                        // rivers.
                         if let Some(mut outline) = active.outline.take() {
                             outline.extend(stamps.drain(..).map(|s| s.center));
                             let (km, n) = (self.world_km, map.face_size());
                             let rain = self.world_rain;
                             let spec = self.brush.basin_spec(km, self.world_seed, rain);
-                            let usable = BasinLine::new(spec, &outline, n).has_outline();
-                            self.basin_outline = usable.then_some(outline);
+                            let line = BasinLine::new(spec, &outline, n);
+                            if line.has_outline() {
+                                active.basin = Some(Basining {
+                                    line,
+                                    asked: false,
+                                    done: false,
+                                    shown: false,
+                                });
+                                active.held = Some(Held {
+                                    mode: Mode::Basin,
+                                    size: (self.brush.size_points, self.brush.lock),
+                                    radius,
+                                    drawn_flow: self.brush.flow,
+                                    flow: self.brush.flow,
+                                    spec: HeldSpec::Basin(spec),
+                                    wanted: (HeldSpec::Basin(spec), self.brush.flow),
+                                    changed: active.sampled.unwrap_or_else(Instant::now),
+                                    apply: false,
+                                });
+                            }
                         }
                         if let Some(sea) = &mut active.sea {
                             let time = active.sampled.unwrap_or_else(Instant::now);
@@ -4507,11 +4485,13 @@ impl Globe {
         let Some(held) = &mut active.held else {
             return;
         };
-        // A line that changes no texel holds nothing. The erosion of a held
-        // trench waits until the stroke is applied.
+        // A line that changes no texel holds nothing. A basin stays held for
+        // its rivers. The erosion of a held trench waits until the stroke is
+        // applied.
         let sent = active.ridge.as_ref().is_none_or(Ridging::all_sent);
         let done = active.basin.as_ref().is_none_or(|b| b.done);
-        if sent && done && active.touched.iter().all(Option::is_none) {
+        let empty = active.touched.iter().all(Option::is_none);
+        if sent && done && active.basin.is_none() && empty {
             active.held = None;
             return;
         }
@@ -4668,10 +4648,10 @@ impl Globe {
         basin.map_or(0, |b| b.line.rivers())
     }
 
-    /// Takes the last river away from a held basin with 2 rivers or more,
-    /// and makes the basin again from the other rivers.
+    /// Takes the last river away from a held basin, and makes the basin
+    /// again from the outline and the other rivers.
     pub fn undo_river(&mut self) {
-        if self.holding() != Some(Mode::Basin) || self.basin_rivers() < 2 {
+        if self.holding() != Some(Mode::Basin) || self.basin_rivers() == 0 {
             return;
         }
         let Some(basin) = self.stroke.as_mut().and_then(|a| a.basin.as_mut()) else {
@@ -5027,10 +5007,6 @@ impl Globe {
             return;
         };
         if !basin.asked {
-            if !basin.line.has_river() {
-                basin.done = true;
-                return;
-            }
             // The heightmap holds the ground from before the stroke.
             let map = tracing::info_span!("heightmap.snapshot").in_scope(|| self.map.snapshot());
             self.basiner.request(map, basin.line.clone());
