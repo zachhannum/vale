@@ -294,6 +294,18 @@ fn coast_map() -> Heightmap {
     map
 }
 
+/// The Valleys setting of the mountain modes: 0.3, or the variable
+/// `SEA_LOOK_VALLEYS`.
+fn valleys() -> f64 {
+    std::env::var("SEA_LOOK_VALLEYS").map_or(0.3, |v| v.parse().unwrap())
+}
+
+/// The Variance setting of the mountain modes: 0.5, or the variable
+/// `SEA_LOOK_VARIANCE`.
+fn variance() -> f64 {
+    std::env::var("SEA_LOOK_VARIANCE").map_or(0.5, |v| v.parse().unwrap())
+}
+
 /// The ground under the mountain modes, in meters.
 const RANGE_GROUND_M: f64 = 200.0;
 
@@ -998,6 +1010,8 @@ impl Strokes {
                 seed: self.seed,
                 limits: Limits::default(),
                 plateau: 0.0,
+                valleys: valleys(),
+                variance: variance(),
             };
             let m = Mountains::grow(area, &map, old.as_ref());
             let t_new = t.elapsed().as_secs_f64();
@@ -1049,6 +1063,8 @@ impl Strokes {
             seed: self.seed + more,
             limits: Limits::default(),
             plateau,
+            valleys: valleys(),
+            variance: variance(),
         };
         let t = std::time::Instant::now();
         let mountains = Mountains::new(area, &map);

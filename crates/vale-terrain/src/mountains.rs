@@ -52,6 +52,11 @@ const WOBBLE_SIZE: f64 = 0.3;
 /// The weights of the flood: the distance from the foot, the smooth noise,
 /// and the noise of each node.
 const PULL: f64 = 0.4;
+/// The change of the pull from place to place, and the largest head start
+/// of an outlet, in the units of the weights.
+const PULL_CHANGE: f64 = 1.2;
+const HEAD_START: f64 = 0.6;
+const SALT_HEAD: u32 = 0x68_6564;
 const SMOOTH: f64 = 0.45;
 const WHITE: f64 = 0.12;
 
@@ -66,10 +71,10 @@ const HILL_SLOPE: f64 = 0.6;
 /// The half-width of the floor of a valley, in node spacings for each
 /// square root of the drainage area in channel areas, and its largest
 /// number of those roots.
-const FLOOR: f64 = 0.25;
-const FLOOR_MOST: f64 = 10.0;
+const FLOOR: (f64, f64) = (0.1, 0.3);
+const FLOOR_MOST: (f64, f64) = (4.0, 12.0);
 /// The exponent of the drainage area in the slope of a river bed.
-const CONCAVITY: f64 = 0.55;
+const CONCAVITY: (f64, f64) = (0.5, 0.6);
 
 /// The scale of the beds at a height setting of `CALIBRATION_M`, the
 /// height setting below which the hillsides get gentler, and the soft cap
@@ -310,6 +315,13 @@ pub struct MountainArea {
     /// How much of the interior of a wide area drains into inner basins
     /// at a plateau, from 0 to 1. At 0, all rivers run to the edge.
     pub plateau: f64,
+    /// How wide and deep the large valleys are, from 0 to 1. At 0, the
+    /// valleys are narrow, and at 1 the large ones have wide floors and
+    /// cut deep into the range.
+    pub valleys: f64,
+    /// How much the large rivers and their basins differ in size, from 0
+    /// to 1. At 0, the basins along the edge have about the same size.
+    pub variance: f64,
 }
 
 /// One piece of a river: a straight bed from one node to the node below
@@ -492,6 +504,10 @@ impl Mountains {
             ..area
         };
         let s = SIZE_KM / area.world_km;
+        let v = area.valleys.clamp(0.0, 1.0);
+        let lerp = |r: (f64, f64)| r.0 + (r.1 - r.0) * v;
+        let (floor, floor_most, concavity) = (lerp(FLOOR), lerp(FLOOR_MOST), lerp(CONCAVITY));
+        let variance = area.variance.clamp(0.0, 1.0);
         let m_per_rad = area.world_km * 1000.0;
         let all: Vec<V3> = area.rings.iter().flatten().copied().collect();
         let middle = normalize(all.iter().fold([0.0; 3], |a, &p| add(a, p)));
@@ -659,11 +675,17 @@ impl Mountains {
                 } else {
                     0.0
                 };
+                // The pull toward the edge changes from place to place, so
+                // some rivers run straight out and others wander.
+                let pull = PULL
+                    * (1.0 + variance * PULL_CHANGE * smooth2(x, y, 1.5 * s, seed ^ SALT_HEAD ^ 2))
+                        .max(0.2);
                 -trough(k, x, y) - grain
-                    + PULL * foot[k] / s
+                    + pull * foot[k] / s
                     + SMOOTH
-                        * (0.65 * smooth2(x, y, 0.35 * s, seed)
-                            + 0.35 * smooth2(x, y, 0.12 * s, seed ^ 1))
+                        * (0.4 * smooth2(x, y, 1.0 * s, seed ^ 2)
+                            + 0.4 * smooth2(x, y, 0.35 * s, seed)
+                            + 0.2 * smooth2(x, y, 0.12 * s, seed ^ 1))
                     + WHITE
                         * unit(hash(
                             (first.0 + (k % nx) as i64) as u32,
@@ -722,6 +744,22 @@ impl Mountains {
         // The flood runs two times. First the inner basins flood the high
         // zone of a plateau, and then the outlets at the edge flood the rest,
         // with any part of the high zone that no inner basin reached.
+        // A seeded head start that changes slowly along the edge. Each node
+        // takes the head start of the outlet of its river, so a basin with a
+        // low head start grows faster all the way in and becomes large, and
+        // one with a high head start stays small.
+        let mut bias: Vec<f64> = (0..n)
+            .map(|k| {
+                if !outlet[k] {
+                    return 0.0;
+                }
+                let (x, y) = pos[k];
+                variance
+                    * HEAD_START
+                    * (0.7 * smooth2(x, y, 0.9 * s, seed ^ SALT_HEAD)
+                        + 0.3 * smooth2(x, y, 0.3 * s, seed ^ SALT_HEAD ^ 1))
+            })
+            .collect();
         let mut done = vec![false; n];
         for stage in 0..2 {
             let mut heap = BinaryHeap::new();
@@ -733,7 +771,7 @@ impl Mountains {
                 };
                 if seed_here && !done[k] {
                     done[k] = true;
-                    heap.push((key(weight[k]), k));
+                    heap.push((key(weight[k] + bias[k]), k));
                 }
             }
             while let Some((_, k)) = heap.pop() {
@@ -756,7 +794,8 @@ impl Mountains {
                     if !done[q] && (stage == 1 || high[q]) && !(kept_any && reaches(&down, k, q)) {
                         done[q] = true;
                         down[q] = k;
-                        heap.push((key(weight[q]), q));
+                        bias[q] = bias[k];
+                        heap.push((key(weight[q] + bias[q]), q));
                     }
                 }
             }
@@ -876,7 +915,7 @@ impl Mountains {
             let slope = HEAD_SLOPE
                 * gentle
                 * uplift(px, py, base[k])
-                * (area_of[k] / CHANNEL).max(1.0).powf(-CONCAVITY);
+                * (area_of[k] / CHANNEL).max(1.0).powf(-concavity);
             z[k] = z[d] + slope * len;
         }
 
@@ -929,7 +968,7 @@ impl Mountains {
                 y: (py, qy),
                 z: (z[k], z[d]),
                 base: base[k],
-                floor: (FLOOR * cell * ((area_of[k] / CHANNEL).sqrt().min(FLOOR_MOST) - 1.0))
+                floor: (floor * cell * ((area_of[k] / CHANNEL).sqrt().min(floor_most) - 1.0))
                     .max(0.0)
                     * if inner[k] { INNER_FLOOR } else { 1.0 },
                 hill: if inner[k] { INNER_HILL } else { 1.0 },
@@ -1380,6 +1419,8 @@ mod tests {
             seed,
             limits: Limits::default(),
             plateau: 0.0,
+            valleys: 0.3,
+            variance: 0.6,
         }
     }
 

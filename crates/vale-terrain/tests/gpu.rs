@@ -8,10 +8,11 @@ use vale_terrain::{
     CoarseHeights, ErodeBrush, Erosion, FACES, FIELD_WGSL, FLOODPLAINS_KM, FlowMap, GROUP_STAMPS,
     GpuHeightmap, GpuPyramid, GpuTiles, Heightmap, Hotspot, HotspotLine, HotspotPlan,
     LINE_SEGMENTS, LINE_SPACING, Limits, LinePlan, Margin, MarginStroke, Mode, OuterFlow, Plateau,
-    PlateauStroke, Pyramid, RIDGE_SLOTS, Readback, Ridge, RidgeLine, RidgePlan, SEAMOUNT_SLOTS,
-    STAMP_SLOTS, Scarp, ScarpStroke, SeamountStroke, Seamounts, Stamp, StampPlan, TILE_SIZE,
-    TILES_WGSL, TexelRect, Trench, TrenchLine, TrenchMargin, TrenchPlan, TrenchSide, WINDOW_CELLS,
-    Window, WindowHeights, channel_map, pyramid_layout, tiles_layout, window_channels,
+    PlateauStroke, Pyramid, RIDGE_SLOTS, RangeLine, RangePlan, RangeSpec, Readback, Ridge,
+    RidgeLine, RidgePlan, SEAMOUNT_SLOTS, STAMP_SLOTS, Scarp, ScarpStroke, SeamountStroke,
+    Seamounts, Stamp, StampPlan, TILE_SIZE, TILES_WGSL, TexelRect, Trench, TrenchLine,
+    TrenchMargin, TrenchPlan, TrenchSide, WINDOW_CELLS, Window, WindowHeights, channel_map,
+    pyramid_layout, tiles_layout, window_channels,
 };
 
 /// The largest difference between a GPU level and a CPU level after raise,
@@ -3651,8 +3652,7 @@ fn ridge_spec(radius: f64) -> Ridge {
     }
 }
 
-/// The settings of a brush of the stroke line: an ocean ridge, a trench, or a
-/// hotspot.
+/// The settings of a brush of the stroke line: an ocean ridge or a range.
 trait LineSpec: Copy {
     type Line;
     type Plan: std::ops::Deref<Target = LinePlan>;
@@ -3714,6 +3714,43 @@ impl LineSpec for Ridge {
         plan: &RidgePlan,
     ) -> bool {
         map.ridge(queue, enc, plan)
+    }
+}
+
+impl LineSpec for RangeSpec {
+    type Line = RangeLine;
+    type Plan = RangePlan;
+    fn line(self, n: usize) -> RangeLine {
+        RangeLine::new(self, n)
+    }
+    fn radius(line: &RangeLine) -> f64 {
+        line.spec().radius
+    }
+    fn push(line: &mut RangeLine, dir: V3, flow: f64) {
+        line.push(dir, flow);
+    }
+    fn len(line: &RangeLine) -> usize {
+        line.len()
+    }
+    fn plan(line: &RangeLine, from: usize) -> RangePlan {
+        line.plan(from)
+    }
+    fn margin(line: &RangeLine, p: V3) -> f64 {
+        line.margin(p)
+    }
+    fn lay(map: &mut Heightmap, plan: &RangePlan) {
+        map.range(plan);
+    }
+    fn line_of(plan: &mut RangePlan) -> &mut LinePlan {
+        &mut plan.line
+    }
+    fn pass(
+        map: &GpuHeightmap,
+        queue: &wgpu::Queue,
+        enc: &mut wgpu::CommandEncoder,
+        plan: &RangePlan,
+    ) -> bool {
+        map.range(queue, enc, plan)
     }
 }
 
@@ -3838,7 +3875,7 @@ fn ridge_line_in<S: LineSpec>(
 }
 
 impl Gpu {
-    /// Adds the line of a plan to the GPU heightmap, as the
+    /// Adds the ridge or the range of a plan to the GPU heightmap, as the
     /// app does: the ground from before the stroke goes to each rectangle
     /// of the plan, then the pass runs. `start` holds that ground.
     fn ridge<S: LineSpec>(&self, map: &GpuHeightmap, start: &Heightmap, plan: &S::Plan) {
@@ -4058,6 +4095,7 @@ fn gpu_line_pieces_match_whole_plans() {
     let cross = [(-10.0, -5.0), (8.0, 5.0), (8.0, -5.0), (-10.0, 5.0)];
     assert_pieces_match("ridge, S-bend", &start, ridge_spec(0.05), &RIDGE_BEND);
     assert_pieces_match("ridge, crossing", &start, ridge_spec(0.1), &cross);
+    assert_pieces_match("range", &start, range_spec(0.05), &RIDGE_BEND);
     let trench = Trench {
         arc: true,
         back_arc: true,
@@ -4552,6 +4590,91 @@ fn gpu_margin_matches_cpu_with_more_than_one_field() {
     let run = margin_run(&start, margin_spec(), &centers, 0.03);
     assert_margin("more than one field", &run, &[0]);
     assert!(run.batches > 1, "{}", run.batches);
+}
+
+fn range_spec(radius: f64) -> RangeSpec {
+    RangeSpec {
+        radius,
+        height: 20000.0,
+        spacing: 0.3 * radius,
+        seed: 7,
+        limits: Limits::default(),
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn gpu_range_matches_cpu_for_a_straight_stroke() {
+    let start = smooth_ground(256);
+    for radius in [0.05, 0.1, 0.2] {
+        let places = [(-12.0, 5.0), (-12.0 + 250.0 * radius, -3.0)];
+        let run = ridge_run(&start, range_spec(radius), &places, false, false);
+        assert_ridge(&format!("range, straight, radius {radius}"), &run, &[0]);
+        assert_eq!(run.skipped, 0);
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn gpu_range_matches_cpu_across_a_face_edge() {
+    let start = smooth_ground(256);
+    let run = ridge_run(&start, range_spec(0.1), &RIDGE_BEND, false, false);
+    assert_ridge("range, S-bend across a face edge", &run, &[0, 2]);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn gpu_range_matches_cpu_at_a_cube_corner() {
+    let start = smooth_ground(256);
+    // Faces 0, 2, and 4 meet at longitude 45 and latitude 35.264.
+    let places = [(36.0, 28.0), (45.0, 35.264), (50.0, 44.0)];
+    let run = ridge_run(&start, range_spec(0.1), &places, false, false);
+    assert_ridge("range, cube corner", &run, &[0, 2, 4]);
+}
+
+/// The distance along a long line is large, so the place of a texel needs
+/// most of the digits of a 32-bit number.
+#[test]
+#[ignore = "gpu"]
+fn gpu_range_matches_cpu_on_a_large_face() {
+    let start = smooth_ground(2048);
+    let places = [
+        (-40.0, -20.0),
+        (-10.0, 12.0),
+        (20.0, -10.0),
+        (44.0, 24.0),
+        (60.0, 20.0),
+    ];
+    let run = ridge_run(&start, range_spec(0.03), &places, false, false);
+    assert_ridge("range, large face", &run, &[0, 2]);
+    assert!(run.plans > 3, "{}", run.plans);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn gpu_range_with_limits_matches_cpu() {
+    let start = Heightmap::new(256, 30000);
+    let limits = Limits {
+        floor: 29800,
+        ceiling: 40000,
+    };
+    let spec = RangeSpec {
+        limits,
+        ..range_spec(0.1)
+    };
+    let run = ridge_run(&start, spec, &RIDGE_BEND, false, false);
+    assert_ridge("range, floor and ceiling", &run, &[0, 2]);
+    let levels = run.levels.iter().flatten();
+    let (low, high) = levels.fold((u16::MAX, 0), |(low, high), l| (low.min(*l), high.max(*l)));
+    assert_eq!((low, high), (30000, 40000));
+}
+
+#[test]
+#[ignore = "gpu"]
+fn gpu_range_in_steps_matches_one_plan_on_the_cpu() {
+    let start = smooth_ground(256);
+    let run = ridge_run(&start, range_spec(0.1), &RIDGE_BEND, true, false);
+    assert_ridge("range, S-bend in steps", &run, &[0, 2]);
 }
 
 fn trench_spec(radius: f64, side: TrenchSide, margin: TrenchMargin) -> Trench {

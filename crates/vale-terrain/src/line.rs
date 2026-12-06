@@ -236,6 +236,13 @@ impl StrokeLine {
         self.points.last().map_or(0.0, |point| point.u)
     }
 
+    /// The direction and the flow of each point with a distance along the
+    /// line in `u`.
+    pub(crate) fn points_in(&self, u: std::ops::RangeInclusive<f64>) -> Vec<(V3, f64)> {
+        let points = self.points.iter().filter(|point| u.contains(&point.u));
+        points.map(|point| (point.dir, point.flow)).collect()
+    }
+
     /// The direction of point `j` and its distance along the line.
     pub(crate) fn point(&self, j: usize) -> (V3, f64) {
         (self.points[j].dir, self.points[j].u)
