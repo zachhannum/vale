@@ -1393,6 +1393,27 @@ impl PreviewModel {
             }
             self.cre_sum.iter_mut().for_each(|x| *x = 0.0);
         }
+        // R12 loop: ISOTHERM_DSE_W=1 spreads the heat of the rain over the
+        // equatorial deformation radius by the share of the weak
+        // temperature gradient (Sobel and Bretherton 2000).
+        let mut band_rain = vec![0.0; RAIN_BANDS];
+        if std::env::var("ISOTHERM_DSE_W").is_ok() {
+            let mut sums = vec![[0.0; 2]; RAIN_BANDS];
+            for (i, &k) in self.rain_band.iter().enumerate() {
+                let a = self.grid.area(i);
+                sums[usize::from(k)][0] += a * self.precip[i];
+                sums[usize::from(k)][1] += a;
+            }
+            for (k, r) in band_rain.iter_mut().enumerate() {
+                let mut x = [0.0; 2];
+                for (sum, &f) in sums.iter().zip(&self.rain_kernel[k * RAIN_BANDS..]) {
+                    x[0] += f * sum[0];
+                    x[1] += f * sum[1];
+                }
+                *r = x[0] / x[1].max(1e-30);
+            }
+        }
+        let spread = std::env::var("ISOTHERM_DSE_W").is_ok();
         for i in 0..n {
             let t = st.temperature[i];
             // The outgoing infrared comes from the free air above the cell.
@@ -1649,7 +1670,14 @@ impl PreviewModel {
                 self.lead_dq[i] = (1.0 - a) * (fa + wa);
             }
             if dse.is_some() {
-                net += p.lv * (self.precip[i] - self.evap[i]);
+                let rain = if spread {
+                    let w = self.rain_share[i];
+                    w * band_rain[usize::from(self.rain_band[i])] + (1.0 - w) * self.precip[i]
+                } else {
+                    self.precip[i]
+                };
+                // The evaporation of the step before, in kg/(m² s).
+                net += p.lv * (rain - self.evap_prev[i]);
             }
             self.diag[i] = diag;
             self.rhs[i] = net;
@@ -1945,6 +1973,31 @@ impl PreviewModel {
             self.circulation
                 .month_end_from(&self.grid, s, &self.ledger.means);
             self.humidity.month_end(&self.grid, s, &self.ledger.means);
+            if std::env::var("ISOTHERM_DSE").is_ok() {
+                let st = &self.state;
+                let (mut lo, mut hi) = ((f64::INFINITY, 0), (f64::NEG_INFINITY, 0));
+                for i in 0..self.grid.len() {
+                    let t = st.temperature[i];
+                    if t < lo.0 || t.is_nan() {
+                        lo = (t, i);
+                    }
+                    if t > hi.0 {
+                        hi = (t, i);
+                    }
+                }
+                let pm = self.precip.iter().cloned().fold(0.0, f64::max) * DAY_S;
+                let em = self.evap.iter().cloned().fold(0.0, f64::max) * DAY_S;
+                eprintln!(
+                    "dbgdse T min {:.1} at {:?} max {:.1} at {:?} land {} P max {:.1} E max {:.1}",
+                    lo.0,
+                    self.grid.lat_lon(lo.1),
+                    hi.0,
+                    self.grid.lat_lon(hi.1),
+                    s.land[hi.1],
+                    pm,
+                    em
+                );
+            }
         }
         self.ledger.add_energy(absorbed, outgoing);
         self.ledger
