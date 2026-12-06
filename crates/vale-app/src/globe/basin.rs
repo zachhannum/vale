@@ -206,7 +206,7 @@ mod tests {
 
             // A new request gives its own result, not the one before it.
             basiner.request(ground(), line());
-            let short = BasinLine::new(line().spec(), line().outline(), N);
+            let short = BasinLine::new(line().spec(), &line().outline()[..2], N);
             basiner.request(ground(), short);
             assert!(wait(&mut basiner).rects.is_empty());
             assert!(!basiner.pending());
@@ -220,7 +220,7 @@ mod tests {
         basiner.cancel();
         // The next request arrives, and the canceled basin stops before
         // its end.
-        let short = BasinLine::new(line().spec(), line().outline(), N);
+        let short = BasinLine::new(line().spec(), &line().outline()[..2], N);
         basiner.request(ground(), short);
         assert!(wait(&mut basiner).rects.is_empty());
         assert_eq!(basiner.finished.load(Ordering::Relaxed), 1);

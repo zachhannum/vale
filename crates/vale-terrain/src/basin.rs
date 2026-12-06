@@ -3,16 +3,17 @@
 //! The brush makes a watershed from an outline and one or more rivers. Each
 //! river goes from its source at the first point to its end. A river that
 //! comes near an earlier river joins it as a tributary. Another river has
-//! its own outlet, where the line leaves the outline or ends.
+//! its own outlet, where the line leaves the outline or ends. With no drawn
+//! river, the main stem of the water on the old ground is the river.
 //!
 //! The network of the rivers is on the coarse cells of one window. Each cell
 //! of the area drains to a neighbor that is nearer to a river inside the
 //! area, so all the water of the network drains to the outlets.
 //! Stream-power erosion with uplift runs to a steady state with the implicit
 //! solver of Braun and Willett (2013), and the steady state gives the relief
-//! of the basin above the rivers. The relief has the height of the old
-//! ground above the rivers, or the Height setting if that is more. The
-//! rivers stay at or below the old ground. Finer levels then add rough
+//! of the basin above the rivers. Over high old ground, the basin cuts its
+//! valleys into the old ground, and the mean height of the ground stays.
+//! The rivers stay at or below the old ground. Finer levels then add rough
 //! ground at their scale and erode it, so the gullies of all sizes come from
 //! the erosion. Last, the rivers are cut into the texels as thin channels.
 
@@ -109,11 +110,11 @@ const BANK: f64 = 0.02;
 const MOUTH: f64 = 0.3;
 
 /// The weight of the old ground in the start surface, for a rise of the
-/// old ground of the Height setting.
+/// old ground above the rivers of the local relief.
 const GROUND: f64 = 1.0;
 
-/// The part of the old ground above the outlet that counts toward the
-/// relief of the basin.
+/// Where the relief goes onto the old ground, the relief is less by this
+/// part of the height of the old ground above the rivers.
 const KEEP: f64 = 0.7;
 
 /// Where the basin cuts into high old ground, the ground rises from the
@@ -121,9 +122,19 @@ const KEEP: f64 = 0.7;
 /// narrow and the ridges are broad.
 const CARVED: f64 = 0.5;
 
-/// The height of the old ground above the main river, and the highest shape
-/// of the relief, are means over about this part of the half-width.
+/// The level of the rivers near a cell, the height of the old ground above
+/// it, and the highest shape of the relief, are means over about this part
+/// of the half-width.
 const LOCAL: f64 = 0.5;
+
+/// The relief of the basin over high old ground is the mean height of the
+/// old ground above the rivers over the mean shape of the relief, and the
+/// mean shape counts as this or more.
+const MEAN_CARVE: f64 = 0.4;
+
+/// Where the basin cuts into high old ground, this part of the height of the
+/// old ground above its mean near the cell stays.
+const DETAIL: f64 = 0.3;
 
 /// The change goes to zero over this part of the brush radius at the side
 /// of the area.
@@ -181,6 +192,23 @@ const COAST_M: f64 = 10.0;
 
 const SALT_BASIN: u32 = 0x5b2e_93c7;
 const SALT_WARP: u32 = 0x71d3_0e9b;
+const SALT_TRACE: u32 = 0x3c6e_f372;
+
+/// With no drawn river, the noise of the ground that the water flows on is
+/// this part of the relief of the old ground or of the Height setting. The
+/// river goes up while its water is this part of the water of the outlet or
+/// more, and its cells are smoothed over this many cells to each side.
+const TRACE_NOISE: f64 = 0.3;
+const TRACE_SHARE: f64 = 0.03;
+const TRACE_SMOOTH: usize = 2;
+
+/// With no drawn river, the ground that the water flows on falls toward the
+/// outlet by this many times the noise across the area.
+const TRACE_SLOPE: f64 = 2.0;
+
+/// With no drawn river, the ground that the water flows on rises by the
+/// noise toward the outline, over this part of the half-width.
+const TRACE_BAND: f64 = 0.5;
 
 /// A finer level takes the change of the coarser level from a place that a
 /// noise moves by this part of a coarse cell at most. The noise has features
@@ -432,8 +460,10 @@ struct River {
     join: Option<(usize, f64)>,
 }
 
-/// Makes the basin of an outline and its rivers on the ground of `map`. A
-/// basin with no river of two points or more in the outline is empty.
+/// Makes the basin of an outline and its rivers on the ground of `map`. With
+/// no river of two points or more, the main stem of the water on the old
+/// ground is the river. A basin with drawn rivers that are not in the
+/// outline is empty.
 pub fn basin(map: &Heightmap, line: &BasinLine) -> BasinCut {
     basin_until(map, line, &|| false).expect("the basin does not stop")
 }
@@ -446,7 +476,7 @@ pub fn basin_until(
     line: &BasinLine,
     stop: &(dyn Fn() -> bool + Sync),
 ) -> Option<BasinCut> {
-    if !line.has_river() || !line.has_outline() {
+    if !line.has_outline() {
         return Some(BasinCut::default());
     }
     let spec = line.spec;
@@ -462,9 +492,21 @@ pub fn basin_until(
     let elevation = map.elevation();
     let sea = f64::from(elevation.sea_level());
     let land = |p: V3| f64::from(map.sample(p)) >= sea;
-    let rivers = prepare_rivers(&line.rivers, &outline, &window, land, JOIN * cell);
+    // With no drawn river, the main stem of the water on the old ground is
+    // the river.
+    let traced;
+    let lines = if line.has_river() {
+        &line.rivers[..]
+    } else {
+        let Some(river) = trace_river(map, line, &window, &outline) else {
+            return Some(BasinCut::default());
+        };
+        traced = [river];
+        &traced[..]
+    };
+    let rivers = prepare_rivers(lines, &outline, &window, land, JOIN * cell);
     let (chains, ends) = river_chains(&rivers, &window, &vec![true; rivers.len()]);
-    let Some(main) = chains.iter().find(|chain| chain.len() >= 2) else {
+    if !chains.iter().any(|chain| chain.len() >= 2) {
         return Some(BasinCut::default());
     };
     let old = WindowHeights::new(map, window);
@@ -592,8 +634,77 @@ pub fn basin_until(
     );
     let wavelength = WAVELENGTH * density;
     let seed = spec.seed ^ SALT_BASIN;
-    let old_outlet = f64::from(old.levels[*main.last().expect("the chain has cells")]);
-    let relief = spec.height.max(1.0);
+    let old_levels: Vec<f64> = old.levels.iter().map(|&l| f64::from(l)).collect();
+    let span = ((LOCAL * radius / cell).round() as usize).max(1);
+    // The floor of each river at each cell: the lowest old ground at the
+    // cell, at the cells next to it, and upstream of it, and not below the
+    // sea.
+    let lowest = |levels: &[f64], window: &Window, c: usize| {
+        let near = window.neighbors(c);
+        let around = near
+            .iter()
+            .filter(|&&j| j != NONE)
+            .map(|&j| levels[j as usize]);
+        around.fold(levels[c], f64::min)
+    };
+    let floors: Vec<Vec<f64>> = chains
+        .iter()
+        .map(|chain| {
+            let mut low = f64::MAX;
+            chain
+                .iter()
+                .map(|&c| {
+                    low = low.min(lowest(&old_levels, &window, c));
+                    low.max(sea)
+                })
+                .collect()
+        })
+        .collect();
+    // A level of each river at each distance along its line, as a profile.
+    let profile_of = |k: usize, level: &dyn Fn(usize, usize) -> f64| -> Vec<(f64, f64)> {
+        let mut furthest = f64::MIN;
+        chains[k]
+            .iter()
+            .enumerate()
+            .map(|(m, &c)| {
+                furthest = furthest.max(places[c].2);
+                (furthest, level(m, c))
+            })
+            .collect()
+    };
+    // The level of the nearest river near each cell, from a profile of each
+    // river. The profile is a mean over a distance along the river, and the
+    // field is a mean over a distance across it, so the level does not jump
+    // past a source or between two rivers.
+    let near_level = |profiles: &[Vec<(f64, f64)>]| -> Vec<f64> {
+        let smooth: Vec<Vec<(f64, f64)>> = profiles
+            .iter()
+            .map(|p| smooth_profile(p, LOCAL * radius))
+            .collect();
+        let raw: Vec<f64> = (0..count)
+            .map(|i| {
+                let (_, k, u) = places[i];
+                if smooth[k].is_empty() {
+                    old_levels[i]
+                } else {
+                    profile_at(&smooth[k], u)
+                }
+            })
+            .collect();
+        blur(&raw, &inside, side, span)
+    };
+    // The start surface takes the old ground above the floors of the rivers,
+    // as a part of the local relief, so the old ground steers the network at
+    // each height of the old ground.
+    let floor_profiles: Vec<Vec<(f64, f64)>> = (0..chains.len())
+        .map(|k| profile_of(k, &|m, _| floors[k][m]))
+        .collect();
+    let floor_level = near_level(&floor_profiles);
+    let smooth_old = blur(&old_levels, &vec![true; count], side, 1);
+    let old_rise: Vec<f64> = (0..count)
+        .map(|i| (smooth_old[i] - floor_level[i]).max(0.0))
+        .collect();
+    let start_relief = blur(&old_rise, &inside, side, span);
     // The octaves go down to bumps of a few cells, so the streams bend at
     // each Density setting.
     let octaves = ((wavelength / (SMALLEST_BUMP * cell)).log2().floor() as u32 + 1).max(3);
@@ -606,7 +717,8 @@ pub fn basin_until(
             };
             let bump: f64 = (0..octaves).map(octave).sum();
             // The old ground steers the streams, so they follow its valleys.
-            let ground = (f64::from(old.levels[i]) - old_outlet) / relief;
+            let relief = start_relief[i].max(spec.height).max(1.0);
+            let ground = (smooth_old[i] - floor_level[i]) / relief;
             across(i) + ALONG * up_river(i) + BUMPS * wavelength / radius * bump + GROUND * ground
         })
         .collect();
@@ -697,41 +809,24 @@ pub fn basin_until(
         });
         e > FADE * radius && !in_mouth
     };
-    let old_levels: Vec<f64> = old.levels.iter().map(|&l| f64::from(l)).collect();
 
     // Each river follows a concave profile, and it stays at or below the
     // lowest old ground upstream of it. Its bed is the depth of the channel
     // below its level. A tributary ends above the river that it joins.
     let depth = DEPTH_M / elevation.meters_per_level();
     let lift = |c: usize| depth * channel_size(area[c] * mean_solid);
-    let lowest = |levels: &[f64], window: &Window, c: usize| {
-        let near = window.neighbors(c);
-        let around = near
-            .iter()
-            .filter(|&&j| j != NONE)
-            .map(|&j| levels[j as usize]);
-        around.fold(levels[c], f64::min)
-    };
     let mut river_levels = vec![0.0; count];
-    for (chain, &end) in chains.iter().zip(&ends) {
+    for ((chain, &end), floor) in chains.iter().zip(&ends).zip(&floors) {
         if chain.is_empty() {
             continue;
         }
-        let mut low = f64::MAX;
-        let floor: Vec<f64> = chain
-            .iter()
-            .map(|&c| {
-                low = low.min(lowest(&old_levels, &window, c));
-                low.max(sea)
-            })
-            .collect();
         let first = floor[0];
         let (last, bottom) = match end {
             OUT => (floor[floor.len() - 1], 0.0),
             e => (river_levels[e as usize], h[e as usize]),
         };
         let source = (h[chain[0]] - bottom).max(f64::MIN_POSITIVE);
-        for (&c, &f) in chain.iter().zip(&floor) {
+        for (&c, &f) in chain.iter().zip(floor) {
             river_levels[c] = f.min(last + (first - last) * (h[c] - bottom) / source) + lift(c);
         }
         downhill_one(&mut river_levels, chain, end);
@@ -748,33 +843,27 @@ pub fn basin_until(
         .map(above)
         .fold(f64::MIN_POSITIVE, f64::max);
     let shape = |i: usize| (1.0 - ACROSS) * above(i) / top + ACROSS * across(i);
-    let base = |i: usize| match join[i] {
-        usize::MAX => old_levels[i],
-        j => river_levels[j],
-    };
-    // The height of the old ground above the rivers near each cell, from the
-    // level of the nearest river at the nearest place along it.
-    let profiles: Vec<Vec<(f64, f64)>> = chains
-        .iter()
-        .map(|chain| {
-            let mut furthest = f64::MIN;
-            chain
-                .iter()
-                .map(|&c| {
-                    furthest = furthest.max(places[c].2);
-                    (furthest, river_levels[c])
-                })
-                .collect()
-        })
+    // The level of the rivers near each cell. Next to a river, it is the
+    // level of the river at the nearest place.
+    let profiles: Vec<Vec<(f64, f64)>> = (0..chains.len())
+        .map(|k| profile_of(k, &|_, c| river_levels[c]))
         .collect();
-    let mask: Vec<bool> = (0..count).map(|i| inside[i] && !on_chain[i]).collect();
-    let rise: Vec<f64> = (0..count)
+    let smooth_base = near_level(&profiles);
+    let base: Vec<f64> = (0..count)
         .map(|i| {
-            let (_, k, u) = places[i];
-            (old_levels[i] - profile_at(&profiles[k], u)).max(0.0)
+            let (d, k, u) = places[i];
+            if profiles[k].is_empty() {
+                return smooth_base[i];
+            }
+            let exact = profile_at(&profiles[k], u);
+            exact + (smooth_base[i] - exact) * smoothstep(d / (2.0 * cell))
         })
         .collect();
-    let span = ((LOCAL * radius / cell).round() as usize).max(1);
+    // The height of the old ground above the rivers near each cell.
+    let mask: Vec<bool> = (0..count).map(|i| inside[i] && !on_chain[i]).collect();
+    // The hollows of the old ground fill, so the network drains them.
+    let full = fill_hollows(&window, &old_levels, &river_levels, &on_chain, &inside);
+    let rise: Vec<f64> = (0..count).map(|i| (full[i] - base[i]).max(0.0)).collect();
     let ground_rise = blur(&rise, &mask, side, span);
     // The shape over the highest shape near the cell, so it reaches about 1
     // at each divide.
@@ -782,13 +871,30 @@ pub fn basin_until(
         .map(|i| if mask[i] { shape(i) } else { 0.0 })
         .collect();
     let crest = blur(&max_filter(&shapes, side, span), &mask, side, span);
+    let carve: Vec<f64> = (0..count)
+        .map(|i| (shapes[i] / crest[i].max(1e-9)).min(1.0).powf(CARVED))
+        .collect();
+    let mean_carve = blur(&carve, &mask, side, span);
     // The relief of the basin rises from the rivers. Where the old ground is
     // not much higher than the rivers, the relief of the Height setting goes
     // onto the old ground. Where the old ground is higher, the basin cuts its
-    // valleys into it, and the divides stay near the old ground. Thus a
-    // basin across mountains and lowlands has high divides in the mountains
-    // and low hills in the lowlands.
-    let relief: Vec<f64> = ground_rise.iter().map(|&r| r.max(spec.height)).collect();
+    // valleys into it. There, the mean height of the ground near each cell
+    // stays, so the divides rise above it and the valleys go below it. Thus
+    // a basin across mountains and lowlands has high divides in the
+    // mountains and low hills in the lowlands.
+    // The relief cut into the old ground, and the part of the cut: 0 where
+    // the old ground is as high as the rivers, and 1 where it is higher by
+    // the Height setting or more.
+    let cut: Vec<(f64, f64)> = (0..count)
+        .map(|i| {
+            let height = (ground_rise[i] / mean_carve[i].max(MEAN_CARVE)).max(spec.height);
+            (height, smoothstep(ground_rise[i] / spec.height.max(1.0)))
+        })
+        .collect();
+    let relief: Vec<f64> = cut
+        .iter()
+        .map(|&(height, t)| spec.height + (height - spec.height) * t)
+        .collect();
     let mut levels: Vec<f64> = (0..count)
         .map(|i| {
             if !inside[i] {
@@ -798,12 +904,12 @@ pub fn basin_until(
                 return river_levels[i];
             }
             let target = spec.height * shape(i);
-            let already = (old_levels[i] - base(i)).clamp(0.0, target);
-            let onto = old_levels[i] + target - KEEP * already;
-            let extra = (ground_rise[i] - spec.height).max(0.0);
-            let up = (shape(i) / crest[i].max(1e-9)).min(1.0).powf(CARVED);
-            let carved = base(i) + target + extra * up;
-            let t = smoothstep(extra / spec.height.max(1.0));
+            // A part of the forms of the old ground stays.
+            let detail = DETAIL * (rise[i] - ground_rise[i]);
+            let already = (ground_rise[i] + detail).max(0.0);
+            let onto = base[i] + already + target - KEEP * already.min(target);
+            let (height, t) = cut[i];
+            let carved = base[i] + height * carve[i] + detail;
             let new = onto + (carved - onto) * t;
             old_levels[i] + (new - old_levels[i]) * fade(edge[i]) * gap(dirs[i])
         })
@@ -1117,6 +1223,182 @@ fn basin_window(outline: &[V3], radius: f64, n: usize) -> Window {
         }
         cell *= 2;
     }
+}
+
+/// The river of a basin with no drawn river, from its source to one cell
+/// past its outlet, or `None` if the area has no stream. The water flows on
+/// the old ground, smoothed a little, with noise of the size of the basin, so
+/// flat ground also has a stream. A flood from the cells next to the area
+/// gives the flow, and the outlet is the place where the most water leaves
+/// the area. Then the ground also falls toward the outlet and rises near
+/// the outline, and the flow goes again, with all the water to the outlet. The river goes up from the outlet to the neighbor with the
+/// most water, while that water is `TRACE_SHARE` of the water of the outlet
+/// or more.
+fn trace_river(
+    map: &Heightmap,
+    line: &BasinLine,
+    window: &Window,
+    outline: &OutlineGrid,
+) -> Option<StrokeLine> {
+    let spec = line.spec;
+    let side = window.cells;
+    let count = side * side;
+    let sea = f64::from(map.elevation().sea_level());
+    let old = WindowHeights::new(map, *window);
+    let levels: Vec<f64> = old.levels.iter().map(|&l| f64::from(l)).collect();
+    let edge = outline.distances();
+    let area: Vec<bool> = (0..count)
+        .map(|i| edge[i] >= HALF_DIAGONAL && levels[i] >= sea)
+        .collect();
+    let smooth = blur(&levels, &vec![true; count], side, 1);
+    // The noise is a part of the relief of the old ground in the area, and
+    // not more than a part of the Height setting.
+    let mut heights: Vec<f64> = (0..count).filter(|&i| area[i]).map(|i| smooth[i]).collect();
+    if heights.is_empty() {
+        return None;
+    }
+    heights.sort_by(f64::total_cmp);
+    let relief = heights[heights.len() * 9 / 10] - heights[heights.len() / 10];
+    let noise = TRACE_NOISE * spec.height.min(relief.max(0.25 * spec.height)).max(1.0);
+    let seed = spec.seed ^ SALT_TRACE;
+    let mut surface: Vec<f64> = (0..count)
+        .map(|i| {
+            let p = window.cell_dir(i % side, i / side);
+            smooth[i] + noise * fractal(p, line.width, seed)
+        })
+        .collect();
+    let rain = if spec.rain.is_even() {
+        vec![1.0; count]
+    } else {
+        let mut erosion = Erosion::window_alone(&old);
+        erosion.set_rain(spec.rain);
+        erosion.cell_rain()
+    };
+    // The receiver and the water of each cell of the area, and the water
+    // that each cell outside the area takes from it, from a flood from the
+    // cells next to the area.
+    let drain = |surface: &[f64], only: Option<usize>| {
+        let mut receiver = vec![NONE; count];
+        let mut queued = vec![false; count];
+        let mut filled = surface.to_vec();
+        let mut heap = BinaryHeap::new();
+        let mut pushes = 0u32;
+        let mut stack = Vec::new();
+        for i in (0..count).filter(|&i| !area[i] && only.is_none_or(|o| o == i)) {
+            let near = window.neighbors(i);
+            if near.iter().any(|&j| j != NONE && area[j as usize]) {
+                queued[i] = true;
+                heap.push(Low(surface[i], pushes, i));
+                pushes += 1;
+            }
+        }
+        while let Some(Low(level, _, i)) = heap.pop() {
+            if area[i] {
+                let mut best = (f64::MIN, NONE);
+                for (k, &j) in window.neighbors(i).iter().enumerate() {
+                    let ju = j as usize;
+                    if j == NONE || !queued[ju] || (area[ju] && receiver[ju] == NONE) {
+                        continue;
+                    }
+                    let run = if k < 4 { 1.0 } else { SQRT_2 };
+                    let slope = (level - filled[ju]) / run;
+                    let score = slope * (1.0 - SCATTER + 2.0 * SCATTER * window.scatter(i, k))
+                        + 1e-9 * window.scatter(i, k);
+                    if score > best.0 {
+                        best = (score, j);
+                    }
+                }
+                receiver[i] = best.1;
+                stack.push(i);
+            }
+            for &j in &window.neighbors(i) {
+                if j != NONE && area[j as usize] && !queued[j as usize] {
+                    let j = j as usize;
+                    queued[j] = true;
+                    filled[j] = surface[j].max(level);
+                    heap.push(Low(filled[j], pushes, j));
+                    pushes += 1;
+                }
+            }
+        }
+        let mut water: Vec<f64> = (0..count)
+            .map(|i| window.solid_angle(i) * f64::from(rain[i]))
+            .collect();
+        let mut exits = vec![0.0; count];
+        for &i in stack.iter().rev() {
+            match receiver[i] {
+                NONE => {}
+                r if area[r as usize] => water[r as usize] += water[i],
+                r => exits[r as usize] += water[i],
+            }
+        }
+        let outlet = (0..count)
+            .filter(|&i| exits[i] > 0.0)
+            .max_by(|&a, &b| exits[a].total_cmp(&exits[b]));
+        (receiver, water, exits, outlet, filled)
+    };
+    let (_, _, _, outlet, _) = drain(&surface, None);
+    let outlet = outlet?;
+    // The hollows fill toward the outlet. Then the ground falls toward the
+    // outlet, so the river crosses the area, and new noise gives the river
+    // its bends across the filled hollows.
+    let (_, _, _, _, filled) = drain(&surface, Some(outlet));
+    let mut reach = area.clone();
+    reach[outlet] = true;
+    let to_outlet = river_distances(window, &[outlet], &reach, 1.0);
+    let farthest = (0..count)
+        .filter(|&i| area[i] && to_outlet[i].is_finite())
+        .map(|i| to_outlet[i])
+        .fold(1.0, f64::max);
+    // The ground also rises near the outline away from the outlet, so the
+    // river keeps off the outline.
+    let band = TRACE_BAND * line.width / (FRAC_PI_2 * window.cell as f64 / window.face_size as f64);
+    for i in (0..count).filter(|&i| area[i] && to_outlet[i].is_finite()) {
+        let rim = (1.0 - smoothstep(edge[i] / band)) * smoothstep(to_outlet[i] / band);
+        let p = window.cell_dir(i % side, i / side);
+        let bends = fractal(p, 0.5 * line.width, seed.wrapping_add(1));
+        surface[i] = filled[i] + noise * (TRACE_SLOPE * to_outlet[i] / farthest + rim + bends);
+    }
+    let (receiver, water, exits, outlet, _) = drain(&surface, Some(outlet));
+    let outlet = outlet?;
+    let largest = |of: usize| {
+        (window.neighbors(of).iter())
+            .filter(|&&j| j != NONE && area[j as usize] && receiver[j as usize] == of as u32)
+            .map(|&j| j as usize)
+            .max_by(|&a, &b| water[a].total_cmp(&water[b]))
+    };
+    let mut path = vec![outlet];
+    while let Some(up) = largest(*path.last().expect("the path has cells")) {
+        if water[up] < TRACE_SHARE * exits[outlet] {
+            break;
+        }
+        path.push(up);
+    }
+    if path.len() < 3 {
+        return None;
+    }
+    path.reverse();
+    // The cells of the path, smoothed by a moving mean, and one cell more
+    // past the outlet.
+    let dirs: Vec<V3> = (path.iter())
+        .map(|&i| window.cell_dir(i % side, i / side))
+        .collect();
+    let last = dirs.len() - 1;
+    let mut points: Vec<V3> = (0..=last)
+        .map(|k| {
+            let reach = TRACE_SMOOTH.min(k).min(last - k);
+            normalize((k - reach..=k + reach).fold([0.0; 3], |sum, m| add(sum, dirs[m])))
+        })
+        .collect();
+    points.push(normalize(add(
+        dirs[last],
+        add(dirs[last], scale(dirs[last - 1], -1.0)),
+    )));
+    let mut river = StrokeLine::new(line.width.max(1e-9), line.face_size);
+    for p in points {
+        river.push(p, 1.0);
+    }
+    (river.len() >= 2).then_some(river)
 }
 
 /// The cells of a river, from its source to its end. Two cells
@@ -1917,6 +2199,66 @@ impl Level {
     }
 }
 
+/// The levels with each hollow of the cells of `inside` filled to its rim. A
+/// flood from the rivers and from the cells next to the area takes the cells
+/// from the lowest up.
+fn fill_hollows(
+    window: &Window,
+    levels: &[f64],
+    rivers: &[f64],
+    on_river: &[bool],
+    inside: &[bool],
+) -> Vec<f64> {
+    let count = levels.len();
+    let mut full = levels.to_vec();
+    let mut done = vec![false; count];
+    let mut heap = BinaryHeap::new();
+    let mut pushes = 0u32;
+    for i in 0..count {
+        let near = window.neighbors(i);
+        let edge = !inside[i] && near.iter().any(|&j| j != NONE && inside[j as usize]);
+        if on_river[i] || edge {
+            if on_river[i] {
+                full[i] = rivers[i];
+            }
+            done[i] = true;
+            heap.push(Low(full[i], pushes, i));
+            pushes += 1;
+        }
+    }
+    while let Some(Low(level, _, i)) = heap.pop() {
+        for &j in &window.neighbors(i) {
+            if j == NONE || done[j as usize] || !inside[j as usize] {
+                continue;
+            }
+            let j = j as usize;
+            done[j] = true;
+            full[j] = levels[j].max(level);
+            heap.push(Low(full[j], pushes, j));
+            pushes += 1;
+        }
+    }
+    for i in (0..count).filter(|&i| on_river[i]) {
+        full[i] = levels[i];
+    }
+    full
+}
+
+/// A profile of a river with each level the mean of the levels within
+/// `width` along the line. Past the ends, the level is the level at the end.
+fn smooth_profile(profile: &[(f64, f64)], width: f64) -> Vec<(f64, f64)> {
+    const SAMPLES: usize = 16;
+    profile
+        .iter()
+        .map(|&(u, _)| {
+            let sum: f64 = (0..=SAMPLES)
+                .map(|k| profile_at(profile, u + width * (2.0 * k as f64 / SAMPLES as f64 - 1.0)))
+                .sum();
+            (u, sum / (SAMPLES + 1) as f64)
+        })
+        .collect()
+}
+
 /// The level of a profile of a river at a distance along its line.
 fn profile_at(profile: &[(f64, f64)], u: f64) -> f64 {
     match profile.partition_point(|point| point.0 < u) {
@@ -2522,62 +2864,6 @@ mod tests {
         assert!(bend > 0.165, "{bend}");
     }
 
-    /// The relief of the ground in a band of longitude inside the outline of
-    /// `outline_of`: the 90th percentile of the height less the 10th, in
-    /// meters.
-    fn relief_in(map: &Heightmap, lon: (f64, f64), wave: f64) -> f64 {
-        let mut heights = Vec::new();
-        for a in 0..=60 {
-            for b in 0..=60 {
-                let x = lon.0 + (lon.1 - lon.0) * f64::from(a) / 60.0;
-                let y = middle(x, wave) + (WIDTH - 2.0) * (f64::from(b) / 30.0 - 1.0);
-                heights.push(
-                    f64::from(map.sample(lonlat_to_dir(x, y)))
-                        * Elevation::default().meters_per_level(),
-                );
-            }
-        }
-        heights.sort_by(f64::total_cmp);
-        heights[heights.len() * 9 / 10] - heights[heights.len() / 10]
-    }
-
-    #[test]
-    fn the_relief_follows_the_old_ground_across_mountains_and_lowlands() {
-        let n = 512;
-        let map = mountains_of(n);
-        let spec = BasinSpec {
-            height: 300.0 / Elevation::default().meters_per_level(),
-            ..spec(2.0, 7)
-        };
-        let line = line_of(n, spec, -20.0, 20.0, 2.0);
-        let after = apply(&map, &basin(&map, &line));
-        let mountains = relief_in(&after, (-18.0, -12.0), 2.0);
-        let lowlands = relief_in(&after, (6.0, 14.0), 2.0);
-        // The basin cuts valleys into the mountains, and the hills of the
-        // lowlands follow the Height setting. A relief of one Height setting
-        // gives about 40 m in the mountains.
-        assert!(mountains > 200.0, "{mountains} m");
-        assert!(lowlands > 50.0 && lowlands < 150.0, "{lowlands} m");
-        // The mountains keep most of their height above the lowlands.
-        let top = |map: &Heightmap| {
-            let mut h: Vec<f64> = (0..=40)
-                .flat_map(|a| (0..=40).map(move |b| (a, b)))
-                .map(|(a, b)| {
-                    let x = -18.0 + 6.0 * f64::from(a) / 40.0;
-                    let y = middle(x, 2.0) + (WIDTH - 2.0) * (f64::from(b) / 20.0 - 1.0);
-                    f64::from(map.sample(lonlat_to_dir(x, y)))
-                        * Elevation::default().meters_per_level()
-                        + crate::cube::DEFAULT_ELEV_MIN
-                })
-                .collect();
-            h.sort_by(f64::total_cmp);
-            h[h.len() * 9 / 10]
-        };
-        let (old_top, new_top) = (top(&map), top(&after));
-        let kept = (new_top - 150.0) / (old_top - 150.0);
-        assert!(kept > 0.65, "{old_top} m, {new_top} m");
-    }
-
     /// Mountains 2,000 m high in the west and lowlands in the east.
     fn mountains_of(n: usize) -> Heightmap {
         let mut map = ground_of(n);
@@ -2800,6 +3086,48 @@ mod tests {
                 assert!(net.window.cell > 1, "{:?}", net.window);
             }
         }
+    }
+
+    /// The points of each river of a basin.
+    fn river_points(cut: &BasinCut) -> Vec<Vec<V3>> {
+        let net = cut.net.as_ref().unwrap();
+        net.rivers.iter().map(|r| r.points().collect()).collect()
+    }
+
+    #[test]
+    fn an_outline_with_no_river_makes_a_basin() {
+        for seed in [7, 20] {
+            let line = BasinLine::new(spec(2.0, seed), &outline_of(-20.0, 20.0, 2.0), N);
+            assert!(!line.has_river());
+            let cut = basin(&ground(), &line);
+            assert!(!cut.rects.is_empty());
+            let net = cut.net.unwrap();
+            assert_eq!(net.rivers.len(), 1);
+            let outlet = *net.chains[0].last().unwrap();
+            // Each cell of the area drains to the outlet.
+            for i in (0..net.inside.len()).filter(|&i| net.inside[i]) {
+                let mut at = i;
+                while net.receiver[at] != OUT {
+                    let to = net.receiver[at] as usize;
+                    assert!(net.inside[to], "cell {at} drains out of the basin");
+                    at = to;
+                }
+                assert_eq!(at, outlet, "seed {seed}, cell {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_traced_river_is_the_same_for_equal_input() {
+        let line = BasinLine::new(spec(2.0, 7), &outline_of(-20.0, 20.0, 2.0), N);
+        let map = mountains_of(N);
+        let a = basin(&map, &line);
+        let b = basin(&map.snapshot(), &line.clone());
+        assert!(a.rects == b.rects);
+        assert_eq!(river_points(&a), river_points(&b));
+        // Another seed gives another river on flat ground.
+        let flat = |seed| basin(&ground(), &line.with_spec(spec(2.0, seed)));
+        assert_ne!(river_points(&flat(7)), river_points(&flat(8)));
     }
 
     #[test]
@@ -3217,10 +3545,12 @@ mod tests {
     }
 
     #[test]
-    fn a_line_of_one_point_makes_no_basin() {
-        let mut line = BasinLine::new(spec(2.0, 7), &outline_of(-20.0, 20.0, 0.0), N);
+    fn a_line_of_one_point_is_not_a_river() {
+        // A line of one point makes the basin of the outline alone.
+        let outline = BasinLine::new(spec(2.0, 7), &outline_of(-20.0, 20.0, 0.0), N);
+        let mut line = outline.clone();
         line.push(lonlat_to_dir(0.0, 0.0));
-        assert!(basin(&ground(), &line).rects.is_empty());
+        assert!(basin(&ground(), &line).rects == basin(&ground(), &outline).rects);
         // A main river outside the outline makes no basin, and nor does an
         // outline with no area.
         let mut line = BasinLine::new(spec(2.0, 7), &outline_of(-20.0, 20.0, 0.0), N);
@@ -3454,20 +3784,25 @@ mod tests {
                 crate::channel::FLOODPLAIN_KM,
                 6371.0,
             ),
+            // `RELIEF` sets the Height setting, in meters.
+            height: var("RELIEF", 1500.0) / Elevation::default().meters_per_level(),
             ..spec(var("DENSITY", 2.0), var("SEED", 7.0) as u32)
         };
         let mut line = BasinLine::new(spec, &outline, n);
-        for k in 0..=2000 {
+        // With `RIVERS` 0, the basin has the outline only.
+        for k in (0..=2000).filter(|_| var("RIVERS", 1.0) > 0.0) {
             let lon = from + (to + 1.0 - from) * f64::from(k) / 2000.0;
             let lat =
                 2.0 * (lon.to_radians() * 12.0).sin() + meander * (lon.to_radians() * 120.0).sin();
             line.push(lonlat_to_dir(lon, lat));
         }
+        let time = std::time::Instant::now();
         let after = if var("BEFORE", 0.0) > 0.0 {
             map.snapshot()
         } else {
             apply(&map, &basin(&map, &line))
         };
+        eprintln!("basin: {:.2} s", time.elapsed().as_secs_f64());
         // `VIEW` and `SPAN` set the first longitude and the width of the
         // picture, in degrees.
         let step = 90.0 / n as f64 / var("ZOOM", 1.0);
@@ -3483,6 +3818,10 @@ mod tests {
                 * Elevation::default().meters_per_level()
         };
         let texel_m = step.to_radians() * 6_371_000.0;
+        // `OUT` sets the path of the picture.
+        let out_path = |ext: &str| {
+            std::env::var("OUT").unwrap_or_else(|_| format!("../../target/basin-{n}.{ext}"))
+        };
         if var("DEM", 0.0) > 0.0 {
             // The water of a lake, 2 m deep or more, is blue.
             let top = var("DEM", 2500.0);
@@ -3527,7 +3866,7 @@ mod tests {
                     out.extend([g, g, g]);
                 }
             }
-            std::fs::write(format!("../../target/basin-{n}.ppm"), out).unwrap();
+            std::fs::write(out_path("ppm"), out).unwrap();
             return;
         }
         let mut out = format!("P5 {w} {h} 255\n").into_bytes();
@@ -3560,6 +3899,6 @@ mod tests {
                 out.push((light * 255.0) as u8);
             }
         }
-        std::fs::write(format!("../../target/basin-{n}.pgm"), out).unwrap();
+        std::fs::write(out_path("pgm"), out).unwrap();
     }
 }

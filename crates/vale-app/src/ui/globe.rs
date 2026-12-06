@@ -1993,17 +1993,12 @@ fn map_card(ui: &egui::Ui, state: &mut AppState, rect: egui::Rect) {
 }
 
 /// The state and the Discard and Apply buttons of a held ocean ridge or
-/// basin, at the bottom of the canvas. A held basin with 2 rivers or more
-/// also has the Undo river button. The outline of the next basin shows the
-/// hint of its first river and the Clear button there.
+/// basin, at the bottom of the canvas. A held basin with a river also has
+/// the Undo river button.
 fn held_buttons(ui: &egui::Ui, state: &mut AppState, rect: egui::Rect) {
-    use super::panels::{
-        APPLY, BASIN_RIVER_HINT, CLEAR_OUTLINE, DISCARD, FLIP_SIDE, READY, UNDO_RIVER, UPDATING,
-    };
+    use super::panels::{APPLY, DISCARD, FLIP_SIDE, READY, UNDO_RIVER, UPDATING};
     let globe = &mut state.globe;
-    let outline = globe.brushing() && globe.brush.mode == Mode::Basin;
-    let outline = outline && globe.basin_outline().is_some();
-    if globe.holding().is_none() && !outline {
+    if globe.holding().is_none() {
         return finish_state(ui, globe, rect);
     }
     let at = rect.center_bottom() - egui::vec2(0.0, 24.0);
@@ -2014,13 +2009,6 @@ fn held_buttons(ui: &egui::Ui, state: &mut AppState, rect: egui::Rect) {
         .show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if globe.holding().is_none() {
-                        ui.label(BASIN_RIVER_HINT);
-                        if ui.button(CLEAR_OUTLINE).clicked() {
-                            globe.set_basin_outline(None);
-                        }
-                        return;
-                    }
                     // A spinner shows while the stroke follows the settings.
                     if globe.held_updating() {
                         ui.add(egui::Spinner::new());
@@ -2031,7 +2019,7 @@ fn held_buttons(ui: &egui::Ui, state: &mut AppState, rect: egui::Rect) {
                     if ui.button(DISCARD).clicked() {
                         globe.discard_held();
                     }
-                    if globe.basin_rivers() >= 2 && ui.button(UNDO_RIVER).clicked() {
+                    if globe.basin_rivers() > 0 && ui.button(UNDO_RIVER).clicked() {
                         globe.undo_river();
                     }
                     if globe.holding() == Some(Mode::Trench) && ui.button(FLIP_SIDE).clicked() {
