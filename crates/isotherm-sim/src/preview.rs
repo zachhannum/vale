@@ -208,6 +208,7 @@ pub struct PreviewModel {
     /// R5 loop: the heat of the diffusion and the advection of the air per
     /// 5° band, in W, summed over the steps of the year.
     aht: [f64; 36],
+    aht_parts: [f64; 2],
     oht_deep: Vec<f64>,
     snowfall: Vec<f64>,
     runoff: Vec<f64>,
@@ -365,6 +366,7 @@ impl PreviewModel {
             e_ground: zeros(),
             oht: [0.0; 37],
             aht: [0.0; 36],
+            aht_parts: [0.0; 2],
             oht_deep: zeros(),
             snowfall: zeros(),
             runoff: zeros(),
@@ -782,6 +784,13 @@ impl PreviewModel {
                     self.h[i] = p.cp * t + p.lv * r * qs;
                     self.dh[i] = p.cp + p.lv * r * dqs;
                 }
+                4 => {
+                    // The relative humidity of the model, at most the
+                    // reference value.
+                    let r = r.min(p.relative_humidity);
+                    self.h[i] = p.cp * t + p.lv * r * qs;
+                    self.dh[i] = p.cp + p.lv * r * dqs;
+                }
                 3 if s.land[i] => {
                     self.h[i] = p.cp * t + p.lv * r * qs;
                     self.dh[i] = p.cp + p.lv * r * dqs;
@@ -915,6 +924,7 @@ impl PreviewModel {
                 let lat = self.grid.lat_lon(i).0.to_degrees();
                 let k = (((lat + 90.0) / 5.0) as usize).min(35);
                 self.aht[k] += s.diffusion * lap[i] * self.grid.area(i) * r2;
+                self.aht_parts[0] += s.diffusion * lap[i] * self.grid.area(i) * r2;
             }
         }
         let latent = p.ice_density * p.fusion;
@@ -1081,7 +1091,8 @@ impl PreviewModel {
         self.e_adv.copy_from_slice(&self.state.temperature);
         self.transport_heat();
         for i in 0..n {
-            self.e_adv[i] = self.setup.air_capacity * (self.state.temperature[i] - self.e_adv[i]) / self.setup.dt;
+            self.e_adv[i] = self.capacity[i] * (self.state.temperature[i] - self.e_adv[i]) / self.setup.dt;
+            self.aht_parts[1] += self.e_adv[i] * self.grid.area(i) * self.setup.radius_m * self.setup.radius_m;
             let lat = self.grid.lat_lon(i).0.to_degrees();
             let k = (((lat + 90.0) / 5.0) as usize).min(35);
             self.aht[k] += self.e_adv[i] * self.grid.area(i) * self.setup.radius_m * self.setup.radius_m;
@@ -1573,7 +1584,8 @@ impl PreviewModel {
                     line += &format!(" {}:{:.2}", -90 + 5 * (k as i32 + 1), cum / 1e15);
                 }
             }
-            line += &format!(" residual {:.3}", cum / 1e15);
+            line += &format!(" residual {:.3} (diffusion {:.3} advection {:.3})", cum / 1e15, -self.aht_parts[0] / steps / 1e15, -self.aht_parts[1] / steps / 1e15);
+            self.aht_parts = [0.0; 2];
             eprintln!("{line}");
             self.aht = [0.0; 36];
             self.oht = [0.0; 37];
