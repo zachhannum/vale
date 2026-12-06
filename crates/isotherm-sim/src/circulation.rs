@@ -633,7 +633,8 @@ impl Circulation {
     /// the mixed layer z_e has the temperature
     /// T_d + (T_s - T_d) (1 + tanh((H + h - z_e) / δ)) / 2, bounded by the
     /// surface water and the deep water and centered at the thermocline
-    /// (Yuan, Jin and Zhang 2020). The weight of the equatorial Kelvin
+    /// (Yuan, Jin and Zhang 2020), so the upwelling cools the surface by
+    /// w (T_s - T_d) less. The weight of the equatorial Kelvin
     /// wave, exp(-y² / (2 L²)) (Gill 1980), blends it into the deep
     /// temperature away from the equator.
     fn thermocline(&mut self, grid: &Grid, setup: &Setup, delta: f64, c0: f64, depth: f64) {
@@ -772,11 +773,12 @@ impl Circulation {
                     sum += self.inflow[i][k] * (value - own);
                     deep_sum += self.deep_inflow[i][k] * (self.old_deep[j] - own_deep);
                 }
-                // R6 loop: the upwelled water mixes surface water in where
-                // the thermocline is deep; the deep layer gives up that water.
+                // R6 loop: where the thermocline is deep, the share w of the
+                // upwelled water is warm water from above the thermocline,
+                // which circulates within the warm layer and leaves the deep
+                // layer as it is.
                 let up_t = own_deep + self.thermo_w[i] * (own - own_deep);
                 sum += self.upwelling[i] * (up_t - own);
-                deep_sum -= self.upwelling[i] * deep_share * (up_t - own_deep);
                 // O1 loop: the downwelled water has the temperature of the
                 // late-winter mixed layer (Stommel 1979).
                 // The heat of the warmer surface water stays in the surface.
