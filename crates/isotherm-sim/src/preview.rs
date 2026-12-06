@@ -282,7 +282,7 @@ pub struct PreviewModel {
     dbgp: [[f64; 6]; 8],
     /// Loop: the sums of C, E, P of the boxes of ISOTHERM_CBOX, for the
     /// year, JJA and DJF: count, C, E, P.
-    dbgc: Vec<[[f64; 9]; 3]>,
+    dbgc: Vec<[[f64; 11]; 15]>,
     /// R5 loop: the column energy budget of the boxes of ISOTHERM_CBOX, for
     /// the land in the box and the sea of its latitude band, JJA and DJF.
     dbge: Vec<[[[f64; 11]; 2]; 2]>,
@@ -488,7 +488,7 @@ impl PreviewModel {
             qd_shape_sum: [0.0; 38],
             dbgo: [[0.0; 4]; 4],
             dbgp: [[0.0; 6]; 8],
-            dbgc: vec![[[0.0; 9]; 3]; cboxes().len()],
+            dbgc: vec![[[0.0; 11]; 15]; cboxes().len()],
             dbge: vec![[[[0.0; 11]; 2]; 2]; cboxes().len()],
             dbgk: vec![[0.0; 7]; cboxes().len()],
             e_asr: zeros(),
@@ -2709,6 +2709,7 @@ impl PreviewModel {
                         Some(0),
                         if (5..8).contains(&m) { Some(1) } else { None },
                         if m == 11 || m < 2 { Some(2) } else { None },
+                        Some(3 + m),
                     ];
                     for q in season.into_iter().flatten() {
                         let d = &mut self.dbgc[k][q];
@@ -2720,6 +2721,8 @@ impl PreviewModel {
                         for j in 0..5 {
                             d[4 + j] += if j < 3 { w[j] * DAY_S } else { w[j] };
                         }
+                        d[9] += self.state.temperature[i] - 273.15;
+                        d[10] += water::wetness(&s.params, self.moisture.soil[i]);
                     }
                 }
             }
@@ -2786,9 +2789,38 @@ impl PreviewModel {
         } else {
             1.0
         };
+        // R14 loop: ISOTHERM_QREC=1 (land) or 2 (all cells) counts only the
+        // share of the evaporation that falls in the cell where it
+        // evaporates, the recycling ratio E L / (E L + 2 F) of Trenberth
+        // (1999, Eq. 6), with the length L of the cell and the vapor flux
+        // F = W |u| through it. The rest of the evaporation is carried
+        // away with the humidity.
+        static QREC: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+        let qrec = *QREC.get_or_init(|| {
+            std::env::var("ISOTHERM_QREC")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0)
+        });
+        let wind = self.air.wind();
         for i in 0..self.grid.len() {
             self.conv_avg[i] += relax * (self.conv[i] - self.conv_avg[i]);
-            self.supply[i] = self.conv_avg[i] + self.evap[i];
+            let e = self.evap[i];
+            let share = if qrec == 2 || (qrec == 1 && s.land[i]) {
+                let l = self.grid.area(i).sqrt() * s.radius_m;
+                let u = wind[i];
+                let speed = (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt();
+                let flux = self.moisture.humidity[i].max(0.0) * s.column(i) * speed;
+                let el = e.max(0.0) * l;
+                if el > 0.0 {
+                    el / (el + 2.0 * flux)
+                } else {
+                    1.0
+                }
+            } else {
+                1.0
+            };
+            self.supply[i] = self.conv_avg[i] + share * e;
         }
         if (self.ledger.step + 1).is_multiple_of(u64::from(STEPS_PER_YEAR)) {
             for (k, d) in self.dbg.iter().enumerate() {
@@ -2911,7 +2943,7 @@ impl PreviewModel {
                 }
             }
             for (b, d) in cboxes().iter().zip(&mut self.dbgc) {
-                let f = |x: &[f64; 9]| {
+                let f = |x: &[f64; 11]| {
                     let n = x[0].max(1.0);
                     format!(
                         "C {:.2} E {:.2} P {:.2} (conv {:.2} driz {:.2} sat {:.2} r {:.2} rc {:.2})",
@@ -2932,7 +2964,24 @@ impl PreviewModel {
                     f(&d[1]),
                     f(&d[2])
                 );
-                *d = [[0.0; 9]; 3];
+                let mut line = String::new();
+                for x in &d[3..] {
+                    let n = x[0].max(1.0);
+                    line += &format!(
+                        " | P {:.1} C {:.1} E {:.1} cv {:.1} dz {:.1} st {:.1} r {:.2} T {:.1} b {:.2}",
+                        x[3] / n,
+                        x[1] / n,
+                        x[2] / n,
+                        x[4] / n,
+                        x[5] / n,
+                        x[6] / n,
+                        x[7] / n,
+                        x[9] / n,
+                        x[10] / n
+                    );
+                }
+                eprintln!("dbgm {}:{}", b.0, line);
+                *d = [[0.0; 11]; 15];
             }
             // The northward heat transport of the ocean at each 10° from
             // the convergence of the bands, in PW.
