@@ -76,7 +76,7 @@ use gpu::{
     VectorShapes,
 };
 use import::{ImportResult, Job, Source, Step};
-use islands::{ChainErosion, Islander};
+use islands::{ChainErosion, ChainTexels, Islander, chain_plans};
 use line::LineSettings;
 use math::{V3, angle, cross, dot, length, normalize};
 use nav::Nav;
@@ -569,8 +569,9 @@ impl Basining {
     }
 }
 
-/// The line of an island chain stroke. After the pen goes up, the worker
-/// lays and erodes the chain, and its texels go to the GPU.
+/// The line of an island chain stroke. After the pen goes up, the GPU lays
+/// the chain, the worker erodes it, and the texels of the erosion go to the
+/// GPU.
 struct Islanding {
     line: IslandLine,
     /// The place of each point of the line.
@@ -579,13 +580,28 @@ struct Islanding {
     /// stroke.
     amount: f64,
     branching: f64,
-    /// The line went to the worker.
+    /// The plans of the chain went to the GPU.
     asked: bool,
-    /// The texels of the laid chain went to the GPU.
-    laid: bool,
+    /// The readback of the laid chain, until it went to the worker.
+    laying: Option<Laying>,
+    /// The laid chain went to the worker.
+    eroding: bool,
     /// The texels of the chain went to the GPU, or the line has none.
     done: bool,
 }
+
+/// The readback of the chain that the GPU laid.
+struct Laying {
+    /// The number of rectangles that did not arrive yet.
+    left: usize,
+    texels: ChainTexels,
+    /// The time that the plans went to the GPU.
+    started: Instant,
+}
+
+/// Marks the number of the readback of a laid island chain, so its texels
+/// do not go into the heightmap.
+const LAID_READBACK: u64 = 1 << 63;
 
 impl Islanding {
     fn new(brush: &BrushSettings, km: f64, seed: u32, n: usize, radius: f64) -> Islanding {
@@ -595,7 +611,8 @@ impl Islanding {
             amount: brush.erosion.clamp(0.0, 1.0),
             branching: brush.branching,
             asked: false,
-            laid: false,
+            laying: None,
+            eroding: false,
             done: false,
         }
     }
@@ -3919,6 +3936,22 @@ impl Globe {
                     face,
                     rect,
                     data,
+                } if stroke & LAID_READBACK != 0 => {
+                    let active = self
+                        .stroke
+                        .as_mut()
+                        .filter(|a| a.id | LAID_READBACK == stroke);
+                    let island = active.and_then(|a| a.island.as_mut());
+                    if let Some(laying) = island.and_then(|i| i.laying.as_mut()) {
+                        laying.texels.push((face as usize, rect, data));
+                        laying.left = laying.left.saturating_sub(1);
+                    }
+                }
+                Event::Texels {
+                    stroke,
+                    face,
+                    rect,
+                    data,
                 } => {
                     let Some(active) = self.stroke.as_mut().filter(|a| a.id == stroke) else {
                         continue;
@@ -4096,6 +4129,7 @@ impl Globe {
                             | Mode::Plateau
                             | Mode::Scarp
                             | Mode::Trench
+                            | Mode::IslandChain
                     ) {
                         // The stamps of the last stroke are in the queue
                         // before this change.
@@ -4629,16 +4663,12 @@ impl Globe {
             let share = ridge.sent as f32 / ridge.line.len().max(1) as f32;
             return Some(Finish::Drawing(share));
         }
-        // The worker lays the island chain before it erodes it.
-        if let Some(island) = active.island.as_ref().filter(|i| !i.done && !i.laid) {
-            let share = if island.asked {
-                self.islander.laid_share()
-            } else {
-                0.0
-            };
-            return Some(Finish::Drawing(share));
+        // The GPU lays the island chain, and the worker erodes it.
+        if active.island.as_ref().is_some_and(|i| !i.done && !i.asked) {
+            return Some(Finish::Drawing(0.0));
         }
-        if self.eroder.pending() || self.islander.pending() {
+        let island = active.island.as_ref().is_some_and(|i| !i.done);
+        if self.eroder.pending() || self.islander.pending() || island {
             return Some(Finish::Eroding);
         }
         Some(Finish::Finishing)
@@ -5055,9 +5085,10 @@ impl Globe {
         basin.done = true;
     }
 
-    /// After the pen of an island chain stroke goes up, sends the line to the
-    /// worker. Sends the texels of the laid chain to the GPU when they
-    /// arrive, and then the texels of its erosion.
+    /// After the pen of an island chain stroke goes up, sends the plans of
+    /// the chain to the GPU and reads the laid chain back. Then sends the
+    /// laid chain to the worker, and the texels of its erosion to the GPU
+    /// when they arrive.
     fn island_chain(&mut self) {
         let tag = self.tag();
         let Some(active) = &mut self.stroke else {
@@ -5071,7 +5102,46 @@ impl Globe {
                 island.done = true;
                 return;
             }
-            // The heightmap holds the ground from before the stroke.
+            let started = Instant::now();
+            // The heightmap holds the ground from before the stroke, and so
+            // does the start set of the GPU heightmap.
+            island.line.finish(&self.map);
+            let (plans, rects) = chain_plans(&island.line);
+            crate::log_file::write(&format!(
+                "island chain: {} plans in {:.0} ms",
+                plans.len(),
+                started.elapsed().as_secs_f64() * 1e3
+            ));
+            let texels = plans.iter().map(|plan| rect_texels(&plan.rects)).sum();
+            self.stats.stamps(active.id, plans.len(), texels);
+            for plan in plans {
+                let (plan, stroke) = (SeaOp::Islands(Box::new(plan)), active.id);
+                self.link.push(
+                    tag,
+                    Op::Sea {
+                        plan,
+                        stroke,
+                        time: started,
+                    },
+                );
+            }
+            let mut left = 0;
+            for (face, rect) in rects.into_iter().enumerate() {
+                let Some(rect) = rect else { continue };
+                active.touched[face] = Some(union(active.touched[face], rect));
+                let (stroke, face) = (active.id | LAID_READBACK, face as u32);
+                self.link.push(tag, Op::Readback { stroke, face, rect });
+                left += 1;
+            }
+            let texels = Vec::new();
+            island.laying = Some(Laying {
+                left,
+                texels,
+                started,
+            });
+            island.asked = true;
+        }
+        if let Some(laying) = island.laying.take_if(|l| l.left == 0) {
             let map = tracing::info_span!("heightmap.snapshot").in_scope(|| self.map.snapshot());
             let erosion = ChainErosion {
                 amount: island.amount,
@@ -5079,11 +5149,15 @@ impl Globe {
                 channel: self.brush.channel_shape(self.world_km),
                 branching: (self.world_seed, island.branching),
             };
-            self.islander.request(map, island.line.clone(), erosion);
-            island.asked = true;
+            let (line, lay) = (island.line.clone(), laying.started.elapsed());
+            self.islander
+                .request(map, laying.texels, line, erosion, lay);
+            island.eroding = true;
         }
-        // The laid chain shows at once, and its erosion follows.
-        while let Some((last, texels)) = self.islander.poll() {
+        if !island.eroding {
+            return;
+        }
+        if let Some(texels) = self.islander.poll() {
             let count = texels.iter().map(|(_, _, data)| data.len() as u64).sum();
             self.stats.stamps(active.id, 1, count);
             for (face, rect, data) in texels {
@@ -5091,11 +5165,8 @@ impl Globe {
                 let face = face as u32;
                 self.link.push(tag, Op::Upload { face, rect, data });
             }
-            island.laid = true;
-            if last {
-                island.done = true;
-                return;
-            }
+            island.done = true;
+            return;
         }
         if !self.islander.pending() {
             // A reset of the heightmap canceled the request.
