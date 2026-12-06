@@ -5,6 +5,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
+use std::time::Instant;
 
 use vale_terrain::{
     ChannelShape, ErodeStep, Erosion, FACES, Heightmap, IslandLine, Rain, TexelRect, WindowHeights,
@@ -76,6 +77,7 @@ pub fn island_chain(
     progress: &AtomicU32,
 ) -> ChainTexels {
     progress.store(0, Ordering::Relaxed);
+    let started = Instant::now();
     let n = map.face_size();
     line.finish(&map);
     let start = map.snapshot();
@@ -94,11 +96,13 @@ pub fn island_chain(
         progress.store((1000.0 * share) as u32, Ordering::Relaxed);
     }
     progress.store(1000, Ordering::Relaxed);
+    let lay = started.elapsed();
     laid(texels_of(&map, rects));
     // The erosion reads the laid chain.
     let ground = map.snapshot();
 
     let windows = island_chain_windows(&line, n);
+    let eroding = Instant::now();
     let limits = line.spec().limits;
     let erode = |k: usize| -> ErodeStep {
         let mut cells = Erosion::window_alone(&WindowHeights::new(&ground, windows[k]));
@@ -131,12 +135,21 @@ pub fn island_chain(
         let steps = workers.into_iter().map(|w| w.join().unwrap_or_default());
         steps.flatten().collect()
     });
+    let erode_time = eroding.elapsed();
     steps.sort_by_key(|(k, _)| *k);
     let mut eroded: [Option<TexelRect>; FACES] = [None; FACES];
     for (_, step) in &steps {
         map.erode(step);
         eroded = joined(eroded, step.rects());
     }
+    let side = windows.iter().map(|w| w.cells).max().unwrap_or(0);
+    crate::log_file::write(&format!(
+        "island chain: face {n}, lay {:.0} ms, erosion {:.0} ms, {} windows, largest {side} cells, total {:.0} ms",
+        lay.as_secs_f64() * 1e3,
+        erode_time.as_secs_f64() * 1e3,
+        windows.len(),
+        started.elapsed().as_secs_f64() * 1e3,
+    ));
     texels_of(&map, eroded)
 }
 
