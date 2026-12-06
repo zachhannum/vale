@@ -111,6 +111,8 @@ pub const READY: &str = "Ready";
 pub const DRAWING: &str = "Drawing…";
 pub const ERODING: &str = "Eroding…";
 pub const FINISHING: &str = "Finishing…";
+/// The button on the canvas that stops an island chain before it is done.
+pub const CANCEL_FINISH: &str = "Cancel";
 
 /// The hint of the basin mode.
 pub fn basin_hint(globe: &crate::globe::Globe) -> &'static str {
