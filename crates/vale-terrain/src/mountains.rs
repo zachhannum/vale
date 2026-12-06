@@ -52,11 +52,16 @@ const WOBBLE_SIZE: f64 = 0.3;
 /// The weights of the flood: the distance from the foot, the smooth noise,
 /// and the noise of each node.
 const PULL: f64 = 0.4;
-/// The change of the pull from place to place, and the largest head start
-/// of an outlet, in the units of the weights.
-const PULL_CHANGE: f64 = 1.2;
-const HEAD_START: f64 = 0.6;
-const SALT_HEAD: u32 = 0x68_6564;
+/// The change of the pull toward the edge from place to place.
+const PULL_CHANGE: f64 = 0.3;
+/// The largest change of the size of a river from the Variance setting:
+/// its bed is lower and its floor wider by up to this part, or higher and
+/// narrower.
+const SIZE_CHANGE: f64 = 0.6;
+/// How much the size of a river changes the slope of its bed: the slope
+/// is the size to the power of minus this number.
+const SIZE_SLOPE: f64 = 0.5;
+const SALT_SIZE: u32 = 0x73_697a;
 const SMOOTH: f64 = 0.45;
 const WHITE: f64 = 0.12;
 
@@ -82,7 +87,9 @@ const CONCAVITY: (f64, f64) = (0.5, 0.6);
 const BED_SCALE: f64 = 0.42;
 const CALIBRATION_M: f64 = 3000.0;
 const HILL_FULL_M: f64 = 1500.0;
-const CAP: f64 = 1.2;
+const CAP: f64 = 1.25;
+/// The part of the cap below which the cap does not change the ground.
+const KNEE: f64 = 0.65;
 
 /// The change of the uplift and its size, in `SIZE_KM`.
 const HIGH: f64 = 0.45;
@@ -206,7 +213,7 @@ impl Ground {
 /// `SIZE_KM`, and how much they lower the weights of the flood.
 const TROUGH_AT: (f64, f64) = (0.2, 0.45);
 const TROUGH_HALF: f64 = 0.035;
-const TROUGH_PATCH: f64 = 2.0;
+const TROUGH_PATCH: f64 = 0.8;
 const TROUGH_WIDE: f64 = 0.3;
 const TROUGH_DEPTH: f64 = 0.8;
 /// The grain of a plateau: the spacing of its long basins, in `SIZE_KM`,
@@ -612,8 +619,8 @@ impl Mountains {
                 + 0.06 * smooth2(x, y, 0.5 * s, seed ^ SALT_TROUGH ^ 2))
                 * s;
             let on = smoothstep(
-                0.05,
-                0.3,
+                0.15,
+                0.35,
                 smooth2(x, y, TROUGH_PATCH * s, seed ^ SALT_TROUGH),
             );
             let room = smoothstep(at + 0.1 * s, at + 0.25 * s, wide[k]);
@@ -677,9 +684,8 @@ impl Mountains {
                 };
                 // The pull toward the edge changes from place to place, so
                 // some rivers run straight out and others wander.
-                let pull = PULL
-                    * (1.0 + variance * PULL_CHANGE * smooth2(x, y, 1.5 * s, seed ^ SALT_HEAD ^ 2))
-                        .max(0.2);
+                let pull =
+                    PULL * (1.0 + PULL_CHANGE * smooth2(x, y, 1.5 * s, seed ^ SALT_SIZE)).max(0.2);
                 -trough(k, x, y) - grain
                     + pull * foot[k] / s
                     + SMOOTH
@@ -744,22 +750,6 @@ impl Mountains {
         // The flood runs two times. First the inner basins flood the high
         // zone of a plateau, and then the outlets at the edge flood the rest,
         // with any part of the high zone that no inner basin reached.
-        // A seeded head start that changes slowly along the edge. Each node
-        // takes the head start of the outlet of its river, so a basin with a
-        // low head start grows faster all the way in and becomes large, and
-        // one with a high head start stays small.
-        let mut bias: Vec<f64> = (0..n)
-            .map(|k| {
-                if !outlet[k] {
-                    return 0.0;
-                }
-                let (x, y) = pos[k];
-                variance
-                    * HEAD_START
-                    * (0.7 * smooth2(x, y, 0.9 * s, seed ^ SALT_HEAD)
-                        + 0.3 * smooth2(x, y, 0.3 * s, seed ^ SALT_HEAD ^ 1))
-            })
-            .collect();
         let mut done = vec![false; n];
         for stage in 0..2 {
             let mut heap = BinaryHeap::new();
@@ -771,7 +761,7 @@ impl Mountains {
                 };
                 if seed_here && !done[k] {
                     done[k] = true;
-                    heap.push((key(weight[k] + bias[k]), k));
+                    heap.push((key(weight[k]), k));
                 }
             }
             while let Some((_, k)) = heap.pop() {
@@ -794,8 +784,7 @@ impl Mountains {
                     if !done[q] && (stage == 1 || high[q]) && !(kept_any && reaches(&down, k, q)) {
                         done[q] = true;
                         down[q] = k;
-                        bias[q] = bias[k];
-                        heap.push((key(weight[q] + bias[q]), q));
+                        heap.push((key(weight[q]), q));
                     }
                 }
             }
@@ -882,6 +871,8 @@ impl Mountains {
         // ends in an inner basin of a plateau.
         let mut base = vec![0.0; n];
         let mut inner = vec![false; n];
+        // Each river has a seeded size, which its tributaries take.
+        let mut size = vec![1.0; n];
         for &k in &order {
             if down[k] == usize::MAX {
                 let (x, y) = pos[k];
@@ -893,8 +884,12 @@ impl Mountains {
                 } else {
                     base[k] = point_m(x, y);
                 }
+                let (gi, gj) = (first.0 + (k % nx) as i64, first.1 + (k / nx) as i64);
+                let u = unit(hash(gi as u32, gj as u32, seed, SALT_SIZE));
+                size[k] = 1.0 + variance * SIZE_CHANGE * (2.0 * u - 1.0);
             } else {
                 base[k] = base[down[k]];
+                size[k] = size[down[k]];
                 inner[k] = inner[down[k]];
             }
         }
@@ -911,7 +906,7 @@ impl Mountains {
             let (px, py) = pos[k];
             let (qx, qy) = pos[d];
             let len = (px - qx).hypot(py - qy) * m_per_rad;
-            let gentle = if inner[k] { INNER_SLOPE } else { 1.0 };
+            let gentle = if inner[k] { INNER_SLOPE } else { 1.0 } * size[k].powf(-SIZE_SLOPE);
             let slope = HEAD_SLOPE
                 * gentle
                 * uplift(px, py, base[k])
@@ -970,7 +965,8 @@ impl Mountains {
                 base: base[k],
                 floor: (floor * cell * ((area_of[k] / CHANNEL).sqrt().min(floor_most) - 1.0))
                     .max(0.0)
-                    * if inner[k] { INNER_FLOOR } else { 1.0 },
+                    * if inner[k] { INNER_FLOOR } else { 1.0 }
+                    * size[k],
                 hill: if inner[k] { INNER_HILL } else { 1.0 },
             });
         }
@@ -1148,8 +1144,12 @@ impl Mountains {
         let m = base + h + detail * smoothstep(0.0, 0.3 * top, h);
         let low = self.ground.low_at(x, y);
         let cap = CAP * top.max(self.ground.at(x, y) - low);
-        let m = if m > low {
-            low + cap * ((m - low) / cap).tanh()
+        // The cap leaves the ground below the knee as it is, and it bends
+        // the ground above it toward the cap, so only the summits come
+        // together.
+        let knee = KNEE * cap;
+        let m = if m > low + knee {
+            low + knee + (cap - knee) * ((m - low - knee) / (cap - knee)).tanh()
         } else {
             m
         };

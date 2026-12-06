@@ -83,7 +83,7 @@ const BACK_ARC_TRENCH_KM: f64 = 300.0;
 /// A GEBCO region: the name, and the center as a longitude and a latitude.
 struct Region(&'static str, f64, f64);
 
-const MODES: [(&str, Region); 28] = [
+const MODES: [(&str, Region); 29] = [
     ("abyssal", Region("epr", -105.35, 11.6)),
     ("seamounts", Region("epr", -105.35, 11.6)),
     ("ridge", Region("mar", -45.0, 26.5)),
@@ -105,6 +105,7 @@ const MODES: [(&str, Region); 28] = [
     ("areafar", Region("alps-far", 11.0, 45.5)),
     ("areabranch", Region("alps", 10.0, 46.4)),
     ("areablob", Region("alps", 10.0, 46.4)),
+    ("areasmall", Region("alps", 10.0, 46.4)),
     ("areapaint", Region("alps", 10.0, 46.4)),
     ("areaover", Region("alps", 10.0, 46.4)),
     ("areacoast", Region("alps", 10.0, 46.4)),
@@ -494,6 +495,14 @@ fn paint(mode: &str, seed: u32) -> Heightmap {
         "area" | "areafar" => s.mountains(&[band_ring()]),
         "areabranch" => s.mountains(&[ring_of(&BRANCH_RING)]),
         "areablob" => s.mountains(&[ring_of(&BLOB_RING)]),
+        // The blob at less than half of its size, as a small painted area.
+        "areasmall" => {
+            let small: Vec<(f64, f64)> = BLOB_RING
+                .iter()
+                .map(|&(e, n)| (0.45 * e, 0.45 * n))
+                .collect();
+            s.mountains(&[ring_of(&small)])
+        }
         "areapaint" => s.paint_mountains(),
         // The band across an older massif.
         "areaover" => {
