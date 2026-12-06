@@ -172,7 +172,7 @@ pub struct PreviewModel {
     conv_avg: Vec<f64>,
     mass_mode: bool,
     usyn_on: bool,
-    dbg: [[f64; 6]; 6],
+    dbg: [[f64; 7]; 7],
     snowfall: Vec<f64>,
     runoff: Vec<f64>,
     cloud: Vec<f64>,
@@ -316,7 +316,7 @@ impl PreviewModel {
             conv_avg: zeros(),
             usyn_on: std::env::var("ISOTHERM_USYN").is_ok_and(|v| v == "1"),
             mass_mode: std::env::var("ISOTHERM_RAIN_C").is_ok_and(|v| v == "mass"),
-            dbg: [[0.0; 6]; 6],
+            dbg: [[0.0; 7]; 7],
             snowfall: zeros(),
             runoff: zeros(),
             cloud: zeros(),
@@ -1176,6 +1176,8 @@ impl PreviewModel {
                 4
             } else if (33.0..43.0).contains(&lat) && (-90.0..-75.0).contains(&lon) {
                 5
+            } else if (-55.0..-40.0).contains(&lat) {
+                6
             } else {
                 continue;
             };
@@ -1186,6 +1188,7 @@ impl PreviewModel {
             d[3] += self.dbg_r[i];
             d[4] += self.precip[i] * DAY_S;
             d[5] += self.conv_avg[i] * DAY_S;
+            d[6] += self.capped[i];
         }
         // Smooth the convergence: conservative passes between neighbors,
         // then a relaxation in time.
@@ -1219,19 +1222,20 @@ impl PreviewModel {
             self.conv_avg[i] += relax * (self.conv[i] - self.conv_avg[i]);
             self.supply[i] = self.conv_avg[i] + self.evap[i];
         }
-        if self.ledger.step % (90 * 86_400 / s.dt as u64) == 0 {
+        if self.ledger.step % (360 * 86_400 / s.dt as u64) == 0 {
             for (k, d) in self.dbg.iter().enumerate() {
                 let n = d[0];
                 eprintln!(
-                    "dbg box {k}: C {:.2} Cs {:.2} E {:.2} r {:.2} P {:.2} mm/day",
+                    "dbg box {k}: C {:.2} Cs {:.2} E {:.2} r {:.2} P {:.2} mm/day capped {:.2}",
                     d[1] / n,
                     d[5] / n,
                     d[2] / n,
                     d[3] / n,
-                    d[4] / n
+                    d[4] / n,
+                    d[6] / n
                 );
             }
-            self.dbg = [[0.0; 6]; 6];
+            self.dbg = [[0.0; 7]; 7];
         }
     }
 

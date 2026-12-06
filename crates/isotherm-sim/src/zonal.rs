@@ -38,6 +38,17 @@ const VISCOSITY: f64 = 2.0e5;
 /// The diffusion of the meridional wind, in m²/s. A smaller value lets waves
 /// of the size of the grid grow near the pole of a fast rotator.
 const VISCOSITY_V: f64 = 1.0e6;
+
+/// The loop switch of the meridional viscosity.
+fn viscosity_v() -> f64 {
+    static V: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *V.get_or_init(|| {
+        std::env::var("ISOTHERM_VISC_V")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(VISCOSITY_V)
+    })
+}
 /// The largest deformation radius, as a share of the radius of the planet.
 const RADIUS_MAX_SHARE: f64 = 0.33;
 /// The largest distance of the breaking toward the equator, as a share of
@@ -762,7 +773,7 @@ impl Zonal {
             } else {
                 0.0
             };
-            out.vb[k] = r2 - r1 - p.reduced_gravity * h2y + VISCOSITY_V * lap;
+            out.vb[k] = r2 - r1 - p.reduced_gravity * h2y + viscosity_v() * lap;
             lid_slope[k] =
                 ((depth - h2f[k]) * r1 + h2f[k] * (r2 - p.reduced_gravity * h2y)) / depth;
         }
