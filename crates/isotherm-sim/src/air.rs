@@ -326,6 +326,8 @@ pub struct Air {
     /// R5 loop: the cells of the damped mode in rows of latitude, by
     /// longitude.
     rows: Vec<Vec<usize>>,
+    /// R5 loop: the latent heating that forces the damped mode, in K.
+    mode_heat: Vec<f64>,
     ratio: usize,
     grid_d: Grid,
     zonal: Zonal,
@@ -493,6 +495,7 @@ impl Air {
             rows
         };
         Air {
+            mode_heat: Vec::new(),
             rows,
             ratio,
             zonal,
@@ -551,11 +554,19 @@ impl Air {
         for i in 0..grid.len() {
             let (face, x, y) = grid.face_xy(i);
             let d = self.grid_d.index(face, x / ratio, y / ratio);
-            self.temperature_d[d] += grid.area(i) * t_sl[i];
+            let heat = self.mode_heat.get(i).copied().unwrap_or(0.0);
+            self.temperature_d[d] += grid.area(i) * (t_sl[i] + heat);
         }
         for (t, a) in self.temperature_d.iter_mut().zip(&self.block_area) {
             *t /= a;
         }
+    }
+
+    /// R5 loop: sets the equivalent temperature of the latent heating of
+    /// each model cell, in K, that forces only the damped mode.
+    pub fn set_mode_heat(&mut self, heat_k: &[f64]) {
+        self.mode_heat.clear();
+        self.mode_heat.extend_from_slice(heat_k);
     }
 
     /// R3 loop: sets the heat of each model cell that forces only the zonal

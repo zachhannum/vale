@@ -198,7 +198,7 @@ pub struct PreviewModel {
     dbgc: Vec<[[f64; 4]; 3]>,
     /// R5 loop: the column energy budget of the boxes of ISOTHERM_CBOX, for
     /// the land in the box and the sea of its latitude band, JJA and DJF.
-    dbge: Vec<[[[f64; 9]; 2]; 2]>,
+    dbge: Vec<[[[f64; 10]; 2]; 2]>,
     e_asr: Vec<f64>,
     e_olr: Vec<f64>,
     e_t0: Vec<f64>,
@@ -358,7 +358,7 @@ impl PreviewModel {
             dbgz: [[0.0; 5]; 16],
             dbgo: [[0.0; 4]; 4],
             dbgc: vec![[[0.0; 4]; 3]; cboxes().len()],
-            dbge: vec![[[[0.0; 9]; 2]; 2]; cboxes().len()],
+            dbge: vec![[[[0.0; 10]; 2]; 2]; cboxes().len()],
             e_asr: zeros(),
             e_olr: zeros(),
             e_t0: zeros(),
@@ -652,6 +652,24 @@ impl PreviewModel {
             }
             let heat: Vec<f64> = self.lh_rain.iter().map(|r| k * r).collect();
             self.air.set_zonal_heat(&heat);
+        }
+        // R5 loop: ISOTHERM_RHEAT=f,memory_days forces the damped mode with
+        // the latent heating of the rain (Gill 1980), as the equivalent
+        // temperature f τ L_v P g / (c_p p_s), with τ the damping time of
+        // the interface of the damped mode (3 d).
+        if let Some((f, memory)) = std::env::var("ISOTHERM_RHEAT").ok().and_then(|v| {
+            let (a, b) = v.split_once(',')?;
+            Some((a.parse::<f64>().ok()?, b.parse::<f64>().ok()? * DAY_S))
+        }) {
+            let p = &s.params;
+            let tau = 3.0 * DAY_S;
+            let k = f * tau * p.lv * s.gravity / (p.cp * s.atmosphere.surface_pressure_pa);
+            let a = (s.dt / memory.max(s.dt)).min(1.0);
+            for (m, r) in self.lh_rain.iter_mut().zip(&self.moisture.rain) {
+                *m += a * (r - *m);
+            }
+            let heat: Vec<f64> = self.lh_rain.iter().map(|r| k * r).collect();
+            self.air.set_mode_heat(&heat);
         }
         self.air.step(&self.grid, s, &self.lap);
         let wind = self.air.wind();
@@ -1407,7 +1425,7 @@ impl PreviewModel {
                 let lon_in2 = if b.3 <= b.4 { (b.3..=b.4).contains(&lon) } else { lon >= b.3 || lon <= b.4 };
                 let m = self.ledger.month();
                 let q = if (5..8).contains(&m) { Some(0) } else if m == 11 || m < 2 { Some(1) } else { None };
-                let which = if s.land[i] && lon_in2 { Some(0) } else if !s.land[i] { Some(1) } else { None };
+                let which = if !lon_in2 { None } else if s.land[i] { Some(0) } else { Some(1) };
                 if let (Some(q), Some(wh), true) = (q, which, (b.1..=b.2).contains(&lat)) {
                     // Column storage of the air (and of the open water for the sea).
                     let cap = if s.land[i] || self.state.ice[i] > 0.0 { s.air_capacity } else { s.air_capacity + s.params.ocean_capacity };
@@ -1422,6 +1440,7 @@ impl PreviewModel {
                     d[6] += self.evap[i] * s.params.lv;
                     d[7] += self.cloud[i];
                     d[8] += self.e_ground[i];
+                    d[9] += if s.land[i] { 0.0 } else { self.h[i] };
                 }
                 let lon_in = if b.3 <= b.4 { (b.3..=b.4).contains(&lon) } else { lon >= b.3 || lon <= b.4 };
                 if s.land[i] && (b.1..=b.2).contains(&lat) && lon_in {
@@ -1539,24 +1558,25 @@ impl PreviewModel {
             }
             self.dbgo = [[0.0; 4]; 4];
             for (b, e) in cboxes().iter().zip(&mut self.dbge) {
-                for (wh, name) in [(0, "land"), (1, "sea of band")] {
+                for (wh, name) in [(0, "land"), (1, "sea")] {
                     for (q, season) in [(0, "JJA"), (1, "DJF")] {
                         let d = e[wh][q];
                         let c = d[0].max(1.0);
                         let (sun, asr, olr, adv, store) = (d[1] / c, d[2] / c, d[3] / c, d[4] / c, d[5] / c);
                         eprintln!(
-                            "dbge {} {name} {season}: sun {sun:.0} ASR {asr:.0} alb {:.2} OLR {olr:.0} TOA {:.0} adv {adv:.0} diff+rest {:.0} store {store:.0} LE {:.0} cloud {:.2} ground light {:.0} W/m2",
+                            "dbge {} {name} {season}: sun {sun:.0} ASR {asr:.0} alb {:.2} OLR {olr:.0} TOA {:.0} adv {adv:.0} diff+rest {:.0} store {store:.0} LE {:.0} cloud {:.2} ground light {:.0} ocean conv {:.0} W/m2",
                             b.0,
                             1.0 - asr / sun.max(1e-9),
                             asr - olr,
                             store - (asr - olr) - adv,
                             d[6] / c,
                             d[7] / c,
-                            d[8] / c
+                            d[8] / c,
+                            d[9] / c
                         );
                     }
                 }
-                *e = [[[0.0; 9]; 2]; 2];
+                *e = [[[0.0; 10]; 2]; 2];
             }
             for (b, d) in cboxes().iter().zip(&mut self.dbgc) {
                 let f = |x: &[f64; 4]| format!("C {:.2} E {:.2} P {:.2}", x[1] / x[0].max(1.0), x[2] / x[0].max(1.0), x[3] / x[0].max(1.0));
