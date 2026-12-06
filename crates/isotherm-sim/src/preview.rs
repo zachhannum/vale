@@ -217,6 +217,10 @@ pub struct PreviewModel {
     /// before brought to each column, `C + E`, in kg/(m² s).
     supply: Vec<f64>,
     dbg_r: Vec<f64>,
+    /// R8 loop: the rain parts and humidity of each cell (converged, drizzle, saturated, q/qs of the rain, q/qs of the air).
+    dbgw: Vec<[f64; 5]>,
+    /// R8 loop: land bands 10-30, 30-50, 50-70 N by year, JJA, DJF.
+    dbgw_acc: [[[f64; 11]; 3]; 3],
     evap_prev: Vec<f64>,
     conv: Vec<f64>,
     conv_tmp: Vec<f64>,
@@ -398,6 +402,8 @@ impl PreviewModel {
             capped: zeros(),
             supply: zeros(),
             dbg_r: zeros(),
+            dbgw: vec![[0.0; 5]; n],
+            dbgw_acc: [[[0.0; 11]; 3]; 3],
             evap_prev: zeros(),
             conv: zeros(),
             conv_tmp: zeros(),
@@ -801,6 +807,12 @@ impl PreviewModel {
             let rise = upslope - p.boundary_layer_m * divergence[i];
             self.precip[i] = precip;
             self.dbg_r[i] = q / qs;
+            {
+                let r = (q / qs_top).max(0.0);
+                let conv = supply.max(0.0) * (r / p.rain_max_humidity).min(1.0);
+                let driz = if s.land[i] { p.drizzle_rate * (q / qs).clamp(0.0, 1.0) * q.max(0.0) * column } else { 0.0 };
+                self.dbgw[i] = [conv, driz, (precip - conv - driz).max(0.0), q / qs, q / qs_cloud];
+            }
             self.moisture.rain[i] = precip;
             self.cloud[i] = water::cloud_cover(p, q / qs_cloud, rise, precip);
             self.cloud_kind[i] = u8::from(water::convective_cloud(p, precip) >= self.cloud[i] && precip > 0.0);
@@ -1298,6 +1310,7 @@ impl PreviewModel {
         // vegetation cover.
         let (out_q, out_veg) = (&mut self.h, &mut self.dh);
         let mo = &self.moisture;
+        let qscreen = std::env::var("ISOTHERM_QSCREEN").is_ok_and(|v| v == "1");
         for i in 0..n {
             let (east, north) = east_north(self.grid.center(i));
             out_p[i] = pressure[i] / 100.0;
@@ -1314,6 +1327,16 @@ impl PreviewModel {
             };
             out_q[i] = water::humidity_at_height(mo.humidity[i], s.height_m[i], s.humidity_scale_m)
                 * 1000.0;
+            // R8 loop: ISOTHERM_QSCREEN=1 gives the humidity 2 m above the
+            // ground the same profile of the surface layer as the screen
+            // temperature: the share 1 − w of the surface humidity
+            // `q + E r_a / ρ_a`, with the resistance of the air
+            // `r_a = ρ_a c_p / k_g` (Geleyn 1988; ECMWF IFS Part IV, the
+            // 2 m humidity from the profile functions of the temperature).
+            if qscreen && s.land[i] && self.evap[i] > 0.0 {
+                let r_a = s.air_density * p.cp / p.ground_exchange;
+                out_q[i] += (1.0 - p.screen_weight) * self.evap[i] * r_a / s.air_density * 1000.0;
+            }
             out_veg[i] = if s.land[i] {
                 water::vegetation_cover(&p, mo.lai[i])
             } else {
@@ -1598,6 +1621,22 @@ impl PreviewModel {
                 o[2] += self.state.deep[i] - 273.15;
                 o[3] += up * 50.0 * DAY_S;
             }
+            if s.land[i] && (10.0..70.0).contains(&lat) {
+                let m = self.ledger.month();
+                let band = ((lat - 10.0) / 20.0) as usize;
+                let season = [Some(0), if (5..8).contains(&m) { Some(1) } else { None }, if m == 11 || m < 2 { Some(2) } else { None }];
+                let ta = self.state.temperature[i] - s.lapse * s.height_m[i];
+                let tscreen = s.surface_air_k(&self.state, i);
+                let qh = water::humidity_at_height(self.moisture.humidity[i], s.height_m[i], s.humidity_scale_m);
+                let rh_screen = qh / saturation(tscreen, s.atmosphere.surface_pressure_pa).0;
+                let w = self.dbgw[i];
+                for q in season.into_iter().flatten() {
+                    let d = &mut self.dbgw_acc[band][q];
+                    for (x, v) in d.iter_mut().zip([1.0, self.evap[i] * DAY_S, self.conv_avg[i] * DAY_S, w[0] * DAY_S, w[1] * DAY_S, w[2] * DAY_S, w[3], w[4], rh_screen, ta - tscreen]) {
+                        *x += v;
+                    }
+                }
+            }
             for (k, b) in cboxes().iter().enumerate() {
                 let lon_in2 = if b.3 <= b.4 { (b.3..=b.4).contains(&lon) } else { lon >= b.3 || lon <= b.4 };
                 let m = self.ledger.month();
@@ -1761,6 +1800,17 @@ impl PreviewModel {
                     }
                 }
                 *e = [[[0.0; 10]; 2]; 2];
+            }
+            for (k, band) in self.dbgw_acc.iter_mut().enumerate() {
+                for (q, d) in band.iter_mut().enumerate() {
+                    let c = d[0].max(1.0);
+                    eprintln!(
+                        "dbgw land {}N {}: E {:.2} C {:.2} Pconv {:.2} Pdriz {:.2} Psat {:.2} RHrain {:.2} RHair {:.2} RHscreen {:.2} Tair-Tscreen {:.1}",
+                        ["10-30", "30-50", "50-70"][k], ["year", "JJA", "DJF"][q],
+                        d[1] / c, d[2] / c, d[3] / c, d[4] / c, d[5] / c, d[6] / c, d[7] / c, d[8] / c, d[9] / c
+                    );
+                    *d = [0.0; 11];
+                }
             }
             for (b, d) in cboxes().iter().zip(&mut self.dbgc) {
                 let f = |x: &[f64; 4]| format!("C {:.2} E {:.2} P {:.2}", x[1] / x[0].max(1.0), x[2] / x[0].max(1.0), x[3] / x[0].max(1.0));
