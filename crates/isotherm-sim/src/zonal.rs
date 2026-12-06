@@ -709,12 +709,19 @@ impl Zonal {
         // speed of the waves (Held 1975; Randel and Held 1991). The phase
         // speed is the mean wind of the two layers at the source, the speed
         // of the unstable wave of the two-layer model (Phillips 1954).
+        // Mode 2 takes the phase speed 0: the waves do not enter the upper
+        // easterlies (Charney and Drazin 1961; Webster and Holton 1982).
         let mut stop = [0.0; BANDS];
-        if env("ISOTHERM_ZCRIT") > 0.0 {
+        let crit = env("ISOTHERM_ZCRIT");
+        if crit > 0.0 {
             let s = &self.state;
             for ks in 0..BANDS {
-                let c = 0.5 * (s.u1[ks] + s.u2[ks]);
-                if c <= 0.0 {
+                let c = if crit >= 2.0 {
+                    0.0
+                } else {
+                    0.5 * (s.u1[ks] + s.u2[ks])
+                };
+                if c <= 0.0 && crit < 2.0 {
                     continue;
                 }
                 let mut k = ks;
