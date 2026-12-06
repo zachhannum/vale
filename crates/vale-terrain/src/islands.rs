@@ -61,6 +61,12 @@ const SALT_SILL: u32 = 0x73_696c;
 const LENGTH: (f64, f64) = (0.5, 3.6);
 /// The gap between two blocks in a row, in brush radii.
 const GAP: (f64, f64) = (0.1, 0.55);
+/// Between these Land settings, the part of the blocks that join the next
+/// block grows from 0 to `JOIN_MOST`. A block that joins overlaps the next
+/// one by this part of its length, at most one brush radius.
+const JOIN_LAND: (f64, f64) = (0.45, 0.95);
+const JOIN_MOST: f64 = 0.85;
+const JOIN_OVERLAP: f64 = 0.3;
 /// The part of the blocks that overlap the block before them, beside it,
 /// as the blocks of a fold belt step to the side.
 const BESIDE: f64 = 0.3;
@@ -434,7 +440,14 @@ impl IslandLine {
                 },
                 size,
             });
-            s = s.max(start + len) + GAP.0 * r + (GAP.1 - GAP.0) * r * d(8).powi(2);
+            // With much land, most blocks join the next block, so the
+            // islands are long and follow the line, and some straits stay.
+            let join = JOIN_MOST * smoothstep(JOIN_LAND.0, JOIN_LAND.1, spec.land);
+            s = if d(10) < join {
+                s.max(start + len) - JOIN_OVERLAP * len.min(r)
+            } else {
+                s.max(start + len) + GAP.0 * r + (GAP.1 - GAP.0) * r * d(8).powi(2)
+            };
             k += 1;
         }
         // The tops of the blocks: the land part of the length is above the

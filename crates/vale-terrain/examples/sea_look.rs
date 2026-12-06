@@ -77,7 +77,7 @@ const BACK_ARC_TRENCH_KM: f64 = 300.0;
 /// A GEBCO region: the name, and the center as a longitude and a latitude.
 struct Region(&'static str, f64, f64);
 
-const MODES: [(&str, Region); 14] = [
+const MODES: [(&str, Region); 15] = [
     ("abyssal", Region("epr", -105.35, 11.6)),
     ("seamounts", Region("epr", -105.35, 11.6)),
     ("ridge", Region("mar", -45.0, 26.5)),
@@ -92,6 +92,7 @@ const MODES: [(&str, Region); 14] = [
     ("islandchain", Region("lesser-sunda", 119.0, -8.7)),
     ("islandnear", Region("lombok-sumbawa", 117.4, -8.6)),
     ("islandclose", Region("lombok", 116.35, -8.5)),
+    ("islandarc", Region("japan", 137.5, 37.0)),
 ];
 
 /// The stroke of the mode `chain`, in kilometers east and north of the
@@ -114,9 +115,22 @@ const ISLAND_STROKE: [(f64, f64); 9] = [
     (1100.0, 130.0),
 ];
 
+/// The stroke of the mode `islandarc`, in kilometers east and north of the
+/// middle: a long arc, as the islands of Japan are.
+const ARC_STROKE: [(f64, f64); 8] = [
+    (-850.0, -700.0),
+    (-500.0, -480.0),
+    (-150.0, -330.0),
+    (150.0, -150.0),
+    (330.0, 150.0),
+    (450.0, 500.0),
+    (650.0, 800.0),
+    (900.0, 1000.0),
+];
+
 /// The stride of the GEBCO grid and the cell of the picture of a mode.
 fn scale_of(mode: &str) -> (usize, f64) {
-    if mode == "chain" || mode == "islandchain" {
+    if mode == "chain" || mode == "islandchain" || mode == "islandarc" {
         (CHAIN_STRIDE, CHAIN_CELL_M)
     } else if mode == "islands" || mode == "islandclose" {
         (1, CELL_M / 3.0)
@@ -283,7 +297,10 @@ fn paint(mode: &str, seed: u32) -> Heightmap {
         // setting by GDH1, as the floor near Hawaii is.
         "chain" | "islands" => s.hotspot(&CHAIN_STROKE, true, -5448.0),
         "margin" => s.margin(),
-        "islandchain" | "islandnear" | "islandclose" => s.island_chain(&ISLAND_STROKE),
+        "islandchain" | "islandnear" | "islandclose" => {
+            s.island_chain(&ISLAND_STROKE, ISLANDS_LAND)
+        }
+        "islandarc" => s.island_chain(&ARC_STROKE, 0.9),
         _ => unreachable!(),
     }
 }
@@ -713,12 +730,12 @@ impl Strokes {
     /// along the outer edge of the shelf.
     /// An island chain along a path of places in kilometers east and north
     /// of the middle, on a floor at -4,000 m.
-    fn island_chain(&self, places: &[(f64, f64)]) -> Heightmap {
+    fn island_chain(&self, places: &[(f64, f64)], land: f64) -> Heightmap {
         let mut map = flat(-4000.0);
         let spec = Islands {
             radius: ISLANDS_RADIUS_KM / KM,
             height_m: ISLANDS_HEIGHT_M,
-            land: ISLANDS_LAND,
+            land,
             world_km: KM,
             seed: self.seed,
             limits: Limits::default(),
