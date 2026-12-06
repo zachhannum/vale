@@ -29,9 +29,16 @@ use crate::margin::circle_window;
 use crate::math::{V3, scale};
 
 /// The brush radius of the app on a world of the size of the Earth, in
-/// kilometers. The pedestal of the chain is this wide on each side of the
+/// kilometers. The widest islands reach about this far on each side of the
 /// line.
-pub const ISLANDS_RADIUS_KM: f64 = 120.0;
+pub const ISLANDS_RADIUS_KM: f64 = 75.0;
+
+/// The half-width of the pedestal of the chain, per brush radius. All
+/// sizes of the chain are parts of the half-width of the pedestal.
+pub const ISLANDS_RIDGE: f64 = 1.6;
+
+/// The radius of the ground that a chain changes, per brush radius.
+pub const ISLANDS_REACH: f64 = REACH * ISLANDS_RIDGE;
 
 /// The default height of the highest peak above sea level in meters, and
 /// the range of the setting.
@@ -104,9 +111,8 @@ const LOWSTAND_M: f64 = 1.0;
 const GROUP_GAP: f64 = 0.25;
 const GROUP_RADIUS: f64 = 0.95;
 
-/// The shelf of the waves around each island: its width in kilometers on a
-/// world of the size of the Earth for a radius of 120 km, and its depth at
-/// its edge.
+/// The shelf of the waves around each island: its width in kilometers for
+/// the brush radius `ISLANDS_RADIUS_KM`, and its depth at its edge.
 const SHELF_KM: f64 = 2.5;
 const SHELF_M: f64 = -55.0;
 /// The part of the depth below the shelf that sediment fills in a drowned
@@ -215,7 +221,8 @@ const OUTLINE: f64 = 0.4;
 /// The settings of an island chain stroke.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Islands {
-    /// The brush radius as an angle, in radians.
+    /// The brush radius as an angle, in radians. It is about the half-width
+    /// of the widest islands.
     pub radius: f64,
     /// The height of the highest peak above sea level, in meters.
     pub height_m: f64,
@@ -226,6 +233,13 @@ pub struct Islands {
     /// The seed of the chain.
     pub seed: u32,
     pub limits: Limits,
+}
+
+impl Islands {
+    /// The half-width of the pedestal, in radians.
+    fn ridge(&self) -> f64 {
+        self.radius * ISLANDS_RIDGE
+    }
 }
 
 /// One block of the chain: a ridge along the line, or a small islet.
@@ -311,9 +325,10 @@ impl IslandLine {
     /// along one side of a face. The settings go inside their limits.
     pub fn new(spec: Islands, face_size: usize) -> IslandLine {
         let step = FRAC_PI_2 / face_size as f64;
-        let radius = spec
-            .radius
-            .clamp(8.0 * step, crate::ridge::MAX_RIDGE_RADIUS);
+        let radius = spec.radius.clamp(
+            8.0 * step / ISLANDS_RIDGE,
+            crate::ridge::MAX_RIDGE_RADIUS / ISLANDS_RIDGE,
+        );
         let spec = Islands {
             radius,
             height_m: spec
@@ -325,7 +340,7 @@ impl IslandLine {
         };
         IslandLine {
             spec,
-            line: StrokeLine::new(radius, face_size),
+            line: StrokeLine::new(spec.ridge(), face_size),
             chain: None,
         }
     }
@@ -368,7 +383,7 @@ impl IslandLine {
     pub fn finish(&mut self, map: &Heightmap) {
         let spec = self.spec;
         let line = &self.line;
-        let r = spec.radius;
+        let r = spec.ridge();
         let length = line.length();
         let elevation = map.elevation();
         let mut chain = Chain {
@@ -400,9 +415,10 @@ impl IslandLine {
             let h = hash(k, seed, SALT_BLOCK, 0);
             let d = |i: u32| unit(hash(h, i, 0, 0));
             // Short blocks are common, and long ones are rare.
-            let len = LENGTH.0 * (LENGTH.1 / LENGTH.0).powf(d(0).powf(2.2)) * r;
-            let len = len.min(length + 0.4 * r - s).max(LENGTH.0 * r);
-            let width = (WIDTH * (len / r).powf(WIDTH_POWER)).min(WIDTH_MOST) * r;
+            let drawn = LENGTH.0 * (LENGTH.1 / LENGTH.0).powf(d(0).powf(2.2)) * r;
+            // The end of the line cuts the length, and the width stays.
+            let len = drawn.min(length + 0.4 * r - s).max(LENGTH.0 * r);
+            let width = (WIDTH * (drawn / r).powf(WIDTH_POWER)).min(WIDTH_MOST) * r;
             // Some islands are much wider for their length.
             let width = (width * (0.8 + 0.9 * d(1).powi(2))).min(WIDTH_MOST * r);
             // The block steps to the side of the one before it.
@@ -616,7 +632,7 @@ impl IslandLine {
         let Some(chain) = &self.chain else {
             return Vec::new();
         };
-        let r = self.spec.radius;
+        let r = self.spec.ridge();
         let length = self.line.length();
         let mut spans: Vec<(f64, f64)> = (chain.blocks.iter())
             .filter(|b| b.level > 1.0)
@@ -1058,7 +1074,7 @@ impl IslandPlan {
         };
         let elevation = chain.elevation;
         let old_m = elevation.meters(start);
-        let m = chain.height_m(at, p, old_m, self.islands.radius, self.islands.height_m);
+        let m = chain.height_m(at, p, old_m, self.islands.ridge(), self.islands.height_m);
         let level = elevation.level(m);
         let limits = self.islands.limits;
         if level > start && limits.holds(f64::from(start)) {
@@ -1136,7 +1152,7 @@ pub fn erode_island_chain(
     // changes.
     let mine: Vec<Cell<bool>> = erosion.levels().iter().map(|_| Cell::new(false)).collect();
     let hard: Vec<Cell<f64>> = erosion.levels().iter().map(|_| Cell::new(1.0)).collect();
-    let r = line.spec.radius;
+    let r = line.spec.ridge();
     erosion.lift_cells(&brushes, |i, dir, _| {
         if let LinePlace::On(at) = plan.line.place(dir) {
             mine[i].set(at.u >= own.0 && at.u < own.1);
@@ -1152,7 +1168,7 @@ pub fn erode_island_chain(
         ..limits
     });
     if amount > 0.0 {
-        let cells = line.spec.radius / erosion.cell_angle();
+        let cells = r / erosion.cell_angle();
         let rate = amount * ISLANDS_ERODE_RATE * (cells / 16.0).sqrt();
         erosion.steps(&brushes, rate, ISLANDS_ERODE_STEPS);
     }
@@ -1182,8 +1198,8 @@ pub fn erode_island_chain(
 /// and the waves and the sediment shape its coasts. `lifted` are the levels
 /// of the blocks and `eroded` the levels after the rivers, on a square of
 /// `side` cells of `cell_km`. `size` scales the widths of the coast, with 1
-/// for a chain of radius `ISLANDS_RADIUS_KM`. No cell goes above its level in
-/// `lifted`.
+/// for a chain of brush radius `ISLANDS_RADIUS_KM`. No cell goes above its
+/// level in `lifted`.
 fn coasts(
     lifted: &[u16],
     eroded: &[u16],
@@ -1460,7 +1476,7 @@ mod tests {
 
     fn spec(seed: u32, land: f64) -> Islands {
         Islands {
-            radius: 300.0 / KM,
+            radius: 300.0 / KM / ISLANDS_RIDGE,
             height_m: ISLANDS_HEIGHT_M,
             land,
             world_km: KM,
@@ -1533,7 +1549,7 @@ mod tests {
         let mut line = line(spec(5, ISLANDS_LAND));
         let map = lay(&mut line);
         let floor = Elevation::default().level(FLOOR_M);
-        let reach = REACH * line.spec().radius;
+        let reach = ISLANDS_REACH * line.spec().radius;
         let n = map.face_size();
         for face in 0..FACES {
             for y in (0..n).step_by(3) {
