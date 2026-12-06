@@ -29,8 +29,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             args.params()?,
         )?;
         println!("{text}");
+        if let Ok(which) = std::env::var("ISOTHERM_REGIONS") {
+            println!("{}", isotherm_app::rain_map::regions(&ran, which == "earth")?);
+        }
         if let Some(path) = &args.rain_map {
             println!("{}", isotherm_app::rain_map::write(&ran, args.grid, path)?);
+            if let Some(p) = std::env::var_os("ISOTHERM_PMAP") {
+                isotherm_app::rain_map::write_pressure(&ran, args.grid, std::path::Path::new(&p))?;
+            }
         }
         if args.score_observations || args.score_koppen {
             let dir = isotherm_app::checks::dir(&ran.doc, args.grid);

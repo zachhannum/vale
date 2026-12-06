@@ -340,7 +340,7 @@ impl Params {
             rain_spread: 0.15,
             rain_max_humidity: 0.95,
             convergence_factor: 1.0,
-            drizzle_rate: 1.15e-7,
+            drizzle_rate: 2.315e-7,
             rain_lift_m: 300.0,
             orographic: 1.5,
             cloud_humidity: 0.25,

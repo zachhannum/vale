@@ -348,6 +348,9 @@ pub struct Air {
     /// The interface of the damped mode, in m.
     eta: Vec<f64>,
     temperature_d: Vec<f64>,
+    /// The latent heat of the rain of each cell of the damped mode, as an
+    /// equivalent temperature in K.
+    heating_d: Vec<f64>,
     rhs: Vec<f64>,
     diag: Vec<f64>,
     ones: Vec<f64>,
@@ -482,6 +485,7 @@ impl Air {
             band_sums: [0.0; BANDS],
             eta: vec![0.0; cells],
             temperature_d: vec![0.0; cells],
+            heating_d: vec![0.0; cells],
             rhs: vec![0.0; cells],
             diag: vec![1.0 / damping; cells],
             ones: vec![1.0; cells],
@@ -519,6 +523,21 @@ impl Air {
         }
         for (t, a) in self.temperature_d.iter_mut().zip(&self.block_area) {
             *t /= a;
+        }
+    }
+
+    /// Sets the latent heat of the rain of each model cell, as an equivalent
+    /// temperature in K, that forces the damped mode with the temperature.
+    pub fn set_heating(&mut self, grid: &Grid, heat_k: &[f64]) {
+        self.heating_d.fill(0.0);
+        let ratio = self.ratio;
+        for i in 0..grid.len() {
+            let (face, x, y) = grid.face_xy(i);
+            let d = self.grid_d.index(face, x / ratio, y / ratio);
+            self.heating_d[d] += grid.area(i) * heat_k[i];
+        }
+        for (h, a) in self.heating_d.iter_mut().zip(&self.block_area) {
+            *h /= a;
         }
     }
 
@@ -609,6 +628,9 @@ impl Air {
         let sensitivity = self.zonal.sensitivity();
         let g_prime = self.zonal.reduced_gravity();
         let depth = self.zonal.depth_m();
+        for (t, h) in self.temperature_d.iter_mut().zip(&self.heating_d) {
+            *t += h;
+        }
         // The temperature of each cell of the damped mode, less its zonal
         // mean.
         self.projection

@@ -150,6 +150,8 @@ pub struct PreviewModel {
     /// The precipitation, the snowfall, and the runoff of each cell, in
     /// kg/(m² s) in a step and in mm/day after it, and its cloud cover.
     precip: Vec<f64>,
+    /// R3 loop: the running mean of the rain that heats the damped mode.
+    lh_rain: Vec<f64>,
     /// The evaporation of each cell, negative for dew, in the units of
     /// `precip`.
     evap: Vec<f64>,
@@ -304,6 +306,7 @@ impl PreviewModel {
             humidity,
             moisture,
             precip: zeros(),
+            lh_rain: zeros(),
             evap: zeros(),
             surface_light: zeros(),
             ground_most: zeros(),
@@ -526,6 +529,29 @@ impl PreviewModel {
         self.sea_level_air();
         self.update_eddy_diffusivity();
         let s = &self.setup;
+        // R3 (b) loop switch: the latent heat of the rain forces the damped
+        // mode, Q = L_v P / (c_p p_s / g), as an equivalent temperature
+        // Q tau (Gill 1980; Rodwell and Hoskins 2001).
+        let lh_tau = std::env::var("ISOTHERM_LH_TAU")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(0.0)
+            * DAY_S;
+        if lh_tau > 0.0 {
+            let p = &s.params;
+            let k = lh_tau * p.lv * s.gravity / (p.cp * s.atmosphere.surface_pressure_pa);
+            let memory = std::env::var("ISOTHERM_LH_MEM")
+                .ok()
+                .and_then(|v| v.parse::<f64>().ok())
+                .unwrap_or(0.0)
+                * DAY_S;
+            let a = (s.dt / memory.max(s.dt)).min(1.0);
+            for (m, r) in self.lh_rain.iter_mut().zip(&self.moisture.rain) {
+                *m += a * (r - *m);
+            }
+            let heat: Vec<f64> = self.lh_rain.iter().map(|r| k * r).collect();
+            self.air.set_heating(&self.grid, &heat);
+        }
         self.air.step(&self.grid, s, &self.lap);
         let wind = self.air.wind();
         self.humidity.prepare(&self.grid, s, wind);
