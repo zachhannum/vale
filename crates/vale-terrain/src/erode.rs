@@ -344,6 +344,10 @@ impl BoxGrid<'_> {
 
 impl Grid for BoxGrid<'_> {
     fn neighbors(&self, i: usize) -> [u32; 8] {
+        let (width, x) = (self.width, i % self.width);
+        if x > 0 && x + 1 < width && i >= width && i + width < width * self.height {
+            return STEPS.map(|(dx, dy)| (i as i64 + dx + dy * width as i64) as u32);
+        }
         let (w, h) = (self.width as i64, self.height as i64);
         let (x, y) = ((i % self.width) as i64, (i / self.width) as i64);
         STEPS.map(|(dx, dy)| {
@@ -356,7 +360,8 @@ impl Grid for BoxGrid<'_> {
     }
 
     fn scatter_key(&self, i: usize) -> usize {
-        self.window.scatter_key(self.cell(i))
+        let (x, y) = (self.x0 + i % self.width, self.y0 + i / self.width);
+        self.window.scatter_key_at(x, y)
     }
 
     fn solid_angle(&self, i: usize) -> f64 {
@@ -1134,32 +1139,40 @@ impl Erosion {
             .collect()
     }
 
-    /// The slope of the levels at a cell of a window, from the cells that
-    /// share a side with it, as `routed` finds it.
-    fn window_slope(&self, i: usize) -> f32 {
+    /// The slope of the levels at each cell of the rectangle `rect` of a
+    /// window, row by row, from the cells that share a side with it, as
+    /// `routed` finds it.
+    fn window_slopes(&self, rect: (usize, usize, usize, usize)) -> Vec<f32> {
+        let (x0, y0, width, height) = rect;
         let side = self.side;
-        let (x, y) = (i % side, i / side);
-        let level = f32::from(self.levels[i]);
-        let at = |inside: bool, j: usize| {
-            if inside {
-                f32::from(self.levels[j])
-            } else {
-                level
+        let levels = &self.levels;
+        let mut slopes = Vec::with_capacity(width * height);
+        for y in y0..y0 + height {
+            let row = y * side;
+            let up = if y + 1 < side { row + side } else { row };
+            let down = if y > 0 { row - side } else { row };
+            for x in x0..x0 + width {
+                let level = |row: usize, x: usize| f32::from(levels[row + x]);
+                let east = if x + 1 < side { x + 1 } else { x };
+                let west = if x > 0 { x - 1 } else { x };
+                let dx = (level(row, east) - level(row, west)) * 0.5;
+                let dy = (level(up, x) - level(down, x)) * 0.5;
+                slopes.push((dx * dx + dy * dy).sqrt());
             }
-        };
-        let dx = (at(x + 1 < side, i + 1) - at(x > 0, i.wrapping_sub(1))) * 0.5;
-        let dy = (at(y + 1 < side, i + side) - at(y > 0, i.wrapping_sub(side))) * 0.5;
-        (dx * dx + dy * dy).sqrt()
+        }
+        slopes
     }
 
-    /// The levels of `cells` of a window plus the noise of the flow, as
-    /// `routed` gives them. A cell with no slope keeps its level, so it
-    /// needs no noise.
-    fn window_routed(&self, cells: impl Iterator<Item = usize>) -> Vec<u16> {
+    /// The levels of the cells of the rectangle `rect` of a window plus the
+    /// noise of the flow, as `routed` gives them, from their `slopes`. A cell
+    /// with no slope keeps its level, so it needs no noise.
+    fn window_routed(&self, rect: (usize, usize, usize, usize), slopes: &[f32]) -> Vec<u16> {
+        let (x0, y0, width, height) = rect;
         let amount = (self.route_amount * ROUTE_CELLS) as f32;
+        let cells = (y0..y0 + height).flat_map(|y| (0..width).map(move |x| y * self.side + x0 + x));
         cells
-            .map(|i| {
-                let slope = self.window_slope(i);
+            .zip(slopes)
+            .map(|(i, &slope)| {
                 if slope == 0.0 {
                     return self.levels[i];
                 }
@@ -1514,13 +1527,16 @@ impl Erosion {
         let box_cells = |(x0, y0, width, height): (usize, usize, usize, usize)| {
             (y0..y0 + height).flat_map(move |y| (0..width).map(move |x| y * side + x0 + x))
         };
+        let slopes = match near {
+            Some(rect) if self.routes() => self.window_slopes(rect),
+            _ => Vec::new(),
+        };
         if self.routes() {
             match near {
                 Some(rect) => {
                     // A cell with no slope needs no noise.
-                    let sloped: Vec<usize> = box_cells(rect)
-                        .filter(|&i| self.window_slope(i) != 0.0)
-                        .collect();
+                    let sloped = box_cells(rect).zip(&slopes).filter(|&(_, &s)| s != 0.0);
+                    let sloped: Vec<usize> = sloped.map(|(i, _)| i).collect();
                     self.fill_route(sloped.into_iter());
                 }
                 None if self.flow.is_none() || self.stale => self.fill_route(0..self.levels.len()),
@@ -1541,7 +1557,7 @@ impl Erosion {
                 };
                 let cells = box_cells(rect);
                 let levels: Vec<u16> = if self.routes() {
-                    self.window_routed(cells)
+                    self.window_routed(rect, &slopes)
                 } else {
                     cells.map(|i| self.levels[i]).collect()
                 };

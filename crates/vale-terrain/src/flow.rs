@@ -342,17 +342,22 @@ pub(crate) fn drain(grid: &impl Grid, levels: &[u16], inflow: &[(usize, f64)], s
     // nearest way out.
     let mut queue = LevelQueue::new(levels);
     let mut filled = levels.to_vec();
+    // The state of each cell. One small array keeps the flood fast.
+    let mut state: Vec<u8> = levels
+        .iter()
+        .map(|&level| if level >= sea { WAITS } else { OCEAN_CELL })
+        .collect();
     for i in (0..count).filter(|&i| is_land(i)) {
         let near = grid.neighbors(i);
         let out = near.iter().find(|&&j| j == NONE || !is_land(j as usize));
         if let Some(&out) = out {
             receiver[i] = if out == NONE { OUT } else { out };
             queue.push(levels[i], i as u32);
+            state[i] = QUEUED;
         }
     }
     // The land cells in the order that they leave the queue.
     let mut order: Vec<u32> = Vec::with_capacity(lands);
-    let mut done = vec![false; count];
     while let Some((level, i)) = queue.pop() {
         let i = i as usize;
         let key = grid.scatter_key(i);
@@ -360,13 +365,14 @@ pub(crate) fn drain(grid: &impl Grid, levels: &[u16], inflow: &[(usize, f64)], s
         for (k, &j) in grid.neighbors(i).iter().enumerate() {
             let past_end = j == NONE;
             let j = j as usize;
-            if !past_end && is_land(j) && !done[j] {
+            if !past_end && state[j] <= QUEUED {
                 // A cell that is not in the queue goes in. This cell takes
                 // its water if the cell finds no lower neighbor.
-                if receiver[j] == NONE {
+                if state[j] == WAITS {
                     receiver[j] = i as u32;
                     filled[j] = levels[j].max(level);
                     queue.push(filled[j], j as u32);
+                    state[j] = QUEUED;
                 }
                 continue;
             }
@@ -384,7 +390,7 @@ pub(crate) fn drain(grid: &impl Grid, levels: &[u16], inflow: &[(usize, f64)], s
                 receiver[i] = if past_end { OUT } else { j as u32 };
             }
         }
-        done[i] = true;
+        state[i] = DONE;
         order.push(i as u32);
     }
 
@@ -395,7 +401,7 @@ pub(crate) fn drain(grid: &impl Grid, levels: &[u16], inflow: &[(usize, f64)], s
         area[i as usize] = grid.solid_angle(i as usize);
     }
     for &(i, solid) in inflow {
-        if done[i] {
+        if state[i] == DONE {
             area[i] += solid;
         }
     }
@@ -412,6 +418,15 @@ pub(crate) fn drain(grid: &impl Grid, levels: &[u16], inflow: &[(usize, f64)], s
         filled,
     }
 }
+
+/// A land cell of a flood that is not in the queue yet.
+const WAITS: u8 = 0;
+/// A land cell in the queue.
+const QUEUED: u8 = 1;
+/// A land cell that left the queue.
+const DONE: u8 = 2;
+/// A cell below the sea level.
+const OCEAN_CELL: u8 = 3;
 
 /// The cells of a flood, the lowest level first, and of two cells at one
 /// level the cell that came in first. A cell comes in once at most, and not
@@ -1660,6 +1675,17 @@ impl Window {
     }
 }
 
+impl Window {
+    /// The `scatter_key` of the cell in column `x` and row `y`.
+    pub(crate) fn scatter_key_at(&self, x: usize, y: usize) -> usize {
+        let cell = self.cell as i64;
+        let x = self.x0.div_euclid(cell) + x as i64;
+        let y = self.y0.div_euclid(cell) + y as i64;
+        let grid = (self.face as u32) << 8 | self.cell.trailing_zeros();
+        mix(mix(mix(grid) ^ x as u32) ^ y as u32) as usize
+    }
+}
+
 impl Grid for Window {
     fn neighbors(&self, i: usize) -> [u32; 8] {
         let n = self.cells as i64;
@@ -1676,11 +1702,7 @@ impl Grid for Window {
     /// The key is the place of the cell on the face, so a cell has one
     /// pattern in each window that holds it.
     fn scatter_key(&self, i: usize) -> usize {
-        let cell = self.cell as i64;
-        let x = self.x0.div_euclid(cell) + (i % self.cells) as i64;
-        let y = self.y0.div_euclid(cell) + (i / self.cells) as i64;
-        let grid = (self.face as u32) << 8 | self.cell.trailing_zeros();
-        mix(mix(mix(grid) ^ x as u32) ^ y as u32) as usize
+        self.scatter_key_at(i % self.cells, i / self.cells)
     }
 
     fn solid_angle(&self, i: usize) -> f64 {
