@@ -29,6 +29,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             args.params()?,
         )?;
         println!("{text}");
+        if let Some(path) = &args.rain_map {
+            println!("{}", isotherm_app::rain_map::write(&ran, args.grid, path)?);
+        }
         if args.score_observations || args.score_koppen {
             let dir = isotherm_app::checks::dir(&ran.doc, args.grid);
             let (report, failures) =

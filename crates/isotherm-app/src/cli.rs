@@ -130,6 +130,10 @@ pub struct Args {
     /// target/isotherm/warm, or in ISOTHERM_WARM_DIR.
     #[arg(long, requires = "run_years")]
     pub warm_start: bool,
+    /// Write the yearly rain of the run of `--run-years` of the Earth
+    /// beside the observed rain to this PNG, and print the means.
+    #[arg(long, value_name = "PNG", requires = "run_years")]
+    pub rain_map: Option<PathBuf>,
     /// Set a constant of the run of `--run-years` of `--preset`, as
     /// NAME=VALUE, inside its range. Repeat it for more than one. The
     /// constants apply to a cold start only.
