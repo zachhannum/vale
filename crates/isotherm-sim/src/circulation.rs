@@ -19,7 +19,14 @@ const WATER_HEAT: f64 = 3990.0;
 const THERMOCLINE_M: f64 = 500.0;
 /// The rate of the linear drag of the Ekman layer, ε, in 1/s, of Codron
 /// (2012, Sect. 5.1). It limits the Ekman transport near the equator.
-const EKMAN_DAMPING: f64 = 1e-5;
+const EKMAN_DAMPING_DEFAULT: f64 = 1e-5;
+
+/// R6 loop: ISOTHERM_EKD=ε overrides the drag of the Ekman layer, in 1/s.
+/// Zebiak and Cane (1987) use (2 days)⁻¹ in the surface layer.
+fn ekman_damping() -> f64 {
+    static V: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("ISOTHERM_EKD").ok().and_then(|v| v.parse().ok()).unwrap_or(EKMAN_DAMPING_DEFAULT))
+}
 /// The factor β of the Ekman current at the depth of the drogues of 15 m,
 /// in 1/√s, and its angle to the stress, of Ralph and Niiler (1999).
 const DROGUE_FACTOR: f64 = 0.065;
@@ -93,9 +100,9 @@ pub struct Circulation {
     moc_phi: Vec<f64>,
     /// R4 loop: the connected sea of each cell.
     basin: Vec<usize>,
-    /// R6 loop (ISOTHERM_THERMO=delta_m,c0): the sharpness δ of the
+    /// R6 loop (ISOTHERM_THERMO=delta_m,c0[,z_e_m]): the sharpness δ of the
     /// thermocline, in m, and the Kelvin wave speed c0, in m/s.
-    thermo: Option<(f64, f64)>,
+    thermo: Option<(f64, f64, Option<f64>)>,
     /// R6 loop: the anomaly of the depth of the thermocline, in m.
     thermo_h: Vec<f64>,
     /// R6 loop: the weight of the surface temperature in the upwelled water.
@@ -165,7 +172,8 @@ pub fn drogue_current(tau: Vector, c: Vector, f: f64) -> Vector {
     if size == 0.0 {
         return [0.0; 3];
     }
-    let reach = (f * f + EKMAN_DAMPING * EKMAN_DAMPING).sqrt();
+    let eps = ekman_damping();
+    let reach = (f * f + eps * eps).sqrt();
     let speed = DROGUE_FACTOR * size.sqrt() / reach.sqrt();
     let angle = DROGUE_ANGLE_DEG.to_radians() * f.abs() / reach;
     let unit = scale(tau, 1.0 / size);
@@ -216,7 +224,7 @@ impl Circulation {
             basin: basins(grid, setup),
             thermo: std::env::var("ISOTHERM_THERMO").ok().map(|v| {
                 let p: Vec<f64> = v.split(',').filter_map(|x| x.parse().ok()).collect();
-                (p.first().copied().unwrap_or(25.0), p.get(1).copied().unwrap_or(2.9))
+                (p.first().copied().unwrap_or(25.0), p.get(1).copied().unwrap_or(2.9), p.get(2).copied())
             }),
             thermo_h: vec![0.0; grid.len()],
             thermo_w: vec![0.0; grid.len()],
@@ -396,7 +404,7 @@ impl Circulation {
                 geostrophic = add(geostrophic, scale(e.normal, speed / 2.0));
             }
             let tau = scale(self.scratch[i], 1.0 / WATER_DENSITY);
-            let mut ekman = balance(tau, c, EKMAN_DAMPING, 2.0 * omega * c[2]);
+            let mut ekman = balance(tau, c, ekman_damping(), 2.0 * omega * c[2]);
             self.moc_part[i] = [0.0; 3];
             if let Some(eps) = self.moc {
                 // O1 loop: the thermal overturning of the frictional
@@ -454,8 +462,10 @@ impl Circulation {
         if let Some(lat) = self.moc_up {
             self.move_upwelling(grid, setup, lat, ekman_heat, depth);
         }
-        if let Some((delta, c0)) = self.thermo {
-            self.thermocline(grid, setup, delta, c0, depth);
+        if let Some((delta, c0, source)) = self.thermo {
+            // The depth z_e that the upwelled water comes from: the base of
+            // the mixed layer, or the depth H1.5 of Jin (1997, Sect. 2).
+            self.thermocline(grid, setup, delta, c0, source.unwrap_or(depth));
         }
         // The two layers of Codron (2012, Sect. 2.3). The Ekman flow in the
         // surface layer carries the upstream surface temperature, and the
