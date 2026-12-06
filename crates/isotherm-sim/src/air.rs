@@ -323,6 +323,9 @@ fn land_levels(grid: &Grid, land: &[f64]) -> Vec<(usize, Vec<f64>)> {
 
 /// The surface wind and the sea-level pressure of each cell.
 pub struct Air {
+    /// R5 loop: the cells of the damped mode in rows of latitude, by
+    /// longitude.
+    rows: Vec<Vec<usize>>,
     ratio: usize,
     grid_d: Grid,
     zonal: Zonal,
@@ -476,7 +479,21 @@ impl Air {
         let spline = (n > n_d).then(|| SplineTable::new(&grid_d, n));
         let cells = grid_d.len();
         let damping = DAMPING_S * pressure_ratio;
+        let rows = {
+            let count = 2 * grid_d.n();
+            let mut rows = vec![Vec::new(); count];
+            for i in 0..grid_d.len() {
+                let lat = grid_d.lat_lon(i).0;
+                let k = (((lat / std::f64::consts::PI) + 0.5) * count as f64) as usize;
+                rows[k.min(count - 1)].push(i);
+            }
+            for r in &mut rows {
+                r.sort_by(|&a, &b| grid_d.lat_lon(a).1.total_cmp(&grid_d.lat_lon(b).1));
+            }
+            rows
+        };
         Air {
+            rows,
             ratio,
             zonal,
             solver,
@@ -665,6 +682,53 @@ impl Air {
                 .remove(&self.bands_d, self.grid_d.areas(), &mut self.temperature_d);
         }
         let damping_rate = self.diag[0];
+        // R5 loop: ISOTHERM_ADV=k carries the forcing downstream with the
+        // zonal wind k u2 of the lower layer over the damping time τ of the
+        // interface: the steady solution of (1/τ + u ∂x) T' = T/τ along
+        // each row of latitude, an exponential tail of length L = k u2 τ
+        // (Held 1983, Sect. 6.5: shallow extratropical heating balanced by
+        // the advection of the mean flow).
+        if let Some(k) = std::env::var("ISOTHERM_ADV").ok().and_then(|v| v.parse::<f64>().ok()) {
+            let tau = 1.0 / damping_rate;
+            let radius = self.planet.radius_m;
+            let u2 = self.zonal.output().u2;
+            let u1 = self.zonal.output().u1;
+            let mean = std::env::var("ISOTHERM_ADV_MEAN").is_ok_and(|v| v == "1");
+            let mut out = self.temperature_d.clone();
+            for row in &self.rows {
+                if row.len() < 3 {
+                    continue;
+                }
+                let lat = row.iter().map(|&i| self.grid_d.lat_lon(i).0).sum::<f64>() / row.len() as f64;
+                // The wind of the zonal band at `lat`, by linear interpolation.
+                let x = ((lat / std::f64::consts::PI + 0.5) * BANDS as f64 - 0.5).clamp(0.0, (BANDS - 1) as f64);
+                let (b0, w) = (x.floor() as usize, x - x.floor());
+                let b1 = (b0 + 1).min(BANDS - 1);
+                let at = |v: &[f64; BANDS]| v[b0] * (1.0 - w) + v[b1] * w;
+                let u = if mean { 0.5 * (at(&u1) + at(&u2)) } else { at(&u2) };
+                let circle = 2.0 * std::f64::consts::PI * radius * lat.cos();
+                let l = k * u.abs() * tau;
+                if l < 1e-3 * circle {
+                    continue;
+                }
+                let lons: Vec<f64> = row.iter().map(|&i| self.grid_d.lat_lon(i).1).collect();
+                for (a, &i) in row.iter().enumerate() {
+                    let (mut sum, mut wsum) = (0.0, 0.0);
+                    for (b, &j) in row.iter().enumerate() {
+                        // The distance downstream from j to i.
+                        let mut d = (lons[a] - lons[b]) * u.signum();
+                        d = d.rem_euclid(2.0 * std::f64::consts::PI) / (2.0 * std::f64::consts::PI) * circle;
+                        let w = (-d / l).exp() * self.grid_d.area(j);
+                        sum += w * self.temperature_d[j];
+                        wsum += w;
+                    }
+                    out[i] = sum / wsum;
+                }
+            }
+            self.temperature_d = out;
+            self.projection
+                .remove(&self.bands_d, self.grid_d.areas(), &mut self.temperature_d);
+        }
         // The interface that the temperature asks for stays between the
         // ground and the lid.
         for (b, t) in self.rhs.iter_mut().zip(&self.temperature_d) {
