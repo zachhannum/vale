@@ -237,6 +237,8 @@ pub struct PreviewModel {
     /// R5 loop: the column energy budget of the boxes of ISOTHERM_CBOX, for
     /// the land in the box and the sea of its latitude band, JJA and DJF.
     dbge: Vec<[[[f64; 10]; 2]; 2]>,
+    /// R8 loop: the sea of each box of ISOTHERM_CBOX: the count and the cloud of each kind.
+    dbgk: Vec<[f64; 7]>,
     e_asr: Vec<f64>,
     e_olr: Vec<f64>,
     e_t0: Vec<f64>,
@@ -419,6 +421,7 @@ impl PreviewModel {
             dbgp: [[0.0; 6]; 8],
             dbgc: vec![[[0.0; 4]; 3]; cboxes().len()],
             dbge: vec![[[[0.0; 10]; 2]; 2]; cboxes().len()],
+            dbgk: vec![[0.0; 7]; cboxes().len()],
             e_asr: zeros(),
             e_olr: zeros(),
             e_t0: zeros(),
@@ -1704,6 +1707,13 @@ impl PreviewModel {
                     d[7] += self.cloud[i];
                     d[8] += self.e_ground[i];
                     d[9] += if s.land[i] { 0.0 } else { self.h[i] };
+                    if wh == 1 {
+                        let kind = usize::from(self.cloud_kind[i]).min(2);
+                        let g = &mut self.dbgk[k];
+                        g[0] += 1.0;
+                        g[1 + kind] += 1.0;
+                        g[4 + kind] += self.cloud[i];
+                    }
                 }
                 let lon_in = if b.3 <= b.4 { (b.3..=b.4).contains(&lon) } else { lon >= b.3 || lon <= b.4 };
                 if s.land[i] && (b.1..=b.2).contains(&lat) && lon_in {
@@ -1827,6 +1837,14 @@ impl PreviewModel {
             }
             eprintln!("{line}");
             self.dbgp = [[0.0; 6]; 8];
+            for (b, g) in cboxes().iter().zip(&mut self.dbgk) {
+                let c = g[0].max(1.0);
+                eprintln!(
+                    "dbgk {} sea JJA+DJF: share humid {:.2} conv {:.2} stable {:.2}; cloud from humid {:.2} conv {:.2} stable {:.2}",
+                    b.0, g[1] / c, g[2] / c, g[3] / c, g[4] / c, g[5] / c, g[6] / c
+                );
+                *g = [0.0; 7];
+            }
             for (b, e) in cboxes().iter().zip(&mut self.dbge) {
                 for (wh, name) in [(0, "land"), (1, "sea")] {
                     for (q, season) in [(0, "JJA"), (1, "DJF")] {
