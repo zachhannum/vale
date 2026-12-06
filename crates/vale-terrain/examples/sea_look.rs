@@ -29,7 +29,8 @@
 //! stroke of 2,550 km, next to the Hawaiian Ridge from Kure Atoll to the
 //! Big Island, with cells of 6 km. The mode `islands` is the stroke of
 //! `chain` around its highest island from 2.8 to 7.8 million years old,
-//! next to Kauai and Oahu, with cells of 463 m.
+//! next to Kauai and Oahu, with cells of 463 m. The mode `islandshort` is
+//! the Island chain mode along a short stroke of 150 km, next to Bali.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -77,7 +78,7 @@ const BACK_ARC_TRENCH_KM: f64 = 300.0;
 /// A GEBCO region: the name, and the center as a longitude and a latitude.
 struct Region(&'static str, f64, f64);
 
-const MODES: [(&str, Region); 15] = [
+const MODES: [(&str, Region); 16] = [
     ("abyssal", Region("epr", -105.35, 11.6)),
     ("seamounts", Region("epr", -105.35, 11.6)),
     ("ridge", Region("mar", -45.0, 26.5)),
@@ -93,6 +94,7 @@ const MODES: [(&str, Region); 15] = [
     ("islandnear", Region("lombok-sumbawa", 117.4, -8.6)),
     ("islandclose", Region("lombok", 116.35, -8.5)),
     ("islandarc", Region("japan", 137.5, 37.0)),
+    ("islandshort", Region("bali", 115.1, -8.4)),
 ];
 
 /// The stroke of the mode `chain`, in kilometers east and north of the
@@ -127,6 +129,10 @@ const ARC_STROKE: [(f64, f64); 8] = [
     (650.0, 800.0),
     (900.0, 1000.0),
 ];
+
+/// The stroke of the mode `islandshort`, in kilometers east and north of
+/// the middle: a short line of 150 km, as a tap of the pen gives.
+const SHORT_STROKE: [(f64, f64); 2] = [(-75.0, 0.0), (75.0, 0.0)];
 
 /// The stride of the GEBCO grid and the cell of the picture of a mode.
 fn scale_of(mode: &str) -> (usize, f64) {
@@ -301,6 +307,7 @@ fn paint(mode: &str, seed: u32) -> Heightmap {
             s.island_chain(&ISLAND_STROKE, ISLANDS_LAND)
         }
         "islandarc" => s.island_chain(&ARC_STROKE, 0.9),
+        "islandshort" => s.island_chain(&SHORT_STROKE, ISLANDS_LAND),
         _ => unreachable!(),
     }
 }
