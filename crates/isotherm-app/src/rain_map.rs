@@ -16,14 +16,17 @@ const WIDTH: u32 = 720;
 const GAP: u32 = 8;
 const BAR: u32 = 16;
 
-/// The colors of the scale from 0 to [`TOP_MM`].
-const STOPS: [[u8; 3]; 6] = [
-    [250, 240, 200],
-    [190, 220, 140],
-    [90, 180, 160],
-    [40, 120, 190],
-    [40, 50, 150],
-    [60, 10, 80],
+/// The colors of the scale at each whole mm/day from 0 to [`TOP_MM`].
+const STOPS: [[u8; 3]; 9] = [
+    [255, 252, 235],
+    [235, 205, 110],
+    [170, 200, 90],
+    [90, 175, 120],
+    [40, 150, 160],
+    [35, 110, 180],
+    [40, 70, 160],
+    [50, 35, 130],
+    [55, 10, 80],
 ];
 
 fn color(mm: f32) -> [u8; 3] {
