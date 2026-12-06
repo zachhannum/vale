@@ -102,6 +102,29 @@ struct PreviewParts {
 }
 
 /// A run of the model on one world, on the CPU.
+/// The latitude shape of the synoptic eddy energy, from 0 to 1.
+fn syn_shape(lat: f64) -> f64 {
+    let env = |k: &str, d: f64| -> f64 {
+        std::env::var(k)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(d)
+    };
+    let (peak, width, trop) = (
+        env("ISOTHERM_Q_PEAK", 45.0),
+        env("ISOTHERM_Q_WIDTH", 15.0),
+        env("ISOTHERM_Q_TROP", 0.1),
+    );
+    trop + (1.0 - trop) * (-((lat.abs() - peak) / width).powi(2)).exp()
+}
+
+/// `c5_syn` of `A_T = c5 √K`, in m (Willeit et al. 2022, Table A4).
+const SYN_C5_M: f64 = 2.0e5;
+/// `c6_syn` of `A_q = c6 K`, in s (Willeit et al. 2022, Table A4).
+const SYN_C6_S: f64 = 2.0e4;
+/// `c7_syn` of `U_syn = c7 √K` (Willeit et al. 2022, Table A4).
+const SYN_C7: f64 = 0.7;
+
 pub struct PreviewModel {
     setup: Setup,
     state: State,
@@ -148,6 +171,7 @@ pub struct PreviewModel {
     conv_tmp: Vec<f64>,
     conv_avg: Vec<f64>,
     mass_mode: bool,
+    usyn_on: bool,
     dbg: [[f64; 6]; 6],
     snowfall: Vec<f64>,
     runoff: Vec<f64>,
@@ -290,6 +314,7 @@ impl PreviewModel {
             conv: zeros(),
             conv_tmp: zeros(),
             conv_avg: zeros(),
+            usyn_on: std::env::var("ISOTHERM_USYN").is_ok_and(|v| v == "1"),
             mass_mode: std::env::var("ISOTHERM_RAIN_C").is_ok_and(|v| v == "mass"),
             dbg: [[0.0; 6]; 6],
             snowfall: zeros(),
@@ -730,7 +755,15 @@ impl PreviewModel {
         for i in 0..n {
             let mut t = st.temperature[i] + self.delta[i];
             let precip = self.precip[i];
-            let speed = dot(wind[i], wind[i]).sqrt();
+            let mut speed = dot(wind[i], wind[i]).sqrt();
+            if self.usyn_on {
+                // The synoptic wind U_syn = c7 √K adds to the wind of the
+                // surface fluxes (Willeit et al. 2022, Eqs. A56, A58).
+                let lat = self.grid.lat_lon(i).0.to_degrees();
+                let root = self.eddy[usize::from(lat < 0.0)] * syn_shape(lat) / SYN_C5_M;
+                let u = SYN_C7 * root;
+                speed = (speed * speed + u * u).sqrt();
+            }
             if !s.land[i] {
                 let mut ice = st.ice[i];
                 let mut a = st.ice_fraction[i];
@@ -1058,7 +1091,14 @@ impl PreviewModel {
                     let lat = mid[2].clamp(-1.0, 1.0).asin().to_degrees();
                     let h = usize::from(lat < 0.0);
                     let shape = trop + (1.0 - trop) * (-((lat.abs() - peak) / width).powi(2)).exp();
-                    let kq = factor * self.eddy[h] * shape;
+                    let kq = if env("ISOTHERM_Q_CX", 0.0) > 0.0 {
+                        // A_q = c6 K, with √K = A_T / c5 (Willeit et al. 2022,
+                        // Eqs. A50-A51, Table A4).
+                        let root = self.eddy[h] * shape / SYN_C5_M;
+                        factor * SYN_C6_S * root * root
+                    } else {
+                        factor * self.eddy[h] * shape
+                    };
                     let over = s.air_mass[i].min(s.air_mass[j]) / s.air_mass[i];
                     let r = kq / (s.radius_m * s.radius_m) * e.length
                         / (e.distance * self.grid.area(i))
