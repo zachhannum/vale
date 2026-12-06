@@ -72,6 +72,21 @@ pub fn infrared_humidity(q: f64, ts: f64, pressure_pa: f64) -> f64 {
     (q / crate::model::saturation(ts, pressure_pa).0).clamp(0.05, 1.0)
 }
 
+/// R7 loop: ISOTHERM_P="name=value,..." sets constants of Params on any
+/// start, for the warm starts of the loop.
+fn loop_params(mut params: Params) -> Params {
+    if let Ok(list) = std::env::var("ISOTHERM_P") {
+        for item in list.split(',') {
+            if let Some((k, v)) = item.split_once('=')
+                && let (Some(t), Ok(v)) = (crate::tunable::tunable(k), v.parse::<f64>())
+            {
+                (t.set)(&mut params, v);
+            }
+        }
+    }
+    params
+}
+
 /// The bands of 2° of latitude of the air that rains.
 pub const RAIN_BANDS: usize = 90;
 
@@ -241,8 +256,9 @@ pub struct PreviewModel {
     rain_t: Vec<f64>,
     /// R6 loop: the largest low cloud of the stability (ISOTHERM_LTS).
     lts: Option<f64>,
-    /// R6 loop diagnostic: the floor of the infrared humidity (ISOTHERM_IR_RH).
-    ir_rh: Option<f64>,
+    /// R7 loop: the share of the column water below the top of the
+    /// boundary layer in the infrared humidity (ISOTHERM_IR_COL).
+    ir_col: Option<f64>,
     zeros: Vec<f64>,
     water: Vec<Water>,
     /// The diffusivity of each hemisphere in the last step, north first,
@@ -318,6 +334,7 @@ impl PreviewModel {
     }
 
     pub fn with_params(world: &World, face_size: usize, params: Params) -> PreviewModel {
+        let params = loop_params(params);
         let grid = Grid::new(face_size);
         let setup = Setup::new(world, &grid, params);
         let state = setup.initial_state(&grid);
@@ -400,7 +417,7 @@ impl PreviewModel {
             rain_kernel,
             rain_t: vec![0.0; RAIN_BANDS],
             lts: std::env::var("ISOTHERM_LTS").ok().and_then(|v| v.parse().ok()),
-            ir_rh: std::env::var("ISOTHERM_IR_RH").ok().and_then(|v| v.parse().ok()),
+            ir_col: std::env::var("ISOTHERM_IR_COL").ok().and_then(|v| v.parse::<f64>().ok()),
             zeros: zeros(),
             out_circulation: std::array::from_fn(|_| zeros()),
             solver: Solver::new(&grid),
@@ -810,11 +827,19 @@ impl PreviewModel {
                 s.height_m[i],
                 s.humidity_scale_m,
             );
-            // R6 loop diagnostic: ISOTHERM_IR_RH=x sets a floor x on the
-            // relative humidity of the infrared, to size the effect of the
-            // dry air on the OLR. Not a physical form.
+            // R7 loop: ISOTHERM_IR_COL=h (m): the model humidity holds only
+            // below the top of the boundary layer h, the share
+            // 1 − exp(−h / H_q) of the column water of an exponential
+            // profile. The free air above keeps the fixed relative humidity
+            // of tier 1 (Manabe and Wetherald 1967).
             let ir_rh = infrared_humidity(q, ts, ps);
-            let ir_rh = match self.ir_rh { Some(x) => ir_rh.max(x), None => ir_rh };
+            let ir_rh = match self.ir_col {
+                Some(h) => {
+                    let f = 1.0 - (-h / s.humidity_scale_m).exp();
+                    f * ir_rh + (1.0 - f) * p.relative_humidity
+                }
+                None => ir_rh,
+            };
             let lw = s.longwave_at(ir_rh);
             let optics = s.optics(st, i, cloud, self.moisture.canopy[i]);
             let albedo = optics.albedo;
@@ -1903,7 +1928,7 @@ impl PreviewModel {
         let air_state = std::mem::take(&mut state.air);
         let water = std::mem::take(&mut state.water);
         let (state, ledger) = state.into_parts(grid.len())?;
-        let setup = Setup::new(world, &grid, params);
+        let setup = Setup::new(world, &grid, loop_params(params));
         let moisture = if water.humidity.is_empty() {
             setup.initial_water(&state)
         } else if water.fits(grid.len()) {
