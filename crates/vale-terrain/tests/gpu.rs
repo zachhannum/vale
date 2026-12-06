@@ -5616,10 +5616,11 @@ fn gpu_sea_floor_modes_match_cpu_in_another_range() {
 const ISLANDS_TOLERANCE: u16 = 2;
 
 /// The part of the changed texels that can be past `ISLANDS_TOLERANCE`. The
-/// CPU result steps where a block starts to count in the footprint, at the
-/// ends of its reach along the line, and where the ground steps at the
-/// coast. A texel on such a step can be on its other side on the GPU.
-const ISLANDS_STEP_PART: f64 = 1e-4;
+/// CPU result steps at the ends of the reach of a block along the line, at
+/// the coast, and where the cell noise of the outline changes its second
+/// nearest cell. A texel on such a step can be on its other side on the
+/// GPU. A long arc at a face size of 8192 has about 3 such texels in 10,000.
+const ISLANDS_STEP_PART: f64 = 5e-4;
 
 /// The settings of an island chain of the GPU tests, with the brush radius
 /// `radius`.
