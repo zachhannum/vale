@@ -5788,6 +5788,10 @@ fn an_island_chain_goes_into_the_heightmap_at_pen_up_as_one_undo_step() {
         .count();
     assert!(changed > 2000, "{changed}");
     assert!(after.1.as_raw() != before.1.as_raw());
+    // The GPU laid the chain, and its islands rise above the sea.
+    let sea = h.state().globe.map.elevation().level(0.0);
+    let land = |levels: &[u16]| levels.iter().filter(|&&l| l > sea).count();
+    assert!(land(&after.0) > land(&before.0) + 100);
 
     // One undo puts back the ground from before the stroke.
     assert!(h.state_mut().globe.undo());
@@ -5873,6 +5877,51 @@ fn two_equal_island_chain_strokes_give_equal_results() {
     let mut h = island_chain_harness(8);
     let other = island_chain_stroke(&mut h);
     assert!(other != before && other != first);
+}
+
+/// Prints the lines of the log file for a long island chain on a face of
+/// 8192 texels.
+#[test]
+#[ignore = "gpu"]
+fn manual_island_chain_times_a_long_arc() {
+    let _gpu = one_gpu_test();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(vale_app::log_file::FILE_NAME);
+    vale_app::log_file::install(&path).unwrap();
+    let mut state = state();
+    state.globe.set_face_size(8192);
+    state.add_height();
+    let mut h = headless::ui_harness_on(state, (640.0, 480.0), 1.0, render_state());
+    h.set_render_every_step(true);
+    let globe = &mut h.state_mut().globe;
+    globe.map.fill(Elevation::default().level(-3000.0));
+    globe.view = GlobeView::centered(0.0, 0.0);
+    globe.tool = Tool::Brush;
+    globe.brush.mode = Mode::IslandChain;
+    h.run_steps(3);
+    let radius = vale_terrain::ISLANDS_RADIUS_KM / 6371.0;
+    let samples = (0..=60).map(|i| {
+        let t = f64::from(i) / 60.0;
+        vale_app::globe::brush::Sample {
+            dir: Some(lonlat_to_dir(
+                -15.0 + 30.0 * t,
+                8.0 * (std::f64::consts::PI * t).sin(),
+            )),
+            flow: 1.0,
+            radius,
+        }
+    });
+    pen_line_of(&mut h, samples.collect(), |_| {});
+    for _ in 0..20000 {
+        h.step();
+        if !h.state().globe.busy() {
+            break;
+        }
+    }
+    let log = std::fs::read_to_string(&path).unwrap();
+    for line in log.lines().filter(|l| l.contains("island chain")) {
+        println!("{line}");
+    }
 }
 
 #[test]
