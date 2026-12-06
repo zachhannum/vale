@@ -193,6 +193,7 @@ pub struct PreviewModel {
     dbg: [[f64; 7]; 7],
     dbgz: [[f64; 5]; 16],
     dbgo: [[f64; 4]; 4],
+    dbgp: [[f64; 6]; 8],
     /// Loop: the sums of C, E, P of the boxes of ISOTHERM_CBOX, for the
     /// year, JJA and DJF: count, C, E, P.
     dbgc: Vec<[[f64; 4]; 3]>,
@@ -357,6 +358,7 @@ impl PreviewModel {
             dbg: [[0.0; 7]; 7],
             dbgz: [[0.0; 5]; 16],
             dbgo: [[0.0; 4]; 4],
+            dbgp: [[0.0; 6]; 8],
             dbgc: vec![[[0.0; 4]; 3]; cboxes().len()],
             dbge: vec![[[[0.0; 10]; 2]; 2]; cboxes().len()],
             e_asr: zeros(),
@@ -1413,6 +1415,18 @@ impl PreviewModel {
             } else {
                 None
             };
+            let lon_e = lon.rem_euclid(360.0);
+            if !s.land[i] && lat.abs() < 3.0 && (120.0..280.0).contains(&lon_e) {
+                let c = self.grid.center(i);
+                let (east, _) = crate::circulation::east_north(c);
+                let p = &mut self.dbgp[((lon_e - 120.0) / 20.0) as usize];
+                p[0] += 1.0;
+                p[1] += crate::grid::dot(self.circulation.stress()[i], east);
+                p[2] += self.circulation.upwelling()[i] * 50.0 * DAY_S;
+                p[3] += self.state.deep[i] - 273.15;
+                p[4] += self.circulation.thermo_h()[i];
+                p[5] += self.state.temperature[i] - 273.15;
+            }
             if let (Some(k), false) = (ob, s.land[i]) {
                 let up = self.circulation.upwelling()[i];
                 let o = &mut self.dbgo[k];
@@ -1557,6 +1571,13 @@ impl PreviewModel {
                 );
             }
             self.dbgo = [[0.0; 4]; 4];
+            let mut line = String::from("dbgp lonE: taux mN/m2 / up m/day / deep / h m / SST:");
+            for (k, p) in self.dbgp.iter().enumerate() {
+                let c = p[0].max(1.0);
+                line += &format!(" {}:{:.0}/{:.2}/{:.1}/{:.0}/{:.1}", 120 + 20 * k, 1e3 * p[1] / c, p[2] / c, p[3] / c, p[4] / c, p[5] / c);
+            }
+            eprintln!("{line}");
+            self.dbgp = [[0.0; 6]; 8];
             for (b, e) in cboxes().iter().zip(&mut self.dbge) {
                 for (wh, name) in [(0, "land"), (1, "sea")] {
                     for (q, season) in [(0, "JJA"), (1, "DJF")] {

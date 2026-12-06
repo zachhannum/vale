@@ -93,7 +93,18 @@ pub struct Circulation {
     moc_phi: Vec<f64>,
     /// R4 loop: the connected sea of each cell.
     basin: Vec<usize>,
+    /// R6 loop (ISOTHERM_THERMO=delta_m,c0): the sharpness δ of the
+    /// thermocline, in m, and the Kelvin wave speed c0, in m/s.
+    thermo: Option<(f64, f64)>,
+    /// R6 loop: the anomaly of the depth of the thermocline, in m.
+    thermo_h: Vec<f64>,
+    /// R6 loop: the weight of the surface temperature in the upwelled water.
+    thermo_w: Vec<f64>,
 }
+
+/// R6 loop: the mean depth of the equatorial thermocline H, in m, of Jin
+/// (1997, Sect. 2).
+const THERMO_H: f64 = 150.0;
 
 /// R4 loop: the connected sea of each cell, by a flood fill over the sea
 /// edges. Land cells get `usize::MAX`.
@@ -203,6 +214,12 @@ impl Circulation {
             moc_up: std::env::var("ISOTHERM_MOC_UP").ok().and_then(|v| v.parse().ok()),
             moc_phi: vec![0.0; grid.len()],
             basin: basins(grid, setup),
+            thermo: std::env::var("ISOTHERM_THERMO").ok().map(|v| {
+                let p: Vec<f64> = v.split(',').filter_map(|x| x.parse().ok()).collect();
+                (p.first().copied().unwrap_or(25.0), p.get(1).copied().unwrap_or(2.9))
+            }),
+            thermo_h: vec![0.0; grid.len()],
+            thermo_w: vec![0.0; grid.len()],
         };
         circulation.set_density(grid, setup, temperature);
         circulation
@@ -437,6 +454,9 @@ impl Circulation {
         if let Some(lat) = self.moc_up {
             self.move_upwelling(grid, setup, lat, ekman_heat, depth);
         }
+        if let Some((delta, c0)) = self.thermo {
+            self.thermocline(grid, setup, delta, c0, depth);
+        }
         // The two layers of Codron (2012, Sect. 2.3). The Ekman flow in the
         // surface layer carries the upstream surface temperature, and the
         // return flow in the deep layer carries the upstream deep
@@ -592,6 +612,112 @@ impl Circulation {
         }
     }
 
+    /// R6 loop: the depth of the thermocline in the equatorial wave guide.
+    /// In the steady zonal momentum balance of the upper layer, the slope
+    /// of the thermocline balances the zonal stress:
+    /// g' ∂h/∂x = τx / (ρ H) (Cane and Sarachik 1981; Jin 1997, Eq. 2.1),
+    /// with g' = c0² / H. A least-squares fit of h to that slope over the
+    /// sea edges of the band within 3 L of the equator, with
+    /// L = √(c0 / β) the oceanic Rossby radius, gives h with a zero mean in
+    /// each connected part of the band. The upwelled water at the base of
+    /// the mixed layer z_e has the temperature
+    /// T_d + (T_s - T_d) (1 + tanh((H + h - z_e) / δ)) / 2, bounded by the
+    /// surface water and the deep water and centered at the thermocline
+    /// (Yuan, Jin and Zhang 2020). The weight of the equatorial Kelvin
+    /// wave, exp(-y² / (2 L²)) (Gill 1980), blends it into the deep
+    /// temperature away from the equator.
+    fn thermocline(&mut self, grid: &Grid, setup: &Setup, delta: f64, c0: f64, depth: f64) {
+        let n = grid.len();
+        let a = setup.radius_m;
+        let beta = 2.0 * setup.omega / a;
+        let reach = (c0 / beta).sqrt();
+        let g_red = c0 * c0 / THERMO_H;
+        let band = |i: usize| !setup.land[i] && (grid.lat_lon(i).0 * a).abs() < 3.0 * reach;
+        // The slope of h along each edge, from the zonal stress of both cells.
+        let slope = |i: usize| {
+            let c = grid.center(i);
+            let (east, _) = east_north(c);
+            scale(east, dot(self.scratch[i], east) / (WATER_DENSITY * g_red * THERMO_H))
+        };
+        let h = &mut self.thermo_h;
+        let mut norm: f64 = 0.0;
+        let mut sweeps = 0;
+        while sweeps < 5000 {
+            sweeps += 1;
+            let mut worst: f64 = 0.0;
+            for i in 0..n {
+                if !band(i) {
+                    h[i] = 0.0;
+                    continue;
+                }
+                let (mut sum, mut k) = (0.0, 0.0);
+                for e in grid.edges(i) {
+                    let j = e.neighbor as usize;
+                    if !band(j) {
+                        continue;
+                    }
+                    let d = scale(sub(grid.center(j), grid.center(i)), a);
+                    let g = dot(scale(add(slope(i), slope(j)), 0.5), d);
+                    sum += h[j] - g;
+                    k += 1.0;
+                    if sweeps == 1 {
+                        norm = norm.max(g.abs());
+                    }
+                }
+                if k == 0.0 {
+                    continue;
+                }
+                let new = sum / k;
+                worst = worst.max((new - h[i]).abs());
+                h[i] += 1.8 * (new - h[i]);
+            }
+            if worst <= 1e-4 * norm.max(1e-9) {
+                break;
+            }
+        }
+        // A zero mean in each connected part of the band.
+        let mut part = vec![usize::MAX; n];
+        let mut next = 0;
+        for start in 0..n {
+            if !band(start) || part[start] != usize::MAX {
+                continue;
+            }
+            part[start] = next;
+            let mut stack = vec![start];
+            let mut members = vec![start];
+            while let Some(i) = stack.pop() {
+                for e in grid.edges(i) {
+                    let j = e.neighbor as usize;
+                    if band(j) && part[j] == usize::MAX {
+                        part[j] = next;
+                        stack.push(j);
+                        members.push(j);
+                    }
+                }
+            }
+            let (s, w) = members.iter().fold((0.0, 0.0), |(s, w), &i| (s + h[i] * grid.area(i), w + grid.area(i)));
+            for &i in &members {
+                h[i] -= s / w;
+            }
+            next += 1;
+        }
+        for i in 0..n {
+            let y = grid.lat_lon(i).0 * a;
+            let kelvin = (-(y * y) / (2.0 * reach * reach)).exp();
+            let total = (THERMO_H + h[i]).max(0.0);
+            self.thermo_w[i] = if band(i) { kelvin * (1.0 + ((total - depth) / delta).tanh()) / 2.0 } else { 0.0 };
+        }
+        static ONCE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        if ONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 120 == 0 {
+            eprintln!("dbg thermo sweeps {sweeps} L {:.0} km g' {g_red:.3}", reach / 1e3);
+        }
+    }
+
+    /// The anomaly of the depth of the thermocline, in m (R6 loop).
+    pub fn thermo_h(&self) -> &[f64] {
+        &self.thermo_h
+    }
+
     /// Carries the surface temperature `t` of the open water and the deep
     /// temperature `deep` of each sea cell with the currents for one step,
     /// and then mixes a deep layer that is warmer than the surface into it
@@ -636,7 +762,11 @@ impl Circulation {
                     sum += self.inflow[i][k] * (value - own);
                     deep_sum += self.deep_inflow[i][k] * (self.old_deep[j] - own_deep);
                 }
-                sum += self.upwelling[i] * (own_deep - own);
+                // R6 loop: the upwelled water mixes surface water in where
+                // the thermocline is deep; the deep layer gives up that water.
+                let up_t = own_deep + self.thermo_w[i] * (own - own_deep);
+                sum += self.upwelling[i] * (up_t - own);
+                deep_sum -= self.upwelling[i] * deep_share * (up_t - own_deep);
                 // O1 loop: the downwelled water has the temperature of the
                 // late-winter mixed layer (Stommel 1979).
                 // The heat of the warmer surface water stays in the surface.
