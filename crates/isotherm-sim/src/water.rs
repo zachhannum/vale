@@ -179,7 +179,12 @@ pub fn ground_evaporation_rate(
 /// `ρ_a`, in kg/m³.
 pub fn ground_wetness(p: &Params, density: f64) -> f64 {
     let air = density * p.cp / p.ground_exchange;
-    air / (air + p.surface_resistance_s_m)
+    // R4 loop: ISOTHERM_RS overrides the surface resistance.
+    let rs = std::env::var("ISOTHERM_RS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(p.surface_resistance_s_m);
+    air / (air + rs)
 }
 
 /// The bound on the evaporation of the open sea, in kg/(m² s): the
