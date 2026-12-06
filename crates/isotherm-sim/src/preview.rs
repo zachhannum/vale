@@ -11,6 +11,7 @@ use crate::advection::Advection;
 use crate::air::Air;
 use crate::circulation::{Circulation, east_north};
 static GMS: std::sync::OnceLock<Option<(f64, f64, f64)>> = std::sync::OnceLock::new();
+static GMS_D: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 static SLW: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
 static LTS_RH: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
 use crate::grid::{Grid, dot};
@@ -1065,14 +1066,43 @@ impl PreviewModel {
         let p = &s.params;
         let ps = s.atmosphere.surface_pressure_pa;
         let divergence = self.humidity.divergence();
+        // ISOTHERM_GMS_D=1: the divergence of the deep circulation from the
+        // balance of the weak temperature gradient (Sobel and Bretherton
+        // 2000): ρ H_b M_s D = L_v (P̄ − P), times the share of the weak
+        // temperature gradient, with P̄ the mean rain within the equatorial
+        // deformation radius. Rainy columns rise, dry ones sink, and the
+        // divergence of each band sums to zero.
+        let deep = *GMS_D.get_or_init(|| std::env::var("ISOTHERM_GMS_D").is_ok_and(|v| v == "1"));
+        let mut mean_rain = vec![0.0; RAIN_BANDS];
+        if deep {
+            let mut sums = [[0.0; 2]; RAIN_BANDS];
+            for (i, &k) in self.rain_band.iter().enumerate() {
+                let a = self.grid.area(i);
+                sums[usize::from(k)][0] += a * self.lh_rain[i];
+                sums[usize::from(k)][1] += a;
+            }
+            for (k, m) in mean_rain.iter_mut().enumerate() {
+                let mut near = [0.0; 2];
+                for (sum, &f) in sums.iter().zip(&self.rain_kernel[k * RAIN_BANDS..]) {
+                    near[0] += f * sum[0];
+                    near[1] += f * sum[1];
+                }
+                *m = near[0] / near[1].max(1e-30);
+            }
+        }
         let (mut sum, mut area) = (0.0, 0.0);
         for i in 0..n {
-            let band = self.rain_t[usize::from(self.rain_band[i])];
+            let k = usize::from(self.rain_band[i]);
+            let band = self.rain_t[k];
             let h_top = p.cp * band + p.lv * p.relative_humidity * saturation(band, ps).0;
             let t = self.state.temperature[i];
             let m_s = h_top - p.cp * t;
             let m = (m_s - p.lv * self.moisture.humidity[i]).max(floor * m_s.max(0.0));
-            let f = s.air_density * p.boundary_layer_m * divergence[i] * m;
+            let f = if deep {
+                self.rain_share[i] * p.lv * (mean_rain[k] - self.lh_rain[i]) * m / m_s.max(1.0)
+            } else {
+                s.air_density * p.boundary_layer_m * divergence[i] * m
+            };
             self.e_gms[i] = f;
             sum += f * self.grid.area(i);
             area += self.grid.area(i);
