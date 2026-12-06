@@ -76,6 +76,10 @@ pub struct Circulation {
     demon: bool,
     deep_gyre: bool,
     stable_sink: bool,
+    /// O1 loop: the sea-level temperature of the last month, in K.
+    sea_t: Vec<f64>,
+    /// O1 loop: the friction ε of the thermal overturning, in 1/s.
+    moc: Option<f64>,
 }
 
 /// The unit vectors east and north at the unit vector `c`.
@@ -153,6 +157,8 @@ impl Circulation {
             demon: std::env::var("ISOTHERM_DEMON").is_ok_and(|v| v == "1"),
             deep_gyre: std::env::var("ISOTHERM_DEEP_GYRE").is_ok_and(|v| v == "1"),
             stable_sink: std::env::var("ISOTHERM_SINK_STABLE").is_ok_and(|v| v == "1"),
+            sea_t: temperature.to_vec(),
+            moc: std::env::var("ISOTHERM_MOC").ok().and_then(|v| v.parse().ok()),
         };
         circulation.set_density(grid, setup, temperature);
         circulation
@@ -264,6 +270,8 @@ impl Circulation {
             area += grid.area(i);
         }
         let mean = sum / area;
+        self.sea_t.clear();
+        self.sea_t.extend_from_slice(&temperature[..grid.len()]);
         self.density = setup.atmosphere.surface_pressure_pa / (setup.params.gas_constant * mean);
     }
 
@@ -327,7 +335,34 @@ impl Circulation {
                 geostrophic = add(geostrophic, scale(e.normal, speed / 2.0));
             }
             let tau = scale(self.scratch[i], 1.0 / WATER_DENSITY);
-            let ekman = balance(tau, c, EKMAN_DAMPING, 2.0 * omega * c[2]);
+            let mut ekman = balance(tau, c, EKMAN_DAMPING, 2.0 * omega * c[2]);
+            if let Some(eps) = self.moc {
+                // O1 loop: the thermal overturning of the frictional
+                // zonal-momentum balance (Wright and Stocker 1991): the
+                // surface layer of depth H flows toward the cold side with
+                // the transport g α H² / (4 ε) (-∂T/∂y), from the
+                // meridional gradient of the sea-level temperature over
+                // the sea neighbors.
+                const ALPHA: f64 = 2e-4;
+                const H: f64 = 400.0;
+                let (_, north) = east_north(c);
+                let (mut num, mut den) = (0.0, 0.0);
+                for e in grid.edges(i) {
+                    let j = e.neighbor as usize;
+                    if setup.land[j] {
+                        continue;
+                    }
+                    let d = dot(c, grid.center(j)).clamp(-1.0, 1.0).acos() * a;
+                    let slope = (self.sea_t[j] - self.sea_t[i]) / d;
+                    let nn = dot(e.normal, north);
+                    num += slope * nn;
+                    den += nn * nn;
+                }
+                if den > 0.25 {
+                    let k = setup.gravity * ALPHA * H * H / (4.0 * eps);
+                    ekman = add(ekman, scale(north, -k * num / den));
+                }
+            }
             self.ekman[i] = ekman;
             let f = 2.0 * omega * c[2];
             self.current[i] = add(tangent(geostrophic, c), drogue_current(tau, c, f));
