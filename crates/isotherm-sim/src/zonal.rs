@@ -194,6 +194,35 @@ struct Params {
     reduced_gravity: f64,
     /// The density of the air at the surface, in kg/m³.
     density: f64,
+    /// R15 loop: the heat capacity of the air, in J/(kg K).
+    cp: f64,
+}
+
+/// R15 loop: the mass-weighted mean temperature of a saturated moist
+/// adiabat from the sea-level temperature `t_s` through the depth of the
+/// layers, in K. The lapse rate is the pseudo-adiabatic one (Emanuel 1994,
+/// Eq. 4.7.3), with the saturation pressure of Bolton (1980) over water.
+fn moist_mean(p: &Params, t_s: f64) -> f64 {
+    const LATENT: f64 = 2.501e6;
+    const EPSILON: f64 = 0.622;
+    let n = 40;
+    let dz = p.depth / n as f64;
+    let (mut t, mut pr) = (t_s, p.surface_pressure);
+    let (mut sum, mut weight) = (0.0, 0.0);
+    for _ in 0..n {
+        let tc = t - 273.15;
+        let es = 611.2 * (17.67 * tc / (tc + 243.5)).exp();
+        let qs = EPSILON * es / (pr - (1.0 - EPSILON) * es).max(es);
+        let lapse = p.gravity * (1.0 + LATENT * qs / (p.gas_constant * t))
+            / (p.cp + LATENT * LATENT * qs * EPSILON / (p.gas_constant * t * t));
+        // The mass of the slab is its pressure drop.
+        let dp = pr * p.gravity * dz / (p.gas_constant * t);
+        sum += (t - 0.5 * lapse * dz) * dp;
+        weight += dp;
+        t -= lapse * dz;
+        pr -= dp;
+    }
+    sum / weight
 }
 
 impl Params {
@@ -224,6 +253,7 @@ impl Params {
             theta0: 0.0,
             reduced_gravity: 0.0,
             density: 0.0,
+            cp: planet.cp,
         };
         params.set_theta(planet.reference_temperature_k);
         // The eddy diffusivity is a mixing length times an eddy velocity
@@ -634,8 +664,26 @@ impl Zonal {
         let mean = sum / weight;
         self.params.set_theta(mean);
         let p = &self.params;
+        // R15 loop: ISOTHERM_ZMOIST=1 takes the interface from the mean
+        // temperature of the moist adiabat of the sea-level temperature, as
+        // moist convection sets the temperature of the free troposphere in
+        // the tropics (Emanuel et al. 1994) and in the middle latitudes
+        // (Juckes 2000; Frierson 2008). The sensitivity `s` holds at the
+        // mean temperature.
+        let moist = std::env::var("ISOTHERM_ZMOIST").is_ok_and(|v| v != "0");
+        let (m0, gain) = if moist {
+            let m0 = moist_mean(p, mean);
+            (m0, moist_mean(p, mean + 0.5) - moist_mean(p, mean - 0.5))
+        } else {
+            (0.0, 1.0)
+        };
         for k in 0..BANDS {
-            let x = -p.sensitivity * (forcing.temperature_k[k] - mean);
+            let dt = if moist {
+                (moist_mean(p, forcing.temperature_k[k]) - m0) / gain
+            } else {
+                forcing.temperature_k[k] - mean
+            };
+            let x = -p.sensitivity * dt;
             self.h2e[k] = 0.5 * p.depth + interface_offset(x, p.depth);
             self.friction_low[k] =
                 p.friction_low * (1.0 + (FRICTION_LAND_FACTOR - 1.0) * forcing.land[k]);
