@@ -16,10 +16,10 @@ use super::{Action, AppState, Note, SaveMark, Workspace, globe, is_height, panel
 use crate::globe::brush::{
     ABYSSAL_RATE_MM, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BRANCHING, CHANNEL_KM, EROSION,
     FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND, HILL_LENGTH, HILL_SCALE,
-    HOTSPOT_SPEED, NOISE_GRAIN, RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM,
-    RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH,
-    SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M,
-    TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
+    HOTSPOT_SPEED, NOISE_GRAIN, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM,
+    RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED,
+    SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM,
+    needs_height, shape_text,
 };
 use crate::globe::brush::{BrushSettings, brush_radius};
 use crate::globe::combine::PolygonMode;
@@ -3256,7 +3256,20 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         _ => {}
     }
     if mode == Mode::Range {
-        row(ui, controls, state, Slider::Spacing);
+        let brush = &mut state.globe.brush;
+        let choices = (
+            panels::RANGE_AREA,
+            &RANGE_AREA_LABELS[..],
+            &RANGE_AREA_NAMES[..],
+        );
+        let active = usize::from(brush.range_subtract);
+        if let Some(i) = widgets::segment_row(ui, controls, choices, active) {
+            brush.range_subtract = i == 1;
+        }
+        let number = percent(RANGE_PLATEAU, brush.range_plateau)
+            .label(panels::PLATEAU)
+            .default(BrushSettings::default().range_plateau);
+        apply(number.slider(ui, controls), &mut brush.range_plateau);
         seed_stepper(ui, controls, &mut state.doc.project.world.seed);
     }
     if mode == Mode::Seamounts {
@@ -3309,7 +3322,7 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     }
     if matches!(
         mode,
-        Mode::Uplift | Mode::Range | Mode::Basin | Mode::Margin | Mode::Hotspot | Mode::IslandChain
+        Mode::Uplift | Mode::Basin | Mode::Margin | Mode::Hotspot | Mode::IslandChain
     ) {
         row(ui, controls, state, Slider::Erosion);
     }
@@ -3319,7 +3332,7 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     ) {
         row(ui, controls, state, Slider::Branching);
     }
-    if matches!(mode, Mode::Erode | Mode::Uplift | Mode::Range | Mode::Basin) {
+    if matches!(mode, Mode::Erode | Mode::Uplift | Mode::Basin) {
         let world = &mut state.doc.project.world;
         let mut degrees = world.wind_deg as f32;
         if widgets::compass_row(ui, controls, "Brush wind", "Wind", &mut degrees) {
@@ -3394,7 +3407,6 @@ pub fn slider_name(slider: Slider) -> &'static str {
         Slider::Relief => "Brush relief",
         Slider::Step => "Brush step",
         Slider::Shape => "Brush shape",
-        Slider::Spacing => "Brush spacing",
         Slider::Density => "Brush density",
         Slider::Age => "Brush age",
         Slider::Lakes => "Brush lakes",
@@ -3426,7 +3438,6 @@ pub fn slider_label(mode: Mode, slider: Slider) -> &'static str {
         Slider::Relief => "Relief",
         Slider::Step => "Step",
         Slider::Shape => "Shape",
-        Slider::Spacing => "Spacing",
         Slider::Density => "Density",
         Slider::Age => "Age",
         Slider::Lakes => "Lakes",
@@ -3516,6 +3527,12 @@ pub(super) fn brush_slider(
                     .log()
                     .default(defaults.islands_height_m);
                 set(number, &mut brush.islands_height_m);
+            }
+            Slider::Strength if mode == Mode::Range => {
+                let number = meters(brush.range_height_m, brush.range_height_limits())
+                    .log()
+                    .default(defaults.range_height_m);
+                set(number, &mut brush.range_height_m);
             }
             Slider::Strength if mode == Mode::Plateau => {
                 let number = meters(brush.plateau_height_m, brush.plateau_height_limits())
@@ -3619,12 +3636,6 @@ pub(super) fn brush_slider(
                     .text(shape_text)
                     .default(defaults.shape);
                 set(number, &mut brush.shape);
-            }
-            Slider::Spacing => {
-                let number = km(brush.range_spacing_km, RANGE_SPACING_KM)
-                    .log()
-                    .default(defaults.range_spacing_km);
-                set(number, &mut brush.range_spacing_km);
             }
             Slider::Density if mode == Mode::Seamounts => {
                 let number = Number::new(name, brush.seamount_density, SEAMOUNT_DENSITY)
@@ -3846,6 +3857,12 @@ pub const HOTSPOT_SPEED_NAME: &str = "Brush plate speed";
 pub const HOTSPOT_REEFS: &str = "Brush reefs";
 /// The name of the land slider of the island chain mode.
 pub const ISLANDS_LAND: &str = "Brush land";
+/// The name of the plateau slider of the range mode.
+pub const RANGE_PLATEAU: &str = "Brush plateau";
+/// The labels and the names of the Add and Subtract choices of the range
+/// mode.
+const RANGE_AREA_LABELS: [&str; 2] = ["Add", "Subtract"];
+pub const RANGE_AREA_NAMES: [&str; 2] = ["Brush range add", "Brush range subtract"];
 /// The names of the arc switch, the dip stepper, and the back-arc switch of
 /// the trench mode.
 pub const TRENCH_ARC: &str = "Brush arc";

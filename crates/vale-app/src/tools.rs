@@ -91,7 +91,7 @@ const POLYGON_MODES: [(PolygonMode, &str); 3] = [
 type Field<T> = (&'static str, fn(&mut BrushSettings) -> &mut T);
 
 /// The brush settings that one mode uses and all modes share.
-const FLOATS: [Field<f64>; 53] = [
+const FLOATS: [Field<f64>; 54] = [
     ("noise_raise_m", |b| &mut b.noise_raise_m),
     ("noise_lower_m", |b| &mut b.noise_lower_m),
     ("talus_deg", |b| &mut b.talus_deg),
@@ -110,7 +110,8 @@ const FLOATS: [Field<f64>; 53] = [
     ("ridge_scale", |b| &mut b.ridge_scale),
     ("ridge_length", |b| &mut b.ridge_length),
     ("ridge_bend", |b| &mut b.ridge_bend),
-    ("range_spacing_km", |b| &mut b.range_spacing_km),
+    ("range_height_m", |b| &mut b.range_height_m),
+    ("range_plateau", |b| &mut b.range_plateau),
     ("basin_density_km", |b| &mut b.basin_density_km),
     ("basin_age", |b| &mut b.basin_age),
     ("basin_lakes", |b| &mut b.basin_lakes),
@@ -147,7 +148,7 @@ const FLOATS: [Field<f64>; 53] = [
     ("paint_opacity", |b| &mut b.opacity),
 ];
 
-const BOOLS: [Field<bool>; 10] = [
+const BOOLS: [Field<bool>; 11] = [
     ("noise_ridged", |b| &mut b.noise_ridged),
     ("noise_inverted", |b| &mut b.noise_inverted),
     ("floor_on", |b| &mut b.floor_on),
@@ -158,6 +159,7 @@ const BOOLS: [Field<bool>; 10] = [
     ("scarp_scars", |b| &mut b.scarp_scars),
     ("trench_arc", |b| &mut b.trench_arc),
     ("trench_back_arc", |b| &mut b.trench_back_arc),
+    ("range_subtract", |b| &mut b.range_subtract),
 ];
 
 /// A tool of the tool strip. Each brush mode is a tool.
@@ -835,6 +837,9 @@ mod tests {
         globe.brush.hotspot_age_myr = 30.0;
         globe.brush.islands_height_m = 1800.0;
         globe.brush.islands_land = 0.3;
+        globe.brush.range_height_m = 4500.0;
+        globe.brush.range_plateau = 0.4;
+        globe.brush.range_subtract = true;
         globe.brush.plateau_height_m = 2500.0;
         globe.brush.plateau_age_myr = 40.0;
         globe.brush.scarp_drop_m = 800.0;
@@ -899,6 +904,9 @@ mod tests {
         assert_eq!(next.brush.hotspot_age_myr, 30.0);
         assert_eq!(next.brush.islands_height_m, 1800.0);
         assert_eq!(next.brush.islands_land, 0.3);
+        assert_eq!(next.brush.range_height_m, 4500.0);
+        assert_eq!(next.brush.range_plateau, 0.4);
+        assert!(next.brush.range_subtract);
         assert_eq!(next.brush.plateau_height_m, 2500.0);
         assert_eq!(next.brush.plateau_age_myr, 40.0);
         assert_eq!(next.brush.trench_depth_m, 3200.0);

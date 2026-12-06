@@ -2525,6 +2525,9 @@ pub(super) fn paint_canvas(
             painter.line(river, line);
         }
     }
+    if let Some(preview) = globe.range_preview() {
+        range_preview(&painter, &preview);
+    }
     if let Some(axis) = globe.trench_axis() {
         // The line and the teeth are one path, so one shade goes around
         // both. The fill of a tooth ends at the inner edge of the line, so
@@ -2619,6 +2622,71 @@ pub(super) fn paint_canvas(
     if state.globe.nav.active() || more {
         ui.ctx().request_repaint();
     }
+}
+
+/// The outline of the area of the range mode, and the outline of the band
+/// of the range stroke. The band is gray in Subtract.
+fn range_preview(painter: &egui::Painter, preview: &crate::globe::RangePreview) {
+    let shade = egui::Stroke::new(3.5, egui::Color32::from_black_alpha(90));
+    let line = egui::Stroke::new(1.5, egui::Color32::from_white_alpha(220));
+    for ring in preview.outline.iter().filter(|r| r.len() > 2) {
+        painter.add(egui::Shape::closed_line(ring.clone(), shade));
+        painter.add(egui::Shape::closed_line(ring.clone(), line));
+    }
+    let band = band_outline(&preview.band);
+    if band.len() > 2 {
+        let color = if preview.subtract {
+            egui::Color32::from_gray(150)
+        } else {
+            egui::Color32::from_white_alpha(220)
+        };
+        painter.add(egui::Shape::closed_line(band.clone(), shade));
+        painter.add(egui::Shape::closed_line(
+            band,
+            egui::Stroke::new(1.5, color),
+        ));
+    }
+}
+
+/// The outline of a band with a radius at each point: the left side, a
+/// round cap, the right side back, and a round cap.
+fn band_outline(band: &[(egui::Pos2, f32)]) -> Vec<egui::Pos2> {
+    const CAP: usize = 8;
+    let mut points: Vec<(egui::Pos2, f32)> = Vec::new();
+    for &(p, r) in band {
+        if points.last().is_none_or(|l| l.0.distance(p) >= 1.0) {
+            points.push((p, r));
+        }
+    }
+    let Some(&(first, r0)) = points.first() else {
+        return Vec::new();
+    };
+    if points.len() == 1 {
+        return (0..4 * CAP)
+            .map(|k| {
+                first + r0 * egui::Vec2::angled(k as f32 * std::f32::consts::TAU / (4 * CAP) as f32)
+            })
+            .collect();
+    }
+    let n = points.len();
+    let normal = |i: usize| {
+        let (a, b) = (points[i.saturating_sub(1)].0, points[(i + 1).min(n - 1)].0);
+        (b - a).normalized().rot90()
+    };
+    let cap = |out: &mut Vec<egui::Pos2>, (c, r): (egui::Pos2, f32), from: egui::Vec2| {
+        let start = from.angle();
+        for k in 1..CAP {
+            let a = start + std::f32::consts::PI * k as f32 / CAP as f32;
+            out.push(c + r * egui::Vec2::angled(a));
+        }
+    };
+    let mut out: Vec<egui::Pos2> = (0..n)
+        .map(|i| points[i].0 + points[i].1 * normal(i))
+        .collect();
+    cap(&mut out, points[n - 1], normal(n - 1));
+    out.extend((0..n).rev().map(|i| points[i].0 - points[i].1 * normal(i)));
+    cap(&mut out, points[0], -normal(0));
+    out
 }
 
 /// The band of a stroke of the Polygon brush: a disk at each sample, and a

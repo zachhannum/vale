@@ -1,16 +1,14 @@
 //! The erode brush of the globe. A worker thread computes the steps of a
 //! stroke, so the brush does not wait for them.
 
-use std::ops::Range;
 use std::sync::{Arc, mpsc};
 
 use std::f64::consts::FRAC_PI_2;
 
 use vale_terrain::{
     ChannelShape, CoarseHeights, ErodeBrush, ErodeGrid, ErodeStep, Erosion, FlowMap, HotspotLine,
-    HotspotWindows, IslandErosion, Limits, MarginPlan, OuterFlow, Rain, RangeLine, RangeSpec,
-    TrenchLine, WINDOW_CELLS, Window, WindowHeights, erode_hotspot, erode_islands, erode_margin,
-    erode_range, erode_trench,
+    HotspotWindows, IslandErosion, Limits, MarginPlan, OuterFlow, Rain, TrenchLine, WINDOW_CELLS,
+    Window, WindowHeights, erode_hotspot, erode_islands, erode_margin, erode_trench,
 };
 
 use super::math::V3;
@@ -45,19 +43,6 @@ pub fn brush_window(center: V3, radius: f64, face_size: usize) -> Window {
     window.x0 = window.x0.clamp(-past, last);
     window.y0 = window.y0.clamp(-past, last);
     window
-}
-
-/// The cells of a range have at least this number of cells from one ridge
-/// to the next, if the texels of the heightmap are small enough.
-const RIDGE_CELLS: f64 = 6.0;
-
-/// The window of the cells of a range stroke around `center`. It is the
-/// window of the brush, with smaller cells for close ridges.
-pub fn range_window(center: V3, spec: &RangeSpec, face_size: usize) -> Window {
-    let radius = spec
-        .radius
-        .min(BRUSH_RADIUS_CELLS / RIDGE_CELLS * spec.spacing);
-    brush_window(center, radius, face_size)
 }
 
 /// Whether a brush at `center` is too near to the side of the window of its
@@ -220,10 +205,6 @@ pub enum Lift {
     None,
     /// Each brush raises its cells by this number of levels at full effect.
     Raise(f64),
-    /// The cells under the distances along the line take the levels of the
-    /// range, as `erode_range`. The rate of the request is the erosion
-    /// setting, and the request has no brushes.
-    Range(Arc<RangeLine>, Range<f64>),
     /// The cells under the stamps of the plans take the margin, and the
     /// steps erode it, as `erode_margin`. The rate of the request is the
     /// erosion setting, and the request has no brushes. The ground of the
@@ -272,9 +253,8 @@ const UPLIFT_STEPS: usize = 4;
 /// Without a lift, lowers the cells under the brushes one time. With an
 /// uplift, raises those cells and then lowers them `UPLIFT_STEPS` times.
 /// The cells and the step keep `limits`, and the step has `rain`, `channel`,
-/// and the flow noise of `branching`. A range keeps the limits of its line,
-/// and it has no flow noise. A margin and a hotspot track set their own
-/// limits.
+/// and the flow noise of `branching`. A margin and a hotspot track set
+/// their own limits.
 #[tracing::instrument(name = "erode.step", skip_all, fields(rate = rate))]
 fn step(
     erosion: &mut Cells,
@@ -302,18 +282,12 @@ fn step(
     erosion.set_rain(settings.rain);
     erosion.set_channel(settings.channel);
     let (seed, branching) = settings.branching;
-    let branching = if matches!(lift, Lift::Range(..)) {
-        0.0
-    } else {
-        branching
-    };
     erosion.set_branching(seed, branching);
     match lift {
         Lift::Raise(uplift) if uplift > 0.0 => {
             erosion.raise(brushes, uplift);
             erosion.steps(brushes, rate, UPLIFT_STEPS)
         }
-        Lift::Range(line, u) => erode_range(erosion, &line, u, rate),
         Lift::Margin(plans) => erode_margin(erosion, &plans, rate),
         Lift::Hotspot(line) => erode_hotspot(erosion, &line, rate),
         Lift::Trench(line) => erode_trench(erosion, &line, rate),

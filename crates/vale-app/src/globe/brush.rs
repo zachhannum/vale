@@ -9,11 +9,11 @@ use vale_terrain::{
     ELEV_LIMIT, Elevation, FLOODPLAIN_KM, FLOODPLAINS_KM, FarSide, GROUP_STAMPS, HOTSPOT_HEIGHT_M,
     HOTSPOT_HEIGHT_RANGE, HOTSPOT_RADIUS_KM, HOTSPOT_SPEED_MM, HOTSPOT_SPEED_RANGE, Hotspot,
     ISLANDS_HEIGHT_M, ISLANDS_HEIGHT_RANGE, ISLANDS_LAND, ISLANDS_RADIUS_KM, ISLANDS_RIDGE,
-    Islands, LINE_SPACING, Limits, MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, Margin,
-    Mode, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, Plateau, Rain, RangeSpec, Ridge,
-    SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM, SCARP_WIDTH_RANGE,
-    SHELF_DEPTH_RANGE, Scarp, Seamounts, Stamp, StampPlan, TRENCH_DIP_DEG, Trench, TrenchMargin,
-    TrenchSide, talus_levels,
+    Islands, LINE_SPACING, Limits, MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS,
+    MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE, Margin, Mode, MountainArea, PLATEAU_AGE_MYR,
+    PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, Plateau, Rain, Ridge, SCARP_DROP_M, SCARP_DROP_RANGE,
+    SCARP_STEPS, SCARP_WIDTH_KM, SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, Scarp, Seamounts, Stamp,
+    StampPlan, TRENCH_DIP_DEG, Trench, TrenchMargin, TrenchSide, talus_levels,
 };
 
 use super::math::{V3, add, angle, arc_motion, normalize, scale};
@@ -65,8 +65,6 @@ pub const RIDGE_HILLS: std::ops::RangeInclusive<f64> = 0.0..=2.0;
 pub const RIDGE_SEGMENT_KM: std::ops::RangeInclusive<f64> = 100.0..=1500.0;
 /// The limits of the offset of the ocean ridge mode, in kilometers.
 pub const RIDGE_OFFSET_KM: std::ops::RangeInclusive<f64> = 0.0..=500.0;
-/// The limits of the ridge spacing of the range mode, in kilometers.
-pub const RANGE_SPACING_KM: std::ops::RangeInclusive<f64> = 5.0..=300.0;
 /// The limits of the density of the basin mode, in kilometers.
 pub const BASIN_DENSITY: std::ops::RangeInclusive<f64> = BASIN_DENSITY_KM.0..=BASIN_DENSITY_KM.1;
 /// The limits of the density of the seamounts mode, in seamounts for each
@@ -107,6 +105,10 @@ pub const HOTSPOT_HEIGHT: std::ops::RangeInclusive<f64> =
 /// in meters.
 pub const ISLANDS_HEIGHT: std::ops::RangeInclusive<f64> =
     ISLANDS_HEIGHT_RANGE.0..=ISLANDS_HEIGHT_RANGE.1;
+/// The limits of the height of the highest peaks of the range mode, in
+/// meters.
+pub const RANGE_HEIGHT: std::ops::RangeInclusive<f64> =
+    MOUNTAINS_HEIGHT_RANGE.0..=MOUNTAINS_HEIGHT_RANGE.1;
 /// The limits of the height of the plateau mode, in meters.
 pub const PLATEAU_HEIGHT: std::ops::RangeInclusive<f64> = PLATEAU_HEIGHT_RANGE;
 /// The limits of the depth of the trench mode, in meters.
@@ -230,9 +232,13 @@ pub struct BrushSettings {
     /// The hills of the ocean ridge mode are at least as large as the map
     /// needs.
     pub ridge_fit: bool,
-    /// The mean distance between two ridges of the range mode, in
-    /// kilometers.
-    pub range_spacing_km: f64,
+    /// The height of the highest peaks of the range mode, in meters.
+    pub range_height_m: f64,
+    /// How much of a wide area of the range mode becomes a plateau, from 0
+    /// to 1.
+    pub range_plateau: f64,
+    /// The band of the range mode leaves the area.
+    pub range_subtract: bool,
     /// The mean distance between two tributaries of the basin mode, in
     /// kilometers.
     pub basin_density_km: f64,
@@ -374,7 +380,9 @@ impl Default for BrushSettings {
             ridge_length: 1.0,
             ridge_bend: 0.0,
             ridge_fit: true,
-            range_spacing_km: 30.0,
+            range_height_m: MOUNTAINS_HEIGHT_M,
+            range_plateau: 0.0,
+            range_subtract: false,
             basin_density_km: 40.0,
             basin_age: 0.5,
             basin_lakes: 0.0,
@@ -527,18 +535,20 @@ impl BrushSettings {
         clamp(&mut self.noise_raise_m, noise.clone());
         clamp(&mut self.noise_lower_m, noise);
         clamp(&mut self.ridge_crest_m, crest);
-        let (seamount, shelf, hotspot, islands, plateau) = (
+        let (seamount, shelf, hotspot, islands, plateau, range) = (
             self.seamount_height_limits(),
             self.margin_shelf_limits(),
             self.hotspot_height_limits(),
             self.islands_height_limits(),
             self.plateau_height_limits(),
+            self.range_height_limits(),
         );
         clamp(&mut self.seamount_height_m, seamount);
         clamp(&mut self.margin_shelf_m, shelf);
         clamp(&mut self.hotspot_height_m, hotspot);
         clamp(&mut self.islands_height_m, islands);
         clamp(&mut self.plateau_height_m, plateau);
+        clamp(&mut self.range_height_m, range);
         let (low, high) = (min.min(max), max.max(min));
         clamp(&mut self.floor_m, low..=high);
         clamp(&mut self.ceiling_m, low..=high);
@@ -587,6 +597,12 @@ impl BrushSettings {
     /// mode, in meters.
     pub fn islands_height_limits(&self) -> std::ops::RangeInclusive<f64> {
         self.in_span(ISLANDS_HEIGHT)
+    }
+
+    /// The limits of the height of the highest peaks of the range mode, in
+    /// meters.
+    pub fn range_height_limits(&self) -> std::ops::RangeInclusive<f64> {
+        self.in_span(RANGE_HEIGHT)
     }
 
     /// The limits of the height of the plateau mode, in meters.
@@ -777,15 +793,23 @@ impl BrushSettings {
         ChannelShape::new(self.channel_km, self.floodplain_km, world_km)
     }
 
-    /// The settings of a range stroke with this brush radius, in radians.
-    /// `world_km` is the radius of the world.
-    pub fn range_spec(&self, radius: f64, world_km: f64, seed: u32) -> RangeSpec {
-        RangeSpec {
-            radius,
-            height: self.levels(self.strength()),
-            spacing: self.range_spacing_km / world_km,
+    /// The settings of the area of a range. `world_km` is the radius of
+    /// the world.
+    pub fn range_area(
+        &self,
+        rings: Vec<Vec<V3>>,
+        anchor: V3,
+        world_km: f64,
+        seed: u32,
+    ) -> MountainArea {
+        MountainArea {
+            rings,
+            anchor,
+            height_m: clamped(self.range_height_m, self.range_height_limits()),
+            world_km,
             seed,
             limits: self.limits(),
+            plateau: self.range_plateau.clamp(0.0, 1.0),
         }
     }
 
@@ -1062,12 +1086,13 @@ impl Tip<'_> {
                 // full depth of the trench, and the full change of the paint
                 // mode.
                 Mode::OceanRidge
-                | Mode::Range
                 | Mode::Basin
                 | Mode::Paint
                 | Mode::Hotspot
                 | Mode::IslandChain
                 | Mode::Trench => (input / FIXED_FLOW).min(1.0) * self.brush.flow,
+                // The pressure sets the radius of the band of a range.
+                Mode::Range => (input / FIXED_FLOW).min(1.0),
                 // These modes move toward a target, so each stamp does less.
                 Mode::Flatten => flow * self.brush.flatten_rate,
                 Mode::Smooth | Mode::Terrace | Mode::Deposit => flow * 0.3,
@@ -1433,8 +1458,6 @@ mod tests {
         Stroke::default().add_sample(&brush, 1024, sample(0.0, 0.1), |_| 7, &mut out);
         let meters = out[0].strength / STAMP_SPACING * per_level;
         assert!((meters - 1000.0).abs() < 1e-6, "{meters}");
-        let height = brush.range_spec(0.1, 6371.0, 1).height * per_level;
-        assert!((height - 1000.0).abs() <= per_level, "{height}");
         let height = brush.basin_spec(6371.0, 1, Rain::default()).height * per_level;
         assert!((height - 1000.0).abs() <= per_level, "{height}");
         // One stamp of full flow and hardness raises the center by the strength
@@ -1829,16 +1852,17 @@ mod tests {
             stroke.finish(&brush, 1024, &mut out);
             out
         };
-        // The flow of a mouse gives the full height.
+        // The flow of a mouse gives the full radius, and the flow setting
+        // has no effect.
         let mouse = flows([FIXED_FLOW; 2]);
-        assert!(mouse.iter().all(|s| (s.flow - 0.8).abs() < 1e-9));
-        // A light pen gives a lower range, and a firm pen the full height.
+        assert!(mouse.iter().all(|s| (s.flow - 1.0).abs() < 1e-9));
+        // A light pen gives a narrower band, and a firm pen the full radius.
         let pen = flows([0.1, 0.4]);
-        assert!((pen[0].flow - 0.8 * 0.2).abs() < 1e-9, "{}", pen[0].flow);
+        assert!((pen[0].flow - 0.2).abs() < 1e-9, "{}", pen[0].flow);
         assert!(pen.windows(2).all(|w| w[1].flow > w[0].flow));
         let last = pen.last().unwrap();
-        assert!((last.flow - 0.8 * 0.8).abs() < 1e-9, "{}", last.flow);
-        assert!(flows([1.0; 2]).iter().all(|s| (s.flow - 0.8).abs() < 1e-9));
+        assert!((last.flow - 0.8).abs() < 1e-9, "{}", last.flow);
+        assert!(flows([1.0; 2]).iter().all(|s| (s.flow - 1.0).abs() < 1e-9));
         // The stamps are the points of the line, and the last one is at the
         // last sample.
         let step = angle(pen[0].center, pen[1].center);
@@ -2015,6 +2039,30 @@ mod tests {
         assert_eq!((spec.height_m, spec.land), (ISLANDS_HEIGHT_RANGE.0, 0.0));
         brush.lock = Some(1.0);
         assert_eq!(brush.radius(360.0), MAX_RIDGE_RADIUS / ISLANDS_RIDGE);
+    }
+
+    #[test]
+    fn the_range_area_has_the_height_and_the_plateau_in_their_limits() {
+        let mut brush = BrushSettings {
+            mode: Mode::Range,
+            ..BrushSettings::default()
+        };
+        brush.set_layer((-11000.0, 9000.0), true);
+        assert!(!brush.size_is_fixed());
+        let anchor = lonlat_to_dir(0.0, 0.0);
+        let area = |b: &BrushSettings| b.range_area(Vec::new(), anchor, 6371.0, 7);
+        let a = area(&brush);
+        assert_eq!((a.height_m, a.plateau), (MOUNTAINS_HEIGHT_M, 0.0));
+        assert_eq!((a.anchor, a.world_km, a.seed), (anchor, 6371.0, 7));
+        assert_eq!(a.limits, brush.limits());
+        brush.range_height_m = 1e6;
+        brush.range_plateau = 2.0;
+        let a = area(&brush);
+        assert_eq!((a.height_m, a.plateau), (MOUNTAINS_HEIGHT_RANGE.1, 1.0));
+        brush.range_height_m = 0.0;
+        brush.range_plateau = -1.0;
+        let a = area(&brush);
+        assert_eq!((a.height_m, a.plateau), (MOUNTAINS_HEIGHT_RANGE.0, 0.0));
     }
 
     #[test]

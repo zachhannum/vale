@@ -1,0 +1,543 @@
+//! The range brush of the globe. The pen paints the area of a range, as the
+//! Polygon brush paints a polygon, and a worker thread builds the mountains
+//! of the newest area while the pen paints.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
+
+use vale_terrain::{FACES, Heightmap, MountainArea, Mountains, TexelRect};
+
+use super::islands::{ChainTexels, joined, texels_of};
+use super::line::DEFAULT_SMOOTHING;
+use super::math::{V3, scale};
+use super::polygon::{MIN_AREA, dirs, overlay, signed_area};
+use super::snap::PathVertex;
+use super::sweep::{MIN_PRESSURE, inside_rings, sweep};
+
+/// The brush radius of the band in the units of `sweep`. The band is as
+/// wide on the ground as the brush.
+const BAND_POINTS: f32 = 60.0;
+
+/// The rings of an area, with the inside on the left.
+pub type Rings = Vec<Vec<PathVertex>>;
+
+/// The band that a brush of `radius` radians covers along the points of a
+/// stroke. Each point has its place and its pressure, from 0 to 1.
+pub fn band(points: &[(V3, f64)], radius: f64) -> Rings {
+    let samples: Vec<V3> = points.iter().map(|p| p.0).collect();
+    let pressure: Vec<f32> = (points.iter())
+        .map(|p| (p.1 as f32).clamp(MIN_PRESSURE, 1.0))
+        .collect();
+    let per_radian = f64::from(BAND_POINTS) / radius.max(1e-9);
+    sweep(
+        &samples,
+        &pressure,
+        BAND_POINTS,
+        per_radian,
+        DEFAULT_SMOOTHING,
+    )
+    .map_or_else(Vec::new, |s| s.rings)
+}
+
+/// The area with the band of a brush of `radius` radians joined to it, or
+/// with the band cut out of it. `anchor` is in the area or near it.
+pub fn combine(
+    area: &[Vec<PathVertex>],
+    (band, radius): (&[Vec<PathVertex>], f64),
+    subtract: bool,
+    anchor: V3,
+) -> Rings {
+    if band.is_empty() {
+        return area.to_vec();
+    }
+    if area.is_empty() {
+        return if subtract { Vec::new() } else { band.to_vec() };
+    }
+    let (a, b): (Vec<Vec<V3>>, Vec<Vec<V3>>) = (
+        area.iter().map(|r| dirs(r)).collect(),
+        band.iter().map(|r| dirs(r)).collect(),
+    );
+    // An area of the range does not reach the far side of the world.
+    let reference = scale(anchor, -1.0);
+    let mut paths = area.to_vec();
+    paths.extend(band.iter().cloned());
+    let min_area = MIN_AREA * (radius / f64::from(BAND_POINTS)).powi(2);
+    overlay(&paths, |p| {
+        let (x, y) = (
+            inside_rings(&a, p, reference),
+            inside_rings(&b, p, reference),
+        );
+        if subtract { x && !y } else { x || y }
+    })
+    .into_iter()
+    .filter(|r| signed_area(&dirs(r)).abs() > min_area)
+    .collect()
+}
+
+/// The rings of an area as directions, for `MountainArea`.
+pub fn ring_dirs(rings: &[Vec<PathVertex>]) -> Vec<Vec<V3>> {
+    rings.iter().map(|r| dirs(r)).collect()
+}
+
+/// The state of the worker for one area.
+struct Build {
+    /// The ground from before the first stroke of the area.
+    ground: Heightmap,
+    /// The ground with the mountains.
+    work: Heightmap,
+    /// The mountains of the last stroke. Each build of a stroke grows from
+    /// them, so the builds while the pen paints do not change the result.
+    base: Option<Mountains>,
+    /// The mountains of the last build, which `work` holds.
+    old: Option<Mountains>,
+    /// The texels that the builds changed.
+    laid: [Option<TexelRect>; FACES],
+}
+
+impl Build {
+    fn new(ground: Heightmap) -> Build {
+        Build {
+            work: ground.snapshot(),
+            ground,
+            base: None,
+            old: None,
+            laid: [None; FACES],
+        }
+    }
+
+    /// Builds the mountains of `area` and lays the parts that changed. An
+    /// area of `None` puts back the ground. `last`: the area is the last one
+    /// of its stroke. Returns the texels that changed.
+    fn run(&mut self, area: Option<MountainArea>, last: bool) -> ChainTexels {
+        let Some(area) = area else {
+            let laid = std::mem::replace(&mut self.laid, [None; FACES]);
+            (self.base, self.old) = (None, None);
+            let ground = texels_of(&self.ground, laid);
+            for (face, rect, data) in &ground {
+                self.work.store_rect(*face, *rect, data);
+            }
+            return ground;
+        };
+        let mountains = Mountains::grow(area, &self.ground, self.base.as_ref());
+        let changes = mountains.changes(self.old.as_ref());
+        let rects = self
+            .work
+            .mountain_changes_over(&mountains, &changes, &self.ground);
+        if last {
+            self.base = Some(mountains.clone());
+        }
+        self.old = Some(mountains);
+        self.laid = joined(self.laid, rects);
+        texels_of(&self.work, rects)
+    }
+}
+
+/// A request to the worker. Each has the number of its area.
+enum Job {
+    /// A new area on this ground.
+    Begin(u64, Box<Heightmap>),
+    /// The newest area, with the number of the request, and whether it is
+    /// the last area of its stroke.
+    Build(u64, u64, Option<MountainArea>, bool),
+}
+
+/// A result of the worker: the number of its area, the number of its
+/// request, and the texels that changed.
+type Result = (u64, u64, ChainTexels);
+
+pub struct Ranger {
+    /// A request computes its result on the thread that asks, so the result
+    /// is ready at the next poll.
+    sync: bool,
+    /// The build of a sync request.
+    build: Option<Build>,
+    /// The jobs of the worker. The worker starts at the first request.
+    jobs: Option<mpsc::Sender<Job>>,
+    done: mpsc::Sender<Result>,
+    results: mpsc::Receiver<Result>,
+    /// The number of the area. The worker skips a job of an older area.
+    newest: Arc<AtomicU64>,
+    area: u64,
+    /// The number of the last request, and of the last result that arrived.
+    request: u64,
+    arrived: u64,
+    /// The area has a ground.
+    begun: bool,
+}
+
+impl Ranger {
+    pub fn new(sync: bool) -> Ranger {
+        let (done, results) = mpsc::channel();
+        Ranger {
+            sync,
+            build: None,
+            jobs: None,
+            done,
+            results,
+            newest: Arc::new(AtomicU64::new(0)),
+            area: 0,
+            request: 0,
+            arrived: 0,
+            begun: false,
+        }
+    }
+
+    pub fn set_sync(&mut self, sync: bool) {
+        self.sync = sync;
+    }
+
+    /// Starts a new area on `ground`, the ground from before its first
+    /// stroke. The results of the area before it do not arrive.
+    pub fn begin(&mut self, ground: Heightmap) {
+        self.cancel();
+        self.begun = true;
+        if self.sync {
+            self.build = Some(Build::new(ground));
+        } else {
+            self.send(Job::Begin(self.area, Box::new(ground)));
+        }
+    }
+
+    /// True after `begin` until `cancel`.
+    pub fn begun(&self) -> bool {
+        self.begun
+    }
+
+    /// Asks for the mountains of the newest area of the range, or with
+    /// `None`, for the ground back. `last`: the area is the last one of its
+    /// stroke. The worker skips a request that is not the last of its
+    /// stroke when a newer one waits, and the next result holds its changes
+    /// too.
+    pub fn request(&mut self, area: Option<MountainArea>, last: bool) {
+        if !self.begun {
+            return;
+        }
+        self.request += 1;
+        if self.sync {
+            if let Some(build) = &mut self.build {
+                let texels = build.run(area, last);
+                let _ = self.done.send((self.area, self.request, texels));
+            }
+            return;
+        }
+        self.send(Job::Build(self.area, self.request, area, last));
+    }
+
+    fn send(&mut self, job: Job) {
+        let jobs = self.jobs.get_or_insert_with(|| {
+            let (jobs, queue) = mpsc::channel::<Job>();
+            let (done, newest) = (self.done.clone(), self.newest.clone());
+            let work = move || {
+                let mut build: Option<(u64, Build)> = None;
+                while let Ok(job) = queue.recv() {
+                    let mut batch = vec![job];
+                    batch.extend(queue.try_iter());
+                    let count = batch.len();
+                    for (k, job) in batch.into_iter().enumerate() {
+                        match job {
+                            Job::Begin(area, ground) => {
+                                let current = newest.load(Ordering::Relaxed) == area;
+                                build = current.then(|| (area, Build::new(*ground)));
+                            }
+                            // A newer request in the batch holds the
+                            // changes of this one.
+                            Job::Build(_, _, _, false) if k + 1 < count => {}
+                            Job::Build(area, id, wanted, last) => {
+                                let Some((of, b)) = &mut build else {
+                                    continue;
+                                };
+                                if *of != area || newest.load(Ordering::Relaxed) != area {
+                                    continue;
+                                }
+                                let texels = tracing::info_span!("range.build")
+                                    .in_scope(|| b.run(wanted, last));
+                                let _ = done.send((area, id, texels));
+                            }
+                        }
+                    }
+                }
+            };
+            std::thread::Builder::new()
+                .name("vale-range".to_string())
+                .spawn(work)
+                .expect("the system can start a thread");
+            jobs
+        });
+        let _ = jobs.send(job);
+    }
+
+    /// The texels of the next result of the area that arrived after the
+    /// last poll. Each result holds the changes after the result before it,
+    /// so each one must go to the GPU.
+    pub fn poll(&mut self) -> Option<ChainTexels> {
+        while let Ok((area, id, texels)) = self.results.try_recv() {
+            if area == self.area && self.begun {
+                self.arrived = id;
+                return Some(texels);
+            }
+        }
+        None
+    }
+
+    /// True if the result of the last request arrived.
+    pub fn idle(&self) -> bool {
+        self.arrived == self.request
+    }
+
+    /// Ends the area. Its results do not arrive.
+    pub fn cancel(&mut self) {
+        self.area += 1;
+        self.newest.store(self.area, Ordering::Relaxed);
+        (self.request, self.arrived) = (0, 0);
+        self.begun = false;
+        self.build = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use vale_terrain::{Elevation, Limits, MOUNTAINS_HEIGHT_M};
+
+    use super::*;
+    use crate::globe::math::lonlat_to_dir;
+
+    const N: usize = 128;
+    const KM: f64 = 6371.0;
+
+    fn ground() -> Heightmap {
+        Heightmap::new(N, Elevation::default().level(200.0))
+    }
+
+    /// The points of a stroke along the equator, from `from` to `to`
+    /// degrees.
+    fn stroke(from: f64, to: f64) -> Vec<(V3, f64)> {
+        let steps = ((to - from).abs() * 4.0).ceil() as usize;
+        (0..=steps)
+            .map(|k| {
+                let lon = from + (to - from) * k as f64 / steps as f64;
+                (lonlat_to_dir(lon, 0.0), 1.0)
+            })
+            .collect()
+    }
+
+    const RADIUS: f64 = 150.0 / KM;
+
+    fn inside_area(rings: &[Vec<PathVertex>], p: V3, reference: V3) -> bool {
+        inside_rings(&ring_dirs(rings), p, reference)
+    }
+
+    fn area(rings: &[Vec<PathVertex>]) -> MountainArea {
+        MountainArea {
+            rings: ring_dirs(rings),
+            anchor: lonlat_to_dir(0.0, 0.0),
+            height_m: MOUNTAINS_HEIGHT_M,
+            world_km: KM,
+            seed: 7,
+            limits: Limits::default(),
+            plateau: 0.0,
+        }
+    }
+
+    fn wait(ranger: &mut Ranger) -> Vec<ChainTexels> {
+        let mut out = Vec::new();
+        for _ in 0..4000 {
+            while let Some(texels) = ranger.poll() {
+                out.push(texels);
+            }
+            if ranger.idle() {
+                return out;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("the mountains did not arrive");
+    }
+
+    /// The heightmap after the texels.
+    fn after(results: &[ChainTexels]) -> Heightmap {
+        let mut map = ground();
+        for (face, rect, data) in results.iter().flatten() {
+            map.store_rect(*face, *rect, data);
+        }
+        map
+    }
+
+    fn same(a: &Heightmap, b: &Heightmap) -> bool {
+        let all = TexelRect {
+            x0: 0,
+            y0: 0,
+            x1: N,
+            y1: N,
+        };
+        (0..FACES).all(|face| {
+            let (mut x, mut y) = (Vec::new(), Vec::new());
+            a.read_rect(face, all, &mut x);
+            b.read_rect(face, all, &mut y);
+            x == y
+        })
+    }
+
+    #[test]
+    fn the_band_holds_each_point_within_the_radius() {
+        let band = band(&stroke(0.0, 8.0), RADIUS);
+        assert!(!band.is_empty());
+        let reference = lonlat_to_dir(180.0, 0.0);
+        let r = RADIUS.to_degrees();
+        assert!(inside_area(&band, lonlat_to_dir(4.0, 0.9 * r), reference));
+        assert!(inside_area(
+            &band,
+            lonlat_to_dir(8.0 + 0.9 * r, 0.0),
+            reference
+        ));
+        assert!(!inside_area(&band, lonlat_to_dir(4.0, 1.2 * r), reference));
+        // A light pen paints a narrower band.
+        let light: Vec<(V3, f64)> = stroke(0.0, 8.0)
+            .into_iter()
+            .map(|(p, _)| (p, 0.3))
+            .collect();
+        let narrow = super::band(&light, RADIUS);
+        assert!(!inside_area(
+            &narrow,
+            lonlat_to_dir(4.0, 0.6 * r),
+            reference
+        ));
+    }
+
+    #[test]
+    fn add_joins_the_band_and_subtract_cuts_it_out() {
+        let anchor = lonlat_to_dir(0.0, 0.0);
+        let reference = lonlat_to_dir(180.0, 0.0);
+        let first = combine(
+            &[],
+            (&band(&stroke(0.0, 6.0), RADIUS), RADIUS),
+            false,
+            anchor,
+        );
+        let more = combine(
+            &first,
+            (&band(&stroke(5.0, 12.0), RADIUS), RADIUS),
+            false,
+            anchor,
+        );
+        for lon in [1.0, 6.0, 11.0] {
+            assert!(
+                inside_area(&more, lonlat_to_dir(lon, 0.0), reference),
+                "{lon}"
+            );
+        }
+        let cut = combine(
+            &more,
+            (&band(&stroke(9.0, 14.0), RADIUS), RADIUS),
+            true,
+            anchor,
+        );
+        assert!(inside_area(&cut, lonlat_to_dir(3.0, 0.0), reference));
+        assert!(!inside_area(&cut, lonlat_to_dir(11.0, 0.0), reference));
+        // Subtract with no area leaves no area, and a cut over the whole
+        // area leaves nothing.
+        assert!(
+            combine(
+                &[],
+                (&band(&stroke(0.0, 6.0), RADIUS), RADIUS),
+                true,
+                anchor
+            )
+            .is_empty()
+        );
+        let all = combine(
+            &first,
+            (&band(&stroke(-4.0, 10.0), 2.0 * RADIUS), 2.0 * RADIUS),
+            true,
+            anchor,
+        );
+        assert!(all.is_empty());
+    }
+
+    #[test]
+    fn the_builds_of_a_stroke_give_the_texels_of_one_build_of_its_last_area() {
+        let anchor = lonlat_to_dir(0.0, 0.0);
+        let early = band(&stroke(0.0, 3.0), RADIUS);
+        let rings = band(&stroke(0.0, 6.0), RADIUS);
+        let mut direct = ground();
+        let mountains = Mountains::new(area(&rings), &ground());
+        let changes = mountains.changes(None);
+        direct.mountain_changes_over(&mountains, &changes, &ground());
+        for sync in [true, false] {
+            let mut ranger = Ranger::new(sync);
+            ranger.begin(ground());
+            ranger.request(Some(area(&early)), false);
+            ranger.request(Some(area(&rings)), true);
+            assert!(sync || !ranger.idle());
+            let results = wait(&mut ranger);
+            assert!(!results.is_empty());
+            assert!(same(&after(&results), &direct), "sync {sync}");
+        }
+        // A later stroke grows from the last area of the stroke before it.
+        let more = combine(
+            &rings,
+            (&band(&stroke(5.0, 9.0), RADIUS), RADIUS),
+            false,
+            anchor,
+        );
+        let grown = Mountains::grow(area(&more), &ground(), Some(&mountains));
+        let changes = grown.changes(Some(&mountains));
+        direct.mountain_changes_over(&grown, &changes, &ground());
+        let mut ranger = Ranger::new(true);
+        ranger.begin(ground());
+        let mut results = Vec::new();
+        for (rings, last) in [(&rings, true), (&early, false), (&more, true)] {
+            ranger.request(Some(area(rings)), last);
+            results.extend(wait(&mut ranger));
+        }
+        assert!(same(&after(&results), &direct));
+    }
+
+    #[test]
+    fn a_sync_worker_and_a_thread_give_equal_steps() {
+        let first = band(&stroke(0.0, 6.0), RADIUS);
+        let anchor = lonlat_to_dir(0.0, 0.0);
+        let more = combine(
+            &first,
+            (&band(&stroke(5.0, 9.0), RADIUS), RADIUS),
+            false,
+            anchor,
+        );
+        let mut maps = Vec::new();
+        for sync in [true, false] {
+            let mut ranger = Ranger::new(sync);
+            ranger.begin(ground());
+            let mut results = Vec::new();
+            for rings in [&first, &more] {
+                ranger.request(Some(area(rings)), true);
+                results.extend(wait(&mut ranger));
+            }
+            // An empty area puts back the ground.
+            let laid = after(&results);
+            ranger.request(None, true);
+            results.extend(wait(&mut ranger));
+            assert!(same(&after(&results), &ground()));
+            maps.push(laid);
+        }
+        assert!(same(&maps[0], &maps[1]));
+        assert!(!same(&maps[0], &ground()));
+    }
+
+    #[test]
+    fn the_result_of_a_canceled_area_does_not_arrive() {
+        let rings = band(&stroke(0.0, 6.0), RADIUS);
+        for sync in [true, false] {
+            let mut ranger = Ranger::new(sync);
+            ranger.begin(ground());
+            ranger.request(Some(area(&rings)), true);
+            ranger.cancel();
+            assert!(ranger.idle() && !ranger.begun());
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(ranger.poll().is_none());
+            // A request with no area does nothing.
+            ranger.request(Some(area(&rings)), true);
+            assert!(ranger.idle());
+        }
+    }
+}

@@ -16,8 +16,8 @@ use vale_store::{ImageId, LayerId, RasterId};
 use vale_terrain::{
     AbyssalPlan, ChannelMap, ChannelWindow, ErodeStep, FACES, FIELD_WGSL, GpuHeightmap, GpuPyramid,
     GpuTiles, Heightmap, HotspotPlan, MAX_BANDS, MarginPlan, PlateauPlan, PyramidPipelines,
-    RangePlan, Readback, RidgePlan, ScarpPlan, SeamountPlan, StampPipeline, StampPlan, TILES_WGSL,
-    TexelRect, TrenchPlan, pyramid_layout, tiles_layout,
+    Readback, RidgePlan, ScarpPlan, SeamountPlan, StampPipeline, StampPlan, TILES_WGSL, TexelRect,
+    TrenchPlan, pyramid_layout, tiles_layout,
 };
 
 use crate::compile::{Compiled, render_pipeline};
@@ -2948,11 +2948,9 @@ impl Resources {
 /// The most meshes of projections on the GPU.
 const MESHES: usize = 8;
 
-/// The plan of a line of an ocean ridge, range, hotspot track, or trench
-/// stroke.
+/// The plan of a line of an ocean ridge, hotspot track, or trench stroke.
 pub enum LineOp {
     Ridge(Box<RidgePlan>),
-    Range(Box<RangePlan>),
     Hotspot(Box<HotspotPlan>),
     Trench(Box<TrenchPlan>),
 }
@@ -2962,7 +2960,6 @@ impl LineOp {
     pub fn rects(&self) -> &[Option<TexelRect>; FACES] {
         match self {
             LineOp::Ridge(plan) => &plan.rects,
-            LineOp::Range(plan) => &plan.rects,
             LineOp::Hotspot(plan) => &plan.rects,
             LineOp::Trench(plan) => &plan.rects,
         }
@@ -3074,7 +3071,6 @@ impl Op {
             Op::Erode { .. } => "erode",
             Op::Line { plan, .. } => match plan {
                 LineOp::Ridge(_) => "line ridge",
-                LineOp::Range(_) => "line range",
                 LineOp::Hotspot(_) => "line hotspot",
                 LineOp::Trench(_) => "line trench",
             },
@@ -3696,7 +3692,6 @@ impl Batch<'_> {
                 heights.begin_batch();
                 let added = match &plan {
                     LineOp::Ridge(plan) => heights.ridge(queue, self.encoder(), plan),
-                    LineOp::Range(plan) => heights.range(queue, self.encoder(), plan),
                     LineOp::Hotspot(plan) => heights.hotspot(queue, self.encoder(), plan),
                     LineOp::Trench(plan) => heights.trench(queue, self.encoder(), plan),
                 };

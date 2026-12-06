@@ -5195,17 +5195,51 @@ fn a_short_stroke_far_from_a_held_ocean_ridge_applies_it() {
     assert!(all_levels(&h) == plain);
 }
 
-/// A harness in the range mode on the empty world, with this seed and this
-/// erosion.
-fn range_harness(seed: u32, erosion: f64) -> Harness<'static, AppState> {
+/// A harness in the range mode on the empty world, with this seed.
+fn range_harness(seed: u32) -> Harness<'static, AppState> {
     let mut h = uplift_harness();
     let state = h.state_mut();
     state.doc.project.world.seed = seed;
-    let brush = &mut state.globe.brush;
-    brush.mode = Mode::Range;
-    brush.erosion = erosion;
+    state.globe.brush.mode = Mode::Range;
     h.run_steps(2);
     h
+}
+
+/// The radius of the brush of the range tests, in radians.
+const RANGE_RADIUS: f64 = 0.05;
+
+/// The samples of a range stroke along the equator, from `from` to `to`
+/// degrees of longitude.
+fn range_samples(from: f64, to: f64) -> Vec<vale_app::globe::brush::Sample> {
+    let steps = ((to - from).abs() * 2.0).ceil() as usize;
+    (0..=steps)
+        .map(|k| vale_app::globe::brush::Sample {
+            dir: Some(lonlat_to_dir(
+                from + (to - from) * k as f64 / steps as f64,
+                0.0,
+            )),
+            flow: 0.5,
+            radius: RANGE_RADIUS,
+        })
+        .collect()
+}
+
+/// Paints a range stroke from `from` to `to` degrees of longitude, and
+/// returns the levels after it.
+fn range_stroke(h: &mut Harness<'static, AppState>, from: f64, to: f64) -> Vec<u16> {
+    pen_line_of(h, range_samples(from, to), |_| {});
+    settle(h);
+    all_levels(h)
+}
+
+/// The longitude and the latitude of each texel of `all_levels`, in
+/// degrees.
+fn texel_places(h: &Harness<'static, AppState>) -> Vec<(f64, f64)> {
+    let map = &h.state().globe.map;
+    let n = map.face_size();
+    (0..6 * n * n)
+        .map(|i| vale_terrain::math::dir_to_lonlat(map.texel_dir(i / (n * n), i % n, i / n % n)))
+        .collect()
 }
 
 /// Paints the stroke of `ridge_samples` with the pen API, one sample in each
@@ -5918,202 +5952,163 @@ fn the_brush_panel_has_the_island_chain_mode_and_its_settings() {
 
 #[test]
 #[ignore = "gpu"]
-fn a_range_stroke_gives_the_levels_of_the_cpu_range() {
-    use vale_app::globe::brush::Stroke;
-    use vale_terrain::{Heightmap, RangeLine};
+fn a_range_stroke_builds_mountains_while_the_pen_paints_as_one_undo_step() {
     let _gpu = one_gpu_test();
-    let mut h = range_harness(7, 0.0);
-    let before = all_levels(&h);
-    pen_line(&mut h, |_| {});
-    settle(&mut h);
-    let app = all_levels(&h);
-
-    // The same line on the CPU.
-    let globe = &h.state().globe;
-    let (brush, n) = (globe.brush, globe.map.face_size());
-    let mut stamps = Vec::new();
-    let mut stroke = Stroke::default();
-    for sample in ridge_samples() {
-        stroke.add_sample(&brush, n, sample, |_| 0, &mut stamps);
-    }
-    stroke.finish(&brush, n, &mut stamps);
-    let spec = brush.range_spec(0.1, globe.world_km, globe.world_seed);
-    assert_eq!(spec.seed, 7);
-    let mut line = RangeLine::new(spec, n);
-    for stamp in &stamps {
-        // The flow of a mouse gives the full height.
-        assert_eq!(stamp.flow, 1.0);
-        line.push(stamp.center, stamp.flow);
-    }
-    assert!(line.len() > 20, "{}", line.len());
-    let mut cpu = Heightmap::new(n, globe.map.base());
-    cpu.begin_stroke();
-    let mut from = 0;
-    while from < line.len() {
-        let plan = line.plan(from);
-        cpu.range(&plan);
-        from = plan.end;
-    }
-    cpu.end_stroke();
-
-    let texels = (0..6 * n * n).map(|i| (i / (n * n), i % n, i / n % n));
-    let cpu: Vec<u16> = texels
-        .map(|(face, x, y)| cpu.get(face, x as i64, y as i64))
-        .collect();
-    let changed = cpu.iter().zip(&before).filter(|(a, b)| a != b).count();
-    assert!(changed > 2000, "{changed}");
-    // The belt is on two faces.
-    let on_face = |face: usize| cpu[face * n * n..][..n * n] != before[face * n * n..][..n * n];
-    assert!((0..6).filter(|face| on_face(*face)).count() >= 2);
-    let worst = app.iter().zip(&cpu).map(|(a, b)| a.abs_diff(*b)).max();
-    assert!(worst.unwrap() <= 2, "{worst:?}");
-    // The top is near the height of the brush above the ground.
-    let base = globe.map.base();
-    let height = Elevation::default().level(brush.strength_m) - Elevation::default().level(0.0);
-    let top = *app.iter().max().unwrap();
-    assert!(top > base + height / 2 && top <= base + height, "{top}");
-}
-
-#[test]
-#[ignore = "gpu"]
-fn painting_does_not_wait_for_the_erode_steps_of_a_range() {
-    const N: usize = 2048;
-    let _gpu = one_gpu_test();
-    // The steps of a large heightmap take more than one frame.
-    let mut h = island_harness(N, 0.35, 1.0);
-    let state = h.state_mut();
-    state.doc.project.world.seed = 7;
-    let globe = &mut state.globe;
-    globe.set_rivers_sync(false);
-    globe.tool = Tool::Brush;
-    globe.brush.mode = Mode::Range;
-    globe.brush.erosion = 1.0;
-    h.step();
-    settle_rivers(&mut h);
-    let before = all_levels(&h);
-    // The frames in which a step was in work from start to end, and the
-    // GPU still got new plans of the line.
-    let (mut busy, mut painted) = (0, 0);
-    let mut last = (false, 0);
-    pen_line(&mut h, |h| {
-        let globe = &h.state().globe;
-        let pending = globe.erode_pending();
-        let plans = globe.stats.last().unwrap().stamps.count;
-        if last.0 && pending {
-            busy += 1;
-            if plans > last.1 {
-                painted += 1;
-            }
-        }
-        last = (pending, plans);
-    });
-    assert!(busy > 0 && painted > 0, "{busy} {painted}");
-    // The stroke ends after its last step.
-    let mut frames = 0;
-    while h.state().globe.busy() {
-        h.step();
-        frames += 1;
-        assert!(frames < 4000, "the stroke did not end");
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    let globe = &h.state().globe;
-    assert!(!globe.erode_pending());
-    assert!(globe.can_undo());
-    assert!(all_levels(&h) != before);
-    assert_eq!(h.state().globe.stats.last().unwrap().id, 1);
-}
-
-#[test]
-#[ignore = "gpu"]
-fn one_undo_puts_back_the_ground_from_before_a_range_stroke() {
-    let _gpu = one_gpu_test();
-    let raised = uplift_stroke(&mut range_harness(7, 0.0));
-    let mut h = range_harness(7, 0.5);
+    let mut h = range_harness(7);
     let before = (all_levels(&h), canvas_image(&mut h));
-    let range = (uplift_stroke(&mut h), canvas_image(&mut h));
-    assert!(range.0 != before.0);
-    assert!(range.1.as_raw() != before.1.as_raw());
-    // The plans and the erode steps are one stroke, and the steps lower the
-    // range.
+    // The texels of the builds go to the GPU while the pen paints, and the
+    // globe shows the outline of the area.
+    let mut built = 0;
+    pen_line_of(&mut h, range_samples(0.0, 20.0), |h| {
+        let globe = &h.state().globe;
+        built = built.max(globe.stats.last().unwrap().stamps.count);
+        let preview = globe.range_preview().expect("the outline of the area");
+        assert!(!preview.band.is_empty() && !preview.subtract);
+    });
+    assert!(built > 0);
+    settle(&mut h);
+    let after = (all_levels(&h), canvas_image(&mut h));
+    let changed = after.0.iter().zip(&before.0).filter(|(a, b)| a != b);
+    assert!(changed.count() > 100);
+    assert!(after.1.as_raw() != before.1.as_raw());
     assert_eq!(h.state().globe.stats.last().unwrap().id, 1);
-    let sum = |levels: &[u16]| levels.iter().map(|&l| u64::from(l)).sum::<u64>();
-    assert!(sum(&range.0) < sum(&raised));
+    // The outline of the area stays for the next stroke.
+    let preview = h.state().globe.range_preview().expect("the area");
+    assert!(!preview.outline.is_empty() && preview.band.is_empty());
 
+    // One undo puts back the ground from before the stroke, and it ends the
+    // area.
     assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
     assert!(all_levels(&h) == before.0);
     assert!(!h.state().globe.can_undo());
-    let image = canvas_image(&mut h);
-    assert!(image.as_raw() == before.1.as_raw(), "the render");
-
+    assert!(h.state().globe.range_preview().is_none());
+    assert!(canvas_image(&mut h).as_raw() == before.1.as_raw());
     assert!(h.state_mut().globe.redo());
-    assert!(all_levels(&h) == range.0);
-    let image = canvas_image(&mut h);
-    assert!(image.as_raw() == range.1.as_raw(), "the render");
+    h.run_steps(2);
+    assert!(all_levels(&h) == after.0);
+    // The redo shows the mountains with no outline of the area.
+    assert!(h.state().globe.range_preview().is_none());
+    assert!(canvas_image(&mut h).as_raw() != before.1.as_raw());
 }
 
 #[test]
 #[ignore = "gpu"]
-fn two_equal_range_strokes_with_the_same_seed_give_equal_results() {
+fn two_equal_range_strokes_give_equal_results() {
     let _gpu = one_gpu_test();
-    let mut h = range_harness(7, 0.5);
-    assert_eq!(h.state().globe.world_seed, 7);
+    let mut h = range_harness(7);
     let before = all_levels(&h);
-    let first = uplift_stroke(&mut h);
+    let first = range_stroke(&mut h, 0.0, 20.0);
     assert!(first != before);
     assert!(h.state_mut().globe.undo());
     h.run_steps(2);
     assert!(all_levels(&h) == before);
-    assert!(uplift_stroke(&mut h) == first);
+    assert!(range_stroke(&mut h, 0.0, 20.0) == first);
 
     // A second harness starts from the same ground.
     drop(h);
-    let mut h = range_harness(7, 0.5);
-    assert!(all_levels(&h) == before);
-    assert!(uplift_stroke(&mut h) == first);
+    let mut h = range_harness(7);
+    assert!(range_stroke(&mut h, 0.0, 20.0) == first);
 
     // Another seed gives another result.
     drop(h);
-    let mut h = range_harness(8, 0.5);
-    assert!(all_levels(&h) == before);
-    let other = uplift_stroke(&mut h);
+    let mut h = range_harness(8);
+    let other = range_stroke(&mut h, 0.0, 20.0);
     assert!(other != before && other != first);
 }
 
 #[test]
-fn the_brush_panel_has_the_range_mode_and_its_sliders() {
+#[ignore = "gpu"]
+fn a_second_range_stroke_extends_the_area_and_keeps_the_far_mountains() {
+    let _gpu = one_gpu_test();
+    let mut h = range_harness(7);
+    let before = all_levels(&h);
+    let places = texel_places(&h);
+    let first = range_stroke(&mut h, 0.0, 20.0);
+    let second = range_stroke(&mut h, 18.0, 32.0);
+    let texels = || places.iter().zip(&before).zip(first.iter().zip(&second));
+    // The far part of the first range does not change.
+    let far = texels().filter(|((p, _), _)| p.0 < 10.0 && p.1.abs() < 6.0);
+    assert!(far.clone().all(|(_, (a, b))| a == b));
+    assert!(far.filter(|((_, g), (a, _))| a != g).count() > 10);
+    // The range grows past the end of the first stroke.
+    let new = texels().filter(|((p, _), _)| p.0 > 25.0 && p.1.abs() < 6.0);
+    assert!(new.filter(|((_, g), (a, b))| a == g && b != g).count() > 10);
+    // Each stroke is one undo step.
+    assert_eq!(h.state().globe.stats.last().unwrap().id, 2);
+    assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == first);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_subtract_range_stroke_puts_back_the_ground_where_it_cuts_the_area() {
+    let _gpu = one_gpu_test();
+    let mut h = range_harness(7);
+    let before = all_levels(&h);
+    let places = texel_places(&h);
+    let first = range_stroke(&mut h, 0.0, 20.0);
+    h.state_mut().globe.brush.range_subtract = true;
+    let cut = range_stroke(&mut h, 13.0, 26.0);
+    let texels = || places.iter().zip(&before).zip(first.iter().zip(&cut));
+    let gone = texels().filter(|((p, _), _)| (14.0..20.0).contains(&p.0) && p.1.abs() < 1.5);
+    assert!(gone.clone().filter(|((_, g), (a, _))| a != g).count() > 0);
+    assert!(gone.clone().all(|((_, g), (_, b))| b == g));
+    // The rest of the range stays.
+    let kept = texels().filter(|((p, _), _)| p.0 < 5.0 && p.1.abs() < 6.0);
+    assert!(kept.filter(|((_, g), (_, b))| b != g).count() > 10);
+    assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == first);
+}
+
+#[test]
+fn the_brush_panel_has_the_range_mode_and_its_settings() {
     let mut h = harness();
     h.state_mut().globe.tool = Tool::Brush;
     h.run_steps(2);
-    for name in ["Height", "Spacing", "Seed", "Erosion"] {
+    // The Plateau mode has the label "Plateau" too.
+    for name in ["Height", "Seed", "Subtract"] {
         assert!(h.query_all_by_label(name).next().is_none(), "{name}");
     }
     h.get_by_label("Range").click();
     h.run_steps(2);
     let brush = &h.state().globe.brush;
     assert_eq!(brush.mode, Mode::Range);
-    assert_eq!(brush.range_spacing_km, 30.0);
+    assert!(!brush.size_is_fixed() && !brush.range_subtract);
+    assert_eq!(
+        (brush.range_height_m, brush.range_plateau),
+        (vale_terrain::MOUNTAINS_HEIGHT_M, 0.0)
+    );
     for name in [
-        "Radius",
-        "Flow",
-        "Height",
-        "Spacing",
-        "Seed",
-        "Erosion",
-        "Wind",
-        "Rain shadow",
-        "Floor",
-        "Ceiling",
+        "Radius", "Height", "Area", "Add", "Subtract", "Plateau", "Seed",
     ] {
         assert!(h.query_all_by_label(name).next().is_some(), "{name}");
     }
-    for name in ["Hardness", "Strength", "Angle", "Crest", "Scale"] {
+    for name in [
+        "Hardness",
+        "Flow",
+        "Strength",
+        "Spacing",
+        "Erosion",
+        "Branching",
+        "Wind",
+        "Rain shadow",
+    ] {
         assert!(h.query_all_by_label(name).next().is_none(), "{name}");
     }
-    // The sliders set the spacing and the seed of the world.
-    set_slider(&mut h, "Spacing", 120.0);
+    // The controls set the height, the plateau, the mode, and the seed of
+    // the world.
+    set_slider(&mut h, "Height", 4500.0);
+    set_slider(&mut h, "Plateau", 40.0);
     set_slider(&mut h, "Seed", 42.0);
+    h.get_by_label("Subtract").click();
+    h.run_steps(2);
     let s = h.state();
-    assert_eq!(s.globe.brush.range_spacing_km, 120.0);
+    assert!((s.globe.brush.range_height_m - 4500.0).abs() < 1.0);
+    assert!((s.globe.brush.range_plateau - 0.4).abs() < 1e-9);
+    assert!(s.globe.brush.range_subtract);
     assert_eq!(s.doc.project.world.seed, 42);
 }
 

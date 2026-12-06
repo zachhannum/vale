@@ -30,7 +30,7 @@ pub type ChainTexels = Vec<(usize, TexelRect, Vec<u16>)>;
 type Job = (u64, Heightmap, IslandLine, ChainErosion);
 
 /// The rectangle of each face that holds the rectangles of both.
-fn joined(
+pub(super) fn joined(
     a: [Option<TexelRect>; FACES],
     b: [Option<TexelRect>; FACES],
 ) -> [Option<TexelRect>; FACES] {
@@ -52,7 +52,7 @@ fn joined(
 }
 
 /// The texels of `map` in the rectangles.
-fn texels_of(map: &Heightmap, rects: [Option<TexelRect>; FACES]) -> ChainTexels {
+pub(super) fn texels_of(map: &Heightmap, rects: [Option<TexelRect>; FACES]) -> ChainTexels {
     (rects.into_iter().enumerate())
         .filter_map(|(face, rect)| {
             let rect = rect?;
