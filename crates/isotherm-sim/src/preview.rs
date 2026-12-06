@@ -2502,7 +2502,19 @@ impl PreviewModel {
                     let lat = self.grid.lat_lon(i).0.to_degrees();
                     let k = ((lat + 90.0) / 5.0).clamp(0.0, 35.0) as usize;
                     let a = self.grid.area(i);
-                    let x = if shape_mode >= 2.0 {
+                    let x = if shape_mode >= 3.0 {
+                        // R15 loop: ISOTHERM_QD_SHAPE=3 is the diffusivity of
+                        // the mixing length, K = sigma L^2 (Green 1970; Stone
+                        // 1972; Held and Larichev 1996), with the Eady growth
+                        // rate sigma ~ f (u1 - u2) and L = min(L_R, 1.6 L_R45)
+                        // ~ 1 / max(|f|, f45 / 1.6), as in the zonal model.
+                        // Mode 4 takes it to the power of the eddy exponent.
+                        let [u1, u2] = self.air.layer_u()[i];
+                        let f = (2.0 * s.omega * lat.to_radians().sin()).abs();
+                        let f_cap = std::f64::consts::SQRT_2 * s.omega.abs() / 1.6;
+                        let shear = ((u1 - u2) * (lat * s.omega).signum()).max(0.0);
+                        f * shear / f.max(f_cap).powi(2)
+                    } else if shape_mode >= 2.0 {
                         let [u1, u2] = self.air.layer_u()[i];
                         let f = (2.0 * s.omega * lat.to_radians().sin()).abs();
                         (f * (u1 - u2)).max(0.0)
@@ -2534,7 +2546,11 @@ impl PreviewModel {
                         most[h] = most[h].max(sm[k]);
                     }
                 }
-                let ex = s.params.eddy_exponent;
+                let ex = if shape_mode == 3.0 {
+                    1.0
+                } else {
+                    s.params.eddy_exponent
+                };
                 for k in 0..37 {
                     let lat = -90.0 + 5.0 * k as f64;
                     let h = usize::from(lat < 0.0);
