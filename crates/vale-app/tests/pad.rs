@@ -17181,6 +17181,59 @@ fn a_held_ocean_ridge_has_its_buttons_on_the_canvas() {
     assert!(h.state().globe.can_undo());
 }
 
+#[test]
+#[ignore = "gpu"]
+fn a_held_range_area_has_its_buttons_on_the_canvas() {
+    use vale_app::globe::math::lonlat_to_dir;
+    let setup = egui_kittest::wgpu::default_wgpu_setup();
+    let mut h = headless::ui_harness(state(), (1194.0, 834.0), 2.0, setup);
+    h.set_render_every_step(true);
+    h.state_mut().add_height();
+    h.run_steps(4);
+    tap(&mut h, "Brush settings");
+    choose_mode(&mut h, "Range");
+    for _ in 0..2 {
+        h.state_mut().globe.pen_down();
+        for i in 0..=30 {
+            let sample = vale_app::globe::brush::Sample {
+                dir: Some(lonlat_to_dir(-15.0 + f64::from(i), 0.0)),
+                flow: 0.5,
+                radius: 0.05,
+            };
+            h.state_mut()
+                .globe
+                .pen_sample(sample, std::time::Instant::now());
+            h.step();
+        }
+        h.state_mut().globe.pen_up();
+        for _ in 0..400 {
+            h.step();
+            if h.state().globe.held_idle() {
+                break;
+            }
+        }
+        h.run_steps(4);
+        assert_eq!(h.state().globe.holding(), Some(Mode::Range));
+    }
+    screenshot::save(&mut h, "pad-held-range");
+    // The buttons are on the canvas, beside the open panel.
+    let (_, panel) = h.state().pad.panels[0];
+    for name in [panels::APPLY, panels::DISCARD] {
+        let rect = control(&h, name).unwrap();
+        assert!(!panel.intersects(rect), "{name}: {rect:?}");
+    }
+    check_controls(&h, "a held range area");
+    tap(&mut h, panels::APPLY);
+    for _ in 0..400 {
+        h.step();
+        if !h.state().globe.busy() {
+            break;
+        }
+    }
+    assert!(h.state().globe.holding().is_none());
+    assert!(h.state().globe.can_undo());
+}
+
 /// Draws a line through these places with the pen API, one sample in each
 /// frame.
 fn pen_places(h: &mut Pad, places: impl IntoIterator<Item = (f64, f64)>) {

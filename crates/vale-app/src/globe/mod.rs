@@ -80,7 +80,7 @@ use import::{ImportResult, Job, Source, Step};
 use islands::{ChainErosion, Islander};
 use line::LineSettings;
 use math::{V3, angle, cross, dot, length, normalize};
-use mountains::Ranger;
+use mountains::{Ranger, Step as RangeStep};
 use nav::Nav;
 use preview::{Preview, band_uniforms, line_uniforms};
 use rivers::{Rivers, choose_window};
@@ -514,12 +514,15 @@ fn line_of(brush: &BrushSettings, km: f64, seed: u32, n: usize, radius: f64) -> 
     })
 }
 
-/// A stroke of the range mode. While the pen paints, the area with the band
-/// of the stroke so far goes to the worker, and the texels of each build go
-/// to the GPU. The stroke ends after the build of its last area.
+/// The held area of the range mode. While the pen paints, the area with the
+/// band of the stroke so far goes to the worker, and the texels of each
+/// build go to the GPU. Each later stroke changes the same area, until it
+/// is applied or discarded.
 struct Ranging {
     /// The place and the pressure of each point of the stroke.
     points: Vec<(V3, f64)>,
+    /// The band of the last request.
+    band: mountains::Rings,
     /// The brush radius, in radians.
     radius: f64,
     subtract: bool,
@@ -537,16 +540,38 @@ struct Ranging {
     last: bool,
     /// The texels of the last area went to the GPU.
     done: bool,
-}
-
-/// The area of the range mode that the next stroke changes, and the first
-/// place that it got paint.
-struct RangeArea {
-    rings: mountains::Rings,
-    anchor: V3,
+    /// The settings changed, and the whole area waits for a build.
+    rebuild: bool,
 }
 
 impl Ranging {
+    fn new(subtract: bool) -> Ranging {
+        Ranging {
+            points: Vec::new(),
+            band: Vec::new(),
+            radius: 0.0,
+            subtract,
+            before: Vec::new(),
+            anchor: None,
+            area: Vec::new(),
+            asked: 0,
+            asked_at: None,
+            last: false,
+            done: false,
+            rebuild: false,
+        }
+    }
+
+    /// Starts the next stroke on the area.
+    fn next_stroke(&mut self, subtract: bool) {
+        self.before = self.area.clone();
+        self.points.clear();
+        self.band.clear();
+        self.subtract = subtract;
+        (self.asked, self.asked_at) = (0, None);
+        (self.last, self.done) = (false, false);
+    }
+
     fn extend(&mut self, stamps: &[Stamp]) {
         for stamp in stamps {
             self.anchor.get_or_insert(stamp.center);
@@ -779,8 +804,9 @@ struct Active {
     finishing: Option<Instant>,
 }
 
-/// An ocean ridge, a trench, or a basin that shows on the GPU. After the pen goes up,
-/// it follows the settings of the brush until it is applied or discarded.
+/// An ocean ridge, a trench, a basin, or the area of a range that shows on
+/// the GPU. After the pen goes up, it follows the settings of the brush
+/// until it is applied or discarded.
 struct Held {
     mode: Mode,
     /// The size and the size lock of the brush that gave `radius`.
@@ -808,15 +834,24 @@ enum HeldSpec {
     Ridge(Ridge),
     Basin(BasinSpec),
     Trench(Trench),
+    /// The height, the plateau, and the seed of a range.
+    Range(f64, f64, u32),
 }
 
 impl HeldSpec {
+    /// The settings of the held area of a range with this brush, on a world
+    /// of `km` kilometers with this seed.
+    fn range(brush: &BrushSettings, km: f64, seed: u32) -> HeldSpec {
+        let area = brush.range_area(Vec::new(), [0.0, 0.0, 1.0], km, seed);
+        HeldSpec::Range(area.height_m, area.plateau, seed)
+    }
+
     /// The radius of the line, in radians. A basin has no radius.
     fn radius(&self) -> Option<f64> {
         match self {
             HeldSpec::Ridge(spec) => Some(spec.radius),
             HeldSpec::Trench(spec) => Some(spec.radius),
-            HeldSpec::Basin(_) => None,
+            HeldSpec::Basin(_) | HeldSpec::Range(..) => None,
         }
     }
 }
@@ -857,14 +892,14 @@ const TOOTH_SPACING: f32 = 28.0;
 const TOOTH_WIDTH: f32 = 11.0;
 const TOOTH_HEIGHT: f32 = 8.0;
 
-/// The area of the range mode in screen points, and the band of the range
-/// stroke while the pen is down.
+/// The held area of the range mode in screen points, and the band of the
+/// range stroke while the pen is down.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RangePreview {
     /// The rings of the area. Each ring closes.
     pub outline: Vec<Vec<Pos2>>,
-    /// Each point of the stroke, with the radius of the band there.
-    pub band: Vec<(Pos2, f32)>,
+    /// The rings of the band of the stroke. Each ring closes.
+    pub band: Vec<Vec<Pos2>>,
     /// The band leaves the area.
     pub subtract: bool,
 }
@@ -1515,10 +1550,8 @@ pub struct Globe {
     basiner: Basiner,
     /// The worker of the island chain brush.
     islander: Islander,
-    /// The worker of the range brush, and the area that the next range
-    /// stroke changes.
+    /// The worker of the range brush.
     ranger: Ranger,
-    range_area: Option<RangeArea>,
     /// The elevation range of `map` that the brush and the rivers follow.
     range: Elevation,
     /// The newest channel map that went to the GPU.
@@ -1589,7 +1622,6 @@ impl Globe {
             basiner: Basiner::new(false),
             islander: Islander::new(false),
             ranger: Ranger::new(false),
-            range_area: None,
             range: Elevation::default(),
             channels: None,
             chosen: None,
@@ -2497,6 +2529,7 @@ impl Globe {
         self.eroder.cancel();
         self.basiner.cancel();
         self.islander.cancel();
+        self.ranger.cancel();
         self.channels = None;
         self.channels_sent = false;
         self.chosen = None;
@@ -2525,6 +2558,7 @@ impl Globe {
         self.eroder.cancel();
         self.basiner.cancel();
         self.islander.cancel();
+        self.ranger.cancel();
         self.channels = None;
         self.channels_sent = false;
         self.window = None;
@@ -2971,55 +3005,38 @@ impl Globe {
         self.line_stroke.as_ref().map(|s| s.screen.as_slice())
     }
 
-    /// The area of the range mode and the band of the range stroke, while
-    /// the Range mode is on and it has an area or a stroke.
+    /// The held area of the range mode, and the band of the range stroke
+    /// while the pen is down, in the Range mode.
     pub fn range_preview(&self) -> Option<RangePreview> {
         if self.tool != Tool::Brush || self.brush.mode != Mode::Range {
             return None;
         }
-        let active = self.stroke.as_ref();
-        let stroke = active.and_then(|a| Some((a, a.range.as_ref()?)));
-        let rings = match stroke {
-            Some((_, range)) => &range.area,
-            None => &self.range_area.as_ref()?.rings,
-        };
-        let outline = (rings.iter())
-            .map(|ring| {
-                let points = ring.iter().filter_map(|v| self.project(v.dir()));
-                let mut out: Vec<Pos2> = Vec::new();
-                for pos in points {
-                    match out.last() {
-                        Some(last) if last.distance(pos) < 1.5 => {}
-                        _ => out.push(pos),
+        let active = self.stroke.as_ref()?;
+        let range = active.range.as_ref()?;
+        let screen = |rings: &[Vec<snap::PathVertex>]| -> Vec<Vec<Pos2>> {
+            (rings.iter())
+                .map(|ring| {
+                    let points = ring.iter().filter_map(|v| self.project(v.dir()));
+                    let mut out: Vec<Pos2> = Vec::new();
+                    for pos in points {
+                        match out.last() {
+                            Some(last) if last.distance(pos) < 1.5 => {}
+                            _ => out.push(pos),
+                        }
                     }
-                }
-                out
-            })
-            .collect();
-        let mut band = Vec::new();
-        let mut subtract = self.brush.range_subtract;
-        if let Some((_, range)) = stroke.filter(|(a, _)| !a.ended) {
-            subtract = range.subtract;
-            for &(dir, pressure) in &range.points {
-                let Some(pos) = self.project(dir) else {
-                    continue;
-                };
-                let r = range.radius * pressure.clamp(f64::from(sweep::MIN_PRESSURE), 1.0);
-                let axis = if dir[0].abs() < 0.9 {
-                    [1.0, 0.0, 0.0]
-                } else {
-                    [0.0, 1.0, 0.0]
-                };
-                let side = normalize(cross(dir, axis));
-                let edge = math::add(math::scale(dir, r.cos()), math::scale(side, r.sin()));
-                let radius = self.project(edge).map_or(0.0, |e| e.distance(pos));
-                band.push((pos, radius));
-            }
-        }
+                    out
+                })
+                .collect()
+        };
+        let band = if active.ended {
+            Vec::new()
+        } else {
+            screen(&range.band)
+        };
         Some(RangePreview {
-            outline,
+            outline: screen(&range.area),
             band,
-            subtract,
+            subtract: range.subtract,
         })
     }
 
@@ -3401,11 +3418,7 @@ impl Globe {
             self.discard_held();
             return true;
         }
-        let undone = self.can_undo() && self.map.undo();
-        if undone {
-            self.end_range_area();
-        }
-        undone
+        self.can_undo() && self.map.undo()
     }
 
     pub fn can_redo(&self) -> bool {
@@ -3414,11 +3427,7 @@ impl Globe {
 
     /// Puts back the last stroke that `undo` took away.
     pub fn redo(&mut self) -> bool {
-        let redone = self.can_redo() && self.map.redo();
-        if redone {
-            self.end_range_area();
-        }
-        redone
+        self.can_redo() && self.map.redo()
     }
 
     /// True until the rivers of the last change of the heightmap arrive.
@@ -3555,8 +3564,6 @@ impl Globe {
         let changes = gpu::take_changes(&mut self.map);
         if changes.reset || !changes.rects.is_empty() {
             self.forget_fields();
-            // A change outside a stroke ends the area of the range mode.
-            self.end_range_area();
         }
         if gpu {
             if changes.reset {
@@ -4098,6 +4105,26 @@ impl Globe {
                             continue;
                         }
                     }
+                    // A new stroke on a held range area changes the area, in
+                    // the same undo step. It waits for the last build.
+                    if self.tool == Tool::Brush && self.brush.mode == Mode::Range {
+                        let active = self.stroke.as_mut().filter(|a| a.ended);
+                        let held = active.filter(|a| a.held.as_ref().is_some_and(|h| !h.apply));
+                        if let Some(active) = held
+                            && let Some(range) = &mut active.range
+                        {
+                            if !range.done || range.rebuild {
+                                break;
+                            }
+                            range.next_stroke(self.brush.range_subtract);
+                            active.stroke = Stroke::default();
+                            active.sampled = None;
+                            active.ended = false;
+                            active.finishing = None;
+                            self.inputs.pop_front();
+                            continue;
+                        }
+                    }
                     // A new stroke that starts near the line of a held ocean
                     // ridge draws a fracture zone of it, in the same undo
                     // step.
@@ -4177,20 +4204,10 @@ impl Globe {
                         self.map.face_size(),
                     );
                     let range = (self.brush.mode == Mode::Range).then(|| {
-                        let area = self.range_area.as_ref().filter(|_| self.ranger.begun());
-                        let before = area.map(|a| a.rings.clone()).unwrap_or_default();
-                        Ranging {
-                            points: Vec::new(),
-                            radius: 0.0,
-                            subtract: self.brush.range_subtract,
-                            area: before.clone(),
-                            before,
-                            anchor: area.map(|a| a.anchor),
-                            asked: 0,
-                            asked_at: None,
-                            last: false,
-                            done: false,
-                        }
+                        // The worker gets the ground of the area at its
+                        // first build.
+                        self.ranger.cancel();
+                        Ranging::new(self.brush.range_subtract)
                     });
                     self.stroke = Some(Active {
                         id: self.strokes,
@@ -4228,6 +4245,22 @@ impl Globe {
                             }
                             if let Some(range) = &mut active.range {
                                 range.radius = sample.radius;
+                            }
+                            // The first stroke of a range starts a held
+                            // area.
+                            if active.range.is_some() && active.held.is_none() {
+                                let spec = HeldSpec::range(&self.brush, km, seed);
+                                active.held = Some(Held {
+                                    mode: Mode::Range,
+                                    size: (self.brush.size_points, self.brush.lock),
+                                    radius: sample.radius,
+                                    drawn_flow: self.brush.flow,
+                                    flow: self.brush.flow,
+                                    spec,
+                                    wanted: (spec, self.brush.flow),
+                                    changed: time,
+                                    apply: false,
+                                });
                             }
                             // A basin stroke draws the outline. The later
                             // strokes of the held basin draw its rivers.
@@ -4602,7 +4635,8 @@ impl Globe {
         // its rivers. The erosion of a held trench waits until the stroke is
         // applied.
         let sent = active.ridge.as_ref().is_none_or(Ridging::all_sent);
-        let done = active.basin.as_ref().is_none_or(|b| b.done);
+        let done = active.basin.as_ref().is_none_or(|b| b.done)
+            && active.range.as_ref().is_none_or(|r| r.done);
         let empty = active.touched.iter().all(Option::is_none);
         if sent && done && active.basin.is_none() && empty {
             active.held = None;
@@ -4614,6 +4648,7 @@ impl Globe {
             held.radius = self.brush.radius(globe_radius);
         }
         let spec = match held.spec {
+            HeldSpec::Range(..) => HeldSpec::range(&self.brush, km, seed),
             HeldSpec::Ridge(_) => HeldSpec::Ridge(self.brush.ridge_spec(held.radius, km, seed)),
             HeldSpec::Basin(_) => HeldSpec::Basin(self.brush.basin_spec(km, seed, self.world_rain)),
             HeldSpec::Trench(_) => HeldSpec::Trench(self.brush.trench_spec(held.radius, km, seed)),
@@ -4630,6 +4665,14 @@ impl Globe {
         }
         let settled = now.saturating_duration_since(held.changed) >= HOLD_SETTLE;
         if !held.apply && !settled {
+            return;
+        }
+        // A range builds its whole area again with the new settings.
+        if let (HeldSpec::Range(..), Some(range)) = (spec, &mut active.range) {
+            if range.done {
+                (held.spec, held.flow) = wanted;
+                (range.rebuild, range.done) = (true, false);
+            }
             return;
         }
         match (spec, &mut active.ridge, &mut active.basin) {
@@ -4698,7 +4741,8 @@ impl Globe {
             return false;
         };
         let sent = active.ridge.as_ref().is_none_or(Ridging::all_sent);
-        let done = active.basin.as_ref().is_none_or(|b| b.done);
+        let done = active.basin.as_ref().is_none_or(|b| b.done)
+            && active.range.as_ref().is_none_or(|r| r.done);
         let current = held.wanted == (held.spec, held.flow);
         current && sent && done && self.inputs.is_empty() && self.backlog.is_empty()
     }
@@ -4786,6 +4830,7 @@ impl Globe {
         if let Some(active) = &mut self.stroke {
             self.basiner.cancel();
             self.islander.cancel();
+            self.ranger.cancel();
             restore(&self.map, &self.link, tag, &mut active.touched);
         }
         self.map.end_stroke();
@@ -4899,13 +4944,9 @@ impl Globe {
     /// Sends the texels of the range builds that arrived to the GPU. When
     /// the worker is idle, asks for the mountains of the area with the band
     /// of the stroke so far, at most each `RANGE_GAP`. After the pen goes
-    /// up, asks for the last area, and the stroke ends when it arrives.
+    /// up, asks for the last area. After a change of the settings, asks for
+    /// a build of the whole area.
     fn mountains(&mut self, now: Instant) {
-        // Another mode or another tool ends the area.
-        let ranging = self.tool == Tool::Brush && self.brush.mode == Mode::Range;
-        if self.stroke.is_none() && !ranging && self.range_area.is_some() {
-            self.end_range_area();
-        }
         let tag = self.tag();
         let Some(active) = &mut self.stroke else {
             return;
@@ -4925,18 +4966,19 @@ impl Globe {
         if !self.ranger.idle() {
             return;
         }
+        let (km, seed) = (self.world_km, self.world_seed);
+        if range.rebuild {
+            range.rebuild = false;
+            range.last = true;
+            if let Some(anchor) = range.anchor.filter(|_| !range.area.is_empty()) {
+                let rings = mountains::ring_dirs(&range.area);
+                let area = self.brush.range_area(rings, anchor, km, seed);
+                self.ranger.request(Some(area), RangeStep::Fresh);
+            }
+            return;
+        }
         if range.last {
             range.done = true;
-            self.range_area = match range.anchor {
-                Some(anchor) if !range.area.is_empty() && self.ranger.begun() => Some(RangeArea {
-                    rings: range.area.clone(),
-                    anchor,
-                }),
-                _ => None,
-            };
-            if self.range_area.is_none() {
-                self.ranger.cancel();
-            }
             return;
         }
         let fresh = range.points.len() > range.asked;
@@ -4949,31 +4991,28 @@ impl Globe {
         let Some(anchor) = range.anchor.filter(|_| fresh) else {
             return;
         };
-        let band = mountains::band(&range.points, range.radius);
-        let before = &range.before;
-        range.area = mountains::combine(before, (&band, range.radius), range.subtract, anchor);
+        let step = if range.last {
+            RangeStep::Last
+        } else {
+            RangeStep::Part
+        };
+        range.band = mountains::band(&range.points, range.radius);
+        let (before, band) = (&range.before, &range.band);
+        range.area = mountains::combine(before, (band, range.radius), range.subtract, anchor);
         (range.asked, range.asked_at) = (range.points.len(), Some(now));
         if range.area.is_empty() {
             // An area with no paint left puts back the ground.
-            self.ranger.request(None, range.last);
+            self.ranger.request(None, step);
             return;
         }
         if !self.ranger.begun() {
-            // The heightmap holds the ground from before the stroke.
+            // The heightmap holds the ground from before the first stroke.
             let ground = tracing::info_span!("heightmap.snapshot").in_scope(|| self.map.snapshot());
             self.ranger.begin(ground);
         }
-        let (km, seed) = (self.world_km, self.world_seed);
         let rings = mountains::ring_dirs(&range.area);
         let area = self.brush.range_area(rings, anchor, km, seed);
-        self.ranger.request(Some(area), range.last);
-    }
-
-    /// Ends the area of the range mode, so the next range stroke starts a
-    /// new one.
-    fn end_range_area(&mut self) {
-        self.range_area = None;
-        self.ranger.cancel();
+        self.ranger.request(Some(area), step);
     }
 
     /// After the last plan of a hotspot track or of an applied trench went

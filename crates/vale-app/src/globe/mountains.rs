@@ -23,25 +23,75 @@ const BAND_POINTS: f32 = 60.0;
 pub type Rings = Vec<Vec<PathVertex>>;
 
 /// The band that a brush of `radius` radians covers along the points of a
-/// stroke. Each point has its place and its pressure, from 0 to 1.
+/// stroke. Each point has its place and its pressure, from 0 to 1. The band
+/// fills the loops of the stroke, so it has no holes.
 pub fn band(points: &[(V3, f64)], radius: f64) -> Rings {
+    let Some(&(first, _)) = points.first() else {
+        return Vec::new();
+    };
     let samples: Vec<V3> = points.iter().map(|p| p.0).collect();
     let pressure: Vec<f32> = (points.iter())
         .map(|p| (p.1 as f32).clamp(MIN_PRESSURE, 1.0))
         .collect();
     let per_radian = f64::from(BAND_POINTS) / radius.max(1e-9);
-    sweep(
+    let Some(sweep) = sweep(
         &samples,
         &pressure,
         BAND_POINTS,
         per_radian,
         DEFAULT_SMOOTHING,
-    )
-    .map_or_else(Vec::new, |s| s.rings)
+    ) else {
+        return Vec::new();
+    };
+    // The middle of a loop is a hole of the sweep, with the inside on the
+    // right of its ring.
+    let outer: Rings = (sweep.rings.into_iter())
+        .filter(|r| signed_area(&dirs(r)) > 0.0)
+        .collect();
+    let reference = scale(first, -1.0);
+    filled(&outer, reference, min_area(radius))
+}
+
+/// The smallest area of a ring of a band of a brush of `radius` radians.
+fn min_area(radius: f64) -> f64 {
+    MIN_AREA * (radius / f64::from(BAND_POINTS)).powi(2)
+}
+
+/// A point is inside at least one of the rings.
+fn inside_any(rings: &[Vec<V3>], p: V3, reference: V3) -> bool {
+    rings
+        .iter()
+        .any(|r| inside_rings(std::slice::from_ref(r), p, reference))
+}
+
+/// The outer rings of an area with the inside on the left: the rings that
+/// are not holes.
+fn outer_rings(rings: &[Vec<PathVertex>]) -> Rings {
+    (rings.iter())
+        .filter(|r| signed_area(&dirs(r)) > 0.0)
+        .cloned()
+        .collect()
+}
+
+/// The area inside any of the rings, with no holes. A ring inside another
+/// one joins it.
+fn filled(rings: &[Vec<PathVertex>], reference: V3, min_area: f64) -> Rings {
+    if rings.len() < 2 {
+        return rings.to_vec();
+    }
+    let all: Vec<Vec<V3>> = rings.iter().map(|r| dirs(r)).collect();
+    let joined = overlay(rings, |p| inside_any(&all, p, reference));
+    let joined: Rings = joined
+        .into_iter()
+        .filter(|r| signed_area(&dirs(r)).abs() > min_area)
+        .collect();
+    outer_rings(&joined)
 }
 
 /// The area with the band of a brush of `radius` radians joined to it, or
-/// with the band cut out of it. `anchor` is in the area or near it.
+/// with the band cut out of it. `anchor` is in the area or near it. Add
+/// fills each gap that the band closes, so a hole of the area comes only
+/// from Subtract.
 pub fn combine(
     area: &[Vec<PathVertex>],
     (band, radius): (&[Vec<PathVertex>], f64),
@@ -60,18 +110,49 @@ pub fn combine(
     );
     // An area of the range does not reach the far side of the world.
     let reference = scale(anchor, -1.0);
+    let min_area = min_area(radius);
     let mut paths = area.to_vec();
     paths.extend(band.iter().cloned());
-    let min_area = MIN_AREA * (radius / f64::from(BAND_POINTS)).powi(2);
-    overlay(&paths, |p| {
-        let (x, y) = (
+    let keep = |r: &Vec<PathVertex>| signed_area(&dirs(r)).abs() > min_area;
+    let inside = |p: V3| {
+        (
             inside_rings(&a, p, reference),
             inside_rings(&b, p, reference),
-        );
-        if subtract { x && !y } else { x || y }
+        )
+    };
+    if subtract {
+        let cut = overlay(&paths, |p| matches!(inside(p), (true, false)));
+        return cut.into_iter().filter(keep).collect();
+    }
+    let joined: Rings = overlay(&paths, |p| {
+        let (x, y) = inside(p);
+        x || y
     })
     .into_iter()
-    .filter(|r| signed_area(&dirs(r)).abs() > min_area)
+    .filter(keep)
+    .collect();
+    // The holes of the area before the band stay where the band does not
+    // cover them. Each other gap fills.
+    let holes: Rings = (area.iter())
+        .filter(|r| signed_area(&dirs(r)) < 0.0)
+        .cloned()
+        .collect();
+    let outer = outer_rings(&joined);
+    if holes.is_empty() {
+        return filled(&outer, reference, min_area);
+    }
+    let (o, h): (Vec<Vec<V3>>, Vec<Vec<V3>>) = (
+        outer.iter().map(|r| dirs(r)).collect(),
+        holes.iter().map(|r| dirs(r)).collect(),
+    );
+    let mut paths = joined.clone();
+    paths.extend(holes.iter().cloned());
+    overlay(&paths, |p| {
+        let (x, y) = inside(p);
+        inside_any(&o, p, reference) && (x || y || !inside_any(&h, p, reference))
+    })
+    .into_iter()
+    .filter(keep)
     .collect()
 }
 
@@ -107,9 +188,8 @@ impl Build {
     }
 
     /// Builds the mountains of `area` and lays the parts that changed. An
-    /// area of `None` puts back the ground. `last`: the area is the last one
-    /// of its stroke. Returns the texels that changed.
-    fn run(&mut self, area: Option<MountainArea>, last: bool) -> ChainTexels {
+    /// area of `None` puts back the ground. Returns the texels that changed.
+    fn run(&mut self, area: Option<MountainArea>, step: Step) -> ChainTexels {
         let Some(area) = area else {
             let laid = std::mem::replace(&mut self.laid, [None; FACES]);
             (self.base, self.old) = (None, None);
@@ -119,12 +199,22 @@ impl Build {
             }
             return ground;
         };
-        let mountains = Mountains::grow(area, &self.ground, self.base.as_ref());
-        let changes = mountains.changes(self.old.as_ref());
-        let rects = self
+        let fresh = step == Step::Fresh;
+        let base = self.base.as_ref().filter(|_| !fresh);
+        let mountains = Mountains::grow(area, &self.ground, base);
+        let old = self.old.as_ref().filter(|_| !fresh);
+        let changes = mountains.changes(old);
+        let mut rects = self
             .work
             .mountain_changes_over(&mountains, &changes, &self.ground);
-        if last {
+        // A fresh build lays each part of the old mountains too.
+        if fresh && let Some(old) = &self.old {
+            let more =
+                self.work
+                    .mountain_changes_over(&mountains, &old.changes(None), &self.ground);
+            rects = joined(rects, more);
+        }
+        if step != Step::Part {
             self.base = Some(mountains.clone());
         }
         self.old = Some(mountains);
@@ -133,13 +223,24 @@ impl Build {
     }
 }
 
+/// The kind of a build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// A build while the pen paints. It grows from the last stroke.
+    Part,
+    /// The last build of a stroke. Later strokes grow from it.
+    Last,
+    /// A build of the whole area with new settings, which grows from
+    /// nothing and lays each part.
+    Fresh,
+}
+
 /// A request to the worker. Each has the number of its area.
 enum Job {
     /// A new area on this ground.
     Begin(u64, Box<Heightmap>),
-    /// The newest area, with the number of the request, and whether it is
-    /// the last area of its stroke.
-    Build(u64, u64, Option<MountainArea>, bool),
+    /// The newest area, with the number of the request, and its kind.
+    Build(u64, u64, Option<MountainArea>, Step),
 }
 
 /// A result of the worker: the number of its area, the number of its
@@ -205,23 +306,21 @@ impl Ranger {
     }
 
     /// Asks for the mountains of the newest area of the range, or with
-    /// `None`, for the ground back. `last`: the area is the last one of its
-    /// stroke. The worker skips a request that is not the last of its
-    /// stroke when a newer one waits, and the next result holds its changes
-    /// too.
-    pub fn request(&mut self, area: Option<MountainArea>, last: bool) {
+    /// `None`, for the ground back. The worker skips a `Step::Part` request
+    /// when a newer one waits, and the next result holds its changes too.
+    pub fn request(&mut self, area: Option<MountainArea>, step: Step) {
         if !self.begun {
             return;
         }
         self.request += 1;
         if self.sync {
             if let Some(build) = &mut self.build {
-                let texels = build.run(area, last);
+                let texels = build.run(area, step);
                 let _ = self.done.send((self.area, self.request, texels));
             }
             return;
         }
-        self.send(Job::Build(self.area, self.request, area, last));
+        self.send(Job::Build(self.area, self.request, area, step));
     }
 
     fn send(&mut self, job: Job) {
@@ -242,8 +341,8 @@ impl Ranger {
                             }
                             // A newer request in the batch holds the
                             // changes of this one.
-                            Job::Build(_, _, _, false) if k + 1 < count => {}
-                            Job::Build(area, id, wanted, last) => {
+                            Job::Build(_, _, _, Step::Part) if k + 1 < count => {}
+                            Job::Build(area, id, wanted, step) => {
                                 let Some((of, b)) = &mut build else {
                                     continue;
                                 };
@@ -251,7 +350,7 @@ impl Ranger {
                                     continue;
                                 }
                                 let texels = tracing::info_span!("range.build")
-                                    .in_scope(|| b.run(wanted, last));
+                                    .in_scope(|| b.run(wanted, step));
                                 let _ = done.send((area, id, texels));
                             }
                         }
@@ -405,6 +504,68 @@ mod tests {
         ));
     }
 
+    /// The points of a scribble of straight segments that crosses itself
+    /// many times, about `size` degrees wide, around `center` degrees of
+    /// longitude.
+    fn scribble(center: f64, size: f64) -> Vec<(V3, f64)> {
+        let corners = [
+            (0.0, 0.0),
+            (1.0, 0.9),
+            (0.1, 0.8),
+            (0.9, 0.0),
+            (0.5, 1.0),
+            (0.2, 0.1),
+            (1.0, 0.5),
+            (0.0, 0.4),
+            (0.8, 1.0),
+            (0.6, 0.0),
+            (0.0, 1.0),
+        ];
+        let place = |(x, y): (f64, f64)| (center + size * (x - 0.5), size * (y - 0.5));
+        let mut out = Vec::new();
+        for w in corners.windows(2) {
+            let (a, b) = (place(w[0]), place(w[1]));
+            for k in 0..12 {
+                let t = f64::from(k) / 12.0;
+                let (lon, lat) = (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1));
+                out.push((lonlat_to_dir(lon, lat), 1.0));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_scribble_and_a_stroke_over_it_give_one_ring_with_no_holes() {
+        let anchor = lonlat_to_dir(0.0, 0.0);
+        let reference = lonlat_to_dir(180.0, 0.0);
+        let radius = 30.0 / KM;
+        let first = scribble(0.0, 8.0);
+        let band = band(&first, radius);
+        assert_eq!(band.len(), 1);
+        let second = scribble(1.0, 7.0);
+        let mut area = combine(&[], (&band, radius), false, anchor);
+        area = combine(
+            &area,
+            (&super::band(&second, radius), radius),
+            false,
+            anchor,
+        );
+        assert_eq!(area.len(), 1);
+        assert!(area.iter().all(|r| signed_area(&dirs(r)) > 0.0));
+        for &(p, _) in first.iter().chain(&second) {
+            assert!(inside_area(&area, p, reference));
+        }
+        // A hole comes from Subtract, and it stays through a later Add.
+        let cut = super::band(&[(lonlat_to_dir(0.0, 0.0), 1.0)], radius);
+        let holed = combine(&area, (&cut, radius), true, anchor);
+        assert_eq!(holed.len(), 2);
+        assert!(!inside_area(&holed, lonlat_to_dir(0.0, 0.0), reference));
+        let more = super::band(&stroke(3.0, 8.0), radius);
+        let grown = combine(&holed, (&more, radius), false, anchor);
+        assert!(!inside_area(&grown, lonlat_to_dir(0.0, 0.0), reference));
+        assert!(inside_area(&grown, lonlat_to_dir(7.0, 0.0), reference));
+    }
+
     #[test]
     fn add_joins_the_band_and_subtract_cuts_it_out() {
         let anchor = lonlat_to_dir(0.0, 0.0);
@@ -467,8 +628,8 @@ mod tests {
         for sync in [true, false] {
             let mut ranger = Ranger::new(sync);
             ranger.begin(ground());
-            ranger.request(Some(area(&early)), false);
-            ranger.request(Some(area(&rings)), true);
+            ranger.request(Some(area(&early)), Step::Part);
+            ranger.request(Some(area(&rings)), Step::Last);
             assert!(sync || !ranger.idle());
             let results = wait(&mut ranger);
             assert!(!results.is_empty());
@@ -487,11 +648,47 @@ mod tests {
         let mut ranger = Ranger::new(true);
         ranger.begin(ground());
         let mut results = Vec::new();
-        for (rings, last) in [(&rings, true), (&early, false), (&more, true)] {
-            ranger.request(Some(area(rings)), last);
+        for (rings, step) in [
+            (&rings, Step::Last),
+            (&early, Step::Part),
+            (&more, Step::Last),
+        ] {
+            ranger.request(Some(area(rings)), step);
             results.extend(wait(&mut ranger));
         }
         assert!(same(&after(&results), &direct));
+    }
+
+    #[test]
+    fn a_fresh_build_gives_the_texels_of_one_build_with_the_new_settings() {
+        let anchor = lonlat_to_dir(0.0, 0.0);
+        let first = band(&stroke(0.0, 6.0), RADIUS);
+        let more = combine(
+            &first,
+            (&band(&stroke(5.0, 9.0), RADIUS), RADIUS),
+            false,
+            anchor,
+        );
+        let higher = |rings: &[Vec<PathVertex>]| MountainArea {
+            height_m: 5000.0,
+            plateau: 0.5,
+            ..area(rings)
+        };
+        let mut direct = ground();
+        let mountains = Mountains::new(higher(&more), &ground());
+        direct.mountain_changes_over(&mountains, &mountains.changes(None), &ground());
+        for sync in [true, false] {
+            let mut ranger = Ranger::new(sync);
+            ranger.begin(ground());
+            let mut results = Vec::new();
+            for rings in [&first, &more] {
+                ranger.request(Some(area(rings)), Step::Last);
+                results.extend(wait(&mut ranger));
+            }
+            ranger.request(Some(higher(&more)), Step::Fresh);
+            results.extend(wait(&mut ranger));
+            assert!(same(&after(&results), &direct), "sync {sync}");
+        }
     }
 
     #[test]
@@ -510,12 +707,12 @@ mod tests {
             ranger.begin(ground());
             let mut results = Vec::new();
             for rings in [&first, &more] {
-                ranger.request(Some(area(rings)), true);
+                ranger.request(Some(area(rings)), Step::Last);
                 results.extend(wait(&mut ranger));
             }
             // An empty area puts back the ground.
             let laid = after(&results);
-            ranger.request(None, true);
+            ranger.request(None, Step::Last);
             results.extend(wait(&mut ranger));
             assert!(same(&after(&results), &ground()));
             maps.push(laid);
@@ -530,13 +727,13 @@ mod tests {
         for sync in [true, false] {
             let mut ranger = Ranger::new(sync);
             ranger.begin(ground());
-            ranger.request(Some(area(&rings)), true);
+            ranger.request(Some(area(&rings)), Step::Last);
             ranger.cancel();
             assert!(ranger.idle() && !ranger.begun());
             std::thread::sleep(Duration::from_millis(50));
             assert!(ranger.poll().is_none());
             // A request with no area does nothing.
-            ranger.request(Some(area(&rings)), true);
+            ranger.request(Some(area(&rings)), Step::Last);
             assert!(ranger.idle());
         }
     }
