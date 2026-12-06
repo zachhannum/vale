@@ -275,6 +275,8 @@ pub struct PreviewModel {
     /// R13 loop: the shape of the vapor diffusivity at the 37 edges of the
     /// 5° bands from the south pole, and its yearly sums.
     qd_shape: [f64; 37],
+    /// R13 loop: the wind of the vapor with the thermal wind (ISOTHERM_QTW).
+    qtw_wind: Vec<crate::grid::Vector>,
     qd_shape_sum: [f64; 38],
     dbgo: [[f64; 4]; 4],
     dbgp: [[f64; 6]; 8],
@@ -482,6 +484,7 @@ impl PreviewModel {
             dbgeis: [[0.0; 4]; 18],
             dbgqf: vec![[0.0; 13]; grid.len()],
             qd_shape: [0.0; 37],
+            qtw_wind: vec![[0.0; 3]; grid.len()],
             qd_shape_sum: [0.0; 38],
             dbgo: [[0.0; 4]; 4],
             dbgp: [[0.0; 6]; 8],
@@ -916,7 +919,70 @@ impl PreviewModel {
             .ok()
             .and_then(|v| v.parse::<u8>().ok())
             .unwrap_or(0);
-        if qwind > 0 {
+        // R13 loop: ISOTHERM_QTW=c adds the thermal wind of the vapor:
+        // the flux of the vapor of the column W with the profile
+        // exp(-z / H_q) under the wind u_s + Λ z is W (u_s + Λ H_q), with
+        // the shear Λ = g / (f T) k × ∇T (Holton 2004, Eq. 3.30), times
+        // 1 minus the share of the weak temperature gradient, where the
+        // balance does not hold.
+        let qtw: f64 = std::env::var("ISOTHERM_QTW")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0);
+        if qtw > 0.0 {
+            let p = &s.params;
+            let depth = p.transport_depth_m / p.humidity_depth_m;
+            let base = if qwind > 0 {
+                self.air.vapor_wind()
+            } else {
+                self.air.wind()
+            };
+            let t = &self.state.temperature;
+            // ISOTHERM_QTW_Z=1: the gradient of the zonal mean by 5° band.
+            let zonal = std::env::var("ISOTHERM_QTW_Z").is_ok_and(|v| v == "1");
+            let mut zt = [[0.0f64; 2]; 36];
+            if zonal {
+                for i in 0..self.grid.len() {
+                    let lat = self.grid.lat_lon(i).0.to_degrees();
+                    let k = ((lat + 90.0) / 5.0).clamp(0.0, 35.0) as usize;
+                    let a = self.grid.area(i);
+                    zt[k][0] += a * t[i];
+                    zt[k][1] += a;
+                }
+            }
+            let zm: Vec<f64> = zt.iter().map(|z| z[0] / z[1].max(1e-30)).collect();
+            for i in 0..self.grid.len() {
+                let c = self.grid.center(i);
+                let g = if zonal {
+                    let lat = self.grid.lat_lon(i).0.to_degrees();
+                    let x = ((lat + 87.5) / 5.0).clamp(0.0, 34.999);
+                    let k = x.floor() as usize;
+                    let dy = 5f64.to_radians() * s.radius_m;
+                    let (_, north) = east_north(c);
+                    crate::grid::scale(north, (zm[k + 1] - zm[k]) / dy)
+                } else {
+                    let mut g = [0.0; 3];
+                    for (e, w) in self.grid.edges(i).iter().zip(self.grid.lsq(i)) {
+                        g = crate::grid::add(
+                            g,
+                            crate::grid::scale(*w, t[e.neighbor as usize] - t[i]),
+                        );
+                    }
+                    crate::ops::tangent_part(crate::grid::scale(g, 1.0 / s.radius_m), c)
+                };
+                let lat = self.grid.lat_lon(i).0;
+                let f = 2.0 * s.omega * lat.sin();
+                let taper = 1.0 - self.rain_share[i];
+                let shear = if f.abs() > 1e-9 {
+                    crate::grid::scale(crate::grid::cross(c, g), s.gravity / (f * t[i]))
+                } else {
+                    [0.0; 3]
+                };
+                let k = qtw * taper * p.humidity_depth_m / depth;
+                self.qtw_wind[i] = crate::grid::add(base[i], crate::grid::scale(shear, k));
+            }
+            self.humidity.prepare(&self.grid, s, &self.qtw_wind);
+        } else if qwind > 0 {
             self.humidity.prepare(&self.grid, s, self.air.vapor_wind());
             if qwind == 2 {
                 self.humidity.set_divergence(&self.grid, s, self.air.wind());
@@ -2250,7 +2316,10 @@ impl PreviewModel {
         self.supply.copy_from_slice(&self.moisture.humidity);
         {
             let qwind = std::env::var("ISOTHERM_QWIND").is_ok_and(|v| v != "0");
-            let wind = if qwind {
+            let qtw = std::env::var("ISOTHERM_QTW").is_ok_and(|v| v != "0");
+            let wind = if qtw {
+                &self.qtw_wind
+            } else if qwind {
                 self.air.vapor_wind()
             } else {
                 self.air.wind()
