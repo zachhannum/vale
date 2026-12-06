@@ -1134,6 +1134,43 @@ impl Erosion {
             .collect()
     }
 
+    /// The slope of the levels at a cell of a window, from the cells that
+    /// share a side with it, as `routed` finds it.
+    fn window_slope(&self, i: usize) -> f32 {
+        let side = self.side;
+        let (x, y) = (i % side, i / side);
+        let level = f32::from(self.levels[i]);
+        let at = |inside: bool, j: usize| {
+            if inside {
+                f32::from(self.levels[j])
+            } else {
+                level
+            }
+        };
+        let dx = (at(x + 1 < side, i + 1) - at(x > 0, i.wrapping_sub(1))) * 0.5;
+        let dy = (at(y + 1 < side, i + side) - at(y > 0, i.wrapping_sub(side))) * 0.5;
+        (dx * dx + dy * dy).sqrt()
+    }
+
+    /// The levels of `cells` of a window plus the noise of the flow, as
+    /// `routed` gives them. A cell with no slope keeps its level, so it
+    /// needs no noise.
+    fn window_routed(&self, cells: impl Iterator<Item = usize>) -> Vec<u16> {
+        let amount = (self.route_amount * ROUTE_CELLS) as f32;
+        cells
+            .map(|i| {
+                let slope = self.window_slope(i);
+                if slope == 0.0 {
+                    return self.levels[i];
+                }
+                let level = f32::from(self.levels[i]);
+                (level + amount * slope * self.route[i])
+                    .round()
+                    .clamp(0.0, 65535.0) as u16
+            })
+            .collect()
+    }
+
     /// The flow on a grid. With no `rain`, each cell gets the same rain.
     fn drain_on(
         &self,
@@ -1479,7 +1516,13 @@ impl Erosion {
         };
         if self.routes() {
             match near {
-                Some(rect) => self.fill_route(box_cells(rect)),
+                Some(rect) => {
+                    // A cell with no slope needs no noise.
+                    let sloped: Vec<usize> = box_cells(rect)
+                        .filter(|&i| self.window_slope(i) != 0.0)
+                        .collect();
+                    self.fill_route(sloped.into_iter());
+                }
                 None if self.flow.is_none() || self.stale => self.fill_route(0..self.levels.len()),
                 None => {}
             }
@@ -1498,7 +1541,7 @@ impl Erosion {
                 };
                 let cells = box_cells(rect);
                 let levels: Vec<u16> = if self.routes() {
-                    self.routed(cells)
+                    self.window_routed(cells)
                 } else {
                     cells.map(|i| self.levels[i]).collect()
                 };
