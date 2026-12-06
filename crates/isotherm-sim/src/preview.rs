@@ -150,7 +150,7 @@ pub struct PreviewModel {
     /// The precipitation, the snowfall, and the runoff of each cell, in
     /// kg/(m² s) in a step and in mm/day after it, and its cloud cover.
     precip: Vec<f64>,
-    /// R3 loop: the running mean of the rain that heats the damped mode.
+    /// R3 loop: the running mean of the rain that heats the zonal model.
     lh_rain: Vec<f64>,
     /// The evaporation of each cell, negative for dew, in the units of
     /// `precip`.
@@ -175,6 +175,7 @@ pub struct PreviewModel {
     mass_mode: bool,
     usyn_on: bool,
     dbg: [[f64; 7]; 7],
+    dbgz: [[f64; 5]; 16],
     snowfall: Vec<f64>,
     runoff: Vec<f64>,
     cloud: Vec<f64>,
@@ -320,6 +321,7 @@ impl PreviewModel {
             usyn_on: std::env::var("ISOTHERM_USYN").is_ok_and(|v| v == "1"),
             mass_mode: std::env::var("ISOTHERM_RAIN_C").is_ok_and(|v| v == "mass"),
             dbg: [[0.0; 7]; 7],
+            dbgz: [[0.0; 5]; 16],
             snowfall: zeros(),
             runoff: zeros(),
             cloud: zeros(),
@@ -529,28 +531,67 @@ impl PreviewModel {
         self.sea_level_air();
         self.update_eddy_diffusivity();
         let s = &self.setup;
-        // R3 (b) loop switch: the latent heat of the rain forces the damped
-        // mode, Q = L_v P / (c_p p_s / g), as an equivalent temperature
-        // Q tau (Gill 1980; Rodwell and Hoskins 2001).
-        let lh_tau = std::env::var("ISOTHERM_LH_TAU")
-            .ok()
-            .and_then(|v| v.parse::<f64>().ok())
-            .unwrap_or(0.0)
-            * DAY_S;
-        if lh_tau > 0.0 {
+        // R3 loop switch: a warm anomaly over land counts by the depth of
+        // the mixed layer, deep over dry ground and shallow over wet ground.
+        // ISOTHERM_HL=w_dry,w_wet.
+        if let Some((dry, wet)) = std::env::var("ISOTHERM_HL").ok().and_then(|v| {
+            let (a, b) = v.split_once(',')?;
+            Some((a.parse::<f64>().ok()?, b.parse::<f64>().ok()?))
+        }) {
             let p = &s.params;
-            let k = lh_tau * p.lv * s.gravity / (p.cp * s.atmosphere.surface_pressure_pa);
-            let memory = std::env::var("ISOTHERM_LH_MEM")
+            // The cold anomalies of the sea count by ISOTHERM_HL_SEA.
+            let sea_cold = std::env::var("ISOTHERM_HL_SEA")
                 .ok()
                 .and_then(|v| v.parse::<f64>().ok())
-                .unwrap_or(0.0)
-                * DAY_S;
+                .unwrap_or(1.0);
+            // With ISOTHERM_LCL=z_ref (m), the weight of warm land is
+            // z_LCL / z_ref, clamped to [w_dry, w_wet] read as [min, max].
+            let lcl_ref = std::env::var("ISOTHERM_LCL")
+                .ok()
+                .and_then(|v| v.parse::<f64>().ok())
+                .unwrap_or(0.0);
+            let warm: Vec<f64> = (0..n)
+                .map(|i| {
+                    if s.land[i] && lcl_ref > 0.0 {
+                        // The mixed layer reaches the lifting condensation
+                        // level, 125 m (T - T_d) = 25 m (100 - RH%)
+                        // (Lawrence 2005).
+                        let q = water::humidity_at_height(
+                            self.moisture.humidity[i],
+                            s.height_m[i],
+                            s.humidity_scale_m,
+                        );
+                        let t = self.lap[i] - s.lapse * s.height_m[i];
+                        let rh = (q / saturation(t, s.atmosphere.surface_pressure_pa).0).clamp(0.0, 1.0);
+                        (2500.0 * (1.0 - rh) / lcl_ref).clamp(dry, wet)
+                    } else if s.land[i] {
+                        let beta = water::wetness(p, self.moisture.soil[i]);
+                        dry + (wet - dry) * beta
+                    } else {
+                        1.0
+                    }
+                })
+                .collect();
+            let cold: Vec<f64> = (0..n)
+                .map(|i| if s.land[i] { 1.0 } else { sea_cold })
+                .collect();
+            self.air.set_weight(&self.grid, &warm, &cold);
+        }
+        // R3 loop switch: the zonal mean of the latent heat of the rain
+        // forces the zonal model, as an equivalent temperature
+        // tau L_v P g / (c_p p_s). ISOTHERM_LHZ=tau_days,memory_days.
+        if let Some((tau, memory)) = std::env::var("ISOTHERM_LHZ").ok().and_then(|v| {
+            let (a, b) = v.split_once(',')?;
+            Some((a.parse::<f64>().ok()? * DAY_S, b.parse::<f64>().ok()? * DAY_S))
+        }) {
+            let p = &s.params;
+            let k = tau * p.lv * s.gravity / (p.cp * s.atmosphere.surface_pressure_pa);
             let a = (s.dt / memory.max(s.dt)).min(1.0);
             for (m, r) in self.lh_rain.iter_mut().zip(&self.moisture.rain) {
                 *m += a * (r - *m);
             }
             let heat: Vec<f64> = self.lh_rain.iter().map(|r| k * r).collect();
-            self.air.set_heating(&self.grid, &heat);
+            self.air.set_zonal_heat(&heat);
         }
         self.air.step(&self.grid, s, &self.lap);
         let wind = self.air.wind();
@@ -1190,6 +1231,15 @@ impl PreviewModel {
             self.evap_prev[i] = self.evap[i];
             let (lat, lon) = self.grid.lat_lon(i);
             let (lat, lon) = (lat.to_degrees(), lon.to_degrees());
+            if lat.abs() < 20.0 {
+                let a = self.grid.area(i);
+                let z = &mut self.dbgz[((lat + 20.0) / 2.5) as usize];
+                z[0] += a;
+                z[1] += a * c * DAY_S;
+                z[2] += a * self.conv_avg[i] * DAY_S;
+                z[3] += a * self.evap[i] * DAY_S;
+                z[4] += a * self.precip[i] * DAY_S;
+            }
             let b = if (-10.0..0.0).contains(&lat) && (-70.0..-50.0).contains(&lon) {
                 0
             } else if (15.0..30.0).contains(&lat) && (0.0..30.0).contains(&lon) {
@@ -1262,6 +1312,17 @@ impl PreviewModel {
                 );
             }
             self.dbg = [[0.0; 7]; 7];
+            for (k, z) in self.dbgz.iter().enumerate() {
+                eprintln!(
+                    "dbgz {:5.1}: C {:.2} Cs {:.2} E {:.2} P {:.2}",
+                    -18.75 + 2.5 * k as f64,
+                    z[1] / z[0],
+                    z[2] / z[0],
+                    z[3] / z[0],
+                    z[4] / z[0]
+                );
+            }
+            self.dbgz = [[0.0; 5]; 16];
         }
     }
 

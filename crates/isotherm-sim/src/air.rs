@@ -348,9 +348,13 @@ pub struct Air {
     /// The interface of the damped mode, in m.
     eta: Vec<f64>,
     temperature_d: Vec<f64>,
-    /// The latent heat of the rain of each cell of the damped mode, as an
-    /// equivalent temperature in K.
-    heating_d: Vec<f64>,
+    /// R3 loop: the weight of a warm anomaly of each cell of the damped
+    /// mode, the depth of its mixed layer over a reference depth.
+    weight_d: Vec<f64>,
+    cold_d: Vec<f64>,
+    /// R3 loop: the heat of each model cell that forces only the zonal
+    /// model, as an equivalent temperature in K.
+    zonal_heat: Vec<f64>,
     rhs: Vec<f64>,
     diag: Vec<f64>,
     ones: Vec<f64>,
@@ -485,7 +489,9 @@ impl Air {
             band_sums: [0.0; BANDS],
             eta: vec![0.0; cells],
             temperature_d: vec![0.0; cells],
-            heating_d: vec![0.0; cells],
+            weight_d: vec![1.0; cells],
+            cold_d: vec![1.0; cells],
+            zonal_heat: Vec::new(),
             rhs: vec![0.0; cells],
             diag: vec![1.0 / damping; cells],
             ones: vec![1.0; cells],
@@ -513,7 +519,12 @@ impl Air {
     /// air: the sums of the bands and the mean of each cell of the damped
     /// mode.
     fn reduce(&mut self, grid: &Grid, t_sl: &[f64]) {
-        self.band_sums = self.bands.sums(grid.areas(), t_sl);
+        self.band_sums = if self.zonal_heat.is_empty() {
+            self.bands.sums(grid.areas(), t_sl)
+        } else {
+            let t: Vec<f64> = t_sl.iter().zip(&self.zonal_heat).map(|(a, b)| a + b).collect();
+            self.bands.sums(grid.areas(), &t)
+        };
         self.temperature_d.fill(0.0);
         let ratio = self.ratio;
         for i in 0..grid.len() {
@@ -526,18 +537,28 @@ impl Air {
         }
     }
 
-    /// Sets the latent heat of the rain of each model cell, as an equivalent
-    /// temperature in K, that forces the damped mode with the temperature.
-    pub fn set_heating(&mut self, grid: &Grid, heat_k: &[f64]) {
-        self.heating_d.fill(0.0);
+    /// R3 loop: sets the heat of each model cell that forces only the zonal
+    /// model.
+    pub fn set_zonal_heat(&mut self, heat_k: &[f64]) {
+        self.zonal_heat.clear();
+        self.zonal_heat.extend_from_slice(heat_k);
+    }
+
+    /// R3 loop: sets the weights of a warm and a cold anomaly of each model
+    /// cell.
+    pub fn set_weight(&mut self, grid: &Grid, warm: &[f64], cold: &[f64]) {
+        self.weight_d.fill(0.0);
+        self.cold_d.fill(0.0);
         let ratio = self.ratio;
         for i in 0..grid.len() {
             let (face, x, y) = grid.face_xy(i);
             let d = self.grid_d.index(face, x / ratio, y / ratio);
-            self.heating_d[d] += grid.area(i) * heat_k[i];
+            self.weight_d[d] += grid.area(i) * warm[i];
+            self.cold_d[d] += grid.area(i) * cold[i];
         }
-        for (h, a) in self.heating_d.iter_mut().zip(&self.block_area) {
-            *h /= a;
+        for ((w, c), a) in self.weight_d.iter_mut().zip(&mut self.cold_d).zip(&self.block_area) {
+            *w /= a;
+            *c /= a;
         }
     }
 
@@ -628,13 +649,17 @@ impl Air {
         let sensitivity = self.zonal.sensitivity();
         let g_prime = self.zonal.reduced_gravity();
         let depth = self.zonal.depth_m();
-        for (t, h) in self.temperature_d.iter_mut().zip(&self.heating_d) {
-            *t += h;
-        }
         // The temperature of each cell of the damped mode, less its zonal
         // mean.
         self.projection
             .remove(&self.bands_d, self.grid_d.areas(), &mut self.temperature_d);
+        if self.weight_d.iter().chain(&self.cold_d).any(|&w| w != 1.0) {
+            for ((t, w), c) in self.temperature_d.iter_mut().zip(&self.weight_d).zip(&self.cold_d) {
+                *t *= if *t > 0.0 { *w } else { *c };
+            }
+            self.projection
+                .remove(&self.bands_d, self.grid_d.areas(), &mut self.temperature_d);
+        }
         let damping_rate = self.diag[0];
         // The interface that the temperature asks for stays between the
         // ground and the lid.
