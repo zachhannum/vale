@@ -55,7 +55,7 @@ pub const TUNABLES: &[Tunable] = &[
     // The water cycle and the clouds.
     tunable!(relative_humidity, 0.7, 0.9, TUNED),
     tunable!(humidity_depth_m, 1500.0, 2500.0, TUNED),
-    tunable!(transport_depth_m, 500.0, 2000.0, TUNED),
+    tunable!(transport_depth_m, 500.0, 3000.0, TUNED),
     tunable!(rain_humidity, 0.7, 1.0, TUNED),
     tunable!(rain_max_humidity, 0.8, 1.0, TUNED),
     tunable!(convergence_factor, 0.1, 1.5, TUNED),
