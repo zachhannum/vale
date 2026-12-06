@@ -259,6 +259,10 @@ pub struct PreviewModel {
     /// R7 loop: the share of the column water below the top of the
     /// boundary layer in the infrared humidity (ISOTHERM_IR_COL).
     ir_col: Option<f64>,
+    /// R7 loop: the kind of the cloud of each cell (0 humidity, 1
+    /// convection, 2 stability) and the switch ISOTHERM_CTOP.
+    cloud_kind: Vec<u8>,
+    ctop: Option<(f64, f64)>,
     zeros: Vec<f64>,
     water: Vec<Water>,
     /// The diffusivity of each hemisphere in the last step, north first,
@@ -417,6 +421,11 @@ impl PreviewModel {
             rain_kernel,
             rain_t: vec![0.0; RAIN_BANDS],
             lts: std::env::var("ISOTHERM_LTS").ok().and_then(|v| v.parse().ok()),
+            cloud_kind: vec![0; n],
+            ctop: std::env::var("ISOTHERM_CTOP").ok().and_then(|v| {
+                let (a, b) = v.split_once(',')?;
+                Some((a.parse().ok()?, b.parse().ok()?))
+            }),
             ir_col: std::env::var("ISOTHERM_IR_COL").ok().and_then(|v| v.parse::<f64>().ok()),
             zeros: zeros(),
             out_circulation: std::array::from_fn(|_| zeros()),
@@ -785,6 +794,7 @@ impl PreviewModel {
             self.dbg_r[i] = q / qs;
             self.moisture.rain[i] = precip;
             self.cloud[i] = water::cloud_cover(p, q / qs_cloud, rise, precip);
+            self.cloud_kind[i] = u8::from(water::convective_cloud(p, precip) >= self.cloud[i] && precip > 0.0);
             // R6 loop: ISOTHERM_LTS=max sets the low cloud of the sea from
             // the stability of the lower troposphere, θ700 − θ_s, at
             // 0.057 per K − 0.5573 (Klein and Hartmann 1993), up to `max`.
@@ -795,6 +805,9 @@ impl PreviewModel {
                 let theta = theta_700(band, ps, p.gas_constant, p.cp, p.lv);
                 let theta_s = t * (100_000.0 / ps).powf(p.gas_constant / p.cp);
                 let low = (0.057 * (theta - theta_s) - 0.5573).clamp(0.0, max);
+                if low > self.cloud[i] {
+                    self.cloud_kind[i] = 2;
+                }
                 self.cloud[i] = self.cloud[i].max(low);
             }
         }
@@ -814,6 +827,24 @@ impl PreviewModel {
         let ps = s.atmosphere.surface_pressure_pa;
         let (mut absorbed, mut outgoing) = (0.0, 0.0);
         let mut clear = [0.0; 3];
+        // R7 loop: ISOTHERM_IR_FT=1 (with ISOTHERM_IR_COL) makes the free
+        // air moist where it rains: the column relative humidity
+        // r(P) = 0.522 + ln(P) / 11.4, P in mm/day (Bretherton, Peters and
+        // Back 2004), against r of the global mean rain, times the
+        // relative humidity of tier 1.
+        static IR_FT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let ir_ft = *IR_FT.get_or_init(|| std::env::var("ISOTHERM_IR_FT").is_ok_and(|v| v == "1"));
+        let column_rh = |rain: f64| (0.522 + (rain * DAY_S).max(0.01).ln() / 11.4).clamp(0.1, 1.0);
+        let ft_ref = if ir_ft {
+            let (mut sum, mut area) = (0.0, 0.0);
+            for i in 0..n {
+                sum += self.lh_rain[i] * self.grid.area(i);
+                area += self.grid.area(i);
+            }
+            column_rh(sum / area)
+        } else {
+            1.0
+        };
         for i in 0..n {
             let t = st.temperature[i];
             // The outgoing infrared comes from the free air above the cell.
@@ -836,14 +867,31 @@ impl PreviewModel {
             let ir_rh = match self.ir_col {
                 Some(h) => {
                     let f = 1.0 - (-h / s.humidity_scale_m).exp();
-                    f * ir_rh + (1.0 - f) * p.relative_humidity
+                    let free = if ir_ft {
+                        (p.relative_humidity * column_rh(self.lh_rain[i]) / ft_ref).min(1.0)
+                    } else {
+                        p.relative_humidity
+                    };
+                    f * ir_rh + (1.0 - f) * free
                 }
                 None => ir_rh,
             };
             let lw = s.longwave_at(ir_rh);
             let optics = s.optics(st, i, cloud, self.moisture.canopy[i]);
             let albedo = optics.albedo;
-            let (olr, dolr) = lw.cloudy_olr(ts, cloud);
+            // R7 loop: ISOTHERM_CTOP=t_anvil,z_low gives each kind of
+            // cloud its top: the convective cloud at the fixed anvil
+            // temperature t_anvil (Hartmann and Larson 2002), the cloud of
+            // the stability at the inversion z_low, in m (Wood 2012), the
+            // cloud of the humidity at cloud_top_m.
+            let (olr, dolr) = match (self.ctop, self.cloud_kind[i]) {
+                (Some((anvil, _)), 1) => {
+                    let tc = ts - s.lapse * p.cloud_top_m;
+                    if anvil < tc { lw.cloudy_olr_top(ts, cloud, anvil, 0.0) } else { lw.cloudy_olr(ts, cloud) }
+                }
+                (Some((_, low)), 2) => lw.cloudy_olr_top(ts, cloud, ts - s.lapse * low, 1.0),
+                _ => lw.cloudy_olr(ts, cloud),
+            };
             let area = self.grid.area(i);
             absorbed += self.sun[i] * (1.0 - albedo) * area;
             outgoing += olr * area;

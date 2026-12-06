@@ -138,13 +138,18 @@ pub fn lifted_saturation(p: &Params, qs: f64, dqs: f64, upslope: f64, lapse: f64
 pub fn cloud_cover(p: &Params, rh: f64, w: f64, precip: f64) -> f64 {
     let critical = p.cloud_humidity - p.cloud_humidity_shift * (w / p.cloud_speed).tanh();
     let humid = ((rh - critical) / (1.0 - critical)).clamp(0.0, 1.0);
+    (humid * humid).max(convective_cloud(p, precip))
+}
+
+/// The convective cloud of Slingo (1987) of the precipitation `precip`, in
+/// kg/(m² s).
+pub fn convective_cloud(p: &Params, precip: f64) -> f64 {
     let mm = precip * DAY_S;
-    let convective = if mm > 0.0 {
+    if mm > 0.0 {
         (p.convective_cloud[0] + p.convective_cloud[1] * mm.ln()).clamp(0.0, p.max_convective_cloud)
     } else {
         0.0
-    };
-    (humid * humid).max(convective)
+    }
 }
 
 /// `a` of the evaporation `E = ρ_a H_q a (q_s − q)`, in 1/s: the bulk

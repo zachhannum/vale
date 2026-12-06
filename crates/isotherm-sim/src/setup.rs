@@ -853,17 +853,22 @@ impl<'a> Longwave<'a> {
     /// ozone and the continuum of water vapor absorb, and the clouds are
     /// black at their tops.
     pub fn cloudy_olr(&self, ts: f64, cloud: f64) -> (f64, f64) {
-        let p = self.params;
+        self.cloudy_olr_top(ts, cloud, ts - self.lapse * self.params.cloud_top_m, 1.0)
+    }
+
+    /// [`Longwave::cloudy_olr`] with the temperature `tc` of the cloud top
+    /// and its derivative `dtc` by `ts`.
+    pub fn cloudy_olr_top(&self, ts: f64, cloud: f64, tc: f64, dtc: f64) -> (f64, f64) {
         let (tau, dtau) = self.gray_tau(ts, cloud);
         let (fw, dfw) = self.window_share(ts);
         let (tw, dtw) = self.window_tau(ts);
-        let tc = ts - self.lapse * p.cloud_top_m;
         let (fc, dfc) = self.window_share(tc);
         let (tcw, dtcw) = self.window_tau(tc);
+        let (dfc, dtcw) = (dfc * dtc, dtcw * dtc);
         let e = SIGMA * ts.powi(4);
         let de = 4.0 * SIGMA * ts.powi(3);
         let ec = SIGMA * tc.max(1.0).powi(4);
-        let dec = 4.0 * SIGMA * tc.max(1.0).powi(3);
+        let dec = 4.0 * SIGMA * tc.max(1.0).powi(3) * dtc;
         // A band `f E / (1 + 3τ/4)` and its derivative.
         let band = |f: f64, df: f64, e: f64, de: f64, t: f64, dt: f64| {
             let d = 1.0 + 0.75 * t;
