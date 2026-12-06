@@ -107,6 +107,9 @@ pub struct Circulation {
     thermo_h: Vec<f64>,
     /// R6 loop: the weight of the surface temperature in the upwelled water.
     thermo_w: Vec<f64>,
+    /// R8 loop: the connected part of the equatorial band of each cell, or
+    /// `usize::MAX` outside the band.
+    thermo_part: Vec<usize>,
 }
 
 /// R6 loop: the mean depth of the equatorial thermocline H, in m, of Jin
@@ -228,6 +231,7 @@ impl Circulation {
             }),
             thermo_h: vec![0.0; grid.len()],
             thermo_w: vec![0.0; grid.len()],
+            thermo_part: vec![usize::MAX; grid.len()],
         };
         circulation.set_density(grid, setup, temperature);
         circulation
@@ -708,6 +712,9 @@ impl Circulation {
             }
             let (s, w) = members.iter().fold((0.0, 0.0), |(s, w), &i| (s + h[i] * grid.area(i), w + grid.area(i)));
             for &i in &members {
+                self.thermo_part[i] = next;
+            }
+            for &i in &members {
                 h[i] -= s / w;
             }
             next += 1;
@@ -750,9 +757,35 @@ impl Circulation {
         let n = grid.len();
         let h = dt / self.substeps as f64;
         let deep_share = capacity / self.deep_capacity;
+        // R8 loop: the warm upwelled water of a deep thermocline comes from
+        // the warm layer that the tilt of the thermocline moves to the west,
+        // so the mean depth anomaly is zero (Jin 1997). Its extra heat,
+        // `w (T − T_d)` of the upwelling, is taken back from the upwelling
+        // of the same connected part of the band, in proportion to the
+        // upwelling, so the transport keeps the heat.
+        // ISOTHERM_THERMO_CONS=0 turns it off.
+        let conserve = std::env::var("ISOTHERM_THERMO_CONS").map_or(true, |v| v != "0");
+        let parts = self.thermo_part.iter().filter(|&&p| p != usize::MAX).max().map_or(0, |p| p + 1);
+        let mut payback = vec![0.0f64; parts];
         for _ in 0..self.substeps {
             self.old.copy_from_slice(t);
             self.old_deep.copy_from_slice(deep);
+            if conserve && parts > 0 {
+                let mut sums = vec![[0.0f64; 2]; parts];
+                for i in 0..n {
+                    let p = self.thermo_part[i];
+                    if p == usize::MAX || water[i] == Water::Land {
+                        continue;
+                    }
+                    let own = if water[i] == Water::Open { self.old[i] } else { freezing_k };
+                    let a = grid.area(i);
+                    sums[p][0] += a * self.upwelling[i] * self.thermo_w[i] * (own - self.old_deep[i]);
+                    sums[p][1] += a * self.upwelling[i];
+                }
+                for (b, s) in payback.iter_mut().zip(&sums) {
+                    *b = if s[1] > 0.0 { s[0] / s[1] } else { 0.0 };
+                }
+            }
             for i in 0..n {
                 if water[i] == Water::Land {
                     continue;
@@ -779,6 +812,9 @@ impl Circulation {
                 // layer as it is.
                 let up_t = own_deep + self.thermo_w[i] * (own - own_deep);
                 sum += self.upwelling[i] * (up_t - own);
+                if conserve && self.thermo_part[i] != usize::MAX {
+                    sum -= self.upwelling[i] * payback[self.thermo_part[i]];
+                }
                 // O1 loop: the downwelled water has the temperature of the
                 // late-winter mixed layer (Stommel 1979).
                 // The heat of the warmer surface water stays in the surface.

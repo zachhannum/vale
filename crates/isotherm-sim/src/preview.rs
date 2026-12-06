@@ -247,6 +247,9 @@ pub struct PreviewModel {
     /// 5° band, in W, summed over the steps of the year.
     aht: [f64; 36],
     aht_parts: [f64; 2],
+    /// R8 loop: the heat that the ocean diffusion and the ocean advection
+    /// made, summed over the steps, in W.
+    oht_parts: [f64; 2],
     oht_deep: Vec<f64>,
     snowfall: Vec<f64>,
     runoff: Vec<f64>,
@@ -424,6 +427,7 @@ impl PreviewModel {
             oht: [0.0; 37],
             aht: [0.0; 36],
             aht_parts: [0.0; 2],
+            oht_parts: [0.0; 2],
             oht_deep: zeros(),
             snowfall: zeros(),
             runoff: zeros(),
@@ -591,6 +595,23 @@ impl PreviewModel {
         // brings to each cell.
         self.h.copy_from_slice(&st.temperature);
         self.oht_deep.copy_from_slice(&st.deep);
+        let r2 = s.radius_m * s.radius_m;
+        let deep_c = self.circulation.deep_capacity();
+        // R8 loop: the heat of the sea, in J, and the heat that went to the
+        // frozen cells, in W.
+        let content = |water: &[Water], t: &[f64], deep: &[f64], grid: &Grid| -> f64 {
+            (0..n)
+                .filter(|&i| water[i] != Water::Land)
+                .map(|i| {
+                    let top = if water[i] == Water::Open { capacity * t[i] } else { 0.0 };
+                    grid.area(i) * r2 * (top + deep_c * deep[i])
+                })
+                .sum()
+        };
+        let to_ice = |water: &[Water], heat: &[f64], grid: &Grid| -> f64 {
+            (0..n).filter(|&i| water[i] == Water::Frozen).map(|i| grid.area(i) * r2 * heat[i]).sum()
+        };
+        let h0 = content(&self.water, &st.temperature, &st.deep, &self.grid);
         if s.ocean_conductance > 0.0 {
             self.ocean.diffuse(
                 &self.grid,
@@ -605,6 +626,8 @@ impl PreviewModel {
         } else {
             self.rhs.fill(0.0);
         }
+        let h1 = content(&self.water, &st.temperature, &st.deep, &self.grid);
+        let f1 = to_ice(&self.water, &self.rhs, &self.grid);
         self.circulation.advect(
             &self.grid,
             &self.water,
@@ -615,6 +638,30 @@ impl PreviewModel {
             &mut st.deep,
             &mut self.rhs,
         );
+        let h2 = content(&self.water, &st.temperature, &st.deep, &self.grid);
+        let f2 = to_ice(&self.water, &self.rhs, &self.grid);
+        let made_d = (h1 - h0) / s.dt + f1;
+        let made_a = (h2 - h1) / s.dt + (f2 - f1);
+        self.oht_parts[0] += made_d;
+        self.oht_parts[1] += made_a;
+        // R8 loop: a global fixer takes the heat that the numerics of the
+        // transport made out of the open water, the same in each cell, so
+        // the transport keeps the heat (the global energy fixer of CAM,
+        // Neale et al. 2010). ISOTHERM_OFIX=0 turns it off.
+        if std::env::var("ISOTHERM_OFIX").map_or(true, |v| v != "0") {
+            let open: f64 = (0..n)
+                .filter(|&i| self.water[i] == Water::Open)
+                .map(|i| self.grid.area(i) * r2 * capacity)
+                .sum();
+            if open > 0.0 {
+                let dt_fix = (made_d + made_a) * s.dt / open;
+                for i in 0..n {
+                    if self.water[i] == Water::Open {
+                        st.temperature[i] -= dt_fix;
+                    }
+                }
+            }
+        }
         for i in 0..n {
             self.h[i] = capacity * (st.temperature[i] - self.h[i]) / s.dt;
         }
@@ -1841,6 +1888,12 @@ impl PreviewModel {
             line += &format!(" residual {:.3} (diffusion {:.3} advection {:.3})", cum / 1e15, -self.aht_parts[0] / steps / 1e15, -self.aht_parts[1] / steps / 1e15);
             self.aht_parts = [0.0; 2];
             eprintln!("{line}");
+            eprintln!(
+                "dbg ocean heat made PW: diffusion {:.3} advection {:.3}",
+                self.oht_parts[0] / steps / 1e15,
+                self.oht_parts[1] / steps / 1e15
+            );
+            self.oht_parts = [0.0; 2];
             self.aht = [0.0; 36];
             self.oht = [0.0; 37];
         }
