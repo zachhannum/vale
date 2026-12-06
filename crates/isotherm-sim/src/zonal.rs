@@ -147,6 +147,10 @@ pub struct ZonalOutput {
     pub wstar: [f64; BANDS],
     /// `−∇·v₂` at the band centers, in 1/s.
     pub convergence: [f64; BANDS],
+    /// R15 loop: the vertical integral of the eddy flux of potential
+    /// vorticity, and the form stress, in m²/s².
+    pub eddy_flux: [f64; BANDS],
+    pub eddy_stress: [f64; BANDS],
 }
 
 impl Default for ZonalOutput {
@@ -159,6 +163,8 @@ impl Default for ZonalOutput {
             slp_pa: [0.0; BANDS],
             wstar: [0.0; BANDS],
             convergence: [0.0; BANDS],
+            eddy_flux: [0.0; BANDS],
+            eddy_stress: [0.0; BANDS],
         }
     }
 }
@@ -740,6 +746,8 @@ impl Zonal {
         self.tendency(&s, &mut scratch, Some(&mut output));
         output.u1 = s.u1;
         output.u2 = s.u2;
+        output.eddy_flux = self.eddy.flux;
+        output.eddy_stress = self.eddy.stress;
         self.output = output;
     }
 

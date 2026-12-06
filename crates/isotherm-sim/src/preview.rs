@@ -272,6 +272,8 @@ pub struct PreviewModel {
     /// north, diffusion east, north, wind east, north, the carried column,
     /// count, P, E, the column.
     dbgqf: Vec<[f64; 13]>,
+    /// R15 loop: the zonal model by season (DJF, JJA) and band: u1, u2, v2, w*, eddy flux, stress, count.
+    dbgzz: Vec<[f64; 7]>,
     /// R13 loop: the shape of the vapor diffusivity at the 37 edges of the
     /// 5° bands from the south pole, and its yearly sums.
     qd_shape: [f64; 37],
@@ -483,6 +485,7 @@ impl PreviewModel {
             dbgz: [[0.0; 5]; 16],
             dbgeis: [[0.0; 4]; 18],
             dbgqf: vec![[0.0; 13]; grid.len()],
+            dbgzz: vec![[0.0; 7]; 2 * crate::zonal::BANDS],
             qd_shape: [0.0; 37],
             qtw_wind: vec![[0.0; 3]; grid.len()],
             qd_shape_sum: [0.0; 38],
@@ -2180,6 +2183,34 @@ impl PreviewModel {
     /// R13 loop: prints the zonal vapor-flux budget of the year by 10° band
     /// and by sector at 40-60N, and resets the sums.
     fn print_qflux(&mut self) {
+        for j in 0..2 {
+            for k in (2..crate::zonal::BANDS).step_by(3) {
+                // Means over 2 bands of 2°, every 6°.
+                let mut m = [0.0f64; 7];
+                for kk in k - 1..=k {
+                    for (x, y) in m.iter_mut().zip(self.dbgzz[j * crate::zonal::BANDS + kk]) {
+                        *x += y;
+                    }
+                }
+                if m[6] == 0.0 {
+                    continue;
+                }
+                let lat = crate::zonal::Zonal::band_lat(k).to_degrees() - 1.0;
+                eprintln!(
+                    "dbgzz {} {lat:5.1}: u1 {:6.1} u2 {:5.1} v2 {:6.2} w* {:7.2} mm/s flux {:7.3} stress {:7.3} m2/s2",
+                    ["DJF", "JJA"][j],
+                    m[0] / m[6],
+                    m[1] / m[6],
+                    m[2] / m[6],
+                    m[3] / m[6] * 1e3,
+                    m[4] / m[6],
+                    m[5] / m[6]
+                );
+            }
+        }
+        for d in &mut self.dbgzz {
+            *d = [0.0; 7];
+        }
         let r = self.setup.radius_m;
         let day = DAY_S;
         // Band sums: area, adv n, diff n, adv e, diff e, v, Qd, v Qd, col, P, E, u.
@@ -2314,6 +2345,26 @@ impl PreviewModel {
     fn transport_humidity(&mut self) {
         let s = &self.setup;
         self.supply.copy_from_slice(&self.moisture.humidity);
+        {
+            let season = match self.month() {
+                11 | 0 | 1 => Some(0),
+                5..=7 => Some(1),
+                _ => None,
+            };
+            if let Some(j) = season {
+                let z = self.air.zonal();
+                for k in 0..crate::zonal::BANDS {
+                    let d = &mut self.dbgzz[j * crate::zonal::BANDS + k];
+                    d[0] += z.u1[k];
+                    d[1] += z.u2[k];
+                    d[2] += z.v2[k];
+                    d[3] += z.wstar[k];
+                    d[4] += z.eddy_flux[k];
+                    d[5] += z.eddy_stress[k];
+                    d[6] += 1.0;
+                }
+            }
+        }
         {
             let qwind = std::env::var("ISOTHERM_QWIND").is_ok_and(|v| v != "0");
             let qtw = std::env::var("ISOTHERM_QTW").is_ok_and(|v| v != "0");
