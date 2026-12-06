@@ -1167,6 +1167,37 @@ impl PreviewModel {
                 env("ISOTHERM_Q_FACTOR", 1.0),
             );
             let n = self.grid.len();
+            // R3 loop: the local factor of the storm tracks, the size of the
+            // gradient of the sea-level temperature over its mean in the
+            // latitude band, to the power ISOTHERM_Q_LOCAL.
+            let power = env("ISOTHERM_Q_LOCAL", 0.0);
+            let mut local = vec![1.0f64; n];
+            if power > 0.0 {
+                let t = &self.state.temperature;
+                let width = (4.0 * std::f64::consts::PI / n as f64).sqrt();
+                let band = |c: [f64; 3]| (c[2].clamp(-1.0, 1.0).asin() / width).floor() as i64;
+                let mut sums = std::collections::HashMap::new();
+                let mut size = vec![0.0f64; n];
+                for i in 0..n {
+                    let mut g2 = 0.0;
+                    for e in self.grid.edges(i) {
+                        let d = (t[e.neighbor as usize] - t[i]) / (e.distance * s.radius_m);
+                        g2 += d * d;
+                    }
+                    size[i] = (g2 / 2.0).sqrt();
+                    let a = self.grid.area(i);
+                    let m = sums.entry(band(self.grid.center(i))).or_insert((0.0, 0.0));
+                    m.0 += a * size[i];
+                    m.1 += a;
+                }
+                for i in 0..n {
+                    let (g, a) = sums[&band(self.grid.center(i))];
+                    let mean: f64 = g / a;
+                    if mean > 0.0 {
+                        local[i] = (size[i] / mean).powf(power).clamp(0.25, 4.0);
+                    }
+                }
+            }
             let mut rates = vec![[0.0f64; 4]; n];
             let mut worst: f64 = 0.0;
             for (i, rate) in rates.iter_mut().enumerate() {
@@ -1188,6 +1219,7 @@ impl PreviewModel {
                     } else {
                         factor * self.eddy[h] * shape
                     };
+                    let kq = kq * 0.5 * (local[i] + local[j]);
                     let over = s.air_mass[i].min(s.air_mass[j]) / s.air_mass[i];
                     let r = kq / (s.radius_m * s.radius_m) * e.length
                         / (e.distance * self.grid.area(i))
