@@ -364,6 +364,11 @@ impl Stencil {
         &self.weights
     }
 
+    /// The factor of the rows of a class of [`Stencil::class`].
+    pub fn factor_of(&self, class: u8) -> f64 {
+        self.factor[class as usize]
+    }
+
     /// The hemisphere of each row: 0 south, 1 north, 2 both.
     pub fn class(&self) -> &[u8] {
         &self.class

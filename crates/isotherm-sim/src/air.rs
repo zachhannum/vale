@@ -466,8 +466,7 @@ impl Air {
             let land = &levels.iter().find(|l| l.0 == g.n()).expect("a level").1;
             let (a, b): (Vec<f64>, Vec<f64>) = (0..g.len())
                 .map(|i| {
-                    let eps =
-                        0.5 * (friction_sea * (1.0 + (land_factor - 1.0) * land[i]) + up);
+                    let eps = 0.5 * (friction_sea * (1.0 + (land_factor - 1.0) * land[i]) + up);
                     let f = 2.0 * omega * g.center(i)[2];
                     let d = eps * eps + f * f;
                     (-eps / d, -f / d)
@@ -546,7 +545,11 @@ impl Air {
         self.band_sums = if self.zonal_heat.is_empty() {
             self.bands.sums(grid.areas(), t_sl)
         } else {
-            let t: Vec<f64> = t_sl.iter().zip(&self.zonal_heat).map(|(a, b)| a + b).collect();
+            let t: Vec<f64> = t_sl
+                .iter()
+                .zip(&self.zonal_heat)
+                .map(|(a, b)| a + b)
+                .collect();
             self.bands.sums(grid.areas(), &t)
         };
         self.temperature_d.fill(0.0);
@@ -588,7 +591,12 @@ impl Air {
             self.weight_d[d] += grid.area(i) * warm[i];
             self.cold_d[d] += grid.area(i) * cold[i];
         }
-        for ((w, c), a) in self.weight_d.iter_mut().zip(&mut self.cold_d).zip(&self.block_area) {
+        for ((w, c), a) in self
+            .weight_d
+            .iter_mut()
+            .zip(&mut self.cold_d)
+            .zip(&self.block_area)
+        {
             *w /= a;
             *c /= a;
         }
@@ -686,7 +694,12 @@ impl Air {
         self.projection
             .remove(&self.bands_d, self.grid_d.areas(), &mut self.temperature_d);
         if self.weight_d.iter().chain(&self.cold_d).any(|&w| w != 1.0) {
-            for ((t, w), c) in self.temperature_d.iter_mut().zip(&self.weight_d).zip(&self.cold_d) {
+            for ((t, w), c) in self
+                .temperature_d
+                .iter_mut()
+                .zip(&self.weight_d)
+                .zip(&self.cold_d)
+            {
                 *t *= if *t > 0.0 { *w } else { *c };
             }
             self.projection
@@ -699,7 +712,10 @@ impl Air {
         // each row of latitude, an exponential tail of length L = k u2 τ
         // (Held 1983, Sect. 6.5: shallow extratropical heating balanced by
         // the advection of the mean flow).
-        if let Some(k) = std::env::var("ISOTHERM_ADV").ok().and_then(|v| v.parse::<f64>().ok()) {
+        if let Some(k) = std::env::var("ISOTHERM_ADV")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+        {
             let tau = 1.0 / damping_rate;
             let radius = self.planet.radius_m;
             let u2 = self.zonal.output().u2;
@@ -713,13 +729,19 @@ impl Air {
                 if row.len() < 3 {
                     continue;
                 }
-                let lat = row.iter().map(|&i| self.grid_d.lat_lon(i).0).sum::<f64>() / row.len() as f64;
+                let lat =
+                    row.iter().map(|&i| self.grid_d.lat_lon(i).0).sum::<f64>() / row.len() as f64;
                 // The wind of the zonal band at `lat`, by linear interpolation.
-                let x = ((lat / std::f64::consts::PI + 0.5) * BANDS as f64 - 0.5).clamp(0.0, (BANDS - 1) as f64);
+                let x = ((lat / std::f64::consts::PI + 0.5) * BANDS as f64 - 0.5)
+                    .clamp(0.0, (BANDS - 1) as f64);
                 let (b0, w) = (x.floor() as usize, x - x.floor());
                 let b1 = (b0 + 1).min(BANDS - 1);
                 let at = |v: &[f64; BANDS]| v[b0] * (1.0 - w) + v[b1] * w;
-                let u = if mean { 0.5 * (at(&u1) + at(&u2)) } else { at(&u2) };
+                let u = if mean {
+                    0.5 * (at(&u1) + at(&u2))
+                } else {
+                    at(&u2)
+                };
                 let circle = 2.0 * std::f64::consts::PI * radius * lat.cos();
                 let l = k * u.abs() * tau;
                 if l < 1e-3 * circle {
@@ -731,13 +753,19 @@ impl Air {
                     for (b, &j) in row.iter().enumerate() {
                         // The distance downstream from j to i.
                         let mut d = (lons[a] - lons[b]) * u.signum();
-                        d = d.rem_euclid(2.0 * std::f64::consts::PI) / (2.0 * std::f64::consts::PI) * circle;
+                        d = d.rem_euclid(2.0 * std::f64::consts::PI) / (2.0 * std::f64::consts::PI)
+                            * circle;
                         let w = (-d / l).exp() * self.grid_d.area(j);
                         let t = self.temperature_d[j];
                         sum += w * if warm_only { t.max(0.0) } else { t };
                         wsum += w;
                     }
-                    out[i] = sum / wsum + if warm_only { self.temperature_d[i].min(0.0) } else { 0.0 };
+                    out[i] = sum / wsum
+                        + if warm_only {
+                            self.temperature_d[i].min(0.0)
+                        } else {
+                            0.0
+                        };
                 }
             }
             self.temperature_d = out;

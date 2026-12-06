@@ -10,6 +10,7 @@ use isotherm_world::World;
 use crate::advection::Advection;
 use crate::air::Air;
 use crate::circulation::{Circulation, east_north};
+static GMS: std::sync::OnceLock<Option<(f64, f64)>> = std::sync::OnceLock::new();
 static SLW: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
 static LTS_RH: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
 use crate::grid::{Grid, dot};
@@ -139,7 +140,8 @@ struct PreviewParts {
 /// A run of the model on one world, on the CPU.
 /// Loop: the boxes of ISOTHERM_CBOX, `name,south,north,west,east;...`.
 fn cboxes() -> &'static [(String, f64, f64, f64, f64)] {
-    static BOXES: std::sync::OnceLock<Vec<(String, f64, f64, f64, f64)>> = std::sync::OnceLock::new();
+    static BOXES: std::sync::OnceLock<Vec<(String, f64, f64, f64, f64)>> =
+        std::sync::OnceLock::new();
     BOXES.get_or_init(|| {
         std::env::var("ISOTHERM_CBOX")
             .unwrap_or_default()
@@ -238,13 +240,17 @@ pub struct PreviewModel {
     dbgc: Vec<[[f64; 9]; 3]>,
     /// R5 loop: the column energy budget of the boxes of ISOTHERM_CBOX, for
     /// the land in the box and the sea of its latitude band, JJA and DJF.
-    dbge: Vec<[[[f64; 10]; 2]; 2]>,
+    dbge: Vec<[[[f64; 11]; 2]; 2]>,
     /// R8 loop: the sea of each box of ISOTHERM_CBOX: the count and the cloud of each kind.
     dbgk: Vec<[f64; 7]>,
     e_asr: Vec<f64>,
     e_olr: Vec<f64>,
     e_t0: Vec<f64>,
     e_adv: Vec<f64>,
+    /// R11 loop: the energy that the divergent circulation brings to each
+    /// cell (ISOTHERM_GMS), W/m², and the sums of the global fixer.
+    e_gms: Vec<f64>,
+    gms_fix: [f64; 3],
     e_ground: Vec<f64>,
     oht: [f64; 37],
     /// R5 loop: the heat of the diffusion and the advection of the air per
@@ -396,7 +402,12 @@ impl PreviewModel {
             .map(|i| rain_share(grid.lat_lon(i).0, wave_speed, setup.omega, setup.radius_m))
             // R9 loop: ISOTHERM_RSHARE=k scales the share of the band mean
             // (diagnostic of the weak temperature gradient of the rain).
-            .map(|w| w * std::env::var("ISOTHERM_RSHARE").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(1.0))
+            .map(|w| {
+                w * std::env::var("ISOTHERM_RSHARE")
+                    .ok()
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .unwrap_or(1.0)
+            })
             .collect();
         let rain_kernel = rain_kernel(wave_speed, setup.omega, setup.radius_m);
         let mut model = PreviewModel {
@@ -428,12 +439,14 @@ impl PreviewModel {
             dbgo: [[0.0; 4]; 4],
             dbgp: [[0.0; 6]; 8],
             dbgc: vec![[[0.0; 9]; 3]; cboxes().len()],
-            dbge: vec![[[[0.0; 10]; 2]; 2]; cboxes().len()],
+            dbge: vec![[[[0.0; 11]; 2]; 2]; cboxes().len()],
             dbgk: vec![[0.0; 7]; cboxes().len()],
             e_asr: zeros(),
             e_olr: zeros(),
             e_t0: zeros(),
             e_adv: zeros(),
+            e_gms: zeros(),
+            gms_fix: [0.0; 3],
             e_ground: zeros(),
             oht: [0.0; 37],
             aht: [0.0; 36],
@@ -448,7 +461,9 @@ impl PreviewModel {
             rain_share,
             rain_kernel,
             rain_t: vec![0.0; RAIN_BANDS],
-            lts: std::env::var("ISOTHERM_LTS").ok().and_then(|v| v.parse().ok()),
+            lts: std::env::var("ISOTHERM_LTS")
+                .ok()
+                .and_then(|v| v.parse().ok()),
             cloud_kind: vec![0; n],
             cre_wtg: std::env::var("ISOTHERM_CRE_WTG").is_ok_and(|v| v == "1"),
             cre_band: vec![0.0; RAIN_BANDS],
@@ -457,7 +472,9 @@ impl PreviewModel {
                 let (a, b) = v.split_once(',')?;
                 Some((a.parse().ok()?, b.parse().ok()?))
             }),
-            ir_col: std::env::var("ISOTHERM_IR_COL").ok().and_then(|v| v.parse::<f64>().ok()),
+            ir_col: std::env::var("ISOTHERM_IR_COL")
+                .ok()
+                .and_then(|v| v.parse::<f64>().ok()),
             zeros: zeros(),
             out_circulation: std::array::from_fn(|_| zeros()),
             solver: Solver::new(&grid),
@@ -615,13 +632,20 @@ impl PreviewModel {
             (0..n)
                 .filter(|&i| water[i] != Water::Land)
                 .map(|i| {
-                    let top = if water[i] == Water::Open { capacity * t[i] } else { 0.0 };
+                    let top = if water[i] == Water::Open {
+                        capacity * t[i]
+                    } else {
+                        0.0
+                    };
                     grid.area(i) * r2 * (top + deep_c * deep[i])
                 })
                 .sum()
         };
         let to_ice = |water: &[Water], heat: &[f64], grid: &Grid| -> f64 {
-            (0..n).filter(|&i| water[i] == Water::Frozen).map(|i| grid.area(i) * r2 * heat[i]).sum()
+            (0..n)
+                .filter(|&i| water[i] == Water::Frozen)
+                .map(|i| grid.area(i) * r2 * heat[i])
+                .sum()
         };
         let h0 = content(&self.water, &st.temperature, &st.deep, &self.grid);
         if s.ocean_conductance > 0.0 {
@@ -683,7 +707,11 @@ impl PreviewModel {
             if s.land[i] {
                 continue;
             }
-            let top = if self.water[i] == Water::Open { self.h[i] } else { self.rhs[i] };
+            let top = if self.water[i] == Water::Open {
+                self.h[i]
+            } else {
+                self.rhs[i]
+            };
             let deep = deep_capacity * (st.deep[i] - self.oht_deep[i]) / s.dt;
             let lat = self.grid.lat_lon(i).0.to_degrees();
             let k = (((lat + 90.0) / 5.0) as usize).min(35);
@@ -748,7 +776,8 @@ impl PreviewModel {
                             s.humidity_scale_m,
                         );
                         let t = self.lap[i] - s.lapse * s.height_m[i];
-                        let rh = (q / saturation(t, s.atmosphere.surface_pressure_pa).0).clamp(0.0, 1.0);
+                        let rh =
+                            (q / saturation(t, s.atmosphere.surface_pressure_pa).0).clamp(0.0, 1.0);
                         (2500.0 * (1.0 - rh) / lcl_ref).clamp(dry, wet)
                     } else if s.land[i] {
                         let beta = water::wetness(p, self.moisture.soil[i]);
@@ -770,13 +799,22 @@ impl PreviewModel {
             // 2002).
             // ISOTHERM_MWTG=2 does it over the sea only: the heat low of
             // land is shallow (Racz and Smith 1999).
-            let mwtg = std::env::var("ISOTHERM_MWTG").ok().and_then(|v| v.parse::<u8>().ok()).unwrap_or(0);
+            let mwtg = std::env::var("ISOTHERM_MWTG")
+                .ok()
+                .and_then(|v| v.parse::<u8>().ok())
+                .unwrap_or(0);
             let (warm, cold) = if mwtg > 0 {
                 let keep = |x: &Vec<f64>| {
                     x.iter()
                         .zip(&self.rain_share)
                         .zip(&s.land)
-                        .map(|((a, w), &l)| if l && mwtg == 2 { *a } else { a * (1.0 - w.clamp(0.0, 1.0)) })
+                        .map(|((a, w), &l)| {
+                            if l && mwtg == 2 {
+                                *a
+                            } else {
+                                a * (1.0 - w.clamp(0.0, 1.0))
+                            }
+                        })
                         .collect::<Vec<f64>>()
                 };
                 (keep(&warm), keep(&cold))
@@ -790,7 +828,10 @@ impl PreviewModel {
         // tau L_v P g / (c_p p_s). ISOTHERM_LHZ=tau_days,memory_days.
         if let Some((tau, memory)) = std::env::var("ISOTHERM_LHZ").ok().and_then(|v| {
             let (a, b) = v.split_once(',')?;
-            Some((a.parse::<f64>().ok()? * DAY_S, b.parse::<f64>().ok()? * DAY_S))
+            Some((
+                a.parse::<f64>().ok()? * DAY_S,
+                b.parse::<f64>().ok()? * DAY_S,
+            ))
         }) {
             let p = &s.params;
             let k = tau * p.lv * s.gravity / (p.cp * s.atmosphere.surface_pressure_pa);
@@ -877,13 +918,17 @@ impl PreviewModel {
             // the rain follows the column relative humidity (Bretherton,
             // Peters and Back 2004).
             static RCOL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-            let (qs, dqs) = if *RCOL.get_or_init(|| std::env::var("ISOTHERM_RCOL").is_ok_and(|v| v == "1")) {
-                let free = (-p.boundary_layer_m / s.humidity_scale_m).exp();
-                let (ql, dl) = saturation(t - lift, ps);
-                (free * qs + (1.0 - free) * ql, free * dqs + (1.0 - free) * dl)
-            } else {
-                (qs, dqs)
-            };
+            let (qs, dqs) =
+                if *RCOL.get_or_init(|| std::env::var("ISOTHERM_RCOL").is_ok_and(|v| v == "1")) {
+                    let free = (-p.boundary_layer_m / s.humidity_scale_m).exp();
+                    let (ql, dl) = saturation(t - lift, ps);
+                    (
+                        free * qs + (1.0 - free) * ql,
+                        free * dqs + (1.0 - free) * dl,
+                    )
+                } else {
+                    (qs, dqs)
+                };
             let upslope = dot(wind[i], s.slope[i]);
             let qs = water::lifted_saturation(p, qs, dqs, upslope, s.lapse);
             let column = s.column(i);
@@ -906,8 +951,18 @@ impl PreviewModel {
             {
                 let r = (q / qs_top).max(0.0);
                 let conv = supply.max(0.0) * (r / p.rain_max_humidity).min(1.0);
-                let driz = if s.land[i] { p.drizzle_rate * (q / qs).clamp(0.0, 1.0) * q.max(0.0) * column } else { 0.0 };
-                self.dbgw[i] = [conv, driz, (precip - conv - driz).max(0.0), q / qs, q / qs_cloud];
+                let driz = if s.land[i] {
+                    p.drizzle_rate * (q / qs).clamp(0.0, 1.0) * q.max(0.0) * column
+                } else {
+                    0.0
+                };
+                self.dbgw[i] = [
+                    conv,
+                    driz,
+                    (precip - conv - driz).max(0.0),
+                    q / qs,
+                    q / qs_cloud,
+                ];
             }
             self.moisture.rain[i] = precip;
             // R10 loop: ISOTHERM_SLW=1 takes the factor of the vertical
@@ -917,17 +972,28 @@ impl PreviewModel {
             // the share of the weak temperature gradient, where the
             // subsidence dries the free troposphere (Sobel and Bretherton
             // 2000). 3: as 1, over the sea only.
-            let slw = *SLW.get_or_init(|| std::env::var("ISOTHERM_SLW").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+            let slw = *SLW.get_or_init(|| {
+                std::env::var("ISOTHERM_SLW")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0)
+            });
             self.cloud[i] = if slw > 0 && !(slw == 3 && s.land[i]) {
-                let critical = p.cloud_humidity - p.cloud_humidity_shift * (rise / p.cloud_speed).tanh();
+                let critical =
+                    p.cloud_humidity - p.cloud_humidity_shift * (rise / p.cloud_speed).tanh();
                 let humid = ((q / qs_cloud - critical) / (1.0 - critical)).clamp(0.0, 1.0);
                 let f = (rise / p.cloud_speed).clamp(0.0, 1.0);
-                let f = if slw == 2 { 1.0 - w.clamp(0.0, 1.0) * (1.0 - f) } else { f };
+                let f = if slw == 2 {
+                    1.0 - w.clamp(0.0, 1.0) * (1.0 - f)
+                } else {
+                    f
+                };
                 (f * humid * humid).max(water::convective_cloud(p, precip))
             } else {
                 water::cloud_cover(p, q / qs_cloud, rise, precip)
             };
-            self.cloud_kind[i] = u8::from(water::convective_cloud(p, precip) >= self.cloud[i] && precip > 0.0);
+            self.cloud_kind[i] =
+                u8::from(water::convective_cloud(p, precip) >= self.cloud[i] && precip > 0.0);
             // R6 loop: ISOTHERM_LTS=max sets the low cloud of the sea from
             // the stability of the lower troposphere, θ700 − θ_s, at
             // 0.057 per K − 0.5573 (Klein and Hartmann 1993), up to `max`.
@@ -940,7 +1006,11 @@ impl PreviewModel {
                 // humidity r, not from saturated air: the free troposphere
                 // follows the moist adiabat of the subcloud layer (Emanuel,
                 // Neelin and Bretherton 1994).
-                let start = match *LTS_RH.get_or_init(|| std::env::var("ISOTHERM_LTS_RH").ok().and_then(|v| v.parse().ok())) {
+                let start = match *LTS_RH.get_or_init(|| {
+                    std::env::var("ISOTHERM_LTS_RH")
+                        .ok()
+                        .and_then(|v| v.parse().ok())
+                }) {
                     Some(r) => {
                         let h = p.cp * band + p.lv * r * saturation(band, ps).0;
                         let mut x = band;
@@ -961,6 +1031,90 @@ impl PreviewModel {
                 self.cloud[i] = self.cloud[i].max(low);
             }
         }
+    }
+
+    /// R11 loop: ISOTHERM_GMS=floor,cut adds the energy that the divergent
+    /// circulation carries, by the gross moist stability (Neelin and Held
+    /// 1987; the QTCM of Neelin and Zeng 2000). The column gains
+    /// ρ H_b D M, with D the divergence of the wind of the boundary layer of
+    /// depth H_b: it gains in sinking air (D > 0) and loses in rising air.
+    /// M = M_s − M_q = h_top − (c_p T + L_v q): the outflow at the top has
+    /// the moist static energy of the convection of the band, on the moist
+    /// adiabat of the band temperature of the weak temperature gradient at
+    /// the reference relative humidity (Emanuel, Neelin and Bretherton
+    /// 1994). The latent heat of the model is released where the water
+    /// evaporates, so M_q = L_v q is the latent heat that the divergence of
+    /// the boundary layer carries. M is at least `floor` M_s (tuned). The
+    /// global mean is removed, so the heat is conserved. The MSE diffusion
+    /// is cut by `cut` times the share of the weak temperature gradient, in
+    /// flux form, where the divergent circulation carries the heat.
+    fn divergent_energy(&mut self) {
+        let Some((floor, cut)) = *GMS.get_or_init(|| {
+            let v = std::env::var("ISOTHERM_GMS").ok()?;
+            let (a, b) = v.split_once(',').unwrap_or((&v, "0"));
+            Some((a.parse::<f64>().ok()?, b.parse::<f64>().ok()?))
+        }) else {
+            return;
+        };
+        let n = self.grid.len();
+        let s = &self.setup;
+        let p = &s.params;
+        let ps = s.atmosphere.surface_pressure_pa;
+        let divergence = self.humidity.divergence();
+        let (mut sum, mut area) = (0.0, 0.0);
+        for i in 0..n {
+            let band = self.rain_t[usize::from(self.rain_band[i])];
+            let h_top = p.cp * band + p.lv * p.relative_humidity * saturation(band, ps).0;
+            let t = self.state.temperature[i];
+            let m_s = h_top - p.cp * t;
+            let m = (m_s - p.lv * self.moisture.humidity[i]).max(floor * m_s.max(0.0));
+            let f = s.air_density * p.boundary_layer_m * divergence[i] * m;
+            self.e_gms[i] = f;
+            sum += f * self.grid.area(i);
+            area += self.grid.area(i);
+        }
+        let mean = sum / area;
+        let mut gross = 0.0;
+        for i in 0..n {
+            self.e_gms[i] -= mean;
+            gross += self.e_gms[i].abs() * self.grid.area(i);
+        }
+        if cut > 0.0 {
+            // −c ∇·(w ∇h) in flux form, with w on each face the mean of the
+            // shares of its cells.
+            let st = self.solver.stencil();
+            let (cols, weights, class) = (st.columns(), st.weights(), st.class());
+            let mut out = vec![0.0; n];
+            let mut fsum = 0.0;
+            for i in 0..n {
+                let c = &cols[i];
+                let f = st.factor_of(class[i]);
+                let mut x = 0.0;
+                for k in 1..crate::ops::STENCIL_WIDTH {
+                    let j = c[k] as usize;
+                    if j == i || c[k] == u32::MAX {
+                        continue;
+                    }
+                    let w = 0.5 * (self.rain_share[i] + self.rain_share[j]).clamp(0.0, 2.0);
+                    x += weights[i][k] * f * w * (self.h[j] - self.h[i]);
+                }
+                out[i] = -cut * s.diffusion * x;
+                fsum += out[i] * self.grid.area(i);
+            }
+            let fm = fsum / area;
+            for i in 0..n {
+                self.e_gms[i] += out[i] - fm;
+            }
+            self.gms_fix[2] += fm.abs();
+        }
+        for i in 0..n {
+            self.rhs[i] += self.e_gms[i];
+            let lat = self.grid.lat_lon(i).0.to_degrees();
+            let k = (((lat + 90.0) / 5.0) as usize).min(35);
+            self.aht[k] += self.e_gms[i] * self.grid.area(i) * s.radius_m * s.radius_m;
+        }
+        self.gms_fix[0] += mean.abs();
+        self.gms_fix[1] += gross / area;
     }
 
     /// Advances the run by one step.
@@ -1005,10 +1159,13 @@ impl PreviewModel {
             }
             self.cre_band.iter_mut().for_each(|x| *x = 0.0);
             for j in 0..RAIN_BANDS {
-                let w: f64 = (0..RAIN_BANDS).map(|k| self.rain_kernel[k * RAIN_BANDS + j] * area[k]).sum();
+                let w: f64 = (0..RAIN_BANDS)
+                    .map(|k| self.rain_kernel[k * RAIN_BANDS + j] * area[k])
+                    .sum();
                 if w > 0.0 && self.cre_sum[j] != 0.0 {
                     for k in 0..RAIN_BANDS {
-                        self.cre_band[k] += self.cre_sum[j] * self.rain_kernel[k * RAIN_BANDS + j] / w;
+                        self.cre_band[k] +=
+                            self.cre_sum[j] * self.rain_kernel[k * RAIN_BANDS + j] / w;
                     }
                 }
             }
@@ -1081,7 +1238,11 @@ impl PreviewModel {
                 _ => lw.cloudy_olr(ts, cloud),
             };
             let olr_toa = toa.unwrap_or(olr);
-            let olr = if self.cre_wtg { olr - self.cre_band[band_k] } else { olr };
+            let olr = if self.cre_wtg {
+                olr - self.cre_band[band_k]
+            } else {
+                olr
+            };
             let area = self.grid.area(i);
             absorbed += self.sun[i] * (1.0 - albedo) * area;
             outgoing += olr_toa * area;
@@ -1113,7 +1274,12 @@ impl PreviewModel {
             // (Frierson et al. 2007): 1 with q held in the step, 2 with the
             // relative humidity of the model held, 3 as 2 over land only.
             static MSE_Q: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
-            let mode = *MSE_Q.get_or_init(|| std::env::var("ISOTHERM_MSE_Q").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+            let mode = *MSE_Q.get_or_init(|| {
+                std::env::var("ISOTHERM_MSE_Q")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0)
+            });
             let q_air = self.moisture.humidity[i];
             let r = (q_air / qs.max(1e-12)).clamp(0.0, 1.0);
             match mode {
@@ -1181,7 +1347,8 @@ impl PreviewModel {
                 let rg = to_ground - flux - w;
                 net += flux - to_ground + fg * rg / a;
                 diag += -fa + fg * (fa + wa) / a;
-                outgoing += w * area; self.zrad[zb][9] += w * area;
+                outgoing += w * area;
+                self.zrad[zb][9] += w * area;
                 self.e_olr[i] += w;
                 self.e_ground[i] = to_ground;
                 clear[2] += (s.window_at(&lw, tg, ts, 0.0).0 - w) * area;
@@ -1209,7 +1376,8 @@ impl PreviewModel {
                     let (w, _, wa) = s.window_at(&lw, p.melting_k, ts, cloud);
                     net += a * flux;
                     diag -= a * fa;
-                    outgoing += a * w * area; self.zrad[zb][9] += a * w * area;
+                    outgoing += a * w * area;
+                    self.zrad[zb][9] += a * w * area;
                     clear[2] += a * (s.window_at(&lw, p.melting_k, ts, 0.0).0 - w) * area;
                     self.ground_a[i] = f64::INFINITY;
                     self.ground_r[i] = flux + w;
@@ -1217,7 +1385,8 @@ impl PreviewModel {
                 } else {
                     net += a * (flux + fg * ri / ai);
                     diag += a * (-fa + fg * (fa + wa) / ai);
-                    outgoing += a * w * area; self.zrad[zb][9] += a * w * area;
+                    outgoing += a * w * area;
+                    self.zrad[zb][9] += a * w * area;
                     clear[2] += a * (s.window_at(&lw, tsurf, ts, 0.0).0 - w) * area;
                     self.ground_a[i] = ai;
                     self.ground_r[i] = ri;
@@ -1232,7 +1401,8 @@ impl PreviewModel {
                 let (w, _, wa) = s.window_at(&lw, p.freezing_k, ts, cloud);
                 net += (1.0 - a) * (flux - water);
                 diag -= (1.0 - a) * fa;
-                outgoing += (1.0 - a) * w * area; self.zrad[zb][9] += (1.0 - a) * w * area;
+                outgoing += (1.0 - a) * w * area;
+                self.zrad[zb][9] += (1.0 - a) * w * area;
                 clear[2] += (1.0 - a) * (s.window_at(&lw, p.freezing_k, ts, 0.0).0 - w) * area;
                 self.lead_q[i] = (1.0 - a) * (flux + w - water);
                 self.lead_dq[i] = (1.0 - a) * (fa + wa);
@@ -1240,6 +1410,7 @@ impl PreviewModel {
             self.diag[i] = diag;
             self.rhs[i] = net;
         }
+        self.divergent_energy();
         let s = &self.setup;
         let st = &mut self.state;
         self.solver.stencil().apply(&self.h, &mut self.lap);
@@ -1257,7 +1428,9 @@ impl PreviewModel {
         // R5 loop: the heat that the diffusion of the air brings to each
         // 5° band, in W, for the heat transport of the air.
         {
-            let hn: Vec<f64> = (0..n).map(|i| self.h[i] + self.dh[i] * self.delta[i]).collect();
+            let hn: Vec<f64> = (0..n)
+                .map(|i| self.h[i] + self.dh[i] * self.delta[i])
+                .collect();
             let mut lap = vec![0.0; n];
             self.solver.stencil().apply(&hn, &mut lap);
             let r2 = s.radius_m * s.radius_m;
@@ -1432,11 +1605,14 @@ impl PreviewModel {
         self.e_adv.copy_from_slice(&self.state.temperature);
         self.transport_heat();
         for i in 0..n {
-            self.e_adv[i] = self.capacity[i] * (self.state.temperature[i] - self.e_adv[i]) / self.setup.dt;
-            self.aht_parts[1] += self.e_adv[i] * self.grid.area(i) * self.setup.radius_m * self.setup.radius_m;
+            self.e_adv[i] =
+                self.capacity[i] * (self.state.temperature[i] - self.e_adv[i]) / self.setup.dt;
+            self.aht_parts[1] +=
+                self.e_adv[i] * self.grid.area(i) * self.setup.radius_m * self.setup.radius_m;
             let lat = self.grid.lat_lon(i).0.to_degrees();
             let k = (((lat + 90.0) / 5.0) as usize).min(35);
-            self.aht[k] += self.e_adv[i] * self.grid.area(i) * self.setup.radius_m * self.setup.radius_m;
+            self.aht[k] +=
+                self.e_adv[i] * self.grid.area(i) * self.setup.radius_m * self.setup.radius_m;
         }
         self.transport_ocean_heat();
         self.bound_sea_evaporation();
@@ -1770,27 +1946,66 @@ impl PreviewModel {
             if s.land[i] && (10.0..70.0).contains(&lat) {
                 let m = self.ledger.month();
                 let band = ((lat - 10.0) / 20.0) as usize;
-                let season = [Some(0), if (5..8).contains(&m) { Some(1) } else { None }, if m == 11 || m < 2 { Some(2) } else { None }];
+                let season = [
+                    Some(0),
+                    if (5..8).contains(&m) { Some(1) } else { None },
+                    if m == 11 || m < 2 { Some(2) } else { None },
+                ];
                 let ta = self.state.temperature[i] - s.lapse * s.height_m[i];
                 let tscreen = s.surface_air_k(&self.state, i);
-                let qh = water::humidity_at_height(self.moisture.humidity[i], s.height_m[i], s.humidity_scale_m);
+                let qh = water::humidity_at_height(
+                    self.moisture.humidity[i],
+                    s.height_m[i],
+                    s.humidity_scale_m,
+                );
                 let rh_screen = qh / saturation(tscreen, s.atmosphere.surface_pressure_pa).0;
                 let w = self.dbgw[i];
                 for q in season.into_iter().flatten() {
                     let d = &mut self.dbgw_acc[band][q];
-                    for (x, v) in d.iter_mut().zip([1.0, self.evap[i] * DAY_S, self.conv_avg[i] * DAY_S, w[0] * DAY_S, w[1] * DAY_S, w[2] * DAY_S, w[3], w[4], rh_screen, ta - tscreen]) {
+                    for (x, v) in d.iter_mut().zip([
+                        1.0,
+                        self.evap[i] * DAY_S,
+                        self.conv_avg[i] * DAY_S,
+                        w[0] * DAY_S,
+                        w[1] * DAY_S,
+                        w[2] * DAY_S,
+                        w[3],
+                        w[4],
+                        rh_screen,
+                        ta - tscreen,
+                    ]) {
                         *x += v;
                     }
                 }
             }
             for (k, b) in cboxes().iter().enumerate() {
-                let lon_in2 = if b.3 <= b.4 { (b.3..=b.4).contains(&lon) } else { lon >= b.3 || lon <= b.4 };
+                let lon_in2 = if b.3 <= b.4 {
+                    (b.3..=b.4).contains(&lon)
+                } else {
+                    lon >= b.3 || lon <= b.4
+                };
                 let m = self.ledger.month();
-                let q = if (5..8).contains(&m) { Some(0) } else if m == 11 || m < 2 { Some(1) } else { None };
-                let which = if !lon_in2 { None } else if s.land[i] { Some(0) } else { Some(1) };
+                let q = if (5..8).contains(&m) {
+                    Some(0)
+                } else if m == 11 || m < 2 {
+                    Some(1)
+                } else {
+                    None
+                };
+                let which = if !lon_in2 {
+                    None
+                } else if s.land[i] {
+                    Some(0)
+                } else {
+                    Some(1)
+                };
                 if let (Some(q), Some(wh), true) = (q, which, (b.1..=b.2).contains(&lat)) {
                     // Column storage of the air (and of the open water for the sea).
-                    let cap = if s.land[i] || self.state.ice[i] > 0.0 { s.air_capacity } else { s.air_capacity + s.params.ocean_capacity };
+                    let cap = if s.land[i] || self.state.ice[i] > 0.0 {
+                        s.air_capacity
+                    } else {
+                        s.air_capacity + s.params.ocean_capacity
+                    };
                     let store = cap * (self.state.temperature[i] - self.e_t0[i]) / s.dt;
                     let d = &mut self.dbge[k][wh][q];
                     d[0] += 1.0;
@@ -1803,6 +2018,7 @@ impl PreviewModel {
                     d[7] += self.cloud[i];
                     d[8] += self.e_ground[i];
                     d[9] += if s.land[i] { 0.0 } else { self.h[i] };
+                    d[10] += self.e_gms[i];
                     if wh == 1 {
                         let kind = usize::from(self.cloud_kind[i]).min(2);
                         let g = &mut self.dbgk[k];
@@ -1811,11 +2027,19 @@ impl PreviewModel {
                         g[4 + kind] += self.cloud[i];
                     }
                 }
-                let lon_in = if b.3 <= b.4 { (b.3..=b.4).contains(&lon) } else { lon >= b.3 || lon <= b.4 };
+                let lon_in = if b.3 <= b.4 {
+                    (b.3..=b.4).contains(&lon)
+                } else {
+                    lon >= b.3 || lon <= b.4
+                };
                 let sea_box = b.0.ends_with('S');
                 if s.land[i] != sea_box && (b.1..=b.2).contains(&lat) && lon_in {
                     let m = self.ledger.month();
-                    let season = [Some(0), if (5..8).contains(&m) { Some(1) } else { None }, if m == 11 || m < 2 { Some(2) } else { None }];
+                    let season = [
+                        Some(0),
+                        if (5..8).contains(&m) { Some(1) } else { None },
+                        if m == 11 || m < 2 { Some(2) } else { None },
+                    ];
                     for q in season.into_iter().flatten() {
                         let d = &mut self.dbgc[k][q];
                         d[0] += 1.0;
@@ -1934,7 +2158,15 @@ impl PreviewModel {
             let mut line = String::from("dbgp lonE: taux mN/m2 / up m/day / deep / h m / SST:");
             for (k, p) in self.dbgp.iter().enumerate() {
                 let c = p[0].max(1.0);
-                line += &format!(" {}:{:.0}/{:.2}/{:.1}/{:.0}/{:.1}", 120 + 20 * k, 1e3 * p[1] / c, p[2] / c, p[3] / c, p[4] / c, p[5] / c);
+                line += &format!(
+                    " {}:{:.0}/{:.2}/{:.1}/{:.0}/{:.1}",
+                    120 + 20 * k,
+                    1e3 * p[1] / c,
+                    p[2] / c,
+                    p[3] / c,
+                    p[4] / c,
+                    p[5] / c
+                );
             }
             eprintln!("{line}");
             self.dbgp = [[0.0; 6]; 8];
@@ -1942,7 +2174,13 @@ impl PreviewModel {
                 let c = g[0].max(1.0);
                 eprintln!(
                     "dbgk {} sea JJA+DJF: share humid {:.2} conv {:.2} stable {:.2}; cloud from humid {:.2} conv {:.2} stable {:.2}",
-                    b.0, g[1] / c, g[2] / c, g[3] / c, g[4] / c, g[5] / c, g[6] / c
+                    b.0,
+                    g[1] / c,
+                    g[2] / c,
+                    g[3] / c,
+                    g[4] / c,
+                    g[5] / c,
+                    g[6] / c
                 );
                 *g = [0.0; 7];
             }
@@ -1951,13 +2189,15 @@ impl PreviewModel {
                     for (q, season) in [(0, "JJA"), (1, "DJF")] {
                         let d = e[wh][q];
                         let c = d[0].max(1.0);
-                        let (sun, asr, olr, adv, store) = (d[1] / c, d[2] / c, d[3] / c, d[4] / c, d[5] / c);
+                        let (sun, asr, olr, adv, store) =
+                            (d[1] / c, d[2] / c, d[3] / c, d[4] / c, d[5] / c);
                         eprintln!(
-                            "dbge {} {name} {season}: sun {sun:.0} ASR {asr:.0} alb {:.2} OLR {olr:.0} TOA {:.0} adv {adv:.0} diff+rest {:.0} store {store:.0} LE {:.0} cloud {:.2} ground light {:.0} ocean conv {:.0} W/m2",
+                            "dbge {} {name} {season}: sun {sun:.0} ASR {asr:.0} alb {:.2} OLR {olr:.0} TOA {:.0} adv {adv:.0} diff+rest {:.0} gms {:.0} store {store:.0} LE {:.0} cloud {:.2} ground light {:.0} ocean conv {:.0} W/m2",
                             b.0,
                             1.0 - asr / sun.max(1e-9),
                             asr - olr,
-                            store - (asr - olr) - adv,
+                            store - (asr - olr) - adv - d[10] / c,
+                            d[10] / c,
                             d[6] / c,
                             d[7] / c,
                             d[8] / c,
@@ -1965,15 +2205,24 @@ impl PreviewModel {
                         );
                     }
                 }
-                *e = [[[0.0; 10]; 2]; 2];
+                *e = [[[0.0; 11]; 2]; 2];
             }
             for (k, band) in self.dbgw_acc.iter_mut().enumerate() {
                 for (q, d) in band.iter_mut().enumerate() {
                     let c = d[0].max(1.0);
                     eprintln!(
                         "dbgw land {}N {}: E {:.2} C {:.2} Pconv {:.2} Pdriz {:.2} Psat {:.2} RHrain {:.2} RHair {:.2} RHscreen {:.2} Tair-Tscreen {:.1}",
-                        ["10-30", "30-50", "50-70"][k], ["year", "JJA", "DJF"][q],
-                        d[1] / c, d[2] / c, d[3] / c, d[4] / c, d[5] / c, d[6] / c, d[7] / c, d[8] / c, d[9] / c
+                        ["10-30", "30-50", "50-70"][k],
+                        ["year", "JJA", "DJF"][q],
+                        d[1] / c,
+                        d[2] / c,
+                        d[3] / c,
+                        d[4] / c,
+                        d[5] / c,
+                        d[6] / c,
+                        d[7] / c,
+                        d[8] / c,
+                        d[9] / c
                     );
                     *d = [0.0; 11];
                 }
@@ -1981,9 +2230,25 @@ impl PreviewModel {
             for (b, d) in cboxes().iter().zip(&mut self.dbgc) {
                 let f = |x: &[f64; 9]| {
                     let n = x[0].max(1.0);
-                    format!("C {:.2} E {:.2} P {:.2} (conv {:.2} driz {:.2} sat {:.2} r {:.2} rc {:.2})", x[1] / n, x[2] / n, x[3] / n, x[4] / n, x[5] / n, x[6] / n, x[7] / n, x[8] / n)
+                    format!(
+                        "C {:.2} E {:.2} P {:.2} (conv {:.2} driz {:.2} sat {:.2} r {:.2} rc {:.2})",
+                        x[1] / n,
+                        x[2] / n,
+                        x[3] / n,
+                        x[4] / n,
+                        x[5] / n,
+                        x[6] / n,
+                        x[7] / n,
+                        x[8] / n
+                    )
                 };
-                eprintln!("dbgc {}: year {} | JJA {} | DJF {}", b.0, f(&d[0]), f(&d[1]), f(&d[2]));
+                eprintln!(
+                    "dbgc {}: year {} | JJA {} | DJF {}",
+                    b.0,
+                    f(&d[0]),
+                    f(&d[1]),
+                    f(&d[2])
+                );
                 *d = [[0.0; 9]; 3];
             }
             // The northward heat transport of the ocean at each 10° from
@@ -2007,15 +2272,37 @@ impl PreviewModel {
                     line += &format!(" {}:{:.2}", -90 + 5 * (k as i32 + 1), cum / 1e15);
                 }
             }
-            line += &format!(" residual {:.3} (diffusion {:.3} advection {:.3})", cum / 1e15, -self.aht_parts[0] / steps / 1e15, -self.aht_parts[1] / steps / 1e15);
+            line += &format!(
+                " residual {:.3} (diffusion {:.3} advection {:.3})",
+                cum / 1e15,
+                -self.aht_parts[0] / steps / 1e15,
+                -self.aht_parts[1] / steps / 1e15
+            );
             self.aht_parts = [0.0; 2];
+            line += &format!(
+                " gms fixer {:.3} gross {:.1} cut fixer {:.3} W/m2",
+                self.gms_fix[0] / steps,
+                self.gms_fix[1] / steps,
+                self.gms_fix[2] / steps
+            );
+            self.gms_fix = [0.0; 3];
             eprintln!("{line}");
             for (k, z) in self.zrad.iter().enumerate() {
                 let a = z[0].max(1e-300);
                 eprintln!(
                     "dbgr {:+03}..{:+03}: sun {:.0} ASR {:.1} clearASR {:.1} OLR {:.1} clearOLR {:.1} cloud {:.2} ice {:.2} land {:.2} window {:.1} share {:.4}",
-                    -90 + 10 * k as i32, -80 + 10 * k as i32,
-                    z[1] / a, z[2] / a, z[3] / a, z[4] / a, z[5] / a, z[6] / a, z[7] / a, z[8] / a, z[9] / a, z[0] / self.zrad.iter().map(|z| z[0]).sum::<f64>()
+                    -90 + 10 * k as i32,
+                    -80 + 10 * k as i32,
+                    z[1] / a,
+                    z[2] / a,
+                    z[3] / a,
+                    z[4] / a,
+                    z[5] / a,
+                    z[6] / a,
+                    z[7] / a,
+                    z[8] / a,
+                    z[9] / a,
+                    z[0] / self.zrad.iter().map(|z| z[0]).sum::<f64>()
                 );
             }
             self.zrad = [[0.0; 10]; 18];

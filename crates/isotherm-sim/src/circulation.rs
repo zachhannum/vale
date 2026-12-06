@@ -25,7 +25,12 @@ const EKMAN_DAMPING_DEFAULT: f64 = 1e-5;
 /// Zebiak and Cane (1987) use (2 days)⁻¹ in the surface layer.
 fn ekman_damping() -> f64 {
     static V: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *V.get_or_init(|| std::env::var("ISOTHERM_EKD").ok().and_then(|v| v.parse().ok()).unwrap_or(EKMAN_DAMPING_DEFAULT))
+    *V.get_or_init(|| {
+        std::env::var("ISOTHERM_EKD")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(EKMAN_DAMPING_DEFAULT)
+    })
 }
 /// The factor β of the Ekman current at the depth of the drogues of 15 m,
 /// in 1/√s, and its angle to the stress, of Ralph and Niiler (1999).
@@ -233,15 +238,23 @@ impl Circulation {
             deep_gyre: std::env::var("ISOTHERM_DEEP_GYRE").is_ok_and(|v| v == "1"),
             stable_sink: std::env::var("ISOTHERM_SINK_STABLE").is_ok_and(|v| v == "1"),
             sea_t: temperature.to_vec(),
-            moc: std::env::var("ISOTHERM_MOC").ok().and_then(|v| v.parse().ok()),
+            moc: std::env::var("ISOTHERM_MOC")
+                .ok()
+                .and_then(|v| v.parse().ok()),
             walled: walled_bands(grid, setup),
             moc_part: vec![[0.0; 3]; grid.len()],
-            moc_up: std::env::var("ISOTHERM_MOC_UP").ok().and_then(|v| v.parse().ok()),
+            moc_up: std::env::var("ISOTHERM_MOC_UP")
+                .ok()
+                .and_then(|v| v.parse().ok()),
             moc_phi: vec![0.0; grid.len()],
             basin: basins(grid, setup),
             thermo: std::env::var("ISOTHERM_THERMO").ok().map(|v| {
                 let p: Vec<f64> = v.split(',').filter_map(|x| x.parse().ok()).collect();
-                (p.first().copied().unwrap_or(25.0), p.get(1).copied().unwrap_or(2.9), p.get(2).copied())
+                (
+                    p.first().copied().unwrap_or(25.0),
+                    p.get(1).copied().unwrap_or(2.9),
+                    p.get(2).copied(),
+                )
             }),
             thermo_h: vec![0.0; grid.len()],
             thermo_w: vec![0.0; grid.len()],
@@ -401,7 +414,10 @@ impl Circulation {
             let k = self.month_index;
             for i in 0..n {
                 self.monthly[i][k] = self.month_sum[i] / self.month_count as f64;
-                self.winter[i] = self.monthly[i].iter().copied().fold(f64::INFINITY, f64::min);
+                self.winter[i] = self.monthly[i]
+                    .iter()
+                    .copied()
+                    .fold(f64::INFINITY, f64::min);
             }
             self.month_sum.fill(0.0);
             self.month_count = 0;
@@ -452,7 +468,10 @@ impl Circulation {
                     den += nn * nn;
                 }
                 if den > 0.25 && self.walled[i] > 0.0 {
-                    let h: f64 = std::env::var("ISOTHERM_MOC_H").ok().and_then(|v| v.parse().ok()).unwrap_or(H);
+                    let h: f64 = std::env::var("ISOTHERM_MOC_H")
+                        .ok()
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(H);
                     let k = self.walled[i] * setup.gravity * ALPHA * h * h / (4.0 * eps);
                     let part = scale(north, -k * num / den);
                     self.moc_part[i] = part;
@@ -543,8 +562,11 @@ impl Circulation {
             self.upwelling[i] = (outflow - inflow).max(0.0);
             self.downwelling[i] = (inflow - outflow).max(0.0) * deep_share;
             total += self.upwelling[i];
-            let deep_total =
-                self.deep_inflow[i].iter().sum::<f64>().max(outflow * deep_share) + self.downwelling[i];
+            let deep_total = self.deep_inflow[i]
+                .iter()
+                .sum::<f64>()
+                .max(outflow * deep_share)
+                + self.downwelling[i];
             self.stability[i] = total.max(deep_total);
             worst = worst.max(self.stability[i] * setup.dt);
         }
@@ -574,7 +596,13 @@ impl Circulation {
     fn move_upwelling(&mut self, grid: &Grid, setup: &Setup, lat_deg: f64, heat: f64, depth: f64) {
         let n = grid.len();
         let a = setup.radius_m;
-        let count = self.basin.iter().filter(|&&b| b != usize::MAX).map(|&b| b + 1).max().unwrap_or(0);
+        let count = self
+            .basin
+            .iter()
+            .filter(|&&b| b != usize::MAX)
+            .map(|&b| b + 1)
+            .max()
+            .unwrap_or(0);
         let mut div = vec![0.0; n];
         let mut up = vec![0.0; count];
         let mut area = vec![0.0; count];
@@ -587,7 +615,10 @@ impl Circulation {
                 if setup.land[j] {
                     continue;
                 }
-                let flow = dot(scale(add(self.moc_part[i], self.moc_part[j]), 0.5), e.normal);
+                let flow = dot(
+                    scale(add(self.moc_part[i], self.moc_part[j]), 0.5),
+                    e.normal,
+                );
                 div[i] += heat * flow * e.length * a;
             }
             let b = self.basin[i];
@@ -607,7 +638,12 @@ impl Circulation {
                 continue;
             }
             let low = grid.lat_lon(i).0.to_degrees().abs() < lat_deg;
-            let target = div[i].min(0.0) + if low { up[b] * grid.area(i) / area[b] } else { 0.0 };
+            let target = div[i].min(0.0)
+                + if low {
+                    up[b] * grid.area(i) / area[b]
+                } else {
+                    0.0
+                };
             rhs[i] = target - div[i];
             norm = norm.max(rhs[i].abs());
         }
@@ -642,7 +678,10 @@ impl Circulation {
         }
         static ONCE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         if ONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 120 == 0 {
-            eprintln!("dbg moc_up sweeps {sweeps} norm {:.3e} Sv-units", norm / 1e6);
+            eprintln!(
+                "dbg moc_up sweeps {sweeps} norm {:.3e} Sv-units",
+                norm / 1e6
+            );
         }
         for i in 0..n {
             if setup.land[i] || area[self.basin[i]] <= 0.0 {
@@ -684,7 +723,10 @@ impl Circulation {
         let slope = |i: usize| {
             let c = grid.center(i);
             let (east, _) = east_north(c);
-            scale(east, dot(self.scratch[i], east) / (WATER_DENSITY * g_red * THERMO_H))
+            scale(
+                east,
+                dot(self.scratch[i], east) / (WATER_DENSITY * g_red * THERMO_H),
+            )
         };
         let h = &mut self.thermo_h;
         let mut norm: f64 = 0.0;
@@ -742,7 +784,9 @@ impl Circulation {
                     }
                 }
             }
-            let (s, w) = members.iter().fold((0.0, 0.0), |(s, w), &i| (s + h[i] * grid.area(i), w + grid.area(i)));
+            let (s, w) = members.iter().fold((0.0, 0.0), |(s, w), &i| {
+                (s + h[i] * grid.area(i), w + grid.area(i))
+            });
             for &i in &members {
                 self.thermo_part[i] = next;
             }
@@ -755,11 +799,18 @@ impl Circulation {
             let y = grid.lat_lon(i).0 * a;
             let kelvin = (-(y * y) / (2.0 * reach * reach)).exp();
             let total = (THERMO_H + h[i]).max(0.0);
-            self.thermo_w[i] = if band(i) { kelvin * (1.0 + ((total - depth) / delta).tanh()) / 2.0 } else { 0.0 };
+            self.thermo_w[i] = if band(i) {
+                kelvin * (1.0 + ((total - depth) / delta).tanh()) / 2.0
+            } else {
+                0.0
+            };
         }
         static ONCE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         if ONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 120 == 0 {
-            eprintln!("dbg thermo sweeps {sweeps} L {:.0} km g' {g_red:.3}", reach / 1e3);
+            eprintln!(
+                "dbg thermo sweeps {sweeps} L {:.0} km g' {g_red:.3}",
+                reach / 1e3
+            );
         }
     }
 
@@ -797,13 +848,20 @@ impl Circulation {
         // upwelling, so the transport keeps the heat.
         // ISOTHERM_THERMO_CONS=0 turns it off.
         let conserve = std::env::var("ISOTHERM_THERMO_CONS").map_or(true, |v| v != "0");
-        let parts = self.thermo_part.iter().filter(|&&p| p != usize::MAX).max().map_or(0, |p| p + 1);
+        let parts = self
+            .thermo_part
+            .iter()
+            .filter(|&&p| p != usize::MAX)
+            .max()
+            .map_or(0, |p| p + 1);
         let mut payback = vec![0.0f64; parts];
         for _ in 0..self.substeps {
             self.old.copy_from_slice(t);
             self.old_deep.copy_from_slice(deep);
             if self.oflux {
-                self.flux_step(grid, water, freezing_k, capacity, h, conserve, parts, t, deep, heat);
+                self.flux_step(
+                    grid, water, freezing_k, capacity, h, conserve, parts, t, deep, heat,
+                );
                 continue;
             }
             if conserve && parts > 0 {
@@ -813,9 +871,14 @@ impl Circulation {
                     if p == usize::MAX || water[i] == Water::Land {
                         continue;
                     }
-                    let own = if water[i] == Water::Open { self.old[i] } else { freezing_k };
+                    let own = if water[i] == Water::Open {
+                        self.old[i]
+                    } else {
+                        freezing_k
+                    };
                     let a = grid.area(i);
-                    sums[p][0] += a * self.upwelling[i] * self.thermo_w[i] * (own - self.old_deep[i]);
+                    sums[p][0] +=
+                        a * self.upwelling[i] * self.thermo_w[i] * (own - self.old_deep[i]);
                     sums[p][1] += a * self.upwelling[i];
                 }
                 for (b, s) in payback.iter_mut().zip(&sums) {
@@ -854,7 +917,11 @@ impl Circulation {
                 // O1 loop: the downwelled water has the temperature of the
                 // late-winter mixed layer (Stommel 1979).
                 // The heat of the warmer surface water stays in the surface.
-                let mut sinking = if self.demon { own.min(self.winter[i]) } else { own };
+                let mut sinking = if self.demon {
+                    own.min(self.winter[i])
+                } else {
+                    own
+                };
                 // O1 loop: water lighter than the deep layer stays on top.
                 if self.stable_sink {
                     sinking = sinking.min(own_deep);
@@ -872,7 +939,11 @@ impl Circulation {
         let deep_capacity = self.deep_capacity;
         if self.demon {
             for i in 0..n {
-                self.month_sum[i] += if water[i] == Water::Open { t[i] } else { freezing_k };
+                self.month_sum[i] += if water[i] == Water::Open {
+                    t[i]
+                } else {
+                    freezing_k
+                };
             }
             self.month_count += 1;
         }
@@ -972,7 +1043,11 @@ impl Circulation {
                 }
                 bottom -= rise * d_i;
             } else {
-                let mut sinking = if self.demon { t_i.min(self.winter[i]) } else { t_i };
+                let mut sinking = if self.demon {
+                    t_i.min(self.winter[i])
+                } else {
+                    t_i
+                };
                 if self.stable_sink {
                     sinking = sinking.min(d_i);
                 }
@@ -1069,7 +1144,10 @@ impl Circulation {
 fn walled_bands(grid: &Grid, setup: &Setup) -> Vec<f64> {
     let n = grid.len();
     let width = (4.0 * std::f64::consts::PI / n as f64).sqrt();
-    let wall: f64 = std::env::var("ISOTHERM_MOC_WALL").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+    let wall: f64 = std::env::var("ISOTHERM_MOC_WALL")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0.0);
     let band = |i: usize| (grid.center(i)[2].clamp(-1.0, 1.0).asin() / width).floor() as i64;
     let mut count = std::collections::HashMap::new();
     for i in 0..n {
