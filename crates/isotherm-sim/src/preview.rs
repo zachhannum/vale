@@ -11,7 +11,7 @@ use crate::advection::Advection;
 use crate::air::Air;
 use crate::circulation::{Circulation, east_north};
 static GMS: std::sync::OnceLock<Option<(f64, f64, f64)>> = std::sync::OnceLock::new();
-static GMS_D: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+static GMS_D: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
 static SLW: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
 static LTS_RH: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
 use crate::grid::{Grid, dot};
@@ -1072,7 +1072,15 @@ impl PreviewModel {
         // temperature gradient, with P̄ the mean rain within the equatorial
         // deformation radius. Rainy columns rise, dry ones sink, and the
         // divergence of each band sums to zero.
-        let deep = *GMS_D.get_or_init(|| std::env::var("ISOTHERM_GMS_D").is_ok_and(|v| v == "1"));
+        // ISOTHERM_GMS_D=2: the share is √w, a deformation radius √2 times
+        // wider, to reach the edge of the Hadley cell (tuned).
+        let deep_mode = *GMS_D.get_or_init(|| {
+            std::env::var("ISOTHERM_GMS_D")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0)
+        });
+        let deep = deep_mode > 0;
         let mut mean_rain = vec![0.0; RAIN_BANDS];
         if deep {
             let mut sums = [[0.0; 2]; RAIN_BANDS];
@@ -1099,7 +1107,9 @@ impl PreviewModel {
             let m_s = h_top - p.cp * t;
             let m = (m_s - p.lv * self.moisture.humidity[i]).max(floor * m_s.max(0.0));
             let f = if deep {
-                self.rain_share[i] * p.lv * (mean_rain[k] - self.lh_rain[i]) * m / m_s.max(1.0)
+                let w = self.rain_share[i].clamp(0.0, 1.0);
+                let w = if deep_mode == 2 { w.sqrt() } else { w };
+                w * p.lv * (mean_rain[k] - self.lh_rain[i]) * m / m_s.max(1.0)
             } else {
                 s.air_density * p.boundary_layer_m * divergence[i] * m
             };
