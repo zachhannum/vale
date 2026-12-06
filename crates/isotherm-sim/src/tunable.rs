@@ -58,6 +58,7 @@ pub const TUNABLES: &[Tunable] = &[
     tunable!(transport_depth_m, 500.0, 3000.0, TUNED),
     tunable!(rain_humidity, 0.7, 1.0, TUNED),
     tunable!(rain_max_humidity, 0.8, 1.0, TUNED),
+    tunable!(rain_lift_m, 0.0, 1000.0, TUNED),
     tunable!(convergence_factor, 0.1, 1.5, TUNED),
     tunable!(drizzle_rate, 0.0, 1.0 / (20.0 * 86_400.0), TUNED),
     tunable!(orographic, 0.5, 1.5, TUNED),

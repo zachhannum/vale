@@ -562,7 +562,11 @@ impl PreviewModel {
             } else {
                 self.supply[i]
             };
-            let precip = water::precipitation(p, q, qs, supply, s.land[i], column, s.dt);
+            // The air rises dry-adiabatically by `rain_lift_m` for the relative
+            // humidity of the rain.
+            let cooling = s.gravity / p.cp * p.rain_lift_m;
+            let qs_top = qs * (-dqs / qs * cooling).exp();
+            let precip = water::precipitation(p, q, qs, qs_top, supply, s.land[i], column, s.dt);
             let rise = upslope - p.boundary_layer_m * divergence[i];
             self.precip[i] = precip;
             self.dbg_r[i] = q / qs;
@@ -1025,25 +1029,79 @@ impl PreviewModel {
         self.supply.copy_from_slice(&self.moisture.humidity);
         self.humidity
             .advect(&self.grid, &s.air_mass, s.dt, &mut self.moisture.humidity);
-        // `dq/dt = K ∇²(q + dq)`. A factor on all cells then keeps the
-        // water `Σ A m q`.
-        let c = s.base_diffusivity / (s.radius_m * s.radius_m);
-        let q = &self.moisture.humidity;
-        self.solver.stencil().apply(q, &mut self.lap);
-        for i in 0..self.grid.len() {
-            self.rhs[i] = c * self.lap[i];
-            self.diag[i] = 1.0 / s.dt;
+        let env = |k: &str, d: f64| -> f64 {
+            std::env::var(k)
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(d)
+        };
+        if env("ISOTHERM_Q_EDDY", 0.0) > 0.0 {
+            // Explicit diffusion in flux form, with a diffusivity that peaks
+            // in the storm tracks.
+            let (peak, width, trop, factor) = (
+                env("ISOTHERM_Q_PEAK", 45.0),
+                env("ISOTHERM_Q_WIDTH", 15.0),
+                env("ISOTHERM_Q_TROP", 0.1),
+                env("ISOTHERM_Q_FACTOR", 1.0),
+            );
+            let n = self.grid.len();
+            let mut rates = vec![[0.0f64; 4]; n];
+            let mut worst: f64 = 0.0;
+            for (i, rate) in rates.iter_mut().enumerate() {
+                let mut sum = 0.0;
+                for (k, e) in self.grid.edges(i).iter().enumerate() {
+                    let j = e.neighbor as usize;
+                    let mid = crate::grid::normalize(crate::grid::add(
+                        self.grid.center(i),
+                        self.grid.center(j),
+                    ));
+                    let lat = mid[2].clamp(-1.0, 1.0).asin().to_degrees();
+                    let h = usize::from(lat < 0.0);
+                    let shape = trop + (1.0 - trop) * (-((lat.abs() - peak) / width).powi(2)).exp();
+                    let kq = factor * self.eddy[h] * shape;
+                    let over = s.air_mass[i].min(s.air_mass[j]) / s.air_mass[i];
+                    let r = kq / (s.radius_m * s.radius_m) * e.length
+                        / (e.distance * self.grid.area(i))
+                        * over;
+                    rate[k] = r;
+                    sum += r;
+                }
+                worst = worst.max(sum * s.dt);
+            }
+            let sub = ((worst / 0.4).ceil() as usize).max(1);
+            let h = s.dt / sub as f64;
+            for _ in 0..sub {
+                self.lap.copy_from_slice(&self.moisture.humidity);
+                for i in 0..n {
+                    let mut d = 0.0;
+                    for (k, e) in self.grid.edges(i).iter().enumerate() {
+                        d += rates[i][k] * (self.lap[e.neighbor as usize] - self.lap[i]);
+                    }
+                    self.moisture.humidity[i] = self.lap[i] + h * d;
+                }
+            }
+            self.delta.fill(0.0);
+        } else {
+            // `dq/dt = K ∇²(q + dq)`. A factor on all cells then keeps the
+            // water `Σ A m q`.
+            let c = s.base_diffusivity / (s.radius_m * s.radius_m);
+            let q = &self.moisture.humidity;
+            self.solver.stencil().apply(q, &mut self.lap);
+            for i in 0..self.grid.len() {
+                self.rhs[i] = c * self.lap[i];
+                self.diag[i] = 1.0 / s.dt;
+            }
+            self.dh.fill(1.0);
+            self.solver.solve_in(
+                &self.grid,
+                &self.diag,
+                c,
+                &self.dh,
+                &self.rhs,
+                &mut self.delta,
+                HUMIDITY_CYCLES,
+            );
         }
-        self.dh.fill(1.0);
-        self.solver.solve_in(
-            &self.grid,
-            &self.diag,
-            c,
-            &self.dh,
-            &self.rhs,
-            &mut self.delta,
-            HUMIDITY_CYCLES,
-        );
         let water = |q: &[f64]| -> f64 {
             (0..q.len())
                 .map(|i| self.grid.area(i) * s.air_mass[i] * q[i])

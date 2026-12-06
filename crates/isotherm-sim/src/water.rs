@@ -91,16 +91,17 @@ pub fn precipitation(
     p: &Params,
     q: f64,
     qs: f64,
+    qs_top: f64,
     supply: f64,
     land: bool,
     column: f64,
     dt: f64,
 ) -> f64 {
-    let r = (q / qs).max(0.0);
+    let r = (q / qs_top).max(0.0);
     let share = (r / p.rain_max_humidity).min(1.0);
     let converged = supply.max(0.0) * share;
     let drizzle = if land {
-        p.drizzle_rate * r.min(1.0) * q.max(0.0) * column
+        p.drizzle_rate * (q / qs).clamp(0.0, 1.0) * q.max(0.0) * column
     } else {
         0.0
     };

@@ -187,6 +187,9 @@ pub struct Params {
     /// The rate at which the water of the air over land falls as rain at
     /// saturation, `1 / τ_p`, in 1/s, after Willeit et al. (2022).
     pub drizzle_rate: f64,
+    /// The height to which the near-surface air rises dry-adiabatically
+    /// for the relative humidity of the rain, in m.
+    pub rain_lift_m: f64,
     /// The factor of the time of the rain in the lift of the air on a
     /// slope.
     pub orographic: f64,
@@ -335,9 +338,10 @@ impl Params {
             rain_time_s: 7200.0,
             rain_humidity: 0.95,
             rain_spread: 0.15,
-            rain_max_humidity: 0.8,
+            rain_max_humidity: 0.95,
             convergence_factor: 1.0,
             drizzle_rate: 1.15e-7,
+            rain_lift_m: 300.0,
             orographic: 1.5,
             cloud_humidity: 0.25,
             cloud_humidity_shift: 0.1,
