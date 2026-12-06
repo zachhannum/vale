@@ -14,6 +14,7 @@ static GMS: std::sync::OnceLock<Option<(f64, f64, f64)>> = std::sync::OnceLock::
 static GMS_D: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
 static STC: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
 static SLW: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+static DSE: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
 static EIS: std::sync::OnceLock<Option<[f64; 6]>> = std::sync::OnceLock::new();
 
 /// R12 loop: ISOTHERM_EIS=max,rh,blend,overlap,warm,mix_km.
@@ -1534,6 +1535,19 @@ impl PreviewModel {
                     self.dh[i] = p.cp + p.lv * p.relative_humidity * dqs;
                 }
             }
+            // R12 loop: ISOTHERM_DSE=f diffuses the dry static energy f cp T
+            // and releases the latent heat where the rain falls, as the
+            // energy-moisture balance model of Fanning and Weaver (1996)
+            // and Weaver et al. (2001): the air gains L_v (P − E).
+            let dse = *DSE.get_or_init(|| {
+                std::env::var("ISOTHERM_DSE")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+            });
+            if let Some(f) = dse {
+                self.h[i] = f * p.cp * t;
+                self.dh[i] = f * p.cp;
+            }
             // The ground and the floes have their own balance, so only open
             // water adds to the heat capacity of the air.
             let surface = if s.land[i] || ice > 0.0 {
@@ -1633,6 +1647,9 @@ impl PreviewModel {
                 clear[2] += (1.0 - a) * (s.window_at(&lw, p.freezing_k, ts, 0.0).0 - w) * area;
                 self.lead_q[i] = (1.0 - a) * (flux + w - water);
                 self.lead_dq[i] = (1.0 - a) * (fa + wa);
+            }
+            if dse.is_some() {
+                net += p.lv * (self.precip[i] - self.evap[i]);
             }
             self.diag[i] = diag;
             self.rhs[i] = net;
