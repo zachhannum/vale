@@ -5010,7 +5010,8 @@ impl Globe {
     }
 
     /// After the pen of an island chain stroke goes up, sends the line to the
-    /// worker. When the chain arrives, sends its texels to the GPU.
+    /// worker. Sends the texels of the laid chain to the GPU when they
+    /// arrive, and then the texels of its erosion.
     fn island_chain(&mut self) {
         let tag = self.tag();
         let Some(active) = &mut self.stroke else {
@@ -5035,21 +5036,24 @@ impl Globe {
             self.islander.request(map, island.line.clone(), erosion);
             island.asked = true;
         }
-        let Some(texels) = self.islander.poll() else {
-            if !self.islander.pending() {
-                // A reset of the heightmap canceled the request.
-                island.done = true;
+        // The laid chain shows at once, and its erosion follows.
+        while let Some((last, texels)) = self.islander.poll() {
+            let count = texels.iter().map(|(_, _, data)| data.len() as u64).sum();
+            self.stats.stamps(active.id, 1, count);
+            for (face, rect, data) in texels {
+                active.touched[face] = Some(union(active.touched[face], rect));
+                let face = face as u32;
+                self.link.push(tag, Op::Upload { face, rect, data });
             }
-            return;
-        };
-        let count = texels.iter().map(|(_, _, data)| data.len() as u64).sum();
-        self.stats.stamps(active.id, 1, count);
-        for (face, rect, data) in texels {
-            active.touched[face] = Some(union(active.touched[face], rect));
-            let face = face as u32;
-            self.link.push(tag, Op::Upload { face, rect, data });
+            if last {
+                island.done = true;
+                return;
+            }
         }
-        island.done = true;
+        if !self.islander.pending() {
+            // A reset of the heightmap canceled the request.
+            island.done = true;
+        }
     }
 
     /// Sends the stamps of this frame to the GPU. After the last stamp of a
