@@ -272,6 +272,10 @@ pub struct PreviewModel {
     /// north, diffusion east, north, wind east, north, the carried column,
     /// count, P, E, the column.
     dbgqf: Vec<[f64; 13]>,
+    /// R13 loop: the shape of the vapor diffusivity at the 37 edges of the
+    /// 5° bands from the south pole, and its yearly sums.
+    qd_shape: [f64; 37],
+    qd_shape_sum: [f64; 38],
     dbgo: [[f64; 4]; 4],
     dbgp: [[f64; 6]; 8],
     /// Loop: the sums of C, E, P of the boxes of ISOTHERM_CBOX, for the
@@ -477,6 +481,8 @@ impl PreviewModel {
             dbgz: [[0.0; 5]; 16],
             dbgeis: [[0.0; 4]; 18],
             dbgqf: vec![[0.0; 13]; grid.len()],
+            qd_shape: [0.0; 37],
+            qd_shape_sum: [0.0; 38],
             dbgo: [[0.0; 4]; 4],
             dbgp: [[0.0; 6]; 8],
             dbgc: vec![[[0.0; 9]; 3]; cboxes().len()],
@@ -2225,6 +2231,14 @@ impl PreviewModel {
             aq(0),
             aq(1)
         );
+        if self.qd_shape_sum[37] > 0.0 {
+            let mut line = String::from("dbgqd shape by 5 deg from 90S:");
+            for k in 0..37 {
+                line += &format!(" {:.2}", self.qd_shape_sum[k] / self.qd_shape_sum[37]);
+            }
+            eprintln!("{line}");
+            self.qd_shape_sum = [0.0; 38];
+        }
         self.dbgqf.iter_mut().for_each(|d| *d = [0.0; 13]);
     }
 
@@ -2279,6 +2293,67 @@ impl PreviewModel {
                 env("ISOTHERM_Q_FACTOR", 1.0),
             );
             let n = self.grid.len();
+            // R13 loop: ISOTHERM_QD_SHAPE=1 takes the shape of the vapor
+            // diffusivity from the baroclinicity of the model: the gradient
+            // of the zonal mean sea-level temperature by 5° band, over its
+            // largest value in the hemisphere, to the power of the eddy
+            // exponent (Lu et al. 2022), as the diffusivity of each hemisphere.
+            // ISOTHERM_QD_SHAPE=2: the Eady growth rate of the zonal model,
+            // f (u1 - u2) (Lindzen and Farrell 1980; Hoskins and Valdes 1990),
+            // in place of the gradient.
+            let shape_mode = env("ISOTHERM_QD_SHAPE", 0.0);
+            let qd_shape = shape_mode > 0.0;
+            if qd_shape {
+                let mut zt = [[0.0f64; 2]; 36];
+                for i in 0..n {
+                    let lat = self.grid.lat_lon(i).0.to_degrees();
+                    let k = ((lat + 90.0) / 5.0).clamp(0.0, 35.0) as usize;
+                    let a = self.grid.area(i);
+                    let x = if shape_mode >= 2.0 {
+                        let [u1, u2] = self.air.layer_u()[i];
+                        let f = (2.0 * s.omega * lat.to_radians().sin()).abs();
+                        (f * (u1 - u2)).max(0.0)
+                    } else {
+                        self.state.temperature[i]
+                    };
+                    zt[k][0] += a * x;
+                    zt[k][1] += a;
+                }
+                let t: Vec<f64> = zt.iter().map(|z| z[0] / z[1]).collect();
+                let mut g = [0.0f64; 37];
+                for k in 1..36 {
+                    g[k] = if shape_mode >= 2.0 {
+                        0.5 * (t[k] + t[k - 1])
+                    } else {
+                        (t[k] - t[k - 1]).abs()
+                    };
+                }
+                let mut sm = [0.0f64; 37];
+                for k in 1..36 {
+                    sm[k] = 0.25 * g[k - 1] + 0.5 * g[k] + 0.25 * g[k + 1];
+                }
+                let top = env("ISOTHERM_QD_POLE", 80.0);
+                let mut most = [0.0f64; 2];
+                for k in 1..36 {
+                    let lat = -90.0 + 5.0 * k as f64;
+                    if lat.abs() <= top {
+                        let h = usize::from(lat < 0.0);
+                        most[h] = most[h].max(sm[k]);
+                    }
+                }
+                let ex = s.params.eddy_exponent;
+                for k in 0..37 {
+                    let lat = -90.0 + 5.0 * k as f64;
+                    let h = usize::from(lat < 0.0);
+                    self.qd_shape[k] = if most[h] > 0.0 {
+                        (sm[k] / most[h]).min(1.0).powf(ex)
+                    } else {
+                        0.0
+                    };
+                    self.qd_shape_sum[k] += self.qd_shape[k];
+                }
+                self.qd_shape_sum[37] += 1.0;
+            }
             // R3 loop: the local factor of the storm tracks, the size of the
             // gradient of the sea-level temperature over its mean in the
             // latitude band, to the power ISOTHERM_Q_LOCAL.
@@ -2331,10 +2406,18 @@ impl PreviewModel {
                         let dm = env("ISOTHERM_QD", 0.0);
                         let pg = s.atmosphere.surface_pressure_pa / s.gravity;
                         // ISOTHERM_QD_TROP: the floor of the shape (default 0).
-                        let g = env("ISOTHERM_QD_TROP", 0.0)
-                            + (1.0 - env("ISOTHERM_QD_TROP", 0.0))
-                                * (-((lat.abs() - peak) / env("ISOTHERM_QD_WIDTH", width)).powi(2))
-                                    .exp();
+                        let g = if qd_shape {
+                            let x = ((lat + 90.0) / 5.0).clamp(0.0, 36.0);
+                            let k = (x.floor() as usize).min(35);
+                            let w = x - k as f64;
+                            ((1.0 - w) * self.qd_shape[k] + w * self.qd_shape[k + 1]).sqrt()
+                        } else {
+                            env("ISOTHERM_QD_TROP", 0.0)
+                                + (1.0 - env("ISOTHERM_QD_TROP", 0.0))
+                                    * (-((lat.abs() - peak) / env("ISOTHERM_QD_WIDTH", width))
+                                        .powi(2))
+                                    .exp()
+                        };
                         factor * dm * pg / s.column_kg * g * g
                     } else if env("ISOTHERM_Q_CX", 0.0) > 0.0 {
                         // A_q = c6 K, with √K = A_T / c5 (Willeit et al. 2022,
