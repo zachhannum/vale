@@ -134,6 +134,16 @@ const ISLET_LEVEL: (f64, f64) = (0.6, 1.35);
 const LOWLAND_M: f64 = 180.0;
 /// Under the sea, the floor rises fastest from this footprint to the coast.
 const SHORE_FROM: f64 = 0.6;
+/// How much the start of that rise moves with the width of the shallow
+/// water, the size in brush radii of the changes of the width, the size of
+/// the gullies, and how much a gully takes from the rise.
+const SHORE_WIDE: f64 = 0.45;
+const SHELF_SIZE: f64 = 0.3;
+const GULLY_SIZE: f64 = 0.08;
+const GULLY: f64 = 0.8;
+const SALT_SHELF: u32 = 0x73_686c;
+/// The passes of the blur of the change of the coast.
+const BLUR_PASSES: usize = 3;
 const LOWLAND_RISE: f64 = 0.35;
 /// Massifs per brush radius of an island, their half-length in brush radii,
 /// their width as a part of their length, their largest angle to the line
@@ -790,6 +800,15 @@ impl Chain {
         // A massif can reach the coast, and there the coast is steep.
         mountains *= smoothstep(0.85, 1.08, f);
 
+        // The shallow water around the islands changes its width along the
+        // coast, and gullies cut its outer slope.
+        let wide =
+            (1.6 * rough(p, SHELF_SIZE * r, self.seed ^ SALT_SHELF, 3, false)).clamp(-1.0, 1.0);
+        let gully = smoothstep(
+            0.45,
+            0.85,
+            rough(p, GULLY_SIZE * r, self.seed ^ SALT_SHELF ^ 1, 3, true),
+        );
         let top = if f >= 1.0 || mountains > 0.0 {
             // A coastal plain that rises slowly inland, and the massifs on it.
             let plain =
@@ -799,7 +818,7 @@ impl Chain {
             // The lumps grow inland, so they do not break up the coast.
             let land = plain + lumps.max(-0.5 * plain) * smoothstep(1.05, 1.35, f);
             let peaks = mountains;
-            let sea = pedestal + (-2.0 - pedestal) * shore(f);
+            let sea = pedestal + (-2.0 - pedestal) * shore(f, wide, gully);
             if f >= 1.0 {
                 land + peaks
             } else {
@@ -808,7 +827,7 @@ impl Chain {
         } else {
             // Under the sea, the footprint rises from the pedestal to the
             // coast, so a shoal block is a bank.
-            pedestal + (-2.0 - pedestal) * shore(f)
+            pedestal + (-2.0 - pedestal) * shore(f, wide, gully)
         };
         old_m + (top - old_m).max(0.0) * edge
     }
@@ -816,9 +835,14 @@ impl Chain {
 
 /// The part of the way from the pedestal to the coast at a footprint `f`:
 /// the sea floor rises near the coast, so the shallow water is narrow.
-fn shore(f: f64) -> f64 {
-    let x = smoothstep(SHORE_FROM, 1.0, f);
-    0.35 * f.clamp(0.0, 1.0) + 0.65 * x * x
+///
+/// `wide` from -1 to 1 makes the shallow water narrower or wider, and
+/// `gully` from 0 to 1 cuts a gully into the slope below it.
+fn shore(f: f64, wide: f64, gully: f64) -> f64 {
+    let from = SHORE_FROM - SHORE_WIDE * wide;
+    let x = smoothstep(from, 1.0, f);
+    let band = 4.0 * x * (1.0 - x);
+    0.35 * f.clamp(0.0, 1.0) + 0.65 * x * x * (1.0 - GULLY * band * gully)
 }
 
 /// Ridged multifractal noise at a point of a plane, from 0 to about 1
@@ -1101,7 +1125,8 @@ fn coasts(
     size: f64,
     elevation: Elevation,
 ) -> Vec<u16> {
-    let mut m: Vec<f64> = eroded.iter().map(|&l| elevation.meters(l)).collect();
+    let eroded_m: Vec<f64> = eroded.iter().map(|&l| elevation.meters(l)).collect();
+    let mut m = eroded_m.clone();
     let cap: Vec<f64> = lifted.iter().map(|&l| elevation.meters(l)).collect();
     let mut sea: Vec<bool> = m.iter().map(|&h| h < 0.0).collect();
     // A hollow under the sea level that does not reach the open sea fills
@@ -1126,6 +1151,9 @@ fn coasts(
         let cap = cap[i];
         let shaped = if sea[i] {
             let d = to_land[i] * cell_km;
+            // The shelf is wide where the coast is sheltered and narrow
+            // where it is open.
+            let shelf_km = shelf_km * (0.15 + 2.2 * (1.0 - exposure[i]).powi(2));
             if d < 2.0 * shelf_km {
                 // The shelf of the waves, and the sediment in the drowned
                 // valleys.
@@ -1152,9 +1180,47 @@ fn coasts(
                 h
             }
         };
-        out.push(elevation.level(shaped.min(cap)).min(lifted[i]));
+        out.push(shaped.min(cap));
     }
-    out
+    // The change of the coast spreads over a few cells, so the new coast
+    // follows a smooth line and not the edges of the cells.
+    let change: Vec<f64> = (0..out.len()).map(|i| out[i] - eroded_m[i]).collect();
+    let change = blur(&change, side);
+    (0..out.len())
+        .map(|i| {
+            let m = (eroded_m[i] + change[i]).min(cap[i]);
+            elevation.level(m).min(lifted[i])
+        })
+        .collect()
+}
+
+/// A blur of a square of `side` cells with weights 1, 2, 1 on each axis,
+/// `BLUR_PASSES` times.
+fn blur(v: &[f64], side: usize) -> Vec<f64> {
+    let pass = |v: &[f64], dx: usize, dy: usize| -> Vec<f64> {
+        (0..v.len())
+            .map(|i| {
+                let (x, y) = (i % side, i / side);
+                let a = if x >= dx && y >= dy {
+                    v[i - dx - dy * side]
+                } else {
+                    v[i]
+                };
+                let b = if x + dx < side && y + dy < side {
+                    v[i + dx + dy * side]
+                } else {
+                    v[i]
+                };
+                0.25 * a + 0.5 * v[i] + 0.25 * b
+            })
+            .collect()
+    };
+    let mut v = v.to_vec();
+    for _ in 0..BLUR_PASSES {
+        v = pass(&v, 1, 0);
+        v = pass(&v, 0, 1);
+    }
+    v
 }
 
 /// Wears the coast with waves. On each of `WAVE_STEPS` steps, each land
