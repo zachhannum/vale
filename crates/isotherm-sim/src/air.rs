@@ -694,6 +694,9 @@ impl Air {
             let u2 = self.zonal.output().u2;
             let u1 = self.zonal.output().u1;
             let mean = std::env::var("ISOTHERM_ADV_MEAN").is_ok_and(|v| v == "1");
+            // R5 loop: ISOTHERM_ADV_WARM=1 carries only the warm part, and
+            // the cold domes stay in place.
+            let warm_only = std::env::var("ISOTHERM_ADV_WARM").is_ok_and(|v| v == "1");
             let mut out = self.temperature_d.clone();
             for row in &self.rows {
                 if row.len() < 3 {
@@ -719,10 +722,11 @@ impl Air {
                         let mut d = (lons[a] - lons[b]) * u.signum();
                         d = d.rem_euclid(2.0 * std::f64::consts::PI) / (2.0 * std::f64::consts::PI) * circle;
                         let w = (-d / l).exp() * self.grid_d.area(j);
-                        sum += w * self.temperature_d[j];
+                        let t = self.temperature_d[j];
+                        sum += w * if warm_only { t.max(0.0) } else { t };
                         wsum += w;
                     }
-                    out[i] = sum / wsum;
+                    out[i] = sum / wsum + if warm_only { self.temperature_d[i].min(0.0) } else { 0.0 };
                 }
             }
             self.temperature_d = out;
