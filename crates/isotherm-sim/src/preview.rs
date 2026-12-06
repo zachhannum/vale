@@ -12,6 +12,7 @@ use crate::air::Air;
 use crate::circulation::{Circulation, east_north};
 static GMS: std::sync::OnceLock<Option<(f64, f64, f64)>> = std::sync::OnceLock::new();
 static GMS_D: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+static STC: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
 static SLW: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
 static LTS_RH: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
 use crate::grid::{Grid, dot};
@@ -979,7 +980,30 @@ impl PreviewModel {
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(0)
             });
-            self.cloud[i] = if slw > 0 && !(slw == 3 && s.land[i]) {
+            // R11 loop: ISOTHERM_STC=1 adds the synoptic vertical velocity
+            // w_syn = c8 √K, c8 = 1e-3, to the rise of the cloud, as
+            // w_eff = w + c_weff w_syn, c_weff = 0.25 (Willeit et al. 2022,
+            // Eqs. A57, A63), with √K = A / c5 from the eddy diffusivity A
+            // (Eq. A50). 2: the cloud of the humidity of their Eq. A62,
+            // (0.47 + 0.5 tanh(200 s/m · w_eff)) r^1.5.
+            let stc = *STC.get_or_init(|| {
+                std::env::var("ISOTHERM_STC")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0)
+            });
+            let rise = if stc > 0 {
+                let lat = self.grid.lat_lon(i).0.to_degrees();
+                let root = self.eddy[usize::from(lat < 0.0)] * syn_shape(lat) / SYN_C5_M;
+                rise + 0.25 * 1.0e-3 * root
+            } else {
+                rise
+            };
+            self.cloud[i] = if stc == 2 {
+                let r = (q / qs_cloud).clamp(0.0, 1.0);
+                ((0.47 + 0.5 * (200.0 * rise).tanh()).clamp(0.0, 1.0) * r.powf(1.5))
+                    .max(water::convective_cloud(p, precip))
+            } else if slw > 0 && !(slw == 3 && s.land[i]) {
                 let critical =
                     p.cloud_humidity - p.cloud_humidity_shift * (rise / p.cloud_speed).tanh();
                 let humid = ((q / qs_cloud - critical) / (1.0 - critical)).clamp(0.0, 1.0);
