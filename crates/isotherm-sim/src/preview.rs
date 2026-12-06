@@ -995,11 +995,12 @@ impl PreviewModel {
             let rise = if stc > 0 {
                 let lat = self.grid.lat_lon(i).0.to_degrees();
                 let root = self.eddy[usize::from(lat < 0.0)] * syn_shape(lat) / SYN_C5_M;
-                rise + 0.25 * 1.0e-3 * root
+                // 3: the cloud of Eq. A62 with c_weff = 1 (tuned).
+                rise + if stc == 3 { 1.0 } else { 0.25 } * 1.0e-3 * root
             } else {
                 rise
             };
-            self.cloud[i] = if stc == 2 {
+            self.cloud[i] = if stc >= 2 {
                 let r = (q / qs_cloud).clamp(0.0, 1.0);
                 ((0.47 + 0.5 * (200.0 * rise).tanh()).clamp(0.0, 1.0) * r.powf(1.5))
                     .max(water::convective_cloud(p, precip))
