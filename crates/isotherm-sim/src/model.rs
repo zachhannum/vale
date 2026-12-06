@@ -311,7 +311,7 @@ impl Params {
             break_distance: Closure::EARTH.break_distance,
             ocean_diffusivity: 2.6e3,
             ocean_deep_m: 350.0,
-            eddy_exponent: 2.6,
+            eddy_exponent: 2.0,
             reference_gradient: 6.3e-6,
             current_heat: 1.0,
             max_rotation_factor: 100.0,
