@@ -107,15 +107,11 @@ const SHELF_M: f64 = -55.0;
 /// valley.
 const FILL: f64 = 0.65;
 /// The exposure of a coast is the part of the sea in a circle of this
-/// radius in kilometers. A coast with more than `CLIFF_EXPOSURE` retreats by
-/// up to `RETREAT_KM` and leaves a cliff, if its land is higher than
-/// `CLIFF_M`.
+/// radius in kilometers. A coast with less exposure than `SHELTERED` and
+/// lower than `BEACH_M` gets a beach plain, out to `BEACH_KM` from the
+/// coast.
 const EXPOSURE_KM: f64 = 8.0;
-const CLIFF_EXPOSURE: (f64, f64) = (0.45, 0.75);
-const RETREAT_KM: f64 = 1.6;
-const CLIFF_M: f64 = 25.0;
-/// A sheltered coast lower than `BEACH_M` gets a beach plain, out to
-/// `BEACH_KM` from the coast.
+const SHELTERED: f64 = 0.45;
 const BEACH_M: f64 = 30.0;
 const BEACH_KM: f64 = 2.5;
 
@@ -164,18 +160,29 @@ const SALT_HILLS: u32 = 0x68_696c;
 /// No stretch of the chain longer than this many brush radii is without
 /// land.
 const EMPTY: f64 = 3.0;
-/// The coves and the small headlands: the band of the footprint near the
-/// coast where they are, their largest size in brush radii, and their
-/// strength.
-const COVE_BAND: f64 = 0.3;
-const COVE_SIZE: f64 = 0.12;
-const COVES: f64 = 0.2;
 /// The roughness of the coast: the size of its patches in brush radii, and
 /// the value of its noise where the rough stretches start. About a third of
 /// the coast is rough.
 const ROUGH_SIZE: f64 = 1.2;
 const ROUGH_FROM: f64 = 0.1;
 const SALT_ROUGH: u32 = 0x72_6768;
+const SALT_HARD: u32 = 0x68_7264;
+/// The rock of the coast: its hardness on the smooth stretches, how much
+/// the rough stretches mix hard and soft rock, the size of the mix in brush
+/// radii, and the hardness that high ground adds.
+const HARD_BASE: f64 = 0.35;
+const HARD_MIX: f64 = 1.0;
+const HARD_SIZE: f64 = 0.09;
+const HEIGHT_HARD: f64 = 0.2;
+/// The waves: the number of steps, the most that fully soft rock wears back
+/// in kilometers, the radius in kilometers of the exposure that gives the
+/// energy, the exposures of no energy and of full energy, and the depth of
+/// the worn platform in meters.
+const WAVE_STEPS: usize = 60;
+const WAVE_KM: f64 = 30.0;
+const WAVE_REACH_KM: f64 = 6.0;
+const WAVE_EXPOSURE: (f64, f64) = (0.3, 0.7);
+const WAVE_PLATFORM_M: f64 = -4.0;
 
 /// The noise of the outlines: its largest features in brush radii and its
 /// height as a part of the setting. It is largest near sea level, so it
@@ -644,6 +651,23 @@ fn brushes_of(circles: &[(V3, f64)]) -> Vec<ErodeBrush> {
 }
 
 impl Chain {
+    /// The hardness of the rock of the coast at unit direction `p`, from 0
+    /// to 1, before the height adds to it. The smooth stretches of the coast
+    /// have even rock, and the rough ones mix hard and soft rock.
+    fn hardness(&self, p: V3, r: f64) -> f64 {
+        let patch = rough(p, ROUGH_SIZE * r, self.seed ^ SALT_ROUGH, 2, false);
+        let rough_part = smoothstep(ROUGH_FROM, ROUGH_FROM + 0.35, patch);
+        // A mild mix of rock everywhere gives the coast its bays, and a
+        // strong small mix on the rough stretches gives coves and stacks.
+        let bays = rough(p, HARD_SIZE * r, self.seed ^ SALT_HARD, 3, false);
+        let coves = rough(p, 0.3 * HARD_SIZE * r, self.seed ^ SALT_HARD ^ 5, 3, false);
+        // The rock is in patches that are clearly hard or clearly soft.
+        let patches = smoothstep(-0.12, 0.12, bays + rough_part * coves);
+        let contrast = HARD_MIX * (0.5 + 0.5 * rough_part);
+        let rock = 0.08 + 0.9 * patches;
+        (HARD_BASE + (rock - HARD_BASE) * contrast).clamp(0.0, 1.0)
+    }
+
     /// The across place of the axis of the chain at `u` along the line.
     fn axis(&self, u: f64, r: f64) -> f64 {
         let n = |size: f64, b: u32| noise1(u / (size * r), SALT_BEND, b, self.seed).0;
@@ -762,15 +786,6 @@ impl Chain {
             let crests = ridged(along / (GRAIN * spacing), side / spacing, m.seed);
             let e = m.height_m * reach * (0.2 + crests);
             mountains = soft_max(mountains, e, 0.03 * height);
-        }
-        // Coves and small headlands near the coast, more where the coast is
-        // rocky.
-        let band = 1.0 - ((f - 1.0) / COVE_BAND).abs().min(1.0);
-        if band > 0.0 {
-            let rocky = smoothstep(0.0, 0.25 * height, mountains);
-            let part = (rough_part * (0.7 + 0.6 * rocky)).min(1.0);
-            let n = rough(p, COVE_SIZE * r, self.seed ^ SALT_OUTLINE ^ 3, 5, true);
-            f += COVES * part * band * n;
         }
         // A massif can reach the coast, and there the coast is steep.
         mountains *= smoothstep(0.85, 1.08, f);
@@ -1027,9 +1042,12 @@ pub fn erode_island_chain(
     let plan = line.plan_all();
     // Whether each cell is on the part of the line of the group.
     let mine: Vec<Cell<bool>> = erosion.levels().iter().map(|_| Cell::new(false)).collect();
+    let hard: Vec<Cell<f64>> = erosion.levels().iter().map(|_| Cell::new(1.0)).collect();
+    let r = line.spec.radius;
     erosion.lift_cells(&brushes, |i, dir, now| match plan.line.place(dir) {
         LinePlace::On(at) => {
             mine[i].set(at.u >= own.0 && at.u < own.1);
+            hard[i].set(chain.hardness(dir, r));
             Some(plan.level_of(now, at, dir))
         }
         _ => None,
@@ -1049,7 +1067,16 @@ pub fn erode_island_chain(
     let eroded = erosion.levels().to_vec();
     let cell_km = erosion.cell_angle() * line.spec.world_km;
     let size = line.spec.radius * line.spec.world_km / ISLANDS_RADIUS_KM;
-    let mut shaped = coasts(&lifted, &eroded, erosion.side(), cell_km, size, elevation);
+    let hard: Vec<f64> = hard.into_iter().map(Cell::into_inner).collect();
+    let mut shaped = coasts(
+        &lifted,
+        &eroded,
+        &hard,
+        erosion.side(),
+        cell_km,
+        size,
+        elevation,
+    );
     for (i, level) in shaped.iter_mut().enumerate() {
         if !mine[i].get() {
             *level = lifted[i];
@@ -1068,6 +1095,7 @@ pub fn erode_island_chain(
 fn coasts(
     lifted: &[u16],
     eroded: &[u16],
+    hard: &[f64],
     side: usize,
     cell_km: f64,
     size: f64,
@@ -1087,6 +1115,7 @@ fn coasts(
     }
     // The distance of each sea cell to the land, and of each land cell to
     // the sea, in kilometers.
+    waves(&mut m, &mut sea, &cap, hard, side, cell_km, size);
     let to_land = distances(&sea, side, true);
     let to_sea = distances(&sea, side, false);
     let exposure = exposure(&sea, side, (EXPOSURE_KM * size / cell_km).max(1.5));
@@ -1115,13 +1144,7 @@ fn coasts(
         } else {
             let d = to_sea[i] * cell_km;
             let e = exposure[i];
-            let retreat =
-                RETREAT_KM * size.sqrt() * smoothstep(CLIFF_EXPOSURE.0, CLIFF_EXPOSURE.1, e);
-            if h > CLIFF_M && d < retreat {
-                // The waves cut the headland back, and the land behind it
-                // stands as a cliff.
-                SHELF_M * 0.2
-            } else if h < BEACH_M && e < CLIFF_EXPOSURE.0 && d < BEACH_KM * size.sqrt() {
+            if h < BEACH_M && e < SHELTERED && d < BEACH_KM * size.sqrt() {
                 // A sheltered low coast gets a beach plain.
                 let k = smoothstep(0.0, BEACH_KM * size.sqrt(), d);
                 h.min(1.5 + (h - 1.5) * (0.25 + 0.75 * k))
@@ -1132,6 +1155,62 @@ fn coasts(
         out.push(elevation.level(shaped.min(cap)).min(lifted[i]));
     }
     out
+}
+
+/// Wears the coast with waves. On each of `WAVE_STEPS` steps, each land
+/// cell next to the sea wears by the wave energy that reaches it, from its
+/// exposure to the open sea, times the softness of its rock. A cell that
+/// wears through becomes a shallow platform under the sea. Exposed points
+/// wear fastest and sheltered bays slowest, so soft rock between hard
+/// points wears into bays, hard rock stays as headlands and stacks, and
+/// even rock wears to smooth arcs. `cap` is the height of each cell before
+/// the rivers, in meters, and high ground is harder.
+fn waves(
+    m: &mut [f64],
+    sea: &mut [bool],
+    cap: &[f64],
+    hard: &[f64],
+    side: usize,
+    cell_km: f64,
+    size: f64,
+) {
+    let reach = (WAVE_REACH_KM * size.sqrt() / cell_km).max(2.0);
+    // The wear of a step, as a part of a cell, for fully soft rock in full
+    // energy.
+    let rate = WAVE_KM * size.sqrt() / (WAVE_STEPS as f64 * cell_km);
+    let rock: Vec<f64> = (hard.iter().zip(cap))
+        .map(|(&h, &c)| (h + HEIGHT_HARD * smoothstep(50.0, 800.0, c)).clamp(0.0, 1.0))
+        .collect();
+    let mut worn = vec![0.0f64; m.len()];
+    for step in 0..WAVE_STEPS {
+        let open = exposure(sea, side, reach);
+        let mut through = Vec::new();
+        for y in 1..side.saturating_sub(1) {
+            for x in 1..side - 1 {
+                let i = y * side + x;
+                if sea[i] {
+                    continue;
+                }
+                let by_sea = sea[i - 1] || sea[i + 1] || sea[i - side] || sea[i + side];
+                if !by_sea {
+                    continue;
+                }
+                let energy = smoothstep(WAVE_EXPOSURE.0, WAVE_EXPOSURE.1, open[i]);
+                let soft = (1.0 - rock[i]).powf(2.5);
+                worn[i] += rate * energy * soft;
+                if worn[i] >= 1.0 {
+                    through.push(i);
+                }
+            }
+        }
+        for i in through {
+            sea[i] = true;
+            // The platform is deeper where the waves wore through earlier,
+            // so it slopes down from the coast.
+            let age = (WAVE_STEPS - step) as f64 / WAVE_STEPS as f64;
+            m[i] = WAVE_PLATFORM_M * (1.0 + 5.0 * age);
+        }
+    }
 }
 
 /// The sea cells that the sea at the edge of a square of `side` cells
