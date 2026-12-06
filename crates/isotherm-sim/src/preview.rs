@@ -14,6 +14,35 @@ static GMS: std::sync::OnceLock<Option<(f64, f64, f64)>> = std::sync::OnceLock::
 static GMS_D: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
 static STC: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
 static SLW: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+static EIS: std::sync::OnceLock<Option<[f64; 5]>> = std::sync::OnceLock::new();
+
+/// R12 loop: ISOTHERM_EIS=max,rh,blend,overlap,warm.
+fn eis_switch() -> Option<[f64; 5]> {
+    *EIS.get_or_init(|| {
+        let v = std::env::var("ISOTHERM_EIS").ok()?;
+        let x: Vec<f64> = v.split(',').filter_map(|x| x.parse().ok()).collect();
+        let get = |k: usize, d: f64| x.get(k).copied().unwrap_or(d);
+        Some([
+            get(0, 1.0),
+            get(1, 1.0),
+            get(2, 0.0),
+            get(3, 0.0),
+            get(4, 0.0),
+        ])
+    })
+}
+
+/// The temperature of saturated air with the moist static energy of air at
+/// `t` and the relative humidity `rh`, at the pressure `ps`.
+fn moist_start(t: f64, rh: f64, ps: f64, cp: f64, lv: f64) -> f64 {
+    let h = cp * t + lv * rh * saturation(t, ps).0;
+    let mut x = t;
+    for _ in 0..6 {
+        let (q, dq) = saturation(x, ps);
+        x -= (cp * x + lv * q - h) / (cp + lv * dq);
+    }
+    x
+}
 static LTS_RH: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
 use crate::grid::{Grid, dot};
 use crate::humidity::Humidity;
@@ -235,6 +264,8 @@ pub struct PreviewModel {
     usyn_on: bool,
     dbg: [[f64; 7]; 7],
     dbgz: [[f64; 5]; 16],
+    /// R12 loop: sea area, EIS, low cloud, cloud, by 10° band.
+    dbgeis: [[f64; 4]; 18],
     dbgo: [[f64; 4]; 4],
     dbgp: [[f64; 6]; 8],
     /// Loop: the sums of C, E, P of the boxes of ISOTHERM_CBOX, for the
@@ -438,6 +469,7 @@ impl PreviewModel {
             mass_mode: std::env::var("ISOTHERM_RAIN_C").is_ok_and(|v| v == "mass"),
             dbg: [[0.0; 7]; 7],
             dbgz: [[0.0; 5]; 16],
+            dbgeis: [[0.0; 4]; 18],
             dbgo: [[0.0; 4]; 4],
             dbgp: [[0.0; 6]; 8],
             dbgc: vec![[[0.0; 9]; 3]; cboxes().len()],
@@ -1026,7 +1058,63 @@ impl PreviewModel {
             // The free air follows the moist adiabat of the convection of
             // the band (weak temperature gradients, Sobel and Bretherton
             // 2000).
-            if let (Some(max), false) = (self.lts, s.land[i]) {
+            // R12 loop: ISOTHERM_EIS=max,rh,blend,overlap,warm sets the low
+            // cloud of the sea from the estimated inversion strength of
+            // Wood and Bretherton (2006): EIS = LTS − Γ_m^850 (z700 − LCL)
+            // (their Eqs. 4-6), and CF = 0.14 + 0.060 EIS (their Sect. 3),
+            // up to `max`. The free air at 700 hPa is on the moist adiabat
+            // of air at the relative humidity `rh` (Emanuel, Neelin and
+            // Bretherton 1994), from the local air temperature plus `warm`
+            // K (the warm sector, Juckes 2000; tuned), or with `blend` 1
+            // from the band temperature of the weak temperature gradient by
+            // its share. The LCL is 125 m/K (T − T_d), with T − T_d =
+            // (100 − RH%)/5 K (Lawrence 2005). `overlap` 1 overlaps the low
+            // cloud at random with the cloud of the humidity, 0 takes the
+            // larger.
+            if let (Some([max, rh, blend, overlap, warm]), false) = (eis_switch(), s.land[i]) {
+                let local = t + warm;
+                let t0 = if blend > 0.0 {
+                    w * band + (1.0 - w) * local
+                } else {
+                    local
+                };
+                let start = moist_start(t0, rh, ps, p.cp, p.lv);
+                let ra = p.gas_constant;
+                let top = 70_000.0_f64.min(ps);
+                let t700 = theta_700(start, ps, ra, p.cp, p.lv) * (top / 100_000.0).powf(ra / p.cp);
+                let theta_s = t * (100_000.0 / ps).powf(ra / p.cp);
+                let lts = t700 * (100_000.0 / top).powf(ra / p.cp) - theta_s;
+                let g = s.gravity;
+                let z700 = ra * t / g * (ps / top).ln();
+                let rh0 = (q / qs_cloud).clamp(0.0, 1.0);
+                let lcl = 125.0 * (100.0 - 100.0 * rh0) / 5.0;
+                let tm = 0.5 * (t + t700);
+                let qm = saturation(tm, 85_000.0).0;
+                let rv = ra / 0.622;
+                let gamma = g / p.cp
+                    * (1.0
+                        - (1.0 + p.lv * qm / (ra * tm))
+                            / (1.0 + p.lv * p.lv * qm / (p.cp * rv * tm * tm)));
+                let eis = lts - gamma * (z700 - lcl).max(0.0);
+                let low = (0.14 + 0.060 * eis).clamp(0.0, max);
+                let c = self.cloud[i];
+                let total = if overlap > 0.0 {
+                    1.0 - (1.0 - c) * (1.0 - low)
+                } else {
+                    c.max(low)
+                };
+                if low > c {
+                    self.cloud_kind[i] = 2;
+                }
+                self.cloud[i] = total;
+                let lat = self.grid.lat_lon(i).0.to_degrees();
+                let d = &mut self.dbgeis[((lat + 90.0) / 10.0).clamp(0.0, 17.0) as usize];
+                let a = self.grid.area(i);
+                d[0] += a;
+                d[1] += a * eis;
+                d[2] += a * low;
+                d[3] += a * total;
+            } else if let (Some(max), false) = (self.lts, s.land[i]) {
                 // R10 loop: ISOTHERM_LTS_RH=r starts the moist adiabat
                 // from the moist static energy of air at the relative
                 // humidity r, not from saturated air: the free troposphere
@@ -2236,6 +2324,18 @@ impl PreviewModel {
                 );
             }
             self.dbgz = [[0.0; 5]; 16];
+            for (k, d) in self.dbgeis.iter().enumerate() {
+                if d[0] > 0.0 {
+                    eprintln!(
+                        "dbgeis {:4.0}: EIS {:.1} low {:.2} cloud {:.2}",
+                        -85.0 + 10.0 * k as f64,
+                        d[1] / d[0],
+                        d[2] / d[0],
+                        d[3] / d[0]
+                    );
+                }
+            }
+            self.dbgeis = [[0.0; 4]; 18];
             for (k, o) in self.dbgo.iter().enumerate() {
                 let name = ["cold tongue", "Peru coast", "N Pacific gyre", "W Pacific"][k];
                 eprintln!(
