@@ -48,7 +48,7 @@ pub const ISLANDS_ERODE_RATE: f64 = 10.0;
 /// The depth of the crest of the pedestal under the chain, in meters. It
 /// changes along the chain between these depths, over about `SILL_SIZE`
 /// brush radii, so some straits are shallow and some are deep.
-const SILL_M: (f64, f64) = (-180.0, -2400.0);
+const SILL_M: (f64, f64) = (-700.0, -2800.0);
 const SILL_SIZE: f64 = 2.5;
 /// The pedestal is a ridge that reaches the old floor at this part of the
 /// radius from the axis. Its crest is `PEDESTAL_IN` wide.
@@ -705,8 +705,12 @@ impl Chain {
 
         // The pedestal under the chain.
         let out = across.abs() / r;
-        let sill = noise1(at.u / (SILL_SIZE * r), SALT_SILL, 0, self.seed).0;
-        let sill = SILL_M.0 + (SILL_M.1 - SILL_M.0) * smoothstep(-0.7, 0.7, sill);
+        // The depth of the crest changes along the chain and across it, in
+        // patches.
+        let along = noise1(at.u / (SILL_SIZE * r), SALT_SILL, 0, self.seed).0;
+        let patches = rough(p, 0.6 * r, self.seed ^ SALT_SILL ^ 2, 3, false);
+        let sill =
+            SILL_M.0 + (SILL_M.1 - SILL_M.0) * smoothstep(-0.6, 0.6, 0.6 * along + 1.2 * patches);
         // The flanks of the ridge are steep at the top and gentle at the
         // foot.
         // The crest and the flanks change their width along the chain.
@@ -1153,7 +1157,10 @@ fn coasts(
             let d = to_land[i] * cell_km;
             // The shelf is wide where the coast is sheltered and narrow
             // where it is open.
-            let shelf_km = shelf_km * (0.15 + 2.2 * (1.0 - exposure[i]).powi(2));
+            // It is also wide off soft rock and narrow off hard rock.
+            let soft = 1.0 - hard[i];
+            let shelf_km =
+                shelf_km * (0.15 + 2.2 * (1.0 - exposure[i]).powi(2)) * (0.3 + 1.4 * soft);
             if d < 2.0 * shelf_km {
                 // The shelf of the waves, and the sediment in the drowned
                 // valleys.
