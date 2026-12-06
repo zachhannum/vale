@@ -1606,8 +1606,12 @@ impl Erosion {
             if weights[i] <= 0.0 || to == OUT {
                 continue;
             }
-            let mut to = cell(to);
             let height = self.heights[i];
+            if !limits.holds(f64::from(height)) {
+                // The cell keeps its height.
+                continue;
+            }
+            let mut to = cell(to);
             if self.routes() && height <= self.heights[to] {
                 // The noise of the flow gave a receiver that is not lower.
                 // The cell drains to its lowest neighbor.

@@ -435,13 +435,12 @@ const OCEAN_CELL: u8 = 3;
 struct LevelQueue {
     /// The lowest level of the cells.
     low: u16,
-    /// The first and the last cell in at each level above `low`.
-    first: Vec<u32>,
-    last: Vec<u32>,
-    /// The cell after each cell at its level.
-    next: Vec<u32>,
-    /// The level of the last cell out, above `low`.
+    /// The cells in at each level above `low`, in order.
+    levels: Vec<Vec<u32>>,
+    /// The level of the last cell out, above `low`, and the count of its
+    /// cells out.
     at: usize,
+    out: usize,
 }
 
 impl LevelQueue {
@@ -449,34 +448,30 @@ impl LevelQueue {
     fn new(levels: &[u16]) -> LevelQueue {
         let low = levels.iter().copied().min().unwrap_or(0);
         let high = levels.iter().copied().max().unwrap_or(0);
-        let size = usize::from(high - low) + 1;
         LevelQueue {
             low,
-            first: vec![NONE; size],
-            last: vec![NONE; size],
-            next: vec![NONE; levels.len()],
+            levels: vec![Vec::new(); usize::from(high - low) + 1],
             at: 0,
+            out: 0,
         }
     }
 
     fn push(&mut self, level: u16, i: u32) {
         let k = usize::from(level - self.low);
         debug_assert!(k >= self.at, "a cell below the last cell out");
-        match self.first[k] {
-            NONE => self.first[k] = i,
-            _ => self.next[self.last[k] as usize] = i,
-        }
-        self.last[k] = i;
+        self.levels[k].push(i);
     }
 
     fn pop(&mut self) -> Option<(u16, u32)> {
-        while self.at < self.first.len() {
-            let i = self.first[self.at];
-            if i != NONE {
-                self.first[self.at] = self.next[i as usize];
+        while self.at < self.levels.len() {
+            if let Some(&i) = self.levels[self.at].get(self.out) {
+                self.out += 1;
                 return Some((self.low + self.at as u16, i));
             }
+            // The level is empty, and no cell comes in at it again.
+            self.levels[self.at] = Vec::new();
             self.at += 1;
+            self.out = 0;
         }
         None
     }
