@@ -102,6 +102,22 @@ struct PreviewParts {
 }
 
 /// A run of the model on one world, on the CPU.
+/// Loop: the boxes of ISOTHERM_CBOX, `name,south,north,west,east;...`.
+fn cboxes() -> &'static [(String, f64, f64, f64, f64)] {
+    static BOXES: std::sync::OnceLock<Vec<(String, f64, f64, f64, f64)>> = std::sync::OnceLock::new();
+    BOXES.get_or_init(|| {
+        std::env::var("ISOTHERM_CBOX")
+            .unwrap_or_default()
+            .split(';')
+            .filter_map(|b| {
+                let v: Vec<&str> = b.split(',').collect();
+                let n = |k: usize| v.get(k)?.parse::<f64>().ok();
+                Some((v.first()?.to_string(), n(1)?, n(2)?, n(3)?, n(4)?))
+            })
+            .collect()
+    })
+}
+
 /// The latitude shape of the synoptic eddy energy, from 0 to 1.
 fn syn_shape(lat: f64) -> f64 {
     let env = |k: &str, d: f64| -> f64 {
@@ -177,6 +193,9 @@ pub struct PreviewModel {
     dbg: [[f64; 7]; 7],
     dbgz: [[f64; 5]; 16],
     dbgo: [[f64; 4]; 4],
+    /// Loop: the sums of C, E, P of the boxes of ISOTHERM_CBOX, for the
+    /// year, JJA and DJF: count, C, E, P.
+    dbgc: Vec<[[f64; 4]; 3]>,
     oht: [f64; 37],
     oht_deep: Vec<f64>,
     snowfall: Vec<f64>,
@@ -326,6 +345,7 @@ impl PreviewModel {
             dbg: [[0.0; 7]; 7],
             dbgz: [[0.0; 5]; 16],
             dbgo: [[0.0; 4]; 4],
+            dbgc: vec![[[0.0; 4]; 3]; cboxes().len()],
             oht: [0.0; 37],
             oht_deep: zeros(),
             snowfall: zeros(),
@@ -1304,6 +1324,20 @@ impl PreviewModel {
                 o[2] += self.state.deep[i] - 273.15;
                 o[3] += up * 50.0 * DAY_S;
             }
+            for (k, b) in cboxes().iter().enumerate() {
+                let lon_in = if b.3 <= b.4 { (b.3..=b.4).contains(&lon) } else { lon >= b.3 || lon <= b.4 };
+                if s.land[i] && (b.1..=b.2).contains(&lat) && lon_in {
+                    let m = self.ledger.month();
+                    let season = [Some(0), if (5..8).contains(&m) { Some(1) } else { None }, if m == 11 || m < 2 { Some(2) } else { None }];
+                    for q in season.into_iter().flatten() {
+                        let d = &mut self.dbgc[k][q];
+                        d[0] += 1.0;
+                        d[1] += self.conv_avg[i] * DAY_S;
+                        d[2] += self.evap[i] * DAY_S;
+                        d[3] += self.precip[i] * DAY_S;
+                    }
+                }
+            }
             if lat.abs() < 20.0 {
                 let a = self.grid.area(i);
                 let z = &mut self.dbgz[((lat + 20.0) / 2.5) as usize];
@@ -1406,6 +1440,11 @@ impl PreviewModel {
                 );
             }
             self.dbgo = [[0.0; 4]; 4];
+            for (b, d) in cboxes().iter().zip(&mut self.dbgc) {
+                let f = |x: &[f64; 4]| format!("C {:.2} E {:.2} P {:.2}", x[1] / x[0].max(1.0), x[2] / x[0].max(1.0), x[3] / x[0].max(1.0));
+                eprintln!("dbgc {}: year {} | JJA {} | DJF {}", b.0, f(&d[0]), f(&d[1]), f(&d[2]));
+                *d = [[0.0; 4]; 3];
+            }
             // The northward heat transport of the ocean at each 10° from
             // the convergence of the bands, in PW.
             let steps = self.oht[36].max(1.0);
