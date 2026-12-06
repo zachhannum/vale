@@ -10,7 +10,7 @@ use isotherm_world::World;
 use crate::advection::Advection;
 use crate::air::Air;
 use crate::circulation::{Circulation, east_north};
-static GMS: std::sync::OnceLock<Option<(f64, f64)>> = std::sync::OnceLock::new();
+static GMS: std::sync::OnceLock<Option<(f64, f64, f64)>> = std::sync::OnceLock::new();
 static SLW: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
 static LTS_RH: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
 use crate::grid::{Grid, dot};
@@ -1049,10 +1049,14 @@ impl PreviewModel {
     /// is cut by `cut` times the share of the weak temperature gradient, in
     /// flux form, where the divergent circulation carries the heat.
     fn divergent_energy(&mut self) {
-        let Some((floor, cut)) = *GMS.get_or_init(|| {
+        let Some((floor, cut, closure)) = *GMS.get_or_init(|| {
             let v = std::env::var("ISOTHERM_GMS").ok()?;
-            let (a, b) = v.split_once(',').unwrap_or((&v, "0"));
-            Some((a.parse::<f64>().ok()?, b.parse::<f64>().ok()?))
+            let x: Vec<f64> = v.split(',').filter_map(|x| x.parse().ok()).collect();
+            Some((
+                *x.first()?,
+                x.get(1).copied().unwrap_or(0.0),
+                x.get(2).copied().unwrap_or(0.0),
+            ))
         }) else {
             return;
         };
@@ -1075,9 +1079,32 @@ impl PreviewModel {
         }
         let mean = sum / area;
         let mut gross = 0.0;
-        for i in 0..n {
-            self.e_gms[i] -= mean;
-            gross += self.e_gms[i].abs() * self.grid.area(i);
+        if closure > 0.0 {
+            // The overturning is closed: the energy that the sinking columns
+            // gain is the energy that the rising columns lose. The branch
+            // with the smaller sum is scaled to the other one.
+            let (mut gain, mut loss) = (0.0, 0.0);
+            for i in 0..n {
+                let f = self.e_gms[i] * self.grid.area(i);
+                if f > 0.0 { gain += f } else { loss -= f }
+            }
+            let (up, down) = if gain > loss {
+                (1.0, gain / loss.max(1e-30))
+            } else {
+                (loss / gain.max(1e-30), 1.0)
+            };
+            for i in 0..n {
+                let f = &mut self.e_gms[i];
+                *f *= if *f > 0.0 { up } else { down };
+                gross += f.abs() * self.grid.area(i);
+            }
+            self.gms_fix[0] += up.max(down) - 1.0;
+        } else {
+            for i in 0..n {
+                self.e_gms[i] -= mean;
+                gross += self.e_gms[i].abs() * self.grid.area(i);
+            }
+            self.gms_fix[0] += mean.abs();
         }
         if cut > 0.0 {
             // −c ∇·(w ∇h) in flux form, with w on each face the mean of the
@@ -1113,7 +1140,6 @@ impl PreviewModel {
             let k = (((lat + 90.0) / 5.0) as usize).min(35);
             self.aht[k] += self.e_gms[i] * self.grid.area(i) * s.radius_m * s.radius_m;
         }
-        self.gms_fix[0] += mean.abs();
         self.gms_fix[1] += gross / area;
     }
 
