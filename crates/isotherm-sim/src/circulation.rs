@@ -110,6 +110,20 @@ pub struct Circulation {
     /// R8 loop: the connected part of the equatorial band of each cell, or
     /// `usize::MAX` outside the band.
     thermo_part: Vec<usize>,
+    /// R9 loop (ISOTHERM_OFLUX=1): the flux form of the advection. Each
+    /// edge moves the upwind temperature out of one cell into the other,
+    /// and the vertical flow moves the temperature of the layer that it
+    /// leaves, so the transport keeps the heat.
+    oflux: bool,
+    /// R9 loop: the volume flux out of each sea cell through each edge in
+    /// the surface layer and in the deep layer, and the net upward flux of
+    /// each sea cell, as rates of the surface layer of the cell in 1/s.
+    flux_top: Vec<[f64; 4]>,
+    flux_deep: Vec<[f64; 4]>,
+    rise: Vec<f64>,
+    /// R9 loop: the heat capacity of the water of the surface layer, in
+    /// J/(m² K).
+    mixed_capacity: f64,
 }
 
 /// R6 loop: the mean depth of the equatorial thermocline H, in m, of Jin
@@ -232,6 +246,11 @@ impl Circulation {
             thermo_h: vec![0.0; grid.len()],
             thermo_w: vec![0.0; grid.len()],
             thermo_part: vec![usize::MAX; grid.len()],
+            oflux: std::env::var("ISOTHERM_OFLUX").is_ok_and(|v| v == "1"),
+            flux_top: vec![[0.0; 4]; n],
+            flux_deep: vec![[0.0; 4]; n],
+            rise: zeros(),
+            mixed_capacity: setup.params.ocean_capacity,
         };
         circulation.set_density(grid, setup, temperature);
         circulation
@@ -485,10 +504,23 @@ impl Circulation {
             self.upwelling[i] = 0.0;
             self.downwelling[i] = 0.0;
             self.stability[i] = 0.0;
+            self.flux_top[i] = [0.0; 4];
+            self.flux_deep[i] = [0.0; 4];
+            self.rise[i] = 0.0;
             if setup.land[i] {
                 continue;
             }
             let volume = grid.area(i) * a * a;
+            for k in 0..4 {
+                let gyre = self.transport[i][k] * setup.params.current_heat / (volume * depth);
+                let flow = self.ekman_flow[i][k];
+                self.flux_top[i][k] = gyre + flow;
+                self.flux_deep[i][k] = -flow;
+                if self.deep_gyre {
+                    self.flux_deep[i][k] += gyre * setup.params.ocean_deep_m / THERMOCLINE_M;
+                }
+                self.rise[i] += flow;
+            }
             let (mut inflow, mut outflow) = (0.0, 0.0);
             let mut total = 0.0;
             for k in 0..4 {
@@ -770,6 +802,10 @@ impl Circulation {
         for _ in 0..self.substeps {
             self.old.copy_from_slice(t);
             self.old_deep.copy_from_slice(deep);
+            if self.oflux {
+                self.flux_step(grid, water, freezing_k, capacity, h, conserve, parts, t, deep, heat);
+                continue;
+            }
             if conserve && parts > 0 {
                 let mut sums = vec![[0.0f64; 2]; parts];
                 for i in 0..n {
@@ -853,6 +889,102 @@ impl Circulation {
                     deep[i] = freezing_k;
                 }
                 _ => {}
+            }
+        }
+    }
+
+    /// R9 loop: one sub-step `h` of the flux form of the advection. The
+    /// rates of a cell whose sum exceeds 1 / h shrink, and each edge takes
+    /// the smaller shrink of its two cells, so the fluxes stay equal and
+    /// opposite.
+    #[allow(clippy::too_many_arguments)]
+    fn flux_step(
+        &self,
+        grid: &Grid,
+        water: &[Water],
+        freezing_k: f64,
+        capacity: f64,
+        h: f64,
+        conserve: bool,
+        parts: usize,
+        t: &mut [f64],
+        deep: &mut [f64],
+        heat: &mut [f64],
+    ) {
+        let n = grid.len();
+        let shrink = |i: usize| {
+            let sum = self.stability[i] * h;
+            if sum > 1.0 { 1.0 / sum } else { 1.0 }
+        };
+        let own = |i: usize| match water[i] {
+            Water::Open => self.old[i],
+            _ => freezing_k,
+        };
+        // The warm share of the upwelling of a deep thermocline, taken back
+        // from the upwelling of the same part of the band.
+        let mut payback = vec![0.0f64; parts];
+        if conserve && parts > 0 {
+            let mut sums = vec![[0.0f64; 2]; parts];
+            for i in 0..n {
+                let p = self.thermo_part[i];
+                if p == usize::MAX || water[i] == Water::Land {
+                    continue;
+                }
+                let up = grid.area(i) * self.rise[i].max(0.0) * shrink(i);
+                sums[p][0] += up * self.thermo_w[i] * (own(i) - self.old_deep[i]);
+                sums[p][1] += up;
+            }
+            for (b, s) in payback.iter_mut().zip(&sums) {
+                *b = if s[1] > 0.0 { s[0] / s[1] } else { 0.0 };
+            }
+        }
+        let top_scale = self.mixed_capacity / capacity;
+        let deep_scale = self.mixed_capacity / self.deep_capacity;
+        for i in 0..n {
+            if water[i] == Water::Land {
+                continue;
+            }
+            let area = grid.area(i);
+            let f = shrink(i);
+            let (t_i, d_i) = (own(i), self.old_deep[i]);
+            // The heat out of the cell, as the volume flux of the surface
+            // layer times the temperature, per unit area of the sphere.
+            let (mut top, mut bottom) = (0.0, 0.0);
+            for (k, e) in grid.edges(i).iter().enumerate() {
+                let j = e.neighbor as usize;
+                if water[j] == Water::Land {
+                    continue;
+                }
+                let g = f.min(shrink(j)) * area;
+                let flux = self.flux_top[i][k] * g;
+                top -= flux * if flux > 0.0 { t_i } else { own(j) };
+                let flux = self.flux_deep[i][k] * g;
+                bottom -= flux * if flux > 0.0 { d_i } else { self.old_deep[j] };
+            }
+            let rise = self.rise[i] * f * area;
+            if rise > 0.0 {
+                // R6 loop: the share w of the upwelled water is warm water
+                // from above the thermocline.
+                let up_t = d_i + self.thermo_w[i] * (t_i - d_i);
+                top += rise * up_t;
+                if conserve && self.thermo_part[i] != usize::MAX {
+                    top -= rise * payback[self.thermo_part[i]];
+                }
+                bottom -= rise * d_i;
+            } else {
+                let mut sinking = if self.demon { t_i.min(self.winter[i]) } else { t_i };
+                if self.stable_sink {
+                    sinking = sinking.min(d_i);
+                }
+                top += rise * sinking;
+                bottom -= rise * sinking;
+            }
+            deep[i] = d_i + h * deep_scale * bottom / area;
+            let sum = top_scale * top / area;
+            if water[i] == Water::Open {
+                t[i] = t_i + h * sum;
+            } else {
+                heat[i] += sum * capacity / self.substeps as f64;
             }
         }
     }
