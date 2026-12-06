@@ -1569,6 +1569,24 @@ impl PreviewModel {
                 self.h[i] = f * p.cp * t;
                 self.dh[i] = f * p.cp;
             }
+            // R12 loop: ISOTHERM_MSE_SOIL=b0 limits the latent part of the
+            // h of a land cell by the evaporation efficiency of the bucket,
+            // β = b0 + (1 − b0) wetness (Manabe 1969): a dry ground holds
+            // dry air.
+            static MSE_SOIL: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+            if let (Some(b0), true) = (
+                *MSE_SOIL.get_or_init(|| {
+                    std::env::var("ISOTHERM_MSE_SOIL")
+                        .ok()
+                        .and_then(|v| v.parse().ok())
+                }),
+                s.land[i],
+            ) {
+                let beta = b0 + (1.0 - b0) * water::wetness(&p, self.moisture.soil[i]);
+                let r = p.relative_humidity * beta;
+                self.h[i] = p.cp * t + p.lv * r * qs;
+                self.dh[i] = p.cp + p.lv * r * dqs;
+            }
             // The ground and the floes have their own balance, so only open
             // water adds to the heat capacity of the air.
             let surface = if s.land[i] || ice > 0.0 {
