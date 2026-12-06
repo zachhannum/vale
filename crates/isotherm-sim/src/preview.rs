@@ -233,7 +233,7 @@ pub struct PreviewModel {
     dbgp: [[f64; 6]; 8],
     /// Loop: the sums of C, E, P of the boxes of ISOTHERM_CBOX, for the
     /// year, JJA and DJF: count, C, E, P.
-    dbgc: Vec<[[f64; 4]; 3]>,
+    dbgc: Vec<[[f64; 9]; 3]>,
     /// R5 loop: the column energy budget of the boxes of ISOTHERM_CBOX, for
     /// the land in the box and the sea of its latitude band, JJA and DJF.
     dbge: Vec<[[[f64; 10]; 2]; 2]>,
@@ -422,7 +422,7 @@ impl PreviewModel {
             dbgz: [[0.0; 5]; 16],
             dbgo: [[0.0; 4]; 4],
             dbgp: [[0.0; 6]; 8],
-            dbgc: vec![[[0.0; 4]; 3]; cboxes().len()],
+            dbgc: vec![[[0.0; 9]; 3]; cboxes().len()],
             dbge: vec![[[[0.0; 10]; 2]; 2]; cboxes().len()],
             dbgk: vec![[0.0; 7]; cboxes().len()],
             e_asr: zeros(),
@@ -1719,7 +1719,8 @@ impl PreviewModel {
                     }
                 }
                 let lon_in = if b.3 <= b.4 { (b.3..=b.4).contains(&lon) } else { lon >= b.3 || lon <= b.4 };
-                if s.land[i] && (b.1..=b.2).contains(&lat) && lon_in {
+                let sea_box = b.0.ends_with('S');
+                if s.land[i] != sea_box && (b.1..=b.2).contains(&lat) && lon_in {
                     let m = self.ledger.month();
                     let season = [Some(0), if (5..8).contains(&m) { Some(1) } else { None }, if m == 11 || m < 2 { Some(2) } else { None }];
                     for q in season.into_iter().flatten() {
@@ -1728,6 +1729,10 @@ impl PreviewModel {
                         d[1] += self.conv_avg[i] * DAY_S;
                         d[2] += self.evap[i] * DAY_S;
                         d[3] += self.precip[i] * DAY_S;
+                        let w = self.dbgw[i];
+                        for j in 0..5 {
+                            d[4 + j] += if j < 3 { w[j] * DAY_S } else { w[j] };
+                        }
                     }
                 }
             }
@@ -1881,9 +1886,12 @@ impl PreviewModel {
                 }
             }
             for (b, d) in cboxes().iter().zip(&mut self.dbgc) {
-                let f = |x: &[f64; 4]| format!("C {:.2} E {:.2} P {:.2}", x[1] / x[0].max(1.0), x[2] / x[0].max(1.0), x[3] / x[0].max(1.0));
+                let f = |x: &[f64; 9]| {
+                    let n = x[0].max(1.0);
+                    format!("C {:.2} E {:.2} P {:.2} (conv {:.2} driz {:.2} sat {:.2} r {:.2} rc {:.2})", x[1] / n, x[2] / n, x[3] / n, x[4] / n, x[5] / n, x[6] / n, x[7] / n, x[8] / n)
+                };
                 eprintln!("dbgc {}: year {} | JJA {} | DJF {}", b.0, f(&d[0]), f(&d[1]), f(&d[2]));
-                *d = [[0.0; 4]; 3];
+                *d = [[0.0; 9]; 3];
             }
             // The northward heat transport of the ocean at each 10° from
             // the convergence of the bands, in PW.
