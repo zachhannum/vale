@@ -755,6 +755,28 @@ impl PreviewModel {
             let cold: Vec<f64> = (0..n)
                 .map(|i| if s.land[i] { 1.0 } else { sea_cold })
                 .collect();
+            // R9 loop: ISOTHERM_MWTG=1 leaves the temperature of the sea
+            // level out of the forcing of the damped mode by the share of
+            // the weak temperature gradient: within the equatorial
+            // deformation radius the free troposphere has no temperature
+            // anomaly, and the rain heating alone forces the deep
+            // circulation (Sobel and Bretherton 2000; Bretherton and Sobel
+            // 2002).
+            // ISOTHERM_MWTG=2 does it over the sea only: the heat low of
+            // land is shallow (Racz and Smith 1999).
+            let mwtg = std::env::var("ISOTHERM_MWTG").ok().and_then(|v| v.parse::<u8>().ok()).unwrap_or(0);
+            let (warm, cold) = if mwtg > 0 {
+                let keep = |x: &Vec<f64>| {
+                    x.iter()
+                        .zip(&self.rain_share)
+                        .zip(&s.land)
+                        .map(|((a, w), &l)| if l && mwtg == 2 { *a } else { a * (1.0 - w.clamp(0.0, 1.0)) })
+                        .collect::<Vec<f64>>()
+                };
+                (keep(&warm), keep(&cold))
+            } else {
+                (warm, cold)
+            };
             self.air.set_weight(&self.grid, &warm, &cold);
         }
         // R3 loop switch: the zonal mean of the latent heat of the rain
