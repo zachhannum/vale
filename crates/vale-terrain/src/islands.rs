@@ -1303,10 +1303,11 @@ pub fn erode_island_chain(
         let cells = r / erosion.cell_angle();
         let rate = amount * ISLANDS_ERODE_RATE * (cells / 16.0).sqrt();
         // After each step, the old ground goes back up, so no river cuts it.
-        for _ in 0..ISLANDS_ERODE_STEPS {
-            erosion.steps(&brushes, rate / ISLANDS_ERODE_STEPS as f64, 1);
-            erosion.lift_cells(&brushes, |i, _, _| old[i].then_some(lifted[i]));
-        }
+        let under = erosion.cells_of(&brushes);
+        let (step, count) = (rate / ISLANDS_ERODE_STEPS as f64, ISLANDS_ERODE_STEPS);
+        erosion.steps_between(&brushes, step, count, |erosion| {
+            erosion.lift_listed(&under, |i, _| old[i].then_some(lifted[i]));
+        });
     }
     let eroded = erosion.levels().to_vec();
     let cell_km = erosion.cell_angle() * line.spec.world_km;

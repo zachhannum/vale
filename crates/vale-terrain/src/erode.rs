@@ -730,6 +730,7 @@ pub struct Erosion {
 }
 
 /// The effect of the brushes of one step.
+#[derive(Default)]
 struct Weights {
     /// The effect at each cell.
     cells: Vec<f32>,
@@ -1286,16 +1287,35 @@ impl Erosion {
         level: impl Fn(usize, V3, u16) -> Option<u16>,
     ) {
         let side = self.side;
+        let first = self.faces().start;
+        let cells = self.cells_of(brushes);
+        let (flat_u, flat_v) = (self.flat_u.clone(), self.flat_v.clone());
+        self.lift_listed(&cells, |i, old| {
+            let (row, x) = (i / side, i % side);
+            let dir = face_dir(first + row / side, flat_u[x], flat_v[row % side]);
+            level(i, dir, old)
+        });
+    }
+
+    /// The cells under the brushes, in order.
+    pub(crate) fn cells_of(&self, brushes: &[ErodeBrush]) -> Vec<usize> {
+        let side = self.side;
         let mut cells = Vec::new();
-        self.cells_under(brushes, |_, row, x, _| cells.push((row, x)));
+        self.cells_under(brushes, |_, row, x, _| cells.push(row * side + x));
         cells.sort_unstable();
         cells.dedup();
-        let first = self.faces().start;
-        for (row, x) in cells {
-            let face = first + row / side;
-            let dir = face_dir(face, self.flat_u[x], self.flat_v[row % side]);
-            let i = row * side + x;
-            let Some(new) = level(i, dir, self.levels[i]) else {
+        cells
+    }
+
+    /// Sets each cell of `cells` to the level that `level` gives for its
+    /// index and its level, as `lift_cells` does.
+    pub(crate) fn lift_listed(
+        &mut self,
+        cells: &[usize],
+        level: impl Fn(usize, u16) -> Option<u16>,
+    ) {
+        for &i in cells {
+            let Some(new) = level(i, self.levels[i]) else {
                 continue;
             };
             self.heights[i] = f32::from(new);
@@ -1417,6 +1437,21 @@ impl Erosion {
     /// time of the step follows the size of the brushes, and not the size of
     /// the window.
     fn step_on(&mut self, brushes: &[ErodeBrush], rate: f64, near: bool) -> ErodeStep {
+        if rate.is_nan() || rate <= 0.0 {
+            return self.step_with(brushes, &Weights::default(), rate, near);
+        }
+        let weights = self.weights(brushes);
+        self.step_with(brushes, &weights, rate, near)
+    }
+
+    /// One step as `step_on` gives it, with the effect of the brushes.
+    fn step_with(
+        &mut self,
+        brushes: &[ErodeBrush],
+        weights: &Weights,
+        rate: f64,
+        near: bool,
+    ) -> ErodeStep {
         let mut step = ErodeStep {
             grid: self.grid(),
             drops: vec![0; self.heights.len()],
@@ -1433,11 +1468,11 @@ impl Erosion {
             cells: weights,
             spans,
             hits,
-        } = self.weights(brushes);
+        } = weights;
         if spans.iter().all(Option::is_none) {
             return step;
         }
-        let near = (near && matches!(self.cells, Cells::Window { .. })).then(|| self.near(&spans));
+        let near = (near && matches!(self.cells, Cells::Window { .. })).then(|| self.near(spans));
         let side = self.side;
         let box_cells = |(x0, y0, width, height): (usize, usize, usize, usize)| {
             (y0..y0 + height).flat_map(move |y| (0..width).map(move |x| y * side + x0 + x))
@@ -1558,7 +1593,7 @@ impl Erosion {
             }
         }
         if self.stale {
-            step.rects = self.rects(brushes, &hits);
+            step.rects = self.rects(brushes, hits);
         }
         step
     }
@@ -1585,6 +1620,27 @@ impl Erosion {
         }
         self.add_channels(&mut sum);
         sum
+    }
+
+    /// Lowers the cells under the brushes `count` times with `rate` each
+    /// time, as `steps` does with a count of 1, and calls `between` after
+    /// each step.
+    pub(crate) fn steps_between(
+        &mut self,
+        brushes: &[ErodeBrush],
+        rate: f64,
+        count: usize,
+        mut between: impl FnMut(&mut Erosion),
+    ) {
+        let weights = if rate.is_nan() || rate <= 0.0 {
+            Weights::default()
+        } else {
+            self.weights(brushes)
+        };
+        for _ in 0..count {
+            self.step_with(brushes, &weights, rate, true);
+            between(self);
+        }
     }
 }
 
