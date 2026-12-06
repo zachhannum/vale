@@ -263,6 +263,12 @@ pub struct PreviewModel {
     /// convection, 2 stability) and the switch ISOTHERM_CTOP.
     cloud_kind: Vec<u8>,
     ctop: Option<(f64, f64)>,
+    /// R7 loop: ISOTHERM_CRE_WTG=1 spreads the heating of the anvils over
+    /// the band; the heating of each band of the step before, in W/m², and
+    /// the sums of the step.
+    cre_wtg: bool,
+    cre_band: Vec<f64>,
+    cre_sum: Vec<f64>,
     zeros: Vec<f64>,
     water: Vec<Water>,
     /// The diffusivity of each hemisphere in the last step, north first,
@@ -422,6 +428,9 @@ impl PreviewModel {
             rain_t: vec![0.0; RAIN_BANDS],
             lts: std::env::var("ISOTHERM_LTS").ok().and_then(|v| v.parse().ok()),
             cloud_kind: vec![0; n],
+            cre_wtg: std::env::var("ISOTHERM_CRE_WTG").is_ok_and(|v| v == "1"),
+            cre_band: vec![0.0; RAIN_BANDS],
+            cre_sum: vec![0.0; RAIN_BANDS],
             ctop: std::env::var("ISOTHERM_CTOP").ok().and_then(|v| {
                 let (a, b) = v.split_once(',')?;
                 Some((a.parse().ok()?, b.parse().ok()?))
@@ -845,6 +854,25 @@ impl PreviewModel {
         } else {
             1.0
         };
+        if self.cre_wtg {
+            // Each band gives its sum to the bands within the deformation
+            // radius, in proportion to their area and the kernel, so the
+            // heating is conserved.
+            let mut area = vec![0.0; RAIN_BANDS];
+            for (i, &k) in self.rain_band.iter().enumerate() {
+                area[usize::from(k)] += self.grid.area(i);
+            }
+            self.cre_band.iter_mut().for_each(|x| *x = 0.0);
+            for j in 0..RAIN_BANDS {
+                let w: f64 = (0..RAIN_BANDS).map(|k| self.rain_kernel[k * RAIN_BANDS + j] * area[k]).sum();
+                if w > 0.0 && self.cre_sum[j] != 0.0 {
+                    for k in 0..RAIN_BANDS {
+                        self.cre_band[k] += self.cre_sum[j] * self.rain_kernel[k * RAIN_BANDS + j] / w;
+                    }
+                }
+            }
+            self.cre_sum.iter_mut().for_each(|x| *x = 0.0);
+        }
         for i in 0..n {
             let t = st.temperature[i];
             // The outgoing infrared comes from the free air above the cell.
@@ -884,22 +912,43 @@ impl PreviewModel {
             // temperature t_anvil (Hartmann and Larson 2002), the cloud of
             // the stability at the inversion z_low, in m (Wood 2012), the
             // cloud of the humidity at cloud_top_m.
+            // With ISOTHERM_CRE_WTG=1 the anvil keeps the infrared of the
+            // cloud at cloud_top_m over its cell, and its extra heating goes
+            // to the air of the band, within the equatorial deformation
+            // radius, as the weak temperature gradient spreads the heating
+            // of the free troposphere (Sobel and Bretherton 2000).
+            let band_k = usize::from(self.rain_band[i]);
+            let mut toa = None;
             let (olr, dolr) = match (self.ctop, self.cloud_kind[i]) {
                 (Some((anvil, _)), 1) => {
                     let tc = ts - s.lapse * p.cloud_top_m;
-                    if anvil < tc { lw.cloudy_olr_top(ts, cloud, anvil, 0.0) } else { lw.cloudy_olr(ts, cloud) }
+                    if anvil < tc {
+                        let top = lw.cloudy_olr_top(ts, cloud, anvil, 0.0);
+                        if self.cre_wtg {
+                            let mid = lw.cloudy_olr(ts, cloud);
+                            self.cre_sum[band_k] += (mid.0 - top.0) * self.grid.area(i);
+                            toa = Some(top.0);
+                            mid
+                        } else {
+                            top
+                        }
+                    } else {
+                        lw.cloudy_olr(ts, cloud)
+                    }
                 }
                 (Some((_, low)), 2) => lw.cloudy_olr_top(ts, cloud, ts - s.lapse * low, 1.0),
                 _ => lw.cloudy_olr(ts, cloud),
             };
+            let olr_toa = toa.unwrap_or(olr);
+            let olr = if self.cre_wtg { olr - self.cre_band[band_k] } else { olr };
             let area = self.grid.area(i);
             absorbed += self.sun[i] * (1.0 - albedo) * area;
-            outgoing += olr * area;
+            outgoing += olr_toa * area;
             // The clear sky also opens the window of the surface below.
             let clear_albedo = s.optics(st, i, 0.0, self.moisture.canopy[i]).albedo;
             clear[0] += self.sun[i] * area;
             clear[1] += self.sun[i] * (1.0 - clear_albedo) * area;
-            clear[2] += (lw.cloudy_olr(ts, 0.0).0 - olr) * area;
+            clear[2] += (lw.cloudy_olr(ts, 0.0).0 - olr_toa) * area;
             let (qs, dqs) = saturation(t, ps);
             // R5 loop: ISOTHERM_MSE_Q takes the humidity of the model in
             // the moist static energy h = cp T + Lv q of the diffusion
