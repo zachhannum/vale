@@ -3378,6 +3378,13 @@ impl Globe {
         self.islander.set_sync(sync);
     }
 
+    /// With `hold`, an island chain stroke waits before its last texels
+    /// until a call with `false`, so a test sees its erosion.
+    #[doc(hidden)]
+    pub fn hold_island_erosion(&mut self, hold: bool) {
+        self.islander.hold_last(hold);
+    }
+
     /// True until the basin of the last basin stroke arrives.
     pub fn basin_pending(&self) -> bool {
         self.basiner.pending()
@@ -4689,6 +4696,33 @@ impl Globe {
             restore(&self.map, &self.link, tag, &mut active.touched);
         }
         self.map.end_stroke();
+        self.stroke = None;
+    }
+
+    /// True while the work of the stroke after the pen goes up can stop with
+    /// no change: an island chain that the worker lays or erodes.
+    pub fn can_cancel_finish(&self) -> bool {
+        let active = self.stroke.as_ref().filter(|a| a.ended && a.held.is_none());
+        active
+            .and_then(|a| a.island.as_ref())
+            .is_some_and(|i| !i.done)
+    }
+
+    /// Stops the work of the stroke after the pen goes up, if
+    /// `can_cancel_finish`. The GPU gets the ground from before the stroke
+    /// again. The heightmap, the undo steps, and the project do not change.
+    pub fn cancel_finish(&mut self) {
+        if !self.can_cancel_finish() {
+            return;
+        }
+        let tag = self.tag();
+        if let Some(active) = &mut self.stroke {
+            self.islander.cancel();
+            restore(&self.map, &self.link, tag, &mut active.touched);
+        }
+        // The heightmap gets the texels of an island chain only after its
+        // work, so it holds the ground from before the stroke.
+        self.map.cancel_stroke();
         self.stroke = None;
     }
 

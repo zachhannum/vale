@@ -78,6 +78,7 @@ pub fn island_chain(
     progress.store(0, Ordering::Relaxed);
     let n = map.face_size();
     line.finish(&map);
+    let start = map.snapshot();
     map.begin_stroke();
     let mut rects: [Option<TexelRect>; FACES] = [None; FACES];
     let mut from = 0;
@@ -106,7 +107,8 @@ pub fn island_chain(
         cells.set_channel(erosion.channel);
         let (seed, branching) = erosion.branching;
         cells.set_branching(seed, branching);
-        erode_island_chain(&mut cells, &line, k, erosion.amount)
+        let before = WindowHeights::new(&start, windows[k]);
+        erode_island_chain(&mut cells, &before, &line, k, erosion.amount)
     };
     // The windows do not share ground, so the threads erode them at once.
     let threads = std::thread::available_parallelism().map_or(1, |t| t.get());
@@ -160,6 +162,10 @@ pub struct Islander {
     request: u64,
     /// The last request did not arrive yet.
     waiting: bool,
+    /// With `hold_last`, `poll` keeps the last texels of a request here, so
+    /// a test sees the stroke before its end.
+    hold_last: bool,
+    last: Option<ChainTexels>,
 }
 
 impl Islander {
@@ -174,7 +180,15 @@ impl Islander {
             progress: Arc::new(AtomicU32::new(0)),
             request: 0,
             waiting: false,
+            hold_last: false,
+            last: None,
         }
+    }
+
+    /// With `hold`, `poll` does not give the last texels of a request until
+    /// a call with `false`.
+    pub fn hold_last(&mut self, hold: bool) {
+        self.hold_last = hold;
     }
 
     pub fn set_sync(&mut self, sync: bool) {
@@ -187,6 +201,7 @@ impl Islander {
         self.request += 1;
         self.newest.store(self.request, Ordering::Relaxed);
         self.waiting = true;
+        self.last = None;
         if self.sync {
             let (id, done) = (self.request, self.done.clone());
             let laid = |texels| {
@@ -230,8 +245,18 @@ impl Islander {
     /// poll, and whether they are its last texels. The texels of the laid
     /// chain come first, and the texels that its erosion changed come last.
     pub fn poll(&mut self) -> Option<(bool, ChainTexels)> {
+        if !self.hold_last
+            && let Some(texels) = self.last.take()
+        {
+            self.waiting = false;
+            return Some((true, texels));
+        }
         while let Ok((id, last, texels)) = self.results.try_recv() {
             if id == self.request && self.waiting {
+                if last && self.hold_last {
+                    self.last = Some(texels);
+                    return None;
+                }
                 if last {
                     self.waiting = false;
                 }
@@ -256,6 +281,7 @@ impl Islander {
         self.request += 1;
         self.newest.store(self.request, Ordering::Relaxed);
         self.waiting = false;
+        self.last = None;
     }
 }
 

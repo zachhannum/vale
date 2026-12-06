@@ -24090,6 +24090,100 @@ fn pen_strokes_while_a_stroke_finishes_do_not_wait() {
     assert_eq!(h.state().globe.edits(), edits + 2);
 }
 
+/// A harness in the Island chain mode on an ocean floor. The chain waits
+/// before the last texels of its erosion, until `hold_island_erosion(false)`.
+fn island_chain_pad(size: (f32, f32)) -> Pad {
+    let mut h = hotspot_pad_at(size, 256, 1.0);
+    let globe = &mut h.state_mut().globe;
+    globe.brush.mode = Mode::IslandChain;
+    globe.set_rivers_sync(true);
+    globe.hold_island_erosion(true);
+    h.run_steps(2);
+    h
+}
+
+/// The levels of each texel of the heightmap that the brush paints.
+fn brush_levels(h: &Pad) -> Vec<u16> {
+    let map = &h.state().globe.map;
+    let n = map.face_size();
+    let texels = (0..6 * n * n).map(|i| (i / (n * n), i % n, i / n % n));
+    texels
+        .map(|(face, x, y)| map.get(face, x as i64, y as i64))
+        .collect()
+}
+
+/// Draws an island chain and checks that its erosion waits.
+fn island_chain_waits(h: &mut Pad) {
+    use vale_app::globe::Finish;
+    hotspot_pen_line(h);
+    h.run_steps(3);
+    let globe = &h.state().globe;
+    assert_eq!(globe.finishing(), Some(Finish::Eroding));
+    assert!(globe.can_cancel_finish());
+}
+
+/// Checks that the stroke ended with no change: the levels are `before`,
+/// and the edits are as before the stroke. One undo puts back the ground
+/// from before the ocean floor.
+fn island_chain_canceled(h: &mut Pad, before: &[u16], edits: u64) {
+    h.state_mut().globe.hold_island_erosion(false);
+    settle(h);
+    let globe = &h.state().globe;
+    assert!(globe.finishing().is_none() && !globe.can_cancel_finish());
+    assert_eq!(globe.edits(), edits);
+    assert!(brush_levels(h) == before);
+    assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
+    assert!(brush_levels(h) != before);
+    assert!(!h.state().globe.can_undo());
+    h.run_steps(4);
+    assert!(h.query_by_label(panels::CANCEL_FINISH).is_none());
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_cancel_button_stops_an_island_chain_with_no_change() {
+    let _gpu = one_gpu_test();
+    let mut h = island_chain_pad((1194.0, 834.0));
+    let (before, edits) = (brush_levels(&h), h.state().globe.edits());
+    island_chain_waits(&mut h);
+    screenshot::save(&mut h, "pad-finish-cancel");
+    tap(&mut h, panels::CANCEL_FINISH);
+    island_chain_canceled(&mut h, &before, edits);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_tap_of_two_fingers_stops_an_island_chain_with_no_change() {
+    let _gpu = one_gpu_test();
+    let mut h = island_chain_pad((1194.0, 834.0));
+    let (before, edits) = (brush_levels(&h), h.state().globe.edits());
+    island_chain_waits(&mut h);
+    tap_fingers(&mut h, 2);
+    island_chain_canceled(&mut h, &before, edits);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_finish_card_of_an_island_chain_fits_an_iphone() {
+    let _gpu = one_gpu_test();
+    let ((width, height), insets) = IPHONES[0];
+    let mut h = island_chain_pad((width as f32, height as f32));
+    let [top, right, bottom, left] = insets;
+    let insets = egui::epaint::MarginF32 {
+        left,
+        right,
+        top,
+        bottom,
+    };
+    h.input_mut().safe_area_insets = Some(egui::SafeAreaInsets(insets));
+    island_chain_waits(&mut h);
+    h.run_steps(20);
+    let button = control(&h, panels::CANCEL_FINISH).expect("the Cancel button");
+    assert!(h.ctx.content_rect().contains_rect(button), "{button:?}");
+    screenshot::save(&mut h, "phone-finish-cancel");
+}
+
 /// Saves the pictures of the card of a hotspot stroke that works after pen
 /// up, on an iPad and on an iPhone, for each state that lasts 2 frames or
 /// more.
