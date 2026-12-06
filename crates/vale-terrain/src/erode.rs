@@ -355,8 +355,8 @@ impl Grid for BoxGrid<'_> {
         })
     }
 
-    fn scatter(&self, i: usize, k: usize) -> f64 {
-        self.window.scatter(self.cell(i), k)
+    fn scatter_key(&self, i: usize) -> usize {
+        self.window.scatter_key(self.cell(i))
     }
 
     fn solid_angle(&self, i: usize) -> f64 {
@@ -375,8 +375,8 @@ impl<G: Grid> Grid for Rainy<'_, G> {
         self.grid.neighbors(i)
     }
 
-    fn scatter(&self, i: usize, k: usize) -> f64 {
-        self.grid.scatter(i, k)
+    fn scatter_key(&self, i: usize) -> usize {
+        self.grid.scatter_key(i)
     }
 
     fn solid_angle(&self, i: usize) -> f64 {
@@ -389,8 +389,8 @@ impl Grid for WindowGrid<'_> {
         self.window.neighbors(i)
     }
 
-    fn scatter(&self, i: usize, k: usize) -> f64 {
-        self.window.scatter(i, k)
+    fn scatter_key(&self, i: usize) -> usize {
+        self.window.scatter_key(i)
     }
 
     fn solid_angle(&self, i: usize) -> f64 {

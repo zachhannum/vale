@@ -279,8 +279,13 @@ pub(crate) trait Grid {
     /// The 8 neighbors of a cell, in the order of `STEPS`. A neighbor past
     /// the end of the grid is `NONE`.
     fn neighbors(&self, i: usize) -> [u32; 8];
+    /// A fixed number for cell `i`, from which `scatter` gives the number of
+    /// each neighbor.
+    fn scatter_key(&self, i: usize) -> usize;
     /// A fixed number from 0 to 1 for neighbor `k` of cell `i`.
-    fn scatter(&self, i: usize, k: usize) -> f64;
+    fn scatter(&self, i: usize, k: usize) -> f64 {
+        scatter(self.scatter_key(i), k)
+    }
     /// The solid angle of a cell, in steradians.
     fn solid_angle(&self, i: usize) -> f64;
 }
@@ -296,8 +301,8 @@ impl Grid for CubeGrid {
         neighbors(self.m, i)
     }
 
-    fn scatter(&self, i: usize, k: usize) -> f64 {
-        scatter(i, k)
+    fn scatter_key(&self, i: usize) -> usize {
+        i
     }
 
     fn solid_angle(&self, i: usize) -> f64 {
@@ -350,6 +355,7 @@ pub(crate) fn drain(grid: &impl Grid, levels: &[u16], inflow: &[(usize, f64)], s
     let mut done = vec![false; count];
     while let Some((level, i)) = queue.pop() {
         let i = i as usize;
+        let key = grid.scatter_key(i);
         let mut best = 0.0;
         for (k, &j) in grid.neighbors(i).iter().enumerate() {
             let past_end = j == NONE;
@@ -372,7 +378,7 @@ pub(crate) fn drain(grid: &impl Grid, levels: &[u16], inflow: &[(usize, f64)], s
             let drop = f64::from(level) - f64::from(below);
             // On a flat, each lower neighbor counts the same.
             let slope = 1.0 + if k < 4 { drop } else { drop * FRAC_1_SQRT_2 };
-            let score = slope * (0.75 + 0.5 * grid.scatter(i, k));
+            let score = slope * (0.75 + 0.5 * scatter(key, k));
             if score > best {
                 best = score;
                 receiver[i] = if past_end { OUT } else { j as u32 };
@@ -1669,13 +1675,12 @@ impl Grid for Window {
 
     /// The key is the place of the cell on the face, so a cell has one
     /// pattern in each window that holds it.
-    fn scatter(&self, i: usize, k: usize) -> f64 {
+    fn scatter_key(&self, i: usize) -> usize {
         let cell = self.cell as i64;
         let x = self.x0.div_euclid(cell) + (i % self.cells) as i64;
         let y = self.y0.div_euclid(cell) + (i / self.cells) as i64;
         let grid = (self.face as u32) << 8 | self.cell.trailing_zeros();
-        let key = mix(mix(mix(grid) ^ x as u32) ^ y as u32);
-        scatter(key as usize, k)
+        mix(mix(mix(grid) ^ x as u32) ^ y as u32) as usize
     }
 
     fn solid_angle(&self, i: usize) -> f64 {
