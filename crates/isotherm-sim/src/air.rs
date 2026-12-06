@@ -370,6 +370,8 @@ pub struct Air {
     gradient: QuadraticGradient,
     wind: Vec<Vector>,
     vapor_wind: Vec<Vector>,
+    /// R13 loop: the east wind of the upper and the lower layer at each cell.
+    layer_u: Vec<[f64; 2]>,
     pressure: Vec<f64>,
     /// The solve of the streamfunction on the grid of the damped mode.
     poisson: Streamfunction,
@@ -525,6 +527,7 @@ impl Air {
             gradient: QuadraticGradient::new(&grid_d),
             wind: vec![[0.0; 3]; grid.len()],
             vapor_wind: vec![[0.0; 3]; grid.len()],
+            layer_u: vec![[0.0; 2]; grid.len()],
             pressure: vec![planet.surface_pressure_pa; grid.len()],
             poisson: Streamfunction::new(&grid_d, planet.radius_m),
             psi_d: vec![0.0; cells],
@@ -910,6 +913,10 @@ impl Air {
                 ),
                 wind_d,
             );
+            self.layer_u[i] = [
+                self.bands.value(i, &zonal.u1),
+                self.bands.value(i, &zonal.u2),
+            ];
             self.pressure[i] = ps + self.bands.value(i, &zonal.slp_pa) + pressure_d;
         }
     }
@@ -917,6 +924,11 @@ impl Air {
     /// The surface wind of each cell, as a tangent vector in m/s.
     pub fn wind(&self) -> &[Vector] {
         &self.wind
+    }
+
+    /// R13 loop: the zonal-mean east wind of the upper and the lower layer at each cell.
+    pub fn layer_u(&self) -> &[[f64; 2]] {
+        &self.layer_u
     }
 
     /// R12 loop: the wind at the height of the water vapor.

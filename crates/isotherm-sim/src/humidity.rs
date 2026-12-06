@@ -192,6 +192,40 @@ impl Humidity {
         }
     }
 
+    /// R13 loop: adds the upwind flux of the water vapor of `q` by `wind`
+    /// at each cell to `out`, east and north, in kg/m/s, from the fluxes
+    /// through its edges, and the wind east and north.
+    pub fn add_flux(
+        &self,
+        grid: &Grid,
+        setup: &Setup,
+        wind: &[Vector],
+        q: &[f64],
+        out: &mut [[f64; 13]],
+    ) {
+        let p = &setup.params;
+        let depth = p.transport_depth_m / p.humidity_depth_m;
+        for i in 0..grid.len() {
+            let (east, north) = east_north(grid.center(i));
+            let mut f = [0.0; 3];
+            let mut half = 0.0;
+            for k in 0..4 {
+                let e = &grid.edges(i)[k];
+                let j = e.neighbor as usize;
+                let speed = edge_speed(grid, wind, i, k);
+                let over = setup.air_mass[i].min(setup.air_mass[j]);
+                let up = if speed > 0.0 { i } else { j };
+                let flux = depth * over * speed * setup.column_kg * q[up];
+                f = add(f, scale(e.normal, flux * e.length));
+                half += 0.5 * e.length;
+            }
+            out[i][0] += dot(f, east) / half;
+            out[i][1] += dot(f, north) / half;
+            out[i][4] += dot(wind[i], east);
+            out[i][5] += dot(wind[i], north);
+        }
+    }
+
     /// The divergence of the wind of the step, in 1/s.
     /// R12 loop: sets only the divergence from `wind`.
     pub fn set_divergence(&mut self, grid: &Grid, setup: &Setup, wind: &[Vector]) {

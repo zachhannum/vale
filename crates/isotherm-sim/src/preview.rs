@@ -268,6 +268,10 @@ pub struct PreviewModel {
     dbgz: [[f64; 5]; 16],
     /// R12 loop: sea area, EIS, low cloud, cloud, by 10° band.
     dbgeis: [[f64; 4]; 18],
+    /// R13 loop: the sums of the vapor flux of each cell: advection east,
+    /// north, diffusion east, north, wind east, north, the carried column,
+    /// count, P, E, the column.
+    dbgqf: Vec<[f64; 13]>,
     dbgo: [[f64; 4]; 4],
     dbgp: [[f64; 6]; 8],
     /// Loop: the sums of C, E, P of the boxes of ISOTHERM_CBOX, for the
@@ -472,6 +476,7 @@ impl PreviewModel {
             dbg: [[0.0; 7]; 7],
             dbgz: [[0.0; 5]; 16],
             dbgeis: [[0.0; 4]; 18],
+            dbgqf: vec![[0.0; 13]; grid.len()],
             dbgo: [[0.0; 4]; 4],
             dbgp: [[0.0; 6]; 8],
             dbgc: vec![[[0.0; 9]; 3]; cboxes().len()],
@@ -2100,12 +2105,162 @@ impl PreviewModel {
         }
     }
 
+    /// R13 loop: prints the zonal vapor-flux budget of the year by 10° band
+    /// and by sector at 40-60N, and resets the sums.
+    fn print_qflux(&mut self) {
+        let r = self.setup.radius_m;
+        let day = DAY_S;
+        // Band sums: area, adv n, diff n, adv e, diff e, v, Qd, v Qd, col, P, E, u.
+        let mut b = [[0.0f64; 14]; 18];
+        // Sectors of 40-60N: area, adv e, diff e, adv n, diff n, col, P, E.
+        let mut sec = [[0.0f64; 8]; 6];
+        for (i, d) in self.dbgqf.iter().enumerate() {
+            if d[7] == 0.0 {
+                continue;
+            }
+            let n = d[7];
+            let a = self.grid.area(i);
+            let (lat, lon) = self.grid.lat_lon(i);
+            let (lat, lon) = (lat.to_degrees(), lon.to_degrees());
+            let k = ((lat + 90.0) / 10.0).clamp(0.0, 17.0) as usize;
+            let (v, qd) = (d[5] / n, d[6] / n);
+            let x = [
+                a,
+                d[1] / n,
+                d[3] / n,
+                d[0] / n,
+                d[2] / n,
+                v,
+                qd,
+                v * qd,
+                d[10] / n,
+                d[8] / n * day,
+                d[9] / n * day,
+                d[4] / n,
+                d[11] / n,
+                d[12] / n,
+            ];
+            b[k][0] += a;
+            for m in 1..14 {
+                b[k][m] += a * x[m];
+            }
+            if (40.0..60.0).contains(&lat) {
+                let lon = lon.rem_euclid(360.0);
+                let j = match lon {
+                    l if l >= 300.0 => 0,
+                    l if l < 60.0 => 1,
+                    l if l < 120.0 => 2,
+                    l if l < 180.0 => 3,
+                    l if l < 240.0 => 4,
+                    _ => 5,
+                };
+                let y = [a, x[3], x[4], x[1], x[2], x[8], x[9], x[10]];
+                sec[j][0] += a;
+                for m in 1..8 {
+                    sec[j][m] += a * y[m];
+                }
+            }
+        }
+        eprintln!(
+            "dbgqf lat: north flux kg/m/s adv (mean/stat/time) diff, transport 1e8 kg/s adv diff, east flux adv diff, col kg/m2, P E mm/day, u v"
+        );
+        for (k, z) in b.iter().enumerate() {
+            if z[0] == 0.0 {
+                continue;
+            }
+            let m = |j: usize| z[j] / z[0];
+            let lat = -85.0 + 10.0 * k as f64;
+            let c = 2.0 * std::f64::consts::PI * r * lat.to_radians().cos() / 1e8;
+            let mean = m(5) * m(6);
+            let stat = m(7) - mean;
+            let time = m(1) - m(7);
+            eprintln!(
+                "dbgqf {lat:4.0}: {:7.1} ({:6.1} {:6.1} {:6.1}) {:7.1} | {:6.2} {:6.2} | {:7.1} {:7.1} | {:5.1} | {:5.2} {:5.2} | {:5.2} {:5.2}",
+                m(1),
+                mean,
+                stat,
+                time,
+                m(2),
+                m(1) * c,
+                m(2) * c,
+                m(3),
+                m(4),
+                m(8),
+                m(9),
+                m(10),
+                m(11),
+                m(5)
+            );
+            eprintln!("dbgqu {lat:4.0}: u1 {:5.1} u2 {:5.1} m/s", m(12), m(13));
+        }
+        for (j, z) in sec.iter().enumerate() {
+            let name = [
+                "Atl300-0",
+                "Eur0-60",
+                "Asia60-120",
+                "Asia120-180",
+                "Pac180-240",
+                "NAm240-300",
+            ][j];
+            let m = |k: usize| z[k] / z[0];
+            eprintln!(
+                "dbgqs {name}: east adv {:6.1} diff {:6.1} north adv {:6.1} diff {:6.1} col {:5.1} P {:5.2} E {:5.2}",
+                m(1),
+                m(2),
+                m(3),
+                m(4),
+                m(5),
+                m(6),
+                m(7)
+            );
+        }
+        let aq = |h: usize| {
+            let root = self.eddy[h] / SYN_C5_M;
+            SYN_C6_S * root * root
+        };
+        eprintln!(
+            "dbgqk eddy N {:.3e} S {:.3e} m2/s, A_q at the peak N {:.3e} S {:.3e} m2/s",
+            self.eddy[0],
+            self.eddy[1],
+            aq(0),
+            aq(1)
+        );
+        self.dbgqf.iter_mut().for_each(|d| *d = [0.0; 13]);
+    }
+
     /// Carries the humidity with the wind of the step, and diffuses it with
     /// the diffusivity of the eddies of each hemisphere, through the
     /// multigrid of the energy balance.
     fn transport_humidity(&mut self) {
         let s = &self.setup;
         self.supply.copy_from_slice(&self.moisture.humidity);
+        {
+            let qwind = std::env::var("ISOTHERM_QWIND").is_ok_and(|v| v != "0");
+            let wind = if qwind {
+                self.air.vapor_wind()
+            } else {
+                self.air.wind()
+            };
+            self.humidity.add_flux(
+                &self.grid,
+                s,
+                wind,
+                &self.moisture.humidity,
+                &mut self.dbgqf,
+            );
+            let p = &s.params;
+            let depth = p.transport_depth_m / p.humidity_depth_m;
+            for (i, d) in self.dbgqf.iter_mut().enumerate() {
+                let c = s.column(i) * self.moisture.humidity[i];
+                d[6] += depth * c;
+                d[7] += 1.0;
+                d[8] += self.precip[i];
+                d[9] += self.evap[i];
+                d[10] += c;
+                d[11] += self.air.layer_u()[i][0];
+                d[12] += self.air.layer_u()[i][1];
+            }
+        }
         self.humidity
             .advect(&self.grid, &s.air_mass, s.dt, &mut self.moisture.humidity);
         let env = |k: &str, d: f64| -> f64 {
@@ -2168,7 +2323,20 @@ impl PreviewModel {
                     let lat = mid[2].clamp(-1.0, 1.0).asin().to_degrees();
                     let h = usize::from(lat < 0.0);
                     let shape = trop + (1.0 - trop) * (-((lat.abs() - peak) / width).powi(2)).exp();
-                    let kq = if env("ISOTHERM_Q_CX", 0.0) > 0.0 {
+                    let kq = if env("ISOTHERM_QD", 0.0) > 0.0 {
+                        // R13 loop: the moist eddy diffusivity D_m of Armour
+                        // et al. (2019, Sect. 2c) on the flux (p_s/g) D_m ∇q,
+                        // in the form K_q ∇(m q) of the column m = ρ H_q,
+                        // with the latitude shape of A_q = c6 K (shape²).
+                        let dm = env("ISOTHERM_QD", 0.0);
+                        let pg = s.atmosphere.surface_pressure_pa / s.gravity;
+                        // ISOTHERM_QD_TROP: the floor of the shape (default 0).
+                        let g = env("ISOTHERM_QD_TROP", 0.0)
+                            + (1.0 - env("ISOTHERM_QD_TROP", 0.0))
+                                * (-((lat.abs() - peak) / env("ISOTHERM_QD_WIDTH", width)).powi(2))
+                                    .exp();
+                        factor * dm * pg / s.column_kg * g * g
+                    } else if env("ISOTHERM_Q_CX", 0.0) > 0.0 {
                         // A_q = c6 K, with √K = A_T / c5 (Willeit et al. 2022,
                         // Eqs. A50-A51, Table A4).
                         let root = self.eddy[h] * shape / SYN_C5_M;
@@ -2185,6 +2353,26 @@ impl PreviewModel {
                     sum += r;
                 }
                 worst = worst.max(sum * s.dt);
+            }
+            {
+                let q = &self.moisture.humidity;
+                for i in 0..n {
+                    let (east, north) = crate::circulation::east_north(self.grid.center(i));
+                    let mut f = [0.0; 3];
+                    let mut half = 0.0;
+                    for (k, e) in self.grid.edges(i).iter().enumerate() {
+                        let j = e.neighbor as usize;
+                        let flux = rates[i][k]
+                            * (q[i] - q[j])
+                            * self.grid.area(i)
+                            * s.radius_m
+                            * s.column(i);
+                        f = crate::grid::add(f, crate::grid::scale(e.normal, flux));
+                        half += 0.5 * e.length;
+                    }
+                    self.dbgqf[i][2] += crate::grid::dot(f, east) / half;
+                    self.dbgqf[i][3] += crate::grid::dot(f, north) / half;
+                }
             }
             let sub = ((worst / 0.4).ceil() as usize).max(1);
             let h = s.dt / sub as f64;
@@ -2487,6 +2675,7 @@ impl PreviewModel {
                 }
             }
             self.dbgeis = [[0.0; 4]; 18];
+            self.print_qflux();
             for (k, o) in self.dbgo.iter().enumerate() {
                 let name = ["cold tongue", "Peru coast", "N Pacific gyre", "W Pacific"][k];
                 eprintln!(
