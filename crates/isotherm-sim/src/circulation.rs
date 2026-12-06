@@ -83,6 +83,42 @@ pub struct Circulation {
     /// O1 loop: whether the latitude band of each cell holds land, which
     /// carries the zonal pressure gradient of the overturning.
     walled: Vec<f64>,
+    /// R4 loop: the overturning part of the Ekman transport of each cell.
+    moc_part: Vec<Vector>,
+    /// R4 loop: the latitude in degrees within which the overturning
+    /// upwells (ISOTHERM_MOC_UP).
+    moc_up: Option<f64>,
+    /// R4 loop: the potential of the flow that moves the upwelling of the
+    /// overturning, in m³/s.
+    moc_phi: Vec<f64>,
+    /// R4 loop: the connected sea of each cell.
+    basin: Vec<usize>,
+}
+
+/// R4 loop: the connected sea of each cell, by a flood fill over the sea
+/// edges. Land cells get `usize::MAX`.
+fn basins(grid: &Grid, setup: &Setup) -> Vec<usize> {
+    let n = grid.len();
+    let mut basin = vec![usize::MAX; n];
+    let mut next = 0;
+    for start in 0..n {
+        if setup.land[start] || basin[start] != usize::MAX {
+            continue;
+        }
+        basin[start] = next;
+        let mut stack = vec![start];
+        while let Some(i) = stack.pop() {
+            for e in grid.edges(i) {
+                let j = e.neighbor as usize;
+                if !setup.land[j] && basin[j] == usize::MAX {
+                    basin[j] = next;
+                    stack.push(j);
+                }
+            }
+        }
+        next += 1;
+    }
+    basin
 }
 
 /// The unit vectors east and north at the unit vector `c`.
@@ -163,6 +199,10 @@ impl Circulation {
             sea_t: temperature.to_vec(),
             moc: std::env::var("ISOTHERM_MOC").ok().and_then(|v| v.parse().ok()),
             walled: walled_bands(grid, setup),
+            moc_part: vec![[0.0; 3]; grid.len()],
+            moc_up: std::env::var("ISOTHERM_MOC_UP").ok().and_then(|v| v.parse().ok()),
+            moc_phi: vec![0.0; grid.len()],
+            basin: basins(grid, setup),
         };
         circulation.set_density(grid, setup, temperature);
         circulation
@@ -340,6 +380,7 @@ impl Circulation {
             }
             let tau = scale(self.scratch[i], 1.0 / WATER_DENSITY);
             let mut ekman = balance(tau, c, EKMAN_DAMPING, 2.0 * omega * c[2]);
+            self.moc_part[i] = [0.0; 3];
             if let Some(eps) = self.moc {
                 // O1 loop: the thermal overturning of the frictional
                 // zonal-momentum balance (Wright and Stocker 1991): the
@@ -365,7 +406,9 @@ impl Circulation {
                 if den > 0.25 && self.walled[i] > 0.0 {
                     let h: f64 = std::env::var("ISOTHERM_MOC_H").ok().and_then(|v| v.parse().ok()).unwrap_or(H);
                     let k = self.walled[i] * setup.gravity * ALPHA * h * h / (4.0 * eps);
-                    ekman = add(ekman, scale(north, -k * num / den));
+                    let part = scale(north, -k * num / den);
+                    self.moc_part[i] = part;
+                    ekman = add(ekman, part);
                 }
             }
             self.ekman[i] = ekman;
@@ -390,6 +433,9 @@ impl Circulation {
                 let flow = dot(scale(add(self.ekman[i], self.ekman[j]), 0.5), e.normal);
                 self.ekman_flow[i][k] = ekman_heat * flow * width / depth;
             }
+        }
+        if let Some(lat) = self.moc_up {
+            self.move_upwelling(grid, setup, lat, ekman_heat, depth);
         }
         // The two layers of Codron (2012, Sect. 2.3). The Ekman flow in the
         // surface layer carries the upstream surface temperature, and the
@@ -447,6 +493,101 @@ impl Circulation {
                 }
                 self.upwelling[i] /= sum;
                 self.downwelling[i] /= sum;
+            }
+        }
+    }
+
+    /// R4 loop: moves the upwelling of the overturning to the sea within
+    /// `lat_deg` of the equator. The low-latitude upwelling through the
+    /// thermocline of Gnanadesikan (1999) closes the overturning: in each
+    /// connected sea, the overturning sinks where it converges, and its
+    /// total upwelling rises evenly over the low-latitude area. A potential
+    /// flow φ with Σ_k (φ_i - φ_j) = R_i, where R is the change of the
+    /// divergence, carries the water there, so each cell keeps its
+    /// continuity and the heat stays conserved.
+    fn move_upwelling(&mut self, grid: &Grid, setup: &Setup, lat_deg: f64, heat: f64, depth: f64) {
+        let n = grid.len();
+        let a = setup.radius_m;
+        let count = self.basin.iter().filter(|&&b| b != usize::MAX).map(|&b| b + 1).max().unwrap_or(0);
+        let mut div = vec![0.0; n];
+        let mut up = vec![0.0; count];
+        let mut area = vec![0.0; count];
+        for i in 0..n {
+            if setup.land[i] {
+                continue;
+            }
+            for e in grid.edges(i) {
+                let j = e.neighbor as usize;
+                if setup.land[j] {
+                    continue;
+                }
+                let flow = dot(scale(add(self.moc_part[i], self.moc_part[j]), 0.5), e.normal);
+                div[i] += heat * flow * e.length * a;
+            }
+            let b = self.basin[i];
+            up[b] += div[i].max(0.0);
+            if grid.lat_lon(i).0.to_degrees().abs() < lat_deg {
+                area[b] += grid.area(i);
+            }
+        }
+        let mut rhs = vec![0.0; n];
+        let mut norm: f64 = 0.0;
+        for i in 0..n {
+            if setup.land[i] {
+                continue;
+            }
+            let b = self.basin[i];
+            if area[b] <= 0.0 {
+                continue;
+            }
+            let low = grid.lat_lon(i).0.to_degrees().abs() < lat_deg;
+            let target = div[i].min(0.0) + if low { up[b] * grid.area(i) / area[b] } else { 0.0 };
+            rhs[i] = target - div[i];
+            norm = norm.max(rhs[i].abs());
+        }
+        // Successive over-relaxation from the potential of the month before.
+        let phi = &mut self.moc_phi;
+        let mut sweeps = 0;
+        while sweeps < 20_000 {
+            sweeps += 1;
+            let mut worst: f64 = 0.0;
+            for i in 0..n {
+                if setup.land[i] || area[self.basin[i]] <= 0.0 {
+                    continue;
+                }
+                let (mut sum, mut k) = (0.0, 0.0);
+                for e in grid.edges(i) {
+                    let j = e.neighbor as usize;
+                    if !setup.land[j] {
+                        sum += phi[j];
+                        k += 1.0;
+                    }
+                }
+                if k == 0.0 {
+                    continue;
+                }
+                let new = (rhs[i] + sum) / k;
+                worst = worst.max((k * (new - phi[i])).abs());
+                phi[i] += 1.9 * (new - phi[i]);
+            }
+            if worst <= 1e-4 * norm {
+                break;
+            }
+        }
+        static ONCE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        if ONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 120 == 0 {
+            eprintln!("dbg moc_up sweeps {sweeps} norm {:.3e} Sv-units", norm / 1e6);
+        }
+        for i in 0..n {
+            if setup.land[i] || area[self.basin[i]] <= 0.0 {
+                continue;
+            }
+            for (k, e) in grid.edges(i).iter().enumerate() {
+                let j = e.neighbor as usize;
+                if setup.land[j] {
+                    continue;
+                }
+                self.ekman_flow[i][k] += (phi[i] - phi[j]) / (grid.area(i) * a * a * depth);
             }
         }
     }
