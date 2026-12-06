@@ -189,6 +189,12 @@ fn cboxes() -> &'static [(String, f64, f64, f64, f64)] {
 }
 
 /// The latitude shape of the synoptic eddy energy, from 0 to 1.
+/// R15 loop: the switch of the advective mixed layer.
+fn aml_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("ISOTHERM_AML").is_ok_and(|v| v != "0"))
+}
+
 fn syn_shape(lat: f64) -> f64 {
     let env = |k: &str, d: f64| -> f64 {
         std::env::var(k)
@@ -274,6 +280,8 @@ pub struct PreviewModel {
     dbgqf: Vec<[f64; 13]>,
     /// R15 loop: the zonal model by season (DJF, JJA) and band: u1, u2, v2, w*, eddy flux, stress, count.
     dbgzz: Vec<[f64; 7]>,
+    /// R15 loop: the air temperature of the advective mixed layer, in K.
+    aml_t: Vec<f64>,
     /// R13 loop: the shape of the vapor diffusivity at the 37 edges of the
     /// 5° bands from the south pole, and its yearly sums.
     qd_shape: [f64; 37],
@@ -486,6 +494,7 @@ impl PreviewModel {
             dbgeis: [[0.0; 4]; 18],
             dbgqf: vec![[0.0; 13]; grid.len()],
             dbgzz: vec![[0.0; 7]; 2 * crate::zonal::BANDS],
+            aml_t: Vec::new(),
             qd_shape: [0.0; 37],
             qtw_wind: vec![[0.0; 3]; grid.len()],
             qd_shape_sum: [0.0; 38],
@@ -993,6 +1002,45 @@ impl PreviewModel {
         } else {
             self.humidity.prepare(&self.grid, s, self.air.wind());
         }
+        // R15 loop: ISOTHERM_AML=1 gives the sea cells an air temperature
+        // from an advective mixed layer (Seager, Blumenthal and Kushnir
+        // 1995): the surface wind carries it, the eddy diffusivity mixes it,
+        // and it relaxes to the sea at the rate C_H |U| / h, with h the
+        // boundary layer. Land and ice cells hold the cell temperature. The
+        // rain of a sea cell saturates at this air temperature.
+        let aml = aml_on();
+        if aml {
+            let wind = self.air.wind();
+            let p = &s.params;
+            let st = &self.state;
+            let r = s.radius_m;
+            if self.aml_t.len() != n {
+                self.aml_t = st.temperature.clone();
+            }
+            for _ in 0..30 {
+                for i in 0..n {
+                    if s.land[i] || st.ice[i] > 0.0 {
+                        self.aml_t[i] = st.temperature[i];
+                        continue;
+                    }
+                    let lat = self.grid.lat_lon(i).0;
+                    let k = self.eddy[usize::from(lat < 0.0)];
+                    let area = self.grid.area(i) * r * r;
+                    let speed = (dot(wind[i], wind[i]) + p.gust_m_s * p.gust_m_s).sqrt();
+                    let lambda = p.exchange * speed / p.boundary_layer_m;
+                    let (mut num, mut den) = (lambda * st.temperature[i], lambda);
+                    for e in self.grid.edges(i) {
+                        let j = e.neighbor as usize;
+                        let u = crate::grid::scale(crate::grid::add(wind[i], wind[j]), 0.5);
+                        let inflow = (-dot(u, e.normal)).max(0.0) * e.length * r / area;
+                        let mix = k * e.length / (e.distance * area);
+                        num += (inflow + mix) * self.aml_t[j];
+                        den += inflow + mix;
+                    }
+                    self.aml_t[i] = num / den;
+                }
+            }
+        }
         let wind = self.air.wind();
         let p = &s.params;
         let ps = s.atmosphere.surface_pressure_pa;
@@ -1063,7 +1111,12 @@ impl PreviewModel {
             let t = self.state.temperature[i];
             let band = self.rain_t[usize::from(self.rain_band[i])];
             let lift = s.lapse * s.height_m[i];
-            let (qs, dqs) = saturation(w * band + (1.0 - w) * t - lift, ps);
+            let t_air = if aml && !s.land[i] && self.state.ice[i] <= 0.0 {
+                self.aml_t[i]
+            } else {
+                t
+            };
+            let (qs, dqs) = saturation(w * band + (1.0 - w) * t_air - lift, ps);
             // The cloud keeps the temperature of the cell.
             let qs_cloud = saturation(t - lift, ps).0;
             // R9 loop: ISOTHERM_RCOL=1 takes the saturation of the column:
@@ -1828,12 +1881,32 @@ impl PreviewModel {
         }
         let latent = p.ice_density * p.fusion;
         let wind = self.air.wind();
+        let layer_u = self.air.layer_u();
+        let eady_wind: f64 = std::env::var("ISOTHERM_EADY_WIND")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0);
         let mo = &mut self.moisture;
         for i in 0..n {
             let mut t = st.temperature[i] + self.delta[i];
             let precip = self.precip[i];
             let mut speed = dot(wind[i], wind[i]).sqrt();
-            if self.usyn_on {
+            if eady_wind > 0.0 {
+                // R15 loop: the speed of the synoptic eddies is the Eady
+                // growth rate 0.31 f (u1 - u2) / (N H) (Eady 1949; Lindzen
+                // and Farrell 1980) times the mixing length L (Prandtl;
+                // Held and Larichev 1996). With N H / f = L_R, that is
+                // 0.31 (u1 - u2) L / L_R, and L / L_R = min(1, 1.6 |f| / f45)
+                // as in the zonal model. It replaces the synoptic wind of
+                // Willeit et al. (2022).
+                let lat = self.grid.lat_lon(i).0;
+                let [u1, u2] = layer_u[i];
+                let f = 2.0 * s.omega * lat.sin();
+                let shear = ((u1 - u2) * (f * lat).signum()).max(0.0);
+                let ratio = (1.6 * f.abs() / (std::f64::consts::SQRT_2 * s.omega.abs())).min(1.0);
+                let u = eady_wind * 0.31 * shear * ratio;
+                speed = (speed * speed + u * u).sqrt();
+            } else if self.usyn_on {
                 // The synoptic wind U_syn = c7 √K adds to the wind of the
                 // surface fluxes (Willeit et al. 2022, Eqs. A56, A58).
                 let lat = self.grid.lat_lon(i).0.to_degrees();
@@ -2775,7 +2848,15 @@ impl PreviewModel {
                             d[4 + j] += if j < 3 { w[j] * DAY_S } else { w[j] };
                         }
                         d[9] += self.state.temperature[i] - 273.15;
-                        d[10] += water::wetness(&s.params, self.moisture.soil[i]);
+                        // R15 loop: the surface wind speed in a sea box.
+                        d[10] += if s.land[i] {
+                            water::wetness(&s.params, self.moisture.soil[i])
+                        } else if aml_on() && !self.aml_t.is_empty() {
+                            self.aml_t[i] - self.state.temperature[i]
+                        } else {
+                            let w = self.air.wind()[i];
+                            crate::grid::dot(w, w).sqrt()
+                        };
                     }
                 }
             }
