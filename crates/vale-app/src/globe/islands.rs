@@ -75,8 +75,6 @@ pub fn island_chain(
 ) -> ChainTexels {
     let n = map.face_size();
     line.finish(&map);
-    // The erosion reads the ground from before the stroke.
-    let ground = map.snapshot();
     map.begin_stroke();
     let mut rects: [Option<TexelRect>; FACES] = [None; FACES];
     let mut from = 0;
@@ -90,6 +88,8 @@ pub fn island_chain(
         from = plan.end;
     }
     laid(texels_of(&map, rects));
+    // The erosion reads the laid chain.
+    let ground = map.snapshot();
 
     let windows = island_chain_windows(&line, n);
     let limits = line.spec().limits;

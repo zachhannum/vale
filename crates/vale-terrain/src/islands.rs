@@ -42,7 +42,7 @@ pub const ISLANDS_HEIGHT_RANGE: (f64, f64) = (200.0, 6000.0);
 pub const ISLANDS_LAND: f64 = 0.55;
 
 /// The number of erode steps and the rate of the erosion of a chain.
-pub const ISLANDS_ERODE_STEPS: usize = 60;
+pub const ISLANDS_ERODE_STEPS: usize = 25;
 pub const ISLANDS_ERODE_RATE: f64 = 10.0;
 
 /// The depth of the crest of the pedestal under the chain, in meters. It
@@ -1096,13 +1096,11 @@ pub fn island_chain_windows(line: &IslandLine, face_size: usize) -> Vec<Window> 
 }
 
 /// Erodes a finished island chain and shapes its coasts. `erosion` holds the
-/// cells of the ground from before the stroke, in the window of
-/// `island_chain_window`. The cells get the levels of the blocks, and
-/// `ISLANDS_ERODE_STEPS` steps cut valleys into them, down to the sea level
-/// of an ice age. Then the sea of now drowns the low ground, and the waves
-/// and the sediment shape the coasts. `amount` from 0 to 1 sets the rate of
-/// the rivers. Returns the drops: the levels of the blocks minus the shaped
-/// levels. Lay each plan of the line before the step.
+/// cells of the ground with each plan of the line laid on it, in window
+/// `part` of `island_chain_windows`. `ISLANDS_ERODE_STEPS` steps cut valleys
+/// into the chain, down to sea level. Then the waves and the sediment shape
+/// the coasts. `amount` from 0 to 1 sets the rate of the rivers. Returns
+/// the drops: the laid levels minus the shaped levels.
 pub fn erode_island_chain(
     erosion: &mut Erosion,
     line: &IslandLine,
@@ -1120,17 +1118,18 @@ pub fn erode_island_chain(
     let elevation = chain.elevation;
     let limits = line.spec.limits;
     let plan = line.plan_all();
-    // Whether each cell is on the part of the line of the group.
+    // Whether each cell is on the part of the line of the group, and the
+    // hardness of its rock. The cells already hold the chain, so none
+    // changes.
     let mine: Vec<Cell<bool>> = erosion.levels().iter().map(|_| Cell::new(false)).collect();
     let hard: Vec<Cell<f64>> = erosion.levels().iter().map(|_| Cell::new(1.0)).collect();
     let r = line.spec.radius;
-    erosion.lift_cells(&brushes, |i, dir, now| match plan.line.place(dir) {
-        LinePlace::On(at) => {
+    erosion.lift_cells(&brushes, |i, dir, _| {
+        if let LinePlace::On(at) = plan.line.place(dir) {
             mine[i].set(at.u >= own.0 && at.u < own.1);
             hard[i].set(chain.hardness(dir, r));
-            Some(plan.level_of(now, at, dir))
         }
-        _ => None,
+        None
     });
     let lifted = erosion.levels().to_vec();
     // The rivers cut down to the sea of the ice age and no lower.
@@ -1471,6 +1470,13 @@ mod tests {
         let elevation = Elevation::default();
         let mut map = Heightmap::new(N, elevation.level(FLOOR_M));
         line.finish(&map);
+        map.begin_stroke();
+        let mut from = 0;
+        while from < line.len() {
+            let plan = line.plan(from);
+            map.island_chain(&plan);
+            from = plan.end;
+        }
         let steps: Vec<ErodeStep> = (island_chain_windows(line, N).into_iter().enumerate())
             .map(|(k, window)| {
                 let heights = crate::flow::WindowHeights::new(&map, window);
@@ -1479,13 +1485,6 @@ mod tests {
                 erode_island_chain(&mut erosion, line, k, 0.5)
             })
             .collect();
-        map.begin_stroke();
-        let mut from = 0;
-        while from < line.len() {
-            let plan = line.plan(from);
-            map.island_chain(&plan);
-            from = plan.end;
-        }
         for step in &steps {
             map.erode(step);
         }

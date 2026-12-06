@@ -728,12 +728,6 @@ impl Strokes {
             line.push(p, FLOW);
         }
         line.finish(&map);
-        let steps: Vec<_> = (island_chain_windows(&line, FACE).into_iter().enumerate())
-            .map(|(k, window)| {
-                let mut erosion = erosion(&map, window, self.seed);
-                erode_island_chain(&mut erosion, &line, k, EROSION)
-            })
-            .collect();
         map.begin_stroke();
         let mut from = 0;
         while from < line.len() {
@@ -741,6 +735,13 @@ impl Strokes {
             map.island_chain(&plan);
             from = plan.end;
         }
+        // The erosion reads the laid chain.
+        let steps: Vec<_> = (island_chain_windows(&line, FACE).into_iter().enumerate())
+            .map(|(k, window)| {
+                let mut erosion = erosion(&map, window, self.seed);
+                erode_island_chain(&mut erosion, &line, k, EROSION)
+            })
+            .collect();
         for step in &steps {
             map.erode(step);
         }
