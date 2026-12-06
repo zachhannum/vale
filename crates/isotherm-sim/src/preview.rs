@@ -2815,7 +2815,7 @@ impl PreviewModel {
             let cut = match qrec {
                 1 => s.land[i],
                 2 => true,
-                3 => s.land[i] && self.conv_avg[i] <= 0.0,
+                3 | 4 => s.land[i] && self.conv_avg[i] <= 0.0,
                 _ => false,
             };
             let share = if cut {
@@ -2831,6 +2831,14 @@ impl PreviewModel {
                 }
             } else {
                 1.0
+            };
+            // 4: as 3, by the share of the weak temperature gradient, the
+            // regime of deep convection.
+            let share = if qrec == 4 {
+                let w = self.rain_share[i];
+                w * share + (1.0 - w)
+            } else {
+                share
             };
             self.supply[i] = self.conv_avg[i] + share * e;
         }
