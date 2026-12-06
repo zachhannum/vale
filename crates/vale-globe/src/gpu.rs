@@ -15,9 +15,9 @@ use std::collections::HashMap;
 use vale_store::{ImageId, LayerId, RasterId};
 use vale_terrain::{
     AbyssalPlan, ChannelMap, ChannelWindow, ErodeStep, FACES, FIELD_WGSL, GpuHeightmap, GpuPyramid,
-    GpuTiles, Heightmap, HotspotPlan, IslandPlan, MAX_BANDS, MarginPlan, PlateauPlan, PyramidPipelines,
-    RangePlan, Readback, RidgePlan, ScarpPlan, SeamountPlan, StampPipeline, StampPlan, TILES_WGSL,
-    TexelRect, TrenchPlan, pyramid_layout, tiles_layout,
+    GpuTiles, Heightmap, HotspotPlan, IslandPlan, MAX_BANDS, MarginPlan, PlateauPlan,
+    PyramidPipelines, RangePlan, Readback, RidgePlan, ScarpPlan, SeamountPlan, StampPipeline,
+    StampPlan, TILES_WGSL, TexelRect, TrenchPlan, pyramid_layout, tiles_layout,
 };
 
 use crate::compile::{Compiled, render_pipeline};
