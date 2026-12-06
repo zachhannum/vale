@@ -282,6 +282,10 @@ pub struct PreviewModel {
     dbgzz: Vec<[f64; 7]>,
     /// R15 loop: the air temperature of the advective mixed layer, in K.
     aml_t: Vec<f64>,
+    /// R16 loop: the wind speed of the sea evaporation, with the gust.
+    dbg_speed: Vec<f64>,
+    /// R16 loop: the sea minus air temperature of a sea cell, in K.
+    sea_dt: Vec<f64>,
     /// R13 loop: the shape of the vapor diffusivity at the 37 edges of the
     /// 5° bands from the south pole, and its yearly sums.
     qd_shape: [f64; 37],
@@ -495,6 +499,8 @@ impl PreviewModel {
             dbgqf: vec![[0.0; 13]; grid.len()],
             dbgzz: vec![[0.0; 7]; 2 * crate::zonal::BANDS],
             aml_t: Vec::new(),
+            dbg_speed: Vec::new(),
+            sea_dt: Vec::new(),
             qd_shape: [0.0; 37],
             qtw_wind: vec![[0.0; 3]; grid.len()],
             qd_shape_sum: [0.0; 38],
@@ -1886,6 +1892,42 @@ impl PreviewModel {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(0.0);
+        // R16 loop: ISOTHERM_SEA_DT=h. The cell temperature of a sea cell
+        // is that of the air, and the sea under it is warmer by the steady
+        // balance of the advective mixed layer of depth h (Seager,
+        // Blumenthal and Kushnir 1995): 0 = -u.grad Ta + div(K grad Ta) +
+        // (C_E |U| / h) (SST - Ta), so SST - Ta = -(the advection and the
+        // eddy mixing of Ta) h / (C_E |U|). Cold-air outbreaks evaporate
+        // more, and warm advection less.
+        let sea_dt_h: f64 = std::env::var("ISOTHERM_SEA_DT")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0);
+        if self.sea_dt.len() != n {
+            self.sea_dt = vec![0.0; n];
+        }
+        if sea_dt_h > 0.0 {
+            let r = s.radius_m;
+            for i in 0..n {
+                self.sea_dt[i] = 0.0;
+                if s.land[i] || st.ice[i] > 0.0 {
+                    continue;
+                }
+                let lat = self.grid.lat_lon(i).0;
+                let k = self.eddy[usize::from(lat < 0.0)];
+                let area = self.grid.area(i) * r * r;
+                let ti = st.temperature[i];
+                let mut heat = 0.0;
+                for e in self.grid.edges(i) {
+                    let j = e.neighbor as usize;
+                    let u = crate::grid::scale(crate::grid::add(wind[i], wind[j]), 0.5);
+                    let inflow = (-dot(u, e.normal)).max(0.0) * e.length * r / area;
+                    let mix = k * e.length / (e.distance * area);
+                    heat += (inflow + mix) * (st.temperature[j] - ti);
+                }
+                self.sea_dt[i] = heat;
+            }
+        }
         let mo = &mut self.moisture;
         for i in 0..n {
             let mut t = st.temperature[i] + self.delta[i];
@@ -1985,7 +2027,17 @@ impl PreviewModel {
                 self.snowfall[i] = precip * p.snow_share(air);
                 self.runoff[i] = 0.0;
                 // The open water evaporates.
-                let sst = if ice > 0.0 { p.freezing_k } else { t };
+                let mut sst = if ice > 0.0 { p.freezing_k } else { t };
+                if sea_dt_h > 0.0 && ice <= 0.0 {
+                    let full = (speed * speed + p.gust_m_s * p.gust_m_s).sqrt();
+                    let dtsea = -self.sea_dt[i] * sea_dt_h / (p.exchange * full);
+                    self.sea_dt[i] = dtsea;
+                    sst += dtsea;
+                }
+                if self.dbg_speed.len() != n {
+                    self.dbg_speed = vec![0.0; n];
+                }
+                self.dbg_speed[i] = (speed * speed + p.gust_m_s * p.gust_m_s).sqrt();
                 let rate = water::evaporation_rate(&p, speed, 1.0 - a, s.evaporation_factor);
                 let qs = saturation(sst, ps).0;
                 let q = mo.humidity[i];
@@ -2869,9 +2921,10 @@ impl PreviewModel {
                             water::wetness(&s.params, self.moisture.soil[i])
                         } else if aml_on() && !self.aml_t.is_empty() {
                             self.aml_t[i] - self.state.temperature[i]
+                        } else if std::env::var("ISOTHERM_SEA_DT").is_ok() {
+                            self.sea_dt.get(i).copied().unwrap_or(0.0)
                         } else {
-                            let w = self.air.wind()[i];
-                            crate::grid::dot(w, w).sqrt()
+                            self.dbg_speed.get(i).copied().unwrap_or(0.0)
                         };
                     }
                 }

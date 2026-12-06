@@ -516,8 +516,7 @@ fn eddy_forcing_stop(
     for k in 1..BANDS - 1 {
         let slope = (smooth_h[k + 1] - smooth_h[k - 1]) / (2.0 * g.dy);
         let hemisphere = usize::from(g.phi[k] < 0.0);
-        thickness[k] =
-            gate[k] * p.closure.eddy_factor * p.eddy[hemisphere] * mixing(g, k) * slope;
+        thickness[k] = gate[k] * p.closure.eddy_factor * p.eddy[hemisphere] * mixing(g, k) * slope;
     }
     smooth(&mut thickness, 2);
     let stress: [f64; BANDS] = std::array::from_fn(|k| g.f[k] * thickness[k]);
@@ -1086,7 +1085,14 @@ mod tests {
                 .unwrap();
             let mut source = [0.0; BANDS];
             source[ks] = 1.0;
-            let sink = wave_sink(&g, p.radius, Closure::EARTH.break_distance, &lr, &source, &[0.0; BANDS]);
+            let sink = wave_sink(
+                &g,
+                p.radius,
+                Closure::EARTH.break_distance,
+                &lr,
+                &source,
+                &[0.0; BANDS],
+            );
             let cos2 = |k: usize| g.cos[k].powi(2);
             let total: f64 = (0..BANDS).map(|k| sink[k] * cos2(k)).sum();
             assert!((total - cos2(ks)).abs() < 1e-12, "{total}");
@@ -1153,7 +1159,14 @@ mod tests {
             let ks = BANDS / 2 + 22;
             let mut source = [0.0; BANDS];
             source[ks] = 1.0;
-            let sink = wave_sink(&g, radius, Closure::EARTH.break_distance, &lr, &source, &[0.0; BANDS]);
+            let sink = wave_sink(
+                &g,
+                radius,
+                Closure::EARTH.break_distance,
+                &lr,
+                &source,
+                &[0.0; BANDS],
+            );
             let cos2 = |k: usize| g.cos[k].powi(2);
             let other: f64 = (0..BANDS / 2).map(|k| sink[k] * cos2(k)).sum::<f64>() / cos2(ks);
             let total: f64 = (0..BANDS).map(|k| sink[k] * cos2(k)).sum::<f64>() / cos2(ks);
