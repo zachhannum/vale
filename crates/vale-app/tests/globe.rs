@@ -6059,6 +6059,94 @@ fn a_change_of_the_settings_builds_the_held_range_area_again() {
     assert!(applied_range(&mut h, 0.0, 20.0) != direct);
 }
 
+/// The levels after these range strokes, applied, on a new harness.
+fn applied_strokes(strokes: &[(f64, f64)]) -> Vec<u16> {
+    let mut h = range_harness(7);
+    for &(from, to) in strokes {
+        range_stroke(&mut h, from, to);
+    }
+    apply_range(&mut h)
+}
+
+/// An undo or a redo of the held range area, and the frames until its
+/// build arrives.
+fn range_step(h: &mut Harness<'static, AppState>, redo: bool) {
+    let globe = &mut h.state_mut().globe;
+    assert!(if redo { globe.redo() } else { globe.undo() });
+    wait_held(h);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn undo_and_redo_take_back_and_paint_again_the_strokes_of_a_held_range_area() {
+    let _gpu = one_gpu_test();
+    let strokes = [(0.0, 12.0), (10.0, 20.0), (18.0, 28.0)];
+    let two = applied_strokes(&strokes[..2]);
+    let three = applied_strokes(&strokes);
+    let mut h = range_harness(7);
+    let before = all_levels(&h);
+    for &(from, to) in &strokes {
+        range_stroke(&mut h, from, to);
+    }
+    // An undo takes back the last stroke, and a redo paints it again. The
+    // heightmap and its undo steps do not change.
+    assert!(!h.state().globe.can_redo());
+    range_step(&mut h, false);
+    range_step(&mut h, false);
+    assert!(h.state().globe.can_undo() && h.state().globe.can_redo());
+    range_step(&mut h, true);
+    assert_eq!(h.state().globe.holding(), Some(Mode::Range));
+    assert!(all_levels(&h) == before && !h.state().globe.map.can_undo());
+    // Apply puts the strokes before the undo into the heightmap, as one
+    // undo step.
+    assert!(apply_range(&mut h) == two);
+    assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == before && !h.state().globe.can_undo());
+    drop(h);
+
+    // A redo gives the same texels as the first time.
+    let mut h = range_harness(7);
+    for &(from, to) in &strokes {
+        range_stroke(&mut h, from, to);
+    }
+    range_step(&mut h, false);
+    range_step(&mut h, true);
+    assert!(!h.state().globe.can_redo());
+    assert!(apply_range(&mut h) == three);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn an_undo_of_the_first_range_stroke_puts_back_the_ground_and_ends_the_area() {
+    let _gpu = one_gpu_test();
+    let mut h = range_harness(7);
+    let before = (all_levels(&h), canvas_image(&mut h));
+    range_stroke(&mut h, 0.0, 20.0);
+    assert!(h.state_mut().globe.undo());
+    run_until_idle(&mut h);
+    let globe = &h.state().globe;
+    assert!(globe.holding().is_none() && globe.range_preview().is_none());
+    assert!(!globe.can_undo() && !globe.can_redo());
+    assert!(all_levels(&h) == before.0);
+    assert!(canvas_image(&mut h).as_raw() == before.1.as_raw());
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_new_range_stroke_after_an_undo_drops_the_redo() {
+    let _gpu = one_gpu_test();
+    let direct = applied_strokes(&[(0.0, 12.0), (8.0, 4.0)]);
+    let mut h = range_harness(7);
+    range_stroke(&mut h, 0.0, 12.0);
+    range_stroke(&mut h, 10.0, 20.0);
+    range_step(&mut h, false);
+    assert!(h.state().globe.can_redo());
+    range_stroke(&mut h, 8.0, 4.0);
+    assert!(!h.state().globe.can_redo());
+    assert!(apply_range(&mut h) == direct);
+}
+
 #[test]
 #[ignore = "gpu"]
 fn another_mode_applies_the_held_range_area_first() {

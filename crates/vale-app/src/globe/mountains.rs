@@ -161,6 +161,27 @@ pub fn ring_dirs(rings: &[Vec<PathVertex>]) -> Vec<Vec<V3>> {
     rings.iter().map(|r| dirs(r)).collect()
 }
 
+/// The number of strokes whose mountains the worker keeps for an undo.
+/// An undo past them builds the area again from its first stroke.
+pub const KEPT_STROKES: usize = 16;
+
+/// A stroke of the area that an undo can take back.
+struct Kept {
+    /// The last area of the stroke, or `None` for an area with no paint.
+    area: Option<MountainArea>,
+    /// The mountains of the stroke grew from nothing, after a change of the
+    /// settings.
+    fresh: bool,
+    /// The mountains after the stroke, for the last `KEPT_STROKES` strokes.
+    mountains: Option<Arc<Mountains>>,
+}
+
+/// True if the areas have the same settings.
+fn same_settings(a: &MountainArea, b: &MountainArea) -> bool {
+    (a.height_m, a.plateau, a.seed, a.world_km) == (b.height_m, b.plateau, b.seed, b.world_km)
+        && a.limits == b.limits
+}
+
 /// The state of the worker for one area.
 struct Build {
     /// The ground from before the first stroke of the area.
@@ -169,40 +190,157 @@ struct Build {
     work: Heightmap,
     /// The mountains of the last stroke. Each build of a stroke grows from
     /// them, so the builds while the pen paints do not change the result.
-    base: Option<Mountains>,
+    base: Option<Arc<Mountains>>,
     /// The mountains of the last build, which `work` holds.
-    old: Option<Mountains>,
+    old: Option<Arc<Mountains>>,
     /// The texels that the builds changed.
     laid: [Option<TexelRect>; FACES],
+    /// The strokes of the area, and the strokes that an undo took back.
+    strokes: Vec<Kept>,
+    redo: Vec<Kept>,
+    /// The number of strokes that keep their mountains.
+    cap: usize,
 }
 
 impl Build {
-    fn new(ground: Heightmap) -> Build {
+    fn new(ground: Heightmap, cap: usize) -> Build {
         Build {
             work: ground.snapshot(),
             ground,
             base: None,
             old: None,
             laid: [None; FACES],
+            strokes: Vec::new(),
+            redo: Vec::new(),
+            cap,
         }
     }
 
     /// Builds the mountains of `area` and lays the parts that changed. An
-    /// area of `None` puts back the ground. Returns the texels that changed.
+    /// area of `None` puts back the ground. For an undo or a redo, `area`
+    /// has the settings of the brush, and the area goes back to the stroke
+    /// before, or on to the next stroke. Returns the texels that changed.
     fn run(&mut self, area: Option<MountainArea>, step: Step) -> ChainTexels {
+        match step {
+            Step::Undo | Step::Redo => {
+                let (from, to) = match step {
+                    Step::Undo => (&mut self.strokes, &mut self.redo),
+                    _ => (&mut self.redo, &mut self.strokes),
+                };
+                if let Some(kept) = from.pop() {
+                    to.push(kept);
+                }
+                let target = self.target(area.as_ref());
+                self.base = target.clone();
+                return self.lay(target, false);
+            }
+            Step::Part | Step::Last | Step::Fresh => {}
+        }
         let Some(area) = area else {
+            if step == Step::Last {
+                self.push(None, None);
+                self.base = None;
+            }
+            return self.lay(None, false);
+        };
+        let fresh = step == Step::Fresh;
+        let base = self.base.as_deref().filter(|_| !fresh);
+        let kept = (step != Step::Part).then(|| area.clone());
+        let mountains = Arc::new(Mountains::grow(area, &self.ground, base));
+        match (step, kept) {
+            (Step::Last, Some(area)) => self.push(Some(area), Some(mountains.clone())),
+            (Step::Fresh, Some(area)) => {
+                let kept = Kept {
+                    area: Some(area),
+                    fresh: true,
+                    mountains: Some(mountains.clone()),
+                };
+                match self.strokes.last_mut() {
+                    Some(last) => *last = kept,
+                    None => self.strokes.push(kept),
+                }
+            }
+            _ => {}
+        }
+        let texels = self.lay(Some(mountains.clone()), fresh);
+        if step != Step::Part {
+            self.base = Some(mountains);
+        }
+        texels
+    }
+
+    /// Adds the last state of a stroke. The redo strokes go, and the
+    /// strokes past `cap` drop their mountains.
+    fn push(&mut self, area: Option<MountainArea>, mountains: Option<Arc<Mountains>>) {
+        self.redo.clear();
+        self.strokes.push(Kept {
+            area,
+            fresh: false,
+            mountains,
+        });
+        let old = self.strokes.len().saturating_sub(self.cap);
+        for kept in &mut self.strokes[..old] {
+            kept.mountains = None;
+        }
+    }
+
+    /// The mountains after the last stroke, with the settings of
+    /// `settings`. A stroke with other settings builds again from nothing.
+    fn target(&mut self, settings: Option<&MountainArea>) -> Option<Arc<Mountains>> {
+        let last = self.strokes.last_mut()?;
+        if let (Some(area), Some(settings)) = (&last.area, settings)
+            && !same_settings(area, settings)
+        {
+            let area = MountainArea {
+                rings: area.rings.clone(),
+                anchor: area.anchor,
+                ..settings.clone()
+            };
+            let mountains = Arc::new(Mountains::grow(area.clone(), &self.ground, None));
+            *last = Kept {
+                area: Some(area),
+                fresh: true,
+                mountains: Some(mountains.clone()),
+            };
+            return Some(mountains);
+        }
+        self.state(self.strokes.len() - 1)
+    }
+
+    /// The mountains after stroke `k`. A stroke that does not keep them
+    /// builds them again from the strokes before it, as they were built.
+    fn state(&self, k: usize) -> Option<Arc<Mountains>> {
+        let kept = &self.strokes[k];
+        if let Some(mountains) = &kept.mountains {
+            return Some(mountains.clone());
+        }
+        let area = kept.area.clone()?;
+        let base = if kept.fresh || k == 0 {
+            None
+        } else {
+            self.state(k - 1)
+        };
+        Some(Arc::new(Mountains::grow(
+            area,
+            &self.ground,
+            base.as_deref(),
+        )))
+    }
+
+    /// Lays `mountains`, or the ground with `None`, over the mountains that
+    /// `work` holds. `fresh` lays each part.
+    /// Returns the texels that changed.
+    fn lay(&mut self, mountains: Option<Arc<Mountains>>, fresh: bool) -> ChainTexels {
+        let Some(mountains) = mountains else {
             let laid = std::mem::replace(&mut self.laid, [None; FACES]);
-            (self.base, self.old) = (None, None);
+            self.old = None;
             let ground = texels_of(&self.ground, laid);
             for (face, rect, data) in &ground {
                 self.work.store_rect(*face, *rect, data);
             }
             return ground;
         };
-        let fresh = step == Step::Fresh;
-        let base = self.base.as_ref().filter(|_| !fresh);
-        let mountains = Mountains::grow(area, &self.ground, base);
-        let old = self.old.as_ref().filter(|_| !fresh);
+        let old = self.old.as_deref().filter(|_| !fresh);
         let changes = mountains.changes(old);
         let mut rects = self
             .work
@@ -213,9 +351,6 @@ impl Build {
                 self.work
                     .mountain_changes_over(&mountains, &old.changes(None), &self.ground);
             rects = joined(rects, more);
-        }
-        if step != Step::Part {
-            self.base = Some(mountains.clone());
         }
         self.old = Some(mountains);
         self.laid = joined(self.laid, rects);
@@ -233,12 +368,16 @@ pub enum Step {
     /// A build of the whole area with new settings, which grows from
     /// nothing and lays each part.
     Fresh,
+    /// The area goes back to the stroke before the last one.
+    Undo,
+    /// The area goes on to the stroke that the last undo took back.
+    Redo,
 }
 
 /// A request to the worker. Each has the number of its area.
 enum Job {
     /// A new area on this ground.
-    Begin(u64, Box<Heightmap>),
+    Begin(u64, Box<Heightmap>, usize),
     /// The newest area, with the number of the request, and its kind.
     Build(u64, u64, Option<MountainArea>, Step),
 }
@@ -265,10 +404,17 @@ pub struct Ranger {
     arrived: u64,
     /// The area has a ground.
     begun: bool,
+    /// The number of strokes that keep their mountains.
+    cap: usize,
 }
 
 impl Ranger {
     pub fn new(sync: bool) -> Ranger {
+        Ranger::with_cap(sync, KEPT_STROKES)
+    }
+
+    /// A worker that keeps the mountains of the last `cap` strokes.
+    pub fn with_cap(sync: bool, cap: usize) -> Ranger {
         let (done, results) = mpsc::channel();
         Ranger {
             sync,
@@ -281,6 +427,7 @@ impl Ranger {
             request: 0,
             arrived: 0,
             begun: false,
+            cap,
         }
     }
 
@@ -294,9 +441,9 @@ impl Ranger {
         self.cancel();
         self.begun = true;
         if self.sync {
-            self.build = Some(Build::new(ground));
+            self.build = Some(Build::new(ground, self.cap));
         } else {
-            self.send(Job::Begin(self.area, Box::new(ground)));
+            self.send(Job::Begin(self.area, Box::new(ground), self.cap));
         }
     }
 
@@ -306,7 +453,8 @@ impl Ranger {
     }
 
     /// Asks for the mountains of the newest area of the range, or with
-    /// `None`, for the ground back. The worker skips a `Step::Part` request
+    /// `None`, for the ground back. An undo or a redo gets an area with no
+    /// rings and the settings of the brush. The worker skips a `Step::Part` request
     /// when a newer one waits, and the next result holds its changes too.
     pub fn request(&mut self, area: Option<MountainArea>, step: Step) {
         if !self.begun {
@@ -335,9 +483,9 @@ impl Ranger {
                     let count = batch.len();
                     for (k, job) in batch.into_iter().enumerate() {
                         match job {
-                            Job::Begin(area, ground) => {
+                            Job::Begin(area, ground, cap) => {
                                 let current = newest.load(Ordering::Relaxed) == area;
-                                build = current.then(|| (area, Build::new(*ground)));
+                                build = current.then(|| (area, Build::new(*ground, cap)));
                             }
                             // A newer request in the batch holds the
                             // changes of this one.
@@ -689,6 +837,93 @@ mod tests {
             results.extend(wait(&mut ranger));
             assert!(same(&after(&results), &direct), "sync {sync}");
         }
+    }
+
+    /// Stores the texels of each result of the worker in `map`.
+    fn store(ranger: &mut Ranger, map: &mut Heightmap) {
+        for (face, rect, data) in wait(ranger).iter().flatten() {
+            map.store_rect(*face, *rect, data);
+        }
+    }
+
+    #[test]
+    fn undo_and_redo_give_the_texels_of_the_strokes_before() {
+        let anchor = lonlat_to_dir(0.0, 0.0);
+        let mut rings = band(&stroke(0.0, 4.0), RADIUS);
+        let mut areas = vec![rings.clone()];
+        for (from, to) in [(3.0, 7.0), (6.0, 10.0)] {
+            rings = combine(
+                &rings,
+                (&band(&stroke(from, to), RADIUS), RADIUS),
+                false,
+                anchor,
+            );
+            areas.push(rings.clone());
+        }
+        let settings = area(&[]);
+        // A cap of 1 builds the strokes before the last one again.
+        for (sync, cap) in [(true, KEPT_STROKES), (true, 1), (false, 1)] {
+            let mut ranger = Ranger::with_cap(sync, cap);
+            ranger.begin(ground());
+            let mut map = ground();
+            let mut states = vec![ground()];
+            for rings in &areas {
+                ranger.request(Some(area(rings)), Step::Part);
+                ranger.request(Some(area(rings)), Step::Last);
+                store(&mut ranger, &mut map);
+                states.push(map.snapshot());
+            }
+            for k in (0..3).rev() {
+                ranger.request(Some(settings.clone()), Step::Undo);
+                store(&mut ranger, &mut map);
+                assert!(same(&map, &states[k]), "undo to {k}, cap {cap}");
+            }
+            for (k, state) in states.iter().enumerate().skip(1) {
+                ranger.request(Some(settings.clone()), Step::Redo);
+                store(&mut ranger, &mut map);
+                assert!(same(&map, state), "redo to {k}, cap {cap}");
+            }
+            // A new stroke after an undo drops the redo.
+            ranger.request(Some(settings.clone()), Step::Undo);
+            store(&mut ranger, &mut map);
+            ranger.request(Some(area(&areas[2])), Step::Last);
+            store(&mut ranger, &mut map);
+            assert!(same(&map, &states[3]));
+            ranger.request(Some(settings.clone()), Step::Redo);
+            store(&mut ranger, &mut map);
+            assert!(same(&map, &states[3]));
+        }
+    }
+
+    #[test]
+    fn an_undo_after_a_change_of_the_settings_builds_the_stroke_before_with_them() {
+        let anchor = lonlat_to_dir(0.0, 0.0);
+        let first = band(&stroke(0.0, 4.0), RADIUS);
+        let more = combine(
+            &first,
+            (&band(&stroke(3.0, 7.0), RADIUS), RADIUS),
+            false,
+            anchor,
+        );
+        let higher = |rings: &[Vec<PathVertex>]| MountainArea {
+            height_m: 5000.0,
+            ..area(rings)
+        };
+        let mut direct = ground();
+        let mountains = Mountains::new(higher(&first), &ground());
+        direct.mountain_changes_over(&mountains, &mountains.changes(None), &ground());
+        let mut ranger = Ranger::new(true);
+        ranger.begin(ground());
+        let mut map = ground();
+        for rings in [&first, &more] {
+            ranger.request(Some(area(rings)), Step::Last);
+            store(&mut ranger, &mut map);
+        }
+        ranger.request(Some(higher(&more)), Step::Fresh);
+        store(&mut ranger, &mut map);
+        ranger.request(Some(higher(&[])), Step::Undo);
+        store(&mut ranger, &mut map);
+        assert!(same(&map, &direct));
     }
 
     #[test]

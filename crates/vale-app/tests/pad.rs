@@ -17223,6 +17223,26 @@ fn a_held_range_area_has_its_buttons_on_the_canvas() {
         assert!(!panel.intersects(rect), "{name}: {rect:?}");
     }
     check_controls(&h, "a held range area");
+    // Undo takes back the last stroke, and Redo paints it again. The area
+    // stays held.
+    let wait = |h: &mut Pad| {
+        for _ in 0..400 {
+            h.step();
+            if h.state().globe.held_idle() {
+                break;
+            }
+        }
+        h.run_steps(2);
+    };
+    assert!(!disabled(&h, "Undo") && disabled(&h, "Redo"));
+    tap(&mut h, "Undo");
+    wait(&mut h);
+    assert_eq!(h.state().globe.holding(), Some(Mode::Range));
+    assert!(!disabled(&h, "Undo") && !disabled(&h, "Redo"));
+    tap(&mut h, "Redo");
+    wait(&mut h);
+    assert_eq!(h.state().globe.holding(), Some(Mode::Range));
+    assert!(disabled(&h, "Redo"));
     tap(&mut h, panels::APPLY);
     for _ in 0..400 {
         h.step();

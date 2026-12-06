@@ -2738,7 +2738,7 @@ impl AppState {
             return self.measure.can_undo();
         }
         match &self.session {
-            Some(_) if self.globe.holding().is_some() => true,
+            Some(_) if self.globe.holding().is_some() => self.globe.can_undo(),
             Some(session) if self.file_log() => !self.globe.busy() && session.can_undo(),
             _ => self.globe.can_undo(),
         }
@@ -2749,6 +2749,7 @@ impl AppState {
             return self.measure.can_redo();
         }
         match &self.session {
+            Some(_) if self.globe.holding().is_some() => self.globe.can_redo(),
             Some(session) if self.file_log() => !self.globe.busy() && session.can_redo(),
             _ => self.globe.can_redo(),
         }
@@ -2787,9 +2788,14 @@ impl AppState {
         if !able {
             return;
         }
-        // An undo discards the held stroke of the brush.
-        if !redo && self.globe.holding().is_some() {
-            self.globe.undo();
+        // An undo discards the held stroke of the brush, or it takes back a
+        // stroke of a held range area. A redo paints that stroke again.
+        if self.globe.holding().is_some() {
+            if redo {
+                self.globe.redo();
+            } else {
+                self.globe.undo();
+            }
             return;
         }
         self.pass_step_selection();

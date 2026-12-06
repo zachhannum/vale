@@ -542,6 +542,10 @@ struct Ranging {
     done: bool,
     /// The settings changed, and the whole area waits for a build.
     rebuild: bool,
+    /// The area after each stroke, and the areas of the strokes that an
+    /// undo took back.
+    history: Vec<mountains::Rings>,
+    redo: Vec<mountains::Rings>,
 }
 
 impl Ranging {
@@ -559,6 +563,8 @@ impl Ranging {
             last: false,
             done: false,
             rebuild: false,
+            history: Vec::new(),
+            redo: Vec::new(),
         }
     }
 
@@ -3399,7 +3405,52 @@ impl Globe {
     /// True if an undo can put back the heightmap from before the last
     /// stroke, or change or discard the held stroke.
     pub fn can_undo(&self) -> bool {
+        if let Some((undo, _)) = self.range_steps() {
+            return undo;
+        }
         self.holding().is_some() || (!self.busy() && self.map.can_undo())
+    }
+
+    /// Whether the held area of the range mode can take back a stroke, and
+    /// whether it can paint one again. `None` if no range area is held.
+    fn range_steps(&self) -> Option<(bool, bool)> {
+        if self.holding() != Some(Mode::Range) {
+            return None;
+        }
+        let range = self.stroke.as_ref()?.range.as_ref()?;
+        let idle = range.done && !range.rebuild;
+        Some((
+            idle && !range.history.is_empty(),
+            idle && !range.redo.is_empty(),
+        ))
+    }
+
+    /// Takes back the last stroke of the held range area, or paints the
+    /// stroke that the last undo took back again. The heightmap and its
+    /// undo steps do not change.
+    fn range_step(&mut self, step: RangeStep) {
+        let (km, seed) = (self.world_km, self.world_seed);
+        let Some(range) = self.stroke.as_mut().and_then(|a| a.range.as_mut()) else {
+            return;
+        };
+        let Some(anchor) = range.anchor else {
+            return;
+        };
+        let moved = match step {
+            RangeStep::Undo => range.history.pop().map(|a| range.redo.push(a)),
+            _ => range.redo.pop().map(|a| range.history.push(a)),
+        };
+        if moved.is_none() {
+            return;
+        }
+        range.area = range.history.last().cloned().unwrap_or_default();
+        range.before = range.area.clone();
+        range.points.clear();
+        range.band.clear();
+        (range.asked, range.asked_at) = (0, None);
+        (range.last, range.done) = (true, false);
+        let settings = self.brush.range_area(Vec::new(), anchor, km, seed);
+        self.ranger.request(Some(settings), step);
     }
 
     /// Takes the last fracture zone away from a held ocean ridge, discards
@@ -3414,6 +3465,16 @@ impl Globe {
             ridge.resend();
             return true;
         }
+        // An undo of the first stroke of a held range area discards it.
+        if let Some((undo, _)) = self.range_steps() {
+            let first = self.stroke.as_ref().and_then(|a| a.range.as_ref());
+            if !undo || first.is_some_and(|r| r.history.len() > 1) {
+                if undo {
+                    self.range_step(RangeStep::Undo);
+                }
+                return undo;
+            }
+        }
         if self.holding().is_some() {
             self.discard_held();
             return true;
@@ -3422,11 +3483,21 @@ impl Globe {
     }
 
     pub fn can_redo(&self) -> bool {
+        if let Some((_, redo)) = self.range_steps() {
+            return redo;
+        }
         !self.busy() && self.map.can_redo()
     }
 
-    /// Puts back the last stroke that `undo` took away.
+    /// Puts back the last stroke that `undo` took away, or paints the last
+    /// stroke of a held range area that an undo took back again.
     pub fn redo(&mut self) -> bool {
+        if let Some((_, redo)) = self.range_steps() {
+            if redo {
+                self.range_step(RangeStep::Redo);
+            }
+            return redo;
+        }
         self.can_redo() && self.map.redo()
     }
 
@@ -4987,8 +5058,10 @@ impl Globe {
             return;
         }
         range.last = active.ended;
-        // With no new points, the last request holds the whole stroke.
-        let Some(anchor) = range.anchor.filter(|_| fresh) else {
+        // With no new points, the last area of the stroke goes again as its
+        // last build, so the strokes after it grow from it.
+        let again = range.last && range.asked > 0;
+        let Some(anchor) = range.anchor.filter(|_| fresh || again) else {
             return;
         };
         let step = if range.last {
@@ -4996,10 +5069,16 @@ impl Globe {
         } else {
             RangeStep::Part
         };
-        range.band = mountains::band(&range.points, range.radius);
-        let (before, band) = (&range.before, &range.band);
-        range.area = mountains::combine(before, (band, range.radius), range.subtract, anchor);
-        (range.asked, range.asked_at) = (range.points.len(), Some(now));
+        if fresh {
+            range.band = mountains::band(&range.points, range.radius);
+            let (before, band) = (&range.before, &range.band);
+            range.area = mountains::combine(before, (band, range.radius), range.subtract, anchor);
+            (range.asked, range.asked_at) = (range.points.len(), Some(now));
+        }
+        if range.last {
+            range.history.push(range.area.clone());
+            range.redo.clear();
+        }
         if range.area.is_empty() {
             // An area with no paint left puts back the ground.
             self.ranger.request(None, step);
