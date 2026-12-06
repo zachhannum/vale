@@ -459,7 +459,7 @@ struct EddyForcing {
 /// waves carry it away and break, mostly toward the equator, so momentum
 /// converges where the eddies grow (Held 2000; Vallis 2017).
 fn eddy_forcing(p: &Params, g: &Geometry, h2e: &[f64; BANDS]) -> EddyForcing {
-    eddy_forcing_stop(p, g, h2e, &[0.0; BANDS])
+    eddy_forcing_stop(p, g, h2e, &[0.0; BANDS], &[1.0; BANDS])
 }
 
 /// R15 loop: [`eddy_forcing`] with the critical latitude of the waves of
@@ -469,6 +469,7 @@ fn eddy_forcing_stop(
     g: &Geometry,
     h2e: &[f64; BANDS],
     stop: &[f64; BANDS],
+    gate: &[f64; BANDS],
 ) -> EddyForcing {
     let lr = deformation_radius(p, g);
     let smooth_h: [f64; BANDS] = std::array::from_fn(|k| {
@@ -485,7 +486,8 @@ fn eddy_forcing_stop(
     for k in 1..BANDS - 1 {
         let slope = (smooth_h[k + 1] - smooth_h[k - 1]) / (2.0 * g.dy);
         let hemisphere = usize::from(g.phi[k] < 0.0);
-        thickness[k] = p.closure.eddy_factor * p.eddy[hemisphere] * mixing(g, k) * slope;
+        thickness[k] =
+            gate[k] * p.closure.eddy_factor * p.eddy[hemisphere] * mixing(g, k) * slope;
     }
     smooth(&mut thickness, 2);
     let stress: [f64; BANDS] = std::array::from_fn(|k| g.f[k] * thickness[k]);
@@ -687,7 +689,35 @@ impl Zonal {
                 }
             }
         }
-        self.eddy = eddy_forcing_stop(p, g, &h, &stop);
+        // R15 loop: ISOTHERM_ZPHIL gates the eddies by the criterion of
+        // Phillips (1954): the two-layer flow is unstable only where the
+        // shear u1 - u2 exceeds beta L_R^2 (Vallis 2017, section 9.6), which
+        // sets the edge of the Hadley cell (Held 2000). Mode 1 is a step at
+        // the criterion, and mode 2 the share 1 - beta L_R^2 / (u1 - u2) of
+        // the shear above it.
+        let phil = env("ISOTHERM_ZPHIL");
+        let mut gate = [1.0; BANDS];
+        if phil > 0.0 {
+            let lr = deformation_radius(p, g);
+            let s = &self.state;
+            for k in 0..BANDS {
+                let beta = std::f64::consts::SQRT_2 * g.f45 * g.cos[k] / p.radius;
+                let critical = beta * lr[k] * lr[k];
+                let shear = (s.u1[k] - s.u2[k]) * (g.f[k] * g.phi[k]).signum();
+                gate[k] = if phil >= 2.0 {
+                    if shear > critical {
+                        1.0 - critical / shear
+                    } else {
+                        0.0
+                    }
+                } else if shear > critical {
+                    1.0
+                } else {
+                    0.0
+                };
+            }
+        }
+        self.eddy = eddy_forcing_stop(p, g, &h, &stop, &gate);
     }
 
     /// Advances the state by `dt_s` seconds with a fixed forcing.
