@@ -387,6 +387,7 @@ fn wave_sink(
     break_distance: f64,
     lr: &[f64; BANDS],
     source: &[f64; BANDS],
+    stop: &[f64; BANDS],
 ) -> [f64; BANDS] {
     let cos2 = g.cos.map(|c| c * c);
     let mut sink = [0.0; BANDS];
@@ -397,17 +398,23 @@ fn wave_sink(
         }
         let sign = g.phi[ks].signum();
         let distance = break_distance * lr[ks];
-        let toward_equator = distance.min(BREAK_SPAN * g.phi[ks].abs() * radius_m);
+        let mut toward_equator = distance.min(BREAK_SPAN * g.phi[ks].abs() * radius_m);
+        // R15 loop: the waves break at their critical latitude `stop[ks]`
+        // and do not reach the bands toward the equator from it.
+        if stop[ks] > 0.0 {
+            toward_equator = toward_equator.min((g.phi[ks].abs() - stop[ks]).max(0.0) * radius_m);
+        }
         for (dir, share, distance) in [
             (-sign, 1.0 - BREAK_POLEWARD, toward_equator),
             (sign, BREAK_POLEWARD, distance),
         ] {
             let center = g.phi[ks] * radius_m + dir * distance;
-            let width = BREAK_WIDTH * distance;
+            let width = (BREAK_WIDTH * distance).max(g.dphi * radius_m);
             let mut total = 0.0;
             for k in 0..BANDS {
                 let d = (g.phi[k] * radius_m - center) / width;
-                let same_side = g.phi[k].signum() == sign;
+                let same_side =
+                    g.phi[k].signum() == sign && g.phi[k].abs() >= stop[ks] - 0.5 * g.dphi;
                 w[k] = if same_side {
                     (-0.5 * d * d).exp() * cos2[k]
                 } else {
@@ -446,6 +453,17 @@ struct EddyForcing {
 /// waves carry it away and break, mostly toward the equator, so momentum
 /// converges where the eddies grow (Held 2000; Vallis 2017).
 fn eddy_forcing(p: &Params, g: &Geometry, h2e: &[f64; BANDS]) -> EddyForcing {
+    eddy_forcing_stop(p, g, h2e, &[0.0; BANDS])
+}
+
+/// R15 loop: [`eddy_forcing`] with the critical latitude of the waves of
+/// each band.
+fn eddy_forcing_stop(
+    p: &Params,
+    g: &Geometry,
+    h2e: &[f64; BANDS],
+    stop: &[f64; BANDS],
+) -> EddyForcing {
     let lr = deformation_radius(p, g);
     let smooth_h: [f64; BANDS] = std::array::from_fn(|k| {
         let (mut sum, mut weight) = (0.0, 0.0);
@@ -471,7 +489,7 @@ fn eddy_forcing(p: &Params, g: &Geometry, h2e: &[f64; BANDS]) -> EddyForcing {
     let f_cap = g.f45 / MIXING_MAX;
     let thickness = std::array::from_fn(|k| thickness[k] * (g.f[k].abs() / f_cap).min(1.0));
     let source = stress.map(f64::abs);
-    let sink = wave_sink(g, p.radius, p.closure.break_distance, &lr, &source);
+    let sink = wave_sink(g, p.radius, p.closure.break_distance, &lr, &source, stop);
     EddyForcing {
         stress,
         flux: std::array::from_fn(|k| source[k] - sink[k]),
@@ -614,7 +632,56 @@ impl Zonal {
             self.friction_low[k] =
                 p.friction_low * (1.0 + (FRICTION_LAND_FACTOR - 1.0) * forcing.land[k]);
         }
-        self.eddy = eddy_forcing(p, &self.geometry, &self.h2e);
+        let g = &self.geometry;
+        let env = |k: &str| -> f64 {
+            std::env::var(k)
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0.0)
+        };
+        // R15 loop: ISOTHERM_ZH2=1 drives the eddies by the slope of the
+        // prognostic interface, in place of the interface that the
+        // temperature asks for (Gent and McWilliams 1990; Held and Larichev
+        // 1996).
+        let h = if env("ISOTHERM_ZH2") > 0.0 {
+            self.state.h2
+        } else {
+            self.h2e
+        };
+        // R15 loop: ISOTHERM_ZCRIT=1 stops the breaking toward the equator
+        // at the critical latitude, where the upper wind falls to the phase
+        // speed of the waves (Held 1975; Randel and Held 1991). The phase
+        // speed is the mean wind of the two layers at the source, the speed
+        // of the unstable wave of the two-layer model (Phillips 1954).
+        let mut stop = [0.0; BANDS];
+        if env("ISOTHERM_ZCRIT") > 0.0 {
+            let s = &self.state;
+            for ks in 0..BANDS {
+                let c = 0.5 * (s.u1[ks] + s.u2[ks]);
+                if c <= 0.0 {
+                    continue;
+                }
+                let mut k = ks;
+                loop {
+                    let next = if g.phi[ks] > 0.0 {
+                        k.checked_sub(1)
+                    } else {
+                        Some(k + 1).filter(|&n| n < BANDS)
+                    };
+                    match next {
+                        Some(n) if g.phi[n].signum() == g.phi[ks].signum() => {
+                            k = n;
+                            if s.u1[k] <= c {
+                                stop[ks] = g.phi[k].abs();
+                                break;
+                            }
+                        }
+                        _ => break,
+                    }
+                }
+            }
+        }
+        self.eddy = eddy_forcing_stop(p, g, &h, &stop);
     }
 
     /// Advances the state by `dt_s` seconds with a fixed forcing.
@@ -926,7 +993,7 @@ mod tests {
                 .unwrap();
             let mut source = [0.0; BANDS];
             source[ks] = 1.0;
-            let sink = wave_sink(&g, p.radius, Closure::EARTH.break_distance, &lr, &source);
+            let sink = wave_sink(&g, p.radius, Closure::EARTH.break_distance, &lr, &source, &[0.0; BANDS]);
             let cos2 = |k: usize| g.cos[k].powi(2);
             let total: f64 = (0..BANDS).map(|k| sink[k] * cos2(k)).sum();
             assert!((total - cos2(ks)).abs() < 1e-12, "{total}");
@@ -993,7 +1060,7 @@ mod tests {
             let ks = BANDS / 2 + 22;
             let mut source = [0.0; BANDS];
             source[ks] = 1.0;
-            let sink = wave_sink(&g, radius, Closure::EARTH.break_distance, &lr, &source);
+            let sink = wave_sink(&g, radius, Closure::EARTH.break_distance, &lr, &source, &[0.0; BANDS]);
             let cos2 = |k: usize| g.cos[k].powi(2);
             let other: f64 = (0..BANDS / 2).map(|k| sink[k] * cos2(k)).sum::<f64>() / cos2(ks);
             let total: f64 = (0..BANDS).map(|k| sink[k] * cos2(k)).sum::<f64>() / cos2(ks);
