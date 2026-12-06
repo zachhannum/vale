@@ -11,6 +11,7 @@ use crate::advection::Advection;
 use crate::air::Air;
 use crate::circulation::{Circulation, east_north};
 static SLW: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+static LTS_RH: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
 use crate::grid::{Grid, dot};
 use crate::humidity::Humidity;
 use crate::ice_drift::{self, Drift, DriftParams, Heat};
@@ -934,7 +935,24 @@ impl PreviewModel {
             // the band (weak temperature gradients, Sobel and Bretherton
             // 2000).
             if let (Some(max), false) = (self.lts, s.land[i]) {
-                let theta = theta_700(band, ps, p.gas_constant, p.cp, p.lv);
+                // R10 loop: ISOTHERM_LTS_RH=r starts the moist adiabat
+                // from the moist static energy of air at the relative
+                // humidity r, not from saturated air: the free troposphere
+                // follows the moist adiabat of the subcloud layer (Emanuel,
+                // Neelin and Bretherton 1994).
+                let start = match *LTS_RH.get_or_init(|| std::env::var("ISOTHERM_LTS_RH").ok().and_then(|v| v.parse().ok())) {
+                    Some(r) => {
+                        let h = p.cp * band + p.lv * r * saturation(band, ps).0;
+                        let mut x = band;
+                        for _ in 0..6 {
+                            let (q, dq) = saturation(x, ps);
+                            x -= (p.cp * x + p.lv * q - h) / (p.cp + p.lv * dq);
+                        }
+                        x
+                    }
+                    None => band,
+                };
+                let theta = theta_700(start, ps, p.gas_constant, p.cp, p.lv);
                 let theta_s = t * (100_000.0 / ps).powf(p.gas_constant / p.cp);
                 let low = (0.057 * (theta - theta_s) - 0.5573).clamp(0.0, max);
                 if low > self.cloud[i] {
