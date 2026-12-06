@@ -14,7 +14,7 @@ use vale_store::{
 };
 use vale_terrain::{
     AbyssalStroke, Bands, BasinLine, BasinSpec, ChannelMap, ChannelWindow, Elevation, ErodeBrush,
-    ErodeStep, FACES, Heightmap, HotspotLine, LinePlan, MarginPlan, MarginStroke, Mode,
+    ErodeStep, FACES, Heightmap, HotspotLine, IslandLine, LinePlan, MarginPlan, MarginStroke, Mode,
     PlateauStroke, Pyramid, Rain, RangeLine, Ridge, RidgeLine, SEA_LEVEL, ScarpStroke,
     SeamountStroke, Stamp, TexelRect, Trench, TrenchLine, TrenchSide, Window, WindowHeights,
     hotspot_windows, margin_window, max_level, reduced_cap, reduced_face_size, trench_window,
@@ -30,6 +30,7 @@ pub mod export;
 pub mod fit;
 pub mod image;
 pub mod import;
+pub mod islands;
 pub mod line;
 pub mod mask;
 pub mod merge;
@@ -75,6 +76,7 @@ use gpu::{
     VectorShapes,
 };
 use import::{ImportResult, Job, Source, Step};
+use islands::{ChainErosion, Islander};
 use line::LineSettings;
 use math::{V3, angle, cross, dot, length, normalize};
 use nav::Nav;
@@ -567,6 +569,45 @@ impl Basining {
     }
 }
 
+/// The line of an island chain stroke. After the pen goes up, the worker
+/// lays and erodes the chain, and its texels go to the GPU.
+struct Islanding {
+    line: IslandLine,
+    /// The place of each point of the line.
+    points: Vec<V3>,
+    /// The erosion setting and the branching setting at the start of the
+    /// stroke.
+    amount: f64,
+    branching: f64,
+    /// The line went to the worker.
+    asked: bool,
+    /// The texels of the laid chain went to the GPU.
+    laid: bool,
+    /// The texels of the chain went to the GPU, or the line has none.
+    done: bool,
+}
+
+impl Islanding {
+    fn new(brush: &BrushSettings, km: f64, seed: u32, n: usize, radius: f64) -> Islanding {
+        Islanding {
+            line: IslandLine::new(brush.islands_spec(radius, km, seed), n),
+            points: Vec::new(),
+            amount: brush.erosion.clamp(0.0, 1.0),
+            branching: brush.branching,
+            asked: false,
+            laid: false,
+            done: false,
+        }
+    }
+
+    fn extend(&mut self, stamps: &[Stamp]) {
+        for stamp in stamps {
+            self.points.push(stamp.center);
+            self.line.push(stamp.center, stamp.flow);
+        }
+    }
+}
+
 /// The brush of a sea floor stroke.
 enum SeaBrush {
     Seamounts(SeamountStroke),
@@ -712,6 +753,8 @@ struct Active {
     ridge: Option<Ridging>,
     /// `Some`: the stroke draws the rivers of a basin.
     basin: Option<Basining>,
+    /// `Some`: the stroke is an island chain stroke.
+    island: Option<Islanding>,
     /// `Some`: the stroke is a seamounts, abyssal hills, margin, plateau, or
     /// scarp stroke.
     sea: Option<SeaStroke>,
@@ -1451,6 +1494,8 @@ pub struct Globe {
     rivers: Rivers,
     eroder: Eroder,
     basiner: Basiner,
+    /// The worker of the island chain brush.
+    islander: Islander,
     /// The elevation range of `map` that the brush and the rivers follow.
     range: Elevation,
     /// The outline of the next basin. The next basin stroke draws its first
@@ -1522,6 +1567,7 @@ impl Globe {
             rivers: Rivers::new(&map, false),
             eroder: Eroder::new(false),
             basiner: Basiner::new(false),
+            islander: Islander::new(false),
             range: Elevation::default(),
             basin_outline: None,
             channels: None,
@@ -2429,6 +2475,7 @@ impl Globe {
         self.rivers = Rivers::new(&self.map, self.rivers.sync());
         self.eroder.cancel();
         self.basiner.cancel();
+        self.islander.cancel();
         self.basin_outline = None;
         self.channels = None;
         self.channels_sent = false;
@@ -2457,6 +2504,7 @@ impl Globe {
     fn range_changed(&mut self) {
         self.eroder.cancel();
         self.basiner.cancel();
+        self.islander.cancel();
         self.basin_outline = None;
         self.channels = None;
         self.channels_sent = false;
@@ -2964,12 +3012,26 @@ impl Globe {
 
     /// The center line of an ocean ridge or a trench in screen points, while
     /// the pen draws it and while it is held, or the line of a hotspot track
-    /// while the pen draws it.
+    /// or an island chain while the pen draws it.
     pub fn ridge_preview(&self) -> Option<Vec<Pos2>> {
         let active = self
             .stroke
             .as_ref()
             .filter(|a| !a.ended || a.held.is_some())?;
+        if let Some(island) = &active.island {
+            let pen = self.input.pos.filter(|_| !active.ended);
+            let mut points: Vec<Pos2> = Vec::new();
+            for pos in (island.points.iter())
+                .filter_map(|&dir| self.project(dir))
+                .chain(pen)
+            {
+                match points.last() {
+                    Some(last) if last.distance(pos) < 1.5 => {}
+                    _ => points.push(pos),
+                }
+            }
+            return Some(points);
+        }
         let ridge = active.ridge.as_ref()?;
         if matches!(ridge.line, BrushLine::Range(_)) {
             return None;
@@ -3313,6 +3375,7 @@ impl Globe {
         }
         self.eroder.set_sync(sync);
         self.basiner.set_sync(sync);
+        self.islander.set_sync(sync);
     }
 
     /// True until the basin of the last basin stroke arrives.
@@ -3820,6 +3883,7 @@ impl Globe {
         self.volcanoes();
         self.margin();
         self.basin();
+        self.island_chain();
         self.send_stamps(now);
         if let Some(active) = &mut self.stroke
             && active.ended
@@ -4052,6 +4116,7 @@ impl Globe {
                         uplift,
                         ridge: None,
                         basin: None,
+                        island: None,
                         sea,
                         outline: None,
                         held: None,
@@ -4070,6 +4135,11 @@ impl Globe {
                             let (km, seed, n) =
                                 (self.world_km, self.world_seed, self.map.face_size());
                             active.ridge = line_of(&self.brush, km, seed, n, sample.radius);
+                            if self.brush.mode == Mode::IslandChain {
+                                let island =
+                                    Islanding::new(&self.brush, km, seed, n, sample.radius);
+                                active.island = Some(island);
+                            }
                             // The first basin stroke draws the outline, and
                             // the second one draws the first river.
                             if self.brush.mode == Mode::Basin {
@@ -4145,6 +4215,10 @@ impl Globe {
                                 basin.extend(&stamps);
                                 stamps.clear();
                             }
+                            if let Some(island) = &mut active.island {
+                                island.extend(&stamps);
+                                stamps.clear();
+                            }
                             if let Some(outline) = &mut active.outline {
                                 outline.extend(stamps.drain(..).map(|s| s.center));
                             }
@@ -4199,6 +4273,10 @@ impl Globe {
                         }
                         if let Some(basin) = &mut active.basin {
                             basin.extend(&stamps);
+                            stamps.clear();
+                        }
+                        if let Some(island) = &mut active.island {
+                            island.extend(&stamps);
                             stamps.clear();
                         }
                         // An outline with an area waits for its first river.
@@ -4544,7 +4622,16 @@ impl Globe {
             let share = ridge.sent as f32 / ridge.line.len().max(1) as f32;
             return Some(Finish::Drawing(share));
         }
-        if self.eroder.pending() {
+        // The worker lays the island chain before it erodes it.
+        if let Some(island) = active.island.as_ref().filter(|i| !i.done && !i.laid) {
+            let share = if island.asked {
+                self.islander.laid_share()
+            } else {
+                0.0
+            };
+            return Some(Finish::Drawing(share));
+        }
+        if self.eroder.pending() || self.islander.pending() {
             return Some(Finish::Eroding);
         }
         Some(Finish::Finishing)
@@ -4598,6 +4685,7 @@ impl Globe {
         let tag = self.tag();
         if let Some(active) = &mut self.stroke {
             self.basiner.cancel();
+            self.islander.cancel();
             restore(&self.map, &self.link, tag, &mut active.touched);
         }
         self.map.end_stroke();
@@ -4933,6 +5021,54 @@ impl Globe {
         basin.done = true;
     }
 
+    /// After the pen of an island chain stroke goes up, sends the line to the
+    /// worker. Sends the texels of the laid chain to the GPU when they
+    /// arrive, and then the texels of its erosion.
+    fn island_chain(&mut self) {
+        let tag = self.tag();
+        let Some(active) = &mut self.stroke else {
+            return;
+        };
+        let Some(island) = active.island.as_mut().filter(|i| active.ended && !i.done) else {
+            return;
+        };
+        if !island.asked {
+            if island.line.len() < 2 {
+                island.done = true;
+                return;
+            }
+            // The heightmap holds the ground from before the stroke.
+            let map = tracing::info_span!("heightmap.snapshot").in_scope(|| self.map.snapshot());
+            let erosion = ChainErosion {
+                amount: island.amount,
+                rain: self.world_rain,
+                channel: self.brush.channel_shape(self.world_km),
+                branching: (self.world_seed, island.branching),
+            };
+            self.islander.request(map, island.line.clone(), erosion);
+            island.asked = true;
+        }
+        // The laid chain shows at once, and its erosion follows.
+        while let Some((last, texels)) = self.islander.poll() {
+            let count = texels.iter().map(|(_, _, data)| data.len() as u64).sum();
+            self.stats.stamps(active.id, 1, count);
+            for (face, rect, data) in texels {
+                active.touched[face] = Some(union(active.touched[face], rect));
+                let face = face as u32;
+                self.link.push(tag, Op::Upload { face, rect, data });
+            }
+            island.laid = true;
+            if last {
+                island.done = true;
+                return;
+            }
+        }
+        if !self.islander.pending() {
+            // A reset of the heightmap canceled the request.
+            island.done = true;
+        }
+    }
+
     /// Sends the stamps of this frame to the GPU. After the last stamp of a
     /// stroke and the last step of an erode stroke or of an uplift stroke, asks for the texels that
     /// the stroke changed.
@@ -5016,6 +5152,10 @@ impl Globe {
         }
         // The readback of a basin stroke follows its texels.
         if active.basin.as_ref().is_some_and(|b| !b.done) {
+            return;
+        }
+        // The readback of an island chain stroke follows its texels.
+        if active.island.as_ref().is_some_and(|i| !i.done) {
             return;
         }
         // A held stroke waits for `apply_held`.

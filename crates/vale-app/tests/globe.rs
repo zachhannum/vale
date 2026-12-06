@@ -5746,6 +5746,127 @@ fn the_brush_panel_has_the_hotspot_track_mode_and_its_settings() {
     }
 }
 
+/// A harness in the island chain mode on the empty world.
+fn island_chain_harness(seed: u32) -> Harness<'static, AppState> {
+    let mut h = uplift_harness();
+    let state = h.state_mut();
+    state.doc.project.world.seed = seed;
+    state.globe.brush.mode = Mode::IslandChain;
+    h.run_steps(2);
+    h
+}
+
+/// The levels after the stroke of `pen_line`.
+fn island_chain_stroke(h: &mut Harness<'static, AppState>) -> Vec<u16> {
+    pen_line(h, |_| {});
+    settle(h);
+    all_levels(h)
+}
+
+#[test]
+#[ignore = "gpu"]
+fn an_island_chain_goes_into_the_heightmap_at_pen_up_as_one_undo_step() {
+    let _gpu = one_gpu_test();
+    let mut h = island_chain_harness(7);
+    let before = (all_levels(&h), canvas_image(&mut h));
+    // While the pen draws, only the line shows.
+    pen_line(&mut h, |h| {
+        let globe = &h.state().globe;
+        assert!(globe.holding().is_none());
+        assert!(globe.ridge_preview().is_some());
+    });
+    let globe = &h.state().globe;
+    assert!(globe.holding().is_none() && globe.ridge_preview().is_none());
+    run_until_idle(&mut h);
+    assert!(h.query_all_by_label("Apply").next().is_none());
+    let after = (all_levels(&h), canvas_image(&mut h));
+    let changed = after
+        .0
+        .iter()
+        .zip(&before.0)
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(changed > 2000, "{changed}");
+    assert!(after.1.as_raw() != before.1.as_raw());
+
+    // One undo puts back the ground from before the stroke.
+    assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == before.0);
+    assert!(!h.state().globe.can_undo());
+    assert!(canvas_image(&mut h).as_raw() == before.1.as_raw());
+    assert!(h.state_mut().globe.redo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == after.0);
+    assert!(canvas_image(&mut h).as_raw() == after.1.as_raw());
+}
+
+#[test]
+#[ignore = "gpu"]
+fn two_equal_island_chain_strokes_give_equal_results() {
+    let _gpu = one_gpu_test();
+    let mut h = island_chain_harness(7);
+    let before = all_levels(&h);
+    let first = island_chain_stroke(&mut h);
+    assert!(first != before);
+    assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == before);
+    assert!(island_chain_stroke(&mut h) == first);
+
+    // A second harness starts from the same ground.
+    drop(h);
+    let mut h = island_chain_harness(7);
+    assert!(island_chain_stroke(&mut h) == first);
+
+    // Another seed gives another result.
+    drop(h);
+    let mut h = island_chain_harness(8);
+    let other = island_chain_stroke(&mut h);
+    assert!(other != before && other != first);
+}
+
+#[test]
+fn the_brush_panel_has_the_island_chain_mode_and_its_settings() {
+    let mut h = harness();
+    h.state_mut().globe.tool = Tool::Brush;
+    h.run_steps(2);
+    assert!(h.query_all_by_label("Land").next().is_none());
+    h.get_by_label("Island chain").click();
+    h.run_steps(2);
+    let brush = &h.state().globe.brush;
+    assert_eq!(brush.mode, Mode::IslandChain);
+    assert!(brush.size_is_fixed());
+    assert_eq!(
+        (brush.islands_height_m, brush.islands_land),
+        (vale_terrain::ISLANDS_HEIGHT_M, vale_terrain::ISLANDS_LAND)
+    );
+    for name in [
+        "Draw the line of the chain.",
+        "Radius",
+        "Flow",
+        "Height",
+        "Land",
+        "Seed",
+        "Erosion",
+        "Branching",
+    ] {
+        assert!(h.query_all_by_label(name).next().is_some(), "{name}");
+    }
+    for name in [
+        "Hardness",
+        "Strength",
+        "Lock size",
+        "Plate speed",
+        "Apply",
+        "Discard",
+        "Wind",
+        "Rain shadow",
+    ] {
+        assert!(h.query_all_by_label(name).next().is_none(), "{name}");
+    }
+}
+
 #[test]
 #[ignore = "gpu"]
 fn a_range_stroke_gives_the_levels_of_the_cpu_range() {

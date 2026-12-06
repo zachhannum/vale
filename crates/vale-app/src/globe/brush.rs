@@ -8,11 +8,11 @@ use vale_terrain::{
     AbyssalHills, BASIN_DENSITY_KM, BasinSpec, CHANNEL_WIDTH_KM, CHANNEL_WIDTHS_KM, ChannelShape,
     ELEV_LIMIT, Elevation, FLOODPLAIN_KM, FLOODPLAINS_KM, FarSide, GROUP_STAMPS, HOTSPOT_HEIGHT_M,
     HOTSPOT_HEIGHT_RANGE, HOTSPOT_RADIUS_KM, HOTSPOT_SPEED_MM, HOTSPOT_SPEED_RANGE, Hotspot,
-    LINE_SPACING, Limits, MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, Margin, Mode,
-    PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, Plateau, Rain, RangeSpec, Ridge,
-    SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM, SCARP_WIDTH_RANGE,
-    SHELF_DEPTH_RANGE, Scarp, Seamounts, Stamp, StampPlan, TRENCH_DIP_DEG, Trench, TrenchMargin,
-    TrenchSide, talus_levels,
+    ISLANDS_HEIGHT_M, ISLANDS_HEIGHT_RANGE, ISLANDS_LAND, ISLANDS_RADIUS_KM, Islands, LINE_SPACING,
+    Limits, MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, Margin, Mode, PLATEAU_AGE_MYR,
+    PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, Plateau, Rain, RangeSpec, Ridge, SCARP_DROP_M,
+    SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM, SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, Scarp,
+    Seamounts, Stamp, StampPlan, TRENCH_DIP_DEG, Trench, TrenchMargin, TrenchSide, talus_levels,
 };
 
 use super::math::{V3, add, angle, arc_motion, normalize, scale};
@@ -102,6 +102,10 @@ pub const HOTSPOT_SPEED: std::ops::RangeInclusive<f64> =
 /// mode, in meters.
 pub const HOTSPOT_HEIGHT: std::ops::RangeInclusive<f64> =
     HOTSPOT_HEIGHT_RANGE.0..=HOTSPOT_HEIGHT_RANGE.1;
+/// The limits of the height of the highest peak of the island chain mode,
+/// in meters.
+pub const ISLANDS_HEIGHT: std::ops::RangeInclusive<f64> =
+    ISLANDS_HEIGHT_RANGE.0..=ISLANDS_HEIGHT_RANGE.1;
 /// The limits of the height of the plateau mode, in meters.
 pub const PLATEAU_HEIGHT: std::ops::RangeInclusive<f64> = PLATEAU_HEIGHT_RANGE;
 /// The limits of the depth of the trench mode, in meters.
@@ -268,6 +272,11 @@ pub struct BrushSettings {
     /// The age of the floor at the hotspot of the hotspot track mode, in
     /// millions of years.
     pub hotspot_age_myr: f64,
+    /// The height of the highest peak of the island chain mode, in meters.
+    pub islands_height_m: f64,
+    /// The part of the length of the island chain that is land, from 0 to
+    /// 1.
+    pub islands_land: f64,
     /// The height of the top of the plateau mode above the floor when the
     /// plateau forms, in meters.
     pub plateau_height_m: f64,
@@ -382,6 +391,8 @@ impl Default for BrushSettings {
             hotspot_height_m: HOTSPOT_HEIGHT_M,
             hotspot_reefs: false,
             hotspot_age_myr: 90.0,
+            islands_height_m: ISLANDS_HEIGHT_M,
+            islands_land: ISLANDS_LAND,
             plateau_height_m: PLATEAU_HEIGHT_M,
             plateau_age_myr: PLATEAU_AGE_MYR,
             trench_depth_m: 2000.0,
@@ -444,6 +455,7 @@ pub fn needs_height(mode: Mode) -> bool {
             | AbyssalHills
             | Margin
             | Hotspot
+            | IslandChain
             | Plateau
             | Trench
             | Scarp
@@ -462,7 +474,10 @@ impl BrushSettings {
     /// The zoom does not change the size of the mode, because the size sets
     /// the width of the ridge, of the swell, or of the trench.
     pub fn size_is_fixed(&self) -> bool {
-        matches!(self.mode, Mode::OceanRidge | Mode::Hotspot | Mode::Trench)
+        matches!(
+            self.mode,
+            Mode::OceanRidge | Mode::Hotspot | Mode::IslandChain | Mode::Trench
+        )
     }
 
     /// The radius of a fixed size before you change it, in radians. The
@@ -471,6 +486,7 @@ impl BrushSettings {
     pub fn fixed_radius(&self) -> f64 {
         match self.mode {
             Mode::Hotspot => (HOTSPOT_RADIUS_KM / 6371.0).min(self.max_radius()),
+            Mode::IslandChain => (ISLANDS_RADIUS_KM / 6371.0).min(self.max_radius()),
             _ => self.max_radius(),
         }
     }
@@ -510,15 +526,17 @@ impl BrushSettings {
         clamp(&mut self.noise_raise_m, noise.clone());
         clamp(&mut self.noise_lower_m, noise);
         clamp(&mut self.ridge_crest_m, crest);
-        let (seamount, shelf, hotspot, plateau) = (
+        let (seamount, shelf, hotspot, islands, plateau) = (
             self.seamount_height_limits(),
             self.margin_shelf_limits(),
             self.hotspot_height_limits(),
+            self.islands_height_limits(),
             self.plateau_height_limits(),
         );
         clamp(&mut self.seamount_height_m, seamount);
         clamp(&mut self.margin_shelf_m, shelf);
         clamp(&mut self.hotspot_height_m, hotspot);
+        clamp(&mut self.islands_height_m, islands);
         clamp(&mut self.plateau_height_m, plateau);
         let (low, high) = (min.min(max), max.max(min));
         clamp(&mut self.floor_m, low..=high);
@@ -562,6 +580,12 @@ impl BrushSettings {
     /// mode, in meters.
     pub fn hotspot_height_limits(&self) -> std::ops::RangeInclusive<f64> {
         self.in_span(HOTSPOT_HEIGHT)
+    }
+
+    /// The limits of the height of the highest peak of the island chain
+    /// mode, in meters.
+    pub fn islands_height_limits(&self) -> std::ops::RangeInclusive<f64> {
+        self.in_span(ISLANDS_HEIGHT)
     }
 
     /// The limits of the height of the plateau mode, in meters.
@@ -700,6 +724,19 @@ impl BrushSettings {
     pub fn margin_spec(&self, world_km: f64, seed: u32) -> Margin {
         Margin {
             shelf_m: clamped(self.margin_shelf_m, self.margin_shelf_limits()),
+            world_km,
+            seed,
+            limits: self.limits(),
+        }
+    }
+
+    /// The settings of an island chain stroke with this brush radius, in
+    /// radians. `world_km` is the radius of the world.
+    pub fn islands_spec(&self, radius: f64, world_km: f64, seed: u32) -> Islands {
+        Islands {
+            radius,
+            height_m: clamped(self.islands_height_m, self.islands_height_limits()),
+            land: self.islands_land.clamp(0.0, 1.0),
             world_km,
             seed,
             limits: self.limits(),
@@ -850,7 +887,7 @@ impl BrushSettings {
     /// The largest brush radius of the mode, in radians.
     fn max_radius(&self) -> f64 {
         match self.mode {
-            Mode::OceanRidge | Mode::Hotspot => MAX_RIDGE_RADIUS,
+            Mode::OceanRidge | Mode::Hotspot | Mode::IslandChain => MAX_RIDGE_RADIUS,
             Mode::Trench => MAX_TRENCH_RADIUS,
             _ => MAX_BRUSH_RADIUS,
         }
@@ -1026,6 +1063,7 @@ impl Tip<'_> {
                 | Mode::Basin
                 | Mode::Paint
                 | Mode::Hotspot
+                | Mode::IslandChain
                 | Mode::Trench => (input / FIXED_FLOW).min(1.0) * self.brush.flow,
                 // These modes move toward a target, so each stamp does less.
                 Mode::Flatten => flow * self.brush.flatten_rate,
@@ -1107,7 +1145,9 @@ pub const BASIN_SPACING_TEXELS: f64 = 1.5;
 /// are the points of the line of the stroke.
 fn stamp_spacing(mode: Mode) -> f64 {
     match mode {
-        Mode::OceanRidge | Mode::Range | Mode::Hotspot | Mode::Trench => LINE_SPACING,
+        Mode::OceanRidge | Mode::Range | Mode::Hotspot | Mode::IslandChain | Mode::Trench => {
+            LINE_SPACING
+        }
         _ => STAMP_SPACING,
     }
 }
@@ -1222,7 +1262,12 @@ impl Stroke {
             // basin ends at the last sample.
             let line = matches!(
                 brush.mode,
-                Mode::OceanRidge | Mode::Range | Mode::Hotspot | Mode::Trench | Mode::Basin
+                Mode::OceanRidge
+                    | Mode::Range
+                    | Mode::Hotspot
+                    | Mode::IslandChain
+                    | Mode::Trench
+                    | Mode::Basin
             );
             if line && self.end.is_some() {
                 self.put(&tip, last.0, last.1, out);
@@ -1260,6 +1305,7 @@ fn stamp_cost(plan: &StampPlan) -> usize {
         | Mode::AbyssalHills
         | Mode::Margin
         | Mode::Hotspot
+        | Mode::IslandChain
         | Mode::Plateau
         | Mode::Trench
         | Mode::Scarp
@@ -1936,6 +1982,34 @@ mod tests {
         assert_eq!((spec.speed_mm, spec.height_m), (10.0, 12000.0));
         assert!(spec.reefs);
         assert_eq!(spec.age_myr, 150.0);
+        brush.lock = Some(1.0);
+        assert_eq!(brush.radius(360.0), MAX_RIDGE_RADIUS);
+    }
+
+    #[test]
+    fn the_islands_spec_carries_the_settings_and_the_size_starts_at_120_km() {
+        let mut brush = BrushSettings {
+            mode: Mode::IslandChain,
+            ..BrushSettings::default()
+        };
+        assert!(brush.size_is_fixed());
+        let radius = brush.radius(360.0);
+        assert!(
+            (radius * 6371.0 - ISLANDS_RADIUS_KM).abs() < 1e-9,
+            "{radius}"
+        );
+        assert_eq!(brush.radius(36.0), radius);
+        let spec = brush.islands_spec(radius, 6371.0, 7);
+        assert_eq!((spec.height_m, spec.land), (ISLANDS_HEIGHT_M, ISLANDS_LAND));
+        assert_eq!((spec.radius, spec.world_km, spec.seed), (radius, 6371.0, 7));
+        brush.islands_height_m = 1e6;
+        brush.islands_land = 2.0;
+        let spec = brush.islands_spec(radius, 6371.0, 7);
+        assert_eq!((spec.height_m, spec.land), (ISLANDS_HEIGHT_RANGE.1, 1.0));
+        brush.islands_height_m = 0.0;
+        brush.islands_land = -1.0;
+        let spec = brush.islands_spec(radius, 6371.0, 7);
+        assert_eq!((spec.height_m, spec.land), (ISLANDS_HEIGHT_RANGE.0, 0.0));
         brush.lock = Some(1.0);
         assert_eq!(brush.radius(360.0), MAX_RIDGE_RADIUS);
     }

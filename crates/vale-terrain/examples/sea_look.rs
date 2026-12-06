@@ -38,11 +38,13 @@ use vale_terrain::math::{V3, add, angle, cross, lonlat_to_dir, normalize, scale}
 use vale_terrain::{
     AbyssalHills, AbyssalStroke, CHANNEL_WIDTH_KM, ChannelShape, Elevation, Erosion, FLOODPLAIN_KM,
     FarSide, HOTSPOT_HEIGHT_M, HOTSPOT_RADIUS_KM, HOTSPOT_SPEED_MM, Heightmap, Hotspot,
-    HotspotLine, IslandErosion, LINE_SPACING, Limits, MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, Margin,
-    MarginStroke, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, Patch, Plateau, PlateauStroke, Rain, Ridge,
-    RidgeLine, SCARP_DROP_M, SCARP_WIDTH_KM, Scarp, ScarpStroke, SeamountStroke, Seamounts, Trench,
-    TrenchLine, TrenchMargin, TrenchSide, Window, WindowHeights, erode_islands, erode_margin,
-    erode_trench, hotspot_windows, margin_window, trench_window,
+    HotspotLine, ISLANDS_HEIGHT_M, ISLANDS_LAND, ISLANDS_RADIUS_KM, IslandErosion, IslandLine,
+    Islands, LINE_SPACING, Limits, MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, Margin, MarginStroke,
+    PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, Patch, Plateau, PlateauStroke, Rain, Ridge, RidgeLine,
+    SCARP_DROP_M, SCARP_WIDTH_KM, Scarp, ScarpStroke, SeamountStroke, Seamounts, Trench,
+    TrenchLine, TrenchMargin, TrenchSide, Window, WindowHeights, erode_island_chain, erode_islands,
+    erode_margin, erode_trench, hotspot_windows, island_chain_windows, margin_window,
+    trench_window,
 };
 
 /// The radius of the world, in kilometers.
@@ -75,7 +77,7 @@ const BACK_ARC_TRENCH_KM: f64 = 300.0;
 /// A GEBCO region: the name, and the center as a longitude and a latitude.
 struct Region(&'static str, f64, f64);
 
-const MODES: [(&str, Region); 11] = [
+const MODES: [(&str, Region); 15] = [
     ("abyssal", Region("epr", -105.35, 11.6)),
     ("seamounts", Region("epr", -105.35, 11.6)),
     ("ridge", Region("mar", -45.0, 26.5)),
@@ -87,6 +89,10 @@ const MODES: [(&str, Region); 11] = [
     ("margin", Region("useast", -72.4, 38.3)),
     ("chain", Region("hawaiian-ridge", -164.4, 24.0)),
     ("islands", Region("kauai-oahu", -158.75, 21.75)),
+    ("islandchain", Region("lesser-sunda", 119.0, -8.7)),
+    ("islandnear", Region("lombok-sumbawa", 117.4, -8.6)),
+    ("islandclose", Region("lombok", 116.35, -8.5)),
+    ("islandarc", Region("japan", 137.5, 37.0)),
 ];
 
 /// The stroke of the mode `chain`, in kilometers east and north of the
@@ -94,11 +100,39 @@ const MODES: [(&str, Region); 11] = [
 /// Hawaiian Ridge.
 const CHAIN_STROKE: [(f64, f64); 2] = [(-1200.0, 500.0), (1150.0, -490.0)];
 
+/// The stroke of the modes `islandchain` and `islandnear`, in kilometers
+/// east and north of the middle. It has a gentle curve, as the Lesser Sunda
+/// Islands have.
+const ISLAND_STROKE: [(f64, f64); 9] = [
+    (-1100.0, 130.0),
+    (-825.0, 50.0),
+    (-550.0, -5.0),
+    (-275.0, -40.0),
+    (0.0, -50.0),
+    (275.0, -40.0),
+    (550.0, -5.0),
+    (825.0, 50.0),
+    (1100.0, 130.0),
+];
+
+/// The stroke of the mode `islandarc`, in kilometers east and north of the
+/// middle: a long arc, as the islands of Japan are.
+const ARC_STROKE: [(f64, f64); 8] = [
+    (-850.0, -700.0),
+    (-500.0, -480.0),
+    (-150.0, -330.0),
+    (150.0, -150.0),
+    (330.0, 150.0),
+    (450.0, 500.0),
+    (650.0, 800.0),
+    (900.0, 1000.0),
+];
+
 /// The stride of the GEBCO grid and the cell of the picture of a mode.
 fn scale_of(mode: &str) -> (usize, f64) {
-    if mode == "chain" {
+    if mode == "chain" || mode == "islandchain" || mode == "islandarc" {
         (CHAIN_STRIDE, CHAIN_CELL_M)
-    } else if mode == "islands" {
+    } else if mode == "islands" || mode == "islandclose" {
         (1, CELL_M / 3.0)
     } else {
         (3, CELL_M)
@@ -121,8 +155,11 @@ fn main() {
     }
     for (name, region) in modes {
         let (stride, cell_m) = scale_of(name);
-        let gebco_heights = gebco(&root.join("gebco/look"), region, stride);
-        let gebco = draw(&gebco_heights, cell_m);
+        // Without the GEBCO grid, the right side is blank.
+        let gebco = gebco(&root.join("gebco/look"), region, stride).map_or_else(
+            || image::RgbImage::from_pixel(SIZE as u32, SIZE as u32, image::Rgb([200, 200, 200])),
+            |heights| draw(&heights, cell_m),
+        );
         let t = std::time::Instant::now();
         let map = paint(name, seed);
         let (center, cell_m) = match std::env::var("SEA_LOOK_AT") {
@@ -131,6 +168,7 @@ fn main() {
                 (at(n[0], n[1]), n[2])
             }
             Err(_) if *name == "islands" => (old_island(&map), cell_m),
+            Err(_) if *name == "islandclose" => (highest(&map), cell_m),
             Err(_) => (lonlat_to_dir(0.0, 0.0), cell_m),
         };
         let patch = Patch::from_heightmap(&map, center, KM, SIZE, cell_m);
@@ -182,10 +220,11 @@ fn draw(heights: &[f32], cell_m: f64) -> image::RgbImage {
 /// The middle `SIZE` by `SIZE` cells of the GEBCO grid of a region, with
 /// square cells and row 0 at the south. Fetches the grid if it is not in
 /// `dir`.
-fn gebco(dir: &Path, Region(name, lon, lat): &Region, stride: usize) -> Vec<f32> {
+fn gebco(dir: &Path, Region(name, lon, lat): &Region, stride: usize) -> Option<Vec<f32>> {
     let path = dir.join(format!("{name}.asc"));
-    if !path.exists() {
-        fetch(&path, *lon, *lat, stride);
+    if !path.exists() && !fetch(&path, *lon, *lat, stride) {
+        eprintln!("the fetch of {name} failed");
+        return None;
     }
     let text = std::fs::read_to_string(&path).unwrap();
     let mut lines = text.lines();
@@ -209,13 +248,13 @@ fn gebco(dir: &Path, Region(name, lon, lat): &Region, stride: usize) -> Vec<f32>
             heights.push(row[(((i0 + i) as f64 / k) as usize).min(nc - 1)]);
         }
     }
-    heights
+    Some(heights)
 }
 
 /// Fetches the GEBCO 2020 grid around a center at a stride, to `path`. At
 /// a stride of 3, the cells are 0.0125 degrees. The grid has `SIZE` rows
 /// and some more.
-fn fetch(path: &PathBuf, lon: f64, lat: f64, stride: usize) {
+fn fetch(path: &PathBuf, lon: f64, lat: f64, stride: usize) -> bool {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let half = 4.25 * stride as f64 / 3.0;
     // The grid is a little wider than the picture, so a region near the
@@ -232,12 +271,15 @@ fn fetch(path: &PathBuf, lon: f64, lat: f64, stride: usize) {
     );
     eprintln!("fetching {url}");
     let status = Command::new("curl")
-        .args(["-sSf", "-m", "600", "-o"])
+        .args(["-sSf", "--connect-timeout", "30", "-m", "600", "-o"])
         .arg(path)
         .arg(&url)
         .status()
         .expect("curl");
-    assert!(status.success(), "the fetch failed");
+    if !status.success() {
+        let _ = std::fs::remove_file(path);
+    }
+    status.success()
 }
 
 fn paint(mode: &str, seed: u32) -> Heightmap {
@@ -255,6 +297,10 @@ fn paint(mode: &str, seed: u32) -> Heightmap {
         // setting by GDH1, as the floor near Hawaii is.
         "chain" | "islands" => s.hotspot(&CHAIN_STROKE, true, -5448.0),
         "margin" => s.margin(),
+        "islandchain" | "islandnear" | "islandclose" => {
+            s.island_chain(&ISLAND_STROKE, ISLANDS_LAND)
+        }
+        "islandarc" => s.island_chain(&ARC_STROKE, 0.9),
         _ => unreachable!(),
     }
 }
@@ -279,6 +325,20 @@ fn old_island(map: &Heightmap) -> V3 {
         }
     }
     best.1
+}
+
+/// The highest place of the picture of the whole chain.
+fn highest(map: &Heightmap) -> V3 {
+    let patch = Patch::from_heightmap(map, lonlat_to_dir(0.0, 0.0), KM, SIZE, CHAIN_CELL_M);
+    let (k, _) = (patch.heights.iter().enumerate()).fold((0, f32::MIN), |best, (k, &h)| {
+        if h > best.1 { (k, h) } else { best }
+    });
+    let half = SIZE as f64 / 2.0;
+    let km = CHAIN_CELL_M / 1000.0;
+    at(
+        ((k % SIZE) as f64 - half) * km,
+        ((k / SIZE) as f64 - half) * km,
+    )
 }
 
 fn elev() -> Elevation {
@@ -668,6 +728,44 @@ impl Strokes {
     /// Land in the west third of the picture, a shelf at 100 m for 150 km
     /// east of the coast, and deep sea beyond it. The stroke runs north
     /// along the outer edge of the shelf.
+    /// An island chain along a path of places in kilometers east and north
+    /// of the middle, on a floor at -4,000 m.
+    fn island_chain(&self, places: &[(f64, f64)], land: f64) -> Heightmap {
+        let mut map = flat(-4000.0);
+        let spec = Islands {
+            radius: ISLANDS_RADIUS_KM / KM,
+            height_m: ISLANDS_HEIGHT_M,
+            land,
+            world_km: KM,
+            seed: self.seed,
+            limits: Limits::default(),
+        };
+        let mut line = IslandLine::new(spec, FACE);
+        for p in path(places, LINE_SPACING * spec.radius) {
+            line.push(p, FLOW);
+        }
+        line.finish(&map);
+        map.begin_stroke();
+        let mut from = 0;
+        while from < line.len() {
+            let plan = line.plan(from);
+            map.island_chain(&plan);
+            from = plan.end;
+        }
+        // The erosion reads the laid chain.
+        let steps: Vec<_> = (island_chain_windows(&line, FACE).into_iter().enumerate())
+            .map(|(k, window)| {
+                let mut erosion = erosion(&map, window, self.seed);
+                erode_island_chain(&mut erosion, &line, k, EROSION)
+            })
+            .collect();
+        for step in &steps {
+            map.erode(step);
+        }
+        map.end_stroke();
+        map
+    }
+
     fn margin(&self) -> Heightmap {
         const COAST_KM: f64 = -356.0 + 712.0 / 3.0;
         const SHELF_KM: f64 = 150.0;

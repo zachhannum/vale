@@ -101,7 +101,12 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
     }
     if !matches!(
         mode,
-        Mode::OceanRidge | Mode::Range | Mode::Basin | Mode::Hotspot | Mode::Trench
+        Mode::OceanRidge
+            | Mode::Range
+            | Mode::Basin
+            | Mode::Hotspot
+            | Mode::IslandChain
+            | Mode::Trench
     ) {
         out.push(Hardness);
     }
@@ -133,13 +138,13 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
     }
     if matches!(
         mode,
-        Mode::Uplift | Mode::Range | Mode::Basin | Mode::Margin | Mode::Hotspot
+        Mode::Uplift | Mode::Range | Mode::Basin | Mode::Margin | Mode::Hotspot | Mode::IslandChain
     ) {
         out.push(Erosion);
     }
     if matches!(
         mode,
-        Mode::Erode | Mode::Uplift | Mode::Margin | Mode::Hotspot
+        Mode::Erode | Mode::Uplift | Mode::Margin | Mode::Hotspot | Mode::IslandChain
     ) {
         out.push(Branching);
     }
@@ -283,6 +288,7 @@ mod tests {
             (Mode::AbyssalHills, [Size, Hills]),
             (Mode::Margin, [Size, Flow]),
             (Mode::Hotspot, [Size, Strength]),
+            (Mode::IslandChain, [Size, Strength]),
             (Mode::Plateau, [Size, Strength]),
             (Mode::Trench, [Size, Strength]),
             (Mode::Scarp, [Size, Strength]),

@@ -1,0 +1,1582 @@
+//! The island chain brush.
+//!
+//! The line of a stroke is the axis of a drowned mountain chain. After the
+//! pen goes up, `IslandLine::finish` places the blocks of the chain along the
+//! line: long ridges of very different lengths, in a row and side by side,
+//! with gaps between them. A texel near the line gets a block of land with
+//! mountain relief, on a shallow pedestal under the sea.
+//!
+//! The chain then goes through the steps that make real islands. Rivers cut
+//! valleys into the blocks down to a sea level of an ice age, below the sea
+//! of now (`erode_island_chain`). The sea of now drowns the low part, so the
+//! valleys become bays and the spurs become headlands and islets. Waves cut
+//! a shallow shelf around each island and cliffs into the exposed headlands,
+//! and sediment fills a part of each bay. Each step only lowers the ground
+//! from the blocks, so the steps are the drops of one erode step.
+
+use std::cell::Cell;
+use std::f64::consts::FRAC_PI_2;
+use std::sync::Arc;
+
+use crate::cube::{Elevation, FACES};
+use crate::erode::{ErodeBrush, ErodeStep, Erosion};
+use crate::flow::Window;
+use crate::heightmap::{Heightmap, Limits, hash, noise3};
+use crate::line::{
+    LinePlace, LinePlan, LinePoint, REACH, StrokeLine, bump, noise1, smoothstep, unit,
+};
+use crate::margin::circle_window;
+use crate::math::{V3, scale};
+
+/// The brush radius of the app on a world of the size of the Earth, in
+/// kilometers. The pedestal of the chain is this wide on each side of the
+/// line.
+pub const ISLANDS_RADIUS_KM: f64 = 120.0;
+
+/// The default height of the highest peak above sea level in meters, and
+/// the range of the setting.
+pub const ISLANDS_HEIGHT_M: f64 = 2500.0;
+pub const ISLANDS_HEIGHT_RANGE: (f64, f64) = (200.0, 6000.0);
+
+/// The default part of the length of the chain that is land.
+pub const ISLANDS_LAND: f64 = 0.55;
+
+/// The number of erode steps and the rate of the erosion of a chain.
+pub const ISLANDS_ERODE_STEPS: usize = 25;
+pub const ISLANDS_ERODE_RATE: f64 = 10.0;
+
+/// The depth of the crest of the pedestal under the chain, in meters. It
+/// changes along the chain between these depths, over about `SILL_SIZE`
+/// brush radii, so some straits are shallow and some are deep.
+const SILL_M: (f64, f64) = (-700.0, -2800.0);
+const SILL_SIZE: f64 = 2.5;
+/// The pedestal is a ridge that reaches the old floor at this part of the
+/// radius from the axis. Its crest is `PEDESTAL_IN` wide.
+const PEDESTAL_IN: f64 = 0.0;
+const PEDESTAL_OUT: f64 = 1.15;
+const SALT_SILL: u32 = 0x73_696c;
+
+/// The lengths of the blocks, in brush radii. Short blocks are common and
+/// long ones are rare.
+const LENGTH: (f64, f64) = (0.5, 3.6);
+/// The gap between two blocks in a row, in brush radii.
+const GAP: (f64, f64) = (0.1, 0.55);
+/// Between these Land settings, the part of the blocks that join the next
+/// block grows from 0 to `JOIN_MOST`. A block that joins overlaps the next
+/// one by this part of its length, at most one brush radius.
+const JOIN_LAND: (f64, f64) = (0.45, 0.95);
+const JOIN_MOST: f64 = 0.85;
+const JOIN_OVERLAP: f64 = 0.3;
+/// The part of the blocks that overlap the block before them, beside it,
+/// as the blocks of a fold belt step to the side.
+const BESIDE: f64 = 0.3;
+/// The half-width of a block of length one brush radius, in brush radii,
+/// and the power of the length that sets the width.
+const WIDTH: f64 = 0.24;
+const WIDTH_POWER: f64 = 0.45;
+const WIDTH_MOST: f64 = 0.6;
+/// The axis of the chain bends across the line by up to this many brush
+/// radii, over about `BEND_SIZE` radii.
+const BEND: f64 = 0.3;
+const BEND_SIZE: f64 = 7.0;
+/// The width of a block changes along it by up to this part, at two sizes
+/// in brush radii, so its coast has bays and points at the scale of the
+/// island.
+const LOBES: [(f64, f64); 3] = [(0.35, 1.3), (0.2, 0.5), (0.06, 0.2)];
+
+/// Small islets per brush radius of the chain, and their radius in brush
+/// radii.
+const ISLETS: f64 = 1.4;
+const ISLET_RADIUS: (f64, f64) = (0.025, 0.09);
+
+/// The warp that bends the outline of each block, in brush radii, and the
+/// size of its features.
+const WARP: f64 = 0.07;
+const WARP_SIZE: f64 = 0.3;
+
+/// The sea level of an ice age, in meters. The rivers cut their valleys to
+/// it, and the sea of now drowns them.
+const LOWSTAND_M: f64 = 1.0;
+
+/// Two groups of islands for the erosion have at least this many brush
+/// radii of sea between them, and the circles of a group reach this many
+/// brush radii from the line.
+const GROUP_GAP: f64 = 0.25;
+const GROUP_RADIUS: f64 = 0.95;
+
+/// The shelf of the waves around each island: its width in kilometers on a
+/// world of the size of the Earth for a radius of 120 km, and its depth at
+/// its edge.
+const SHELF_KM: f64 = 2.5;
+const SHELF_M: f64 = -55.0;
+/// The part of the depth below the shelf that sediment fills in a drowned
+/// valley.
+const FILL: f64 = 0.65;
+/// The exposure of a coast is the part of the sea in a circle of this
+/// radius in kilometers. A coast with less exposure than `SHELTERED` and
+/// lower than `BEACH_M` gets a beach plain, out to `BEACH_KM` from the
+/// coast.
+const EXPOSURE_KM: f64 = 8.0;
+const SHELTERED: f64 = 0.45;
+const BEACH_M: f64 = 30.0;
+const BEACH_KM: f64 = 2.5;
+
+const SALT_BLOCK: u32 = 0x62_6c6b;
+const SALT_ISLET: u32 = 0x69_736c;
+const SALT_BEND: u32 = 0x62_6e64;
+const SALT_LOBE: u32 = 0x6c_6f62;
+const SALT_RELIEF: u32 = 0x72_6c66;
+const SALT_WARP: u32 = 0x77_7270;
+const SALT_OUTLINE: u32 = 0x6f_746c;
+const SALT_MASSIF: u32 = 0x6d_7366;
+
+/// The strength of the footprint of a block above the sea and of a shoal,
+/// and of an islet.
+const ISLAND_LEVEL: (f64, f64) = (1.35, 2.3);
+const SHOAL_LEVEL: (f64, f64) = (0.35, 0.85);
+const ISLET_LEVEL: (f64, f64) = (0.6, 1.35);
+/// The height of the lowland at its highest, in meters, and the part of the
+/// footprint over 1 over which it rises.
+const LOWLAND_M: f64 = 180.0;
+/// Under the sea, the floor rises fastest from this footprint to the coast.
+const SHORE_FROM: f64 = 0.6;
+/// How much the start of that rise moves with the width of the shallow
+/// water, the size in brush radii of the changes of the width, the size of
+/// the gullies, and how much a gully takes from the rise.
+const SHORE_WIDE: f64 = 0.45;
+const SHELF_SIZE: f64 = 0.3;
+const GULLY_SIZE: f64 = 0.08;
+const GULLY: f64 = 0.8;
+const SALT_SHELF: u32 = 0x73_686c;
+const SALT_CELLS: u32 = 0x63_6c6c;
+/// The sizes in brush radii of the large and the small cells of the
+/// outline, and the width of the blend at the edge of a cell, as a part of
+/// the size.
+const CELL_SIZE: (f64, f64) = (0.4, 0.14);
+const CELL_EDGE: f64 = 0.08;
+/// The passes of the blur of the change of the coast.
+const BLUR_PASSES: usize = 3;
+const LOWLAND_RISE: f64 = 0.35;
+/// Massifs per brush radius of an island, their half-length in brush radii,
+/// their width as a part of their length, their largest angle to the line
+/// in radians, and how far they sit off the middle of the island as a part
+/// of its half-width.
+const MASSIFS: f64 = 2.6;
+const MASSIF_LENGTH: (f64, f64) = (0.15, 0.7);
+const MASSIF_WIDTH: (f64, f64) = (0.3, 0.7);
+const MASSIF_ANGLE: f64 = 0.8;
+const MASSIF_OFF: f64 = 0.75;
+/// The foothills of a massif reach this many times its outline.
+const FOOTHILLS: f64 = 1.8;
+/// The mean distance between two crests of a massif in brush radii, and
+/// how many times longer a crest is along the massif than across it.
+const RIDGE_SPACING: f64 = 0.16;
+const GRAIN: f64 = 2.2;
+const RIDGE_OCTAVES: usize = 6;
+/// Groups of hills per brush radius of an island, their half-length in
+/// brush radii, and their height in meters above the lowland.
+const HILLS: f64 = 5.0;
+const HILL_LENGTH: (f64, f64) = (0.06, 0.2);
+const HILL_M: (f64, f64) = (60.0, 650.0);
+const SALT_HILLS: u32 = 0x68_696c;
+/// No stretch of the chain longer than this many brush radii is without
+/// land.
+const EMPTY: f64 = 3.0;
+/// The roughness of the coast: the size of its patches in brush radii, and
+/// the value of its noise where the rough stretches start. About a third of
+/// the coast is rough.
+const ROUGH_SIZE: f64 = 1.2;
+const ROUGH_FROM: f64 = 0.1;
+const SALT_ROUGH: u32 = 0x72_6768;
+const SALT_HARD: u32 = 0x68_7264;
+/// The rock of the coast: its hardness on the smooth stretches, how much
+/// the rough stretches mix hard and soft rock, the size of the mix in brush
+/// radii, and the hardness that high ground adds.
+const HARD_BASE: f64 = 0.35;
+const HARD_MIX: f64 = 1.0;
+const HARD_SIZE: f64 = 0.09;
+const HEIGHT_HARD: f64 = 0.2;
+/// The waves: the number of steps, the most that fully soft rock wears back
+/// in kilometers, the radius in kilometers of the exposure that gives the
+/// energy, the exposures of no energy and of full energy, and the depth of
+/// the worn platform in meters.
+const WAVE_STEPS: usize = 60;
+const WAVE_KM: f64 = 30.0;
+const WAVE_REACH_KM: f64 = 6.0;
+const WAVE_EXPOSURE: (f64, f64) = (0.3, 0.7);
+const WAVE_PLATFORM_M: f64 = -4.0;
+
+/// The noise of the outlines: its largest features in brush radii and its
+/// height as a part of the setting. It is largest near sea level, so it
+/// moves the coast and gives the islands arms, points, and bays.
+const OUTLINE_SIZE: f64 = 0.7;
+const OUTLINE: f64 = 0.4;
+
+/// The settings of an island chain stroke.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Islands {
+    /// The brush radius as an angle, in radians.
+    pub radius: f64,
+    /// The height of the highest peak above sea level, in meters.
+    pub height_m: f64,
+    /// The part of the length of the chain that is land, from 0 to 1.
+    pub land: f64,
+    /// The radius of the world, in kilometers.
+    pub world_km: f64,
+    /// The seed of the chain.
+    pub seed: u32,
+    pub limits: Limits,
+}
+
+/// One block of the chain: a ridge along the line, or a small islet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Block {
+    /// The start and the length along the line, in radians.
+    start: f64,
+    length: f64,
+    /// The place across the line at the start and at the end, in radians.
+    across: (f64, f64),
+    /// The half-width, in radians.
+    width: f64,
+    /// The strength of the footprint. A block above 1 rises above the sea,
+    /// and a block below 1 is a shoal.
+    level: f64,
+    /// How much steeper one side is than the other, from -1 to 1.
+    tilt: f64,
+    /// The seed of the shape.
+    seed: u32,
+}
+
+/// A mountain massif on an island: an oval of mountains at an angle to the
+/// line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Massif {
+    /// The place along and across the line, in radians.
+    u: f64,
+    across: f64,
+    /// The cosine and the sine of the angle of its long axis to the line.
+    cos: f64,
+    sin: f64,
+    /// The half-length and the half-width, in radians.
+    length: f64,
+    width: f64,
+    /// The height in meters above the lowland.
+    height_m: f64,
+    /// The seed of its ridges.
+    seed: u32,
+}
+
+/// The blocks of a finished line.
+#[derive(Clone, Debug)]
+struct Chain {
+    seed: u32,
+    /// The blocks, by their start along the line.
+    blocks: Vec<Block>,
+    /// The longest reach of a block along the line, in radians.
+    reach: f64,
+    /// The massifs, by their place along the line.
+    massifs: Vec<Massif>,
+    /// The longest reach of a massif along the line, in radians.
+    massif_reach: f64,
+    elevation: Elevation,
+}
+
+/// The line of one island chain stroke.
+#[derive(Clone, Debug)]
+pub struct IslandLine {
+    spec: Islands,
+    line: StrokeLine,
+    chain: Option<Arc<Chain>>,
+}
+
+/// The part of the heightmap that changes after new points of a line.
+#[derive(Clone, Debug)]
+pub struct IslandPlan {
+    /// The settings, inside their limits.
+    pub islands: Islands,
+    pub line: LinePlan,
+    chain: Option<Arc<Chain>>,
+}
+
+impl std::ops::Deref for IslandPlan {
+    type Target = LinePlan;
+
+    fn deref(&self) -> &LinePlan {
+        &self.line
+    }
+}
+
+impl IslandLine {
+    /// Starts a line with no points on a heightmap with `face_size` texels
+    /// along one side of a face. The settings go inside their limits.
+    pub fn new(spec: Islands, face_size: usize) -> IslandLine {
+        let step = FRAC_PI_2 / face_size as f64;
+        let radius = spec
+            .radius
+            .clamp(8.0 * step, crate::ridge::MAX_RIDGE_RADIUS);
+        let spec = Islands {
+            radius,
+            height_m: spec
+                .height_m
+                .clamp(ISLANDS_HEIGHT_RANGE.0, ISLANDS_HEIGHT_RANGE.1),
+            land: spec.land.clamp(0.0, 1.0),
+            world_km: spec.world_km.max(1.0),
+            ..spec
+        };
+        IslandLine {
+            spec,
+            line: StrokeLine::new(radius, face_size),
+            chain: None,
+        }
+    }
+
+    /// The settings, inside their limits.
+    pub fn spec(&self) -> Islands {
+        self.spec
+    }
+
+    /// Adds a point with a flow from 0 to 1, as `StrokeLine::push`. A new
+    /// point ends the chain of `finish`.
+    pub fn push(&mut self, dir: V3, flow: f64) {
+        let len = self.line.len();
+        self.line.push(dir, flow);
+        if self.line.len() != len {
+            self.chain = None;
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.line.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.line.is_empty()
+    }
+
+    /// The length of the line, in radians.
+    pub fn length(&self) -> f64 {
+        self.line.length()
+    }
+
+    /// Whether the line has a chain from `finish`.
+    pub fn is_finished(&self) -> bool {
+        self.chain.is_some()
+    }
+
+    /// Places the blocks of the chain on the line. `map` holds the ground
+    /// from before the stroke. Call it after the last point.
+    pub fn finish(&mut self, map: &Heightmap) {
+        let spec = self.spec;
+        let line = &self.line;
+        let r = spec.radius;
+        let length = line.length();
+        let elevation = map.elevation();
+        let mut chain = Chain {
+            seed: spec.seed,
+            blocks: Vec::new(),
+            reach: 0.0,
+            massifs: Vec::new(),
+            massif_reach: 0.0,
+            elevation,
+        };
+        if line.len() < 2 {
+            self.chain = Some(Arc::new(chain));
+            return;
+        }
+        // The place of the start goes into the seed, so each chain differs.
+        let seed = crate::hotspot::place_seed(spec.seed, line.at(0.0));
+        chain.seed = seed;
+
+        // The ridges, in rows along the line. A block starts after the
+        // block before it, or beside it.
+        struct Raw {
+            block: Block,
+            size: f64,
+        }
+        let mut raw: Vec<Raw> = Vec::new();
+        let mut s = -0.2 * r;
+        let mut k = 0u32;
+        while s < length + 0.2 * r && k < 4096 {
+            let h = hash(k, seed, SALT_BLOCK, 0);
+            let d = |i: u32| unit(hash(h, i, 0, 0));
+            // Short blocks are common, and long ones are rare.
+            let len = LENGTH.0 * (LENGTH.1 / LENGTH.0).powf(d(0).powf(2.2)) * r;
+            let len = len.min(length + 0.4 * r - s).max(LENGTH.0 * r);
+            let width = (WIDTH * (len / r).powf(WIDTH_POWER)).min(WIDTH_MOST) * r;
+            // Some islands are much wider for their length.
+            let width = (width * (0.8 + 0.9 * d(1).powi(2))).min(WIDTH_MOST * r);
+            // The block steps to the side of the one before it.
+            let beside = k > 0 && d(2) < BESIDE;
+            let mut side;
+            if beside {
+                let last = &raw[raw.len() - 1].block;
+                side = if last.across.1 > 0.0 { -1.0 } else { 1.0 };
+                side *= (last.width + width) * (0.55 + 0.35 * d(3));
+            } else {
+                side = 0.25 * width * (2.0 * d(3) - 1.0);
+            }
+            let start = if beside {
+                let last = &raw[raw.len() - 1].block;
+                last.start + last.length * (0.45 + 0.4 * d(4))
+            } else {
+                s
+            };
+            // The block stays inside the reach of the brush.
+            let room = (0.95 * r - width).max(0.0);
+            side = side.clamp(-room, room);
+            // Each block is a little oblique to the line.
+            let skew = (2.0 * d(5) - 1.0) * 0.6 * width;
+            let flow = line.frame((start + 0.5 * len).clamp(0.0, length)).2;
+            let size = (0.3 + 0.7 * d(6).powf(0.8)) * (len / (LENGTH.1 * r)).powf(0.25) * flow;
+            raw.push(Raw {
+                block: Block {
+                    start,
+                    length: len,
+                    across: (side - skew, side + skew),
+                    width,
+                    level: 0.0,
+                    tilt: (2.0 * d(7) - 1.0) * 0.6,
+                    seed: hash(h, 9, 0, 0),
+                },
+                size,
+            });
+            // With much land, most blocks join the next block, so the
+            // islands are long and follow the line, and some straits stay.
+            let join = JOIN_MOST * smoothstep(JOIN_LAND.0, JOIN_LAND.1, spec.land);
+            s = if d(10) < join {
+                s.max(start + len) - JOIN_OVERLAP * len.min(r)
+            } else {
+                s.max(start + len) + GAP.0 * r + (GAP.1 - GAP.0) * r * d(8).powi(2)
+            };
+            k += 1;
+        }
+        // The tops of the blocks: the land part of the length is above the
+        // sea, the largest blocks first.
+        let total: f64 = raw.iter().map(|b| b.block.length).sum();
+        let mut order: Vec<usize> = (0..raw.len()).collect();
+        order.sort_by(|&a, &b| raw[b].size.total_cmp(&raw[a].size).then(a.cmp(&b)));
+        let most = raw.iter().map(|b| b.size).fold(0.0, f64::max).max(1e-9);
+        let mut cut = 0.0;
+        let mut sum = 0.0;
+        for &i in &order {
+            if sum >= spec.land * total {
+                cut = raw[i].size / most;
+                break;
+            }
+            sum += raw[i].block.length;
+        }
+        for b in &mut raw {
+            let part = b.size / most;
+            b.block.level = if part > cut {
+                ISLAND_LEVEL.0
+                    + (ISLAND_LEVEL.1 - ISLAND_LEVEL.0) * (part - cut) / (1.0 - cut).max(1e-9)
+            } else {
+                SHOAL_LEVEL.0 + (SHOAL_LEVEL.1 - SHOAL_LEVEL.0) * part / cut.max(1e-9)
+            };
+        }
+        // No long stretch of the chain is without land: in a stretch longer
+        // than `EMPTY` brush radii, the largest shoal rises above the sea.
+        let mut last_land = -0.2 * r;
+        let mut best: Option<usize> = None;
+        for i in 0..raw.len() {
+            let b = &raw[i].block;
+            if b.level > 1.0 {
+                last_land = b.start + b.length;
+                best = None;
+                continue;
+            }
+            if best.is_none_or(|k| raw[k].size < raw[i].size) {
+                best = Some(i);
+            }
+            if b.start + b.length - last_land > EMPTY * r
+                && let Some(k) = best.take()
+            {
+                raw[k].block.level = ISLAND_LEVEL.0;
+                last_land = raw[k].block.start + raw[k].block.length;
+            }
+        }
+        let mut blocks: Vec<Block> = raw.into_iter().map(|b| b.block).collect();
+
+        // The islets, scattered over the pedestal.
+        let count = (ISLETS * length / r).round() as u32;
+        for i in 0..count {
+            let h = hash(i, seed, SALT_ISLET, 0);
+            let d = |j: u32| unit(hash(h, j, 0, 0));
+            let radius = (ISLET_RADIUS.0 + (ISLET_RADIUS.1 - ISLET_RADIUS.0) * d(0).powi(2)) * r;
+            let along = d(1) * length;
+            let across = (2.0 * d(2) - 1.0) * PEDESTAL_IN * r;
+            // Some islets stay under the sea.
+            let level = ISLET_LEVEL.0 + (ISLET_LEVEL.1 - ISLET_LEVEL.0) * d(3);
+            blocks.push(Block {
+                start: along - radius,
+                length: 2.0 * radius,
+                across: (across, across),
+                width: radius,
+                level,
+                tilt: 0.0,
+                seed: hash(h, 9, 0, 0),
+            });
+        }
+        blocks.sort_by(|a, b| a.start.total_cmp(&b.start));
+
+        // The massifs of each block above the sea. They sit anywhere on the
+        // island, at an angle to the line, with lowland between them.
+        let mut massifs: Vec<Massif> = Vec::new();
+        for b in blocks.iter().filter(|b| b.level > 1.0) {
+            let d = |i: u32, j: u32| unit(hash(b.seed, i, j, SALT_MASSIF));
+            let count = 1 + (MASSIFS * b.length / r * d(0, 0)).floor() as u32;
+            for j in 1..=count {
+                let t = 0.08 + 0.84 * d(j, 1);
+                let center = b.across.0 + (b.across.1 - b.across.0) * t;
+                let length =
+                    (MASSIF_LENGTH.0 + (MASSIF_LENGTH.1 - MASSIF_LENGTH.0) * d(j, 2).powi(2)) * r;
+                let length = length
+                    .min(0.45 * b.length)
+                    .max(0.5 * b.width.min(MASSIF_LENGTH.0 * r));
+                let angle = (2.0 * d(j, 3) - 1.0) * MASSIF_ANGLE;
+                let raw = (0.3 + 0.7 * d(j, 4)) * (b.level - 1.0).max(0.05).sqrt();
+                massifs.push(Massif {
+                    u: b.start + t * b.length,
+                    across: center + (2.0 * d(j, 5) - 1.0) * MASSIF_OFF * b.width,
+                    cos: angle.cos(),
+                    sin: angle.sin(),
+                    length,
+                    width: length * (MASSIF_WIDTH.0 + (MASSIF_WIDTH.1 - MASSIF_WIDTH.0) * d(j, 6)),
+                    height_m: raw,
+                    seed: hash(b.seed, j, 7, SALT_MASSIF),
+                });
+            }
+        }
+        // The highest massif has the height of the setting.
+        let most = massifs
+            .iter()
+            .map(|m| m.height_m)
+            .fold(0.0, f64::max)
+            .max(1e-9);
+        for m in &mut massifs {
+            m.height_m *= (spec.height_m - LOWLAND_M) / most;
+        }
+        // Hill country: many small low groups of hills over each island, so
+        // the land between the massifs is not flat.
+        for b in blocks.iter().filter(|b| b.level > 1.0) {
+            let d = |i: u32, j: u32| unit(hash(b.seed, i, j, SALT_HILLS));
+            let count = (HILLS * b.length / r).round() as u32;
+            for j in 0..count {
+                let t = d(j, 1);
+                let center = b.across.0 + (b.across.1 - b.across.0) * t;
+                let length = (HILL_LENGTH.0 + (HILL_LENGTH.1 - HILL_LENGTH.0) * d(j, 2)) * r;
+                let angle = (2.0 * d(j, 3) - 1.0) * 1.4;
+                massifs.push(Massif {
+                    u: b.start + t * b.length,
+                    across: center + (2.0 * d(j, 5) - 1.0) * b.width,
+                    cos: angle.cos(),
+                    sin: angle.sin(),
+                    length,
+                    width: length * (0.4 + 0.5 * d(j, 6)),
+                    height_m: HILL_M.0 + (HILL_M.1 - HILL_M.0) * d(j, 4).powi(2),
+                    seed: hash(b.seed, j, 9, SALT_HILLS),
+                });
+            }
+        }
+        massifs.sort_by(|a, b| a.u.total_cmp(&b.u));
+        chain.massif_reach = massifs.iter().map(|m| m.length).fold(0.0, f64::max) * FOOTHILLS * 1.1;
+        chain.massifs = massifs;
+        chain.reach = blocks.iter().map(|b| b.length).fold(0.0, f64::max) * 1.2;
+        chain.blocks = blocks;
+        self.chain = Some(Arc::new(chain));
+    }
+
+    /// The plan for the points from `from` on, as `StrokeLine::plan`.
+    pub fn plan(&self, from: usize) -> IslandPlan {
+        self.wrap(self.line.plan(from))
+    }
+
+    /// The plan of the whole line.
+    pub fn plan_all(&self) -> IslandPlan {
+        self.wrap(self.line.plan_between(0.0..self.line.length()))
+    }
+
+    fn wrap(&self, mut line: LinePlan) -> IslandPlan {
+        if self.chain.is_none() {
+            line.rects = [None; FACES];
+        }
+        IslandPlan {
+            islands: self.spec,
+            line,
+            chain: self.chain.clone(),
+        }
+    }
+
+    /// The groups of islands of the erosion. The chain splits at each
+    /// strait wider than `GROUP_GAP` brush radii, so each window is small.
+    /// Each group owns the part of the line from the middle of the strait
+    /// before it to the middle of the strait after it, and it changes only
+    /// the ground of that part.
+    fn groups(&self) -> Vec<Group> {
+        let Some(chain) = &self.chain else {
+            return Vec::new();
+        };
+        let r = self.spec.radius;
+        let length = self.line.length();
+        let mut spans: Vec<(f64, f64)> = (chain.blocks.iter())
+            .filter(|b| b.level > 1.0)
+            .map(|b| (b.start.max(0.0), (b.start + b.length).min(length)))
+            .filter(|(a, b)| a < b)
+            .collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut joined: Vec<(f64, f64)> = Vec::new();
+        for (a, b) in spans {
+            match joined.last_mut() {
+                Some(last) if a < last.1 + GROUP_GAP * r => last.1 = last.1.max(b),
+                _ => joined.push((a, b)),
+            }
+        }
+        (0..joined.len())
+            .map(|k| {
+                let (a, b) = joined[k];
+                let own = (
+                    if k == 0 {
+                        f64::NEG_INFINITY
+                    } else {
+                        0.5 * (joined[k - 1].1 + a)
+                    },
+                    joined
+                        .get(k + 1)
+                        .map_or(f64::INFINITY, |next| 0.5 * (b + next.0)),
+                );
+                let (a, b) = ((a - 0.3 * r).max(0.0), (b + 0.3 * r).min(length));
+                let count = ((b - a) / (0.5 * r)).ceil().max(1.0) as usize;
+                let circles = (0..=count)
+                    .map(|i| {
+                        (
+                            self.line.at(a + (b - a) * i as f64 / count as f64),
+                            GROUP_RADIUS * r,
+                        )
+                    })
+                    .collect();
+                Group { circles, own }
+            })
+            .collect()
+    }
+}
+
+/// A group of islands of the erosion.
+struct Group {
+    /// The circles of its erode brushes.
+    circles: Vec<(V3, f64)>,
+    /// The part of the line that it changes, in radians along the line.
+    own: (f64, f64),
+}
+
+/// The erode brushes of circles.
+fn brushes_of(circles: &[(V3, f64)]) -> Vec<ErodeBrush> {
+    (circles.iter())
+        .map(|&(center, radius)| ErodeBrush {
+            center,
+            radius,
+            hardness: 0.85,
+            flow: 1.0,
+        })
+        .collect()
+}
+
+impl Chain {
+    /// The hardness of the rock of the coast at unit direction `p`, from 0
+    /// to 1, before the height adds to it. The smooth stretches of the coast
+    /// have even rock, and the rough ones mix hard and soft rock.
+    fn hardness(&self, p: V3, r: f64) -> f64 {
+        let patch = rough(p, ROUGH_SIZE * r, self.seed ^ SALT_ROUGH, 2, false);
+        let rough_part = smoothstep(ROUGH_FROM, ROUGH_FROM + 0.35, patch);
+        // A mild mix of rock everywhere gives the coast its bays, and a
+        // strong small mix on the rough stretches gives coves and stacks.
+        let bays = rough(p, HARD_SIZE * r, self.seed ^ SALT_HARD, 3, false);
+        let coves = rough(p, 0.3 * HARD_SIZE * r, self.seed ^ SALT_HARD ^ 5, 3, false);
+        // The rock is in patches that are clearly hard or clearly soft.
+        let patches = smoothstep(-0.12, 0.12, bays + rough_part * coves);
+        let contrast = HARD_MIX * (0.5 + 0.5 * rough_part);
+        let rock = 0.08 + 0.9 * patches;
+        (HARD_BASE + (rock - HARD_BASE) * contrast).clamp(0.0, 1.0)
+    }
+
+    /// The across place of the axis of the chain at `u` along the line.
+    fn axis(&self, u: f64, r: f64) -> f64 {
+        let n = |size: f64, b: u32| noise1(u / (size * r), SALT_BEND, b, self.seed).0;
+        BEND * r * (0.7 * n(BEND_SIZE, 0) + 0.3 * n(0.4 * BEND_SIZE, 1))
+    }
+
+    /// The height in meters from sea level at a place on the line, with
+    /// `old_m` the ground from before the stroke, at unit direction `p`.
+    fn height_m(&self, at: LinePoint, p: V3, old_m: f64, r: f64, height: f64) -> f64 {
+        // The roughness of the coast changes slowly: most of the coast is
+        // smooth, and some stretches are rough.
+        let patch = rough(p, ROUGH_SIZE * r, self.seed ^ SALT_ROUGH, 2, false);
+        let rough_part = smoothstep(ROUGH_FROM, ROUGH_FROM + 0.35, patch);
+        // A warp bends the outlines. Its small part is only on the rough
+        // stretches.
+        let w = noise3(scale(p, 1.0 / (WARP_SIZE * r)), self.seed ^ SALT_WARP);
+        let w2 = noise3(
+            scale(p, 1.0 / (0.3 * WARP_SIZE * r)),
+            self.seed ^ SALT_WARP ^ 1,
+        );
+        let small = 0.5 * rough_part;
+        let u = at.u + WARP * r * (w[0] + small * w2[0]);
+        let across = at.across + WARP * r * (w[1] + small * w2[1]) - self.axis(at.u, r);
+        let end = smoothstep(0.0, 0.6 * r, at.end) * (1.0 - smoothstep(0.0, 0.5 * r, at.past));
+
+        // The pedestal under the chain.
+        let out = across.abs() / r;
+        // The depth of the crest changes along the chain and across it, in
+        // patches.
+        let along = noise1(at.u / (SILL_SIZE * r), SALT_SILL, 0, self.seed).0;
+        let patches = rough(p, 0.6 * r, self.seed ^ SALT_SILL ^ 2, 3, false);
+        let sill =
+            SILL_M.0 + (SILL_M.1 - SILL_M.0) * smoothstep(-0.6, 0.6, 0.6 * along + 1.2 * patches);
+        // The flanks of the ridge are steep at the top and gentle at the
+        // foot.
+        // The crest and the flanks change their width along the chain.
+        let wide = 1.0 + 0.35 * noise1(at.u / (1.7 * r), SALT_SILL, 1, self.seed).0;
+        let out = out / wide;
+        let x = ((out - PEDESTAL_IN) / (PEDESTAL_OUT - PEDESTAL_IN)).clamp(0.0, 1.0);
+        // Nothing changes near the reach of the brush.
+        let edge = 1.0 - smoothstep(PEDESTAL_OUT, REACH - 0.05, at.across.abs() / r);
+        let part = (1.0 - x).powf(2.2) * end * edge;
+        let mut pedestal = old_m.max(old_m + (sill - old_m) * part);
+        // The pedestal has a low relief, so no part of it is flat.
+        let rise = pedestal - old_m;
+        if rise > 0.0 {
+            pedestal += 0.25 * rise * fractal_with(p, 0.35 * r, self.seed ^ SALT_SILL, 4, 1);
+        }
+
+        // The footprint of the islands: a soft maximum of the blocks, with a
+        // smooth noise that gives the outlines bays and peninsulas. The coast
+        // is where the footprint is 1.
+        let mut f: f64 = 0.0;
+        let first = self.blocks.partition_point(|b| b.start < u - self.reach);
+        for b in &self.blocks[first..] {
+            // The blocks are by their start, and a later block can be
+            // longer, so the search stops past the longest reach.
+            if b.start > u + 0.2 * self.reach {
+                break;
+            }
+            let t = (u - b.start) / b.length;
+            if !(-0.2..=1.2).contains(&t) {
+                continue;
+            }
+            let center = b.across.0 + (b.across.1 - b.across.0) * t;
+            // Each side has its own lobes, so a bulge on one side is a
+            // peninsula.
+            let left = across > center;
+            let lobes: f64 = (LOBES.iter().enumerate())
+                .map(|(i, &(amount, size))| {
+                    let k = i as u32 + if left { 8 } else { 0 };
+                    amount * noise1(u / (size * r), SALT_LOBE, k, b.seed).0
+                })
+                .sum::<f64>()
+                .max(-0.85);
+            // The ends of a block narrow to points.
+            let taper = smoothstep(-0.2, 0.25, t.min(1.0 - t)) * end;
+            let width = b.width * (1.0 + lobes) * (0.3 + 0.7 * taper.sqrt());
+            let mut x = (across - center) / width.max(1e-9);
+            x *= if x > 0.0 { 1.0 + b.tilt } else { 1.0 - b.tilt };
+            let shape = bump(x).sqrt() * taper.sqrt();
+            f = soft_max(f, b.level * shape, 0.08);
+        }
+        if f > 0.05 {
+            // The large sizes are everywhere, and the small ones only on the
+            // rough stretches.
+            // Cells with straight edges give the outline straight stretches
+            // that meet at corners, as faults give real coasts.
+            let large = 0.25 * rough(p, OUTLINE_SIZE * r, self.seed ^ SALT_OUTLINE, 1, false)
+                + 0.55 * cells(p, CELL_SIZE.0 * r, self.seed ^ SALT_CELLS)
+                + 0.3 * cells(p, CELL_SIZE.1 * r, self.seed ^ SALT_CELLS ^ 1);
+            let fine = rough(
+                p,
+                0.25 * OUTLINE_SIZE * r,
+                self.seed ^ SALT_OUTLINE ^ 9,
+                6,
+                false,
+            );
+            let n = large + 0.75 * rough_part * fine;
+            f += OUTLINE * n * smoothstep(0.05, 0.6, f);
+        }
+
+        // The massifs, near and on the land. A massif sets how high its
+        // ground can rise, and ridged noise along its axis gives the crests,
+        // the spurs, and the valleys between them. Its foothills reach past
+        // its outline and break up into low ridges.
+        let mut mountains: f64 = 0.0;
+        let first = self
+            .massifs
+            .partition_point(|m| m.u < u - self.massif_reach);
+        for m in &self.massifs[first..] {
+            if m.u > u + self.massif_reach {
+                break;
+            }
+            let (du, da) = (u - m.u, across - m.across);
+            let along = du * m.cos + da * m.sin;
+            let side = da * m.cos - du * m.sin;
+            let q = ((along / m.length).powi(2) + (side / m.width).powi(2)).sqrt();
+            if q >= FOOTHILLS {
+                continue;
+            }
+            let reach = 0.8 * bump(q).powf(0.6) + 0.2 * bump(q / FOOTHILLS);
+            let spacing = RIDGE_SPACING * r;
+            let crests = ridged(along / (GRAIN * spacing), side / spacing, m.seed);
+            let e = m.height_m * reach * (0.2 + crests);
+            mountains = soft_max(mountains, e, 0.03 * height);
+        }
+        // A massif can reach the coast, and there the coast is steep.
+        mountains *= smoothstep(0.85, 1.08, f);
+
+        // The shallow water around the islands changes its width along the
+        // coast, and gullies cut its outer slope.
+        let wide =
+            (1.6 * rough(p, SHELF_SIZE * r, self.seed ^ SALT_SHELF, 3, false)).clamp(-1.0, 1.0);
+        let gully = smoothstep(
+            0.45,
+            0.85,
+            rough(p, GULLY_SIZE * r, self.seed ^ SALT_SHELF ^ 1, 3, true),
+        );
+        let top = if f >= 1.0 || mountains > 0.0 {
+            // A coastal plain that rises slowly inland, and the massifs on it.
+            let plain =
+                3.0 + (LOWLAND_M - 3.0) * ((f - 1.0) / LOWLAND_RISE).clamp(0.0, 1.0).powf(1.3);
+            let lumps =
+                0.25 * LOWLAND_M * fractal_with(p, 0.12 * r, self.seed ^ SALT_RELIEF ^ 7, 4, 0);
+            // The lumps grow inland, so they do not break up the coast.
+            let land = plain + lumps.max(-0.5 * plain) * smoothstep(1.05, 1.35, f);
+            let peaks = mountains;
+            let sea = pedestal + (-2.0 - pedestal) * shore(f, wide, gully);
+            if f >= 1.0 {
+                land + peaks
+            } else {
+                sea.max(sea + peaks)
+            }
+        } else {
+            // Under the sea, the footprint rises from the pedestal to the
+            // coast, so a shoal block is a bank.
+            pedestal + (-2.0 - pedestal) * shore(f, wide, gully)
+        };
+        old_m + (top - old_m).max(0.0) * edge
+    }
+}
+
+/// The part of the way from the pedestal to the coast at a footprint `f`:
+/// the sea floor rises near the coast, so the shallow water is narrow.
+///
+/// `wide` from -1 to 1 makes the shallow water narrower or wider, and
+/// `gully` from 0 to 1 cuts a gully into the slope below it.
+fn shore(f: f64, wide: f64, gully: f64) -> f64 {
+    let from = SHORE_FROM - SHORE_WIDE * wide;
+    let x = smoothstep(from, 1.0, f);
+    let band = 4.0 * x * (1.0 - x);
+    0.35 * f.clamp(0.0, 1.0) + 0.65 * x * x * (1.0 - GULLY * band * gully)
+}
+
+/// Ridged multifractal noise at a point of a plane, from 0 to about 1
+/// (Musgrave 1994). Each octave folds the noise at zero, so it has sharp
+/// crests, and the high parts of an octave weigh the next octave more, so
+/// the valleys stay smooth and the crests get detail.
+fn ridged(x: f64, y: f64, seed: u32) -> f64 {
+    // A warp, so the crests are not straight.
+    let w = noise3([0.5 * x, 0.5 * y, 0.37], seed ^ SALT_WARP);
+    let (x, y) = (x + 0.45 * w[0], y + 0.45 * w[1]);
+    let mut sum = 0.0;
+    let mut total = 0.0;
+    let mut weight: f64 = 1.0;
+    let mut f = 1.0;
+    let mut amount = 1.0;
+    for i in 0..RIDGE_OCTAVES {
+        let n = noise3(
+            [x * f, y * f, 0.71 * f64::from(i as u32)],
+            seed.wrapping_add(i as u32),
+        )[0];
+        let signal = (1.0 - n.abs()).powi(2) * weight;
+        weight = (2.0 * signal).clamp(0.0, 1.0);
+        sum += signal * amount;
+        total += amount;
+        f *= 2.1;
+        amount *= 0.55;
+    }
+    sum / total * 1.6
+}
+
+/// A smooth maximum of two numbers, with a rounding of `k`.
+fn soft_max(a: f64, b: f64, k: f64) -> f64 {
+    let h = (0.5 + 0.5 * (b - a) / k).clamp(0.0, 1.0);
+    b * h + a * (1.0 - h) + k * h * (1.0 - h)
+}
+
+/// Noise of `octaves` octaves from features of `size`, from about -1 to 1,
+/// with more weight in the small octaves than `fractal_with` gives them, so
+/// a coast is rough at each size. With `folded`, each octave folds at zero,
+/// which gives narrow inlets and sharp points.
+fn rough(p: V3, size: f64, seed: u32, octaves: usize, folded: bool) -> f64 {
+    let mut sum = 0.0;
+    let mut total = 0.0;
+    let mut amount = 1.0;
+    let mut size = size;
+    for i in 0..octaves {
+        // Each octave turns, so the octaves do not line up, and the steps
+        // between them are not exactly two.
+        let q = turn(scale(p, 1.0 / size), i as u32);
+        let n = gradient(q, seed.wrapping_add(i as u32));
+        let v = if folded { 1.0 - 2.0 * n.abs() } else { n };
+        sum += amount * v;
+        total += amount;
+        amount *= 0.62;
+        size *= 0.47;
+    }
+    sum / total
+}
+
+/// Cellular noise at a point, from -1 to 1. Space splits into the cells of
+/// the nearest of seeded points (Voronoi cells), and each cell has a seeded
+/// value. The value blends to that of the next cell over a narrow band at
+/// the edge, and the edges are straight.
+fn cells(p: V3, size: f64, seed: u32) -> f64 {
+    let q = scale(p, 1.0 / size);
+    let base = q.map(f64::floor);
+    let [bx, by, bz] = base.map(|c| c as i32);
+    let mut best = (f64::INFINITY, 0.0);
+    let mut next = (f64::INFINITY, 0.0);
+    for dz in -1..=1 {
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let (cx, cy, cz) = (bx + dx, by + dy, bz + dz);
+                let h = hash(cx as u32, cy as u32, cz as u32, seed);
+                let point = [
+                    f64::from(cx) + unit(h),
+                    f64::from(cy) + unit(hash(h, 1, 0, 0)),
+                    f64::from(cz) + unit(hash(h, 2, 0, 0)),
+                ];
+                let d = (0..3)
+                    .map(|k| (q[k] - point[k]).powi(2))
+                    .sum::<f64>()
+                    .sqrt();
+                let value = 2.0 * unit(hash(h, 3, 0, 0)) - 1.0;
+                if d < best.0 {
+                    next = best;
+                    best = (d, value);
+                } else if d < next.0 {
+                    next = (d, value);
+                }
+            }
+        }
+    }
+    // Half of the difference of the two distances is near the distance to
+    // the edge between the two cells.
+    let edge = 0.5 * (next.0 - best.0);
+    let k = 0.5 * (1.0 - smoothstep(0.0, CELL_EDGE, edge));
+    best.1 + (next.1 - best.1) * k
+}
+
+/// A point turned about a seeded axis by an angle that changes with `k`.
+fn turn(p: V3, k: u32) -> V3 {
+    let a = 0.9 + 1.3 * f64::from(k);
+    let (s, c) = a.sin_cos();
+    // About the axis (1, 1, 1) / sqrt(3), with the formula of Rodrigues.
+    let n = [0.577_350_269_189_625_8; 3];
+    let d = n[0] * p[0] + n[1] * p[1] + n[2] * p[2];
+    let x = [
+        n[1] * p[2] - n[2] * p[1],
+        n[2] * p[0] - n[0] * p[2],
+        n[0] * p[1] - n[1] * p[0],
+    ];
+    [0, 1, 2].map(|i| p[i] * c + x[i] * s + n[i] * d * (1.0 - c))
+}
+
+/// Gradient noise at a point, from about -1 to 1 (Perlin 2002). Each
+/// lattice point has a gradient of the 12 directions to the middles of the
+/// edges of a cube, and a quintic curve joins the 8 lattice points around
+/// the point. Its features are less round than those of `noise3`.
+fn gradient(p: V3, seed: u32) -> f64 {
+    const DIRS: [[f64; 3]; 12] = [
+        [1.0, 1.0, 0.0],
+        [-1.0, 1.0, 0.0],
+        [1.0, -1.0, 0.0],
+        [-1.0, -1.0, 0.0],
+        [1.0, 0.0, 1.0],
+        [-1.0, 0.0, 1.0],
+        [1.0, 0.0, -1.0],
+        [-1.0, 0.0, -1.0],
+        [0.0, 1.0, 1.0],
+        [0.0, -1.0, 1.0],
+        [0.0, 1.0, -1.0],
+        [0.0, -1.0, -1.0],
+    ];
+    let cell = p.map(f64::floor);
+    let [ix, iy, iz] = cell.map(|c| c as i32 as u32);
+    let t = [0, 1, 2].map(|k| p[k] - cell[k]);
+    let fade = |t: f64| t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+    let [fx, fy, fz] = t.map(fade);
+    let corner = |dx: u32, dy: u32, dz: u32| {
+        let h = hash(
+            ix.wrapping_add(dx),
+            iy.wrapping_add(dy),
+            iz.wrapping_add(dz),
+            seed,
+        );
+        let g = DIRS[(h % 12) as usize];
+        let d = [
+            t[0] - f64::from(dx),
+            t[1] - f64::from(dy),
+            t[2] - f64::from(dz),
+        ];
+        g[0] * d[0] + g[1] * d[1] + g[2] * d[2]
+    };
+    let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
+    let x00 = lerp(corner(0, 0, 0), corner(1, 0, 0), fx);
+    let x10 = lerp(corner(0, 1, 0), corner(1, 1, 0), fx);
+    let x01 = lerp(corner(0, 0, 1), corner(1, 0, 1), fx);
+    let x11 = lerp(corner(0, 1, 1), corner(1, 1, 1), fx);
+    lerp(lerp(x00, x10, fy), lerp(x01, x11, fy), fz)
+}
+
+/// Noise of `octaves` octaves from features of `size`, with the first
+/// `ridged` octaves ridged.
+fn fractal_with(p: V3, size: f64, seed: u32, octaves: usize, ridged: usize) -> f64 {
+    let mut sum = 0.0;
+    let mut amount = 0.5;
+    let mut size = size;
+    for i in 0..octaves {
+        let n = noise3(scale(p, 1.0 / size), seed.wrapping_add(i as u32))[0];
+        let v = if i < ridged { 0.6 - 1.2 * n.abs() } else { n };
+        sum += amount * v;
+        amount *= 0.5;
+        size *= 0.5;
+    }
+    sum
+}
+
+impl IslandPlan {
+    /// The level of a texel at unit direction `p` with level `start` from
+    /// before the stroke and place `at` on the line.
+    pub(crate) fn level_of(&self, start: u16, at: LinePoint, p: V3) -> u16 {
+        let Some(chain) = &self.chain else {
+            return start;
+        };
+        let elevation = chain.elevation;
+        let old_m = elevation.meters(start);
+        let m = chain.height_m(at, p, old_m, self.islands.radius, self.islands.height_m);
+        let level = elevation.level(m);
+        let limits = self.islands.limits;
+        if level > start && limits.holds(f64::from(start)) {
+            level.min(limits.ceiling).max(start)
+        } else {
+            start
+        }
+    }
+}
+
+impl Heightmap {
+    /// Lays the blocks of an island chain plan on the ground from before the
+    /// stroke. Call this in a stroke. Returns the number of texels that
+    /// changed.
+    pub fn island_chain(&mut self, plan: &IslandPlan) -> usize {
+        let n = self.face_size();
+        assert_eq!(plan.face_size, n, "the face size of the plan");
+        let mut changed = 0;
+        for (face, rect) in plan.rects.into_iter().enumerate() {
+            let Some(rect) = rect else { continue };
+            for y in rect.y0..rect.y1 {
+                for x in rect.x0..rect.x1 {
+                    let p = self.texel_dir(face, x, y);
+                    let LinePlace::On(at) = plan.line.place(p) else {
+                        continue;
+                    };
+                    let start = self.level_before(face, x, y);
+                    let new = plan.level_of(start, at, p);
+                    if new != self.get(face, x as i64, y as i64) {
+                        self.set(face, x, y, new);
+                        changed += 1;
+                    }
+                }
+            }
+        }
+        changed
+    }
+}
+
+/// The windows of the erosion of a finished island chain: one window for
+/// each group of islands, with cells as small as `circle_window` gives
+/// them. The groups are far apart, so no two windows change the same
+/// ground.
+pub fn island_chain_windows(line: &IslandLine, face_size: usize) -> Vec<Window> {
+    (line.groups().iter())
+        .map(|group| circle_window(&group.circles, face_size))
+        .collect()
+}
+
+/// Erodes a finished island chain and shapes its coasts. `erosion` holds the
+/// cells of the ground with each plan of the line laid on it, in window
+/// `part` of `island_chain_windows`. `ISLANDS_ERODE_STEPS` steps cut valleys
+/// into the chain, down to sea level. Then the waves and the sediment shape
+/// the coasts. `amount` from 0 to 1 sets the rate of the rivers. Returns
+/// the drops: the laid levels minus the shaped levels.
+pub fn erode_island_chain(
+    erosion: &mut Erosion,
+    line: &IslandLine,
+    part: usize,
+    amount: f64,
+) -> ErodeStep {
+    let groups = line.groups();
+    let brushes = groups
+        .get(part)
+        .map_or_else(Vec::new, |g| brushes_of(&g.circles));
+    let own = groups.get(part).map_or((0.0, 0.0), |g| g.own);
+    let Some(chain) = line.chain.clone() else {
+        return erosion.drops_since(erosion.levels(), &brushes);
+    };
+    let elevation = chain.elevation;
+    let limits = line.spec.limits;
+    let plan = line.plan_all();
+    // Whether each cell is on the part of the line of the group, and the
+    // hardness of its rock. The cells already hold the chain, so none
+    // changes.
+    let mine: Vec<Cell<bool>> = erosion.levels().iter().map(|_| Cell::new(false)).collect();
+    let hard: Vec<Cell<f64>> = erosion.levels().iter().map(|_| Cell::new(1.0)).collect();
+    let r = line.spec.radius;
+    erosion.lift_cells(&brushes, |i, dir, _| {
+        if let LinePlace::On(at) = plan.line.place(dir) {
+            mine[i].set(at.u >= own.0 && at.u < own.1);
+            hard[i].set(chain.hardness(dir, r));
+        }
+        None
+    });
+    let lifted = erosion.levels().to_vec();
+    // The rivers cut down to the sea of the ice age and no lower.
+    let low = elevation.level(LOWSTAND_M);
+    erosion.set_limits(Limits {
+        floor: limits.floor.max(low),
+        ..limits
+    });
+    if amount > 0.0 {
+        let cells = line.spec.radius / erosion.cell_angle();
+        let rate = amount * ISLANDS_ERODE_RATE * (cells / 16.0).sqrt();
+        erosion.steps(&brushes, rate, ISLANDS_ERODE_STEPS);
+    }
+    let eroded = erosion.levels().to_vec();
+    let cell_km = erosion.cell_angle() * line.spec.world_km;
+    let size = line.spec.radius * line.spec.world_km / ISLANDS_RADIUS_KM;
+    let hard: Vec<f64> = hard.into_iter().map(Cell::into_inner).collect();
+    let mut shaped = coasts(
+        &lifted,
+        &eroded,
+        &hard,
+        erosion.side(),
+        cell_km,
+        size,
+        elevation,
+    );
+    for (i, level) in shaped.iter_mut().enumerate() {
+        if !mine[i].get() {
+            *level = lifted[i];
+        }
+    }
+    erosion.set_limits(limits);
+    erosion.drops_since_to(&lifted, &shaped, &brushes)
+}
+
+/// The levels of the cells after the sea of now drowns the eroded ground
+/// and the waves and the sediment shape its coasts. `lifted` are the levels
+/// of the blocks and `eroded` the levels after the rivers, on a square of
+/// `side` cells of `cell_km`. `size` scales the widths of the coast, with 1
+/// for a chain of radius `ISLANDS_RADIUS_KM`. No cell goes above its level in
+/// `lifted`.
+fn coasts(
+    lifted: &[u16],
+    eroded: &[u16],
+    hard: &[f64],
+    side: usize,
+    cell_km: f64,
+    size: f64,
+    elevation: Elevation,
+) -> Vec<u16> {
+    let eroded_m: Vec<f64> = eroded.iter().map(|&l| elevation.meters(l)).collect();
+    let mut m = eroded_m.clone();
+    let cap: Vec<f64> = lifted.iter().map(|&l| elevation.meters(l)).collect();
+    let mut sea: Vec<bool> = m.iter().map(|&h| h < 0.0).collect();
+    // A hollow under the sea level that does not reach the open sea fills
+    // with sediment to a low plain.
+    let open = open_sea(&sea, side);
+    for i in 0..m.len() {
+        if sea[i] && !open[i] && cap[i] > 1.0 {
+            m[i] = 1.0;
+            sea[i] = false;
+        }
+    }
+    // The distance of each sea cell to the land, and of each land cell to
+    // the sea, in kilometers.
+    waves(&mut m, &mut sea, &cap, hard, side, cell_km, size);
+    let to_land = distances(&sea, side, true);
+    let to_sea = distances(&sea, side, false);
+    let exposure = exposure(&sea, side, (EXPOSURE_KM * size / cell_km).max(1.5));
+    let shelf_km = SHELF_KM * size.sqrt();
+    let mut out = Vec::with_capacity(m.len());
+    for i in 0..m.len() {
+        let h = m[i];
+        let cap = cap[i];
+        let shaped = if sea[i] {
+            let d = to_land[i] * cell_km;
+            // The shelf is wide where the coast is sheltered and narrow
+            // where it is open.
+            // It is also wide off soft rock and narrow off hard rock.
+            let soft = 1.0 - hard[i];
+            let shelf_km =
+                shelf_km * (0.15 + 2.2 * (1.0 - exposure[i]).powi(2)) * (0.3 + 1.4 * soft);
+            if d < 2.0 * shelf_km {
+                // The shelf of the waves, and the sediment in the drowned
+                // valleys.
+                let edge = smoothstep(0.0, shelf_km, d);
+                let shelf = SHELF_M * edge.powf(0.7) - 2.0;
+                let fade = 1.0 - smoothstep(shelf_km, 2.0 * shelf_km, d);
+                let target = if h < shelf {
+                    h + (shelf - h) * FILL
+                } else {
+                    shelf
+                };
+                h + (target - h) * fade
+            } else {
+                h
+            }
+        } else {
+            let d = to_sea[i] * cell_km;
+            let e = exposure[i];
+            if h < BEACH_M && e < SHELTERED && d < BEACH_KM * size.sqrt() {
+                // A sheltered low coast gets a beach plain.
+                let k = smoothstep(0.0, BEACH_KM * size.sqrt(), d);
+                h.min(1.5 + (h - 1.5) * (0.25 + 0.75 * k))
+            } else {
+                h
+            }
+        };
+        out.push(shaped.min(cap));
+    }
+    // The change of the coast spreads over a few cells, so the new coast
+    // follows a smooth line and not the edges of the cells.
+    let change: Vec<f64> = (0..out.len()).map(|i| out[i] - eroded_m[i]).collect();
+    let change = blur(&change, side);
+    (0..out.len())
+        .map(|i| {
+            let m = (eroded_m[i] + change[i]).min(cap[i]);
+            elevation.level(m).min(lifted[i])
+        })
+        .collect()
+}
+
+/// A blur of a square of `side` cells with weights 1, 2, 1 on each axis,
+/// `BLUR_PASSES` times.
+fn blur(v: &[f64], side: usize) -> Vec<f64> {
+    let pass = |v: &[f64], dx: usize, dy: usize| -> Vec<f64> {
+        (0..v.len())
+            .map(|i| {
+                let (x, y) = (i % side, i / side);
+                let a = if x >= dx && y >= dy {
+                    v[i - dx - dy * side]
+                } else {
+                    v[i]
+                };
+                let b = if x + dx < side && y + dy < side {
+                    v[i + dx + dy * side]
+                } else {
+                    v[i]
+                };
+                0.25 * a + 0.5 * v[i] + 0.25 * b
+            })
+            .collect()
+    };
+    let mut v = v.to_vec();
+    for _ in 0..BLUR_PASSES {
+        v = pass(&v, 1, 0);
+        v = pass(&v, 0, 1);
+    }
+    v
+}
+
+/// Wears the coast with waves. On each of `WAVE_STEPS` steps, each land
+/// cell next to the sea wears by the wave energy that reaches it, from its
+/// exposure to the open sea, times the softness of its rock. A cell that
+/// wears through becomes a shallow platform under the sea. Exposed points
+/// wear fastest and sheltered bays slowest, so soft rock between hard
+/// points wears into bays, hard rock stays as headlands and stacks, and
+/// even rock wears to smooth arcs. `cap` is the height of each cell before
+/// the rivers, in meters, and high ground is harder.
+fn waves(
+    m: &mut [f64],
+    sea: &mut [bool],
+    cap: &[f64],
+    hard: &[f64],
+    side: usize,
+    cell_km: f64,
+    size: f64,
+) {
+    let reach = (WAVE_REACH_KM * size.sqrt() / cell_km).max(2.0);
+    // The wear of a step, as a part of a cell, for fully soft rock in full
+    // energy.
+    let rate = WAVE_KM * size.sqrt() / (WAVE_STEPS as f64 * cell_km);
+    let rock: Vec<f64> = (hard.iter().zip(cap))
+        .map(|(&h, &c)| (h + HEIGHT_HARD * smoothstep(50.0, 800.0, c)).clamp(0.0, 1.0))
+        .collect();
+    let mut worn = vec![0.0f64; m.len()];
+    for step in 0..WAVE_STEPS {
+        let open = exposure(sea, side, reach);
+        let mut through = Vec::new();
+        for y in 1..side.saturating_sub(1) {
+            for x in 1..side - 1 {
+                let i = y * side + x;
+                if sea[i] {
+                    continue;
+                }
+                let by_sea = sea[i - 1] || sea[i + 1] || sea[i - side] || sea[i + side];
+                if !by_sea {
+                    continue;
+                }
+                let energy = smoothstep(WAVE_EXPOSURE.0, WAVE_EXPOSURE.1, open[i]);
+                let soft = (1.0 - rock[i]).powf(2.5);
+                worn[i] += rate * energy * soft;
+                if worn[i] >= 1.0 {
+                    through.push(i);
+                }
+            }
+        }
+        for i in through {
+            sea[i] = true;
+            // The platform is deeper where the waves wore through earlier,
+            // so it slopes down from the coast.
+            let age = (WAVE_STEPS - step) as f64 / WAVE_STEPS as f64;
+            m[i] = WAVE_PLATFORM_M * (1.0 + 5.0 * age);
+        }
+    }
+}
+
+/// The sea cells that the sea at the edge of a square of `side` cells
+/// reaches.
+fn open_sea(sea: &[bool], side: usize) -> Vec<bool> {
+    let mut open = vec![false; sea.len()];
+    let mut stack: Vec<usize> = (0..side)
+        .flat_map(|k| [k, (side - 1) * side + k, k * side, k * side + side - 1])
+        .filter(|&i| sea[i])
+        .collect();
+    while let Some(i) = stack.pop() {
+        if open[i] {
+            continue;
+        }
+        open[i] = true;
+        let (x, y) = (i % side, i / side);
+        if x > 0 && sea[i - 1] && !open[i - 1] {
+            stack.push(i - 1);
+        }
+        if x + 1 < side && sea[i + 1] && !open[i + 1] {
+            stack.push(i + 1);
+        }
+        if y > 0 && sea[i - side] && !open[i - side] {
+            stack.push(i - side);
+        }
+        if y + 1 < side && sea[i + side] && !open[i + side] {
+            stack.push(i + side);
+        }
+    }
+    open
+}
+
+/// The distance in cells of each cell to the nearest cell where `mask` is
+/// not `of`, for the cells where it is `of`. Others get 0. A chamfer
+/// distance with steps of 1 and the square root of 2.
+fn distances(mask: &[bool], side: usize, of: bool) -> Vec<f64> {
+    let far = 1e9;
+    let mut d: Vec<f64> = mask
+        .iter()
+        .map(|&m| if m == of { far } else { 0.0 })
+        .collect();
+    let diag = std::f64::consts::SQRT_2;
+    let at = |x: i64, y: i64| (y as usize) * side + x as usize;
+    let s = side as i64;
+    for y in 0..s {
+        for x in 0..s {
+            let mut v = d[at(x, y)];
+            for (dx, dy, w) in [(-1, 0, 1.0), (0, -1, 1.0), (-1, -1, diag), (1, -1, diag)] {
+                let (nx, ny) = (x + dx, y + dy);
+                if (0..s).contains(&nx) && (0..s).contains(&ny) {
+                    v = v.min(d[at(nx, ny)] + w);
+                }
+            }
+            d[at(x, y)] = v;
+        }
+    }
+    for y in (0..s).rev() {
+        for x in (0..s).rev() {
+            let mut v = d[at(x, y)];
+            for (dx, dy, w) in [(1, 0, 1.0), (0, 1, 1.0), (1, 1, diag), (-1, 1, diag)] {
+                let (nx, ny) = (x + dx, y + dy);
+                if (0..s).contains(&nx) && (0..s).contains(&ny) {
+                    v = v.min(d[at(nx, ny)] + w);
+                }
+            }
+            d[at(x, y)] = v;
+        }
+    }
+    d
+}
+
+/// The part of the cells that are sea in a square of `radius` cells around
+/// each cell.
+fn exposure(sea: &[bool], side: usize, radius: f64) -> Vec<f64> {
+    let r = radius.round() as i64;
+    // A table of sums.
+    let n = side + 1;
+    let mut sum = vec![0u32; n * n];
+    for y in 0..side {
+        for x in 0..side {
+            sum[(y + 1) * n + x + 1] =
+                u32::from(sea[y * side + x]) + sum[y * n + x + 1] + sum[(y + 1) * n + x]
+                    - sum[y * n + x];
+        }
+    }
+    let s = side as i64;
+    let mut out = Vec::with_capacity(side * side);
+    for y in 0..s {
+        for x in 0..s {
+            let (x0, y0) = ((x - r).max(0) as usize, (y - r).max(0) as usize);
+            let (x1, y1) = ((x + r + 1).min(s) as usize, (y + r + 1).min(s) as usize);
+            let total = sum[y1 * n + x1] + sum[y0 * n + x0] - sum[y0 * n + x1] - sum[y1 * n + x0];
+            let area = ((x1 - x0) * (y1 - y0)) as f64;
+            out.push(f64::from(total) / area);
+        }
+    }
+    out
+}
+
+const _: () = assert!(REACH >= PEDESTAL_OUT + 0.1);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::lonlat_to_dir;
+
+    const KM: f64 = 6371.0;
+    const N: usize = 512;
+    const FLOOR_M: f64 = -4000.0;
+
+    fn spec(seed: u32, land: f64) -> Islands {
+        Islands {
+            radius: 300.0 / KM,
+            height_m: ISLANDS_HEIGHT_M,
+            land,
+            world_km: KM,
+            seed,
+            limits: Limits::default(),
+        }
+    }
+
+    /// A line along the equator from longitude -12 to 12.
+    fn line(spec: Islands) -> IslandLine {
+        let mut line = IslandLine::new(spec, N);
+        for i in 0..=240 {
+            line.push(lonlat_to_dir(-12.0 + 0.1 * f64::from(i), 0.0), 1.0);
+        }
+        line
+    }
+
+    /// Lays a finished line on flat floor with its erosion and its coasts.
+    fn lay(line: &mut IslandLine) -> Heightmap {
+        let elevation = Elevation::default();
+        let mut map = Heightmap::new(N, elevation.level(FLOOR_M));
+        line.finish(&map);
+        map.begin_stroke();
+        let mut from = 0;
+        while from < line.len() {
+            let plan = line.plan(from);
+            map.island_chain(&plan);
+            from = plan.end;
+        }
+        let steps: Vec<ErodeStep> = (island_chain_windows(line, N).into_iter().enumerate())
+            .map(|(k, window)| {
+                let heights = crate::flow::WindowHeights::new(&map, window);
+                let mut erosion = Erosion::window_alone(&heights);
+                erosion.set_limits(Limits::default());
+                erode_island_chain(&mut erosion, line, k, 0.5)
+            })
+            .collect();
+        for step in &steps {
+            map.erode(step);
+        }
+        map.end_stroke();
+        map
+    }
+
+    fn levels(map: &Heightmap) -> Vec<u16> {
+        let n = map.face_size() as i64;
+        (0..FACES)
+            .flat_map(|face| (0..n).flat_map(move |y| (0..n).map(move |x| (face, x, y))))
+            .map(|(face, x, y)| map.get(face, x, y))
+            .collect()
+    }
+
+    fn land(map: &Heightmap) -> usize {
+        let sea = Elevation::default().level(0.0);
+        levels(map).into_iter().filter(|&l| l > sea).count()
+    }
+
+    #[test]
+    fn equal_strokes_give_equal_results() {
+        let a = lay(&mut line(spec(3, ISLANDS_LAND)));
+        let b = lay(&mut line(spec(3, ISLANDS_LAND)));
+        assert!(levels(&a) == levels(&b));
+        assert!(land(&a) > 0);
+        let c = lay(&mut line(spec(4, ISLANDS_LAND)));
+        assert!(levels(&a) != levels(&c));
+    }
+
+    #[test]
+    fn ground_past_the_reach_does_not_change() {
+        let mut line = line(spec(5, ISLANDS_LAND));
+        let map = lay(&mut line);
+        let floor = Elevation::default().level(FLOOR_M);
+        let reach = REACH * line.spec().radius;
+        let n = map.face_size();
+        for face in 0..FACES {
+            for y in (0..n).step_by(3) {
+                for x in (0..n).step_by(3) {
+                    let p = map.texel_dir(face, x, y);
+                    if line.line.nearest(p).0 > reach + 2.0 * FRAC_PI_2 / n as f64 {
+                        assert_eq!(map.get(face, x as i64, y as i64), floor, "{face} {x} {y}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn more_land_gives_more_land() {
+        for seed in 0..3 {
+            let few = land(&lay(&mut line(spec(seed, 0.2))));
+            let many = land(&lay(&mut line(spec(seed, 0.9))));
+            assert!(many > few, "{seed}: {few} {many}");
+        }
+    }
+
+    #[test]
+    fn the_settings_go_inside_their_limits() {
+        let line = IslandLine::new(
+            Islands {
+                height_m: 1e6,
+                land: 3.0,
+                ..spec(0, 0.5)
+            },
+            N,
+        );
+        assert_eq!(line.spec().height_m, ISLANDS_HEIGHT_RANGE.1);
+        assert_eq!(line.spec().land, 1.0);
+        let line = IslandLine::new(
+            Islands {
+                height_m: 1.0,
+                land: -1.0,
+                ..spec(0, 0.5)
+            },
+            N,
+        );
+        assert_eq!(line.spec().height_m, ISLANDS_HEIGHT_RANGE.0);
+        assert_eq!(line.spec().land, 0.0);
+    }
+}

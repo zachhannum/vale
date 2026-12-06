@@ -19,6 +19,7 @@ mod flow;
 mod gpu;
 mod heightmap;
 mod hotspot;
+mod islands;
 mod lake;
 mod line;
 mod line_field;
@@ -78,6 +79,10 @@ pub use hotspot::{
     HOTSPOT_ERODE_RATE, HOTSPOT_ERODE_STEPS, HOTSPOT_HEIGHT_M, HOTSPOT_HEIGHT_RANGE,
     HOTSPOT_RADIUS_KM, HOTSPOT_SPEED_MM, HOTSPOT_SPEED_RANGE, Hotspot, HotspotLine, HotspotPlan,
     HotspotWindows, IslandErosion, erode_hotspot, erode_islands, hotspot_window, hotspot_windows,
+};
+pub use islands::{
+    ISLANDS_ERODE_RATE, ISLANDS_ERODE_STEPS, ISLANDS_HEIGHT_M, ISLANDS_HEIGHT_RANGE, ISLANDS_LAND,
+    ISLANDS_RADIUS_KM, IslandLine, IslandPlan, Islands, erode_island_chain, island_chain_windows,
 };
 pub use lake::LAKE_MIN_AREA;
 pub use line::{LINE_SEGMENTS, LINE_SPACING, LinePlan, LineSegment, StrokeLine};
