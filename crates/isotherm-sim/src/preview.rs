@@ -285,7 +285,7 @@ pub struct PreviewModel {
     dbgc: Vec<[[f64; 11]; 15]>,
     /// R5 loop: the column energy budget of the boxes of ISOTHERM_CBOX, for
     /// the land in the box and the sea of its latitude band, JJA and DJF.
-    dbge: Vec<[[[f64; 11]; 2]; 2]>,
+    dbge: Vec<[[[f64; 11]; 14]; 2]>,
     /// R8 loop: the sea of each box of ISOTHERM_CBOX: the count and the cloud of each kind.
     dbgk: Vec<[f64; 7]>,
     e_asr: Vec<f64>,
@@ -489,7 +489,7 @@ impl PreviewModel {
             dbgo: [[0.0; 4]; 4],
             dbgp: [[0.0; 6]; 8],
             dbgc: vec![[[0.0; 11]; 15]; cboxes().len()],
-            dbge: vec![[[[0.0; 11]; 2]; 2]; cboxes().len()],
+            dbge: vec![[[[0.0; 11]; 14]; 2]; cboxes().len()],
             dbgk: vec![[0.0; 7]; cboxes().len()],
             e_asr: zeros(),
             e_olr: zeros(),
@@ -2669,32 +2669,34 @@ impl PreviewModel {
                 } else {
                     Some(1)
                 };
-                if let (Some(q), Some(wh), true) = (q, which, (b.1..=b.2).contains(&lat)) {
-                    // Column storage of the air (and of the open water for the sea).
-                    let cap = if s.land[i] || self.state.ice[i] > 0.0 {
-                        s.air_capacity
-                    } else {
-                        s.air_capacity + s.params.ocean_capacity
-                    };
-                    let store = cap * (self.state.temperature[i] - self.e_t0[i]) / s.dt;
-                    let d = &mut self.dbge[k][wh][q];
-                    d[0] += 1.0;
-                    d[1] += self.sun[i];
-                    d[2] += self.e_asr[i];
-                    d[3] += self.e_olr[i];
-                    d[4] += self.e_adv[i];
-                    d[5] += store;
-                    d[6] += self.evap[i] * s.params.lv;
-                    d[7] += self.cloud[i];
-                    d[8] += self.e_ground[i];
-                    d[9] += if s.land[i] { 0.0 } else { self.h[i] };
-                    d[10] += self.e_gms[i];
-                    if wh == 1 {
-                        let kind = usize::from(self.cloud_kind[i]).min(2);
-                        let g = &mut self.dbgk[k];
-                        g[0] += 1.0;
-                        g[1 + kind] += 1.0;
-                        g[4 + kind] += self.cloud[i];
+                for q in [q, Some(2 + m)] {
+                    if let (Some(q), Some(wh), true) = (q, which, (b.1..=b.2).contains(&lat)) {
+                        // Column storage of the air (and of the open water for the sea).
+                        let cap = if s.land[i] || self.state.ice[i] > 0.0 {
+                            s.air_capacity
+                        } else {
+                            s.air_capacity + s.params.ocean_capacity
+                        };
+                        let store = cap * (self.state.temperature[i] - self.e_t0[i]) / s.dt;
+                        let d = &mut self.dbge[k][wh][q];
+                        d[0] += 1.0;
+                        d[1] += self.sun[i];
+                        d[2] += self.e_asr[i];
+                        d[3] += self.e_olr[i];
+                        d[4] += self.e_adv[i];
+                        d[5] += store;
+                        d[6] += self.evap[i] * s.params.lv;
+                        d[7] += self.cloud[i];
+                        d[8] += self.e_ground[i];
+                        d[9] += if s.land[i] { 0.0 } else { self.h[i] };
+                        d[10] += self.e_gms[i];
+                        if wh == 1 && q < 2 {
+                            let kind = usize::from(self.cloud_kind[i]).min(2);
+                            let g = &mut self.dbgk[k];
+                            g[0] += 1.0;
+                            g[1 + kind] += 1.0;
+                            g[4 + kind] += self.cloud[i];
+                        }
                     }
                 }
                 let lon_in = if b.3 <= b.4 {
@@ -2806,7 +2808,17 @@ impl PreviewModel {
         for i in 0..self.grid.len() {
             self.conv_avg[i] += relax * (self.conv[i] - self.conv_avg[i]);
             let e = self.evap[i];
-            let share = if qrec == 2 || (qrec == 1 && s.land[i]) {
+            // 3: land, only where the convergence is not positive: deep
+            // convection needs the convergence of the large-scale flow (Kuo
+            // 1965), so in a diverging column the evaporation leaves with
+            // the air.
+            let cut = match qrec {
+                1 => s.land[i],
+                2 => true,
+                3 => s.land[i] && self.conv_avg[i] <= 0.0,
+                _ => false,
+            };
+            let share = if cut {
                 let l = self.grid.area(i).sqrt() * s.radius_m;
                 let u = wind[i];
                 let speed = (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt();
@@ -2920,7 +2932,23 @@ impl PreviewModel {
                         );
                     }
                 }
-                *e = [[[0.0; 11]; 2]; 2];
+                let mut line = String::new();
+                for d in &e[0][2..] {
+                    let c = d[0].max(1.0);
+                    line += &format!(
+                        " | ASR {:.0} OLR {:.0} adv {:.0} gms {:.0} st {:.0} LE {:.0} cl {:.2} gr {:.0}",
+                        d[2] / c,
+                        d[3] / c,
+                        d[4] / c,
+                        d[10] / c,
+                        d[5] / c,
+                        d[6] / c,
+                        d[7] / c,
+                        d[8] / c
+                    );
+                }
+                eprintln!("dbgn {}:{}", b.0, line);
+                *e = [[[0.0; 11]; 14]; 2];
             }
             for (k, band) in self.dbgw_acc.iter_mut().enumerate() {
                 for (q, d) in band.iter_mut().enumerate() {
