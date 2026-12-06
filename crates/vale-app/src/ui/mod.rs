@@ -2789,7 +2789,7 @@ impl AppState {
             return;
         }
         // An undo discards the held stroke of the brush, or it takes back a
-        // stroke of a held range area. A redo paints that stroke again.
+        // stroke of a held Mountains area. A redo paints that stroke again.
         if self.globe.holding().is_some() {
             if redo {
                 self.globe.redo();

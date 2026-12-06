@@ -29,11 +29,12 @@ use vale_app::ui::pad::stops::{ADD_STOP, HISTOGRAM, cell_name, stop_name};
 use vale_app::ui::pad::widgets::PANEL_ROW;
 use vale_app::ui::pad::{
     ADD_LAYER, CLEAR_PATH, DESELECT, EXPORT_GEOTIFF, GRATICULE, IMPORT_HEIGHTMAP, LAYER_NAME, LINE,
-    LayerRef, MEASURE, ModeGroup, NEW_GEOJSON, NEW_HEIGHTMAP, NEW_IMAGE, NEW_RASTER, OPACITY,
-    PANELS, POLYGON, PROJECTION, Page, Panel, RANGE_AREA_NAMES, RANGE_PLATEAU, RECENTER, RESET,
-    SCULPT, SMOOTHING, SNAP, SNAP_DISTANCE, SNAPPING, TERRAIN, TERRAIN_BALANCE, TERRAIN_FIT,
-    TERRAIN_FIT_SWITCH, TOOLBOX, VECTOR, VIEW, VIEWS, WORLD_PROPERTIES, WORLDS, WORLDS_ROW,
-    brush_size_text, collection::collection_row, panels_menu, readout_line, readout_text, theme,
+    LayerRef, MEASURE, MOUNTAINS_AREA_NAMES, MOUNTAINS_PLATEAU, MOUNTAINS_VALLEYS,
+    MOUNTAINS_VARIANCE, ModeGroup, NEW_GEOJSON, NEW_HEIGHTMAP, NEW_IMAGE, NEW_RASTER, OPACITY,
+    PANELS, POLYGON, PROJECTION, Page, Panel, RECENTER, RESET, SCULPT, SMOOTHING, SNAP,
+    SNAP_DISTANCE, SNAPPING, TERRAIN, TERRAIN_BALANCE, TERRAIN_FIT, TERRAIN_FIT_SWITCH, TOOLBOX,
+    VECTOR, VIEW, VIEWS, WORLD_PROPERTIES, WORLDS, WORLDS_ROW, brush_size_text,
+    collection::collection_row, panels_menu, readout_line, readout_text, theme,
 };
 use vale_app::ui::raster_form::{self, PRESETS, RasterForm, face_size_name};
 use vale_app::ui::select;
@@ -4352,12 +4353,12 @@ fn the_tool_strip_has_the_range_mode() {
 
 /// The rows of the range mode in the brush panel.
 const RANGE_ROWS: [&str; 6] = [
-    "Brush size",
     "Brush strength",
-    RANGE_AREA_NAMES[0],
-    RANGE_AREA_NAMES[1],
-    RANGE_PLATEAU,
+    "Brush spacing",
     "Brush seed",
+    "Brush erosion",
+    "Brush wind",
+    "Brush rain shadow",
 ];
 
 #[test]
@@ -4385,57 +4386,41 @@ fn the_brush_panel_has_the_branching_of_the_erode_and_uplift_modes() {
 }
 
 #[test]
-fn the_brush_panel_has_the_settings_of_the_range_mode() {
+fn the_brush_panel_has_the_sliders_of_the_range_mode() {
     let mut h = pad(BOARDS[0]);
     tap(&mut h, "Brush settings");
-    for row in [RANGE_PLATEAU, RANGE_AREA_NAMES[0], "Brush seed"] {
+    for row in ["Brush spacing", "Brush seed", "Brush erosion"] {
         assert!(row_of(&h, row).is_none(), "{row}");
     }
     choose_mode(&mut h, "Range");
     assert_eq!(h.state().globe.brush.mode, Mode::Range);
-    for row in RANGE_ROWS {
+    for row in ["Brush size", "Brush flow"].into_iter().chain(RANGE_ROWS) {
         assert!(row_of(&h, row).is_some(), "{row}");
     }
     for row in [
         "Brush hardness",
-        "Brush flow",
-        "Brush erosion",
-        "Brush branching",
-        "Brush wind",
-        "Brush rain shadow",
         "Brush angle",
+        "Brush crest",
         "Brush scale",
     ] {
         assert!(row_of(&h, row).is_none(), "{row}");
     }
-    // The height goes from 200 to 7,000 m, and the strength of the other
-    // modes does not change.
-    let defaults = BrushSettings::default();
-    assert_eq!(h.state().globe.brush.range_height_m, 3000.0);
-    slide_to_end(&mut h, "Brush strength", false);
-    assert!((h.state().globe.brush.range_height_m - 200.0).abs() < 1e-6);
-    slide_to_end(&mut h, "Brush strength", true);
-    assert!((h.state().globe.brush.range_height_m - 7000.0).abs() < 1e-6);
-    assert_eq!(h.state().globe.brush.strength_m, defaults.strength_m);
-    // The plateau goes from 0 to 100 percent.
-    assert_eq!(h.state().globe.brush.range_plateau, 0.0);
-    slide_to_end(&mut h, RANGE_PLATEAU, true);
-    assert_eq!(h.state().globe.brush.range_plateau, 1.0);
-    // Add and Subtract choose what the band does to the area.
-    assert!(!h.state().globe.brush.range_subtract);
-    tap(&mut h, RANGE_AREA_NAMES[1]);
-    assert!(h.state().globe.brush.range_subtract);
-    tap(&mut h, RANGE_AREA_NAMES[0]);
-    assert!(!h.state().globe.brush.range_subtract);
+    // The spacing goes from one end of its range to the other.
+    assert_eq!(h.state().globe.brush.range_spacing_km, 30.0);
+    slide_to_end(&mut h, "Brush spacing", false);
+    assert!((h.state().globe.brush.range_spacing_km - 5.0).abs() < 1e-9);
+    slide_to_end(&mut h, "Brush spacing", true);
+    assert!((h.state().globe.brush.range_spacing_km - 300.0).abs() < 1e-6);
     // The seed stepper sets the seed of the world, as in the Warp mode.
     type_value(&mut h, "Brush seed", "999");
     assert_eq!(h.state().doc.project.world.seed, 999);
     assert_eq!(h.state().globe.world_seed, 999);
-    // The strip has the size and the height.
-    assert!(control(&h, STRIP_SIZE).is_some());
-    assert!(control(&h, "Strip height").is_some());
+    // The erosion is the erosion of the Uplift mode.
+    slide_to_end(&mut h, "Brush erosion", false);
+    assert_eq!(h.state().globe.brush.erosion, 0.0);
+    choose_mode(&mut h, "Uplift");
+    assert_eq!(h.state().globe.brush.erosion, 0.0);
     check_controls(&h, "the Range mode");
-    screenshot::save(&mut h, "pad-range");
 }
 
 #[test]
@@ -4556,16 +4541,14 @@ fn the_range_mode_fits_on_the_smallest_ipad() {
     let brush = h.state().globe.brush;
     let (_, panel) = h.state().pad.panels[0];
     assert!(screen.contains_rect(panel), "{panel:?}");
-    for row in RANGE_ROWS
-        .into_iter()
-        .chain(["Brush floor", "Brush ceiling"])
-    {
+    let rows = ["Brush size", "Brush flow"].into_iter().chain(RANGE_ROWS);
+    for row in rows.chain(["Brush floor", "Brush ceiling"]) {
         for _ in 0..4 {
             if row_of(&h, row).is_some_and(|rect| panel.contains_rect(rect)) {
                 break;
             }
-            let from = control(&h, "Brush size")
-                .or_else(|| control(&h, RANGE_PLATEAU))
+            let from = control(&h, "Brush flow")
+                .or_else(|| control(&h, "Brush rain shadow"))
                 .unwrap()
                 .center();
             drag(&mut h, from, from - vec2(4.0, 120.0), None);
@@ -17181,79 +17164,6 @@ fn a_held_ocean_ridge_has_its_buttons_on_the_canvas() {
     assert!(h.state().globe.can_undo());
 }
 
-#[test]
-#[ignore = "gpu"]
-fn a_held_range_area_has_its_buttons_on_the_canvas() {
-    use vale_app::globe::math::lonlat_to_dir;
-    let setup = egui_kittest::wgpu::default_wgpu_setup();
-    let mut h = headless::ui_harness(state(), (1194.0, 834.0), 2.0, setup);
-    h.set_render_every_step(true);
-    h.state_mut().add_height();
-    h.run_steps(4);
-    tap(&mut h, "Brush settings");
-    choose_mode(&mut h, "Range");
-    for _ in 0..2 {
-        h.state_mut().globe.pen_down();
-        for i in 0..=30 {
-            let sample = vale_app::globe::brush::Sample {
-                dir: Some(lonlat_to_dir(-15.0 + f64::from(i), 0.0)),
-                flow: 0.5,
-                radius: 0.05,
-            };
-            h.state_mut()
-                .globe
-                .pen_sample(sample, std::time::Instant::now());
-            h.step();
-        }
-        h.state_mut().globe.pen_up();
-        for _ in 0..400 {
-            h.step();
-            if h.state().globe.held_idle() {
-                break;
-            }
-        }
-        h.run_steps(4);
-        assert_eq!(h.state().globe.holding(), Some(Mode::Range));
-    }
-    screenshot::save(&mut h, "pad-held-range");
-    // The buttons are on the canvas, beside the open panel.
-    let (_, panel) = h.state().pad.panels[0];
-    for name in [panels::APPLY, panels::DISCARD] {
-        let rect = control(&h, name).unwrap();
-        assert!(!panel.intersects(rect), "{name}: {rect:?}");
-    }
-    check_controls(&h, "a held range area");
-    // Undo takes back the last stroke, and Redo paints it again. The area
-    // stays held.
-    let wait = |h: &mut Pad| {
-        for _ in 0..400 {
-            h.step();
-            if h.state().globe.held_idle() {
-                break;
-            }
-        }
-        h.run_steps(2);
-    };
-    assert!(!disabled(&h, "Undo") && disabled(&h, "Redo"));
-    tap(&mut h, "Undo");
-    wait(&mut h);
-    assert_eq!(h.state().globe.holding(), Some(Mode::Range));
-    assert!(!disabled(&h, "Undo") && !disabled(&h, "Redo"));
-    tap(&mut h, "Redo");
-    wait(&mut h);
-    assert_eq!(h.state().globe.holding(), Some(Mode::Range));
-    assert!(disabled(&h, "Redo"));
-    tap(&mut h, panels::APPLY);
-    for _ in 0..400 {
-        h.step();
-        if !h.state().globe.busy() {
-            break;
-        }
-    }
-    assert!(h.state().globe.holding().is_none());
-    assert!(h.state().globe.can_undo());
-}
-
 /// Draws a line through these places with the pen API, one sample in each
 /// frame.
 fn pen_places(h: &mut Pad, places: impl IntoIterator<Item = (f64, f64)>) {
@@ -24019,7 +23929,7 @@ fn the_scarp_mode_is_in_the_terrain_cell_and_has_its_settings() {
     let brush = h.state().globe.brush;
     assert_eq!(brush.strength_m, defaults.strength_m);
     assert_eq!(brush.plateau_height_m, defaults.plateau_height_m);
-    assert_eq!(brush.range_height_m, defaults.range_height_m);
+    assert_eq!(brush.range_spacing_km, defaults.range_spacing_km);
     // The seed stepper sets the seed of the world.
     let seed = h.state().doc.project.world.seed;
     step(&mut h, "Brush seed", true);
@@ -24318,4 +24228,212 @@ fn manual_finish_card_pictures() {
             }
         }
     }
+}
+
+#[test]
+fn the_tool_strip_has_the_mountains_mode() {
+    use vale_app::ui::pad::icons::Icon;
+    let mountains = (panels::MOUNTAINS, Icon::Mountains, Mode::Mountains);
+    assert!(ModeGroup::Terrain.modes().contains(&mountains));
+    for size in [BOARDS[0], (1133.0, 744.0)] {
+        let mut h = pad(size);
+        open_group(&mut h, ModeGroup::Terrain);
+        let flyout = h.state().pad.flyouts.rect.unwrap();
+        // The flyout scrolls to its last row.
+        let from = flyout.center();
+        drag(&mut h, from, from - vec2(0.0, flyout.height()), None);
+        let row = control(&h, "Mountains").unwrap();
+        assert!(flyout.contains_rect(row), "{size:?}: {row:?}");
+        tap(&mut h, "Mountains");
+        let s = h.state();
+        assert_eq!(
+            (s.globe.tool, s.globe.brush.mode),
+            (Tool::Brush, Mode::Mountains)
+        );
+        assert_eq!(s.pad.brush_faces[1], Some(("Mountains", Icon::Mountains)));
+        assert_eq!(toggled(&h, TERRAIN), Some(true));
+        check_controls(&h, &format!("{size:?} with the Mountains mode"));
+    }
+}
+
+/// The rows of the mountains mode in the brush panel.
+const MOUNTAINS_ROWS: [&str; 8] = [
+    "Brush size",
+    "Brush strength",
+    MOUNTAINS_AREA_NAMES[0],
+    MOUNTAINS_AREA_NAMES[1],
+    MOUNTAINS_PLATEAU,
+    MOUNTAINS_VALLEYS,
+    MOUNTAINS_VARIANCE,
+    "Brush seed",
+];
+
+#[test]
+fn the_brush_panel_has_the_settings_of_the_mountains_mode() {
+    let mut h = pad(BOARDS[0]);
+    tap(&mut h, "Brush settings");
+    for row in [MOUNTAINS_PLATEAU, MOUNTAINS_AREA_NAMES[0], "Brush seed"] {
+        assert!(row_of(&h, row).is_none(), "{row}");
+    }
+    choose_mode(&mut h, "Mountains");
+    assert_eq!(h.state().globe.brush.mode, Mode::Mountains);
+    for row in MOUNTAINS_ROWS {
+        assert!(row_of(&h, row).is_some(), "{row}");
+    }
+    for row in [
+        "Brush hardness",
+        "Brush flow",
+        "Brush erosion",
+        "Brush branching",
+        "Brush wind",
+        "Brush rain shadow",
+        "Brush angle",
+        "Brush scale",
+    ] {
+        assert!(row_of(&h, row).is_none(), "{row}");
+    }
+    // The height goes from 200 to 7,000 m, and the strength of the other
+    // modes does not change.
+    let defaults = BrushSettings::default();
+    assert_eq!(h.state().globe.brush.mountains_height_m, 3000.0);
+    slide_to_end(&mut h, "Brush strength", false);
+    assert!((h.state().globe.brush.mountains_height_m - 200.0).abs() < 1e-6);
+    slide_to_end(&mut h, "Brush strength", true);
+    assert!((h.state().globe.brush.mountains_height_m - 7000.0).abs() < 1e-6);
+    assert_eq!(h.state().globe.brush.strength_m, defaults.strength_m);
+    // The plateau goes from 0 to 100 percent.
+    assert_eq!(h.state().globe.brush.mountains_plateau, 0.0);
+    slide_to_end(&mut h, MOUNTAINS_PLATEAU, true);
+    assert_eq!(h.state().globe.brush.mountains_plateau, 1.0);
+    // The valleys and the variance go from 0 to 100 percent.
+    assert_eq!(h.state().globe.brush.mountains_valleys, 0.3);
+    slide_to_end(&mut h, MOUNTAINS_VALLEYS, true);
+    assert_eq!(h.state().globe.brush.mountains_valleys, 1.0);
+    assert_eq!(h.state().globe.brush.mountains_variance, 0.5);
+    slide_to_end(&mut h, MOUNTAINS_VARIANCE, false);
+    assert_eq!(h.state().globe.brush.mountains_variance, 0.0);
+    // Add and Subtract choose what the band does to the area.
+    assert!(!h.state().globe.brush.mountains_subtract);
+    tap(&mut h, MOUNTAINS_AREA_NAMES[1]);
+    assert!(h.state().globe.brush.mountains_subtract);
+    tap(&mut h, MOUNTAINS_AREA_NAMES[0]);
+    assert!(!h.state().globe.brush.mountains_subtract);
+    // The seed stepper sets the seed of the world, as in the Warp mode.
+    type_value(&mut h, "Brush seed", "999");
+    assert_eq!(h.state().doc.project.world.seed, 999);
+    assert_eq!(h.state().globe.world_seed, 999);
+    // The strip has the size and the height.
+    assert!(control(&h, STRIP_SIZE).is_some());
+    assert!(control(&h, "Strip height").is_some());
+    check_controls(&h, "the Range mode");
+    screenshot::save(&mut h, "pad-mountains");
+}
+
+#[test]
+fn the_mountains_mode_fits_on_the_smallest_ipad() {
+    let mut h = pad((1133.0, 744.0));
+    let screen = h.state().pad.rects.unwrap().screen;
+    open_group(&mut h, ModeGroup::Terrain);
+    let menu = h.state().pad.flyouts.rect.unwrap();
+    let from = menu.center();
+    drag(&mut h, from, from - vec2(0.0, menu.height()), None);
+    tap(&mut h, "Mountains");
+    tap(&mut h, "Brush settings");
+    // Each row of the panel shows, and the rows below the first ones scroll
+    // up. A scroll changes no value.
+    let brush = h.state().globe.brush;
+    let (_, panel) = h.state().pad.panels[0];
+    assert!(screen.contains_rect(panel), "{panel:?}");
+    for row in MOUNTAINS_ROWS
+        .into_iter()
+        .chain(["Brush floor", "Brush ceiling"])
+    {
+        for _ in 0..4 {
+            if row_of(&h, row).is_some_and(|rect| panel.contains_rect(rect)) {
+                break;
+            }
+            let from = control(&h, "Brush size")
+                .or_else(|| control(&h, MOUNTAINS_PLATEAU))
+                .unwrap()
+                .center();
+            drag(&mut h, from, from - vec2(4.0, 120.0), None);
+        }
+        let rect = row_of(&h, row).unwrap_or_else(|| panic!("no control `{row}`"));
+        assert!(panel.contains_rect(rect), "{row}: {rect:?} in {panel:?}");
+        check_controls(&h, &format!("744 high with the Range panel at {row}"));
+    }
+    assert_eq!(h.state().globe.brush, brush);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_held_mountains_area_has_its_buttons_on_the_canvas() {
+    use vale_app::globe::math::lonlat_to_dir;
+    let setup = egui_kittest::wgpu::default_wgpu_setup();
+    let mut h = headless::ui_harness(state(), (1194.0, 834.0), 2.0, setup);
+    h.set_render_every_step(true);
+    h.state_mut().add_height();
+    h.run_steps(4);
+    tap(&mut h, "Brush settings");
+    choose_mode(&mut h, "Mountains");
+    for _ in 0..2 {
+        h.state_mut().globe.pen_down();
+        for i in 0..=30 {
+            let sample = vale_app::globe::brush::Sample {
+                dir: Some(lonlat_to_dir(-15.0 + f64::from(i), 0.0)),
+                flow: 0.5,
+                radius: 0.05,
+            };
+            h.state_mut()
+                .globe
+                .pen_sample(sample, std::time::Instant::now());
+            h.step();
+        }
+        h.state_mut().globe.pen_up();
+        for _ in 0..400 {
+            h.step();
+            if h.state().globe.held_idle() {
+                break;
+            }
+        }
+        h.run_steps(4);
+        assert_eq!(h.state().globe.holding(), Some(Mode::Mountains));
+    }
+    screenshot::save(&mut h, "pad-held-mountains");
+    // The buttons are on the canvas, beside the open panel.
+    let (_, panel) = h.state().pad.panels[0];
+    for name in [panels::APPLY, panels::DISCARD] {
+        let rect = control(&h, name).unwrap();
+        assert!(!panel.intersects(rect), "{name}: {rect:?}");
+    }
+    check_controls(&h, "a held range area");
+    // Undo takes back the last stroke, and Redo paints it again. The area
+    // stays held.
+    let wait = |h: &mut Pad| {
+        for _ in 0..400 {
+            h.step();
+            if h.state().globe.held_idle() {
+                break;
+            }
+        }
+        h.run_steps(2);
+    };
+    assert!(!disabled(&h, "Undo") && disabled(&h, "Redo"));
+    tap(&mut h, "Undo");
+    wait(&mut h);
+    assert_eq!(h.state().globe.holding(), Some(Mode::Mountains));
+    assert!(!disabled(&h, "Undo") && !disabled(&h, "Redo"));
+    tap(&mut h, "Redo");
+    wait(&mut h);
+    assert_eq!(h.state().globe.holding(), Some(Mode::Mountains));
+    assert!(disabled(&h, "Redo"));
+    tap(&mut h, panels::APPLY);
+    for _ in 0..400 {
+        h.step();
+        if !h.state().globe.busy() {
+            break;
+        }
+    }
+    assert!(h.state().globe.holding().is_none());
+    assert!(h.state().globe.can_undo());
 }

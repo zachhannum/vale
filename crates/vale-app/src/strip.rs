@@ -23,6 +23,7 @@ pub enum Slider {
     Relief,
     Step,
     Shape,
+    Spacing,
     Density,
     Age,
     Lakes,
@@ -37,7 +38,7 @@ pub enum Slider {
 }
 
 /// The sliders, with their names in the file of the tools.
-pub const NAMES: [(Slider, &str); 25] = [
+pub const NAMES: [(Slider, &str); 26] = [
     (Slider::Size, "size"),
     (Slider::Hardness, "hardness"),
     (Slider::Flow, "flow"),
@@ -52,6 +53,7 @@ pub const NAMES: [(Slider, &str); 25] = [
     (Slider::Relief, "relief"),
     (Slider::Step, "step"),
     (Slider::Shape, "shape"),
+    (Slider::Spacing, "spacing"),
     (Slider::Density, "density"),
     (Slider::Age, "age"),
     (Slider::Lakes, "lakes"),
@@ -105,11 +107,12 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
             | Mode::Hotspot
             | Mode::IslandChain
             | Mode::Trench
+            | Mode::Mountains
     ) {
         out.push(Hardness);
     }
-    // The pressure sets the radius of the band of a range.
-    if !matches!(mode, Mode::Basin | Mode::Range) {
+    // The pressure sets the radius of the band of the Mountains mode.
+    if !matches!(mode, Mode::Basin | Mode::Mountains) {
         out.push(Flow);
     }
     match mode {
@@ -128,6 +131,7 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
     }
     match mode {
         Mode::Noise if height => out.push(Relief),
+        Mode::Range => out.push(Spacing),
         Mode::Basin => out.extend([Density, Age, Lakes]),
         Mode::Seamounts => out.extend([Density, Age]),
         Mode::Hotspot | Mode::Plateau => out.push(Age),
@@ -136,7 +140,7 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
     }
     if matches!(
         mode,
-        Mode::Uplift | Mode::Basin | Mode::Margin | Mode::Hotspot | Mode::IslandChain
+        Mode::Uplift | Mode::Range | Mode::Basin | Mode::Margin | Mode::Hotspot | Mode::IslandChain
     ) {
         out.push(Erosion);
     }
@@ -146,7 +150,7 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
     ) {
         out.push(Branching);
     }
-    if matches!(mode, Mode::Erode | Mode::Uplift | Mode::Basin) {
+    if matches!(mode, Mode::Erode | Mode::Uplift | Mode::Range | Mode::Basin) {
         out.push(RainShadow);
     }
     out
@@ -290,6 +294,7 @@ mod tests {
             (Mode::Plateau, [Size, Strength]),
             (Mode::Trench, [Size, Strength]),
             (Mode::Scarp, [Size, Strength]),
+            (Mode::Mountains, [Size, Strength]),
         ] {
             assert_eq!(pins.strip(mode, true), pair, "{mode:?}");
         }

@@ -1,4 +1,4 @@
-//! The range brush of the globe. The pen paints the area of a range, as the
+//! The Mountains brush of the globe. The pen paints the area of a mountain range, as the
 //! Polygon brush paints a polygon, and a worker thread builds the mountains
 //! of the newest area while the pen paints.
 
@@ -108,7 +108,7 @@ pub fn combine(
         area.iter().map(|r| dirs(r)).collect(),
         band.iter().map(|r| dirs(r)).collect(),
     );
-    // An area of the range does not reach the far side of the world.
+    // An area of the Mountains mode does not reach the far side of the world.
     let reference = scale(anchor, -1.0);
     let min_area = min_area(radius);
     let mut paths = area.to_vec();
@@ -178,8 +178,8 @@ struct Kept {
 
 /// True if the areas have the same settings.
 fn same_settings(a: &MountainArea, b: &MountainArea) -> bool {
-    (a.height_m, a.plateau, a.seed, a.world_km) == (b.height_m, b.plateau, b.seed, b.world_km)
-        && a.limits == b.limits
+    let values = |m: &MountainArea| [m.height_m, m.plateau, m.valleys, m.variance, m.world_km];
+    values(a) == values(b) && (a.seed, a.limits) == (b.seed, b.limits)
 }
 
 /// The state of the worker for one area.
@@ -386,7 +386,7 @@ enum Job {
 /// request, and the texels that changed.
 type Result = (u64, u64, ChainTexels);
 
-pub struct Ranger {
+pub struct Mountaineer {
     /// A request computes its result on the thread that asks, so the result
     /// is ready at the next poll.
     sync: bool,
@@ -408,15 +408,15 @@ pub struct Ranger {
     cap: usize,
 }
 
-impl Ranger {
-    pub fn new(sync: bool) -> Ranger {
-        Ranger::with_cap(sync, KEPT_STROKES)
+impl Mountaineer {
+    pub fn new(sync: bool) -> Mountaineer {
+        Mountaineer::with_cap(sync, KEPT_STROKES)
     }
 
     /// A worker that keeps the mountains of the last `cap` strokes.
-    pub fn with_cap(sync: bool, cap: usize) -> Ranger {
+    pub fn with_cap(sync: bool, cap: usize) -> Mountaineer {
         let (done, results) = mpsc::channel();
-        Ranger {
+        Mountaineer {
             sync,
             build: None,
             jobs: None,
@@ -452,7 +452,7 @@ impl Ranger {
         self.begun
     }
 
-    /// Asks for the mountains of the newest area of the range, or with
+    /// Asks for the mountains of the newest area, or with
     /// `None`, for the ground back. An undo or a redo gets an area with no
     /// rings and the settings of the brush. The worker skips a `Step::Part` request
     /// when a newer one waits, and the next result holds its changes too.
@@ -585,16 +585,18 @@ mod tests {
             seed: 7,
             limits: Limits::default(),
             plateau: 0.0,
+            valleys: 0.3,
+            variance: 0.5,
         }
     }
 
-    fn wait(ranger: &mut Ranger) -> Vec<ChainTexels> {
+    fn wait(mountaineer: &mut Mountaineer) -> Vec<ChainTexels> {
         let mut out = Vec::new();
         for _ in 0..4000 {
-            while let Some(texels) = ranger.poll() {
+            while let Some(texels) = mountaineer.poll() {
                 out.push(texels);
             }
-            if ranger.idle() {
+            if mountaineer.idle() {
                 return out;
             }
             std::thread::sleep(Duration::from_millis(5));
@@ -774,12 +776,12 @@ mod tests {
         let changes = mountains.changes(None);
         direct.mountain_changes_over(&mountains, &changes, &ground());
         for sync in [true, false] {
-            let mut ranger = Ranger::new(sync);
-            ranger.begin(ground());
-            ranger.request(Some(area(&early)), Step::Part);
-            ranger.request(Some(area(&rings)), Step::Last);
-            assert!(sync || !ranger.idle());
-            let results = wait(&mut ranger);
+            let mut mountaineer = Mountaineer::new(sync);
+            mountaineer.begin(ground());
+            mountaineer.request(Some(area(&early)), Step::Part);
+            mountaineer.request(Some(area(&rings)), Step::Last);
+            assert!(sync || !mountaineer.idle());
+            let results = wait(&mut mountaineer);
             assert!(!results.is_empty());
             assert!(same(&after(&results), &direct), "sync {sync}");
         }
@@ -793,16 +795,16 @@ mod tests {
         let grown = Mountains::grow(area(&more), &ground(), Some(&mountains));
         let changes = grown.changes(Some(&mountains));
         direct.mountain_changes_over(&grown, &changes, &ground());
-        let mut ranger = Ranger::new(true);
-        ranger.begin(ground());
+        let mut mountaineer = Mountaineer::new(true);
+        mountaineer.begin(ground());
         let mut results = Vec::new();
         for (rings, step) in [
             (&rings, Step::Last),
             (&early, Step::Part),
             (&more, Step::Last),
         ] {
-            ranger.request(Some(area(rings)), step);
-            results.extend(wait(&mut ranger));
+            mountaineer.request(Some(area(rings)), step);
+            results.extend(wait(&mut mountaineer));
         }
         assert!(same(&after(&results), &direct));
     }
@@ -826,22 +828,22 @@ mod tests {
         let mountains = Mountains::new(higher(&more), &ground());
         direct.mountain_changes_over(&mountains, &mountains.changes(None), &ground());
         for sync in [true, false] {
-            let mut ranger = Ranger::new(sync);
-            ranger.begin(ground());
+            let mut mountaineer = Mountaineer::new(sync);
+            mountaineer.begin(ground());
             let mut results = Vec::new();
             for rings in [&first, &more] {
-                ranger.request(Some(area(rings)), Step::Last);
-                results.extend(wait(&mut ranger));
+                mountaineer.request(Some(area(rings)), Step::Last);
+                results.extend(wait(&mut mountaineer));
             }
-            ranger.request(Some(higher(&more)), Step::Fresh);
-            results.extend(wait(&mut ranger));
+            mountaineer.request(Some(higher(&more)), Step::Fresh);
+            results.extend(wait(&mut mountaineer));
             assert!(same(&after(&results), &direct), "sync {sync}");
         }
     }
 
     /// Stores the texels of each result of the worker in `map`.
-    fn store(ranger: &mut Ranger, map: &mut Heightmap) {
-        for (face, rect, data) in wait(ranger).iter().flatten() {
+    fn store(mountaineer: &mut Mountaineer, map: &mut Heightmap) {
+        for (face, rect, data) in wait(mountaineer).iter().flatten() {
             map.store_rect(*face, *rect, data);
         }
     }
@@ -863,34 +865,34 @@ mod tests {
         let settings = area(&[]);
         // A cap of 1 builds the strokes before the last one again.
         for (sync, cap) in [(true, KEPT_STROKES), (true, 1), (false, 1)] {
-            let mut ranger = Ranger::with_cap(sync, cap);
-            ranger.begin(ground());
+            let mut mountaineer = Mountaineer::with_cap(sync, cap);
+            mountaineer.begin(ground());
             let mut map = ground();
             let mut states = vec![ground()];
             for rings in &areas {
-                ranger.request(Some(area(rings)), Step::Part);
-                ranger.request(Some(area(rings)), Step::Last);
-                store(&mut ranger, &mut map);
+                mountaineer.request(Some(area(rings)), Step::Part);
+                mountaineer.request(Some(area(rings)), Step::Last);
+                store(&mut mountaineer, &mut map);
                 states.push(map.snapshot());
             }
             for k in (0..3).rev() {
-                ranger.request(Some(settings.clone()), Step::Undo);
-                store(&mut ranger, &mut map);
+                mountaineer.request(Some(settings.clone()), Step::Undo);
+                store(&mut mountaineer, &mut map);
                 assert!(same(&map, &states[k]), "undo to {k}, cap {cap}");
             }
             for (k, state) in states.iter().enumerate().skip(1) {
-                ranger.request(Some(settings.clone()), Step::Redo);
-                store(&mut ranger, &mut map);
+                mountaineer.request(Some(settings.clone()), Step::Redo);
+                store(&mut mountaineer, &mut map);
                 assert!(same(&map, state), "redo to {k}, cap {cap}");
             }
             // A new stroke after an undo drops the redo.
-            ranger.request(Some(settings.clone()), Step::Undo);
-            store(&mut ranger, &mut map);
-            ranger.request(Some(area(&areas[2])), Step::Last);
-            store(&mut ranger, &mut map);
+            mountaineer.request(Some(settings.clone()), Step::Undo);
+            store(&mut mountaineer, &mut map);
+            mountaineer.request(Some(area(&areas[2])), Step::Last);
+            store(&mut mountaineer, &mut map);
             assert!(same(&map, &states[3]));
-            ranger.request(Some(settings.clone()), Step::Redo);
-            store(&mut ranger, &mut map);
+            mountaineer.request(Some(settings.clone()), Step::Redo);
+            store(&mut mountaineer, &mut map);
             assert!(same(&map, &states[3]));
         }
     }
@@ -912,17 +914,17 @@ mod tests {
         let mut direct = ground();
         let mountains = Mountains::new(higher(&first), &ground());
         direct.mountain_changes_over(&mountains, &mountains.changes(None), &ground());
-        let mut ranger = Ranger::new(true);
-        ranger.begin(ground());
+        let mut mountaineer = Mountaineer::new(true);
+        mountaineer.begin(ground());
         let mut map = ground();
         for rings in [&first, &more] {
-            ranger.request(Some(area(rings)), Step::Last);
-            store(&mut ranger, &mut map);
+            mountaineer.request(Some(area(rings)), Step::Last);
+            store(&mut mountaineer, &mut map);
         }
-        ranger.request(Some(higher(&more)), Step::Fresh);
-        store(&mut ranger, &mut map);
-        ranger.request(Some(higher(&[])), Step::Undo);
-        store(&mut ranger, &mut map);
+        mountaineer.request(Some(higher(&more)), Step::Fresh);
+        store(&mut mountaineer, &mut map);
+        mountaineer.request(Some(higher(&[])), Step::Undo);
+        store(&mut mountaineer, &mut map);
         assert!(same(&map, &direct));
     }
 
@@ -938,17 +940,17 @@ mod tests {
         );
         let mut maps = Vec::new();
         for sync in [true, false] {
-            let mut ranger = Ranger::new(sync);
-            ranger.begin(ground());
+            let mut mountaineer = Mountaineer::new(sync);
+            mountaineer.begin(ground());
             let mut results = Vec::new();
             for rings in [&first, &more] {
-                ranger.request(Some(area(rings)), Step::Last);
-                results.extend(wait(&mut ranger));
+                mountaineer.request(Some(area(rings)), Step::Last);
+                results.extend(wait(&mut mountaineer));
             }
             // An empty area puts back the ground.
             let laid = after(&results);
-            ranger.request(None, Step::Last);
-            results.extend(wait(&mut ranger));
+            mountaineer.request(None, Step::Last);
+            results.extend(wait(&mut mountaineer));
             assert!(same(&after(&results), &ground()));
             maps.push(laid);
         }
@@ -960,16 +962,16 @@ mod tests {
     fn the_result_of_a_canceled_area_does_not_arrive() {
         let rings = band(&stroke(0.0, 6.0), RADIUS);
         for sync in [true, false] {
-            let mut ranger = Ranger::new(sync);
-            ranger.begin(ground());
-            ranger.request(Some(area(&rings)), Step::Last);
-            ranger.cancel();
-            assert!(ranger.idle() && !ranger.begun());
+            let mut mountaineer = Mountaineer::new(sync);
+            mountaineer.begin(ground());
+            mountaineer.request(Some(area(&rings)), Step::Last);
+            mountaineer.cancel();
+            assert!(mountaineer.idle() && !mountaineer.begun());
             std::thread::sleep(Duration::from_millis(50));
-            assert!(ranger.poll().is_none());
+            assert!(mountaineer.poll().is_none());
             // A request with no area does nothing.
-            ranger.request(Some(area(&rings)), Step::Last);
-            assert!(ranger.idle());
+            mountaineer.request(Some(area(&rings)), Step::Last);
+            assert!(mountaineer.idle());
         }
     }
 }

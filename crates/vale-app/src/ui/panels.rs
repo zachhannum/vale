@@ -23,10 +23,10 @@ use vale_terrain::{FarSide, Mode, TRENCH_DIP_DEG, TrenchMargin};
 use crate::globe::brush::{
     ABYSSAL_RATE_MM, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BRANCHING, CHANNEL_HELP, CHANNEL_KM,
     EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND, HILL_LENGTH,
-    HILL_SCALE, HOTSPOT_SPEED, NOISE_GRAIN, OPACITY as BRUSH_OPACITY, RIDGE_HILLS, RIDGE_MAGMA,
-    RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT,
-    SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND,
-    TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
+    HILL_SCALE, HOTSPOT_SPEED, NOISE_GRAIN, OPACITY as BRUSH_OPACITY, RANGE_SPACING_KM,
+    RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM,
+    SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG,
+    TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
 };
 use crate::globe::combine::PolygonMode;
 use crate::globe::sweep;
@@ -39,9 +39,6 @@ use crate::world::{self, three_significant};
 pub const OCEAN_RIDGE: &str = "Ocean ridge";
 /// The name of the range mode of the brush.
 pub const RANGE: &str = "Range";
-/// The setting of the range mode that adds the band to the area or cuts
-/// it out.
-pub const RANGE_AREA: &str = "Area";
 /// The name of the basin mode of the brush.
 pub const BASIN: &str = "Basin";
 /// The name of the seamounts mode of the brush.
@@ -80,6 +77,10 @@ pub const ISLAND_CHAIN: &str = "Island chain";
 pub const PLATEAU: &str = "Plateau";
 /// The name of the scarp mode of the brush.
 pub const SCARP: &str = "Scarp";
+/// The name of the mountains mode of the brush, and its setting that adds
+/// the band to the area or cuts it out.
+pub const MOUNTAINS: &str = "Mountains";
+pub const MOUNTAINS_AREA: &str = "Area";
 /// The hint of the scarp mode.
 pub const SCARP_HINT: &str = "The ground on the right of the stroke drops.";
 /// The label of the switch of the slide scars of the scarp mode.
@@ -1562,6 +1563,7 @@ fn brush_modes(ui: &mut egui::Ui, current: &mut Mode, height: bool) {
             (Mode::Plateau, PLATEAU),
             (Mode::Trench, TRENCH),
             (Mode::Scarp, SCARP),
+            (Mode::Mountains, MOUNTAINS),
         ] {
             let button = egui::Button::selectable(*current == mode, name);
             if ui
@@ -1630,7 +1632,8 @@ pub(super) fn strength_name(mode: Mode) -> &'static str {
         | Mode::Seamounts
         | Mode::Hotspot
         | Mode::IslandChain
-        | Mode::Plateau => "Height",
+        | Mode::Plateau
+        | Mode::Mountains => "Height",
         Mode::Trench => "Depth",
         Mode::Scarp => "Drop",
         _ => "Strength",
@@ -1686,10 +1689,11 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             | Mode::Hotspot
             | Mode::IslandChain
             | Mode::Trench
+            | Mode::Mountains
     ) {
         number::slider("Hardness", &mut globe.brush.hardness, 0.0..=1.0).show(ui);
     }
-    if !matches!(globe.brush.mode, Mode::Basin | Mode::Range) {
+    if !matches!(globe.brush.mode, Mode::Basin | Mode::Mountains) {
         number::slider("Flow", &mut globe.brush.flow, FLOW).show(ui);
     }
     if ridge {
@@ -1936,9 +1940,9 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             number::slider("Age", &mut brush.seamount_age_myr, FLOOR_AGE_MYR)
                 .suffix(" Myr")
                 .show(ui);
-        } else if brush.mode == Mode::Range {
-            let limits = brush.range_height_limits();
-            number::slider("Height", &mut brush.range_height_m, limits)
+        } else if brush.mode == Mode::Mountains {
+            let limits = brush.mountains_height_limits();
+            number::slider("Height", &mut brush.mountains_height_m, limits)
                 .log()
                 .smallest(10.0)
                 .factor(scale)
@@ -2020,20 +2024,32 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
     }
     let globe = &mut state.globe;
     if globe.brush.mode == Mode::Range {
-        let brush = &mut globe.brush;
-        ui.horizontal(|ui| {
-            ui.label(RANGE_AREA);
-            ui.selectable_value(&mut brush.range_subtract, false, "Add");
-            ui.selectable_value(&mut brush.range_subtract, true, "Subtract");
-        });
-        number::slider(PLATEAU, &mut brush.range_plateau, 0.0..=1.0)
-            .percent()
+        let spacing = &mut globe.brush.range_spacing_km;
+        number::slider("Spacing", spacing, RANGE_SPACING_KM)
+            .log()
+            .suffix(" km")
             .show(ui);
         seed(ui, state);
     }
+    let globe = &mut state.globe;
+    if globe.brush.mode == Mode::Mountains {
+        let brush = &mut globe.brush;
+        ui.horizontal(|ui| {
+            ui.label(MOUNTAINS_AREA);
+            ui.selectable_value(&mut brush.mountains_subtract, false, "Add");
+            ui.selectable_value(&mut brush.mountains_subtract, true, "Subtract");
+        });
+        for (label, value) in [
+            (PLATEAU, &mut brush.mountains_plateau),
+            ("Valleys", &mut brush.mountains_valleys),
+            ("Variance", &mut brush.mountains_variance),
+        ] {
+            number::slider(label, value, 0.0..=1.0).percent().show(ui);
+        }
+    }
     if matches!(
         state.globe.brush.mode,
-        Mode::Seamounts | Mode::Plateau | Mode::Scarp
+        Mode::Seamounts | Mode::Plateau | Mode::Scarp | Mode::Mountains
     ) {
         seed(ui, state);
     }
@@ -2066,7 +2082,7 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
     }
     if matches!(
         globe.brush.mode,
-        Mode::Uplift | Mode::Basin | Mode::Margin | Mode::Hotspot | Mode::IslandChain
+        Mode::Uplift | Mode::Range | Mode::Basin | Mode::Margin | Mode::Hotspot | Mode::IslandChain
     ) {
         number::slider("Erosion", &mut globe.brush.erosion, EROSION).show(ui);
     }
@@ -2078,7 +2094,10 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             .percent()
             .show(ui);
     }
-    if matches!(globe.brush.mode, Mode::Erode | Mode::Uplift | Mode::Basin) {
+    if matches!(
+        globe.brush.mode,
+        Mode::Erode | Mode::Uplift | Mode::Range | Mode::Basin
+    ) {
         // The wind and the rain shadow are properties of the world, so each
         // brush gets the same rain.
         let world = &mut state.doc.project.world;

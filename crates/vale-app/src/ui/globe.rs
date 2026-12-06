@@ -2525,8 +2525,8 @@ pub(super) fn paint_canvas(
             painter.line(river, line);
         }
     }
-    if let Some(preview) = globe.range_preview() {
-        range_preview(&painter, &preview);
+    if let Some(preview) = globe.mountains_preview() {
+        mountains_preview(&painter, &preview);
     }
     if let Some(axis) = globe.trench_axis() {
         // The line and the teeth are one path, so one shade goes around
@@ -2624,9 +2624,9 @@ pub(super) fn paint_canvas(
     }
 }
 
-/// The outline of the area of the range mode, and the outline of the band
-/// of the range stroke. The band is gray in Subtract.
-fn range_preview(painter: &egui::Painter, preview: &crate::globe::RangePreview) {
+/// The outline of the area of the Mountains mode, and the outline of the band
+/// of the mountains stroke. The band is gray in Subtract.
+fn mountains_preview(painter: &egui::Painter, preview: &crate::globe::MountainsPreview) {
     let shade = egui::Stroke::new(3.5, egui::Color32::from_black_alpha(90));
     let line = egui::Stroke::new(1.5, egui::Color32::from_white_alpha(220));
     for ring in preview.outline.iter().filter(|r| r.len() > 2) {
