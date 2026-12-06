@@ -6,13 +6,13 @@ use vale_terrain::math::{V3, add, angle, arc_motion, cross, dot, lonlat_to_dir, 
 use vale_terrain::{
     AbyssalHills, AbyssalStroke, CHANNEL_WIDTHS_KM, ChannelMap, ChannelShape, ChannelWindow,
     CoarseHeights, ErodeBrush, Erosion, FACES, FIELD_WGSL, FLOODPLAINS_KM, FlowMap, GROUP_STAMPS,
-    GpuHeightmap, GpuPyramid, GpuTiles, Heightmap, Hotspot, HotspotLine, HotspotPlan,
-    LINE_SEGMENTS, LINE_SPACING, Limits, LinePlan, Margin, MarginStroke, Mode, OuterFlow, Plateau,
-    PlateauStroke, Pyramid, RIDGE_SLOTS, RangeLine, RangePlan, RangeSpec, Readback, Ridge,
-    RidgeLine, RidgePlan, SEAMOUNT_SLOTS, STAMP_SLOTS, Scarp, ScarpStroke, SeamountStroke,
-    Seamounts, Stamp, StampPlan, TILE_SIZE, TILES_WGSL, TexelRect, Trench, TrenchLine,
-    TrenchMargin, TrenchPlan, TrenchSide, WINDOW_CELLS, Window, WindowHeights, channel_map,
-    pyramid_layout, tiles_layout, window_channels,
+    GpuHeightmap, GpuPyramid, GpuTiles, Heightmap, Hotspot, HotspotLine, HotspotPlan, IslandLine,
+    IslandPlan, Islands, LINE_SEGMENTS, LINE_SPACING, Limits, LinePlan, Margin, MarginStroke, Mode,
+    OuterFlow, Plateau, PlateauStroke, Pyramid, RIDGE_SLOTS, RangeLine, RangePlan, RangeSpec,
+    Readback, Ridge, RidgeLine, RidgePlan, SEAMOUNT_SLOTS, STAMP_SLOTS, Scarp, ScarpStroke,
+    SeamountStroke, Seamounts, Stamp, StampPlan, TILE_SIZE, TILES_WGSL, TexelRect, Trench,
+    TrenchLine, TrenchMargin, TrenchPlan, TrenchSide, WINDOW_CELLS, Window, WindowHeights,
+    channel_map, pyramid_layout, tiles_layout, window_channels,
 };
 
 /// The largest difference between a GPU level and a CPU level after raise,
@@ -5609,4 +5609,267 @@ fn gpu_sea_floor_modes_match_cpu_in_another_range() {
     let places = [(-25.0, 10.0), (-5.0, -2.0), (10.0, 4.0)];
     let run = ridge_run(&start, hotspot_spec(), &places, false, true);
     assert_hotspot("hotspot in another range", &run, &[0]);
+}
+
+/// The largest difference between a GPU level and a CPU level of an island
+/// chain, but for a few texels. Steep mountains can give 3 or 4 levels.
+const ISLANDS_TOLERANCE: u16 = 2;
+
+/// The part of the changed texels that can be past `ISLANDS_TOLERANCE`. The
+/// CPU result steps where a block starts to count in the footprint, at the
+/// ends of its reach along the line, and where the ground steps at the
+/// coast. A texel on such a step can be on its other side on the GPU.
+const ISLANDS_STEP_PART: f64 = 1e-4;
+
+/// The settings of an island chain of the GPU tests, with the brush radius
+/// `radius`.
+fn islands_spec(radius: f64, seed: u32) -> Islands {
+    Islands {
+        radius,
+        height_m: 2500.0,
+        land: 0.55,
+        world_km: 6371.0,
+        seed,
+        limits: Limits::default(),
+    }
+}
+
+/// Sea floor near 3,000 m deep with low hills.
+fn island_floor(n: usize) -> Heightmap {
+    let elevation = vale_terrain::Elevation::default();
+    ground(n, |d| {
+        let hill = 250.0 * (3.0 * d[0] + 1.0).sin() * (2.0 * d[1]).cos();
+        elevation.level(-3000.0 + hill + 150.0 * (4.0 * d[2] + d[0]).sin())
+    })
+}
+
+/// A finished island line through `places`, with a point at each
+/// `LINE_SPACING` of the radius of the line.
+fn island_line(start: &Heightmap, spec: Islands, places: &[(f64, f64)]) -> IslandLine {
+    let n = start.face_size();
+    let mut line = IslandLine::new(spec, n);
+    let spacing = LINE_SPACING * line.spec().radius * vale_terrain::ISLANDS_RIDGE;
+    let mut dirs = vec![lonlat_to_dir(places[0].0, places[0].1)];
+    for w in places.windows(2) {
+        let (a, b) = (lonlat_to_dir(w[0].0, w[0].1), lonlat_to_dir(w[1].0, w[1].1));
+        let steps = (angle(a, b) / spacing).ceil() as usize;
+        let tangent = cross(normalize(cross(a, b)), a);
+        dirs.extend((1..=steps).map(|i| {
+            let (sin, cos) = (angle(a, b) * i as f64 / steps as f64).sin_cos();
+            add(scale(a, cos), scale(tangent, sin))
+        }));
+    }
+    for dir in dirs {
+        line.push(dir, 1.0);
+    }
+    line.finish(start);
+    line
+}
+
+/// The plans of a finished line, as the app makes them.
+fn island_plans(line: &IslandLine) -> Vec<IslandPlan> {
+    let mut plans = vec![line.plan(0)];
+    while plans[plans.len() - 1].end < line.len() {
+        plans.push(line.plan(plans[plans.len() - 1].end));
+    }
+    plans
+}
+
+/// The result of one island chain on the GPU and on the CPU.
+struct IslandRun {
+    /// The largest difference between a GPU texel and a CPU texel.
+    difference: u16,
+    /// The number of texels past `ISLANDS_TOLERANCE`.
+    over: usize,
+    /// The number of texels that the chain changed on the CPU.
+    changed: usize,
+    /// The number of texels at a tie of two segments, which are not in the
+    /// difference.
+    skipped: usize,
+    plans: usize,
+    batches: usize,
+    /// The times of the CPU and of the GPU, in seconds.
+    cpu_s: f64,
+    gpu_s: f64,
+}
+
+/// Adds the plans to `map` as the app does: one stroke, with a new batch
+/// when a batch is full.
+fn island_passes(gpu: &Gpu, map: &GpuHeightmap, plans: &[IslandPlan]) -> usize {
+    map.begin_stroke(&gpu.queue);
+    let mut enc = gpu.encoder();
+    let mut batches = 1;
+    for plan in plans {
+        if !map.island_chain(&gpu.queue, &mut enc, plan) {
+            gpu.submit(std::mem::replace(&mut enc, gpu.encoder()));
+            map.begin_batch();
+            batches += 1;
+            assert!(map.island_chain(&gpu.queue, &mut enc, plan));
+        }
+    }
+    gpu.submit(enc);
+    map.begin_batch();
+    batches
+}
+
+/// Lays an island chain through `places` on `start`, on the CPU and on the
+/// GPU, and compares the whole map.
+fn island_run(start: &Heightmap, spec: Islands, places: &[(f64, f64)]) -> IslandRun {
+    let gpu = gpu();
+    let n = start.face_size();
+    let line = island_line(start, spec, places);
+    let plans = island_plans(&line);
+    assert!(
+        plans
+            .iter()
+            .all(|plan| plan.segments.len() <= LINE_SEGMENTS)
+    );
+    let mut cpu = start.snapshot();
+    let timer = std::time::Instant::now();
+    cpu.begin_stroke();
+    for plan in &plans {
+        cpu.island_chain(plan);
+    }
+    cpu.end_stroke();
+    let cpu_s = timer.elapsed().as_secs_f64();
+
+    let map = gpu.copy_of(start);
+    gpu.device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .unwrap();
+    let timer = std::time::Instant::now();
+    let batches = island_passes(gpu, &map, &plans);
+    gpu.device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .unwrap();
+    let gpu_s = timer.elapsed().as_secs_f64();
+    // A small face compares each texel. A large face compares the texels
+    // of the rectangles of the plans, as no other texel can change.
+    let rects: [TexelRect; FACES] = std::array::from_fn(|face| {
+        let union = plans.iter().filter_map(|plan| plan.rects[face]);
+        match union.reduce(|a, b| TexelRect {
+            x0: a.x0.min(b.x0),
+            y0: a.y0.min(b.y0),
+            x1: a.x1.max(b.x1),
+            y1: a.y1.max(b.y1),
+        }) {
+            _ if n <= 2048 => full(n),
+            Some(rect) => rect,
+            None => TexelRect {
+                x0: 0,
+                y0: 0,
+                x1: 1,
+                y1: 1,
+            },
+        }
+    });
+    let faces =
+        gpu.read_with(|enc, face| map.read_rect(&gpu.device, enc, face, rects[face as usize]));
+
+    let step = std::f64::consts::FRAC_PI_2 / n as f64;
+    let mut run = IslandRun {
+        difference: 0,
+        over: 0,
+        changed: 0,
+        skipped: 0,
+        plans: plans.len(),
+        batches,
+        cpu_s,
+        gpu_s,
+    };
+    for (face, levels) in faces.iter().enumerate() {
+        let rect = rects[face];
+        let (mut expected, mut before) = (Vec::new(), Vec::new());
+        cpu.read_rect(face, rect, &mut expected);
+        start.read_rect(face, rect, &mut before);
+        let width = rect.x1 - rect.x0;
+        for (i, (a, b)) in levels.iter().zip(&expected).enumerate() {
+            run.changed += usize::from(*b != before[i]);
+            if a == b {
+                continue;
+            }
+            let (x, y) = (rect.x0 + i % width, rect.y0 + i / width);
+            if line.margin(cpu.texel_dir(face, x, y)) < 0.05 * step {
+                run.skipped += 1;
+                continue;
+            }
+            let difference = a.abs_diff(*b);
+            run.difference = run.difference.max(difference);
+            run.over += usize::from(difference > ISLANDS_TOLERANCE);
+        }
+    }
+    run
+}
+
+fn assert_islands(name: &str, run: &IslandRun) {
+    eprintln!(
+        "islands, {name}: largest difference {}, {} texels past {ISLANDS_TOLERANCE}, \
+         changed {}, skipped {}, plans {}, batches {}, CPU {:.3} s, GPU {:.3} s",
+        run.difference,
+        run.over,
+        run.changed,
+        run.skipped,
+        run.plans,
+        run.batches,
+        run.cpu_s,
+        run.gpu_s
+    );
+    assert!(run.changed > 1000, "{name}: {} texels changed", run.changed);
+    assert!(
+        run.over as f64 <= ISLANDS_STEP_PART * run.changed as f64,
+        "{name}: {} texels past the tolerance",
+        run.over
+    );
+}
+
+/// A short line gives one round island.
+#[test]
+#[ignore = "gpu"]
+fn gpu_islands_match_cpu_for_a_short_line() {
+    let start = island_floor(1024);
+    for seed in [1, 2, 3] {
+        let run = island_run(&start, islands_spec(0.05, seed), &[(0.0, 0.0), (3.0, 1.0)]);
+        assert_islands(&format!("short line, seed {seed}"), &run);
+    }
+}
+
+/// A long curved line of many plans gives a chain of islands.
+#[test]
+#[ignore = "gpu"]
+fn gpu_islands_match_cpu_for_a_long_line() {
+    let start = island_floor(1024);
+    let places = [(-30.0, -5.0), (-10.0, 6.0), (10.0, 2.0), (25.0, -8.0)];
+    for seed in [1, 2, 3] {
+        let run = island_run(&start, islands_spec(0.03, seed), &places);
+        assert_islands(&format!("long line, seed {seed}"), &run);
+        assert!(run.plans > 1, "{}", run.plans);
+    }
+}
+
+/// A line from face 0 to face 2. The edge between them is at 45 degrees of
+/// longitude.
+#[test]
+#[ignore = "gpu"]
+fn gpu_islands_match_cpu_across_a_face_edge() {
+    let start = island_floor(512);
+    let run = island_run(&start, islands_spec(0.04, 4), &[(35.0, 0.0), (55.0, 4.0)]);
+    assert_islands("across a face edge", &run);
+}
+
+/// The times of a long arc on a face of 8192 texels, at the brush radius of
+/// the app on a world of the size of the Earth.
+#[test]
+#[ignore = "gpu"]
+fn manual_islands_time_a_long_arc() {
+    let elevation = vale_terrain::Elevation::default();
+    let start = Heightmap::new(8192, elevation.level(-3000.0));
+    let radius = vale_terrain::ISLANDS_RADIUS_KM / 6371.0;
+    let places: Vec<(f64, f64)> = (0..=8)
+        .map(|i| {
+            let t = f64::from(i) / 8.0;
+            (-15.0 + 30.0 * t, 8.0 * (std::f64::consts::PI * t).sin())
+        })
+        .collect();
+    let run = island_run(&start, islands_spec(radius, 5), &places);
+    assert_islands("long arc at 8192", &run);
 }
