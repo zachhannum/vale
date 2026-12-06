@@ -8,8 +8,6 @@
 //! A window is a square of small cells on a part of the sphere. It gives the
 //! same things at the scale of a near view.
 
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4};
 use std::sync::LazyLock;
 
@@ -334,38 +332,35 @@ pub(crate) fn drain(grid: &impl Grid, levels: &[u16], inflow: &[(usize, f64)], s
     let mut receiver = vec![NONE; count];
     let lands = levels.iter().filter(|&&level| level >= sea).count();
 
-    // The heap gives the lowest cell first. Of two cells at one level, it
+    // The queue gives the lowest cell first. Of two cells at one level, it
     // gives first the cell that came in first. Thus a flat drains to the
     // nearest way out.
-    let mut heap = BinaryHeap::new();
-    let mut pushes = 0u32;
+    let mut queue = LevelQueue::new(levels);
     let mut filled = levels.to_vec();
     for i in (0..count).filter(|&i| is_land(i)) {
         let near = grid.neighbors(i);
         let out = near.iter().find(|&&j| j == NONE || !is_land(j as usize));
         if let Some(&out) = out {
             receiver[i] = if out == NONE { OUT } else { out };
-            heap.push(Reverse((levels[i], pushes, i as u32)));
-            pushes += 1;
+            queue.push(levels[i], i as u32);
         }
     }
-    // The land cells in the order that they leave the heap.
+    // The land cells in the order that they leave the queue.
     let mut order: Vec<u32> = Vec::with_capacity(lands);
     let mut done = vec![false; count];
-    while let Some(Reverse((level, _, i))) = heap.pop() {
+    while let Some((level, i)) = queue.pop() {
         let i = i as usize;
         let mut best = 0.0;
         for (k, &j) in grid.neighbors(i).iter().enumerate() {
             let past_end = j == NONE;
             let j = j as usize;
             if !past_end && is_land(j) && !done[j] {
-                // A cell that is not in the heap goes in. This cell takes
+                // A cell that is not in the queue goes in. This cell takes
                 // its water if the cell finds no lower neighbor.
                 if receiver[j] == NONE {
                     receiver[j] = i as u32;
                     filled[j] = levels[j].max(level);
-                    heap.push(Reverse((filled[j], pushes, j as u32)));
-                    pushes += 1;
+                    queue.push(filled[j], j as u32);
                 }
                 continue;
             }
@@ -387,7 +382,7 @@ pub(crate) fn drain(grid: &impl Grid, levels: &[u16], inflow: &[(usize, f64)], s
         order.push(i as u32);
     }
 
-    // Each receiver left the heap before its cells, so the reverse order
+    // Each receiver left the queue before its cells, so the reverse order
     // goes downstream.
     let mut area = vec![0.0f64; count];
     for &i in &order {
@@ -409,6 +404,60 @@ pub(crate) fn drain(grid: &impl Grid, levels: &[u16], inflow: &[(usize, f64)], s
         area: area.iter().map(|&area| area as f32).collect(),
         order,
         filled,
+    }
+}
+
+/// The cells of a flood, the lowest level first, and of two cells at one
+/// level the cell that came in first. A cell comes in once at most, and not
+/// below the level of the last cell out. Thus the order is that of a heap of
+/// the level and the count of the cells in before.
+struct LevelQueue {
+    /// The lowest level of the cells.
+    low: u16,
+    /// The first and the last cell in at each level above `low`.
+    first: Vec<u32>,
+    last: Vec<u32>,
+    /// The cell after each cell at its level.
+    next: Vec<u32>,
+    /// The level of the last cell out, above `low`.
+    at: usize,
+}
+
+impl LevelQueue {
+    /// An empty queue for cells with these levels.
+    fn new(levels: &[u16]) -> LevelQueue {
+        let low = levels.iter().copied().min().unwrap_or(0);
+        let high = levels.iter().copied().max().unwrap_or(0);
+        let size = usize::from(high - low) + 1;
+        LevelQueue {
+            low,
+            first: vec![NONE; size],
+            last: vec![NONE; size],
+            next: vec![NONE; levels.len()],
+            at: 0,
+        }
+    }
+
+    fn push(&mut self, level: u16, i: u32) {
+        let k = usize::from(level - self.low);
+        debug_assert!(k >= self.at, "a cell below the last cell out");
+        match self.first[k] {
+            NONE => self.first[k] = i,
+            _ => self.next[self.last[k] as usize] = i,
+        }
+        self.last[k] = i;
+    }
+
+    fn pop(&mut self) -> Option<(u16, u32)> {
+        while self.at < self.first.len() {
+            let i = self.first[self.at];
+            if i != NONE {
+                self.first[self.at] = self.next[i as usize];
+                return Some((self.low + self.at as u16, i));
+            }
+            self.at += 1;
+        }
+        None
     }
 }
 
@@ -1972,6 +2021,10 @@ pub fn window_channels(heights: &WindowHeights, global: &FlowMap, world_km: f64)
 
 #[cfg(test)]
 pub(crate) mod tests {
+
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+
     use super::*;
     use crate::cube::Elevation;
     use crate::math::{angle, dir_to_lonlat, lonlat_to_dir};
@@ -1979,6 +2032,123 @@ pub(crate) mod tests {
     pub(crate) const WORLD_KM: f64 = 6371.0;
 
     pub(crate) const OCEAN: f64 = -1000.0;
+
+    /// The flow of `drain` with a heap in place of the level queue.
+    fn drain_with_heap(
+        grid: &impl Grid,
+        levels: &[u16],
+        inflow: &[(usize, f64)],
+        sea: u16,
+    ) -> Drain {
+        let count = levels.len();
+        let is_land = |i: usize| levels[i] >= sea;
+        let mut receiver = vec![NONE; count];
+        let lands = levels.iter().filter(|&&level| level >= sea).count();
+
+        // The heap gives the lowest cell first. Of two cells at one level, it
+        // gives first the cell that came in first. Thus a flat drains to the
+        // nearest way out.
+        let mut heap = BinaryHeap::new();
+        let mut pushes = 0u32;
+        let mut filled = levels.to_vec();
+        for i in (0..count).filter(|&i| is_land(i)) {
+            let near = grid.neighbors(i);
+            let out = near.iter().find(|&&j| j == NONE || !is_land(j as usize));
+            if let Some(&out) = out {
+                receiver[i] = if out == NONE { OUT } else { out };
+                heap.push(Reverse((levels[i], pushes, i as u32)));
+                pushes += 1;
+            }
+        }
+        // The land cells in the order that they leave the heap.
+        let mut order: Vec<u32> = Vec::with_capacity(lands);
+        let mut done = vec![false; count];
+        while let Some(Reverse((level, _, i))) = heap.pop() {
+            let i = i as usize;
+            let mut best = 0.0;
+            for (k, &j) in grid.neighbors(i).iter().enumerate() {
+                let past_end = j == NONE;
+                let j = j as usize;
+                if !past_end && is_land(j) && !done[j] {
+                    // A cell that is not in the heap goes in. This cell takes
+                    // its water if the cell finds no lower neighbor.
+                    if receiver[j] == NONE {
+                        receiver[j] = i as u32;
+                        filled[j] = levels[j].max(level);
+                        heap.push(Reverse((filled[j], pushes, j as u32)));
+                        pushes += 1;
+                    }
+                    continue;
+                }
+                // The scatter lets a cell on an even slope or on a flat turn
+                // to one side, so that the streams join. Without it they run
+                // side by side. The ground past the end of the grid counts as
+                // a flat.
+                let below = if past_end { level } else { filled[j] };
+                let drop = f64::from(level) - f64::from(below);
+                // On a flat, each lower neighbor counts the same.
+                let slope = 1.0 + if k < 4 { drop } else { drop * FRAC_1_SQRT_2 };
+                let score = slope * (0.75 + 0.5 * grid.scatter(i, k));
+                if score > best {
+                    best = score;
+                    receiver[i] = if past_end { OUT } else { j as u32 };
+                }
+            }
+            done[i] = true;
+            order.push(i as u32);
+        }
+
+        // Each receiver left the heap before its cells, so the reverse order
+        // goes downstream.
+        let mut area = vec![0.0f64; count];
+        for &i in &order {
+            area[i as usize] = grid.solid_angle(i as usize);
+        }
+        for &(i, solid) in inflow {
+            if done[i] {
+                area[i] += solid;
+            }
+        }
+        for &i in order.iter().rev() {
+            let to = receiver[i as usize];
+            if to != OUT && is_land(to as usize) {
+                area[to as usize] += area[i as usize];
+            }
+        }
+        Drain {
+            receiver,
+            area: area.iter().map(|&area| area as f32).collect(),
+            order,
+            filled,
+        }
+    }
+
+    fn assert_same_drain(a: &Drain, b: &Drain) {
+        assert!(a.receiver == b.receiver, "the receivers");
+        assert!(a.order == b.order, "the order");
+        assert!(a.filled == b.filled, "the filled levels");
+        assert!(a.area == b.area, "the areas");
+    }
+
+    #[test]
+    fn the_level_queue_gives_the_flow_of_a_heap() {
+        let m = 24;
+        let grid = CubeGrid {
+            m,
+            solid: solid_angles(m),
+        };
+        // Coarse steps of the levels make flats, so the order of the cells
+        // at one level counts.
+        for step in [1, 7, 300] {
+            let heights = CoarseHeights::from_fn(m, |d| lumpy(d) / step * step);
+            for sea in [0, sea(), heights.levels.iter().copied().max().unwrap()] {
+                let inflow = [(5, 1e-3), (700, 2e-3)];
+                let want = drain_with_heap(&grid, &heights.levels, &inflow, sea);
+                let got = drain(&grid, &heights.levels, &inflow, sea);
+                assert_same_drain(&got, &want);
+            }
+        }
+    }
 
     #[test]
     fn window_heights_read_each_texel_as_get_does() {
