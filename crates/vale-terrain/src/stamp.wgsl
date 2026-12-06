@@ -5295,6 +5295,19 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
         value = limited(value, margin_level(p, start, value));
         return vec4<u32>(u32(value), 0u, 0u, 0u);
     }
+    if group.mode == ISLANDS {
+        // A texel far from the new part of the line keeps its level, and a
+        // texel near it gets the chain on the ground from before the stroke.
+        let p = normalize(texel_dir(group.face, at));
+        if island_near(p) {
+            let point = ridge_place(p);
+            if point.on {
+                let start = f32(tile_level_of(i32(group.face), at, tiles.levels));
+                value = island_level(point, p, start);
+            }
+        }
+        return vec4<u32>(u32(value), 0u, 0u, 0u);
+    }
     if group.mode == HOTSPOT {
         let p = normalize(texel_dir(group.face, at));
         let point = ridge_place(p);
