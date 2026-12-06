@@ -66,6 +66,16 @@ pub struct Circulation {
     /// The temperatures before a sub-step of the advection.
     old: Vec<f64>,
     old_deep: Vec<f64>,
+    /// O1 loop: the sum of the surface temperature of each cell in the
+    /// month, the monthly means of the last 12 months, and their lowest.
+    month_sum: Vec<f64>,
+    month_count: usize,
+    monthly: Vec<[f64; 12]>,
+    month_index: usize,
+    winter: Vec<f64>,
+    demon: bool,
+    deep_gyre: bool,
+    stable_sink: bool,
 }
 
 /// The unit vectors east and north at the unit vector `c`.
@@ -135,6 +145,14 @@ impl Circulation {
             substeps: 1,
             old: zeros(),
             old_deep: zeros(),
+            month_sum: zeros(),
+            month_count: 0,
+            monthly: temperature.iter().map(|&t| [t; 12]).collect(),
+            month_index: 0,
+            winter: temperature.to_vec(),
+            demon: std::env::var("ISOTHERM_DEMON").is_ok_and(|v| v == "1"),
+            deep_gyre: std::env::var("ISOTHERM_DEEP_GYRE").is_ok_and(|v| v == "1"),
+            stable_sink: std::env::var("ISOTHERM_SINK_STABLE").is_ok_and(|v| v == "1"),
         };
         circulation.set_density(grid, setup, temperature);
         circulation
@@ -279,6 +297,16 @@ impl Circulation {
         let n = grid.len();
         let a = setup.radius_m;
         let omega = setup.omega;
+        if self.month_count > 0 {
+            let k = self.month_index;
+            for i in 0..n {
+                self.monthly[i][k] = self.month_sum[i] / self.month_count as f64;
+                self.winter[i] = self.monthly[i].iter().copied().fold(f64::INFINITY, f64::min);
+            }
+            self.month_sum.fill(0.0);
+            self.month_count = 0;
+            self.month_index = (k + 1) % 12;
+        }
         if solve {
             self.gyres.solve(grid, setup, &self.scratch);
         }
@@ -349,6 +377,13 @@ impl Circulation {
                 let flow = self.ekman_flow[i][k];
                 self.inflow[i][k] = gyre + (-flow).max(0.0);
                 self.deep_inflow[i][k] = flow.max(0.0) * deep_share;
+                if self.deep_gyre {
+                    // The geostrophic flow fills the thermocline, so the deep
+                    // layer moves with it at transport / (volume H_t).
+                    self.deep_inflow[i][k] += (-self.transport[i][k]).max(0.0)
+                        * setup.params.current_heat
+                        / (volume * THERMOCLINE_M);
+                }
                 inflow += (-flow).max(0.0);
                 outflow += flow.max(0.0);
                 total += self.inflow[i][k];
@@ -356,7 +391,8 @@ impl Circulation {
             self.upwelling[i] = (outflow - inflow).max(0.0);
             self.downwelling[i] = (inflow - outflow).max(0.0) * deep_share;
             total += self.upwelling[i];
-            let deep_total = outflow * deep_share + self.downwelling[i];
+            let deep_total =
+                self.deep_inflow[i].iter().sum::<f64>().max(outflow * deep_share) + self.downwelling[i];
             self.stability[i] = total.max(deep_total);
             worst = worst.max(self.stability[i] * setup.dt);
         }
@@ -395,6 +431,7 @@ impl Circulation {
     ) {
         let n = grid.len();
         let h = dt / self.substeps as f64;
+        let deep_share = capacity / self.deep_capacity;
         for _ in 0..self.substeps {
             self.old.copy_from_slice(t);
             self.old_deep.copy_from_slice(deep);
@@ -419,7 +456,16 @@ impl Circulation {
                     deep_sum += self.deep_inflow[i][k] * (self.old_deep[j] - own_deep);
                 }
                 sum += self.upwelling[i] * (own_deep - own);
-                deep_sum += self.downwelling[i] * (own - own_deep);
+                // O1 loop: the downwelled water has the temperature of the
+                // late-winter mixed layer (Stommel 1979).
+                // The heat of the warmer surface water stays in the surface.
+                let mut sinking = if self.demon { own.min(self.winter[i]) } else { own };
+                // O1 loop: water lighter than the deep layer stays on top.
+                if self.stable_sink {
+                    sinking = sinking.min(own_deep);
+                }
+                deep_sum += self.downwelling[i] * (sinking - own_deep);
+                sum += self.downwelling[i] / deep_share * (own - sinking);
                 deep[i] = own_deep + h * deep_sum;
                 if water[i] == Water::Open {
                     t[i] = own + h * sum;
@@ -429,6 +475,12 @@ impl Circulation {
             }
         }
         let deep_capacity = self.deep_capacity;
+        if self.demon {
+            for i in 0..n {
+                self.month_sum[i] += if water[i] == Water::Open { t[i] } else { freezing_k };
+            }
+            self.month_count += 1;
+        }
         for i in 0..n {
             match water[i] {
                 Water::Open if deep[i] > t[i] => {

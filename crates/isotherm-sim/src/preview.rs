@@ -176,6 +176,9 @@ pub struct PreviewModel {
     usyn_on: bool,
     dbg: [[f64; 7]; 7],
     dbgz: [[f64; 5]; 16],
+    dbgo: [[f64; 4]; 4],
+    oht: [f64; 37],
+    oht_deep: Vec<f64>,
     snowfall: Vec<f64>,
     runoff: Vec<f64>,
     cloud: Vec<f64>,
@@ -322,6 +325,9 @@ impl PreviewModel {
             mass_mode: std::env::var("ISOTHERM_RAIN_C").is_ok_and(|v| v == "mass"),
             dbg: [[0.0; 7]; 7],
             dbgz: [[0.0; 5]; 16],
+            dbgo: [[0.0; 4]; 4],
+            oht: [0.0; 37],
+            oht_deep: zeros(),
             snowfall: zeros(),
             runoff: zeros(),
             cloud: zeros(),
@@ -477,6 +483,7 @@ impl PreviewModel {
         // The temperature before the transport, for the heat that it
         // brings to each cell.
         self.h.copy_from_slice(&st.temperature);
+        self.oht_deep.copy_from_slice(&st.deep);
         if s.ocean_conductance > 0.0 {
             self.ocean.diffuse(
                 &self.grid,
@@ -504,6 +511,19 @@ impl PreviewModel {
         for i in 0..n {
             self.h[i] = capacity * (st.temperature[i] - self.h[i]) / s.dt;
         }
+        // O1 loop: the heat that the ocean brings to each 5° band, in W.
+        let deep_capacity = self.circulation.deep_capacity();
+        for i in 0..n {
+            if s.land[i] {
+                continue;
+            }
+            let top = if self.water[i] == Water::Open { self.h[i] } else { self.rhs[i] };
+            let deep = deep_capacity * (st.deep[i] - self.oht_deep[i]) / s.dt;
+            let lat = self.grid.lat_lon(i).0.to_degrees();
+            let k = (((lat + 90.0) / 5.0) as usize).min(35);
+            self.oht[k] += (top + deep) * self.grid.area(i) * s.radius_m * s.radius_m;
+        }
+        self.oht[36] += 1.0;
         let latent = p.ice_density * p.fusion;
         for i in 0..n {
             if self.water[i] != Water::Frozen {
@@ -1104,9 +1124,11 @@ impl PreviewModel {
         let p = &s.params;
         let st = &self.state;
         let mo = &mut self.moisture;
+        // R3 loop switch: ISOTHERM_SEA_CAP=0 takes the bound away.
+        let off = std::env::var("ISOTHERM_SEA_CAP").is_ok_and(|v| v == "0");
         for i in 0..self.grid.len() {
             self.capped[i] = 0.0;
-            if s.land[i] || st.ice[i] > 0.0 {
+            if off || s.land[i] || st.ice[i] > 0.0 {
                 continue;
             }
             let dqs = saturation(st.temperature[i], s.atmosphere.surface_pressure_pa).1;
@@ -1231,6 +1253,25 @@ impl PreviewModel {
             self.evap_prev[i] = self.evap[i];
             let (lat, lon) = self.grid.lat_lon(i);
             let (lat, lon) = (lat.to_degrees(), lon.to_degrees());
+            let ob = if (-3.0..3.0).contains(&lat) && (-150.0..-90.0).contains(&lon) {
+                Some(0)
+            } else if (-20.0..-5.0).contains(&lat) && (-85.0..-75.0).contains(&lon) {
+                Some(1)
+            } else if (20.0..35.0).contains(&lat) && (-170.0..-130.0).contains(&lon) {
+                Some(2)
+            } else if (-3.0..3.0).contains(&lat) && (130.0..170.0).contains(&lon) {
+                Some(3)
+            } else {
+                None
+            };
+            if let (Some(k), false) = (ob, s.land[i]) {
+                let up = self.circulation.upwelling()[i];
+                let o = &mut self.dbgo[k];
+                o[0] += 1.0;
+                o[1] += self.state.temperature[i] - 273.15;
+                o[2] += self.state.deep[i] - 273.15;
+                o[3] += up * 50.0 * DAY_S;
+            }
             if lat.abs() < 20.0 {
                 let a = self.grid.area(i);
                 let z = &mut self.dbgz[((lat + 20.0) / 2.5) as usize];
@@ -1323,6 +1364,30 @@ impl PreviewModel {
                 );
             }
             self.dbgz = [[0.0; 5]; 16];
+            for (k, o) in self.dbgo.iter().enumerate() {
+                let name = ["cold tongue", "Peru coast", "N Pacific gyre", "W Pacific"][k];
+                eprintln!(
+                    "dbgo {name}: SST {:.1} deep {:.1} upwelling {:.2} m/day",
+                    o[1] / o[0],
+                    o[2] / o[0],
+                    o[3] / o[0]
+                );
+            }
+            self.dbgo = [[0.0; 4]; 4];
+            // The northward heat transport of the ocean at each 10° from
+            // the convergence of the bands, in PW.
+            let steps = self.oht[36].max(1.0);
+            let mut cum = 0.0;
+            let mut line = String::from("dbg OHT PW:");
+            for k in 0..36 {
+                cum -= self.oht[k] / steps;
+                if k % 2 == 1 && k < 35 {
+                    line += &format!(" {}:{:.2}", -90 + 5 * (k as i32 + 1), cum / 1e15);
+                }
+            }
+            line += &format!(" residual {:.2}", cum / 1e15);
+            eprintln!("{line}");
+            self.oht = [0.0; 37];
         }
     }
 
