@@ -841,6 +841,21 @@ impl PreviewModel {
             let (qs, dqs) = saturation(w * band + (1.0 - w) * t - lift, ps);
             // The cloud keeps the temperature of the cell.
             let qs_cloud = saturation(t - lift, ps).0;
+            // R9 loop: ISOTHERM_RCOL=1 takes the saturation of the column:
+            // the water of the boundary layer, the share 1 - e^(-h/H_q) of
+            // the column, saturates at the temperature of the cell, and that
+            // of the free troposphere at the band temperature of the weak
+            // temperature gradient (Sobel and Bretherton 2000). The share of
+            // the rain follows the column relative humidity (Bretherton,
+            // Peters and Back 2004).
+            static RCOL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            let (qs, dqs) = if *RCOL.get_or_init(|| std::env::var("ISOTHERM_RCOL").is_ok_and(|v| v == "1")) {
+                let free = (-p.boundary_layer_m / s.humidity_scale_m).exp();
+                let (ql, dl) = saturation(t - lift, ps);
+                (free * qs + (1.0 - free) * ql, free * dqs + (1.0 - free) * dl)
+            } else {
+                (qs, dqs)
+            };
             let upslope = dot(wind[i], s.slope[i]);
             let qs = water::lifted_saturation(p, qs, dqs, upslope, s.lapse);
             let column = s.column(i);
