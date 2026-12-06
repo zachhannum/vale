@@ -4431,7 +4431,7 @@ fn held_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls,
     let card = match globe.holding() {
         Some(_) => HeldCard::Held(globe.held_updating()),
         None if outline && globe.basin_outline().is_some() => HeldCard::Outline,
-        None => return finish_card(ctx, state, rects),
+        None => return finish_card(ctx, state, controls, rects),
     };
     let mut buttons = vec![(panels::DISCARD, theme::WARN)];
     if globe.basin_rivers() >= 2 {
@@ -4542,12 +4542,16 @@ fn canvas_card_rect(state: &AppState, rects: &Rects, size: Vec2) -> Rect {
 const FINISH_BAR: f32 = 96.0;
 
 /// The card of a stroke that works after the pen goes up, in the place of
-/// the card of a held stroke: a spinner and the state, and the progress bar
-/// of a line that goes to the GPU. It takes no touch.
-fn finish_card(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
+/// the card of a held stroke: a spinner and the state, the progress bar of
+/// a line that goes to the GPU, and the Cancel button of a stroke that can
+/// stop.
+fn finish_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, rects: &Rects) {
     let Some(finish) = state.globe.finishing() else {
         return;
     };
+    let cancel = state.globe.can_cancel_finish();
+    let button = if cancel { HELD_BUTTON + PAD } else { 0.0 };
+    let mut canceled = false;
     let (text, share) = match finish {
         Finish::Drawing(share) => (panels::DRAWING, Some(share)),
         Finish::Eroding => (panels::ERODING, None),
@@ -4564,7 +4568,7 @@ fn finish_card(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
         0.0
     };
     let size = vec2(
-        lead + text_width + bar + 2.0 * BODY_PAD,
+        lead + text_width + bar + 2.0 * BODY_PAD + button,
         PANEL_ROW + 2.0 * PAD,
     );
     let rect = canvas_card_rect(state, rects, size);
@@ -4594,7 +4598,7 @@ fn finish_card(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
             let label = egui::Label::new(label).selectable(false);
             ui.put(place, label.wrap_mode(egui::TextWrapMode::Extend));
             if let Some(share) = share {
-                let x = rect.right() - BODY_PAD - FINISH_BAR;
+                let x = rect.right() - button - BODY_PAD - FINISH_BAR;
                 let place =
                     Rect::from_min_size(pos2(x, rect.top()), vec2(FINISH_BAR, rect.height()));
                 let mut ui = ui.new_child(
@@ -4604,8 +4608,20 @@ fn finish_card(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
                 );
                 toolbox::progress_bar(&mut ui, share);
             }
+            if cancel {
+                let x = rect.right() - PAD - HELD_BUTTON;
+                let place =
+                    Rect::from_min_size(pos2(x, rect.top() + PAD), vec2(HELD_BUTTON, PANEL_ROW));
+                let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(place));
+                let name = panels::CANCEL_FINISH;
+                canceled =
+                    widgets::button_row_in(&mut ui, controls, name, true, theme::WARN).clicked();
+            }
         },
     );
+    if canceled {
+        state.globe.cancel_finish();
+    }
 }
 
 /// The workspace menu of the compact layout: the two workspaces, the Worlds

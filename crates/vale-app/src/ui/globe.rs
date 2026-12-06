@@ -2046,19 +2046,21 @@ fn held_buttons(ui: &egui::Ui, state: &mut AppState, rect: egui::Rect) {
 }
 
 /// The state of a stroke that works after the pen goes up, at the bottom of
-/// the canvas: a spinner, the state, and the progress of a line that goes to
-/// the GPU.
-fn finish_state(ui: &egui::Ui, globe: &Globe, rect: egui::Rect) {
-    use super::panels::{DRAWING, ERODING, FINISHING};
+/// the canvas: a spinner, the state, the progress of a line that goes to
+/// the GPU, and the Cancel button of a stroke that can stop.
+fn finish_state(ui: &egui::Ui, globe: &mut Globe, rect: egui::Rect) {
+    use super::panels::{CANCEL_FINISH, DRAWING, ERODING, FINISHING};
     let Some(finish) = globe.finishing() else {
         return;
     };
+    let cancel = globe.can_cancel_finish();
+    let mut canceled = false;
     let at = rect.center_bottom() - egui::vec2(0.0, 24.0);
     egui::Area::new(egui::Id::new("finish-state"))
         .order(egui::Order::Foreground)
         .fixed_pos(at)
         .pivot(egui::Align2::CENTER_BOTTOM)
-        .interactable(false)
+        .interactable(cancel)
         .show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -2071,9 +2073,13 @@ fn finish_state(ui: &egui::Ui, globe: &Globe, rect: egui::Rect) {
                         Finish::Eroding => _ = ui.label(ERODING),
                         Finish::Finishing => _ = ui.label(FINISHING),
                     }
+                    canceled = cancel && ui.button(CANCEL_FINISH).clicked();
                 });
             });
         });
+    if canceled {
+        globe.cancel_finish();
+    }
 }
 
 /// Fills the free space of `ui` with the background and reads the input of
@@ -2132,8 +2138,12 @@ pub(super) fn canvas_input(
     held_keys(ui, state);
     super::select::keys(ui, state);
     super::vertex::keys(ui, state);
+    // An undo, for example a tap of two fingers, stops an island chain
+    // before it is done.
+    let cancel = state.globe.can_cancel_finish();
     match history_input(ui, &mut state.globe.nav) {
         Some(true) => state.redo(),
+        Some(false) if cancel => state.globe.cancel_finish(),
         Some(false) => state.undo(),
         None => {}
     }
