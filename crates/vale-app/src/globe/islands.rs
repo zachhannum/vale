@@ -78,6 +78,7 @@ pub fn island_chain(
     progress.store(0, Ordering::Relaxed);
     let n = map.face_size();
     line.finish(&map);
+    let start = map.snapshot();
     map.begin_stroke();
     let mut rects: [Option<TexelRect>; FACES] = [None; FACES];
     let mut from = 0;
@@ -106,7 +107,8 @@ pub fn island_chain(
         cells.set_channel(erosion.channel);
         let (seed, branching) = erosion.branching;
         cells.set_branching(seed, branching);
-        erode_island_chain(&mut cells, &line, k, erosion.amount)
+        let before = WindowHeights::new(&start, windows[k]);
+        erode_island_chain(&mut cells, &before, &line, k, erosion.amount)
     };
     // The windows do not share ground, so the threads erode them at once.
     let threads = std::thread::available_parallelism().map_or(1, |t| t.get());

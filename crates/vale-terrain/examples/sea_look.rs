@@ -752,6 +752,7 @@ impl Strokes {
             line.push(p, FLOW);
         }
         line.finish(&map);
+        let start = map.snapshot();
         map.begin_stroke();
         let mut from = 0;
         while from < line.len() {
@@ -763,7 +764,8 @@ impl Strokes {
         let steps: Vec<_> = (island_chain_windows(&line, FACE).into_iter().enumerate())
             .map(|(k, window)| {
                 let mut erosion = erosion(&map, window, self.seed);
-                erode_island_chain(&mut erosion, &line, k, EROSION)
+                let before = WindowHeights::new(&start, window);
+                erode_island_chain(&mut erosion, &before, &line, k, EROSION)
             })
             .collect();
         for step in &steps {
