@@ -150,32 +150,6 @@ impl Humidity {
     /// the step. The outflow of a cell in a sub-step takes at most all of
     /// its water.
     pub fn prepare(&mut self, grid: &Grid, setup: &Setup, wind: &[Vector]) {
-        self.prepare_with(grid, setup, wind, None);
-    }
-
-    /// EXPERIMENT: [`Humidity::prepare`] with the rotational part of the
-    /// edge wind from the streamfunction `psi` of the wind, times `factor`.
-    pub fn prepare_with(
-        &mut self,
-        grid: &Grid,
-        setup: &Setup,
-        wind: &[Vector],
-        psi: Option<(&crate::advection::Corners, &[f64], f64)>,
-    ) {
-        let rot: Option<Vec<Vector>> = psi.map(|(_, psi, factor)| {
-            (0..grid.len())
-                .map(|i| {
-                    let mut g = [0.0; 3];
-                    for (e, w) in grid.edges(i).iter().zip(grid.lsq(i)) {
-                        g = add(g, scale(*w, psi[e.neighbor as usize] - psi[i]));
-                    }
-                    scale(
-                        crate::grid::cross(grid.center(i), g),
-                        factor / setup.radius_m,
-                    )
-                })
-                .collect()
-        });
         let h = setup.dt / self.substeps as f64;
         for i in 0..grid.len() {
             let scale = 1.0 / (grid.area(i) * setup.radius_m);
@@ -183,11 +157,7 @@ impl Humidity {
             let mut sum = 0.0;
             for k in 0..4 {
                 let length = grid.edges(i)[k].length;
-                let mut speed = edge_speed(grid, wind, i, k);
-                if let (Some(rot), Some((corners, psi, factor))) = (&rot, psi) {
-                    let exact = factor * corners.flux(psi, i, k) / (length * setup.radius_m);
-                    speed += exact - edge_speed(grid, rot, i, k);
-                }
+                let speed = edge_speed(grid, wind, i, k);
                 divergence += speed * length * scale;
                 let rate = outflow_rate(grid, setup, i, k, speed);
                 self.outflow[i][k] = rate;
