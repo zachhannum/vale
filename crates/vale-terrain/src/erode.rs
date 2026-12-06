@@ -344,6 +344,10 @@ impl BoxGrid<'_> {
 
 impl Grid for BoxGrid<'_> {
     fn neighbors(&self, i: usize) -> [u32; 8] {
+        let (width, x) = (self.width, i % self.width);
+        if x > 0 && x + 1 < width && i >= width && i + width < width * self.height {
+            return STEPS.map(|(dx, dy)| (i as i64 + dx + dy * width as i64) as u32);
+        }
         let (w, h) = (self.width as i64, self.height as i64);
         let (x, y) = ((i % self.width) as i64, (i / self.width) as i64);
         STEPS.map(|(dx, dy)| {
@@ -355,8 +359,9 @@ impl Grid for BoxGrid<'_> {
         })
     }
 
-    fn scatter(&self, i: usize, k: usize) -> f64 {
-        self.window.scatter(self.cell(i), k)
+    fn scatter_key(&self, i: usize) -> usize {
+        let (x, y) = (self.x0 + i % self.width, self.y0 + i / self.width);
+        self.window.scatter_key_at(x, y)
     }
 
     fn solid_angle(&self, i: usize) -> f64 {
@@ -375,8 +380,8 @@ impl<G: Grid> Grid for Rainy<'_, G> {
         self.grid.neighbors(i)
     }
 
-    fn scatter(&self, i: usize, k: usize) -> f64 {
-        self.grid.scatter(i, k)
+    fn scatter_key(&self, i: usize) -> usize {
+        self.grid.scatter_key(i)
     }
 
     fn solid_angle(&self, i: usize) -> f64 {
@@ -389,8 +394,8 @@ impl Grid for WindowGrid<'_> {
         self.window.neighbors(i)
     }
 
-    fn scatter(&self, i: usize, k: usize) -> f64 {
-        self.window.scatter(i, k)
+    fn scatter_key(&self, i: usize) -> usize {
+        self.window.scatter_key(i)
     }
 
     fn solid_angle(&self, i: usize) -> f64 {
@@ -730,6 +735,7 @@ pub struct Erosion {
 }
 
 /// The effect of the brushes of one step.
+#[derive(Default)]
 struct Weights {
     /// The effect at each cell.
     cells: Vec<f32>,
@@ -1133,6 +1139,51 @@ impl Erosion {
             .collect()
     }
 
+    /// The slope of the levels at each cell of the rectangle `rect` of a
+    /// window, row by row, from the cells that share a side with it, as
+    /// `routed` finds it.
+    fn window_slopes(&self, rect: (usize, usize, usize, usize)) -> Vec<f32> {
+        let (x0, y0, width, height) = rect;
+        let side = self.side;
+        let levels = &self.levels;
+        let mut slopes = Vec::with_capacity(width * height);
+        for y in y0..y0 + height {
+            let row = y * side;
+            let up = if y + 1 < side { row + side } else { row };
+            let down = if y > 0 { row - side } else { row };
+            for x in x0..x0 + width {
+                let level = |row: usize, x: usize| f32::from(levels[row + x]);
+                let east = if x + 1 < side { x + 1 } else { x };
+                let west = if x > 0 { x - 1 } else { x };
+                let dx = (level(row, east) - level(row, west)) * 0.5;
+                let dy = (level(up, x) - level(down, x)) * 0.5;
+                slopes.push((dx * dx + dy * dy).sqrt());
+            }
+        }
+        slopes
+    }
+
+    /// The levels of the cells of the rectangle `rect` of a window plus the
+    /// noise of the flow, as `routed` gives them, from their `slopes`. A cell
+    /// with no slope keeps its level, so it needs no noise.
+    fn window_routed(&self, rect: (usize, usize, usize, usize), slopes: &[f32]) -> Vec<u16> {
+        let (x0, y0, width, height) = rect;
+        let amount = (self.route_amount * ROUTE_CELLS) as f32;
+        let cells = (y0..y0 + height).flat_map(|y| (0..width).map(move |x| y * self.side + x0 + x));
+        cells
+            .zip(slopes)
+            .map(|(i, &slope)| {
+                if slope == 0.0 {
+                    return self.levels[i];
+                }
+                let level = f32::from(self.levels[i]);
+                (level + amount * slope * self.route[i])
+                    .round()
+                    .clamp(0.0, 65535.0) as u16
+            })
+            .collect()
+    }
+
     /// The flow on a grid. With no `rain`, each cell gets the same rain.
     fn drain_on(
         &self,
@@ -1286,16 +1337,35 @@ impl Erosion {
         level: impl Fn(usize, V3, u16) -> Option<u16>,
     ) {
         let side = self.side;
+        let first = self.faces().start;
+        let cells = self.cells_of(brushes);
+        let (flat_u, flat_v) = (self.flat_u.clone(), self.flat_v.clone());
+        self.lift_listed(&cells, |i, old| {
+            let (row, x) = (i / side, i % side);
+            let dir = face_dir(first + row / side, flat_u[x], flat_v[row % side]);
+            level(i, dir, old)
+        });
+    }
+
+    /// The cells under the brushes, in order.
+    pub(crate) fn cells_of(&self, brushes: &[ErodeBrush]) -> Vec<usize> {
+        let side = self.side;
         let mut cells = Vec::new();
-        self.cells_under(brushes, |_, row, x, _| cells.push((row, x)));
+        self.cells_under(brushes, |_, row, x, _| cells.push(row * side + x));
         cells.sort_unstable();
         cells.dedup();
-        let first = self.faces().start;
-        for (row, x) in cells {
-            let face = first + row / side;
-            let dir = face_dir(face, self.flat_u[x], self.flat_v[row % side]);
-            let i = row * side + x;
-            let Some(new) = level(i, dir, self.levels[i]) else {
+        cells
+    }
+
+    /// Sets each cell of `cells` to the level that `level` gives for its
+    /// index and its level, as `lift_cells` does.
+    pub(crate) fn lift_listed(
+        &mut self,
+        cells: &[usize],
+        level: impl Fn(usize, u16) -> Option<u16>,
+    ) {
+        for &i in cells {
+            let Some(new) = level(i, self.levels[i]) else {
                 continue;
             };
             self.heights[i] = f32::from(new);
@@ -1417,6 +1487,21 @@ impl Erosion {
     /// time of the step follows the size of the brushes, and not the size of
     /// the window.
     fn step_on(&mut self, brushes: &[ErodeBrush], rate: f64, near: bool) -> ErodeStep {
+        if rate.is_nan() || rate <= 0.0 {
+            return self.step_with(brushes, &Weights::default(), rate, near);
+        }
+        let weights = self.weights(brushes);
+        self.step_with(brushes, &weights, rate, near)
+    }
+
+    /// One step as `step_on` gives it, with the effect of the brushes.
+    fn step_with(
+        &mut self,
+        brushes: &[ErodeBrush],
+        weights: &Weights,
+        rate: f64,
+        near: bool,
+    ) -> ErodeStep {
         let mut step = ErodeStep {
             grid: self.grid(),
             drops: vec![0; self.heights.len()],
@@ -1433,18 +1518,27 @@ impl Erosion {
             cells: weights,
             spans,
             hits,
-        } = self.weights(brushes);
+        } = weights;
         if spans.iter().all(Option::is_none) {
             return step;
         }
-        let near = (near && matches!(self.cells, Cells::Window { .. })).then(|| self.near(&spans));
+        let near = (near && matches!(self.cells, Cells::Window { .. })).then(|| self.near(spans));
         let side = self.side;
         let box_cells = |(x0, y0, width, height): (usize, usize, usize, usize)| {
             (y0..y0 + height).flat_map(move |y| (0..width).map(move |x| y * side + x0 + x))
         };
+        let slopes = match near {
+            Some(rect) if self.routes() => self.window_slopes(rect),
+            _ => Vec::new(),
+        };
         if self.routes() {
             match near {
-                Some(rect) => self.fill_route(box_cells(rect)),
+                Some(rect) => {
+                    // A cell with no slope needs no noise.
+                    let sloped = box_cells(rect).zip(&slopes).filter(|&(_, &s)| s != 0.0);
+                    let sloped: Vec<usize> = sloped.map(|(i, _)| i).collect();
+                    self.fill_route(sloped.into_iter());
+                }
                 None if self.flow.is_none() || self.stale => self.fill_route(0..self.levels.len()),
                 None => {}
             }
@@ -1463,7 +1557,7 @@ impl Erosion {
                 };
                 let cells = box_cells(rect);
                 let levels: Vec<u16> = if self.routes() {
-                    self.routed(cells)
+                    self.window_routed(rect, &slopes)
                 } else {
                     cells.map(|i| self.levels[i]).collect()
                 };
@@ -1512,8 +1606,12 @@ impl Erosion {
             if weights[i] <= 0.0 || to == OUT {
                 continue;
             }
-            let mut to = cell(to);
             let height = self.heights[i];
+            if !limits.holds(f64::from(height)) {
+                // The cell keeps its height.
+                continue;
+            }
+            let mut to = cell(to);
             if self.routes() && height <= self.heights[to] {
                 // The noise of the flow gave a receiver that is not lower.
                 // The cell drains to its lowest neighbor.
@@ -1558,7 +1656,7 @@ impl Erosion {
             }
         }
         if self.stale {
-            step.rects = self.rects(brushes, &hits);
+            step.rects = self.rects(brushes, hits);
         }
         step
     }
@@ -1585,6 +1683,27 @@ impl Erosion {
         }
         self.add_channels(&mut sum);
         sum
+    }
+
+    /// Lowers the cells under the brushes `count` times with `rate` each
+    /// time, as `steps` does with a count of 1, and calls `between` after
+    /// each step.
+    pub(crate) fn steps_between(
+        &mut self,
+        brushes: &[ErodeBrush],
+        rate: f64,
+        count: usize,
+        mut between: impl FnMut(&mut Erosion),
+    ) {
+        let weights = if rate.is_nan() || rate <= 0.0 {
+            Weights::default()
+        } else {
+            self.weights(brushes)
+        };
+        for _ in 0..count {
+            self.step_with(brushes, &weights, rate, true);
+            between(self);
+        }
     }
 }
 
