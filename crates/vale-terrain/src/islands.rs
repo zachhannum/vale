@@ -1443,39 +1443,128 @@ mod tests {
     use crate::math::lonlat_to_dir;
 
     const KM: f64 = 6371.0;
+    const N: usize = 512;
+    const FLOOR_M: f64 = -4000.0;
+
+    fn spec(seed: u32, land: f64) -> Islands {
+        Islands {
+            radius: 300.0 / KM,
+            height_m: ISLANDS_HEIGHT_M,
+            land,
+            world_km: KM,
+            seed,
+            limits: Limits::default(),
+        }
+    }
+
+    /// A line along the equator from longitude -12 to 12.
+    fn line(spec: Islands) -> IslandLine {
+        let mut line = IslandLine::new(spec, N);
+        for i in 0..=240 {
+            line.push(lonlat_to_dir(-12.0 + 0.1 * f64::from(i), 0.0), 1.0);
+        }
+        line
+    }
+
+    /// Lays a finished line on flat floor with its erosion and its coasts.
+    fn lay(line: &mut IslandLine) -> Heightmap {
+        let elevation = Elevation::default();
+        let mut map = Heightmap::new(N, elevation.level(FLOOR_M));
+        line.finish(&map);
+        let steps: Vec<ErodeStep> = (island_chain_windows(line, N).into_iter().enumerate())
+            .map(|(k, window)| {
+                let heights = crate::flow::WindowHeights::new(&map, window);
+                let mut erosion = Erosion::window_alone(&heights);
+                erosion.set_limits(Limits::default());
+                erode_island_chain(&mut erosion, line, k, 0.5)
+            })
+            .collect();
+        map.begin_stroke();
+        let mut from = 0;
+        while from < line.len() {
+            let plan = line.plan(from);
+            map.island_chain(&plan);
+            from = plan.end;
+        }
+        for step in &steps {
+            map.erode(step);
+        }
+        map.end_stroke();
+        map
+    }
+
+    fn levels(map: &Heightmap) -> Vec<u16> {
+        let n = map.face_size() as i64;
+        (0..FACES)
+            .flat_map(|face| (0..n).flat_map(move |y| (0..n).map(move |x| (face, x, y))))
+            .map(|(face, x, y)| map.get(face, x, y))
+            .collect()
+    }
+
+    fn land(map: &Heightmap) -> usize {
+        let sea = Elevation::default().level(0.0);
+        levels(map).into_iter().filter(|&l| l > sea).count()
+    }
 
     #[test]
-    #[ignore]
-    fn manual_cross_section() {
-        let n = 2048;
-        let spec = Islands {
-            radius: ISLANDS_RADIUS_KM / KM,
-            height_m: ISLANDS_HEIGHT_M,
-            land: ISLANDS_LAND,
-            world_km: KM,
-            seed: std::env::var("SEED").map_or(0, |s| s.parse().unwrap()),
-            limits: Limits::default(),
-        };
-        let map = Heightmap::new(n, Elevation::default().level(-4000.0));
-        let mut line = IslandLine::new(spec, n);
-        for i in 0..=200 {
-            line.push(lonlat_to_dir(-10.0 + 0.1 * f64::from(i), 0.0), 1.0);
+    fn equal_strokes_give_equal_results() {
+        let a = lay(&mut line(spec(3, ISLANDS_LAND)));
+        let b = lay(&mut line(spec(3, ISLANDS_LAND)));
+        assert!(levels(&a) == levels(&b));
+        assert!(land(&a) > 0);
+        let c = lay(&mut line(spec(4, ISLANDS_LAND)));
+        assert!(levels(&a) != levels(&c));
+    }
+
+    #[test]
+    fn ground_past_the_reach_does_not_change() {
+        let mut line = line(spec(5, ISLANDS_LAND));
+        let map = lay(&mut line);
+        let floor = Elevation::default().level(FLOOR_M);
+        let reach = REACH * line.spec().radius;
+        let n = map.face_size();
+        for face in 0..FACES {
+            for y in (0..n).step_by(3) {
+                for x in (0..n).step_by(3) {
+                    let p = map.texel_dir(face, x, y);
+                    if line.line.nearest(p).0 > reach + 2.0 * FRAC_PI_2 / n as f64 {
+                        assert_eq!(map.get(face, x as i64, y as i64), floor, "{face} {x} {y}");
+                    }
+                }
+            }
         }
-        line.finish(&map);
-        let plan = line.plan_all();
-        let lon: f64 = std::env::var("LON").map_or(0.3, |s| s.parse().unwrap());
-        for lat in (-20..=20).map(|k| f64::from(k) * 0.1) {
-            let p = lonlat_to_dir(lon, lat);
-            let LinePlace::On(at) = plan.line.place(p) else {
-                println!("{lat:5.1} off");
-                continue;
-            };
-            let l = plan.level_of(Elevation::default().level(-4000.0), at, p);
-            println!(
-                "{lat:5.1} {:8.0} across {:.3}",
-                Elevation::default().meters(l),
-                at.across / spec.radius
-            );
+    }
+
+    #[test]
+    fn more_land_gives_more_land() {
+        for seed in 0..3 {
+            let few = land(&lay(&mut line(spec(seed, 0.2))));
+            let many = land(&lay(&mut line(spec(seed, 0.9))));
+            assert!(many > few, "{seed}: {few} {many}");
         }
+    }
+
+    #[test]
+    fn the_settings_go_inside_their_limits() {
+        let line = IslandLine::new(
+            Islands {
+                height_m: 1e6,
+                land: 3.0,
+                ..spec(0, 0.5)
+            },
+            N,
+        );
+        assert_eq!(line.spec().height_m, ISLANDS_HEIGHT_RANGE.1);
+        assert_eq!(line.spec().land, 1.0);
+        let line = IslandLine::new(
+            Islands {
+                height_m: 1.0,
+                land: -1.0,
+                ..spec(0, 0.5)
+            },
+            N,
+        );
+        assert_eq!(line.spec().height_m, ISLANDS_HEIGHT_RANGE.0);
+        assert_eq!(line.spec().land, 0.0);
     }
 }
