@@ -241,6 +241,8 @@ pub struct PreviewModel {
     rain_t: Vec<f64>,
     /// R6 loop: the largest low cloud of the stability (ISOTHERM_LTS).
     lts: Option<f64>,
+    /// R6 loop diagnostic: the floor of the infrared humidity (ISOTHERM_IR_RH).
+    ir_rh: Option<f64>,
     zeros: Vec<f64>,
     water: Vec<Water>,
     /// The diffusivity of each hemisphere in the last step, north first,
@@ -398,6 +400,7 @@ impl PreviewModel {
             rain_kernel,
             rain_t: vec![0.0; RAIN_BANDS],
             lts: std::env::var("ISOTHERM_LTS").ok().and_then(|v| v.parse().ok()),
+            ir_rh: std::env::var("ISOTHERM_IR_RH").ok().and_then(|v| v.parse().ok()),
             zeros: zeros(),
             out_circulation: std::array::from_fn(|_| zeros()),
             solver: Solver::new(&grid),
@@ -807,7 +810,12 @@ impl PreviewModel {
                 s.height_m[i],
                 s.humidity_scale_m,
             );
-            let lw = s.longwave_at(infrared_humidity(q, ts, ps));
+            // R6 loop diagnostic: ISOTHERM_IR_RH=x sets a floor x on the
+            // relative humidity of the infrared, to size the effect of the
+            // dry air on the OLR. Not a physical form.
+            let ir_rh = infrared_humidity(q, ts, ps);
+            let ir_rh = match self.ir_rh { Some(x) => ir_rh.max(x), None => ir_rh };
+            let lw = s.longwave_at(ir_rh);
             let optics = s.optics(st, i, cloud, self.moisture.canopy[i]);
             let albedo = optics.albedo;
             let (olr, dolr) = lw.cloudy_olr(ts, cloud);
