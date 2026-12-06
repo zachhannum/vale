@@ -48,6 +48,24 @@ fn saturation(t: f64, pressure_pa: f64) -> (f64, f64) {
     (q, q * 17.67 * 243.5 / ((t - 29.65) * (t - 29.65)))
 }
 
+/// R6 loop: the potential temperature at 700 hPa of the free air, in K,
+/// from the moist pseudo-adiabat of saturated air at `t0`, in K, and the
+/// surface pressure `ps`, in Pa: dT/dp = (R T + L q_s) / (p (c_p + L² q_s
+/// ε / (R T²))) (e.g. Wallace and Hobbs 2006, Sect. 3.7).
+fn theta_700(t0: f64, ps: f64, gas: f64, cp: f64, lv: f64) -> f64 {
+    let top = 70_000.0_f64.min(ps);
+    let steps = 12;
+    let dp = (top - ps) / steps as f64;
+    let (mut t, mut p) = (t0, ps);
+    for _ in 0..steps {
+        let q = saturation(t, p).0;
+        let slope = (gas * t + lv * q) / (p * (cp + lv * lv * q * 0.622 / (gas * t * t)));
+        t += slope * dp;
+        p += dp;
+    }
+    t * (100_000.0 / top).powf(gas / cp)
+}
+
 /// The relative humidity of the infrared of a cell with the humidity `q`
 /// and the free air at `ts`, with the saturation of the gray band.
 pub fn infrared_humidity(q: f64, ts: f64, pressure_pa: f64) -> f64 {
@@ -221,6 +239,8 @@ pub struct PreviewModel {
     rain_share: Vec<f64>,
     rain_kernel: Vec<f64>,
     rain_t: Vec<f64>,
+    /// R6 loop: the largest low cloud of the stability (ISOTHERM_LTS).
+    lts: Option<f64>,
     zeros: Vec<f64>,
     water: Vec<Water>,
     /// The diffusivity of each hemisphere in the last step, north first,
@@ -377,6 +397,7 @@ impl PreviewModel {
             rain_share,
             rain_kernel,
             rain_t: vec![0.0; RAIN_BANDS],
+            lts: std::env::var("ISOTHERM_LTS").ok().and_then(|v| v.parse().ok()),
             zeros: zeros(),
             out_circulation: std::array::from_fn(|_| zeros()),
             solver: Solver::new(&grid),
@@ -744,6 +765,18 @@ impl PreviewModel {
             self.dbg_r[i] = q / qs;
             self.moisture.rain[i] = precip;
             self.cloud[i] = water::cloud_cover(p, q / qs_cloud, rise, precip);
+            // R6 loop: ISOTHERM_LTS=max sets the low cloud of the sea from
+            // the stability of the lower troposphere, θ700 − θ_s, at
+            // 0.057 per K − 0.5573 (Klein and Hartmann 1993), up to `max`.
+            // The free air follows the moist adiabat of the convection of
+            // the band (weak temperature gradients, Sobel and Bretherton
+            // 2000).
+            if let (Some(max), false) = (self.lts, s.land[i]) {
+                let theta = theta_700(band, ps, p.gas_constant, p.cp, p.lv);
+                let theta_s = t * (100_000.0 / ps).powf(p.gas_constant / p.cp);
+                let low = (0.057 * (theta - theta_s) - 0.5573).clamp(0.0, max);
+                self.cloud[i] = self.cloud[i].max(low);
+            }
         }
     }
 
