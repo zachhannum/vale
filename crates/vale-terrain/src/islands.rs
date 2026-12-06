@@ -1689,6 +1689,52 @@ mod tests {
         levels(map).into_iter().filter(|&l| l > sea).count()
     }
 
+    /// A hash of the drops of the erosion of each group of a line, with the
+    /// flow noise `branching`.
+    fn drops_hash(seed: u32, branching: f64) -> u64 {
+        let mut line = line(spec(seed, ISLANDS_LAND));
+        let mut map = Heightmap::new(N, Elevation::default().level(FLOOR_M));
+        line.finish(&map);
+        let start = map.snapshot();
+        let mut from = 0;
+        while from < line.len() {
+            let plan = line.plan(from);
+            map.island_chain(&plan);
+            from = plan.end;
+        }
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for (k, window) in island_chain_windows(&line, N).into_iter().enumerate() {
+            let mut erosion = Erosion::window_alone(&WindowHeights::new(&map, window));
+            erosion.set_branching(seed, branching);
+            let before = WindowHeights::new(&start, window);
+            let step = erode_island_chain(&mut erosion, &before, &line, k, 1.0);
+            for &drop in step.drops() {
+                hash = (hash ^ u64::from(drop)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        hash
+    }
+
+    #[test]
+    fn the_drops_of_the_rivers_do_not_change() {
+        let mut got = Vec::new();
+        for seed in 0..3 {
+            for branching in [0.0, 0.5] {
+                got.push(drops_hash(seed, branching));
+            }
+        }
+        // The hashes of the drops before the flow skipped the sea.
+        let want = [
+            0x0e97_2304_84a3_9155,
+            0x46d7_cc9a_2b48_ec8e,
+            0xd611_cd7d_9222_99b6,
+            0x9162_4526_eed5_2dce,
+            0x214e_b0a9_ae58_3707,
+            0xae15_339e_64de_0d96,
+        ];
+        assert_eq!(got, want);
+    }
+
     #[test]
     fn equal_strokes_give_equal_results() {
         let a = lay(&mut line(spec(3, ISLANDS_LAND)));
