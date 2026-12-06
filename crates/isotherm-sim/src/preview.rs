@@ -389,6 +389,9 @@ impl PreviewModel {
         let wave_speed = air.reference_wave_speed();
         let rain_share = (0..n)
             .map(|i| rain_share(grid.lat_lon(i).0, wave_speed, setup.omega, setup.radius_m))
+            // R9 loop: ISOTHERM_RSHARE=k scales the share of the band mean
+            // (diagnostic of the weak temperature gradient of the rain).
+            .map(|w| w * std::env::var("ISOTHERM_RSHARE").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(1.0))
             .collect();
         let rain_kernel = rain_kernel(wave_speed, setup.omega, setup.radius_m);
         let mut model = PreviewModel {
