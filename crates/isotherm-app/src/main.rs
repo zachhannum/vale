@@ -30,7 +30,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?;
         println!("{text}");
         if let Ok(which) = std::env::var("ISOTHERM_REGIONS") {
-            println!("{}", isotherm_app::rain_map::regions(&ran, which == "earth")?);
+            println!(
+                "{}",
+                isotherm_app::rain_map::regions(&ran, which == "earth")?
+            );
         }
         if let Some(path) = &args.rain_map {
             println!("{}", isotherm_app::rain_map::write(&ran, args.grid, path)?);

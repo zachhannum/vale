@@ -181,9 +181,17 @@ pub fn write_pressure(app: &IsothermApp, face_size: usize, path: &Path) -> Resul
                 let t = ((v - 1012.5) / 17.5).clamp(-1.0, 1.0);
                 let c = if t < 0.0 {
                     let s = -t;
-                    [(255.0 * (1.0 - s)) as u8, (255.0 * (1.0 - 0.7 * s)) as u8, 255]
+                    [
+                        (255.0 * (1.0 - s)) as u8,
+                        (255.0 * (1.0 - 0.7 * s)) as u8,
+                        255,
+                    ]
                 } else {
-                    [255, (255.0 * (1.0 - 0.7 * t)) as u8, (255.0 * (1.0 - t)) as u8]
+                    [
+                        255,
+                        (255.0 * (1.0 - 0.7 * t)) as u8,
+                        (255.0 * (1.0 - t)) as u8,
+                    ]
                 };
                 let lon2 = lon + 360.0 / f64::from(WIDTH);
                 let lat2 = lat - 180.0 / f64::from(height);
@@ -208,7 +216,11 @@ pub fn write_pressure(app: &IsothermApp, face_size: usize, path: &Path) -> Resul
                     let s = k as f64 / steps as f64 / 0.3;
                     let (x, y) = (x0 + s * u, y0 - s * v);
                     if x >= 0.0 && y >= 0.0 && (x as u32) < WIDTH && (y as u32) < height {
-                        let c = if k > steps * 3 / 4 { [0, 0, 0] } else { [40, 40, 40] };
+                        let c = if k > steps * 3 / 4 {
+                            [0, 0, 0]
+                        } else {
+                            [40, 40, 40]
+                        };
                         image.put_pixel(x as u32, top + y as u32, image::Rgb(c));
                     }
                 }
@@ -279,7 +291,9 @@ fn itcz_width(grid: &Grid, rain: &[f32]) -> f64 {
         sums[k][0] += grid.area(i);
         sums[k][1] += grid.area(i) * f64::from(rain[i]);
     }
-    sums.iter().filter(|s| s[0] > 0.0 && s[1] / s[0] > 4.0).count() as f64
+    sums.iter()
+        .filter(|s| s[0] > 0.0 && s[1] / s[0] > 4.0)
+        .count() as f64
 }
 
 /// Loop tool (R3): the table of the rain of fixed regions, model against
@@ -307,12 +321,17 @@ pub fn regions(app: &IsothermApp, earth: bool) -> Result<String, String> {
         Some(r) => {
             let f = r.field("precipitation").ok_or("no observed rain")?;
             let months = f.months().ok_or("no observed months")?;
-            Some([f.year(), season(months, &[5, 6, 7]), season(months, &[11, 0, 1])])
+            Some([
+                f.year(),
+                season(months, &[5, 6, 7]),
+                season(months, &[11, 0, 1]),
+            ])
         }
         None => None,
     };
     let list: &[Region] = if earth { &EARTH_REGIONS } else { &NAOS_REGIONS };
-    let mut out = String::from("region            year       JJA        DJF   (model/obs mm/day)\n");
+    let mut out =
+        String::from("region            year       JJA        DJF   (model/obs mm/day)\n");
     for r in list {
         let mut sums = [[0.0f64; 2]; 6];
         for i in 0..grid.len() {
@@ -347,7 +366,10 @@ pub fn regions(app: &IsothermApp, earth: bool) -> Result<String, String> {
         }
         out += &format!(" cells {}\n", (sums[0][0] / grid.area(0)).round());
     }
-    out += &format!("ITCZ width (zonal mean >4 mm/day): model {:.0}°", itcz_width(&grid, &model[0]));
+    out += &format!(
+        "ITCZ width (zonal mean >4 mm/day): model {:.0}°",
+        itcz_width(&grid, &model[0])
+    );
     if let Some(o) = &observed {
         out += &format!(", observed {:.0}°", itcz_width(&grid, &o[0]));
     }
