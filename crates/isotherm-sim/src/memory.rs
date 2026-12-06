@@ -8,7 +8,7 @@ use isotherm_fields::{Field, KEEP_YEARS, Output, cells};
 use crate::air::Air;
 use crate::grid::Grid;
 use crate::solver::Solver;
-use crate::{circulation, ice_drift, model, ocean};
+use crate::{advection, circulation, ice_drift, model, ocean};
 
 /// The bytes of the fields of one finished year with all outputs at face
 /// size `n`, with the counts of its shared pointer and its list.
@@ -59,7 +59,9 @@ pub fn model_bytes(face_size: usize) -> u64 {
     // The land, the water, and the ice before the drift of each cell take a
     // byte each.
     let own = (model::F64_PER_CELL * 8 + 3) as u64;
-    cells * (Grid::bytes_per_cell() + ocean + own)
+    // The transport of heat: its buffers, its corners, and its bands.
+    let heat = (advection::F64_PER_CELL * 8) as u64 + advection::Corners::BYTES_PER_CELL + 6;
+    cells * (Grid::bytes_per_cell() + ocean + own + heat)
         + Solver::bytes(face_size)
         + Air::bytes(face_size)
         + crate::gyre::bytes(face_size)
@@ -94,10 +96,10 @@ mod tests {
 
     /// The bytes of a model and of a copy of its state at each face size.
     const TABLE: [(usize, u64, u64); 4] = [
-        (32, 50_460_807, 11_121_743),
-        (64, 321_627_911, 44_889_167),
-        (128, 710_323_207, 177_009_743),
-        (256, 2_265_839_111, 705_492_047),
+        (32, 59_115_495, 11_121_743),
+        (64, 333_047_399, 44_889_167),
+        (128, 732_801_895, 177_009_743),
+        (256, 2_332_554_599, 705_492_047),
     ];
 
     /// True if `got` is within 10 % of `estimate`.

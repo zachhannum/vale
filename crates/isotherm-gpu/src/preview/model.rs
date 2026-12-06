@@ -13,6 +13,7 @@
 
 use bytemuck::{Pod, Zeroable};
 use isotherm_fields::Means;
+use isotherm_sim::advection::Advection;
 use isotherm_sim::circulation::east_north;
 use isotherm_sim::grid::dot;
 use isotherm_sim::model::SNOW_BANDS;
@@ -54,8 +55,10 @@ const SUMS: u64 = 13;
 /// the sea-level temperature, the lists and the table of the bands, the
 /// rates of the inflow, the deep layer and its rates, the water, the rain,
 /// the wind, the faces of the edges, the outflow, the inflow, the share
-/// kept, and the two buffers of the humidity, the sums of the month, and
-/// the drift of the sea ice.
+/// kept, and the two buffers of the humidity, the sums of the month, the
+/// drift of the sea ice, and for the transport of the heat of the columns
+/// the tables, the cells, the two buffers of the temperature, and the
+/// lists of the bands of the fit.
 const BYTES_PER_CELL: u64 = 64
     + 32
     + 32
@@ -75,7 +78,11 @@ const BYTES_PER_CELL: u64 = 64
     + 8
     + 12
     + 4 * SUMS
-    + 48;
+    + 48
+    + 80
+    + 32
+    + 8
+    + 16;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -116,6 +123,30 @@ struct AirUniform {
     surface: f32,
     surface_land: f32,
 }
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct HeatUniform {
+    k: f32,
+    bands: u32,
+    pad: [u32; 2],
+}
+
+/// The tables of the transport of heat of a cell, as `HeatTable` in
+/// `model.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct HeatTable {
+    corner: [[u32; 4]; 4],
+    ends: u32,
+    band: u32,
+    weight: f32,
+    pad: u32,
+}
+
+/// The most bands of the fit of the transport of heat, as `MAX_FIT_BANDS`
+/// in `model.wgsl`.
+const MAX_FIT_BANDS: usize = 90;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -390,11 +421,16 @@ fn make_air(grid: &Grid, setup: &Setup, state: &State, saved: Option<&[f64]>) ->
     air
 }
 
-/// The cells of each band with their weights, in cell order: the start of
-/// each band in the list, the cell, and the weight of the hat with the area.
-fn band_lists(grid: &Grid, air: &Air) -> (Vec<u32>, Vec<u32>, Vec<f32>) {
-    let (first, second) = air.band_tables();
-    let mut lists: Vec<Vec<(u32, f32)>> = vec![Vec::new(); BANDS];
+/// The start of each band in a list of cells, the cells, and their
+/// weights.
+type BandLists = (Vec<u32>, Vec<u32>, Vec<f32>);
+
+/// The cells of each of `count` bands with their weights, in cell order,
+/// from the first band of each cell and the weight of the second: the start
+/// of each band in the list, the cell, and the weight of the hat with the
+/// area.
+fn band_lists(grid: &Grid, (first, second): (&[u16], &[f32]), count: usize) -> BandLists {
+    let mut lists: Vec<Vec<(u32, f32)>> = vec![Vec::new(); count];
     for i in 0..grid.len() {
         let k = usize::from(first[i]);
         let w1 = f64::from(second[i]);
@@ -409,6 +445,42 @@ fn band_lists(grid: &Grid, air: &Air) -> (Vec<u32>, Vec<u32>, Vec<f32>) {
     let cells = lists.iter().flatten().map(|e| e.0).collect();
     let weights = lists.iter().flatten().map(|e| e.1).collect();
     (start, cells, weights)
+}
+
+/// The tables of the transport of the heat of the columns: those of each
+/// cell, the lists of the bands of the fit, and for each band of the fit
+/// the diagonal and the off-diagonal of its normal equations, 1 if it
+/// holds cells, and 0 for its right side.
+fn heat_tables(grid: &Grid) -> (Vec<HeatTable>, BandLists, Vec<[f32; 4]>) {
+    let advection = Advection::new(grid);
+    let (cells, ends) = advection.corners().tables();
+    let (bands, projection) = advection.fit();
+    let (first, second) = bands.tables();
+    let (diagonal, off, valid) = projection.tables();
+    let count = diagonal.len();
+    assert!(count <= MAX_FIT_BANDS, "{count} bands of the fit");
+    let tables = (0..grid.len())
+        .map(|i| HeatTable {
+            corner: cells[i],
+            ends: (0..4)
+                .map(|k| (u32::from(ends[i][k][0]) | (u32::from(ends[i][k][1]) << 2)) << (4 * k))
+                .sum(),
+            band: u32::from(first[i]),
+            weight: second[i],
+            pad: 0,
+        })
+        .collect();
+    let rows = (0..count)
+        .map(|k| {
+            [
+                diagonal[k] as f32,
+                off.get(k).map_or(0.0, |&x| x as f32),
+                f32::from(u8::from(valid[k])),
+                0.0,
+            ]
+        })
+        .collect();
+    (tables, band_lists(grid, (first, second), count), rows)
 }
 
 /// The cells of each rain band, in cell order: the start of each band in
@@ -464,6 +536,12 @@ struct Pipelines {
     humid_apply: wgpu::ComputePipeline,
     humid_total: wgpu::ComputePipeline,
     humid_scale: wgpu::ComputePipeline,
+    heat_prepare: wgpu::ComputePipeline,
+    heat_advect: wgpu::ComputePipeline,
+    heat_change: wgpu::ComputePipeline,
+    heat_bands: wgpu::ComputePipeline,
+    heat_fit: wgpu::ComputePipeline,
+    heat_apply: wgpu::ComputePipeline,
 }
 
 struct Groups {
@@ -502,6 +580,15 @@ struct Groups {
     humid_apply: [wgpu::BindGroup; 2],
     humid_total: wgpu::BindGroup,
     humid_scale: wgpu::BindGroup,
+    heat_prepare: wgpu::BindGroup,
+    /// The sub-steps of the transport of heat from the first buffer of the
+    /// temperature to the second, and back.
+    heat_advect: [wgpu::BindGroup; 2],
+    /// The change of heat after an even and an odd number of sub-steps.
+    heat_change: [wgpu::BindGroup; 2],
+    heat_bands: wgpu::BindGroup,
+    heat_fit: wgpu::BindGroup,
+    heat_apply: wgpu::BindGroup,
 }
 
 /// A run of tiers 1 and 2 on the GPU.
@@ -529,6 +616,11 @@ pub struct GpuPreviewModel {
     air_bands: wgpu::Buffer,
     /// The cells of the damped mode.
     air_cells: usize,
+    /// The sub-steps of the transport of the heat of the columns in the
+    /// last step, the bands of its fit, and the uniform of its sub-steps.
+    heat_substeps: usize,
+    fit_bands: usize,
+    heat_uniform: wgpu::Buffer,
     /// The seconds of the air so far: the reduction on the GPU with its
     /// readback, the dynamics on the CPU, and the upload.
     air_seconds: [f64; 3],
@@ -737,7 +829,7 @@ impl GpuPreviewModel {
         };
         let air_uniform = gpu.uniform("isotherm air", bytemuck::bytes_of(&air_uniform));
         let tsl = gpu.zeros("isotherm sea-level temperature", n as u64 * 4);
-        let (band_start, band_cells, band_wts) = band_lists(&grid, &air);
+        let (band_start, band_cells, band_wts) = band_lists(&grid, air.band_tables(), BANDS);
         let band_start = gpu.storage("isotherm band starts", bytemuck::cast_slice(&band_start));
         let band_cells = gpu.storage("isotherm band cells", bytemuck::cast_slice(&band_cells));
         let band_wts = gpu.storage("isotherm band weights", bytemuck::cast_slice(&band_wts));
@@ -766,7 +858,7 @@ impl GpuPreviewModel {
             bytemuck::cast_slice(&rain_kernel),
         );
         let air_in = gpu.zeros("isotherm air inputs", ((BANDS + cells_d) * 4) as u64);
-        let air_coarse = gpu.zeros("isotherm air modes", cells_d as u64 * 16);
+        let air_coarse = gpu.zeros("isotherm air modes", cells_d as u64 * 32);
         let air_bands = gpu.zeros("isotherm air bands", BANDS as u64 * 16);
         let cell_band = {
             let (first, second) = air.band_tables();
@@ -812,6 +904,16 @@ impl GpuPreviewModel {
         let inflow = gpu.zeros("isotherm inflow", n as u64 * 16);
         let keep = gpu.zeros("isotherm keep", n as u64 * 4);
         let q = [0, 1].map(|_| gpu.zeros("isotherm humidity", n as u64 * 4));
+        let (heat_table, fit_lists, fit_rows) = heat_tables(&grid);
+        let fit_bands = fit_rows.len();
+        let heat_table = gpu.storage("isotherm heat tables", bytemuck::cast_slice(&heat_table));
+        let heat_cells = gpu.zeros("isotherm heat cells", n as u64 * 32);
+        let heat_t = [0, 1].map(|_| gpu.zeros("isotherm heat temperature", n as u64 * 4));
+        let fit_start = gpu.storage("isotherm fit starts", bytemuck::cast_slice(&fit_lists.0));
+        let fit_cells = gpu.storage("isotherm fit cells", bytemuck::cast_slice(&fit_lists.1));
+        let fit_wts = gpu.storage("isotherm fit weights", bytemuck::cast_slice(&fit_lists.2));
+        let fit = gpu.storage("isotherm fit", bytemuck::cast_slice(&fit_rows));
+        let heat_uniform = gpu.uniform("isotherm heat", &[0; size_of::<HeatUniform>()]);
         let coefficients: Vec<wgpu::Buffer> = chebyshev(s)
             .iter()
             .map(|c| gpu.uniform("isotherm chebyshev", bytemuck::cast_slice(c)))
@@ -853,6 +955,12 @@ impl GpuPreviewModel {
             humid_apply: pipeline("humid_apply"),
             humid_total: pipeline("humid_total"),
             humid_scale: pipeline("humid_scale"),
+            heat_prepare: pipeline("heat_prepare"),
+            heat_advect: pipeline("heat_advect"),
+            heat_change: pipeline("heat_change"),
+            heat_bands: pipeline("heat_bands"),
+            heat_fit: pipeline("heat_fit"),
+            heat_apply: pipeline("heat_apply"),
         };
         let p = &pipelines;
         let rows = solver.rows();
@@ -1186,6 +1294,58 @@ impl GpuPreviewModel {
                 &p.humid_scale,
                 &[(0, &consts), (8, &globals), (20, &water_buffer)],
             ),
+            heat_prepare: gpu.group(
+                &p.heat_prepare,
+                &[
+                    (0, &consts),
+                    (2, &terrain),
+                    (3, &state_buffer),
+                    (22, &wind),
+                    (49, &heat_uniform),
+                    (50, &heat_table),
+                    (51, &heat_cells),
+                    (53, &heat_t[0]),
+                ],
+            ),
+            heat_advect: [0, 1].map(|k| {
+                gpu.group(
+                    &p.heat_advect,
+                    &[
+                        (0, &consts),
+                        (15, &edges),
+                        (51, &heat_cells),
+                        (52, &heat_t[k]),
+                        (53, &heat_t[1 - k]),
+                    ],
+                )
+            }),
+            heat_change: [0, 1].map(|k| {
+                gpu.group(
+                    &p.heat_change,
+                    &[(0, &consts), (51, &heat_cells), (52, &heat_t[k])],
+                )
+            }),
+            heat_bands: gpu.group(
+                &p.heat_bands,
+                &[
+                    (51, &heat_cells),
+                    (54, &fit_start),
+                    (55, &fit_cells),
+                    (56, &fit_wts),
+                    (57, &fit),
+                ],
+            ),
+            heat_fit: gpu.group(&p.heat_fit, &[(49, &heat_uniform), (57, &fit)]),
+            heat_apply: gpu.group(
+                &p.heat_apply,
+                &[
+                    (0, &consts),
+                    (3, &state_buffer),
+                    (50, &heat_table),
+                    (51, &heat_cells),
+                    (57, &fit),
+                ],
+            ),
         };
         let gpu_bytes = solver.bytes() + n as u64 * BYTES_PER_CELL;
         let mut model = GpuPreviewModel {
@@ -1197,6 +1357,9 @@ impl GpuPreviewModel {
             air_coarse,
             air_bands,
             air_cells: cells_d,
+            heat_substeps: 1,
+            fit_bands,
+            heat_uniform,
             air_seconds: [0.0; 3],
             current: [vec![0.0; n], vec![0.0; n]],
             substeps: 1,
@@ -1333,6 +1496,12 @@ impl GpuPreviewModel {
         self.humidity_substeps
     }
 
+    /// The sub-steps of the transport of the heat of the columns in the
+    /// last step.
+    pub fn heat_substeps(&self) -> usize {
+        self.heat_substeps
+    }
+
     /// The state of the last solve, as of the last readback.
     pub fn solve_stats(&self) -> SolveStats {
         self.stats
@@ -1407,16 +1576,33 @@ impl GpuPreviewModel {
         if !self.air.is_healthy() {
             return Err("The air is not finite.".to_owned());
         }
+        let dt = self.setup.dt;
+        self.heat_substeps = self.air.heat_substeps(dt);
+        let heat = HeatUniform {
+            k: (dt / self.heat_substeps as f64 * self.setup.moving_capacity
+                / (self.setup.radius_m * self.setup.radius_m)) as f32,
+            bands: self.fit_bands as u32,
+            pad: [0; 2],
+        };
         let (wind, pressure) = self.air.mode_fields();
+        let (psi_d, psi_z) = self.air.psi_parts();
         let coarse: Vec<[f32; 4]> = wind
             .iter()
             .zip(pressure)
-            .map(|(u, p)| [u[0], u[1], u[2], *p].map(|x| x as f32))
+            .zip(psi_d)
+            .flat_map(|((u, p), psi)| {
+                [
+                    [u[0], u[1], u[2], *p].map(|x| x as f32),
+                    [*psi as f32, 0.0, 0.0, 0.0],
+                ]
+            })
             .collect();
         let zonal = self.air.zonal();
         let bands: Vec<[f32; 4]> = (0..BANDS)
-            .map(|k| [zonal.u2[k], zonal.v_surface[k], zonal.slp_pa[k], 0.0].map(|x| x as f32))
+            .map(|k| [zonal.u2[k], zonal.v_surface[k], zonal.slp_pa[k], psi_z[k]].map(|x| x as f32))
             .collect();
+        gpu.queue
+            .write_buffer(&self.heat_uniform, 0, bytemuck::bytes_of(&heat));
         gpu.queue
             .write_buffer(&self.air_coarse, 0, bytemuck::cast_slice(&coarse));
         gpu.queue
@@ -1462,6 +1648,27 @@ impl GpuPreviewModel {
         self.solver.encode(&mut pass);
         pass.set_pipeline(&p.update);
         pass.set_bind_group(0, &g.update, &[]);
+        pass.dispatch_workgroups(cells, 1, 1);
+        // The wind carries the heat of the columns.
+        pass.set_pipeline(&p.heat_prepare);
+        pass.set_bind_group(0, &g.heat_prepare, &[]);
+        pass.dispatch_workgroups(cells, 1, 1);
+        pass.set_pipeline(&p.heat_advect);
+        for k in 0..self.heat_substeps {
+            pass.set_bind_group(0, &g.heat_advect[k % 2], &[]);
+            pass.dispatch_workgroups(cells, 1, 1);
+        }
+        pass.set_pipeline(&p.heat_change);
+        pass.set_bind_group(0, &g.heat_change[self.heat_substeps % 2], &[]);
+        pass.dispatch_workgroups(cells, 1, 1);
+        pass.set_pipeline(&p.heat_bands);
+        pass.set_bind_group(0, &g.heat_bands, &[]);
+        pass.dispatch_workgroups(self.fit_bands as u32, 1, 1);
+        pass.set_pipeline(&p.heat_fit);
+        pass.set_bind_group(0, &g.heat_fit, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+        pass.set_pipeline(&p.heat_apply);
+        pass.set_bind_group(0, &g.heat_apply, &[]);
         pass.dispatch_workgroups(cells, 1, 1);
         // The sea ice drifts with the wind. The passes of the room alternate
         // between two slots, and the last pass writes `take`.

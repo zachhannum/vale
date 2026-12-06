@@ -6,6 +6,7 @@
 
 #![allow(clippy::needless_range_loop)]
 
+use crate::advection::{self, Corners, Streamfunction};
 use crate::circulation::east_north;
 use crate::grid::{FACES, Grid, Vector, add, cross, scale, sub};
 use crate::ops::{QuadraticGradient, Stencil, tangent_part};
@@ -22,6 +23,7 @@ pub const DYNAMICS_SIZE: usize = 32;
 /// and the largest number of iterations.
 pub const TOLERANCE: f64 = 1e-6;
 pub const MAX_ITERATIONS: usize = 1000;
+
 /// The days of the spin-up of the zonal model.
 const SPIN_UP_DAYS: f64 = 60.0;
 /// Whether the precipitation of the step before heats the damped mode. It
@@ -125,6 +127,10 @@ impl Bands {
         w0 * bands[k] + w1 * bands[k + 1]
     }
 
+    pub fn heap_bytes(&self) -> u64 {
+        (self.first.capacity() * 2 + self.second.capacity() * 4) as u64
+    }
+
     /// The face-grid tables of the bands: the first band of each cell and
     /// the weight of the second.
     pub fn tables(&self) -> (&[u16], &[f32]) {
@@ -211,14 +217,14 @@ impl Bands {
 /// The removal of the zonal mean from a field: the least-squares fit of the
 /// field by the hats of the bands, subtracted from it. The bands of the
 /// result then have the mean 0.
-struct Projection {
+pub struct Projection {
     diagonal: Vec<f64>,
     off: Vec<f64>,
     valid: Vec<bool>,
 }
 
 impl Projection {
-    fn new(bands: &Bands, areas: &[f64]) -> Projection {
+    pub(crate) fn new(bands: &Bands, areas: &[f64]) -> Projection {
         let count = bands.count;
         let mut diagonal = vec![0.0; count];
         let mut off = vec![0.0; count - 1];
@@ -249,8 +255,15 @@ impl Projection {
         }
     }
 
+    /// The diagonal and the off-diagonal of the normal equations of the
+    /// fit, and whether each band holds cells. The right side of a band
+    /// that holds no cells is 0.
+    pub fn tables(&self) -> (&[f64], &[f64], &[bool]) {
+        (&self.diagonal, &self.off, &self.valid)
+    }
+
     /// Subtracts the fit from `x`.
-    fn remove(&self, bands: &Bands, areas: &[f64], x: &mut [f64]) {
+    pub(crate) fn remove(&self, bands: &Bands, areas: &[f64], x: &mut [f64]) {
         let count = bands.count;
         let mut rhs = vec![0.0; count];
         for (i, &a) in areas.iter().enumerate() {
@@ -345,6 +358,21 @@ pub struct Air {
     gradient: QuadraticGradient,
     wind: Vec<Vector>,
     pressure: Vec<f64>,
+    /// The solve of the streamfunction on the grid of the damped mode.
+    poisson: Streamfunction,
+    /// The streamfunction of the rotational part of the wind of the lower
+    /// layer of the damped mode, in m²/s.
+    psi_d: Vec<f64>,
+    /// The streamfunction of the zonal wind of the lower layer at the center
+    /// of each band, in m²/s.
+    psi_z: [f64; BANDS],
+    /// The streamfunction of the lower layer at each cell, in m²/s.
+    psi: Vec<f64>,
+    /// The corners of the grid of the damped mode, and the streamfunction
+    /// of the lower layer at its cells, for the sub-steps of the transport
+    /// of heat.
+    corners_d: Corners,
+    psi_coarse: Vec<f64>,
     planet: Planet,
     warm: bool,
     iterations: usize,
@@ -463,6 +491,12 @@ impl Air {
             gradient: QuadraticGradient::new(&grid_d),
             wind: vec![[0.0; 3]; grid.len()],
             pressure: vec![planet.surface_pressure_pa; grid.len()],
+            poisson: Streamfunction::new(&grid_d, planet.radius_m),
+            psi_d: vec![0.0; cells],
+            psi_z: [0.0; BANDS],
+            psi: vec![0.0; grid.len()],
+            corners_d: Corners::new(&grid_d),
+            psi_coarse: vec![0.0; cells],
             grid_d,
             planet,
             warm: false,
@@ -615,6 +649,31 @@ impl Air {
             // pressure at the ground changes by ρ g′ η h₁ / H = ρ g′ η / 2.
             self.pressure_d[i] = 0.5 * density * g_prime * self.eta[i];
         }
+        self.streamfunction();
+    }
+
+    /// Sets the streamfunction of the rotational part of the wind of the
+    /// lower layer: `∇²ψ_d = ζ` for the damped mode, and
+    /// `ψ_z = −R ∫ u₂ dφ` for the zonal wind.
+    fn streamfunction(&mut self) {
+        let radius = self.planet.radius_m;
+        self.poisson.solve(
+            &self.grid_d,
+            &self.wind_d,
+            1.0 / SURFACE_FACTOR,
+            radius,
+            &mut self.psi_d,
+        );
+        // The trapezoid rule from the south pole, where the wind is 0.
+        let u2 = &self.zonal.output().u2;
+        let step = std::f64::consts::PI / BANDS as f64;
+        let mut psi = -radius * 0.5 * u2[0] * 0.5 * step;
+        for k in 0..BANDS {
+            if k > 0 {
+                psi -= radius * 0.5 * (u2[k - 1] + u2[k]) * step;
+            }
+            self.psi_z[k] = psi;
+        }
     }
 
     /// Sets the wind and the pressure of each cell from the zonal outputs and
@@ -624,20 +683,23 @@ impl Air {
         let ps = setup.atmosphere.surface_pressure_pa;
         for i in 0..grid.len() {
             let c = grid.center(i);
-            let (wind_d, pressure_d) = match &self.spline {
-                None => (self.wind_d[i], self.pressure_d[i]),
+            let (wind_d, pressure_d, psi_d) = match &self.spline {
+                None => (self.wind_d[i], self.pressure_d[i], self.psi_d[i]),
                 Some(table) => {
                     let (face, x, y) = grid.face_xy(i);
                     let mut u = [0.0; 3];
                     let mut p = 0.0;
+                    let mut psi = 0.0;
                     for (cell, w) in table.corners(face, x, y) {
                         let w = f64::from(w);
                         u = add(u, scale(self.wind_d[cell], w));
                         p += w * self.pressure_d[cell];
+                        psi += w * self.psi_d[cell];
                     }
-                    (tangent_part(u, c), p)
+                    (tangent_part(u, c), p, psi)
                 }
             };
+            self.psi[i] = self.bands.value(i, &self.psi_z) + psi_d;
             let (east, north) = east_north(c);
             // The north wind of the zonal model is already the wind at 10 m.
             let factor = surface_factor(setup.land[i]);
@@ -653,6 +715,35 @@ impl Air {
     /// The surface wind of each cell, as a tangent vector in m/s.
     pub fn wind(&self) -> &[Vector] {
         &self.wind
+    }
+
+    /// The streamfunction of the rotational part of the wind of the lower
+    /// layer at each cell, in m²/s.
+    pub fn psi(&self) -> &[f64] {
+        &self.psi
+    }
+
+    /// The streamfunction of the damped mode on its grid, and that of the
+    /// zonal wind at the center of each band, in m²/s.
+    pub fn psi_parts(&self) -> (&[f64], &[f64; BANDS]) {
+        (&self.psi_d, &self.psi_z)
+    }
+
+    /// The sub-steps of the transport of heat for a step of `dt` seconds,
+    /// from the streamfunction on the grid of the damped mode. A cell of
+    /// the model grid is smaller by the ratio of the grids, and the flux of
+    /// its edges too, so its outflow is larger by the ratio.
+    pub fn heat_substeps(&mut self, dt: f64) -> usize {
+        for i in 0..self.grid_d.len() {
+            self.psi_coarse[i] = self.psi_d[i] + self.bands_d.value(i, &self.psi_z);
+        }
+        let rate = advection::largest_rate(
+            &self.grid_d,
+            &self.corners_d,
+            &self.psi_coarse,
+            self.planet.radius_m,
+        );
+        advection::substeps_for(rate * self.ratio as f64, dt)
     }
 
     /// The sea-level pressure of each cell, in Pa.
@@ -759,6 +850,9 @@ impl Air {
             &self.ones,
             &self.pressure_d,
             &self.pressure,
+            &self.psi_d,
+            &self.psi,
+            &self.psi_coarse,
         ]
         .iter()
         .map(|v| v.capacity())
@@ -772,6 +866,8 @@ impl Air {
             + self.grid_d.heap_bytes()
             + self.gradient.heap_bytes()
             + self.solver.heap_bytes()
+            + self.poisson.heap_bytes()
+            + self.corners_d.heap_bytes()
             + self.spline.as_ref().map_or(0, SplineTable::heap_bytes)
     }
 
@@ -786,10 +882,11 @@ impl Air {
             .iter()
             .map(|&k| Stencil::mixed_bytes(k))
             .sum();
-        let solver = Solver::bytes(n_d) - mixed;
-        // The fields of the damped mode, the wind and the pressure of the
-        // model grid, and the tables of the bands.
-        let f64s = 10 * cells_d + cells;
+        let solver = Solver::bytes(n_d) - mixed + Streamfunction::bytes(n_d);
+        // The fields of the damped mode, the wind, the pressure, and the
+        // streamfunction of the model grid, and the tables of the bands.
+        let f64s = 12 * cells_d + 2 * cells;
+        let corners = cells_d * Corners::BYTES_PER_CELL;
         let vectors = 3 * (2 * cells_d + cells);
         let tables = 6 * (cells + cells_d);
         let spline = if n > n_d {
@@ -798,6 +895,6 @@ impl Air {
             0
         };
         let gradient = cells_d * QuadraticGradient::BYTES_PER_CELL;
-        grid + gradient + solver + (f64s + vectors) * 8 + tables + spline
+        grid + gradient + solver + corners + (f64s + vectors) * 8 + tables + spline
     }
 }

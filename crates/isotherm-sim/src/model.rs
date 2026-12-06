@@ -189,7 +189,7 @@ pub struct Params {
     pub cloud_humidity_shift: f64,
     pub cloud_speed: f64,
     /// The depth of the boundary layer, in m, whose convergence lifts the
-    /// air at its top.
+    /// air at its top, and whose heat the wind of the lower layer carries.
     pub boundary_layer_m: f64,
     /// The cloud of convection, `a + b ln P` with `P` in mm/day, and its
     /// largest value.
@@ -311,7 +311,7 @@ impl Params {
             break_distance: Closure::EARTH.break_distance,
             ocean_diffusivity: 2.6e3,
             ocean_deep_m: 350.0,
-            eddy_exponent: 2.6,
+            eddy_exponent: 2.0,
             reference_gradient: 6.3e-6,
             current_heat: 1.0,
             max_rotation_factor: 100.0,
@@ -690,7 +690,7 @@ pub const HUMIDITY_CYCLES: usize = 3;
 /// The f64 buffers of a model for each cell, other than the ones of the
 /// ocean and the circulation: the terrain, the state, the water, the
 /// coupling, and the outputs.
-pub const F64_PER_CELL: usize = 65 + 3 * SNOW_BANDS;
+pub const F64_PER_CELL: usize = 66 + 3 * SNOW_BANDS;
 
 /// Takes the tag off a saved air of the SD model at face size `n`. An air of
 /// another length keeps its last value, so it does not fit the air of the

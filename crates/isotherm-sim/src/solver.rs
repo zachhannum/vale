@@ -33,7 +33,7 @@ pub const OMEGA: f64 = 0.8;
 /// and `w·x`.
 pub const F64_PER_CELL: usize = 7;
 /// The f64 buffers of [`Bicgstab`] for each cell.
-const BICGSTAB_F64_PER_CELL: usize = 10;
+const BICGSTAB_F64_PER_CELL: usize = 11;
 
 fn dot(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
@@ -284,6 +284,8 @@ pub struct Bicgstab {
     y: Vec<f64>,
     z: Vec<f64>,
     weighted: Vec<f64>,
+    /// The iterate with the smallest residual.
+    best: Vec<f64>,
 }
 
 impl Bicgstab {
@@ -301,6 +303,7 @@ impl Bicgstab {
             y: zeros(),
             z: zeros(),
             weighted: zeros(),
+            best: zeros(),
         }
     }
 
@@ -320,6 +323,7 @@ impl Bicgstab {
             &self.y,
             &self.z,
             &self.weighted,
+            &self.best,
         ]
         .iter()
         .map(|v| v.capacity())
@@ -328,7 +332,10 @@ impl Bicgstab {
     }
 
     /// Solves `diag·x − c ∇²(w·x) = b` for `x`, from `x = 0`, to a residual
-    /// of `tolerance` relative to `b`. Returns the number of iterations.
+    /// of `tolerance` relative to `b`. Returns the number of iterations. A
+    /// solve that stops without the tolerance keeps the iterate with the
+    /// smallest residual, because BiCGSTAB can diverge on a nearly singular
+    /// system.
     #[allow(clippy::too_many_arguments)]
     pub fn solve(
         &mut self,
@@ -353,6 +360,8 @@ impl Bicgstab {
         if limit == 0.0 {
             return 0;
         }
+        self.best.fill(0.0);
+        let mut best = limit / tolerance;
         let (mut rho, mut alpha, mut omega) = (1.0, 1.0, 1.0);
         for iteration in 1..=MAX_ITERATIONS {
             let rho_new = dot(&self.r_hat, &self.r);
@@ -373,7 +382,8 @@ impl Bicgstab {
             );
             alpha = rho / dot(&self.r_hat, &self.v);
             if !alpha.is_finite() {
-                // A breakdown: keep the iterate.
+                // A breakdown.
+                x.copy_from_slice(&self.best);
                 return iteration;
             }
             for i in 0..n {
@@ -408,10 +418,18 @@ impl Bicgstab {
                 *x += alpha * self.y[i] + omega * self.z[i];
                 self.r[i] = self.s[i] - omega * self.t[i];
             }
-            if dot(&self.r, &self.r).sqrt() < limit {
+            let size = dot(&self.r, &self.r).sqrt();
+            if size < limit {
                 return iteration;
             }
+            if size < best {
+                best = size;
+                self.best.copy_from_slice(x);
+            } else if !size.is_finite() {
+                break;
+            }
         }
+        x.copy_from_slice(&self.best);
         MAX_ITERATIONS
     }
 }
@@ -545,6 +563,12 @@ impl Solver {
             }
         }
         bytes + cells(*sizes.last().unwrap()) * (BICGSTAB_F64_PER_CELL * 8) as u64
+    }
+
+    /// The heap bytes of the buffers of GMRES at face size `n`, which the
+    /// first call of [`Solver::solve_gmres`] makes.
+    pub fn krylov_bytes(n: usize) -> u64 {
+        (crate::grid::FACES * n * n * (3 + 2 * RESTART + 1) * 8) as u64
     }
 
     /// The Laplacian of the grid.

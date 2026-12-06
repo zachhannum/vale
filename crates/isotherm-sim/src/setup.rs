@@ -110,6 +110,11 @@ pub struct Setup {
     /// The scale height of the specific humidity, in m, which is also the
     /// depth of the column.
     pub humidity_scale_m: f64,
+    /// The heat capacity of the air that the wind of the lower layer
+    /// carries across the edges, in J/(m² K): the share `1 − e^(−H_bl/H_s)`
+    /// of the mass of the column in the boundary layer, with the scale
+    /// height `H_s`.
+    pub moving_capacity: f64,
     /// The share of the evaporation of a wet surface that the ground
     /// gives, from its surface resistance.
     pub ground_wetness: f64,
@@ -223,6 +228,10 @@ impl Setup {
             column_kg: air_density * params.humidity_depth_m,
             evaporation_factor: atmosphere.humidity.evaporation_factor(),
             humidity_scale_m: params.humidity_depth_m,
+            moving_capacity: {
+                let scale_height = params.gas_constant * params.standard_temperature_k / g;
+                ps * params.cp / g * (1.0 - (-params.boundary_layer_m / scale_height).exp())
+            },
             ground_wetness: crate::water::ground_wetness(&params, air_density),
             albedo_sea: params.albedo(params.albedo_sea, visible),
             albedo_snow: params.albedo(params.albedo_snow, visible),

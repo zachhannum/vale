@@ -229,7 +229,7 @@ The eddies of the mid-latitudes carry more heat when the gradient of the tempera
 D = D_0 (p_s / p_0) (Ω_0 / Ω)² (G / G_0)^n
 ```
 
-`G` is the difference of the mean air temperature at sea level between the bands 25° to 35° and 45° to 55° of the hemisphere, over the distance between them. An edge between the hemispheres takes the mean of their two values. The exponent of Lu et al., 3, gives an Arctic that takes in about 155 W/m² in winter, so `n = 2.6` is tuned to the energy budget of the north polar cap of Serreze et al. (2007), Table 1: a convergence of about 110 W/m² in winter and 94 W/m² in summer. `D_0 = 0.88 × 10⁶ m²/s` at `G_0 = 6.3 × 10⁻⁶ K/m` is tuned to the checks of the Earth preset. Hwang and Frierson (2010) give `1.06 × 10⁶ m²/s` for a model without an ice-albedo feedback. Lu et al. tested the form in an energy balance model of the yearly mean, not of the seasons.
+`G` is the difference of the mean air temperature at sea level between the bands 25° to 35° and 45° to 55° of the hemisphere, over the distance between them. An edge between the hemispheres takes the mean of their two values. The exponent of Lu et al., 3, gives an Arctic that takes in about 155 W/m² in winter. The energy budget of the north polar cap of Serreze et al. (2007), Table 1, is a convergence of about 110 W/m² in winter and 94 W/m² in summer. The wind of the section "Transport of heat by the wind" carries a part of that heat, so `n = 2` is tuned to the checks of the Earth preset. `D_0 = 0.88 × 10⁶ m²/s` at `G_0 = 6.3 × 10⁻⁶ K/m` is tuned to the checks of the Earth preset. Hwang and Frierson (2010) give `1.06 × 10⁶ m²/s` for a model without an ice-albedo feedback. Lu et al. tested the form in an energy balance model of the yearly mean, not of the seasons.
 
 Sources: Hwang and Frierson (2010), Frierson, Held, and Zurita-Gotor (2007), Bolton (1980), Williams and Kasting (1997), Lu et al. (2022), Serreze et al. (2007).
 
@@ -366,7 +366,7 @@ Each constant of tier 1 has a source, is a physical constant, or is tuned. The v
 | `k_CO2`, `k_CH4` | 5.35 / 110, 1.14 / 110 | Myhre et al. (1998) |
 | Exponent of the pressure `n` | 2 | Robinson and Catling (2012), Eq. 6, p. 3 |
 | `D_0`, `G_0` | 0.88 × 10⁶ m²/s, 6.3 × 10⁻⁶ K/m | Tuned to the checks of the Earth preset |
-| Exponent of the gradient in `D` | 2.6 | Tuned to the energy budget of the north polar cap of Serreze et al. (2007) |
+| Exponent of the gradient in `D` | 2 | Tuned to the checks of the Earth preset, with the transport of heat by the wind |
 | Largest factor of `D` from a slow rotation | 100 | Numerical limit |
 | `ρ c_p C_H \|U\|`, `β` | 13.7 W/(m² K), 0.25 | Tuned to the checks of the Earth preset |
 | Weight of the air in the surface air temperature `w` | 0.55 | Tuned to the checks of the Earth preset |
@@ -515,6 +515,30 @@ The zonal model steps in sub-steps. Each sub-step is a three-stage Runge-Kutta s
 The damped mode, which gives the wind and the pressure that vary with longitude, is solved with restarted GMRES (Saad and Schultz 1986), with one V-cycle as the preconditioner, to a relative residual of 10⁻⁶. The wind of the damped mode takes the gradient of `η` from a weighted least-squares fit of a quadratic to the cells around each cell (the 4 neighbors and the cells at the corners, 4 or, at a corner of the cube, 3). Its error is of second order on each cell. Its pressure at the ground is `ρ g′ η / 2`: under a rigid lid with no flow of the whole column, a rise `η` of the interface changes the pressure at the ground by `ρ g′ η h₁ / H`.
 
 Sources: Gent and McWilliams (1990), Green (1970), Held (1975), Held (2000), Held and Larichev (1996), Held and Suarez (1994), Saad and Schultz (1986), Shu and Osher (1988), Stone (1972), Stull (1988), Vallis (2017).
+
+### Transport of heat by the wind
+
+The wind of the lower layer carries the heat of the boundary layer of each column. Only the rotational part of the wind carries it, so a uniform temperature stays uniform. The streamfunction `ψ` of the rotational part has two parts. The zonal wind `u₂` of the lower layer gives `ψ_z = −a ∫ u₂ dφ`, from the south pole. The wind of the lower layer of the damped mode, the wind at 10 m over `c_s`, gives `ψ_d` from its vorticity `ζ` (Holton and Hakim 2013):
+
+```
+∇² ψ_d = ζ
+ψ = ψ_z + ψ_d
+```
+
+The vorticity of a cell of the damped mode is the circulation of the wind at the midpoints of its edges over its area. One solve of GMRES with one V-cycle as the preconditioner gives `ψ_d`, to a relative residual of 10⁻¹⁰. The meridional wind of the zonal model has no rotational part, so it carries no heat.
+
+The flux of an edge is `ψ` at its end minus `ψ` at its start, as on the C grid of Arakawa and Lamb (1977). `ψ` at a corner is the mean of the cells that meet there. The fluxes of a cell thus sum to 0, and both cells of an edge use the same flux. The step is a first-order upwind step in flux form:
+
+```
+C_i ∂T_i/∂t = −(C_m / A_i) Σ_k Φ_k T_up
+C_m = (p_s c_p / g) (1 − exp(−H_bl / H_s))
+```
+
+`Φ_k` is the flux of edge `k` out of the cell, `T_up` is the temperature of the cell upwind of the edge, and `A_i` is the area of the cell. `C_m` is the heat capacity of the air below the top of the boundary layer, `H_bl = 1.5 km`, with the scale height `H_s = R T_0 / g`. Stull (2017), p. 690, gives a depth of 200 m to 4 km for the boundary layer. The land and sea contrast of the temperature in winter is shallow, so the air above the boundary layer carries less of it. `C_i` is the heat capacity of the air, plus that of the mixed layer of the sea over open water. The ground and the floes keep their own temperatures. The sum of `A_i C_i T_i` thus changes only by round-off. The sub-steps keep the outflow of each cell in one sub-step at most 0.8 of its air, with at most 32 sub-steps. The count comes from `ψ` on the grid of the damped mode, times the ratio of the grids.
+
+The diffusion of the moist static energy already carries the zonal-mean heat transport. So the step then takes the least-squares fit of the bands from the change of heat of each cell, as the damped mode does for its forcing. The change thus has no zonal mean.
+
+Sources: Holton and Hakim (2013), Arakawa and Lamb (1977), Stull (2017).
 
 ### Humidity and evaporation
 
@@ -918,7 +942,7 @@ An experiment can change only these constants, and only inside their ranges. A r
 | The width of the smoothing of `h2e` | `smooth_width` | 1.4 `L_R` | 0.7 to 2.1 `L_R` | Tuned |
 | The distance of the breaking | `break_distance` | 3.5 `L_R` | 2 to 5 `L_R` | Tuned |
 | `D_0` | `d0` | 0.88 × 10⁶ m²/s | 0.6 × 10⁶ to 1.2 × 10⁶ m²/s | Tuned. The range holds the value of Hwang and Frierson (2010), 1.06 × 10⁶ m²/s |
-| `n` | `eddy_exponent` | 2.6 | 2 to 3 | Tuned. The range holds the value of Lu et al. (2022), 3 |
+| `n` | `eddy_exponent` | 2 | 2 to 3 | Tuned. The range holds the value of Lu et al. (2022), 3 |
 | `G_0` | `reference_gradient` | 6.3 × 10⁻⁶ K/m | 4 × 10⁻⁶ to 9 × 10⁻⁶ K/m | Tuned |
 | `K_o` | `ocean_diffusivity` | 2.6 × 10³ m²/s | 1.3 × 10³ to 5.2 × 10³ m²/s | Tuned |
 | The share of the heat of the currents | `current_heat` | 1 | 0.5 to 1 | Tuned. 1 carries all of it |

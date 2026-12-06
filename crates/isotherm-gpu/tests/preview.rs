@@ -237,6 +237,9 @@ fn a_gpu_step_matches_the_cpu_step() {
         cpu.step();
         model.step();
         check_air(n, &model, &cpu);
+        let substeps = cpu.advection().substeps();
+        eprintln!("n={n} heat transport: {substeps} sub-steps");
+        assert_eq!(model.heat_substeps(), substeps, "n={n} heat sub-steps");
         let (g, c) = (model.state(), cpu.state());
         let fields = [
             ("temperature", &g.temperature, &c.temperature, 0.01, 0.0),
