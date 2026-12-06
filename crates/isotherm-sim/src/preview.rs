@@ -14,10 +14,10 @@ static GMS: std::sync::OnceLock<Option<(f64, f64, f64)>> = std::sync::OnceLock::
 static GMS_D: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
 static STC: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
 static SLW: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
-static EIS: std::sync::OnceLock<Option<[f64; 5]>> = std::sync::OnceLock::new();
+static EIS: std::sync::OnceLock<Option<[f64; 6]>> = std::sync::OnceLock::new();
 
-/// R12 loop: ISOTHERM_EIS=max,rh,blend,overlap,warm.
-fn eis_switch() -> Option<[f64; 5]> {
+/// R12 loop: ISOTHERM_EIS=max,rh,blend,overlap,warm,mix_km.
+fn eis_switch() -> Option<[f64; 6]> {
     *EIS.get_or_init(|| {
         let v = std::env::var("ISOTHERM_EIS").ok()?;
         let x: Vec<f64> = v.split(',').filter_map(|x| x.parse().ok()).collect();
@@ -28,6 +28,7 @@ fn eis_switch() -> Option<[f64; 5]> {
             get(2, 0.0),
             get(3, 0.0),
             get(4, 0.0),
+            get(5, 0.0),
         ])
     })
 }
@@ -929,6 +930,31 @@ impl PreviewModel {
                 near[2] / near[3]
             };
         }
+        // R12 loop: the warm sector of the EIS cloud after Juckes (2000):
+        // the free air follows the moist adiabat of surface air with the
+        // mean moist static energy plus half its standard deviation, the
+        // deviation a mixing length times the meridional gradient of the
+        // zonal mean (Frierson et al. 2006).
+        let mut warm_h = vec![0.0; RAIN_BANDS];
+        if let Some(e) = eis_switch().filter(|e| e[5] > 0.0) {
+            let mut sums = vec![[0.0; 2]; RAIN_BANDS];
+            for (i, &k) in self.rain_band.iter().enumerate() {
+                let a = self.grid.area(i);
+                let t = self.state.temperature[i];
+                let h = p.cp * t + p.lv * e[1] * saturation(t, ps).0;
+                sums[usize::from(k)][0] += a * h;
+                sums[usize::from(k)][1] += a;
+            }
+            let mean: Vec<f64> = sums.iter().map(|x| x[0] / x[1].max(1e-30)).collect();
+            let dy = 2f64.to_radians() * s.radius_m;
+            for k in 0..RAIN_BANDS {
+                let (lo, hi) = (k.saturating_sub(1), (k + 1).min(RAIN_BANDS - 1));
+                if sums[lo][1] > 0.0 && sums[hi][1] > 0.0 && hi > lo {
+                    let grad = (mean[hi] - mean[lo]) / ((hi - lo) as f64 * dy);
+                    warm_h[k] = 0.5 * e[5] * 1000.0 * grad.abs();
+                }
+            }
+        }
         for i in 0..n {
             // The humidity of the cell is that of sea level, as its
             // temperature is.
@@ -1071,8 +1097,22 @@ impl PreviewModel {
             // (100 − RH%)/5 K (Lawrence 2005). `overlap` 1 overlaps the low
             // cloud at random with the cloud of the humidity, 0 takes the
             // larger.
-            if let (Some([max, rh, blend, overlap, warm]), false) = (eis_switch(), s.land[i]) {
-                let local = t + warm;
+            if let (Some([max, rh, blend, overlap, warm, mix]), false) = (eis_switch(), s.land[i]) {
+                let local = if mix > 0.0 {
+                    // The temperature of air at `rh` with the moist static
+                    // energy of the warm sector.
+                    let h = p.cp * t
+                        + p.lv * rh * saturation(t, ps).0
+                        + warm_h[usize::from(self.rain_band[i])];
+                    let mut x = t;
+                    for _ in 0..6 {
+                        let (q, dq) = saturation(x, ps);
+                        x -= (p.cp * x + p.lv * rh * q - h) / (p.cp + p.lv * rh * dq);
+                    }
+                    x
+                } else {
+                    t + warm
+                };
                 let t0 = if blend > 0.0 {
                     w * band + (1.0 - w) * local
                 } else {
@@ -1098,7 +1138,9 @@ impl PreviewModel {
                 let eis = lts - gamma * (z700 - lcl).max(0.0);
                 let low = (0.14 + 0.060 * eis).clamp(0.0, max);
                 let c = self.cloud[i];
-                let total = if overlap > 0.0 {
+                let total = if overlap > 1.0 {
+                    w * c.max(low) + (1.0 - w) * (1.0 - (1.0 - c) * (1.0 - low))
+                } else if overlap > 0.0 {
                     1.0 - (1.0 - c) * (1.0 - low)
                 } else {
                     c.max(low)
