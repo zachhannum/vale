@@ -170,6 +170,8 @@ The air of tier 2 is a statistical-dynamical model. It gives the climate of each
 
 - Surface pressure and winds from a zonal model with two layers and a damped mode. The Hadley cell width scales with the rotation rate, as Held and Hou describe. A slow-rotator regime and a day-night regime are chosen by the Rossby number (the ratio of inertia to the Coriolis force).
 
+- Heat of the boundary layer carried by the rotational part of the lower wind, in addition to the eddy diffusion of the bands.
+
 - Humidity carried by the winds, precipitation where the air saturates, with a stronger effect where the wind climbs a slope, and clouds as a function of humidity and lift.
 
 - A soil water bucket, rain and snow, and runoff to the rivers of the flow network.
