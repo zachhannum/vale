@@ -35,6 +35,8 @@ pub enum Icon {
     Margin,
     /// A row of volcanoes that shrink away from the hotspot.
     Hotspot,
+    /// Three islands of different sizes in a row, under a wave.
+    IslandChain,
     /// A flat-topped plateau with stepped sides, under the sea.
     Plateau,
     /// The profile of a trench under the sea: the floor, the deep axis, and
@@ -226,6 +228,9 @@ impl Icon {
                  M8.5 12.5c0 -1.38 1.12 -2.5 2.5 -2.5s2.5 1.12 2.5 2.5s-1.12 2.5 -2.5 2.5s-2.5 -1.12 -2.5 -2.5\
                  M4.5 16.8c0 -0.94 0.76 -1.7 1.7 -1.7s1.7 0.76 1.7 1.7s-0.76 1.7 -1.7 1.7s-1.7 -0.76 -1.7 -1.7\
                  M2 20c0 -0.55 0.45 -1 1 -1s1 0.45 1 1s-0.45 1 -1 1s-1 -0.45 -1 -1"
+            }
+            Icon::IslandChain => {
+                "M3 5c3-2 6 2 9 0s6-2 9 0M2 19l2-3 3 1 2-2 1 4zM11 19l3-5 4 2 1 3zM19 19l1.5-2 1.5 2z"
             }
             Icon::Plateau => "M3 5c3-2 6 2 9 0s6-2 9 0M2 20l2-4h2l2-5h8l2 5h2l2 4",
             Icon::Trench => "M3 5c3-2 6 2 9 0s6-2 9 0M2 13h6l3 7 3-9 7-2",
@@ -700,6 +705,7 @@ mod tests {
             Icon::AbyssalHills,
             Icon::Margin,
             Icon::Hotspot,
+            Icon::IslandChain,
             Icon::Plateau,
             Icon::Trench,
             Icon::Scarp,

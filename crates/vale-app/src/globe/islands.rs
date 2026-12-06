@@ -1,0 +1,289 @@
+//! The island chain brush of the globe. A worker thread lays and erodes the
+//! chain of a stroke after the pen goes up, so the brush does not wait for
+//! it.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc;
+
+use vale_terrain::{
+    ChannelShape, ErodeStep, Erosion, FACES, Heightmap, IslandLine, Rain, TexelRect, WindowHeights,
+    erode_island_chain, island_chain_windows,
+};
+
+/// The settings of the erosion of an island chain.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChainErosion {
+    /// The rate of the rivers, from 0 to 1.
+    pub amount: f64,
+    pub rain: Rain,
+    pub channel: ChannelShape,
+    /// The seed and the branching setting.
+    pub branching: (u32, f64),
+}
+
+/// The texels of an island chain: the face, the rectangle, and its levels.
+pub type ChainTexels = Vec<(usize, TexelRect, Vec<u16>)>;
+
+/// A request to the worker: its number, the ground, the line, and the
+/// erosion.
+type Job = (u64, Heightmap, IslandLine, ChainErosion);
+
+/// Finishes `line` on `map`, which holds the ground from before the
+/// stroke, lays the chain, and erodes it. Returns the texels that changed.
+pub fn island_chain(
+    mut map: Heightmap,
+    mut line: IslandLine,
+    erosion: ChainErosion,
+) -> ChainTexels {
+    let n = map.face_size();
+    line.finish(&map);
+    let windows = island_chain_windows(&line, n);
+    let limits = line.spec().limits;
+    let erode = |k: usize| -> ErodeStep {
+        let mut cells = Erosion::window_alone(&WindowHeights::new(&map, windows[k]));
+        cells.set_limits(limits);
+        cells.set_rain(erosion.rain);
+        cells.set_channel(erosion.channel);
+        let (seed, branching) = erosion.branching;
+        cells.set_branching(seed, branching);
+        erode_island_chain(&mut cells, &line, k, erosion.amount)
+    };
+    // The windows do not share ground, so the threads erode them at once.
+    let threads = std::thread::available_parallelism().map_or(1, |t| t.get());
+    let next = AtomicUsize::new(0);
+    let mut steps: Vec<(usize, ErodeStep)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads.min(windows.len()))
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = Vec::new();
+                    loop {
+                        let k = next.fetch_add(1, Ordering::Relaxed);
+                        if k >= windows.len() {
+                            return done;
+                        }
+                        done.push((k, erode(k)));
+                    }
+                })
+            })
+            .collect();
+        let steps = workers.into_iter().map(|w| w.join().unwrap_or_default());
+        steps.flatten().collect()
+    });
+    steps.sort_by_key(|(k, _)| *k);
+    let mut rects: [Option<TexelRect>; FACES] = [None; FACES];
+    let mut grow = |more: [Option<TexelRect>; FACES]| {
+        for (rect, more) in rects.iter_mut().zip(more) {
+            if let Some(more) = more {
+                *rect = Some(match *rect {
+                    Some(r) => TexelRect {
+                        x0: r.x0.min(more.x0),
+                        y0: r.y0.min(more.y0),
+                        x1: r.x1.max(more.x1),
+                        y1: r.y1.max(more.y1),
+                    },
+                    None => more,
+                });
+            }
+        }
+    };
+    map.begin_stroke();
+    let mut from = 0;
+    while from < line.len() {
+        let plan = line.plan(from);
+        map.island_chain(&plan);
+        grow(plan.rects);
+        if plan.end <= from {
+            break;
+        }
+        from = plan.end;
+    }
+    for (_, step) in &steps {
+        map.erode(step);
+        grow(step.rects());
+    }
+    let rects = rects.into_iter().enumerate();
+    rects
+        .filter_map(|(face, rect)| {
+            let rect = rect?;
+            let mut data = Vec::new();
+            map.read_rect(face, rect, &mut data);
+            Some((face, rect, data))
+        })
+        .collect()
+}
+
+pub struct Islander {
+    /// A request computes its result on the thread that asks, so the result
+    /// is ready at the next poll.
+    sync: bool,
+    /// The jobs of the worker. The worker starts at the first request.
+    jobs: Option<mpsc::Sender<Job>>,
+    done: mpsc::Sender<(u64, ChainTexels)>,
+    results: mpsc::Receiver<(u64, ChainTexels)>,
+    /// The number of the last request. The worker skips a job of an older
+    /// request.
+    newest: Arc<AtomicU64>,
+    /// The number of the last request.
+    request: u64,
+    /// The last request did not arrive yet.
+    waiting: bool,
+}
+
+impl Islander {
+    pub fn new(sync: bool) -> Islander {
+        let (done, results) = mpsc::channel();
+        Islander {
+            sync,
+            jobs: None,
+            done,
+            results,
+            newest: Arc::new(AtomicU64::new(0)),
+            request: 0,
+            waiting: false,
+        }
+    }
+
+    pub fn set_sync(&mut self, sync: bool) {
+        self.sync = sync;
+    }
+
+    /// Asks for the island chain of `line` on `map`. The result of a request
+    /// before this one does not arrive.
+    pub fn request(&mut self, map: Heightmap, line: IslandLine, erosion: ChainErosion) {
+        self.request += 1;
+        self.newest.store(self.request, Ordering::Relaxed);
+        self.waiting = true;
+        if self.sync {
+            let texels = island_chain(map, line, erosion);
+            let _ = self.done.send((self.request, texels));
+            return;
+        }
+        let jobs = self.jobs.get_or_insert_with(|| {
+            let (jobs, queue) = mpsc::channel::<Job>();
+            let (done, newest) = (self.done.clone(), self.newest.clone());
+            let work = move || {
+                while let Ok(mut job) = queue.recv() {
+                    while let Ok(next) = queue.try_recv() {
+                        job = next;
+                    }
+                    let (id, map, line, erosion) = job;
+                    if newest.load(Ordering::Relaxed) != id {
+                        continue;
+                    }
+                    let texels = tracing::info_span!("island_chain.compute")
+                        .in_scope(|| island_chain(map, line, erosion));
+                    let _ = done.send((id, texels));
+                }
+            };
+            std::thread::Builder::new()
+                .name("vale-islands".to_string())
+                .spawn(work)
+                .expect("the system can start a thread");
+            jobs
+        });
+        let _ = jobs.send((self.request, map, line, erosion));
+    }
+
+    /// The texels of the last request, if they arrived after the last poll.
+    pub fn poll(&mut self) -> Option<ChainTexels> {
+        while let Ok((id, texels)) = self.results.try_recv() {
+            if id == self.request && self.waiting {
+                self.waiting = false;
+                return Some(texels);
+            }
+        }
+        None
+    }
+
+    /// True until the texels of the last request arrive.
+    pub fn pending(&self) -> bool {
+        self.waiting
+    }
+
+    /// Stops the last request. Its result does not arrive.
+    pub fn cancel(&mut self) {
+        self.request += 1;
+        self.newest.store(self.request, Ordering::Relaxed);
+        self.waiting = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use vale_terrain::{
+        Elevation, ISLANDS_HEIGHT_M, ISLANDS_LAND, ISLANDS_RADIUS_KM, Islands, Limits,
+    };
+
+    use super::*;
+    use crate::globe::math::lonlat_to_dir;
+
+    const N: usize = 128;
+
+    fn line() -> IslandLine {
+        let spec = Islands {
+            radius: ISLANDS_RADIUS_KM / 6371.0 * 4.0,
+            height_m: ISLANDS_HEIGHT_M,
+            land: ISLANDS_LAND,
+            world_km: 6371.0,
+            seed: 7,
+            limits: Limits::default(),
+        };
+        let mut line = IslandLine::new(spec, N);
+        for k in 0..=40 {
+            line.push(lonlat_to_dir(-20.0 + f64::from(k), 0.0), 1.0);
+        }
+        line
+    }
+
+    fn ground() -> Heightmap {
+        Heightmap::new(N, Elevation::default().level(-4000.0))
+    }
+
+    fn erosion() -> ChainErosion {
+        ChainErosion {
+            amount: 0.5,
+            rain: Rain::default(),
+            channel: ChannelShape::new(1.0, 5.0, 6371.0),
+            branching: (7, 0.5),
+        }
+    }
+
+    fn wait(islander: &mut Islander) -> ChainTexels {
+        for _ in 0..4000 {
+            if let Some(texels) = islander.poll() {
+                return texels;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("the island chain did not arrive");
+    }
+
+    #[test]
+    fn the_worker_gives_the_chain_of_a_sync_request() {
+        let mut sync = Islander::new(true);
+        sync.request(ground(), line(), erosion());
+        assert!(sync.pending());
+        let a = sync.poll().unwrap();
+        assert!(!a.is_empty());
+        assert!(!sync.pending());
+        let mut worker = Islander::new(false);
+        worker.request(ground(), line(), erosion());
+        let b = wait(&mut worker);
+        assert!(a == b);
+    }
+
+    #[test]
+    fn the_result_of_a_canceled_request_does_not_arrive() {
+        for sync in [true, false] {
+            let mut islander = Islander::new(sync);
+            islander.request(ground(), line(), erosion());
+            islander.cancel();
+            assert!(!islander.pending());
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(islander.poll().is_none());
+        }
+    }
+}

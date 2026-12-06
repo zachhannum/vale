@@ -3085,6 +3085,120 @@ fn the_hotspot_track_mode_fits_on_the_smallest_ipad() {
 }
 
 #[test]
+fn the_terrain_cell_has_the_island_chain_mode_and_its_settings() {
+    let mut h = pad(BOARDS[0]);
+    tap(&mut h, "Brush settings");
+    assert!(control(&h, "Brush land").is_none());
+    choose_mode(&mut h, "Island chain");
+    let s = h.state();
+    assert_eq!(
+        (s.globe.tool, s.globe.brush.mode),
+        (Tool::Brush, Mode::IslandChain)
+    );
+    assert_eq!(toggled(&h, TERRAIN), Some(true));
+    let brush = s.globe.brush;
+    assert_eq!(
+        (brush.islands_height_m, brush.islands_land),
+        (vale_terrain::ISLANDS_HEIGHT_M, vale_terrain::ISLANDS_LAND)
+    );
+    // The strip has Size and Height.
+    assert!(control(&h, "Strip size").is_some());
+    assert!(control(&h, "Strip height").is_some());
+    let label =
+        vale_app::ui::pad::slider_label(Mode::IslandChain, vale_app::strip::Slider::Strength);
+    assert_eq!(label, "Height");
+    // The panel has the size, the flow, the height, the land, the seed, the
+    // erosion, and the branching, and no hardness, no lock, no wind, and no
+    // Apply.
+    let hint = vale_app::ui::panels::ISLAND_CHAIN_HINT;
+    assert!(h.query_by_label(hint).is_some());
+    for row in [
+        "Brush size",
+        "Brush flow",
+        "Brush strength",
+        "Brush land",
+        "Brush seed value",
+        "Brush erosion",
+        "Brush branching",
+    ] {
+        assert!(control(&h, row).is_some(), "{row}");
+    }
+    for row in [
+        "Brush hardness",
+        "Lock size",
+        "Brush wind",
+        "Brush rain shadow",
+        "Apply",
+        "Discard",
+    ] {
+        assert!(control(&h, row).is_none(), "{row}");
+    }
+    // A typed value past an end gives the end.
+    for (row, text, value) in [
+        ("Brush strength", "10", 200.0),
+        ("Brush strength", "90000", 6000.0),
+        ("Brush strength", "1800", 1800.0),
+        ("Brush land", "150", 1.0),
+        ("Brush land", "30", 0.3),
+    ] {
+        type_value(&mut h, row, text);
+        let brush = h.state().globe.brush;
+        let got = match row {
+            "Brush land" => brush.islands_land,
+            _ => brush.islands_height_m,
+        };
+        assert!((got - value).abs() < 1e-6, "{row} {text}: {got}");
+    }
+    // The height does not change the other modes.
+    let defaults = vale_app::globe::brush::BrushSettings::default();
+    assert_eq!(h.state().globe.brush.strength_m, defaults.strength_m);
+    assert_eq!(
+        h.state().globe.brush.hotspot_height_m,
+        defaults.hotspot_height_m
+    );
+    // The seed stepper sets the seed of the world.
+    let seed = h.state().doc.project.world.seed;
+    step(&mut h, "Brush seed", true);
+    assert_eq!(h.state().doc.project.world.seed, seed + 1);
+    check_controls(&h, "the Island chain mode");
+    screenshot::save(&mut h, "pad-island-chain");
+}
+
+#[test]
+fn the_island_chain_mode_fits_on_the_smallest_ipad() {
+    for board in [(1133.0, 744.0), (1194.0, 834.0)] {
+        let mut h = pad(board);
+        open_group(&mut h, ModeGroup::Terrain);
+        let menu = h.state().pad.flyouts.rect.unwrap();
+        let screen = h.state().pad.rects.unwrap().screen;
+        assert!(screen.contains_rect(menu), "{menu:?}");
+        // The flyout scrolls to its last row.
+        let from = menu.center();
+        drag(&mut h, from, from - vec2(0.0, menu.height()), None);
+        let row = control(&h, "Island chain").unwrap();
+        assert!(menu.contains_rect(row), "{row:?}");
+        tap(&mut h, "Island chain");
+        assert_eq!(h.state().globe.brush.mode, Mode::IslandChain);
+        tap(&mut h, "Brush settings");
+        let (_, panel) = h.state().pad.panels[0];
+        assert!(screen.contains_rect(panel), "{panel:?}");
+        for row in [
+            "Brush strength",
+            "Brush land",
+            "Brush seed value",
+            "Brush erosion",
+            "Brush branching",
+        ] {
+            let rect = control(&h, row).unwrap_or_else(|| panic!("no control `{row}`"));
+            assert!(panel.contains_rect(rect), "{row}: {rect:?} in {panel:?}");
+        }
+        let name = format!("{} high with the Island chain panel", board.1);
+        check_controls(&h, &name);
+        screenshot::save(&mut h, &format!("pad-island-chain-{}", board.1));
+    }
+}
+
+#[test]
 fn the_plateau_mode_is_in_the_terrain_cell_and_has_its_sliders() {
     let mut h = pad(BOARDS[0]);
     tap(&mut h, "Brush settings");

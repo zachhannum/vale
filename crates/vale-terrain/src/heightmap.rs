@@ -120,6 +120,9 @@ pub enum Mode {
     /// The mode of the hotspot track brush. A stamp of this mode changes
     /// nothing. `Heightmap::hotspot` makes the change.
     Hotspot,
+    /// The mode of the island chain brush. A stamp of this mode changes
+    /// nothing. `Heightmap::island_chain` makes the change.
+    IslandChain,
     /// The mode of the plateau brush. A stamp of this mode changes nothing.
     /// `Heightmap::plateau` makes the change.
     Plateau,
@@ -1376,6 +1379,7 @@ impl Heightmap {
                 | Mode::AbyssalHills
                 | Mode::Margin
                 | Mode::Hotspot
+                | Mode::IslandChain
                 | Mode::Plateau
                 | Mode::Trench
                 | Mode::Scarp
@@ -1536,6 +1540,7 @@ impl Heightmap {
                             | Mode::AbyssalHills
                             | Mode::Margin
                             | Mode::Hotspot
+                            | Mode::IslandChain
                             | Mode::Plateau
                             | Mode::Trench
                             | Mode::Scarp => continue,

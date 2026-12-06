@@ -1122,6 +1122,7 @@ impl GpuHeightmap {
                 | Mode::AbyssalHills
                 | Mode::Margin
                 | Mode::Hotspot
+                | Mode::IslandChain
                 | Mode::Plateau
                 | Mode::Trench
                 | Mode::Scarp
@@ -1202,6 +1203,7 @@ impl GpuHeightmap {
                     | Mode::AbyssalHills
                     | Mode::Margin
                     | Mode::Hotspot
+                    | Mode::IslandChain
                     | Mode::Plateau
                     | Mode::Trench
                     | Mode::Scarp => 5,

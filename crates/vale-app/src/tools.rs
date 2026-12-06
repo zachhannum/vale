@@ -20,7 +20,7 @@ use crate::strip::{self, Pins};
 const TOOLS_FILE: &str = "tools.txt";
 
 /// The brush modes, with their names in the file.
-const MODES: [(Mode, &str); 26] = [
+const MODES: [(Mode, &str); 27] = [
     (Mode::Raise, "raise"),
     (Mode::Lower, "lower"),
     (Mode::Smooth, "smooth"),
@@ -44,6 +44,7 @@ const MODES: [(Mode, &str); 26] = [
     (Mode::AbyssalHills, "abyssal_hills"),
     (Mode::Margin, "margin"),
     (Mode::Hotspot, "hotspot_track"),
+    (Mode::IslandChain, "island_chain"),
     (Mode::Plateau, "plateau"),
     (Mode::Trench, "trench"),
     (Mode::Scarp, "scarp"),
@@ -90,7 +91,7 @@ const POLYGON_MODES: [(PolygonMode, &str); 3] = [
 type Field<T> = (&'static str, fn(&mut BrushSettings) -> &mut T);
 
 /// The brush settings that one mode uses and all modes share.
-const FLOATS: [Field<f64>; 51] = [
+const FLOATS: [Field<f64>; 53] = [
     ("noise_raise_m", |b| &mut b.noise_raise_m),
     ("noise_lower_m", |b| &mut b.noise_lower_m),
     ("talus_deg", |b| &mut b.talus_deg),
@@ -125,6 +126,8 @@ const FLOATS: [Field<f64>; 51] = [
     ("hotspot_speed_mm", |b| &mut b.hotspot_speed_mm),
     ("hotspot_height_m", |b| &mut b.hotspot_height_m),
     ("hotspot_age_myr", |b| &mut b.hotspot_age_myr),
+    ("islands_height_m", |b| &mut b.islands_height_m),
+    ("islands_land", |b| &mut b.islands_land),
     ("plateau_height_m", |b| &mut b.plateau_height_m),
     ("plateau_age_myr", |b| &mut b.plateau_age_myr),
     ("trench_depth_m", |b| &mut b.trench_depth_m),
@@ -830,6 +833,8 @@ mod tests {
         globe.brush.channel_km = 2.5;
         globe.brush.seamount_age_myr = 120.0;
         globe.brush.hotspot_age_myr = 30.0;
+        globe.brush.islands_height_m = 1800.0;
+        globe.brush.islands_land = 0.3;
         globe.brush.plateau_height_m = 2500.0;
         globe.brush.plateau_age_myr = 40.0;
         globe.brush.scarp_drop_m = 800.0;
@@ -892,6 +897,8 @@ mod tests {
         assert_eq!(next.brush.channel_km, 2.5);
         assert_eq!(next.brush.seamount_age_myr, 120.0);
         assert_eq!(next.brush.hotspot_age_myr, 30.0);
+        assert_eq!(next.brush.islands_height_m, 1800.0);
+        assert_eq!(next.brush.islands_land, 0.3);
         assert_eq!(next.brush.plateau_height_m, 2500.0);
         assert_eq!(next.brush.plateau_age_myr, 40.0);
         assert_eq!(next.brush.trench_depth_m, 3200.0);

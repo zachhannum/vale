@@ -232,7 +232,7 @@ pub const SCULPT_MODES: [(&str, Icon, Mode); 8] = [
     ("Noise", Icon::Noise, Mode::Noise),
 ];
 /// The modes of the Terrain cell.
-pub const TERRAIN_MODES: [(&str, Icon, Mode); 18] = [
+pub const TERRAIN_MODES: [(&str, Icon, Mode); 19] = [
     ("Carve", Icon::Carve, Mode::Carve),
     ("Ridge", Icon::Ridge, Mode::Ridge),
     ("Deposit", Icon::Deposit, Mode::Deposit),
@@ -252,6 +252,7 @@ pub const TERRAIN_MODES: [(&str, Icon, Mode); 18] = [
     ),
     (panels::MARGIN, Icon::Margin, Mode::Margin),
     (panels::HOTSPOT, Icon::Hotspot, Mode::Hotspot),
+    (panels::ISLAND_CHAIN, Icon::IslandChain, Mode::IslandChain),
     (panels::PLATEAU, Icon::Plateau, Mode::Plateau),
     (panels::TRENCH, Icon::Trench, Mode::Trench),
     (panels::SCARP, Icon::Scarp, Mode::Scarp),
@@ -3071,6 +3072,9 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     if mode == Mode::Hotspot {
         hint_rows(ui, panels::HOTSPOT_HINT);
     }
+    if mode == Mode::IslandChain {
+        hint_rows(ui, panels::ISLAND_CHAIN_HINT);
+    }
     if mode == Mode::Trench {
         hint_rows(ui, panels::TRENCH_HINT);
     }
@@ -3155,6 +3159,15 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
             let reefs = &mut brush.hotspot_reefs;
             widgets::switch_row(ui, controls, HOTSPOT_REEFS, "Reefs", reefs);
             row(ui, controls, state, Slider::Age);
+            seed_stepper(ui, controls, &mut state.doc.project.world.seed);
+        }
+        Mode::IslandChain => {
+            row(ui, controls, state, Slider::Strength);
+            let brush = &mut state.globe.brush;
+            let number = percent(ISLANDS_LAND, brush.islands_land)
+                .label("Land")
+                .default(BrushSettings::default().islands_land);
+            apply(number.slider(ui, controls), &mut brush.islands_land);
             seed_stepper(ui, controls, &mut state.doc.project.world.seed);
         }
         Mode::Margin => {
@@ -3296,13 +3309,13 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     }
     if matches!(
         mode,
-        Mode::Uplift | Mode::Range | Mode::Basin | Mode::Margin | Mode::Hotspot
+        Mode::Uplift | Mode::Range | Mode::Basin | Mode::Margin | Mode::Hotspot | Mode::IslandChain
     ) {
         row(ui, controls, state, Slider::Erosion);
     }
     if matches!(
         mode,
-        Mode::Erode | Mode::Uplift | Mode::Margin | Mode::Hotspot
+        Mode::Erode | Mode::Uplift | Mode::Margin | Mode::Hotspot | Mode::IslandChain
     ) {
         row(ui, controls, state, Slider::Branching);
     }
@@ -3497,6 +3510,12 @@ pub(super) fn brush_slider(
                     .log()
                     .default(defaults.hotspot_height_m);
                 set(number, &mut brush.hotspot_height_m);
+            }
+            Slider::Strength if mode == Mode::IslandChain => {
+                let number = meters(brush.islands_height_m, brush.islands_height_limits())
+                    .log()
+                    .default(defaults.islands_height_m);
+                set(number, &mut brush.islands_height_m);
             }
             Slider::Strength if mode == Mode::Plateau => {
                 let number = meters(brush.plateau_height_m, brush.plateau_height_limits())
@@ -3825,6 +3844,8 @@ pub const MARGIN_SHELF: &str = "Brush shelf depth";
 pub const HOTSPOT_SPEED_NAME: &str = "Brush plate speed";
 /// The name of the reefs switch of the hotspot track mode.
 pub const HOTSPOT_REEFS: &str = "Brush reefs";
+/// The name of the land slider of the island chain mode.
+pub const ISLANDS_LAND: &str = "Brush land";
 /// The names of the arc switch, the dip stepper, and the back-arc switch of
 /// the trench mode.
 pub const TRENCH_ARC: &str = "Brush arc";

@@ -71,6 +71,8 @@ pub const TRENCH_FAR_SIDES: [(FarSide, &str); 2] = [
 pub const MARGIN_HINT: &str = "Paint over a rough shelf.";
 /// The name of the hotspot track mode of the brush.
 pub const HOTSPOT: &str = "Hotspot track";
+/// The name of the island chain mode of the brush.
+pub const ISLAND_CHAIN: &str = "Island chain";
 /// The name of the plateau mode of the brush.
 pub const PLATEAU: &str = "Plateau";
 /// The name of the scarp mode of the brush.
@@ -81,6 +83,8 @@ pub const SCARP_HINT: &str = "The ground on the right of the stroke drops.";
 pub const SLIDE_SCARS: &str = "Slide scars";
 /// The hint of the hotspot track mode.
 pub const HOTSPOT_HINT: &str = "Draw the track toward the hotspot.";
+/// The hint of the island chain mode.
+pub const ISLAND_CHAIN_HINT: &str = "Draw the line of the chain.";
 /// The hint of the basin mode before the outline.
 pub const BASIN_OUTLINE_HINT: &str = "Draw the outline of the basin.";
 /// The hint of the basin mode after the outline.
@@ -1555,6 +1559,7 @@ fn brush_modes(ui: &mut egui::Ui, current: &mut Mode, height: bool) {
             (Mode::AbyssalHills, ABYSSAL_HILLS),
             (Mode::Margin, MARGIN),
             (Mode::Hotspot, HOTSPOT),
+            (Mode::IslandChain, ISLAND_CHAIN),
             (Mode::Plateau, PLATEAU),
             (Mode::Trench, TRENCH),
             (Mode::Scarp, SCARP),
@@ -1621,7 +1626,12 @@ fn density_text(density: f64) -> String {
 pub(super) fn strength_name(mode: Mode) -> &'static str {
     match mode {
         Mode::Uplift => "Uplift",
-        Mode::Range | Mode::Basin | Mode::Seamounts | Mode::Hotspot | Mode::Plateau => "Height",
+        Mode::Range
+        | Mode::Basin
+        | Mode::Seamounts
+        | Mode::Hotspot
+        | Mode::IslandChain
+        | Mode::Plateau => "Height",
         Mode::Trench => "Depth",
         Mode::Scarp => "Drop",
         _ => "Strength",
@@ -1637,6 +1647,7 @@ fn held_rows(ui: &mut egui::Ui, globe: &crate::globe::Globe) {
         Mode::OceanRidge => ui.label(RIDGE_HINT),
         Mode::Margin => ui.label(MARGIN_HINT),
         Mode::Hotspot => ui.label(HOTSPOT_HINT),
+        Mode::IslandChain => ui.label(ISLAND_CHAIN_HINT),
         Mode::Trench => ui.label(TRENCH_HINT),
         Mode::Scarp => ui.label(SCARP_HINT),
         _ => return,
@@ -1670,7 +1681,12 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
     let ridge = globe.brush.mode == Mode::OceanRidge;
     if !matches!(
         globe.brush.mode,
-        Mode::OceanRidge | Mode::Range | Mode::Basin | Mode::Hotspot | Mode::Trench
+        Mode::OceanRidge
+            | Mode::Range
+            | Mode::Basin
+            | Mode::Hotspot
+            | Mode::IslandChain
+            | Mode::Trench
     ) {
         number::slider("Hardness", &mut globe.brush.hardness, 0.0..=1.0).show(ui);
     }
@@ -1781,6 +1797,19 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
         ui.checkbox(&mut brush.hotspot_reefs, "Reefs");
         number::slider("Age", &mut brush.hotspot_age_myr, FLOOR_AGE_MYR)
             .suffix(" Myr")
+            .show(ui);
+        seed(ui, state);
+    } else if globe.brush.mode == Mode::IslandChain {
+        let brush = &mut globe.brush;
+        let limits = brush.islands_height_limits();
+        number::stepper("Height", &mut brush.islands_height_m)
+            .range(limits)
+            .step(100.0)
+            .decimals(0)
+            .suffix(" m")
+            .show(ui);
+        number::slider("Land", &mut brush.islands_land, 0.0..=1.0)
+            .percent()
             .show(ui);
         seed(ui, state);
     } else if globe.brush.mode == Mode::Margin {
@@ -2026,13 +2055,13 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
     }
     if matches!(
         globe.brush.mode,
-        Mode::Uplift | Mode::Range | Mode::Basin | Mode::Margin | Mode::Hotspot
+        Mode::Uplift | Mode::Range | Mode::Basin | Mode::Margin | Mode::Hotspot | Mode::IslandChain
     ) {
         number::slider("Erosion", &mut globe.brush.erosion, EROSION).show(ui);
     }
     if matches!(
         globe.brush.mode,
-        Mode::Erode | Mode::Uplift | Mode::Margin | Mode::Hotspot
+        Mode::Erode | Mode::Uplift | Mode::Margin | Mode::Hotspot | Mode::IslandChain
     ) {
         number::slider("Branching", &mut globe.brush.branching, BRANCHING)
             .percent()
