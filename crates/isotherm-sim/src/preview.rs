@@ -10,6 +10,7 @@ use isotherm_world::World;
 use crate::advection::Advection;
 use crate::air::Air;
 use crate::circulation::{Circulation, east_north};
+static SLW: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
 use crate::grid::{Grid, dot};
 use crate::humidity::Humidity;
 use crate::ice_drift::{self, Drift, DriftParams, Heat};
@@ -249,6 +250,9 @@ pub struct PreviewModel {
     /// 5° band, in W, summed over the steps of the year.
     aht: [f64; 36],
     aht_parts: [f64; 2],
+    /// R10 loop: per 10° band, area, sun, ASR, clear ASR, OLR, clear OLR,
+    /// cloud, ice, land, summed over the steps of the year (area-weighted).
+    zrad: [[f64; 10]; 18],
     /// R8 loop: the heat that the ocean diffusion and the ocean advection
     /// made, summed over the steps, in W.
     oht_parts: [f64; 2],
@@ -433,6 +437,7 @@ impl PreviewModel {
             oht: [0.0; 37],
             aht: [0.0; 36],
             aht_parts: [0.0; 2],
+            zrad: [[0.0; 10]; 18],
             oht_parts: [0.0; 2],
             oht_deep: zeros(),
             snowfall: zeros(),
@@ -904,7 +909,23 @@ impl PreviewModel {
                 self.dbgw[i] = [conv, driz, (precip - conv - driz).max(0.0), q / qs, q / qs_cloud];
             }
             self.moisture.rain[i] = precip;
-            self.cloud[i] = water::cloud_cover(p, q / qs_cloud, rise, precip);
+            // R10 loop: ISOTHERM_SLW=1 takes the factor of the vertical
+            // motion of Slingo (1987) for the cloud of the humidity: none in
+            // sinking air, and a linear rise to the full cloud at the ascent
+            // `cloud_speed` (Slingo's ω = −0.1 Pa/s). 2: the factor only by
+            // the share of the weak temperature gradient, where the
+            // subsidence dries the free troposphere (Sobel and Bretherton
+            // 2000). 3: as 1, over the sea only.
+            let slw = *SLW.get_or_init(|| std::env::var("ISOTHERM_SLW").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+            self.cloud[i] = if slw > 0 && !(slw == 3 && s.land[i]) {
+                let critical = p.cloud_humidity - p.cloud_humidity_shift * (rise / p.cloud_speed).tanh();
+                let humid = ((q / qs_cloud - critical) / (1.0 - critical)).clamp(0.0, 1.0);
+                let f = (rise / p.cloud_speed).clamp(0.0, 1.0);
+                let f = if slw == 2 { 1.0 - w.clamp(0.0, 1.0) * (1.0 - f) } else { f };
+                (f * humid * humid).max(water::convective_cloud(p, precip))
+            } else {
+                water::cloud_cover(p, q / qs_cloud, rise, precip)
+            };
             self.cloud_kind[i] = u8::from(water::convective_cloud(p, precip) >= self.cloud[i] && precip > 0.0);
             // R6 loop: ISOTHERM_LTS=max sets the low cloud of the sea from
             // the stability of the lower troposphere, θ700 − θ_s, at
@@ -1051,6 +1072,23 @@ impl PreviewModel {
             clear[0] += self.sun[i] * area;
             clear[1] += self.sun[i] * (1.0 - clear_albedo) * area;
             clear[2] += (lw.cloudy_olr(ts, 0.0).0 - olr_toa) * area;
+            let zb = (((self.grid.lat_lon(i).0.to_degrees() + 90.0) / 10.0) as usize).min(17);
+            {
+                let z = &mut self.zrad[zb];
+                for (x, v) in z.iter_mut().zip([
+                    1.0,
+                    self.sun[i],
+                    self.sun[i] * (1.0 - albedo),
+                    self.sun[i] * (1.0 - clear_albedo),
+                    olr_toa,
+                    lw.cloudy_olr(ts, 0.0).0,
+                    cloud,
+                    ice,
+                    if s.land[i] { 1.0 } else { 0.0 },
+                ]) {
+                    *x += v * area;
+                }
+            }
             let (qs, dqs) = saturation(t, ps);
             // R5 loop: ISOTHERM_MSE_Q takes the humidity of the model in
             // the moist static energy h = cp T + Lv q of the diffusion
@@ -1125,7 +1163,7 @@ impl PreviewModel {
                 let rg = to_ground - flux - w;
                 net += flux - to_ground + fg * rg / a;
                 diag += -fa + fg * (fa + wa) / a;
-                outgoing += w * area;
+                outgoing += w * area; self.zrad[zb][9] += w * area;
                 self.e_olr[i] += w;
                 self.e_ground[i] = to_ground;
                 clear[2] += (s.window_at(&lw, tg, ts, 0.0).0 - w) * area;
@@ -1153,7 +1191,7 @@ impl PreviewModel {
                     let (w, _, wa) = s.window_at(&lw, p.melting_k, ts, cloud);
                     net += a * flux;
                     diag -= a * fa;
-                    outgoing += a * w * area;
+                    outgoing += a * w * area; self.zrad[zb][9] += a * w * area;
                     clear[2] += a * (s.window_at(&lw, p.melting_k, ts, 0.0).0 - w) * area;
                     self.ground_a[i] = f64::INFINITY;
                     self.ground_r[i] = flux + w;
@@ -1161,7 +1199,7 @@ impl PreviewModel {
                 } else {
                     net += a * (flux + fg * ri / ai);
                     diag += a * (-fa + fg * (fa + wa) / ai);
-                    outgoing += a * w * area;
+                    outgoing += a * w * area; self.zrad[zb][9] += a * w * area;
                     clear[2] += a * (s.window_at(&lw, tsurf, ts, 0.0).0 - w) * area;
                     self.ground_a[i] = ai;
                     self.ground_r[i] = ri;
@@ -1176,7 +1214,7 @@ impl PreviewModel {
                 let (w, _, wa) = s.window_at(&lw, p.freezing_k, ts, cloud);
                 net += (1.0 - a) * (flux - water);
                 diag -= (1.0 - a) * fa;
-                outgoing += (1.0 - a) * w * area;
+                outgoing += (1.0 - a) * w * area; self.zrad[zb][9] += (1.0 - a) * w * area;
                 clear[2] += (1.0 - a) * (s.window_at(&lw, p.freezing_k, ts, 0.0).0 - w) * area;
                 self.lead_q[i] = (1.0 - a) * (flux + w - water);
                 self.lead_dq[i] = (1.0 - a) * (fa + wa);
@@ -1840,7 +1878,7 @@ impl PreviewModel {
             self.conv_avg[i] += relax * (self.conv[i] - self.conv_avg[i]);
             self.supply[i] = self.conv_avg[i] + self.evap[i];
         }
-        if self.ledger.step % (360 * 86_400 / s.dt as u64) == 0 {
+        if (self.ledger.step + 1).is_multiple_of(u64::from(STEPS_PER_YEAR)) {
             for (k, d) in self.dbg.iter().enumerate() {
                 let n = d[0];
                 eprintln!(
@@ -1954,6 +1992,15 @@ impl PreviewModel {
             line += &format!(" residual {:.3} (diffusion {:.3} advection {:.3})", cum / 1e15, -self.aht_parts[0] / steps / 1e15, -self.aht_parts[1] / steps / 1e15);
             self.aht_parts = [0.0; 2];
             eprintln!("{line}");
+            for (k, z) in self.zrad.iter().enumerate() {
+                let a = z[0].max(1e-300);
+                eprintln!(
+                    "dbgr {:+03}..{:+03}: sun {:.0} ASR {:.1} clearASR {:.1} OLR {:.1} clearOLR {:.1} cloud {:.2} ice {:.2} land {:.2} window {:.1} share {:.4}",
+                    -90 + 10 * k as i32, -80 + 10 * k as i32,
+                    z[1] / a, z[2] / a, z[3] / a, z[4] / a, z[5] / a, z[6] / a, z[7] / a, z[8] / a, z[9] / a, z[0] / self.zrad.iter().map(|z| z[0]).sum::<f64>()
+                );
+            }
+            self.zrad = [[0.0; 10]; 18];
             eprintln!(
                 "dbg ocean heat made PW: diffusion {:.3} advection {:.3}",
                 self.oht_parts[0] / steps / 1e15,
