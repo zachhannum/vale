@@ -22,6 +22,7 @@ use crate::heightmap::{
     Limits, Mode, NOISE_RELIEF_M, StampPlan, TILE_SIZE, TexelRect, grain_axis, noise_octaves,
 };
 use crate::hotspot::HotspotPlan;
+use crate::islands::IslandPlan;
 use crate::line::{LINE_SEGMENTS, LinePlan, REACH};
 use crate::margin::{FIELD_CELLS, FIELD_FLOATS, MARGIN_CELLS, MarginPlan};
 use crate::plateau::{PLATEAU_FLOATS, PlateauPlan};
@@ -636,7 +637,12 @@ impl StampPipeline {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("stamp"),
             source: wgpu::ShaderSource::Wgsl(
-                format!("{TILES_WGSL}\n{}", include_str!("stamp.wgsl")).into(),
+                format!(
+                    "{TILES_WGSL}\n{}\n{}",
+                    include_str!("stamp.wgsl"),
+                    include_str!("islands.wgsl")
+                )
+                .into(),
             ),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -2196,6 +2202,64 @@ impl GpuHeightmap {
             header,
             Some(&sides),
             [0.0; 4],
+        )
+    }
+
+    /// Adds the island chain of a plan to `enc`, with one pass for each
+    /// rectangle of the plan. The result is that of `Heightmap::island_chain`.
+    /// A pass lays the chain on the ground from before the stroke in the
+    /// start set of the pool, so call `begin_stroke` at the start of each
+    /// stroke, before its first plan. A plan takes one of the `RIDGE_SLOTS`
+    /// and one of the `SEAMOUNT_SLOTS` of a batch. A plan of a line with no
+    /// chain adds nothing.
+    ///
+    /// Returns `false` and adds nothing if the batch is full. Then submit
+    /// `enc`, call `begin_batch`, and add the plan to a new encoder.
+    pub fn island_chain(
+        &self,
+        queue: &wgpu::Queue,
+        enc: &mut wgpu::CommandEncoder,
+        plan: &IslandPlan,
+    ) -> bool {
+        // The cell of the distances along the line is the radius of the line.
+        let cell = plan.radius;
+        let length_cell = (plan.length / cell + 0.5).floor();
+        let header = RidgeUniforms {
+            length: [
+                length_cell as f32,
+                (plan.length - length_cell * cell) as f32,
+            ],
+            radius: plan.radius as f32,
+            segment: cell as f32,
+            texel: (2.0 * FRAC_PI_4 / f64::from(self.face_size)) as f32,
+            sin_reach: (REACH * plan.radius).sin() as f32,
+            seed: plan.chain_seed(),
+            ..bytemuck::Zeroable::zeroed()
+        };
+        let passes = plan.rects.iter().flatten().count() as u32;
+        let free = STAMP_SLOTS - self.used_slots.load(Ordering::Relaxed);
+        let ridge_free = self.used_ridge_slots.load(Ordering::Relaxed) < RIDGE_SLOTS;
+        let volcano_free = self.used_seamount_slots.load(Ordering::Relaxed) < SEAMOUNT_SLOTS;
+        if passes > 0 && passes <= free && ridge_free && volcano_free {
+            let state = &mut *self.state();
+            for (face, rect) in plan.rects.iter().enumerate() {
+                if let Some(rect) = *rect {
+                    self.keep_start(queue, enc, state, face, rect);
+                }
+            }
+        }
+        let floats = plan.floats(VOLCANO_SLOT_BYTES as usize / 4);
+        let elevation = plan.elevation().map_or([0.0; 4], elevation_values);
+        self.line_pass(
+            queue,
+            enc,
+            &plan.line,
+            cell,
+            24,
+            plan.islands.limits,
+            header,
+            Some(&floats),
+            elevation,
         )
     }
 

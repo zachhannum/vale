@@ -388,6 +388,13 @@ impl IslandLine {
         self.line.length()
     }
 
+    /// The result of `StrokeLine::margin` for the line. The tests of the
+    /// shader use it.
+    #[doc(hidden)]
+    pub fn margin(&self, p: V3) -> f64 {
+        self.line.margin(p)
+    }
+
     /// Whether the line has a chain from `finish`.
     pub fn is_finished(&self) -> bool {
         self.chain.is_some()
@@ -1120,7 +1127,87 @@ impl IslandPlan {
             start
         }
     }
+
+    #[cfg(feature = "gpu")]
+    /// The range of the heightmap of the chain, with a chain.
+    pub(crate) fn elevation(&self) -> Option<Elevation> {
+        self.chain.as_ref().map(|chain| chain.elevation)
+    }
+
+    #[cfg(feature = "gpu")]
+    /// The seed of the chain, or 0 with no chain.
+    pub(crate) fn chain_seed(&self) -> u32 {
+        self.chain.as_ref().map_or(0, |chain| chain.seed)
+    }
+
+    #[cfg(feature = "gpu")]
+    /// The numbers of the shader pass of the plan, at most `most` of them:
+    /// the header of `ISLAND_HEADER` numbers, then the blocks and the
+    /// massifs that a texel of the plan can reach, `ISLAND_ITEM` numbers for
+    /// each. A seed goes as two numbers of 16 bits, so each number is exact.
+    /// With more blocks and massifs than `most` holds, the last ones stay
+    /// out.
+    pub(crate) fn floats(&self, most: usize) -> Vec<f32> {
+        let Some(chain) = &self.chain else {
+            return Vec::new();
+        };
+        let r = self.islands.ridge();
+        // The place along the line of a texel can move past its segment by
+        // the reach and the warp.
+        let pad = (REACH + 2.0 * WARP) * r;
+        let mut spans: Vec<(f64, f64)> = (self.line.segments.iter())
+            .map(|s| (s.u0 - pad, s.u0 + s.len + pad))
+            .collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let near = |a: f64, b: f64| spans.iter().any(|&(lo, hi)| a <= hi && b >= lo);
+        let blocks: Vec<&Block> = (chain.blocks.iter())
+            .filter(|b| near(b.start - 0.2 * b.length, b.start + 1.2 * b.length))
+            .collect();
+        let massifs: Vec<&Massif> = (chain.massifs.iter())
+            .filter(|m| near(m.u - chain.massif_reach, m.u + chain.massif_reach))
+            .collect();
+        let room = most.saturating_sub(ISLAND_HEADER) / ISLAND_ITEM;
+        let block_count = blocks.len().min(room);
+        let massif_count = massifs.len().min(room - block_count);
+        let seed = |s: u32| [(s & 0xffff) as f32, (s >> 16) as f32];
+        let tail = &self.line.tail;
+        let mut out = vec![
+            chain.short as f32,
+            chain.reach as f32,
+            chain.massif_reach as f32,
+            self.islands.height_m as f32,
+            block_count as f32,
+            massif_count as f32,
+            tail.start as f32,
+            tail.end as f32,
+        ];
+        for b in &blocks[..block_count] {
+            let [lo, hi] = seed(b.seed);
+            out.extend(
+                [
+                    b.start, b.length, b.across.0, b.across.1, b.width, b.level, b.tilt,
+                ]
+                .map(|v| v as f32),
+            );
+            out.extend([lo, hi]);
+        }
+        for m in &massifs[..massif_count] {
+            let [lo, hi] = seed(m.seed);
+            out.extend(
+                [m.u, m.across, m.cos, m.sin, m.length, m.width, m.height_m].map(|v| v as f32),
+            );
+            out.extend([lo, hi]);
+        }
+        out
+    }
 }
+
+/// The numbers of the header of `IslandPlan::floats`, and of one block or
+/// one massif.
+#[cfg(feature = "gpu")]
+const ISLAND_HEADER: usize = 8;
+#[cfg(feature = "gpu")]
+const ISLAND_ITEM: usize = 9;
 
 impl Heightmap {
     /// Lays the blocks of an island chain plan on the ground from before the
@@ -1216,10 +1303,12 @@ pub fn erode_island_chain(
         let cells = r / erosion.cell_angle();
         let rate = amount * ISLANDS_ERODE_RATE * (cells / 16.0).sqrt();
         // After each step, the old ground goes back up, so no river cuts it.
-        for _ in 0..ISLANDS_ERODE_STEPS {
-            erosion.steps(&brushes, rate / ISLANDS_ERODE_STEPS as f64, 1);
-            erosion.lift_cells(&brushes, |i, _, _| old[i].then_some(lifted[i]));
-        }
+        let mut under = erosion.cells_of(&brushes);
+        under.retain(|&i| old[i]);
+        let (step, count) = (rate / ISLANDS_ERODE_STEPS as f64, ISLANDS_ERODE_STEPS);
+        erosion.steps_between(&brushes, step, count, |erosion| {
+            erosion.lift_listed(&under, |i, _| Some(lifted[i]));
+        });
     }
     let eroded = erosion.levels().to_vec();
     let cell_km = erosion.cell_angle() * line.spec.world_km;
@@ -1600,6 +1689,52 @@ mod tests {
     fn land(map: &Heightmap) -> usize {
         let sea = Elevation::default().level(0.0);
         levels(map).into_iter().filter(|&l| l > sea).count()
+    }
+
+    /// A hash of the drops of the erosion of each group of a line, with the
+    /// flow noise `branching`.
+    fn drops_hash(seed: u32, branching: f64) -> u64 {
+        let mut line = line(spec(seed, ISLANDS_LAND));
+        let mut map = Heightmap::new(N, Elevation::default().level(FLOOR_M));
+        line.finish(&map);
+        let start = map.snapshot();
+        let mut from = 0;
+        while from < line.len() {
+            let plan = line.plan(from);
+            map.island_chain(&plan);
+            from = plan.end;
+        }
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for (k, window) in island_chain_windows(&line, N).into_iter().enumerate() {
+            let mut erosion = Erosion::window_alone(&WindowHeights::new(&map, window));
+            erosion.set_branching(seed, branching);
+            let before = WindowHeights::new(&start, window);
+            let step = erode_island_chain(&mut erosion, &before, &line, k, 1.0);
+            for &drop in step.drops() {
+                hash = (hash ^ u64::from(drop)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        hash
+    }
+
+    #[test]
+    fn the_drops_of_the_rivers_do_not_change() {
+        let mut got = Vec::new();
+        for seed in 0..3 {
+            for branching in [0.0, 0.5] {
+                got.push(drops_hash(seed, branching));
+            }
+        }
+        // The hashes of the drops before the flow skipped the sea.
+        let want = [
+            0x0e97_2304_84a3_9155,
+            0x46d7_cc9a_2b48_ec8e,
+            0xd611_cd7d_9222_99b6,
+            0x9162_4526_eed5_2dce,
+            0x214e_b0a9_ae58_3707,
+            0xae15_339e_64de_0d96,
+        ];
+        assert_eq!(got, want);
     }
 
     #[test]
