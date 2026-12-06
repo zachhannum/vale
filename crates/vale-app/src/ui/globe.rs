@@ -9,7 +9,7 @@ use vale_store::LayerId;
 
 use super::AppState;
 use vale_store::Geometry;
-use vale_terrain::Mode;
+use vale_terrain::{ISLANDS_REACH, Mode};
 
 use crate::document::Document;
 use crate::globe::Canvas;
@@ -2489,6 +2489,12 @@ pub(super) fn paint_canvas(
         match globe.world_view {
             WorldView::Globe => {
                 painter.circle_stroke(pos, (radius * globe_radius) as f32, stroke);
+                // The ground of an island chain changes past the islands.
+                if globe.brush.mode == Mode::IslandChain {
+                    let reach = (ISLANDS_REACH * radius * globe_radius) as f32;
+                    let faint = egui::Stroke::new(1.0, egui::Color32::from_white_alpha(70));
+                    painter.circle_stroke(pos, reach, faint);
+                }
             }
             // The stamp is round on the sphere, so its outline is not round
             // on the flat map.
@@ -2497,6 +2503,13 @@ pub(super) fn paint_canvas(
                 let lines = center.map(|dir| flat.outline(rect, dir, radius));
                 for line in lines.unwrap_or_default() {
                     painter.line(line, stroke);
+                }
+                if globe.brush.mode == Mode::IslandChain {
+                    let faint = egui::Stroke::new(1.0, egui::Color32::from_white_alpha(70));
+                    let lines = center.map(|dir| flat.outline(rect, dir, ISLANDS_REACH * radius));
+                    for line in lines.unwrap_or_default() {
+                        painter.line(line, faint);
+                    }
                 }
             }
         }

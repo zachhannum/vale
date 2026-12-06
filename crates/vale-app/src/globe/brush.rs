@@ -8,11 +8,12 @@ use vale_terrain::{
     AbyssalHills, BASIN_DENSITY_KM, BasinSpec, CHANNEL_WIDTH_KM, CHANNEL_WIDTHS_KM, ChannelShape,
     ELEV_LIMIT, Elevation, FLOODPLAIN_KM, FLOODPLAINS_KM, FarSide, GROUP_STAMPS, HOTSPOT_HEIGHT_M,
     HOTSPOT_HEIGHT_RANGE, HOTSPOT_RADIUS_KM, HOTSPOT_SPEED_MM, HOTSPOT_SPEED_RANGE, Hotspot,
-    ISLANDS_HEIGHT_M, ISLANDS_HEIGHT_RANGE, ISLANDS_LAND, ISLANDS_RADIUS_KM, Islands, LINE_SPACING,
-    Limits, MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, Margin, Mode, PLATEAU_AGE_MYR,
-    PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, Plateau, Rain, RangeSpec, Ridge, SCARP_DROP_M,
-    SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM, SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, Scarp,
-    Seamounts, Stamp, StampPlan, TRENCH_DIP_DEG, Trench, TrenchMargin, TrenchSide, talus_levels,
+    ISLANDS_HEIGHT_M, ISLANDS_HEIGHT_RANGE, ISLANDS_LAND, ISLANDS_RADIUS_KM, ISLANDS_RIDGE,
+    Islands, LINE_SPACING, Limits, MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, Margin,
+    Mode, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, Plateau, Rain, RangeSpec, Ridge,
+    SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM, SCARP_WIDTH_RANGE,
+    SHELF_DEPTH_RANGE, Scarp, Seamounts, Stamp, StampPlan, TRENCH_DIP_DEG, Trench, TrenchMargin,
+    TrenchSide, talus_levels,
 };
 
 use super::math::{V3, add, angle, arc_motion, normalize, scale};
@@ -887,7 +888,9 @@ impl BrushSettings {
     /// The largest brush radius of the mode, in radians.
     fn max_radius(&self) -> f64 {
         match self.mode {
-            Mode::OceanRidge | Mode::Hotspot | Mode::IslandChain => MAX_RIDGE_RADIUS,
+            Mode::OceanRidge | Mode::Hotspot => MAX_RIDGE_RADIUS,
+            // The ridge under the islands is wider than the brush.
+            Mode::IslandChain => MAX_RIDGE_RADIUS / ISLANDS_RIDGE,
             Mode::Trench => MAX_TRENCH_RADIUS,
             _ => MAX_BRUSH_RADIUS,
         }
@@ -1987,7 +1990,7 @@ mod tests {
     }
 
     #[test]
-    fn the_islands_spec_carries_the_settings_and_the_size_starts_at_120_km() {
+    fn the_islands_spec_carries_the_settings_and_the_size_starts_at_its_default() {
         let mut brush = BrushSettings {
             mode: Mode::IslandChain,
             ..BrushSettings::default()
@@ -2011,7 +2014,7 @@ mod tests {
         let spec = brush.islands_spec(radius, 6371.0, 7);
         assert_eq!((spec.height_m, spec.land), (ISLANDS_HEIGHT_RANGE.0, 0.0));
         brush.lock = Some(1.0);
-        assert_eq!(brush.radius(360.0), MAX_RIDGE_RADIUS);
+        assert_eq!(brush.radius(360.0), MAX_RIDGE_RADIUS / ISLANDS_RIDGE);
     }
 
     #[test]
