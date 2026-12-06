@@ -2512,7 +2512,7 @@ impl PreviewModel {
                         let [u1, u2] = self.air.layer_u()[i];
                         let f = (2.0 * s.omega * lat.to_radians().sin()).abs();
                         let f_cap = std::f64::consts::SQRT_2 * s.omega.abs() / 1.6;
-                        let shear = ((u1 - u2) * (lat * s.omega).signum()).max(0.0);
+                        let shear = ((u1 - u2) * s.omega.signum()).max(0.0);
                         f * shear / f.max(f_cap).powi(2)
                     } else if shape_mode >= 2.0 {
                         let [u1, u2] = self.air.layer_u()[i];
