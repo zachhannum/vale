@@ -687,6 +687,37 @@ impl Air {
         // The wind of the lower layer and the pressure.
         let (radius, up) = (self.planet.radius_m, FRICTION_UP);
         let density = self.zonal.density();
+        // R5 loop: ISOTHERM_TP=H sets the pressure from the hydrostatic
+        // thermal response p* = -(g p0 H / (2 R T0²)) T* of CLIMBER-2
+        // (Petoukhov et al. 2000, after Blinova 1958) and CLIMBER-X
+        // (Willeit et al. 2022, Eq. A37, H0 = 10 km). ISOTHERM_TP_GAMMA=Γ
+        // bounds H by the depth of the heated layer, T* / (Γd - Γ) with
+        // Γd = g / cp, in K/m. ISOTHERM_TP_WIND=1 also takes the wind from
+        // that pressure.
+        let envf = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f64>().ok());
+        let tp = envf("ISOTHERM_TP");
+        if let Some(h0) = tp {
+            let pl = &self.planet;
+            let t0 = pl.reference_temperature_k;
+            let k = pl.gravity * pl.surface_pressure_pa / (2.0 * pl.gas_constant * t0 * t0);
+            let gamma = envf("ISOTHERM_TP_GAMMA");
+            let dry = pl.gravity / pl.cp;
+            for i in 0..self.grid_d.len() {
+                let t = self.temperature_d[i];
+                let h = match gamma {
+                    Some(g) => (t.abs() / (dry - g).max(1e-4)).min(h0),
+                    None => h0,
+                };
+                self.pressure_d[i] = -k * h * t;
+            }
+            self.projection
+                .remove(&self.bands_d, self.grid_d.areas(), &mut self.pressure_d);
+            if envf("ISOTHERM_TP_WIND") == Some(1.0) {
+                for i in 0..self.grid_d.len() {
+                    self.eta[i] = self.pressure_d[i] / (0.5 * density * g_prime);
+                }
+            }
+        }
         self.gradient.apply(&self.eta, &mut self.gradients);
         for i in 0..self.grid_d.len() {
             let c = self.grid_d.center(i);
@@ -698,7 +729,9 @@ impl Air {
             self.wind_d[i] = scale(u, -g_prime / d * SURFACE_FACTOR * 0.5);
             // Under a rigid lid with no flow of the whole column, the
             // pressure at the ground changes by ρ g′ η h₁ / H = ρ g′ η / 2.
-            self.pressure_d[i] = 0.5 * density * g_prime * self.eta[i];
+            if tp.is_none() {
+                self.pressure_d[i] = 0.5 * density * g_prime * self.eta[i];
+            }
         }
         self.streamfunction();
     }
