@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use vale_store::{ImageId, LayerId, RasterId};
 use vale_terrain::{
     AbyssalPlan, ChannelMap, ChannelWindow, ErodeStep, FACES, FIELD_WGSL, GpuHeightmap, GpuPyramid,
-    GpuTiles, Heightmap, HotspotPlan, MAX_BANDS, MarginPlan, PlateauPlan, PyramidPipelines,
+    GpuTiles, Heightmap, HotspotPlan, IslandPlan, MAX_BANDS, MarginPlan, PlateauPlan, PyramidPipelines,
     RangePlan, Readback, RidgePlan, ScarpPlan, SeamountPlan, StampPipeline, StampPlan, TILES_WGSL,
     TexelRect, TrenchPlan, pyramid_layout, tiles_layout,
 };
@@ -2970,13 +2970,14 @@ impl LineOp {
 }
 
 /// The plan of one stamp of a seamounts, abyssal hills, margin, plateau,
-/// or scarp stroke.
+/// or scarp stroke, or one plan of an island chain.
 pub enum SeaOp {
     Seamounts(Box<SeamountPlan>),
     Abyssal(Box<AbyssalPlan>),
     Margin(Box<MarginPlan>),
     Plateau(Box<PlateauPlan>),
     Scarp(Box<ScarpPlan>),
+    Islands(Box<IslandPlan>),
 }
 
 impl SeaOp {
@@ -2988,6 +2989,7 @@ impl SeaOp {
             SeaOp::Margin(plan) => &plan.rects,
             SeaOp::Plateau(plan) => &plan.rects,
             SeaOp::Scarp(plan) => &plan.rects,
+            SeaOp::Islands(plan) => &plan.rects,
         }
     }
 }
@@ -3070,6 +3072,7 @@ impl Op {
                 SeaOp::Margin(_) => "sea margin",
                 SeaOp::Plateau(_) => "sea plateau",
                 SeaOp::Scarp(_) => "sea scarp",
+                SeaOp::Islands(_) => "sea islands",
             },
             Op::Erode { .. } => "erode",
             Op::Line { plan, .. } => match plan {
@@ -3715,6 +3718,7 @@ impl Batch<'_> {
                     SeaOp::Margin(plan) => heights.margin(queue, enc, plan),
                     SeaOp::Plateau(plan) => heights.plateau(queue, enc, plan),
                     SeaOp::Scarp(plan) => heights.scarp(queue, enc, plan),
+                    SeaOp::Islands(plan) => heights.island_chain(queue, enc, plan),
                 };
                 if !add(self.encoder()) {
                     self.submit();
