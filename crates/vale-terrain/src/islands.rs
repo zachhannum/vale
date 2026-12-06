@@ -58,9 +58,9 @@ const SALT_SILL: u32 = 0x73_696c;
 
 /// The lengths of the blocks, in brush radii. Short blocks are common and
 /// long ones are rare.
-const LENGTH: (f64, f64) = (0.4, 7.0);
+const LENGTH: (f64, f64) = (0.5, 3.6);
 /// The gap between two blocks in a row, in brush radii.
-const GAP: (f64, f64) = (0.04, 0.7);
+const GAP: (f64, f64) = (0.1, 0.55);
 /// The part of the blocks that overlap the block before them, beside it,
 /// as the blocks of a fold belt step to the side.
 const BESIDE: f64 = 0.3;
@@ -142,6 +142,12 @@ const SHELF_SIZE: f64 = 0.3;
 const GULLY_SIZE: f64 = 0.08;
 const GULLY: f64 = 0.8;
 const SALT_SHELF: u32 = 0x73_686c;
+const SALT_CELLS: u32 = 0x63_6c6c;
+/// The sizes in brush radii of the large and the small cells of the
+/// outline, and the width of the blend at the edge of a cell, as a part of
+/// the size.
+const CELL_SIZE: (f64, f64) = (0.4, 0.14);
+const CELL_EDGE: f64 = 0.08;
 /// The passes of the blur of the change of the coast.
 const BLUR_PASSES: usize = 3;
 const LOWLAND_RISE: f64 = 0.35;
@@ -764,7 +770,11 @@ impl Chain {
         if f > 0.05 {
             // The large sizes are everywhere, and the small ones only on the
             // rough stretches.
-            let large = rough(p, OUTLINE_SIZE * r, self.seed ^ SALT_OUTLINE, 2, false);
+            // Cells with straight edges give the outline straight stretches
+            // that meet at corners, as faults give real coasts.
+            let large = 0.25 * rough(p, OUTLINE_SIZE * r, self.seed ^ SALT_OUTLINE, 1, false)
+                + 0.55 * cells(p, CELL_SIZE.0 * r, self.seed ^ SALT_CELLS)
+                + 0.3 * cells(p, CELL_SIZE.1 * r, self.seed ^ SALT_CELLS ^ 1);
             let fine = rough(
                 p,
                 0.25 * OUTLINE_SIZE * r,
@@ -904,6 +914,47 @@ fn rough(p: V3, size: f64, seed: u32, octaves: usize, folded: bool) -> f64 {
         size *= 0.47;
     }
     sum / total
+}
+
+/// Cellular noise at a point, from -1 to 1. Space splits into the cells of
+/// the nearest of seeded points (Voronoi cells), and each cell has a seeded
+/// value. The value blends to that of the next cell over a narrow band at
+/// the edge, and the edges are straight.
+fn cells(p: V3, size: f64, seed: u32) -> f64 {
+    let q = scale(p, 1.0 / size);
+    let base = q.map(f64::floor);
+    let [bx, by, bz] = base.map(|c| c as i32);
+    let mut best = (f64::INFINITY, 0.0);
+    let mut next = (f64::INFINITY, 0.0);
+    for dz in -1..=1 {
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let (cx, cy, cz) = (bx + dx, by + dy, bz + dz);
+                let h = hash(cx as u32, cy as u32, cz as u32, seed);
+                let point = [
+                    f64::from(cx) + unit(h),
+                    f64::from(cy) + unit(hash(h, 1, 0, 0)),
+                    f64::from(cz) + unit(hash(h, 2, 0, 0)),
+                ];
+                let d = (0..3)
+                    .map(|k| (q[k] - point[k]).powi(2))
+                    .sum::<f64>()
+                    .sqrt();
+                let value = 2.0 * unit(hash(h, 3, 0, 0)) - 1.0;
+                if d < best.0 {
+                    next = best;
+                    best = (d, value);
+                } else if d < next.0 {
+                    next = (d, value);
+                }
+            }
+        }
+    }
+    // Half of the difference of the two distances is near the distance to
+    // the edge between the two cells.
+    let edge = 0.5 * (next.0 - best.0);
+    let k = 0.5 * (1.0 - smoothstep(0.0, CELL_EDGE, edge));
+    best.1 + (next.1 - best.1) * k
 }
 
 /// A point turned about a seeded axis by an angle that changes with `k`.
