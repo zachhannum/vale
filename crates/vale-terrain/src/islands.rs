@@ -76,7 +76,7 @@ const BEND_SIZE: f64 = 7.0;
 /// The width of a block changes along it by up to this part, at two sizes
 /// in brush radii, so its coast has bays and points at the scale of the
 /// island.
-const LOBES: [(f64, f64); 3] = [(0.6, 1.3), (0.4, 0.5), (0.18, 0.2)];
+const LOBES: [(f64, f64); 3] = [(0.35, 1.3), (0.2, 0.5), (0.06, 0.2)];
 
 /// Small islets per brush radius of the chain, and their radius in brush
 /// radii.
@@ -85,7 +85,7 @@ const ISLET_RADIUS: (f64, f64) = (0.025, 0.09);
 
 /// The warp that bends the outline of each block, in brush radii, and the
 /// size of its features.
-const WARP: f64 = 0.12;
+const WARP: f64 = 0.07;
 const WARP_SIZE: f64 = 0.3;
 
 /// The sea level of an ice age, in meters. The rivers cut their valleys to
@@ -397,7 +397,8 @@ impl IslandLine {
             let len = LENGTH.0 * (LENGTH.1 / LENGTH.0).powf(d(0).powf(2.2)) * r;
             let len = len.min(length + 0.4 * r - s).max(LENGTH.0 * r);
             let width = (WIDTH * (len / r).powf(WIDTH_POWER)).min(WIDTH_MOST) * r;
-            let width = width * (0.75 + 0.5 * d(1));
+            // Some islands are much wider for their length.
+            let width = (width * (0.8 + 0.9 * d(1).powi(2))).min(WIDTH_MOST * r);
             // The block steps to the side of the one before it.
             let beside = k > 0 && d(2) < BESIDE;
             let mut side;
