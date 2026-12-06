@@ -83,6 +83,11 @@ pub struct Circulation {
     /// O1 loop: whether the latitude band of each cell holds land, which
     /// carries the zonal pressure gradient of the overturning.
     walled: Vec<f64>,
+    /// R4 loop: the overturning part of the Ekman transport of each cell,
+    /// and whether its return flow upwells evenly over the sea (Munk
+    /// 1966) instead of where the surface flow diverges.
+    moc_part: Vec<Vector>,
+    moc_spread: bool,
 }
 
 /// The unit vectors east and north at the unit vector `c`.
@@ -163,6 +168,8 @@ impl Circulation {
             sea_t: temperature.to_vec(),
             moc: std::env::var("ISOTHERM_MOC").ok().and_then(|v| v.parse().ok()),
             walled: walled_bands(grid, setup),
+            moc_part: vec![[0.0; 3]; grid.len()],
+            moc_spread: std::env::var("ISOTHERM_MOC_SPREAD").is_ok_and(|v| v == "1"),
         };
         circulation.set_density(grid, setup, temperature);
         circulation
@@ -349,6 +356,7 @@ impl Circulation {
                         .unwrap_or(1.0)
                 });
             let mut ekman = balance(tau, c, ekd, 2.0 * omega * c[2]);
+            self.moc_part[i] = [0.0; 3];
             if let Some(eps) = self.moc {
                 // O1 loop: the thermal overturning of the frictional
                 // zonal-momentum balance (Wright and Stocker 1991): the
@@ -374,7 +382,9 @@ impl Circulation {
                 if den > 0.25 && self.walled[i] > 0.0 {
                     let h: f64 = std::env::var("ISOTHERM_MOC_H").ok().and_then(|v| v.parse().ok()).unwrap_or(H);
                     let k = self.walled[i] * setup.gravity * ALPHA * h * h / (4.0 * eps);
-                    ekman = add(ekman, scale(north, -k * num / den));
+                    let part = scale(north, -k * num / den);
+                    self.moc_part[i] = part;
+                    ekman = add(ekman, part);
                 }
             }
             self.ekman[i] = ekman;
@@ -407,6 +417,30 @@ impl Circulation {
         // that carries the temperature of the layer that it leaves: deep
         // water up where the flow diverges, and surface water down where it
         // converges.
+        // R4 loop: the divergence of the overturning part, as a rate of the
+        // surface layer, and the even upwelling that replaces it.
+        let mut moc_div = vec![0.0; if self.moc_spread { n } else { 0 }];
+        let mut even = 0.0;
+        if self.moc_spread {
+            let (mut up, mut area) = (0.0, 0.0);
+            for i in 0..n {
+                if setup.land[i] {
+                    continue;
+                }
+                for e in grid.edges(i) {
+                    let j = e.neighbor as usize;
+                    if setup.land[j] {
+                        continue;
+                    }
+                    let width = e.length / (grid.area(i) * a);
+                    let flow = dot(scale(add(self.moc_part[i], self.moc_part[j]), 0.5), e.normal);
+                    moc_div[i] += ekman_heat * flow * width / depth;
+                }
+                up += moc_div[i].max(0.0) * grid.area(i);
+                area += grid.area(i);
+            }
+            even = up / area.max(1e-30);
+        }
         let mut worst: f64 = 0.0;
         for i in 0..n {
             self.inflow[i] = [0.0; 4];
@@ -437,7 +471,11 @@ impl Circulation {
                 outflow += flow.max(0.0);
                 total += self.inflow[i][k];
             }
-            self.upwelling[i] = (outflow - inflow).max(0.0);
+            self.upwelling[i] = if self.moc_spread {
+                (outflow - inflow - moc_div[i].max(0.0)).max(0.0) + even
+            } else {
+                (outflow - inflow).max(0.0)
+            };
             self.downwelling[i] = (inflow - outflow).max(0.0) * deep_share;
             total += self.upwelling[i];
             let deep_total =
