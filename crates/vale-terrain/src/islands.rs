@@ -82,6 +82,17 @@ const BESIDE: f64 = 0.3;
 const WIDTH: f64 = 0.24;
 const WIDTH_POWER: f64 = 0.45;
 const WIDTH_MOST: f64 = 0.6;
+/// A line shorter than `SHORT_LINE.0` radii is short, and one longer than
+/// `SHORT_LINE.1` radii is long. The block of a short line has a half-width
+/// between `SHORT_WIDTH` brush radii, and its coast lies inside it. Its
+/// length is at least `SHORT_ROUND` times its half-width.
+const SHORT_LINE: (f64, f64) = (0.5 * LENGTH.1, LENGTH.1);
+const SHORT_WIDTH: (f64, f64) = (1.3, 1.7);
+const SHORT_ROUND: f64 = 1.6;
+/// The chain of a short line reaches this many radii past its ends, and
+/// the circles of its erosion reach `SHORT_GROUP` radii farther.
+const SHORT_PAST: f64 = 0.6;
+const SHORT_GROUP: f64 = 0.35;
 /// The axis of the chain bends across the line by up to this many brush
 /// radii, over about `BEND_SIZE` radii.
 const BEND: f64 = 0.3;
@@ -292,6 +303,10 @@ struct Chain {
     massifs: Vec<Massif>,
     /// The longest reach of a massif along the line, in radians.
     massif_reach: f64,
+    /// The length of the line, in radians.
+    length: f64,
+    /// How short the line is, from 0 to 1.
+    short: f64,
     elevation: Elevation,
 }
 
@@ -392,6 +407,8 @@ impl IslandLine {
             reach: 0.0,
             massifs: Vec::new(),
             massif_reach: 0.0,
+            length,
+            short: 0.0,
             elevation,
         };
         if line.len() < 2 {
@@ -409,6 +426,9 @@ impl IslandLine {
             size: f64,
         }
         let mut raw: Vec<Raw> = Vec::new();
+        // How short the line is, from 0 for a long line to 1 for a short one.
+        let short = 1.0 - smoothstep(SHORT_LINE.0 * r, SHORT_LINE.1 * r, length);
+        chain.short = short;
         let mut s = -0.2 * r;
         let mut k = 0u32;
         while s < length + 0.2 * r && k < 4096 {
@@ -421,6 +441,11 @@ impl IslandLine {
             let width = (WIDTH * (drawn / r).powf(WIDTH_POWER)).min(WIDTH_MOST) * r;
             // Some islands are much wider for their length.
             let width = (width * (0.8 + 0.9 * d(1).powi(2))).min(WIDTH_MOST * r);
+            // A short line is one island about as wide as the brush.
+            let wide = SHORT_WIDTH.0 + (SHORT_WIDTH.1 - SHORT_WIDTH.0) * d(1);
+            let wide = wide * r / ISLANDS_RIDGE;
+            let width = width + (wide - width) * short;
+            let len = len + (len.max(SHORT_ROUND * wide) - len) * short;
             // The block steps to the side of the one before it.
             let beside = k > 0 && d(2) < BESIDE;
             let mut side;
@@ -434,6 +459,9 @@ impl IslandLine {
             let start = if beside {
                 let last = &raw[raw.len() - 1].block;
                 last.start + last.length * (0.45 + 0.4 * d(4))
+            } else if k == 0 {
+                // The island of a short line sits on its middle.
+                s + (0.5 * (length - len) - s) * short
             } else {
                 s
             };
@@ -666,7 +694,7 @@ impl IslandLine {
                     .map(|i| {
                         (
                             self.line.at(a + (b - a) * i as f64 / count as f64),
-                            GROUP_RADIUS * r,
+                            (GROUP_RADIUS + SHORT_GROUP * chain.short) * r,
                         )
                     })
                     .collect();
@@ -735,9 +763,18 @@ impl Chain {
             self.seed ^ SALT_WARP ^ 1,
         );
         let small = 0.5 * rough_part;
-        let u = at.u + WARP * r * (w[0] + small * w2[0]);
+        // The chain of a short line reaches past the ends of the line, so
+        // its island is round.
+        let ext = self.short * SHORT_PAST * r;
+        let beyond = if at.u < 0.5 * self.length {
+            -at.past
+        } else {
+            at.past
+        };
+        let u = at.u + beyond * self.short + WARP * r * (w[0] + small * w2[0]);
         let across = at.across + WARP * r * (w[1] + small * w2[1]) - self.axis(at.u, r);
-        let end = smoothstep(0.0, 0.6 * r, at.end) * (1.0 - smoothstep(0.0, 0.5 * r, at.past));
+        let end =
+            smoothstep(-ext, 0.6 * r, at.end) * (1.0 - smoothstep(ext, ext + 0.5 * r, at.past));
 
         // The pedestal under the chain.
         let out = across.abs() / r;
@@ -1482,6 +1519,8 @@ fn exposure(sea: &[bool], side: usize, radius: f64) -> Vec<f64> {
 }
 
 const _: () = assert!(REACH >= PEDESTAL_OUT + 0.1);
+const _: () = assert!(REACH >= SHORT_PAST + 0.6);
+const _: () = assert!(REACH >= GROUP_RADIUS + SHORT_GROUP + 0.1);
 
 #[cfg(test)]
 mod tests {
