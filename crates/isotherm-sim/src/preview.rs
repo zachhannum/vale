@@ -1519,6 +1519,12 @@ impl PreviewModel {
                     self.h[i] = p.cp * t + p.lv * r * qs;
                     self.dh[i] = p.cp + p.lv * r * dqs;
                 }
+                // R12 loop: 5 as 4 over land only.
+                5 if s.land[i] => {
+                    let r = r.min(p.relative_humidity);
+                    self.h[i] = p.cp * t + p.lv * r * qs;
+                    self.dh[i] = p.cp + p.lv * r * dqs;
+                }
                 3 if s.land[i] => {
                     self.h[i] = p.cp * t + p.lv * r * qs;
                     self.dh[i] = p.cp + p.lv * r * dqs;
