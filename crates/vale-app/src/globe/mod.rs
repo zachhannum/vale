@@ -581,6 +581,8 @@ struct Islanding {
     branching: f64,
     /// The line went to the worker.
     asked: bool,
+    /// The texels of the laid chain went to the GPU.
+    laid: bool,
     /// The texels of the chain went to the GPU, or the line has none.
     done: bool,
 }
@@ -593,6 +595,7 @@ impl Islanding {
             amount: brush.erosion.clamp(0.0, 1.0),
             branching: brush.branching,
             asked: false,
+            laid: false,
             done: false,
         }
     }
@@ -4619,6 +4622,15 @@ impl Globe {
             let share = ridge.sent as f32 / ridge.line.len().max(1) as f32;
             return Some(Finish::Drawing(share));
         }
+        // The worker lays the island chain before it erodes it.
+        if let Some(island) = active.island.as_ref().filter(|i| !i.done && !i.laid) {
+            let share = if island.asked {
+                self.islander.laid_share()
+            } else {
+                0.0
+            };
+            return Some(Finish::Drawing(share));
+        }
         if self.eroder.pending() || self.islander.pending() {
             return Some(Finish::Eroding);
         }
@@ -5045,6 +5057,7 @@ impl Globe {
                 let face = face as u32;
                 self.link.push(tag, Op::Upload { face, rect, data });
             }
+            island.laid = true;
             if last {
                 island.done = true;
                 return;

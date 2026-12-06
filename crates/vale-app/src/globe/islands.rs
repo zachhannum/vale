@@ -3,7 +3,7 @@
 //! it.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 
 use vale_terrain::{
@@ -66,13 +66,16 @@ fn texels_of(map: &Heightmap, rects: [Option<TexelRect>; FACES]) -> ChainTexels 
 /// Finishes `line` on `map`, which holds the ground from before the
 /// stroke, lays the chain, and erodes it. `laid` gets the texels of the
 /// chain before its erosion, so the chain can show while it erodes.
+/// `progress` gets the share of the line that is laid, in thousandths.
 /// Returns the texels that the erosion changed.
 pub fn island_chain(
     mut map: Heightmap,
     mut line: IslandLine,
     erosion: ChainErosion,
     laid: impl FnOnce(ChainTexels),
+    progress: &AtomicU32,
 ) -> ChainTexels {
+    progress.store(0, Ordering::Relaxed);
     let n = map.face_size();
     line.finish(&map);
     map.begin_stroke();
@@ -86,7 +89,10 @@ pub fn island_chain(
             break;
         }
         from = plan.end;
+        let share = from as f64 / line.len().max(1) as f64;
+        progress.store((1000.0 * share) as u32, Ordering::Relaxed);
     }
+    progress.store(1000, Ordering::Relaxed);
     laid(texels_of(&map, rects));
     // The erosion reads the laid chain.
     let ground = map.snapshot();
@@ -147,6 +153,9 @@ pub struct Islander {
     /// The number of the last request. The worker skips a job of an older
     /// request.
     newest: Arc<AtomicU64>,
+    /// The share of the line of the job of the worker that is laid, in
+    /// thousandths.
+    progress: Arc<AtomicU32>,
     /// The number of the last request.
     request: u64,
     /// The last request did not arrive yet.
@@ -162,6 +171,7 @@ impl Islander {
             done,
             results,
             newest: Arc::new(AtomicU64::new(0)),
+            progress: Arc::new(AtomicU32::new(0)),
             request: 0,
             waiting: false,
         }
@@ -182,13 +192,14 @@ impl Islander {
             let laid = |texels| {
                 let _ = done.send((id, false, texels));
             };
-            let texels = island_chain(map, line, erosion, laid);
+            let texels = island_chain(map, line, erosion, laid, &self.progress);
             let _ = self.done.send((self.request, true, texels));
             return;
         }
         let jobs = self.jobs.get_or_insert_with(|| {
             let (jobs, queue) = mpsc::channel::<Job>();
             let (done, newest) = (self.done.clone(), self.newest.clone());
+            let progress = self.progress.clone();
             let work = move || {
                 while let Ok(mut job) = queue.recv() {
                     while let Ok(next) = queue.try_recv() {
@@ -202,7 +213,7 @@ impl Islander {
                         let _ = done.send((id, false, texels));
                     };
                     let texels = tracing::info_span!("island_chain.compute")
-                        .in_scope(|| island_chain(map, line, erosion, laid));
+                        .in_scope(|| island_chain(map, line, erosion, laid, &progress));
                     let _ = done.send((id, true, texels));
                 }
             };
@@ -228,6 +239,11 @@ impl Islander {
             }
         }
         None
+    }
+
+    /// The share of the line of the last request that is laid, from 0 to 1.
+    pub fn laid_share(&self) -> f32 {
+        self.progress.load(Ordering::Relaxed) as f32 / 1000.0
     }
 
     /// True until the last texels of the last request arrive.
