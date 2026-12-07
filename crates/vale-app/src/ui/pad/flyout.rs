@@ -20,6 +20,9 @@ pub enum Flyout {
     Brush(ModeGroup),
     /// The modes of the polygon tool, on the brush card.
     PolygonMode,
+    /// The area paint of the Mountains mode and the Basin mode, on the
+    /// brush card.
+    AreaPaint,
     /// The tools of the Vector cell of the tool strip.
     Vector,
     /// The Frame tool and "Map from region" in the Frame cell of the Atlas.

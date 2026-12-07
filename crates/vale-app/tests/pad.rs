@@ -8,7 +8,7 @@ use eframe::egui::{self, Pos2, Rect, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use vale_app::document::Document;
-use vale_app::globe::brush::BrushSettings;
+use vale_app::globe::brush::{AreaPaint, BrushSettings};
 use vale_app::globe::select::FeatureRef;
 use vale_app::globe::view::GlobeView;
 use vale_app::globe::{StackItem, Tool, WorldView};
@@ -29,12 +29,12 @@ use vale_app::ui::pad::stops::{ADD_STOP, HISTOGRAM, cell_name, stop_name};
 use vale_app::ui::pad::widgets::PANEL_ROW;
 use vale_app::ui::pad::{
     ADD_LAYER, CLEAR_PATH, DESELECT, EXPORT_GEOTIFF, GRATICULE, IMPORT_HEIGHTMAP, LAYER_NAME, LINE,
-    LayerRef, MEASURE, MOUNTAINS_AREA_NAMES, MOUNTAINS_PLATEAU, MOUNTAINS_VALLEYS,
-    MOUNTAINS_VARIANCE, ModeGroup, NEW_GEOJSON, NEW_HEIGHTMAP, NEW_IMAGE, NEW_RASTER, OPACITY,
-    PANELS, POLYGON, PROJECTION, Page, Panel, RECENTER, RESET, SCULPT, SMOOTHING, SNAP,
-    SNAP_DISTANCE, SNAPPING, TERRAIN, TERRAIN_BALANCE, TERRAIN_FIT, TERRAIN_FIT_SWITCH, TOOLBOX,
-    VECTOR, VIEW, VIEWS, WORLD_PROPERTIES, WORLDS, WORLDS_ROW, brush_size_text,
-    collection::collection_row, panels_menu, readout_line, readout_text, theme,
+    LayerRef, MEASURE, MOUNTAINS_PLATEAU, MOUNTAINS_VALLEYS, MOUNTAINS_VARIANCE, ModeGroup,
+    NEW_GEOJSON, NEW_HEIGHTMAP, NEW_IMAGE, NEW_RASTER, OPACITY, PANELS, POLYGON, PROJECTION, Page,
+    Panel, RECENTER, RESET, SCULPT, SMOOTHING, SNAP, SNAP_DISTANCE, SNAPPING, TERRAIN,
+    TERRAIN_BALANCE, TERRAIN_FIT, TERRAIN_FIT_SWITCH, TOOLBOX, VECTOR, VIEW, VIEWS,
+    WORLD_PROPERTIES, WORLDS, WORLDS_ROW, brush_size_text, collection::collection_row, panels_menu,
+    readout_line, readout_text, theme,
 };
 use vale_app::ui::raster_form::{self, PRESETS, RasterForm, face_size_name};
 use vale_app::ui::select;
@@ -509,6 +509,7 @@ fn check_controls(h: &Pad, what: &str) {
                 let modes = in_modes
                     && (all_modes().any(|mode| mode == name)
                         || vale_app::ui::pad::POLYGON_MODES.iter().any(|m| m.0 == name)
+                        || vale_app::ui::pad::AREA_PAINTS.iter().any(|m| m.0 == name)
                         || vale_app::ui::pad::VECTOR_TOOLS
                             .iter()
                             .any(|t| t.name == name));
@@ -4469,12 +4470,11 @@ fn the_brush_panel_has_the_sliders_of_the_basin_mode() {
     assert!(control(&h, "Brush density").is_none());
     choose_mode(&mut h, "Basin");
     assert_eq!(h.state().globe.brush.mode, Mode::Basin);
-    for row in BASIN_ROWS {
+    for row in BASIN_ROWS.iter().chain(&["Brush size"]) {
         assert!(row_of(&h, row).is_some(), "{row}");
     }
-    // The outline sets the size of a basin.
+    // The pressure sets the radius of the band, so the mode has no flow.
     for row in [
-        "Brush size",
         "Brush hardness",
         "Brush flow",
         "Brush spacing",
@@ -4509,20 +4509,18 @@ fn the_ocean_ridge_panel_has_no_buttons_before_a_stroke() {
 }
 
 #[test]
-fn the_basin_panel_shows_the_step_of_the_outline() {
+fn the_basin_panel_has_no_held_buttons_before_a_stroke() {
     for size in [BOARDS[0], BOARDS[1]] {
         let mut h = pad(size);
         tap(&mut h, "Brush settings");
         choose_mode(&mut h, "Basin");
-        assert!(h.query_by_label(panels::BASIN_OUTLINE_HINT).is_some());
-        assert!(h.query_by_label(panels::BASIN_HELD_HINT).is_none());
-        // The card of a held basin shows only after the outline.
-        for name in [panels::DISCARD, panels::UNDO_RIVER, panels::APPLY] {
+        // The card of a held basin shows only after the first stroke.
+        for name in [panels::DISCARD, panels::APPLY] {
             assert!(control(&h, name).is_none(), "{size:?}: {name}");
         }
-        // The outline sets the size, so the strip has no size slider.
-        assert!(control(&h, STRIP_SIZE).is_none(), "{size:?}");
-        check_controls(&h, &format!("{size:?} before the outline"));
+        // The size sets the radius of the band of the area.
+        assert!(control(&h, STRIP_SIZE).is_some(), "{size:?}");
+        check_controls(&h, &format!("{size:?} before a stroke"));
     }
 }
 
@@ -17192,7 +17190,7 @@ fn pen_places(h: &mut Pad, places: impl IntoIterator<Item = (f64, f64)>) {
 
 #[test]
 #[ignore = "gpu"]
-fn a_held_basin_has_the_buttons_of_its_rivers_and_they_fit() {
+fn a_held_basin_has_its_buttons_and_they_fit() {
     let _gpu = one_gpu_test();
     let ((width, height), safe) = IPHONES[0];
     let sizes = BOARDS.map(|size| (size, [0.0; 4]));
@@ -17213,46 +17211,26 @@ fn a_held_basin_has_the_buttons_of_its_rivers_and_they_fit() {
         globe.tool = Tool::Brush;
         globe.brush.mode = Mode::Basin;
         h.run_steps(3);
-        // The outline, and then two rivers in it.
-        let mut outline = Vec::new();
-        let corners = [(-20.0, -15.0), (20.0, -15.0), (20.0, 15.0), (-20.0, 15.0)];
-        for (i, &(lon0, lat0)) in corners.iter().enumerate() {
-            let (lon1, lat1) = corners[(i + 1) % corners.len()];
-            for step in 0..8 {
-                let t = f64::from(step) / 8.0;
-                outline.push((lon0 + (lon1 - lon0) * t, lat0 + (lat1 - lat0) * t));
-            }
-        }
-        outline.push(corners[0]);
-        // The outline alone makes a held basin with no rivers.
-        pen_places(&mut h, outline);
+        // The area alone makes a held basin with no rivers.
+        pen_places(&mut h, (0..=20).map(|i| (-15.0 + 1.5 * f64::from(i), 0.0)));
         assert_eq!(h.state().globe.holding(), Some(Mode::Basin), "{size:?}");
         assert_eq!(h.state().globe.basin_rivers(), 0, "{size:?}");
-        assert!(control(&h, panels::UNDO_RIVER).is_none(), "{size:?}");
-        for name in [panels::DISCARD, panels::APPLY] {
-            assert!(control(&h, name).is_some(), "{size:?}: {name}");
-        }
-        pen_places(&mut h, (0..=20).map(|i| (-15.0 + 1.5 * f64::from(i), 0.0)));
-        assert!(control(&h, panels::UNDO_RIVER).is_some(), "{size:?}");
-        pen_places(&mut h, (0..=10).map(|i| (5.0, 12.0 - f64::from(i))));
+        h.state_mut().globe.brush.area_paint = AreaPaint::River;
+        pen_places(&mut h, (0..=16).map(|i| (-12.0 + 1.5 * f64::from(i), 0.0)));
         let globe = &h.state().globe;
         assert_eq!(globe.holding(), Some(Mode::Basin), "{size:?}");
-        assert_eq!(globe.basin_rivers(), 2, "{size:?}");
-        for name in [panels::DISCARD, panels::UNDO_RIVER, panels::APPLY] {
+        assert_eq!(globe.basin_rivers(), 1, "{size:?}");
+        for name in [panels::DISCARD, panels::APPLY] {
             let rect = control(&h, name).unwrap_or_else(|| panic!("{size:?}: {name}"));
             assert!(rect.height() >= 44.0, "{size:?}: {name} is {rect:?}");
         }
         check_controls(&h, &format!("{size:?} with a held basin"));
         screenshot::save(&mut h, &format!("pad-held-basin-{}", size.0));
-        // Undo river takes the rivers away one by one, and the basin of
-        // the outline stays held.
-        tap(&mut h, panels::UNDO_RIVER);
-        assert_eq!(h.state().globe.basin_rivers(), 1, "{size:?}");
+        // An undo takes the river back, and the basin of the area stays
+        // held.
+        assert!(h.state_mut().globe.undo());
         h.run_steps(2);
-        tap(&mut h, panels::UNDO_RIVER);
         assert_eq!(h.state().globe.basin_rivers(), 0, "{size:?}");
-        h.run_steps(2);
-        assert!(control(&h, panels::UNDO_RIVER).is_none(), "{size:?}");
         assert_eq!(h.state().globe.holding(), Some(Mode::Basin), "{size:?}");
     }
 }
@@ -21061,14 +21039,14 @@ fn a_tap_on_the_label_of_a_slider_pins_it_to_the_strip() {
 }
 
 #[test]
-fn the_basin_mode_has_the_height_and_the_density_in_the_strip() {
+fn the_basin_mode_has_the_size_and_the_height_in_the_strip() {
     let mut h = pad(BOARDS[0]);
     h.state_mut().globe.brush.mode = Mode::Basin;
     h.run_steps(3);
-    assert!(control(&h, STRIP_SIZE).is_none());
+    let size = control(&h, STRIP_SIZE).unwrap();
     let height = control(&h, "Strip height").unwrap();
-    let density = control(&h, "Strip density").unwrap();
-    assert!(height.top() < density.top());
+    assert!(size.top() < height.top());
+    assert!(control(&h, "Strip density").is_none());
 }
 
 #[test]
@@ -24257,11 +24235,9 @@ fn the_tool_strip_has_the_mountains_mode() {
 }
 
 /// The rows of the mountains mode in the brush panel.
-const MOUNTAINS_ROWS: [&str; 8] = [
+const MOUNTAINS_ROWS: [&str; 6] = [
     "Brush size",
     "Brush strength",
-    MOUNTAINS_AREA_NAMES[0],
-    MOUNTAINS_AREA_NAMES[1],
     MOUNTAINS_PLATEAU,
     MOUNTAINS_VALLEYS,
     MOUNTAINS_VARIANCE,
@@ -24272,7 +24248,7 @@ const MOUNTAINS_ROWS: [&str; 8] = [
 fn the_brush_panel_has_the_settings_of_the_mountains_mode() {
     let mut h = pad(BOARDS[0]);
     tap(&mut h, "Brush settings");
-    for row in [MOUNTAINS_PLATEAU, MOUNTAINS_AREA_NAMES[0], "Brush seed"] {
+    for row in [MOUNTAINS_PLATEAU, "Brush seed"] {
         assert!(row_of(&h, row).is_none(), "{row}");
     }
     choose_mode(&mut h, "Mountains");
@@ -24312,12 +24288,10 @@ fn the_brush_panel_has_the_settings_of_the_mountains_mode() {
     assert_eq!(h.state().globe.brush.mountains_variance, 0.5);
     slide_to_end(&mut h, MOUNTAINS_VARIANCE, false);
     assert_eq!(h.state().globe.brush.mountains_variance, 0.0);
-    // Add and Subtract choose what the band does to the area.
-    assert!(!h.state().globe.brush.mountains_subtract);
-    tap(&mut h, MOUNTAINS_AREA_NAMES[1]);
-    assert!(h.state().globe.brush.mountains_subtract);
-    tap(&mut h, MOUNTAINS_AREA_NAMES[0]);
-    assert!(!h.state().globe.brush.mountains_subtract);
+    // The brush panel has no area paint: the area cell of the strip has it.
+    for name in ["Add", "Subtract"] {
+        assert!(row_of(&h, name).is_none(), "{name}");
+    }
     // The seed stepper sets the seed of the world, as in the Warp mode.
     type_value(&mut h, "Brush seed", "999");
     assert_eq!(h.state().doc.project.world.seed, 999);
@@ -24338,6 +24312,9 @@ fn the_mountains_mode_fits_on_the_smallest_ipad() {
     let from = menu.center();
     drag(&mut h, from, from - vec2(0.0, menu.height()), None);
     tap(&mut h, "Mountains");
+    let cell = control(&h, vale_app::ui::pad::AREA_PAINT).expect("the area cell");
+    assert!(screen.contains_rect(cell), "{cell:?}");
+    check_controls(&h, "744 high with the area cell");
     tap(&mut h, "Brush settings");
     // Each row of the panel shows, and the rows below the first ones scroll
     // up. A scroll changes no value.
@@ -24363,6 +24340,63 @@ fn the_mountains_mode_fits_on_the_smallest_ipad() {
         check_controls(&h, &format!("744 high with the Range panel at {row}"));
     }
     assert_eq!(h.state().globe.brush, brush);
+}
+
+#[test]
+fn the_area_cell_chooses_the_area_paint_of_the_mountains_and_the_basin_on_each_board() {
+    use vale_app::ui::pad::{AREA_PAINT, AREA_PAINTS};
+    let open = |h: &Pad| h.state().pad.flyouts.open == Some(Flyout::AreaPaint);
+    let paint = |h: &Pad| h.state().globe.brush.area_paint;
+    for size in BOARDS.into_iter().chain([(1133.0, 744.0)]) {
+        let mut h = pad(size);
+        // The other modes have no area cell.
+        assert_eq!(h.state().globe.brush.mode, Mode::Raise);
+        assert!(control(&h, AREA_PAINT).is_none(), "{size:?}");
+        for (mode, rows) in [(Mode::Basin, 3), (Mode::Mountains, 2)] {
+            let what = format!("{size:?} {mode:?}");
+            h.state_mut().globe.brush.mode = mode;
+            h.state_mut().globe.brush.area_paint = AreaPaint::Add;
+            h.run_steps(3);
+            assert_eq!(toggled(&h, AREA_PAINT), Some(false), "{what}");
+            check_controls(&h, &format!("{what}: the area cell"));
+            quick_tap(&mut h, AREA_PAINT);
+            assert!(open(&h), "{what}");
+            let flyout = h.state().pad.flyouts.rect.unwrap();
+            for (i, (name, ..)) in AREA_PAINTS.into_iter().enumerate() {
+                let row = control(&h, name).filter(|r| flyout.contains_rect(*r));
+                assert_eq!(row.is_some(), i < rows, "{what}: {name}");
+            }
+            check_controls(&h, &format!("{what}: the flyout of the area paint"));
+            if size == BOARDS[0] && mode == Mode::Basin {
+                screenshot::save(&mut h, "pad-area-paint");
+            }
+            let last = AREA_PAINTS[rows - 1];
+            let at = control(&h, last.0).unwrap().center();
+            finger_tap_at(&mut h, at);
+            assert_eq!(paint(&h), last.2, "{what}");
+            assert!(!open(&h), "{what}");
+            assert_eq!(toggled(&h, AREA_PAINT), Some(true), "{what}");
+        }
+        // The Mountains mode paints River as Add, and its cell shows Add.
+        h.state_mut().globe.brush.area_paint = AreaPaint::River;
+        h.run_steps(2);
+        assert_eq!(toggled(&h, AREA_PAINT), Some(false), "{size:?}");
+        // A change of the mode or of the tool closes the flyout.
+        quick_tap(&mut h, AREA_PAINT);
+        assert!(open(&h), "{size:?}");
+        h.state_mut().globe.brush.mode = Mode::Raise;
+        h.run_steps(3);
+        assert!(!open(&h), "{size:?}");
+        assert!(control(&h, AREA_PAINT).is_none(), "{size:?}");
+        h.state_mut().globe.brush.mode = Mode::Basin;
+        h.run_steps(3);
+        quick_tap(&mut h, AREA_PAINT);
+        assert!(open(&h), "{size:?}");
+        h.state_mut().globe.tool = Tool::Pan;
+        h.run_steps(3);
+        assert!(!open(&h), "{size:?}");
+        assert!(control(&h, AREA_PAINT).is_none(), "{size:?}");
+    }
 }
 
 #[test]

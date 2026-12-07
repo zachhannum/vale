@@ -21,11 +21,11 @@ use super::{
 use vale_terrain::{FarSide, Mode, TRENCH_DIP_DEG, TrenchMargin};
 
 use crate::globe::brush::{
-    ABYSSAL_RATE_MM, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BRANCHING, CHANNEL_HELP, CHANNEL_KM,
-    EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND, HILL_LENGTH,
-    HILL_SCALE, HOTSPOT_SPEED, NOISE_GRAIN, OPACITY as BRUSH_OPACITY, RANGE_SPACING_KM,
-    RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM,
-    SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG,
+    ABYSSAL_RATE_MM, AreaPaint, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BRANCHING, CHANNEL_HELP,
+    CHANNEL_KM, EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND,
+    HILL_LENGTH, HILL_SCALE, HOTSPOT_SPEED, NOISE_GRAIN, OPACITY as BRUSH_OPACITY,
+    RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM,
+    SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG,
     TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
 };
 use crate::globe::combine::PolygonMode;
@@ -77,10 +77,15 @@ pub const ISLAND_CHAIN: &str = "Island chain";
 pub const PLATEAU: &str = "Plateau";
 /// The name of the scarp mode of the brush.
 pub const SCARP: &str = "Scarp";
-/// The name of the mountains mode of the brush, and its setting that adds
-/// the band to the area or cuts it out.
+/// The name of the mountains mode of the brush.
 pub const MOUNTAINS: &str = "Mountains";
-pub const MOUNTAINS_AREA: &str = "Area";
+/// The buttons of the tool bar that choose the area paint of the Mountains
+/// mode and the Basin mode. The Mountains mode has the first two.
+pub const AREA_PAINTS: [(AreaPaint, &str); 3] = [
+    (AreaPaint::Add, "Add"),
+    (AreaPaint::Subtract, "Subtract"),
+    (AreaPaint::River, "River"),
+];
 /// The hint of the scarp mode.
 pub const SCARP_HINT: &str = "The ground on the right of the stroke drops.";
 /// The label of the switch of the slide scars of the scarp mode.
@@ -89,13 +94,6 @@ pub const SLIDE_SCARS: &str = "Slide scars";
 pub const HOTSPOT_HINT: &str = "Draw the track toward the hotspot.";
 /// The hint of the island chain mode.
 pub const ISLAND_CHAIN_HINT: &str = "Draw the line of the chain.";
-/// The hint of the basin mode before the outline.
-pub const BASIN_OUTLINE_HINT: &str = "Draw the outline of the basin.";
-/// The hint of a held basin.
-pub const BASIN_HELD_HINT: &str = "Draw a river or apply.";
-/// The button on the canvas that takes the last river away from a held
-/// basin.
-pub const UNDO_RIVER: &str = "Undo river";
 /// The hint of the ocean ridge mode.
 pub const RIDGE_HINT: &str = "Draw the center line of the ridge.";
 /// The hint of a held ocean ridge.
@@ -113,15 +111,6 @@ pub const ERODING: &str = "Eroding…";
 pub const FINISHING: &str = "Finishing…";
 /// The button on the canvas that stops an island chain before it is done.
 pub const CANCEL_FINISH: &str = "Cancel";
-
-/// The hint of the basin mode.
-pub fn basin_hint(globe: &crate::globe::Globe) -> &'static str {
-    if globe.holding().is_some() {
-        BASIN_HELD_HINT
-    } else {
-        BASIN_OUTLINE_HINT
-    }
-}
 
 /// The button of the tool bar that opens the properties of the world.
 pub const WORLD_BUTTON: &str = "World…";
@@ -161,6 +150,27 @@ pub const SNAP: &str = "Snap";
 /// The menu of the snap targets and the snap distance.
 pub const SNAP_OPTIONS: &str = "Snap options";
 pub const SNAP_DISTANCE: &str = "Snap distance";
+
+/// The buttons of the area paint, while the brush paints an area. A mode
+/// with no rivers paints River as Add.
+fn area_buttons(ui: &mut egui::Ui, globe: &mut Globe) {
+    let paints = match globe.brush.mode {
+        _ if !globe.brushing() => return,
+        Mode::Mountains => &AREA_PAINTS[..2],
+        Mode::Basin => &AREA_PAINTS[..],
+        _ => return,
+    };
+    let paint = &mut globe.brush.area_paint;
+    let current = paints
+        .iter()
+        .find(|p| p.0 == *paint)
+        .map_or(AreaPaint::Add, |p| p.0);
+    for &(choice, name) in paints {
+        if ui.selectable_label(current == choice, name).clicked() {
+            *paint = choice;
+        }
+    }
+}
 
 pub fn toolbar(ui: &mut egui::Ui, state: &mut AppState) {
     egui::Panel::top("toolbar").show(ui, |ui| {
@@ -256,6 +266,7 @@ pub fn toolbar(ui: &mut egui::Ui, state: &mut AppState) {
                 {
                     globe.tool = Tool::Measure;
                 }
+                area_buttons(ui, globe);
                 if globe.editing() || globe.measuring() {
                     // Smooth vertices smooths as the line tool does.
                     if globe.stroking() || globe.vertexing() {
@@ -1640,11 +1651,9 @@ pub(super) fn strength_name(mode: Mode) -> &'static str {
     }
 }
 
-/// The hint of the ocean ridge, basin, margin, hotspot track, and scarp
-/// modes.
+/// The hint of the ocean ridge, margin, hotspot track, and scarp modes.
 fn held_rows(ui: &mut egui::Ui, globe: &crate::globe::Globe) {
     match globe.brush.mode {
-        Mode::Basin => ui.label(basin_hint(globe)),
         Mode::OceanRidge if globe.holding().is_some() => ui.label(HELD_HINT),
         Mode::OceanRidge => ui.label(RIDGE_HINT),
         Mode::Margin => ui.label(MARGIN_HINT),
@@ -1663,19 +1672,15 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
     let globe = &mut state.globe;
     let globe_radius = globe.radius();
     held_rows(ui, globe);
-    // The outline sets the size of a basin.
-    if globe.brush.mode == Mode::Basin {
-    } else {
-        let mut size = globe.brush.radius_km(globe_radius, world_km);
-        let range = globe.brush.radius_km_range(globe_radius, world_km);
-        let slider = number::slider("Radius", &mut size, range)
-            .log()
-            .factor(1.0 / unit_km)
-            .suffix(format!(" {symbol}"))
-            .show(ui);
-        if slider.changed() {
-            globe.brush.set_radius_km(size, globe_radius, world_km);
-        }
+    let mut size = globe.brush.radius_km(globe_radius, world_km);
+    let range = globe.brush.radius_km_range(globe_radius, world_km);
+    let slider = number::slider("Radius", &mut size, range)
+        .log()
+        .factor(1.0 / unit_km)
+        .suffix(format!(" {symbol}"))
+        .show(ui);
+    if slider.changed() {
+        globe.brush.set_radius_km(size, globe_radius, world_km);
     }
     // The ocean ridge mode has no falloff and no strength, the range mode
     // the hotspot track mode, and the trench mode have no falloff, and the
@@ -2034,11 +2039,6 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
     let globe = &mut state.globe;
     if globe.brush.mode == Mode::Mountains {
         let brush = &mut globe.brush;
-        ui.horizontal(|ui| {
-            ui.label(MOUNTAINS_AREA);
-            ui.selectable_value(&mut brush.mountains_subtract, false, "Add");
-            ui.selectable_value(&mut brush.mountains_subtract, true, "Subtract");
-        });
         for (label, value) in [
             (PLATEAU, &mut brush.mountains_plateau),
             ("Valleys", &mut brush.mountains_valleys),

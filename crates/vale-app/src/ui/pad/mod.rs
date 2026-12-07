@@ -21,7 +21,7 @@ use crate::globe::brush::{
     SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M,
     TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
 };
-use crate::globe::brush::{BrushSettings, brush_radius};
+use crate::globe::brush::{AreaPaint, BrushSettings, brush_radius};
 use crate::globe::combine::PolygonMode;
 use crate::globe::line::{DEFAULT_SMOOTHING, LineSettings};
 use crate::globe::snap;
@@ -197,6 +197,15 @@ pub const POLYGON_MODES: [(&str, Icon, PolygonMode); 3] = [
     ("New", Icon::Polygon, PolygonMode::New),
     ("Add", Icon::PolygonAdd, PolygonMode::Add),
     ("Subtract", Icon::PolygonSubtract, PolygonMode::Subtract),
+];
+/// The cell of the brush card that opens the flyout of the area paint of
+/// the Mountains mode and the Basin mode.
+pub const AREA_PAINT: &str = "Area paint";
+/// The choices of the area paint. The Mountains mode has the first two.
+pub const AREA_PAINTS: [(&str, Icon, AreaPaint); 3] = [
+    ("Add", Icon::PolygonAdd, AreaPaint::Add),
+    ("Subtract", Icon::PolygonSubtract, AreaPaint::Subtract),
+    ("River", Icon::River, AreaPaint::River),
 ];
 /// The cell of the context strip that clears the selection.
 pub const DESELECT: &str = "Deselect";
@@ -788,6 +797,9 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     if one_tool && flyouts.open == Some(Flyout::Vector) {
         flyouts.open = None;
     }
+    if area_paints(&state.globe).is_none() && flyouts.open == Some(Flyout::AreaPaint) {
+        flyouts.open = None;
+    }
 
     top_row(&ctx, state, &mut controls, &rects);
     if rects.row {
@@ -840,6 +852,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     match state.pad.flyouts.open {
         Some(Flyout::Brush(group)) => brush_flyout(&ctx, state, &mut controls, &rects, group),
         Some(Flyout::PolygonMode) => polygon_flyout(&ctx, state, &mut controls, &rects),
+        Some(Flyout::AreaPaint) => area_flyout(&ctx, state, &mut controls, &rects),
         Some(Flyout::Vector) => vector_flyout(&ctx, state, &mut controls, &rects),
         // The cells of the Atlas are not here.
         Some(Flyout::Frame | Flyout::Furniture) => state.pad.flyouts.open = None,
@@ -1334,13 +1347,15 @@ fn column_input(state: &AppState) -> ColumnInput {
     } else {
         (0, 0, false)
     };
-    // The cell of the polygon modes is above the slider.
+    // The cell of the polygon modes and the cell of the area paint are
+    // above the sliders.
     let strip = card_cells(globe) == 0 && has_strip(globe);
     let vector = globe.stroking() || globe.placing();
+    let area = area_paints(globe).is_some();
     ColumnInput {
         tools: TOOLS,
         cells: cells + extra_cells(state),
-        lead: usize::from(strip && vector && globe.filling()),
+        lead: usize::from(strip && (vector && globe.filling() || area)),
         sliders,
         brush_button,
     }
@@ -1359,7 +1374,8 @@ fn strip_counts(state: &AppState) -> (usize, usize) {
             + usize::from(globe.lining());
         (cells, usize::from(globe.stroking()))
     } else if globe.brushing() {
-        (0, strip_sliders(state).len())
+        let area = usize::from(area_paints(globe).is_some());
+        (area, strip_sliders(state).len())
     } else {
         (0, 0)
     }
@@ -1764,12 +1780,56 @@ fn strip_controls(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Contro
             }
         }
     } else if paint {
+        area_cell(ui, state, controls);
         for (i, slider) in strip_sliders(state).into_iter().enumerate() {
             let mut control = |number: Number<'_>, ui: &mut egui::Ui, controls: &mut Controls| {
                 slide(number, ui, controls, i)
             };
             brush_slider(ui, controls, state, slider, &mut Place::Strip(&mut control));
         }
+    }
+}
+
+/// The choices of the area paint of the brush: the first two of
+/// `AREA_PAINTS` in the Mountains mode, all three in the Basin mode, and
+/// none in the other modes and the other tools.
+fn area_paints(globe: &crate::globe::Globe) -> Option<&'static [(&'static str, Icon, AreaPaint)]> {
+    match globe.brush.mode {
+        _ if !globe.brushing() => None,
+        Mode::Mountains => Some(&AREA_PAINTS[..2]),
+        Mode::Basin => Some(&AREA_PAINTS[..]),
+        _ => None,
+    }
+}
+
+/// The index of the current area paint in `paints`. A mode with no rivers
+/// paints River as Add.
+fn area_index(globe: &crate::globe::Globe, paints: &[(&str, Icon, AreaPaint)]) -> usize {
+    let paint = globe.brush.area_paint;
+    paints.iter().position(|p| p.2 == paint).unwrap_or(0)
+}
+
+/// The cell of the area paint, while the brush paints an area.
+fn area_cell(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
+    let Some(paints) = area_paints(&state.globe) else {
+        return;
+    };
+    let i = area_index(&state.globe, paints);
+    let (label, icon, _) = paints[i];
+    let key = Flyout::AreaPaint;
+    let flyouts = &mut state.pad.flyouts;
+    if flyout::cell(
+        ui,
+        controls,
+        flyouts,
+        key,
+        AREA_PAINT,
+        label,
+        icon,
+        i > 0,
+        true,
+    ) {
+        flyouts.toggle(key);
     }
 }
 
@@ -3082,10 +3142,6 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     if mode == Mode::Scarp {
         hint_rows(ui, panels::SCARP_HINT);
     }
-    // The outline sets the size of a basin.
-    if mode == Mode::Basin {
-        basin_rows(ui, &state.globe);
-    }
     let world_km = state.doc.project.world.radius_km;
     let radius_km = state.globe.brush.radius_km(state.globe.radius(), world_km);
     let row = |ui: &mut egui::Ui, controls: &mut Controls, state: &mut AppState, slider| {
@@ -3268,12 +3324,6 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     }
     if mode == Mode::Mountains {
         let brush = &mut state.globe.brush;
-        let names = (&MOUNTAINS_AREA_LABELS[..], &MOUNTAINS_AREA_NAMES[..]);
-        let choices = (panels::MOUNTAINS_AREA, names.0, names.1);
-        let active = usize::from(brush.mountains_subtract);
-        if let Some(i) = widgets::segment_row(ui, controls, choices, active) {
-            brush.mountains_subtract = i == 1;
-        }
         let defaults = BrushSettings::default();
         for (name, label, value, default) in [
             (
@@ -3852,14 +3902,6 @@ fn flatten_rows(
     widgets::switch_row(ui, controls, PICK_LEVEL, PICK_LEVEL, pick);
 }
 
-/// The hint of the basin mode.
-fn basin_rows(ui: &mut egui::Ui, globe: &crate::globe::Globe) {
-    ui.add_space(8.0);
-    let text = egui::RichText::new(panels::basin_hint(globe)).color(theme::MUTE);
-    ui.add(egui::Label::new(text).selectable(false));
-    ui.add_space(8.0);
-}
-
 /// A row with a hint.
 fn hint_rows(ui: &mut egui::Ui, hint: &str) {
     ui.add_space(8.0);
@@ -3892,10 +3934,6 @@ pub const ISLANDS_LAND: &str = "Brush land";
 pub const MOUNTAINS_PLATEAU: &str = "Brush mountains plateau";
 pub const MOUNTAINS_VALLEYS: &str = "Brush mountains valleys";
 pub const MOUNTAINS_VARIANCE: &str = "Brush mountains variance";
-/// The labels and the names of the Add and Subtract choices of the
-/// Mountains mode.
-const MOUNTAINS_AREA_LABELS: [&str; 2] = ["Add", "Subtract"];
-pub const MOUNTAINS_AREA_NAMES: [&str; 2] = ["Brush mountains add", "Brush mountains subtract"];
 /// The names of the arc switch, the dip stepper, and the back-arc switch of
 /// the trench mode.
 pub const TRENCH_ARC: &str = "Brush arc";
@@ -4462,7 +4500,7 @@ const HELD_STATE: f32 = 132.0;
 
 /// The card of a held ocean ridge or basin, at the bottom of the canvas
 /// above the readout: its state, and the Discard and Apply buttons. A held
-/// basin with a river also has the Undo river button. An open panel pushes
+/// trench also has the Flip side button. An open panel pushes
 /// the card to its right. On a narrow screen, the card leaves out the text
 /// of the state, and the buttons get narrower.
 fn held_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, rects: &Rects) {
@@ -4473,9 +4511,6 @@ fn held_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls,
     // The stroke follows the settings.
     let spinner = globe.held_updating();
     let mut buttons = vec![(panels::DISCARD, theme::WARN)];
-    if globe.basin_rivers() > 0 {
-        buttons.push((panels::UNDO_RIVER, theme::ACCENT));
-    }
     if globe.holding() == Some(Mode::Trench) {
         buttons.push((panels::FLIP_SIDE, theme::ACCENT));
     }
@@ -4546,7 +4581,6 @@ fn held_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls,
     match clicked {
         Some(panels::DISCARD) => globe.discard_held(),
         Some(panels::APPLY) => globe.apply_held(),
-        Some(panels::UNDO_RIVER) => globe.undo_river(),
         Some(panels::FLIP_SIDE) => globe.flip_trench(),
         _ => {}
     }
@@ -4941,6 +4975,28 @@ fn vector_flyout(
     let flyouts = &mut state.pad.flyouts;
     if let Some(i) = flyout::show(ctx, backdrop, controls, flyouts, rects, &choices, current) {
         globe.tool = tools[i].tool;
+    }
+}
+
+/// The flyout of the area paint of the brush.
+fn area_flyout(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, rects: &Rects) {
+    let Some(paints) = area_paints(&state.globe) else {
+        state.pad.flyouts.open = None;
+        return;
+    };
+    let choices: Vec<Choice> = paints
+        .iter()
+        .map(|&(name, icon, _)| Choice {
+            name,
+            icon,
+            enabled: true,
+        })
+        .collect();
+    let current = Some(area_index(&state.globe, paints));
+    let backdrop = state.globe.backdrop();
+    let flyouts = &mut state.pad.flyouts;
+    if let Some(i) = flyout::show(ctx, backdrop, controls, flyouts, rects, &choices, current) {
+        state.globe.brush.area_paint = paints[i].2;
     }
 }
 
