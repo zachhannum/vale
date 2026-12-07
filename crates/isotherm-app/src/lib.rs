@@ -17,8 +17,6 @@ pub mod globe;
 pub mod headless;
 pub mod leave;
 pub mod memory;
-#[cfg(not(target_os = "ios"))]
-pub mod rain_map;
 pub mod resume;
 pub mod rivers;
 pub mod run;
