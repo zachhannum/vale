@@ -45,7 +45,9 @@
 //! `islandlagoon`, and `islandtwo` are islands of the size of the Island
 //! chain: the blob at 0.3 times its size, a long thin island, a hooked
 //! island, an island with five peninsulas, a ring around a lagoon, and two
-//! pieces in one area, each in a frame of 475 km.
+//! pieces in one area, each in a frame of 475 km. The mode `islandtiny` is
+//! the blob at 0.1 times its size, about 55 km across, in a frame of 237 km,
+//! next to Mauritius.
 //! The variable `SEA_LOOK_FOLLOW` sets how closely the island modes follow
 //! the paint, from 0 to 1, and the variable `SEA_LOOK_LAID` leaves out
 //! their erosion.
@@ -100,7 +102,7 @@ const BACK_ARC_TRENCH_KM: f64 = 300.0;
 /// A GEBCO region: the name, and the center as a longitude and a latitude.
 struct Region(&'static str, f64, f64);
 
-const MODES: [(&str, Region); 41] = [
+const MODES: [(&str, Region); 42] = [
     ("abyssal", Region("epr", -105.35, 11.6)),
     ("seamounts", Region("epr", -105.35, 11.6)),
     ("ridge", Region("mar", -45.0, 26.5)),
@@ -136,6 +138,7 @@ const MODES: [(&str, Region); 41] = [
     ("islandtwo", Region("corsica-sardinia", 9.1, 41.0)),
     ("islandbranch", Region("sulawesi", 121.0, -1.5)),
     ("islandsmall", Region("corsica", 9.1, 42.1)),
+    ("islandtiny", Region("mauritius", 57.57, -20.28)),
     ("islandlarge", Region("madagascar", 46.9, -19.0)),
     ("islandlaid", Region("crete", 24.9, 35.2)),
     ("tibet", Region("tibet", 87.0, 32.5)),
@@ -522,7 +525,11 @@ fn scale_of(mode: &str) -> (usize, f64) {
     } else if mode == "islandbranch" {
         // The two arms of the area are wider than a picture at a stride of 3.
         (5, CELL_M * 5.0 / 3.0)
-    } else if mode == "islands" || mode == "islandclose" || mode == "areaisland" {
+    } else if mode == "islands"
+        || mode == "islandclose"
+        || mode == "areaisland"
+        || mode == "islandtiny"
+    {
         (1, CELL_M / 3.0)
     } else {
         (3, CELL_M)
@@ -786,6 +793,7 @@ fn paint(mode: &str, seed: u32) -> Heightmap {
         "islandlaid" => s.island(&BLOB_RING, 1.0, false),
         "islandbranch" => s.island(&BRANCH_RING, 1.0, true),
         "islandsmall" => s.island(&BLOB_RING, 0.45, true),
+        "islandtiny" => s.island(&BLOB_RING, 0.1, true),
         "islandmid" | "islandlong" | "islandhook" | "islandpeninsulas" | "islandlagoon"
         | "islandtwo" => s.island_rings(&island_rings(mode), true),
         "islandlarge" => s.island(&BLOB_RING, 2.5, true),
