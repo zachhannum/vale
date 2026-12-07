@@ -523,7 +523,6 @@ impl PreviewModel {
                 salt,
                 deep,
                 ice,
-                &model.state.deep,
             );
         } else {
             model
@@ -1413,9 +1412,13 @@ impl PreviewModel {
             self.snowfall[i] *= DAY_S;
             self.runoff[i] *= DAY_S;
         }
-        self.circulation
-            .overturning_mut()
-            .add_fresh(s, &self.precip, &self.evap, &self.runoff, &self.state.ice);
+        self.circulation.overturning_mut().add_fresh(
+            s,
+            &self.precip,
+            &self.evap,
+            &self.runoff,
+            &self.state.ice,
+        );
         let month = self.ledger.month();
         self.ledger.means.add(
             month,
@@ -1440,7 +1443,7 @@ impl PreviewModel {
         self.clock.lap(&mut self.timing, "Output", EACH_STEP);
         if (self.ledger.step + 1).is_multiple_of(u64::from(STEPS_PER_MONTH)) {
             self.circulation
-                .overturning_month_end(&self.grid, s, &self.ledger.means, &self.state.deep);
+                .overturning_month_end(&self.grid, s, &self.ledger.means);
             {
                 // Loop print of the overturning, once a year.
                 let (g, c, st) = (&self.grid, &self.circulation, &self.state);
@@ -1457,9 +1460,12 @@ impl PreviewModel {
                     heat(26.0, 0.0, 360.0),
                     heat(40.0, 0.0, 360.0),
                     heat(26.0, 260.0, 360.0),
-                    m.region(g, s, [45.0, 90.0], [270.0, 360.0])[0] / 1e6
-                        + m.region(g, s, [45.0, 90.0], [0.0, 60.0])[0] / 1e6,
-                    m.region(g, s, [45.0, 90.0], [120.0, 250.0])[0] / 1e6,
+                    (m.region(g, s, [45.0, 66.0], [270.0, 360.0])[0]
+                        + m.region(g, s, [45.0, 66.0], [0.0, 60.0])[0]
+                        + m.region(g, s, [66.0, 82.0], [330.0, 360.0])[0]
+                        + m.region(g, s, [66.0, 82.0], [0.0, 20.0])[0])
+                        / 1e6,
+                    m.region(g, s, [45.0, 66.0], [120.0, 250.0])[0] / 1e6,
                     m.region(g, s, [45.0, 65.0], [300.0, 360.0])[1],
                     m.region(g, s, [45.0, 60.0], [150.0, 230.0])[1],
                     m.region(g, s, [65.0, 90.0], [0.0, 360.0])[1],
@@ -1471,7 +1477,7 @@ impl PreviewModel {
                 if self.ledger.month() == 11 {
                     let l = self.moc_log;
                     eprintln!(
-                        "moc sinkN {:.1} sinkS {:.1} Sv, atl26 {:.1} Sv, OHT 0 {:.2} 26N {:.2} 40N {:.2} atl26 {:.2} PW, sinkA {:.1} sinkP {:.1} Sv, SSS NAtl {:.2} NPac {:.2} Arctic {:.2} 40S-40N {:.2}",
+                        "moc sinkN {:.1} sinkS {:.1} Sv, atl26 {:.1} Sv, OHT 0 {:.2} 26N {:.2} 40N {:.2} atl26 {:.2} PW, sinkA {:.1} sinkP {:.1} sinkArc {:.1} Sv, SSS NAtl {:.2} NPac {:.2} Arctic {:.2} 40S-40N {:.2}",
                         l[0],
                         l[1],
                         l[2],
@@ -1481,6 +1487,7 @@ impl PreviewModel {
                         l[6],
                         l[7],
                         l[8],
+                        l[0] - l[7] - l[8],
                         l[9],
                         l[10],
                         l[11],
@@ -1494,6 +1501,16 @@ impl PreviewModel {
                         fresh([20.0, 40.0], [290.0, 340.0]),
                         fresh([20.0, 40.0], [180.0, 230.0]),
                         fresh([65.0, 90.0], [0.0, 360.0]),
+                    );
+                    let sv = |lat, lon| m.region(g, s, lat, lon)[3];
+                    eprintln!(
+                        "moc P-E-R Sv Atl {:.2} (30S-65N, 290-20E) Pac {:.2} (30S-65N 120-290E) Ind {:.2} (30S-30N 20-120E) Arctic {:.2} NAtl45 {:.2} NPac45 {:.2}",
+                        sv([-30.0, 65.0], [290.0, 360.0]) + sv([-30.0, 65.0], [0.0, 20.0]),
+                        sv([-30.0, 65.0], [120.0, 290.0]),
+                        sv([-30.0, 30.0], [20.0, 120.0]),
+                        sv([65.0, 90.0], [0.0, 360.0]),
+                        sv([45.0, 65.0], [290.0, 360.0]) + sv([45.0, 65.0], [0.0, 20.0]),
+                        sv([45.0, 65.0], [120.0, 250.0]),
                     );
                     self.moc_log = [0.0; 13];
                     self.circulation.overturning_mut().clear_log();

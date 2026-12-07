@@ -31,32 +31,20 @@ const SINK_LAT: f64 = 45.0;
 /// Sect. 2), in degrees, and the half width of the band about it.
 const END_LAT: f64 = 30.0;
 const END_HALF_WIDTH: f64 = 5.0;
-/// The speed of the sinking per unit of the excess of the density, in
-/// m/s per kg/m³. Tuned to the overturning of the Atlantic of 17 Sv
-/// (Roemmich and Wunsch 1985).
-pub const SINK_RATE: f64 = 2e-7;
-
-/// The latitude of the far end, with the loop override `ISOTHERM_MOC_END`.
-fn end_lat() -> f64 {
-    std::env::var("ISOTHERM_MOC_END")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(END_LAT)
-}
-
-/// The loop switch `ISOTHERM_MOC_STABLE` of the test of the stability of
-/// the column.
-fn stable_test() -> bool {
-    std::env::var_os("ISOTHERM_MOC_STABLE").is_some()
-}
-
-/// The speed of the sinking, with the loop override `ISOTHERM_MOC`.
-fn sink_rate() -> f64 {
-    std::env::var("ISOTHERM_MOC")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(SINK_RATE)
-}
+/// The flow of a sinking region per unit of the mean excess of the
+/// density of its dense cells, in m³/s per kg/m³: the flow law of
+/// Rahmstorf (1996, Eq. 3). Tuned to the overturning of the Atlantic at
+/// 26° N of 17 Sv (McCarthy et al. 2015).
+pub const FLOW_LAW: f64 = 14e6;
+/// The largest monthly ice cover of the last year of a cell that sinks.
+/// Deep convection needs open water in winter (Marshall and Schott 1999).
+/// Tuned.
+pub const OPEN_COVER: f64 = 0.15;
+/// The most that the surface water of a sinking cell is lighter than the
+/// densest open surface water of its connected sea, in kg/m³. Lighter
+/// water sinks only to intermediate depths, as the water of the North
+/// Pacific does (Warren 1983; Talley 1993). Tuned.
+pub const DEEP_MARGIN: f64 = 0.8;
 const WATER_DENSITY: f64 = 1025.0;
 const ICE_DENSITY: f64 = 917.0;
 const DAY_S: f64 = 86400.0;
@@ -214,7 +202,7 @@ impl Overturning {
         setup: &Setup,
         rates: Rates<'_>,
         sst_c: &[f64],
-        deep_k: &[f64],
+        cover: &[f64],
     ) {
         let n = grid.len();
         let land = &setup.land;
@@ -255,7 +243,7 @@ impl Overturning {
         self.ice_sum.fill(0.0);
         self.steps = 0;
         self.ice_start.copy_from_slice(&ice);
-        self.set_sinking(grid, setup, sst_c, deep_k);
+        self.set_sinking(grid, setup, sst_c, cover);
     }
 
     /// Moves the salt of the two layers for `time` seconds with the rates
@@ -324,96 +312,74 @@ impl Overturning {
         }
     }
 
-    /// Sets the sinking of each sea cell from the surface temperature
-    /// `sst_c`, in °C, the deep temperature `deep_k`, in K, and the
-    /// salinity, and solves the deep flow.
-    #[allow(clippy::needless_range_loop)]
-    pub(crate) fn set_sinking(&mut self, grid: &Grid, setup: &Setup, sst_c: &[f64], deep_k: &[f64]) {
-        let n = grid.len();
-        let land = &setup.land;
-        let r2 = setup.radius_m * setup.radius_m;
-        // The density of the surface water at 30° of each hemisphere.
+    /// The mean density of the surface water of the band about `END_LAT`
+    /// of the south and of the north, minus the reference density, in
+    /// kg/m³, from the density `rho` of each cell.
+    fn end_density(&self, grid: &Grid, land: &[bool], rho: &[f64]) -> [f64; 2] {
         let mut end = [[0.0f64; 2]; 2];
-        let mut rho = vec![0.0; n];
-        for i in (0..n).filter(|&i| !land[i]) {
-            rho[i] = density(sst_c[i], self.salt[i]);
+        for i in (0..grid.len()).filter(|&i| !land[i]) {
             let lat = grid.lat_lon(i).0.to_degrees();
-            if (lat.abs() - end_lat()).abs() <= END_HALF_WIDTH {
-                let h = usize::from(lat < 0.0);
+            if (lat.abs() - END_LAT).abs() <= END_HALF_WIDTH {
+                let h = usize::from(lat >= 0.0);
                 end[h][0] += rho[i] * grid.area(i);
                 end[h][1] += grid.area(i);
             }
         }
-        let end_rho = end.map(|[s, a]| if a > 0.0 { s / a } else { f64::INFINITY });
+        end.map(|[s, a]| if a > 0.0 { s / a } else { f64::INFINITY })
+    }
+
+    /// Sets the sinking of each sea cell from the surface temperature
+    /// `sst_c`, in °C, the largest monthly ice cover of the last year
+    /// `cover`, from 0 to 1, and the salinity, and solves the deep flow.
+    #[allow(clippy::needless_range_loop)]
+    pub(crate) fn set_sinking(&mut self, grid: &Grid, setup: &Setup, sst_c: &[f64], cover: &[f64]) {
+        let n = grid.len();
+        let land = &setup.land;
+        let mut rho = vec![0.0; n];
+        for i in (0..n).filter(|&i| !land[i]) {
+            rho[i] = density(sst_c[i], self.salt[i]);
+        }
+        let parts = count(&self.part);
+        // The densest surface water of the open sinking cells of each
+        // connected part of the sea.
+        let mut densest = vec![f64::NEG_INFINITY; parts];
+        let open = |i: usize| cover.get(i).copied().unwrap_or(0.0) < OPEN_COVER;
+        for i in (0..n).filter(|&i| self.region[i] != u32::MAX && open(i)) {
+            let p = self.part[i] as usize;
+            densest[p] = densest[p].max(rho[i]);
+        }
+        let end = self.end_density(grid, land, &rho);
+        // The excess of each dense cell, and the sums of the excess times
+        // the area and of the area of each sinking region.
+        let mut excess = vec![0.0; n];
+        let mut sums = vec![[0.0f64; 2]; count(&self.region)];
+        for i in (0..n).filter(|&i| self.region[i] != u32::MAX && open(i)) {
+            let lat = grid.lat_lon(i).0;
+            // The other end of the cell is in the other hemisphere.
+            let e = rho[i] - end[usize::from(lat < 0.0)];
+            if e > 0.0 && rho[i] >= densest[self.part[i] as usize] - DEEP_MARGIN {
+                excess[i] = e;
+                let r = self.region[i] as usize;
+                sums[r][0] += e * grid.area(i);
+                sums[r][1] += grid.area(i);
+            }
+        }
+        // Each region sinks k times the mean excess of its dense cells
+        // (Rahmstorf 1996, Eq. 3), spread in proportion to the excess
+        // times the area. The sum of the excess times the area over the
+        // sum of the area is the mean, so each cell sinks k e a / A.
         self.total = [0.0; 2];
-        let parts = self
-            .part
-            .iter()
-            .filter(|&&p| p != u32::MAX)
-            .max()
-            .map_or(0, |&p| p as usize + 1);
         let mut part_sink = vec![0.0; parts];
         let mut part_area = vec![0.0; parts];
         for i in (0..n).filter(|&i| !land[i]) {
-            let p = self.part[i] as usize;
-            part_area[p] += grid.area(i);
+            part_area[self.part[i] as usize] += grid.area(i);
             self.sink[i] = 0.0;
-            let lat = grid.lat_lon(i).0.to_degrees();
-            if lat.abs() < SINK_LAT || !self.walled[i] {
-                continue;
-            }
-            // The other end of the cell is in the other hemisphere.
-            let h = usize::from(lat >= 0.0);
-            let excess = rho[i] - end_rho[h];
-            let below = density(deep_k[i] - 273.15, self.salt_deep[i]);
-            // Loop switches: ISOTHERM_MOC_NOPAC keeps the sea of 120-250E
-            // from sinking, and ISOTHERM_MOC_POWER is the power of the
-            // excess.
-            let lon = grid.lat_lon(i).1.to_degrees().rem_euclid(360.0);
-            let nopac = std::env::var_os("ISOTHERM_MOC_NOPAC").is_some() && (120.0..250.0).contains(&lon);
-            let power: f64 = std::env::var("ISOTHERM_MOC_POWER").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
-            if excess > 0.0 && !nopac && (!stable_test() || rho[i] >= below) {
-                self.sink[i] = sink_rate() * excess.powf(power) * grid.area(i) * r2;
-                part_sink[p] += self.sink[i];
-                self.total[1 - h] += self.sink[i];
-            }
-        }
-        // Loop switch ISOTHERM_MOC_K, in Sv per kg/m³: each region sinks k
-        // times the mean excess of its dense cells (Rahmstorf 1996, Eq. 3),
-        // spread in proportion to the excess of each cell.
-        if let Some(k) = std::env::var("ISOTHERM_MOC_K").ok().and_then(|v| v.parse::<f64>().ok()) {
-            let regions = self.region.iter().filter(|&&r| r != u32::MAX).max().map_or(0, |&r| r as usize + 1);
-            let mut sums = vec![[0.0f64; 2]; regions];
-            for i in (0..n).filter(|&i| !land[i] && self.sink[i] > 0.0) {
-                let r = self.region[i] as usize;
-                // `sink` holds k_cell excess area r²; the excess times the area.
-                sums[r][0] += self.sink[i];
-                sums[r][1] += grid.area(i) * r2;
-            }
-            part_sink.fill(0.0);
-            self.total = [0.0; 2];
-            let dense: Vec<usize> = (0..n).filter(|&i| !land[i] && self.sink[i] > 0.0).collect();
-            for i in dense {
-                let r = self.region[i] as usize;
-                // The region sinks k e6 times the mean excess
-                // sums0 / (sums1 rate), and each cell its share
-                // sink / sums0.
-                self.sink[i] *= k * 1e6 / (sums[r][1] * sink_rate());
-                let h = usize::from(grid.lat_lon(i).0 < 0.0);
+            if excess[i] > 0.0 {
+                let area = sums[self.region[i] as usize][1];
+                self.sink[i] = FLOW_LAW * excess[i] * grid.area(i) / area;
                 part_sink[self.part[i] as usize] += self.sink[i];
-                self.total[h] += self.sink[i];
+                self.total[usize::from(grid.lat_lon(i).0 < 0.0)] += self.sink[i];
             }
-            if std::env::var_os("ISOTHERM_MOC_LOG").is_some() {
-                let means: Vec<String> = sums.iter().filter(|s| s[1] > 0.0).map(|s| format!("{:.2}", s[0] / s[1] / sink_rate())).collect();
-                eprintln!("moc regions {regions}, mean excess {}", means.join(" "));
-            }
-        }
-        if std::env::var_os("ISOTHERM_MOC_LOG").is_some() {
-            let worst = (0..n).filter(|&i| !land[i]).map(|i| self.sink[i] / (grid.area(i) * r2)).fold(0.0, f64::max);
-            let smin = (0..n).filter(|&i| !land[i]).map(|i| self.salt[i]).fold(f64::INFINITY, f64::min);
-            let smax = (0..n).filter(|&i| !land[i]).map(|i| self.salt[i]).fold(0.0, f64::max);
-            let dmin = (0..n).filter(|&i| !land[i]).map(|i| deep_k[i]).fold(f64::INFINITY, f64::min);
-            eprintln!("moc month sink {:.1} {:.1} Sv, worst w {:.2e} m/s, salt {smin:.2}..{smax:.2}, deep min {dmin:.1} K, end rho {:.2} {:.2}", self.total[0] / 1e6, self.total[1] / 1e6, worst, end_rho[0], end_rho[1]);
         }
         // The source of the deep layer: the sinking minus the rising, which
         // is the same per area over the connected sea.
@@ -441,7 +407,7 @@ impl Overturning {
     /// The sinking, in m³/s, and the mean surface salinity, in g/kg, of the
     /// sea cells between the latitudes `lat0` and `lat1` and the longitudes
     /// `lon0` and `lon1`, in degrees (0 to 360). Loop print.
-    pub fn region(&self, grid: &Grid, setup: &Setup, lat: [f64; 2], lon: [f64; 2]) -> [f64; 3] {
+    pub fn region(&self, grid: &Grid, setup: &Setup, lat: [f64; 2], lon: [f64; 2]) -> [f64; 4] {
         let (mut sink, mut salt, mut area, mut water) = (0.0, 0.0, 0.0, 0.0);
         for i in (0..grid.len()).filter(|&i| !setup.land[i]) {
             let (la, lo) = grid.lat_lon(i);
@@ -455,7 +421,13 @@ impl Overturning {
             area += grid.area(i);
         }
         let mean = |x: f64| if area > 0.0 { x / area } else { 0.0 };
-        [sink, mean(salt), mean(water)]
+        let r2 = setup.radius_m * setup.radius_m;
+        [
+            sink,
+            mean(salt),
+            mean(water),
+            water * r2 / (1000.0 * 365.25 * DAY_S * 1e6),
+        ]
     }
 
     /// Clears the fresh water of the loop print.
@@ -510,6 +482,15 @@ pub struct Rates<'a> {
 
 /// The nearest sea cell of each land cell by steps across edges, or
 /// `u32::MAX` for sea cells and for land with no sea.
+/// The number of the parts in `part`, whose cells outside a part are
+/// `u32::MAX`.
+fn count(part: &[u32]) -> usize {
+    part.iter()
+        .filter(|&&p| p != u32::MAX)
+        .max()
+        .map_or(0, |&p| p as usize + 1)
+}
+
 fn mouths(grid: &Grid, land: &[bool]) -> Vec<u32> {
     let n = grid.len();
     let mut mouth = vec![u32::MAX; n];
@@ -605,13 +586,6 @@ fn walled(grid: &Grid, land: &[bool]) -> Vec<bool> {
     }
     let channel_south = open_row[..rows / 2].iter().any(|&o| o);
     let channel_north = open_row[rows / 2..].iter().any(|&o| o);
-    if std::env::var_os("ISOTHERM_MOC_LOG").is_some() {
-        let open: Vec<String> = (0..rows)
-            .filter(|&r| open_row[r])
-            .map(|r| format!("{:.1}", ((r as f64 + 0.5) / rows as f64 - 0.5) * 180.0))
-            .collect();
-        eprintln!("moc open rows: {}", open.join(" "));
-    }
     let channel = |i: usize| open_row[row_of(i)];
     let mut walled = vec![false; n];
     let mut stack: Vec<usize> = (0..n)
