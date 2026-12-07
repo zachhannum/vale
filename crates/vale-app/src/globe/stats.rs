@@ -85,6 +85,7 @@ fn mode_name(mode: Mode) -> &'static str {
         Mode::OceanRidge => "ocean ridge",
         Mode::Range => "range",
         Mode::Mountains => "mountains",
+        Mode::Island => "island",
         Mode::Push => "push",
         Mode::Noise => "noise",
         Mode::Basin => "basin",

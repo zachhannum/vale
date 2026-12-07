@@ -56,12 +56,12 @@ pub const ISLANDS_ERODE_RATE: f64 = 10.0;
 /// changes along the chain between these depths, over about `SILL_SIZE`
 /// brush radii, so some straits are shallow and some are deep.
 const SILL_M: (f64, f64) = (-700.0, -2800.0);
-const SILL_SIZE: f64 = 2.5;
+pub(crate) const SILL_SIZE: f64 = 2.5;
 /// The pedestal is a ridge that reaches the old floor at this part of the
 /// radius from the axis. Its crest is `PEDESTAL_IN` wide.
 const PEDESTAL_IN: f64 = 0.0;
 const PEDESTAL_OUT: f64 = 1.15;
-const SALT_SILL: u32 = 0x73_696c;
+pub(crate) const SALT_SILL: u32 = 0x73_696c;
 
 /// The lengths of the blocks, in brush radii. Short blocks are common and
 /// long ones are rare.
@@ -109,8 +109,8 @@ const ISLET_RADIUS: (f64, f64) = (0.025, 0.09);
 
 /// The warp that bends the outline of each block, in brush radii, and the
 /// size of its features.
-const WARP: f64 = 0.07;
-const WARP_SIZE: f64 = 0.3;
+pub(crate) const WARP: f64 = 0.07;
+pub(crate) const WARP_SIZE: f64 = 0.3;
 
 /// The sea level of an ice age, in meters. The rivers cut their valleys to
 /// it, and the sea of now drowns them.
@@ -138,23 +138,23 @@ const SHELTERED: f64 = 0.45;
 const BEACH_M: f64 = 30.0;
 const BEACH_KM: f64 = 2.5;
 
-const SALT_BLOCK: u32 = 0x62_6c6b;
+pub(crate) const SALT_BLOCK: u32 = 0x62_6c6b;
 const SALT_ISLET: u32 = 0x69_736c;
 const SALT_BEND: u32 = 0x62_6e64;
 const SALT_LOBE: u32 = 0x6c_6f62;
 const SALT_RELIEF: u32 = 0x72_6c66;
-const SALT_WARP: u32 = 0x77_7270;
+pub(crate) const SALT_WARP: u32 = 0x77_7270;
 const SALT_OUTLINE: u32 = 0x6f_746c;
-const SALT_MASSIF: u32 = 0x6d_7366;
+pub(crate) const SALT_MASSIF: u32 = 0x6d_7366;
 
 /// The strength of the footprint of a block above the sea and of a shoal,
 /// and of an islet.
-const ISLAND_LEVEL: (f64, f64) = (1.35, 2.3);
+pub(crate) const ISLAND_LEVEL: (f64, f64) = (1.35, 2.3);
 const SHOAL_LEVEL: (f64, f64) = (0.35, 0.85);
 const ISLET_LEVEL: (f64, f64) = (0.6, 1.35);
 /// The height of the lowland at its highest, in meters, and the part of the
 /// footprint over 1 over which it rises.
-const LOWLAND_M: f64 = 180.0;
+pub(crate) const LOWLAND_M: f64 = 180.0;
 /// Under the sea, the floor rises fastest from this footprint to the coast.
 const SHORE_FROM: f64 = 0.6;
 /// How much the start of that rise moves with the width of the shallow
@@ -179,12 +179,12 @@ const LOWLAND_RISE: f64 = 0.35;
 /// in radians, and how far they sit off the middle of the island as a part
 /// of its half-width.
 const MASSIFS: f64 = 2.6;
-const MASSIF_LENGTH: (f64, f64) = (0.15, 0.7);
-const MASSIF_WIDTH: (f64, f64) = (0.3, 0.7);
-const MASSIF_ANGLE: f64 = 0.8;
+pub(crate) const MASSIF_LENGTH: (f64, f64) = (0.15, 0.7);
+pub(crate) const MASSIF_WIDTH: (f64, f64) = (0.3, 0.7);
+pub(crate) const MASSIF_ANGLE: f64 = 0.8;
 const MASSIF_OFF: f64 = 0.75;
 /// The foothills of a massif reach this many times its outline.
-const FOOTHILLS: f64 = 1.8;
+pub(crate) const FOOTHILLS: f64 = 1.8;
 /// The mean distance between two crests of a massif in brush radii, and
 /// how many times longer a crest is along the massif than across it.
 const RIDGE_SPACING: f64 = 0.16;
@@ -193,9 +193,9 @@ const RIDGE_OCTAVES: usize = 6;
 /// Groups of hills per brush radius of an island, their half-length in
 /// brush radii, and their height in meters above the lowland.
 const HILLS: f64 = 5.0;
-const HILL_LENGTH: (f64, f64) = (0.06, 0.2);
-const HILL_M: (f64, f64) = (60.0, 650.0);
-const SALT_HILLS: u32 = 0x68_696c;
+pub(crate) const HILL_LENGTH: (f64, f64) = (0.06, 0.2);
+pub(crate) const HILL_M: (f64, f64) = (60.0, 650.0);
+pub(crate) const SALT_HILLS: u32 = 0x68_696c;
 /// No stretch of the chain longer than this many brush radii is without
 /// land.
 const EMPTY: f64 = 3.0;
@@ -275,20 +275,20 @@ struct Block {
 /// A mountain massif on an island: an oval of mountains at an angle to the
 /// line.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Massif {
+pub(crate) struct Massif {
     /// The place along and across the line, in radians.
-    u: f64,
-    across: f64,
+    pub u: f64,
+    pub across: f64,
     /// The cosine and the sine of the angle of its long axis to the line.
-    cos: f64,
-    sin: f64,
+    pub cos: f64,
+    pub sin: f64,
     /// The half-length and the half-width, in radians.
-    length: f64,
-    width: f64,
+    pub length: f64,
+    pub width: f64,
     /// The height in meters above the lowland.
-    height_m: f64,
+    pub height_m: f64,
     /// The seed of its ridges.
-    seed: u32,
+    pub seed: u32,
 }
 
 /// The blocks of a finished line.
@@ -713,7 +713,7 @@ struct Group {
 }
 
 /// The erode brushes of circles.
-fn brushes_of(circles: &[(V3, f64)]) -> Vec<ErodeBrush> {
+pub(crate) fn brushes_of(circles: &[(V3, f64)]) -> Vec<ErodeBrush> {
     (circles.iter())
         .map(|&(center, radius)| ErodeBrush {
             center,
@@ -729,17 +729,7 @@ impl Chain {
     /// to 1, before the height adds to it. The smooth stretches of the coast
     /// have even rock, and the rough ones mix hard and soft rock.
     fn hardness(&self, p: V3, r: f64) -> f64 {
-        let patch = rough(p, ROUGH_SIZE * r, self.seed ^ SALT_ROUGH, 2, false);
-        let rough_part = smoothstep(ROUGH_FROM, ROUGH_FROM + 0.35, patch);
-        // A mild mix of rock everywhere gives the coast its bays, and a
-        // strong small mix on the rough stretches gives coves and stacks.
-        let bays = rough(p, HARD_SIZE * r, self.seed ^ SALT_HARD, 3, false);
-        let coves = rough(p, 0.3 * HARD_SIZE * r, self.seed ^ SALT_HARD ^ 5, 3, false);
-        // The rock is in patches that are clearly hard or clearly soft.
-        let patches = smoothstep(-0.12, 0.12, bays + rough_part * coves);
-        let contrast = HARD_MIX * (0.5 + 0.5 * rough_part);
-        let rock = 0.08 + 0.9 * patches;
-        (HARD_BASE + (rock - HARD_BASE) * contrast).clamp(0.0, 1.0)
+        hardness(p, r, self.seed)
     }
 
     /// The across place of the axis of the chain at `u` along the line.
@@ -751,10 +741,7 @@ impl Chain {
     /// The height in meters from sea level at a place on the line, with
     /// `old_m` the ground from before the stroke, at unit direction `p`.
     fn height_m(&self, at: LinePoint, p: V3, old_m: f64, r: f64, height: f64) -> f64 {
-        // The roughness of the coast changes slowly: most of the coast is
-        // smooth, and some stretches are rough.
-        let patch = rough(p, ROUGH_SIZE * r, self.seed ^ SALT_ROUGH, 2, false);
-        let rough_part = smoothstep(ROUGH_FROM, ROUGH_FROM + 0.35, patch);
+        let rough_part = rough_part(p, r, self.seed);
         // A warp bends the outlines. Its small part is only on the rough
         // stretches.
         let w = noise3(scale(p, 1.0 / (WARP_SIZE * r)), self.seed ^ SALT_WARP);
@@ -781,9 +768,7 @@ impl Chain {
         // The depth of the crest changes along the chain and across it, in
         // patches.
         let along = noise1(at.u / (SILL_SIZE * r), SALT_SILL, 0, self.seed).0;
-        let patches = rough(p, 0.6 * r, self.seed ^ SALT_SILL ^ 2, 3, false);
-        let sill =
-            SILL_M.0 + (SILL_M.1 - SILL_M.0) * smoothstep(-0.6, 0.6, 0.6 * along + 1.2 * patches);
+        let sill = sill_m(along, p, r, self.seed);
         // The flanks of the ridge are steep at the top and gentle at the
         // foot.
         // The crest and the flanks change their width along the chain.
@@ -793,12 +778,7 @@ impl Chain {
         // Nothing changes near the reach of the brush.
         let edge = 1.0 - smoothstep(PEDESTAL_OUT, REACH - 0.05, at.across.abs() / r);
         let part = (1.0 - x).powf(2.2) * end * edge;
-        let mut pedestal = old_m.max(old_m + (sill - old_m) * part);
-        // The pedestal has a low relief, so no part of it is flat.
-        let rise = pedestal - old_m;
-        if rise > 0.0 {
-            pedestal += 0.25 * rise * fractal_with(p, 0.35 * r, self.seed ^ SALT_SILL, 4, 1);
-        }
+        let pedestal = pedestal_m(old_m, sill, part, p, r, self.seed);
 
         // The footprint of the islands: a soft maximum of the blocks, with a
         // smooth noise that gives the outlines bays and peninsulas. The coast
@@ -834,83 +814,153 @@ impl Chain {
             let shape = bump(x).sqrt() * taper.sqrt();
             f = soft_max(f, b.level * shape, 0.08);
         }
-        if f > 0.05 {
-            // The large sizes are everywhere, and the small ones only on the
-            // rough stretches.
-            // Cells with straight edges give the outline straight stretches
-            // that meet at corners, as faults give real coasts.
-            let large = 0.25 * rough(p, OUTLINE_SIZE * r, self.seed ^ SALT_OUTLINE, 1, false)
-                + 0.55 * cells(p, CELL_SIZE.0 * r, self.seed ^ SALT_CELLS)
-                + 0.3 * cells(p, CELL_SIZE.1 * r, self.seed ^ SALT_CELLS ^ 1);
-            let fine = rough(
-                p,
-                0.25 * OUTLINE_SIZE * r,
-                self.seed ^ SALT_OUTLINE ^ 9,
-                6,
-                false,
-            );
-            let n = large + 0.75 * rough_part * fine;
-            f += OUTLINE * n * smoothstep(0.05, 0.6, f);
-        }
+        let f = outline(f, p, r, self.seed, rough_part);
 
         // The massifs, near and on the land. A massif sets how high its
         // ground can rise, and ridged noise along its axis gives the crests,
         // the spurs, and the valleys between them. Its foothills reach past
         // its outline and break up into low ridges.
-        let mut mountains: f64 = 0.0;
-        let first = self
-            .massifs
-            .partition_point(|m| m.u < u - self.massif_reach);
-        for m in &self.massifs[first..] {
-            if m.u > u + self.massif_reach {
-                break;
-            }
-            let (du, da) = (u - m.u, across - m.across);
-            let along = du * m.cos + da * m.sin;
-            let side = da * m.cos - du * m.sin;
-            let q = ((along / m.length).powi(2) + (side / m.width).powi(2)).sqrt();
-            if q >= FOOTHILLS {
-                continue;
-            }
-            let reach = 0.8 * bump(q).powf(0.6) + 0.2 * bump(q / FOOTHILLS);
-            let spacing = RIDGE_SPACING * r;
-            let crests = ridged(along / (GRAIN * spacing), side / spacing, m.seed);
-            let e = m.height_m * reach * (0.2 + crests);
-            mountains = soft_max(mountains, e, 0.03 * height);
-        }
+        let mut mountains = massifs_m(&self.massifs, self.massif_reach, u, across, r, height);
         // A massif can reach the coast, and there the coast is steep.
         mountains *= smoothstep(0.85, 1.08, f);
 
-        // The shallow water around the islands changes its width along the
-        // coast, and gullies cut its outer slope.
-        let wide =
-            (1.6 * rough(p, SHELF_SIZE * r, self.seed ^ SALT_SHELF, 3, false)).clamp(-1.0, 1.0);
-        let gully = smoothstep(
-            0.45,
-            0.85,
-            rough(p, GULLY_SIZE * r, self.seed ^ SALT_SHELF ^ 1, 3, true),
-        );
-        let top = if f >= 1.0 || mountains > 0.0 {
-            // A coastal plain that rises slowly inland, and the massifs on it.
-            let plain =
-                3.0 + (LOWLAND_M - 3.0) * ((f - 1.0) / LOWLAND_RISE).clamp(0.0, 1.0).powf(1.3);
-            let lumps =
-                0.25 * LOWLAND_M * fractal_with(p, 0.12 * r, self.seed ^ SALT_RELIEF ^ 7, 4, 0);
-            // The lumps grow inland, so they do not break up the coast.
-            let land = plain + lumps.max(-0.5 * plain) * smoothstep(1.05, 1.35, f);
-            let peaks = mountains;
-            let sea = pedestal + (-2.0 - pedestal) * shore(f, wide, gully);
-            if f >= 1.0 {
-                land + peaks
-            } else {
-                sea.max(sea + peaks)
-            }
-        } else {
-            // Under the sea, the footprint rises from the pedestal to the
-            // coast, so a shoal block is a bank.
-            pedestal + (-2.0 - pedestal) * shore(f, wide, gully)
-        };
+        let top = surface_m(f, mountains, pedestal, p, r, self.seed);
         old_m + (top - old_m).max(0.0) * edge
+    }
+}
+
+/// The part of the coast at unit direction `p` that is rough, from 0 to 1.
+/// The roughness of the coast changes slowly: most of the coast is smooth,
+/// and some stretches are rough. `r` is the half-width of the pedestal.
+pub(crate) fn rough_part(p: V3, r: f64, seed: u32) -> f64 {
+    let patch = rough(p, ROUGH_SIZE * r, seed ^ SALT_ROUGH, 2, false);
+    smoothstep(ROUGH_FROM, ROUGH_FROM + 0.35, patch)
+}
+
+/// The hardness of the rock of the coast at unit direction `p`, from 0 to
+/// 1, before the height adds to it. The smooth stretches of the coast have
+/// even rock, and the rough ones mix hard and soft rock.
+pub(crate) fn hardness(p: V3, r: f64, seed: u32) -> f64 {
+    let rough_part = rough_part(p, r, seed);
+    // A mild mix of rock everywhere gives the coast its bays, and a strong
+    // small mix on the rough stretches gives coves and stacks.
+    let bays = rough(p, HARD_SIZE * r, seed ^ SALT_HARD, 3, false);
+    let coves = rough(p, 0.3 * HARD_SIZE * r, seed ^ SALT_HARD ^ 5, 3, false);
+    // The rock is in patches that are clearly hard or clearly soft.
+    let patches = smoothstep(-0.12, 0.12, bays + rough_part * coves);
+    let contrast = HARD_MIX * (0.5 + 0.5 * rough_part);
+    let rock = 0.08 + 0.9 * patches;
+    (HARD_BASE + (rock - HARD_BASE) * contrast).clamp(0.0, 1.0)
+}
+
+/// The depth of the crest of the pedestal at unit direction `p`, in
+/// meters. `along` from -1 to 1 is a slow noise along the chain, and
+/// patches across it change the depth more.
+pub(crate) fn sill_m(along: f64, p: V3, r: f64, seed: u32) -> f64 {
+    let patches = rough(p, 0.6 * r, seed ^ SALT_SILL ^ 2, 3, false);
+    SILL_M.0 + (SILL_M.1 - SILL_M.0) * smoothstep(-0.6, 0.6, 0.6 * along + 1.2 * patches)
+}
+
+/// The pedestal at a `part` of the way from the ground `old_m` to the
+/// crest `sill`, in meters. It only rises, and it has a low relief, so no
+/// part of it is flat.
+pub(crate) fn pedestal_m(old_m: f64, sill: f64, part: f64, p: V3, r: f64, seed: u32) -> f64 {
+    let mut pedestal = old_m.max(old_m + (sill - old_m) * part);
+    let rise = pedestal - old_m;
+    if rise > 0.0 {
+        pedestal += 0.25 * rise * fractal_with(p, 0.35 * r, seed ^ SALT_SILL, 4, 1);
+    }
+    pedestal
+}
+
+/// The footprint `f` with a noise that gives the outlines bays and
+/// peninsulas. The coast is where the footprint is 1.
+pub(crate) fn outline(f: f64, p: V3, r: f64, seed: u32, rough_part: f64) -> f64 {
+    if f <= 0.05 {
+        return f;
+    }
+    // The large sizes are everywhere, and the small ones only on the
+    // rough stretches.
+    // Cells with straight edges give the outline straight stretches
+    // that meet at corners, as faults give real coasts.
+    let large = 0.25 * rough(p, OUTLINE_SIZE * r, seed ^ SALT_OUTLINE, 1, false)
+        + 0.55 * cells(p, CELL_SIZE.0 * r, seed ^ SALT_CELLS)
+        + 0.3 * cells(p, CELL_SIZE.1 * r, seed ^ SALT_CELLS ^ 1);
+    let fine = rough(
+        p,
+        0.25 * OUTLINE_SIZE * r,
+        seed ^ SALT_OUTLINE ^ 9,
+        6,
+        false,
+    );
+    let n = large + 0.75 * rough_part * fine;
+    f + OUTLINE * n * smoothstep(0.05, 0.6, f)
+}
+
+/// The height of the massifs at the place `(u, across)` of their frame, in
+/// meters above the lowland. `massifs` are by `u`, and `reach` is the
+/// longest reach of a massif along `u`. A massif sets how high its ground
+/// can rise, and ridged noise along its axis gives the crests, the spurs,
+/// and the valleys between them. Its foothills reach past its outline and
+/// break up into low ridges.
+pub(crate) fn massifs_m(
+    massifs: &[Massif],
+    reach: f64,
+    u: f64,
+    across: f64,
+    r: f64,
+    height: f64,
+) -> f64 {
+    let mut mountains: f64 = 0.0;
+    let first = massifs.partition_point(|m| m.u < u - reach);
+    for m in &massifs[first..] {
+        if m.u > u + reach {
+            break;
+        }
+        let (du, da) = (u - m.u, across - m.across);
+        let along = du * m.cos + da * m.sin;
+        let side = da * m.cos - du * m.sin;
+        let q = ((along / m.length).powi(2) + (side / m.width).powi(2)).sqrt();
+        if q >= FOOTHILLS {
+            continue;
+        }
+        let reach = 0.8 * bump(q).powf(0.6) + 0.2 * bump(q / FOOTHILLS);
+        let spacing = RIDGE_SPACING * r;
+        let crests = ridged(along / (GRAIN * spacing), side / spacing, m.seed);
+        let e = m.height_m * reach * (0.2 + crests);
+        mountains = soft_max(mountains, e, 0.03 * height);
+    }
+    mountains
+}
+
+/// The ground at unit direction `p` from a footprint `f`, the `mountains`
+/// on it, and the `pedestal` under the sea, in meters.
+pub(crate) fn surface_m(f: f64, mountains: f64, pedestal: f64, p: V3, r: f64, seed: u32) -> f64 {
+    // The shallow water around the islands changes its width along the
+    // coast, and gullies cut its outer slope.
+    let wide = (1.6 * rough(p, SHELF_SIZE * r, seed ^ SALT_SHELF, 3, false)).clamp(-1.0, 1.0);
+    let gully = smoothstep(
+        0.45,
+        0.85,
+        rough(p, GULLY_SIZE * r, seed ^ SALT_SHELF ^ 1, 3, true),
+    );
+    if f >= 1.0 || mountains > 0.0 {
+        // A coastal plain that rises slowly inland, and the massifs on it.
+        let plain = 3.0 + (LOWLAND_M - 3.0) * ((f - 1.0) / LOWLAND_RISE).clamp(0.0, 1.0).powf(1.3);
+        let lumps = 0.25 * LOWLAND_M * fractal_with(p, 0.12 * r, seed ^ SALT_RELIEF ^ 7, 4, 0);
+        // The lumps grow inland, so they do not break up the coast.
+        let land = plain + lumps.max(-0.5 * plain) * smoothstep(1.05, 1.35, f);
+        let peaks = mountains;
+        let sea = pedestal + (-2.0 - pedestal) * shore(f, wide, gully);
+        if f >= 1.0 {
+            land + peaks
+        } else {
+            sea.max(sea + peaks)
+        }
+    } else {
+        // Under the sea, the footprint rises from the pedestal to the
+        // coast, so a shoal block is a bank.
+        pedestal + (-2.0 - pedestal) * shore(f, wide, gully)
     }
 }
 
@@ -921,7 +971,12 @@ impl Chain {
 /// `gully` from 0 to 1 cuts a gully into the slope below it.
 fn shore(f: f64, wide: f64, gully: f64) -> f64 {
     let from = SHORE_FROM - SHORE_WIDE * wide;
-    let x = smoothstep(from, 1.0, f);
+    // With `from` at 1 or more, the shallow water has no width.
+    let x = if from < 1.0 {
+        smoothstep(from, 1.0, f)
+    } else {
+        0.0
+    };
     let band = 4.0 * x * (1.0 - x);
     0.35 * f.clamp(0.0, 1.0) + 0.65 * x * x * (1.0 - GULLY * band * gully)
 }
@@ -1184,9 +1239,58 @@ pub fn erode_island_chain(
     let Some(chain) = line.chain.clone() else {
         return erosion.drops_since(erosion.levels(), &brushes);
     };
-    let elevation = chain.elevation;
-    let limits = line.spec.limits;
     let plan = line.plan_all();
+    let r = line.spec.ridge();
+    let shaping = Shaping {
+        elevation: chain.elevation,
+        limits: line.spec.limits,
+        r,
+        world_km: line.spec.world_km,
+        size: line.spec.radius * line.spec.world_km / ISLANDS_RADIUS_KM,
+    };
+    erode_and_shape(
+        erosion,
+        before,
+        &brushes,
+        shaping,
+        amount,
+        |dir| match plan.line.place(dir) {
+            LinePlace::On(at) => Some((at.u >= own.0 && at.u < own.1, chain.hardness(dir, r))),
+            _ => None,
+        },
+    )
+}
+
+/// The settings of `erode_and_shape`.
+pub(crate) struct Shaping {
+    pub elevation: Elevation,
+    pub limits: Limits,
+    /// The half-width of the pedestal, in radians.
+    pub r: f64,
+    pub world_km: f64,
+    /// The scale of the widths of the coast, with 1 for a brush radius of
+    /// `ISLANDS_RADIUS_KM`.
+    pub size: f64,
+}
+
+/// Erodes laid islands and shapes their coasts, as `erode_island_chain`.
+/// `place` gives for a unit direction whether the cell is the brush's to
+/// change and the hardness of its rock, or `None` for a cell that is not.
+pub(crate) fn erode_and_shape(
+    erosion: &mut Erosion,
+    before: &WindowHeights,
+    brushes: &[ErodeBrush],
+    shaping: Shaping,
+    amount: f64,
+    place: impl Fn(V3) -> Option<(bool, f64)>,
+) -> ErodeStep {
+    let Shaping {
+        elevation,
+        limits,
+        r,
+        world_km,
+        size,
+    } = shaping;
     assert_eq!(before.levels.len(), erosion.levels().len(), "the cells");
     // The cells that the chain did not raise keep their levels.
     let old: Vec<bool> = (erosion.levels().iter().zip(&before.levels))
@@ -1197,11 +1301,10 @@ pub fn erode_island_chain(
     // changes.
     let mine: Vec<Cell<bool>> = erosion.levels().iter().map(|_| Cell::new(false)).collect();
     let hard: Vec<Cell<f64>> = erosion.levels().iter().map(|_| Cell::new(1.0)).collect();
-    let r = line.spec.ridge();
-    erosion.lift_cells(&brushes, |i, dir, _| {
-        if let LinePlace::On(at) = plan.line.place(dir) {
-            mine[i].set(at.u >= own.0 && at.u < own.1);
-            hard[i].set(chain.hardness(dir, r));
+    erosion.lift_cells(brushes, |i, dir, _| {
+        if let Some((own, hardness)) = place(dir) {
+            mine[i].set(own);
+            hard[i].set(hardness);
         }
         None
     });
@@ -1217,13 +1320,12 @@ pub fn erode_island_chain(
         let rate = amount * ISLANDS_ERODE_RATE * (cells / 16.0).sqrt();
         // After each step, the old ground goes back up, so no river cuts it.
         for _ in 0..ISLANDS_ERODE_STEPS {
-            erosion.steps(&brushes, rate / ISLANDS_ERODE_STEPS as f64, 1);
-            erosion.lift_cells(&brushes, |i, _, _| old[i].then_some(lifted[i]));
+            erosion.steps(brushes, rate / ISLANDS_ERODE_STEPS as f64, 1);
+            erosion.lift_cells(brushes, |i, _, _| old[i].then_some(lifted[i]));
         }
     }
     let eroded = erosion.levels().to_vec();
-    let cell_km = erosion.cell_angle() * line.spec.world_km;
-    let size = line.spec.radius * line.spec.world_km / ISLANDS_RADIUS_KM;
+    let cell_km = erosion.cell_angle() * world_km;
     let hard: Vec<f64> = hard.into_iter().map(Cell::into_inner).collect();
     let mut shaped = coasts(
         &lifted,
@@ -1241,7 +1343,7 @@ pub fn erode_island_chain(
         }
     }
     erosion.set_limits(limits);
-    erosion.drops_since_to(&lifted, &shaped, &brushes)
+    erosion.drops_since_to(&lifted, &shaped, brushes)
 }
 
 /// The levels of the cells after the sea of now drowns the eroded ground

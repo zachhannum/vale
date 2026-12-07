@@ -1148,7 +1148,7 @@ impl Tip<'_> {
                 | Mode::Hotspot
                 | Mode::IslandChain
                 | Mode::Trench => (input / FIXED_FLOW).min(1.0) * self.brush.flow,
-                Mode::Mountains => (input / FIXED_FLOW).min(1.0),
+                Mode::Mountains | Mode::Island => (input / FIXED_FLOW).min(1.0),
                 // These modes move toward a target, so each stamp does less.
                 Mode::Flatten => flow * self.brush.flatten_rate,
                 Mode::Smooth | Mode::Terrace | Mode::Deposit => flow * 0.3,
@@ -1394,7 +1394,8 @@ fn stamp_cost(plan: &StampPlan) -> usize {
         | Mode::Trench
         | Mode::Scarp
         | Mode::Noise
-        | Mode::Mountains => 1,
+        | Mode::Mountains
+        | Mode::Island => 1,
     }
 }
 

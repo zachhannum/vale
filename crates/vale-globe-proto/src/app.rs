@@ -306,6 +306,7 @@ impl ProtoApp {
                 | Mode::Hotspot
                 | Mode::IslandChain
                 | Mode::Mountains
+                | Mode::Island
                 | Mode::Plateau
                 | Mode::Trench
                 | Mode::Scarp => flow,

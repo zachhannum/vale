@@ -48,7 +48,6 @@ impl Plane {
 /// `first` of a grid of spacing `cell` fixed to the center of the plane.
 #[derive(Clone, Debug)]
 pub(crate) struct AreaGrid {
-    #[allow(dead_code)]
     pub plane: Plane,
     pub origin: (f64, f64),
     pub first: (i64, i64),
@@ -108,10 +107,16 @@ impl AreaGrid {
 
     /// The signed distance to the painted edge at unit direction `p`, in
     /// radians, by bilinear interpolation of the grid.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn signed_at(&self, p: V3) -> f64 {
+        self.sample_at(&self.signed, p)
+    }
+
+    /// The value of a grid of the size of this grid at unit direction `p`,
+    /// by bilinear interpolation.
+    pub fn sample_at(&self, values: &[f64], p: V3) -> f64 {
         let (x, y) = self.plane.to_plane(p);
-        bilinear(&self.signed, self.origin, self.cell, self.size, x, y)
+        bilinear(values, self.origin, self.cell, self.size, x, y)
     }
 }
 
@@ -190,6 +195,87 @@ pub(crate) fn max_filter(v: &[f64], nx: usize, ny: usize, reach: usize) -> Vec<f
             let (a, b) = (j.saturating_sub(reach), (j + reach).min(ny - 1));
             out[j * nx + i] = (a..=b).fold(f64::MIN, |m, jj| m.max(rows[jj * nx + i]));
         }
+    }
+    out
+}
+
+/// The distance of each cell of a grid to the nearest cell of the other
+/// kind, in cells, as `chamfer` gives it but exact: the Euclidean distance
+/// between the centers, less half a cell (Felzenszwalb and Huttenlocher
+/// 2012). Its slope has no kinks along the diagonals.
+pub(crate) fn euclid(inside: &[bool], nx: usize, ny: usize) -> Vec<f64> {
+    let to = |kind: bool| {
+        let mut d: Vec<f64> = (inside.iter())
+            .map(|&i| if i == kind { 0.0 } else { f64::INFINITY })
+            .collect();
+        for j in 0..ny {
+            let row = squared_1d(&d[j * nx..(j + 1) * nx]);
+            d[j * nx..(j + 1) * nx].copy_from_slice(&row);
+        }
+        for i in 0..nx {
+            let col: Vec<f64> = (0..ny).map(|j| d[j * nx + i]).collect();
+            for (j, v) in squared_1d(&col).into_iter().enumerate() {
+                d[j * nx + i] = v;
+            }
+        }
+        d
+    };
+    let (to_in, to_out) = (to(true), to(false));
+    (0..nx * ny)
+        .map(|k| {
+            let d2 = if inside[k] { to_out[k] } else { to_in[k] };
+            (d2.sqrt() - 0.5).clamp(0.5, 1e9)
+        })
+        .collect()
+}
+
+/// The squared distance of each cell of a row to the nearest cell of `f`,
+/// where `f` holds the squared distances so far: the lower envelope of
+/// parabolas (Felzenszwalb and Huttenlocher 2012).
+fn squared_1d(f: &[f64]) -> Vec<f64> {
+    let n = f.len();
+    let mut out = vec![f64::INFINITY; n];
+    let mut v: Vec<usize> = Vec::with_capacity(n);
+    let mut z: Vec<f64> = Vec::with_capacity(n + 1);
+    for q in 0..n {
+        if !f[q].is_finite() {
+            continue;
+        }
+        let qf = q as f64;
+        loop {
+            let Some(&p) = v.last() else {
+                v.push(q);
+                z.clear();
+                z.push(f64::NEG_INFINITY);
+                break;
+            };
+            let pf = p as f64;
+            let s = ((f[q] + qf * qf) - (f[p] + pf * pf)) / (2.0 * (qf - pf));
+            if s <= *z.last().unwrap() {
+                v.pop();
+                z.pop();
+                if v.is_empty() {
+                    continue;
+                }
+            } else {
+                v.push(q);
+                z.push(s);
+                break;
+            }
+        }
+    }
+    if v.is_empty() {
+        return out;
+    }
+    z.push(f64::INFINITY);
+    let mut k = 0;
+    for (q, o) in out.iter_mut().enumerate() {
+        let qf = q as f64;
+        while z[k + 1] < qf {
+            k += 1;
+        }
+        let p = v[k] as f64;
+        *o = (qf - p) * (qf - p) + f[v[k]];
     }
     out
 }
