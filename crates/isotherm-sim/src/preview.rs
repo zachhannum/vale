@@ -1373,9 +1373,8 @@ impl PreviewModel {
         }
     }
 
-    /// Carries the humidity with the wind of the step, and diffuses it with
-    /// the diffusivity of the eddies of each hemisphere, through the
-    /// multigrid of the energy balance.
+    /// Carries the humidity with the wind of the step, and diffuses it in
+    /// flux form with the moist eddy diffusivity of each cell.
     #[allow(clippy::needless_range_loop)]
     fn transport_humidity(&mut self) {
         let s = &self.setup;
