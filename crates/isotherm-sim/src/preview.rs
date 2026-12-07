@@ -52,7 +52,8 @@ const VAPOR_DIFFUSIVITY: f64 = 0.96e6;
 /// The poleward edge of the latitudes, in degrees, whose largest
 /// baroclinicity scales the shape of the vapor diffusivity. Tuned.
 const VAPOR_SHAPE_POLE_DEG: f64 = 80.0;
-/// The passes of the smoothing of the convergence of the vapor. Tuned.
+/// The passes of the smoothing of the convergence of the vapor, each with
+/// the weight 0.2 for each neighbor. Tuned.
 const CONVERGENCE_SMOOTH_PASSES: usize = 2;
 
 /// The temperature of saturated air with the moist static energy of air at

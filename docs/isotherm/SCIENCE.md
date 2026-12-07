@@ -657,14 +657,38 @@ Sources: Manabe (1969), Armour et al. (2019), Green (1970), Stone (1972), Held a
 
 ### Precipitation
 
-Water falls when the air saturates. The wind that climbs a slope lifts the air, so the air saturates sooner:
+The rain has three parts: the supply of vapor to the column, a drizzle over land, and the water of the air that saturates. The wind that climbs a slope lifts the air, so the air saturates sooner:
 
 ```
-P = min(C q_z / Δt, E(q_z − RH_P q_s', b) (1 − exp(−Δt / τ_P)) C / Δt)
+P = min(P_c + P_d + P_s, C q_z / Δt)
+P_c = max(S, 0) min(r / r_max, 1),   r = q_z / q_s,top
+P_d = d (q_z / q_s') q_z C            over land
+P_s = E(q_z − RH_P q_s', b) (1 − exp(−Δt / τ_P)) C / Δt
 q_z = q exp(−z / H_q)
 q_s' = q_s(T_a) exp(−u·∇z_s c_oro τ_P / H_s)
+q_s,top = q_s' exp(−(dq_s/dT / q_s) g z_r / c_p)
 H_s = q_s / (Γ dq_s/dT)
 ```
+
+`S` is the supply of vapor to the column in the step before, below. The part `P_c` of the supply falls as rain, and the share grows with the relative humidity `r` up to `r_max = 0.95`, after Willeit et al. (2022). `r` is the relative humidity of the air at the top of a dry-adiabatic lift of `z_r = 300 m`. Over land, the drizzle `P_d` takes the water of the air at the rate `d = 1 / (50 days)` at saturation, after Willeit et al. (2022). `r_max`, `z_r`, and `d` are tuned. The ratio `q_z / q_s'` of `P_d` is at most 1.
+
+The supply is the convergence of the transport of the vapor plus a share of the evaporation:
+
+```
+S = C_v + ρ_r E
+C_v = c_v C (q⁺ − q⁻) / Δt
+```
+
+`q⁻` and `q⁺` are the humidity before and after the transport of the step, with the advection and the eddy diffusion. `E` is the evaporation of the cell in the step, not the function `E(x, b)` below. `c_v = 1` is tuned. Two passes of a smoothing between the neighbors then move `0.2 (A_min / A_i) (C_v,j − C_v,i)` from each neighbor `j` to cell `i`, with `A_min` the smaller area of the two cells. Each pass keeps the sum of `A C_v`. The two passes and the weight 0.2 are tuned.
+
+All the evaporation of a cell counts in its supply, `ρ_r = 1`, except on a land cell with `C_v ≤ 0`. Deep convection needs the convergence of the large-scale flow (Kuo 1965). So in a column with no convergence, only the evaporation that falls in the same cell counts, the local recycling ratio of Trenberth (1999, Eq. 6), and the rest leaves with the air:
+
+```
+ρ_T = E L / (E L + 2 F),   F = C q |u|
+ρ_r = s ρ_T + (1 − s)
+```
+
+`L` is the width of the cell, the square root of its area, and `F` is the flux of vapor through it. Deep convection is the regime of the weak temperature gradient below, so the cut holds by the share `s` of that regime.
 
 The humidity inside a cell spreads about its mean `q` in a triangular distribution of the half-width `b = γ q_s`, after Smith (1990). `E(x, b)` is the mean of the water above the threshold over the distribution, with `r = x / b`:
 
@@ -677,7 +701,7 @@ E = x                          for r ≥ 1
 
 So a part of the cell rains while the mean humidity is below `RH_P q_s`, down to `(RH_P − γ) q_s`. Rosch et al. (2015) list the half-widths `γ q_s` of the schemes that scale the spread with `q_s`: `γ` is 0.075 to 0.1 near the ground and 0.15 to 0.3 in the free troposphere. The model takes `γ = 0.15`, the bottom of the range of the free troposphere, from the tuning.
 
-In Smith (1990), the spread is about the saturation `q_s`, so condensation starts at a critical relative humidity `RH_c = 1 − γ`, which is 0.7 to 0.85. The model puts the spread about `RH_P q_s`, so its rain starts at a relative humidity of 0.56, below that range. `RH_P` and `γ` are both tuned.
+In Smith (1990), the spread is about the saturation `q_s`, so condensation starts at a critical relative humidity `RH_c = 1 − γ`, which is 0.7 to 0.85. The model puts the spread about `RH_P q_s`, so `P_s` starts at a relative humidity of 0.80, inside that range. `RH_P` and `γ` are both tuned.
 
 `T_a = T_r − Γ z` is the free air at the mean height `z` of the cell. The humidity `q` of the model is the humidity of sea level, as its temperature `T` is. At the height of the cell, the humidity is `q_z`, with the scale height `H_q` of the column, from the section "Humidity and evaporation". Rain, clouds, the infrared, and the evaporation and latent heat of the ground all take `q_z`. The water of the column stays `C q`. The rain comes from the free troposphere. In the tropics, gravity waves remove the gradients of the temperature of the free troposphere, so that temperature changes little along a latitude (Sobel and Bretherton 2000, the weak temperature gradient). The approximation needs flows smaller than the deformation radius (Polvani and Sobel 2002). The rotation traps the gravity waves within the equatorial deformation radius `L = sqrt(c / β)` of the equator (Matsuno 1966; Gill 1980). So the temperature of the rain is a blend of a mean temperature `T̄` and the temperature `T` of the cell:
 
@@ -697,13 +721,13 @@ K_j = exp(−(y − y_j)² / 2L²)
 
 `j` is a band of 2° of latitude, with the center `y_j`. `A_i`, `P_i`, and `T_i` are the area, the rain of the step before, and the sea-level temperature of cell `i`. The width of 2° of the bands is a numerical choice. With no rain within the deformation radius, `P_i` is 1. A planet with no rotation has one `T̄` for the whole planet. The cloud cover of the section "Clouds" takes the temperature `T` of the cell.
 
-In a cold run of the Earth preset at 32, the share of the land below 10 mm a year is 0.85 %, and Beck et al. (2023) give 1.13 % on the same cells. On the tidally locked preset, the rain falls on the day side, and the night side is dry, as in Merlis and Schneider (2010). `τ_P = 2 h` is the time scale of rain. A step of the Earth is about a day, so nearly all the water above `RH_P q_s` falls in one step. `RH_P = 0.71` is tuned with `γ`, `H_q`, and `c_oro` to the Köppen score and the checks of the Earth preset. The Earth preset at 32 gives a global mean precipitation of 2.7 mm/day, and GPCP gives 2.7 mm/day (Adler et al. 2018).
+In a cold run of the Earth preset at 32, the share of the land below 10 mm a year is 0.85 %, and Beck et al. (2023) give 1.13 % on the same cells. On the tidally locked preset, the rain falls on the day side, and the night side is dry, as in Merlis and Schneider (2010). `τ_P = 2 h` is the time scale of rain. A step of the Earth is about a day, so nearly all the water above `RH_P q_s` falls in one step. `RH_P = 0.95` is tuned. The Earth preset at 32 gives a global mean precipitation of 2.7 mm/day, and GPCP gives 2.7 mm/day (Adler et al. 2018).
 
 A slope lifts the air by `u·∇z_s c_oro τ_P` in the time of the rain, and the saturation falls with the scale height `H_s` of `q_s` along the lapse rate `Γ`, which is about 2.4 km at 288 K. So only humid air rains on a slope, and dry air does not, as in the saturated upstream air of Smith and Barstad (2004). `z_s` is the mean height of the cells. Its gradient is the least-squares gradient of the grid. The air that leaves the slope has lost its water, so a rain shadow forms on the far side. Air that sinks on a lee slope warms along the same lapse rate, so the same formula raises its `q_s`, and the lee rains less. In the linear theory of Smith and Barstad (2004), the descent of the lee is the sink of the condensate.
 
 The precipitation of a step comes from `q` at the start of the step. The rain of a step takes at most the water of the column.
 
-Sources: Smith (1990), Rosch et al. (2015), Smith and Barstad (2004), Roe (2005), Adler et al. (2018), Sobel and Bretherton (2000), Polvani and Sobel (2002), Matsuno (1966), Gill (1980), Beck et al. (2023).
+Sources: Willeit et al. (2022), Kuo (1965), Trenberth (1999), Smith (1990), Rosch et al. (2015), Smith and Barstad (2004), Roe (2005), Adler et al. (2018), Sobel and Bretherton (2000), Polvani and Sobel (2002), Matsuno (1966), Gill (1980), Beck et al. (2023).
 
 ### Rain and snow
 
@@ -960,7 +984,11 @@ Sources: Smith and Barstad (2004), Bolton (1980), Stull (2017), Tobler (1979).
 | `f_h` | 0.5, 1, 1.5 | The Humidity setting |
 | `W_fc`, share of `W_fc` for a wet soil | 150 kg/m², 0.75 | Manabe (1969) |
 | `τ_P` | 2 h | Shorter than a step, so the excess falls in one step |
-| `RH_P` | 0.71 | Tuned with `γ`, `H_q`, and `c_oro` to the Köppen score and the checks |
+| `RH_P` | 0.95 | Tuned |
+| `r_max`, `d` | 0.95, 1 / (50 days) | After Willeit et al. (2022). Tuned |
+| `z_r` | 300 m | Tuned |
+| `c_v` | 1 | Tuned |
+| Smoothing of `C_v` | 2 passes, weight 0.2 | Tuned |
 | `γ` | 0.15 | The bottom of the range of the free troposphere in Rosch et al. (2015), after Smith (1990). Tuned with `RH_P` |
 | `c_oro` | 1.5 | Tuned. 1 makes the time of the lift the time of the rain `τ_P` |
 | `r_s` | 70 s/m | Allen et al. (1998); Kelliher et al. (1995) give about 50 s/m |
@@ -1004,7 +1032,12 @@ An experiment can change only these constants, and only inside their ranges. A r
 | `RH` | `relative_humidity` | 0.8 | 0.7 to 0.9 | Tuned |
 | `H_q` | `humidity_depth_m` | 2,400 m | 1,500 to 2,500 m | Tuned |
 | `H_t` | `transport_depth_m` | 1,500 m | 500 to 3,000 m | Tuned |
-| `RH_P` | `rain_humidity` | 0.71 | 0.7 to 0.9 | Tuned |
+| `RH_P` | `rain_humidity` | 0.95 | 0.7 to 1 | Tuned |
+| `r_max` | `rain_max_humidity` | 0.95 | 0.8 to 1 | Tuned |
+| `z_r` | `rain_lift_m` | 300 m | 0 to 1,000 m | Tuned |
+| `α` of the equilibrium evaporation | `priestley_taylor` | 1.26 | 1 to 3 | Tuned |
+| `c_v` | `convergence_factor` | 1 | 0.1 to 1.5 | Tuned |
+| `d` | `drizzle_rate` | 1 / (50 days) | 0 to 1 / (20 days) | Tuned |
 | `c_oro` | `orographic` | 1.5 | 0.5 to 1.5 | Tuned |
 | `RH_c0` | `cloud_humidity` | 0.25 | 0.15 to 0.35 | Tuned |
 | `c_0` | `mean_cloud` | 0.6 | 0.5 to 0.7 | Tuned |
