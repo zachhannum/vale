@@ -118,9 +118,9 @@ fn a_value_that_is_not_finite_on_the_floes_fails_the_run() {
     }
 }
 
-/// At this grid and these constants, the V-cycle of the solve of the
-/// streamfunction once gave a direction near 1e178 in year 37, and the run
-/// failed.
+/// A run of 40 years at the smallest grid with these constants stays
+/// finite: the solve of the streamfunction keeps the constant mode out of
+/// its directions.
 #[test]
 fn the_streamfunction_of_the_smallest_grid_stays_finite() {
     let world = World::flat("Run", isotherm_world::Planet::earth(), 16);
