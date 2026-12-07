@@ -12359,3 +12359,115 @@ fn the_brush_panel_has_the_mountains_mode_and_its_settings() {
     assert!(s.globe.brush.area_subtract());
     assert_eq!(s.doc.project.world.seed, 42);
 }
+
+/// Prints the times of a scribble of four seconds at 120 samples a second in
+/// the Mountains mode and the Island mode, on a project with faces of 8,192
+/// texels, with the workers on their threads: the number of changes of the
+/// band and of the outline, the longest time between two changes, and the
+/// frame times.
+#[test]
+#[ignore = "manual"]
+fn manual_frame_times_of_an_area_stroke() {
+    use std::time::{Duration, Instant};
+    let _gpu = one_gpu_test();
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = large_project(dir.path());
+    h.state_mut().globe.set_rivers_sync(false);
+    {
+        let globe = &mut h.state_mut().globe;
+        globe.view = GlobeView::centered(0.0, 0.0);
+        globe.tool = Tool::Brush;
+        globe.brush.size_points = 60.0;
+    }
+    for (mode, size) in [
+        (Mode::Mountains, 16.0),
+        (Mode::Island, 16.0),
+        (Mode::Mountains, 6.0),
+        (Mode::Island, 6.0),
+    ] {
+        h.state_mut().globe.brush.mode = mode;
+        h.run_steps(3);
+        let world_km = h.state().globe.world_km;
+        let rate = 120.0;
+        let seconds = 4.0;
+        let count = (rate * seconds) as usize;
+        let place = |i: usize| {
+            let t = i as f64 / count as f64;
+            // A zigzag over a patch of `size` by `size / 2` degrees.
+            let lon = size * (((t * 6.0).fract() - 0.5).abs() * 2.0 - 0.5);
+            let lat = size * 0.5 * (t - 0.5);
+            lonlat_to_dir(lon, lat)
+        };
+        let mut idle = 0.0f64;
+        for _ in 0..30 {
+            let at = Instant::now();
+            h.step();
+            idle += at.elapsed().as_secs_f64() * 1000.0 / 30.0;
+        }
+        println!("{mode:?}: idle frame mean {idle:.1} ms");
+        let mut frames: Vec<f64> = Vec::new();
+        let (mut last_band, mut last_outline) = (Vec::new(), Vec::new());
+        let (mut band_at, mut outline_at, mut band_gap, mut outline_gap) =
+            (0.0, 0.0, 0.0f64, 0.0f64);
+        let (mut band_count, mut outline_count) = (0, 0);
+        h.state_mut().globe.pen_down();
+        let start = Instant::now();
+        let mut sent = 0;
+        while sent < count {
+            let due = ((start.elapsed().as_secs_f64() * rate) as usize + 1).min(count);
+            for i in sent..due {
+                let sample = vale_app::globe::brush::Sample {
+                    dir: Some(place(i)),
+                    flow: 0.5,
+                    radius: 7.5 * size / world_km,
+                };
+                h.state_mut().globe.pen_sample(sample, Instant::now());
+            }
+            sent = due;
+            let at = Instant::now();
+            h.step();
+            frames.push(at.elapsed().as_secs_f64() * 1000.0);
+            let preview = h.state().globe.area_preview();
+            let (band, outline) = preview.map_or((Vec::new(), Vec::new()), |p| (p.band, p.outline));
+            let now = start.elapsed().as_secs_f64() * 1000.0;
+            if band != last_band {
+                band_gap = band_gap.max(now - band_at);
+                (band_at, last_band, band_count) = (now, band, band_count + 1);
+            }
+            if outline != last_outline {
+                outline_gap = outline_gap.max(now - outline_at);
+                (outline_at, last_outline, outline_count) = (now, outline, outline_count + 1);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let paint_ms = start.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "{mode:?} {size}°: band changed {band_count} times, outline {outline_count} times in \
+             {paint_ms:.0} ms; longest time with no change: band {band_gap:.0} ms, outline \
+             {outline_gap:.0} ms"
+        );
+        h.state_mut().globe.pen_up();
+        let at = Instant::now();
+        let mut after: f64 = 0.0;
+        for _ in 0..2000 {
+            let f = Instant::now();
+            h.step();
+            after = after.max(f.elapsed().as_secs_f64() * 1000.0);
+            if h.state().globe.held_idle() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let held = at.elapsed().as_secs_f64() * 1000.0;
+        let mean = frames.iter().sum::<f64>() / frames.len() as f64;
+        let worst = frames.iter().cloned().fold(0.0, f64::max);
+        let slow = frames.iter().filter(|&&f| f > 16.0).count();
+        println!(
+            "{mode:?} {size}°: {} frames while the pen paints, mean {mean:.1} ms, worst {worst:.1} ms, \
+             {slow} over 16 ms; held after pen up in {held:.0} ms, worst frame {after:.1} ms",
+            frames.len()
+        );
+        h.state_mut().globe.discard_held();
+        h.run_steps(5);
+    }
+}

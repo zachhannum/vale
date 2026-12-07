@@ -162,6 +162,129 @@ pub fn ring_dirs(rings: &[Vec<PathVertex>]) -> Vec<Vec<V3>> {
     rings.iter().map(|r| dirs(r)).collect()
 }
 
+/// The points of a stroke on an area, for its band and the area with it.
+pub struct Outline {
+    pub points: Vec<(V3, f64)>,
+    pub radius: f64,
+    /// The area before the stroke.
+    pub before: Rings,
+    pub subtract: bool,
+    pub anchor: V3,
+}
+
+impl Outline {
+    /// The band of the points, and the area with the band.
+    pub fn make(&self) -> (Rings, Rings) {
+        let band = band(&self.points, self.radius);
+        let area = combine(
+            &self.before,
+            (&band, self.radius),
+            self.subtract,
+            self.anchor,
+        );
+        (band, area)
+    }
+}
+
+/// A result of the outliner: the number of its request, the band, and the
+/// area.
+type Outlined = (u64, Rings, Rings);
+
+/// Makes the band and the area of a stroke on a thread, so a frame does not
+/// wait for them. One request at a time is out.
+pub struct Outliner {
+    jobs: Option<mpsc::Sender<(u64, Outline)>>,
+    done: mpsc::Sender<Outlined>,
+    results: mpsc::Receiver<Outlined>,
+    /// The number of the last request, and of the last result that arrived.
+    request: u64,
+    arrived: u64,
+}
+
+impl Default for Outliner {
+    fn default() -> Outliner {
+        let (done, results) = mpsc::channel();
+        Outliner {
+            jobs: None,
+            done,
+            results,
+            request: 0,
+            arrived: 0,
+        }
+    }
+}
+
+impl Outliner {
+    /// Asks for the band and the area of `outline`. With `sync`, the
+    /// result is ready at the next poll.
+    pub fn request(&mut self, outline: Outline, sync: bool) {
+        self.request += 1;
+        let id = self.request;
+        if sync {
+            let (band, area) = outline.make();
+            let _ = self.done.send((id, band, area));
+            return;
+        }
+        let jobs = self.jobs.get_or_insert_with(|| {
+            let (jobs, queue) = mpsc::channel::<(u64, Outline)>();
+            let done = self.done.clone();
+            std::thread::Builder::new()
+                .name("vale-outline".to_string())
+                .spawn(move || {
+                    while let Ok((id, outline)) = queue.recv() {
+                        let (band, area) =
+                            tracing::info_span!("area.outline").in_scope(|| outline.make());
+                        let _ = done.send((id, band, area));
+                    }
+                })
+                .expect("the system can start a thread");
+            jobs
+        });
+        let _ = jobs.send((id, outline));
+    }
+
+    /// The band and the area of the last request, if they arrived after
+    /// the last poll.
+    pub fn poll(&mut self) -> Option<(Rings, Rings)> {
+        let mut out = None;
+        while let Ok((id, band, area)) = self.results.try_recv() {
+            if id == self.request {
+                self.arrived = id;
+                out = Some((band, area));
+            }
+        }
+        out
+    }
+
+    /// True while the result of the last request has not arrived.
+    pub fn pending(&self) -> bool {
+        self.arrived != self.request
+    }
+
+    /// Drops the request that is out. Its result does not arrive.
+    pub fn cancel(&mut self) {
+        self.request += 1;
+        self.arrived = self.request;
+    }
+}
+
+/// Gives the calling thread a lower priority than the UI thread. The
+/// threads that it starts get the same priority, so a build on all cores
+/// does not slow the frames.
+fn background() {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    // SAFETY: the call changes only the class of the calling thread.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INITIATED, 0);
+    }
+    #[cfg(target_os = "linux")]
+    // SAFETY: the call changes only the nice value of the calling thread.
+    unsafe {
+        let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
+        libc::setpriority(libc::PRIO_PROCESS, tid, 10);
+    }
+}
+
 /// The relief that a worker builds from a painted area.
 pub trait AreaBrush: Sized + Send + Sync + 'static {
     /// The painted area with the settings of the brush.
@@ -440,6 +563,11 @@ impl<B: AreaBrush> AreaWorker<B> {
         self.sync = sync;
     }
 
+    /// True if a request computes its result on the thread that asks.
+    pub fn sync(&self) -> bool {
+        self.sync
+    }
+
     /// Starts a new area on `ground`, the ground from before its first
     /// stroke. The results of the area before it do not arrive.
     pub fn begin(&mut self, ground: Heightmap) {
@@ -481,6 +609,7 @@ impl<B: AreaBrush> AreaWorker<B> {
             let (jobs, queue) = mpsc::channel::<Job<B>>();
             let (done, newest) = (self.done.clone(), self.newest.clone());
             let work = move || {
+                background();
                 let mut build: Option<(u64, Build<B>)> = None;
                 while let Ok(job) = queue.recv() {
                     let mut batch = vec![job];
@@ -708,5 +837,41 @@ mod tests {
             anchor,
         );
         assert!(all.is_empty());
+    }
+
+    #[test]
+    fn the_outliner_makes_the_band_and_the_area_on_its_thread() {
+        let anchor = lonlat_to_dir(0.0, 0.0);
+        let before = band(&stroke(0.0, 4.0), RADIUS);
+        let outline = || Outline {
+            points: stroke(3.0, 8.0),
+            radius: RADIUS,
+            before: before.clone(),
+            subtract: false,
+            anchor,
+        };
+        let wait = |outliner: &mut Outliner| {
+            for _ in 0..1000 {
+                if let Some(result) = outliner.poll() {
+                    return result;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            panic!("the band did not arrive");
+        };
+        let mut outliner = Outliner::default();
+        outliner.request(outline(), false);
+        assert!(outliner.pending());
+        assert_eq!(wait(&mut outliner), outline().make());
+        assert!(!outliner.pending());
+        // The result of a request that a cancel dropped does not arrive.
+        outliner.request(outline(), false);
+        outliner.cancel();
+        assert!(!outliner.pending());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(outliner.poll().is_none());
+        // A sync request is ready at the next poll.
+        outliner.request(outline(), true);
+        assert_eq!(outliner.poll(), Some(outline().make()));
     }
 }

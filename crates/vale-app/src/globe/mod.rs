@@ -189,8 +189,8 @@ const RIDGE_PIECE_TEXELS: usize = 1 << 19;
 /// A stroke that starts closer to the line of a held ocean ridge than this
 /// many radii of the ridge draws a fracture zone of it.
 const FRACTURE_REACH: f64 = 1.5;
-/// The shortest time between two bands of an area stroke while the pen
-/// paints. A Mountains area builds at most once in this time.
+/// The shortest time between two builds of a held area while the pen
+/// paints.
 const AREA_GAP: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// True if the brush mode paints a held area that the worker of `area`
@@ -580,11 +580,12 @@ struct Ranging {
 }
 
 /// A stroke that paints the band of an area. The band joins the area from
-/// before the stroke, or leaves it.
+/// before the stroke, or leaves it. A thread makes the band and the area
+/// while the pen paints, so the outline follows the pen.
 struct AreaStroke {
     /// The place and the pressure of each point of the stroke.
     points: Vec<(V3, f64)>,
-    /// The band of the points in `asked`.
+    /// The band of the first `shown` points.
     band: area::Rings,
     /// The brush radius, in radians.
     radius: f64,
@@ -596,9 +597,15 @@ struct AreaStroke {
     anchor: Option<V3>,
     /// The area with the band.
     area: area::Rings,
-    /// The number of points in the band, and the time of the band.
+    /// The number of points of the last request of a band, and of the band
+    /// and the area that arrived.
     asked: usize,
-    asked_at: Option<Instant>,
+    shown: usize,
+    /// The number of points of the area of the last build, and the time
+    /// of the build.
+    built: usize,
+    built_at: Option<Instant>,
+    outliner: area::Outliner,
 }
 
 impl AreaStroke {
@@ -612,7 +619,10 @@ impl AreaStroke {
             anchor: None,
             area: Vec::new(),
             asked: 0,
-            asked_at: None,
+            shown: 0,
+            built: 0,
+            built_at: None,
+            outliner: area::Outliner::default(),
         }
     }
 
@@ -625,11 +635,12 @@ impl AreaStroke {
 
     /// Sets the area, with no stroke on it.
     fn reset(&mut self, area: area::Rings) {
+        self.outliner.cancel();
         self.before = area.clone();
         self.area = area;
         self.points.clear();
         self.band.clear();
-        (self.asked, self.asked_at) = (0, None);
+        (self.asked, self.shown, self.built, self.built_at) = (0, 0, 0, None);
     }
 
     fn extend(&mut self, stamps: &[Stamp]) {
@@ -639,20 +650,61 @@ impl AreaStroke {
         }
     }
 
-    /// True if points came after the last band.
+    /// True if points came after the last request of a band.
     fn fresh(&self) -> bool {
         self.points.len() > self.asked
     }
 
-    /// Makes the band of the points, and the area with it.
-    fn update(&mut self, now: Instant) {
-        let Some(anchor) = self.anchor.filter(|_| self.fresh()) else {
+    /// True if the band and the area hold each point.
+    fn current(&self) -> bool {
+        !self.fresh() && !self.outliner.pending()
+    }
+
+    /// True if the area changed after the last build.
+    fn changed(&self) -> bool {
+        self.shown > self.built
+    }
+
+    /// Takes the band and the area that arrived, and asks for the band of
+    /// the new points when no request is out. With `sync`, the band of the
+    /// new points is ready now.
+    fn outline(&mut self, sync: bool) {
+        if let Some((band, area)) = self.outliner.poll() {
+            (self.band, self.area, self.shown) = (band, area, self.asked);
+        }
+        if self.outliner.pending() || !self.fresh() {
+            return;
+        }
+        let Some(anchor) = self.anchor else {
             return;
         };
-        self.band = area::band(&self.points, self.radius);
-        let (before, band) = (&self.before, &self.band);
-        self.area = area::combine(before, (band, self.radius), self.subtract, anchor);
-        (self.asked, self.asked_at) = (self.points.len(), Some(now));
+        self.asked = self.points.len();
+        let outline = area::Outline {
+            points: self.points.clone(),
+            radius: self.radius,
+            before: self.before.clone(),
+            subtract: self.subtract,
+            anchor,
+        };
+        self.outliner.request(outline, sync);
+        if let Some((band, area)) = self.outliner.poll() {
+            (self.band, self.area, self.shown) = (band, area, self.asked);
+        }
+    }
+
+    /// Makes the band and the area of each point now.
+    fn finish(&mut self) {
+        if self.current() {
+            return;
+        }
+        self.outliner.cancel();
+        self.asked = self.shown;
+        self.outline(true);
+    }
+
+    /// Notes that the area went to a build.
+    fn built(&mut self, now: Instant) {
+        (self.built, self.built_at) = (self.shown, Some(now));
     }
 }
 
@@ -792,7 +844,7 @@ impl Basining {
 
     /// Ends the stroke. Returns true if it changed the basin. A river needs
     /// two points.
-    fn end_stroke(&mut self, now: Instant) -> bool {
+    fn end_stroke(&mut self) -> bool {
         let mut rivers = self.river_count();
         if self.river {
             // A tap gives two stamps at one place.
@@ -808,7 +860,7 @@ impl Basining {
             if self.paint.points.is_empty() {
                 return false;
             }
-            self.paint.update(now);
+            self.paint.finish();
         }
         self.rivers.truncate(rivers);
         self.redo.clear();
@@ -4283,7 +4335,7 @@ impl Globe {
         self.mountains(now);
         self.volcanoes();
         self.margin();
-        self.basin(now);
+        self.basin();
         self.island_chain();
         self.island_area();
         self.send_stamps(now);
@@ -4702,7 +4754,7 @@ impl Globe {
                             basin.extend(&stamps);
                             stamps.clear();
                             let time = active.sampled.unwrap_or_else(Instant::now);
-                            let changed = basin.end_stroke(time);
+                            let changed = basin.end_stroke();
                             // The first stroke that gives an area makes a held
                             // basin.
                             if changed && active.held.is_none() && !basin.paint.area.is_empty() {
@@ -5348,11 +5400,12 @@ impl Globe {
         }
     }
 
-    /// Sends the texels of the Mountains builds that arrived to the GPU. When
-    /// the worker is idle, asks for the mountains of the area with the band
-    /// of the stroke so far, at most each `MOUNTAINS_GAP`. After the pen goes
-    /// up, asks for the last area. After a change of the settings, asks for
-    /// a build of the whole area.
+    /// Asks for the band of the stroke, and sends the texels of the builds
+    /// that arrived to the GPU. When the worker is idle and the area
+    /// changed, asks for the relief of the area, at most each `AREA_GAP`.
+    /// After the pen goes up, asks for the last area when its band holds
+    /// each point. After a change of the settings, asks for a build of the
+    /// whole area.
     fn mountains(&mut self, now: Instant) {
         let tag = self.tag();
         let Some(active) = &mut self.stroke else {
@@ -5361,6 +5414,7 @@ impl Globe {
         let Some(mountains) = active.mountains.as_mut().filter(|r| !r.done) else {
             return;
         };
+        mountains.paint.outline(self.mountaineer.sync());
         while let Some(texels) = self.mountaineer.poll() {
             let count = texels.iter().map(|(_, _, data)| data.len() as u64).sum();
             self.stats.stamps(active.id, 1, count);
@@ -5389,24 +5443,25 @@ impl Globe {
             mountains.done = true;
             return;
         }
-        let fresh = paint.fresh();
-        let early = paint.asked_at.is_some_and(|t| now - t < AREA_GAP);
-        if !active.ended && (!fresh || early) {
-            return;
-        }
-        mountains.last = active.ended;
-        // With no new points, the last area of the stroke goes again as its
-        // last build, so the strokes after it grow from it.
-        let again = mountains.last && paint.asked > 0;
-        let Some(anchor) = paint.anchor.filter(|_| fresh || again) else {
-            return;
-        };
-        let step = if mountains.last {
+        let step = if active.ended {
+            // The last build waits for the area of each point.
+            if !paint.current() {
+                return;
+            }
+            mountains.last = true;
+            // A stroke with no points leaves the area as it is.
+            if paint.points.is_empty() {
+                return;
+            }
             MountainStep::Last
         } else {
+            let early = paint.built_at.is_some_and(|t| now - t < AREA_GAP);
+            if !paint.changed() || early {
+                return;
+            }
             MountainStep::Part
         };
-        paint.update(now);
+        paint.built(now);
         if mountains.last {
             mountains.history.push(paint.area.clone());
             mountains.redo.clear();
@@ -5421,6 +5476,9 @@ impl Globe {
             let ground = tracing::info_span!("heightmap.snapshot").in_scope(|| self.map.snapshot());
             self.mountaineer.begin(ground);
         }
+        let Some(anchor) = paint.anchor else {
+            return;
+        };
         let rings = area::ring_dirs(&paint.area);
         let area = mountains.area(&self.brush, rings, anchor, km, seed);
         self.mountaineer.request(Some(area), step);
@@ -5617,10 +5675,10 @@ impl Globe {
         erosion.done = true;
     }
 
-    /// Makes the band of a basin stroke while the pen paints, at most each
-    /// `AREA_GAP`. After a change of the basin, sends its line to the
+    /// Asks for the band of a basin stroke while the pen paints. After a
+    /// change of the basin, sends its line to the
     /// worker. When the basin arrives, sends its texels to the GPU.
-    fn basin(&mut self, now: Instant) {
+    fn basin(&mut self) {
         let tag = self.tag();
         let n = self.map.face_size();
         let Some(active) = &mut self.stroke else {
@@ -5629,9 +5687,8 @@ impl Globe {
         let Some(basin) = active.basin.as_mut() else {
             return;
         };
-        let early = basin.paint.asked_at.is_some_and(|t| now - t < AREA_GAP);
-        if !active.ended && !basin.river && !early {
-            basin.paint.update(now);
+        if !active.ended && !basin.river {
+            basin.paint.outline(self.mountaineer.sync());
         }
         if basin.stale {
             basin.stale = false;
