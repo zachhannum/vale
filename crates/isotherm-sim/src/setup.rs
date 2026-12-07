@@ -34,6 +34,9 @@ pub fn black_body_slope(lambda_m: f64, t: f64) -> f64 {
 /// The constants and the terrain of a run on one world and one grid.
 #[derive(Clone, Debug)]
 pub struct Setup {
+    /// The share of the light that the air of each cell absorbs in one pass
+    /// (loop switch VABS), or empty for `air_absorption` times the mass.
+    pub absorption: Vec<f64>,
     pub params: Params,
     pub sky: Sky,
     pub atmosphere: Atmosphere,
@@ -243,6 +246,7 @@ impl Setup {
         }
         let air_density = ps / (params.gas_constant * params.standard_temperature_k);
         Setup {
+            absorption: Vec::new(),
             visible,
             air_mass,
             slope,
@@ -437,6 +441,12 @@ impl Setup {
     /// canopy `canopy`.
     pub fn optics(&self, state: &State, i: usize, cloud: f64, canopy: f64) -> Optics {
         let p = &self.params;
+        let a_of = |m: f64| {
+            self.absorption
+                .get(i)
+                .copied()
+                .unwrap_or(p.air_absorption * m)
+        };
         let v = self.visible;
         let f = self.cover(state, i);
         let r = self.reflection(cloud, if self.land[i] { self.air_mass[i] } else { 1.0 });
@@ -444,12 +454,12 @@ impl Setup {
             let m = self.air_mass[i];
             let snow = snow_under_canopy(p, canopy);
             let (open, white) = (
-                p.albedo_through(p.albedo_land, v, m, r),
-                p.albedo_through(snow, v, m, r),
+                p.albedo_with(p.albedo_land, v, m, r, a_of(m)),
+                p.albedo_with(snow, v, m, r, a_of(m)),
             );
             let (take, take_white) = (
-                p.ground_share_through(p.albedo_land, v, m, r),
-                p.ground_share_through(snow, v, m, r),
+                p.ground_share_with(p.albedo_land, v, m, r, a_of(m)),
+                p.ground_share_with(snow, v, m, r, a_of(m)),
             );
             Optics {
                 albedo: open + (white - open) * f,
@@ -457,8 +467,8 @@ impl Setup {
                 sea: 0.0,
             }
         } else {
-            let sea = p.albedo_through(p.albedo_sea, v, 1.0, r);
-            let sea_take = p.ground_share_through(p.albedo_sea, v, 1.0, r);
+            let sea = p.albedo_with(p.albedo_sea, v, 1.0, r, a_of(1.0));
+            let sea_take = p.ground_share_with(p.albedo_sea, v, 1.0, r, a_of(1.0));
             if f <= 0.0 {
                 return Optics {
                     albedo: sea,
@@ -471,10 +481,10 @@ impl Setup {
                 p.floe_albedo(0.0, state.ground[i]),
                 p.floe_albedo(1.0, state.ground[i]),
             );
-            let ice = p.albedo_through(bare, v, 1.0, r);
-            let snow = p.albedo_through(white, v, 1.0, r);
-            let ice_take = p.ground_share_through(bare, v, 1.0, r);
-            let snow_take = p.ground_share_through(white, v, 1.0, r);
+            let ice = p.albedo_with(bare, v, 1.0, r, a_of(1.0));
+            let snow = p.albedo_with(white, v, 1.0, r, a_of(1.0));
+            let ice_take = p.ground_share_with(bare, v, 1.0, r, a_of(1.0));
+            let snow_take = p.ground_share_with(white, v, 1.0, r, a_of(1.0));
             let floe = ice + (snow - ice) * s;
             Optics {
                 albedo: sea + (floe - sea) * f,

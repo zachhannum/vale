@@ -988,6 +988,26 @@ impl PreviewModel {
         let t0 = self.ledger.step as f64 * dt;
         insolation(&self.setup.sky, &self.grid, t0, dt, &mut self.sun);
         self.t_prev.copy_from_slice(&self.state.temperature);
+        if let Some(v) = crate::knob::get("VABS") {
+            // Lacis and Hansen (1974), Eq. 21: the water vapor absorbs the
+            // share 2.9 y / ((1 + 141.5 y)^0.635 + 5.925 y) of the light, with
+            // the vapor path y in cm times the magnification M.
+            let (dry, m) = (v[0], v[1]);
+            let n = self.grid.len();
+            let s = &mut self.setup;
+            s.absorption.resize(n, 0.0);
+            for i in 0..n {
+                let mass = if s.land[i] { s.air_mass[i] } else { 1.0 };
+                let qz = water::humidity_at_height(
+                    self.moisture.humidity[i],
+                    s.height_m[i],
+                    s.humidity_scale_m,
+                );
+                let y = m * qz * s.column(i) / 10.0;
+                let w = 2.9 * y / ((1.0 + 141.5 * y).powf(0.635) + 5.925 * y);
+                s.absorption[i] = dry * mass + w;
+            }
+        }
         let bl = crate::knob::get("BL");
         if let Some(b) = &bl {
             self.air_over_sea(b[0], b[1], b.get(2).copied().unwrap_or(4.0) as usize);
@@ -1756,7 +1776,7 @@ impl PreviewModel {
         let wind = self.air.wind();
         for i in 0..self.grid.len() {
             let e = self.evap[i];
-            let cut = s.land[i] && self.conv[i] <= 0.0;
+            let cut = s.land[i] && (self.conv[i] <= 0.0 || crate::knob::or("RECYC_ALL", 0.0) > 0.0);
             let share = if cut {
                 let l = self.grid.area(i).sqrt() * s.radius_m;
                 let u = wind[i];
