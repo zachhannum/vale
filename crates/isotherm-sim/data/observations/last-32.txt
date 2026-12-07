@@ -53,9 +53,9 @@ koppen_main 71.238
 koppen_full 37.363
 koppen_map_main 70.680
 koppen_map_full 37.507
-clear_olr 1.573
+clear_olr 1.492
 clear_reflected 0.177
-longwave_cloud_effect 0.939
+longwave_cloud_effect 0.910
 shortwave_cloud_effect 0.879
 precip_dry_land 21.321
 precip_land_points 1.679
