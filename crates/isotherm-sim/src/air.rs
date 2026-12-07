@@ -63,7 +63,7 @@ const FRICTION_SEA_FACTOR: f64 = 4.0;
 /// 1977). Tuned.
 const FRICTION_LAND_FACTOR: f64 = 4.0;
 /// The factor of the zonal wind that carries the forcing of the damped mode
-/// downstream (Held 1983, Sect. 6.5). Tuned.
+/// downstream (Held 1983). Tuned.
 const ADVECTION_FACTOR: f64 = 0.7;
 const FRICTION_UP: f64 = 1.0 / (40.0 * 86_400.0);
 const P0_PA: f64 = 101_325.0;
@@ -705,7 +705,7 @@ impl Air {
         // The forcing goes downstream with the zonal wind k u of the two
         // layers over the damping time τ of the interface: the steady
         // solution of (1/τ + u ∂x) T' = T/τ along each row of latitude, an
-        // exponential tail of length L = k u τ (Held 1983, Sect. 6.5:
+        // exponential tail of length L = k u τ (Held 1983:
         // shallow extratropical heating balanced by the advection of the
         // mean flow).
         {

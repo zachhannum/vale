@@ -23,6 +23,12 @@ use crate::sun::insolation;
 use crate::water::{self, DAY_S, WaterState};
 use crate::{STEPS_PER_MONTH, STEPS_PER_YEAR};
 
+/// The mean share `ln(1 + x) / x` of the flux of the new ice of the leads,
+/// over thicknesses spread evenly from 0 to h0, with `x = c h0 / k_i`.
+pub fn lead_share(x: f64) -> f64 {
+    if x > 1e-9 { x.ln_1p() / x } else { 1.0 }
+}
+
 /// The least and the largest weight of a warm anomaly of a land cell in the
 /// forcing of the damped mode. Tuned.
 pub const LAND_WEIGHT_MIN: f64 = 1.0;
@@ -1040,7 +1046,7 @@ impl PreviewModel {
                     // mean of 1 / (k + c) is (1 - E) / c.
                     let c = fg + wg;
                     let x = c * p.new_ice_m / p.ice_conductivity;
-                    let e = if x > 1e-9 { x.ln_1p() / x } else { 1.0 };
+                    let e = lead_share(x);
                     let inv = (1.0 - e) / c;
                     net += (1.0 - a) * (flux + fg * rl * inv - water);
                     diag += (1.0 - a) * (-fa + fg * (fa + wa) * inv);
@@ -1523,7 +1529,7 @@ impl PreviewModel {
         }
         // Only the share of the evaporation of a land cell with no
         // convergence that falls in the cell where it evaporates counts: the
-        // recycling ratio E L / (E L + 2 F) of Trenberth (1999, Eq. 6), with
+        // recycling ratio E L / (E L + 2 F) of Trenberth (1999), with
         // the length L of the cell and the vapor flux F = W |u| through it.
         // Deep convection needs the convergence of the large-scale flow (Kuo
         // 1965), so in a diverging column the rest of the evaporation leaves

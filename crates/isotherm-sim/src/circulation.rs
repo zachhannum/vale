@@ -85,13 +85,13 @@ pub struct Circulation {
     mixed_capacity: f64,
 }
 
-/// The mean depth of the equatorial thermocline H, in m, of Jin (1997,
+/// The mean depth of the equatorial thermocline H, in m, of Jin (1997b,
 /// Sect. 2).
 const THERMO_H: f64 = 150.0;
 /// The sharpness δ of the equatorial thermocline, in m. Tuned.
 const THERMO_DELTA_M: f64 = 25.0;
 /// The speed c0 of the first baroclinic Kelvin wave of the equatorial
-/// ocean, in m/s (Jin 1997, Sect. 2).
+/// ocean, in m/s. Tuned.
 const KELVIN_SPEED: f64 = 2.9;
 
 /// The unit vectors east and north at the unit vector `c`.

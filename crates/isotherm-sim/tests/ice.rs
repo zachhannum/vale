@@ -289,3 +289,44 @@ fn the_albedo_of_the_floes_drops_over_the_last_kelvin_below_the_melting_point() 
         }
     }
 }
+
+#[test]
+fn the_share_of_thick_ice_counts_the_volume_of_the_floes_over_the_limit() {
+    let world = ocean(Planet::earth());
+    let model = Model::new(&world, FACE);
+    let grid = Grid::new(FACE);
+    let mut state = model.snapshot();
+    state.ice_m.fill(0.0);
+    state.ice_fraction.fill(0.0);
+    // Floes of 2 m in cell 0 and of 12 m in cell 1.
+    state.ice_m[0] = 1.0;
+    state.ice_fraction[0] = 0.5;
+    state.ice_m[1] = 6.0;
+    state.ice_fraction[1] = 0.5;
+    let (share, thickest) = state.thick_ice(&grid, 10.0);
+    let (a0, a1) = (grid.area(0), grid.area(1));
+    assert!(
+        (share - 6.0 * a1 / (a0 + 6.0 * a1)).abs() < 1e-12,
+        "{share}"
+    );
+    assert!((thickest - 12.0).abs() < 1e-12);
+    state.ice_m.fill(0.0);
+    assert_eq!(state.thick_ice(&grid, 10.0), (0.0, 0.0));
+}
+
+#[test]
+fn the_new_ice_of_the_leads_conducts_the_mean_flux_of_its_thicknesses() {
+    use isotherm_sim::preview::lead_share;
+    // The mean over h in [0, h0] of k / (k + c), with k = k_i / h, is
+    // the mean of 1 / (1 + x h / h0).
+    for x in [0.0, 1e-6, 0.5, 3.7, 20.0] {
+        let n = 100_000;
+        let mean = (0..n)
+            .map(|j| 1.0 / (1.0 + x * (j as f64 + 0.5) / n as f64))
+            .sum::<f64>()
+            / n as f64;
+        assert!((lead_share(x) - mean).abs() < 1e-8, "{x}");
+        // Thin ice conducts more than a slab of the thickness h0.
+        assert!(lead_share(x) >= 1.0 / (1.0 + x));
+    }
+}
