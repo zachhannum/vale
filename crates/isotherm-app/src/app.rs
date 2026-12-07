@@ -843,6 +843,7 @@ impl IsothermApp {
         sim.set_finishing(self.finishing());
         sim.run_steps(years * u64::from(isotherm_sim::STEPS_PER_YEAR));
         let (phase, year) = (sim.phase(), sim.year());
+        let failure = sim.failure().unwrap_or(crate::run::OUT_OF_RANGE).to_owned();
         // One copy of the state gives the thick sea ice and the warm state.
         let state = sim.snapshot();
         let ice = state
@@ -857,7 +858,7 @@ impl IsothermApp {
         self.take_maps();
         self.save_run()?;
         if phase == Phase::Failed {
-            return Err(format!("The run failed in year {}.", year + 1));
+            return Err(format!("The run failed in year {}. {failure}", year + 1));
         }
         let maps = self.maps().ok_or("The run is shorter than one year.")?;
         let (mean, diff) = crate::run::summary(maps).ok_or("The run is shorter than one year.")?;
