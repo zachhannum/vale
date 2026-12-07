@@ -541,7 +541,12 @@ impl PreviewModel {
     fn sea_level_air(&mut self) {
         let s = &self.setup;
         for i in 0..self.grid.len() {
-            self.lap[i] = split_air(s, &self.state, &self.sst, i) + s.lapse * s.height_m[i];
+            let air_p = crate::knob::get("SPLIT").and_then(|v| v.get(1).copied()) == Some(1.0);
+            self.lap[i] = if air_p {
+                s.surface_air_k(&self.state, i)
+            } else {
+                split_air(s, &self.state, &self.sst, i)
+            } + s.lapse * s.height_m[i];
         }
     }
 
