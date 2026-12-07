@@ -389,7 +389,8 @@ impl Bicgstab {
             for i in 0..n {
                 self.s[i] = self.r[i] - alpha * self.v[i];
             }
-            if dot(&self.s, &self.s).sqrt() < limit {
+            let half = dot(&self.s, &self.s).sqrt();
+            if half < limit {
                 for (x, y) in x.iter_mut().zip(&self.y) {
                     *x += alpha * y;
                 }
@@ -409,8 +410,13 @@ impl Bicgstab {
             );
             omega = dot(&self.t, &self.s) / dot(&self.t, &self.t);
             if !omega.is_finite() || omega == 0.0 {
-                for (x, y) in x.iter_mut().zip(&self.y) {
-                    *x += alpha * y;
+                // A breakdown. The half step is the residual s.
+                if half < best {
+                    for (x, y) in x.iter_mut().zip(&self.y) {
+                        *x += alpha * y;
+                    }
+                } else {
+                    x.copy_from_slice(&self.best);
                 }
                 return iteration;
             }
