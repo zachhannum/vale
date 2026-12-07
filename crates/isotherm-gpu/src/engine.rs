@@ -63,6 +63,11 @@ impl GpuModel {
         self.0.ledger()
     }
 
+    /// The times of the parts of the steps so far.
+    pub fn timing(&self) -> &isotherm_sim::Timing {
+        self.0.timing()
+    }
+
     pub fn ocean_iterations(&self) -> usize {
         self.0.ocean_iterations()
     }
@@ -115,6 +120,10 @@ impl GpuModel {
 impl Stepper for GpuModel {
     fn run(&mut self, steps: u64) -> u64 {
         self.0.run(steps)
+    }
+
+    fn timing(&self) -> Option<&isotherm_sim::Timing> {
+        Some(self.0.timing())
     }
 
     fn end(&self) -> Option<RunEnd> {

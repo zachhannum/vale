@@ -10,6 +10,8 @@ pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub info: Arc<wgpu::AdapterInfo>,
+    /// Whether the device writes timestamps at the bounds of a pass.
+    pub timestamps: bool,
     /// The first error of the device, or the reason that it was lost.
     error: Arc<Mutex<Option<String>>>,
 }
@@ -47,9 +49,15 @@ impl Gpu {
         {
             return None;
         }
+        let timestamps = adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
         let (device, queue) = pollster::block_on(
             adapter.request_device(&wgpu::DeviceDescriptor {
                 label: Some("isotherm model"),
+                required_features: if timestamps {
+                    wgpu::Features::TIMESTAMP_QUERY
+                } else {
+                    wgpu::Features::empty()
+                },
                 required_limits: wgpu::Limits {
                     max_storage_buffer_binding_size: limits.max_storage_buffer_binding_size,
                     max_storage_buffers_per_shader_stage: limits
@@ -80,6 +88,7 @@ impl Gpu {
             device,
             queue,
             info: Arc::new(info),
+            timestamps,
             error,
         })
     }

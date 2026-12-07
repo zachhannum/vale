@@ -649,3 +649,45 @@ fn a_warm_state_moves_between_the_engines_with_its_carried_state() {
     eprintln!("carried state after the return: {back_carry:?}");
     assert!(back_carry.iter().all(|&d| d < 1e-3), "{back_carry:?}");
 }
+
+#[test]
+#[ignore = "gpu"]
+fn the_timing_counts_the_cpu_parts_of_each_step_and_the_gpu_sections_of_each_tenth_step() {
+    use isotherm_sim::Stepper;
+    let gpu = gpu();
+    let mut model = GpuPreviewModel::new(gpu, &earth(), 32).unwrap();
+    let month = u64::from(isotherm_sim::STEPS_PER_MONTH);
+    let start = std::time::Instant::now();
+    model.run(month);
+    let wall = start.elapsed().as_secs_f64();
+    let timing = model.timing();
+    let cpu: Vec<_> = timing.parts().iter().filter(|p| !p.gpu).collect();
+    let names: Vec<&str> = cpu.iter().map(|p| p.name).collect();
+    assert_eq!(
+        names,
+        [
+            "Wait for the GPU",
+            "Air",
+            "Commands",
+            "Readback",
+            "Ocean currents"
+        ]
+    );
+    for part in &cpu {
+        let count = if part.per_year == 12 { 1 } else { month };
+        assert_eq!(part.count, count, "{}", part.name);
+    }
+    let timed: f64 = cpu.iter().map(|p| p.seconds).sum();
+    assert!(timed > 0.0 && timed <= wall, "{timed} s of {wall} s");
+    let sections: Vec<_> = timing.parts().iter().filter(|p| p.gpu).collect();
+    if gpu.timestamps {
+        let names: Vec<&str> = sections.iter().map(|p| p.name).collect();
+        assert_eq!(names, isotherm_gpu::preview::SECTIONS);
+        for part in &sections {
+            assert_eq!(part.count, month / 10, "{}", part.name);
+            assert!(part.seconds >= 0.0);
+        }
+    } else {
+        assert!(sections.is_empty());
+    }
+}

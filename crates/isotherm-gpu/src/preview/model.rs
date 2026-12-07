@@ -22,6 +22,7 @@ use isotherm_sim::preview::{
     LAND_WEIGHT_MIN, LCL_REFERENCE_M, LOW_CLOUD_TOP_M, RAIN_BANDS, RAIN_HEAT_MEMORY_DAYS,
     WARM_SECTOR_MIXING_KM, carry_len, rain_band, rain_kernel, rain_share, untag_air,
 };
+use isotherm_sim::timing::{EACH_MONTH, EACH_STEP, Lap, Timing};
 use isotherm_sim::water::DAY_S;
 use isotherm_sim::zonal::BANDS;
 use isotherm_sim::{
@@ -709,6 +710,13 @@ pub struct GpuPreviewModel {
     /// The seconds of the air so far: the reduction on the GPU with its
     /// readback, the dynamics on the CPU, and the upload.
     air_seconds: [f64; 3],
+    /// The times of the parts of the steps, the clock of the step, the
+    /// timestamps of the sections of the GPU, if the device has them, and
+    /// whether the step writes them.
+    timing: Timing,
+    clock: Lap,
+    timer: Option<Timer>,
+    timed: bool,
     /// The diffusion of the vapor, the sub-steps of its last step, and its
     /// uniform.
     vapor: Vapor,
@@ -754,7 +762,118 @@ pub struct GpuPreviewModel {
     gpu_bytes: u64,
 }
 
+/// The parts of the step on the CPU: the wait for the GPU, the air, the
+/// commands of the GPU, the readback of a month, and the ocean currents.
+const WAIT: &str = "Wait for the GPU";
+const AIR: &str = "Air";
+const SUBMIT: &str = "Commands";
+const READBACK: &str = "Readback";
+const CURRENTS: &str = "Ocean currents";
+
+/// The steps between two steps whose sections the GPU times.
+const TIMED_EVERY: u64 = 10;
+
+/// The names of the sections of a step that the GPU times.
+pub const SECTIONS: [&str; 10] = [
+    "Air reduction",
+    "Air wind, rain, and physics",
+    "Heat solve",
+    "Heat transport",
+    "Sea ice drift",
+    "Ocean diffusion",
+    "Ocean advection",
+    "Ocean mixing",
+    "Vapor transport",
+    "Rain supply and output",
+];
+
+/// The timestamp queries of the sections of a step, and the GPU seconds of
+/// each section so far.
+struct Timer {
+    set: wgpu::QuerySet,
+    resolve: wgpu::Buffer,
+    period_ns: f64,
+}
+
+impl Timer {
+    fn writes(&self, section: usize) -> wgpu::ComputePassTimestampWrites<'_> {
+        wgpu::ComputePassTimestampWrites {
+            query_set: &self.set,
+            beginning_of_pass_write_index: Some(2 * section as u32),
+            end_of_pass_write_index: Some(2 * section as u32 + 1),
+        }
+    }
+}
+
 impl GpuPreviewModel {
+    /// Makes the timestamp queries of the sections of the step, if the
+    /// device has them.
+    fn make_timer(&mut self) {
+        if !self.gpu.timestamps {
+            return;
+        }
+        let count = 2 * SECTIONS.len() as u32;
+        let set = self.gpu.device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: Some("isotherm step timer"),
+            ty: wgpu::QueryType::Timestamp,
+            count,
+        });
+        let resolve = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("isotherm step timer"),
+            size: u64::from(count) * 8,
+            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        self.timer = Some(Timer {
+            set,
+            resolve,
+            period_ns: f64::from(self.gpu.queue.get_timestamp_period()),
+        });
+    }
+
+    /// The times of the parts of the steps so far. The parts of the GPU
+    /// come from the steps that the GPU times.
+    pub fn timing(&self) -> &Timing {
+        &self.timing
+    }
+
+    /// A compute pass of the section `section` of [`SECTIONS`].
+    fn pass<'e>(
+        &self,
+        encoder: &'e mut wgpu::CommandEncoder,
+        section: usize,
+    ) -> wgpu::ComputePass<'e> {
+        encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some(SECTIONS[section]),
+            timestamp_writes: self
+                .timer
+                .as_ref()
+                .filter(|_| self.timed)
+                .map(|t| t.writes(section)),
+        })
+    }
+
+    /// Adds the times of the sections of the last step to the timing, if
+    /// the step wrote them.
+    fn read_timer(&mut self) {
+        let Some(timer) = self.timer.as_ref().filter(|_| self.timed) else {
+            return;
+        };
+        let count = 2 * SECTIONS.len() as u64;
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        encoder.resolve_query_set(&timer.set, 0..count as u32, &timer.resolve, 0);
+        self.gpu.queue.submit([encoder.finish()]);
+        let Ok(bytes) = self.gpu.read(&[(&timer.resolve, count * 8)]) else {
+            return;
+        };
+        let stamps: &[u64] = bytemuck::cast_slice(&bytes[0]);
+        for (k, name) in SECTIONS.iter().enumerate() {
+            let (a, b) = (stamps[2 * k], stamps[2 * k + 1]);
+            let seconds = b.saturating_sub(a) as f64 * timer.period_ns * 1e-9;
+            self.timing.add_gpu(name, seconds);
+        }
+    }
+
     /// A run that starts at the fixed initial state of `world`.
     pub fn new(gpu: &Gpu, world: &World, face_size: usize) -> Result<GpuPreviewModel, String> {
         GpuPreviewModel::with_params(gpu, world, face_size, Params::earth())
@@ -1628,6 +1747,10 @@ impl GpuPreviewModel {
             fit_bands,
             heat_uniform,
             air_seconds: [0.0; 3],
+            timing: Timing::default(),
+            clock: Lap::start(),
+            timer: None,
+            timed: false,
             current: [vec![0.0; n], vec![0.0; n]],
             substeps: 1,
             humidity_substeps: 1,
@@ -1670,6 +1793,7 @@ impl GpuPreviewModel {
             },
             gpu_bytes,
         };
+        model.make_timer();
         model.upload_circulation();
         Ok(model)
     }
@@ -1825,6 +1949,8 @@ impl GpuPreviewModel {
 
     /// Advances the run by one step.
     pub fn step(&mut self) {
+        self.clock = Lap::start();
+        self.timed = self.ledger.step.is_multiple_of(TIMED_EVERY);
         let dt = self.setup.dt;
         let t0 = self.ledger.step as f64 * dt;
         let interval = self.setup.sky.interval(t0, dt).uniform();
@@ -1847,16 +1973,22 @@ impl GpuPreviewModel {
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         self.encode(&mut encoder);
         gpu.queue.submit([encoder.finish()]);
+        self.clock.lap(&mut self.timing, SUBMIT, EACH_STEP);
+        self.read_timer();
+        self.clock.extend(&mut self.timing, WAIT, EACH_STEP);
         self.pending += 1;
         if month_end {
             let healthy = self.read_back(month);
+            self.clock.lap(&mut self.timing, READBACK, EACH_MONTH);
             self.circulation
                 .month_end_from(&self.grid, &self.setup, &self.ledger.means);
             self.upload_circulation();
+            self.clock.lap(&mut self.timing, CURRENTS, EACH_MONTH);
             self.ledger.end_step(&self.areas, || healthy);
         } else {
             self.ledger.end_step(&self.areas, || true);
         }
+        self.clock.extend(&mut self.timing, SUBMIT, EACH_STEP);
     }
 
     /// Advances the air of the step. The GPU reduces the sea-level
@@ -1870,7 +2002,7 @@ impl GpuPreviewModel {
         let g = &self.groups.air_reduce;
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
+            let mut pass = self.pass(&mut encoder, 0);
             pass.set_pipeline(&p.air_tsl);
             pass.set_bind_group(0, &g[0], &[]);
             pass.dispatch_workgroups(self.count.div_ceil(GROUP), 1, 1);
@@ -1885,6 +2017,7 @@ impl GpuPreviewModel {
         let cells = self.air_cells;
         let size = ((BANDS + 2 * cells) * 4) as u64;
         let bytes = gpu.read(&[(&self.air_in, size)])?;
+        self.clock.lap(&mut self.timing, WAIT, EACH_STEP);
         let inputs: Vec<f64> = f32s(&bytes[0]).iter().map(|&x| f64::from(x)).collect();
         let read = std::time::Instant::now();
         self.air
@@ -1940,6 +2073,7 @@ impl GpuPreviewModel {
         self.air_seconds[0] += seconds(start, read);
         self.air_seconds[1] += seconds(read, advanced);
         self.air_seconds[2] += seconds(advanced, end);
+        self.clock.lap(&mut self.timing, AIR, EACH_STEP);
         Ok(())
     }
 
@@ -1948,7 +2082,7 @@ impl GpuPreviewModel {
         let g = &self.groups;
         let cells = self.count.div_ceil(GROUP);
         {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
+            let mut pass = self.pass(encoder, 1);
             pass.set_pipeline(&p.air_wind);
             pass.set_bind_group(0, &g.air_wind, &[]);
             pass.dispatch_workgroups(cells, 1, 1);
@@ -1982,7 +2116,7 @@ impl GpuPreviewModel {
             pass.dispatch_workgroups(RAIN_BANDS as u32, 1, 1);
         }
         encoder.copy_buffer_to_buffer(&self.globals, 0, self.solver.hemispheres(), 0, 8);
-        let mut pass = encoder.begin_compute_pass(&Default::default());
+        let mut pass = self.pass(encoder, 2);
         pass.set_pipeline(&p.diffuse);
         pass.set_bind_group(0, &g.diffuse, &[]);
         pass.dispatch_workgroups(cells, 1, 1);
@@ -1990,6 +2124,8 @@ impl GpuPreviewModel {
         pass.set_pipeline(&p.update);
         pass.set_bind_group(0, &g.update, &[]);
         pass.dispatch_workgroups(cells, 1, 1);
+        drop(pass);
+        let mut pass = self.pass(encoder, 3);
         // The wind carries the heat of the columns.
         pass.set_pipeline(&p.heat_prepare);
         pass.set_bind_group(0, &g.heat_prepare, &[]);
@@ -2011,6 +2147,8 @@ impl GpuPreviewModel {
         pass.set_pipeline(&p.heat_apply);
         pass.set_bind_group(0, &g.heat_apply, &[]);
         pass.dispatch_workgroups(cells, 1, 1);
+        drop(pass);
+        let mut pass = self.pass(encoder, 4);
         // The sea ice drifts with the wind. The passes of the room alternate
         // between two slots, and the last pass writes `take`.
         pass.set_pipeline(&p.drift_velocity);
@@ -2033,6 +2171,8 @@ impl GpuPreviewModel {
         pass.set_pipeline(&p.drift_apply);
         pass.set_bind_group(0, &g.drift_apply, &[]);
         pass.dispatch_workgroups(cells, 1, 1);
+        drop(pass);
+        let mut pass = self.pass(encoder, 5);
         pass.set_pipeline(&p.ocean_build);
         pass.set_bind_group(0, &g.ocean_build, &[]);
         pass.dispatch_workgroups(cells, 1, 1);
@@ -2054,6 +2194,8 @@ impl GpuPreviewModel {
             pass.set_bind_group(0, &g.ocean_frozen, &[]);
             pass.dispatch_workgroups(cells, 1, 1);
         }
+        drop(pass);
+        let mut pass = self.pass(encoder, 6);
         for _ in 0..self.substeps {
             pass.set_pipeline(&p.advect_copy);
             pass.set_bind_group(0, &g.advect_copy, &[]);
@@ -2067,6 +2209,8 @@ impl GpuPreviewModel {
             pass.set_bind_group(0, &g.advect, &[]);
             pass.dispatch_workgroups(cells, 1, 1);
         }
+        drop(pass);
+        let mut pass = self.pass(encoder, 7);
         pass.set_pipeline(&p.ocean_mix);
         pass.set_bind_group(0, &g.ocean_mix, &[]);
         pass.dispatch_workgroups(cells, 1, 1);
@@ -2087,6 +2231,8 @@ impl GpuPreviewModel {
         pass.set_pipeline(&p.bound_sea);
         pass.set_bind_group(0, &g.bound_sea, &[]);
         pass.dispatch_workgroups(cells, 1, 1);
+        drop(pass);
+        let mut pass = self.pass(encoder, 8);
         // The humidity goes with the wind and diffuses with the eddies.
         pass.set_pipeline(&p.humid_inflow);
         pass.set_bind_group(0, &g.humid_inflow, &[]);
@@ -2115,6 +2261,8 @@ impl GpuPreviewModel {
         pass.set_pipeline(&p.humid_scale);
         pass.set_bind_group(0, &g.humid_scale, &[]);
         pass.dispatch_workgroups(cells, 1, 1);
+        drop(pass);
+        let mut pass = self.pass(encoder, 9);
         // The convergence of the vapor and the evaporation feed the rain of
         // the next step.
         pass.set_pipeline(&p.humid_conv);
@@ -2412,6 +2560,10 @@ impl GpuPreviewModel {
 }
 
 impl Stepper for GpuPreviewModel {
+    fn timing(&self) -> Option<&Timing> {
+        Some(&self.timing)
+    }
+
     fn run(&mut self, steps: u64) -> u64 {
         for k in 0..steps {
             if self.ledger.end.is_some() {

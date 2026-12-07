@@ -5,4 +5,4 @@ pub mod model;
 pub mod solve;
 mod vapor;
 
-pub use model::GpuPreviewModel;
+pub use model::{GpuPreviewModel, SECTIONS};

@@ -47,6 +47,11 @@ impl Timing {
         self.add_part(name, false, per_year, seconds, 1);
     }
 
+    /// Adds `seconds` to the last run of the part `name` of the CPU.
+    pub fn extend(&mut self, name: &'static str, per_year: u32, seconds: f64) {
+        self.add_part(name, false, per_year, seconds, 0);
+    }
+
     /// Adds one run of the part `name` of the GPU that took `seconds`.
     pub fn add_gpu(&mut self, name: &'static str, seconds: f64) {
         self.add_part(name, true, EACH_STEP, seconds, 1);
@@ -105,6 +110,14 @@ impl Lap {
         Lap(Instant::now())
     }
 
+    /// Ends a second span of the last run of the part `name`, and starts
+    /// the next part.
+    pub fn extend(&mut self, timing: &mut Timing, name: &'static str, per_year: u32) {
+        let now = Instant::now();
+        timing.extend(name, per_year, (now - self.0).as_secs_f64());
+        self.0 = now;
+    }
+
     /// Ends the part `name`, which runs `per_year` times in a model year,
     /// and starts the next part.
     pub fn lap(&mut self, timing: &mut Timing, name: &'static str, per_year: u32) {
@@ -124,14 +137,15 @@ mod tests {
         timing.add("Air", EACH_STEP, 0.010);
         timing.add("Air", EACH_STEP, 0.030);
         timing.add("Ocean currents", EACH_MONTH, 0.5);
+        timing.extend("Air", EACH_STEP, 0.020);
         timing.add_gpu("Heat solve", 0.002);
         let parts = timing.parts();
         assert_eq!(parts.len(), 3);
         assert_eq!(parts[0].count, 2);
-        assert!((parts[0].seconds_per_year() - 0.020 * 360.0).abs() < 1e-9);
+        assert!((parts[0].seconds_per_year() - 0.030 * 360.0).abs() < 1e-9);
         assert!((parts[1].seconds_per_year() - 6.0).abs() < 1e-9);
         assert!(parts[2].gpu);
-        assert!((timing.cpu_seconds_per_year() - (7.2 + 6.0)).abs() < 1e-9);
+        assert!((timing.cpu_seconds_per_year() - (10.8 + 6.0)).abs() < 1e-9);
     }
 
     #[test]
