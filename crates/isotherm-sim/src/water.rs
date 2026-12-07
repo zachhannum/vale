@@ -37,15 +37,21 @@ impl WaterState {
     }
 
     pub fn is_healthy(&self) -> bool {
+        self.unhealthy().is_none()
+    }
+
+    /// The reason of the first value that is not finite or is below 0.
+    pub fn unhealthy(&self) -> Option<&'static str> {
         [
-            &self.humidity,
-            &self.soil,
-            &self.lai,
-            &self.canopy,
-            &self.rain,
+            (&self.humidity, "The humidity went out of range."),
+            (&self.soil, "The water of the soil went out of range."),
+            (&self.lai, "The leaf area went out of range."),
+            (&self.canopy, "The water on the leaves went out of range."),
+            (&self.rain, "The rain went out of range."),
         ]
-        .iter()
-        .all(|v| v.iter().all(|x| x.is_finite() && *x >= 0.0))
+        .into_iter()
+        .find(|(v, _)| !v.iter().all(|x| x.is_finite() && *x >= 0.0))
+        .map(|(_, why)| why)
     }
 
     pub fn heap_bytes(&self) -> u64 {

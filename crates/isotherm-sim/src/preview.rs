@@ -179,6 +179,8 @@ pub struct PreviewModel {
     setup: Setup,
     state: State,
     ledger: Ledger,
+    /// The reason of the failed check of a month.
+    unhealthy: Option<&'static str>,
     grid: Grid,
     solver: Solver,
     ocean: Ocean,
@@ -382,6 +384,7 @@ impl PreviewModel {
             .collect();
         let rain_kernel = rain_kernel(wave_speed, setup.omega, setup.radius_m);
         let mut model = PreviewModel {
+            unhealthy: None,
             advection: Advection::new(&grid),
             capacity: zeros(),
             circulation,
@@ -1329,9 +1332,17 @@ impl PreviewModel {
         self.ledger
             .add_clear(clear[0], clear[1], outgoing + clear[2]);
         let (state, moisture, air) = (&self.state, &self.moisture, &self.air);
+        let mut why = None;
         self.ledger.end_step(self.grid.areas(), || {
-            state.is_healthy() && moisture.is_healthy() && air.is_healthy()
+            why = state
+                .unhealthy()
+                .or_else(|| moisture.unhealthy())
+                .or_else(|| (!air.is_healthy()).then_some("The winds went out of range."));
+            why.is_none()
         });
+        if why.is_some() {
+            self.unhealthy = why;
+        }
     }
 
     /// Carries the heat of the columns with the rotational part of the wind
@@ -1575,6 +1586,11 @@ impl PreviewModel {
     /// Why the run stopped, or `None` while it goes on.
     pub fn end(&self) -> Option<RunEnd> {
         self.ledger.end
+    }
+
+    /// The reason of a run that the check of a month ended.
+    pub fn failure(&self) -> Option<String> {
+        self.unhealthy.map(str::to_owned)
     }
 
     /// The global means of each finished year.

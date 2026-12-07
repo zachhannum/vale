@@ -758,6 +758,7 @@ impl Model {
 
     delegate! {
         fn end(&self) -> Option<RunEnd>;
+        fn failure(&self) -> Option<String>;
         fn years(&self) -> &[YearSummary];
         fn settings_key(&self) -> u64;
         fn grid(&self) -> &Grid;

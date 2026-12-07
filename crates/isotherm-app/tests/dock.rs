@@ -787,7 +787,7 @@ fn failed_app() -> IsothermApp {
 
 #[test]
 fn a_tap_on_the_warning_sign_opens_the_reason_of_a_failed_run() {
-    let reason = isotherm_app::run::OUT_OF_RANGE;
+    let reason = "The air temperature went out of range.";
     for size in [PAD, (393.0, 852.0)] {
         let mut h = harness_with(size, failed_app());
         h.run_steps(30);

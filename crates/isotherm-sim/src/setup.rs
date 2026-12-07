@@ -158,12 +158,34 @@ pub struct State {
 impl State {
     /// True when each value is finite, and each temperature is above 0 K.
     pub fn is_healthy(&self) -> bool {
-        self.temperature.iter().all(|t| t.is_finite() && *t > 0.0)
-            && self.ground.iter().all(|t| t.is_finite())
-            && self.ice.iter().all(|x| x.is_finite())
-            && self.ice_fraction.iter().all(|x| x.is_finite())
-            && self.deep.iter().all(|t| t.is_finite() && *t > 0.0)
-            && self.snow.iter().all(|x| x.is_finite())
+        self.unhealthy().is_none()
+    }
+
+    /// The reason of the first value that is not finite, or of a
+    /// temperature that is not above 0 K.
+    pub fn unhealthy(&self) -> Option<&'static str> {
+        let finite = |v: &[f64]| v.iter().all(|x| x.is_finite());
+        let warm = |v: &[f64]| v.iter().all(|t| t.is_finite() && *t > 0.0);
+        [
+            (
+                warm(&self.temperature),
+                "The air temperature went out of range.",
+            ),
+            (
+                finite(&self.ground),
+                "The ground temperature went out of range.",
+            ),
+            (finite(&self.ice), "The sea ice went out of range."),
+            (
+                finite(&self.ice_fraction),
+                "The share of the sea ice went out of range.",
+            ),
+            (warm(&self.deep), "The deep ocean went out of range."),
+            (finite(&self.snow), "The snow went out of range."),
+        ]
+        .into_iter()
+        .find(|(ok, _)| !ok)
+        .map(|(_, why)| why)
     }
 
     pub fn heap_bytes(&self) -> u64 {

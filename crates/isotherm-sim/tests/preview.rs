@@ -59,6 +59,10 @@ fn a_snow_that_is_not_finite_on_open_sea_fails_the_run() {
     let mut model = Model::restore(&world, state).unwrap();
     model.run(u64::from(STEPS_PER_MONTH));
     assert_eq!(model.end(), Some(RunEnd::Failed));
+    assert_eq!(
+        model.failure().as_deref(),
+        Some("The snow went out of range.")
+    );
 }
 
 #[test]
