@@ -1024,7 +1024,11 @@ impl PreviewModel {
                 outgoing += (1.0 - a) * w * area;
                 clear[2] += (1.0 - a) * (s.window_at(&lw, p.freezing_k, ts, 0.0).0 - w) * area;
                 let rl = water - flux - w;
-                if a >= p.max_ice_fraction && rl < 0.0 {
+                // The new ice of the step closes the leads up to the largest
+                // share, at the thickness h0.
+                let closes = -dt * (1.0 - a) * rl
+                    >= (p.max_ice_fraction - a) * p.new_ice_m * p.ice_density * p.fusion;
+                if rl < 0.0 && closes {
                     // In a closed pack, new ice of the thickness h0 covers
                     // the leads that lose heat (Hibler 1979). Its surface has
                     // no heat capacity, as the surface of the floes, and the
