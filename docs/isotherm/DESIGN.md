@@ -183,6 +183,7 @@ The air of tier 2 is a statistical-dynamical model. It gives the climate of each
 - A vegetation cover in each land cell that follows its soil water and its temperature, and a canopy that hides the snow.
 
 - Wind-driven ocean currents from Ekman and Sverdrup theory, with stronger currents at the western edge of each basin, a current around Antarctica, and the heat of the Ekman transport in two layers. The currents carry heat, and the deep layer moves with the gyres. An equatorial thermocline tilts with the wind and sets the temperature of the upwelled water.
+- An overturning circulation from the salinity of two layers of the sea. Surface water sinks in open polar seas without a channel around the planet, where it is denser than the far end of the cell and near the densest surface water of its sea, and it rises over the whole sea. It carries heat and salt, as the overturning of the Atlantic does.
 
 - The model runs on the CPU or on the GPU. The app picks the faster step.
 
@@ -200,7 +201,7 @@ The finishing step does not change the simulation. At the end of tier 2, the mod
 
 ### Tier 3: detail
 
-- A deep ocean with a few layers and an overturning circulation, as an experimental option.
+- A deep ocean with a few layers, as an experimental option.
 - Tides from the moons and the star, over the bathymetry.
 - A runaway test: the energy balance of the Run panel shows whether the planet is in balance, warming, cooling, or in a runaway greenhouse.
 

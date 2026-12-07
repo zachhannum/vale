@@ -2,15 +2,18 @@
 //! two layers of the sea, the density of the surface water, and the flow of
 //! the water that sinks where the surface water is dense.
 //!
-//! Surface water sinks in the cells poleward of `SINK_LAT` whose surface
-//! water is denser than the deep layer below it, so the column overturns
-//! (the convective adjustment of Marotzke 1991), and denser than the water
-//! at 30° in the other hemisphere. The rate
-//! is in proportion to the difference, as the flow law of Rahmstorf (1996,
-//! Eq. 3) between the two ends of an overturning cell. The sinking water
-//! rises at the same rate per area over the whole connected sea (Stommel
-//! and Arons 1960). The deep layer carries it from the sinking cells to the
-//! rising cells as a potential flow, and the surface layer carries it back.
+//! The sinking regions are the connected parts of the sea poleward of
+//! `SINK_LAT` that the sea joins to the equator without a channel around
+//! the planet (Toggweiler and Samuels 1995). A cell sinks if it has open
+//! water all year, if its surface water is denser than the water at
+//! `END_LAT` in the other hemisphere, and if it is at most `DEEP_MARGIN`
+//! lighter than the densest open surface water of its connected sea. Each
+//! region sinks `FLOW_LAW` times the mean excess of the density of these
+//! cells, the flow law of Rahmstorf (1996, Eq. 3), spread in proportion to
+//! the excess of each cell. The sinking water rises at the same rate per
+//! area over the whole connected sea (Stommel and Arons 1960). The deep
+//! layer carries it from the sinking cells to the rising cells as a
+//! potential flow, and the surface layer carries it back.
 
 use crate::grid::Grid;
 use crate::{STEPS_PER_MONTH, Setup};
