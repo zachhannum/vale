@@ -506,7 +506,7 @@ E₂  = F_s / h₂ + P / H,     E₁ = −F_s / h₁ + P / H
 
 `P` is the sum over the column of the eddy flux of potential vorticity. In the residual-mean form, it is the convergence of the eddy flux of momentum, and in a steady state it equals the stress at the surface (Green 1970; Vallis 2017). The eddies make wave activity `G` where they grow. The Rossby waves carry it away and break near their critical latitudes, mostly toward the equator (Held 1975; Held 2000). `B` puts the wave activity of each band at a distance of `3.5 L_R`, with a Gaussian of half that width: 0.8 toward the equator, at most 0.8 of the way, and 0.2 toward the pole. The waves break on their own side of the equator, so `B` stays in the hemisphere of the source. The weights keep `Σ cos²φ B = Σ cos²φ G` in each hemisphere, so the eddies conserve the angular momentum of each hemisphere. Momentum thus converges where the eddies grow, which gives the westerlies, and diverges in the subtropics, which gives the trade winds.
 
-The upper layer has no drag. The drag of the lower layer is `(1/4 days)(1 + 3 l)`, with `l` the share of land. The drag of Held and Suarez (1994) is 1/day at the surface and 0 above σ = 0.7, which is about 1/3 days over the lower half of the air. The drag on a column, `ρ_s C_D |v| u`, over its mass, `p_s / g`, does not depend on `p_s`. The interface relaxes in `5 days (p_s / p₀)`, and at least in `H / (1 m/s)`, the time in which convective plumes of about 1 m/s cross the layers (Stull 1988). The interface is `H/2 + 0.4 H tanh(x / 0.4 H)` with `x = −s (T − ⟨T⟩)`, so that it stays between the ground and the lid. The damped mode bounds its interface in the same way.
+The upper layer has no drag. The drag of the lower layer is `(1/4 days)(1 + 3 l)`, with `l` the share of land. The factor 4 of land is tuned, inside the ratio of the drag coefficients of land and sea of the section "Forcing of the damped mode". The drag of Held and Suarez (1994) is 1/day at the surface and 0 above σ = 0.7, which is about 1/3 days over the lower half of the air. The drag on a column, `ρ_s C_D |v| u`, over its mass, `p_s / g`, does not depend on `p_s`. The interface relaxes in `5 days (p_s / p₀)`, and at least in `H / (1 m/s)`, the time in which convective plumes of about 1 m/s cross the layers (Stull 1988). The interface is `H/2 + 0.4 H tanh(x / 0.4 H)` with `x = −s (T − ⟨T⟩)`, so that it stays between the ground and the lid. The damped mode bounds its interface in the same way.
 
 The north wind at 10 m carries the Eulerian mean flux of the lower layer in the boundary layer: `v_10 = (v₂ h₂ + F_s / f) / (0.15 H)`. The east wind at 10 m is `c_s u₂`, because the wind slows in the surface layer. The log wind law `u(z) ∝ ln(z / z₀)` (Stull 1988) gives `c_s = ln(10 m / z₀) / ln(h / z₀)`. `h = 150 m` is the top of the surface layer, which is about the lowest 10 % of the boundary layer of 1.5 km (Stull 1988, Section 1.3). The roughness length `z₀` is 0.2 mm over the sea, so `c_s = 0.8`. Over land, `z₀` is 0.1 m, the value of farmland in the table of roughness lengths of Stull (1988), so `c_s = 0.63`. The law takes the same wind at `h` over land and over the sea. Over rough ground, the wind at `h` is slower than over the sea (the geostrophic drag law, Garratt 1992), so 0.63 is an upper bound. Only the zonal-mean east wind takes `c_s`. The jump of `c_s` at a coast gives a convergence of the wind, and thus a vertical speed in the section "Clouds". For an east wind of 10 m/s across a coast at the grid of 32, with cells of about 310 km, this speed is about 0.008 m/s. It depends on the grid. `v₂` is the residual wind, and `F_s / f = D ∂y ĥ` is the eddy flux of the depth with the sign reversed, so the surface flow of the Ferrel cell is poleward. Equatorward of the bound of the mixing length, this flux falls to 0 with `|f|`, as the form stress does. `0.15 H` is 1.5 km on the Earth.
 
@@ -515,6 +515,46 @@ The zonal model steps in sub-steps. Each sub-step is a three-stage Runge-Kutta s
 The damped mode, which gives the wind and the pressure that vary with longitude, is solved with restarted GMRES (Saad and Schultz 1986), with one V-cycle as the preconditioner, to a relative residual of 10⁻⁶. The wind of the damped mode takes the gradient of `η` from a weighted least-squares fit of a quadratic to the cells around each cell (the 4 neighbors and the cells at the corners, 4 or, at a corner of the cube, 3). Its error is of second order on each cell. Its pressure at the ground is `ρ g′ η / 2`: under a rigid lid with no flow of the whole column, a rise `η` of the interface changes the pressure at the ground by `ρ g′ η h₁ / H`.
 
 Sources: Gent and McWilliams (1990), Green (1970), Held (1975), Held (2000), Held and Larichev (1996), Held and Suarez (1994), Saad and Schultz (1986), Shu and Osher (1988), Stone (1972), Stull (1988), Vallis (2017).
+
+### Forcing of the damped mode
+
+The damped mode responds to the temperature of each of its cells, less the zonal mean. The forcing temperature is the sea-level temperature `T` plus the equivalent temperature of the latent heat of the rain:
+
+```
+T_f = T + τ L_v P̄ g / (c_p p_s)
+P̄ ← P̄ + (Δt / τ_m) (P − P̄)
+```
+
+The latent heat of the rain heats the free troposphere, and this heating drives the circulation, as in Gill (1980). The equivalent temperature is the warming of the column by that heat in the time `τ = 3 days`, the damping time of the interface of the damped mode on the Earth. `P̄` is a running mean of the rain of each cell, with the memory `τ_m = 5 days`. `τ_m` is tuned.
+
+The mean of `T_f` over the model cells in a cell of the damped mode, less its zonal mean, is the anomaly `T'`. A warm anomaly over land has the weight `w_L`, from the lifting condensation level of Lawrence (2005):
+
+```
+z_LCL = 125 m/K (T − T_d) = 25 m (100 − RH)
+w_L = clamp(z_LCL / 500 m, 1, 3.5)
+```
+
+`RH` is the relative humidity in percent at the height of the cell, from `q_z` and the free air `T − Γ z`. A cold anomaly, and an anomaly over the sea, have the weight 1. A cell of the damped mode takes the mean weight of its model cells, by area, and the zonal mean is then taken off again. The pressure that a warm boundary layer makes at the ground grows with the depth of the warm layer (Lindzen and Nigam 1987; Back and Bretherton 2009). Dry convection reaches the LCL, so over dry land the warm layer is deep. Over deserts, the dry convective layer is several km deep (Gamo 1996; Cuesta et al. 2008), and over land the boundary layer is deeper in dry regions (McGrath-Spangler and Denning 2013). The reference height of 500 m and the bounds 1 and 3.5 are tuned.
+
+The mean wind carries the forcing downstream along each row of latitude of the grid of the damped mode:
+
+```
+T''(x) = Σ_j A_j e^(−d_j / L) T'_j / Σ_j A_j e^(−d_j / L)
+L = k |ū| τ,   ū = (u₁ + u₂) / 2
+```
+
+`d_j` is the distance downstream from cell `j` to `x` along the circle of latitude, and `A_j` is the area of cell `j`. `ū` is the mean of the zonal winds of the two layers at the latitude of the row, by linear interpolation between the bands. This is the steady solution of `(1/τ + ū ∂/∂x) T'' = T' / τ`. Shallow heating outside the tropics is balanced by the advection of the mean flow, so the response lies downstream of the heating (Held 1983, Sect. 6.5). `k = 0.7` is tuned. A row with fewer than 3 cells, or with `L` below 10⁻³ of the length of the circle, keeps `T'`. The zonal mean of `T''` is taken off again.
+
+The wind of the lower layer of the damped mode has a linear friction:
+
+```
+r = r_s (1 + (c_L − 1) l)
+r_s = 4 / (2 days)
+```
+
+`l` is the share of land of the cell and its neighbors: half its own share plus 1/8 of the share of each of its 4 neighbors. `r_s` is a damping time of half a day. A boundary layer with entrainment over the tropical sea damps its wind in about that time (Stevens et al. 2002, as used by Back and Bretherton 2009). The models of Gill (1980) and Lindzen and Nigam (1987) also damp the wind of the boundary layer linearly. The factor 4 on `1 / (2 days)` is tuned. Over land, the drag coefficient of neutral air at 10 m is `C_D = [κ_v / ln(10 m / z₀)]²`, with the von Kármán constant `κ_v = 0.4`. For roughness lengths `z₀` of 0.03 to 0.2 m, `C_D` is 4.7 × 10⁻³ to 1.05 × 10⁻², or 3.6 to 8 times the drag coefficient of about 1.3 × 10⁻³ of the sea (Garratt 1977). `c_L = 4` is tuned inside that range.
+
+Sources: Gill (1980), Lawrence (2005), Lindzen and Nigam (1987), Back and Bretherton (2009), Gamo (1996), Cuesta et al. (2008), McGrath-Spangler and Denning (2013), Held (1983), Stevens et al. (2002), Garratt (1977).
 
 ### Transport of heat by the wind
 

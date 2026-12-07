@@ -28,7 +28,7 @@ const RELAX_S: f64 = 5.0 * 86_400.0;
 /// The speed of the convective plumes, in m/s (Stull 1988).
 const CONVECTIVE_SPEED: f64 = 1.0;
 /// The friction of the lower layer over the sea, in 1/s, and the factor of
-/// a band of land.
+/// a band of land. The factor is tuned.
 const FRICTION_LOW: f64 = 1.0 / (4.0 * 86_400.0);
 const FRICTION_LAND_FACTOR: f64 = 4.0;
 /// The damping of the upper layer, in 1/s.

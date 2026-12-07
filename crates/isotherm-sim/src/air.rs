@@ -55,9 +55,12 @@ const DAMPING_S: f64 = 3.0 * 86_400.0;
 /// The friction of the wind of the damped mode over the sea, in 1/s, the
 /// factor of land, and the damping of its upper layer.
 const FRICTION_SEA: f64 = 1.0 / (2.0 * 86_400.0);
-/// The factor of the friction of the sea. Tuned.
+/// The factor of the friction of the sea, which makes the damping time half
+/// a day (Stevens et al. 2002). Tuned.
 const FRICTION_SEA_FACTOR: f64 = 4.0;
-/// Tuned.
+/// The factor of the friction of land: the drag coefficient `[κ / ln(10 m /
+/// z₀)]²` of `z₀` = 0.03 to 0.2 m is 3.6 to 8 times that of the sea (Garratt
+/// 1977). Tuned.
 const FRICTION_LAND_FACTOR: f64 = 4.0;
 /// The factor of the zonal wind that carries the forcing of the damped mode
 /// downstream (Held 1983, Sect. 6.5). Tuned.
