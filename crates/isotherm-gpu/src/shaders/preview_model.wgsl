@@ -270,6 +270,10 @@ struct OceanCell {
     deep_before: f32,
 }
 
+// The constants of the same names in `isotherm_sim::preview`.
+const CONVERGENCE_SMOOTH_WEIGHT: f32 = 0.2;
+const LCL_PER_K_M: f32 = 125.0;
+
 // The neighbor through each edge, and `L / d` of the edge on the unit
 // sphere.
 struct Edges {
@@ -991,8 +995,7 @@ fn physics(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocati
             let open = sun * op.z;
             let gw = ground_flux(C.freezing, ts, 1.0, cloud, rh);
             let ww = window(C.freezing, ts, cloud, rh);
-            outgoing += (1.0 - a) * ww.x * area;
-            clear_olr += (1.0 - a) * (window(C.freezing, ts, 0.0, rh).x - ww.x) * area;
+            let wc = window(C.freezing, ts, 0.0, rh);
             let rl = open - gw.x - ww.x;
             // The new ice of the step closes the leads up to the largest
             // share, at the thickness h0.
@@ -1002,11 +1005,17 @@ fn physics(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocati
                 let c = gw.y + ww.y;
                 let e = lead_share(c * C.new_ice / C.ice_conductivity);
                 let inv = (1.0 - e) / c;
+                // The window flux leaves the mean cooled surface of the new ice.
+                let cooled = rl * inv;
+                outgoing += (1.0 - a) * (ww.x + ww.y * cooled) * area;
+                clear_olr += (1.0 - a) * (wc.x + wc.y * cooled - ww.x - ww.y * cooled) * area;
                 net += (1.0 - a) * (gw.x + gw.y * rl * inv - open);
                 diag += (1.0 - a) * (-gw.z + gw.y * (gw.z + ww.z) * inv);
                 w.lead_q = -(1.0 - a) * e * rl;
                 w.lead_dq = (1.0 - a) * e * (gw.z + ww.z);
             } else {
+                outgoing += (1.0 - a) * ww.x * area;
+                clear_olr += (1.0 - a) * (wc.x - ww.x) * area;
                 net += (1.0 - a) * (gw.x - open);
                 diag -= (1.0 - a) * gw.z;
                 w.lead_q = -(1.0 - a) * rl;
@@ -1954,7 +1963,7 @@ fn conv_smooth(@builtin(global_invocation_id) id: vec3<u32>) {
     var d = 0.0;
     for (var k = 0u; k < 4u; k++) {
         let j = n[k];
-        d += 0.2 * min(a, terrain[j].area) / a * (conv_src[j] - own);
+        d += CONVERGENCE_SMOOTH_WEIGHT * min(a, terrain[j].area) / a * (conv_src[j] - own);
     }
     conv_dst[i] = own + d;
 }
@@ -2387,7 +2396,7 @@ fn eis_cloud(t: f32, band: f32, w: f32, warm: f32, rh0: f32) -> f32 {
     let lts = t700 * pow(100000.0 / top, ra / C.cp) - t * pow(100000.0 / C.ps, ra / C.cp);
     let g = C.gravity;
     let z700 = ra * t / g * log(C.ps / top);
-    let lcl = 125.0 * (100.0 - 100.0 * rh0) / 5.0;
+    let lcl = LCL_PER_K_M * (100.0 - 100.0 * rh0) / 5.0;
     let tm = 0.5 * (t + t700);
     let qm = saturation_at(tm, 85000.0).x;
     let rv = ra / 0.622;

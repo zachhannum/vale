@@ -5,7 +5,7 @@
 
 use bytemuck::{Pod, Zeroable};
 use isotherm_sim::grid::{add, normalize};
-use isotherm_sim::preview::{VAPOR_DIFFUSIVITY, VAPOR_SHAPE_POLE_DEG};
+use isotherm_sim::preview::{VAPOR_DIFFUSIVITY, vapor_shape};
 use isotherm_sim::{Grid, Setup};
 
 /// The bands of 5° of latitude of the shape, and its nodes.
@@ -130,32 +130,7 @@ impl Vapor {
             zt[c.band][0] += c.area * (c.f * shear / c.cap2);
             zt[c.band][1] += c.area;
         }
-        let t: Vec<f64> = zt.iter().map(|z| z[0] / z[1]).collect();
-        let mut g = [0.0f64; NODES];
-        for k in 1..BANDS {
-            g[k] = 0.5 * (t[k] + t[k - 1]);
-        }
-        let mut sm = [0.0f64; NODES];
-        for k in 1..BANDS {
-            sm[k] = 0.25 * g[k - 1] + 0.5 * g[k] + 0.25 * g[k + 1];
-        }
-        let mut most = [0.0f64; 2];
-        for (k, &x) in sm.iter().enumerate().take(BANDS).skip(1) {
-            let lat = -90.0 + 5.0 * k as f64;
-            if lat.abs() <= VAPOR_SHAPE_POLE_DEG {
-                let h = usize::from(lat < 0.0);
-                most[h] = most[h].max(x);
-            }
-        }
-        std::array::from_fn(|k| {
-            let lat = -90.0 + 5.0 * k as f64;
-            let h = usize::from(lat < 0.0);
-            if most[h] > 0.0 {
-                (sm[k] / most[h]).min(1.0).powf(self.exponent)
-            } else {
-                0.0
-            }
-        })
+        vapor_shape(&zt, self.exponent)
     }
 
     /// The uniform of a step with the zonal wind `u1` and `u2` of the

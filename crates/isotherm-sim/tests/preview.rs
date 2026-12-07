@@ -131,3 +131,31 @@ fn the_streamfunction_of_the_smallest_grid_stays_finite() {
     model.run(40 * u64::from(STEPS_PER_YEAR));
     assert_ne!(model.end(), Some(RunEnd::Failed), "{:?}", model.failure());
 }
+
+#[test]
+fn an_empty_band_of_the_vapor_shape_takes_the_mean_of_its_neighbors() {
+    use isotherm_sim::preview::vapor_shape;
+    let value = |k: usize| 1.0 + (k as f64 * 0.3).sin().abs();
+    let mut full = [[0.0f64; 2]; 36];
+    for (k, z) in full.iter_mut().enumerate() {
+        *z = [value(k), 1.0];
+    }
+    // Band 20 is the mean of bands 19 and 21. Bands 0 and 1 copy band 2.
+    full[20][0] = 0.5 * (value(19) + value(21));
+    full[0][0] = value(2);
+    full[1][0] = value(2);
+    let mut gaps = full;
+    for k in [0, 1, 20] {
+        gaps[k] = [0.0, 0.0];
+    }
+    let (a, b) = (vapor_shape(&full, 2.5), vapor_shape(&gaps, 2.5));
+    for k in 0..37 {
+        assert!(b[k].is_finite());
+        assert!(
+            (a[k] - b[k]).abs() < 1e-12,
+            "node {k}: {} and {}",
+            a[k],
+            b[k]
+        );
+    }
+}

@@ -92,7 +92,8 @@ const THERMO_H: f64 = 150.0;
 /// The sharpness δ of the equatorial thermocline, in m. Tuned.
 const THERMO_DELTA_M: f64 = 25.0;
 /// The speed c0 of the first baroclinic Kelvin wave of the equatorial
-/// ocean, in m/s. Tuned.
+/// ocean, in m/s: the gravity wave speed of the first baroclinic mode is
+/// 2.5 to 3 m/s near the equator (Chelton et al. 1998).
 const KELVIN_SPEED: f64 = 2.9;
 
 /// The unit vectors east and north at the unit vector `c`.

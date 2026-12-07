@@ -59,9 +59,67 @@ pub const VAPOR_DIFFUSIVITY: f64 = 0.96e6;
 /// The poleward edge of the latitudes, in degrees, whose largest
 /// baroclinicity scales the shape of the vapor diffusivity. Tuned.
 pub const VAPOR_SHAPE_POLE_DEG: f64 = 80.0;
-/// The passes of the smoothing of the convergence of the vapor, each with
-/// the weight 0.2 for each neighbor. Tuned.
+/// The passes of the smoothing of the convergence of the vapor. Tuned.
 pub const CONVERGENCE_SMOOTH_PASSES: usize = 2;
+/// The weight of each neighbor in a pass of the smoothing of the
+/// convergence of the vapor. With four neighbors, the cell keeps 0.2 of its
+/// own value. Tuned.
+pub const CONVERGENCE_SMOOTH_WEIGHT: f64 = 0.2;
+/// The rise of the lifting condensation level for each kelvin of dew point
+/// depression, in m/K (Lawrence 2005).
+pub const LCL_PER_K_M: f64 = 125.0;
+
+/// The shape of the vapor diffusivity at each 5° of latitude from the
+/// south pole, from the area sum `zt[k][0]` of the diffusivity of the mixing
+/// length and the area `zt[k][1]` of each band of 5°: the mean of the
+/// bands at each node, smoothed 1-2-1, over its largest value in the
+/// hemisphere up to [`VAPOR_SHAPE_POLE_DEG`], to the power `exponent`. A
+/// band with no cell, as at a small grid, takes the mean of the nearest
+/// bands with cells on each side.
+pub fn vapor_shape(zt: &[[f64; 2]; 36], exponent: f64) -> [f64; 37] {
+    let own: Vec<Option<f64>> = zt
+        .iter()
+        .map(|z| (z[1] > 0.0).then(|| z[0] / z[1]))
+        .collect();
+    let t: Vec<f64> = (0..36)
+        .map(|k| {
+            own[k].unwrap_or_else(|| {
+                let below = own[..k].iter().rev().find_map(|&x| x);
+                let above = own[k + 1..].iter().find_map(|&x| x);
+                match (below, above) {
+                    (Some(a), Some(b)) => 0.5 * (a + b),
+                    (Some(a), None) | (None, Some(a)) => a,
+                    (None, None) => 0.0,
+                }
+            })
+        })
+        .collect();
+    let mut g = [0.0f64; 37];
+    for k in 1..36 {
+        g[k] = 0.5 * (t[k] + t[k - 1]);
+    }
+    let mut sm = [0.0f64; 37];
+    for k in 1..36 {
+        sm[k] = 0.25 * g[k - 1] + 0.5 * g[k] + 0.25 * g[k + 1];
+    }
+    let mut most = [0.0f64; 2];
+    for (k, &x) in sm.iter().enumerate().take(36).skip(1) {
+        let lat = -90.0 + 5.0 * k as f64;
+        if lat.abs() <= VAPOR_SHAPE_POLE_DEG {
+            let h = usize::from(lat < 0.0);
+            most[h] = most[h].max(x);
+        }
+    }
+    std::array::from_fn(|k| {
+        let lat = -90.0 + 5.0 * k as f64;
+        let h = usize::from(lat < 0.0);
+        if most[h] > 0.0 {
+            (sm[k] / most[h]).min(1.0).powf(exponent)
+        } else {
+            0.0
+        }
+    })
+}
 
 /// The temperature of saturated air with the moist static energy of air at
 /// `t` and the relative humidity `rh`, at the pressure `ps`.
@@ -697,11 +755,11 @@ impl PreviewModel {
         }
         // The latent heating of the rain forces the damped mode (Gill 1980),
         // as the equivalent temperature τ L_v P g / (c_p p_s), with τ the
-        // damping time of the interface of the damped mode (3 d).
+        // damping time of the interface of the damped mode.
         {
             let p = &s.params;
             let memory = RAIN_HEAT_MEMORY_DAYS * DAY_S;
-            let tau = 3.0 * DAY_S;
+            let tau = crate::air::damping_time_s(s);
             let k = tau * p.lv * s.gravity / (p.cp * s.atmosphere.surface_pressure_pa);
             let a = (s.dt / memory.max(s.dt)).min(1.0);
             for (m, r) in self.lh_rain.iter_mut().zip(&self.moisture.rain) {
@@ -834,7 +892,7 @@ impl PreviewModel {
                 let g = s.gravity;
                 let z700 = ra * t / g * (ps / top).ln();
                 let rh0 = (q / qs_cloud).clamp(0.0, 1.0);
-                let lcl = 125.0 * (100.0 - 100.0 * rh0) / 5.0;
+                let lcl = LCL_PER_K_M * (100.0 - 100.0 * rh0) / 5.0;
                 let tm = 0.5 * (t + t700);
                 let qm = saturation(tm, 85_000.0).0;
                 let rv = ra / 0.622;
@@ -1029,8 +1087,7 @@ impl PreviewModel {
                 let water = self.sun[i] * optics.sea;
                 let (flux, fg, fa) = s.ground_flux_at(&lw, p.freezing_k, ts, 1.0, cloud);
                 let (w, wg, wa) = s.window_at(&lw, p.freezing_k, ts, cloud);
-                outgoing += (1.0 - a) * w * area;
-                clear[2] += (1.0 - a) * (s.window_at(&lw, p.freezing_k, ts, 0.0).0 - w) * area;
+                let (w_clear, wg_clear, _) = s.window_at(&lw, p.freezing_k, ts, 0.0);
                 let rl = water - flux - w;
                 // The new ice of the step closes the leads up to the largest
                 // share, at the thickness h0.
@@ -1049,11 +1106,18 @@ impl PreviewModel {
                     let x = c * p.new_ice_m / p.ice_conductivity;
                     let e = lead_share(x);
                     let inv = (1.0 - e) / c;
+                    // The window flux leaves the mean cooled surface of
+                    // the new ice.
+                    let cooled = rl * inv;
+                    outgoing += (1.0 - a) * (w + wg * cooled) * area;
+                    clear[2] += (1.0 - a) * (w_clear + wg_clear * cooled - w - wg * cooled) * area;
                     net += (1.0 - a) * (flux + fg * rl * inv - water);
                     diag += (1.0 - a) * (-fa + fg * (fa + wa) * inv);
                     self.lead_q[i] = -(1.0 - a) * e * rl;
                     self.lead_dq[i] = (1.0 - a) * e * (fa + wa);
                 } else {
+                    outgoing += (1.0 - a) * w * area;
+                    clear[2] += (1.0 - a) * (w_clear - w) * area;
                     net += (1.0 - a) * (flux - water);
                     diag -= (1.0 - a) * fa;
                     self.lead_q[i] = -(1.0 - a) * rl;
@@ -1418,8 +1482,7 @@ impl PreviewModel {
         // its largest value in the hemisphere, to the power of the eddy
         // exponent (Lu et al. 2022).
         let n = self.grid.len();
-        let mut qd_shape = [0.0f64; 37];
-        {
+        let qd_shape = {
             let mut zt = [[0.0f64; 2]; 36];
             for i in 0..n {
                 let lat = self.grid.lat_lon(i).0.to_degrees();
@@ -1433,34 +1496,8 @@ impl PreviewModel {
                 zt[k][0] += a * x;
                 zt[k][1] += a;
             }
-            let t: Vec<f64> = zt.iter().map(|z| z[0] / z[1]).collect();
-            let mut g = [0.0f64; 37];
-            for k in 1..36 {
-                g[k] = 0.5 * (t[k] + t[k - 1]);
-            }
-            let mut sm = [0.0f64; 37];
-            for k in 1..36 {
-                sm[k] = 0.25 * g[k - 1] + 0.5 * g[k] + 0.25 * g[k + 1];
-            }
-            let mut most = [0.0f64; 2];
-            for k in 1..36 {
-                let lat = -90.0 + 5.0 * k as f64;
-                if lat.abs() <= VAPOR_SHAPE_POLE_DEG {
-                    let h = usize::from(lat < 0.0);
-                    most[h] = most[h].max(sm[k]);
-                }
-            }
-            let ex = s.params.eddy_exponent;
-            for k in 0..37 {
-                let lat = -90.0 + 5.0 * k as f64;
-                let h = usize::from(lat < 0.0);
-                qd_shape[k] = if most[h] > 0.0 {
-                    (sm[k] / most[h]).min(1.0).powf(ex)
-                } else {
-                    0.0
-                };
-            }
-        }
+            vapor_shape(&zt, s.params.eddy_exponent)
+        };
         let mut rates = vec![[0.0f64; 4]; n];
         let mut worst: f64 = 0.0;
         for (i, rate) in rates.iter_mut().enumerate() {
@@ -1531,7 +1568,7 @@ impl PreviewModel {
                 for e in self.grid.edges(i) {
                     let j = e.neighbor as usize;
                     let w = ai.min(self.grid.area(j)) / ai;
-                    d += 0.2 * w * (self.conv_tmp[j] - self.conv_tmp[i]);
+                    d += CONVERGENCE_SMOOTH_WEIGHT * w * (self.conv_tmp[j] - self.conv_tmp[i]);
                 }
                 self.conv[i] = self.conv_tmp[i] + d;
             }

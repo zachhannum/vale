@@ -314,9 +314,9 @@ fn consts(setup: &Setup, count: usize, band_w: [f64; 4]) -> Consts {
         setup.gravity / p.cp * p.rain_lift_m,
         p.convergence_factor,
         setup.gravity,
-        // The damping time of the interface of the damped mode, 3 days, as
-        // `PreviewModel::start_water` takes it.
-        3.0 * DAY_S * p.lv * setup.gravity / (p.cp * setup.atmosphere.surface_pressure_pa),
+        // The damping time of the interface of the damped mode.
+        isotherm_sim::air::damping_time_s(setup) * p.lv * setup.gravity
+            / (p.cp * setup.atmosphere.surface_pressure_pa),
         (dt / (RAIN_HEAT_MEMORY_DAYS * DAY_S).max(dt)).min(1.0),
         LAND_WEIGHT_MIN,
         LAND_WEIGHT_MAX,
@@ -2506,6 +2506,18 @@ impl Stepper for GpuPreviewModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shader_constants_match_the_cpu_model() {
+        use isotherm_sim::preview::{CONVERGENCE_SMOOTH_WEIGHT, LCL_PER_K_M};
+        for (name, value) in [
+            ("CONVERGENCE_SMOOTH_WEIGHT", CONVERGENCE_SMOOTH_WEIGHT),
+            ("LCL_PER_K_M", LCL_PER_K_M),
+        ] {
+            let line = format!("const {name}: f32 = {value:?};");
+            assert!(MODEL_WGSL.contains(&line), "{line}");
+        }
+    }
 
     #[test]
     fn the_reason_of_a_bad_state_names_the_value_and_the_place() {

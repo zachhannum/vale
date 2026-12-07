@@ -180,7 +180,7 @@ At `A_max`, the open water stands for the leads that the motion of the pack open
 q = E R,   E = ln(1 + x) / x,   x = c h_0 / k_i
 ```
 
-The mean of `1 / (k_i / h + c)` over the thicknesses is `(1 − E) / c`, so the step of the surface stays implicit and keeps the energy. Without this cover, the open water at `A_max` loses heat all winter as at `T_f`, and the floes grow with no limit. A check counts the share of the volume of the sea ice in floes thicker than 10 m. Its first target is 10 %.
+The mean of `1 / (k_i / h + c)` over the thicknesses is `(1 − E) / c`, so the step of the surface stays implicit and keeps the energy. The mean surface of the new ice is `R (1 − E) / c` colder than `T_f`, and the window infrared `W` to space leaves it at that temperature. Without this cover, the open water at `A_max` loses heat all winter as at `T_f`, and the floes grow with no limit. A check counts the share of the volume of the sea ice in floes thicker than 10 m. Its first target is 10 %.
 
 Snow falls on the floes as on land. It covers a share `h_s / (h_s + 0.02 m)` of the floes, Eq. 34 of Briegleb et al. (2004), p. 20. The snow has a density of 330 kg/m³ and a conductivity of 0.31 W/(m K), and the ice has a conductivity of 2.0 W/(m K), from the list of constants of Briegleb et al., p. 65.
 
@@ -535,7 +535,7 @@ T_f = T + τ L_v P̄ g / (c_p p_s)
 P̄ ← P̄ + (Δt / τ_m) (P − P̄)
 ```
 
-The latent heat of the rain heats the free troposphere, and this heating drives the circulation, as in Gill (1980). The equivalent temperature is the warming of the column by that heat in the time `τ = 3 days`, the damping time of the interface of the damped mode on the Earth. `P̄` is a running mean of the rain of each cell, with the memory `τ_m = 5 days`. `τ_m` is tuned.
+The latent heat of the rain heats the free troposphere, and this heating drives the circulation, as in Gill (1980). The equivalent temperature is the warming of the column by that heat in the time `τ = 3 days (p_s / p₀)`, the damping time of the interface of the damped mode. `P̄` is a running mean of the rain of each cell, with the memory `τ_m = 5 days`. `τ_m` is tuned.
 
 The mean of `T_f` over the model cells in a cell of the damped mode, less its zonal mean, is the anomaly `T'`. A warm anomaly over land has the weight `w_L`, from the lifting condensation level of Lawrence (2005):
 
@@ -616,7 +616,7 @@ x(φ) = |f| max(u₁ − u₂, 0) / max(|f|, f₄₅ / 1.6)²
 s_q = min(x̃ / x̃_max, 1)ⁿ
 ```
 
-`u₁ − u₂` is the shear of the zonal winds of the two layers, in the sense of the rotation. `x` is the mean over bands of 5° of latitude. `x̃` is `x` at the edges of the bands, as the mean of the two bands, smoothed with a 1-2-1 filter. `x̃_max` is the largest `x̃` of each hemisphere within 80° of the equator. The bound of 80° is tuned. `n` is the exponent of the eddies of the section "Transport of moist static energy", after Lu et al. (2022). Each edge of the grid takes `s_q` at the latitude of its midpoint, by linear interpolation.
+`u₁ − u₂` is the shear of the zonal winds of the two layers, in the sense of the rotation. `x` is the mean over bands of 5° of latitude. A band with no cell takes the mean of the nearest bands with cells on each side. `x̃` is `x` at the edges of the bands, as the mean of the two bands, smoothed with a 1-2-1 filter. `x̃_max` is the largest `x̃` of each hemisphere within 80° of the equator. The bound of 80° is tuned. `n` is the exponent of the eddies of the section "Transport of moist static energy", after Lu et al. (2022). Each edge of the grid takes `s_q` at the latitude of its midpoint, by linear interpolation.
 
 The transport is a first-order upwind step in flux form, so the water is conserved. The wind through an edge is the mean of the winds that the two cells reconstruct at the midpoint of the edge with their least-squares gradients. The convergence of the wind brings water to a cell. The sub-steps keep the outflow of each cell in one sub-step at most all of its water, with the mean wind of the month before. A sub-step never takes more than the water of a cell.
 
@@ -853,13 +853,13 @@ w = exp(−y² / 2L_o²) (1 + tanh((H + h − z_e) / δ)) / 2
 L_o = sqrt(c₀ / β)
 ```
 
-`h` is the anomaly of the depth of the thermocline, and `H = 150 m` is its mean depth, the reference depth of Jin (1997b, Sect. 2). `c₀ = 2.9 m/s` is the speed of the first baroclinic Kelvin wave of the ocean. `c₀` is tuned. With the crossing time `L / c₀` of 2 months of Jin (1997b, Sect. 2), it gives a basin width `L` of 15,000 km. `L_o` is the oceanic deformation radius, about 360 km on the Earth. Each month, the model fits `h` to the slope by least squares, over the edges between the sea cells within `3 L_o` of the equator. The fit is a Gauss-Seidel iteration with over-relaxation, from a flat thermocline, to a change of at most 10⁻⁴ of the largest step of `h` along an edge. The anomaly then has a mean of 0 in each connected part of the band, because the tilt moves warm water from the east to the west and keeps its volume (Jin 1997a).
+`h` is the anomaly of the depth of the thermocline, and `H = 150 m` is its mean depth, the reference depth of Jin (1997b, Sect. 2). `c₀ = 2.9 m/s` is the speed of the first baroclinic Kelvin wave of the ocean. Chelton et al. (1998) give 2.5 to 3 m/s for the speed of the first baroclinic gravity wave near the equator. With the crossing time `L / c₀` of 2 months of Jin (1997b, Sect. 2), it gives a basin width `L` of 15,000 km. `L_o` is the oceanic deformation radius, about 360 km on the Earth. Each month, the model fits `h` to the slope by least squares, over the edges between the sea cells within `3 L_o` of the equator. The fit is a Gauss-Seidel iteration with over-relaxation, from a flat thermocline, to a change of at most 10⁻⁴ of the largest step of `h` along an edge. The anomaly then has a mean of 0 in each connected part of the band, because the tilt moves warm water from the east to the west and keeps its volume (Jin 1997a).
 
 `T_up` is the temperature of the upwelled water. `z_e` is the depth `H_mix` of the mixed layer. Where the thermocline is deep, the water at the base of the mixed layer is warm surface water, so `w` is near 1. Where the thermocline reaches the mixed layer, the water is deep water. The tanh profile of the temperature about the thermocline, with the sharpness `δ = 25 m`, is after Jin (1997a). `δ` is tuned. The weight `exp(−y² / 2L_o²)` has the meridional shape of the equatorial Kelvin wave (Gill 1980), so `T_up` is `T_d` away from the equator. The extra heat of the upwelling, `w (T − T_d)` times its flow, is summed over each connected part of the band and taken back from the upwelling of that part, in proportion to the upwelling. So the warm upwelling moves heat inside the band and keeps the heat of the sea.
 
 The advection is an upwind step, in sub-steps that keep the Courant number at most 1, with at most 128 sub-steps. If the rates of a cell exceed one per sub-step, they shrink, and each edge takes the smaller shrink of its two cells, so the fluxes of an edge stay equal and opposite. Water that flows in from a cell under ice is at the freezing point. Heat that flows into a cell under ice melts the ice from below.
 
-Sources: Ekman (1905), Sverdrup (1947), Stommel (1948), Gill (1968), Gill (1980), Arakawa and Lamb (1977), Large and Pond (1981), Patankar (1980), Godfrey (1989), Pedlosky et al. (1997), Ralph and Niiler (1999), Cane and Sarachik (1981), Jin (1997a), Jin (1997b), Luyten, Pedlosky, and Stommel (1983), McCreary and Lu (1994), Codron (2012), Vallis (2017).
+Sources: Ekman (1905), Sverdrup (1947), Stommel (1948), Gill (1968), Gill (1980), Arakawa and Lamb (1977), Large and Pond (1981), Patankar (1980), Godfrey (1989), Pedlosky et al. (1997), Ralph and Niiler (1999), Cane and Sarachik (1981), Jin (1997a), Jin (1997b), Luyten, Pedlosky, and Stommel (1983), McCreary and Lu (1994), Codron (2012), Vallis (2017), Chelton et al. (1998).
 
 ### Clouds
 
@@ -1355,6 +1355,8 @@ Budyko, M. I. (1969). The effect of solar radiation variations on the climate of
 Calov, R., & Greve, R. (2005). A semi-analytical solution for the positive degree-day model with stochastic temperature variations. Journal of Glaciology, 51(172), 173–175. https://doi.org/10.3189/172756505781829601
 
 Cane, M. A., & Sarachik, E. S. (1981). The response of a linear baroclinic equatorial ocean to periodic forcing. Journal of Marine Research, 39(4), 651–693.
+
+Chelton, D. B., deSzoeke, R. A., Schlax, M. G., El Naggar, K., & Siwertz, N. (1998). Geographical variability of the first baroclinic Rossby radius of deformation. Journal of Physical Oceanography, 28(3), 433–460. https://doi.org/10.1175/1520-0485(1998)028<0433:GVOTFB>2.0.CO;2
 
 Copernicus Climate Change Service. (2019). ERA5 monthly averaged data on single levels from 1940 to present. Copernicus Climate Change Service (C3S) Climate Data Store (CDS). https://doi.org/10.24381/cds.f17050d7
 

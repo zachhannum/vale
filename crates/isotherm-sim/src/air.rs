@@ -52,6 +52,11 @@ pub fn surface_factor(land: bool) -> f64 {
 /// The time scale of the damping of the interface of the damped mode on the
 /// Earth, in s.
 const DAMPING_S: f64 = 3.0 * 86_400.0;
+/// The time scale of the damping of the interface of the damped mode on a
+/// world of the setup `setup`, in s. It grows with the surface pressure.
+pub fn damping_time_s(setup: &Setup) -> f64 {
+    DAMPING_S * setup.atmosphere.surface_pressure_pa / P0_PA
+}
 /// The friction of the wind of the damped mode over the sea, in 1/s, the
 /// factor of land, and the damping of its upper layer.
 const FRICTION_SEA: f64 = 1.0 / (2.0 * 86_400.0);
@@ -404,7 +409,6 @@ impl Air {
         let n_d = dynamics_size(n);
         let ratio = n / n_d;
         let grid_d = Grid::new(n_d);
-        let pressure_ratio = setup.atmosphere.surface_pressure_pa / P0_PA;
         let planet = Planet {
             radius_m: setup.radius_m,
             omega: setup.omega,
@@ -483,7 +487,7 @@ impl Air {
             .collect();
         let spline = (n > n_d).then(|| SplineTable::new(&grid_d, n));
         let cells = grid_d.len();
-        let damping = DAMPING_S * pressure_ratio;
+        let damping = damping_time_s(setup);
         let rows = {
             let count = 2 * grid_d.n();
             let mut rows = vec![Vec::new(); count];
