@@ -74,7 +74,7 @@ fn outflow_rate(grid: &Grid, setup: &Setup, i: usize, k: usize, speed: f64) -> f
     let mass = &setup.air_mass;
     let e = &grid.edges(i)[k];
     let over = mass[i].min(mass[e.neighbor as usize]) / mass[i];
-    let depth = crate::knob::or("HT", p.transport_depth_m) / p.humidity_depth_m;
+    let depth = p.transport_depth_m / p.humidity_depth_m;
     depth * over * speed.max(0.0) * e.length / (grid.area(i) * setup.radius_m)
 }
 
