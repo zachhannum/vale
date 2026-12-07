@@ -330,3 +330,93 @@ fn the_new_ice_of_the_leads_conducts_the_mean_flux_of_its_thicknesses() {
         assert!(lead_share(x) >= 1.0 / (1.0 + x));
     }
 }
+
+#[test]
+fn each_band_of_land_below_the_melting_point_starts_under_ice() {
+    let world = land();
+    let grid = Grid::new(8);
+    let setup = Setup::new(&world, &grid, Params::earth());
+    let state = setup.initial_state(&grid);
+    let p = &setup.params;
+    let bands = isotherm_sim::model::SNOW_BANDS;
+    let (mut cold, mut warm) = (0, 0);
+    for i in 0..grid.len() {
+        for k in 0..bands {
+            let dz = setup.band_height_m[i][k] - setup.height_m[i];
+            let t = state.ground[i] - setup.lapse * dz;
+            let snow = state.snow[i * bands + k];
+            if t < p.melting_k {
+                assert_eq!(snow, p.start_land_ice_kg, "cell {i} band {k}");
+                cold += 1;
+            } else {
+                assert_eq!(snow, 0.0, "cell {i} band {k}");
+                warm += 1;
+            }
+        }
+    }
+    assert!(cold > 0 && warm > 0, "{cold} cold, {warm} warm");
+}
+
+/// A run of a world of land whose bands all hold `snow_kg` over ground at
+/// `ground_k`, before and after one step.
+fn one_step_under(
+    snow_kg: f64,
+    ground_k: Option<f64>,
+) -> (isotherm_sim::RunState, isotherm_sim::RunState) {
+    let world = land();
+    let mut start = Model::new(&world, 8).snapshot();
+    start.snow_kg.fill(snow_kg);
+    if let Some(t) = ground_k {
+        start.ground_k.fill(t);
+    }
+    let mut model = Model::restore(&world, start.clone()).unwrap();
+    model.step();
+    (start, model.snapshot())
+}
+
+#[test]
+fn the_ground_under_ice_stays_at_the_melting_point_and_its_surplus_melts_the_ice() {
+    let p = Params::earth();
+    let ice = 5000.0;
+    // Ground 10 K above the melting point: the ice takes the surplus of
+    // its cover, 0.95, and the ground keeps the rest.
+    let (_, after) = one_step_under(ice, Some(p.melting_k + 10.0));
+    let (_, bare) = one_step_under(0.0, Some(p.melting_k + 10.0));
+    let mut melted = 0;
+    let bands = isotherm_sim::model::SNOW_BANDS;
+    for (i, &tg) in after.ground_k.iter().enumerate() {
+        let snow = &after.snow_kg[i * bands..(i + 1) * bands];
+        assert!(tg < p.melting_k + 2.0, "cell {i}: {tg}");
+        if snow.iter().any(|&s| s < ice) {
+            melted += 1;
+        }
+    }
+    assert!(melted > 0, "no ice melted");
+    let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+    assert!(mean(&bare.ground_k) > mean(&after.ground_k) + 5.0);
+}
+
+#[test]
+fn ice_does_not_melt_by_its_degree_days_and_flows_away_above_its_most() {
+    let p = Params::earth();
+    let bands = isotherm_sim::model::SNOW_BANDS;
+    // Ice melts only by the surplus of a ground at the melting point, so a
+    // cell whose ground stays below it keeps its ice and its new snow.
+    let (start, after) = one_step_under(p.max_snow_kg + 1.0, None);
+    let mut kept = 0;
+    for (i, &tg) in after.ground_k.iter().enumerate() {
+        if tg < p.melting_k - 1e-9 && start.ground_k[i] < p.melting_k {
+            for k in 0..bands {
+                assert!(
+                    after.snow_kg[i * bands + k] >= p.max_snow_kg + 1.0,
+                    "cell {i}"
+                );
+            }
+            kept += 1;
+        }
+    }
+    assert!(kept > 0);
+    // Ice above the most that a band keeps flows away.
+    let (_, full) = one_step_under(p.max_land_ice_kg + 500.0, None);
+    assert!(full.snow_kg.iter().all(|&s| s <= p.max_land_ice_kg));
+}
