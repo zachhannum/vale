@@ -2,8 +2,10 @@
 //! two layers of the sea, the density of the surface water, and the flow of
 //! the water that sinks where the surface water is dense.
 //!
-//! Surface water sinks in the cells poleward of `SINK_LAT` whose density is
-//! above the density of the water at 30° in the other hemisphere. The rate
+//! Surface water sinks in the cells poleward of `SINK_LAT` whose surface
+//! water is denser than the deep layer below it, so the column overturns
+//! (the convective adjustment of Marotzke 1991), and denser than the water
+//! at 30° in the other hemisphere. The rate
 //! is in proportion to the difference, as the flow law of Rahmstorf (1996,
 //! Eq. 3) between the two ends of an overturning cell. The sinking water
 //! rises at the same rate per area over the whole connected sea (Stommel
@@ -190,6 +192,7 @@ impl Overturning {
         setup: &Setup,
         rates: Rates<'_>,
         sst_c: &[f64],
+        deep_k: &[f64],
     ) {
         let n = grid.len();
         let land = &setup.land;
@@ -230,7 +233,7 @@ impl Overturning {
         self.ice_sum.fill(0.0);
         self.steps = 0;
         self.ice_start.copy_from_slice(&ice);
-        self.set_sinking(grid, setup, sst_c);
+        self.set_sinking(grid, setup, sst_c, deep_k);
     }
 
     /// Moves the salt of the two layers for `time` seconds with the rates
@@ -300,9 +303,10 @@ impl Overturning {
     }
 
     /// Sets the sinking of each sea cell from the surface temperature
-    /// `sst_c`, in °C, and the salinity, and solves the deep flow.
+    /// `sst_c`, in °C, the deep temperature `deep_k`, in K, and the
+    /// salinity, and solves the deep flow.
     #[allow(clippy::needless_range_loop)]
-    pub(crate) fn set_sinking(&mut self, grid: &Grid, setup: &Setup, sst_c: &[f64]) {
+    pub(crate) fn set_sinking(&mut self, grid: &Grid, setup: &Setup, sst_c: &[f64], deep_k: &[f64]) {
         let n = grid.len();
         let land = &setup.land;
         let r2 = setup.radius_m * setup.radius_m;
@@ -339,7 +343,8 @@ impl Overturning {
             // The other end of the cell is in the other hemisphere.
             let h = usize::from(lat >= 0.0);
             let excess = rho[i] - end_rho[h];
-            if excess > 0.0 {
+            let below = density(deep_k[i] - 273.15, self.salt_deep[i]);
+            if excess > 0.0 && rho[i] >= below {
                 self.sink[i] = sink_rate() * excess * grid.area(i) * r2;
                 part_sink[p] += self.sink[i];
                 self.total[1 - h] += self.sink[i];

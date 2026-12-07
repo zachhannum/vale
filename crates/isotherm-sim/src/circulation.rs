@@ -731,9 +731,16 @@ impl Circulation {
 
     /// Ends a month of the overturning: moves the salt with the rates of the
     /// month, adds its fresh water, and sets the sinking from the mean
-    /// sea surface temperature of the month in `means`. The next
+    /// sea surface temperature of the month in `means` and the temperature
+    /// of the deep layer `deep`, in K. The next
     /// [`Circulation::month_end_from`] uses the new sinking.
-    pub fn overturning_month_end(&mut self, grid: &Grid, setup: &Setup, means: &Means) {
+    pub fn overturning_month_end(
+        &mut self,
+        grid: &Grid,
+        setup: &Setup,
+        means: &Means,
+        deep: &[f64],
+    ) {
         let Some(sst) = partial_mean(means, Output::SeaSurfaceTemperature) else {
             return;
         };
@@ -743,7 +750,7 @@ impl Circulation {
             rise: &self.rise,
             stability: &self.stability,
         };
-        self.overturning.month_end(grid, setup, rates, &sst);
+        self.overturning.month_end(grid, setup, rates, &sst, deep);
     }
 
     /// Sets the salinity of the two layers of a saved run, in g/kg, and
@@ -757,11 +764,12 @@ impl Circulation {
         salt: &[f64],
         deep: &[f64],
         ice: &[f64],
+        deep_k: &[f64],
     ) {
         self.overturning.set_salt(salt, deep);
         self.overturning.set_ice(ice);
         if let Some(sst) = last_mean(means, Output::SeaSurfaceTemperature) {
-            self.overturning.set_sinking(grid, setup, &sst);
+            self.overturning.set_sinking(grid, setup, &sst, deep_k);
             self.apply_stress(grid, setup, false);
         }
     }

@@ -523,6 +523,7 @@ impl PreviewModel {
                 salt,
                 deep,
                 ice,
+                &model.state.deep,
             );
         } else {
             model
@@ -1439,7 +1440,7 @@ impl PreviewModel {
         self.clock.lap(&mut self.timing, "Output", EACH_STEP);
         if (self.ledger.step + 1).is_multiple_of(u64::from(STEPS_PER_MONTH)) {
             self.circulation
-                .overturning_month_end(&self.grid, s, &self.ledger.means);
+                .overturning_month_end(&self.grid, s, &self.ledger.means, &self.state.deep);
             {
                 // Loop print of the overturning, once a year.
                 let (g, c, st) = (&self.grid, &self.circulation, &self.state);
