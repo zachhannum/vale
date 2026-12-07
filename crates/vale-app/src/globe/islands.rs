@@ -1,14 +1,16 @@
 //! The island chain brush of the globe. A worker thread lays and erodes the
 //! chain of a stroke after the pen goes up, so the brush does not wait for
-//! it.
+//! it. The same worker erodes an island of the Island mode when it is
+//! applied.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 
 use vale_terrain::{
-    ChannelShape, ErodeStep, Erosion, FACES, Heightmap, IslandLine, Rain, TexelRect, WindowHeights,
-    erode_island_chain, island_chain_windows,
+    ChannelShape, ErodeStep, Erosion, FACES, Heightmap, Island, IslandArea, IslandLine, Rain,
+    TexelRect, WindowHeights, erode_island, erode_island_chain, island_chain_windows,
+    island_window,
 };
 
 /// The settings of the erosion of an island chain.
@@ -25,9 +27,18 @@ pub struct ChainErosion {
 /// The texels of an island chain: the face, the rectangle, and its levels.
 pub type ChainTexels = Vec<(usize, TexelRect, Vec<u16>)>;
 
-/// A request to the worker: its number, the ground, the line, and the
+/// The work of a request.
+#[derive(Clone)]
+pub enum IslandWork {
+    /// The line of an island chain.
+    Chain(IslandLine),
+    /// The area of an island to lay and erode.
+    Island(Box<IslandArea>),
+}
+
+/// A request to the worker: its number, the ground, the work, and the
 /// erosion.
-type Job = (u64, Heightmap, IslandLine, ChainErosion);
+type Job = (u64, Heightmap, IslandWork, ChainErosion);
 
 /// The rectangle of each face that holds the rectangles of both.
 pub(super) fn joined(
@@ -140,6 +151,43 @@ pub fn island_chain(
     texels_of(&map, eroded)
 }
 
+/// Lays the island of `area` on `map`, which holds the ground from before
+/// the first stroke of the area, and erodes it. Returns the texels that the
+/// erosion changed.
+pub fn island_erosion(mut map: Heightmap, area: IslandArea, erosion: ChainErosion) -> ChainTexels {
+    let island = Island::new(area, &map);
+    let start = map.snapshot();
+    map.island(&island, None);
+    let window = island_window(&island, map.face_size());
+    let mut cells = Erosion::window_alone(&WindowHeights::new(&map, window));
+    cells.set_limits(island.area().limits);
+    cells.set_rain(erosion.rain);
+    cells.set_channel(erosion.channel);
+    let (seed, branching) = erosion.branching;
+    cells.set_branching(seed, branching);
+    let before = WindowHeights::new(&start, window);
+    let step = erode_island(&mut cells, &before, &island, erosion.amount);
+    map.erode(&step);
+    texels_of(&map, step.rects())
+}
+
+/// Does the work of a request. `laid` gets the texels of a laid chain.
+fn compute(
+    map: Heightmap,
+    work: IslandWork,
+    erosion: ChainErosion,
+    laid: impl FnOnce(ChainTexels),
+    progress: &AtomicU32,
+) -> ChainTexels {
+    match work {
+        IslandWork::Chain(line) => island_chain(map, line, erosion, laid, progress),
+        IslandWork::Island(area) => {
+            progress.store(1000, Ordering::Relaxed);
+            island_erosion(map, *area, erosion)
+        }
+    }
+}
+
 /// A result of the worker: the number of its request, whether it is the
 /// last result of the request, and its texels.
 type Result = (u64, bool, ChainTexels);
@@ -198,6 +246,17 @@ impl Islander {
     /// Asks for the island chain of `line` on `map`. The result of a request
     /// before this one does not arrive.
     pub fn request(&mut self, map: Heightmap, line: IslandLine, erosion: ChainErosion) {
+        self.ask(map, IslandWork::Chain(line), erosion);
+    }
+
+    /// Asks for the erosion of the island of `area` on `map`, which holds
+    /// the ground from before the island. Only its last texels arrive. The
+    /// result of a request before this one does not arrive.
+    pub fn request_island(&mut self, map: Heightmap, area: IslandArea, erosion: ChainErosion) {
+        self.ask(map, IslandWork::Island(Box::new(area)), erosion);
+    }
+
+    fn ask(&mut self, map: Heightmap, work: IslandWork, erosion: ChainErosion) {
         self.request += 1;
         self.newest.store(self.request, Ordering::Relaxed);
         self.waiting = true;
@@ -207,7 +266,7 @@ impl Islander {
             let laid = |texels| {
                 let _ = done.send((id, false, texels));
             };
-            let texels = island_chain(map, line, erosion, laid, &self.progress);
+            let texels = compute(map, work, erosion, laid, &self.progress);
             let _ = self.done.send((self.request, true, texels));
             return;
         }
@@ -220,7 +279,7 @@ impl Islander {
                     while let Ok(next) = queue.try_recv() {
                         job = next;
                     }
-                    let (id, map, line, erosion) = job;
+                    let (id, map, work, erosion) = job;
                     if newest.load(Ordering::Relaxed) != id {
                         continue;
                     }
@@ -228,7 +287,7 @@ impl Islander {
                         let _ = done.send((id, false, texels));
                     };
                     let texels = tracing::info_span!("island_chain.compute")
-                        .in_scope(|| island_chain(map, line, erosion, laid, &progress));
+                        .in_scope(|| compute(map, work, erosion, laid, &progress));
                     let _ = done.send((id, true, texels));
                 }
             };
@@ -238,7 +297,7 @@ impl Islander {
                 .expect("the system can start a thread");
             jobs
         });
-        let _ = jobs.send((self.request, map, line, erosion));
+        let _ = jobs.send((self.request, map, work, erosion));
     }
 
     /// The next texels of the last request that arrived after the last

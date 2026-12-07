@@ -80,12 +80,17 @@ pub const SCARP: &str = "Scarp";
 /// The name of the mountains mode of the brush.
 pub const MOUNTAINS: &str = "Mountains";
 /// The buttons of the tool bar that choose the area paint of the Mountains
-/// mode and the Basin mode. The Mountains mode has the first two.
+/// mode, the Island mode, and the Basin mode. The Mountains mode and the
+/// Island mode have the first two.
 pub const AREA_PAINTS: [(AreaPaint, &str); 3] = [
     (AreaPaint::Add, "Add"),
     (AreaPaint::Subtract, "Subtract"),
     (AreaPaint::River, "River"),
 ];
+/// The name of the island mode of the brush, and its setting of how
+/// closely the coast follows the paint.
+pub const ISLAND: &str = "Island";
+pub const ISLAND_FIDELITY: &str = "Fidelity";
 /// The hint of the scarp mode.
 pub const SCARP_HINT: &str = "The ground on the right of the stroke drops.";
 /// The label of the switch of the slide scars of the scarp mode.
@@ -156,7 +161,7 @@ pub const SNAP_DISTANCE: &str = "Snap distance";
 fn area_buttons(ui: &mut egui::Ui, globe: &mut Globe) {
     let paints = match globe.brush.mode {
         _ if !globe.brushing() => return,
-        Mode::Mountains => &AREA_PAINTS[..2],
+        Mode::Mountains | Mode::Island => &AREA_PAINTS[..2],
         Mode::Basin => &AREA_PAINTS[..],
         _ => return,
     };
@@ -1575,6 +1580,7 @@ fn brush_modes(ui: &mut egui::Ui, current: &mut Mode, height: bool) {
             (Mode::Trench, TRENCH),
             (Mode::Scarp, SCARP),
             (Mode::Mountains, MOUNTAINS),
+            (Mode::Island, ISLAND),
         ] {
             let button = egui::Button::selectable(*current == mode, name);
             if ui
@@ -1644,7 +1650,8 @@ pub(super) fn strength_name(mode: Mode) -> &'static str {
         | Mode::Hotspot
         | Mode::IslandChain
         | Mode::Plateau
-        | Mode::Mountains => "Height",
+        | Mode::Mountains
+        | Mode::Island => "Height",
         Mode::Trench => "Depth",
         Mode::Scarp => "Drop",
         _ => "Strength",
@@ -1695,10 +1702,14 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             | Mode::IslandChain
             | Mode::Trench
             | Mode::Mountains
+            | Mode::Island
     ) {
         number::slider("Hardness", &mut globe.brush.hardness, 0.0..=1.0).show(ui);
     }
-    if !matches!(globe.brush.mode, Mode::Basin | Mode::Mountains) {
+    if !matches!(
+        globe.brush.mode,
+        Mode::Basin | Mode::Mountains | Mode::Island
+    ) {
         number::slider("Flow", &mut globe.brush.flow, FLOW).show(ui);
     }
     if ridge {
@@ -1953,6 +1964,14 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
                 .factor(scale)
                 .format(text)
                 .show(ui);
+        } else if brush.mode == Mode::Island {
+            let limits = brush.islands_height_limits();
+            number::slider("Height", &mut brush.island_height_m, limits)
+                .log()
+                .smallest(10.0)
+                .factor(scale)
+                .format(text)
+                .show(ui);
         } else if brush.mode == Mode::Plateau {
             let limits = brush.plateau_height_limits();
             number::slider("Height", &mut brush.plateau_height_m, limits)
@@ -2047,9 +2066,14 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             number::slider(label, value, 0.0..=1.0).percent().show(ui);
         }
     }
+    if globe.brush.mode == Mode::Island {
+        number::slider(ISLAND_FIDELITY, &mut globe.brush.island_follow, 0.0..=1.0)
+            .percent()
+            .show(ui);
+    }
     if matches!(
         state.globe.brush.mode,
-        Mode::Seamounts | Mode::Plateau | Mode::Scarp | Mode::Mountains
+        Mode::Seamounts | Mode::Plateau | Mode::Scarp | Mode::Mountains | Mode::Island
     ) {
         seed(ui, state);
     }
@@ -2082,13 +2106,24 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
     }
     if matches!(
         globe.brush.mode,
-        Mode::Uplift | Mode::Range | Mode::Basin | Mode::Margin | Mode::Hotspot | Mode::IslandChain
+        Mode::Uplift
+            | Mode::Range
+            | Mode::Basin
+            | Mode::Margin
+            | Mode::Hotspot
+            | Mode::IslandChain
+            | Mode::Island
     ) {
         number::slider("Erosion", &mut globe.brush.erosion, EROSION).show(ui);
     }
     if matches!(
         globe.brush.mode,
-        Mode::Erode | Mode::Uplift | Mode::Margin | Mode::Hotspot | Mode::IslandChain
+        Mode::Erode
+            | Mode::Uplift
+            | Mode::Margin
+            | Mode::Hotspot
+            | Mode::IslandChain
+            | Mode::Island
     ) {
         number::slider("Branching", &mut globe.brush.branching, BRANCHING)
             .percent()

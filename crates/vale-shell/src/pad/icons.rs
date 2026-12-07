@@ -48,6 +48,8 @@ pub enum Icon {
     /// A group of three peaks, the middle one the highest, with a cap of
     /// snow.
     Mountains,
+    /// One island with a peak above the sea.
+    Island,
     More,
     Move,
     /// An open hand, for the Pan tool.
@@ -242,6 +244,10 @@ impl Icon {
             Icon::Trench => "M3 5c3-2 6 2 9 0s6-2 9 0M2 13h6l3 7 3-9 7-2",
             Icon::Scarp => "M2 7h8l1 5h3l1 6h7M18 4v7M16 9l2 2l2-2",
             Icon::Mountains => "M2 20l4.5-8 2.5 3.5 5-11 4 7.5 2-3 2 11M11.5 10l2.5 1.5 2-2",
+            Icon::Island => {
+                "M2 19.5c1.7-1 3.3 1 5 0s3.3-1 5 0 3.3 1 5 0 3.3-1 5 0\
+                 M3.5 16c2.5-.5 4-3 5.5-6l3-5 2.5 4 1.5-1c1.5 2.5 3 6.5 4.5 8"
+            }
             Icon::More => "",
             Icon::Move => {
                 "M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3\
@@ -719,6 +725,7 @@ mod tests {
             Icon::Trench,
             Icon::Scarp,
             Icon::Mountains,
+            Icon::Island,
             Icon::More,
             Icon::Move,
             Icon::Hand,

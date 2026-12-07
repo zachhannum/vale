@@ -241,7 +241,7 @@ pub const SCULPT_MODES: [(&str, Icon, Mode); 8] = [
     ("Noise", Icon::Noise, Mode::Noise),
 ];
 /// The modes of the Terrain cell.
-pub const TERRAIN_MODES: [(&str, Icon, Mode); 20] = [
+pub const TERRAIN_MODES: [(&str, Icon, Mode); 21] = [
     ("Carve", Icon::Carve, Mode::Carve),
     ("Ridge", Icon::Ridge, Mode::Ridge),
     ("Deposit", Icon::Deposit, Mode::Deposit),
@@ -266,6 +266,7 @@ pub const TERRAIN_MODES: [(&str, Icon, Mode); 20] = [
     (panels::TRENCH, Icon::Trench, Mode::Trench),
     (panels::SCARP, Icon::Scarp, Mode::Scarp),
     (panels::MOUNTAINS, Icon::Mountains, Mode::Mountains),
+    (panels::ISLAND, Icon::Island, Mode::Island),
 ];
 
 /// A cell of the tool strip that chooses the brush, and the group of the
@@ -1791,12 +1792,12 @@ fn strip_controls(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Contro
 }
 
 /// The choices of the area paint of the brush: the first two of
-/// `AREA_PAINTS` in the Mountains mode, all three in the Basin mode, and
-/// none in the other modes and the other tools.
+/// `AREA_PAINTS` in the Mountains mode and the Island mode, all three in the
+/// Basin mode, and none in the other modes and the other tools.
 fn area_paints(globe: &crate::globe::Globe) -> Option<&'static [(&'static str, Icon, AreaPaint)]> {
     match globe.brush.mode {
         _ if !globe.brushing() => None,
-        Mode::Mountains => Some(&AREA_PAINTS[..2]),
+        Mode::Mountains | Mode::Island => Some(&AREA_PAINTS[..2]),
         Mode::Basin => Some(&AREA_PAINTS[..]),
         _ => None,
     }
@@ -3350,6 +3351,14 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         }
         seed_stepper(ui, controls, &mut state.doc.project.world.seed);
     }
+    if mode == Mode::Island {
+        let brush = &mut state.globe.brush;
+        let number = percent(ISLAND_FIDELITY, brush.island_follow)
+            .label(panels::ISLAND_FIDELITY)
+            .default(BrushSettings::default().island_follow);
+        apply(number.slider(ui, controls), &mut brush.island_follow);
+        seed_stepper(ui, controls, &mut state.doc.project.world.seed);
+    }
     if mode == Mode::Plateau {
         row(ui, controls, state, Slider::Age);
         seed_stepper(ui, controls, &mut state.doc.project.world.seed);
@@ -3394,13 +3403,24 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     }
     if matches!(
         mode,
-        Mode::Uplift | Mode::Range | Mode::Basin | Mode::Margin | Mode::Hotspot | Mode::IslandChain
+        Mode::Uplift
+            | Mode::Range
+            | Mode::Basin
+            | Mode::Margin
+            | Mode::Hotspot
+            | Mode::IslandChain
+            | Mode::Island
     ) {
         row(ui, controls, state, Slider::Erosion);
     }
     if matches!(
         mode,
-        Mode::Erode | Mode::Uplift | Mode::Margin | Mode::Hotspot | Mode::IslandChain
+        Mode::Erode
+            | Mode::Uplift
+            | Mode::Margin
+            | Mode::Hotspot
+            | Mode::IslandChain
+            | Mode::Island
     ) {
         row(ui, controls, state, Slider::Branching);
     }
@@ -3601,6 +3621,12 @@ pub(super) fn brush_slider(
                     .log()
                     .default(defaults.islands_height_m);
                 set(number, &mut brush.islands_height_m);
+            }
+            Slider::Strength if mode == Mode::Island => {
+                let number = meters(brush.island_height_m, brush.islands_height_limits())
+                    .log()
+                    .default(defaults.island_height_m);
+                set(number, &mut brush.island_height_m);
             }
             Slider::Strength if mode == Mode::Mountains => {
                 let number = meters(brush.mountains_height_m, brush.mountains_height_limits())
@@ -3934,6 +3960,8 @@ pub const ISLANDS_LAND: &str = "Brush land";
 pub const MOUNTAINS_PLATEAU: &str = "Brush mountains plateau";
 pub const MOUNTAINS_VALLEYS: &str = "Brush mountains valleys";
 pub const MOUNTAINS_VARIANCE: &str = "Brush mountains variance";
+/// The name of the fidelity slider of the Island mode.
+pub const ISLAND_FIDELITY: &str = "Brush island fidelity";
 /// The names of the arc switch, the dip stepper, and the back-arc switch of
 /// the trench mode.
 pub const TRENCH_ARC: &str = "Brush arc";
