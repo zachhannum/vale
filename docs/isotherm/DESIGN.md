@@ -159,6 +159,7 @@ The model has three tiers. Each tier is a phase. Each tier works alone, and a la
 - Sea ice with a share of each cell under floes, open water between the floes, and snow on the floes. The floes drift with the wind, and they get darker as they melt.
 - Heat transport as diffusion of moist static energy (the heat of the air plus the heat in its water vapor), with a diffusivity in each hemisphere that grows with the gradient of the temperature. The mixed layer of the ocean also carries heat between the sea cells.
 - Snow and ice with an albedo feedback. The land of each cell has bands of height, each with its own snow, so peaks keep their snow above a warm plateau.
+- Land ice. Snow that does not melt builds up to ice sheets and glaciers, which melt only by the energy balance of their surface. A run starts with ice on the land that is below the melting point, and the ice melts where the climate does not keep it.
 - A lapse rate correction of the temperature with height, and a surface air temperature between the ground and the air.
 - Tidal heating from the moons, as a flux from below.
 
