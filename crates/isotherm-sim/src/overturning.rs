@@ -193,6 +193,11 @@ impl Overturning {
         &self.flow
     }
 
+    /// The volume flux of the deep layer, to change.
+    pub fn flow_mut(&mut self) -> &mut [[f64; 4]] {
+        &mut self.flow
+    }
+
     /// Adds the fresh water of one step: the precipitation minus the
     /// evaporation of each sea cell and the runoff of each land cell, in
     /// mm/day, and the ice of each cell, in m.

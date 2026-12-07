@@ -363,6 +363,56 @@ impl Gyres {
         }
     }
 
+    /// The transport out of each cell of the model through each edge, in
+    /// m³/s, of the flow with no wind and the vorticity source `forcing`
+    /// of each cell of the model, in m/s²: the solution of
+    /// ∇·(r ∇ψ) + β ∂ψ/∂x = −forcing with the friction and the coasts of
+    /// the gyres. The streamfunction of the gyres does not change.
+    pub fn forced_transport(
+        &mut self,
+        fine: &Grid,
+        setup: &Setup,
+        forcing: &[f64],
+        out: &mut [[f64; 4]],
+    ) {
+        let k = self.grid.len();
+        self.rhs.fill(0.0);
+        if self.owner.is_empty() {
+            for (i, &p) in self.parent.iter().enumerate() {
+                self.rhs[p as usize] += forcing[i] * fine.area(i);
+            }
+            for g in 0..k {
+                self.rhs[g] /= self.grid.area(g);
+            }
+        } else {
+            for (g, &o) in self.owner.iter().enumerate() {
+                self.rhs[g] = forcing[o as usize];
+            }
+        }
+        for g in 0..k {
+            if self.land[g] {
+                self.rhs[g] = 0.0;
+            }
+        }
+        let (x, psi) = (self.x.clone(), self.psi.clone());
+        self.x.fill(0.0);
+        if self.lu.is_some() {
+            self.direct();
+        } else {
+            self.bicgstab();
+        }
+        for (i, &node) in self.node.iter().enumerate() {
+            self.psi[i] = if node == NONE {
+                0.0
+            } else {
+                self.x[node as usize]
+            };
+        }
+        self.edge_transport(fine, setup, out);
+        self.x = x;
+        self.psi = psi;
+    }
+
     /// The constant of the streamfunction on the land of each island, in
     /// m³/s, and the number of its cells. The largest landmass has 0 and is
     /// not in the list.

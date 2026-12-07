@@ -750,6 +750,41 @@ impl Circulation {
             stability: &self.stability,
         };
         self.overturning.month_end(grid, setup, rates, &sst, &cover);
+        self.add_rotational(grid, setup);
+    }
+
+    /// Adds the rotational part of the flow of the overturning to its
+    /// potential flow (Stommel and Arons 1960). The upper layer gains the
+    /// rising water and loses the sinking water, so its divergent transport
+    /// `U` stretches the columns: the vorticity balance of the gyres gets
+    /// the source ∇·(f U). The interior flow of the upper layer is then
+    /// toward the equator, and a western boundary current carries the
+    /// water to the sinking. The deep layer carries the opposite flow.
+    fn add_rotational(&mut self, grid: &Grid, setup: &Setup) {
+        if std::env::var_os("ISOTHERM_MOC_ROT").is_none() {
+            return;
+        }
+        let n = grid.len();
+        let a = setup.radius_m;
+        let flow = self.overturning.flow();
+        let mut forcing = vec![0.0; n];
+        for i in (0..n).filter(|&i| !setup.land[i]) {
+            let c = grid.center(i);
+            let mut sum = 0.0;
+            for (k, e) in grid.edges(i).iter().enumerate() {
+                let mid = normalize(add(c, e.mid_offset));
+                let f = 2.0 * setup.omega * mid[2];
+                sum -= f * flow[i][k];
+            }
+            forcing[i] = sum / (grid.area(i) * a * a);
+        }
+        let mut rot = vec![[0.0; 4]; n];
+        self.gyres.forced_transport(grid, setup, &forcing, &mut rot);
+        for (row, r) in self.overturning.flow_mut().iter_mut().zip(&rot) {
+            for k in 0..4 {
+                row[k] -= r[k];
+            }
+        }
     }
 
     /// Sets the state of the overturning of a saved run, as
@@ -760,6 +795,7 @@ impl Circulation {
         if let Some(sst) = last_mean(means, Output::SeaSurfaceTemperature) {
             let cover = winter_cover(means, last_mean(means, Output::IceCover));
             self.overturning.set_sinking(grid, setup, &sst, &cover);
+            self.add_rotational(grid, setup);
             self.apply_stress(grid, setup, false);
         }
     }

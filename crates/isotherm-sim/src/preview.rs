@@ -1459,7 +1459,8 @@ impl PreviewModel {
         // to the open water, W/m².
         if let Ok(path) = std::env::var("ISOTHERM_DUMP_OHF") {
             let end = (self.ledger.step + 1) % u64::from(crate::STEPS_PER_YEAR) == 0;
-            crate::knob::dump_year(&path, &self.grid, &self.setup.land, end, &["ohf"], &[&self.h]);
+            let psi: Vec<f64> = self.circulation.streamfunction().iter().map(|x| x / 1e6).collect();
+            crate::knob::dump_year(&path, &self.grid, &self.setup.land, end, &["ohf", "psi"], &[&self.h, &psi]);
         }
         self.bound_sea_evaporation();
         self.transport_humidity();
@@ -1656,6 +1657,13 @@ impl PreviewModel {
                         l[10],
                         l[11],
                         l[12]
+                    );
+                    eprintln!(
+                        "moc deep north 26N west 260-288 {:.1} interior 288-360 {:.1} Sv; 45N west 290-310 {:.1} rest 310-360 {:.1} Sv",
+                        m.northward(g, s, 26.0, 260.0, 288.0) / 1e6,
+                        m.northward(g, s, 26.0, 288.0, 360.0) / 1e6,
+                        m.northward(g, s, 45.0, 290.0, 310.0) / 1e6,
+                        m.northward(g, s, 45.0, 310.0, 360.0) / 1e6,
                     );
                     let fresh = |lat, lon| m.region(g, s, lat, lon)[2] / 1000.0;
                     eprintln!(
