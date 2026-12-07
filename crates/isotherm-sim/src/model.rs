@@ -329,7 +329,7 @@ impl Params {
             omega0: 7.292e-5,
             g0: 9.81,
             humidity_depth_m: 2400.0,
-            transport_depth_m: 2400.0,
+            transport_depth_m: 1500.0,
             exchange: 1.3e-3,
             gust_m_s: 5.0,
             priestley_taylor: 1.26,
