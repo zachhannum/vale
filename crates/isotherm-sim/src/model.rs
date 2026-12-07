@@ -97,8 +97,14 @@ pub struct Params {
     pub temperature_sd_k: f64,
     /// The degree-day factor of snow, in kg/(m² K s).
     pub degree_day_snow: f64,
-    /// The most snow that a cell keeps, in kg/m².
+    /// The most snow that the floes of a cell keep, in kg/m². A band of
+    /// land with more snow is ice.
     pub max_snow_kg: f64,
+    /// The most snow and ice that a band of land keeps, in kg/m².
+    pub max_land_ice_kg: f64,
+    /// The ice of each band of land that is below the melting point at the
+    /// start of a run, in kg/m².
+    pub start_land_ice_kg: f64,
     /// The lapse rate of the free air at the gravity of the Earth, in K/m.
     /// The outgoing infrared of a cell comes from the air at this rate.
     pub lapse_k_per_m: f64,
@@ -303,6 +309,8 @@ impl Params {
             temperature_sd_k: 4.5,
             degree_day_snow: 3.0 / 86_400.0,
             max_snow_kg: 1000.0,
+            max_land_ice_kg: 1e4,
+            start_land_ice_kg: 1e4,
             lapse_k_per_m: 6.5e-3,
             ground_exchange: 13.7,
             surface_resistance_s_m: 70.0,

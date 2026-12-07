@@ -360,13 +360,24 @@ impl Setup {
         // the 1.5-layer scheme of Codron (2012, Eq. 4), with α = 2/3.
         let tf = self.params.freezing_k;
         let deep = temperature.iter().map(|t| (2.0 * t + tf) / 3.0).collect();
+        // Each band of land that starts below the melting point starts
+        // under ice.
+        let mut snow = vec![0.0; n * SNOW_BANDS];
+        for i in (0..n).filter(|&i| self.land[i]) {
+            for k in 0..SNOW_BANDS {
+                let dz = self.band_height_m[i][k] - self.height_m[i];
+                if ground[i] - self.lapse * dz < self.params.melting_k {
+                    snow[i * SNOW_BANDS + k] = self.params.start_land_ice_kg;
+                }
+            }
+        }
         State {
             temperature,
             ground,
             ice: vec![0.0; n],
             ice_fraction: vec![0.0; n],
             deep,
-            snow: vec![0.0; n * SNOW_BANDS],
+            snow,
         }
     }
 
