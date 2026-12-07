@@ -35,7 +35,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ran.score(args.score_observations, args.score_koppen, &text, &dir)?;
             println!("{report}");
             println!("wrote the values of each cell to {}", dir.display());
-            if !failures.is_empty() {
+            // LOOP: ISOTHERM_NO_EXIT keeps the screenshot. Drop at the finish.
+            if !failures.is_empty() && std::env::var("ISOTHERM_NO_EXIT").is_err() {
                 eprintln!("{}", failures.join("\n"));
                 std::process::exit(1);
             }

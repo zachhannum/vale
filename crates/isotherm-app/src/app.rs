@@ -873,6 +873,34 @@ impl IsothermApp {
             _ => format!("year {year}"),
         };
         let mut text = format!("{head}: global mean {mean:.1} °C, equator minus pole {diff:.1} °C");
+        // LOOP PRINT, drop at the finish.
+        {
+            let run = self.run.borrow();
+            if let Some(y) = run.sim.as_ref().and_then(|s| s.years().last()) {
+                text.push_str(&format!(
+                    "\nloop: T {:.2} ASR {:.2} OLR {:.2}",
+                    y.mean_c, y.absorbed_w, y.outgoing_w
+                ));
+            }
+            if let Some(monthly) = Monthly::of(maps) {
+                let land =
+                    isotherm_sim::land_cells(&self.doc.world, &isotherm_sim::Grid::new(face_size));
+                let map = ClassMap::cells(face_size, &land, &monthly);
+                let mut main = [0.0; 5];
+                for (c, s) in &map.shares {
+                    let k = c.code().as_bytes()[0];
+                    main[usize::from(k - b'A').min(4)] += s;
+                }
+                text.push_str(&format!(
+                    "\nloop: classes A {:.1} B {:.1} C {:.1} D {:.1} E {:.1}",
+                    100.0 * main[0],
+                    100.0 * main[1],
+                    100.0 * main[2],
+                    100.0 * main[3],
+                    100.0 * main[4]
+                ));
+            }
+        }
         if let Some((share, thickest)) = ice {
             text.push_str(&format!(
                 ", {:.1} % of the sea ice in floes thicker than 10 m, thickest {thickest:.1} m",
