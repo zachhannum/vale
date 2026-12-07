@@ -278,6 +278,11 @@ pub struct PreviewModel {
     capped: Vec<f64>,
     t_prev: Vec<f64>,
     t_air: Vec<f64>,
+    /// The temperature of the mixed layer of the open sea, in K, and its
+    /// value at the start of the step (loop switch SPLIT). Empty when the
+    /// switch is off.
+    sst: Vec<f64>,
+    sst_prev: Vec<f64>,
     adv_c: Vec<f64>,
     spd: Vec<f64>,
     /// The water that the transport and the evaporation of the step
@@ -466,6 +471,8 @@ impl PreviewModel {
             capped: zeros(),
             t_prev: zeros(),
             t_air: Vec::new(),
+            sst: Vec::new(),
+            sst_prev: Vec::new(),
             adv_c: zeros(),
             spd: zeros(),
             supply: zeros(),
@@ -534,7 +541,7 @@ impl PreviewModel {
     fn sea_level_air(&mut self) {
         let s = &self.setup;
         for i in 0..self.grid.len() {
-            self.lap[i] = s.surface_air_k(&self.state, i) + s.lapse * s.height_m[i];
+            self.lap[i] = split_air(s, &self.state, &self.sst, i) + s.lapse * s.height_m[i];
         }
     }
 
@@ -624,7 +631,7 @@ impl PreviewModel {
 
     /// Moves the sea ice with the wind at 10 m. Ice that drifts into open
     /// water takes the heat of the water.
-    fn drift_ice(&mut self) {
+    fn drift_ice(&mut self, split: bool) {
         let s = &self.setup;
         let p = &s.params;
         let st = &mut self.state;
@@ -651,7 +658,7 @@ impl PreviewModel {
         );
         let heat = Heat {
             freezing_k: p.freezing_k,
-            air_capacity: s.air_capacity,
+            air_capacity: if split { 0.0 } else { s.air_capacity },
             ocean_capacity: p.ocean_capacity,
             ice_latent: p.ice_density * p.fusion,
             fusion: p.fusion,
@@ -670,13 +677,42 @@ impl PreviewModel {
     /// Diffuses the heat of the mixed layer between the sea cells. The heat
     /// that reaches a cell under ice melts the ice from below.
     fn transport_ocean_heat(&mut self) {
-        self.drift_ice();
+        let split = !self.sst.is_empty();
+        if split {
+            // The transport moves the mixed layer: its temperature takes the
+            // place of the air for the transport.
+            for i in 0..self.grid.len() {
+                if !self.setup.land[i] {
+                    std::mem::swap(&mut self.state.temperature[i], &mut self.sst[i]);
+                }
+            }
+        }
+        self.ocean_transport_inner(split);
+        if split {
+            let f = self.setup.params.freezing_k;
+            for i in 0..self.grid.len() {
+                if !self.setup.land[i] {
+                    std::mem::swap(&mut self.state.temperature[i], &mut self.sst[i]);
+                    if self.state.ice[i] > 0.0 {
+                        self.sst[i] = f;
+                    }
+                }
+            }
+        }
+    }
+
+    fn ocean_transport_inner(&mut self, split: bool) {
+        self.drift_ice(split);
         self.clock.lap(&mut self.timing, "Sea ice", EACH_STEP);
         let s = &self.setup;
         let p = &s.params;
         let st = &mut self.state;
         let n = self.grid.len();
-        let capacity = s.air_capacity + p.ocean_capacity;
+        let capacity = if split {
+            p.ocean_capacity
+        } else {
+            s.air_capacity + p.ocean_capacity
+        };
         for i in 0..n {
             self.water[i] = if s.land[i] {
                 Water::Land
@@ -988,6 +1024,18 @@ impl PreviewModel {
         let t0 = self.ledger.step as f64 * dt;
         insolation(&self.setup.sky, &self.grid, t0, dt, &mut self.sun);
         self.t_prev.copy_from_slice(&self.state.temperature);
+        let split = crate::knob::get("SPLIT").map(|v| v.first().copied().unwrap_or(1.0));
+        if split.is_some() {
+            if self.sst.len() != n {
+                self.sst = self.state.temperature.clone();
+            }
+            for i in 0..n {
+                if self.state.ice[i] > 0.0 {
+                    self.sst[i] = self.setup.params.freezing_k;
+                }
+            }
+            self.sst_prev = self.sst.clone();
+        }
         if let Some(v) = crate::knob::get("VABS") {
             // Lacis and Hansen (1974), Eq. 21: the water vapor absorbs the
             // share 2.9 y / ((1 + 141.5 y)^0.635 + 5.925 y) of the light, with
@@ -1102,7 +1150,7 @@ impl PreviewModel {
             self.dh[i] = p.cp + p.lv * rh_d * dqs;
             // The ground and the floes have their own balance, so only open
             // water adds to the heat capacity of the air.
-            let surface = if s.land[i] || ice > 0.0 {
+            let surface = if s.land[i] || ice > 0.0 || split.is_some() {
                 0.0
             } else {
                 p.ocean_capacity
@@ -1138,6 +1186,31 @@ impl PreviewModel {
                 diag += -fa + fg * (fa + wa) / a;
                 outgoing += w * area;
                 clear[2] += (s.window_at(&lw, tg, ts, 0.0).0 - w) * area;
+                self.ground_a[i] = a;
+                self.ground_r[i] = rg;
+                self.ground_f[i] = fa + wa;
+            }
+            if let (Some(scale), false, true) = (split, s.land[i], ice <= 0.0) {
+                // The mixed layer of the open sea has its own balance: the
+                // light of the sea, and the bulk fluxes to the air with
+                // C_H / C_E = 32.7 / 34.6 (Large and Yeager 2004, Eq. 6),
+                // folded into the balance of the air as the ground.
+                let to_sea = self.sun[i] * optics.sea;
+                let tw = self.sst[i];
+                let u = (self.spd[i].powi(2) + p.gust_m_s.powi(2)).sqrt();
+                let k = scale * s.air_density * p.cp * (32.7 / 34.6) * p.exchange * u;
+                let wet = scale
+                    * p.lv
+                    * s.column(i)
+                    * water::evaporation_rate(&p, self.spd[i], 1.0, s.evaporation_factor);
+                let (flux, fg, fa) = s.sea_flux(&lw, tw, ts, cloud, q, k, wet);
+                let (w, wg, wa) = s.window_at(&lw, tw, ts, cloud);
+                let a = p.ocean_capacity / dt + fg + wg;
+                let rg = to_sea - flux - w;
+                net += flux - to_sea + fg * rg / a;
+                diag += -fa + fg * (fa + wa) / a;
+                outgoing += w * area;
+                clear[2] += (s.window_at(&lw, tw, ts, 0.0).0 - w) * area;
                 self.ground_a[i] = a;
                 self.ground_r[i] = rg;
                 self.ground_f[i] = fa + wa;
@@ -1318,11 +1391,25 @@ impl PreviewModel {
                         ice = 0.0;
                         a = zero_or_bad(a);
                         st.snow[i * SNOW_BANDS] = zero_or_bad(st.snow[i * SNOW_BANDS]);
-                        t = p.freezing_k + left / (s.air_capacity + p.ocean_capacity);
+                        if split.is_some() {
+                            self.sst[i] = p.freezing_k + left / p.ocean_capacity;
+                        } else {
+                            t = p.freezing_k + left / (s.air_capacity + p.ocean_capacity);
+                        }
                     } else {
                         let lo = (ice / p.new_ice_m).min(1e-3);
                         a = at_least(at_most(at_least(a, lo), p.max_ice_fraction), 1e-3);
                     }
+                } else if split.is_some() {
+                    let mut w = self.sst[i]
+                        + (self.ground_r[i] - self.ground_f[i] * self.delta[i]) / self.ground_a[i];
+                    if w < p.freezing_k {
+                        ice = p.ocean_capacity * (p.freezing_k - w) / latent;
+                        a = (ice / p.new_ice_m).min(p.max_ice_fraction);
+                        w = p.freezing_k;
+                        st.ground[i] = w;
+                    }
+                    self.sst[i] = w;
                 } else if t < p.freezing_k {
                     let capacity = s.air_capacity + p.ocean_capacity;
                     ice = capacity * (p.freezing_k - t) / latent;
@@ -1335,7 +1422,13 @@ impl PreviewModel {
                 self.snowfall[i] = precip * p.snow_share(air);
                 self.runoff[i] = 0.0;
                 // The open water evaporates.
-                let sst = if ice > 0.0 { p.freezing_k } else { t };
+                let sst = if ice > 0.0 {
+                    p.freezing_k
+                } else if split.is_some() {
+                    self.sst[i]
+                } else {
+                    t
+                };
                 let mut rate = water::evaporation_rate(&p, speed, 1.0 - a, s.evaporation_factor);
                 let mut qs = saturation(sst, ps).0;
                 {
@@ -1496,7 +1589,7 @@ impl PreviewModel {
         self.clock.lap(&mut self.timing, "Vapor", EACH_STEP);
         let s = &self.setup;
         for i in 0..n {
-            self.out_t[i] = s.surface_air_k(&self.state, i) - 273.15;
+            self.out_t[i] = split_air(s, &self.state, &self.sst, i) - 273.15;
             self.out_ice[i] = s.cover(&self.state, i);
         }
         let [out_p, wind_e, wind_n, current_e, current_n, sst] = &mut self.out_circulation;
@@ -1520,6 +1613,8 @@ impl PreviewModel {
                 0.0
             } else if self.state.ice[i] > 0.0 {
                 p.freezing_k - 273.15
+            } else if !self.sst.is_empty() {
+                self.sst[i] - 273.15
             } else {
                 self.state.temperature[i] - 273.15
             };
@@ -1604,7 +1699,7 @@ impl PreviewModel {
         let s = &self.setup;
         let p = &s.params;
         for i in 0..self.grid.len() {
-            self.capacity[i] = if s.land[i] || self.state.ice[i] > 0.0 {
+            self.capacity[i] = if s.land[i] || self.state.ice[i] > 0.0 || !self.sst.is_empty() {
                 s.air_capacity
             } else {
                 s.air_capacity + p.ocean_capacity
@@ -1647,11 +1742,21 @@ impl PreviewModel {
             if s.land[i] || st.ice[i] > 0.0 {
                 continue;
             }
-            let dqs = saturation(st.temperature[i], s.atmosphere.surface_pressure_pa).1;
+            let split = !self.sst.is_empty();
+            let (tw, tw0) = if split {
+                (self.sst[i], self.sst_prev[i])
+            } else {
+                (st.temperature[i], self.t_prev[i])
+            };
+            let dqs = saturation(tw, s.atmosphere.surface_pressure_pa).1;
             // The energy A = Rn − G of Priestley and Taylor (1972): a
             // mixed layer that cools in the step gives its heat to A.
-            let capacity = s.air_capacity + p.ocean_capacity;
-            let given = capacity * (self.t_prev[i] - st.temperature[i]) / s.dt;
+            let capacity = if split {
+                p.ocean_capacity
+            } else {
+                s.air_capacity + p.ocean_capacity
+            };
+            let given = capacity * (tw0 - tw) / s.dt;
             let available = self.surface_light[i] + self.h[i] + given.max(0.0);
             let most = water::equilibrium_evaporation(p, dqs, available);
             let excess = self.evap[i] - most;
@@ -1993,7 +2098,7 @@ impl PreviewModel {
     /// The temperature at the height of each cell, in °C.
     pub fn surface_temperature_c(&self, out: &mut [f64]) {
         for (i, out) in out.iter_mut().enumerate() {
-            *out = self.setup.surface_air_k(&self.state, i) - 273.15;
+            *out = split_air(&self.setup, &self.state, &self.sst, i) - 273.15;
         }
     }
 
@@ -2283,5 +2388,16 @@ mod tests {
         m.moisture.rain[j] = 1.0;
         m.start_water();
         assert!((m.rain_t[k] - m.state.temperature[j]).abs() < 1e-9);
+    }
+}
+
+/// The surface air temperature of a cell, in K: the screen temperature
+/// between the air and the mixed layer over open sea when the loop switch
+/// SPLIT is on.
+fn split_air(s: &Setup, st: &State, sst: &[f64], i: usize) -> f64 {
+    if !sst.is_empty() && !s.land[i] && st.ice[i] <= 0.0 {
+        s.screen(st.temperature[i] - s.lapse * s.height_m[i], sst[i])
+    } else {
+        s.surface_air_k(st, i)
     }
 }
