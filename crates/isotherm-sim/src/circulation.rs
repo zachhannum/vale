@@ -785,8 +785,8 @@ impl Circulation {
         for i in 0..grid.len() {
             let lat = grid.lat_lon(i).0;
             let f = 2.0 * setup.omega * lat.sin();
-            let shear = ((self.bands.value(i, u1) - self.bands.value(i, u2)) * (f * lat).signum())
-                .max(0.0);
+            let shear =
+                ((self.bands.value(i, u1) - self.bands.value(i, u2)) * (f * lat).signum()).max(0.0);
             let ratio = (1.6 * f.abs() / (std::f64::consts::SQRT_2 * setup.omega.abs())).min(1.0);
             let u = 0.31 * shear * ratio;
             self.eddy_sum[i] += u * u;

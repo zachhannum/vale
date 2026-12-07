@@ -84,6 +84,8 @@ pub struct Overturning {
     region: Vec<u32>,
     /// The sinking of each sea cell, in m³/s.
     sink: Vec<f64>,
+    /// R22 loop: the weight of the rising of each sea cell.
+    rise_at: Vec<f64>,
     /// The potential of the deep flow, in m³/s.
     potential: Vec<f64>,
     /// The volume flux of the deep layer out of each sea cell through each
@@ -107,6 +109,24 @@ impl Overturning {
             .map(|i| walled[i] && grid.lat_lon(i).0.to_degrees().abs() >= SINK_LAT)
             .collect();
         let region = parts(grid, &candidate.iter().map(|c| !c).collect::<Vec<_>>());
+        let rise_at: Vec<f64> = {
+            let r = rising(grid, land);
+            let with: std::collections::HashSet<u32> =
+                (0..n).filter(|&i| r[i]).map(|i| part[i]).collect();
+            let any = |p: u32| with.contains(&p);
+            let on = std::env::var_os("ISOTHERM_MOC_RISE").is_some();
+            (0..n)
+                .map(|i| {
+                    if land[i] {
+                        0.0
+                    } else if !on || r[i] || !any(part[i]) {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                })
+                .collect()
+        };
         Overturning {
             salt: vec![REFERENCE_SALINITY; n],
             salt_deep: vec![REFERENCE_SALINITY; n],
@@ -119,6 +139,7 @@ impl Overturning {
             part,
             region,
             sink: vec![0.0; n],
+            rise_at,
             potential: vec![0.0; n],
             flow: vec![[0.0; 4]; n],
             total: [0.0; 2],
@@ -458,7 +479,7 @@ impl Overturning {
         let mut part_sink = vec![0.0; parts];
         let mut part_area = vec![0.0; parts];
         for i in (0..n).filter(|&i| !land[i]) {
-            part_area[self.part[i] as usize] += grid.area(i);
+            part_area[self.part[i] as usize] += grid.area(i) * self.rise_at[i];
             self.sink[i] = 0.0;
             if excess[i] > 0.0 {
                 let area = sums[self.region[i] as usize][1];
@@ -478,7 +499,7 @@ impl Overturning {
         let mut source = vec![0.0; n];
         for i in (0..n).filter(|&i| !land[i]) {
             let p = self.part[i] as usize;
-            source[i] = self.sink[i] - part_sink[p] * grid.area(i) / part_area[p];
+            source[i] = self.sink[i] - part_sink[p] * grid.area(i) * self.rise_at[i] / part_area[p];
         }
         solve_potential(grid, land, &source, &mut self.potential);
         for i in 0..n {
@@ -637,15 +658,9 @@ fn parts(grid: &Grid, land: &[bool]) -> Vec<u32> {
     part
 }
 
-/// True for each sea cell where water can sink: the sea joins it to the
-/// cells within 5° of the equator, and its hemisphere has no channel. A
-/// channel is a latitude whose circle is all sea, with land poleward of it.
-/// Across a channel, the zonal flow has no wall to hold a zonal pressure
-/// gradient, so no geostrophic meridional flow closes an overturning cell,
-/// and the deep water forms in the other hemisphere (Toggweiler and Samuels
-/// 1995).
-fn walled(grid: &Grid, land: &[bool]) -> Vec<bool> {
-    let n = grid.len();
+/// The rows of a latitude raster with twice the resolution of the grid
+/// that are channels, and the row of each cell.
+fn channel_rows<'a>(grid: &'a Grid, land: &[bool]) -> (Vec<bool>, impl Fn(usize) -> usize + 'a) {
     // The rows of a latitude raster with twice the resolution of the grid.
     let rows = 8 * grid.n();
     let cols = 2 * rows;
@@ -661,7 +676,7 @@ fn walled(grid: &Grid, land: &[bool]) -> Vec<bool> {
             }
         }
     }
-    let row_of = |i: usize| {
+    let row_of = move |i: usize| {
         let lat = grid.lat_lon(i).0;
         (((lat / std::f64::consts::PI + 0.5) * rows as f64) as usize).min(rows - 1)
     };
@@ -681,6 +696,43 @@ fn walled(grid: &Grid, land: &[bool]) -> Vec<bool> {
     for r in 0..rows {
         open_row[r] &= land_poleward[r];
     }
+    (open_row, row_of)
+}
+
+/// R22 loop (MOC_RISE=1): true for each sea cell where the sinking water
+/// rises. With a channel in a hemisphere, it rises in the latitudes of the
+/// channel and poleward of them, where the westerlies drive the Ekman
+/// divergence (Toggweiler and Samuels 1995; Marshall and Speer 2012).
+/// Without a channel, it rises everywhere (Stommel and Arons 1960).
+fn rising(grid: &Grid, land: &[bool]) -> Vec<bool> {
+    let (open_row, row_of) = channel_rows(grid, land);
+    let rows = open_row.len();
+    let south = (0..rows / 2).rev().find(|&r| open_row[r]);
+    let north = (rows / 2..rows).find(|&r| open_row[r]);
+    (0..grid.len())
+        .map(|i| {
+            let r = row_of(i);
+            !land[i]
+                && match (south, north) {
+                    (Some(s), _) if r <= s => true,
+                    (_, Some(nn)) if r >= nn => true,
+                    _ => false,
+                }
+        })
+        .collect()
+}
+
+/// True for each sea cell where water can sink: the sea joins it to the
+/// cells within 5° of the equator, and its hemisphere has no channel. A
+/// channel is a latitude whose circle is all sea, with land poleward of it.
+/// Across a channel, the zonal flow has no wall to hold a zonal pressure
+/// gradient, so no geostrophic meridional flow closes an overturning cell,
+/// and the deep water forms in the other hemisphere (Toggweiler and Samuels
+/// 1995).
+fn walled(grid: &Grid, land: &[bool]) -> Vec<bool> {
+    let n = grid.len();
+    let (open_row, row_of) = channel_rows(grid, land);
+    let rows = open_row.len();
     let channel_south = open_row[..rows / 2].iter().any(|&o| o);
     let channel_north = open_row[rows / 2..].iter().any(|&o| o);
     let channel = |i: usize| open_row[row_of(i)];

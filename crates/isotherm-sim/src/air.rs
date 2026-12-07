@@ -772,6 +772,16 @@ impl Air {
                 self.projection
                     .remove(&self.bands_d, self.grid_d.areas(), &mut t_shallow);
             }
+            // R22 loop: SH_COLD=1, only the cold part of the anomaly makes
+            // the shallow mode (the cold dome of a winter high is shallow,
+            // Ding and Krishnamurti 1987).
+            if crate::knob::or("SH_COLD", 0.0) > 0.0 {
+                for t in t_shallow.iter_mut() {
+                    *t = t.min(0.0);
+                }
+                self.projection
+                    .remove(&self.bands_d, self.grid_d.areas(), &mut t_shallow);
+            }
         }
         // The forcing goes downstream with the zonal wind k u of the two
         // layers over the damping time τ of the interface: the steady

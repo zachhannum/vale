@@ -1463,8 +1463,20 @@ impl PreviewModel {
         // to the open water, W/m².
         if let Ok(path) = std::env::var("ISOTHERM_DUMP_OHF") {
             let end = (self.ledger.step + 1) % u64::from(crate::STEPS_PER_YEAR) == 0;
-            let psi: Vec<f64> = self.circulation.streamfunction().iter().map(|x| x / 1e6).collect();
-            crate::knob::dump_year(&path, &self.grid, &self.setup.land, end, &["ohf", "psi"], &[&self.h, &psi]);
+            let psi: Vec<f64> = self
+                .circulation
+                .streamfunction()
+                .iter()
+                .map(|x| x / 1e6)
+                .collect();
+            crate::knob::dump_year(
+                &path,
+                &self.grid,
+                &self.setup.land,
+                end,
+                &["ohf", "psi"],
+                &[&self.h, &psi],
+            );
         }
         self.bound_sea_evaporation();
         self.transport_humidity();
