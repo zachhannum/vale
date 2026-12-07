@@ -1,10 +1,13 @@
 //! The basin brush.
 //!
-//! The brush makes a watershed from an outline and one or more rivers. Each
+//! The brush makes a watershed from a painted area and one or more rivers.
+//! The area has rings, and a place is in the area if it is inside an odd
+//! number of rings, so the area can have several parts and holes. Each
 //! river goes from its source at the first point to its end. A river that
 //! comes near an earlier river joins it as a tributary. Another river has
-//! its own outlet, where the line leaves the outline or ends. With no drawn
-//! river, the main stem of the water on the old ground is the river.
+//! its own outlet, where the line leaves the area or ends. In each part of
+//! the area with no drawn river, the main stem of the water on the old
+//! ground is the river.
 //!
 //! The network of the rivers is on the coarse cells of one window. Each cell
 //! of the area drains to a neighbor that is nearer to a river inside the
@@ -177,9 +180,9 @@ const FLOOR_CELLS: f64 = 3.0;
 
 /// The number of lakes for each tributary distance along the main river at
 /// a Lakes setting of 1. The radius of a dam, the least distance of a lake
-/// to the main river and to the outline, and the least distance between two
-/// lakes, as parts of the tributary distance. The height of a dam, as a part
-/// of the height of the relief.
+/// to the main river and to the edge of the area, and the least distance
+/// between two lakes, as parts of the tributary distance. The height of a
+/// dam, as a part of the height of the relief.
 const LAKES: f64 = 0.5;
 const LAKE_DAM: f64 = 0.12;
 const LAKE_GAP: f64 = 0.3;
@@ -207,8 +210,12 @@ const TRACE_SMOOTH: usize = 2;
 const TRACE_SLOPE: f64 = 2.0;
 
 /// With no drawn river, the ground that the water flows on rises by the
-/// noise toward the outline, over this part of the half-width.
+/// noise toward the edge of the area, over this part of the half-width.
 const TRACE_BAND: f64 = 0.5;
+
+/// A part of the area with no drawn river gets a river if it has this many
+/// cells or more.
+const TRACE_MIN_CELLS: usize = 16;
 
 /// A finer level takes the change of the coarser level from a place that a
 /// noise moves by this part of a coarse cell at most. The noise has features
@@ -248,12 +255,13 @@ pub struct BasinSpec {
     pub limits: Limits,
 }
 
-/// The outline and the rivers of one basin.
+/// The area and the rivers of one basin.
 #[derive(Clone, Debug)]
 pub struct BasinLine {
     spec: BasinSpec,
-    /// The outline, closed from the last point to the first.
-    outline: Vec<V3>,
+    /// The rings of the area. Each ring is closed from its last point to its
+    /// first. A place is in the area if it is inside an odd number of rings.
+    rings: Vec<Vec<V3>>,
     /// The half-width of the basin, in radians.
     width: f64,
     face_size: usize,
@@ -262,22 +270,26 @@ pub struct BasinLine {
 }
 
 impl BasinLine {
-    /// Starts a basin with no rivers in an outline, on a heightmap with
-    /// `face_size` texels along one side of a face. The settings go inside
-    /// their limits.
-    pub fn new(spec: BasinSpec, outline: &[V3], face_size: usize) -> BasinLine {
-        let outline: Vec<V3> = outline.iter().map(|&p| normalize(p)).collect();
-        let width = outline_width(&outline);
+    /// Starts a basin with no rivers in an area of rings, on a heightmap
+    /// with `face_size` texels along one side of a face. A ring of less than
+    /// three points is not used. The settings go inside their limits.
+    pub fn new(spec: BasinSpec, rings: &[Vec<V3>], face_size: usize) -> BasinLine {
+        let rings: Vec<Vec<V3>> = rings
+            .iter()
+            .filter(|ring| ring.len() >= 3)
+            .map(|ring| ring.iter().map(|&p| normalize(p)).collect())
+            .collect();
+        let width = area_width(&rings);
         BasinLine {
             spec: clamp_spec(spec),
-            outline,
+            rings,
             width,
             face_size,
             rivers: Vec::new(),
         }
     }
 
-    /// The same outline and rivers with other settings. The settings go
+    /// The same area and rivers with other settings. The settings go
     /// inside their limits.
     pub fn with_spec(&self, spec: BasinSpec) -> BasinLine {
         BasinLine {
@@ -286,11 +298,10 @@ impl BasinLine {
         }
     }
 
-    /// True if the outline holds an area with a half-width of four texels or
-    /// more.
-    pub fn has_outline(&self) -> bool {
+    /// True if the area has a ring and a half-width of four texels or more.
+    pub fn has_area(&self) -> bool {
         let texel = FRAC_PI_2 / self.face_size as f64;
-        self.outline.len() >= 3 && self.width >= 4.0 * texel
+        !self.rings.is_empty() && self.width >= 4.0 * texel
     }
 
     /// Starts a new river with no points.
@@ -359,9 +370,9 @@ impl BasinLine {
             .map_or(Vec::new(), |k| self.river(k))
     }
 
-    /// The direction of each point of the outline.
-    pub fn outline(&self) -> &[V3] {
-        &self.outline
+    /// The direction of each point of each ring of the area.
+    pub fn rings(&self) -> &[Vec<V3>] {
+        &self.rings
     }
 }
 
@@ -376,14 +387,21 @@ fn clamp_spec(spec: BasinSpec) -> BasinSpec {
     }
 }
 
-/// The half-width of an outline: its area over its length, in radians.
-fn outline_width(outline: &[V3]) -> f64 {
-    if outline.len() < 3 {
+/// The mean direction of the points of the rings.
+fn rings_center(rings: &[Vec<V3>]) -> V3 {
+    normalize(rings.iter().flatten().fold([0.0; 3], |sum, &p| add(sum, p)))
+}
+
+/// The half-width of an area: its area over the length of its rings, in
+/// radians. The area of a ring counts as a hole if its first point is inside
+/// an odd number of the other rings.
+fn area_width(rings: &[Vec<V3>]) -> f64 {
+    if rings.is_empty() {
         return 0.0;
     }
-    let center = normalize(outline.iter().fold([0.0; 3], |sum, &p| add(sum, p)));
+    let center = rings_center(rings);
     // The area on the plane that touches the sphere at the center. The lines
-    // of the outline are straight on that plane.
+    // of the rings are straight on that plane.
     let east = normalize(cross(
         if center[2].abs() < 0.9 {
             [0.0, 0.0, 1.0]
@@ -397,13 +415,34 @@ fn outline_width(outline: &[V3]) -> f64 {
         let depth = dot(p, center).max(1e-6);
         (dot(p, east) / depth, dot(p, north) / depth)
     };
-    let count = outline.len();
+    let flats: Vec<Vec<(f64, f64)>> = rings
+        .iter()
+        .map(|ring| ring.iter().map(|&p| flat(p)).collect())
+        .collect();
+    let contains = |ring: &[(f64, f64)], (u, v): (f64, f64)| {
+        let mut inside = false;
+        for k in 0..ring.len() {
+            let ((ax, ay), (bx, by)) = (ring[k], ring[(k + 1) % ring.len()]);
+            if (ay <= v) != (by <= v) && ax + (v - ay) / (by - ay) * (bx - ax) > u {
+                inside = !inside;
+            }
+        }
+        inside
+    };
     let (mut area, mut length) = (0.0, 0.0);
-    for k in 0..count {
-        let (a, b) = (outline[k], outline[(k + 1) % count]);
-        let ((ax, ay), (bx, by)) = (flat(a), flat(b));
-        area += 0.5 * (ax * by - bx * ay);
-        length += angle(a, b);
+    for (r, ring) in rings.iter().enumerate() {
+        let count = ring.len();
+        let mut part = 0.0;
+        for k in 0..count {
+            let ((ax, ay), (bx, by)) = (flats[r][k], flats[r][(k + 1) % count]);
+            part += 0.5 * (ax * by - bx * ay);
+            length += angle(ring[k], ring[(k + 1) % count]);
+        }
+        let around = (flats.iter().enumerate())
+            .filter(|&(o, other)| o != r && contains(other, flats[r][0]))
+            .count();
+        let sign = if around % 2 == 0 { 1.0 } else { -1.0 };
+        area += sign * part.abs();
     }
     if length > 0.0 {
         area.abs() / length
@@ -440,7 +479,7 @@ pub(crate) struct BasinNet {
     pub(crate) ends: Vec<u32>,
     /// The smallest water of a tributary, in steradians of even rain.
     pub(crate) min_area: f64,
-    /// The rivers inside the outline. A tributary ends on the river that it
+    /// The rivers inside the area. A tributary ends on the river that it
     /// joins.
     pub(crate) rivers: Vec<StrokeLine>,
 }
@@ -452,7 +491,7 @@ struct Flow {
     stack: Vec<usize>,
 }
 
-/// A river of a basin inside the outline.
+/// A river of a basin inside the area.
 struct River {
     line: StrokeLine,
     /// The earlier river that a tributary joins, and the distance along that
@@ -460,10 +499,10 @@ struct River {
     join: Option<(usize, f64)>,
 }
 
-/// Makes the basin of an outline and its rivers on the ground of `map`. With
-/// no river of two points or more, the main stem of the water on the old
-/// ground is the river. A basin with drawn rivers that are not in the
-/// outline is empty.
+/// Makes the basin of an area and its rivers on the ground of `map`. In
+/// each part of the area with no drawn river, the main stem of the water on
+/// the old ground is the river. A drawn river that is not in the area is
+/// not used.
 pub fn basin(map: &Heightmap, line: &BasinLine) -> BasinCut {
     basin_until(map, line, &|| false).expect("the basin does not stop")
 }
@@ -476,40 +515,52 @@ pub fn basin_until(
     line: &BasinLine,
     stop: &(dyn Fn() -> bool + Sync),
 ) -> Option<BasinCut> {
-    if !line.has_outline() {
+    if !line.has_area() {
         return Some(BasinCut::default());
     }
     let spec = line.spec;
     let n = map.face_size();
     // The half-width of the basin.
     let radius = line.width;
-    let window = basin_window(&line.outline, radius, n);
+    let window = basin_window(&line.rings, radius, n);
     let side = window.cells;
     let count = side * side;
     let cell = FRAC_PI_2 * window.cell as f64 / n as f64;
-    let outline = OutlineGrid::new(&line.outline, &window);
+    let bounds = AreaGrid::new(&line.rings, &window);
     // The sea is outside the basin.
     let elevation = map.elevation();
     let sea = f64::from(elevation.sea_level());
     let land = |p: V3| f64::from(map.sample(p)) >= sea;
-    // With no drawn river, the main stem of the water on the old ground is
-    // the river.
-    let traced;
-    let lines = if line.has_river() {
-        &line.rivers[..]
-    } else {
-        let Some(river) = trace_river(map, line, &window, &outline) else {
-            return Some(BasinCut::default());
-        };
-        traced = [river];
-        &traced[..]
-    };
-    let rivers = prepare_rivers(lines, &outline, &window, land, JOIN * cell);
+    let old = WindowHeights::new(map, window);
+    // Each part of the area with no drawn river takes the main stem of the
+    // water on the old ground as its river.
+    let to_edge = bounds.distances();
+    let mask: Vec<bool> = (0..count)
+        .map(|i| to_edge[i] >= HALF_DIAGONAL && f64::from(old.levels[i]) >= sea)
+        .collect();
+    let (part_of, sizes) = area_parts(&window, &mask);
+    let mut lines = line.rivers.clone();
+    let drawn = prepare_rivers(&line.rivers, &bounds, &window, land, JOIN * cell);
+    let mut has_river = vec![false; sizes.len()];
+    for river in &drawn {
+        for c in chain_cells(&river.line, &window) {
+            if part_of[c] != NONE {
+                has_river[part_of[c] as usize] = true;
+            }
+        }
+    }
+    for (p, &size) in sizes.iter().enumerate() {
+        if has_river[p] || size < TRACE_MIN_CELLS {
+            continue;
+        }
+        let part: Vec<bool> = part_of.iter().map(|&q| q == p as u32).collect();
+        lines.extend(trace_river(map, line, &window, &bounds, &part));
+    }
+    let rivers = prepare_rivers(&lines, &bounds, &window, land, JOIN * cell);
     let (chains, ends) = river_chains(&rivers, &window, &vec![true; rivers.len()]);
     if !chains.iter().any(|chain| chain.len() >= 2) {
         return Some(BasinCut::default());
     };
-    let old = WindowHeights::new(map, window);
     let dirs: Vec<V3> = (0..count)
         .map(|i| window.cell_dir(i % side, i / side))
         .collect();
@@ -551,15 +602,14 @@ pub fn basin_until(
     if stop() {
         return None;
     }
-    // The distance of each cell to the outline. It is less than zero outside
-    // the outline. A cell of the area is inside the outline with all its
-    // texels, so its whole cell changes.
+    // The distance of each cell to the edge of the area. It is less than
+    // zero outside the area. A cell of the area is inside the area with all
+    // its texels, so its whole cell changes.
     let sea_cells: Vec<usize> = (0..count)
         .filter(|&i| f64::from(old.levels[i]) < sea)
         .collect();
     let to_sea = river_distances(&window, &sea_cells, &vec![true; count], cell);
-    let edge: Vec<f64> = outline
-        .distances()
+    let edge: Vec<f64> = to_edge
         .iter()
         .zip(&to_sea)
         .map(|(&e, &d)| (e * cell).min(d - 0.5 * cell))
@@ -603,7 +653,7 @@ pub fn basin_until(
             .collect()
     };
     let rim = rim_of(&inside);
-    // From 0 at the rivers to 1 at the outline.
+    // From 0 at the rivers to 1 at the edge of the area.
     let across = |i: usize| {
         if on_chain[i] {
             0.0
@@ -797,7 +847,7 @@ pub fn basin_until(
             })
             .product::<f64>()
     };
-    // The relief fades out near the outline.
+    // The relief fades out near the edge of the area.
     let fade = |e: f64| smoothstep(e / (FADE * radius));
     // The inner basin is inside the divide, out of the mouths. Its water
     // goes to the rivers. The water of the rest of the area can leave the
@@ -1108,11 +1158,11 @@ pub fn basin_until(
         if !inside_window(u) || !inside_window(v) {
             return None;
         }
-        // Near the outline, the distance is exact.
+        // Near the edge of the area, the distance is exact.
         let mut e = bilinear(&grid.edge, fine_side, u, v);
         if e.abs() < 2.0 * cell {
             let (uc, vc) = window.place(p)?;
-            if let Some(near) = outline.near(uc, vc) {
+            if let Some(near) = bounds.near(uc, vc) {
                 e = near.copysign(e).min(window_border(side, uc, vc)) * cell;
             }
         }
@@ -1138,7 +1188,7 @@ pub fn basin_until(
                 }
             }
         }
-        // The change goes to zero at the outline.
+        // The change goes to zero at the edge of the area.
         Some(ease(old, old + (new - old) * smoothstep(e / edge_width)))
     };
 
@@ -1195,11 +1245,11 @@ pub fn basin_until(
 }
 
 /// The window of the cells of a basin. The cell is the smallest that holds
-/// the outline in the window, with `MIN_RADIUS_CELLS` cells in the
+/// the rings of the area in the window, with `MIN_RADIUS_CELLS` cells in the
 /// half-width of the basin or more, and it is not larger than a cell of the
 /// coarse copy. A larger area is cut at the sides of the window.
-fn basin_window(outline: &[V3], radius: f64, n: usize) -> Window {
-    let center = normalize(outline.iter().fold([0.0; 3], |sum, &p| add(sum, p)));
+fn basin_window(rings: &[Vec<V3>], radius: f64, n: usize) -> Window {
+    let center = rings_center(rings);
     let global = n / CoarseHeights::size_for(n);
     let mut cell = 1;
     loop {
@@ -1214,8 +1264,7 @@ fn basin_window(outline: &[V3], radius: f64, n: usize) -> Window {
         let angle = FRAC_PI_2 * cell as f64 / n as f64;
         let margin = 2.0;
         let room = |c: f64| c >= margin && c <= cells as f64 - margin;
-        let fits = outline
-            .iter()
+        let fits = (rings.iter().flatten())
             .all(|&p| window.place(p).is_some_and(|(u, v)| room(u) && room(v)));
         let coarser = 2 * cell <= global && radius / (2.0 * angle) >= MIN_RADIUS_CELLS;
         if fits || !coarser {
@@ -1225,31 +1274,29 @@ fn basin_window(outline: &[V3], radius: f64, n: usize) -> Window {
     }
 }
 
-/// The river of a basin with no drawn river, from its source to one cell
-/// past its outlet, or `None` if the area has no stream. The water flows on
-/// the old ground, smoothed a little, with noise of the size of the basin, so
-/// flat ground also has a stream. A flood from the cells next to the area
-/// gives the flow, and the outlet is the place where the most water leaves
-/// the area. Then the ground also falls toward the outlet and rises near
-/// the outline, and the flow goes again, with all the water to the outlet. The river goes up from the outlet to the neighbor with the
-/// most water, while that water is `TRACE_SHARE` of the water of the outlet
-/// or more.
+/// The river of a part of the area with no drawn river, from its source to
+/// one cell past its outlet, or `None` if the part has no stream. `area`
+/// holds the cells of the part. The water flows on the old ground, smoothed
+/// a little, with noise of the size of the basin, so flat ground also has a
+/// stream. A flood from the cells next to the part gives the flow, and the
+/// outlet is the place where the most water leaves the part. Then the ground
+/// also falls toward the outlet and rises near the edge of the area, and the
+/// flow goes again, with all the water to the outlet. The river goes up from
+/// the outlet to the neighbor with the most water, while that water is
+/// `TRACE_SHARE` of the water of the outlet or more.
 fn trace_river(
     map: &Heightmap,
     line: &BasinLine,
     window: &Window,
-    outline: &OutlineGrid,
+    bounds: &AreaGrid,
+    area: &[bool],
 ) -> Option<StrokeLine> {
     let spec = line.spec;
     let side = window.cells;
     let count = side * side;
-    let sea = f64::from(map.elevation().sea_level());
     let old = WindowHeights::new(map, *window);
     let levels: Vec<f64> = old.levels.iter().map(|&l| f64::from(l)).collect();
-    let edge = outline.distances();
-    let area: Vec<bool> = (0..count)
-        .map(|i| edge[i] >= HALF_DIAGONAL && levels[i] >= sea)
-        .collect();
+    let edge = bounds.distances();
     let smooth = blur(&levels, &vec![true; count], side, 1);
     // The noise is a part of the relief of the old ground in the area, and
     // not more than a part of the Height setting.
@@ -1343,15 +1390,15 @@ fn trace_river(
     // outlet, so the river crosses the area, and new noise gives the river
     // its bends across the filled hollows.
     let (_, _, _, _, filled) = drain(&surface, Some(outlet));
-    let mut reach = area.clone();
+    let mut reach = area.to_vec();
     reach[outlet] = true;
     let to_outlet = river_distances(window, &[outlet], &reach, 1.0);
     let farthest = (0..count)
         .filter(|&i| area[i] && to_outlet[i].is_finite())
         .map(|i| to_outlet[i])
         .fold(1.0, f64::max);
-    // The ground also rises near the outline away from the outlet, so the
-    // river keeps off the outline.
+    // The ground also rises near the edge of the area away from the outlet,
+    // so the river keeps off the edge.
     let band = TRACE_BAND * line.width / (FRAC_PI_2 * window.cell as f64 / window.face_size as f64);
     for i in (0..count).filter(|&i| area[i] && to_outlet[i].is_finite()) {
         let rim = (1.0 - smoothstep(edge[i] / band)) * smoothstep(to_outlet[i] / band);
@@ -1401,6 +1448,35 @@ fn trace_river(
     (river.len() >= 2).then_some(river)
 }
 
+/// The connected parts of the cells of `mask`, with the eight neighbors of
+/// each cell: the part of each cell, or `NONE` off the mask, and the number
+/// of cells of each part.
+fn area_parts(window: &Window, mask: &[bool]) -> (Vec<u32>, Vec<usize>) {
+    let mut part_of = vec![NONE; mask.len()];
+    let mut sizes = Vec::new();
+    let mut stack = Vec::new();
+    for start in 0..mask.len() {
+        if !mask[start] || part_of[start] != NONE {
+            continue;
+        }
+        let part = sizes.len() as u32;
+        let mut size = 0;
+        part_of[start] = part;
+        stack.push(start);
+        while let Some(i) = stack.pop() {
+            size += 1;
+            for j in window.neighbors(i) {
+                if j != NONE && mask[j as usize] && part_of[j as usize] == NONE {
+                    part_of[j as usize] = part;
+                    stack.push(j as usize);
+                }
+            }
+        }
+        sizes.push(size);
+    }
+    (part_of, sizes)
+}
+
 /// The cells of a river, from its source to its end. Two cells
 /// next to each other in the list are neighbors, and no cell is a neighbor
 /// of a later cell other than the next one. Thus a loop of the line is cut
@@ -1446,21 +1522,21 @@ fn chain_cells(line: &StrokeLine, window: &Window) -> Vec<usize> {
     chain
 }
 
-/// The rivers inside the outline and on `land`, in drawn order. A river
+/// The rivers inside the area and on `land`, in drawn order. A river
 /// with less than two points there is not used. The part of a river before
 /// its first place farther than `join` from each earlier river is not used.
 /// A river that then comes within `join` of an earlier river joins it, and
 /// it ends at the nearest place on that river.
 fn prepare_rivers(
     lines: &[StrokeLine],
-    outline: &OutlineGrid,
+    bounds: &AreaGrid,
     window: &Window,
     land: impl Fn(V3) -> bool,
     join: f64,
 ) -> Vec<River> {
     let mut rivers: Vec<River> = Vec::new();
     for line in lines {
-        let Some(clipped) = outline.clip(line, window, &land) else {
+        let Some(clipped) = bounds.clip(line, window, &land) else {
             continue;
         };
         // The distance to the nearest earlier river, the river, and the
@@ -1711,8 +1787,8 @@ struct Level {
     /// along that river of the nearest place, in radians.
     distance: Vec<f64>,
     along: Vec<f64>,
-    /// The distance of each cell to the outline, in radians. It is less than
-    /// zero outside the outline.
+    /// The distance of each cell to the edge of the area, in radians. It is
+    /// less than zero outside the area.
     edge: Vec<f64>,
     rain: Vec<f64>,
     /// The level of each cell before the basin.
@@ -1743,7 +1819,7 @@ struct GridFlow {
 impl Level {
     /// The grid with cells of half the size. It takes the change of this
     /// grid, and rough ground of `part` of the height of the relief. `rough`
-    /// gives the rough ground of a direction, a distance to the outline, and
+    /// gives the rough ground of a direction, a distance to the edge of the area, and
     /// a size, from about -1 to 1.
     fn finer(
         &self,
@@ -2296,43 +2372,44 @@ impl PartialOrd for Low {
     }
 }
 
-/// The outline of a basin on the cells of a window: its lines in cells, and
-/// for each cell the lines near it.
-struct OutlineGrid {
+/// The rings of the area of a basin on the cells of a window: their lines in
+/// cells, and for each cell the lines near it.
+struct AreaGrid {
     side: usize,
     lines: Vec<[f64; 4]>,
     bins: Vec<Vec<u32>>,
 }
 
-/// The lines of a bin of `OutlineGrid` are the lines that come nearer to the
+/// The lines of a bin of `AreaGrid` are the lines that come nearer to the
 /// cell than this number of cells.
 const OUTLINE_REACH: f64 = 2.0;
 
-impl OutlineGrid {
-    fn new(outline: &[V3], window: &Window) -> OutlineGrid {
+impl AreaGrid {
+    fn new(rings: &[Vec<V3>], window: &Window) -> AreaGrid {
         let side = window.cells;
         let cell = FRAC_PI_2 * window.cell as f64 / window.face_size as f64;
         // The lines are short, so they are straight in the cells of the
-        // window.
-        let mut places = Vec::new();
-        for k in 0..outline.len() {
-            let (a, b) = (outline[k], outline[(k + 1) % outline.len()]);
-            let steps = (angle(a, b) / (0.5 * cell)).ceil().max(1.0) as usize;
-            for s in 0..steps {
-                let t = s as f64 / steps as f64;
-                if let Some(place) =
-                    window.place(normalize(add(a, scale(add(b, scale(a, -1.0)), t))))
-                {
-                    places.push(place);
+        // window. Each ring closes on itself.
+        let mut lines: Vec<[f64; 4]> = Vec::new();
+        for ring in rings {
+            let mut places = Vec::new();
+            for k in 0..ring.len() {
+                let (a, b) = (ring[k], ring[(k + 1) % ring.len()]);
+                let steps = (angle(a, b) / (0.5 * cell)).ceil().max(1.0) as usize;
+                for s in 0..steps {
+                    let t = s as f64 / steps as f64;
+                    if let Some(place) =
+                        window.place(normalize(add(a, scale(add(b, scale(a, -1.0)), t))))
+                    {
+                        places.push(place);
+                    }
                 }
             }
-        }
-        let lines: Vec<[f64; 4]> = (0..places.len())
-            .map(|k| {
+            lines.extend((0..places.len()).map(|k| {
                 let (a, b) = (places[k], places[(k + 1) % places.len()]);
                 [a.0, a.1, b.0, b.1]
-            })
-            .collect();
+            }));
+        }
         let mut bins = vec![Vec::new(); side * side];
         let last = side as f64 - 1.0;
         for (k, l) in lines.iter().enumerate() {
@@ -2347,7 +2424,7 @@ impl OutlineGrid {
                 }
             }
         }
-        OutlineGrid { side, lines, bins }
+        AreaGrid { side, lines, bins }
     }
 
     /// The distance from a place to a line, in cells.
@@ -2378,13 +2455,13 @@ impl OutlineGrid {
         (best.0 <= OUTLINE_REACH).then_some(best)
     }
 
-    /// The distance from a place to the outline, in cells, if it is nearer
-    /// than `OUTLINE_REACH`.
+    /// The distance from a place to the nearest ring, in cells, if it is
+    /// nearer than `OUTLINE_REACH`.
     fn near(&self, u: f64, v: f64) -> Option<f64> {
         self.nearest(u, v).map(|n| n.0)
     }
 
-    /// True if a place is inside the outline.
+    /// True if a place is inside an odd number of rings.
     fn contains(&self, u: f64, v: f64) -> bool {
         let mut inside = false;
         for l in &self.lines {
@@ -2399,12 +2476,12 @@ impl OutlineGrid {
         inside
     }
 
-    /// The distance of each cell to the outline and to the sides of the
-    /// window, in cells. It is less than zero outside the outline.
+    /// The distance of each cell to the nearest ring and to the sides of the
+    /// window, in cells. It is less than zero outside the area.
     fn distances(&self) -> Vec<f64> {
         let side = self.side;
         let count = side * side;
-        // The cells inside the outline, row by row.
+        // The cells inside the area, row by row.
         let mut inside = vec![false; count];
         let mut crossings = Vec::new();
         for y in 0..side {
@@ -2425,7 +2502,7 @@ impl OutlineGrid {
                 }
             }
         }
-        // The cells near the outline have the exact distance and the nearest
+        // The cells near a ring have the exact distance and the nearest
         // line. The other cells take the nearest line of a neighbor.
         let center = |i: usize| ((i % side) as f64 + 0.5, (i / side) as f64 + 0.5);
         let mut distance = vec![f64::INFINITY; count];
@@ -2471,9 +2548,9 @@ impl OutlineGrid {
             .collect()
     }
 
-    /// The part of a main river inside the outline and on `land`, from its
-    /// first point there. The line ends where it leaves the outline or
-    /// reaches the sea.
+    /// The part of a river inside the area and on `land`, from its first
+    /// point there. The line ends where it leaves the area or reaches the
+    /// sea.
     fn clip(
         &self,
         line: &StrokeLine,
@@ -2493,7 +2570,7 @@ impl OutlineGrid {
                 river.push(p, 1.0);
                 last = Some(p);
             } else if let Some(mut a) = last {
-                // The place where the line leaves the outline.
+                // The place where the line leaves the area.
                 let mut b = p;
                 for _ in 0..30 {
                     let m = normalize(add(a, b));
@@ -2764,7 +2841,7 @@ mod tests {
     }
 
     fn line_of(n: usize, spec: BasinSpec, from: f64, to: f64, wave: f64) -> BasinLine {
-        let mut line = BasinLine::new(spec, &outline_of(from, to, wave), n);
+        let mut line = BasinLine::new(spec, &[outline_of(from, to, wave)], n);
         let steps = 40;
         for k in 0..=steps {
             let lon = from + (to + 1.0 - from) * k as f64 / steps as f64;
@@ -3097,7 +3174,7 @@ mod tests {
     #[test]
     fn an_outline_with_no_river_makes_a_basin() {
         for seed in [7, 20] {
-            let line = BasinLine::new(spec(2.0, seed), &outline_of(-20.0, 20.0, 2.0), N);
+            let line = BasinLine::new(spec(2.0, seed), &[outline_of(-20.0, 20.0, 2.0)], N);
             assert!(!line.has_river());
             let cut = basin(&ground(), &line);
             assert!(!cut.rects.is_empty());
@@ -3119,7 +3196,7 @@ mod tests {
 
     #[test]
     fn the_traced_river_is_the_same_for_equal_input() {
-        let line = BasinLine::new(spec(2.0, 7), &outline_of(-20.0, 20.0, 2.0), N);
+        let line = BasinLine::new(spec(2.0, 7), &[outline_of(-20.0, 20.0, 2.0)], N);
         let map = mountains_of(N);
         let a = basin(&map, &line);
         let b = basin(&map.snapshot(), &line.clone());
@@ -3369,7 +3446,7 @@ mod tests {
         for k in 0..=100 {
             outline.push(lonlat_to_dir(-20.0 + 40.0 * f64::from(k) / 100.0, -5.0));
         }
-        let mut line = BasinLine::new(spec(2.0, 7), &outline, N);
+        let mut line = BasinLine::new(spec(2.0, 7), &[outline], N);
         for k in 0..=40 {
             line.push(lonlat_to_dir(-15.0 + 36.0 * f64::from(k) / 40.0, 0.0));
         }
@@ -3521,7 +3598,7 @@ mod tests {
 
     #[test]
     fn the_cells_of_the_line_are_a_chain() {
-        let mut line = BasinLine::new(spec(2.0, 7), &outline_of(-20.0, 20.0, 0.0), N);
+        let mut line = BasinLine::new(spec(2.0, 7), &[outline_of(-20.0, 20.0, 0.0)], N);
         // A line with a loop.
         for k in 0..=60 {
             let t = k as f64 / 60.0;
@@ -3531,7 +3608,7 @@ mod tests {
                 3.0 - 3.0 * a.cos(),
             ));
         }
-        let window = basin_window(&line.outline, line.width, N);
+        let window = basin_window(&line.rings, line.width, N);
         let chain = chain_cells(&line.rivers[0], &window);
         let side = window.cells;
         for (k, &c) in chain.iter().enumerate() {
@@ -3546,30 +3623,35 @@ mod tests {
 
     #[test]
     fn a_line_of_one_point_is_not_a_river() {
-        // A line of one point makes the basin of the outline alone.
-        let outline = BasinLine::new(spec(2.0, 7), &outline_of(-20.0, 20.0, 0.0), N);
-        let mut line = outline.clone();
+        // A line of one point is not a river, so the area gets its traced
+        // main river.
+        let area = BasinLine::new(spec(2.0, 7), &[outline_of(-20.0, 20.0, 0.0)], N);
+        let traced = basin(&ground(), &area);
+        assert_eq!(traced.net.as_ref().unwrap().chains.len(), 1);
+        let mut line = area.clone();
         line.push(lonlat_to_dir(0.0, 0.0));
-        assert!(basin(&ground(), &line).rects == basin(&ground(), &outline).rects);
-        // A main river outside the outline makes no basin, and nor does an
-        // outline with no area.
-        let mut line = BasinLine::new(spec(2.0, 7), &outline_of(-20.0, 20.0, 0.0), N);
+        assert!(basin(&ground(), &line).rects == traced.rects);
+        // A river outside the area is not used either, and an area of no
+        // width makes no basin.
+        let mut line = area.clone();
         line.push(lonlat_to_dir(30.0, 0.0));
         line.push(lonlat_to_dir(40.0, 0.0));
-        assert!(basin(&ground(), &line).rects.is_empty());
+        let cut = basin(&ground(), &line);
+        assert!(cut.rects == traced.rects);
+        assert_eq!(river_points(&cut), river_points(&traced));
         let flat = [
             lonlat_to_dir(0.0, 0.0),
             lonlat_to_dir(10.0, 0.0),
             lonlat_to_dir(5.0, 0.0),
         ];
-        let line = BasinLine::new(spec(2.0, 7), &flat, N);
-        assert!(!line.has_outline());
+        let line = BasinLine::new(spec(2.0, 7), &[flat.to_vec()], N);
+        assert!(!line.has_area());
     }
 
     /// A basin in the outline of `outline_of(-20.0, 20.0, 0.0)`. Each river
     /// goes through places of longitude and latitude, in degrees.
     fn rivers_of(n: usize, spec: BasinSpec, rivers: &[&[(f64, f64)]]) -> BasinLine {
-        let mut line = BasinLine::new(spec, &outline_of(-20.0, 20.0, 0.0), n);
+        let mut line = BasinLine::new(spec, &[outline_of(-20.0, 20.0, 0.0)], n);
         for places in rivers {
             line.begin_river();
             line.push(lonlat_to_dir(places[0].0, places[0].1));
@@ -3788,7 +3870,7 @@ mod tests {
             height: var("RELIEF", 1500.0) / Elevation::default().meters_per_level(),
             ..spec(var("DENSITY", 2.0), var("SEED", 7.0) as u32)
         };
-        let mut line = BasinLine::new(spec, &outline, n);
+        let mut line = BasinLine::new(spec, &[outline], n);
         // With `RIVERS` 0, the basin has the outline only.
         for k in (0..=2000).filter(|_| var("RIVERS", 1.0) > 0.0) {
             let lon = from + (to + 1.0 - from) * f64::from(k) / 2000.0;
@@ -3900,5 +3982,105 @@ mod tests {
             }
         }
         std::fs::write(out_path("pgm"), out).unwrap();
+    }
+
+    /// A square ring of `half` degrees to each side of a place, counter
+    /// clockwise or clockwise.
+    fn square(lon: f64, lat: f64, half: f64, ccw: bool) -> Vec<V3> {
+        let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+        let mut ring = Vec::new();
+        for k in 0..4 {
+            let ((ax, ay), (bx, by)) = (corners[k], corners[(k + 1) % 4]);
+            for s in 0..50 {
+                let t = f64::from(s) / 50.0;
+                let (x, y) = (ax + (bx - ax) * t, ay + (by - ay) * t);
+                ring.push(lonlat_to_dir(lon + half * x, lat + half * y));
+            }
+        }
+        if !ccw {
+            ring.reverse();
+        }
+        ring
+    }
+
+    fn perimeter(ring: &[V3]) -> f64 {
+        (0..ring.len())
+            .map(|k| angle(ring[k], ring[(k + 1) % ring.len()]))
+            .sum()
+    }
+
+    #[test]
+    fn the_width_of_an_area_with_a_hole_does_not_depend_on_the_ring_direction() {
+        let (outer, hole) = (square(0.0, 0.0, 10.0, true), square(0.0, 0.0, 4.0, true));
+        // The two rings have the same center, so they have the same plane.
+        let area = |ring: &Vec<V3>| area_width(std::slice::from_ref(ring)) * perimeter(ring);
+        let want = (area(&outer) - area(&hole)) / (perimeter(&outer) + perimeter(&hole));
+        for (a, b) in [(true, true), (true, false), (false, true), (false, false)] {
+            let (outer, hole) = (square(0.0, 0.0, 10.0, a), square(0.0, 0.0, 4.0, b));
+            for rings in [[outer.clone(), hole.clone()], [hole, outer]] {
+                let width = area_width(&rings);
+                assert!((width - want).abs() < 1e-9 * want, "{width} {want}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_texels_in_a_hole_do_not_change() {
+        let hole = square(-5.0, 3.0, 2.5, true);
+        let line = BasinLine::new(spec(2.0, 7), &[outline_of(-20.0, 20.0, 0.0), hole], N);
+        let map = ground();
+        let cut = basin(&map, &line);
+        assert!(!cut.rects.is_empty());
+        let after = apply(&map, &cut);
+        for i in 0..=20 {
+            for j in 0..=20 {
+                let lon = -5.0 + 2.4 * (f64::from(i) / 10.0 - 1.0);
+                let lat = 3.0 + 2.4 * (f64::from(j) / 10.0 - 1.0);
+                let p = lonlat_to_dir(lon, lat);
+                assert_eq!(after.sample(p), map.sample(p), "{lon} {lat}");
+            }
+        }
+    }
+
+    /// The longitude of each cell of each river of a basin.
+    fn chain_lons(net: &BasinNet) -> Vec<Vec<f64>> {
+        let side = net.window.cells;
+        (net.chains.iter())
+            .map(|chain| {
+                (chain.iter())
+                    .map(|&c| dir_to_lonlat(net.window.cell_dir(c % side, c / side)).0)
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_part_with_no_river_gets_a_main_river() {
+        let rings = [square(-15.0, 0.0, 7.0, true), square(15.0, 0.0, 7.0, false)];
+        let line = BasinLine::new(spec(2.0, 7), &rings, N);
+        let cut = basin(&ground(), &line);
+        let lons = chain_lons(cut.net.as_ref().unwrap());
+        assert_eq!(lons.len(), 2);
+        let west = |chain: &Vec<f64>| chain.iter().all(|&lon| lon < 0.0);
+        let east = |chain: &Vec<f64>| chain.iter().all(|&lon| lon > 0.0);
+        assert!(lons.iter().all(|chain| chain.len() >= 2));
+        assert_eq!(lons.iter().filter(|chain| west(chain)).count(), 1);
+        assert_eq!(lons.iter().filter(|chain| east(chain)).count(), 1);
+    }
+
+    #[test]
+    fn a_part_with_a_drawn_river_gets_no_traced_river() {
+        let rings = [square(-15.0, 0.0, 7.0, true), square(15.0, 0.0, 7.0, true)];
+        let mut line = BasinLine::new(spec(2.0, 7), &rings, N);
+        for k in 0..=20 {
+            line.push(lonlat_to_dir(-20.0 + 13.0 * f64::from(k) / 20.0, 0.0));
+        }
+        let cut = basin(&ground(), &line);
+        let lons = chain_lons(cut.net.as_ref().unwrap());
+        // The drawn river is first, and the traced river of the other part
+        // is after it.
+        assert_eq!(lons.len(), 2);
+        assert!(lons[0].iter().all(|&lon| lon < 0.0));
+        assert!(lons[1].iter().all(|&lon| lon > 0.0));
     }
 }
