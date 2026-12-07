@@ -13,7 +13,7 @@ use vale_terrain::{ISLANDS_REACH, Mode};
 
 use crate::document::Document;
 use crate::globe::Canvas;
-use crate::globe::brush::{FIXED_FLOW, Sample, pen_flow, slerp};
+use crate::globe::brush::{AreaPaint, FIXED_FLOW, Sample, pen_flow, slerp};
 use crate::globe::combine::PolygonMode;
 use crate::globe::flat::FlatView;
 use crate::globe::math::V3;
@@ -1996,7 +1996,7 @@ fn map_card(ui: &egui::Ui, state: &mut AppState, rect: egui::Rect) {
 /// basin, at the bottom of the canvas. A held basin with a river also has
 /// the Undo river button.
 fn held_buttons(ui: &egui::Ui, state: &mut AppState, rect: egui::Rect) {
-    use super::panels::{APPLY, DISCARD, FLIP_SIDE, READY, UNDO_RIVER, UPDATING};
+    use super::panels::{APPLY, DISCARD, FLIP_SIDE, READY, UPDATING};
     let globe = &mut state.globe;
     if globe.holding().is_none() {
         return finish_state(ui, globe, rect);
@@ -2018,9 +2018,6 @@ fn held_buttons(ui: &egui::Ui, state: &mut AppState, rect: egui::Rect) {
                     }
                     if ui.button(DISCARD).clicked() {
                         globe.discard_held();
-                    }
-                    if globe.basin_rivers() > 0 && ui.button(UNDO_RIVER).clicked() {
-                        globe.undo_river();
                     }
                     if globe.holding() == Some(Mode::Trench) && ui.button(FLIP_SIDE).clicked() {
                         globe.flip_trench();
@@ -2463,12 +2460,10 @@ pub(super) fn paint_canvas(
             );
         }
     }
-    // A basin takes its size from its outline, and the pen draws the center
-    // line of an ocean ridge or a trench, so they have no brush circle.
-    let line = matches!(
-        globe.brush.mode,
-        Mode::Basin | Mode::OceanRidge | Mode::Trench
-    );
+    // The pen draws the center line of an ocean ridge or a trench, and a
+    // river of a basin, so they have no brush circle.
+    let river = globe.brush.mode == Mode::Basin && globe.brush.area_paint == AreaPaint::River;
+    let line = river || matches!(globe.brush.mode, Mode::OceanRidge | Mode::Trench);
     let circle = globe.brushing() && !line;
     if let Some(pos) = globe.input.pos.filter(|_| circle) {
         let globe_radius = globe.radius();
@@ -2512,21 +2507,8 @@ pub(super) fn paint_canvas(
         let stroke = egui::Stroke::new(1.0, egui::Color32::from_white_alpha(170));
         painter.circle_stroke(pos, globe.line.brush_size, stroke);
     }
-    // The outline of a basin and its rivers show until the basin arrives.
-    if let Some((outline, rivers)) = globe.basin_preview() {
-        let shade = egui::Stroke::new(3.5, egui::Color32::from_black_alpha(90));
-        let line = egui::Stroke::new(1.5, egui::Color32::from_white_alpha(220));
-        if outline.len() > 2 {
-            painter.add(egui::Shape::closed_line(outline.clone(), shade));
-            painter.add(egui::Shape::closed_line(outline, line));
-        }
-        for river in rivers.into_iter().filter(|r| r.len() > 1) {
-            painter.line(river.clone(), shade);
-            painter.line(river, line);
-        }
-    }
-    if let Some(preview) = globe.mountains_preview() {
-        mountains_preview(&painter, &preview);
+    if let Some(preview) = globe.area_preview() {
+        area_preview(&painter, &preview);
     }
     if let Some(axis) = globe.trench_axis() {
         // The line and the teeth are one path, so one shade goes around
@@ -2555,12 +2537,6 @@ pub(super) fn paint_canvas(
         let line = egui::Stroke::new(1.5, egui::Color32::from_white_alpha(220));
         painter.line(zone.clone(), shade);
         painter.line(zone, line);
-    }
-    if let Some(outline) = globe.outline_preview().filter(|o| o.len() > 1) {
-        let shade = egui::Stroke::new(3.5, egui::Color32::from_black_alpha(90));
-        let line = egui::Stroke::new(1.5, egui::Color32::from_white_alpha(220));
-        painter.line(outline.clone(), shade);
-        painter.line(outline, line);
     }
     // The stroke of the layer, or a plain white one.
     let entries = state.doc.frame.entries.iter();
@@ -2624,14 +2600,19 @@ pub(super) fn paint_canvas(
     }
 }
 
-/// The outline of the area of the Mountains mode, and the outline of the band
-/// of the mountains stroke. The band is gray in Subtract.
-fn mountains_preview(painter: &egui::Painter, preview: &crate::globe::MountainsPreview) {
+/// The outline of the area of the Mountains mode or the Basin mode, the
+/// outline of the band of the stroke, and the rivers of a basin. The band is
+/// gray in Subtract.
+fn area_preview(painter: &egui::Painter, preview: &crate::globe::AreaPreview) {
     let shade = egui::Stroke::new(3.5, egui::Color32::from_black_alpha(90));
     let line = egui::Stroke::new(1.5, egui::Color32::from_white_alpha(220));
     for ring in preview.outline.iter().filter(|r| r.len() > 2) {
         painter.add(egui::Shape::closed_line(ring.clone(), shade));
         painter.add(egui::Shape::closed_line(ring.clone(), line));
+    }
+    for river in preview.rivers.iter().filter(|r| r.len() > 1) {
+        painter.line(river.clone(), shade);
+        painter.line(river.clone(), line);
     }
     let color = if preview.subtract {
         egui::Color32::from_gray(150)

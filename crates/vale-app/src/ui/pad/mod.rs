@@ -3082,10 +3082,6 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     if mode == Mode::Scarp {
         hint_rows(ui, panels::SCARP_HINT);
     }
-    // The outline sets the size of a basin.
-    if mode == Mode::Basin {
-        basin_rows(ui, &state.globe);
-    }
     let world_km = state.doc.project.world.radius_km;
     let radius_km = state.globe.brush.radius_km(state.globe.radius(), world_km);
     let row = |ui: &mut egui::Ui, controls: &mut Controls, state: &mut AppState, slider| {
@@ -3852,14 +3848,6 @@ fn flatten_rows(
     widgets::switch_row(ui, controls, PICK_LEVEL, PICK_LEVEL, pick);
 }
 
-/// The hint of the basin mode.
-fn basin_rows(ui: &mut egui::Ui, globe: &crate::globe::Globe) {
-    ui.add_space(8.0);
-    let text = egui::RichText::new(panels::basin_hint(globe)).color(theme::MUTE);
-    ui.add(egui::Label::new(text).selectable(false));
-    ui.add_space(8.0);
-}
-
 /// A row with a hint.
 fn hint_rows(ui: &mut egui::Ui, hint: &str) {
     ui.add_space(8.0);
@@ -4462,7 +4450,7 @@ const HELD_STATE: f32 = 132.0;
 
 /// The card of a held ocean ridge or basin, at the bottom of the canvas
 /// above the readout: its state, and the Discard and Apply buttons. A held
-/// basin with a river also has the Undo river button. An open panel pushes
+/// trench also has the Flip side button. An open panel pushes
 /// the card to its right. On a narrow screen, the card leaves out the text
 /// of the state, and the buttons get narrower.
 fn held_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, rects: &Rects) {
@@ -4473,9 +4461,6 @@ fn held_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls,
     // The stroke follows the settings.
     let spinner = globe.held_updating();
     let mut buttons = vec![(panels::DISCARD, theme::WARN)];
-    if globe.basin_rivers() > 0 {
-        buttons.push((panels::UNDO_RIVER, theme::ACCENT));
-    }
     if globe.holding() == Some(Mode::Trench) {
         buttons.push((panels::FLIP_SIDE, theme::ACCENT));
     }
@@ -4546,7 +4531,6 @@ fn held_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls,
     match clicked {
         Some(panels::DISCARD) => globe.discard_held(),
         Some(panels::APPLY) => globe.apply_held(),
-        Some(panels::UNDO_RIVER) => globe.undo_river(),
         Some(panels::FLIP_SIDE) => globe.flip_trench(),
         _ => {}
     }

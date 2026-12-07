@@ -64,8 +64,8 @@ use crate::extent::GpuExtent;
 use crate::pen::Pen;
 use basin::Basiner;
 use brush::{
-    Backlog, BrushSettings, FRAME_PASSES, FRAME_TEXELS, STAMP_SPACING, Sample, Stroke, plan_texels,
-    set_world,
+    AreaPaint, Backlog, BrushSettings, FRAME_PASSES, FRAME_TEXELS, STAMP_SPACING, Sample, Stroke,
+    plan_texels, set_world,
 };
 use combine::PolygonMode;
 pub use detail::DetailRequest;
@@ -187,8 +187,9 @@ const RIDGE_PIECE_TEXELS: usize = 1 << 19;
 /// A stroke that starts closer to the line of a held ocean ridge than this
 /// many radii of the ridge draws a fracture zone of it.
 const FRACTURE_REACH: f64 = 1.5;
-/// The shortest time between two builds of a Mountains area while the pen paints.
-const MOUNTAINS_GAP: std::time::Duration = std::time::Duration::from_millis(150);
+/// The shortest time between two bands of an area stroke while the pen
+/// paints. A Mountains area builds at most once in this time.
+const AREA_GAP: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// A stroke of the line tool, the polygon tool, or the Polygon brush.
 pub struct LineStroke {
@@ -554,14 +555,12 @@ struct Ranging {
     done: bool,
 }
 
-/// The held area of the Mountains mode. While the pen paints, the area
-/// with the band of the stroke so far goes to the worker, and the texels of
-/// each build go to the GPU. Each later stroke changes the same area, until
-/// it is applied or discarded.
-struct Mountaining {
+/// A stroke that paints the band of an area. The band joins the area from
+/// before the stroke, or leaves it.
+struct AreaStroke {
     /// The place and the pressure of each point of the stroke.
     points: Vec<(V3, f64)>,
-    /// The band of the last request.
+    /// The band of the points in `asked`.
     band: area::Rings,
     /// The brush radius, in radians.
     radius: f64,
@@ -571,11 +570,74 @@ struct Mountaining {
     /// The first place that the area got paint. `None` until the first
     /// point of a new area.
     anchor: Option<V3>,
-    /// The area of the last request.
+    /// The area with the band.
     area: area::Rings,
-    /// The number of points in the last request, and its time.
+    /// The number of points in the band, and the time of the band.
     asked: usize,
     asked_at: Option<Instant>,
+}
+
+impl AreaStroke {
+    fn new(subtract: bool) -> AreaStroke {
+        AreaStroke {
+            points: Vec::new(),
+            band: Vec::new(),
+            radius: 0.0,
+            subtract,
+            before: Vec::new(),
+            anchor: None,
+            area: Vec::new(),
+            asked: 0,
+            asked_at: None,
+        }
+    }
+
+    /// Starts the next stroke on the area.
+    fn next_stroke(&mut self, subtract: bool) {
+        let area = self.area.clone();
+        self.reset(area);
+        self.subtract = subtract;
+    }
+
+    /// Sets the area, with no stroke on it.
+    fn reset(&mut self, area: area::Rings) {
+        self.before = area.clone();
+        self.area = area;
+        self.points.clear();
+        self.band.clear();
+        (self.asked, self.asked_at) = (0, None);
+    }
+
+    fn extend(&mut self, stamps: &[Stamp]) {
+        for stamp in stamps {
+            self.anchor.get_or_insert(stamp.center);
+            self.points.push((stamp.center, stamp.flow));
+        }
+    }
+
+    /// True if points came after the last band.
+    fn fresh(&self) -> bool {
+        self.points.len() > self.asked
+    }
+
+    /// Makes the band of the points, and the area with it.
+    fn update(&mut self, now: Instant) {
+        let Some(anchor) = self.anchor.filter(|_| self.fresh()) else {
+            return;
+        };
+        self.band = area::band(&self.points, self.radius);
+        let (before, band) = (&self.before, &self.band);
+        self.area = area::combine(before, (band, self.radius), self.subtract, anchor);
+        (self.asked, self.asked_at) = (self.points.len(), Some(now));
+    }
+}
+
+/// The held area of the Mountains mode. While the pen paints, the area
+/// with the band of the stroke so far goes to the worker, and the texels of
+/// each build go to the GPU. Each later stroke changes the same area, until
+/// it is applied or discarded.
+struct Mountaining {
+    paint: AreaStroke,
     /// The last area of the stroke went to the worker.
     last: bool,
     /// The texels of the last area went to the GPU.
@@ -591,15 +653,7 @@ struct Mountaining {
 impl Mountaining {
     fn new(subtract: bool) -> Mountaining {
         Mountaining {
-            points: Vec::new(),
-            band: Vec::new(),
-            radius: 0.0,
-            subtract,
-            before: Vec::new(),
-            anchor: None,
-            area: Vec::new(),
-            asked: 0,
-            asked_at: None,
+            paint: AreaStroke::new(subtract),
             last: false,
             done: false,
             rebuild: false,
@@ -610,39 +664,133 @@ impl Mountaining {
 
     /// Starts the next stroke on the area.
     fn next_stroke(&mut self, subtract: bool) {
-        self.before = self.area.clone();
-        self.points.clear();
-        self.band.clear();
-        self.subtract = subtract;
-        (self.asked, self.asked_at) = (0, None);
+        self.paint.next_stroke(subtract);
         (self.last, self.done) = (false, false);
-    }
-
-    fn extend(&mut self, stamps: &[Stamp]) {
-        for stamp in stamps {
-            self.anchor.get_or_insert(stamp.center);
-            self.points.push((stamp.center, stamp.flow));
-        }
     }
 }
 
-/// The rivers of a basin stroke, in the outline of the basin. Each time the
-/// pen goes up, the worker makes the basin, and its texels go to the GPU.
+/// The area of a held basin and its number of rivers after one stroke.
+#[derive(Clone)]
+struct BasinStep {
+    area: area::Rings,
+    rivers: usize,
+}
+
+/// A basin: its area, its rivers, and the stroke that paints the area or
+/// draws a river. At the end of each stroke of a held basin, the worker
+/// makes the basin again, and its texels go to the GPU.
 struct Basining {
-    line: BasinLine,
-    /// The line went to the worker.
-    asked: bool,
-    /// The texels of the basin went to the GPU.
+    paint: AreaStroke,
+    /// The stroke draws a river.
+    river: bool,
+    /// The points of the river of the stroke.
+    drawing: Vec<V3>,
+    /// The rivers, with the rivers that an undo took back.
+    rivers: Vec<Vec<V3>>,
+    /// The basin after each stroke, and the strokes that an undo took back.
+    history: Vec<BasinStep>,
+    redo: Vec<BasinStep>,
+    spec: BasinSpec,
+    /// The basin waits for its request to the worker.
+    stale: bool,
+    /// The texels of the last request went to the GPU, or no request is out.
     done: bool,
-    /// The texels of a basin with other settings are on the GPU.
-    shown: bool,
 }
 
 impl Basining {
-    fn extend(&mut self, stamps: &[Stamp]) {
-        for stamp in stamps {
-            self.line.push(stamp.center);
+    fn new(paint: AreaPaint, spec: BasinSpec) -> Basining {
+        Basining {
+            paint: AreaStroke::new(paint == AreaPaint::Subtract),
+            river: paint == AreaPaint::River,
+            drawing: Vec::new(),
+            rivers: Vec::new(),
+            history: Vec::new(),
+            redo: Vec::new(),
+            spec,
+            stale: false,
+            done: true,
         }
+    }
+
+    /// Starts the next stroke on the basin.
+    fn next_stroke(&mut self, paint: AreaPaint) {
+        self.paint.next_stroke(paint == AreaPaint::Subtract);
+        self.river = paint == AreaPaint::River;
+        self.drawing.clear();
+    }
+
+    fn extend(&mut self, stamps: &[Stamp]) {
+        if self.river {
+            self.drawing.extend(stamps.iter().map(|s| s.center));
+        } else {
+            self.paint.extend(stamps);
+        }
+    }
+
+    /// The number of rivers of the basin.
+    fn river_count(&self) -> usize {
+        self.history.last().map_or(0, |s| s.rivers)
+    }
+
+    /// Ends the stroke. Returns true if it changed the basin. A river needs
+    /// two points.
+    fn end_stroke(&mut self, now: Instant) -> bool {
+        let mut rivers = self.river_count();
+        if self.river {
+            // A tap gives two stamps at one place.
+            self.drawing.dedup();
+            if self.drawing.len() < 2 {
+                self.drawing.clear();
+                return false;
+            }
+            self.rivers.truncate(rivers);
+            self.rivers.push(std::mem::take(&mut self.drawing));
+            rivers += 1;
+        } else {
+            if self.paint.points.is_empty() {
+                return false;
+            }
+            self.paint.update(now);
+        }
+        self.rivers.truncate(rivers);
+        self.redo.clear();
+        let area = self.paint.area.clone();
+        self.history.push(BasinStep { area, rivers });
+        self.stale = true;
+        true
+    }
+
+    /// Takes back the last stroke, or paints the stroke that the last undo
+    /// took back again.
+    fn step(&mut self, undo: bool) {
+        let moved = if undo {
+            self.history.pop().map(|s| self.redo.push(s))
+        } else {
+            self.redo.pop().map(|s| self.history.push(s))
+        };
+        if moved.is_some() {
+            let area = self.history.last().map(|s| s.area.clone());
+            self.paint.reset(area.unwrap_or_default());
+            self.stale = true;
+        }
+    }
+
+    /// True if the texels follow the area, the rivers, and the settings.
+    fn idle(&self) -> bool {
+        self.done && !self.stale
+    }
+
+    /// The line of the area and the rivers.
+    fn line(&self, face_size: usize) -> BasinLine {
+        let rings = area::ring_dirs(&self.paint.area);
+        let mut line = BasinLine::new(self.spec, &rings, face_size);
+        for river in &self.rivers[..self.river_count()] {
+            line.begin_river();
+            for &dir in river {
+                line.push(dir);
+            }
+        }
+        line
     }
 }
 
@@ -828,7 +976,7 @@ struct Active {
     /// `Some`: the stroke is an ocean ridge, range, hotspot track, or trench
     /// stroke.
     ridge: Option<Ridging>,
-    /// `Some`: the stroke draws the rivers of a basin.
+    /// `Some`: the stroke paints the area of a basin or draws a river.
     basin: Option<Basining>,
     /// `Some`: the stroke is an island chain stroke.
     island: Option<Islanding>,
@@ -837,10 +985,8 @@ struct Active {
     /// `Some`: the stroke is a seamounts, abyssal hills, margin, plateau, or
     /// scarp stroke.
     sea: Option<SeaStroke>,
-    /// `Some`: the stroke draws the outline of a basin. It changes no texels.
-    outline: Option<Vec<V3>>,
-    /// `Some`: the stroke is an ocean ridge stroke, a trench stroke, or the
-    /// rivers of a basin. Its texels wait for `apply_held`.
+    /// `Some`: the stroke is an ocean ridge stroke, a trench stroke, a
+    /// basin, or a Mountains area. Its texels wait for `apply_held`.
     held: Option<Held>,
     /// The pen is up. Stamps of the stroke can still wait in the backlog.
     ended: bool,
@@ -940,16 +1086,18 @@ const TOOTH_SPACING: f32 = 28.0;
 const TOOTH_WIDTH: f32 = 11.0;
 const TOOTH_HEIGHT: f32 = 8.0;
 
-/// The held area of the Mountains mode in screen points, and the band of the
-/// mountains stroke while the pen is down.
+/// The held area of the Mountains mode or the Basin mode in screen points,
+/// the band of the stroke while the pen is down, and the rivers of a basin.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct MountainsPreview {
+pub struct AreaPreview {
     /// The rings of the area. Each ring closes.
     pub outline: Vec<Vec<Pos2>>,
     /// The rings of the band of the stroke. Each ring closes.
     pub band: Vec<Vec<Pos2>>,
     /// The band leaves the area.
     pub subtract: bool,
+    /// The rivers of a basin, with the river that the pen draws.
+    pub rivers: Vec<Vec<Pos2>>,
 }
 
 /// The axis of a trench in screen points: its outline, and its teeth.
@@ -3053,38 +3201,54 @@ impl Globe {
         self.line_stroke.as_ref().map(|s| s.screen.as_slice())
     }
 
-    /// The held area of the Mountains mode, and the band of the mountains stroke
-    /// while the pen is down, in the Mountains mode.
-    pub fn mountains_preview(&self) -> Option<MountainsPreview> {
-        if self.tool != Tool::Brush || self.brush.mode != Mode::Mountains {
+    /// The held area of the Mountains mode or the Basin mode, the band of
+    /// the stroke while the pen is down, and the rivers of a basin with the
+    /// river that the pen draws.
+    pub fn area_preview(&self) -> Option<AreaPreview> {
+        if self.tool != Tool::Brush || !matches!(self.brush.mode, Mode::Mountains | Mode::Basin) {
             return None;
         }
-        let active = self.stroke.as_ref()?;
-        let paint = active.mountains.as_ref()?;
-        let screen = |rings: &[Vec<snap::PathVertex>]| -> Vec<Vec<Pos2>> {
+        let active = self
+            .stroke
+            .as_ref()
+            .filter(|a| !a.ended || a.held.is_some())?;
+        // A point closer to the last point than 1.5 points is left out.
+        let screen = |dirs: &mut dyn Iterator<Item = V3>| -> Vec<Pos2> {
+            let mut out: Vec<Pos2> = Vec::new();
+            for pos in dirs.filter_map(|dir| self.project(dir)) {
+                match out.last() {
+                    Some(last) if last.distance(pos) < 1.5 => {}
+                    _ => out.push(pos),
+                }
+            }
+            out
+        };
+        let rings = |rings: &[Vec<snap::PathVertex>]| -> Vec<Vec<Pos2>> {
             (rings.iter())
-                .map(|ring| {
-                    let points = ring.iter().filter_map(|v| self.project(v.dir()));
-                    let mut out: Vec<Pos2> = Vec::new();
-                    for pos in points {
-                        match out.last() {
-                            Some(last) if last.distance(pos) < 1.5 => {}
-                            _ => out.push(pos),
-                        }
-                    }
-                    out
-                })
+                .map(|ring| screen(&mut ring.iter().map(|v| v.dir())))
                 .collect()
+        };
+        let (paint, rivers) = match (&active.mountains, &active.basin) {
+            (Some(mountains), _) => (&mountains.paint, Vec::new()),
+            (None, Some(basin)) => {
+                let kept = basin.rivers[..basin.river_count()].iter();
+                let drawing = (basin.river && !active.ended).then_some(&basin.drawing);
+                let rivers = kept.chain(drawing);
+                let rivers = rivers.map(|r| screen(&mut r.iter().copied())).collect();
+                (&basin.paint, rivers)
+            }
+            (None, None) => return None,
         };
         let band = if active.ended {
             Vec::new()
         } else {
-            screen(&paint.band)
+            rings(&paint.band)
         };
-        Some(MountainsPreview {
-            outline: screen(&paint.area),
+        Some(AreaPreview {
+            outline: rings(&paint.area),
             band,
             subtract: paint.subtract,
+            rivers,
         })
     }
 
@@ -3112,36 +3276,6 @@ impl Globe {
     pub fn reshape_preview(&self) -> Option<Uuid> {
         let stroke = self.line_stroke.as_ref()?;
         stroke.reshape.filter(|_| stroke.mode == PolygonMode::New)
-    }
-
-    /// The lines of a basin in screen points: the outline, which closes,
-    /// and the rivers. They show until their basin goes to the GPU, and
-    /// while the basin is held.
-    pub fn basin_preview(&self) -> Option<(Vec<Pos2>, Vec<Vec<Pos2>>)> {
-        // A point closer to the last point than 1.5 points is left out.
-        let screen = |dirs: &[V3]| -> Vec<Pos2> {
-            let mut points: Vec<Pos2> = Vec::new();
-            for pos in dirs.iter().filter_map(|&dir| self.project(dir)) {
-                match points.last() {
-                    Some(last) if last.distance(pos) < 1.5 => {}
-                    _ => points.push(pos),
-                }
-            }
-            points
-        };
-        let active = self.stroke.as_ref();
-        if active.is_some_and(|a| a.outline.is_some()) {
-            return None;
-        }
-        if let Some(active) = active
-            && let Some(basin) = &active.basin
-        {
-            return (!basin.done || active.held.is_some()).then(|| {
-                let rivers = (0..basin.line.rivers()).map(|k| screen(&basin.line.river(k)));
-                (screen(basin.line.outline()), rivers.collect())
-            });
-        }
-        None
     }
 
     /// The center line of an ocean ridge or a trench in screen points, while
@@ -3242,25 +3376,6 @@ impl Globe {
             lines.push(screen(guide, self.input.pos));
         }
         lines
-    }
-
-    /// The outline of a basin while the pen draws it, in screen points. It
-    /// ends at the pen and does not close.
-    pub fn outline_preview(&self) -> Option<Vec<Pos2>> {
-        let outline = self.stroke.as_ref()?.outline.as_ref()?;
-        let mut points: Vec<Pos2> = Vec::new();
-        let pen = self.input.pos.into_iter();
-        for pos in outline
-            .iter()
-            .filter_map(|&dir| self.project(dir))
-            .chain(pen)
-        {
-            match points.last() {
-                Some(last) if last.distance(pos) < 1.5 => {}
-                _ => points.push(pos),
-            }
-        }
-        Some(points)
     }
 
     /// The last stroke of the line or polygon tool that ended.
@@ -3450,50 +3565,65 @@ impl Globe {
     /// True if an undo can put back the heightmap from before the last
     /// stroke, or change or discard the held stroke.
     pub fn can_undo(&self) -> bool {
-        if let Some((undo, _)) = self.mountain_steps() {
+        if let Some((undo, _, _)) = self.area_steps() {
             return undo;
         }
         self.holding().is_some() || (!self.busy() && self.map.can_undo())
     }
 
-    /// Whether the held area of the Mountains mode can take back a stroke, and
-    /// whether it can paint one again. `None` if no mountains area is held.
-    fn mountain_steps(&self) -> Option<(bool, bool)> {
-        if self.holding() != Some(Mode::Mountains) {
-            return None;
+    /// Whether the held area of the Mountains mode or the held basin can take
+    /// back a stroke, whether it can paint one again, and its number of
+    /// strokes. `None` if no area is held.
+    fn area_steps(&self) -> Option<(bool, bool, usize)> {
+        let active = self.stroke.as_ref()?;
+        match self.holding()? {
+            Mode::Mountains => {
+                let mountains = active.mountains.as_ref()?;
+                let idle = mountains.done && !mountains.rebuild;
+                let strokes = mountains.history.len();
+                Some((
+                    idle && strokes > 0,
+                    idle && !mountains.redo.is_empty(),
+                    strokes,
+                ))
+            }
+            Mode::Basin => {
+                let basin = active.basin.as_ref()?;
+                let strokes = basin.history.len();
+                Some((strokes > 0, !basin.redo.is_empty(), strokes))
+            }
+            _ => None,
         }
-        let paint = self.stroke.as_ref()?.mountains.as_ref()?;
-        let idle = paint.done && !paint.rebuild;
-        Some((
-            idle && !paint.history.is_empty(),
-            idle && !paint.redo.is_empty(),
-        ))
     }
 
-    /// Takes back the last stroke of the held Mountains area, or paints the
-    /// stroke that the last undo took back again. The heightmap and its
-    /// undo steps do not change.
-    fn mountain_step(&mut self, step: MountainStep) {
+    /// Takes back the last stroke of the held area, or paints the stroke
+    /// that the last undo took back again. The heightmap and its undo steps
+    /// do not change.
+    fn area_step(&mut self, step: MountainStep) {
         let (km, seed) = (self.world_km, self.world_seed);
-        let Some(paint) = self.stroke.as_mut().and_then(|a| a.mountains.as_mut()) else {
+        let Some(active) = self.stroke.as_mut() else {
             return;
         };
-        let Some(anchor) = paint.anchor else {
+        if let Some(basin) = &mut active.basin {
+            basin.step(step == MountainStep::Undo);
+            return;
+        }
+        let Some(mountains) = &mut active.mountains else {
+            return;
+        };
+        let Some(anchor) = mountains.paint.anchor else {
             return;
         };
         let moved = match step {
-            MountainStep::Undo => paint.history.pop().map(|a| paint.redo.push(a)),
-            _ => paint.redo.pop().map(|a| paint.history.push(a)),
+            MountainStep::Undo => (mountains.history.pop()).map(|a| mountains.redo.push(a)),
+            _ => (mountains.redo.pop()).map(|a| mountains.history.push(a)),
         };
         if moved.is_none() {
             return;
         }
-        paint.area = paint.history.last().cloned().unwrap_or_default();
-        paint.before = paint.area.clone();
-        paint.points.clear();
-        paint.band.clear();
-        (paint.asked, paint.asked_at) = (0, None);
-        (paint.last, paint.done) = (true, false);
+        let area = mountains.history.last().cloned().unwrap_or_default();
+        mountains.paint.reset(area);
+        (mountains.last, mountains.done) = (true, false);
         let settings = self.brush.mountains_area(Vec::new(), anchor, km, seed);
         self.mountaineer.request(Some(settings), step);
     }
@@ -3510,15 +3640,14 @@ impl Globe {
             ridge.resend();
             return true;
         }
-        // An undo of the first stroke of a held Mountains area discards it.
-        if let Some((undo, _)) = self.mountain_steps() {
-            let first = self.stroke.as_ref().and_then(|a| a.mountains.as_ref());
-            if !undo || first.is_some_and(|r| r.history.len() > 1) {
-                if undo {
-                    self.mountain_step(MountainStep::Undo);
-                }
-                return undo;
+        // An undo of the first stroke of a held area discards it.
+        if let Some((undo, _, strokes)) = self.area_steps()
+            && (!undo || strokes > 1)
+        {
+            if undo {
+                self.area_step(MountainStep::Undo);
             }
+            return undo;
         }
         if self.holding().is_some() {
             self.discard_held();
@@ -3528,19 +3657,18 @@ impl Globe {
     }
 
     pub fn can_redo(&self) -> bool {
-        if let Some((_, redo)) = self.mountain_steps() {
+        if let Some((_, redo, _)) = self.area_steps() {
             return redo;
         }
         !self.busy() && self.map.can_redo()
     }
 
-    /// Puts back the last stroke that `undo` took away.
     /// Puts back the last stroke that `undo` took away, or paints the last
-    /// stroke of a held Mountains area that an undo took back again.
+    /// stroke of a held area that an undo took back again.
     pub fn redo(&mut self) -> bool {
-        if let Some((_, redo)) = self.mountain_steps() {
+        if let Some((_, redo, _)) = self.area_steps() {
             if redo {
-                self.mountain_step(MountainStep::Redo);
+                self.area_step(MountainStep::Redo);
             }
             return redo;
         }
@@ -4076,7 +4204,7 @@ impl Globe {
         self.mountains(now);
         self.volcanoes();
         self.margin();
-        self.basin();
+        self.basin(now);
         self.island_chain();
         self.send_stamps(now);
         if let Some(active) = &mut self.stroke
@@ -4202,23 +4330,20 @@ impl Globe {
         while let Some(&input) = self.inputs.front() {
             match input {
                 Input::Down => {
-                    // A new stroke on a held basin draws one more river of
-                    // it, in the same undo step.
+                    // A new stroke on a held basin changes its area or draws
+                    // a river, in the same undo step. It does not wait for
+                    // the worker.
                     if self.tool == Tool::Brush && self.brush.mode == Mode::Basin {
                         let active = self.stroke.as_mut().filter(|a| a.ended);
                         let held = active.filter(|a| a.held.as_ref().is_some_and(|h| !h.apply));
                         if let Some(active) = held
                             && let Some(basin) = &mut active.basin
                         {
-                            self.basiner.cancel();
-                            basin.line.begin_river();
-                            // The texels of the basin before the river are
-                            // on the GPU, or they are on the way.
-                            basin.shown |= basin.asked;
-                            (basin.asked, basin.done) = (false, false);
+                            basin.next_stroke(self.brush.area_paint);
                             active.stroke = Stroke::default();
                             active.sampled = None;
                             active.ended = false;
+                            active.finishing = None;
                             self.inputs.pop_front();
                             continue;
                         }
@@ -4327,6 +4452,12 @@ impl Globe {
                         self.mountaineer.cancel();
                         Mountaining::new(self.brush.area_subtract())
                     });
+                    let basin = (self.brush.mode == Mode::Basin).then(|| {
+                        self.basiner.cancel();
+                        let rain = self.world_rain;
+                        let spec = self.brush.basin_spec(self.world_km, self.world_seed, rain);
+                        Basining::new(self.brush.area_paint, spec)
+                    });
                     self.stroke = Some(Active {
                         id: self.strokes,
                         stroke: Stroke::default(),
@@ -4335,11 +4466,10 @@ impl Globe {
                         erode,
                         uplift,
                         ridge: None,
-                        basin: None,
+                        basin,
                         island: None,
                         mountains,
                         sea,
-                        outline: None,
                         held: None,
                         ended: false,
                         reading: None,
@@ -4349,10 +4479,10 @@ impl Globe {
                 Input::Sample(sample, time) => {
                     if let Some(active) = self.stroke.as_mut().filter(|a| !a.ended) {
                         // The first sample gives the radius of the line.
-                        // A river of a held basin and a fracture zone of a
-                        // held ocean ridge are not new strokes.
+                        // A fracture zone of a held ocean ridge is not a new
+                        // stroke.
                         let guide = active.ridge.as_ref().is_some_and(|r| r.guide.is_some());
-                        if active.sampled.is_none() && active.basin.is_none() && !guide {
+                        if active.sampled.is_none() && !guide {
                             let (km, seed, n) =
                                 (self.world_km, self.world_seed, self.map.face_size());
                             active.ridge = line_of(&self.brush, km, seed, n, sample.radius);
@@ -4361,8 +4491,11 @@ impl Globe {
                                     Islanding::new(&self.brush, km, seed, n, sample.radius);
                                 active.island = Some(island);
                             }
-                            if let Some(paint) = &mut active.mountains {
-                                paint.radius = sample.radius;
+                            if let Some(mountains) = &mut active.mountains {
+                                mountains.paint.radius = sample.radius;
+                            }
+                            if let Some(basin) = &mut active.basin {
+                                basin.paint.radius = sample.radius;
                             }
                             // The first stroke of the Mountains mode starts a held
                             // area.
@@ -4379,11 +4512,6 @@ impl Globe {
                                     changed: time,
                                     apply: false,
                                 });
-                            }
-                            // A basin stroke draws the outline. The later
-                            // strokes of the held basin draw its rivers.
-                            if self.brush.mode == Mode::Basin {
-                                active.outline = Some(Vec::new());
                             }
                             let spec = match &active.ridge {
                                 Some(Ridging {
@@ -4436,12 +4564,9 @@ impl Globe {
                                 island.extend(&stamps);
                                 stamps.clear();
                             }
-                            if let Some(paint) = &mut active.mountains {
-                                paint.extend(&stamps);
+                            if let Some(mountains) = &mut active.mountains {
+                                mountains.paint.extend(&stamps);
                                 stamps.clear();
-                            }
-                            if let Some(outline) = &mut active.outline {
-                                outline.extend(stamps.drain(..).map(|s| s.center));
                             }
                             if let Some(sea) = &mut active.sea {
                                 sea.extend(map, &stamps, time);
@@ -4468,7 +4593,6 @@ impl Globe {
                     }
                 }
                 Input::Up => {
-                    let radius = self.brush.radius(self.radius());
                     if let Some(active) = self.stroke.as_mut().filter(|a| !a.ended) {
                         active.ended = true;
                         let map = &self.map;
@@ -4496,46 +4620,35 @@ impl Globe {
                         if let Some(basin) = &mut active.basin {
                             basin.extend(&stamps);
                             stamps.clear();
-                            // A tap draws no river.
-                            if basin.line.len() < 2 {
-                                basin.line.pop_river();
+                            let time = active.sampled.unwrap_or_else(Instant::now);
+                            let changed = basin.end_stroke(time);
+                            // The first stroke that gives an area makes a held
+                            // basin.
+                            if changed && active.held.is_none() && !basin.paint.area.is_empty() {
+                                let spec = HeldSpec::Basin(basin.spec);
+                                active.held = Some(Held {
+                                    mode: Mode::Basin,
+                                    size: (self.brush.size_points, self.brush.lock),
+                                    radius: basin.paint.radius,
+                                    drawn_flow: self.brush.flow,
+                                    flow: self.brush.flow,
+                                    spec,
+                                    wanted: (spec, self.brush.flow),
+                                    changed: time,
+                                    apply: false,
+                                });
+                            }
+                            if active.held.is_none() {
+                                basin.stale = false;
                             }
                         }
                         if let Some(island) = &mut active.island {
                             island.extend(&stamps);
                             stamps.clear();
                         }
-                        if let Some(paint) = &mut active.mountains {
-                            paint.extend(&stamps);
+                        if let Some(mountains) = &mut active.mountains {
+                            mountains.paint.extend(&stamps);
                             stamps.clear();
-                        }
-                        // An outline with an area makes a held basin with no
-                        // rivers.
-                        if let Some(mut outline) = active.outline.take() {
-                            outline.extend(stamps.drain(..).map(|s| s.center));
-                            let (km, n) = (self.world_km, map.face_size());
-                            let rain = self.world_rain;
-                            let spec = self.brush.basin_spec(km, self.world_seed, rain);
-                            let line = BasinLine::new(spec, &outline, n);
-                            if line.has_outline() {
-                                active.basin = Some(Basining {
-                                    line,
-                                    asked: false,
-                                    done: false,
-                                    shown: false,
-                                });
-                                active.held = Some(Held {
-                                    mode: Mode::Basin,
-                                    size: (self.brush.size_points, self.brush.lock),
-                                    radius,
-                                    drawn_flow: self.brush.flow,
-                                    flow: self.brush.flow,
-                                    spec: HeldSpec::Basin(spec),
-                                    wanted: (HeldSpec::Basin(spec), self.brush.flow),
-                                    changed: active.sampled.unwrap_or_else(Instant::now),
-                                    apply: false,
-                                });
-                            }
                         }
                         if let Some(sea) = &mut active.sea {
                             let time = active.sampled.unwrap_or_else(Instant::now);
@@ -4749,11 +4862,11 @@ impl Globe {
         let Some(held) = &mut active.held else {
             return;
         };
-        // A line that changes no texel holds nothing. A basin stays held for
-        // its rivers. The erosion of a held trench waits until the stroke is
+        // A line that changes no texel holds nothing. A basin stays held with
+        // no area. The erosion of a held trench waits until the stroke is
         // applied.
         let sent = active.ridge.as_ref().is_none_or(Ridging::all_sent);
-        let done = active.basin.as_ref().is_none_or(|b| b.done)
+        let done = active.basin.as_ref().is_none_or(Basining::idle)
             && active.mountains.as_ref().is_none_or(|r| r.done);
         let empty = active.touched.iter().all(Option::is_none);
         if sent && done && active.basin.is_none() && empty {
@@ -4838,12 +4951,8 @@ impl Globe {
                     return;
                 }
                 (held.spec, held.flow) = wanted;
-                *basin = Basining {
-                    line: basin.line.with_spec(spec),
-                    asked: false,
-                    done: false,
-                    shown: true,
-                };
+                basin.spec = spec;
+                basin.stale = true;
             }
             _ => {}
         }
@@ -4859,7 +4968,7 @@ impl Globe {
             return false;
         };
         let sent = active.ridge.as_ref().is_none_or(Ridging::all_sent);
-        let done = active.basin.as_ref().is_none_or(|b| b.done)
+        let done = active.basin.as_ref().is_none_or(Basining::idle)
             && active.mountains.as_ref().is_none_or(|r| r.done);
         let current = held.wanted == (held.spec, held.flow);
         current && sent && done && self.inputs.is_empty() && self.backlog.is_empty()
@@ -4916,26 +5025,10 @@ impl Globe {
         }
     }
 
-    /// The number of rivers of the held basin, or of the basin that the pen
-    /// draws.
+    /// The number of rivers of the held basin.
     pub fn basin_rivers(&self) -> usize {
         let basin = self.stroke.as_ref().and_then(|a| a.basin.as_ref());
-        basin.map_or(0, |b| b.line.rivers())
-    }
-
-    /// Takes the last river away from a held basin, and makes the basin
-    /// again from the outline and the other rivers.
-    pub fn undo_river(&mut self) {
-        if self.holding() != Some(Mode::Basin) || self.basin_rivers() == 0 {
-            return;
-        }
-        let Some(basin) = self.stroke.as_mut().and_then(|a| a.basin.as_mut()) else {
-            return;
-        };
-        self.basiner.cancel();
-        basin.line.pop_river();
-        basin.shown |= basin.asked;
-        (basin.asked, basin.done) = (false, false);
+        basin.map_or(0, Basining::river_count)
     }
 
     /// Ends the held stroke with no change. The GPU gets the ground from
@@ -5149,7 +5242,7 @@ impl Globe {
         let Some(active) = &mut self.stroke else {
             return;
         };
-        let Some(paint) = active.mountains.as_mut().filter(|r| !r.done) else {
+        let Some(mountains) = active.mountains.as_mut().filter(|r| !r.done) else {
             return;
         };
         while let Some(texels) = self.mountaineer.poll() {
@@ -5165,9 +5258,10 @@ impl Globe {
             return;
         }
         let (km, seed) = (self.world_km, self.world_seed);
-        if paint.rebuild {
-            paint.rebuild = false;
-            paint.last = true;
+        let paint = &mut mountains.paint;
+        if mountains.rebuild {
+            mountains.rebuild = false;
+            mountains.last = true;
             if let Some(anchor) = paint.anchor.filter(|_| !paint.area.is_empty()) {
                 let rings = area::ring_dirs(&paint.area);
                 let area = self.brush.mountains_area(rings, anchor, km, seed);
@@ -5175,36 +5269,31 @@ impl Globe {
             }
             return;
         }
-        if paint.last {
-            paint.done = true;
+        if mountains.last {
+            mountains.done = true;
             return;
         }
-        let fresh = paint.points.len() > paint.asked;
-        let early = paint.asked_at.is_some_and(|t| now - t < MOUNTAINS_GAP);
+        let fresh = paint.fresh();
+        let early = paint.asked_at.is_some_and(|t| now - t < AREA_GAP);
         if !active.ended && (!fresh || early) {
             return;
         }
-        paint.last = active.ended;
+        mountains.last = active.ended;
         // With no new points, the last area of the stroke goes again as its
         // last build, so the strokes after it grow from it.
-        let again = paint.last && paint.asked > 0;
+        let again = mountains.last && paint.asked > 0;
         let Some(anchor) = paint.anchor.filter(|_| fresh || again) else {
             return;
         };
-        let step = if paint.last {
+        let step = if mountains.last {
             MountainStep::Last
         } else {
             MountainStep::Part
         };
-        if fresh {
-            paint.band = area::band(&paint.points, paint.radius);
-            let (before, band) = (&paint.before, &paint.band);
-            paint.area = area::combine(before, (band, paint.radius), paint.subtract, anchor);
-            (paint.asked, paint.asked_at) = (paint.points.len(), Some(now));
-        }
-        if paint.last {
-            paint.history.push(paint.area.clone());
-            paint.redo.clear();
+        paint.update(now);
+        if mountains.last {
+            mountains.history.push(paint.area.clone());
+            mountains.redo.clear();
         }
         if paint.area.is_empty() {
             // An area with no paint left puts back the ground.
@@ -5354,31 +5443,46 @@ impl Globe {
         erosion.done = true;
     }
 
-    /// After the pen of a basin stroke goes up, sends the line to the
+    /// Makes the band of a basin stroke while the pen paints, at most each
+    /// `AREA_GAP`. After a change of the basin, sends its line to the
     /// worker. When the basin arrives, sends its texels to the GPU.
-    fn basin(&mut self) {
+    fn basin(&mut self, now: Instant) {
         let tag = self.tag();
+        let n = self.map.face_size();
         let Some(active) = &mut self.stroke else {
             return;
         };
-        let Some(basin) = active.basin.as_mut().filter(|b| active.ended && !b.done) else {
+        let Some(basin) = active.basin.as_mut() else {
             return;
         };
-        if !basin.asked {
-            // The heightmap holds the ground from before the stroke.
-            let map = tracing::info_span!("heightmap.snapshot").in_scope(|| self.map.snapshot());
-            self.basiner.request(map, basin.line.clone());
-            basin.asked = true;
+        let early = basin.paint.asked_at.is_some_and(|t| now - t < AREA_GAP);
+        if !active.ended && !basin.river && !early {
+            basin.paint.update(now);
+        }
+        if basin.stale {
+            basin.stale = false;
+            self.basiner.cancel();
+            if basin.paint.area.is_empty() {
+                // An area with no paint left puts back the ground.
+                restore(&self.map, &self.link, tag, &mut active.touched);
+                basin.done = true;
+            } else {
+                // The heightmap holds the ground from before the stroke.
+                let map =
+                    tracing::info_span!("heightmap.snapshot").in_scope(|| self.map.snapshot());
+                self.basiner.request(map, basin.line(n));
+                basin.done = false;
+            }
+        }
+        if basin.done {
+            return;
         }
         let Some(cut) = self.basiner.poll() else {
             return;
         };
         // The cut covers the ground from before the stroke, so the texels
         // of an earlier basin go back to that ground first.
-        if basin.shown {
-            restore(&self.map, &self.link, tag, &mut active.touched);
-            basin.shown = false;
-        }
+        restore(&self.map, &self.link, tag, &mut active.touched);
         let texels = cut.rects.iter().map(|(_, _, data)| data.len() as u64).sum();
         self.stats.stamps(active.id, 1, texels);
         for (face, rect, data) in cut.rects {
@@ -5523,8 +5627,8 @@ impl Globe {
         }) {
             return;
         }
-        // The readback of a basin stroke follows its texels.
-        if active.basin.as_ref().is_some_and(|b| !b.done) {
+        // The readback of a basin follows its texels.
+        if active.basin.as_ref().is_some_and(|b| !b.idle()) {
             return;
         }
         // The readback of an island chain stroke follows its texels.

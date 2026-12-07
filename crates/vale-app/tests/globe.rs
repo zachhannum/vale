@@ -28,7 +28,6 @@ use vale_app::headless;
 use vale_app::pen::{PenEvent, PenPhase, PenQueue};
 use vale_app::session::Session;
 use vale_app::ui::gradient::{DESKTOP, GRADIENT, band_row, stop_x};
-use vale_app::ui::panels::{BASIN_HELD_HINT, BASIN_OUTLINE_HINT};
 use vale_app::ui::{AppState, LayerRef, RasterSpec, Workspace, draw};
 use vale_import::geojson;
 use vale_store::{RasterDisplay, RasterId};
@@ -6132,99 +6131,356 @@ fn basin_harness(seed: u32) -> Harness<'static, AppState> {
     h
 }
 
-/// The samples of the outline of the basin tests: a box around the line of
-/// `ridge_samples`.
-fn basin_outline_samples() -> Vec<vale_app::globe::brush::Sample> {
-    let corners = [(15.0, -16.0), (85.0, -16.0), (85.0, 16.0), (15.0, 16.0)];
-    let mut places = Vec::new();
-    for (i, &(lon0, lat0)) in corners.iter().enumerate() {
-        let (lon1, lat1) = corners[(i + 1) % corners.len()];
-        for step in 0..8 {
-            let t = f64::from(step) / 8.0;
-            places.push((lon0 + (lon1 - lon0) * t, lat0 + (lat1 - lat0) * t));
-        }
-    }
-    places.push(corners[0]);
-    places
-        .into_iter()
-        .map(|(lon, lat)| vale_app::globe::brush::Sample {
-            dir: Some(lonlat_to_dir(lon, lat)),
+/// The radius of the brush of the basin tests, in radians.
+const BASIN_RADIUS: f64 = 0.2;
+
+/// The samples of a stroke of the basin tests along a line of latitude
+/// `lat`, from `from` to `to` degrees of longitude, with a brush of
+/// `radius` radians.
+fn basin_samples(from: f64, to: f64, lat: f64, radius: f64) -> Vec<vale_app::globe::brush::Sample> {
+    let steps = (to - from).abs().ceil() as usize;
+    (0..=steps)
+        .map(|k| vale_app::globe::brush::Sample {
+            dir: Some(lonlat_to_dir(
+                from + (to - from) * k as f64 / steps as f64,
+                lat,
+            )),
             flow: 0.5,
-            radius: 0.1,
+            radius,
         })
         .collect()
 }
 
-/// Draws the outline of `basin_outline_samples` with the pen API, one
-/// sample in each frame, and waits for the held basin of the outline.
-fn pen_outline(h: &mut Harness<'static, AppState>) {
-    h.state_mut().globe.pen_down();
-    for sample in basin_outline_samples() {
-        let globe = &mut h.state_mut().globe;
-        globe.pen_sample(sample, std::time::Instant::now());
-        h.step();
-    }
-    h.state_mut().globe.pen_up();
-    h.step();
-    wait_held(h);
+/// The samples of the area of the basin tests, around the line of
+/// `ridge_samples`.
+fn basin_area_samples() -> Vec<vale_app::globe::brush::Sample> {
+    basin_samples(15.0, 85.0, 0.0, BASIN_RADIUS)
 }
 
-/// The points of a line of a basin stroke of these samples on the CPU.
+/// Paints a stroke of these samples with `paint` in the basin mode, and
+/// runs frames until the basin is held and follows its strokes, or until
+/// the stroke ends.
+fn basin_stroke(
+    h: &mut Harness<'static, AppState>,
+    paint: AreaPaint,
+    samples: Vec<vale_app::globe::brush::Sample>,
+) {
+    h.state_mut().globe.brush.area_paint = paint;
+    pen_line_of(h, samples, |_| {});
+    for _ in 0..1000 {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        h.step();
+        let globe = &h.state().globe;
+        if globe.held_idle() || !globe.busy() {
+            h.run_steps(2);
+            return;
+        }
+    }
+    panic!("the basin stroke did not end");
+}
+
+/// Paints the area of the basin tests, and waits for its held basin.
+fn basin_area(h: &mut Harness<'static, AppState>) {
+    basin_stroke(h, AreaPaint::Add, basin_area_samples());
+    assert_eq!(h.state().globe.holding(), Some(Mode::Basin));
+}
+
+/// Paints the area of the basin tests and the river of `ridge_samples` in
+/// it, and waits for the held basin.
+fn basin_with_river(h: &mut Harness<'static, AppState>) {
+    basin_area(h);
+    basin_stroke(h, AreaPaint::River, ridge_samples());
+    assert_eq!(h.state().globe.basin_rivers(), 1);
+}
+
+/// The places and the pressures of the points of a basin stroke of these
+/// samples with `paint`, on the CPU.
 fn basin_points(
     h: &Harness<'static, AppState>,
+    paint: AreaPaint,
     samples: Vec<vale_app::globe::brush::Sample>,
-) -> Vec<V3> {
-    use vale_app::globe::brush::Stroke;
+) -> Vec<(V3, f64)> {
+    use vale_app::globe::brush::{BrushSettings, Stroke};
     let globe = &h.state().globe;
-    let (brush, n) = (globe.brush, globe.map.face_size());
+    let brush = BrushSettings {
+        area_paint: paint,
+        ..globe.brush
+    };
+    let n = globe.map.face_size();
     let mut stamps = Vec::new();
     let mut stroke = Stroke::default();
     for sample in samples {
         stroke.add_sample(&brush, n, sample, |_| 0, &mut stamps);
     }
     stroke.finish(&brush, n, &mut stamps);
-    stamps.iter().map(|stamp| stamp.center).collect()
+    stamps
+        .iter()
+        .map(|stamp| (stamp.center, stamp.flow))
+        .collect()
+}
+
+/// The levels of the CPU basin on `ground` of the area of these strokes and
+/// the rivers of these samples.
+fn cpu_basin(
+    h: &Harness<'static, AppState>,
+    ground: &vale_terrain::Heightmap,
+    strokes: &[(AreaPaint, Vec<vale_app::globe::brush::Sample>)],
+    rivers: &[Vec<vale_app::globe::brush::Sample>],
+) -> Vec<u16> {
+    use vale_app::globe::area::{band, combine, ring_dirs};
+    use vale_terrain::BasinLine;
+    let mut area = Vec::new();
+    let mut anchor = None;
+    for (paint, samples) in strokes {
+        let points = basin_points(h, *paint, samples.clone());
+        let anchor = *anchor.get_or_insert(points[0].0);
+        let radius = samples[0].radius;
+        let band = band(&points, radius);
+        let subtract = *paint == AreaPaint::Subtract;
+        area = combine(&area, (&band, radius), subtract, anchor);
+    }
+    let globe = &h.state().globe;
+    let (brush, n, km) = (globe.brush, globe.map.face_size(), globe.world_km);
+    let spec = brush.basin_spec(km, globe.world_seed, globe.world_rain);
+    assert_eq!(spec.seed, 7);
+    let mut line = BasinLine::new(spec, &ring_dirs(&area), n);
+    for samples in rivers {
+        line.begin_river();
+        for (dir, _) in basin_points(h, AreaPaint::River, samples.clone()) {
+            line.push(dir);
+        }
+    }
+    let mut cpu = ground.snapshot();
+    cpu.basin(&vale_terrain::basin(ground, &line));
+    let texels = (0..6 * n * n).map(|i| (i / (n * n), i % n, i / n % n));
+    texels
+        .map(|(face, x, y)| cpu.get(face, x as i64, y as i64))
+        .collect()
 }
 
 #[test]
 #[ignore = "gpu"]
-fn the_outline_stroke_makes_a_held_basin_with_no_rivers() {
+fn an_area_stroke_makes_a_held_basin_with_a_main_river() {
     let _gpu = one_gpu_test();
     let mut h = basin_harness(7);
     let ground = h.state().globe.map.snapshot();
-    let before = all_levels(&h);
-    // The outline alone makes a basin, which is held until it is applied.
-    pen_outline(&mut h);
+    let before = (all_levels(&h), canvas_image(&mut h));
+    // The band shows while the pen paints.
+    let mut band = false;
+    pen_line_of(&mut h, basin_area_samples(), |h| {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let preview = h.state().globe.area_preview().expect("the band");
+        band |= !preview.band.is_empty() && !preview.subtract;
+    });
+    assert!(band);
+    wait_held(&mut h);
     let globe = &h.state().globe;
     assert_eq!(globe.holding(), Some(Mode::Basin));
     assert_eq!(globe.basin_rivers(), 0);
-    assert!(all_levels(&h) == before);
-    let (closed, rivers) = globe.basin_preview().unwrap();
-    assert!(closed.len() > 20 && rivers.is_empty(), "{}", closed.len());
-    // A tap draws no river.
-    h.state_mut().globe.pen_down();
-    let tap = ridge_samples()[0];
-    let globe = &mut h.state_mut().globe;
-    globe.pen_sample(tap, std::time::Instant::now());
-    h.step();
-    h.state_mut().globe.pen_up();
-    wait_held(&mut h);
-    assert_eq!(h.state().globe.basin_rivers(), 0);
-    assert_eq!(h.state().globe.holding(), Some(Mode::Basin));
+    let preview = globe.area_preview().expect("the area");
+    assert!(!preview.outline.is_empty() && preview.band.is_empty());
+    assert!(preview.rivers.is_empty());
+    // The held basin shows on the GPU only.
+    assert!(all_levels(&h) == before.0);
+    assert!(canvas_image(&mut h).as_raw() != before.1.as_raw());
 
     h.state_mut().globe.apply_held();
     run_until_idle(&mut h);
     let globe = &h.state().globe;
-    assert!(globe.holding().is_none());
-    assert!(globe.basin_preview().is_none());
-    let cpu = cpu_basin(&h, &ground, Vec::new());
+    assert!(globe.holding().is_none() && globe.area_preview().is_none());
+    // The area with no drawn river gets a main river.
+    let cpu = cpu_basin(&h, &ground, &[(AreaPaint::Add, basin_area_samples())], &[]);
+    assert!(cpu != before.0);
     assert!(all_levels(&h) == cpu);
-    // A basin that changes the ground is one undo step.
-    let changed = cpu != before;
-    assert_eq!(h.state_mut().globe.undo(), changed);
+    // The basin is one undo step.
+    assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == before.0);
+    assert!(!h.state().globe.can_undo());
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_river_stroke_adds_a_river_and_makes_the_basin_again() {
+    let _gpu = one_gpu_test();
+    let mut h = basin_harness(7);
+    let ground = h.state().globe.map.snapshot();
+    let before = all_levels(&h);
+    basin_area(&mut h);
+    let area = canvas_image(&mut h);
+    // The river shows while the pen draws it, and a tap draws no river.
+    h.state_mut().globe.brush.area_paint = AreaPaint::River;
+    pen_line_of(&mut h, ridge_samples(), |h| {
+        let preview = h.state().globe.area_preview().expect("the basin");
+        assert_eq!(preview.rivers.len(), 1);
+    });
+    wait_held(&mut h);
+    basin_stroke(&mut h, AreaPaint::River, ridge_samples()[..1].to_vec());
+    let globe = &h.state().globe;
+    assert_eq!(globe.holding(), Some(Mode::Basin));
+    assert_eq!(globe.basin_rivers(), 1);
+    let preview = globe.area_preview().expect("the basin");
+    assert!(preview.rivers.len() == 1 && preview.rivers[0].len() > 5);
+    assert!(all_levels(&h) == before);
+    assert!(canvas_image(&mut h).as_raw() != area.as_raw());
+
+    h.state_mut().globe.apply_held();
+    run_until_idle(&mut h);
+    let strokes = [(AreaPaint::Add, basin_area_samples())];
+    let cpu = cpu_basin(&h, &ground, &strokes, &[ridge_samples()]);
+    assert!(cpu != cpu_basin(&h, &ground, &strokes, &[]));
+    assert!(all_levels(&h) == cpu);
+    // The area and the river are one stroke and one undo step.
+    assert_eq!(h.state().globe.stats.last().unwrap().id, 1);
+    assert!(h.state_mut().globe.undo());
     h.run_steps(2);
     assert!(all_levels(&h) == before);
     assert!(!h.state().globe.can_undo());
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_subtract_stroke_cuts_the_basin_area_and_an_empty_area_puts_back_the_ground() {
+    let _gpu = one_gpu_test();
+    let mut h = basin_harness(7);
+    let ground = h.state().globe.map.snapshot();
+    let before = all_levels(&h);
+    let cut = basin_samples(65.0, 95.0, 0.0, BASIN_RADIUS);
+    basin_area(&mut h);
+    basin_stroke(&mut h, AreaPaint::Subtract, cut.clone());
+    assert_eq!(h.state().globe.holding(), Some(Mode::Basin));
+    h.state_mut().globe.apply_held();
+    run_until_idle(&mut h);
+    let area = (AreaPaint::Add, basin_area_samples());
+    let strokes = [area.clone(), (AreaPaint::Subtract, cut)];
+    let cpu = cpu_basin(&h, &ground, &strokes, &[]);
+    assert!(cpu != cpu_basin(&h, &ground, &[area], &[]));
+    assert!(all_levels(&h) == cpu);
+    drop(h);
+
+    // A stroke that takes away the whole area puts back the ground, and
+    // the basin stays held.
+    let mut h = basin_harness(7);
+    basin_area(&mut h);
+    let all = basin_samples(0.0, 100.0, 0.0, 1.5 * BASIN_RADIUS);
+    basin_stroke(&mut h, AreaPaint::Subtract, all);
+    let globe = &h.state().globe;
+    assert_eq!(globe.holding(), Some(Mode::Basin));
+    assert!(globe.area_preview().unwrap().outline.is_empty());
+    // Apply reads the texels of the GPU back.
+    h.state_mut().globe.apply_held();
+    run_until_idle(&mut h);
+    assert!(all_levels(&h) == before);
+    assert!(!h.state().globe.can_undo());
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_river_or_subtract_stroke_with_no_basin_area_changes_nothing() {
+    let _gpu = one_gpu_test();
+    let mut h = basin_harness(7);
+    let before = (all_levels(&h), canvas_image(&mut h));
+    for paint in [AreaPaint::River, AreaPaint::Subtract] {
+        basin_stroke(&mut h, paint, ridge_samples());
+        run_until_idle(&mut h);
+        let globe = &h.state().globe;
+        assert!(globe.holding().is_none(), "{paint:?}");
+        assert!(globe.area_preview().is_none(), "{paint:?}");
+        assert!(!globe.can_undo(), "{paint:?}");
+        assert!(all_levels(&h) == before.0, "{paint:?}");
+        assert!(
+            canvas_image(&mut h).as_raw() == before.1.as_raw(),
+            "{paint:?}"
+        );
+    }
+}
+
+/// An undo or a redo of the held basin, and the frames until its basin
+/// arrives.
+fn basin_step(h: &mut Harness<'static, AppState>, redo: bool) {
+    let globe = &mut h.state_mut().globe;
+    assert!(if redo { globe.redo() } else { globe.undo() });
+    wait_held(h);
+    assert_eq!(h.state().globe.holding(), Some(Mode::Basin));
+}
+
+/// The samples of the rivers of the undo tests.
+fn basin_river(lat: f64) -> Vec<vale_app::globe::brush::Sample> {
+    basin_samples(20.0, 55.0, lat, BASIN_RADIUS)
+}
+
+#[test]
+#[ignore = "gpu"]
+fn undo_and_redo_take_back_and_paint_again_the_strokes_of_a_held_basin() {
+    let _gpu = one_gpu_test();
+    let mut h = basin_harness(7);
+    let ground = h.state().globe.map.snapshot();
+    let before = all_levels(&h);
+    let cut = basin_samples(70.0, 95.0, 0.0, BASIN_RADIUS);
+    basin_area(&mut h);
+    basin_stroke(&mut h, AreaPaint::Subtract, cut.clone());
+    basin_stroke(&mut h, AreaPaint::River, basin_river(-3.0));
+    assert_eq!(h.state().globe.basin_rivers(), 1);
+    assert!(!h.state().globe.can_redo());
+    // An undo takes back the last stroke, a river or a change of the area,
+    // and a redo paints it again. The heightmap does not change.
+    basin_step(&mut h, false);
+    assert_eq!(h.state().globe.basin_rivers(), 0);
+    basin_step(&mut h, false);
+    let globe = &h.state().globe;
+    assert!(globe.can_undo() && globe.can_redo());
+    basin_step(&mut h, true);
+    let globe = &h.state().globe;
+    assert!(globe.can_redo() && globe.basin_rivers() == 0);
+    assert!(all_levels(&h) == before && !globe.map.can_undo());
+    // Apply puts the basin of the strokes before the undo into the
+    // heightmap, as one undo step.
+    h.state_mut().globe.apply_held();
+    run_until_idle(&mut h);
+    let strokes = [
+        (AreaPaint::Add, basin_area_samples()),
+        (AreaPaint::Subtract, cut),
+    ];
+    assert!(all_levels(&h) == cpu_basin(&h, &ground, &strokes, &[]));
+    assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == before && !h.state().globe.can_undo());
+}
+
+#[test]
+#[ignore = "gpu"]
+fn an_undo_of_the_first_basin_stroke_puts_back_the_ground_and_ends_the_basin() {
+    let _gpu = one_gpu_test();
+    let mut h = basin_harness(7);
+    let before = (all_levels(&h), canvas_image(&mut h));
+    basin_area(&mut h);
+    assert!(h.state_mut().globe.undo());
+    run_until_idle(&mut h);
+    let globe = &h.state().globe;
+    assert!(globe.holding().is_none() && globe.area_preview().is_none());
+    assert!(!globe.can_undo() && !globe.can_redo());
+    assert!(all_levels(&h) == before.0);
+    assert!(canvas_image(&mut h).as_raw() == before.1.as_raw());
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_new_basin_stroke_after_an_undo_drops_the_redo() {
+    let _gpu = one_gpu_test();
+    let mut h = basin_harness(7);
+    let ground = h.state().globe.map.snapshot();
+    basin_area(&mut h);
+    basin_stroke(&mut h, AreaPaint::River, basin_river(-3.0));
+    basin_step(&mut h, false);
+    assert!(h.state().globe.can_redo());
+    basin_stroke(&mut h, AreaPaint::River, basin_river(3.0));
+    let globe = &h.state().globe;
+    assert!(!globe.can_redo() && globe.basin_rivers() == 1);
+    h.state_mut().globe.apply_held();
+    run_until_idle(&mut h);
+    let strokes = [(AreaPaint::Add, basin_area_samples())];
+    let cpu = cpu_basin(&h, &ground, &strokes, &[basin_river(3.0)]);
+    assert!(all_levels(&h) == cpu);
 }
 
 #[test]
@@ -6235,21 +6491,18 @@ fn a_held_basin_follows_the_settings_until_it_is_applied() {
     let mut h = basin_harness(7);
     let height = 0.5 * h.state().globe.brush.strength_m;
     h.state_mut().globe.brush.strength_m = height;
-    pen_outline(&mut h);
-    pen_line(&mut h, |_| {});
+    basin_with_river(&mut h);
     settle(&mut h);
     let direct = all_levels(&h);
     drop(h);
 
     let mut h = basin_harness(7);
     let before = all_levels(&h);
-    pen_outline(&mut h);
-    pen_line(&mut h, |_| {});
-    wait_held(&mut h);
+    basin_with_river(&mut h);
     let globe = &h.state().globe;
     assert_eq!(globe.holding(), Some(Mode::Basin));
     // The lines stay on the canvas while the basin is held.
-    assert!(globe.basin_preview().is_some());
+    assert!(globe.area_preview().is_some());
     assert!(all_levels(&h) == before);
     let first = canvas_image(&mut h);
     h.state_mut().globe.brush.strength_m = height;
@@ -6259,7 +6512,7 @@ fn a_held_basin_follows_the_settings_until_it_is_applied() {
 
     h.state_mut().globe.apply_held();
     run_until_idle(&mut h);
-    assert!(h.state().globe.basin_preview().is_none());
+    assert!(h.state().globe.area_preview().is_none());
     assert!(all_levels(&h) == direct);
     assert!(h.state_mut().globe.undo());
     h.run_steps(2);
@@ -6277,18 +6530,14 @@ fn another_mode_or_tool_applies_a_held_basin() {
         let mut h = basin_harness(7);
         let ground = h.state().globe.map.snapshot();
         let before = all_levels(&h);
-        pen_outline(&mut h);
-        assert_eq!(h.state().globe.holding(), Some(Mode::Basin));
-        pen_line(&mut h, |_| {});
-        wait_held(&mut h);
-        assert_eq!(h.state().globe.basin_rivers(), 1);
-        // The lines of the basin follow the brush of the basin mode.
-        let cpu = cpu_basin(&h, &ground, vec![ridge_samples()]);
+        basin_with_river(&mut h);
+        let strokes = [(AreaPaint::Add, basin_area_samples())];
+        let cpu = cpu_basin(&h, &ground, &strokes, &[ridge_samples()]);
         change(&mut h.state_mut().globe);
         run_until_idle(&mut h);
         let globe = &h.state().globe;
         assert!(globe.holding().is_none());
-        assert!(globe.basin_preview().is_none());
+        assert!(globe.area_preview().is_none());
         let app = all_levels(&h);
         assert!(app != before);
         assert!(app == cpu);
@@ -6301,59 +6550,17 @@ fn another_mode_or_tool_applies_a_held_basin() {
 
 #[test]
 #[ignore = "gpu"]
-fn a_basin_stroke_gives_the_levels_of_the_cpu_basin() {
-    use vale_terrain::BasinLine;
-    let _gpu = one_gpu_test();
-    let mut h = basin_harness(7);
-    let ground = h.state().globe.map.snapshot();
-    let before = all_levels(&h);
-    pen_outline(&mut h);
-    pen_line(&mut h, |h| {
-        // The heightmap waits for the end of the stroke, and the outline
-        // and the river show.
-        assert!(all_levels(h) == before);
-        let (outline, rivers) = h.state().globe.basin_preview().unwrap();
-        assert!(outline.len() > 20 && rivers.len() == 1 && !rivers[0].is_empty());
-    });
-    settle(&mut h);
-    assert!(h.state().globe.basin_preview().is_none());
-    let app = all_levels(&h);
-
-    // The same lines on the CPU.
-    let outline = basin_points(&h, basin_outline_samples());
-    let river = basin_points(&h, ridge_samples());
-    let globe = &h.state().globe;
-    let (brush, n, km) = (globe.brush, globe.map.face_size(), globe.world_km);
-    let spec = brush.basin_spec(km, globe.world_seed, globe.world_rain);
-    assert_eq!(spec.seed, 7);
-    let mut line = BasinLine::new(spec, &outline, n);
-    assert!(line.has_outline());
-    for dir in river {
-        line.push(dir);
-    }
-    assert!(line.len() > 20, "{}", line.len());
-    let mut cpu = ground.snapshot();
-    cpu.basin(&vale_terrain::basin(&ground, &line));
-    let texels = (0..6 * n * n).map(|i| (i / (n * n), i % n, i / n % n));
-    let cpu: Vec<u16> = texels
-        .map(|(face, x, y)| cpu.get(face, x as i64, y as i64))
-        .collect();
-    let changed = cpu.iter().zip(&before).filter(|(a, b)| a != b).count();
-    assert!(changed > 2000, "{changed}");
-    assert!(app == cpu);
-    // The outline and the river are one stroke.
-    assert_eq!(globe.stats.last().unwrap().id, 1);
-}
-
-#[test]
-#[ignore = "gpu"]
 fn painting_does_not_wait_for_the_basin() {
     let _gpu = one_gpu_test();
     let mut h = basin_harness(7);
     h.state_mut().globe.set_rivers_sync(false);
     let before = all_levels(&h);
-    pen_outline(&mut h);
+    pen_line_of(&mut h, basin_area_samples(), |_| {});
+    // The river stroke starts while the worker makes the basin of the
+    // area.
+    h.state_mut().globe.brush.area_paint = AreaPaint::River;
     pen_line(&mut h, |_| {});
+    assert_eq!(h.state().globe.basin_rivers(), 1);
     // The frames that run while the worker makes the basin.
     let mut waited = 0;
     let mut frames = 0;
@@ -6377,157 +6584,13 @@ fn painting_does_not_wait_for_the_basin() {
     assert_eq!(globe.stats.last().unwrap().id, 1);
 }
 
-/// The samples of the second river of the basin tests: a line from the
-/// north edge of the outline toward the middle of `ridge_samples`.
-fn second_river_samples() -> Vec<vale_app::globe::brush::Sample> {
-    (0..=16)
-        .map(|i| {
-            let t = f64::from(i);
-            vale_app::globe::brush::Sample {
-                dir: Some(lonlat_to_dir(62.0 - 1.0 * t, 14.0 - 0.6 * t)),
-                flow: 0.5,
-                radius: 0.1,
-            }
-        })
-        .collect()
-}
-
-/// The levels of the CPU basin of the outline of the basin tests and the
-/// rivers of these samples, on `ground`.
-fn cpu_basin(
-    h: &Harness<'static, AppState>,
-    ground: &vale_terrain::Heightmap,
-    rivers: Vec<Vec<vale_app::globe::brush::Sample>>,
-) -> Vec<u16> {
-    use vale_terrain::BasinLine;
-    let outline = basin_points(h, basin_outline_samples());
-    let globe = &h.state().globe;
-    let (brush, n, km) = (globe.brush, globe.map.face_size(), globe.world_km);
-    let spec = brush.basin_spec(km, globe.world_seed, globe.world_rain);
-    let mut line = BasinLine::new(spec, &outline, n);
-    for samples in rivers {
-        line.begin_river();
-        for dir in basin_points(h, samples) {
-            line.push(dir);
-        }
-    }
-    let mut cpu = ground.snapshot();
-    cpu.basin(&vale_terrain::basin(ground, &line));
-    let texels = (0..6 * n * n).map(|i| (i / (n * n), i % n, i / n % n));
-    texels
-        .map(|(face, x, y)| cpu.get(face, x as i64, y as i64))
-        .collect()
-}
-
-/// Draws the outline and the first river of the basin tests, and then the
-/// second river while the basin is held.
-fn two_river_basin(h: &mut Harness<'static, AppState>) {
-    pen_outline(h);
-    assert_eq!(h.state().globe.basin_rivers(), 0);
-    pen_line(h, |_| {});
-    wait_held(h);
-    assert_eq!(h.state().globe.basin_rivers(), 1);
-    pen_line_of(h, second_river_samples(), |h| {
-        // The basin and its lines stay while the pen draws the river.
-        let (_, rivers) = h.state().globe.basin_preview().unwrap();
-        assert_eq!(rivers.len(), 2);
-    });
-    wait_held(h);
-}
-
-#[test]
-#[ignore = "gpu"]
-fn a_second_river_stroke_adds_a_river_to_the_held_basin() {
-    let _gpu = one_gpu_test();
-    let mut h = basin_harness(7);
-    let ground = h.state().globe.map.snapshot();
-    let before = all_levels(&h);
-    two_river_basin(&mut h);
-    let globe = &h.state().globe;
-    assert_eq!(globe.holding(), Some(Mode::Basin));
-    assert_eq!(globe.basin_rivers(), 2);
-    let (_, rivers) = globe.basin_preview().unwrap();
-    assert!(rivers.iter().all(|r| r.len() > 5), "{rivers:?}");
-    assert!(all_levels(&h) == before);
-
-    h.state_mut().globe.apply_held();
-    run_until_idle(&mut h);
-    let app = all_levels(&h);
-    let cpu = cpu_basin(&h, &ground, vec![ridge_samples(), second_river_samples()]);
-    let one = cpu_basin(&h, &ground, vec![ridge_samples()]);
-    assert!(cpu != one, "the second river changes the basin");
-    assert!(app == cpu);
-    // The outline and both rivers are one stroke and one undo step.
-    let globe = &h.state().globe;
-    assert_eq!(globe.stats.last().unwrap().id, 1);
-    assert!(h.state_mut().globe.undo());
-    h.run_steps(2);
-    assert!(all_levels(&h) == before);
-    assert!(!h.state().globe.can_undo());
-}
-
-#[test]
-#[ignore = "gpu"]
-fn undo_river_gives_the_basin_of_the_rivers_before_it() {
-    let _gpu = one_gpu_test();
-    let mut h = basin_harness(7);
-    let ground = h.state().globe.map.snapshot();
-    two_river_basin(&mut h);
-    h.state_mut().globe.undo_river();
-    wait_held(&mut h);
-    let globe = &h.state().globe;
-    assert_eq!(globe.holding(), Some(Mode::Basin));
-    assert_eq!(globe.basin_rivers(), 1);
-    // Undo river on the last river gives the basin of the outline.
-    h.state_mut().globe.undo_river();
-    wait_held(&mut h);
-    let globe = &h.state().globe;
-    assert_eq!(globe.holding(), Some(Mode::Basin));
-    assert_eq!(globe.basin_rivers(), 0);
-    h.state_mut().globe.undo_river();
-    assert_eq!(h.state().globe.basin_rivers(), 0);
-
-    h.state_mut().globe.apply_held();
-    run_until_idle(&mut h);
-    assert!(all_levels(&h) == cpu_basin(&h, &ground, Vec::new()));
-}
-
-/// Draws the outline of a basin around the stroke of the uplift tests with
-/// the mouse.
-fn mouse_outline(h: &mut Harness<'static, AppState>) {
-    h.run_steps(2);
-    let c = h.state().globe.rect.center();
-    let corners = [
-        (-120.0, -50.0),
-        (120.0, -50.0),
-        (120.0, 50.0),
-        (-120.0, 50.0),
-    ];
-    let corners = corners.map(|(x, y)| c + Vec2::new(x, y));
-    button(h, egui::PointerButton::Primary, corners[0], true);
-    h.step();
-    for (i, &from) in corners.iter().enumerate() {
-        let to = corners[(i + 1) % corners.len()];
-        for step in 1..=8 {
-            h.event(egui::Event::PointerMoved(from.lerp(to, step as f32 / 8.0)));
-            h.step();
-        }
-    }
-    button(h, egui::PointerButton::Primary, corners[0], false);
-    h.step();
-    wait_held(h);
-}
-
 #[test]
 #[ignore = "gpu"]
 fn one_undo_puts_back_the_ground_from_before_a_basin_stroke() {
     let _gpu = one_gpu_test();
     let mut h = basin_harness(7);
     let before = (all_levels(&h), canvas_image(&mut h));
-    mouse_outline(&mut h);
-    assert_eq!(h.state().globe.holding(), Some(Mode::Basin));
-    assert!(all_levels(&h) == before.0);
-    // A river, and then the basin is applied.
+    // A mouse stroke paints the area, and then the basin is applied.
     let basin = (uplift_stroke(&mut h), canvas_image(&mut h));
     assert!(basin.0 != before.0);
     assert!(basin.1.as_raw() != before.1.as_raw());
@@ -6557,6 +6620,7 @@ fn the_brush_panel_has_the_basin_mode_and_its_sliders() {
     assert_eq!(brush.mode, Mode::Basin);
     assert_eq!(brush.basin_density_km, 40.0);
     for name in [
+        "Radius",
         "Height",
         "Density",
         "Age",
@@ -6567,22 +6631,18 @@ fn the_brush_panel_has_the_basin_mode_and_its_sliders() {
         "Rain shadow",
         "Floor",
         "Ceiling",
-        BASIN_OUTLINE_HINT,
     ] {
         assert!(h.query_all_by_label(name).next().is_some(), "{name}");
     }
-    // The outline sets the size of a basin.
+    // The pressure sets the radius of the band, so the mode has no flow.
     for name in [
-        "Radius",
         "Hardness",
         "Flow",
         "Spacing",
         "Channel width",
         "Floodplain",
         "Strength",
-        "Undo river",
         "Apply",
-        BASIN_HELD_HINT,
     ] {
         assert!(h.query_all_by_label(name).next().is_none(), "{name}");
     }
@@ -11591,7 +11651,7 @@ fn a_held_mountains_area_goes_into_the_heightmap_at_apply_as_one_undo_step() {
     pen_line_of(&mut h, mountains_samples(0.0, 20.0), |h| {
         let globe = &h.state().globe;
         built = built.max(globe.stats.last().unwrap().stamps.count);
-        let preview = globe.mountains_preview().expect("the outline of the area");
+        let preview = globe.area_preview().expect("the outline of the area");
         assert!(!preview.subtract);
     });
     assert!(built > 0);
@@ -11599,7 +11659,7 @@ fn a_held_mountains_area_goes_into_the_heightmap_at_apply_as_one_undo_step() {
     // The held mountains show on the GPU only, and the outline stays.
     let globe = &h.state().globe;
     assert_eq!(globe.holding(), Some(Mode::Mountains));
-    let preview = globe.mountains_preview().expect("the area");
+    let preview = globe.area_preview().expect("the area");
     assert!(!preview.outline.is_empty() && preview.band.is_empty());
     assert!(all_levels(&h) == before.0);
     let held = canvas_image(&mut h);
@@ -11610,7 +11670,7 @@ fn a_held_mountains_area_goes_into_the_heightmap_at_apply_as_one_undo_step() {
     let after = apply_mountains(&mut h);
     let changed = after.iter().zip(&before.0).filter(|(a, b)| a != b);
     assert!(changed.count() > 100);
-    assert!(h.state().globe.mountains_preview().is_none());
+    assert!(h.state().globe.area_preview().is_none());
 
     // One undo puts back the ground from before the first stroke.
     assert!(h.state_mut().globe.undo());
@@ -11634,7 +11694,7 @@ fn discard_or_undo_puts_back_the_ground_of_a_held_mountains_area_with_no_undo_st
     h.state_mut().globe.discard_held();
     run_until_idle(&mut h);
     assert!(h.state().globe.holding().is_none());
-    assert!(h.state().globe.mountains_preview().is_none());
+    assert!(h.state().globe.area_preview().is_none());
     assert!(all_levels(&h) == before.0);
     assert!(!h.state().globe.can_undo());
     assert!(canvas_image(&mut h).as_raw() == before.1.as_raw());
@@ -11741,7 +11801,7 @@ fn an_undo_of_the_first_mountains_stroke_puts_back_the_ground_and_ends_the_area(
     assert!(h.state_mut().globe.undo());
     run_until_idle(&mut h);
     let globe = &h.state().globe;
-    assert!(globe.holding().is_none() && globe.mountains_preview().is_none());
+    assert!(globe.holding().is_none() && globe.area_preview().is_none());
     assert!(!globe.can_undo() && !globe.can_redo());
     assert!(all_levels(&h) == before.0);
     assert!(canvas_image(&mut h).as_raw() == before.1.as_raw());
@@ -11760,6 +11820,18 @@ fn a_new_mountains_stroke_after_an_undo_drops_the_redo() {
     mountains_stroke(&mut h, 8.0, 4.0);
     assert!(!h.state().globe.can_redo());
     assert!(apply_mountains(&mut h) == direct);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_mountains_stroke_with_river_paints_as_add() {
+    let _gpu = one_gpu_test();
+    let mut h = mountains_harness(7);
+    let add = applied_mountains(&mut h, 0.0, 20.0);
+    drop(h);
+    let mut h = mountains_harness(7);
+    h.state_mut().globe.brush.area_paint = AreaPaint::River;
+    assert!(applied_mountains(&mut h, 0.0, 20.0) == add);
 }
 
 #[test]

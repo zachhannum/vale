@@ -89,13 +89,6 @@ pub const SLIDE_SCARS: &str = "Slide scars";
 pub const HOTSPOT_HINT: &str = "Draw the track toward the hotspot.";
 /// The hint of the island chain mode.
 pub const ISLAND_CHAIN_HINT: &str = "Draw the line of the chain.";
-/// The hint of the basin mode before the outline.
-pub const BASIN_OUTLINE_HINT: &str = "Draw the outline of the basin.";
-/// The hint of a held basin.
-pub const BASIN_HELD_HINT: &str = "Draw a river or apply.";
-/// The button on the canvas that takes the last river away from a held
-/// basin.
-pub const UNDO_RIVER: &str = "Undo river";
 /// The hint of the ocean ridge mode.
 pub const RIDGE_HINT: &str = "Draw the center line of the ridge.";
 /// The hint of a held ocean ridge.
@@ -113,15 +106,6 @@ pub const ERODING: &str = "Eroding…";
 pub const FINISHING: &str = "Finishing…";
 /// The button on the canvas that stops an island chain before it is done.
 pub const CANCEL_FINISH: &str = "Cancel";
-
-/// The hint of the basin mode.
-pub fn basin_hint(globe: &crate::globe::Globe) -> &'static str {
-    if globe.holding().is_some() {
-        BASIN_HELD_HINT
-    } else {
-        BASIN_OUTLINE_HINT
-    }
-}
 
 /// The button of the tool bar that opens the properties of the world.
 pub const WORLD_BUTTON: &str = "World…";
@@ -1640,11 +1624,9 @@ pub(super) fn strength_name(mode: Mode) -> &'static str {
     }
 }
 
-/// The hint of the ocean ridge, basin, margin, hotspot track, and scarp
-/// modes.
+/// The hint of the ocean ridge, margin, hotspot track, and scarp modes.
 fn held_rows(ui: &mut egui::Ui, globe: &crate::globe::Globe) {
     match globe.brush.mode {
-        Mode::Basin => ui.label(basin_hint(globe)),
         Mode::OceanRidge if globe.holding().is_some() => ui.label(HELD_HINT),
         Mode::OceanRidge => ui.label(RIDGE_HINT),
         Mode::Margin => ui.label(MARGIN_HINT),
@@ -1663,19 +1645,15 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
     let globe = &mut state.globe;
     let globe_radius = globe.radius();
     held_rows(ui, globe);
-    // The outline sets the size of a basin.
-    if globe.brush.mode == Mode::Basin {
-    } else {
-        let mut size = globe.brush.radius_km(globe_radius, world_km);
-        let range = globe.brush.radius_km_range(globe_radius, world_km);
-        let slider = number::slider("Radius", &mut size, range)
-            .log()
-            .factor(1.0 / unit_km)
-            .suffix(format!(" {symbol}"))
-            .show(ui);
-        if slider.changed() {
-            globe.brush.set_radius_km(size, globe_radius, world_km);
-        }
+    let mut size = globe.brush.radius_km(globe_radius, world_km);
+    let range = globe.brush.radius_km_range(globe_radius, world_km);
+    let slider = number::slider("Radius", &mut size, range)
+        .log()
+        .factor(1.0 / unit_km)
+        .suffix(format!(" {symbol}"))
+        .show(ui);
+    if slider.changed() {
+        globe.brush.set_radius_km(size, globe_radius, world_km);
     }
     // The ocean ridge mode has no falloff and no strength, the range mode
     // the hotspot track mode, and the trench mode have no falloff, and the

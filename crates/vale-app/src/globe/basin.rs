@@ -149,8 +149,8 @@ mod tests {
             limits: Limits::default(),
         };
         let outline = [(-25.0, -9.0), (25.0, -9.0), (25.0, 9.0), (-25.0, 9.0)];
-        let outline = outline.map(|(lon, lat)| lonlat_to_dir(lon, lat));
-        let mut line = BasinLine::new(spec, &outline, N);
+        let outline = outline.map(|(lon, lat)| lonlat_to_dir(lon, lat)).to_vec();
+        let mut line = BasinLine::new(spec, &[outline], N);
         for k in 0..=20 {
             line.push(lonlat_to_dir(-20.0 + 2.0 * f64::from(k), 0.0));
         }
@@ -206,7 +206,7 @@ mod tests {
 
             // A new request gives its own result, not the one before it.
             basiner.request(ground(), line());
-            let short = BasinLine::new(line().spec(), &line().outline()[..2], N);
+            let short = BasinLine::new(line().spec(), &[line().rings()[0][..2].to_vec()], N);
             basiner.request(ground(), short);
             assert!(wait(&mut basiner).rects.is_empty());
             assert!(!basiner.pending());
@@ -220,7 +220,7 @@ mod tests {
         basiner.cancel();
         // The next request arrives, and the canceled basin stops before
         // its end.
-        let short = BasinLine::new(line().spec(), &line().outline()[..2], N);
+        let short = BasinLine::new(line().spec(), &[line().rings()[0][..2].to_vec()], N);
         basiner.request(ground(), short);
         assert!(wait(&mut basiner).rects.is_empty());
         assert_eq!(basiner.finished.load(Ordering::Relaxed), 1);
@@ -306,14 +306,14 @@ mod timing {
             limits: Limits::default(),
         };
         let outline = [(-6.0, -3.0), (6.0, -3.0), (6.0, 3.0), (-6.0, 3.0)];
-        let outline = outline.map(|(lon, lat)| lonlat_to_dir(lon, lat));
+        let outline = outline.map(|(lon, lat)| lonlat_to_dir(lon, lat)).to_vec();
         let rivers: [&[(f64, f64)]; 4] = [
             &[(-5.0, 0.0), (5.5, 0.2)],
             &[(-3.0, 2.5), (-1.0, 0.0)],
             &[(0.0, -2.5), (1.5, 0.1)],
             &[(2.0, 2.5), (3.5, 0.1)],
         ];
-        let mut line = BasinLine::new(spec, &outline, n);
+        let mut line = BasinLine::new(spec, &[outline], n);
         let mut lines = Vec::new();
         for (k, river) in rivers.iter().enumerate() {
             if k > 0 {

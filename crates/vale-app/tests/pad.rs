@@ -8,7 +8,7 @@ use eframe::egui::{self, Pos2, Rect, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use vale_app::document::Document;
-use vale_app::globe::brush::BrushSettings;
+use vale_app::globe::brush::{AreaPaint, BrushSettings};
 use vale_app::globe::select::FeatureRef;
 use vale_app::globe::view::GlobeView;
 use vale_app::globe::{StackItem, Tool, WorldView};
@@ -4469,12 +4469,11 @@ fn the_brush_panel_has_the_sliders_of_the_basin_mode() {
     assert!(control(&h, "Brush density").is_none());
     choose_mode(&mut h, "Basin");
     assert_eq!(h.state().globe.brush.mode, Mode::Basin);
-    for row in BASIN_ROWS {
+    for row in BASIN_ROWS.iter().chain(&["Brush size"]) {
         assert!(row_of(&h, row).is_some(), "{row}");
     }
-    // The outline sets the size of a basin.
+    // The pressure sets the radius of the band, so the mode has no flow.
     for row in [
-        "Brush size",
         "Brush hardness",
         "Brush flow",
         "Brush spacing",
@@ -4509,20 +4508,18 @@ fn the_ocean_ridge_panel_has_no_buttons_before_a_stroke() {
 }
 
 #[test]
-fn the_basin_panel_shows_the_step_of_the_outline() {
+fn the_basin_panel_has_no_held_buttons_before_a_stroke() {
     for size in [BOARDS[0], BOARDS[1]] {
         let mut h = pad(size);
         tap(&mut h, "Brush settings");
         choose_mode(&mut h, "Basin");
-        assert!(h.query_by_label(panels::BASIN_OUTLINE_HINT).is_some());
-        assert!(h.query_by_label(panels::BASIN_HELD_HINT).is_none());
-        // The card of a held basin shows only after the outline.
-        for name in [panels::DISCARD, panels::UNDO_RIVER, panels::APPLY] {
+        // The card of a held basin shows only after the first stroke.
+        for name in [panels::DISCARD, panels::APPLY] {
             assert!(control(&h, name).is_none(), "{size:?}: {name}");
         }
-        // The outline sets the size, so the strip has no size slider.
-        assert!(control(&h, STRIP_SIZE).is_none(), "{size:?}");
-        check_controls(&h, &format!("{size:?} before the outline"));
+        // The size sets the radius of the band of the area.
+        assert!(control(&h, STRIP_SIZE).is_some(), "{size:?}");
+        check_controls(&h, &format!("{size:?} before a stroke"));
     }
 }
 
@@ -17192,7 +17189,7 @@ fn pen_places(h: &mut Pad, places: impl IntoIterator<Item = (f64, f64)>) {
 
 #[test]
 #[ignore = "gpu"]
-fn a_held_basin_has_the_buttons_of_its_rivers_and_they_fit() {
+fn a_held_basin_has_its_buttons_and_they_fit() {
     let _gpu = one_gpu_test();
     let ((width, height), safe) = IPHONES[0];
     let sizes = BOARDS.map(|size| (size, [0.0; 4]));
@@ -17213,46 +17210,26 @@ fn a_held_basin_has_the_buttons_of_its_rivers_and_they_fit() {
         globe.tool = Tool::Brush;
         globe.brush.mode = Mode::Basin;
         h.run_steps(3);
-        // The outline, and then two rivers in it.
-        let mut outline = Vec::new();
-        let corners = [(-20.0, -15.0), (20.0, -15.0), (20.0, 15.0), (-20.0, 15.0)];
-        for (i, &(lon0, lat0)) in corners.iter().enumerate() {
-            let (lon1, lat1) = corners[(i + 1) % corners.len()];
-            for step in 0..8 {
-                let t = f64::from(step) / 8.0;
-                outline.push((lon0 + (lon1 - lon0) * t, lat0 + (lat1 - lat0) * t));
-            }
-        }
-        outline.push(corners[0]);
-        // The outline alone makes a held basin with no rivers.
-        pen_places(&mut h, outline);
+        // The area alone makes a held basin with no rivers.
+        pen_places(&mut h, (0..=20).map(|i| (-15.0 + 1.5 * f64::from(i), 0.0)));
         assert_eq!(h.state().globe.holding(), Some(Mode::Basin), "{size:?}");
         assert_eq!(h.state().globe.basin_rivers(), 0, "{size:?}");
-        assert!(control(&h, panels::UNDO_RIVER).is_none(), "{size:?}");
-        for name in [panels::DISCARD, panels::APPLY] {
-            assert!(control(&h, name).is_some(), "{size:?}: {name}");
-        }
-        pen_places(&mut h, (0..=20).map(|i| (-15.0 + 1.5 * f64::from(i), 0.0)));
-        assert!(control(&h, panels::UNDO_RIVER).is_some(), "{size:?}");
-        pen_places(&mut h, (0..=10).map(|i| (5.0, 12.0 - f64::from(i))));
+        h.state_mut().globe.brush.area_paint = AreaPaint::River;
+        pen_places(&mut h, (0..=16).map(|i| (-12.0 + 1.5 * f64::from(i), 0.0)));
         let globe = &h.state().globe;
         assert_eq!(globe.holding(), Some(Mode::Basin), "{size:?}");
-        assert_eq!(globe.basin_rivers(), 2, "{size:?}");
-        for name in [panels::DISCARD, panels::UNDO_RIVER, panels::APPLY] {
+        assert_eq!(globe.basin_rivers(), 1, "{size:?}");
+        for name in [panels::DISCARD, panels::APPLY] {
             let rect = control(&h, name).unwrap_or_else(|| panic!("{size:?}: {name}"));
             assert!(rect.height() >= 44.0, "{size:?}: {name} is {rect:?}");
         }
         check_controls(&h, &format!("{size:?} with a held basin"));
         screenshot::save(&mut h, &format!("pad-held-basin-{}", size.0));
-        // Undo river takes the rivers away one by one, and the basin of
-        // the outline stays held.
-        tap(&mut h, panels::UNDO_RIVER);
-        assert_eq!(h.state().globe.basin_rivers(), 1, "{size:?}");
+        // An undo takes the river back, and the basin of the area stays
+        // held.
+        assert!(h.state_mut().globe.undo());
         h.run_steps(2);
-        tap(&mut h, panels::UNDO_RIVER);
         assert_eq!(h.state().globe.basin_rivers(), 0, "{size:?}");
-        h.run_steps(2);
-        assert!(control(&h, panels::UNDO_RIVER).is_none(), "{size:?}");
         assert_eq!(h.state().globe.holding(), Some(Mode::Basin), "{size:?}");
     }
 }
@@ -21061,14 +21038,14 @@ fn a_tap_on_the_label_of_a_slider_pins_it_to_the_strip() {
 }
 
 #[test]
-fn the_basin_mode_has_the_height_and_the_density_in_the_strip() {
+fn the_basin_mode_has_the_size_and_the_height_in_the_strip() {
     let mut h = pad(BOARDS[0]);
     h.state_mut().globe.brush.mode = Mode::Basin;
     h.run_steps(3);
-    assert!(control(&h, STRIP_SIZE).is_none());
+    let size = control(&h, STRIP_SIZE).unwrap();
     let height = control(&h, "Strip height").unwrap();
-    let density = control(&h, "Strip density").unwrap();
-    assert!(height.top() < density.top());
+    assert!(size.top() < height.top());
+    assert!(control(&h, "Strip density").is_none());
 }
 
 #[test]

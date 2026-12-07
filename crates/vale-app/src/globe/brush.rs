@@ -510,6 +510,16 @@ impl BrushSettings {
         self.area_paint == AreaPaint::Subtract
     }
 
+    /// The stroke paints a band of an area: a stroke of the Mountains mode,
+    /// or of the Basin mode with no river.
+    pub fn paints_area(&self) -> bool {
+        match self.mode {
+            Mode::Mountains => true,
+            Mode::Basin => self.area_paint != AreaPaint::River,
+            _ => false,
+        }
+    }
+
     /// The zoom does not change the size of the mode, because the size sets
     /// the width of the ridge, of the swell, or of the trench.
     pub fn size_is_fixed(&self) -> bool {
@@ -1126,6 +1136,8 @@ impl Tip<'_> {
                 | Mode::Margin
                 | Mode::Plateau
                 | Mode::Scarp => flow,
+                // The pressure sets the radius of the band of an area.
+                _ if self.brush.paints_area() => (input / FIXED_FLOW).min(1.0),
                 // The flow of a mouse gives the full height of the ridge, the
                 // full depth of the trench, and the full change of the paint
                 // mode.
@@ -1136,7 +1148,6 @@ impl Tip<'_> {
                 | Mode::Hotspot
                 | Mode::IslandChain
                 | Mode::Trench => (input / FIXED_FLOW).min(1.0) * self.brush.flow,
-                // The pressure sets the radius of the band of the Mountains mode.
                 Mode::Mountains => (input / FIXED_FLOW).min(1.0),
                 // These modes move toward a target, so each stamp does less.
                 Mode::Flatten => flow * self.brush.flatten_rate,
@@ -1208,9 +1219,9 @@ pub fn set_world(
     }
 }
 
-/// The distance between the points of the line of a basin stroke, in
-/// texels. The outline and the rivers keep the small bends of the
-/// stroke, and the brush radius has no effect.
+/// The distance between the points of the river of a basin stroke, in
+/// texels. The rivers keep the small bends of the stroke, and the brush
+/// radius has no effect.
 pub const BASIN_SPACING_TEXELS: f64 = 1.5;
 
 /// The distance between the stamps of a mode, as a part of the brush radius.
@@ -1252,7 +1263,7 @@ impl Stroke {
     fn tip<'a>(&self, brush: &'a BrushSettings, face_size: usize, level: u16) -> Tip<'a> {
         let texel = FRAC_PI_2 / face_size as f64;
         let spacing = match brush.mode {
-            Mode::Basin => texel * BASIN_SPACING_TEXELS,
+            Mode::Basin if !brush.paints_area() => texel * BASIN_SPACING_TEXELS,
             mode => (self.radius * stamp_spacing(mode)).max(texel * 0.5),
         };
         Tip {
@@ -1332,16 +1343,16 @@ impl Stroke {
             let tip = self.tip(brush, face_size, level);
             self.line_to(&tip, last, out);
             // The line of a ridge, a range, a hotspot track, a trench, or a
-            // basin ends at the last sample.
-            let line = matches!(
-                brush.mode,
+            // river of a basin ends at the last sample.
+            let line = match brush.mode {
                 Mode::OceanRidge
-                    | Mode::Range
-                    | Mode::Hotspot
-                    | Mode::IslandChain
-                    | Mode::Trench
-                    | Mode::Basin
-            );
+                | Mode::Range
+                | Mode::Hotspot
+                | Mode::IslandChain
+                | Mode::Trench => true,
+                Mode::Basin => !brush.paints_area(),
+                _ => false,
+            };
             if line && self.end.is_some() {
                 self.put(&tip, last.0, last.1, out);
             }
@@ -1820,9 +1831,10 @@ mod tests {
     }
 
     #[test]
-    fn the_points_of_a_basin_stroke_are_a_few_texels_apart_at_each_radius() {
+    fn the_points_of_a_basin_river_are_a_few_texels_apart_at_each_radius() {
         let brush = BrushSettings {
             mode: Mode::Basin,
+            area_paint: AreaPaint::River,
             ..BrushSettings::default()
         };
         let texel = FRAC_PI_2 / 1024.0;
@@ -1843,6 +1855,38 @@ mod tests {
             let gap = angle(out[0].center, out[1].center);
             assert!((gap / texel - BASIN_SPACING_TEXELS).abs() < 1e-6, "{gap}");
         }
+    }
+
+    #[test]
+    fn an_area_stroke_of_the_basin_mode_has_the_stamps_of_the_mountains_mode() {
+        let arc = 0.1_f64.to_degrees();
+        let stamps = |mode, area_paint| {
+            let brush = BrushSettings {
+                mode,
+                area_paint,
+                ..BrushSettings::default()
+            };
+            let mut stroke = Stroke::default();
+            let mut out = Vec::new();
+            for (lon, flow) in [(0.0, 0.2), (arc * 0.5, 0.4), (arc, 0.6)] {
+                let sample = Sample {
+                    flow,
+                    ..sample(lon, 0.05)
+                };
+                stroke.add_sample(&brush, 1024, sample, |_| 0, &mut out);
+            }
+            stroke.finish(&brush, 1024, &mut out);
+            out.iter().map(|s| (s.center, s.flow)).collect::<Vec<_>>()
+        };
+        for paint in [AreaPaint::Add, AreaPaint::Subtract] {
+            assert_eq!(
+                stamps(Mode::Basin, paint),
+                stamps(Mode::Mountains, AreaPaint::Add)
+            );
+        }
+        assert!(
+            stamps(Mode::Basin, AreaPaint::River).len() > stamps(Mode::Basin, AreaPaint::Add).len()
+        );
     }
 
     #[test]

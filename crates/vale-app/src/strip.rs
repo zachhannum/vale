@@ -95,10 +95,7 @@ fn has_strength(mode: Mode) -> bool {
 pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
     use Slider::*;
     let mut out = Vec::new();
-    // The outline sets the size of a basin, and a basin has no flow.
-    if mode != Mode::Basin {
-        out.push(Size);
-    }
+    out.push(Size);
     if !matches!(
         mode,
         Mode::OceanRidge
@@ -111,7 +108,8 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
     ) {
         out.push(Hardness);
     }
-    // The pressure sets the radius of the band of the Mountains mode.
+    // The pressure sets the radius of the band of the Mountains mode and the
+    // Basin mode.
     if !matches!(mode, Mode::Basin | Mode::Mountains) {
         out.push(Flow);
     }
@@ -160,7 +158,6 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
 pub fn default_pins(mode: Mode) -> [Slider; 2] {
     use Slider::*;
     let second = match mode {
-        Mode::Basin => return [Strength, Density],
         Mode::Smooth | Mode::Push | Mode::Deposit | Mode::Weather | Mode::Margin => Flow,
         Mode::Flatten => Rate,
         Mode::Paint => Value,
@@ -285,7 +282,7 @@ mod tests {
             (Mode::Uplift, [Size, Strength]),
             (Mode::OceanRidge, [Size, Magma]),
             (Mode::Range, [Size, Strength]),
-            (Mode::Basin, [Strength, Density]),
+            (Mode::Basin, [Size, Strength]),
             (Mode::Seamounts, [Size, Density]),
             (Mode::AbyssalHills, [Size, Hills]),
             (Mode::Margin, [Size, Flow]),
