@@ -2189,6 +2189,41 @@ fn the_brush_panel_has_the_deposit_mode() {
 }
 
 #[test]
+fn the_tool_bar_has_the_area_paint_of_the_mountains_and_the_basin() {
+    use vale_app::ui::panels::AREA_PAINTS;
+    let mut h = harness();
+    h.state_mut().globe.tool = Tool::Brush;
+    h.run_steps(2);
+    // Each button of the area paint shows once, in the tool bar above the
+    // globe, and the brush panel has none.
+    let buttons = |h: &Harness<'static, AppState>| {
+        let top = h.state().globe.rect.top();
+        AREA_PAINTS
+            .iter()
+            .filter(|(_, name)| {
+                let nodes: Vec<_> = h.query_all_by_label(name).collect();
+                assert!(nodes.len() <= 1, "{name}");
+                nodes.iter().any(|n| n.rect().bottom() <= top)
+            })
+            .count()
+    };
+    assert_eq!(buttons(&h), 0);
+    for (mode, count) in [(Mode::Basin, 3), (Mode::Mountains, 2)] {
+        h.state_mut().globe.brush.mode = mode;
+        h.state_mut().globe.brush.area_paint = AreaPaint::Add;
+        h.run_steps(2);
+        assert_eq!(buttons(&h), count, "{mode:?}");
+        let (paint, name) = AREA_PAINTS[count - 1];
+        h.get_by_label(name).click();
+        h.run_steps(2);
+        assert_eq!(h.state().globe.brush.area_paint, paint, "{mode:?}");
+    }
+    h.state_mut().globe.tool = Tool::Pan;
+    h.run_steps(2);
+    assert_eq!(buttons(&h), 0);
+}
+
+#[test]
 fn the_brush_panel_has_the_terrace_mode_with_a_step() {
     let mut h = harness();
     h.state_mut().globe.tool = Tool::Brush;
@@ -11969,7 +12004,7 @@ fn the_brush_panel_has_the_mountains_mode_and_its_settings() {
         (vale_terrain::MOUNTAINS_HEIGHT_M, 0.0)
     );
     for name in [
-        "Radius", "Height", "Area", "Add", "Subtract", "Plateau", "Valleys", "Variance", "Seed",
+        "Radius", "Height", "Add", "Subtract", "Plateau", "Valleys", "Variance", "Seed",
     ] {
         assert!(h.query_all_by_label(name).next().is_some(), "{name}");
     }

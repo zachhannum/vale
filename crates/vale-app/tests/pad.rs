@@ -29,12 +29,12 @@ use vale_app::ui::pad::stops::{ADD_STOP, HISTOGRAM, cell_name, stop_name};
 use vale_app::ui::pad::widgets::PANEL_ROW;
 use vale_app::ui::pad::{
     ADD_LAYER, CLEAR_PATH, DESELECT, EXPORT_GEOTIFF, GRATICULE, IMPORT_HEIGHTMAP, LAYER_NAME, LINE,
-    LayerRef, MEASURE, MOUNTAINS_AREA_NAMES, MOUNTAINS_PLATEAU, MOUNTAINS_VALLEYS,
-    MOUNTAINS_VARIANCE, ModeGroup, NEW_GEOJSON, NEW_HEIGHTMAP, NEW_IMAGE, NEW_RASTER, OPACITY,
-    PANELS, POLYGON, PROJECTION, Page, Panel, RECENTER, RESET, SCULPT, SMOOTHING, SNAP,
-    SNAP_DISTANCE, SNAPPING, TERRAIN, TERRAIN_BALANCE, TERRAIN_FIT, TERRAIN_FIT_SWITCH, TOOLBOX,
-    VECTOR, VIEW, VIEWS, WORLD_PROPERTIES, WORLDS, WORLDS_ROW, brush_size_text,
-    collection::collection_row, panels_menu, readout_line, readout_text, theme,
+    LayerRef, MEASURE, MOUNTAINS_PLATEAU, MOUNTAINS_VALLEYS, MOUNTAINS_VARIANCE, ModeGroup,
+    NEW_GEOJSON, NEW_HEIGHTMAP, NEW_IMAGE, NEW_RASTER, OPACITY, PANELS, POLYGON, PROJECTION, Page,
+    Panel, RECENTER, RESET, SCULPT, SMOOTHING, SNAP, SNAP_DISTANCE, SNAPPING, TERRAIN,
+    TERRAIN_BALANCE, TERRAIN_FIT, TERRAIN_FIT_SWITCH, TOOLBOX, VECTOR, VIEW, VIEWS,
+    WORLD_PROPERTIES, WORLDS, WORLDS_ROW, brush_size_text, collection::collection_row, panels_menu,
+    readout_line, readout_text, theme,
 };
 use vale_app::ui::raster_form::{self, PRESETS, RasterForm, face_size_name};
 use vale_app::ui::select;
@@ -509,6 +509,7 @@ fn check_controls(h: &Pad, what: &str) {
                 let modes = in_modes
                     && (all_modes().any(|mode| mode == name)
                         || vale_app::ui::pad::POLYGON_MODES.iter().any(|m| m.0 == name)
+                        || vale_app::ui::pad::AREA_PAINTS.iter().any(|m| m.0 == name)
                         || vale_app::ui::pad::VECTOR_TOOLS
                             .iter()
                             .any(|t| t.name == name));
@@ -24234,11 +24235,9 @@ fn the_tool_strip_has_the_mountains_mode() {
 }
 
 /// The rows of the mountains mode in the brush panel.
-const MOUNTAINS_ROWS: [&str; 8] = [
+const MOUNTAINS_ROWS: [&str; 6] = [
     "Brush size",
     "Brush strength",
-    MOUNTAINS_AREA_NAMES[0],
-    MOUNTAINS_AREA_NAMES[1],
     MOUNTAINS_PLATEAU,
     MOUNTAINS_VALLEYS,
     MOUNTAINS_VARIANCE,
@@ -24249,7 +24248,7 @@ const MOUNTAINS_ROWS: [&str; 8] = [
 fn the_brush_panel_has_the_settings_of_the_mountains_mode() {
     let mut h = pad(BOARDS[0]);
     tap(&mut h, "Brush settings");
-    for row in [MOUNTAINS_PLATEAU, MOUNTAINS_AREA_NAMES[0], "Brush seed"] {
+    for row in [MOUNTAINS_PLATEAU, "Brush seed"] {
         assert!(row_of(&h, row).is_none(), "{row}");
     }
     choose_mode(&mut h, "Mountains");
@@ -24289,12 +24288,10 @@ fn the_brush_panel_has_the_settings_of_the_mountains_mode() {
     assert_eq!(h.state().globe.brush.mountains_variance, 0.5);
     slide_to_end(&mut h, MOUNTAINS_VARIANCE, false);
     assert_eq!(h.state().globe.brush.mountains_variance, 0.0);
-    // Add and Subtract choose what the band does to the area.
-    assert!(!h.state().globe.brush.area_subtract());
-    tap(&mut h, MOUNTAINS_AREA_NAMES[1]);
-    assert!(h.state().globe.brush.area_subtract());
-    tap(&mut h, MOUNTAINS_AREA_NAMES[0]);
-    assert!(!h.state().globe.brush.area_subtract());
+    // The brush panel has no area paint: the area cell of the strip has it.
+    for name in ["Add", "Subtract"] {
+        assert!(row_of(&h, name).is_none(), "{name}");
+    }
     // The seed stepper sets the seed of the world, as in the Warp mode.
     type_value(&mut h, "Brush seed", "999");
     assert_eq!(h.state().doc.project.world.seed, 999);
@@ -24315,6 +24312,9 @@ fn the_mountains_mode_fits_on_the_smallest_ipad() {
     let from = menu.center();
     drag(&mut h, from, from - vec2(0.0, menu.height()), None);
     tap(&mut h, "Mountains");
+    let cell = control(&h, vale_app::ui::pad::AREA_PAINT).expect("the area cell");
+    assert!(screen.contains_rect(cell), "{cell:?}");
+    check_controls(&h, "744 high with the area cell");
     tap(&mut h, "Brush settings");
     // Each row of the panel shows, and the rows below the first ones scroll
     // up. A scroll changes no value.
@@ -24340,6 +24340,63 @@ fn the_mountains_mode_fits_on_the_smallest_ipad() {
         check_controls(&h, &format!("744 high with the Range panel at {row}"));
     }
     assert_eq!(h.state().globe.brush, brush);
+}
+
+#[test]
+fn the_area_cell_chooses_the_area_paint_of_the_mountains_and_the_basin_on_each_board() {
+    use vale_app::ui::pad::{AREA_PAINT, AREA_PAINTS};
+    let open = |h: &Pad| h.state().pad.flyouts.open == Some(Flyout::AreaPaint);
+    let paint = |h: &Pad| h.state().globe.brush.area_paint;
+    for size in BOARDS.into_iter().chain([(1133.0, 744.0)]) {
+        let mut h = pad(size);
+        // The other modes have no area cell.
+        assert_eq!(h.state().globe.brush.mode, Mode::Raise);
+        assert!(control(&h, AREA_PAINT).is_none(), "{size:?}");
+        for (mode, rows) in [(Mode::Basin, 3), (Mode::Mountains, 2)] {
+            let what = format!("{size:?} {mode:?}");
+            h.state_mut().globe.brush.mode = mode;
+            h.state_mut().globe.brush.area_paint = AreaPaint::Add;
+            h.run_steps(3);
+            assert_eq!(toggled(&h, AREA_PAINT), Some(false), "{what}");
+            check_controls(&h, &format!("{what}: the area cell"));
+            quick_tap(&mut h, AREA_PAINT);
+            assert!(open(&h), "{what}");
+            let flyout = h.state().pad.flyouts.rect.unwrap();
+            for (i, (name, ..)) in AREA_PAINTS.into_iter().enumerate() {
+                let row = control(&h, name).filter(|r| flyout.contains_rect(*r));
+                assert_eq!(row.is_some(), i < rows, "{what}: {name}");
+            }
+            check_controls(&h, &format!("{what}: the flyout of the area paint"));
+            if size == BOARDS[0] && mode == Mode::Basin {
+                screenshot::save(&mut h, "pad-area-paint");
+            }
+            let last = AREA_PAINTS[rows - 1];
+            let at = control(&h, last.0).unwrap().center();
+            finger_tap_at(&mut h, at);
+            assert_eq!(paint(&h), last.2, "{what}");
+            assert!(!open(&h), "{what}");
+            assert_eq!(toggled(&h, AREA_PAINT), Some(true), "{what}");
+        }
+        // The Mountains mode paints River as Add, and its cell shows Add.
+        h.state_mut().globe.brush.area_paint = AreaPaint::River;
+        h.run_steps(2);
+        assert_eq!(toggled(&h, AREA_PAINT), Some(false), "{size:?}");
+        // A change of the mode or of the tool closes the flyout.
+        quick_tap(&mut h, AREA_PAINT);
+        assert!(open(&h), "{size:?}");
+        h.state_mut().globe.brush.mode = Mode::Raise;
+        h.run_steps(3);
+        assert!(!open(&h), "{size:?}");
+        assert!(control(&h, AREA_PAINT).is_none(), "{size:?}");
+        h.state_mut().globe.brush.mode = Mode::Basin;
+        h.run_steps(3);
+        quick_tap(&mut h, AREA_PAINT);
+        assert!(open(&h), "{size:?}");
+        h.state_mut().globe.tool = Tool::Pan;
+        h.run_steps(3);
+        assert!(!open(&h), "{size:?}");
+        assert!(control(&h, AREA_PAINT).is_none(), "{size:?}");
+    }
 }
 
 #[test]

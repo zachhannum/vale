@@ -77,10 +77,15 @@ pub const ISLAND_CHAIN: &str = "Island chain";
 pub const PLATEAU: &str = "Plateau";
 /// The name of the scarp mode of the brush.
 pub const SCARP: &str = "Scarp";
-/// The name of the mountains mode of the brush, and its setting that adds
-/// the band to the area or cuts it out.
+/// The name of the mountains mode of the brush.
 pub const MOUNTAINS: &str = "Mountains";
-pub const MOUNTAINS_AREA: &str = "Area";
+/// The buttons of the tool bar that choose the area paint of the Mountains
+/// mode and the Basin mode. The Mountains mode has the first two.
+pub const AREA_PAINTS: [(AreaPaint, &str); 3] = [
+    (AreaPaint::Add, "Add"),
+    (AreaPaint::Subtract, "Subtract"),
+    (AreaPaint::River, "River"),
+];
 /// The hint of the scarp mode.
 pub const SCARP_HINT: &str = "The ground on the right of the stroke drops.";
 /// The label of the switch of the slide scars of the scarp mode.
@@ -145,6 +150,27 @@ pub const SNAP: &str = "Snap";
 /// The menu of the snap targets and the snap distance.
 pub const SNAP_OPTIONS: &str = "Snap options";
 pub const SNAP_DISTANCE: &str = "Snap distance";
+
+/// The buttons of the area paint, while the brush paints an area. A mode
+/// with no rivers paints River as Add.
+fn area_buttons(ui: &mut egui::Ui, globe: &mut Globe) {
+    let paints = match globe.brush.mode {
+        _ if !globe.brushing() => return,
+        Mode::Mountains => &AREA_PAINTS[..2],
+        Mode::Basin => &AREA_PAINTS[..],
+        _ => return,
+    };
+    let paint = &mut globe.brush.area_paint;
+    let current = paints
+        .iter()
+        .find(|p| p.0 == *paint)
+        .map_or(AreaPaint::Add, |p| p.0);
+    for &(choice, name) in paints {
+        if ui.selectable_label(current == choice, name).clicked() {
+            *paint = choice;
+        }
+    }
+}
 
 pub fn toolbar(ui: &mut egui::Ui, state: &mut AppState) {
     egui::Panel::top("toolbar").show(ui, |ui| {
@@ -240,6 +266,7 @@ pub fn toolbar(ui: &mut egui::Ui, state: &mut AppState) {
                 {
                     globe.tool = Tool::Measure;
                 }
+                area_buttons(ui, globe);
                 if globe.editing() || globe.measuring() {
                     // Smooth vertices smooths as the line tool does.
                     if globe.stroking() || globe.vertexing() {
@@ -2012,11 +2039,6 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
     let globe = &mut state.globe;
     if globe.brush.mode == Mode::Mountains {
         let brush = &mut globe.brush;
-        ui.horizontal(|ui| {
-            ui.label(MOUNTAINS_AREA);
-            ui.selectable_value(&mut brush.area_paint, AreaPaint::Add, "Add");
-            ui.selectable_value(&mut brush.area_paint, AreaPaint::Subtract, "Subtract");
-        });
         for (label, value) in [
             (PLATEAU, &mut brush.mountains_plateau),
             ("Valleys", &mut brush.mountains_valleys),

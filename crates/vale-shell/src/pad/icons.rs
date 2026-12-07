@@ -95,6 +95,8 @@ pub enum Icon {
     PolygonAdd,
     /// A polygon with a minus sign.
     PolygonSubtract,
+    /// A meandering line from a small dot, its source.
+    River,
     Measure,
     /// A square with a line across it.
     Split,
@@ -342,6 +344,7 @@ impl Icon {
             Icon::Reshape => "M6 8v12h12V8M6 8c2-6 10-6 12 0",
             Icon::PolygonAdd => "M3 8l7-4 5 5-2 7-8-1zM19 13v8M15 17h8",
             Icon::PolygonSubtract => "M3 8l7-4 5 5-2 7-8-1zM15 17h8",
+            Icon::River => "M17 6c-5 2-1 6-6 8s-2 6-8 7",
             Icon::Split => "M4 6h16v12H4zM14 2L10 22",
             // A back square with the overlap of a front square cut away, and
             // the front square as an outline.
@@ -404,6 +407,7 @@ impl Icon {
             Icon::Reshape => &[(6.0, 8.0, 1.5, true), (18.0, 8.0, 1.5, true)],
             Icon::Tag => &[(7.5, 8.5, 1.5, true)],
             Icon::Orient => &[(4.0, 4.0, 1.5, true)],
+            Icon::River => &[(18.5, 4.5, 2.0, true)],
             Icon::Simplify => &[
                 (3.0, 17.0, 1.2, true),
                 (8.0, 10.0, 1.2, true),
@@ -752,6 +756,7 @@ mod tests {
             Icon::Reshape,
             Icon::PolygonAdd,
             Icon::PolygonSubtract,
+            Icon::River,
             Icon::Measure,
             Icon::Split,
             Icon::Subtract,
