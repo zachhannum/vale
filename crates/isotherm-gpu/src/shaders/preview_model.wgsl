@@ -992,8 +992,11 @@ fn physics(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocati
             outgoing += (1.0 - a) * ww.x * area;
             clear_olr += (1.0 - a) * (window(C.freezing, ts, 0.0, rh).x - ww.x) * area;
             let rl = open - gw.x - ww.x;
-            if a >= C.max_ice_fraction && rl < 0.0 {
-                // In a closed pack, new ice covers the leads that lose heat.
+            // The new ice of the step closes the leads up to the largest
+            // share, at the thickness h0.
+            let closes = -C.dt * (1.0 - a) * rl >= (C.max_ice_fraction - a) * C.new_ice * C.ice_density * C.fusion;
+            if rl < 0.0 && closes {
+                // New ice covers the leads that lose heat.
                 let kl = lead_conductance(st);
                 let al = kl + gw.y + ww.y;
                 net += (1.0 - a) * (gw.x + gw.y * rl / al - open);
