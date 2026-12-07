@@ -452,7 +452,7 @@ impl Circulation {
     fn thermocline(&mut self, grid: &Grid, setup: &Setup, delta: f64, c0: f64, depth: f64) {
         let n = grid.len();
         let a = setup.radius_m;
-        let beta = 2.0 * setup.omega / a;
+        let beta = 2.0 * setup.omega.abs() / a;
         let reach = (c0 / beta).sqrt();
         let g_red = c0 * c0 / THERMO_H;
         let band = |i: usize| !setup.land[i] && (grid.lat_lon(i).0 * a).abs() < 3.0 * reach;
