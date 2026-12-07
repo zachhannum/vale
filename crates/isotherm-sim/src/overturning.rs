@@ -61,7 +61,9 @@ pub struct Overturning {
     /// sea cell, in kg/m² per day.
     fresh: Vec<f64>,
     steps: u32,
-    /// The ice of each cell at the start of the month, in m.
+    /// The sums over the steps of the month of the ice of each cell, in m,
+    /// and the mean ice of the month before.
+    ice_sum: Vec<f64>,
     ice_start: Vec<f64>,
     /// The sea cell that takes the runoff of each land cell.
     mouth: Vec<u32>,
@@ -79,6 +81,9 @@ pub struct Overturning {
     flow: Vec<[f64; 4]>,
     /// The sinking of each hemisphere, north and south, in m³/s.
     total: [f64; 2],
+    /// The fresh water into each sea cell over the months since the last
+    /// loop print, in kg/m². Loop print.
+    water_log: Vec<f64>,
 }
 
 impl Overturning {
@@ -93,6 +98,7 @@ impl Overturning {
             salt_deep: vec![REFERENCE_SALINITY; n],
             fresh: vec![0.0; n],
             steps: 0,
+            ice_sum: vec![0.0; n],
             ice_start: vec![0.0; n],
             mouth,
             walled,
@@ -101,12 +107,14 @@ impl Overturning {
             potential: vec![0.0; n],
             flow: vec![[0.0; 4]; n],
             total: [0.0; 2],
+            water_log: vec![0.0; n],
         }
     }
 
-    /// The salinity of the surface layer and of the deep layer, in g/kg.
-    pub fn salt(&self) -> (&[f64], &[f64]) {
-        (&self.salt, &self.salt_deep)
+    /// The salinity of the surface layer and of the deep layer, in g/kg,
+    /// and the mean ice of the month before, in m.
+    pub fn salt(&self) -> (&[f64], &[f64], &[f64]) {
+        (&self.salt, &self.salt_deep, &self.ice_start)
     }
 
     /// Sets the salinity of the two layers and the ice of the start of the
@@ -116,7 +124,7 @@ impl Overturning {
         self.salt_deep.copy_from_slice(deep);
     }
 
-    /// Sets the ice of the start of the month, in m.
+    /// Sets the mean ice of the month before, in m.
     pub fn set_ice(&mut self, ice: &[f64]) {
         self.ice_start.copy_from_slice(ice);
     }
@@ -134,9 +142,17 @@ impl Overturning {
 
     /// Adds the fresh water of one step: the precipitation minus the
     /// evaporation of each sea cell and the runoff of each land cell, in
-    /// mm/day.
-    pub fn add_fresh(&mut self, setup: &Setup, precip: &[f64], evap: &[f64], runoff: &[f64]) {
+    /// mm/day, and the ice of each cell, in m.
+    pub fn add_fresh(
+        &mut self,
+        setup: &Setup,
+        precip: &[f64],
+        evap: &[f64],
+        runoff: &[f64],
+        ice: &[f64],
+    ) {
         for i in 0..self.fresh.len() {
+            self.ice_sum[i] += ice[i];
             if !setup.land[i] {
                 self.fresh[i] += precip[i] - evap[i];
             } else if self.mouth[i] != u32::MAX {
@@ -148,9 +164,10 @@ impl Overturning {
 
     /// Adds the sums of the fresh water of `steps` steps, in mm/day per
     /// step: the precipitation minus the evaporation of each sea cell, and
-    /// the runoff of each land cell.
-    pub fn add_fresh_sums(&mut self, sea: &[f64], runoff: &[f64], steps: u32) {
+    /// the runoff of each land cell, and the sums of the ice, in m.
+    pub fn add_fresh_sums(&mut self, sea: &[f64], runoff: &[f64], ice: &[f64], steps: u32) {
         for i in 0..self.fresh.len() {
+            self.ice_sum[i] += ice[i];
             if self.mouth[i] == u32::MAX {
                 self.fresh[i] += sea[i];
             } else {
@@ -173,7 +190,6 @@ impl Overturning {
         setup: &Setup,
         rates: Rates<'_>,
         sst_c: &[f64],
-        ice: &[f64],
     ) {
         let n = grid.len();
         let land = &setup.land;
@@ -184,6 +200,7 @@ impl Overturning {
         // each sea cell: the precipitation minus the evaporation, the
         // runoff of the land, and the melt of the ice minus the growth.
         let steps = f64::from(self.steps.max(1));
+        let ice: Vec<f64> = self.ice_sum.iter().map(|s| s / steps).collect();
         let mut water = vec![0.0; n];
         for i in 0..n {
             let mean = self.fresh[i] / steps * month_s / DAY_S;
@@ -205,25 +222,40 @@ impl Overturning {
         }
         let mean = if area > 0.0 { sum / area } else { 0.0 };
         for i in (0..n).filter(|&i| !land[i]) {
+            self.water_log[i] += water[i] - mean;
             let kg = (water[i] - mean) / (WATER_DENSITY * mix_m);
             self.salt[i] -= REFERENCE_SALINITY * kg;
         }
         self.fresh.fill(0.0);
+        self.ice_sum.fill(0.0);
         self.steps = 0;
-        self.ice_start.copy_from_slice(ice);
+        self.ice_start.copy_from_slice(&ice);
         self.set_sinking(grid, setup, sst_c);
     }
 
     /// Moves the salt of the two layers for `time` seconds with the rates
     /// of the circulation, in the flux form of the heat of
-    /// [`crate::circulation::Circulation::advect`].
+    /// [`crate::circulation::Circulation::advect`], and mixes the salt of
+    /// the surface layer with the eddy diffusivity of its heat.
     #[allow(clippy::needless_range_loop)]
     fn advect(&mut self, grid: &Grid, setup: &Setup, rates: &Rates<'_>, time: f64, mix_m: f64) {
         let n = grid.len();
         let land = &setup.land;
+        // The rate of the diffusion through each edge, in 1/s.
+        let kappa = setup.params.ocean_diffusivity / (setup.radius_m * setup.radius_m);
+        let mix = |i: usize, e: &crate::grid::Edge| kappa * e.length / e.distance / grid.area(i);
+        let mixing: Vec<f64> = (0..n)
+            .map(|i| {
+                grid.edges(i)
+                    .iter()
+                    .filter(|e| !land[i] && !land[e.neighbor as usize])
+                    .map(|e| mix(i, e))
+                    .sum()
+            })
+            .collect();
         let worst = (0..n)
             .filter(|&i| !land[i])
-            .map(|i| rates.stability[i])
+            .map(|i| rates.stability[i] + 2.0 * mixing[i])
             .fold(0.0, f64::max);
         let steps = ((worst * time).ceil() as usize).max(1);
         let h = time / steps as f64;
@@ -255,6 +287,7 @@ impl Overturning {
                     top -= flux * if flux > 0.0 { s_i } else { old[j] };
                     let flux = rates.deep[i][k] * g;
                     bottom -= flux * if flux > 0.0 { d_i } else { old_deep[j] };
+                    top += mix(i, e) * area * (old[j] - s_i);
                 }
                 let rise = rates.rise[i] * f * area;
                 let carried = if rise > 0.0 { d_i } else { s_i };
@@ -338,8 +371,8 @@ impl Overturning {
     /// The sinking, in m³/s, and the mean surface salinity, in g/kg, of the
     /// sea cells between the latitudes `lat0` and `lat1` and the longitudes
     /// `lon0` and `lon1`, in degrees (0 to 360). Loop print.
-    pub fn region(&self, grid: &Grid, setup: &Setup, lat: [f64; 2], lon: [f64; 2]) -> [f64; 2] {
-        let (mut sink, mut salt, mut area) = (0.0, 0.0, 0.0);
+    pub fn region(&self, grid: &Grid, setup: &Setup, lat: [f64; 2], lon: [f64; 2]) -> [f64; 3] {
+        let (mut sink, mut salt, mut area, mut water) = (0.0, 0.0, 0.0, 0.0);
         for i in (0..grid.len()).filter(|&i| !setup.land[i]) {
             let (la, lo) = grid.lat_lon(i);
             let (la, lo) = (la.to_degrees(), lo.to_degrees().rem_euclid(360.0));
@@ -348,9 +381,16 @@ impl Overturning {
             }
             sink += self.sink[i];
             salt += self.salt[i] * grid.area(i);
+            water += self.water_log[i] * grid.area(i);
             area += grid.area(i);
         }
-        [sink, if area > 0.0 { salt / area } else { 0.0 }]
+        let mean = |x: f64| if area > 0.0 { x / area } else { 0.0 };
+        [sink, mean(salt), mean(water)]
+    }
+
+    /// Clears the fresh water of the loop print.
+    pub fn clear_log(&mut self) {
+        self.water_log.fill(0.0);
     }
 
     /// The northward volume flux of the surface layer of the overturning
@@ -381,6 +421,7 @@ impl Overturning {
             + self.salt_deep.capacity()
             + self.fresh.capacity()
             + self.ice_start.capacity()
+            + self.ice_sum.capacity()
             + self.sink.capacity()
             + self.potential.capacity()
             + 4 * self.flow.capacity();

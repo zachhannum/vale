@@ -347,7 +347,7 @@ pub fn carry_len(n: usize) -> usize {
 /// The number of values of the salinity of the two layers of the sea after
 /// the carried state in a saved run of face size `n`.
 pub fn salt_len(n: usize) -> usize {
-    2 * 6 * n * n
+    3 * 6 * n * n
 }
 
 /// Takes the tag and the carried state off a saved air of the SD model at
@@ -514,14 +514,15 @@ impl PreviewModel {
         };
         let with_salt = carry_len(model.grid.n()) + salt_len(model.grid.n());
         if carry.len() == with_salt {
-            let (salt, deep) = carry[carry_len(model.grid.n())..].split_at(n);
+            let (salt, rest) = carry[carry_len(model.grid.n())..].split_at(n);
+            let (deep, ice) = rest.split_at(n);
             model.circulation.restore_salt(
                 &model.grid,
                 &model.setup,
                 &model.ledger.means,
                 salt,
                 deep,
-                &model.state.ice,
+                ice,
             );
         } else {
             model
@@ -1413,7 +1414,7 @@ impl PreviewModel {
         }
         self.circulation
             .overturning_mut()
-            .add_fresh(s, &self.precip, &self.evap, &self.runoff);
+            .add_fresh(s, &self.precip, &self.evap, &self.runoff, &self.state.ice);
         let month = self.ledger.month();
         self.ledger.means.add(
             month,
@@ -1437,12 +1438,8 @@ impl PreviewModel {
         );
         self.clock.lap(&mut self.timing, "Output", EACH_STEP);
         if (self.ledger.step + 1).is_multiple_of(u64::from(STEPS_PER_MONTH)) {
-            self.circulation.overturning_month_end(
-                &self.grid,
-                s,
-                &self.ledger.means,
-                &self.state.ice,
-            );
+            self.circulation
+                .overturning_month_end(&self.grid, s, &self.ledger.means);
             {
                 // Loop print of the overturning, once a year.
                 let (g, c, st) = (&self.grid, &self.circulation, &self.state);
@@ -1488,7 +1485,17 @@ impl PreviewModel {
                         l[11],
                         l[12]
                     );
+                    let fresh = |lat, lon| m.region(g, s, lat, lon)[2] / 1000.0;
+                    eprintln!(
+                        "moc fresh m/yr NAtl {:.2} NPac {:.2} STAtl {:.2} STPac {:.2} Arctic {:.2}",
+                        fresh([45.0, 65.0], [300.0, 360.0]),
+                        fresh([45.0, 60.0], [150.0, 230.0]),
+                        fresh([20.0, 40.0], [290.0, 340.0]),
+                        fresh([20.0, 40.0], [180.0, 230.0]),
+                        fresh([65.0, 90.0], [0.0, 360.0]),
+                    );
                     self.moc_log = [0.0; 13];
+                    self.circulation.overturning_mut().clear_log();
                 }
             }
             self.circulation
@@ -1923,9 +1930,10 @@ impl PreviewModel {
         air.extend_from_slice(&self.supply);
         air.extend_from_slice(&self.cre_sum);
         air.extend_from_slice(self.air.psi_parts().0);
-        let (salt, deep) = self.circulation.overturning().salt();
+        let (salt, deep, ice) = self.circulation.overturning().salt();
         air.extend_from_slice(salt);
         air.extend_from_slice(deep);
+        air.extend_from_slice(ice);
         air.push(PREVIEW_TAG);
         RunState::from_parts(
             self.grid.n(),

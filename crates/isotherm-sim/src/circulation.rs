@@ -731,16 +731,9 @@ impl Circulation {
 
     /// Ends a month of the overturning: moves the salt with the rates of the
     /// month, adds its fresh water, and sets the sinking from the mean
-    /// sea surface temperature of the month in `means` and from the ice of
-    /// each cell at the end of the month, in m. The next
+    /// sea surface temperature of the month in `means`. The next
     /// [`Circulation::month_end_from`] uses the new sinking.
-    pub fn overturning_month_end(
-        &mut self,
-        grid: &Grid,
-        setup: &Setup,
-        means: &Means,
-        ice: &[f64],
-    ) {
+    pub fn overturning_month_end(&mut self, grid: &Grid, setup: &Setup, means: &Means) {
         let Some(sst) = partial_mean(means, Output::SeaSurfaceTemperature) else {
             return;
         };
@@ -750,12 +743,12 @@ impl Circulation {
             rise: &self.rise,
             stability: &self.stability,
         };
-        self.overturning.month_end(grid, setup, rates, &sst, ice);
+        self.overturning.month_end(grid, setup, rates, &sst);
     }
 
     /// Sets the salinity of the two layers of a saved run, in g/kg, and
-    /// the ice of each cell, in m, and sets the sinking and the currents
-    /// from the last month that ended in `means`.
+    /// the mean ice of the month before, in m, and sets the sinking and the
+    /// currents from the last month that ended in `means`.
     pub fn restore_salt(
         &mut self,
         grid: &Grid,
