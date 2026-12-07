@@ -851,6 +851,30 @@ c_conv = clamp(0.245 + 0.125 ln P, 0, 0.8)
 
 `RH = q / q_s(T − Γ z)` is the relative humidity of the column, with the temperature `T` of the cell at its mean height `z`. `w` is the vertical speed at the top of the boundary layer. It comes from the climb of the wind over the slope and from the convergence of the wind in the boundary layer, of depth `H_bl = 1.5 km`. `P` is the precipitation of the step in mm/day, and `c_conv` is the convective cloud of Slingo. Rain keeps the relative humidity of the column below `RH_P`. `RH_c0 = 0.25` is thus lower than the critical humidity of a layer of Slingo. It is tuned to a cloud cover near the 0.66 of ERA5. The Earth preset gives a mean cloud cover of 0.59.
 
+Over the sea, the low cloud follows the estimated inversion strength (EIS) of Wood and Bretherton (2006), their Eqs. 4 to 6 and Sect. 3:
+
+```
+c = max(c, c_low)
+c_low = clamp(0.14 + 0.060 EIS, 0, 0.8)
+EIS = LTS − Γ_m (z₇₀₀ − z_LCL)
+LTS = θ₇₀₀ − θ_s
+z₇₀₀ = (R T / g) ln(p_s / 700 hPa)
+Γ_m = (g / c_p) [1 − (1 + L_v q_s / (R T_m)) / (1 + L_v² q_s / (c_p R_v T_m²))]
+```
+
+`θ_s` is the potential temperature of the surface air, and `θ₇₀₀` is that of the free air at 700 hPa. `Γ_m` is the moist adiabatic lapse rate at 850 hPa and at `T_m`, the mean of `T` and `T₇₀₀`. `z_LCL = 25 m (100 − RH)` is the lifting condensation level of Lawrence (2005), with the relative humidity `RH` of the cell in percent. `z₇₀₀ − z_LCL` is at least 0. The largest low cloud of 0.8 is tuned.
+
+The free air at 700 hPa is on the moist pseudo-adiabat (Wallace and Hobbs 2006, Sect. 3.7) of saturated air with the moist static energy of air at `T₀` and the relative humidity 0.8 (Emanuel, Neelin, and Bretherton 1994). The relative humidity 0.8 is tuned. `T₀ = s T̄ + (1 − s) T_w` blends the mean temperature `T̄` of the weak temperature gradient, from the section "Precipitation", with the warm sector `T_w`. Outside the tropics, moist convection in the warm sector of the eddies sets the stability of the free air (Juckes 2000). `T_w` is the temperature of air at the relative humidity 0.8 with the moist static energy `h + h_w`:
+
+```
+h = c_p T + 0.8 L_v q_s(T)
+h_w = (1/2) L_h |∂h̄/∂y|
+```
+
+`h̄` is the mean of `h` over a band of 2° of latitude, and its gradient is the centered difference over the bands next to it. `h_w` is half the standard deviation of `h`, as a mixing length `L_h` times the gradient of the zonal mean (Frierson, Held, and Zurita-Gotor 2006). `L_h = 2,500 km` is tuned.
+
+Each cell has one kind of cloud. The cloud is convective if `c_conv` is at least `c` and the cell rains. Over the sea, the cloud is the cloud of the inversion if `c_low` is larger than the other cloud. Otherwise, the cloud is the cloud of the humidity.
+
 The clouds change the reflection of the air and the outgoing infrared at each step:
 
 ```
@@ -864,6 +888,14 @@ T_c = T − Γ z_c
 
 In the window band, a cloud is black and emits at the temperature `T_c` of its top. Above the top, the ozone and the continuum of the vapor at `T_c` absorb. The tops are `z_c = 4,077 m` above the surface: the global mean temperature of the cloud tops of ISCCP is 261.5 K (Rossow and Schiffer 1999), 26.5 K below the global mean surface air of 288 K, and `Γ` is 6.5 K/km on the Earth. Outside the window band, the clouds add `Δτ_c c` to the optical depth of the gray air. `Δτ_c = 0.22` is tuned to the longwave cloud effect of CERES.
 
+The cloud of the inversion has its top at `z_low = 4,077 m`, the same height as `z_c`. `z_low` is tuned. The top of a convective cloud is the anvil, at the fixed temperature `T_anvil = 220 K` (Hartmann and Larson 2002). If `T_c` is warmer than `T_anvil`, the OLR at the top of the atmosphere takes the anvil top, and the column keeps the OLR of the top at `T_c`. The difference of the two OLRs, times the area of the cell, is the extra heating of the free air by the anvil. The weak temperature gradient spreads the heating of the free troposphere within the equatorial deformation radius (Sobel and Bretherton 2000). So the sum of the heating of each band of 2° goes to the bands near it, in the next step:
+
+```
+H_k = Σ_j K_kj Q_j / Σ_k' K_k'j A_k'
+```
+
+`Q_j` is the sum of the extra heating of band `j`, `A_k` is the area of band `k`, and `K_kj` is the weight `K` of the section "Precipitation" between the centers of the bands. `H_k`, in W/m², comes off the OLR of the column of each cell of band `k`. The sum of `A_k H_k` is the sum of `Q_j`, so the spread keeps the heating.
+
 The Earth preset at 32 gives these global means at the top of the atmosphere, in W/m², against CERES EBAF Ed4.1 for July 2005 to June 2015, with the clear sky of the whole region (NASA 2021, Tables 2-1 and 4-1):
 
 | Value | Model | CERES |
@@ -875,7 +907,7 @@ The Earth preset at 32 gives these global means at the top of the atmosphere, in
 
 The checks print these values.
 
-Sources: Slingo (1987), Donohoe and Battisti (2011), Meador and Weaver (1980), Rossow and Schiffer (1999), Hartmann (2016), NASA (2021).
+Sources: Slingo (1987), Wood and Bretherton (2006), Lawrence (2005), Wallace and Hobbs (2006), Emanuel, Neelin, and Bretherton (1994), Juckes (2000), Frierson, Held, and Zurita-Gotor (2006), Hartmann and Larson (2002), Sobel and Bretherton (2000), Donohoe and Battisti (2011), Meador and Weaver (1980), Rossow and Schiffer (1999), Hartmann (2016), NASA (2021).
 
 ### Rivers
 
@@ -1002,6 +1034,12 @@ Sources: Smith and Barstad (2004), Bolton (1980), Stull (2017), Tobler (1979).
 | `c_0`, `R_clear` | 0.6, 0.107 | Tuned to the checks of the Earth preset |
 | `τ_c`, `z_c`, `g` | 3.7, 4,077 m, 0.85 | Rossow and Schiffer (1999), Hartmann (2016) |
 | `Δτ_c` | 0.22 | Tuned to the longwave cloud effect of CERES, NASA (2021) |
+| `c_low` | `0.14 + 0.060 EIS` | Wood and Bretherton (2006), Sect. 3 |
+| Largest `c_low` | 0.8 | Tuned |
+| Relative humidity of the free air of the EIS | 0.8 | After Emanuel, Neelin, and Bretherton (1994). Tuned |
+| `L_h` | 2,500 km | After Frierson, Held, and Zurita-Gotor (2006). Tuned |
+| `z_low` | 4,077 m | The `z_c` of the other clouds. Tuned |
+| `T_anvil` | 220 K | Hartmann and Larson (2002) |
 | `T_min`, `T_max` | −2 °C, 5 °C | Jolly, Nemani, and Running (2005) |
 | `L_max` | 6 | The trees of BATS, Dickinson et al. (1993), Table 2, p. 21 |
 | `τ_L`, `τ_c` | 21 days, 365 days | Tuned to the season of the leaves |

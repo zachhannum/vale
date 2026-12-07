@@ -35,15 +35,15 @@ const RAIN_HEAT_MEMORY_DAYS: f64 = 5.0;
 /// The temperature of the top of the anvils of the convective cloud, in K
 /// (Hartmann and Larson 2002). Tuned.
 const ANVIL_TOP_K: f64 = 220.0;
-/// The height of the top of the low cloud of the stability, in m (Wood
-/// 2012). Tuned.
+/// The height of the top of the low cloud of the stability, in m: the
+/// `cloud_top_m` of the other clouds. Tuned.
 const LOW_CLOUD_TOP_M: f64 = 4077.0;
 /// The largest low cloud of the inversion strength. Tuned.
 const EIS_LOW_MAX: f64 = 0.8;
 /// The relative humidity of the air whose moist adiabat sets the free air
 /// at 700 hPa (Emanuel, Neelin and Bretherton 1994). Tuned.
 const EIS_HUMIDITY: f64 = 0.8;
-/// The mixing length of the moist static energy of the warm sector, in m
+/// The mixing length of the moist static energy of the warm sector, in km
 /// (Frierson et al. 2006). Tuned.
 const WARM_SECTOR_MIXING_M: f64 = 2500.0;
 /// The moist eddy diffusivity `D_m` of the vapor, in m²/s (Armour et al.
