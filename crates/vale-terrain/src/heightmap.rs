@@ -95,6 +95,9 @@ pub enum Mode {
     /// The mode of the range brush. A stamp of this mode changes nothing.
     /// `Heightmap::range` makes the change.
     Range,
+    /// The mode of the mountains brush. A stamp of this mode changes
+    /// nothing. `Heightmap::mountain_changes_over` makes the change.
+    Mountains,
     /// Moves the ground in the direction of `Stamp::motion`. Each texel takes
     /// the level of the ground behind it, at the motion times the effect of
     /// the brush. Each new level is between the lowest level and the highest
@@ -1374,6 +1377,7 @@ impl Heightmap {
             Mode::Erode
                 | Mode::OceanRidge
                 | Mode::Range
+                | Mode::Mountains
                 | Mode::Basin
                 | Mode::Seamounts
                 | Mode::AbyssalHills
@@ -1535,6 +1539,7 @@ impl Heightmap {
                             Mode::Erode
                             | Mode::OceanRidge
                             | Mode::Range
+                            | Mode::Mountains
                             | Mode::Basin
                             | Mode::Seamounts
                             | Mode::AbyssalHills

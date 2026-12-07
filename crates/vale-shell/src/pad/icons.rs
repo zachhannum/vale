@@ -45,6 +45,9 @@ pub enum Icon {
     /// Ground that steps down across two faults, with an arrow down on the
     /// right.
     Scarp,
+    /// A group of three peaks, the middle one the highest, with a cap of
+    /// snow.
+    Mountains,
     More,
     Move,
     /// An open hand, for the Pan tool.
@@ -236,6 +239,7 @@ impl Icon {
             Icon::Plateau => "M3 5c3-2 6 2 9 0s6-2 9 0M2 20l2-4h2l2-5h8l2 5h2l2 4",
             Icon::Trench => "M3 5c3-2 6 2 9 0s6-2 9 0M2 13h6l3 7 3-9 7-2",
             Icon::Scarp => "M2 7h8l1 5h3l1 6h7M18 4v7M16 9l2 2l2-2",
+            Icon::Mountains => "M2 20l4.5-8 2.5 3.5 5-11 4 7.5 2-3 2 11M11.5 10l2.5 1.5 2-2",
             Icon::More => "",
             Icon::Move => {
                 "M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3\
@@ -710,6 +714,7 @@ mod tests {
             Icon::Plateau,
             Icon::Trench,
             Icon::Scarp,
+            Icon::Mountains,
             Icon::More,
             Icon::Move,
             Icon::Hand,

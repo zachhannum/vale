@@ -49,6 +49,9 @@ use vale_terrain::{
     erode_margin, erode_trench, hotspot_windows, island_chain_windows, margin_window,
     trench_window,
 };
+use vale_terrain::{
+    MOUNTAINS_HEIGHT_M, MountainArea, Mountains, erode_mountains, mountains_window,
+};
 
 /// The radius of the world, in kilometers.
 const KM: f64 = 6371.0;
@@ -80,7 +83,7 @@ const BACK_ARC_TRENCH_KM: f64 = 300.0;
 /// A GEBCO region: the name, and the center as a longitude and a latitude.
 struct Region(&'static str, f64, f64);
 
-const MODES: [(&str, Region); 17] = [
+const MODES: [(&str, Region); 29] = [
     ("abyssal", Region("epr", -105.35, 11.6)),
     ("seamounts", Region("epr", -105.35, 11.6)),
     ("ridge", Region("mar", -45.0, 26.5)),
@@ -98,6 +101,18 @@ const MODES: [(&str, Region); 17] = [
     ("islandarc", Region("japan", 137.5, 37.0)),
     ("islandshort", Region("bali", 115.1, -8.4)),
     ("islandbig", Region("lesser-sunda", 119.0, -8.7)),
+    ("area", Region("alps", 10.0, 46.4)),
+    ("areafar", Region("alps-far", 11.0, 45.5)),
+    ("areabranch", Region("alps", 10.0, 46.4)),
+    ("areablob", Region("alps", 10.0, 46.4)),
+    ("areasmall", Region("alps", 10.0, 46.4)),
+    ("areapaint", Region("alps", 10.0, 46.4)),
+    ("areaover", Region("alps", 10.0, 46.4)),
+    ("areacoast", Region("alps", 10.0, 46.4)),
+    ("areahills", Region("alps", 10.0, 46.4)),
+    ("tibet", Region("tibet", 87.0, 32.5)),
+    ("tibetnear", Region("everest", 86.9, 28.6)),
+    ("tibetfar", Region("tibet-far", 87.0, 32.5)),
 ];
 
 /// The stroke of the mode `chain`, in kilometers east and north of the
@@ -141,9 +156,168 @@ const SHORT_STROKE: [(f64, f64); 2] = [(-75.0, 0.0), (75.0, 0.0)];
 const BIG_STROKE: [(f64, f64); 2] = [(-225.0, 0.0), (225.0, 0.0)];
 const BIG: f64 = 3.0;
 
+/// The stroke of the mountain modes, in kilometers east and north of the
+/// middle: a gentle arc of 1,500 km.
+const RANGE_STROKE: [(f64, f64); 7] = [
+    (-750.0, -250.0),
+    (-500.0, -60.0),
+    (-250.0, 40.0),
+    (0.0, 70.0),
+    (250.0, 40.0),
+    (500.0, -60.0),
+    (750.0, -250.0),
+];
+
+/// The ring of the mode `area`: a painted band along `RANGE_STROKE`, wide
+/// in places and narrow in others, with round ends.
+fn band_ring() -> Vec<V3> {
+    band_ring_to(1.0)
+}
+
+/// The ring of the band painted up to a part of its length.
+fn band_ring_to(part: f64) -> Vec<V3> {
+    let all = path(&RANGE_STROKE, 10.0 / KM);
+    let total = all.len();
+    let n = ((total as f64 * part) as usize).clamp(3, total);
+    let pts = &all[..n];
+    let width = |t: f64, side: f64| {
+        let wave = |f: f64, p: f64| (std::f64::consts::TAU * (f * t + p)).sin();
+        if side > 0.0 {
+            95.0 + 35.0 * wave(1.3, 0.1) + 20.0 * wave(3.1, 0.4)
+        } else {
+            80.0 + 30.0 * wave(1.7, 0.6) + 15.0 * wave(4.3, 0.2)
+        }
+    };
+    // Each end is round, as the end of a stroke of a round brush. The end
+    // of the paint moves on as the paint grows, and the start stays.
+    let round = |k: usize| {
+        let m = 10.0;
+        let x = (1.0 - k as f64 / m).max(0.0);
+        (1.0 - x * x).sqrt()
+    };
+    let side_point = |i: usize, side: f64| {
+        let t = i as f64 / (total - 1) as f64;
+        let (a, b) = (pts[i.saturating_sub(1)], pts[(i + 1).min(n - 1)]);
+        let left = scale(
+            normalize(cross(normalize(add(b, scale(a, -1.0))), pts[i])),
+            -1.0,
+        );
+        let cap = round(i).min(round(n - 1 - i)).max(0.05);
+        normalize(add(pts[i], scale(left, side * width(t, side) * cap / KM)))
+    };
+    let mut ring: Vec<V3> = (0..n).map(|i| side_point(i, 1.0)).collect();
+    ring.extend((0..n).rev().map(|i| side_point(i, -1.0)));
+    ring
+}
+
+/// A ring of places in kilometers east and north of the middle.
+fn ring_of(places: &[(f64, f64)]) -> Vec<V3> {
+    places.iter().map(|&(e, n)| at(e, n)).collect()
+}
+
+/// The ring of the mode `areabranch`: a range that splits into two arms,
+/// as a user paints it.
+const BRANCH_RING: [(f64, f64); 18] = [
+    (-420.0, -120.0),
+    (-300.0, -40.0),
+    (-120.0, -20.0),
+    (40.0, 40.0),
+    (180.0, 150.0),
+    (330.0, 260.0),
+    (380.0, 200.0),
+    (250.0, 60.0),
+    (160.0, -10.0),
+    (300.0, -60.0),
+    (420.0, -170.0),
+    (360.0, -240.0),
+    (200.0, -150.0),
+    (60.0, -110.0),
+    (-100.0, -130.0),
+    (-260.0, -170.0),
+    (-380.0, -230.0),
+    (-450.0, -190.0),
+];
+
+/// The ring of the plateau modes: a wide area of 1,900 by 900 km, about
+/// the size of Tibet.
+const PLATEAU_RING: [(f64, f64); 12] = [
+    (-950.0, -150.0),
+    (-700.0, 250.0),
+    (-300.0, 420.0),
+    (200.0, 450.0),
+    (650.0, 350.0),
+    (950.0, 150.0),
+    (900.0, -200.0),
+    (550.0, -380.0),
+    (100.0, -450.0),
+    (-350.0, -420.0),
+    (-750.0, -400.0),
+    (-950.0, -300.0),
+];
+
+/// The ring of the mode `areablob`: a broad, uneven massif.
+const BLOB_RING: [(f64, f64); 12] = [
+    (-250.0, -60.0),
+    (-180.0, 120.0),
+    (-40.0, 190.0),
+    (90.0, 140.0),
+    (230.0, 170.0),
+    (290.0, 40.0),
+    (220.0, -90.0),
+    (240.0, -210.0),
+    (80.0, -230.0),
+    (-60.0, -170.0),
+    (-160.0, -200.0),
+    (-260.0, -150.0),
+];
+
+/// Ground at 200 m with the sea to the south of a wavy coast, at -1,500 m.
+fn coast_map() -> Heightmap {
+    let mut map = flat(RANGE_GROUND_M);
+    let (f0, x0, y0) = map.texel_of(at(-1100.0, -1100.0));
+    let (_, x1, y1) = map.texel_of(at(1100.0, 1100.0));
+    let c = lonlat_to_dir(0.0, 0.0);
+    let e = normalize(cross([0.0, 0.0, 1.0], c));
+    let nn = cross(c, e);
+    let sea = elev().level(-1500.0);
+    for y in y0.min(y1)..y0.max(y1) {
+        for x in x0.min(x1)..x0.max(x1) {
+            let p = map.texel_dir(f0, x, y);
+            let (east, north) = (
+                vale_terrain::math::dot(p, e) * KM,
+                vale_terrain::math::dot(p, nn) * KM,
+            );
+            if north < -40.0 + 50.0 * (east / 170.0).sin() {
+                map.set(f0, x, y, sea);
+            }
+        }
+    }
+    map
+}
+
+/// The Valleys setting of the mountain modes: 0.3, or the variable
+/// `SEA_LOOK_VALLEYS`.
+fn valleys() -> f64 {
+    std::env::var("SEA_LOOK_VALLEYS").map_or(0.3, |v| v.parse().unwrap())
+}
+
+/// The Variance setting of the mountain modes: 0.5, or the variable
+/// `SEA_LOOK_VARIANCE`.
+fn variance() -> f64 {
+    std::env::var("SEA_LOOK_VARIANCE").map_or(0.5, |v| v.parse().unwrap())
+}
+
+/// The ground under the mountain modes, in meters.
+const RANGE_GROUND_M: f64 = 200.0;
+
 /// The stride of the GEBCO grid and the cell of the picture of a mode.
 fn scale_of(mode: &str) -> (usize, f64) {
-    if mode == "chain" || mode == "islandchain" || mode == "islandarc" || mode == "islandbig" {
+    if mode == "chain"
+        || mode == "islandchain"
+        || mode == "islandarc"
+        || mode == "islandbig"
+        || mode.ends_with("far")
+    {
         (CHAIN_STRIDE, CHAIN_CELL_M)
     } else if mode == "islands" || mode == "islandclose" {
         (1, CELL_M / 3.0)
@@ -185,6 +359,8 @@ fn main() {
             Err(_) => (lonlat_to_dir(0.0, 0.0), cell_m),
         };
         let patch = Patch::from_heightmap(&map, center, KM, SIZE, cell_m);
+        let top = patch.heights.iter().fold(f32::MIN, |a, &b| a.max(b));
+        eprintln!("highest point {top:.0} m");
         let painted = draw(&patch.heights, cell_m);
         let gap = 12;
         let mut out = image::RgbImage::from_pixel(
@@ -316,6 +492,47 @@ fn paint(mode: &str, seed: u32) -> Heightmap {
         "islandarc" => s.island_chain(&ARC_STROKE, 0.9, 1.0),
         "islandshort" => s.island_chain(&SHORT_STROKE, ISLANDS_LAND, 1.0),
         "islandbig" => s.island_chain(&BIG_STROKE, ISLANDS_LAND, BIG),
+        "area" | "areafar" => s.mountains(&[band_ring()]),
+        "areabranch" => s.mountains(&[ring_of(&BRANCH_RING)]),
+        "areablob" => s.mountains(&[ring_of(&BLOB_RING)]),
+        // The blob at less than half of its size, as a small painted area.
+        "areasmall" => {
+            let small: Vec<(f64, f64)> = BLOB_RING
+                .iter()
+                .map(|&(e, n)| (0.45 * e, 0.45 * n))
+                .collect();
+            s.mountains(&[ring_of(&small)])
+        }
+        "areapaint" => s.paint_mountains(),
+        // The band across an older massif.
+        "areaover" => {
+            let first = s.mountains_on(flat(RANGE_GROUND_M), &[ring_of(&BLOB_RING)], 2500.0, 1);
+            s.mountains_on(first, &[band_ring()], MOUNTAINS_HEIGHT_M, 0)
+        }
+        // The band across a coast, with the sea to the south.
+        "areacoast" => s.mountains_on(coast_map(), &[band_ring()], MOUNTAINS_HEIGHT_M, 0),
+        // The band across low hills.
+        "tibet" | "tibetnear" | "tibetfar" => s.mountains_plateau(
+            flat(RANGE_GROUND_M),
+            &[ring_of(&PLATEAU_RING)],
+            5000.0,
+            0,
+            0.8,
+        ),
+        "areahills" => {
+            let hills = s.mountains_on(
+                flat(RANGE_GROUND_M),
+                &[ring_of(&[
+                    (-900.0, -500.0),
+                    (900.0, -500.0),
+                    (900.0, 500.0),
+                    (-900.0, 500.0),
+                ])],
+                600.0,
+                2,
+            );
+            s.mountains_on(hills, &[band_ring()], MOUNTAINS_HEIGHT_M, 0)
+        }
         _ => unreachable!(),
     }
 }
@@ -781,6 +998,95 @@ impl Strokes {
             map.erode(step);
         }
         map.end_stroke();
+        map
+    }
+
+    /// The band of `area` painted in 8 parts, with only the changes laid
+    /// after each part, as the app lays them while you paint.
+    fn paint_mountains(&self) -> Heightmap {
+        let mut map = flat(RANGE_GROUND_M);
+        let anchor = path(&RANGE_STROKE, 10.0 / KM)[0];
+        map.begin_stroke();
+        let mut old: Option<Mountains> = None;
+        let parts: usize = std::env::var("SEA_LOOK_PARTS").map_or(8, |v| v.parse().unwrap());
+        for k in 1..=parts {
+            let t = std::time::Instant::now();
+            let area = MountainArea {
+                rings: vec![band_ring_to(k as f64 / 8.0)],
+                anchor,
+                height_m: MOUNTAINS_HEIGHT_M,
+                world_km: KM,
+                seed: self.seed,
+                limits: Limits::default(),
+                plateau: 0.0,
+                valleys: valleys(),
+                variance: variance(),
+            };
+            let m = Mountains::grow(area, &map, old.as_ref());
+            let t_new = t.elapsed().as_secs_f64();
+            let changes = m.changes(old.as_ref());
+            let t_changes = t.elapsed().as_secs_f64() - t_new;
+            let count = map.mountain_changes(&m, &changes);
+            let t_lay = t.elapsed().as_secs_f64() - t_new - t_changes;
+            eprintln!(
+                "part {k}: network {t_new:.2} s, changes {t_changes:.2} s ({} tiles), lay {t_lay:.2} s ({count} texels)",
+                changes.len()
+            );
+            old = Some(m);
+        }
+        map.end_stroke();
+        map
+    }
+
+    /// The mountain area brush on rings of an area.
+    fn mountains(&self, rings: &[Vec<V3>]) -> Heightmap {
+        self.mountains_on(flat(RANGE_GROUND_M), rings, MOUNTAINS_HEIGHT_M, 0)
+    }
+
+    /// The mountain area brush on a map, with a height and the seed plus
+    /// `more`.
+    fn mountains_on(
+        &self,
+        map: Heightmap,
+        rings: &[Vec<V3>],
+        height_m: f64,
+        more: u32,
+    ) -> Heightmap {
+        self.mountains_plateau(map, rings, height_m, more, 0.0)
+    }
+
+    /// The mountain area brush with a plateau setting.
+    fn mountains_plateau(
+        &self,
+        mut map: Heightmap,
+        rings: &[Vec<V3>],
+        height_m: f64,
+        more: u32,
+        plateau: f64,
+    ) -> Heightmap {
+        let area = MountainArea {
+            anchor: rings[0][0],
+            rings: rings.to_vec(),
+            height_m,
+            world_km: KM,
+            seed: self.seed + more,
+            limits: Limits::default(),
+            plateau,
+            valleys: valleys(),
+            variance: variance(),
+        };
+        let t = std::time::Instant::now();
+        let mountains = Mountains::new(area, &map);
+        let t_new = t.elapsed().as_secs_f64();
+        let mut erosion = erosion(&map, mountains_window(&mountains, FACE), self.seed);
+        let step = erode_mountains(&mut erosion, &mountains, EROSION);
+        let t_erode = t.elapsed().as_secs_f64() - t_new;
+        map.begin_stroke();
+        map.mountains(&mountains);
+        let t_lay = t.elapsed().as_secs_f64() - t_new - t_erode;
+        map.erode(&step);
+        map.end_stroke();
+        eprintln!("network {t_new:.2} s, erosion {t_erode:.2} s, lay {t_lay:.2} s");
         map
     }
 

@@ -2525,6 +2525,9 @@ pub(super) fn paint_canvas(
             painter.line(river, line);
         }
     }
+    if let Some(preview) = globe.mountains_preview() {
+        mountains_preview(&painter, &preview);
+    }
     if let Some(axis) = globe.trench_axis() {
         // The line and the teeth are one path, so one shade goes around
         // both. The fill of a tooth ends at the inner edge of the line, so
@@ -2618,6 +2621,29 @@ pub(super) fn paint_canvas(
     super::region::paint(&painter, state);
     if state.globe.nav.active() || more {
         ui.ctx().request_repaint();
+    }
+}
+
+/// The outline of the area of the Mountains mode, and the outline of the band
+/// of the mountains stroke. The band is gray in Subtract.
+fn mountains_preview(painter: &egui::Painter, preview: &crate::globe::MountainsPreview) {
+    let shade = egui::Stroke::new(3.5, egui::Color32::from_black_alpha(90));
+    let line = egui::Stroke::new(1.5, egui::Color32::from_white_alpha(220));
+    for ring in preview.outline.iter().filter(|r| r.len() > 2) {
+        painter.add(egui::Shape::closed_line(ring.clone(), shade));
+        painter.add(egui::Shape::closed_line(ring.clone(), line));
+    }
+    let color = if preview.subtract {
+        egui::Color32::from_gray(150)
+    } else {
+        egui::Color32::from_white_alpha(220)
+    };
+    for ring in preview.band.iter().filter(|r| r.len() > 2) {
+        painter.add(egui::Shape::closed_line(ring.clone(), shade));
+        painter.add(egui::Shape::closed_line(
+            ring.clone(),
+            egui::Stroke::new(1.5, color),
+        ));
     }
 }
 

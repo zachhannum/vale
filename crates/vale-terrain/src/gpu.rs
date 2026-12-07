@@ -1117,6 +1117,7 @@ impl GpuHeightmap {
             Mode::Erode
                 | Mode::OceanRidge
                 | Mode::Range
+                | Mode::Mountains
                 | Mode::Basin
                 | Mode::Seamounts
                 | Mode::AbyssalHills
@@ -1198,6 +1199,7 @@ impl GpuHeightmap {
                     Mode::Erode
                     | Mode::OceanRidge
                     | Mode::Range
+                    | Mode::Mountains
                     | Mode::Basin
                     | Mode::Seamounts
                     | Mode::AbyssalHills

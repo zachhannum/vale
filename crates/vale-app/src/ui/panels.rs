@@ -77,6 +77,10 @@ pub const ISLAND_CHAIN: &str = "Island chain";
 pub const PLATEAU: &str = "Plateau";
 /// The name of the scarp mode of the brush.
 pub const SCARP: &str = "Scarp";
+/// The name of the mountains mode of the brush, and its setting that adds
+/// the band to the area or cuts it out.
+pub const MOUNTAINS: &str = "Mountains";
+pub const MOUNTAINS_AREA: &str = "Area";
 /// The hint of the scarp mode.
 pub const SCARP_HINT: &str = "The ground on the right of the stroke drops.";
 /// The label of the switch of the slide scars of the scarp mode.
@@ -1559,6 +1563,7 @@ fn brush_modes(ui: &mut egui::Ui, current: &mut Mode, height: bool) {
             (Mode::Plateau, PLATEAU),
             (Mode::Trench, TRENCH),
             (Mode::Scarp, SCARP),
+            (Mode::Mountains, MOUNTAINS),
         ] {
             let button = egui::Button::selectable(*current == mode, name);
             if ui
@@ -1627,7 +1632,8 @@ pub(super) fn strength_name(mode: Mode) -> &'static str {
         | Mode::Seamounts
         | Mode::Hotspot
         | Mode::IslandChain
-        | Mode::Plateau => "Height",
+        | Mode::Plateau
+        | Mode::Mountains => "Height",
         Mode::Trench => "Depth",
         Mode::Scarp => "Drop",
         _ => "Strength",
@@ -1683,10 +1689,11 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             | Mode::Hotspot
             | Mode::IslandChain
             | Mode::Trench
+            | Mode::Mountains
     ) {
         number::slider("Hardness", &mut globe.brush.hardness, 0.0..=1.0).show(ui);
     }
-    if globe.brush.mode != Mode::Basin {
+    if !matches!(globe.brush.mode, Mode::Basin | Mode::Mountains) {
         number::slider("Flow", &mut globe.brush.flow, FLOW).show(ui);
     }
     if ridge {
@@ -1933,6 +1940,14 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             number::slider("Age", &mut brush.seamount_age_myr, FLOOR_AGE_MYR)
                 .suffix(" Myr")
                 .show(ui);
+        } else if brush.mode == Mode::Mountains {
+            let limits = brush.mountains_height_limits();
+            number::slider("Height", &mut brush.mountains_height_m, limits)
+                .log()
+                .smallest(10.0)
+                .factor(scale)
+                .format(text)
+                .show(ui);
         } else if brush.mode == Mode::Plateau {
             let limits = brush.plateau_height_limits();
             number::slider("Height", &mut brush.plateau_height_m, limits)
@@ -2016,9 +2031,25 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             .show(ui);
         seed(ui, state);
     }
+    let globe = &mut state.globe;
+    if globe.brush.mode == Mode::Mountains {
+        let brush = &mut globe.brush;
+        ui.horizontal(|ui| {
+            ui.label(MOUNTAINS_AREA);
+            ui.selectable_value(&mut brush.mountains_subtract, false, "Add");
+            ui.selectable_value(&mut brush.mountains_subtract, true, "Subtract");
+        });
+        for (label, value) in [
+            (PLATEAU, &mut brush.mountains_plateau),
+            ("Valleys", &mut brush.mountains_valleys),
+            ("Variance", &mut brush.mountains_variance),
+        ] {
+            number::slider(label, value, 0.0..=1.0).percent().show(ui);
+        }
+    }
     if matches!(
         state.globe.brush.mode,
-        Mode::Seamounts | Mode::Plateau | Mode::Scarp
+        Mode::Seamounts | Mode::Plateau | Mode::Scarp | Mode::Mountains
     ) {
         seed(ui, state);
     }

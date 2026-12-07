@@ -9,11 +9,11 @@ use vale_terrain::{
     ELEV_LIMIT, Elevation, FLOODPLAIN_KM, FLOODPLAINS_KM, FarSide, GROUP_STAMPS, HOTSPOT_HEIGHT_M,
     HOTSPOT_HEIGHT_RANGE, HOTSPOT_RADIUS_KM, HOTSPOT_SPEED_MM, HOTSPOT_SPEED_RANGE, Hotspot,
     ISLANDS_HEIGHT_M, ISLANDS_HEIGHT_RANGE, ISLANDS_LAND, ISLANDS_RADIUS_KM, ISLANDS_RIDGE,
-    Islands, LINE_SPACING, Limits, MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, Margin,
-    Mode, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, Plateau, Rain, RangeSpec, Ridge,
-    SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM, SCARP_WIDTH_RANGE,
-    SHELF_DEPTH_RANGE, Scarp, Seamounts, Stamp, StampPlan, TRENCH_DIP_DEG, Trench, TrenchMargin,
-    TrenchSide, talus_levels,
+    Islands, LINE_SPACING, Limits, MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS,
+    MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE, Margin, Mode, MountainArea, PLATEAU_AGE_MYR,
+    PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, Plateau, Rain, RangeSpec, Ridge, SCARP_DROP_M,
+    SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM, SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, Scarp,
+    Seamounts, Stamp, StampPlan, TRENCH_DIP_DEG, Trench, TrenchMargin, TrenchSide, talus_levels,
 };
 
 use super::math::{V3, add, angle, arc_motion, normalize, scale};
@@ -107,6 +107,10 @@ pub const HOTSPOT_HEIGHT: std::ops::RangeInclusive<f64> =
 /// in meters.
 pub const ISLANDS_HEIGHT: std::ops::RangeInclusive<f64> =
     ISLANDS_HEIGHT_RANGE.0..=ISLANDS_HEIGHT_RANGE.1;
+/// The limits of the height of the highest peaks of the Mountains mode, in
+/// meters.
+pub const MOUNTAINS_HEIGHT: std::ops::RangeInclusive<f64> =
+    MOUNTAINS_HEIGHT_RANGE.0..=MOUNTAINS_HEIGHT_RANGE.1;
 /// The limits of the height of the plateau mode, in meters.
 pub const PLATEAU_HEIGHT: std::ops::RangeInclusive<f64> = PLATEAU_HEIGHT_RANGE;
 /// The limits of the depth of the trench mode, in meters.
@@ -233,6 +237,17 @@ pub struct BrushSettings {
     /// The mean distance between two ridges of the range mode, in
     /// kilometers.
     pub range_spacing_km: f64,
+    /// The height of the highest peaks of the Mountains mode, in meters.
+    pub mountains_height_m: f64,
+    /// How much of a wide area of the Mountains mode becomes a plateau, from 0
+    /// to 1.
+    pub mountains_plateau: f64,
+    /// The band of the Mountains mode leaves the area.
+    pub mountains_subtract: bool,
+    /// How wide and deep the large valleys of the Mountains mode are, and
+    /// how much its river basins differ in size, each from 0 to 1.
+    pub mountains_valleys: f64,
+    pub mountains_variance: f64,
     /// The mean distance between two tributaries of the basin mode, in
     /// kilometers.
     pub basin_density_km: f64,
@@ -375,6 +390,11 @@ impl Default for BrushSettings {
             ridge_bend: 0.0,
             ridge_fit: true,
             range_spacing_km: 30.0,
+            mountains_height_m: MOUNTAINS_HEIGHT_M,
+            mountains_plateau: 0.0,
+            mountains_subtract: false,
+            mountains_valleys: 0.3,
+            mountains_variance: 0.5,
             basin_density_km: 40.0,
             basin_age: 0.5,
             basin_lakes: 0.0,
@@ -460,6 +480,7 @@ pub fn needs_height(mode: Mode) -> bool {
             | Plateau
             | Trench
             | Scarp
+            | Mountains
     )
 }
 
@@ -527,18 +548,20 @@ impl BrushSettings {
         clamp(&mut self.noise_raise_m, noise.clone());
         clamp(&mut self.noise_lower_m, noise);
         clamp(&mut self.ridge_crest_m, crest);
-        let (seamount, shelf, hotspot, islands, plateau) = (
+        let (seamount, shelf, hotspot, islands, plateau, mountains) = (
             self.seamount_height_limits(),
             self.margin_shelf_limits(),
             self.hotspot_height_limits(),
             self.islands_height_limits(),
             self.plateau_height_limits(),
+            self.mountains_height_limits(),
         );
         clamp(&mut self.seamount_height_m, seamount);
         clamp(&mut self.margin_shelf_m, shelf);
         clamp(&mut self.hotspot_height_m, hotspot);
         clamp(&mut self.islands_height_m, islands);
         clamp(&mut self.plateau_height_m, plateau);
+        clamp(&mut self.mountains_height_m, mountains);
         let (low, high) = (min.min(max), max.max(min));
         clamp(&mut self.floor_m, low..=high);
         clamp(&mut self.ceiling_m, low..=high);
@@ -587,6 +610,12 @@ impl BrushSettings {
     /// mode, in meters.
     pub fn islands_height_limits(&self) -> std::ops::RangeInclusive<f64> {
         self.in_span(ISLANDS_HEIGHT)
+    }
+
+    /// The limits of the height of the highest peaks of the Mountains mode, in
+    /// meters.
+    pub fn mountains_height_limits(&self) -> std::ops::RangeInclusive<f64> {
+        self.in_span(MOUNTAINS_HEIGHT)
     }
 
     /// The limits of the height of the plateau mode, in meters.
@@ -786,6 +815,28 @@ impl BrushSettings {
             spacing: self.range_spacing_km / world_km,
             seed,
             limits: self.limits(),
+        }
+    }
+
+    /// The settings of the area of the Mountains mode. `world_km` is the radius of
+    /// the world.
+    pub fn mountains_area(
+        &self,
+        rings: Vec<Vec<V3>>,
+        anchor: V3,
+        world_km: f64,
+        seed: u32,
+    ) -> MountainArea {
+        MountainArea {
+            rings,
+            anchor,
+            height_m: clamped(self.mountains_height_m, self.mountains_height_limits()),
+            world_km,
+            seed,
+            limits: self.limits(),
+            plateau: self.mountains_plateau.clamp(0.0, 1.0),
+            valleys: self.mountains_valleys.clamp(0.0, 1.0),
+            variance: self.mountains_variance.clamp(0.0, 1.0),
         }
     }
 
@@ -1068,6 +1119,8 @@ impl Tip<'_> {
                 | Mode::Hotspot
                 | Mode::IslandChain
                 | Mode::Trench => (input / FIXED_FLOW).min(1.0) * self.brush.flow,
+                // The pressure sets the radius of the band of the Mountains mode.
+                Mode::Mountains => (input / FIXED_FLOW).min(1.0),
                 // These modes move toward a target, so each stamp does less.
                 Mode::Flatten => flow * self.brush.flatten_rate,
                 Mode::Smooth | Mode::Terrace | Mode::Deposit => flow * 0.3,
@@ -1312,7 +1365,8 @@ fn stamp_cost(plan: &StampPlan) -> usize {
         | Mode::Plateau
         | Mode::Trench
         | Mode::Scarp
-        | Mode::Noise => 1,
+        | Mode::Noise
+        | Mode::Mountains => 1,
     }
 }
 
@@ -2015,6 +2069,35 @@ mod tests {
         assert_eq!((spec.height_m, spec.land), (ISLANDS_HEIGHT_RANGE.0, 0.0));
         brush.lock = Some(1.0);
         assert_eq!(brush.radius(360.0), MAX_RIDGE_RADIUS / ISLANDS_RIDGE);
+    }
+
+    #[test]
+    fn the_mountains_area_has_its_settings_in_their_limits() {
+        let mut brush = BrushSettings {
+            mode: Mode::Mountains,
+            ..BrushSettings::default()
+        };
+        brush.set_layer((-11000.0, 9000.0), true);
+        assert!(!brush.size_is_fixed());
+        let anchor = lonlat_to_dir(0.0, 0.0);
+        let area = |b: &BrushSettings| b.mountains_area(Vec::new(), anchor, 6371.0, 7);
+        let a = area(&brush);
+        assert_eq!((a.height_m, a.plateau), (MOUNTAINS_HEIGHT_M, 0.0));
+        assert_eq!((a.anchor, a.world_km, a.seed), (anchor, 6371.0, 7));
+        assert_eq!(a.limits, brush.limits());
+        brush.mountains_height_m = 1e6;
+        brush.mountains_plateau = 2.0;
+        let a = area(&brush);
+        assert_eq!((a.height_m, a.plateau), (MOUNTAINS_HEIGHT_RANGE.1, 1.0));
+        brush.mountains_height_m = 0.0;
+        brush.mountains_plateau = -1.0;
+        let a = area(&brush);
+        assert_eq!((a.height_m, a.plateau), (MOUNTAINS_HEIGHT_RANGE.0, 0.0));
+        // The valleys and the variance start at 30 and 50 percent.
+        brush = BrushSettings::default();
+        assert_eq!((area(&brush).valleys, area(&brush).variance), (0.3, 0.5));
+        (brush.mountains_valleys, brush.mountains_variance) = (2.0, -1.0);
+        assert_eq!((area(&brush).valleys, area(&brush).variance), (1.0, 0.0));
     }
 
     #[test]

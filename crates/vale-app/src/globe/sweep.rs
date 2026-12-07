@@ -339,6 +339,13 @@ fn outside(center: &[V3], radii: &[f64]) -> Option<V3> {
         .find(|&p| distance(p) > reach)
 }
 
+/// A point is inside an odd number of the rings. `reference` is outside
+/// each ring.
+pub(super) fn inside_rings(rings: &[Vec<V3>], p: V3, reference: V3) -> bool {
+    let sum: i32 = rings.iter().map(|r| winding(r, p, reference)).sum();
+    sum.rem_euclid(2) == 1
+}
+
 /// The winding number of the ring around `p`. The winding number around
 /// `reference` is zero.
 fn winding(ring: &[V3], p: V3, reference: V3) -> i32 {

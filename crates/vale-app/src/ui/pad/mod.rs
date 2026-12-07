@@ -232,7 +232,7 @@ pub const SCULPT_MODES: [(&str, Icon, Mode); 8] = [
     ("Noise", Icon::Noise, Mode::Noise),
 ];
 /// The modes of the Terrain cell.
-pub const TERRAIN_MODES: [(&str, Icon, Mode); 19] = [
+pub const TERRAIN_MODES: [(&str, Icon, Mode); 20] = [
     ("Carve", Icon::Carve, Mode::Carve),
     ("Ridge", Icon::Ridge, Mode::Ridge),
     ("Deposit", Icon::Deposit, Mode::Deposit),
@@ -256,6 +256,7 @@ pub const TERRAIN_MODES: [(&str, Icon, Mode); 19] = [
     (panels::PLATEAU, Icon::Plateau, Mode::Plateau),
     (panels::TRENCH, Icon::Trench, Mode::Trench),
     (panels::SCARP, Icon::Scarp, Mode::Scarp),
+    (panels::MOUNTAINS, Icon::Mountains, Mode::Mountains),
 ];
 
 /// A cell of the tool strip that chooses the brush, and the group of the
@@ -3265,6 +3266,40 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         row(ui, controls, state, Slider::Age);
         seed_stepper(ui, controls, &mut state.doc.project.world.seed);
     }
+    if mode == Mode::Mountains {
+        let brush = &mut state.globe.brush;
+        let names = (&MOUNTAINS_AREA_LABELS[..], &MOUNTAINS_AREA_NAMES[..]);
+        let choices = (panels::MOUNTAINS_AREA, names.0, names.1);
+        let active = usize::from(brush.mountains_subtract);
+        if let Some(i) = widgets::segment_row(ui, controls, choices, active) {
+            brush.mountains_subtract = i == 1;
+        }
+        let defaults = BrushSettings::default();
+        for (name, label, value, default) in [
+            (
+                MOUNTAINS_PLATEAU,
+                panels::PLATEAU,
+                &mut brush.mountains_plateau,
+                defaults.mountains_plateau,
+            ),
+            (
+                MOUNTAINS_VALLEYS,
+                "Valleys",
+                &mut brush.mountains_valleys,
+                defaults.mountains_valleys,
+            ),
+            (
+                MOUNTAINS_VARIANCE,
+                "Variance",
+                &mut brush.mountains_variance,
+                defaults.mountains_variance,
+            ),
+        ] {
+            let number = percent(name, *value).label(label).default(default);
+            apply(number.slider(ui, controls), value);
+        }
+        seed_stepper(ui, controls, &mut state.doc.project.world.seed);
+    }
     if mode == Mode::Plateau {
         row(ui, controls, state, Slider::Age);
         seed_stepper(ui, controls, &mut state.doc.project.world.seed);
@@ -3516,6 +3551,12 @@ pub(super) fn brush_slider(
                     .log()
                     .default(defaults.islands_height_m);
                 set(number, &mut brush.islands_height_m);
+            }
+            Slider::Strength if mode == Mode::Mountains => {
+                let number = meters(brush.mountains_height_m, brush.mountains_height_limits())
+                    .log()
+                    .default(defaults.mountains_height_m);
+                set(number, &mut brush.mountains_height_m);
             }
             Slider::Strength if mode == Mode::Plateau => {
                 let number = meters(brush.plateau_height_m, brush.plateau_height_limits())
@@ -3846,6 +3887,15 @@ pub const HOTSPOT_SPEED_NAME: &str = "Brush plate speed";
 pub const HOTSPOT_REEFS: &str = "Brush reefs";
 /// The name of the land slider of the island chain mode.
 pub const ISLANDS_LAND: &str = "Brush land";
+/// The names of the plateau, valleys, and variance sliders of the
+/// Mountains mode.
+pub const MOUNTAINS_PLATEAU: &str = "Brush mountains plateau";
+pub const MOUNTAINS_VALLEYS: &str = "Brush mountains valleys";
+pub const MOUNTAINS_VARIANCE: &str = "Brush mountains variance";
+/// The labels and the names of the Add and Subtract choices of the
+/// Mountains mode.
+const MOUNTAINS_AREA_LABELS: [&str; 2] = ["Add", "Subtract"];
+pub const MOUNTAINS_AREA_NAMES: [&str; 2] = ["Brush mountains add", "Brush mountains subtract"];
 /// The names of the arc switch, the dip stepper, and the back-arc switch of
 /// the trench mode.
 pub const TRENCH_ARC: &str = "Brush arc";
