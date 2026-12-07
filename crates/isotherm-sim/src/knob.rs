@@ -89,3 +89,58 @@ pub fn dump_mode(
         *count = 0;
     }
 }
+
+type FieldSums = (Vec<Vec<f64>>, [usize; 2]);
+static FIELDS: Mutex<Option<FieldSums>> = Mutex::new(None);
+
+/// Accumulates the DJF and JJA means of fields of each cell, and writes them
+/// at the end of each year to `path`.
+pub fn dump_fields(
+    path: &str,
+    grid: &crate::grid::Grid,
+    month: usize,
+    end_of_year: bool,
+    names: &[&str],
+    fields: &[&[f64]],
+) {
+    let mut g = FIELDS.lock().unwrap();
+    let k = fields.len();
+    let (sums, count) = g.get_or_insert_with(|| (vec![vec![0.0; 2 * k]; grid.len()], [0, 0]));
+    let season = match month {
+        11 | 0 | 1 => Some(0),
+        5..=7 => Some(1),
+        _ => None,
+    };
+    if let Some(s) = season {
+        for i in 0..grid.len() {
+            for (f, x) in fields.iter().enumerate() {
+                sums[i][s * k + f] += x[i];
+            }
+        }
+        count[s] += 1;
+    }
+    if end_of_year && count[0] > 0 && count[1] > 0 {
+        let mut out = String::from("cell\tlat\tlon");
+        for s in ["djf", "jja"] {
+            for n in names {
+                out += &format!("\t{n}_{s}");
+            }
+        }
+        out += "\n";
+        for i in 0..grid.len() {
+            let (lat, lon) = grid.lat_lon(i);
+            out += &format!("{i}\t{:.2}\t{:.2}", lat.to_degrees(), lon.to_degrees());
+            for s in 0..2 {
+                for f in 0..k {
+                    out += &format!("\t{:.4e}", sums[i][s * k + f] / count[s] as f64);
+                }
+            }
+            out += "\n";
+        }
+        let _ = std::fs::write(path, out);
+        for s in sums.iter_mut() {
+            s.fill(0.0);
+        }
+        *count = [0, 0];
+    }
+}
