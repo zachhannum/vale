@@ -628,29 +628,6 @@ impl Setup {
         self.surface_flux(longwave, tg, ta, wetness, cloud, (q, 0.0), most_latent)
     }
 
-    /// The flux from the sea surface at `ts` to the air at `ta` (loop
-    /// switch SPLIT): the sensible heat `k (T_s − T_a)`, the latent heat
-    /// `wet (q_s(T_s) − q)` with the humidity `q` of the air, and the net
-    /// infrared, with the derivatives by `ts` and by `ta`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn sea_flux(
-        &self,
-        longwave: &Longwave,
-        ts: f64,
-        ta: f64,
-        cloud: f64,
-        q: f64,
-        k: f64,
-        wet: f64,
-    ) -> (f64, f64, f64) {
-        let (qs, dqs) = saturation(ts, self.atmosphere.surface_pressure_pa);
-        let emissivity = 1.0 - longwave.through(ta, cloud);
-        let flux = k * (ts - ta) + wet * (qs - q) + emissivity * SIGMA * (ts.powi(4) - ta.powi(4));
-        let fg = k + wet * dqs + 4.0 * emissivity * SIGMA * ts.powi(3);
-        let fa = -k - 4.0 * emissivity * SIGMA * ta.powi(3);
-        (flux, fg, fa)
-    }
-
     /// The flux of [`Setup::ground_flux_at`] with the humidity of the air
     /// and its derivative by `ta`. A latent heat above `most_latent` stays
     /// at `most_latent`.
