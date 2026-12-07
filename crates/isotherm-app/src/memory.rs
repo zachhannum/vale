@@ -322,7 +322,7 @@ mod tests {
     fn the_memory_of_a_run_is_the_table_of_the_design() {
         // The table "Memory of a run" in `docs/isotherm/DESIGN.md`, in MB of
         // 2^20 bytes.
-        let table = [(32, 67.04), (64, 360.65), (128, 868.53), (256, 2900.73)];
+        let table = [(32, 72.11), (64, 367.79), (128, 882.56), (256, 2942.32)];
         for (n, mb) in table {
             let got = run_bytes(n) as f64 / f64::from(1 << 20);
             assert!((got - mb).abs() < 0.05, "{n}: {got:.2} MB");
@@ -333,7 +333,7 @@ mod tests {
     fn the_memory_of_a_finished_run_is_the_table_of_the_design() {
         // The table "Memory of a run with the finishing step" in
         // `docs/isotherm/DESIGN.md`, in MB of 2^20 bytes.
-        let table = [(32, 67.0), (64, 91.9), (128, 166.1), (256, 463.0)];
+        let table = [(32, 72.1), (64, 97.0), (128, 171.2), (256, 468.1)];
         for (n, mb) in table {
             let got = finished_run_bytes(n) as f64 / f64::from(1 << 20);
             assert!((got - mb).abs() < 0.06, "{n}: {got:.2} MB");
@@ -359,7 +359,7 @@ mod tests {
             let factors = isotherm_sim::gyre::factor_bytes(n);
             let built = (model.heap_bytes() + history_bytes(n) + factors) as f64;
             let ratio = built / model_bytes(n) as f64;
-            assert!((0.9..=1.1).contains(&ratio), "{n}: {ratio:.3}");
+            assert!((0.9995..=1.0005).contains(&ratio), "{n}: {ratio:.5}");
             let snapshot = model.snapshot().heap_bytes() as f64;
             assert!(snapshot < snapshot_bytes(n) as f64, "{n}");
             assert!(snapshot > 0.5 * snapshot_bytes(n) as f64, "{n}");
@@ -378,7 +378,7 @@ mod tests {
 
     #[test]
     fn the_memory_of_a_gpu_run_is_the_table_of_the_design() {
-        let table = [(32, 66.05), (64, 356.77), (128, 853.20), (256, 2839.80)];
+        let table = [(32, 71.28), (64, 364.74), (128, 870.73), (256, 2895.58)];
         for (n, mb) in table {
             let got = gpu_run_bytes(n) as f64 / f64::from(1 << 20);
             assert!((got - mb).abs() < 0.05, "{n}: {got:.2} MB");

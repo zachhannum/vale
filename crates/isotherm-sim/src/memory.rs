@@ -7,6 +7,7 @@ use isotherm_fields::{Field, KEEP_YEARS, Output, cells};
 
 use crate::air::Air;
 use crate::grid::Grid;
+use crate::preview::RAIN_BANDS;
 use crate::solver::Solver;
 use crate::{advection, circulation, ice_drift, model, ocean};
 
@@ -56,9 +57,12 @@ pub fn model_bytes(face_size: usize) -> u64 {
     let cells = cells(face_size) as u64;
     let ocean =
         ((ocean::F64_PER_CELL + circulation::F64_PER_CELL + ice_drift::F64_PER_CELL) * 8) as u64;
-    // The land, the water, and the ice before the drift of each cell take a
-    // byte each.
-    let own = (model::F64_PER_CELL * 8 + 3) as u64;
+    // The land, the water, the ice before the drift, the rain band, and the
+    // kind of the cloud of each cell take a byte each.
+    let own = (model::F64_PER_CELL * 8 + 5) as u64;
+    // The weights between the rain bands, and the temperature and the two
+    // sums of the anvils of each band.
+    let rain = ((RAIN_BANDS * RAIN_BANDS + 3 * RAIN_BANDS) * 8) as u64;
     // The transport of heat: its buffers, its corners, and its bands.
     let heat = (advection::F64_PER_CELL * 8) as u64 + advection::Corners::BYTES_PER_CELL + 6;
     cells * (Grid::bytes_per_cell() + ocean + own + heat)
@@ -67,6 +71,7 @@ pub fn model_bytes(face_size: usize) -> u64 {
         + crate::gyre::bytes(face_size)
         + crate::gyre::factor_bytes(face_size)
         + means_bytes(face_size)
+        + rain
 }
 
 /// The heap bytes of one [`crate::RunState`] at face size `n`, beside the
@@ -76,7 +81,7 @@ pub fn model_bytes(face_size: usize) -> u64 {
 pub fn snapshot_bytes(face_size: usize) -> u64 {
     cells(face_size) as u64 * (10 + model::SNOW_BANDS as u64) * 8
         + cells(crate::gyre::face_size(face_size)) as u64 * 8
-        + Air::state_len(face_size) as u64 * 8
+        + (Air::state_len(face_size) + crate::preview::carry_len(face_size) + 1) as u64 * 8
         + means_bytes(face_size)
         - (KEEP_YEARS as u64 - 1) * year_bytes(face_size)
 }
@@ -96,15 +101,17 @@ mod tests {
 
     /// The bytes of a model and of a copy of its state at each face size.
     const TABLE: [(usize, u64, u64); 4] = [
-        (32, 59_115_495, 11_121_743),
-        (64, 333_047_399, 44_889_167),
-        (128, 732_801_895, 177_009_743),
-        (256, 2_332_554_599, 705_492_047),
+        (32, 64_276_599, 11_269_927),
+        (64, 340_088_567, 45_332_263),
+        (128, 745_888_759, 178_632_487),
+        (256, 2_369_824_247, 711_833_383),
     ];
 
-    /// True if `got` is within 10 % of `estimate`.
+    /// True if `got` is within 0.05 % of `estimate`. A buffer of one f64
+    /// for each cell that the estimate leaves out is about 0.08 % of a
+    /// model.
     fn close(got: u64, estimate: u64) -> bool {
-        (0.9..=1.1).contains(&(got as f64 / estimate as f64))
+        (0.9995..=1.0005).contains(&(got as f64 / estimate as f64))
     }
 
     #[test]
@@ -149,7 +156,9 @@ mod tests {
         }
         state.means = means;
         state.step = u64::from(crate::STEPS_PER_YEAR) * (KEEP_YEARS as u64 + 1);
-        let model = Model::restore(&world, state).unwrap();
+        let mut model = Model::restore(&world, state).unwrap();
+        // One step makes the buffers that the first step allocates.
+        model.run(1);
         assert_eq!(model.means().finished_years(), KEEP_YEARS);
         // The budget leaves out the small log of the years.
         let log = |years: usize| (years * size_of::<crate::YearSummary>()) as u64;

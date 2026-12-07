@@ -969,9 +969,9 @@ pub fn bytes(n: usize) -> u64 {
     let m = face_size(n);
     let k = (crate::grid::FACES * m * m) as u64;
     let cells = (crate::grid::FACES * n * n) as u64;
-    // The grid, the land, the node, the operator, the stress, and the f64
-    // buffers. The buffers of the solve are in [`factor_bytes`].
-    let per = Grid::bytes_per_cell() + 1 + 4 + 32 + 24 + 5 * 8;
+    // The grid, the land, the node, the row, the operator, the stress, and
+    // the f64 buffers. The buffers of the solve are in [`factor_bytes`].
+    let per = Grid::bytes_per_cell() + 1 + 4 + 4 + 32 + 24 + 5 * 8;
     // The parent of each cell of the model, or the owner of each cell of
     // the gyres.
     let map = if m <= n { cells } else { k };

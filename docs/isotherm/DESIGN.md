@@ -125,20 +125,20 @@ The GPU step has a fixed time for each step, for its dispatches, and a time for 
 
 At the start, the app measures the device on worker threads, so the start never waits for it. The measure times 4 steps of the SD model at 32 on the CPU and on the GPU. A run uses the GPU step if its time is less than the time of the CPU step and its memory fits. The app does not use a software GPU. Before the GPU measure ends, and on a device with no GPU, the app uses the CPU step.
 
-Each grid size has a fixed memory. The table gives the estimate of the memory of a run, in MB of 2²⁰ bytes. A unit test makes sure that the estimate is within 10 % of the bytes that a model allocates. The count includes the grid tables, the state, the work buffers of the solver, an allowance for the LU factors of the gyres and the buffers of their factorization, the monthly and yearly means of the run and of its last 3 years, one copy of the state while the app saves it, and the tables of the values at the resolution of the terrain.
+Each grid size has a fixed memory. The table gives the estimate of the memory of a run, in MB of 2²⁰ bytes. A unit test makes sure that the estimate is within 0.05 % of the bytes that a model allocates, so a buffer that the estimate leaves out makes the test fail. The count includes the grid tables, the state, the work buffers of the solver, an allowance for the LU factors of the gyres and the buffers of their factorization, the monthly and yearly means of the run and of its last 3 years, one copy of the state while the app saves it, and the tables of the values at the resolution of the terrain.
 
 | Cells on each face | Cells | Memory of a run on the CPU | Memory of a run on the GPU |
 | --- | --- | --- | --- |
-| 32 | 6,144 | 67.0 MB | 66.1 MB |
+| 32 | 6,144 | 72.1 MB | 71.3 MB |
 
 The finishing step adds its tables, the work of one month, three copies of the finished maps (the year of the worker, the copy in its report, and the old maps of the app), and the tables of the fine values of the finishing grid. A unit test makes sure that the estimate of its tables is within 10 % of the bytes that they allocate. The table gives the memory of a run at 32 on the engine that needs more, with the finishing step at each quality, in MB of 2²⁰ bytes.
 
 | Quality | Memory of a run with the finishing step |
 | --- | --- |
-| Coarse | 67.0 MB |
-| Medium | 91.9 MB |
-| Fine | 166.1 MB |
-| Finest | 463.0 MB |
+| Coarse | 72.1 MB |
+| Medium | 97.0 MB |
+| Fine | 171.2 MB |
+| Finest | 468.1 MB |
 
 A run on the GPU keeps its state and the work buffers of the solve on the GPU. On iOS, the memory of the GPU counts against the memory of the app, so the table adds the buffers on the GPU to the main memory of the run. The peak of a run on the GPU is at its start, while it makes the tables of the grids and sends them to the GPU.
 

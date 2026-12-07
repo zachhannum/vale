@@ -702,9 +702,9 @@ pub const SNOW_BANDS: usize = 4;
 pub const HUMIDITY_CYCLES: usize = 3;
 
 /// The f64 buffers of a model for each cell, other than the ones of the
-/// ocean and the circulation: the terrain, the state, the water, the
-/// coupling, and the outputs.
-pub const F64_PER_CELL: usize = 66 + 3 * SNOW_BANDS;
+/// ocean, the circulation, the transport, and the air: the terrain, the
+/// state, the water, the coupling, and the outputs.
+pub const F64_PER_CELL: usize = 62 + 2 * SNOW_BANDS;
 
 pub use crate::preview::untag_air;
 

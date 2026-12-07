@@ -577,7 +577,11 @@ impl Solver {
             let per_cell = (F64_PER_CELL * 8) as u64 + Stencil::BYTES_PER_CELL;
             bytes += cells(n) * per_cell + Stencil::mixed_bytes(n);
             if k > 0 {
-                bytes += cells(n) * (Grid::bytes_per_cell() + size_of::<[u32; 4]>() as u64);
+                // The grid, the diagonals, the neighbors, and the area of
+                // each coarse cell, and the parent and the area of each
+                // cell of the grid above.
+                let maps = 2 * size_of::<[u32; 4]>() as u64 + 8;
+                bytes += cells(n) * (Grid::bytes_per_cell() + maps) + cells(sizes[k - 1]) * 12;
             }
         }
         bytes + cells(*sizes.last().unwrap()) * (BICGSTAB_F64_PER_CELL * 8) as u64

@@ -494,6 +494,7 @@ impl Air {
             }
             for r in &mut rows {
                 r.sort_by(|&a, &b| grid_d.lat_lon(a).1.total_cmp(&grid_d.lat_lon(b).1));
+                r.shrink_to_fit();
             }
             rows
         };
@@ -1012,16 +1013,27 @@ impl Air {
             &self.psi_d,
             &self.psi,
             &self.psi_coarse,
+            &self.mode_heat,
+            &self.weight_d,
+            &self.cold_d,
+            &self.band_weights,
         ]
         .iter()
         .map(|v| v.capacity())
-        .sum::<usize>();
+        .sum::<usize>()
+            + 2 * self.layer_u.capacity();
         let vectors = self.wind_d.capacity() + self.gradients.capacity() + self.wind.capacity();
+        let rows = self.rows.capacity() * size_of::<Vec<usize>>()
+            + self
+                .rows
+                .iter()
+                .map(|r| r.capacity() * size_of::<usize>())
+                .sum::<usize>();
         let bands = self.bands.first.capacity() * 2
             + self.bands.second.capacity() * 4
             + self.bands_d.first.capacity() * 2
             + self.bands_d.second.capacity() * 4;
-        ((f64s + 3 * vectors) * 8 + bands) as u64
+        ((f64s + 3 * vectors) * 8 + bands + rows) as u64
             + self.grid_d.heap_bytes()
             + self.gradient.heap_bytes()
             + self.solver.heap_bytes()
@@ -1041,10 +1053,14 @@ impl Air {
             .iter()
             .map(|&k| Stencil::mixed_bytes(k))
             .sum();
-        let solver = Solver::bytes(n_d) - mixed + Streamfunction::bytes(n_d);
-        // The fields of the damped mode, the wind, the pressure, and the
-        // streamfunction of the model grid, and the tables of the bands.
-        let f64s = 12 * cells_d + 2 * cells;
+        let solver =
+            Solver::bytes(n_d) - mixed + Solver::krylov_bytes(n_d) + Streamfunction::bytes(n_d);
+        // The fields of the damped mode, the wind, the pressure, the
+        // streamfunction, the heating of the damped mode, and the wind of
+        // both layers of the model grid, and the tables of the bands.
+        let f64s = 14 * cells_d + 5 * cells;
+        // The cells of the damped mode in rows of latitude.
+        let rows = cells_d * 8 + 2 * n_d as u64 * size_of::<Vec<usize>>() as u64;
         let corners = cells_d * Corners::BYTES_PER_CELL;
         let vectors = 3 * (2 * cells_d + cells);
         let tables = 6 * (cells + cells_d);
@@ -1054,6 +1070,6 @@ impl Air {
             0
         };
         let gradient = cells_d * QuadraticGradient::BYTES_PER_CELL;
-        grid + gradient + solver + corners + (f64s + vectors) * 8 + tables + spline
+        grid + gradient + solver + corners + (f64s + vectors) * 8 + tables + spline + rows
     }
 }

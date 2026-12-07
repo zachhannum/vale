@@ -1744,7 +1744,8 @@ impl GpuPreviewModel {
 
     /// The heap bytes that a run at face size `n` keeps on the CPU, other
     /// than the ledger: the areas, the grid, the land, the mean height, the
-    /// depth of the sea, the air mass, the circulation, and the currents of the month.
+    /// depth of the sea, the air mass, the squared height differences of the
+    /// texels, the circulation, the currents of the month, and the air.
     pub fn host_bytes(n: usize) -> u64 {
         use isotherm_sim::{circulation, gyre};
         // The cells and the edges of the diffusion of the vapor.
@@ -1752,11 +1753,14 @@ impl GpuPreviewModel {
         let per_cell = 8
             + Grid::bytes_per_cell()
             + 1
-            + 3 * 8
+            + 4 * 8
             + (circulation::F64_PER_CELL * 8) as u64
             + 2 * 4
             + vapor;
-        (6 * n * n) as u64 * per_cell + gyre::bytes(n) + gyre::factor_bytes(n) + Air::bytes(n)
+        // The air on the GPU takes its latent heating on the GPU, so its
+        // buffer of the heating stays empty.
+        let air = Air::bytes(n) - (6 * n * n * 8) as u64;
+        (6 * n * n) as u64 * per_cell + gyre::bytes(n) + gyre::factor_bytes(n) + air
     }
 
     /// The heap bytes that this run keeps on the CPU, other than the

@@ -26,8 +26,9 @@ const EKMAN_DAMPING: f64 = 1e-5;
 const DROGUE_FACTOR: f64 = 0.065;
 const DROGUE_ANGLE_DEG: f64 = 55.0;
 const MAX_SUBSTEPS: usize = 128;
-/// The f64 buffers of the circulation for each cell.
-pub const F64_PER_CELL: usize = 30;
+/// The f64 buffers of the circulation for each cell. The part of the
+/// equatorial band of each cell is a `usize` of 8 bytes.
+pub const F64_PER_CELL: usize = 42;
 
 /// The currents of a run.
 pub struct Circulation {
@@ -781,15 +782,21 @@ impl Circulation {
             &self.upwelling,
             &self.downwelling,
             &self.stability,
+            &self.thermo_h,
+            &self.thermo_w,
+            &self.rise,
         ]
         .iter()
         .map(|v| v.capacity())
-        .sum::<usize>();
+        .sum::<usize>()
+            + self.thermo_part.capacity() * size_of::<usize>() / 8;
         let vectors = self.scratch.capacity() + self.current.capacity() + self.ekman.capacity();
         let rows = self.inflow.capacity()
             + self.transport.capacity()
             + self.ekman_flow.capacity()
-            + self.deep_inflow.capacity();
+            + self.deep_inflow.capacity()
+            + self.flux_top.capacity()
+            + self.flux_deep.capacity();
         ((f64s + 3 * vectors + 4 * rows) * 8) as u64 + self.gyres.heap_bytes()
     }
 }

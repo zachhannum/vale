@@ -1865,6 +1865,13 @@ impl PreviewModel {
             &self.rain_kernel,
             &self.rain_t,
             &self.capacity,
+            &self.lh_rain,
+            &self.supply,
+            &self.conv,
+            &self.conv_tmp,
+            &self.zeros,
+            &self.cre_band,
+            &self.cre_sum,
         ]
         .iter()
         .map(|v| v.capacity())
@@ -1873,7 +1880,8 @@ impl PreviewModel {
         let own = f64s * 8
             + self.water.capacity() * size_of::<Water>()
             + self.frozen.capacity()
-            + self.rain_band.capacity();
+            + self.rain_band.capacity()
+            + self.cloud_kind.capacity();
         own as u64
             + self.setup.heap_bytes()
             + self.state.heap_bytes()

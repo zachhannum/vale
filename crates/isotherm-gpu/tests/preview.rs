@@ -526,18 +526,23 @@ fn a_state_that_is_not_finite_ends_the_run_with_its_value_and_place() {
 #[test]
 #[ignore = "gpu"]
 fn the_memory_of_a_gpu_run_matches_its_estimate() {
+    use isotherm_sim::Stepper;
     for n in [16, 32] {
-        let model = GpuPreviewModel::new(gpu(), &earth(), n).unwrap();
+        // A world of sea has no factors of the gyres.
+        let mut world = isotherm_world::World::flat("Ocean", isotherm_world::Planet::earth(), 16);
+        world.terrain.sea_level_m = 100.0;
+        let mut model = GpuPreviewModel::new(gpu(), &world, n).unwrap();
+        // One step makes the buffers that the first step allocates.
+        model.run(1);
         let (gpu, estimate) = (model.gpu_bytes(), GpuPreviewModel::bytes(n));
         assert!(
             gpu.abs_diff(estimate) * 100 < estimate,
             "n={n}: {gpu} {estimate}"
         );
-        let (heap, estimate) = (model.heap_bytes(), GpuPreviewModel::host_bytes(n));
+        let heap = model.heap_bytes() + isotherm_sim::gyre::factor_bytes(n);
+        let estimate = GpuPreviewModel::host_bytes(n);
         eprintln!("n={n}: {heap} bytes on the heap, {estimate} estimated");
-        // The estimate runs about 20 % below the heap: `Setup`, the grid, or the
-        // gyre solver now keep more than `host_bytes` counts.
-        assert!(heap * 100 <= estimate * 130 && heap >= estimate, "n={n}");
+        assert!(heap.abs_diff(estimate) * 2000 < estimate, "n={n}");
     }
     for n in [32, 64, 128, 256] {
         eprintln!(
