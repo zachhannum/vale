@@ -36,6 +36,20 @@ const END_HALF_WIDTH: f64 = 5.0;
 /// (Roemmich and Wunsch 1985).
 pub const SINK_RATE: f64 = 2e-7;
 
+/// The latitude of the far end, with the loop override `ISOTHERM_MOC_END`.
+fn end_lat() -> f64 {
+    std::env::var("ISOTHERM_MOC_END")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(END_LAT)
+}
+
+/// The loop switch `ISOTHERM_MOC_STABLE` of the test of the stability of
+/// the column.
+fn stable_test() -> bool {
+    std::env::var_os("ISOTHERM_MOC_STABLE").is_some()
+}
+
 /// The speed of the sinking, with the loop override `ISOTHERM_MOC`.
 fn sink_rate() -> f64 {
     std::env::var("ISOTHERM_MOC")
@@ -316,7 +330,7 @@ impl Overturning {
         for i in (0..n).filter(|&i| !land[i]) {
             rho[i] = density(sst_c[i], self.salt[i]);
             let lat = grid.lat_lon(i).0.to_degrees();
-            if (lat.abs() - END_LAT).abs() <= END_HALF_WIDTH {
+            if (lat.abs() - end_lat()).abs() <= END_HALF_WIDTH {
                 let h = usize::from(lat < 0.0);
                 end[h][0] += rho[i] * grid.area(i);
                 end[h][1] += grid.area(i);
@@ -344,8 +358,14 @@ impl Overturning {
             let h = usize::from(lat >= 0.0);
             let excess = rho[i] - end_rho[h];
             let below = density(deep_k[i] - 273.15, self.salt_deep[i]);
-            if excess > 0.0 && rho[i] >= below {
-                self.sink[i] = sink_rate() * excess * grid.area(i) * r2;
+            // Loop switches: ISOTHERM_MOC_NOPAC keeps the sea of 120-250E
+            // from sinking, and ISOTHERM_MOC_POWER is the power of the
+            // excess.
+            let lon = grid.lat_lon(i).1.to_degrees().rem_euclid(360.0);
+            let nopac = std::env::var_os("ISOTHERM_MOC_NOPAC").is_some() && (120.0..250.0).contains(&lon);
+            let power: f64 = std::env::var("ISOTHERM_MOC_POWER").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
+            if excess > 0.0 && !nopac && (!stable_test() || rho[i] >= below) {
+                self.sink[i] = sink_rate() * excess.powf(power) * grid.area(i) * r2;
                 part_sink[p] += self.sink[i];
                 self.total[1 - h] += self.sink[i];
             }
