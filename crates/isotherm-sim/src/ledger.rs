@@ -111,9 +111,7 @@ impl Ledger {
         self.clear.sums = [0.0; 3];
         self.clear.steps = 0;
         let means: Vec<f64> = self.years.iter().map(|y| y.mean_c).collect();
-        // R7 loop: ISOTHERM_NO_STOP=1 runs all the years asked for.
-        let no_stop = std::env::var("ISOTHERM_NO_STOP").is_ok_and(|v| v == "1");
-        if !no_stop && is_stable(&means) {
+        if is_stable(&means) {
             self.end = Some(RunEnd::Stable);
         }
     }
