@@ -38,17 +38,6 @@ const VISCOSITY: f64 = 2.0e5;
 /// The diffusion of the meridional wind, in m²/s. A smaller value lets waves
 /// of the size of the grid grow near the pole of a fast rotator.
 const VISCOSITY_V: f64 = 1.0e6;
-
-/// The loop switch of the meridional viscosity.
-fn viscosity_v() -> f64 {
-    static V: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *V.get_or_init(|| {
-        std::env::var("ISOTHERM_VISC_V")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(VISCOSITY_V)
-    })
-}
 /// The largest deformation radius, as a share of the radius of the planet.
 const RADIUS_MAX_SHARE: f64 = 0.33;
 /// The largest distance of the breaking toward the equator, as a share of
@@ -147,10 +136,6 @@ pub struct ZonalOutput {
     pub wstar: [f64; BANDS],
     /// `−∇·v₂` at the band centers, in 1/s.
     pub convergence: [f64; BANDS],
-    /// R15 loop: the vertical integral of the eddy flux of potential
-    /// vorticity, and the form stress, in m²/s².
-    pub eddy_flux: [f64; BANDS],
-    pub eddy_stress: [f64; BANDS],
 }
 
 impl Default for ZonalOutput {
@@ -163,8 +148,6 @@ impl Default for ZonalOutput {
             slp_pa: [0.0; BANDS],
             wstar: [0.0; BANDS],
             convergence: [0.0; BANDS],
-            eddy_flux: [0.0; BANDS],
-            eddy_stress: [0.0; BANDS],
         }
     }
 }
@@ -194,35 +177,6 @@ struct Params {
     reduced_gravity: f64,
     /// The density of the air at the surface, in kg/m³.
     density: f64,
-    /// R15 loop: the heat capacity of the air, in J/(kg K).
-    cp: f64,
-}
-
-/// R15 loop: the mass-weighted mean temperature of a saturated moist
-/// adiabat from the sea-level temperature `t_s` through the depth of the
-/// layers, in K. The lapse rate is the pseudo-adiabatic one (Emanuel 1994,
-/// Eq. 4.7.3), with the saturation pressure of Bolton (1980) over water.
-fn moist_mean(p: &Params, t_s: f64) -> f64 {
-    const LATENT: f64 = 2.501e6;
-    const EPSILON: f64 = 0.622;
-    let n = 40;
-    let dz = p.depth / n as f64;
-    let (mut t, mut pr) = (t_s, p.surface_pressure);
-    let (mut sum, mut weight) = (0.0, 0.0);
-    for _ in 0..n {
-        let tc = t - 273.15;
-        let es = 611.2 * (17.67 * tc / (tc + 243.5)).exp();
-        let qs = EPSILON * es / (pr - (1.0 - EPSILON) * es).max(es);
-        let lapse = p.gravity * (1.0 + LATENT * qs / (p.gas_constant * t))
-            / (p.cp + LATENT * LATENT * qs * EPSILON / (p.gas_constant * t * t));
-        // The mass of the slab is its pressure drop.
-        let dp = pr * p.gravity * dz / (p.gas_constant * t);
-        sum += (t - 0.5 * lapse * dz) * dp;
-        weight += dp;
-        t -= lapse * dz;
-        pr -= dp;
-    }
-    sum / weight
 }
 
 impl Params {
@@ -253,7 +207,6 @@ impl Params {
             theta0: 0.0,
             reduced_gravity: 0.0,
             density: 0.0,
-            cp: planet.cp,
         };
         params.set_theta(planet.reference_temperature_k);
         // The eddy diffusivity is a mixing length times an eddy velocity
@@ -423,7 +376,6 @@ fn wave_sink(
     break_distance: f64,
     lr: &[f64; BANDS],
     source: &[f64; BANDS],
-    stop: &[f64; BANDS],
 ) -> [f64; BANDS] {
     let cos2 = g.cos.map(|c| c * c);
     let mut sink = [0.0; BANDS];
@@ -434,12 +386,7 @@ fn wave_sink(
         }
         let sign = g.phi[ks].signum();
         let distance = break_distance * lr[ks];
-        let mut toward_equator = distance.min(BREAK_SPAN * g.phi[ks].abs() * radius_m);
-        // R15 loop: the waves break at their critical latitude `stop[ks]`
-        // and do not reach the bands toward the equator from it.
-        if stop[ks] > 0.0 {
-            toward_equator = toward_equator.min((g.phi[ks].abs() - stop[ks]).max(0.0) * radius_m);
-        }
+        let toward_equator = distance.min(BREAK_SPAN * g.phi[ks].abs() * radius_m);
         for (dir, share, distance) in [
             (-sign, 1.0 - BREAK_POLEWARD, toward_equator),
             (sign, BREAK_POLEWARD, distance),
@@ -449,8 +396,7 @@ fn wave_sink(
             let mut total = 0.0;
             for k in 0..BANDS {
                 let d = (g.phi[k] * radius_m - center) / width;
-                let same_side =
-                    g.phi[k].signum() == sign && g.phi[k].abs() >= stop[ks] - 0.5 * g.dphi;
+                let same_side = g.phi[k].signum() == sign;
                 w[k] = if same_side {
                     (-0.5 * d * d).exp() * cos2[k]
                 } else {
@@ -489,18 +435,6 @@ struct EddyForcing {
 /// waves carry it away and break, mostly toward the equator, so momentum
 /// converges where the eddies grow (Held 2000; Vallis 2017).
 fn eddy_forcing(p: &Params, g: &Geometry, h2e: &[f64; BANDS]) -> EddyForcing {
-    eddy_forcing_stop(p, g, h2e, &[0.0; BANDS], &[1.0; BANDS])
-}
-
-/// R15 loop: [`eddy_forcing`] with the critical latitude of the waves of
-/// each band.
-fn eddy_forcing_stop(
-    p: &Params,
-    g: &Geometry,
-    h2e: &[f64; BANDS],
-    stop: &[f64; BANDS],
-    gate: &[f64; BANDS],
-) -> EddyForcing {
     let lr = deformation_radius(p, g);
     let smooth_h: [f64; BANDS] = std::array::from_fn(|k| {
         let (mut sum, mut weight) = (0.0, 0.0);
@@ -516,7 +450,7 @@ fn eddy_forcing_stop(
     for k in 1..BANDS - 1 {
         let slope = (smooth_h[k + 1] - smooth_h[k - 1]) / (2.0 * g.dy);
         let hemisphere = usize::from(g.phi[k] < 0.0);
-        thickness[k] = gate[k] * p.closure.eddy_factor * p.eddy[hemisphere] * mixing(g, k) * slope;
+        thickness[k] = p.closure.eddy_factor * p.eddy[hemisphere] * mixing(g, k) * slope;
     }
     smooth(&mut thickness, 2);
     let stress: [f64; BANDS] = std::array::from_fn(|k| g.f[k] * thickness[k]);
@@ -526,7 +460,7 @@ fn eddy_forcing_stop(
     let f_cap = g.f45 / MIXING_MAX;
     let thickness = std::array::from_fn(|k| thickness[k] * (g.f[k].abs() / f_cap).min(1.0));
     let source = stress.map(f64::abs);
-    let sink = wave_sink(g, p.radius, p.closure.break_distance, &lr, &source, stop);
+    let sink = wave_sink(g, p.radius, p.closure.break_distance, &lr, &source);
     EddyForcing {
         stress,
         flux: std::array::from_fn(|k| source[k] - sink[k]),
@@ -663,115 +597,13 @@ impl Zonal {
         let mean = sum / weight;
         self.params.set_theta(mean);
         let p = &self.params;
-        // R15 loop: ISOTHERM_ZMOIST=1 takes the interface from the mean
-        // temperature of the moist adiabat of the sea-level temperature, as
-        // moist convection sets the temperature of the free troposphere in
-        // the tropics (Emanuel et al. 1994) and in the middle latitudes
-        // (Juckes 2000; Frierson 2008). The sensitivity `s` holds at the
-        // mean temperature.
-        let moist = std::env::var("ISOTHERM_ZMOIST").is_ok_and(|v| v != "0");
-        let (m0, gain) = if moist {
-            let m0 = moist_mean(p, mean);
-            (m0, moist_mean(p, mean + 0.5) - moist_mean(p, mean - 0.5))
-        } else {
-            (0.0, 1.0)
-        };
         for k in 0..BANDS {
-            let dt = if moist {
-                (moist_mean(p, forcing.temperature_k[k]) - m0) / gain
-            } else {
-                forcing.temperature_k[k] - mean
-            };
-            let x = -p.sensitivity * dt;
+            let x = -p.sensitivity * (forcing.temperature_k[k] - mean);
             self.h2e[k] = 0.5 * p.depth + interface_offset(x, p.depth);
             self.friction_low[k] =
                 p.friction_low * (1.0 + (FRICTION_LAND_FACTOR - 1.0) * forcing.land[k]);
         }
-        let g = &self.geometry;
-        let env = |k: &str| -> f64 {
-            std::env::var(k)
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(0.0)
-        };
-        // R15 loop: ISOTHERM_ZH2=1 drives the eddies by the slope of the
-        // prognostic interface, in place of the interface that the
-        // temperature asks for (Gent and McWilliams 1990; Held and Larichev
-        // 1996).
-        let h = if env("ISOTHERM_ZH2") > 0.0 {
-            self.state.h2
-        } else {
-            self.h2e
-        };
-        // R15 loop: ISOTHERM_ZCRIT=1 stops the breaking toward the equator
-        // at the critical latitude, where the upper wind falls to the phase
-        // speed of the waves (Held 1975; Randel and Held 1991). The phase
-        // speed is the mean wind of the two layers at the source, the speed
-        // of the unstable wave of the two-layer model (Phillips 1954).
-        // Mode 2 takes the phase speed 0: the waves do not enter the upper
-        // easterlies (Charney and Drazin 1961; Webster and Holton 1982).
-        let mut stop = [0.0; BANDS];
-        let crit = env("ISOTHERM_ZCRIT");
-        if crit > 0.0 {
-            let s = &self.state;
-            for ks in 0..BANDS {
-                let c = if crit >= 2.0 {
-                    0.0
-                } else {
-                    0.5 * (s.u1[ks] + s.u2[ks])
-                };
-                if c <= 0.0 && crit < 2.0 {
-                    continue;
-                }
-                let mut k = ks;
-                loop {
-                    let next = if g.phi[ks] > 0.0 {
-                        k.checked_sub(1)
-                    } else {
-                        Some(k + 1).filter(|&n| n < BANDS)
-                    };
-                    match next {
-                        Some(n) if g.phi[n].signum() == g.phi[ks].signum() => {
-                            k = n;
-                            if s.u1[k] <= c {
-                                stop[ks] = g.phi[k].abs();
-                                break;
-                            }
-                        }
-                        _ => break,
-                    }
-                }
-            }
-        }
-        // R15 loop: ISOTHERM_ZPHIL gates the eddies by the criterion of
-        // Phillips (1954): the two-layer flow is unstable only where the
-        // shear u1 - u2 exceeds beta L_R^2 (Vallis 2017, section 9.6), which
-        // sets the edge of the Hadley cell (Held 2000). Mode 1 is a step at
-        // the criterion, and mode 2 the share 1 - beta L_R^2 / (u1 - u2) of
-        // the shear above it.
-        let phil = env("ISOTHERM_ZPHIL");
-        let mut gate = [1.0; BANDS];
-        if phil > 0.0 {
-            let lr = deformation_radius(p, g);
-            let s = &self.state;
-            for k in 0..BANDS {
-                let beta = std::f64::consts::SQRT_2 * g.f45 * g.cos[k] / p.radius;
-                let critical = beta * lr[k] * lr[k];
-                let shear = (s.u1[k] - s.u2[k]) * (g.f[k] * g.phi[k]).signum();
-                gate[k] = if phil >= 2.0 {
-                    if shear > critical {
-                        1.0 - critical / shear
-                    } else {
-                        0.0
-                    }
-                } else if shear > critical {
-                    1.0
-                } else {
-                    0.0
-                };
-            }
-        }
-        self.eddy = eddy_forcing_stop(p, g, &h, &stop, &gate);
+        self.eddy = eddy_forcing(p, &self.geometry, &self.h2e);
     }
 
     /// Advances the state by `dt_s` seconds with a fixed forcing.
@@ -830,8 +662,6 @@ impl Zonal {
         self.tendency(&s, &mut scratch, Some(&mut output));
         output.u1 = s.u1;
         output.u2 = s.u2;
-        output.eddy_flux = self.eddy.flux;
-        output.eddy_stress = self.eddy.stress;
         self.output = output;
     }
 
@@ -932,7 +762,7 @@ impl Zonal {
             } else {
                 0.0
             };
-            out.vb[k] = r2 - r1 - p.reduced_gravity * h2y + viscosity_v() * lap;
+            out.vb[k] = r2 - r1 - p.reduced_gravity * h2y + VISCOSITY_V * lap;
             lid_slope[k] =
                 ((depth - h2f[k]) * r1 + h2f[k] * (r2 - p.reduced_gravity * h2y)) / depth;
         }
@@ -1085,14 +915,7 @@ mod tests {
                 .unwrap();
             let mut source = [0.0; BANDS];
             source[ks] = 1.0;
-            let sink = wave_sink(
-                &g,
-                p.radius,
-                Closure::EARTH.break_distance,
-                &lr,
-                &source,
-                &[0.0; BANDS],
-            );
+            let sink = wave_sink(&g, p.radius, Closure::EARTH.break_distance, &lr, &source);
             let cos2 = |k: usize| g.cos[k].powi(2);
             let total: f64 = (0..BANDS).map(|k| sink[k] * cos2(k)).sum();
             assert!((total - cos2(ks)).abs() < 1e-12, "{total}");
@@ -1159,14 +982,7 @@ mod tests {
             let ks = BANDS / 2 + 22;
             let mut source = [0.0; BANDS];
             source[ks] = 1.0;
-            let sink = wave_sink(
-                &g,
-                radius,
-                Closure::EARTH.break_distance,
-                &lr,
-                &source,
-                &[0.0; BANDS],
-            );
+            let sink = wave_sink(&g, radius, Closure::EARTH.break_distance, &lr, &source);
             let cos2 = |k: usize| g.cos[k].powi(2);
             let other: f64 = (0..BANDS / 2).map(|k| sink[k] * cos2(k)).sum::<f64>() / cos2(ks);
             let total: f64 = (0..BANDS).map(|k| sink[k] * cos2(k)).sum::<f64>() / cos2(ks);
