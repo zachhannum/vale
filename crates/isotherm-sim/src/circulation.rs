@@ -444,7 +444,7 @@ impl Circulation {
     /// the mixed layer z_e has the temperature
     /// T_d + (T_s - T_d) (1 + tanh((H + h - z_e) / δ)) / 2, bounded by the
     /// surface water and the deep water and centered at the thermocline
-    /// (Yuan, Jin and Zhang 2020), so the upwelling cools the surface by
+    /// (after Jin 1997), so the upwelling cools the surface by
     /// w (T_s - T_d) less. The weight of the equatorial Kelvin
     /// wave, exp(-y² / (2 L²)) (Gill 1980), blends it into the deep
     /// temperature away from the equator.
