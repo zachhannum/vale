@@ -27,6 +27,7 @@ mod spline;
 pub mod stepper;
 pub mod summary;
 pub mod sun;
+pub mod timing;
 pub mod tunable;
 pub mod water;
 pub mod zonal;
@@ -43,6 +44,7 @@ pub use progress::{
 };
 pub use setup::{Setup, State};
 pub use stepper::Stepper;
+pub use timing::Timing;
 pub use water::WaterState;
 
 /// The steps of each model year. The step count does not depend on the

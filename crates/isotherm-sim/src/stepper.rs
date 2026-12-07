@@ -27,6 +27,10 @@ pub trait Stepper: Send {
     fn failure(&self) -> Option<String> {
         None
     }
+    /// The times of the parts of the steps so far, if the model times them.
+    fn timing(&self) -> Option<&crate::Timing> {
+        None
+    }
 }
 
 impl Stepper for Model {
@@ -40,6 +44,10 @@ impl Stepper for Model {
 
     fn failure(&self) -> Option<String> {
         Model::failure(self)
+    }
+
+    fn timing(&self) -> Option<&crate::Timing> {
+        Some(Model::timing(self))
     }
 
     fn years(&self) -> &[YearSummary] {

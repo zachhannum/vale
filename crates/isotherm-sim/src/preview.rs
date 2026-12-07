@@ -20,6 +20,7 @@ use crate::progress::{RunEnd, YearSummary};
 use crate::setup::{Setup, State};
 use crate::solver::Solver;
 use crate::sun::insolation;
+use crate::timing::{EACH_MONTH, EACH_STEP, Lap, Timing};
 use crate::water::{self, DAY_S, WaterState};
 use crate::{STEPS_PER_MONTH, STEPS_PER_YEAR};
 
@@ -234,6 +235,9 @@ struct PreviewParts {
 
 /// A run of the model on one world, on the CPU.
 pub struct PreviewModel {
+    /// The times of the parts of the steps, and the clock of the step.
+    timing: Timing,
+    clock: Lap,
     setup: Setup,
     state: State,
     ledger: Ledger,
@@ -441,6 +445,8 @@ impl PreviewModel {
             .collect();
         let rain_kernel = rain_kernel(wave_speed, setup.omega, setup.radius_m);
         let mut model = PreviewModel {
+            timing: Timing::default(),
+            clock: Lap::start(),
             unhealthy: None,
             advection: Advection::new(&grid),
             capacity: zeros(),
@@ -606,6 +612,7 @@ impl PreviewModel {
     /// that reaches a cell under ice melts the ice from below.
     fn transport_ocean_heat(&mut self) {
         self.drift_ice();
+        self.clock.lap(&mut self.timing, "Sea ice", EACH_STEP);
         let s = &self.setup;
         let p = &s.params;
         let st = &mut self.state;
@@ -768,7 +775,9 @@ impl PreviewModel {
             let heat: Vec<f64> = self.lh_rain.iter().map(|r| k * r).collect();
             self.air.set_mode_heat(&heat);
         }
+        self.clock.lap(&mut self.timing, "Sunlight", EACH_STEP);
         self.air.step(&self.grid, s, &self.lap);
+        self.clock.lap(&mut self.timing, "Air", EACH_STEP);
         self.humidity.prepare(&self.grid, s, self.air.wind());
         let wind = self.air.wind();
         let p = &s.params;
@@ -914,11 +923,13 @@ impl PreviewModel {
     /// Advances the run by one step.
     #[allow(clippy::needless_range_loop)]
     pub fn step(&mut self) {
+        self.clock = Lap::start();
         let n = self.grid.len();
         let dt = self.setup.dt;
         let t0 = self.ledger.step as f64 * dt;
         insolation(&self.setup.sky, &self.grid, t0, dt, &mut self.sun);
         self.start_water();
+        self.clock.lap(&mut self.timing, "Rain", EACH_STEP);
         let s = &self.setup;
         let st = &mut self.state;
         let p = s.params.clone();
@@ -1127,6 +1138,8 @@ impl PreviewModel {
             self.diag[i] = diag;
             self.rhs[i] = net;
         }
+        self.clock
+            .lap(&mut self.timing, "Radiation and surface", EACH_STEP);
         let s = &self.setup;
         let st = &mut self.state;
         self.solver.stencil().apply(&self.h, &mut self.lap);
@@ -1141,6 +1154,7 @@ impl PreviewModel {
             &self.rhs,
             &mut self.delta,
         );
+        self.clock.lap(&mut self.timing, "Heat solve", EACH_STEP);
         let latent = p.ice_density * p.fusion;
         let wind = self.air.wind();
         let layer_u = self.air.layer_u();
@@ -1310,10 +1324,15 @@ impl PreviewModel {
             }
             st.temperature[i] = t;
         }
+        self.clock.lap(&mut self.timing, "Surface", EACH_STEP);
         self.transport_heat();
+        self.clock
+            .lap(&mut self.timing, "Heat transport", EACH_STEP);
         self.transport_ocean_heat();
+        self.clock.lap(&mut self.timing, "Ocean", EACH_STEP);
         self.bound_sea_evaporation();
         self.transport_humidity();
+        self.clock.lap(&mut self.timing, "Vapor", EACH_STEP);
         let s = &self.setup;
         for i in 0..n {
             self.out_t[i] = s.surface_air_k(&self.state, i) - 273.15;
@@ -1385,9 +1404,12 @@ impl PreviewModel {
                 &self.runoff,
             ],
         );
+        self.clock.lap(&mut self.timing, "Output", EACH_STEP);
         if (self.ledger.step + 1).is_multiple_of(u64::from(STEPS_PER_MONTH)) {
             self.circulation
                 .month_end_from(&self.grid, s, &self.ledger.means);
+            self.clock
+                .lap(&mut self.timing, "Ocean currents", EACH_MONTH);
             self.humidity.month_end(&self.grid, s, &self.ledger.means);
         }
         self.ledger.add_energy(absorbed, outgoing);
@@ -1405,6 +1427,12 @@ impl PreviewModel {
         if why.is_some() {
             self.unhealthy = why;
         }
+        self.clock.lap(&mut self.timing, "Means", EACH_STEP);
+    }
+
+    /// The times of the parts of the steps so far.
+    pub fn timing(&self) -> &Timing {
+        &self.timing
     }
 
     /// Carries the heat of the columns with the rotational part of the wind
@@ -1945,6 +1973,50 @@ mod tests {
         let mut world = World::flat("Ocean", Planet::earth(), 16);
         world.terrain.sea_level_m = 100.0;
         PreviewModel::new(&world, 16)
+    }
+
+    #[test]
+    fn the_timing_counts_each_part_of_each_step_once_and_the_currents_once_a_month() {
+        let mut model = ocean();
+        let start = std::time::Instant::now();
+        model.run(u64::from(STEPS_PER_MONTH));
+        let wall = start.elapsed().as_secs_f64();
+        let parts = model.timing().parts();
+        let names: Vec<&str> = parts.iter().map(|p| p.name).collect();
+        assert_eq!(
+            names,
+            [
+                "Sunlight",
+                "Air",
+                "Rain",
+                "Radiation and surface",
+                "Heat solve",
+                "Surface",
+                "Heat transport",
+                "Sea ice",
+                "Ocean",
+                "Vapor",
+                "Output",
+                "Means",
+                "Ocean currents",
+            ]
+        );
+        for part in parts {
+            assert!(!part.gpu);
+            let (count, per_year) = if part.name == "Ocean currents" {
+                (1, EACH_MONTH)
+            } else {
+                (u64::from(STEPS_PER_MONTH), EACH_STEP)
+            };
+            assert_eq!(
+                (part.count, part.per_year),
+                (count, per_year),
+                "{}",
+                part.name
+            );
+        }
+        let timed: f64 = parts.iter().map(|p| p.seconds).sum();
+        assert!(timed > 0.0 && timed <= wall, "{timed} s of {wall} s");
     }
 
     #[test]

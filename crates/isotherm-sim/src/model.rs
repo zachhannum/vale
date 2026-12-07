@@ -757,6 +757,8 @@ impl Model {
     }
 
     delegate! {
+        /// The times of the parts of the steps so far.
+        fn timing(&self) -> &crate::Timing;
         fn end(&self) -> Option<RunEnd>;
         fn failure(&self) -> Option<String>;
         fn years(&self) -> &[YearSummary];
