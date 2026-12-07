@@ -65,7 +65,7 @@ pub fn model_bytes(face_size: usize) -> u64 {
     let rain = ((RAIN_BANDS * RAIN_BANDS + 3 * RAIN_BANDS) * 8) as u64;
     // The transport of heat: its buffers, its corners, and its bands.
     let heat = (advection::F64_PER_CELL * 8) as u64 + advection::Corners::BYTES_PER_CELL + 6;
-    cells * (Grid::bytes_per_cell() + ocean + own + heat)
+    cells * (Grid::bytes_per_cell() + ocean + crate::overturning::BYTES_PER_CELL + own + heat)
         + Solver::bytes(face_size)
         + Air::bytes(face_size)
         + crate::gyre::bytes(face_size)
@@ -81,7 +81,11 @@ pub fn model_bytes(face_size: usize) -> u64 {
 pub fn snapshot_bytes(face_size: usize) -> u64 {
     cells(face_size) as u64 * (10 + model::SNOW_BANDS as u64) * 8
         + cells(crate::gyre::face_size(face_size)) as u64 * 8
-        + (Air::state_len(face_size) + crate::preview::carry_len(face_size) + 1) as u64 * 8
+        + (Air::state_len(face_size)
+            + crate::preview::carry_len(face_size)
+            + crate::preview::salt_len(face_size)
+            + 1) as u64
+            * 8
         + means_bytes(face_size)
         - (KEEP_YEARS as u64 - 1) * year_bytes(face_size)
 }
@@ -101,10 +105,10 @@ mod tests {
 
     /// The bytes of a model and of a copy of its state at each face size.
     const TABLE: [(usize, u64, u64); 4] = [
-        (32, 64_276_599, 11_269_927),
-        (64, 340_088_567, 45_332_263),
-        (128, 745_888_759, 178_632_487),
-        (256, 2_369_824_247, 711_833_383),
+        (32, 64_946_295, 11_515_695),
+        (64, 342_767_351, 46_315_311),
+        (128, 756_603_895, 182_564_655),
+        (256, 2_412_684_791, 727_562_031),
     ];
 
     /// True if `got` is within 0.05 % of `estimate`. A buffer of one f64

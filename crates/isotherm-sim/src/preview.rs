@@ -344,10 +344,11 @@ pub fn carry_len(n: usize) -> usize {
     2 * 6 * n * n + RAIN_BANDS + Air::psi_len(n)
 }
 
-/// The number of values of the salinity of the two layers of the sea after
-/// the carried state in a saved run of face size `n`.
+/// The number of values of the state of the overturning of the sea after
+/// the carried state in a saved run of face size `n`, as
+/// [`crate::overturning::Overturning::carry`] gives it.
 pub fn salt_len(n: usize) -> usize {
-    3 * 6 * n * n
+    5 * 6 * n * n + 1
 }
 
 /// Takes the tag and the carried state off a saved air of the SD model at
@@ -514,15 +515,11 @@ impl PreviewModel {
         };
         let with_salt = carry_len(model.grid.n()) + salt_len(model.grid.n());
         if carry.len() == with_salt {
-            let (salt, rest) = carry[carry_len(model.grid.n())..].split_at(n);
-            let (deep, ice) = rest.split_at(n);
             model.circulation.restore_salt(
                 &model.grid,
                 &model.setup,
                 &model.ledger.means,
-                salt,
-                deep,
-                ice,
+                &carry[carry_len(model.grid.n())..],
             );
         } else {
             model
@@ -1948,10 +1945,7 @@ impl PreviewModel {
         air.extend_from_slice(&self.supply);
         air.extend_from_slice(&self.cre_sum);
         air.extend_from_slice(self.air.psi_parts().0);
-        let (salt, deep, ice) = self.circulation.overturning().salt();
-        air.extend_from_slice(salt);
-        air.extend_from_slice(deep);
-        air.extend_from_slice(ice);
+        air.extend_from_slice(&self.circulation.overturning().carry());
         air.push(PREVIEW_TAG);
         RunState::from_parts(
             self.grid.n(),

@@ -132,11 +132,44 @@ impl Overturning {
         (&self.salt, &self.salt_deep, &self.ice_start)
     }
 
-    /// Sets the salinity of the two layers and the ice of the start of the
-    /// month, from a saved run.
+    /// Sets the salinity of the two layers, in g/kg.
     pub fn set_salt(&mut self, salt: &[f64], deep: &[f64]) {
         self.salt.copy_from_slice(salt);
         self.salt_deep.copy_from_slice(deep);
+    }
+
+    /// The state that a saved run keeps: the salinity of the two layers, the
+    /// mean ice of the month before, and the sums of the fresh water and of
+    /// the ice of the month so far, with their count of steps.
+    pub fn carry(&self) -> Vec<f64> {
+        let mut carry = Vec::with_capacity(5 * self.salt.len() + 1);
+        for part in [
+            &self.salt,
+            &self.salt_deep,
+            &self.ice_start,
+            &self.fresh,
+            &self.ice_sum,
+        ] {
+            carry.extend_from_slice(part);
+        }
+        carry.push(f64::from(self.steps));
+        carry
+    }
+
+    /// Sets the state of [`Overturning::carry`].
+    pub fn set_carry(&mut self, carry: &[f64]) {
+        let n = self.salt.len();
+        let parts = [
+            &mut self.salt,
+            &mut self.salt_deep,
+            &mut self.ice_start,
+            &mut self.fresh,
+            &mut self.ice_sum,
+        ];
+        for (k, part) in parts.into_iter().enumerate() {
+            part.copy_from_slice(&carry[k * n..(k + 1) * n]);
+        }
+        self.steps = carry[5 * n] as u32;
     }
 
     /// Sets the mean ice of the month before, in m.
@@ -235,6 +268,39 @@ impl Overturning {
                 }
             } else {
                 water[i] += mean - ICE_DENSITY * (ice[i] - self.ice_start[i]);
+            }
+        }
+        // Diagnostic loop switch ISOTHERM_MOC_FLUX (Sv): moves fresh water
+        // from the Atlantic to the Pacific, 30° S to 65° N.
+        if let Some(sv) = std::env::var("ISOTHERM_MOC_FLUX")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+        {
+            let basin = |i: usize| {
+                let (la, lo) = grid.lat_lon(i);
+                let (la, lo) = (la.to_degrees(), lo.to_degrees().rem_euclid(360.0));
+                if land[i] || !(-30.0..=65.0).contains(&la) {
+                    0
+                } else if (120.0..280.0).contains(&lo) {
+                    2
+                } else if lo >= 280.0 || lo < 20.0 {
+                    1
+                } else {
+                    0
+                }
+            };
+            let r2 = setup.radius_m * setup.radius_m;
+            let mut area = [0.0f64; 3];
+            for i in 0..n {
+                area[basin(i)] += grid.area(i) * r2;
+            }
+            let kg = sv * 1e6 * 1000.0 * month_s;
+            for i in 0..n {
+                match basin(i) {
+                    1 => water[i] -= kg / area[1],
+                    2 => water[i] += kg / area[2],
+                    _ => {}
+                }
             }
         }
         // The virtual flux of salt, with the mean over the sea taken out, so
@@ -354,7 +420,11 @@ impl Overturning {
         // The densest surface water of the open sinking cells of each
         // connected part of the sea.
         let mut densest = vec![f64::NEG_INFINITY; parts];
-        let open = |i: usize| cover.get(i).copied().unwrap_or(0.0) < OPEN_COVER;
+        let open_cover: f64 = std::env::var("ISOTHERM_MOC_ICE")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(OPEN_COVER);
+        let open = |i: usize| cover.get(i).copied().unwrap_or(0.0) < open_cover;
         for i in (0..n).filter(|&i| self.region[i] != u32::MAX && open(i)) {
             let p = self.part[i] as usize;
             densest[p] = densest[p].max(rho[i]);
@@ -387,7 +457,13 @@ impl Overturning {
             self.sink[i] = 0.0;
             if excess[i] > 0.0 {
                 let area = sums[self.region[i] as usize][1];
-                self.sink[i] = FLOW_LAW * excess[i] * grid.area(i) / area;
+                self.sink[i] = std::env::var("ISOTHERM_MOC_K")
+                    .ok()
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .map_or(FLOW_LAW, |k| k * 1e6)
+                    * excess[i]
+                    * grid.area(i)
+                    / area;
                 part_sink[self.part[i] as usize] += self.sink[i];
                 self.total[usize::from(grid.lat_lon(i).0 < 0.0)] += self.sink[i];
             }
@@ -477,11 +553,16 @@ impl Overturning {
             + self.ice_sum.capacity()
             + self.sink.capacity()
             + self.potential.capacity()
+            + self.water_log.capacity()
             + 4 * self.flow.capacity();
-        let small = self.mouth.capacity() + self.part.capacity();
+        let small = self.mouth.capacity() + self.part.capacity() + self.region.capacity();
         (f64s * 8 + small * 4 + self.walled.capacity()) as u64
     }
 }
+
+/// The heap bytes of the overturning for each cell: 12 f64, 3 u32, and a
+/// bool.
+pub const BYTES_PER_CELL: u64 = 12 * 8 + 3 * 4 + 1;
 
 /// The rates of the circulation that move the salt.
 pub struct Rates<'a> {

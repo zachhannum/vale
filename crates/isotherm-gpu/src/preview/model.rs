@@ -2518,8 +2518,8 @@ impl GpuPreviewModel {
     /// The state that a step carries to the next step, as the CPU saves it
     /// after the air: the running mean of the rain and the supply of each
     /// cell, the sums of the anvils of each rain band, the
-    /// streamfunction of the damped mode, the salinity of the two layers of
-    /// the sea, and the mean ice of the month before.
+    /// streamfunction of the damped mode, and the state of the overturning
+    /// of the sea.
     fn carry(&self) -> Result<Vec<f64>, String> {
         let n = self.count as usize;
         let read = self.gpu.read(&[
@@ -2533,10 +2533,7 @@ impl GpuPreviewModel {
             .map(f64::from)
             .collect();
         carry.extend_from_slice(self.air.psi_parts().0);
-        let (salt, deep, ice) = self.circulation.overturning().salt();
-        carry.extend_from_slice(salt);
-        carry.extend_from_slice(deep);
-        carry.extend_from_slice(ice);
+        carry.extend_from_slice(&self.circulation.overturning().carry());
         Ok(carry)
     }
 
@@ -2547,15 +2544,11 @@ impl GpuPreviewModel {
         let n = self.count as usize;
         let len = carry_len(self.face_size);
         if carry.len() == len + salt_len(self.face_size) {
-            let (salt, rest) = carry[len..].split_at(n);
-            let (deep, ice) = rest.split_at(n);
             self.circulation.restore_salt(
                 &self.grid,
                 &self.setup,
                 &self.ledger.means,
-                salt,
-                deep,
-                ice,
+                &carry[len..],
             );
             self.upload_circulation();
         } else if carry.len() != len {

@@ -29,7 +29,7 @@ const DROGUE_ANGLE_DEG: f64 = 55.0;
 const MAX_SUBSTEPS: usize = 128;
 /// The f64 buffers of the circulation for each cell. The part of the
 /// equatorial band of each cell is a `usize` of 8 bytes.
-pub const F64_PER_CELL: usize = 53;
+pub const F64_PER_CELL: usize = 42;
 
 /// The currents of a run.
 pub struct Circulation {
@@ -738,7 +738,11 @@ impl Circulation {
         let Some(sst) = partial_mean(means, Output::SeaSurfaceTemperature) else {
             return;
         };
-        let cover = winter_cover(means, partial_mean(means, Output::IceCover));
+        let cover = if std::env::var_os("ISOTHERM_MOC_ICEMONTH").is_some() {
+            partial_mean(means, Output::IceCover).unwrap_or_default()
+        } else {
+            winter_cover(means, partial_mean(means, Output::IceCover))
+        };
         let rates = Rates {
             top: &self.flux_top,
             deep: &self.flux_deep,
@@ -748,20 +752,11 @@ impl Circulation {
         self.overturning.month_end(grid, setup, rates, &sst, &cover);
     }
 
-    /// Sets the salinity of the two layers of a saved run, in g/kg, and
-    /// the mean ice of the month before, in m, and sets the sinking and the
+    /// Sets the state of the overturning of a saved run, as
+    /// [`Overturning::carry`] gives it, and sets the sinking and the
     /// currents from the last month that ended in `means`.
-    pub fn restore_salt(
-        &mut self,
-        grid: &Grid,
-        setup: &Setup,
-        means: &Means,
-        salt: &[f64],
-        deep: &[f64],
-        ice: &[f64],
-    ) {
-        self.overturning.set_salt(salt, deep);
-        self.overturning.set_ice(ice);
+    pub fn restore_salt(&mut self, grid: &Grid, setup: &Setup, means: &Means, carry: &[f64]) {
+        self.overturning.set_carry(carry);
         if let Some(sst) = last_mean(means, Output::SeaSurfaceTemperature) {
             let cover = winter_cover(means, last_mean(means, Output::IceCover));
             self.overturning.set_sinking(grid, setup, &sst, &cover);
