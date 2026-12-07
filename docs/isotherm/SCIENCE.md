@@ -388,6 +388,7 @@ Each constant of tier 1 has a source, is a physical constant, or is tuned. The v
 | Most snow of a band | 1,000 kg/m² | Numerical limit, so that the state stays bounded |
 | `Γ` | 6.5 K/km | Stull (2017), p. 12 |
 | `T_0`, `R_d` | 288.15 K, 287.053 J/(kg K) | Stull (2017), Eq. 1.17, p. 12 |
+| Rotation rate and gravity of the Earth `Ω_E`, `g_E` | 7.292 × 10⁻⁵ rad/s, 9.81 m/s² | Physical constants |
 | Depth of the air that the ground warms `z_s` | 1,000 m | Tuned to the checks of the Earth preset, within 200 m to 4 km of Stull (2017), p. 690 |
 
 The constants marked as tuned to the checks were tuned together, by a search of several hundred runs, against the checks of the Earth preset. Two checks of the Earth preset miss their first targets in tier 1: the seasonal range over land, and the extent of the Arctic sea ice in September. The largest errors are the winters of the east coasts of Asia and North America, which the cold winds from the continents set, the seasonal range of dry land, and the summer of the Arctic, which its clouds shade. Tier 2 adds the winds, the humidity, and the clouds, so these targets apply from phase 3.
@@ -437,62 +438,63 @@ The air of tier 2 is a statistical-dynamical (SD) model. It gives the climate of
 
 ### Surface pressure and winds
 
-The model gives the pressure and the wind at the surface from the temperature, with no equations of motion. The sea-level pressure has a part from the cells of the circulation and a part from the temperature. A warm area has low pressure, as in the boundary layer model of Lindzen and Nigam (1987).
+The air has two layers of constant potential temperature under a rigid lid. The zonal model gives the zonal means on bands of 2° of latitude. The damped mode gives the part that varies with longitude. The sea-level pressure and the wind at 10 m of a cell are the sums of the two parts:
 
 ```
-p = p_s + p_cell(φ) − κ (T − T_ref) − mean
-κ = ρ_a g H_bl / T_0
+p = p_s + p_z(φ) + p_d
+u_10 = c_s u₂ ê + v_10 n̂ + u_10,d
 ```
 
-`T` is the surface air temperature, brought to sea level with the lapse rate, and `H_bl = 1.5 km` is the depth of the boundary layer. `κ` is about 0.6 hPa for each kelvin on the Earth. `T_ref` is the zonal mean of `T`. `mean` makes the mean of the pressure over the sphere equal to `p_s`, at the start of each month. A warm continent in summer thus gets a low, and a cold continent in winter gets a high. These lows and highs give the monsoons.
+`ê` and `n̂` are the unit vectors east and north. `c_s` and `v_10` are in the section "Eddies of the zonal model".
 
-The edge of the Hadley cell follows Held and Hou (1980).
-
-```
-φ_H = sqrt((5/3) Ro_T)
-Ro_T = g H_t Δ_h / (Ω a)²
-Δ_h = (T_eq − T_pole) / T_eq
-```
-
-`H_t` is the height of the tropopause, 15 km on the Earth. It scales with the scale height of the air, `R T_0 / g`, with `T_0` the global mean of `T`. `Δ_h` is the fractional difference of the temperature from the equator to the poles: `T_eq` is the mean of `T` within 10° of the equator, and `T_pole` is the mean poleward of 70°. `Ω` is the rotation rate of the planet, and `a` is its radius. On the Earth, `Δ_h` is about 0.15, and `φ_H` is about 22°.
-
-The rising branch is at the latitude `φ_e` of the highest mean temperature in each sector of 10° of longitude, as Lindzen and Hou (1988) describe for the zonal mean. A 1-2-1 filter smooths `φ_e` over the sectors. `φ_e` is at most the tilt, and at most 30°. Over a continent in summer, the rising branch thus moves far from the equator, and the monsoon flows toward it. Each node of the profile moves toward the pole of the rising branch by `φ_e (1 − |φ| / 90°)`. `p_cell` is a cosine between its nodes in each hemisphere.
-
-| Node | Latitude | Pressure |
-| --- | --- | --- |
-| Rising branch | `φ_e` | `−0.25 A` |
-| Subtropical high | `φ_H` | `A` |
-| Subpolar low | `φ_F = (φ_H + 90°) / 2` | `−1.2 A` |
-| Polar high | 90° | `0.3 A` |
-
-The amplitude is `A = c_A p_s Δ_h`, with `c_A = 0.03`. This gives about 5 hPa on the Earth.
-
-The surface wind is a balance of the pressure force, the Coriolis force, and a linear friction.
+The depth of the two layers is `H = 10 km (R T_ref / g) / H_s,E`, with the reference temperature `T_ref = 288.15 K` and the scale height of the Earth `H_s,E = R T_ref / (9.80665 m/s²)`. The lower layer has the depth `h₂`, and the upper layer has the depth `h₁ = H − h₂`. The interface relaxes to `h2e`, which rises by `s` for each kelvin that the band is colder than the mean of the sphere. `s = 140 m/K` on the Earth, and it scales with `H`. The section "Eddies of the zonal model" gives `h2e`, the relaxation, and the drag. `H = 10 km` and `s = 140 m/K` are tuned.
 
 ```
-f k × u = −∇p / ρ_a − r u
-u = (−r ∇p + f k × ∇p) / (ρ_a (r² + f²))
+g′ = g H / (θ₀ s)
+ρ = p_s / (R θ₀)
+c = sqrt(g′ H / 4)
 ```
 
-`f = 2Ω sin φ` is the Coriolis parameter, `ρ_a = p_s / (R T)` is the density of the air, and `r` is the friction rate: `1.5 × 10⁻⁵ s⁻¹` over the sea, and twice that over land. Near the equator, `f` is small, and the wind flows down the pressure gradient, toward the rising branch. The Coriolis force turns it to the west, so it makes the trade winds. Between the subtropical high and the subpolar low, the wind is close to geostrophic and blows from the west.
+`θ₀` is the area mean of the zonal-mean sea-level temperature of the step. `g′` is the reduced gravity, with the jump `H / s` of the potential temperature between the layers, about 71 K on the Earth. `ρ` is the density of the air at the surface. `c` is the speed of the internal gravity wave of the two layers, 78 m/s on the Earth.
 
-The model gives the pressure and the wind at each step. `T_ref`, `φ_e`, `Δ_h`, and `mean` come from the mean surface air temperature of the month before. In the first month, they come from the start of the run.
+The zonal model steps the east winds `u₁` and `u₂`, the depth `h₂`, and the shear `v_b = v₂ − v₁` of the north wind. The lid has no flow of the whole column, so `v₂ = h₁ v_b / H` and `v₁ = −h₂ v_b / H` (Vallis 2017):
 
-Sources: Lindzen and Nigam (1987), Held and Hou (1980), Lindzen and Hou (1988), Holton and Hakim (2013).
+```
+∂h₂/∂t = −∇·(h₂ v₂) − w*,   w* = (h₂ − h2e) / τ_r
+∂u_i/∂t = (f + ζ_i) v_i + E_i + X_i − r_i u_i + ν ∇² u_i
+∂v_b/∂t = R₂ − R₁ − g′ ∂h₂/∂y + ν_v ∂²v_b/∂y²
+R_i = −(f + u_i tan φ / a) u_i − r_i v_i
+```
 
-### Regimes of rotation
+`f` is the Coriolis parameter, `ζ_i` is the relative vorticity of layer `i`, `E_i` is the force of the eddies, and `r_i` is the drag. `X_i` is the momentum that the mass flux `w*` carries from the layer that it leaves. `ν = 2 × 10⁵ m²/s` and `ν_v = 10⁶ m²/s` are the diffusion of the east winds and of `v_b`. They are numerical choices.
 
-The thermal Rossby number `Ro_T` of the section above chooses the regime of the circulation.
+The pressure of the lid balances the north wind of the column:
 
-| Regime | Condition | Pressure |
-| --- | --- | --- |
-| Fast rotator | `φ_H < 60°`, so `Ro_T < 0.66` | `p_cell` with three cells in each hemisphere. `T_ref` is the zonal mean. |
-| Slow rotator | `φ_H ≥ 60°` | One cell in each hemisphere: `p_cell` is `−A` at `φ_e` and `A` at the poles. `T_ref` is the zonal mean. |
-| Tidally locked | The sidereal day is the orbital period, within 1 % | No `p_cell`. `T_ref` is the mean over the sphere. |
+```
+∂p_lid/∂y = ρ (h₁ R₁ + h₂ (R₂ − g′ ∂h₂/∂y)) / H
+p_z = p_lid + ρ g′ (h₂ − H/2) − mean
+```
 
-A fast rotator has Hadley cells, trade winds, and westerlies. A slow rotator has one Hadley cell from the equator to each pole, and the surface wind blows toward the rising branch. A tidally locked world has a day-night regime. The air rises over the point under the star, and near the surface, it flows toward that point from the night side. The temperature of tier 1 already has the day side and the night side, so the low over the point under the star comes from the term of the temperature.
+`mean` is the area mean, so the mean of `p_z` over the sphere is 0.
 
-Sources: Showman et al. (2013), Merlis and Schneider (2010), Pierrehumbert (2011), Yang, Cowan, and Abbot (2013).
+The damped mode is the steady, linear, damped response of the two layers to the temperature that varies with longitude, as in the models of Gill (1980) and Lindzen and Nigam (1987). The model solves it on a coarse grid. The face size of that grid is the largest divisor of the face size of the model up to 32. A spline carries its wind and its pressure to the grid of the model.
+
+```
+η / τ + (H/4) ∇·u_b = η_e / τ
+ε u_b + f k × u_b = −g′ ∇η
+η_e = 0.4 H tanh(−s T'' / 0.4 H)
+ε = (r + r₁) / 2
+u_10,d = c_s,sea u_b / 2
+p_d = ρ g′ η / 2
+```
+
+`η` is the rise of the interface, `u_b` is the difference of the winds of the two layers, and `k` is the unit vector up. `T''` and the drag `r` of the lower layer are in the section "Forcing of the damped mode". `τ = 3 days (p_s / p₀)` is the damping time of the interface. `r₁ = 1 / (40 days)` is the drag of the upper layer. `τ` and `r₁` are tuned. The wind of the lower layer is `u_b / 2`, and `c_s,sea = 0.8` brings it to 10 m. `η` has no zonal mean.
+
+Sources: Vallis (2017), Gill (1980), Lindzen and Nigam (1987), Holton and Hakim (2013).
+
+### Rotation
+
+The rotation rate `Ω` enters the air through the Coriolis parameter `f = 2Ω sin φ` and the deformation radius `L_R = c / |f|`, at most `0.33 a`. The eddy diffusivity scales with `L_R` at 45°. The same equations hold for every rotation rate. A tidally locked world has its day side and its night side in the temperature of tier 1, and the damped mode responds to them.
 
 ### Eddies of the zonal model
 
@@ -512,7 +514,7 @@ E₂  = F_s / h₂ + P / H,     E₁ = −F_s / h₁ + P / H
 
 `F_s` is the form stress. It moves momentum from the upper layer to the lower layer, and its sum over the column is 0 (Gent and McWilliams 1990).
 
-`P` is the sum over the column of the eddy flux of potential vorticity. In the residual-mean form, it is the convergence of the eddy flux of momentum, and in a steady state it equals the stress at the surface (Green 1970; Vallis 2017). The eddies make wave activity `G` where they grow. The Rossby waves carry it away and break near their critical latitudes, mostly toward the equator (Held 1975; Held 2000). `B` puts the wave activity of each band at a distance of `3.5 L_R`, with a Gaussian of half that width: 0.8 toward the equator, at most 0.8 of the way, and 0.2 toward the pole. The waves break on their own side of the equator, so `B` stays in the hemisphere of the source. The weights keep `Σ cos²φ B = Σ cos²φ G` in each hemisphere, so the eddies conserve the angular momentum of each hemisphere. Momentum thus converges where the eddies grow, which gives the westerlies, and diverges in the subtropics, which gives the trade winds.
+`P` is the sum over the column of the eddy flux of potential vorticity. In the residual-mean form, it is the convergence of the eddy flux of momentum, and in a steady state it equals the stress at the surface (Green 1970; Vallis 2017). The eddies make wave activity `G` where they grow. The Rossby waves carry it away and break near their critical latitudes, mostly toward the equator (Held 1975; Held 2000). `B` puts the wave activity of each band at a distance of `3.5 L_R`, with a Gaussian of half that width: 0.8 toward the equator, at most 0.8 of the way, and 0.2 toward the pole. The waves break on their own side of the equator, so `B` stays in the hemisphere of the source. The weights keep `Σ cos²φ B = Σ cos²φ G` in each hemisphere, so the eddies conserve the angular momentum of each hemisphere. Momentum thus converges where the eddies grow, which gives the westerlies, and diverges in the subtropics, which gives the trade winds. The shares 0.8 and 0.2, the bound of 0.8 of the way, the width of the Gaussian, the bound 1.6 of the mixing length, and the bound `0.33 a` of `L_R` are tuned.
 
 The upper layer has no drag. The drag of the lower layer is `(1/4 days)(1 + 3 l)`, with `l` the share of land. The factor 4 of land is tuned, inside the ratio of the drag coefficients of land and sea of the section "Forcing of the damped mode". The drag of Held and Suarez (1994) is 1/day at the surface and 0 above σ = 0.7, which is about 1/3 days over the lower half of the air. The drag on a column, `ρ_s C_D |v| u`, over its mass, `p_s / g`, does not depend on `p_s`. The interface relaxes in `5 days (p_s / p₀)`, and at least in `H / (1 m/s)`, the time in which convective plumes of about 1 m/s cross the layers (Stull 1988). The interface is `H/2 + 0.4 H tanh(x / 0.4 H)` with `x = −s (T − ⟨T⟩)`, so that it stays between the ground and the lid. The damped mode bounds its interface in the same way.
 
@@ -551,7 +553,7 @@ T''(x) = Σ_j A_j e^(−d_j / L) T'_j / Σ_j A_j e^(−d_j / L)
 L = k |ū| τ,   ū = (u₁ + u₂) / 2
 ```
 
-`d_j` is the distance downstream from cell `j` to `x` along the circle of latitude, and `A_j` is the area of cell `j`. `ū` is the mean of the zonal winds of the two layers at the latitude of the row, by linear interpolation between the bands. This is the steady solution of `(1/τ + ū ∂/∂x) T'' = T' / τ`. Shallow heating outside the tropics is balanced by the advection of the mean flow, so the response lies downstream of the heating (Held 1983, Sect. 6.5). `k = 0.7` is tuned. A row with fewer than 3 cells, or with `L` below 10⁻³ of the length of the circle, keeps `T'`. The zonal mean of `T''` is taken off again.
+`d_j` is the distance downstream from cell `j` to `x` along the circle of latitude, and `A_j` is the area of cell `j`. `ū` is the mean of the zonal winds of the two layers at the latitude of the row, by linear interpolation between the bands. This is the steady solution of `(1/τ + ū ∂/∂x) T'' = T' / τ`. Shallow heating outside the tropics is balanced by the advection of the mean flow, so the response lies downstream of the heating (Held 1983). `k = 0.7` is tuned. A row with fewer than 3 cells, or with `L` below 10⁻³ of the length of the circle, keeps `T'`. The zonal mean of `T''` is taken off again.
 
 The wind of the lower layer of the damped mode has a linear friction:
 
@@ -678,7 +680,7 @@ q_s,top = q_s' exp(−(dq_s/dT / q_s) g z_r / c_p)
 H_s = q_s / (Γ dq_s/dT)
 ```
 
-`S` is the supply of vapor to the column in the step before, below. The part `P_c` of the supply falls as rain, and the share grows with the relative humidity `r` up to `r_max = 0.95`, after Willeit et al. (2022). `r` is the relative humidity of the air at the top of a dry-adiabatic lift of `z_r = 300 m`. Over land, the drizzle `P_d` takes the water of the air at the rate `d = 1 / (50 days)` at saturation, after Willeit et al. (2022). `r_max`, `z_r`, and `d` are tuned. The ratio `q_z / q_s'` of `P_d` is at most 1.
+`S` is the supply of vapor to the column in the step before, below. The part `P_c` of the supply falls as rain, and the share grows with the relative humidity `r` up to `r_max = 0.95`, after Willeit et al. (2022). `r` is the relative humidity of the air at the top of a dry-adiabatic lift of `z_r = 300 m`. Over land, the drizzle `P_d` takes the water of the air at the rate `d = 1 / (50 days)` at saturation. It is after the term of the land of Willeit et al. (2022, Appendix A4), whose rate grows with the relative humidity. `r_max`, `z_r`, and `d` are tuned. The ratio `q_z / q_s'` of `P_d` is at most 1.
 
 The supply is the convergence of the transport of the vapor plus a share of the evaporation:
 
@@ -689,7 +691,7 @@ C_v = c_v C (q⁺ − q⁻) / Δt
 
 `q⁻` and `q⁺` are the humidity before and after the transport of the step, with the advection and the eddy diffusion. `E` is the evaporation of the cell in the step, not the function `E(x, b)` below. `c_v = 1` is tuned. Two passes of a smoothing between the neighbors then move `0.2 (A_min / A_i) (C_v,j − C_v,i)` from each neighbor `j` to cell `i`, with `A_min` the smaller area of the two cells. Each pass keeps the sum of `A C_v`. The two passes and the weight 0.2 are tuned.
 
-All the evaporation of a cell counts in its supply, `ρ_r = 1`, except on a land cell with `C_v ≤ 0`. Deep convection needs the convergence of the large-scale flow (Kuo 1965). So in a column with no convergence, only the evaporation that falls in the same cell counts, the local recycling ratio of Trenberth (1999, Eq. 6), and the rest leaves with the air:
+All the evaporation of a cell counts in its supply, `ρ_r = 1`, except on a land cell with `C_v ≤ 0`. Deep convection needs the convergence of the large-scale flow (Kuo 1965). So in a column with no convergence, only the evaporation that falls in the same cell counts, the local recycling ratio of Trenberth (1999), and the rest leaves with the air:
 
 ```
 ρ_T = E L / (E L + 2 F),   F = C q |u|
@@ -841,7 +843,7 @@ The gyres carry the heat of the mixed layer. A gyre moves the warm water of the 
 
 The Ekman transport also carries heat, with the 2-layer scheme of Codron (2012, Sect. 2.3). Below the mixed layer, a deep layer of `H_d = 350 m` has its own temperature `T_d`. Codron gives 150 to 350 m for this layer, and 350 m is the upper end of that range. The Ekman flow in the mixed layer carries the temperature `T` of its upstream cell. Its return flow in the deep layer runs the other way and carries `T_d` of its upstream cell. The divergence of the Ekman transport of a cell is a vertical flow `W`. Where the transport diverges, deep water rises into the mixed layer with its `T_d`. Where it converges, mixed-layer water sinks into the deep layer with its `T`. A cell under ice gives the water at `T_f`, the freezing point of sea water, and the heat that reaches it melts the ice. After the step, a deep layer that is warmer than the mixed layer mixes with it, the convective adjustment of Codron (2012, Sect. 2.3). Under ice, the heat of a deep layer above `T_f` melts the ice. The step is in flux form. Each edge moves the volume flux times the upwind temperature out of one cell and into the other, and the vertical flow moves the temperature of the layer that it leaves, so the step keeps the heat. A new run starts the deep layer at `(2 T + T_f) / 3`, the temperature of the return flow of the 1.5-layer scheme of Codron (2012, Eq. 4) with `α = 2/3`.
 
-Near the equator, the upwelled water comes from the equatorial thermocline. In the steady zonal balance of the upper layer, the slope of the thermocline balances the zonal stress (Cane and Sarachik 1981; Jin 1997, Eq. 2.1):
+Near the equator, the upwelled water comes from the equatorial thermocline. In the steady zonal balance of the upper layer of the reduced-gravity model of Jin (1997b, Eq. 2.1), the slope of the thermocline balances the zonal stress (Cane and Sarachik 1981). Eq. 2.1 of Jin (1997a) is the integral of this balance along the equator:
 
 ```
 g' ∂h/∂x = τ_x / (ρ_w H)
@@ -851,13 +853,13 @@ w = exp(−y² / 2L_o²) (1 + tanh((H + h − z_e) / δ)) / 2
 L_o = sqrt(c₀ / β)
 ```
 
-`h` is the anomaly of the depth of the thermocline, `H = 150 m` is its mean depth, and `c₀ = 2.9 m/s` is the speed of the first baroclinic Kelvin wave of the ocean (Jin 1997, Sect. 2). `L_o` is the oceanic deformation radius, about 360 km on the Earth. Each month, the model fits `h` to the slope by least squares, over the edges between the sea cells within `3 L_o` of the equator. The fit is a Gauss-Seidel iteration with over-relaxation, from a flat thermocline, to a change of at most 10⁻⁴ of the largest step of `h` along an edge. The anomaly then has a mean of 0 in each connected part of the band, because the tilt moves warm water from the east to the west and keeps its volume (Jin 1997).
+`h` is the anomaly of the depth of the thermocline, and `H = 150 m` is its mean depth, the reference depth of Jin (1997b, Sect. 2). `c₀ = 2.9 m/s` is the speed of the first baroclinic Kelvin wave of the ocean. `c₀` is tuned. With the crossing time `L / c₀` of 2 months of Jin (1997b, Sect. 2), it gives a basin width `L` of 15,000 km. `L_o` is the oceanic deformation radius, about 360 km on the Earth. Each month, the model fits `h` to the slope by least squares, over the edges between the sea cells within `3 L_o` of the equator. The fit is a Gauss-Seidel iteration with over-relaxation, from a flat thermocline, to a change of at most 10⁻⁴ of the largest step of `h` along an edge. The anomaly then has a mean of 0 in each connected part of the band, because the tilt moves warm water from the east to the west and keeps its volume (Jin 1997a).
 
-`T_up` is the temperature of the upwelled water. `z_e` is the depth `H_mix` of the mixed layer. Where the thermocline is deep, the water at the base of the mixed layer is warm surface water, so `w` is near 1. Where the thermocline reaches the mixed layer, the water is deep water. The tanh profile of the temperature about the thermocline, with the sharpness `δ = 25 m`, is after Jin (1997). `δ` is tuned. The weight `exp(−y² / 2L_o²)` has the meridional shape of the equatorial Kelvin wave (Gill 1980), so `T_up` is `T_d` away from the equator. The extra heat of the upwelling, `w (T − T_d)` times its flow, is summed over each connected part of the band and taken back from the upwelling of that part, in proportion to the upwelling. So the warm upwelling moves heat inside the band and keeps the heat of the sea.
+`T_up` is the temperature of the upwelled water. `z_e` is the depth `H_mix` of the mixed layer. Where the thermocline is deep, the water at the base of the mixed layer is warm surface water, so `w` is near 1. Where the thermocline reaches the mixed layer, the water is deep water. The tanh profile of the temperature about the thermocline, with the sharpness `δ = 25 m`, is after Jin (1997a). `δ` is tuned. The weight `exp(−y² / 2L_o²)` has the meridional shape of the equatorial Kelvin wave (Gill 1980), so `T_up` is `T_d` away from the equator. The extra heat of the upwelling, `w (T − T_d)` times its flow, is summed over each connected part of the band and taken back from the upwelling of that part, in proportion to the upwelling. So the warm upwelling moves heat inside the band and keeps the heat of the sea.
 
 The advection is an upwind step, in sub-steps that keep the Courant number at most 1, with at most 128 sub-steps. If the rates of a cell exceed one per sub-step, they shrink, and each edge takes the smaller shrink of its two cells, so the fluxes of an edge stay equal and opposite. Water that flows in from a cell under ice is at the freezing point. Heat that flows into a cell under ice melts the ice from below.
 
-Sources: Ekman (1905), Sverdrup (1947), Stommel (1948), Gill (1968), Gill (1980), Arakawa and Lamb (1977), Large and Pond (1981), Patankar (1980), Godfrey (1989), Pedlosky et al. (1997), Ralph and Niiler (1999), Cane and Sarachik (1981), Jin (1997), Luyten, Pedlosky, and Stommel (1983), McCreary and Lu (1994), Codron (2012), Vallis (2017).
+Sources: Ekman (1905), Sverdrup (1947), Stommel (1948), Gill (1968), Gill (1980), Arakawa and Lamb (1977), Large and Pond (1981), Patankar (1980), Godfrey (1989), Pedlosky et al. (1997), Ralph and Niiler (1999), Cane and Sarachik (1981), Jin (1997a), Jin (1997b), Luyten, Pedlosky, and Stommel (1983), McCreary and Lu (1994), Codron (2012), Vallis (2017).
 
 ### Clouds
 
@@ -1051,13 +1053,13 @@ Sources: Smith and Barstad (2004), Bolton (1980), Stull (2017), Tobler (1979).
 | Share `s` of `T̄` | `exp(−y² / 2L²)`, `L = sqrt(c / β)` | Sobel and Bretherton (2000), Polvani and Sobel (2002), Matsuno (1966), Gill (1980) |
 | `RH_c0` | 0.25 | Tuned to the cloud cover of ERA5 |
 | Change of `RH_c` with `w`, scale of `w` | 0.1, 0.01 m/s | After Slingo (1987) |
-| `H_bl` | 1.5 km | The boundary layer of "Surface pressure and winds" |
+| `H_bl` | 1.5 km | Within 200 m to 4 km of Stull (2017), p. 690. Tuned |
 | `c_conv` | `0.245 + 0.125 ln P`, at most 0.8 | Slingo (1987) |
 | `c_0`, `R_clear` | 0.6, 0.107 | Tuned to the checks of the Earth preset |
 | `τ_c`, `z_c`, `g` | 3.7, 4,077 m, 0.85 | Rossow and Schiffer (1999), Hartmann (2016) |
 | `Δτ_c` | 0.22 | Tuned to the longwave cloud effect of CERES, NASA (2021) |
 | `c_low` | `0.14 + 0.060 EIS` | Wood and Bretherton (2006), Sect. 3 |
-| Largest `c_low` | 0.8 | Tuned |
+| Largest `c_low` | 0.8 | Tuned. The fit of Wood and Bretherton (2006) reaches it at an EIS of 11 K |
 | Relative humidity of the free air of the EIS | 0.8 | After Emanuel, Neelin, and Bretherton (1994). Tuned |
 | `L_h` | 2,500 km | After Frierson, Held, and Zurita-Gotor (2006). Tuned |
 | `z_low` | 4,077 m | The `z_c` of the other clouds. Tuned |
@@ -1430,8 +1432,6 @@ Held, I. M. (1983). Stationary and quasi-stationary eddies in the extratropical 
 
 Held, I. M. (2000). The general circulation of the atmosphere. In Proceedings of the 2000 Program in Geophysical Fluid Dynamics. Woods Hole Oceanographic Institution.
 
-Held, I. M., & Hou, A. Y. (1980). Nonlinear axially symmetric circulations in a nearly inviscid atmosphere. Journal of the Atmospheric Sciences, 37(3), 515–533. https://doi.org/10.1175/1520-0469(1980)037<0515:nascia>2.0.co;2
-
 Held, I. M., & Larichev, V. D. (1996). A scaling theory for horizontally homogeneous, baroclinically unstable flow on a beta plane. Journal of the Atmospheric Sciences, 53(7), 946–952. https://doi.org/10.1175/1520-0469(1996)053<0946:ASTFHH>2.0.CO;2
 
 Held, I. M., & Suarez, M. J. (1994). A proposal for the intercomparison of the dynamical cores of atmospheric general circulation models. Bulletin of the American Meteorological Society, 75(10), 1825–1830. https://doi.org/10.1175/1520-0477(1994)075<1825:APFTIO>2.0.CO;2
@@ -1454,7 +1454,9 @@ Jasak, H. (1996). Error analysis and estimation for the finite volume method wit
 
 Jennings, K. S., Winchell, T. S., Livneh, B., & Molotch, N. P. (2018). Spatial variation of the rain–snow temperature threshold across the Northern Hemisphere. Nature Communications, 9, 1148. https://doi.org/10.1038/s41467-018-03629-7
 
-Jin, F.-F. (1997). An equatorial ocean recharge paradigm for ENSO. Part I: Conceptual model. Journal of the Atmospheric Sciences, 54(7), 811–829. https://doi.org/10.1175/1520-0469(1997)054<0811:AEORPF>2.0.CO;2
+Jin, F.-F. (1997a). An equatorial ocean recharge paradigm for ENSO. Part I: Conceptual model. Journal of the Atmospheric Sciences, 54(7), 811–829. https://doi.org/10.1175/1520-0469(1997)054<0811:AEORPF>2.0.CO;2
+
+Jin, F.-F. (1997b). An equatorial ocean recharge paradigm for ENSO. Part II: A stripped-down coupled model. Journal of the Atmospheric Sciences, 54(7), 830–847. https://doi.org/10.1175/1520-0469(1997)054<0830:AEORPF>2.0.CO;2
 
 Jolly, W. M., Nemani, R., & Running, S. W. (2005). A generalized, bioclimatic index to predict foliar phenology in response to climate. Global Change Biology, 11(4), 619–632. https://doi.org/10.1111/j.1365-2486.2005.00930.x
 
@@ -1480,8 +1482,6 @@ Lawrence, M. G. (2005). The relationship between relative humidity and the dewpo
 
 Lindzen, R. S., & Farrell, B. (1980). A simple approximate result for the maximum growth rate of baroclinic instabilities. Journal of the Atmospheric Sciences, 37(7), 1648–1654. https://doi.org/10.1175/1520-0469(1980)037<1648:ASARFT>2.0.CO;2
 
-Lindzen, R. S., & Hou, A. Y. (1988). Hadley circulations for zonally averaged heating centered off the equator. Journal of the Atmospheric Sciences, 45(17), 2416–2427. https://doi.org/10.1175/1520-0469(1988)045<2416:hcfzah>2.0.co;2
-
 Lindzen, R. S., & Nigam, S. (1987). On the role of sea surface temperature gradients in forcing low-level winds and convergence in the tropics. Journal of the Atmospheric Sciences, 44(17), 2418–2436. https://doi.org/10.1175/1520-0469(1987)044<2418:otross>2.0.co;2
 
 Lu, J., Zhou, W., Kong, H., Leung, L. R., Harrop, B., & Song, F. (2022). On the diffusivity of moist static energy and implications for the polar amplification response to climate warming. Journal of Climate, 35(21), 3527–3546. https://doi.org/10.1175/JCLI-D-21-0721.1
@@ -1497,8 +1497,6 @@ McCreary, J. P., & Lu, P. (1994). Interaction between the subtropical and equato
 McGrath-Spangler, E. L., & Denning, A. S. (2013). Global seasonal variations of midday planetary boundary layer depth from CALIPSO space-borne LIDAR. Journal of Geophysical Research: Atmospheres, 118(3), 1226–1233. https://doi.org/10.1002/jgrd.50198
 
 Meador, W. E., & Weaver, W. R. (1980). Two-stream approximations to radiative transfer in planetary atmospheres: A unified description of existing methods and a new improvement. Journal of the Atmospheric Sciences, 37(3), 630–643. https://doi.org/10.1175/1520-0469(1980)037<0630:TSATRT>2.0.CO;2
-
-Merlis, T. M., & Schneider, T. (2010). Atmospheric dynamics of Earth-like tidally locked aquaplanets. Journal of Advances in Modeling Earth Systems, 2(4), 13. https://doi.org/10.3894/james.2010.2.13
 
 Monsi, M., & Saeki, T. (1953). Über den Lichtfaktor in den Pflanzengesellschaften und seine Bedeutung für die Stoffproduktion. Japanese Journal of Botany, 14, 22–52.
 
@@ -1523,8 +1521,6 @@ Pedlosky, J., Pratt, L. J., Spall, M. A., & Helfrich, K. R. (1997). Circulation 
 Peel, M. C., Finlayson, B. L., & McMahon, T. A. (2007). Updated world map of the Köppen-Geiger climate classification. Hydrology and Earth System Sciences, 11(5), 1633–1644. https://doi.org/10.5194/hess-11-1633-2007
 
 Pierrehumbert, R. T. (2010). Principles of Planetary Climate. Cambridge University Press. https://doi.org/10.1017/cbo9780511780783
-
-Pierrehumbert, R. T. (2011). A palette of climates for Gliese 581g. The Astrophysical Journal Letters, 726(1), L8. https://doi.org/10.1088/2041-8205/726/1/l8
 
 Polvani, L. M., & Sobel, A. H. (2002). The Hadley circulation and the weak temperature gradient approximation. Journal of the Atmospheric Sciences, 59(10), 1744–1752. https://doi.org/10.1175/1520-0469(2002)059<1744:THCATW>2.0.CO;2
 
@@ -1580,8 +1576,6 @@ Serreze, M. C., Barrett, A. P., Slater, A. G., Steele, M., Zhang, J., & Trenbert
 
 Shields, A. L., Meadows, V. S., Bitz, C. M., Pierrehumbert, R. T., Joshi, M. M., & Robinson, T. D. (2013). The effect of host star spectral energy distribution and ice-albedo feedback on the climate of extrasolar planets. Astrobiology, 13(8), 715–739. https://doi.org/10.1089/ast.2012.0961
 
-Showman, A. P., Wordsworth, R. D., Merlis, T. M., & Kaspi, Y. (2013). Atmospheric circulation of terrestrial exoplanets. In S. J. Mackwell, A. A. Simon-Miller, J. W. Harder, & M. A. Bullock (Eds.), Comparative Climatology of Terrestrial Planets (pp. 277–326). University of Arizona Press. https://doi.org/10.2458/azu_uapress_9780816530595-ch12
-
 Slingo, J. M. (1987). The development and verification of a cloud prediction scheme for the ECMWF model. Quarterly Journal of the Royal Meteorological Society, 113(477), 899–927. https://doi.org/10.1002/qj.49711347710
 
 Smith, R. N. B. (1990). A scheme for predicting layer clouds and their water content in a general circulation model. Quarterly Journal of the Royal Meteorological Society, 116(492), 435–460. https://doi.org/10.1002/qj.49711649210
@@ -1627,5 +1621,3 @@ Williams, D. M., & Kasting, J. F. (1997). Habitable planets with high obliquitie
 Willmott, C. J., Rowe, C. M., & Mintz, Y. (1985). Climatology of the terrestrial seasonal water cycle. Journal of Climatology, 5(6), 589–606. https://doi.org/10.1002/joc.3370050602
 
 Wood, R., & Bretherton, C. S. (2006). On the relationship between stratiform low cloud cover and lower-tropospheric stability. Journal of Climate, 19(24), 6425–6432. https://doi.org/10.1175/JCLI3988.1
-
-Yang, J., Cowan, N. B., & Abbot, D. S. (2013). Stabilizing cloud feedback dramatically expands the habitable zone of tidally locked planets. The Astrophysical Journal Letters, 771(2), L45. https://doi.org/10.1088/2041-8205/771/2/l45

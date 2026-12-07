@@ -22,7 +22,7 @@ Isotherm is the working name. A final name must not contain "World Climate Lab" 
 
 Isotherm is an original app. The project uses public information about other apps, but it does not copy their code, text, names, or art.
 
-The science comes from published papers and textbooks, cited in `docs/isotherm/SCIENCE.md`. Examples are energy balance models (North 1975, Budyko 1969, Sellers 1969), moist energy balance models (Hwang and Frierson 2010), Hadley cell scaling (Held and Hou 1980), Ekman and Sverdrup ocean theory, the Köppen thresholds of Peel et al. (2007), and studies of tidally locked climates (for example Pierrehumbert 2011, Yang et al. 2013). Code from open climate models such as PlaSim, ExoPlaSim, and Isca is GPL or of unclear license. You can read their papers, but you must not copy or closely translate their code. Code under a license that allows `MIT OR Apache-2.0` can be used with its notice. Each constant has a cited source, preferably a paper. A constant that only the code of a model gives names that model and its version, and it is marked as tuned in that model.
+The science comes from published papers and textbooks, cited in `docs/isotherm/SCIENCE.md`. Examples are energy balance models (North 1975, Budyko 1969, Sellers 1969), moist energy balance models (Hwang and Frierson 2010), the damped response of the tropical air to heating (Gill 1980, Lindzen and Nigam 1987), Ekman and Sverdrup ocean theory, and the Köppen thresholds of Peel et al. (2007). Code from open climate models such as PlaSim, ExoPlaSim, and Isca is GPL or of unclear license. You can read their papers, but you must not copy or closely translate their code. Code under a license that allows `MIT OR Apache-2.0` can be used with its notice. Each constant has a cited source, preferably a paper. A constant that only the code of a model gives names that model and its version, and it is marked as tuned in that model.
 
 The classes for slow rotators and tidally locked worlds are our own design, from the literature. World Climate Lab has such classes too. This document says only that the feature exists, not what its classes are.
 
@@ -168,7 +168,7 @@ At the end of tier 1, the model gives monthly temperatures and ice cover.
 
 The air of tier 2 is a statistical-dynamical model. It gives the climate of each month from the heating, with no weather of single days:
 
-- Surface pressure and winds from a zonal model with two layers and a damped mode. The Hadley cell width scales with the rotation rate, as Held and Hou describe. A slow-rotator regime and a day-night regime are chosen by the Rossby number (the ratio of inertia to the Coriolis force).
+- Surface pressure and winds from a zonal model with two layers and a damped mode. The rotation rate enters through the Coriolis force and the deformation radius, with the same equations for each rotation rate.
 
 - A forcing of the damped mode from the temperature and the latent heat of the rain. A warm anomaly over dry land counts more, and the mean wind carries the forcing downstream.
 
