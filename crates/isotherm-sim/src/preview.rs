@@ -778,7 +778,7 @@ impl PreviewModel {
         self.clock.lap(&mut self.timing, "Sunlight", EACH_STEP);
         self.air.step(&self.grid, s, &self.lap);
         self.clock.lap(&mut self.timing, "Air", EACH_STEP);
-        self.humidity.prepare(&self.grid, s, self.air.wind());
+        self.humidity.prepare(&self.grid, s, self.air.wind_q());
         let wind = self.air.wind();
         let p = &s.params;
         let ps = s.atmosphere.surface_pressure_pa;

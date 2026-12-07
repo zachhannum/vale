@@ -130,6 +130,7 @@ pub struct Streamfunction {
     diag: Vec<f64>,
     ones: Vec<f64>,
     radius: f64,
+    tolerance: f64,
 }
 
 impl Streamfunction {
@@ -143,6 +144,7 @@ impl Streamfunction {
             diag: vec![POISSON_DIAGONAL / (radius * radius); n],
             ones: vec![1.0; n],
             radius,
+            tolerance: POISSON_TOLERANCE,
         }
     }
 
@@ -187,9 +189,13 @@ impl Streamfunction {
             &self.ones,
             &self.vorticity,
             psi,
-            POISSON_TOLERANCE,
+            self.tolerance,
             MAX_ITERATIONS,
         );
+    }
+
+    pub fn set_tolerance(&mut self, tolerance: f64) {
+        self.tolerance = tolerance;
     }
 
     pub fn heap_bytes(&self) -> u64 {

@@ -341,6 +341,22 @@ pub struct Air {
     rows: Vec<Vec<usize>>,
     /// The latent heating that forces the damped mode, in K.
     mode_heat: Vec<f64>,
+    /// The mean latent heating of each cell of the damped mode, in K.
+    heat_d: Vec<f64>,
+    /// The shallow mode: its solver, its geopotential, and its right side.
+    solver_s: Solver,
+    phi: Vec<f64>,
+    rhs_s: Vec<f64>,
+    diag_s: Vec<f64>,
+    poisson_s: Streamfunction,
+    solver_h: Solver,
+    eta_h: Vec<f64>,
+    rhs_h: Vec<f64>,
+    chi: Vec<f64>,
+    /// The divergent wind of the shallow mode at 10 m on the grid of the damped mode.
+    div_d: Vec<Vector>,
+    /// The wind that carries the vapor: the wind less the divergent wind of the shallow mode.
+    wind_q: Vec<Vector>,
     ratio: usize,
     grid_d: Grid,
     zonal: Zonal,
@@ -458,8 +474,8 @@ impl Air {
             })
             .collect();
         // As in the zonal model, the drag does not depend on `p_s`.
-        let friction_sea = FRICTION_SEA * FRICTION_SEA_FACTOR;
-        let land_factor = FRICTION_LAND_FACTOR;
+        let friction_sea = FRICTION_SEA * crate::knob::or("FRIC_SEA_F", FRICTION_SEA_FACTOR);
+        let land_factor = crate::knob::or("FRIC_LAND_F", FRICTION_LAND_FACTOR);
         let friction: Vec<f64> = share
             .iter()
             .map(|l| friction_sea * (1.0 + (land_factor - 1.0) * l))
@@ -470,18 +486,23 @@ impl Air {
         let levels = land_levels(&grid_d, &share);
         // The coefficients of the flux operator, without the speed of the
         // waves, from the friction and the rotation of each grid.
-        let solver = Solver::with_operator(&grid_d, |g| {
-            let land = &levels.iter().find(|l| l.0 == g.n()).expect("a level").1;
-            let (a, b): (Vec<f64>, Vec<f64>) = (0..g.len())
-                .map(|i| {
-                    let eps = 0.5 * (friction_sea * (1.0 + (land_factor - 1.0) * land[i]) + up);
-                    let f = 2.0 * omega * g.center(i)[2];
-                    let d = eps * eps + f * f;
-                    (-eps / d, -f / d)
-                })
-                .unzip();
-            Stencil::damped(g, &a, &b, radius)
-        });
+        let make_solver = || {
+            Solver::with_operator(&grid_d, |g| {
+                let land = &levels.iter().find(|l| l.0 == g.n()).expect("a level").1;
+                let (a, b): (Vec<f64>, Vec<f64>) = (0..g.len())
+                    .map(|i| {
+                        let eps = 0.5 * (friction_sea * (1.0 + (land_factor - 1.0) * land[i]) + up);
+                        let f = 2.0 * omega * g.center(i)[2];
+                        let d = eps * eps + f * f;
+                        (-eps / d, -f / d)
+                    })
+                    .unzip();
+                Stencil::damped(g, &a, &b, radius)
+            })
+        };
+        let solver = make_solver();
+        let solver_s = make_solver();
+        let solver_h = make_solver();
         let coriolis = (0..grid_d.len())
             .map(|i| 2.0 * omega * grid_d.center(i)[2])
             .collect();
@@ -504,6 +525,18 @@ impl Air {
         };
         Air {
             mode_heat: Vec::new(),
+            heat_d: vec![0.0; cells],
+            solver_s,
+            phi: vec![0.0; cells],
+            rhs_s: vec![0.0; cells],
+            diag_s: vec![1.0 / damping; cells],
+            poisson_s: Streamfunction::new(&grid_d, planet.radius_m),
+            solver_h,
+            eta_h: vec![0.0; cells],
+            rhs_h: vec![0.0; cells],
+            chi: vec![0.0; cells],
+            div_d: vec![[0.0; 3]; cells],
+            wind_q: vec![[0.0; 3]; grid.len()],
             rows,
             ratio,
             zonal,
@@ -553,15 +586,23 @@ impl Air {
     fn reduce(&mut self, grid: &Grid, t_sl: &[f64]) {
         self.band_sums = self.bands.sums(grid.areas(), t_sl);
         self.temperature_d.fill(0.0);
+        self.heat_d.fill(0.0);
         let ratio = self.ratio;
         for i in 0..grid.len() {
             let (face, x, y) = grid.face_xy(i);
             let d = self.grid_d.index(face, x / ratio, y / ratio);
             let heat = self.mode_heat.get(i).copied().unwrap_or(0.0);
             self.temperature_d[d] += grid.area(i) * (t_sl[i] + heat);
+            self.heat_d[d] += grid.area(i) * heat;
         }
-        for (t, a) in self.temperature_d.iter_mut().zip(&self.block_area) {
+        for ((t, h), a) in self
+            .temperature_d
+            .iter_mut()
+            .zip(&mut self.heat_d)
+            .zip(&self.block_area)
+        {
             *t /= a;
+            *h /= a;
         }
     }
 
@@ -694,6 +735,7 @@ impl Air {
         // mean.
         self.projection
             .remove(&self.bands_d, self.grid_d.areas(), &mut self.temperature_d);
+        let raw_t = self.temperature_d.clone();
         if self.weight_d.iter().chain(&self.cold_d).any(|&w| w != 1.0) {
             for ((t, w), c) in self
                 .temperature_d
@@ -707,6 +749,30 @@ impl Air {
                 .remove(&self.bands_d, self.grid_d.areas(), &mut self.temperature_d);
         }
         let damping_rate = self.diag[0];
+        // R17 loop: the shallow mode takes the weighted anomaly of the
+        // sea-level temperature, without the latent heat.
+        let shallow = crate::knob::get("SHALLOW");
+        let mut t_shallow = Vec::new();
+        if let Some(sh) = &shallow {
+            let deep_t = sh.get(3).copied().unwrap_or(1.0);
+            let mut h = self.heat_d.clone();
+            self.projection
+                .remove(&self.bands_d, self.grid_d.areas(), &mut h);
+            t_shallow = self
+                .temperature_d
+                .iter()
+                .zip(&h)
+                .map(|(t, h)| t - h)
+                .collect();
+            for (t, ts) in self.temperature_d.iter_mut().zip(&t_shallow) {
+                *t -= (1.0 - deep_t) * ts;
+            }
+            if sh.get(5).copied().unwrap_or(0.0) > 0.0 {
+                t_shallow = raw_t.iter().zip(&h).map(|(t, h)| t - h).collect();
+                self.projection
+                    .remove(&self.bands_d, self.grid_d.areas(), &mut t_shallow);
+            }
+        }
         // The forcing goes downstream with the zonal wind k u of the two
         // layers over the damping time τ of the interface: the steady
         // solution of (1/τ + u ∂x) T' = T/τ along each row of latitude, an
@@ -714,7 +780,8 @@ impl Air {
         // shallow extratropical heating balanced by the advection of the
         // mean flow).
         {
-            let k = ADVECTION_FACTOR;
+            let k = crate::knob::or("ADV_K", ADVECTION_FACTOR);
+            let layer = crate::knob::or("ADV_LAYER", 0.0);
             let tau = 1.0 / damping_rate;
             let radius = self.planet.radius_m;
             let u2 = self.zonal.output().u2;
@@ -732,7 +799,11 @@ impl Air {
                 let (b0, w) = (x.floor() as usize, x - x.floor());
                 let b1 = (b0 + 1).min(BANDS - 1);
                 let at = |v: &[f64; BANDS]| v[b0] * (1.0 - w) + v[b1] * w;
-                let u = 0.5 * (at(&u1) + at(&u2));
+                let u = match layer as i32 {
+                    2 => at(&u2),
+                    1 => at(&u1),
+                    _ => 0.5 * (at(&u1) + at(&u2)),
+                };
                 let circle = 2.0 * std::f64::consts::PI * radius * lat.cos();
                 let l = k * u.abs() * tau;
                 if l < 1e-3 * circle {
@@ -792,7 +863,125 @@ impl Air {
             // pressure at the ground changes by ρ g′ η h₁ / H = ρ g′ η / 2.
             self.pressure_d[i] = 0.5 * density * g_prime * self.eta[i];
         }
-        self.streamfunction();
+        let deep_wind = shallow
+            .as_ref()
+            .filter(|sh| sh.get(6).copied().unwrap_or(0.0) > 0.0)
+            .map(|_| self.wind_d.clone());
+        if let Some(sh) = &shallow {
+            // φ/τ_s + c_s² ∇·u_s = φ_e/τ_s, ε u_s + f k × u_s = −∇φ,
+            // φ_e = −g H_b T' / (2 T₀) (Lindzen and Nigam 1987).
+            let (c_s, tau_s, h_b) = (sh[0], sh[1] * 86_400.0, sh[2]);
+            let g = self.planet.gravity;
+            let t0 = self.planet.reference_temperature_k;
+            let rate_s = 1.0 / tau_s;
+            let tau_deep = 1.0 / damping_rate;
+            let rule = sh.get(4).copied().unwrap_or(0.0);
+            if rule == 3.0 {
+                // The deep mode of the rain heat alone.
+                let mut h = self.heat_d.clone();
+                self.projection
+                    .remove(&self.bands_d, self.grid_d.areas(), &mut h);
+                for (b, t) in self.rhs_h.iter_mut().zip(&h) {
+                    *b = damping_rate * interface_offset(-sensitivity * t, depth);
+                }
+                let _ = self.solver_h.solve_gmres(
+                    &self.grid_d,
+                    &self.diag,
+                    g_prime * depth / 4.0,
+                    &self.ones,
+                    &self.rhs_h,
+                    &mut self.eta_h,
+                    crate::knob::or("SH_TOL", TOLERANCE),
+                    MAX_ITERATIONS,
+                );
+            }
+            self.diag_s.fill(rate_s);
+            for (b, t) in self.rhs_s.iter_mut().zip(&t_shallow) {
+                *b = rate_s * (-g * h_b * t / (2.0 * t0));
+            }
+            let _ = self.solver_s.solve_gmres(
+                &self.grid_d,
+                &self.diag_s,
+                c_s * c_s,
+                &self.ones,
+                &self.rhs_s,
+                &mut self.phi,
+                crate::knob::or("SH_TOL", TOLERANCE),
+                MAX_ITERATIONS,
+            );
+            self.projection
+                .remove(&self.bands_d, self.grid_d.areas(), &mut self.phi);
+            self.gradient.apply(&self.phi, &mut self.gradients);
+            let radius = self.planet.radius_m;
+            for i in 0..self.grid_d.len() {
+                let c = self.grid_d.center(i);
+                let g = scale(tangent_part(self.gradients[i], c), 1.0 / radius);
+                let eps = 0.5 * (self.friction[i] + up);
+                let f = self.coriolis[i];
+                let d = eps * eps + f * f;
+                let u = sub(scale(g, eps), scale(cross(c, g), f));
+                let us = scale(u, -1.0 / d * SURFACE_FACTOR);
+                self.wind_d[i] = add(self.wind_d[i], us);
+                // k × u: its vorticity is the divergence of u.
+                self.div_d[i] = cross(c, us);
+                if rule == 2.0 || rule == 3.0 {
+                    // The divergence of the lower layer of each mode, from
+                    // its mass equation. The shallow overturning moves vapor
+                    // through the top of the boundary layer only as far as
+                    // the deep mode carries the air the same way.
+                    let d_deep = if rule == 3.0 {
+                        2.0 * (self.rhs_h[i] / damping_rate - self.eta_h[i]) / (depth * tau_deep)
+                    } else {
+                        2.0 * (self.rhs[i] / damping_rate - self.eta[i]) / (depth * tau_deep)
+                    };
+                    let d_sh = (self.rhs_s[i] / rate_s - self.phi[i]) / (tau_s * c_s * c_s);
+                    let k = if d_sh.abs() > 0.0 {
+                        (d_deep / d_sh).clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    };
+                    self.div_d[i] = scale(self.div_d[i], 1.0 - k);
+                }
+                self.pressure_d[i] += density * self.phi[i];
+            }
+            if sh.get(4).copied().unwrap_or(0.0) != 0.0 {
+                let rotated = std::mem::take(&mut self.div_d);
+                self.poisson_s
+                    .set_tolerance(crate::knob::or("SH_TOL", TOLERANCE));
+                self.poisson_s
+                    .solve(&self.grid_d, &rotated, 1.0, radius, &mut self.chi);
+                self.div_d = rotated;
+                self.gradient.apply(&self.chi, &mut self.gradients);
+                let sign = if sh[4] >= 2.0 { 1.0 } else { sh[4] };
+                for i in 0..self.grid_d.len() {
+                    let c = self.grid_d.center(i);
+                    self.div_d[i] = scale(tangent_part(self.gradients[i], c), sign / radius);
+                }
+            } else {
+                self.div_d.fill([0.0; 3]);
+            }
+        }
+        if let Ok(path) = std::env::var("ISOTHERM_DUMP_MODE") {
+            crate::knob::dump_mode(
+                &path,
+                &self.grid_d,
+                &raw_t,
+                &self.temperature_d,
+                &self.rhs,
+                damping_rate,
+                &self.eta,
+                &self.pressure_d,
+                &self.wind_d,
+            );
+        }
+        match deep_wind {
+            Some(mut w) => {
+                std::mem::swap(&mut w, &mut self.wind_d);
+                self.streamfunction();
+                std::mem::swap(&mut w, &mut self.wind_d);
+            }
+            None => self.streamfunction(),
+        }
     }
 
     /// Sets the streamfunction of the rotational part of the wind of the
@@ -826,20 +1015,27 @@ impl Air {
         let ps = setup.atmosphere.surface_pressure_pa;
         for i in 0..grid.len() {
             let c = grid.center(i);
-            let (wind_d, pressure_d, psi_d) = match &self.spline {
-                None => (self.wind_d[i], self.pressure_d[i], self.psi_d[i]),
+            let (wind_d, pressure_d, psi_d, div) = match &self.spline {
+                None => (
+                    self.wind_d[i],
+                    self.pressure_d[i],
+                    self.psi_d[i],
+                    self.div_d[i],
+                ),
                 Some(table) => {
                     let (face, x, y) = grid.face_xy(i);
                     let mut u = [0.0; 3];
                     let mut p = 0.0;
                     let mut psi = 0.0;
+                    let mut dv = [0.0; 3];
                     for (cell, w) in table.corners(face, x, y) {
                         let w = f64::from(w);
+                        dv = add(dv, scale(self.div_d[cell], w));
                         u = add(u, scale(self.wind_d[cell], w));
                         p += w * self.pressure_d[cell];
                         psi += w * self.psi_d[cell];
                     }
-                    (tangent_part(u, c), p, psi)
+                    (tangent_part(u, c), p, psi, tangent_part(dv, c))
                 }
             };
             self.psi[i] = self.bands.value(i, &self.psi_z) + psi_d;
@@ -851,6 +1047,7 @@ impl Air {
                 scale(north, self.bands.value(i, &zonal.v_surface)),
             );
             self.wind[i] = add(zonal_wind, wind_d);
+            self.wind_q[i] = sub(self.wind[i], div);
             self.layer_u[i] = [
                 self.bands.value(i, &zonal.u1),
                 self.bands.value(i, &zonal.u2),
@@ -862,6 +1059,11 @@ impl Air {
     /// The surface wind of each cell, as a tangent vector in m/s.
     pub fn wind(&self) -> &[Vector] {
         &self.wind
+    }
+
+    /// The wind that carries the vapor.
+    pub fn wind_q(&self) -> &[Vector] {
+        &self.wind_q
     }
 
     /// The zonal-mean east wind of the upper and the lower layer at each cell.

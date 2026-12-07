@@ -11,6 +11,7 @@ pub mod grid;
 pub mod gyre;
 pub mod humidity;
 pub mod ice_drift;
+pub mod knob;
 pub mod ledger;
 pub mod memory;
 pub mod model;
