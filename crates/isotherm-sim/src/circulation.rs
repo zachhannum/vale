@@ -19,19 +19,8 @@ const WATER_HEAT: f64 = 3990.0;
 const THERMOCLINE_M: f64 = 500.0;
 /// The rate of the linear drag of the Ekman layer, ε, in 1/s, of Codron
 /// (2012, Sect. 5.1). It limits the Ekman transport near the equator.
-const EKMAN_DAMPING_DEFAULT: f64 = 1e-5;
+const EKMAN_DAMPING: f64 = 1e-5;
 
-/// R6 loop: ISOTHERM_EKD=ε overrides the drag of the Ekman layer, in 1/s.
-/// Zebiak and Cane (1987) use (2 days)⁻¹ in the surface layer.
-fn ekman_damping() -> f64 {
-    static V: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *V.get_or_init(|| {
-        std::env::var("ISOTHERM_EKD")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(EKMAN_DAMPING_DEFAULT)
-    })
-}
 /// The factor β of the Ekman current at the depth of the drogues of 15 m,
 /// in 1/√s, and its angle to the stress, of Ralph and Niiler (1999).
 const DROGUE_FACTOR: f64 = 0.065;
@@ -78,88 +67,32 @@ pub struct Circulation {
     /// The temperatures before a sub-step of the advection.
     old: Vec<f64>,
     old_deep: Vec<f64>,
-    /// O1 loop: the sum of the surface temperature of each cell in the
-    /// month, the monthly means of the last 12 months, and their lowest.
-    month_sum: Vec<f64>,
-    month_count: usize,
-    monthly: Vec<[f64; 12]>,
-    month_index: usize,
-    winter: Vec<f64>,
-    demon: bool,
-    deep_gyre: bool,
-    stable_sink: bool,
-    /// O1 loop: the sea-level temperature of the last month, in K.
-    sea_t: Vec<f64>,
-    /// O1 loop: the friction ε of the thermal overturning, in 1/s.
-    moc: Option<f64>,
-    /// O1 loop: whether the latitude band of each cell holds land, which
-    /// carries the zonal pressure gradient of the overturning.
-    walled: Vec<f64>,
-    /// R4 loop: the overturning part of the Ekman transport of each cell.
-    moc_part: Vec<Vector>,
-    /// R4 loop: the latitude in degrees within which the overturning
-    /// upwells (ISOTHERM_MOC_UP).
-    moc_up: Option<f64>,
-    /// R4 loop: the potential of the flow that moves the upwelling of the
-    /// overturning, in m³/s.
-    moc_phi: Vec<f64>,
-    /// R4 loop: the connected sea of each cell.
-    basin: Vec<usize>,
-    /// R6 loop (ISOTHERM_THERMO=delta_m,c0[,z_e_m]): the sharpness δ of the
-    /// thermocline, in m, and the Kelvin wave speed c0, in m/s.
-    thermo: Option<(f64, f64, Option<f64>)>,
-    /// R6 loop: the anomaly of the depth of the thermocline, in m.
+    /// The anomaly of the depth of the thermocline, in m.
     thermo_h: Vec<f64>,
-    /// R6 loop: the weight of the surface temperature in the upwelled water.
+    /// The weight of the surface temperature in the upwelled water.
     thermo_w: Vec<f64>,
-    /// R8 loop: the connected part of the equatorial band of each cell, or
+    /// The connected part of the equatorial band of each cell, or
     /// `usize::MAX` outside the band.
     thermo_part: Vec<usize>,
-    /// R9 loop (ISOTHERM_OFLUX=1): the flux form of the advection. Each
-    /// edge moves the upwind temperature out of one cell into the other,
-    /// and the vertical flow moves the temperature of the layer that it
-    /// leaves, so the transport keeps the heat.
-    oflux: bool,
-    /// R9 loop: the volume flux out of each sea cell through each edge in
+    /// The volume flux out of each sea cell through each edge in
     /// the surface layer and in the deep layer, and the net upward flux of
     /// each sea cell, as rates of the surface layer of the cell in 1/s.
     flux_top: Vec<[f64; 4]>,
     flux_deep: Vec<[f64; 4]>,
     rise: Vec<f64>,
-    /// R9 loop: the heat capacity of the water of the surface layer, in
+    /// The heat capacity of the water of the surface layer, in
     /// J/(m² K).
     mixed_capacity: f64,
 }
 
-/// R6 loop: the mean depth of the equatorial thermocline H, in m, of Jin
-/// (1997, Sect. 2).
+/// The mean depth of the equatorial thermocline H, in m, of Jin (1997,
+/// Sect. 2).
 const THERMO_H: f64 = 150.0;
-
-/// R4 loop: the connected sea of each cell, by a flood fill over the sea
-/// edges. Land cells get `usize::MAX`.
-fn basins(grid: &Grid, setup: &Setup) -> Vec<usize> {
-    let n = grid.len();
-    let mut basin = vec![usize::MAX; n];
-    let mut next = 0;
-    for start in 0..n {
-        if setup.land[start] || basin[start] != usize::MAX {
-            continue;
-        }
-        basin[start] = next;
-        let mut stack = vec![start];
-        while let Some(i) = stack.pop() {
-            for e in grid.edges(i) {
-                let j = e.neighbor as usize;
-                if !setup.land[j] && basin[j] == usize::MAX {
-                    basin[j] = next;
-                    stack.push(j);
-                }
-            }
-        }
-        next += 1;
-    }
-    basin
-}
+/// The sharpness δ of the equatorial thermocline, in m. Tuned.
+const THERMO_DELTA_M: f64 = 25.0;
+/// The speed c0 of the first baroclinic Kelvin wave of the equatorial
+/// ocean, in m/s (Jin 1997, Sect. 2).
+const KELVIN_SPEED: f64 = 2.9;
 
 /// The unit vectors east and north at the unit vector `c`.
 pub fn east_north(c: Vector) -> (Vector, Vector) {
@@ -194,7 +127,7 @@ pub fn drogue_current(tau: Vector, c: Vector, f: f64) -> Vector {
     if size == 0.0 {
         return [0.0; 3];
     }
-    let eps = ekman_damping();
+    let eps = EKMAN_DAMPING;
     let reach = (f * f + eps * eps).sqrt();
     let speed = DROGUE_FACTOR * size.sqrt() / reach.sqrt();
     let angle = DROGUE_ANGLE_DEG.to_radians() * f.abs() / reach;
@@ -229,37 +162,9 @@ impl Circulation {
             substeps: 1,
             old: zeros(),
             old_deep: zeros(),
-            month_sum: zeros(),
-            month_count: 0,
-            monthly: temperature.iter().map(|&t| [t; 12]).collect(),
-            month_index: 0,
-            winter: temperature.to_vec(),
-            demon: std::env::var("ISOTHERM_DEMON").is_ok_and(|v| v == "1"),
-            deep_gyre: std::env::var("ISOTHERM_DEEP_GYRE").is_ok_and(|v| v == "1"),
-            stable_sink: std::env::var("ISOTHERM_SINK_STABLE").is_ok_and(|v| v == "1"),
-            sea_t: temperature.to_vec(),
-            moc: std::env::var("ISOTHERM_MOC")
-                .ok()
-                .and_then(|v| v.parse().ok()),
-            walled: walled_bands(grid, setup),
-            moc_part: vec![[0.0; 3]; grid.len()],
-            moc_up: std::env::var("ISOTHERM_MOC_UP")
-                .ok()
-                .and_then(|v| v.parse().ok()),
-            moc_phi: vec![0.0; grid.len()],
-            basin: basins(grid, setup),
-            thermo: std::env::var("ISOTHERM_THERMO").ok().map(|v| {
-                let p: Vec<f64> = v.split(',').filter_map(|x| x.parse().ok()).collect();
-                (
-                    p.first().copied().unwrap_or(25.0),
-                    p.get(1).copied().unwrap_or(2.9),
-                    p.get(2).copied(),
-                )
-            }),
             thermo_h: vec![0.0; grid.len()],
             thermo_w: vec![0.0; grid.len()],
             thermo_part: vec![usize::MAX; grid.len()],
-            oflux: std::env::var("ISOTHERM_OFLUX").is_ok_and(|v| v == "1"),
             flux_top: vec![[0.0; 4]; n],
             flux_deep: vec![[0.0; 4]; n],
             rise: zeros(),
@@ -375,8 +280,6 @@ impl Circulation {
             area += grid.area(i);
         }
         let mean = sum / area;
-        self.sea_t.clear();
-        self.sea_t.extend_from_slice(&temperature[..grid.len()]);
         self.density = setup.atmosphere.surface_pressure_pa / (setup.params.gas_constant * mean);
     }
 
@@ -410,19 +313,6 @@ impl Circulation {
         let n = grid.len();
         let a = setup.radius_m;
         let omega = setup.omega;
-        if self.month_count > 0 {
-            let k = self.month_index;
-            for i in 0..n {
-                self.monthly[i][k] = self.month_sum[i] / self.month_count as f64;
-                self.winter[i] = self.monthly[i]
-                    .iter()
-                    .copied()
-                    .fold(f64::INFINITY, f64::min);
-            }
-            self.month_sum.fill(0.0);
-            self.month_count = 0;
-            self.month_index = (k + 1) % 12;
-        }
         if solve {
             self.gyres.solve(grid, setup, &self.scratch);
         }
@@ -443,41 +333,7 @@ impl Circulation {
                 geostrophic = add(geostrophic, scale(e.normal, speed / 2.0));
             }
             let tau = scale(self.scratch[i], 1.0 / WATER_DENSITY);
-            let mut ekman = balance(tau, c, ekman_damping(), 2.0 * omega * c[2]);
-            self.moc_part[i] = [0.0; 3];
-            if let Some(eps) = self.moc {
-                // O1 loop: the thermal overturning of the frictional
-                // zonal-momentum balance (Wright and Stocker 1991): the
-                // surface layer of depth H flows toward the cold side with
-                // the transport g α H² / (4 ε) (-∂T/∂y), from the
-                // meridional gradient of the sea-level temperature over
-                // the sea neighbors.
-                const ALPHA: f64 = 2e-4;
-                const H: f64 = 400.0;
-                let (_, north) = east_north(c);
-                let (mut num, mut den) = (0.0, 0.0);
-                for e in grid.edges(i) {
-                    let j = e.neighbor as usize;
-                    if setup.land[j] {
-                        continue;
-                    }
-                    let d = dot(c, grid.center(j)).clamp(-1.0, 1.0).acos() * a;
-                    let slope = (self.sea_t[j] - self.sea_t[i]) / d;
-                    let nn = dot(e.normal, north);
-                    num += slope * nn;
-                    den += nn * nn;
-                }
-                if den > 0.25 && self.walled[i] > 0.0 {
-                    let h: f64 = std::env::var("ISOTHERM_MOC_H")
-                        .ok()
-                        .and_then(|v| v.parse().ok())
-                        .unwrap_or(H);
-                    let k = self.walled[i] * setup.gravity * ALPHA * h * h / (4.0 * eps);
-                    let part = scale(north, -k * num / den);
-                    self.moc_part[i] = part;
-                    ekman = add(ekman, part);
-                }
-            }
+            let ekman = balance(tau, c, EKMAN_DAMPING, 2.0 * omega * c[2]);
             self.ekman[i] = ekman;
             let f = 2.0 * omega * c[2];
             self.current[i] = add(tangent(geostrophic, c), drogue_current(tau, c, f));
@@ -501,14 +357,8 @@ impl Circulation {
                 self.ekman_flow[i][k] = ekman_heat * flow * width / depth;
             }
         }
-        if let Some(lat) = self.moc_up {
-            self.move_upwelling(grid, setup, lat, ekman_heat, depth);
-        }
-        if let Some((delta, c0, source)) = self.thermo {
-            // The depth z_e that the upwelled water comes from: the base of
-            // the mixed layer, or the depth H1.5 of Jin (1997, Sect. 2).
-            self.thermocline(grid, setup, delta, c0, source.unwrap_or(depth));
-        }
+        // The upwelled water comes from the base of the mixed layer.
+        self.thermocline(grid, setup, THERMO_DELTA_M, KELVIN_SPEED, depth);
         // The two layers of Codron (2012, Sect. 2.3). The Ekman flow in the
         // surface layer carries the upstream surface temperature, and the
         // return flow in the deep layer carries the upstream deep
@@ -535,9 +385,9 @@ impl Circulation {
                 let flow = self.ekman_flow[i][k];
                 self.flux_top[i][k] = gyre + flow;
                 self.flux_deep[i][k] = -flow;
-                if self.deep_gyre {
-                    self.flux_deep[i][k] += gyre * setup.params.ocean_deep_m / THERMOCLINE_M;
-                }
+                // The geostrophic flow fills the thermocline, so the deep
+                // layer moves with it.
+                self.flux_deep[i][k] += gyre * setup.params.ocean_deep_m / THERMOCLINE_M;
                 self.rise[i] += flow;
             }
             let (mut inflow, mut outflow) = (0.0, 0.0);
@@ -548,13 +398,11 @@ impl Circulation {
                 let flow = self.ekman_flow[i][k];
                 self.inflow[i][k] = gyre + (-flow).max(0.0);
                 self.deep_inflow[i][k] = flow.max(0.0) * deep_share;
-                if self.deep_gyre {
-                    // The geostrophic flow fills the thermocline, so the deep
-                    // layer moves with it at transport / (volume H_t).
-                    self.deep_inflow[i][k] += (-self.transport[i][k]).max(0.0)
-                        * setup.params.current_heat
-                        / (volume * THERMOCLINE_M);
-                }
+                // The deep layer moves with the geostrophic flow at
+                // transport / (volume H_t).
+                self.deep_inflow[i][k] += (-self.transport[i][k]).max(0.0)
+                    * setup.params.current_heat
+                    / (volume * THERMOCLINE_M);
                 inflow += (-flow).max(0.0);
                 outflow += flow.max(0.0);
                 total += self.inflow[i][k];
@@ -585,119 +433,7 @@ impl Circulation {
         }
     }
 
-    /// R4 loop: moves the upwelling of the overturning to the sea within
-    /// `lat_deg` of the equator. The low-latitude upwelling through the
-    /// thermocline of Gnanadesikan (1999) closes the overturning: in each
-    /// connected sea, the overturning sinks where it converges, and its
-    /// total upwelling rises evenly over the low-latitude area. A potential
-    /// flow φ with Σ_k (φ_i - φ_j) = R_i, where R is the change of the
-    /// divergence, carries the water there, so each cell keeps its
-    /// continuity and the heat stays conserved.
-    fn move_upwelling(&mut self, grid: &Grid, setup: &Setup, lat_deg: f64, heat: f64, depth: f64) {
-        let n = grid.len();
-        let a = setup.radius_m;
-        let count = self
-            .basin
-            .iter()
-            .filter(|&&b| b != usize::MAX)
-            .map(|&b| b + 1)
-            .max()
-            .unwrap_or(0);
-        let mut div = vec![0.0; n];
-        let mut up = vec![0.0; count];
-        let mut area = vec![0.0; count];
-        for i in 0..n {
-            if setup.land[i] {
-                continue;
-            }
-            for e in grid.edges(i) {
-                let j = e.neighbor as usize;
-                if setup.land[j] {
-                    continue;
-                }
-                let flow = dot(
-                    scale(add(self.moc_part[i], self.moc_part[j]), 0.5),
-                    e.normal,
-                );
-                div[i] += heat * flow * e.length * a;
-            }
-            let b = self.basin[i];
-            up[b] += div[i].max(0.0);
-            if grid.lat_lon(i).0.to_degrees().abs() < lat_deg {
-                area[b] += grid.area(i);
-            }
-        }
-        let mut rhs = vec![0.0; n];
-        let mut norm: f64 = 0.0;
-        for i in 0..n {
-            if setup.land[i] {
-                continue;
-            }
-            let b = self.basin[i];
-            if area[b] <= 0.0 {
-                continue;
-            }
-            let low = grid.lat_lon(i).0.to_degrees().abs() < lat_deg;
-            let target = div[i].min(0.0)
-                + if low {
-                    up[b] * grid.area(i) / area[b]
-                } else {
-                    0.0
-                };
-            rhs[i] = target - div[i];
-            norm = norm.max(rhs[i].abs());
-        }
-        // Successive over-relaxation from the potential of the month before.
-        let phi = &mut self.moc_phi;
-        let mut sweeps = 0;
-        while sweeps < 20_000 {
-            sweeps += 1;
-            let mut worst: f64 = 0.0;
-            for i in 0..n {
-                if setup.land[i] || area[self.basin[i]] <= 0.0 {
-                    continue;
-                }
-                let (mut sum, mut k) = (0.0, 0.0);
-                for e in grid.edges(i) {
-                    let j = e.neighbor as usize;
-                    if !setup.land[j] {
-                        sum += phi[j];
-                        k += 1.0;
-                    }
-                }
-                if k == 0.0 {
-                    continue;
-                }
-                let new = (rhs[i] + sum) / k;
-                worst = worst.max((k * (new - phi[i])).abs());
-                phi[i] += 1.9 * (new - phi[i]);
-            }
-            if worst <= 1e-4 * norm {
-                break;
-            }
-        }
-        static ONCE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        if ONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 120 == 0 {
-            eprintln!(
-                "dbg moc_up sweeps {sweeps} norm {:.3e} Sv-units",
-                norm / 1e6
-            );
-        }
-        for i in 0..n {
-            if setup.land[i] || area[self.basin[i]] <= 0.0 {
-                continue;
-            }
-            for (k, e) in grid.edges(i).iter().enumerate() {
-                let j = e.neighbor as usize;
-                if setup.land[j] {
-                    continue;
-                }
-                self.ekman_flow[i][k] += (phi[i] - phi[j]) / (grid.area(i) * a * a * depth);
-            }
-        }
-    }
-
-    /// R6 loop: the depth of the thermocline in the equatorial wave guide.
+    /// Sets the depth of the thermocline in the equatorial wave guide.
     /// In the steady zonal momentum balance of the upper layer, the slope
     /// of the thermocline balances the zonal stress:
     /// g' ∂h/∂x = τx / (ρ H) (Cane and Sarachik 1981; Jin 1997, Eq. 2.1),
@@ -805,16 +541,9 @@ impl Circulation {
                 0.0
             };
         }
-        static ONCE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        if ONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 120 == 0 {
-            eprintln!(
-                "dbg thermo sweeps {sweeps} L {:.0} km g' {g_red:.3}",
-                reach / 1e3
-            );
-        }
     }
 
-    /// The anomaly of the depth of the thermocline, in m (R6 loop).
+    /// The anomaly of the depth of the thermocline, in m.
     pub fn thermo_h(&self) -> &[f64] {
         &self.thermo_h
     }
@@ -839,114 +568,24 @@ impl Circulation {
     ) {
         let n = grid.len();
         let h = dt / self.substeps as f64;
-        let deep_share = capacity / self.deep_capacity;
-        // R8 loop: the warm upwelled water of a deep thermocline comes from
-        // the warm layer that the tilt of the thermocline moves to the west,
-        // so the mean depth anomaly is zero (Jin 1997). Its extra heat,
+        // The warm upwelled water of a deep thermocline comes from the warm
+        // layer that the tilt of the thermocline moves to the west, so the
+        // mean depth anomaly is zero (Jin 1997). Its extra heat,
         // `w (T − T_d)` of the upwelling, is taken back from the upwelling
         // of the same connected part of the band, in proportion to the
         // upwelling, so the transport keeps the heat.
-        // ISOTHERM_THERMO_CONS=0 turns it off.
-        let conserve = std::env::var("ISOTHERM_THERMO_CONS").map_or(true, |v| v != "0");
         let parts = self
             .thermo_part
             .iter()
             .filter(|&&p| p != usize::MAX)
             .max()
             .map_or(0, |p| p + 1);
-        let mut payback = vec![0.0f64; parts];
         for _ in 0..self.substeps {
             self.old.copy_from_slice(t);
             self.old_deep.copy_from_slice(deep);
-            if self.oflux {
-                self.flux_step(
-                    grid, water, freezing_k, capacity, h, conserve, parts, t, deep, heat,
-                );
-                continue;
-            }
-            if conserve && parts > 0 {
-                let mut sums = vec![[0.0f64; 2]; parts];
-                for i in 0..n {
-                    let p = self.thermo_part[i];
-                    if p == usize::MAX || water[i] == Water::Land {
-                        continue;
-                    }
-                    let own = if water[i] == Water::Open {
-                        self.old[i]
-                    } else {
-                        freezing_k
-                    };
-                    let a = grid.area(i);
-                    sums[p][0] +=
-                        a * self.upwelling[i] * self.thermo_w[i] * (own - self.old_deep[i]);
-                    sums[p][1] += a * self.upwelling[i];
-                }
-                for (b, s) in payback.iter_mut().zip(&sums) {
-                    *b = if s[1] > 0.0 { s[0] / s[1] } else { 0.0 };
-                }
-            }
-            for i in 0..n {
-                if water[i] == Water::Land {
-                    continue;
-                }
-                let own = match water[i] {
-                    Water::Open => self.old[i],
-                    _ => freezing_k,
-                };
-                let own_deep = self.old_deep[i];
-                let (mut sum, mut deep_sum) = (0.0, 0.0);
-                for (k, e) in grid.edges(i).iter().enumerate() {
-                    let j = e.neighbor as usize;
-                    let value = match water[j] {
-                        Water::Open => self.old[j],
-                        Water::Frozen => freezing_k,
-                        Water::Land => continue,
-                    };
-                    sum += self.inflow[i][k] * (value - own);
-                    deep_sum += self.deep_inflow[i][k] * (self.old_deep[j] - own_deep);
-                }
-                // R6 loop: where the thermocline is deep, the share w of the
-                // upwelled water is warm water from above the thermocline,
-                // which circulates within the warm layer and leaves the deep
-                // layer as it is.
-                let up_t = own_deep + self.thermo_w[i] * (own - own_deep);
-                sum += self.upwelling[i] * (up_t - own);
-                if conserve && self.thermo_part[i] != usize::MAX {
-                    sum -= self.upwelling[i] * payback[self.thermo_part[i]];
-                }
-                // O1 loop: the downwelled water has the temperature of the
-                // late-winter mixed layer (Stommel 1979).
-                // The heat of the warmer surface water stays in the surface.
-                let mut sinking = if self.demon {
-                    own.min(self.winter[i])
-                } else {
-                    own
-                };
-                // O1 loop: water lighter than the deep layer stays on top.
-                if self.stable_sink {
-                    sinking = sinking.min(own_deep);
-                }
-                deep_sum += self.downwelling[i] * (sinking - own_deep);
-                sum += self.downwelling[i] / deep_share * (own - sinking);
-                deep[i] = own_deep + h * deep_sum;
-                if water[i] == Water::Open {
-                    t[i] = own + h * sum;
-                } else {
-                    heat[i] += sum * capacity / self.substeps as f64;
-                }
-            }
+            self.flux_step(grid, water, freezing_k, capacity, h, parts, t, deep, heat);
         }
         let deep_capacity = self.deep_capacity;
-        if self.demon {
-            for i in 0..n {
-                self.month_sum[i] += if water[i] == Water::Open {
-                    t[i]
-                } else {
-                    freezing_k
-                };
-            }
-            self.month_count += 1;
-        }
         for i in 0..n {
             match water[i] {
                 Water::Open if deep[i] > t[i] => {
@@ -964,8 +603,10 @@ impl Circulation {
         }
     }
 
-    /// R9 loop: one sub-step `h` of the flux form of the advection. The
-    /// rates of a cell whose sum exceeds 1 / h shrink, and each edge takes
+    /// One sub-step `h` of the flux form of the advection. Each edge moves
+    /// the upwind temperature out of one cell into the other, and the
+    /// vertical flow moves the temperature of the layer that it leaves, so
+    /// the transport keeps the heat. The rates of a cell whose sum exceeds 1 / h shrink, and each edge takes
     /// the smaller shrink of its two cells, so the fluxes stay equal and
     /// opposite.
     #[allow(clippy::too_many_arguments)]
@@ -976,7 +617,6 @@ impl Circulation {
         freezing_k: f64,
         capacity: f64,
         h: f64,
-        conserve: bool,
         parts: usize,
         t: &mut [f64],
         deep: &mut [f64],
@@ -994,7 +634,7 @@ impl Circulation {
         // The warm share of the upwelling of a deep thermocline, taken back
         // from the upwelling of the same part of the band.
         let mut payback = vec![0.0f64; parts];
-        if conserve && parts > 0 {
+        if parts > 0 {
             let mut sums = vec![[0.0f64; 2]; parts];
             for i in 0..n {
                 let p = self.thermo_part[i];
@@ -1034,25 +674,17 @@ impl Circulation {
             }
             let rise = self.rise[i] * f * area;
             if rise > 0.0 {
-                // R6 loop: the share w of the upwelled water is warm water
-                // from above the thermocline.
+                // The share w of the upwelled water is warm water from above
+                // the thermocline.
                 let up_t = d_i + self.thermo_w[i] * (t_i - d_i);
                 top += rise * up_t;
-                if conserve && self.thermo_part[i] != usize::MAX {
+                if self.thermo_part[i] != usize::MAX {
                     top -= rise * payback[self.thermo_part[i]];
                 }
                 bottom -= rise * d_i;
             } else {
-                let mut sinking = if self.demon {
-                    t_i.min(self.winter[i])
-                } else {
-                    t_i
-                };
-                if self.stable_sink {
-                    sinking = sinking.min(d_i);
-                }
-                top += rise * sinking;
-                bottom -= rise * sinking;
+                top += rise * t_i;
+                bottom -= rise * t_i;
             }
             deep[i] = d_i + h * deep_scale * bottom / area;
             let sum = top_scale * top / area;
@@ -1136,40 +768,6 @@ impl Circulation {
             + self.deep_inflow.capacity();
         ((f64s + 3 * vectors + 4 * rows) * 8) as u64 + self.gyres.heap_bytes()
     }
-}
-
-/// Whether the latitude band of each cell, one cell wide, holds a land
-/// cell. A band with no land is a channel around the planet, which carries
-/// no zonal pressure gradient.
-fn walled_bands(grid: &Grid, setup: &Setup) -> Vec<f64> {
-    let n = grid.len();
-    let width = (4.0 * std::f64::consts::PI / n as f64).sqrt();
-    let wall: f64 = std::env::var("ISOTHERM_MOC_WALL")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0.0);
-    let band = |i: usize| (grid.center(i)[2].clamp(-1.0, 1.0).asin() / width).floor() as i64;
-    let mut count = std::collections::HashMap::new();
-    for i in 0..n {
-        let c = count.entry(band(i)).or_insert((0.0, 0.0));
-        c.0 += 1.0;
-        if setup.land[i] {
-            c.1 += 1.0;
-        }
-    }
-    (0..n)
-        .map(|i| {
-            let (all, land) = count[&band(i)];
-            let share: f64 = land / all;
-            if share == 0.0 {
-                0.0
-            } else if wall > 0.0 {
-                (share / wall).min(1.0)
-            } else {
-                1.0
-            }
-        })
-        .collect()
 }
 
 /// The sea-level temperature, in K, from the surface air temperature, in
