@@ -166,12 +166,6 @@ pub struct Stencil {
 
 impl Stencil {
     pub fn new(grid: &Grid) -> Stencil {
-        Stencil::anisotropic(grid, 1.0)
-    }
-
-    /// [`Stencil::new`] with the factor `zonal` on the zonal part of the
-    /// flux of each edge (loop switch).
-    pub fn anisotropic(grid: &Grid, zonal: f64) -> Stencil {
         let n = grid.len();
         let mut columns = Vec::with_capacity(n);
         let mut weights = Vec::with_capacity(n);
@@ -194,19 +188,6 @@ impl Stencil {
                         1.0
                     } else {
                         0.5 * (north(i) + north(j))
-                    };
-                    let k = k * {
-                        let m = crate::grid::normalize(crate::grid::add(
-                            grid.center(i),
-                            grid.center(j),
-                        ));
-                        let z = m[2];
-                        let up = [-z * m[0], -z * m[1], 1.0 - z * z];
-                        let len = (up[0] * up[0] + up[1] * up[1] + up[2] * up[2])
-                            .sqrt()
-                            .max(1e-12);
-                        let nn = dot(e.normal, up) / len;
-                        nn * nn + zonal * (1.0 - nn * nn)
                     };
                     let nt = dot(e.normal, e.tangent);
                     let m = sub(e.normal, scale(e.tangent, nt));

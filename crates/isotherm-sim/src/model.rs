@@ -424,36 +424,6 @@ impl Params {
         visible * band(surface[0]) + (1.0 - visible) * band(surface[1])
     }
 
-    /// [`Params::albedo_through`] with the absorption `absorb` of one pass.
-    pub fn albedo_with(
-        &self,
-        surface: [f64; 2],
-        visible: f64,
-        mass: f64,
-        reflection: f64,
-        absorb: f64,
-    ) -> f64 {
-        let r = reflection * mass;
-        let t = 1.0 - r - absorb;
-        let band = |a: f64| r + a * t * t / (1.0 - a * r);
-        visible * band(surface[0]) + (1.0 - visible) * band(surface[1])
-    }
-
-    /// [`Params::ground_share_through`] with the absorption `absorb` of one pass.
-    pub fn ground_share_with(
-        &self,
-        surface: [f64; 2],
-        visible: f64,
-        mass: f64,
-        reflection: f64,
-        absorb: f64,
-    ) -> f64 {
-        let r = reflection * mass;
-        let t = 1.0 - r - absorb;
-        let band = |a: f64| t * (1.0 - a) / (1.0 - a * r);
-        visible * band(surface[0]) + (1.0 - visible) * band(surface[1])
-    }
-
     /// The share of the light of the star at the top of the atmosphere that
     /// a surface absorbs, with the share `visible` in the visible band, from
     /// the same single layer as [`Params::albedo`].

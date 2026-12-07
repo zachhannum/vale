@@ -276,10 +276,6 @@ pub struct PreviewModel {
     /// 1 where the equilibrium evaporation bounds the evaporation of the
     /// open sea in the step, else 0.
     capped: Vec<f64>,
-    t_prev: Vec<f64>,
-    t_air: Vec<f64>,
-    adv_c: Vec<f64>,
-    spd: Vec<f64>,
     /// The water that the transport and the evaporation of the step
     /// before brought to each column, `C + E`, in kg/(m² s).
     supply: Vec<f64>,
@@ -464,10 +460,6 @@ impl PreviewModel {
             surface_light: zeros(),
             ground_most: zeros(),
             capped: zeros(),
-            t_prev: zeros(),
-            t_air: Vec::new(),
-            adv_c: zeros(),
-            spd: zeros(),
             supply: zeros(),
             conv: zeros(),
             conv_tmp: zeros(),
@@ -483,13 +475,7 @@ impl PreviewModel {
             cre_sum: vec![0.0; RAIN_BANDS],
             zeros: zeros(),
             out_circulation: std::array::from_fn(|_| zeros()),
-            solver: match crate::knob::get("ANISO") {
-                Some(a) => {
-                    let a = a[0];
-                    Solver::with_operator(&grid, move |g| crate::ops::Stencil::anisotropic(g, a))
-                }
-                None => Solver::new(&grid),
-            },
+            solver: Solver::new(&grid),
             ocean: Ocean::new(&grid),
             drift: Drift::default(),
             frozen: vec![false; n],
@@ -575,51 +561,6 @@ impl PreviewModel {
             factor[h] = self.eddy[h] / s.base_diffusivity;
         }
         self.solver.set_hemispheres(factor[0], factor[1]);
-    }
-
-    /// The air of the boundary layer over open water (loop switch BL):
-    /// u·∇T_b − K∇²T_b = (T_s − T_b) / τ, τ = h / (C_H |U|), with the air of
-    /// land and ice cells fixed. Gauss-Seidel sweeps from the last solution.
-    fn air_over_sea(&mut self, h_m: f64, k_m2: f64, sweeps: usize) {
-        let s = &self.setup;
-        let st = &self.state;
-        let n = self.grid.len();
-        if self.t_air.len() != n {
-            self.t_air = st.temperature.clone();
-        }
-        let wind = self.air.wind();
-        let r = s.radius_m;
-        for _ in 0..sweeps {
-            for i in 0..n {
-                if s.land[i] || st.ice[i] > 0.0 {
-                    self.t_air[i] = st.temperature[i];
-                    continue;
-                }
-                let ci = self.grid.center(i);
-                let u = wind[i];
-                let speed =
-                    (u[0] * u[0] + u[1] * u[1] + u[2] * u[2] + s.params.gust_m_s.powi(2)).sqrt();
-                let relax = s.params.exchange * speed / h_m;
-                let a = self.grid.area(i) * r * r;
-                let (mut num, mut den) = (relax * st.temperature[i], relax);
-                for e in self.grid.edges(i) {
-                    let j = e.neighbor as usize;
-                    let cj = self.grid.center(j);
-                    let d = crate::grid::normalize([cj[0] - ci[0], cj[1] - ci[1], cj[2] - ci[2]]);
-                    let uj = wind[j];
-                    let um = [
-                        0.5 * (u[0] + uj[0]),
-                        0.5 * (u[1] + uj[1]),
-                        0.5 * (u[2] + uj[2]),
-                    ];
-                    let un = um[0] * d[0] + um[1] * d[1] + um[2] * d[2];
-                    let w = (-un).max(0.0) * e.length * r / a + k_m2 * e.length / (e.distance * a);
-                    num += w * self.t_air[j];
-                    den += w;
-                }
-                self.t_air[i] = num / den;
-            }
-        }
     }
 
     /// Moves the sea ice with the wind at 10 m. Ice that drifts into open
@@ -987,31 +928,6 @@ impl PreviewModel {
         let dt = self.setup.dt;
         let t0 = self.ledger.step as f64 * dt;
         insolation(&self.setup.sky, &self.grid, t0, dt, &mut self.sun);
-        self.t_prev.copy_from_slice(&self.state.temperature);
-        if let Some(v) = crate::knob::get("VABS") {
-            // Lacis and Hansen (1974), Eq. 21: the water vapor absorbs the
-            // share 2.9 y / ((1 + 141.5 y)^0.635 + 5.925 y) of the light, with
-            // the vapor path y in cm times the magnification M.
-            let (dry, m) = (v[0], v[1]);
-            let n = self.grid.len();
-            let s = &mut self.setup;
-            s.absorption.resize(n, 0.0);
-            for i in 0..n {
-                let mass = if s.land[i] { s.air_mass[i] } else { 1.0 };
-                let qz = water::humidity_at_height(
-                    self.moisture.humidity[i],
-                    s.height_m[i],
-                    s.humidity_scale_m,
-                );
-                let y = m * qz * s.column(i) / 10.0;
-                let w = 2.9 * y / ((1.0 + 141.5 * y).powf(0.635) + 5.925 * y);
-                s.absorption[i] = dry * mass + w;
-            }
-        }
-        let bl = crate::knob::get("BL");
-        if let Some(b) = &bl {
-            self.air_over_sea(b[0], b[1], b.get(2).copied().unwrap_or(4.0) as usize);
-        }
         self.start_water();
         self.clock.lap(&mut self.timing, "Rain", EACH_STEP);
         let s = &self.setup;
@@ -1262,7 +1178,6 @@ impl PreviewModel {
                 let u = 0.31 * shear * ratio;
                 (speed * speed + u * u).sqrt()
             };
-            self.spd[i] = speed;
             if !s.land[i] {
                 let mut ice = st.ice[i];
                 let mut a = st.ice_fraction[i];
@@ -1335,21 +1250,8 @@ impl PreviewModel {
                 self.runoff[i] = 0.0;
                 // The open water evaporates.
                 let sst = if ice > 0.0 { p.freezing_k } else { t };
-                let mut rate = water::evaporation_rate(&p, speed, 1.0 - a, s.evaporation_factor);
-                let mut qs = saturation(sst, ps).0;
-                {
-                    let f = crate::knob::or("EHACK", 1.0);
-                    let lat = self.grid.lat_lon(i).0.to_degrees().abs();
-                    if (25.0..50.0).contains(&lat) {
-                        rate *= f;
-                    }
-                }
-                if bl.is_some() {
-                    let ratio = saturation(self.t_air[i].min(st.temperature[i]), ps).0
-                        / saturation(st.temperature[i], ps).0;
-                    rate *= ratio;
-                    qs /= ratio;
-                }
+                let rate = water::evaporation_rate(&p, speed, 1.0 - a, s.evaporation_factor);
+                let qs = saturation(sst, ps).0;
                 let q = mo.humidity[i];
                 (mo.humidity[i], self.evap[i]) =
                     water::column_step(q, qs, rate, precip, s.column(i), dt);
@@ -1430,53 +1332,6 @@ impl PreviewModel {
         self.clock.lap(&mut self.timing, "Ocean", EACH_STEP);
         self.bound_sea_evaporation();
         self.transport_humidity();
-        if let Ok(path) = std::env::var("ISOTHERM_DUMP_EVAP") {
-            let n = self.grid.len();
-            let ps = self.setup.atmosphere.surface_pressure_pa;
-            let deficit: Vec<f64> = (0..n)
-                .map(|i| {
-                    let qs = saturation(self.state.temperature[i], ps).0;
-                    1.0 - self.moisture.humidity[i] / qs
-                })
-                .collect();
-            let e: Vec<f64> = self.evap.iter().map(|x| x * DAY_S).collect();
-            let c: Vec<f64> = self.conv.iter().map(|x| x * DAY_S).collect();
-            let sp: Vec<f64> = self.supply.iter().map(|x| x * DAY_S).collect();
-            let adv: Vec<f64> = self.adv_c.iter().map(|x| x * DAY_S).collect();
-            let rain: Vec<f64> = self.precip.iter().map(|x| x * DAY_S).collect();
-            let tb: Vec<f64> = (0..n)
-                .map(|i| {
-                    self.state.temperature[i]
-                        - self
-                            .t_air
-                            .get(i)
-                            .copied()
-                            .unwrap_or(self.state.temperature[i])
-                })
-                .collect();
-            let step = self.ledger.step + 1;
-            let end = step % u64::from(crate::STEPS_PER_YEAR) == 0;
-            crate::knob::dump_fields(
-                &path,
-                &self.grid,
-                self.ledger.month(),
-                end,
-                &[
-                    "evap", "capped", "conv", "supply", "deficit", "dtb", "adv", "rain", "speed",
-                ],
-                &[
-                    &e,
-                    &self.capped,
-                    &c,
-                    &sp,
-                    &deficit,
-                    &tb,
-                    &adv,
-                    &rain,
-                    &self.spd,
-                ],
-            );
-        }
         self.clock.lap(&mut self.timing, "Vapor", EACH_STEP);
         let s = &self.setup;
         for i in 0..n {
@@ -1626,12 +1481,7 @@ impl PreviewModel {
                 continue;
             }
             let dqs = saturation(st.temperature[i], s.atmosphere.surface_pressure_pa).1;
-            let mut available = self.surface_light[i] + self.h[i];
-            if crate::knob::or("PT_STORE", 0.0) > 0.0 {
-                let capacity = s.air_capacity + p.ocean_capacity;
-                let given = capacity * (self.t_prev[i] - st.temperature[i]) / s.dt;
-                available += given.max(0.0);
-            }
+            let available = self.surface_light[i] + self.h[i];
             let most = water::equilibrium_evaporation(p, dqs, available);
             let excess = self.evap[i] - most;
             if excess > 0.0 {
@@ -1650,9 +1500,6 @@ impl PreviewModel {
         self.supply.copy_from_slice(&self.moisture.humidity);
         self.humidity
             .advect(&self.grid, &s.air_mass, s.dt, &mut self.moisture.humidity);
-        for i in 0..self.grid.len() {
-            self.adv_c[i] = s.column(i) * (self.moisture.humidity[i] - self.supply[i]) / s.dt;
-        }
         // Explicit diffusion in flux form, with the moist eddy diffusivity
         // `D_m` of Armour et al. (2019, Sect. 2c) on the flux
         // (p_s/g) D_m ∇q, in the form K_q ∇(m q) of the column m = ρ H_q.
@@ -1677,7 +1524,7 @@ impl PreviewModel {
                 zt[k][0] += a * x;
                 zt[k][1] += a;
             }
-            vapor_shape(&zt, crate::knob::or("VQ_EXP", s.params.eddy_exponent))
+            vapor_shape(&zt, s.params.eddy_exponent)
         };
         let mut rates = vec![[0.0f64; 4]; n];
         let mut worst: f64 = 0.0;
@@ -1697,18 +1544,7 @@ impl PreviewModel {
                     let w = x - k as f64;
                     ((1.0 - w) * qd_shape[k] + w * qd_shape[k + 1]).sqrt()
                 };
-                let season = {
-                    let x = crate::knob::or("VQ_SEASON", 0.0);
-                    if x > 0.0 {
-                        let h = usize::from(lat < 0.0);
-                        (self.eddy[h] / s.base_diffusivity).powf(x)
-                    } else {
-                        1.0
-                    }
-                };
-                let flat = crate::knob::or("VQ_FLAT", 0.0);
-                let g2 = (1.0 - flat) * g * g + flat;
-                let kq = VAPOR_DIFFUSIVITY * pg / s.column_kg * g2 * season;
+                let kq = VAPOR_DIFFUSIVITY * pg / s.column_kg * g * g;
                 let over = s.air_mass[i].min(s.air_mass[j]) / s.air_mass[i];
                 let r = kq / (s.radius_m * s.radius_m) * e.length
                     / (e.distance * self.grid.area(i))
@@ -1776,7 +1612,7 @@ impl PreviewModel {
         let wind = self.air.wind();
         for i in 0..self.grid.len() {
             let e = self.evap[i];
-            let cut = s.land[i] && (self.conv[i] <= 0.0 || crate::knob::or("RECYC_ALL", 0.0) > 0.0);
+            let cut = s.land[i] && self.conv[i] <= 0.0;
             let share = if cut {
                 let l = self.grid.area(i).sqrt() * s.radius_m;
                 let u = wind[i];
