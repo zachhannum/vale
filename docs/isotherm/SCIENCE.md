@@ -324,7 +324,7 @@ T_2m = T_g + w (T_a − T_g)
 w = ln((z_2 + z_0m) / z_0h) / ln((z_n + z_0m) / z_0h)
 ```
 
-This is Eq. 3.88 of ECMWF (2021), p. 51, with a neutral profile. `z_2` is 2 m, and `z_n` is the height of the air. Tier 1 has no roughness lengths, so `w = 0.55` is tuned to the checks of the Earth preset. Over sea ice, the floes and the open water each give a surface air temperature, weighted by their shares. The humidity 2 m above a tile follows the same profile, `q_2m = q_a + (1 − w) E / c`, with the evaporation `E = c β (q_s − q_a)` and the exchange `c` of the tile. A high plateau absorbs sunlight on its ground, so its ground and its surface air are warmer than the free air at the same height.
+This is Eq. 3.88 of ECMWF (2021), p. 51, with a neutral profile. `z_2` is 2 m, and `z_n` is the height of the air. Tier 1 has no roughness lengths, so `w = 0.55` is tuned to the checks of the Earth preset. Over sea ice, the floes and the open water each give a surface air temperature, weighted by their shares. The humidity 2 m above a tile follows the same profile, `q_2m = q_a + (1 − w) E / c`, with the evaporation `E = c β (q_s − q_a)` and the exchange `c` of the tile (Geleyn 1988). In tier 2, the humidity 2 m above a land cell with evaporation follows this profile, with `c = k_g / c_p`. It is an output only. A high plateau absorbs sunlight on its ground, so its ground and its surface air are warmer than the free air at the same height.
 
 The view, the readouts, and the export show the temperature at the resolution of the terrain. On the Earth, a cell of the grid of 32 is about 300 km wide, and the terrain has many more texels than the grid. A texel takes the temperature at sea level from a cubic B-spline over the 4 by 4 cells around it, less `Γ` times its height:
 
@@ -337,7 +337,7 @@ T(x) = Σ_c w_c(x) T_sl,c − Γ z(x)
 
 A land texel uses only the land cells of the 16 cells, and a sea texel uses only the sea cells. The weights of those cells are scaled to a sum of 1, so a coast has no band of mixed temperatures. If the cells of the kind of the texel have less than 5 % of the weight, the mean over all 16 cells gives the rest, in proportion.
 
-Sources: Stull (2017), ECMWF (2021), Karger et al. (2017).
+Sources: Stull (2017), ECMWF (2021), Geleyn (1988), Karger et al. (2017).
 
 ### Constants of tier 1
 
@@ -594,22 +594,32 @@ C = ρ_a H_q m(z)
 The winds carry the humidity, and the eddies mix it:
 
 ```
-C ∂q/∂t = −∇·(ρ_a H_t m_e q u) + C K ∇²q + E − P
+C ∂q/∂t = −∇·(ρ_a H_t m_e q u) + ∇·((p_s / g) D_m s_q m_e ∇q) + E − P
 ```
 
-`u` is the surface wind of the step. `H_t = 820 m` is the depth of the air that the surface wind moves. The return flow above that air carries less water, so `H_t` is less than `H_q`. `H_t` is tuned to the runoff of the land of the Earth preset. `m_e` is the smaller `m` of the two cells of an edge. Only the air above both cells crosses the edge, so a plateau takes less water from the low ground beside it. `K` is the diffusivity of moist static energy of each hemisphere, from the section "Transport of moist static energy".
+`u` is the surface wind of the step. `H_t = 1,500 m` is the depth of the air that the surface wind moves, the depth `H_bl` of the boundary layer of the model. The return flow above that air carries less water, so `H_t` is less than `H_q`. `H_t` is tuned. `m_e` is the smaller `m` of the two cells of an edge. Only the air above both cells crosses the edge, so a plateau takes less water from the low ground beside it.
+
+The second term is the mixing of the vapor by the eddies, as the flux `(p_s / g) D_m ∇q` of the moist eddy diffusivity `D_m` of Armour et al. (2019, Sect. 2c). `D_m = 0.96 × 10⁶ m²/s` is tuned. `s_q` gives the diffusivity its shape in latitude. An eddy diffusivity is the growth rate of the eddies times the square of their mixing length, `σ L²` (Green 1970; Stone 1972; Held and Larichev 1996). The Eady growth rate `σ` scales with `f (u₁ − u₂)`, and `L = min(L_R, 1.6 L_R,45)`, as in the section "Eddies of the zonal model", scales with `1 / max(|f|, f₄₅ / 1.6)`:
+
+```
+x(φ) = |f| max(u₁ − u₂, 0) / max(|f|, f₄₅ / 1.6)²
+s_q = min(x̃ / x̃_max, 1)ⁿ
+```
+
+`u₁ − u₂` is the shear of the zonal winds of the two layers, in the sense of the rotation. `x` is the mean over bands of 5° of latitude. `x̃` is `x` at the edges of the bands, as the mean of the two bands, smoothed with a 1-2-1 filter. `x̃_max` is the largest `x̃` of each hemisphere within 80° of the equator. The bound of 80° is tuned. `n` is the exponent of the eddies of the section "Transport of moist static energy", after Lu et al. (2022). Each edge of the grid takes `s_q` at the latitude of its midpoint, by linear interpolation.
 
 The transport is a first-order upwind step in flux form, so the water is conserved. The wind through an edge is the mean of the winds that the two cells reconstruct at the midpoint of the edge with their least-squares gradients. The convergence of the wind brings water to a cell. The sub-steps keep the outflow of each cell in one sub-step at most all of its water, with the mean wind of the month before. A sub-step never takes more than the water of a cell.
 
-The diffusion is an implicit step of `∂q/∂t = K ∇²q`. The multigrid of the energy balance solves it in 3 V-cycles, from no change. The solve finds the change of one step, so 3 V-cycles are sufficient. This step does not keep the water exactly, because the column `C` differs between cells. After the step, one factor on `q` in all cells gives back the water of the air before the step.
+The diffusion is an explicit step in flux form. The flux through an edge is `(p_s / g) D_m s_q m_e` times the difference of `q` over the distance between the centers of the two cells. Each flux leaves one cell and enters the other, so the step keeps the water. The sub-steps keep the sum of the rates of each cell in one sub-step at most 0.4. A `q` below 0 then goes to 0, and one factor on `q` in all cells gives back the water of the air before that bound.
 
 Over the open water of a sea cell, the evaporation follows the bulk formula:
 
 ```
-E = ρ_a C_E f_h sqrt(|u|² + w_g²) (1 − a) (q_s(T) − q)
+E = ρ_a C_E f_h sqrt(|u|² + u_e² + w_g²) (1 − a) (q_s(T) − q)
+u_e = 0.31 max(u₁ − u₂, 0) min(1, 1.6 |f| / f₄₅)
 ```
 
-`C_E = 1.3 × 10⁻³` is the bulk transfer coefficient of water vapor. DeCosmo et al. (1996) give a mean of 1.2 × 10⁻³ over the sea, with a spread of about 25 %. `w_g = 5 m/s` is the gust speed of the section "Ocean currents". `a` is the share of the cell under sea ice, and `T` is the temperature of the open water. `f_h` is the factor of the Humidity setting of the Air card: 0.5 for Drier, 1 for Earth-like, and 1.5 for Wetter. `f_h` multiplies `C_E`, so a wetter world evaporates more and rains more.
+`u_e` is the speed of the synoptic eddies. Their growth rate is the Eady growth rate `0.31 f (u₁ − u₂) / (N H)` (Eady 1949; Lindzen and Farrell 1980), and their speed is that rate times their mixing length `L` (Held and Larichev 1996). With `N H / f = L_R`, this is `0.31 (u₁ − u₂) L / L_R`, and `L / L_R = min(1, 1.6 |f| / f₄₅)`, as in the zonal model. The shear `u₁ − u₂` is in the sense of the rotation. `C_E = 1.3 × 10⁻³` is the bulk transfer coefficient of water vapor. DeCosmo et al. (1996) give a mean of 1.2 × 10⁻³ over the sea, with a spread of about 25 %. `w_g = 5 m/s` is the gust speed of the section "Ocean currents". `a` is the share of the cell under sea ice, and `T` is the temperature of the open water. `f_h` is the factor of the Humidity setting of the Air card: 0.5 for Drier, 1 for Earth-like, and 1.5 for Wetter. `f_h` multiplies `C_E`, so a wetter world evaporates more and rains more.
 
 The ground of a land cell evaporates with the latent heat formula of tier 1, from the section "Energy balance of a cell":
 
@@ -643,7 +653,7 @@ The ground of a land cell has the same bound, with `A = S_g`, the light that the
 
 In the frame of the moist static energy, the latent heat of the evaporation of the sea goes into the air of the same cell. So the bound does not cool the surface. It keeps the air drier than the bulk formula would.
 
-Sources: Manabe (1969), DeCosmo et al. (1996), Hartmann (2016), Priestley and Taylor (1972), Allen et al. (1998), Kelliher et al. (1995).
+Sources: Manabe (1969), Armour et al. (2019), Green (1970), Stone (1972), Held and Larichev (1996), Lu et al. (2022), Eady (1949), Lindzen and Farrell (1980), DeCosmo et al. (1996), Hartmann (2016), Priestley and Taylor (1972), Allen et al. (1998), Kelliher et al. (1995).
 
 ### Precipitation
 
@@ -942,7 +952,10 @@ Sources: Smith and Barstad (2004), Bolton (1980), Stull (2017), Tobler (1979).
 | Constant | Value | Origin |
 | --- | --- | --- |
 | `H_q` | 2,400 m | Hartmann (2016) gives about 2 km. Tuned |
-| `H_t` | 820 m | Tuned to the runoff and the precipitation of the Earth preset |
+| `H_t` | 1,500 m | The boundary layer `H_bl` of the model. Tuned |
+| `D_m` | 0.96 × 10⁶ m²/s | Armour et al. (2019, Sect. 2c). Tuned |
+| Bound of the shape `s_q` | 80° of latitude | Tuned |
+| Factor of the speed `u_e` | 0.31 | Eady (1949), Lindzen and Farrell (1980) |
 | `C_E`, `w_g` | 1.3 × 10⁻³, 5 m/s | Within the spread of DeCosmo et al. (1996), and the gust speed of "Ocean currents" |
 | `f_h` | 0.5, 1, 1.5 | The Humidity setting |
 | `W_fc`, share of `W_fc` for a wet soil | 150 kg/m², 0.75 | Manabe (1969) |
@@ -990,7 +1003,7 @@ An experiment can change only these constants, and only inside their ranges. A r
 | `A_max` | `max_ice_fraction` | 0.89 | 0.8 to 0.95 | Tuned |
 | `RH` | `relative_humidity` | 0.8 | 0.7 to 0.9 | Tuned |
 | `H_q` | `humidity_depth_m` | 2,400 m | 1,500 to 2,500 m | Tuned |
-| `H_t` | `transport_depth_m` | 820 m | 500 to 2,000 m | Tuned |
+| `H_t` | `transport_depth_m` | 1,500 m | 500 to 3,000 m | Tuned |
 | `RH_P` | `rain_humidity` | 0.71 | 0.7 to 0.9 | Tuned |
 | `c_oro` | `orographic` | 1.5 | 0.5 to 1.5 | Tuned |
 | `RH_c0` | `cloud_humidity` | 0.25 | 0.15 to 0.35 | Tuned |

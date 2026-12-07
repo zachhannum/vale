@@ -50,7 +50,7 @@ const WARM_SECTOR_MIXING_M: f64 = 2500.0;
 /// 2019, Sect. 2c). Tuned.
 const VAPOR_DIFFUSIVITY: f64 = 0.96e6;
 /// The poleward edge of the latitudes, in degrees, whose largest
-/// baroclinicity scales the shape of the vapor diffusivity.
+/// baroclinicity scales the shape of the vapor diffusivity. Tuned.
 const VAPOR_SHAPE_POLE_DEG: f64 = 80.0;
 /// The passes of the smoothing of the convergence of the vapor. Tuned.
 const CONVERGENCE_SMOOTH_PASSES: usize = 2;
