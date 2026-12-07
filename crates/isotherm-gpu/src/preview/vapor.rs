@@ -99,7 +99,7 @@ impl Vapor {
             rate,
             at,
             sign: s.omega.signum(),
-            exponent: s.params.eddy_exponent,
+            exponent: s.params.vapor_exponent,
             dt: s.dt,
         }
     }

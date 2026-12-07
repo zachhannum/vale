@@ -137,6 +137,10 @@ pub struct Params {
     /// The exponent of the gradient of the temperature in the diffusivity,
     /// after Lu et al. (2022).
     pub eddy_exponent: f64,
+    /// The exponent of the latitude shape of the vapor eddy diffusivity.
+    /// The value 1 is the mixing-length form K = σ L² (Green 1970;
+    /// Stone 1972).
+    pub vapor_exponent: f64,
     /// The gradient of the temperature between 25° and 55° of latitude at
     /// which the diffusivity is `d0`, in K/m.
     pub reference_gradient: f64,
@@ -322,6 +326,7 @@ impl Params {
             ocean_diffusivity: 2.6e3,
             ocean_deep_m: 350.0,
             eddy_exponent: 2.0,
+            vapor_exponent: 1.0,
             reference_gradient: 6.3e-6,
             current_heat: 1.0,
             max_rotation_factor: 100.0,

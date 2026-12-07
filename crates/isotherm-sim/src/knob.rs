@@ -144,3 +144,51 @@ pub fn dump_fields(
         *count = [0, 0];
     }
 }
+
+static YEAR: Mutex<Option<(Vec<Vec<f64>>, usize)>> = Mutex::new(None);
+
+/// Accumulates the yearly means of the fields, and writes them at the end of each year.
+pub fn dump_year(
+    path: &str,
+    grid: &crate::grid::Grid,
+    land: &[bool],
+    end_of_year: bool,
+    names: &[&str],
+    fields: &[&[f64]],
+) {
+    let mut g = YEAR.lock().unwrap();
+    let k = fields.len();
+    let (sums, count) = g.get_or_insert_with(|| (vec![vec![0.0; k]; grid.len()], 0));
+    for (i, s) in sums.iter_mut().enumerate() {
+        for (f, x) in fields.iter().enumerate() {
+            s[f] += x[i];
+        }
+    }
+    *count += 1;
+    if end_of_year {
+        let mut out = String::from("cell\tlat\tlon\tland\tarea");
+        for n in names {
+            out += &format!("\t{n}");
+        }
+        out += "\n";
+        for (i, s) in sums.iter().enumerate() {
+            let (lat, lon) = grid.lat_lon(i);
+            out += &format!(
+                "{i}\t{:.2}\t{:.2}\t{}\t{:.5e}",
+                lat.to_degrees(),
+                lon.to_degrees(),
+                u8::from(land[i]),
+                grid.area(i)
+            );
+            for x in s {
+                out += &format!("\t{:.4e}", x / *count as f64);
+            }
+            out += "\n";
+        }
+        let _ = std::fs::write(path, out);
+        for s in sums.iter_mut() {
+            s.fill(0.0);
+        }
+        *count = 0;
+    }
+}

@@ -1430,6 +1430,21 @@ impl PreviewModel {
         self.clock.lap(&mut self.timing, "Ocean", EACH_STEP);
         self.bound_sea_evaporation();
         self.transport_humidity();
+        if let Ok(path) = std::env::var("ISOTHERM_DUMP_PE") {
+            let e: Vec<f64> = self.evap.iter().map(|x| x * DAY_S).collect();
+            let rain: Vec<f64> = self.precip.iter().map(|x| x * DAY_S).collect();
+            let ro: Vec<f64> = self.runoff.iter().map(|x| x * DAY_S).collect();
+            let step = self.ledger.step + 1;
+            let end = step % u64::from(crate::STEPS_PER_YEAR) == 0;
+            crate::knob::dump_year(
+                &path,
+                &self.grid,
+                &self.setup.land,
+                end,
+                &["evap", "rain", "runoff"],
+                &[&e, &rain, &ro],
+            );
+        }
         if let Ok(path) = std::env::var("ISOTHERM_DUMP_EVAP") {
             let n = self.grid.len();
             let ps = self.setup.atmosphere.surface_pressure_pa;
@@ -1595,7 +1610,13 @@ impl PreviewModel {
             };
         }
         let substeps = self.air.heat_substeps(s.dt);
-        self.advection.prepare(&self.grid, self.air.psi(), substeps);
+        let f = crate::knob::or("ADV", 1.0);
+        if f != 1.0 {
+            let psi: Vec<f64> = self.air.psi().iter().map(|x| x * f).collect();
+            self.advection.prepare(&self.grid, &psi, substeps);
+        } else {
+            self.advection.prepare(&self.grid, self.air.psi(), substeps);
+        }
         self.advection.advect(
             &self.grid,
             s.radius_m,
@@ -1626,12 +1647,11 @@ impl PreviewModel {
                 continue;
             }
             let dqs = saturation(st.temperature[i], s.atmosphere.surface_pressure_pa).1;
-            let mut available = self.surface_light[i] + self.h[i];
-            if crate::knob::or("PT_STORE", 0.0) > 0.0 {
-                let capacity = s.air_capacity + p.ocean_capacity;
-                let given = capacity * (self.t_prev[i] - st.temperature[i]) / s.dt;
-                available += given.max(0.0);
-            }
+            // The energy A = Rn − G of Priestley and Taylor (1972): a
+            // mixed layer that cools in the step gives its heat to A.
+            let capacity = s.air_capacity + p.ocean_capacity;
+            let given = capacity * (self.t_prev[i] - st.temperature[i]) / s.dt;
+            let available = self.surface_light[i] + self.h[i] + given.max(0.0);
             let most = water::equilibrium_evaporation(p, dqs, available);
             let excess = self.evap[i] - most;
             if excess > 0.0 {
@@ -1660,8 +1680,8 @@ impl PreviewModel {
         // K = σ L² (Green 1970; Stone 1972; Held and Larichev 1996), with the
         // Eady growth rate σ ~ f (u1 − u2) and L = min(L_R, 1.6 L_R45)
         // ~ 1 / max(|f|, f45 / 1.6), as in the zonal model, by 5° band, over
-        // its largest value in the hemisphere, to the power of the eddy
-        // exponent (Lu et al. 2022).
+        // its largest value in the hemisphere, to the power of the vapor
+        // exponent.
         let n = self.grid.len();
         let qd_shape = {
             let mut zt = [[0.0f64; 2]; 36];
@@ -1677,7 +1697,7 @@ impl PreviewModel {
                 zt[k][0] += a * x;
                 zt[k][1] += a;
             }
-            vapor_shape(&zt, crate::knob::or("VQ_EXP", s.params.eddy_exponent))
+            vapor_shape(&zt, s.params.vapor_exponent)
         };
         let mut rates = vec![[0.0f64; 4]; n];
         let mut worst: f64 = 0.0;
