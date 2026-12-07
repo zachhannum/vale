@@ -21,6 +21,7 @@ pub mod stats;
 
 pub use checks::{
     BASINS, CERES, LatLonBox, PAIRS, Pair, REGIONS, SOIL_FIELD_CAPACITY, checks, radiation_checks,
+    thick_ice_check,
 };
 pub use diagnose::{
     DIAGNOSIS_REGIONS, OutputDiagnosis, Region, RegionStats, SPEED_BANDS, SPEED_CLASSES, SpeedRow,

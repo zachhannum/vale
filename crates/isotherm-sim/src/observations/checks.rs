@@ -1378,6 +1378,19 @@ pub fn radiation_checks(radiation: Option<crate::Radiation>) -> Vec<Check> {
         .collect()
 }
 
+/// The check of the share of the volume of the sea ice in floes thicker
+/// than 10 m at the end of the run, in %, from [`crate::RunState::thick_ice`].
+pub fn thick_ice_check(share: f64) -> Check {
+    Check::new(
+        "thick_ice",
+        "Share of the sea-ice volume in floes thicker than 10 m",
+        "%",
+        Goal::AtMost(10.0),
+        TIER2,
+        Ok(100.0 * share),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

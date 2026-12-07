@@ -905,7 +905,7 @@ impl IsothermApp {
         use isotherm_sim::observations::{
             Reference, RunMeans, checks, checks_tsv, diagnose, diagnose_report, failures, koppen,
             koppen_report, last_values, radiation_checks, report, speeds, speeds_report,
-            speeds_tsv, update_last_values, write_cells, write_grid,
+            speeds_tsv, thick_ice_check, update_last_values, write_cells, write_grid,
         };
         let maps = self.maps().ok_or("The run is shorter than one year.")?;
         let reference = Reference::earth(self.grid)?;
@@ -950,6 +950,8 @@ impl IsothermApp {
         let mut checks = if with_checks {
             let mut all = checks(&run, &reference)?;
             all.extend(radiation_checks(state.clear.radiation));
+            let grid = isotherm_sim::Grid::new(state.face_size);
+            all.push(thick_ice_check(state.thick_ice(&grid, 10.0).0));
             all
         } else {
             Vec::new()
