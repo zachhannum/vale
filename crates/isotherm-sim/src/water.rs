@@ -87,6 +87,7 @@ pub fn excess(q: f64, c: f64, b: f64) -> f64 {
 /// with the spread of the humidity inside the cell after Smith (1990),
 /// falls in the time scale of rain. `column` is `ρ_a H_q`, in kg/m². The
 /// rain of a step takes at most the water of the column.
+#[allow(clippy::too_many_arguments)]
 pub fn precipitation(
     p: &Params,
     q: f64,
@@ -308,8 +309,11 @@ mod tests {
         let column = 2400.0;
         // Below the onset of the spread, no rain falls.
         let dry = 0.9 * (p.rain_humidity - p.rain_spread) * 0.01;
-        assert_eq!(precipitation(&p, dry, 0.01, column, DT), 0.0);
-        let wet = precipitation(&p, 0.012, 0.01, column, DT);
+        assert_eq!(
+            precipitation(&p, dry, 0.01, 0.01, 0.0, false, column, DT),
+            0.0
+        );
+        let wet = precipitation(&p, 0.012, 0.01, 0.01, 0.0, false, column, DT);
         assert!(wet > 0.0);
         assert!(wet <= 0.012 * column / DT);
     }
@@ -332,12 +336,15 @@ mod tests {
         assert_eq!(lifted_saturation(&p, qs, dqs, 0.0, lapse), qs);
         // Humid air rains more on the slope than on flat ground.
         let q = 0.007;
-        let flat = precipitation(&p, q, qs, column, DT);
-        let slope = precipitation(&p, q, lifted, column, DT);
+        let flat = precipitation(&p, q, qs, qs, 0.0, false, column, DT);
+        let slope = precipitation(&p, q, lifted, lifted, 0.0, false, column, DT);
         assert!(slope > flat, "{slope} {flat}");
         // Dry air gives no rain on the same slope.
         let dry = 0.3 * qs;
-        assert_eq!(precipitation(&p, dry, lifted, column, DT), 0.0);
+        assert_eq!(
+            precipitation(&p, dry, lifted, lifted, 0.0, false, column, DT),
+            0.0
+        );
     }
 
     #[test]
@@ -388,7 +395,7 @@ mod tests {
         let p = Params::earth();
         let qs = 0.01;
         let q = (p.rain_humidity - 0.5 * p.rain_spread) * qs;
-        assert!(precipitation(&p, q, qs, 2400.0, DT) > 0.0);
+        assert!(precipitation(&p, q, qs, qs, 0.0, false, 2400.0, DT) > 0.0);
     }
 
     #[test]

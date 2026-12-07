@@ -611,6 +611,7 @@ impl PreviewModel {
     /// Sets the pressure and the wind from the surface air temperature at
     /// the start of the step, the rates of the transport of the humidity,
     /// and the precipitation and the cloud cover of each cell.
+    #[allow(clippy::needless_range_loop)]
     fn start_water(&mut self) {
         let n = self.grid.len();
         self.sea_level_air();
@@ -1318,6 +1319,7 @@ impl PreviewModel {
     /// Carries the humidity with the wind of the step, and diffuses it with
     /// the diffusivity of the eddies of each hemisphere, through the
     /// multigrid of the energy balance.
+    #[allow(clippy::needless_range_loop)]
     fn transport_humidity(&mut self) {
         let s = &self.setup;
         self.supply.copy_from_slice(&self.moisture.humidity);

@@ -448,6 +448,7 @@ impl Circulation {
     /// w (T_s - T_d) less. The weight of the equatorial Kelvin
     /// wave, exp(-y² / (2 L²)) (Gill 1980), blends it into the deep
     /// temperature away from the equator.
+    #[allow(clippy::needless_range_loop)]
     fn thermocline(&mut self, grid: &Grid, setup: &Setup, delta: f64, c0: f64, depth: f64) {
         let n = grid.len();
         let a = setup.radius_m;
@@ -609,7 +610,7 @@ impl Circulation {
     /// the transport keeps the heat. The rates of a cell whose sum exceeds 1 / h shrink, and each edge takes
     /// the smaller shrink of its two cells, so the fluxes stay equal and
     /// opposite.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::needless_range_loop)]
     fn flux_step(
         &self,
         grid: &Grid,
