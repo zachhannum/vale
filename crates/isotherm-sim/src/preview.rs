@@ -289,6 +289,8 @@ pub struct PreviewModel {
     conv_tmp: Vec<f64>,
     snowfall: Vec<f64>,
     runoff: Vec<f64>,
+    /// The sums of the loop print of the overturning over a year.
+    moc_log: [f64; 13],
     cloud: Vec<f64>,
     /// The rain band of each cell, the share of the band mean in the
     /// temperature of the rain of each cell, the area of each band, and the
@@ -346,6 +348,13 @@ pub fn carry_len(n: usize) -> usize {
     2 * 6 * n * n + RAIN_BANDS + Air::psi_len(n)
 }
 
+/// The number of values of the state of the overturning of the sea after
+/// the carried state in a saved run of face size `n`, as
+/// [`crate::overturning::Overturning::carry`] gives it.
+pub fn salt_len(n: usize) -> usize {
+    5 * 6 * n * n + 1
+}
+
 /// Takes the tag and the carried state off a saved air of the SD model at
 /// face size `n`, and returns the carried state. An air with the tag and no
 /// carried state gives an empty carry. An air of another length keeps its
@@ -359,7 +368,9 @@ pub fn untag_air(air: &mut Vec<f64>, n: usize) -> Vec<f64> {
     if air.len() == len + 1 {
         air.pop();
         Vec::new()
-    } else if air.len() == len + carry_len(n) + 1 {
+    } else if air.len() == len + carry_len(n) + 1
+        || air.len() == len + carry_len(n) + salt_len(n) + 1
+    {
         air.pop();
         air.split_off(len)
     } else {
@@ -473,6 +484,7 @@ impl PreviewModel {
             conv_tmp: zeros(),
             snowfall: zeros(),
             runoff: zeros(),
+            moc_log: [0.0; 13],
             cloud: zeros(),
             rain_band,
             rain_share,
@@ -515,8 +527,22 @@ impl PreviewModel {
             ledger,
             grid,
         };
-        if carry.len() == carry_len(model.grid.n()) {
-            let (rain, rest) = carry.split_at(n);
+        let with_salt = carry_len(model.grid.n()) + salt_len(model.grid.n());
+        if carry.len() == with_salt {
+            model.circulation.restore_salt(
+                &model.grid,
+                &model.setup,
+                &model.ledger.means,
+                &carry[carry_len(model.grid.n())..],
+            );
+        } else {
+            model
+                .circulation
+                .overturning_mut()
+                .set_ice(&model.state.ice);
+        }
+        if carry.len() == carry_len(model.grid.n()) || carry.len() == with_salt {
+            let (rain, rest) = carry[..carry_len(model.grid.n())].split_at(n);
             let (supply, rest) = rest.split_at(n);
             let (anvils, psi) = rest.split_at(RAIN_BANDS);
             model.lh_rain.copy_from_slice(rain);
@@ -1544,6 +1570,13 @@ impl PreviewModel {
             self.snowfall[i] *= DAY_S;
             self.runoff[i] *= DAY_S;
         }
+        self.circulation.overturning_mut().add_fresh(
+            s,
+            &self.precip,
+            &self.evap,
+            &self.runoff,
+            &self.state.ice,
+        );
         let month = self.ledger.month();
         self.ledger.means.add(
             month,
@@ -1567,6 +1600,80 @@ impl PreviewModel {
         );
         self.clock.lap(&mut self.timing, "Output", EACH_STEP);
         if (self.ledger.step + 1).is_multiple_of(u64::from(STEPS_PER_MONTH)) {
+            self.circulation
+                .overturning_month_end(&self.grid, s, &self.ledger.means);
+            {
+                // Loop print of the overturning, once a year.
+                let (g, c, st) = (&self.grid, &self.circulation, &self.state);
+                let heat = |lat, lo0, lo1| {
+                    c.northward_heat(g, s, &st.temperature, &st.deep, lat, lo0, lo1) / 1e15
+                };
+                let m = c.overturning();
+                let [north, south] = m.total();
+                let row = [
+                    north / 1e6,
+                    south / 1e6,
+                    m.northward(g, s, 26.0, 260.0, 360.0) / 1e6,
+                    heat(0.0, 0.0, 360.0),
+                    heat(26.0, 0.0, 360.0),
+                    heat(40.0, 0.0, 360.0),
+                    heat(26.0, 260.0, 360.0),
+                    (m.region(g, s, [45.0, 66.0], [270.0, 360.0])[0]
+                        + m.region(g, s, [45.0, 66.0], [0.0, 60.0])[0]
+                        + m.region(g, s, [66.0, 82.0], [330.0, 360.0])[0]
+                        + m.region(g, s, [66.0, 82.0], [0.0, 20.0])[0])
+                        / 1e6,
+                    m.region(g, s, [45.0, 66.0], [120.0, 250.0])[0] / 1e6,
+                    m.region(g, s, [45.0, 65.0], [300.0, 360.0])[1],
+                    m.region(g, s, [45.0, 60.0], [150.0, 230.0])[1],
+                    m.region(g, s, [65.0, 90.0], [0.0, 360.0])[1],
+                    m.region(g, s, [-40.0, 40.0], [0.0, 360.0])[1],
+                ];
+                for (sum, v) in self.moc_log.iter_mut().zip(row) {
+                    *sum += v / 12.0;
+                }
+                if self.ledger.month() == 11 {
+                    let l = self.moc_log;
+                    eprintln!(
+                        "moc sinkN {:.1} sinkS {:.1} Sv, atl26 {:.1} Sv, OHT 0 {:.2} 26N {:.2} 40N {:.2} atl26 {:.2} PW, sinkA {:.1} sinkP {:.1} sinkArc {:.1} Sv, SSS NAtl {:.2} NPac {:.2} Arctic {:.2} 40S-40N {:.2}",
+                        l[0],
+                        l[1],
+                        l[2],
+                        l[3],
+                        l[4],
+                        l[5],
+                        l[6],
+                        l[7],
+                        l[8],
+                        l[0] - l[7] - l[8],
+                        l[9],
+                        l[10],
+                        l[11],
+                        l[12]
+                    );
+                    let fresh = |lat, lon| m.region(g, s, lat, lon)[2] / 1000.0;
+                    eprintln!(
+                        "moc fresh m/yr NAtl {:.2} NPac {:.2} STAtl {:.2} STPac {:.2} Arctic {:.2}",
+                        fresh([45.0, 65.0], [300.0, 360.0]),
+                        fresh([45.0, 60.0], [150.0, 230.0]),
+                        fresh([20.0, 40.0], [290.0, 340.0]),
+                        fresh([20.0, 40.0], [180.0, 230.0]),
+                        fresh([65.0, 90.0], [0.0, 360.0]),
+                    );
+                    let sv = |lat, lon| m.region(g, s, lat, lon)[3];
+                    eprintln!(
+                        "moc P-E-R Sv Atl {:.2} (30S-65N, 290-20E) Pac {:.2} (30S-65N 120-290E) Ind {:.2} (30S-30N 20-120E) Arctic {:.2} NAtl45 {:.2} NPac45 {:.2}",
+                        sv([-30.0, 65.0], [290.0, 360.0]) + sv([-30.0, 65.0], [0.0, 20.0]),
+                        sv([-30.0, 65.0], [120.0, 290.0]),
+                        sv([-30.0, 30.0], [20.0, 120.0]),
+                        sv([65.0, 90.0], [0.0, 360.0]),
+                        sv([45.0, 65.0], [290.0, 360.0]) + sv([45.0, 65.0], [0.0, 20.0]),
+                        sv([45.0, 65.0], [120.0, 250.0]),
+                    );
+                    self.moc_log = [0.0; 13];
+                    self.circulation.overturning_mut().clear_log();
+                }
+            }
             self.circulation
                 .month_end_from(&self.grid, s, &self.ledger.means);
             self.clock
@@ -2023,6 +2130,7 @@ impl PreviewModel {
         air.extend_from_slice(&self.supply);
         air.extend_from_slice(&self.cre_sum);
         air.extend_from_slice(self.air.psi_parts().0);
+        air.extend_from_slice(&self.circulation.overturning().carry());
         air.push(PREVIEW_TAG);
         RunState::from_parts(
             self.grid.n(),
