@@ -3,5 +3,6 @@
 
 pub mod model;
 pub mod solve;
+mod vapor;
 
 pub use model::GpuPreviewModel;

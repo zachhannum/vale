@@ -17,7 +17,11 @@ use isotherm_sim::advection::Advection;
 use isotherm_sim::circulation::east_north;
 use isotherm_sim::grid::dot;
 use isotherm_sim::model::SNOW_BANDS;
-use isotherm_sim::preview::{RAIN_BANDS, rain_band, rain_kernel, rain_share};
+use isotherm_sim::preview::{
+    ANVIL_TOP_K, CONVERGENCE_SMOOTH_PASSES, EIS_HUMIDITY, EIS_LOW_MAX, LAND_WEIGHT_MAX,
+    LAND_WEIGHT_MIN, LCL_REFERENCE_M, LOW_CLOUD_TOP_M, RAIN_BANDS, RAIN_HEAT_MEMORY_DAYS,
+    WARM_SECTOR_MIXING_M, carry_len, rain_band, rain_kernel, rain_share, untag_air,
+};
 use isotherm_sim::water::DAY_S;
 use isotherm_sim::zonal::BANDS;
 use isotherm_sim::{
@@ -27,6 +31,7 @@ use isotherm_sim::{
 use isotherm_world::World;
 
 use super::solve::{GpuSolver, SolveStats, stats_of};
+use super::vapor::{Vapor, VaporUniform};
 use crate::device::{Gpu, f32s};
 
 /// The WGSL source of the step, other than the solve.
@@ -56,9 +61,12 @@ const SUMS: u64 = 13;
 /// rates of the inflow, the deep layer and its rates, the water, the rain,
 /// the wind, the faces of the edges, the outflow, the inflow, the share
 /// kept, and the two buffers of the humidity, the sums of the month, the
-/// drift of the sea ice, and for the transport of the heat of the columns
-/// the tables, the cells, the two buffers of the temperature, and the
-/// lists of the bands of the fit.
+/// drift of the sea ice, for the transport of the heat of the columns the
+/// tables, the cells, the two buffers of the temperature, and the lists of
+/// the bands of the fit, then the rain of the terrain, the anvils of the
+/// work, the rain heat, the supply, the speed of the eddies, the diffusion
+/// of the vapor, the two buffers of the convergence, the payback of the
+/// parts of the equatorial band, and the lists of the parts.
 const BYTES_PER_CELL: u64 = 64
     + 32
     + 32
@@ -82,14 +90,23 @@ const BYTES_PER_CELL: u64 = 64
     + 80
     + 32
     + 8
-    + 16;
+    + 16
+    + 16
+    + 4
+    + 4
+    + 4
+    + 4
+    + 48
+    + 8
+    + 4
+    + 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Consts {
     count: u32,
     pad_u: [u32; 3],
-    values: [f32; 100],
+    values: [f32; 116],
     band_w: [f32; 4],
 }
 
@@ -165,6 +182,9 @@ struct Terrain {
     /// The gradient of the mean height, in m/m, and the share of the mass
     /// of the air of sea level above the mean height.
     slope: [f32; 4],
+    /// The rain band, the share of the band mean in the temperature of the
+    /// rain, and the length of the cell, in m.
+    rain: [f32; 4],
 }
 
 #[repr(C)]
@@ -289,6 +309,24 @@ fn consts(setup: &Setup, count: usize, band_w: [f64; 4]) -> Consts {
         p.ice_drift_factor,
         p.ice_drift_angle_deg.to_radians(),
         p.priestley_taylor,
+        p.rain_max_humidity,
+        p.drizzle_rate,
+        setup.gravity / p.cp * p.rain_lift_m,
+        p.convergence_factor,
+        setup.gravity,
+        // The damping time of the interface of the damped mode, 3 days, as
+        // `PreviewModel::start_water` takes it.
+        3.0 * DAY_S * p.lv * setup.gravity / (p.cp * setup.atmosphere.surface_pressure_pa),
+        (dt / (RAIN_HEAT_MEMORY_DAYS * DAY_S).max(dt)).min(1.0),
+        LAND_WEIGHT_MIN,
+        LAND_WEIGHT_MAX,
+        LCL_REFERENCE_M,
+        ANVIL_TOP_K,
+        setup.lapse * LOW_CLOUD_TOP_M,
+        EIS_LOW_MAX,
+        EIS_HUMIDITY,
+        0.5 * WARM_SECTOR_MIXING_M * 1000.0 / (2f64.to_radians() * setup.radius_m),
+        0.0,
         0.0,
     ];
     Consts {
@@ -502,6 +540,25 @@ fn rain_lists(grid: &Grid, setup: &Setup, wave_speed: f64) -> (Vec<u32>, Vec<u32
     (start, cells, areas)
 }
 
+/// The anvils of the rain bands at the start: no sums, then the inverse of
+/// the sum over the bands of the rain kernel `kernel` times their area for
+/// each band, or 0 for a band with no weight.
+fn anvil_table(grid: &Grid, kernel: &[f64]) -> Vec<f32> {
+    let mut area = vec![0.0; RAIN_BANDS];
+    for i in 0..grid.len() {
+        area[rain_band(grid.lat_lon(i).0)] += grid.area(i);
+    }
+    let inverse = (0..RAIN_BANDS).map(|j| {
+        let w: f64 = (0..RAIN_BANDS)
+            .map(|k| kernel[k * RAIN_BANDS + j] * area[k])
+            .sum();
+        if w > 0.0 { (1.0 / w) as f32 } else { 0.0 }
+    });
+    std::iter::repeat_n(0.0, RAIN_BANDS)
+        .chain(inverse)
+        .collect()
+}
+
 struct Pipelines {
     drift_velocity: wgpu::ComputePipeline,
     drift_limit: wgpu::ComputePipeline,
@@ -516,8 +573,13 @@ struct Pipelines {
     ocean_advance: wgpu::ComputePipeline,
     ocean_direction: wgpu::ComputePipeline,
     ocean_apply: wgpu::ComputePipeline,
+    ocean_frozen: wgpu::ComputePipeline,
     advect_copy: wgpu::ComputePipeline,
+    ocean_payback: wgpu::ComputePipeline,
     advect: wgpu::ComputePipeline,
+    ocean_fix_sums: wgpu::ComputePipeline,
+    ocean_fix_total: wgpu::ComputePipeline,
+    ocean_fix_apply: wgpu::ComputePipeline,
     ocean_melt: wgpu::ComputePipeline,
     ocean_mix: wgpu::ComputePipeline,
     bound_sea: wgpu::ComputePipeline,
@@ -526,16 +588,23 @@ struct Pipelines {
     air_band_sums: wgpu::ComputePipeline,
     air_blocks: wgpu::ComputePipeline,
     air_wind: wgpu::ComputePipeline,
+    eady_speed: wgpu::ComputePipeline,
     rain_bands: wgpu::ComputePipeline,
     rain_mix: wgpu::ComputePipeline,
     prepare: wgpu::ComputePipeline,
+    rain_cell: wgpu::ComputePipeline,
+    cre_spread: wgpu::ComputePipeline,
+    cre_sums: wgpu::ComputePipeline,
     humid_inflow: wgpu::ComputePipeline,
     humid_load: wgpu::ComputePipeline,
     humid_advect: wgpu::ComputePipeline,
-    humid_rows: wgpu::ComputePipeline,
+    humid_vapor: wgpu::ComputePipeline,
     humid_apply: wgpu::ComputePipeline,
     humid_total: wgpu::ComputePipeline,
     humid_scale: wgpu::ComputePipeline,
+    humid_conv: wgpu::ComputePipeline,
+    conv_smooth: wgpu::ComputePipeline,
+    humid_supply: wgpu::ComputePipeline,
     heat_prepare: wgpu::ComputePipeline,
     heat_advect: wgpu::ComputePipeline,
     heat_change: wgpu::ComputePipeline,
@@ -558,28 +627,44 @@ struct Groups {
     ocean_advance: wgpu::BindGroup,
     ocean_direction: Vec<wgpu::BindGroup>,
     ocean_apply: wgpu::BindGroup,
+    ocean_frozen: wgpu::BindGroup,
     advect_copy: wgpu::BindGroup,
+    ocean_payback: wgpu::BindGroup,
     advect: wgpu::BindGroup,
+    ocean_fix_sums: wgpu::BindGroup,
+    ocean_fix_total: wgpu::BindGroup,
+    ocean_fix_apply: wgpu::BindGroup,
     ocean_melt: wgpu::BindGroup,
     ocean_mix: wgpu::BindGroup,
     bound_sea: wgpu::BindGroup,
     output: wgpu::BindGroup,
     air_reduce: [wgpu::BindGroup; 3],
     air_wind: wgpu::BindGroup,
+    eady_speed: wgpu::BindGroup,
     rain_bands: wgpu::BindGroup,
     rain_mix: wgpu::BindGroup,
     prepare: wgpu::BindGroup,
+    rain_cell: wgpu::BindGroup,
+    cre_spread: wgpu::BindGroup,
+    cre_sums: wgpu::BindGroup,
     humid_inflow: wgpu::BindGroup,
     humid_load: wgpu::BindGroup,
     /// The sub-steps from the first buffer of the humidity to the second,
     /// and back.
     humid_advect: [wgpu::BindGroup; 2],
-    /// The groups of the humidity after an even and an odd number of
+    /// The sub-steps of the diffusion of the vapor from the first buffer
+    /// of the humidity to the second, and back.
+    humid_vapor: [wgpu::BindGroup; 2],
+    /// The bound of the humidity after an even and an odd number of
     /// sub-steps.
-    humid_rows: [wgpu::BindGroup; 2],
     humid_apply: [wgpu::BindGroup; 2],
     humid_total: wgpu::BindGroup,
     humid_scale: wgpu::BindGroup,
+    humid_conv: wgpu::BindGroup,
+    /// The passes of the smoothing from the first buffer of the
+    /// convergence to the second, and back.
+    conv_smooth: [wgpu::BindGroup; 2],
+    humid_supply: wgpu::BindGroup,
     heat_prepare: wgpu::BindGroup,
     /// The sub-steps of the transport of heat from the first buffer of the
     /// temperature to the second, and back.
@@ -624,9 +709,26 @@ pub struct GpuPreviewModel {
     /// The seconds of the air so far: the reduction on the GPU with its
     /// readback, the dynamics on the CPU, and the upload.
     air_seconds: [f64; 3],
-    rates: wgpu::Buffer,
-    /// The rates of the inflow into the deep layer through each edge.
-    deep_rates: wgpu::Buffer,
+    /// The diffusion of the vapor, the sub-steps of its last step, and its
+    /// uniform.
+    vapor: Vapor,
+    vapor_substeps: usize,
+    vapor_uniform: wgpu::Buffer,
+    /// The running mean of the rain that heats the damped mode, the supply
+    /// of the rain, and the sums of the anvils of the rain bands.
+    lh: wgpu::Buffer,
+    supply: wgpu::Buffer,
+    cre: wgpu::Buffer,
+    /// The volume fluxes of the surface and the deep layer through each
+    /// edge, the vertical flux, the sum of the rates, and the thermocline
+    /// of each cell, and the cells of each part of the equatorial band and
+    /// the number of parts.
+    flux_top: wgpu::Buffer,
+    flux_deep: wgpu::Buffer,
+    circ: wgpu::Buffer,
+    part_start: wgpu::Buffer,
+    part_cells: wgpu::Buffer,
+    parts: u32,
     /// The temperature of the deep layer of each cell, in K.
     deep: wgpu::Buffer,
     areas: Vec<f64>,
@@ -690,7 +792,7 @@ impl GpuPreviewModel {
         let mut saved = saved;
         let psi = saved.streamfunction.clone();
         let mut air_state = std::mem::take(&mut saved.air);
-        isotherm_sim::model::untag_air(&mut air_state, n);
+        let carry = untag_air(&mut air_state, n);
         let water = std::mem::take(&mut saved.water);
         let (state, ledger) = saved.into_parts(grid.len())?;
         let setup = Setup::new(world, &grid, Params::earth());
@@ -705,14 +807,16 @@ impl GpuPreviewModel {
         let circulation =
             Circulation::resume(&grid, &setup, &start.temperature, &ledger.means, &psi);
         let air = make_air(&grid, &setup, &state, Some(&air_state));
-        GpuPreviewModel::build(
+        let mut model = GpuPreviewModel::build(
             gpu,
             grid,
             setup,
             (&state, &water),
             ledger,
             (circulation, air),
-        )
+        )?;
+        model.set_carry(&carry);
+        Ok(model)
     }
 
     fn build(
@@ -726,6 +830,7 @@ impl GpuPreviewModel {
         let n = grid.len();
         let solver = GpuSolver::new(gpu, &grid, setup.diffusion)?;
         let mut band_w = [0.0; 4];
+        let wave_speed = air.reference_wave_speed();
         let terrain: Vec<Terrain> = (0..n)
             .map(|i| {
                 let (lat, lon) = grid.lat_lon(i);
@@ -751,6 +856,12 @@ impl GpuPreviewModel {
                         setup.slope[i][1] as f32,
                         setup.slope[i][2] as f32,
                         setup.air_mass[i] as f32,
+                    ],
+                    rain: [
+                        rain_band(lat) as f32,
+                        rain_share(lat, wave_speed, setup.omega, setup.radius_m) as f32,
+                        (grid.area(i).sqrt() * setup.radius_m) as f32,
+                        0.0,
                     ],
                 }
             })
@@ -806,7 +917,7 @@ impl GpuPreviewModel {
         let step_uniform = gpu.uniform("isotherm step", &[0; size_of::<StepUniform>()]);
         let terrain = gpu.storage("isotherm terrain", bytemuck::cast_slice(&terrain));
         let state_buffer = gpu.storage("isotherm state", bytemuck::cast_slice(&cells));
-        let work = gpu.zeros("isotherm work", n as u64 * 44);
+        let work = gpu.zeros("isotherm work", n as u64 * 48);
         let partials = gpu.zeros(
             "isotherm partials",
             u64::from((n as u32).div_ceil(WIDE)) * 36,
@@ -847,19 +958,21 @@ impl GpuPreviewModel {
             "isotherm rain band weights",
             bytemuck::cast_slice(&rain_wts),
         );
-        let rain_sums = gpu.zeros("isotherm rain band sums", RAIN_BANDS as u64 * 16);
-        let rain_kernel: Vec<f32> =
-            rain_kernel(air.reference_wave_speed(), setup.omega, setup.radius_m)
-                .into_iter()
-                .map(|f| f as f32)
-                .collect();
+        let rain_sums = gpu.zeros("isotherm rain band sums", RAIN_BANDS as u64 * 32);
+        let kernel = rain_kernel(wave_speed, setup.omega, setup.radius_m);
+        let cre = gpu.storage(
+            "isotherm anvils",
+            bytemuck::cast_slice(&anvil_table(&grid, &kernel)),
+        );
+        let band_out = gpu.zeros("isotherm rain band values", RAIN_BANDS as u64 * 8);
+        let rain_kernel: Vec<f32> = kernel.into_iter().map(|f| f as f32).collect();
         let rain_kernel = gpu.storage(
             "isotherm rain band kernel",
             bytemuck::cast_slice(&rain_kernel),
         );
-        let air_in = gpu.zeros("isotherm air inputs", ((BANDS + cells_d) * 4) as u64);
+        let air_in = gpu.zeros("isotherm air inputs", ((BANDS + 2 * cells_d) * 4) as u64);
         let air_coarse = gpu.zeros("isotherm air modes", cells_d as u64 * 32);
-        let air_bands = gpu.zeros("isotherm air bands", BANDS as u64 * 16);
+        let air_bands = gpu.zeros("isotherm air bands", BANDS as u64 * 32);
         let cell_band = {
             let (first, second) = air.band_tables();
             let table: Vec<[f32; 2]> = first
@@ -886,8 +999,19 @@ impl GpuPreviewModel {
                 gpu.zeros("isotherm spline axis", 16),
             ),
         };
-        let rates = gpu.zeros("isotherm rates", n as u64 * 32);
-        let deep_rates = gpu.zeros("isotherm deep rates", n as u64 * 16);
+        let flux_top = gpu.zeros("isotherm surface fluxes", n as u64 * 16);
+        let flux_deep = gpu.zeros("isotherm deep fluxes", n as u64 * 16);
+        let circ = gpu.zeros("isotherm vertical flux", n as u64 * 16);
+        let payback = gpu.zeros("isotherm payback", n as u64 * 4);
+        let part_start = gpu.zeros("isotherm part starts", (n as u64 + 1) * 4);
+        let part_cells = gpu.zeros("isotherm part cells", n as u64 * 4);
+        let lh = gpu.zeros("isotherm rain heat", n as u64 * 4);
+        let supply = gpu.zeros("isotherm supply", n as u64 * 4);
+        let eady = gpu.zeros("isotherm eddy speed", n as u64 * 4);
+        let conv = [0, 1].map(|_| gpu.zeros("isotherm convergence", n as u64 * 4));
+        let vapor = Vapor::new(&grid, &setup, air.band_tables());
+        let vapor_edges = gpu.storage("isotherm vapor", bytemuck::cast_slice(&vapor.edges()));
+        let vapor_uniform = gpu.uniform("isotherm vapor", &[0; size_of::<VaporUniform>()]);
         let deep_values: Vec<f32> = state.deep.iter().map(|&x| x as f32).collect();
         let deep = gpu.storage("isotherm deep", bytemuck::cast_slice(&deep_values));
         let ocean_cells = gpu.zeros("isotherm ocean", n as u64 * 32);
@@ -935,8 +1059,13 @@ impl GpuPreviewModel {
             ocean_advance: pipeline("ocean_advance"),
             ocean_direction: pipeline("ocean_direction"),
             ocean_apply: pipeline("ocean_apply"),
+            ocean_frozen: pipeline("ocean_frozen"),
             advect_copy: pipeline("advect_copy"),
+            ocean_payback: pipeline("ocean_payback"),
             advect: pipeline("advect"),
+            ocean_fix_sums: pipeline("ocean_fix_sums"),
+            ocean_fix_total: pipeline("ocean_fix_total"),
+            ocean_fix_apply: pipeline("ocean_fix_apply"),
             ocean_melt: pipeline("ocean_melt"),
             ocean_mix: pipeline("ocean_mix"),
             bound_sea: pipeline("bound_sea"),
@@ -945,16 +1074,23 @@ impl GpuPreviewModel {
             air_band_sums: pipeline("air_band_sums"),
             air_blocks: pipeline("air_blocks"),
             air_wind: pipeline("air_wind"),
+            eady_speed: pipeline("eady_speed"),
             rain_bands: pipeline("rain_bands"),
             rain_mix: pipeline("rain_mix"),
             prepare: pipeline("prepare"),
+            rain_cell: pipeline("rain_cell"),
+            cre_spread: pipeline("cre_spread"),
+            cre_sums: pipeline("cre_sums"),
             humid_inflow: pipeline("humid_inflow"),
             humid_load: pipeline("humid_load"),
             humid_advect: pipeline("humid_advect"),
-            humid_rows: pipeline("humid_rows"),
+            humid_vapor: pipeline("humid_vapor"),
             humid_apply: pipeline("humid_apply"),
             humid_total: pipeline("humid_total"),
             humid_scale: pipeline("humid_scale"),
+            humid_conv: pipeline("humid_conv"),
+            conv_smooth: pipeline("conv_smooth"),
+            humid_supply: pipeline("humid_supply"),
             heat_prepare: pipeline("heat_prepare"),
             heat_advect: pipeline("heat_advect"),
             heat_change: pipeline("heat_change"),
@@ -1010,6 +1146,7 @@ impl GpuPreviewModel {
                     (20, &water_buffer),
                     (21, &rain),
                     (22, &wind),
+                    (60, &eady),
                 ],
             ),
             drift_velocity: gpu.group(
@@ -1071,6 +1208,7 @@ impl GpuPreviewModel {
                     (3, &state_buffer),
                     (13, &ocean_cells),
                     (15, &edges),
+                    (42, &deep),
                 ],
             ),
             ocean_advance: gpu.group(
@@ -1090,6 +1228,54 @@ impl GpuPreviewModel {
                 &p.ocean_apply,
                 &[(0, &consts), (3, &state_buffer), (13, &ocean_cells)],
             ),
+            ocean_frozen: gpu.group(
+                &p.ocean_frozen,
+                &[
+                    (0, &consts),
+                    (2, &terrain),
+                    (3, &state_buffer),
+                    (13, &ocean_cells),
+                    (15, &edges),
+                ],
+            ),
+            ocean_payback: gpu.group(
+                &p.ocean_payback,
+                &[
+                    (0, &consts),
+                    (2, &terrain),
+                    (13, &ocean_cells),
+                    (16, &circ_uniform),
+                    (69, &circ),
+                    (70, &payback),
+                    (71, &part_start),
+                    (72, &part_cells),
+                ],
+            ),
+            ocean_fix_sums: gpu.group(
+                &p.ocean_fix_sums,
+                &[
+                    (0, &consts),
+                    (2, &terrain),
+                    (3, &state_buffer),
+                    (7, &partials),
+                    (13, &ocean_cells),
+                    (16, &circ_uniform),
+                    (42, &deep),
+                ],
+            ),
+            ocean_fix_total: gpu.group(
+                &p.ocean_fix_total,
+                &[(0, &consts), (7, &partials), (8, &globals)],
+            ),
+            ocean_fix_apply: gpu.group(
+                &p.ocean_fix_apply,
+                &[
+                    (0, &consts),
+                    (3, &state_buffer),
+                    (8, &globals),
+                    (13, &ocean_cells),
+                ],
+            ),
             advect_copy: gpu.group(
                 &p.advect_copy,
                 &[
@@ -1107,22 +1293,16 @@ impl GpuPreviewModel {
                     (13, &ocean_cells),
                     (15, &edges),
                     (16, &circ_uniform),
-                    (19, &rates),
                     (42, &deep),
-                    (43, &deep_rates),
+                    (67, &flux_top),
+                    (68, &flux_deep),
+                    (69, &circ),
+                    (70, &payback),
                 ],
             ),
             ocean_melt: gpu.group(
                 &p.ocean_melt,
-                &[
-                    (0, &consts),
-                    (2, &terrain),
-                    (3, &state_buffer),
-                    (13, &ocean_cells),
-                    (15, &edges),
-                    (16, &circ_uniform),
-                    (42, &deep),
-                ],
+                &[(0, &consts), (3, &state_buffer), (13, &ocean_cells)],
             ),
             ocean_mix: gpu.group(
                 &p.ocean_mix,
@@ -1152,6 +1332,7 @@ impl GpuPreviewModel {
                     (1, &step_uniform),
                     (2, &terrain),
                     (3, &state_buffer),
+                    (4, &work),
                     (8, &globals),
                     (9, &sums),
                     (20, &water_buffer),
@@ -1161,7 +1342,14 @@ impl GpuPreviewModel {
             air_reduce: [
                 gpu.group(
                     &p.air_tsl,
-                    &[(0, &consts), (2, &terrain), (3, &state_buffer), (32, &tsl)],
+                    &[
+                        (0, &consts),
+                        (2, &terrain),
+                        (3, &state_buffer),
+                        (21, &rain),
+                        (32, &tsl),
+                        (58, &lh),
+                    ],
                 ),
                 gpu.group(
                     &p.air_band_sums,
@@ -1175,7 +1363,15 @@ impl GpuPreviewModel {
                 ),
                 gpu.group(
                     &p.air_blocks,
-                    &[(2, &terrain), (31, &air_uniform), (32, &tsl), (36, &air_in)],
+                    &[
+                        (0, &consts),
+                        (2, &terrain),
+                        (20, &water_buffer),
+                        (31, &air_uniform),
+                        (32, &tsl),
+                        (36, &air_in),
+                        (58, &lh),
+                    ],
                 ),
             ],
             air_wind: gpu.group(
@@ -1193,9 +1389,20 @@ impl GpuPreviewModel {
                     (41, &spline_axis),
                 ],
             ),
+            eady_speed: gpu.group(
+                &p.eady_speed,
+                &[
+                    (0, &consts),
+                    (2, &terrain),
+                    (38, &air_bands),
+                    (39, &cell_band),
+                    (60, &eady),
+                ],
+            ),
             rain_bands: gpu.group(
                 &p.rain_bands,
                 &[
+                    (0, &consts),
                     (3, &state_buffer),
                     (21, &rain),
                     (44, &rain_start),
@@ -1207,14 +1414,37 @@ impl GpuPreviewModel {
             rain_mix: gpu.group(
                 &p.rain_mix,
                 &[
+                    (0, &consts),
+                    (47, &rain_sums),
+                    (48, &rain_kernel),
+                    (62, &band_out),
+                ],
+            ),
+            rain_cell: gpu.group(
+                &p.rain_cell,
+                &[
+                    (0, &consts),
+                    (2, &terrain),
                     (3, &state_buffer),
+                    (20, &water_buffer),
+                    (21, &rain),
+                    (59, &supply),
+                    (62, &band_out),
+                ],
+            ),
+            cre_spread: gpu.group(
+                &p.cre_spread,
+                &[
                     (21, &rain),
                     (44, &rain_start),
                     (45, &rain_cells),
-                    (46, &rain_wts),
-                    (47, &rain_sums),
                     (48, &rain_kernel),
+                    (61, &cre),
                 ],
+            ),
+            cre_sums: gpu.group(
+                &p.cre_sums,
+                &[(4, &work), (44, &rain_start), (45, &rain_cells), (61, &cre)],
             ),
             prepare: gpu.group(
                 &p.prepare,
@@ -1223,7 +1453,6 @@ impl GpuPreviewModel {
                     (2, &terrain),
                     (15, &edges),
                     (16, &circ_uniform),
-                    (20, &water_buffer),
                     (21, &rain),
                     (22, &wind),
                     (23, &faces),
@@ -1244,7 +1473,12 @@ impl GpuPreviewModel {
             ),
             humid_load: gpu.group(
                 &p.humid_load,
-                &[(0, &consts), (20, &water_buffer), (30, &q[0])],
+                &[
+                    (0, &consts),
+                    (20, &water_buffer),
+                    (30, &q[0]),
+                    (59, &supply),
+                ],
             ),
             humid_advect: [0, 1].map(|k| {
                 gpu.group(
@@ -1260,16 +1494,16 @@ impl GpuPreviewModel {
                     ],
                 )
             }),
-            humid_rows: [0, 1].map(|k| {
+            humid_vapor: [0, 1].map(|k| {
                 gpu.group(
-                    &p.humid_rows,
+                    &p.humid_vapor,
                     &[
                         (0, &consts),
-                        (5, rows),
-                        (10, cols),
-                        (11, wts),
-                        (12, solver.hemispheres()),
+                        (15, &edges),
                         (29, &q[k]),
+                        (30, &q[1 - k]),
+                        (63, &vapor_edges),
+                        (64, &vapor_uniform),
                     ],
                 )
             }),
@@ -1279,7 +1513,6 @@ impl GpuPreviewModel {
                     &[
                         (0, &consts),
                         (2, &terrain),
-                        (6, solver.x()),
                         (7, &partials),
                         (20, &water_buffer),
                         (29, &q[k]),
@@ -1293,6 +1526,40 @@ impl GpuPreviewModel {
             humid_scale: gpu.group(
                 &p.humid_scale,
                 &[(0, &consts), (8, &globals), (20, &water_buffer)],
+            ),
+            humid_conv: gpu.group(
+                &p.humid_conv,
+                &[
+                    (0, &consts),
+                    (2, &terrain),
+                    (20, &water_buffer),
+                    (59, &supply),
+                    (66, &conv[0]),
+                ],
+            ),
+            conv_smooth: [0, 1].map(|k| {
+                gpu.group(
+                    &p.conv_smooth,
+                    &[
+                        (0, &consts),
+                        (2, &terrain),
+                        (15, &edges),
+                        (65, &conv[k]),
+                        (66, &conv[1 - k]),
+                    ],
+                )
+            }),
+            humid_supply: gpu.group(
+                &p.humid_supply,
+                &[
+                    (0, &consts),
+                    (2, &terrain),
+                    (4, &work),
+                    (20, &water_buffer),
+                    (22, &wind),
+                    (59, &supply),
+                    (65, &conv[CONVERGENCE_SMOOTH_PASSES % 2]),
+                ],
             ),
             heat_prepare: gpu.group(
                 &p.heat_prepare,
@@ -1365,8 +1632,18 @@ impl GpuPreviewModel {
             substeps: 1,
             humidity_substeps: 1,
             circ_uniform,
-            rates,
-            deep_rates,
+            vapor,
+            vapor_substeps: 1,
+            vapor_uniform,
+            lh,
+            supply,
+            cre,
+            flux_top,
+            flux_deep,
+            circ,
+            part_start,
+            part_cells,
+            parts: 0,
             deep,
             face_size: (n / 6).isqrt(),
             count: n as u32,
@@ -1397,24 +1674,46 @@ impl GpuPreviewModel {
         Ok(model)
     }
 
-    /// Uploads the circulation of the month: the rates of the inflow and of
-    /// the vertical flow, and the currents.
+    /// Uploads the circulation of the month: the volume fluxes, the
+    /// vertical flux, and the thermocline of each cell, the cells of the
+    /// parts of the equatorial band, and the currents.
     fn upload_circulation(&mut self) {
         let s = &self.setup;
-        let (inflow, substeps) = self.circulation.inflow();
+        let substeps = self.circulation.inflow().1;
         self.substeps = substeps;
         self.humidity_substeps = humidity::substeps(&self.grid, s, Some(&self.ledger.means));
-        let (deep_inflow, downwelling) = self.circulation.deep_inflow();
-        let rates: Vec<[f32; 8]> = inflow
-            .iter()
-            .zip(self.circulation.upwelling())
-            .zip(downwelling)
-            .map(|((r, &up), &down)| {
-                let [a, b, d, e] = r.map(|x| x as f32);
-                [a, b, d, e, up as f32, down as f32, 0.0, 0.0]
+        let (top, deep) = self.circulation.flux();
+        let (rise, stability) = self.circulation.vertical();
+        let (weight, part) = self.circulation.thermo_mix();
+        let f32s4 =
+            |v: &[[f64; 4]]| -> Vec<[f32; 4]> { v.iter().map(|r| r.map(|x| x as f32)).collect() };
+        let circ: Vec<[f32; 4]> = (0..self.grid.len())
+            .map(|i| {
+                let p = if part[i] == usize::MAX {
+                    -1.0
+                } else {
+                    part[i] as f64
+                };
+                [rise[i], stability[i], weight[i], p].map(|x| x as f32)
             })
             .collect();
-        let deep_rates: Vec<[f32; 4]> = deep_inflow.iter().map(|r| r.map(|x| x as f32)).collect();
+        let parts = part
+            .iter()
+            .filter(|&&p| p != usize::MAX)
+            .max()
+            .map_or(0, |p| p + 1);
+        let mut lists = vec![Vec::new(); parts];
+        for (i, &p) in part.iter().enumerate() {
+            if p != usize::MAX {
+                lists[p].push(i as u32);
+            }
+        }
+        let mut starts = vec![0u32];
+        for list in &lists {
+            starts.push(starts.last().copied().unwrap_or(0) + list.len() as u32);
+        }
+        let cells: Vec<u32> = lists.concat();
+        self.parts = parts as u32;
         let [ce, cn] = &mut self.current;
         for (i, c) in self.circulation.current().iter().enumerate() {
             let (east, north) = east_north(self.grid.center(i));
@@ -1428,8 +1727,13 @@ impl GpuPreviewModel {
             deep_capacity: self.circulation.deep_capacity() as f32,
         };
         let queue = &self.gpu.queue;
-        queue.write_buffer(&self.rates, 0, bytemuck::cast_slice(&rates));
-        queue.write_buffer(&self.deep_rates, 0, bytemuck::cast_slice(&deep_rates));
+        queue.write_buffer(&self.flux_top, 0, bytemuck::cast_slice(&f32s4(top)));
+        queue.write_buffer(&self.flux_deep, 0, bytemuck::cast_slice(&f32s4(deep)));
+        queue.write_buffer(&self.circ, 0, bytemuck::cast_slice(&circ));
+        queue.write_buffer(&self.part_start, 0, bytemuck::cast_slice(&starts));
+        if !cells.is_empty() {
+            queue.write_buffer(&self.part_cells, 0, bytemuck::cast_slice(&cells));
+        }
         queue.write_buffer(&self.circ_uniform, 0, bytemuck::bytes_of(&uniform));
     }
 
@@ -1443,8 +1747,15 @@ impl GpuPreviewModel {
     /// depth of the sea, the air mass, the circulation, and the currents of the month.
     pub fn host_bytes(n: usize) -> u64 {
         use isotherm_sim::{circulation, gyre};
-        let per_cell =
-            8 + Grid::bytes_per_cell() + 1 + 3 * 8 + (circulation::F64_PER_CELL * 8) as u64 + 2 * 4;
+        // The cells and the edges of the diffusion of the vapor.
+        let vapor = 48 + 32 + 64;
+        let per_cell = 8
+            + Grid::bytes_per_cell()
+            + 1
+            + 3 * 8
+            + (circulation::F64_PER_CELL * 8) as u64
+            + 2 * 4
+            + vapor;
         (6 * n * n) as u64 * per_cell + gyre::bytes(n) + gyre::factor_bytes(n) + Air::bytes(n)
     }
 
@@ -1456,6 +1767,7 @@ impl GpuPreviewModel {
             + self.setup.heap_bytes()
             + self.circulation.heap_bytes()
             + self.air.heap_bytes()
+            + self.vapor.heap_bytes()
             + self
                 .current
                 .iter()
@@ -1566,11 +1878,14 @@ impl GpuPreviewModel {
             pass.dispatch_workgroups((self.air_cells as u32).div_ceil(GROUP), 1, 1);
         }
         gpu.queue.submit([encoder.finish()]);
-        let size = ((BANDS + self.air_cells) * 4) as u64;
+        let cells = self.air_cells;
+        let size = ((BANDS + 2 * cells) * 4) as u64;
         let bytes = gpu.read(&[(&self.air_in, size)])?;
         let inputs: Vec<f64> = f32s(&bytes[0]).iter().map(|&x| f64::from(x)).collect();
         let read = std::time::Instant::now();
-        self.air.set_reduced(&inputs[..BANDS], &inputs[BANDS..]);
+        self.air
+            .set_reduced(&inputs[..BANDS], &inputs[BANDS..BANDS + cells]);
+        self.air.set_reduced_weight(&inputs[BANDS + cells..]);
         self.air.advance(self.setup.dt);
         let advanced = std::time::Instant::now();
         if !self.air.is_healthy() {
@@ -1599,8 +1914,17 @@ impl GpuPreviewModel {
             .collect();
         let zonal = self.air.zonal();
         let bands: Vec<[f32; 4]> = (0..BANDS)
-            .map(|k| [zonal.u2[k], zonal.v_surface[k], zonal.slp_pa[k], psi_z[k]].map(|x| x as f32))
+            .flat_map(|k| {
+                [
+                    [zonal.u2[k], zonal.v_surface[k], zonal.slp_pa[k], psi_z[k]].map(|x| x as f32),
+                    [zonal.u1[k] as f32, 0.0, 0.0, 0.0],
+                ]
+            })
             .collect();
+        let (vapor, vapor_substeps) = self.vapor.uniform(&zonal.u1, &zonal.u2);
+        self.vapor_substeps = vapor_substeps;
+        gpu.queue
+            .write_buffer(&self.vapor_uniform, 0, bytemuck::bytes_of(&vapor));
         gpu.queue
             .write_buffer(&self.heat_uniform, 0, bytemuck::bytes_of(&heat));
         gpu.queue
@@ -1624,6 +1948,9 @@ impl GpuPreviewModel {
             pass.set_pipeline(&p.air_wind);
             pass.set_bind_group(0, &g.air_wind, &[]);
             pass.dispatch_workgroups(cells, 1, 1);
+            pass.set_pipeline(&p.eady_speed);
+            pass.set_bind_group(0, &g.eady_speed, &[]);
+            pass.dispatch_workgroups(cells, 1, 1);
             pass.set_pipeline(&p.rain_bands);
             pass.set_bind_group(0, &g.rain_bands, &[]);
             pass.dispatch_workgroups(RAIN_BANDS as u32, 1, 1);
@@ -1633,12 +1960,22 @@ impl GpuPreviewModel {
             pass.set_pipeline(&p.prepare);
             pass.set_bind_group(0, &g.prepare, &[]);
             pass.dispatch_workgroups(cells, 1, 1);
+            pass.set_pipeline(&p.rain_cell);
+            pass.set_bind_group(0, &g.rain_cell, &[]);
+            pass.dispatch_workgroups(cells, 1, 1);
+            // The anvils of the step before heat the air of the rain bands.
+            pass.set_pipeline(&p.cre_spread);
+            pass.set_bind_group(0, &g.cre_spread, &[]);
+            pass.dispatch_workgroups(RAIN_BANDS as u32, 1, 1);
             pass.set_pipeline(&p.physics);
             pass.set_bind_group(0, &g.physics, &[]);
             pass.dispatch_workgroups(self.count.div_ceil(WIDE), 1, 1);
             pass.set_pipeline(&p.finish);
             pass.set_bind_group(0, &g.finish, &[]);
             pass.dispatch_workgroups(1, 1, 1);
+            pass.set_pipeline(&p.cre_sums);
+            pass.set_bind_group(0, &g.cre_sums, &[]);
+            pass.dispatch_workgroups(RAIN_BANDS as u32, 1, 1);
         }
         encoder.copy_buffer_to_buffer(&self.globals, 0, self.solver.hemispheres(), 0, 8);
         let mut pass = encoder.begin_compute_pass(&Default::default());
@@ -1709,20 +2046,39 @@ impl GpuPreviewModel {
             pass.set_pipeline(&p.ocean_apply);
             pass.set_bind_group(0, &g.ocean_apply, &[]);
             pass.dispatch_workgroups(cells, 1, 1);
+            pass.set_pipeline(&p.ocean_frozen);
+            pass.set_bind_group(0, &g.ocean_frozen, &[]);
+            pass.dispatch_workgroups(cells, 1, 1);
         }
         for _ in 0..self.substeps {
             pass.set_pipeline(&p.advect_copy);
             pass.set_bind_group(0, &g.advect_copy, &[]);
             pass.dispatch_workgroups(cells, 1, 1);
+            if self.parts > 0 {
+                pass.set_pipeline(&p.ocean_payback);
+                pass.set_bind_group(0, &g.ocean_payback, &[]);
+                pass.dispatch_workgroups(self.parts, 1, 1);
+            }
             pass.set_pipeline(&p.advect);
             pass.set_bind_group(0, &g.advect, &[]);
             pass.dispatch_workgroups(cells, 1, 1);
         }
-        pass.set_pipeline(&p.ocean_melt);
-        pass.set_bind_group(0, &g.ocean_melt, &[]);
-        pass.dispatch_workgroups(cells, 1, 1);
         pass.set_pipeline(&p.ocean_mix);
         pass.set_bind_group(0, &g.ocean_mix, &[]);
+        pass.dispatch_workgroups(cells, 1, 1);
+        // A global fixer takes the heat that the numerics of the transport
+        // made out of the open water.
+        pass.set_pipeline(&p.ocean_fix_sums);
+        pass.set_bind_group(0, &g.ocean_fix_sums, &[]);
+        pass.dispatch_workgroups(self.count.div_ceil(WIDE), 1, 1);
+        pass.set_pipeline(&p.ocean_fix_total);
+        pass.set_bind_group(0, &g.ocean_fix_total, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+        pass.set_pipeline(&p.ocean_fix_apply);
+        pass.set_bind_group(0, &g.ocean_fix_apply, &[]);
+        pass.dispatch_workgroups(cells, 1, 1);
+        pass.set_pipeline(&p.ocean_melt);
+        pass.set_bind_group(0, &g.ocean_melt, &[]);
         pass.dispatch_workgroups(cells, 1, 1);
         pass.set_pipeline(&p.bound_sea);
         pass.set_bind_group(0, &g.bound_sea, &[]);
@@ -1739,12 +2095,13 @@ impl GpuPreviewModel {
             pass.set_bind_group(0, &g.humid_advect[k % 2], &[]);
             pass.dispatch_workgroups(cells, 1, 1);
         }
-        let last = self.humidity_substeps % 2;
-        pass.set_pipeline(&p.humid_rows);
-        pass.set_bind_group(0, &g.humid_rows[last], &[]);
-        pass.dispatch_workgroups(cells, 1, 1);
-        self.solver
-            .encode_in(&mut pass, isotherm_sim::model::HUMIDITY_CYCLES as u32);
+        pass.set_pipeline(&p.humid_vapor);
+        for k in 0..self.vapor_substeps {
+            let at = (self.humidity_substeps + k) % 2;
+            pass.set_bind_group(0, &g.humid_vapor[at], &[]);
+            pass.dispatch_workgroups(cells, 1, 1);
+        }
+        let last = (self.humidity_substeps + self.vapor_substeps) % 2;
         pass.set_pipeline(&p.humid_apply);
         pass.set_bind_group(0, &g.humid_apply[last], &[]);
         pass.dispatch_workgroups(self.count.div_ceil(WIDE), 1, 1);
@@ -1753,6 +2110,19 @@ impl GpuPreviewModel {
         pass.dispatch_workgroups(1, 1, 1);
         pass.set_pipeline(&p.humid_scale);
         pass.set_bind_group(0, &g.humid_scale, &[]);
+        pass.dispatch_workgroups(cells, 1, 1);
+        // The convergence of the vapor and the evaporation feed the rain of
+        // the next step.
+        pass.set_pipeline(&p.humid_conv);
+        pass.set_bind_group(0, &g.humid_conv, &[]);
+        pass.dispatch_workgroups(cells, 1, 1);
+        pass.set_pipeline(&p.conv_smooth);
+        for k in 0..CONVERGENCE_SMOOTH_PASSES {
+            pass.set_bind_group(0, &g.conv_smooth[k % 2], &[]);
+            pass.dispatch_workgroups(cells, 1, 1);
+        }
+        pass.set_pipeline(&p.humid_supply);
+        pass.set_bind_group(0, &g.humid_supply, &[]);
         pass.dispatch_workgroups(cells, 1, 1);
         pass.set_pipeline(&p.output);
         pass.set_bind_group(0, &g.output, &[]);
@@ -1980,6 +2350,45 @@ impl GpuPreviewModel {
         self.upload_circulation();
     }
 
+    /// The state that a step carries to the next step, as the CPU saves it
+    /// after the air: the running mean of the rain and the supply of each
+    /// cell, the sums of the anvils of each rain band, and the
+    /// streamfunction of the damped mode.
+    fn carry(&self) -> Result<Vec<f64>, String> {
+        let n = self.count as usize;
+        let read = self.gpu.read(&[
+            (&self.lh, n as u64 * 4),
+            (&self.supply, n as u64 * 4),
+            (&self.cre, RAIN_BANDS as u64 * 4),
+        ])?;
+        let mut carry: Vec<f64> = read
+            .iter()
+            .flat_map(|bytes| f32s(bytes))
+            .map(f64::from)
+            .collect();
+        carry.extend_from_slice(self.air.psi_parts().0);
+        Ok(carry)
+    }
+
+    /// Sets the state that a step carries to the next step from `carry`,
+    /// as [`GpuPreviewModel::carry`] gives it. A carry of another length
+    /// leaves the state at the start.
+    fn set_carry(&mut self, carry: &[f64]) {
+        let n = self.count as usize;
+        if carry.len() != carry_len(self.face_size) {
+            return;
+        }
+        let (rain, rest) = carry.split_at(n);
+        let (supply, rest) = rest.split_at(n);
+        let (anvils, psi) = rest.split_at(RAIN_BANDS);
+        let f32s = |v: &[f64]| -> Vec<f32> { v.iter().map(|&x| x as f32).collect() };
+        let queue = &self.gpu.queue;
+        queue.write_buffer(&self.lh, 0, bytemuck::cast_slice(&f32s(rain)));
+        queue.write_buffer(&self.supply, 0, bytemuck::cast_slice(&f32s(supply)));
+        queue.write_buffer(&self.cre, 0, bytemuck::cast_slice(&f32s(anvils)));
+        self.air.set_psi_d(psi);
+    }
+
     /// The circulation of the run.
     pub fn circulation(&self) -> &Circulation {
         &self.circulation
@@ -2067,6 +2476,13 @@ impl Stepper for GpuPreviewModel {
             self.ledger.end = Some(RunEnd::Failed);
         }
         let mut air = self.air.state();
+        match self.carry() {
+            Ok(carry) => air.extend(carry),
+            Err(error) => {
+                self.failure.get_or_insert(error);
+                self.ledger.end = Some(RunEnd::Failed);
+            }
+        }
         air.push(isotherm_sim::preview::PREVIEW_TAG);
         RunState::from_parts(
             self.face_size,
