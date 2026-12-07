@@ -1,0 +1,343 @@
+//! A painted area on a grid of a tangent plane: the even-odd fill of its
+//! rings, the distance to its edge, and the lay of a brush over texel
+//! rectangles.
+
+use crate::cube::FACES;
+use crate::heightmap::{Heightmap, TexelRect};
+use crate::math::{V3, add, cross, dot, normalize, scale};
+
+/// A plane tangent to the sphere at the middle of the area. A place has
+/// the angles from the middle to the east and to the north.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Plane {
+    pub center: V3,
+    pub east: V3,
+    pub north: V3,
+}
+
+impl Plane {
+    pub fn new(center: V3) -> Plane {
+        let up = if center[2].abs() > 0.9 {
+            [1.0, 0.0, 0.0]
+        } else {
+            [0.0, 0.0, 1.0]
+        };
+        let east = normalize(cross(up, center));
+        Plane {
+            center,
+            east,
+            north: cross(center, east),
+        }
+    }
+
+    pub fn dir_at(self, x: f64, y: f64) -> V3 {
+        normalize(add(
+            self.center,
+            add(scale(self.east, x.tan()), scale(self.north, y.tan())),
+        ))
+    }
+
+    pub fn to_plane(self, p: V3) -> (f64, f64) {
+        let c = dot(p, self.center);
+        (dot(p, self.east).atan2(c), dot(p, self.north).atan2(c))
+    }
+}
+
+/// A painted area on a grid of its plane. Row `j` and column `i` hold the
+/// place `(origin.0 + i * cell, origin.1 + j * cell)`, which is the place
+/// `first` of a grid of spacing `cell` fixed to the center of the plane.
+#[derive(Clone, Debug)]
+pub(crate) struct AreaGrid {
+    #[allow(dead_code)]
+    pub plane: Plane,
+    pub origin: (f64, f64),
+    pub first: (i64, i64),
+    pub cell: f64,
+    pub size: (usize, usize),
+    /// The far corner of the area and its pad, on the plane.
+    pub end: (f64, f64),
+    /// The signed distance of each place to the painted edge, in radians.
+    /// It is positive inside the area.
+    pub signed: Vec<f64>,
+}
+
+impl AreaGrid {
+    /// The grid of the area of `rings`, with room for `pad` radians
+    /// around it. `cell_of` takes the bounds of the rings on the plane,
+    /// `[x0, y0, x1, y1]`, and gives the spacing of the grid.
+    pub fn new(
+        plane: Plane,
+        rings: &[Vec<V3>],
+        pad: f64,
+        cell_of: impl FnOnce([f64; 4]) -> f64,
+    ) -> AreaGrid {
+        let rings: Vec<Vec<(f64, f64)>> = (rings.iter())
+            .map(|ring| ring.iter().map(|&p| plane.to_plane(p)).collect())
+            .collect();
+        let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for &(x, y) in rings.iter().flatten() {
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+        }
+        let cell = cell_of([x0, y0, x1, y1]);
+        let first = (
+            ((x0 - pad) / cell).floor() as i64,
+            ((y0 - pad) / cell).floor() as i64,
+        );
+        let (x0, y0) = (first.0 as f64 * cell, first.1 as f64 * cell);
+        let (x1, y1) = (x1 + pad, y1 + pad);
+        let nx = ((x1 - x0) / cell).ceil() as usize + 1;
+        let ny = ((y1 - y0) / cell).ceil() as usize + 1;
+        let inside = fill(&rings, (x0, y0), cell, nx, ny);
+        let d = chamfer(&inside, nx, ny);
+        let signed = (0..nx * ny)
+            .map(|k| if inside[k] { d[k] } else { -d[k] } * cell)
+            .collect();
+        AreaGrid {
+            plane,
+            origin: (x0, y0),
+            first,
+            cell,
+            size: (nx, ny),
+            end: (x1, y1),
+            signed,
+        }
+    }
+
+    /// The signed distance to the painted edge at unit direction `p`, in
+    /// radians, by bilinear interpolation of the grid.
+    #[allow(dead_code)]
+    pub fn signed_at(&self, p: V3) -> f64 {
+        let (x, y) = self.plane.to_plane(p);
+        bilinear(&self.signed, self.origin, self.cell, self.size, x, y)
+    }
+}
+
+/// The value of a grid at a place of the plane, by bilinear interpolation.
+/// A place outside the grid takes the value of the nearest edge.
+pub(crate) fn bilinear(
+    values: &[f64],
+    origin: (f64, f64),
+    cell: f64,
+    (nx, ny): (usize, usize),
+    x: f64,
+    y: f64,
+) -> f64 {
+    let fx = ((x - origin.0) / cell).clamp(0.0, (nx - 1) as f64);
+    let fy = ((y - origin.1) / cell).clamp(0.0, (ny - 1) as f64);
+    let (i, j) = ((fx as usize).min(nx - 2), (fy as usize).min(ny - 2));
+    let (tx, ty) = (fx - i as f64, fy - j as f64);
+    let at = |i: usize, j: usize| values[j * nx + i];
+    let a = at(i, j) + (at(i + 1, j) - at(i, j)) * tx;
+    let b = at(i, j + 1) + (at(i + 1, j + 1) - at(i, j + 1)) * tx;
+    a + (b - a) * ty
+}
+
+/// Which places of a grid are inside `rings`: the even-odd rule along each
+/// row.
+pub(crate) fn fill(
+    rings: &[Vec<(f64, f64)>],
+    (x0, y0): (f64, f64),
+    cell: f64,
+    nx: usize,
+    ny: usize,
+) -> Vec<bool> {
+    let mut inside = vec![false; nx * ny];
+    for j in 0..ny {
+        let y = y0 + j as f64 * cell;
+        let mut xs: Vec<f64> = Vec::new();
+        for ring in rings {
+            for k in 0..ring.len() {
+                let (a, b) = (ring[k], ring[(k + 1) % ring.len()]);
+                if (a.1 > y) != (b.1 > y) {
+                    xs.push(a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0));
+                }
+            }
+        }
+        xs.sort_by(f64::total_cmp);
+        for pair in xs.chunks(2) {
+            if pair.len() < 2 {
+                continue;
+            }
+            let i0 = ((pair[0] - x0) / cell).ceil().max(0.0) as usize;
+            let i1 = (((pair[1] - x0) / cell).floor() as i64).min(nx as i64 - 1);
+            for i in i0..=(i1.max(-1) as usize).min(nx - 1) {
+                if i1 >= 0 {
+                    inside[j * nx + i] = true;
+                }
+            }
+        }
+    }
+    inside
+}
+
+/// The largest value within `reach` cells along each axis of a grid.
+pub(crate) fn max_filter(v: &[f64], nx: usize, ny: usize, reach: usize) -> Vec<f64> {
+    let mut rows = vec![f64::MIN; v.len()];
+    for j in 0..ny {
+        for i in 0..nx {
+            let (a, b) = (i.saturating_sub(reach), (i + reach).min(nx - 1));
+            rows[j * nx + i] = v[j * nx + a..=j * nx + b]
+                .iter()
+                .fold(f64::MIN, |m, &x| m.max(x));
+        }
+    }
+    let mut out = vec![f64::MIN; v.len()];
+    for j in 0..ny {
+        for i in 0..nx {
+            let (a, b) = (j.saturating_sub(reach), (j + reach).min(ny - 1));
+            out[j * nx + i] = (a..=b).fold(f64::MIN, |m, jj| m.max(rows[jj * nx + i]));
+        }
+    }
+    out
+}
+
+/// The distance of each cell of a grid to the nearest cell of the other
+/// kind, in cells, by two passes of a chamfer of 3 by 3 cells.
+pub(crate) fn chamfer(inside: &[bool], nx: usize, ny: usize) -> Vec<f64> {
+    let big = 1e9;
+    let mut d: Vec<f64> = vec![big; nx * ny];
+    for j in 0..ny {
+        for i in 0..nx {
+            let k = j * nx + i;
+            let edge = [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)]
+                .iter()
+                .any(|&(di, dj)| {
+                    let (x, y) = (i as i64 + di, j as i64 + dj);
+                    x >= 0
+                        && y >= 0
+                        && x < nx as i64
+                        && y < ny as i64
+                        && inside[y as usize * nx + x as usize] != inside[k]
+                });
+            if edge {
+                d[k] = 0.5;
+            }
+        }
+    }
+    let s = std::f64::consts::SQRT_2;
+    let pass = |d: &mut Vec<f64>, forward: bool| {
+        let steps: [(i64, i64, f64); 4] = if forward {
+            [(-1, 0, 1.0), (0, -1, 1.0), (-1, -1, s), (1, -1, s)]
+        } else {
+            [(1, 0, 1.0), (0, 1, 1.0), (1, 1, s), (-1, 1, s)]
+        };
+        let rows: Vec<usize> = if forward {
+            (0..ny).collect()
+        } else {
+            (0..ny).rev().collect()
+        };
+        for j in rows {
+            let cols: Vec<usize> = if forward {
+                (0..nx).collect()
+            } else {
+                (0..nx).rev().collect()
+            };
+            for i in cols {
+                let k = j * nx + i;
+                for &(di, dj, w) in &steps {
+                    let (x, y) = (i as i64 + di, j as i64 + dj);
+                    if x >= 0 && y >= 0 && x < nx as i64 && y < ny as i64 {
+                        let q = d[y as usize * nx + x as usize] + w;
+                        if q < d[k] {
+                            d[k] = q;
+                        }
+                    }
+                }
+            }
+        }
+    };
+    pass(&mut d, true);
+    pass(&mut d, false);
+    d
+}
+
+impl Heightmap {
+    /// Lays a brush over the texels of `rects`, in threads. `level_of`
+    /// takes the level of a texel from before the stroke, or from `ground`
+    /// if it is given, and the unit direction of the texel, and gives its
+    /// new level. Returns the number of texels that changed and the
+    /// rectangle of each face that holds them.
+    pub(crate) fn lay_over(
+        &mut self,
+        rects: &[[Option<TexelRect>; FACES]],
+        ground: Option<&Heightmap>,
+        level_of: impl Fn(u16, V3) -> u16 + Sync,
+    ) -> (usize, [Option<TexelRect>; FACES]) {
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let level_of = &level_of;
+        let mut changed = 0;
+        let mut touched: [Option<TexelRect>; FACES] = [None; FACES];
+        for face_rects in rects {
+            for (face, &rect) in face_rects.iter().enumerate() {
+                let Some(rect) = rect else { continue };
+                let rows: Vec<usize> = (rect.y0..rect.y1).collect();
+                let chunk = rows.len().div_ceil(threads).max(1);
+                let map = &*self;
+                let sets: Vec<Vec<(usize, usize, u16)>> = std::thread::scope(|scope| {
+                    let handles: Vec<_> = (rows.chunks(chunk))
+                        .map(|ys| {
+                            scope.spawn(move || {
+                                let mut out = Vec::new();
+                                for &y in ys {
+                                    for x in rect.x0..rect.x1 {
+                                        let p = map.texel_dir(face, x, y);
+                                        let start = match ground {
+                                            Some(g) => g.get(face, x as i64, y as i64),
+                                            None => map.level_before(face, x, y),
+                                        };
+                                        let new = level_of(start, p);
+                                        if new != map.get(face, x as i64, y as i64) {
+                                            out.push((x, y, new));
+                                        }
+                                    }
+                                }
+                                out
+                            })
+                        })
+                        .collect();
+                    handles.into_iter().map(|h| h.join().unwrap()).collect()
+                });
+                for (x, y, level) in sets.into_iter().flatten() {
+                    self.set(face, x, y, level);
+                    changed += 1;
+                    let t = TexelRect {
+                        x0: x,
+                        y0: y,
+                        x1: x + 1,
+                        y1: y + 1,
+                    };
+                    touched[face] = Some(match touched[face] {
+                        Some(old) => TexelRect::union(old, t),
+                        None => t,
+                    });
+                }
+            }
+        }
+        (changed, touched)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signed_distance_is_positive_inside() {
+        let plane = Plane::new([0.0, 0.0, 1.0]);
+        let r = 0.1;
+        let ring: Vec<V3> = (0..64)
+            .map(|k| {
+                let a = std::f64::consts::TAU * k as f64 / 64.0;
+                plane.dir_at(r * a.cos(), r * a.sin())
+            })
+            .collect();
+        let grid = AreaGrid::new(plane, &[ring], 0.05, |_| 0.002);
+        let middle = grid.signed_at(plane.center);
+        assert!((middle - r).abs() < 0.01, "{middle}");
+        assert!(grid.signed_at(plane.dir_at(0.13, 0.0)) < 0.0);
+        assert!(grid.signed_at(plane.dir_at(0.0, 0.07)) > 0.0);
+    }
+}

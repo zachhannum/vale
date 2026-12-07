@@ -14,6 +14,7 @@ use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
+use crate::area::{AreaGrid, Plane, bilinear, chamfer, max_filter};
 use crate::cube::{Elevation, FACES};
 use crate::erode::{ErodeBrush, ErodeStep, Erosion};
 use crate::flow::Window;
@@ -21,7 +22,7 @@ use crate::heightmap::{Heightmap, Limits, TexelRect, hash, noise3};
 use crate::islands::fractal_with;
 use crate::line::{smoothstep, unit};
 use crate::margin::circle_window;
-use crate::math::{V3, add, angle, cross, dot, normalize, scale};
+use crate::math::{V3, add, angle, normalize, scale};
 
 /// The height of the highest peak above the ground from before the stroke,
 /// in meters, and its limits.
@@ -249,27 +250,6 @@ const INNER_FLOOR: f64 = 1.5;
 const SALT_TROUGH: u32 = 0x74_7267;
 const SALT_SINK: u32 = 0x73_6e6b;
 
-/// The largest value within `reach` cells along each axis of a grid.
-fn max_filter(v: &[f64], nx: usize, ny: usize, reach: usize) -> Vec<f64> {
-    let mut rows = vec![f64::MIN; v.len()];
-    for j in 0..ny {
-        for i in 0..nx {
-            let (a, b) = (i.saturating_sub(reach), (i + reach).min(nx - 1));
-            rows[j * nx + i] = v[j * nx + a..=j * nx + b]
-                .iter()
-                .fold(f64::MIN, |m, &x| m.max(x));
-        }
-    }
-    let mut out = vec![f64::MIN; v.len()];
-    for j in 0..ny {
-        for i in 0..nx {
-            let (a, b) = (j.saturating_sub(reach), (j + reach).min(ny - 1));
-            out[j * nx + i] = (a..=b).fold(f64::MIN, |m, jj| m.max(rows[jj * nx + i]));
-        }
-    }
-    out
-}
-
 /// The mean within `reach` cells along each axis of a grid.
 fn box_blur(v: &[f64], nx: usize, ny: usize, reach: usize) -> Vec<f64> {
     let pass = |v: &[f64], along_x: bool| {
@@ -385,43 +365,6 @@ struct Bed {
     floor: f64,
 }
 
-/// A plane tangent to the sphere at the middle of the area. A place has
-/// the angles from the middle to the east and to the north.
-#[derive(Clone, Copy, Debug)]
-struct Plane {
-    center: V3,
-    east: V3,
-    north: V3,
-}
-
-impl Plane {
-    fn new(center: V3) -> Plane {
-        let up = if center[2].abs() > 0.9 {
-            [1.0, 0.0, 0.0]
-        } else {
-            [0.0, 0.0, 1.0]
-        };
-        let east = normalize(cross(up, center));
-        Plane {
-            center,
-            east,
-            north: cross(center, east),
-        }
-    }
-
-    fn dir_at(self, x: f64, y: f64) -> V3 {
-        normalize(add(
-            self.center,
-            add(scale(self.east, x.tan()), scale(self.north, y.tan())),
-        ))
-    }
-
-    fn to_plane(self, p: V3) -> (f64, f64) {
-        let c = dot(p, self.center);
-        (dot(p, self.east).atan2(c), dot(p, self.north).atan2(c))
-    }
-}
-
 /// The mountains of an area, ready to lay.
 #[derive(Clone, Debug)]
 pub struct Mountains {
@@ -474,66 +417,6 @@ fn smooth2(x: f64, y: f64, size: f64, seed: u32) -> f64 {
     noise3([x / size, y / size, 0.37], seed)[0]
 }
 
-/// The distance of each cell of a grid to the nearest cell of the other
-/// kind, in cells, by two passes of a chamfer of 3 by 3 cells.
-fn chamfer(inside: &[bool], nx: usize, ny: usize) -> Vec<f64> {
-    let big = 1e9;
-    let mut d: Vec<f64> = vec![big; nx * ny];
-    for j in 0..ny {
-        for i in 0..nx {
-            let k = j * nx + i;
-            let edge = [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)]
-                .iter()
-                .any(|&(di, dj)| {
-                    let (x, y) = (i as i64 + di, j as i64 + dj);
-                    x >= 0
-                        && y >= 0
-                        && x < nx as i64
-                        && y < ny as i64
-                        && inside[y as usize * nx + x as usize] != inside[k]
-                });
-            if edge {
-                d[k] = 0.5;
-            }
-        }
-    }
-    let s = std::f64::consts::SQRT_2;
-    let pass = |d: &mut Vec<f64>, forward: bool| {
-        let steps: [(i64, i64, f64); 4] = if forward {
-            [(-1, 0, 1.0), (0, -1, 1.0), (-1, -1, s), (1, -1, s)]
-        } else {
-            [(1, 0, 1.0), (0, 1, 1.0), (1, 1, s), (-1, 1, s)]
-        };
-        let rows: Vec<usize> = if forward {
-            (0..ny).collect()
-        } else {
-            (0..ny).rev().collect()
-        };
-        for j in rows {
-            let cols: Vec<usize> = if forward {
-                (0..nx).collect()
-            } else {
-                (0..nx).rev().collect()
-            };
-            for i in cols {
-                let k = j * nx + i;
-                for &(di, dj, w) in &steps {
-                    let (x, y) = (i as i64 + di, j as i64 + dj);
-                    if x >= 0 && y >= 0 && x < nx as i64 && y < ny as i64 {
-                        let q = d[y as usize * nx + x as usize] + w;
-                        if q < d[k] {
-                            d[k] = q;
-                        }
-                    }
-                }
-            }
-        }
-    };
-    pass(&mut d, true);
-    pass(&mut d, false);
-    d
-}
-
 impl Mountains {
     /// Grows the rivers of an area and builds its mountains. `map` holds the
     /// ground from before the stroke, and `face_size` is its face size.
@@ -565,68 +448,29 @@ impl Mountains {
         let reach = all.iter().map(|&p| angle(p, middle)).fold(0.0, f64::max);
         let plane = Plane::new(area.anchor);
         let seed = crate::hotspot::place_seed(area.seed, area.anchor);
-        let rings: Vec<Vec<(f64, f64)>> = (area.rings.iter())
-            .map(|ring| ring.iter().map(|&p| plane.to_plane(p)).collect())
-            .collect();
-
-        // The lattice over the area, with room for the foot outside it.
+        // The lattice over the area, with room for the foot outside it. The
+        // lattice points are on a grid fixed to the anchor.
         let pad = 0.1 * s;
-        let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-        for &(x, y) in rings.iter().flatten() {
-            x0 = x0.min(x);
-            y0 = y0.min(y);
-            x1 = x1.max(x);
-            y1 = y1.max(y);
-        }
         let texel = std::f64::consts::FRAC_PI_2 / map.face_size() as f64;
-        let mut cell = (NODE * s).max(texel);
-        while ((x1 - x0 + 2.0 * pad) / cell).ceil() * ((y1 - y0 + 2.0 * pad) / cell).ceil()
-            > MOST_NODES as f64
-        {
-            cell *= 2.0;
-        }
-        // The lattice points are on a grid fixed to the anchor.
-        let first = (
-            ((x0 - pad) / cell).floor() as i64,
-            ((y0 - pad) / cell).floor() as i64,
-        );
-        let (x0, y0) = (first.0 as f64 * cell, first.1 as f64 * cell);
-        let (x1, y1) = (x1 + pad, y1 + pad);
-        let nx = ((x1 - x0) / cell).ceil() as usize + 1;
-        let ny = ((y1 - y0) / cell).ceil() as usize + 1;
+        let grid = AreaGrid::new(plane, &area.rings, pad, |[x0, y0, x1, y1]| {
+            let mut cell = (NODE * s).max(texel);
+            while ((x1 - x0 + 2.0 * pad) / cell).ceil() * ((y1 - y0 + 2.0 * pad) / cell).ceil()
+                > MOST_NODES as f64
+            {
+                cell *= 2.0;
+            }
+            cell
+        });
+        let AreaGrid {
+            origin: (x0, y0),
+            first,
+            cell,
+            size: (nx, ny),
+            end: (x1, y1),
+            signed,
+            ..
+        } = grid;
         let n = nx * ny;
-
-        // Which lattice points are in the area: the even-odd rule along each
-        // row.
-        let mut inside = vec![false; n];
-        for j in 0..ny {
-            let y = y0 + j as f64 * cell;
-            let mut xs: Vec<f64> = Vec::new();
-            for ring in &rings {
-                for k in 0..ring.len() {
-                    let (a, b) = (ring[k], ring[(k + 1) % ring.len()]);
-                    if (a.1 > y) != (b.1 > y) {
-                        xs.push(a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0));
-                    }
-                }
-            }
-            xs.sort_by(f64::total_cmp);
-            for pair in xs.chunks(2) {
-                if pair.len() < 2 {
-                    continue;
-                }
-                let i0 = ((pair[0] - x0) / cell).ceil().max(0.0) as usize;
-                let i1 = (((pair[1] - x0) / cell).floor() as i64).min(nx as i64 - 1);
-                for i in i0..=(i1.max(-1) as usize).min(nx - 1) {
-                    if i1 >= 0 {
-                        inside[j * nx + i] = true;
-                    }
-                }
-            }
-        }
-        // The signed distance to the foot. A seeded change moves the foot a
-        // little from the painted edge.
-        let d = chamfer(&inside, nx, ny);
         let mut foot = vec![0.0; n];
         for k in 0..n {
             let (x, y) = (x0 + (k % nx) as f64 * cell, y0 + (k / nx) as f64 * cell);
@@ -634,8 +478,7 @@ impl Mountains {
                 * s
                 * (0.65 * smooth2(x, y, WOBBLE_SIZE * s, seed ^ SALT_WOBBLE)
                     + 0.35 * smooth2(x, y, 0.35 * WOBBLE_SIZE * s, seed ^ SALT_WOBBLE ^ 1));
-            let signed = if inside[k] { d[k] } else { -d[k] } * cell;
-            foot[k] = signed + wobble;
+            foot[k] = signed[k] + wobble;
         }
 
         // The half-width of the area near each point: the largest distance
@@ -1183,15 +1026,7 @@ impl Mountains {
 
     /// A value of the lattice at a place of the plane, between the points.
     fn lattice_at(&self, v: &[f64], x: f64, y: f64) -> f64 {
-        let (nx, ny) = self.size;
-        let fx = ((x - self.origin.0) / self.cell).clamp(0.0, (nx - 1) as f64);
-        let fy = ((y - self.origin.1) / self.cell).clamp(0.0, (ny - 1) as f64);
-        let (i, j) = ((fx as usize).min(nx - 2), (fy as usize).min(ny - 2));
-        let (tx, ty) = (fx - i as f64, fy - j as f64);
-        let at = |i: usize, j: usize| v[j * nx + i];
-        let a = at(i, j) + (at(i + 1, j) - at(i, j)) * tx;
-        let b = at(i, j + 1) + (at(i + 1, j + 1) - at(i, j + 1)) * tx;
-        a + (b - a) * ty
+        bilinear(v, self.origin, self.cell, self.size, x, y)
     }
 
     /// The part of the full width that the area has at a place, from 0
@@ -1462,54 +1297,12 @@ impl Heightmap {
         ground: Option<&Heightmap>,
         changed: &mut usize,
     ) -> [Option<TexelRect>; FACES] {
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let mut touched: [Option<TexelRect>; FACES] = [None; FACES];
-        for &r in &changes.rects {
-            for (face, rect) in mountains.rects_of(self, r).into_iter().enumerate() {
-                let Some(rect) = rect else { continue };
-                let rows: Vec<usize> = (rect.y0..rect.y1).collect();
-                let chunk = rows.len().div_ceil(threads).max(1);
-                let map = &*self;
-                let sets: Vec<Vec<(usize, usize, u16)>> = std::thread::scope(|scope| {
-                    let handles: Vec<_> = (rows.chunks(chunk))
-                        .map(|ys| {
-                            scope.spawn(move || {
-                                let mut out = Vec::new();
-                                for &y in ys {
-                                    for x in rect.x0..rect.x1 {
-                                        let p = map.texel_dir(face, x, y);
-                                        let start = match ground {
-                                            Some(g) => g.get(face, x as i64, y as i64),
-                                            None => map.level_before(face, x, y),
-                                        };
-                                        let new = mountains.level_of(start, p);
-                                        if new != map.get(face, x as i64, y as i64) {
-                                            out.push((x, y, new));
-                                        }
-                                    }
-                                }
-                                out
-                            })
-                        })
-                        .collect();
-                    handles.into_iter().map(|h| h.join().unwrap()).collect()
-                });
-                for (x, y, level) in sets.into_iter().flatten() {
-                    self.set(face, x, y, level);
-                    *changed += 1;
-                    let t = TexelRect {
-                        x0: x,
-                        y0: y,
-                        x1: x + 1,
-                        y1: y + 1,
-                    };
-                    touched[face] = Some(match touched[face] {
-                        Some(old) => TexelRect::union(old, t),
-                        None => t,
-                    });
-                }
-            }
-        }
+        let rects: Vec<_> = (changes.rects.iter())
+            .map(|&r| mountains.rects_of(self, r))
+            .collect();
+        let (count, touched) =
+            self.lay_over(&rects, ground, |start, p| mountains.level_of(start, p));
+        *changed += count;
         touched
     }
 }

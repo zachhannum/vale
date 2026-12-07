@@ -8,6 +8,7 @@
 //! and the coarser levels as a shader.
 
 mod abyssal;
+mod area;
 mod bands;
 mod basin;
 mod channel;
