@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use isotherm_fields::{Field, KEEP_YEARS, Output, cells};
 
+use crate::AirKind;
 use crate::air::Air;
+use crate::atmos::Atmosphere;
 use crate::grid::Grid;
 use crate::solver::Solver;
 use crate::{circulation, model, ocean};
@@ -36,6 +38,21 @@ fn means_bytes(n: usize) -> u64 {
         + KEEP_YEARS as u64 * year_bytes(n)
 }
 
+/// The heap bytes of a model at face size `n`: the grid tables, the cell
+/// data, the state, the solver, and the means of all outputs.
+pub fn model_bytes(face_size: usize) -> u64 {
+    let cells = cells(face_size) as u64;
+    let ocean = ((ocean::F64_PER_CELL + circulation::F64_PER_CELL) * 8) as u64;
+    // The land and the water of each cell take a byte each.
+    let own = (model::F64_PER_CELL * 8 + 2) as u64;
+    cells * (Grid::bytes_per_cell() + ocean + own)
+        + Atmosphere::bytes(face_size)
+        + model::coupling_bytes(face_size)
+        + crate::gyre::bytes(face_size)
+        + crate::gyre::factor_bytes(face_size)
+        + means_bytes(face_size)
+}
+
 /// The heap bytes of the terrain of a [`crate::Setup`] at face size `n`:
 /// the land, the mean height, the depth of the sea, the height and relief
 /// of each band, the mass of the air above the mean height, and the slope.
@@ -50,9 +67,25 @@ pub fn ledger_bytes(face_size: usize) -> u64 {
     means_bytes(face_size)
 }
 
-/// The heap bytes of a model at face size `n`: the grid tables, the cell
-/// data, the state, the solver, the air, and the means of all outputs.
-pub fn model_bytes(face_size: usize) -> u64 {
+/// The heap bytes of one [`crate::RunState`] at face size `n`, beside the
+/// model that it copies. The copy shares the finished years of the means,
+/// and the model replaces at most one of them while the app saves the
+/// copy.
+pub fn snapshot_bytes(face_size: usize) -> u64 {
+    // Grids of f64: the temperature, the ground, the ice, the ice fraction,
+    // the deep layer, the snow of each band, the humidity, the soil water,
+    // the leaves, and the canopy, and the streamfunction of the gyres.
+    cells(face_size) as u64 * (9 + crate::model::SNOW_BANDS as u64) * 8
+        + cells(crate::gyre::face_size(face_size)) as u64 * 8
+        + model::air_state_len(face_size) as u64 * 8
+        + means_bytes(face_size)
+        - (KEEP_YEARS as u64 - 1) * year_bytes(face_size)
+}
+
+/// The heap bytes of a model with the preview at face size `n`: the grid
+/// tables, the cell data, the state, the solver, the air, and the means of
+/// all outputs.
+pub fn preview_model_bytes(face_size: usize) -> u64 {
     let cells = cells(face_size) as u64;
     let ocean = ((ocean::F64_PER_CELL + circulation::F64_PER_CELL) * 8) as u64;
     // The land and the water of each cell take a byte each.
@@ -65,16 +98,33 @@ pub fn model_bytes(face_size: usize) -> u64 {
         + means_bytes(face_size)
 }
 
-/// The heap bytes of one [`crate::RunState`] at face size `n`, beside the
-/// model that it copies. The copy shares the finished years of the means,
-/// and the model replaces at most one of them while the app saves the
-/// copy.
-pub fn snapshot_bytes(face_size: usize) -> u64 {
+/// The heap bytes of one [`crate::RunState`] of the preview at face size
+/// `n`, beside the model that it copies, as [`snapshot_bytes`] for the
+/// core.
+pub fn preview_snapshot_bytes(face_size: usize) -> u64 {
     cells(face_size) as u64 * (9 + model::SNOW_BANDS as u64) * 8
         + cells(crate::gyre::face_size(face_size)) as u64 * 8
         + Air::state_len(face_size) as u64 * 8
         + means_bytes(face_size)
         - (KEEP_YEARS as u64 - 1) * year_bytes(face_size)
+}
+
+/// The heap bytes of the model that a run has at face size `n`: the
+/// preview below [`AirKind::CORE_FROM`], the core from it.
+pub fn run_model_bytes(face_size: usize) -> u64 {
+    match AirKind::for_face_size(face_size) {
+        AirKind::Preview => preview_model_bytes(face_size),
+        AirKind::Core => model_bytes(face_size),
+    }
+}
+
+/// The heap bytes of a copy of the state of the run that has the model of
+/// [`run_model_bytes`].
+pub fn run_snapshot_bytes(face_size: usize) -> u64 {
+    match AirKind::for_face_size(face_size) {
+        AirKind::Preview => preview_snapshot_bytes(face_size),
+        AirKind::Core => snapshot_bytes(face_size),
+    }
 }
 
 #[cfg(test)]
@@ -90,48 +140,60 @@ mod tests {
         world
     }
 
-    /// The bytes of a model and of a copy of its state at each face size.
+    /// The bytes of a run at each face size: the preview at 32, and the core
+    /// from 64.
     const TABLE: [(usize, u64, u64); 4] = [
-        (32, 48_291_975, 11_072_591),
-        (64, 317_671_175, 44_692_559),
-        (128, 699_214_855, 176_223_311),
-        (256, 2_226_124_295, 702_346_319),
+        (32, 45_404_295, 11_072_591),
+        (64, 262_129_808, 52_123_983),
+        (128, 607_030_672, 187_193_679),
+        (256, 1_987_811_216, 727_472_463),
     ];
 
-    /// True if `got` is within 10 % of `estimate`.
-    fn close(got: u64, estimate: u64) -> bool {
-        (0.9..=1.1).contains(&(got as f64 / estimate as f64))
-    }
-
     #[test]
-    fn the_bytes_are_close_to_a_built_model() {
-        let world = ocean();
-        for n in [16, 32] {
-            let mut model = Model::new(&world, n);
+    fn model_bytes_counts_every_allocation() {
+        for n in [8, 16] {
+            let world = ocean();
+            let mut model = Model::new_core(&world, n);
             model.run(31);
             // The run has no finished year yet, and a copy of the means
             // has no room for them.
             let history = KEEP_YEARS as u64 * year_bytes(n);
+            let room = (KEEP_YEARS * size_of::<Arc<Vec<Field>>>()) as u64;
             // A world of sea has no factors of the gyres.
             let factors = crate::gyre::factor_bytes(n);
-            let got = model.heap_bytes() + history + factors;
-            assert!(close(got, model_bytes(n)), "{n}: {got}");
-            let room = (KEEP_YEARS * size_of::<Arc<Vec<Field>>>()) as u64;
-            let snapshot = model.snapshot().heap_bytes() + year_bytes(n) + room;
-            assert!(
-                close(snapshot, snapshot_bytes(n)),
-                "{n} snapshot: {snapshot}"
+            assert_eq!(
+                model.heap_bytes() + history + factors,
+                model_bytes(n),
+                "{n}"
             );
+            let snapshot = model.snapshot().heap_bytes();
+            assert_eq!(snapshot + year_bytes(n) + room, snapshot_bytes(n), "{n}");
+        }
+    }
+
+    #[test]
+    fn the_preview_bytes_are_close_to_a_built_model() {
+        let world = ocean();
+        for n in [16, 32] {
+            let mut model = Model::new(&world, n);
+            model.run(31);
+            let history = KEEP_YEARS as u64 * year_bytes(n);
+            let got = (model.heap_bytes() + history) as f64 / preview_model_bytes(n) as f64;
+            assert!((0.9..=1.1).contains(&got), "{n}: {got:.3}");
+            let room = (KEEP_YEARS * size_of::<Arc<Vec<Field>>>()) as u64;
+            let snapshot = (model.snapshot().heap_bytes() + year_bytes(n) + room) as f64;
+            let got = snapshot / preview_snapshot_bytes(n) as f64;
+            assert!((0.9..=1.1).contains(&got), "{n} snapshot: {got:.3}");
         }
     }
 
     #[test]
     fn model_bytes_counts_the_finished_years() {
-        let n = 8;
+        let n = 4;
         let world = ocean();
         // A run with the means of all the years that it keeps, from a saved
         // run whose means hold made-up years.
-        let mut state = Model::new(&world, n).snapshot();
+        let mut state = Model::new_core(&world, n).snapshot();
         let zeros = vec![0.0; cells(n)];
         let values: Vec<&[f64]> = vec![&zeros; Output::ALL.len()];
         let mut means = isotherm_fields::Means::new(n, &Output::ALL);
@@ -150,26 +212,27 @@ mod tests {
         // The budget leaves out the small log of the years.
         let log = |years: usize| (years * size_of::<crate::YearSummary>()) as u64;
         let model_log = log(model.years_capacity());
-        let factors = crate::gyre::factor_bytes(n);
-        assert!(close(
-            model.heap_bytes() - model_log + factors,
+        assert_eq!(
+            model.heap_bytes() - model_log + crate::gyre::factor_bytes(n),
             model_bytes(n)
-        ));
+        );
         assert_eq!(model.setup().heap_bytes(), setup_bytes(n));
         assert_eq!(model.ledger().heap_bytes() - model_log, ledger_bytes(n));
         let snapshot = model.snapshot();
         let snapshot_log = log(snapshot.years.capacity());
         let shared = snapshot.means.shared_bytes();
         assert_eq!(shared, KEEP_YEARS as u64 * year_bytes(n));
-        let got = snapshot.heap_bytes() - snapshot_log - shared + year_bytes(n);
-        assert!(close(got, snapshot_bytes(n)), "{got}");
+        assert_eq!(
+            snapshot.heap_bytes() - snapshot_log - shared + year_bytes(n),
+            snapshot_bytes(n)
+        );
     }
 
     #[test]
     fn the_bytes_of_each_grid_size_match_the_design_table() {
         for (n, model, snapshot) in TABLE {
             assert_eq!(
-                (model_bytes(n), snapshot_bytes(n)),
+                (run_model_bytes(n), run_snapshot_bytes(n)),
                 (model, snapshot),
                 "{n}"
             );

@@ -13,7 +13,6 @@ pub mod explore;
 pub mod globe;
 #[cfg(not(target_os = "ios"))]
 pub mod headless;
-pub mod leave;
 pub mod memory;
 pub mod resume;
 pub mod rivers;
@@ -78,28 +77,18 @@ pub fn run(args: cli::Args) -> eframe::Result {
                     }
                     ctx.request_repaint();
                 });
-                // The system stops the frames in the background. The main
-                // thread takes the state of the run once for each leave, at
-                // the first of two notifications that finds the run free, and
-                // another thread writes it. The working copy goes to iCloud
-                // Drive at a frame after the return, or at the next start if
-                // the system ends the app. The view for the next start is
-                // saved too.
+                // The system stops the frames in the background, and the run
+                // goes on when they come back. The save runs at two
+                // notifications, so a frame that holds the run at the first
+                // one does not stop the save. The save also writes the working
+                // copy to iCloud Drive, and the view for the next start.
                 let (run, resume) = (app.run.clone(), app.resume.clone());
-                let leave = app.leave.clone();
-                let (back_run, back_leave) = (run.clone(), leave.clone());
                 let save = Box::new(move || {
                     if let Ok(mut run) = run.try_borrow_mut() {
-                        match leave.leave(&mut run) {
-                            Ok(Some(write)) => {
-                                vale_shell::lifecycle::finish_in_background(Box::new(move || {
-                                    if let Err(e) = write.run() {
-                                        eprintln!("isotherm-app: {e}");
-                                    }
-                                }))
-                            }
-                            Ok(None) => {}
-                            Err(e) => eprintln!("isotherm-app: {e}"),
+                        let saved = run.save();
+                        let written = run.write_back(&vale_shell::cloud::CloudFiles);
+                        if let Err(e) = saved.and(written) {
+                            eprintln!("isotherm-app: {e}");
                         }
                     }
                     if let (Some(dir), Ok(resume)) = (&state, resume.try_borrow())
@@ -108,14 +97,7 @@ pub fn run(args: cli::Args) -> eframe::Result {
                         let _ = worlds::remember(dir, path, *view);
                     }
                 });
-                // A frame continues the paused run if the run is not free here.
-                let back = Box::new(move || {
-                    back_leave.back();
-                    if let Ok(mut run) = back_run.try_borrow_mut() {
-                        back_leave.resume(&mut run);
-                    }
-                });
-                app.lifecycle = vale_shell::lifecycle::Observer::with_return(save, back);
+                app.lifecycle = vale_shell::lifecycle::Observer::new(save);
             }
             Ok(Box::new(app))
         }),

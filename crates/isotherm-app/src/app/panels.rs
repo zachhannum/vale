@@ -14,7 +14,11 @@ use vale_shell::pad::widgets::{self, Controls, PANEL_ROW};
 
 use super::{IsothermApp, PANELS, QUALITY_NAMES, segments_fill};
 use crate::explore::{self, Flow, GROUPS, Layer};
-use crate::run::Phase;
+use crate::run::{Maps, Phase};
+use isotherm_sim::AirKind;
+
+/// The label of a result that the preview made.
+pub const PREVIEW: &str = "Preview";
 
 /// A panel of the dock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, clap::ValueEnum)]
@@ -412,7 +416,18 @@ impl IsothermApp {
                 name += &format!(" · year {}", self.run_year());
             }
         }
+        if layer != Layer::Terrain && self.preview_result() {
+            name += &format!(" · {PREVIEW}");
+        }
         name
+    }
+
+    /// True if the shown result comes from the preview air, which the face
+    /// size of the result decides.
+    pub fn preview_result(&self) -> bool {
+        (self.maps.as_ref())
+            .and_then(Maps::face_size)
+            .is_some_and(|n| AirKind::for_face_size(n) == AirKind::Preview)
     }
 
     /// The Legend panel: the name of the layer and the month, and the ramp
@@ -621,7 +636,8 @@ impl IsothermApp {
 
     /// The Run panel: the quality, the time of a model year, the global
     /// mean with a chart of each year, and the energy balance of the last
-    /// year. A quality that the quality setting does not offer is off.
+    /// year. A quality whose grid does not fit in the memory of the device,
+    /// or whose model year takes more than a minute, is off.
     pub fn run_body(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
         heading(ui, super::QUALITY);
         let items: Vec<(&str, bool)> = QUALITY_NAMES
@@ -673,11 +689,10 @@ impl IsothermApp {
         }
         ui.add_space(8.0);
         let busy = crate::bench::busy();
-        let enabled = !busy && !self.running();
-        if widgets::button_row(ui, controls, TIME_MODEL, enabled).clicked() {
-            crate::bench::start(self.bench_budget());
+        if widgets::button_row(ui, controls, TIME_MODEL, !busy).clicked() {
+            crate::bench::start();
         }
-        for line in crate::bench::lines().iter() {
+        for line in crate::bench::LINES.lock().unwrap().iter() {
             let text = egui::RichText::new(line).font(theme::hint());
             ui.add(egui::Label::new(text).wrap());
         }

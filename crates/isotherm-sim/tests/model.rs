@@ -79,6 +79,28 @@ fn a_restored_run_continues_with_the_same_bits() {
 }
 
 #[test]
+fn the_air_at_2_m_lies_between_the_ground_and_the_lowest_level() {
+    let world = land(1000.0);
+    let mut model = Model::new_core(&world, 8);
+    model.run(20);
+    let mut surface = vec![0.0; model.grid().len()];
+    model.surface_temperature_c(&mut surface);
+    let air = model.cell_air();
+    for (i, ts) in surface.iter().enumerate() {
+        let z = model.height_m()[i];
+        assert!((z - 1000.0).abs() < 0.5, "{z}");
+        let ground = model.ground_temperature_k()[i] - 273.15;
+        // The lowest level at 2 m, with its dry static energy.
+        let low = air.t_ref[i] - 273.15;
+        let (lo, hi) = (ground.min(low), ground.max(low));
+        assert!(*ts >= lo - 1e-9 && *ts <= hi + 1e-9, "{ts} {ground} {low}");
+        // The state keeps the lowest level at its sea level.
+        let sea = model.sea_level_temperature_k()[i] - model.params().lapse_k_per_m * z;
+        assert!((sea - air.ta[i]).abs() < 1e-9);
+    }
+}
+
+#[test]
 #[ignore = "manual: years of the coupled model"]
 fn manual_the_ocean_lags_the_land_and_has_a_smaller_seasonal_range() {
     let mut l = Model::new(&land(0.0), 16);

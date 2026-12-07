@@ -1,6 +1,6 @@
-//! The run with the statistical-dynamical air.
+//! The choice between the preview and the core.
 
-use isotherm_sim::{Model, STEPS_PER_YEAR};
+use isotherm_sim::{AirKind, Model, Params, STEPS_PER_YEAR};
 use isotherm_world::World;
 
 fn earth() -> World {
@@ -8,7 +8,30 @@ fn earth() -> World {
 }
 
 #[test]
-fn a_year_is_finite_and_sane() {
+fn the_kind_follows_the_face_size() {
+    assert_eq!(AirKind::for_face_size(8), AirKind::Preview);
+    assert_eq!(AirKind::for_face_size(32), AirKind::Preview);
+    assert_eq!(AirKind::for_face_size(63), AirKind::Preview);
+    assert_eq!(AirKind::for_face_size(64), AirKind::Core);
+    assert_eq!(AirKind::for_face_size(128), AirKind::Core);
+    assert_eq!(AirKind::for_face_size(256), AirKind::Core);
+}
+
+#[test]
+fn the_coarse_grid_is_a_preview() {
+    let world = earth();
+    assert_eq!(Model::new(&world, 32).air_kind(), AirKind::Preview);
+}
+
+#[test]
+fn an_explicit_core_keeps_the_core_at_a_small_grid() {
+    let world = earth();
+    let model = Model::with_core(&world, 16, Params::earth(), 8);
+    assert_eq!(model.air_kind(), AirKind::Core);
+}
+
+#[test]
+fn a_preview_year_is_finite_and_sane() {
     let world = earth();
     let mut model = Model::new(&world, 32);
     model.run(u64::from(STEPS_PER_YEAR));
@@ -19,29 +42,23 @@ fn a_year_is_finite_and_sane() {
 }
 
 #[test]
-fn a_saved_run_restores() {
+fn a_saved_preview_restores_as_a_preview() {
     let world = earth();
     let mut model = Model::new(&world, 16);
     model.run(20);
-    let restored = Model::restore(&world, model.snapshot()).unwrap();
+    let state = model.snapshot();
+    let restored = Model::restore(&world, state.clone()).unwrap();
+    assert_eq!(restored.air_kind(), AirKind::Preview);
     assert_eq!(restored.step_count(), 20);
-    assert_eq!(restored.snapshot(), model.snapshot());
+    assert!(Model::restore_with_core(&world, state, Some(8)).is_err());
 }
 
 #[test]
-fn a_saved_run_with_the_air_of_another_model_restores_with_a_cold_air() {
+fn a_saved_core_restores_as_a_core() {
     let world = earth();
-    let mut model = Model::new(&world, 16);
-    model.run(20);
-    // The air of the retired primitive-equation core had another length
-    // and no tag.
-    for air in [Vec::new(), vec![1.0; 5000]] {
-        let mut state = model.snapshot();
-        state.air = air;
-        let mut restored = Model::restore(&world, state).unwrap();
-        assert_eq!(restored.step_count(), 20);
-        restored.run(10);
-        let t = restored.sea_level_temperature_k();
-        assert!(t.iter().all(|t| t.is_finite()));
-    }
+    let mut model = Model::with_core(&world, 16, Params::earth(), 8);
+    model.run(5);
+    let state = model.snapshot();
+    let restored = Model::restore_with_core(&world, state, Some(8)).unwrap();
+    assert_eq!(restored.air_kind(), AirKind::Core);
 }

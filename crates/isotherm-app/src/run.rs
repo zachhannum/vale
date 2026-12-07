@@ -2,10 +2,7 @@
 //! steps while the run goes on. The state of the
 //! run, the capsule that shows it, and the maps that the globe shows.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::Instant;
@@ -13,7 +10,7 @@ use std::time::Instant;
 use isotherm_fields::{Field, Means, Output, Period};
 use isotherm_gpu::{Gpu, GpuModel};
 use isotherm_sim::{
-    Grid, Model, RunEnd, RunState, STEPS_PER_MONTH, STEPS_PER_YEAR, Stepper, YearSummary,
+    Grid, Model, Params, RunEnd, RunState, STEPS_PER_MONTH, STEPS_PER_YEAR, Stepper, YearSummary,
 };
 use isotherm_world::World;
 use vale_shell::files::Files;
@@ -329,43 +326,6 @@ fn advance(model: &mut dyn Stepper, steps: u64) -> Report {
     }
 }
 
-/// The saved state of a run with no model. It keeps its result and takes
-/// no step.
-struct Kept(RunState);
-
-impl Stepper for Kept {
-    fn run(&mut self, _steps: u64) -> u64 {
-        0
-    }
-    fn end(&self) -> Option<RunEnd> {
-        self.0.end
-    }
-    fn years(&self) -> &[YearSummary] {
-        &self.0.years
-    }
-    fn means(&self) -> &isotherm_fields::Means {
-        &self.0.means
-    }
-    fn step_count(&self) -> u64 {
-        self.0.step
-    }
-    fn face_size(&self) -> usize {
-        self.0.face_size
-    }
-    fn settings_key(&self) -> u64 {
-        self.0.settings_key
-    }
-    fn set_settings_key(&mut self, key: u64) {
-        self.0.settings_key = key;
-    }
-    fn iterations(&self) -> usize {
-        0
-    }
-    fn snapshot(&mut self) -> RunState {
-        self.0.clone()
-    }
-}
-
 /// The run of a model that did not build. It has failed and takes no step.
 struct Broken {
     face_size: usize,
@@ -417,33 +377,43 @@ impl Stepper for Broken {
 }
 
 /// Builds the model of a new run at face size `face_size`, on `gpu` if it is
-/// given and the GPU model starts, else on the CPU. A model that does not
-/// build is a failed run.
-fn build(world: &World, face_size: usize, settings_key: u64, gpu: Option<&Gpu>) -> Built {
+/// given and the GPU model starts, else on the CPU with the core grid
+/// `core`. A model that does not build is a failed run.
+fn build(
+    world: &World,
+    face_size: usize,
+    settings_key: u64,
+    gpu: Option<&Gpu>,
+    core: Option<usize>,
+) -> Built {
     let mut failure = None;
-    let (mut model, on_gpu): (Box<dyn Stepper>, bool) =
-        match gpu.map(|gpu| GpuModel::new(gpu, world, face_size)) {
-            Some(Ok(model)) => (Box::new(model), true),
-            failed => {
-                if let Some(Err(error)) = failed {
-                    eprintln!("The GPU model did not start: {error}");
-                }
-                // A world with no number in a parameter can panic in the first
-                // state.
-                let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    Model::new(world, face_size)
-                }));
-                match built {
-                    Ok(model) => (Box::new(model) as Box<dyn Stepper>, false),
-                    Err(panic) => {
-                        let text = panic_text(panic.as_ref());
-                        eprintln!("isotherm run failed: {text}");
-                        failure = Some(OUT_OF_RANGE.to_owned());
-                        (Box::new(Broken::new(face_size)), false)
-                    }
+    // With no core grid, the face size picks the air, as on the CPU.
+    let (mut model, on_gpu): (Box<dyn Stepper>, bool) = match gpu.map(|gpu| match core {
+        Some(_) => GpuModel::with_core(gpu, world, face_size, core),
+        None => GpuModel::new(gpu, world, face_size),
+    }) {
+        Some(Ok(model)) => (Box::new(model), true),
+        failed => {
+            if let Some(Err(error)) = failed {
+                eprintln!("The GPU model did not start: {error}");
+            }
+            // A world with no number in a parameter can panic in the first
+            // state.
+            let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match core {
+                Some(core) => Model::with_core(world, face_size, Params::earth(), core),
+                None => Model::new(world, face_size),
+            }));
+            match built {
+                Ok(model) => (Box::new(model) as Box<dyn Stepper>, false),
+                Err(panic) => {
+                    let text = panic_text(panic.as_ref());
+                    eprintln!("isotherm run failed: {text}");
+                    failure = Some(OUT_OF_RANGE.to_owned());
+                    (Box::new(Broken::new(face_size)), false)
                 }
             }
-        };
+        }
+    };
     model.set_settings_key(settings_key);
     (model, on_gpu, failure)
 }
@@ -517,13 +487,26 @@ impl Simulation {
         threaded: bool,
         gpu: Option<&Gpu>,
     ) -> Simulation {
+        Simulation::new_with_core(world, face_size, settings_key, threaded, gpu, None)
+    }
+
+    /// The same with the core grid `core` of the CPU model, or its default
+    /// if `None`.
+    pub fn new_with_core(
+        world: &World,
+        face_size: usize,
+        settings_key: u64,
+        threaded: bool,
+        gpu: Option<&Gpu>,
+        core: Option<usize>,
+    ) -> Simulation {
         if threaded {
             // The build and the spin-up of the model run on the worker, so
             // the window stays live.
             let world = world.copy();
             let gpu = gpu.cloned();
             let worker = spawn(Box::new(move || {
-                build(&world, face_size, settings_key, gpu.as_ref())
+                build(&world, face_size, settings_key, gpu.as_ref(), core)
             }));
             return Simulation {
                 phase: Phase::Paused,
@@ -540,7 +523,7 @@ impl Simulation {
                 engine: Engine::Worker(worker),
             };
         }
-        let (model, on_gpu, failure) = build(world, face_size, settings_key, gpu);
+        let (model, on_gpu, failure) = build(world, face_size, settings_key, gpu, core);
         let mut sim = Simulation::with_model(model, on_gpu, false);
         sim.failure = failure;
         sim
@@ -554,19 +537,27 @@ impl Simulation {
         threaded: bool,
         gpu: Option<&Gpu>,
     ) -> Result<Simulation, String> {
-        if let Some(Ok(model)) = gpu.map(|gpu| GpuModel::restore(gpu, world, state.clone())) {
+        Simulation::restore_with_core(world, state, threaded, gpu, None)
+    }
+
+    /// The same with the core grid `core` of the CPU model.
+    pub fn restore_with_core(
+        world: &World,
+        state: RunState,
+        threaded: bool,
+        gpu: Option<&Gpu>,
+        core: Option<usize>,
+    ) -> Result<Simulation, String> {
+        if let Some(Ok(model)) =
+            gpu.map(|gpu| GpuModel::restore_with_core(gpu, world, state.clone(), core))
+        {
             return Ok(Simulation::with_model(Box::new(model), true, threaded));
         }
         Ok(Simulation::with_model(
-            Box::new(Model::restore(world, state)?),
+            Box::new(Model::restore_with_core(world, state, core)?),
             false,
             threaded,
         ))
-    }
-
-    /// A run that keeps the result of a saved state and takes no step.
-    pub fn kept(state: RunState) -> Simulation {
-        Simulation::with_model(Box::new(Kept(state)), false, false)
     }
 
     fn with_model(model: Box<dyn Stepper>, on_gpu: bool, threaded: bool) -> Simulation {
@@ -604,14 +595,6 @@ impl Simulation {
     /// True if the steps run on the GPU.
     pub fn on_gpu(&self) -> bool {
         self.on_gpu
-    }
-
-    /// Marks an inline run on the CPU as a run on the GPU, for a test of the
-    /// life cycle with no GPU.
-    #[cfg(test)]
-    pub(crate) fn marked_on_gpu(mut self) -> Simulation {
-        self.on_gpu = true;
-        self
     }
 
     /// The key of the settings that the run started with.
@@ -908,38 +891,21 @@ pub struct Run {
 
 impl Run {
     /// Writes the state of the run to the world file. A run of a world with
-    /// no file, a run whose model still builds, and a failed run are not
-    /// saved.
+    /// no file, or whose model still builds, is not saved.
     pub fn save(&mut self) -> Result<(), String> {
-        match self.take_save()? {
-            Some(write) => write.run(),
-            None => Ok(()),
-        }
-    }
-
-    /// Takes the state of the run for a write on another thread, like
-    /// [`Run::save`]. `None`: the run has nothing to save.
-    pub fn take_save(&mut self) -> Result<Option<Write>, String> {
         let (Some(sim), Some(path)) = (self.sim.as_mut(), &self.path) else {
-            return Ok(None);
+            return Ok(());
         };
-        // A model that still builds has no state to save, and the state of
-        // a failed run is not finite. The reports that come with the
-        // snapshot can end the run.
-        if !sim.ready() || sim.phase() == Phase::Failed {
-            return Ok(None);
+        // A model that still builds has no state to save.
+        if !sim.ready() {
+            return Ok(());
         }
         let state = sim.snapshot()?;
-        if sim.phase() == Phase::Failed {
-            return Ok(None);
-        }
-        let path = path.clone();
-        // The working copy is dirty from here, and its copy to iCloud Drive
-        // waits for the write.
+        isotherm_store::RunFile::open(path)
+            .and_then(|mut file| file.save_run(&state))
+            .map_err(|e| format!("Could not save the run: {e}."))?;
         self.changed();
-        PENDING.fetch_add(1, Ordering::SeqCst);
-        let seq = NEXT.fetch_add(1, Ordering::SeqCst);
-        Ok(Some(Write { path, state, seq }))
+        Ok(())
     }
 
     /// Notes a change of the working copy.
@@ -950,11 +916,8 @@ impl Run {
     }
 
     /// True if the working copy waits long enough for its write back.
-    /// A write of the run that waits holds the copy back, so the frame does
-    /// not wait for it.
     pub fn write_back_due(&self) -> bool {
-        PENDING.load(Ordering::SeqCst) == 0
-            && self.work.as_ref().is_some_and(|w| w.due(Instant::now()))
+        self.work.as_ref().is_some_and(|w| w.due(Instant::now()))
     }
 
     /// Copies the changed working copy to the world file.
@@ -962,55 +925,8 @@ impl Run {
         let Some(work) = &mut self.work else {
             return Ok(());
         };
-        // The copy waits for a write of the run on another thread.
-        let _one = WRITES.lock().unwrap_or_else(|e| e.into_inner());
         work.write_back(files, &IsothermWorld)
             .map_err(|e| format!("Could not save the world to iCloud Drive: {e}."))
-    }
-}
-
-/// Holds one write of the database at a time: a write of the run, or the
-/// copy of the working copy to iCloud Drive. It keeps the number of the
-/// last state that a write of the run wrote to each file.
-static WRITES: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
-/// The number of the next state that the app takes.
-static NEXT: AtomicU64 = AtomicU64::new(1);
-/// The count of the states that wait for their write.
-static PENDING: AtomicUsize = AtomicUsize::new(0);
-
-/// A state of the run that waits for its write to the world file.
-pub struct Write {
-    path: PathBuf,
-    state: RunState,
-    /// The order in which the app took the state.
-    seq: u64,
-}
-
-impl Write {
-    /// The step of the state.
-    pub fn step(&self) -> u64 {
-        self.state.step
-    }
-
-    /// Writes the state. Any thread can call it. A state that is older
-    /// than the last state written is not written.
-    pub fn run(self) -> Result<(), String> {
-        let mut written = WRITES.lock().unwrap_or_else(|e| e.into_inner());
-        let last = written.entry(self.path.clone()).or_default();
-        if self.seq < *last {
-            return Ok(());
-        }
-        isotherm_store::RunFile::open(&self.path)
-            .and_then(|mut file| file.save_run(&self.state))
-            .map_err(|e| format!("Could not save the run: {e}."))?;
-        *last = self.seq;
-        Ok(())
-    }
-}
-
-impl Drop for Write {
-    fn drop(&mut self) {
-        PENDING.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -1167,78 +1083,6 @@ mod tests {
             end: None,
         };
         Simulation::with_model(Box::new(model), kind == 1, threaded)
-    }
-
-    /// The faulty model has no state to give, so the test also proves that
-    /// the save takes no snapshot of a failed run.
-    #[test]
-    fn a_failed_run_is_never_written() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("world.gpkg");
-        isotherm_store::WorldFile::create(&path, &world(), "").unwrap();
-        for threaded in [false, true] {
-            let mut sim = faulty(2, threaded);
-            sim.run_steps(30);
-            assert_eq!(sim.phase(), Phase::Failed, "{threaded}");
-            let mut run = Run {
-                sim: Some(sim),
-                path: Some(path.clone()),
-                work: None,
-            };
-            assert_eq!(run.save(), Ok(()));
-            assert!(matches!(run.take_save(), Ok(None)));
-            let leave = crate::leave::Leave::default();
-            assert!(matches!(leave.leave(&mut run), Ok(None)));
-            let (file, _) = isotherm_store::WorldFile::open(&path).unwrap();
-            assert!(file.load_run().unwrap().is_none(), "{threaded}");
-        }
-    }
-
-    #[test]
-    fn an_older_state_does_not_replace_a_newer_one() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("world.gpkg");
-        isotherm_store::WorldFile::create(&path, &world(), "").unwrap();
-        let mut run = Run {
-            sim: Some(Simulation::new(&world(), 4, 0, false, None)),
-            path: Some(path.clone()),
-            work: None,
-        };
-        run.sim.as_mut().unwrap().run_steps(2);
-        let older = run.take_save().unwrap().unwrap();
-        run.sim.as_mut().unwrap().run_steps(3);
-        let newer = run.take_save().unwrap().unwrap();
-        newer.run().unwrap();
-        older.run().unwrap();
-        let (file, _) = isotherm_store::WorldFile::open(&path).unwrap();
-        assert_eq!(file.load_run().unwrap().map(|state| state.step), Some(5));
-    }
-
-    #[test]
-    fn a_failed_write_does_not_hold_back_an_older_state() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("world.gpkg");
-        isotherm_store::WorldFile::create(&path, &world(), "").unwrap();
-        let mut run = Run {
-            sim: Some(Simulation::new(&world(), 4, 0, false, None)),
-            path: Some(path.clone()),
-            work: None,
-        };
-        run.sim.as_mut().unwrap().run_steps(2);
-        let older = run.take_save().unwrap().unwrap();
-        run.sim.as_mut().unwrap().run_steps(3);
-        let newer = run.take_save().unwrap().unwrap();
-        let read_only = |on| {
-            let mut permissions = std::fs::metadata(&path).unwrap().permissions();
-            permissions.set_readonly(on);
-            std::fs::set_permissions(&path, permissions).unwrap();
-        };
-        read_only(true);
-        assert!(newer.run().is_err());
-        read_only(false);
-        older.run().unwrap();
-        let (file, _) = isotherm_store::WorldFile::open(&path).unwrap();
-        assert_eq!(file.load_run().unwrap().map(|state| state.step), Some(2));
     }
 
     #[test]

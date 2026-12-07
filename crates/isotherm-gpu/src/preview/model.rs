@@ -205,7 +205,7 @@ fn consts(setup: &Setup, count: usize, band_w: [f64; 4]) -> Consts {
         1.0 - (-dt / p.lai_time_s).exp(),
         1.0 - (-dt / p.canopy_time_s).exp(),
         p.light_extinction,
-        p.rain_spread,
+        0.0,
         0.0,
         p.humidity_depth_m,
         0.0,
@@ -509,7 +509,9 @@ impl GpuPreviewModel {
         let mut saved = saved;
         let psi = saved.streamfunction.clone();
         let mut air_state = std::mem::take(&mut saved.air);
-        isotherm_sim::model::untag_air(&mut air_state, n);
+        if air_state.last() == Some(&isotherm_sim::preview::PREVIEW_TAG) {
+            air_state.pop();
+        }
         let water = std::mem::take(&mut saved.water);
         let (state, ledger) = saved.into_parts(grid.len())?;
         let setup = Setup::new(world, &grid, Params::earth());

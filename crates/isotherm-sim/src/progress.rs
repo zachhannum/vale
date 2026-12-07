@@ -60,8 +60,8 @@ impl RunEnd {
 
 /// True when the trend of the last [`STABLE_YEARS`] yearly means, the slope
 /// of their least-squares line, is below [`STABLE_K`] per year. The trend
-/// and not each change of a year decides, so that the noise of one year
-/// does not end a run that still drifts.
+/// and not each change of a year decides, because the yearly mean of the
+/// free core varies from year to year by about 0.1 K.
 pub fn is_stable(means: &[f64]) -> bool {
     if means.len() < STABLE_YEARS {
         return false;

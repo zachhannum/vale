@@ -240,7 +240,11 @@ fn manual_warm_gyres() {
         .unwrap()
         .expect("a warm state");
     let world = isotherm_import::earth().unwrap();
-    let model = isotherm_sim::Model::restore(&world, state).unwrap();
+    let model = if state.face_size < 64 {
+        isotherm_sim::Model::restore(&world, state).unwrap()
+    } else {
+        isotherm_sim::Model::restore_with_core(&world, state, Some(16)).unwrap()
+    };
     let stress = model.circulation().stress().to_vec();
     let mut circulation = Circulation::new(model.grid(), model.setup(), &vec![288.0; stress.len()]);
     let start = std::time::Instant::now();
@@ -549,7 +553,11 @@ fn manual_warm_heat_transport() {
         .unwrap()
         .expect("a warm state");
     let world = isotherm_import::earth().unwrap();
-    let mut model = isotherm_sim::Model::restore(&world, state).unwrap();
+    let mut model = if state.face_size < 64 {
+        isotherm_sim::Model::restore(&world, state).unwrap()
+    } else {
+        isotherm_sim::Model::restore_with_core(&world, state, Some(16)).unwrap()
+    };
     let months: usize = std::env::var("DIAG_MONTHS")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -868,66 +876,4 @@ fn manual_the_lu_solve_of_the_earth_agrees_with_bicgstab_at_128() {
     let rms = relative_rms(&direct, &iterative);
     eprintln!("RMS difference {rms:.2e}");
     assert!(rms < 0.05, "RMS difference {rms:.2e}");
-}
-
-/// The gyres of a world of sea at face size `n` with one square landmass of
-/// `size` degrees on each side of the point at `lat` and `lon` degrees.
-fn sea_with_land(n: usize, lat0: f64, lon0: f64, size: f64) -> isotherm_sim::gyre::Gyres {
-    let mut world = World::flat("Sea", Planet::earth(), 16);
-    world.terrain.sea_level_m = 100.0;
-    let grid = Grid::new(n);
-    let mut setup = Setup::new(&world, &grid, Params::earth());
-    for i in 0..grid.len() {
-        let (lat, lon) = grid.lat_lon(i);
-        let land = (lat.to_degrees() - lat0).abs() < size && (lon.to_degrees() - lon0).abs() < size;
-        setup.land[i] = land;
-        setup.sea_depth_m[i] = if land { 0.0 } else { 4000.0 };
-    }
-    isotherm_sim::gyre::Gyres::new(&grid, &setup)
-}
-
-/// The factors of the gyres of worlds of sea with one small landmass at the
-/// face size `n` fit the allowance.
-fn factors_of_sea_worlds_fit(n: usize) {
-    let allowance = isotherm_sim::gyre::factor_bytes(n);
-    for (lat, lon, size) in [(0.0, 0.0, 5.0), (0.0, 0.0, 20.0), (45.0, 30.0, 3.0)] {
-        let gyres = sea_with_land(n, lat, lon, size);
-        let bytes = gyres.factor_heap_bytes().expect("factors");
-        assert!(
-            bytes <= allowance,
-            "{n}, {lat}°: {bytes} of {allowance} bytes"
-        );
-    }
-}
-
-#[test]
-fn the_factors_of_a_world_of_sea_fit_the_allowance() {
-    factors_of_sea_worlds_fit(32);
-}
-
-/// [`the_factors_of_a_world_of_sea_fit_the_allowance`] on the grid of the
-/// gyres of 128.
-#[test]
-#[ignore = "manual: three factorizations at 128"]
-fn manual_the_factors_of_a_world_of_sea_fit_the_allowance_at_128() {
-    factors_of_sea_worlds_fit(64);
-}
-
-#[test]
-fn factors_over_the_limit_give_way_to_bicgstab() {
-    let world = isotherm_import::earth().unwrap();
-    let grid = Grid::new(16);
-    let setup = Setup::new(&world, &grid, Params::earth());
-    let stress = seasonal_stress(&grid, 0);
-    let mut direct = isotherm_sim::gyre::Gyres::new(&grid, &setup);
-    assert!(direct.factor_heap_bytes().is_some());
-    direct.solve(&grid, &setup, &stress);
-    assert_eq!(direct.iterations(), 1);
-    let limit = isotherm_sim::gyre::factor_bytes(16) / 10;
-    let mut iterative = isotherm_sim::gyre::Gyres::with_factor_limit(&grid, &setup, limit);
-    assert!(iterative.factor_heap_bytes().is_none());
-    iterative.solve(&grid, &setup, &stress);
-    assert!(iterative.iterations() > 1);
-    let rms = relative_rms(direct.streamfunction(), iterative.streamfunction());
-    assert!(rms < 1e-3, "RMS difference {rms:.2e}");
 }

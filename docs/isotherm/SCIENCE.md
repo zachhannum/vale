@@ -299,7 +299,7 @@ T_2m = T_g + w (T_a − T_g)
 w = ln((z_2 + z_0m) / z_0h) / ln((z_n + z_0m) / z_0h)
 ```
 
-This is Eq. 3.88 of ECMWF (2021), p. 51, with a neutral profile. `z_2` is 2 m, and `z_n` is the height of the air. Tier 1 has no roughness lengths, so `w = 0.55` is tuned to the checks of the Earth preset. Over sea ice, the floes and the open water each give a surface air temperature, weighted by their shares. The humidity 2 m above a tile follows the same profile, `q_2m = q_a + (1 − w) E / c`, with the evaporation `E = c β (q_s − q_a)` and the exchange `c` of the tile. A high plateau absorbs sunlight on its ground, so its ground and its surface air are warmer than the free air at the same height.
+This is Eq. 3.88 of ECMWF (2021), p. 51, with a neutral profile. `z_2` is 2 m, and `z_n` is the height of the air. Tier 1 has no roughness lengths, so `w = 0.55` is tuned to the checks of the Earth preset. Over sea ice, the floes and the open water each give a surface air temperature, weighted by their shares. ECMWF (2021) interpolates the dry static energy on this profile. Thus, in the core, `T_a` is the temperature of the lowest level brought down to the ground along the dry adiabat, `T_a + g z_n / c_p`. The humidity 2 m above a tile follows the same profile, `q_2m = q_a + (1 − w) E / c`, with the evaporation `E = c β (q_s − q_a)` and the exchange `c` of the tile. A high plateau absorbs sunlight on its ground, so its ground and its surface air are warmer than the free air at the same height.
 
 The view, the readouts, and the export show the temperature at the resolution of the terrain. On the Earth, a cell of the grid of 32 is about 300 km wide, and the terrain has many more texels than the grid. A texel takes the temperature at sea level from a cubic B-spline over the 4 by 4 cells around it, less `Γ` times its height:
 
@@ -394,7 +394,7 @@ Source: Murray and Dermott (1999).
 
 ## Tier 2: circulation and water
 
-The air of tier 2 is a statistical-dynamical (SD) model. It gives the climate of each month from the heating, with no weather of single days. Every run simulates on a grid of 32 cells on each face.
+The grids from 64 have the core of the section "The dynamical core" and the column physics. Grid 32 has the preview, a statistical-dynamical air. The sections "Surface pressure and winds", "Regimes of rotation", "Eddies of the zonal model", "Humidity and evaporation", "Precipitation", and the first part of "Clouds" describe the preview. The other sections of tier 2 serve both.
 
 ### Surface pressure and winds
 
@@ -479,11 +479,9 @@ The upper layer has no drag. The drag of the lower layer is `(1/4 days)(1 + 3 l)
 
 The north wind at 10 m carries the Eulerian mean flux of the lower layer in the boundary layer: `v_10 = (v₂ h₂ + F_s / f) / (0.15 H)`. The east wind at 10 m is `c_s u₂`, with `c_s = 0.8`, because the wind slows in the surface layer (Stull 1988). `v₂` is the residual wind, and `F_s / f = D ∂y ĥ` is the eddy flux of the depth with the sign reversed, so the surface flow of the Ferrel cell is poleward. Equatorward of the bound of the mixing length, this flux falls to 0 with `|f|`, as the form stress does. `0.15 H` is 1.5 km on the Earth.
 
-The zonal model steps in sub-steps. Each sub-step is a three-stage Runge-Kutta step that keeps the total variation (Shu and Osher 1988).
-
 The damped mode, which gives the wind and the pressure that vary with longitude, is solved with restarted GMRES (Saad and Schultz 1986), with one V-cycle as the preconditioner, to a relative residual of 10⁻⁶. Its pressure at the ground is `ρ g′ η / 2`: under a rigid lid with no flow of the whole column, a rise `η` of the interface changes the pressure at the ground by `ρ g′ η h₁ / H`.
 
-Sources: Gent and McWilliams (1990), Green (1970), Held (1975), Held (2000), Held and Larichev (1996), Held and Suarez (1994), Saad and Schultz (1986), Shu and Osher (1988), Stone (1972), Stull (1988), Vallis (2017).
+Sources: Gent and McWilliams (1990), Green (1970), Held (1975), Held (2000), Held and Larichev (1996), Held and Suarez (1994), Saad and Schultz (1986), Stone (1972), Stull (1988), Vallis (2017).
 
 ### Humidity and evaporation
 
@@ -540,30 +538,17 @@ Water falls when the air saturates, and where the wind climbs a slope:
 
 ```
 P = min(C q / Δt, P_sat + P_oro)
-P_sat = E(q − RH_P q_s(T_a), b) (1 − exp(−Δt / τ_P)) C / Δt
+P_sat = max(0, q − RH_P q_s(T_a)) (1 − exp(−Δt / τ_P)) C / Δt
 P_oro = max(0, c_oro ρ_a q u·∇z_s)
 ```
 
-The humidity inside a cell spreads about its mean `q` in a triangular distribution of the half-width `b = γ q_s`, after Smith (1990). `E(x, b)` is the mean of the water above the threshold over the distribution, with `r = x / b`:
-
-```
-E = 0                          for r ≤ −1
-E = b (1 + r)³ / 6             for −1 < r ≤ 0
-E = b (r + (1 − r)³ / 6)       for 0 < r < 1
-E = x                          for r ≥ 1
-```
-
-So a part of the cell rains while the mean humidity is below `RH_P q_s`, down to `(RH_P − γ) q_s`. Rosch et al. (2015) list the half-widths `γ q_s` of the schemes that scale the spread with `q_s`: `γ` is 0.075 to 0.1 near the ground and 0.15 to 0.3 in the free troposphere. The model takes `γ = 0.3`, the top of that range, because its rain comes from the free troposphere.
-
-In Smith (1990), the spread is about the saturation `q_s`, so condensation starts at a critical relative humidity `RH_c = 1 − γ`, which is 0.7 to 0.85. The model puts the spread about `RH_P q_s`, so its rain starts at a relative humidity of 0.51, below that range. `RH_P` and `γ` are both tuned. With the spread about `q_s` and `γ = 0.3`, the Earth preset at 32 gets 52.6 % in the main Köppen classes, against 59.5 % with the model values, and 3.9 % of the land of the world Naos gets less than 1 mm a year, against 1.4 %.
-
-`T_a` is the free air at the mean height of the cell, so high ground saturates sooner. `τ_P = 2 h` is the time scale of rain. A step of the Earth is about a day, so nearly all the water above `RH_P q_s` falls in one step. `RH_P = 0.81` is tuned with `γ` to the Köppen score and the checks of the Earth preset. The Earth preset at 32 gives a global mean precipitation of 1.9 mm/day, and GPCP gives 2.7 mm/day (Adler et al. 2018).
+`T_a` is the free air at the mean height of the cell, so high ground saturates sooner. `τ_P = 2 h` is the time scale of rain. A step of the Earth is about a day, so nearly all the water above `RH_P q_s` falls in one step. `RH_P = 0.81` is tuned to the global mean precipitation of 2.7 mm/day of GPCP (Adler et al. 2018). The Earth preset gives 2.5 mm/day.
 
 `P_oro` is the upslope source of the linear theory of Smith and Barstad (2004), `C_w u·∇h`, with `C_w = ρ_ref q_s Γ_m / γ`. The model takes `Γ_m / γ = 1` and the humidity `q` of the column in place of `q_s`, so `c_oro = 1`. `z_s` is the mean height of the cells. Its gradient is the least-squares gradient of the grid. The model leaves out the delay of the fall of the water. The air that leaves the slope has lost its water, so a rain shadow forms on the far side.
 
 The precipitation of a step comes from `q` at the start of the step. The rain of a step takes at most the water of the column.
 
-Sources: Smith (1990), Rosch et al. (2015), Smith and Barstad (2004), Roe (2005), Adler et al. (2018).
+Sources: Smith and Barstad (2004), Roe (2005), Adler et al. (2018).
 
 ### Rain and snow
 
@@ -643,7 +628,7 @@ The wind stress drives the currents.
 
 `ψ` is the streamfunction of the transport of the upper ocean, in m³/s, so the northward transport is `∂ψ/∂x`. Far from the coasts, the equation is the Sverdrup balance `β_R V = k · ∇ × τ_w / ρ_w`. `β_R = 2Ω cos φ / a` is the change of `f` with latitude. The friction `r_o` of Stommel (1948) makes the currents strong at the western edge of each basin, in a layer of width `δ = r_o / β_R`.
 
-`r_o` is the bottom friction of the model of the circumpolar current of Gill (1968): his eddy viscosity `A` of 0.1 m²/s, as the friction `sqrt(A f / 2) / H` of a bottom Ekman layer. With `f` at 60° S, this is `6.3 × 10⁻⁷ s⁻¹ × 4000 m / H`. `H` is the depth of the sea at each edge of the grid of the gyres: the mean depth of the sea of the shallower cell, or of the sea cell on a coast. `H` is at least the depth of the bottom Ekman layer `sqrt(2 A / f)`, 40 m. A shallow strait, such as the Bering Strait, thus holds back the flow between two landmasses, and a shelf sea has weak gyres. With central differences, a layer narrower than half a cell oscillates (a cell Péclet number above 2, Patankar 1980). So `r_o` is at least `2Ω Δx / (2a)`, with `Δx` the mean width of a cell of the grid of the gyres.
+`r_o` is the bottom friction of the model of the circumpolar current of Gill (1968): his eddy viscosity `A` of 0.1 m²/s, as the friction `sqrt(A f / 2) / H` of a bottom Ekman layer. With `f` at 60° S, this is `6.3 × 10⁻⁷ s⁻¹ × 4000 m / H`. `H` is the depth of the sea at each edge of the grid of the gyres: the mean depth of the sea of the shallower cell, or of the sea cell on a coast. `H` is at least the depth of the bottom Ekman layer `sqrt(2 A / f)`, 40 m. A shallow strait, such as the Bering Strait, thus holds back the flow between two landmasses, and a shelf sea has weak gyres. With central differences, a layer narrower than half a cell oscillates (a cell Péclet number above 2, Patankar 1980). So `r_o` is at least `2Ω Δx / (2a)`, with `Δx` the mean width of a cell of the grid of the gyres. On the grid of 128 of the core, this limit is `8.9 × 10⁻⁷ s⁻¹`, and the layer is about 40 km wide at the equator.
 
 Each landmass is an island with its own constant `ψ`, except the largest, which has `ψ = 0`. Two land cells that touch at a corner belong to one landmass, because the advection carries no water through a corner. The constant of an island comes from the circulation of the momentum equation around its coast (Pedlosky et al. 1997, Eq. 2.2). The pressure must be single-valued, so in a steady state the friction balances the wind around the coast:
 
@@ -653,7 +638,7 @@ Each landmass is an island with its own constant `ψ`, except the largest, which
 
 The term of `f` drops out on the coast, because no water flows through it. The island rule of Godfrey (1989) is this condition in the limit of a thin western boundary layer. In the model, an island is one unknown, and its row is the sum of the rows of its cells times their areas. Water thus flows around Antarctica, and through the passages between the continents. A world with no land has no gyres.
 
-The model solves the equation on the grid of the model. A sparse LU factorization without pivoting solves it. The operator does not change during a run, so the model factors it once at the start of the run, and each month takes two triangular solves. With the least friction above, the weights of the neighbors in each row are not positive and the diagonal is at least their sum, so the elimination without pivoting is stable (Golub and Van Loan 2013, section 3.4). A nested dissection orders the unknowns (George 1973). It splits the unknowns at the median of the coordinate with the largest spread, and puts the unknowns of one half that touch the other half after both halves. An island sits at the mean of the centers of its shore cells. A row with more than 16 entries, such as the row of a large island, comes last, as a dense row does in the ordering of Amestoy et al. (1996). The factorization is the up-looking method of Davis (2006) for Cholesky, which computes each row of `L` and the same column of `U` together. If a pivot is 0, or if the factors do not fit their memory, BiCGSTAB (the biconjugate gradient method, stabilized) with a Jacobi preconditioner solves the system instead, to a relative residual of 10⁻⁶, from the `ψ` of the month before. The solve uses the mean wind of each month, at the end of the month. The currents of a month drive the heat of the next month. The transport through each edge of a cell of the model is `ψ` at the start of the edge minus `ψ` at its end, as on the C grid of Arakawa and Lamb (1977). The transports of a cell thus sum to 0, and a western boundary current narrower than a cell keeps its full transport. `ψ` at a corner is the mean of the cells of the gyres near it, with weights that fall to 0 at the distance of one cell of the gyres. A corner on a coast takes the `ψ` of its land, so no water flows through a coast. Both cells of an edge use the same `ψ` at its corners. The upwind step thus keeps the heat exactly.
+The model solves the equation on a grid of 128 cells on each face for the core at 64 and finer, and on the grid of the model below 64. A cell of a coarser grid is sea if at least half of the cells of the model in it are sea. A cell of a finer grid takes the land and the stress of the cell of the model that holds it. A sparse LU factorization without pivoting solves it. The operator does not change during a run, so the model factors it once at the start of the run, and each month takes two triangular solves. With the least friction above, the weights of the neighbors in each row are not positive and the diagonal is at least their sum, so the elimination without pivoting is stable (Golub and Van Loan 2013, section 3.4). A nested dissection orders the unknowns (George 1973). It splits the unknowns at the median of the coordinate with the largest spread, and puts the unknowns of one half that touch the other half after both halves. An island sits at the mean of the centers of its shore cells. A row with more than 16 entries, such as the row of a large island, comes last, as a dense row does in the ordering of Amestoy et al. (1996). The factorization is the up-looking method of Davis (2006) for Cholesky, which computes each row of `L` and the same column of `U` together. On the grid of 128, the factors of the Earth have about 2.7 million entries in `L` and as many in `U`, and they take 55 MB. The factorization takes 0.5 s, and a solve takes about 10 ms. BiCGSTAB (the biconjugate gradient method, stabilized) with a Jacobi preconditioner took 6 to 8 s for a solve to a relative residual of 10⁻⁶, and the two solves agree within an RMS of 10⁻⁷. If a pivot is 0, BiCGSTAB with a Jacobi preconditioner solves the system instead, to a relative residual of 10⁻⁶, from the `ψ` of the month before. The solve uses the mean wind of each month, at the end of the month. The currents of a month drive the heat of the next month. The transport through each edge of a cell of the model is `ψ` at the start of the edge minus `ψ` at its end, as on the C grid of Arakawa and Lamb (1977). The transports of a cell thus sum to 0, and a western boundary current narrower than a cell keeps its full transport. `ψ` at a corner is the mean of the cells of the gyres near it, with weights that fall to 0 at the distance of one cell of the gyres. A corner on a coast takes the `ψ` of its land, so no water flows through a coast. Both cells of an edge use the same `ψ` at its corners. On a grid of the model that is finer than the grid of the gyres, each landmass of the model takes the `ψ` of the island that most of its cells fall in, or the local `ψ` at one of its cells if no land of the gyres is under it. The upwind step thus keeps the heat exactly.
 
 The surface current is the current at 15 m, the depth of the drogues of the drifters of the Global Drifter Program. It is the geostrophic current, uniform over the thermocline as in a reduced-gravity model of the upper ocean (Vallis 2017), plus the Ekman current at 15 m of Ralph and Niiler (1999). The geostrophic current of a cell comes from the normal speed of its four edges, `u_g = Σ (F_e / (L_e H_c)) n_e / 2`, with `F_e` the transport through the edge, `L_e` its length, and `n_e` its outward normal.
 
@@ -698,6 +683,67 @@ R = m(z) R_clear + (R_0 − R_clear) c / c_0
 
 Sources: Slingo (1987), Donohoe and Battisti (2011), Loeb et al. (2018).
 
+### Radiation of the air column
+
+The longwave of the air has three bands. The window band is 833 to 1250 cm⁻¹ (8 to 12 µm), less the ozone band. Its share of the Planck emission is `f_w(T) = ∫ π B_ν dν / σT⁴`, which a Gauss-Legendre quadrature of 6 points gives within 0.2 % at 200 K to 330 K (Abramowitz and Stegun 1964, Table 25.4). The source of the band is `f_w σT⁴`, and the source of the other band is `(1 − f_w) σT⁴`. Each band has the two-stream solution of its optical depth, with the exact transmissivity of each layer and a source that is linear in `τ`, limited by a slope limiter.
+
+```
+window:      dτ_w = D κ q (p_v / p_v,ref) exp(0.02 (260 − T)) dp / g
+other band:  dτ = (a μ + b q) dp / p_s
+```
+
+The window has the water vapor continuum of Williams (2025), Eq. 6 and Eqs. 7 to 9: `κ = 0.004` m²/kg at 260 K, the scaling with the vapor pressure `p_v` after Mlawer et al. (1997), and `D = 1.5`. `p_v,ref` is the saturation vapor pressure at 260 K, 223.85 Pa; the paper does not state it, and this is our reading. The lines of water vapor add less than 0.2 W/m² in the window, so the band has none of them.
+
+The ozone band of 980 to 1100 cm⁻¹ is a third band, which the window gives up. Its share of the emission is the Planck integral over the band, as for the window. It has the continuum of the window and the ozone. The flux transmittance of the ozone is a sum of three terms, each with its own solve:
+
+```
+T = Σ a_i exp(−k_i ∫ (p / 25 hPa)^m_i du)
+a = (0.5887, 0.3239, 0.0863),  k = (0.168, 2.513, 33.59) per cm NTP,  m = (0.483, 0.559, 0.189)
+```
+
+`u` is the ozone path of the profile of the shortwave, in cm NTP. The terms are our fit to the table of the band in Chou et al. (2001), Sect. 4.2 and Table 8, at 250 K. The table is in the code of the scheme (the Goddard longwave of WRF), not in the report. The fit has an RMS error of 0.005 over 1 to 316 hPa and 10⁻⁶ to 1 cm NTP. The table is of the flux, so the diffusivity is in `k_i`. In a warm state of the Earth preset, the ozone band lowers the clear-sky OLR by about 8 W/m². Kiehl and Trenberth (1997) give 10 W/m² for the clear-sky greenhouse effect of ozone. The other band is the gray scheme of Byrne and O'Gorman (2013) with their `a = 0.8678` and `b = 1997.9`. `μ` scales `a` with the dry optical depth of the world (our own construction). The join of the two schemes in two bands is our own construction. The clouds have the same optical depth in both bands. The optical depth of a cloudy layer comes from the cloud water of CCM3 (Kiehl et al. 1998, Eqs. 3, 4, 6, 7, 13 to 15):
+
+```
+ρ = ρ_0 exp(−z / h),  h = 700 m · ln(1 + W)
+CWP = ρ Δz
+τ_cl = D κ CWP,  ε = 1 − exp(−τ_cl)
+κ = κ_l (1 − f_ice) + κ_i f_ice,  κ_i = 0.005 + 1 / r_ei
+```
+
+`W` is the column water vapor in kg/m², `z` is the height of the middle of the layer above the ground, and `D = 1.66`. CCM3 has `ρ_0 = 0.21 g/m³`. With it, the mean in-cloud water path of the Earth preset is about 100 g/m², and ISCCP gives 65 g/m² (Rossow and Schiffer 1999, Table 4). The model has `ρ_0 = 0.11 g/m³`, which scales the profile of CCM3 to the water path of ISCCP. `κ_l = 0.090361 m²/g`, so `D κ_l = 0.15`. `f_ice` is 0 above −10 °C, 1 below −30 °C, and linear between. `r_ei` in µm is 10 above the pressure share 0.4 and rises linearly to 30 at the top. With the `ρ_0` of CCM3, a cloud of 1 km at the ground of the Earth is black, and a cloud of 1.5 km at 10 km has `ε` of 0.3 to 0.6. The ground emits in the two bands with the window share of the temperature of its mean `T⁴`.
+
+For the Earth column of the tests (288 K, 6.5 K/km up to 11 km, relative humidity 0.95 below `σ = 0.5` and falling to 0 at the top, 280 ppm CO2), the clear-sky OLR is 269 W/m² and the downward flux at the ground is 308 W/m². The feedback at fixed relative humidity is 2.1 W/m²/K at 280 K to 288 K and 0.8 W/m²/K at 300 K to 310 K, as the window closes. A gray band alone cannot give the OLR and the downward flux at the ground together.
+
+The clouds reflect the shortwave with the same cloud water. The optical depth of a cloudy layer is that of the drops of the effective radius `r_e` (Stephens 1978), and the clouds of the column reflect as one layer with the mean in-cloud optical depth of the cover `C`:
+
+```
+τ_k = 3 CWP_k / (2 ρ r_e),   r_e = 14 µm (liquid),  r_ei (ice, ρ of ice 0.917 g/cm³)
+τ_c = Σ c_k τ_k / C
+R_cl = x / (1 + x),  x = 0.75 (1 − g) χ τ_c,  g = 0.85,  χ = 0.7
+R = R_clear + R_cl C
+```
+
+`R_cl` is the two-stream reflectance of a layer that does not absorb, for diffuse light (Sagan and Pollack 1967, as in NASA TM 83901, Sect. 2.7). `τ_c` keeps the water of the column. The liquid radius is the 14 µm of CAM3 over the sea, near the mean of 14.9 µm of MODIS over the sea (King et al. 2013). `χ = 0.7` is the reduction of the optical depth of clouds that are not uniform (Cahalan et al. 1994), as in the model of ECMWF (Tiedtke 1996). The absorption of the clouds, `a_cl C`, does not change.
+
+`R_clear` has the Rayleigh albedo of the clear sky of Lacis and Hansen (1974), Eq. 41, `0.28 / (1 + 6.43 μ_0)` of the whole flux of the Sun, or 0.066 at `μ_0 = 0.5`. Rayleigh scattering acts below about 0.9 µm, so the visible band has all of it: 0.136 in the visible band, which has 0.488 of the flux of the Sun. The aerosols add 0.016 to `R_clear` in both bands. That is about −5.3 W/m² of 340 W/m², the clear-sky effect of the aerosols at the top of the air of Yu et al. (2006): −5.5 W/m² over the sea and −4.9 W/m² over land. `R_clear` is thus 0.152 in the visible band and 0.016 in the infrared band.
+
+The shortwave of the clear air is the absorption of water vapor of Lacis and Hansen (1974), as in NASA TM 83901, Sect. 2.4, Eq. 2.4.1:
+
+```
+A(y) = 2.9 y / ((1 + 141.5 y)^0.635 + 5.925 y)
+y = ∫ q (p / p_0) (T_0 / T)^0.5 dp / g,   p_0 = 101325 Pa,   T_0 = 273 K
+```
+
+`y` is in cm of water, along the slant path of the direct beam with the magnification `M = 35 / sqrt(1224 μ_0² + 1)`. The column gets the flux of the mean day, so `μ_0 = 0.5`. The beam that the ground and the clouds reflect goes up through the path from its reflector with the factor 1.66. `p_0` and `T_0` of the scaling are our choice. The infrared band of the Sun takes the water absorption. The visible band, which here is all light below 0.7 µm, takes the ozone absorption of Lacis and Hansen (1974), as in NASA TM 83901, Sect. 2.3, with `x` the ozone path in cm NTP along the slant:
+
+```
+A(x) = 0.02118 x / (1 + 0.042 x + 0.000323 x²) + 1.08173 x / (1 + 138.57 x)^0.805 + 0.0658 x / (1 + (103.63 x)³)
+```
+
+The beam that the ground and the clouds reflect goes up through the ozone with the factor 1.9. The ozone above the height `z` is the profile of Green (1964), `u(z) = a (1 + e^(−b/c)) / (1 + e^((z − b)/c))`, with `a = 0.3` cm, `b = 20` km, `c = 5` km, and `z = H ln(p_0 / p)` with `H = 7.3` km. The values of `a`, `b`, `c`, and `H` are our choice. Every world has this Earth-like ozone column for now. O2 and CO2 do not absorb. The clear Earth column absorbs 60 to 85 W/m² at 340 W/m² and `μ_0 = 0.5` (test bounds); Wild et al. (2019) give 73 W/m² for clear sky. In a single column at rest, with convection, the top layer (0 to 10 hPa) reaches 217 to 242 K with the ozone and 190 to 204 K without it; the longwave cooling of the gray band balances the ozone heating of 3 to 5 K/day.
+
+Sources: Byrne and O'Gorman (2013), Williams (2025), Mlawer et al. (1997), Chou et al. (2001), Kiehl and Trenberth (1997), Lacis and Hansen (1974), NASA TM 83901, Wild et al. (2019), Abramowitz and Stegun (1964), Kiehl et al. (1998), Rossow and Schiffer (1999), Stephens (1978), Sagan and Pollack (1967), Cahalan et al. (1994), Tiedtke (1996), King et al. (2013), Yu et al. (2006).
+
 ### Rivers
 
 The runoff of the model flows down the flow network of `vale-terrain`. The flow network has the resolution of the terrain, with at most 512 cells on each face. Its sea is below the sea level of the world. Each cell of the flow network takes the runoff of the model cell that holds its center, over its share of the area of that cell. The flow of a cell, in m³/s, is its own water plus the flow of the cells that drain into it, and at least 0.
@@ -734,8 +780,7 @@ The app derives these values from the monthly means:
 | `f_h` | 0.5, 1, 1.5 | The Humidity setting |
 | `W_fc`, share of `W_fc` for a wet soil | 150 kg/m², 0.75 | Manabe (1969) |
 | `τ_P` | 2 h | Shorter than a step, so the excess falls in one step |
-| `RH_P` | 0.81 | Tuned with `γ` to the Köppen score and the checks |
-| `γ` | 0.3 | The top of the range of the free troposphere in Rosch et al. (2015), after Smith (1990). Tuned with `RH_P` |
+| `RH_P` | 0.81 | Tuned to the 2.7 mm/day of GPCP (Adler et al. 2018) and to the checks |
 | `c_oro` | 1 | Smith and Barstad (2004), with `Γ_m / γ = 1` |
 | `RH_c0` | 0.25 | Tuned to the cloud cover of ERA5 |
 | Change of `RH_c` with `w`, scale of `w` | 0.1, 0.01 m/s | After Slingo (1987) |
@@ -803,6 +848,109 @@ P_th = 2 MAT + 14  otherwise
 The layer of the classes can also show As, tropical with a dry summer, which Beck et al. include in Aw. A cell that would be Aw is As if `P_sdry < P_wdry`. The score counts As as Aw.
 
 Sources: Beck et al. (2023), Peel, Finlayson, and McMahon (2007).
+
+### Vertical diffusion of the free air
+
+Above the boundary layer, the air column mixes momentum, dry static energy, and humidity with the diffusivity of Holtslag and Boville (1993), as in CCM3 (Kiehl et al. 1998). At each interface between two levels:
+
+```text
+K = l² |∂V/∂z| F(Ri)
+F(Ri) = 1 / (1 + 10 Ri (1 + 8 Ri))    Ri > 0
+F(Ri) = sqrt(1 − 18 Ri)               Ri ≤ 0
+Ri = (g/θ_v) (∂θ_v/∂z) / |∂V/∂z|²
+```
+
+`V` is the horizontal wind, `θ_v` is the virtual potential temperature, and the gradients are finite differences between the two levels. The mixing length `l` follows `1/l = 1/(κ z) + 1/λ`, with `κ = 0.4` and `λ = 30 m`, and `z` is the height of the interface above the ground. The boundary layer keeps its own K-profile. At every interface, the model uses the larger of the boundary-layer K and this K, as CCM3 does. The mixing damps a wind that changes sign between adjacent levels. Without it, an inertial instability at the equator grows at the scale of one level.
+
+Sources: Holtslag and Boville (1993), Kiehl et al. (1998).
+
+### The dynamical core
+
+The grids from 64 have a free atmosphere: the hydrostatic primitive equations on the cube sphere. The sections of the preview ("Surface pressure and winds", "Regimes of rotation", "Eddies of the zonal model", "Humidity and evaporation", "Precipitation", and the first part of "Clouds") do not apply to it.
+
+The horizontal grid is a C-grid with the covariant wind at the edges of the cells and the mass at the cell centers. The core has 16 cells on each face. The model grid gives the surface to the core as block means, and a spline brings the means of the core down to the cells of the model. The vertical coordinate has 16 hybrid levels with the half levels `A + B p_s`, `B = η^s` and `s = 1.3`. The vertical terms are the energy and angular momentum conserving terms of Simmons and Burridge (1981). The top level has `α = ln 2`. The pressure gradient has the reference profile removed (Simmons and Chen 1991).
+
+The rain goes down to the model cells with no steps at the edges of the blocks. The spline of a coefficient `a_c` of each core cell `c` gives the rain of a model cell, at least 0. The coefficients start at the rain `P_c` of the core. Each of 8 passes adds `P_c − r̄_c` to `a_c`, with the area-weighted mean `r̄_c` of the rain of the block of `c`. The passes undo most of the smoothing of the spline, so each block has about the water of its core cell. A dry block next to a wet block gets a negative coefficient, and the rain at 0 keeps the dry block dry. One global factor then makes the total of the rain over the model cells equal to the total of the core. The passes are a Jacobi iteration for the coefficients whose spline has the block means of the core. The project found no published source for this use.
+
+The Coriolis and vorticity term of an edge is the potential vorticity times the tangential mass flux, `Σ w_ee′ (q_e + q_e′)/2 F_e′`, over the six other edges of the two cells of the edge. `q_e` is the mean of the potential vorticity at the two vertices of an edge, and `F_e′` is the normal mass flux. The weights `w` start from the mean of the two cell vectors that a least-squares fit makes from the normal fluxes. The core keeps the antisymmetric part of these weights in the inner product `Σ l d`, with `l` the length of an edge and `d` the distance between its cells. A least-squares change of smallest norm that keeps the weights antisymmetric makes the term exact for a uniform flux. With antisymmetric weights and a symmetric potential vorticity, the term does no work (Thuburn et al. 2009; Ringler et al. 2010). Without this property, the term makes energy at the grid scale, most where the equivalent depth is small, which is in the modes of a short vertical scale.
+
+The time step is of the third order: Adams–Bashforth for the slow terms, and the scheme AI2* of Durran and Blossey (2012) for the gravity waves. The gravity waves are the linear part about a resting isothermal atmosphere. A Helmholtz problem for each vertical mode gives the implicit part. The step follows the largest wind, with a safety of 0.7 on the limit of the scheme. The physics runs about every 30 minutes, and its tendencies act as constants in the steps of the core inside it.
+
+The humidity moves with the mass fluxes of the core. The transport is of the third order in time (Shu and Osher 1988), with a limiter that keeps the mass of the tracer positive (Zalesak 1979; Skamarock 2006). The humidity moves once in each group of core steps, with the mean mass fluxes of the group. A group has the core steps of one block of physics, and at most 4. The CPU and the GPU use the same groups.
+
+A `∇⁴` hyperdiffusion damps the wind and the temperature. Its coefficient is `ν₄ = (a Δ)⁴ / (64 τ₄)`, with the mean distance `Δ` between the edges in radians, the radius `a`, and `τ₄ = 7200 s`, the e-folding time of the shortest wave. The damping of the divergence is 2.5 times stronger. The kinetic energy that the damping removes heats the air. The top level has a sponge: a damping of its wind with the time of one sidereal day, at most 10⁷ s, and at least 4 time steps. `τ₄`, the factor 2.5, and the sponge are our choice.
+
+The core passes the tests of Held and Suarez (1994), which gives two jets at 43.5° of 33.8 and 33.0 m/s, and of Jablonowski and Williamson (2006) for a steady flow and a wave.
+
+Sources: Simmons and Burridge (1981), Simmons and Chen (1991), Thuburn et al. (2009), Ringler et al. (2010), Durran and Blossey (2012), Shu and Osher (1988), Zalesak (1979), Skamarock (2006), Held and Suarez (1994), Jablonowski and Williamson (2006).
+
+### Convection, condensation, and dry adjustment
+
+The convection is the simplified Betts–Miller scheme of Frierson (2007). The parcel of the lowest level rises dry to its condensation level, and then along the pseudo-adiabat where `c_p T + L_v q_s + Φ` is constant. The level of zero buoyancy, with the virtual temperature, is the top of the convection. From the ground to the top, the temperature and the humidity relax to the reference profile with the time `τ = 7200 s`:
+
+```
+ΔT = −(T − T_ref) Δt/τ
+Δq = −(q − q_ref) Δt/τ,  q_ref = RH q_s(T_ref),  RH = 0.8
+```
+
+`RH = 0.8` is inside the range of reference humidities of Frierson (2007).
+
+If both precipitations, `P_T = (c_p/L_v) Σ ΔT m` and `P_q = −Σ Δq m`, are positive, the convection is deep, and a constant shift of `T_ref` makes them equal. If `P_q ≤ 0`, the shallow scheme of Frierson scales `q_ref` and shifts `T_ref` so that both net tendencies are 0, and no rain falls. If `P_T ≤ 0`, there is no convection.
+
+The large-scale condensation removes the supersaturation of each level from the top, with the saturation of Bolton (1980) and the step `δq = (q − q_s) / (1 + (L_v/c_p) ∂q_s/∂T)`. The rain falls to the ground at once.
+
+The dry adjustment of Manabe, Smagorinsky, and Strickler (1965) mixes each pair of neighboring levels with `θ` that decreases upward to one `θ` that keeps `∫ c_p T dp` of the pair. The humidity and the wind mix with the mass of the levels, and the kinetic energy that this removes heats the pair. The sweeps repeat until no pair is unstable. The aquaplanet test of Frierson et al. (2006) has no dry adjustment, as in their model.
+
+Sources: Frierson (2007), Frierson, Held, and Zurita-Gotor (2006), Manabe, Smagorinsky, and Strickler (1965), Bolton (1980).
+
+### Clouds of the core and their overlap
+
+Each level has three kinds of cloud. The cloud of a level is the largest of them.
+
+```
+layer:       c = clamp((RH − 0.9) / 0.1, 0, 1)²           troposphere only
+convective:  c = clamp(0.245 + 0.125 ln P, 0, 0.8)         from the base to the top of the convection
+stratus:     c = f_w clamp(0.057 LTS − 0.5573, 0, 1)       one level near 0.85 p_s
+```
+
+`P` is the convective rain in mm/day, `f_w` is the share of open water in the cell, and `LTS` is the potential temperature at `0.7 p_s` minus that of the lowest level. The layer cloud and the convective cloud are those of Slingo (1987), and the stratus is the fit of Klein and Hartmann (1993). The critical humidity 0.9 of the layer cloud is the value of CCM3 (`RH_min` of the code `cldfrc` of CCM3, tuned in that model), so that the cloud fraction and the cloud water of the radiation come from the same model. The troposphere starts at the level above the lowest layer over `0.3 p_s` where the lapse rate drops below 2 K/km. The levels of the stratus and the troposphere are our choice.
+
+The clouds overlap at most in adjacent layers and at random between groups of layers that clear layers separate (Geleyn and Hollingsworth 1979). The cover of the column is
+
+```
+C = 1 − Π_k (1 − max(c_k, c_{k−1})) / (1 − c_{k−1})
+```
+
+In the longwave, two streams run through the column, the clear stream and the cloudy stream. At the interface between a layer with the cloud fraction `a` and the next with `b`, the cloudy stream keeps the part `min(a, b)/a` in the cloud, and the clear stream gives the part `(b − min(a, b))/(1 − a)` to the cloud of the next layer. The sum of the streams does not change. The cover of the shortwave is the same `C`, so the longwave and the shortwave see the same overlap.
+
+Sources: Slingo (1987), Klein and Hartmann (1993), Geleyn and Hollingsworth (1979), Kiehl et al. (1998).
+
+### Turbulent orographic form drag
+
+Small hills that the grid does not resolve drag the low wind. The model uses the parametrization of Beljaars, Brown, and Wood (2004). The one-dimensional spectrum of the terrain is
+
+```
+F(k) = a1 k^n1                         k0 < k < k1
+F(k) = a1 k1^(n1 − n2) k^n2            k > k1
+n1 = −1.9, n2 = −2.8, k0 = 6.28·10⁻⁴ m⁻¹, k1 = 3·10⁻³ m⁻¹
+```
+
+with `k = 2π/λ`. The variance of the filtered terrain is `σ_flt² = a1 I_H k_flt^n1`, with `I_H = 0.00102` and `k_flt = 3.5·10⁻⁴ m⁻¹`. The variance integral starts below `k0`. Only the stress starts at `k0`. The acceleration of the wind `V` at the height `z` is
+
+```
+dV/dt = −α β C_md C_corr · 2.109 exp(−(z/1500 m)^1.5) a2 z^−1.2 |V| V
+a2 = a1 k1^(n1 − n2),  α = 12,  β = 1,  C_md = 0.005,  C_corr = 0.6
+```
+
+The paper takes `a1` from the standard deviation of the filtered terrain of each grid box. The model gets `a1` in another way. This is our own construction. The terrain of the world has a fixed texel, and the spectrum gives the mean squared difference of two heights a lag `Δ` apart:
+
+```
+D(Δ) = ⟨(h(x + Δ) − h(x))²⟩ = a1 G(Δ),  G(Δ) = 2 ∫ F₁(k) (1 − cos kΔ) dk
+```
+
+`F₁` is the spectrum with `a1 = 1`. The model takes `D` from the mean squared difference of the heights of adjacent texels in a cell, with the sea at sea level, and it sets `a1 = D / G(Δ)` with `Δ` the texel size. A difference at one lag does not see scales much larger than the lag, so a regional slope or a coast adds little. The mean `a1` over the land of the Earth is 0.82 at each grid, and the filtered standard deviation is 85 m in the Alps and 11 m in the Great Plains. The texels average the small scales, so the drag of mountains is lower than in the paper.
+
+Sources: Beljaars, Brown, and Wood (2004).
 
 ### Stability of a run
 
@@ -965,6 +1113,8 @@ Barth, T. J., & Jespersen, D. C. (1989). The design and application of upwind sc
 
 Beck, H. E., McVicar, T. R., Vergopolan, N., Berg, A., Lutsko, N. J., Dufour, A., Zeng, Z., Jiang, X., van Dijk, A. I. J. M., & Miralles, D. G. (2023). High-resolution (1 km) Köppen-Geiger maps for 1901–2099 based on constrained CMIP6 projections. Scientific Data, 10, 724. https://doi.org/10.1038/s41597-023-02549-6
 
+Beljaars, A. C. M., Brown, A. R., & Wood, N. (2004). A new parametrization of turbulent orographic form drag. Quarterly Journal of the Royal Meteorological Society, 130(599), 1327–1347. https://doi.org/10.1256/qj.03.73
+
 Berger, A. L. (1978). Long-term variations of daily insolation and Quaternary climatic changes. Journal of the Atmospheric Sciences, 35(12), 2362–2367. https://doi.org/10.1175/1520-0469(1978)035<2362:ltvodi>2.0.co;2
 
 Bolton, D. (1980). The computation of equivalent potential temperature. Monthly Weather Review, 108(7), 1046–1053. https://doi.org/10.1175/1520-0493(1980)108<1046:tcoept>2.0.co;2
@@ -977,7 +1127,11 @@ Briggs, W. L., Henson, V. E., & McCormick, S. F. (2000). A Multigrid Tutorial (2
 
 Budyko, M. I. (1969). The effect of solar radiation variations on the climate of the Earth. Tellus, 21(5), 611–619. https://doi.org/10.1111/j.2153-3490.1969.tb00466.x
 
+Cahalan, R. F., Ridgway, W., Wiscombe, W. J., Bell, T. L., & Snider, J. B. (1994). The albedo of fractal stratocumulus clouds. Journal of the Atmospheric Sciences, 51(16), 2434–2455. https://doi.org/10.1175/1520-0469(1994)051<2434:TAOFSC>2.0.CO;2
+
 Calov, R., & Greve, R. (2005). A semi-analytical solution for the positive degree-day model with stochastic temperature variations. Journal of Glaciology, 51(172), 173–175. https://doi.org/10.3189/172756505781829601
+
+Chou, M.-D., Suarez, M. J., Liang, X.-Z., & Yan, M. M.-H. (2001). A thermal infrared radiation parameterization for atmospheric studies. NASA Technical Memorandum 2001-104606, Vol. 19. NASA Goddard Space Flight Center.
 
 Copernicus Climate Change Service. (2019). ERA5 monthly averaged data on single levels from 1940 to present. Copernicus Climate Change Service (C3S) Climate Data Store (CDS). https://doi.org/10.24381/cds.f17050d7
 
@@ -990,6 +1144,8 @@ DeCosmo, J., Katsaros, K. B., Smith, S. D., Anderson, R. J., Oost, W. A., Bumke,
 Dickinson, R. E., Henderson-Sellers, A., & Kennedy, P. J. (1993). Biosphere-Atmosphere Transfer Scheme (BATS) Version 1e as coupled to the NCAR Community Climate Model (NCAR Technical Note NCAR/TN-387+STR). https://doi.org/10.5065/D67W6959
 
 Donohoe, A., & Battisti, D. S. (2011). Atmospheric and surface contributions to planetary albedo. Journal of Climate, 24(16), 4402–4418. https://doi.org/10.1175/2011JCLI3946.1. The model uses the revised manuscript of 12 November 2010: https://atmos.uw.edu/~david/Donohoe_Battisti_Albedo.pdf
+
+Durran, D. R., & Blossey, P. N. (2012). Implicit–explicit multistep methods for fast-wave–slow-wave problems. Monthly Weather Review, 140(4), 1307–1325. https://doi.org/10.1175/MWR-D-11-00088.1
 
 ECMWF. (2021). IFS Documentation CY47R3 – Part IV: Physical processes. European Centre for Medium-Range Weather Forecasts. https://doi.org/10.21957/eyrpir4vj
 
@@ -1007,11 +1163,17 @@ Ferziger, J. H., & Perić, M. (2002). Computational Methods for Fluid Dynamics (
 
 Forgan, D. (2014). Assessing circumbinary habitable zones using latitudinal energy balance modelling. Monthly Notices of the Royal Astronomical Society, 437(2), 1352–1361. https://doi.org/10.1093/mnras/stt1964
 
+Byrne, M. P., & O'Gorman, P. A. (2013). Land-ocean warming contrast over a wide range of climates: Convective quasi-equilibrium theory and idealized simulations. Journal of Climate, 26(12), 4000–4016. https://doi.org/10.1175/jcli-d-12-00262.1
+
+Frierson, D. M. W. (2007). The dynamics of idealized convection schemes and their effect on the zonally averaged tropical circulation. Journal of the Atmospheric Sciences, 64(6), 1959–1976. https://doi.org/10.1175/JAS3935.1
+
 Frierson, D. M. W., Held, I. M., & Zurita-Gotor, P. (2006). A gray-radiation aquaplanet moist GCM. Part I: Static stability and eddy scale. Journal of the Atmospheric Sciences, 63(10), 2548–2566. https://doi.org/10.1175/jas3753.1
 
 Frierson, D. M. W., Held, I. M., & Zurita-Gotor, P. (2007). A gray-radiation aquaplanet moist GCM. Part II: Energy transports in altered climates. Journal of the Atmospheric Sciences, 64(5), 1680–1693. https://doi.org/10.1175/jas3913.1
 
 Frierson, D. M. W., Lu, J., & Chen, G. (2007). Width of the Hadley cell in simple and comprehensive general circulation models. Geophysical Research Letters, 34(18), L18804. https://doi.org/10.1029/2007gl031115
+
+Geleyn, J.-F., & Hollingsworth, A. (1979). An economical analytical method for the computation of the interaction between scattering and line absorption of radiation. Contributions to Atmospheric Physics, 52, 1–16.
 
 Gent, P. R., & McWilliams, J. C. (1990). Isopycnal mixing in ocean circulation models. Journal of Physical Oceanography, 20(1), 150–155. https://doi.org/10.1175/1520-0485(1990)020<0150:IMIOCM>2.0.CO;2
 
@@ -1043,9 +1205,13 @@ Hibler, W. D., & Ackley, S. F. (1982). On modeling the Weddell Sea pack ice. Ann
 
 Hock, R. (2003). Temperature index melt modelling in mountain areas. Journal of Hydrology, 282(1–4), 104–115. https://doi.org/10.1016/S0022-1694(03)00257-9
 
+Holtslag, A. A. M., & Boville, B. A. (1993). Local versus nonlocal boundary-layer diffusion in a global climate model. Journal of Climate, 6(10), 1825–1842. https://doi.org/10.1175/1520-0442(1993)006<1825:LVNBLD>2.0.CO;2
+
 Holton, J. R., & Hakim, G. J. (2013). An Introduction to Dynamic Meteorology (5th ed.). Academic Press.
 
 Hwang, Y.-T., & Frierson, D. M. W. (2010). Increasing atmospheric poleward energy transport with global warming. Geophysical Research Letters, 37(24), L24807. https://doi.org/10.1029/2010gl045440
+
+Jablonowski, C., & Williamson, D. L. (2006). A baroclinic instability test case for atmospheric model dynamical cores. Quarterly Journal of the Royal Meteorological Society, 132(621C), 2943–2975. https://doi.org/10.1256/qj.06.12
 
 Jasak, H. (1996). Error analysis and estimation for the finite volume method with applications to fluid flows (PhD thesis). Imperial College London.
 
@@ -1057,6 +1223,14 @@ Joshi, M. M., & Haberle, R. M. (2012). Suppression of the water ice and snow alb
 
 Karger, D. N., Conrad, O., Böhner, J., Kawohl, T., Kreft, H., Soria-Auza, R. W., Zimmermann, N. E., Linder, H. P., & Kessler, M. (2017). Climatologies at high resolution for the earth's land surface areas. Scientific Data, 4, 170122. https://doi.org/10.1038/sdata.2017.122
 
+Kiehl, J. T., & Trenberth, K. E. (1997). Earth's annual global mean energy budget. Bulletin of the American Meteorological Society, 78(2), 197–208. https://doi.org/10.1175/1520-0477(1997)078<0197:EAGMEB>2.0.CO;2
+
+Kiehl, J. T., Hack, J. J., Bonan, G. B., Boville, B. A., Briegleb, B. P., Williamson, D. L., & Rasch, P. J. (1998). The National Center for Atmospheric Research Community Climate Model: CCM3. Journal of Climate, 11(6), 1131–1149. https://doi.org/10.1175/1520-0442(1998)011<1131:TNCFAR>2.0.CO;2
+
+King, M. D., Platnick, S., Menzel, W. P., Ackerman, S. A., & Hubanks, P. A. (2013). Spatial and temporal distribution of clouds observed by MODIS onboard the Terra and Aqua satellites. IEEE Transactions on Geoscience and Remote Sensing, 51(7), 3826–3852. https://doi.org/10.1109/TGRS.2012.2227333
+
+Klein, S. A., & Hartmann, D. L. (1993). The seasonal cycle of low stratiform clouds. Journal of Climate, 6(8), 1587–1606. https://doi.org/10.1175/1520-0442(1993)006<1587:TSCOLS>2.0.CO;2
+
 Kopparapu, R. K., Ramirez, R., Kasting, J. F., Eymet, V., Robinson, T. D., Mahadevan, S., Terrien, R. C., Domagal-Goldman, S., Meadows, V., & Deshpande, R. (2013). Habitable zones around main-sequence stars: New estimates. The Astrophysical Journal, 765(2), 131. https://doi.org/10.1088/0004-637x/765/2/131
 
 Kopparapu, R. K., Ramirez, R. M., SchottelKotte, J., Kasting, J. F., Domagal-Goldman, S., & Eymet, V. (2014). Habitable zones around main-sequence stars: Dependence on planetary mass. The Astrophysical Journal Letters, 787(2), L29. https://doi.org/10.1088/2041-8205/787/2/l29
@@ -1067,17 +1241,23 @@ Lindzen, R. S., & Hou, A. Y. (1988). Hadley circulations for zonally averaged he
 
 Lindzen, R. S., & Nigam, S. (1987). On the role of sea surface temperature gradients in forcing low-level winds and convergence in the tropics. Journal of the Atmospheric Sciences, 44(17), 2418–2436. https://doi.org/10.1175/1520-0469(1987)044<2418:otross>2.0.co;2
 
+Lacis, A. A., & Hansen, J. (1974). A parameterization for the absorption of solar radiation in the Earth's atmosphere. Journal of the Atmospheric Sciences, 31(1), 118–133. https://doi.org/10.1175/1520-0469(1974)031<0118:apftao>2.0.co;2
+
 Loeb, N. G., Doelling, D. R., Wang, H., Su, W., Nguyen, C., Corbett, J. G., Liang, L., Mitrescu, C., Rose, F. G., & Kato, S. (2018). Clouds and the Earth's Radiant Energy System (CERES) Energy Balanced and Filled (EBAF) Top-of-Atmosphere (TOA) Edition-4.0 data product. Journal of Climate, 31(2), 895–918. https://doi.org/10.1175/JCLI-D-17-0208.1
 
 Lu, J., Zhou, W., Kong, H., Leung, L. R., Harrop, B., & Song, F. (2022). On the diffusivity of moist static energy and implications for the polar amplification response to climate warming. Journal of Climate, 35(21), 3527–3546. https://doi.org/10.1175/JCLI-D-21-0721.1
 
 Manabe, S. (1969). Climate and the ocean circulation: I. The atmospheric circulation and the hydrology of the earth's surface. Monthly Weather Review, 97(11), 739–774. https://doi.org/10.1175/1520-0493(1969)097<0739:catoc>2.3.co;2
 
+Manabe, S., Smagorinsky, J., & Strickler, R. F. (1965). Simulated climatology of a general circulation model with a hydrologic cycle. Monthly Weather Review, 93(12), 769–798. https://doi.org/10.1175/1520-0493(1965)093<0769:SCOAGC>2.3.CO;2
+
 Merlis, T. M., & Schneider, T. (2010). Atmospheric dynamics of Earth-like tidally locked aquaplanets. Journal of Advances in Modeling Earth Systems, 2(4), 13. https://doi.org/10.3894/james.2010.2.13
 
 Monsi, M., & Saeki, T. (1953). Über den Lichtfaktor in den Pflanzengesellschaften und seine Bedeutung für die Stoffproduktion. Japanese Journal of Botany, 14, 22–52.
 
 Murray, C. D., & Dermott, S. F. (1999). Solar System Dynamics. Cambridge University Press. https://doi.org/10.1017/cbo9781139174817
+
+Mlawer, E. J., Taubman, S. J., Brown, P. D., Iacono, M. J., & Clough, S. A. (1997). Radiative transfer for inhomogeneous atmospheres: RRTM, a validated correlated-k model for the longwave. Journal of Geophysical Research, 102(D14), 16663–16682. https://doi.org/10.1029/97jd00237
 
 Myhre, G., Highwood, E. J., Shine, K. P., & Stordal, F. (1998). New estimates of radiative forcing due to well mixed greenhouse gases. Geophysical Research Letters, 25(14), 2715–2718. https://doi.org/10.1029/98gl01908
 
@@ -1105,11 +1285,15 @@ Ralph, E. A., & Niiler, P. P. (1999). Wind-driven currents in the tropical Pacif
 
 Roach, C. J., Balwada, D., & Speer, K. (2018). Global observations of horizontal mixing from Argo float and surface drifter trajectories. Journal of Geophysical Research: Oceans, 123(7), 4560–4575. https://doi.org/10.1029/2018JC013750
 
+Rossow, W. B., & Schiffer, R. A. (1999). Advances in understanding clouds from ISCCP. Bulletin of the American Meteorological Society, 80(11), 2261–2287. https://doi.org/10.1175/1520-0477(1999)080<2261:AIUCFI>2.0.CO;2
+
 Räisänen, P., et al. (2014). Evaluation of North Eurasian snow-off dates in the ECHAM5.4 atmospheric general circulation model. Geoscientific Model Development, 7, 3037–3057. https://doi.org/10.5194/gmd-7-3037-2014
 
 Rančić, M., Purser, R. J., & Mesinger, F. (1996). A global shallow-water model using an expanded spherical cube: Gnomonic versus conformal coordinates. Quarterly Journal of the Royal Meteorological Society, 122(532), 959–982. https://doi.org/10.1002/qj.49712253209
 
 Reeh, N. (1991). Parameterization of melt rate and surface temperature on the Greenland ice sheet. Polarforschung, 59(3), 113–128. https://doi.org/10.2312/polarforschung.59.3.113
+
+Ringler, T. D., Thuburn, J., Klemp, J. B., & Skamarock, W. C. (2010). A unified approach to energy conservation and potential vorticity dynamics for arbitrarily-structured C-grids. Journal of Computational Physics, 229(9), 3065–3090. https://doi.org/10.1016/j.jcp.2009.12.007
 
 Robinson, T. D., & Catling, D. C. (2012). An analytic radiative-convective model for planetary atmospheres. The Astrophysical Journal, 757(1), 104. https://doi.org/10.1088/0004-637X/757/1/104
 
@@ -1119,15 +1303,23 @@ Roesch, A., Wild, M., Gilgen, H., & Ohmura, A. (2001). A new snow cover fraction
 
 Ronchi, C., Iacono, R., & Paolucci, P. S. (1996). The "cubed sphere": A new method for the solution of partial differential equations in spherical geometry. Journal of Computational Physics, 124(1), 93–114. https://doi.org/10.1006/jcph.1996.0047
 
-Rosch, J., Heus, T., Brueck, M., Salzmann, M., Mülmenstädt, J., Schlemmer, L., & Quaas, J. (2015). Analysis of diagnostic climate model cloud parameterisations using large-eddy simulations. Quarterly Journal of the Royal Meteorological Society, 141(691), 2199–2205. https://doi.org/10.1002/qj.2515
-
 Saad, Y. (2003). Iterative Methods for Sparse Linear Systems (2nd ed.). SIAM. https://doi.org/10.1137/1.9780898718003
 
 Saad, Y., & Schultz, M. H. (1986). GMRES: A generalized minimal residual algorithm for solving nonsymmetric linear systems. SIAM Journal on Scientific and Statistical Computing, 7(3), 856–869. https://doi.org/10.1137/0907058
 
+Sagan, C., & Pollack, J. B. (1967). Anisotropic nonconservative scattering and the clouds of Venus. Journal of Geophysical Research, 72(2), 469–477. https://doi.org/10.1029/JZ072i002p00469
+
 Shu, C.-W., & Osher, S. (1988). Efficient implementation of essentially non-oscillatory shock-capturing schemes. Journal of Computational Physics, 77(2), 439–471. https://doi.org/10.1016/0021-9991(88)90177-5
 
+Simmons, A. J., & Burridge, D. M. (1981). An energy and angular momentum conserving vertical finite-difference scheme and hybrid vertical coordinates. Monthly Weather Review, 109(4), 758–766. https://doi.org/10.1175/1520-0493(1981)109<0758:AEAAMC>2.0.CO;2
+
+Simmons, A. J., & Chen, J. (1991). The calculation of geopotential and the pressure gradient in the ECMWF atmospheric model: Influence on the simulation of the polar atmosphere and on temperature analyses. Quarterly Journal of the Royal Meteorological Society, 117(497), 29–58. https://doi.org/10.1002/qj.49711749703
+
+Skamarock, W. C. (2006). Positive-definite and monotonic limiters for unrestricted-time-step transport schemes. Monthly Weather Review, 134(8), 2241–2250. https://doi.org/10.1175/MWR3170.1
+
 Slingo, J. M. (1987). The development and verification of a cloud prediction scheme for the ECMWF model. Quarterly Journal of the Royal Meteorological Society, 113(477), 899–927. https://doi.org/10.1002/qj.49711347710
+
+Stephens, G. L. (1978). Radiation profiles in extended water clouds. II: Parameterization schemes. Journal of the Atmospheric Sciences, 35(11), 2123–2132. https://doi.org/10.1175/1520-0469(1978)035<2123:RPIEWC>2.0.CO;2
 
 Stone, P. H. (1972). A simplified radiative-dynamical model for the static stability of rotating atmospheres. Journal of the Atmospheric Sciences, 29(3), 405–418. https://doi.org/10.1175/1520-0469(1972)029<0405:ASRDMF>2.0.CO;2
 
@@ -1147,8 +1339,6 @@ Showman, A. P., Wordsworth, R. D., Merlis, T. M., & Kaspi, Y. (2013). Atmospheri
 
 Slingo, J. M. (1987). The development and verification of a cloud prediction scheme for the ECMWF model. Quarterly Journal of the Royal Meteorological Society, 113(477), 899–927. https://doi.org/10.1002/qj.49711347710
 
-Smith, R. N. B. (1990). A scheme for predicting layer clouds and their water content in a general circulation model. Quarterly Journal of the Royal Meteorological Society, 116(492), 435–460. https://doi.org/10.1002/qj.49711649210
-
 Smith, R. B., & Barstad, I. (2004). A linear theory of orographic precipitation. Journal of the Atmospheric Sciences, 61(12), 1377–1391. https://doi.org/10.1175/1520-0469(2004)061<1377:altoop>2.0.co;2
 
 Spiegel, D. S., Menou, K., & Scharf, C. A. (2008). Habitable climates. The Astrophysical Journal, 681(2), 1609–1623. https://doi.org/10.1086/588089
@@ -1161,18 +1351,30 @@ Sverdrup, H. U. (1947). Wind-driven currents in a baroclinic ocean; with applica
 
 Thornthwaite, C. W. (1948). An approach toward a rational classification of climate. Geographical Review, 38(1), 55–94. https://doi.org/10.2307/210739
 
+Thuburn, J., Ringler, T. D., Skamarock, W. C., & Klemp, J. B. (2009). Numerical representation of geostrophic modes on arbitrarily structured C-grids. Journal of Computational Physics, 228(22), 8321–8335. https://doi.org/10.1016/j.jcp.2009.08.006
+
+Tiedtke, M. (1996). An extension of cloud-radiation parameterization in the ECMWF model: The representation of subgrid-scale variations of optical depth. Monthly Weather Review, 124(4), 745–750. https://doi.org/10.1175/1520-0493(1996)124<0745:AEOCRP>2.0.CO;2
+
 Trottenberg, U., Oosterlee, C. W., & Schüller, A. (2001). Multigrid. Academic Press.
 
 UNEP. (1992). World Atlas of Desertification (N. Middleton & D. S. G. Thomas, Eds.). Edward Arnold.
 
 Vallis, G. K. (2017). Atmospheric and Oceanic Fluid Dynamics (2nd ed.). Cambridge University Press. https://doi.org/10.1017/9781107588417
 
+Yu, H., Kaufman, Y. J., Chin, M., Feingold, G., Remer, L. A., Anderson, T. L., Balkanski, Y., Bellouin, N., Boucher, O., Christopher, S., DeCola, P., Kahn, R., Koch, D., Loeb, N., Reddy, M. S., Schulz, M., Takemura, T., & Zhou, M. (2006). A review of measurement-based assessments of the aerosol direct radiative effect and forcing. Atmospheric Chemistry and Physics, 6(3), 613–666. https://doi.org/10.5194/acp-6-613-2006
+
 van der Vorst, H. A. (1992). Bi-CGSTAB: A fast and smoothly converging variant of Bi-CG for the solution of nonsymmetric linear systems. SIAM Journal on Scientific and Statistical Computing, 13(2), 631–644. https://doi.org/10.1137/0913035
 
 Widger, W. K., & Woodall, M. P. (1976). Integration of the Planck blackbody radiation function. Bulletin of the American Meteorological Society, 57(10), 1217–1219. https://doi.org/10.1175/1520-0477(1976)057<1217:iotpbr>2.0.co;2
+
+Wild, M., Hakuba, M. Z., Folini, D., Dütsch, M., Schär, C., & Ohmura, A. (2019). The cloud-free global energy balance and inferred cloud radiative effects: An assessment based on direct observations and climate models. Climate Dynamics, 52, 4787–4812. https://doi.org/10.1007/s00382-018-4413-y
+
+Williams, D. M. (2025). arXiv:2508.09353.
 
 Williams, D. M., & Kasting, J. F. (1997). Habitable planets with high obliquities. Icarus, 129(1), 254–267. https://doi.org/10.1006/icar.1997.5759
 
 Willmott, C. J., Rowe, C. M., & Mintz, Y. (1985). Climatology of the terrestrial seasonal water cycle. Journal of Climatology, 5(6), 589–606. https://doi.org/10.1002/joc.3370050602
 
 Yang, J., Cowan, N. B., & Abbot, D. S. (2013). Stabilizing cloud feedback dramatically expands the habitable zone of tidally locked planets. The Astrophysical Journal Letters, 771(2), L45. https://doi.org/10.1088/2041-8205/771/2/l45
+
+Zalesak, S. T. (1979). Fully multidimensional flux-corrected transport algorithms for fluids. Journal of Computational Physics, 31(3), 335–362. https://doi.org/10.1016/0021-9991(79)90051-2

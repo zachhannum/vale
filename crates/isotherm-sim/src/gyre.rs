@@ -1,6 +1,6 @@
 //! The wind-driven gyres of the sea: the Stommel equation for the
 //! streamfunction of the transport of the upper ocean, on a grid of at most
-//! [`MAX_FACE`] cells on each face.
+//! [`CORE_FACE`] cells on each face for the core.
 
 use std::f64::consts::PI;
 
@@ -10,8 +10,8 @@ use crate::grid::{Grid, Vector, add, cross, dot, scale};
 use crate::ops::tangent_part;
 use crate::sparse_lu::SparseLu;
 
-/// The largest face size of the grid of the gyres.
-pub const MAX_FACE: usize = 128;
+/// The face size of the grid of the gyres of the core.
+pub const CORE_FACE: usize = 128;
 /// The rate of the linear bottom friction of the barotropic flow, in 1/s,
 /// at the depth [`GILL_DEPTH_M`]: the eddy viscosity of 0.1 m²/s of the
 /// model of the circumpolar current of Gill (1968), as the friction
@@ -31,9 +31,9 @@ const NONE: u32 = u32::MAX;
 const LOCAL: u32 = 1 << 31;
 
 /// The face size of the grid of the gyres of a model at face size `n`:
-/// that of the model below 64, and [`MAX_FACE`] from 64.
+/// that of the model below 64, and [`CORE_FACE`] from 64.
 pub fn face_size(n: usize) -> usize {
-    if n < 64 { n } else { MAX_FACE }
+    if n < 64 { n } else { CORE_FACE }
 }
 
 /// The least friction of the gyres on a grid of face size `m`, in 1/s:
@@ -113,12 +113,6 @@ pub struct Gyres {
 
 impl Gyres {
     pub fn new(fine: &Grid, setup: &Setup) -> Gyres {
-        Self::with_factor_limit(fine, setup, factor_bytes(fine.n()))
-    }
-
-    /// [`Gyres::new`] with the LU factors only if they and the buffers of
-    /// their factorization and their solve fit in `max_bytes`.
-    pub fn with_factor_limit(fine: &Grid, setup: &Setup, max_bytes: u64) -> Gyres {
         let m = face_size(fine.n());
         let grid = Grid::new(m);
         let k = grid.len();
@@ -222,16 +216,7 @@ impl Gyres {
         } else {
             fine_nodes(fine, setup, &grid, &node)
         };
-        let (row, lu) = factor(
-            &grid,
-            &land,
-            &node,
-            &shores,
-            &diag,
-            &coef,
-            &shore_coef,
-            max_bytes,
-        );
+        let (row, lu) = factor(&grid, &land, &node, &shores, &diag, &coef, &shore_coef);
         let unknowns = lu.as_ref().map_or(0, SparseLu::len);
         // BiCGSTAB needs its buffers only without the factors, and a world
         // with no land needs neither.
@@ -490,20 +475,9 @@ impl Gyres {
             .map_or(self.psi[g], |j| self.psi[j])
     }
 
-    /// The bytes of the LU factors, the rows, and the buffers of the solve,
-    /// or `None` without factors. [`factor_bytes`] bounds them.
-    pub fn factor_heap_bytes(&self) -> Option<u64> {
-        self.lu.as_ref().map(|lu| {
-            lu.heap_bytes()
-                + self.row.capacity() as u64 * 4
-                + (self.b.capacity() + self.work.capacity()) as u64 * 8
-        })
-    }
-
     /// Drops the factors, so that each later solve uses BiCGSTAB.
     pub fn use_bicgstab(&mut self) {
         self.lu = None;
-        self.row = Vec::new();
         self.b = Vec::new();
         self.work = Vec::new();
         let n = self.x.len();
@@ -679,11 +653,9 @@ impl Gyres {
 }
 
 /// The row of each unknown in the system of the gyres, and the sparse LU
-/// factors of the system, or no rows and no factors. An island sits at the mean of the centers of its
+/// factors of the system. An island sits at the mean of the centers of its
 /// shore cells for the ordering. No factors for a world with no land, whose
-/// system has no boundary, or if the factors, the rows, and the buffers of
-/// the solve would take more than `max_bytes`.
-#[allow(clippy::too_many_arguments)]
+/// system has no boundary.
 fn factor(
     grid: &Grid,
     land: &[bool],
@@ -692,7 +664,6 @@ fn factor(
     diag: &[f64],
     coef: &[[f64; 4]],
     shore_coef: &[Vec<f64>],
-    max_bytes: u64,
 ) -> (Vec<u32>, Option<SparseLu>) {
     let k = grid.len();
     if !land.iter().any(|&l| l) {
@@ -732,12 +703,7 @@ fn factor(
         rows.push(entries);
         points.push(scale(sum, 1.0 / list.len().max(1) as f64));
     }
-    // The rows, and the right side and the work buffer of the solve.
-    let used = row.len() as u64 * 4 + u64::from(count) * 16;
-    match SparseLu::new(rows, points, max_bytes.saturating_sub(used)) {
-        Some(lu) => (row, Some(lu)),
-        None => (Vec::new(), None),
-    }
+    (row, SparseLu::new(&rows, &points))
 }
 
 /// The two ends of the edge `e` of the cell at `c`.
@@ -872,15 +838,12 @@ pub fn shore_bytes(n: usize) -> u64 {
 }
 
 /// An allowance for the LU factors of the gyres of a model at face size
-/// `n`, the buffers of their factorization, and the buffers of their solve,
-/// in bytes. The factors grow as `m² log m` on a grid of face size `m`. A
-/// world of sea with one small landmass needs about 136 log₂ m bytes for
-/// each cell of the gyres, and the Earth about 75 log₂ m. The buffers need
-/// about 185 bytes for each cell. Larger factors are not made, and BiCGSTAB
-/// solves the system.
+/// `n`, and the buffers of their solve, in bytes. The factors grow as
+/// `m² log m` on a grid of face size `m`. The Earth needs about 75 log₂ m
+/// bytes for each cell of the gyres.
 pub fn factor_bytes(n: usize) -> u64 {
     let m = face_size(n);
-    (crate::grid::FACES * m * m) as u64 * (150 * u64::from(m.ilog2()) + 200)
+    (crate::grid::FACES * m * m) as u64 * 96 * u64::from(m.ilog2())
 }
 
 /// The cells that share an edge or a corner with the cell `i`. Two land

@@ -53,25 +53,9 @@ pub fn wetness(p: &Params, soil: f64) -> f64 {
     (soil / (p.wet_share * p.field_capacity_kg)).clamp(0.0, 1.0)
 }
 
-/// The mean of `max(q' - c, 0)` over a triangular spread of the humidity
-/// `q'` about its mean `q`, with the half-width `b`, after Smith (1990).
-pub fn excess(q: f64, c: f64, b: f64) -> f64 {
-    let x = q - c;
-    if b <= 0.0 || x >= b {
-        x.max(0.0)
-    } else if x <= -b {
-        0.0
-    } else if x <= 0.0 {
-        b * (1.0 + x / b).powi(3) / 6.0
-    } else {
-        b * (x / b + (1.0 - x / b).powi(3) / 6.0)
-    }
-}
-
 /// The precipitation of a cell, in kg/(m² s): the water above the share
-/// `rain_humidity` of the saturation humidity `qs`, with the spread of the
-/// humidity inside the cell, which falls in the time scale of rain, and the
-/// upslope source of Smith and Barstad (2004).
+/// `rain_humidity` of the saturation humidity `qs`, which falls in the time
+/// scale of rain, and the upslope source of Smith and Barstad (2004).
 /// `upslope` is `u·∇z_s`, in m/s, `column` is `ρ_a H_q`, in kg/m², and
 /// `density` is `ρ_a`, in kg/m³. The rain of a step takes at most the water
 /// of the column.
@@ -85,7 +69,7 @@ pub fn precipitation(
     dt: f64,
 ) -> f64 {
     let fall = 1.0 - (-dt / p.rain_time_s).exp();
-    let saturated = excess(q, p.rain_humidity * qs, p.rain_spread * qs) * fall * column / dt;
+    let saturated = (q - p.rain_humidity * qs).max(0.0) * fall * column / dt;
     let orographic = (p.orographic * density * q * upslope).max(0.0);
     (saturated + orographic).min(q.max(0.0) * column / dt)
 }
@@ -209,9 +193,7 @@ mod tests {
     fn rain_takes_the_water_above_the_threshold_and_at_most_the_column() {
         let p = Params::earth();
         let column = 2400.0;
-        // Below the onset of the spread, no rain falls.
-        let dry = 0.9 * (p.rain_humidity - p.rain_spread) * 0.01;
-        assert_eq!(precipitation(&p, dry, 0.01, 0.0, column, 1.2, DT), 0.0);
+        assert_eq!(precipitation(&p, 0.005, 0.01, 0.0, column, 1.2, DT), 0.0);
         let wet = precipitation(&p, 0.012, 0.01, 0.0, column, 1.2, DT);
         assert!(wet > 0.0);
         let steep = precipitation(&p, 0.012, 0.01, 10.0, column, 1.2, DT);
@@ -219,39 +201,6 @@ mod tests {
         assert!((steep - 0.012 * column / DT).abs() < 1e-12);
         let lee = precipitation(&p, 0.012, 0.01, -0.5, column, 1.2, DT);
         assert_eq!(lee, wet);
-    }
-
-    #[test]
-    fn the_spread_of_the_humidity_rains_below_the_mean_threshold() {
-        let (c, b) = (0.008, 0.003);
-        // The mean over the triangular spread, by the midpoint rule.
-        let mean = |q: f64| {
-            let n = 20_000;
-            (0..n)
-                .map(|k| {
-                    let s = -b + 2.0 * b * (k as f64 + 0.5) / n as f64;
-                    (b - s.abs()) / (b * b) * (q + s - c).max(0.0) * 2.0 * b / n as f64
-                })
-                .sum::<f64>()
-        };
-        for q in [0.004, 0.0052, 0.0065, 0.008, 0.009, 0.0108, 0.012] {
-            let e = excess(q, c, b);
-            assert!((e - mean(q)).abs() < 1e-9, "{q}: {e} {}", mean(q));
-        }
-        // Rain starts at `c - b`, and the spread adds to the mean excess.
-        assert_eq!(excess(c - b, c, b), 0.0);
-        assert!(excess(c - 0.5 * b, c, b) > 0.0);
-        assert!(excess(c, c, b) > 0.0);
-        assert_eq!(excess(0.012, c, b), 0.012 - c);
-        // Without a spread it is the excess of the mean.
-        assert_eq!(excess(0.007, c, 0.0), 0.0);
-        assert_eq!(excess(0.009, c, 0.0), 0.009 - c);
-        // A dry cell rains under the spread, where the mean is below the
-        // threshold.
-        let p = Params::earth();
-        let qs = 0.01;
-        let q = (p.rain_humidity - 0.5 * p.rain_spread) * qs;
-        assert!(precipitation(&p, q, qs, 0.0, 2400.0, 1.2, DT) > 0.0);
     }
 
     #[test]

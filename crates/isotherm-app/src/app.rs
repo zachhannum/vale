@@ -140,6 +140,7 @@ pub const REDO: &str = "Redo";
 pub const PROJECTION: &str = "Projection";
 pub const MONTH: &str = "Month";
 pub const QUALITY: &str = "Quality";
+pub const COARSE_ONLY: &str = "This device has memory for the coarse grid only.";
 /// The names of the face sizes of the quality setting.
 pub const QUALITY_NAMES: [(usize, &str); 4] = [
     (32, "Coarse"),
@@ -302,9 +303,9 @@ pub struct IsothermApp {
     /// The GPU of the model, once its measure ends.
     pub gpu: Option<isotherm_gpu::Gpu>,
     /// The measure of the GPU on its thread, until it ends.
-    gpu_measure: Option<std::sync::mpsc::Receiver<Option<(isotherm_gpu::Gpu, f64)>>>,
+    gpu_measure: Option<std::sync::mpsc::Receiver<Option<(isotherm_gpu::Gpu, memory::GpuSpeed)>>>,
     /// The measure of the CPU step, while it runs on its thread.
-    cpu_measure: Option<std::sync::mpsc::Receiver<f64>>,
+    cpu_measure: Option<std::sync::mpsc::Receiver<(f64, f64)>>,
     /// The face size of the next run.
     pub quality: usize,
     /// A new run steps on a worker thread.
@@ -312,9 +313,6 @@ pub struct IsothermApp {
     /// The save of the run when the app leaves the foreground.
     #[cfg(target_os = "ios")]
     pub lifecycle: Option<vale_shell::lifecycle::Observer>,
-    /// The save of the run when the app leaves the foreground. The
-    /// observer of the life cycle shares it.
-    pub leave: Rc<crate::leave::Leave>,
     /// The reader of the camera region.
     #[cfg(target_os = "ios")]
     pub reserved: Option<vale_shell::reserved::uikit::Reader>,
@@ -355,9 +353,14 @@ impl IsothermApp {
     /// The app with `doc` open.
     pub fn new(doc: Document, layout: Layout) -> IsothermApp {
         let globe = Globe::new(&doc.world.terrain.heights);
-        let qualities = memory::qualities();
+        let terrain_face_size = doc.world.terrain.heights.face_size();
+        let qualities =
+            memory::qualities(memory::budget(memory::available(), terrain_face_size), None);
         let sim = restored_run(&doc, false, |_| None);
-        let quality = resumed_quality(sim.as_ref(), &qualities);
+        let quality = sim.as_ref().map_or_else(
+            || memory::default_quality(&qualities),
+            Simulation::face_size,
+        );
         let run = Run {
             sim,
             path: doc.path.clone(),
@@ -426,7 +429,6 @@ impl IsothermApp {
             threaded: false,
             #[cfg(target_os = "ios")]
             lifecycle: None,
-            leave: Rc::default(),
             #[cfg(target_os = "ios")]
             reserved: None,
             #[cfg(target_os = "ios")]
@@ -448,7 +450,10 @@ impl IsothermApp {
             .name("isotherm-cpu-measure".to_owned())
             .spawn(move || {
                 let world = isotherm_world::World::flat("Measure", planet, 8);
-                let _ = send.send(memory::measure_cpu_ms_per_step(&world));
+                let _ = send.send((
+                    memory::measure_preview_ms_per_step(&world),
+                    memory::measure_ms_per_step(&world),
+                ));
             });
         if spawned.is_ok() {
             self.cpu_measure = Some(receive);
@@ -469,14 +474,18 @@ impl IsothermApp {
         self.cpu_measure = None;
         if let Some(ms) = ms {
             // The GPU measure can end first.
-            let gpu_ms = self.speed.and_then(|speed| speed.gpu_ms);
-            self.speed = Some(memory::Speed { cpu_ms: ms, gpu_ms });
+            let gpu = self.speed.and_then(|speed| speed.gpu);
+            self.speed = Some(memory::Speed {
+                gpu,
+                ..memory::Speed::cpu(ms.0, ms.1)
+            });
+            self.qualities = memory::qualities(self.memory_budget(), self.speed.as_ref());
         }
         true
     }
 
-    /// Starts the measure of the GPU step on a thread of its own. Each frame
-    /// takes its result.
+    /// Starts the measure of the GPU step at 64 and 128 on a thread of its
+    /// own. Each frame takes its result.
     pub fn measure_gpu(&mut self) {
         let (send, receive) = std::sync::mpsc::channel();
         let planet = self.doc.world.planet.clone();
@@ -485,7 +494,7 @@ impl IsothermApp {
             .spawn(move || {
                 let measured = isotherm_gpu::Gpu::new(false).and_then(|gpu| {
                     let world = isotherm_world::World::flat("Measure", planet, 8);
-                    memory::measure_gpu_ms_per_step(&gpu, &world).map(|ms| (gpu, ms))
+                    memory::GpuSpeed::measure(&gpu, &world).map(|speed| (gpu, speed))
                 });
                 let _ = send.send(measured);
             });
@@ -506,20 +515,22 @@ impl IsothermApp {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
         };
         self.gpu_measure = None;
-        let Some((gpu, gpu_ms)) = measured else {
+        let Some((gpu, gpu_speed)) = measured else {
             return;
         };
         self.gpu = Some(gpu);
         match &mut self.speed {
-            Some(speed) => speed.gpu_ms = Some(gpu_ms),
+            Some(speed) => speed.gpu = Some(gpu_speed),
             // The CPU measure is not over: the CPU step counts as infinite.
             None => {
                 self.speed = Some(memory::Speed {
-                    cpu_ms: f64::INFINITY,
-                    gpu_ms: Some(gpu_ms),
+                    cpu_ms_32: f64::INFINITY,
+                    cpu_ms_64: f64::INFINITY,
+                    gpu: Some(gpu_speed),
                 });
             }
         }
+        self.qualities = memory::qualities(self.memory_budget(), self.speed.as_ref());
     }
 
     /// The memory that the system gives a run of the open world.
@@ -528,30 +539,10 @@ impl IsothermApp {
         memory::budget(memory::available(), terrain_face_size)
     }
 
-    /// The memory for a run of the measure of the Time model button: the
-    /// budget less the run of the open world, which keeps its memory while
-    /// it pauses.
-    pub fn bench_budget(&self) -> Option<u64> {
-        let budget = self.memory_budget()?;
-        if !self.has_run() {
-            return Some(budget);
-        }
-        let open = if self.gpu_for(self.quality).is_some() {
-            memory::gpu_run_bytes(self.quality)
-        } else {
-            memory::run_bytes(self.quality)
-        };
-        Some(budget.saturating_sub(open))
-    }
-
-    /// The GPU of a run at face size `n`, if `n` is the simulation grid and
-    /// the GPU step is faster.
+    /// The GPU of a run at face size `n`, if the GPU step is faster there.
     pub fn gpu_for(&self, face_size: usize) -> Option<&isotherm_gpu::Gpu> {
-        if face_size != memory::SIM_GRID {
-            return None;
-        }
         let speed = self.speed.as_ref()?;
-        let engine = speed.engine_for(self.memory_budget());
+        let engine = speed.engine_for(face_size, self.memory_budget());
         (engine == memory::Engine::Gpu)
             .then_some(self.gpu.as_ref())
             .flatten()
@@ -595,7 +586,6 @@ impl IsothermApp {
     pub fn update_run(&mut self) -> bool {
         let running = {
             let mut run = self.run.borrow_mut();
-            self.leave.resume(&mut run);
             run.sim.as_mut().is_some_and(|sim| {
                 sim.frame();
                 sim.phase() == Phase::Running
@@ -663,12 +653,8 @@ impl IsothermApp {
     }
 
     /// Starts a new run of the world at the quality setting, from year 0.
-    /// The result of the old run goes at once. Nothing starts during a
-    /// measure of the Time model button.
+    /// The result of the old run goes at once.
     pub fn start_run(&mut self) {
-        if crate::bench::busy() {
-            return;
-        }
         let key = self.doc.settings_key(self.quality);
         let gpu = self.gpu_for(self.quality);
         let mut sim = Simulation::new(&self.doc.world, self.quality, key, self.threaded, gpu);
@@ -682,10 +668,9 @@ impl IsothermApp {
         self.start_run();
     }
 
-    /// Continues a paused run whose settings are current, except during a
-    /// measure of the Time model button.
+    /// Continues a paused run whose settings are current.
     pub fn play(&mut self) {
-        if self.stale() || crate::bench::busy() {
+        if self.stale() {
             return;
         }
         if let Some(sim) = self.run.borrow_mut().sim.as_mut() {
@@ -759,14 +744,26 @@ impl IsothermApp {
         gpu: Option<&isotherm_gpu::Gpu>,
         warm: Option<&Path>,
     ) -> Result<String, String> {
+        self.run_years_core(years, face_size, gpu, warm, None)
+    }
+
+    /// The same with the core grid `core` of the CPU model.
+    pub fn run_years_core(
+        &mut self,
+        years: u64,
+        face_size: usize,
+        gpu: Option<&isotherm_gpu::Gpu>,
+        warm: Option<&Path>,
+        core: Option<usize>,
+    ) -> Result<String, String> {
         self.quality = face_size;
         let key = self.doc.settings_key(face_size);
         let world = &self.doc.world;
-        let cold = || Simulation::new(world, face_size, key, false, gpu);
+        let cold = || Simulation::new_with_core(world, face_size, key, false, gpu, core);
         let (sim, start) = match warm {
             None => (cold(), None),
             Some(path) => match crate::warm::load(path, face_size, key)
-                .and_then(|state| Simulation::restore(world, state, false, gpu))
+                .and_then(|state| Simulation::restore_with_core(world, state, false, gpu, core))
             {
                 Ok(sim) => (sim, Some(format!("warm start from {}", path.display()))),
                 Err(why) => (
@@ -892,14 +889,7 @@ impl IsothermApp {
             .snapshot()?;
         crate::checks::write(dir, "years.tsv", &crate::checks::years_tsv(&state.years))?;
         crate::checks::write_world(dir, &self.doc, state)?;
-        let mut failed = failures(&checks, &last);
-        if last.is_empty() {
-            failed.push(format!(
-                "There are no last values at grid {}.",
-                self.quality
-            ));
-        }
-        Ok((text, failed))
+        Ok((text, failures(&checks, &last, self.quality)))
     }
 
     /// Sets the face size of the next run. A running run pauses, and its
@@ -1211,7 +1201,9 @@ impl IsothermApp {
     fn install(&mut self, doc: Document, work: Option<WorkCopy>) {
         self.globe.set_terrain(&doc.world.terrain.heights);
         let sim = restored_run(&doc, self.threaded, |n| self.gpu_for(n));
-        self.quality = resumed_quality(sim.as_ref(), &self.qualities);
+        if let Some(sim) = &sim {
+            self.quality = sim.face_size();
+        }
         // The old database closes before its working copy goes.
         let old = std::mem::replace(&mut self.doc, doc);
         drop(old);
@@ -1925,6 +1917,8 @@ impl IsothermApp {
     }
 }
 
+/// The run that a world file keeps. A saved run opens at its own size,
+/// also a size that this device does not offer for a new run.
 /// The top of the top row of the pad layout.
 fn row_top(screen: Rect, safe: Rect) -> f32 {
     safe.top()
@@ -1935,27 +1929,13 @@ fn row_top(screen: Rect, safe: Rect) -> f32 {
         }
 }
 
-/// The face size of the next run: the size of a saved run that continues,
-/// else the default.
-fn resumed_quality(sim: Option<&Simulation>, qualities: &[usize]) -> usize {
-    match sim.map(Simulation::face_size) {
-        Some(n) if n <= memory::SIM_GRID => n,
-        _ => memory::default_quality(qualities),
-    }
-}
-
 /// The saved run of `doc`, on the GPU that `gpu` gives for its face size.
-/// A run at a grid above the simulation grid keeps its result and takes no
-/// step.
 fn restored_run<'a>(
     doc: &Document,
     threaded: bool,
     gpu: impl Fn(usize) -> Option<&'a isotherm_gpu::Gpu>,
 ) -> Option<Simulation> {
     let saved = doc.file.as_ref()?.load_run().ok().flatten()?;
-    if saved.face_size > memory::SIM_GRID {
-        return Some(Simulation::kept(saved));
-    }
     let gpu = gpu(saved.face_size);
     Simulation::restore(&doc.world, saved, threaded, gpu).ok()
 }

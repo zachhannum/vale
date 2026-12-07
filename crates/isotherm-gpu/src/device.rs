@@ -15,8 +15,8 @@ pub struct Gpu {
 }
 
 /// The most storage buffers of a shader that the device asks for. The
-/// kernels `prepare` and `air_wind` of the SD model read 8.
-pub(crate) const MAX_STORAGE_BUFFERS: u32 = 8;
+/// kernels of the core read up to 12.
+const MAX_STORAGE_BUFFERS: u32 = 12;
 
 /// The longest wait for the GPU in a readback.
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
@@ -41,7 +41,7 @@ impl Gpu {
             return None;
         }
         let limits = adapter.limits();
-        if limits.max_storage_buffers_per_shader_stage < MAX_STORAGE_BUFFERS
+        if limits.max_storage_buffers_per_shader_stage < 8
             || limits.max_compute_workgroup_storage_size < 16384
             || limits.max_compute_invocations_per_workgroup < 256
         {

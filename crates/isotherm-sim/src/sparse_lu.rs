@@ -34,33 +34,22 @@ impl SparseLu {
     /// Factors the matrix with the rows `rows`, each a list of its columns
     /// and values. Duplicate entries of a row sum. The pattern must be
     /// symmetric. `points` places each unknown for the ordering. Returns
-    /// `None` if a pivot is 0 or not finite, or if the factors and the
-    /// buffers of the factorization would take more than `max_bytes`.
-    pub fn new(
-        mut rows: Vec<Vec<(u32, f64)>>,
-        points: Vec<[f64; 3]>,
-        max_bytes: u64,
-    ) -> Option<SparseLu> {
+    /// `None` if a pivot is 0 or not finite.
+    pub fn new(rows: &[Vec<(u32, f64)>], points: &[[f64; 3]]) -> Option<SparseLu> {
         let n = rows.len();
-        let order = dissection_order(&rows, &points);
-        drop(points);
+        let order = dissection_order(rows, points);
         let mut position = vec![0u32; n];
         for (new, &old) in order.iter().enumerate() {
             position[old as usize] = new as u32;
         }
-        // The permuted matrix by rows, sorted and without duplicates. Each
-        // row of `rows` goes as soon as it is copied.
-        let entries: usize = rows.iter().map(Vec::len).sum();
-        let mut row_ptr = Vec::with_capacity(n + 1);
-        row_ptr.push(0u32);
-        let mut row_col = Vec::with_capacity(entries);
-        let mut row_val = Vec::with_capacity(entries);
-        let mut list: Vec<(u32, f64)> = Vec::new();
-        for &old in &order {
-            let row = std::mem::take(&mut rows[old as usize]);
-            list.clear();
-            list.extend(row.iter().map(|&(c, v)| (position[c as usize], v)));
-            drop(row);
+        // The permuted matrix by rows, and by columns.
+        let mut by_row: Vec<Vec<(u32, f64)>> = vec![Vec::new(); n];
+        for (old, row) in rows.iter().enumerate() {
+            let r = position[old] as usize;
+            let mut list: Vec<(u32, f64)> = row
+                .iter()
+                .map(|&(c, v)| (position[c as usize], v))
+                .collect();
             list.sort_by_key(|&(c, _)| c);
             list.dedup_by(|b, a| {
                 let same = a.0 == b.0;
@@ -69,41 +58,21 @@ impl SparseLu {
                 }
                 same
             });
-            for &(c, v) in &list {
-                row_col.push(c);
-                row_val.push(v);
-            }
-            row_ptr.push(row_col.len() as u32);
+            by_row[r] = list;
         }
-        drop((rows, order, list));
-        // The same matrix by columns, each column in the order of its rows.
-        let mut col_ptr = vec![0u32; n + 1];
-        for &c in &row_col {
-            col_ptr[c as usize + 1] += 1;
-        }
-        for j in 0..n {
-            col_ptr[j + 1] += col_ptr[j];
-        }
-        let mut col_row = vec![0u32; row_col.len()];
-        let mut col_val = vec![0.0; row_col.len()];
-        let mut next: Vec<u32> = col_ptr[..n].to_vec();
-        for r in 0..n {
-            for p in row_ptr[r] as usize..row_ptr[r + 1] as usize {
-                let q = &mut next[row_col[p] as usize];
-                col_row[*q as usize] = r as u32;
-                col_val[*q as usize] = row_val[p];
-                *q += 1;
+        let mut by_col: Vec<Vec<(u32, f64)>> = vec![Vec::new(); n];
+        for (r, row) in by_row.iter().enumerate() {
+            for &(c, v) in row {
+                by_col[c as usize].push((r as u32, v));
             }
         }
-        drop(next);
-        let col = |k: usize| &col_row[col_ptr[k] as usize..col_ptr[k + 1] as usize];
-        let parent = etree(n, col);
+        let parent = etree(&by_col);
         // The count of each column of L.
         let mut count = vec![0usize; n];
         let mut mark = vec![NONE; n];
         let mut stack = vec![0u32; n];
-        for k in 0..n {
-            let top = ereach(col(k), k, &parent, &mut mark, &mut stack);
+        for (k, col) in by_col.iter().enumerate() {
+            let top = ereach(col, k, &parent, &mut mark, &mut stack);
             for &j in &stack[top..] {
                 count[j as usize] += 1;
             }
@@ -113,43 +82,27 @@ impl SparseLu {
             ptr[j + 1] = ptr[j] + count[j];
         }
         let total = ptr[n];
-        // The buffers that live with the factors: the matrix by rows and by
-        // columns, the elimination tree, the marks, the stack, the next free
-        // place of each column of L, and the scattered row and column.
-        let matrix = (row_ptr.capacity() + col_ptr.capacity()) * 4
-            + row_col.capacity() * 4
-            + row_val.capacity() * 8
-            + col_row.capacity() * 4
-            + col_val.capacity() * 8;
-        let buffers = matrix + n * (4 + 4 + 4 + 8 + 8 + 8);
-        if Self::bytes(n, total) + buffers as u64 > max_bytes {
-            return None;
-        }
-        // The next free place of each column of L.
-        let mut fill = count;
-        fill.copy_from_slice(&ptr[..n]);
         let mut index = vec![0u32; total];
         let mut lower = vec![0.0; total];
         let mut upper = vec![0.0; total];
         let mut diag = vec![0.0; n];
+        let mut fill = ptr[..n].to_vec();
         // The column `k` of U above the diagonal, and the row `k` of L left
         // of it, scattered.
         let mut x = vec![0.0; n];
         let mut y = vec![0.0; n];
         mark.fill(NONE);
         for k in 0..n {
-            let top = ereach(col(k), k, &parent, &mut mark, &mut stack);
+            let top = ereach(&by_col[k], k, &parent, &mut mark, &mut stack);
             let mut d = 0.0;
-            for p in col_ptr[k] as usize..col_ptr[k + 1] as usize {
-                let i = col_row[p] as usize;
-                if i <= k {
-                    x[i] = col_val[p];
+            for &(i, v) in &by_col[k] {
+                if i as usize <= k {
+                    x[i as usize] = v;
                 }
             }
-            for p in row_ptr[k] as usize..row_ptr[k + 1] as usize {
-                let j = row_col[p] as usize;
-                if j < k {
-                    y[j] = row_val[p];
+            for &(j, v) in &by_row[k] {
+                if (j as usize) < k {
+                    y[j as usize] = v;
                 }
             }
             d += x[k];
@@ -224,11 +177,6 @@ impl SparseLu {
         }
     }
 
-    /// The bytes of the factors of `n` unknowns with `total` entries in `L`.
-    fn bytes(n: usize, total: usize) -> u64 {
-        (n * 4 + (n + 1) * 8 + total * 20 + n * 8) as u64
-    }
-
     pub fn heap_bytes(&self) -> u64 {
         (self.position.capacity() * 4
             + self.ptr.capacity() * 8
@@ -240,11 +188,12 @@ impl SparseLu {
 
 /// The elimination tree of a matrix with a symmetric pattern, from its
 /// columns (Liu 1986, with path compression).
-fn etree<'a>(n: usize, col: impl Fn(usize) -> &'a [u32]) -> Vec<u32> {
+fn etree(by_col: &[Vec<(u32, f64)>]) -> Vec<u32> {
+    let n = by_col.len();
     let mut parent = vec![NONE; n];
     let mut ancestor = vec![NONE; n];
-    for k in 0..n {
-        for &i in col(k) {
+    for (k, col) in by_col.iter().enumerate() {
+        for &(i, _) in col {
             let mut i = i as usize;
             while i < k {
                 let next = ancestor[i];
@@ -263,11 +212,17 @@ fn etree<'a>(n: usize, col: impl Fn(usize) -> &'a [u32]) -> Vec<u32> {
 /// The pattern of the row `k` of `L`: the nodes of the elimination tree on
 /// the paths from the rows of the column `k` above the diagonal up to `k`,
 /// in `stack[top..]`, each before its ancestors. Returns `top`.
-fn ereach(col: &[u32], k: usize, parent: &[u32], mark: &mut [u32], stack: &mut [u32]) -> usize {
+fn ereach(
+    col: &[(u32, f64)],
+    k: usize,
+    parent: &[u32],
+    mark: &mut [u32],
+    stack: &mut [u32],
+) -> usize {
     let n = parent.len();
     let mut top = n;
     mark[k] = k as u32;
-    for &i in col {
+    for &(i, _) in col {
         let mut i = i as usize;
         if i >= k {
             continue;
@@ -431,7 +386,7 @@ mod tests {
         // A duplicate entry sums.
         rows[7].push((8, -0.1));
         rows[7][0].1 += 0.1;
-        let lu = SparseLu::new(rows.clone(), points.clone(), u64::MAX).unwrap();
+        let lu = SparseLu::new(&rows, &points).unwrap();
         let truth: Vec<f64> = (0..rows.len())
             .map(|i| ((i * 37) % 11) as f64 - 5.0)
             .collect();
@@ -446,25 +401,14 @@ mod tests {
     #[test]
     fn the_factors_are_sparser_than_a_band() {
         let (rows, points) = grid(100, 100);
-        let lu = SparseLu::new(rows.clone(), points.clone(), u64::MAX).unwrap();
+        let lu = SparseLu::new(&rows, &points).unwrap();
         // A band of the width of the grid has 100 entries in each column.
         assert!(lu.index.len() < 30 * rows.len(), "{}", lu.index.len());
     }
 
     #[test]
-    fn factors_over_the_limit_are_not_made() {
-        let (rows, points) = grid(30, 30);
-        let lu = SparseLu::new(rows.clone(), points.clone(), u64::MAX).unwrap();
-        let bytes = lu.heap_bytes();
-        assert_eq!(bytes, SparseLu::bytes(lu.len(), lu.index.len()));
-        // The buffers of the factorization count too.
-        assert!(SparseLu::new(rows.clone(), points.clone(), bytes).is_none());
-        assert!(SparseLu::new(rows.clone(), points.clone(), 3 * bytes).is_some());
-    }
-
-    #[test]
     fn a_zero_pivot_gives_no_factors() {
         let rows = vec![vec![(0, 0.0), (1, 1.0)], vec![(0, 1.0), (1, 0.0)]];
-        assert!(SparseLu::new(rows, vec![[0.0; 3], [1.0, 0.0, 0.0]], u64::MAX).is_none());
+        assert!(SparseLu::new(&rows, &[[0.0; 3], [1.0, 0.0, 0.0]]).is_none());
     }
 }
