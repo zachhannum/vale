@@ -34,7 +34,8 @@
 //! mode `islandbig` is a short stroke of 450 km at three times the default
 //! brush radius. The mode `areaisland` is the Mountains mode on a band 25
 //! km wide along a narrow island, with no erosion, as the app lays it, next
-//! to Crete.
+//! to Crete. With the variable `SEA_LOOK_TINTS` set, the pictures have
+//! flat colors in steps of 250 m and no hillshade.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -413,7 +414,7 @@ fn main() {
         // Without the GEBCO grid, the right side is blank.
         let gebco = gebco(&root.join("gebco/look"), region, stride).map_or_else(
             || image::RgbImage::from_pixel(SIZE as u32, SIZE as u32, image::Rgb([200, 200, 200])),
-            |heights| draw(&heights, cell_m),
+            |heights| draw_any(&heights, cell_m),
         );
         let t = std::time::Instant::now();
         let map = paint(name, seed);
@@ -429,7 +430,7 @@ fn main() {
         let patch = Patch::from_heightmap(&map, center, KM, SIZE, cell_m);
         let top = patch.heights.iter().fold(f32::MIN, |a, &b| a.max(b));
         eprintln!("highest point {top:.0} m");
-        let painted = draw(&patch.heights, cell_m);
+        let painted = draw_any(&patch.heights, cell_m);
         let gap = 12;
         let mut out = image::RgbImage::from_pixel(
             2 * SIZE as u32 + gap,
@@ -444,6 +445,60 @@ fn main() {
         out.save(&path).unwrap();
         eprintln!("{} in {:.0} s", path.display(), t.elapsed().as_secs_f64());
     }
+}
+
+/// Draws a grid with `draw`, or with `draw_tints` if the variable
+/// `SEA_LOOK_TINTS` is set.
+fn draw_any(heights: &[f32], cell_m: f64) -> image::RgbImage {
+    if std::env::var_os("SEA_LOOK_TINTS").is_some() {
+        draw_tints(heights)
+    } else {
+        draw(heights, cell_m)
+    }
+}
+
+/// The colors of the land in `draw_tints`: a height in meters and a color.
+const LAND_TINTS: [(f64, [f64; 3]); 8] = [
+    (0.0, [52.0, 120.0, 64.0]),
+    (500.0, [128.0, 176.0, 84.0]),
+    (1000.0, [226.0, 214.0, 120.0]),
+    (1500.0, [214.0, 160.0, 76.0]),
+    (2000.0, [176.0, 104.0, 56.0]),
+    (2500.0, [128.0, 76.0, 64.0]),
+    (3000.0, [190.0, 170.0, 176.0]),
+    (3500.0, [255.0, 255.0, 255.0]),
+];
+
+/// Draws a grid with row 0 at the south, with no hillshade: the land in
+/// steps of 250 m from green at 0 m through yellow and brown to white at
+/// 3,500 m, and the sea in blues to -6,000 m.
+fn draw_tints(heights: &[f32]) -> image::RgbImage {
+    let n = SIZE;
+    let mut image = image::RgbImage::new(n as u32, n as u32);
+    for y in 0..n {
+        for x in 0..n {
+            let z = f64::from(heights[y * n + x]);
+            let p = if z > 0.0 {
+                let z = (z / 250.0).floor() * 250.0 + 125.0;
+                let k = LAND_TINTS
+                    .windows(2)
+                    .position(|w| z < w[1].0)
+                    .unwrap_or(LAND_TINTS.len() - 2);
+                let ((z0, c0), (z1, c1)) = (LAND_TINTS[k], LAND_TINTS[k + 1]);
+                let t = ((z - z0) / (z1 - z0)).clamp(0.0, 1.0);
+                [0, 1, 2].map(|i| (c0[i] + (c1[i] - c0[i]) * t) as u8)
+            } else {
+                let t = ((z + 6000.0) / 6000.0).clamp(0.0, 1.0);
+                [
+                    (40.0 + 120.0 * t) as u8,
+                    (70.0 + 130.0 * t) as u8,
+                    (140.0 + 100.0 * t) as u8,
+                ]
+            };
+            image.put_pixel(x as u32, (n - 1 - y) as u32, image::Rgb(p));
+        }
+    }
+    image
 }
 
 /// Draws a grid with row 0 at the south, with tints from -6,000 m to 0 m,
