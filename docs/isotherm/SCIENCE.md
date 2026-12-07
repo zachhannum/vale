@@ -298,7 +298,17 @@ f = 0.95 tanh(0.1 S) √(S / (S + 0.15 σ_z))
 
 Rough terrain thus has less snow cover than flat terrain with the same snow. The formula is Eq. 4 of Essery (2006), p. 132, with `S` in kg/m². Räisänen et al. (2014), Eq. 3, p. 3039, give the same formula with the snow in m of water and a small number `ε` in the denominator, with no value. The model has no `ε`, because a cell with no snow has no snow cover. The canopy of the section "Vegetation" hides the snow.
 
-The precipitation `P` on land and on sea ice comes from the water cycle of tier 2. A cell keeps at most 1,000 kg/m² of snow, so that the state stays bounded. The section "Heat capacity" gives the growth and the melt of sea ice.
+The precipitation `P` on land and on sea ice comes from the water cycle of tier 2. The section "Heat capacity" gives the growth and the melt of sea ice.
+
+A band of land with more than `S_i = 1,000 kg/m²` of snow is land ice: the old snow below the surface turns into firn and ice. The threshold is our own construction. The degree-day melt does not act on land ice. The ground under the snow and ice cover of each band stays at the melting point, as the surface of the floes does, and its surplus melts the snow and the ice of the band:
+
+```
+M_k = f_k C_g (T_g − T_m) / L_f,   when T_g > T_m
+```
+
+`f_k` is the snow cover of band `k`, `C_g` is the heat capacity of the ground, and `L_f` is the latent heat of fusion. The ground loses the heat `L_f` times the mean melt of its bands, so the energy is conserved. The melt goes to the soil water. Land ice thus melts by the energy balance of its surface. The degree-day melt takes the temperature of the air, and the air over an ice sheet can be warmer than its surface, which stays at the melting point. A band keeps at most `S_max = 10⁴ kg/m²` of snow and ice, so that the state stays bounded, and the ice above it flows away as runoff. `S_max` is tuned to keep the ice of the Antarctic ice shelves of the Earth preset through a run of 30 years.
+
+A run starts with `S_0 = 10⁴ kg/m²` of ice on each band of land whose temperature in the start state, the radiative balance of the yearly mean light, is below the melting point. An ice sheet that is gone does not grow back in the climate that keeps it, because the bare ground is darker and lower than the ice (Toniazzo, Gregory, and Huybrechts 2004). A run thus starts with the ice, and the ice melts where the climate does not keep it. `S_0` is tuned: a larger start keeps ice in places with no ice sheet, and a smaller start loses the ice of the Antarctic ice shelves. The ground under the ice keeps the heat capacity of the soil, because 2 m of ice with a density of 917 kg/m³ and a heat capacity of 2,097 J/(kg K) has a heat capacity only 8 % below that of 2 m of soil (Cuffey and Paterson 2010, chapter 9).
 
 With these values, the Earth preset gives a yearly sea-level mean of 15.3 °C, a pole-to-equator difference of 39.7 °C, and an OLR of 238.2 W/m². North, Cahalan, and Coakley (1981) give 14.9 °C and 42 °C. On a belt of land along the equator, peaks of 5,000 m are free of snow and peaks of 6,000 m are under snow all year. Rabatel et al. (2013) put the equilibrium line of tropical glaciers near 4,900 to 5,400 m.
 
@@ -312,7 +322,7 @@ with `T(x)` its fine temperature and `ΔT = 2 K`. A cell with partial cover has 
 
 A texel takes the estimate `T*(x)` from the B-spline over the cells with partial cover, among the cells of its kind. Each cell with no cover or full cover takes that estimate within its bound, and the B-spline over all these cells gives `T*(x)`. If no cell with partial cover is near, the texel takes the B-spline of the covers of the cells, 0 or 1. A peak in cells with no cover thus has no cover, and an island in the sea takes the cover of the sea. The cover of a cell goes to its coldest texels: the snow of a land cell to its peaks, and the sea ice of a sea cell to its cold side. The mean of the fine cover over a cell agrees with the cover of the cell within a few hundredths. The project found no published source for this rule.
 
-Sources: Budyko (1969), Spiegel, Menou, and Scharf (2008), Donohoe and Battisti (2011), Stull (2017), Reeh (1991), Calov and Greve (2005), Essery (2006), Räisänen et al. (2014), Séférian et al. (2018), Briegleb et al. (2004), Hunke and Lipscomb (2010).
+Sources: Budyko (1969), Spiegel, Menou, and Scharf (2008), Donohoe and Battisti (2011), Stull (2017), Reeh (1991), Calov and Greve (2005), Essery (2006), Räisänen et al. (2014), Séférian et al. (2018), Briegleb et al. (2004), Hunke and Lipscomb (2010), Toniazzo, Gregory, and Huybrechts (2004), Cuffey and Paterson (2010).
 
 ### Lapse rate
 
@@ -385,7 +395,9 @@ Each constant of tier 1 has a source, is a physical constant, or is tuned. The v
 | `T_s` | 1 °C | Jennings et al. (2018) |
 | `σ` | 4.5 K | Tuned to the snow line of the belt of land along the equator |
 | `DDF_snow` | 3 mm/(K day) | Reeh (1991) |
-| Most snow of a band | 1,000 kg/m² | Numerical limit, so that the state stays bounded |
+| Snow of a band that is land ice, `S_i` | 1,000 kg/m² | Our own construction |
+| Most snow and ice of a band, `S_max` | 10⁴ kg/m² | Tuned |
+| Ice of a cold band at the start, `S_0` | 10⁴ kg/m² | Tuned |
 | `Γ` | 6.5 K/km | Stull (2017), p. 12 |
 | `T_0`, `R_d` | 288.15 K, 287.053 J/(kg K) | Stull (2017), Eq. 1.17, p. 12 |
 | Rotation rate and gravity of the Earth `Ω_E`, `g_E` | 7.292 × 10⁻⁵ rad/s, 9.81 m/s² | Physical constants |
@@ -769,7 +781,7 @@ dW/dt = P_rain + M + S_spill − E
 R = max(0, W − W_fc) / Δt
 ```
 
-`M` is the melt of the snow of the bands. `S_spill` is the snow above the most that a band keeps, 1,000 kg/m². `R` is the runoff, and the bucket keeps at most `W_fc`. A new run starts with half of the field capacity in each bucket, with no plants, and with air at the relative humidity of tier 1.
+`M` is the melt of the snow of the bands. `S_spill` is the ice above the most that a band keeps, `S_max`. `R` is the runoff, and the bucket keeps at most `W_fc`. A new run starts with half of the field capacity in each bucket, with no plants, and with air at the relative humidity of tier 1.
 
 Source: Manabe (1969).
 
@@ -1366,6 +1378,8 @@ Cormier, J. G., Hodges, J. T., & Drummond, J. R. (2005). Infrared water vapor co
 
 Cuesta, J., Edouart, D., Mimouni, M., Flamant, P. H., Loth, C., Gibert, F., Marnas, F., Bouklila, A., Kharef, M., Ouchène, B., Kadi, M., & Flamant, C. (2008). Multiplatform observations of the seasonal evolution of the Saharan atmospheric boundary layer in Tamanrasset, Algeria, in the framework of the African Monsoon Multidisciplinary Analysis field campaign conducted in 2005. Journal of Geophysical Research: Atmospheres, 113. https://doi.org/10.1029/2007JD009417
 
+Cuffey, K. M., & Paterson, W. S. B. (2010). The Physics of Glaciers (4th ed.). Academic Press.
+
 Davis, T. A. (2006). Direct Methods for Sparse Linear Systems. SIAM. https://doi.org/10.1137/1.9780898718881
 
 DeCosmo, J., Katsaros, K. B., Smith, S. D., Anderson, R. J., Oost, W. A., Bumke, K., & Chadwick, H. (1996). Air-sea exchange of water vapor and sensible heat: The Humidity Exchange Over the Sea (HEXOS) results. Journal of Geophysical Research: Oceans, 101(C5), 12001–12016. https://doi.org/10.1029/95JC03796
@@ -1595,6 +1609,8 @@ Stommel, H. (1948). The westward intensification of wind-driven ocean currents. 
 Stull, R. (2017). Practical Meteorology: An Algebra-based Survey of Atmospheric Science (v1.02). University of British Columbia. https://www.eoas.ubc.ca/books/Practical_Meteorology/
 
 Sverdrup, H. U. (1947). Wind-driven currents in a baroclinic ocean; with application to the equatorial currents of the eastern Pacific. Proceedings of the National Academy of Sciences, 33(11), 318–326. https://doi.org/10.1073/pnas.33.11.318
+
+Toniazzo, T., Gregory, J. M., & Huybrechts, P. (2004). Climatic impact of a Greenland deglaciation and its possible irreversibility. Journal of Climate, 17(1), 21–33. https://doi.org/10.1175/1520-0442(2004)017<0021:CIOAGD>2.0.CO;2
 
 Thorndike, A. S., Rothrock, D. A., Maykut, G. A., & Colony, R. (1975). The thickness distribution of sea ice. Journal of Geophysical Research, 80(33), 4501–4513. https://doi.org/10.1029/JC080i033p04501
 
