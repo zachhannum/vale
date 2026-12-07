@@ -442,14 +442,10 @@ impl Air {
             })
             .collect();
         // As in the zonal model, the drag does not depend on `p_s`.
-        // R3 loop: ISOTHERM_FRIC and ISOTHERM_FRIC_LAND scale the friction
-        // of the sea and the factor of land.
-        let envf = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f64>().ok());
-        let friction_sea = FRICTION_SEA * envf("ISOTHERM_FRIC").unwrap_or(1.0);
-        let land_factor = envf("ISOTHERM_FRIC_LAND").unwrap_or(FRICTION_LAND_FACTOR);
+        let friction_sea = FRICTION_SEA;
         let friction: Vec<f64> = share
             .iter()
-            .map(|l| friction_sea * (1.0 + (land_factor - 1.0) * l))
+            .map(|l| friction_sea * (1.0 + (FRICTION_LAND_FACTOR - 1.0) * l))
             .collect();
         let up = FRICTION_UP;
         let omega = planet.omega;
@@ -462,7 +458,7 @@ impl Air {
             let (a, b): (Vec<f64>, Vec<f64>) = (0..g.len())
                 .map(|i| {
                     let eps =
-                        0.5 * (friction_sea * (1.0 + (land_factor - 1.0) * land[i]) + up);
+                        0.5 * (friction_sea * (1.0 + (FRICTION_LAND_FACTOR - 1.0) * land[i]) + up);
                     let f = 2.0 * omega * g.center(i)[2];
                     let d = eps * eps + f * f;
                     (-eps / d, -f / d)

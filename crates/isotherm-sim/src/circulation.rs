@@ -76,13 +76,6 @@ pub struct Circulation {
     demon: bool,
     deep_gyre: bool,
     stable_sink: bool,
-    /// O1 loop: the sea-level temperature of the last month, in K.
-    sea_t: Vec<f64>,
-    /// O1 loop: the friction ε of the thermal overturning, in 1/s.
-    moc: Option<f64>,
-    /// O1 loop: whether the latitude band of each cell holds land, which
-    /// carries the zonal pressure gradient of the overturning.
-    walled: Vec<f64>,
 }
 
 /// The unit vectors east and north at the unit vector `c`.
@@ -160,9 +153,6 @@ impl Circulation {
             demon: std::env::var("ISOTHERM_DEMON").is_ok_and(|v| v == "1"),
             deep_gyre: std::env::var("ISOTHERM_DEEP_GYRE").is_ok_and(|v| v == "1"),
             stable_sink: std::env::var("ISOTHERM_SINK_STABLE").is_ok_and(|v| v == "1"),
-            sea_t: temperature.to_vec(),
-            moc: std::env::var("ISOTHERM_MOC").ok().and_then(|v| v.parse().ok()),
-            walled: walled_bands(grid, setup),
         };
         circulation.set_density(grid, setup, temperature);
         circulation
@@ -274,8 +264,6 @@ impl Circulation {
             area += grid.area(i);
         }
         let mean = sum / area;
-        self.sea_t.clear();
-        self.sea_t.extend_from_slice(&temperature[..grid.len()]);
         self.density = setup.atmosphere.surface_pressure_pa / (setup.params.gas_constant * mean);
     }
 
@@ -339,35 +327,7 @@ impl Circulation {
                 geostrophic = add(geostrophic, scale(e.normal, speed / 2.0));
             }
             let tau = scale(self.scratch[i], 1.0 / WATER_DENSITY);
-            let mut ekman = balance(tau, c, EKMAN_DAMPING, 2.0 * omega * c[2]);
-            if let Some(eps) = self.moc {
-                // O1 loop: the thermal overturning of the frictional
-                // zonal-momentum balance (Wright and Stocker 1991): the
-                // surface layer of depth H flows toward the cold side with
-                // the transport g α H² / (4 ε) (-∂T/∂y), from the
-                // meridional gradient of the sea-level temperature over
-                // the sea neighbors.
-                const ALPHA: f64 = 2e-4;
-                const H: f64 = 400.0;
-                let (_, north) = east_north(c);
-                let (mut num, mut den) = (0.0, 0.0);
-                for e in grid.edges(i) {
-                    let j = e.neighbor as usize;
-                    if setup.land[j] {
-                        continue;
-                    }
-                    let d = dot(c, grid.center(j)).clamp(-1.0, 1.0).acos() * a;
-                    let slope = (self.sea_t[j] - self.sea_t[i]) / d;
-                    let nn = dot(e.normal, north);
-                    num += slope * nn;
-                    den += nn * nn;
-                }
-                if den > 0.25 && self.walled[i] > 0.0 {
-                    let h: f64 = std::env::var("ISOTHERM_MOC_H").ok().and_then(|v| v.parse().ok()).unwrap_or(H);
-                    let k = self.walled[i] * setup.gravity * ALPHA * h * h / (4.0 * eps);
-                    ekman = add(ekman, scale(north, -k * num / den));
-                }
-            }
+            let ekman = balance(tau, c, EKMAN_DAMPING, 2.0 * omega * c[2]);
             self.ekman[i] = ekman;
             let f = 2.0 * omega * c[2];
             self.current[i] = add(tangent(geostrophic, c), drogue_current(tau, c, f));
@@ -610,37 +570,6 @@ impl Circulation {
             + self.deep_inflow.capacity();
         ((f64s + 3 * vectors + 4 * rows) * 8) as u64 + self.gyres.heap_bytes()
     }
-}
-
-/// Whether the latitude band of each cell, one cell wide, holds a land
-/// cell. A band with no land is a channel around the planet, which carries
-/// no zonal pressure gradient.
-fn walled_bands(grid: &Grid, setup: &Setup) -> Vec<f64> {
-    let n = grid.len();
-    let width = (4.0 * std::f64::consts::PI / n as f64).sqrt();
-    let wall: f64 = std::env::var("ISOTHERM_MOC_WALL").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
-    let band = |i: usize| (grid.center(i)[2].clamp(-1.0, 1.0).asin() / width).floor() as i64;
-    let mut count = std::collections::HashMap::new();
-    for i in 0..n {
-        let c = count.entry(band(i)).or_insert((0.0, 0.0));
-        c.0 += 1.0;
-        if setup.land[i] {
-            c.1 += 1.0;
-        }
-    }
-    (0..n)
-        .map(|i| {
-            let (all, land) = count[&band(i)];
-            let share: f64 = land / all;
-            if share == 0.0 {
-                0.0
-            } else if wall > 0.0 {
-                (share / wall).min(1.0)
-            } else {
-                1.0
-            }
-        })
-        .collect()
 }
 
 /// The sea-level temperature, in K, from the surface air temperature, in
