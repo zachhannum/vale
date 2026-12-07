@@ -135,8 +135,10 @@ pub struct Streamfunction {
 impl Streamfunction {
     pub fn new(grid: &Grid, radius: f64) -> Streamfunction {
         let n = grid.len();
+        let mut solver = Solver::new(grid);
+        solver.set_zero_mean();
         Streamfunction {
-            solver: Solver::new(grid),
+            solver,
             vorticity: vec![0.0; n],
             diag: vec![POISSON_DIAGONAL / (radius * radius); n],
             ones: vec![1.0; n],

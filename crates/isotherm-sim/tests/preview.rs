@@ -117,3 +117,17 @@ fn a_value_that_is_not_finite_on_the_floes_fails_the_run() {
         );
     }
 }
+
+/// At this grid and these constants, the V-cycle of the solve of the
+/// streamfunction once gave a direction near 1e178 in year 37, and the run
+/// failed.
+#[test]
+fn the_streamfunction_of_the_smallest_grid_stays_finite() {
+    let world = World::flat("Run", isotherm_world::Planet::earth(), 16);
+    let mut params = isotherm_sim::Params::earth();
+    params.ocean_capacity *= 1.012;
+    params.rain_time_s /= 1.012;
+    let mut model = Model::with_params(&world, 4, params);
+    model.run(40 * u64::from(STEPS_PER_YEAR));
+    assert_ne!(model.end(), Some(RunEnd::Failed), "{:?}", model.failure());
+}

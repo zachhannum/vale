@@ -477,6 +477,8 @@ pub struct Solver {
     /// The coarse grids hold the restriction of the diagonal and `w` of the
     /// last solve.
     restricted: bool,
+    /// GMRES keeps the area mean of each direction at 0.
+    zero_mean: bool,
 }
 
 impl Solver {
@@ -508,7 +510,16 @@ impl Solver {
             coarsest,
             krylov: Krylov::default(),
             restricted: false,
+            zero_mean: false,
         }
+    }
+
+    /// Makes GMRES keep the area mean of each direction at 0, for an
+    /// operator whose constant mode is nearly singular and a right side
+    /// with an area mean of 0. The V-cycle multiplies the constant part of
+    /// a direction by the inverse of the small eigenvalue of that mode.
+    pub fn set_zero_mean(&mut self) {
+        self.zero_mean = true;
     }
 
     /// A solver for the same operator that shares the tables of this one and
@@ -540,6 +551,7 @@ impl Solver {
             coarsest: Bicgstab::new(self.coarsest.cells()),
             krylov: Krylov::default(),
             restricted: false,
+            zero_mean: self.zero_mean,
         }
     }
 
@@ -669,6 +681,7 @@ impl Solver {
         let (mut cs, mut sn, mut g) = ([0.0; RESTART], [0.0; RESTART], [0.0; RESTART + 1]);
         let mut iterations = 0;
         let coarsest = &mut self.coarsest;
+        let zero_mean = self.zero_mean;
         let mut residual;
         loop {
             if levels[0].unit {
@@ -696,19 +709,37 @@ impl Solver {
                 }
                 iterations += 1;
                 levels[0].b.copy_from_slice(&basis[j]);
+                if zero_mean {
+                    let mean = dot(&levels[0].b, grid.areas()) / grid.areas().iter().sum::<f64>();
+                    levels[0].b.iter_mut().for_each(|z| *z -= mean);
+                }
                 levels[0].x.fill(0.0);
                 Self::cycle(levels, grid.n(), c, coarsest, false);
                 zs[j].copy_from_slice(&levels[0].x);
-                if !zs[j].iter().all(|v| v.is_finite()) {
-                    // The x of each direction is kept, so a direction
-                    // without the preconditioner is valid (flexible GMRES).
-                    let direction = basis[j].clone();
-                    zs[j].copy_from_slice(&direction);
-                }
-                if levels[0].unit {
-                    levels[0].stencil.apply_shifted(&zs[j], c, v);
-                } else {
-                    apply(&levels[0].stencil, diag, c, w, &zs[j], weighted, v);
+                let mut preconditioned = zs[j].iter().all(|v| v.is_finite());
+                loop {
+                    if !preconditioned {
+                        // The x of each direction is kept, so a direction
+                        // without the preconditioner is valid (flexible
+                        // GMRES).
+                        zs[j].copy_from_slice(&basis[j]);
+                    }
+                    if zero_mean {
+                        let mean = dot(&zs[j], grid.areas()) / grid.areas().iter().sum::<f64>();
+                        zs[j].iter_mut().for_each(|z| *z -= mean);
+                    }
+                    if levels[0].unit {
+                        levels[0].stencil.apply_shifted(&zs[j], c, v);
+                    } else {
+                        apply(&levels[0].stencil, diag, c, w, &zs[j], weighted, v);
+                    }
+                    // On a nearly singular system, the V-cycle can give a
+                    // finite direction whose image overflows.
+                    if preconditioned && !dot(v, v).is_finite() {
+                        preconditioned = false;
+                    } else {
+                        break;
+                    }
                 }
                 // Modified Gram-Schmidt.
                 for k in 0..=j {
