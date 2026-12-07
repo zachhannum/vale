@@ -178,11 +178,11 @@ const LOWLAND_RISE: f64 = 0.35;
 /// their width as a part of their length, their largest angle to the line
 /// in radians, and how far they sit off the middle of the island as a part
 /// of its half-width.
-const MASSIFS: f64 = 2.6;
+pub(crate) const MASSIFS: f64 = 2.6;
 pub(crate) const MASSIF_LENGTH: (f64, f64) = (0.15, 0.7);
 pub(crate) const MASSIF_WIDTH: (f64, f64) = (0.3, 0.7);
 pub(crate) const MASSIF_ANGLE: f64 = 0.8;
-const MASSIF_OFF: f64 = 0.75;
+pub(crate) const MASSIF_OFF: f64 = 0.75;
 /// The foothills of a massif reach this many times its outline.
 pub(crate) const FOOTHILLS: f64 = 1.8;
 /// The mean distance between two crests of a massif in brush radii, and
@@ -192,7 +192,7 @@ const GRAIN: f64 = 2.2;
 const RIDGE_OCTAVES: usize = 6;
 /// Groups of hills per brush radius of an island, their half-length in
 /// brush radii, and their height in meters above the lowland.
-const HILLS: f64 = 5.0;
+pub(crate) const HILLS: f64 = 5.0;
 pub(crate) const HILL_LENGTH: (f64, f64) = (0.06, 0.2);
 pub(crate) const HILL_M: (f64, f64) = (60.0, 650.0);
 pub(crate) const SALT_HILLS: u32 = 0x68_696c;

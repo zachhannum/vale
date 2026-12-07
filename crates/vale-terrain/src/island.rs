@@ -13,11 +13,11 @@ use crate::erode::{ErodeStep, Erosion};
 use crate::flow::{Window, WindowHeights};
 use crate::heightmap::{Heightmap, Limits, TexelRect, hash, noise3};
 use crate::islands::{
-    FOOTHILLS, HILL_LENGTH, HILL_M, ISLAND_LEVEL, ISLANDS_HEIGHT_RANGE, ISLANDS_RADIUS_KM,
-    ISLANDS_RIDGE, LOWLAND_M, MASSIF_ANGLE, MASSIF_LENGTH, MASSIF_WIDTH, Massif, SALT_BLOCK,
-    SALT_HILLS, SALT_MASSIF, SALT_SILL, SALT_WARP, SILL_SIZE, Shaping, WARP, WARP_SIZE, brushes_of,
-    erode_and_shape, fractal_with, hardness, massifs_m, outline, pedestal_m, rough_part, sill_m,
-    surface_m,
+    FOOTHILLS, HILL_LENGTH, HILL_M, HILLS, ISLAND_LEVEL, ISLANDS_HEIGHT_RANGE, ISLANDS_RADIUS_KM,
+    ISLANDS_RIDGE, LOWLAND_M, MASSIF_ANGLE, MASSIF_LENGTH, MASSIF_OFF, MASSIF_WIDTH, MASSIFS,
+    Massif, SALT_BLOCK, SALT_HILLS, SALT_MASSIF, SALT_SILL, SALT_WARP, SILL_SIZE, Shaping, WARP,
+    WARP_SIZE, brushes_of, erode_and_shape, fractal_with, hardness, massifs_m, outline, pedestal_m,
+    rough_part, sill_m, surface_m,
 };
 use crate::line::{smoothstep, unit};
 use crate::margin::circle_window;
@@ -31,17 +31,18 @@ pub const ISLAND_FOLLOW: f64 = 0.4;
 /// the power of its rise as the follow falls from 1.
 const LOOSE: f64 = 5.0;
 const LOOSE_POWER: f64 = 1.35;
-/// The distance inside the coast of a filled lake, in `r`.
-const LAKE_FILL: f64 = 0.05;
+/// The footprint of a filled lake over the coast, and the distance outside
+/// the paint, in `r`, from which the sea is open.
+const LAKE_LEVEL: f64 = 0.1;
+const LAKE_OPEN: f64 = 0.1;
 /// The most of the inward move of the coast, as a part of the local
 /// half-width, so the middle of each part of the paint stays land.
 const KEEP: f64 = 0.6;
 /// The ground that the island changes past the painted edge, in `r`, the
 /// size of the features of the island.
 const REACH: f64 = 8.5;
-/// The size of an island, as its largest distance inside the edge, in the
-/// half-width of the pedestal of the island chain, from which the features
-/// grow with the island.
+/// The size of an island, as its largest distance inside the edge, in `r`,
+/// from which the bend of the painted shape is full.
 const GROW_FROM: f64 = 1.5;
 /// The largest move of the coast by the large bays and capes, as a part of
 /// the local half-width and at most in `r`, and the size of their noise in
@@ -64,32 +65,17 @@ const BEND_SIZE: f64 = 2.2;
 const SALT_BEND: u32 = 0x62_6e64;
 /// The least part of the bend and of its size on a small island.
 const BEND_LEAST: f64 = 0.3;
-const SALT_SPINE: u32 = 0x73_706e;
-/// The spacing of the places of the massifs of the main range, in `r`, and
-/// the largest slope of the distance to the edge on its line.
-const SPINE_SPACING: f64 = 0.16;
-const SPINE_SLOPE: f64 = 0.6;
-/// The move of the main range toward a coast, as a part of the distance to
-/// the edge: the largest seeded move of an island, the change along the
-/// island, and the most. The size of the noise of the change and of the
-/// gaps of the range, in `r`.
-const SPINE_OFF: (f64, f64, f64) = (0.6, 0.45, 0.8);
-const SPINE_SIZE: f64 = 0.9;
-/// The width of the coastal plain inside the coast, in `r`, and at most
-/// as a part of the local half-width.
-const FRINGE: f64 = 0.15;
-const FRINGE_THIN: f64 = 0.4;
-/// The height of the highest peak before the erosion, per the Height
-/// setting above the lowland. The erosion wears the peaks down.
-const PEAK_AIM: f64 = 1.2;
+/// The spacing of the places of the massifs, in `r`, and of the hills, at
+/// half of it.
+const SPACING: f64 = 0.06;
 /// The width inside the edge over which the footprint rises to its top, at
 /// most the local half-width, and the width outside the edge over which it
 /// falls to 0, in `r`.
 const RISE_IN: f64 = 0.5;
 const FALL_OUT: f64 = 0.45;
-/// The depth of the deepest bay of the outline noise inside the moved
-/// coast, in `r`.
-const BAY: f64 = 0.3;
+/// The width of the band inside the paint where the bays and the capes
+/// move the coast, in `r`. Inland of it, the ground is land.
+const COAST_BAND: f64 = 0.35;
 /// The size of the noise of the top of the footprint, in `r`.
 const TOP_SIZE: f64 = 1.5;
 /// The reach of the local half-width of the island, in `r`, and the
@@ -101,16 +87,12 @@ const HALF_NOISE: (f64, f64) = (0.1, 0.4);
 /// over `PEDESTAL_FADE` past its width.
 const PEDESTAL: (f64, f64, f64) = (0.3, 0.6, 1.1);
 const PEDESTAL_FADE: f64 = 0.3;
-/// The spacing of the places of the massifs and of the hills, in `r`.
-const MASSIF_SPACING: f64 = 0.4;
-const HILL_SPACING: f64 = 0.22;
-/// The spacing of the samples of the highest peak, in `r`.
-const PEAK_SPACING: f64 = 0.03;
 /// The spacing of the grid of the distance, in `r`.
 const CELL: f64 = 1.0 / 48.0;
 const MOST_NODES: usize = 3_000_000;
 
 const _: () = assert!(PEDESTAL.2 + PEDESTAL_FADE + (COAST_MOST + BEND) * LOOSE + WARP < REACH);
+const _: () = assert!(LAKE_OPEN < PEDESTAL.0);
 
 /// The settings of an island stroke.
 #[derive(Clone, Debug, PartialEq)]
@@ -142,18 +124,16 @@ pub struct Island {
     /// half-width of the island.
     half: Vec<f64>,
     /// The size of the features, in radians: the half-width of the
-    /// pedestal of the island chain, larger on a large island.
+    /// pedestal of the island chain.
     r: f64,
-    /// `r` per the half-width of the pedestal of the island chain.
-    grow: f64,
     /// The largest bend of the painted shape and the size of its noise, in
     /// radians.
     bend: f64,
     bend_size: f64,
     /// The strength of the bays and the capes, from the follow setting.
     loose: f64,
-    /// The rise of the distance to the coast at each place of the grid
-    /// that fills a lake cut off from the sea.
+    /// 1 at each place of the grid near a lake that the coast noise cuts
+    /// off from the sea, and 0 elsewhere.
     fill: Vec<f64>,
     /// The signed distance to the painted edge as `grid` holds it, but
     /// exact, for the slopes of the pedestal.
@@ -188,35 +168,24 @@ impl Island {
             ..area
         };
         let loose = LOOSE * (1.0 - area.follow).powf(LOOSE_POWER);
-        let r0 = ISLANDS_RADIUS_KM * ISLANDS_RIDGE / area.world_km;
+        let r = ISLANDS_RADIUS_KM * ISLANDS_RIDGE / area.world_km;
         let seed = crate::hotspot::place_seed(area.seed, area.anchor);
         let plane = crate::area::Plane::new(area.anchor);
         let texel = std::f64::consts::FRAC_PI_2 / map.face_size() as f64;
-        let build = |r: f64| {
-            let pad = REACH * r;
-            AreaGrid::new(plane, &area.rings, pad, |[x0, y0, x1, y1]| {
-                let mut cell = (CELL * r).max(texel);
-                while ((x1 - x0 + 2.0 * pad) / cell).ceil() * ((y1 - y0 + 2.0 * pad) / cell).ceil()
-                    > MOST_NODES as f64
-                {
-                    cell *= 2.0;
-                }
-                cell
-            })
-        };
-        let largest = |grid: &AreaGrid| grid.signed.iter().copied().fold(0.0, f64::max);
-        // The features of a large island are larger, so it has massifs and
-        // a shelf at its own scale.
-        let mut grid = build(r0);
-        let grow = (largest(&grid) / (GROW_FROM * r0)).max(1.0);
-        let r = r0 * grow;
-        if grow > 1.0 {
-            grid = build(r);
-        }
+        let pad = REACH * r;
+        let grid = AreaGrid::new(plane, &area.rings, pad, |[x0, y0, x1, y1]| {
+            let mut cell = (CELL * r).max(texel);
+            while ((x1 - x0 + 2.0 * pad) / cell).ceil() * ((y1 - y0 + 2.0 * pad) / cell).ceil()
+                > MOST_NODES as f64
+            {
+                cell *= 2.0;
+            }
+            cell
+        });
         let (nx, ny) = grid.size;
         let reach_cells = (HALF_REACH * r / grid.cell).round() as usize;
         let half = max_filter(&grid.signed, nx, ny, reach_cells);
-        let size = largest(&grid);
+        let size = grid.signed.iter().copied().fold(0.0, f64::max);
         let inside: Vec<bool> = grid.signed.iter().map(|&d| d > 0.0).collect();
         let far: Vec<f64> = (euclid(&inside, nx, ny).into_iter().zip(&inside))
             .map(|(d, &i)| if i { d } else { -d } * grid.cell)
@@ -239,7 +208,6 @@ impl Island {
             grid,
             half,
             r,
-            grow,
             bend,
             bend_size,
             loose,
@@ -280,135 +248,99 @@ impl Island {
         ISLAND_LEVEL.0 + (ISLAND_LEVEL.1 - ISLAND_LEVEL.0) * (0.5 + 0.5 * n).clamp(0.0, 1.0)
     }
 
-    /// Places the massifs and the hills on a jittered grid fixed to the
-    /// anchor. Massifs cover most of the land, with lowland between them.
-    /// They are higher far from the coast, and the long axis of each runs
-    /// along the spine of the island.
+    /// Places the massifs and the hills as the island chain places them on
+    /// a block. Each piece of the paint is a block with the length of its
+    /// area per its mean width. The places are on jittered grids fixed to
+    /// the anchor, and each piece takes the places of the highest rank. The
+    /// line of the block runs across the slope of the distance to the edge.
     fn place_massifs(&mut self) {
         let r = self.r;
         let g = &self.grid;
+        let (nx, ny) = g.size;
         let (x0, y0) = g.origin;
-        let (x1, y1) = (x0 + g.size.0 as f64 * g.cell, y0 + g.size.1 as f64 * g.cell);
-        let mut massifs: Vec<Massif> = Vec::new();
-        let h = 0.15 * r;
-        // The main range: long high massifs along the middle line of the
-        // island, moved toward one coast or the other by a seeded part of
-        // the distance to the edge. On some islands the range breaks into a
-        // few massifs, and on some no range stands out.
-        let pick = |k: u32| unit(hash(self.seed, k, 0, SALT_SPINE));
-        let side = (2.0 * pick(1) - 1.0) * SPINE_OFF.0;
-        let (gaps, high) = match pick(2) {
-            u if u < 0.4 => (-1.0, 1.0),
-            u if u < 0.75 => (0.0, 1.0),
-            _ => (0.25, 0.6),
+        let (x1, y1) = (x0 + nx as f64 * g.cell, y0 + ny as f64 * g.cell);
+        // The pieces of the paint, and the length of each.
+        let (piece, pieces) = pieces(&g.signed, nx, ny);
+        let mut area = vec![0.0; pieces];
+        let mut width = vec![0.0; pieces];
+        for k in 0..nx * ny {
+            if let Some(&n) = piece.get(k).filter(|&&n| n != u32::MAX) {
+                area[n as usize] += 1.0;
+                width[n as usize] += 2.0 * self.half[k];
+            }
+        }
+        let length: Vec<f64> = (0..pieces)
+            .map(|n| g.cell * g.cell * area[n] / (width[n] / area[n].max(1.0)).max(g.cell))
+            .collect();
+        let piece_at = |x: f64, y: f64| {
+            let i = ((x - x0) / g.cell).round().clamp(0.0, (nx - 1) as f64) as usize;
+            let j = ((y - y0) / g.cell).round().clamp(0.0, (ny - 1) as f64) as usize;
+            piece[j * nx + i]
         };
-        let step = SPINE_SPACING * r;
-        for j in (y0 / step).floor() as i64..=(y1 / step).ceil() as i64 {
-            for i in (x0 / step).floor() as i64..=(x1 / step).ceil() as i64 {
-                let d = |k: u32| unit(hash(i as u32, j as u32, self.seed ^ k, SALT_SPINE));
-                let x = (i as f64 + d(0)) * step;
-                let y = (j as f64 + d(1)) * step;
-                let thin = self.half_xy(x, y);
-                // On the middle line of the island, the distance to the
-                // edge rises from both sides, so its slope is small. A
-                // place off the line moves up the slope to it, so a thin
-                // part also has a range.
-                let h = h.min(0.5 * thin).max(1e-9);
-                let slope_at = |x: f64, y: f64| {
-                    let gx = self.signed_xy(x + h, y) - self.signed_xy(x - h, y);
-                    let gy = self.signed_xy(x, y + h) - self.signed_xy(x, y - h);
-                    (gx, gy, gx.hypot(gy) / (2.0 * h))
-                };
-                let (mut x, mut y) = (x, y);
-                let (mut gx, mut gy, mut slope) = slope_at(x, y);
-                if slope > SPINE_SLOPE {
-                    let up = (thin - self.signed_xy(x, y)).max(0.0) / (2.0 * h * slope);
-                    (x, y) = (x + gx * up, y + gy * up);
-                    (gx, gy, slope) = slope_at(x, y);
+        let line_at = |x: f64, y: f64, half: f64| {
+            let h = (0.15 * r).min(0.5 * half).max(1e-9);
+            let gx = self.signed_xy(x + h, y) - self.signed_xy(x - h, y);
+            let gy = self.signed_xy(x, y + h) - self.signed_xy(x, y - h);
+            gy.atan2(gx) + std::f64::consts::FRAC_PI_2
+        };
+        // The places of a jittered grid that `keep` keeps, each with its
+        // piece, by rank.
+        let places = |step: f64, salt: u32, keep: &dyn Fn(f64, f64) -> bool| {
+            let (i0, i1) = ((x0 / step).floor() as i64, (x1 / step).ceil() as i64);
+            let (j0, j1) = ((y0 / step).floor() as i64, (y1 / step).ceil() as i64);
+            let mut out: Vec<Place> = Vec::new();
+            for j in j0..=j1 {
+                for i in i0..=i1 {
+                    let d = |k: u32| unit(hash(i as u32, j as u32, self.seed ^ k, salt));
+                    let (x, y) = ((i as f64 + d(0)) * step, (j as f64 + d(1)) * step);
+                    let n = piece_at(x, y);
+                    if n != u32::MAX && keep(x, y) {
+                        out.push((d(9), (i, j), x, y, n));
+                    }
                 }
-                let dist = self.signed_xy(x, y);
-                if slope > SPINE_SLOPE || dist <= (2.0 * FRINGE * r).min(FRINGE_THIN * thin) {
-                    continue;
-                }
-                let q = scale(g.plane.dir_at(x, y), 1.0 / (SPINE_SIZE * r));
-                if noise3(q, self.seed ^ SALT_SPINE ^ 3)[0] < gaps {
-                    continue;
-                }
-                let half = self.half_xy(x, y).max(1e-9);
-                let rise = smoothstep(0.3, 1.0, dist / half);
-                let a = gy.atan2(gx) + std::f64::consts::FRAC_PI_2 + (2.0 * d(3) - 1.0) * 0.4;
-                // The move toward a coast changes slowly along the island.
-                // A thin part keeps its range near its middle.
-                let off = (side + SPINE_OFF.1 * noise3(q, self.seed ^ SALT_SPINE ^ 4)[0])
-                    .clamp(-SPINE_OFF.2, SPINE_OFF.2)
-                    * smoothstep(0.1 * r, 0.4 * r, thin);
-                let (x, y) = (x - off * dist * a.sin(), y + off * dist * a.cos());
-                let dist = self.signed_xy(x, y);
-                if dist <= (FRINGE * r).min(FRINGE_THIN * self.half_xy(x, y)) {
-                    continue;
-                }
-                let length = ((0.45 + 0.4 * d(4)) * r).min(3.0 * dist);
-                let width = (0.18 * dist).clamp(0.08 * r, 0.16 * r) * (0.8 + 0.4 * d(5));
-                let width = width.min(0.7 * dist);
-                massifs.push(Massif {
-                    u: x,
-                    across: y,
-                    cos: a.cos(),
-                    sin: a.sin(),
-                    length,
-                    width,
-                    // A thin part of the island has a lower range.
-                    height_m: high
-                        * (0.75 + 0.25 * d(6))
-                        * (0.6 + 0.4 * rise)
-                        * (0.7 + 0.3 * smoothstep(0.15 * r, 0.7 * r, dist)),
-                    seed: hash(i as u32, j as u32, self.seed, SALT_SPINE ^ 7),
-                });
             }
-        }
-        let step = MASSIF_SPACING * r;
-        for j in (y0 / step).floor() as i64..=(y1 / step).ceil() as i64 {
-            for i in (x0 / step).floor() as i64..=(x1 / step).ceil() as i64 {
-                let d = |k: u32| unit(hash(i as u32, j as u32, self.seed ^ k, SALT_MASSIF));
-                let x = (i as f64 + d(0)) * step;
-                let y = (j as f64 + d(1)) * step;
-                let dist = self.signed_xy(x, y);
-                if dist <= (0.5 * FRINGE * r).min(0.5 * FRINGE_THIN * self.half_xy(x, y)) {
-                    continue;
-                }
-                let half = self.half_xy(x, y).max(dist).max(1e-9);
-                let inland = smoothstep(0.0, 1.0, dist / half);
-                if d(2) >= 0.55 + 0.4 * inland {
-                    continue;
-                }
-                // The spine runs across the slope of the distance.
-                let h = h.min(0.5 * half);
-                let gx = self.signed_xy(x + h, y) - self.signed_xy(x - h, y);
-                let gy = self.signed_xy(x, y + h) - self.signed_xy(x, y - h);
-                let spine = gy.atan2(gx) + std::f64::consts::FRAC_PI_2;
-                let turn = (2.0 * d(3) - 1.0) * MASSIF_ANGLE;
-                let a = spine + turn * (1.0 - 0.6 * inland);
-                let length =
-                    (MASSIF_LENGTH.0 + (MASSIF_LENGTH.1 - MASSIF_LENGTH.0) * d(4).powi(2)) * r;
-                let length = length.min(3.0 * dist).max(0.5 * MASSIF_LENGTH.0 * r);
-                let width = length * (MASSIF_WIDTH.0 + (MASSIF_WIDTH.1 - MASSIF_WIDTH.0) * d(5));
-                let width = width.min(dist.max(0.03 * r));
-                let top = self.top(g.plane.dir_at(x, y));
-                let raw = (0.4 + 0.3 * d(6)) * (0.6 + 0.4 * inland);
-                massifs.push(Massif {
-                    u: x,
-                    across: y,
-                    cos: a.cos(),
-                    sin: a.sin(),
-                    length,
-                    width,
-                    height_m: raw * (top - 1.0).max(0.05).sqrt() / ISLAND_LEVEL.1.sqrt(),
-                    seed: hash(i as u32, j as u32, self.seed, SALT_MASSIF ^ 7),
-                });
+            out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            out
+        };
+        let mut massifs: Vec<Massif> = Vec::new();
+        // A massif is at most `MASSIF_OFF` of the half-width off the middle
+        // of the island.
+        let inner = |x: f64, y: f64| {
+            let dist = self.signed_xy(x, y);
+            dist > (1.0 - MASSIF_OFF) * self.half_xy(x, y).max(dist)
+        };
+        let mut left: Vec<u32> = (0..pieces)
+            .map(|n| {
+                let d = unit(hash(n as u32, pieces as u32, self.seed, SALT_MASSIF));
+                1 + (MASSIFS * length[n] / r * d).floor() as u32
+            })
+            .collect();
+        for (_, (i, j), x, y, n) in places(SPACING * r, SALT_MASSIF, &inner) {
+            if left[n as usize] == 0 {
+                continue;
             }
+            left[n as usize] -= 1;
+            let d = |k: u32| unit(hash(i as u32, j as u32, self.seed ^ k, SALT_MASSIF));
+            let dist = self.signed_xy(x, y);
+            let half = self.half_xy(x, y).max(dist).max(1e-9);
+            let long = (MASSIF_LENGTH.0 + (MASSIF_LENGTH.1 - MASSIF_LENGTH.0) * d(2).powi(2)) * r;
+            let long = long
+                .min(0.45 * length[n as usize])
+                .max(0.5 * half.min(MASSIF_LENGTH.0 * r));
+            let a = line_at(x, y, half) + (2.0 * d(3) - 1.0) * MASSIF_ANGLE;
+            let level = self.top(g.plane.dir_at(x, y));
+            massifs.push(Massif {
+                u: x,
+                across: y,
+                cos: a.cos(),
+                sin: a.sin(),
+                length: long,
+                width: long * (MASSIF_WIDTH.0 + (MASSIF_WIDTH.1 - MASSIF_WIDTH.0) * d(5)),
+                height_m: (0.3 + 0.7 * d(4)) * (level - 1.0).max(0.05).sqrt(),
+                seed: hash(i as u32, j as u32, self.seed, SALT_MASSIF ^ 7),
+            });
         }
-        // The massifs start with the height of the setting, and the hills
-        // stay low.
+        // The highest massif has the height of the setting.
         let most = massifs
             .iter()
             .map(|m| m.height_m)
@@ -417,43 +349,35 @@ impl Island {
         for m in &mut massifs {
             m.height_m *= (self.area.height_m - LOWLAND_M) / most;
         }
-        // Hill country over the land, so the land between the massifs is
-        // not flat.
-        let step = HILL_SPACING * r;
-        for j in (y0 / step).floor() as i64..=(y1 / step).ceil() as i64 {
-            for i in (x0 / step).floor() as i64..=(x1 / step).ceil() as i64 {
-                let d = |k: u32| unit(hash(i as u32, j as u32, self.seed ^ k, SALT_HILLS));
-                let x = (i as f64 + d(0)) * step;
-                let y = (j as f64 + d(1)) * step;
-                if self.signed_xy(x, y) <= 0.0 {
-                    continue;
-                }
-                let length = (HILL_LENGTH.0 + (HILL_LENGTH.1 - HILL_LENGTH.0) * d(2)) * r;
-                let a = (2.0 * d(3) - 1.0) * 1.4;
-                massifs.push(Massif {
-                    u: x,
-                    across: y,
-                    cos: a.cos(),
-                    sin: a.sin(),
-                    length,
-                    width: length * (0.4 + 0.5 * d(4)),
-                    height_m: HILL_M.0 + (HILL_M.1 - HILL_M.0) * d(5).powi(2),
-                    seed: hash(i as u32, j as u32, self.seed, SALT_HILLS ^ 9),
-                });
+        // Hill country: many small low groups of hills over each piece, so
+        // the land between the massifs is not flat.
+        let mut left: Vec<u32> = (0..pieces)
+            .map(|n| (HILLS * length[n] / r).round() as u32)
+            .collect();
+        let land = |x: f64, y: f64| self.signed_xy(x, y) > 0.0;
+        for (_, (i, j), x, y, n) in places(0.5 * SPACING * r, SALT_HILLS, &land) {
+            if left[n as usize] == 0 {
+                continue;
             }
+            left[n as usize] -= 1;
+            let d = |k: u32| unit(hash(i as u32, j as u32, self.seed ^ k, SALT_HILLS));
+            let long = (HILL_LENGTH.0 + (HILL_LENGTH.1 - HILL_LENGTH.0) * d(2)) * r;
+            let half = self.half_xy(x, y).max(1e-9);
+            let a = line_at(x, y, half) + (2.0 * d(3) - 1.0) * 1.4;
+            massifs.push(Massif {
+                u: x,
+                across: y,
+                cos: a.cos(),
+                sin: a.sin(),
+                length: long,
+                width: long * (0.4 + 0.5 * d(6)),
+                height_m: HILL_M.0 + (HILL_M.1 - HILL_M.0) * d(4).powi(2),
+                seed: hash(i as u32, j as u32, self.seed, SALT_HILLS ^ 9),
+            });
         }
         massifs.sort_by(|a, b| a.u.total_cmp(&b.u));
         self.massif_reach = massifs.iter().map(|m| m.length).fold(0.0, f64::max) * FOOTHILLS * 1.1;
         self.massifs = massifs;
-        // The crests rise above the height of a massif, so the heights
-        // scale to make the highest peak the height of the setting.
-        let peak = self.highest_mountain();
-        if peak > 0.0 {
-            let k = PEAK_AIM * (self.area.height_m - LOWLAND_M) / peak;
-            for m in &mut self.massifs {
-                m.height_m *= k;
-            }
-        }
     }
 
     /// The height of the mountains at a place of the plane, in meters
@@ -463,47 +387,14 @@ impl Island {
         massifs_m(&self.massifs, self.massif_reach, x, y, r, height)
     }
 
-    /// The highest mountain on the land: the highest of samples on a grid,
-    /// then of finer samples around it.
-    fn highest_mountain(&self) -> f64 {
-        let g = &self.grid;
-        let (x0, y0) = g.origin;
-        let (x1, y1) = (x0 + g.size.0 as f64 * g.cell, y0 + g.size.1 as f64 * g.cell);
-        let step = PEAK_SPACING * self.r;
-        let mut best = (0.0, x0, y0);
-        let (nx, ny) = (((x1 - x0) / step) as usize, ((y1 - y0) / step) as usize);
-        for j in 0..=ny {
-            for i in 0..=nx {
-                let (x, y) = (x0 + i as f64 * step, y0 + j as f64 * step);
-                if self.signed_xy(x, y) < 0.0 {
-                    continue;
-                }
-                let m = self.mountains_xy(x, y);
-                if m > best.0 {
-                    best = (m, x, y);
-                }
-            }
-        }
-        let (_, bx, by) = best;
-        for j in -5..=5 {
-            for i in -5..=5 {
-                let (x, y) = (bx + 0.2 * step * i as f64, by + 0.2 * step * j as f64);
-                best.0 = f64::max(best.0, self.mountains_xy(x, y));
-            }
-        }
-        best.0
-    }
-
-    /// The height in meters from sea level at unit direction `p`, with
-    /// `old_m` the ground from before the stroke.
-    fn height_m(&self, p: V3, old_m: f64) -> f64 {
-        let r = self.r;
-        let seed = self.seed;
-        let Some((x, y, d, _, far, half, k)) = self.shape(p) else {
-            return old_m;
-        };
-        // The footprint: 1 at the painted edge, rising inland to its top
-        // and falling to 0 out to sea.
+    /// The footprint of the island at unit direction `p`, as a block of the
+    /// island chain has it: 1 at the coast, rising inland to its top and
+    /// falling to 0 out to sea, with the outline noise of the chain. Also
+    /// the place in the plane, the distance to the painted edge, and the
+    /// exact distance. `None` is past the reach.
+    fn footprint(&self, p: V3) -> Option<(f64, f64, f64, f64, f64)> {
+        let (r, seed) = (self.r, self.seed);
+        let (x, y, d, painted, far, half, k) = self.shape(p)?;
         let f = if d > 0.0 {
             1.0 + (self.top(p) - 1.0) * smoothstep(0.0, (RISE_IN * r).min(half.max(1e-9)), d).sqrt()
         } else {
@@ -513,8 +404,28 @@ impl Island {
         };
         let rough = rough_part(p, r, seed);
         let f = f + k * (outline(f, p, r, seed, rough) - f);
-        // The bays reach only a little way into the paint.
-        let f = f.max((1.0 + (d - BAY * r) / (0.2 * r)).min(1.1));
+        // The bays and the capes move the coast only in a band inside the
+        // paint, and inland of it the ground is land.
+        let f = f.max((1.0 + (painted - COAST_BAND * r) / (0.2 * r)).min(1.1));
+        Some((x, y, f, painted, far))
+    }
+
+    /// The height in meters from sea level at unit direction `p`, with
+    /// `old_m` the ground from before the stroke.
+    fn height_m(&self, p: V3, old_m: f64) -> f64 {
+        let (r, seed) = (self.r, self.seed);
+        let Some((x, y, f, _, far)) = self.footprint(p) else {
+            return old_m;
+        };
+        // A lake that the coast noise cuts off from the sea is land.
+        let g = &self.grid;
+        let (px, py) = g.plane.to_plane(p);
+        let lake = bilinear(&self.fill, g.origin, g.cell, g.size, px, py);
+        let f = if lake > 0.0 {
+            f.max(1.0 + LAKE_LEVEL * lake)
+        } else {
+            f
+        };
         // The pedestal under the island.
         let along = noise3(scale(p, 1.0 / (SILL_SIZE * r)), seed ^ SALT_SILL)[0];
         let sill = sill_m(along, p, r, seed);
@@ -523,11 +434,8 @@ impl Island {
         let edge = 1.0 - smoothstep(self.pedestal, self.reach, -far);
         let part = (1.0 - out).powf(2.2) * edge;
         let pedestal = pedestal_m(old_m, sill, part, p, r, seed);
-
-        let mut mountains = self.mountains_xy(x, y);
-        // A thin part has a narrower coastal plain, so it has relief too.
-        let fringe = (FRINGE * r).min(FRINGE_THIN * half).max(1e-9);
-        mountains *= smoothstep(0.85, 1.08, f) * smoothstep(0.0, fringe, d);
+        // A massif can reach the coast, and there the coast is steep.
+        let mountains = self.mountains_xy(x, y) * smoothstep(0.85, 1.08, f);
         let top = surface_m(f, mountains, pedestal, p, r, seed);
         old_m + (top - old_m).max(0.0) * edge
     }
@@ -582,8 +490,6 @@ impl Island {
         let shift = (COAST * half).min(COAST_MOST * r) * whole * (n * self.loose - inlet);
         let painted = d;
         let d = d + shift.max(-KEEP * half);
-        // Lakes that the moves cut off from the sea are filled.
-        let d = d + bilinear(&self.fill, g.origin, g.cell, g.size, x0, y0);
         let far = far + d - painted;
         if far < -self.reach {
             return None;
@@ -591,16 +497,17 @@ impl Island {
         Some((x, y, d, painted, far, half, k))
     }
 
-    /// The rise of the distance to the coast that fills each lake that the
-    /// moves of the coast cut off from the sea. A hole in the paint stays.
+    /// The places of the grid near each lake that the coast noise cuts off
+    /// from the sea. The sea outside the paint and in a hole in the paint
+    /// is open.
     fn lake_fill(&self) -> Vec<f64> {
         let g = &self.grid;
         let (nx, ny) = g.size;
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
         let rows: Vec<usize> = (0..ny).collect();
         let chunk = ny.div_ceil(threads).max(1);
-        // The distance to the moved coast and to the painted edge at each
-        // place of the grid.
+        // The footprint and the distance to the painted edge at each place
+        // of the grid.
         let places: Vec<(f64, f64)> = std::thread::scope(|scope| {
             let handles: Vec<_> = (rows.chunks(chunk))
                 .map(|js| {
@@ -610,8 +517,8 @@ impl Island {
                             for i in 0..nx {
                                 let x = g.origin.0 + i as f64 * g.cell;
                                 let y = g.origin.1 + j as f64 * g.cell;
-                                let shape = self.shape(g.plane.dir_at(x, y));
-                                out.push(shape.map_or((-1.0, -1.0), |s| (s.2, s.3)));
+                                let foot = self.footprint(g.plane.dir_at(x, y));
+                                out.push(foot.map_or((0.0, -1.0), |s| (s.2, s.3)));
                             }
                         }
                         out
@@ -622,12 +529,15 @@ impl Island {
                 .flat_map(|h| h.join().unwrap())
                 .collect()
         });
-        // The sea that a flood from the edge of the grid reaches.
+        // The sea that a flood from the edge of the grid and from the sea
+        // outside the paint reaches.
+        let sea = |k: usize| places[k].0 < 1.0;
         let mut open = vec![false; nx * ny];
         let mut todo: Vec<usize> = (0..nx * ny)
             .filter(|&k| {
                 let (i, j) = (k % nx, k / nx);
-                (i == 0 || j == 0 || i == nx - 1 || j == ny - 1) && places[k].0 < 0.0
+                let border = i == 0 || j == 0 || i == nx - 1 || j == ny - 1;
+                sea(k) && (border || places[k].1 < -LAKE_OPEN * self.r)
             })
             .collect();
         for &k in &todo {
@@ -642,20 +552,21 @@ impl Island {
                 (j + 1 < ny).then(|| k + nx),
             ];
             for q in next.into_iter().flatten() {
-                if !open[q] && places[q].0 < 0.0 {
+                if !open[q] && sea(q) {
                     open[q] = true;
                     todo.push(q);
                 }
             }
         }
+        // Each lake grows by one place, so the land covers it between the
+        // places of the grid.
+        let lake = |i: usize, j: usize| sea(j * nx + i) && !open[j * nx + i];
         (0..nx * ny)
             .map(|k| {
-                let (d, painted) = places[k];
-                if d < 0.0 && !open[k] && painted > 0.0 {
-                    LAKE_FILL * self.r - d
-                } else {
-                    0.0
-                }
+                let (i, j) = (k % nx, k / nx);
+                let near = (j.saturating_sub(1)..=(j + 1).min(ny - 1))
+                    .any(|j| (i.saturating_sub(1)..=(i + 1).min(nx - 1)).any(|i| lake(i, j)));
+                if near { 1.0 } else { 0.0 }
             })
             .collect()
     }
@@ -714,6 +625,40 @@ impl Island {
     }
 }
 
+/// A place of a jittered grid: its rank, its cell, its place, and its piece.
+type Place = (f64, (i64, i64), f64, f64, u32);
+
+/// The pieces of the land of a grid of signed distances: the piece of each
+/// place, or `u32::MAX` for the sea, and the count of the pieces.
+fn pieces(signed: &[f64], nx: usize, ny: usize) -> (Vec<u32>, usize) {
+    let mut piece = vec![u32::MAX; nx * ny];
+    let mut count = 0;
+    for start in 0..nx * ny {
+        if signed[start] <= 0.0 || piece[start] != u32::MAX {
+            continue;
+        }
+        piece[start] = count as u32;
+        let mut todo = vec![start];
+        while let Some(k) = todo.pop() {
+            let (i, j) = (k % nx, k / nx);
+            let next = [
+                (i > 0).then(|| k - 1),
+                (i + 1 < nx).then(|| k + 1),
+                (j > 0).then(|| k - nx),
+                (j + 1 < ny).then(|| k + nx),
+            ];
+            for q in next.into_iter().flatten() {
+                if signed[q] > 0.0 && piece[q] == u32::MAX {
+                    piece[q] = count as u32;
+                    todo.push(q);
+                }
+            }
+        }
+        count += 1;
+    }
+    (piece, count)
+}
+
 impl Heightmap {
     /// Lays an island on `ground`, or on the ground from before the stroke
     /// if `ground` is `None`. `ground` holds the ground from before the
@@ -754,7 +699,7 @@ pub fn erode_island(
         limits: island.area.limits,
         r,
         world_km: island.area.world_km,
-        size: island.grow,
+        size: 1.0,
     };
     erode_and_shape(erosion, before, &brushes, shaping, amount, |dir| {
         island
@@ -870,7 +815,7 @@ mod tests {
                 let level = map.get(0, x as i64, y as i64);
                 // With a follow of 1, only the fine roughness moves the
                 // coast.
-                if d > (BAY + WARP) * r {
+                if d > (COAST_BAND + WARP) * r {
                     assert!(level > sea, "{x} {y}");
                     inside += 1;
                 } else if d < -(FALL_OUT + WARP) * r {
