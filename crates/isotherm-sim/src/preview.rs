@@ -485,7 +485,16 @@ impl PreviewModel {
         let s = &self.setup;
         self.air.step(&self.grid, s, &self.lap);
         let wind = self.air.wind();
-        self.humidity.prepare(&self.grid, s, wind);
+        if std::env::var_os("ISOTHERM_HUMIDITY_PSI").is_some() {
+            let psi = (
+                self.advection.corners(),
+                self.air.psi(),
+                crate::air::SURFACE_FACTOR,
+            );
+            self.humidity.prepare_with(&self.grid, s, wind, Some(psi));
+        } else {
+            self.humidity.prepare(&self.grid, s, wind);
+        }
         let p = &s.params;
         let ps = s.atmosphere.surface_pressure_pa;
         let divergence = self.humidity.divergence();

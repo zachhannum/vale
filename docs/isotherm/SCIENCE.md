@@ -229,7 +229,7 @@ The eddies of the mid-latitudes carry more heat when the gradient of the tempera
 D = D_0 (p_s / p_0) (Ω_0 / Ω)² (G / G_0)^n
 ```
 
-`G` is the difference of the mean air temperature at sea level between the bands 25° to 35° and 45° to 55° of the hemisphere, over the distance between them. An edge between the hemispheres takes the mean of their two values. The exponent of Lu et al., 3, gives an Arctic that takes in about 155 W/m² in winter. The energy budget of the north polar cap of Serreze et al. (2007), Table 1, is a convergence of about 110 W/m² in winter and 94 W/m² in summer. The wind of the section "Transport of heat by the wind" carries a part of that heat, so `n = 2` is tuned to the checks of the Earth preset. `D_0 = 0.88 × 10⁶ m²/s` at `G_0 = 6.3 × 10⁻⁶ K/m` is tuned to the checks of the Earth preset. Hwang and Frierson (2010) give `1.06 × 10⁶ m²/s` for a model without an ice-albedo feedback. Lu et al. tested the form in an energy balance model of the yearly mean, not of the seasons.
+`G` is the difference of the mean air temperature at sea level between the bands 25° to 35° and 45° to 55° of the hemisphere, over the distance between them. An edge between the hemispheres takes the mean of their two values. The exponent of Lu et al., 3, gives an Arctic that takes in about 155 W/m² in winter, so `n = 2.6` is tuned to the energy budget of the north polar cap of Serreze et al. (2007), Table 1: a convergence of about 110 W/m² in winter and 94 W/m² in summer. `D_0 = 0.88 × 10⁶ m²/s` at `G_0 = 6.3 × 10⁻⁶ K/m` is tuned to the checks of the Earth preset. Hwang and Frierson (2010) give `1.06 × 10⁶ m²/s` for a model without an ice-albedo feedback. Lu et al. tested the form in an energy balance model of the yearly mean, not of the seasons.
 
 Sources: Hwang and Frierson (2010), Frierson, Held, and Zurita-Gotor (2007), Bolton (1980), Williams and Kasting (1997), Lu et al. (2022), Serreze et al. (2007).
 
@@ -366,7 +366,7 @@ Each constant of tier 1 has a source, is a physical constant, or is tuned. The v
 | `k_CO2`, `k_CH4` | 5.35 / 110, 1.14 / 110 | Myhre et al. (1998) |
 | Exponent of the pressure `n` | 2 | Robinson and Catling (2012), Eq. 6, p. 3 |
 | `D_0`, `G_0` | 0.88 × 10⁶ m²/s, 6.3 × 10⁻⁶ K/m | Tuned to the checks of the Earth preset |
-| Exponent of the gradient in `D` | 2 | Tuned to the checks of the Earth preset, with the transport of heat by the wind |
+| Exponent of the gradient in `D` | 2.6 | Tuned to the energy budget of the north polar cap of Serreze et al. (2007) |
 | Largest factor of `D` from a slow rotation | 100 | Numerical limit |
 | `ρ c_p C_H \|U\|`, `β` | 13.7 W/(m² K), 0.25 | Tuned to the checks of the Earth preset |
 | Weight of the air in the surface air temperature `w` | 0.55 | Tuned to the checks of the Earth preset |
@@ -942,7 +942,7 @@ An experiment can change only these constants, and only inside their ranges. A r
 | The width of the smoothing of `h2e` | `smooth_width` | 1.4 `L_R` | 0.7 to 2.1 `L_R` | Tuned |
 | The distance of the breaking | `break_distance` | 3.5 `L_R` | 2 to 5 `L_R` | Tuned |
 | `D_0` | `d0` | 0.88 × 10⁶ m²/s | 0.6 × 10⁶ to 1.2 × 10⁶ m²/s | Tuned. The range holds the value of Hwang and Frierson (2010), 1.06 × 10⁶ m²/s |
-| `n` | `eddy_exponent` | 2 | 2 to 3 | Tuned. The range holds the value of Lu et al. (2022), 3 |
+| `n` | `eddy_exponent` | 2.6 | 2 to 3 | Tuned. The range holds the value of Lu et al. (2022), 3 |
 | `G_0` | `reference_gradient` | 6.3 × 10⁻⁶ K/m | 4 × 10⁻⁶ to 9 × 10⁻⁶ K/m | Tuned |
 | `K_o` | `ocean_diffusivity` | 2.6 × 10³ m²/s | 1.3 × 10³ to 5.2 × 10³ m²/s | Tuned |
 | The share of the heat of the currents | `current_heat` | 1 | 0.5 to 1 | Tuned. 1 carries all of it |
