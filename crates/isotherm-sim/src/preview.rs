@@ -1266,6 +1266,10 @@ impl PreviewModel {
             &mut self.delta,
         );
         self.clock.lap(&mut self.timing, "Heat solve", EACH_STEP);
+        {
+            let z = self.air.zonal();
+            self.circulation.add_eddy(&self.grid, s, &z.u1, &z.u2);
+        }
         let latent = p.ice_density * p.fusion;
         let wind = self.air.wind();
         let layer_u = self.air.layer_u();

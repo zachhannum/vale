@@ -2054,6 +2054,8 @@ impl GpuPreviewModel {
             })
             .collect();
         let zonal = self.air.zonal();
+        self.circulation
+            .add_eddy(&self.grid, &self.setup, &zonal.u1, &zonal.u2);
         let bands: Vec<[f32; 4]> = (0..BANDS)
             .flat_map(|k| {
                 [

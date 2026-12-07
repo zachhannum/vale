@@ -35,6 +35,14 @@ pub const F64_PER_CELL: usize = 42;
 pub struct Circulation {
     /// The density of the air at the surface, in kg/m³.
     density: f64,
+    /// The bands of latitude of the zonal model at each cell.
+    bands: crate::air::Bands,
+    /// The sum of the square of the speed of the synoptic eddies of each
+    /// cell over the steps of the month, in m²/s², and the steps.
+    eddy_sum: Vec<f64>,
+    eddy_steps: f64,
+    /// The mean of the square of the eddy speed of the last month.
+    eddy_mean: Vec<f64>,
     scratch: Vec<Vector>,
     gyres: Gyres,
     current: Vec<Vector>,
@@ -151,6 +159,10 @@ impl Circulation {
         let zeros = || vec![0.0; n];
         let mut circulation = Circulation {
             density: 0.0,
+            bands: crate::air::Bands::new(grid),
+            eddy_sum: zeros(),
+            eddy_steps: 0.0,
+            eddy_mean: zeros(),
             scratch: vec![[0.0; 3]; n],
             gyres: Gyres::new(grid, setup),
             current: vec![[0.0; 3]; n],
@@ -300,12 +312,20 @@ impl Circulation {
         north: &[f64],
         solve: bool,
     ) {
-        // The wind stress, in N/m², in `scratch`.
+        if self.eddy_steps > 0.0 {
+            for (m, s) in self.eddy_mean.iter_mut().zip(&mut self.eddy_sum) {
+                *m = *s / self.eddy_steps;
+                *s = 0.0;
+            }
+            self.eddy_steps = 0.0;
+        }
+        // The wind stress, in N/m², in `scratch`. The speed adds the
+        // synoptic eddies, as the speed of the surface fluxes does.
         for i in 0..grid.len() {
             let c = grid.center(i);
             let (e, nn) = east_north(c);
             let u = add(scale(e, east[i]), scale(nn, north[i]));
-            let speed = (dot(u, u) + GUST * GUST).sqrt();
+            let speed = (dot(u, u) + self.eddy_mean[i] + GUST * GUST).sqrt();
             self.scratch[i] = scale(u, self.density * DRAG * speed);
         }
         self.apply_stress(grid, setup, solve);
@@ -751,6 +771,27 @@ impl Circulation {
         };
         self.overturning.month_end(grid, setup, rates, &sst, &cover);
         self.add_rotational(grid, setup);
+    }
+
+    /// Adds the square of the speed of the synoptic eddies of one step to
+    /// the sums of the month, from the winds `u1` and `u2` of the layers of
+    /// the zonal model in each band: the Eady growth rate times the mixing
+    /// length, 0.31 (u1 − u2) L / L_R with L / L_R = min(1, 1.6 |f| / f45)
+    /// (Eady 1949; Held and Larichev 1996), as in the surface fluxes.
+    pub fn add_eddy(&mut self, grid: &Grid, setup: &Setup, u1: &[f64], u2: &[f64]) {
+        if std::env::var_os("ISOTHERM_EDDY_STRESS").is_none() {
+            return;
+        }
+        for i in 0..grid.len() {
+            let lat = grid.lat_lon(i).0;
+            let f = 2.0 * setup.omega * lat.sin();
+            let shear = ((self.bands.value(i, u1) - self.bands.value(i, u2)) * (f * lat).signum())
+                .max(0.0);
+            let ratio = (1.6 * f.abs() / (std::f64::consts::SQRT_2 * setup.omega.abs())).min(1.0);
+            let u = 0.31 * shear * ratio;
+            self.eddy_sum[i] += u * u;
+        }
+        self.eddy_steps += 1.0;
     }
 
     /// Adds the rotational part of the flow of the overturning to its
