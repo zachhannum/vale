@@ -28,11 +28,11 @@ use vale_app::ui::pad::raster;
 use vale_app::ui::pad::stops::{ADD_STOP, HISTOGRAM, cell_name, stop_name};
 use vale_app::ui::pad::widgets::PANEL_ROW;
 use vale_app::ui::pad::{
-    ADD_LAYER, CLEAR_PATH, DESELECT, EXPORT_GEOTIFF, GRATICULE, IMPORT_HEIGHTMAP, LAYER_NAME, LINE,
-    LayerRef, MEASURE, MOUNTAINS_PLATEAU, MOUNTAINS_VALLEYS, MOUNTAINS_VARIANCE, ModeGroup,
-    NEW_GEOJSON, NEW_HEIGHTMAP, NEW_IMAGE, NEW_RASTER, OPACITY, PANELS, POLYGON, PROJECTION, Page,
-    Panel, RECENTER, RESET, SCULPT, SMOOTHING, SNAP, SNAP_DISTANCE, SNAPPING, TERRAIN,
-    TERRAIN_BALANCE, TERRAIN_FIT, TERRAIN_FIT_SWITCH, TOOLBOX, VECTOR, VIEW, VIEWS,
+    ADD_LAYER, CLEAR_PATH, DESELECT, EXPORT_GEOTIFF, GRATICULE, IMPORT_HEIGHTMAP, ISLAND_FIDELITY,
+    LAYER_NAME, LINE, LayerRef, MEASURE, MOUNTAINS_PLATEAU, MOUNTAINS_VALLEYS, MOUNTAINS_VARIANCE,
+    ModeGroup, NEW_GEOJSON, NEW_HEIGHTMAP, NEW_IMAGE, NEW_RASTER, OPACITY, PANELS, POLYGON,
+    PROJECTION, Page, Panel, RECENTER, RESET, SCULPT, SMOOTHING, SNAP, SNAP_DISTANCE, SNAPPING,
+    TERRAIN, TERRAIN_BALANCE, TERRAIN_FIT, TERRAIN_FIT_SWITCH, TOOLBOX, VECTOR, VIEW, VIEWS,
     WORLD_PROPERTIES, WORLDS, WORLDS_ROW, brush_size_text, collection::collection_row, panels_menu,
     readout_line, readout_text, theme,
 };
@@ -366,14 +366,16 @@ fn choose_mode(h: &mut Pad, name: &str) {
 }
 
 /// Scrolls the open flyout to its last rows if the row `name` is not
-/// visible.
+/// visible, and then to its first rows if it is still not visible.
 fn scroll_flyout_to(h: &mut Pad, name: &str) {
     let menu = h.state().pad.flyouts.rect.unwrap();
-    if control(h, name).is_some_and(|row| menu.contains_rect(row)) {
-        return;
-    }
     let from = menu.center();
-    drag(h, from, from - vec2(0.0, menu.height()), None);
+    for by in [-menu.height(), 2.0 * menu.height()] {
+        if control(h, name).is_some_and(|row| menu.contains_rect(row)) {
+            return;
+        }
+        drag(h, from, from + vec2(0.0, by), None);
+    }
 }
 
 /// The place of the draw cell: the third cell of the tool strip.
@@ -24342,8 +24344,132 @@ fn the_mountains_mode_fits_on_the_smallest_ipad() {
     assert_eq!(h.state().globe.brush, brush);
 }
 
+/// The rows of the Island mode in the brush panel.
+const ISLAND_ROWS: [&str; 6] = [
+    "Brush size",
+    "Brush strength",
+    ISLAND_FIDELITY,
+    "Brush seed",
+    "Brush erosion",
+    "Brush branching",
+];
+
 #[test]
-fn the_area_cell_chooses_the_area_paint_of_the_mountains_and_the_basin_on_each_board() {
+fn the_terrain_cell_has_the_island_mode_and_its_settings() {
+    use vale_app::ui::pad::icons::Icon;
+    let island = (panels::ISLAND, Icon::Island, Mode::Island);
+    assert!(ModeGroup::Terrain.modes().contains(&island));
+    let mut h = pad(BOARDS[0]);
+    tap(&mut h, "Brush settings");
+    assert!(row_of(&h, ISLAND_FIDELITY).is_none());
+    choose_mode(&mut h, "Island");
+    let s = h.state();
+    assert_eq!(
+        (s.globe.tool, s.globe.brush.mode),
+        (Tool::Brush, Mode::Island)
+    );
+    assert_eq!(s.pad.brush_faces[1], Some(("Island", Icon::Island)));
+    assert_eq!(toggled(&h, TERRAIN), Some(true));
+    for row in ISLAND_ROWS {
+        assert!(row_of(&h, row).is_some(), "{row}");
+    }
+    for row in [
+        "Brush hardness",
+        "Brush flow",
+        "Brush land",
+        "Brush wind",
+        MOUNTAINS_PLATEAU,
+        "Apply",
+        "Discard",
+    ] {
+        assert!(row_of(&h, row).is_none(), "{row}");
+    }
+    // The height goes from 200 to 6,000 m, and the height of the island
+    // chain does not change.
+    let defaults = BrushSettings::default();
+    assert_eq!(h.state().globe.brush.island_height_m, 2500.0);
+    slide_to_end(&mut h, "Brush strength", false);
+    assert!((h.state().globe.brush.island_height_m - 200.0).abs() < 1e-6);
+    slide_to_end(&mut h, "Brush strength", true);
+    assert!((h.state().globe.brush.island_height_m - 6000.0).abs() < 1e-6);
+    assert_eq!(
+        h.state().globe.brush.islands_height_m,
+        defaults.islands_height_m
+    );
+    let label = vale_app::ui::pad::slider_label(Mode::Island, vale_app::strip::Slider::Strength);
+    assert_eq!(label, "Height");
+    // The fidelity goes from 0 to 100 percent, and it starts at 40 percent.
+    assert_eq!(h.state().globe.brush.island_follow, 0.4);
+    slide_to_end(&mut h, ISLAND_FIDELITY, true);
+    assert_eq!(h.state().globe.brush.island_follow, 1.0);
+    slide_to_end(&mut h, ISLAND_FIDELITY, false);
+    assert_eq!(h.state().globe.brush.island_follow, 0.0);
+    // Add and Subtract are in the area cell of the tool column, not in the
+    // panel.
+    assert!(control(&h, vale_app::ui::pad::AREA_PAINT).is_some());
+    for (name, ..) in vale_app::ui::pad::AREA_PAINTS {
+        assert!(row_of(&h, name).is_none(), "{name}");
+    }
+    // The seed stepper sets the seed of the world.
+    type_value(&mut h, "Brush seed", "999");
+    assert_eq!(h.state().doc.project.world.seed, 999);
+    // The strip has the size and the height.
+    assert!(control(&h, STRIP_SIZE).is_some());
+    assert!(control(&h, "Strip height").is_some());
+    check_controls(&h, "the Island mode");
+    screenshot::save(&mut h, "pad-island");
+}
+
+/// Scrolls the brush panel until each row of the Island mode shows in it.
+/// A scroll changes no value.
+fn island_rows_fit(h: &mut Pad, what: &str) {
+    let brush = h.state().globe.brush;
+    let panel = h.state().pad.panels[0].1;
+    let screen = h.state().pad.rects.unwrap().screen;
+    assert!(screen.contains_rect(panel), "{what}: {panel:?}");
+    for row in ISLAND_ROWS
+        .into_iter()
+        .chain(["Brush floor", "Brush ceiling"])
+    {
+        for _ in 0..6 {
+            if row_of(h, row).is_some_and(|rect| panel.contains_rect(rect)) {
+                break;
+            }
+            let from = control(h, "Brush size")
+                .or_else(|| control(h, ISLAND_FIDELITY))
+                .or_else(|| control(h, "Brush erosion"))
+                .unwrap()
+                .center();
+            drag(h, from, from - vec2(4.0, 120.0), None);
+        }
+        let rect = row_of(h, row).unwrap_or_else(|| panic!("{what}: no control `{row}`"));
+        assert!(
+            panel.contains_rect(rect),
+            "{what}, {row}: {rect:?} in {panel:?}"
+        );
+        check_controls(h, &format!("{what} at {row}"));
+    }
+    assert_eq!(h.state().globe.brush, brush);
+}
+
+#[test]
+fn the_island_mode_fits_on_the_smallest_ipad_and_on_an_iphone() {
+    let mut h = pad((1133.0, 744.0));
+    choose_mode(&mut h, "Island");
+    assert_eq!(h.state().globe.brush.mode, Mode::Island);
+    tap(&mut h, "Brush settings");
+    island_rows_fit(&mut h, "744 high with the Island panel");
+    let mut h = phone_pad();
+    h.state_mut().globe.brush.mode = Mode::Island;
+    h.run_steps(2);
+    quick_tap(&mut h, "Brush settings");
+    pull_sheet(&mut h, Panel::Brush, -300.0);
+    island_rows_fit(&mut h, "an iPhone with the Island sheet");
+    screenshot::save(&mut h, "pad-island-iphone");
+}
+
+#[test]
+fn the_area_cell_chooses_the_area_paint_of_the_mountains_the_island_and_the_basin_on_each_board() {
     use vale_app::ui::pad::{AREA_PAINT, AREA_PAINTS};
     let open = |h: &Pad| h.state().pad.flyouts.open == Some(Flyout::AreaPaint);
     let paint = |h: &Pad| h.state().globe.brush.area_paint;
@@ -24352,7 +24478,7 @@ fn the_area_cell_chooses_the_area_paint_of_the_mountains_and_the_basin_on_each_b
         // The other modes have no area cell.
         assert_eq!(h.state().globe.brush.mode, Mode::Raise);
         assert!(control(&h, AREA_PAINT).is_none(), "{size:?}");
-        for (mode, rows) in [(Mode::Basin, 3), (Mode::Mountains, 2)] {
+        for (mode, rows) in [(Mode::Basin, 3), (Mode::Island, 2), (Mode::Mountains, 2)] {
             let what = format!("{size:?} {mode:?}");
             h.state_mut().globe.brush.mode = mode;
             h.state_mut().globe.brush.area_paint = AreaPaint::Add;

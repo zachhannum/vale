@@ -2189,7 +2189,7 @@ fn the_brush_panel_has_the_deposit_mode() {
 }
 
 #[test]
-fn the_tool_bar_has_the_area_paint_of_the_mountains_and_the_basin() {
+fn the_tool_bar_has_the_area_paint_of_the_mountains_the_island_and_the_basin() {
     use vale_app::ui::panels::AREA_PAINTS;
     let mut h = harness();
     h.state_mut().globe.tool = Tool::Brush;
@@ -2208,7 +2208,7 @@ fn the_tool_bar_has_the_area_paint_of_the_mountains_and_the_basin() {
             .count()
     };
     assert_eq!(buttons(&h), 0);
-    for (mode, count) in [(Mode::Basin, 3), (Mode::Mountains, 2)] {
+    for (mode, count) in [(Mode::Basin, 3), (Mode::Island, 2), (Mode::Mountains, 2)] {
         h.state_mut().globe.brush.mode = mode;
         h.state_mut().globe.brush.area_paint = AreaPaint::Add;
         h.run_steps(2);
@@ -11981,6 +11981,328 @@ fn the_desktop_shows_discard_and_apply_while_a_mountains_area_is_held() {
     assert!(h.state().globe.can_undo());
 }
 
+/// A harness in the Island mode on the empty world, with this seed.
+fn island_area_harness(seed: u32) -> Harness<'static, AppState> {
+    let mut h = uplift_harness();
+    let state = h.state_mut();
+    state.doc.project.world.seed = seed;
+    state.globe.brush.mode = Mode::Island;
+    h.run_steps(2);
+    h
+}
+
+/// Paints an island stroke from `from` to `to` degrees of longitude, and
+/// waits until its area is held with its island laid.
+fn island_area_stroke(h: &mut Harness<'static, AppState>, from: f64, to: f64) {
+    pen_line_of(h, mountains_samples(from, to), |_| {});
+    wait_held(h);
+    assert_eq!(h.state().globe.holding(), Some(Mode::Island));
+}
+
+/// Applies the held island, waits for its erosion, and returns the levels
+/// after it.
+fn apply_island_area(h: &mut Harness<'static, AppState>) -> Vec<u16> {
+    h.state_mut().globe.apply_held();
+    settle(h);
+    assert!(h.state().globe.holding().is_none());
+    all_levels(h)
+}
+
+/// The levels after these island strokes, applied, on a new harness.
+fn applied_island_area(strokes: &[(f64, f64)]) -> Vec<u16> {
+    let mut h = island_area_harness(7);
+    for &(from, to) in strokes {
+        island_area_stroke(&mut h, from, to);
+    }
+    apply_island_area(&mut h)
+}
+
+/// Applies the held island with its erosion held back, and waits until
+/// the capsule of the progress shows the erosion.
+fn apply_island_area_to_erosion(h: &mut Harness<'static, AppState>) {
+    use vale_app::globe::Finish;
+    let globe = &mut h.state_mut().globe;
+    globe.finish_show = std::time::Duration::ZERO;
+    globe.hold_island_erosion(true);
+    globe.apply_held();
+    for _ in 0..400 {
+        h.step();
+        if h.state().globe.finishing() == Some(Finish::Eroding) {
+            break;
+        }
+    }
+    // The capsule takes its size in the first frame.
+    h.run_steps(2);
+    let globe = &h.state().globe;
+    assert_eq!(globe.finishing(), Some(Finish::Eroding));
+    assert!(globe.holding().is_none() && globe.can_cancel_finish());
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_held_island_area_erodes_at_apply_and_goes_in_as_one_undo_step() {
+    let _gpu = one_gpu_test();
+    let mut h = island_area_harness(7);
+    let before = (all_levels(&h), canvas_image(&mut h));
+    // The island shows on the GPU while the pen paints, with the outline of
+    // the area and the band.
+    let mut laid = 0;
+    pen_line_of(&mut h, mountains_samples(0.0, 20.0), |h| {
+        let globe = &h.state().globe;
+        laid = laid.max(globe.stats.last().unwrap().stamps.count);
+        let preview = globe.area_preview().expect("the outline of the area");
+        assert!(!preview.subtract);
+    });
+    assert!(laid > 0);
+    wait_held(&mut h);
+    let globe = &h.state().globe;
+    assert_eq!(globe.holding(), Some(Mode::Island));
+    let preview = globe.area_preview().expect("the area");
+    assert!(!preview.outline.is_empty() && preview.band.is_empty());
+    assert!(all_levels(&h) == before.0);
+    assert!(canvas_image(&mut h).as_raw() != before.1.as_raw());
+    island_area_stroke(&mut h, 18.0, 30.0);
+    assert!(all_levels(&h) == before.0);
+    // Apply erodes the island, with the capsule of the progress and Cancel.
+    apply_island_area_to_erosion(&mut h);
+    assert!(all_levels(&h) == before.0);
+    h.state_mut().globe.hold_island_erosion(false);
+    settle(&mut h);
+    let after = all_levels(&h);
+    let changed = after.iter().zip(&before.0).filter(|(a, b)| a != b);
+    assert!(changed.count() > 100);
+    assert!(h.state().globe.area_preview().is_none());
+    // One undo puts back the ground from before the first stroke.
+    assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == before.0);
+    assert!(!h.state().globe.can_undo());
+    assert!(canvas_image(&mut h).as_raw() == before.1.as_raw());
+    assert!(h.state_mut().globe.redo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == after);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn discard_or_undo_puts_back_the_ground_of_a_held_island_area() {
+    let _gpu = one_gpu_test();
+    let mut h = island_area_harness(7);
+    let before = (all_levels(&h), canvas_image(&mut h));
+    island_area_stroke(&mut h, 0.0, 20.0);
+    island_area_stroke(&mut h, 18.0, 30.0);
+    h.state_mut().globe.discard_held();
+    run_until_idle(&mut h);
+    assert!(h.state().globe.holding().is_none());
+    assert!(h.state().globe.area_preview().is_none());
+    assert!(all_levels(&h) == before.0);
+    assert!(!h.state().globe.can_undo());
+    assert!(canvas_image(&mut h).as_raw() == before.1.as_raw());
+    // An undo of the first stroke discards the area too.
+    island_area_stroke(&mut h, 0.0, 20.0);
+    assert!(h.state_mut().globe.undo());
+    run_until_idle(&mut h);
+    assert!(h.state().globe.holding().is_none());
+    assert!(all_levels(&h) == before.0);
+    assert!(!h.state().globe.can_undo());
+    assert!(canvas_image(&mut h).as_raw() == before.1.as_raw());
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_change_of_the_settings_lays_the_held_island_area_again() {
+    let _gpu = one_gpu_test();
+    let set = |h: &mut Harness<'static, AppState>| {
+        let brush = &mut h.state_mut().globe.brush;
+        (brush.island_height_m, brush.island_follow) = (4000.0, 0.9);
+    };
+    let mut h = island_area_harness(7);
+    island_area_stroke(&mut h, 0.0, 20.0);
+    set(&mut h);
+    h.step();
+    assert!(h.state().globe.held_updating());
+    wait_held(&mut h);
+    let rebuilt = apply_island_area(&mut h);
+    drop(h);
+    let mut h = island_area_harness(7);
+    set(&mut h);
+    island_area_stroke(&mut h, 0.0, 20.0);
+    let direct = apply_island_area(&mut h);
+    drop(h);
+    assert!(rebuilt == direct);
+    assert!(applied_island_area(&[(0.0, 20.0)]) != direct);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn undo_and_redo_take_back_the_strokes_of_a_held_island_area() {
+    let _gpu = one_gpu_test();
+    let strokes = [(0.0, 12.0), (10.0, 20.0), (18.0, 28.0)];
+    let two = applied_island_area(&strokes[..2]);
+    let three = applied_island_area(&strokes);
+    let mut h = island_area_harness(7);
+    let before = all_levels(&h);
+    for &(from, to) in &strokes {
+        island_area_stroke(&mut h, from, to);
+    }
+    // An undo takes back the last stroke, and a redo paints it again. The
+    // heightmap and its undo steps do not change.
+    assert!(!h.state().globe.can_redo());
+    mountain_step(&mut h, false);
+    mountain_step(&mut h, false);
+    assert!(h.state().globe.can_undo() && h.state().globe.can_redo());
+    mountain_step(&mut h, true);
+    assert_eq!(h.state().globe.holding(), Some(Mode::Island));
+    assert!(all_levels(&h) == before && !h.state().globe.map.can_undo());
+    assert!(apply_island_area(&mut h) == two);
+    drop(h);
+    let mut h = island_area_harness(7);
+    for &(from, to) in &strokes {
+        island_area_stroke(&mut h, from, to);
+    }
+    mountain_step(&mut h, false);
+    mountain_step(&mut h, true);
+    assert!(!h.state().globe.can_redo());
+    assert!(apply_island_area(&mut h) == three);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn another_mode_applies_the_held_island_area_first() {
+    let _gpu = one_gpu_test();
+    let direct = applied_island_area(&[(0.0, 20.0)]);
+    let mut h = island_area_harness(7);
+    let before = all_levels(&h);
+    island_area_stroke(&mut h, 0.0, 20.0);
+    h.state_mut().globe.brush.mode = Mode::Mountains;
+    run_until_idle(&mut h);
+    assert!(h.state().globe.holding().is_none());
+    // The island erodes, as at Apply.
+    assert!(all_levels(&h) == direct);
+    assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == before);
+    assert!(!h.state().globe.can_undo());
+}
+
+#[test]
+#[ignore = "gpu"]
+fn two_equal_island_area_strokes_give_equal_results() {
+    let _gpu = one_gpu_test();
+    let mut h = island_area_harness(7);
+    let before = all_levels(&h);
+    island_area_stroke(&mut h, 0.0, 20.0);
+    let first = apply_island_area(&mut h);
+    assert!(first != before);
+    assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == before);
+    island_area_stroke(&mut h, 0.0, 20.0);
+    assert!(apply_island_area(&mut h) == first);
+    drop(h);
+    assert!(applied_island_area(&[(0.0, 20.0)]) == first);
+    // Another seed gives another result.
+    let mut h = island_area_harness(8);
+    island_area_stroke(&mut h, 0.0, 20.0);
+    let other = apply_island_area(&mut h);
+    assert!(other != before && other != first);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn cancel_during_apply_holds_the_island_area_again() {
+    use vale_app::ui::panels::CANCEL_FINISH;
+    let _gpu = one_gpu_test();
+    let direct = applied_island_area(&[(0.0, 20.0)]);
+    let mut h = island_area_harness(7);
+    let before = (all_levels(&h), h.state().globe.edits());
+    island_area_stroke(&mut h, 0.0, 20.0);
+    let held = canvas_image(&mut h);
+    apply_island_area_to_erosion(&mut h);
+    h.get_by_label(CANCEL_FINISH).click();
+    h.step();
+    h.state_mut().globe.hold_island_erosion(false);
+    wait_held(&mut h);
+    // The island is held again, as before Apply, and nothing went into the
+    // heightmap.
+    let globe = &h.state().globe;
+    assert_eq!(globe.holding(), Some(Mode::Island));
+    assert!(globe.finishing().is_none() && !globe.can_cancel_finish());
+    assert_eq!(globe.edits(), before.1);
+    assert!(all_levels(&h) == before.0);
+    assert!(canvas_image(&mut h).as_raw() == held.as_raw());
+    // Apply erodes it again.
+    assert!(apply_island_area(&mut h) == direct);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_desktop_shows_discard_and_apply_while_an_island_area_is_held() {
+    let _gpu = one_gpu_test();
+    let mut h = island_area_harness(7);
+    for name in ["Discard", "Apply"] {
+        assert!(h.query_all_by_label(name).next().is_none(), "{name}");
+    }
+    island_area_stroke(&mut h, 0.0, 20.0);
+    for name in ["Discard", "Apply"] {
+        assert!(h.query_all_by_label(name).next().is_some(), "{name}");
+    }
+    h.get_by_label("Apply").click();
+    for _ in 0..400 {
+        h.step();
+        if !h.state().globe.busy() {
+            break;
+        }
+    }
+    assert!(h.state().globe.holding().is_none());
+    assert!(h.state().globe.can_undo());
+}
+
+#[test]
+fn the_brush_panel_has_the_island_mode_and_its_settings() {
+    use vale_app::ui::panels::{ISLAND, ISLAND_FIDELITY};
+    let mut h = harness();
+    h.state_mut().globe.tool = Tool::Brush;
+    h.run_steps(2);
+    for name in [ISLAND_FIDELITY, "Subtract", "Erosion"] {
+        assert!(h.query_all_by_label(name).next().is_none(), "{name}");
+    }
+    h.get_by_label(ISLAND).click();
+    h.run_steps(2);
+    let brush = &h.state().globe.brush;
+    assert_eq!(brush.mode, Mode::Island);
+    assert!(!brush.size_is_fixed() && !brush.area_subtract());
+    assert_eq!(
+        (brush.island_height_m, brush.island_follow),
+        (vale_terrain::ISLANDS_HEIGHT_M, vale_terrain::ISLAND_FOLLOW)
+    );
+    for name in [
+        "Radius",
+        "Height",
+        "Add",
+        "Subtract",
+        ISLAND_FIDELITY,
+        "Erosion",
+        "Branching",
+        "Seed",
+    ] {
+        assert!(h.query_all_by_label(name).next().is_some(), "{name}");
+    }
+    for name in ["Hardness", "Flow", "Strength", "Land", "Wind"] {
+        assert!(h.query_all_by_label(name).next().is_none(), "{name}");
+    }
+    set_slider(&mut h, "Height", 4500.0);
+    set_slider(&mut h, ISLAND_FIDELITY, 70.0);
+    set_slider(&mut h, "Seed", 42.0);
+    h.get_by_label("Subtract").click();
+    h.run_steps(2);
+    let s = h.state();
+    assert!((s.globe.brush.island_height_m - 4500.0).abs() < 1.0);
+    assert!((s.globe.brush.island_follow - 0.7).abs() < 1e-9);
+    assert!(s.globe.brush.area_subtract());
+    assert_eq!(s.doc.project.world.seed, 42);
+}
+
 #[test]
 fn the_brush_panel_has_the_mountains_mode_and_its_settings() {
     let mut h = harness();
@@ -12036,4 +12358,116 @@ fn the_brush_panel_has_the_mountains_mode_and_its_settings() {
     assert!((s.globe.brush.mountains_variance - 0.2).abs() < 1e-9);
     assert!(s.globe.brush.area_subtract());
     assert_eq!(s.doc.project.world.seed, 42);
+}
+
+/// Prints the times of a scribble of four seconds at 120 samples a second in
+/// the Mountains mode and the Island mode, on a project with faces of 8,192
+/// texels, with the workers on their threads: the number of changes of the
+/// band and of the outline, the longest time between two changes, and the
+/// frame times.
+#[test]
+#[ignore = "manual"]
+fn manual_frame_times_of_an_area_stroke() {
+    use std::time::{Duration, Instant};
+    let _gpu = one_gpu_test();
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = large_project(dir.path());
+    h.state_mut().globe.set_rivers_sync(false);
+    {
+        let globe = &mut h.state_mut().globe;
+        globe.view = GlobeView::centered(0.0, 0.0);
+        globe.tool = Tool::Brush;
+        globe.brush.size_points = 60.0;
+    }
+    for (mode, size) in [
+        (Mode::Mountains, 16.0),
+        (Mode::Island, 16.0),
+        (Mode::Mountains, 6.0),
+        (Mode::Island, 6.0),
+    ] {
+        h.state_mut().globe.brush.mode = mode;
+        h.run_steps(3);
+        let world_km = h.state().globe.world_km;
+        let rate = 120.0;
+        let seconds = 4.0;
+        let count = (rate * seconds) as usize;
+        let place = |i: usize| {
+            let t = i as f64 / count as f64;
+            // A zigzag over a patch of `size` by `size / 2` degrees.
+            let lon = size * (((t * 6.0).fract() - 0.5).abs() * 2.0 - 0.5);
+            let lat = size * 0.5 * (t - 0.5);
+            lonlat_to_dir(lon, lat)
+        };
+        let mut idle = 0.0f64;
+        for _ in 0..30 {
+            let at = Instant::now();
+            h.step();
+            idle += at.elapsed().as_secs_f64() * 1000.0 / 30.0;
+        }
+        println!("{mode:?}: idle frame mean {idle:.1} ms");
+        let mut frames: Vec<f64> = Vec::new();
+        let (mut last_band, mut last_outline) = (Vec::new(), Vec::new());
+        let (mut band_at, mut outline_at, mut band_gap, mut outline_gap) =
+            (0.0, 0.0, 0.0f64, 0.0f64);
+        let (mut band_count, mut outline_count) = (0, 0);
+        h.state_mut().globe.pen_down();
+        let start = Instant::now();
+        let mut sent = 0;
+        while sent < count {
+            let due = ((start.elapsed().as_secs_f64() * rate) as usize + 1).min(count);
+            for i in sent..due {
+                let sample = vale_app::globe::brush::Sample {
+                    dir: Some(place(i)),
+                    flow: 0.5,
+                    radius: 7.5 * size / world_km,
+                };
+                h.state_mut().globe.pen_sample(sample, Instant::now());
+            }
+            sent = due;
+            let at = Instant::now();
+            h.step();
+            frames.push(at.elapsed().as_secs_f64() * 1000.0);
+            let preview = h.state().globe.area_preview();
+            let (band, outline) = preview.map_or((Vec::new(), Vec::new()), |p| (p.band, p.outline));
+            let now = start.elapsed().as_secs_f64() * 1000.0;
+            if band != last_band {
+                band_gap = band_gap.max(now - band_at);
+                (band_at, last_band, band_count) = (now, band, band_count + 1);
+            }
+            if outline != last_outline {
+                outline_gap = outline_gap.max(now - outline_at);
+                (outline_at, last_outline, outline_count) = (now, outline, outline_count + 1);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let paint_ms = start.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "{mode:?} {size}°: band changed {band_count} times, outline {outline_count} times in \
+             {paint_ms:.0} ms; longest time with no change: band {band_gap:.0} ms, outline \
+             {outline_gap:.0} ms"
+        );
+        h.state_mut().globe.pen_up();
+        let at = Instant::now();
+        let mut after: f64 = 0.0;
+        for _ in 0..2000 {
+            let f = Instant::now();
+            h.step();
+            after = after.max(f.elapsed().as_secs_f64() * 1000.0);
+            if h.state().globe.held_idle() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let held = at.elapsed().as_secs_f64() * 1000.0;
+        let mean = frames.iter().sum::<f64>() / frames.len() as f64;
+        let worst = frames.iter().cloned().fold(0.0, f64::max);
+        let slow = frames.iter().filter(|&&f| f > 16.0).count();
+        println!(
+            "{mode:?} {size}°: {} frames while the pen paints, mean {mean:.1} ms, worst {worst:.1} ms, \
+             {slow} over 16 ms; held after pen up in {held:.0} ms, worst frame {after:.1} ms",
+            frames.len()
+        );
+        h.state_mut().globe.discard_held();
+        h.run_steps(5);
+    }
 }

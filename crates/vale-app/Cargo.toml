@@ -35,6 +35,9 @@ tracing-chrome = "0.7.2"
 # Turns on the timers of egui and eframe for the trace.
 profiling = { version = "1.0.18", features = ["profile-with-tracing"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.190"
+
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 egui_kittest.workspace = true
 rfd.workspace = true

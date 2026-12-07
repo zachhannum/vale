@@ -31,6 +31,7 @@ pub mod export;
 pub mod fit;
 pub mod image;
 pub mod import;
+pub mod island;
 pub mod islands;
 pub mod line;
 pub mod mask;
@@ -78,10 +79,11 @@ use gpu::{
     VectorShapes,
 };
 use import::{ImportResult, Job, Source, Step};
+use island::{Painter, ReliefArea};
 use islands::{ChainErosion, Islander};
 use line::LineSettings;
 use math::{V3, angle, cross, dot, length, normalize};
-use mountains::{Mountaineer, Step as MountainStep};
+use mountains::Step as MountainStep;
 use nav::Nav;
 use preview::{Preview, band_uniforms, line_uniforms};
 use rivers::{Rivers, choose_window};
@@ -187,9 +189,31 @@ const RIDGE_PIECE_TEXELS: usize = 1 << 19;
 /// A stroke that starts closer to the line of a held ocean ridge than this
 /// many radii of the ridge draws a fracture zone of it.
 const FRACTURE_REACH: f64 = 1.5;
-/// The shortest time between two bands of an area stroke while the pen
-/// paints. A Mountains area builds at most once in this time.
+/// The shortest time between two builds of a held area while the pen
+/// paints.
 const AREA_GAP: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// True if the brush mode paints a held area that the worker of `area`
+/// builds: Mountains or Island.
+fn builds_area(mode: Mode) -> bool {
+    matches!(mode, Mode::Mountains | Mode::Island)
+}
+
+/// The settings of the area of `mode` with this brush.
+fn relief_area(
+    brush: &BrushSettings,
+    mode: Mode,
+    rings: Vec<Vec<V3>>,
+    anchor: V3,
+    km: f64,
+    seed: u32,
+) -> ReliefArea {
+    if mode == Mode::Island {
+        ReliefArea::Island(brush.island_area(rings, anchor, km, seed))
+    } else {
+        ReliefArea::Mountains(brush.mountains_area(rings, anchor, km, seed))
+    }
+}
 
 /// A stroke of the line tool, the polygon tool, or the Polygon brush.
 pub struct LineStroke {
@@ -556,11 +580,12 @@ struct Ranging {
 }
 
 /// A stroke that paints the band of an area. The band joins the area from
-/// before the stroke, or leaves it.
+/// before the stroke, or leaves it. A thread makes the band and the area
+/// while the pen paints, so the outline follows the pen.
 struct AreaStroke {
     /// The place and the pressure of each point of the stroke.
     points: Vec<(V3, f64)>,
-    /// The band of the points in `asked`.
+    /// The band of the first `shown` points.
     band: area::Rings,
     /// The brush radius, in radians.
     radius: f64,
@@ -572,9 +597,15 @@ struct AreaStroke {
     anchor: Option<V3>,
     /// The area with the band.
     area: area::Rings,
-    /// The number of points in the band, and the time of the band.
+    /// The number of points of the last request of a band, and of the band
+    /// and the area that arrived.
     asked: usize,
-    asked_at: Option<Instant>,
+    shown: usize,
+    /// The number of points of the area of the last build, and the time
+    /// of the build.
+    built: usize,
+    built_at: Option<Instant>,
+    outliner: area::Outliner,
 }
 
 impl AreaStroke {
@@ -588,7 +619,10 @@ impl AreaStroke {
             anchor: None,
             area: Vec::new(),
             asked: 0,
-            asked_at: None,
+            shown: 0,
+            built: 0,
+            built_at: None,
+            outliner: area::Outliner::default(),
         }
     }
 
@@ -601,11 +635,12 @@ impl AreaStroke {
 
     /// Sets the area, with no stroke on it.
     fn reset(&mut self, area: area::Rings) {
+        self.outliner.cancel();
         self.before = area.clone();
         self.area = area;
         self.points.clear();
         self.band.clear();
-        (self.asked, self.asked_at) = (0, None);
+        (self.asked, self.shown, self.built, self.built_at) = (0, 0, 0, None);
     }
 
     fn extend(&mut self, stamps: &[Stamp]) {
@@ -615,28 +650,71 @@ impl AreaStroke {
         }
     }
 
-    /// True if points came after the last band.
+    /// True if points came after the last request of a band.
     fn fresh(&self) -> bool {
         self.points.len() > self.asked
     }
 
-    /// Makes the band of the points, and the area with it.
-    fn update(&mut self, now: Instant) {
-        let Some(anchor) = self.anchor.filter(|_| self.fresh()) else {
+    /// True if the band and the area hold each point.
+    fn current(&self) -> bool {
+        !self.fresh() && !self.outliner.pending()
+    }
+
+    /// True if the area changed after the last build.
+    fn changed(&self) -> bool {
+        self.shown > self.built
+    }
+
+    /// Takes the band and the area that arrived, and asks for the band of
+    /// the new points when no request is out. With `sync`, the band of the
+    /// new points is ready now.
+    fn outline(&mut self, sync: bool) {
+        if let Some((band, area)) = self.outliner.poll() {
+            (self.band, self.area, self.shown) = (band, area, self.asked);
+        }
+        if self.outliner.pending() || !self.fresh() {
+            return;
+        }
+        let Some(anchor) = self.anchor else {
             return;
         };
-        self.band = area::band(&self.points, self.radius);
-        let (before, band) = (&self.before, &self.band);
-        self.area = area::combine(before, (band, self.radius), self.subtract, anchor);
-        (self.asked, self.asked_at) = (self.points.len(), Some(now));
+        self.asked = self.points.len();
+        let outline = area::Outline {
+            points: self.points.clone(),
+            radius: self.radius,
+            before: self.before.clone(),
+            subtract: self.subtract,
+            anchor,
+        };
+        self.outliner.request(outline, sync);
+        if let Some((band, area)) = self.outliner.poll() {
+            (self.band, self.area, self.shown) = (band, area, self.asked);
+        }
+    }
+
+    /// Makes the band and the area of each point now.
+    fn finish(&mut self) {
+        if self.current() {
+            return;
+        }
+        self.outliner.cancel();
+        self.asked = self.shown;
+        self.outline(true);
+    }
+
+    /// Notes that the area went to a build.
+    fn built(&mut self, now: Instant) {
+        (self.built, self.built_at) = (self.shown, Some(now));
     }
 }
 
-/// The held area of the Mountains mode. While the pen paints, the area
-/// with the band of the stroke so far goes to the worker, and the texels of
-/// each build go to the GPU. Each later stroke changes the same area, until
-/// it is applied or discarded.
+/// The held area of the Mountains mode or of the Island mode. While the pen
+/// paints, the area with the band of the stroke so far goes to the worker,
+/// and the texels of each build go to the GPU. Each later stroke changes the
+/// same area, until it is applied or discarded. An applied island erodes.
 struct Mountaining {
+    /// `Mode::Mountains` or `Mode::Island`.
+    mode: Mode,
     paint: AreaStroke,
     /// The last area of the stroke went to the worker.
     last: bool,
@@ -648,18 +726,50 @@ struct Mountaining {
     /// undo took back.
     history: Vec<area::Rings>,
     redo: Vec<area::Rings>,
+    /// The settings of the last request of an island.
+    settings: Option<vale_terrain::IslandArea>,
+    /// The erosion of an applied island went to the worker, and its texels
+    /// went to the GPU.
+    eroding: bool,
+    eroded: bool,
 }
 
 impl Mountaining {
-    fn new(subtract: bool) -> Mountaining {
+    fn new(mode: Mode, subtract: bool) -> Mountaining {
         Mountaining {
+            mode,
             paint: AreaStroke::new(subtract),
             last: false,
             done: false,
             rebuild: false,
             history: Vec::new(),
             redo: Vec::new(),
+            settings: None,
+            eroding: false,
+            eroded: false,
         }
+    }
+
+    /// The area of the brush, as the worker gets it.
+    fn area(
+        &mut self,
+        brush: &BrushSettings,
+        rings: Vec<Vec<V3>>,
+        anchor: V3,
+        km: f64,
+        seed: u32,
+    ) -> ReliefArea {
+        let area = relief_area(brush, self.mode, rings, anchor, km, seed);
+        if let ReliefArea::Island(island) = &area {
+            self.settings = Some(island.clone());
+        }
+        area
+    }
+
+    /// True while the area waits for its last build, or an applied island
+    /// waits for its erosion.
+    fn working(&self) -> bool {
+        !self.done || (self.mode == Mode::Island && !self.eroded)
     }
 
     /// Starts the next stroke on the area.
@@ -734,7 +844,7 @@ impl Basining {
 
     /// Ends the stroke. Returns true if it changed the basin. A river needs
     /// two points.
-    fn end_stroke(&mut self, now: Instant) -> bool {
+    fn end_stroke(&mut self) -> bool {
         let mut rivers = self.river_count();
         if self.river {
             // A tap gives two stamps at one place.
@@ -750,7 +860,7 @@ impl Basining {
             if self.paint.points.is_empty() {
                 return false;
             }
-            self.paint.update(now);
+            self.paint.finish();
         }
         self.rivers.truncate(rivers);
         self.redo.clear();
@@ -1030,6 +1140,8 @@ enum HeldSpec {
     /// The height, the plateau, the valleys, and the variance of the
     /// Mountains mode, and the seed.
     Mountains([f64; 4], u32),
+    /// The height and the follow setting of the Island mode, and the seed.
+    Island([f64; 2], u32),
 }
 
 impl HeldSpec {
@@ -1040,12 +1152,27 @@ impl HeldSpec {
         HeldSpec::Mountains([a.height_m, a.plateau, a.valleys, a.variance], seed)
     }
 
+    /// The settings of the held area of the Island mode.
+    fn island(area: &vale_terrain::IslandArea) -> HeldSpec {
+        HeldSpec::Island([area.height_m, area.follow], area.seed)
+    }
+
+    /// The settings of the held area of `mode` with this brush.
+    fn area(mode: Mode, brush: &BrushSettings, km: f64, seed: u32) -> HeldSpec {
+        match mode {
+            Mode::Island => {
+                HeldSpec::island(&brush.island_area(Vec::new(), [0.0, 0.0, 1.0], km, seed))
+            }
+            _ => HeldSpec::mountains(brush, km, seed),
+        }
+    }
+
     /// The radius of the line, in radians. A basin has no radius.
     fn radius(&self) -> Option<f64> {
         match self {
             HeldSpec::Ridge(spec) => Some(spec.radius),
             HeldSpec::Trench(spec) => Some(spec.radius),
-            HeldSpec::Basin(_) | HeldSpec::Mountains(..) => None,
+            HeldSpec::Basin(_) | HeldSpec::Mountains(..) | HeldSpec::Island(..) => None,
         }
     }
 }
@@ -1746,8 +1873,8 @@ pub struct Globe {
     basiner: Basiner,
     /// The worker of the island chain brush.
     islander: Islander,
-    /// The worker of the mountains brush.
-    mountaineer: Mountaineer,
+    /// The worker of the Mountains brush and of the Island brush.
+    mountaineer: Painter,
     /// The elevation range of `map` that the brush and the rivers follow.
     range: Elevation,
     /// The newest channel map that went to the GPU.
@@ -1817,7 +1944,7 @@ impl Globe {
             eroder: Eroder::new(false),
             basiner: Basiner::new(false),
             islander: Islander::new(false),
-            mountaineer: Mountaineer::new(false),
+            mountaineer: Painter::new(false),
             range: Elevation::default(),
             channels: None,
             chosen: None,
@@ -3201,11 +3328,15 @@ impl Globe {
         self.line_stroke.as_ref().map(|s| s.screen.as_slice())
     }
 
-    /// The held area of the Mountains mode or the Basin mode, the band of
-    /// the stroke while the pen is down, and the rivers of a basin with the
-    /// river that the pen draws.
+    /// The held area of the Mountains mode, the Basin mode, or the Island
+    /// mode, the band of the stroke while the pen is down, and the rivers of
+    /// a basin with the river that the pen draws.
     pub fn area_preview(&self) -> Option<AreaPreview> {
-        if self.tool != Tool::Brush || !matches!(self.brush.mode, Mode::Mountains | Mode::Basin) {
+        let modes = matches!(
+            self.brush.mode,
+            Mode::Mountains | Mode::Basin | Mode::Island
+        );
+        if self.tool != Tool::Brush || !modes {
             return None;
         }
         let active = self
@@ -3571,13 +3702,13 @@ impl Globe {
         self.holding().is_some() || (!self.busy() && self.map.can_undo())
     }
 
-    /// Whether the held area of the Mountains mode or the held basin can take
-    /// back a stroke, whether it can paint one again, and its number of
+    /// Whether the held area of the Mountains mode or of the Island mode, or
+    /// the held basin, can take back a stroke, whether it can paint one again, and its number of
     /// strokes. `None` if no area is held.
     fn area_steps(&self) -> Option<(bool, bool, usize)> {
         let active = self.stroke.as_ref()?;
         match self.holding()? {
-            Mode::Mountains => {
+            Mode::Mountains | Mode::Island => {
                 let mountains = active.mountains.as_ref()?;
                 let idle = mountains.done && !mountains.rebuild;
                 let strokes = mountains.history.len();
@@ -3624,7 +3755,7 @@ impl Globe {
         let area = mountains.history.last().cloned().unwrap_or_default();
         mountains.paint.reset(area);
         (mountains.last, mountains.done) = (true, false);
-        let settings = self.brush.mountains_area(Vec::new(), anchor, km, seed);
+        let settings = mountains.area(&self.brush, Vec::new(), anchor, km, seed);
         self.mountaineer.request(Some(settings), step);
     }
 
@@ -4204,8 +4335,9 @@ impl Globe {
         self.mountains(now);
         self.volcanoes();
         self.margin();
-        self.basin(now);
+        self.basin();
         self.island_chain();
+        self.island_area();
         self.send_stamps(now);
         if let Some(active) = &mut self.stroke
             && active.ended
@@ -4348,9 +4480,10 @@ impl Globe {
                             continue;
                         }
                     }
-                    // A new stroke on a held Mountains area changes the area, in
-                    // the same undo step. It waits for the last build.
-                    if self.tool == Tool::Brush && self.brush.mode == Mode::Mountains {
+                    // A new stroke on a held Mountains area or island changes
+                    // the area, in the same undo step. It waits for the last
+                    // build.
+                    if self.tool == Tool::Brush && builds_area(self.brush.mode) {
                         let active = self.stroke.as_mut().filter(|a| a.ended);
                         let held = active.filter(|a| a.held.as_ref().is_some_and(|h| !h.apply));
                         if let Some(active) = held
@@ -4446,11 +4579,11 @@ impl Globe {
                         self.world_seed,
                         self.map.face_size(),
                     );
-                    let mountains = (self.brush.mode == Mode::Mountains).then(|| {
+                    let mountains = builds_area(self.brush.mode).then(|| {
                         // The worker gets the ground of the area at its
                         // first build.
                         self.mountaineer.cancel();
-                        Mountaining::new(self.brush.area_subtract())
+                        Mountaining::new(self.brush.mode, self.brush.area_subtract())
                     });
                     let basin = (self.brush.mode == Mode::Basin).then(|| {
                         self.basiner.cancel();
@@ -4497,12 +4630,12 @@ impl Globe {
                             if let Some(basin) = &mut active.basin {
                                 basin.paint.radius = sample.radius;
                             }
-                            // The first stroke of the Mountains mode starts a held
-                            // area.
+                            // The first stroke of the Mountains mode or of
+                            // the Island mode starts a held area.
                             if active.mountains.is_some() && active.held.is_none() {
-                                let spec = HeldSpec::mountains(&self.brush, km, seed);
+                                let spec = HeldSpec::area(self.brush.mode, &self.brush, km, seed);
                                 active.held = Some(Held {
-                                    mode: Mode::Mountains,
+                                    mode: self.brush.mode,
                                     size: (self.brush.size_points, self.brush.lock),
                                     radius: sample.radius,
                                     drawn_flow: self.brush.flow,
@@ -4621,7 +4754,7 @@ impl Globe {
                             basin.extend(&stamps);
                             stamps.clear();
                             let time = active.sampled.unwrap_or_else(Instant::now);
-                            let changed = basin.end_stroke(time);
+                            let changed = basin.end_stroke();
                             // The first stroke that gives an area makes a held
                             // basin.
                             if changed && active.held.is_none() && !basin.paint.area.is_empty() {
@@ -4880,6 +5013,7 @@ impl Globe {
         }
         let spec = match held.spec {
             HeldSpec::Mountains(..) => HeldSpec::mountains(&self.brush, km, seed),
+            HeldSpec::Island(..) => HeldSpec::area(Mode::Island, &self.brush, km, seed),
             HeldSpec::Ridge(_) => HeldSpec::Ridge(self.brush.ridge_spec(held.radius, km, seed)),
             HeldSpec::Basin(_) => HeldSpec::Basin(self.brush.basin_spec(km, seed, self.world_rain)),
             HeldSpec::Trench(_) => HeldSpec::Trench(self.brush.trench_spec(held.radius, km, seed)),
@@ -4898,8 +5032,10 @@ impl Globe {
         if !held.apply && !settled {
             return;
         }
-        // A Mountains area builds again with the new settings.
-        if let (HeldSpec::Mountains(..), Some(paint)) = (spec, &mut active.mountains) {
+        // A Mountains area or an island builds again with the new settings.
+        if let (HeldSpec::Mountains(..) | HeldSpec::Island(..), Some(paint)) =
+            (spec, &mut active.mountains)
+        {
             if paint.done {
                 (held.spec, held.flow) = wanted;
                 (paint.rebuild, paint.done) = (true, false);
@@ -5052,21 +5188,53 @@ impl Globe {
     /// no change: an island chain that the worker lays or erodes.
     pub fn can_cancel_finish(&self) -> bool {
         let active = self.stroke.as_ref().filter(|a| a.ended && a.held.is_none());
-        active
-            .and_then(|a| a.island.as_ref())
-            .is_some_and(|i| !i.done)
+        let island = active.and_then(|a| a.mountains.as_ref());
+        let island = island.is_some_and(|p| p.mode == Mode::Island && p.working());
+        island
+            || active
+                .and_then(|a| a.island.as_ref())
+                .is_some_and(|i| !i.done)
     }
 
     /// Stops the work of the stroke after the pen goes up, if
     /// `can_cancel_finish`. The GPU gets the ground from before the stroke
-    /// again. The heightmap, the undo steps, and the project do not change.
+    /// again, or an island of the Island mode is held again. The heightmap,
+    /// the undo steps, and the project do not change.
     pub fn cancel_finish(&mut self) {
         if !self.can_cancel_finish() {
+            return;
+        }
+        // An applied island stops its erosion and is held again, while the
+        // brush is in the Island mode.
+        let island = self.tool == Tool::Brush && self.brush.mode == Mode::Island;
+        if let Some(active) = self.stroke.as_mut().filter(|_| island)
+            && let Some(paint) = active.mountains.as_mut().filter(|p| p.mode == Mode::Island)
+        {
+            self.islander.cancel();
+            let (km, seed) = (self.world_km, self.world_seed);
+            let spec = match &paint.settings {
+                Some(area) => HeldSpec::island(area),
+                None => HeldSpec::area(Mode::Island, &self.brush, km, seed),
+            };
+            (paint.eroding, paint.eroded) = (false, false);
+            active.finishing = None;
+            active.held = Some(Held {
+                mode: Mode::Island,
+                size: (self.brush.size_points, self.brush.lock),
+                radius: paint.paint.radius,
+                drawn_flow: self.brush.flow,
+                flow: self.brush.flow,
+                spec,
+                wanted: (spec, self.brush.flow),
+                changed: Instant::now(),
+                apply: false,
+            });
             return;
         }
         let tag = self.tag();
         if let Some(active) = &mut self.stroke {
             self.islander.cancel();
+            self.mountaineer.cancel();
             restore(&self.map, &self.link, tag, &mut active.touched);
         }
         // The heightmap gets the texels of an island chain only after its
@@ -5232,11 +5400,12 @@ impl Globe {
         }
     }
 
-    /// Sends the texels of the Mountains builds that arrived to the GPU. When
-    /// the worker is idle, asks for the mountains of the area with the band
-    /// of the stroke so far, at most each `MOUNTAINS_GAP`. After the pen goes
-    /// up, asks for the last area. After a change of the settings, asks for
-    /// a build of the whole area.
+    /// Asks for the band of the stroke, and sends the texels of the builds
+    /// that arrived to the GPU. When the worker is idle and the area
+    /// changed, asks for the relief of the area, at most each `AREA_GAP`.
+    /// After the pen goes up, asks for the last area when its band holds
+    /// each point. After a change of the settings, asks for a build of the
+    /// whole area.
     fn mountains(&mut self, now: Instant) {
         let tag = self.tag();
         let Some(active) = &mut self.stroke else {
@@ -5245,6 +5414,7 @@ impl Globe {
         let Some(mountains) = active.mountains.as_mut().filter(|r| !r.done) else {
             return;
         };
+        mountains.paint.outline(self.mountaineer.sync());
         while let Some(texels) = self.mountaineer.poll() {
             let count = texels.iter().map(|(_, _, data)| data.len() as u64).sum();
             self.stats.stamps(active.id, 1, count);
@@ -5264,7 +5434,7 @@ impl Globe {
             mountains.last = true;
             if let Some(anchor) = paint.anchor.filter(|_| !paint.area.is_empty()) {
                 let rings = area::ring_dirs(&paint.area);
-                let area = self.brush.mountains_area(rings, anchor, km, seed);
+                let area = mountains.area(&self.brush, rings, anchor, km, seed);
                 self.mountaineer.request(Some(area), MountainStep::Fresh);
             }
             return;
@@ -5273,24 +5443,25 @@ impl Globe {
             mountains.done = true;
             return;
         }
-        let fresh = paint.fresh();
-        let early = paint.asked_at.is_some_and(|t| now - t < AREA_GAP);
-        if !active.ended && (!fresh || early) {
-            return;
-        }
-        mountains.last = active.ended;
-        // With no new points, the last area of the stroke goes again as its
-        // last build, so the strokes after it grow from it.
-        let again = mountains.last && paint.asked > 0;
-        let Some(anchor) = paint.anchor.filter(|_| fresh || again) else {
-            return;
-        };
-        let step = if mountains.last {
+        let step = if active.ended {
+            // The last build waits for the area of each point.
+            if !paint.current() {
+                return;
+            }
+            mountains.last = true;
+            // A stroke with no points leaves the area as it is.
+            if paint.points.is_empty() {
+                return;
+            }
             MountainStep::Last
         } else {
+            let early = paint.built_at.is_some_and(|t| now - t < AREA_GAP);
+            if !paint.changed() || early {
+                return;
+            }
             MountainStep::Part
         };
-        paint.update(now);
+        paint.built(now);
         if mountains.last {
             mountains.history.push(paint.area.clone());
             mountains.redo.clear();
@@ -5305,9 +5476,70 @@ impl Globe {
             let ground = tracing::info_span!("heightmap.snapshot").in_scope(|| self.map.snapshot());
             self.mountaineer.begin(ground);
         }
+        let Some(anchor) = paint.anchor else {
+            return;
+        };
         let rings = area::ring_dirs(&paint.area);
-        let area = self.brush.mountains_area(rings, anchor, km, seed);
+        let area = mountains.area(&self.brush, rings, anchor, km, seed);
         self.mountaineer.request(Some(area), step);
+    }
+
+    /// After a held island is applied and its last build went to the GPU,
+    /// asks the worker to erode it. Sends the texels of the erosion to the
+    /// GPU when they arrive.
+    fn island_area(&mut self) {
+        let tag = self.tag();
+        let Some(active) = self.stroke.as_mut().filter(|a| a.ended && a.held.is_none()) else {
+            return;
+        };
+        let Some(paint) =
+            (active.mountains.as_mut()).filter(|p| p.mode == Mode::Island && p.done && !p.eroded)
+        else {
+            return;
+        };
+        if !paint.eroding {
+            let settings = paint.settings.clone();
+            let (Some(anchor), Some(settings)) = (paint.paint.anchor, settings) else {
+                paint.eroded = true;
+                return;
+            };
+            if paint.paint.area.is_empty() {
+                paint.eroded = true;
+                return;
+            }
+            let area = vale_terrain::IslandArea {
+                rings: area::ring_dirs(&paint.paint.area),
+                anchor,
+                ..settings
+            };
+            // The heightmap holds the ground from before the first stroke.
+            let map = tracing::info_span!("heightmap.snapshot").in_scope(|| self.map.snapshot());
+            let erosion = ChainErosion {
+                amount: self.brush.erosion.clamp(0.0, 1.0),
+                rain: self.world_rain,
+                channel: self.brush.channel_shape(self.world_km),
+                branching: (self.world_seed, self.brush.branching),
+            };
+            self.islander.request_island(map, area, erosion);
+            paint.eroding = true;
+        }
+        while let Some((last, texels)) = self.islander.poll() {
+            let count = texels.iter().map(|(_, _, data)| data.len() as u64).sum();
+            self.stats.stamps(active.id, 1, count);
+            for (face, rect, data) in texels {
+                active.touched[face] = Some(union(active.touched[face], rect));
+                let face = face as u32;
+                self.link.push(tag, Op::Upload { face, rect, data });
+            }
+            if last {
+                paint.eroded = true;
+                return;
+            }
+        }
+        if !self.islander.pending() {
+            // A reset of the heightmap canceled the request.
+            paint.eroded = true;
+        }
     }
 
     /// After the last plan of a hotspot track or of an applied trench went
@@ -5443,10 +5675,10 @@ impl Globe {
         erosion.done = true;
     }
 
-    /// Makes the band of a basin stroke while the pen paints, at most each
-    /// `AREA_GAP`. After a change of the basin, sends its line to the
+    /// Asks for the band of a basin stroke while the pen paints. After a
+    /// change of the basin, sends its line to the
     /// worker. When the basin arrives, sends its texels to the GPU.
-    fn basin(&mut self, now: Instant) {
+    fn basin(&mut self) {
         let tag = self.tag();
         let n = self.map.face_size();
         let Some(active) = &mut self.stroke else {
@@ -5455,9 +5687,8 @@ impl Globe {
         let Some(basin) = active.basin.as_mut() else {
             return;
         };
-        let early = basin.paint.asked_at.is_some_and(|t| now - t < AREA_GAP);
-        if !active.ended && !basin.river && !early {
-            basin.paint.update(now);
+        if !active.ended && !basin.river {
+            basin.paint.outline(self.mountaineer.sync());
         }
         if basin.stale {
             basin.stale = false;
@@ -5616,8 +5847,9 @@ impl Globe {
             return;
         }
         // The readback of a Mountains area follows the build of its last
-        // area, so one undo step has each stroke of the area.
-        if active.mountains.as_ref().is_some_and(|r| !r.done) {
+        // area, and the readback of an island follows its erosion, so one
+        // undo step has each stroke of the area.
+        if active.mountains.as_ref().is_some_and(Mountaining::working) {
             return;
         }
         // The readback of a margin stroke follows its erosion step, so one

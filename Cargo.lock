@@ -4179,6 +4179,7 @@ dependencies = [
  "i_overlay",
  "image",
  "kurbo",
+ "libc",
  "log",
  "objc2 0.6.5",
  "objc2-core-foundation",

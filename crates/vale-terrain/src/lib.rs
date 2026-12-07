@@ -8,6 +8,7 @@
 //! and the coarser levels as a shader.
 
 mod abyssal;
+mod area;
 mod bands;
 mod basin;
 mod channel;
@@ -19,6 +20,7 @@ mod flow;
 mod gpu;
 mod heightmap;
 mod hotspot;
+mod island;
 mod islands;
 mod lake;
 mod line;
@@ -80,6 +82,9 @@ pub use hotspot::{
     HOTSPOT_ERODE_RATE, HOTSPOT_ERODE_STEPS, HOTSPOT_HEIGHT_M, HOTSPOT_HEIGHT_RANGE,
     HOTSPOT_RADIUS_KM, HOTSPOT_SPEED_MM, HOTSPOT_SPEED_RANGE, Hotspot, HotspotLine, HotspotPlan,
     HotspotWindows, IslandErosion, erode_hotspot, erode_islands, hotspot_window, hotspot_windows,
+};
+pub use island::{
+    ISLAND_FOLLOW, ISLAND_FOLLOW_RANGE, Island, IslandArea, erode_island, island_window,
 };
 pub use islands::{
     ISLANDS_ERODE_RATE, ISLANDS_ERODE_STEPS, ISLANDS_HEIGHT_M, ISLANDS_HEIGHT_RANGE, ISLANDS_LAND,

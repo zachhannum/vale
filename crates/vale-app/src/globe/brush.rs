@@ -8,12 +8,13 @@ use vale_terrain::{
     AbyssalHills, BASIN_DENSITY_KM, BasinSpec, CHANNEL_WIDTH_KM, CHANNEL_WIDTHS_KM, ChannelShape,
     ELEV_LIMIT, Elevation, FLOODPLAIN_KM, FLOODPLAINS_KM, FarSide, GROUP_STAMPS, HOTSPOT_HEIGHT_M,
     HOTSPOT_HEIGHT_RANGE, HOTSPOT_RADIUS_KM, HOTSPOT_SPEED_MM, HOTSPOT_SPEED_RANGE, Hotspot,
-    ISLANDS_HEIGHT_M, ISLANDS_HEIGHT_RANGE, ISLANDS_LAND, ISLANDS_RADIUS_KM, ISLANDS_RIDGE,
-    Islands, LINE_SPACING, Limits, MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS,
-    MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE, Margin, Mode, MountainArea, PLATEAU_AGE_MYR,
-    PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, Plateau, Rain, RangeSpec, Ridge, SCARP_DROP_M,
-    SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM, SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, Scarp,
-    Seamounts, Stamp, StampPlan, TRENCH_DIP_DEG, Trench, TrenchMargin, TrenchSide, talus_levels,
+    ISLAND_FOLLOW, ISLAND_FOLLOW_RANGE, ISLANDS_HEIGHT_M, ISLANDS_HEIGHT_RANGE, ISLANDS_LAND,
+    ISLANDS_RADIUS_KM, ISLANDS_RIDGE, IslandArea, Islands, LINE_SPACING, Limits, MAX_BRUSH_RADIUS,
+    MAX_RIDGE_RADIUS, MAX_TRENCH_RADIUS, MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE, Margin, Mode,
+    MountainArea, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, Plateau, Rain,
+    RangeSpec, Ridge, SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM,
+    SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, Scarp, Seamounts, Stamp, StampPlan, TRENCH_DIP_DEG,
+    Trench, TrenchMargin, TrenchSide, talus_levels,
 };
 
 use super::math::{V3, add, angle, arc_motion, normalize, scale};
@@ -254,7 +255,8 @@ pub struct BrushSettings {
     /// How much of a wide area of the Mountains mode becomes a plateau, from 0
     /// to 1.
     pub mountains_plateau: f64,
-    /// What the band of the Mountains mode and the Basin mode does.
+    /// What the band of the Mountains mode, the Basin mode, and the Island
+    /// mode does.
     pub area_paint: AreaPaint,
     /// How wide and deep the large valleys of the Mountains mode are, and
     /// how much its river basins differ in size, each from 0 to 1.
@@ -305,6 +307,10 @@ pub struct BrushSettings {
     /// The part of the length of the island chain that is land, from 0 to
     /// 1.
     pub islands_land: f64,
+    /// The height of the highest peak of the Island mode, in meters, and
+    /// how closely its coast follows the paint, from 0 to 1.
+    pub island_height_m: f64,
+    pub island_follow: f64,
     /// The height of the top of the plateau mode above the floor when the
     /// plateau forms, in meters.
     pub plateau_height_m: f64,
@@ -426,6 +432,8 @@ impl Default for BrushSettings {
             hotspot_age_myr: 90.0,
             islands_height_m: ISLANDS_HEIGHT_M,
             islands_land: ISLANDS_LAND,
+            island_height_m: ISLANDS_HEIGHT_M,
+            island_follow: ISLAND_FOLLOW,
             plateau_height_m: PLATEAU_HEIGHT_M,
             plateau_age_myr: PLATEAU_AGE_MYR,
             trench_depth_m: 2000.0,
@@ -493,6 +501,7 @@ pub fn needs_height(mode: Mode) -> bool {
             | Trench
             | Scarp
             | Mountains
+            | Island
     )
 }
 
@@ -510,11 +519,11 @@ impl BrushSettings {
         self.area_paint == AreaPaint::Subtract
     }
 
-    /// The stroke paints a band of an area: a stroke of the Mountains mode,
-    /// or of the Basin mode with no river.
+    /// The stroke paints a band of an area: a stroke of the Mountains mode or
+    /// of the Island mode, or of the Basin mode with no river.
     pub fn paints_area(&self) -> bool {
         match self.mode {
-            Mode::Mountains => true,
+            Mode::Mountains | Mode::Island => true,
             Mode::Basin => self.area_paint != AreaPaint::River,
             _ => false,
         }
@@ -586,7 +595,8 @@ impl BrushSettings {
         clamp(&mut self.seamount_height_m, seamount);
         clamp(&mut self.margin_shelf_m, shelf);
         clamp(&mut self.hotspot_height_m, hotspot);
-        clamp(&mut self.islands_height_m, islands);
+        clamp(&mut self.islands_height_m, islands.clone());
+        clamp(&mut self.island_height_m, islands);
         clamp(&mut self.plateau_height_m, plateau);
         clamp(&mut self.mountains_height_m, mountains);
         let (low, high) = (min.min(max), max.max(min));
@@ -864,6 +874,27 @@ impl BrushSettings {
             plateau: self.mountains_plateau.clamp(0.0, 1.0),
             valleys: self.mountains_valleys.clamp(0.0, 1.0),
             variance: self.mountains_variance.clamp(0.0, 1.0),
+        }
+    }
+
+    /// The settings of the area of the Island mode. `world_km` is the
+    /// radius of the world. The height has the limits of the island chain.
+    pub fn island_area(
+        &self,
+        rings: Vec<Vec<V3>>,
+        anchor: V3,
+        world_km: f64,
+        seed: u32,
+    ) -> IslandArea {
+        let (low, high) = ISLAND_FOLLOW_RANGE;
+        IslandArea {
+            rings,
+            anchor,
+            height_m: clamped(self.island_height_m, self.islands_height_limits()),
+            world_km,
+            seed,
+            limits: self.limits(),
+            follow: self.island_follow.clamp(low, high),
         }
     }
 
@@ -1148,7 +1179,7 @@ impl Tip<'_> {
                 | Mode::Hotspot
                 | Mode::IslandChain
                 | Mode::Trench => (input / FIXED_FLOW).min(1.0) * self.brush.flow,
-                Mode::Mountains => (input / FIXED_FLOW).min(1.0),
+                Mode::Mountains | Mode::Island => (input / FIXED_FLOW).min(1.0),
                 // These modes move toward a target, so each stamp does less.
                 Mode::Flatten => flow * self.brush.flatten_rate,
                 Mode::Smooth | Mode::Terrace | Mode::Deposit => flow * 0.3,
@@ -1394,7 +1425,8 @@ fn stamp_cost(plan: &StampPlan) -> usize {
         | Mode::Trench
         | Mode::Scarp
         | Mode::Noise
-        | Mode::Mountains => 1,
+        | Mode::Mountains
+        | Mode::Island => 1,
     }
 }
 
@@ -2159,6 +2191,29 @@ mod tests {
         assert_eq!((area(&brush).valleys, area(&brush).variance), (0.3, 0.5));
         (brush.mountains_valleys, brush.mountains_variance) = (2.0, -1.0);
         assert_eq!((area(&brush).valleys, area(&brush).variance), (1.0, 0.0));
+    }
+
+    #[test]
+    fn the_island_area_has_its_settings_in_their_limits() {
+        let mut brush = BrushSettings {
+            mode: Mode::Island,
+            ..BrushSettings::default()
+        };
+        brush.set_layer((-11000.0, 9000.0), true);
+        assert!(!brush.size_is_fixed());
+        assert!(needs_height(Mode::Island));
+        let anchor = lonlat_to_dir(0.0, 0.0);
+        let area = |b: &BrushSettings| b.island_area(Vec::new(), anchor, 6371.0, 7);
+        let a = area(&brush);
+        assert_eq!((a.height_m, a.follow), (ISLANDS_HEIGHT_M, ISLAND_FOLLOW));
+        assert_eq!((a.anchor, a.world_km, a.seed), (anchor, 6371.0, 7));
+        assert_eq!(a.limits, brush.limits());
+        (brush.island_height_m, brush.island_follow) = (1e6, 2.0);
+        let a = area(&brush);
+        assert_eq!((a.height_m, a.follow), (ISLANDS_HEIGHT_RANGE.1, 1.0));
+        (brush.island_height_m, brush.island_follow) = (0.0, -1.0);
+        let a = area(&brush);
+        assert_eq!((a.height_m, a.follow), (ISLANDS_HEIGHT_RANGE.0, 0.0));
     }
 
     #[test]

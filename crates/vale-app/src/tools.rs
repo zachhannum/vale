@@ -20,7 +20,7 @@ use crate::strip::{self, Pins};
 const TOOLS_FILE: &str = "tools.txt";
 
 /// The brush modes, with their names in the file.
-const MODES: [(Mode, &str); 28] = [
+const MODES: [(Mode, &str); 29] = [
     (Mode::Raise, "raise"),
     (Mode::Lower, "lower"),
     (Mode::Smooth, "smooth"),
@@ -49,6 +49,7 @@ const MODES: [(Mode, &str); 28] = [
     (Mode::Trench, "trench"),
     (Mode::Scarp, "scarp"),
     (Mode::Mountains, "mountains"),
+    (Mode::Island, "island"),
 ];
 
 /// The sides of the trench mode, with their names in the file.
@@ -99,7 +100,7 @@ const POLYGON_MODES: [(PolygonMode, &str); 3] = [
 type Field<T> = (&'static str, fn(&mut BrushSettings) -> &mut T);
 
 /// The brush settings that one mode uses and all modes share.
-const FLOATS: [Field<f64>; 57] = [
+const FLOATS: [Field<f64>; 59] = [
     ("noise_raise_m", |b| &mut b.noise_raise_m),
     ("noise_lower_m", |b| &mut b.noise_lower_m),
     ("talus_deg", |b| &mut b.talus_deg),
@@ -140,6 +141,8 @@ const FLOATS: [Field<f64>; 57] = [
     ("hotspot_age_myr", |b| &mut b.hotspot_age_myr),
     ("islands_height_m", |b| &mut b.islands_height_m),
     ("islands_land", |b| &mut b.islands_land),
+    ("island_height_m", |b| &mut b.island_height_m),
+    ("island_follow", |b| &mut b.island_follow),
     ("plateau_height_m", |b| &mut b.plateau_height_m),
     ("plateau_age_myr", |b| &mut b.plateau_age_myr),
     ("trench_depth_m", |b| &mut b.trench_depth_m),
@@ -377,7 +380,7 @@ impl Tools {
                 std::mem::swap(&mut brush.noise_raise_m, &mut brush.noise_lower_m);
                 return true;
             }
-            (PenSwitch::Eraser, Choice::Brush(Mode::Mountains | Mode::Basin)) => {
+            (PenSwitch::Eraser, Choice::Brush(Mode::Mountains | Mode::Basin | Mode::Island)) => {
                 brush.area_paint = match brush.area_paint {
                     AreaPaint::Subtract => AreaPaint::Add,
                     AreaPaint::Add | AreaPaint::River => AreaPaint::Subtract,
@@ -793,9 +796,9 @@ mod tests {
         assert_eq!(globe.brush.noise_raise_m, 200.0);
         assert_eq!(globe.brush.noise_lower_m, 1000.0);
 
-        // The Mountains mode and the Basin mode go between Add and
-        // Subtract, and River goes to Subtract.
-        for mode in [Mode::Mountains, Mode::Basin] {
+        // The Mountains mode, the Basin mode, and the Island mode go between
+        // Add and Subtract, and River goes to Subtract.
+        for mode in [Mode::Mountains, Mode::Basin, Mode::Island] {
             globe.choose(Choice::Brush(mode));
             globe.brush.area_paint = AreaPaint::Add;
             assert!(globe.switch(PenSwitch::Eraser));
@@ -877,6 +880,8 @@ mod tests {
         globe.brush.hotspot_age_myr = 30.0;
         globe.brush.islands_height_m = 1800.0;
         globe.brush.islands_land = 0.3;
+        globe.brush.island_height_m = 3200.0;
+        globe.brush.island_follow = 0.8;
         globe.brush.mountains_height_m = 4500.0;
         globe.brush.mountains_plateau = 0.4;
         globe.brush.mountains_valleys = 0.7;
@@ -946,6 +951,8 @@ mod tests {
         assert_eq!(next.brush.hotspot_age_myr, 30.0);
         assert_eq!(next.brush.islands_height_m, 1800.0);
         assert_eq!(next.brush.islands_land, 0.3);
+        assert_eq!(next.brush.island_height_m, 3200.0);
+        assert_eq!(next.brush.island_follow, 0.8);
         assert_eq!(next.brush.mountains_height_m, 4500.0);
         assert_eq!(next.brush.mountains_plateau, 0.4);
         assert_eq!(next.brush.mountains_valleys, 0.7);

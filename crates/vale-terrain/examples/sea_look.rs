@@ -36,6 +36,21 @@
 //! km wide along a narrow island, with no erosion, as the app lays it, next
 //! to Crete. With the variable `SEA_LOOK_TINTS` set, the pictures have
 //! flat colors in steps of 250 m and no hillshade.
+//!
+//! The modes `island`, `islandbranch`, `islandsmall`, and `islandlarge` are
+//! the Island mode on a painted blob, on a painted area with two arms, on
+//! the blob at 0.45 times its size, and on the blob at 2.5 times its size.
+//! The mode `islandlaid` is `island` without its erosion.
+//! The modes `islandmid`, `islandlong`, `islandhook`, `islandpeninsulas`,
+//! `islandlagoon`, and `islandtwo` are islands of the size of the Island
+//! chain: the blob at 0.3 times its size, a long thin island, a hooked
+//! island, an island with five peninsulas, a ring around a lagoon, and two
+//! pieces in one area, each in a frame of 475 km. The mode `islandtiny` is
+//! the blob at 0.1 times its size, about 55 km across, in a frame of 237 km,
+//! next to Mauritius.
+//! The variable `SEA_LOOK_FOLLOW` sets how closely the island modes follow
+//! the paint, from 0 to 1, and the variable `SEA_LOOK_LAID` leaves out
+//! their erosion.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -52,6 +67,7 @@ use vale_terrain::{
     erode_margin, erode_trench, hotspot_windows, island_chain_windows, margin_window,
     trench_window,
 };
+use vale_terrain::{ISLAND_FOLLOW, Island, IslandArea, erode_island, island_window};
 use vale_terrain::{
     MOUNTAINS_HEIGHT_M, MountainArea, Mountains, erode_mountains, mountains_window,
 };
@@ -86,7 +102,7 @@ const BACK_ARC_TRENCH_KM: f64 = 300.0;
 /// A GEBCO region: the name, and the center as a longitude and a latitude.
 struct Region(&'static str, f64, f64);
 
-const MODES: [(&str, Region); 30] = [
+const MODES: [(&str, Region); 42] = [
     ("abyssal", Region("epr", -105.35, 11.6)),
     ("seamounts", Region("epr", -105.35, 11.6)),
     ("ridge", Region("mar", -45.0, 26.5)),
@@ -113,6 +129,18 @@ const MODES: [(&str, Region); 30] = [
     ("areaover", Region("alps", 10.0, 46.4)),
     ("areacoast", Region("alps", 10.0, 46.4)),
     ("areahills", Region("alps", 10.0, 46.4)),
+    ("island", Region("crete", 24.9, 35.2)),
+    ("islandmid", Region("crete", 24.9, 35.2)),
+    ("islandlong", Region("evia", 23.8, 38.6)),
+    ("islandhook", Region("new-britain", 151.0, -5.5)),
+    ("islandpeninsulas", Region("halmahera", 128.0, 1.0)),
+    ("islandlagoon", Region("kwajalein", 167.4, 9.0)),
+    ("islandtwo", Region("corsica-sardinia", 9.1, 41.0)),
+    ("islandbranch", Region("sulawesi", 121.0, -1.5)),
+    ("islandsmall", Region("corsica", 9.1, 42.1)),
+    ("islandtiny", Region("mauritius", 57.57, -20.28)),
+    ("islandlarge", Region("madagascar", 46.9, -19.0)),
+    ("islandlaid", Region("crete", 24.9, 35.2)),
     ("tibet", Region("tibet", 87.0, 32.5)),
     ("tibetnear", Region("everest", 86.9, 28.6)),
     ("tibetfar", Region("tibet-far", 87.0, 32.5)),
@@ -376,6 +404,108 @@ fn variance() -> f64 {
     std::env::var("SEA_LOOK_VARIANCE").map_or(0.5, |v| v.parse().unwrap())
 }
 
+/// The modes of an island of the size of the Island chain.
+const CHAIN_SIZE: [&str; 6] = [
+    "islandmid",
+    "islandlong",
+    "islandhook",
+    "islandpeninsulas",
+    "islandlagoon",
+    "islandtwo",
+];
+
+/// A ring of `n` places at the angles of a closed curve, in kilometers
+/// east and north of the middle, with the radius at each angle.
+fn ring_around(n: usize, radius: impl Fn(f64) -> f64, east: f64, north: f64) -> Vec<(f64, f64)> {
+    (0..n)
+        .map(|k| {
+            let a = std::f64::consts::TAU * k as f64 / n as f64;
+            let r = radius(a);
+            (east + r * a.cos(), north + r * a.sin())
+        })
+        .collect()
+}
+
+/// A band along a curve of places in kilometers, with a half-width at
+/// each part from 0 to 1 of its length.
+fn band(line: &[(f64, f64)], half: impl Fn(f64) -> f64) -> Vec<(f64, f64)> {
+    let n = line.len();
+    let side = |k: usize, s: f64| {
+        let (a, b) = (line[k.saturating_sub(1)], line[(k + 1).min(n - 1)]);
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let len = dx.hypot(dy);
+        let w = half(k as f64 / (n - 1) as f64);
+        (line[k].0 - s * w * dy / len, line[k].1 + s * w * dx / len)
+    };
+    let mut ring: Vec<(f64, f64)> = (0..n).map(|k| side(k, 1.0)).collect();
+    ring.extend((0..n).rev().map(|k| side(k, -1.0)));
+    ring
+}
+
+/// The rings of the island modes at the size of the Island chain, in
+/// kilometers east and north of the middle.
+fn island_rings(mode: &str) -> Vec<Vec<(f64, f64)>> {
+    // A half-width that narrows to round ends.
+    let ends = |w: f64| move |t: f64| w * (1.0 - (2.0 * t - 1.0).powi(4)).max(0.0).sqrt().max(0.05);
+    match mode {
+        "islandlong" => {
+            let line: Vec<(f64, f64)> = (0..=40)
+                .map(|k| {
+                    let x = -125.0 + 250.0 * k as f64 / 40.0;
+                    (x, 12.0 * (x / 70.0).sin())
+                })
+                .collect();
+            vec![band(&line, ends(25.0))]
+        }
+        "islandhook" => {
+            let line: Vec<(f64, f64)> = (0..=40)
+                .map(|k| {
+                    let a = (-150.0 + 220.0 * k as f64 / 40.0).to_radians();
+                    let r = 85.0 - 25.0 * k as f64 / 40.0;
+                    (r * a.cos(), r * a.sin())
+                })
+                .collect();
+            vec![band(&line, ends(22.0))]
+        }
+        "islandpeninsulas" => {
+            let arms = [
+                (0.3, 95.0),
+                (1.5, 70.0),
+                (2.6, 110.0),
+                (3.7, 60.0),
+                (5.0, 85.0),
+            ];
+            vec![ring_around(
+                180,
+                |a| {
+                    let arm = arms.iter().fold(0.0f64, |m, &(at, len)| {
+                        let d = (a - at + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU)
+                            - std::f64::consts::PI;
+                        m.max((len - 40.0) * (-(d / 0.18).powi(2)).exp())
+                    });
+                    40.0 + arm
+                },
+                0.0,
+                0.0,
+            )]
+        }
+        "islandlagoon" => vec![
+            ring_around(90, |a| 75.0 + 8.0 * (3.0 * a).sin(), 0.0, 0.0),
+            ring_around(90, |a| 52.0 + 6.0 * (3.0 * a + 0.5).sin(), 3.0, 0.0),
+        ],
+        "islandtwo" => {
+            let piece = |k: f64, e: f64, n: f64| {
+                BLOB_RING
+                    .iter()
+                    .map(|&(x, y)| (k * x + e, k * y + n))
+                    .collect::<Vec<_>>()
+            };
+            vec![piece(0.17, -70.0, 40.0), piece(0.22, 75.0, -35.0)]
+        }
+        _ => vec![BLOB_RING.iter().map(|&(e, n)| (0.3 * e, 0.3 * n)).collect()],
+    }
+}
+
 /// The ground under the mountain modes, in meters.
 const RANGE_GROUND_M: f64 = 200.0;
 
@@ -385,10 +515,21 @@ fn scale_of(mode: &str) -> (usize, f64) {
         || mode == "islandchain"
         || mode == "islandarc"
         || mode == "islandbig"
+        || mode == "islandlarge"
         || mode.ends_with("far")
     {
         (CHAIN_STRIDE, CHAIN_CELL_M)
-    } else if mode == "islands" || mode == "islandclose" || mode == "areaisland" {
+    } else if mode.starts_with("island") && CHAIN_SIZE.contains(&mode) {
+        // An island of the size of the Island chain, in a frame of 475 km.
+        (2, CELL_M * 2.0 / 3.0)
+    } else if mode == "islandbranch" {
+        // The two arms of the area are wider than a picture at a stride of 3.
+        (5, CELL_M * 5.0 / 3.0)
+    } else if mode == "islands"
+        || mode == "islandclose"
+        || mode == "areaisland"
+        || mode == "islandtiny"
+    {
         (1, CELL_M / 3.0)
     } else {
         (3, CELL_M)
@@ -648,6 +789,14 @@ fn paint(mode: &str, seed: u32) -> Heightmap {
             0,
             0.8,
         ),
+        "island" => s.island(&BLOB_RING, 1.0, true),
+        "islandlaid" => s.island(&BLOB_RING, 1.0, false),
+        "islandbranch" => s.island(&BRANCH_RING, 1.0, true),
+        "islandsmall" => s.island(&BLOB_RING, 0.45, true),
+        "islandtiny" => s.island(&BLOB_RING, 0.1, true),
+        "islandmid" | "islandlong" | "islandhook" | "islandpeninsulas" | "islandlagoon"
+        | "islandtwo" => s.island_rings(&island_rings(mode), true),
+        "islandlarge" => s.island(&BLOB_RING, 2.5, true),
         "areahills" => {
             let hills = s.mountains_on(
                 flat(RANGE_GROUND_M),
@@ -1127,6 +1276,47 @@ impl Strokes {
             map.erode(step);
         }
         map.end_stroke();
+        map
+    }
+
+    /// The island brush on a ring of places in kilometers, scaled by
+    /// `size`, on a floor at -4,000 m, with its erosion if `erode` is true.
+    fn island(&self, places: &[(f64, f64)], size: f64, erode: bool) -> Heightmap {
+        let scaled: Vec<(f64, f64)> = places.iter().map(|&(e, n)| (size * e, size * n)).collect();
+        self.island_rings(&[scaled], erode)
+    }
+
+    /// The island brush on rings of places in kilometers, by the even-odd
+    /// rule, on a floor at -4,000 m, with its erosion if `erode` is true.
+    fn island_rings(&self, rings: &[Vec<(f64, f64)>], erode: bool) -> Heightmap {
+        let mut map = flat(-4000.0);
+        let rings: Vec<Vec<V3>> = rings.iter().map(|r| ring_of(r)).collect();
+        let area = IslandArea {
+            anchor: rings[0][0],
+            rings,
+            height_m: ISLANDS_HEIGHT_M,
+            world_km: KM,
+            seed: self.seed,
+            limits: Limits::default(),
+            follow: std::env::var("SEA_LOOK_FOLLOW").map_or(ISLAND_FOLLOW, |v| v.parse().unwrap()),
+        };
+        let t = std::time::Instant::now();
+        let island = Island::new(area, &map);
+        let t_new = t.elapsed().as_secs_f64();
+        let start = map.snapshot();
+        map.begin_stroke();
+        map.island(&island, None);
+        let t_lay = t.elapsed().as_secs_f64() - t_new;
+        if erode && std::env::var("SEA_LOOK_LAID").is_err() {
+            let window = island_window(&island, FACE);
+            let mut erosion = erosion(&map, window, self.seed);
+            let before = WindowHeights::new(&start, window);
+            let step = erode_island(&mut erosion, &before, &island, EROSION);
+            map.erode(&step);
+        }
+        let t_erode = t.elapsed().as_secs_f64() - t_new - t_lay;
+        map.end_stroke();
+        eprintln!("island {t_new:.2} s, lay {t_lay:.2} s, erosion {t_erode:.2} s");
         map
     }
 
