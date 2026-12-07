@@ -2060,6 +2060,7 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
         let brush = &mut globe.brush;
         for (label, value) in [
             (PLATEAU, &mut brush.mountains_plateau),
+            ("Basins", &mut brush.mountains_basins),
             ("Valleys", &mut brush.mountains_valleys),
             ("Variance", &mut brush.mountains_variance),
         ] {

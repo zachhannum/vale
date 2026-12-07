@@ -3334,6 +3334,12 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
                 defaults.mountains_plateau,
             ),
             (
+                MOUNTAINS_BASINS,
+                "Basins",
+                &mut brush.mountains_basins,
+                defaults.mountains_basins,
+            ),
+            (
                 MOUNTAINS_VALLEYS,
                 "Valleys",
                 &mut brush.mountains_valleys,
@@ -3958,6 +3964,7 @@ pub const ISLANDS_LAND: &str = "Brush land";
 /// The names of the plateau, valleys, and variance sliders of the
 /// Mountains mode.
 pub const MOUNTAINS_PLATEAU: &str = "Brush mountains plateau";
+pub const MOUNTAINS_BASINS: &str = "Brush mountains basins";
 pub const MOUNTAINS_VALLEYS: &str = "Brush mountains valleys";
 pub const MOUNTAINS_VARIANCE: &str = "Brush mountains variance";
 /// The name of the fidelity slider of the Island mode.

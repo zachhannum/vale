@@ -12326,7 +12326,7 @@ fn the_brush_panel_has_the_mountains_mode_and_its_settings() {
         (vale_terrain::MOUNTAINS_HEIGHT_M, 0.0)
     );
     for name in [
-        "Radius", "Height", "Add", "Subtract", "Plateau", "Valleys", "Variance", "Seed",
+        "Radius", "Height", "Add", "Subtract", "Plateau", "Basins", "Valleys", "Variance", "Seed",
     ] {
         assert!(h.query_all_by_label(name).next().is_some(), "{name}");
     }
@@ -12346,6 +12346,7 @@ fn the_brush_panel_has_the_mountains_mode_and_its_settings() {
     // the world.
     set_slider(&mut h, "Height", 4500.0);
     set_slider(&mut h, "Plateau", 40.0);
+    set_slider(&mut h, "Basins", 60.0);
     set_slider(&mut h, "Valleys", 70.0);
     set_slider(&mut h, "Variance", 20.0);
     set_slider(&mut h, "Seed", 42.0);
@@ -12354,6 +12355,7 @@ fn the_brush_panel_has_the_mountains_mode_and_its_settings() {
     let s = h.state();
     assert!((s.globe.brush.mountains_height_m - 4500.0).abs() < 1.0);
     assert!((s.globe.brush.mountains_plateau - 0.4).abs() < 1e-9);
+    assert!((s.globe.brush.mountains_basins - 0.6).abs() < 1e-9);
     assert!((s.globe.brush.mountains_valleys - 0.7).abs() < 1e-9);
     assert!((s.globe.brush.mountains_variance - 0.2).abs() < 1e-9);
     assert!(s.globe.brush.area_subtract());

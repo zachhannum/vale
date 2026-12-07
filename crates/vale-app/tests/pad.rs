@@ -29,12 +29,12 @@ use vale_app::ui::pad::stops::{ADD_STOP, HISTOGRAM, cell_name, stop_name};
 use vale_app::ui::pad::widgets::PANEL_ROW;
 use vale_app::ui::pad::{
     ADD_LAYER, CLEAR_PATH, DESELECT, EXPORT_GEOTIFF, GRATICULE, IMPORT_HEIGHTMAP, ISLAND_FIDELITY,
-    LAYER_NAME, LINE, LayerRef, MEASURE, MOUNTAINS_PLATEAU, MOUNTAINS_VALLEYS, MOUNTAINS_VARIANCE,
-    ModeGroup, NEW_GEOJSON, NEW_HEIGHTMAP, NEW_IMAGE, NEW_RASTER, OPACITY, PANELS, POLYGON,
-    PROJECTION, Page, Panel, RECENTER, RESET, SCULPT, SMOOTHING, SNAP, SNAP_DISTANCE, SNAPPING,
-    TERRAIN, TERRAIN_BALANCE, TERRAIN_FIT, TERRAIN_FIT_SWITCH, TOOLBOX, VECTOR, VIEW, VIEWS,
-    WORLD_PROPERTIES, WORLDS, WORLDS_ROW, brush_size_text, collection::collection_row, panels_menu,
-    readout_line, readout_text, theme,
+    LAYER_NAME, LINE, LayerRef, MEASURE, MOUNTAINS_BASINS, MOUNTAINS_PLATEAU, MOUNTAINS_VALLEYS,
+    MOUNTAINS_VARIANCE, ModeGroup, NEW_GEOJSON, NEW_HEIGHTMAP, NEW_IMAGE, NEW_RASTER, OPACITY,
+    PANELS, POLYGON, PROJECTION, Page, Panel, RECENTER, RESET, SCULPT, SMOOTHING, SNAP,
+    SNAP_DISTANCE, SNAPPING, TERRAIN, TERRAIN_BALANCE, TERRAIN_FIT, TERRAIN_FIT_SWITCH, TOOLBOX,
+    VECTOR, VIEW, VIEWS, WORLD_PROPERTIES, WORLDS, WORLDS_ROW, brush_size_text,
+    collection::collection_row, panels_menu, readout_line, readout_text, theme,
 };
 use vale_app::ui::raster_form::{self, PRESETS, RasterForm, face_size_name};
 use vale_app::ui::select;
@@ -24237,10 +24237,11 @@ fn the_tool_strip_has_the_mountains_mode() {
 }
 
 /// The rows of the mountains mode in the brush panel.
-const MOUNTAINS_ROWS: [&str; 6] = [
+const MOUNTAINS_ROWS: [&str; 7] = [
     "Brush size",
     "Brush strength",
     MOUNTAINS_PLATEAU,
+    MOUNTAINS_BASINS,
     MOUNTAINS_VALLEYS,
     MOUNTAINS_VARIANCE,
     "Brush seed",
@@ -24283,6 +24284,10 @@ fn the_brush_panel_has_the_settings_of_the_mountains_mode() {
     assert_eq!(h.state().globe.brush.mountains_plateau, 0.0);
     slide_to_end(&mut h, MOUNTAINS_PLATEAU, true);
     assert_eq!(h.state().globe.brush.mountains_plateau, 1.0);
+    // The basins go from 0 to 100 percent.
+    assert_eq!(h.state().globe.brush.mountains_basins, 0.0);
+    slide_to_end(&mut h, MOUNTAINS_BASINS, true);
+    assert_eq!(h.state().globe.brush.mountains_basins, 1.0);
     // The valleys and the variance go from 0 to 100 percent.
     assert_eq!(h.state().globe.brush.mountains_valleys, 0.3);
     slide_to_end(&mut h, MOUNTAINS_VALLEYS, true);

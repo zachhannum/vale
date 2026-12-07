@@ -21,7 +21,11 @@ impl super::area::AreaBrush for Mountains {
     }
 
     fn same_settings(a: &MountainArea, b: &MountainArea) -> bool {
-        let values = |m: &MountainArea| [m.height_m, m.plateau, m.valleys, m.variance, m.world_km];
+        let values = |m: &MountainArea| {
+            [
+                m.height_m, m.plateau, m.basins, m.valleys, m.variance, m.world_km,
+            ]
+        };
         values(a) == values(b) && (a.seed, a.limits) == (b.seed, b.limits)
     }
 
@@ -92,6 +96,7 @@ mod tests {
             seed: 7,
             limits: Limits::default(),
             plateau: 0.0,
+            basins: 0.0,
             valleys: 0.3,
             variance: 0.5,
         }

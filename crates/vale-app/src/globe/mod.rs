@@ -1137,9 +1137,9 @@ enum HeldSpec {
     Ridge(Ridge),
     Basin(BasinSpec),
     Trench(Trench),
-    /// The height, the plateau, the valleys, and the variance of the
-    /// Mountains mode, and the seed.
-    Mountains([f64; 4], u32),
+    /// The height, the plateau, the basins, the valleys, and the variance of
+    /// the Mountains mode, and the seed.
+    Mountains([f64; 5], u32),
     /// The height and the follow setting of the Island mode, and the seed.
     Island([f64; 2], u32),
 }
@@ -1149,7 +1149,10 @@ impl HeldSpec {
     /// on a world of `km` kilometers with this seed.
     fn mountains(brush: &BrushSettings, km: f64, seed: u32) -> HeldSpec {
         let a = brush.mountains_area(Vec::new(), [0.0, 0.0, 1.0], km, seed);
-        HeldSpec::Mountains([a.height_m, a.plateau, a.valleys, a.variance], seed)
+        HeldSpec::Mountains(
+            [a.height_m, a.plateau, a.basins, a.valleys, a.variance],
+            seed,
+        )
     }
 
     /// The settings of the held area of the Island mode.
