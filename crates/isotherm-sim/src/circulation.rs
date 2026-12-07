@@ -808,6 +808,16 @@ impl Circulation {
         sum
     }
 
+    /// The rates of the flow of the sea of the last month.
+    pub fn rates(&self) -> Rates<'_> {
+        Rates {
+            top: &self.flux_top,
+            deep: &self.flux_deep,
+            rise: &self.rise,
+            stability: &self.stability,
+        }
+    }
+
     /// The overturning and the salinity of the sea.
     pub fn overturning(&self) -> &Overturning {
         &self.overturning

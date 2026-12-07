@@ -20,7 +20,7 @@ use isotherm_sim::model::SNOW_BANDS;
 use isotherm_sim::preview::{
     ANVIL_TOP_K, CONVERGENCE_SMOOTH_PASSES, EIS_HUMIDITY, EIS_LOW_MAX, LAND_WEIGHT_MAX,
     LAND_WEIGHT_MIN, LCL_REFERENCE_M, LOW_CLOUD_TOP_M, RAIN_BANDS, RAIN_HEAT_MEMORY_DAYS,
-    WARM_SECTOR_MIXING_KM, carry_len, rain_band, rain_kernel, rain_share, untag_air,
+    WARM_SECTOR_MIXING_KM, carry_len, rain_band, rain_kernel, rain_share, salt_len, untag_air,
 };
 use isotherm_sim::timing::{EACH_MONTH, EACH_STEP, Lap, Timing};
 use isotherm_sim::water::DAY_S;
@@ -55,7 +55,7 @@ const GLOBALS: u64 = 32 + 32 * 16 + 32 * 4;
 /// The outputs that the GPU sums: the temperature, the cover, the
 /// pressure, the wind east and north, the temperature of the sea, and the
 /// seven outputs of the water.
-const SUMS: u64 = 13;
+const SUMS: u64 = 15;
 /// The bytes of the buffers on the GPU for each cell, other than the
 /// solve: the terrain, the state, the work, the ocean, the edges, the
 /// the sea-level temperature, the lists and the table of the bands, the
@@ -889,7 +889,8 @@ impl GpuPreviewModel {
         let setup = Setup::new(world, &grid, params);
         let state = setup.initial_state(&grid);
         let water = setup.initial_water(&state);
-        let circulation = Circulation::new(&grid, &setup, &state.temperature);
+        let mut circulation = Circulation::new(&grid, &setup, &state.temperature);
+        circulation.overturning_mut().set_ice(&state.ice);
         let air = make_air(&grid, &setup, &state, None);
         GpuPreviewModel::build(
             gpu,
@@ -923,8 +924,9 @@ impl GpuPreviewModel {
             return Err("The saved run does not match its grid.".to_owned());
         };
         let start = setup.initial_state(&grid);
-        let circulation =
+        let mut circulation =
             Circulation::resume(&grid, &setup, &start.temperature, &ledger.means, &psi);
+        circulation.overturning_mut().set_ice(&state.ice);
         let air = make_air(&grid, &setup, &state, Some(&air_state));
         let mut model = GpuPreviewModel::build(
             gpu,
@@ -1981,6 +1983,8 @@ impl GpuPreviewModel {
             let healthy = self.read_back(month);
             self.clock.lap(&mut self.timing, READBACK, EACH_MONTH);
             self.circulation
+                .overturning_month_end(&self.grid, &self.setup, &self.ledger.means);
+            self.circulation
                 .month_end_from(&self.grid, &self.setup, &self.ledger.means);
             self.upload_circulation();
             self.clock.lap(&mut self.timing, CURRENTS, EACH_MONTH);
@@ -2344,6 +2348,15 @@ impl GpuPreviewModel {
             ],
             self.pending,
         );
+        let wide = |k: usize| -> Vec<f64> { sum(k).iter().map(|&v| f64::from(v)).collect() };
+        self.circulation.overturning_mut().add_fresh_sums(
+            &self.setup,
+            &wide(8),
+            &wide(13),
+            &wide(12),
+            &wide(14),
+            self.pending,
+        );
         for k in 0..self.pending as usize {
             let e = &globals[8 + 4 * k..12 + 4 * k];
             let light = globals[8 + 4 * 32 + k];
@@ -2504,8 +2517,9 @@ impl GpuPreviewModel {
 
     /// The state that a step carries to the next step, as the CPU saves it
     /// after the air: the running mean of the rain and the supply of each
-    /// cell, the sums of the anvils of each rain band, and the
-    /// streamfunction of the damped mode.
+    /// cell, the sums of the anvils of each rain band, the
+    /// streamfunction of the damped mode, the salinity of the two layers of
+    /// the sea, and the mean ice of the month before.
     fn carry(&self) -> Result<Vec<f64>, String> {
         let n = self.count as usize;
         let read = self.gpu.read(&[
@@ -2519,6 +2533,10 @@ impl GpuPreviewModel {
             .map(f64::from)
             .collect();
         carry.extend_from_slice(self.air.psi_parts().0);
+        let (salt, deep, ice) = self.circulation.overturning().salt();
+        carry.extend_from_slice(salt);
+        carry.extend_from_slice(deep);
+        carry.extend_from_slice(ice);
         Ok(carry)
     }
 
@@ -2527,10 +2545,23 @@ impl GpuPreviewModel {
     /// leaves the state at the start.
     fn set_carry(&mut self, carry: &[f64]) {
         let n = self.count as usize;
-        if carry.len() != carry_len(self.face_size) {
+        let len = carry_len(self.face_size);
+        if carry.len() == len + salt_len(self.face_size) {
+            let (salt, rest) = carry[len..].split_at(n);
+            let (deep, ice) = rest.split_at(n);
+            self.circulation.restore_salt(
+                &self.grid,
+                &self.setup,
+                &self.ledger.means,
+                salt,
+                deep,
+                ice,
+            );
+            self.upload_circulation();
+        } else if carry.len() != len {
             return;
         }
-        let (rain, rest) = carry.split_at(n);
+        let (rain, rest) = carry[..len].split_at(n);
         let (supply, rest) = rest.split_at(n);
         let (anvils, psi) = rest.split_at(RAIN_BANDS);
         let f32s = |v: &[f64]| -> Vec<f32> { v.iter().map(|&x| x as f32).collect() };

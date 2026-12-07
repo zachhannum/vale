@@ -141,6 +141,11 @@ impl Overturning {
         self.ice_start.copy_from_slice(ice);
     }
 
+    /// The sinking of each sea cell, in m³/s.
+    pub fn sink(&self) -> &[f64] {
+        &self.sink
+    }
+
     /// The sinking of the north and of the south, in m³/s.
     pub fn total(&self) -> [f64; 2] {
         self.total
@@ -174,19 +179,22 @@ impl Overturning {
         self.steps += 1;
     }
 
-    /// Adds the sums of the fresh water of `steps` steps, in mm/day per
-    /// step: the precipitation minus the evaporation of each sea cell, and
-    /// the runoff of each land cell, and the sums of the ice, in m.
-    pub fn add_fresh_sums(&mut self, sea: &[f64], runoff: &[f64], ice: &[f64], steps: u32) {
-        for i in 0..self.fresh.len() {
-            self.ice_sum[i] += ice[i];
-            if self.mouth[i] == u32::MAX {
-                self.fresh[i] += sea[i];
-            } else {
-                self.fresh[i] += runoff[i];
-            }
+    /// Adds the sums over `steps` steps of the precipitation `precip`, the
+    /// evaporation `evap`, and the runoff `runoff` of each cell, in mm/day,
+    /// and of the ice of each cell, in m.
+    pub fn add_fresh_sums(
+        &mut self,
+        setup: &Setup,
+        precip: &[f64],
+        evap: &[f64],
+        runoff: &[f64],
+        ice: &[f64],
+        steps: u32,
+    ) {
+        if steps > 0 {
+            self.add_fresh(setup, precip, evap, runoff, ice);
+            self.steps += steps - 1;
         }
-        self.steps += steps;
     }
 
     /// Ends a month: moves the salt with the flux of the sea of the month,
@@ -332,7 +340,7 @@ impl Overturning {
     /// `sst_c`, in °C, the largest monthly ice cover of the last year
     /// `cover`, from 0 to 1, and the salinity, and solves the deep flow.
     #[allow(clippy::needless_range_loop)]
-    pub(crate) fn set_sinking(&mut self, grid: &Grid, setup: &Setup, sst_c: &[f64], cover: &[f64]) {
+    pub fn set_sinking(&mut self, grid: &Grid, setup: &Setup, sst_c: &[f64], cover: &[f64]) {
         let n = grid.len();
         let land = &setup.land;
         let mut rho = vec![0.0; n];
@@ -480,8 +488,6 @@ pub struct Rates<'a> {
     pub stability: &'a [f64],
 }
 
-/// The nearest sea cell of each land cell by steps across edges, or
-/// `u32::MAX` for sea cells and for land with no sea.
 /// The number of the parts in `part`, whose cells outside a part are
 /// `u32::MAX`.
 fn count(part: &[u32]) -> usize {
@@ -491,6 +497,8 @@ fn count(part: &[u32]) -> usize {
         .map_or(0, |&p| p as usize + 1)
 }
 
+/// The nearest sea cell of each land cell by steps across edges, or
+/// `u32::MAX` for sea cells and for land with no sea.
 fn mouths(grid: &Grid, land: &[bool]) -> Vec<u32> {
     let n = grid.len();
     let mut mouth = vec![u32::MAX; n];
