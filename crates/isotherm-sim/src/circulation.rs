@@ -6,6 +6,7 @@ use isotherm_fields::{Means, Output, Period};
 use crate::grid::{Grid, Vector, add, cross, dot, normalize, scale, sub};
 use crate::gyre::Gyres;
 use crate::ocean::Water;
+use crate::overturning::{Overturning, Rates};
 use crate::{STEPS_PER_MONTH, Setup};
 
 /// The drag coefficient of the wind on the sea.
@@ -28,7 +29,7 @@ const DROGUE_ANGLE_DEG: f64 = 55.0;
 const MAX_SUBSTEPS: usize = 128;
 /// The f64 buffers of the circulation for each cell. The part of the
 /// equatorial band of each cell is a `usize` of 8 bytes.
-pub const F64_PER_CELL: usize = 42;
+pub const F64_PER_CELL: usize = 53;
 
 /// The currents of a run.
 pub struct Circulation {
@@ -84,6 +85,7 @@ pub struct Circulation {
     /// The heat capacity of the water of the surface layer, in
     /// J/(m² K).
     mixed_capacity: f64,
+    overturning: Overturning,
 }
 
 /// The mean depth of the equatorial thermocline H, in m, of Jin (1997b,
@@ -171,6 +173,7 @@ impl Circulation {
             flux_deep: vec![[0.0; 4]; n],
             rise: zeros(),
             mixed_capacity: setup.params.ocean_capacity,
+            overturning: Overturning::new(grid, setup),
         };
         circulation.set_density(grid, setup, temperature);
         circulation
@@ -357,6 +360,10 @@ impl Circulation {
                 let width = e.length / (grid.area(i) * a);
                 let flow = dot(scale(add(self.ekman[i], self.ekman[j]), 0.5), e.normal);
                 self.ekman_flow[i][k] = ekman_heat * flow * width / depth;
+                // The surface layer carries the opposite of the deep flow of
+                // the overturning.
+                let volume = grid.area(i) * a * a * depth;
+                self.ekman_flow[i][k] -= self.overturning.flow()[i][k] / volume;
             }
         }
         // The upwelled water comes from the base of the mixed layer.
@@ -722,6 +729,98 @@ impl Circulation {
         }
     }
 
+    /// Ends a month of the overturning: moves the salt with the rates of the
+    /// month, adds its fresh water, and sets the sinking from the mean
+    /// sea surface temperature of the month in `means` and from the ice of
+    /// each cell at the end of the month, in m. The next
+    /// [`Circulation::month_end_from`] uses the new sinking.
+    pub fn overturning_month_end(
+        &mut self,
+        grid: &Grid,
+        setup: &Setup,
+        means: &Means,
+        ice: &[f64],
+    ) {
+        let Some(sst) = partial_mean(means, Output::SeaSurfaceTemperature) else {
+            return;
+        };
+        let rates = Rates {
+            top: &self.flux_top,
+            deep: &self.flux_deep,
+            rise: &self.rise,
+            stability: &self.stability,
+        };
+        self.overturning.month_end(grid, setup, rates, &sst, ice);
+    }
+
+    /// Sets the salinity of the two layers of a saved run, in g/kg, and
+    /// the ice of each cell, in m, and sets the sinking and the currents
+    /// from the last month that ended in `means`.
+    pub fn restore_salt(
+        &mut self,
+        grid: &Grid,
+        setup: &Setup,
+        means: &Means,
+        salt: &[f64],
+        deep: &[f64],
+        ice: &[f64],
+    ) {
+        self.overturning.set_salt(salt, deep);
+        self.overturning.set_ice(ice);
+        if let Some(sst) = last_mean(means, Output::SeaSurfaceTemperature) {
+            self.overturning.set_sinking(grid, setup, &sst);
+            self.apply_stress(grid, setup, false);
+        }
+    }
+
+    /// The northward heat transport of the currents across the latitude
+    /// `lat`, in degrees, between the longitudes `lon0` and `lon1` in degrees
+    /// east (0 to 360), in W, with the surface temperature `t` and the deep
+    /// temperature `deep` of each cell, in K. Loop print.
+    #[allow(clippy::too_many_arguments)]
+    pub fn northward_heat(
+        &self,
+        grid: &Grid,
+        setup: &Setup,
+        t: &[f64],
+        deep: &[f64],
+        lat: f64,
+        lon0: f64,
+        lon1: f64,
+    ) -> f64 {
+        let a2 = setup.radius_m * setup.radius_m;
+        let mut sum = 0.0;
+        for i in (0..grid.len()).filter(|&i| !setup.land[i]) {
+            let (la, lo) = grid.lat_lon(i);
+            let lo = lo.to_degrees().rem_euclid(360.0);
+            if la.to_degrees() >= lat || lo < lon0 || lo > lon1 {
+                continue;
+            }
+            let v = grid.area(i) * a2 * self.mixed_capacity;
+            for (k, e) in grid.edges(i).iter().enumerate() {
+                let j = e.neighbor as usize;
+                if setup.land[j] || grid.lat_lon(j).0.to_degrees() < lat {
+                    continue;
+                }
+                // In °C, so a net flow of a section carries no heat.
+                let f = self.flux_top[i][k] * v;
+                sum += f * (if f > 0.0 { t[i] } else { t[j] } - 273.15);
+                let f = self.flux_deep[i][k] * v;
+                sum += f * (if f > 0.0 { deep[i] } else { deep[j] } - 273.15);
+            }
+        }
+        sum
+    }
+
+    /// The overturning and the salinity of the sea.
+    pub fn overturning(&self) -> &Overturning {
+        &self.overturning
+    }
+
+    pub fn overturning_mut(&mut self) -> &mut Overturning {
+        &mut self.overturning
+    }
+
     /// The surface current of each cell, as a tangent vector in m/s.
     pub fn current(&self) -> &[Vector] {
         &self.current
@@ -798,7 +897,9 @@ impl Circulation {
             + self.deep_inflow.capacity()
             + self.flux_top.capacity()
             + self.flux_deep.capacity();
-        ((f64s + 3 * vectors + 4 * rows) * 8) as u64 + self.gyres.heap_bytes()
+        ((f64s + 3 * vectors + 4 * rows) * 8) as u64
+            + self.gyres.heap_bytes()
+            + self.overturning.heap_bytes()
     }
 }
 
@@ -835,6 +936,39 @@ pub(crate) fn partial_month(means: &Means) -> Option<[Vec<f64>; 3]> {
         at(Output::WindEast)?,
         at(Output::WindNorth)?,
     ])
+}
+
+/// The mean of the output `o` over the sums of `means`, if they hold a
+/// whole month.
+pub(crate) fn partial_mean(means: &Means, o: Output) -> Option<Vec<f64>> {
+    let p = means.partial();
+    if p.count != STEPS_PER_MONTH {
+        return None;
+    }
+    let k = f64::from(p.count);
+    let i = means.outputs().iter().position(|&x| x == o)?;
+    Some(
+        p.sums[i]
+            .iter()
+            .map(|s| f64::from((s / k) as f32))
+            .collect(),
+    )
+}
+
+/// The mean of the output `o` over the last month that ended in `means`.
+fn last_mean(means: &Means, o: Output) -> Option<Vec<f64>> {
+    if let Some(v) = partial_mean(means, o) {
+        return Some(v);
+    }
+    let p = means.partial();
+    let month = if p.count == 0 {
+        p.month
+    } else {
+        (p.month + 11) % 12
+    };
+    means.outputs().iter().position(|&x| x == o)?;
+    let values = means.field(o).get(Period::Month(month))?;
+    Some(values.iter().map(|&v| f64::from(v)).collect())
 }
 
 /// The temperature and the wind of the last month that ended in `means`.
