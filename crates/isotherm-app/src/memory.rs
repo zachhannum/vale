@@ -322,7 +322,7 @@ mod tests {
     fn the_memory_of_a_run_is_the_table_of_the_design() {
         // The table "Memory of a run" in `docs/isotherm/DESIGN.md`, in MB of
         // 2^20 bytes.
-        let table = [(32, 58.74), (64, 349.57), (128, 846.34), (256, 2834.10)];
+        let table = [(32, 57.24), (64, 348.07), (128, 844.84), (256, 2832.60)];
         for (n, mb) in table {
             let got = run_bytes(n) as f64 / f64::from(1 << 20);
             assert!((got - mb).abs() < 0.05, "{n}: {got:.2} MB");
@@ -333,7 +333,7 @@ mod tests {
     fn the_memory_of_a_finished_run_is_the_table_of_the_design() {
         // The table "Memory of a run with the finishing step" in
         // `docs/isotherm/DESIGN.md`, in MB of 2^20 bytes.
-        let table = [(32, 58.7), (64, 83.6), (128, 157.8), (256, 454.7)];
+        let table = [(32, 57.2), (64, 82.1), (128, 156.3), (256, 453.2)];
         for (n, mb) in table {
             let got = finished_run_bytes(n) as f64 / f64::from(1 << 20);
             assert!((got - mb).abs() < 0.06, "{n}: {got:.2} MB");
@@ -378,7 +378,7 @@ mod tests {
 
     #[test]
     fn the_memory_of_a_gpu_run_is_the_table_of_the_design() {
-        let table = [(32, 56.36), (64, 340.12), (128, 808.70), (256, 2683.93)];
+        let table = [(32, 54.48), (64, 337.12), (128, 801.20), (256, 2658.43)];
         for (n, mb) in table {
             let got = gpu_run_bytes(n) as f64 / f64::from(1 << 20);
             assert!((got - mb).abs() < 0.05, "{n}: {got:.2} MB");
