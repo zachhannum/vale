@@ -27,11 +27,11 @@ use crate::{run, tile};
 use isotherm_sim::{RunEnd, RunState, settings_key};
 
 /// The version of the `isotherm_` tables that this code writes.
-pub const FORMAT_VERSION: u32 = 5;
+pub const FORMAT_VERSION: u32 = 6;
 
 /// One step for each format version. Step `n` changes a file of version `n`
 /// to version `n + 1`. A new version adds a step and never changes an old one.
-const MIGRATIONS: &[fn(&Transaction) -> rusqlite::Result<()>] = &[v1, v2, v3, v4, v5];
+const MIGRATIONS: &[fn(&Transaction) -> rusqlite::Result<()>] = &[v1, v2, v3, v4, v5, v6];
 
 /// The most undo steps that the file keeps.
 pub const UNDO_STEPS: usize = 100;
@@ -935,6 +935,11 @@ fn v5(tx: &Transaction) -> rusqlite::Result<()> {
         )?;
     }
     Ok(())
+}
+
+/// The end "unbalanced" of a run.
+fn v6(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(run::RUN_END_V6)
 }
 
 /// Takes the revision for a new terrain.

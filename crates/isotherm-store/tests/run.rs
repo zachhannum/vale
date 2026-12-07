@@ -212,3 +212,47 @@ fn kept(state: RunState) -> RunState {
         ..state
     }
 }
+
+#[test]
+fn a_version_5_file_keeps_its_run_and_takes_an_unbalanced_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("world.gpkg");
+    let world = world();
+    let mut file = WorldFile::create(&path, &world, "").unwrap();
+    let state = RunState {
+        end: Some(RunEnd::Stable),
+        ..kept(model(&world).snapshot())
+    };
+    file.save_run(&state).unwrap();
+    drop(file);
+    // The run table of version 5, with no end "unbalanced".
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE old_run (
+               id INTEGER PRIMARY KEY CHECK (id = 1),
+               face_size INTEGER NOT NULL,
+               steps_per_year INTEGER NOT NULL,
+               step INTEGER NOT NULL,
+               model_version INTEGER NOT NULL,
+               partial_month INTEGER NOT NULL,
+               partial_count INTEGER NOT NULL,
+               settings_key INTEGER NOT NULL,
+               ended TEXT CHECK (ended IN ('stable', 'failed')),
+               absorbed_sum REAL NOT NULL,
+               outgoing_sum REAL NOT NULL);
+             INSERT INTO old_run SELECT * FROM isotherm_run;
+             DROP TABLE isotherm_run;
+             ALTER TABLE old_run RENAME TO isotherm_run;
+             UPDATE isotherm_meta SET value = '5' WHERE key = 'format_version';",
+        )
+        .unwrap();
+    let (mut file, _) = WorldFile::open(&path).unwrap();
+    assert_eq!(file.load_run().unwrap(), Some(state.clone()));
+    let unbalanced = RunState {
+        end: Some(RunEnd::Unbalanced),
+        ..state
+    };
+    file.save_run(&unbalanced).unwrap();
+    assert_eq!(file.load_run().unwrap(), Some(unbalanced));
+}

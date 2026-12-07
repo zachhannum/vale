@@ -77,6 +77,25 @@ pub(crate) const RUN_TABLES_V4: &str = "
       absorbed_w REAL NOT NULL,
       outgoing_w REAL NOT NULL);";
 
+/// Rebuilds `isotherm_run` of format version 4 with the end "unbalanced",
+/// for format version 6.
+pub(crate) const RUN_END_V6: &str = "
+    CREATE TABLE isotherm_run_v6 (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      face_size INTEGER NOT NULL,
+      steps_per_year INTEGER NOT NULL,
+      step INTEGER NOT NULL,
+      model_version INTEGER NOT NULL,
+      partial_month INTEGER NOT NULL,
+      partial_count INTEGER NOT NULL,
+      settings_key INTEGER NOT NULL,
+      ended TEXT CHECK (ended IN ('stable', 'failed', 'unbalanced')),
+      absorbed_sum REAL NOT NULL,
+      outgoing_sum REAL NOT NULL);
+    INSERT INTO isotherm_run_v6 SELECT * FROM isotherm_run;
+    DROP TABLE isotherm_run;
+    ALTER TABLE isotherm_run_v6 RENAME TO isotherm_run;";
+
 /// A second connection to a world file that only writes the run, for the
 /// save when the app goes to the background.
 pub struct RunFile {
@@ -408,6 +427,7 @@ pub fn save_warm_state(path: &Path, state: &RunState) -> Result<(), StoreError> 
         let mut conn = Connection::open(&temp)?;
         let tx = conn.transaction()?;
         tx.execute_batch(RUN_TABLES_V4)?;
+        tx.execute_batch(RUN_END_V6)?;
         write_run(&tx, state)?;
         tx.commit()?;
     }
