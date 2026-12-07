@@ -170,15 +170,19 @@ The air of tier 2 is a statistical-dynamical model. It gives the climate of each
 
 - Surface pressure and winds from a zonal model with two layers and a damped mode. The Hadley cell width scales with the rotation rate, as Held and Hou describe. A slow-rotator regime and a day-night regime are chosen by the Rossby number (the ratio of inertia to the Coriolis force).
 
+- A forcing of the damped mode from the temperature and the latent heat of the rain. A warm anomaly over dry land counts more, and the mean wind carries the forcing downstream.
+
 - Heat of the boundary layer carried by the rotational part of the lower wind, in addition to the eddy diffusion of the bands.
 
-- Humidity carried by the winds, precipitation where the air saturates, with a stronger effect where the wind climbs a slope, and clouds as a function of humidity and lift.
+- Humidity carried by the winds and mixed by the eddies. Rain from the supply of vapor to each column, from a drizzle over land, and where the air saturates, with a stronger effect where the wind climbs a slope.
+
+- Clouds as a function of humidity and lift, a low cloud over the sea from the strength of the inversion, and anvils whose heating spreads near the equator.
 
 - A soil water bucket, rain and snow, and runoff to the rivers of the flow network.
 
 - A vegetation cover in each land cell that follows its soil water and its temperature, and a canopy that hides the snow.
 
-- Wind-driven ocean currents from Ekman and Sverdrup theory, with stronger currents at the western edge of each basin, a current around Antarctica, and the heat of the Ekman transport in two layers. The currents carry heat.
+- Wind-driven ocean currents from Ekman and Sverdrup theory, with stronger currents at the western edge of each basin, a current around Antarctica, and the heat of the Ekman transport in two layers. The currents carry heat, and the deep layer moves with the gyres. An equatorial thermocline tilts with the wind and sets the temperature of the upwelled water.
 
 - The model runs on the CPU or on the GPU. The app picks the faster step.
 
@@ -454,7 +458,7 @@ A world has one heightmap that holds the land and the sea floor. A grey or color
 
 The world file is a GeoPackage that only Isotherm writes. It holds the planet record, the tiles of the heightmap, the range in meters, the sea level, the result of the run, and the undo log. Isotherm refuses a Vale project as a world file.
 
-On iOS, the app saves the state of the model to the world file once each time it leaves the foreground. The main thread takes the state, and another thread writes it, inside a background task of the system. A newer state is never replaced by an older one. A run on the GPU, and a run whose model still builds, pause when the app leaves, because iOS does not allow GPU work in the background. They continue when the app comes back. The system stops the frames in the background, and a run on the CPU continues when the app comes back. The working copy goes to iCloud Drive at a frame after the return, or at the next start if the system ends the app. The app never saves a failed run. A pause also saves the run, and so does the end of the app on the desktop. A tidally locked planet has a sidereal day equal to its orbital period, and it stays locked when its distance or its star changes. The quality setting offers only the grids that fit, as the section "Grid, time step, and memory" says.
+On iOS, the app saves the state of the model to the world file once each time it leaves the foreground. The main thread takes the state, and another thread writes it, inside a background task of the system. A newer state is never replaced by an older one. A run on the GPU, and a run whose model still builds, pause when the app leaves, because iOS does not allow GPU work in the background. They continue when the app comes back. The system stops the frames in the background, and a run on the CPU continues when the app comes back. The working copy goes to iCloud Drive at a frame after the return, or at the next start if the system ends the app. The app never saves a failed run. A pause also saves the run, and so does the end of the app on the desktop. The saved state also holds the running mean of the rain, the supply of vapor, the heating of the anvils, and the streamfunction of the damped mode, so a restored run on the CPU continues bit for bit. A tidally locked planet has a sidereal day equal to its orbital period, and it stays locked when its distance or its star changes. The quality setting offers only the grids that fit, as the section "Grid, time step, and memory" says.
 
 ### Export
 
