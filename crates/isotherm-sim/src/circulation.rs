@@ -29,7 +29,7 @@ const DROGUE_ANGLE_DEG: f64 = 55.0;
 const MAX_SUBSTEPS: usize = 128;
 /// The f64 buffers of the circulation for each cell. The part of the
 /// equatorial band of each cell is a `usize` of 8 bytes.
-pub const F64_PER_CELL: usize = 42;
+pub const F64_PER_CELL: usize = 53;
 
 /// The currents of a run.
 pub struct Circulation {
@@ -731,17 +731,18 @@ impl Circulation {
 
     /// Ends a month of the overturning: moves the salt with the rates of the
     /// month, adds its fresh water, and sets the sinking from the mean
-    /// sea surface temperature of the month in `means` and the ice cover of
-    /// the last year. The next [`Circulation::month_end_from`] uses the new
-    /// sinking.
-    pub fn overturning_month_end(&mut self, grid: &Grid, setup: &Setup, means: &Means) {
+    /// sea surface temperature of the month in `means` and the temperature
+    /// of the deep layer `deep`, in K. The next
+    /// [`Circulation::month_end_from`] uses the new sinking.
+    pub fn overturning_month_end(
+        &mut self,
+        grid: &Grid,
+        setup: &Setup,
+        means: &Means,
+        deep: &[f64],
+    ) {
         let Some(sst) = partial_mean(means, Output::SeaSurfaceTemperature) else {
             return;
-        };
-        let cover = if std::env::var_os("ISOTHERM_MOC_ICEMONTH").is_some() {
-            partial_mean(means, Output::IceCover).unwrap_or_default()
-        } else {
-            winter_cover(means, partial_mean(means, Output::IceCover))
         };
         let rates = Rates {
             top: &self.flux_top,
@@ -749,17 +750,26 @@ impl Circulation {
             rise: &self.rise,
             stability: &self.stability,
         };
-        self.overturning.month_end(grid, setup, rates, &sst, &cover);
+        self.overturning.month_end(grid, setup, rates, &sst, deep);
     }
 
-    /// Sets the state of the overturning of a saved run, as
-    /// [`Overturning::carry`] gives it, and sets the sinking and the
+    /// Sets the salinity of the two layers of a saved run, in g/kg, and
+    /// the mean ice of the month before, in m, and sets the sinking and the
     /// currents from the last month that ended in `means`.
-    pub fn restore_salt(&mut self, grid: &Grid, setup: &Setup, means: &Means, carry: &[f64]) {
-        self.overturning.set_carry(carry);
+    pub fn restore_salt(
+        &mut self,
+        grid: &Grid,
+        setup: &Setup,
+        means: &Means,
+        salt: &[f64],
+        deep: &[f64],
+        ice: &[f64],
+        deep_k: &[f64],
+    ) {
+        self.overturning.set_salt(salt, deep);
+        self.overturning.set_ice(ice);
         if let Some(sst) = last_mean(means, Output::SeaSurfaceTemperature) {
-            let cover = winter_cover(means, last_mean(means, Output::IceCover));
-            self.overturning.set_sinking(grid, setup, &sst, &cover);
+            self.overturning.set_sinking(grid, setup, &sst, deep_k);
             self.apply_stress(grid, setup, false);
         }
     }
@@ -801,16 +811,6 @@ impl Circulation {
             }
         }
         sum
-    }
-
-    /// The rates of the flow of the sea of the last month.
-    pub fn rates(&self) -> Rates<'_> {
-        Rates {
-            top: &self.flux_top,
-            deep: &self.flux_deep,
-            rise: &self.rise,
-            stability: &self.stability,
-        }
     }
 
     /// The overturning and the salinity of the sea.
@@ -954,21 +954,6 @@ pub(crate) fn partial_mean(means: &Means, o: Output) -> Option<Vec<f64>> {
             .map(|s| f64::from((s / k) as f32))
             .collect(),
     )
-}
-
-/// The largest monthly mean ice cover of each cell over the months of
-/// `means` and the month `last`.
-fn winter_cover(means: &Means, last: Option<Vec<f64>>) -> Vec<f64> {
-    let mut cover = last.unwrap_or_default();
-    for month in 0..12 {
-        if let Some(values) = means.field(Output::IceCover).get(Period::Month(month)) {
-            cover.resize(values.len(), 0.0);
-            for (c, &v) in cover.iter_mut().zip(values) {
-                *c = c.max(f64::from(v));
-            }
-        }
-    }
-    cover
 }
 
 /// The mean of the output `o` over the last month that ended in `means`.

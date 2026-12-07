@@ -861,42 +861,6 @@ The advection is an upwind step, in sub-steps that keep the Courant number at mo
 
 Sources: Ekman (1905), Sverdrup (1947), Stommel (1948), Gill (1968), Gill (1980), Arakawa and Lamb (1977), Large and Pond (1981), Patankar (1980), Godfrey (1989), Pedlosky et al. (1997), Ralph and Niiler (1999), Cane and Sarachik (1981), Jin (1997a), Jin (1997b), Luyten, Pedlosky, and Stommel (1983), McCreary and Lu (1994), Codron (2012), Vallis (2017), Chelton et al. (1998).
 
-### Overturning circulation
-
-The mixed layer and the deep layer of each sea cell have a salinity `S` and `S_d`, in g/kg. A new run starts both at 35 g/kg. The fresh water of the sea changes `S` by a virtual flux of salt with the fixed salinity `S₀ = 35 g/kg` of Rahmstorf (1996, Sect. 2):
-
-```
-ΔS = −S₀ (F − F̄) / (ρ_w H_mix)
-F = (P − E) Δt + R + ρ_i (h̄_prev − h̄)
-```
-
-`F` is the fresh water of a month into a sea cell, in kg/m²: the precipitation minus the evaporation, the runoff of the land cells whose nearest sea cell it is, and the melt of the ice minus its growth, from the change of the monthly mean ice thickness `h̄`, with `ρ_i = 917 kg/m³`. `F̄` is the mean of `F` over the sea, so the salt of the sea stays the same. `H_mix` is the depth of the mixed layer. The flows of the heat of the section above also carry the salt of the two layers each month, in the same flux form, and the eddy diffusivity of the heat mixes the salt of the mixed layer.
-
-The density of the surface water is the simplified equation of state of Roquet et al. (2015, Eq. 17, Table 3), with the linear haline term and the cabbeling term:
-
-```
-ρ − ρ₀ = b₀ S − (C_b / 2) (T − θ₀)²
-```
-
-`b₀ = 0.77 kg/m³ per g/kg`, `C_b = 0.011 kg/m³/K²`, and `θ₀ = −4.5 °C`. `T` is the monthly mean surface temperature, in °C.
-
-The sinking regions are the connected parts of the sea poleward of 45°, in the sea that joins the equator without a latitude whose circle is all sea and has land on its poleward side. A channel around the planet, as the Drake Passage, stops the sinking of its hemisphere (Toggweiler and Samuels 1995). The far end of the cell of a region is the band from 25° to 35° of the other hemisphere, where the deep water of the Atlantic leaves the basin in the box model of Rahmstorf (1996, Sect. 2). A cell of a region is dense if three conditions hold:
-
-- Its surface water is denser than the mean of the far end.
-- Its largest monthly ice cover of the last year is below 0.15. Deep convection needs open water in winter, because the ice stops the loss of heat to the air (Marshall and Schott 1999). The ice-covered Arctic thus does not sink. 0.15 is tuned.
-- Its surface water is at most `Δρ_m = 0.8 kg/m³` lighter than the densest open surface water of the regions of its connected sea. Lighter water sinks only to intermediate depths, as the water of the North Pacific does (Warren 1983; Talley 1993). `Δρ_m` is tuned.
-
-Each region sinks by the flow law of Rahmstorf (1996, Eq. 3):
-
-```
-m = k (ρ̄_N − ρ_S)
-m_i = k (ρ_i − ρ_S) A_i / Σ A
-```
-
-`ρ̄_N` is the mean density of the dense cells of the region, and `ρ_S` is the density of the far end. Each dense cell `i` of area `A_i` sinks in proportion to its excess. `k = 14 Sv per kg/m³` is tuned to the overturning of the Atlantic at 26° N of 17 Sv of the RAPID array (McCarthy et al. 2015). The sinking water rises at the same rate per area over its connected sea (Stommel and Arons 1960). The deep layer carries it from the sinking cells to the rising cells as a potential flow, `∇²φ = s`, with `s` the sinking minus the rising, and the mixed layer carries the opposite flow. A conjugate gradient solve gives `φ` each month. These flows join the Ekman flow of the heat and the salt. The model sets the sinking from the monthly mean surface temperature and salinity at the end of each month.
-
-Sources: Rahmstorf (1996), Roquet et al. (2015), Toggweiler and Samuels (1995), Marshall and Schott (1999), Warren (1983), Talley (1993), McCarthy et al. (2015), Stommel and Arons (1960).
-
 ### Clouds
 
 The cloud cover follows the relative humidity and the vertical motion, after Slingo (1987):
@@ -1528,11 +1492,7 @@ Luyten, J. R., Pedlosky, J., & Stommel, H. (1983). The ventilated thermocline. J
 
 Manabe, S. (1969). Climate and the ocean circulation: I. The atmospheric circulation and the hydrology of the earth's surface. Monthly Weather Review, 97(11), 739–774. https://doi.org/10.1175/1520-0493(1969)097<0739:catoc>2.3.co;2
 
-Marshall, J., & Schott, F. (1999). Open-ocean convection: Observations, theory, and models. Reviews of Geophysics, 37(1), 1–64. https://doi.org/10.1029/98RG02739
-
 Matsuno, T. (1966). Quasi-geostrophic motions in the equatorial area. Journal of the Meteorological Society of Japan, 44(1), 25–43. https://doi.org/10.2151/jmsj1965.44.1_25
-
-McCarthy, G. D., Smeed, D. A., Johns, W. E., Frajka-Williams, E., Moat, B. I., Rayner, D., Baringer, M. O., Meinen, C. S., Collins, J., & Bryden, H. L. (2015). Measuring the Atlantic meridional overturning circulation at 26°N. Progress in Oceanography, 130, 91–111. https://doi.org/10.1016/j.pocean.2014.10.006
 
 McCreary, J. P., & Lu, P. (1994). Interaction between the subtropical and equatorial ocean circulations: The subtropical cell. Journal of Physical Oceanography, 24(2), 466–497. https://doi.org/10.1175/1520-0485(1994)024<0466:IBTSAE>2.0.CO;2
 
@@ -1572,13 +1532,9 @@ Priestley, C. H. B., & Taylor, R. J. (1972). On the assessment of surface heat f
 
 Rabatel, A., et al. (2013). Current state of glaciers in the tropical Andes: a multi-century perspective on glacier evolution and climate change. The Cryosphere, 7, 81–102. https://doi.org/10.5194/tc-7-81-2013
 
-Rahmstorf, S. (1996). On the freshwater forcing and transport of the Atlantic thermohaline circulation. Climate Dynamics, 12(12), 799–811. https://doi.org/10.1007/s003820050144
-
 Ralph, E. A., & Niiler, P. P. (1999). Wind-driven currents in the tropical Pacific. Journal of Physical Oceanography, 29(9), 2121–2129.
 
 Roach, C. J., Balwada, D., & Speer, K. (2018). Global observations of horizontal mixing from Argo float and surface drifter trajectories. Journal of Geophysical Research: Oceans, 123(7), 4560–4575. https://doi.org/10.1029/2018JC013750
-
-Roquet, F., Madec, G., Brodeau, L., & Nycander, J. (2015). Defining a simplified yet "realistic" equation of state for seawater. Journal of Physical Oceanography, 45(10), 2564–2579. https://doi.org/10.1175/JPO-D-15-0080.1
 
 Räisänen, P., et al. (2014). Evaluation of North Eurasian snow-off dates in the ECHAM5.4 atmospheric general circulation model. Geoscientific Model Development, 7, 3037–3057. https://doi.org/10.5194/gmd-7-3037-2014
 
@@ -1607,8 +1563,6 @@ Saad, Y., & Schultz, M. H. (1986). GMRES: A generalized minimal residual algorit
 Shu, C.-W., & Osher, S. (1988). Efficient implementation of essentially non-oscillatory shock-capturing schemes. Journal of Computational Physics, 77(2), 439–471. https://doi.org/10.1016/0021-9991(88)90177-5
 
 Slingo, J. M. (1987). The development and verification of a cloud prediction scheme for the ECMWF model. Quarterly Journal of the Royal Meteorological Society, 113(477), 899–927. https://doi.org/10.1002/qj.49711347710
-
-Stommel, H., & Arons, A. B. (1960). On the abyssal circulation of the world ocean—I. Stationary planetary flow patterns on a sphere. Deep-Sea Research, 6, 140–154. https://doi.org/10.1016/0146-6313(59)90065-6
 
 Stone, P. H. (1972). A simplified radiative-dynamical model for the static stability of rotating atmospheres. Journal of the Atmospheric Sciences, 29(3), 405–418. https://doi.org/10.1175/1520-0469(1972)029<0405:ASRDMF>2.0.CO;2
 
@@ -1642,15 +1596,11 @@ Stull, R. (2017). Practical Meteorology: An Algebra-based Survey of Atmospheric 
 
 Sverdrup, H. U. (1947). Wind-driven currents in a baroclinic ocean; with application to the equatorial currents of the eastern Pacific. Proceedings of the National Academy of Sciences, 33(11), 318–326. https://doi.org/10.1073/pnas.33.11.318
 
-Talley, L. D. (1993). Distribution and formation of North Pacific Intermediate Water. Journal of Physical Oceanography, 23(3), 517–537. https://doi.org/10.1175/1520-0485(1993)023<0517:DAFONP>2.0.CO;2
-
 Thorndike, A. S., Rothrock, D. A., Maykut, G. A., & Colony, R. (1975). The thickness distribution of sea ice. Journal of Geophysical Research, 80(33), 4501–4513. https://doi.org/10.1029/JC080i033p04501
 
 Thornthwaite, C. W. (1948). An approach toward a rational classification of climate. Geographical Review, 38(1), 55–94. https://doi.org/10.2307/210739
 
 Tobler, W. R. (1979). Smooth pycnophylactic interpolation for geographical regions. Journal of the American Statistical Association, 74(367), 519–530. https://doi.org/10.1080/01621459.1979.10481647
-
-Toggweiler, J. R., & Samuels, B. (1995). Effect of Drake Passage on the global thermohaline circulation. Deep-Sea Research Part I, 42(4), 477–500. https://doi.org/10.1016/0967-0637(95)00012-U
 
 Trenberth, K. E. (1999). Atmospheric moisture recycling: Role of advection and local evaporation. Journal of Climate, 12(5), 1368–1381. https://doi.org/10.1175/1520-0442(1999)012<1368:AMRROA>2.0.CO;2
 
@@ -1663,8 +1613,6 @@ Vallis, G. K. (2017). Atmospheric and Oceanic Fluid Dynamics (2nd ed.). Cambridg
 van der Vorst, H. A. (1992). Bi-CGSTAB: A fast and smoothly converging variant of Bi-CG for the solution of nonsymmetric linear systems. SIAM Journal on Scientific and Statistical Computing, 13(2), 631–644. https://doi.org/10.1137/0913035
 
 Wallace, J. M., & Hobbs, P. V. (2006). Atmospheric Science: An Introductory Survey (2nd ed.). Academic Press.
-
-Warren, B. A. (1983). Why is no deep water formed in the North Pacific? Journal of Marine Research, 41(2), 327–347. https://doi.org/10.1357/002224083788520207
 
 Widger, W. K., & Woodall, M. P. (1976). Integration of the Planck blackbody radiation function. Bulletin of the American Meteorological Society, 57(10), 1217–1219. https://doi.org/10.1175/1520-0477(1976)057<1217:iotpbr>2.0.co;2
 

@@ -2040,8 +2040,6 @@ fn output(@builtin(global_invocation_id) id: vec3<u32>) {
     sums[10u * n + i] += wt.y;
     sums[11u * n + i] += vegetation;
     sums[12u * n + i] += rn.w * C.day;
-    sums[13u * n + i] += work[i].evap * C.day;
-    sums[14u * n + i] += st.ice;
     if S.check != 0u {
         let s = st.snow;
         var bits = 0u;
