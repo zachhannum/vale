@@ -161,7 +161,12 @@ fn a_run_keeps_its_finished_years_its_log_its_key_and_its_end() {
         .collect();
     assert_eq!(state.means.finished_years(), KEEP_YEARS);
     assert_eq!(state.years.len(), 4);
-    for end in [None, Some(RunEnd::Stable), Some(RunEnd::Failed)] {
+    for end in [
+        None,
+        Some(RunEnd::Stable),
+        Some(RunEnd::Failed),
+        Some(RunEnd::Unbalanced),
+    ] {
         let state = RunState {
             end,
             ..state.clone()

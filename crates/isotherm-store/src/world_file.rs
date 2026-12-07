@@ -142,6 +142,9 @@ pub enum RunStatus {
     /// The settings of the file differ from the settings of the run.
     OutOfDate,
     Failed,
+    /// The temperature of the run stopped changing, but its radiation is
+    /// not balanced.
+    Unbalanced,
 }
 
 /// Reads the name and the picture of a world file. This does not migrate or
@@ -212,6 +215,7 @@ fn run_status(conn: &Connection) -> Result<RunStatus, StoreError> {
         None => RunStatus::Paused,
         Some(RunEnd::Stable) => RunStatus::Stable,
         Some(RunEnd::Failed) => RunStatus::Failed,
+        Some(RunEnd::Unbalanced) => RunStatus::Unbalanced,
     })
 }
 

@@ -12,13 +12,18 @@ pub const STABLE_YEARS: usize = 8;
 /// The largest mean imbalance of the radiation at the top of the atmosphere
 /// over the last [`STABLE_YEARS`] years of a stable run, in W/m².
 pub const STABLE_W: f64 = 0.5;
+/// The number of years in a row whose trend is below [`STABLE_K`] after
+/// which a run that is not stable ends as [`RunEnd::Unbalanced`]. Its
+/// temperature no longer changes, but its imbalance stays above
+/// [`STABLE_W`].
+pub const FLAT_YEARS: usize = 20;
 
 /// The fields of the result of a run: the mean of the last years of a
 /// stable run, else the last finished year. `None` before the first year
 /// ends.
 pub fn result_fields(means: &Means, end: Option<RunEnd>) -> Option<Vec<Field>> {
     match end {
-        Some(RunEnd::Stable) => means
+        Some(RunEnd::Stable | RunEnd::Unbalanced) => means
             .mean_of_years(KEEP_YEARS)
             .or_else(|| means.last_year().map(<[Field]>::to_vec)),
         _ => means.last_year().map(<[Field]>::to_vec),
@@ -82,10 +87,15 @@ pub struct ClearSky {
 /// Why a run stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunEnd {
-    /// The yearly global mean temperature stopped changing.
+    /// The yearly global mean temperature stopped changing, and the
+    /// radiation at the top of the atmosphere is balanced.
     Stable,
     /// A value of the state is not finite or not physical.
     Failed,
+    /// The yearly global mean temperature stopped changing for
+    /// [`FLAT_YEARS`] years, but the radiation at the top of the atmosphere
+    /// is not balanced.
+    Unbalanced,
 }
 
 impl RunEnd {
@@ -94,11 +104,12 @@ impl RunEnd {
         match self {
             RunEnd::Stable => "stable",
             RunEnd::Failed => "failed",
+            RunEnd::Unbalanced => "unbalanced",
         }
     }
 
     pub fn from_key(key: &str) -> Option<RunEnd> {
-        [RunEnd::Stable, RunEnd::Failed]
+        [RunEnd::Stable, RunEnd::Failed, RunEnd::Unbalanced]
             .into_iter()
             .find(|e| e.key() == key)
     }
@@ -109,13 +120,38 @@ impl RunEnd {
 /// of the absorbed light minus the outgoing infrared over those years is
 /// below [`STABLE_W`]. The trend and not each change of a year decides, so
 /// that the noise of one year does not end a run that still drifts. The
-/// imbalance stops a run whose deep ocean still takes or gives heat slowly.
+/// imbalance keeps a run going while its deep ocean still takes or gives
+/// heat slowly.
 pub fn is_stable(years: &[YearSummary]) -> bool {
     if years.len() < STABLE_YEARS {
         return false;
     }
     let last = &years[years.len() - STABLE_YEARS..];
     let n = STABLE_YEARS as f64;
+    let imbalance = last
+        .iter()
+        .map(|y| y.absorbed_w - y.outgoing_w)
+        .sum::<f64>()
+        / n;
+    is_flat(last) && imbalance.abs() < STABLE_W
+}
+
+/// True when a run is not stable, but the trend of each of the last
+/// [`FLAT_YEARS`] runs of [`STABLE_YEARS`] yearly means is below
+/// [`STABLE_K`] per year.
+pub fn is_unbalanced(years: &[YearSummary]) -> bool {
+    !is_stable(years)
+        && years.len() >= STABLE_YEARS + FLAT_YEARS - 1
+        && (0..FLAT_YEARS).all(|k| {
+            let end = years.len() - k;
+            is_flat(&years[end - STABLE_YEARS..end])
+        })
+}
+
+/// True when the slope of the least-squares line of `last` is below
+/// [`STABLE_K`] per year.
+fn is_flat(last: &[YearSummary]) -> bool {
+    let n = last.len() as f64;
     let t_mean = (n - 1.0) / 2.0;
     let y_mean = last.iter().map(|y| y.mean_c).sum::<f64>() / n;
     let (mut sxy, mut sxx) = (0.0, 0.0);
@@ -124,12 +160,7 @@ pub fn is_stable(years: &[YearSummary]) -> bool {
         sxy += dt * (y.mean_c - y_mean);
         sxx += dt * dt;
     }
-    let imbalance = last
-        .iter()
-        .map(|y| y.absorbed_w - y.outgoing_w)
-        .sum::<f64>()
-        / n;
-    (sxy / sxx).abs() < STABLE_K && imbalance.abs() < STABLE_W
+    (sxy / sxx).abs() < STABLE_K
 }
 
 /// The FNV-1a hash of the settings that a run depends on: the planet, the
@@ -227,8 +258,33 @@ mod tests {
     }
 
     #[test]
+    fn a_flat_run_that_stays_unbalanced_ends_after_the_flat_years() {
+        let year = |mean_c: f64| YearSummary {
+            mean_c,
+            absorbed_w: 240.0,
+            outgoing_w: 239.0,
+        };
+        // Ten years of drift, then flat years.
+        let mut years: Vec<YearSummary> = (0..10).map(|i| year(i as f64)).collect();
+        let mut ended = None;
+        for k in 0..60 {
+            years.push(year(10.0));
+            assert!(!is_stable(&years));
+            if is_unbalanced(&years) {
+                ended = Some(k + 1);
+                break;
+            }
+        }
+        // The first flat run of years ends at the 8th flat year.
+        assert_eq!(ended, Some(STABLE_YEARS + FLAT_YEARS - 1));
+        // A drift of 0.03 K per year is never flat.
+        let drift: Vec<YearSummary> = (0..60).map(|i| year(10.0 - 0.03 * i as f64)).collect();
+        assert!(!is_unbalanced(&drift));
+    }
+
+    #[test]
     fn run_end_keys_round_trip() {
-        for end in [RunEnd::Stable, RunEnd::Failed] {
+        for end in [RunEnd::Stable, RunEnd::Failed, RunEnd::Unbalanced] {
             assert_eq!(RunEnd::from_key(end.key()), Some(end));
         }
         assert_eq!(RunEnd::from_key("running"), None);

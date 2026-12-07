@@ -39,7 +39,7 @@ pub use ledger::Ledger;
 pub use model::{MODEL_VERSION, Model, Params, RunState, cell_heights, land_cells};
 pub use ops::Ops;
 pub use progress::{
-    ClearSky, Radiation, RunEnd, YearSummary, is_stable, result_fields, settings_key,
+    ClearSky, Radiation, RunEnd, YearSummary, is_stable, is_unbalanced, result_fields, settings_key,
 };
 pub use setup::{Setup, State};
 pub use stepper::Stepper;

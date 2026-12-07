@@ -317,7 +317,7 @@ closure eddy_factor=2.5 break_distance=4
 
 `--set CONSTANT=VALUE` changes a constant of one cold run of `--run-years`. `--set`, `--experiments`, and `--experiment` need `--preset`, and they cannot be used with `--project`, so a run with changed constants never saves a world file. The constants that a run can change, and their ranges, are in "Constants of the experiments" of `docs/isotherm/SCIENCE.md`. A value outside its range is an error.
 
-A run is stable when the least-squares slope of the last 8 yearly means of the global temperature is below 0.02 K per year, and the mean imbalance of the radiation at the top of the atmosphere over those 8 years is below 0.5 W/m². The imbalance stops a run whose deep ocean still gives off heat at a slow rate. A stable run stops.
+A run is stable when the least-squares slope of the last 8 yearly means of the global temperature is below 0.02 K per year, and the mean imbalance of the radiation at the top of the atmosphere over those 8 years is below 0.5 W/m². The imbalance keeps a run going while its deep ocean still takes or gives off heat at a slow rate. A stable run stops. If the trend stays below 0.02 K per year for 20 years in a row, but the imbalance stays above 0.5 W/m², the run stops as unbalanced. Its result is also the mean of its last years.
 
 ## Outputs
 
@@ -425,10 +425,11 @@ The run capsule is the only run control. A tap on its text opens the Run panel. 
 | Out of date | An amber dot and "Run" |
 | Runaway | A warning sign and "Runaway · year 9". The run stops. This is a result, not an error. |
 | Failed | A warning sign, "Run failed", and "Restart". A tap on the warning sign opens a card with the reason. |
+| Unbalanced | A warning sign and "Unbalanced · year 52". A tap on the warning sign opens a card with the reason. |
 
 These rules apply to the run:
 
-- A run stops when the trend of the yearly global mean temperature over the last 8 years is below 0.02 K per year. The trend is the slope of the least-squares line.
+- A run stops when the trend of the yearly global mean temperature over the last 8 years is below 0.02 K per year, and the mean imbalance of the radiation over those years is below 0.5 W/m². The trend is the slope of the least-squares line. If the trend stays below 0.02 K per year for 20 years, but the imbalance does not fall below 0.5 W/m², the run stops as unbalanced.
 - The year in the capsule and the legend is the number of finished model years, so a new run shows year 0.
 - A world keeps one run. A change to a setting makes its result out of date. The globe then dims, and the ramp of the legend has stripes. The result stays until the next run replaces it. When an undo or a redo brings back the settings of the run, the result is current again.
 - A run starts from a fixed initial state, so the result does not depend on the order of the edits.

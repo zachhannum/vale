@@ -39,6 +39,9 @@ pub enum Phase {
     Stable,
     /// The run stopped with a value that is not finite or not physical.
     Failed,
+    /// The run stopped because the yearly global mean stopped changing for
+    /// many years, but the radiation is not balanced.
+    Unbalanced,
 }
 
 /// How far a run is: the count of finished model years, and the model days
@@ -84,6 +87,9 @@ pub enum CapsuleState {
     /// The settings changed after the run.
     OutOfDate,
     Failed,
+    /// A run whose temperature stopped changing with its radiation not
+    /// balanced, with its count of finished years.
+    Unbalanced(u64),
 }
 
 impl CapsuleState {
@@ -101,6 +107,7 @@ impl CapsuleState {
             Phase::Paused => CapsuleState::Paused(progress),
             Phase::Stable => CapsuleState::Stable(progress.year),
             Phase::Failed => CapsuleState::Failed,
+            Phase::Unbalanced => CapsuleState::Unbalanced(progress.year),
         }
     }
 
@@ -123,6 +130,7 @@ impl CapsuleState {
             CapsuleState::Stable(year) => format!("Stable · year {year}"),
             CapsuleState::OutOfDate => "Run".to_owned(),
             CapsuleState::Failed => "Run failed".to_owned(),
+            CapsuleState::Unbalanced(year) => format!("Unbalanced · year {year}"),
         }
     }
 
@@ -134,6 +142,7 @@ impl CapsuleState {
             }
             CapsuleState::Stable(_) => "Stable".to_owned(),
             CapsuleState::Failed => "Failed".to_owned(),
+            CapsuleState::Unbalanced(_) => "Unbalanced".to_owned(),
             _ => self.text(),
         }
     }
@@ -242,14 +251,15 @@ impl Finish {
 
     /// Puts the finished maps into `maps`, the maps of a year that ended.
     /// The maps of the last year are the months that the step finished.
-    /// A stable run shows the mean of its last years, which the step
-    /// finishes at once.
+    /// A stable or unbalanced run shows the mean of its last years, which
+    /// the step finishes at once.
     fn attach(&mut self, maps: &mut Maps, end: Option<RunEnd>) {
         let Some(finishing) = &self.finishing else {
             return;
         };
         let year = self.year.as_ref().filter(|y| {
-            end != Some(RunEnd::Stable) && y.fields.iter().all(|f| f.filled.iter().all(|&m| m))
+            !matches!(end, Some(RunEnd::Stable | RunEnd::Unbalanced))
+                && y.fields.iter().all(|f| f.filled.iter().all(|&m| m))
         });
         maps.finished = match year {
             Some(year) => Some(Box::new(year.clone())),
@@ -277,6 +287,10 @@ struct Report {
 
 /// The reason of a run whose climate went out of range.
 pub const OUT_OF_RANGE: &str = "The climate of the run went out of range.";
+/// The reason of a run whose temperature stopped changing with its
+/// radiation not balanced.
+pub const UNBALANCED_REASON: &str =
+    "The temperature stopped changing, but the planet still gains or loses energy.";
 /// The reason of a run whose thread stopped with no message.
 pub const STOPPED: &str = "The run stopped unexpectedly.";
 
@@ -384,7 +398,8 @@ fn advance(model: &mut dyn Stepper, steps: u64, finish: &mut Finish) -> Report {
     if took > 0 && end != Some(RunEnd::Failed) {
         finish.month_end(model);
     }
-    let year = (year_ended || end == Some(RunEnd::Stable)).then(|| YearReport {
+    let steady = matches!(end, Some(RunEnd::Stable | RunEnd::Unbalanced));
+    let year = (year_ended || steady).then(|| YearReport {
         summary: model.years().last().copied(),
         maps: Maps::of(model.means(), end).map(|mut maps| {
             finish.attach(&mut maps, end);
@@ -683,6 +698,7 @@ impl Simulation {
         let phase = match model.end() {
             Some(RunEnd::Stable) => Phase::Stable,
             Some(RunEnd::Failed) => Phase::Failed,
+            Some(RunEnd::Unbalanced) => Phase::Unbalanced,
             None => Phase::Paused,
         };
         let news = Maps::of(model.means(), model.end());
@@ -868,6 +884,7 @@ impl Simulation {
         }
         match report.end {
             Some(RunEnd::Stable) => self.phase = Phase::Stable,
+            Some(RunEnd::Unbalanced) => self.phase = Phase::Unbalanced,
             Some(RunEnd::Failed) => {
                 self.phase = Phase::Failed;
                 self.failure = Some(report.failure.unwrap_or_else(|| OUT_OF_RANGE.to_owned()));
@@ -1395,6 +1412,18 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_unbalanced_run_opens_unbalanced() {
+        let mut sim = Simulation::new(&world(), 4, 0, false, None);
+        sim.run_steps(2);
+        let mut state = sim.snapshot().unwrap();
+        state.end = Some(RunEnd::Unbalanced);
+        let kept = Simulation::kept(state);
+        assert_eq!(kept.phase(), Phase::Unbalanced);
+        let capsule = CapsuleState::of(kept.phase(), 2, false);
+        assert_eq!(capsule.short_text(), "Unbalanced");
+    }
+
+    #[test]
     fn a_failed_run_gives_its_reason() {
         let cases = [
             (0, "the buffer does not map"),
@@ -1560,6 +1589,7 @@ mod tests {
             (Phase::Paused, 0, false, "Paused · year 0 · January"),
             (Phase::Stable, step, false, "Stable · year 14"),
             (Phase::Failed, step, false, "Run failed"),
+            (Phase::Unbalanced, step, false, "Unbalanced · year 14"),
             (Phase::Stable, step, true, "Run"),
             (Phase::None, step, true, "Run climate"),
         ];

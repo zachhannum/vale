@@ -18,8 +18,10 @@ pub const RESTART: &str = "Restart";
 pub const CAPSULE_TEXT: &str = "capsule-text";
 /// The warning sign of a failed run, which opens the card of its reason.
 pub const SHOW_REASON: &str = "Show reason";
-/// The title of the card of the reason of a failed run.
+/// The titles of the card of the reason of a failed run and of an
+/// unbalanced run.
 const RUN_FAILED: &str = "Run failed";
+const RUN_STOPPED: &str = "Run stopped";
 /// The id of the card of the reason of a failed run.
 pub const FAILURE_CARD: &str = "failure-card";
 /// The width of the card of the reason of a failed run.
@@ -123,6 +125,7 @@ fn parts(look: &Look) -> Vec<Part> {
             Button(RESTART, Icon::Restart),
         ],
         CapsuleState::Stable(_) => vec![Mark(self::Mark::Tick), Text],
+        CapsuleState::Unbalanced(_) => vec![Mark(self::Mark::Warning), Text],
         CapsuleState::OutOfDate => vec![Amber, Accent(RUN, Some(Icon::Play))],
         CapsuleState::Failed => vec![
             Mark(self::Mark::Warning),
@@ -430,6 +433,11 @@ impl IsothermApp {
             self.failure_card = false;
             return;
         };
+        let heading = if self.phase() == crate::run::Phase::Unbalanced {
+            RUN_STOPPED
+        } else {
+            RUN_FAILED
+        };
         let inset = widgets::menu_inset();
         let width = FAILURE_WIDTH.min(safe.width() - 16.0);
         let text_width = width - 2.0 * inset.x - 2.0 * TEXT_PAD;
@@ -461,7 +469,7 @@ impl IsothermApp {
             p.text(
                 pos2(mark.right() + 8.0, mark.center().y),
                 Align2::LEFT_CENTER,
-                RUN_FAILED,
+                heading,
                 theme::body(),
                 theme::TEXT,
             );

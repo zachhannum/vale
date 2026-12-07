@@ -623,6 +623,7 @@ fn summary_gives_the_run_status() {
     for (end, status) in [
         (RunEnd::Stable, RunStatus::Stable),
         (RunEnd::Failed, RunStatus::Failed),
+        (RunEnd::Unbalanced, RunStatus::Unbalanced),
     ] {
         let ended = isotherm_sim::RunState {
             end: Some(end),

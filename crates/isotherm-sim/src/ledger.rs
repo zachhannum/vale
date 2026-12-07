@@ -3,7 +3,7 @@
 
 use isotherm_fields::{Means, Output};
 
-use crate::progress::{ClearSky, Radiation, RunEnd, YearSummary, is_stable};
+use crate::progress::{ClearSky, Radiation, RunEnd, YearSummary, is_stable, is_unbalanced};
 use crate::{STEPS_PER_MONTH, STEPS_PER_YEAR};
 
 /// The bookkeeping of a run.
@@ -112,6 +112,8 @@ impl Ledger {
         self.clear.steps = 0;
         if is_stable(&self.years) {
             self.end = Some(RunEnd::Stable);
+        } else if is_unbalanced(&self.years) {
+            self.end = Some(RunEnd::Unbalanced);
         }
     }
 

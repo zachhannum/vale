@@ -665,8 +665,12 @@ impl IsothermApp {
         self.run.borrow_mut().save()
     }
 
-    /// Why the run failed, once it failed.
+    /// Why the run failed, once it failed, or why an unbalanced run
+    /// stopped.
     pub fn run_failure(&self) -> Option<String> {
+        if self.phase() == Phase::Unbalanced {
+            return Some(crate::run::UNBALANCED_REASON.to_owned());
+        }
         self.run
             .borrow()
             .sim
@@ -766,7 +770,7 @@ impl IsothermApp {
         match self.capsule() {
             CapsuleState::Preparing | CapsuleState::Running(_) => self.pause(),
             CapsuleState::Paused(_) => self.play(),
-            CapsuleState::Stable(_) => {}
+            CapsuleState::Stable(_) | CapsuleState::Unbalanced(_) => {}
             CapsuleState::NoRun | CapsuleState::OutOfDate | CapsuleState::Failed => {
                 self.start_run()
             }
@@ -864,6 +868,7 @@ impl IsothermApp {
         let (mean, diff) = crate::run::summary(maps).ok_or("The run is shorter than one year.")?;
         let head = match phase {
             Phase::Stable => format!("stable at year {year}"),
+            Phase::Unbalanced => format!("unbalanced at year {year}"),
             _ => format!("year {year}"),
         };
         let mut text = format!("{head}: global mean {mean:.1} °C, equator minus pole {diff:.1} °C");
