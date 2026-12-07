@@ -465,7 +465,10 @@ impl Circulation {
                 dot(self.scratch[i], east) / (WATER_DENSITY * g_red * THERMO_H),
             )
         };
+        // The solve starts from a flat thermocline each month, so a restored
+        // run, which solves the month again, gives the same depth.
         let h = &mut self.thermo_h;
+        h.fill(0.0);
         let mut norm: f64 = 0.0;
         let mut sweeps = 0;
         while sweeps < 5000 {

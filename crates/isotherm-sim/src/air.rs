@@ -865,6 +865,18 @@ impl Air {
         (&self.psi_d, &self.psi_z)
     }
 
+    /// The number of values of the streamfunction of the damped mode for a
+    /// model of face size `n`.
+    pub fn psi_len(n: usize) -> usize {
+        FACES * dynamics_size(n).pow(2)
+    }
+
+    /// Sets the streamfunction of the damped mode, the first guess of the
+    /// solve of the next step.
+    pub fn set_psi_d(&mut self, psi: &[f64]) {
+        self.psi_d.copy_from_slice(psi);
+    }
+
     /// The sub-steps of the transport of heat for a step of `dt` seconds,
     /// from the streamfunction on the grid of the damped mode. A cell of
     /// the model grid is smaller by the ratio of the grids, and the flux of

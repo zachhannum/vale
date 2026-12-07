@@ -161,6 +161,9 @@ struct PreviewParts {
     air: Air,
     /// True if the air starts from a spin-up.
     spin_up_air: bool,
+    /// The saved state of the rain and the anvils that the step carries
+    /// to the next step, or empty.
+    carry: Vec<f64>,
 }
 
 /// A run of the model on one world, on the CPU.
@@ -260,6 +263,35 @@ pub struct PreviewModel {
 /// another length, does not fit, and the run starts its air cold.
 pub const PREVIEW_TAG: f64 = 7.59e3;
 
+/// The number of values of the carried state after the air in a saved run
+/// of face size `n`: the running mean of the rain and the supply of each
+/// cell, the sums of the anvils of each band, and the streamfunction of the
+/// damped mode, which is the first guess of its next solve.
+pub fn carry_len(n: usize) -> usize {
+    2 * 6 * n * n + RAIN_BANDS + Air::psi_len(n)
+}
+
+/// Takes the tag and the carried state off a saved air of the SD model at
+/// face size `n`, and returns the carried state. An air with the tag and no
+/// carried state gives an empty carry. An air of another length keeps its
+/// last value, so it does not fit the air of the model, and the run starts
+/// its air cold.
+pub fn untag_air(air: &mut Vec<f64>, n: usize) -> Vec<f64> {
+    if air.last() != Some(&PREVIEW_TAG) {
+        return Vec::new();
+    }
+    let len = Air::state_len(n);
+    if air.len() == len + 1 {
+        air.pop();
+        Vec::new()
+    } else if air.len() == len + carry_len(n) + 1 {
+        air.pop();
+        air.split_off(len)
+    } else {
+        Vec::new()
+    }
+}
+
 impl PreviewModel {
     /// The temperature 2 m above the surface of each cell, in K: the
     /// temperature at sea level.
@@ -317,6 +349,7 @@ impl PreviewModel {
             humidity,
             air,
             spin_up_air: true,
+            carry: Vec::new(),
         };
         PreviewModel::build(grid, setup, parts)
     }
@@ -330,6 +363,7 @@ impl PreviewModel {
             humidity,
             air,
             spin_up_air,
+            carry,
         } = parts;
         let n = grid.len();
         let zeros = || vec![0.0; n];
@@ -394,6 +428,15 @@ impl PreviewModel {
             ledger,
             grid,
         };
+        if carry.len() == carry_len(model.grid.n()) {
+            let (rain, rest) = carry.split_at(n);
+            let (supply, rest) = rest.split_at(n);
+            let (anvils, psi) = rest.split_at(RAIN_BANDS);
+            model.lh_rain.copy_from_slice(rain);
+            model.supply.copy_from_slice(supply);
+            model.cre_sum.copy_from_slice(anvils);
+            model.air.set_psi_d(psi);
+        }
         if spin_up_air {
             model.spin_up_air();
         }
@@ -1682,6 +1725,10 @@ impl PreviewModel {
 
     pub fn snapshot(&self) -> RunState {
         let mut air = self.air.state();
+        air.extend_from_slice(&self.lh_rain);
+        air.extend_from_slice(&self.supply);
+        air.extend_from_slice(&self.cre_sum);
+        air.extend_from_slice(self.air.psi_parts().0);
         air.push(PREVIEW_TAG);
         RunState::from_parts(
             self.grid.n(),
@@ -1712,7 +1759,8 @@ impl PreviewModel {
         let grid = Grid::new(n);
         let mut state = state;
         let psi = state.streamfunction.clone();
-        let air_state = std::mem::take(&mut state.air);
+        let mut air_state = std::mem::take(&mut state.air);
+        let carry = untag_air(&mut air_state, n);
         let water = std::mem::take(&mut state.water);
         let (state, ledger) = state.into_parts(grid.len())?;
         let setup = Setup::new(world, &grid, params);
@@ -1739,6 +1787,7 @@ impl PreviewModel {
             humidity,
             air,
             spin_up_air,
+            carry,
         };
         Ok(PreviewModel::build(grid, setup, parts))
     }
