@@ -55,7 +55,13 @@ const DAMPING_S: f64 = 3.0 * 86_400.0;
 /// The friction of the wind of the damped mode over the sea, in 1/s, the
 /// factor of land, and the damping of its upper layer.
 const FRICTION_SEA: f64 = 1.0 / (2.0 * 86_400.0);
-const FRICTION_LAND_FACTOR: f64 = 2.0;
+/// The factor of the friction of the sea. Tuned.
+const FRICTION_SEA_FACTOR: f64 = 4.0;
+/// Tuned.
+const FRICTION_LAND_FACTOR: f64 = 4.0;
+/// The factor of the zonal wind that carries the forcing of the damped mode
+/// downstream (Held 1983, Sect. 6.5). Tuned.
+const ADVECTION_FACTOR: f64 = 0.7;
 const FRICTION_UP: f64 = 1.0 / (40.0 * 86_400.0);
 const P0_PA: f64 = 101_325.0;
 
@@ -323,10 +329,9 @@ fn land_levels(grid: &Grid, land: &[f64]) -> Vec<(usize, Vec<f64>)> {
 
 /// The surface wind and the sea-level pressure of each cell.
 pub struct Air {
-    /// R5 loop: the cells of the damped mode in rows of latitude, by
-    /// longitude.
+    /// The cells of the damped mode in rows of latitude, by longitude.
     rows: Vec<Vec<usize>>,
-    /// R5 loop: the latent heating that forces the damped mode, in K.
+    /// The latent heating that forces the damped mode, in K.
     mode_heat: Vec<f64>,
     ratio: usize,
     grid_d: Grid,
@@ -353,13 +358,10 @@ pub struct Air {
     /// The interface of the damped mode, in m.
     eta: Vec<f64>,
     temperature_d: Vec<f64>,
-    /// R3 loop: the weight of a warm anomaly of each cell of the damped
+    /// The weight of a warm and a cold anomaly of each cell of the damped
     /// mode, the depth of its mixed layer over a reference depth.
     weight_d: Vec<f64>,
     cold_d: Vec<f64>,
-    /// R3 loop: the heat of each model cell that forces only the zonal
-    /// model, as an equivalent temperature in K.
-    zonal_heat: Vec<f64>,
     rhs: Vec<f64>,
     diag: Vec<f64>,
     ones: Vec<f64>,
@@ -369,8 +371,7 @@ pub struct Air {
     /// The gradient of the damped mode.
     gradient: QuadraticGradient,
     wind: Vec<Vector>,
-    vapor_wind: Vec<Vector>,
-    /// R13 loop: the east wind of the upper and the lower layer at each cell.
+    /// The east wind of the upper and the lower layer at each cell.
     layer_u: Vec<[f64; 2]>,
     pressure: Vec<f64>,
     /// The solve of the streamfunction on the grid of the damped mode.
@@ -450,11 +451,8 @@ impl Air {
             })
             .collect();
         // As in the zonal model, the drag does not depend on `p_s`.
-        // R3 loop: ISOTHERM_FRIC and ISOTHERM_FRIC_LAND scale the friction
-        // of the sea and the factor of land.
-        let envf = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f64>().ok());
-        let friction_sea = FRICTION_SEA * envf("ISOTHERM_FRIC").unwrap_or(1.0);
-        let land_factor = envf("ISOTHERM_FRIC_LAND").unwrap_or(FRICTION_LAND_FACTOR);
+        let friction_sea = FRICTION_SEA * FRICTION_SEA_FACTOR;
+        let land_factor = FRICTION_LAND_FACTOR;
         let friction: Vec<f64> = share
             .iter()
             .map(|l| friction_sea * (1.0 + (land_factor - 1.0) * l))
@@ -517,7 +515,6 @@ impl Air {
             temperature_d: vec![0.0; cells],
             weight_d: vec![1.0; cells],
             cold_d: vec![1.0; cells],
-            zonal_heat: Vec::new(),
             rhs: vec![0.0; cells],
             diag: vec![1.0 / damping; cells],
             ones: vec![1.0; cells],
@@ -526,7 +523,6 @@ impl Air {
             gradients: vec![[0.0; 3]; cells],
             gradient: QuadraticGradient::new(&grid_d),
             wind: vec![[0.0; 3]; grid.len()],
-            vapor_wind: vec![[0.0; 3]; grid.len()],
             layer_u: vec![[0.0; 2]; grid.len()],
             pressure: vec![planet.surface_pressure_pa; grid.len()],
             poisson: Streamfunction::new(&grid_d, planet.radius_m),
@@ -547,16 +543,7 @@ impl Air {
     /// air: the sums of the bands and the mean of each cell of the damped
     /// mode.
     fn reduce(&mut self, grid: &Grid, t_sl: &[f64]) {
-        self.band_sums = if self.zonal_heat.is_empty() {
-            self.bands.sums(grid.areas(), t_sl)
-        } else {
-            let t: Vec<f64> = t_sl
-                .iter()
-                .zip(&self.zonal_heat)
-                .map(|(a, b)| a + b)
-                .collect();
-            self.bands.sums(grid.areas(), &t)
-        };
+        self.band_sums = self.bands.sums(grid.areas(), t_sl);
         self.temperature_d.fill(0.0);
         let ratio = self.ratio;
         for i in 0..grid.len() {
@@ -570,21 +557,14 @@ impl Air {
         }
     }
 
-    /// R5 loop: sets the equivalent temperature of the latent heating of
+    /// Sets the equivalent temperature of the latent heating of
     /// each model cell, in K, that forces only the damped mode.
     pub fn set_mode_heat(&mut self, heat_k: &[f64]) {
         self.mode_heat.clear();
         self.mode_heat.extend_from_slice(heat_k);
     }
 
-    /// R3 loop: sets the heat of each model cell that forces only the zonal
-    /// model.
-    pub fn set_zonal_heat(&mut self, heat_k: &[f64]) {
-        self.zonal_heat.clear();
-        self.zonal_heat.extend_from_slice(heat_k);
-    }
-
-    /// R3 loop: sets the weights of a warm and a cold anomaly of each model
+    /// Sets the weights of a warm and a cold anomaly of each model
     /// cell.
     pub fn set_weight(&mut self, grid: &Grid, warm: &[f64], cold: &[f64]) {
         self.weight_d.fill(0.0);
@@ -711,24 +691,18 @@ impl Air {
                 .remove(&self.bands_d, self.grid_d.areas(), &mut self.temperature_d);
         }
         let damping_rate = self.diag[0];
-        // R5 loop: ISOTHERM_ADV=k carries the forcing downstream with the
-        // zonal wind k u2 of the lower layer over the damping time τ of the
-        // interface: the steady solution of (1/τ + u ∂x) T' = T/τ along
-        // each row of latitude, an exponential tail of length L = k u2 τ
-        // (Held 1983, Sect. 6.5: shallow extratropical heating balanced by
-        // the advection of the mean flow).
-        if let Some(k) = std::env::var("ISOTHERM_ADV")
-            .ok()
-            .and_then(|v| v.parse::<f64>().ok())
+        // The forcing goes downstream with the zonal wind k u of the two
+        // layers over the damping time τ of the interface: the steady
+        // solution of (1/τ + u ∂x) T' = T/τ along each row of latitude, an
+        // exponential tail of length L = k u τ (Held 1983, Sect. 6.5:
+        // shallow extratropical heating balanced by the advection of the
+        // mean flow).
         {
+            let k = ADVECTION_FACTOR;
             let tau = 1.0 / damping_rate;
             let radius = self.planet.radius_m;
             let u2 = self.zonal.output().u2;
             let u1 = self.zonal.output().u1;
-            let mean = std::env::var("ISOTHERM_ADV_MEAN").is_ok_and(|v| v == "1");
-            // R5 loop: ISOTHERM_ADV_WARM=1 carries only the warm part, and
-            // the cold domes stay in place.
-            let warm_only = std::env::var("ISOTHERM_ADV_WARM").is_ok_and(|v| v == "1");
             let mut out = self.temperature_d.clone();
             for row in &self.rows {
                 if row.len() < 3 {
@@ -742,11 +716,7 @@ impl Air {
                 let (b0, w) = (x.floor() as usize, x - x.floor());
                 let b1 = (b0 + 1).min(BANDS - 1);
                 let at = |v: &[f64; BANDS]| v[b0] * (1.0 - w) + v[b1] * w;
-                let u = if mean {
-                    0.5 * (at(&u1) + at(&u2))
-                } else {
-                    at(&u2)
-                };
+                let u = 0.5 * (at(&u1) + at(&u2));
                 let circle = 2.0 * std::f64::consts::PI * radius * lat.cos();
                 let l = k * u.abs() * tau;
                 if l < 1e-3 * circle {
@@ -761,16 +731,10 @@ impl Air {
                         d = d.rem_euclid(2.0 * std::f64::consts::PI) / (2.0 * std::f64::consts::PI)
                             * circle;
                         let w = (-d / l).exp() * self.grid_d.area(j);
-                        let t = self.temperature_d[j];
-                        sum += w * if warm_only { t.max(0.0) } else { t };
+                        sum += w * self.temperature_d[j];
                         wsum += w;
                     }
-                    out[i] = sum / wsum
-                        + if warm_only {
-                            self.temperature_d[i].min(0.0)
-                        } else {
-                            0.0
-                        };
+                    out[i] = sum / wsum;
                 }
             }
             self.temperature_d = out;
@@ -799,37 +763,6 @@ impl Air {
         // The wind of the lower layer and the pressure.
         let (radius, up) = (self.planet.radius_m, FRICTION_UP);
         let density = self.zonal.density();
-        // R5 loop: ISOTHERM_TP=H sets the pressure from the hydrostatic
-        // thermal response p* = -(g p0 H / (2 R T0²)) T* of CLIMBER-2
-        // (Petoukhov et al. 2000, after Blinova 1958) and CLIMBER-X
-        // (Willeit et al. 2022, Eq. A37, H0 = 10 km). ISOTHERM_TP_GAMMA=Γ
-        // bounds H by the depth of the heated layer, T* / (Γd - Γ) with
-        // Γd = g / cp, in K/m. ISOTHERM_TP_WIND=1 also takes the wind from
-        // that pressure.
-        let envf = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f64>().ok());
-        let tp = envf("ISOTHERM_TP");
-        if let Some(h0) = tp {
-            let pl = &self.planet;
-            let t0 = pl.reference_temperature_k;
-            let k = pl.gravity * pl.surface_pressure_pa / (2.0 * pl.gas_constant * t0 * t0);
-            let gamma = envf("ISOTHERM_TP_GAMMA");
-            let dry = pl.gravity / pl.cp;
-            for i in 0..self.grid_d.len() {
-                let t = self.temperature_d[i];
-                let h = match gamma {
-                    Some(g) => (t.abs() / (dry - g).max(1e-4)).min(h0),
-                    None => h0,
-                };
-                self.pressure_d[i] = -k * h * t;
-            }
-            self.projection
-                .remove(&self.bands_d, self.grid_d.areas(), &mut self.pressure_d);
-            if envf("ISOTHERM_TP_WIND") == Some(1.0) {
-                for i in 0..self.grid_d.len() {
-                    self.eta[i] = self.pressure_d[i] / (0.5 * density * g_prime);
-                }
-            }
-        }
         self.gradient.apply(&self.eta, &mut self.gradients);
         for i in 0..self.grid_d.len() {
             let c = self.grid_d.center(i);
@@ -841,9 +774,7 @@ impl Air {
             self.wind_d[i] = scale(u, -g_prime / d * SURFACE_FACTOR * 0.5);
             // Under a rigid lid with no flow of the whole column, the
             // pressure at the ground changes by ρ g′ η h₁ / H = ρ g′ η / 2.
-            if tp.is_none() {
-                self.pressure_d[i] = 0.5 * density * g_prime * self.eta[i];
-            }
+            self.pressure_d[i] = 0.5 * density * g_prime * self.eta[i];
         }
         self.streamfunction();
     }
@@ -904,15 +835,6 @@ impl Air {
                 scale(north, self.bands.value(i, &zonal.v_surface)),
             );
             self.wind[i] = add(zonal_wind, wind_d);
-            // R12 loop: the wind at the height of the water vapor, the
-            // lower layer without the factor of the surface layer.
-            self.vapor_wind[i] = add(
-                add(
-                    scale(east, self.bands.value(i, &zonal.u2)),
-                    scale(north, self.bands.value(i, &zonal.v_surface)),
-                ),
-                wind_d,
-            );
             self.layer_u[i] = [
                 self.bands.value(i, &zonal.u1),
                 self.bands.value(i, &zonal.u2),
@@ -926,14 +848,9 @@ impl Air {
         &self.wind
     }
 
-    /// R13 loop: the zonal-mean east wind of the upper and the lower layer at each cell.
+    /// The zonal-mean east wind of the upper and the lower layer at each cell.
     pub fn layer_u(&self) -> &[[f64; 2]] {
         &self.layer_u
-    }
-
-    /// R12 loop: the wind at the height of the water vapor.
-    pub fn vapor_wind(&self) -> &[Vector] {
-        &self.vapor_wind
     }
 
     /// The streamfunction of the rotational part of the wind of the lower
