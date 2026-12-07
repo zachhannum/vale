@@ -18,7 +18,7 @@ use lines::{
 use masked::{assert_masked, masked_square, painted};
 use vale_app::cli::{Args, apply_globe, apply_globe_view};
 use vale_app::document::Document;
-use vale_app::globe::brush::slerp;
+use vale_app::globe::brush::{AreaPaint, slerp};
 use vale_app::globe::math::{V3, add, angle, cross, lonlat_to_dir, normalize, scale as scale_v};
 use vale_app::globe::snap::Run;
 use vale_app::globe::view::GlobeView;
@@ -11839,7 +11839,7 @@ fn a_subtract_mountains_stroke_puts_back_the_ground_where_it_cuts_the_area() {
     drop(h);
     let mut h = mountains_harness(7);
     mountains_stroke(&mut h, 0.0, 20.0);
-    h.state_mut().globe.brush.mountains_subtract = true;
+    h.state_mut().globe.brush.area_paint = AreaPaint::Subtract;
     mountains_stroke(&mut h, 13.0, 26.0);
     let cut = apply_mountains(&mut h);
     let texels = || places.iter().zip(&before).zip(first.iter().zip(&cut));
@@ -11891,7 +11891,7 @@ fn the_brush_panel_has_the_mountains_mode_and_its_settings() {
         (brush.mountains_valleys, brush.mountains_variance),
         (0.3, 0.5)
     );
-    assert!(!brush.size_is_fixed() && !brush.mountains_subtract);
+    assert!(!brush.size_is_fixed() && !brush.area_subtract());
     assert_eq!(
         (brush.mountains_height_m, brush.mountains_plateau),
         (vale_terrain::MOUNTAINS_HEIGHT_M, 0.0)
@@ -11927,6 +11927,6 @@ fn the_brush_panel_has_the_mountains_mode_and_its_settings() {
     assert!((s.globe.brush.mountains_plateau - 0.4).abs() < 1e-9);
     assert!((s.globe.brush.mountains_valleys - 0.7).abs() < 1e-9);
     assert!((s.globe.brush.mountains_variance - 0.2).abs() < 1e-9);
-    assert!(s.globe.brush.mountains_subtract);
+    assert!(s.globe.brush.area_subtract());
     assert_eq!(s.doc.project.world.seed, 42);
 }

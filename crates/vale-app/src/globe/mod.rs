@@ -20,6 +20,7 @@ use vale_terrain::{
     hotspot_windows, margin_window, max_level, reduced_cap, reduced_face_size, trench_window,
 };
 
+pub mod area;
 pub mod basin;
 pub mod brush;
 pub mod combine;
@@ -561,17 +562,17 @@ struct Mountaining {
     /// The place and the pressure of each point of the stroke.
     points: Vec<(V3, f64)>,
     /// The band of the last request.
-    band: mountains::Rings,
+    band: area::Rings,
     /// The brush radius, in radians.
     radius: f64,
     subtract: bool,
     /// The area before the stroke.
-    before: mountains::Rings,
+    before: area::Rings,
     /// The first place that the area got paint. `None` until the first
     /// point of a new area.
     anchor: Option<V3>,
     /// The area of the last request.
-    area: mountains::Rings,
+    area: area::Rings,
     /// The number of points in the last request, and its time.
     asked: usize,
     asked_at: Option<Instant>,
@@ -583,8 +584,8 @@ struct Mountaining {
     rebuild: bool,
     /// The area after each stroke, and the areas of the strokes that an
     /// undo took back.
-    history: Vec<mountains::Rings>,
-    redo: Vec<mountains::Rings>,
+    history: Vec<area::Rings>,
+    redo: Vec<area::Rings>,
 }
 
 impl Mountaining {
@@ -4233,7 +4234,7 @@ impl Globe {
                             if !paint.done || paint.rebuild {
                                 break;
                             }
-                            paint.next_stroke(self.brush.mountains_subtract);
+                            paint.next_stroke(self.brush.area_subtract());
                             active.stroke = Stroke::default();
                             active.sampled = None;
                             active.ended = false;
@@ -4324,7 +4325,7 @@ impl Globe {
                         // The worker gets the ground of the area at its
                         // first build.
                         self.mountaineer.cancel();
-                        Mountaining::new(self.brush.mountains_subtract)
+                        Mountaining::new(self.brush.area_subtract())
                     });
                     self.stroke = Some(Active {
                         id: self.strokes,
@@ -5168,7 +5169,7 @@ impl Globe {
             paint.rebuild = false;
             paint.last = true;
             if let Some(anchor) = paint.anchor.filter(|_| !paint.area.is_empty()) {
-                let rings = mountains::ring_dirs(&paint.area);
+                let rings = area::ring_dirs(&paint.area);
                 let area = self.brush.mountains_area(rings, anchor, km, seed);
                 self.mountaineer.request(Some(area), MountainStep::Fresh);
             }
@@ -5196,9 +5197,9 @@ impl Globe {
             MountainStep::Part
         };
         if fresh {
-            paint.band = mountains::band(&paint.points, paint.radius);
+            paint.band = area::band(&paint.points, paint.radius);
             let (before, band) = (&paint.before, &paint.band);
-            paint.area = mountains::combine(before, (band, paint.radius), paint.subtract, anchor);
+            paint.area = area::combine(before, (band, paint.radius), paint.subtract, anchor);
             (paint.asked, paint.asked_at) = (paint.points.len(), Some(now));
         }
         if paint.last {
@@ -5215,7 +5216,7 @@ impl Globe {
             let ground = tracing::info_span!("heightmap.snapshot").in_scope(|| self.map.snapshot());
             self.mountaineer.begin(ground);
         }
-        let rings = mountains::ring_dirs(&paint.area);
+        let rings = area::ring_dirs(&paint.area);
         let area = self.brush.mountains_area(rings, anchor, km, seed);
         self.mountaineer.request(Some(area), step);
     }

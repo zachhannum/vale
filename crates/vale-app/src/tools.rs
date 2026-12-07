@@ -8,7 +8,7 @@ use std::path::Path;
 use vale_terrain::{FarSide, Mode, TrenchMargin, TrenchSide};
 
 use crate::globe::Tool;
-use crate::globe::brush::{BrushSettings, FLOW, SAVED_STRENGTH_M, SIZE_POINTS};
+use crate::globe::brush::{AreaPaint, BrushSettings, FLOW, SAVED_STRENGTH_M, SIZE_POINTS};
 use crate::globe::combine::PolygonMode;
 use crate::globe::line::LineSettings;
 use crate::globe::snap::SnapSettings;
@@ -54,6 +54,13 @@ const MODES: [(Mode, &str); 28] = [
 /// The sides of the trench mode, with their names in the file.
 const TRENCH_SIDES: [(TrenchSide, &str); 2] =
     [(TrenchSide::Left, "left"), (TrenchSide::Right, "right")];
+
+/// The choices of a mode that paints an area, with their names in the file.
+const AREA_PAINTS: [(AreaPaint, &str); 3] = [
+    (AreaPaint::Add, "add"),
+    (AreaPaint::Subtract, "subtract"),
+    (AreaPaint::River, "river"),
+];
 
 /// The margins of the trench mode, with their names in the file.
 const TRENCH_MARGINS: [(TrenchMargin, &str); 2] = [
@@ -152,7 +159,7 @@ const FLOATS: [Field<f64>; 57] = [
     ("paint_opacity", |b| &mut b.opacity),
 ];
 
-const BOOLS: [Field<bool>; 11] = [
+const BOOLS: [Field<bool>; 10] = [
     ("noise_ridged", |b| &mut b.noise_ridged),
     ("noise_inverted", |b| &mut b.noise_inverted),
     ("floor_on", |b| &mut b.floor_on),
@@ -163,7 +170,6 @@ const BOOLS: [Field<bool>; 11] = [
     ("scarp_scars", |b| &mut b.scarp_scars),
     ("trench_arc", |b| &mut b.trench_arc),
     ("trench_back_arc", |b| &mut b.trench_back_arc),
-    ("mountains_subtract", |b| &mut b.mountains_subtract),
 ];
 
 /// A tool of the tool strip. Each brush mode is a tool.
@@ -371,6 +377,13 @@ impl Tools {
                 std::mem::swap(&mut brush.noise_raise_m, &mut brush.noise_lower_m);
                 return true;
             }
+            (PenSwitch::Eraser, Choice::Brush(Mode::Mountains | Mode::Basin)) => {
+                brush.area_paint = match brush.area_paint {
+                    AreaPaint::Subtract => AreaPaint::Add,
+                    AreaPaint::Add | AreaPaint::River => AreaPaint::Subtract,
+                };
+                return true;
+            }
             _ => self.last,
         };
         let Some(target) = target.filter(|&choice| available(choice)) else {
@@ -434,6 +447,9 @@ impl Tools {
         lines.push(format!("paint_level {}", brush.paint_level));
         if let Some(side) = name(&TRENCH_SIDES, brush.trench_side) {
             lines.push(format!("trench_side {side}"));
+        }
+        if let Some(paint) = name(&AREA_PAINTS, brush.area_paint) {
+            lines.push(format!("area_paint {paint}"));
         }
         if let Some(margin) = name(&TRENCH_MARGINS, brush.trench_margin) {
             lines.push(format!("trench_margin {margin}"));
@@ -514,6 +530,10 @@ impl Tools {
         let side = value("trench_side").and_then(|n| TRENCH_SIDES.iter().find(|s| s.1 == n));
         if let Some(&(side, _)) = side {
             brush.trench_side = side;
+        }
+        let paint = value("area_paint").and_then(|n| AREA_PAINTS.iter().find(|p| p.1 == n));
+        if let Some(&(paint, _)) = paint {
+            brush.area_paint = paint;
         }
         let margin = value("trench_margin").and_then(|n| TRENCH_MARGINS.iter().find(|m| m.1 == n));
         if let Some(&(margin, _)) = margin {
@@ -773,6 +793,22 @@ mod tests {
         assert_eq!(globe.brush.noise_raise_m, 200.0);
         assert_eq!(globe.brush.noise_lower_m, 1000.0);
 
+        // The Mountains mode and the Basin mode go between Add and
+        // Subtract, and River goes to Subtract.
+        for mode in [Mode::Mountains, Mode::Basin] {
+            globe.choose(Choice::Brush(mode));
+            globe.brush.area_paint = AreaPaint::Add;
+            assert!(globe.switch(PenSwitch::Eraser));
+            assert_eq!(globe.choice(), Choice::Brush(mode));
+            assert_eq!(globe.brush.area_paint, AreaPaint::Subtract);
+            assert!(globe.switch(PenSwitch::Eraser));
+            assert_eq!(globe.brush.area_paint, AreaPaint::Add);
+            globe.brush.area_paint = AreaPaint::River;
+            assert!(globe.switch(PenSwitch::Eraser));
+            assert_eq!(globe.brush.area_paint, AreaPaint::Subtract);
+        }
+        globe.choose(Choice::Brush(Mode::Noise));
+
         // A mode with no opposite goes to the last tool.
         globe.choose(Choice::Brush(Mode::Smooth));
         globe.switch(PenSwitch::Eraser);
@@ -845,7 +881,7 @@ mod tests {
         globe.brush.mountains_plateau = 0.4;
         globe.brush.mountains_valleys = 0.7;
         globe.brush.mountains_variance = 0.2;
-        globe.brush.mountains_subtract = true;
+        globe.brush.area_paint = AreaPaint::River;
         globe.brush.plateau_height_m = 2500.0;
         globe.brush.plateau_age_myr = 40.0;
         globe.brush.scarp_drop_m = 800.0;
@@ -914,7 +950,7 @@ mod tests {
         assert_eq!(next.brush.mountains_plateau, 0.4);
         assert_eq!(next.brush.mountains_valleys, 0.7);
         assert_eq!(next.brush.mountains_variance, 0.2);
-        assert!(next.brush.mountains_subtract);
+        assert_eq!(next.brush.area_paint, AreaPaint::River);
         assert_eq!(next.brush.plateau_height_m, 2500.0);
         assert_eq!(next.brush.plateau_age_myr, 40.0);
         assert_eq!(next.brush.trench_depth_m, 3200.0);

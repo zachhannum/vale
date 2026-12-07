@@ -24313,11 +24313,11 @@ fn the_brush_panel_has_the_settings_of_the_mountains_mode() {
     slide_to_end(&mut h, MOUNTAINS_VARIANCE, false);
     assert_eq!(h.state().globe.brush.mountains_variance, 0.0);
     // Add and Subtract choose what the band does to the area.
-    assert!(!h.state().globe.brush.mountains_subtract);
+    assert!(!h.state().globe.brush.area_subtract());
     tap(&mut h, MOUNTAINS_AREA_NAMES[1]);
-    assert!(h.state().globe.brush.mountains_subtract);
+    assert!(h.state().globe.brush.area_subtract());
     tap(&mut h, MOUNTAINS_AREA_NAMES[0]);
-    assert!(!h.state().globe.brush.mountains_subtract);
+    assert!(!h.state().globe.brush.area_subtract());
     // The seed stepper sets the seed of the world, as in the Warp mode.
     type_value(&mut h, "Brush seed", "999");
     assert_eq!(h.state().doc.project.world.seed, 999);

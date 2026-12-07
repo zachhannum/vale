@@ -21,7 +21,7 @@ use crate::globe::brush::{
     SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M,
     TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
 };
-use crate::globe::brush::{BrushSettings, brush_radius};
+use crate::globe::brush::{AreaPaint, BrushSettings, brush_radius};
 use crate::globe::combine::PolygonMode;
 use crate::globe::line::{DEFAULT_SMOOTHING, LineSettings};
 use crate::globe::snap;
@@ -3270,9 +3270,9 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         let brush = &mut state.globe.brush;
         let names = (&MOUNTAINS_AREA_LABELS[..], &MOUNTAINS_AREA_NAMES[..]);
         let choices = (panels::MOUNTAINS_AREA, names.0, names.1);
-        let active = usize::from(brush.mountains_subtract);
+        let active = usize::from(brush.area_subtract());
         if let Some(i) = widgets::segment_row(ui, controls, choices, active) {
-            brush.mountains_subtract = i == 1;
+            brush.area_paint = [AreaPaint::Add, AreaPaint::Subtract][i];
         }
         let defaults = BrushSettings::default();
         for (name, label, value, default) in [

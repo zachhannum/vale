@@ -150,6 +150,18 @@ pub const FRAME_PASSES: usize = 48;
 /// The most texels that the stamps of one frame cover.
 pub const FRAME_TEXELS: u64 = 40_000_000;
 
+/// What the band of a mode that paints an area does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AreaPaint {
+    /// The band joins the area.
+    #[default]
+    Add,
+    /// The band leaves the area.
+    Subtract,
+    /// The band paints a river. A mode with no rivers treats it as Add.
+    River,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BrushSettings {
     pub mode: Mode,
@@ -242,8 +254,8 @@ pub struct BrushSettings {
     /// How much of a wide area of the Mountains mode becomes a plateau, from 0
     /// to 1.
     pub mountains_plateau: f64,
-    /// The band of the Mountains mode leaves the area.
-    pub mountains_subtract: bool,
+    /// What the band of the Mountains mode and the Basin mode does.
+    pub area_paint: AreaPaint,
     /// How wide and deep the large valleys of the Mountains mode are, and
     /// how much its river basins differ in size, each from 0 to 1.
     pub mountains_valleys: f64,
@@ -392,7 +404,7 @@ impl Default for BrushSettings {
             range_spacing_km: 30.0,
             mountains_height_m: MOUNTAINS_HEIGHT_M,
             mountains_plateau: 0.0,
-            mountains_subtract: false,
+            area_paint: AreaPaint::Add,
             mountains_valleys: 0.3,
             mountains_variance: 0.5,
             basin_density_km: 40.0,
@@ -493,6 +505,11 @@ fn clamped(value: f64, limits: std::ops::RangeInclusive<f64>) -> f64 {
 const MIN_LOCK_RADIUS: f64 = 1e-4;
 
 impl BrushSettings {
+    /// The band of the area leaves the area.
+    pub fn area_subtract(&self) -> bool {
+        self.area_paint == AreaPaint::Subtract
+    }
+
     /// The zoom does not change the size of the mode, because the size sets
     /// the width of the ridge, of the swell, or of the trench.
     pub fn size_is_fixed(&self) -> bool {

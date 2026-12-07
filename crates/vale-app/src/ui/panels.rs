@@ -21,11 +21,11 @@ use super::{
 use vale_terrain::{FarSide, Mode, TRENCH_DIP_DEG, TrenchMargin};
 
 use crate::globe::brush::{
-    ABYSSAL_RATE_MM, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BRANCHING, CHANNEL_HELP, CHANNEL_KM,
-    EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND, HILL_LENGTH,
-    HILL_SCALE, HOTSPOT_SPEED, NOISE_GRAIN, OPACITY as BRUSH_OPACITY, RANGE_SPACING_KM,
-    RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, SCALE_KM,
-    SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG,
+    ABYSSAL_RATE_MM, AreaPaint, BASIN_AGE, BASIN_DENSITY, BASIN_LAKES, BRANCHING, CHANNEL_HELP,
+    CHANNEL_KM, EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, HILL_BEND,
+    HILL_LENGTH, HILL_SCALE, HOTSPOT_SPEED, NOISE_GRAIN, OPACITY as BRUSH_OPACITY,
+    RANGE_SPACING_KM, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM,
+    SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG,
     TERRACE_STEP_M, TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height, shape_text,
 };
 use crate::globe::combine::PolygonMode;
@@ -2036,8 +2036,8 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
         let brush = &mut globe.brush;
         ui.horizontal(|ui| {
             ui.label(MOUNTAINS_AREA);
-            ui.selectable_value(&mut brush.mountains_subtract, false, "Add");
-            ui.selectable_value(&mut brush.mountains_subtract, true, "Subtract");
+            ui.selectable_value(&mut brush.area_paint, AreaPaint::Add, "Add");
+            ui.selectable_value(&mut brush.area_paint, AreaPaint::Subtract, "Subtract");
         });
         for (label, value) in [
             (PLATEAU, &mut brush.mountains_plateau),
