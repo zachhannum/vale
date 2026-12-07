@@ -588,7 +588,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(line("key")[5..], ["base", "wet", "broken"]);
-        assert_eq!(line("rain_spread")[5..], ["0.15", "0.2", "0.15"]);
+        assert_eq!(line("rain_spread")[5..], ["0.3", "0.2", "0.3"]);
         assert_eq!(line("outcome")[5..], ["ok", "worse", "failed: panic"]);
         assert_eq!(line("met")[5..], ["1/1", "0/1", "0/0"]);
         assert_eq!(line("a")[1..5], ["Check a", "K", "≤ 2 K", "1.500"]);

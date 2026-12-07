@@ -64,11 +64,11 @@ const BYTES_PER_CELL: u64 = 64
     + 4
     + 16
     + 8
-    + 44
+    + 36
     + 16
     + 16
     + 16
-    + 128
+    + 64
     + 16
     + 16
     + 4
@@ -684,19 +684,12 @@ impl GpuPreviewModel {
                 }
             })
             .collect();
-        // The normal and the length of each edge, then the weights of the
-        // wind at the midpoint of each edge.
-        let faces: Vec<[[f32; 4]; 8]> = (0..n)
+        let faces: Vec<[[f32; 4]; 4]> = (0..n)
             .map(|i| {
                 let scale = 1.0 / (grid.area(i) * setup.radius_m);
-                let edges = grid.edges(i);
-                std::array::from_fn(|r| {
-                    if r < 4 {
-                        let v = edges[r].normal;
-                        [v[0], v[1], v[2], edges[r].length * scale].map(|x| x as f32)
-                    } else {
-                        humidity::edge_weights(&grid, i, r - 4).map(|x| x as f32)
-                    }
+                grid.edges(i).map(|e| {
+                    let v = e.normal;
+                    [v[0], v[1], v[2], e.length * scale].map(|x| x as f32)
                 })
             })
             .collect();
@@ -714,7 +707,7 @@ impl GpuPreviewModel {
         let step_uniform = gpu.uniform("isotherm step", &[0; size_of::<StepUniform>()]);
         let terrain = gpu.storage("isotherm terrain", bytemuck::cast_slice(&terrain));
         let state_buffer = gpu.storage("isotherm state", bytemuck::cast_slice(&cells));
-        let work = gpu.zeros("isotherm work", n as u64 * 44);
+        let work = gpu.zeros("isotherm work", n as u64 * 40);
         let partials = gpu.zeros(
             "isotherm partials",
             u64::from((n as u32).div_ceil(WIDE)) * 36,

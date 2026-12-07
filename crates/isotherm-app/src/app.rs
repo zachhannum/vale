@@ -1175,6 +1175,9 @@ impl IsothermApp {
         if let Some(layer) = args.layer {
             app.explore.layer = layer;
         }
+        if args.annual {
+            app.explore.period = isotherm_fields::Period::Year;
+        }
         if args.no_terrain_detail {
             app.explore.detail = false;
         }
@@ -1194,9 +1197,6 @@ impl IsothermApp {
         app.safe_area = args.safe_area;
         if let Some(view) = view {
             app.apply_view(&view);
-        }
-        if let Some(period) = args.period {
-            app.explore.period = period;
         }
         if start_screen {
             app.screen = Screen::Start;

@@ -108,6 +108,9 @@ pub struct Params {
     pub ground_exchange: f64,
     /// The surface resistance of vegetation with wet soil, in s/m.
     pub surface_resistance_s_m: f64,
+    /// The height in which the vapor pressure falls by a factor of 10, in
+    /// m, after Hann.
+    pub vapor_decade_m: f64,
     /// The weight of the air in the temperature 2 m above the ground, from
     /// the profile of the surface layer.
     pub screen_weight: f64,
@@ -296,6 +299,7 @@ impl Params {
             lapse_k_per_m: 6.5e-3,
             ground_exchange: 13.7,
             surface_resistance_s_m: 70.0,
+            vapor_decade_m: 6300.0,
             screen_weight: 0.55,
             tau0: 0.23,
             k_co2: 5.35 / 110.0,
@@ -317,7 +321,7 @@ impl Params {
             max_rotation_factor: 100.0,
             omega0: 7.292e-5,
             g0: 9.81,
-            humidity_depth_m: 2400.0,
+            humidity_depth_m: 2000.0,
             transport_depth_m: 820.0,
             exchange: 1.3e-3,
             gust_m_s: 5.0,
@@ -325,9 +329,9 @@ impl Params {
             field_capacity_kg: 150.0,
             wet_share: 0.75,
             rain_time_s: 7200.0,
-            rain_humidity: 0.71,
-            rain_spread: 0.15,
-            orographic: 1.5,
+            rain_humidity: 0.81,
+            rain_spread: 0.3,
+            orographic: 1.0,
             cloud_humidity: 0.25,
             cloud_humidity_shift: 0.1,
             cloud_speed: 0.01,
@@ -690,7 +694,7 @@ pub const HUMIDITY_CYCLES: usize = 3;
 /// The f64 buffers of a model for each cell, other than the ones of the
 /// ocean and the circulation: the terrain, the state, the water, the
 /// coupling, and the outputs.
-pub const F64_PER_CELL: usize = 65 + 3 * SNOW_BANDS;
+pub const F64_PER_CELL: usize = 64 + 3 * SNOW_BANDS;
 
 /// Takes the tag off a saved air of the SD model at face size `n`. An air of
 /// another length keeps its last value, so it does not fit the air of the
@@ -778,7 +782,6 @@ impl Model {
         fn air_flux(&self) -> &[f64];
         fn evaporation(&self) -> &[f64];
         fn surface_light_w(&self) -> &[f64];
-        fn ground_bound(&self) -> &[f64];
         fn evaporation_capped(&self) -> &[f64];
         fn air_2m_k(&self) -> &[f64];
         fn cloud_cover(&self) -> &[f64];

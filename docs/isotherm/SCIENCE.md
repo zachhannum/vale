@@ -512,7 +512,7 @@ The north wind at 10 m carries the Eulerian mean flux of the lower layer in the 
 
 The zonal model steps in sub-steps. Each sub-step is a three-stage Runge-Kutta step that keeps the total variation (Shu and Osher 1988).
 
-The damped mode, which gives the wind and the pressure that vary with longitude, is solved with restarted GMRES (Saad and Schultz 1986), with one V-cycle as the preconditioner, to a relative residual of 10⁻⁶. The wind of the damped mode takes the gradient of `η` from a weighted least-squares fit of a quadratic to the cells around each cell (the 4 neighbors and the cells at the corners, 4 or, at a corner of the cube, 3). Its error is of second order on each cell. Its pressure at the ground is `ρ g′ η / 2`: under a rigid lid with no flow of the whole column, a rise `η` of the interface changes the pressure at the ground by `ρ g′ η h₁ / H`.
+The damped mode, which gives the wind and the pressure that vary with longitude, is solved with restarted GMRES (Saad and Schultz 1986), with one V-cycle as the preconditioner, to a relative residual of 10⁻⁶. Its pressure at the ground is `ρ g′ η / 2`: under a rigid lid with no flow of the whole column, a rise `η` of the interface changes the pressure at the ground by `ρ g′ η h₁ / H`.
 
 Sources: Gent and McWilliams (1990), Green (1970), Held (1975), Held (2000), Held and Larichev (1996), Held and Suarez (1994), Saad and Schultz (1986), Shu and Osher (1988), Stone (1972), Stull (1988), Vallis (2017).
 
@@ -525,7 +525,7 @@ C = ρ_a H_q m(z)
 ρ_a = p_s / (R_d T_0)
 ```
 
-`H_q = 2,400 m` is the scale height of water vapor. Hartmann (2016) gives about 2 km. `H_q` is tuned inside 1,500 to 2,500 m. `ρ_a` is the density of the air at sea level, the same in all cells. `m(z)` is the share of the mass of the air above the mean height `z` of the cell, from the section "Snow, ice, and albedo feedback". A high cell thus holds less water above it. The column of a cell does not change in time, so the water of the air is conserved. On the Earth, `C q` is 24 kg/m² at sea level with `q = 0.01`.
+`H_q = 2,000 m` is the scale height of water vapor. Hartmann (2016) gives about 2 km. `ρ_a` is the density of the air at sea level, the same in all cells. `m(z)` is the share of the mass of the air above the mean height `z` of the cell, from the section "Snow, ice, and albedo feedback". A high cell thus holds less water above it. The column of a cell does not change in time, so the water of the air is conserved. On the Earth, `C q` is 24 kg/m² at sea level with `q = 0.01`.
 
 The winds carry the humidity, and the eddies mix it:
 
@@ -535,7 +535,7 @@ C ∂q/∂t = −∇·(ρ_a H_t m_e q u) + C K ∇²q + E − P
 
 `u` is the surface wind of the step. `H_t = 820 m` is the depth of the air that the surface wind moves. The return flow above that air carries less water, so `H_t` is less than `H_q`. `H_t` is tuned to the runoff of the land of the Earth preset. `m_e` is the smaller `m` of the two cells of an edge. Only the air above both cells crosses the edge, so a plateau takes less water from the low ground beside it. `K` is the diffusivity of moist static energy of each hemisphere, from the section "Transport of moist static energy".
 
-The transport is a first-order upwind step in flux form, so the water is conserved. The wind through an edge is the mean of the winds that the two cells reconstruct at the midpoint of the edge with their least-squares gradients. The convergence of the wind brings water to a cell. The sub-steps keep the outflow of each cell in one sub-step at most all of its water, with the mean wind of the month before. A sub-step never takes more than the water of a cell.
+The transport is a first-order upwind step in flux form, so the water is conserved. The convergence of the wind brings water to a cell. The sub-steps keep the outflow of each cell in one sub-step at most all of its water, with the mean wind of the month before. A sub-step never takes more than the water of a cell.
 
 The diffusion is an implicit step of `∂q/∂t = K ∇²q`. The multigrid of the energy balance solves it in 3 V-cycles, from no change. The solve finds the change of one step, so 3 V-cycles are sufficient. This step does not keep the water exactly, because the column `C` differs between cells. After the step, one factor on `q` in all cells gives back the water of the air before the step.
 
@@ -550,10 +550,10 @@ E = ρ_a C_E f_h sqrt(|u|² + w_g²) (1 − a) (q_s(T) − q)
 The ground of a land cell evaporates with the latent heat formula of tier 1, from the section "Energy balance of a cell":
 
 ```
-E = (k_g / c_p) f_h β β_W (q_s(T_g) − q_z)
+E = (k_g / c_p) f_h β β_W (q_s(T_g) − q)
 ```
 
-`k_g = ρ c_p C_H |U|` is the exchange constant of tier 1. `β = r_a / (r_a + r_s)` is the share of the evaporation of a wet surface with no resistance, with the resistance of the air `r_a = ρ_a c_p / k_g`, 90 s/m on the Earth, and the surface resistance `r_s = 70 s/m` of the reference crop of Allen et al. (1998), chapter 2, Eq. 5. Kelliher et al. (1995) give a largest surface conductance of about 20 mm/s for natural vegetation, or `r_s` of about 50 s/m, so 70 s/m is in the range of wet vegetation. On the Earth, `β` is 0.56. `β_W` is the wetness of the soil bucket of the section "Soil water and runoff". `T_g` is the temperature of the ground. `q_z` is the humidity at the height of the cell, from the section "Precipitation". The energy balance of the ground uses the same `β β_W` and the same `q_z` in its latent heat, so the ground pays for the water that it gives to the air. In the step of the temperature, `q` does not change with the temperature of the air. The moist static energy keeps the fixed relative humidity of tier 1.
+`k_g = ρ c_p C_H |U|` is the exchange constant of tier 1. `β = r_a / (r_a + r_s)` is the share of the evaporation of a wet surface with no resistance, with the resistance of the air `r_a = ρ_a c_p / k_g`, 90 s/m on the Earth, and the surface resistance `r_s = 70 s/m` of the reference crop of Allen et al. (1998), chapter 2, Eq. 5. Kelliher et al. (1995) give a largest surface conductance of about 20 mm/s for natural vegetation, or `r_s` of about 50 s/m, so 70 s/m is in the range of wet vegetation. On the Earth, `β` is 0.56. `β_W` is the wetness of the soil bucket of the section "Soil water and runoff". `T_g` is the temperature of the ground. The energy balance of the ground uses the same `β β_W` and the same `q` in its latent heat, so the ground pays for the water that it gives to the air. In the step of the temperature, `q` does not change with the temperature of the air. The moist static energy keeps the fixed relative humidity of tier 1.
 
 The step takes the evaporation implicitly, so that a long step stays stable:
 
@@ -568,14 +568,12 @@ The open water of a sea cell with no ice evaporates at most the equilibrium evap
 ```
 E ≤ min(α ε / (1 + ε), 1) A / L_v
 ε = (L_v / c_p) dq_s/dT
-A = max(0, S_s + F_o)
+A = S_s + max(0, F_o)
 ```
 
-`α = 1.26` is the factor of Priestley and Taylor (1972) for a wet surface. `ε` is the ratio `s / γ` of the slope of the saturation to the psychrometric constant, at the temperature of the water. Above about 30 °C, `α ε / (1 + ε)` is above 1, and the factor 1 keeps `L_v E` at most `A`. `S_s` is the light that the open water absorbs in the step. `F_o` is the heat that the currents, the diffusion of the mixed layer, and the convective mixing of the deep layer (Codron 2012, Sect. 2.3) bring to the cell in the step, from the section "Ocean currents". `F_o` is negative where the sea gives heat to its neighbors, so `A` is the energy budget of the surface with the heat divergence of the sea, and the sum of `A` over the sea is about the sum of `S_s`. The bound applies after the transport of the heat of the sea, and it takes the evaporation above the bound out of the humidity of the cell.
+`α = 1.26` is the factor of Priestley and Taylor (1972) for a wet surface. `ε` is the ratio `s / γ` of the slope of the saturation to the psychrometric constant, at the temperature of the water. Above about 30 °C, `α ε / (1 + ε)` is above 1, and the factor 1 keeps `L_v E` at most `A`. `S_s` is the light that the open water absorbs in the step. `F_o` is the heat that the currents, the diffusion of the mixed layer, and the convective mixing of the deep layer (Codron 2012, Sect. 2.3) bring to the cell in the step, from the section "Ocean currents". The bound applies after the transport of the heat of the sea, and it takes the evaporation above the bound out of the humidity of the cell.
 
 The equilibrium evaporation is the rate of a wet surface with little advection of dry air. The model uses it as an upper bound, not as the rate. `A` has no net infrared of the surface, because the open water shares the temperature of its air, so the model has no net infrared between them. `A` has no heat that the column stores or gives up, because the column loses most of its heat to space and to the transport of the air. The bound is thus looser than the equilibrium evaporation of the net radiation, and it does not bound the evaporation of a warming season. On the Earth preset, it bounds few steps of the sea cells. On a tidally locked Earth, it bounds the evaporation of the day side.
-
-The ground of a land cell has the same bound, with `A = S_g`, the light that the ground absorbs in the step, and `ε` at the temperature of the air at the height of the cell. The bound applies twice. In the energy balance of the ground, a latent heat above `L_v` times the bound stays at that value, with no derivative by the temperatures. In the step of the water, the evaporation is at most the same bound, from the temperatures of the energy step. With no bound on the ground, the rain of the air heats the ground, and the ground gives the heat back as evaporation: on a tidally locked Earth at grid 16, the global `L_v P` is then above the light that the surface absorbs.
 
 In the frame of the moist static energy, the latent heat of the evaporation of the sea goes into the air of the same cell. So the bound does not cool the surface. It keeps the air drier than the bulk formula would.
 
@@ -588,7 +586,7 @@ Water falls when the air saturates. The wind that climbs a slope lifts the air, 
 ```
 P = min(C q_z / Δt, E(q_z − RH_P q_s', b) (1 − exp(−Δt / τ_P)) C / Δt)
 q_z = q exp(−z / H_q)
-q_s' = q_s(T_a) exp(−u·∇z_s c_oro τ_P / H_s)
+q_s' = q_s(T_a) exp(−max(0, u·∇z_s) c_oro τ_P / H_s)
 H_s = q_s / (Γ dq_s/dT)
 ```
 
@@ -601,11 +599,11 @@ E = b (r + (1 − r)³ / 6)       for 0 < r < 1
 E = x                          for r ≥ 1
 ```
 
-So a part of the cell rains while the mean humidity is below `RH_P q_s`, down to `(RH_P − γ) q_s`. Rosch et al. (2015) list the half-widths `γ q_s` of the schemes that scale the spread with `q_s`: `γ` is 0.075 to 0.1 near the ground and 0.15 to 0.3 in the free troposphere. The model takes `γ = 0.15`, the bottom of the range of the free troposphere, from the tuning.
+So a part of the cell rains while the mean humidity is below `RH_P q_s`, down to `(RH_P − γ) q_s`. Rosch et al. (2015) list the half-widths `γ q_s` of the schemes that scale the spread with `q_s`: `γ` is 0.075 to 0.1 near the ground and 0.15 to 0.3 in the free troposphere. The model takes `γ = 0.3`, the top of that range, because its rain comes from the free troposphere.
 
-In Smith (1990), the spread is about the saturation `q_s`, so condensation starts at a critical relative humidity `RH_c = 1 − γ`, which is 0.7 to 0.85. The model puts the spread about `RH_P q_s`, so its rain starts at a relative humidity of 0.56, below that range. `RH_P` and `γ` are both tuned.
+In Smith (1990), the spread is about the saturation `q_s`, so condensation starts at a critical relative humidity `RH_c = 1 − γ`, which is 0.7 to 0.85. The model puts the spread about `RH_P q_s`, so its rain starts at a relative humidity of 0.51, below that range. `RH_P` and `γ` are both tuned. With the spread about `q_s` and `γ = 0.3`, the Earth preset at 32 gets 52.6 % in the main Köppen classes, against 59.5 % with the model values, and 3.9 % of the land of the world Naos gets less than 1 mm a year, against 1.4 %.
 
-`T_a = T_r − Γ z` is the free air at the mean height `z` of the cell. The humidity `q` of the model is the humidity of sea level, as its temperature `T` is. At the height of the cell, the humidity is `q_z`, with the scale height `H_q` of the column, from the section "Humidity and evaporation". Rain, clouds, the infrared, and the evaporation and latent heat of the ground all take `q_z`. The water of the column stays `C q`. The rain comes from the free troposphere. In the tropics, gravity waves remove the gradients of the temperature of the free troposphere, so that temperature changes little along a latitude (Sobel and Bretherton 2000, the weak temperature gradient). The approximation needs flows smaller than the deformation radius (Polvani and Sobel 2002). The rotation traps the gravity waves within the equatorial deformation radius `L = sqrt(c / β)` of the equator (Matsuno 1966; Gill 1980). So the temperature of the rain is a blend of a mean temperature `T̄` and the temperature `T` of the cell:
+`T_a = T_r − Γ z` is the free air at the mean height `z` of the cell. The humidity `q` of the model is the humidity of sea level, as its temperature `T` is. At the height of the cell, the humidity is `q_z`. Hann gives the vapor pressure of the free air as `e = e_0 10^(−z / 6300 m)`, so its scale height is `H_e = 6300 m / ln 10 = 2736 m`. The constant of Hann is not yet checked against the book. It comes from texts that cite it. The specific humidity is `q ∝ e / p`, so `H_q = 1 / (1 / H_e − 1 / H_p)`, with the scale height of the pressure `H_p = R T_0 / g`. On the Earth, `H_p` is 8.4 km and `H_q` is 4.1 km. Rain, clouds, the infrared, and the evaporation and latent heat of the ground all take `q_z`. The water of the column stays `C q`. The rain comes from the free troposphere. In the tropics, gravity waves remove the gradients of the temperature of the free troposphere, so that temperature changes little along a latitude (Sobel and Bretherton 2000, the weak temperature gradient). The approximation needs flows smaller than the deformation radius (Polvani and Sobel 2002). The rotation traps the gravity waves within the equatorial deformation radius `L = sqrt(c / β)` of the equator (Matsuno 1966; Gill 1980). So the temperature of the rain is a blend of a mean temperature `T̄` and the temperature `T` of the cell:
 
 ```
 T_r = s T̄ + (1 − s) T
@@ -623,13 +621,13 @@ K_j = exp(−(y − y_j)² / 2L²)
 
 `j` is a band of 2° of latitude, with the center `y_j`. `A_i`, `P_i`, and `T_i` are the area, the rain of the step before, and the sea-level temperature of cell `i`. The width of 2° of the bands is a numerical choice. With no rain within the deformation radius, `P_i` is 1. A planet with no rotation has one `T̄` for the whole planet. The cloud cover of the section "Clouds" takes the temperature `T` of the cell.
 
-In a cold run of the Earth preset at 32, the share of the land below 10 mm a year is 0.85 %, and Beck et al. (2023) give 1.13 % on the same cells. On the tidally locked preset, the rain falls on the day side, and the night side is dry, as in Merlis and Schneider (2010). `τ_P = 2 h` is the time scale of rain. A step of the Earth is about a day, so nearly all the water above `RH_P q_s` falls in one step. `RH_P = 0.71` is tuned with `γ`, `H_q`, and `c_oro` to the Köppen score and the checks of the Earth preset. The Earth preset at 32 gives a global mean precipitation of 2.7 mm/day, and GPCP gives 2.7 mm/day (Adler et al. 2018).
+In cold runs of the Earth preset at 32, the share of the land below 10 mm a year is 2.85 % with `T`, 2.42 % with `T_r`, and 1.57 % with the mean of the band, weighted by area, at all latitudes. Beck et al. (2023) give 1.26 %. On the tidally locked preset, the rain falls on the day side, and the night side is dry, as in Merlis and Schneider (2010). `τ_P = 2 h` is the time scale of rain. A step of the Earth is about a day, so nearly all the water above `RH_P q_s` falls in one step. `RH_P = 0.81` is tuned with `γ` to the Köppen score and the checks of the Earth preset. The Earth preset at 32 gives a global mean precipitation of 1.9 mm/day, and GPCP gives 2.7 mm/day (Adler et al. 2018).
 
-A slope lifts the air by `u·∇z_s c_oro τ_P` in the time of the rain, and the saturation falls with the scale height `H_s` of `q_s` along the lapse rate `Γ`, which is about 2.4 km at 288 K. So only humid air rains on a slope, and dry air does not, as in the saturated upstream air of Smith and Barstad (2004). `z_s` is the mean height of the cells. Its gradient is the least-squares gradient of the grid. The air that leaves the slope has lost its water, so a rain shadow forms on the far side. Air that sinks on a lee slope warms along the same lapse rate, so the same formula raises its `q_s`, and the lee rains less. In the linear theory of Smith and Barstad (2004), the descent of the lee is the sink of the condensate.
+A slope lifts the air by `u·∇z_s c_oro τ_P` in the time of the rain, and the saturation falls with the scale height `H_s` of `q_s` along the lapse rate `Γ`, which is about 2.4 km at 288 K. So only humid air rains on a slope, and dry air does not, as in the saturated upstream air of Smith and Barstad (2004). `z_s` is the mean height of the cells. Its gradient is the least-squares gradient of the grid. The air that leaves the slope has lost its water, so a rain shadow forms on the far side. Sinking air keeps `q_s`.
 
 The precipitation of a step comes from `q` at the start of the step. The rain of a step takes at most the water of the column.
 
-Sources: Smith (1990), Rosch et al. (2015), Smith and Barstad (2004), Roe (2005), Adler et al. (2018), Sobel and Bretherton (2000), Polvani and Sobel (2002), Matsuno (1966), Gill (1980), Beck et al. (2023).
+Sources: Smith (1990), Rosch et al. (2015), Smith and Barstad (2004), Hann (1906), Roe (2005), Adler et al. (2018), Sobel and Bretherton (2000), Polvani and Sobel (2002), Matsuno (1966), Gill (1980), Beck et al. (2023).
 
 ### Rain and snow
 
@@ -877,15 +875,16 @@ Sources: Smith and Barstad (2004), Bolton (1980), Stull (2017), Tobler (1979).
 
 | Constant | Value | Origin |
 | --- | --- | --- |
-| `H_q` | 2,400 m | Hartmann (2016) gives about 2 km. Tuned |
+| `H_q` | 2,000 m | Hartmann (2016) |
 | `H_t` | 820 m | Tuned to the runoff and the precipitation of the Earth preset |
 | `C_E`, `w_g` | 1.3 × 10⁻³, 5 m/s | Within the spread of DeCosmo et al. (1996), and the gust speed of "Ocean currents" |
 | `f_h` | 0.5, 1, 1.5 | The Humidity setting |
 | `W_fc`, share of `W_fc` for a wet soil | 150 kg/m², 0.75 | Manabe (1969) |
 | `τ_P` | 2 h | Shorter than a step, so the excess falls in one step |
-| `RH_P` | 0.71 | Tuned with `γ`, `H_q`, and `c_oro` to the Köppen score and the checks |
-| `γ` | 0.15 | The bottom of the range of the free troposphere in Rosch et al. (2015), after Smith (1990). Tuned with `RH_P` |
-| `c_oro` | 1.5 | Tuned. 1 makes the time of the lift the time of the rain `τ_P` |
+| `RH_P` | 0.81 | Tuned with `γ` to the Köppen score and the checks |
+| `γ` | 0.3 | The top of the range of the free troposphere in Rosch et al. (2015), after Smith (1990). Tuned with `RH_P` |
+| `c_oro` | 1 | The time of the lift is the time of the rain `τ_P` |
+| `H_e` | 6300 m / ln 10 | Hann |
 | `r_s` | 70 s/m | Allen et al. (1998); Kelliher et al. (1995) give about 50 s/m |
 | Bounds of the `RH` of the infrared | 0.05, 1 | Numerical limit, and the saturation |
 | Band of `T̄` | 2° of latitude | Numerical choice |
@@ -911,7 +910,7 @@ An experiment can change only these constants, and only inside their ranges. A r
 
 | Constant | Field of `Params` | Earth value | Range | Origin of the range |
 | --- | --- | --- | --- | --- |
-| `γ` | `rain_spread` | 0.15 | 0.15 to 0.3 | Rosch et al. (2015), after Smith (1990): 0.15 to 0.3 in the free troposphere, the `γ` of the model |
+| `γ` | `rain_spread` | 0.3 | 0.15 to 0.3 | Rosch et al. (2015), after Smith (1990): 0.15 to 0.3 in the free troposphere, the `γ` of the model |
 | `H_d` | `ocean_deep_m` | 350 m | 150 to 350 m | Codron (2012, Sect. 2.3) |
 | `C_E` | `exchange` | 1.3 × 10⁻³ | 0.9 × 10⁻³ to 1.5 × 10⁻³ | Tuned. The range holds the values of DeCosmo et al. (1996) |
 | The factor 3 of `D` | `eddy_factor` | 3 | 1.5 to 4.5 | Tuned |
@@ -925,10 +924,10 @@ An experiment can change only these constants, and only inside their ranges. A r
 | `A_0` | `air_absorption` | 0.25 | 0.2 to 0.3 | Tuned |
 | `A_max` | `max_ice_fraction` | 0.89 | 0.8 to 0.95 | Tuned |
 | `RH` | `relative_humidity` | 0.8 | 0.7 to 0.9 | Tuned |
-| `H_q` | `humidity_depth_m` | 2,400 m | 1,500 to 2,500 m | Tuned |
+| `H_q` | `humidity_depth_m` | 2,000 m | 1,500 to 2,500 m | Tuned |
 | `H_t` | `transport_depth_m` | 820 m | 500 to 2,000 m | Tuned |
-| `RH_P` | `rain_humidity` | 0.71 | 0.7 to 0.9 | Tuned |
-| `c_oro` | `orographic` | 1.5 | 0.5 to 1.5 | Tuned |
+| `RH_P` | `rain_humidity` | 0.81 | 0.7 to 0.9 | Tuned |
+| `c_oro` | `orographic` | 1 | 0.5 to 1.5 | Tuned |
 | `RH_c0` | `cloud_humidity` | 0.25 | 0.15 to 0.35 | Tuned |
 | `c_0` | `mean_cloud` | 0.6 | 0.5 to 0.7 | Tuned |
 | `Δτ_c` | `cloud_tau` | 0.22 | 0.15 to 0.3 | Tuned |
@@ -1233,6 +1232,8 @@ Godfrey, J. S. (1989). A Sverdrup model of the depth-integrated flow for the wor
 Golub, G. H., & Van Loan, C. F. (2013). Matrix Computations (4th ed.). Johns Hopkins University Press.
 
 Green, J. S. A. (1970). Transfer properties of the large-scale eddies and the general circulation of the atmosphere. Quarterly Journal of the Royal Meteorological Society, 96(408), 157–185. https://doi.org/10.1002/qj.49709640802
+
+Hann, J. (1906). Lehrbuch der Meteorologie (2nd ed.). Tauchnitz.
 
 Hartmann, D. L. (2016). Global Physical Climatology (2nd ed.). Elsevier.
 

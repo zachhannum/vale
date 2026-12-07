@@ -125,9 +125,6 @@ pub struct PreviewModel {
     /// The light that the surface of each cell absorbs in the step, in
     /// W/m².
     surface_light: Vec<f64>,
-    /// The equilibrium evaporation of the light of the ground of each land
-    /// cell in the step, in kg/(m² s), which bounds its evaporation.
-    ground_most: Vec<f64>,
     /// 1 where the equilibrium evaporation bounds the evaporation of the
     /// open sea in the step, else 0.
     capped: Vec<f64>,
@@ -198,12 +195,6 @@ impl PreviewModel {
         &self.surface_light
     }
 
-    /// The bound on the evaporation of the ground of each land cell in the
-    /// last step, in kg/(m² s).
-    pub fn ground_bound(&self) -> &[f64] {
-        &self.ground_most
-    }
-
     /// 1 for each cell where the equilibrium evaporation bounded the
     /// evaporation of the open sea in the last step, else 0.
     pub fn evaporation_capped(&self) -> &[f64] {
@@ -261,7 +252,6 @@ impl PreviewModel {
             precip: zeros(),
             evap: zeros(),
             surface_light: zeros(),
-            ground_most: zeros(),
             capped: zeros(),
             snowfall: zeros(),
             runoff: zeros(),
@@ -600,12 +590,7 @@ impl PreviewModel {
                     s.height_m[i],
                     s.humidity_scale_m,
                 );
-                // The latent heat of the ground is at most the equilibrium
-                // evaporation of the light that the ground absorbs.
-                let most = water::equilibrium_evaporation(&p, saturation(ts, ps).1, to_ground);
-                self.ground_most[i] = most;
-                let (flux, fg, fa) =
-                    s.ground_flux_with(&lw, tg, ts, wetness, cloud, q, p.lv * most);
+                let (flux, fg, fa) = s.ground_flux_with(&lw, tg, ts, wetness, cloud, q);
                 let (w, wg, wa) = s.window_at(&lw, tg, ts, cloud);
                 let a = p.land_capacity / dt + fg + wg;
                 let rg = to_ground - flux - w;
@@ -813,12 +798,8 @@ impl PreviewModel {
                 let q = mo.humidity[i];
                 let (mut next, mut evaporation) =
                     water::column_step(q, qs / f, rate * f, precip, s.column(i), dt);
-                // The evaporation is at most the equilibrium evaporation of
-                // the light that the ground absorbs, and at most the water
-                // of the soil.
-                let most = self.ground_most[i];
-                if evaporation > most || dt * evaporation > soil + inflow {
-                    evaporation = most.min((soil + inflow) / dt);
+                if dt * evaporation > soil + inflow {
+                    evaporation = (soil + inflow) / dt;
                     next = q + dt * (evaporation - precip) / s.column(i);
                 }
                 mo.humidity[i] = next.max(0.0);
@@ -916,7 +897,7 @@ impl PreviewModel {
 
     /// Takes back the evaporation of the open sea above the equilibrium
     /// evaporation of the energy of its surface: the light that it absorbs
-    /// and the heat that the currents brought to or took from the cell in the step, which
+    /// and the heat that the currents brought to the cell in the step, which
     /// `transport_ocean_heat` leaves in `h`.
     fn bound_sea_evaporation(&mut self) {
         let s = &self.setup;
@@ -929,7 +910,7 @@ impl PreviewModel {
                 continue;
             }
             let dqs = saturation(st.temperature[i], s.atmosphere.surface_pressure_pa).1;
-            let available = self.surface_light[i] + self.h[i];
+            let available = self.surface_light[i] + self.h[i].max(0.0);
             let most = water::equilibrium_evaporation(p, dqs, available);
             let excess = self.evap[i] - most;
             if excess > 0.0 {
@@ -1259,7 +1240,6 @@ impl PreviewModel {
             &self.precip,
             &self.evap,
             &self.surface_light,
-            &self.ground_most,
             &self.capped,
             &self.snowfall,
             &self.runoff,

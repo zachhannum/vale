@@ -51,7 +51,7 @@ struct Consts {
     // The conductance of the mixed layer, `k`, in W/(m² K) on the unit
     // sphere.
     ocean_k: f32,
-    // The column of humid air `ρ_a H_q`, in kg/m².
+    // The column of humid air `ρ_a H_q`, in kg/m², and `ρ_a`, in kg/m³.
     column: f32,
     // The scale height of the specific humidity, in m.
     humidity_scale: f32,
@@ -180,8 +180,6 @@ struct Work {
     light: f32,
     // The evaporation of a sea cell in the step, in kg/(m² s).
     evap: f32,
-    // The bound on the evaporation of the ground, in kg/(m² s).
-    most: f32,
     melt: u32,
 }
 
@@ -325,10 +323,7 @@ struct Rates {
 @group(0) @binding(22) var<storage, read_write> wind_v: array<vec4<f32>>;
 // The outward normal of each edge, and its length over the area of the
 // cell and the radius, in 1/m.
-// The outward normal and the length over the area of each edge, then the
-// weights of the differences to the four neighbors in the wind at the
-// midpoint of each edge.
-@group(0) @binding(23) var<storage, read> faces: array<array<vec4<f32>, 8>>;
+@group(0) @binding(23) var<storage, read> faces: array<array<vec4<f32>, 4>>;
 // The share of the humidity of each cell that leaves through each edge in
 // each second, in 1/s.
 @group(0) @binding(24) var<storage, read_write> outflow: array<vec4<f32>>;
@@ -538,23 +533,18 @@ fn through_air(ta: f32, cloud: f32, rh: f32) -> f32 {
 // `cloud`, and its derivatives by `tg` and by `ta`. The infrared takes the
 // relative humidity `rh`, and the latent heat the humidity of tier 1.
 fn ground_flux(tg: f32, ta: f32, wetness: f32, cloud: f32, rh: f32) -> vec3<f32> {
-    return surface_flux(tg, ta, wetness, cloud, rh, C.rh * saturation_setup(ta), 3.0e38);
+    return surface_flux(tg, ta, wetness, cloud, rh, C.rh * saturation_setup(ta));
 }
 
-// `ground_flux` with the humidity of the air and its derivative by `ta`. A
-// latent heat above `most` stays at `most`.
-fn surface_flux(tg: f32, ta: f32, wetness: f32, cloud: f32, rh: f32, q: vec2<f32>, most: f32) -> vec3<f32> {
+// `ground_flux` with the humidity of the air and its derivative by `ta`.
+fn surface_flux(tg: f32, ta: f32, wetness: f32, cloud: f32, rh: f32, q: vec2<f32>) -> vec3<f32> {
     let sg = saturation_setup(tg);
     let emissivity = 1.0 - through_air(ta, cloud, rh);
     let k = C.ground_exchange;
     let wet = k / C.cp * C.lv * wetness;
-    var latent = vec3(wet * (sg.x - q.x), wet * sg.y, wet * q.y);
-    if latent.x > most {
-        latent = vec3(most, 0.0, 0.0);
-    }
-    let flux = k * (tg - ta) + latent.x + emissivity * SIGMA * (tg * tg * tg * tg - ta * ta * ta * ta);
-    let fg = k + latent.y + 4.0 * emissivity * SIGMA * tg * tg * tg;
-    let fa = -k - latent.z - 4.0 * emissivity * SIGMA * ta * ta * ta;
+    let flux = k * (tg - ta) + wet * (sg.x - q.x) + emissivity * SIGMA * (tg * tg * tg * tg - ta * ta * ta * ta);
+    let fg = k + wet * sg.y + 4.0 * emissivity * SIGMA * tg * tg * tg;
+    let fa = -k - wet * q.y - 4.0 * emissivity * SIGMA * ta * ta * ta;
     return vec3(flux, fg, fa);
 }
 
@@ -672,10 +662,9 @@ fn height_share(z: f32) -> f32 {
 }
 
 // The saturation humidity `s.x`, with its slope `s.y`, of air that the
-// upslope wind `up`, in m/s, lifts in the time of the lift. Sinking air
-// warms, so its saturation rises.
+// upslope wind `up`, in m/s, lifts in the time of the lift.
 fn lifted_saturation(s: vec2<f32>, up: f32) -> f32 {
-    if s.y <= 0.0 {
+    if up <= 0.0 || s.y <= 0.0 {
         return s.x;
     }
     let scale = s.x / (C.lapse * s.y);
@@ -695,13 +684,6 @@ fn cloud_cover(rh: f32, w: f32, p: f32) -> f32 {
         convective = clamp(C.convective_a + C.convective_b * log(mm), 0.0, C.max_convective);
     }
     return max(humid * humid, convective);
-}
-
-// The equilibrium evaporation of Priestley and Taylor (1972) of the energy
-// `available` at the temperature `t`, in kg/m²/s.
-fn equilibrium(t: f32, available: f32) -> f32 {
-    let e = C.lv / C.cp * saturation(t).y;
-    return min(C.priestley_taylor * e / (1.0 + e), 1.0) * max(available, 0.0) / C.lv;
 }
 
 // The humidity of the column `column`, in kg/m², after a step with the
@@ -798,7 +780,7 @@ fn physics(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocati
         var clear_olr = (olr(ts, 0.0, rh).x - o.x) * area;
         light = sun * area;
         let sat = saturation(t);
-        var w = Work(sun, C.cp * (t - 273.15) + C.lv * C.rh * sat.x, 0.0, 0.0, 0.0, 0.0, 0.0, sun * op.z, 0.0, 0.0, 0u);
+        var w = Work(sun, C.cp * (t - 273.15) + C.lv * C.rh * sat.x, 0.0, 0.0, 0.0, 0.0, 0.0, sun * op.z, 0.0, 0u);
         let dh = C.cp + C.lv * C.rh * sat.y;
         let surface = select(C.ocean_capacity, 0.0, land || ice > 0.0);
         var net = sun * (1.0 - albedo) - o.x;
@@ -807,10 +789,8 @@ fn physics(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocati
             let to_ground = sun * op.y;
             w.light = to_ground;
             let tg = st.g;
-            // The latent heat takes the humidity of the model, and it is at
-            // most the equilibrium evaporation of the light of the ground.
-            w.most = equilibrium(ts, to_ground);
-            let gf = surface_flux(tg, ts, C.ground_wetness * wetness(wt.y), cloud, rh, vec2(q_cell, 0.0), C.lv * w.most);
+            // The latent heat takes the humidity of the model.
+            let gf = surface_flux(tg, ts, C.ground_wetness * wetness(wt.y), cloud, rh, vec2(q_cell, 0.0));
             let wn = window(tg, ts, cloud, rh);
             let a = C.land_capacity / C.dt + gf.y + wn.y;
             let rg = to_ground - gf.x - wn.x;
@@ -1082,11 +1062,8 @@ fn update(@builtin(global_invocation_id) id: vec3<u32>) {
         // The ground meets the humidity at its height, `f q`.
         let f = height_share(tr.height);
         var col = column_step(q, saturation(tg).x / f, rate * f, precip, column);
-        // At most the equilibrium evaporation of the light of the ground,
-        // and at most the water of the soil.
-        let most = work[i].most;
-        if col.y > most || C.dt * col.y > soil + inflow {
-            col.y = min(most, (soil + inflow) / C.dt);
+        if C.dt * col.y > soil + inflow {
+            col.y = (soil + inflow) / C.dt;
             col.x = q + C.dt * (col.y - precip) / column;
         }
         wt.x = max(col.x, 0.0);
@@ -1484,7 +1461,7 @@ fn ocean_mix(@builtin(global_invocation_id) id: vec3<u32>) {
 
 // Takes back the evaporation of the open sea above the equilibrium
 // evaporation of the energy of its surface: the light that it absorbs and
-// the heat that the currents brought to or took from the cell in the step.
+// the heat that the currents brought to the cell in the step.
 @compute @workgroup_size(64)
 fn bound_sea(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
@@ -1496,7 +1473,9 @@ fn bound_sea(@builtin(global_invocation_id) id: vec3<u32>) {
     if ocean[i].water == OPEN {
         gain = (C.air_capacity + C.ocean_capacity) * (t - ocean[i].before) / C.dt;
     }
-    let most = equilibrium(t, work[i].light + gain);
+    let available = max(work[i].light + max(gain, 0.0), 0.0);
+    let e = C.lv / C.cp * saturation(t).y;
+    let most = min(C.priestley_taylor * e / (1.0 + e), 1.0) * available / C.lv;
     let excess = work[i].evap - most;
     if excess > 0.0 {
         let column = C.column * terrain[i].slope.w;
@@ -1876,16 +1855,6 @@ fn rain_mix(
     }
 }
 
-// The wind of cell `i` at the midpoint of its edge `k`, from its
-// least-squares gradient.
-fn wind_at_edge(i: u32, k: u32) -> vec3<f32> {
-    let u = wind_v[i].xyz;
-    let n = edges[i].n;
-    let w = faces[i][4u + k];
-    return u + w.x * (wind_v[n.x].xyz - u) + w.y * (wind_v[n.y].xyz - u)
-        + w.z * (wind_v[n.z].xyz - u) + w.w * (wind_v[n.w].xyz - u);
-}
-
 // The rates of the transport of the humidity from the wind of the step,
 // and the precipitation and the cloud cover of each cell. The outflow of a
 // cell in a sub-step takes at most all of its water.
@@ -1902,9 +1871,7 @@ fn prepare(@builtin(global_invocation_id) id: vec3<u32>) {
     var divergence = 0.0;
     var out = vec4(0.0);
     for (var k = 0u; k < 4u; k++) {
-        let j = e.n[k];
-        let b = (tr.back >> (2u * k)) & 3u;
-        let speed = dot(0.5 * (wind_at_edge(i, k) + wind_at_edge(j, b)), f[k].xyz);
+        let speed = dot(0.5 * (u + wind_v[e.n[k]].xyz), f[k].xyz);
         divergence += speed * f[k].w;
         // The air above both cells crosses the edge.
         let over = min(tr.slope.w, terrain[e.n[k]].slope.w) / tr.slope.w;

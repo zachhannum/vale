@@ -1023,18 +1023,12 @@ fn precipitation_checks(c: &Cells) -> Vec<Check> {
         let (a, b) = (share(&m)?, share(&o)?);
         let note = format!("model {a:.2} %, observed {b:.2} %");
         if a == 0.0 && b == 0.0 {
-            return Ok((1.0, note));
+            Ok((1.0, note))
+        } else if a == 0.0 || b == 0.0 {
+            Err(format!("dry land on one side only: {note}"))
+        } else {
+            Ok(((a / b).max(b / a), note))
         }
-        // A share of 0 counts as the share of the smallest land cell, the
-        // least dry land that the grid shows.
-        let total: f64 = w.iter().sum();
-        let cell = w
-            .iter()
-            .filter(|&&v| v > 0.0)
-            .fold(f64::INFINITY, |x, &v| x.min(v));
-        let least = 100.0 * cell / total;
-        let (a, b) = (a.max(least), b.max(least));
-        Ok(((a / b).max(b / a), note))
     };
     let result = dry();
     let mut check = Check::new(
