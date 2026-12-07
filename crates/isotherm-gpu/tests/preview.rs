@@ -528,7 +528,7 @@ fn a_state_that_is_not_finite_ends_the_run_with_its_value_and_place() {
 fn the_memory_of_a_gpu_run_matches_its_estimate() {
     use isotherm_sim::Stepper;
     for n in [16, 32] {
-        // A world of sea has no factors of the gyres.
+        // A world of sea has no factors of the gyres, and so no rows in them.
         let mut world = isotherm_world::World::flat("Ocean", isotherm_world::Planet::earth(), 16);
         world.terrain.sea_level_m = 100.0;
         let mut model = GpuPreviewModel::new(gpu(), &world, n).unwrap();
@@ -539,7 +539,9 @@ fn the_memory_of_a_gpu_run_matches_its_estimate() {
             gpu.abs_diff(estimate) * 100 < estimate,
             "n={n}: {gpu} {estimate}"
         );
-        let heap = model.heap_bytes() + isotherm_sim::gyre::factor_bytes(n);
+        // The factors of the gyres and the row of each of their cells.
+        let m = isotherm_sim::gyre::face_size(n);
+        let heap = model.heap_bytes() + isotherm_sim::gyre::factor_bytes(n) + (24 * m * m) as u64;
         let estimate = GpuPreviewModel::host_bytes(n);
         eprintln!("n={n}: {heap} bytes on the heap, {estimate} estimated");
         assert!(heap.abs_diff(estimate) * 2000 < estimate, "n={n}");
