@@ -20,7 +20,7 @@ use isotherm_sim::model::SNOW_BANDS;
 use isotherm_sim::preview::{
     ANVIL_TOP_K, CONVERGENCE_SMOOTH_PASSES, EIS_HUMIDITY, EIS_LOW_MAX, LAND_WEIGHT_MAX,
     LAND_WEIGHT_MIN, LCL_REFERENCE_M, LOW_CLOUD_TOP_M, RAIN_BANDS, RAIN_HEAT_MEMORY_DAYS,
-    WARM_SECTOR_MIXING_M, carry_len, rain_band, rain_kernel, rain_share, untag_air,
+    WARM_SECTOR_MIXING_KM, carry_len, rain_band, rain_kernel, rain_share, untag_air,
 };
 use isotherm_sim::water::DAY_S;
 use isotherm_sim::zonal::BANDS;
@@ -325,7 +325,7 @@ fn consts(setup: &Setup, count: usize, band_w: [f64; 4]) -> Consts {
         setup.lapse * LOW_CLOUD_TOP_M,
         EIS_LOW_MAX,
         EIS_HUMIDITY,
-        0.5 * WARM_SECTOR_MIXING_M * 1000.0 / (2f64.to_radians() * setup.radius_m),
+        0.5 * WARM_SECTOR_MIXING_KM * 1000.0 / (2f64.to_radians() * setup.radius_m),
         0.0,
         0.0,
     ];

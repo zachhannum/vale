@@ -38,14 +38,15 @@ pub const ANVIL_TOP_K: f64 = 220.0;
 /// The height of the top of the low cloud of the stability, in m: the
 /// `cloud_top_m` of the other clouds. Tuned.
 pub const LOW_CLOUD_TOP_M: f64 = 4077.0;
-/// The largest low cloud of the inversion strength. Tuned.
+/// The largest low cloud of the inversion strength. The fit of Wood and
+/// Bretherton (2006) reaches it at an EIS of 11 K. Tuned.
 pub const EIS_LOW_MAX: f64 = 0.8;
 /// The relative humidity of the air whose moist adiabat sets the free air
 /// at 700 hPa (Emanuel, Neelin and Bretherton 1994). Tuned.
 pub const EIS_HUMIDITY: f64 = 0.8;
 /// The mixing length of the moist static energy of the warm sector, in km
-/// (Frierson et al. 2006). Tuned.
-pub const WARM_SECTOR_MIXING_M: f64 = 2500.0;
+/// (after Frierson, Held and Zurita-Gotor 2006). Tuned.
+pub const WARM_SECTOR_MIXING_KM: f64 = 2500.0;
 /// The moist eddy diffusivity `D_m` of the vapor, in m²/s (Armour et al.
 /// 2019, Sect. 2c). Tuned.
 pub const VAPOR_DIFFUSIVITY: f64 = 0.96e6;
@@ -758,7 +759,7 @@ impl PreviewModel {
                 let (lo, hi) = (k.saturating_sub(1), (k + 1).min(RAIN_BANDS - 1));
                 if sums[lo][1] > 0.0 && sums[hi][1] > 0.0 && hi > lo {
                     let grad = (mean[hi] - mean[lo]) / ((hi - lo) as f64 * dy);
-                    warm_h[k] = 0.5 * WARM_SECTOR_MIXING_M * 1000.0 * grad.abs();
+                    warm_h[k] = 0.5 * WARM_SECTOR_MIXING_KM * 1000.0 * grad.abs();
                 }
             }
         }
