@@ -216,9 +216,6 @@ pub struct Advection {
     /// the removal of the zonal mean took.
     largest: f64,
     removed: f64,
-    /// The most sub-steps, the largest share, and the sum of the removed
-    /// shares and the count of the steps since [`Advection::take_log`].
-    log: (usize, f64, f64, u32),
 }
 
 /// The sub-steps of a step of `dt` seconds for the largest outflow `rate`
@@ -256,7 +253,6 @@ impl Advection {
             substeps: 1,
             largest: 0.0,
             removed: 0.0,
-            log: (0, 0.0, 0.0, 0),
         }
     }
 
@@ -329,23 +325,6 @@ impl Advection {
             t[i] = self.start[i] + self.change[i] / capacity[i];
         }
         self.removed = if total > 0.0 { removed / total } else { 0.0 };
-        let log = &mut self.log;
-        log.0 = log.0.max(self.substeps);
-        log.1 = log.1.max(self.largest);
-        log.2 += self.removed;
-        log.3 += 1;
-    }
-
-    /// A line with the most sub-steps, the largest share of the heat of a
-    /// cell that left it in one sub-step, and the mean share of the change
-    /// of heat that the removal of the zonal mean took, since the last
-    /// call.
-    pub fn take_log(&mut self) -> String {
-        let (most, largest, removed, steps) = std::mem::take(&mut self.log);
-        format!(
-            "transport of heat: at most {most} sub-steps, largest share {largest:.3}, zonal mean {:.1} % of the change",
-            100.0 * removed / f64::from(steps.max(1))
-        )
     }
 
     /// The sub-steps of the last step.
