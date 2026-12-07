@@ -295,6 +295,12 @@ Test a change of the model with these runs:
 
 - After a change of the air model, run the other worlds of the gallery.
 
+- Before a PR, check the grid dependence with one run of 3 years at grid 64 on the GPU. The run must not fail, and the PR gives its global mean beside the global mean of the run at 32. The grids above 32 are a developer tool, so this run has no targets:
+
+  ```sh
+  DISPLAY=:99 cargo run --release -p isotherm-app -- --preset earth --grid 64 --engine gpu --run-years 3
+  ```
+
 - Before a PR, make one cold run with `ISOTHERM_UPDATE_LAST=1`. It writes all the values of the run to `crates/isotherm-sim/data/observations/last-<grid>.txt`. Do not mix the values of two runs in one file. The PR lists each check that got worse.
 
 A run of the checks with `--warm-start` starts from the last state of the same world, in `target/isotherm/warm`.
@@ -435,7 +441,7 @@ These rules apply to the run:
 - A run starts from a fixed initial state, so the result does not depend on the order of the edits.
 - The month bar selects one of 13 maps of the result: the mean of each month, and the annual mean. It is a control of the view, not of the run. It always works, also during a run. During a run, the globe shows the chosen month of the last finished model year and updates at the end of each model year, and the legend reads "Temperature · July · year 14". A stable result shows the mean of each month over the last years of the run.
 
-Restart discards the run and starts again from year 0. The Run panel holds the quality, the time per year and the time left in the year, the global mean with a chart of each year, and the energy balance (absorbed sunlight and outgoing heat). The time per year is the mean time of the finished model years of the run, from the first one that the app timed in full. The time left in the year is the estimate of the capsule, and shows only while the run goes on. A quality that does not fit in memory is off.
+Restart discards the run and starts again from year 0. The Run panel holds the quality, the time per year and the time left in the year, the global mean with a chart of each year, the energy balance (absorbed sunlight and outgoing heat), and the Timing list. The time per year is the mean time of the finished model years of the run, from the first one that the app timed in full. It includes the finishing step. The Timing list gives the seconds of each part of a model year, the longest first. The parts are the parts of the step on the CPU, the ocean currents and the finishing step of each month, and, on the GPU, the wait of the CPU for the GPU. A second list gives the parts that run on the GPU. The GPU times them with timestamp queries on one step in ten, if the device has timestamp queries. Their time is inside the wait for the GPU. The time left in the year is the estimate of the capsule, and shows only while the run goes on. A quality that does not fit in memory is off.
 
 ### Climate panels
 
