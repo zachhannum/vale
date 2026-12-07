@@ -1018,14 +1018,28 @@ impl PreviewModel {
                 // point. It takes its share of the light and gives heat to
                 // the air.
                 let water = self.sun[i] * optics.sea;
-                let (flux, _, fa) = s.ground_flux_at(&lw, p.freezing_k, ts, 1.0, cloud);
-                let (w, _, wa) = s.window_at(&lw, p.freezing_k, ts, cloud);
-                net += (1.0 - a) * (flux - water);
-                diag -= (1.0 - a) * fa;
+                let (flux, fg, fa) = s.ground_flux_at(&lw, p.freezing_k, ts, 1.0, cloud);
+                let (w, wg, wa) = s.window_at(&lw, p.freezing_k, ts, cloud);
                 outgoing += (1.0 - a) * w * area;
                 clear[2] += (1.0 - a) * (s.window_at(&lw, p.freezing_k, ts, 0.0).0 - w) * area;
-                self.lead_q[i] = (1.0 - a) * (flux + w - water);
-                self.lead_dq[i] = (1.0 - a) * (fa + wa);
+                let rl = water - flux - w;
+                if a >= p.max_ice_fraction && rl < 0.0 {
+                    // In a closed pack, new ice of the thickness h0 covers
+                    // the leads that lose heat (Hibler 1979). Its surface has
+                    // no heat capacity, as the surface of the floes, and the
+                    // water gives it the heat that the new ice conducts.
+                    let k = s.lead_conductance(st, i);
+                    let al = k + fg + wg;
+                    net += (1.0 - a) * (flux + fg * rl / al - water);
+                    diag += (1.0 - a) * (-fa + fg * (fa + wa) / al);
+                    self.lead_q[i] = -(1.0 - a) * k * rl / al;
+                    self.lead_dq[i] = (1.0 - a) * k * (fa + wa) / al;
+                } else {
+                    net += (1.0 - a) * (flux - water);
+                    diag -= (1.0 - a) * fa;
+                    self.lead_q[i] = -(1.0 - a) * rl;
+                    self.lead_dq[i] = (1.0 - a) * (fa + wa);
+                }
             }
             self.diag[i] = diag;
             self.rhs[i] = net;
