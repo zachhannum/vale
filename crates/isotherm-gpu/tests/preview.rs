@@ -570,3 +570,75 @@ fn the_radiation_of_a_gpu_year_matches_the_cpu() {
         assert!((x - y).abs() < 0.5, "{a:?} {b:?}");
     }
 }
+
+/// The state that the step of a saved run of face size `n` carries to the
+/// next step, in four parts: the rain heat, the supply, the anvils, and the
+/// streamfunction of the damped mode.
+fn carried(saved: isotherm_sim::RunState, n: usize) -> [Vec<f64>; 4] {
+    let mut air = saved.air;
+    let carry = isotherm_sim::preview::untag_air(&mut air, n);
+    assert_eq!(
+        carry.len(),
+        isotherm_sim::preview::carry_len(n),
+        "the carried state"
+    );
+    let cells = 6 * n * n;
+    let bands = isotherm_sim::preview::RAIN_BANDS;
+    let (rain, rest) = carry.split_at(cells);
+    let (supply, rest) = rest.split_at(cells);
+    let (anvils, psi) = rest.split_at(bands);
+    [rain, supply, anvils, psi].map(<[f64]>::to_vec)
+}
+
+/// The largest difference of each part of two carried states over the
+/// largest value of the part of `b`.
+fn carry_misses(a: &[Vec<f64>; 4], b: &[Vec<f64>; 4]) -> [f64; 4] {
+    std::array::from_fn(|k| {
+        let size = b[k].iter().fold(0.0f64, |m, x| m.max(x.abs()));
+        assert!(size > 0.0, "part {k} of the carried state is not 0");
+        let d = a[k]
+            .iter()
+            .zip(&b[k])
+            .fold(0.0f64, |m, (x, y)| m.max((x - y).abs()));
+        d / size
+    })
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_warm_state_moves_between_the_engines_with_its_carried_state() {
+    use isotherm_sim::Stepper;
+    let n = 16;
+    let mut cpu = winter(n);
+    // The CPU state goes to the GPU, and the GPU keeps its carried state.
+    let mut model = gpu_at(&cpu);
+    let start = carry_misses(&carried(model.snapshot(), n), &carried(cpu.snapshot(), n));
+    eprintln!("carried state after the restore: {start:?}");
+    assert!(start.iter().all(|&d| d < 1e-6), "{start:?}");
+    // The step of each engine carries the same state.
+    cpu.step();
+    model.step();
+    let step = carry_misses(&carried(model.snapshot(), n), &carried(cpu.snapshot(), n));
+    eprintln!("carried state after a step: {step:?}");
+    assert!(step.iter().all(|&d| d < 1e-3), "{step:?}");
+    // The GPU state goes back to the CPU, and the two CPU runs go on alike.
+    let mut back = PreviewModel::restore(&earth(), model.snapshot()).unwrap();
+    back.step();
+    cpu.step();
+    let (a, b) = (back.state(), cpu.state());
+    let (share, max) = misses(&a.temperature, &b.temperature, 0.01, 0.0);
+    eprintln!(
+        "temperature after the return: {:.3} % off, max {max:.2e}",
+        share * 100.0
+    );
+    assert!(share <= 0.005, "{share}");
+    let (share, max) = misses(&back.water().humidity, &cpu.water().humidity, 1e-5, 5e-3);
+    eprintln!(
+        "humidity after the return: {:.3} % off, max {max:.2e}",
+        share * 100.0
+    );
+    assert!(share <= 0.005, "{share}");
+    let back_carry = carry_misses(&carried(back.snapshot(), n), &carried(cpu.snapshot(), n));
+    eprintln!("carried state after the return: {back_carry:?}");
+    assert!(back_carry.iter().all(|&d| d < 1e-3), "{back_carry:?}");
+}
