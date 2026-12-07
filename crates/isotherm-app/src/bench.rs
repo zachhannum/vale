@@ -1,19 +1,21 @@
-//! The time of a model year of the Earth preset at the grids 32, 64, and
-//! 128, on the CPU and on the GPU of this device. Each measure runs one
-//! month that it does not time, then times one month, times 12. A grid
-//! whose run does not fit the memory left for the measure is skipped.
+//! The time of a model year of the Earth preset as a run of the app takes
+//! it: the SD model at the simulation grid on the CPU and on the GPU, plus
+//! the finishing step of each quality that fits in memory. Each step
+//! measure runs one month that it does not time, then times one month,
+//! times 12. The finishing step times the month that the step measure
+//! timed, times 12.
 
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use crate::memory::{self, Engine};
+use crate::app::QUALITY_NAMES;
+use crate::finish::Finishing;
+use crate::memory::{self, Engine, SIM_GRID};
 
-use isotherm_sim::preview::PreviewModel;
-use isotherm_sim::{Params, STEPS_PER_MONTH, STEPS_PER_YEAR};
+use isotherm_fields::Means;
+use isotherm_sim::{Model, Params, STEPS_PER_MONTH, STEPS_PER_YEAR, Stepper};
 use isotherm_world::World;
-
-pub const GRIDS: [usize; 3] = [32, 64, 128];
 
 /// The lines of the last measure. The last line of a measure that ended is
 /// [`DONE`].
@@ -22,6 +24,7 @@ pub static LINES: LazyLock<Arc<Mutex<Vec<String>>>> =
 
 pub const DONE: &str = "Done";
 pub const NO_MEMORY: &str = "not enough memory";
+pub const NO_GPU: &str = "no GPU";
 
 /// The lines, also after a thread panicked while it held them.
 pub fn lines() -> MutexGuard<'static, Vec<String>> {
@@ -46,39 +49,57 @@ fn year(month_s: f64) -> f64 {
     month_s * f64::from(STEPS_PER_YEAR / STEPS_PER_MONTH)
 }
 
-/// The line of the CPU at the grid `n`.
-fn cpu_line(world: &World, n: usize) -> String {
-    let mut model = PreviewModel::with_params(world, n, Params::earth());
-    model.run(u64::from(STEPS_PER_MONTH));
+/// The seconds of a model year of the step of `model`. A copy of the state
+/// waits for the GPU.
+fn step_year(model: &mut dyn Stepper) -> f64 {
+    let month = u64::from(STEPS_PER_MONTH);
+    model.run(month);
+    let _ = model.snapshot();
     let start = Instant::now();
-    model.run(u64::from(STEPS_PER_MONTH));
-    format!(
-        "{n} CPU: {:.1} s per year",
-        year(start.elapsed().as_secs_f64())
-    )
+    model.run(month);
+    let _ = model.snapshot();
+    year(start.elapsed().as_secs_f64())
 }
 
-/// The line of the GPU at the grid `n`.
-fn gpu_line(gpu: &isotherm_gpu::Gpu, world: &World, n: usize) -> String {
-    use isotherm_gpu::preview::GpuPreviewModel;
-    let mut model = match GpuPreviewModel::with_params(gpu, world, n, Params::earth()) {
-        Ok(m) => m,
-        Err(e) => return format!("{n} GPU: {e}"),
-    };
-    for _ in 0..STEPS_PER_MONTH {
-        model.step();
+/// The seconds of a model year of the finishing step of `world` at the
+/// quality `quality`, from the second month of `means`.
+fn finishing_year(world: &World, quality: usize, means: &Means) -> f64 {
+    if quality == SIM_GRID {
+        return 0.0;
     }
-    // Reading the state waits for the GPU.
-    let _ = model.try_state();
+    let finishing = Finishing::new(world, SIM_GRID, quality);
+    let mut maps = finishing.empty();
     let start = Instant::now();
-    for _ in 0..STEPS_PER_MONTH {
-        model.step();
+    finishing.month_of(means, 1, &mut maps);
+    year(start.elapsed().as_secs_f64())
+}
+
+/// The name of the quality `quality`.
+fn quality_name(quality: usize) -> &'static str {
+    QUALITY_NAMES
+        .iter()
+        .find(|&&(n, _)| n == quality)
+        .map_or("", |&(_, name)| name)
+}
+
+/// One line for each quality and engine: the seconds of a year of the step
+/// on the engine, or why it has none, plus the seconds of the finishing
+/// step of the quality.
+pub fn quality_lines(
+    steps: &[(&str, Result<f64, &str>)],
+    finishing: &[(usize, f64)],
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for &(quality, finish_s) in finishing {
+        for (engine, step) in steps {
+            let value = match step {
+                Ok(step_s) => format!("{:.1} s per year", step_s + finish_s),
+                Err(why) => (*why).to_owned(),
+            };
+            out.push(format!("{} {engine}: {value}", quality_name(quality)));
+        }
     }
-    let _ = model.try_state();
-    format!(
-        "{n} GPU: {:.1} s per year",
-        year(start.elapsed().as_secs_f64())
-    )
+    out
 }
 
 /// Whether a measure runs.
@@ -98,24 +119,52 @@ pub fn spawn(job: impl FnOnce() + Send + 'static) -> JoinHandle<()> {
 }
 
 /// Starts a measure on a thread, with `budget` bytes for each run, or the
-/// fixed budget for `None`. The lines go to [`LINES`] as they come.
+/// fixed budget for `None`. The lines go to [`LINES`] when the measure
+/// ends.
 pub fn start(budget: Option<u64>) {
     spawn(move || match isotherm_import::earth() {
         Ok(world) => {
+            let n = SIM_GRID;
+            let mut steps = Vec::new();
+            let mut means = None;
+            if memory::fits(Engine::Cpu, n, budget) {
+                let mut model = Model::with_params(&world, n, Params::earth());
+                steps.push(("CPU", Ok(step_year(&mut model))));
+                means = Some(model.means().clone());
+            } else {
+                steps.push(("CPU", Err(NO_MEMORY)));
+            }
             let gpu = isotherm_gpu::Gpu::new(false);
-            for n in GRIDS {
-                if memory::fits(Engine::Cpu, n, budget) {
-                    push(cpu_line(&world, n));
-                } else {
-                    push(format!("{n} CPU: {NO_MEMORY}"));
-                }
-                match &gpu {
-                    Some(_) if !memory::fits(Engine::Gpu, n, budget) => {
-                        push(format!("{n} GPU: {NO_MEMORY}"));
+            let gpu_step = match &gpu {
+                None => Err(NO_GPU),
+                Some(_) if !memory::fits(Engine::Gpu, n, budget) => Err(NO_MEMORY),
+                Some(gpu) => {
+                    use isotherm_gpu::preview::GpuPreviewModel;
+                    match GpuPreviewModel::with_params(gpu, &world, n, Params::earth()) {
+                        Ok(mut model) => {
+                            let s = step_year(&mut model);
+                            means.get_or_insert_with(|| model.means().clone());
+                            Ok(s)
+                        }
+                        Err(e) => {
+                            push(format!("GPU: {e}"));
+                            Err(NO_GPU)
+                        }
                     }
-                    Some(gpu) => push(gpu_line(gpu, &world, n)),
-                    None => push(format!("{n} GPU: no GPU")),
                 }
+            };
+            steps.push(("GPU", gpu_step));
+            let finishing: Vec<(usize, f64)> = memory::qualities(budget)
+                .into_iter()
+                .map(|q| {
+                    (
+                        q,
+                        means.as_ref().map_or(0.0, |m| finishing_year(&world, q, m)),
+                    )
+                })
+                .collect();
+            for line in quality_lines(&steps, &finishing) {
+                push(line);
             }
         }
         Err(e) => push(e.to_string()),
@@ -125,6 +174,30 @@ pub fn start(budget: Option<u64>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_quality_has_a_line_for_each_engine_with_its_finishing_step() {
+        let steps = [("CPU", Ok(10.0)), ("GPU", Err(NO_GPU))];
+        let lines = quality_lines(&steps, &[(32, 0.0), (256, 4.5)]);
+        assert_eq!(
+            lines,
+            [
+                "Coarse CPU: 10.0 s per year",
+                "Coarse GPU: no GPU",
+                "Finest CPU: 14.5 s per year",
+                "Finest GPU: no GPU",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_finishing_step_of_coarse_takes_no_time_and_a_finer_quality_takes_some() {
+        let world = World::flat("Ocean", isotherm_world::Planet::earth(), 16);
+        let mut model = Model::new(&world, SIM_GRID);
+        model.run(2 * u64::from(STEPS_PER_MONTH));
+        assert_eq!(finishing_year(&world, SIM_GRID, model.means()), 0.0);
+        assert!(finishing_year(&world, 64, model.means()) > 0.0);
+    }
 
     #[test]
     fn a_measure_that_panics_ends() {
