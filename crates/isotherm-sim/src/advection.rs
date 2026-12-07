@@ -147,7 +147,7 @@ impl Streamfunction {
     }
 
     /// Sets `psi`, in m²/s, to the streamfunction of `factor` times the
-    /// wind `wind`, in m/s. The vorticity of a cell is the circulation of
+    /// wind `wind`, in m/s, from the first guess in `psi`. The vorticity of a cell is the circulation of
     /// the wind at the midpoints of its edges, counterclockwise seen from
     /// above, over its area.
     pub fn solve(
@@ -176,7 +176,10 @@ impl Streamfunction {
         for z in &mut self.vorticity {
             *z = mean - *z;
         }
-        psi.fill(0.0);
+        // The solve starts from the `psi` of the last step.
+        if !psi.iter().all(|v| v.is_finite()) {
+            psi.fill(0.0);
+        }
         self.solver.solve_gmres(
             grid,
             &self.diag,
