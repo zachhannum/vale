@@ -119,8 +119,10 @@ impl Corners {
 /// streamfunction.
 const POISSON_DIAGONAL: f64 = 1e-9;
 /// The residual of the solve of the streamfunction, relative to its right
-/// side.
-const POISSON_TOLERANCE: f64 = 1e-10;
+/// side. The solve starts from the streamfunction of the last step, and
+/// it stops at the first iterate below the residual, so a larger residual
+/// lets a small change of the state change the streamfunction more.
+const POISSON_TOLERANCE: f64 = 1e-12;
 
 /// The streamfunction of the rotational part of a wind, from the vorticity
 /// of the wind: `∇²ψ = ζ`.

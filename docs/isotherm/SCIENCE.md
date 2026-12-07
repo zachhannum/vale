@@ -575,7 +575,7 @@ The wind of the lower layer carries the heat of the boundary layer of each colum
 ψ = ψ_z + ψ_d
 ```
 
-The vorticity of a cell of the damped mode is the circulation of the wind at the midpoints of its edges over its area. One solve of GMRES with one V-cycle as the preconditioner gives `ψ_d`, to a relative residual of 10⁻¹⁰. The meridional wind of the zonal model has no rotational part, so it carries no heat.
+The vorticity of a cell of the damped mode is the circulation of the wind at the midpoints of its edges over its area. One solve of GMRES with one V-cycle as the preconditioner gives `ψ_d`, to a relative residual of 10⁻¹². The solve starts from the `ψ_d` of the last step. The meridional wind of the zonal model has no rotational part, so it carries no heat.
 
 The flux of an edge is `ψ` at its end minus `ψ` at its start, as on the C grid of Arakawa and Lamb (1977). `ψ` at a corner is the mean of the cells that meet there. The fluxes of a cell thus sum to 0, and both cells of an edge use the same flux. The step is a first-order upwind step in flux form:
 
