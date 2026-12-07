@@ -467,50 +467,19 @@ impl Circulation {
                 dot(self.scratch[i], east) / (WATER_DENSITY * g_red * THERMO_H),
             )
         };
+        let in_band: Vec<bool> = (0..n).map(band).collect();
+        let slopes: Vec<Vector> = (0..n)
+            .map(|i| if in_band[i] { slope(i) } else { [0.0; 3] })
+            .collect();
         // The solve starts from a flat thermocline each month, so a restored
         // run, which solves the month again, gives the same depth.
         let h = &mut self.thermo_h;
-        h.fill(0.0);
-        let mut norm: f64 = 0.0;
-        let mut sweeps = 0;
-        while sweeps < 5000 {
-            sweeps += 1;
-            let mut worst: f64 = 0.0;
-            for i in 0..n {
-                if !band(i) {
-                    h[i] = 0.0;
-                    continue;
-                }
-                let (mut sum, mut k) = (0.0, 0.0);
-                for e in grid.edges(i) {
-                    let j = e.neighbor as usize;
-                    if !band(j) {
-                        continue;
-                    }
-                    let d = scale(sub(grid.center(j), grid.center(i)), a);
-                    let g = dot(scale(add(slope(i), slope(j)), 0.5), d);
-                    sum += h[j] - g;
-                    k += 1.0;
-                    if sweeps == 1 {
-                        norm = norm.max(g.abs());
-                    }
-                }
-                if k == 0.0 {
-                    continue;
-                }
-                let new = sum / k;
-                worst = worst.max((new - h[i]).abs());
-                h[i] += 1.8 * (new - h[i]);
-            }
-            if worst <= 1e-4 * norm.max(1e-9) {
-                break;
-            }
-        }
+        sweep_thermocline(grid, a, &in_band, &slopes, h);
         // A zero mean in each connected part of the band.
         let mut part = vec![usize::MAX; n];
         let mut next = 0;
         for start in 0..n {
-            if !band(start) || part[start] != usize::MAX {
+            if !in_band[start] || part[start] != usize::MAX {
                 continue;
             }
             part[start] = next;
@@ -519,7 +488,7 @@ impl Circulation {
             while let Some(i) = stack.pop() {
                 for e in grid.edges(i) {
                     let j = e.neighbor as usize;
-                    if band(j) && part[j] == usize::MAX {
+                    if in_band[j] && part[j] == usize::MAX {
                         part[j] = next;
                         stack.push(j);
                         members.push(j);
@@ -541,7 +510,7 @@ impl Circulation {
             let y = grid.lat_lon(i).0 * a;
             let kelvin = (-(y * y) / (2.0 * reach * reach)).exp();
             let total = (THERMO_H + h[i]).max(0.0);
-            self.thermo_w[i] = if band(i) {
+            self.thermo_w[i] = if in_band[i] {
                 kelvin * (1.0 + ((total - depth) / delta).tanh()) / 2.0
             } else {
                 0.0
@@ -859,4 +828,151 @@ pub(crate) fn last_month(means: &Means) -> Option<[Vec<f64>; 3]> {
         at(Output::WindEast)?,
         at(Output::WindNorth)?,
     ])
+}
+
+/// The point SOR of the depth `h` of the thermocline, from a flat
+/// thermocline: each cell of the band takes the mean over its neighbors in
+/// the band of their depth less the step of the slope towards them.
+#[allow(clippy::needless_range_loop)]
+fn sweep_thermocline(grid: &Grid, a: f64, in_band: &[bool], slopes: &[Vector], h: &mut [f64]) {
+    // The cells of the band that have a neighbor in the band, with the
+    // range of their terms: the neighbor and the step of h towards it.
+    let mut cells: Vec<(usize, usize, usize)> = Vec::new();
+    let mut terms: Vec<(usize, f64)> = Vec::new();
+    let mut norm: f64 = 0.0;
+    for i in 0..grid.len() {
+        if !in_band[i] {
+            continue;
+        }
+        let start = terms.len();
+        for e in grid.edges(i) {
+            let j = e.neighbor as usize;
+            if !in_band[j] {
+                continue;
+            }
+            let d = scale(sub(grid.center(j), grid.center(i)), a);
+            let g = dot(scale(add(slopes[i], slopes[j]), 0.5), d);
+            terms.push((j, g));
+            norm = norm.max(g.abs());
+        }
+        if terms.len() > start {
+            cells.push((i, start, terms.len()));
+        }
+    }
+    h.fill(0.0);
+    let mut sweeps = 0;
+    while sweeps < 5000 {
+        sweeps += 1;
+        let mut worst: f64 = 0.0;
+        for &(i, start, end) in &cells {
+            let mut sum = 0.0;
+            for &(j, g) in &terms[start..end] {
+                sum += h[j] - g;
+            }
+            let new = sum / (end - start) as f64;
+            worst = worst.max((new - h[i]).abs());
+            h[i] += 1.8 * (new - h[i]);
+        }
+        if worst <= 1e-4 * norm.max(1e-9) {
+            break;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Params;
+
+    /// The point SOR of the thermocline as a plain sweep over all cells, with
+    /// the band and the slopes of each cell found again at each visit.
+    fn plain_thermocline(grid: &Grid, setup: &Setup, stress: &[Vector]) -> Vec<f64> {
+        let n = grid.len();
+        let a = setup.radius_m;
+        let beta = 2.0 * setup.omega.abs() / a;
+        let reach = (KELVIN_SPEED / beta).sqrt();
+        let g_red = KELVIN_SPEED * KELVIN_SPEED / THERMO_H;
+        let band = |i: usize| !setup.land[i] && (grid.lat_lon(i).0 * a).abs() < 3.0 * reach;
+        let slope = |i: usize| {
+            let (east, _) = east_north(grid.center(i));
+            scale(
+                east,
+                dot(stress[i], east) / (WATER_DENSITY * g_red * THERMO_H),
+            )
+        };
+        let mut h = vec![0.0; n];
+        let mut norm: f64 = 0.0;
+        let mut sweeps = 0;
+        while sweeps < 5000 {
+            sweeps += 1;
+            let mut worst: f64 = 0.0;
+            for i in 0..n {
+                if !band(i) {
+                    h[i] = 0.0;
+                    continue;
+                }
+                let (mut sum, mut k) = (0.0, 0.0);
+                for e in grid.edges(i) {
+                    let j = e.neighbor as usize;
+                    if !band(j) {
+                        continue;
+                    }
+                    let d = scale(sub(grid.center(j), grid.center(i)), a);
+                    let g = dot(scale(add(slope(i), slope(j)), 0.5), d);
+                    sum += h[j] - g;
+                    k += 1.0;
+                    if sweeps == 1 {
+                        norm = norm.max(g.abs());
+                    }
+                }
+                if k == 0.0 {
+                    continue;
+                }
+                let new = sum / k;
+                worst = worst.max((new - h[i]).abs());
+                h[i] += 1.8 * (new - h[i]);
+            }
+            if worst <= 1e-4 * norm.max(1e-9) {
+                break;
+            }
+        }
+        h
+    }
+
+    #[test]
+    fn the_thermocline_sweeps_give_the_bits_of_the_plain_sweep() {
+        let world = isotherm_import::earth().expect("earth");
+        let grid = Grid::new(32);
+        let setup = Setup::new(&world, &grid, Params::earth());
+        let n = grid.len();
+        // Trade winds that vary with the longitude.
+        let stress: Vec<Vector> = (0..n)
+            .map(|i| {
+                let (lat, lon) = grid.lat_lon(i);
+                let (east, north) = east_north(grid.center(i));
+                let tau = -0.05 * lat.cos() * (1.0 + 0.5 * (2.0 * lon).sin());
+                add(scale(east, tau), scale(north, 0.01 * lon.cos()))
+            })
+            .collect();
+        let plain = plain_thermocline(&grid, &setup, &stress);
+        assert!(plain.iter().any(|&h| h != 0.0));
+        let a = setup.radius_m;
+        let reach = (KELVIN_SPEED / (2.0 * setup.omega.abs() / a)).sqrt();
+        let g_red = KELVIN_SPEED * KELVIN_SPEED / THERMO_H;
+        let in_band: Vec<bool> = (0..n)
+            .map(|i| !setup.land[i] && (grid.lat_lon(i).0 * a).abs() < 3.0 * reach)
+            .collect();
+        let slopes: Vec<Vector> = (0..n)
+            .map(|i| {
+                let (east, _) = east_north(grid.center(i));
+                let s = dot(stress[i], east) / (WATER_DENSITY * g_red * THERMO_H);
+                if in_band[i] { scale(east, s) } else { [0.0; 3] }
+            })
+            .collect();
+        let mut ours = vec![1.0; n];
+        sweep_thermocline(&grid, a, &in_band, &slopes, &mut ours);
+        for i in 0..n {
+            assert_eq!(ours[i].to_bits(), plain[i].to_bits(), "cell {i}");
+        }
+    }
 }
