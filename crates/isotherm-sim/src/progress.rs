@@ -9,6 +9,9 @@ use isotherm_world::Planet;
 pub const STABLE_K: f64 = 0.02;
 /// The number of the last years whose trend decides that a run is stable.
 pub const STABLE_YEARS: usize = 8;
+/// The largest mean imbalance of the radiation at the top of the atmosphere
+/// over the last [`STABLE_YEARS`] years of a stable run, in W/m².
+pub const STABLE_W: f64 = 0.5;
 
 /// The fields of the result of a run: the mean of the last years of a
 /// stable run, else the last finished year. `None` before the first year
@@ -102,24 +105,31 @@ impl RunEnd {
 }
 
 /// True when the trend of the last [`STABLE_YEARS`] yearly means, the slope
-/// of their least-squares line, is below [`STABLE_K`] per year. The trend
-/// and not each change of a year decides, so that the noise of one year
-/// does not end a run that still drifts.
-pub fn is_stable(means: &[f64]) -> bool {
-    if means.len() < STABLE_YEARS {
+/// of their least-squares line, is below [`STABLE_K`] per year, and the mean
+/// of the absorbed light minus the outgoing infrared over those years is
+/// below [`STABLE_W`]. The trend and not each change of a year decides, so
+/// that the noise of one year does not end a run that still drifts. The
+/// imbalance stops a run whose deep ocean still takes or gives heat slowly.
+pub fn is_stable(years: &[YearSummary]) -> bool {
+    if years.len() < STABLE_YEARS {
         return false;
     }
-    let last = &means[means.len() - STABLE_YEARS..];
+    let last = &years[years.len() - STABLE_YEARS..];
     let n = STABLE_YEARS as f64;
     let t_mean = (n - 1.0) / 2.0;
-    let y_mean = last.iter().sum::<f64>() / n;
+    let y_mean = last.iter().map(|y| y.mean_c).sum::<f64>() / n;
     let (mut sxy, mut sxx) = (0.0, 0.0);
     for (i, y) in last.iter().enumerate() {
         let dt = i as f64 - t_mean;
-        sxy += dt * (y - y_mean);
+        sxy += dt * (y.mean_c - y_mean);
         sxx += dt * dt;
     }
-    (sxy / sxx).abs() < STABLE_K
+    let imbalance = last
+        .iter()
+        .map(|y| y.absorbed_w - y.outgoing_w)
+        .sum::<f64>()
+        / n;
+    (sxy / sxx).abs() < STABLE_K && imbalance.abs() < STABLE_W
 }
 
 /// The FNV-1a hash of the settings that a run depends on: the planet, the
@@ -176,17 +186,44 @@ mod tests {
 
     #[test]
     fn a_run_is_stable_when_the_trend_of_eight_years_is_small() {
+        let flat = |means: &[f64]| -> Vec<YearSummary> {
+            means
+                .iter()
+                .map(|&mean_c| YearSummary {
+                    mean_c,
+                    absorbed_w: 240.0,
+                    outgoing_w: 240.0,
+                })
+                .collect()
+        };
         assert!(!is_stable(&[]));
-        assert!(!is_stable(&[10.0; 7]));
-        assert!(is_stable(&[10.0; 8]));
+        assert!(!is_stable(&flat(&[10.0; 7])));
+        assert!(is_stable(&flat(&[10.0; 8])));
         // Noise of ±0.1 K around a flat mean is stable.
         let noisy = [5.0, 10.1, 9.9, 10.1, 9.9, 10.1, 9.9, 10.1, 9.9];
-        assert!(is_stable(&noisy));
+        assert!(is_stable(&flat(&noisy)));
         // A drift of 0.03 K per year is not, even with changes below 0.05 K.
         let drift: Vec<f64> = (0..10).map(|i| 10.0 - 0.03 * i as f64).collect();
-        assert!(!is_stable(&drift));
+        assert!(!is_stable(&flat(&drift)));
         let slow: Vec<f64> = (0..10).map(|i| 10.0 - 0.01 * i as f64).collect();
-        assert!(is_stable(&slow));
+        assert!(is_stable(&flat(&slow)));
+    }
+
+    #[test]
+    fn a_run_that_still_loses_heat_is_not_stable() {
+        let years = |imbalance: f64| -> Vec<YearSummary> {
+            (0..8)
+                .map(|_| YearSummary {
+                    mean_c: 10.0,
+                    absorbed_w: 240.0,
+                    outgoing_w: 240.0 - imbalance,
+                })
+                .collect()
+        };
+        assert!(is_stable(&years(0.4)));
+        assert!(is_stable(&years(-0.4)));
+        assert!(!is_stable(&years(0.6)));
+        assert!(!is_stable(&years(-0.6)));
     }
 
     #[test]

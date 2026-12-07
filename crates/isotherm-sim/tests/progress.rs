@@ -52,10 +52,10 @@ fn manual_a_run_stops_when_the_yearly_mean_is_stable() {
     assert!(steps < limit);
     assert_eq!(steps, model.step_count());
     assert_eq!(steps % YEAR, 0);
-    let means: Vec<f64> = model.years().iter().map(|y| y.mean_c).collect();
-    assert!(is_stable(&means));
-    assert!(!is_stable(&means[..means.len() - 1]));
-    assert!(means.len() >= STABLE_YEARS && STABLE_K > 0.0);
+    let years = model.years();
+    assert!(is_stable(years));
+    assert!(!is_stable(&years[..years.len() - 1]));
+    assert!(years.len() >= STABLE_YEARS && STABLE_K > 0.0);
     // A stable run takes no more steps.
     assert_eq!(model.run(10), 0);
     // A stable run gives off about the light that it absorbs.

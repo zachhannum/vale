@@ -110,8 +110,7 @@ impl Ledger {
         self.year_energy = [0.0; 2];
         self.clear.sums = [0.0; 3];
         self.clear.steps = 0;
-        let means: Vec<f64> = self.years.iter().map(|y| y.mean_c).collect();
-        if is_stable(&means) {
+        if is_stable(&self.years) {
             self.end = Some(RunEnd::Stable);
         }
     }

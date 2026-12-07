@@ -238,9 +238,10 @@ fn a_run_stops_when_it_is_stable_and_shows_the_mean_of_the_last_years() {
     let year = state.step / u64::from(STEPS_PER_YEAR);
     assert_eq!(app.capsule(), CapsuleState::Stable(year));
     assert_eq!(app.capsule().text(), format!("Stable · year {year}"));
-    let means: Vec<f64> = state.years.iter().map(|y| y.mean_c).collect();
-    assert!(isotherm_sim::is_stable(&means));
-    assert!(!isotherm_sim::is_stable(&means[..means.len() - 1]));
+    assert!(isotherm_sim::is_stable(&state.years));
+    assert!(!isotherm_sim::is_stable(
+        &state.years[..state.years.len() - 1]
+    ));
     // A stable run does not go on.
     app.play();
     app.update_run();
