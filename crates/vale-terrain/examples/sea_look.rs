@@ -102,7 +102,7 @@ const BACK_ARC_TRENCH_KM: f64 = 300.0;
 /// A GEBCO region: the name, and the center as a longitude and a latitude.
 struct Region(&'static str, f64, f64);
 
-const MODES: [(&str, Region); 42] = [
+const MODES: [(&str, Region); 44] = [
     ("abyssal", Region("epr", -105.35, 11.6)),
     ("seamounts", Region("epr", -105.35, 11.6)),
     ("ridge", Region("mar", -45.0, 26.5)),
@@ -125,6 +125,8 @@ const MODES: [(&str, Region); 42] = [
     ("areabranch", Region("alps", 10.0, 46.4)),
     ("areablob", Region("alps", 10.0, 46.4)),
     ("areasmall", Region("alps", 10.0, 46.4)),
+    ("areatiny", Region("basin-range", -116.5, 39.5)),
+    ("areabasins", Region("basin-range", -116.5, 39.5)),
     ("areapaint", Region("alps", 10.0, 46.4)),
     ("areaover", Region("alps", 10.0, 46.4)),
     ("areacoast", Region("alps", 10.0, 46.4)),
@@ -398,6 +400,18 @@ fn valleys() -> f64 {
     std::env::var("SEA_LOOK_VALLEYS").map_or(0.3, |v| v.parse().unwrap())
 }
 
+/// The Plateau setting of the mountain modes: 0, or the variable
+/// `SEA_LOOK_PLATEAU`.
+fn plateau() -> f64 {
+    std::env::var("SEA_LOOK_PLATEAU").map_or(0.0, |v| v.parse().unwrap())
+}
+
+/// The Basins setting of the mountain modes: 0, or the variable
+/// `SEA_LOOK_BASINS`.
+fn basins() -> f64 {
+    std::env::var("SEA_LOOK_BASINS").map_or(0.0, |v| v.parse().unwrap())
+}
+
 /// The Variance setting of the mountain modes: 0.5, or the variable
 /// `SEA_LOOK_VARIANCE`.
 fn variance() -> f64 {
@@ -647,6 +661,7 @@ fn draw_tints(heights: &[f32]) -> image::RgbImage {
 /// exaggeration of 2.
 fn draw(heights: &[f32], cell_m: f64) -> image::RgbImage {
     let n = SIZE;
+    let bands = std::env::var("SEA_LOOK_BANDS").is_ok();
     let at = |x: usize, y: usize| f64::from(heights[y.min(n - 1) * n + x.min(n - 1)]);
     let mut image = image::RgbImage::new(n as u32, n as u32);
     for y in 0..n {
@@ -656,7 +671,9 @@ fn draw(heights: &[f32], cell_m: f64) -> image::RgbImage {
             let dy = (at(x, y + 1) - at(x, y.saturating_sub(1))) / cell_m;
             let shade = ((dx - dy) * 0.707 + 1.0) / (1.0 + dx * dx + dy * dy).sqrt() * 0.707;
             let t = ((z + 6000.0) / 6000.0).clamp(0.0, 1.0);
-            let tint = if z > 0.0 {
+            let tint = if z > 0.0 && bands {
+                band_color(z)
+            } else if z > 0.0 {
                 let h = (z / 3000.0).clamp(0.0, 1.0);
                 [120.0 + 100.0 * h, 135.0 + 75.0 * h, 90.0 + 100.0 * h]
             } else {
@@ -668,6 +685,22 @@ fn draw(heights: &[f32], cell_m: f64) -> image::RgbImage {
         }
     }
     image
+}
+
+/// The color of land in bands of 250 m, from green at sea level to red
+/// at 3,000 m, for the variable `SEA_LOOK_BANDS`.
+fn band_color(z: f64) -> [f64; 3] {
+    const STOPS: [[f64; 3]; 5] = [
+        [70.0, 120.0, 100.0],
+        [120.0, 170.0, 130.0],
+        [240.0, 235.0, 200.0],
+        [230.0, 175.0, 110.0],
+        [210.0, 100.0, 70.0],
+    ];
+    let t = ((z / 250.0).floor() * 250.0 / 3000.0).clamp(0.0, 1.0) * 4.0;
+    let i = (t as usize).min(3);
+    let f = t - i as f64;
+    [0, 1, 2].map(|c| STOPS[i][c] + (STOPS[i + 1][c] - STOPS[i][c]) * f)
 }
 
 /// The middle `SIZE` by `SIZE` cells of the GEBCO grid of a region, with
@@ -758,7 +791,7 @@ fn paint(mode: &str, seed: u32) -> Heightmap {
         "islandbig" => s.island_chain(&BIG_STROKE, ISLANDS_LAND, BIG),
         "area" | "areafar" => s.mountains(&[band_ring()]),
         "areabranch" => s.mountains(&[ring_of(&BRANCH_RING)]),
-        "areablob" => s.mountains(&[ring_of(&BLOB_RING)]),
+        "areablob" | "areabasins" => s.mountains(&[ring_of(&BLOB_RING)]),
         // The blob at less than half of its size, as a small painted area.
         "areasmall" => {
             let small: Vec<(f64, f64)> = BLOB_RING
@@ -766,6 +799,14 @@ fn paint(mode: &str, seed: u32) -> Heightmap {
                 .map(|&(e, n)| (0.45 * e, 0.45 * n))
                 .collect();
             s.mountains(&[ring_of(&small)])
+        }
+        // The blob at the size of a short stroke, about 90 km across.
+        "areatiny" => {
+            let tiny: Vec<(f64, f64)> = BLOB_RING
+                .iter()
+                .map(|&(e, n)| (0.17 * e, 0.17 * n))
+                .collect();
+            s.mountains(&[ring_of(&tiny)])
         }
         "areapaint" => s.paint_mountains(),
         // A band 25 km wide along a narrow island, as a small brush paints
@@ -1338,6 +1379,7 @@ impl Strokes {
                 seed: self.seed,
                 limits: Limits::default(),
                 plateau: 0.0,
+                basins: basins(),
                 valleys: valleys(),
                 variance: variance(),
             };
@@ -1371,7 +1413,7 @@ impl Strokes {
         height_m: f64,
         more: u32,
     ) -> Heightmap {
-        self.mountains_plateau(map, rings, height_m, more, 0.0)
+        self.mountains_plateau(map, rings, height_m, more, plateau())
     }
 
     /// The mountain area brush with no erosion, as the app lays it.
@@ -1383,7 +1425,8 @@ impl Strokes {
             world_km: KM,
             seed: self.seed,
             limits: Limits::default(),
-            plateau: 0.0,
+            plateau: plateau(),
+            basins: basins(),
             valleys: valleys(),
             variance: variance(),
         };
@@ -1411,6 +1454,7 @@ impl Strokes {
             seed: self.seed + more,
             limits: Limits::default(),
             plateau,
+            basins: basins(),
             valleys: valleys(),
             variance: variance(),
         };
