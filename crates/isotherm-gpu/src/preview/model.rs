@@ -53,17 +53,16 @@ const SUMS: u64 = 13;
 /// the sea-level temperature, the lists and the table of the bands, the
 /// rates of the inflow, the deep layer and its rates, the water, the rain,
 /// the wind, the faces of the edges, the outflow, the inflow, the share
-/// kept, and the two buffers of the humidity, the sums of the month, and
-/// the drift of the sea ice.
+/// kept, and the two buffers of the humidity, and the sums of the month.
 const BYTES_PER_CELL: u64 =
-    64 + 32 + 32 + 32 + 32 + 4 + 16 + 8 + 36 + 16 + 16 + 16 + 64 + 16 + 16 + 4 + 8 + 4 * SUMS + 48;
+    64 + 32 + 32 + 32 + 32 + 4 + 16 + 8 + 36 + 16 + 16 + 16 + 64 + 16 + 16 + 4 + 8 + 4 * SUMS;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Consts {
     count: u32,
     pad_u: [u32; 3],
-    values: [f32; 100],
+    values: [f32; 92],
     band_w: [f32; 4],
 }
 
@@ -233,14 +232,6 @@ fn consts(setup: &Setup, count: usize, band_w: [f64; 4]) -> Consts {
         p.albedo_sea[1],
         p.albedo_canopy[0],
         p.albedo_canopy[1],
-        p.albedo_melt_ice[0],
-        p.albedo_melt_ice[1],
-        p.albedo_melt_snow[0],
-        p.albedo_melt_snow[1],
-        p.ice_drift_factor,
-        p.ice_drift_angle_deg.to_radians(),
-        0.0,
-        0.0,
     ];
     Consts {
         count: count as u32,
@@ -379,11 +370,6 @@ fn band_lists(grid: &Grid, air: &Air) -> (Vec<u32>, Vec<u32>, Vec<f32>) {
 }
 
 struct Pipelines {
-    drift_velocity: wgpu::ComputePipeline,
-    drift_limit: wgpu::ComputePipeline,
-    drift_take: wgpu::ComputePipeline,
-    drift_take_b: wgpu::ComputePipeline,
-    drift_apply: wgpu::ComputePipeline,
     physics: wgpu::ComputePipeline,
     finish: wgpu::ComputePipeline,
     diffuse: wgpu::ComputePipeline,
@@ -412,11 +398,6 @@ struct Pipelines {
 }
 
 struct Groups {
-    drift_velocity: wgpu::BindGroup,
-    drift_limit: wgpu::BindGroup,
-    drift_take: wgpu::BindGroup,
-    drift_take_b: wgpu::BindGroup,
-    drift_apply: wgpu::BindGroup,
     physics: wgpu::BindGroup,
     finish: wgpu::BindGroup,
     diffuse: wgpu::BindGroup,
@@ -715,7 +696,6 @@ impl GpuPreviewModel {
         let rain = gpu.zeros("isotherm rain", n as u64 * 16);
         let wind = gpu.zeros("isotherm wind", n as u64 * 16);
         let faces = gpu.storage("isotherm faces", bytemuck::cast_slice(&faces));
-        let drift = gpu.zeros("isotherm drift", n as u64 * 48);
         let outflow = gpu.zeros("isotherm outflow", n as u64 * 16);
         let inflow = gpu.zeros("isotherm inflow", n as u64 * 16);
         let keep = gpu.zeros("isotherm keep", n as u64 * 4);
@@ -728,11 +708,6 @@ impl GpuPreviewModel {
 
         let pipeline = |entry: &str| gpu.pipeline(entry, MODEL_WGSL, entry);
         let pipelines = Pipelines {
-            drift_velocity: pipeline("drift_velocity"),
-            drift_limit: pipeline("drift_limit"),
-            drift_take: pipeline("drift_take"),
-            drift_take_b: pipeline("drift_take_b"),
-            drift_apply: pipeline("drift_apply"),
             physics: pipeline("physics"),
             finish: pipeline("finish"),
             diffuse: pipeline("diffuse"),
@@ -807,57 +782,6 @@ impl GpuPreviewModel {
                     (20, &water_buffer),
                     (21, &rain),
                     (22, &wind),
-                ],
-            ),
-            drift_velocity: gpu.group(
-                &p.drift_velocity,
-                &[
-                    (0, &consts),
-                    (2, &terrain),
-                    (3, &state_buffer),
-                    (22, &wind),
-                    (44, &drift),
-                ],
-            ),
-            drift_limit: gpu.group(
-                &p.drift_limit,
-                &[
-                    (0, &consts),
-                    (2, &terrain),
-                    (15, &edges),
-                    (23, &faces),
-                    (44, &drift),
-                ],
-            ),
-            drift_take: gpu.group(
-                &p.drift_take,
-                &[
-                    (0, &consts),
-                    (2, &terrain),
-                    (15, &edges),
-                    (23, &faces),
-                    (44, &drift),
-                ],
-            ),
-            drift_take_b: gpu.group(
-                &p.drift_take_b,
-                &[
-                    (0, &consts),
-                    (2, &terrain),
-                    (15, &edges),
-                    (23, &faces),
-                    (44, &drift),
-                ],
-            ),
-            drift_apply: gpu.group(
-                &p.drift_apply,
-                &[
-                    (0, &consts),
-                    (2, &terrain),
-                    (3, &state_buffer),
-                    (15, &edges),
-                    (23, &faces),
-                    (44, &drift),
                 ],
             ),
             ocean_build: gpu.group(
@@ -1328,28 +1252,6 @@ impl GpuPreviewModel {
         self.solver.encode(&mut pass);
         pass.set_pipeline(&p.update);
         pass.set_bind_group(0, &g.update, &[]);
-        pass.dispatch_workgroups(cells, 1, 1);
-        // The sea ice drifts with the wind. The passes of the room alternate
-        // between two slots, and the last pass writes `take`.
-        pass.set_pipeline(&p.drift_velocity);
-        pass.set_bind_group(0, &g.drift_velocity, &[]);
-        pass.dispatch_workgroups(cells, 1, 1);
-        pass.set_pipeline(&p.drift_limit);
-        pass.set_bind_group(0, &g.drift_limit, &[]);
-        pass.dispatch_workgroups(cells, 1, 1);
-        let passes = isotherm_sim::ice_drift::room_passes(self.face_size);
-        for k in 0..passes {
-            if (passes - k) % 2 == 1 {
-                pass.set_pipeline(&p.drift_take);
-                pass.set_bind_group(0, &g.drift_take, &[]);
-            } else {
-                pass.set_pipeline(&p.drift_take_b);
-                pass.set_bind_group(0, &g.drift_take_b, &[]);
-            }
-            pass.dispatch_workgroups(cells, 1, 1);
-        }
-        pass.set_pipeline(&p.drift_apply);
-        pass.set_bind_group(0, &g.drift_apply, &[]);
         pass.dispatch_workgroups(cells, 1, 1);
         pass.set_pipeline(&p.ocean_build);
         pass.set_bind_group(0, &g.ocean_build, &[]);

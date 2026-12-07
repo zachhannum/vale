@@ -313,8 +313,6 @@ pub struct IsothermApp {
     pub quality: usize,
     /// A new run steps on a worker thread.
     pub threaded: bool,
-    /// The tables of the finishing step.
-    finishings: Finishings,
     /// The save of the run when the app leaves the foreground.
     #[cfg(target_os = "ios")]
     pub lifecycle: Option<vale_shell::lifecycle::Observer>,
@@ -357,48 +355,15 @@ pub fn grouped(value: f64) -> String {
     format!("{sign}{text}")
 }
 
-/// The key of the tables of a finishing step: the settings of the world,
-/// the face size of the run, and the face size of the finishing grid.
-type FinishKey = (u64, usize, usize);
-
-/// The tables of the finishing step that the app built last, and the
-/// tables that a thread builds.
-#[derive(Default)]
-struct Finishings {
-    built: Option<(FinishKey, Arc<crate::finish::Finishing>)>,
-    building: Option<(
-        FinishKey,
-        std::sync::mpsc::Receiver<Arc<crate::finish::Finishing>>,
-    )>,
-}
-
-/// The quality of `doc`: the quality that its file saved if the device
-/// offers it, else the default quality.
-fn saved_quality(doc: &Document, offered: &[usize]) -> usize {
-    let saved = doc.file.as_ref().and_then(|f| f.quality().ok().flatten());
-    match saved {
-        Some(q) if offered.contains(&q) => q,
-        _ => memory::default_quality(offered),
-    }
-}
-
 impl IsothermApp {
     /// The app with `doc` open.
     pub fn new(doc: Document, layout: Layout) -> IsothermApp {
-        let mut app = IsothermApp::open(doc, layout);
-        app.refinish();
-        app.take_maps();
-        app
-    }
-
-    /// The app with `doc` open, with no finishing step yet.
-    fn open(doc: Document, layout: Layout) -> IsothermApp {
         let globe = Globe::new(&doc.world.terrain.heights);
         let terrain = doc.world.terrain.heights.face_size();
         let qualities = memory::qualities(memory::budget(memory::available(), terrain));
         let sim = restored_run(&doc, false, |_| None);
         let grid = resumed_grid(sim.as_ref());
-        let quality = saved_quality(&doc, &qualities);
+        let quality = memory::default_quality(&qualities);
         let run = Run {
             sim,
             path: doc.path.clone(),
@@ -466,7 +431,6 @@ impl IsothermApp {
             grid,
             quality,
             threaded: false,
-            finishings: Finishings::default(),
             #[cfg(target_os = "ios")]
             lifecycle: None,
             leave: Rc::default(),
@@ -477,6 +441,7 @@ impl IsothermApp {
             #[cfg(target_os = "ios")]
             picked: Default::default(),
         };
+        app.refinish();
         app.take_maps();
         app
     }
@@ -603,11 +568,8 @@ impl IsothermApp {
     /// Moves the steps of the run to a worker thread, for the window.
     pub fn set_threaded(&mut self) {
         self.threaded = true;
-        {
-            let mut run = self.run.borrow_mut();
-            run.sim = run.sim.take().map(Simulation::threaded);
-        }
-        self.refinish();
+        let mut run = self.run.borrow_mut();
+        run.sim = run.sim.take().map(Simulation::threaded);
     }
 
     /// Shows the maps of a year that ended in the run.
@@ -647,9 +609,8 @@ impl IsothermApp {
                 sim.phase() == Phase::Running
             })
         };
-        let building = self.take_finishing();
         self.take_maps();
-        running || building
+        running
     }
 
     /// Notes a save to the world file, or shows its error.
@@ -719,7 +680,7 @@ impl IsothermApp {
         let key = self.doc.settings_key(self.grid);
         let gpu = self.gpu_for(self.grid);
         let mut sim = Simulation::new(&self.doc.world, self.grid, key, self.threaded, gpu);
-        sim.set_finishing(self.finishing_or_last());
+        sim.set_finishing(self.finishing());
         sim.resume();
         self.run.borrow_mut().sim = Some(sim);
         self.set_maps(None);
@@ -807,23 +768,10 @@ impl IsothermApp {
         gpu: Option<&isotherm_gpu::Gpu>,
         warm: Option<&Path>,
     ) -> Result<String, String> {
-        self.run_years_with(years, face_size, gpu, warm, isotherm_sim::Params::earth())
-    }
-
-    /// [`IsothermApp::run_years_on`] with the constants `params`. A warm
-    /// start uses the constants of the Earth.
-    pub fn run_years_with(
-        &mut self,
-        years: u64,
-        face_size: usize,
-        gpu: Option<&isotherm_gpu::Gpu>,
-        warm: Option<&Path>,
-        params: isotherm_sim::Params,
-    ) -> Result<String, String> {
         self.grid = face_size;
         let key = self.doc.settings_key(face_size);
         let world = &self.doc.world;
-        let cold = || Simulation::with_params(world, face_size, key, false, gpu, params.clone());
+        let cold = || Simulation::new(world, face_size, key, false, gpu);
         let (sim, start) = match warm {
             None => (cold(), None),
             Some(path) => match crate::warm::load(path, face_size, key)
@@ -843,14 +791,8 @@ impl IsothermApp {
         sim.set_finishing(self.finishing());
         sim.run_steps(years * u64::from(isotherm_sim::STEPS_PER_YEAR));
         let (phase, year) = (sim.phase(), sim.year());
-        // One copy of the state gives the thick sea ice and the warm state.
-        let state = sim.snapshot();
-        let ice = state
-            .as_ref()
-            .ok()
-            .map(|s| s.thick_ice(&isotherm_sim::Grid::new(face_size), 10.0));
         let warm_state = match warm {
-            Some(path) if phase != Phase::Failed => Some((path, state?)),
+            Some(path) if phase != Phase::Failed => Some((path, sim.snapshot()?)),
             _ => None,
         };
         self.run.borrow_mut().sim = Some(sim);
@@ -866,12 +808,6 @@ impl IsothermApp {
             _ => format!("year {year}"),
         };
         let mut text = format!("{head}: global mean {mean:.1} °C, equator minus pole {diff:.1} °C");
-        if let Some((share, thickest)) = ice {
-            text.push_str(&format!(
-                ", {:.1} % of the sea ice in floes thicker than 10 m, thickest {thickest:.1} m",
-                100.0 * share
-            ));
-        }
         if let Some(start) = start {
             text = format!("{start}\n{text}");
         }
@@ -989,112 +925,32 @@ impl IsothermApp {
         Ok((text, failed))
     }
 
-    /// Sets the face size of the finishing grid, and saves it in the world
-    /// file. The result of the run stays, and the finishing step gives its
-    /// values again.
+    /// Sets the face size of the finishing grid. The result of the run
+    /// stays, and the finishing step gives its values again.
     pub fn set_quality(&mut self, face_size: usize) {
-        if face_size != self.quality {
-            self.use_quality(face_size);
-            if let Some(file) = &mut self.doc.file {
-                let result = file
-                    .set_quality(face_size)
-                    .map_err(|e| format!("Could not save the quality: {e}."));
-                self.saved(result);
-            }
-        }
-    }
-
-    /// Sets the face size of the finishing grid for this session only.
-    pub fn use_quality(&mut self, face_size: usize) {
         if face_size != self.quality {
             self.quality = face_size;
             self.refinish();
         }
     }
 
-    /// The key of the finishing step of the quality setting, or `None` if
-    /// the finishing grid is the grid of the run.
-    fn finish_key(&self) -> Option<FinishKey> {
+    /// The finishing step of the open world at the quality setting, or
+    /// `None` if the finishing grid is the grid of the run.
+    pub fn finishing(&self) -> Option<Arc<crate::finish::Finishing>> {
         let terrain = self.doc.world.terrain.heights.face_size();
         let size = isotherm_finish::Finisher::size_for(self.quality, terrain, self.grid);
-        (size > self.grid).then(|| (self.doc.settings_key(self.grid), self.grid, size))
-    }
-
-    /// The finishing step of the open world at the quality setting, or
-    /// `None` if the finishing grid is the grid of the run. The tables of
-    /// the last quality stay. In a window, a thread builds new tables, and
-    /// this gives `None` until they are built.
-    pub fn finishing(&mut self) -> Option<Arc<crate::finish::Finishing>> {
-        let key = self.finish_key()?;
-        if let Some((built, finishing)) = &self.finishings.built
-            && *built == key
-        {
-            return Some(Arc::clone(finishing));
-        }
-        if !self.threaded {
-            let finishing = Arc::new(crate::finish::Finishing::new(
+        (size > self.grid).then(|| {
+            Arc::new(crate::finish::Finishing::new(
                 &self.doc.world,
                 self.grid,
                 self.quality,
-            ));
-            self.finishings.built = Some((key, Arc::clone(&finishing)));
-            return Some(finishing);
-        }
-        if !matches!(&self.finishings.building, Some((k, _)) if *k == key) {
-            let (send, receive) = std::sync::mpsc::channel();
-            let world = self.doc.world.copy();
-            let (grid, quality) = (self.grid, self.quality);
-            let spawned = std::thread::Builder::new()
-                .name("isotherm-finish-tables".to_owned())
-                .spawn(move || {
-                    let finishing = crate::finish::Finishing::new(&world, grid, quality);
-                    let _ = send.send(Arc::new(finishing));
-                });
-            self.finishings.building = spawned.is_ok().then_some((key, receive));
-        }
-        None
-    }
-
-    /// The finishing step of the quality setting, or, while a thread builds
-    /// its tables, the last tables that the app built for the grid of the
-    /// run. The maps then keep finished values of the old quality until the
-    /// new tables are built.
-    fn finishing_or_last(&mut self) -> Option<Arc<crate::finish::Finishing>> {
-        let key = self.finish_key()?;
-        self.finishing().or_else(|| {
-            let (built, finishing) = self.finishings.built.as_ref()?;
-            (built.0 == key.0 && built.1 == key.1).then(|| Arc::clone(finishing))
+            ))
         })
-    }
-
-    /// Takes the tables of the finishing step that a thread built, and
-    /// gives them to the run if they are still those of the quality
-    /// setting. True while a thread builds tables.
-    fn take_finishing(&mut self) -> bool {
-        let Some((key, receive)) = &self.finishings.building else {
-            return false;
-        };
-        let key = *key;
-        match receive.try_recv() {
-            Ok(finishing) => {
-                self.finishings.building = None;
-                self.finishings.built = Some((key, finishing));
-                if self.finish_key() == Some(key) {
-                    self.refinish();
-                }
-                false
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => true,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.finishings.building = None;
-                false
-            }
-        }
     }
 
     /// Gives the run the finishing step of the quality setting.
     fn refinish(&mut self) {
-        let finishing = self.finishing_or_last();
+        let finishing = self.finishing();
         if let Some(sim) = self.run.borrow_mut().sim.as_mut() {
             sim.set_finishing(finishing);
         }
@@ -1148,13 +1004,7 @@ impl IsothermApp {
             && args.project.is_none()
             && args.preset.is_none()
             && doc.file.is_none();
-        // In a window, the tables of the finishing step wait for the worker
-        // threads of `set_threaded`.
-        let mut app = if measure {
-            IsothermApp::open(doc, args.layout())
-        } else {
-            IsothermApp::new(doc, args.layout())
-        };
+        let mut app = IsothermApp::new(doc, args.layout());
         if measure {
             app.measure_device();
         }
@@ -1170,7 +1020,7 @@ impl IsothermApp {
                 app.qualities.push(quality);
                 app.qualities.sort_unstable();
             }
-            app.use_quality(quality);
+            app.set_quality(quality);
         }
         if let Some(layer) = args.layer {
             app.explore.layer = layer;
@@ -1423,8 +1273,6 @@ impl IsothermApp {
         self.run.borrow_mut().sim = sim;
         self.set_work(work);
         self.set_maps(None);
-        self.finishings = Finishings::default();
-        self.quality = saved_quality(&self.doc, &self.qualities);
         self.refinish();
         self.overlay_shown = None;
         self.explore.pin = None;
@@ -2177,8 +2025,7 @@ fn restored_run<'a>(
 ) -> Option<Simulation> {
     let saved = doc.file.as_ref()?.load_run().ok().flatten()?;
     if saved.face_size > memory::SIM_GRID {
-        let kept = Simulation::kept(saved);
-        return Some(if threaded { kept.threaded() } else { kept });
+        return Some(Simulation::kept(saved));
     }
     let gpu = gpu(saved.face_size);
     Simulation::restore(&doc.world, saved, threaded, gpu).ok()

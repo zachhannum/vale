@@ -4,7 +4,7 @@
 use std::f64::consts::FRAC_PI_4;
 
 use isotherm_sim::circulation::east_north;
-use isotherm_sim::grid::{FACES, Grid, Vector, add, dot, face_dir, face_of, normalize, scale, sub};
+use isotherm_sim::grid::{FACES, Grid, Vector, dot, face_dir, face_of, normalize, sub};
 use isotherm_sim::{Fine, Params};
 use isotherm_world::World;
 use vale_terrain::TexelRect;
@@ -14,34 +14,8 @@ use crate::orographic::{self, Air, Moist, Scratch};
 
 /// Seconds in a day.
 const DAY_S: f64 = 86_400.0;
-
-// The constants below are numerical choices of this step, not values of a
-// source.
-
 /// The wind below which a tile has no orographic rain, in m/s.
 const CALM_M_S: f64 = 0.5;
-
-/// The passes of the smooth scale of the rain to the budget of each cell
-/// of the simulation grid.
-const SMOOTH_PASSES: usize = 6;
-
-/// The bounds of the last scale of each cell of the simulation grid.
-const CAP: (f64, f64) = (0.8, 1.25);
-
-/// The least weight of the rain of a cell, as a share of the spline of the
-/// rain of the simulation grid. The orographic rain of a lee slope cannot
-/// take the weight below it, so each cell of the simulation grid with rain
-/// has weight.
-const FLOOR: f32 = 0.05;
-
-/// The tiles of the orographic rain along each edge of a face. The core of
-/// a tile is `size / TILES` cells wide, and its margin is 1.5 cores on each
-/// side, so the tile is as wide as the face.
-const TILES: usize = 4;
-
-/// The band of the blend of two tiles is `core / BAND` cells on each side
-/// of their line. The rest of the margin is the taper of the heights.
-const BAND: usize = 4;
 
 /// The constants of the planet that the step needs.
 #[derive(Clone, Copy, Debug)]
@@ -118,6 +92,8 @@ struct Tile {
     /// The unit vectors along x and y at the center.
     ex: Vector,
     ey: Vector,
+    east: Vector,
+    north: Vector,
 }
 
 /// The tables of the finishing grid of one world.
@@ -138,75 +114,17 @@ pub struct Finisher {
     rain: Option<Rain>,
 }
 
-/// The tables of the orographic rain. The rain of two tiles blends over a
-/// band of `2 band` cells across the line between them, and the rain of
-/// two faces over a band of the same width across their edge, so the rain
-/// has no steps where the wind of the tiles changes.
+/// The tables of the orographic rain.
 struct Rain {
     fft: Fft,
     core: usize,
     margin: usize,
-    /// Half the width of the blend, a quarter of the core. The heights of
-    /// the outer `margin − band` cells of a tile taper to 0.
-    band: usize,
-    /// For each face, the cells of the bands of the other faces that fall
-    /// on its cells.
-    incoming: Vec<Vec<Incoming>>,
     /// The height of each cell of a face and of its margin, with the sea at
     /// 0, face by face, rows of `size + 2 margin`.
     padded: Vec<f32>,
     /// The taper of the heights at the edges of a tile.
     window: Vec<f32>,
     tiles: Vec<Tile>,
-}
-
-/// A cell of the band of a face around its edge that falls on a cell of
-/// another face.
-#[derive(Clone, Copy, Debug)]
-struct Incoming {
-    /// The cell on its face.
-    cell: u32,
-    /// The face of the band.
-    face: u32,
-    /// The cell of the band, in rows of `size + 2 band`.
-    at: u32,
-    /// The weight of the face at the cell of the band.
-    weight: f32,
-}
-
-/// The weight of a blend at the signed distance `d` from its line, in
-/// cells, positive inside: 1/2 on the line, 0 and 1 at `band` cells from
-/// it.
-fn ramp(d: f64, band: usize) -> f64 {
-    (0.5 + d / (2 * band) as f64).clamp(0.0, 1.0)
-}
-
-/// The weight of a face at the cell `(x, y)` of its face coordinates, in
-/// the face or in its band.
-fn face_weight(x: isize, y: isize, size: usize, band: usize) -> f64 {
-    let inside = |c: isize| {
-        let c = c as f64 + 0.5;
-        c.min(size as f64 - c)
-    };
-    ramp(inside(x), band) * ramp(inside(y), band)
-}
-
-/// The weight of the tile whose core starts at `x0` along one axis, at the
-/// cell `x` of that axis. At the edge of the face, the tile keeps the
-/// weight 1 into the band.
-fn tile_weight(x: isize, x0: usize, core: usize, size: usize, band: usize) -> f64 {
-    let c = x as f64 + 0.5;
-    let low = if x0 == 0 {
-        1.0
-    } else {
-        ramp(c - x0 as f64, band)
-    };
-    let high = if x0 + core == size {
-        1.0
-    } else {
-        ramp((x0 + core) as f64 - c, band)
-    };
-    low * high
 }
 
 /// The direction of the center of a cell of face coordinates `(sx, sy)`,
@@ -307,11 +225,9 @@ impl Finisher {
     /// The bytes that the tables allocate on the heap.
     pub fn heap_bytes(&self) -> u64 {
         let rain = self.rain.as_ref().map_or(0, |r| {
-            let incoming: usize = r.incoming.iter().map(Vec::capacity).sum();
             r.fft.heap_bytes()
                 + (r.padded.capacity() + r.window.capacity()) as u64 * 4
                 + (r.tiles.capacity() * std::mem::size_of::<Tile>()) as u64
-                + (incoming * std::mem::size_of::<Incoming>()) as u64
         });
         (self.land.capacity() + self.height_m.capacity() * 4 + self.area.capacity() * 4) as u64
             + self.parent_area.capacity() as u64 * 8
@@ -321,27 +237,23 @@ impl Finisher {
     /// The estimate of the bytes of the tables of a finishing grid of face
     /// size `size` for the simulation grid of face size `n`: the land, the
     /// height, and the area of each cell, the padded heights of the faces,
-    /// the area of each cell of the simulation grid, the tiles, and the
-    /// cells of the bands of the faces.
+    /// the area of each cell of the simulation grid, and the tiles.
     pub fn table_bytes(size: usize, n: usize) -> u64 {
         let cells = (FACES * size * size) as u64;
-        let band = (size / TILES / BAND).max(1) as u64;
-        let bands = FACES as u64 * (4 * band * size as u64 + 4 * band * band);
         cells * 9
-            + cells * 49 / 16 * 4
+            + cells * 25 / 16 * 4
             + (FACES * n * n) as u64 * 8
-            + (FACES * TILES * TILES * std::mem::size_of::<Tile>()) as u64
-            + bands * std::mem::size_of::<Incoming>() as u64
+            + (FACES * 16 * std::mem::size_of::<Tile>()) as u64
     }
 
     /// The estimate of the bytes of the work of one month on a finishing
-    /// grid of face size `size`: the temperature, the weight, the
-    /// orographic rain with its bands, and three copies of the rain of
-    /// each cell, and the arrays of a tile on the thread of each face.
+    /// grid of face size `size`: the temperature, the background rain, and
+    /// the orographic rain of each cell, and the arrays of a tile on the
+    /// thread of each face.
     pub fn work_bytes(size: usize) -> u64 {
         let cells = (FACES * size * size) as u64;
-        let tile = (size as u64).pow(2);
-        cells * 20 + cells * 81 / 64 * 4 + FACES as u64 * tile * 16
+        let tile = (size as u64 / 2).pow(2);
+        cells * 12 + FACES as u64 * tile * 16
     }
 
     /// The bytes of the results of one month on a finishing grid of face
@@ -353,68 +265,35 @@ impl Finisher {
     /// The values of one month on the finishing grid. `fine` holds the
     /// tables of the terrain for the simulation grid.
     pub fn finish(&self, fine: &Fine, inputs: &MonthInputs) -> FinishedMonth {
-        let faces = self.each_face(|face| self.weigh_face(fine, inputs, face));
-        let (temperature, mut weight): (Vec<_>, Vec<_>) = faces.into_iter().unzip();
-        if let Some(rain) = &self.rain {
-            let wind = self.winds(inputs);
-            let bands =
-                self.each_face(|face| rain.extended(self, face, &wind, inputs, &temperature[face]));
-            let orographic = self.each_face(|face| rain.blend(self.size, face, &bands));
-            for (w, o) in weight.iter_mut().flatten().zip(orographic.iter().flatten()) {
-                *w = (*w + o).max(FLOOR * *w);
+        let s = self.size;
+        let per_face = s * s;
+        let mut faces: Vec<FinishedMonth> = Vec::with_capacity(FACES);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..FACES)
+                .map(|face| scope.spawn(move || self.finish_face(fine, inputs, face)))
+                .collect();
+            for h in handles {
+                faces.push(h.join().expect("a face of the finishing step"));
             }
-        }
-        let precipitation = self.smooth_budget(fine, inputs.precipitation, &weight);
+        });
         let mut out = FinishedMonth {
-            temperature: temperature.concat(),
-            precipitation: precipitation.concat(),
-            snowfall: Vec::new(),
+            temperature: Vec::with_capacity(FACES * per_face),
+            precipitation: Vec::with_capacity(FACES * per_face),
+            snowfall: Vec::with_capacity(FACES * per_face),
         };
-        out.snowfall = (out.precipitation.iter().zip(&out.temperature))
-            .map(|(&p, &t)| {
-                (f64::from(p) * self.constants.snow_share(f64::from(t) + 273.15)) as f32
-            })
-            .collect();
+        for f in faces {
+            out.temperature.extend(f.temperature);
+            out.precipitation.extend(f.precipitation);
+            out.snowfall.extend(f.snowfall);
+        }
         out
     }
 
-    /// `f` of each face, on one thread for each face.
-    fn each_face<T: Send>(&self, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
-        std::thread::scope(|scope| {
-            let f = &f;
-            let handles: Vec<_> = (0..FACES)
-                .map(|face| scope.spawn(move || f(face)))
-                .collect();
-            (handles.into_iter())
-                .map(|h| h.join().expect("a face of the finishing step"))
-                .collect()
-        })
-    }
-
-    /// The wind of each cell of the simulation grid as a vector, from its
-    /// east and north parts at its center.
-    fn winds(&self, inputs: &MonthInputs) -> Vec<Vector> {
-        let n = self.n;
-        (0..FACES * n * n)
-            .map(|c| {
-                let (face, y, x) = (c / (n * n), c / n % n, c % n);
-                let d = direction(face, coord(x as f64, n), coord(y as f64, n));
-                let (east, north) = east_north(d);
-                add(
-                    scale(east, f64::from(inputs.wind_east[c])),
-                    scale(north, f64::from(inputs.wind_north[c])),
-                )
-            })
-            .collect()
-    }
-
-    /// The temperature of each cell of a face, and the spline of the rain
-    /// of the simulation grid there.
-    fn weigh_face(&self, fine: &Fine, inputs: &MonthInputs, face: usize) -> (Vec<f32>, Vec<f32>) {
+    fn finish_face(&self, fine: &Fine, inputs: &MonthInputs, face: usize) -> FinishedMonth {
         let s = self.size;
         let first = face * s * s;
         let mut temperature = Vec::with_capacity(s * s);
-        let mut weight = Vec::with_capacity(s * s);
+        let mut background = Vec::with_capacity(s * s);
         for y in 0..s {
             for x in 0..s {
                 let i = first + y * s + x;
@@ -426,131 +305,27 @@ impl Finisher {
                     self.height_m[i],
                     land,
                 ));
-                weight.push(fine.value_at(inputs.precipitation, d, land).max(0.0));
+                background.push(fine.value_at(inputs.precipitation, d, land).max(0.0));
             }
         }
-        (temperature, weight)
-    }
-
-    /// The finished precipitation of each face: the weight of each cell
-    /// times a smooth factor, the spline of a factor of each cell of the
-    /// simulation grid. The factors start as the rain of each cell of the
-    /// simulation grid over its mean weight, and [`SMOOTH_PASSES`] passes
-    /// scale them by the rain of the cell over its mean finished rain, as
-    /// in the smooth interpolation of Tobler (1979). A last scale of each
-    /// cell of the simulation grid, within [`CAP`], brings its mean near
-    /// its rain, and one scale of all cells makes the total exact.
-    fn smooth_budget(
-        &self,
-        fine: &Fine,
-        precipitation: &[f32],
-        weight: &[Vec<f32>],
-    ) -> Vec<Vec<f32>> {
-        let rain = |c: usize| f64::from(precipitation[c].max(0.0));
-        let n2 = self.n * self.n;
-        let means = self.each_face(|face| self.cell_means(face, &weight[face]));
-        let mut factor: Vec<f32> = (0..FACES * n2)
-            .map(|c| {
-                let m = means[c / n2][c % n2];
-                if m > 0.0 { (rain(c) / m) as f32 } else { 1.0 }
+        let mut weight = background;
+        if let Some(rain) = &self.rain {
+            let orographic = rain.face(self, face, inputs, &temperature);
+            for (w, o) in weight.iter_mut().zip(orographic) {
+                *w = (*w + o).max(0.0);
+            }
+        }
+        let precipitation = self.budget(face, inputs.precipitation, &weight);
+        let snowfall = (precipitation.iter().zip(&temperature))
+            .map(|(&p, &t)| {
+                (f64::from(p) * self.constants.snow_share(f64::from(t) + 273.15)) as f32
             })
             .collect();
-        let mut finished =
-            self.each_face(|face| self.scale_face(fine, &factor, face, &weight[face]));
-        if self.size == self.n {
-            return self.each_face(|face| self.budget(face, precipitation, &finished[face]));
+        FinishedMonth {
+            temperature,
+            precipitation,
+            snowfall,
         }
-        for _ in 0..SMOOTH_PASSES {
-            let means = self.each_face(|face| self.cell_means(face, &finished[face]));
-            for (c, f) in factor.iter_mut().enumerate() {
-                let m = means[c / n2][c % n2];
-                if m > 0.0 {
-                    *f = (f64::from(*f) * rain(c) / m) as f32;
-                }
-            }
-            finished = self.each_face(|face| self.scale_face(fine, &factor, face, &weight[face]));
-        }
-        let capped =
-            self.each_face(|face| self.capped_budget(face, precipitation, &finished[face]));
-        let means = self.each_face(|face| self.cell_means(face, &capped[face]));
-        let n = self.n;
-        let block: Vec<f32> = (0..FACES * n2)
-            .map(|c| {
-                let (face, x, y) = (c / n2, (c % n2 % n) as isize, (c % n2 / n) as isize);
-                // At a corner of the cube, two of the 9 directions fall in
-                // the same cell, which counts once.
-                let mut cells = [0usize; 9];
-                for (k, cell) in cells.iter_mut().enumerate() {
-                    let (dx, dy) = (k as isize % 3 - 1, k as isize / 3 - 1);
-                    let d = direction(face, coord((x + dx) as f64, n), coord((y + dy) as f64, n));
-                    *cell = cell_of(d, n);
-                }
-                cells.sort_unstable();
-                let (mut want, mut got) = (0.0, 0.0);
-                let mut last = usize::MAX;
-                for b in cells {
-                    if b != last {
-                        want += self.parent_area[b] * rain(b);
-                        got += self.parent_area[b] * means[b / n2][b % n2];
-                        last = b;
-                    }
-                }
-                if got > 0.0 { (want / got) as f32 } else { 1.0 }
-            })
-            .collect();
-        let mut finished =
-            self.each_face(|face| self.scale_face(fine, &block, face, &capped[face]));
-        let (mut want, mut got) = (0.0f64, 0.0f64);
-        for (face, values) in finished.iter().enumerate() {
-            let means = self.cell_means(face, values);
-            for (local, m) in means.iter().enumerate() {
-                let c = face * n2 + local;
-                want += self.parent_area[c] * rain(c);
-                got += self.parent_area[c] * m;
-            }
-        }
-        if got > 0.0 {
-            let scale = (want / got) as f32;
-            for p in finished.iter_mut().flatten() {
-                *p *= scale;
-            }
-        }
-        finished
-    }
-
-    /// The precipitation of each cell of a face, `values` times the rain of
-    /// its cell of the simulation grid over the mean of `values` there, by
-    /// area, with that scale in [`CAP`]. A cell of the simulation grid with
-    /// no rain in `values` spreads its rain evenly.
-    fn capped_budget(&self, face: usize, precipitation: &[f32], values: &[f32]) -> Vec<f32> {
-        let (s, n) = (self.size, self.n);
-        let r = s / n;
-        let means = self.cell_means(face, values);
-        (0..s * s)
-            .map(|k| {
-                let local = (k / s / r) * n + (k % s) / r;
-                let pc = f64::from(precipitation[face * n * n + local].max(0.0));
-                let p = if means[local] > 0.0 {
-                    f64::from(values[k]) * (pc / means[local]).clamp(CAP.0, CAP.1)
-                } else {
-                    pc
-                };
-                p as f32
-            })
-            .collect()
-    }
-
-    /// The weight of each cell of a face times the spline of `factor`,
-    /// over the cells of both kinds.
-    fn scale_face(&self, fine: &Fine, factor: &[f32], face: usize, weight: &[f32]) -> Vec<f32> {
-        let s = self.size;
-        (0..s * s)
-            .map(|k| {
-                let (x, y) = (k % s, k / s);
-                let d = direction(face, coord(x as f64, s), coord(y as f64, s));
-                weight[k] * fine.spline_at(factor, d).max(0.0)
-            })
-            .collect()
     }
 }
 
@@ -599,7 +374,8 @@ impl Finisher {
 
 impl Rain {
     fn new(relief: &[f32], size: usize, radius_m: f64) -> Rain {
-        let (core, margin, band) = layout(size);
+        let core = size / 4;
+        let margin = size / 8;
         let tile = core + 2 * margin;
         let width = size + 2 * margin;
         let mut padded = Vec::with_capacity(FACES * width * width);
@@ -617,18 +393,29 @@ impl Rain {
                 }
             }
         }
-        let window = window(tile, margin - band);
+        let window = (0..tile)
+            .map(|i| {
+                let edge = i.min(tile - 1 - i);
+                if edge >= margin {
+                    1.0
+                } else {
+                    let t = (edge as f64 + 0.5) / margin as f64;
+                    (0.5 - 0.5 * (std::f64::consts::PI * t).cos()) as f32
+                }
+            })
+            .collect();
         let step = 2.0 / size as f64;
         let mut tiles = Vec::new();
         for face in 0..FACES {
-            for ty in 0..TILES {
-                for tx in 0..TILES {
+            for ty in 0..4 {
+                for tx in 0..4 {
                     let (x0, y0) = (tx * core, ty * core);
                     let cx = coord(x0 as f64 + core as f64 / 2.0 - 0.5, size);
                     let cy = coord(y0 as f64 + core as f64 / 2.0 - 0.5, size);
                     let c = direction(face, cx, cy);
                     let gx = sub(direction(face, cx + step, cy), c);
                     let gy = sub(direction(face, cx, cy + step), c);
+                    let (east, north) = east_north(c);
                     tiles.push(Tile {
                         x0,
                         y0,
@@ -636,6 +423,8 @@ impl Rain {
                         dy: dot(gy, gy).sqrt() * radius_m,
                         ex: normalize(gx),
                         ey: normalize(gy),
+                        east,
+                        north,
                     });
                 }
             }
@@ -644,45 +433,39 @@ impl Rain {
             fft: Fft::new(tile),
             core,
             margin,
-            band,
-            incoming: incoming(size, band),
             padded,
             window,
             tiles,
         }
     }
 
-    /// The orographic rain of a face and of its band, in mm/day, in rows
-    /// of `size + 2 band`: the sum of the rain of each tile times its
-    /// weight. `wind` is the wind of each cell of the simulation grid.
-    fn extended(
+    /// The orographic rain of each cell of a face, in mm/day.
+    fn face(
         &self,
         f: &Finisher,
         face: usize,
-        wind: &[Vector],
         inputs: &MonthInputs,
         temperature: &[f32],
     ) -> Vec<f32> {
         let s = f.size;
-        let (tile, core, band) = (self.fft.len(), self.core, self.band);
+        let tile = self.fft.len();
         let width = s + 2 * self.margin;
-        let row_len = s + 2 * band;
-        let mut out = vec![0.0; row_len * row_len];
+        let mut out = vec![0.0; s * s];
         let mut h = vec![0.0f32; tile * tile];
         let mut rain = vec![0.0f32; tile * tile];
         let mut scratch = Scratch::default();
         let c = &f.constants;
-        for t in &self.tiles[face * TILES * TILES..(face + 1) * TILES * TILES] {
-            // The mean wind, sea-level temperature, and humidity over the
-            // core. The wind of each cell is a vector, so the mean does not
-            // depend on the east and north of the cells.
-            let (mut w, mut temp, mut q, mut total) = ([0.0; 3], 0.0, 0.0, 0.0);
-            for y in t.y0..t.y0 + core {
-                for x in t.x0..t.x0 + core {
+        for t in &self.tiles[face * 16..face * 16 + 16] {
+            // The mean wind and sea-level temperature over the core.
+            let (mut ue, mut vn, mut temp, mut total) = (0.0, 0.0, 0.0, 0.0);
+            let mut q = 0.0;
+            for y in t.y0..t.y0 + self.core {
+                for x in t.x0..t.x0 + self.core {
                     let i = (face * s + y) * s + x;
                     let a = f64::from(f.area[i]);
                     let p = f.parent(i);
-                    w = add(w, scale(wind[p], a));
+                    ue += a * f64::from(inputs.wind_east[p]);
+                    vn += a * f64::from(inputs.wind_north[p]);
                     q += a * inputs.humidity.map_or(0.0, |h| f64::from(h[p]) * 1e-3);
                     let local = y * s + x;
                     temp +=
@@ -690,16 +473,23 @@ impl Rain {
                     total += a;
                 }
             }
-            let (temp, q) = (temp / total + 273.15, q / total);
-            let (u, v) = (dot(w, t.ex) / total, dot(w, t.ey) / total);
+            let (ue, vn, temp) = (ue / total, vn / total, temp / total + 273.15);
+            let q = q / total;
+            let wind = [
+                ue * t.east[0] + vn * t.north[0],
+                ue * t.east[1] + vn * t.north[1],
+                ue * t.east[2] + vn * t.north[2],
+            ];
+            let (u, v) = (dot(wind, t.ex), dot(wind, t.ey));
             if (u * u + v * v).sqrt() < CALM_M_S {
                 continue;
             }
             for j in 0..tile {
                 let row = (face * width + t.y0 + j) * width + t.x0;
-                h[j * tile..(j + 1) * tile].copy_from_slice(&self.padded[row..row + tile]);
+                for i in 0..tile {
+                    h[j * tile + i] = self.padded[row + i] * self.window[i] * self.window[j];
+                }
             }
-            taper(&mut h, &self.window);
             let moist = Moist::new(&Air {
                 temperature_k: temp,
                 pressure_pa: c.pressure_pa,
@@ -719,139 +509,15 @@ impl Rain {
                 &mut scratch,
                 &mut rain,
             );
-            // The core and the band around it: cell `k` of the span is
-            // cell `x0 − band + k` of the face, cell `x0 + k` of a row of
-            // `out`, and cell `margin − band + k` of the tile.
-            let span = core + 2 * band;
-            let skip = self.margin - band;
-            let weights = |x0: usize| -> Vec<f64> {
-                (0..span)
-                    .map(|k| {
-                        tile_weight(x0 as isize - band as isize + k as isize, x0, core, s, band)
-                    })
-                    .collect()
-            };
-            let (wx, wy) = (weights(t.x0), weights(t.y0));
-            for y in 0..span {
-                for x in 0..span {
-                    let p = rain[(skip + y) * tile + skip + x];
-                    out[(t.y0 + y) * row_len + t.x0 + x] +=
-                        (wx[x] * wy[y] * f64::from(p) * DAY_S) as f32;
+            for y in 0..self.core {
+                for x in 0..self.core {
+                    let p = rain[(y + self.margin) * tile + x + self.margin];
+                    out[(t.y0 + y) * s + t.x0 + x] = (f64::from(p) * DAY_S) as f32;
                 }
             }
         }
         out
     }
-
-    /// The orographic rain of each cell of a face: the mean of the rain of
-    /// its face and of the bands of the other faces at the cell, by the
-    /// weight of each face.
-    fn blend(&self, s: usize, face: usize, bands: &[Vec<f32>]) -> Vec<f32> {
-        let band = self.band;
-        let row_len = s + 2 * band;
-        let own = &bands[face];
-        let mut sum = vec![0.0f64; s * s];
-        let mut weight = vec![0.0f64; s * s];
-        for y in 0..s {
-            for x in 0..s {
-                let w = face_weight(x as isize, y as isize, s, band);
-                let k = y * s + x;
-                sum[k] = w * f64::from(own[(y + band) * row_len + x + band]);
-                weight[k] = w;
-            }
-        }
-        for c in &self.incoming[face] {
-            let w = f64::from(c.weight);
-            sum[c.cell as usize] += w * f64::from(bands[c.face as usize][c.at as usize]);
-            weight[c.cell as usize] += w;
-        }
-        (sum.iter().zip(&weight))
-            .map(|(&s, &w)| if w > 0.0 { (s / w) as f32 } else { 0.0 })
-            .collect()
-    }
-}
-
-/// The core, the margin, and the band of the tiles of a face of `size`.
-fn layout(size: usize) -> (usize, usize, usize) {
-    let core = size / TILES;
-    (core, 3 * core / 2, (core / BAND).max(1))
-}
-
-/// The taper of the heights of a tile of `tile` cells: 0 to 1 over the
-/// outer `taper` cells on each side, so the tile is periodic. The core and
-/// the band have the full heights.
-fn window(tile: usize, taper: usize) -> Vec<f32> {
-    (0..tile)
-        .map(|i| {
-            let edge = i.min(tile - 1 - i);
-            if edge >= taper {
-                1.0
-            } else {
-                let t = (edge as f64 + 0.5) / taper as f64;
-                (0.5 - 0.5 * (std::f64::consts::PI * t).cos()) as f32
-            }
-        })
-        .collect()
-}
-
-/// Tapers the heights `h` of a square tile with `window`. The heights first
-/// lose their mean over the cells that the window tapers. The rain depends
-/// only on the slopes, so this changes nothing in the core, and the taper of
-/// a plateau makes no slopes.
-fn taper(h: &mut [f32], window: &[f32]) {
-    let n = window.len();
-    let (mut sum, mut count) = (0.0f64, 0usize);
-    for j in 0..n {
-        for i in 0..n {
-            if window[i] < 1.0 || window[j] < 1.0 {
-                sum += f64::from(h[j * n + i]);
-                count += 1;
-            }
-        }
-    }
-    let mean = (sum / count.max(1) as f64) as f32;
-    for j in 0..n {
-        for i in 0..n {
-            h[j * n + i] = (h[j * n + i] - mean) * window[i] * window[j];
-        }
-    }
-}
-
-/// For each face, the cells of the bands of the other faces that fall on
-/// its cells, with their weights.
-fn incoming(size: usize, band: usize) -> Vec<Vec<Incoming>> {
-    let mut incoming = vec![Vec::new(); FACES];
-    let row_len = size + 2 * band;
-    for face in 0..FACES {
-        for by in 0..row_len {
-            for bx in 0..row_len {
-                let (x, y) = (bx as isize - band as isize, by as isize - band as isize);
-                let inside = |c: isize| (0..size as isize).contains(&c);
-                if inside(x) && inside(y) {
-                    continue;
-                }
-                let weight = face_weight(x, y, size, band);
-                if weight <= 0.0 {
-                    continue;
-                }
-                let d = direction(face, coord(x as f64, size), coord(y as f64, size));
-                let target = cell_of(d, size);
-                let (target_face, cell) = (target / (size * size), target % (size * size));
-                if target_face != face {
-                    incoming[target_face].push(Incoming {
-                        cell: cell as u32,
-                        face: face as u32,
-                        at: (by * row_len + bx) as u32,
-                        weight: weight as f32,
-                    });
-                }
-            }
-        }
-    }
-    for cells in &mut incoming {
-        cells.shrink_to_fit();
-    }
-    incoming
 }
 
 /// The land, the mean height of the land, and the mean height with the sea
@@ -950,15 +616,12 @@ mod tests {
         assert_eq!(Finisher::size_for(256, 16, 32), 32);
     }
 
-    /// The total of the finished rain, by area, is the total of the rain of
-    /// the simulation grid, and the mean of the finished rain over each
-    /// cell of the simulation grid is within 25 % of the rain of the cell
-    /// in at least 85 % of the cells with more than 0.5 mm/day. The test
-    /// winds and the saturated air give more orographic rain than a run.
+    /// The finished rain of each cell of the simulation grid, as a mean by
+    /// area over its cells, is the rain of the cell.
     #[test]
     fn keeps_the_rain_of_each_cell() {
         let world = earth();
-        let (grid, finisher, month) = finish(&world, 32, 128);
+        let (grid, finisher, month) = finish(&world, 8, 64);
         let [_, p, _, _] = inputs(&grid);
         let mut sums = vec![(0.0f64, 0.0f64); grid.len()];
         for (i, &v) in month.precipitation.iter().enumerate() {
@@ -967,16 +630,14 @@ mod tests {
             s.0 += a * f64::from(v);
             s.1 += a;
         }
-        let total: f64 = sums.iter().map(|s| s.0).sum();
-        let want: f64 = (sums.iter().zip(&p))
-            .map(|(s, &pc)| s.1 * f64::from(pc))
-            .sum();
-        assert!((total / want - 1.0).abs() < 1e-5, "{total} for {want}");
-        let wet: Vec<_> = (sums.iter().zip(&p)).filter(|&(_, &pc)| pc > 0.5).collect();
-        let within = (wet.iter())
-            .filter(|&&(&(rain, area), &pc)| (rain / area / f64::from(pc) - 1.0).abs() <= 0.25)
-            .count();
-        assert!(within * 100 >= 85 * wet.len(), "{within} of {}", wet.len());
+        for (c, &(rain, area)) in sums.iter().enumerate() {
+            let mean = rain / area;
+            let want = f64::from(p[c]);
+            assert!(
+                (mean - want).abs() <= 1e-5 * want.max(1e-3),
+                "cell {c}: {mean} for {want}"
+            );
+        }
         // The rain moves inside the cells.
         let moved = month
             .precipitation
@@ -988,156 +649,6 @@ mod tests {
             moved > month.precipitation.len() / 10,
             "{moved} cells moved"
         );
-    }
-
-    /// The mean relative change of the rain between two land cells next to
-    /// each other along x, for the pairs across a line of `lines` and for
-    /// the other pairs.
-    fn changes(finisher: &Finisher, month: &FinishedMonth, lines: usize) -> (f64, f64) {
-        let size = finisher.size;
-        let (mut across, mut other) = ((0.0f64, 0usize), (0.0f64, 0usize));
-        for face in 0..FACES {
-            for y in 0..size {
-                for x in 0..size - 1 {
-                    let i = (face * size + y) * size + x;
-                    if !(finisher.land[i] && finisher.land[i + 1]) {
-                        continue;
-                    }
-                    let a = f64::from(month.precipitation[i]);
-                    let b = f64::from(month.precipitation[i + 1]);
-                    let change = (a - b).abs() / (0.5 * (a + b)).max(1e-3);
-                    let sum = if (x + 1) % lines == 0 {
-                        &mut across
-                    } else {
-                        &mut other
-                    };
-                    sum.0 += change;
-                    sum.1 += 1;
-                }
-            }
-        }
-        (across.0 / across.1 as f64, other.0 / other.1 as f64)
-    }
-
-    /// With no orographic rain, the finished rain has no steps at the
-    /// edges of the cells of the simulation grid: on land, the mean change
-    /// of the rain between two cells next to each other across such an
-    /// edge is not much more than inside the cells.
-    #[test]
-    fn the_rain_has_no_steps_at_the_edges_of_the_cells() {
-        let world = earth();
-        let (n, size) = (8, 64);
-        let grid = Grid::new(n);
-        let constants = Constants::new(&world, &Params::earth());
-        let fine = Fine::new(&world, &grid, constants.lapse);
-        let mut finisher = Finisher::new(&world, &grid, size, constants);
-        finisher.rain = None;
-        let [t, p, ue, vn] = inputs(&grid);
-        let month = finisher.finish(
-            &fine,
-            &MonthInputs {
-                temperature: &t,
-                precipitation: &p,
-                wind_east: &ue,
-                wind_north: &vn,
-                humidity: None,
-            },
-        );
-        let (edge, inside) = changes(&finisher, &month, size / n);
-        assert!(edge < 1.5 * inside, "{edge} at the edges, {inside} inside");
-    }
-
-    /// The finished month of the Earth preset at the simulation grid `n`
-    /// and the finishing grid `size`, with all cells land and a smooth
-    /// relief of large hills in place of the terrain, so that a step of
-    /// the orographic rain shows over the change of the relief.
-    fn smooth_hills(n: usize, size: usize) -> (Finisher, FinishedMonth) {
-        let world = earth();
-        let grid = Grid::new(n);
-        let constants = Constants::new(&world, &Params::earth());
-        let fine = Fine::new(&world, &grid, constants.lapse);
-        let mut finisher = Finisher::new(&world, &grid, size, constants);
-        let relief: Vec<f32> = (0..FACES * size * size)
-            .map(|i| {
-                let (face, y, x) = (i / (size * size), i / size % size, i % size);
-                let d = direction(face, coord(x as f64, size), coord(y as f64, size));
-                let (lat, lon) = (d[2].asin(), d[1].atan2(d[0]));
-                (600.0 * (1.0 + (5.0 * lon).sin() * (4.0 * lat).cos())) as f32
-            })
-            .collect();
-        finisher.land = vec![true; relief.len()];
-        finisher.height_m = relief.clone();
-        finisher.rain = Some(Rain::new(&relief, size, constants.radius_m));
-        let [t, p, ue, vn] = inputs(&grid);
-        let month = finisher.finish(
-            &fine,
-            &MonthInputs {
-                temperature: &t,
-                precipitation: &p,
-                wind_east: &ue,
-                wind_north: &vn,
-                humidity: None,
-            },
-        );
-        (finisher, month)
-    }
-
-    /// With the orographic rain, the finished rain has no steps at the
-    /// edges of the cells of the simulation grid, on the terrain of the
-    /// Earth and on smooth hills.
-    #[test]
-    fn the_orographic_rain_has_no_steps_at_the_edges_of_the_cells() {
-        let world = earth();
-        let (_, finisher, month) = finish(&world, 16, 128);
-        let (edge, inside) = changes(&finisher, &month, 128 / 16);
-        assert!(
-            edge < 1.5 * inside,
-            "Earth: {edge} at the edges, {inside} inside"
-        );
-        let (finisher, month) = smooth_hills(16, 128);
-        let (edge, inside) = changes(&finisher, &month, 128 / 16);
-        assert!(
-            edge < 1.5 * inside,
-            "hills: {edge} at the edges, {inside} inside"
-        );
-    }
-
-    /// The orographic rain has no steps at the lines between its tiles,
-    /// where the wind of the tiles changes: across those lines, the change
-    /// of the rain is not much more than elsewhere.
-    #[test]
-    fn the_orographic_rain_has_no_steps_at_the_lines_of_the_tiles() {
-        let (finisher, month) = smooth_hills(16, 128);
-        let (line, other) = changes(&finisher, &month, 128 / TILES);
-        assert!(line < 1.5 * other, "{line} at the lines, {other} elsewhere");
-    }
-
-    /// The orographic rain has no steps at the edges of the faces: across
-    /// an edge of a face, the change of the rain is not much more than
-    /// between the other cells.
-    #[test]
-    fn the_orographic_rain_has_no_steps_at_the_edges_of_the_faces() {
-        let (finisher, month) = smooth_hills(16, 128);
-        let s = finisher.size;
-        let p = &month.precipitation;
-        let (mut edge, mut inside) = ((0.0f64, 0usize), (0.0f64, 0usize));
-        for i in 0..p.len() {
-            let (face, y, x) = (i / (s * s), i / s % s, i % s);
-            // The next cell along x, on the next face at the edge.
-            let d = direction(face, coord(x as f64 + 1.0, s), coord(y as f64, s));
-            let j = cell_of(d, s);
-            let (a, b) = (f64::from(p[i]), f64::from(p[j]));
-            let change = (a - b).abs() / (0.5 * (a + b)).max(1e-3);
-            let sum = if j / (s * s) == face {
-                &mut inside
-            } else {
-                &mut edge
-            };
-            sum.0 += change;
-            sum.1 += 1;
-        }
-        let (edge, inside) = (edge.0 / edge.1 as f64, inside.0 / inside.1 as f64);
-        assert!(edge < 1.5 * inside, "{edge} at the edges, {inside} inside");
     }
 
     #[test]
@@ -1215,63 +726,5 @@ mod tests {
                 start.elapsed().as_secs_f64() * 1e3 / 5.0
             );
         }
-    }
-
-    /// A step of 5,000 m in the taper of a tile at Medium, with a plateau
-    /// beyond it, leaks little into the core and the band: there, the rain
-    /// of the tile is close to the rain on a tile four times as wide.
-    #[test]
-    fn a_tall_step_in_the_taper_leaks_little_into_the_band() {
-        let (core, margin, band) = layout(64);
-        let tile = core + 2 * margin;
-        let taper_cells = margin - band;
-        let big = 4 * tile;
-        let air = Air {
-            temperature_k: 288.0,
-            pressure_pa: 101_325.0,
-            lapse: 0.0065,
-            gravity: 9.81,
-            gas_constant: 287.0,
-            cp: 1004.0,
-            humidity: None,
-        };
-        let moist = Moist::new(&air);
-        let dx = 156_000.0;
-        let solve = |n: usize, taper_n: usize, step: usize, u: f64| {
-            let mut h = vec![0.0f32; n * n];
-            for j in 0..n {
-                for i in step..n {
-                    h[j * n + i] = 5000.0;
-                }
-            }
-            taper(&mut h, &window(n, taper_n));
-            let mut p = vec![0.0; n * n];
-            let fft = Fft::new(n);
-            orographic::rain(
-                &fft,
-                &h,
-                dx,
-                dx,
-                (u, 0.0),
-                &moist,
-                &mut Scratch::default(),
-                &mut p,
-            );
-            p[n / 2 * n..n / 2 * n + n].to_vec()
-        };
-        let mut worst = 0.0f32;
-        for u in [10.0, -10.0] {
-            // The step is in the middle of the taper of the small tile. The
-            // big tile holds the small one at its center.
-            let step = tile - taper_cells / 2;
-            let small = solve(tile, taper_cells, step, u);
-            let offset = (big - tile) / 2;
-            let reference = solve(big, tile, offset + step, u);
-            let peak = reference.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
-            for i in taper_cells..tile - taper_cells {
-                worst = worst.max((small[i] - reference[offset + i]).abs() / peak);
-            }
-        }
-        assert!(worst < 0.05, "{worst} of the peak in the band");
     }
 }

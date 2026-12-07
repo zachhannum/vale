@@ -107,7 +107,7 @@ The model runs on a cube-sphere grid. A cube sphere is a cube whose six faces ar
 
 ### Grid, time step, and memory
 
-The simulation runs on a grid of 32 cells on each face. A finishing step brings the monthly results to a finer grid. The quality setting gives the number of cells on each face of that finishing grid: 32 (Coarse), 64 (Medium), 128 (Fine), or 256 (Finest). The finishing grid is never finer than the terrain. At Coarse, the finishing grid is the simulation grid, and the step does nothing. A new world starts at Fine, or at the finest quality below it that fits in memory. The world file saves the quality, and the world opens at it if it fits in memory. A change of the quality keeps the result of the run, and the finishing step gives its values again. A world file can hold the saved result of a run at 64, 128, or 256. The world opens and shows that result, and a new run uses the SD model at 32. The methods of the model are the current choices. They change with evidence.
+The simulation runs on a grid of 32 cells on each face. A finishing step brings the monthly results to a finer grid. The quality setting gives the number of cells on each face of that finishing grid: 32 (Coarse), 64 (Medium), 128 (Fine), or 256 (Finest). The finishing grid is never finer than the terrain. At Coarse, the finishing grid is the simulation grid, and the step does nothing. A new world starts at Fine, or at the finest quality below it that fits in memory. A change of the quality keeps the result of the run, and the finishing step gives its values again. A world file can hold the saved result of a run at 64, 128, or 256. The world opens and shows that result, and a new run uses the SD model at 32. The methods of the model are the current choices. They change with evidence.
 
 A year has 360 steps, and a month has 30 steps. The time step is the orbital period divided by 360, so a step of the Earth is about 1.01 days. The step is implicit, so it is stable on each orbit. The run has no speed setting. The targets are recent devices: a recent iPhone, iPad, or laptop. Each decision of speed comes from timings on a quiet machine. A worker thread runs the model, with the GPU step of `isotherm-gpu` or the CPU step of `isotherm-sim`. While a run is on, the worker steps with no wait for the UI, and it sends a report when each month ends. It reads a pause, a request for a copy of the state, and the end of the app between two steps. The UI takes the reports at each frame, so the rate of a run does not depend on the frame rate.
 
@@ -119,7 +119,7 @@ This table gives the time of a model year of the Earth preset. The desktop has a
 | 64 | 22.4 s | 10.6 s | not measured | not measured |
 | 128 | 94.9 s | 23.4 s | not measured | not measured |
 
-The Run panel has a button that times the model on the device. At 128, the air and the solve of the heat take most of the time. The gyres take one factorization at the start of a run and two triangular solves each month. On the grid of the gyres of 128, the factors of the Earth take 55 MB, the factorization takes 0.5 s, and a solve takes about 10 ms. A run becomes stable after about 20 years, so a full run at 32 takes about 2 minutes on an iPhone. The finishing step of one month of the Earth preset takes 14 ms at 64, 38 ms at 128, and 133 ms at 256 on the desktop CPU, on one thread for each face. It runs on the CPU. The estimate for an iPhone 16 is 3 times the desktop time, so the step adds about 0.5 s to each model year at Medium, 1.4 s at Fine, and 4.8 s at Finest. To a run of about 5 s for each model year, that is about 10 % at Medium, 30 % at Fine, and 100 % at Finest. This estimate is not yet measured on an iPhone. A thread builds the tables of the finishing step, so a change of the quality does not stop the UI. Until the new tables are built, the maps show the finished values of the old quality. A new run keeps the tables of the quality.
+The Run panel has a button that times the model on the device. At 128, the air and the solve of the heat take most of the time. The gyres take one factorization at the start of a run and two triangular solves each month. On the grid of the gyres of 128, the factors of the Earth take 55 MB, the factorization takes 0.5 s, and a solve takes about 10 ms. A run becomes stable after about 20 years, so a full run at 32 takes about 2 minutes on an iPhone. The finishing step of one month of the Earth preset takes 1.6 ms at 64, 5.7 ms at 128, and 23 ms at 256 on the desktop CPU, on one thread for each face. It runs on the CPU.
 
 The GPU step has a fixed time for each step, for its dispatches, and a time for each cell. Thus on a slow GPU the CPU step is faster at a small grid.
 
@@ -129,16 +129,16 @@ Each grid size has a fixed memory. The table gives the estimate of the memory of
 
 | Cells on each face | Cells | Memory of a run on the CPU | Memory of a run on the GPU |
 | --- | --- | --- | --- |
-| 32 | 6,144 | 57.1 MB | 54.4 MB |
+| 32 | 6,144 | 56.7 MB | 54.1 MB |
 
-The finishing step adds its tables, the work of one month, three copies of the finished maps (the year of the worker, the copy in its report, and the old maps of the app), and the tables of the fine values of the finishing grid. A unit test makes sure that the estimate of its tables is within 10 % of the bytes that they allocate. The table gives the memory of a run at 32 on the engine that needs more, with the finishing step at each quality, in MB of 2²⁰ bytes.
+The finishing step adds its tables, the work of one month, the finished maps of the worker and of the app, and the tables of the fine values of the finishing grid. A unit test makes sure that the estimate of its tables is within 10 % of the bytes that they allocate. The table gives the memory of a run at 32 on the engine that needs more, with the finishing step at each quality, in MB of 2²⁰ bytes.
 
 | Quality | Memory of a run with the finishing step |
 | --- | --- |
-| Coarse | 57.2 MB |
-| Medium | 82.0 MB |
-| Fine | 156.2 MB |
-| Finest | 453.1 MB |
+| Coarse | 56.7 MB |
+| Medium | 77.1 MB |
+| Fine | 137.8 MB |
+| Finest | 380.9 MB |
 
 A run on the GPU keeps its state and the work buffers of the solve on the GPU. On iOS, the memory of the GPU counts against the memory of the app, so the table adds the buffers on the GPU to the main memory of the run. The peak of a run on the GPU is at its start, while it makes the tables of the grids and sends them to the GPU.
 
@@ -156,7 +156,7 @@ The model has three tiers. Each tier is a phase. Each tier works alone, and a la
 - A gray atmosphere with a window band: the optical depth comes from the pressure and the amounts of CO2, H2O, and CH4. In the window band, ozone and the continuum of water vapor absorb, and the clouds are black at their tops.
 - The air reflects and absorbs the light of the star in proportion to its mass above the ground, so high ground gets more light.
 - Heat capacity of the air, of the ground, and of a slab ocean (a mixed layer of fixed depth). The ground has its own temperature, and it gives heat to the air through the surface layer, so a high plateau warms the air above it.
-- Sea ice with a share of each cell under floes, open water between the floes, and snow on the floes. The floes drift with the wind, and they get darker as they melt.
+- Sea ice with a share of each cell under floes, open water between the floes, and snow on the floes.
 - Heat transport as diffusion of moist static energy (the heat of the air plus the heat in its water vapor), with a diffusivity in each hemisphere that grows with the gradient of the temperature. The mixed layer of the ocean also carries heat between the sea cells.
 - Snow and ice with an albedo feedback. The land of each cell has bands of height, each with its own snow, so peaks keep their snow above a warm plateau.
 - A lapse rate correction of the temperature with height, and a surface air temperature between the ground and the air.
@@ -188,7 +188,7 @@ A finishing step runs at the end of each month. It brings the temperature, the r
 
 - The snow from the finished temperature and rain.
 
-The finishing step is a diagnostic, and the water budget of the model stays on the simulation grid. The finished rain keeps the total rain of each month. A bound of 0.8 to 1.25 holds only for the last scale of each cell of the simulation grid, so the rain of a cell has no bound of its own, and two cells next to each other can differ by a factor of 1.56 at their edge after that scale. Near a dry cell next to wet cells, the step keeps the rain of the neighborhood. Measured over the 12 months at Fine, the mean finished rain is within 25 % of the rain of the cell of the simulation grid in 93.2 % of all cells and in 98.7 % of the cells with more than 0.5 mm/day on the Earth preset, and in 92.1 % and 98.6 % on the world Naos. The rain of the tiles and the faces of the orographic rain blends across their edges, so the finished rain has no steps there. The layers of the temperature, the precipitation, the snow, the aridity, and the climate classes, the Point panel, and the legend read the finished values. The other layers read the values of the simulation grid.
+The finished rain keeps the rain of each cell of the simulation grid in each month, so it also keeps the yearly rain. The finishing step moves the rain inside the cell. The layers of the temperature, the precipitation, the snow, the aridity, and the climate classes, the Point panel, and the legend read the finished values. The other layers read the values of the simulation grid.
 
 The finishing step does not change the simulation. At the end of tier 2, the model gives the outputs that the Köppen classes need, so the classes are first in this tier.
 
@@ -249,14 +249,6 @@ The Köppen score alone is not sufficient. A class depends only on the monthly t
 | 3 | Dew point over the sea | ERA5 | RMS error of the monthly value of each sea cell | 4 K |
 | 3 | Snowfall, soil water, and runoff | As above | RMS error of the monthly values of each cell, over land and over the sea | No worse than its last value |
 | 3 | Precipitation over land | Climatology of Beck et al. (2023) | Mean bias of the year in the Sahara, Arabia, the Australian interior, the Amazon, the Indian monsoon, and the dry middle latitudes of Asia | No worse than its last value |
-| 3 | Sea-level pressure | ERA5 | Latitude of the subtropical high of each hemisphere in the zonal mean, in January and July | 5° |
-| 3 | Surface wind | ERA5 | Latitude of the edge of the trade winds of each hemisphere, in January and July | 5° |
-| 3 | Precipitation over land | Climatology of Beck et al. (2023) | Relative error of the rain of June to September on the Deccan plateau | 30 % |
-| 3 | Precipitation over land | Climatology of Beck et al. (2023) | Error of the share of the yearly rain of the Deccan plateau in June to September | 10 percentage points |
-| 3 | Precipitation over land | Climatology of Beck et al. (2023) | Relative error of the yearly rain of the US Great Plains, of Patagonia east of the Andes, of western Argentina, and of northeast Brazil | 30 % |
-| 3 | Precipitation over land | Climatology of Beck et al. (2023) | Sign of the difference of the yearly rain between the east and the west of the US Great Plains | The sign of the observations |
-| 3 | Precipitation over land | Climatology of Beck et al. (2023) | Error of the month of the peak of the rain of northeast Brazil | 1 month |
-| 3 | Sea surface temperature | ERA5 | Error of the yearly mean of the North Atlantic from 40° N to 65° N | 2 K |
 
 The checks and the Köppen score use the same reference, so a model cannot pass one and fail the other for a reason in the data:
 
@@ -290,24 +282,6 @@ Test a change of the model with these runs:
 - Before a PR, make one cold run with `ISOTHERM_UPDATE_LAST=1`. It writes all the values of the run to `crates/isotherm-sim/data/observations/last-<grid>.txt`. Do not mix the values of two runs in one file. The PR lists each check that got worse.
 
 A run of the checks with `--warm-start` starts from the last state of the same world, in `target/isotherm/warm`.
-
-A set of experiments runs the Earth preset many times, each run with its own constants. Each run is a cold run in its own process on the CPU, with the checks and the Köppen score. This command runs the experiments of a file, with all cores but four:
-
-```sh
-cargo run --release -p isotherm-app -- --preset earth --grid 32 --run-years 30 --experiments experiments.txt
-```
-
-Each line of the file is one experiment: a name, then `CONSTANT=VALUE` for each constant that the run changes. A line with only a name runs the constants of the Earth. Lines that start with `#` are comments:
-
-```text
-base
-wet relative_humidity=0.85 rain_humidity=0.83
-closure eddy_factor=2.5 break_distance=4
-```
-
-`--experiment "NAME CONSTANT=VALUE ..."` adds one experiment on the command line, `--jobs N` sets the number of runs at the same time, and `--experiments-dir DIR` sets the folder of the results. The default folder is `target/isotherm/experiments`. It holds the log and the checks of each run, and `table.tsv`. The table has a column for each run, and a row for each constant that a run changes, the outcome of the run, the count of the checks that meet their first targets, and each check, with its target and its last value. The command also prints the table. A run never writes the last values.
-
-`--set CONSTANT=VALUE` changes a constant of one cold run of `--run-years`. `--set`, `--experiments`, and `--experiment` need `--preset`, and they cannot be used with `--project`, so a run with changed constants never saves a world file. The constants that a run can change, and their ranges, are in "Constants of the experiments" of `docs/isotherm/SCIENCE.md`. A value outside its range is an error.
 
 A run is stable when the least-squares slope of the last 8 yearly means of the global temperature is below 0.02 K per year. A stable run stops.
 

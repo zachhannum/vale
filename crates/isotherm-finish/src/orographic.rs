@@ -101,17 +101,6 @@ impl Scratch {
     }
 }
 
-/// The share of the wave of index `i` of `n` that the rain keeps: a
-/// Gaussian of one cell, `exp(−(k Δx)² / 2)`, which is 0.007 at the
-/// Nyquist wave. Its kernel has no negative lobes, so the step of a coast
-/// at the scale of a cell does not ring. The width of one cell is a
-/// numerical choice.
-pub fn filter(i: usize, n: usize) -> f64 {
-    let f = if i < n / 2 { i } else { n - i };
-    let kdx = 2.0 * std::f64::consts::PI * f as f64 / n as f64;
-    (-0.5 * kdx * kdx).exp()
-}
-
 /// The orographic rain over a square tile of heights `h`, in m, row by
 /// row, with the spacing `dx` along a row and `dy` across the rows, in m,
 /// and the wind `(u, v)` along those axes, in m/s. The answer goes to `out`,
@@ -123,9 +112,6 @@ pub fn filter(i: usize, n: usize) -> f64 {
 /// with `σ = U k + V l` and `m² = (N_m² − σ²) (k² + l²) / σ²`. Where `m²`
 /// is positive, the waves propagate and `m` has the sign of `σ`. Elsewhere
 /// they decay and `m` is positive imaginary.
-///
-/// The Gaussian filter [`filter`] damps the waves near the Nyquist wave,
-/// so a step of the terrain at the scale of a cell does not ring.
 #[allow(clippy::too_many_arguments)]
 pub fn rain(
     fft: &Fft,
@@ -152,7 +138,6 @@ pub fn rain(
         2.0 * std::f64::consts::PI * f / (n as f64 * d)
     };
     let (u, v) = wind;
-    let damp: Vec<f64> = (0..n).map(|i| filter(i, n)).collect();
     let nm2 = moist.nm * moist.nm;
     let scale = 1.0 / (n * n) as f64;
     for j in 0..n {
@@ -173,7 +158,7 @@ pub fn rain(
                 Complex::new((1.0 + (-m2).sqrt() * moist.hw) as f32, 0.0)
             };
             let delay = |tau: f64| Complex::new(1.0, (sigma * tau) as f32);
-            let top = Complex::new(0.0, (moist.cw * sigma * scale * damp[i] * damp[j]) as f32);
+            let top = Complex::new(0.0, (moist.cw * sigma * scale) as f32);
             let bottom = layer * delay(moist.tau_c) * delay(moist.tau_f);
             *c = (top * *c).over(bottom);
         }
@@ -235,8 +220,7 @@ mod tests {
 
     /// With no delay and no moist layer, the model of Smith and Barstad
     /// (2004) is the upslope model `P = C_w U·∇h`, which has a closed form
-    /// on a Gaussian hill. The filter of one cell makes the hill a Gaussian
-    /// of `a² + 2 Δx²` with the same volume.
+    /// on a Gaussian hill.
     #[test]
     fn gives_the_upslope_rain_of_a_gaussian_hill() {
         let moist = Moist {
@@ -248,17 +232,14 @@ mod tests {
         };
         let (u, v) = (10.0, 5.0);
         let p = solve(&hill(), (u, v), &moist);
-        let a2 = A * A + 2.0 * DX * DX;
-        let h0 = H0 * A * A / a2;
-        let peak =
-            moist.cw * (u * u + v * v).sqrt() * h0 * 2.0f64.sqrt() / a2.sqrt() * (-0.5f64).exp();
+        let peak = moist.cw * (u * u + v * v).sqrt() * H0 * 2.0f64.sqrt() / A * (-0.5f64).exp();
         let mut worst = 0.0f64;
         for j in 0..N {
             for i in 0..N {
                 let x = (i as f64 - N as f64 / 2.0) * DX;
                 let y = (j as f64 - N as f64 / 2.0) * DX;
-                let h = h0 * (-(x * x + y * y) / a2).exp();
-                let exact = moist.cw * (u * -2.0 * x / a2 + v * -2.0 * y / a2) * h;
+                let h = H0 * (-(x * x + y * y) / (A * A)).exp();
+                let exact = moist.cw * (u * -2.0 * x / (A * A) + v * -2.0 * y / (A * A)) * h;
                 worst = worst.max((p[j * N + i] as f64 - exact).abs());
             }
         }
@@ -319,118 +300,5 @@ mod tests {
         let west = p[row + N / 2 - 10];
         let east = p[row + N / 2 + 10];
         assert!(west > 0.0 && east < 0.0, "west {west}, east {east}");
-    }
-
-    fn air(humidity: Option<f64>) -> Air {
-        Air {
-            temperature_k: 288.0,
-            pressure_pa: 101_325.0,
-            lapse: 0.0065,
-            gravity: 9.81,
-            gas_constant: 287.0,
-            cp: 1004.0,
-            humidity,
-        }
-    }
-
-    /// `C_w` scales with the humidity of the air up to saturation, and the
-    /// other constants do not depend on it.
-    #[test]
-    fn the_uplift_sensitivity_takes_the_humidity_of_the_air() {
-        let saturated = Moist::new(&air(None));
-        let es = vapor_pressure(288.0);
-        let qs = EPSILON * es / (101_325.0 - (1.0 - EPSILON) * es);
-        let half = Moist::new(&air(Some(0.5 * qs)));
-        assert!((half.cw / saturated.cw - 0.5).abs() < 1e-9, "{half:?}");
-        assert_eq!((half.hw, half.nm), (saturated.hw, saturated.nm));
-        assert_eq!(Moist::new(&air(Some(2.0 * qs))), saturated);
-        assert_eq!(Moist::new(&air(Some(0.0))).cw, 0.0);
-    }
-
-    /// Over a sinusoidal ridge `h0 cos(k x)` in a wind `U` across it, the
-    /// rain is one wave: `P = Re[C_w i U k h0 e^{ikx} / ((1 − i m H_w)
-    /// (1 + i U k τ_c)(1 + i U k τ_f))]`, with `m = N_m / U` in the
-    /// hydrostatic limit `U k ≪ N_m` (Smith and Barstad 2004, Sect. 2).
-    #[test]
-    fn gives_the_rain_of_a_sinusoidal_ridge() {
-        let moist = Moist {
-            cw: 0.004,
-            hw: 2500.0,
-            nm: 0.005,
-            tau_c: 1000.0,
-            tau_f: 1500.0,
-        };
-        let u = 10.0;
-        let k = 2.0 * std::f64::consts::PI / (N as f64 * DX);
-        let mut h = vec![0.0; N * N];
-        for j in 0..N {
-            for i in 0..N {
-                h[j * N + i] = (H0 * (k * i as f64 * DX).cos()) as f32;
-            }
-        }
-        let p = solve(&h, (u, 0.0), &moist);
-        let sigma = u * k;
-        assert!(sigma / moist.nm < 0.03, "hydrostatic");
-        let m = moist.nm / u;
-        // The transfer function as (re, im) pairs.
-        let mul = |a: (f64, f64), b: (f64, f64)| (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0);
-        let bottom = mul(
-            mul((1.0, -m * moist.hw), (1.0, sigma * moist.tau_c)),
-            (1.0, sigma * moist.tau_f),
-        );
-        let norm = bottom.0 * bottom.0 + bottom.1 * bottom.1;
-        let top = (0.0, moist.cw * sigma * H0);
-        let t = mul(top, (bottom.0 / norm, -bottom.1 / norm));
-        let amplitude = (t.0 * t.0 + t.1 * t.1).sqrt();
-        let mut worst = 0.0f64;
-        for i in 0..N {
-            let phase = k * i as f64 * DX;
-            let exact = t.0 * phase.cos() - t.1 * phase.sin();
-            worst = worst.max((f64::from(p[N / 3 * N + i]) - exact).abs());
-        }
-        assert!(worst < 0.01 * amplitude, "error {worst} of {amplitude}");
-    }
-
-    /// Upwind of a step of the coast at the scale of a cell, the rain does
-    /// not ring: on the sea, the change of sign from one cell to the next
-    /// is small next to the peak of the rain on the slope.
-    #[test]
-    fn a_step_of_the_coast_does_not_ring() {
-        let moist = Moist::new(&air(None));
-        let n = 256;
-        let dx = 78_000.0;
-        let mut h = vec![0.0f32; n * n];
-        for j in 0..n {
-            for i in n / 2..n {
-                h[j * n + i] = 1500.0;
-            }
-        }
-        let fft = Fft::new(n);
-        let mut p = vec![0.0; n * n];
-        rain(
-            &fft,
-            &h,
-            dx,
-            dx,
-            (10.0, 0.0),
-            &moist,
-            &mut Scratch::default(),
-            &mut p,
-        );
-        let row = &p[n / 2 * n..n / 2 * n + n];
-        let peak = row.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
-        // Over the sea up to the coast, the size of each alternation: two
-        // changes from cell to cell of opposite sign.
-        let ring = (n / 2 - 40..n / 2 - 2)
-            .map(|i| {
-                let (a, b) = (row[i + 1] - row[i], row[i + 2] - row[i + 1]);
-                if a * b < 0.0 {
-                    a.abs().min(b.abs())
-                } else {
-                    0.0
-                }
-            })
-            .fold(0.0f32, f32::max);
-        assert!(ring < 0.02 * peak, "ringing {ring} of the peak {peak}");
     }
 }

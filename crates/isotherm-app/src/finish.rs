@@ -112,11 +112,9 @@ fn put(year: &mut Maps, m: usize, month: FinishedMonth) {
 
 /// The bytes of the finishing step at the finishing grid of face size
 /// `size` for a run at face size `grid`: the tables of the step and of the
-/// terrain for the run, the work of a month, and three copies of the
-/// finished maps: the year of the worker, its copy in the report of the
-/// year, and the old maps of the app. The app also keeps the tables of the
-/// fine values of the finishing grid, and it builds them from a grid of
-/// that size.
+/// terrain for the run, the work of a month, and the finished maps of the
+/// worker and of the app. The app also keeps the tables of the fine values
+/// of the finishing grid, and it builds them from a grid of that size.
 pub fn finish_bytes(size: usize, grid: usize) -> u64 {
     if size <= grid {
         return 0;
@@ -125,7 +123,7 @@ pub fn finish_bytes(size: usize, grid: usize) -> u64 {
     Finisher::table_bytes(size, grid)
         + Finisher::work_bytes(size)
         + Fine::grid_bytes(grid)
-        + 3 * maps
+        + 2 * maps
         + Fine::grid_bytes(size)
         + Grid::bytes_per_cell() * isotherm_fields::cells(size) as u64
 }

@@ -9,7 +9,6 @@ pub mod fine;
 pub mod grid;
 pub mod gyre;
 pub mod humidity;
-pub mod ice_drift;
 pub mod ledger;
 pub mod memory;
 pub mod model;
@@ -26,7 +25,6 @@ mod spline;
 pub mod stepper;
 pub mod summary;
 pub mod sun;
-pub mod tunable;
 pub mod water;
 pub mod zonal;
 

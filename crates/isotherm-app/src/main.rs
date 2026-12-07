@@ -5,10 +5,6 @@ use isotherm_app::cli::{Args, EngineArg};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     let mut app = None;
-    if args.has_experiments() {
-        println!("{}", isotherm_app::experiments::run(&args)?);
-        return Ok(());
-    }
     if let Some(years) = args.run_years {
         let mut ran = IsothermApp::from_args(&args, None)?;
         let gpu = match args.engine {
@@ -21,13 +17,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let warm = args
             .warm_start
             .then(|| isotherm_app::warm::path(&isotherm_app::warm::dir(), &ran.doc, args.grid));
-        let text = ran.run_years_with(
-            years,
-            args.grid,
-            gpu.as_ref(),
-            warm.as_deref(),
-            args.params()?,
-        )?;
+        let text = ran.run_years_on(years, args.grid, gpu.as_ref(), warm.as_deref())?;
         println!("{text}");
         if args.score_observations || args.score_koppen {
             let dir = isotherm_app::checks::dir(&ran.doc, args.grid);

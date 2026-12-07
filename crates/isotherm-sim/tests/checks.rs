@@ -381,20 +381,11 @@ fn a_run_that_equals_the_observations_scores_perfectly() {
             continue;
         }
         let Some(v) = c.value else {
-            // The made-up world has no land in some regions.
-            if c.key.starts_with("region_") {
-                continue;
-            }
             panic!("{} has no value: {}", c.key, c.note);
         };
-        // A regional check in percent is an error, and the other checks in
-        // percent are agreements.
-        let expected = if c.unit == "%" && !c.key.starts_with("region_") {
+        let expected = if c.unit == "%" {
             100.0
-        } else if c.key.contains("pattern")
-            || c.key.starts_with("wbc_")
-            || c.key == "region_plains_gradient_sign"
-        {
+        } else if c.key.contains("pattern") || c.key.starts_with("wbc_") {
             1.0
         } else {
             0.0

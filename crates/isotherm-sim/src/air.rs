@@ -12,9 +12,7 @@ use crate::ops::{Stencil, gradient, tangent_part};
 use crate::setup::Setup;
 use crate::solver::{self, Solver};
 use crate::spline::SplineTable;
-use crate::zonal::{
-    BANDS, Closure, Planet, STATE_LEN, Zonal, ZonalForcing, ZonalOutput, interface_offset,
-};
+use crate::zonal::{BANDS, Planet, STATE_LEN, Zonal, ZonalForcing, ZonalOutput, interface_offset};
 
 /// The largest face size of the grid of the damped mode.
 pub const DYNAMICS_SIZE: usize = 32;
@@ -351,11 +349,6 @@ impl Air {
             lapse: setup.lapse,
             reference_temperature_k: setup.params.standard_temperature_k,
             eddy_diffusivity: [setup.params.d0; 2],
-            closure: Closure {
-                eddy_factor: setup.params.eddy_factor,
-                smooth_width: setup.params.smooth_width,
-                break_distance: setup.params.break_distance,
-            },
         };
         let zonal = Zonal::new(&planet);
         let bands = Bands::new(grid);

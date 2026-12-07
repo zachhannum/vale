@@ -128,7 +128,7 @@ fn the_b_part_of_a_varying_coefficient_converges_to_the_advective_form() {
 }
 
 mod zonal {
-    use isotherm_sim::zonal::{BANDS, Closure, Planet, STATE_LEN, Zonal, ZonalForcing};
+    use isotherm_sim::zonal::{BANDS, Planet, STATE_LEN, Zonal, ZonalForcing};
     use std::f64::consts::PI;
 
     pub const YEAR_STEP_S: f64 = 365.25 * 86_400.0 / 360.0;
@@ -144,7 +144,6 @@ mod zonal {
             lapse: 0.0065,
             reference_temperature_k: 288.15,
             eddy_diffusivity: [0.88e6; 2],
-            closure: Closure::EARTH,
         }
     }
 

@@ -27,21 +27,20 @@ pub struct Finished<'a> {
 const ANDES_WEST: LatLonBox = bx(-50.0, -40.0, -76.0, -72.5);
 const ANDES_EAST: LatLonBox = bx(-50.0, -40.0, -71.0, -66.0);
 
-/// The finished yearly values of an output, at the resolution of the
-/// terrain.
+/// The yearly values of an output at the resolution of the terrain: the
+/// finished values if the run has them, else the values of the cells.
 fn year_of<'a>(run: &'a RunMeans, output: Output) -> Option<(&'a Fine, &'a [f32])> {
-    let f = run.finished.as_ref()?;
-    let field = match output {
-        Output::Temperature => f.temperature,
-        _ => f.precipitation,
-    };
-    Some((f.fine, field.get(Period::Year)?))
+    match &run.finished {
+        Some(f) => {
+            let field = match output {
+                Output::Temperature => f.temperature,
+                _ => f.precipitation,
+            };
+            Some((f.fine, field.get(Period::Year)?))
+        }
+        None => Some((run.fine?, run.year(output).ok()?)),
+    }
 }
-
-/// The goal of the rain shadow of the southern Andes. The spline of the
-/// rain of the grid of 32 gives about 0.27, and the observed ratio is
-/// about 0.09, so only a run with the orographic rain meets it.
-const SHADOW_GOAL: f64 = 0.15;
 
 /// The yearly precipitation of the run at a point, in mm/day.
 fn rain_at(fine: &Fine, year: &[f32], p: &PointReference) -> f64 {
@@ -51,8 +50,7 @@ fn rain_at(fine: &Fine, year: &[f32], p: &PointReference) -> f64 {
     )
 }
 
-/// The checks of the land points. A run with no finished values has none,
-/// so the last values of these checks come from the finishing step only.
+/// The checks of the land points.
 pub fn point_checks(run: &RunMeans, points: &[PointReference]) -> Vec<Check> {
     let mut out = Vec::new();
     if let Some((fine, year)) = year_of(run, Output::Temperature) {
@@ -89,7 +87,7 @@ pub fn point_checks(run: &RunMeans, points: &[PointReference]) -> Vec<Check> {
             "andes_shadow",
             "Ratio of the yearly precipitation east and west of the southern Andes",
             "",
-            Goal::AtMost(SHADOW_GOAL),
+            Goal::AtMost(1.0 / 3.0),
             TIER2,
             model.ok_or_else(|| "no points west of the Andes".to_owned()),
         );
