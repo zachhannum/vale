@@ -327,7 +327,7 @@ fn consts(setup: &Setup, count: usize, band_w: [f64; 4]) -> Consts {
         EIS_LOW_MAX,
         EIS_HUMIDITY,
         0.5 * WARM_SECTOR_MIXING_KM * 1000.0 / (2f64.to_radians() * setup.radius_m),
-        0.0,
+        p.max_land_ice_kg,
         0.0,
     ];
     Consts {

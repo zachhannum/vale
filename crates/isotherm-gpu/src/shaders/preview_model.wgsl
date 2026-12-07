@@ -158,7 +158,8 @@ struct Consts {
     eis_low_max: f32,
     eis_humidity: f32,
     warm_factor: f32,
-    pad_w0: f32,
+    // The most snow and ice that a band of land keeps, in kg/m².
+    max_land_ice: f32,
     pad_w1: f32,
     band_w: vec4<f32>,
 }
@@ -1226,15 +1227,30 @@ fn update(@builtin(global_invocation_id) id: vec3<u32>) {
             let band = ta - C.lapse * dz + (ts - ta) * exp(-max(dz, 0.0) / C.surface_layer);
             let share = snow_share(band) * shares[k];
             let fresh = snow[k] + C.dt * precip * share;
-            let melt = min(C.dt * C.degree_day * positive_degrees(band), fresh);
+            // Snow melts by its positive degree days, and ice only by the
+            // surplus of the ground.
+            let melt = select(min(C.dt * C.degree_day * positive_degrees(band), fresh), 0.0, snow[k] > C.max_snow);
             let left = fresh - melt;
-            // Snow above the most that a cell keeps flows away.
-            spill += max(left - C.max_snow, 0.0) / 4.0;
-            snow[k] = min(left, C.max_snow);
+            // Ice above the most that a band keeps flows away.
+            spill += max(left - C.max_land_ice, 0.0) / 4.0;
+            snow[k] = min(left, C.max_land_ice);
             melted += melt / 4.0;
             snowfall += precip * share / 4.0;
         }
         tg -= melted * C.fusion / C.land_capacity;
+        // The ground under the snow and ice cover of each band stays at the
+        // melting point, and its surplus melts the snow and the ice.
+        if tg > C.melting {
+            let heat = C.land_capacity * (tg - C.melting) / C.fusion;
+            var taken = 0.0;
+            for (var k = 0u; k < 4u; k++) {
+                let m = min(snow_cover(snow[k], tr.band_relief[k]) * heat, snow[k]);
+                snow[k] -= m;
+                taken += m / 4.0;
+            }
+            tg -= taken * C.fusion / C.land_capacity;
+            melted += taken;
+        }
         g = tg;
         // The soil gives water to the air, at most the water that it holds,
         // and the bucket runs off above its capacity.

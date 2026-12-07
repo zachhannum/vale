@@ -1272,15 +1272,37 @@ impl PreviewModel {
                     let snow = &mut st.snow[i * SNOW_BANDS + k];
                     let share = p.snow_share(band) * bands[k];
                     let fresh = *snow + dt * precip * share;
-                    let melt = (dt * p.degree_day_snow * p.positive_degrees(band)).min(fresh);
+                    // Snow melts by its positive degree days, and ice only
+                    // by the surplus of the ground.
+                    let melt = if *snow > p.max_snow_kg {
+                        0.0
+                    } else {
+                        (dt * p.degree_day_snow * p.positive_degrees(band)).min(fresh)
+                    };
                     *snow = fresh - melt;
-                    // Snow above the most that a cell keeps flows away.
-                    spill += (*snow - p.max_snow_kg).max(0.0) / SNOW_BANDS as f64;
-                    *snow = snow.min(p.max_snow_kg);
+                    // Ice above the most that a band keeps flows away.
+                    spill += (*snow - p.max_land_ice_kg).max(0.0) / SNOW_BANDS as f64;
+                    *snow = snow.min(p.max_land_ice_kg);
                     melted += melt / SNOW_BANDS as f64;
                     snowfall += precip * share / SNOW_BANDS as f64;
                 }
                 tg -= melted * p.fusion / p.land_capacity;
+                // The ground under the snow and ice cover of each band stays
+                // at the melting point, and its surplus melts the snow and
+                // the ice.
+                if tg > p.melting_k {
+                    let heat = p.land_capacity * (tg - p.melting_k) / p.fusion;
+                    let mut taken = 0.0;
+                    for k in 0..SNOW_BANDS {
+                        let snow = &mut st.snow[i * SNOW_BANDS + k];
+                        let cover = p.snow_cover(*snow, s.band_relief_m[i][k]);
+                        let melt = (cover * heat).min(*snow);
+                        *snow -= melt;
+                        taken += melt / SNOW_BANDS as f64;
+                    }
+                    tg -= taken * p.fusion / p.land_capacity;
+                    melted += taken;
+                }
                 st.ground[i] = tg;
                 self.snowfall[i] = snowfall;
                 // The soil gives water to the air, at most the water that it
