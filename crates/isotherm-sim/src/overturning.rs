@@ -88,6 +88,9 @@ pub struct Overturning {
     walled: Vec<bool>,
     /// The connected part of the sea of each sea cell.
     part: Vec<u32>,
+    /// The sinking region of each sea cell: the connected parts of the
+    /// walled sea poleward of `SINK_LAT`, or `u32::MAX`.
+    region: Vec<u32>,
     /// The sinking of each sea cell, in m³/s.
     sink: Vec<f64>,
     /// The potential of the deep flow, in m³/s.
@@ -109,6 +112,10 @@ impl Overturning {
         let mouth = mouths(grid, land);
         let part = parts(grid, land);
         let walled = walled(grid, land);
+        let candidate: Vec<bool> = (0..n)
+            .map(|i| walled[i] && grid.lat_lon(i).0.to_degrees().abs() >= SINK_LAT)
+            .collect();
+        let region = parts(grid, &candidate.iter().map(|c| !c).collect::<Vec<_>>());
         Overturning {
             salt: vec![REFERENCE_SALINITY; n],
             salt_deep: vec![REFERENCE_SALINITY; n],
@@ -119,6 +126,7 @@ impl Overturning {
             mouth,
             walled,
             part,
+            region,
             sink: vec![0.0; n],
             potential: vec![0.0; n],
             flow: vec![[0.0; 4]; n],
@@ -368,6 +376,36 @@ impl Overturning {
                 self.sink[i] = sink_rate() * excess.powf(power) * grid.area(i) * r2;
                 part_sink[p] += self.sink[i];
                 self.total[1 - h] += self.sink[i];
+            }
+        }
+        // Loop switch ISOTHERM_MOC_K, in Sv per kg/m³: each region sinks k
+        // times the mean excess of its dense cells (Rahmstorf 1996, Eq. 3),
+        // spread in proportion to the excess of each cell.
+        if let Some(k) = std::env::var("ISOTHERM_MOC_K").ok().and_then(|v| v.parse::<f64>().ok()) {
+            let regions = self.region.iter().filter(|&&r| r != u32::MAX).max().map_or(0, |&r| r as usize + 1);
+            let mut sums = vec![[0.0f64; 2]; regions];
+            for i in (0..n).filter(|&i| !land[i] && self.sink[i] > 0.0) {
+                let r = self.region[i] as usize;
+                // `sink` holds k_cell excess area r²; the excess times the area.
+                sums[r][0] += self.sink[i];
+                sums[r][1] += grid.area(i) * r2;
+            }
+            part_sink.fill(0.0);
+            self.total = [0.0; 2];
+            let dense: Vec<usize> = (0..n).filter(|&i| !land[i] && self.sink[i] > 0.0).collect();
+            for i in dense {
+                let r = self.region[i] as usize;
+                // The region sinks k e6 times the mean excess
+                // sums0 / (sums1 rate), and each cell its share
+                // sink / sums0.
+                self.sink[i] *= k * 1e6 / (sums[r][1] * sink_rate());
+                let h = usize::from(grid.lat_lon(i).0 < 0.0);
+                part_sink[self.part[i] as usize] += self.sink[i];
+                self.total[h] += self.sink[i];
+            }
+            if std::env::var_os("ISOTHERM_MOC_LOG").is_some() {
+                let means: Vec<String> = sums.iter().filter(|s| s[1] > 0.0).map(|s| format!("{:.2}", s[0] / s[1] / sink_rate())).collect();
+                eprintln!("moc regions {regions}, mean excess {}", means.join(" "));
             }
         }
         if std::env::var_os("ISOTHERM_MOC_LOG").is_some() {
