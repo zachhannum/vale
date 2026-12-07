@@ -217,11 +217,10 @@ pub struct PreviewModel {
     /// The water that the transport and the evaporation of the step
     /// before brought to each column, `C + E`, in kg/(m² s).
     supply: Vec<f64>,
-    /// The convergence of the vapor of each column in the step, `C`, a
-    /// scratch copy, and its smoothed value, in kg/(m² s).
+    /// The convergence of the vapor of each column in the step, `C`, and a
+    /// scratch copy, in kg/(m² s).
     conv: Vec<f64>,
     conv_tmp: Vec<f64>,
-    conv_avg: Vec<f64>,
     snowfall: Vec<f64>,
     runoff: Vec<f64>,
     cloud: Vec<f64>,
@@ -400,7 +399,6 @@ impl PreviewModel {
             supply: zeros(),
             conv: zeros(),
             conv_tmp: zeros(),
-            conv_avg: zeros(),
             snowfall: zeros(),
             runoff: zeros(),
             cloud: zeros(),
@@ -1548,9 +1546,8 @@ impl PreviewModel {
         // gradient, the regime of deep convection.
         let wind = self.air.wind();
         for i in 0..self.grid.len() {
-            self.conv_avg[i] += self.conv[i] - self.conv_avg[i];
             let e = self.evap[i];
-            let cut = s.land[i] && self.conv_avg[i] <= 0.0;
+            let cut = s.land[i] && self.conv[i] <= 0.0;
             let share = if cut {
                 let l = self.grid.area(i).sqrt() * s.radius_m;
                 let u = wind[i];
@@ -1567,7 +1564,7 @@ impl PreviewModel {
             };
             let w = self.rain_share[i];
             let share = w * share + (1.0 - w);
-            self.supply[i] = self.conv_avg[i] + share * e;
+            self.supply[i] = self.conv[i] + share * e;
         }
     }
 
