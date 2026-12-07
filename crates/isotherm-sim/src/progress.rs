@@ -275,7 +275,7 @@ mod tests {
                 break;
             }
         }
-        // The first flat run of years ends at the 8th flat year.
+        // The run ends when the last FLAT_YEARS windows of STABLE_YEARS are flat.
         assert_eq!(ended, Some(STABLE_YEARS + FLAT_YEARS - 1));
         // A drift of 0.03 K per year is never flat.
         let drift: Vec<YearSummary> = (0..60).map(|i| year(10.0 - 0.03 * i as f64)).collect();

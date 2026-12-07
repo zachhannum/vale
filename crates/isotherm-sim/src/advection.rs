@@ -147,9 +147,9 @@ impl Streamfunction {
     }
 
     /// Sets `psi`, in m²/s, to the streamfunction of `factor` times the
-    /// wind `wind`, in m/s, from the first guess in `psi`. The vorticity of a cell is the circulation of
-    /// the wind at the midpoints of its edges, counterclockwise seen from
-    /// above, over its area.
+    /// wind `wind`, in m/s, from the first guess in `psi`. The vorticity of
+    /// a cell is the circulation of the wind at the midpoints of its edges,
+    /// counterclockwise seen from above, over its area.
     pub fn solve(
         &mut self,
         grid: &Grid,
