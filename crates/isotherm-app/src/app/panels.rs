@@ -66,6 +66,10 @@ pub const ENERGY_BALANCE: &str = "Energy balance";
 pub const TIME_MODEL: &str = "Time model";
 pub const ABSORBED: &str = "Absorbed sunlight";
 pub const OUTGOING: &str = "Outgoing heat";
+/// The heading of the times of the parts of a model year, and of the parts
+/// that run on the GPU.
+pub const TIMING: &str = "Timing";
+pub const TIMING_GPU: &str = "GPU";
 /// The heading of the switches of the overlays in the Layers panel.
 pub const OVERLAYS: &str = "Overlays";
 /// The switch of the overlay of the rivers.
@@ -619,6 +623,13 @@ impl IsothermApp {
         (sim.year_secs(), left)
     }
 
+    /// The times of the parts of the steps of the run, if it is current.
+    pub fn run_timing(&self) -> Option<isotherm_sim::Timing> {
+        let run = self.run.borrow();
+        let sim = run.sim.as_ref().filter(|_| !self.stale())?;
+        sim.parts().cloned()
+    }
+
     /// The Run panel: the quality, the time of a model year, the global
     /// mean with a chart of each year, and the energy balance of the last
     /// year. A quality that the quality setting does not offer is off.
@@ -664,6 +675,10 @@ impl IsothermApp {
             |w: Option<f64>| w.map_or_else(|| NO_VALUE.to_owned(), |w| format!("{w:.1} W/m²"));
         value_row(ui, ABSORBED, &watts(years.last().map(|y| y.absorbed_w)));
         value_row(ui, OUTGOING, &watts(years.last().map(|y| y.outgoing_w)));
+        if let Some(timing) = self.run_timing() {
+            ui.add_space(4.0);
+            timing_rows(ui, &timing);
+        }
         if let Some(text) = &self.status {
             ui.add_space(4.0);
             let text = egui::RichText::new(text)
@@ -987,4 +1002,25 @@ pub fn duration_text(secs: f64) -> String {
             hours => format!("{hours} h {} min", minutes % 60),
         }
     }
+}
+
+/// The seconds of each part of a model year, the longest first: the parts
+/// of the CPU, then the parts that run on the GPU.
+fn timing_rows(ui: &mut egui::Ui, timing: &isotherm_sim::Timing) {
+    for (gpu, title) in [(false, TIMING), (true, TIMING_GPU)] {
+        let mut parts: Vec<_> = timing.parts().iter().filter(|p| p.gpu == gpu).collect();
+        if parts.is_empty() {
+            continue;
+        }
+        parts.sort_by(|a, b| b.seconds_per_year().total_cmp(&a.seconds_per_year()));
+        heading(ui, title);
+        for part in parts {
+            value_row(ui, part.name, &part_seconds_text(part.seconds_per_year()));
+        }
+    }
+}
+
+/// The seconds of a part of a model year.
+pub fn part_seconds_text(seconds: f64) -> String {
+    format!("{seconds:.2} s")
 }

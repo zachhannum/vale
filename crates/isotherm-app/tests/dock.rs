@@ -10,7 +10,7 @@ use egui_kittest::kittest::Queryable;
 use isotherm_app::app::{
     ABSORBED, CHART, COASTLINE, CONTOURS, DETAIL, DIM, DOCK, FAILURE_CARD, GLOBAL_MEAN, GRATICULE,
     HEIGHT, IsothermApp, Layout, MARKER, MONTH_BAR, NO_VALUE, OUTGOING, PANELS, PLACE, Panel,
-    RIVERS, RUN_CLIMATE, SHOW_REASON, STRIPES, VIEW, layer_control,
+    RIVERS, RUN_CLIMATE, SHOW_REASON, STRIPES, TIMING, VIEW, layer_control, part_seconds_text,
 };
 use isotherm_app::cli::Args;
 use isotherm_app::document::Document;
@@ -741,6 +741,31 @@ fn the_run_panel_has_the_quality_the_global_mean_and_the_energy_balance() {
     for name in ["Speed", "Slow", "Normal", "Fast"] {
         assert!(control(&h, name).is_none(), "{name}");
     }
+}
+
+#[test]
+fn the_run_panel_lists_the_seconds_of_each_part_of_a_model_year() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = only(world_file(dir.path()), Panel::Run);
+    let key = app.doc.settings_key(RUN_FACE);
+    let mut sim = Simulation::new(&app.doc.world, RUN_FACE, key, false, None);
+    sim.run_steps(u64::from(isotherm_sim::STEPS_PER_MONTH));
+    let timing = sim.parts().expect("the times of the parts").clone();
+    app.run.borrow_mut().sim = Some(sim);
+    let h = harness(app);
+    let texts = painted(&h);
+    assert!(texts.iter().any(|t| t == TIMING), "{texts:?}");
+    for part in timing.parts() {
+        assert!(!part.gpu);
+        assert!(
+            texts.iter().any(|t| t == part.name),
+            "{}: {texts:?}",
+            part.name
+        );
+    }
+    assert!(timing.parts().iter().any(|p| p.name == "Ocean currents"));
+    let air = timing.parts().iter().find(|p| p.name == "Air").unwrap();
+    assert!(texts.contains(&part_seconds_text(air.seconds_per_year())));
 }
 
 #[test]

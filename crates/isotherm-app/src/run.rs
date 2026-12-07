@@ -12,8 +12,10 @@ use std::time::Instant;
 
 use isotherm_fields::{Field, Means, Output, Period};
 use isotherm_gpu::{Gpu, GpuModel};
+use isotherm_sim::timing::{EACH_MONTH, Lap};
 use isotherm_sim::{
-    Grid, Model, Params, RunEnd, RunState, STEPS_PER_MONTH, STEPS_PER_YEAR, Stepper, YearSummary,
+    Grid, Model, Params, RunEnd, RunState, STEPS_PER_MONTH, STEPS_PER_YEAR, Stepper, Timing,
+    YearSummary,
 };
 use isotherm_world::World;
 use vale_shell::files::Files;
@@ -215,12 +217,17 @@ impl Maps {
     }
 }
 
+/// The part of the Timing list of the finishing step.
+pub const FINISHING: &str = "Finishing";
+
 /// The finishing step of a run, and the months of the year that it
 /// finished so far.
 #[derive(Default)]
 struct Finish {
     finishing: Option<Arc<Finishing>>,
     year: Option<Maps>,
+    /// The time of the finishing step of each month.
+    timing: Timing,
 }
 
 impl Finish {
@@ -244,9 +251,11 @@ impl Finish {
         if step == 0 || !step.is_multiple_of(per_month) {
             return;
         }
+        let mut clock = Lap::start();
         let m = ((step / per_month - 1) % 12) as usize;
         let year = self.year.get_or_insert_with(|| finishing.empty());
         finishing.month_of(model.means(), m, year);
+        clock.lap(&mut self.timing, FINISHING, EACH_MONTH);
     }
 
     /// Puts the finished maps into `maps`, the maps of a year that ended.
@@ -261,10 +270,12 @@ impl Finish {
             !matches!(end, Some(RunEnd::Stable | RunEnd::Unbalanced))
                 && y.fields.iter().all(|f| f.filled.iter().all(|&m| m))
         });
+        let mut clock = Lap::start();
         maps.finished = match year {
             Some(year) => Some(Box::new(year.clone())),
             None => finishing.maps(maps).map(Box::new),
         };
+        clock.extend(&mut self.timing, FINISHING, EACH_MONTH);
     }
 }
 
@@ -277,8 +288,11 @@ struct YearReport {
 /// What the run tells the app after a model month.
 struct Report {
     step: u64,
-    /// The time of one step, in milliseconds.
+    /// The time of one step with its share of the finishing step, in
+    /// milliseconds.
     ms_per_step: f64,
+    /// The times of the parts of the steps so far.
+    timing: Option<Timing>,
     year: Option<YearReport>,
     end: Option<RunEnd>,
     /// Why a run that failed failed.
@@ -385,13 +399,13 @@ fn advance(model: &mut dyn Stepper, steps: u64, finish: &mut Finish) -> Report {
             return Report {
                 step: before,
                 ms_per_step: 0.0,
+                timing: None,
                 year: None,
                 end: Some(RunEnd::Failed),
                 failure: Some(reason(&text)),
             };
         }
     };
-    let ms_per_step = start.elapsed().as_secs_f64() * 1000.0 / took.max(1) as f64;
     let per_year = u64::from(STEPS_PER_YEAR);
     let year_ended = model.step_count() / per_year != before / per_year;
     let end = model.end();
@@ -406,6 +420,7 @@ fn advance(model: &mut dyn Stepper, steps: u64, finish: &mut Finish) -> Report {
             maps
         }),
     });
+    let ms_per_step = start.elapsed().as_secs_f64() * 1000.0 / took.max(1) as f64;
     let failure = (end == Some(RunEnd::Failed)).then(|| {
         model.failure().map_or_else(
             || OUT_OF_RANGE.to_owned(),
@@ -418,6 +433,7 @@ fn advance(model: &mut dyn Stepper, steps: u64, finish: &mut Finish) -> Report {
     Report {
         step: model.step_count(),
         ms_per_step,
+        timing: model.timing().map(|t| t.joined(&finish.timing)),
         year,
         end,
         failure,
@@ -596,6 +612,9 @@ pub struct Simulation {
     /// days. `None` before the second day.
     pace_ms: Option<f64>,
     timing: YearTiming,
+    /// The times of the parts of the steps of the run, as of the last
+    /// report.
+    parts: Option<Timing>,
     years: Vec<YearSummary>,
     /// The maps of a year that ended, until the app takes them.
     news: Option<Maps>,
@@ -657,6 +676,7 @@ impl Simulation {
                 ms_per_step: 0.0,
                 pace_ms: None,
                 timing: YearTiming::at(0),
+                parts: None,
                 years: Vec::new(),
                 news: None,
                 on_gpu: false,
@@ -710,6 +730,7 @@ impl Simulation {
             ms_per_step: 0.0,
             pace_ms: None,
             timing: YearTiming::at(model.step_count()),
+            parts: None,
             years: model.years().to_vec(),
             news,
             on_gpu,
@@ -757,6 +778,12 @@ impl Simulation {
 
     pub fn ms_per_step(&self) -> f64 {
         self.ms_per_step
+    }
+
+    /// The times of the parts of the steps of the run, as of the last
+    /// report.
+    pub fn parts(&self) -> Option<&Timing> {
+        self.parts.as_ref()
     }
 
     /// The model is built, and the run can take steps.
@@ -872,6 +899,9 @@ impl Simulation {
         }
         self.step = report.step;
         self.ms_per_step = report.ms_per_step;
+        if report.timing.is_some() {
+            self.parts = report.timing;
+        }
         if let Some(year) = report.year {
             if let Some(summary) = year.summary
                 && self.years.len() < (self.step / u64::from(STEPS_PER_YEAR)) as usize
@@ -1282,6 +1312,27 @@ mod tests {
         assert!(filled(&sim, 0) && !filled(&sim, 1));
         sim.run_steps(u64::from(STEPS_PER_MONTH));
         assert!(filled(&sim, 1));
+    }
+
+    #[test]
+    fn the_timing_has_the_finishing_step_once_a_month_and_none_without_it() {
+        let world = world();
+        let finishing = |sim: &Simulation| {
+            let parts = sim.parts().expect("the times of the parts").parts();
+            assert!(parts.iter().any(|p| p.name == "Air"));
+            parts.iter().find(|p| p.name == FINISHING).cloned()
+        };
+        let mut sim = Simulation::new(&world, 4, 0, false, None);
+        sim.run_steps(u64::from(STEPS_PER_MONTH));
+        assert!(finishing(&sim).is_none());
+        sim.set_finishing(Some(Arc::new(Finishing::new(&world, 4, 8))));
+        sim.run_steps(2 * u64::from(STEPS_PER_MONTH));
+        let part = finishing(&sim).expect("the finishing step");
+        assert_eq!(
+            (part.count, part.per_year, part.gpu),
+            (2, EACH_MONTH, false)
+        );
+        assert!(part.seconds > 0.0);
     }
 
     /// A run that fails in its first step: by a panic, by an error of its
