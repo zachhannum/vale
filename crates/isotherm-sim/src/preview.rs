@@ -25,36 +25,36 @@ use crate::{STEPS_PER_MONTH, STEPS_PER_YEAR};
 
 /// The least and the largest weight of a warm anomaly of a land cell in the
 /// forcing of the damped mode. Tuned.
-const LAND_WEIGHT_MIN: f64 = 1.0;
-const LAND_WEIGHT_MAX: f64 = 3.5;
+pub const LAND_WEIGHT_MIN: f64 = 1.0;
+pub const LAND_WEIGHT_MAX: f64 = 3.5;
 /// The height of the lifting condensation level at which a warm anomaly of
 /// land has the weight 1, in m. Tuned.
-const LCL_REFERENCE_M: f64 = 500.0;
+pub const LCL_REFERENCE_M: f64 = 500.0;
 /// The memory of the rain that heats the damped mode, in days. Tuned.
-const RAIN_HEAT_MEMORY_DAYS: f64 = 5.0;
+pub const RAIN_HEAT_MEMORY_DAYS: f64 = 5.0;
 /// The temperature of the top of the anvils of the convective cloud, in K
 /// (Hartmann and Larson 2002). Tuned.
-const ANVIL_TOP_K: f64 = 220.0;
+pub const ANVIL_TOP_K: f64 = 220.0;
 /// The height of the top of the low cloud of the stability, in m: the
 /// `cloud_top_m` of the other clouds. Tuned.
-const LOW_CLOUD_TOP_M: f64 = 4077.0;
+pub const LOW_CLOUD_TOP_M: f64 = 4077.0;
 /// The largest low cloud of the inversion strength. Tuned.
-const EIS_LOW_MAX: f64 = 0.8;
+pub const EIS_LOW_MAX: f64 = 0.8;
 /// The relative humidity of the air whose moist adiabat sets the free air
 /// at 700 hPa (Emanuel, Neelin and Bretherton 1994). Tuned.
-const EIS_HUMIDITY: f64 = 0.8;
+pub const EIS_HUMIDITY: f64 = 0.8;
 /// The mixing length of the moist static energy of the warm sector, in km
 /// (Frierson et al. 2006). Tuned.
-const WARM_SECTOR_MIXING_M: f64 = 2500.0;
+pub const WARM_SECTOR_MIXING_M: f64 = 2500.0;
 /// The moist eddy diffusivity `D_m` of the vapor, in m²/s (Armour et al.
 /// 2019, Sect. 2c). Tuned.
-const VAPOR_DIFFUSIVITY: f64 = 0.96e6;
+pub const VAPOR_DIFFUSIVITY: f64 = 0.96e6;
 /// The poleward edge of the latitudes, in degrees, whose largest
 /// baroclinicity scales the shape of the vapor diffusivity. Tuned.
-const VAPOR_SHAPE_POLE_DEG: f64 = 80.0;
+pub const VAPOR_SHAPE_POLE_DEG: f64 = 80.0;
 /// The passes of the smoothing of the convergence of the vapor, each with
 /// the weight 0.2 for each neighbor. Tuned.
-const CONVERGENCE_SMOOTH_PASSES: usize = 2;
+pub const CONVERGENCE_SMOOTH_PASSES: usize = 2;
 
 /// The temperature of saturated air with the moist static energy of air at
 /// `t` and the relative humidity `rh`, at the pressure `ps`.

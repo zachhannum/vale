@@ -590,6 +590,14 @@ impl Air {
         }
     }
 
+    /// Sets the weight of a warm anomaly of each cell of the damped mode,
+    /// the mean of [`Air::set_weight`] over its model cells, with the
+    /// weight 1 of a cold anomaly.
+    pub fn set_reduced_weight(&mut self, warm_d: &[f64]) {
+        self.weight_d.copy_from_slice(warm_d);
+        self.cold_d.fill(1.0);
+    }
+
     /// Sets the reduced inputs of the next step: the sums of the bands of
     /// the sea-level temperature, weighted as in [`Bands::sums`], and its
     /// mean in each cell of the damped mode.

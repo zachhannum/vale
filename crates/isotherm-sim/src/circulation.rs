@@ -552,6 +552,26 @@ impl Circulation {
         &self.thermo_h
     }
 
+    /// The volume flux out of each sea cell through each edge in the
+    /// surface layer and in the deep layer, as rates of the surface layer of
+    /// the cell in 1/s.
+    pub fn flux(&self) -> (&[[f64; 4]], &[[f64; 4]]) {
+        (&self.flux_top, &self.flux_deep)
+    }
+
+    /// The net upward flux of each sea cell, as a rate of its surface layer
+    /// in 1/s, and the sum of the rates of the cell in the advection.
+    pub fn vertical(&self) -> (&[f64], &[f64]) {
+        (&self.rise, &self.stability)
+    }
+
+    /// The weight of the surface temperature in the upwelled water of each
+    /// cell, and the connected part of the equatorial band of each cell, or
+    /// `usize::MAX` outside the band.
+    pub fn thermo_mix(&self) -> (&[f64], &[usize]) {
+        (&self.thermo_w, &self.thermo_part)
+    }
+
     /// Carries the surface temperature `t` of the open water and the deep
     /// temperature `deep` of each sea cell with the currents for one step,
     /// and then mixes a deep layer that is warmer than the surface into it
