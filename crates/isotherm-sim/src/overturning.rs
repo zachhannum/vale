@@ -350,6 +350,13 @@ impl Overturning {
                 self.total[1 - h] += self.sink[i];
             }
         }
+        if std::env::var_os("ISOTHERM_MOC_LOG").is_some() {
+            let worst = (0..n).filter(|&i| !land[i]).map(|i| self.sink[i] / (grid.area(i) * r2)).fold(0.0, f64::max);
+            let smin = (0..n).filter(|&i| !land[i]).map(|i| self.salt[i]).fold(f64::INFINITY, f64::min);
+            let smax = (0..n).filter(|&i| !land[i]).map(|i| self.salt[i]).fold(0.0, f64::max);
+            let dmin = (0..n).filter(|&i| !land[i]).map(|i| deep_k[i]).fold(f64::INFINITY, f64::min);
+            eprintln!("moc month sink {:.1} {:.1} Sv, worst w {:.2e} m/s, salt {smin:.2}..{smax:.2}, deep min {dmin:.1} K, end rho {:.2} {:.2}", self.total[0] / 1e6, self.total[1] / 1e6, worst, end_rho[0], end_rho[1]);
+        }
         // The source of the deep layer: the sinking minus the rising, which
         // is the same per area over the connected sea.
         let mut source = vec![0.0; n];
@@ -608,7 +615,11 @@ fn solve_potential(grid: &Grid, land: &[bool], source: &[f64], phi: &mut [f64]) 
         r[i] = if diag[i] > 0.0 { source[i] - r[i] } else { 0.0 };
     }
     let norm = |v: &[f64]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
-    let scale = norm(source).max(1e-30);
+    let scale = norm(source);
+    if scale == 0.0 {
+        phi.fill(0.0);
+        return;
+    }
     let precond = |r: &[f64], z: &mut [f64]| {
         for i in 0..n {
             z[i] = if diag[i] > 0.0 { r[i] / diag[i] } else { 0.0 };
@@ -635,6 +646,9 @@ fn solve_potential(grid: &Grid, land: &[bool], source: &[f64], phi: &mut [f64]) 
         }
         precond(&r, &mut z);
         let rz_new: f64 = r.iter().zip(&z).map(|(a, b)| a * b).sum();
+        if rz_new == 0.0 {
+            break;
+        }
         let beta = rz_new / rz;
         rz = rz_new;
         for i in 0..n {
