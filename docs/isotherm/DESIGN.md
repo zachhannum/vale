@@ -98,7 +98,7 @@ The table lists the parts that Isotherm uses, and the parts that it copies as a 
 | `vale-shell` lifecycle, working copy, and resume file | Save on background, the working copy, and the restore of the last session on iOS. Each app gives its own project file and its own view. |
 | `vale-app/src/headless.rs`, `cli.rs` (copied as a pattern) | The headless flags `--screenshot`, `--export`, `--size`, and `--layout pad`. |
 | `vale-app/ios` (copied as a pattern) | `project.yml` for xcodegen, `build-rust.sh`, `toolchain.cmake` for PROJ, and the app icon setup. |
-| `.github/workflows/ios.yml` and `scripts/testflight` (extended) | The same workflows build both apps. Each app has its own bundle ID and its own TestFlight app. A path filter skips the build of an app that a PR does not touch. |
+| `.github/workflows/ios.yml` and `scripts/testflight` (extended) | The same workflows build both apps. Each app has its own bundle ID and its own TestFlight app. CI runs all the jobs of an app only if the app changes. A change to a shared crate gets a smoke job. |
 | `CLAUDE.md` (extended) | The shared rules stay at the top. A section for Isotherm adds its own rules. |
 
 ## The climate model
@@ -481,7 +481,7 @@ The Vale repository holds both apps. These rules of the repository apply to Isot
 | The finishing step moves rain in a way that the simulation does not support. | The finished rain keeps the rain of each cell of the simulation grid, and the checks compare the finished values with the 1° climatology. |
 | The results are not plausible. | The checks of the Earth preset against observations in CI from phase 2, the Köppen score from phase 3, and a gallery of reference worlds (a desert world, an ocean world, a tidally locked world) with screenshot tests. |
 | The GPU results differ by vendor. | The CPU reference and the tolerance tests. The class maps compare by agreement, not by exact pixels. |
-| A slower CI for both apps. | Path filters, and the existing rule to test only the crates that a change touches. |
+| A slower CI for both apps. | A level for each app from the changed files, and the existing rule to test only the crates that a change touches. |
 | egui on a small phone screen. | Vale already has the sheet layout below 600 points. Test the iPhone layout with `--layout pad --size 390x844` screenshots from phase 1. |
 | A name or a look that is too close to the original. | Before the release, search the App Store for a conflict with the name. |
 

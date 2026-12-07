@@ -197,7 +197,7 @@ Do these steps one time:
 5. In App Store Connect, under "TestFlight", create an internal group, turn on automatic distribution, and add yourself.
 6. On the iPad, install the TestFlight app and sign in with the same Apple account.
 
-After a push to a PR, a comment on the PR shows the build number and the state of the upload. Apple needs some minutes to process each upload. When the comment says that the build is ready, open TestFlight on the iPad and install it.
+CI uploads an app to TestFlight only if the PR changes the app. After a push to a PR, a comment on the PR shows the build number and the state of the upload. Apple needs some minutes to process each upload. When the comment says that the build is ready, open TestFlight on the iPad and install it.
 
 The version of a build is `0.1.<PR>`, and `main` is `0.1.0`. TestFlight thus shows one row for each PR. The build number is the number of the workflow run and its attempt, for example `57.1`. The "What to Test" text of a build holds the PR number, the PR title, and the iPad test section and the iPhone test section of the PR description.
 

@@ -1,6 +1,7 @@
 name: iOS app
 
-# `ios-vale.yml` and `ios-isotherm.yml` call this workflow, each with its app.
+# `ci.yml` calls this workflow for each app. The smoke level builds only for
+# the iPad simulator.
 on:
   workflow_call:
     inputs:
@@ -8,6 +9,10 @@ on:
         description: vale or isotherm
         type: string
         required: true
+      level:
+        description: full or smoke
+        type: string
+        default: full
 
 permissions:
   contents: read
@@ -25,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        device: [iPad, iPhone]
+        device: ${{ fromJSON(inputs.level == 'full' && '["iPad", "iPhone"]' || '["iPad"]') }}
     env:
       SDK: iphonesimulator
       TARGET: aarch64-apple-ios-sim
@@ -75,6 +80,7 @@ jobs:
   # device build. The steps that sign and upload run only when the secrets exist.
   testflight:
     name: Archive and upload to TestFlight
+    if: inputs.level == 'full'
     runs-on: xcode-27
     timeout-minutes: 90
     permissions:

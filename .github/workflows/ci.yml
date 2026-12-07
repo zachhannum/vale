@@ -1,0 +1,112 @@
+name: CI
+
+# The first job finds the level of each app from the changed files, and the
+# other jobs run the workflows of each app at that level.
+# `scripts/ci/levels.py` gives the levels.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: Find the level of each app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      vale: ${{ steps.levels.outputs.vale }}
+      vale_tests: ${{ steps.levels.outputs.vale_tests }}
+      isotherm: ${{ steps.levels.outputs.isotherm }}
+      isotherm_tests: ${{ steps.levels.outputs.isotherm_tests }}
+    steps:
+      # The history without the file contents is enough for `git diff --name-only`.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+
+      # A run by hand, or a push with no earlier commit, runs all of CI.
+      - name: Find the levels
+        id: levels
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if [ "$EVENT" = workflow_dispatch ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            printf 'vale=full\nvale_tests=\nisotherm=full\nisotherm_tests=\n' | tee -a "$GITHUB_OUTPUT"
+          else
+            scripts/ci/levels.py "$BASE" "$HEAD" | tee -a "$GITHUB_OUTPUT"
+          fi
+
+  checks:
+    name: Check the format and the CI scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt
+          rustup default stable
+
+      - name: Test the CI scripts
+        run: |
+          python3 -m unittest discover scripts/ci
+          python3 -m unittest discover scripts/testflight
+
+      - name: Check the format
+        run: cargo fmt --all --check
+
+  vale:
+    name: Vale
+    needs: changes
+    if: needs.changes.outputs.vale != 'none'
+    uses: ./.github/workflows/test.yml
+    with:
+      level: ${{ needs.changes.outputs.vale }}
+      tests: ${{ needs.changes.outputs.vale_tests }}
+
+  isotherm:
+    name: Isotherm
+    needs: changes
+    if: needs.changes.outputs.isotherm != 'none'
+    uses: ./.github/workflows/test-isotherm.yml
+    with:
+      level: ${{ needs.changes.outputs.isotherm }}
+      tests: ${{ needs.changes.outputs.isotherm_tests }}
+
+  ios-vale:
+    name: iOS Vale
+    needs: changes
+    if: needs.changes.outputs.vale != 'none'
+    uses: ./.github/workflows/ios-app.yml
+    with:
+      app: vale
+      level: ${{ needs.changes.outputs.vale }}
+    permissions:
+      contents: read
+      pull-requests: write
+    secrets: inherit
+
+  ios-isotherm:
+    name: iOS Isotherm
+    needs: changes
+    if: needs.changes.outputs.isotherm != 'none'
+    uses: ./.github/workflows/ios-app.yml
+    with:
+      app: isotherm
+      level: ${{ needs.changes.outputs.isotherm }}
+    permissions:
+      contents: read
+      pull-requests: write
+    secrets: inherit
