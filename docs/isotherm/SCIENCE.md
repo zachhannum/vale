@@ -1322,6 +1322,8 @@ Arakawa, A., & Lamb, V. R. (1977). Computational design of the basic dynamical p
 
 Armour, K. C., Siler, N., Donohoe, A., & Roe, G. H. (2019). Meridional atmospheric heat transport constrained by energetics and mediated by large-scale diffusion. Journal of Climate, 32(12), 3655–3680. https://doi.org/10.1175/JCLI-D-18-0563.1. The model uses the revised manuscript of January 2019: https://eartharxiv.org/repository/object/1237/download/2843/
 
+Back, L. E., & Bretherton, C. S. (2009). On the relationship between SST gradients, boundary layer winds, and convergence over the tropical oceans. Journal of Climate, 22(15), 4182–4196. https://doi.org/10.1175/2009JCLI2392.1
+
 Barth, T. J., & Jespersen, D. C. (1989). The design and application of upwind schemes on unstructured meshes. AIAA Paper 89-0366. https://doi.org/10.2514/6.1989-366
 
 Beck, H. E., McVicar, T. R., Vergopolan, N., Berg, A., Lutsko, N. J., Dufour, A., Zeng, Z., Jiang, X., van Dijk, A. I. J. M., & Miralles, D. G. (2023). High-resolution (1 km) Köppen-Geiger maps for 1901–2099 based on constrained CMIP6 projections. Scientific Data, 10, 724. https://doi.org/10.1038/s41597-023-02549-6
@@ -1342,11 +1344,15 @@ Budyko, M. I. (1969). The effect of solar radiation variations on the climate of
 
 Calov, R., & Greve, R. (2005). A semi-analytical solution for the positive degree-day model with stochastic temperature variations. Journal of Glaciology, 51(172), 173–175. https://doi.org/10.3189/172756505781829601
 
+Cane, M. A., & Sarachik, E. S. (1981). The response of a linear baroclinic equatorial ocean to periodic forcing. Journal of Marine Research, 39(4), 651–693.
+
 Copernicus Climate Change Service. (2019). ERA5 monthly averaged data on single levels from 1940 to present. Copernicus Climate Change Service (C3S) Climate Data Store (CDS). https://doi.org/10.24381/cds.f17050d7
 
 Codron, F. (2012). Ekman heat transport for slab oceans. Climate Dynamics, 38(1–2), 379–389. https://doi.org/10.1007/s00382-011-1031-3
 
 Cormier, J. G., Hodges, J. T., & Drummond, J. R. (2005). Infrared water vapor continuum absorption at atmospheric temperatures. The Journal of Chemical Physics, 122(11). https://doi.org/10.1063/1.1862623
+
+Cuesta, J., Edouart, D., Mimouni, M., Flamant, P. H., Loth, C., Gibert, F., Marnas, F., Bouklila, A., Kharef, M., Ouchène, B., Kadi, M., & Flamant, C. (2008). Multiplatform observations of the seasonal evolution of the Saharan atmospheric boundary layer in Tamanrasset, Algeria, in the framework of the African Monsoon Multidisciplinary Analysis field campaign conducted in 2005. Journal of Geophysical Research: Atmospheres, 113. https://doi.org/10.1029/2007JD009417
 
 Davis, T. A. (2006). Direct Methods for Sparse Linear Systems. SIAM. https://doi.org/10.1137/1.9780898718881
 
@@ -1356,9 +1362,13 @@ Dickinson, R. E., Henderson-Sellers, A., & Kennedy, P. J. (1993). Biosphere-Atmo
 
 Donohoe, A., & Battisti, D. S. (2011). Atmospheric and surface contributions to planetary albedo. Journal of Climate, 24(16), 4402–4418. https://doi.org/10.1175/2011JCLI3946.1. The model uses the revised manuscript of 12 November 2010: https://atmos.uw.edu/~david/Donohoe_Battisti_Albedo.pdf
 
+Eady, E. T. (1949). Long waves and cyclone waves. Tellus, 1(3), 33–52. https://doi.org/10.1111/j.2153-3490.1949.tb01265.x
+
 ECMWF. (2021). IFS Documentation CY47R3 – Part IV: Physical processes. European Centre for Medium-Range Weather Forecasts. https://doi.org/10.21957/eyrpir4vj
 
 Ekman, V. W. (1905). On the influence of the earth's rotation on ocean-currents. Arkiv för Matematik, Astronomi och Fysik, 2(11), 1–52.
+
+Emanuel, K. A., Neelin, J. D., & Bretherton, C. S. (1994). On large-scale circulations in convecting atmospheres. Quarterly Journal of the Royal Meteorological Society, 120(519), 1111–1143. https://doi.org/10.1002/qj.49712051902
 
 Essery, R. (2006). Snow modelling. In ECMWF Seminar on Polar Meteorology, 4–8 September 2006 (pp. 129–142). European Centre for Medium-Range Weather Forecasts.
 
@@ -1380,7 +1390,13 @@ Frierson, D. M. W., Held, I. M., & Zurita-Gotor, P. (2007). A gray-radiation aqu
 
 Frierson, D. M. W., Lu, J., & Chen, G. (2007). Width of the Hadley cell in simple and comprehensive general circulation models. Geophysical Research Letters, 34(18), L18804. https://doi.org/10.1029/2007gl031115
 
+Gamo, M. (1996). Thickness of the dry convection and large-scale subsidence above deserts. Boundary-Layer Meteorology, 79(3), 265–278. https://doi.org/10.1007/BF00119441
+
+Garratt, J. R. (1977). Review of drag coefficients over oceans and continents. Monthly Weather Review, 105(7), 915–929. https://doi.org/10.1175/1520-0493(1977)105<0915:RODCOO>2.0.CO;2
+
 Garratt, J. R. (1992). The atmospheric boundary layer. Cambridge University Press.
+
+Geleyn, J.-F. (1988). Interpolation of wind, temperature and humidity values from model levels to the height of measurement. Tellus A, 40(4), 347–351. https://doi.org/10.1111/j.1600-0870.1988.tb00352.x
 
 Gent, P. R., & McWilliams, J. C. (1990). Isopycnal mixing in ocean circulation models. Journal of Physical Oceanography, 20(1), 150–155. https://doi.org/10.1175/1520-0485(1990)020<0150:IMIOCM>2.0.CO;2
 
@@ -1398,7 +1414,11 @@ Green, J. S. A. (1970). Transfer properties of the large-scale eddies and the ge
 
 Hartmann, D. L. (2016). Global Physical Climatology (2nd ed.). Elsevier.
 
+Hartmann, D. L., & Larson, K. (2002). An important constraint on tropical cloud–climate feedback. Geophysical Research Letters, 29(20), 1951. https://doi.org/10.1029/2002GL015835
+
 Held, I. M. (1975). Momentum transport by quasi-geostrophic eddies. Journal of the Atmospheric Sciences, 32(7), 1494–1497. https://doi.org/10.1175/1520-0469(1975)032<1494:MTBQGE>2.0.CO;2
+
+Held, I. M. (1983). Stationary and quasi-stationary eddies in the extratropical troposphere: Theory. In B. J. Hoskins & R. P. Pearce (Eds.), Large-Scale Dynamical Processes in the Atmosphere (pp. 127–168). Academic Press.
 
 Held, I. M. (2000). The general circulation of the atmosphere. In Proceedings of the 2000 Program in Geophysical Fluid Dynamics. Woods Hole Oceanographic Institution.
 
@@ -1424,9 +1444,13 @@ Jasak, H. (1996). Error analysis and estimation for the finite volume method wit
 
 Jennings, K. S., Winchell, T. S., Livneh, B., & Molotch, N. P. (2018). Spatial variation of the rain–snow temperature threshold across the Northern Hemisphere. Nature Communications, 9, 1148. https://doi.org/10.1038/s41467-018-03629-7
 
+Jin, F.-F. (1997). An equatorial ocean recharge paradigm for ENSO. Part I: Conceptual model. Journal of the Atmospheric Sciences, 54(7), 811–829. https://doi.org/10.1175/1520-0469(1997)054<0811:AEORPF>2.0.CO;2
+
 Jolly, W. M., Nemani, R., & Running, S. W. (2005). A generalized, bioclimatic index to predict foliar phenology in response to climate. Global Change Biology, 11(4), 619–632. https://doi.org/10.1111/j.1365-2486.2005.00930.x
 
 Joshi, M. M., & Haberle, R. M. (2012). Suppression of the water ice and snow albedo feedback on planets orbiting red dwarf stars and the subsequent widening of the habitable zone. Astrobiology, 12(1), 3–8. https://doi.org/10.1089/ast.2011.0668
+
+Juckes, M. N. (2000). The static stability of the midlatitude troposphere: The relevance of moisture. Journal of the Atmospheric Sciences, 57(18), 3050–3057. https://doi.org/10.1175/1520-0469(2000)057<3050:TSSOTM>2.0.CO;2
 
 Karger, D. N., Conrad, O., Böhner, J., Kawohl, T., Kreft, H., Soria-Auza, R. W., Zimmermann, N. E., Linder, H. P., & Kessler, M. (2017). Climatologies at high resolution for the earth's land surface areas. Scientific Data, 4, 170122. https://doi.org/10.1038/sdata.2017.122
 
@@ -1438,7 +1462,13 @@ Kopparapu, R. K., Ramirez, R., Kasting, J. F., Eymet, V., Robinson, T. D., Mahad
 
 Kopparapu, R. K., Ramirez, R. M., SchottelKotte, J., Kasting, J. F., Domagal-Goldman, S., & Eymet, V. (2014). Habitable zones around main-sequence stars: Dependence on planetary mass. The Astrophysical Journal Letters, 787(2), L29. https://doi.org/10.1088/2041-8205/787/2/l29
 
+Kuo, H. L. (1965). On formation and intensification of tropical cyclones through latent heat release by cumulus convection. Journal of the Atmospheric Sciences, 22(1), 40–63. https://doi.org/10.1175/1520-0469(1965)022<0040:OFAIOT>2.0.CO;2
+
 Large, W. G., & Pond, S. (1981). Open ocean momentum flux measurements in moderate to strong winds. Journal of Physical Oceanography, 11(3), 324–336. https://doi.org/10.1175/1520-0485(1981)011<0324:OOMFMI>2.0.CO;2
+
+Lawrence, M. G. (2005). The relationship between relative humidity and the dewpoint temperature in moist air: A simple conversion and applications. Bulletin of the American Meteorological Society, 86(2), 225–234. https://doi.org/10.1175/BAMS-86-2-225
+
+Lindzen, R. S., & Farrell, B. (1980). A simple approximate result for the maximum growth rate of baroclinic instabilities. Journal of the Atmospheric Sciences, 37(7), 1648–1654. https://doi.org/10.1175/1520-0469(1980)037<1648:ASARFT>2.0.CO;2
 
 Lindzen, R. S., & Hou, A. Y. (1988). Hadley circulations for zonally averaged heating centered off the equator. Journal of the Atmospheric Sciences, 45(17), 2416–2427. https://doi.org/10.1175/1520-0469(1988)045<2416:hcfzah>2.0.co;2
 
@@ -1446,9 +1476,15 @@ Lindzen, R. S., & Nigam, S. (1987). On the role of sea surface temperature gradi
 
 Lu, J., Zhou, W., Kong, H., Leung, L. R., Harrop, B., & Song, F. (2022). On the diffusivity of moist static energy and implications for the polar amplification response to climate warming. Journal of Climate, 35(21), 3527–3546. https://doi.org/10.1175/JCLI-D-21-0721.1
 
+Luyten, J. R., Pedlosky, J., & Stommel, H. (1983). The ventilated thermocline. Journal of Physical Oceanography, 13(2), 292–309. https://doi.org/10.1175/1520-0485(1983)013<0292:TVT>2.0.CO;2
+
 Manabe, S. (1969). Climate and the ocean circulation: I. The atmospheric circulation and the hydrology of the earth's surface. Monthly Weather Review, 97(11), 739–774. https://doi.org/10.1175/1520-0493(1969)097<0739:catoc>2.3.co;2
 
 Matsuno, T. (1966). Quasi-geostrophic motions in the equatorial area. Journal of the Meteorological Society of Japan, 44(1), 25–43. https://doi.org/10.2151/jmsj1965.44.1_25
+
+McCreary, J. P., & Lu, P. (1994). Interaction between the subtropical and equatorial ocean circulations: The subtropical cell. Journal of Physical Oceanography, 24(2), 466–497. https://doi.org/10.1175/1520-0485(1994)024<0466:IBTSAE>2.0.CO;2
+
+McGrath-Spangler, E. L., & Denning, A. S. (2013). Global seasonal variations of midday planetary boundary layer depth from CALIPSO space-borne LIDAR. Journal of Geophysical Research: Atmospheres, 118(3), 1226–1233. https://doi.org/10.1002/jgrd.50198
 
 Meador, W. E., & Weaver, W. R. (1980). Two-stream approximations to radiative transfer in planetary atmospheres: A unified description of existing methods and a new improvement. Journal of the Atmospheric Sciences, 37(3), 630–643. https://doi.org/10.1175/1520-0469(1980)037<0630:TSATRT>2.0.CO;2
 
@@ -1546,6 +1582,8 @@ Sobel, A. H., & Bretherton, C. S. (2000). Modeling tropical precipitation in a s
 
 Spiegel, D. S., Menou, K., & Scharf, C. A. (2008). Habitable climates. The Astrophysical Journal, 681(2), 1609–1623. https://doi.org/10.1086/588089
 
+Stevens, B., Duan, J., McWilliams, J. C., Münnich, M., & Neelin, J. D. (2002). Entrainment, Rayleigh friction, and boundary layer winds over the tropical Pacific. Journal of Climate, 15(1), 30–44. https://doi.org/10.1175/1520-0442(2002)015<0030:ERFABL>2.0.CO;2
+
 Stommel, H. (1948). The westward intensification of wind-driven ocean currents. Transactions, American Geophysical Union, 29(2), 202–206. https://doi.org/10.1029/tr029i002p00202
 
 Stull, R. (2017). Practical Meteorology: An Algebra-based Survey of Atmospheric Science (v1.02). University of British Columbia. https://www.eoas.ubc.ca/books/Practical_Meteorology/
@@ -1556,6 +1594,8 @@ Thornthwaite, C. W. (1948). An approach toward a rational classification of clim
 
 Tobler, W. R. (1979). Smooth pycnophylactic interpolation for geographical regions. Journal of the American Statistical Association, 74(367), 519–530. https://doi.org/10.1080/01621459.1979.10481647
 
+Trenberth, K. E. (1999). Atmospheric moisture recycling: Role of advection and local evaporation. Journal of Climate, 12(5), 1368–1381. https://doi.org/10.1175/1520-0442(1999)012<1368:AMRROA>2.0.CO;2
+
 Trottenberg, U., Oosterlee, C. W., & Schüller, A. (2001). Multigrid. Academic Press.
 
 UNEP. (1992). World Atlas of Desertification (N. Middleton & D. S. G. Thomas, Eds.). Edward Arnold.
@@ -1564,10 +1604,16 @@ Vallis, G. K. (2017). Atmospheric and Oceanic Fluid Dynamics (2nd ed.). Cambridg
 
 van der Vorst, H. A. (1992). Bi-CGSTAB: A fast and smoothly converging variant of Bi-CG for the solution of nonsymmetric linear systems. SIAM Journal on Scientific and Statistical Computing, 13(2), 631–644. https://doi.org/10.1137/0913035
 
+Wallace, J. M., & Hobbs, P. V. (2006). Atmospheric Science: An Introductory Survey (2nd ed.). Academic Press.
+
 Widger, W. K., & Woodall, M. P. (1976). Integration of the Planck blackbody radiation function. Bulletin of the American Meteorological Society, 57(10), 1217–1219. https://doi.org/10.1175/1520-0477(1976)057<1217:iotpbr>2.0.co;2
+
+Willeit, M., Ganopolski, A., Robinson, A., & Edwards, N. R. (2022). The Earth system model CLIMBER-X v1.0 – Part 1: Climate model description and validation. Geoscientific Model Development, 15(14), 5905–5948. https://doi.org/10.5194/gmd-15-5905-2022
 
 Williams, D. M., & Kasting, J. F. (1997). Habitable planets with high obliquities. Icarus, 129(1), 254–267. https://doi.org/10.1006/icar.1997.5759
 
 Willmott, C. J., Rowe, C. M., & Mintz, Y. (1985). Climatology of the terrestrial seasonal water cycle. Journal of Climatology, 5(6), 589–606. https://doi.org/10.1002/joc.3370050602
+
+Wood, R., & Bretherton, C. S. (2006). On the relationship between stratiform low cloud cover and lower-tropospheric stability. Journal of Climate, 19(24), 6425–6432. https://doi.org/10.1175/JCLI3988.1
 
 Yang, J., Cowan, N. B., & Abbot, D. S. (2013). Stabilizing cloud feedback dramatically expands the habitable zone of tidally locked planets. The Astrophysical Journal Letters, 771(2), L45. https://doi.org/10.1088/2041-8205/771/2/l45
