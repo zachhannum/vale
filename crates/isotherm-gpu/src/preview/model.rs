@@ -448,7 +448,6 @@ struct Pipelines {
     advect: wgpu::ComputePipeline,
     ocean_melt: wgpu::ComputePipeline,
     ocean_mix: wgpu::ComputePipeline,
-    bound_sea: wgpu::ComputePipeline,
     output: wgpu::ComputePipeline,
     air_tsl: wgpu::ComputePipeline,
     air_band_sums: wgpu::ComputePipeline,
@@ -484,7 +483,6 @@ struct Groups {
     advect: wgpu::BindGroup,
     ocean_melt: wgpu::BindGroup,
     ocean_mix: wgpu::BindGroup,
-    bound_sea: wgpu::BindGroup,
     output: wgpu::BindGroup,
     air_reduce: [wgpu::BindGroup; 3],
     air_wind: wgpu::BindGroup,
@@ -707,7 +705,7 @@ impl GpuPreviewModel {
         let step_uniform = gpu.uniform("isotherm step", &[0; size_of::<StepUniform>()]);
         let terrain = gpu.storage("isotherm terrain", bytemuck::cast_slice(&terrain));
         let state_buffer = gpu.storage("isotherm state", bytemuck::cast_slice(&cells));
-        let work = gpu.zeros("isotherm work", n as u64 * 40);
+        let work = gpu.zeros("isotherm work", n as u64 * 36);
         let partials = gpu.zeros(
             "isotherm partials",
             u64::from((n as u32).div_ceil(WIDE)) * 36,
@@ -830,7 +828,6 @@ impl GpuPreviewModel {
             advect: pipeline("advect"),
             ocean_melt: pipeline("ocean_melt"),
             ocean_mix: pipeline("ocean_mix"),
-            bound_sea: pipeline("bound_sea"),
             output: pipeline("output"),
             air_tsl: pipeline("air_tsl"),
             air_band_sums: pipeline("air_band_sums"),
@@ -1017,17 +1014,6 @@ impl GpuPreviewModel {
                     (13, &ocean_cells),
                     (16, &circ_uniform),
                     (42, &deep),
-                ],
-            ),
-            bound_sea: gpu.group(
-                &p.bound_sea,
-                &[
-                    (0, &consts),
-                    (2, &terrain),
-                    (3, &state_buffer),
-                    (4, &work),
-                    (13, &ocean_cells),
-                    (20, &water_buffer),
                 ],
             ),
             output: gpu.group(
@@ -1509,9 +1495,6 @@ impl GpuPreviewModel {
         pass.dispatch_workgroups(cells, 1, 1);
         pass.set_pipeline(&p.ocean_mix);
         pass.set_bind_group(0, &g.ocean_mix, &[]);
-        pass.dispatch_workgroups(cells, 1, 1);
-        pass.set_pipeline(&p.bound_sea);
-        pass.set_bind_group(0, &g.bound_sea, &[]);
         pass.dispatch_workgroups(cells, 1, 1);
         // The humidity goes with the wind and diffuses with the eddies.
         pass.set_pipeline(&p.humid_inflow);

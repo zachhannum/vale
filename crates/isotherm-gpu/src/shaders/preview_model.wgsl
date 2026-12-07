@@ -176,8 +176,6 @@ struct Work {
     lead_dq: f32,
     // The light that the surface absorbs, in W/m².
     light: f32,
-    // The evaporation of a sea cell in the step, in kg/(m² s).
-    evap: f32,
     melt: u32,
 }
 
@@ -221,9 +219,8 @@ struct OceanCell {
     water: u32,
     // The deep temperature at the start of a sub-step of the advection.
     old_deep: f32,
-    // The temperature before the transport of the step.
-    before: f32,
-    pad: u32,
+    pad1: u32,
+    pad2: u32,
 }
 
 // The neighbor through each edge, and `L / d` of the edge on the unit
@@ -763,7 +760,7 @@ fn physics(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocati
         var clear_olr = (olr(ts, 0.0, rh).x - o.x) * area;
         light = sun * area;
         let sat = saturation(t);
-        var w = Work(sun, C.cp * (t - 273.15) + C.lv * C.rh * sat.x, 0.0, 0.0, 0.0, 0.0, 0.0, sun * op.z, 0.0, 0u);
+        var w = Work(sun, C.cp * (t - 273.15) + C.lv * C.rh * sat.x, 0.0, 0.0, 0.0, 0.0, 0.0, sun * op.z, 0u);
         let dh = C.cp + C.lv * C.rh * sat.y;
         let surface = select(C.ocean_capacity, 0.0, land || ice > 0.0);
         var net = sun * (1.0 - albedo) - o.x;
@@ -1009,9 +1006,21 @@ fn update(@builtin(global_invocation_id) id: vec3<u32>) {
         // The open water evaporates.
         let sst = select(t, C.freezing, ice > 0.0);
         let rate = C.sea_exchange * sqrt(dot(u, u) + C.gust2) * (1.0 - a);
-        let col = column_step(wt.x, saturation(sst).x, rate, precip, column);
+        let sat_sea = saturation(sst);
+        var col = column_step(wt.x, sat_sea.x, rate, precip, column);
+        if ice <= 0.0 {
+            // At most the equilibrium evaporation of the energy of the
+            // surface: the light that it absorbs and the heat that the
+            // column gives up in the step.
+            let release = (C.air_capacity + C.ocean_capacity) * max(-delta, 0.0) / C.dt;
+            let available = w.light + release;
+            let e = C.lv / C.cp * sat_sea.y;
+            let most = C.priestley_taylor * e / (1.0 + e) * max(available, 0.0) / C.lv;
+            if col.y > most {
+                col.x = max(wt.x + C.dt * (most - precip) / column, 0.0);
+            }
+        }
         wt.x = col.x;
-        work[i].evap = col.y;
     } else {
         var tg = st.g + (w.gr - w.gf * delta) / w.ga;
         let ta = t - C.lapse * tr.height;
@@ -1267,7 +1276,7 @@ fn ocean_build(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let water = water_of(i);
-    var cell = OceanCell(1.0, 0.0, 0.0, 0.0, water, 0.0, state[i].t, 0u);
+    var cell = OceanCell(1.0, 0.0, 0.0, 0.0, water, 0.0, 0u, 0u);
     if water == OPEN {
         let t = state[i].t;
         var diag = terrain[i].area * (C.air_capacity + C.ocean_capacity) / C.dt;
@@ -1437,30 +1446,6 @@ fn ocean_mix(@builtin(global_invocation_id) id: vec3<u32>) {
         let mixed = (capacity * t + A.deep_capacity * d) / (capacity + A.deep_capacity);
         state[i].t = mixed;
         deep[i] = mixed;
-    }
-}
-
-// Takes back the evaporation of the open sea above the equilibrium
-// evaporation of the energy of its surface: the light that it absorbs and
-// the heat that the currents brought to the cell in the step.
-@compute @workgroup_size(64)
-fn bound_sea(@builtin(global_invocation_id) id: vec3<u32>) {
-    let i = id.x;
-    if i >= C.count || terrain[i].land != 0u || state[i].ice > 0.0 {
-        return;
-    }
-    let t = state[i].t;
-    var gain = 0.0;
-    if ocean[i].water == OPEN {
-        gain = (C.air_capacity + C.ocean_capacity) * (t - ocean[i].before) / C.dt;
-    }
-    let available = max(work[i].light + max(gain, 0.0), 0.0);
-    let e = C.lv / C.cp * saturation(t).y;
-    let most = min(C.priestley_taylor * e / (1.0 + e), 1.0) * available / C.lv;
-    let excess = work[i].evap - most;
-    if excess > 0.0 {
-        let column = C.column * terrain[i].slope.w;
-        water[i].x = max(water[i].x - C.dt * excess / column, 0.0);
     }
 }
 

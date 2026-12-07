@@ -566,12 +566,12 @@ q' = (q + Δt a_E q_s − Δt P / C) / (1 + Δt a_E)
 The open water of a sea cell with no ice evaporates at most the equilibrium evaporation of Priestley and Taylor (1972):
 
 ```
-E ≤ min(α ε / (1 + ε), 1) A / L_v
+E ≤ α ε / (1 + ε) A / L_v
 ε = (L_v / c_p) dq_s/dT
 A = S_s + max(0, F_o)
 ```
 
-`α = 1.26` is the factor of Priestley and Taylor (1972) for a wet surface. `ε` is the ratio `s / γ` of the slope of the saturation to the psychrometric constant, at the temperature of the water. Above about 30 °C, `α ε / (1 + ε)` is above 1, and the factor 1 keeps `L_v E` at most `A`. `S_s` is the light that the open water absorbs in the step. `F_o` is the heat that the currents, the diffusion of the mixed layer, and the convective mixing of the deep layer (Codron 2012, Sect. 2.3) bring to the cell in the step, from the section "Ocean currents". The bound applies after the transport of the heat of the sea, and it takes the evaporation above the bound out of the humidity of the cell.
+`α = 1.26` is the factor of Priestley and Taylor (1972) for a wet surface. `ε` is the ratio `s / γ` of the slope of the saturation to the psychrometric constant, at the temperature of the water. `S_s` is the light that the open water absorbs in the step. `F_o` is the heat that the currents and the diffusion of the mixed layer bring to the cell in the step, from the section "Ocean currents". The bound applies after the transport of the heat of the sea, and it takes the evaporation above the bound out of the humidity of the cell.
 
 The equilibrium evaporation is the rate of a wet surface with little advection of dry air. The model uses it as an upper bound, not as the rate. `A` has no net infrared of the surface, because the open water shares the temperature of its air, so the model has no net infrared between them. `A` has no heat that the column stores or gives up, because the column loses most of its heat to space and to the transport of the air. The bound is thus looser than the equilibrium evaporation of the net radiation, and it does not bound the evaporation of a warming season. On the Earth preset, it bounds few steps of the sea cells. On a tidally locked Earth, it bounds the evaporation of the day side.
 

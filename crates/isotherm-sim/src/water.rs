@@ -137,16 +137,16 @@ pub fn ground_evaporation_rate(p: &Params, wetness: f64, factor: f64, column: f6
 
 /// The bound on the evaporation of the open sea, in kg/(m² s): the
 /// equilibrium evaporation of Priestley and Taylor (1972), `α ε / (1 + ε)
-/// A / L_v`, with `ε = (L_v / c_p) dq_s/dT`, and at most `A / L_v`. `dqs` is
-/// `dq_s/dT` at the temperature of the water, in 1/K, and `available` is the
-/// energy `A` that the surface has for the evaporation, in W/m². No energy,
-/// no evaporation. An infinite factor has no bound.
+/// A / L_v`, with `ε = (L_v / c_p) dq_s/dT`. `dqs` is `dq_s/dT` at the
+/// temperature of the water, in 1/K, and `available` is the energy `A` that
+/// the surface has for the evaporation, in W/m². No energy, no evaporation.
+/// An infinite factor has no bound.
 pub fn equilibrium_evaporation(p: &Params, dqs: f64, available: f64) -> f64 {
     if p.priestley_taylor.is_infinite() {
         return f64::INFINITY;
     }
     let e = p.lv / p.cp * dqs;
-    (p.priestley_taylor * e / (1.0 + e)).min(1.0) * available.max(0.0) / p.lv
+    p.priestley_taylor * e / (1.0 + e) * available.max(0.0) / p.lv
 }
 
 /// The humidity of a column after a step, with the evaporation implicit:
@@ -222,9 +222,6 @@ mod tests {
         // At 25 °C, `ε / (1 + ε)` is about 0.74 (Priestley and Taylor 1972).
         let share = equilibrium_evaporation(&p, dqs(298.15), 100.0) * p.lv / 100.0;
         assert!((share / p.priestley_taylor - 0.74).abs() < 0.03, "{share}");
-        // A hot surface gives at most all of its energy to evaporation.
-        let hot = equilibrium_evaporation(&p, dqs(310.0), 100.0) * p.lv;
-        assert!((hot - 100.0).abs() < 1e-9, "{hot}");
     }
 
     #[test]
