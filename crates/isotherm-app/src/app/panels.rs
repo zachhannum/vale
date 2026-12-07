@@ -458,6 +458,12 @@ impl IsothermApp {
         let Some(map) = self.class_map() else {
             return;
         };
+        // Loop print: ISOTHERM_PRINT_CLASSES prints the share of each class.
+        if std::env::var("ISOTHERM_PRINT_CLASSES").is_ok() {
+            for (class, share) in &map.shares {
+                eprintln!("class {} {:.4}", class.code(), share);
+            }
+        }
         let all = self.explore.all_classes;
         let count = match all {
             true => map.shares.len(),
