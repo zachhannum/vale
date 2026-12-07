@@ -87,13 +87,25 @@ const CONCAVITY: (f64, f64) = (0.5, 0.6);
 const BED_SCALE: f64 = 0.42;
 const CALIBRATION_M: f64 = 3000.0;
 const HILL_FULL_M: f64 = 1500.0;
-const CAP: f64 = 1.25;
+const CAP: f64 = 1.0;
 /// The part of the cap below which the cap does not change the ground.
 const KNEE: f64 = 0.65;
 
 /// The change of the uplift and its size, in `SIZE_KM`.
 const HIGH: f64 = 0.45;
 const HIGH_SIZE: f64 = 3.0;
+
+/// The half-width of an area at which the foothills have their full
+/// width, and the radius of the peak relief near a place, in `SIZE_KM`.
+const FULL_WIDTH: f64 = 0.5;
+/// The relief of the highest massifs and of the lowest ones, as a part of
+/// the height setting, where the area has too little relief of its own.
+const MASSIF_TOP: f64 = 1.3;
+const MASSIF_LOW: f64 = 0.8;
+/// The size of the massifs, in `SIZE_KM`.
+const MASSIF_SIZE: f64 = 0.5;
+/// The step of the samples of the peak relief, in lattice cells.
+const PEAK_STEP: usize = 2;
 
 /// The width of the foothills, in `SIZE_KM`, and the part of the height
 /// at the foot.
@@ -109,6 +121,7 @@ const SALT_NET: u32 = 0x6e_6574;
 const SALT_HIGH: u32 = 0x68_6967;
 const SALT_DETAIL: u32 = 0x64_746c;
 const SALT_WOBBLE: u32 = 0x77_6262;
+const SALT_MASSIF: u32 = 0x6d_7366;
 
 /// How much the broad ground from before the stroke raises the uplift,
 /// for a relief of the height setting, and the radius of the broad ground
@@ -255,6 +268,31 @@ fn max_filter(v: &[f64], nx: usize, ny: usize, reach: usize) -> Vec<f64> {
         }
     }
     out
+}
+
+/// The mean within `reach` cells along each axis of a grid.
+fn box_blur(v: &[f64], nx: usize, ny: usize, reach: usize) -> Vec<f64> {
+    let pass = |v: &[f64], along_x: bool| {
+        let mut out = vec![0.0; v.len()];
+        for j in 0..ny {
+            for i in 0..nx {
+                let (c, len) = if along_x { (i, nx) } else { (j, ny) };
+                let (a, b) = (c.saturating_sub(reach), (c + reach).min(len - 1));
+                let sum: f64 = (a..=b)
+                    .map(|q| {
+                        if along_x {
+                            v[j * nx + q]
+                        } else {
+                            v[q * nx + i]
+                        }
+                    })
+                    .sum();
+                out[j * nx + i] = sum / (b - a + 1) as f64;
+            }
+        }
+        out
+    };
+    pass(&pass(v, true), false)
 }
 
 /// The distance from a change of the area within which the rivers flood
@@ -407,6 +445,12 @@ pub struct Mountains {
     /// The distance of each lattice point to the foot, in radians. It is
     /// negative outside the area.
     foot: Vec<f64>,
+    /// The half-width of the area near each lattice point, in radians.
+    half: Vec<f64>,
+    /// The highest relief near each point of a grid with a step of
+    /// `PEAK_STEP` lattice cells, in meters, and the size of the grid.
+    peak: Vec<f64>,
+    peak_size: (usize, usize),
     /// The beds in buckets of `BUCKET` cells.
     buckets: Vec<Vec<Bed>>,
     bucket_origin: (f64, f64),
@@ -593,6 +637,16 @@ impl Mountains {
             let signed = if inside[k] { d[k] } else { -d[k] } * cell;
             foot[k] = signed + wobble;
         }
+
+        // The half-width of the area near each point: the largest distance
+        // to the foot within the full width, smoothed.
+        let full_cells = (FULL_WIDTH * s / cell).round() as usize;
+        let half = box_blur(
+            &max_filter(&foot, nx, ny, full_cells),
+            nx,
+            ny,
+            full_cells / 2,
+        );
 
         // The nodes, moved from the lattice points.
         let pos: Vec<(f64, f64)> = (0..n)
@@ -882,7 +936,8 @@ impl Mountains {
                     base[k] = ground.low_at(x, y) + level * area.height_m;
                     inner[k] = true;
                 } else {
-                    base[k] = point_m(x, y);
+                    // A river that reaches the sea ends at sea level.
+                    base[k] = point_m(x, y).max(0.0);
                 }
                 let (gi, gj) = (first.0 + (k % nx) as i64, first.1 + (k / nx) as i64);
                 let u = unit(hash(gi as u32, gj as u32, seed, SALT_SIZE));
@@ -1015,7 +1070,8 @@ impl Mountains {
                         ^ ((first.0 + (q % nx) as i64) as u64)
                 };
                 let z = (z[k] as f32).to_bits() as u64;
-                d.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (z << 1) ^ u64::from(outlet[k])
+                let w = u64::from((half[k] as f32).to_bits()).rotate_left(17);
+                d.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (z << 1) ^ w ^ u64::from(outlet[k])
             })
             .collect();
         let mut mountains = Mountains {
@@ -1029,6 +1085,9 @@ impl Mountains {
             cell,
             size: (nx, ny),
             foot,
+            half,
+            peak: Vec::new(),
+            peak_size: (0, 0),
             buckets,
             bucket_origin: origin,
             bucket,
@@ -1050,27 +1109,104 @@ impl Mountains {
         let h = mountains.area.height_m;
         mountains.scale = BED_SCALE * h / CALIBRATION_M;
         mountains.hill *= (h / HILL_FULL_M).min(1.0);
+        mountains.find_peaks();
         mountains
+    }
+
+    /// Finds the highest relief near each place: the relief over the
+    /// outlets at a grid of samples, with the largest value within
+    /// `FULL_WIDTH`, smoothed. The marks take it, so a change of the peak
+    /// relief changes the mountains near it.
+    fn find_peaks(&mut self) {
+        let (nx, ny) = self.size;
+        let (px, py) = (nx.div_ceil(PEAK_STEP), ny.div_ceil(PEAK_STEP));
+        let step = PEAK_STEP as f64 * self.cell;
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let all: Vec<usize> = (0..py).collect();
+        let chunk = py.div_ceil(threads).max(1);
+        let rows: Vec<Vec<f64>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (all.chunks(chunk))
+                .map(|js| {
+                    let m = &*self;
+                    scope.spawn(move || {
+                        let mut out = Vec::with_capacity(js.len() * px);
+                        for &j in js {
+                            for i in 0..px {
+                                let x = m.origin.0 + i as f64 * step;
+                                let y = m.origin.1 + j as f64 * step;
+                                let (raw, base) = m.raw_with(x, y, m.scale, m.hill);
+                                out.push((raw - base).max(0.0));
+                            }
+                        }
+                        out
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let relief: Vec<f64> = rows.concat();
+        let s = SIZE_KM / self.area.world_km;
+        let reach = (FULL_WIDTH * s / step).round() as usize;
+        let peak = box_blur(&max_filter(&relief, px, py, reach), px, py, reach / 2);
+        for (k, mark) in self.marks.iter_mut().enumerate() {
+            let (i, j) = ((k % nx) / PEAK_STEP, (k / nx) / PEAK_STEP);
+            let bits = u64::from((peak[j * px + i] as f32).to_bits());
+            *mark ^= bits.rotate_left(41);
+        }
+        self.peak = peak;
+        self.peak_size = (px, py);
+    }
+
+    /// The highest relief near a place of the plane, in meters.
+    fn peak_at(&self, x: f64, y: f64) -> f64 {
+        let (px, py) = self.peak_size;
+        let step = PEAK_STEP as f64 * self.cell;
+        let fx = ((x - self.origin.0) / step).clamp(0.0, (px - 1) as f64);
+        let fy = ((y - self.origin.1) / step).clamp(0.0, (py - 1) as f64);
+        let (i, j) = (
+            (fx as usize).min(px.saturating_sub(2)),
+            (fy as usize).min(py.saturating_sub(2)),
+        );
+        let (i1, j1) = ((i + 1).min(px - 1), (j + 1).min(py - 1));
+        let (tx, ty) = (fx - i as f64, fy - j as f64);
+        let at = |i: usize, j: usize| self.peak[j * px + i];
+        let a = at(i, j) + (at(i1, j) - at(i, j)) * tx;
+        let b = at(i, j1) + (at(i1, j1) - at(i, j1)) * tx;
+        a + (b - a) * ty
     }
 
     /// The distance to the foot at a place of the plane, in radians, from
     /// the lattice.
     fn foot_at(&self, x: f64, y: f64) -> f64 {
+        self.lattice_at(&self.foot, x, y)
+    }
+
+    /// A value of the lattice at a place of the plane, between the points.
+    fn lattice_at(&self, v: &[f64], x: f64, y: f64) -> f64 {
         let (nx, ny) = self.size;
         let fx = ((x - self.origin.0) / self.cell).clamp(0.0, (nx - 1) as f64);
         let fy = ((y - self.origin.1) / self.cell).clamp(0.0, (ny - 1) as f64);
         let (i, j) = ((fx as usize).min(nx - 2), (fy as usize).min(ny - 2));
         let (tx, ty) = (fx - i as f64, fy - j as f64);
-        let at = |i: usize, j: usize| self.foot[j * nx + i];
+        let at = |i: usize, j: usize| v[j * nx + i];
         let a = at(i, j) + (at(i + 1, j) - at(i, j)) * tx;
         let b = at(i, j + 1) + (at(i + 1, j + 1) - at(i, j + 1)) * tx;
         a + (b - a) * ty
     }
 
-    /// The part of the height near the foot: the foothills are lower.
-    fn foothills(&self, x: f64, y: f64) -> f64 {
+    /// The part of the full width that the area has at a place, from 0
+    /// to 1.
+    fn width_part(&self, x: f64, y: f64) -> f64 {
         let s = SIZE_KM / self.area.world_km;
-        FOOT + (1.0 - FOOT) * smoothstep(0.0, FOOTHILLS * s, self.foot_at(x, y))
+        (self.lattice_at(&self.half, x, y) / (FULL_WIDTH * s)).clamp(0.0, 1.0)
+    }
+
+    /// The part of the height near the foot: the foothills are lower. A
+    /// narrow area has narrow foothills.
+    fn foothills(&self, x: f64, y: f64, width: f64) -> f64 {
+        let s = SIZE_KM / self.area.world_km;
+        let reach = FOOTHILLS * s * width.max(0.05);
+        FOOT + (1.0 - FOOT) * smoothstep(0.0, reach, self.foot_at(x, y))
     }
 
     /// The height at a place of the plane with a scale of the beds and a
@@ -1138,8 +1274,16 @@ impl Mountains {
         // cap near the height setting, or near the relief of the ground
         // from before, if that is higher.
         let (raw, base) = self.raw_with(x, y, self.scale, self.hill);
-        let h = (raw - base) * self.foothills(x, y);
+        // A narrow area has short rivers and too little relief of its own,
+        // so its relief rises to the relief of its massifs.
         let top = self.area.height_m;
+        let width = self.width_part(x, y);
+        let massif = 0.6 * smooth2(x, y, MASSIF_SIZE * s, self.seed ^ SALT_MASSIF)
+            + 0.4 * smooth2(x, y, 0.45 * MASSIF_SIZE * s, self.seed ^ SALT_MASSIF ^ 1);
+        let target =
+            top * (MASSIF_LOW + (MASSIF_TOP - MASSIF_LOW) * (0.5 + 0.5 * massif).clamp(0.0, 1.0));
+        let gain = (target / self.peak_at(x, y).max(1.0)).max(1.0);
+        let h = (raw - base) * gain * self.foothills(x, y, width);
         let detail = DETAIL * top * fractal_with(p, DETAIL_SIZE * s, self.seed ^ SALT_DETAIL, 4, 2);
         let m = base + h + detail * smoothstep(0.0, 0.3 * top, h);
         let low = self.ground.low_at(x, y);

@@ -32,7 +32,10 @@
 //! next to Kauai and Oahu, with cells of 463 m. The mode `islandshort` is
 //! the Island chain mode along a short stroke of 150 km, next to Bali. The
 //! mode `islandbig` is a short stroke of 450 km at three times the default
-//! brush radius.
+//! brush radius. The mode `areaisland` is the Mountains mode on a band 25
+//! km wide along a narrow island, with no erosion, as the app lays it, next
+//! to Crete. With the variable `SEA_LOOK_TINTS` set, the pictures have
+//! flat colors in steps of 250 m and no hillshade.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -83,7 +86,7 @@ const BACK_ARC_TRENCH_KM: f64 = 300.0;
 /// A GEBCO region: the name, and the center as a longitude and a latitude.
 struct Region(&'static str, f64, f64);
 
-const MODES: [(&str, Region); 29] = [
+const MODES: [(&str, Region); 30] = [
     ("abyssal", Region("epr", -105.35, 11.6)),
     ("seamounts", Region("epr", -105.35, 11.6)),
     ("ridge", Region("mar", -45.0, 26.5)),
@@ -113,6 +116,7 @@ const MODES: [(&str, Region); 29] = [
     ("tibet", Region("tibet", 87.0, 32.5)),
     ("tibetnear", Region("everest", 86.9, 28.6)),
     ("tibetfar", Region("tibet-far", 87.0, 32.5)),
+    ("areaisland", Region("crete", 24.9, 35.25)),
 ];
 
 /// The stroke of the mode `chain`, in kilometers east and north of the
@@ -271,6 +275,71 @@ const BLOB_RING: [(f64, f64); 12] = [
     (-260.0, -150.0),
 ];
 
+/// The stroke of the mode `areaisland`, in kilometers east and north of
+/// the middle, and the radius of its band.
+const ISLAND_RIDGE: [(f64, f64); 5] = [
+    (-95.0, -10.0),
+    (-50.0, 5.0),
+    (0.0, 0.0),
+    (50.0, 8.0),
+    (95.0, -5.0),
+];
+const ISLAND_BAND_KM: f64 = 12.5;
+
+/// The ring of a band with a radius along a stroke, with round ends.
+fn band_along(stroke: &[(f64, f64)], radius_km: f64) -> Vec<V3> {
+    let pts = path(stroke, 2.0 / KM);
+    let n = pts.len();
+    let side = |i: usize, sign: f64| {
+        let (a, b) = (pts[i.saturating_sub(1)], pts[(i + 1).min(n - 1)]);
+        let left = normalize(cross(pts[i], normalize(add(b, scale(a, -1.0)))));
+        normalize(add(pts[i], scale(left, sign * radius_km / KM)))
+    };
+    let mut ring: Vec<V3> = (0..n).map(|i| side(i, 1.0)).collect();
+    let cap = |c: V3, dir: V3, from: V3| {
+        // Half a circle around `c`, from `from` around the side of `dir`.
+        let u = normalize(add(from, scale(c, -1.0)));
+        (1..8).map(move |k| {
+            let t = std::f64::consts::PI * k as f64 / 8.0;
+            let d = add(scale(u, t.cos()), scale(dir, t.sin()));
+            normalize(add(c, scale(d, radius_km / KM)))
+        })
+    };
+    let fwd = normalize(add(pts[n - 1], scale(pts[n - 2], -1.0)));
+    ring.extend(cap(pts[n - 1], fwd, side(n - 1, 1.0)));
+    ring.extend((0..n).rev().map(|i| side(i, -1.0)));
+    let back = normalize(add(pts[0], scale(pts[1], -1.0)));
+    ring.extend(cap(pts[0], back, side(0, -1.0)));
+    ring
+}
+
+/// A narrow island at 50 m, about 230 km long and 40 km wide, in the sea
+/// at -1,000 m.
+fn island_map() -> Heightmap {
+    let mut map = flat(-1000.0);
+    let (f0, x0, y0) = map.texel_of(at(-150.0, -60.0));
+    let (_, x1, y1) = map.texel_of(at(150.0, 60.0));
+    let c = lonlat_to_dir(0.0, 0.0);
+    let e = normalize(cross([0.0, 0.0, 1.0], c));
+    let nn = cross(c, e);
+    let land = elev().level(50.0);
+    for y in y0.min(y1)..y0.max(y1) {
+        for x in x0.min(x1)..x0.max(x1) {
+            let p = map.texel_dir(f0, x, y);
+            let (east, north) = (
+                vale_terrain::math::dot(p, e) * KM,
+                vale_terrain::math::dot(p, nn) * KM,
+            );
+            let mid = 4.0 * (east / 30.0).sin();
+            let half = (20.0 + 6.0 * (east / 23.0).sin()) * (1.0 - (east / 115.0).powi(8)).max(0.0);
+            if (north - mid).abs() < half {
+                map.set(f0, x, y, land);
+            }
+        }
+    }
+    map
+}
+
 /// Ground at 200 m with the sea to the south of a wavy coast, at -1,500 m.
 fn coast_map() -> Heightmap {
     let mut map = flat(RANGE_GROUND_M);
@@ -319,7 +388,7 @@ fn scale_of(mode: &str) -> (usize, f64) {
         || mode.ends_with("far")
     {
         (CHAIN_STRIDE, CHAIN_CELL_M)
-    } else if mode == "islands" || mode == "islandclose" {
+    } else if mode == "islands" || mode == "islandclose" || mode == "areaisland" {
         (1, CELL_M / 3.0)
     } else {
         (3, CELL_M)
@@ -345,7 +414,7 @@ fn main() {
         // Without the GEBCO grid, the right side is blank.
         let gebco = gebco(&root.join("gebco/look"), region, stride).map_or_else(
             || image::RgbImage::from_pixel(SIZE as u32, SIZE as u32, image::Rgb([200, 200, 200])),
-            |heights| draw(&heights, cell_m),
+            |heights| draw_any(&heights, cell_m),
         );
         let t = std::time::Instant::now();
         let map = paint(name, seed);
@@ -361,7 +430,7 @@ fn main() {
         let patch = Patch::from_heightmap(&map, center, KM, SIZE, cell_m);
         let top = patch.heights.iter().fold(f32::MIN, |a, &b| a.max(b));
         eprintln!("highest point {top:.0} m");
-        let painted = draw(&patch.heights, cell_m);
+        let painted = draw_any(&patch.heights, cell_m);
         let gap = 12;
         let mut out = image::RgbImage::from_pixel(
             2 * SIZE as u32 + gap,
@@ -376,6 +445,60 @@ fn main() {
         out.save(&path).unwrap();
         eprintln!("{} in {:.0} s", path.display(), t.elapsed().as_secs_f64());
     }
+}
+
+/// Draws a grid with `draw`, or with `draw_tints` if the variable
+/// `SEA_LOOK_TINTS` is set.
+fn draw_any(heights: &[f32], cell_m: f64) -> image::RgbImage {
+    if std::env::var_os("SEA_LOOK_TINTS").is_some() {
+        draw_tints(heights)
+    } else {
+        draw(heights, cell_m)
+    }
+}
+
+/// The colors of the land in `draw_tints`: a height in meters and a color.
+const LAND_TINTS: [(f64, [f64; 3]); 8] = [
+    (0.0, [52.0, 120.0, 64.0]),
+    (500.0, [128.0, 176.0, 84.0]),
+    (1000.0, [226.0, 214.0, 120.0]),
+    (1500.0, [214.0, 160.0, 76.0]),
+    (2000.0, [176.0, 104.0, 56.0]),
+    (2500.0, [128.0, 76.0, 64.0]),
+    (3000.0, [190.0, 170.0, 176.0]),
+    (3500.0, [255.0, 255.0, 255.0]),
+];
+
+/// Draws a grid with row 0 at the south, with no hillshade: the land in
+/// steps of 250 m from green at 0 m through yellow and brown to white at
+/// 3,500 m, and the sea in blues to -6,000 m.
+fn draw_tints(heights: &[f32]) -> image::RgbImage {
+    let n = SIZE;
+    let mut image = image::RgbImage::new(n as u32, n as u32);
+    for y in 0..n {
+        for x in 0..n {
+            let z = f64::from(heights[y * n + x]);
+            let p = if z > 0.0 {
+                let z = (z / 250.0).floor() * 250.0 + 125.0;
+                let k = LAND_TINTS
+                    .windows(2)
+                    .position(|w| z < w[1].0)
+                    .unwrap_or(LAND_TINTS.len() - 2);
+                let ((z0, c0), (z1, c1)) = (LAND_TINTS[k], LAND_TINTS[k + 1]);
+                let t = ((z - z0) / (z1 - z0)).clamp(0.0, 1.0);
+                [0, 1, 2].map(|i| (c0[i] + (c1[i] - c0[i]) * t) as u8)
+            } else {
+                let t = ((z + 6000.0) / 6000.0).clamp(0.0, 1.0);
+                [
+                    (40.0 + 120.0 * t) as u8,
+                    (70.0 + 130.0 * t) as u8,
+                    (140.0 + 100.0 * t) as u8,
+                ]
+            };
+            image.put_pixel(x as u32, (n - 1 - y) as u32, image::Rgb(p));
+        }
+    }
+    image
 }
 
 /// Draws a grid with row 0 at the south, with tints from -6,000 m to 0 m,
@@ -504,6 +627,12 @@ fn paint(mode: &str, seed: u32) -> Heightmap {
             s.mountains(&[ring_of(&small)])
         }
         "areapaint" => s.paint_mountains(),
+        // A band 25 km wide along a narrow island, as a small brush paints
+        // it.
+        "areaisland" => {
+            let band = band_along(&ISLAND_RIDGE, ISLAND_BAND_KM);
+            s.mountains_as_app(island_map(), &[band])
+        }
         // The band across an older massif.
         "areaover" => {
             let first = s.mountains_on(flat(RANGE_GROUND_M), &[ring_of(&BLOB_RING)], 2500.0, 1);
@@ -1053,6 +1182,26 @@ impl Strokes {
         more: u32,
     ) -> Heightmap {
         self.mountains_plateau(map, rings, height_m, more, 0.0)
+    }
+
+    /// The mountain area brush with no erosion, as the app lays it.
+    fn mountains_as_app(&self, mut map: Heightmap, rings: &[Vec<V3>]) -> Heightmap {
+        let area = MountainArea {
+            anchor: rings[0][0],
+            rings: rings.to_vec(),
+            height_m: MOUNTAINS_HEIGHT_M,
+            world_km: KM,
+            seed: self.seed,
+            limits: Limits::default(),
+            plateau: 0.0,
+            valleys: valleys(),
+            variance: variance(),
+        };
+        let mountains = Mountains::new(area, &map);
+        map.begin_stroke();
+        map.mountains(&mountains);
+        map.end_stroke();
+        map
     }
 
     /// The mountain area brush with a plateau setting.
