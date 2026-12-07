@@ -174,6 +174,14 @@ dA/dt = (A / 2h) dh/dt        when the ice melts
 
 `f_0 (1 − A)` is the growth of new ice in the open water. `h_0 = 1.48 m` and the largest share `A_max = 0.89` are tuned to the sea-ice extent of the checks. Hibler and Ackley use `h_0 = 1.0 m` for the Weddell Sea and give 0.5 m for the Arctic. The ice extent counts the cells with `A ≥ 0.15`.
 
+At `A_max`, the open water stands for the leads that the motion of the pack opens. If the new ice of a step closes the leads up to `A_max`, new ice covers the leads. Its thickness is spread evenly from 0 to `h_0`, as the young ice of a thickness distribution (Thorndike et al. 1975), and it has no snow. Its surface has no heat capacity. With the conductance `k_i / h` of the ice, the air sensitivity `c = ∂(F + W)/∂T`, and the net heat `R` of the open water at `T_f`, the mean flux over the thicknesses is:
+
+```
+q = E R,   E = ln(1 + x) / x,   x = c h_0 / k_i
+```
+
+The mean of `1 / (k_i / h + c)` over the thicknesses is `(1 − E) / c`, so the step of the surface stays implicit and keeps the energy. Without this cover, the open water at `A_max` loses heat all winter as at `T_f`, and the floes grow with no limit. A check counts the share of the volume of the sea ice in floes thicker than 10 m. Its first target is 10 %.
+
 Snow falls on the floes as on land. It covers a share `h_s / (h_s + 0.02 m)` of the floes, Eq. 34 of Briegleb et al. (2004), p. 20. The snow has a density of 330 kg/m³ and a conductivity of 0.31 W/(m K), and the ice has a conductivity of 2.0 W/(m K), from the list of constants of Briegleb et al., p. 65.
 
 The mixed layer carries heat between the sea cells, with no flux across a coast.
@@ -186,7 +194,7 @@ A cell under ice holds its water at `T_f`, and the heat that reaches it melts th
 
 On the GPU, a Chebyshev iteration with a Jacobi preconditioner solves the diffusion, because it needs no sums over all cells. The unknown is the change of the temperature of each open cell. With the preconditioner, the eigenvalues of the system are in `[1 − s, 1 + s]`. `s` is the largest share of the edge terms in the diagonal of a sea cell, with the edges to all its sea neighbors. Thus the bound holds for each state of the ice. The iteration count decreases the error by a factor of 2 × 10⁶, with at most 200 iterations. The Earth preset needs 6 iterations at `n = 32` and 33 at `n = 256`.
 
-Sources: Hibler and Ackley (1982), Briegleb et al. (2004), ECMWF (2021), Saad (2003), Roach et al. (2018).
+Sources: Hibler and Ackley (1982), Thorndike et al. (1975), Hibler (1979), Briegleb et al. (2004), ECMWF (2021), Saad (2003), Roach et al. (2018).
 
 ### Drift of the sea ice
 
@@ -1430,6 +1438,8 @@ Held, I. M., & Suarez, M. J. (1994). A proposal for the intercomparison of the d
 
 Hersbach, H., Bell, B., Berrisford, P., Hirahara, S., Horányi, A., Muñoz-Sabater, J., Nicolas, J., Peubey, C., Radu, R., Schepers, D., Simmons, A., Soci, C., Abdalla, S., Abellan, X., Balsamo, G., Bechtold, P., Biavati, G., Bidlot, J., Bonavita, M., … Thépaut, J.-N. (2020). The ERA5 global reanalysis. Quarterly Journal of the Royal Meteorological Society, 146(730), 1999–2049. https://doi.org/10.1002/qj.3803
 
+Hibler, W. D. (1979). A dynamic thermodynamic sea ice model. Journal of Physical Oceanography, 9(4), 815–846. https://doi.org/10.1175/1520-0485(1979)009<0815:ADTSIM>2.0.CO;2
+
 Hibler, W. D., & Ackley, S. F. (1982). On modeling the Weddell Sea pack ice. Annals of Glaciology, 3, 125–130. https://doi.org/10.3189/S0260305500002640
 
 Hock, R. (2003). Temperature index melt modelling in mountain areas. Journal of Hydrology, 282(1–4), 104–115. https://doi.org/10.1016/S0022-1694(03)00257-9
@@ -1589,6 +1599,8 @@ Stommel, H. (1948). The westward intensification of wind-driven ocean currents. 
 Stull, R. (2017). Practical Meteorology: An Algebra-based Survey of Atmospheric Science (v1.02). University of British Columbia. https://www.eoas.ubc.ca/books/Practical_Meteorology/
 
 Sverdrup, H. U. (1947). Wind-driven currents in a baroclinic ocean; with application to the equatorial currents of the eastern Pacific. Proceedings of the National Academy of Sciences, 33(11), 318–326. https://doi.org/10.1073/pnas.33.11.318
+
+Thorndike, A. S., Rothrock, D. A., Maykut, G. A., & Colony, R. (1975). The thickness distribution of sea ice. Journal of Geophysical Research, 80(33), 4501–4513. https://doi.org/10.1029/JC080i033p04501
 
 Thornthwaite, C. W. (1948). An approach toward a rational classification of climate. Geographical Review, 38(1), 55–94. https://doi.org/10.2307/210739
 

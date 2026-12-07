@@ -1029,16 +1029,22 @@ impl PreviewModel {
                 let closes = -dt * (1.0 - a) * rl
                     >= (p.max_ice_fraction - a) * p.new_ice_m * p.ice_density * p.fusion;
                 if rl < 0.0 && closes {
-                    // In a closed pack, new ice of the thickness h0 covers
-                    // the leads that lose heat (Hibler 1979). Its surface has
-                    // no heat capacity, as the surface of the floes, and the
-                    // water gives it the heat that the new ice conducts.
-                    let k = s.lead_conductance(st, i);
-                    let al = k + fg + wg;
-                    net += (1.0 - a) * (flux + fg * rl / al - water);
-                    diag += (1.0 - a) * (-fa + fg * (fa + wa) / al);
-                    self.lead_q[i] = -(1.0 - a) * k * rl / al;
-                    self.lead_dq[i] = (1.0 - a) * k * (fa + wa) / al;
+                    // In a closed pack, new ice covers the leads that lose
+                    // heat, with thicknesses spread evenly from 0 to h0 and
+                    // no snow (Thorndike et al. 1975; Hibler 1979). Its
+                    // surface has no heat capacity, as the surface of the
+                    // floes. With the conductance k_i / h of the ice and c of
+                    // the air, the mean over h of the flux k rl / (k + c) is
+                    // E rl with E = ln(1 + x) / x and x = c h0 / k_i, and the
+                    // mean of 1 / (k + c) is (1 - E) / c.
+                    let c = fg + wg;
+                    let x = c * p.new_ice_m / p.ice_conductivity;
+                    let e = if x > 1e-9 { x.ln_1p() / x } else { 1.0 };
+                    let inv = (1.0 - e) / c;
+                    net += (1.0 - a) * (flux + fg * rl * inv - water);
+                    diag += (1.0 - a) * (-fa + fg * (fa + wa) * inv);
+                    self.lead_q[i] = -(1.0 - a) * e * rl;
+                    self.lead_dq[i] = (1.0 - a) * e * (fa + wa);
                 } else {
                     net += (1.0 - a) * (flux - water);
                     diag -= (1.0 - a) * fa;

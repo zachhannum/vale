@@ -500,14 +500,6 @@ impl Setup {
         1.0 / (ice / p.ice_conductivity + snow / p.snow_conductivity)
     }
 
-    /// The heat conductance of the new ice of the thickness `new_ice_m`
-    /// and the snow on the floes of sea cell `i`, in W/(m² K).
-    pub fn lead_conductance(&self, state: &State, i: usize) -> f64 {
-        let p = &self.params;
-        let snow = state.snow[i * SNOW_BANDS] / p.snow_density;
-        1.0 / (p.new_ice_m / p.ice_conductivity + snow / p.snow_conductivity)
-    }
-
     /// The outgoing infrared at the surface temperature `ts` and its
     /// derivative, with the humidity of the air at `ts` and the mean cloud
     /// cover.

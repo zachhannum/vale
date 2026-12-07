@@ -829,11 +829,13 @@ fn surface_air(st: State, tr: Terrain) -> f32 {
     return ta;
 }
 
-// The conductance of the new ice of the leads of a closed pack, with the
-// snow on the floes.
-fn lead_conductance(st: State) -> f32 {
-    let snow = st.snow.x / C.snow_density;
-    return 1.0 / (C.new_ice / C.ice_conductivity + snow / C.snow_conductivity);
+// The mean share ln(1 + x) / x of the flux of the new ice of the leads, with
+// x = c h0 / k_i, as in the CPU step. The series below 1e-3 keeps f32 exact.
+fn lead_share(x: f32) -> f32 {
+    if x < 1e-3 {
+        return 1.0 - x * (0.5 - x / 3.0);
+    }
+    return log(1.0 + x) / x;
 }
 
 fn floe_conductance(st: State) -> f32 {
@@ -996,13 +998,14 @@ fn physics(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocati
             // share, at the thickness h0.
             let closes = -C.dt * (1.0 - a) * rl >= (C.max_ice_fraction - a) * C.new_ice * C.ice_density * C.fusion;
             if rl < 0.0 && closes {
-                // New ice covers the leads that lose heat.
-                let kl = lead_conductance(st);
-                let al = kl + gw.y + ww.y;
-                net += (1.0 - a) * (gw.x + gw.y * rl / al - open);
-                diag += (1.0 - a) * (-gw.z + gw.y * (gw.z + ww.z) / al);
-                w.lead_q = -(1.0 - a) * kl * rl / al;
-                w.lead_dq = (1.0 - a) * kl * (gw.z + ww.z) / al;
+                // New ice from 0 to h0 thick covers the leads that lose heat.
+                let c = gw.y + ww.y;
+                let e = lead_share(c * C.new_ice / C.ice_conductivity);
+                let inv = (1.0 - e) / c;
+                net += (1.0 - a) * (gw.x + gw.y * rl * inv - open);
+                diag += (1.0 - a) * (-gw.z + gw.y * (gw.z + ww.z) * inv);
+                w.lead_q = -(1.0 - a) * e * rl;
+                w.lead_dq = (1.0 - a) * e * (gw.z + ww.z);
             } else {
                 net += (1.0 - a) * (gw.x - open);
                 diag -= (1.0 - a) * gw.z;
