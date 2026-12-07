@@ -1455,6 +1455,12 @@ impl PreviewModel {
             .lap(&mut self.timing, "Heat transport", EACH_STEP);
         self.transport_ocean_heat();
         self.clock.lap(&mut self.timing, "Ocean", EACH_STEP);
+        // Loop dump (for removal): the yearly mean heat that the sea brings
+        // to the open water, W/m².
+        if let Ok(path) = std::env::var("ISOTHERM_DUMP_OHF") {
+            let end = (self.ledger.step + 1) % u64::from(crate::STEPS_PER_YEAR) == 0;
+            crate::knob::dump_year(&path, &self.grid, &self.setup.land, end, &["ohf"], &[&self.h]);
+        }
         self.bound_sea_evaporation();
         self.transport_humidity();
         if let Ok(path) = std::env::var("ISOTHERM_DUMP_PE") {
