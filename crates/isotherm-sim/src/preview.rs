@@ -1097,8 +1097,9 @@ impl PreviewModel {
             clear[1] += self.sun[i] * (1.0 - clear_albedo) * area;
             clear[2] += (lw.cloudy_olr(ts, 0.0).0 - olr_toa) * area;
             let (qs, dqs) = saturation(t, ps);
-            self.h[i] = p.cp * t + p.lv * p.relative_humidity * qs;
-            self.dh[i] = p.cp + p.lv * p.relative_humidity * dqs;
+            let rh_d = crate::knob::or("MSE_RH", p.relative_humidity);
+            self.h[i] = p.cp * t + p.lv * rh_d * qs;
+            self.dh[i] = p.cp + p.lv * rh_d * dqs;
             // The ground and the floes have their own balance, so only open
             // water adds to the heat capacity of the air.
             let surface = if s.land[i] || ice > 0.0 {
