@@ -163,15 +163,10 @@ fn winter(n: usize) -> PreviewModel {
     model
 }
 
-/// The GPU model at the state and the ledger of `cpu`.
+/// The GPU model at the saved run of `cpu`: its state, its ledger, its air,
+/// and the state that its step carries to the next step.
 fn gpu_at(cpu: &PreviewModel) -> GpuPreviewModel {
-    let n = cpu.grid().n();
-    let mut model = GpuPreviewModel::new(gpu(), &earth(), n).unwrap();
-    model.set_state(cpu.state());
-    model.set_water(cpu.water());
-    model.set_ledger(cpu.ledger().clone(), cpu.circulation().streamfunction());
-    model.set_air(&cpu.air().state());
-    model
+    GpuPreviewModel::restore(gpu(), &earth(), cpu.snapshot()).unwrap()
 }
 
 /// The share of the values of `gpu` that differ from `cpu` by more than
