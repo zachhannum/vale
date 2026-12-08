@@ -11,7 +11,7 @@ use crate::grid::{add, dot, scale};
 use crate::model::saturation;
 use crate::sparse_lu::SparseLu;
 
-const LATENT: f64 = 2.5e6;
+pub const LATENT: f64 = 2.5e6;
 const SIGMA: f64 = 5.670_374e-8;
 const DAY: f64 = 86_400.0;
 

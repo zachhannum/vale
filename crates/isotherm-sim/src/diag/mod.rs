@@ -28,6 +28,10 @@ pub struct Tune {
     /// The diffusivity of heat on the unit sphere of the Earth, in
     /// W/(m² K) (North et al. 1981).
     pub diffusion: f64,
+    /// The change of the heat flux from the sea to the air with the
+    /// difference of their temperatures, in W/(m² K) (Frankignoul et al.
+    /// 1998).
+    pub surface_exchange: f64,
     /// The share of the diffusion between two land cells.
     pub land_diffusion: f64,
     /// The share of the diffusion that acts on the seasons.
@@ -152,7 +156,8 @@ impl Default for Tune {
     fn default() -> Tune {
         Tune {
             diffusion: 0.55,
-            seasonal_diffusion: 0.2,
+            surface_exchange: 20.0,
+            seasonal_diffusion: 1.0,
             land_diffusion: 1.0,
             land_air_share: 1.0,
             cloud_albedo: 0.25,
@@ -236,6 +241,7 @@ macro_rules! settings {
 
 settings!(
     diffusion,
+    surface_exchange,
     rounds,
     sea_share_m,
     buoyancy,
@@ -423,7 +429,11 @@ pub fn water_albedo(mu: f64) -> f64 {
 /// The monthly sea-level temperature of the energy balance, in K, and the
 /// monthly albedo.
 pub struct Temperature {
+    /// The temperature of the surface: the mixed layer of a sea cell, and
+    /// the ground of a land cell.
     pub sea_level_k: [Vec<f64>; 12],
+    /// The temperature of the air of the balance.
+    pub air_k: [Vec<f64>; 12],
     pub albedo: [Vec<f64>; 12],
 }
 
@@ -432,14 +442,29 @@ pub struct Balance {
     ebm: ebm::Ebm,
     a: f64,
     b: f64,
+    /// The surface exchange of each cell in the operator, in W/(m² K).
+    exchange: Vec<f64>,
+}
+
+/// The surface exchange of land at the temperature `t` of the ground, in
+/// K, in W/(m² K): the sensible heat, the latent heat of ground that
+/// evaporates at the potential rate (Penman 1948), and the longwave of the
+/// ground, `ρ C_H |U| (c_p + L dq_s/dT) + 4 σ T³` (Garratt 1992, chapter
+/// 3). Ground that dries out gets the dry warming of the water stage.
+pub fn land_exchange(p: &Planet, t: f64) -> f64 {
+    let s = &p.setup;
+    let (_, slope) = crate::model::saturation(t, s.atmosphere.surface_pressure_pa);
+    let sensible = s.params.ground_exchange;
+    sensible * (1.0 + water::LATENT / s.params.cp * slope) + 4.0 * 5.670_374e-8 * t.powi(3)
 }
 
 impl Balance {
-    /// The balance with the yearly share of sea ice `ice` of each cell.
+    /// The balance with the yearly share of sea ice `ice` of each cell and
+    /// the mean surface exchange of each land cell `land`, in W/(m² K).
     /// Ice parts the surface from the mixed layer, so an ice-covered sea
     /// has the heat capacity of the air and the ice (Wagner and Eisenman
     /// 2015).
-    pub fn new(p: &Planet, tune: &Tune, ice: &[f64]) -> Balance {
+    pub fn new(p: &Planet, tune: &Tune, ice: &[f64], land: &[f64]) -> Balance {
         let s = &p.setup;
         let cells = p.len();
         let reference = p.reference_k;
@@ -462,13 +487,31 @@ impl Balance {
             .iter()
             .map(|c| c.map(|v| v * tune.seasonal_diffusion))
             .collect();
-        let capacity: Vec<f64> = (0..cells)
+        let air: Vec<f64> = (0..cells)
             .map(|i| {
-                let ground = tune.land_air_share * s.air_capacity + s.params.land_capacity;
                 if s.land[i] {
+                    tune.land_air_share * s.air_capacity
+                } else {
+                    s.air_capacity
+                }
+            })
+            .collect();
+        let ground = s.params.land_capacity;
+        let mixed: Vec<Option<f64>> = (0..cells)
+            .map(|i| {
+                Some(if s.land[i] {
                     ground
                 } else {
                     s.params.ocean_capacity + ice[i] * (ground - s.params.ocean_capacity)
+                })
+            })
+            .collect();
+        let exchange: Vec<f64> = (0..cells)
+            .map(|i| {
+                if s.land[i] {
+                    land[i]
+                } else {
+                    tune.surface_exchange
                 }
             })
             .collect();
@@ -478,21 +521,36 @@ impl Balance {
             &conductance,
             &seasonal,
             &vec![b; cells],
-            &capacity,
+            &ebm::Layers {
+                air: &air,
+                mixed: &mixed,
+                exchange: &exchange,
+            },
             omega,
         );
-        Balance { ebm, a, b }
+        Balance {
+            ebm,
+            a,
+            b,
+            exchange,
+        }
     }
 }
 
 /// Solves the energy balance with the cloud cover `cloud` of each month and
-/// the extra heat `heat` of each cell, in W/m².
+/// the extra heat `heat` of each cell, in W/m², which the surface takes.
+/// The sunlight warms the surface, and the yearly mean of the sunlight
+/// passes on to the air: the surface exchange is linear about the state
+/// where the surface gives up the sunlight that it takes in. The exchange
+/// of land changes with the month, and `fix` carries the difference from
+/// the exchange of the operator, in W/m², from one call to the next.
 pub fn temperature(
     p: &Planet,
     tune: &Tune,
     balance: &Balance,
     cloud: &[Vec<f64>; 12],
     heat: &[f64],
+    fix: &mut [Vec<f64>; 12],
 ) -> Temperature {
     let s = &p.setup;
     let cells = p.len();
@@ -500,6 +558,7 @@ pub fn temperature(
     let reference = p.reference_k;
     let mut t: [Vec<f64>; 12] = std::array::from_fn(|_| vec![reference; cells]);
     let mut albedo: [Vec<f64>; 12] = std::array::from_fn(|_| vec![0.3; cells]);
+    let mut air_k = t.clone();
     for round in 0..tune.albedo_rounds {
         let warmest: Vec<f64> = (0..cells)
             .map(|i| {
@@ -507,7 +566,7 @@ pub fn temperature(
                 top - s.lapse * s.height_m[i] - 273.15
             })
             .collect();
-        let forcing: [Vec<f64>; 12] = std::array::from_fn(|m| {
+        let sun: [Vec<f64>; 12] = std::array::from_fn(|m| {
             (0..cells)
                 .map(|i| {
                     let al = surface_albedo(p, tune, m, i, t[m][i], warmest[i]);
@@ -519,25 +578,50 @@ pub fn temperature(
                         albedo[m][i] + tune.albedo_relax * (al - albedo[m][i])
                     };
                     albedo[m][i] = al;
-                    p.insolation[m][i] * (1.0 - al) - a + heat[i]
+                    p.insolation[m][i] * (1.0 - al)
                 })
                 .collect()
         });
-        let (mean, harmonics) = ebm::analyze(&forcing);
-        let tm = ebm.solve_mean(&mean);
-        let th: Vec<_> = harmonics
+        if round > 0 {
+            for m in 0..12 {
+                for i in 0..cells {
+                    if !s.land[i] {
+                        continue;
+                    }
+                    let g = land_exchange(p, t[m][i] - s.lapse * s.height_m[i]);
+                    let new = (g - balance.exchange[i]) * (t[m][i] - air_k[m][i]);
+                    fix[m][i] += tune.albedo_relax * (new - fix[m][i]);
+                }
+            }
+        }
+        let (mean, harmonics) = ebm::analyze(&sun);
+        let (fm, fh) = ebm::analyze(fix);
+        let fa: Vec<f64> = (0..cells).map(|i| mean[i] - a + fm[i]).collect();
+        let fs: Vec<f64> = (0..cells).map(|i| heat[i] - fm[i]).collect();
+        let (am, sm) = ebm.solve_mean(&fa, &fs);
+        let (ah, sh): (Vec<_>, Vec<_>) = harmonics
             .iter()
+            .zip(&fh)
             .enumerate()
-            .map(|(k, h)| ebm.solve_harmonic(k + 1, h))
-            .collect();
-        t = ebm::synthesize(&tm, &th);
+            .map(|(k, (h, f))| {
+                let hs: Vec<(f64, f64)> = h
+                    .iter()
+                    .zip(f)
+                    .map(|(h, f)| (h.0 - f.0, h.1 - f.1))
+                    .collect();
+                ebm.solve_harmonic(k + 1, f, &hs)
+            })
+            .unzip();
+        t = ebm::synthesize(&sm, &sh);
+        air_k = ebm::synthesize(&am, &ah);
+        let tm = &sm;
         if std::env::var("DIAG_DEBUG").is_ok() {
             let w = p.grid.areas();
             let tot: f64 = w.iter().sum();
             let gm = |v: &[f64]| v.iter().zip(w).map(|(a, b)| a * b).sum::<f64>() / tot;
             eprintln!(
                 "ebm a {a:.1} b {b:.2} ref {reference:.1} mean T {:.2} albedo {:.3} insol {:.1}",
-                gm(&tm),
+                gm(tm),
                 gm(&albedo[0]),
                 gm(&p.insolation[0])
             );
@@ -591,6 +675,7 @@ pub fn temperature(
     }
     Temperature {
         sea_level_k: t,
+        air_k,
         albedo,
     }
 }
@@ -635,7 +720,11 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
     lap("setup", &mut times);
     let mut cloud: [Vec<f64>; 12] = std::array::from_fn(|_| vec![s.params.mean_cloud; cells]);
     let mut heat = sea::overturning(&p, tune, &vec![0.0; cells]);
-    let mut balance = Balance::new(&p, tune, &vec![0.0; cells]);
+    let first: Vec<f64> = (0..cells)
+        .map(|i| land_exchange(&p, p.reference_k - s.lapse * s.height_m[i]))
+        .collect();
+    let mut balance = Balance::new(&p, tune, &vec![0.0; cells], &first);
+    let mut fix: [Vec<f64>; 12] = std::array::from_fn(|_| vec![0.0; cells]);
     lap("balance", &mut times);
     let mut anomaly = vec![0.0; cells];
     let mut ice_share = vec![0.0; cells];
@@ -644,11 +733,16 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
     let mut column: Option<[Vec<f64>; 12]> = None;
     let mut dry: [Vec<f64>; 12] = std::array::from_fn(|_| vec![0.0; cells]);
     for round in 0..tune.rounds {
-        let temp = temperature(&p, tune, &balance, &cloud, &heat);
+        // The currents hold the mixed layer `current_keep` of their anomaly
+        // above the air, with the heat that they bring.
+        let forcing: Vec<f64> = (0..cells)
+            .map(|i| heat[i] + tune.surface_exchange * tune.current_keep * anomaly[i])
+            .collect();
+        let temp = temperature(&p, tune, &balance, &cloud, &forcing, &mut fix);
         lap("temperature", &mut times);
         let t_sl: [Vec<f64>; 12] = std::array::from_fn(|m| {
             (0..cells)
-                .map(|i| temp.sea_level_k[m][i] + tune.current_keep * anomaly[i] + dry[m][i])
+                .map(|i| temp.sea_level_k[m][i] + dry[m][i])
                 .collect()
         });
         let t_year: Vec<f64> = (0..cells)
@@ -706,7 +800,27 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                 })
                 .collect();
             blend(&mut ice_share, &new);
-            balance = Balance::new(&p, tune, &ice_share);
+            // The operator takes the mean exchange of the month, and `fix`
+            // carries the rest.
+            let land: Vec<f64> = (0..cells)
+                .map(|i| {
+                    let h = s.lapse * s.height_m[i];
+                    (0..12)
+                        .map(|m| land_exchange(&p, temp.sea_level_k[m][i] - h))
+                        .sum::<f64>()
+                        / 12.0
+                })
+                .collect();
+            for m in 0..12 {
+                for i in 0..cells {
+                    if s.land[i] {
+                        let t = &temp;
+                        fix[m][i] +=
+                            (balance.exchange[i] - land[i]) * (t.sea_level_k[m][i] - t.air_k[m][i]);
+                    }
+                }
+            }
+            balance = Balance::new(&p, tune, &ice_share, &land);
             heat = sea::overturning(&p, tune, &ice_share);
         }
         let absorbed: [Vec<f64>; 12] = std::array::from_fn(|m| {
