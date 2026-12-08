@@ -64,6 +64,9 @@ pub const TIME_PER_YEAR: &str = "Time per year";
 pub const TIME_LEFT: &str = "Time left in year";
 pub const ENERGY_BALANCE: &str = "Energy balance";
 pub const TIME_MODEL: &str = "Time model";
+/// The reason for the run on a planet that the diagnostic climate does not
+/// apply to.
+pub const NEEDS_RUN: &str = "A planet that turns this slowly needs a run.";
 pub const ABSORBED: &str = "Absorbed sunlight";
 pub const OUTGOING: &str = "Outgoing heat";
 /// The heading of the switches of the overlays in the Layers panel.
@@ -634,8 +637,18 @@ impl IsothermApp {
 
     /// The Run panel: the quality, the time of a model year, the global
     /// mean with a chart of each year, and the energy balance of the last
-    /// year. A quality that the quality setting does not offer is off.
+    /// year. With the diagnostic climate, it holds only the quality and the
+    /// global mean. A quality that the quality setting does not offer is
+    /// off.
     pub fn run_body(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
+        let diagnostic = self.diagnostic_applies();
+        if !crate::diagnostic::applies(&self.doc.world) {
+            let text = egui::RichText::new(NEEDS_RUN)
+                .font(theme::body())
+                .color(theme::MUTE);
+            ui.add(egui::Label::new(text).wrap());
+            ui.add_space(8.0);
+        }
         heading(ui, super::QUALITY);
         let items: Vec<(&str, bool)> = QUALITY_NAMES
             .iter()
@@ -653,16 +666,22 @@ impl IsothermApp {
         if let Some(i) = segments_fill(&mut child, controls, &items, active) {
             self.set_quality(QUALITY_NAMES[i].0);
         }
+        let mean = self.global_mean().map_or_else(
+            || NO_VALUE.to_owned(),
+            |mean| explore::celsius_text(mean as f32),
+        );
+        if diagnostic {
+            ui.add_space(8.0);
+            value_row(ui, GLOBAL_MEAN, &mean);
+            self.status_text(ui);
+            return;
+        }
         let (year_secs, left_secs) = self.year_times();
         let time = |secs: Option<f64>| secs.map_or_else(|| NO_VALUE.to_owned(), duration_text);
         ui.add_space(8.0);
         value_row(ui, TIME_PER_YEAR, &time(year_secs));
         value_row(ui, TIME_LEFT, &time(left_secs));
         let years = self.years();
-        let mean = self.global_mean().map_or_else(
-            || NO_VALUE.to_owned(),
-            |mean| explore::celsius_text(mean as f32),
-        );
         ui.add_space(8.0);
         value_row(ui, GLOBAL_MEAN, &mean);
         let means: Vec<f64> = years.iter().map(|y| y.mean_c).collect();
@@ -677,13 +696,7 @@ impl IsothermApp {
             |w: Option<f64>| w.map_or_else(|| NO_VALUE.to_owned(), |w| format!("{w:.1} W/m²"));
         value_row(ui, ABSORBED, &watts(years.last().map(|y| y.absorbed_w)));
         value_row(ui, OUTGOING, &watts(years.last().map(|y| y.outgoing_w)));
-        if let Some(text) = &self.status {
-            ui.add_space(4.0);
-            let text = egui::RichText::new(text)
-                .font(theme::hint())
-                .color(theme::WARN);
-            ui.add(egui::Label::new(text).wrap());
-        }
+        self.status_text(ui);
         ui.add_space(8.0);
         let busy = crate::bench::busy();
         let enabled = !busy && !self.running();
@@ -697,6 +710,17 @@ impl IsothermApp {
         if busy {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(500));
+        }
+    }
+
+    /// The error of the last save, if any.
+    fn status_text(&self, ui: &mut egui::Ui) {
+        if let Some(text) = &self.status {
+            ui.add_space(4.0);
+            let text = egui::RichText::new(text)
+                .font(theme::hint())
+                .color(theme::WARN);
+            ui.add(egui::Label::new(text).wrap());
         }
     }
 

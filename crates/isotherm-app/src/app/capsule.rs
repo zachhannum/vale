@@ -98,7 +98,6 @@ fn parts(look: &Look) -> Vec<Part> {
                 ];
             }
             CapsuleState::Computing => return vec![Text],
-            CapsuleState::Diagnostic => return vec![Text, Button(RUN_CLIMATE, Icon::Play)],
             _ => {}
         }
     }
@@ -133,7 +132,7 @@ fn parts(look: &Look) -> Vec<Part> {
             Accent(RESTART, None),
         ],
         CapsuleState::Computing => vec![Mark(self::Mark::Spinner), Text],
-        CapsuleState::Diagnostic => vec![Text, Divider, Accent(RUN_CLIMATE, Some(Icon::Play))],
+        CapsuleState::Ready => Vec::new(),
     }
 }
 
@@ -233,15 +232,21 @@ impl IsothermApp {
         }
     }
 
-    /// The width of the run capsule in its state.
+    /// The width of the run capsule in its state, or 0 while it does not
+    /// show.
     pub(super) fn capsule_width(&self, ui: &egui::Ui) -> f32 {
         let look = self.capsule_look(ui.ctx());
+        let parts = parts(&look);
+        if parts.is_empty() {
+            return 0.0;
+        }
         let width = |&p: &Part| look.part_width(ui, p);
-        parts(&look).iter().map(width).sum::<f32>() + 2.0 * PAD
+        parts.iter().map(width).sum::<f32>() + 2.0 * PAD
     }
 
     /// The run capsule with its middle at `center_x` and its top at `top`.
-    /// A tap on its text opens the Run panel. Returns its rect.
+    /// A tap on its text opens the Run panel. Returns its rect, which is
+    /// empty while the capsule does not show.
     pub(super) fn capsule_card(
         &mut self,
         ui: &egui::Ui,
@@ -251,6 +256,10 @@ impl IsothermApp {
     ) -> Rect {
         let ctx = ui.ctx().clone();
         let look = self.capsule_look(&ctx);
+        if parts(&look).is_empty() {
+            self.failure_anchor = None;
+            return Rect::from_min_size(pos2(center_x, top), egui::Vec2::ZERO);
+        }
         let (state, text, compact) = (look.state, look.text.clone(), look.compact);
         let width = self.capsule_width(ui);
         let rect = Rect::from_min_size(

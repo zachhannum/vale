@@ -44,7 +44,8 @@ pub use desktop::{
 pub use month_bar::{COMPACT_MONTH_BAR, MONTH_BAR, MONTH_BAR_HEIGHT, MONTH_KNOB, month_bar_width};
 pub use panels::{
     ABSORBED, ALL_CLASSES, CHART, DIM, ENERGY_BALANCE, FEWER_CLASSES, GLOBAL_MEAN, HEIGHT, MARKER,
-    NO_VALUE, OUTGOING, PLACE, Panel, RIVERS, STRIPES, duration_text, first_dock, layer_control,
+    NEEDS_RUN, NO_VALUE, OUTGOING, PLACE, Panel, RIVERS, STRIPES, TIME_MODEL, TIME_PER_YEAR,
+    duration_text, first_dock, layer_control,
 };
 pub use presets_card::PRESET_HIGHLIGHT;
 pub use rail::RAIL_WIDTH;
@@ -628,8 +629,8 @@ impl IsothermApp {
         let Some(maps) = news else {
             return;
         };
-        // While the run is out of date, the diagnostic climate shows.
-        if self.diagnostic_applies() && !self.run_current() {
+        // The maps of a run wait while the diagnostic climate applies.
+        if self.diagnostic_applies() {
             self.run_maps = Some(maps);
             return;
         }
@@ -672,11 +673,6 @@ impl IsothermApp {
         self.diag.enabled && crate::diagnostic::applies(&self.doc.world)
     }
 
-    /// A run exists, and its settings are those of the world.
-    pub fn run_current(&self) -> bool {
-        self.has_run() && !self.stale()
-    }
-
     /// The key of the settings of the world on the grid of the run.
     fn key(&self) -> u64 {
         self.doc.settings_key(self.grid)
@@ -694,18 +690,14 @@ impl IsothermApp {
             self.diag.keep(computed);
         }
         if !self.diagnostic_applies() {
-            return self.diag.busy();
-        }
-        let key = self.key();
-        if self.run_current() {
-            // The maps of the run come back after an undo.
-            if self.diag.shown.is_some()
-                && let Some(maps) = self.run_maps.take()
-            {
-                self.set_maps(Some(maps));
+            // The maps of the run come back on a planet with only the run.
+            if self.diag.shown.is_some() {
+                let maps = self.run_maps.take();
+                self.set_maps(maps);
             }
             return self.diag.busy();
         }
+        let key = self.key();
         if self.diag.busy() || self.diag.failed == Some(key) {
             return self.diag.busy();
         }
@@ -833,11 +825,10 @@ impl IsothermApp {
             .sim
             .as_ref()
             .map_or(0, Simulation::step_count);
-        let current = self.run_current() || self.running();
-        if !current && self.diagnostic_applies() {
+        if self.diagnostic_applies() {
             let key = self.key();
             if self.diag.result(key).is_some() {
-                return CapsuleState::Diagnostic;
+                return CapsuleState::Ready;
             }
             if self.diag.failed != Some(key) {
                 return CapsuleState::Computing;
@@ -908,12 +899,10 @@ impl IsothermApp {
         match self.capsule() {
             CapsuleState::Preparing | CapsuleState::Running(_) => self.pause(),
             CapsuleState::Paused(_) => self.play(),
-            CapsuleState::Stable(_) => {}
-            CapsuleState::NoRun
-            | CapsuleState::OutOfDate
-            | CapsuleState::Failed
-            | CapsuleState::Computing
-            | CapsuleState::Diagnostic => self.start_run(),
+            CapsuleState::Stable(_) | CapsuleState::Computing | CapsuleState::Ready => {}
+            CapsuleState::NoRun | CapsuleState::OutOfDate | CapsuleState::Failed => {
+                self.start_run()
+            }
         }
     }
 

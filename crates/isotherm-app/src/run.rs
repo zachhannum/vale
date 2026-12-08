@@ -84,11 +84,11 @@ pub enum CapsuleState {
     /// The settings changed after the run.
     OutOfDate,
     Failed,
-    /// No run is current, and the diagnostic climate of the settings is
-    /// not ready.
+    /// The diagnostic climate of the settings is not ready.
     Computing,
-    /// No run is current, and the globe shows the diagnostic climate.
-    Diagnostic,
+    /// The globe shows the diagnostic climate of the settings. The capsule
+    /// does not show.
+    Ready,
 }
 
 impl CapsuleState {
@@ -129,7 +129,7 @@ impl CapsuleState {
             CapsuleState::OutOfDate => "Run".to_owned(),
             CapsuleState::Failed => "Run failed".to_owned(),
             CapsuleState::Computing => COMPUTING.to_owned(),
-            CapsuleState::Diagnostic => "Diagnostic climate".to_owned(),
+            CapsuleState::Ready => String::new(),
         }
     }
 
@@ -142,7 +142,6 @@ impl CapsuleState {
             CapsuleState::Stable(_) => "Stable".to_owned(),
             CapsuleState::Failed => "Failed".to_owned(),
             CapsuleState::Computing => "Computing…".to_owned(),
-            CapsuleState::Diagnostic => "Diagnostic".to_owned(),
             _ => self.text(),
         }
     }
@@ -1587,7 +1586,7 @@ mod tests {
     fn the_capsule_text_of_the_diagnostic_climate() {
         let cases = [
             (CapsuleState::Computing, "Computing climate…", "Computing…"),
-            (CapsuleState::Diagnostic, "Diagnostic climate", "Diagnostic"),
+            (CapsuleState::Ready, "", ""),
         ];
         for (state, text, short) in cases {
             assert_eq!(state.text(), text);
