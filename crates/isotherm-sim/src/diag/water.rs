@@ -321,13 +321,18 @@ fn spread_at(cv: f64, (c, m, top): (f64, f64, f64), r: f64) -> (f64, f64) {
 }
 
 /// The relative rain and its slope in `r` with the spread of `spread_at`.
+/// The mean of `f` over a Gaussian spread grows with the spread as `σ
+/// E[f'']`, and `f'' = a² exp(a (x − 1))` below saturation, so `∂g/∂σ = σ
+/// a² E[exp(a (x − 1)); x < 1]`.
 fn storm_rain_scaled(a: f64, cv: f64, c: (f64, f64, f64), r: f64) -> (f64, f64) {
     let (sigma, dsigma) = spread_at(cv, c, r);
     let (g, dr) = storm_rain(a, sigma, r);
-    let h = 1e-4 * sigma + 1e-9;
-    let ds = (storm_rain(a, sigma + h, r).0 - storm_rain(a, (sigma - h).max(0.0), r).0)
-        / (sigma + h - (sigma - h).max(0.0));
-    (g, dr + dsigma * ds)
+    if sigma < 1e-6 {
+        return (g, dr);
+    }
+    let above = 0.5 * erfc((1.0 - r) / sigma / std::f64::consts::SQRT_2);
+    let wet = dr / a - above;
+    (g, dr + dsigma * sigma * a * a * wet)
 }
 
 /// The mean column relative humidity at the relative rain `g` of
@@ -338,6 +343,11 @@ fn humidity_of_rain(a: f64, cv: f64, c: (f64, f64, f64), g: f64) -> f64 {
     } else {
         1.0 + (g - 1.0) / a
     };
+    // Below saturation the spread raises the rain by `exp(a² σ² / 2)`.
+    if g < 1.0 {
+        let (sigma, _) = spread_at(cv, c, r);
+        r = (r - a * sigma * sigma / 2.0).max(1e-3);
+    }
     for _ in 0..40 {
         let (v, d) = storm_rain_scaled(a, cv, c, r);
         let step = (v.ln() - g.ln()) * v / d;
@@ -966,18 +976,19 @@ pub fn month(
             store.soil[i] = water.clamp(0.0, input.capacity[i]);
         }
     }
+    let final_column: Vec<f64> = (0..cells).map(|i| column(i, rain[i]).0).collect();
     let north_flux: Vec<f64> = (0..cells)
         .map(|i| {
             let c = carry[i];
             let n = input.north[i] + (c - 1.0) * input.cross_north[i] - c * input.shallow_north[i];
-            n * tune.moisture_wind / tune.surface_wind * column(i, rain[i]).0
+            n * tune.moisture_wind / tune.surface_wind * final_column[i]
         })
         .collect();
     let east_flux: Vec<f64> = (0..cells)
         .map(|i| {
             let c = carry[i];
             let e = input.east[i] + (c - 1.0) * input.cross_east[i] - c * input.shallow_east[i];
-            e * tune.moisture_wind / tune.surface_wind * column(i, rain[i]).0
+            e * tune.moisture_wind / tune.surface_wind * final_column[i]
         })
         .collect();
     MonthWater {
@@ -989,10 +1000,10 @@ pub fn month(
         potential: potential_day,
         warming,
         dryness,
-        column: (0..cells).map(|i| column(i, rain[i]).0).collect(),
+        column: final_column.clone(),
         surface_humidity: (0..cells)
             .map(|i| {
-                let w = column(i, rain[i]).0;
+                let w = final_column[i];
                 if s.land[i] {
                     if std::env::var("DIAG_OLDQ").is_ok() {
                         return w / s.column_kg;
@@ -1014,7 +1025,7 @@ pub fn month(
                 // clouds and convects (Ek and Holtslag 2004).
                 let pa = ps * s.air_mass[i];
                 let t = input.t_air[i];
-                let q = (column(i, rain[i]).0 / s.column_kg).min(frost_saturation(t, pa));
+                let q = (final_column[i] / s.column_kg).min(frost_saturation(t, pa));
                 let e = (q * pa / (0.622 + 0.378 * q)).max(1e-3);
                 let x = (e / 611.2).ln();
                 let dew = 273.15 + 243.5 * x / (17.67 - x);
