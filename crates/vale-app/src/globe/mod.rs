@@ -777,6 +777,54 @@ impl Mountaining {
         self.paint.next_stroke(subtract);
         (self.last, self.done) = (false, false);
     }
+
+    /// Asks the worker for the build that waits: the whole area with new
+    /// settings, or the last build of the stroke before. The builds of the
+    /// next stroke then wait behind it, and the pen does not wait.
+    fn flush(
+        &mut self,
+        worker: &mut Painter,
+        brush: &BrushSettings,
+        world: (f64, u32),
+        ground: impl FnOnce() -> Heightmap,
+        now: Instant,
+    ) {
+        let mut steps = Vec::new();
+        if !self.last {
+            self.paint.finish();
+            self.last = true;
+            if !self.paint.points.is_empty() {
+                self.paint.built(now);
+                self.history.push(self.paint.area.clone());
+                self.redo.clear();
+                steps.push(MountainStep::Last);
+            }
+        }
+        if self.rebuild {
+            self.rebuild = false;
+            steps.push(MountainStep::Fresh);
+        }
+        if steps.is_empty() {
+            return;
+        }
+        if !worker.begun() {
+            worker.begin(ground());
+        }
+        let (km, seed) = world;
+        let anchor = self.paint.anchor.filter(|_| !self.paint.area.is_empty());
+        for step in steps {
+            match anchor {
+                Some(anchor) => {
+                    let rings = area::ring_dirs(&self.paint.area);
+                    let area = self.area(brush, rings, anchor, km, seed);
+                    worker.request(Some(area), step);
+                }
+                // An area with no paint left puts back the ground.
+                None if step == MountainStep::Last => worker.request(None, step),
+                None => {}
+            }
+        }
+    }
 }
 
 /// The area of a held basin and its number of rivers after one stroke.
@@ -4484,17 +4532,30 @@ impl Globe {
                         }
                     }
                     // A new stroke on a held Mountains area or island changes
-                    // the area, in the same undo step. It waits for the last
-                    // build.
+                    // the area, in the same undo step. It does not wait for
+                    // the worker: the build that waits goes first, and the
+                    // builds of the new stroke follow it.
                     if self.tool == Tool::Brush && builds_area(self.brush.mode) {
                         let active = self.stroke.as_mut().filter(|a| a.ended);
                         let held = active.filter(|a| a.held.as_ref().is_some_and(|h| !h.apply));
                         if let Some(active) = held
-                            && let Some(paint) = &mut active.mountains
+                            && let (Some(held), Some(paint)) =
+                                (&mut active.held, &mut active.mountains)
                         {
-                            if !paint.done || paint.rebuild {
-                                break;
+                            // A change of the settings that waits to hold
+                            // still builds the area now.
+                            if held.wanted != (held.spec, held.flow) {
+                                (held.spec, held.flow) = held.wanted;
+                                paint.rebuild = true;
                             }
+                            let map = &self.map;
+                            paint.flush(
+                                &mut self.mountaineer,
+                                &self.brush,
+                                (self.world_km, self.world_seed),
+                                || map.snapshot(),
+                                Instant::now(),
+                            );
                             paint.next_stroke(self.brush.area_subtract());
                             active.stroke = Stroke::default();
                             active.sampled = None;
