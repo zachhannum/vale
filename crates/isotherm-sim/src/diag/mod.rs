@@ -121,8 +121,6 @@ pub struct Tune {
     /// The ratio of the wind that carries the water to the surface wind
     /// of the friction layer.
     pub moisture_wind: f64,
-    /// The share of the wind across the isobars that carries the water.
-    pub cross_moisture: f64,
     /// The smallest eddy diffusivity, in m²/s, and the mixing length of
     /// the eddies, in m.
     pub eddy_min: f64,
@@ -217,7 +215,6 @@ impl Default for Tune {
             overturning_length_m: 2.5e6,
             polar_sea_deg: 70.0,
             moisture_wind: 1.0,
-            cross_moisture: 0.5,
             eddy_min: 2e5,
             eddy_length_m: 5e5,
             rain_hours: 3.0,
@@ -298,7 +295,6 @@ settings!(
     overturning_length_m,
     polar_sea_deg,
     moisture_wind,
-    cross_moisture,
     eddy_min,
     eddy_length_m,
     rain_hours,

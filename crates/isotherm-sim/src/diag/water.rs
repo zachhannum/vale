@@ -93,10 +93,8 @@ fn transport(p: &Planet, tune: &Tune, input: &MonthInput, k: &[f64], lcl: &[f64]
     }
     let wind: Vec<_> = (0..cells)
         .map(|i| {
-            // Only a share of the inflow across the isobars carries the
-            // whole column.
-            let keep = tune.cross_moisture - 1.0;
-            let c = tune.cross_moisture;
+            let c = cross_carry(p, tune);
+            let keep = c - 1.0;
             let e = input.east[i] + keep * input.cross_east[i] - c * input.shallow_east[i];
             let n = input.north[i] + keep * input.cross_north[i] - c * input.shallow_north[i];
             add(
@@ -159,6 +157,16 @@ fn transport(p: &Planet, tune: &Tune, input: &MonthInput, k: &[f64], lcl: &[f64]
         rows.push(row);
     }
     Transport { rows }
+}
+
+/// The share of the column water that the wind across the isobars
+/// carries. That wind fills the friction layer of depth `h` (Holton and
+/// Hakim 2013, section 8.4), and the air that converges rises in deep
+/// convection and leaves at the top, dry. The friction layer holds the
+/// share `1 − exp(−h/H)` of the water of a column with the humidity scale
+/// height `H`.
+fn cross_carry(p: &Planet, tune: &Tune) -> f64 {
+    1.0 - (-tune.layer_m / p.setup.params.humidity_depth_m).exp()
 }
 
 /// The northward eddy velocity of the column water of each cell, in m/s.
@@ -591,8 +599,8 @@ pub fn month(
                     }
                 }
                 let a = p.grid.area(i);
-                let keep = tune.cross_moisture - 1.0;
-                let cm = tune.cross_moisture;
+                let cm = cross_carry(p, tune);
+                let keep = cm - 1.0;
                 let n = input.north[i] + keep * input.cross_north[i] - cm * input.shallow_north[i];
                 let dqdy = dot(gq[i], p.north[i]) / s.radius_m;
                 let v = [
