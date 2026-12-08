@@ -45,6 +45,7 @@ pub mod projects;
 pub mod ramps;
 pub mod raster_style;
 pub mod raster_values;
+pub mod recent_colors;
 pub mod region;
 pub mod resume;
 pub mod rule_edit;

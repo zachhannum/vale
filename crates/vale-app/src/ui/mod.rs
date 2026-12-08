@@ -690,6 +690,8 @@ pub struct AppState {
     pub export_thumbs: export_thumbs::Thumbs,
     /// The color ramps of the app.
     pub ramps: crate::ramps::Ramps,
+    /// The colors that the user picked last.
+    pub recent_colors: crate::recent_colors::RecentColors,
     /// The area at each level of the layer on the page of the color stops.
     pub areas: crate::areas::Areas,
     /// The text of the last import of a color ramp.
@@ -924,6 +926,7 @@ impl AppState {
             export_options: export_form::Options::default(),
             export_thumbs: Default::default(),
             ramps: Default::default(),
+            recent_colors: Default::default(),
             areas: Default::default(),
             ramp_note: None,
             ramp_draft: None,
@@ -4563,9 +4566,11 @@ impl AppState {
         }
     }
 
-    /// Reads the ramps of the folder of the state, if the folder changed.
+    /// Reads the ramps and the recent colors of the folder of the state,
+    /// if the folder changed.
     pub fn open_ramps(&mut self) {
         self.ramps.open(self.projects.state_dir());
+        self.recent_colors.open(self.projects.state_dir());
     }
 
     /// Adds the colors of the blocks of a legend image to the ramps, and
