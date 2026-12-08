@@ -87,6 +87,12 @@ pub fn track() -> Color32 {
     Color32::from_black_alpha(102)
 }
 
+/// The fill of a track of glass. It is lighter than `track`, so the glass
+/// shows.
+pub fn glass_track() -> Color32 {
+    Color32::from_black_alpha(40)
+}
+
 pub fn divider() -> Color32 {
     Color32::from_white_alpha(41)
 }

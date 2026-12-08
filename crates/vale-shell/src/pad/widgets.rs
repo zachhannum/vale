@@ -318,6 +318,30 @@ pub struct Segment<'a> {
     pub enabled: bool,
 }
 
+/// The track of a control at `rect`, on the layer of `ui`: a capsule of
+/// glass with a light fill, or the fill of a track if the cards are not
+/// glass.
+pub fn paint_glass_track(ui: &egui::Ui, rect: Rect) {
+    let radius = theme::capsule(rect);
+    let glass = backdrop(ui.ctx());
+    if let Some(format) = glass {
+        let transform = ui
+            .ctx()
+            .layer_transform_to_global(ui.layer_id())
+            .unwrap_or_default();
+        let corners = CornerRadius::same(radius.round() as u8);
+        let pixels = ui.ctx().pixels_per_point();
+        let mut callback = card_shape(format, transform * rect, corners, pixels, None);
+        callback.rect = rect;
+        ui.painter().add(callback);
+    }
+    let fill = match glass {
+        Some(_) => theme::glass_track(),
+        None => theme::track(),
+    };
+    ui.painter().rect_filled(rect, radius, fill);
+}
+
 /// How much the thumb of a segmented control grows as glass, as a part of
 /// its height: along the track, and across it.
 const THUMB_GROW: egui::Vec2 = vec2(0.25, 0.3);
@@ -336,8 +360,7 @@ pub fn segment_control(
     active: Option<usize>,
 ) -> Option<usize> {
     if let Some(track) = track {
-        ui.painter()
-            .rect_filled(track, theme::capsule(track), theme::track());
+        paint_glass_track(ui, track);
     }
     let active = active.filter(|&i| i < items.len());
     let resps: Vec<Response> = items
