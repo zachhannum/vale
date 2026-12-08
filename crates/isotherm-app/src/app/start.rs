@@ -1170,14 +1170,14 @@ impl IsothermApp {
         };
         ui.painter().rect_filled(new, theme::SMALL_RADIUS, fill);
         let icon = Rect::from_center_size(pos2(new.left() + 17.0, y), vec2(14.0, 14.0));
-        icons::paint(ui.painter(), icon, Icon::Plus, 14.0, theme::CANVAS);
+        icons::paint(ui.painter(), icon, Icon::Plus, 14.0, theme::ON_ACCENT);
         let at = pos2(new.left() + 30.0, y);
         ui.painter().text(
             at,
             Align2::LEFT_CENTER,
             NEW_WORLD,
             small.clone(),
-            theme::CANVAS,
+            theme::ON_ACCENT,
         );
         if resp.clicked() {
             self.new_world_form();
@@ -1412,7 +1412,7 @@ impl IsothermApp {
                     let valid = !name.trim().is_empty();
                     let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     confirm |= valid && enter;
-                    (RENAME_BUTTON, valid, (theme::ACCENT, theme::CANVAS))
+                    (RENAME_BUTTON, valid, (theme::ACCENT, theme::ON_ACCENT))
                 }
                 Dialog::Delete { name, .. } => {
                     let text = egui::RichText::new(delete_text(name))

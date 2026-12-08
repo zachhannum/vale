@@ -14,7 +14,16 @@ pub const MUTE: Color32 = Color32::from_rgb(216, 220, 226);
 /// The color of a text that warns. Over the glass of a white canvas, it has
 /// a contrast of 4.5 to 1.
 pub const WARN: Color32 = Color32::from_rgb(250, 216, 152);
+/// The accent color: the system blue of iOS in dark mode, on iOS.
+#[cfg(target_os = "ios")]
+pub const ACCENT: Color32 = Color32::from_rgb(10, 132, 255);
+#[cfg(not(target_os = "ios"))]
 pub const ACCENT: Color32 = Color32::from_rgb(69, 196, 168);
+/// The color of a text or an icon on the accent color.
+#[cfg(target_os = "ios")]
+pub const ON_ACCENT: Color32 = Color32::WHITE;
+#[cfg(not(target_os = "ios"))]
+pub const ON_ACCENT: Color32 = CANVAS;
 /// The corner radius of a card, a menu, a popover, a sheet, and the dock. A
 /// card with a short side under two times this radius is a capsule.
 pub const CARD_RADIUS: f32 = 28.0;

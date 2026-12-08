@@ -577,7 +577,7 @@ pub fn legend(
         let pill =
             Rect::from_min_size(pos2(pill_left, y - PILL_HEIGHT / 2.0), vec2(w, PILL_HEIGHT));
         let (fill, ink) = if on {
-            (theme::ACCENT, theme::CANVAS)
+            (theme::ACCENT, theme::ON_ACCENT)
         } else {
             (PILL, theme::TEXT)
         };

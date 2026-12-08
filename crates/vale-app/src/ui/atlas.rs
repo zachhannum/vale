@@ -56,7 +56,7 @@ fn paper(page: &PageRecord) -> Color32 {
     let [r, g, b] = page.paper;
     Color32::from_rgb(r, g, b)
 }
-const ACCENT: Color32 = Color32::from_rgb(69, 196, 168);
+const ACCENT: Color32 = super::pad::theme::ACCENT;
 /// The color of the snap guides.
 const GUIDE: Color32 = Color32::from_rgb(240, 70, 160);
 /// The smallest and the largest side of a page, in millimeters.

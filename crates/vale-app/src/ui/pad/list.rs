@@ -1004,10 +1004,10 @@ fn behind(
     // The buttons have a gap between them and at the left of the first one.
     let back = Rect::from_x_y_ranges(left + BUTTON_GAP..=right, highlight.y_range());
     let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(back));
-    let color = match text {
-        "Delete" | REMOVE => theme::WARN,
-        RENAME => theme::MUTE,
-        _ => theme::ACCENT,
+    let (color, on) = match text {
+        "Delete" | REMOVE => (theme::WARN, theme::CANVAS),
+        RENAME => (theme::MUTE, theme::CANVAS),
+        _ => (theme::ACCENT, theme::ON_ACCENT),
     };
     let color = match enabled {
         true => color,
@@ -1015,13 +1015,7 @@ fn behind(
     };
     painter.rect_filled(back, BUTTON_RADIUS, color);
     let at = pos2(right - (DELETE_WIDTH - BUTTON_GAP) / 2.0, rect.center().y);
-    painter.text(
-        at,
-        Align2::CENTER_CENTER,
-        text,
-        theme::body(),
-        theme::CANVAS,
-    );
+    painter.text(at, Align2::CENTER_CENTER, text, theme::body(), on);
     if -shift < (slot + 1) as f32 * DELETE_WIDTH - 0.5 {
         return false;
     }

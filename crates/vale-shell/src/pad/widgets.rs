@@ -514,8 +514,8 @@ pub fn accent_button_in(
     let start = press_start(ui);
     let (color, text) = match (enabled, resp.is_pointer_button_down_on()) {
         (false, _) => (theme::raise(), fade(theme::MUTE, false)),
-        (true, true) => (theme::ACCENT, theme::CANVAS),
-        (true, false) => (theme::ACCENT.gamma_multiply(0.8), theme::CANVAS),
+        (true, true) => (theme::ACCENT, theme::ON_ACCENT),
+        (true, false) => (theme::ACCENT.gamma_multiply(0.8), theme::ON_ACCENT),
     };
     let back = rect.shrink(HIGHLIGHT_INSET);
     ui.painter().rect_filled(back, theme::capsule(back), color);
@@ -534,6 +534,15 @@ pub fn button_row(
     enabled: bool,
 ) -> Response {
     button_row_in(ui, controls, name, enabled, theme::ACCENT)
+}
+
+/// The color of a text on `fill`.
+pub fn on_fill(fill: Color32) -> Color32 {
+    if fill == theme::ACCENT {
+        theme::ON_ACCENT
+    } else {
+        theme::CANVAS
+    }
 }
 
 /// A button row with this fill color.
@@ -561,7 +570,7 @@ pub fn button_row_in(
         Align2::CENTER_CENTER,
         name,
         theme::body(),
-        theme::CANVAS,
+        on_fill(fill),
     );
     press_end(ui, &resp, start);
     resp

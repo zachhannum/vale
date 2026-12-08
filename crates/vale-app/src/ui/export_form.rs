@@ -516,7 +516,7 @@ fn paint_page(
     let badge = Rect::from_center_size(rect.right_bottom() - vec2(15.0, 15.0), vec2(20.0, 20.0));
     if on {
         painter.circle_filled(badge.center(), 10.0, widgets::fade(theme::ACCENT, enabled));
-        icons::paint(painter, badge, Icon::Tick, 14.0, theme::CANVAS);
+        icons::paint(painter, badge, Icon::Tick, 14.0, theme::ON_ACCENT);
     } else {
         let fill = egui::Color32::from_white_alpha(217);
         painter.circle_filled(badge.center(), 10.0, dim(fill));

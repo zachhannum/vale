@@ -2236,7 +2236,7 @@ pub fn button_cells(
     controls: &mut Controls,
     buttons: &[(&str, &str)],
 ) -> Option<usize> {
-    button_cells_in(ui, controls, buttons, theme::ACCENT, theme::CANVAS)
+    button_cells_in(ui, controls, buttons, theme::ACCENT, theme::ON_ACCENT)
 }
 
 /// A `button_cells` row in the raised fill of a control, for commands that

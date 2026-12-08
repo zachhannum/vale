@@ -24,7 +24,7 @@ pub const VARIABLE_TEXT: Color32 = Color32::from_rgb(232, 170, 236);
 const VALUE_TEXT: Color32 = Color32::from_rgb(245, 205, 138);
 pub const BAD: Color32 = Color32::from_rgb(239, 107, 107);
 /// The text of a selected chip.
-const ON_ACCENT: Color32 = Color32::from_rgb(11, 20, 18);
+const ON_ACCENT: Color32 = theme::ON_ACCENT;
 /// The fill of the square of a type glyph.
 pub const GLYPH_FILL: Color32 = rgba(69, 196, 168, 61);
 /// The fill of a field.
