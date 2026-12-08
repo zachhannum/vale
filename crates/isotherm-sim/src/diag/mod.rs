@@ -62,7 +62,8 @@ pub struct Tune {
     /// Stepaniak 2003).
     pub hadley_mixing: f64,
     /// The share of the seasonal shift of the warm crest by which the
-    /// edges of the Hadley cells move.
+    /// edges of the Hadley cells move. From January to July, the zonal-mean
+    /// subtropical highs of Earth move about 9° (ERA5).
     pub hadley_shift: f64,
     /// The width of the Ferrel cell, in degrees.
     pub ferrel_deg: f64,
@@ -174,7 +175,7 @@ impl Default for Tune {
             buoyancy: 0.01,
             scale_temperature_k: 280.0,
             tropopause_m: 15e3,
-            hadley_shift: 0.5,
+            hadley_shift: 0.3,
             hadley_scale: 0.92,
             hadley_mixing: 2.0,
             ferrel_deg: 30.0,
