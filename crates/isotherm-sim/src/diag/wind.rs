@@ -117,57 +117,86 @@ pub fn zonal(p: &Planet, x: &[f64]) -> Vec<f64> {
 /// The zonal means of `x` as in [`zonal`], with a running mean over
 /// `half_m` to each side, in m.
 pub fn zonal_smooth(p: &Planet, x: &[f64], half_m: f64) -> Vec<f64> {
+    let profile = Profile::new(p, x, half_m);
+    (0..p.len()).map(|i| profile.at(p.lat[i])).collect()
+}
+
+/// The zonal means of a field in bands of 2° of latitude.
+pub struct Profile {
+    means: Vec<f64>,
+}
+
+impl Profile {
     const BANDS: usize = 90;
-    const WIDTH: f64 = 180.0 / BANDS as f64;
-    let mut s = vec![[0.0f64; 2]; BANDS];
-    let areas = p.grid.areas();
-    let band = |lat: f64| (((lat.to_degrees() + 90.0) / WIDTH) as usize).min(BANDS - 1);
-    for i in 0..p.len() {
-        let b = band(p.lat[i]);
-        s[b][0] += x[i] * areas[i];
-        s[b][1] += areas[i];
-    }
-    // Fill the bands with no cell from their nearest neighbors.
-    let mut means: Vec<Option<f64>> = s
-        .iter()
-        .map(|v| (v[1] > 0.0).then(|| v[0] / v[1]))
-        .collect();
-    while means.iter().any(Option::is_none) {
-        let last = means.clone();
-        for b in 0..BANDS {
-            if last[b].is_none() {
-                let below = b.checked_sub(1).and_then(|k| last[k]);
-                let above = last.get(b + 1).copied().flatten();
-                means[b] = below.or(above);
-            }
+    const WIDTH: f64 = 180.0 / Self::BANDS as f64;
+
+    /// The zonal means of `x`, with a running mean over `half_m` to each
+    /// side, in m.
+    pub fn new(p: &Planet, x: &[f64], half_m: f64) -> Profile {
+        let bands = Self::BANDS;
+        let mut s = vec![[0.0f64; 2]; bands];
+        let areas = p.grid.areas();
+        for i in 0..p.len() {
+            let b = (((p.lat[i].to_degrees() + 90.0) / Self::WIDTH) as usize).min(bands - 1);
+            s[b][0] += x[i] * areas[i];
+            s[b][1] += areas[i];
         }
-    }
-    let mut means: Vec<f64> = means.into_iter().map(|v| v.unwrap_or(0.0)).collect();
-    let half = (half_m / p.setup.radius_m).to_degrees() / WIDTH;
-    if half >= 0.5 {
-        let k = half.round() as isize;
-        let raw = means.clone();
-        for (b, m) in means.iter_mut().enumerate() {
-            let (mut sum, mut n) = (0.0, 0.0);
-            for d in -k..=k {
-                let j = b as isize + d;
-                if (0..BANDS as isize).contains(&j) {
-                    sum += raw[j as usize];
-                    n += 1.0;
+        // Fill the bands with no cell from their nearest neighbors.
+        let mut means: Vec<Option<f64>> = s
+            .iter()
+            .map(|v| (v[1] > 0.0).then(|| v[0] / v[1]))
+            .collect();
+        while means.iter().any(Option::is_none) && means.iter().any(Option::is_some) {
+            let last = means.clone();
+            for b in 0..bands {
+                if last[b].is_none() {
+                    let below = b.checked_sub(1).and_then(|k| last[k]);
+                    let above = last.get(b + 1).copied().flatten();
+                    means[b] = below.or(above);
                 }
             }
-            *m = sum / n;
         }
+        let mut means: Vec<f64> = means.into_iter().map(|v| v.unwrap_or(0.0)).collect();
+        let half = (half_m / p.setup.radius_m).to_degrees() / Self::WIDTH;
+        if half >= 0.5 {
+            let k = half.round() as isize;
+            let raw = means.clone();
+            for (b, m) in means.iter_mut().enumerate() {
+                let (mut sum, mut n) = (0.0, 0.0);
+                for d in -k..=k {
+                    let j = b as isize + d;
+                    if (0..bands as isize).contains(&j) {
+                        sum += raw[j as usize];
+                        n += 1.0;
+                    }
+                }
+                *m = sum / n;
+            }
+        }
+        Profile { means }
     }
-    (0..p.len())
-        .map(|i| {
-            let y = (p.lat[i].to_degrees() + 90.0) / WIDTH - 0.5;
-            let b0 = (y.floor().max(0.0) as usize).min(BANDS - 1);
-            let b1 = (b0 + 1).min(BANDS - 1);
-            let s = (y - b0 as f64).clamp(0.0, 1.0);
-            means[b0] + s * (means[b1] - means[b0])
-        })
-        .collect()
+
+    /// The value at the latitude `lat`, in radians, linear between the
+    /// centers of the bands.
+    pub fn at(&self, lat: f64) -> f64 {
+        let last = Self::BANDS - 1;
+        let y = (lat.to_degrees() + 90.0) / Self::WIDTH - 0.5;
+        let b0 = (y.floor().max(0.0) as usize).min(last);
+        let b1 = (b0 + 1).min(last);
+        let s = (y - b0 as f64).clamp(0.0, 1.0);
+        self.means[b0] + s * (self.means[b1] - self.means[b0])
+    }
+
+    /// The largest value between the latitudes `lo` and `hi`.
+    pub fn max_between(&self, lo: f64, hi: f64) -> f64 {
+        (0..Self::BANDS)
+            .filter(|&b| {
+                let lat = (-90.0 + (b as f64 + 0.5) * Self::WIDTH).to_radians();
+                lat > lo && lat < hi
+            })
+            .map(|b| self.means[b])
+            .fold(f64::MIN, f64::max)
+    }
 }
 
 /// A smooth curve through the knots `(latitude, value)`, sorted by
@@ -210,7 +239,8 @@ pub fn month(
     let rossby = tune.buoyancy * scale_height / (2.0 * omega.abs() * (45f64).to_radians().sin());
     let smooth_t = smoother.smooth(p, &theta, rossby);
     let troughs = trough_latitudes(p, &smooth_t);
-    let zonal_t = zonal(p, &smooth_t);
+    let profile_t = Profile::new(p, &smooth_t, 0.0);
+    let zonal_t: Vec<f64> = (0..cells).map(|i| profile_t.at(p.lat[i])).collect();
     let zonal_year = zonal(p, &smoother.smooth(p, t_year, rossby));
     // The contrast of each hemisphere from the warmest band to the pole.
     let contrast = |z: &[f64]| -> [f64; 2] {
@@ -263,23 +293,33 @@ pub fn month(
     };
     let low_depth = [0, 1].map(|h| tune.low_hpa * belt_sea(h).powf(tune.low_sea_power));
     let strength = [0, 1].map(|h| (month_c[h] / tune.reference_contrast).max(0.0).sqrt());
+    let gamma = tune.thermal_hpa_per_k;
+    let edge_t = highs.map(|h| profile_t.at(h));
+    let warmest = profile_t.max_between(highs[1], highs[0]);
     let mut pressure = vec![0.0; cells];
     let mut trough = vec![0.0; cells];
     let sea_mean = zonal(p, sea_share);
     for i in 0..cells {
         let (lat, lon) = p.grid.lat_lon(i);
-        let ti = troughs[lon_bin(lon)];
-        trough[i] = ti;
+        trough[i] = troughs[lon_bin(lon)];
         let k = [
             (-std::f64::consts::FRAC_PI_2, tune.polar_hpa * strength[1]),
             (lows[1], -low_depth[1] * strength[1]),
             (highs[1], tune.high_hpa * strength[1]),
-            (ti, -tune.trough_hpa),
             (highs[0], tune.high_hpa * strength[0]),
             (lows[0], -low_depth[0] * strength[0]),
             (std::f64::consts::FRAC_PI_2, tune.polar_hpa * strength[0]),
         ];
-        let mut v = knots(lat, &k);
+        let mut v = if lat > highs[1] && lat < highs[0] {
+            // Between the highs, the pressure follows the temperature of
+            // the boundary layer (Lindzen and Nigam 1987), with a linear
+            // part that meets the highs.
+            let s = (lat - highs[1]) / (highs[0] - highs[1]);
+            let edge = |h: usize| tune.high_hpa * strength[h] + gamma * (edge_t[h] - warmest);
+            edge(1) + s * (edge(0) - edge(1)) - gamma * (zonal_t[i] - warmest)
+        } else {
+            knots(lat, &k)
+        };
         // The subtropical highs over the sea.
         let h = usize::from(lat < 0.0);
         let d = (lat - highs[h]) / tune.high_width_deg.to_radians();

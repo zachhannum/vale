@@ -62,7 +62,6 @@ pub struct Tune {
     /// The width of the Ferrel cell, in degrees.
     pub ferrel_deg: f64,
     /// The pressure of the belts, in hPa.
-    pub trough_hpa: f64,
     pub high_hpa: f64,
     pub low_hpa: f64,
     pub polar_hpa: f64,
@@ -166,7 +165,6 @@ impl Default for Tune {
             hadley_shift: 0.5,
             hadley_scale: 1.45,
             ferrel_deg: 30.0,
-            trough_hpa: 5.0,
             high_hpa: 8.0,
             low_hpa: 30.0,
             polar_hpa: 5.0,
@@ -243,7 +241,6 @@ settings!(
     hadley_scale,
     hadley_shift,
     ferrel_deg,
-    trough_hpa,
     high_hpa,
     low_hpa,
     polar_hpa,
