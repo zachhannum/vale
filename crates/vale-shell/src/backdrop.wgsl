@@ -71,8 +71,8 @@ struct CardVertex {
     @location(0) @interpolate(flat) rect: vec4<f32>,
     // The corner radii in pixels: top left, top right, bottom left, bottom right.
     @location(1) @interpolate(flat) radii: vec4<f32>,
-    // The pixels per point, and the radius of the curve of the rim in
-    // pixels.
+    // The pixels per point, the radius of the curve of the rim in pixels,
+    // and 1 for clear glass or 0 for the glass of a card.
     @location(2) @interpolate(flat) glass: vec4<f32>,
     // A capsule that joins the card with a smooth outline, such as the
     // handle of the dock: its center, then half of its width and height,
@@ -154,8 +154,10 @@ fn hash(p: vec2<f32>) -> f32 {
 // is curved, and light refracts at its top and bottom surfaces. `place` is
 // the place relative to the center, `card` is half the size of the card, and
 // `pixels` is the pixels per point, `z` is the radius of the curve of the
-// rim in pixels, and `blob` is the capsule that joins the card.
-fn glass(pos: vec2<f32>, place: vec2<f32>, card: vec2<f32>, radii: vec4<f32>, pixels: f32, z: f32, blob: vec4<f32>) -> vec3<f32> {
+// rim in pixels, and `blob` is the capsule that joins the card. Clear glass,
+// for a small control such as the knob of a slider, keeps the colors of the
+// canvas and has a brighter rim.
+fn glass(pos: vec2<f32>, place: vec2<f32>, card: vec2<f32>, radii: vec4<f32>, pixels: f32, z: f32, blob: vec4<f32>, clear: f32) -> vec3<f32> {
     let unit = pixels / 3.0;
     // A side at the edge of the screen has no rim: the glass goes on past
     // the screen.
@@ -205,7 +207,10 @@ fn glass(pos: vec2<f32>, place: vec2<f32>, card: vec2<f32>, radii: vec4<f32>, pi
         textureSampleLevel(source, bilinear, at, 0.0).g,
         textureSampleLevel(source, bilinear, at - fringe * scale, 0.0).b,
     );
-    color = (FLOOR + RANGE * color) * (1.0 + 0.06 * depth);
+    let tinted = FLOOR + RANGE * color;
+    let lit = 0.04 + 1.02 * color;
+    color = mix(tinted, lit, clear) * (1.0 + 0.06 * depth);
+    let light = EDGE_HIGHLIGHT * (1.0 + 5.0 * clear);
 
     // The light on the glass: a reflection that grows where the surface is
     // steep, a thin line inside the edge that is brighter at the top, and
@@ -214,10 +219,10 @@ fn glass(pos: vec2<f32>, place: vec2<f32>, card: vec2<f32>, radii: vec4<f32>, pi
     let border = 1.5 * unit;
     var line = smoothstep(-border - unit, -border, sdf) * (1.0 - smoothstep(-unit, 0.0, sdf));
     line *= 0.4 + 0.6 * (0.5 - 0.5 * p.y / half.y);
-    let rim = edge * EDGE_HIGHLIGHT * 0.22;
-    let glow = smoothstep(5.0 * unit, 0.0, inside) * EDGE_HIGHLIGHT * 0.15;
+    let rim = edge * light * 0.22;
+    let glow = smoothstep(5.0 * unit, 0.0, inside) * light * 0.15;
     let reflection = (normal.y * 0.5 + 0.5) * fresnel * 0.08;
-    color += vec3<f32>(rim + glow + line * EDGE_HIGHLIGHT * 0.55 + reflection);
+    color += vec3<f32>(rim + glow + line * light * 0.55 + reflection);
     color = mix(color, vec3<f32>(1.0), fresnel * 0.2);
     return clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
 }
@@ -229,6 +234,6 @@ fn fs_card(in: CardVertex) -> @location(0) vec4<f32> {
     let b = in.position.xy - in.blob.xy;
     let distance = shape(p, in.rect.zw, in.radii, b, in.blob.zw, JOIN * in.glass.x);
     let cover = clamp(0.5 - distance, 0.0, 1.0);
-    let color = glass(in.position.xy, p, in.rect.zw, in.radii, in.glass.x, in.glass.y, in.blob);
+    let color = glass(in.position.xy, p, in.rect.zw, in.radii, in.glass.x, in.glass.y, in.blob, in.glass.z);
     return vec4<f32>(color * cover, cover);
 }

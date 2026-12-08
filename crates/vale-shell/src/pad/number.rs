@@ -4,20 +4,36 @@
 
 use std::ops::RangeInclusive;
 
-use eframe::egui::{self, Align2, Color32, Rect, Sense, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, pos2, vec2};
 
 use super::metrics::TOUCH;
 use super::theme;
-use super::widgets::{Controls, PANEL_ROW, fade, hit, push};
+use super::widgets::{Controls, PANEL_ROW, backdrop, fade, hit, push};
+use crate::backdrop::{clear_shape, marker};
 
-/// The height of a track and of the back of a stepper.
+/// The height of the back of a stepper.
 const HEIGHT: f32 = 36.0;
-/// The width of the handle, and its space from the edges of the track.
-const HANDLE: f32 = 10.0;
-const HANDLE_INSET: f32 = 4.0;
-/// The space from each end of a track to the place of the handle at that
-/// end.
-const TRACK_INSET: f32 = HANDLE_INSET + HANDLE / 2.0;
+/// The thickness of the track of a slider row.
+pub const TRACK: f32 = 30.0;
+/// The space between the knob of a slider and the edges of its track.
+const KNOB_INSET: f32 = 4.0;
+/// The thickness of the held knob, as a part of the thickness of the
+/// track, and its length as a part of its thickness.
+const HELD_ACROSS: f32 = 1.5;
+const HELD_ALONG: f32 = 1.4;
+/// How much thicker the track looks through the held knob.
+const LENS: f32 = 1.35;
+/// The time of the change of the knob to glass and back, in seconds.
+const GLASS_TIME: f32 = 0.16;
+
+/// The space from each end of `track` to the center of the knob at that
+/// end: half the thickness of the track.
+pub fn track_inset(track: Rect) -> f32 {
+    theme::capsule(track)
+}
+
+/// The space from each end of a row track to the center of the knob.
+pub const TRACK_INSET: f32 = TRACK / 2.0;
 /// The smallest width of the label of a row, so that the tracks of the
 /// rows line up.
 pub const LABEL_COLUMN: f32 = 96.0;
@@ -134,11 +150,12 @@ pub fn slider_row(
         false => 0.0,
     };
     let track = Rect::from_min_max(
-        pos2(body.left(), y - HEIGHT / 2.0),
-        pos2(body.right(), y + HEIGHT / 2.0),
+        pos2(body.left(), y - TRACK / 2.0),
+        pos2(body.right(), y + TRACK / 2.0),
     );
-    let left = track.left() + TRACK_INSET;
-    let length = (track.right() - TRACK_INSET - left).max(1.0);
+    let inset = track_inset(track);
+    let left = track.left() + inset;
+    let length = (track.right() - inset - left).max(1.0);
 
     let started = resp.drag_started();
     let mut changed = false;
@@ -156,7 +173,8 @@ pub fn slider_row(
     push(ui, controls, body, label);
 
     let held = resp.dragged() || resp.is_pointer_button_down_on();
-    paint_track(ui, track, left + place(*value) as f32 * length, None, held);
+    let at = left + place(*value) as f32 * length;
+    paint_track(ui, resp.id, track, at, &[], false, true, held);
     value_text(ui, row, text, true);
     SliderResponse {
         changed,
@@ -203,20 +221,15 @@ const BLOCK_HEAD: f32 = 28.0;
 /// The space above the label line of a slider block.
 const BLOCK_TOP: f32 = 4.0;
 /// The height of the track of a slider block.
-const BLOCK_TRACK: f32 = 32.0;
+pub const BLOCK_TRACK: f32 = 28.0;
 /// The touch area of a slider block: the track and the space around it.
 const BLOCK_TOUCH: f32 = 46.0;
-/// The height of the tick of a mark.
-const TICK: f32 = 14.0;
+/// The width of the tick of a mark.
 const TICK_WIDTH: f32 = 1.5;
 
 /// The name of the control at the mark of a slider block.
 pub fn mark_name(label: &str) -> String {
     format!("{label} mark")
-}
-
-fn tick_rect(track: Rect, x: f32) -> Rect {
-    Rect::from_center_size(pos2(x, track.center().y), vec2(TICK_WIDTH, TICK))
 }
 
 /// A slider with `label` and `text` on one line and the track below it,
@@ -257,10 +270,11 @@ pub fn slider_block(
         theme::MUTE,
     );
     let body = Rect::from_min_max(pos2(block.left(), head.bottom()), block.max);
-    let track = Rect::from_min_size(body.min + vec2(0.0, 2.0), vec2(body.width(), BLOCK_TRACK));
+    let track = Rect::from_min_size(body.min + vec2(0.0, 4.0), vec2(body.width(), BLOCK_TRACK));
     let resp = ui.interact(body, ui.id().with(label), Sense::click_and_drag());
-    let left = track.left() + TRACK_INSET;
-    let length = (track.right() - TRACK_INSET - left).max(1.0);
+    let inset = track_inset(track);
+    let left = track.left() + inset;
+    let length = (track.right() - inset - left).max(1.0);
     let x = |v: f64| left + scale.place(v, &range) as f32 * length;
 
     let started = resp.drag_started();
@@ -292,7 +306,8 @@ pub fn slider_block(
         push(ui, controls, rect, &mark_name(label));
     }
     let held = resp.dragged() || resp.is_pointer_button_down_on();
-    paint_track(ui, track, x(*value), mark, held);
+    let marks: Vec<f32> = mark.into_iter().collect();
+    paint_track(ui, resp.id, track, x(*value), &marks, false, true, held);
     SliderResponse {
         changed,
         started,
@@ -407,29 +422,257 @@ pub fn stepper_row(
     }
 }
 
-/// The track, its filled part up to the handle at `at`, a tick at `mark`,
-/// and the handle.
-fn paint_track(ui: &egui::Ui, track: Rect, at: f32, mark: Option<f32>, held: bool) {
+/// The points of a capsule with its center at `c`, `along` long and
+/// `across` thick, in the direction of a `vertical` or horizontal track.
+fn capsule_points(c: Pos2, along: f32, across: f32, vertical: bool) -> Vec<Pos2> {
+    let r = across.min(along) / 2.0;
+    let half = (along / 2.0 - r).max(0.0);
+    let mut points = Vec::with_capacity(52);
+    for (end, from) in [(half, -90.0f32), (-half, 90.0)] {
+        for i in 0..=25 {
+            let a = (from + 180.0 * i as f32 / 25.0).to_radians();
+            let (u, v) = (end + r * a.cos(), r * a.sin());
+            points.push(if vertical {
+                pos2(c.x + v, c.y - u)
+            } else {
+                pos2(c.x + u, c.y + v)
+            });
+        }
+    }
+    points
+}
+
+/// The part of the convex polygon `points` inside `rect`.
+fn clip_polygon(points: &[Pos2], rect: Rect) -> Vec<Pos2> {
+    let mut out = points.to_vec();
+    // The axis of each edge, its place, and true if the inside is above it.
+    type Edge = (fn(Pos2) -> f32, f32, bool);
+    let edges: [Edge; 4] = [
+        (|p| p.x, rect.left(), true),
+        (|p| p.x, rect.right(), false),
+        (|p| p.y, rect.top(), true),
+        (|p| p.y, rect.bottom(), false),
+    ];
+    for (axis, limit, low) in edges {
+        let inside = |p: Pos2| {
+            if low {
+                axis(p) >= limit
+            } else {
+                axis(p) <= limit
+            }
+        };
+        let input = std::mem::take(&mut out);
+        for (i, &p) in input.iter().enumerate() {
+            let q = input[(i + 1) % input.len()];
+            if inside(p) {
+                out.push(p);
+            }
+            if inside(p) != inside(q) {
+                let t = (limit - axis(p)) / (axis(q) - axis(p));
+                out.push(p + (q - p) * t);
+            }
+        }
+        if out.is_empty() {
+            break;
+        }
+    }
+    out
+}
+
+/// The held knob at `rect` as a card of Liquid Glass, over the panel of
+/// `ui`, with the solid knob at rest faded in by `1 - t` on top.
+fn paint_glass_knob(
+    ui: &egui::Ui,
+    id: egui::Id,
+    format: eframe::egui_wgpu::wgpu::TextureFormat,
+    rect: Rect,
+    t: f32,
+) {
+    let ctx = ui.ctx();
+    let to_screen = ctx
+        .layer_transform_to_global(ui.layer_id())
+        .unwrap_or_default();
+    let rect = to_screen * rect;
+    let layer = egui::LayerId::new(egui::Order::Tooltip, id.with("glass knob"));
+    let painter = ctx.layer_painter(layer);
+    let radius = egui::CornerRadius::same(theme::capsule(rect).round() as u8);
+    painter.add(marker(egui::Order::Tooltip, rect));
+    painter.add(theme::shadow().as_shape(rect, radius));
+    painter.add(clear_shape(format, rect, radius, ctx.pixels_per_point()));
+    if t < 1.0 {
+        painter.rect_filled(rect, radius, theme::TEXT.gamma_multiply(1.0 - t));
+    }
+}
+
+/// The track, its filled part, the marks of the values at `marks`, and the
+/// knob at `at`. `at` and `marks` are places along the track: x, or y for a
+/// `vertical` track, which fills from the bottom. A track that is not
+/// `enabled` shows no fill and no knob.
+///
+/// The knob is inside the track, and the fill ends past it. While the knob
+/// is `held`, it grows into a pill of clear glass over the track, and the
+/// fill ends at its center. The track looks thicker through the glass.
+/// `id` keeps the time of the change.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_track(
+    ui: &egui::Ui,
+    id: egui::Id,
+    track: Rect,
+    at: f32,
+    marks: &[f32],
+    vertical: bool,
+    enabled: bool,
+    held: bool,
+) {
     let painter = ui.painter();
     let radius = theme::capsule(track);
     painter.rect_filled(track, radius, theme::track());
-    let filled = track.with_max_x(at.max(track.left()));
-    painter.rect_filled(filled, radius, theme::ACCENT.gamma_multiply(0.85));
-    if let Some(x) = mark {
-        let alpha = if x < at { 0.8 } else { 0.55 };
-        painter.rect_filled(tick_rect(track, x), 0.0, theme::TEXT.gamma_multiply(alpha));
+    if !enabled {
+        return;
     }
-    let across = track.shrink(HANDLE_INSET);
-    let handle = Rect::from_min_max(
-        pos2(at - HANDLE / 2.0, across.top()),
-        pos2(at + HANDLE / 2.0, across.bottom()),
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(id.with("glass"), held, GLASS_TIME);
+    let thick = 2.0 * radius;
+    let c = track.center();
+    let knob = if vertical {
+        pos2(c.x, at)
+    } else {
+        pos2(at, c.y)
+    };
+    let rest = thick - 2.0 * KNOB_INSET;
+    let across = rest + t * (thick * HELD_ACROSS - rest);
+    let along = rest + t * (thick * HELD_ACROSS * HELD_ALONG - rest);
+    // The end of the fill, from past the knob at rest to its center.
+    let past = (rest / 2.0 + KNOB_INSET) * (1.0 - t);
+    let fill_rect = |end: f32, band: f32| {
+        let band = Rect::from_center_size(
+            c,
+            if vertical {
+                vec2(band, track.height())
+            } else {
+                vec2(track.width(), band)
+            },
+        );
+        if vertical {
+            band.with_min_y(end)
+        } else {
+            band.with_max_x(end)
+        }
+    };
+    let end = if vertical { at - past } else { at + past };
+    painter.rect_filled(fill_rect(end, thick), radius, theme::ACCENT);
+    for &m in marks {
+        let on = if vertical { m >= end } else { m <= end };
+        let color = if on {
+            Color32::from_white_alpha(110)
+        } else {
+            Color32::from_white_alpha(70)
+        };
+        let len = thick * 0.4;
+        let tick = if vertical {
+            Rect::from_center_size(pos2(c.x, m), vec2(len, TICK_WIDTH))
+        } else {
+            Rect::from_center_size(pos2(m, c.y), vec2(TICK_WIDTH, len))
+        };
+        painter.rect_filled(tick, TICK_WIDTH / 2.0, color);
+    }
+
+    let size = if vertical {
+        vec2(across, along)
+    } else {
+        vec2(along, across)
+    };
+    let glass = if t > 0.0 { backdrop(ui.ctx()) } else { None };
+    if let Some(format) = glass {
+        paint_glass_knob(ui, id, format, Rect::from_center_size(knob, size), t);
+        return;
+    }
+    let shape = capsule_points(knob, along, across, vertical);
+    let shadow = capsule_points(
+        knob + vec2(0.0, 1.0 + 2.0 * t),
+        along + 2.0 + 4.0 * t,
+        across + 2.0 + 4.0 * t,
+        vertical,
     );
-    let handle = if held { handle.expand(1.5) } else { handle };
-    let shadow = handle.translate(vec2(0.0, 1.5)).expand(1.0);
-    painter.rect_filled(
+    let shadow_alpha = 0.25 - 0.1 * t;
+    painter.add(egui::Shape::convex_polygon(
         shadow,
-        theme::capsule(shadow),
-        Color32::from_black_alpha(70),
+        Color32::BLACK.gamma_multiply(shadow_alpha),
+        egui::Stroke::NONE,
+    ));
+    if t < 1.0 {
+        painter.add(egui::Shape::convex_polygon(
+            shape.clone(),
+            theme::TEXT.gamma_multiply(1.0 - t),
+            egui::Stroke::NONE,
+        ));
+    }
+    if t <= 0.0 {
+        return;
+    }
+    // The track through the glass: thicker, with the fill to the center.
+    let band = fill_rect(
+        if vertical { track.top() } else { track.right() },
+        thick * LENS,
     );
-    painter.rect_filled(handle, theme::capsule(handle), theme::TEXT);
+    let lens_band = clip_polygon(&shape, band);
+    if lens_band.len() > 2 {
+        let dark = Color32::from_rgb(26, 29, 32).gamma_multiply(t);
+        painter.add(egui::Shape::convex_polygon(
+            lens_band,
+            dark,
+            egui::Stroke::NONE,
+        ));
+    }
+    let lens_fill = clip_polygon(&shape, fill_rect(at, thick * LENS));
+    if lens_fill.len() > 2 {
+        let lit = Color32::from_rgb(110, 226, 200).gamma_multiply(0.85 * t);
+        painter.add(egui::Shape::convex_polygon(
+            lens_fill,
+            lit,
+            egui::Stroke::NONE,
+        ));
+    }
+    // The glass: a light tint, a dark edge inside the rim, and a rim that
+    // is bright at the top and faint at the bottom.
+    let h = if vertical { along } else { across };
+    painter.add(egui::Shape::convex_polygon(
+        shape.clone(),
+        Color32::from_white_alpha(20).gamma_multiply(t),
+        egui::Stroke::NONE,
+    ));
+    let inner = capsule_points(knob, along - 3.0, across - 3.0, vertical);
+    painter.add(egui::Shape::closed_line(
+        inner,
+        egui::Stroke::new(1.5, Color32::from_black_alpha(45).gamma_multiply(t)),
+    ));
+    painter.add(egui::Shape::closed_line(
+        shape.clone(),
+        egui::Stroke::new(1.0, Color32::from_white_alpha(70).gamma_multiply(t)),
+    ));
+    let mut top: Vec<Pos2> = shape
+        .iter()
+        .copied()
+        .filter(|p| p.y <= knob.y - h * 0.2)
+        .collect();
+    if top.len() > 1 {
+        top.sort_by(|a, b| a.x.total_cmp(&b.x));
+        painter.add(egui::Shape::line(
+            top,
+            egui::Stroke::new(1.5, Color32::from_white_alpha(220).gamma_multiply(t)),
+        ));
+    }
+    let mut bottom: Vec<Pos2> = shape
+        .iter()
+        .copied()
+        .filter(|p| p.y >= knob.y + h * 0.3)
+        .collect();
+    if bottom.len() > 1 {
+        bottom.sort_by(|a, b| a.x.total_cmp(&b.x));
+        painter.add(egui::Shape::line(
+            bottom,
+            egui::Stroke::new(1.0, Color32::from_white_alpha(110).gamma_multiply(t)),
+        ));
+    }
 }

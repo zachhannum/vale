@@ -9,16 +9,13 @@ use super::geometry::{CELL, PAD, TOUCH};
 use super::theme;
 use super::widgets::{self, Controls, KEYPAD, KeyEdit, Keys, PANEL_ROW, TICK_NAMES, fade, hit};
 
-/// The height of a track, of a value box, and of a stepper.
+/// The height of a value box and of a stepper.
 const HEIGHT: f32 = 36.0;
 /// The width of a vertical track.
-const COLUMN: f32 = 28.0;
-/// The width of the handle, and its space from the edges of the track.
-const HANDLE: f32 = 10.0;
-const HANDLE_INSET: f32 = 4.0;
-/// The space from each end of a track to the place of the handle at that
-/// end.
-pub const TRACK_INSET: f32 = HANDLE_INSET + HANDLE / 2.0;
+const COLUMN: f32 = 24.0;
+use vale_shell::pad::number::TRACK;
+pub use vale_shell::pad::number::TRACK_INSET;
+use vale_shell::pad::number::{paint_track as paint, track_inset};
 /// The space between a panel and the card of the keypad or the bubble.
 const GAP: f32 = 12.0;
 /// The smallest width of the bubble.
@@ -29,7 +26,7 @@ pub const LABEL_COLUMN: f32 = 96.0;
 /// The width of the value field at the right of a row.
 const VALUE_WIDTH: f32 = 84.0;
 /// The thickness of the track of a bare horizontal slider.
-const BARE_TRACK: f32 = 24.0;
+const BARE_TRACK: f32 = 20.0;
 /// The distance from the track at which each slower speed starts, and the
 /// speed.
 const SPEEDS: [(f32, f64, &str); 3] = [
@@ -439,9 +436,9 @@ impl<'a> Number<'a> {
         } else {
             row.right()
         };
-        let track = Rect::from_min_max(pos2(start, y - HEIGHT / 2.0), pos2(end, y + HEIGHT / 2.0));
-        let left = track.left() + TRACK_INSET;
-        let right = track.right() - TRACK_INSET;
+        let track = Rect::from_min_max(pos2(start, y - TRACK / 2.0), pos2(end, y + TRACK / 2.0));
+        let left = track.left() + track_inset(track);
+        let right = track.right() - track_inset(track);
         let mut out = self.drag(ui, &resp, true, right - left, |p| (p.x, (p.y - y).abs()));
         let value = out.unwrap_or(self.value);
 
@@ -451,7 +448,16 @@ impl<'a> Number<'a> {
             .map(|v| x_of(*v))
             .collect();
         let held = resp.dragged() || resp.is_pointer_button_down_on();
-        paint_track(ui, track, x_of(value), &marks, false, enabled, held);
+        paint_track(
+            ui,
+            resp.id,
+            track,
+            x_of(value),
+            &marks,
+            false,
+            enabled,
+            held,
+        );
         let painter = ui.painter();
         let at = pos2(row.left(), y - label.size().y / 2.0);
         painter.galley(at, label, text);
@@ -522,15 +528,15 @@ impl<'a> Number<'a> {
             pos2(x - COLUMN / 2.0, rect.top() + inset),
             pos2(x + COLUMN / 2.0, rect.bottom() - inset),
         );
-        let top = track.top() + TRACK_INSET;
-        let bottom = track.bottom() - TRACK_INSET;
+        let top = track.top() + track_inset(track);
+        let bottom = track.bottom() - track_inset(track);
         let mut out = self.drag(ui, &resp, false, bottom - top, |p| (-p.y, (p.x - x).abs()));
         let value = out.unwrap_or(self.value);
 
         let y_of = |v: f64| bottom - self.place(v) as f32 * (bottom - top);
         let marks: Vec<f32> = self.default.iter().map(|d| y_of(*d)).collect();
         let held = resp.dragged() || resp.is_pointer_button_down_on();
-        paint_track(ui, track, y_of(value), &marks, true, enabled, held);
+        paint_track(ui, resp.id, track, y_of(value), &marks, true, enabled, held);
         if bare.is_none() {
             let color = fade(theme::MUTE, enabled);
             let at = pos2(x, rect.bottom() - 4.0);
@@ -582,14 +588,23 @@ impl<'a> Number<'a> {
             pos2(rect.left(), y - BARE_TRACK / 2.0),
             pos2(rect.right(), y + BARE_TRACK / 2.0),
         );
-        let left = track.left() + TRACK_INSET;
-        let right = track.right() - TRACK_INSET;
+        let left = track.left() + track_inset(track);
+        let right = track.right() - track_inset(track);
         let out = self.drag(ui, &resp, false, right - left, |p| (p.x, (p.y - y).abs()));
         let value = out.unwrap_or(self.value);
         let x_of = |v: f64| left + self.place(v) as f32 * (right - left);
         let marks: Vec<f32> = self.default.iter().map(|d| x_of(*d)).collect();
         let held = resp.dragged() || resp.is_pointer_button_down_on();
-        paint_track(ui, track, x_of(value), &marks, false, enabled, held);
+        paint_track(
+            ui,
+            resp.id,
+            track,
+            x_of(value),
+            &marks,
+            false,
+            enabled,
+            held,
+        );
         if let Some(drag) = dragging(ui, &resp) {
             self.bubble_named(ui, value, Some(self.label), drag.note, rect);
         }
@@ -617,21 +632,30 @@ impl<'a> Number<'a> {
         // The track is on the line of the icons of the cells of the row,
         // and the label and the value are on the baseline of their labels.
         let track = Rect::from_min_max(
-            pos2(rect.left(), rect.top() + 7.0),
-            pos2(rect.right(), rect.top() + 31.0),
+            pos2(rect.left(), rect.top() + 9.0),
+            pos2(rect.right(), rect.top() + 29.0),
         );
         let baseline = rect.bottom() - 7.0;
         let text_height = ui.fonts_mut(|f| f.row_height(&theme::small()));
         let y = track.center().y;
-        let left = track.left() + TRACK_INSET;
-        let right = track.right() - TRACK_INSET;
+        let left = track.left() + track_inset(track);
+        let right = track.right() - track_inset(track);
         let mut out = self.drag(ui, &resp, false, right - left, |p| (p.x, (p.y - y).abs()));
         let value = out.unwrap_or(self.value);
 
         let x_of = |v: f64| left + self.place(v) as f32 * (right - left);
         let marks: Vec<f32> = self.default.iter().map(|d| x_of(*d)).collect();
         let held = resp.dragged() || resp.is_pointer_button_down_on();
-        paint_track(ui, track, x_of(value), &marks, false, enabled, held);
+        paint_track(
+            ui,
+            resp.id,
+            track,
+            x_of(value),
+            &marks,
+            false,
+            enabled,
+            held,
+        );
         let color = fade(theme::MUTE, enabled);
         let at = pos2(rect.left(), baseline);
         let painter = ui.painter();
@@ -1251,12 +1275,10 @@ enum Look {
     Plain,
 }
 
-/// The track, its filled part up to the handle at `at`, the marks of the
-/// values at which the handle stops, and the handle. `at` and `marks` are
-/// places along the track: x, or y for a `vertical` track, which fills from
-/// the bottom.
+#[allow(clippy::too_many_arguments)]
 fn paint_track(
     ui: &egui::Ui,
+    id: egui::Id,
     track: Rect,
     at: f32,
     marks: &[f32],
@@ -1264,47 +1286,7 @@ fn paint_track(
     enabled: bool,
     held: bool,
 ) {
-    let painter = ui.painter();
-    let radius = theme::capsule(track);
-    painter.rect_filled(track, radius, theme::track());
-    if !enabled {
-        return;
-    }
-    let filled = if vertical {
-        track.with_min_y(at.min(track.bottom()))
-    } else {
-        track.with_max_x(at.max(track.left()))
-    };
-    painter.rect_filled(filled, radius, theme::ACCENT.gamma_multiply(0.85));
-    let inner = track.shrink(HANDLE_INSET + 4.0);
-    for m in marks {
-        let line = if vertical {
-            Rect::from_min_max(pos2(inner.left(), m - 0.75), pos2(inner.right(), m + 0.75))
-        } else {
-            Rect::from_min_max(pos2(m - 0.75, inner.top()), pos2(m + 0.75, inner.bottom()))
-        };
-        painter.rect_filled(line, 0.0, Color32::from_white_alpha(90));
-    }
-    let across = track.shrink(HANDLE_INSET);
-    let handle = if vertical {
-        Rect::from_min_max(
-            pos2(across.left(), at - HANDLE / 2.0),
-            pos2(across.right(), at + HANDLE / 2.0),
-        )
-    } else {
-        Rect::from_min_max(
-            pos2(at - HANDLE / 2.0, across.top()),
-            pos2(at + HANDLE / 2.0, across.bottom()),
-        )
-    };
-    let handle = if held { handle.expand(1.5) } else { handle };
-    let shadow = handle.translate(vec2(0.0, 1.5)).expand(1.0);
-    painter.rect_filled(
-        shadow,
-        theme::capsule(shadow),
-        Color32::from_black_alpha(70),
-    );
-    painter.rect_filled(handle, theme::capsule(handle), theme::TEXT);
+    paint(ui, id, track, at, marks, vertical, enabled, held);
 }
 
 #[cfg(test)]

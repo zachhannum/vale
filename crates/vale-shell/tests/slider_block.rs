@@ -68,8 +68,8 @@ fn mark_fraction(h: &Harness<State>) -> f32 {
     let mark = control(h, &number::mark_name("Distance")).unwrap();
     assert!(mark.width() >= TOUCH && mark.height() >= TOUCH, "{mark:?}");
     assert!(body.y_range().contains(mark.center().y), "{mark:?}");
-    // The ends of the track are 9 points in from the ends of the slider.
-    let inset = 9.0;
+    // The knob stops half the thickness of the track in from each end.
+    let inset = number::BLOCK_TRACK / 2.0;
     (mark.center().x - body.left() - inset) / (body.width() - 2.0 * inset)
 }
 

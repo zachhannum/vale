@@ -16595,6 +16595,33 @@ fn manual_the_number_controls_of_the_brush_panel() {
 }
 
 #[test]
+#[ignore = "gpu"]
+fn manual_the_glass_knob_of_a_held_slider() {
+    let mut h = gpu_pad(BOARDS[0]);
+    tap(&mut h, "Brush settings");
+    h.run_steps(3);
+    screenshot::save(&mut h, "slider-rest");
+    for (name, step) in [
+        ("Brush size", vec2(-30.0, 0.0)),
+        (STRIP_SIZE, vec2(0.0, 30.0)),
+    ] {
+        let from = control(&h, name).unwrap().center();
+        touch(&mut h, egui::TouchPhase::Start, from, None);
+        h.step();
+        touch(&mut h, egui::TouchPhase::Move, from + step, None);
+        h.run_steps(12);
+        let file = if name == STRIP_SIZE {
+            "slider-held-card"
+        } else {
+            "slider-held"
+        };
+        screenshot::save(&mut h, file);
+        touch(&mut h, egui::TouchPhase::End, from + step, None);
+        h.run_steps(12);
+    }
+}
+
+#[test]
 fn the_vector_cell_lists_the_tools_of_the_kind_of_the_selected_layer() {
     use vale_app::ui::pad::{POINT, SPLIT, VERTEX, vector_tools};
     let names = |kind| {
