@@ -972,6 +972,9 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
     let mut dryness: [Vec<f64>; 12] = std::array::from_fn(|_| vec![start_dry; cells]);
     let load = |name: &str, file: &str| obs::wanted(name).then(|| obs::field(file, cells));
     let obs_t = load("t", "temperature");
+    let obs_t_sea = obs_t
+        .is_some()
+        .then(|| obs::field("sea_surface_temperature", cells));
     let obs_cloud = load("cloud", "cloud_cover");
     let obs_sst = load("sst", "sea_surface_temperature");
     let obs_p = load("p", "pressure");
@@ -1105,6 +1108,15 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
             (0..cells)
                 .map(|i| {
                     let model = temp.sea_level_k[m][i] + dry[m][i];
+                    // Over open water the temperature of the energy balance
+                    // is the temperature of the sea.
+                    if !s.land[i] {
+                        if let Some(o) = &obs_t_sea {
+                            if o[m][i].is_finite() {
+                                return o[m][i] + 273.15;
+                            }
+                        }
+                    }
                     pick(
                         &obs_t,
                         m,
