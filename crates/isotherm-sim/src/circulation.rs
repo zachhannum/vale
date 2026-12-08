@@ -90,6 +90,11 @@ pub struct Circulation {
     flux_top: Vec<[f64; 4]>,
     flux_deep: Vec<[f64; 4]>,
     rise: Vec<f64>,
+    /// R22 loop (MOC_ABYSS=1): the overturning part of `flux_top` and of
+    /// `rise`. Its deep branch carries the heat in an abyss below the deep
+    /// layer.
+    flux_o: Vec<[f64; 4]>,
+    rise_o: Vec<f64>,
     /// The heat capacity of the water of the surface layer, in
     /// J/(m² K).
     mixed_capacity: f64,
@@ -184,6 +189,8 @@ impl Circulation {
             flux_top: vec![[0.0; 4]; n],
             flux_deep: vec![[0.0; 4]; n],
             rise: zeros(),
+            flux_o: vec![[0.0; 4]; n],
+            rise_o: zeros(),
             mixed_capacity: setup.params.ocean_capacity,
             overturning: Overturning::new(grid, setup),
         };
@@ -396,6 +403,7 @@ impl Circulation {
         // water up where the flow diverges, and surface water down where it
         // converges.
         let mut worst: f64 = 0.0;
+        let abyss = std::env::var_os("ISOTHERM_MOC_ABYSS").is_some();
         for i in 0..n {
             self.inflow[i] = [0.0; 4];
             self.deep_inflow[i] = [0.0; 4];
@@ -405,6 +413,8 @@ impl Circulation {
             self.flux_top[i] = [0.0; 4];
             self.flux_deep[i] = [0.0; 4];
             self.rise[i] = 0.0;
+            self.flux_o[i] = [0.0; 4];
+            self.rise_o[i] = 0.0;
             if setup.land[i] {
                 continue;
             }
@@ -418,6 +428,11 @@ impl Circulation {
                 // layer moves with it.
                 self.flux_deep[i][k] += gyre * setup.params.ocean_deep_m / THERMOCLINE_M;
                 self.rise[i] += flow;
+                if abyss && !setup.land[grid.edges(i)[k].neighbor as usize] {
+                    let o = -self.overturning.flow()[i][k] / (volume * depth);
+                    self.flux_o[i][k] = o;
+                    self.rise_o[i] += o;
+                }
             }
             let (mut inflow, mut outflow) = (0.0, 0.0);
             let mut total = 0.0;
@@ -694,7 +709,7 @@ impl Circulation {
                 if p == usize::MAX || water[i] == Water::Land {
                     continue;
                 }
-                let up = grid.area(i) * self.rise[i].max(0.0) * shrink(i);
+                let up = grid.area(i) * (self.rise[i] - self.rise_o[i]).max(0.0) * shrink(i);
                 sums[p][0] += up * self.thermo_w[i] * (own(i) - self.old_deep[i]);
                 sums[p][1] += up;
             }
@@ -702,6 +717,19 @@ impl Circulation {
                 *b = if s[1] > 0.0 { s[0] / s[1] } else { 0.0 };
             }
         }
+        // The abyss takes the sinking water and gives it back where it
+        // rises, at the mean temperature of the sinking water.
+        let abyss_t = {
+            let (mut sum, mut w) = (0.0, 0.0);
+            for i in 0..n {
+                if water[i] != Water::Land && self.rise_o[i] < 0.0 {
+                    let a = -self.rise_o[i] * grid.area(i) * shrink(i);
+                    sum += a * own(i);
+                    w += a;
+                }
+            }
+            if w > 0.0 { sum / w } else { 0.0 }
+        };
         let top_scale = self.mixed_capacity / capacity;
         let deep_scale = self.mixed_capacity / self.deep_capacity;
         for i in 0..n {
@@ -722,10 +750,12 @@ impl Circulation {
                 let g = f.min(shrink(j)) * area;
                 let flux = self.flux_top[i][k] * g;
                 top -= flux * if flux > 0.0 { t_i } else { own(j) };
-                let flux = self.flux_deep[i][k] * g;
+                let flux = (self.flux_deep[i][k] + self.flux_o[i][k]) * g;
                 bottom -= flux * if flux > 0.0 { d_i } else { self.old_deep[j] };
             }
-            let rise = self.rise[i] * f * area;
+            let rise_o = self.rise_o[i] * f * area;
+            top += rise_o * if rise_o > 0.0 { abyss_t } else { t_i };
+            let rise = (self.rise[i] - self.rise_o[i]) * f * area;
             if rise > 0.0 {
                 // The share w of the upwelled water is warm water from above
                 // the thermocline.
