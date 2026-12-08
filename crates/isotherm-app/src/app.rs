@@ -925,6 +925,7 @@ impl IsothermApp {
             .map(|(name, s)| format!("{name}: {s:.3} s"))
             .collect();
         text.push(format!("diagnostic climate: {climate_s:.3} s"));
+        text.push(format!("unsettled months: {:?}", climate.unsettled));
         text.push(format!("finishing: {finish_s:.3} s"));
         Ok(text.join("\n"))
     }

@@ -75,6 +75,8 @@ pub struct MonthWater {
     /// The rain and snow, in kg/(m² s), the unknown of the solve.
     pub rain: Vec<f64>,
     pub spread: Vec<f64>,
+    /// Whether the solve of the month met its tolerance.
+    pub settled: bool,
     /// The northward flux of the water by the mean wind, in kg/(m s) (a check).
     pub north_flux: Vec<f64>,
     /// The eastward flux of the water by the mean wind, in kg/(m s) (a check).
@@ -306,18 +308,23 @@ pub fn storm_rain(a: f64, sigma: f64, r: f64) -> (f64, f64) {
     (g, a * (wet + above))
 }
 
-/// The spread of the column relative humidity at the mean `r`: the eddy
-/// part `cv r` and the part `min(m, c (r_c − r))` below the critical
-/// humidity `r_c`, and its slope in `r`.
+/// The spread of the column relative humidity at the mean `r`, and its
+/// slope in `r`. The variance has the eddy part `(cv r)²` and the part
+/// `min(m², c (r_c − r))` below the critical humidity `r_c`. With `c ≤ 1/a`,
+/// the rain grows in `r` with a slope of at least `a / 2`.
 fn spread_at(cv: f64, (c, m, top): (f64, f64, f64), r: f64) -> (f64, f64) {
+    let x = cv * r;
     let d = c * (top - r).max(0.0);
-    let (x, y) = (cv * r, d.min(m));
-    let s = (x * x + y * y).sqrt();
+    let (y2, dy2) = if r < top && d < m * m {
+        (d, -c)
+    } else {
+        (d.min(m * m), 0.0)
+    };
+    let s = (x * x + y2).sqrt();
     if s < 1e-12 {
         return (0.0, 0.0);
     }
-    let dy = if r < top && d < m { -c } else { 0.0 };
-    (s, (x * cv + y * dy) / s)
+    (s, (x * cv + 0.5 * dy2) / s)
 }
 
 /// The relative rain and its slope in `r` with the spread of `spread_at`.
@@ -584,7 +591,7 @@ pub fn month(
             } else {
                 tune.deficit_spread
             };
-            (c, tune.spread_max, tune.spread_top)
+            (c.min(1.0 / a), tune.spread_max, tune.spread_top)
         })
         .collect();
     // The column water at the rain `pr`, and its derivative.
@@ -632,6 +639,7 @@ pub fn month(
     let mut slope = vec![0.0; cells];
     let mut evap_slope = vec![0.0; cells];
     let mut w = vec![0.0; cells];
+    let mut settled = false;
     for _ in 0..tune.water_newton {
         // F = E − P + A W(P), and J = −I + A W'(P).
         for i in 0..cells {
@@ -675,6 +683,7 @@ pub fn month(
             );
         }
         if max_f * DAY < tune.water_tolerance {
+            settled = true;
             break;
         }
         if max_f > 0.5 * last {
@@ -1036,6 +1045,7 @@ pub fn month(
         rain,
         saturation: ws,
         spread,
+        settled,
     }
 }
 

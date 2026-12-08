@@ -156,9 +156,9 @@ pub struct Tune {
     /// the eddies, in m.
     pub eddy_min: f64,
     pub eddy_length_m: f64,
-    /// The spread of the column relative humidity within a month: a share
-    /// of the deficit below the critical humidity `spread_top`, over the
-    /// sea and over land, up to a largest spread.
+    /// The variance of the column relative humidity within a month for
+    /// each unit of the deficit below the critical humidity `spread_top`,
+    /// over the sea and over wet land, and the largest spread.
     pub deficit_spread: f64,
     pub deficit_spread_land: f64,
     pub spread_max: f64,
@@ -269,8 +269,8 @@ impl Default for Tune {
             inflow_top_m: 2000.0,
             eddy_min: 2e5,
             eddy_length_m: 5e5,
-            deficit_spread: 0.3,
-            deficit_spread_land: 0.4,
+            deficit_spread: 0.04,
+            deficit_spread_land: 0.06,
             spread_max: 0.18,
             spread_top: 0.8,
             rain_hours: 4.5,
@@ -418,6 +418,8 @@ pub struct Climate {
     pub fields: Vec<(Output, Field)>,
     /// The time of each stage, in s.
     pub times: Vec<(&'static str, f64)>,
+    /// The months whose water did not settle, from 0 for January.
+    pub unsettled: Vec<usize>,
 }
 
 /// The planet on one grid, and the fields that each stage adds.
@@ -2327,5 +2329,11 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         }
         std::fs::write(path, text).expect("dump");
     }
-    Climate { n, fields, times }
+    let unsettled = (0..12).filter(|&m| !water[m].settled).collect();
+    Climate {
+        n,
+        fields,
+        times,
+        unsettled,
+    }
 }
