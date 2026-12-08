@@ -145,8 +145,8 @@ pub struct StyleState {
     unit: Option<(RasterId, String)>,
     /// The layer and the band of the card in the last frame.
     stop: Option<(RasterId, usize)>,
-    /// The layer and the bits of the selected bands other than the band of
-    /// the card.
+    /// After a swipe, the layer and the bits of the selected bands other
+    /// than the band of the card.
     pub more: Option<(RasterId, u32)>,
     /// The color of the selected band that the color picker edits.
     side: Option<(RasterId, usize, Paint)>,
@@ -392,7 +392,7 @@ pub fn stops_body(
     let style = &mut state.pad.style;
     let globe = &mut state.globe;
     let mut selected = elevation::selected(&globe.preview, Some(id));
-    let mut more = style.more.filter(|m| m.0 == id).map_or(0, |m| m.1);
+    let mut more = style.more.filter(|m| m.0 == id).map(|m| m.1);
     let Some(bands) = globe.bands_mut(id) else {
         return;
     };
@@ -424,7 +424,7 @@ pub fn stops_body(
     let marker = legend.scrub.map(|i| bands.stops()[i].value);
     let dim = selected
         .filter(|_| legend.scrub.is_none())
-        .map(|_| stops::mask(selected, more));
+        .map(|_| stops::mask(selected, more.unwrap_or(0)));
     let bins = bins.as_deref().map(Vec::as_slice);
     let range = window.as_ref().map(|w| (w.lo, w.hi));
     stops::paint_histogram(
@@ -437,7 +437,7 @@ pub fn stops_body(
     if (selected, more) != before {
         style.side = None;
     }
-    style.more = Some((id, more));
+    style.more = more.map(|m| (id, m));
     // The card hides while a finger drags a stop, so that the globe shows.
     let count = bands.colors().len();
     let area = histogram.union(legend.rows);

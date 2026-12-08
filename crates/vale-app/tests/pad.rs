@@ -7781,8 +7781,9 @@ fn a_stop_drag_slows_when_the_finger_moves_sideways() {
     h.state_mut().globe.map.bands = bands.clone();
     h.run_steps(2);
     // The same drag with the finger 80 points to the side moves the stop
-    // half as far, and the range gives way to the name of the speed.
-    let side = from + vec2(80.0, 0.0);
+    // half as far, and the range gives way to the name of the speed. A
+    // drag that starts to the right is a swipe of the row.
+    let side = from - vec2(80.0, 0.0);
     hold_through(&mut h, &[from, side, side - vec2(0.0, 12.0)]);
     let half = place(&h) - start;
     let texts = painted_texts(&h);
@@ -8062,9 +8063,11 @@ fn a_swipe_to_the_right_adds_a_band_to_the_selection() {
         (h.state().globe.preview.selected, more.map_or(0, |m| m.1))
     };
 
-    // With no selection, a swipe selects the band.
+    // With no selection, a swipe selects the band, and the selection
+    // stays a selection of a swipe.
     swipe_band(&mut h, index);
     assert_eq!(selection(&h), (Some((height, index)), 0));
+    assert_eq!(h.state().pad.style.more, Some((height, 0)));
     assert!(control(&h, BAND_NAME).is_some());
 
     // A swipe on another band adds it, and the card goes to it.
@@ -8081,10 +8084,38 @@ fn a_swipe_to_the_right_adds_a_band_to_the_selection() {
     assert_eq!(selection(&h), (Some((height, index)), 0));
     assert!(control(&h, BAND_NAME).is_some());
 
+    // A swipe from the value of a stop adds the band and does not move
+    // the stop.
+    let stops = h.state().globe.map.bands.stops().to_vec();
+    let from = seam(&h, index + 1) - vec2(0.0, 8.0);
+    drag(&mut h, from, from + vec2(120.0, 0.0), None);
+    assert_eq!(selection(&h), (Some((height, index + 1)), 1 << index));
+    assert_eq!(h.state().globe.map.bands.stops(), &stops[..]);
+
     // A tap selects only one band.
-    swipe_band(&mut h, index + 1);
     tap_handle(&mut h, index + 2);
     assert_eq!(selection(&h), (Some((height, index + 2)), 0));
+    assert_eq!(h.state().pad.style.more, None);
+
+    // A picture of a swipe that adds a band to a selection of two.
+    swipe_band(&mut h, index + 1);
+    let row = band_rect(&h, index);
+    let from = pos2(row.left() + row.width() * 0.6, row.center().y);
+    touch(&mut h, egui::TouchPhase::Start, from, None);
+    h.step();
+    for i in 1..=4 {
+        let at = from + vec2(10.0 * i as f32, 0.0);
+        touch(&mut h, egui::TouchPhase::Move, at, None);
+        h.step();
+    }
+    screenshot::save(&mut h, "pad-band-swipe");
+    touch(&mut h, egui::TouchPhase::End, from + vec2(40.0, 0.0), None);
+    h.run_steps(3);
+    let all = vale_app::ui::pad::stops::mask(
+        h.state().globe.preview.selected.map(|s| s.1),
+        selection(&h).1,
+    );
+    assert_eq!(all, 1 << index | 1 << (index + 1) | 1 << (index + 2));
 }
 
 #[test]

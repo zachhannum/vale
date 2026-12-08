@@ -3,12 +3,13 @@
 
 use std::ops::Range;
 
-use eframe::egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, Sense, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, Response, Sense, pos2, vec2};
 use vale_store::{FrameId, RasterDisplay, RasterId};
 use vale_terrain::{Bands, MAX_BANDS, MIN_BAND};
 
 use super::geometry::TOUCH;
 use super::icons::{self, Icon};
+use super::motion;
 use super::number::speed;
 use super::theme;
 use super::widgets::{self, Controls, PANEL_ROW};
@@ -262,8 +263,9 @@ pub fn paint_histogram(
 /// cells touch, and the value of each stop between the two ends is on the
 /// seam between its two bands. A row shows the name of its band and its
 /// share of the area in `bins`, the area of each level bin. `selected` is
-/// the band of the card, and `more` has the bits of the other selected
-/// bands. A tap on a row or on the value of the stop at its lower edge
+/// the band of the card. After a swipe, `more` has the bits of the other
+/// selected bands, and the rows of the selection have the tint of the
+/// selected rows of a list. After a tap, `more` is `None`. A tap on a row or on the value of the stop at its lower edge
 /// selects only that band, or clears the selection if the band has the
 /// card. A swipe to the right on a row adds the band to the selection or
 /// removes it. A drag on the value of a
@@ -277,7 +279,7 @@ pub fn legend(
     controls: &mut Controls,
     bands: &mut Bands,
     selected: &mut Option<usize>,
-    more: &mut u32,
+    more: &mut Option<u32>,
     display: RasterDisplay,
     unit: &str,
     bins: Option<&[f64]>,
@@ -291,10 +293,9 @@ pub fn legend(
         *selected = None;
     }
     let bits = |r: &Range<usize>| (r.start..r.end).fold(0u32, |m, i| m | 1 << i);
-    *more &= bits(&shown);
-    if selected.is_none() {
-        *more = 0;
-    }
+    *more = more
+        .filter(|_| selected.is_some())
+        .map(|m| m & bits(&shown));
     let row_rect = |i: usize| {
         let top = rows.top() + (shown.end - 1 - i) as f32 * PANEL_ROW;
         Rect::from_min_size(pos2(rows.left(), top), vec2(rows.width(), PANEL_ROW))
@@ -305,12 +306,20 @@ pub fn legend(
             false => Rect::NOTHING,
         })
         .collect();
-    let toggle = |selected: &mut Option<usize>, more: &mut u32, i: usize| {
+    let toggle = |selected: &mut Option<usize>, more: &mut Option<u32>, i: usize| {
         *selected = (*selected != Some(i)).then_some(i);
-        *more = 0;
+        *more = None;
+    };
+    // A press that moves to the right first is a swipe of the row under
+    // the start of the press.
+    let origin = ui.input(|i| i.pointer.press_origin());
+    let row_at = |at: Option<Pos2>| {
+        let at = at?;
+        (shown.start..shown.end).find(|&i| row_of[i].contains(at))
     };
 
     // A swipe to the right on a row: its band and its move.
+    let swipes = |m: egui::Vec2| widgets::sideways(m) && m.x > 0.0;
     let mark_id = ui.id().with("stops-mark");
     let mut mark: Option<(usize, f32)> = ui.data(|d| d.get_temp(mark_id));
     let mut down = vec![false; count];
@@ -320,32 +329,9 @@ pub fn legend(
             toggle(selected, more, i);
         }
         down[i] = row.is_pointer_button_down_on();
-        let took = widgets::take_drag(ui, &row, |m| widgets::sideways(m) && m.x > 0.0);
-        if took {
+        if widgets::take_drag(ui, &row, swipes) {
             mark = Some((i, 0.0));
         }
-        let Some((_, shift)) = mark.filter(|m| m.0 == i) else {
-            continue;
-        };
-        if took || row.dragged() {
-            let moved = ui.input(|i| Some(i.pointer.interact_pos()? - i.pointer.press_origin()?));
-            let dx = moved.map_or(0.0, |d| d.x);
-            mark = Some((i, dx.clamp(0.0, widgets::SWIPE_SELECT)));
-        } else {
-            // The finger is up: a swipe past the middle adds the band or
-            // removes it.
-            if shift >= widgets::SWIPE_SELECT / 2.0 {
-                swipe_band(selected, more, i);
-            }
-            mark = None;
-        }
-        ui.ctx().request_repaint();
-    }
-    match mark {
-        Some(m) => ui.data_mut(|d| {
-            d.insert_temp(mark_id, m);
-        }),
-        None => ui.data_mut(|d| d.remove::<(usize, f32)>(mark_id)),
     }
 
     // The button of the selected row.
@@ -355,7 +341,8 @@ pub fn legend(
     };
     let full = count >= MAX_BANDS;
     let mut add = None;
-    if let Some(band) = selected.filter(|_| !full && *more == 0) {
+    let one = more.is_none_or(|m| m == 0);
+    if let Some(band) = selected.filter(|_| !full && one) {
         let value = middle(bands, band);
         let can = bands.clone().add(value).is_some();
         let resp = widgets::icon_button_at(
@@ -372,7 +359,7 @@ pub fn legend(
             && let Some(index) = bands.add(value)
         {
             *selected = Some(index);
-            *more = 0;
+            *more = None;
         }
     }
 
@@ -391,7 +378,6 @@ pub fn legend(
     let pill_left = rows.left() + CELL + PILL_GAP;
     let scrub_id = ui.id().with("stops-scrub");
     let mut scrub: Option<Scrub> = ui.data(|d| d.get_temp(scrub_id));
-    let origin = ui.input(|i| i.pointer.press_origin());
     let mut dragging = false;
     let inner = bands.stops().len().saturating_sub(1);
     // The color cells, 44 points wide into the margin at their left. The
@@ -415,24 +401,36 @@ pub fn legend(
     }
     let stops_shown = shown.start + 1..inner.min(shown.end);
     for (i, cell) in cells.iter().enumerate() {
-        let Some(cell) = cell.as_ref().filter(|_| stops_shown.contains(&i)) else {
+        let Some(cell) = cell.as_ref() else {
             continue;
         };
         let value = bands.stops()[i].value;
-        let w = pill_width(ui, value, false);
-        let hit = Rect::from_center_size(
-            pos2(pill_left + w / 2.0, seam(i)),
-            vec2((w + 16.0).max(44.0), 44.0),
-        );
-        let resp = widgets::tap_area(ui, controls, hit, &stop_name(i), true);
-        if resp.clicked() {
+        let pill = stops_shown.contains(&i).then(|| {
+            let w = pill_width(ui, value, false);
+            let hit = Rect::from_center_size(
+                pos2(pill_left + w / 2.0, seam(i)),
+                vec2((w + 16.0).max(44.0), 44.0),
+            );
+            widgets::tap_area(ui, controls, hit, &stop_name(i), true)
+        });
+        if pill.as_ref().is_some_and(Response::clicked) {
             toggle(selected, more, i);
         }
-        if bands.fixed(i) {
-            continue;
-        }
-        for resp in [&resp, cell] {
-            let taken = widgets::take_drag(ui, resp, |_| true);
+        let moves = pill.is_some() && !bands.fixed(i);
+        for resp in pill.iter().chain([cell]) {
+            // A drag to the right is a swipe, and each other drag moves
+            // the stop.
+            let mut swipe = false;
+            let taken = widgets::take_drag(ui, resp, |m| {
+                swipe = swipes(m);
+                !swipe && moves
+            });
+            if swipe && let Some(row) = row_at(origin) {
+                mark = Some((row, 0.0));
+            }
+            if !moves {
+                continue;
+            }
             if taken && let Some(origin) = origin {
                 scrub = Some(Scrub {
                     index: i,
@@ -461,6 +459,29 @@ pub fn legend(
             }
         }
     }
+    if let Some((i, shift)) = mark {
+        if ui.input(|i| i.pointer.primary_down()) {
+            let moved = ui.input(|i| Some(i.pointer.interact_pos()? - i.pointer.press_origin()?));
+            let dx = moved.map_or(0.0, |d| d.x);
+            mark = Some((i, dx.clamp(0.0, widgets::SWIPE_SELECT)));
+        } else {
+            // The finger is up: a swipe past the middle adds the band or
+            // removes it.
+            if shift >= widgets::SWIPE_SELECT / 2.0 {
+                let mut others = more.unwrap_or(0);
+                swipe_band(selected, &mut others, i);
+                *more = selected.map(|_| others);
+            }
+            mark = None;
+        }
+        ui.ctx().request_repaint();
+    }
+    match mark {
+        Some(m) => ui.data_mut(|d| {
+            d.insert_temp(mark_id, m);
+        }),
+        None => ui.data_mut(|d| d.remove::<(usize, f32)>(mark_id)),
+    }
     let scrub = scrub.filter(|_| dragging);
     let note = scrub.and_then(|s| s.note);
     let scrub = scrub.map(|s| s.index);
@@ -472,38 +493,30 @@ pub fn legend(
     let painter = ui.painter().clone();
     let list = bands.bands();
     let shown = shown.start..shown.end.min(list.len());
-    let all = mask(*selected, *more);
-    // The rows of a selection of more than one band have the tint of a
-    // selected row of a list. A swipe fades the tint in or out.
-    let tint = |t: f32| theme::ACCENT.gamma_multiply(0.25 * t);
+    let all = mask(*selected, more.unwrap_or(0));
+    // A swipe moves the row with the finger, and the row springs back, as
+    // a row of a list.
+    let ctx = ui.ctx().clone();
+    let shift: Vec<f32> = (0..count)
+        .map(|i| {
+            let id = ui.id().with(("stops-shift", i));
+            match mark {
+                Some((m, dx)) if m == i => {
+                    motion::set(&ctx, id, dx);
+                    dx
+                }
+                _ => motion::points(&ctx, id, 0.0, motion::SNAPPY),
+            }
+        })
+        .collect();
+    let painter = painter.with_clip_rect(ui.clip_rect().intersect(rows));
     for i in shown.clone() {
-        let row = row_of[i];
+        let row = row_of[i].translate(vec2(shift[i], 0.0));
         let radius = theme::row_radius(row);
-        let on = all & 1 << i != 0;
-        let fade = mark
-            .filter(|m| m.0 == i)
-            .map(|(_, shift)| shift / widgets::SWIPE_SELECT);
-        if let Some(t) = fade {
-            let t = if on { 1.0 - t } else { t };
-            painter.rect_filled(row, radius, theme::raise());
-            painter.rect_filled(row, radius, tint(t));
-        } else if on && all.count_ones() > 1 {
-            // The rows of selected bands next to each other make one shape.
-            let r = radius as u8;
-            let up = if (all >> i) & 2 != 0 { 0 } else { r };
-            let down = if i > 0 && all & 1 << (i - 1) != 0 {
-                0
-            } else {
-                r
-            };
-            let corners = CornerRadius {
-                nw: up,
-                ne: up,
-                sw: down,
-                se: down,
-            };
-            painter.rect_filled(row, corners, tint(1.0));
-        } else if on || down[i] {
+        if all & 1 << i != 0 && more.is_some() {
+            let tint = theme::ACCENT.gamma_multiply(0.25);
+            painter.rect_filled(row, radius, tint);
+        } else if *selected == Some(i) || down[i] {
             painter.rect_filled(row, radius, theme::raise());
         }
         let cell = Rect::from_min_size(row.min, vec2(CELL, row.height()));
@@ -520,13 +533,14 @@ pub fn legend(
     let areas = areas.as_deref();
     let total: f64 = areas.map_or(0.0, |a| a.iter().sum());
     for (i, &row) in row_of.iter().enumerate().take(shown.end).skip(shown.start) {
+        let row = row.translate(vec2(shift[i], 0.0));
         let name = bands.name(i);
         let right = match add {
             Some((band, rect)) if band == i => rect.left() - 4.0,
             _ => row.right() - SHARE_PAD - SHARE_WIDTH - 4.0,
         };
         if !name.is_empty() {
-            let left = pill_left + PILL_PAD;
+            let left = pill_left + PILL_PAD + shift[i];
             let mut job = egui::text::LayoutJob::simple_singleline(
                 name.to_string(),
                 theme::font(14.0),
