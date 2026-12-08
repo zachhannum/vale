@@ -17,7 +17,7 @@ use isotherm_fields::{Field, Output};
 use isotherm_world::World;
 
 use crate::circulation::east_north;
-use crate::grid::{Vector, dot};
+use crate::grid::{Vector, add, dot, scale};
 use crate::{Grid, Params, Setup};
 
 /// The freezing point of sea water, in K.
@@ -511,7 +511,16 @@ impl Balance {
     /// Ice parts the surface from the mixed layer, so an ice-covered sea
     /// has the heat capacity of the air and the ice (Wagner and Eisenman
     /// 2015).
-    pub fn new(p: &Planet, tune: &Tune, ice: &[f64], exchange: &[f64]) -> Balance {
+    /// `wind` is the yearly mean east wind, in m/s. It carries the heat of
+    /// the air along the latitude circles (Seager et al. 2002). The heat
+    /// that the mean meridional flow carries is in the diffusion.
+    pub fn new(
+        p: &Planet,
+        tune: &Tune,
+        ice: &[f64],
+        exchange: &[f64],
+        wind: Option<&[f64]>,
+    ) -> Balance {
         let s = &p.setup;
         let cells = p.len();
         let reference = p.reference_k;
@@ -550,6 +559,24 @@ impl Balance {
                 }
             })
             .collect();
+        let advection: Vec<[f64; 4]> = (0..cells)
+            .map(|i| {
+                let Some(east) = wind else {
+                    return [0.0; 4];
+                };
+                let u = |j: usize| scale(p.east[j], east[j]);
+                std::array::from_fn(|k| {
+                    let e = &p.grid.edges(i)[k];
+                    let j = e.neighbor as usize;
+                    let un = dot(scale(add(u(i), u(j)), 0.5), e.normal);
+                    if un < 0.0 {
+                        -un * e.length / s.radius_m * air[i]
+                    } else {
+                        0.0
+                    }
+                })
+            })
+            .collect();
         let ground = s.params.land_capacity;
         let mixed: Vec<Option<f64>> = (0..cells)
             .map(|i| {
@@ -566,6 +593,7 @@ impl Balance {
             &p.grid,
             &conductance,
             &seasonal,
+            &advection,
             &vec![b; cells],
             &ebm::Layers {
                 air: &air,
@@ -775,7 +803,7 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
     let first: Vec<f64> = (0..cells)
         .map(|i| surface_exchange(&p, p.reference_k - tune.surface_lapse * s.height_m[i]))
         .collect();
-    let mut balance = Balance::new(&p, tune, &vec![0.0; cells], &first);
+    let mut balance = Balance::new(&p, tune, &vec![0.0; cells], &first, None);
     let mut fix: [Vec<f64>; 12] = std::array::from_fn(|_| vec![0.0; cells]);
     lap("balance", &mut times);
     let mut anomaly = vec![0.0; cells];
@@ -1042,7 +1070,13 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                         (balance.exchange[i] - land[i]) * (t.sea_level_k[m][i] - t.air_k[m][i]);
                 }
             }
-            balance = Balance::new(&p, tune, &ice_share, &land);
+            let east_year: Vec<f64> = (0..cells)
+                .map(|i| months.iter().map(|m| m.east[i]).sum::<f64>() / 12.0)
+                .collect();
+            let wind = std::env::var("DIAG_NOADV")
+                .is_err()
+                .then_some(east_year.as_slice());
+            balance = Balance::new(&p, tune, &ice_share, &land, wind);
             heat = sea::overturning(&p, tune, &ice_share);
         }
         let absorbed: [Vec<f64>; 12] = std::array::from_fn(|m| {

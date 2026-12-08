@@ -88,12 +88,16 @@ pub fn synthesize(mean: &[f64], harmonics: &[Vec<(f64, f64)>]) -> [Vec<f64>; 12]
 impl Ebm {
     /// Factors the operators. `conductance` gives `D L / d` for each edge of
     /// each cell in W/K on the unit sphere, for the mean and for the
-    /// harmonics. `b` is the longwave feedback in W/(m² K), and `omega` the
+    /// harmonics. `advection` gives the inflow of air through each edge of
+    /// each cell times the heat capacity of the air, in W/K on the unit
+    /// sphere. `b` is the longwave feedback in W/(m² K), and `omega` the
     /// angular rate of the year.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         grid: &Grid,
         conductance: &[[f64; 4]],
         seasonal_conductance: &[[f64; 4]],
+        advection: &[[f64; 4]],
         b: &[f64],
         layers: &Layers,
         omega: f64,
@@ -140,9 +144,9 @@ impl Ebm {
             for i in 0..cells {
                 let mut diag = area[i] * b[i];
                 let mut row = vec![];
-                for (e, c) in grid.edges(i).iter().zip(&cond[i]) {
-                    diag += c;
-                    row.push((e.neighbor as usize, -c));
+                for ((e, c), a) in grid.edges(i).iter().zip(&cond[i]).zip(&advection[i]) {
+                    diag += c + a;
+                    row.push((e.neighbor as usize, -c - a));
                 }
                 let g = layers.exchange[i];
                 if let Some(j) = sea[i] {
