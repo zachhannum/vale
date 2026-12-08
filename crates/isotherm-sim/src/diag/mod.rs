@@ -77,6 +77,13 @@ pub struct Tune {
     pub polar_hpa: f64,
     /// The power of the share of sea in the depth of a subpolar low.
     pub low_sea_power: f64,
+    /// The share of the yearly contrast in the contrast that sets the
+    /// depth of a subpolar low, and the power of that contrast in the
+    /// depth. The depth grows less than in proportion to the contrast. With
+    /// observed temperatures, the values put the zonal trough of the south
+    /// at 65 to 70° S, 29 to 31 hPa below the highs, as in ERA5.
+    pub low_year_share: f64,
+    pub low_contrast_power: f64,
     /// The contrast from the tropics to the pole at which the belts have
     /// their pressure.
     pub reference_contrast: f64,
@@ -191,11 +198,13 @@ impl Default for Tune {
             hadley_shift: 0.3,
             hadley_scale: 0.92,
             hadley_mixing: 2.0,
-            ferrel_deg: 30.0,
+            ferrel_deg: 34.0,
             high_hpa: 8.0,
-            low_hpa: 30.0,
+            low_hpa: 40.0,
             polar_hpa: 5.0,
             low_sea_power: 2.0,
+            low_year_share: 1.0,
+            low_contrast_power: 0.5,
             reference_contrast: 0.15,
             ocean_high_hpa: 6.0,
             high_width_deg: 15.0,
@@ -276,6 +285,8 @@ settings!(
     low_hpa,
     polar_hpa,
     low_sea_power,
+    low_year_share,
+    low_contrast_power,
     reference_contrast,
     ocean_high_hpa,
     high_width_deg,

@@ -357,6 +357,14 @@ pub fn month(
     // pressure north of the equator less that south of it is about 5 hPa in
     // January and −1 hPa in July (ERA5).
     let strength = [0, 1].map(|h| (month_c[h] / tune.reference_contrast).max(0.0));
+    // The storm tracks keep most of their strength through the year
+    // (Trenberth 1991), so the depth of a subpolar low follows a blend of
+    // the contrast of the month and of the year.
+    let year_c = contrast(&(0..cells).map(|i| profile_year.at(p.lat[i])).collect::<Vec<_>>());
+    let low_strength = [0, 1].map(|h| {
+        let c = (1.0 - tune.low_year_share) * month_c[h] + tune.low_year_share * year_c[h];
+        (c / tune.reference_contrast).max(0.0).powf(tune.low_contrast_power)
+    });
     let gamma = tune.thermal_hpa_per_k;
     let edge_t = highs.map(|h| profile_t.at(h));
     let warmest = profile_t.max_between(highs[1], highs[0]);
@@ -376,10 +384,10 @@ pub fn month(
         };
         let k = [
             (-std::f64::consts::FRAC_PI_2, tune.polar_hpa * strength[1]),
-            (lows[1], -low_depth[1] * strength[1] * over_sea),
+            (lows[1], -low_depth[1] * low_strength[1] * over_sea),
             (highs[1], tune.high_hpa * strength[1]),
             (highs[0], tune.high_hpa * strength[0]),
-            (lows[0], -low_depth[0] * strength[0] * over_sea),
+            (lows[0], -low_depth[0] * low_strength[0] * over_sea),
             (std::f64::consts::FRAC_PI_2, tune.polar_hpa * strength[0]),
         ];
         let mut v = if lat > highs[1] && lat < highs[0] {
