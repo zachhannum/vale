@@ -107,22 +107,67 @@ fn trough_latitudes(p: &Planet, t: &[f64]) -> [f64; LON_BINS] {
     })
 }
 
-/// The zonal means of `x` in bands of 2° of latitude.
+/// The zonal means of `x` in bands of 2° of latitude, linear in the
+/// latitude between the centers of the bands, so that the gradient of the
+/// result has no steps.
 pub fn zonal(p: &Planet, x: &[f64]) -> Vec<f64> {
+    zonal_smooth(p, x, 0.0)
+}
+
+/// The zonal means of `x` as in [`zonal`], with a running mean over
+/// `half_m` to each side, in m.
+pub fn zonal_smooth(p: &Planet, x: &[f64], half_m: f64) -> Vec<f64> {
     const BANDS: usize = 90;
+    const WIDTH: f64 = 180.0 / BANDS as f64;
     let mut s = vec![[0.0f64; 2]; BANDS];
     let areas = p.grid.areas();
-    let band = |lat: f64| (((lat.to_degrees() + 90.0) / 2.0) as usize).min(BANDS - 1);
+    let band = |lat: f64| (((lat.to_degrees() + 90.0) / WIDTH) as usize).min(BANDS - 1);
     for i in 0..p.len() {
         let b = band(p.lat[i]);
         s[b][0] += x[i] * areas[i];
         s[b][1] += areas[i];
     }
-    let means: Vec<f64> = s
+    // Fill the bands with no cell from their nearest neighbors.
+    let mut means: Vec<Option<f64>> = s
         .iter()
-        .map(|v| if v[1] > 0.0 { v[0] / v[1] } else { f64::NAN })
+        .map(|v| (v[1] > 0.0).then(|| v[0] / v[1]))
         .collect();
-    (0..p.len()).map(|i| means[band(p.lat[i])]).collect()
+    while means.iter().any(Option::is_none) {
+        let last = means.clone();
+        for b in 0..BANDS {
+            if last[b].is_none() {
+                let below = b.checked_sub(1).and_then(|k| last[k]);
+                let above = last.get(b + 1).copied().flatten();
+                means[b] = below.or(above);
+            }
+        }
+    }
+    let mut means: Vec<f64> = means.into_iter().map(|v| v.unwrap_or(0.0)).collect();
+    let half = (half_m / p.setup.radius_m).to_degrees() / WIDTH;
+    if half >= 0.5 {
+        let k = half.round() as isize;
+        let raw = means.clone();
+        for (b, m) in means.iter_mut().enumerate() {
+            let (mut sum, mut n) = (0.0, 0.0);
+            for d in -k..=k {
+                let j = b as isize + d;
+                if (0..BANDS as isize).contains(&j) {
+                    sum += raw[j as usize];
+                    n += 1.0;
+                }
+            }
+            *m = sum / n;
+        }
+    }
+    (0..p.len())
+        .map(|i| {
+            let y = (p.lat[i].to_degrees() + 90.0) / WIDTH - 0.5;
+            let b0 = (y.floor().max(0.0) as usize).min(BANDS - 1);
+            let b1 = (b0 + 1).min(BANDS - 1);
+            let s = (y - b0 as f64).clamp(0.0, 1.0);
+            means[b0] + s * (means[b1] - means[b0])
+        })
+        .collect()
 }
 
 /// A smooth curve through the knots `(latitude, value)`, sorted by

@@ -683,10 +683,20 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
             let z = wind::zonal(&p, &months[m].pressure);
             (0..cells).map(|i| months[m].pressure[i] - z[i]).collect()
         });
-        let growth: [Vec<f64>; 12] =
-            std::array::from_fn(|m| water::growth_rates(&p, tune, &wind::zonal(&p, &air_sl[m])));
-        let k: [Vec<f64>; 12] =
-            std::array::from_fn(|m| water::diffusivity(&p, tune, &wind::zonal(&p, &air_sl[m])));
+        let growth: [Vec<f64>; 12] = std::array::from_fn(|m| {
+            water::growth_rates(
+                &p,
+                tune,
+                &wind::zonal_smooth(&p, &air_sl[m], tune.eddy_length_m),
+            )
+        });
+        let k: [Vec<f64>; 12] = std::array::from_fn(|m| {
+            water::diffusivity(
+                &p,
+                tune,
+                &wind::zonal_smooth(&p, &air_sl[m], tune.eddy_length_m),
+            )
+        });
         let mut store = water::Store {
             soil: vec![tune.soil_mm / 2.0; cells],
             snow: vec![0.0; cells],
