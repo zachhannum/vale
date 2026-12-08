@@ -354,6 +354,7 @@ pub fn month(
     // cooling, and the subcloud layer entrains at that speed.
     let entrain = air::RADIATIVE_COOLING_K_S / (s.gravity / s.params.cp - s.lapse);
     let above = (-air::SUBCLOUD_M / s.params.humidity_depth_m).exp();
+    let ten_m = super::wind::land_ratio(tune);
     for i in 0..cells {
         let t = input.t_air[i];
         let (_, dqs) = saturation(t, ps * s.air_mass[i]);
@@ -372,8 +373,31 @@ pub fn month(
                 net -= FUSION * melt;
             }
             let delta = dqs * ps / 0.622;
-            let potential =
-                s.params.priestley_taylor * delta / (delta + gamma) * net.max(0.0) / LATENT;
+            let potential = if tune.surface_resistance > 0.0 {
+                // Penman-Monteith (Monteith 1965), `λE = (Δ A + ρ c_p D / r_a)
+                // / (Δ + γ (1 + r_s / r_a))`, with the deficit `D` of the air
+                // that makes a wet surface evaporate at the rate of Priestley
+                // and Taylor (1972): `ρ c_p D / r_a = (α − 1) Δ A`. So
+                // `λE = α Δ A / (Δ + γ (1 + r_s / r_a))`. The aerodynamic
+                // resistance is that of the reference surface, `r_a = 208 /
+                // u₂`, with the 2 m wind `u₂ = 0.748 u₁₀` (Allen et al. 1998,
+                // FAO-56, equations 4 and 47). The stomata close in the cold
+                // and in the heat: the conductance falls by `1 − 0.0016 (298 −
+                // T)²` (Jarvis 1976; Noilhan and Planton 1989). Snow has no
+                // surface resistance.
+                let u2 = 0.748 * speed * ten_m;
+                let ra = 208.0 / u2.max(0.5);
+                let rs = if store.snow[i] > 0.0 {
+                    0.0
+                } else {
+                    let open = 1.0 - 0.0016 * (298.0 - t).powi(2);
+                    tune.surface_resistance / open.max(1e-3)
+                };
+                s.params.priestley_taylor * delta / (delta + gamma * (1.0 + rs / ra)) * net.max(0.0)
+                    / LATENT
+            } else {
+                s.params.priestley_taylor * delta / (delta + gamma) * net.max(0.0) / LATENT
+            };
             potential_day[i] = potential * DAY;
             let wet = (store.soil[i] / (0.75 * input.capacity[i])).min(1.0);
             let melt_wet = if store.snow[i] > 0.0 { 1.0 } else { wet };

@@ -7,7 +7,7 @@
 //! gradient, the Coriolis force, and a linear friction.
 
 use super::{Planet, Tune};
-use crate::grid::{Vector, dot};
+use crate::grid::{Vector, add, dot, scale};
 use crate::solver::Solver;
 
 /// The gas constant of dry air, in J/(kg K).
@@ -275,6 +275,7 @@ pub fn month(
     sea_share: &[f64],
     friction: &[f64],
     drag: &[f64],
+    barrier: &[Barrier],
     t: &[f64],
     t_year: &[f64],
     dryness: &[f64],
@@ -577,7 +578,7 @@ pub fn month(
         pressure[i] += thermal[i];
     }
     let friction = &drag_friction(p, tune, &pressure, friction, drag);
-    let (east, north, cross_east, cross_north) = winds(p, tune, &pressure, friction);
+    let (east, north, cross_east, cross_north) = winds(p, tune, &pressure, friction, barrier);
     // The inflow of a dry heat low rises and returns within the mixed layer,
     // which is well mixed in its humidity, so it converges no water (Rácz
     // and Smith 1999; Parker et al. 2005).
@@ -586,7 +587,7 @@ pub fn month(
     } else {
         gill(p, tune, friction, &dry_low)
     };
-    let (_, _, shallow_east, shallow_north) = winds(p, tune, &dry_low, friction);
+    let (_, _, shallow_east, shallow_north) = winds(p, tune, &dry_low, friction, barrier);
     if std::env::var("DIAG_HIGHS").is_ok() {
         eprintln!(
             "highs crest {:.1} trough {:.1} highs {:.1} {:.1} lows {:.1} {:.1} width {:.1} {:.1}",
@@ -731,13 +732,85 @@ pub fn friction(p: &Planet, tune: &Tune, smoother: &mut Smoother) -> Vec<f64> {
         .collect()
 }
 
+/// The mountain step that blocks the low air of a cell.
+#[derive(Clone, Copy, Default)]
+pub struct Barrier {
+    /// The unit normal from the cell toward the step, east and north.
+    pub normal: [f64; 2],
+    /// The height of the step, in m.
+    pub step_m: f64,
+    /// The share of the full blocking that reaches the cell.
+    pub weight: f64,
+}
+
+/// The mountain step that blocks the low air of each cell. Stable air below
+/// the dividing streamline at `Δh − U/N` cannot climb a step of height `Δh`
+/// (Sheppard 1956; Smith 1979). The blocking reaches upstream over the
+/// deformation radius `N Δh / f` (Pierrehumbert and Wyman 1985), here
+/// `N Δh / √(f² + r²)` with the friction `r`, as the spread of the Gill
+/// response. Each cell takes the face of the step nearest in units of that
+/// radius, on the low side of the face.
+pub fn barriers(p: &Planet, tune: &Tune, friction: &[f64]) -> Vec<Barrier> {
+    let s = &p.setup;
+    let cells = p.len();
+    let mut out = vec![Barrier::default(); cells];
+    if tune.barrier_reach <= 0.0 {
+        return out;
+    }
+    // The faces of the steps: the midpoint, the normal uphill and the height.
+    let mut faces = Vec::new();
+    for i in 0..cells {
+        for e in p.grid.edges(i) {
+            let j = e.neighbor as usize;
+            let step = s.height_m[j] - s.height_m[i];
+            if step > 100.0 {
+                let c = add(p.grid.center(i), p.grid.center(j));
+                let c = scale(c, 1.0 / dot(c, c).sqrt());
+                let f = 2.0 * s.omega * p.lat[i].sin();
+                let reach = tune.barrier_reach * tune.buoyancy * step / friction[i].hypot(f);
+                faces.push((c, e.normal, step, reach));
+            }
+        }
+    }
+    for i in 0..cells {
+        let ci = p.grid.center(i);
+        let mut best = 0.0;
+        for &(c, n, step, reach) in &faces {
+            let d = add(ci, scale(c, -1.0));
+            // The cell must lie on the low side of the face.
+            if dot(d, n) >= 0.0 {
+                continue;
+            }
+            let dist = dot(ci, c).clamp(-1.0, 1.0).acos() * s.radius_m;
+            let w = (-dist / reach).exp();
+            if w > best {
+                let (nx, ny) = (dot(n, p.east[i]), dot(n, p.north[i]));
+                let len = nx.hypot(ny);
+                if len > 0.0 {
+                    best = w;
+                    out[i] = Barrier {
+                        normal: [nx / len, ny / len],
+                        step_m: step,
+                        weight: w,
+                    };
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The surface wind of the pressure anomaly `p_hpa` with the friction of
-/// each cell.
+/// each cell. Where a mountain step blocks the air that flows toward it,
+/// the flow along the step balances the pressure gradient along the step
+/// with the friction, and the pressure that piles up against the step
+/// balances the Coriolis force: `u_s = −(∂p/∂s) / (ρ r)`.
 pub fn winds(
     p: &Planet,
     tune: &Tune,
     p_hpa: &[f64],
     friction: &[f64],
+    barrier: &[Barrier],
 ) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
     let s = &p.setup;
     let cells = p.len();
@@ -761,6 +834,22 @@ pub fn winds(
         // The part across the isobars, toward low pressure.
         cross_east[i] = tune.surface_wind * (-r * px) / det;
         cross_north[i] = tune.surface_wind * (-r * py) / det;
+        let b = barrier[i];
+        let speed = east[i].hypot(north[i]);
+        let toward = east[i] * b.normal[0] + north[i] * b.normal[1];
+        if b.weight > 0.0 && toward > 0.0 {
+            // The share of the air below the dividing streamline, times the
+            // share of the flow that heads into the step.
+            let froude = toward / (tune.buoyancy * b.step_m);
+            let share = b.weight * (1.0 - froude).max(0.0) * toward / speed;
+            let (sx, sy) = (-b.normal[1], b.normal[0]);
+            let along = tune.surface_wind * -(px * sx + py * sy) / (rho * r);
+            let (we, wn) = (along * sx, along * sy);
+            east[i] += share * (we - east[i]);
+            north[i] += share * (wn - north[i]);
+            cross_east[i] += share * (we - cross_east[i]);
+            cross_north[i] += share * (wn - cross_north[i]);
+        }
     }
     (east, north, cross_east, cross_north)
 }

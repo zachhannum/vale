@@ -139,6 +139,13 @@ pub struct Tune {
     /// takes the friction layer.
     pub ekman_viscosity: f64,
     pub inflow_top_m: f64,
+    /// The reach of the blocking of the low air by a mountain step, as a
+    /// share of the deformation radius `N Δh / √(f² + r²)`. Zero turns the
+    /// blocking off.
+    pub barrier_reach: f64,
+    /// The bulk surface resistance of land to evaporation, in s/m, at the
+    /// best temperature. Zero takes Priestley and Taylor (1972).
+    pub surface_resistance: f64,
     /// The smallest eddy diffusivity, in m²/s, and the mixing length of
     /// the eddies, in m.
     pub eddy_min: f64,
@@ -222,6 +229,8 @@ impl Default for Tune {
             thermal_hpa_per_k: 1.0,
             heat_low_boost: 1.0,
             cold_high_boost: 0.7,
+            barrier_reach: 1.0,
+            surface_resistance: 70.0,
             friction_land: 5e-5,
             friction_sea: 2.325e-5,
             surface_wind: 0.8,
@@ -329,6 +338,8 @@ settings!(
     humidity_depth_m,
     ekman_viscosity,
     inflow_top_m,
+    barrier_reach,
+    surface_resistance,
     eddy_min,
     eddy_length_m,
     rain_hours,
@@ -1296,6 +1307,7 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
     } else {
         wind::form_drag(&p, tune)
     };
+    let barrier = wind::barriers(&p, tune, &friction);
     // The 10 m wind of a land cell for the wind of the sea law.
     let land_ratio = if std::env::var("DIAG_NOLR").is_ok() {
         1.0
@@ -1547,6 +1559,7 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                     &sea_share,
                     &friction,
                     &drag,
+                    &barrier,
                     &t_sl[m],
                     &t_year,
                     &dryness[m],
@@ -1563,7 +1576,7 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                 let mean = s.atmosphere.surface_pressure_pa / 100.0;
                 let anomaly: Vec<f64> = month.pressure.iter().map(|v| v - mean).collect();
                 let r = wind::drag_friction(&p, tune, &anomaly, &friction, &drag);
-                let (e, n, ce, cn) = wind::winds(&p, tune, &anomaly, &r);
+                let (e, n, ce, cn) = wind::winds(&p, tune, &anomaly, &r, &barrier);
                 (month.east, month.north, month.cross_east, month.cross_north) = (e, n, ce, cn);
             }
             for i in 0..cells {
