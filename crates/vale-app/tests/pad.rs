@@ -25010,10 +25010,11 @@ fn a_held_mountains_area_has_its_buttons_on_the_canvas() {
 }
 
 /// Pictures of the card of a band: one band with the line off, with the
-/// line colored from the fill, with a custom line color and its picker, and two bands.
+/// picker page of the fill, with the line colored from the fill, with a
+/// custom line color and its picker page, and two bands.
 #[test]
 fn manual_band_card_pictures() {
-    use vale_app::ui::pad::raster::{CUSTOM, FROM_FILL, LINE, LINE_COLOR};
+    use vale_app::ui::pad::raster::{CUSTOM, FILL_COLOR, FROM_FILL, LINE, LINE_COLOR};
     for size in [BOARDS[0], BOARDS[1]] {
         let tag = format!("{}x{}", size.0, size.1);
         let mut h = painted_pad(size);
@@ -25024,6 +25025,9 @@ fn manual_band_card_pictures() {
         show_stop(&mut h, index);
         tap_handle(&mut h, index);
         screenshot::save(&mut h, &format!("band-card-off-{tag}"));
+        tap(&mut h, FILL_COLOR);
+        screenshot::save(&mut h, &format!("band-card-fill-{tag}"));
+        close_picker(&mut h);
         tap(&mut h, LINE);
         tap(&mut h, FROM_FILL);
         screenshot::save(&mut h, &format!("band-card-from-fill-{tag}"));
