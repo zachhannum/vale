@@ -710,6 +710,7 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
     let mut fix: [Vec<f64>; 12] = std::array::from_fn(|_| vec![0.0; cells]);
     lap("balance", &mut times);
     let mut anomaly = vec![0.0; cells];
+    let mut upwelling = vec![0.0; cells];
     let mut ice_share = vec![0.0; cells];
     let days = s.sky.period_s() / 12.0 / 86_400.0;
     let mut out = None;
@@ -719,7 +720,7 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         // The currents hold the mixed layer `current_keep` of their anomaly
         // above the air, with the heat that they bring.
         let forcing: Vec<f64> = (0..cells)
-            .map(|i| heat[i] + balance.exchange[i] * tune.current_keep * anomaly[i])
+            .map(|i| heat[i] + upwelling[i] + balance.exchange[i] * tune.current_keep * anomaly[i])
             .collect();
         let temp = temperature(&p, tune, &balance, &cloud, &forcing, &mut fix);
         lap("temperature", &mut times);
@@ -775,6 +776,24 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
             &mut anomaly,
             &sea::current_anomaly(&p, tune, &mean, &t_year),
         );
+        let edges = [0, 1].map(|h| months.iter().map(|m| m.highs[h]).sum::<f64>() / 12.0);
+        blend(
+            &mut upwelling,
+            &sea::upwelling_heat(&p, &currents, &t_year, edges),
+        );
+        if std::env::var("DIAG_UPWELL").is_ok() {
+            let z = sea::zonal_sea(
+                &p,
+                &(0..cells)
+                    .map(|i| if s.land[i] { f64::NAN } else { upwelling[i] })
+                    .collect::<Vec<_>>(),
+            );
+            let line: Vec<String> = (-4..=4)
+                .map(|b| format!("{}:{:.1}", b * 10, z.at((b as f64 * 10.0).to_radians())))
+                .collect();
+            let min = upwelling.iter().fold(0.0f64, |a, &v| a.min(v));
+            eprintln!("upwell W/m2 {} min {min:.0}", line.join(" "));
+        }
         lap("currents", &mut times);
         // The water, two years so that the soil and the snow carry.
         let ice: [Vec<f64>; 12] = std::array::from_fn(|m| {

@@ -16,6 +16,7 @@ use crate::grid::{Vector, add, dot, normalize, scale};
 pub struct Currents {
     pub current: [Vec<Vector>; 12],
     pub upwelling: [Vec<f64>; 12],
+    pub downwelling: [Vec<f64>; 12],
 }
 
 /// Solves the gyres for the wind of each month.
@@ -28,13 +29,19 @@ pub fn currents(
     let mut c = Circulation::new(&p.grid, &p.setup, &t_k[0]);
     let mut current: [Vec<Vector>; 12] = Default::default();
     let mut upwelling: [Vec<f64>; 12] = Default::default();
+    let mut downwelling: [Vec<f64>; 12] = Default::default();
     for m in 0..12 {
         let t_c: Vec<f64> = t_k[m].iter().map(|t| t - 273.15).collect();
         c.month_end(&p.grid, &p.setup, &t_c, &east[m], &north[m]);
         current[m] = c.current().to_vec();
         upwelling[m] = c.upwelling().to_vec();
+        downwelling[m] = c.downwelling().to_vec();
     }
-    Currents { current, upwelling }
+    Currents {
+        current,
+        upwelling,
+        downwelling,
+    }
 }
 
 /// The anomaly of the sea temperature that the currents carry, in K, for
@@ -89,6 +96,53 @@ pub fn current_anomaly(p: &Planet, tune: &Tune, u: &[Vector], t: &[f64]) -> Vec<
             }
         })
         .collect()
+}
+
+/// The heat of the upwelling of each sea cell, in W/m², from the yearly
+/// sea-level temperature `t_year`, in K, and the yearly latitudes of the
+/// subtropical highs `edges`. The upwelled water is the thermocline water
+/// that the subtropical cells subduct under the highs (McCreary and Lu
+/// 1994), so it has the yearly zonal-mean temperature of the sea there.
+/// The cells give the heat back to the sea from 10° to the highs, where
+/// their heat transport converges (Klinger and Marotzke 2000), in the
+/// share of the Ekman downwelling where the surface water subducts.
+pub fn upwelling_heat(p: &Planet, c: &Currents, t_year: &[f64], edges: [f64; 2]) -> Vec<f64> {
+    let s = &p.setup;
+    let cells = p.len();
+    let sea_t: Vec<f64> = (0..cells)
+        .map(|i| if s.land[i] { f64::NAN } else { t_year[i] })
+        .collect();
+    let z = zonal_sea(p, &sea_t);
+    let sub = edges.map(|e| z.at(e));
+    let mut heat = vec![0.0; cells];
+    let mut gained = [0.0f64; 2];
+    let mut release = [0.0f64; 2];
+    let inner = 10f64.to_radians();
+    let down: Vec<f64> = (0..cells)
+        .map(|i| (0..12).map(|m| c.downwelling[m][i]).sum::<f64>() / 12.0)
+        .collect();
+    for i in 0..cells {
+        if s.land[i] {
+            continue;
+        }
+        let h = usize::from(p.lat[i] < 0.0);
+        let w = (0..12).map(|m| c.upwelling[m][i]).sum::<f64>() / 12.0;
+        heat[i] = s.params.ocean_capacity * w * (sub[h] - t_year[i]).min(0.0);
+        gained[h] -= heat[i] * p.grid.area(i);
+        if p.lat[i].abs() > inner && p.lat[i].abs() < edges[h].abs() {
+            release[h] += down[i] * p.grid.area(i);
+        }
+    }
+    for i in 0..cells {
+        if s.land[i] {
+            continue;
+        }
+        let h = usize::from(p.lat[i] < 0.0);
+        if p.lat[i].abs() > inner && p.lat[i].abs() < edges[h].abs() && release[h] > 0.0 {
+            heat[i] += gained[h] * down[i] / release[h];
+        }
+    }
+    heat
 }
 
 /// Zonal means of the finite values in bands of 2°, filled across empty

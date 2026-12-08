@@ -344,7 +344,12 @@ pub fn month(
                 for i in 0..cells {
                     let (la, lo) = p.grid.lat_lon(i);
                     let (la, lo) = (la.to_degrees(), lo.to_degrees());
-                    if !s.land[i] || la < lat || la >= lat + 3.0 || lo < v[3] || lo > v[4] {
+                    if (std::env::var("DIAG_SEA").is_err() && !s.land[i])
+                        || la < lat
+                        || la >= lat + 3.0
+                        || lo < v[3]
+                        || lo > v[4]
+                    {
                         continue;
                     }
                     let (mut adv, mut dif) = (0.0, 0.0);
