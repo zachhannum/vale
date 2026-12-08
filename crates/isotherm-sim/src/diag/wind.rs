@@ -497,8 +497,15 @@ pub fn month(
         let per_k = s.air_density * s.gravity * tune.tropopause_m
             / (std::f64::consts::PI * tune.scale_temperature_k)
             / 100.0;
+        let shallow = std::env::var("DIAG_NODEEPDRY").is_err();
         for i in 0..cells {
             thermal[i] -= per_k * (warm[i] - zw[i]);
+            // Over dry ground the inflow of the deep low also rises and
+            // returns within the deep dry mixed layer, as that of the heat
+            // low does, and converges no water.
+            if shallow && s.land[i] {
+                dry_low[i] -= dryness[i] * per_k * warm[i];
+            }
         }
     }
     let old = std::env::var("DIAG_OLDP").is_ok();

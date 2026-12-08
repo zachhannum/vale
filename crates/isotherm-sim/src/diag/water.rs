@@ -66,6 +66,8 @@ pub struct MonthWater {
     /// The rain and snow, in kg/(m² s), the unknown of the solve.
     pub rain: Vec<f64>,
     pub spread: Vec<f64>,
+    /// The northward flux of the water by the mean wind, in kg/(m s) (a check).
+    pub north_flux: Vec<f64>,
 }
 
 /// The water of the land that carries from month to month.
@@ -829,7 +831,15 @@ pub fn month(
             store.soil[i] = water.clamp(0.0, tune.soil_mm);
         }
     }
+    let north_flux: Vec<f64> = (0..cells)
+        .map(|i| {
+            let c = cross_carry(p, tune);
+            let n = input.north[i] + (c - 1.0) * input.cross_north[i] - c * input.shallow_north[i];
+            n * tune.moisture_wind / tune.surface_wind * column(i, rain[i]).0
+        })
+        .collect();
     MonthWater {
+        north_flux,
         precipitation,
         snowfall,
         evaporation: evap.iter().map(|e| e * DAY).collect(),
