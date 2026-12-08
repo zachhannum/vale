@@ -1129,6 +1129,7 @@ pub fn band_card(
                     widgets::value_row(ui, "Value", &world::value_text(value, span, &unit));
                 } else {
                     value_field(ui, controls, bands, index, &unit);
+                    card_keypad(ui, controls, open, STOP_VALUE);
                 }
             }
             divider(ui);
@@ -1270,11 +1271,21 @@ fn merge_line(to: &mut StopLine, before: StopLine, after: StopLine) {
 }
 
 /// The picker of the card of the band `index` that is open. A new card
-/// opens with the picker of the fill.
+/// opens with no picker.
 fn open_paint(style: &StyleState, id: RasterId, index: usize) -> Option<Paint> {
     match style.side {
         Some((of, at, paint)) if of == id && at == index => paint,
-        _ => Some(Paint::Fill),
+        _ => None,
+    }
+}
+
+/// The keypad of the field `name` of the card of a band. The field of a
+/// stepper or a slider has the name of its control and " value". An open picker
+/// shows the keypad in its place. With no picker open, the keypad is below
+/// the field.
+fn card_keypad(ui: &mut egui::Ui, controls: &mut Controls, open: Option<Paint>, name: &str) {
+    if open.is_none() {
+        widgets::keypad_below(ui, controls, name);
     }
 }
 
@@ -1342,6 +1353,7 @@ fn line_group(
             line.weight = weight as f32;
             changed = true;
         }
+        card_keypad(ui, controls, *open, &format!("{LINE_WEIGHT} value"));
         let active = Some(usize::from(!line.darker));
         let names = [FROM_FILL, CUSTOM];
         if let Some(choice) = widgets::choice_row(ui, controls, LINE_SOURCE, &names, active) {
@@ -1367,6 +1379,7 @@ fn line_group(
             line.darken = darken as f32;
             changed = true;
         }
+        card_keypad(ui, controls, *open, &format!("{DARKEN} value"));
     } else if let Some(color) = color_group(ui, controls, open, Paint::Line, line.color, false) {
         line.color = color;
         changed = true;

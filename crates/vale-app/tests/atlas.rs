@@ -4125,6 +4125,7 @@ fn the_raster_panel_changes_a_band_color_and_the_hillshade_in_this_map_only() {
         tap(&mut h, vale_app::ui::pad::stops::ALL_BANDS);
         scroll_to(&mut h, &band_row(0));
         tap(&mut h, &band_row(0));
+        tap(&mut h, vale_app::ui::pad::raster::FILL_COLOR);
         let shade = format!("{COLOR} shade");
         // Above a sheet, the card is short, and it scrolls to the picker.
         let card = h.state().pad.style.card;

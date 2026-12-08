@@ -7126,6 +7126,15 @@ fn the_properties_of_the_world_apply_at_once_and_a_touch_does_not_reach_the_canv
     assert!(h.state().world_form.is_none());
 }
 
+/// Opens the picker of the fill on the card of a band.
+fn open_fill(h: &mut Pad) {
+    use vale_app::ui::pad::raster::{COLOR, FILL_COLOR};
+    if control(h, &format!("{COLOR} shade")).is_none() {
+        scroll_card_to(h, FILL_COLOR);
+        tap(h, FILL_COLOR);
+    }
+}
+
 /// Scrolls the card of a band up from its top row until the control `name`
 /// shows. Above a sheet, the card is short and scrolls.
 fn scroll_card_to(h: &mut Pad, name: &str) {
@@ -7193,6 +7202,7 @@ fn the_panel_of_a_raster_layer_fits_the_ipad_layout() {
         // Above a sheet, the card has less room and scrolls.
         let shade = format!("{COLOR} shade");
         if h.state().pad.rects.unwrap().sheet.is_none() {
+            open_fill(&mut h);
             for name in [&shade, REMOVE_STOP] {
                 assert!(control(&h, name).is_some(), "{what}: no {name}");
             }
@@ -7211,6 +7221,7 @@ fn the_panel_of_a_raster_layer_fits_the_ipad_layout() {
         scroll_card_to(&mut h, LINE);
         assert!(control(&h, LINE).is_some(), "{what}: no {LINE}");
         if h.state().pad.rects.unwrap().sheet.is_none() {
+            open_fill(&mut h);
             assert!(control(&h, &shade).is_some(), "{what}: no {shade}");
         }
         for name in [STOP_VALUE, REMOVE_STOP] {
@@ -7927,6 +7938,7 @@ fn the_lowest_band_card_has_no_value_or_line() {
         assert!(control(&h, name).is_none(), "{name}");
     }
     // The picker sets the color of the band.
+    open_fill(&mut h);
     let before = h.state().globe.map.bands.colors().to_vec();
     let square = control(&h, &format!("{COLOR} shade")).unwrap();
     finger_tap(&mut h, square.center() + vec2(40.0, 30.0));
@@ -8060,6 +8072,7 @@ fn a_tap_on_a_handle_opens_the_card_of_its_stop_and_a_tap_elsewhere_closes_it() 
     let y = band_rect(&h, 1).center().y;
     assert!(stop.top() < y && y < stop.bottom(), "{stop:?}");
     // A tap in the square of the picker changes the color of the stop.
+    open_fill(&mut h);
     let bands = |h: &Pad| h.state().globe.map.bands.clone();
     let before = bands(&h);
     let square = control(&h, &shade).unwrap();
@@ -8186,6 +8199,7 @@ fn the_card_of_several_bands_sets_each_band() {
     let colors = |h: &Pad| h.state().globe.map.bands.colors().to_vec();
 
     // The picker sets the fill of each selected band and of no other band.
+    open_fill(&mut h);
     type_keys(&mut h, &format!("{COLOR} hex"), "00FF00");
     let after = colors(&h);
     assert_eq!(after[index], [0, 255, 0]);
@@ -8248,9 +8262,11 @@ fn the_card_of_a_stop_sets_its_line() {
     let shade = format!("{COLOR} shade");
     let pickers = |h: &Pad| h.query_all_by_label(&shade).count();
 
-    // The card opens with the picker of the fill, and a tap on the fill
-    // row closes it.
+    // The card opens with no picker. A tap on the fill row opens its
+    // picker, and a second tap closes it.
     assert!(control(&h, FILL_COLOR).is_some());
+    assert_eq!(pickers(&h), 0);
+    tap(&mut h, FILL_COLOR);
     assert_eq!(pickers(&h), 1);
     tap(&mut h, FILL_COLOR);
     assert_eq!(pickers(&h), 0);
@@ -8386,6 +8402,7 @@ fn the_hex_keypad_sets_the_color_of_a_stop_and_the_card_stays_in_place() {
     // A darker line makes the card taller.
     tap(&mut h, LINE);
     tap(&mut h, FROM_FILL);
+    open_fill(&mut h);
     let card = |h: &Pad| h.state().pad.style.card.unwrap();
     let before = card(&h);
     let hex = format!("{COLOR} hex");
@@ -8419,6 +8436,36 @@ fn the_hex_keypad_sets_the_color_of_a_stop_and_the_card_stays_in_place() {
 }
 
 #[test]
+fn with_no_picker_open_the_keypad_of_a_field_opens_below_the_field() {
+    use vale_app::ui::pad::raster::{COLOR, LINE, LINE_WEIGHT, STOP_VALUE};
+    let mut h = painted_pad(BOARDS[1]);
+    open_height(&mut h);
+    open_stops(&mut h);
+    let sea = h.state().globe.map.bands.sea().unwrap();
+    let index = sea + 2;
+    show_stop(&mut h, index);
+    tap_handle(&mut h, index);
+    let shade = format!("{COLOR} shade");
+    assert!(control(&h, &shade).is_none());
+
+    tap(&mut h, STOP_VALUE);
+    let key = control(&h, &format!("{STOP_VALUE} 7")).expect("no keypad");
+    assert!(key.top() > control(&h, STOP_VALUE).unwrap().bottom());
+    check_controls(&h, "the keypad of the value below its field");
+    for c in ["7", "5", "0"] {
+        tap(&mut h, &format!("{STOP_VALUE} {c}"));
+    }
+    tap(&mut h, &format!("{STOP_VALUE} Done"));
+    assert_eq!(h.state().globe.map.bands.stops()[index].value, 750.0);
+    assert!(control(&h, &format!("{STOP_VALUE} 7")).is_none());
+
+    tap(&mut h, LINE);
+    type_value(&mut h, LINE_WEIGHT, "2");
+    assert_eq!(h.state().globe.map.bands.stops()[index].line.weight, 2.0);
+    assert!(control(&h, &shade).is_none());
+}
+
+#[test]
 fn a_band_color_and_the_shade_color_stay_opaque() {
     use vale_app::ui::pad::raster::COLOR;
     let mut h = painted_pad(BOARDS[1]);
@@ -8427,6 +8474,7 @@ fn a_band_color_and_the_shade_color_stay_opaque() {
     let sea = h.state().globe.map.bands.sea().unwrap();
     show_stop(&mut h, sea);
     tap_handle(&mut h, sea);
+    open_fill(&mut h);
     assert!(control(&h, &format!("{COLOR} hue")).is_some());
     assert!(control(&h, &format!("{COLOR} opacity")).is_none());
     // A code with an alpha does not change an opaque color.
@@ -8450,6 +8498,7 @@ fn a_long_press_on_a_field_opens_copy_and_paste_with_no_keyboard() {
     let sea = h.state().globe.map.bands.sea().unwrap();
     show_stop(&mut h, sea);
     tap_handle(&mut h, sea);
+    open_fill(&mut h);
     let hex = format!("{COLOR} hex");
     let code = vale_app::ui::pad::widgets::hex_text(vale_app::ui::pad::widgets::opaque(
         h.state().globe.map.bands.colors()[sea],
