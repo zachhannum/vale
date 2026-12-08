@@ -211,7 +211,7 @@ impl Setup {
         let g = planet.gravity;
         let omega = std::f64::consts::TAU / planet.rotation.sidereal_day_s.abs();
         let rotation = ((params.omega0 / omega).powi(2)).min(params.max_rotation_factor);
-        let d = params.d0 * (ps / params.p0_pa) * rotation;
+        let d = params.d0 * (ps / params.p0_pa) * rotation * crate::knob::or("D0F", 1.0);
         let r = planet.radius_m;
         let terrain = sample_terrain(world, grid);
         let visible = planet.star.visible_fraction();
@@ -281,7 +281,7 @@ impl Setup {
                 let orbit = sky.period_s();
                 (1.0 / planet.rotation.sidereal_day_s - 1.0 / orbit).abs() * orbit < 0.01
             },
-            max_diffusivity: params.d0 * params.max_rotation_factor,
+            max_diffusivity: params.d0 * params.max_rotation_factor * crate::knob::or("D0F", 1.0),
             air_capacity: ps * params.cp / g,
             lapse,
             pressure_factor: (ps / params.p0_pa).powf(params.pressure_exponent),
