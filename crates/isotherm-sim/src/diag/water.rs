@@ -42,6 +42,8 @@ pub struct MonthInput<'a> {
     pub growth: &'a [f64],
     /// The days of the month.
     pub days: f64,
+    /// Observed rain for the store of the land, in mm/day (a check).
+    pub soil_rain: Option<&'a [f64]>,
 }
 
 /// The water of one month.
@@ -497,6 +499,10 @@ pub fn month(
     for i in 0..cells {
         let pr = rain[i] * DAY;
         precipitation[i] = pr;
+        let pr = match input.soil_rain {
+            Some(o) if o[i].is_finite() => o[i],
+            _ => pr,
+        };
         let tc = input.t_air[i] - 273.15;
         let snow = s.params.snow_share(input.t_air[i]);
         snowfall[i] = pr * snow;

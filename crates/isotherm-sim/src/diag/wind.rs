@@ -279,7 +279,7 @@ pub fn month(
     // The warmth of the air above each cell at the dry lapse rate.
     let dry = s.gravity / s.params.cp;
     let theta: Vec<f64> = (0..cells)
-        .map(|i| t[i] + (dry - s.lapse) * s.height_m[i])
+        .map(|i| t[i] + (dry - tune.surface_lapse) * s.height_m[i])
         .collect();
     let rossby = rossby_radius(p, tune);
     let smooth_t = smoother.smooth(p, &theta, rossby);
@@ -287,7 +287,7 @@ pub fn month(
     let profile_t = Profile::new(p, &smooth_t, 0.0);
     let zonal_t: Vec<f64> = (0..cells).map(|i| profile_t.at(p.lat[i])).collect();
     let theta_year: Vec<f64> = (0..cells)
-        .map(|i| t_year[i] + (dry - s.lapse) * s.height_m[i])
+        .map(|i| t_year[i] + (dry - tune.surface_lapse) * s.height_m[i])
         .collect();
     let profile_year = Profile::new(p, &smoother.smooth(p, &theta_year, rossby), 0.0);
     // The contrast of each hemisphere from the warmest band to the pole.
@@ -387,7 +387,7 @@ pub fn month(
     let mut dry_low = vec![0.0; cells];
     for i in 0..cells {
         let anomaly = smooth_t[i] - zonal_t[i];
-        let tc = t[i] - s.lapse * s.height_m[i] - 273.15;
+        let tc = t[i] - tune.surface_lapse * s.height_m[i] - 273.15;
         let mut k = tune.thermal_hpa_per_k;
         if s.land[i] {
             if anomaly > 0.0 {
