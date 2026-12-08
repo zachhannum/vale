@@ -3438,6 +3438,7 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         }
         row(ui, controls, state, Slider::RainShadow);
     }
+    let height = state.globe.is_height();
     let brush = &mut state.globe.brush;
     if matches!(mode, Mode::Weather | Mode::Uplift) {
         let number = Number::new("Brush angle", brush.talus_deg, TALUS_DEG)
@@ -3464,8 +3465,8 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         widgets::switch_row(ui, controls, name, label, on);
         if *on {
             let name = format!("{name} level");
-            let number = level(&name, *value, range, &unit).label("Level");
-            apply(number.stepper(ui, controls), value);
+            let number = limit(&name, *value, range, &unit, height).label("Level");
+            apply(number.slider(ui, controls), value);
         }
     }
     flatten_rows(ui, controls, &mut state.globe, &unit);
@@ -3861,9 +3862,34 @@ fn apply(new: Option<f64>, value: &mut f64) {
     }
 }
 
-/// The number of steps of a level of the brush. A height has steps of 50
+/// The number of steps of the flatten level. A height has steps of 50
 /// meters.
 const LIMIT_STEPS: f64 = 240.0;
+
+/// The stop of the floor and the ceiling of a height layer.
+const SEA_LEVEL: &[(f64, &str)] = &[(0.0, "Sea level")];
+
+/// The floor or the ceiling of the brush, in the unit of the layer. The
+/// value has the precision of its text, and a height layer has a stop at
+/// sea level.
+fn limit<'a>(
+    name: &'a str,
+    value: f64,
+    (min, max): (f64, f64),
+    unit: &'a str,
+    height: bool,
+) -> Number<'a> {
+    let span = max - min;
+    let step = 10f64.powi(-(world::value_decimals(span) as i32));
+    let number = Number::new(name, value.clamp(min, max), min..=max)
+        .step(step)
+        .unit(unit)
+        .text(move |value| world::value_text(value, span, unit));
+    match height && (min..=max).contains(&0.0) {
+        true => number.ticks(SEA_LEVEL),
+        false => number,
+    }
+}
 
 /// A level of the layer that the brush paints, in the unit of the layer.
 /// `range` has the values of the lowest and of the highest level.
