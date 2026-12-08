@@ -663,7 +663,7 @@ fn knob_at(ui: &egui::Ui, id: egui::Id, track: Rect, at: f32, vertical: bool, t:
     }
     let lens_fill = clip_polygon(&shape, fill_rect(at, thick * LENS));
     if lens && lens_fill.len() > 2 {
-        let lit = Color32::from_rgb(110, 226, 200).gamma_multiply(0.85 * t);
+        let lit = theme::ACCENT_LIT.gamma_multiply(0.85 * t);
         painter.add(egui::Shape::convex_polygon(
             lens_fill,
             lit,

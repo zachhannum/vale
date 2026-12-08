@@ -19,6 +19,11 @@ pub const WARN: Color32 = Color32::from_rgb(250, 216, 152);
 pub const ACCENT: Color32 = Color32::from_rgb(10, 132, 255);
 #[cfg(not(target_os = "ios"))]
 pub const ACCENT: Color32 = Color32::from_rgb(69, 196, 168);
+/// A light accent color, for the lens of a slider knob.
+#[cfg(target_os = "ios")]
+pub const ACCENT_LIT: Color32 = Color32::from_rgb(100, 180, 255);
+#[cfg(not(target_os = "ios"))]
+pub const ACCENT_LIT: Color32 = Color32::from_rgb(110, 226, 200);
 /// The color of a text or an icon on the accent color.
 #[cfg(target_os = "ios")]
 pub const ON_ACCENT: Color32 = Color32::WHITE;
