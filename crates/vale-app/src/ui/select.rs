@@ -759,8 +759,8 @@ pub fn paint(painter: &egui::Painter, state: &AppState) {
     match state.select_drag {
         Some(SelectDrag::Box { start, end, .. }) => {
             let rect = select::drag_rect(start, end);
-            let fill = theme::ACCENT.gamma_multiply(0.15);
-            painter.rect(rect, 0.0, fill, ring, egui::StrokeKind::Inside);
+            let (line, fill) = theme::marquee();
+            painter.rect(rect, 0.0, fill, line, egui::StrokeKind::Inside);
         }
         Some(SelectDrag::Move { to: Some(to), .. }) => {
             if let Some(pos) = globe.project(to) {

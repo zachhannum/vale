@@ -3657,8 +3657,8 @@ fn selection(ui: &egui::Ui, state: &mut AppState, place: PagePlace, area: Rect) 
     let stroke = egui::Stroke::new(2.0, ACCENT);
     if let Some(Drag::Box(start) | Drag::Draw(start)) = state.atlas.drag {
         let rect = Rect::from_two_pos(start, state.atlas.drag_last);
-        let fill = ACCENT.gamma_multiply(0.15);
-        painter.rect(rect, 0.0, fill, stroke, egui::StrokeKind::Inside);
+        let (line, fill) = super::pad::theme::marquee();
+        painter.rect(rect, 0.0, fill, line, egui::StrokeKind::Inside);
     }
     match state.atlas.selection {
         AtlasSelection::None => {}

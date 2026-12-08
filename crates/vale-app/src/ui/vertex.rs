@@ -359,8 +359,8 @@ pub fn paint(painter: &egui::Painter, state: &AppState) {
     }
     if let Some(VertexDrag::Box { start, end }) = state.vertex_drag {
         let rect = select::drag_rect(start, end);
-        let fill = theme::ACCENT.gamma_multiply(0.15);
-        painter.rect(rect, 0.0, fill, ring, egui::StrokeKind::Inside);
+        let (line, fill) = theme::marquee();
+        painter.rect(rect, 0.0, fill, line, egui::StrokeKind::Inside);
     }
 }
 

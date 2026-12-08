@@ -102,6 +102,13 @@ pub fn pick() -> Color32 {
     Color32::from_white_alpha(56)
 }
 
+/// The outline and the fill of a box that a drag draws on the canvas. The
+/// gray shows on a dark canvas and on a light canvas.
+pub fn marquee() -> (egui::Stroke, Color32) {
+    let gray = Color32::from_rgb(160, 166, 174);
+    (egui::Stroke::new(1.5, gray), gray.gamma_multiply(0.18))
+}
+
 pub fn track() -> Color32 {
     Color32::from_black_alpha(102)
 }
