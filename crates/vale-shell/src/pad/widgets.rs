@@ -526,8 +526,19 @@ pub fn accent_button_in(
     resp
 }
 
-/// A row of a panel that is one button with its text in the middle.
+/// A row of a panel that is one button with its text in the middle, in the
+/// raised fill of a control.
 pub fn button_row(
+    ui: &mut egui::Ui,
+    controls: &mut Controls,
+    name: &str,
+    enabled: bool,
+) -> Response {
+    button_row_in(ui, controls, name, enabled, theme::raise())
+}
+
+/// A `button_row` in the accent color, for the main action of a panel.
+pub fn accent_row(
     ui: &mut egui::Ui,
     controls: &mut Controls,
     name: &str,
@@ -540,6 +551,8 @@ pub fn button_row(
 pub fn on_fill(fill: Color32) -> Color32 {
     if fill == theme::ACCENT {
         theme::ON_ACCENT
+    } else if fill == theme::raise() {
+        theme::TEXT
     } else {
         theme::CANVAS
     }

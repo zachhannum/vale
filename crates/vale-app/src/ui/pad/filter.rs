@@ -1086,7 +1086,7 @@ fn add_buttons(ui: &mut egui::Ui, controls: &mut Controls, rows: &mut Rows, path
     let condition = rows.name(ADD_CONDITION, path);
     let group = rows.name(ADD_GROUP, path);
     let buttons = [(&*condition, ADD_CONDITION), (&*group, ADD_GROUP)];
-    match widgets::button_cells(ui, controls, &buttons) {
+    match widgets::plain_cells(ui, controls, &buttons) {
         Some(0) => rows.acts.push(Act::AddRule(path.to_vec())),
         Some(_) => rows.acts.push(Act::AddGroup(path.to_vec())),
         None => {}

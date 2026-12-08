@@ -514,8 +514,7 @@ pub fn legend(
         let row = row_of[i].translate(vec2(shift[i], 0.0));
         let radius = theme::row_radius(row);
         if all & 1 << i != 0 && more.is_some() {
-            let tint = theme::ACCENT.gamma_multiply(0.25);
-            painter.rect_filled(row, radius, tint);
+            painter.rect_filled(row, radius, theme::pick());
         } else if *selected == Some(i) || down[i] {
             painter.rect_filled(row, radius, theme::raise());
         }

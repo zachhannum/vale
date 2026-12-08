@@ -1099,13 +1099,13 @@ pub(super) fn dock_button(
     let inner = rect.shrink(widgets::HIGHLIGHT_INSET);
     let radius = widgets::control_radius(inner);
     if shown {
-        let fill = theme::ACCENT.gamma_multiply(0.3);
+        let fill = theme::pick();
         painter.rect_filled(inner, radius, fill);
     }
     if resp.is_pointer_button_down_on() {
         painter.rect_filled(inner, radius, theme::raise());
     }
-    let color = if shown { theme::ACCENT } else { theme::MUTE };
+    let color = if shown { theme::TEXT } else { theme::MUTE };
     let color = widgets::fade(color, enabled);
     icons::paint(painter, rect, Icon::Dock, widgets::ICON, color);
     widgets::press_end(ui, &resp, start);
@@ -2994,7 +2994,7 @@ fn snap_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
             let layer = &layers[i];
             let mut types = snap_types(&targets, layer.id);
             let before = types;
-            snap_row(ui, controls, cell, layer, layer.id == active, &mut types);
+            snap_row(ui, controls, cell, layer, &mut types);
             if types != before {
                 changed.push((layer.id, types));
             }
@@ -3010,14 +3010,12 @@ fn snap_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
 pub const FINGER_PAINT: &str = "Paint with finger";
 
 /// A row of the Snap panel: the icon of the kind of the layer, its name,
-/// and at the right the toggles of its types of target. The `active` layer
-/// has the accent color.
+/// and at the right the toggles of its types of target.
 fn snap_row(
     ui: &mut egui::Ui,
     controls: &mut Controls,
     cell: &list::Cell,
     layer: &SnapLayer,
-    active: bool,
     types: &mut vale_store::SnapTypes,
 ) {
     let rect = cell.rect;
@@ -3029,10 +3027,10 @@ fn snap_row(
         let (left, _) = widgets::pill_toggle(ui, controls, right, &name, label, on, enabled);
         right.x = left - widgets::PILL_GAP;
     }
-    let color = if active { theme::ACCENT } else { theme::TEXT };
+    let color = theme::TEXT;
     let painter = &cell.painter;
     let kind = Rect::from_center_size(pos2(rect.left() + 10.0, rect.center().y), vec2(18.0, 18.0));
-    let icon = if active { theme::ACCENT } else { theme::MUTE };
+    let icon = theme::MUTE;
     icons::paint(
         painter,
         kind,
@@ -4579,7 +4577,7 @@ fn held_card(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls,
     let spinner = globe.held_updating();
     let mut buttons = vec![(panels::DISCARD, theme::WARN)];
     if globe.holding() == Some(Mode::Trench) {
-        buttons.push((panels::FLIP_SIDE, theme::ACCENT));
+        buttons.push((panels::FLIP_SIDE, theme::raise()));
     }
     buttons.push((panels::APPLY, theme::ACCENT));
     let text = if spinner {

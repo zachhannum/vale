@@ -97,10 +97,9 @@ impl IsothermApp {
                         self.cards.push(("view-button", at));
                     }
                     if name == DOCK && active {
-                        // The Dock button has the accent color while the
-                        // dock shows.
+                        // The Dock button has a fill while the dock shows.
                         let back = at.shrink(widgets::HIGHLIGHT_INSET);
-                        let fill = theme::ACCENT.gamma_multiply(0.24);
+                        let fill = theme::pick();
                         ui.painter().rect_filled(back, theme::capsule(back), fill);
                     }
                     let on = active && name != DOCK;

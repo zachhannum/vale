@@ -14,20 +14,14 @@ const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied_const(r, g, b, a)
 }
 
-/// The accent color with this alpha.
+/// White with this alpha.
 const fn tint(a: u8) -> Color32 {
-    rgba(theme::ACCENT.r(), theme::ACCENT.g(), theme::ACCENT.b(), a)
+    rgba(255, 255, 255, a)
 }
 
 /// The text of a field chip.
-#[cfg(target_os = "ios")]
-pub const FIELD_TEXT: Color32 = Color32::from_rgb(150, 200, 255);
-#[cfg(not(target_os = "ios"))]
-pub const FIELD_TEXT: Color32 = Color32::from_rgb(147, 232, 211);
-#[cfg(target_os = "ios")]
-const BADGE_TEXT: Color32 = Color32::from_rgb(110, 170, 245);
-#[cfg(not(target_os = "ios"))]
-const BADGE_TEXT: Color32 = Color32::from_rgb(111, 195, 174);
+pub const FIELD_TEXT: Color32 = theme::TEXT;
+const BADGE_TEXT: Color32 = theme::MUTE;
 /// The text of a function.
 pub const FUNCTION_TEXT: Color32 = Color32::from_rgb(185, 196, 255);
 /// The text of a variable or a measure.
@@ -37,7 +31,7 @@ pub const BAD: Color32 = Color32::from_rgb(239, 107, 107);
 /// The text of a selected chip.
 const ON_ACCENT: Color32 = theme::ON_ACCENT;
 /// The fill of the square of a type glyph.
-pub const GLYPH_FILL: Color32 = tint(61);
+pub const GLYPH_FILL: Color32 = tint(41);
 /// The fill of a field.
 pub const FIELD_FILL: Color32 = rgba(0, 0, 0, 97);
 /// The fill of a group tag: the look of the field fill over a panel.
@@ -46,7 +40,7 @@ const TAG_FILL: Color32 = Color32::from_rgb(29, 32, 36);
 /// The fill, the border, and the text of a chip of a kind.
 fn colors(kind: ChipKind) -> (Color32, Color32, Color32) {
     match kind {
-        ChipKind::Field => (tint(38), tint(107), FIELD_TEXT),
+        ChipKind::Field => (tint(26), tint(77), FIELD_TEXT),
         ChipKind::Function => (
             rgba(130, 150, 255, 26),
             rgba(140, 160, 255, 97),

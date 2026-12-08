@@ -187,7 +187,7 @@ pub fn body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, id
         warning(ui, TOO_LARGE);
     }
     let enabled = view.range.is_some() && !view.same;
-    let applied = widgets::button_row(ui, controls, APPLY, enabled).clicked();
+    let applied = widgets::accent_row(ui, controls, APPLY, enabled).clicked();
     if let Some(range) = view.range.filter(|_| applied && enabled) {
         apply(state, &edit, range);
         edit.too_large = None;

@@ -272,7 +272,7 @@ pub fn body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, id
         Some(_) if classes.is_empty() => note(ui, NO_VALUES),
         Some(_) => note(ui, &summary(classes.len(), labeled)),
     }
-    let made = widgets::button_row(ui, controls, REPLACE_RULES, !classes.is_empty()).clicked();
+    let made = widgets::accent_row(ui, controls, REPLACE_RULES, !classes.is_empty()).clicked();
     if made {
         let step = match (draft.step && number, kind) {
             (false, _) => Step::None,
@@ -333,7 +333,7 @@ fn neighbors_body(
         .map(classify::color_field)
         .unwrap_or_default();
     note(ui, &neighbors_note(&field));
-    if widgets::button_row(ui, controls, REPLACE_RULES, true).clicked() {
+    if widgets::accent_row(ui, controls, REPLACE_RULES, true).clicked() {
         let request = Request {
             text: String::new(),
             method: Method::Quantiles,

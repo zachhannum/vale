@@ -500,11 +500,6 @@ fn paint_page(
         (true, false) | (false, true) => color.gamma_multiply(theme::OFF),
         (false, false) => color.gamma_multiply(theme::OFF * theme::OFF),
     };
-    if on {
-        let ring = rect.expand(RING - 1.5);
-        let stroke = egui::Stroke::new(3.0, widgets::fade(theme::ACCENT, enabled));
-        painter.rect_stroke(ring, 6.0, stroke, egui::StrokeKind::Middle);
-    }
     let paper = page.map_or([255; 3], |p| p.paper);
     let paper = egui::Color32::from_rgb(paper[0], paper[1], paper[2]);
     painter.rect_filled(rect, 3.0, dim(paper));

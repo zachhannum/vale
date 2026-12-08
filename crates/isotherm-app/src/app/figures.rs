@@ -209,13 +209,13 @@ pub fn tilt_figure(ui: &mut egui::Ui, planet: &Planet) {
             center + arc_r * vec2(a.cos(), a.sin())
         })
         .collect();
-    painter.add(Shape::line(arc, Stroke::new(1.2, theme::ACCENT)));
+    painter.add(Shape::line(arc, Stroke::new(1.2, theme::MUTE)));
     painter.text(
         pos2(rect.right() - 12.0, rect.top() + 16.0),
         Align2::RIGHT_CENTER,
         format!("{tilt:.1}°"),
         theme::small(),
-        theme::ACCENT,
+        theme::TEXT,
     );
     ui.data_mut(|d| d.insert_temp(egui::Id::new(TILT_FIGURE), tilt));
 }

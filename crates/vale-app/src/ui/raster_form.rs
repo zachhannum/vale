@@ -818,7 +818,7 @@ pub fn pad(ctx: &egui::Context, state: &mut AppState, controls: &mut Controls, r
                 }
                 ui.add_space(BUTTON_GAP);
                 let enabled = note.is_none();
-                if widgets::button_row(ui, controls, ADD, enabled).clicked() {
+                if widgets::accent_row(ui, controls, ADD, enabled).clicked() {
                     did = Did::Add;
                 }
                 ui.add_space(BOTTOM);

@@ -97,6 +97,11 @@ pub fn raise() -> Color32 {
     Color32::from_white_alpha(33)
 }
 
+/// The fill of a picked row and of a control that is on.
+pub fn pick() -> Color32 {
+    Color32::from_white_alpha(56)
+}
+
 pub fn track() -> Color32 {
     Color32::from_black_alpha(102)
 }

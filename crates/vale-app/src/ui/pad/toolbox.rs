@@ -227,7 +227,7 @@ fn tiles(
             pos2(rect.center().x, top + TILE_ICON / 2.0),
             vec2(TILE_ICON, TILE_ICON),
         );
-        let color = widgets::fade(theme::ACCENT, ready);
+        let color = widgets::fade(theme::TEXT, ready);
         icons::paint(painter, square, icon, TILE_ICON, color);
         let at = pos2(rect.center().x, top + TILE_ICON + 10.0);
         painter.galley(at, galley, theme::TEXT);
@@ -262,7 +262,7 @@ fn hero(ui: &mut egui::Ui, icon: Icon, about: &str) {
         let (square, _) = ui.allocate_exact_size(vec2(HERO_ICON, HERO_ICON), Sense::hover());
         let painter = ui.painter();
         painter.rect_filled(square, theme::TILE_RADIUS, theme::raise());
-        icons::paint(painter, square, icon, 32.0, theme::ACCENT);
+        icons::paint(painter, square, icon, 32.0, theme::TEXT);
         ui.add_space(6.0);
         let about = egui::RichText::new(about).color(theme::MUTE);
         let height = vec2(ui.available_width(), HERO_ICON);
@@ -295,7 +295,7 @@ fn orient_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls)
     widgets::detail_row(ui, FEATURES, &orient::features_text(selected));
     output_row(ui, controls);
     ui.add_space(12.0);
-    if widgets::button_row(ui, controls, RUN, state.can_orient_downhill()).clicked() {
+    if widgets::accent_row(ui, controls, RUN, state.can_orient_downhill()).clicked() {
         state.run_orient_downhill();
     }
     ui.add_space(8.0);
@@ -384,7 +384,7 @@ fn polygonize_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Contr
         }
         return;
     }
-    if widgets::button_row(ui, controls, RUN, state.can_polygonize()).clicked() {
+    if widgets::accent_row(ui, controls, RUN, state.can_polygonize()).clicked() {
         state.run_polygonize();
     }
     ui.add_space(8.0);

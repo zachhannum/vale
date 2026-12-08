@@ -561,7 +561,7 @@ fn paint_back(
     raised: bool,
 ) {
     if picked {
-        painter.rect_filled(highlight, corners, theme::ACCENT.gamma_multiply(0.25));
+        painter.rect_filled(highlight, corners, theme::pick());
     } else if raised {
         painter.rect_filled(highlight, corners, theme::raise());
     }
@@ -1007,7 +1007,7 @@ fn behind(
     let (color, on) = match text {
         "Delete" | REMOVE => (theme::WARN, theme::CANVAS),
         RENAME => (theme::MUTE, theme::CANVAS),
-        _ => (theme::ACCENT, theme::ON_ACCENT),
+        _ => (theme::pick(), theme::TEXT),
     };
     let color = match enabled {
         true => color,

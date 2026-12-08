@@ -504,7 +504,7 @@ fn preview(ui: &mut egui::Ui, help: &ExprHelp, text: &str, range: Option<&ValueR
                 chart.bottom(),
             ),
         );
-        painter.rect_filled(bar, 1.0, theme::ACCENT.gamma_multiply(0.8));
+        painter.rect_filled(bar, 1.0, theme::MUTE.gamma_multiply(0.6));
     }
     if let Value::Number(v) = value
         && range.max > range.min

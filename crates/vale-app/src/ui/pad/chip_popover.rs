@@ -366,13 +366,13 @@ fn main_page(
     if widgets::open_row(ui, controls, WHEN_EMPTY, &value).clicked() {
         out = Some(Action::Page(Page::Empty));
     }
-    if action_row(ui, controls, WRAP, theme::ACCENT) {
+    if action_row(ui, controls, WRAP, theme::TEXT) {
         out = Some(Action::Page(Page::Wrap));
     }
-    if action_row(ui, controls, CUT_FIELD, theme::ACCENT) {
+    if action_row(ui, controls, CUT_FIELD, theme::TEXT) {
         out = Some(Action::Cut);
     }
-    if action_row(ui, controls, COPY_FIELD, theme::ACCENT) {
+    if action_row(ui, controls, COPY_FIELD, theme::TEXT) {
         out = Some(Action::Copy);
     }
     if action_row(ui, controls, REMOVE_FIELD, BAD) {
@@ -459,10 +459,10 @@ pub fn page_contents(
         _ => {}
     }
     let mut out = out.map(Action::Options);
-    if action_row(ui, controls, CUT_VALUE, theme::ACCENT) {
+    if action_row(ui, controls, CUT_VALUE, theme::TEXT) {
         out = Some(Action::Cut);
     }
-    if action_row(ui, controls, COPY_VALUE, theme::ACCENT) {
+    if action_row(ui, controls, COPY_VALUE, theme::TEXT) {
         out = Some(Action::Copy);
     }
     if action_row(ui, controls, REMOVE_VALUE, BAD) {

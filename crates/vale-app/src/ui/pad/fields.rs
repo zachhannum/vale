@@ -266,7 +266,7 @@ pub fn new_field_body(
     let value = default_value(draft.kind, &draft.default);
     let can_add = free && value.is_some();
     ui.add_space(12.0);
-    let add = widgets::button_row(ui, controls, ADD, can_add).clicked();
+    let add = widgets::accent_row(ui, controls, ADD, can_add).clicked();
     if let Some(default) = value.filter(|_| can_add && (add || enter)) {
         let field = Field {
             name: draft.name.trim().to_string(),
