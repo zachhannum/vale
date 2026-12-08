@@ -3998,10 +3998,23 @@ fn the_ceiling_level_is_a_slider_of_whole_meters_with_a_stop_at_sea_level() {
     assert_eq!(moved, moved.round());
     let meters_per_point = (moved - 1237.0) / 13.0;
 
-    // A drag that ends near sea level stops at sea level.
+    // A drag that goes a little past sea level stops at sea level.
     let to_sea = (moved / meters_per_point) as f32 + 2.0;
     drag(&mut h, at, at - vec2(to_sea, 0.0), None);
     assert_eq!(ceiling(&h), 0.0);
+
+    // A drag from sea level does not stop at sea level until it leaves the
+    // band of the stop, so a level near sea level is reachable.
+    touch(&mut h, egui::TouchPhase::Start, at, None);
+    h.step();
+    for x in [-1.0, -2.0, -3.0, -4.0] {
+        touch(&mut h, egui::TouchPhase::Move, at + vec2(x, 0.0), None);
+        h.step();
+    }
+    touch(&mut h, egui::TouchPhase::End, at - vec2(4.0, 0.0), None);
+    h.run_steps(3);
+    let near = ceiling(&h);
+    assert!(near < 0.0 && near > -6.0 * meters_per_point, "{near}");
 
     // The level goes to the ends of the range of the layer.
     slide_to_end(&mut h, LEVEL, true);
