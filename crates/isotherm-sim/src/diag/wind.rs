@@ -430,14 +430,13 @@ pub fn month(
     // Deep convection holds the troposphere on the moist adiabat of the
     // surface air (convective quasi-equilibrium: Arakawa and Schubert 1974;
     // Emanuel et al. 1994). Where the air of a cell rises warmer than the
-    // zonal mean, the warmth fills the troposphere, and the free air
-    // elsewhere keeps its zonal temperature (Sobel and Bretherton 2000).
+    // free air of the tropics, the warmth fills the troposphere above it.
     // This holds in the tropics, between the subtropical highs. Poleward
     // of them the eddies set the temperature of the free air.
     // The warmth projects onto the lowest baroclinic mode, `T' = T_m
     // sin(π z / H)`, whose surface pressure is `−ρ g H T_m / (π T0)`
     // (Gill 1982, section 6.11).
-    if surface_q[0].is_finite() && std::env::var("DIAG_DEEP").is_ok() {
+    if surface_q[0].is_finite() && std::env::var("DIAG_NODEEP").is_err() {
         let mode: Vec<f64> = (0..cells)
             .map(|i| {
                 parcel_mode(
@@ -450,20 +449,50 @@ pub fn month(
                 )
             })
             .collect();
-        let z = zonal(p, &mode);
+        // Weak temperature gradients hold the free troposphere of the
+        // tropics at the moist adiabat of the convecting sea (Sobel and
+        // Bretherton 2000), where the sea is warmer than 27.5 °C (Graham and
+        // Barnett 1987). A parcel warmer than that warms the air above it.
+        let mut sum = [0.0f64; 2];
+        let mut warmest = f64::MIN;
+        for i in 0..cells {
+            if s.land[i] || p.lat[i] <= highs[1] || p.lat[i] >= highs[0] {
+                continue;
+            }
+            warmest = warmest.max(mode[i]);
+            if t[i] > 273.15 + 27.5 {
+                sum[0] += mode[i] * p.grid.area(i);
+                sum[1] += p.grid.area(i);
+            }
+        }
+        let reference = if sum[1] > 0.0 {
+            sum[0] / sum[1]
+        } else {
+            warmest
+        };
         let warm: Vec<f64> = (0..cells)
             .map(|i| {
                 if p.lat[i] > highs[1] && p.lat[i] < highs[0] {
-                    (mode[i] - z[i]).max(0.0)
+                    (mode[i] - reference).max(0.0)
                 } else {
                     0.0
                 }
             })
             .collect();
-        let zw = if std::env::var("DIAG_DEEPNZ").is_ok() {
-            vec![0.0; cells]
+        // Gravity waves spread the warmth of the free air over the Rossby
+        // radius (Bretherton and Smolarkiewicz 1989).
+        let warm = if std::env::var("DIAG_DEEPLOCAL").is_ok() {
+            warm
         } else {
+            smoother.smooth(p, &warm, rossby)
+        };
+        // The mass of the air stays: the whole planet makes up the low.
+        let areas = p.grid.areas();
+        let mean = (0..cells).map(|i| warm[i] * areas[i]).sum::<f64>() / areas.iter().sum::<f64>();
+        let zw = if std::env::var("DIAG_DEEPZ").is_ok() {
             zonal(p, &warm)
+        } else {
+            vec![mean; cells]
         };
         let per_k = s.air_density * s.gravity * tune.tropopause_m
             / (std::f64::consts::PI * tune.scale_temperature_k)
