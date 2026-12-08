@@ -185,10 +185,35 @@ impl Check {
     }
 }
 
-/// The file of the last values of a grid.
-pub fn last_path(face_size: usize) -> PathBuf {
+/// The climate whose values a file of last values keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// The run of the model.
+    Run,
+    /// The diagnostic climate.
+    Diagnostic,
+}
+
+impl Source {
+    fn file_name(self, face_size: usize) -> String {
+        match self {
+            Source::Run => format!("last-{face_size}.txt"),
+            Source::Diagnostic => format!("last-diag-{face_size}.txt"),
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Source::Run => "the Earth preset",
+            Source::Diagnostic => "the diagnostic climate of the Earth preset",
+        }
+    }
+}
+
+/// The file of the last values of `source` on a grid.
+pub fn last_path(source: Source, face_size: usize) -> PathBuf {
     PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/data/observations"))
-        .join(format!("last-{face_size}.txt"))
+        .join(source.file_name(face_size))
 }
 
 /// Reads rows `KEY VALUE`. Lines that start with `#` are comments.
@@ -202,19 +227,25 @@ pub fn parse_last(text: &str) -> Vec<(String, f64)> {
         .collect()
 }
 
-/// The last value of each check on a grid, by its key. A grid with no
-/// file has no last values.
-pub fn last_values(face_size: usize) -> Result<Vec<(String, f64)>, String> {
-    match std::fs::read_to_string(last_path(face_size)) {
+/// The last value of each check of `source` on a grid, by its key. A grid
+/// with no file has no last values.
+pub fn last_values(source: Source, face_size: usize) -> Result<Vec<(String, f64)>, String> {
+    let path = last_path(source, face_size);
+    match std::fs::read_to_string(&path) {
         Ok(text) => Ok(parse_last(text.as_str())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(format!("{}: {e}", last_path(face_size).display())),
+        Err(e) => Err(format!("{}: {e}", path.display())),
     }
 }
 
 /// The text of a file of last values: the old values with the values of
 /// the checks in place of them.
-pub fn last_text(face_size: usize, old: &[(String, f64)], checks: &[Check]) -> String {
+pub fn last_text(
+    source: Source,
+    face_size: usize,
+    old: &[(String, f64)],
+    checks: &[Check],
+) -> String {
     let mut rows: Vec<(String, f64)> = old.to_vec();
     for c in checks {
         let Some(v) = c.value else { continue };
@@ -224,8 +255,9 @@ pub fn last_text(face_size: usize, old: &[(String, f64)], checks: &[Check]) -> S
         }
     }
     let mut text = format!(
-        "# The last value of each check of the Earth preset on the grid of {face_size}.\n\
-         # A run must not make a check worse. {UPDATE_LAST}=1 writes the values of a run.\n"
+        "# The last value of each check of {} on the grid of {face_size}.\n\
+         # A run must not make a check worse. {UPDATE_LAST}=1 writes the values of a run.\n",
+        source.title()
     );
     for (k, v) in rows {
         text += &format!("{k} {v:.3}\n");
@@ -234,14 +266,19 @@ pub fn last_text(face_size: usize, old: &[(String, f64)], checks: &[Check]) -> S
 }
 
 /// With `ISOTHERM_UPDATE_LAST=1`, writes the values of the checks to the
-/// file of the last values of the grid. True if it wrote the file.
-pub fn update_last_values(face_size: usize, checks: &[Check]) -> Result<bool, String> {
+/// file of the last values of `source` on the grid. True if it wrote the
+/// file.
+pub fn update_last_values(
+    source: Source,
+    face_size: usize,
+    checks: &[Check],
+) -> Result<bool, String> {
     if !std::env::var(UPDATE_LAST).is_ok_and(|v| v == "1") {
         return Ok(false);
     }
-    let text = last_text(face_size, &last_values(face_size)?, checks);
-    std::fs::write(last_path(face_size), text)
-        .map_err(|e| format!("{}: {e}", last_path(face_size).display()))?;
+    let text = last_text(source, face_size, &last_values(source, face_size)?, checks);
+    let path = last_path(source, face_size);
+    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(true)
 }
 
@@ -425,7 +462,7 @@ mod tests {
             check("a", Goal::AtMost(1.0), 2, 0.25),
             check("b", Goal::AtMost(1.0), 2, 3.0),
         ];
-        let text = last_text(64, &old, &checks);
+        let text = last_text(Source::Run, 64, &old, &checks);
         assert_eq!(
             parse_last(&text),
             vec![
@@ -438,7 +475,9 @@ mod tests {
 
     #[test]
     fn the_simulation_grid_has_a_file_of_last_values() {
-        assert!(last_path(32).exists());
-        assert!(!last_values(32).unwrap().is_empty());
+        for source in [Source::Run, Source::Diagnostic] {
+            assert!(last_path(source, 32).exists());
+            assert!(!last_values(source, 32).unwrap().is_empty());
+        }
     }
 }

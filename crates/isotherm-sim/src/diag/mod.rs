@@ -154,8 +154,6 @@ pub struct Tune {
     pub rain_steepness: f64,
     /// The drop of the rain for each hPa of pressure above the zonal mean.
     pub subsidence_per_hpa: f64,
-    /// The relative humidity of the air at the surface of the sea.
-    pub surface_humidity: f64,
     /// The gust speed of the evaporation, in m/s.
     pub gust_m_s: f64,
     /// The share of the absorbed light that the surface absorbs, and the
@@ -252,7 +250,6 @@ impl Default for Tune {
             rain_hours: 4.5,
             rain_steepness: 13.3,
             subsidence_per_hpa: 0.1,
-            surface_humidity: 0.8,
             gust_m_s: 3.0,
             surface_share: 0.665,
             net_longwave: 0.16,
@@ -341,7 +338,6 @@ settings!(
     rain_hours,
     rain_steepness,
     subsidence_per_hpa,
-    surface_humidity,
     gust_m_s,
     surface_share,
     net_longwave,
@@ -1562,5 +1558,54 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         fields,
         times,
         unsettled,
+    }
+}
+
+/// The longest solar day of a planet that the diagnostic climate applies
+/// to, in s: 10 Earth days.
+const MAX_SOLAR_DAY_S: f64 = 10.0 * 86_400.0;
+
+/// True if the diagnostic climate applies to `planet`. The stages take the
+/// mean light of a day in each month, so a month must hold at least three
+/// solar days, and a solar day is at most 10 Earth days. The heat that the
+/// air carries grows as `(Ω₀/Ω)²` up to `max_rotation_factor`, and the
+/// Hadley cells, the Rossby radius, and the wind need the force of a fast
+/// rotation. So the turn of the planet must not be slower than at that
+/// factor. A tidally locked planet, a planet in a 3:2 resonance, and a slow
+/// rotator keep only the run of the model.
+pub fn applies(planet: &isotherm_world::Planet, params: &Params) -> bool {
+    let solar = planet.solar_day_s();
+    let month = planet.orbital_period_s() / 12.0;
+    let omega = std::f64::consts::TAU / planet.rotation.sidereal_day_s.abs();
+    !planet.is_locked()
+        && solar <= MAX_SOLAR_DAY_S
+        && 3.0 * solar <= month
+        && (params.omega0 / omega).powi(2) <= params.max_rotation_factor
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_climate_applies_to_a_fast_rotator_only() {
+        let params = Params::earth();
+        let earth = isotherm_world::Planet::earth();
+        assert!(applies(&earth, &params));
+        let mut locked = earth.clone();
+        locked.lock();
+        assert!(!applies(&locked, &params));
+        let mut resonance = earth.clone();
+        resonance.rotation.sidereal_day_s = earth.orbital_period_s() * 2.0 / 3.0;
+        assert!(!applies(&resonance, &params));
+        let mut slow = earth.clone();
+        slow.set_solar_day_s(100.0 * 86_400.0);
+        assert!(!applies(&slow, &params));
+        let mut backward = earth.clone();
+        backward.rotation.sidereal_day_s = -20.0 * 86_400.0;
+        assert!(!applies(&backward, &params));
+        let mut fast = earth.clone();
+        fast.set_solar_day_s(5.0 * 86_400.0);
+        assert!(applies(&fast, &params));
     }
 }

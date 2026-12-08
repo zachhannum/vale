@@ -5,7 +5,7 @@
 
 use isotherm_fields::{Output, Period};
 use isotherm_sim::observations::{
-    CellReference, OBSERVATION_FACE_SIZE, Reference, RunMeans, checks, failures, koppen,
+    CellReference, OBSERVATION_FACE_SIZE, Reference, RunMeans, Source, checks, failures, koppen,
     koppen_report, last_values, report, update_last_values,
 };
 use isotherm_sim::{Fine, Model, STEPS_PER_YEAR, result_fields};
@@ -47,14 +47,14 @@ fn no_check_of_the_earth_preset_gets_worse() {
     let mut checks = checks(&run, &reference).unwrap();
     let score = koppen(&run, &reference).unwrap();
     checks.extend(score.checks.iter().cloned());
-    let last = last_values(OBSERVATION_FACE_SIZE).unwrap();
+    let last = last_values(Source::Run, OBSERVATION_FACE_SIZE).unwrap();
     eprintln!(
         "after {} years:\n{}\n{}",
         model.year(),
         report(&checks, &last),
         koppen_report(&score)
     );
-    update_last_values(OBSERVATION_FACE_SIZE, &checks).unwrap();
+    update_last_values(Source::Run, OBSERVATION_FACE_SIZE, &checks).unwrap();
     let failures = failures(&checks, &last);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
