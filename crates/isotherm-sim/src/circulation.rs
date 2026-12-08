@@ -730,6 +730,9 @@ impl Circulation {
             }
             if w > 0.0 { sum / w } else { 0.0 }
         };
+        // R22 loop (MOC_THERMO=1): the upper branch of the overturning
+        // flows in the deep layer, the warm water path (Gordon 1986).
+        let thermo = std::env::var_os("ISOTHERM_MOC_THERMO").is_some();
         let top_scale = self.mixed_capacity / capacity;
         let deep_scale = self.mixed_capacity / self.deep_capacity;
         for i in 0..n {
@@ -748,13 +751,24 @@ impl Circulation {
                     continue;
                 }
                 let g = f.min(shrink(j)) * area;
-                let flux = self.flux_top[i][k] * g;
+                let o = self.flux_o[i][k] * if thermo { 1.0 } else { 0.0 };
+                let flux = (self.flux_top[i][k] - o) * g;
                 top -= flux * if flux > 0.0 { t_i } else { own(j) };
-                let flux = (self.flux_deep[i][k] + self.flux_o[i][k]) * g;
+                let flux = (self.flux_deep[i][k] + self.flux_o[i][k] + o) * g;
                 bottom -= flux * if flux > 0.0 { d_i } else { self.old_deep[j] };
             }
             let rise_o = self.rise_o[i] * f * area;
-            top += rise_o * if rise_o > 0.0 { abyss_t } else { t_i };
+            if !thermo {
+                top += rise_o * if rise_o > 0.0 { abyss_t } else { t_i };
+            } else if rise_o > 0.0 {
+                // The abyss water rises into the deep layer.
+                bottom += rise_o * abyss_t;
+            } else {
+                // The deep layer brings the upper branch to the surface,
+                // and the surface water sinks to the abyss.
+                top -= rise_o * (d_i - t_i);
+                bottom += rise_o * d_i;
+            }
             let rise = (self.rise[i] - self.rise_o[i]) * f * area;
             if rise > 0.0 {
                 // The share w of the upwelled water is warm water from above
@@ -909,9 +923,14 @@ impl Circulation {
                     continue;
                 }
                 // In °C, so a net flow of a section carries no heat.
-                let f = self.flux_top[i][k] * v;
+                let o = if std::env::var_os("ISOTHERM_MOC_THERMO").is_some() {
+                    self.flux_o[i][k]
+                } else {
+                    0.0
+                };
+                let f = (self.flux_top[i][k] - o) * v;
                 sum += f * (if f > 0.0 { t[i] } else { t[j] } - 273.15);
-                let f = (self.flux_deep[i][k] + self.flux_o[i][k]) * v;
+                let f = (self.flux_deep[i][k] + self.flux_o[i][k] + o) * v;
                 sum += f * (if f > 0.0 { deep[i] } else { deep[j] } - 273.15);
                 sum -= self.flux_o[i][k] * v * (abyss_t - 273.15);
             }
