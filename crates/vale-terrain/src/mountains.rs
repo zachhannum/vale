@@ -113,6 +113,11 @@ const PEAK_STEP: usize = 2;
 const FOOTHILLS: f64 = 0.3;
 const FOOT: f64 = 0.3;
 
+/// The depth of an area at a place is the largest distance to the foot
+/// within `DEPTH_REACH` of it, in `SIZE_KM`, on blocks of `DEPTH_BLOCK`.
+const DEPTH_REACH: f64 = 2.6;
+const DEPTH_BLOCK: f64 = 0.1;
+
 /// The detail on the slopes, as a part of the height, and its size in
 /// `SIZE_KM`.
 const DETAIL: f64 = 0.05;
@@ -241,12 +246,48 @@ const GRAIN_DEPTH: f64 = 0.5;
 /// over the low ground of the region. In the basins, the rivers, the
 /// hillsides, and the valley floors are gentler and wider.
 const PLATEAU_MARGIN: (f64, f64) = (3.0, 0.9);
+/// The width of the margin of a plateau as a part of the depth of the
+/// area, at a setting of 0 and of 1. The margin is the lesser of the two
+/// widths.
+const PLATEAU_SHARE: (f64, f64) = (1.0, 0.35);
 const SINK_SPACING: f64 = 1.2;
 const PLATEAU_EDGE: f64 = 0.5;
 const PLATEAU_LEVEL: f64 = 0.75;
 const INNER_SLOPE: f64 = 0.5;
 const INNER_HILL: f64 = 0.6;
 const INNER_FLOOR: f64 = 1.5;
+/// The low basins between the ranges: seeded outlets inside the area at
+/// the ground from before. The places that can hold an outlet are on a
+/// grid of the first spacing. The outlets are about a part
+/// `BASIN_SPACE_SHARE` of the depth apart, within the two spacings, and
+/// there are fewer at a lower setting. An outlet is `BASIN_INSET` inside
+/// the foot at least. The sizes are in `SIZE_KM`.
+const BASIN_SPACE: (f64, f64) = (0.15, 0.5);
+const BASIN_SPACE_SHARE: f64 = 0.6;
+const BASIN_SHARE: f64 = 0.6;
+const BASIN_INSET: f64 = 0.1;
+/// The pull of the flood toward a low basin: it lowers the weights by up to
+/// `BASIN_PULL` within a reach of `BASIN_REACH` times the spacing of the
+/// outlets. The reach is `BASIN_ASPECT` times longer along the edge of the
+/// area, turned by up to `BASIN_TURN`, so the basins are long and lie
+/// about along the range.
+const BASIN_PULL: f64 = 0.7;
+const BASIN_REACH: f64 = 0.6;
+const BASIN_ASPECT: f64 = 2.5;
+/// The largest seeded turn of a basin from the edge, in radians.
+const BASIN_TURN: f64 = 0.6;
+/// The rivers of a low basin: the exponent of the drainage area in the
+/// slope of their beds is larger by `BASIN_CONCAVITY`, so the large rivers
+/// cross a nearly flat fill and the small ones climb steeply into the
+/// ranges. Their beds are steeper by `BASIN_UPLIFT`, so the ranges keep
+/// their height, and their valley floors are wider by `BASIN_FLOOR`.
+/// Beside a floor, a fan rises gently into the hillsides over `BASIN_FAN`
+/// times the half-width of the floor.
+const BASIN_CONCAVITY: f64 = 0.4;
+const BASIN_UPLIFT: f64 = 2.0;
+const BASIN_FLOOR: f64 = 4.0;
+const BASIN_FAN: f64 = 0.7;
+const SALT_BASIN: u32 = 0x62_736e;
 const SALT_TROUGH: u32 = 0x74_7267;
 const SALT_SINK: u32 = 0x73_6e6b;
 
@@ -273,6 +314,36 @@ fn box_blur(v: &[f64], nx: usize, ny: usize, reach: usize) -> Vec<f64> {
         out
     };
     pass(&pass(v, true), false)
+}
+
+/// The largest value of `foot` within `DEPTH_REACH` of each lattice point,
+/// from the largest value in each block, between the middles of the
+/// blocks.
+fn depth_of(foot: &[f64], nx: usize, ny: usize, cell: f64, s: f64) -> Vec<f64> {
+    let b = ((DEPTH_BLOCK * s / cell).round() as usize).max(1);
+    let (mx, my) = (nx.div_ceil(b), ny.div_ceil(b));
+    let mut coarse = vec![f64::MIN; mx * my];
+    for (k, &f) in foot.iter().enumerate() {
+        let c = (k / nx / b) * mx + (k % nx) / b;
+        coarse[c] = coarse[c].max(f);
+    }
+    let reach = (DEPTH_REACH * s / (b as f64 * cell)).ceil() as usize;
+    let coarse = max_filter(&coarse, mx, my, reach);
+    let axis = |v: usize, m: usize| {
+        let f = ((v as f64 + 0.5) / b as f64 - 0.5).clamp(0.0, (m - 1) as f64);
+        let i = (f as usize).min(m.saturating_sub(2));
+        (i, (i + 1).min(m - 1), f - i as f64)
+    };
+    (0..foot.len())
+        .map(|k| {
+            let (i0, i1, tx) = axis(k % nx, mx);
+            let (j0, j1, ty) = axis(k / nx, my);
+            let at = |i: usize, j: usize| coarse[j * mx + i];
+            let a = at(i0, j0) + (at(i1, j0) - at(i0, j0)) * tx;
+            let c = at(i0, j1) + (at(i1, j1) - at(i0, j1)) * tx;
+            a + (c - a) * ty
+        })
+        .collect()
 }
 
 /// The distance from a change of the area within which the rivers flood
@@ -340,6 +411,9 @@ pub struct MountainArea {
     /// How much of the interior of a wide area drains into inner basins
     /// at a plateau, from 0 to 1. At 0, all rivers run to the edge.
     pub plateau: f64,
+    /// How many low basins break the area into separate ranges, from 0 to
+    /// 1. At 0, all rivers run to the edge.
+    pub basins: f64,
     /// How wide and deep the large valleys are, from 0 to 1. At 0, the
     /// valleys are narrow, and at 1 the large ones have wide floors and
     /// cut deep into the range.
@@ -363,6 +437,9 @@ struct Bed {
     hill: f64,
     /// The half-width of the floor of the valley, in radians.
     floor: f64,
+    /// The width of the fan beside the floor, in radians, over which the
+    /// hillside rises from flat to its full slope.
+    fan: f64,
 }
 
 /// The mountains of an area, ready to lay.
@@ -394,6 +471,9 @@ pub struct Mountains {
     /// `PEAK_STEP` lattice cells, in meters, and the size of the grid.
     peak: Vec<f64>,
     peak_size: (usize, usize),
+    /// The pull of the flood toward the low basins at each lattice point,
+    /// from 0 to 1. It is 1 at the outlet of a basin.
+    basin_pull: Vec<f64>,
     /// The beds in buckets of `BUCKET` cells.
     buckets: Vec<Vec<Bed>>,
     bucket_origin: (f64, f64),
@@ -502,7 +582,61 @@ impl Mountains {
                 (x0 + (i as f64 + ju) * cell, y0 + (j as f64 + jv) * cell)
             })
             .collect();
-        let outlet: Vec<bool> = foot.iter().map(|&f| f <= 0.0).collect();
+        let depth = depth_of(&foot, nx, ny, cell, s);
+        // The low basins between the ranges: seeded outlets inside the foot,
+        // each with a long pull along the edge.
+        let basins = area.basins.clamp(0.0, 1.0);
+        let mut low_sink = vec![false; n];
+        let mut basin_pull = vec![0.0; n];
+        if basins > 0.0 {
+            let step = BASIN_SPACE.0 * s;
+            let (g0, g1) = ((x0 / step).floor() as i64, (y0 / step).floor() as i64);
+            let (h0, h1) = ((x1 / step).ceil() as i64, (y1 / step).ceil() as i64);
+            for gj in g1..=h1 {
+                for gi in g0..=h0 {
+                    let h = hash(gi as u32, gj as u32, seed, SALT_BASIN);
+                    let px = (gi as f64 + 0.15 + 0.7 * unit(h)) * step;
+                    let py = (gj as f64 + 0.15 + 0.7 * unit(hash(h, 1, 0, 0))) * step;
+                    let (i, j) = (((px - x0) / cell).round(), ((py - y0) / cell).round());
+                    if i < 1.0 || j < 1.0 || i >= (nx - 1) as f64 || j >= (ny - 1) as f64 {
+                        continue;
+                    }
+                    let (i, j) = (i as usize, j as usize);
+                    let k = j * nx + i;
+                    let space =
+                        (BASIN_SPACE_SHARE * depth[k]).clamp(BASIN_SPACE.0 * s, BASIN_SPACE.1 * s);
+                    let share = BASIN_SHARE * basins * (step / space).powi(2);
+                    if foot[k] <= BASIN_INSET * s || unit(hash(h, 2, 0, 0)) >= share {
+                        continue;
+                    }
+                    low_sink[k] = true;
+                    // The edge runs across the slope of the distance to the
+                    // foot.
+                    let (gx, gy) = (foot[k + 1] - foot[k - 1], foot[k + nx] - foot[k - nx]);
+                    let g = gx.hypot(gy);
+                    let edge = if g > 0.0 { gx.atan2(-gy) } else { 0.0 };
+                    let turn = BASIN_TURN * (2.0 * unit(hash(h, 3, 0, 0)) - 1.0);
+                    let (ay, ax) = (edge + turn).sin_cos();
+                    let reach = BASIN_REACH * space;
+                    let r = (BASIN_ASPECT * reach / cell).ceil() as i64;
+                    let (ci, cj) = (i as i64, j as i64);
+                    for qj in (cj - r).max(0)..=(cj + r).min(ny as i64 - 1) {
+                        for qi in (ci - r).max(0)..=(ci + r).min(nx as i64 - 1) {
+                            let (dx, dy) = ((qi - ci) as f64 * cell, (qj - cj) as f64 * cell);
+                            let along = dx * ax + dy * ay;
+                            let across = dy * ax - dx * ay;
+                            let d = (along / BASIN_ASPECT).hypot(across);
+                            let q = qj as usize * nx + qi as usize;
+                            basin_pull[q] = f64::max(basin_pull[q], 1.0 - d / reach);
+                        }
+                    }
+                }
+            }
+        }
+        let drain: Vec<f64> = (0..n)
+            .map(|k| if low_sink[k] { 0.0 } else { foot[k] })
+            .collect();
+        let outlet: Vec<bool> = drain.iter().map(|&f| f <= 0.0).collect();
         // The long valleys: bands at a seeded distance inside the edge,
         // where the area is wide enough, so they run along the range. The
         // flood runs along a band first, and its river leaves the range
@@ -525,14 +659,20 @@ impl Mountains {
             TROUGH_DEPTH * on * room * (-x2).exp()
         };
         // The inner basins of a plateau: seeded outlets far inside the edge.
-        let margin = (PLATEAU_MARGIN.0 + (PLATEAU_MARGIN.1 - PLATEAU_MARGIN.0) * area.plateau) * s;
+        // The margin is narrower in a narrow area.
+        let p = area.plateau.clamp(0.0, 1.0);
+        let fixed = (PLATEAU_MARGIN.0 + (PLATEAU_MARGIN.1 - PLATEAU_MARGIN.0) * p) * s;
+        let share = PLATEAU_SHARE.0 + (PLATEAU_SHARE.1 - PLATEAU_SHARE.0) * p;
+        let margin: Vec<f64> = depth.iter().map(|&d| fixed.min(share * d)).collect();
         // The high zone of the plateau, with an uneven edge and bays.
         let high: Vec<bool> = (0..n)
             .map(|k| {
                 let (x, y) = (x0 + (k % nx) as f64 * cell, y0 + (k / nx) as f64 * cell);
-                let edge = margin
+                let uneven = (margin[k] / (PLATEAU_MARGIN.1 * s)).min(1.0);
+                let edge = margin[k]
                     + PLATEAU_EDGE
                         * s
+                        * uneven
                         * (0.7 * smooth2(x, y, 0.8 * s, seed ^ SALT_SINK ^ 2)
                             + 0.3 * smooth2(x, y, 0.25 * s, seed ^ SALT_SINK ^ 3));
                 area.plateau > 0.0 && !outlet[k] && foot[k] > edge
@@ -559,15 +699,50 @@ impl Mountains {
                     }
                 }
             }
+            // A part of the high zone with no seeded basin drains into its
+            // deepest point.
+            let mut seen = vec![false; n];
+            for start in 0..n {
+                if !high[start] || seen[start] {
+                    continue;
+                }
+                seen[start] = true;
+                let mut stack = vec![start];
+                let (mut deepest, mut has_sink) = (start, false);
+                while let Some(k) = stack.pop() {
+                    has_sink |= sink[k];
+                    if foot[k] > foot[deepest] {
+                        deepest = k;
+                    }
+                    let (i, j) = ((k % nx) as i64, (k / nx) as i64);
+                    for (di, dj) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                        let (x, y) = (i + di, j + dj);
+                        if x < 0 || y < 0 || x >= nx as i64 || y >= ny as i64 {
+                            continue;
+                        }
+                        let q = y as usize * nx + x as usize;
+                        if high[q] && !seen[q] {
+                            seen[q] = true;
+                            stack.push(q);
+                        }
+                    }
+                }
+                if !has_sink {
+                    sink[deepest] = true;
+                }
+            }
         }
         let weight: Vec<f64> = (0..n)
             .map(|k| {
                 let (x, y) = pos[k];
+                if low_sink[k] {
+                    return -BASIN_PULL;
+                }
                 if outlet[k] {
                     return foot[k] / s;
                 }
                 if sink[k] {
-                    return PULL * margin / s;
+                    return PULL * margin[k] / s;
                 }
                 // In the high zone, long basins lie parallel to its edge.
                 let grain = if high[k] {
@@ -583,7 +758,7 @@ impl Mountains {
                 // some rivers run straight out and others wander.
                 let pull =
                     PULL * (1.0 + PULL_CHANGE * smooth2(x, y, 1.5 * s, seed ^ SALT_SIZE)).max(0.2);
-                -trough(k, x, y) - grain
+                -trough(k, x, y) - grain - BASIN_PULL * basin_pull[k]
                     + pull * foot[k] / s
                     + SMOOTH
                         * (0.4 * smooth2(x, y, 1.0 * s, seed ^ 2)
@@ -619,8 +794,9 @@ impl Mountains {
                         return foot[k] > -0.1 * s;
                     };
                     Some(ko).is_none_or(|ko| {
-                        (old.foot[ko] - foot[k]).abs() > 0.25 * cell
-                            || (old.foot[ko] <= 0.0) != outlet[k]
+                        (old.basin_pull[ko] - basin_pull[k]).abs() > 0.01
+                            || (old.foot[ko] - foot[k]).abs() > 0.25 * cell
+                            || (old.foot[ko] <= 0.0 || old.basin_pull[ko] >= 1.0) != outlet[k]
                     })
                 })
                 .collect();
@@ -765,9 +941,10 @@ impl Mountains {
             order.extend(ups[k].iter().copied());
         }
         // The ground at the outlet of each river, and whether the river
-        // ends in an inner basin of a plateau.
+        // ends in an inner basin of a plateau or in a low basin.
         let mut base = vec![0.0; n];
         let mut inner = vec![false; n];
+        let mut low = vec![false; n];
         // Each river has a seeded size, which its tributaries take.
         let mut size = vec![1.0; n];
         for &k in &order {
@@ -781,6 +958,7 @@ impl Mountains {
                 } else {
                     // A river that reaches the sea ends at sea level.
                     base[k] = point_m(x, y).max(0.0);
+                    low[k] = low_sink[k];
                 }
                 let (gi, gj) = (first.0 + (k % nx) as i64, first.1 + (k / nx) as i64);
                 let u = unit(hash(gi as u32, gj as u32, seed, SALT_SIZE));
@@ -789,6 +967,7 @@ impl Mountains {
                 base[k] = base[down[k]];
                 size[k] = size[down[k]];
                 inner[k] = inner[down[k]];
+                low[k] = low[down[k]];
             }
         }
         let mut z = vec![0.0; n];
@@ -805,10 +984,16 @@ impl Mountains {
             let (qx, qy) = pos[d];
             let len = (px - qx).hypot(py - qy) * m_per_rad;
             let gentle = if inner[k] { INNER_SLOPE } else { 1.0 } * size[k].powf(-SIZE_SLOPE);
+            let (steep, bend) = if low[k] {
+                (BASIN_UPLIFT, concavity + BASIN_CONCAVITY)
+            } else {
+                (1.0, concavity)
+            };
             let slope = HEAD_SLOPE
                 * gentle
+                * steep
                 * uplift(px, py, base[k])
-                * (area_of[k] / CHANNEL).max(1.0).powf(-concavity);
+                * (area_of[k] / CHANNEL).max(1.0).powf(-bend);
             z[k] = z[d] + slope * len;
         }
 
@@ -856,20 +1041,23 @@ impl Mountains {
             }
             let (px, py) = smooth_pos(k);
             let (qx, qy) = smooth_pos(d);
+            let width = (floor * cell * ((area_of[k] / CHANNEL).sqrt().min(floor_most) - 1.0))
+                .max(0.0)
+                * if inner[k] { INNER_FLOOR } else { 1.0 }
+                * if low[k] { BASIN_FLOOR } else { 1.0 }
+                * size[k];
             put(Bed {
                 x: (px, qx),
                 y: (py, qy),
                 z: (z[k], z[d]),
                 base: base[k],
-                floor: (floor * cell * ((area_of[k] / CHANNEL).sqrt().min(floor_most) - 1.0))
-                    .max(0.0)
-                    * if inner[k] { INNER_FLOOR } else { 1.0 }
-                    * size[k],
+                floor: width,
+                fan: if low[k] { BASIN_FAN * width } else { 0.0 },
                 hill: if inner[k] { INNER_HILL } else { 1.0 },
             });
         }
         // The foot is at the height of the ground: each outlet next to the
-        // area is a bed of no length at zero.
+        // area, and each node of a low basin, is a bed of no length at zero.
         for k in 0..n {
             if !outlet[k] {
                 continue;
@@ -883,14 +1071,17 @@ impl Mountains {
                     && y < ny as i64
                     && !outlet[y as usize * nx + x as usize]
             });
-            if next {
+            if next || foot[k] > 0.0 {
                 let (px, py) = pos[k];
                 put(Bed {
                     x: (px, px),
                     y: (py, py),
                     z: (0.0, 0.0),
                     base: base[k],
-                    floor: 0.0,
+                    // The floor of a basin covers the ground between its
+                    // nodes.
+                    floor: if foot[k] > 0.0 { 1.3 * cell } else { 0.0 },
+                    fan: if foot[k] > 0.0 { 2.0 * cell } else { 0.0 },
                     hill: 1.0,
                 });
             }
@@ -914,7 +1105,11 @@ impl Mountains {
                 };
                 let z = (z[k] as f32).to_bits() as u64;
                 let w = u64::from((half[k] as f32).to_bits()).rotate_left(17);
-                d.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (z << 1) ^ w ^ u64::from(outlet[k])
+                d.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                    ^ (z << 1)
+                    ^ w
+                    ^ u64::from(outlet[k])
+                    ^ u64::from((drain[k] as f32).to_bits()).rotate_left(29)
             })
             .collect();
         let mut mountains = Mountains {
@@ -931,6 +1126,7 @@ impl Mountains {
             half,
             peak: Vec::new(),
             peak_size: (0, 0),
+            basin_pull,
             buckets,
             bucket_origin: origin,
             bucket,
@@ -1072,6 +1268,11 @@ impl Mountains {
                         };
                         let d = (x - bed.x.0 - t * dx).hypot(y - bed.y.0 - t * dy);
                         let d = (d - bed.floor).max(0.0);
+                        let d = if bed.fan > 0.0 {
+                            d * d / (d + bed.fan)
+                        } else {
+                            d
+                        };
                         let h = bed.base
                             + scale * (bed.z.0 + (bed.z.1 - bed.z.0) * t)
                             + hill * bed.hill * d;
@@ -1356,6 +1557,7 @@ mod tests {
             seed,
             limits: Limits::default(),
             plateau: 0.0,
+            basins: 0.0,
             valleys: 0.3,
             variance: 0.6,
         }
@@ -1390,12 +1592,12 @@ mod tests {
 
     #[test]
     fn more_paint_lays_only_the_changes_and_gives_the_last_mountains() {
-        for plateau in [0.0, 0.8] {
-            paint_in_parts(plateau);
+        for (plateau, basins) in [(0.0, 0.0), (0.8, 0.0), (0.0, 1.0)] {
+            paint_in_parts(plateau, basins);
         }
     }
 
-    fn paint_in_parts(plateau: f64) {
+    fn paint_in_parts(plateau: f64, basins: f64) {
         let start = Elevation::default().level(200.0);
         let mut map = Heightmap::new(512, start);
         map.begin_stroke();
@@ -1403,6 +1605,7 @@ mod tests {
         for to in [-2.0, 1.0, 6.0] {
             let area = MountainArea {
                 plateau,
+                basins,
                 ..part(4, to)
             };
             let m = Mountains::grow(area, &map, old.as_ref());
@@ -1447,6 +1650,32 @@ mod tests {
     #[test]
     fn equal_areas_give_equal_results() {
         assert_eq!(lay(3), lay(3));
+    }
+
+    /// The number of texels in the inner half of the area of `area` that
+    /// keep the ground from before.
+    fn low_inside(basins: f64) -> usize {
+        let start = Elevation::default().level(200.0);
+        let mut map = Heightmap::new(512, start);
+        let mountains = Mountains::new(MountainArea { basins, ..area(2) }, &map);
+        map.begin_stroke();
+        map.mountains(&mountains);
+        map.end_stroke();
+        let n = map.face_size() as i64;
+        (0..FACES)
+            .flat_map(|f| (0..n * n).map(move |k| (f, k % n, k / n)))
+            .filter(|&(f, x, y)| {
+                let (lon, lat) =
+                    crate::math::dir_to_lonlat(map.texel_dir(f, x as usize, y as usize));
+                (lon / 3.0).powi(2) + (lat / 1.25).powi(2) < 1.0 && map.get(f, x, y) == start
+            })
+            .count()
+    }
+
+    #[test]
+    fn basins_keep_the_ground_from_before_inside_the_area() {
+        assert_eq!(low_inside(0.0), 0);
+        assert!(low_inside(1.0) > 0);
     }
 
     #[test]

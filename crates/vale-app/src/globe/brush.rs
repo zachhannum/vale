@@ -258,6 +258,9 @@ pub struct BrushSettings {
     /// What the band of the Mountains mode, the Basin mode, and the Island
     /// mode does.
     pub area_paint: AreaPaint,
+    /// How many low basins break an area of the Mountains mode into
+    /// separate ranges, from 0 to 1.
+    pub mountains_basins: f64,
     /// How wide and deep the large valleys of the Mountains mode are, and
     /// how much its river basins differ in size, each from 0 to 1.
     pub mountains_valleys: f64,
@@ -411,6 +414,7 @@ impl Default for BrushSettings {
             mountains_height_m: MOUNTAINS_HEIGHT_M,
             mountains_plateau: 0.0,
             area_paint: AreaPaint::Add,
+            mountains_basins: 0.0,
             mountains_valleys: 0.3,
             mountains_variance: 0.5,
             basin_density_km: 40.0,
@@ -872,6 +876,7 @@ impl BrushSettings {
             seed,
             limits: self.limits(),
             plateau: self.mountains_plateau.clamp(0.0, 1.0),
+            basins: self.mountains_basins.clamp(0.0, 1.0),
             valleys: self.mountains_valleys.clamp(0.0, 1.0),
             variance: self.mountains_variance.clamp(0.0, 1.0),
         }
@@ -2191,6 +2196,12 @@ mod tests {
         assert_eq!((area(&brush).valleys, area(&brush).variance), (0.3, 0.5));
         (brush.mountains_valleys, brush.mountains_variance) = (2.0, -1.0);
         assert_eq!((area(&brush).valleys, area(&brush).variance), (1.0, 0.0));
+        // The basins start at 0 percent and stay from 0 to 1.
+        assert_eq!(BrushSettings::default().mountains_basins, 0.0);
+        brush.mountains_basins = 2.0;
+        assert_eq!(area(&brush).basins, 1.0);
+        brush.mountains_basins = -1.0;
+        assert_eq!(area(&brush).basins, 0.0);
     }
 
     #[test]

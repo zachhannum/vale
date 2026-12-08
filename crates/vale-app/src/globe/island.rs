@@ -49,8 +49,8 @@ impl AreaBrush for Island {
 /// The relief of a painted area: the mountains of the Mountains mode, or
 /// the island of the Island mode.
 pub enum Relief {
-    Mountains(Mountains),
-    Island(Island),
+    Mountains(Box<Mountains>),
+    Island(Box<Island>),
 }
 
 /// The area of a `Relief`, with the settings of its mode.
@@ -67,12 +67,12 @@ impl AreaBrush for Relief {
         match area {
             ReliefArea::Mountains(area) => {
                 let base = match base {
-                    Some(Relief::Mountains(m)) => Some(m),
+                    Some(Relief::Mountains(m)) => Some(&**m),
                     _ => None,
                 };
-                Relief::Mountains(Mountains::grow(area, ground, base))
+                Relief::Mountains(Box::new(Mountains::grow(area, ground, base)))
             }
-            ReliefArea::Island(area) => Relief::Island(Island::new(area, ground)),
+            ReliefArea::Island(area) => Relief::Island(Box::new(Island::new(area, ground))),
         }
     }
 
@@ -110,14 +110,14 @@ impl AreaBrush for Relief {
         match self {
             Relief::Mountains(m) => {
                 let old = match old {
-                    Some(Relief::Mountains(o)) => Some(o),
+                    Some(Relief::Mountains(o)) => Some(&**o),
                     _ => None,
                 };
                 m.lay(work, old, fresh, ground)
             }
             Relief::Island(i) => {
                 let old = match old {
-                    Some(Relief::Island(o)) => Some(o),
+                    Some(Relief::Island(o)) => Some(&**o),
                     _ => None,
                 };
                 i.lay(work, old, fresh, ground)
