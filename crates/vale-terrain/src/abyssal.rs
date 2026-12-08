@@ -492,6 +492,7 @@ mod tests {
                 across: 0.01,
                 past: 0.0,
                 flow: 1.0,
+                aux: 1.0,
                 end: 1.0,
             };
             let p = lonlat_to_dir(0.02 * f64::from(i), 0.5);
@@ -519,6 +520,7 @@ mod tests {
             across,
             past: 0.0,
             flow: 1.0,
+            aux: 1.0,
             end: 1.0,
         }
     }

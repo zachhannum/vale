@@ -13,19 +13,19 @@ use vale_terrain::{ISLANDS_REACH, Mode};
 
 use crate::document::Document;
 use crate::globe::Canvas;
-use crate::globe::brush::{AreaPaint, FIXED_FLOW, Sample, pen_flow, slerp};
+use crate::globe::brush::{AreaPaint, Sample, pen_flow, slerp};
 use crate::globe::combine::PolygonMode;
 use crate::globe::flat::FlatView;
 use crate::globe::math::V3;
 use crate::globe::math::{angle, dir_to_lonlat, lonlat_to_dir};
 use crate::globe::nav::{Nav, Painting, TAP_SECONDS, TAP_SLOP, Tap, on_canvas};
+use crate::globe::pressure::PressureTarget;
 use crate::globe::select::Pointer;
 use crate::globe::shapes::{
     self, Directions, DrawKey, Feature, LayerShapes, OnScreen, Out, ViewKey, Work,
 };
 use crate::globe::snap::Highlight;
 use crate::globe::stroke_group;
-use crate::globe::sweep;
 use crate::globe::symbol::{GlobeScatter, SymbolMesh, append_missing, view_places};
 use crate::globe::vector;
 use crate::globe::view::GlobeView;
@@ -247,16 +247,22 @@ fn brush_input(
     let sample = |globe: &mut Globe, pos: egui::Pos2, force: Option<f32>| {
         let dir = globe.unproject(pos);
         globe.input.pos = Some(pos);
-        let flow = force.map_or(FIXED_FLOW, pen_flow);
         if globe.stroking() {
-            let pressure = force.map_or(1.0, |f| (pen_flow(f) as f32).max(sweep::MIN_PRESSURE));
+            let pressure = force.map_or(1.0, |f| {
+                let size = PressureTarget::Size;
+                globe.line.brush_pressure.scale(size, Some(pen_flow(f))) as f32
+            });
             globe.line_sample(pos, dir, pressure);
         } else if globe.placing() {
             globe.point_sample(dir);
         } else if globe.input.picking {
             globe.pick(dir);
         } else {
-            globe.pen_sample(Sample { dir, flow, radius }, now);
+            let sample = match force {
+                Some(f) => Sample::pen(dir, pen_flow(f), radius),
+                None => Sample::mouse(dir, radius),
+            };
+            globe.pen_sample(sample, now);
         }
     };
     for (pos, event) in &queue {

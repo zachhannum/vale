@@ -2038,6 +2038,41 @@ pub fn pill_toggle(
     (pill.left(), changed)
 }
 
+/// A set of pill toggles that wraps to the width of the form. Each chip is
+/// a pair of a control name and a text, and `on` holds the state of each
+/// chip. A tap changes the state of one chip. Returns the chip that the
+/// user changed.
+pub fn toggle_chips(
+    ui: &mut egui::Ui,
+    controls: &mut Controls,
+    chips: &[(&str, &str)],
+    on: &mut [bool],
+) -> Option<usize> {
+    let (left, top, width) = (ui.cursor().left(), ui.cursor().top(), ui.available_width());
+    let mut areas = Vec::with_capacity(chips.len());
+    let mut at = pos2(left, top);
+    for (_, label) in chips {
+        let size = vec2((pill_width(ui, label) + PILL_GAP).max(TOUCH), TOUCH);
+        if at.x > left && at.x + size.x > left + width {
+            at = pos2(left, at.y + TOUCH);
+        }
+        areas.push(Rect::from_min_size(at, size));
+        at.x += size.x;
+    }
+    ui.allocate_exact_size(vec2(width, at.y + TOUCH - top), Sense::hover());
+    let mut changed = None;
+    for (index, ((name, label), area)) in chips.iter().zip(areas).enumerate() {
+        let right = pos2(area.left() + pill_width(ui, label), area.center().y);
+        let mut state = on[index];
+        let (_, tapped) = pill_toggle(ui, controls, right, name, label, &mut state, true);
+        if tapped {
+            on[index] = state;
+            changed = Some(index);
+        }
+    }
+    changed
+}
+
 /// The smallest width of a tile of a tile grid.
 pub const TILE: f32 = 76.0;
 /// The space between two tiles.

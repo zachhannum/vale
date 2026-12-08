@@ -277,6 +277,7 @@ fn stamp(center: V3, radius: f64, hardness: f64, mode: Mode) -> Stamp {
         ridged: false,
         relief: 0.0,
         grain: 0.0,
+        extra: [1.0; 2],
         channel: vale_terrain::ChannelShape::default(),
         invert: false,
         limits: Limits::default(),
@@ -3717,6 +3718,47 @@ impl LineSpec for Ridge {
     }
 }
 
+/// An ocean ridge whose hills change along the line with its flow.
+#[derive(Clone, Copy)]
+struct RidgeHills(Ridge);
+
+impl LineSpec for RidgeHills {
+    type Line = RidgeLine;
+    type Plan = RidgePlan;
+    fn line(self, n: usize) -> RidgeLine {
+        RidgeLine::new(self.0, n, vale_terrain::Elevation::default())
+    }
+    fn radius(line: &RidgeLine) -> f64 {
+        line.spec().radius
+    }
+    fn push(line: &mut RidgeLine, dir: V3, flow: f64) {
+        line.push_hills(dir, flow, (flow - 0.4) / 0.6);
+    }
+    fn len(line: &RidgeLine) -> usize {
+        line.len()
+    }
+    fn plan(line: &RidgeLine, from: usize) -> RidgePlan {
+        line.plan(from)
+    }
+    fn margin(line: &RidgeLine, p: V3) -> f64 {
+        line.margin(p)
+    }
+    fn lay(map: &mut Heightmap, plan: &RidgePlan) {
+        map.ridge(plan);
+    }
+    fn line_of(plan: &mut RidgePlan) -> &mut LinePlan {
+        &mut plan.line
+    }
+    fn pass(
+        map: &GpuHeightmap,
+        queue: &wgpu::Queue,
+        enc: &mut wgpu::CommandEncoder,
+        plan: &RidgePlan,
+    ) -> bool {
+        map.ridge(queue, enc, plan)
+    }
+}
+
 impl LineSpec for RangeSpec {
     type Line = RangeLine;
     type Plan = RangePlan;
@@ -4246,6 +4288,16 @@ fn gpu_ridge_matches_cpu_for_a_straight_stroke() {
             assert_eq!(run.skipped, 0);
         }
     }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn gpu_ridge_with_hills_along_the_line_matches_cpu() {
+    let start = smooth_ground(256);
+    let spec = RidgeHills(ridge_spec(0.1));
+    let run = ridge_run(&start, spec, &[(-12.0, 5.0), (13.0, -3.0)], false, false);
+    assert_ridge("hills along the line", &run, &[0]);
+    assert_eq!(run.skipped, 0);
 }
 
 /// A stroke through places in degrees of longitude and latitude, with
@@ -5410,6 +5462,17 @@ fn scarp_spec(steps: u32, scars: bool) -> Scarp {
 /// Paints a scarp at stamp centers on `start`, on the CPU and on the GPU,
 /// as one stroke. One `ScarpStroke` makes the plans for both.
 fn scarp_run(start: &Heightmap, spec: Scarp, centers: &[V3], radius: f64) -> AbyssalRun {
+    scarp_run_with(start, spec, centers, radius, |_| 1.0)
+}
+
+/// `scarp_run` with the part of the width at each center.
+fn scarp_run_with(
+    start: &Heightmap,
+    spec: Scarp,
+    centers: &[V3],
+    radius: f64,
+    width: impl Fn(usize) -> f64,
+) -> AbyssalRun {
     let gpu = gpu();
     let n = start.face_size();
     let mut cpu = start.snapshot();
@@ -5419,8 +5482,8 @@ fn scarp_run(start: &Heightmap, spec: Scarp, centers: &[V3], radius: f64) -> Aby
     cpu.begin_stroke();
     let mut enc = gpu.encoder();
     let mut batches = 1;
-    for &center in centers {
-        let plan = stroke.stamp(start, center, radius, 0.4, 0.8);
+    for (i, &center) in centers.iter().enumerate() {
+        let plan = stroke.stamp_pressed(start, center, radius, 0.4, 0.8, width(i));
         cpu.scarp(&plan);
         if !map.scarp(&gpu.queue, &mut enc, &plan) {
             gpu.submit(std::mem::replace(&mut enc, gpu.encoder()));
@@ -5483,6 +5546,25 @@ fn gpu_scarp_matches_cpu_for_a_curved_stroke_with_steps_and_scars() {
     );
     assert!(run.batches > 1, "{} batches", run.batches);
     assert!(changed > 6000, "{changed} texels changed");
+    assert!(run.difference <= SCARP_TOLERANCE, "{}", run.difference);
+}
+
+/// A stroke whose width grows along the line, with steps.
+#[test]
+#[ignore = "gpu"]
+fn gpu_scarp_with_a_width_along_the_line_matches_cpu() {
+    let start = Heightmap::new(1024, vale_terrain::Elevation::default().level(-2000.0));
+    let centers: Vec<V3> = (0..=20)
+        .map(|i| lonlat_to_dir(6.0 + 0.4 * f64::from(i), 5.0))
+        .collect();
+    let width = |i: usize| 0.2 + 0.04 * i as f64;
+    let run = scarp_run_with(&start, scarp_spec(2, false), &centers, 0.04, width);
+    let changed: usize = run.changed.iter().sum();
+    eprintln!(
+        "scarp width along the line: {changed} texels, difference {}",
+        run.difference
+    );
+    assert!(changed > 2000, "{changed} texels changed");
     assert!(run.difference <= SCARP_TOLERANCE, "{}", run.difference);
 }
 

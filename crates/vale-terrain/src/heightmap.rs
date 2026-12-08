@@ -239,6 +239,10 @@ pub struct Stamp {
     /// times longer along the great circle of `motion` than across it. With
     /// zero grain or zero motion, the noise has no direction.
     pub grain: f64,
+    /// The parts of two more settings, from 0 to 1, that the pressure of a
+    /// pen sets. The seamounts mode takes its density and its height from
+    /// them, the ocean ridge mode its hills, and the scarp mode its width.
+    pub extra: [f64; 2],
     /// The width and the floodplain of the channels of the carve mode.
     pub channel: ChannelShape,
     pub limits: Limits,
@@ -1899,7 +1903,13 @@ impl Heightmap {
     /// number of texels that changed.
     pub fn scarp(&mut self, plan: &ScarpPlan) -> usize {
         self.lay(&plan.line, |_, start, at, p| {
-            plan.level(start, at, plan.bend(p), plan.drop(p), plan.width_at(p))
+            plan.level(
+                start,
+                at,
+                plan.bend(p),
+                plan.drop(p),
+                plan.width_at(p, at.aux),
+            )
         })
     }
 
@@ -2371,6 +2381,7 @@ mod tests {
             ridged: false,
             relief: 0.0,
             grain: 0.0,
+            extra: [1.0; 2],
             channel: ChannelShape::default(),
             invert: false,
             limits: Limits::default(),

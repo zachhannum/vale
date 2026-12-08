@@ -817,6 +817,7 @@ fn noise_stamp(
         invert: down.is_some(),
         relief: 0.0,
         grain: if down.is_some() { 1.5 } else { 0.0 },
+        extra: [1.0; 2],
         channel: vale_terrain::ChannelShape::default(),
         limits: Limits::default(),
     });

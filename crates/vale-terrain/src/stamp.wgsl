@@ -180,7 +180,16 @@ struct RidgeSegment {
     // 1 for a round cap at the start, plus 2 for a round cap at the end.
     caps: f32,
     cell: f32,
-    unused: f32,
+    // The second value at the two ends, as `pack_aux` in `line.rs` gives
+    // it.
+    aux: f32,
+}
+
+// The second values at the start and at the end of a segment, as
+// `unpack_aux` in `line.rs` gives them.
+fn aux_ends(packed: f32) -> vec2<f32> {
+    let high = floor(packed / 1024.0);
+    return vec2<f32>(high, packed - high * 1024.0) / 1023.0;
 }
 
 // The same number as `RIDGE_SEGMENTS` in `ridge.rs`.
@@ -1531,6 +1540,8 @@ struct RidgePoint {
     // The segment of the place, and the part of the segment before it.
     segment: u32,
     along: f32,
+    // The second value of the line.
+    aux: f32,
 }
 
 // The arc sine of a number below 0.3.
@@ -1549,7 +1560,7 @@ fn angle_to(p: vec3<f32>, q: vec3<f32>) -> f32 {
 // texel far from the new part of the line has no own case.
 fn ridge_place(p: vec3<f32>) -> RidgePoint {
     let reach = RIDGE_REACH * ridge.radius;
-    var best = RidgePoint(false, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0u, 0.0);
+    var best = RidgePoint(false, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0u, 0.0, 1.0);
     var best_distance = reach;
     for (var i = 0u; i < ridge.count; i++) {
         let s = ridge.segments[i];
@@ -1598,6 +1609,7 @@ fn ridge_place(p: vec3<f32>) -> RidgePoint {
             let from_start = (s.cell + cells) * ridge.segment + rest;
             let to_end = (ridge.length.x - s.cell - cells) * ridge.segment
                 + (ridge.length.y - rest);
+            let aux = aux_ends(s.aux);
             best = RidgePoint(
                 true,
                 s.cell + cells,
@@ -1608,6 +1620,7 @@ fn ridge_place(p: vec3<f32>) -> RidgePoint {
                 max(min(from_start, to_end), 0.0),
                 i,
                 along,
+                aux.x + (aux.y - aux.x) * along,
             );
         }
     }
@@ -1761,7 +1774,7 @@ fn scarp_level(at: RidgePoint, p: vec3<f32>, old: f32) -> f32 {
     let q = p * (1.0 / r);
     let width_seed = seed ^ SALT_SCARP_WIDTH;
     let width = clamp(
-        ridge.crest * (1.0 + SCARP_WIDTH_CHANGE * (0.6 * noise3(q, width_seed).y
+        ridge.crest * at.aux * (1.0 + SCARP_WIDTH_CHANGE * (0.6 * noise3(q, width_seed).y
             + 0.4 * noise3(q * 2.0, width_seed).z)),
         SCARP_MIN_WIDTH_TEXELS * ridge.texel,
         r,
@@ -1900,7 +1913,7 @@ fn margin_pass() -> MarginPass {
         a.m1.z,
         u32(a.q0),
         vec3<f32>(a.q1, a.caps, a.cell),
-        a.unused,
+        a.aux,
         b.n.x,
         b.n.y,
     );
@@ -3058,7 +3071,7 @@ fn ridge_level(at: RidgePoint, noise: RidgeNoise, old: f32) -> f32 {
     }
     let axis = level * low * taper;
     let room = ABOVE_CREST * ridge.valley * axis;
-    let capped = soft_cap(hills + ridges * axis * fade, max(lift - rise, 0.0) + room);
+    let capped = soft_cap(hills * at.aux + ridges * axis * fade, max(lift - rise, 0.0) + room);
     let up = min(rise + capped, lift + room) - deep * axis * fade + above;
     let change = at.flow * up;
     return clamp(old + floor(change + 0.5), 0.0, 65535.0);

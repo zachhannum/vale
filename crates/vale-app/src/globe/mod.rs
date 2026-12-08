@@ -16,8 +16,9 @@ use vale_terrain::{
     AbyssalStroke, Bands, BasinLine, BasinSpec, ChannelMap, ChannelWindow, Elevation, ErodeBrush,
     ErodeStep, FACES, Heightmap, HotspotLine, IslandLine, LinePlan, MarginPlan, MarginStroke, Mode,
     PlateauStroke, Pyramid, Rain, RangeLine, Ridge, RidgeLine, SEA_LEVEL, ScarpStroke,
-    SeamountStroke, Stamp, TexelRect, Trench, TrenchLine, TrenchSide, Window, WindowHeights,
-    hotspot_windows, margin_window, max_level, reduced_cap, reduced_face_size, trench_window,
+    SeamountPressure, SeamountStroke, Stamp, TexelRect, Trench, TrenchLine, TrenchSide, Window,
+    WindowHeights, hotspot_windows, margin_window, max_level, reduced_cap, reduced_face_size,
+    trench_window,
 };
 
 pub mod area;
@@ -38,6 +39,7 @@ pub mod mask;
 pub mod merge;
 pub mod mountains;
 pub mod polygon;
+pub mod pressure;
 pub mod region;
 pub mod reshape;
 pub mod rivers;
@@ -338,9 +340,9 @@ impl Eroding {
     fn sample(&mut self, brush: &BrushSettings, sample: Sample) {
         self.held = sample.dir.map(|center| ErodeBrush {
             center,
-            radius: sample.radius,
-            hardness: brush.hardness,
-            flow: sample.flow * brush.flow,
+            radius: brush.sample_radius(sample.radius, sample.pressure),
+            hardness: brush.sample_hardness(sample.pressure),
+            flow: brush.input_flow(sample.pressure) * brush.flow,
         });
         let Some(new) = self.held else {
             return;
@@ -416,8 +418,8 @@ impl BrushLine {
 /// the GPU.
 struct Ridging {
     line: BrushLine,
-    /// The place and the flow of each point of the line.
-    points: Vec<(V3, f64)>,
+    /// The place, the flow, and the second value of each point of the line.
+    points: Vec<(V3, f64, f64)>,
     /// The number of points of the line that the plans cover.
     sent: usize,
     /// The pieces of the last plan that wait for the GPU.
@@ -449,9 +451,9 @@ impl Ridging {
                 guide.push(stamp.center);
                 continue;
             }
-            self.points.push((stamp.center, stamp.flow));
+            self.points.push((stamp.center, stamp.flow, stamp.extra[0]));
             match &mut self.line {
-                BrushLine::Ridge(line) => line.push(stamp.center, stamp.flow),
+                BrushLine::Ridge(line) => line.push_hills(stamp.center, stamp.flow, stamp.extra[0]),
                 BrushLine::Range(line) => line.push(stamp.center, stamp.flow),
                 BrushLine::Hotspot(line) => line.push(stamp.center, stamp.flow),
                 BrushLine::Trench(line) => line.push(stamp.center, stamp.flow),
@@ -462,9 +464,9 @@ impl Ridging {
     /// The angle from a direction to the line, in radians.
     fn distance(&self, p: V3) -> f64 {
         let mut best = f64::INFINITY;
-        for (k, &(a, _)) in self.points.iter().enumerate() {
+        for (k, &(a, ..)) in self.points.iter().enumerate() {
             best = best.min(angle(p, a));
-            let Some(&(b, _)) = self.points.get(k + 1) else {
+            let Some(&(b, ..)) = self.points.get(k + 1) else {
                 continue;
             };
             let n = cross(a, b);
@@ -1013,7 +1015,11 @@ impl SeaStroke {
             let (center, radius, hardness, flow) = (s.center, s.radius, s.hardness, s.flow);
             let plan = match &mut self.brush {
                 SeaBrush::Seamounts(stroke) => {
-                    let plan = stroke.stamp(map, center, radius, hardness, flow);
+                    let pressure = SeamountPressure {
+                        density: s.extra[0],
+                        height: s.extra[1],
+                    };
+                    let plan = stroke.stamp_pressed(map, center, radius, hardness, flow, pressure);
                     (!plan.is_empty()).then(|| SeaOp::Seamounts(Box::new(plan)))
                 }
                 SeaBrush::Abyssal(stroke) => {
@@ -1025,7 +1031,8 @@ impl SeaStroke {
                     (!plan.is_empty()).then(|| SeaOp::Plateau(Box::new(plan)))
                 }
                 SeaBrush::Scarp(stroke) => {
-                    let plan = stroke.stamp(map, center, radius, hardness, flow);
+                    let width = s.extra[0];
+                    let plan = stroke.stamp_pressed(map, center, radius, hardness, flow, width);
                     (!plan.is_empty()).then(|| SeaOp::Scarp(Box::new(plan)))
                 }
                 SeaBrush::Margin(stroke) => {
@@ -3446,7 +3453,7 @@ impl Globe {
         for pos in ridge
             .points
             .iter()
-            .filter_map(|&(dir, _)| self.project(dir))
+            .filter_map(|&(dir, ..)| self.project(dir))
             .chain(pen)
         {
             match points.last() {
@@ -4447,11 +4454,7 @@ impl Globe {
         }
         let radius = (test.radius()).unwrap_or_else(|| self.brush.radius(self.radius()));
         for dir in test.due(now) {
-            let sample = Sample {
-                dir: Some(dir),
-                flow: brush::FIXED_FLOW,
-                radius,
-            };
+            let sample = Sample::mouse(Some(dir), radius);
             self.inputs.push_back(Input::Sample(sample, now));
         }
         if test.end_if_complete(now) {
@@ -5057,11 +5060,12 @@ impl Globe {
                 (held.spec, held.flow) = wanted;
                 let scale = held.flow / held.drawn_flow.max(1e-6);
                 let points = ridge.points.iter();
-                let points = points.map(|&(dir, flow)| (dir, (flow * scale).min(1.0)));
+                let points =
+                    points.map(|&(dir, flow, hills)| (dir, (flow * scale).min(1.0), hills));
                 ridge.line = match (spec, &ridge.line) {
                     (HeldSpec::Ridge(spec), BrushLine::Ridge(old)) => {
                         let mut line = RidgeLine::new(spec, n, self.brush.elevation);
-                        points.for_each(|(dir, flow)| line.push(dir, flow));
+                        points.for_each(|(dir, flow, hills)| line.push_hills(dir, flow, hills));
                         for guide in old.guide_strokes() {
                             line.add_guide(guide);
                         }
@@ -5069,7 +5073,7 @@ impl Globe {
                     }
                     (HeldSpec::Trench(spec), BrushLine::Trench(_)) => {
                         let mut line = TrenchLine::new(spec, n, self.brush.elevation);
-                        points.for_each(|(dir, flow)| line.push(dir, flow));
+                        points.for_each(|(dir, flow, _)| line.push(dir, flow));
                         BrushLine::Trench(line)
                     }
                     _ => return,

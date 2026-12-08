@@ -178,7 +178,21 @@ impl ScarpStroke {
         hardness: f64,
         flow: f64,
     ) -> ScarpPlan {
-        self.push(map, center, radius, hardness, flow);
+        self.stamp_pressed(map, center, radius, hardness, flow, 1.0)
+    }
+
+    /// `stamp` with the part of the width at the sample, from 0 to 1. The
+    /// width changes along the line between the samples.
+    pub fn stamp_pressed(
+        &mut self,
+        map: &Heightmap,
+        center: V3,
+        radius: f64,
+        hardness: f64,
+        flow: f64,
+        width: f64,
+    ) -> ScarpPlan {
+        self.push(map, center, radius, hardness, flow, width);
         self.next_plan()
     }
 
@@ -193,7 +207,7 @@ impl ScarpStroke {
         flow: f64,
     ) -> Vec<ScarpPlan> {
         for &center in centers {
-            self.push(map, center, radius, hardness, flow);
+            self.push(map, center, radius, hardness, flow, 1.0);
         }
         let mut plans = vec![self.next_plan()];
         while self.from < self.len() {
@@ -202,10 +216,19 @@ impl ScarpStroke {
         plans
     }
 
-    /// Adds a point to the line. The first call makes the line and the seed
-    /// of the stroke. The first segment gives the levels of the sides of
-    /// its two points, and each later segment gives those of its end.
-    fn push(&mut self, map: &Heightmap, center: V3, radius: f64, hardness: f64, flow: f64) {
+    /// Adds a point to the line, with the part of the width there. The
+    /// first call makes the line and the seed of the stroke. The first
+    /// segment gives the levels of the sides of its two points, and each
+    /// later segment gives those of its end.
+    fn push(
+        &mut self,
+        map: &Heightmap,
+        center: V3,
+        radius: f64,
+        hardness: f64,
+        flow: f64,
+        width: f64,
+    ) {
         let n = self.face_size;
         let step = FRAC_PI_2 / n as f64;
         if self.line.is_none() {
@@ -215,7 +238,7 @@ impl ScarpStroke {
             self.seed = place_seed(self.spec.seed, crate::math::normalize(center));
         }
         let line = self.line.as_mut().expect("the line is there");
-        line.push(center, flow.clamp(0.0, 1.0));
+        line.push_aux(center, flow.clamp(0.0, 1.0), width);
         let line = self.line.as_ref().expect("the line is there");
         let radius = line.radius() / LINE_RADIUS;
         let c = 0.5 * self.width(radius);
@@ -363,13 +386,15 @@ impl ScarpPlan {
     }
 
     /// The width of the scarp at a unit direction, in radians, from 4 texel
-    /// steps to the brush radius.
-    pub(crate) fn width_at(&self, p: V3) -> f64 {
+    /// steps to the brush radius. `part` is the part of the width of the
+    /// line there.
+    pub(crate) fn width_at(&self, p: V3, part: f64) -> f64 {
         let q = scale(p, 1.0 / self.radius);
         let seed = self.seed ^ SALT_WIDTH;
         let change = 0.6 * noise3(q, seed)[1] + 0.4 * noise3(scale(q, 2.0), seed)[2];
         let step = FRAC_PI_2 / self.line.face_size as f64;
-        (self.width * (1.0 + WIDTH_CHANGE * change)).clamp(MIN_WIDTH_TEXELS * step, self.radius)
+        (self.width * part * (1.0 + WIDTH_CHANGE * change))
+            .clamp(MIN_WIDTH_TEXELS * step, self.radius)
     }
 
     /// The part of the drop at the distance `s` to the right of the trace,
@@ -554,6 +579,7 @@ mod tests {
             across: -s,
             past: 0.0,
             flow: 1.0,
+            aux: 1.0,
             end: 1.0,
         }
     }
@@ -757,7 +783,7 @@ mod tests {
             assert!((pair[1] - pair[0]).abs() < most * plan.drop_levels());
         }
         // The width changes along the line, inside its limits.
-        let widths: Vec<f64> = places.iter().map(|&p| plan.width_at(p)).collect();
+        let widths: Vec<f64> = places.iter().map(|&p| plan.width_at(p, 1.0)).collect();
         let (low, high) = range(&widths);
         assert!(high > 1.15 * low, "a width from {low} to {high}");
         assert!(high <= RADIUS && low >= MIN_WIDTH_TEXELS * step);
@@ -765,7 +791,7 @@ mod tests {
         let p = lonlat_to_dir(1.0, 1.0);
         assert_ne!(plan.bend(p), other.bend(p));
         assert_ne!(plan.drop(p), other.drop(p));
-        assert_ne!(plan.width_at(p), other.width_at(p));
+        assert_ne!(plan.width_at(p, 1.0), other.width_at(p, 1.0));
     }
 
     #[test]
@@ -952,5 +978,33 @@ mod tests {
         assert_ne!(levels(&a), before);
         assert!(a.undo());
         assert_eq!(levels(&a), before);
+    }
+
+    /// `paint` with the part of the width at each point.
+    fn paint_widths(map: &mut Heightmap, points: &[V3], width: impl Fn(usize) -> f64) {
+        let mut stroke = ScarpStroke::new(spec(), map.face_size(), map.elevation());
+        map.begin_stroke();
+        for (i, &p) in points.iter().enumerate() {
+            let plan = stroke.stamp_pressed(map, p, RADIUS, 0.5, 1.0, width(i));
+            map.scarp(&plan);
+        }
+        map.end_stroke();
+    }
+
+    #[test]
+    fn the_full_width_gives_the_levels_of_a_plain_stroke() {
+        let line = points((-2.0, 0.0), (2.0, 0.5), 30);
+        let (mut plain, mut full) = (flat(128), flat(128));
+        paint(&mut plain, spec(), &line, RADIUS, 1.0);
+        paint_widths(&mut full, &line, |_| 1.0);
+        assert_eq!(levels(&plain), levels(&full));
+        // A width that changes along the line changes the levels, and equal
+        // input gives equal output.
+        let ramp = |i: usize| 0.1 + 0.03 * i as f64;
+        let (mut a, mut b) = (flat(128), flat(128));
+        paint_widths(&mut a, &line, ramp);
+        paint_widths(&mut b, &line, ramp);
+        assert_eq!(levels(&a), levels(&b));
+        assert_ne!(levels(&a), levels(&plain));
     }
 }
