@@ -13442,8 +13442,8 @@ fn the_opacity_strip_sets_the_alpha_of_a_fill() {
     let strip = format!("{FILL_COLOR} opacity");
     scroll_to_control(&mut h, &strip);
     let rect = control(&h, &strip).unwrap();
-    // The middle of the handle stays 9 points from each end of the strip.
-    let quarter = rect.left() + 9.0 + (rect.width() - 18.0) / 4.0;
+    // The center of the knob stays 15 points from each end of the strip.
+    let quarter = rect.left() + 15.0 + (rect.width() - 30.0) / 4.0;
     finger_tap(&mut h, pos2(quarter, rect.center().y));
     let after = fill(&h);
     assert!((i32::from(after.a) - 64).abs() <= 2, "{after:?}");

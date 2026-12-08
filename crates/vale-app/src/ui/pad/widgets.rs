@@ -2324,15 +2324,11 @@ const PICKER_GAP: f32 = 12.0;
 const RECENT: f32 = 36.0;
 /// The gap between the cells of the recent colors.
 const RECENT_GAP: f32 = 4.0;
-/// The height of the track of a strip, as the track of a slider.
-const STRIP: f32 = 36.0;
-/// The width of the handle of a strip, as the handle of a slider.
-const STRIP_HANDLE: f32 = 10.0;
-/// The space between the handle of a strip and the edge of its track.
-const STRIP_HANDLE_INSET: f32 = 4.0;
-/// The space at each end of a strip that the middle of the handle does not
-/// enter.
-const STRIP_END: f32 = STRIP_HANDLE_INSET + STRIP_HANDLE / 2.0;
+/// The thickness of a strip, as the track of a slider.
+const STRIP: f32 = vale_shell::pad::number::TRACK;
+/// The space at each end of a strip that the center of the knob does not
+/// enter, as on a slider.
+const STRIP_END: f32 = vale_shell::pad::number::TRACK_INSET;
 
 /// The page of a color picker for a finger. From the top: the old color
 /// beside the new color, the hex field with the eyedropper, a square of
@@ -2582,24 +2578,10 @@ fn strip_place(strip: Rect, x: f32) -> f32 {
     ((x - strip.left() - STRIP_END) / length).clamp(0.0, 1.0)
 }
 
-/// Paints the handle of a strip at the place `t`, as the handle of a
-/// slider. A held handle is a little larger.
-fn paint_strip_handle(painter: &egui::Painter, strip: Rect, t: f32, held: bool) {
-    let length = strip.width() - 2.0 * STRIP_END;
-    let x = strip.left() + STRIP_END + t * length;
-    let across = strip.shrink(STRIP_HANDLE_INSET);
-    let handle = Rect::from_min_max(
-        pos2(x - STRIP_HANDLE / 2.0, across.top()),
-        pos2(x + STRIP_HANDLE / 2.0, across.bottom()),
-    );
-    let handle = if held { handle.expand(1.5) } else { handle };
-    let shadow = handle.translate(vec2(0.0, 1.5)).expand(1.0);
-    painter.rect_filled(
-        shadow,
-        theme::capsule(shadow),
-        Color32::from_black_alpha(70),
-    );
-    painter.rect_filled(handle, theme::capsule(handle), theme::TEXT);
+/// Paints the knob of a strip at the place `t`, as the knob of a slider.
+fn paint_strip_knob(ui: &egui::Ui, id: egui::Id, strip: Rect, t: f32, held: bool) {
+    let x = strip.left() + STRIP_END + t * (strip.width() - 2.0 * STRIP_END);
+    vale_shell::pad::number::paint_knob(ui, id, strip, x, held);
 }
 
 /// The square of saturation and value of the color picker. Returns true if
@@ -2684,9 +2666,10 @@ fn hue_strip(
         let h = ((x - STRIP_END) / (length - 2.0 * STRIP_END)).clamp(0.0, 1.0);
         Color32::from(egui::ecolor::Hsva::new(h, 1.0, 1.0, 1.0))
     };
-    let painter = ui.painter();
-    painter.add(egui::Shape::mesh(capsule_mesh(strip, fill)));
-    paint_strip_handle(painter, strip, hsva.h, resp.is_pointer_button_down_on());
+    ui.painter()
+        .add(egui::Shape::mesh(capsule_mesh(strip, fill)));
+    let held = resp.is_pointer_button_down_on();
+    paint_strip_knob(ui, resp.id, strip, hsva.h, held);
     moved
 }
 
@@ -2730,9 +2713,9 @@ fn opacity_strip(
     };
     painter.add(egui::Shape::mesh(capsule_mesh(strip, fill)));
     let held = resp.is_pointer_button_down_on();
-    paint_strip_handle(painter, strip, a as f32 / 255.0, held);
+    paint_strip_knob(ui, resp.id, strip, a as f32 / 255.0, held);
     let percent = format!("{}%", (a as f32 / 2.55).round());
-    painter.text(
+    ui.painter().text(
         label.right_center(),
         Align2::RIGHT_CENTER,
         percent,

@@ -535,14 +535,7 @@ pub fn paint_track(
         .animate_bool_with_time(id.with("glass"), held, GLASS_TIME);
     let thick = 2.0 * radius;
     let c = track.center();
-    let knob = if vertical {
-        pos2(c.x, at)
-    } else {
-        pos2(at, c.y)
-    };
     let rest = thick - 2.0 * KNOB_INSET;
-    let across = rest + t * (thick * HELD_ACROSS - rest);
-    let along = rest + t * (thick * HELD_ACROSS * HELD_ALONG - rest);
     // The end of the fill, from past the knob at rest to its center.
     let past = (rest / 2.0 + KNOB_INSET) * (1.0 - t);
     let fill_rect = |end: f32, band: f32| {
@@ -578,6 +571,49 @@ pub fn paint_track(
         painter.rect_filled(tick, TICK_WIDTH / 2.0, color);
     }
 
+    knob_at(ui, id, track, at, vertical, t, true);
+}
+
+/// The knob of a slider at `at` on `track`, as [`paint_track`] paints it,
+/// for a track that paints its own picture, such as a strip of colors.
+/// While the knob is `held`, it grows into a pill of clear glass.
+pub fn paint_knob(ui: &egui::Ui, id: egui::Id, track: Rect, at: f32, held: bool) {
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(id.with("glass"), held, GLASS_TIME);
+    knob_at(ui, id, track, at, false, t, false);
+}
+
+/// The knob at `at`, held by the part `t` from 0 to 1. With `lens`, the
+/// knob with no glass shows the track and the fill through it.
+fn knob_at(ui: &egui::Ui, id: egui::Id, track: Rect, at: f32, vertical: bool, t: f32, lens: bool) {
+    let painter = ui.painter();
+    let radius = theme::capsule(track);
+    let thick = 2.0 * radius;
+    let c = track.center();
+    let knob = if vertical {
+        pos2(c.x, at)
+    } else {
+        pos2(at, c.y)
+    };
+    let rest = thick - 2.0 * KNOB_INSET;
+    let across = rest + t * (thick * HELD_ACROSS - rest);
+    let along = rest + t * (thick * HELD_ACROSS * HELD_ALONG - rest);
+    let fill_rect = |end: f32, band: f32| {
+        let band = Rect::from_center_size(
+            c,
+            if vertical {
+                vec2(band, track.height())
+            } else {
+                vec2(track.width(), band)
+            },
+        );
+        if vertical {
+            band.with_min_y(end)
+        } else {
+            band.with_max_x(end)
+        }
+    };
     let size = if vertical {
         vec2(across, along)
     } else {
@@ -617,7 +653,7 @@ pub fn paint_track(
         thick * LENS,
     );
     let lens_band = clip_polygon(&shape, band);
-    if lens_band.len() > 2 {
+    if lens && lens_band.len() > 2 {
         let dark = Color32::from_rgb(26, 29, 32).gamma_multiply(t);
         painter.add(egui::Shape::convex_polygon(
             lens_band,
@@ -626,7 +662,7 @@ pub fn paint_track(
         ));
     }
     let lens_fill = clip_polygon(&shape, fill_rect(at, thick * LENS));
-    if lens_fill.len() > 2 {
+    if lens && lens_fill.len() > 2 {
         let lit = Color32::from_rgb(110, 226, 200).gamma_multiply(0.85 * t);
         painter.add(egui::Shape::convex_polygon(
             lens_fill,
