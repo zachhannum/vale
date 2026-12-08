@@ -59,15 +59,18 @@ pub struct Tune {
     /// The height of the tropopause, in m.
     pub tropopause_m: f64,
     /// The factor of the width of the Hadley cell. It sets the yearly edge
-    /// of Earth to the observed 31°.
+    /// of Earth to the crest of the zonal-mean sea-level pressure of ERA5,
+    /// about 33°: 30.8° N in January and 36.2° N in July, 35.0° S and
+    /// 28.6° S.
     pub hadley_scale: f64,
     /// The heat that the mean circulation of the Hadley cells carries, as
     /// a share of the heat of the eddies: about 2 at 15° (Trenberth and
     /// Stepaniak 2003).
     pub hadley_mixing: f64,
     /// The share of the seasonal shift of the warm crest by which the
-    /// edges of the Hadley cells move. From January to July, the zonal-mean
-    /// subtropical highs of Earth move about 9° (ERA5).
+    /// edges of the Hadley cells move. From January to July, the crests of
+    /// the zonal-mean sea-level pressure of ERA5 move 5.4° in the north and
+    /// 6.4° in the south, and the warm crest about 29°.
     pub hadley_shift: f64,
     /// The width of the Ferrel cell, in degrees.
     pub ferrel_deg: f64,
@@ -201,25 +204,25 @@ pub struct Tune {
 impl Default for Tune {
     fn default() -> Tune {
         Tune {
-            diffusion: 0.55,
+            diffusion: 0.58,
             seasonal_diffusion: 1.0,
             land_diffusion: 1.0,
             land_air_share: 1.0,
-            cloud_albedo: 0.33,
-            low_cloud_albedo: 0.335,
+            cloud_albedo: 0.3325,
+            low_cloud_albedo: 0.3375,
             cloud_top_k: 0.0,
             air_reflectance: 0.06,
-            land_snow_albedo: 0.49,
-            ice_sheet_albedo: 0.79,
+            land_snow_albedo: 0.53,
+            ice_sheet_albedo: 0.82,
             rounds: 5,
             sea_share_m: 1.5e6,
             buoyancy: 0.01,
             scale_temperature_k: 280.0,
             tropopause_m: 15e3,
-            hadley_shift: 0.3,
-            hadley_scale: 0.92,
+            hadley_shift: 0.18,
+            hadley_scale: 0.99,
             hadley_mixing: 2.0,
-            ferrel_deg: 34.0,
+            ferrel_deg: 32.0,
             high_hpa: 8.0,
             low_hpa: 40.0,
             polar_hpa: 5.0,
@@ -233,7 +236,7 @@ impl Default for Tune {
             heat_low_boost: 1.0,
             cold_high_boost: 0.7,
             barrier_reach: 1.0,
-            surface_resistance: 70.0,
+            surface_resistance: 85.0,
             ground_heat: 0.07,
             friction_land: 5e-5,
             friction_sea: 2.325e-5,
@@ -250,17 +253,17 @@ impl Default for Tune {
             current_trace_m: 1.5e6,
             current_fade_m_s: 0.005,
             current_keep: 0.6,
-            overturning_w: 1.1e15,
+            overturning_w: 1.0e15,
             overturning_length_m: 2.5e6,
             polar_sea_deg: 70.0,
             moisture_wind: 1.0,
-            humidity_depth_m: 0.0,
+            humidity_depth_m: 2500.0,
             ekman_viscosity: 5.0,
             inflow_top_m: 2000.0,
             eddy_min: 2e5,
             eddy_length_m: 5e5,
             rain_hours: 4.5,
-            rain_steepness: 13.7,
+            rain_steepness: 13.3,
             subsidence_per_hpa: 0.1,
             surface_humidity: 0.8,
             gust_m_s: 3.0,
