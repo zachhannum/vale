@@ -888,6 +888,14 @@ impl Circulation {
     ) -> f64 {
         let a2 = setup.radius_m * setup.radius_m;
         let mut sum = 0.0;
+        let abyss_t = {
+            let (mut s, mut w) = (0.0, 0.0);
+            for i in (0..grid.len()).filter(|&i| !setup.land[i] && self.rise_o[i] < 0.0) {
+                s -= self.rise_o[i] * grid.area(i) * t[i];
+                w -= self.rise_o[i] * grid.area(i);
+            }
+            if w > 0.0 { s / w } else { 273.15 }
+        };
         for i in (0..grid.len()).filter(|&i| !setup.land[i]) {
             let (la, lo) = grid.lat_lon(i);
             let lo = lo.to_degrees().rem_euclid(360.0);
@@ -903,8 +911,9 @@ impl Circulation {
                 // In °C, so a net flow of a section carries no heat.
                 let f = self.flux_top[i][k] * v;
                 sum += f * (if f > 0.0 { t[i] } else { t[j] } - 273.15);
-                let f = self.flux_deep[i][k] * v;
+                let f = (self.flux_deep[i][k] + self.flux_o[i][k]) * v;
                 sum += f * (if f > 0.0 { deep[i] } else { deep[j] } - 273.15);
+                sum -= self.flux_o[i][k] * v * (abyss_t - 273.15);
             }
         }
         sum
