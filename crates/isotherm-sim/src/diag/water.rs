@@ -46,6 +46,8 @@ pub struct MonthInput<'a> {
     pub days: f64,
     /// Observed rain for the store of the land, in mm/day (a check).
     pub soil_rain: Option<&'a [f64]>,
+    /// The water that the root zone of each cell holds, in mm.
+    pub capacity: &'a [f64],
 }
 
 /// The water of one month.
@@ -54,6 +56,8 @@ pub struct MonthWater {
     pub precipitation: Vec<f64>,
     pub snowfall: Vec<f64>,
     pub evaporation: Vec<f64>,
+    /// The potential evaporation of land, in mm/day.
+    pub potential: Vec<f64>,
     /// The warming of dry ground, in K.
     pub warming: Vec<f64>,
     /// The share of the energy of land that does not evaporate, 1 − E/E_p.
@@ -301,6 +305,7 @@ pub fn month(
     let mut evap = vec![0.0; cells];
     let mut warming = vec![0.0; cells];
     let mut dryness = vec![0.0; cells];
+    let mut potential_day = vec![0.0; cells];
     let mut sea_q = vec![0.0; cells];
     let mut sea_flux = vec![0.0; cells];
     let mut sea_mix = vec![0.0; cells];
@@ -321,7 +326,8 @@ pub fn month(
             let delta = dqs * ps / 0.622;
             let potential =
                 s.params.priestley_taylor * delta / (delta + gamma) * net.max(0.0) / LATENT;
-            let wet = (store.soil[i] / (0.75 * tune.soil_mm)).min(1.0);
+            potential_day[i] = potential * DAY;
+            let wet = (store.soil[i] / (0.75 * input.capacity[i])).min(1.0);
             let melt_wet = if store.snow[i] > 0.0 { 1.0 } else { wet };
             evap[i] = potential * melt_wet;
             // The energy that dry ground does not evaporate warms it, until
@@ -827,8 +833,8 @@ pub fn month(
             let melt = (tune.melt_mm_per_k_day * tc.max(0.0) * input.days).min(store.snow[i]);
             store.snow[i] -= melt;
             let water = store.soil[i] + (pr - snowfall[i] - e) * input.days + melt;
-            store.runoff[i] = (water - tune.soil_mm).max(0.0) / input.days;
-            store.soil[i] = water.clamp(0.0, tune.soil_mm);
+            store.runoff[i] = (water - input.capacity[i]).max(0.0) / input.days;
+            store.soil[i] = water.clamp(0.0, input.capacity[i]);
         }
     }
     let north_flux: Vec<f64> = (0..cells)
@@ -843,6 +849,7 @@ pub fn month(
         precipitation,
         snowfall,
         evaporation: evap.iter().map(|e| e * DAY).collect(),
+        potential: potential_day,
         warming,
         dryness,
         column: (0..cells).map(|i| column(i, rain[i]).0).collect(),

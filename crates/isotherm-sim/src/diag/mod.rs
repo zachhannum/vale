@@ -661,6 +661,46 @@ impl Balance {
     }
 }
 
+/// The water that the root zone holds, in mm: the largest deficit of the
+/// year, by the mass curve of the rain against the demand of the plants
+/// (Gao et al. 2014; Wang-Erlandsson et al. 2016). The demand is the yearly
+/// evaporation, spread over the months as the potential evaporation. The
+/// root zone holds at least the bucket of Manabe (1969).
+fn root_zone(
+    p: &Planet,
+    tune: &Tune,
+    water: &[water::MonthWater],
+    soil_rain: Option<&[Vec<f64>; 12]>,
+    days: f64,
+) -> Vec<f64> {
+    (0..p.len())
+        .map(|i| {
+            if !p.setup.land[i] {
+                return tune.soil_mm;
+            }
+            let rain = |m: usize| match soil_rain {
+                Some(o) if o[m][i].is_finite() => o[m][i],
+                _ => water[m].precipitation[i],
+            };
+            let e: f64 = water.iter().map(|w| w.evaporation[i]).sum::<f64>() / 12.0;
+            let ep: f64 = water.iter().map(|w| w.potential[i]).sum::<f64>() / 12.0;
+            if ep <= 0.0 {
+                return tune.soil_mm;
+            }
+            let (mut deficit, mut largest) = (0.0f64, 0.0f64);
+            for k in 0..24 {
+                let m = k % 12;
+                let demand = e * water[m].potential[i] / ep;
+                deficit = (deficit + (demand - rain(m)) * days).max(0.0);
+                if k >= 12 {
+                    largest = largest.max(deficit);
+                }
+            }
+            largest.max(tune.soil_mm)
+        })
+        .collect()
+}
+
 /// Solves the energy balance with the cloud cover `cloud` of each month and
 /// the extra heat `heat` of each cell, in W/m², which the surface takes.
 /// The sunlight warms the surface, and the yearly mean of the sunlight
@@ -1043,6 +1083,7 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         Some(o) if o[m][i].is_finite() => o[m][i] + add,
         _ => model,
     };
+    let mut capacity = vec![tune.soil_mm; cells];
     let rounds: usize = std::env::var("DIAG_ROUNDS")
         .map(|v| v.parse().unwrap())
         .unwrap_or(tune.rounds);
@@ -1481,6 +1522,7 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                     free_t: &free[m],
                     days,
                     soil_rain: obs_soil.as_ref().map(|o| o[m].as_slice()),
+                    capacity: &capacity,
                 };
                 let start = column.as_ref().map(|c| c[m].as_slice());
                 let w = water::month(&p, tune, &input, &k[m], &mut store, start, &mut factors[m]);
@@ -1491,6 +1533,9 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
             column = Some(std::array::from_fn(|m| result[m].rain.clone()));
         }
         carried = Some(store.clone());
+        if std::env::var("DIAG_FIXEDSOIL").is_err() {
+            capacity = root_zone(&p, tune, &result, obs_soil.as_ref(), days);
+        }
         lap("water", &mut times);
         if let Ok(path) = std::env::var("DIAG_WDUMP") {
             if round + 1 == rounds {
