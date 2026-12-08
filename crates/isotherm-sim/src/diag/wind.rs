@@ -1,0 +1,283 @@
+//! The sea-level pressure and the surface wind of each month, from the
+//! temperature. The tropical trough lies at the warmest latitude of each
+//! longitude (Kang et al. 2008). The subtropical highs lie at the edge of
+//! the Hadley cell of Held and Hou (1980), with the seasonal width of
+//! Lindzen and Hou (1988). Air that is warm for its latitude has low
+//! pressure (Lindzen and Nigam 1987). The wind balances the pressure
+//! gradient, the Coriolis force, and a linear friction.
+
+use super::{Planet, Tune};
+use crate::grid::{Vector, dot};
+use crate::solver::Solver;
+
+/// The gas constant of dry air, in J/(kg K).
+const DRY_GAS: f64 = 287.0;
+
+/// Smooths fields on the sphere with `(1 − L² ∇²) x = b`.
+pub struct Smoother {
+    solver: Solver,
+    ones: Vec<f64>,
+}
+
+impl Smoother {
+    pub fn new(p: &Planet) -> Smoother {
+        Smoother {
+            solver: Solver::new(&p.grid),
+            ones: vec![1.0; p.len()],
+        }
+    }
+
+    /// `b` smoothed over the length `length_m`.
+    pub fn smooth(&mut self, p: &Planet, b: &[f64], length_m: f64) -> Vec<f64> {
+        let c = (length_m / p.setup.radius_m).powi(2);
+        let mut x = vec![0.0; b.len()];
+        self.solver.solve(&p.grid, &self.ones, c, &self.ones, b, &mut x);
+        x
+    }
+}
+
+/// The pressure and the wind of one month.
+pub struct Month {
+    /// The sea-level pressure, in hPa.
+    pub pressure: Vec<f64>,
+    /// The surface wind, in m/s, east and north.
+    pub east: Vec<f64>,
+    pub north: Vec<f64>,
+    /// The latitude of the tropical trough of each cell, in radians.
+    pub trough: Vec<f64>,
+    /// The latitudes of the northern and southern subtropical highs, in
+    /// radians.
+    pub highs: [f64; 2],
+}
+
+const LON_BINS: usize = 72;
+const LAT_BINS: usize = 40;
+/// The tropical trough lies within this latitude, in degrees.
+const TROUGH_MAX_DEG: f64 = 40.0;
+
+fn lon_bin(lon: f64) -> usize {
+    let x = (lon + std::f64::consts::PI) / std::f64::consts::TAU;
+    ((x * LON_BINS as f64) as usize).min(LON_BINS - 1)
+}
+
+/// The latitude of the warmest air of each band of longitude, smoothed
+/// along the longitude, in radians.
+fn trough_latitudes(p: &Planet, t: &[f64]) -> [f64; LON_BINS] {
+    let mut sum = vec![[0.0f64; 2]; LON_BINS * LAT_BINS];
+    let areas = p.grid.areas();
+    for i in 0..p.len() {
+        let (lat, lon) = p.grid.lat_lon(i);
+        let d = lat.to_degrees();
+        if d.abs() >= TROUGH_MAX_DEG {
+            continue;
+        }
+        let row = (((d + TROUGH_MAX_DEG) / (2.0 * TROUGH_MAX_DEG)) * LAT_BINS as f64) as usize;
+        let k = lon_bin(lon) * LAT_BINS + row.min(LAT_BINS - 1);
+        sum[k][0] += t[i] * areas[i];
+        sum[k][1] += areas[i];
+    }
+    let mut raw = [0.0; LON_BINS];
+    for (b, r) in raw.iter_mut().enumerate() {
+        let col = &sum[b * LAT_BINS..(b + 1) * LAT_BINS];
+        let mut best = (f64::MIN, 0.0);
+        for (row, s) in col.iter().enumerate() {
+            if s[1] > 0.0 {
+                let v = s[0] / s[1];
+                if v > best.0 {
+                    let lat = -TROUGH_MAX_DEG + (row as f64 + 0.5) * 2.0 * TROUGH_MAX_DEG / LAT_BINS as f64;
+                    best = (v, lat);
+                }
+            }
+        }
+        *r = best.1.to_radians();
+    }
+    // A running mean over 30° of longitude.
+    const HALF: isize = 3;
+    std::array::from_fn(|b| {
+        let mut s = 0.0;
+        for k in -HALF..=HALF {
+            s += raw[(b as isize + k).rem_euclid(LON_BINS as isize) as usize];
+        }
+        s / (2 * HALF + 1) as f64
+    })
+}
+
+/// The zonal means of `x` in bands of 2° of latitude.
+pub fn zonal(p: &Planet, x: &[f64]) -> Vec<f64> {
+    const BANDS: usize = 90;
+    let mut s = vec![[0.0f64; 2]; BANDS];
+    let areas = p.grid.areas();
+    let band = |lat: f64| (((lat.to_degrees() + 90.0) / 2.0) as usize).min(BANDS - 1);
+    for i in 0..p.len() {
+        let b = band(p.lat[i]);
+        s[b][0] += x[i] * areas[i];
+        s[b][1] += areas[i];
+    }
+    let means: Vec<f64> = s.iter().map(|v| if v[1] > 0.0 { v[0] / v[1] } else { f64::NAN }).collect();
+    (0..p.len()).map(|i| means[band(p.lat[i])]).collect()
+}
+
+/// A smooth curve through the knots `(latitude, value)`, sorted by
+/// latitude, with a cosine between each pair.
+fn knots(x: f64, k: &[(f64, f64)]) -> f64 {
+    if x <= k[0].0 {
+        return k[0].1;
+    }
+    for w in k.windows(2) {
+        let ((x0, y0), (x1, y1)) = (w[0], w[1]);
+        if x <= x1 {
+            let s = if x1 > x0 { (x - x0) / (x1 - x0) } else { 1.0 };
+            let s = 0.5 - 0.5 * (std::f64::consts::PI * s).cos();
+            return y0 + s * (y1 - y0);
+        }
+    }
+    k[k.len() - 1].1
+}
+
+/// The pressure and the wind of month `m` from the surface air temperature
+/// `t`, in K, at sea level, and the yearly mean `t_year`.
+pub fn month(
+    p: &Planet,
+    tune: &Tune,
+    smoother: &mut Smoother,
+    sea_share: &[f64],
+    t: &[f64],
+    t_year: &[f64],
+) -> Month {
+    let s = &p.setup;
+    let cells = p.len();
+    let omega = s.omega;
+    let a = s.radius_m;
+    // The warmth of the air above each cell at the dry lapse rate.
+    let dry = s.gravity / s.params.cp;
+    let theta: Vec<f64> = (0..cells)
+        .map(|i| t[i] + (dry - s.lapse) * s.height_m[i])
+        .collect();
+    let scale_height = DRY_GAS * tune.scale_temperature_k / s.gravity;
+    let rossby = tune.buoyancy * scale_height / (2.0 * omega.abs() * (45f64).to_radians().sin());
+    let smooth_t = smoother.smooth(p, &theta, rossby);
+    let troughs = trough_latitudes(p, &smooth_t);
+    let zonal_t = zonal(p, &smooth_t);
+    let zonal_year = zonal(p, &smoother.smooth(p, t_year, rossby));
+    // The contrast of each hemisphere from the warmest band to the pole.
+    let contrast = |z: &[f64]| -> [f64; 2] {
+        let mut warm = f64::MIN;
+        let mut pole = [[0.0f64; 2]; 2];
+        let areas = p.grid.areas();
+        for i in 0..cells {
+            warm = warm.max(z[i]);
+            if p.lat[i].abs() > 60f64.to_radians() {
+                let h = usize::from(p.lat[i] < 0.0);
+                pole[h][0] += z[i] * areas[i];
+                pole[h][1] += areas[i];
+            }
+        }
+        [0, 1].map(|h| ((warm - pole[h][0] / pole[h][1]) / warm).max(0.0))
+    };
+    let (month_c, year_c) = (contrast(&zonal_t), contrast(&zonal_year));
+    let mean_trough = troughs.iter().sum::<f64>() / LON_BINS as f64;
+    let width = |h: usize| -> f64 {
+        let d = (1.0 - tune.hadley_seasonal) * year_c[h] + tune.hadley_seasonal * month_c[h];
+        let r = 5.0 / 3.0 * s.gravity * tune.tropopause_m * d / (omega * omega * a * a);
+        (tune.hadley_scale * r.sqrt()).min(1.2)
+    };
+    let max_lat = 80f64.to_radians();
+    let highs = [
+        (mean_trough + width(0)).min(max_lat),
+        (mean_trough - width(1)).max(-max_lat),
+    ];
+    let ferrel = tune.ferrel_deg.to_radians();
+    let lows = [(highs[0] + ferrel).min(max_lat + 0.1), (highs[1] - ferrel).max(-max_lat - 0.1)];
+    // The depth of the subpolar lows grows with the share of sea in their
+    // belt.
+    let belt_sea = |h: usize| -> f64 {
+        let (lo, hi) = if h == 0 { (lows[0] - 0.15, lows[0] + 0.15) } else { (lows[1] - 0.15, lows[1] + 0.15) };
+        let mut sum = [0.0; 2];
+        for i in 0..cells {
+            if p.lat[i] > lo && p.lat[i] < hi {
+                sum[0] += if s.land[i] { 0.0 } else { p.grid.area(i) };
+                sum[1] += p.grid.area(i);
+            }
+        }
+        if sum[1] > 0.0 { sum[0] / sum[1] } else { 1.0 }
+    };
+    let low_depth = [0, 1].map(|h| tune.low_hpa * belt_sea(h).powf(tune.low_sea_power));
+    let strength = [0, 1].map(|h| (month_c[h] / tune.reference_contrast).max(0.0).sqrt());
+    let mut pressure = vec![0.0; cells];
+    let mut trough = vec![0.0; cells];
+    let sea_mean = zonal(p, sea_share);
+    for i in 0..cells {
+        let (lat, lon) = p.grid.lat_lon(i);
+        let ti = troughs[lon_bin(lon)];
+        trough[i] = ti;
+        let k = [
+            (-std::f64::consts::FRAC_PI_2, tune.polar_hpa * strength[1]),
+            (lows[1], -low_depth[1] * strength[1]),
+            (highs[1], tune.high_hpa * strength[1]),
+            (ti, -tune.trough_hpa),
+            (highs[0], tune.high_hpa * strength[0]),
+            (lows[0], -low_depth[0] * strength[0]),
+            (std::f64::consts::FRAC_PI_2, tune.polar_hpa * strength[0]),
+        ];
+        let mut v = knots(lat, &k);
+        // The subtropical highs over the sea.
+        let h = usize::from(lat < 0.0);
+        let d = (lat - highs[h]) / tune.high_width_deg.to_radians();
+        if d.abs() < 1.0 {
+            let shape = (std::f64::consts::FRAC_PI_2 * d).cos().powi(2);
+            v += tune.ocean_high_hpa * shape * (sea_share[i] - sea_mean[i]) * strength[h];
+        }
+        pressure[i] = v;
+    }
+    // Thermal lows and highs.
+    let mut thermal = vec![0.0; cells];
+    for i in 0..cells {
+        let anomaly = smooth_t[i] - zonal_t[i];
+        let tc = t[i] - s.lapse * s.height_m[i] - 273.15;
+        let mut k = tune.thermal_hpa_per_k;
+        if s.land[i] {
+            if anomaly > 0.0 {
+                let heat = ((tc - 15.0) / 20.0).clamp(0.0, 1.0);
+                k *= heat * (1.0 + tune.heat_low_boost);
+            } else if tc < -25.0 {
+                k *= 1.0 + tune.cold_high_boost;
+            }
+        }
+        thermal[i] = -k * anomaly;
+    }
+    let thermal = smoother.smooth(p, &thermal, rossby);
+    for i in 0..cells {
+        pressure[i] += thermal[i];
+    }
+    let (east, north) = winds(p, tune, &pressure);
+    Month {
+        pressure: pressure.iter().map(|v| v + s.atmosphere.surface_pressure_pa / 100.0).collect(),
+        east,
+        north,
+        trough,
+        highs,
+    }
+}
+
+/// The surface wind of the pressure anomaly `p_hpa`.
+fn winds(p: &Planet, tune: &Tune, p_hpa: &[f64]) -> (Vec<f64>, Vec<f64>) {
+    let s = &p.setup;
+    let cells = p.len();
+    let pa: Vec<f64> = p_hpa.iter().map(|v| v * 100.0).collect();
+    let mut grad = vec![[0.0; 3]; cells];
+    crate::ops::gradient(&p.grid, &pa, &mut grad);
+    let rho = s.air_density;
+    let mut east = vec![0.0; cells];
+    let mut north = vec![0.0; cells];
+    for i in 0..cells {
+        let g: Vector = grad[i];
+        let px = dot(g, p.east[i]) / s.radius_m;
+        let py = dot(g, p.north[i]) / s.radius_m;
+        let f = 2.0 * s.omega * p.lat[i].sin();
+        let r = if s.land[i] { tune.friction_land } else { tune.friction_sea };
+        let det = rho * (r * r + f * f);
+        east[i] = tune.surface_wind * (-r * px - f * py) / det;
+        north[i] = tune.surface_wind * (f * px - r * py) / det;
+    }
+    (east, north)
+}

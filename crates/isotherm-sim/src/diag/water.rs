@@ -1,0 +1,331 @@
+//! The water of each month: a steady budget of the column water `W`,
+//! `E − P(W) − ∇·(u W) + ∇·(K ∇W) = 0`, solved with Newton steps. The rain
+//! grows as an exponential of the column relative humidity (Bretherton et
+//! al. 2004). The sea evaporates by the bulk formula, and land by the
+//! formula of Priestley and Taylor (1972), limited by the water of the soil
+//! (Manabe 1969). The eddies mix the water with the diffusivity of the
+//! growth rate of Eady (1949).
+
+use super::{Planet, Tune};
+use crate::grid::{add, dot, scale};
+use crate::model::saturation;
+use crate::sparse_lu::SparseLu;
+
+const LATENT: f64 = 2.5e6;
+const SIGMA: f64 = 5.670_374e-8;
+const DAY: f64 = 86_400.0;
+
+/// The inputs of the water of one month.
+pub struct MonthInput<'a> {
+    /// The air temperature at the height of each cell, in K.
+    pub t_air: &'a [f64],
+    /// The sea surface temperature, in K, and the share of ice of each sea
+    /// cell.
+    pub sst: &'a [f64],
+    pub ice: &'a [f64],
+    pub east: &'a [f64],
+    pub north: &'a [f64],
+    /// The light absorbed at the top of the air, in W/m².
+    pub absorbed: &'a [f64],
+    /// The pressure anomaly from the zonal mean, in hPa.
+    pub high: &'a [f64],
+    /// The days of the month.
+    pub days: f64,
+}
+
+/// The water of one month.
+pub struct MonthWater {
+    /// The rain and the snow, in mm/day.
+    pub precipitation: Vec<f64>,
+    pub snowfall: Vec<f64>,
+    pub evaporation: Vec<f64>,
+    /// The column water, in kg/m².
+    pub column: Vec<f64>,
+    pub saturation: Vec<f64>,
+    /// The rain and snow, in kg/(m² s), the unknown of the solve.
+    pub rain: Vec<f64>,
+}
+
+/// The water of the land that carries from month to month.
+#[derive(Clone)]
+pub struct Store {
+    pub soil: Vec<f64>,
+    pub snow: Vec<f64>,
+    pub runoff: Vec<f64>,
+}
+
+/// The operator of the transport, with one row for each cell.
+struct Transport {
+    /// The columns and values of each row, in 1/s.
+    rows: Vec<Vec<(u32, f64)>>,
+}
+
+fn transport(p: &Planet, tune: &Tune, input: &MonthInput, k: &[f64]) -> Transport {
+    let s = &p.setup;
+    let r = s.radius_m;
+    let cells = p.len();
+    let factor = tune.moisture_wind / tune.surface_wind;
+    let wind: Vec<_> = (0..cells)
+        .map(|i| scale(add(scale(p.east[i], input.east[i]), scale(p.north[i], input.north[i])), factor))
+        .collect();
+    let mut rows = Vec::with_capacity(cells);
+    for i in 0..cells {
+        let area = p.grid.area(i);
+        let mut row = vec![(i as u32, 0.0)];
+        for e in p.grid.edges(i) {
+            let j = e.neighbor as usize;
+            let u = scale(add(wind[i], wind[j]), 0.5);
+            let flux = dot(u, e.normal) * e.length / (area * r);
+            let ke = 0.5 * (k[i] + k[j]) * e.length / (e.distance * area * r * r);
+            // −∇·(u W) with the upwind value, and ∇·(K ∇W).
+            let (to_i, to_j) = if flux > 0.0 { (-flux, 0.0) } else { (0.0, -flux) };
+            row[0].1 += to_i - ke;
+            row.push((j as u32, to_j + ke));
+        }
+        rows.push(row);
+    }
+    Transport { rows }
+}
+
+/// The eddy diffusivity of each cell, in m²/s, from the meridional
+/// gradient of the zonal-mean temperature `zonal_t`, in K.
+pub fn diffusivity(p: &Planet, tune: &Tune, zonal_t: &[f64]) -> Vec<f64> {
+    let s = &p.setup;
+    let cells = p.len();
+    let mut grad = vec![[0.0; 3]; cells];
+    crate::ops::gradient(&p.grid, zonal_t, &mut grad);
+    (0..cells)
+        .map(|i| {
+            let dtdy = dot(grad[i], p.north[i]).abs() / s.radius_m;
+            let growth = 0.31 * s.gravity * dtdy / (tune.buoyancy * zonal_t[i]);
+            tune.eddy_min + growth * tune.eddy_length_m * tune.eddy_length_m
+        })
+        .collect()
+}
+
+/// Solves the water of one month, and updates the store of the land.
+pub fn month(
+    p: &Planet,
+    tune: &Tune,
+    input: &MonthInput,
+    k: &[f64],
+    store: &mut Store,
+    start: Option<&[f64]>,
+) -> MonthWater {
+    let s = &p.setup;
+    let cells = p.len();
+    let ps = s.atmosphere.surface_pressure_pa;
+    let rho = s.air_density;
+    let gamma = s.params.cp * ps / (0.622 * LATENT);
+    // The saturation column and the evaporation.
+    let mut ws = vec![0.0; cells];
+    let mut evap = vec![0.0; cells];
+    for i in 0..cells {
+        let t = input.t_air[i];
+        let (qs, dqs) = saturation(t, ps * s.air_mass[i]);
+        ws[i] = s.column_kg * qs * s.air_mass[i];
+        let speed = (input.east[i].powi(2) + input.north[i].powi(2)).sqrt() / tune.surface_wind;
+        if s.land[i] {
+            let net = tune.surface_share * input.absorbed[i] - tune.net_longwave * SIGMA * t.powi(4);
+            let delta = dqs * ps / 0.622;
+            let potential = s.params.priestley_taylor * delta / (delta + gamma) * net.max(0.0) / LATENT;
+            let wet = (store.soil[i] / (0.75 * tune.soil_mm)).min(1.0);
+            let melt_wet = if store.snow[i] > 0.0 { 1.0 } else { wet };
+            evap[i] = potential * melt_wet;
+        } else {
+            let (q_sea, _) = saturation(input.sst[i], ps);
+            let q_air = tune.surface_humidity * qs;
+            let e = rho * s.params.exchange * (speed + tune.gust_m_s) * (q_sea - q_air).max(0.0);
+            evap[i] = e * (1.0 - input.ice[i]) * s.evaporation_factor;
+        }
+    }
+    let op = transport(p, tune, input, k);
+    // The rain at saturation of each cell, in kg/(m² s). Air under a high
+    // subsides and rains less.
+    let tau = tune.rain_hours * 3600.0;
+    let a = tune.rain_steepness;
+    let top: Vec<f64> = (0..cells)
+        .map(|i| ws[i] / tau * (-tune.subsidence_per_hpa * input.high[i].max(0.0)).exp())
+        .collect();
+    // The column water at the rain `pr`, and its derivative.
+    let column = |i: usize, pr: f64| -> (f64, f64) {
+        let pr = pr.max(1e-12);
+        (ws[i] * (1.0 + (pr / top[i]).ln() / a), ws[i] / (a * pr))
+    };
+    // The unknown is the rain. Start from the local balance.
+    let mut pr: Vec<f64> = match start {
+        Some(p0) => p0.to_vec(),
+        None => evap.iter().map(|e| e.max(1e-7)).collect(),
+    };
+    let points: Vec<[f64; 3]> = (0..cells).map(|i| p.grid.center(i)).collect();
+    let mut lu: Option<SparseLu> = None;
+    let mut last = f64::INFINITY;
+    let mut slope = vec![0.0; cells];
+    let mut w = vec![0.0; cells];
+    for _ in 0..tune.water_newton {
+        // F = E − P + A W(P), and J = −I + A W'(P).
+        for i in 0..cells {
+            let (wi, d) = column(i, pr[i]);
+            w[i] = wi;
+            slope[i] = d;
+        }
+        let mut f = vec![0.0; cells];
+        for i in 0..cells {
+            let mut aw = 0.0;
+            for &(j, v) in &op.rows[i] {
+                aw += v * w[j as usize];
+            }
+            f[i] = -(evap[i] - pr[i] + aw);
+        }
+        let max_f = f.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        if std::env::var("DIAG_DEBUG").is_ok() {
+            eprintln!("newton max residual {:.4} mm/day", max_f * DAY);
+            let k = (0..cells).max_by(|&a, &b| f[a].abs().total_cmp(&f[b].abs())).unwrap();
+            eprintln!("  cell {k} lat {:.1} land {} pr {:.3e} w {:.2} ws {:.2} e {:.3e} f {:.3e} diag {:.3e}", p.lat[k].to_degrees(), s.land[k], pr[k], w[k], ws[k], evap[k], f[k], op.rows[k][0].1);
+        }
+        if max_f * DAY < tune.water_tolerance {
+            break;
+        }
+        if max_f > 0.5 * last {
+            lu = None;
+        }
+        last = max_f;
+        if lu.is_none() {
+            let rows: Vec<Vec<(u32, f64)>> = op
+                .rows
+                .iter()
+                .enumerate()
+                .map(|(i, row)| {
+                    let mut row: Vec<(u32, f64)> = row.iter().map(|&(j, v)| (j, v * slope[j as usize])).collect();
+                    row[0].1 -= 1.0;
+                    let _ = i;
+                    row
+                })
+                .collect();
+            lu = SparseLu::new(rows, points.clone(), u64::MAX);
+        }
+        let Some(lu) = &lu else { break };
+        let apply = |x: &[f64], out: &mut [f64]| {
+            for i in 0..cells {
+                let mut v = -x[i];
+                for &(j, a) in &op.rows[i] {
+                    v += a * slope[j as usize] * x[j as usize];
+                }
+                out[i] = v;
+            }
+        };
+        let step = gmres(&apply, |x: &mut [f64], work: &mut [f64]| lu.solve(x, work), &f, tune.water_corrections, 1e-3);
+        for i in 0..cells {
+            pr[i] = (pr[i] + step[i]).max(0.1 * pr[i]);
+        }
+    }
+    let rain = pr.clone();
+    let mut precipitation = vec![0.0; cells];
+    let mut snowfall = vec![0.0; cells];
+    for i in 0..cells {
+        let pr = rain[i] * DAY;
+        precipitation[i] = pr;
+        let tc = input.t_air[i] - 273.15;
+        let snow = s.params.snow_share(input.t_air[i]);
+        snowfall[i] = pr * snow;
+        if s.land[i] {
+            let e = evap[i] * DAY;
+            store.snow[i] += snowfall[i] * input.days;
+            let melt = (tune.melt_mm_per_k_day * tc.max(0.0) * input.days).min(store.snow[i]);
+            store.snow[i] -= melt;
+            let water = store.soil[i] + (pr - snowfall[i] - e) * input.days + melt;
+            store.runoff[i] = (water - tune.soil_mm).max(0.0) / input.days;
+            store.soil[i] = water.clamp(0.0, tune.soil_mm);
+        }
+    }
+    MonthWater {
+        precipitation,
+        snowfall,
+        evaporation: evap.iter().map(|e| e * DAY).collect(),
+        column: (0..cells).map(|i| column(i, rain[i]).0).collect(),
+        rain,
+        saturation: ws,
+    }
+}
+
+/// Solves `J x = b` with restarted GMRES, right-preconditioned by `m`,
+/// from `x = 0`, with up to `inner` vectors and one restart.
+fn gmres(
+    j: &dyn Fn(&[f64], &mut [f64]),
+    m: impl Fn(&mut [f64], &mut [f64]),
+    b: &[f64],
+    inner: usize,
+    tolerance: f64,
+) -> Vec<f64> {
+    let n = b.len();
+    let norm = |v: &[f64]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let mut x = vec![0.0; n];
+    let mut work = vec![0.0; n];
+    let b_norm = norm(b).max(1e-30);
+    for _ in 0..2 {
+        let mut r = b.to_vec();
+        let mut jx = vec![0.0; n];
+        j(&x, &mut jx);
+        for k in 0..n {
+            r[k] -= jx[k];
+        }
+        let beta = norm(&r);
+        if beta / b_norm < tolerance {
+            break;
+        }
+        let mut v: Vec<Vec<f64>> = vec![r.iter().map(|x| x / beta).collect()];
+        let mut z: Vec<Vec<f64>> = Vec::new();
+        let mut h = vec![vec![0.0; inner]; inner + 1];
+        let (mut cs, mut sn) = (vec![0.0; inner], vec![0.0; inner]);
+        let mut g = vec![0.0; inner + 1];
+        g[0] = beta;
+        let mut used = 0;
+        for k in 0..inner {
+            let mut zk = v[k].clone();
+            m(&mut zk, &mut work);
+            let mut w = vec![0.0; n];
+            j(&zk, &mut w);
+            z.push(zk);
+            for (i, vi) in v.iter().enumerate() {
+                let d: f64 = w.iter().zip(vi).map(|(a, b)| a * b).sum();
+                h[i][k] = d;
+                for (wl, vl) in w.iter_mut().zip(vi) {
+                    *wl -= d * vl;
+                }
+            }
+            let wn = norm(&w);
+            h[k + 1][k] = wn;
+            for i in 0..k {
+                let t = cs[i] * h[i][k] + sn[i] * h[i + 1][k];
+                h[i + 1][k] = -sn[i] * h[i][k] + cs[i] * h[i + 1][k];
+                h[i][k] = t;
+            }
+            let d = (h[k][k] * h[k][k] + h[k + 1][k] * h[k + 1][k]).sqrt().max(1e-300);
+            cs[k] = h[k][k] / d;
+            sn[k] = h[k + 1][k] / d;
+            h[k][k] = d;
+            h[k + 1][k] = 0.0;
+            g[k + 1] = -sn[k] * g[k];
+            g[k] *= cs[k];
+            used = k + 1;
+            if g[k + 1].abs() / b_norm < tolerance || wn < 1e-300 {
+                break;
+            }
+            v.push(w.iter().map(|x| x / wn).collect());
+        }
+        let mut y = vec![0.0; used];
+        for i in (0..used).rev() {
+            let mut t = g[i];
+            for k in i + 1..used {
+                t -= h[i][k] * y[k];
+            }
+            y[i] = t / h[i][i];
+        }
+        for (k, zk) in z.iter().take(used).enumerate() {
+            for (xl, zl) in x.iter_mut().zip(zk) {
+                *xl += y[k] * zl;
+            }
+        }
+    }
+    x
+}

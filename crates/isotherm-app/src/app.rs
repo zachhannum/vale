@@ -890,6 +890,45 @@ impl IsothermApp {
         Ok(text)
     }
 
+    /// Computes the diagnostic climate of the world on the grid with face
+    /// size `face_size`, shows it, and returns the time of each stage as
+    /// text.
+    pub fn diagnostic(
+        &mut self,
+        face_size: usize,
+        params: isotherm_sim::Params,
+    ) -> Result<String, String> {
+        self.grid = face_size;
+        let start = std::time::Instant::now();
+        let climate = isotherm_sim::diag::climate(
+            &self.doc.world,
+            face_size,
+            params,
+            &isotherm_sim::diag::Tune::parse(&std::env::var("ISOTHERM_DIAG").unwrap_or_default())?,
+        );
+        let (outputs, fields) = climate.fields.into_iter().unzip();
+        let mut maps = Maps {
+            outputs,
+            fields,
+            finished: None,
+        };
+        let climate_s = start.elapsed().as_secs_f64();
+        let finishing = std::time::Instant::now();
+        if let Some(f) = self.finishing() {
+            maps.finished = f.maps(&maps).map(Box::new);
+        }
+        let finish_s = finishing.elapsed().as_secs_f64();
+        self.set_maps(Some(maps));
+        let mut text: Vec<String> = climate
+            .times
+            .iter()
+            .map(|(name, s)| format!("{name}: {s:.3} s"))
+            .collect();
+        text.push(format!("diagnostic climate: {climate_s:.3} s"));
+        text.push(format!("finishing: {finish_s:.3} s"));
+        Ok(text.join("\n"))
+    }
+
     /// The checks of the last run against observations, the Köppen score,
     /// or both, as a report, and the checks that fail. The report of the
     /// checks ends with the diagnosis of the errors by region and cell.
@@ -940,16 +979,15 @@ impl IsothermApp {
             fine: Some(&fine),
             finished,
         };
-        let state = self
-            .run
-            .borrow_mut()
-            .sim
-            .as_mut()
-            .ok_or("The app has no run.")?
-            .snapshot()?;
+        let state = match self.run.borrow_mut().sim.as_mut() {
+            Some(sim) => Some(sim.snapshot()?),
+            None => None,
+        };
         let mut checks = if with_checks {
             let mut all = checks(&run, &reference)?;
-            all.extend(radiation_checks(state.clear.radiation));
+            if let Some(state) = &state {
+                all.extend(radiation_checks(state.clear.radiation));
+            }
             all
         } else {
             Vec::new()
@@ -961,7 +999,9 @@ impl IsothermApp {
             text.push(koppen_report(&score));
         }
         let last = last_values(self.grid)?;
-        update_last_values(self.grid, &checks)?;
+        if state.is_some() {
+            update_last_values(self.grid, &checks)?;
+        }
         text.insert(0, report(&checks, &last));
         if with_checks {
             text.push(String::new());
@@ -980,8 +1020,10 @@ impl IsothermApp {
             crate::checks::write(dir, "speeds.tsv", &speeds_tsv(&speeds(&run, &reference)?))?;
         }
         crate::checks::write(dir, "report.txt", &format!("{run_text}\n{text}\n"))?;
-        crate::checks::write(dir, "years.tsv", &crate::checks::years_tsv(&state.years))?;
-        crate::checks::write_world(dir, &self.doc, state)?;
+        if let Some(state) = state {
+            crate::checks::write(dir, "years.tsv", &crate::checks::years_tsv(&state.years))?;
+            crate::checks::write_world(dir, &self.doc, state)?;
+        }
         let mut failed = failures(&checks, &last);
         if last.is_empty() {
             failed.push(format!("There are no last values at grid {}.", self.grid));

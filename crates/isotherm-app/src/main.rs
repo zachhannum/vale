@@ -42,6 +42,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         app = Some(ran);
     }
+    if args.diagnostic {
+        let mut ran = IsothermApp::from_args(&args, None)?;
+        let text = ran.diagnostic(args.grid, args.params()?)?;
+        println!("{text}");
+        if args.score_observations || args.score_koppen {
+            let dir = isotherm_app::checks::dir(&ran.doc, args.grid).with_extension("diag");
+            let (report, _) = ran.score(args.score_observations, args.score_koppen, &text, &dir)?;
+            println!("{report}");
+            println!("wrote the values of each cell to {}", dir.display());
+        }
+        app = Some(ran);
+    }
     if let Some(path) = &args.screenshot {
         let image = isotherm_app::headless::screenshot(&args, app)?;
         if let Some(parent) = path.parent() {

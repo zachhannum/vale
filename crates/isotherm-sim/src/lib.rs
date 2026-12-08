@@ -4,6 +4,7 @@ use std::f64::consts::PI;
 
 pub mod air;
 pub mod circulation;
+pub mod diag;
 pub mod derived;
 pub mod fine;
 pub mod grid;

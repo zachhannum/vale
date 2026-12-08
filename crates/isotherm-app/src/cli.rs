@@ -110,19 +110,24 @@ pub struct Args {
     /// `--run-years` takes Fine.
     #[arg(long, value_name = "N", value_parser = parse_quality)]
     pub quality: Option<usize>,
+    /// Compute the diagnostic climate of the world on the grid of `--grid`
+    /// and print the time of each stage. The scores and the screenshot use
+    /// it.
+    #[arg(long, conflicts_with = "run_years")]
+    pub diagnostic: bool,
     /// The hardware that runs the steps of `--run-years`.
     #[arg(long, value_enum, default_value_t)]
     pub engine: EngineArg,
     /// Print the checks of the run of `--run-years` against observations,
     /// and fail if a check misses its target or gets worse than its last
     /// value. Only the Earth preset has observations.
-    #[arg(long, requires = "run_years")]
+    #[arg(long)]
     pub score_observations: bool,
     /// Print the agreement of the Köppen-Geiger classes of the run of
     /// `--run-years` with the observed classes and with the map of Beck et
     /// al. (2023), and the table of the wrong classes. Fail if the
     /// agreement gets worse than its last value.
-    #[arg(long, requires = "run_years")]
+    #[arg(long)]
     pub score_koppen: bool,
     /// Start the run of `--run-years` from the last state of a run of the
     /// same world at the same grid, of any version of the model, and save
