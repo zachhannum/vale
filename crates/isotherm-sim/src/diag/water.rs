@@ -264,6 +264,7 @@ pub fn month(
     let mut sea_q = vec![0.0; cells];
     let mut sea_flux = vec![0.0; cells];
     let mut sea_mix = vec![0.0; cells];
+    let mut sea_k = vec![0.0; cells];
     // The air subsides where its adiabatic warming meets its radiative
     // cooling, and the subcloud layer entrains at that speed.
     let entrain = air::RADIATIVE_COOLING_K_S / (s.gravity / s.params.cp - s.lapse);
@@ -298,6 +299,7 @@ pub fn month(
             sea_flux[i] =
                 rho * k * entrain / (k + entrain) * (1.0 - input.ice[i]) * s.evaporation_factor;
             sea_mix[i] = k / (k + entrain);
+            sea_k[i] = k;
         }
     }
     // The subcloud layer over the sea takes the water of the surface and
@@ -314,6 +316,59 @@ pub fn month(
             (0.0, 0.0)
         }
     };
+    // The subcloud air over the sea comes to the balance of its place in
+    // the time `τ = h / (k + w_e)`. Over that time the wind and the eddies
+    // carry it from upstream, so the air from a cold, dry continent stays
+    // dry far over the sea: `u·∇q − ∇·(K ∇q) = (q_eq − q) / τ`, with the
+    // air of the land at the coast (Garratt 1992, section 6.2).
+    let modify = std::env::var("DIAG_MOD").is_ok();
+    let subcloud_lu = modify.then(|| {
+        let r = s.radius_m;
+        let rows: Vec<Vec<(u32, f64)>> = (0..cells)
+            .map(|i| {
+                let mut row = vec![(i as u32, 1.0)];
+                if s.land[i] {
+                    for e in p.grid.edges(i) {
+                        row.push((e.neighbor, 0.0));
+                    }
+                    return row;
+                }
+                let tau = air::SUBCLOUD_M / (sea_k[i] + entrain);
+                let area = p.grid.area(i);
+                for e in p.grid.edges(i) {
+                    let j = e.neighbor as usize;
+                    let u = 0.5
+                        * ((input.east[i] + input.east[j]) * dot(p.east[i], e.normal)
+                            + (input.north[i] + input.north[j]) * dot(p.north[i], e.normal));
+                    let inflow = (-u).max(0.0) * e.length / (area * r);
+                    let mix = 0.5 * (k[i] + k[j]) * e.length / (e.distance * area * r * r);
+                    let c = tau * (inflow + mix);
+                    row[0].1 += c;
+                    row.push((j as u32, -c));
+                }
+                row
+            })
+            .collect();
+        let points: Vec<[f64; 3]> = (0..cells).map(|i| p.grid.center(i)).collect();
+        SparseLu::new(rows, points, u64::MAX).expect("subcloud")
+    });
+    let subcloud = |w: &[f64]| -> Vec<f64> {
+        let mut x: Vec<f64> = (0..cells)
+            .map(|i| {
+                if s.land[i] {
+                    w[i] / s.column_kg
+                } else {
+                    sea_mix[i] * sea_q[i] + (1.0 - sea_mix[i]) * w[i] / s.column(i) * above
+                }
+            })
+            .collect();
+        if let Some(lu) = &subcloud_lu {
+            let mut work = vec![0.0; cells];
+            lu.solve(&mut x, &mut work);
+        }
+        x
+    };
+    let mut qm = vec![0.0; cells];
     let op = transport(p, tune, input, k);
     // The rain at saturation of each cell, in kg/(m² s). Air under a high
     // subsides and rains less.
@@ -358,10 +413,14 @@ pub fn month(
             let (wi, d) = column(i, pr[i]);
             w[i] = wi;
             slope[i] = d;
+        }
+        qm = subcloud(&w);
+        for i in 0..cells {
             if !s.land[i] {
-                let (e, de) = sea_evap(i, wi);
-                evap[i] = e;
-                evap_slope[i] = de * d;
+                let (_, de) = sea_evap(i, w[i]);
+                let flux = rho * sea_k[i] * (1.0 - input.ice[i]) * s.evaporation_factor;
+                evap[i] = (flux * (sea_q[i] - qm[i])).max(0.0);
+                evap_slope[i] = de * slope[i];
             }
         }
         let mut f = vec![0.0; cells];
@@ -492,7 +551,7 @@ pub fn month(
                 }
                 let a = p.grid.area(i);
                 let sp = surface_speed(tune, input.east[i], input.north[i], k[i]);
-                let qs = sea_mix[i] * sea_q[i] + (1.0 - sea_mix[i]) * w[i] / s.column(i) * above;
+                let qs = qm[i];
                 sum[0] += sp * a;
                 sum[1] += k[i] / tune.eddy_length_m * a;
                 sum[2] += a;
@@ -699,7 +758,8 @@ pub fn month(
                 if s.land[i] {
                     w / s.column_kg
                 } else {
-                    sea_mix[i] * sea_q[i] + (1.0 - sea_mix[i]) * q_column * above
+                    let _ = q_column;
+                    qm[i]
                 }
             })
             .collect(),
