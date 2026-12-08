@@ -626,6 +626,7 @@ pub fn temperature(
     cloud: &[Vec<f64>; 12],
     heat: &[f64],
     fix: &mut [Vec<f64>; 12],
+    melt: &mut [Vec<f64>; 12],
 ) -> Temperature {
     let s = &p.setup;
     let cells = p.len();
@@ -642,10 +643,13 @@ pub fn temperature(
                 top - tune.surface_lapse * s.height_m[i] - 273.15
             })
             .collect();
+        let perennial: Vec<f64> = (0..cells)
+            .map(|i| perennial_ice((0..12).map(|m| t[m][i]).sum::<f64>() / 12.0))
+            .collect();
         let sun: [Vec<f64>; 12] = std::array::from_fn(|m| {
             (0..cells)
                 .map(|i| {
-                    let al = surface_albedo(p, tune, m, i, t[m][i], warmest[i]);
+                    let al = surface_albedo(p, tune, m, i, t[m][i], warmest[i], perennial[i]);
                     let c = cloud[m][i] * cloud_reflectance(p.zenith[m][i], depth);
                     let al = 1.0 - (1.0 - c) * (1.0 - tune.air_reflectance) * (1.0 - al);
                     let al = if round == 0 {
@@ -676,8 +680,26 @@ pub fn temperature(
         }
         let (mean, harmonics) = ebm::analyze(&sun);
         let (fm, fh) = ebm::analyze(fix);
+        // The lasting ice melts in summer at the melting point, and in winter
+        // the water freezes onto its base and the heat of the freezing
+        // reaches the surface through the ice. Over the year the two balance.
+        let ice_heat: [Vec<f64>; 12] = std::array::from_fn(|m| {
+            (0..cells)
+                .map(|i| {
+                    let total: f64 = melt.iter().map(|x| x[i]).sum();
+                    let cold: f64 = (0..12).map(|k| (MELT_K - t[k][i]).max(0.0)).sum();
+                    let back = if cold > 0.0 {
+                        total * (MELT_K - t[m][i]).max(0.0) / cold
+                    } else {
+                        0.0
+                    };
+                    back - melt[m][i]
+                })
+                .collect()
+        });
+        let (im, ih) = ebm::analyze(&ice_heat);
         let fa: Vec<f64> = (0..cells).map(|i| mean[i] - a + fm[i]).collect();
-        let fs: Vec<f64> = (0..cells).map(|i| heat[i] - fm[i]).collect();
+        let fs: Vec<f64> = (0..cells).map(|i| heat[i] - fm[i] + im[i]).collect();
         let (am, sm) = ebm.solve_mean(&fa, &fs);
         let (ah, sh): (Vec<_>, Vec<_>) = harmonics
             .iter()
@@ -687,13 +709,29 @@ pub fn temperature(
                 let hs: Vec<(f64, f64)> = h
                     .iter()
                     .zip(f)
-                    .map(|(h, f)| (h.0 - f.0, h.1 - f.1))
+                    .zip(&ih[k])
+                    .map(|((h, f), g)| (h.0 - f.0 + g.0, h.1 - f.1 + g.1))
                     .collect();
                 ebm.solve_harmonic(k + 1, f, &hs)
             })
             .unzip();
         t = ebm::synthesize(&sm, &sh);
         air_k = ebm::synthesize(&am, &ah);
+        // The melt that holds the lasting ice at the melting point.
+        for i in 0..cells {
+            let share = if s.land[i] {
+                0.0
+            } else {
+                perennial_ice((0..12).map(|m| t[m][i]).sum::<f64>() / 12.0)
+            };
+            for m in 0..12 {
+                let step = share * balance.exchange[i] * (t[m][i] - MELT_K);
+                melt[m][i] = (melt[m][i] + tune.albedo_relax * step).max(0.0);
+                if share == 0.0 {
+                    melt[m][i] = 0.0;
+                }
+            }
+        }
         let tm = &sm;
         if std::env::var("DIAG_DEBUG").is_ok() {
             let w = p.grid.areas();
@@ -760,10 +798,38 @@ pub fn temperature(
     }
 }
 
+/// The share of a sea cell under ice that lasts through the summer, from
+/// its yearly mean surface temperature `t_year`, in K. Ice lasts where the
+/// winter growth is more than the summer melt, about where the yearly mean
+/// surface is below freezing (Thorndike 1992).
+pub fn perennial_ice(t_year: f64) -> f64 {
+    ((SEA_FREEZE_K + 1.0 - t_year) / 4.0).clamp(0.0, 1.0)
+}
+
+/// The sea ice of a month: the ice of the surface temperature `t`, and at
+/// least the ice that lasts through the year.
+fn sea_ice(t: f64, perennial: f64) -> f64 {
+    ((SEA_FREEZE_K + 1.0 - t) / 4.0)
+        .clamp(0.0, 1.0)
+        .max(perennial)
+}
+
+/// The melting point of ice, in K. The surface of the ice that lasts
+/// through the summer stays at it (Maykut and Untersteiner 1971).
+const MELT_K: f64 = 273.15;
+
 /// The albedo of the bare surface of cell `i` at the sea-level temperature
 /// `t`, in K, and the warmest monthly temperature at its height `warmest`,
 /// in °C.
-fn surface_albedo(p: &Planet, tune: &Tune, m: usize, i: usize, t: f64, warmest: f64) -> f64 {
+fn surface_albedo(
+    p: &Planet,
+    tune: &Tune,
+    m: usize,
+    i: usize,
+    t: f64,
+    warmest: f64,
+    perennial: f64,
+) -> f64 {
     let s = &p.setup;
     let par = &s.params;
     if s.land[i] {
@@ -775,7 +841,7 @@ fn surface_albedo(p: &Planet, tune: &Tune, m: usize, i: usize, t: f64, warmest: 
         let open = par.albedo_under(par.albedo_land, s.visible, 0.0);
         open + snow * (tune.land_snow_albedo - open)
     } else {
-        let ice = ((SEA_FREEZE_K + 1.0 - t) / 4.0).clamp(0.0, 1.0);
+        let ice = sea_ice(t, perennial);
         let sea = water_albedo(p.zenith[m][i]);
         let frozen = par.albedo_under(par.albedo_ice, s.visible, 0.0);
         sea + ice * (frozen - sea)
@@ -806,6 +872,7 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         .collect();
     let mut balance = Balance::new(&p, tune, &vec![0.0; cells], &first, None);
     let mut fix: [Vec<f64>; 12] = std::array::from_fn(|_| vec![0.0; cells]);
+    let mut melt: [Vec<f64>; 12] = std::array::from_fn(|_| vec![0.0; cells]);
     lap("balance", &mut times);
     let mut anomaly = vec![0.0; cells];
     let mut upwelling = vec![0.0; cells];
@@ -841,7 +908,8 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                 if s.land[i] {
                     f64::NAN
                 } else {
-                    balance.exchange[i] * tune.current_keep * anomaly[i]
+                    // Ice parts the surface from the currents below it.
+                    balance.exchange[i] * tune.current_keep * anomaly[i] * (1.0 - ice_share[i])
                 }
             })
             .collect();
@@ -919,13 +987,25 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                 gm(&|i| (0..12).map(|m| cloud[m][i]).sum::<f64>() / 12.0)
             );
         }
-        let temp = temperature(&p, tune, &balance, &cloud, &forcing, &mut fix);
+        let temp = temperature(&p, tune, &balance, &cloud, &forcing, &mut fix, &mut melt);
         lap("temperature", &mut times);
+        let lasting: Vec<f64> = (0..cells)
+            .map(|i| {
+                let year = (0..12).map(|m| temp.sea_level_k[m][i]).sum::<f64>() / 12.0;
+                if s.land[i] { 0.0 } else { perennial_ice(year) }
+            })
+            .collect();
         let t_sl: [Vec<f64>; 12] = std::array::from_fn(|m| {
             (0..cells)
                 .map(|i| {
                     let model = temp.sea_level_k[m][i] + dry[m][i];
-                    pick(&obs_t, m, i, model, 273.15 + tune.surface_lapse * s.height_m[i])
+                    pick(
+                        &obs_t,
+                        m,
+                        i,
+                        model,
+                        273.15 + tune.surface_lapse * s.height_m[i],
+                    )
                 })
                 .collect()
         });
@@ -1039,7 +1119,7 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         // The water, two years so that the soil and the snow carry.
         let ice: [Vec<f64>; 12] = std::array::from_fn(|m| {
             (0..cells)
-                .map(|i| ((SEA_FREEZE_K + 1.0 - t_sl[m][i]) / 4.0).clamp(0.0, 1.0))
+                .map(|i| sea_ice(t_sl[m][i], lasting[i]))
                 .collect()
         });
         if round + 1 < tune.rounds {
@@ -1245,12 +1325,7 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                     }
                     n += 12.0 * w[i];
                 }
-                line += &format!(
-                    " {}:{:.2}/{:.0}",
-                    b * 10,
-                    sa / si,
-                    (si - sa) / n
-                );
+                line += &format!(" {}:{:.2}/{:.0}", b * 10, sa / si, (si - sa) / n);
             }
             eprintln!("albedo/absorbed{line}");
             // The implied poleward transport, in PW, from the net flux at
@@ -1301,9 +1376,8 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                 }
                 line += &format!(" {}:{:.2}", b * 10, acc / 1e15);
             }
-            let edges = [0, 1].map(|h| {
-                months.iter().map(|m| m.highs[h]).sum::<f64>() / 12.0 * 57.3
-            });
+            let edges =
+                [0, 1].map(|h| months.iter().map(|m| m.highs[h]).sum::<f64>() / 12.0 * 57.3);
             eprintln!("{line} highs {:.1} {:.1}", edges[0], edges[1]);
         }
         if let (Ok(list), true) = (std::env::var("DIAG_CELL"), round + 1 == tune.rounds) {
