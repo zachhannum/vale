@@ -6,7 +6,7 @@
 //! (Manabe 1969). The eddies mix the water with the diffusivity of the
 //! growth rate of Eady (1949).
 
-use super::{Planet, Tune};
+use super::{Planet, Tune, air};
 use crate::grid::{add, dot, scale};
 use crate::model::{erfc, saturation};
 use crate::sparse_lu::SparseLu;
@@ -58,6 +58,8 @@ pub struct MonthWater {
     pub dryness: Vec<f64>,
     /// The column water, in kg/m².
     pub column: Vec<f64>,
+    /// The specific humidity of the air at the surface, in kg/kg.
+    pub surface_humidity: Vec<f64>,
     pub saturation: Vec<f64>,
     /// The rain and snow, in kg/(m² s), the unknown of the solve.
     pub rain: Vec<f64>,
@@ -205,6 +207,13 @@ pub fn month(
     let mut evap = vec![0.0; cells];
     let mut warming = vec![0.0; cells];
     let mut dryness = vec![0.0; cells];
+    let mut sea_q = vec![0.0; cells];
+    let mut sea_flux = vec![0.0; cells];
+    let mut sea_mix = vec![0.0; cells];
+    // The air subsides where its adiabatic warming meets its radiative
+    // cooling, and the subcloud layer entrains at that speed.
+    let entrain = air::RADIATIVE_COOLING_K_S / (s.gravity / s.params.cp - s.lapse);
+    let above = (-air::SUBCLOUD_M / s.params.humidity_depth_m).exp();
     for i in 0..cells {
         let t = input.t_air[i];
         let (_, dqs) = saturation(t, ps * s.air_mass[i]);
@@ -230,12 +239,27 @@ pub fn month(
             }
         } else {
             let (q_sea, _) = saturation(input.sst[i], ps);
-            let (q_free, _) = saturation(input.t_exchange[i], ps);
-            let q_air = tune.surface_humidity * q_free;
-            let e = rho * s.params.exchange * (speed + tune.gust_m_s) * (q_sea - q_air).max(0.0);
-            evap[i] = e * (1.0 - input.ice[i]) * s.evaporation_factor;
+            let k = s.params.exchange * (speed + tune.gust_m_s);
+            sea_q[i] = q_sea;
+            sea_flux[i] =
+                rho * k * entrain / (k + entrain) * (1.0 - input.ice[i]) * s.evaporation_factor;
+            sea_mix[i] = k / (k + entrain);
         }
     }
+    // The subcloud layer over the sea takes the water of the surface and
+    // entrains the drier air above it, as fast as that air subsides
+    // (Betts and Ridgway 1989; Lilly 1968). The humidity of the air above
+    // the layer follows the column water. Over cold dry air from a
+    // continent the sea evaporates more.
+    let sea_evap = |i: usize, w: f64| -> (f64, f64) {
+        let q_free = w / s.column(i) * above;
+        let e = sea_flux[i] * (sea_q[i] - q_free);
+        if e > 0.0 {
+            (e, -sea_flux[i] * above / s.column(i))
+        } else {
+            (0.0, 0.0)
+        }
+    };
     let op = transport(p, tune, input, k);
     // The rain at saturation of each cell, in kg/(m² s). Air under a high
     // subsides and rains less.
@@ -263,6 +287,7 @@ pub fn month(
     let points: Vec<[f64; 3]> = (0..cells).map(|i| p.grid.center(i)).collect();
     let mut last = f64::INFINITY;
     let mut slope = vec![0.0; cells];
+    let mut evap_slope = vec![0.0; cells];
     let mut w = vec![0.0; cells];
     for _ in 0..tune.water_newton {
         // F = E − P + A W(P), and J = −I + A W'(P).
@@ -270,6 +295,11 @@ pub fn month(
             let (wi, d) = column(i, pr[i]);
             w[i] = wi;
             slope[i] = d;
+            if !s.land[i] {
+                let (e, de) = sea_evap(i, wi);
+                evap[i] = e;
+                evap_slope[i] = de * d;
+            }
         }
         let mut f = vec![0.0; cells];
         for i in 0..cells {
@@ -315,7 +345,8 @@ pub fn month(
                         .map(|&(j, v)| (j, v * slope[j as usize]))
                         .collect();
                     row[0].1 -= 1.0;
-                    let _ = i;
+                    debug_assert_eq!(row[0].0 as usize, i);
+                    row[0].1 += evap_slope[i];
                     row
                 })
                 .collect();
@@ -324,7 +355,7 @@ pub fn month(
         let Some(factor) = lu.as_ref() else { break };
         let apply = |x: &[f64], out: &mut [f64]| {
             for i in 0..cells {
-                let mut v = -x[i];
+                let mut v = -x[i] + evap_slope[i] * x[i];
                 for &(j, a) in &op.rows[i] {
                     v += a * slope[j as usize] * x[j as usize];
                 }
@@ -523,6 +554,17 @@ pub fn month(
         warming,
         dryness,
         column: (0..cells).map(|i| column(i, rain[i]).0).collect(),
+        surface_humidity: (0..cells)
+            .map(|i| {
+                let w = column(i, rain[i]).0;
+                let q_column = w / s.column(i);
+                if s.land[i] {
+                    w / s.column_kg
+                } else {
+                    sea_mix[i] * sea_q[i] + (1.0 - sea_mix[i]) * q_column * above
+                }
+            })
+            .collect(),
         rain,
         saturation: ws,
     }

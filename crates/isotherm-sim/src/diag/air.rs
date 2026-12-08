@@ -21,10 +21,10 @@ fn time_scale(p: &Planet, tune: &Tune, i: usize, q: f64) -> f64 {
 
 /// The depth of the subcloud mixed layer over the sea, in m (Betts and
 /// Ridgway 1989).
-const SUBCLOUD_M: f64 = 600.0;
+pub const SUBCLOUD_M: f64 = 600.0;
 /// The radiative cooling of the clear lower troposphere, in K/s: about
 /// 2 K/day (Manabe and Strickler 1964).
-const RADIATIVE_COOLING_K_S: f64 = 2.0 / 86_400.0;
+pub const RADIATIVE_COOLING_K_S: f64 = 2.0 / 86_400.0;
 /// The heat flux that the mixed layer entrains at its top, as a share of
 /// the surface flux (Tennekes 1973; Stull 1988, chapter 11).
 const ENTRAINMENT: f64 = 0.2;

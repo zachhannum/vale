@@ -1663,7 +1663,7 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         if std::env::var("DIAG_RH").is_ok() {
             return water[m].column[i] / water[m].saturation[i];
         }
-        1000.0 * water[m].column[i] / s.column_kg
+        1000.0 * water[m].surface_humidity[i]
     });
     field(Output::CloudCover, &|m, i| cloud[m][i]);
     field(Output::IceCover, &|m, i| {
