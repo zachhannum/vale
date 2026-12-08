@@ -325,9 +325,9 @@ pub fn month(
             let melt_wet = if store.snow[i] > 0.0 { 1.0 } else { wet };
             evap[i] = potential * melt_wet;
             // The energy that dry ground does not evaporate warms it, until
-            // the longwave and the sensible heat carry it.
-            let conductance =
-                4.0 * SIGMA * t.powi(3) + rho * s.params.cp * s.params.exchange * speed;
+            // the longwave and the sensible heat carry it. The sensible heat
+            // goes through the ground exchange of the energy balance.
+            let conductance = 4.0 * SIGMA * t.powi(3) + s.params.ground_exchange;
             warming[i] = tune.dry_warming * LATENT * (potential - evap[i]) / conductance;
             if potential > 0.0 {
                 dryness[i] = 1.0 - evap[i] / potential;
