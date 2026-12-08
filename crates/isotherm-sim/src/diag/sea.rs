@@ -230,7 +230,12 @@ pub fn overturning(p: &Planet, tune: &Tune, ice: &[f64]) -> Vec<f64> {
             added += tune.overturning_w;
         }
     }
-    let removal = added / (4.0 * std::f64::consts::PI * r * r);
+    // The open sea gives the heat, because the land has no ocean.
+    let open: f64 = (0..cells)
+        .filter(|&i| !s.land[i])
+        .map(|i| (1.0 - ice[i]) * p.grid.area(i) * r * r)
+        .sum();
+    let removal = added / open;
     if std::env::var("DIAG_DEBUG").is_ok() {
         for (la, lo) in [
             (45.0f64, -35.0f64),
@@ -255,7 +260,15 @@ pub fn overturning(p: &Planet, tune: &Tune, ice: &[f64]) -> Vec<f64> {
             );
         }
     }
-    heat.iter().map(|q| q - removal).collect()
+    (0..cells)
+        .map(|i| {
+            if s.land[i] {
+                0.0
+            } else {
+                heat[i] - removal * (1.0 - ice[i])
+            }
+        })
+        .collect()
 }
 
 /// The distance by sea of each cell from the sea cells where `source` is
