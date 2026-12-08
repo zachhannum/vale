@@ -876,6 +876,7 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
     lap("balance", &mut times);
     let mut anomaly = vec![0.0; cells];
     let mut upwelling = vec![0.0; cells];
+    let mut under_ice = vec![0.0; cells];
     let mut ice_share = vec![0.0; cells];
     let days = s.sky.period_s() / 12.0 / 86_400.0;
     let mut out = None;
@@ -921,7 +922,7 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                 } else {
                     moved[i] - band.at(p.lat[i])
                 };
-                heat[i] + upwelling[i] + c
+                heat[i] + upwelling[i] + under_ice[i] + c
             })
             .collect();
         if std::env::var("DIAG_TERMS").is_ok() {
@@ -1102,7 +1103,29 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
             &mut upwelling,
             &sea::upwelling_heat(&p, &currents, &t_year, edges),
         );
+        // Under the ice, the upwelling brings deep water, which melts the ice
+        // from below (Martinson 1990).
+        let coldest: Vec<f64> = (0..cells)
+            .map(|i| (0..12).map(|m| t_sl[m][i]).fold(f64::MAX, f64::min))
+            .collect();
+        let deep = sea::deep_water(&p, tune, &ice_share, &coldest);
+        let new: Vec<f64> = (0..cells)
+            .map(|i| {
+                let Some(deep) = deep else { return 0.0 };
+                if s.land[i] {
+                    return 0.0;
+                }
+                let w = (0..12).map(|m| currents.upwelling[m][i]).sum::<f64>() / 12.0;
+                let frozen = (0..12)
+                    .map(|m| sea_ice(t_sl[m][i], lasting[i]))
+                    .sum::<f64>()
+                    / 12.0;
+                s.params.ocean_capacity * w.max(0.0) * (deep - SEA_FREEZE_K).max(0.0) * frozen
+            })
+            .collect();
+        blend(&mut under_ice, &new);
         if std::env::var("DIAG_UPWELL").is_ok() {
+            eprintln!("deep water {:?}", deep.map(|d| d - 273.15));
             let z = sea::zonal_sea(
                 &p,
                 &(0..cells)

@@ -196,33 +196,8 @@ pub fn overturning(p: &Planet, tune: &Tune, ice: &[f64]) -> Vec<f64> {
     let r = s.radius_m;
     let mut heat = vec![0.0; cells];
     let mut added = 0.0;
-    for h in 0..2 {
-        let sign = if h == 0 { 1.0 } else { -1.0 };
-        if has_channel(p, sign) {
-            continue;
-        }
-        // The distance by sea from the polar sea, and of the polar sea
-        // from its gateways.
-        let polar = |i: usize| sign * p.lat[i] > tune.polar_sea_deg.to_radians();
-        let dist = sea_distance(p, |i| polar(i));
-        let gate = gateways(p, tune, sign);
-        let inside = sea_distance(p, |i| {
-            !polar(i) && sign * p.lat[i].to_degrees() >= 40.0 && gate[i] > 0.0
-        });
-        let mut w = vec![0.0; cells];
-        let mut total = 0.0;
-        for i in 0..cells {
-            let lat = sign * p.lat[i].to_degrees();
-            if s.land[i] || !dist[i].is_finite() || lat < 40.0 {
-                continue;
-            }
-            let ramp = ((lat - 40.0) / 15.0).clamp(0.0, 1.0);
-            // The warm water gives its heat on the way to the gateway, and
-            // less of it farther into the polar sea.
-            let d = if polar(i) { inside[i] } else { dist[i] };
-            w[i] = (-d / tune.overturning_length_m).exp() * ramp * gate[i] * (1.0 - ice[i]);
-            total += w[i] * p.grid.area(i) * r * r;
-        }
+    for w in sinking(p, tune, ice).into_iter().flatten() {
+        let total: f64 = (0..cells).map(|i| w[i] * p.grid.area(i) * r * r).sum();
         if total > 0.0 {
             for i in 0..cells {
                 heat[i] += tune.overturning_w * w[i] / total;
@@ -269,6 +244,58 @@ pub fn overturning(p: &Planet, tune: &Tune, ice: &[f64]) -> Vec<f64> {
             }
         })
         .collect()
+}
+
+/// The weight of each cell in the heat that the overturning of each
+/// hemisphere gives up, north first, or none for a hemisphere with a
+/// circumpolar channel.
+fn sinking(p: &Planet, tune: &Tune, ice: &[f64]) -> [Option<Vec<f64>>; 2] {
+    let s = &p.setup;
+    let cells = p.len();
+    let mut out = [None, None];
+    for (h, slot) in out.iter_mut().enumerate() {
+        let sign = if h == 0 { 1.0 } else { -1.0 };
+        if has_channel(p, sign) {
+            continue;
+        }
+        // The distance by sea from the polar sea, and of the polar sea
+        // from its gateways.
+        let polar = |i: usize| sign * p.lat[i] > tune.polar_sea_deg.to_radians();
+        let dist = sea_distance(p, |i| polar(i));
+        let gate = gateways(p, tune, sign);
+        let inside = sea_distance(p, |i| {
+            !polar(i) && sign * p.lat[i].to_degrees() >= 40.0 && gate[i] > 0.0
+        });
+        let mut w = vec![0.0; cells];
+        for i in 0..cells {
+            let lat = sign * p.lat[i].to_degrees();
+            if s.land[i] || !dist[i].is_finite() || lat < 40.0 {
+                continue;
+            }
+            let ramp = ((lat - 40.0) / 15.0).clamp(0.0, 1.0);
+            // The warm water gives its heat on the way to the gateway, and
+            // less of it farther into the polar sea.
+            let d = if polar(i) { inside[i] } else { dist[i] };
+            w[i] = (-d / tune.overturning_length_m).exp() * ramp * gate[i] * (1.0 - ice[i]);
+        }
+        *slot = Some(w);
+    }
+    out
+}
+
+/// The temperature of the deep water, in K, from the coldest monthly
+/// temperature `coldest` of each sea cell: the winter surface of the sea
+/// where the overturning gives up its heat and sinks. None with no
+/// overturning.
+pub fn deep_water(p: &Planet, tune: &Tune, ice: &[f64], coldest: &[f64]) -> Option<f64> {
+    let (mut sum, mut weight) = (0.0, 0.0);
+    for w in sinking(p, tune, ice).into_iter().flatten() {
+        for i in 0..p.len() {
+            sum += w[i] * p.grid.area(i) * coldest[i];
+            weight += w[i] * p.grid.area(i);
+        }
+    }
+    (weight > 0.0).then(|| sum / weight)
 }
 
 /// The distance by sea of each cell from the sea cells where `source` is
