@@ -121,7 +121,7 @@ This table gives the time of a model year of the Earth preset. The desktop has a
 | 64 | 22.4 s | 10.6 s | not measured | not measured |
 | 128 | 94.9 s | 23.4 s | not measured | not measured |
 
-The Run panel has a button that times the model on the device. At 128, the air and the solve of the heat take most of the time. The gyres take one factorization at the start of a run and two triangular solves each month. On the grid of the gyres of 128, the factors of the Earth take 55 MB, the factorization takes 0.5 s, and a solve takes about 10 ms. A run becomes stable after about 20 years, so a full run at 32 takes about 2 minutes on an iPhone. The finishing step of one month of the Earth preset takes 14 ms at 64, 38 ms at 128, and 133 ms at 256 on the desktop CPU, on one thread for each face. It runs on the CPU. The estimate for an iPhone 16 is 3 times the desktop time, so the step adds about 0.5 s to each model year at Medium, 1.4 s at Fine, and 4.8 s at Finest. To a run of about 5 s for each model year, that is about 10 % at Medium, 30 % at Fine, and 100 % at Finest. This estimate is not yet measured on an iPhone. A thread builds the tables of the finishing step, so a change of the quality does not stop the UI. Until the new tables are built, the maps show the finished values of the old quality. A new run keeps the tables of the quality.
+The Model panel has a button that times the model on the device. At 128, the air and the solve of the heat take most of the time. The gyres take one factorization at the start of a run and two triangular solves each month. On the grid of the gyres of 128, the factors of the Earth take 55 MB, the factorization takes 0.5 s, and a solve takes about 10 ms. A run becomes stable after about 20 years, so a full run at 32 takes about 2 minutes on an iPhone. The finishing step of one month of the Earth preset takes 14 ms at 64, 38 ms at 128, and 133 ms at 256 on the desktop CPU, on one thread for each face. It runs on the CPU. The estimate for an iPhone 16 is 3 times the desktop time, so the step adds about 0.5 s to each model year at Medium, 1.4 s at Fine, and 4.8 s at Finest. To a run of about 5 s for each model year, that is about 10 % at Medium, 30 % at Fine, and 100 % at Finest. This estimate is not yet measured on an iPhone. A thread builds the tables of the finishing step, so a change of the quality does not stop the UI. Until the new tables are built, the maps show the finished values of the old quality. A new run keeps the tables of the quality.
 
 The GPU step has a fixed time for each step, for its dispatches, and a time for each cell. Thus on a slow GPU the CPU step is faster at a small grid.
 
@@ -198,7 +198,7 @@ The finishing step does not change the simulation. At the end of tier 2, the mod
 
 - A deep ocean with a few layers and an overturning circulation, as an experimental option.
 - Tides from the moons and the star, over the bathymetry.
-- A runaway test: the energy balance of the Run panel shows whether the planet is in balance, warming, cooling, or in a runaway greenhouse.
+- A runaway test: the energy balance of the Model panel shows whether the planet is in balance, warming, cooling, or in a runaway greenhouse.
 
 ### Correctness
 
@@ -364,7 +364,7 @@ A world opens in one workspace. The canvas is the globe or the flat map. The inp
 | Top row, center | The run capsule |
 | Top row, right | The actions card: the view button, undo, redo, the Panels button, and the Dock button |
 | Left edge | The section rail, 64 points wide, in the place of the tool column of Vale. Its cells are Terrain, Star, Orbit, Rotation, Air, and Moons, and below a divider, Presets. Each cell has an icon and a label. |
-| Right edge | The dock of Vale, with the panels Legend, Layers, Point, and Run, in that order |
+| Right edge | The dock of Vale, with the panels Legend, Layers, Point, and Model, in that order |
 | Canvas, bottom center | The month bar: the 12 months and Annual |
 
 The globe and the month bar are at the center of the window. They do not move when the dock or a section card opens or closes, and the dock can cover the edge of the globe.
@@ -412,11 +412,11 @@ Each preset has the perihelion of the Earth, 282.9°. The Earth values of the ti
 
 The diagnostic climate is the climate of a world. The app computes it when the world opens and after each change of a setting, on a worker thread. During a drag of a slider, nothing starts. The computation starts 0.5 s after the last change. Until the first result is ready, the globe shows the terrain. After a change, the last result stays, dim, with stripes on the ramp of the legend. The app keeps the results of the last two settings, so an undo shows the result before at once. The world file does not keep the diagnostic climate.
 
-The diagnostic climate applies to a planet whose solar day is at most 10 Earth days and at most a third of a month, and that turns fast enough for the rotation factor of the heat transport. A tidally locked planet, a planet in a 3:2 resonance, and a slow rotator have the SD run in its place. Their Run panel starts with "A planet that turns this slowly needs a run." The UI does not name the two models.
+The diagnostic climate applies to a planet whose solar day is at most 10 Earth days and at most a third of a month, and that turns fast enough for the rotation factor of the heat transport. A tidally locked planet, a planet in a 3:2 resonance, and a slow rotator have the SD run in its place. Their Model panel starts with "A planet that turns this slowly needs a run." The UI does not name the two models.
 
 While the diagnostic climate computes, the capsule shows a spinner and "Computing climate…". When the result is ready, the capsule does not show, and the app offers no run. A run in the world file waits, and it shows again when a change of a setting makes the diagnostic climate not apply. A change that makes it apply pauses a run.
 
-The run capsule is the only run control of the SD run. A tap on its text opens the Run panel. A run has no known end, so the capsule shows no progress toward the end of the run. It shows the progress through the current model year: a ring fills from the top, clockwise, with the model days of the year that are done. During a run, the ring is a pill around the estimated time left in the year, for example "3 min". The estimate comes from the time of the last model days, as a mean with a weight that halves over about 21 days. The first model day holds a part of the spin-up, so it is not in the mean. Until the run has an estimate, the ring is around a spinner. The text names the current month of the model year. The text has the width of the longest month, so the capsule keeps its size through the year.
+The run capsule is the only run control of the SD run. A tap on its text opens the Model panel. A run has no known end, so the capsule shows no progress toward the end of the run. It shows the progress through the current model year: a ring fills from the top, clockwise, with the model days of the year that are done. During a run, the ring is a pill around the estimated time left in the year, for example "3 min". The estimate comes from the time of the last model days, as a mean with a weight that halves over about 21 days. The first model day holds a part of the spin-up, so it is not in the mean. Until the run has an estimate, the ring is around a spinner. The text names the current month of the model year. The text has the width of the longest month, so the capsule keeps its size through the year.
 
 | State | Capsule |
 | --- | --- |
@@ -439,7 +439,7 @@ These rules apply to the run:
 - A run starts from a fixed initial state, so the result does not depend on the order of the edits.
 - The month bar selects one of 13 maps of the result: the mean of each month, and the annual mean. It is a control of the view, not of the run. It always works, also during a run. During a run, the globe shows the chosen month of the last finished model year and updates at the end of each model year, and the legend reads "Temperature · July · year 14". A stable result shows the mean of each month over the last years of the run.
 
-Restart discards the run and starts again from year 0. With the diagnostic climate, the Run panel holds only the quality and the global mean of the diagnostic climate. With the SD run, the Run panel holds the quality, the time per year and the time left in the year, the global mean with a chart of each year, and the energy balance (absorbed sunlight and outgoing heat). The time per year is the mean time of the finished model years of the run, from the first one that the app timed in full. The time left in the year is the estimate of the capsule, and shows only while the run goes on. A quality that does not fit in memory is off.
+Restart discards the run and starts again from year 0. With the diagnostic climate, the Model panel holds only the quality and the global mean of the diagnostic climate. With the SD run, the Model panel holds the quality, the time per year and the time left in the year, the global mean with a chart of each year, and the energy balance (absorbed sunlight and outgoing heat). The time per year is the mean time of the finished model years of the run, from the first one that the app timed in full. The time left in the year is the estimate of the capsule, and shows only while the run goes on. A quality that does not fit in memory is off.
 
 ### Climate panels
 
@@ -473,7 +473,7 @@ On iOS, the app saves the state of the model to the world file once each time it
 
 Below 600 points, the app has the compact layout of Vale, from `vale-shell`. The globe fills the screen. The top row holds a card with the world menu button and the view button, the run capsule, and a card with undo and the Panels button. The first row of the world menu is "Worlds". The capsule has short texts, for example "Stable" and "Computing…". During a run, the text has two lines: the year, and the short name of the month below it. The ring is around Pause or Play, and the capsule has no time left.
 
-The sheet shows one panel. The open panels are the tabs of its header, and its Close button closes the panel that shows. The Panels menu opens a panel in the sheet. The legend is a panel, as on the iPad. A tap on the text of the capsule opens the Run panel. A drag on the header moves the sheet to one of three places: the full height, the half height, or the title row.
+The sheet shows one panel. The open panels are the tabs of its header, and its Close button closes the panel that shows. The Panels menu opens a panel in the sheet. The legend is a panel, as on the iPad. A tap on the text of the capsule opens the Model panel. A drag on the header moves the sheet to one of three places: the full height, the half height, or the title row.
 
 Below 450 points, the section cells are a row card at the bottom. The sheet grows up from the card, and the cells are its footer. From 450 points, for example on the outer screen of iPhone Duo, the cells are a rail at the right edge, below the camera, and the sheet is at the left of the rail. The cells show icons only. A tap on a cell opens the card of its section above the row card or at the left of the rail. The card closes as on the iPad.
 

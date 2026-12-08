@@ -82,7 +82,7 @@ fn the_run_panel_of_the_climate_has_no_run() {
     for (size, layout) in LAYOUTS {
         let mut app = app(layout);
         app.update_run();
-        app.open_panel(Panel::Run);
+        app.open_panel(Panel::Model);
         let mut h = harness_with(size, app);
         h.run_steps(2);
         let texts = painted(&h);
@@ -154,7 +154,7 @@ fn a_locked_world_and_a_slow_rotator_keep_only_the_run() {
 fn a_locked_world_tells_why_it_needs_a_run_and_runs_from_the_capsule() {
     for (size, layout) in LAYOUTS {
         let mut app = app_with(layout, |planet| planet.lock());
-        app.open_panel(Panel::Run);
+        app.open_panel(Panel::Model);
         let mut h = harness_with(size, app);
         h.run_steps(2);
         assert!(h.query_by_label(NEEDS_RUN).is_some(), "{size:?}");

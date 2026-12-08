@@ -22,19 +22,19 @@ pub enum Panel {
     Legend,
     Layers,
     Point,
-    Run,
+    Model,
 }
 
 impl Panel {
     /// The panels in the order of the dock.
-    pub const ALL: [Panel; 4] = [Panel::Legend, Panel::Layers, Panel::Point, Panel::Run];
+    pub const ALL: [Panel; 4] = [Panel::Legend, Panel::Layers, Panel::Point, Panel::Model];
 
     pub fn name(self) -> &'static str {
         match self {
             Panel::Legend => "Legend",
             Panel::Layers => "Layers",
             Panel::Point => "Point",
-            Panel::Run => "Run",
+            Panel::Model => "Model",
         }
     }
 
@@ -43,7 +43,7 @@ impl Panel {
             Panel::Legend => Icon::Legend,
             Panel::Layers => Icon::Layers,
             Panel::Point => Icon::Point,
-            Panel::Run => Icon::Run,
+            Panel::Model => Icon::Run,
         }
     }
 
@@ -52,7 +52,7 @@ impl Panel {
             Panel::Legend => "legend",
             Panel::Layers => "layers",
             Panel::Point => "point",
-            Panel::Run => "run",
+            Panel::Model => "run",
         }
     }
 }
@@ -347,7 +347,7 @@ impl IsothermApp {
             Panel::Legend => self.legend_body(ui, controls),
             Panel::Layers => self.layers_body(ui, controls),
             Panel::Point => self.point_body(ui),
-            Panel::Run => self.run_body(ui, controls),
+            Panel::Model => self.model_body(ui, controls),
         }
     }
 
@@ -360,7 +360,7 @@ impl IsothermApp {
                 Some(class) => class.code().to_owned(),
                 None => self.point_value().unwrap_or_else(|| NO_VALUE.to_owned()),
             },
-            Panel::Run => match self.global_mean() {
+            Panel::Model => match self.global_mean() {
                 Some(mean) => explore::celsius_text(mean as f32),
                 None => self.capsule().text(),
             },
@@ -635,12 +635,12 @@ impl IsothermApp {
         (sim.year_secs(), left)
     }
 
-    /// The Run panel: the quality, the time of a model year, the global
+    /// The Model panel: the quality, the time of a model year, the global
     /// mean with a chart of each year, and the energy balance of the last
     /// year. With the diagnostic climate, it holds only the quality and the
     /// global mean. A quality that the quality setting does not offer is
     /// off.
-    pub fn run_body(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
+    pub fn model_body(&mut self, ui: &mut egui::Ui, controls: &mut Controls) {
         let diagnostic = self.diagnostic_applies();
         if !crate::diagnostic::applies(&self.doc.world) {
             let text = egui::RichText::new(NEEDS_RUN)

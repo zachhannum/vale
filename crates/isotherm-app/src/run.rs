@@ -292,7 +292,7 @@ pub const OUT_OF_RANGE: &str = "The climate of the run went out of range.";
 pub const STOPPED: &str = "The run stopped unexpectedly.";
 
 /// The first line of `text`, at most 160 characters long, as a reason in
-/// the Run panel.
+/// the Model panel.
 fn reason(text: &str) -> String {
     let line = text
         .lines()

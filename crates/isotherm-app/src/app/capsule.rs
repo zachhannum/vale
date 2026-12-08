@@ -245,7 +245,7 @@ impl IsothermApp {
     }
 
     /// The run capsule with its middle at `center_x` and its top at `top`.
-    /// A tap on its text opens the Run panel. Returns its rect, which is
+    /// A tap on its text opens the Model panel. Returns its rect, which is
     /// empty while the capsule does not show.
     pub(super) fn capsule_card(
         &mut self,
@@ -415,7 +415,7 @@ impl IsothermApp {
         self.failure_anchor = warning_rect;
         match action {
             Some(Action::ToggleReason) => self.failure_card = !self.failure_card,
-            Some(Action::OpenPanel) => self.open_run_panel(),
+            Some(Action::OpenPanel) => self.open_model_panel(),
             Some(Action::Press(RUN_CLIMATE | RUN)) => self.start_run(),
             Some(Action::Press(PAUSE)) => self.pause(),
             Some(Action::Press(PLAY)) => self.play(),
@@ -428,9 +428,9 @@ impl IsothermApp {
         rect
     }
 
-    /// Opens the Run panel.
-    pub fn open_run_panel(&mut self) {
-        self.open_panel(super::Panel::Run);
+    /// Opens the Model panel.
+    pub fn open_model_panel(&mut self) {
+        self.open_panel(super::Panel::Model);
     }
 
     /// The card of the reason of a failed run below the warning sign of the
