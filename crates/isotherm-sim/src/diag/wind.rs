@@ -1,8 +1,8 @@
 //! The sea-level pressure and the surface wind of each month, from the
 //! temperature. The tropical trough lies at the warmest latitude of each
 //! longitude (Kang et al. 2008). The subtropical highs lie at the edge of
-//! the Hadley cell of Held and Hou (1980), with the seasonal width of
-//! Lindzen and Hou (1988). Air that is warm for its latitude has low
+//! the Hadley cell of Held (2000), and move with the seasonal shift of
+//! the zonal-mean heating (Lindzen and Hou 1988). Air that is warm for its latitude has low
 //! pressure (Lindzen and Nigam 1987). The wind balances the pressure
 //! gradient, the Coriolis force, and a linear friction.
 
@@ -187,6 +187,27 @@ impl Profile {
         self.means[b0] + s * (self.means[b1] - self.means[b0])
     }
 
+    /// The latitude of the warm crest between `lo` and `hi`: the mean
+    /// latitude of the bands within `band` of the largest value, weighted
+    /// by their excess over that level, in radians.
+    pub fn crest_between(&self, lo: f64, hi: f64, band: f64) -> f64 {
+        let top = self.max_between(lo, hi);
+        let (mut sum, mut weight) = (0.0, 0.0);
+        for b in 0..Self::BANDS {
+            let lat = (-90.0 + (b as f64 + 0.5) * Self::WIDTH).to_radians();
+            if lat > lo && lat < hi {
+                let w = (self.means[b] - (top - band)).max(0.0);
+                sum += w * lat;
+                weight += w;
+            }
+        }
+        if weight > 0.0 {
+            sum / weight
+        } else {
+            0.5 * (lo + hi)
+        }
+    }
+
     /// The largest value between the latitudes `lo` and `hi`.
     pub fn max_between(&self, lo: f64, hi: f64) -> f64 {
         (0..Self::BANDS)
@@ -248,7 +269,10 @@ pub fn month(
     let troughs = trough_latitudes(p, &smooth_t);
     let profile_t = Profile::new(p, &smooth_t, 0.0);
     let zonal_t: Vec<f64> = (0..cells).map(|i| profile_t.at(p.lat[i])).collect();
-    let zonal_year = zonal(p, &smoother.smooth(p, t_year, rossby));
+    let theta_year: Vec<f64> = (0..cells)
+        .map(|i| t_year[i] + (dry - s.lapse) * s.height_m[i])
+        .collect();
+    let profile_year = Profile::new(p, &smoother.smooth(p, &theta_year, rossby), 0.0);
     // The contrast of each hemisphere from the warmest band to the pole.
     let contrast = |z: &[f64]| -> [f64; 2] {
         let mut warm = f64::MIN;
@@ -264,22 +288,30 @@ pub fn month(
         }
         [0, 1].map(|h| ((warm - pole[h][0] / pole[h][1]) / warm).max(0.0))
     };
-    let (month_c, year_c) = (contrast(&zonal_t), contrast(&zonal_year));
-    let mean_trough = troughs.iter().sum::<f64>() / LON_BINS as f64;
-    let width = |h: usize| -> f64 {
-        let d = (1.0 - tune.hadley_seasonal) * year_c[h] + tune.hadley_seasonal * month_c[h];
-        let r = 5.0 / 3.0 * s.gravity * tune.tropopause_m * d / (omega * omega * a * a);
-        (tune.hadley_scale * r.sqrt()).min(1.2)
-    };
+    let month_c = contrast(&zonal_t);
+    // The edge of a Hadley cell is where the wind of a ring that keeps its
+    // angular momentum becomes baroclinically unstable (Held 2000):
+    // `φ = (g H Δv / (Ω a)²)^(1/4)`, with the gross static stability
+    // `Δv = (g/c_p − Γ) H / θ0`. The edge depends on the stability, not on
+    // the contrast to the pole, so both hemispheres have the same width.
+    let stability = (dry - s.lapse) * tune.tropopause_m / tune.scale_temperature_k;
+    let edge = (tune.hadley_scale
+        * (s.gravity * tune.tropopause_m * stability / (omega * omega * a * a)).powf(0.25))
+    .min(1.2);
+    // The edges move with the seasonal shift of the crest of the zonal-mean
+    // heating (Lindzen and Hou 1988). The yearly offset of the crest comes
+    // from the heat transport of the sea and leaves the yearly edges
+    // symmetric (Marshall et al. 2014).
+    let crest = |pr: &Profile| pr.crest_between(-0.7, 0.7, 1.0);
+    let shift = tune.hadley_shift * (crest(&profile_t) - crest(&profile_year));
     let max_lat = 80f64.to_radians();
-    let highs = [
-        (tune.hadley_shift * mean_trough + width(0)).min(max_lat),
-        (tune.hadley_shift * mean_trough - width(1)).max(-max_lat),
-    ];
+    let highs = [(shift + edge).min(max_lat), (shift - edge).max(-max_lat)];
+    // The subpolar lows stay at the yearly latitude: the storm tracks move
+    // little through the year (Trenberth 1991).
     let ferrel = tune.ferrel_deg.to_radians();
     let lows = [
-        (highs[0] + ferrel).min(max_lat + 0.1),
-        (highs[1] - ferrel).max(-max_lat - 0.1),
+        (edge + ferrel).min(max_lat + 0.1),
+        (-edge - ferrel).max(-max_lat - 0.1),
     ];
     // The depth of the subpolar lows grows with the share of sea in their
     // belt.
@@ -357,6 +389,19 @@ pub fn month(
         pressure[i] += thermal[i];
     }
     let (east, north, cross_east, cross_north) = winds(p, tune, &pressure, friction);
+    if std::env::var("DIAG_HIGHS").is_ok() {
+        eprintln!(
+            "highs crest {:.1} trough {:.1} highs {:.1} {:.1} lows {:.1} {:.1} width {:.1} {:.1}",
+            crest(&profile_t).to_degrees(),
+            crest(&profile_year).to_degrees(),
+            highs[0].to_degrees(),
+            highs[1].to_degrees(),
+            lows[0].to_degrees(),
+            lows[1].to_degrees(),
+            edge.to_degrees(),
+            shift.to_degrees()
+        );
+    }
     Month {
         pressure: pressure
             .iter()

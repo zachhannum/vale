@@ -52,11 +52,10 @@ pub struct Tune {
     pub scale_temperature_k: f64,
     /// The height of the tropopause, in m.
     pub tropopause_m: f64,
-    /// The share of the contrast of the month in the width of the Hadley
-    /// cell, and the factor of the width.
-    pub hadley_seasonal: f64,
+    /// The factor of the width of the Hadley cell. It sets the yearly edge
+    /// of Earth to the observed 31°.
     pub hadley_scale: f64,
-    /// The share of the latitude of the tropical trough by which the
+    /// The share of the seasonal shift of the warm crest by which the
     /// edges of the Hadley cells move.
     pub hadley_shift: f64,
     /// The width of the Ferrel cell, in degrees.
@@ -164,9 +163,8 @@ impl Default for Tune {
             buoyancy: 0.01,
             scale_temperature_k: 280.0,
             tropopause_m: 15e3,
-            hadley_seasonal: 0.0,
             hadley_shift: 0.5,
-            hadley_scale: 1.45,
+            hadley_scale: 0.92,
             ferrel_deg: 30.0,
             high_hpa: 8.0,
             low_hpa: 30.0,
@@ -241,7 +239,6 @@ settings!(
     buoyancy,
     scale_temperature_k,
     tropopause_m,
-    hadley_seasonal,
     hadley_scale,
     hadley_shift,
     ferrel_deg,
