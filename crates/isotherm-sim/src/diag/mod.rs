@@ -6,6 +6,7 @@
 
 pub mod air;
 pub mod ebm;
+pub mod obs;
 pub mod sea;
 pub mod water;
 pub mod wind;
@@ -720,6 +721,17 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
     let mut factors: [Option<crate::sparse_lu::SparseLu>; 12] = Default::default();
     let mut carried: Option<water::Store> = None;
     let mut dry: [Vec<f64>; 12] = std::array::from_fn(|_| vec![0.0; cells]);
+    let mut dryness: [Vec<f64>; 12] = std::array::from_fn(|_| vec![0.5; cells]);
+    let load = |name: &str, file: &str| obs::wanted(name).then(|| obs::field(file, cells));
+    let obs_t = load("t", "temperature");
+    let obs_sst = load("sst", "sea_surface_temperature");
+    let obs_p = load("p", "pressure");
+    let obs_east = load("wind", "wind_east");
+    let obs_north = load("wind", "wind_north");
+    let pick = |o: &Option<[Vec<f64>; 12]>, m: usize, i: usize, model: f64, add: f64| match o {
+        Some(o) if o[m][i].is_finite() => o[m][i] + add,
+        _ => model,
+    };
     for round in 0..tune.rounds {
         // The currents hold the mixed layer `current_keep` of their anomaly
         // above the air, with the heat that they bring.
@@ -730,13 +742,16 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         lap("temperature", &mut times);
         let t_sl: [Vec<f64>; 12] = std::array::from_fn(|m| {
             (0..cells)
-                .map(|i| temp.sea_level_k[m][i] + dry[m][i])
+                .map(|i| {
+                    let model = temp.sea_level_k[m][i] + dry[m][i];
+                    pick(&obs_t, m, i, model, 273.15 + s.lapse * s.height_m[i])
+                })
                 .collect()
         });
         let t_year: Vec<f64> = (0..cells)
             .map(|i| (0..12).map(|m| t_sl[m][i]).sum::<f64>() / 12.0)
             .collect();
-        let months: Vec<wind::Month> = (0..12)
+        let mut months: Vec<wind::Month> = (0..12)
             .map(|m| {
                 wind::month(
                     &p,
@@ -746,9 +761,25 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                     &friction,
                     &t_sl[m],
                     &t_year,
+                    &dryness[m],
                 )
             })
             .collect();
+        for (m, month) in months.iter_mut().enumerate() {
+            if obs_p.is_some() {
+                for i in 0..cells {
+                    month.pressure[i] = pick(&obs_p, m, i, month.pressure[i], 0.0);
+                }
+                let mean = s.atmosphere.surface_pressure_pa / 100.0;
+                let anomaly: Vec<f64> = month.pressure.iter().map(|v| v - mean).collect();
+                let (e, n, ce, cn) = wind::winds(&p, tune, &anomaly, &friction);
+                (month.east, month.north, month.cross_east, month.cross_north) = (e, n, ce, cn);
+            }
+            for i in 0..cells {
+                month.east[i] = pick(&obs_east, m, i, month.east[i], 0.0);
+                month.north[i] = pick(&obs_north, m, i, month.north[i], 0.0);
+            }
+        }
         lap("wind", &mut times);
         let east: [Vec<f64>; 12] = std::array::from_fn(|m| months[m].east.clone());
         let north: [Vec<f64>; 12] = std::array::from_fn(|m| months[m].north.clone());
@@ -756,7 +787,32 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
             let t: Vec<f64> = (0..cells)
                 .map(|i| t_sl[m][i] - s.lapse * s.height_m[i])
                 .collect();
-            air::air_masses(&p, tune, &t, &east[m], &north[m], &p.insolation[m])
+            let a = if std::env::var("DIAG_NOAIR").is_ok() {
+                t.clone()
+            } else {
+                air::air_masses(&p, tune, &t, &east[m], &north[m], &p.insolation[m])
+            };
+            (0..cells)
+                .map(|i| pick(&obs_t, m, i, a[i], 273.15))
+                .collect()
+        });
+        let exchange_in: [Vec<f64>; 12] = std::array::from_fn(|m| {
+            (0..cells)
+                .map(|i| {
+                    pick(
+                        &obs_t,
+                        m,
+                        i,
+                        temp.air_k[m][i],
+                        273.15 + s.lapse * s.height_m[i],
+                    )
+                })
+                .collect()
+        });
+        let sst_in: [Vec<f64>; 12] = std::array::from_fn(|m| {
+            (0..cells)
+                .map(|i| pick(&obs_sst, m, i, t_sl[m][i], 273.15))
+                .collect()
         });
         lap("air masses", &mut times);
         let air_sl: [Vec<f64>; 12] = std::array::from_fn(|m| {
@@ -900,13 +956,15 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                 let input = water::MonthInput {
                     t_air: &air[m],
                     t_column: &column_t[m],
-                    sst: &t_sl[m],
+                    sst: &sst_in[m],
                     ice: &ice[m],
-                    t_exchange: &temp.air_k[m],
+                    t_exchange: &exchange_in[m],
                     east: &east[m],
                     north: &north[m],
                     cross_east: &months[m].cross_east,
                     cross_north: &months[m].cross_north,
+                    shallow_east: &months[m].shallow_east,
+                    shallow_north: &months[m].shallow_north,
                     absorbed: &absorbed[m],
                     high: &high[m],
                     growth: &growth[m],
@@ -954,6 +1012,14 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         }
         for (d, w) in dry.iter_mut().zip(&result) {
             blend(d, &w.warming);
+        }
+        // A deep dry mixed layer needs ground that is dry through the
+        // year (the aridity of Budyko 1974).
+        let arid: Vec<f64> = (0..cells)
+            .map(|i| (0..12).map(|m| result[m].dryness[i]).sum::<f64>() / 12.0)
+            .collect();
+        for d in dryness.iter_mut() {
+            blend(d, &arid);
         }
         // The rain moves the clouds and keeps their global mean.
         let raw: [Vec<f64>; 12] = std::array::from_fn(|m| {
@@ -1013,7 +1079,14 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
     field(Output::CurrentNorth, &|m, i| {
         dot(currents.current[m][i], p.north[i])
     });
-    field(Output::Precipitation, &|m, i| water[m].precipitation[i]);
+    let obs_rain = obs::wanted("rain").then(|| obs::field("precipitation", cells));
+    field(Output::Precipitation, &|m, i| {
+        let model = water[m].precipitation[i];
+        match &obs_rain {
+            Some(o) if o[m][i].is_finite() => o[m][i],
+            _ => model,
+        }
+    });
     field(Output::Snowfall, &|m, i| water[m].snowfall[i]);
     field(Output::Humidity, &|m, i| {
         1000.0 * water[m].column[i] / s.column_kg

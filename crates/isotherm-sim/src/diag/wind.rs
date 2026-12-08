@@ -47,6 +47,10 @@ pub struct Month {
     /// The part of the surface wind across the isobars, in m/s.
     pub cross_east: Vec<f64>,
     pub cross_north: Vec<f64>,
+    /// The part across the isobars of the inflow of the dry heat lows, in
+    /// m/s.
+    pub shallow_east: Vec<f64>,
+    pub shallow_north: Vec<f64>,
     /// The latitude of the tropical trough of each cell, in radians.
     pub trough: Vec<f64>,
     /// The latitudes of the northern and southern subtropical highs, in
@@ -245,7 +249,8 @@ pub fn rossby_radius(p: &Planet, tune: &Tune) -> f64 {
 }
 
 /// The pressure and the wind of month `m` from the surface air temperature
-/// `t`, in K, at sea level, and the yearly mean `t_year`.
+/// `t`, in K, at sea level, the yearly mean `t_year`, and the dryness of
+/// the ground, `1 − E/E_p`.
 pub fn month(
     p: &Planet,
     tune: &Tune,
@@ -254,6 +259,7 @@ pub fn month(
     friction: &[f64],
     t: &[f64],
     t_year: &[f64],
+    dryness: &[f64],
 ) -> Month {
     let s = &p.setup;
     let cells = p.len();
@@ -370,6 +376,7 @@ pub fn month(
     }
     // Thermal lows and highs.
     let mut thermal = vec![0.0; cells];
+    let mut dry_low = vec![0.0; cells];
     for i in 0..cells {
         let anomaly = smooth_t[i] - zonal_t[i];
         let tc = t[i] - s.lapse * s.height_m[i] - 273.15;
@@ -378,6 +385,8 @@ pub fn month(
             if anomaly > 0.0 {
                 let heat = ((tc - 15.0) / 20.0).clamp(0.0, 1.0);
                 k *= heat * (1.0 + tune.heat_low_boost);
+                // The heat low of hot ground is the deep dry mixed layer.
+                dry_low[i] = -k * dryness[i] * anomaly;
             } else if tc < -25.0 {
                 k *= 1.0 + tune.cold_high_boost;
             }
@@ -389,6 +398,11 @@ pub fn month(
         pressure[i] += thermal[i];
     }
     let (east, north, cross_east, cross_north) = winds(p, tune, &pressure, friction);
+    // The inflow of a dry heat low rises and returns within the mixed layer,
+    // which is well mixed in its humidity, so it converges no water (Rácz
+    // and Smith 1999; Parker et al. 2005).
+    let dry_low = smoother.smooth(p, &dry_low, rossby);
+    let (_, _, shallow_east, shallow_north) = winds(p, tune, &dry_low, friction);
     if std::env::var("DIAG_HIGHS").is_ok() {
         eprintln!(
             "highs crest {:.1} trough {:.1} highs {:.1} {:.1} lows {:.1} {:.1} width {:.1} {:.1}",
@@ -411,6 +425,8 @@ pub fn month(
         north,
         cross_east,
         cross_north,
+        shallow_east,
+        shallow_north,
         trough,
         highs,
     }
@@ -436,7 +452,7 @@ pub fn friction(p: &Planet, tune: &Tune, smoother: &mut Smoother) -> Vec<f64> {
 
 /// The surface wind of the pressure anomaly `p_hpa` with the friction of
 /// each cell.
-fn winds(
+pub fn winds(
     p: &Planet,
     tune: &Tune,
     p_hpa: &[f64],

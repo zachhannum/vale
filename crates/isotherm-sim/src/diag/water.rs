@@ -32,6 +32,8 @@ pub struct MonthInput<'a> {
     pub north: &'a [f64],
     pub cross_east: &'a [f64],
     pub cross_north: &'a [f64],
+    pub shallow_east: &'a [f64],
+    pub shallow_north: &'a [f64],
     /// The light absorbed at the top of the air, in W/m².
     pub absorbed: &'a [f64],
     /// The pressure anomaly from the zonal mean, in hPa.
@@ -50,6 +52,8 @@ pub struct MonthWater {
     pub evaporation: Vec<f64>,
     /// The warming of dry ground, in K.
     pub warming: Vec<f64>,
+    /// The share of the energy of land that does not evaporate, 1 − E/E_p.
+    pub dryness: Vec<f64>,
     /// The column water, in kg/m².
     pub column: Vec<f64>,
     pub saturation: Vec<f64>,
@@ -81,8 +85,9 @@ fn transport(p: &Planet, tune: &Tune, input: &MonthInput, k: &[f64]) -> Transpor
             // Only a share of the inflow across the isobars carries the
             // whole column.
             let keep = tune.cross_moisture - 1.0;
-            let e = input.east[i] + keep * input.cross_east[i];
-            let n = input.north[i] + keep * input.cross_north[i];
+            let c = tune.cross_moisture;
+            let e = input.east[i] + keep * input.cross_east[i] - c * input.shallow_east[i];
+            let n = input.north[i] + keep * input.cross_north[i] - c * input.shallow_north[i];
             scale(add(scale(p.east[i], e), scale(p.north[i], n)), factor)
         })
         .collect();
@@ -197,6 +202,7 @@ pub fn month(
     let mut ws = vec![0.0; cells];
     let mut evap = vec![0.0; cells];
     let mut warming = vec![0.0; cells];
+    let mut dryness = vec![0.0; cells];
     for i in 0..cells {
         let t = input.t_air[i];
         let (_, dqs) = saturation(t, ps * s.air_mass[i]);
@@ -217,6 +223,9 @@ pub fn month(
             let conductance = 4.0 * SIGMA * t.powi(3)
                 + rho * s.params.cp * s.params.exchange * (speed + tune.gust_m_s);
             warming[i] = tune.dry_warming * LATENT * (potential - evap[i]) / conductance;
+            if potential > 0.0 {
+                dryness[i] = 1.0 - evap[i] / potential;
+            }
         } else {
             let (q_sea, _) = saturation(input.sst[i], ps);
             let (q_free, _) = saturation(input.t_exchange[i], ps);
@@ -506,6 +515,7 @@ pub fn month(
         snowfall,
         evaporation: evap.iter().map(|e| e * DAY).collect(),
         warming,
+        dryness,
         column: (0..cells).map(|i| column(i, rain[i]).0).collect(),
         rain,
         saturation: ws,
