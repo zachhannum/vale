@@ -6014,8 +6014,8 @@ impl Globe {
                         None => self.lod_of(layer.smoothing, layer.bands, size),
                     };
                     let max = match layer.key.kind {
-                        // A detail map has levels 0 and 1 only.
-                        MapKind::Detail { .. } => max_level(size).min(1),
+                        // A detail map has only the levels in its tiles.
+                        MapKind::Detail { levels, .. } => max_level(size).min(levels - 1),
                         _ => max_level(size),
                     };
                     let lod = lod.min(f64::from(max));
@@ -6430,8 +6430,9 @@ impl Globe {
                 let bands = look.bands.as_ref().unwrap_or(&map.bands);
                 let sea = sea_of(bands, look.smoothing);
                 let ppr = frame.place.points_per_radian;
-                // The tiles are for the finer of the two levels.
-                let lod = Lod::of(look.smoothing, sea, ppr, full_face).finest();
+                // The tiles are for the finer of the two levels, and their
+                // levels reach the coarser one.
+                let lod = Lod::of(look.smoothing, sea, ppr, full_face);
                 shown.push(detail::Shown {
                     frame: frame.id,
                     raster: id,
@@ -6439,7 +6440,8 @@ impl Globe {
                     copy_face: self.copy_face(id),
                     base: layer.display(&self.map).base(),
                     edits: layer.edits,
-                    lod,
+                    lod: lod.finest(),
+                    coarse: lod.coarsest(),
                 });
             }
         }
@@ -6479,7 +6481,7 @@ impl Globe {
             };
             let full_face = layer.face_size as u32;
             let bands = &layer.display(&self.map).bands;
-            let lod = self.lod_of(smoothing, bands, full_face).finest();
+            let lod = self.lod_of(smoothing, bands, full_face);
             shown.push(detail::Shown {
                 frame: detail::VIEW,
                 raster: id,
@@ -6487,7 +6489,8 @@ impl Globe {
                 copy_face: self.copy_face(id),
                 base: layer.display(&self.map).base(),
                 edits: layer.edits,
-                lod,
+                lod: lod.finest(),
+                coarse: lod.coarsest(),
             });
         }
         let grid = self.view_grid(pixels_per_point);
@@ -6608,11 +6611,11 @@ impl Globe {
     }
 
     /// Gives the texels of the tile of a request of `detail_requests`:
-    /// level 0 of the tile, row by row, and the block of level 1 under it,
-    /// as `detail::detail_tile` makes them. `None`: each texel of the tile
+    /// level 0 of the tile, row by row, and the block of each higher level
+    /// under it, as `detail::detail_tile` makes them. `None`: each texel of the tile
     /// has the base level. The globe drops a tile that no frame needs any
     /// more.
-    pub fn give_detail_tile(&mut self, req: DetailRequest, data: Option<(Vec<u16>, Vec<u16>)>) {
+    pub fn give_detail_tile(&mut self, req: DetailRequest, data: Option<Vec<Vec<u16>>>) {
         if !self.details.finish(&req) {
             return;
         }

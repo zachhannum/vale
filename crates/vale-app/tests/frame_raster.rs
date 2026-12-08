@@ -1520,3 +1520,80 @@ fn a_frame_smooths_the_sea_floor_by_the_sea_floor_size() {
     assert!(steps(&rough) > 20, "{rough:?}");
     assert_eq!(sea_row(&mut h, height, 8.0), rough);
 }
+
+/// A frame that reads a detail map smooths the sea floor by the sea floor
+/// size, when the land has a finer size than the sea floor.
+#[test]
+#[ignore = "gpu"]
+fn a_frame_with_a_detail_map_smooths_the_sea_floor_by_the_sea_floor_size() {
+    use vale_terrain::math::lonlat_to_dir;
+    let _gpu = one_gpu_test();
+    let mut state = AppState::new(Document::empty()).unwrap();
+    state.headless = true;
+    state.set_layout(Layout::Pad);
+    vale_app::ui::atlas::add_frame(&mut state).expect("a page takes a frame");
+    state.globe.set_face_size(8192);
+    let height = state.add_height();
+    state.set_raster_display(height, RasterDisplay::Grey);
+    state.set_raster_rivers(height, false);
+    state.set_raster_hillshade(height, false);
+    assert!(state.set_raster_smoothing(height, true));
+    assert!(state.set_raster_blend_depth(height, 0.0));
+    let center = [10.0, 20.0];
+    let (face, a, b) = vale_terrain::face_of(lonlat_to_dir(center[0], center[1]));
+    let texel = |s: f64| ((vale_terrain::warp(s) + 1.0) / 2.0 * 8192.0) as usize;
+    let (cx, cy) = (texel(a), texel(b));
+    let map = state.globe.raster_map_mut(height).unwrap();
+    for y in cy - 600..cy + 600 {
+        for x in cx - 600..cx + 600 {
+            let rough = ((x * 7919 + y * 104_729) % 17) as f64 - 8.0;
+            let level = vale_terrain::Elevation::default().level(-4000.0 + 60.0 * rough);
+            map.set(face, x, y, level);
+        }
+    }
+    let id = vale_app::ui::atlas::open_page(&state).frames[0].id;
+    let frame = state.doc.project.atlas.frame_mut(id).unwrap();
+    frame.center = center;
+    frame.scale = 4.0e6;
+    frame.graticule.on = false;
+    state.touch();
+    state.workspace = Workspace::Atlas;
+    let setup = egui_kittest::wgpu::default_wgpu_setup();
+    let mut h = headless::ui_harness(state, (1194.0, 834.0), 1.0, setup);
+    h.set_render_every_step(true);
+    h.run_steps(4);
+
+    // The row with the land size `land` and the sea floor size 8 points,
+    // once the frame has the tiles that it needs.
+    let sea_row = |h: &mut App, land: f32| {
+        let frame = open_frame(h);
+        let layer = h.state().doc.project.raster_layer(height).unwrap().id;
+        h.state_mut()
+            .edit_map_raster(frame.map, layer, height, |state| {
+                state.set_raster_feature_size(height, land);
+                state.set_raster_sea_feature_size(height, 8.0);
+            });
+        h.state_mut().touch();
+        for _ in 0..100 {
+            h.run_steps(1);
+            if h.state().globe.frame_details_ready(id.0) {
+                break;
+            }
+        }
+        h.run_steps(2);
+        let level = h.state().globe.frame_detail_level(id.0, height);
+        let start = screen(h, anchor(&frame.shape)) + eframe::egui::vec2(-60.0, 17.0);
+        (level, row(h, start, 120))
+    };
+    let steps = |r: &[u8]| -> u32 { r.windows(2).map(|w| u32::from(w[0].abs_diff(w[1]))).sum() };
+    let (fine_level, unequal) = sea_row(&mut h, 0.0);
+    let (_, equal) = sea_row(&mut h, 8.0);
+    assert!(
+        fine_level.is_some(),
+        "the full land detail needs a detail map"
+    );
+    assert!(
+        steps(&unequal) <= steps(&equal) * 3 / 2 + 4,
+        "{fine_level:?} {unequal:?} {equal:?}"
+    );
+}
