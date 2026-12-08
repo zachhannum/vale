@@ -627,6 +627,7 @@ impl Balance {
     /// Ice parts the surface from the mixed layer, so an ice-covered sea
     /// has the heat capacity of the air and the ice (Wagner and Eisenman
     /// 2015).
+    /// `depth` is the depth of the mixed layer of each sea cell, in m.
     /// `wind` is the yearly mean east wind, in m/s. It carries the heat of
     /// the air along the latitude circles (Seager et al. 2002). The heat
     /// that the mean meridional flow carries is in the diffusion.
@@ -636,6 +637,7 @@ impl Balance {
         ice: &[f64],
         exchange: &[f64],
         wind: Option<&[f64]>,
+        depth: &[f64],
     ) -> Balance {
         let s = &p.setup;
         let cells = p.len();
@@ -707,7 +709,10 @@ impl Balance {
                 Some(if s.land[i] {
                     ground
                 } else {
-                    s.params.ocean_capacity + ice[i] * (ground - s.params.ocean_capacity)
+                    {
+                        let c = s.params.ocean_capacity * depth[i] / base_depth(p);
+                        c + ice[i] * (ground - c)
+                    }
                 })
             })
             .collect();
@@ -1101,6 +1106,85 @@ pub fn temperature(
     }
 }
 
+/// The depth of the mixed layer of the planet's `ocean_capacity`, in m.
+fn base_depth(p: &Planet) -> f64 {
+    p.setup.params.ocean_capacity / (WATER_DENSITY * WATER_HEAT)
+}
+
+/// The density of sea water, in kg/m³.
+const WATER_DENSITY: f64 = 1025.0;
+
+/// The heat capacity of sea water, in J/(kg K).
+const WATER_HEAT: f64 = 3990.0;
+
+/// The drag coefficient of the sea surface at 10 m for winds of 4 to 11 m/s
+/// (Large and Pond 1981).
+const SEA_DRAG: f64 = 1.2e-3;
+
+/// The share of the work of the wind that mixes the layer down (Niiler and
+/// Kraus 1977, the factor m).
+const WIND_MIXING: f64 = 0.4;
+
+/// The thermal expansion of sea water of salinity 35 at the surface, in
+/// 1/K, at the temperature `t`, in °C: a fit to the table of Gill (1982,
+/// appendix 3).
+fn expansion(t: f64) -> f64 {
+    let t = t.clamp(-2.0, 32.0);
+    (0.53 + 0.123 * t - 0.0011 * t * t) * 1e-4
+}
+
+/// The depth of the mixed layer of each sea cell, in m. In the months that
+/// the sea gains heat, the layer is as deep as the work of the wind can mix
+/// against the buoyancy of the heat: `h = 2 m u*³ / B`, with
+/// `B = g α Q / (ρ c_p)` (Kraus and Turner 1967; Niiler and Kraus 1977).
+/// `Q` is the mean excess of the sunlight at the surface over its yearly
+/// mean in those months. In the seasonal cycle of the net heat flux of the
+/// sea, the sunlight is the main part. `u*` is the friction velocity of the
+/// mean speed of the surface wind with its eddies and gusts, from the eddy
+/// diffusivity `k` of the last round. Cold water has a small expansion, so
+/// a cold and windy sea mixes deep. The layer is no shallower than the
+/// planet's mixed layer, which holds the winter mixing of the other seas.
+fn mixed_depth(
+    p: &Planet,
+    tune: &Tune,
+    t_sl: &[Vec<f64>; 12],
+    albedo: &[Vec<f64>; 12],
+    months: &[wind::Month],
+    k: &[Vec<f64>; 12],
+    ice: &[Vec<f64>; 12],
+) -> Vec<f64> {
+    let s = &p.setup;
+    let floor = base_depth(p);
+    (0..p.len())
+        .map(|i| {
+            if s.land[i] {
+                return floor;
+            }
+            let sun: Vec<f64> = (0..12)
+                .map(|m| tune.surface_share * p.insolation[m][i] * (1.0 - albedo[m][i]))
+                .collect();
+            let mean = sun.iter().sum::<f64>() / 12.0;
+            let (mut q, mut u3, mut tw, mut n) = (0.0, 0.0, 0.0, 0.0);
+            for m in 0..12 {
+                if sun[m] > mean && ice[m][i] < 0.5 {
+                    let speed =
+                        water::surface_speed(tune, months[m].east[i], months[m].north[i], k[m][i]);
+                    let u = (s.air_density * SEA_DRAG / WATER_DENSITY).sqrt() * speed;
+                    q += sun[m] - mean;
+                    u3 += u.powi(3);
+                    tw += t_sl[m][i].max(SEA_FREEZE_K) - 273.15;
+                    n += 1.0;
+                }
+            }
+            if n == 0.0 || q <= 0.0 {
+                return floor;
+            }
+            let b = s.gravity * expansion(tw / n) * (q / n) / (WATER_DENSITY * WATER_HEAT);
+            (2.0 * WIND_MIXING * (u3 / n) / b).max(floor)
+        })
+        .collect()
+}
+
 /// The share of a sea cell under ice that lasts through the summer, from
 /// its yearly mean surface temperature `t_year`, in K. Ice lasts where the
 /// winter growth is more than the summer melt, about where the yearly mean
@@ -1211,7 +1295,9 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
     let first: Vec<f64> = (0..cells)
         .map(|i| surface_exchange(&p, p.reference_k - tune.surface_lapse * s.height_m[i]))
         .collect();
-    let mut balance = Balance::new(&p, tune, &vec![0.0; cells], &first, None);
+    let mut depth = vec![base_depth(&p); cells];
+    let mut eddy_k: Option<[Vec<f64>; 12]> = None;
+    let mut balance = Balance::new(&p, tune, &vec![0.0; cells], &first, None, &depth);
     let mut fix: [Vec<f64>; 12] = std::array::from_fn(|_| vec![0.0; cells]);
     let mut melt: [Vec<f64>; 12] = std::array::from_fn(|_| vec![0.0; cells]);
     lap("balance", &mut times);
@@ -1520,10 +1606,31 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         );
         // Under the ice, the upwelling brings deep water, which melts the ice
         // from below (Martinson 1990).
+        // The deep water sinks from the open sea of winter, so it is no
+        // colder than the freezing point, and the sea under the winter ice
+        // does not count.
         let coldest: Vec<f64> = (0..cells)
-            .map(|i| (0..12).map(|m| t_sl[m][i]).fold(f64::MAX, f64::min))
+            .map(|i| {
+                (0..12)
+                    .map(|m| t_sl[m][i].max(SEA_FREEZE_K))
+                    .fold(f64::MAX, f64::min)
+            })
             .collect();
-        let deep = sea::deep_water(&p, tune, &ice_share, &coldest);
+        let winter_ice: Vec<f64> = (0..cells)
+            .map(|i| {
+                (0..12)
+                    .map(|m| sea_ice(t_sl[m][i], lasting[i]))
+                    .fold(0.0, f64::max)
+            })
+            .collect();
+        let deep = if std::env::var("DIAG_OLDDEEP").is_ok() {
+            let c: Vec<f64> = (0..cells)
+                .map(|i| (0..12).map(|m| t_sl[m][i]).fold(f64::MAX, f64::min))
+                .collect();
+            sea::deep_water(&p, tune, &ice_share, &c)
+        } else {
+            sea::deep_water(&p, tune, &winter_ice, &coldest)
+        };
         if let Some(deep) = deep {
             for (i, v) in stratified.iter_mut().enumerate() {
                 let w = (0..12).map(|m| currents.upwelling[m][i]).sum::<f64>() / 12.0;
@@ -1624,7 +1731,33 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
             let wind = std::env::var("DIAG_NOADV")
                 .is_err()
                 .then_some(east_year.as_slice());
-            balance = Balance::new(&p, tune, &ice_share, &land, wind);
+            if std::env::var("DIAG_FLATMIX").is_err() {
+                if let Some(k) = &eddy_k {
+                    let new = mixed_depth(&p, tune, &t_sl, &temp.albedo, &months, k, &ice);
+                    blend(&mut depth, &new);
+                }
+                if std::env::var("DIAG_MIX").is_ok() {
+                    let line: Vec<String> = (-7..6)
+                        .map(|b| {
+                            let mut v: Vec<f64> = (0..cells)
+                                .filter(|&i| {
+                                    let l = p.lat[i].to_degrees();
+                                    !s.land[i] && l >= b as f64 * 10.0 && l < (b + 1) as f64 * 10.0
+                                })
+                                .map(|i| depth[i])
+                                .collect();
+                            v.sort_by(f64::total_cmp);
+                            format!(
+                                "{}:{:.0}",
+                                b * 10,
+                                v.get(v.len() / 2).copied().unwrap_or(0.0)
+                            )
+                        })
+                        .collect();
+                    eprintln!("mix round {round} {}", line.join(" "));
+                }
+            }
+            balance = Balance::new(&p, tune, &ice_share, &land, wind, &depth);
             heat = sea::overturning(&p, tune, &ice_share);
         }
         let absorbed: [Vec<f64>; 12] = std::array::from_fn(|m| {
@@ -1644,6 +1777,24 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         let growth: [Vec<f64>; 12] =
             std::array::from_fn(|m| water::growth_rates(&p, tune, &free[m]));
         let k: [Vec<f64>; 12] = std::array::from_fn(|m| water::diffusivity(&p, tune, &free[m]));
+        eddy_k = Some(k.clone());
+        if let Ok(path) = std::env::var("DIAG_SPEEDDUMP") {
+            use std::fmt::Write as _;
+            let mut out = String::from("m\tcell\tspeed\tmean\n");
+            for m in 0..12 {
+                for i in 0..cells {
+                    let e = months[m].east[i];
+                    let n = months[m].north[i];
+                    let _ = writeln!(
+                        out,
+                        "{m}\t{i}\t{:.2}\t{:.2}",
+                        water::surface_speed(tune, e, n, k[m][i]),
+                        e.hypot(n) / tune.surface_wind
+                    );
+                }
+            }
+            let _ = std::fs::write(path, out);
+        }
         if std::env::var("DIAG_DEBUG").is_ok() {
             for m in [0, 6] {
                 let line: Vec<String> = (-6..=6)
