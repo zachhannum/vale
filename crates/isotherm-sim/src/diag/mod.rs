@@ -56,6 +56,10 @@ pub struct Tune {
     /// The factor of the width of the Hadley cell. It sets the yearly edge
     /// of Earth to the observed 31°.
     pub hadley_scale: f64,
+    /// The heat that the mean circulation of the Hadley cells carries, as
+    /// a share of the heat of the eddies: about 2 at 15° (Trenberth and
+    /// Stepaniak 2003).
+    pub hadley_mixing: f64,
     /// The share of the seasonal shift of the warm crest by which the
     /// edges of the Hadley cells move.
     pub hadley_shift: f64,
@@ -166,6 +170,7 @@ impl Default for Tune {
             tropopause_m: 15e3,
             hadley_shift: 0.5,
             hadley_scale: 0.92,
+            hadley_mixing: 2.0,
             ferrel_deg: 30.0,
             high_hpa: 8.0,
             low_hpa: 30.0,
@@ -241,6 +246,7 @@ settings!(
     scale_temperature_k,
     tropopause_m,
     hadley_scale,
+    hadley_mixing,
     hadley_shift,
     ferrel_deg,
     high_hpa,
@@ -467,12 +473,19 @@ impl Balance {
         let rotation =
             ((s.params.omega0 / s.omega.abs()).powi(2)).min(s.params.max_rotation_factor);
         let d = tune.diffusion * (s.atmosphere.surface_pressure_pa / s.params.p0_pa) * rotation;
+        let tropic = wind::hadley_edge(p, tune);
         let conductance: Vec<[f64; 4]> = (0..cells)
             .map(|i| {
                 std::array::from_fn(|k| {
                     let e = &p.grid.edges(i)[k];
                     let land = s.land[i] && s.land[e.neighbor as usize];
-                    let f = if land { tune.land_diffusion } else { 1.0 };
+                    let mut f = if land { tune.land_diffusion } else { 1.0 };
+                    // Within the Hadley cells the mean circulation carries
+                    // heat as well as the eddies and keeps the temperature
+                    // nearly flat (Lindzen and Farrell 1977).
+                    if p.lat[i].abs() < tropic && p.lat[e.neighbor as usize].abs() < tropic {
+                        f *= 1.0 + tune.hadley_mixing;
+                    }
                     d * f * e.length / e.distance
                 })
             })

@@ -241,6 +241,19 @@ fn knots(x: f64, k: &[(f64, f64)]) -> f64 {
     k[k.len() - 1].1
 }
 
+/// The yearly latitude of the edge of the Hadley cells, in radians: where
+/// the wind of a ring that keeps its angular momentum becomes
+/// baroclinically unstable (Held 2000).
+pub fn hadley_edge(p: &Planet, tune: &Tune) -> f64 {
+    let s = &p.setup;
+    let dry = s.gravity / s.params.cp;
+    let (omega, a) = (s.omega, s.radius_m);
+    let stability = (dry - s.lapse) * tune.tropopause_m / tune.scale_temperature_k;
+    (tune.hadley_scale
+        * (s.gravity * tune.tropopause_m * stability / (omega * omega * a * a)).powf(0.25))
+    .min(1.2)
+}
+
 /// The Rossby radius of deformation at 45°, `N H / f`, in m.
 pub fn rossby_radius(p: &Planet, tune: &Tune) -> f64 {
     let s = &p.setup;
@@ -263,8 +276,6 @@ pub fn month(
 ) -> Month {
     let s = &p.setup;
     let cells = p.len();
-    let omega = s.omega;
-    let a = s.radius_m;
     // The warmth of the air above each cell at the dry lapse rate.
     let dry = s.gravity / s.params.cp;
     let theta: Vec<f64> = (0..cells)
@@ -300,10 +311,7 @@ pub fn month(
     // `φ = (g H Δv / (Ω a)²)^(1/4)`, with the gross static stability
     // `Δv = (g/c_p − Γ) H / θ0`. The edge depends on the stability, not on
     // the contrast to the pole, so both hemispheres have the same width.
-    let stability = (dry - s.lapse) * tune.tropopause_m / tune.scale_temperature_k;
-    let edge = (tune.hadley_scale
-        * (s.gravity * tune.tropopause_m * stability / (omega * omega * a * a)).powf(0.25))
-    .min(1.2);
+    let edge = hadley_edge(p, tune);
     // The edges move with the seasonal shift of the crest of the zonal-mean
     // heating (Lindzen and Hou 1988). The yearly offset of the crest comes
     // from the heat transport of the sea and leaves the yearly edges
