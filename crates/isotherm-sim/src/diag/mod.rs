@@ -132,6 +132,8 @@ pub struct Tune {
     /// The ratio of the wind that carries the water to the surface wind
     /// of the friction layer.
     pub moisture_wind: f64,
+    /// The humidity scale height, in m. Zero takes the one of the planet.
+    pub humidity_depth_m: f64,
     /// The smallest eddy diffusivity, in m²/s, and the mixing length of
     /// the eddies, in m.
     pub eddy_min: f64,
@@ -230,6 +232,7 @@ impl Default for Tune {
             overturning_length_m: 2.5e6,
             polar_sea_deg: 70.0,
             moisture_wind: 1.0,
+            humidity_depth_m: 0.0,
             eddy_min: 2e5,
             eddy_length_m: 5e5,
             rain_hours: 3.0,
@@ -312,6 +315,7 @@ settings!(
     overturning_length_m,
     polar_sea_deg,
     moisture_wind,
+    humidity_depth_m,
     eddy_min,
     eddy_length_m,
     rain_hours,

@@ -129,7 +129,7 @@ fn transport(p: &Planet, tune: &Tune, input: &MonthInput, k: &[f64], lcl: &[f64]
             let climb = (s.height_m[to] - s.height_m[from]).min(lcl[from]);
             let lift = climb - normal.abs() / tune.buoyancy;
             let pass = if block && lift > 0.0 {
-                (-lift / s.params.humidity_depth_m).exp()
+                (-lift / humidity_depth(p, tune)).exp()
             } else {
                 1.0
             };
@@ -148,7 +148,7 @@ fn transport(p: &Planet, tune: &Tune, input: &MonthInput, k: &[f64], lcl: &[f64]
             // the surface of the higher one.
             let (si, sj) = if block {
                 let top = s.height_m[i].max(s.height_m[j]);
-                let h = s.params.humidity_depth_m;
+                let h = humidity_depth(p, tune);
                 let m = mi.min(mj);
                 (
                     (-(top - s.height_m[i]) / h).exp() / m,
@@ -172,7 +172,17 @@ fn transport(p: &Planet, tune: &Tune, input: &MonthInput, k: &[f64], lcl: &[f64]
 /// share `1 − exp(−h/H)` of the water of a column with the humidity scale
 /// height `H`.
 fn cross_carry(p: &Planet, tune: &Tune) -> f64 {
-    1.0 - (-tune.layer_m / p.setup.params.humidity_depth_m).exp()
+    1.0 - (-tune.layer_m / humidity_depth(p, tune)).exp()
+}
+
+/// The humidity scale height, in m: the setting, or else the one of the
+/// planet.
+fn humidity_depth(p: &Planet, tune: &Tune) -> f64 {
+    if tune.humidity_depth_m > 0.0 {
+        tune.humidity_depth_m
+    } else {
+        p.setup.params.humidity_depth_m
+    }
 }
 
 /// The northward eddy velocity of the column water of each cell, in m/s.
