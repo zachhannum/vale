@@ -42,7 +42,7 @@ const SPEEDS: [(f32, f64, &str); 3] = [
 const DETENT: f32 = 5.0;
 
 /// How the place on the track follows the value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Scale {
     Linear,
     /// Each part of the track multiplies the value by the same factor.
@@ -50,6 +50,10 @@ pub enum Scale {
     /// The value grows with the square of the place, so the small values
     /// get more of the track.
     Square,
+    /// The value grows with the square of the distance from this value,
+    /// on each side of it, so the values near it get more of the track.
+    /// The value is at its place on a linear track.
+    Around(f64),
 }
 
 /// The state of a drag on a slider.
@@ -242,6 +246,16 @@ impl<'a> Number<'a> {
             Scale::Linear => (value - lo) / (hi - lo),
             Scale::Log => (value / lo).ln() / (hi / lo).ln(),
             Scale::Square => ((value - lo) / (hi - lo)).max(0.0).sqrt(),
+            Scale::Around(mid) => {
+                let at = (mid - lo) / (hi - lo);
+                let (end, room) = if value >= mid {
+                    (hi, 1.0 - at)
+                } else {
+                    (lo, -at)
+                };
+                let part = ((value - mid) / (end - mid)).max(0.0).sqrt();
+                at + room * if part.is_finite() { part } else { 0.0 }
+            }
         };
         if place.is_finite() {
             place.clamp(0.0, 1.0)
@@ -258,6 +272,20 @@ impl<'a> Number<'a> {
             Scale::Linear => lo + place * (hi - lo),
             Scale::Log => lo * (hi / lo).powf(place),
             Scale::Square => lo + place * place * (hi - lo),
+            Scale::Around(mid) => {
+                let at = (mid - lo) / (hi - lo);
+                let (end, room) = if place >= at {
+                    (hi, 1.0 - at)
+                } else {
+                    (lo, at)
+                };
+                let part = (place - at).abs() / room;
+                mid + if part.is_finite() {
+                    part * part * (end - mid)
+                } else {
+                    0.0
+                }
+            }
         }
     }
 
@@ -1301,13 +1329,23 @@ mod tests {
 
     #[test]
     fn a_place_on_the_track_and_its_value_match_on_each_scale() {
-        for scale in [Scale::Linear, Scale::Log, Scale::Square] {
+        for scale in [
+            Scale::Linear,
+            Scale::Log,
+            Scale::Square,
+            Scale::Around(100.0),
+            Scale::Around(1.0),
+        ] {
             let n = Number::new("n", 0.0, 1.0..=1000.0).scale(scale);
             for place in [0.0, 0.25, 0.5, 1.0] {
                 let back = n.place(n.at(place));
                 assert!((back - place).abs() < 1e-9, "{scale:?} {place}");
             }
         }
+        let around = Number::new("n", 0.0, -6000.0..=6000.0).scale(Scale::Around(0.0));
+        assert_eq!(around.at(0.5), 0.0);
+        assert!((around.at(0.75) - 1500.0).abs() < 1e-9);
+        assert!((around.at(0.25) + 1500.0).abs() < 1e-9);
         let log = Number::new("n", 0.0, 1.0..=100.0).log();
         assert!((log.at(0.5) - 10.0).abs() < 1e-9);
     }

@@ -3996,15 +3996,19 @@ fn the_ceiling_level_is_a_slider_of_whole_meters_with_a_stop_at_sea_level() {
     let moved = ceiling(&h);
     assert!(moved > 1237.0, "{moved}");
     assert_eq!(moved, moved.round());
-    let meters_per_point = (moved - 1237.0) / 13.0;
+    // The place of a level on the track, from 0 to 1. The levels near sea
+    // level get more of the track, with the square of the place on each
+    // side of sea level.
+    let place = |m: f64| 0.5 + 0.5 * m.signum() * (m.abs() / 6000.0).sqrt();
+    let length = 13.0 / (place(moved) - place(1237.0)) as f32;
 
     // A drag that goes a little past sea level stops at sea level.
-    let to_sea = (moved / meters_per_point) as f32 + 2.0;
+    let to_sea = place(moved) as f32 * length - length / 2.0 + 2.0;
     drag(&mut h, at, at - vec2(to_sea, 0.0), None);
     assert_eq!(ceiling(&h), 0.0);
 
     // A drag from sea level does not stop at sea level until it leaves the
-    // band of the stop, so a level near sea level is reachable.
+    // band of the stop, and a drag of 4 points goes less than 50 m.
     touch(&mut h, egui::TouchPhase::Start, at, None);
     h.step();
     for x in [-1.0, -2.0, -3.0, -4.0] {
@@ -4014,7 +4018,7 @@ fn the_ceiling_level_is_a_slider_of_whole_meters_with_a_stop_at_sea_level() {
     touch(&mut h, egui::TouchPhase::End, at - vec2(4.0, 0.0), None);
     h.run_steps(3);
     let near = ceiling(&h);
-    assert!(near < 0.0 && near > -6.0 * meters_per_point, "{near}");
+    assert!(near < 0.0 && near > -50.0, "{near}");
 
     // The level goes to the ends of the range of the layer.
     slide_to_end(&mut h, LEVEL, true);

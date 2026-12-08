@@ -3870,8 +3870,8 @@ const LIMIT_STEPS: f64 = 240.0;
 const SEA_LEVEL: &[(f64, &str)] = &[(0.0, "Sea level")];
 
 /// The floor or the ceiling of the brush, in the unit of the layer. The
-/// value has the precision of its text, and a height layer has a stop at
-/// sea level.
+/// value has the precision of its text. On a height layer, the track has a
+/// stop at sea level, and the levels near sea level get more of it.
 fn limit<'a>(
     name: &'a str,
     value: f64,
@@ -3886,7 +3886,7 @@ fn limit<'a>(
         .unit(unit)
         .text(move |value| world::value_text(value, span, unit));
     match height && (min..=max).contains(&0.0) {
-        true => number.ticks(SEA_LEVEL),
+        true => number.ticks(SEA_LEVEL).scale(Scale::Around(0.0)),
         false => number,
     }
 }
