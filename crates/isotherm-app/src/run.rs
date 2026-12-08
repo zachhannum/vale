@@ -84,6 +84,11 @@ pub enum CapsuleState {
     /// The settings changed after the run.
     OutOfDate,
     Failed,
+    /// No run is current, and the diagnostic climate of the settings is
+    /// not ready.
+    Computing,
+    /// No run is current, and the globe shows the diagnostic climate.
+    Diagnostic,
 }
 
 impl CapsuleState {
@@ -123,6 +128,8 @@ impl CapsuleState {
             CapsuleState::Stable(year) => format!("Stable · year {year}"),
             CapsuleState::OutOfDate => "Run".to_owned(),
             CapsuleState::Failed => "Run failed".to_owned(),
+            CapsuleState::Computing => COMPUTING.to_owned(),
+            CapsuleState::Diagnostic => "Diagnostic climate".to_owned(),
         }
     }
 
@@ -134,6 +141,8 @@ impl CapsuleState {
             }
             CapsuleState::Stable(_) => "Stable".to_owned(),
             CapsuleState::Failed => "Failed".to_owned(),
+            CapsuleState::Computing => "Computing…".to_owned(),
+            CapsuleState::Diagnostic => "Diagnostic".to_owned(),
             _ => self.text(),
         }
     }
@@ -141,6 +150,9 @@ impl CapsuleState {
 
 /// The text of the capsule while the model builds and spins up.
 pub const PREPARING: &str = "Preparing…";
+
+/// The text of the capsule while the diagnostic climate computes.
+pub const COMPUTING: &str = "Computing climate…";
 
 /// The monthly and yearly maps of each output that the globe shows.
 #[derive(Clone, Debug, PartialEq)]
@@ -1569,5 +1581,18 @@ mod tests {
         let running = CapsuleState::of(Phase::Running, step, false);
         assert_eq!(running.short_text(), "Year 14 · Jun");
         assert_eq!(running.progress().map(|p| p.day), Some(160));
+    }
+
+    #[test]
+    fn the_capsule_text_of_the_diagnostic_climate() {
+        let cases = [
+            (CapsuleState::Computing, "Computing climate…", "Computing…"),
+            (CapsuleState::Diagnostic, "Diagnostic climate", "Diagnostic"),
+        ];
+        for (state, text, short) in cases {
+            assert_eq!(state.text(), text);
+            assert_eq!(state.short_text(), short);
+            assert_eq!(state.progress(), None);
+        }
     }
 }

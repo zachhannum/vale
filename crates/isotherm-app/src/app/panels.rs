@@ -357,8 +357,8 @@ impl IsothermApp {
                 Some(class) => class.code().to_owned(),
                 None => self.point_value().unwrap_or_else(|| NO_VALUE.to_owned()),
             },
-            Panel::Run => match self.years().last() {
-                Some(year) => explore::celsius_text(year.mean_c as f32),
+            Panel::Run => match self.global_mean() {
+                Some(mean) => explore::celsius_text(mean as f32),
                 None => self.capsule().text(),
             },
         }
@@ -435,7 +435,7 @@ impl IsothermApp {
                 explore::legend(ui, &bands, (layer.unit(), 1.0), Some(&ticks), false);
             }
             _ => {
-                let striped = self.stale();
+                let striped = self.dimmed();
                 let bands = layer.legend_bands();
                 let unit = (layer.unit(), layer.legend_factor());
                 let ticks = layer.ticks();
@@ -596,13 +596,26 @@ impl IsothermApp {
         }
     }
 
-    /// The summary of each finished year of the run.
+    /// The summary of each finished year of the run, or none while the
+    /// globe shows the diagnostic climate.
     fn years(&self) -> Vec<isotherm_sim::YearSummary> {
+        if self.diag.shown.is_some() {
+            return Vec::new();
+        }
         self.run
             .borrow()
             .sim
             .as_ref()
             .map_or_else(Vec::new, |sim| sim.years().to_vec())
+    }
+
+    /// The global mean temperature of the last year of the run, or of the
+    /// diagnostic climate, in °C.
+    fn global_mean(&self) -> Option<f64> {
+        match self.diag.shown {
+            Some(_) => crate::run::summary(self.maps.as_ref()?).map(|(mean, _)| mean),
+            None => self.years().last().map(|year| year.mean_c),
+        }
     }
 
     /// The mean time of the finished model years, and the estimated time
@@ -646,9 +659,9 @@ impl IsothermApp {
         value_row(ui, TIME_PER_YEAR, &time(year_secs));
         value_row(ui, TIME_LEFT, &time(left_secs));
         let years = self.years();
-        let mean = years.last().map_or_else(
+        let mean = self.global_mean().map_or_else(
             || NO_VALUE.to_owned(),
-            |year| explore::celsius_text(year.mean_c as f32),
+            |mean| explore::celsius_text(mean as f32),
         );
         ui.add_space(8.0);
         value_row(ui, GLOBAL_MEAN, &mean);
@@ -725,7 +738,8 @@ impl IsothermApp {
 
     /// The globe is dim while the result is out of date.
     pub fn dimmed(&self) -> bool {
-        self.stale()
+        self.diagnostic_out_of_date()
+            .unwrap_or_else(|| self.stale())
     }
 
     /// Dims the globe in `rect` while the result is out of date, and paints

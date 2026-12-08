@@ -97,6 +97,8 @@ fn parts(look: &Look) -> Vec<Part> {
                     Button(RESTART, Icon::Restart),
                 ];
             }
+            CapsuleState::Computing => return vec![Text],
+            CapsuleState::Diagnostic => return vec![Text, Button(RUN_CLIMATE, Icon::Play)],
             _ => {}
         }
     }
@@ -130,6 +132,8 @@ fn parts(look: &Look) -> Vec<Part> {
             Divider,
             Accent(RESTART, None),
         ],
+        CapsuleState::Computing => vec![Mark(self::Mark::Spinner), Text],
+        CapsuleState::Diagnostic => vec![Text, Divider, Accent(RUN_CLIMATE, Some(Icon::Play))],
     }
 }
 
@@ -409,7 +413,7 @@ impl IsothermApp {
             Some(Action::Press(RESTART)) => self.restart(),
             _ => {}
         }
-        if self.running() {
+        if self.running() || state == CapsuleState::Computing {
             ctx.request_repaint();
         }
         rect

@@ -1,6 +1,7 @@
 use clap::Parser;
 use isotherm_app::app::IsothermApp;
 use isotherm_app::cli::{Args, EngineArg};
+use isotherm_sim::observations::Source;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
@@ -31,8 +32,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{text}");
         if args.score_observations || args.score_koppen {
             let dir = isotherm_app::checks::dir(&ran.doc, args.grid);
-            let (report, failures) =
-                ran.score(args.score_observations, args.score_koppen, &text, &dir)?;
+            let (report, failures) = ran.score(
+                Source::Run,
+                args.score_observations,
+                args.score_koppen,
+                &text,
+                &dir,
+            )?;
             println!("{report}");
             println!("wrote the values of each cell to {}", dir.display());
             if !failures.is_empty() {
@@ -42,15 +48,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         app = Some(ran);
     }
-    if args.diagnostic {
+    if args.run_years.is_none() && args.scores() {
         let mut ran = IsothermApp::from_args(&args, None)?;
-        let text = ran.diagnostic(args.grid, args.params()?)?;
+        let text = ran.diagnostic(args.grid)?;
         println!("{text}");
-        if args.score_observations || args.score_koppen {
-            let dir = isotherm_app::checks::dir(&ran.doc, args.grid).with_extension("diag");
-            let (report, _) = ran.score(args.score_observations, args.score_koppen, &text, &dir)?;
-            println!("{report}");
-            println!("wrote the values of each cell to {}", dir.display());
+        let dir = isotherm_app::checks::dir(&ran.doc, args.grid).with_extension("diag");
+        let (report, failures) = ran.score(
+            Source::Diagnostic,
+            args.score_observations,
+            args.score_koppen,
+            &text,
+            &dir,
+        )?;
+        println!("{report}");
+        println!("wrote the values of each cell to {}", dir.display());
+        if !failures.is_empty() {
+            eprintln!("{}", failures.join("\n"));
+            std::process::exit(1);
         }
         app = Some(ran);
     }

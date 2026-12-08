@@ -77,6 +77,11 @@ pub fn screenshot(args: &Args, app: Option<IsothermApp>) -> Result<image::RgbaIm
         Some(app) => app,
         None => IsothermApp::from_args(args, None)?,
     };
+    // The screenshot of a world with no run shows the diagnostic climate.
+    if args.run_days.is_none() && args.run_years.is_none() {
+        app.diag.enabled = true;
+        app.update_diagnostic();
+    }
     if let Some(days) = args.run_days {
         app.start_run();
         if let Some(sim) = app.run.borrow_mut().sim.as_mut() {
