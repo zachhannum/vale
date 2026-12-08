@@ -216,6 +216,13 @@ fn knots(x: f64, k: &[(f64, f64)]) -> f64 {
     k[k.len() - 1].1
 }
 
+/// The Rossby radius of deformation at 45°, `N H / f`, in m.
+pub fn rossby_radius(p: &Planet, tune: &Tune) -> f64 {
+    let s = &p.setup;
+    let scale_height = DRY_GAS * tune.scale_temperature_k / s.gravity;
+    tune.buoyancy * scale_height / (2.0 * s.omega.abs() * (45f64).to_radians().sin())
+}
+
 /// The pressure and the wind of month `m` from the surface air temperature
 /// `t`, in K, at sea level, and the yearly mean `t_year`.
 pub fn month(
@@ -235,8 +242,7 @@ pub fn month(
     let theta: Vec<f64> = (0..cells)
         .map(|i| t[i] + (dry - s.lapse) * s.height_m[i])
         .collect();
-    let scale_height = DRY_GAS * tune.scale_temperature_k / s.gravity;
-    let rossby = tune.buoyancy * scale_height / (2.0 * omega.abs() * (45f64).to_radians().sin());
+    let rossby = rossby_radius(p, tune);
     let smooth_t = smoother.smooth(p, &theta, rossby);
     let troughs = trough_latitudes(p, &smooth_t);
     let profile_t = Profile::new(p, &smooth_t, 0.0);

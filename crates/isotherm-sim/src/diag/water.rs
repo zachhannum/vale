@@ -19,6 +19,8 @@ const DAY: f64 = 86_400.0;
 pub struct MonthInput<'a> {
     /// The air temperature at the height of each cell, in K.
     pub t_air: &'a [f64],
+    /// The temperature of the column at the height of each cell, in K.
+    pub t_column: &'a [f64],
     /// The sea surface temperature, in K, and the share of ice of each sea
     /// cell.
     pub sst: &'a [f64],
@@ -149,7 +151,8 @@ pub fn month(
     for i in 0..cells {
         let t = input.t_air[i];
         let (qs, dqs) = saturation(t, ps * s.air_mass[i]);
-        ws[i] = s.column_kg * qs * s.air_mass[i];
+        let (q_column, _) = saturation(input.t_column[i], ps * s.air_mass[i]);
+        ws[i] = s.column_kg * q_column * s.air_mass[i];
         let speed = (input.east[i].powi(2) + input.north[i].powi(2)).sqrt() / tune.surface_wind;
         if s.land[i] {
             let net =

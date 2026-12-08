@@ -753,6 +753,16 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                 eprintln!("K m{m} {}", line.join(" "));
             }
         }
+        // The temperature of the free troposphere varies little within
+        // the Rossby radius (Charney 1963; Sobel and Bretherton 2000), and
+        // it sets the saturation of the column.
+        let rossby = wind::rossby_radius(&p, tune);
+        let column_t: [Vec<f64>; 12] = std::array::from_fn(|m| {
+            let smooth = smoother.smooth(&p, &air_sl[m], rossby);
+            (0..cells)
+                .map(|i| smooth[i] - s.lapse * s.height_m[i])
+                .collect()
+        });
         let mut store = water::Store {
             soil: vec![tune.soil_mm / 2.0; cells],
             snow: vec![0.0; cells],
@@ -766,6 +776,7 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
             for m in 0..12 {
                 let input = water::MonthInput {
                     t_air: &air[m],
+                    t_column: &column_t[m],
                     sst: &t_sl[m],
                     ice: &ice[m],
                     east: &east[m],
