@@ -32,8 +32,8 @@ struct Globals {
 struct Instance {
     rect: [f32; 4],
     radii: [f32; 4],
-    /// The pixels per point, and the radius of the curve of the rim in
-    /// pixels.
+    /// The pixels per point, the radius of the curve of the rim in pixels,
+    /// and 1 for clear glass or 0 for the glass of a card.
     glass: [f32; 4],
     /// The capsule that joins the card: its center, then half of its size,
     /// in pixels. A width of 0: no capsule.
@@ -417,6 +417,28 @@ pub fn card_shape(
     pixels_per_point: f32,
     blob: Option<egui::Rect>,
 ) -> egui::PaintCallback {
+    glass_shape(format, rect, radius, pixels_per_point, blob, false)
+}
+
+/// The shape that draws clear glass in the rounded rectangle of a small
+/// control, such as the knob of a slider. It keeps the colors below it.
+pub fn clear_shape(
+    format: wgpu::TextureFormat,
+    rect: egui::Rect,
+    radius: egui::CornerRadius,
+    pixels_per_point: f32,
+) -> egui::PaintCallback {
+    glass_shape(format, rect, radius, pixels_per_point, None, true)
+}
+
+fn glass_shape(
+    format: wgpu::TextureFormat,
+    rect: egui::Rect,
+    radius: egui::CornerRadius,
+    pixels_per_point: f32,
+    blob: Option<egui::Rect>,
+    clear: bool,
+) -> egui::PaintCallback {
     let center = rect.center() * pixels_per_point;
     let half = rect.size() * 0.5 * pixels_per_point;
     let radii = [radius.nw, radius.ne, radius.sw, radius.se];
@@ -428,7 +450,7 @@ pub fn card_shape(
             glass: [
                 pixels_per_point,
                 f32::from(radii.into_iter().max().unwrap_or(0)) * pixels_per_point,
-                0.0,
+                f32::from(u8::from(clear)),
                 0.0,
             ],
             blob: blob.map_or([0.0; 4], |b| {
