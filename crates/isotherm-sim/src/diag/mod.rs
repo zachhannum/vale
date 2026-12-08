@@ -41,6 +41,8 @@ pub struct Tune {
     /// al. 2018).
     pub cloud_albedo: f64,
     pub low_cloud_albedo: f64,
+    /// The temperature of the tops of high clouds, in K.
+    pub cloud_top_k: f64,
     /// The share of the light that the clear air reflects.
     pub air_reflectance: f64,
     /// The albedo of land with seasonal snow, and of an ice sheet.
@@ -177,6 +179,7 @@ impl Default for Tune {
             land_air_share: 1.0,
             cloud_albedo: 0.33,
             low_cloud_albedo: 0.33,
+            cloud_top_k: 0.0,
             air_reflectance: 0.06,
             land_snow_albedo: 0.45,
             ice_sheet_albedo: 0.75,
@@ -321,6 +324,7 @@ settings!(
     land_air_share,
     cloud_albedo,
     low_cloud_albedo,
+    cloud_top_k,
     air_reflectance,
     land_snow_albedo,
     ice_sheet_albedo,
@@ -783,19 +787,22 @@ pub const LOW_SHARE: f64 = 0.60;
 /// The height of the tops of low clouds above the surface, in m.
 pub const LOW_TOP_M: f64 = 1000.0;
 
-/// The infrared that the cloud cover `cloud` holds back at the surface
-/// temperature `ts`, against the mean cloud, in W/m². The share `low` of
-/// the cloud has its top at `LOW_TOP_M`, and the rest at the height that
-/// keeps the mean top of the clouds at the mean share. A cloud holds back
-/// the difference of the emission at the surface and at its top, and the
-/// mean share holds back as much as the cloud of `cloudy_olr`.
-pub fn held_longwave(s: &Setup, ts: f64, cloud: f64, low: f64) -> f64 {
-    let top = s.params.cloud_top_m;
-    let high = (top - LOW_SHARE * LOW_TOP_M) / (1.0 - LOW_SHARE);
-    let e = |z: f64| ts.powi(4) - (ts - s.lapse * z).max(1.0).powi(4);
-    let tops = |low: f64| (1.0 - low) * e(high) + low * e(LOW_TOP_M);
-    let factor = tops(low) / tops(LOW_SHARE);
+/// The infrared that the cloud cover `cloud` holds back at the ground
+/// temperature `ts`, against the mean cloud of the line of the outgoing
+/// infrared, in W/m². The share `low` of the cloud has its top at
+/// `LOW_TOP_M`, and the rest at the temperature `top_k`, or at the low top
+/// where the ground is colder. A cloud holds back the difference of the
+/// emission at the ground and at its top.
+pub fn held_longwave(s: &Setup, ts: f64, cloud: f64, low: f64, top_k: f64) -> f64 {
     let cre = |c: f64| s.cloudy_olr(ts, 0.0).0 - s.cloudy_olr(ts, c).0;
+    let e = |t: f64| ts.powi(4) - t.max(1.0).powi(4);
+    let low_k = ts - s.lapse * LOW_TOP_M;
+    let mean = e(ts - s.lapse * s.params.cloud_top_m);
+    let factor = if top_k > 0.0 && mean > 0.0 {
+        ((1.0 - low) * e(top_k.min(low_k)) + low * e(low_k)) / mean
+    } else {
+        1.0
+    };
     cre(cloud) * factor - cre(s.params.mean_cloud)
 }
 
@@ -865,7 +872,7 @@ pub fn temperature(
                     // The clouds hold back the infrared of the ground at its
                     // height.
                     let ground = t[m][i] - tune.surface_lapse * s.height_m[i];
-                    let held = held_longwave(s, ground, cloud[m][i], low[m][i]);
+                    let held = held_longwave(s, ground, cloud[m][i], low[m][i], tune.cloud_top_k);
                     p.insolation[m][i] * (1.0 - al) + held
                 })
                 .collect()
@@ -885,7 +892,8 @@ pub fn temperature(
                         al,
                     );
                     let g = t[m][i] - tune.surface_lapse * s.height_m[i];
-                    let lw = held_longwave(s, g, cloud[m][i], low[m][i]) + s.cloudy_olr(g, 0.0).0
+                    let lw = held_longwave(s, g, cloud[m][i], low[m][i], tune.cloud_top_k)
+                        + s.cloudy_olr(g, 0.0).0
                         - s.cloudy_olr(g, s.params.mean_cloud).0;
                     let _ = writeln!(
                         out,
@@ -1882,7 +1890,7 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                     for m in 0..12 {
                         let tc = temp.sea_level_k[m][i];
                         let g = tc - tune.surface_lapse * s.height_m[i];
-                        let held = held_longwave(s, g, cloud[m][i], low[m][i]);
+                        let held = held_longwave(s, g, cloud[m][i], low[m][i], tune.cloud_top_k);
                         v += p.insolation[m][i] * (1.0 - temp.albedo[m][i]) + held
                             - a_olr
                             - b_olr * temp.air_k[m][i];
