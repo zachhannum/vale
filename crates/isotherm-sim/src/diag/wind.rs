@@ -161,7 +161,11 @@ impl Profile {
             }
         }
         let mut means: Vec<f64> = means.into_iter().map(|v| v.unwrap_or(0.0)).collect();
-        let half = (half_m / p.setup.radius_m).to_degrees() / Self::WIDTH;
+        // A band narrower than a cell holds the cells of only some
+        // longitudes, so the mean runs over at least half a cell to each
+        // side.
+        let spacing = (4.0 * std::f64::consts::PI / p.len() as f64).sqrt();
+        let half = (half_m / p.setup.radius_m).max(0.5 * spacing).to_degrees() / Self::WIDTH;
         if half >= 0.5 {
             let k = half.round() as isize;
             let raw = means.clone();
