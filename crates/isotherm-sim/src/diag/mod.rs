@@ -36,7 +36,8 @@ pub struct Tune {
     /// The share of the heat capacity of the air in the heat capacity of
     /// land.
     pub land_air_share: f64,
-    /// The albedo of a cloud at the mean zenith angle of the light.
+    /// The albedo of a cloud at the mean zenith angle of the light. It
+    /// gives Earth the planetary albedo of 0.291 (Loeb et al. 2018).
     pub cloud_albedo: f64,
     /// The share of the light that the clear air reflects.
     pub air_reflectance: f64,
@@ -164,7 +165,7 @@ impl Default for Tune {
             seasonal_diffusion: 1.0,
             land_diffusion: 1.0,
             land_air_share: 1.0,
-            cloud_albedo: 0.25,
+            cloud_albedo: 0.258,
             air_reflectance: 0.06,
             land_snow_albedo: 0.45,
             ice_sheet_albedo: 0.75,
@@ -1217,6 +1218,58 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                 );
             }
             eprintln!("albedo/absorbed{line}");
+            // The implied poleward transport, in PW, from the net flux at
+            // the top: sunlight and held infrared in, A + B T_air out.
+            let a_olr = balance.a;
+            let b_olr = balance.b;
+            let r2 = s.radius_m * s.radius_m;
+            let mut net: Vec<(f64, f64)> = (0..cells)
+                .map(|i| {
+                    let mut v = 0.0;
+                    for m in 0..12 {
+                        let tc = temp.sea_level_k[m][i];
+                        let held = s.cloudy_olr(tc, s.params.mean_cloud).0
+                            - s.cloudy_olr(tc, cloud[m][i]).0;
+                        v += p.insolation[m][i] * (1.0 - temp.albedo[m][i]) + held
+                            - a_olr
+                            - b_olr * temp.air_k[m][i];
+                    }
+                    (p.lat[i], v / 12.0 * w[i] * r2)
+                })
+                .collect();
+            net.sort_by(|x, y| x.0.total_cmp(&y.0));
+            let total: f64 = net.iter().map(|x| x.1).sum();
+            let mut acc = 0.0;
+            let mut k = 0;
+            let mut line = format!("transport PW (residual {:.2})", total / 1e15);
+            for b in -8..=8 {
+                let lat = (b as f64 * 10.0).to_radians();
+                while k < net.len() && net[k].0 < lat {
+                    acc += net[k].1;
+                    k += 1;
+                }
+                line += &format!(" {}:{:.2}", b * 10, (acc - total * 0.0) / 1e15);
+            }
+            eprintln!("{line}");
+            let mut sea: Vec<(f64, f64)> = (0..cells)
+                .filter(|&i| !s.land[i])
+                .map(|i| (p.lat[i], -forcing[i] * w[i] * r2))
+                .collect();
+            sea.sort_by(|x, y| x.0.total_cmp(&y.0));
+            let (mut acc, mut k) = (0.0, 0);
+            let mut line = String::from("ocean PW");
+            for b in -8..=8 {
+                let lat = (b as f64 * 10.0).to_radians();
+                while k < sea.len() && sea[k].0 < lat {
+                    acc += sea[k].1;
+                    k += 1;
+                }
+                line += &format!(" {}:{:.2}", b * 10, acc / 1e15);
+            }
+            let edges = [0, 1].map(|h| {
+                months.iter().map(|m| m.highs[h]).sum::<f64>() / 12.0 * 57.3
+            });
+            eprintln!("{line} highs {:.1} {:.1}", edges[0], edges[1]);
         }
         if let (Ok(list), true) = (std::env::var("DIAG_CELL"), round + 1 == tune.rounds) {
             for pair in list.split(';') {
@@ -1250,7 +1303,7 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                 if std::env::var("DIAG_CELL_MONTHS").is_ok() {
                     for m in 0..12 {
                         eprintln!(
-                            "  m{m:2} S {:.0} al {:.2} cl {:.2} ts {:.1} ta {:.1} dry {:.1} out {:.1} soil {:.0} snow {:.0} rain {:.1}",
+                            "  m{m:2} S {:.0} al {:.2} cl {:.2} ts {:.1} ta {:.1} dry {:.1} out {:.1} soil {:.0} snow {:.0} rain {:.1} warm {:.1} dness {:.2}",
                             p.insolation[m][k],
                             temp.albedo[m][k],
                             cloud[m][k],
@@ -1261,6 +1314,8 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                             stores[m].soil[k],
                             stores[m].snow[k],
                             result[m].precipitation[k] * 86_400.0,
+                            result[m].warming[k],
+                            result[m].dryness[k],
                         );
                     }
                 }
