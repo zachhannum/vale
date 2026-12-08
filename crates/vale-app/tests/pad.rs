@@ -24373,6 +24373,62 @@ fn the_style_section_sets_the_reference_scale() {
     }
 }
 
+/// Opens the range page of the height layer, with the segmented control
+/// of its modes.
+fn open_range(h: &mut Pad) {
+    use vale_app::ui::pad::height_range::RANGE;
+    open_height(h);
+    scroll_to(h, RANGE);
+    tap(h, RANGE);
+    h.run_steps(3);
+}
+
+#[test]
+fn a_drag_of_the_thumb_of_a_segmented_control_chooses_the_segment_below_it() {
+    use vale_app::ui::pad::height_range::MODES;
+    let mut h = painted_pad(BOARDS[0]);
+    open_range(&mut h);
+    assert_eq!(toggled(&h, MODES[0]), Some(true));
+    let from = control(&h, MODES[0]).unwrap().center();
+    let to = control(&h, MODES[1]).unwrap().center();
+    touch(&mut h, egui::TouchPhase::Start, from, None);
+    h.step();
+    for i in 1..=6 {
+        let at = from + (to - from) * (i as f32 / 6.0);
+        touch(&mut h, egui::TouchPhase::Move, at, None);
+        h.step();
+    }
+    // The choice changes only at the end of the drag.
+    assert_eq!(toggled(&h, MODES[0]), Some(true));
+    touch(&mut h, egui::TouchPhase::End, to, None);
+    h.run_steps(3);
+    assert_eq!(toggled(&h, MODES[1]), Some(true));
+}
+
+#[test]
+#[ignore = "gpu"]
+fn manual_the_glass_thumb_of_a_held_segmented_control() {
+    use vale_app::ui::pad::height_range::MODES;
+    let mut h = gpu_pad(BOARDS[0]);
+    open_range(&mut h);
+    screenshot::save(&mut h, "segments-rest");
+    let from = control(&h, MODES[0]).unwrap().center();
+    let to = control(&h, MODES[1]).unwrap().center();
+    touch(&mut h, egui::TouchPhase::Start, from, None);
+    h.run_steps(12);
+    screenshot::save(&mut h, "segments-held");
+    touch(&mut h, egui::TouchPhase::Move, from.lerp(to, 0.5), None);
+    h.run_steps(12);
+    screenshot::save(&mut h, "segments-drag");
+    touch(&mut h, egui::TouchPhase::Move, to, None);
+    h.step();
+    touch(&mut h, egui::TouchPhase::End, to, None);
+    h.run_steps(2);
+    screenshot::save(&mut h, "segments-slide");
+    h.run_steps(30);
+    screenshot::save(&mut h, "segments-chosen");
+}
+
 #[test]
 fn the_range_page_of_a_height_layer_applies_keep_and_stretch() {
     use vale_app::ui::pad::height_range::{APPLY, HIGHEST_FIELD, LOWEST_FIELD, MODES, RANGE};

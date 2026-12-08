@@ -1775,46 +1775,32 @@ pub fn segmented_at(
     enabled: impl Fn(usize) -> bool,
 ) -> Option<usize> {
     let track = field.shrink(HIGHLIGHT_INSET);
-    ui.painter()
-        .rect_filled(track, theme::capsule(track), theme::track());
     let width = field.width() / choices.len() as f32;
-    if let Some(index) = active.filter(|&i| i < choices.len()) {
-        let min = pos2(field.left() + index as f32 * width, field.top());
-        let rect = Rect::from_min_size(min, vec2(width, TOUCH)).intersect(track);
-        let id = ui.id().with(("choice-row", choices));
-        let thumb = slide_thumb(ui, id, field.x_range(), rect).shrink(2.0);
-        ui.painter()
-            .rect_filled(thumb, theme::capsule(thumb), theme::raise());
-    }
-    let mut chosen = None;
-    for (index, choice) in choices.iter().enumerate() {
-        let min = pos2(field.left() + index as f32 * width, field.top());
-        let rect = Rect::from_min_size(min, vec2(width, TOUCH));
-        let on = active == Some(index);
-        let enabled = enabled(index);
-        let resp = hit(
-            ui,
-            controls,
-            rect,
-            choice,
-            Sense::click(),
-            enabled,
-            Some(on),
-        );
-        if !on && resp.is_pointer_button_down_on() {
-            let thumb = rect.intersect(track).shrink(2.0);
-            let fill = fade(theme::raise(), enabled);
-            ui.painter().rect_filled(thumb, theme::capsule(thumb), fill);
-        }
-        let color = fade(if on { theme::TEXT } else { theme::MUTE }, enabled);
-        let at = rect.center();
-        ui.painter()
-            .text(at, Align2::CENTER_CENTER, *choice, theme::body(), color);
-        if resp.clicked() && !on {
-            chosen = Some(index);
-        }
-    }
-    chosen
+    let segments: Vec<Segment> = choices
+        .iter()
+        .enumerate()
+        .map(|(index, choice)| {
+            let min = pos2(field.left() + index as f32 * width, field.top());
+            let rect = Rect::from_min_size(min, vec2(width, TOUCH));
+            Segment {
+                label: choice,
+                name: choice,
+                touch: rect,
+                thumb: rect.intersect(track).shrink(2.0),
+                enabled: enabled(index),
+            }
+        })
+        .collect();
+    let id = ui.id().with(("choice-row", choices));
+    segment_control(
+        ui,
+        controls,
+        id,
+        Some(track),
+        &segments,
+        theme::body(),
+        active,
+    )
 }
 
 /// The height of the label above a group of rows of a form.
