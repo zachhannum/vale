@@ -87,6 +87,10 @@ fn transport(p: &Planet, tune: &Tune, input: &MonthInput, k: &[f64]) -> Transpor
     let r = s.radius_m;
     let cells = p.len();
     let factor = tune.moisture_wind / tune.surface_wind;
+    let mut eddy = eddy_velocity(p, tune, input.free_t, k);
+    if std::env::var("DIAG_NOEV").is_ok() {
+        eddy.iter_mut().for_each(|v| *v = 0.0);
+    }
     let wind: Vec<_> = (0..cells)
         .map(|i| {
             // Only a share of the inflow across the isobars carries the
@@ -95,7 +99,10 @@ fn transport(p: &Planet, tune: &Tune, input: &MonthInput, k: &[f64]) -> Transpor
             let c = tune.cross_moisture;
             let e = input.east[i] + keep * input.cross_east[i] - c * input.shallow_east[i];
             let n = input.north[i] + keep * input.cross_north[i] - c * input.shallow_north[i];
-            scale(add(scale(p.east[i], e), scale(p.north[i], n)), factor)
+            add(
+                scale(add(scale(p.east[i], e), scale(p.north[i], n)), factor),
+                scale(p.north[i], eddy[i]),
+            )
         })
         .collect();
     let mut rows = Vec::with_capacity(cells);
@@ -122,6 +129,41 @@ fn transport(p: &Planet, tune: &Tune, input: &MonthInput, k: &[f64]) -> Transpor
         rows.push(row);
     }
     Transport { rows }
+}
+
+/// The northward eddy velocity of the column water of each cell, in m/s.
+/// The air of a baroclinic eddy moves along half the slope of the
+/// isentropes, `s = g |∂T/∂y| / (N² T)` (Green 1970; Vallis 2017,
+/// section 9.6). Air that moves poleward rises, so it brings the moister
+/// air from below, and the gradient that the eddies mix along their path
+/// is `∂q/∂y − (s/2) q / H`, with the humidity scale height `H`. The
+/// second part moves the column poleward at `K s / (2 H)`.
+pub fn eddy_velocity(p: &Planet, tune: &Tune, zonal_t: &[f64], k: &[f64]) -> Vec<f64> {
+    let s = &p.setup;
+    let mut grad = vec![[0.0; 3]; p.len()];
+    crate::ops::gradient(&p.grid, zonal_t, &mut grad);
+    (0..p.len())
+        .map(|i| {
+            let dtdy = dot(grad[i], p.north[i]) / s.radius_m;
+            let slope = s.gravity * dtdy / (tune.buoyancy * tune.buoyancy * zonal_t[i]);
+            -k[i] * slope / (2.0 * s.params.humidity_depth_m)
+        })
+        .collect()
+}
+
+/// The mean speed of the surface wind, in m/s, from the wind of the month
+/// and the eddy diffusivity `k`. The mean of the squared speed is the
+/// square of the mean wind plus the variance of the winds about it. The
+/// eddies of the mixing length move at `K / L` in each horizontal
+/// direction (Prandtl; Peixoto and Oort 1992, section 11.2), and the gusts
+/// of convection add `w_g` (Godfrey and Beljaars 1991).
+pub fn surface_speed(tune: &Tune, east: f64, north: f64, k: f64) -> f64 {
+    if std::env::var("DIAG_OLDSPEED").is_ok() {
+        return east.hypot(north) / tune.surface_wind + tune.gust_m_s;
+    }
+    let mean = east.hypot(north) / tune.surface_wind;
+    let eddy = k / tune.eddy_length_m;
+    (mean * mean + 2.0 * eddy * eddy + tune.gust_m_s * tune.gust_m_s).sqrt()
 }
 
 /// The eddy diffusivity of each cell, in m²/s, from the meridional
@@ -231,7 +273,7 @@ pub fn month(
         let (_, dqs) = saturation(t, ps * s.air_mass[i]);
         let (q_column, _) = saturation(input.t_column[i], ps * s.air_mass[i]);
         ws[i] = s.column_kg * q_column * s.air_mass[i];
-        let speed = (input.east[i].powi(2) + input.north[i].powi(2)).sqrt() / tune.surface_wind;
+        let speed = surface_speed(tune, input.east[i], input.north[i], k[i]);
         if s.land[i] {
             let net =
                 tune.surface_share * input.absorbed[i] - tune.net_longwave * SIGMA * t.powi(4);
@@ -243,15 +285,15 @@ pub fn month(
             evap[i] = potential * melt_wet;
             // The energy that dry ground does not evaporate warms it, until
             // the longwave and the sensible heat carry it.
-            let conductance = 4.0 * SIGMA * t.powi(3)
-                + rho * s.params.cp * s.params.exchange * (speed + tune.gust_m_s);
+            let conductance =
+                4.0 * SIGMA * t.powi(3) + rho * s.params.cp * s.params.exchange * speed;
             warming[i] = tune.dry_warming * LATENT * (potential - evap[i]) / conductance;
             if potential > 0.0 {
                 dryness[i] = 1.0 - evap[i] / potential;
             }
         } else {
             let (q_sea, _) = saturation(input.sst[i], ps);
-            let k = s.params.exchange * (speed + tune.gust_m_s);
+            let k = s.params.exchange * speed;
             sea_q[i] = q_sea;
             sea_flux[i] =
                 rho * k * entrain / (k + entrain) * (1.0 - input.ice[i]) * s.evaporation_factor;
@@ -395,6 +437,81 @@ pub fn month(
         }
     }
     let rain = pr.clone();
+    if std::env::var("DIAG_FLUX").is_ok() {
+        // Zonal-mean northward flux of each band of 5°, in kg/(m s): mean
+        // wind, eddy velocity, eddy mixing; and P, E in mm/day.
+        let eddy = eddy_velocity(p, tune, input.free_t, k);
+        let factor = tune.moisture_wind / tune.surface_wind;
+        let q: Vec<f64> = (0..cells).map(|i| w[i] / s.air_mass[i]).collect();
+        let mut gq = vec![[0.0; 3]; cells];
+        crate::ops::gradient(&p.grid, &q, &mut gq);
+        let mut line = String::from("flux");
+        for b in (-14..=14).rev() {
+            let c = b as f64 * 5.0;
+            let mut sum = [0.0f64; 6];
+            for i in 0..cells {
+                let la = p.lat[i].to_degrees();
+                if (la - c).abs() > 2.5 {
+                    continue;
+                }
+                let a = p.grid.area(i);
+                let keep = tune.cross_moisture - 1.0;
+                let cm = tune.cross_moisture;
+                let n = input.north[i] + keep * input.cross_north[i] - cm * input.shallow_north[i];
+                let dqdy = dot(gq[i], p.north[i]) / s.radius_m;
+                let v = [
+                    n * factor * w[i],
+                    eddy[i] * w[i],
+                    -k[i] * s.air_mass[i] * dqdy,
+                    pr[i] * DAY,
+                    evap[i] * DAY,
+                    1.0,
+                ];
+                for (x, y) in sum.iter_mut().zip(v) {
+                    *x += y * a;
+                }
+            }
+            let n = sum[5].max(1e-30);
+            line += &format!(
+                " {c:.0}:{:.1},{:.1},{:.1},{:.2},{:.2}",
+                sum[0] / n,
+                sum[1] / n,
+                sum[2] / n,
+                sum[3] / n,
+                sum[4] / n
+            );
+        }
+        eprintln!("{line}");
+        let mut line = String::from("speed");
+        for b in (-14..=14).rev() {
+            let c = b as f64 * 5.0;
+            let mut sum = [0.0f64; 6];
+            for i in 0..cells {
+                if s.land[i] || (p.lat[i].to_degrees() - c).abs() > 2.5 {
+                    continue;
+                }
+                let a = p.grid.area(i);
+                let sp = surface_speed(tune, input.east[i], input.north[i], k[i]);
+                let qs = sea_mix[i] * sea_q[i] + (1.0 - sea_mix[i]) * w[i] / s.column(i) * above;
+                sum[0] += sp * a;
+                sum[1] += k[i] / tune.eddy_length_m * a;
+                sum[2] += a;
+                sum[3] += evap[i] * DAY * a;
+                sum[4] += 1000.0 * (sea_q[i] - qs) * a;
+                sum[5] += (input.sst[i] - 273.15) * a;
+            }
+            let n = sum[2].max(1e-30);
+            line += &format!(
+                " {c:.0}:{:.2},{:.2},{:.2},{:.2},{:.2}",
+                sum[0] / n,
+                sum[1] / n,
+                sum[3] / n,
+                sum[4] / n,
+                sum[5] / n
+            );
+        }
+        eprintln!("{line}");
+    }
     static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if let Ok(b) = std::env::var("DIAG_BOX") {
