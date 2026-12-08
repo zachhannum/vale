@@ -915,12 +915,18 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
             })
             .collect();
         let band = sea::zonal_sea(&p, &moved);
+        let half = sea::hemisphere_sea(&p, &moved);
+        let gyre = std::env::var("DIAG_GYRE").is_ok();
         let forcing: Vec<f64> = (0..cells)
             .map(|i| {
                 let c = if s.land[i] {
                     0.0
                 } else {
-                    moved[i] - band.at(p.lat[i])
+                    if gyre {
+                        moved[i] - half[usize::from(p.lat[i] < 0.0)]
+                    } else {
+                        moved[i] - band.at(p.lat[i])
+                    }
                 };
                 heat[i] + upwelling[i] + under_ice[i] + c
             })
