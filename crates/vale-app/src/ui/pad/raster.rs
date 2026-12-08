@@ -45,6 +45,9 @@ pub const DARKEN: &str = "Line darken";
 /// The step of the weight slider, in points.
 const WEIGHT_STEP: f32 = 0.25;
 pub const REMOVE_STOP: &str = "Remove stop";
+/// The button of the card of more than one band that removes the lower
+/// stop of each band.
+pub const REMOVE_STOPS: &str = "Remove stops";
 /// The row that puts back the default color stops, and the button of the
 /// card that asks before it.
 pub const RESET_STOPS: &str = "Reset colors";
@@ -142,6 +145,9 @@ pub struct StyleState {
     unit: Option<(RasterId, String)>,
     /// The layer and the band of the card in the last frame.
     stop: Option<(RasterId, usize)>,
+    /// The layer and the bits of the selected bands other than the band of
+    /// the card.
+    pub more: Option<(RasterId, u32)>,
     /// The color of the selected band that the color picker edits.
     side: Option<(RasterId, usize, Paint)>,
     /// The layer, the selected band, the left of its row, and the histogram
@@ -386,10 +392,11 @@ pub fn stops_body(
     let style = &mut state.pad.style;
     let globe = &mut state.globe;
     let mut selected = elevation::selected(&globe.preview, Some(id));
+    let mut more = style.more.filter(|m| m.0 == id).map_or(0, |m| m.1);
     let Some(bands) = globe.bands_mut(id) else {
         return;
     };
-    let before = selected;
+    let before = (selected, more);
     let count = bands.colors().len();
     let shown = window.as_ref().map_or(0..count, |w| w.bands.clone());
     let histogram = stops::histogram(ui);
@@ -405,6 +412,7 @@ pub fn stops_body(
         controls,
         bands,
         &mut selected,
+        &mut more,
         display,
         &unit,
         bins.as_deref().map(Vec::as_slice),
@@ -414,7 +422,9 @@ pub fn stops_body(
         all |= fold(ui, controls, stops::BANDS_BELOW, shown.start, "below");
     }
     let marker = legend.scrub.map(|i| bands.stops()[i].value);
-    let dim = selected.filter(|_| legend.scrub.is_none());
+    let dim = selected
+        .filter(|_| legend.scrub.is_none())
+        .map(|_| stops::mask(selected, more));
     let bins = bins.as_deref().map(Vec::as_slice);
     let range = window.as_ref().map(|w| (w.lo, w.hi));
     stops::paint_histogram(
@@ -424,9 +434,10 @@ pub fn stops_body(
         state.atlas.stops_all = true;
         ui.ctx().request_repaint();
     }
-    if selected != before {
+    if (selected, more) != before {
         style.side = None;
     }
+    style.more = Some((id, more));
     // The card hides while a finger drags a stop, so that the globe shows.
     let count = bands.colors().len();
     let area = histogram.union(legend.rows);
@@ -1006,7 +1017,9 @@ pub fn note(ui: &mut egui::Ui, text: &str) {
 
 /// The card of the selected band: its color, and the value and the line of
 /// its lower edge, with the button that removes that stop. The lowest band
-/// has only its color. The card is at the left of the panel, next to the
+/// has only its color. With more than one band selected, the card has the
+/// number of bands, their colors and lines, and the button that removes
+/// their stops. The card is at the left of the panel, next to the
 /// row of the band. Above a sheet, the card is above the list. A touch
 /// outside the card, the histogram, and the list closes the card. The card
 /// hides during a drag on the value of a stop.
@@ -1034,12 +1047,21 @@ pub fn band_card(
     let Some(unit) = state.doc.project.raster(id).map(|r| r.unit.clone()) else {
         return;
     };
+    let more = state
+        .pad
+        .style
+        .more
+        .filter(|m| m.0 == id)
+        .map_or(0, |m| m.1);
+    let all = stops::mask(Some(index), more);
+    let several = all.count_ones() > 1;
     let lowest = index == 0;
     let fixed = state.globe.bands_mut(id).is_some_and(|b| b.fixed(index));
-    let rows = match (lowest, fixed) {
-        (true, _) => 1.0,
-        (false, true) => 7.0,
-        (false, false) => 8.0,
+    let rows = match (several, lowest, fixed) {
+        (true, ..) => 8.0,
+        (false, true, _) => 1.0,
+        (false, false, true) => 7.0,
+        (false, false, false) => 8.0,
     };
     let guess = PANEL_ROW * rows + 196.0 + 16.0;
     let height = state.pad.style.height.unwrap_or(guess) + 2.0 * CARD_PAD;
@@ -1056,6 +1078,7 @@ pub fn band_card(
     let menu = widgets::edit_menu_rect(ctx).unwrap_or(Rect::NOTHING);
     if pressed_outside(ctx, rect, gradient) && pressed_outside(ctx, menu, Rect::NOTHING) {
         state.globe.preview.selected = None;
+        state.pad.style.more = None;
         state.pad.style.side = None;
         state.pad.style.card = None;
         return;
@@ -1085,6 +1108,11 @@ pub fn band_card(
         scroll.show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
             let start = ui.cursor().top();
+            if several {
+                removed = several_bands(ui, controls, bands, style, id, index, all);
+                style.height = Some(ui.cursor().top() - start);
+                return;
+            }
 
             let mut name = bands.name(index).to_owned();
             let field = widgets::text_field(ui, controls, BAND_NAME, "Name", None, &mut name, true);
@@ -1165,7 +1193,137 @@ pub fn band_card(
     });
     if removed {
         state.globe.preview.selected = None;
+        state.pad.style.more = None;
         state.pad.style.side = None;
+    }
+}
+
+/// The contents of the card of the selected bands `all`, as bits, with the
+/// card at the band `index`: the number of bands, a color picker for the
+/// fill or the line, the line controls, and the button that removes the
+/// stops. A change of one setting sets it on each band, and the other
+/// settings of each band keep their values. The lowest band has no line.
+/// Returns true if the button removed stops.
+fn several_bands(
+    ui: &mut egui::Ui,
+    controls: &mut Controls,
+    bands: &mut Bands,
+    style: &mut StyleState,
+    id: RasterId,
+    index: usize,
+    all: u32,
+) -> bool {
+    let list: Vec<usize> = (0..bands.colors().len())
+        .filter(|i| all & 1 << i != 0)
+        .collect();
+    heading(ui, &format!("{} bands", list.len()));
+    // The bands with a stop that can have a line, and the line that the
+    // controls show.
+    let lined: Vec<usize> = list.iter().copied().filter(|&i| i > 0).collect();
+    let shown = lined
+        .iter()
+        .copied()
+        .find(|&i| i == index)
+        .or(lined.first().copied());
+    let before = shown.map(|i| bands.stops()[i].line);
+    let mut line = before;
+    if let Some(line) = &mut line
+        && line_controls(ui, controls, line)
+        && let Some(before) = before
+    {
+        for &i in &lined {
+            let mut to = bands.stops()[i].line;
+            merge_line(&mut to, before, *line);
+            bands.set_line(i, to);
+        }
+    }
+    let paints: &[Paint] = match line {
+        Some(line) if !line.darker => &[Paint::Fill, Paint::Line],
+        _ => &[Paint::Fill],
+    };
+    let paint = match style.side {
+        Some((of, at, paint)) if of == id && at == index && paints.contains(&paint) => paint,
+        _ => Paint::Fill,
+    };
+    let paint = if paints.len() > 1 {
+        let active = paints.iter().position(|p| *p == paint);
+        match widgets::choice_row(ui, controls, COLOR, &[FILL_COLOR, LINE_COLOR], active) {
+            Some(i) => paints[i],
+            None => paint,
+        }
+    } else {
+        paint
+    };
+    style.side = Some((id, index, paint));
+    ui.add_space(4.0);
+    let mut picked = match (paint, line) {
+        (Paint::Line, Some(line)) => line.color,
+        _ => bands.colors()[index],
+    };
+    if widgets::color_picker(ui, controls, COLOR, &mut picked) {
+        match paint {
+            Paint::Fill => {
+                for &i in &list {
+                    bands.set_color(i, picked);
+                }
+            }
+            Paint::Line => {
+                for &i in &lined {
+                    let mut to = bands.stops()[i].line;
+                    to.color = picked;
+                    to.darker = false;
+                    bands.set_line(i, to);
+                }
+            }
+        }
+    }
+    let removable: Vec<usize> = lined.into_iter().filter(|&i| !bands.fixed(i)).collect();
+    if removable.is_empty() {
+        return false;
+    }
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let resp = widgets::tap_area(ui, controls, row, REMOVE_STOPS, true);
+    if resp.is_pointer_button_down_on() {
+        let back = row.shrink(widgets::HIGHLIGHT_INSET);
+        ui.painter()
+            .rect_filled(back, theme::row_radius(back), theme::raise());
+    }
+    let at = pos2(row.left(), row.center().y);
+    ui.painter().text(
+        at,
+        Align2::LEFT_CENTER,
+        REMOVE_STOPS,
+        theme::body(),
+        theme::WARN,
+    );
+    if !resp.clicked() {
+        return false;
+    }
+    // From the top, so that each index still names its stop.
+    let mut removed = false;
+    for &i in removable.iter().rev() {
+        removed |= bands.remove(i);
+    }
+    removed
+}
+
+/// Sets on `to` each setting of a line that changed from `before` to
+/// `after`.
+fn merge_line(to: &mut StopLine, before: StopLine, after: StopLine) {
+    if after.on != before.on {
+        to.on = after.on;
+    }
+    if after.weight != before.weight {
+        to.weight = after.weight;
+    }
+    if after.darker != before.darker {
+        to.darker = after.darker;
+    }
+    if after.darken != before.darken {
+        to.darken = after.darken;
+    }
+    if after.color != before.color {
+        to.color = after.color;
     }
 }
 

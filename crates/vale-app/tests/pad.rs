@@ -8041,6 +8041,120 @@ fn a_tap_on_a_handle_opens_the_card_of_its_stop_and_a_tap_elsewhere_closes_it() 
     assert_eq!(card(&h), None);
 }
 
+/// A swipe to the right on the row of a band.
+fn swipe_band(h: &mut Pad, index: usize) {
+    let row = band_rect(h, index);
+    let from = pos2(row.left() + row.width() * 0.6, row.center().y);
+    drag(h, from, from + vec2(120.0, 0.0), None);
+}
+
+#[test]
+fn a_swipe_to_the_right_adds_a_band_to_the_selection() {
+    use vale_app::ui::pad::raster::{BAND_NAME, REMOVE_STOPS};
+    let mut h = painted_pad(BOARDS[1]);
+    let height = open_height(&mut h);
+    open_stops(&mut h);
+    let sea = h.state().globe.map.bands.sea().unwrap();
+    let index = sea + 2;
+    show_stop(&mut h, index);
+    let selection = |h: &Pad| {
+        let more = h.state().pad.style.more.filter(|m| m.0 == height);
+        (h.state().globe.preview.selected, more.map_or(0, |m| m.1))
+    };
+
+    // With no selection, a swipe selects the band.
+    swipe_band(&mut h, index);
+    assert_eq!(selection(&h), (Some((height, index)), 0));
+    assert!(control(&h, BAND_NAME).is_some());
+
+    // A swipe on another band adds it, and the card goes to it.
+    swipe_band(&mut h, index + 1);
+    assert_eq!(selection(&h), (Some((height, index + 1)), 1 << index));
+    assert!(h.state().pad.style.card.is_some());
+    assert!(control(&h, BAND_NAME).is_none());
+    assert!(control(&h, REMOVE_STOPS).is_some());
+    check_controls(&h, "the card of two bands");
+    screenshot::save(&mut h, "pad-two-bands");
+
+    // A swipe on a selected band removes it.
+    swipe_band(&mut h, index + 1);
+    assert_eq!(selection(&h), (Some((height, index)), 0));
+    assert!(control(&h, BAND_NAME).is_some());
+
+    // A tap selects only one band.
+    swipe_band(&mut h, index + 1);
+    tap_handle(&mut h, index + 2);
+    assert_eq!(selection(&h), (Some((height, index + 2)), 0));
+}
+
+#[test]
+fn the_card_of_several_bands_sets_each_band() {
+    use vale_app::ui::pad::raster::{COLOR, LINE, LINE_WEIGHT, REMOVE_STOPS};
+    let mut h = painted_pad(BOARDS[1]);
+    let height = open_height(&mut h);
+    open_stops(&mut h);
+    let sea = h.state().globe.map.bands.sea().unwrap();
+    let index = sea + 2;
+    // The two bands start with lines of different colors and weights.
+    let bands = &mut h.state_mut().globe.map.bands;
+    let mut low = bands.stops()[index].line;
+    (low.color, low.weight, low.on) = ([200, 0, 0], 1.0, false);
+    bands.set_line(index, low);
+    let mut high = bands.stops()[index + 1].line;
+    (high.color, high.weight, high.on) = ([0, 0, 200], 2.0, false);
+    bands.set_line(index + 1, high);
+    let colors_before = bands.colors().to_vec();
+    h.run_steps(1);
+    show_stop(&mut h, index);
+    tap_handle(&mut h, index);
+    swipe_band(&mut h, index + 1);
+    assert_eq!(h.state().globe.preview.selected, Some((height, index + 1)));
+    let line = |h: &Pad, i: usize| h.state().globe.map.bands.stops()[i].line;
+    let colors = |h: &Pad| h.state().globe.map.bands.colors().to_vec();
+
+    // The picker sets the fill of each selected band and of no other band.
+    type_keys(&mut h, &format!("{COLOR} hex"), "00FF00");
+    let after = colors(&h);
+    assert_eq!(after[index], [0, 255, 0]);
+    assert_eq!(after[index + 1], [0, 255, 0]);
+    for (i, (a, b)) in after.iter().zip(&colors_before).enumerate() {
+        if i != index && i != index + 1 {
+            assert_eq!(a, b, "band {i}");
+        }
+    }
+
+    // The switch turns on each line, and each line keeps its color and its
+    // weight.
+    tap(&mut h, LINE);
+    assert!(line(&h, index).on && line(&h, index + 1).on);
+    assert_eq!(
+        (line(&h, index).color, line(&h, index).weight),
+        ([200, 0, 0], 1.0)
+    );
+    assert_eq!(line(&h, index + 1).color, [0, 0, 200]);
+
+    // The weight of the band of the card goes to each line.
+    step(&mut h, LINE_WEIGHT, true);
+    assert_eq!(line(&h, index).weight, 2.25);
+    assert_eq!(line(&h, index + 1).weight, 2.25);
+    assert_eq!(line(&h, index).color, [200, 0, 0]);
+
+    // The button removes the stop of each band.
+    let count = h.state().globe.map.bands.stops().len();
+    tap(&mut h, REMOVE_STOPS);
+    assert_eq!(h.state().globe.map.bands.stops().len(), count - 2);
+    assert_eq!(h.state().globe.preview.selected, None);
+
+    // The sea stop stays.
+    show_stop(&mut h, sea);
+    tap_handle(&mut h, sea);
+    swipe_band(&mut h, sea + 1);
+    let count = h.state().globe.map.bands.stops().len();
+    tap(&mut h, REMOVE_STOPS);
+    assert_eq!(h.state().globe.map.bands.stops().len(), count - 1);
+    assert_eq!(h.state().globe.map.bands.sea(), Some(sea));
+}
+
 #[test]
 fn the_card_of_a_stop_sets_its_line() {
     use vale_app::ui::pad::raster::{COLOR, LINE, LINE_COLOR, LINE_WEIGHT};
