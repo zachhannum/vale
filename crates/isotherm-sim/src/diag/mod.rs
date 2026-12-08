@@ -1430,6 +1430,29 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         }
         carried = Some(store.clone());
         lap("water", &mut times);
+        if let Ok(path) = std::env::var("DIAG_WDUMP") {
+            if round + 1 == rounds {
+                use std::fmt::Write as _;
+                let mut out = String::from("m\tcell\tland\tt_air\tt_col\tw\tws\tq\tevap\train\n");
+                for (m, r) in result.iter().enumerate() {
+                    for i in 0..cells {
+                        let _ = writeln!(
+                            out,
+                            "{m}\t{i}\t{}\t{:.3}\t{:.3}\t{:.4}\t{:.4}\t{:.6e}\t{:.4}\t{:.4}",
+                            s.land[i] as u8,
+                            air[m][i],
+                            column_t[m][i],
+                            r.column[i],
+                            r.saturation[i],
+                            r.surface_humidity[i],
+                            r.evaporation[i],
+                            r.precipitation[i]
+                        );
+                    }
+                }
+                std::fs::write(path, out).unwrap();
+            }
+        }
         if std::env::var("DIAG_ZONAL").is_ok() && round + 1 == tune.rounds {
             let w = p.grid.areas();
             type F<'a> = &'a dyn Fn(usize, usize) -> f64;

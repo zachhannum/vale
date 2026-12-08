@@ -82,7 +82,7 @@ struct Transport {
     rows: Vec<Vec<(u32, f64)>>,
 }
 
-fn transport(p: &Planet, tune: &Tune, input: &MonthInput, k: &[f64]) -> Transport {
+fn transport(p: &Planet, tune: &Tune, input: &MonthInput, k: &[f64], lcl: &[f64]) -> Transport {
     let s = &p.setup;
     let r = s.radius_m;
     let cells = p.len();
@@ -105,6 +105,7 @@ fn transport(p: &Planet, tune: &Tune, input: &MonthInput, k: &[f64]) -> Transpor
             )
         })
         .collect();
+    let block = std::env::var("DIAG_NOBLOCK").is_err();
     let mut rows = Vec::with_capacity(cells);
     for i in 0..cells {
         let area = p.grid.area(i);
@@ -112,7 +113,23 @@ fn transport(p: &Planet, tune: &Tune, input: &MonthInput, k: &[f64]) -> Transpor
         for e in p.grid.edges(i) {
             let j = e.neighbor as usize;
             let u = scale(add(wind[i], wind[j]), 0.5);
-            let flux = dot(u, e.normal) * e.length / (area * r);
+            let normal = dot(u, e.normal);
+            // Stable air below the dividing streamline cannot climb the
+            // step to the higher cell, and flows around it: only the air
+            // above `Δh − U/N` crosses (Sheppard 1956; Smith 1979). The
+            // water of that air is the share `exp(−z/H)` of the column.
+            let (from, to) = if normal > 0.0 { (i, j) } else { (j, i) };
+            // Above its lifting condensation level, saturated air rises
+            // with little stability (Durran and Klemp 1982), so only the
+            // dry part of the climb resists.
+            let climb = (s.height_m[to] - s.height_m[from]).min(lcl[from]);
+            let lift = climb - normal.abs() / tune.buoyancy;
+            let pass = if block && lift > 0.0 {
+                (-lift / s.params.humidity_depth_m).exp()
+            } else {
+                1.0
+            };
+            let flux = normal * pass * e.length / (area * r);
             // The eddies mix the humidity `W / m` of the layers that the two
             // columns share, of mass `min(m_i, m_j)`.
             let (mi, mj) = (s.air_mass[i], s.air_mass[j]);
@@ -123,8 +140,21 @@ fn transport(p: &Planet, tune: &Tune, input: &MonthInput, k: &[f64]) -> Transpor
             } else {
                 (0.0, -flux)
             };
-            row[0].1 += to_i - ke / mi;
-            row.push((j as u32, to_j + ke / mj));
+            // Each column holds the share `exp(−Δz/H)` of its water above
+            // the surface of the higher one.
+            let (si, sj) = if block {
+                let top = s.height_m[i].max(s.height_m[j]);
+                let h = s.params.humidity_depth_m;
+                let m = mi.min(mj);
+                (
+                    (-(top - s.height_m[i]) / h).exp() / m,
+                    (-(top - s.height_m[j]) / h).exp() / m,
+                )
+            } else {
+                (1.0 / mi, 1.0 / mj)
+            };
+            row[0].1 += to_i - ke * si;
+            row.push((j as u32, to_j + ke * sj));
         }
         rows.push(row);
     }
@@ -369,7 +399,6 @@ pub fn month(
         x
     };
     let mut qm = vec![0.0; cells];
-    let op = transport(p, tune, input, k);
     // The rain at saturation of each cell, in kg/(m² s). Air under a high
     // subsides and rains less.
     let tau = tune.rain_hours * 3600.0;
@@ -402,6 +431,32 @@ pub fn month(
         Some(p0) => p0.to_vec(),
         None => evap.iter().map(|e| e.max(1e-7)).collect(),
     };
+    // The lifting condensation level of the air of each cell at the start,
+    // `125 m` for each kelvin of the dew-point depression (Lawrence 2005).
+    let lcl: Vec<f64> = {
+        let w0: Vec<f64> = (0..cells).map(|i| column(i, pr[i]).0).collect();
+        let q0 = subcloud(&w0);
+        (0..cells)
+            .map(|i| {
+                let t = input.t_air[i];
+                let pa = ps * s.air_mass[i];
+                let q = if s.land[i] {
+                    (w0[i] / s.column_kg).min(frost_saturation(t, pa))
+                } else {
+                    q0[i]
+                };
+                let e = (q * pa / (0.622 + 0.378 * q)).max(1e-3);
+                let x = (e / 611.2).ln();
+                let dew = 273.15 + 243.5 * x / (17.67 - x);
+                if std::env::var("DIAG_NOLCL").is_ok() {
+                    f64::INFINITY
+                } else {
+                    125.0 * (t - dew).max(0.0)
+                }
+            })
+            .collect()
+    };
+    let op = transport(p, tune, input, k, &lcl);
     let points: Vec<[f64; 3]> = (0..cells).map(|i| p.grid.center(i)).collect();
     let mut last = f64::INFINITY;
     let mut slope = vec![0.0; cells];
@@ -754,11 +809,14 @@ pub fn month(
         surface_humidity: (0..cells)
             .map(|i| {
                 let w = column(i, rain[i]).0;
-                let q_column = w / s.column(i);
                 if s.land[i] {
-                    w / s.column_kg
+                    if std::env::var("DIAG_OLDQ").is_ok() {
+                        return w / s.column_kg;
+                    }
+                    // The air holds no more than its saturation, over ice
+                    // below freezing (Alduchov and Eskridge 1996).
+                    (w / s.column_kg).min(frost_saturation(input.t_air[i], ps * s.air_mass[i]))
                 } else {
-                    let _ = q_column;
                     qm[i]
                 }
             })
@@ -767,6 +825,16 @@ pub fn month(
         saturation: ws,
         spread,
     }
+}
+
+/// The saturation specific humidity over water, and over ice below
+/// freezing (Alduchov and Eskridge 1996), in kg/kg.
+fn frost_saturation(t: f64, pressure_pa: f64) -> f64 {
+    if t >= 273.15 {
+        return saturation(t, pressure_pa).0;
+    }
+    let es = 611.21 * (22.587 * (t - 273.16) / (t + 0.7)).exp();
+    0.622 * es / (pressure_pa - 0.378 * es)
 }
 
 /// Solves `J x = b` with restarted GMRES, right-preconditioned by `m`,
