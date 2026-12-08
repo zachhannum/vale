@@ -68,6 +68,9 @@ pub struct MonthWater {
     pub column: Vec<f64>,
     /// The specific humidity of the air at the surface, in kg/kg.
     pub surface_humidity: Vec<f64>,
+    /// The share of the month that the mixed layer of land stays below its
+    /// condensation level, as a dry convective layer.
+    pub cloudless: Vec<f64>,
     pub saturation: Vec<f64>,
     /// The rain and snow, in kg/(m² s), the unknown of the solve.
     pub rain: Vec<f64>,
@@ -348,6 +351,7 @@ pub fn month(
     let mut warming = vec![0.0; cells];
     let mut dryness = vec![0.0; cells];
     let mut potential_day = vec![0.0; cells];
+    let mut mixed = vec![0.0; cells];
     let mut sea_q = vec![0.0; cells];
     let mut sea_flux = vec![0.0; cells];
     let mut sea_mix = vec![0.0; cells];
@@ -419,6 +423,15 @@ pub fn month(
             if potential > 0.0 {
                 dryness[i] = 1.0 - evap[i] / potential;
             }
+            // The convective mixed layer grows into the stable air above it
+            // over the day: `h² = 2 (1 + 2A) ∫H dt / (ρ c_p γ_θ)` (Tennekes
+            // 1973; Garratt 1992, section 6.1), with the sensible heat `H`
+            // of the energy that does not evaporate.
+            let sensible = (net - LATENT * evap[i]).max(0.0);
+            let stable = (s.gravity / s.params.cp - s.lapse).max(1e-4);
+            mixed[i] = (2.0 * (1.0 + 2.0 * air::ENTRAINMENT) * sensible * DAY
+                / (rho * s.params.cp * stable))
+                .sqrt();
         } else {
             let (q_sea, _) = saturation(input.sst[i], ps);
             let k = s.params.exchange * speed;
@@ -751,7 +764,7 @@ pub fn month(
     if let Ok(b) = std::env::var("DIAG_BOX") {
         // "call,lat0,lat1,lon0,lon1": the budget of each band of 3° in the box.
         let v: Vec<f64> = b.split(',').map(|x| x.parse().unwrap()).collect();
-        if call == v[0] as usize {
+        if call == v[0] as usize || v[0] < 0.0 {
             let mut lat = v[1];
             while lat < v[2] {
                 let mut sum = [0.0f64; 9];
@@ -797,7 +810,7 @@ pub fn month(
                 }
                 let n = sum[8].max(1.0);
                 eprintln!(
-                    "box {lat:.0}: P {:.2} E {:.2} adv {:.2} dif {:.2} r {:.2} ws {:.1} growth {:.2} high {:.1} n {n}",
+                    "box {call} {lat:.0}: P {:.2} E {:.2} adv {:.2} dif {:.2} r {:.2} ws {:.1} growth {:.2} high {:.1} n {n}",
                     sum[0] / n,
                     sum[1] / n,
                     sum[2] / n,
@@ -948,6 +961,23 @@ pub fn month(
                 } else {
                     qm[i]
                 }
+            })
+            .collect(),
+        cloudless: (0..cells)
+            .map(|i| {
+                if !s.land[i] {
+                    return 0.0;
+                }
+                // A mixed layer that reaches its condensation level forms
+                // clouds and convects (Ek and Holtslag 2004).
+                let pa = ps * s.air_mass[i];
+                let t = input.t_air[i];
+                let q = (column(i, rain[i]).0 / s.column_kg).min(frost_saturation(t, pa));
+                let e = (q * pa / (0.622 + 0.378 * q)).max(1e-3);
+                let x = (e / 611.2).ln();
+                let dew = 273.15 + 243.5 * x / (17.67 - x);
+                let lcl = (125.0 * (t - dew)).max(1.0);
+                (2.0 - mixed[i] / lcl).clamp(0.0, 1.0)
             })
             .collect(),
         rain,

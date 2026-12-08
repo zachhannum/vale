@@ -1369,6 +1369,7 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         .map(|v| v.parse().unwrap())
         .unwrap_or(0.5);
     let mut dryness: [Vec<f64>; 12] = std::array::from_fn(|_| vec![start_dry; cells]);
+    let mut low_dryness = dryness.clone();
     // The column water of the last round, in kg/m², for the absorption of
     // the sunlight.
     let mut vapor: [Vec<f64>; 12] = std::array::from_fn(|_| vec![25.0; cells]);
@@ -1567,7 +1568,7 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                     &barrier,
                     &t_sl[m],
                     &t_year,
-                    &dryness[m],
+                    &low_dryness[m],
                     &surface_t[m],
                     &surface_q[m],
                 )
@@ -2020,6 +2021,17 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         };
         for d in dryness.iter_mut() {
             blend(d, &arid);
+        }
+        let switch = std::env::var("DIAG_CLOUDLESS").is_ok();
+        for (m, d) in low_dryness.iter_mut().enumerate() {
+            if switch {
+                let a: Vec<f64> = (0..cells)
+                    .map(|i| arid[i] * result[m].cloudless[i])
+                    .collect();
+                blend(d, &a);
+            } else {
+                blend(d, &arid);
+            }
         }
         for (v, r) in vapor.iter_mut().zip(&result) {
             blend(v, &r.column);
