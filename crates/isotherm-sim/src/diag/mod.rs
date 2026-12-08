@@ -702,6 +702,7 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
     let mut smoother = wind::Smoother::new(&p);
     let sea: Vec<f64> = s.land.iter().map(|&l| if l { 0.0 } else { 1.0 }).collect();
     let sea_share = smoother.smooth(&p, &sea, tune.sea_share_m);
+    let friction = wind::friction(&p, tune, &mut smoother);
     lap("setup", &mut times);
     let mut cloud: [Vec<f64>; 12] = std::array::from_fn(|_| vec![s.params.mean_cloud; cells]);
     let mut heat = sea::overturning(&p, tune, &vec![0.0; cells]);
@@ -734,7 +735,17 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
             .map(|i| (0..12).map(|m| t_sl[m][i]).sum::<f64>() / 12.0)
             .collect();
         let months: Vec<wind::Month> = (0..12)
-            .map(|m| wind::month(&p, tune, &mut smoother, &sea_share, &t_sl[m], &t_year))
+            .map(|m| {
+                wind::month(
+                    &p,
+                    tune,
+                    &mut smoother,
+                    &sea_share,
+                    &friction,
+                    &t_sl[m],
+                    &t_year,
+                )
+            })
             .collect();
         lap("wind", &mut times);
         let east: [Vec<f64>; 12] = std::array::from_fn(|m| months[m].east.clone());

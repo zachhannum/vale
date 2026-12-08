@@ -230,6 +230,7 @@ pub fn month(
     tune: &Tune,
     smoother: &mut Smoother,
     sea_share: &[f64],
+    friction: &[f64],
     t: &[f64],
     t_year: &[f64],
 ) -> Month {
@@ -355,7 +356,7 @@ pub fn month(
     for i in 0..cells {
         pressure[i] += thermal[i];
     }
-    let (east, north, cross_east, cross_north) = winds(p, tune, &pressure);
+    let (east, north, cross_east, cross_north) = winds(p, tune, &pressure, friction);
     Month {
         pressure: pressure
             .iter()
@@ -370,8 +371,32 @@ pub fn month(
     }
 }
 
-/// The surface wind of the pressure anomaly `p_hpa`.
-fn winds(p: &Planet, tune: &Tune, p_hpa: &[f64]) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
+/// The friction of each cell, in 1/s. A change of the friction converges
+/// or diverges the air, and the pressure adjusts to spread the convergence
+/// over the Rossby radius (Gill 1982, chapter 7). So the friction follows
+/// the share of land within the Rossby radius.
+pub fn friction(p: &Planet, tune: &Tune, smoother: &mut Smoother) -> Vec<f64> {
+    let land: Vec<f64> = p
+        .setup
+        .land
+        .iter()
+        .map(|&l| if l { 1.0 } else { 0.0 })
+        .collect();
+    let share = smoother.smooth(p, &land, rossby_radius(p, tune));
+    share
+        .iter()
+        .map(|l| tune.friction_sea + l * (tune.friction_land - tune.friction_sea))
+        .collect()
+}
+
+/// The surface wind of the pressure anomaly `p_hpa` with the friction of
+/// each cell.
+fn winds(
+    p: &Planet,
+    tune: &Tune,
+    p_hpa: &[f64],
+    friction: &[f64],
+) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
     let s = &p.setup;
     let cells = p.len();
     let pa: Vec<f64> = p_hpa.iter().map(|v| v * 100.0).collect();
@@ -387,11 +412,7 @@ fn winds(p: &Planet, tune: &Tune, p_hpa: &[f64]) -> (Vec<f64>, Vec<f64>, Vec<f64
         let px = dot(g, p.east[i]) / s.radius_m;
         let py = dot(g, p.north[i]) / s.radius_m;
         let f = 2.0 * s.omega * p.lat[i].sin();
-        let r = if s.land[i] {
-            tune.friction_land
-        } else {
-            tune.friction_sea
-        };
+        let r = friction[i];
         let det = rho * (r * r + f * f);
         east[i] = tune.surface_wind * (-r * px - f * py) / det;
         north[i] = tune.surface_wind * (f * px - r * py) / det;
