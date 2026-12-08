@@ -31,7 +31,8 @@ impl Smoother {
     pub fn smooth(&mut self, p: &Planet, b: &[f64], length_m: f64) -> Vec<f64> {
         let c = (length_m / p.setup.radius_m).powi(2);
         let mut x = vec![0.0; b.len()];
-        self.solver.solve(&p.grid, &self.ones, c, &self.ones, b, &mut x);
+        self.solver
+            .solve(&p.grid, &self.ones, c, &self.ones, b, &mut x);
         x
     }
 }
@@ -43,6 +44,9 @@ pub struct Month {
     /// The surface wind, in m/s, east and north.
     pub east: Vec<f64>,
     pub north: Vec<f64>,
+    /// The part of the surface wind across the isobars, in m/s.
+    pub cross_east: Vec<f64>,
+    pub cross_north: Vec<f64>,
     /// The latitude of the tropical trough of each cell, in radians.
     pub trough: Vec<f64>,
     /// The latitudes of the northern and southern subtropical highs, in
@@ -84,7 +88,8 @@ fn trough_latitudes(p: &Planet, t: &[f64]) -> [f64; LON_BINS] {
             if s[1] > 0.0 {
                 let v = s[0] / s[1];
                 if v > best.0 {
-                    let lat = -TROUGH_MAX_DEG + (row as f64 + 0.5) * 2.0 * TROUGH_MAX_DEG / LAT_BINS as f64;
+                    let lat = -TROUGH_MAX_DEG
+                        + (row as f64 + 0.5) * 2.0 * TROUGH_MAX_DEG / LAT_BINS as f64;
                     best = (v, lat);
                 }
             }
@@ -113,7 +118,10 @@ pub fn zonal(p: &Planet, x: &[f64]) -> Vec<f64> {
         s[b][0] += x[i] * areas[i];
         s[b][1] += areas[i];
     }
-    let means: Vec<f64> = s.iter().map(|v| if v[1] > 0.0 { v[0] / v[1] } else { f64::NAN }).collect();
+    let means: Vec<f64> = s
+        .iter()
+        .map(|v| if v[1] > 0.0 { v[0] / v[1] } else { f64::NAN })
+        .collect();
     (0..p.len()).map(|i| means[band(p.lat[i])]).collect()
 }
 
@@ -183,15 +191,22 @@ pub fn month(
     };
     let max_lat = 80f64.to_radians();
     let highs = [
-        (mean_trough + width(0)).min(max_lat),
-        (mean_trough - width(1)).max(-max_lat),
+        (tune.hadley_shift * mean_trough + width(0)).min(max_lat),
+        (tune.hadley_shift * mean_trough - width(1)).max(-max_lat),
     ];
     let ferrel = tune.ferrel_deg.to_radians();
-    let lows = [(highs[0] + ferrel).min(max_lat + 0.1), (highs[1] - ferrel).max(-max_lat - 0.1)];
+    let lows = [
+        (highs[0] + ferrel).min(max_lat + 0.1),
+        (highs[1] - ferrel).max(-max_lat - 0.1),
+    ];
     // The depth of the subpolar lows grows with the share of sea in their
     // belt.
     let belt_sea = |h: usize| -> f64 {
-        let (lo, hi) = if h == 0 { (lows[0] - 0.15, lows[0] + 0.15) } else { (lows[1] - 0.15, lows[1] + 0.15) };
+        let (lo, hi) = if h == 0 {
+            (lows[0] - 0.15, lows[0] + 0.15)
+        } else {
+            (lows[1] - 0.15, lows[1] + 0.15)
+        };
         let mut sum = [0.0; 2];
         for i in 0..cells {
             if p.lat[i] > lo && p.lat[i] < hi {
@@ -249,18 +264,23 @@ pub fn month(
     for i in 0..cells {
         pressure[i] += thermal[i];
     }
-    let (east, north) = winds(p, tune, &pressure);
+    let (east, north, cross_east, cross_north) = winds(p, tune, &pressure);
     Month {
-        pressure: pressure.iter().map(|v| v + s.atmosphere.surface_pressure_pa / 100.0).collect(),
+        pressure: pressure
+            .iter()
+            .map(|v| v + s.atmosphere.surface_pressure_pa / 100.0)
+            .collect(),
         east,
         north,
+        cross_east,
+        cross_north,
         trough,
         highs,
     }
 }
 
 /// The surface wind of the pressure anomaly `p_hpa`.
-fn winds(p: &Planet, tune: &Tune, p_hpa: &[f64]) -> (Vec<f64>, Vec<f64>) {
+fn winds(p: &Planet, tune: &Tune, p_hpa: &[f64]) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
     let s = &p.setup;
     let cells = p.len();
     let pa: Vec<f64> = p_hpa.iter().map(|v| v * 100.0).collect();
@@ -269,15 +289,24 @@ fn winds(p: &Planet, tune: &Tune, p_hpa: &[f64]) -> (Vec<f64>, Vec<f64>) {
     let rho = s.air_density;
     let mut east = vec![0.0; cells];
     let mut north = vec![0.0; cells];
+    let mut cross_east = vec![0.0; cells];
+    let mut cross_north = vec![0.0; cells];
     for i in 0..cells {
         let g: Vector = grad[i];
         let px = dot(g, p.east[i]) / s.radius_m;
         let py = dot(g, p.north[i]) / s.radius_m;
         let f = 2.0 * s.omega * p.lat[i].sin();
-        let r = if s.land[i] { tune.friction_land } else { tune.friction_sea };
+        let r = if s.land[i] {
+            tune.friction_land
+        } else {
+            tune.friction_sea
+        };
         let det = rho * (r * r + f * f);
         east[i] = tune.surface_wind * (-r * px - f * py) / det;
         north[i] = tune.surface_wind * (f * px - r * py) / det;
+        // The part across the isobars, toward low pressure.
+        cross_east[i] = tune.surface_wind * (-r * px) / det;
+        cross_north[i] = tune.surface_wind * (-r * py) / det;
     }
-    (east, north)
+    (east, north, cross_east, cross_north)
 }

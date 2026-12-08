@@ -19,7 +19,12 @@ pub struct Currents {
 }
 
 /// Solves the gyres for the wind of each month.
-pub fn currents(p: &Planet, t_k: &[Vec<f64>; 12], east: &[Vec<f64>; 12], north: &[Vec<f64>; 12]) -> Currents {
+pub fn currents(
+    p: &Planet,
+    t_k: &[Vec<f64>; 12],
+    east: &[Vec<f64>; 12],
+    north: &[Vec<f64>; 12],
+) -> Currents {
     let mut c = Circulation::new(&p.grid, &p.setup, &t_k[0]);
     let mut current: [Vec<Vector>; 12] = Default::default();
     let mut upwelling: [Vec<f64>; 12] = Default::default();
@@ -37,7 +42,9 @@ pub fn currents(p: &Planet, t_k: &[Vec<f64>; 12], east: &[Vec<f64>; 12], north: 
 pub fn current_anomaly(p: &Planet, tune: &Tune, u: &[Vector], t: &[f64]) -> Vec<f64> {
     let s = &p.setup;
     let cells = p.len();
-    let sea_t: Vec<f64> = (0..cells).map(|i| if s.land[i] { f64::NAN } else { t[i] }).collect();
+    let sea_t: Vec<f64> = (0..cells)
+        .map(|i| if s.land[i] { f64::NAN } else { t[i] })
+        .collect();
     let z = zonal_sea(p, &sea_t);
     let step = 100e3 / s.radius_m;
     let steps = (tune.current_trace_m / 100e3).round() as usize;
@@ -69,10 +76,18 @@ pub fn current_anomaly(p: &Planet, tune: &Tune, u: &[Vector], t: &[f64]) -> Vec<
         anomaly[i] = weight * (there - here);
     }
     // Balanced in each band of latitude.
-    let masked: Vec<f64> = (0..cells).map(|i| if s.land[i] { f64::NAN } else { anomaly[i] }).collect();
+    let masked: Vec<f64> = (0..cells)
+        .map(|i| if s.land[i] { f64::NAN } else { anomaly[i] })
+        .collect();
     let mean = zonal_sea(p, &masked);
     (0..cells)
-        .map(|i| if s.land[i] { 0.0 } else { anomaly[i] - mean.at(p.lat[i]) })
+        .map(|i| {
+            if s.land[i] {
+                0.0
+            } else {
+                anomaly[i] - mean.at(p.lat[i])
+            }
+        })
         .collect()
 }
 
@@ -99,7 +114,10 @@ pub fn zonal_sea(p: &Planet, x: &[f64]) -> Zonal {
             s[b][1] += p.grid.area(i);
         }
     }
-    let mut v: Vec<Option<f64>> = s.iter().map(|a| (a[1] > 0.0).then(|| a[0] / a[1])).collect();
+    let mut v: Vec<Option<f64>> = s
+        .iter()
+        .map(|a| (a[1] > 0.0).then(|| a[0] / a[1]))
+        .collect();
     // Fill the empty bands from the nearest band with a value.
     let known: Vec<usize> = (0..BANDS).filter(|&b| v[b].is_some()).collect();
     if known.is_empty() {

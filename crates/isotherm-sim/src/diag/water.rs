@@ -25,10 +25,14 @@ pub struct MonthInput<'a> {
     pub ice: &'a [f64],
     pub east: &'a [f64],
     pub north: &'a [f64],
+    pub cross_east: &'a [f64],
+    pub cross_north: &'a [f64],
     /// The light absorbed at the top of the air, in W/m².
     pub absorbed: &'a [f64],
     /// The pressure anomaly from the zonal mean, in hPa.
     pub high: &'a [f64],
+    /// The Eady growth rate, in 1/s.
+    pub growth: &'a [f64],
     /// The days of the month.
     pub days: f64,
 }
@@ -39,6 +43,8 @@ pub struct MonthWater {
     pub precipitation: Vec<f64>,
     pub snowfall: Vec<f64>,
     pub evaporation: Vec<f64>,
+    /// The warming of dry ground, in K.
+    pub warming: Vec<f64>,
     /// The column water, in kg/m².
     pub column: Vec<f64>,
     pub saturation: Vec<f64>,
@@ -66,7 +72,14 @@ fn transport(p: &Planet, tune: &Tune, input: &MonthInput, k: &[f64]) -> Transpor
     let cells = p.len();
     let factor = tune.moisture_wind / tune.surface_wind;
     let wind: Vec<_> = (0..cells)
-        .map(|i| scale(add(scale(p.east[i], input.east[i]), scale(p.north[i], input.north[i])), factor))
+        .map(|i| {
+            // Only a share of the inflow across the isobars carries the
+            // whole column.
+            let keep = tune.cross_moisture - 1.0;
+            let e = input.east[i] + keep * input.cross_east[i];
+            let n = input.north[i] + keep * input.cross_north[i];
+            scale(add(scale(p.east[i], e), scale(p.north[i], n)), factor)
+        })
         .collect();
     let mut rows = Vec::with_capacity(cells);
     for i in 0..cells {
@@ -78,7 +91,11 @@ fn transport(p: &Planet, tune: &Tune, input: &MonthInput, k: &[f64]) -> Transpor
             let flux = dot(u, e.normal) * e.length / (area * r);
             let ke = 0.5 * (k[i] + k[j]) * e.length / (e.distance * area * r * r);
             // −∇·(u W) with the upwind value, and ∇·(K ∇W).
-            let (to_i, to_j) = if flux > 0.0 { (-flux, 0.0) } else { (0.0, -flux) };
+            let (to_i, to_j) = if flux > 0.0 {
+                (-flux, 0.0)
+            } else {
+                (0.0, -flux)
+            };
             row[0].1 += to_i - ke;
             row.push((j as u32, to_j + ke));
         }
@@ -90,6 +107,15 @@ fn transport(p: &Planet, tune: &Tune, input: &MonthInput, k: &[f64]) -> Transpor
 /// The eddy diffusivity of each cell, in m²/s, from the meridional
 /// gradient of the zonal-mean temperature `zonal_t`, in K.
 pub fn diffusivity(p: &Planet, tune: &Tune, zonal_t: &[f64]) -> Vec<f64> {
+    growth_rates(p, tune, zonal_t)
+        .iter()
+        .map(|g| tune.eddy_min + g * tune.eddy_length_m * tune.eddy_length_m)
+        .collect()
+}
+
+/// The Eady growth rate of each cell, `0.31 g |∂T/∂y| / (N T)`, in 1/s,
+/// from the zonal-mean temperature `zonal_t`, in K.
+pub fn growth_rates(p: &Planet, tune: &Tune, zonal_t: &[f64]) -> Vec<f64> {
     let s = &p.setup;
     let cells = p.len();
     let mut grad = vec![[0.0; 3]; cells];
@@ -97,8 +123,7 @@ pub fn diffusivity(p: &Planet, tune: &Tune, zonal_t: &[f64]) -> Vec<f64> {
     (0..cells)
         .map(|i| {
             let dtdy = dot(grad[i], p.north[i]).abs() / s.radius_m;
-            let growth = 0.31 * s.gravity * dtdy / (tune.buoyancy * zonal_t[i]);
-            tune.eddy_min + growth * tune.eddy_length_m * tune.eddy_length_m
+            0.31 * s.gravity * dtdy / (tune.buoyancy * zonal_t[i])
         })
         .collect()
 }
@@ -120,18 +145,26 @@ pub fn month(
     // The saturation column and the evaporation.
     let mut ws = vec![0.0; cells];
     let mut evap = vec![0.0; cells];
+    let mut warming = vec![0.0; cells];
     for i in 0..cells {
         let t = input.t_air[i];
         let (qs, dqs) = saturation(t, ps * s.air_mass[i]);
         ws[i] = s.column_kg * qs * s.air_mass[i];
         let speed = (input.east[i].powi(2) + input.north[i].powi(2)).sqrt() / tune.surface_wind;
         if s.land[i] {
-            let net = tune.surface_share * input.absorbed[i] - tune.net_longwave * SIGMA * t.powi(4);
+            let net =
+                tune.surface_share * input.absorbed[i] - tune.net_longwave * SIGMA * t.powi(4);
             let delta = dqs * ps / 0.622;
-            let potential = s.params.priestley_taylor * delta / (delta + gamma) * net.max(0.0) / LATENT;
+            let potential =
+                s.params.priestley_taylor * delta / (delta + gamma) * net.max(0.0) / LATENT;
             let wet = (store.soil[i] / (0.75 * tune.soil_mm)).min(1.0);
             let melt_wet = if store.snow[i] > 0.0 { 1.0 } else { wet };
             evap[i] = potential * melt_wet;
+            // The energy that dry ground does not evaporate warms it, until
+            // the longwave and the sensible heat carry it.
+            let conductance = 4.0 * SIGMA * t.powi(3)
+                + rho * s.params.cp * s.params.exchange * (speed + tune.gust_m_s);
+            warming[i] = tune.dry_warming * LATENT * (potential - evap[i]) / conductance;
         } else {
             let (q_sea, _) = saturation(input.sst[i], ps);
             let q_air = tune.surface_humidity * qs;
@@ -145,7 +178,13 @@ pub fn month(
     let tau = tune.rain_hours * 3600.0;
     let a = tune.rain_steepness;
     let top: Vec<f64> = (0..cells)
-        .map(|i| ws[i] / tau * (-tune.subsidence_per_hpa * input.high[i].max(0.0)).exp())
+        .map(|i| {
+            // The storms spread the column humidity, which raises the mean
+            // of the exponential rain by `exp(a² σ² / 2)`.
+            let spread = (tune.storm_spread * input.growth[i] * DAY).min(tune.storm_spread_max);
+            let storms = (a * a * spread * spread / 2.0).exp();
+            ws[i] / tau * storms * (-tune.subsidence_per_hpa * input.high[i].max(0.0)).exp()
+        })
         .collect();
     // The column water at the rain `pr`, and its derivative.
     let column = |i: usize, pr: f64| -> (f64, f64) {
@@ -180,8 +219,20 @@ pub fn month(
         let max_f = f.iter().fold(0.0f64, |m, v| m.max(v.abs()));
         if std::env::var("DIAG_DEBUG").is_ok() {
             eprintln!("newton max residual {:.4} mm/day", max_f * DAY);
-            let k = (0..cells).max_by(|&a, &b| f[a].abs().total_cmp(&f[b].abs())).unwrap();
-            eprintln!("  cell {k} lat {:.1} land {} pr {:.3e} w {:.2} ws {:.2} e {:.3e} f {:.3e} diag {:.3e}", p.lat[k].to_degrees(), s.land[k], pr[k], w[k], ws[k], evap[k], f[k], op.rows[k][0].1);
+            let k = (0..cells)
+                .max_by(|&a, &b| f[a].abs().total_cmp(&f[b].abs()))
+                .unwrap();
+            eprintln!(
+                "  cell {k} lat {:.1} land {} pr {:.3e} w {:.2} ws {:.2} e {:.3e} f {:.3e} diag {:.3e}",
+                p.lat[k].to_degrees(),
+                s.land[k],
+                pr[k],
+                w[k],
+                ws[k],
+                evap[k],
+                f[k],
+                op.rows[k][0].1
+            );
         }
         if max_f * DAY < tune.water_tolerance {
             break;
@@ -196,7 +247,10 @@ pub fn month(
                 .iter()
                 .enumerate()
                 .map(|(i, row)| {
-                    let mut row: Vec<(u32, f64)> = row.iter().map(|&(j, v)| (j, v * slope[j as usize])).collect();
+                    let mut row: Vec<(u32, f64)> = row
+                        .iter()
+                        .map(|&(j, v)| (j, v * slope[j as usize]))
+                        .collect();
                     row[0].1 -= 1.0;
                     let _ = i;
                     row
@@ -214,12 +268,52 @@ pub fn month(
                 out[i] = v;
             }
         };
-        let step = gmres(&apply, |x: &mut [f64], work: &mut [f64]| lu.solve(x, work), &f, tune.water_corrections, 1e-3);
+        let step = gmres(
+            &apply,
+            |x: &mut [f64], work: &mut [f64]| lu.solve(x, work),
+            &f,
+            tune.water_corrections,
+            1e-3,
+        );
         for i in 0..cells {
             pr[i] = (pr[i] + step[i]).max(0.1 * pr[i]);
         }
     }
     let rain = pr.clone();
+    if std::env::var("DIAG_CELLS").is_ok() {
+        for (name, la, lo) in [
+            ("wpac", 32.0f64, 145.0f64),
+            ("amazon", -4.0, -60.0),
+            ("natl", 45.0, -35.0),
+            ("seusa", 32.0, -85.0),
+        ] {
+            let d = crate::grid::normalize([
+                la.to_radians().cos() * lo.to_radians().cos(),
+                la.to_radians().cos() * lo.to_radians().sin(),
+                la.to_radians().sin(),
+            ]);
+            let i = p.grid.cell_of(d);
+            let mut conv = 0.0;
+            for &(j, v) in &op.rows[i] {
+                conv += v * column(j as usize, rain[j as usize]).0;
+            }
+            eprintln!(
+                "{name} land {} t {:.1} sst {:.1} u {:.1},{:.1} E {:.2} P {:.2} conv {:.2} W {:.1} ws {:.1} high {:.1} growth {:.2}/day",
+                s.land[i],
+                input.t_air[i] - 273.15,
+                input.sst[i] - 273.15,
+                input.east[i],
+                input.north[i],
+                evap[i] * DAY,
+                rain[i] * DAY,
+                conv * DAY,
+                column(i, rain[i]).0,
+                ws[i],
+                input.high[i],
+                input.growth[i] * DAY
+            );
+        }
+    }
     let mut precipitation = vec![0.0; cells];
     let mut snowfall = vec![0.0; cells];
     for i in 0..cells {
@@ -242,6 +336,7 @@ pub fn month(
         precipitation,
         snowfall,
         evaporation: evap.iter().map(|e| e * DAY).collect(),
+        warming,
         column: (0..cells).map(|i| column(i, rain[i]).0).collect(),
         rain,
         saturation: ws,
@@ -300,7 +395,9 @@ fn gmres(
                 h[i + 1][k] = -sn[i] * h[i][k] + cs[i] * h[i + 1][k];
                 h[i][k] = t;
             }
-            let d = (h[k][k] * h[k][k] + h[k + 1][k] * h[k + 1][k]).sqrt().max(1e-300);
+            let d = (h[k][k] * h[k][k] + h[k + 1][k] * h[k + 1][k])
+                .sqrt()
+                .max(1e-300);
             cs[k] = h[k][k] / d;
             sn[k] = h[k + 1][k] / d;
             h[k][k] = d;
