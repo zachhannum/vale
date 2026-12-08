@@ -414,6 +414,42 @@ pub fn month(
         thermal[i] = -k * anomaly;
     }
     let thermal = smoother.smooth(p, &thermal, rossby);
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if let Ok(b) = std::env::var("DIAG_PCOMP") {
+        let v: Vec<f64> = b.split(',').map(|x| x.parse().unwrap()).collect();
+        if call == v[0] as usize {
+            let mut lat = v[1];
+            while lat < v[2] {
+                let mut sum = [0.0f64; 7];
+                for i in 0..cells {
+                    let (la, lo) = p.grid.lat_lon(i);
+                    let (la, lo) = (la.to_degrees(), lo.to_degrees());
+                    if !s.land[i] || la < lat || la >= lat + 3.0 || lo < v[3] || lo > v[4] {
+                        continue;
+                    }
+                    let tc = t[i] - tune.surface_lapse * s.height_m[i] - 273.15;
+                    for (a, b) in sum.iter_mut().zip([
+                        pressure[i],
+                        thermal[i],
+                        smooth_t[i] - zonal_t[i],
+                        theta[i] - zonal_t[i],
+                        tc,
+                        dryness[i],
+                        1.0,
+                    ]) {
+                        *a += b;
+                    }
+                }
+                let n = sum[6].max(1.0);
+                eprintln!(
+                    "pcomp {lat:.0}: zonal {:.2} thermal {:.2} anom {:.2} raw {:.2} tc {:.1} dry {:.2} n {n}",
+                    sum[0] / n, sum[1] / n, sum[2] / n, sum[3] / n, sum[4] / n, sum[5] / n
+                );
+                lat += 3.0;
+            }
+        }
+    }
     for i in 0..cells {
         pressure[i] += thermal[i];
     }

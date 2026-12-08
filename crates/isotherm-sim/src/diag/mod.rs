@@ -145,10 +145,6 @@ pub struct Tune {
     /// heat the air on them: about 5 K/km in the yearly mean (Barry 2008,
     /// chapter 2; Rolland 2003; Kattel et al. 2013).
     pub surface_lapse: f64,
-    /// The spread of the column relative humidity for each day⁻¹ of the
-    /// Eady growth rate, and its largest value.
-    pub storm_spread: f64,
-    pub storm_spread_max: f64,
     pub cloud_rain_mm: f64,
     /// The share of the change of the fields that feed back from one
     /// round to the next that each round takes.
@@ -221,8 +217,6 @@ impl Default for Tune {
             cloud_spread: 0.6,
             dry_warming: 1.0,
             surface_lapse: 5.0e-3,
-            storm_spread: 0.3,
-            storm_spread_max: 0.25,
             cloud_rain_mm: 100.0,
             round_relax: 0.5,
             albedo_rounds: 8,
@@ -299,8 +293,6 @@ settings!(
     cloud_spread,
     dry_warming,
     surface_lapse,
-    storm_spread,
-    storm_spread_max,
     cloud_rain_mm,
     seasonal_diffusion,
     land_diffusion,
@@ -974,7 +966,8 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
     let mut factors: [Option<crate::sparse_lu::SparseLu>; 12] = Default::default();
     let mut carried: Option<water::Store> = None;
     let mut dry: [Vec<f64>; 12] = std::array::from_fn(|_| vec![0.0; cells]);
-    let mut dryness: [Vec<f64>; 12] = std::array::from_fn(|_| vec![0.5; cells]);
+    let start_dry: f64 = std::env::var("DIAG_START_DRY").map(|v| v.parse().unwrap()).unwrap_or(0.5);
+    let mut dryness: [Vec<f64>; 12] = std::array::from_fn(|_| vec![start_dry; cells]);
     let load = |name: &str, file: &str| obs::wanted(name).then(|| obs::field(file, cells));
     let obs_t = load("t", "temperature");
     let obs_cloud = load("cloud", "cloud_cover");
@@ -987,7 +980,8 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         Some(o) if o[m][i].is_finite() => o[m][i] + add,
         _ => model,
     };
-    for round in 0..tune.rounds {
+    let rounds: usize = std::env::var("DIAG_ROUNDS").map(|v| v.parse().unwrap()).unwrap_or(tune.rounds);
+    for round in 0..rounds {
         // The currents hold the mixed layer `current_keep` of their anomaly
         // above the air, with the heat that they bring.
         // The currents move heat and make none: the forcing balances in
@@ -1381,7 +1375,7 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         });
         let passes = if carried.is_some() { 1 } else { 2 };
         let mut store = carried.take().unwrap_or_else(|| water::Store {
-            soil: vec![tune.soil_mm / 2.0; cells],
+            soil: vec![tune.soil_mm * (1.0 - start_dry); cells],
             snow: vec![0.0; cells],
             runoff: vec![0.0; cells],
         });
@@ -1406,6 +1400,7 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                     absorbed: &absorbed[m],
                     high: &high[m],
                     growth: &growth[m],
+                    free_t: &free[m],
                     days,
                     soil_rain: obs_soil.as_ref().map(|o| o[m].as_slice()),
                 };
@@ -1457,6 +1452,18 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         let arid: Vec<f64> = (0..cells)
             .map(|i| (0..12).map(|m| result[m].dryness[i]).sum::<f64>() / 12.0)
             .collect();
+        if let Ok(path) = std::env::var("DIAG_ARID_OUT") {
+            let text: Vec<String> = arid.iter().map(|v| v.to_string()).collect();
+            std::fs::write(path, text.join("\n")).unwrap();
+        }
+        let arid = match std::env::var("DIAG_ARID_IN") {
+            Ok(path) => std::fs::read_to_string(path)
+                .unwrap()
+                .lines()
+                .map(|l| l.parse().unwrap())
+                .collect(),
+            Err(_) => arid,
+        };
         for d in dryness.iter_mut() {
             blend(d, &arid);
         }
@@ -1662,6 +1669,9 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
     field(Output::Humidity, &|m, i| {
         if std::env::var("DIAG_W").is_ok() {
             return water[m].column[i];
+        }
+        if std::env::var("DIAG_SPREAD").is_ok() {
+            return water[m].spread[i];
         }
         if std::env::var("DIAG_RH").is_ok() {
             return water[m].column[i] / water[m].saturation[i];

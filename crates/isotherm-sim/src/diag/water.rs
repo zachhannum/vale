@@ -40,6 +40,8 @@ pub struct MonthInput<'a> {
     pub high: &'a [f64],
     /// The Eady growth rate, in 1/s.
     pub growth: &'a [f64],
+    /// The zonal-mean temperature of the free troposphere, in K.
+    pub free_t: &'a [f64],
     /// The days of the month.
     pub days: f64,
     /// Observed rain for the store of the land, in mm/day (a check).
@@ -63,6 +65,7 @@ pub struct MonthWater {
     pub saturation: Vec<f64>,
     /// The rain and snow, in kg/(m² s), the unknown of the solve.
     pub rain: Vec<f64>,
+    pub spread: Vec<f64>,
 }
 
 /// The water of the land that carries from month to month.
@@ -168,18 +171,27 @@ pub fn storm_rain(a: f64, sigma: f64, r: f64) -> (f64, f64) {
     (g, a * (wet + above))
 }
 
+/// The relative rain and its slope in `r` when the spread is `cv r`.
+fn storm_rain_scaled(a: f64, cv: f64, r: f64) -> (f64, f64) {
+    let (g, dr) = storm_rain(a, cv * r, r);
+    let h = 1e-4 * cv * r + 1e-9;
+    let ds = (storm_rain(a, cv * r + h, r).0 - storm_rain(a, (cv * r - h).max(0.0), r).0)
+        / (cv * r + h - (cv * r - h).max(0.0));
+    (g, dr + cv * ds)
+}
+
 /// The mean column relative humidity at the relative rain `g` of
-/// `storm_rain`.
-fn humidity_of_rain(a: f64, sigma: f64, g: f64) -> f64 {
+/// `storm_rain`, with the spread `cv r`.
+fn humidity_of_rain(a: f64, cv: f64, g: f64) -> f64 {
     let mut r = if g < 1.0 {
-        1.0 + g.ln() / a - a * sigma * sigma / 2.0
+        1.0 + g.ln() / a
     } else {
         1.0 + (g - 1.0) / a
     };
-    for _ in 0..30 {
-        let (v, d) = storm_rain(a, sigma, r);
+    for _ in 0..40 {
+        let (v, d) = storm_rain_scaled(a, cv, r);
         let step = (v.ln() - g.ln()) * v / d;
-        r -= step.clamp(-0.5, 0.5);
+        r = (r - step.clamp(-0.5, 0.5)).max(1e-3);
         if step.abs() < 1e-7 {
             break;
         }
@@ -268,15 +280,24 @@ pub fn month(
     let top: Vec<f64> = (0..cells)
         .map(|i| ws[i] / tau * (-tune.subsidence_per_hpa * input.high[i].max(0.0)).exp())
         .collect();
-    // The storms spread the column humidity of each cell.
+    // The eddies move the air across the gradient of the saturation
+    // column by a mixing length, so the column relative humidity spreads
+    // by `r L |∂ ln w_s/∂y|` (Prandtl's mixing length; Peixoto and Oort
+    // 1992, section 11.2).
+    let mut grad = vec![[0.0; 3]; cells];
+    crate::ops::gradient(&p.grid, input.free_t, &mut grad);
     let spread: Vec<f64> = (0..cells)
-        .map(|i| (tune.storm_spread * input.growth[i] * DAY).min(tune.storm_spread_max))
+        .map(|i| {
+            let dtdy = dot(grad[i], p.north[i]).abs() / s.radius_m;
+            let (q, dq) = saturation(input.free_t[i], ps);
+            tune.eddy_length_m * dtdy * dq / q
+        })
         .collect();
     // The column water at the rain `pr`, and its derivative.
     let column = |i: usize, pr: f64| -> (f64, f64) {
         let g = pr.max(1e-12) / top[i];
         let r = humidity_of_rain(a, spread[i], g);
-        let (_, slope) = storm_rain(a, spread[i], r);
+        let (_, slope) = storm_rain_scaled(a, spread[i], r);
         (ws[i] * r, ws[i] / (top[i] * slope))
     };
     // The unknown is the rain. Start from the local balance.
@@ -567,6 +588,7 @@ pub fn month(
             .collect(),
         rain,
         saturation: ws,
+        spread,
     }
 }
 
