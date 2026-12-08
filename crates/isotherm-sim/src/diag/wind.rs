@@ -355,12 +355,20 @@ pub fn month(
     for i in 0..cells {
         let (lat, lon) = p.grid.lat_lon(i);
         trough[i] = troughs[lon_bin(lon)];
+        // The storm tracks and their mean lows lie over the sea (Hoskins
+        // and Valdes 1990): the low keeps its zonal mean and follows the
+        // share of sea.
+        let over_sea = if sea_mean[i] > 0.05 {
+            sea_share[i] / sea_mean[i]
+        } else {
+            1.0
+        };
         let k = [
             (-std::f64::consts::FRAC_PI_2, tune.polar_hpa * strength[1]),
-            (lows[1], -low_depth[1] * strength[1]),
+            (lows[1], -low_depth[1] * strength[1] * over_sea),
             (highs[1], tune.high_hpa * strength[1]),
             (highs[0], tune.high_hpa * strength[0]),
-            (lows[0], -low_depth[0] * strength[0]),
+            (lows[0], -low_depth[0] * strength[0] * over_sea),
             (std::f64::consts::FRAC_PI_2, tune.polar_hpa * strength[0]),
         ];
         let mut v = if lat > highs[1] && lat < highs[0] {
