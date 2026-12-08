@@ -313,10 +313,10 @@ fn show_class(state: &mut AppState, frame: FrameId, layer: LayerId, i: usize) {
     state.atlas.label = Some((frame, layer, i));
     state.atlas.label_page = None;
     state.atlas.label_weights = None;
+    state.pad.color_page.close();
     // The panels of all classes have one key.
     state.pad.dock_ui.scroll_top = Some(CLASS_KEY);
     state.atlas.label_segment = ClassSegment::Text;
-    state.atlas.label_color = None;
     state.atlas.position_list = ListState::default();
     state.atlas.fallback_list = ListState::default();
     state.atlas.abbreviation_list = ListState::default();
@@ -550,7 +550,6 @@ fn segments(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     ];
     if let Some(chosen) = named_tabs(ui, controls, &items, active) {
         state.atlas.label_segment = all[chosen];
-        state.atlas.label_color = None;
         widgets::close_keypad(ui.ctx());
     }
     ui.add_space(6.0);
@@ -564,8 +563,8 @@ fn filter_ok(text: &str) -> bool {
     Filter::new(text).error().is_none()
 }
 
-/// A color row of a class and its color picker while it is open, with an
-/// opacity strip. Returns the new color.
+/// A color row of a class, which opens its picker page with an opacity
+/// strip. Returns the new color.
 pub(super) fn color_rows(
     ui: &mut egui::Ui,
     state: &mut AppState,
@@ -576,8 +575,8 @@ pub(super) fn color_rows(
     picker_rows(ui, state, controls, named, c, true)
 }
 
-/// A color row and its color picker while it is open. `alpha`: the picker
-/// has an opacity strip. Without it, the color stays opaque.
+/// A color row, which opens its picker page. `alpha`: the page has an
+/// opacity strip. Without it, the color stays opaque.
 pub(super) fn picker_rows(
     ui: &mut egui::Ui,
     state: &mut AppState,
@@ -586,30 +585,15 @@ pub(super) fn picker_rows(
     c: vale_style::Color,
     alpha: bool,
 ) -> Option<vale_style::Color> {
-    let open = state.atlas.label_color == Some(which);
-    if widgets::color_row(ui, controls, name, [c.r, c.g, c.b, c.a], open).clicked() {
-        state.atlas.label_color = (!open).then_some(which);
-        if open {
-            widgets::close_keypad(ui.ctx());
-        }
-    }
-    if state.atlas.label_color != Some(which) {
-        return None;
-    }
-    ui.add_space(4.0);
-    state.atlas.label_color_shown = true;
-    let old = if alpha {
+    let color = if alpha {
         [c.r, c.g, c.b, c.a]
     } else {
         widgets::opaque([c.r, c.g, c.b])
     };
-    let mut rgba = old;
-    let recent = state.recent_colors.list().to_vec();
-    let changed = widgets::color_page(ui, controls, name, old, &mut rgba, alpha, &recent);
-    changed.then(|| {
-        let [r, g, b, a] = rgba;
-        vale_style::Color { r, g, b, a }
-    })
+    let pages = &mut state.pad.color_page;
+    let key = ("label", which);
+    let [r, g, b, a] = widgets::color_field(ui, controls, pages, name, key, color, alpha)?;
+    Some(vale_style::Color { r, g, b, a })
 }
 
 /// The face of a class.
@@ -2258,13 +2242,4 @@ where
         widgets::paint_switch(ui, id, pos2(rect.right(), y), on);
         None
     })
-}
-
-/// Closes the color picker of the label class when it did not show in this
-/// frame, with the keypad of its field.
-pub(super) fn color_frame(ctx: &egui::Context, state: &mut AppState) {
-    let shown = std::mem::take(&mut state.atlas.label_color_shown);
-    if !shown && state.atlas.label_color.take().is_some() {
-        widgets::close_keypad(ctx);
-    }
 }

@@ -76,7 +76,6 @@ pub(super) fn head(state: &mut AppState, id: FrameId) -> Option<Head> {
         } else {
             state.atlas.edge = None;
         }
-        state.atlas.label_color = None;
     };
     let top = move |ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls| {
         if state.atlas.edge_styles {
@@ -98,7 +97,6 @@ pub(super) fn head(state: &mut AppState, id: FrameId) -> Option<Head> {
         let active = state.atlas.edge_set as usize;
         if let Some(chosen) = named_tabs(ui, controls, &items, active) {
             state.atlas.edge_set = EdgeSet::ALL[chosen];
-            state.atlas.label_color = None;
             widgets::close_keypad(ui.ctx());
         }
         ui.add_space(6.0);
@@ -146,7 +144,6 @@ fn body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, id: Fr
     };
     if widgets::open_row(ui, controls, STYLE, &face.name()).clicked() {
         state.atlas.edge_styles = true;
-        state.atlas.label_color = None;
     }
     let size = Number::new(SIZE, set.size, EdgeLabels::SIZES)
         .step(0.5)

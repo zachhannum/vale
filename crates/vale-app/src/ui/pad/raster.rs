@@ -787,7 +787,7 @@ pub fn blend_rows(
 
 /// The page of the hillshade of the Layers panel: the switch, and while the
 /// hillshade is on, its opacity, its highlights, its light, its relief, and
-/// its shade color. A tap on the shade color opens a color picker below it.
+/// its shade color. A tap on the shade color opens its picker page.
 pub fn hillshade_body(
     ui: &mut egui::Ui,
     state: &mut AppState,

@@ -83,8 +83,8 @@ pub enum TextEvent {
     Edit(TextEdit),
 }
 
-/// A color row and its color picker while it is open, with an opacity
-/// strip. Returns the new color.
+/// A color row, which opens its picker page with an opacity strip. Returns
+/// the new color.
 pub fn rgba_rows(
     ui: &mut egui::Ui,
     state: &mut AppState,
@@ -97,8 +97,8 @@ pub fn rgba_rows(
     color_rows(ui, state, controls, (name, which), c).map(|c| [c.r, c.g, c.b, c.a])
 }
 
-/// A color row and its color picker while it is open, for an opaque color.
-/// Returns the new color.
+/// A color row, which opens its picker page, for an opaque color. Returns
+/// the new color.
 pub fn rgb_rows(
     ui: &mut egui::Ui,
     state: &mut AppState,

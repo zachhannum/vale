@@ -2796,6 +2796,7 @@ fn two_frames_of_one_map_have_their_own_graticule() {
     assert!(strokes(&mut h, 0, first.color, first.width) > 0);
     assert_eq!(strokes(&mut h, 0, color, first.width), 0);
     assert!(strokes(&mut h, 1, color, first.width) > 0);
+    close_picker(&mut h);
 
     scroll_up_to(&mut h, GRATICULE);
     tap(&mut h, GRATICULE);
@@ -2803,6 +2804,32 @@ fn two_frames_of_one_map_have_their_own_graticule() {
     assert_eq!(frame(&h, 0).graticule, first);
     assert_eq!(strokes(&mut h, 1, color, first.width), 0);
     assert!(strokes(&mut h, 0, first.color, first.width) > 0);
+}
+
+#[test]
+fn no_color_row_opens_a_picker_between_its_rows() {
+    let mut h = inset_pad(BOARDS[0]);
+    scroll_to(&mut h, GRATICULE_COLOR);
+    tap(&mut h, GRATICULE_COLOR);
+    assert!(control(&h, &format!("{GRATICULE_COLOR} hue")).is_some());
+    for name in [GRATICULE_COLOR, &field(GRATICULE_WIDTH), EDGE_LABELS] {
+        assert!(control(&h, name).is_none(), "{name}");
+    }
+    close_picker(&mut h);
+    assert!(control(&h, GRATICULE_COLOR).is_some());
+
+    // A color of the leader line of a label class.
+    let (mut h, _) = land_pad(BOARDS[0]);
+    open_leader_page(&mut h);
+    scroll_tap(&mut h, MATCH_TEXT);
+    scroll_to(&mut h, COLOR);
+    tap(&mut h, COLOR);
+    assert!(control(&h, &format!("{COLOR} hue")).is_some());
+    for name in [COLOR, MATCH_TEXT, &value_of(LINE_WIDTH)] {
+        assert!(control(&h, name).is_none(), "{name}");
+    }
+    close_picker(&mut h);
+    assert!(control(&h, COLOR).is_some());
 }
 
 #[test]
@@ -2832,9 +2859,7 @@ fn the_graticule_controls_work_with_a_finger() {
         let square = control(&h, &shade).unwrap();
         tap_with(&mut h, square.right_top() + vec2(-4.0, 4.0), Input::Finger);
         assert_ne!(frame(&h, 1).graticule.color, before, "{size:?}");
-
-        scroll_up_to(&mut h, GRATICULE_COLOR);
-        tap(&mut h, GRATICULE_COLOR);
+        close_picker(&mut h);
         scroll_to(&mut h, &field(GRATICULE_WIDTH));
         type_value(&mut h, GRATICULE_WIDTH, "1.73");
         let width = frame(&h, 1).graticule.width;
@@ -2971,6 +2996,7 @@ fn two_frames_of_one_map_have_their_own_neatline() {
     assert!(strokes(&mut h, 0, first.color, first.width) > 0);
     assert_eq!(strokes(&mut h, 0, color, first.width), 0);
     assert!(strokes(&mut h, 1, color, first.width) > 0);
+    close_picker(&mut h);
 
     scroll_up_to(&mut h, NEATLINE);
     tap(&mut h, NEATLINE);
@@ -3005,9 +3031,7 @@ fn the_neatline_controls_work_with_a_finger() {
         let square = control(&h, &shade).unwrap();
         tap_with(&mut h, square.right_top() + vec2(-4.0, 4.0), Input::Finger);
         assert_ne!(frame(&h, 1).neatline.color, before, "{size:?}");
-
-        scroll_up_to(&mut h, NEATLINE_COLOR);
-        tap(&mut h, NEATLINE_COLOR);
+        close_picker(&mut h);
         scroll_to(&mut h, &field(NEATLINE_WIDTH));
         type_value(&mut h, NEATLINE_WIDTH, "3.6");
         let width = frame(&h, 1).neatline.width;
@@ -3146,8 +3170,7 @@ fn the_border_and_grid_controls_work_with_a_finger() {
         let square = control(&h, &shade).unwrap();
         tap_with(&mut h, square.right_top() + vec2(-4.0, 4.0), Input::Finger);
         assert_ne!(frame(&h, 1).border.color2, before, "{size:?}");
-        scroll_up_to(&mut h, SECOND_COLOR);
-        tap(&mut h, SECOND_COLOR);
+        close_picker(&mut h);
 
         for (name, text) in [(BORDER_WIDTH, "5.6"), (BORDER_DISTANCE, "16.2")] {
             scroll_to(&mut h, &field(name));
@@ -3208,8 +3231,7 @@ fn the_border_and_grid_controls_work_with_a_finger() {
         tap_with(&mut h, square.right_top() + vec2(-4.0, 4.0), Input::Finger);
         assert_ne!(frame(&h, 1).border.stroke_color, before, "{size:?}");
         check_controls(&h, "border stroke");
-        scroll_up_to(&mut h, STROKE_COLOR);
-        tap(&mut h, STROKE_COLOR);
+        close_picker(&mut h);
 
         scroll_to(&mut h, REFERENCE_GRID);
         assert!(control(&h, GRID_LABELS).is_none(), "{size:?}");
@@ -4689,7 +4711,7 @@ fn the_labels_tab_makes_a_label_class() {
     scroll_to(&mut h, &shade);
     let square = control(&h, &shade).unwrap();
     tap_with(&mut h, square.right_top() + vec2(-4.0, 4.0), Input::Finger);
-    tap(&mut h, COLOR);
+    close_picker(&mut h);
     scroll_to(&mut h, HALO);
     tap(&mut h, HALO);
     assert!(!classes(&h, map, "Places")[1].halo);
@@ -4921,14 +4943,12 @@ fn the_controls_of_the_labels_tab_work_with_a_finger() {
         tap(&mut h, COLOR);
         scroll_to(&mut h, &format!("{COLOR} hue"));
         check_controls(&h, &format!("{what}: color"));
-        scroll_up_to(&mut h, COLOR);
-        tap(&mut h, COLOR);
+        close_picker(&mut h);
         scroll_to(&mut h, HALO_COLOR);
         tap(&mut h, HALO_COLOR);
         scroll_to(&mut h, &format!("{HALO_COLOR} hue"));
         check_controls(&h, &format!("{what}: halo color"));
-        scroll_up_to(&mut h, HALO_COLOR);
-        tap(&mut h, HALO_COLOR);
+        close_picker(&mut h);
         scroll_to(&mut h, DELETE_CLASS);
         check_controls(&h, &format!("{what}: bottom of the class"));
 
@@ -5097,7 +5117,7 @@ fn the_halo_has_a_color_and_a_width() {
     scroll_to(&mut h, &shade);
     let square = control(&h, &shade).unwrap();
     tap_with(&mut h, square.right_top() + vec2(-4.0, 4.0), Input::Finger);
-    tap(&mut h, HALO_COLOR);
+    close_picker(&mut h);
     scroll_to(&mut h, &value_of(HALO_WIDTH));
     step(&mut h, HALO_WIDTH, true);
     let class = classes(&h, map, "Places")[0].clone();
@@ -7238,8 +7258,17 @@ fn pick_color(h: &mut Pad, name: &str) {
     scroll_to(h, &shade);
     let square = control(h, &shade).unwrap();
     tap_with(h, square.right_top() + vec2(-4.0, 4.0), Input::Finger);
-    scroll_up_to(h, name);
-    tap(h, name);
+    close_picker(h);
+}
+
+/// Closes the picker page of a color with its back button.
+fn close_picker(h: &mut Pad) {
+    assert!(h.state().pad.color_page.open.is_some(), "no picker page");
+    let back = (h.state().pad.controls.iter())
+        .find(|c| c.name.starts_with("Back to "))
+        .map(|c| c.name.clone())
+        .expect("no back button");
+    tap(h, &back);
 }
 
 /// Opens the color picker of the color row `name`, taps its opacity strip
@@ -7252,8 +7281,7 @@ fn pick_opacity(h: &mut Pad, name: &str, t: f32) {
     let rect = control(h, &strip).unwrap();
     let at = pos2(rect.left() + t * rect.width(), rect.center().y);
     tap_with(h, at, Input::Finger);
-    scroll_up_to(h, name);
-    tap(h, name);
+    close_picker(h);
 }
 
 /// Scrolls to the control `name` and taps it.
@@ -8134,9 +8162,9 @@ fn a_tap_opens_the_panel_of_an_item_and_its_controls_work_with_a_finger() {
     };
     assert_eq!(text.align, TextAlign::Center);
     tap(&mut h, ITEM_COLOR);
-    assert!(h.state().atlas.label_color.is_some());
+    assert!(h.state().pad.color_page.open.is_some());
     check_controls(&h, "color picker");
-    tap(&mut h, ITEM_COLOR);
+    close_picker(&mut h);
     tap(&mut h, ITEM_STYLE);
     assert_eq!(
         h.state().atlas.item_page,
@@ -8698,6 +8726,7 @@ fn every_page_of_the_scale_bar_panel_works_with_a_finger() {
         tap_with(&mut h, square.right_top() + vec2(-4.0, 4.0), Input::Finger);
         assert_ne!(bar(&h, 0).fill1.color, before.color);
         assert_eq!(bar(&h, 0).fill2, vale_store::ScaleBarItem::default().fill2);
+        close_picker(&mut h);
         tap(&mut h, "Back to Bar");
         back(&mut h);
 

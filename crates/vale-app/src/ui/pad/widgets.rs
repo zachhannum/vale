@@ -517,6 +517,27 @@ pub fn color_field(
     picked
 }
 
+/// The color field of [`color_field`] for a color that is different in the
+/// selected items: the row of [`mixed_color_row`]. The page opens on
+/// `color`.
+pub fn mixed_color_field(
+    ui: &mut egui::Ui,
+    controls: &mut Controls,
+    pages: &mut super::color_page::ColorPages,
+    name: &str,
+    key: impl egui::AsId,
+    color: [u8; 4],
+    alpha: bool,
+) -> Option<[u8; 4]> {
+    let key = egui::Id::new(key);
+    let picked = pages.row(key, color);
+    let row = mixed_color_row(ui, controls, name, false);
+    if row.clicked() && pages.open(key, name, color, alpha) {
+        close_keypad(ui.ctx());
+    }
+    picked
+}
+
 /// An opaque color with the red, green, and blue of `rgb`.
 pub fn opaque(rgb: [u8; 3]) -> [u8; 4] {
     let [r, g, b] = rgb;

@@ -836,7 +836,6 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     expire_notes(&ctx, state);
     raster::band_card(&ctx, state, &mut controls, &rects);
     color_page::frame(&ctx, state);
-    rules::picker_frame(&ctx, state);
     raster::reset_card(&ctx, state, &mut controls, &rects);
     raster::ramp_card(&ctx, state, &mut controls, &rects, None);
     readout::readout(&ctx, state, &mut controls, &rects);

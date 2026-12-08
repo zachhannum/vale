@@ -9038,8 +9038,7 @@ fn save_as_ramp_opens_the_editor_with_the_band_colors_and_names() {
 #[test]
 fn a_new_ramp_is_built_color_by_color() {
     use vale_app::ui::pad::ramp_editor::{
-        ADD_COLOR, MOVE_UP, PICKED_COLOR, QUALITATIVE, RAMP_NAME, REMOVE_COLOR, SAVE_RAMP,
-        color_name, label_name,
+        ADD_COLOR, MOVE_UP, QUALITATIVE, RAMP_NAME, REMOVE_COLOR, SAVE_RAMP, color_name, label_name,
     };
     let mut h = painted_pad(BOARDS[0]);
     open_new_ramp(&mut h);
@@ -9049,17 +9048,18 @@ fn a_new_ramp_is_built_color_by_color() {
     type_text(&mut h, RAMP_NAME, "Zones");
     tap(&mut h, QUALITATIVE);
 
-    // A tap on a swatch opens the color picker below its row.
+    // A tap on a swatch selects its row and opens the picker page.
     tap(&mut h, &color_name(1));
     assert_eq!(h.state().ramp_draft.as_ref().unwrap().selected, Some(1));
-    let hex = format!("{PICKED_COLOR} hex");
-    let below = control(&h, &hex).unwrap().top() > control(&h, &color_name(1)).unwrap().top();
-    assert!(below);
-    type_keys(&mut h, &hex, "336699");
+    assert!(control(&h, &color_name(1)).is_none());
+    assert!(control(&h, "Back to New ramp").is_some());
+    type_keys(&mut h, &format!("{} hex", color_name(1)), "336699");
     assert_eq!(
         h.state().ramp_draft.as_ref().unwrap().colors[1],
         [0x33, 0x66, 0x99]
     );
+    close_picker(&mut h);
+    assert_eq!(h.state().ramp_draft.as_ref().unwrap().selected, Some(1));
     // At two colors, a color cannot go.
     scroll_to_control(&mut h, REMOVE_COLOR);
     assert!(disabled(&h, REMOVE_COLOR));
@@ -9073,8 +9073,10 @@ fn a_new_ramp_is_built_color_by_color() {
         [[255; 3], [0x33, 0x66, 0x99], [0x33, 0x66, 0x99]]
     );
     assert_eq!(draft.selected, Some(2));
-    scroll_to_control(&mut h, &hex);
-    type_keys(&mut h, &hex, "AA0000");
+    scroll_to_control(&mut h, &color_name(2));
+    tap(&mut h, &color_name(2));
+    type_keys(&mut h, &format!("{} hex", color_name(2)), "AA0000");
+    close_picker(&mut h);
     scroll_to_control(&mut h, MOVE_UP);
     tap(&mut h, MOVE_UP);
     let draft = h.state().ramp_draft.clone().unwrap();
@@ -9082,7 +9084,7 @@ fn a_new_ramp_is_built_color_by_color() {
     assert_eq!(draft.selected, Some(1));
     scroll_to_control(&mut h, &label_name(1));
     type_text(&mut h, &label_name(1), "Red");
-    check_controls(&h, "the editor of a new ramp with the color picker");
+    check_controls(&h, "the editor of a new ramp with a selected color");
     screenshot::save(&mut h, "pad-ramp-editor");
 
     scroll_to_control(&mut h, SAVE_RAMP);
@@ -11772,6 +11774,7 @@ fn selected_rules_take_one_stroke_and_keep_their_fills() {
         for rule in rules(&h, land) {
             assert_eq!(rule.stroke().unwrap().color, red, "{what}");
         }
+        close_picker(&mut h);
         // The widths are mixed, and a step gives each rule the same width.
         scrolled_step(&mut h, STROKE_WIDTH, true);
         let widths: Vec<_> = rules(&h, land)
@@ -13114,6 +13117,7 @@ fn a_rule_page_sets_the_stroke_and_the_fill() {
         type_scrolled_keys(&mut h, &hex, "C04020");
         let stroke = rule(&h).stroke().unwrap();
         assert_eq!(stroke.color, Color::rgb(0xc0, 0x40, 0x20), "{what}");
+        close_picker(&mut h);
 
         // The width is in twentieths of a point.
         scrolled_step(&mut h, STROKE_WIDTH, true);
@@ -13126,7 +13130,6 @@ fn a_rule_page_sets_the_stroke_and_the_fill() {
 
         scroll_to_control(&mut h, FILL_COLOR);
         tap(&mut h, FILL_COLOR);
-        // One picker is open at a time.
         assert!(control(&h, &hex).is_none(), "{what}");
         let hex = format!("{FILL_COLOR} hex");
         scroll_to_control(&mut h, &hex);
@@ -13136,6 +13139,7 @@ fn a_rule_page_sets_the_stroke_and_the_fill() {
             Some(Color::rgb(0xe0, 0xf0, 0xa0)),
             "{what}"
         );
+        close_picker(&mut h);
 
         scroll_to_control(&mut h, FILL);
         tap(&mut h, FILL);
@@ -13143,6 +13147,27 @@ fn a_rule_page_sets_the_stroke_and_the_fill() {
         assert!(control(&h, FILL_COLOR).is_none(), "{what}");
         tap(&mut h, FILL);
         assert!(rule(&h).fill().is_some(), "{what}");
+    }
+}
+
+#[test]
+fn no_color_row_opens_a_picker_between_its_rows() {
+    use vale_app::ui::pad::rules::{FILL_COLOR, STROKE_COLOR, STROKE_WIDTH};
+    let hue = format!("{STROKE_COLOR} hue");
+    for size in [BOARDS[1], BOARDS[3]] {
+        let what = format!("{size:?}");
+        let mut h = pad(size);
+        open_rule(&mut h, "Land", "Default");
+        scroll_to_control(&mut h, STROKE_COLOR);
+        tap(&mut h, STROKE_COLOR);
+        // The page takes the place of all the rows of the rule.
+        assert!(control(&h, &hue).is_some(), "{what}");
+        for name in [STROKE_COLOR, STROKE_WIDTH, FILL_COLOR] {
+            assert!(control(&h, name).is_none(), "{what}: {name}");
+        }
+        close_picker(&mut h);
+        assert!(control(&h, &hue).is_none(), "{what}");
+        assert!(control(&h, STROKE_COLOR).is_some(), "{what}");
     }
 }
 
@@ -13833,6 +13858,7 @@ fn the_style_editor_opens_on_the_globe_and_the_flat_view_and_fits_a_finger() {
             scroll_to_control(&mut h, FILL_COLOR);
             tap(&mut h, FILL_COLOR);
             check_controls(&h, &format!("{what} with the color picker"));
+            close_picker(&mut h);
             scroll_to_control(&mut h, MIN_SCALE);
             tap(&mut h, MIN_SCALE);
             scroll_to_control(&mut h, &format!("{MIN_SCALE} 5"));

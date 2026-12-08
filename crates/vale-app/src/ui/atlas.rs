@@ -412,8 +412,8 @@ pub enum ClassSegment {
     Conflicts,
 }
 
-/// A color of a label class that the color picker edits.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+/// A color of a label class that a picker page edits.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ClassColor {
     Text,
     Halo,
@@ -608,18 +608,6 @@ pub struct AtlasState {
     pub tissot: bool,
     /// The map frames and the furniture show at the resolution of the page.
     pub pixel_preview: bool,
-    /// The color picker of the graticule is open.
-    pub graticule_color: bool,
-    /// The color picker of the graticule showed in this frame.
-    pub(crate) graticule_shown: bool,
-    /// The color picker of the neatline is open.
-    pub neatline_color: bool,
-    /// The color picker of the neatline showed in this frame.
-    pub(crate) neatline_shown: bool,
-    /// The color picker of the world outline is open.
-    pub world_outline_color: bool,
-    /// The color picker of the world outline showed in this frame.
-    pub(crate) world_outline_shown: bool,
     /// The text of the name field of the custom projections.
     pub preset_name: String,
     /// The gestures of the rows of the custom projections, by place.
@@ -680,10 +668,6 @@ pub struct AtlasState {
     pub map_style_name: Option<(MapStyleId, String)>,
     /// The segment of the panel of `label`.
     pub label_segment: ClassSegment,
-    /// The color of the label class whose color picker is open.
-    pub label_color: Option<ClassColor>,
-    /// The color picker of the label class showed in this frame.
-    pub(crate) label_color_shown: bool,
     /// The list of the label classes of the Labels tab.
     pub label_list: ListState<(MapId, LayerId, usize)>,
     /// The list of the Positions page.
@@ -891,12 +875,6 @@ impl Default for AtlasState {
             kinds: false,
             tissot: true,
             pixel_preview: false,
-            graticule_color: false,
-            graticule_shown: false,
-            neatline_color: false,
-            neatline_shown: false,
-            world_outline_color: false,
-            world_outline_shown: false,
             preset_name: String::new(),
             preset_list: Default::default(),
             every_tab: false,
@@ -919,8 +897,6 @@ impl Default for AtlasState {
             map_style_list: Default::default(),
             map_style_name: None,
             label_segment: ClassSegment::Text,
-            label_color: None,
-            label_color_shown: false,
             label_list: ListState::default(),
             position_list: ListState::default(),
             fallback_list: ListState::default(),
