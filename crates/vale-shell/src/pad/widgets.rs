@@ -323,10 +323,9 @@ pub struct Segment<'a> {
 const THUMB_GROW: egui::Vec2 = vec2(0.25, 0.3);
 
 /// A segmented control: the track at `track`, if any, the choices, and a
-/// thumb under the active choice. The thumb slides to a new choice. A press
-/// on the thumb turns it to clear glass, and a drag moves it to another
-/// choice. The thumb is glass also while it slides. Returns the choice that
-/// the user tapped, or the choice under the thumb at the end of a drag.
+/// thumb under the active choice. The thumb slides to a new choice. While a
+/// finger holds the thumb, and while it slides, it is a pill of clear glass.
+/// Returns the choice that the user tapped.
 pub fn segment_control(
     ui: &egui::Ui,
     controls: &mut Controls,
@@ -346,152 +345,57 @@ pub fn segment_control(
         .enumerate()
         .map(|(i, s)| {
             let on = active == Some(i);
-            let sense = if on {
-                Sense::click_and_drag()
-            } else {
-                Sense::click()
-            };
-            hit(ui, controls, s.touch, s.name, sense, s.enabled, Some(on))
+            hit(
+                ui,
+                controls,
+                s.touch,
+                s.name,
+                Sense::click(),
+                s.enabled,
+                Some(on),
+            )
         })
         .collect();
 
-    let mut chosen = None;
-    let mut target = active;
-    let mut drag_at = None;
-    let mut held = false;
-    // The press on the thumb: its start time, the last place of the finger
-    // along the track, and true once the finger moves. egui ends a press
-    // that holds still as a long touch, so the control keeps it itself.
-    let press_id = id.with("press");
     if let Some(a) = active {
-        let (down, start, origin, pos) = ui.input(|i| {
-            let p = &i.pointer;
-            (
-                p.primary_down(),
-                p.press_start_time(),
-                p.press_origin(),
-                p.latest_pos(),
-            )
-        });
-        let mut press = ui.data(|d| d.get_temp::<(f64, f32, bool)>(press_id));
-        if resps[a].is_pointer_button_down_on() && press.is_none_or(|p| Some(p.0) != start) {
-            press = start.zip(pos).map(|(s, p)| (s, p.x, false));
-        }
-        let first = items[0].thumb.center().x;
-        let last = items[items.len() - 1].thumb.center().x;
-        let near = |x: f32| {
-            let x = x.clamp(first.min(last), first.max(last));
-            (0..items.len())
-                .filter(|&i| items[i].enabled || i == a)
-                .min_by(|&i, &j| {
-                    let d = |k: usize| (items[k].thumb.center().x - x).abs();
-                    d(i).total_cmp(&d(j))
-                })
-                .unwrap_or(a)
-        };
-        match press {
-            Some((s, x, moved)) if down && start == Some(s) => {
-                let x = pos.map_or(x, |p| p.x);
-                let moved = moved || origin.zip(pos).is_some_and(|(o, p)| o.distance(p) > 4.0);
-                ui.data_mut(|d| d.insert_temp(press_id, (s, x, moved)));
-                held = true;
-                if moved {
-                    target = Some(near(x));
-                    drag_at = Some(x.clamp(first.min(last), first.max(last)));
-                }
-            }
-            Some((_, x, moved)) => {
-                ui.data_mut(|d| d.remove_temp::<(f64, f32, bool)>(press_id));
-                let n = near(x);
-                if !down && moved && n != a {
-                    chosen = Some(n);
-                    target = Some(n);
-                }
-            }
-            None => {}
-        }
-    }
-    for (i, resp) in resps.iter().enumerate() {
-        if resp.clicked() && active != Some(i) {
-            chosen = Some(i);
-        }
-    }
-
-    let mut glass = None;
-    if let (Some(_), Some(goal)) = (active, target) {
-        let goal = items[goal].thumb;
-        let goal = match drag_at {
-            Some(x) => Rect::from_center_size(pos2(x, goal.center().y), goal.size()),
-            None => goal,
-        };
+        let goal = items[a].thumb;
         let span = track
             .unwrap_or_else(|| items.iter().fold(Rect::NOTHING, |r, s| r.union(s.thumb)))
             .x_range();
         let thumb = slide_thumb(ui, id, span, goal);
         let moving =
             (thumb.left() - goal.left()).abs() > 0.5 || (thumb.right() - goal.right()).abs() > 0.5;
+        let held = resps[a].is_pointer_button_down_on();
         let t = ui
             .ctx()
             .animate_bool_with_time(id.with("glass"), held || moving, GLASS_TIME);
         let rect = thumb.expand2(THUMB_GROW * thumb.height() * t / 2.0);
         match backdrop(ui.ctx()).filter(|_| t > 0.0) {
-            Some(format) => {
-                glass_knob(ui, id, format, rect, theme::raise(), t);
-                glass = Some(rect);
-            }
+            Some(format) => glass_knob(ui, id, format, rect, theme::raise(), t),
             None => {
-                let painter = ui.painter();
-                let radius = theme::capsule(rect);
-                painter.rect_filled(rect, radius, theme::raise());
-                if t > 0.0 {
-                    let rim = Color32::from_white_alpha(90).gamma_multiply(t);
-                    painter.rect_stroke(
-                        rect,
-                        radius,
-                        egui::Stroke::new(1.0, rim),
-                        egui::StrokeKind::Inside,
-                    );
-                }
+                ui.painter()
+                    .rect_filled(rect, theme::capsule(rect), theme::raise());
             }
         }
     }
 
+    let mut chosen = None;
     for (i, (s, resp)) in items.iter().zip(&resps).enumerate() {
-        let on = target == Some(i);
+        let on = active == Some(i);
+        if resp.clicked() && !on {
+            chosen = Some(i);
+        }
         let mut color = fade(if on { theme::TEXT } else { theme::MUTE }, s.enabled);
         if !on && resp.is_pointer_button_down_on() {
             color = color.gamma_multiply(0.5);
         }
-        // The glass blurs the canvas below it, so the labels below the glass
-        // are drawn on top of it, and not below it.
-        let clip = ui.clip_rect();
-        let parts = match glass {
-            Some(g) => [clip.with_max_x(g.left()), clip.with_min_x(g.right())],
-            None => [clip, Rect::NOTHING],
-        };
-        for part in parts.into_iter().filter(|p| p.is_positive()) {
-            ui.painter().with_clip_rect(part).text(
-                s.thumb.center(),
-                Align2::CENTER_CENTER,
-                s.label,
-                font.clone(),
-                color,
-            );
-        }
-    }
-    if let Some(rect) = glass {
-        let ctx = ui.ctx();
-        let to_screen = ctx
-            .layer_transform_to_global(ui.layer_id())
-            .unwrap_or_default();
-        let layer = egui::LayerId::new(egui::Order::Tooltip, id.with("glass knob"));
-        let painter = ctx.layer_painter(layer).with_clip_rect(to_screen * rect);
-        for (i, s) in items.iter().enumerate() {
-            let on = target == Some(i);
-            let color = fade(if on { theme::TEXT } else { theme::MUTE }, s.enabled);
-            let at = to_screen * s.thumb.center();
-            painter.text(at, Align2::CENTER_CENTER, s.label, font.clone(), color);
-        }
+        ui.painter().text(
+            s.thumb.center(),
+            Align2::CENTER_CENTER,
+            s.label,
+            font.clone(),
+            color,
+        );
     }
     chosen
 }

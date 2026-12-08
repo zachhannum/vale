@@ -1,6 +1,7 @@
 // The glass of the cards of the iPad layout. The frame drawn so far is
-// copied to a texture, and two passes give the copy a light blur. Each card
-// draws the copy through its glass.
+// copied to a texture, and two passes give a second copy a light blur. Each
+// card draws the blurred copy through its glass, and clear glass draws the
+// sharp copy.
 
 struct Globals {
     // The left and the top of the canvas on the screen, then its width and
@@ -16,6 +17,8 @@ struct Globals {
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var source: texture_2d<f32>;
 @group(0) @binding(2) var bilinear: sampler;
+// The sharp copy of the frame.
+@group(0) @binding(3) var sharp: texture_2d<f32>;
 
 // The largest distance of a blur tap from the center, in pixels.
 const MAX_REACH: i32 = 48;
@@ -150,13 +153,22 @@ fn hash(p: vec2<f32>) -> f32 {
     return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
 }
 
+// The color of the canvas at `at`: the sharp copy for clear glass, and the
+// blurred copy for the glass of a card.
+fn canvas(at: vec2<f32>, clear: f32) -> vec3<f32> {
+    if clear > 0.5 {
+        return textureSampleLevel(sharp, bilinear, at, 0.0).rgb;
+    }
+    return textureSampleLevel(source, bilinear, at, 0.0).rgb;
+}
+
 // The canvas below a card of glass. The card is a slab of glass whose rim
 // is curved, and light refracts at its top and bottom surfaces. `place` is
 // the place relative to the center, `card` is half the size of the card, and
 // `pixels` is the pixels per point, `z` is the radius of the curve of the
 // rim in pixels, and `blob` is the capsule that joins the card. Clear glass,
 // for a small control such as the knob of a slider, keeps the colors of the
-// canvas and has a brighter rim.
+// canvas, has no blur, and has a brighter rim.
 fn glass(pos: vec2<f32>, place: vec2<f32>, card: vec2<f32>, radii: vec4<f32>, pixels: f32, z: f32, blob: vec4<f32>, clear: f32) -> vec3<f32> {
     let unit = pixels / 3.0;
     // A side at the edge of the screen has no rim: the glass goes on past
@@ -203,9 +215,9 @@ fn glass(pos: vec2<f32>, place: vec2<f32>, card: vec2<f32>, radii: vec4<f32>, pi
     let scale = 1.0 / g.copy.xy;
     let at = (pos + shift - g.canvas.xy) * scale;
     var color = vec3<f32>(
-        textureSampleLevel(source, bilinear, at + fringe * scale, 0.0).r,
-        textureSampleLevel(source, bilinear, at, 0.0).g,
-        textureSampleLevel(source, bilinear, at - fringe * scale, 0.0).b,
+        canvas(at + fringe * scale, clear).r,
+        canvas(at, clear).g,
+        canvas(at - fringe * scale, clear).b,
     );
     let tinted = FLOOR + RANGE * color;
     let lit = 0.04 + 1.02 * color;
