@@ -334,6 +334,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     if state.pad.shows(Panel::Layers) {
         raster_cards(&ctx, state, &mut controls, &rects);
     }
+    super::color_page::frame(&ctx, state);
     page_card(&ctx, state, &mut controls, &rects);
     // The View popover of the readout is a part of the World workspace.
     state.pad.view_menu = false;
@@ -2079,7 +2080,6 @@ fn raster_cards(ctx: &egui::Context, state: &mut AppState, controls: &mut Contro
     let frame = state.atlas.frame();
     state.edit_map_raster(map, layer, raster, |state| {
         super::raster::band_card(ctx, state, controls, rects);
-        super::raster::shade_color_frame(ctx, state);
         super::raster::reset_card(ctx, state, controls, rects);
         super::raster::ramp_card(ctx, state, controls, rects, frame);
     });

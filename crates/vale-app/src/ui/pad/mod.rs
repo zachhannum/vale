@@ -38,6 +38,7 @@ pub mod chip_popover;
 pub mod classify;
 pub mod collection;
 pub mod collection_choice;
+pub mod color_page;
 pub mod copy_style;
 pub mod dock_ui;
 pub mod edge_labels;
@@ -624,6 +625,8 @@ pub struct PadState {
     pub style: raster::StyleState,
     /// The Style section of the panel of a vector layer.
     pub rules: rules::RulesState,
+    /// The picker page of a color.
+    pub color_page: color_page::ColorPages,
 }
 
 impl PadState {
@@ -832,7 +835,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
     super::new_feature::keep_in_view(&ctx, state, &rects);
     expire_notes(&ctx, state);
     raster::band_card(&ctx, state, &mut controls, &rects);
-    raster::shade_color_frame(&ctx, state);
+    color_page::frame(&ctx, state);
     rules::picker_frame(&ctx, state);
     raster::reset_card(&ctx, state, &mut controls, &rects);
     raster::ramp_card(&ctx, state, &mut controls, &rects, None);
@@ -2251,6 +2254,7 @@ impl PageParts {
                     top: Some(Box::new(top)),
                     body: Some(Box::new(body)),
                 }),
+                inner: None,
             },
         }
     }
@@ -2267,6 +2271,8 @@ pub struct HeadParts {
     page: Option<Page>,
     /// The parts of a page of a panel of the Atlas.
     view: Option<View>,
+    /// The page under the picker page of a color.
+    inner: Option<Box<Head>>,
 }
 
 /// Finds the page that a panel shows, and closes a page that is gone.
@@ -2583,6 +2589,7 @@ pub(super) fn panel_head(state: &mut AppState, panel: Panel) -> Head {
             layer,
             page,
             view: None,
+            inner: None,
         },
     }
 }

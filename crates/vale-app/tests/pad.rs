@@ -10127,26 +10127,48 @@ fn the_hillshade_sliders_set_the_light_height_and_the_relief() {
     }
 }
 
+/// Closes the picker page of a color with its back button.
+fn close_picker(h: &mut Pad) {
+    assert!(h.state().pad.color_page.open.is_some(), "no picker page");
+    let back = (h.state().pad.controls.iter())
+        .find(|c| c.name.starts_with("Back to "))
+        .map(|c| c.name.clone())
+        .expect("no back button");
+    tap(h, &back);
+}
+
 #[test]
-fn the_shade_color_row_opens_the_color_picker() {
-    use raster::HILLSHADE_COLOR;
+fn a_color_row_opens_the_picker_page_in_its_panel_and_back_keeps_the_scroll() {
+    use raster::{HILLSHADE_COLOR, HILLSHADE_RELIEF};
     let (hue, shade) = ("Shade color hue", "Shade color shade");
+    // A wide pad has a dock, and a phone has a sheet.
     for size in [BOARDS[0], BOARDS[3]] {
         let what = format!("{size:?}");
         let (mut h, height) = hillshade_page(size);
         scroll_to(&mut h, HILLSHADE_COLOR);
+        let row = control(&h, HILLSHADE_COLOR).unwrap();
         assert!(control(&h, hue).is_none(), "{what}");
         tap(&mut h, HILLSHADE_COLOR);
-        scroll_to(&mut h, hue);
+        // The page takes the place of the rows of the panel.
         assert!(control(&h, hue).is_some(), "{what}");
+        assert!(control(&h, HILLSHADE_COLOR).is_none(), "{what}");
+        assert!(control(&h, HILLSHADE_RELIEF).is_none(), "{what}");
+        assert!(control(&h, "Back to Hillshade").is_some(), "{what}");
+        check_controls(&h, &format!("{what}: the picker page"));
         let square = control(&h, shade).unwrap_or_else(|| panic!("{what}: no square"));
         finger_tap(&mut h, square.right_top() + vec2(-4.0, 4.0));
         let color = hillshade_of(&h, height).color;
         assert_ne!(color, [0, 0, 0], "{what}");
-        scroll_to_row(&mut h, HILLSHADE_COLOR);
-        tap(&mut h, HILLSHADE_COLOR);
+
+        close_picker(&mut h);
         assert!(control(&h, hue).is_none(), "{what}");
+        assert_eq!(control(&h, HILLSHADE_COLOR), Some(row), "{what}");
         assert_eq!(hillshade_of(&h, height).color, color, "{what}");
+        let [r, g, b] = color;
+        assert_eq!(
+            h.state().recent_colors.list().first(),
+            Some(&[r, g, b, 255])
+        );
     }
 }
 
@@ -10225,12 +10247,13 @@ fn the_eyedropper_picks_the_color_of_the_screen_under_the_finger() {
 #[test]
 fn a_touch_does_not_go_to_a_control_while_the_eyedropper_is_on() {
     let (mut h, id) = eyedropper_page();
-    // A tap on the color row closes the picker.
-    let row = control(&h, raster::HILLSHADE_COLOR).unwrap();
+    // A tap on the hex field opens its keypad.
+    let field = control(&h, "Shade color hex").unwrap();
     tap(&mut h, SHADE_EYEDROPPER);
-    finger_tap(&mut h, row.center());
+    finger_tap(&mut h, field.center());
     assert!(control(&h, "Shade color hue").is_some());
-    let at = row.center();
+    assert!(control(&h, "Shade color hex 0").is_none());
+    let at = field.center();
     let picked = [at.x.min(255.0) as u8, at.y.min(255.0) as u8, 128];
     assert_eq!(hillshade_of(&h, id).color, picked);
 }

@@ -11,8 +11,8 @@ use super::geometry::{Rects, WidthClass};
 use super::icons::Icon;
 use super::widgets::Controls;
 use super::{
-    Head, HeadParts, Panel, panel_body, panel_head, panel_icon, panel_name, panel_title, panel_top,
-    point_card, popover,
+    Head, HeadParts, Panel, color_page, panel_body, panel_head, panel_icon, panel_name,
+    panel_title, panel_top, point_card, popover,
 };
 use crate::ui::AppState;
 
@@ -57,17 +57,27 @@ impl DockHost for AppState {
     }
 
     fn head(&mut self, panel: Panel) -> Head {
-        panel_head(self, panel)
+        let inner = panel_head(self, panel);
+        color_page::head(self, inner)
     }
 
     fn body(&mut self, ui: &mut egui::Ui, controls: &mut Controls, head: &mut Head) {
+        if let Some(inner) = head.page.inner.as_mut() {
+            color_page::body(ui, self, controls, inner);
+            return;
+        }
+        self.pad.color_page.host = Some(color_page::Host::Panel(head.panel));
         match head.page.view.as_mut().and_then(|v| v.body.take()) {
             Some(body) => body(ui, self, controls),
             None => panel_body(ui, self, controls, head),
         }
+        self.pad.color_page.host = None;
     }
 
     fn top(&mut self, ui: &mut egui::Ui, controls: &mut Controls, head: &mut Head) {
+        if head.page.inner.is_some() {
+            return;
+        }
         match head.page.view.as_mut().and_then(|v| v.top.take()) {
             Some(top) => top(ui, self, controls),
             None => panel_top(ui, self, controls, head),
@@ -76,6 +86,10 @@ impl DockHost for AppState {
     }
 
     fn back(&mut self, head: &mut Head) {
+        if head.page.inner.is_some() {
+            color_page::close(self);
+            return;
+        }
         match head.page.view.as_mut().and_then(|v| v.back.take()) {
             Some(back) => back(self),
             None => panel_title(self, head, true, None),
@@ -93,6 +107,9 @@ impl DockHost for AppState {
         head: &Head,
         slot: &mut dyn FnMut() -> Rect,
     ) {
+        if head.page.inner.is_some() {
+            return;
+        }
         super::collections_button(ui, self, controls, head, slot);
     }
 

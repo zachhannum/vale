@@ -194,10 +194,6 @@ pub struct StyleState {
     /// The weight of the areas that the user chose for Area. `None`:
     /// `START_BALANCE`.
     ramp_balance: Option<f64>,
-    /// The layer whose color picker of the shade color is open.
-    shade_color: Option<RasterId>,
-    /// The color picker of the shade color showed in this frame.
-    shade_shown: bool,
 }
 
 impl StyleState {
@@ -852,47 +848,17 @@ pub fn hillshade_body(
         state.set_raster_hillshade_exaggeration(id, relief as f32);
     }
 
-    let open = state.pad.style.shade_color == Some(id);
-    let row = widgets::color_row(
+    let color = widgets::color_field(
         ui,
         controls,
+        &mut state.pad.color_page,
         HILLSHADE_COLOR,
+        ("hillshade", id),
         widgets::opaque(hillshade.color),
-        open,
+        false,
     );
-    if row.clicked() {
-        state.pad.style.shade_color = (!open).then_some(id);
-        if open {
-            widgets::close_keypad(ui.ctx());
-        }
-    }
-    if state.pad.style.shade_color == Some(id) {
-        ui.add_space(4.0);
-        let old = widgets::opaque(hillshade.color);
-        let mut color = old;
-        let recent = state.recent_colors.list().to_vec();
-        if widgets::color_page(
-            ui,
-            controls,
-            HILLSHADE_COLOR,
-            old,
-            &mut color,
-            false,
-            &recent,
-        ) {
-            state.set_raster_hillshade_color(id, [color[0], color[1], color[2]]);
-        }
-        state.pad.style.shade_shown = true;
-    }
-}
-
-/// Closes the color picker of the shade color when it did not show in this
-/// frame, with the keypad of its field.
-pub fn shade_color_frame(ctx: &egui::Context, state: &mut AppState) {
-    let style = &mut state.pad.style;
-    let shown = std::mem::take(&mut style.shade_shown);
-    if !shown && style.shade_color.take().is_some() {
-        widgets::close_keypad(ctx);
+    if let Some([r, g, b, _]) = color {
+        state.set_raster_hillshade_color(id, [r, g, b]);
     }
 }
 
