@@ -11769,6 +11769,47 @@ fn a_change_of_the_settings_builds_the_held_mountains_area_again() {
     assert!(applied_mountains(&mut h, 0.0, 20.0) != direct);
 }
 
+#[test]
+#[ignore = "gpu"]
+fn a_stroke_on_an_updating_mountains_area_starts_at_once_and_gives_the_same_result() {
+    let _gpu = one_gpu_test();
+    let taller = |h: &mut Harness<'static, AppState>| {
+        let globe = &mut h.state_mut().globe;
+        globe.brush.mountains_height_m = 5000.0;
+        globe.brush.mountains_plateau = 0.5;
+    };
+    // The second stroke waits for each build.
+    let mut h = mountains_harness(7);
+    mountains_stroke(&mut h, 0.0, 20.0);
+    taller(&mut h);
+    wait_held(&mut h);
+    let waited = applied_mountains(&mut h, 18.0, 30.0);
+    drop(h);
+
+    // The second stroke starts while the area builds with the new settings.
+    let mut h = mountains_harness(7);
+    mountains_stroke(&mut h, 0.0, 20.0);
+    taller(&mut h);
+    h.step();
+    assert!(h.state().globe.held_updating());
+    pen_line_of(&mut h, mountains_samples(18.0, 30.0), |h| {
+        assert!(h.state().globe.holding().is_none());
+    });
+    wait_held(&mut h);
+    assert!(apply_mountains(&mut h) == waited);
+    drop(h);
+
+    // The second stroke starts before the last build of the first one.
+    let direct = applied_mountains_strokes(&[(0.0, 20.0), (18.0, 30.0)]);
+    let mut h = mountains_harness(7);
+    pen_line_of(&mut h, mountains_samples(0.0, 20.0), |_| {});
+    pen_line_of(&mut h, mountains_samples(18.0, 30.0), |h| {
+        assert!(h.state().globe.holding().is_none());
+    });
+    wait_held(&mut h);
+    assert!(apply_mountains(&mut h) == direct);
+}
+
 /// The levels after these mountains strokes, applied, on a new harness.
 fn applied_mountains_strokes(strokes: &[(f64, f64)]) -> Vec<u16> {
     let mut h = mountains_harness(7);
