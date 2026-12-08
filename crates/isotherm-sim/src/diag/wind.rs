@@ -352,7 +352,11 @@ pub fn month(
         if sum[1] > 0.0 { sum[0] / sum[1] } else { 1.0 }
     };
     let low_depth = [0, 1].map(|h| tune.low_hpa * belt_sea(h).powf(tune.low_sea_power));
-    let strength = [0, 1].map(|h| (month_c[h] / tune.reference_contrast).max(0.0).sqrt());
+    // The belts follow the contrast of each hemisphere in proportion. So
+    // the summer hemisphere gives air to the winter one: the zonal-mean
+    // pressure north of the equator less that south of it is about 5 hPa in
+    // January and −1 hPa in July (ERA5).
+    let strength = [0, 1].map(|h| (month_c[h] / tune.reference_contrast).max(0.0));
     let gamma = tune.thermal_hpa_per_k;
     let edge_t = highs.map(|h| profile_t.at(h));
     let warmest = profile_t.max_between(highs[1], highs[0]);
