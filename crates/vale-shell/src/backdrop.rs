@@ -424,6 +424,11 @@ pub struct CardCallback {
     index: AtomicU32,
 }
 
+/// The radius of the curve of the rim of clear glass, as a part of the
+/// radius of its corners. The middle of clear glass is flat, so the content
+/// below it stays easy to read.
+const CLEAR_RIM: f32 = 0.4;
+
 /// The distance in points over which a card and its capsule join.
 /// It is `JOIN` in `backdrop.wgsl`.
 pub const JOIN: f32 = 10.0;
@@ -461,6 +466,7 @@ fn glass_shape(
 ) -> egui::PaintCallback {
     let center = rect.center() * pixels_per_point;
     let half = rect.size() * 0.5 * pixels_per_point;
+    let rim = if clear { CLEAR_RIM } else { 1.0 };
     let radii = [radius.nw, radius.ne, radius.sw, radius.se];
     let callback = CardCallback {
         format,
@@ -469,7 +475,7 @@ fn glass_shape(
             radii: radii.map(|r| f32::from(r) * pixels_per_point),
             glass: [
                 pixels_per_point,
-                f32::from(radii.into_iter().max().unwrap_or(0)) * pixels_per_point,
+                f32::from(radii.into_iter().max().unwrap_or(0)) * pixels_per_point * rim,
                 f32::from(u8::from(clear)),
                 0.0,
             ],
