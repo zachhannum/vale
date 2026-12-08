@@ -715,6 +715,10 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
     let days = s.sky.period_s() / 12.0 / 86_400.0;
     let mut out = None;
     let mut column: Option<[Vec<f64>; 12]> = None;
+    // The factorizations of the water of each month precondition the
+    // solves of the later rounds, and the store of the land carries.
+    let mut factors: [Option<crate::sparse_lu::SparseLu>; 12] = Default::default();
+    let mut carried: Option<water::Store> = None;
     let mut dry: [Vec<f64>; 12] = std::array::from_fn(|_| vec![0.0; cells]);
     for round in 0..tune.rounds {
         // The currents hold the mixed layer `current_keep` of their anomaly
@@ -881,14 +885,15 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                 .map(|i| smooth[i] - s.lapse * s.height_m[i])
                 .collect()
         });
-        let mut store = water::Store {
+        let passes = if carried.is_some() { 1 } else { 2 };
+        let mut store = carried.take().unwrap_or_else(|| water::Store {
             soil: vec![tune.soil_mm / 2.0; cells],
             snow: vec![0.0; cells],
             runoff: vec![0.0; cells],
-        };
+        });
         let mut result: Vec<water::MonthWater> = Vec::new();
         let mut stores: Vec<water::Store> = Vec::new();
-        for pass in 0..2 {
+        for pass in 0..passes {
             result.clear();
             stores.clear();
             for m in 0..12 {
@@ -908,13 +913,14 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                     days,
                 };
                 let start = column.as_ref().map(|c| c[m].as_slice());
-                let w = water::month(&p, tune, &input, &k[m], &mut store, start);
+                let w = water::month(&p, tune, &input, &k[m], &mut store, start, &mut factors[m]);
                 let _ = pass;
                 result.push(w);
                 stores.push(store.clone());
             }
             column = Some(std::array::from_fn(|m| result[m].rain.clone()));
         }
+        carried = Some(store.clone());
         lap("water", &mut times);
         if std::env::var("DIAG_ZONAL").is_ok() && round + 1 == tune.rounds {
             let w = p.grid.areas();

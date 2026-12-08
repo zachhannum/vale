@@ -186,6 +186,7 @@ pub fn month(
     k: &[f64],
     store: &mut Store,
     start: Option<&[f64]>,
+    lu: &mut Option<SparseLu>,
 ) -> MonthWater {
     let s = &p.setup;
     let cells = p.len();
@@ -249,7 +250,6 @@ pub fn month(
         None => evap.iter().map(|e| e.max(1e-7)).collect(),
     };
     let points: Vec<[f64; 3]> = (0..cells).map(|i| p.grid.center(i)).collect();
-    let mut lu: Option<SparseLu> = None;
     let mut last = f64::INFINITY;
     let mut slope = vec![0.0; cells];
     let mut w = vec![0.0; cells];
@@ -290,7 +290,7 @@ pub fn month(
             break;
         }
         if max_f > 0.5 * last {
-            lu = None;
+            *lu = None;
         }
         last = max_f;
         if lu.is_none() {
@@ -308,9 +308,9 @@ pub fn month(
                     row
                 })
                 .collect();
-            lu = SparseLu::new(rows, points.clone(), u64::MAX);
+            *lu = SparseLu::new(rows, points.clone(), u64::MAX);
         }
-        let Some(lu) = &lu else { break };
+        let Some(factor) = lu.as_ref() else { break };
         let apply = |x: &[f64], out: &mut [f64]| {
             for i in 0..cells {
                 let mut v = -x[i];
@@ -322,7 +322,7 @@ pub fn month(
         };
         let step = gmres(
             &apply,
-            |x: &mut [f64], work: &mut [f64]| lu.solve(x, work),
+            |x: &mut [f64], work: &mut [f64]| factor.solve(x, work),
             &f,
             tune.water_corrections,
             1e-3,
