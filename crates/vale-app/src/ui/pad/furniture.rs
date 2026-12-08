@@ -174,11 +174,9 @@ fn page_title(page: Option<&ItemPage>, kind: ItemKind) -> &'static str {
     }
 }
 
-/// Opens a page of the panel, or the top of the panel. An open color
-/// picker closes.
+/// Opens a page of the panel, or the top of the panel.
 fn go(ui: &egui::Ui, state: &mut AppState, page: Option<ItemPage>) {
     state.atlas.item_page = page;
-    state.atlas.label_color = None;
     widgets::close_keypad(ui.ctx());
 }
 
@@ -201,7 +199,6 @@ pub(super) fn head(state: &mut AppState, id: FurnitureId) -> Option<Head> {
     let parent = page.as_ref().and_then(ItemPage::parent);
     let back_to = move |state: &mut AppState| {
         state.atlas.item_page = parent;
-        state.atlas.label_color = None;
     };
     let top = |_: &mut egui::Ui, _: &mut AppState, _: &mut Controls| {};
     let body = move |ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls| {

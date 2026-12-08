@@ -495,6 +495,41 @@ pub fn mixed_color_row(
     row
 }
 
+/// A color row that opens the picker page of the color, as
+/// [`super::color_page`] tells. `key` tells the row apart from the other
+/// rows of the same name. Without `alpha`, the page keeps the color opaque.
+/// Returns the color that the page picked.
+pub fn color_field(
+    ui: &mut egui::Ui,
+    controls: &mut Controls,
+    pages: &mut super::color_page::ColorPages,
+    name: &str,
+    key: impl egui::AsId,
+    color: [u8; 4],
+    alpha: bool,
+) -> Option<[u8; 4]> {
+    let key = egui::Id::new(key);
+    let row = color_row(ui, controls, name, color, pages.is_open(key));
+    super::color_page::field(ui, controls, pages, (key, name), (color, alpha), &row)
+}
+
+/// The color field of [`color_field`] for a color that is different in the
+/// selected items: the row of [`mixed_color_row`]. The page opens on
+/// `color`.
+pub fn mixed_color_field(
+    ui: &mut egui::Ui,
+    controls: &mut Controls,
+    pages: &mut super::color_page::ColorPages,
+    name: &str,
+    key: impl egui::AsId,
+    color: [u8; 4],
+    alpha: bool,
+) -> Option<[u8; 4]> {
+    let key = egui::Id::new(key);
+    let row = mixed_color_row(ui, controls, name, pages.is_open(key));
+    super::color_page::field(ui, controls, pages, (key, name), (color, alpha), &row)
+}
+
 /// An opaque color with the red, green, and blue of `rgb`.
 pub fn opaque(rgb: [u8; 3]) -> [u8; 4] {
     let [r, g, b] = rgb;
@@ -504,6 +539,12 @@ pub fn opaque(rgb: [u8; 3]) -> [u8; 4] {
 /// Paints a checkerboard of light and dark grey cells of the size `cell`
 /// over `rect`. The cells at the corners of `rect` are rounded by `radius`.
 pub fn paint_checker(painter: &egui::Painter, rect: Rect, cell: f32, radius: u8) {
+    paint_checker_in(painter, rect, cell, CornerRadius::same(radius));
+}
+
+/// Paints the checkerboard of [`paint_checker`] with its own radius at each
+/// corner of `rect`.
+fn paint_checker_in(painter: &egui::Painter, rect: Rect, cell: f32, radius: CornerRadius) {
     const LIGHT: Color32 = Color32::from_gray(200);
     const DARK: Color32 = Color32::from_gray(140);
     let cols = (rect.width() / cell).ceil().max(1.0) as usize;
@@ -514,12 +555,12 @@ pub fn paint_checker(painter: &egui::Painter, rect: Rect, cell: f32, radius: u8)
             let at = Rect::from_min_max(min, (min + vec2(cell, cell)).min(rect.max));
             let (first, last) = (col == 0, col + 1 == cols);
             let (top, bottom) = (row == 0, row + 1 == rows);
-            let round = |on: bool| if on { radius } else { 0 };
+            let round = |on: bool, r: u8| if on { r } else { 0 };
             let corners = CornerRadius {
-                nw: round(top && first),
-                ne: round(top && last),
-                sw: round(bottom && first),
-                se: round(bottom && last),
+                nw: round(top && first, radius.nw),
+                ne: round(top && last, radius.ne),
+                sw: round(bottom && first, radius.sw),
+                se: round(bottom && last, radius.se),
             };
             let color = if (row + col) % 2 == 0 { LIGHT } else { DARK };
             painter.rect_filled(at, corners, color);
@@ -2275,45 +2316,41 @@ pub fn parse_hex(text: &str, alpha: bool) -> Option<[u8; 4]> {
     Some([byte(0)?, byte(2)?, byte(4)?, a])
 }
 
-/// A color picker for a finger, for an opaque color: a square of saturation
-/// and value, a strip of hues, and a field for the hex code. `name` starts
-/// the names of its controls. Returns true if the user changed the color.
-pub fn color_picker(
-    ui: &mut egui::Ui,
-    controls: &mut Controls,
-    name: &str,
-    color: &mut [u8; 3],
-) -> bool {
-    let [r, g, b] = *color;
-    let mut rgba = [r, g, b, 255];
-    let changed = picker(ui, controls, name, &mut rgba, false);
-    *color = [rgba[0], rgba[1], rgba[2]];
-    changed
-}
+/// The height of the capsule of the old color and the new color.
+const COMPARE: f32 = TOUCH;
+/// The space between the parts of a picker.
+const PICKER_GAP: f32 = 12.0;
+/// The diameter of a swatch of a recent color, in a cell of touch size.
+const RECENT: f32 = 36.0;
+/// The gap between the cells of the recent colors.
+const RECENT_GAP: f32 = 4.0;
+/// The thickness of a strip, as the track of a slider.
+const STRIP: f32 = vale_shell::pad::number::TRACK;
+/// The space at each end of a strip that the center of the knob does not
+/// enter, as on a slider.
+const STRIP_END: f32 = vale_shell::pad::number::TRACK_INSET;
 
-/// A color picker for a finger, for a color with alpha: the picker of
-/// [`color_picker`] with a strip of opacities below the strip of hues.
-pub fn color_picker_alpha(
+/// The page of a color picker for a finger. From the top: the old color
+/// beside the new color, the hex field with the eyedropper, a square of
+/// saturation and value, a strip of hues, a strip of opacities if `alpha`,
+/// and the recent colors. `name` starts the names of the controls. A tap
+/// on the old color or on a recent color sets the color. Without `alpha`,
+/// the color stays opaque. Returns true if the user changed the color.
+pub fn color_page(
     ui: &mut egui::Ui,
     controls: &mut Controls,
     name: &str,
-    color: &mut [u8; 4],
-) -> bool {
-    picker(ui, controls, name, color, true)
-}
-
-fn picker(
-    ui: &mut egui::Ui,
-    controls: &mut Controls,
-    name: &str,
+    old: [u8; 4],
     color: &mut [u8; 4],
     alpha: bool,
+    recent: &[[u8; 4]],
 ) -> bool {
     use egui::ecolor::Hsva;
-    // The hue stays while the color is grey, so it is kept between frames.
-    let id = ui.id().with(name).with("hsva");
-    let kept: Option<(Hsva, [u8; 3])> = ui.data(|data| data.get_temp(id));
+    let solid = |c: [u8; 4]| if alpha { c } else { [c[0], c[1], c[2], 255] };
     let rgb = |c: &[u8; 4]| [c[0], c[1], c[2]];
+    // The hue stays while the color is grey, so it is kept between frames.
+    let id = egui::Id::new(("picker", name));
+    let kept: Option<(Hsva, [u8; 3])> = ui.data(|data| data.get_temp(id));
     let mut hsva = match kept {
         Some((hsva, kept)) if kept == rgb(color) => hsva,
         _ => Hsva::from_srgb(rgb(color)),
@@ -2325,127 +2362,53 @@ fn picker(
         hsva = Hsva::from_srgb([r, g, b]);
     }
     let width = ui.available_width();
-    let fill = |h: f32, s: f32, v: f32| Color32::from(Hsva::new(h, s, v, 1.0));
+    ui.add_space(4.0);
 
-    // The keypad of a field takes the place of the square and the strip,
-    // unless the field shows its keypad itself.
-    let shown = key_edit(ui.ctx()).is_some_and(|edit| !edit.placed);
-    let strips = if alpha { 2.0 * TOUCH } else { TOUCH };
-    if !(shown && keypad(ui, controls, PICKER_SQUARE + 8.0 + strips)) {
-        let (square, _) = ui.allocate_exact_size(vec2(width, PICKER_SQUARE), Sense::hover());
-        let shade = format!("{name} shade");
-        let resp = hit(
-            ui,
-            controls,
-            square,
-            &shade,
-            Sense::click_and_drag(),
-            true,
-            None,
-        );
-        let mut moved = false;
-        if let Some(pos) = resp.interact_pointer_pos()
-            && (resp.dragged() || resp.clicked() || resp.is_pointer_button_down_on())
-        {
-            hsva.s = ((pos.x - square.left()) / square.width()).clamp(0.0, 1.0);
-            hsva.v = (1.0 - (pos.y - square.top()) / square.height()).clamp(0.0, 1.0);
-            moved = true;
-        }
-        let mut mesh = egui::Mesh::default();
-        let n = PICKER_CELLS;
-        for row in 0..=n {
-            for col in 0..=n {
-                let (s, v) = (col as f32 / n as f32, 1.0 - row as f32 / n as f32);
-                let at = pos2(
-                    square.left() + s * square.width(),
-                    square.top() + (1.0 - v) * square.height(),
-                );
-                mesh.colored_vertex(at, fill(hsva.h, s, v));
-            }
-        }
-        let corner = |row: usize, col: usize| (row * (n + 1) + col) as u32;
-        for row in 0..n {
-            for col in 0..n {
-                let (a, b) = (corner(row, col), corner(row, col + 1));
-                let (c, d) = (corner(row + 1, col + 1), corner(row + 1, col));
-                mesh.add_triangle(a, b, c);
-                mesh.add_triangle(a, c, d);
-            }
-        }
-        ui.painter().add(egui::Shape::mesh(mesh));
-        let at = pos2(
-            square.left() + hsva.s * square.width(),
-            square.top() + (1.0 - hsva.v) * square.height(),
-        );
-        ui.painter()
-            .circle_stroke(at, THUMB / 2.0, egui::Stroke::new(3.0, Color32::BLACK));
-        ui.painter()
-            .circle_stroke(at, THUMB / 2.0, egui::Stroke::new(1.5, Color32::WHITE));
-        ui.add_space(8.0);
-
-        let (row, _) = ui.allocate_exact_size(vec2(width, TOUCH), Sense::hover());
-        let (strip, button) = row.split_left_right_at_x(row.right() - TOUCH - PAD);
-        let button = Rect::from_min_size(button.right_top() - vec2(TOUCH, 0.0), vec2(TOUCH, TOUCH));
-        let eyedropper = format!("{name} eyedropper");
-        let on = super::eyedropper::active_for(ui.ctx(), name);
-        let icon = Icon::Eyedropper;
-        if icon_button_at(ui, controls, button, &eyedropper, icon, on, true).clicked() {
-            super::eyedropper::start(ui.ctx(), name);
-        }
-        let hue = format!("{name} hue");
-        let resp = hit(
-            ui,
-            controls,
-            strip,
-            &hue,
-            Sense::click_and_drag(),
-            true,
-            None,
-        );
-        if let Some(pos) = resp.interact_pointer_pos()
-            && (resp.dragged() || resp.clicked() || resp.is_pointer_button_down_on())
-        {
-            hsva.h = ((pos.x - strip.left()) / strip.width()).clamp(0.0, 1.0);
-            moved = true;
-        }
-        let bar = strip.shrink2(vec2(0.0, 8.0));
-        let mut mesh = egui::Mesh::default();
-        for col in 0..=n {
-            let h = col as f32 / n as f32;
-            let x = bar.left() + h * bar.width();
-            mesh.colored_vertex(pos2(x, bar.top()), fill(h, 1.0, 1.0));
-            mesh.colored_vertex(pos2(x, bar.bottom()), fill(h, 1.0, 1.0));
-        }
-        for col in 0..n as u32 {
-            let at = 2 * col;
-            mesh.add_triangle(at, at + 1, at + 3);
-            mesh.add_triangle(at, at + 3, at + 2);
-        }
-        ui.painter().add(egui::Shape::mesh(mesh));
-        let x = bar.left() + hsva.h * bar.width();
-        let thumb = Rect::from_center_size(pos2(x, strip.center().y), vec2(8.0, TOUCH - 8.0));
-        ui.painter()
-            .rect_filled(thumb, theme::capsule(thumb), theme::TEXT);
-        ui.painter().rect_stroke(
-            thumb,
-            theme::capsule(thumb),
-            egui::Stroke::new(1.0, Color32::BLACK),
-            egui::StrokeKind::Outside,
-        );
-        if moved {
-            let [r, g, b] = hsva.to_srgb();
-            *color = [r, g, b, color[3]];
-        }
-        if alpha {
-            opacity_strip(ui, controls, name, color, width);
-        }
+    // The old color and the new color, in one capsule.
+    let (pair, _) = ui.allocate_exact_size(vec2(width, COMPARE), Sense::hover());
+    let (left, right) = pair.split_left_right_at_fraction(0.5);
+    let old_name = format!("{name} old");
+    if hit(ui, controls, left, &old_name, Sense::click(), true, None).clicked() {
+        *color = solid(old);
+        hsva = Hsva::from_srgb(rgb(color));
     }
-    let hex = format!("{name} hex");
-    let typed = key_field(
+    let r = (COMPARE / 2.0) as u8;
+    let side = |west: bool| CornerRadius {
+        nw: if west { r } else { 0 },
+        sw: if west { r } else { 0 },
+        ne: if west { 0 } else { r },
+        se: if west { 0 } else { r },
+    };
+    paint_color(ui.painter(), left, solid(old), side(true), COMPARE / 2.0);
+    ui.add_space(PICKER_GAP);
+
+    // The hex field, with the eyedropper at its right.
+    let (row, _) = ui.allocate_exact_size(vec2(width, TOUCH), Sense::hover());
+    let button = Rect::from_min_size(pos2(row.right() - TOUCH, row.top()), vec2(TOUCH, TOUCH));
+    let field = Rect::from_min_max(row.min, pos2(button.left() - PAD, row.bottom()));
+    let eyedropper = format!("{name} eyedropper");
+    let on = super::eyedropper::active_for(ui.ctx(), name);
+    ui.painter()
+        .circle_filled(button.center(), TOUCH / 2.0, theme::raise());
+    if icon_button_at(
         ui,
         controls,
+        button,
+        &eyedropper,
+        Icon::Eyedropper,
+        on,
+        true,
+    )
+    .clicked()
+    {
+        super::eyedropper::start(ui.ctx(), name);
+    }
+    let hex = format!("{name} hex");
+    let typed = key_field_at(
+        ui,
+        controls,
+        (field, false),
         &hex,
-        "Hex",
         "",
         &hex_text(*color),
         Keys::Hex,
@@ -2455,8 +2418,259 @@ fn picker(
         *color = typed;
         hsva = Hsva::from_srgb(rgb(&typed));
     }
+    ui.add_space(PICKER_GAP);
+
+    // The keypad of a field takes the place of the square and the strips,
+    // unless the field shows its keypad itself.
+    let placed = key_edit(ui.ctx()).is_some_and(|edit| !edit.placed);
+    let strips = if alpha { 2.0 * TOUCH } else { TOUCH };
+    if !(placed && keypad(ui, controls, PICKER_SQUARE + PICKER_GAP + strips)) {
+        if hsv_square(ui, controls, name, &mut hsva, width)
+            | hue_strip(ui, controls, name, &mut hsva, width)
+        {
+            let [r, g, b] = hsva.to_srgb();
+            *color = [r, g, b, color[3]];
+        }
+        if alpha {
+            opacity_strip(ui, controls, name, color, width);
+        }
+    }
+
+    if !recent.is_empty() {
+        ui.add_space(PICKER_GAP - 4.0);
+        form_label(ui, "Recent");
+        let cols = ((width + RECENT_GAP) / (TOUCH + RECENT_GAP))
+            .floor()
+            .max(1.0) as usize;
+        let rows = recent.len().div_ceil(cols);
+        let height = rows as f32 * (TOUCH + RECENT_GAP) - RECENT_GAP;
+        let (grid, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        for (i, &c) in recent.iter().enumerate() {
+            let at = grid.min
+                + vec2(
+                    (i % cols) as f32 * (TOUCH + RECENT_GAP),
+                    (i / cols) as f32 * (TOUCH + RECENT_GAP),
+                );
+            let cell = Rect::from_min_size(at, vec2(TOUCH, TOUCH));
+            let swatch_name = format!("Recent color {}", i + 1);
+            if hit(ui, controls, cell, &swatch_name, Sense::click(), true, None).clicked() {
+                *color = solid(c);
+                hsva = Hsva::from_srgb(rgb(color));
+            }
+            let dot = Rect::from_center_size(cell.center(), vec2(RECENT, RECENT));
+            let round = CornerRadius::same((RECENT / 2.0) as u8);
+            paint_color(ui.painter(), dot, solid(c), round, RECENT / 2.0);
+            paint_outline(ui.painter(), dot, RECENT / 2.0);
+        }
+    }
+    ui.add_space(4.0);
+
+    // The new color is painted last, so it shows the changes of this frame.
+    paint_color(ui.painter(), right, *color, side(false), COMPARE / 2.0);
+    let seam = egui::Stroke::new(1.0, theme::divider());
+    ui.painter().vline(pair.center().x, pair.y_range(), seam);
+    paint_outline(ui.painter(), pair, COMPARE / 2.0);
     ui.data_mut(|data| data.insert_temp(id, (hsva, rgb(color))));
     *color != before
+}
+
+/// Paints `color` over `rect` with `corners`, over a checkerboard of cells
+/// of the size `cell` if it has alpha.
+fn paint_color(
+    painter: &egui::Painter,
+    rect: Rect,
+    color: [u8; 4],
+    corners: CornerRadius,
+    cell: f32,
+) {
+    let [r, g, b, a] = color;
+    if a < 255 {
+        paint_checker_in(painter, rect, cell, corners);
+    }
+    let fill = Color32::from_rgba_unmultiplied(r, g, b, a);
+    painter.rect_filled(rect, corners, fill);
+}
+
+/// Paints the thin outline of a swatch with corners of `radius`.
+fn paint_outline(painter: &egui::Painter, rect: Rect, radius: f32) {
+    let stroke = egui::Stroke::new(1.0, theme::divider());
+    painter.rect_stroke(rect, radius, stroke, egui::StrokeKind::Inside);
+}
+
+/// The distance from a side of a shape with round corners of `radius` to
+/// its edge, at the distance `along` from the end of that side.
+fn corner_inset(radius: f32, along: f32) -> f32 {
+    if along >= radius {
+        return 0.0;
+    }
+    let d = radius - along;
+    radius - (radius * radius - d * d).max(0.0).sqrt()
+}
+
+/// The places along a length from 0 to `length` for the vertices of a mesh
+/// with round ends of `radius`: dense near each end, so the curve is
+/// smooth, and `cells` even steps between.
+fn mesh_steps(length: f32, radius: f32, cells: usize) -> Vec<f32> {
+    const CURVE: usize = 8;
+    let radius = radius.min(length / 2.0);
+    let mut steps: Vec<f32> = (0..CURVE)
+        .map(|i| radius * (1.0 - (i as f32 / CURVE as f32 * std::f32::consts::FRAC_PI_2).cos()))
+        .collect();
+    steps.extend((0..=cells).map(|i| radius + (length - 2.0 * radius) * i as f32 / cells as f32));
+    let ends: Vec<f32> = (0..CURVE).rev().map(|i| length - steps[i]).collect();
+    steps.extend(ends);
+    steps
+}
+
+/// A mesh that fills `rect` with round corners of `radius`, colored by
+/// `color` at each place, from 0 to 1 across and down.
+fn rounded_mesh(rect: Rect, radius: f32, color: impl Fn(f32, f32) -> Color32) -> egui::Mesh {
+    let ys = mesh_steps(rect.height(), radius, PICKER_CELLS);
+    let n = PICKER_CELLS;
+    let mut mesh = egui::Mesh::default();
+    for &y in &ys {
+        let along = y.min(rect.height() - y);
+        let inset = corner_inset(radius, along);
+        let (x0, x1) = (inset, rect.width() - inset);
+        for col in 0..=n {
+            let x = x0 + (x1 - x0) * col as f32 / n as f32;
+            let at = rect.min + vec2(x, y);
+            mesh.colored_vertex(at, color(x / rect.width(), y / rect.height()));
+        }
+    }
+    let corner = |row: usize, col: usize| (row * (n + 1) + col) as u32;
+    for row in 0..ys.len() - 1 {
+        for col in 0..n {
+            let (a, b) = (corner(row, col), corner(row, col + 1));
+            let (c, d) = (corner(row + 1, col + 1), corner(row + 1, col));
+            mesh.add_triangle(a, b, c);
+            mesh.add_triangle(a, c, d);
+        }
+    }
+    mesh
+}
+
+/// A mesh that fills the capsule `rect`, colored by `color` at each place,
+/// from 0 at the left to 1 at the right.
+fn capsule_mesh(rect: Rect, color: impl Fn(f32) -> Color32) -> egui::Mesh {
+    let radius = rect.height() / 2.0;
+    let mut mesh = egui::Mesh::default();
+    let xs = mesh_steps(rect.width(), radius, PICKER_CELLS * 2);
+    for &x in &xs {
+        let along = x.min(rect.width() - x);
+        let half = radius - corner_inset(radius, along);
+        let c = color(x / rect.width());
+        let mid = rect.center().y;
+        mesh.colored_vertex(pos2(rect.left() + x, mid - half), c);
+        mesh.colored_vertex(pos2(rect.left() + x, mid + half), c);
+    }
+    for i in 0..xs.len() as u32 - 1 {
+        let at = 2 * i;
+        mesh.add_triangle(at, at + 1, at + 3);
+        mesh.add_triangle(at, at + 3, at + 2);
+    }
+    mesh
+}
+
+/// The place from 0 to 1 of `x` on a strip, between its ends.
+fn strip_place(strip: Rect, x: f32) -> f32 {
+    let length = (strip.width() - 2.0 * STRIP_END).max(1.0);
+    ((x - strip.left() - STRIP_END) / length).clamp(0.0, 1.0)
+}
+
+/// Paints the knob of a strip at the place `t`, as the knob of a slider.
+fn paint_strip_knob(ui: &egui::Ui, id: egui::Id, strip: Rect, t: f32, held: bool) {
+    let x = strip.left() + STRIP_END + t * (strip.width() - 2.0 * STRIP_END);
+    vale_shell::pad::number::paint_knob(ui, id, strip, x, held);
+}
+
+/// The square of saturation and value of the color picker. Returns true if
+/// a tap or a drag set the saturation and the value.
+fn hsv_square(
+    ui: &mut egui::Ui,
+    controls: &mut Controls,
+    name: &str,
+    hsva: &mut egui::ecolor::Hsva,
+    width: f32,
+) -> bool {
+    let (square, _) = ui.allocate_exact_size(vec2(width, PICKER_SQUARE), Sense::hover());
+    let shade = format!("{name} shade");
+    let resp = hit(
+        ui,
+        controls,
+        square,
+        &shade,
+        Sense::click_and_drag(),
+        true,
+        None,
+    );
+    let mut moved = false;
+    if let Some(pos) = resp.interact_pointer_pos()
+        && (resp.dragged() || resp.clicked() || resp.is_pointer_button_down_on())
+    {
+        hsva.s = ((pos.x - square.left()) / square.width()).clamp(0.0, 1.0);
+        hsva.v = (1.0 - (pos.y - square.top()) / square.height()).clamp(0.0, 1.0);
+        moved = true;
+    }
+    let h = hsva.h;
+    let fill = |s: f32, y: f32| Color32::from(egui::ecolor::Hsva::new(h, s, 1.0 - y, 1.0));
+    let painter = ui.painter();
+    painter.add(egui::Shape::mesh(rounded_mesh(
+        square,
+        theme::TILE_RADIUS,
+        fill,
+    )));
+    paint_outline(painter, square, theme::TILE_RADIUS);
+    let at = pos2(
+        square.left() + hsva.s * square.width(),
+        square.top() + (1.0 - hsva.v) * square.height(),
+    );
+    let held = resp.is_pointer_button_down_on();
+    let radius = THUMB / 2.0 + if held { 2.0 } else { 0.0 };
+    let current = Color32::from(egui::ecolor::Hsva::new(h, hsva.s, hsva.v, 1.0));
+    painter.circle_filled(
+        at + vec2(0.0, 1.5),
+        radius + 1.0,
+        Color32::from_black_alpha(70),
+    );
+    painter.circle_filled(at, radius, theme::TEXT);
+    painter.circle_filled(at, radius - 3.0, current);
+    ui.add_space(PICKER_GAP);
+    moved
+}
+
+/// The strip of hues of the color picker. Returns true if a tap or a drag
+/// set the hue.
+fn hue_strip(
+    ui: &mut egui::Ui,
+    controls: &mut Controls,
+    name: &str,
+    hsva: &mut egui::ecolor::Hsva,
+    width: f32,
+) -> bool {
+    let (row, _) = ui.allocate_exact_size(vec2(width, TOUCH), Sense::hover());
+    let hue = format!("{name} hue");
+    let resp = hit(ui, controls, row, &hue, Sense::click_and_drag(), true, None);
+    let strip = Rect::from_center_size(row.center(), vec2(row.width(), STRIP));
+    let mut moved = false;
+    if let Some(pos) = resp.interact_pointer_pos()
+        && (resp.dragged() || resp.clicked() || resp.is_pointer_button_down_on())
+    {
+        hsva.h = strip_place(strip, pos.x);
+        moved = true;
+    }
+    let length = strip.width();
+    let fill = |t: f32| {
+        // The hue at a place of the mesh, so the hue at the handle matches.
+        let x = t * length;
+        let h = ((x - STRIP_END) / (length - 2.0 * STRIP_END)).clamp(0.0, 1.0);
+        Color32::from(egui::ecolor::Hsva::new(h, 1.0, 1.0, 1.0))
+    };
+    ui.painter()
+        .add(egui::Shape::mesh(capsule_mesh(strip, fill)));
+    let held = resp.is_pointer_button_down_on();
+    paint_strip_knob(ui, resp.id, strip, hsva.h, held);
+    moved
 }
 
 /// The strip of opacities of the color picker: the color from transparent
@@ -2481,37 +2695,27 @@ fn opacity_strip(
         true,
         None,
     );
+    let strip = Rect::from_center_size(strip.center(), vec2(strip.width(), STRIP));
     if let Some(pos) = resp.interact_pointer_pos()
         && (resp.dragged() || resp.clicked() || resp.is_pointer_button_down_on())
     {
-        let t = ((pos.x - strip.left()) / strip.width()).clamp(0.0, 1.0);
-        color[3] = (t * 255.0).round() as u8;
+        color[3] = (strip_place(strip, pos.x) * 255.0).round() as u8;
     }
-    let bar = strip.shrink2(vec2(0.0, 8.0));
     let painter = ui.painter();
-    paint_checker(painter, bar, bar.height() / 2.0, 0);
+    let round = CornerRadius::same((STRIP / 2.0) as u8);
+    paint_checker_in(painter, strip, STRIP / 2.0, round);
     let [r, g, b, a] = *color;
-    let mut mesh = egui::Mesh::default();
-    let clear = Color32::from_rgba_unmultiplied(r, g, b, 0);
-    let solid = Color32::from_rgb(r, g, b);
-    mesh.colored_vertex(bar.left_top(), clear);
-    mesh.colored_vertex(bar.left_bottom(), clear);
-    mesh.colored_vertex(bar.right_top(), solid);
-    mesh.colored_vertex(bar.right_bottom(), solid);
-    mesh.add_triangle(0, 1, 3);
-    mesh.add_triangle(0, 3, 2);
-    painter.add(egui::Shape::mesh(mesh));
-    let x = bar.left() + a as f32 / 255.0 * bar.width();
-    let thumb = Rect::from_center_size(pos2(x, strip.center().y), vec2(8.0, TOUCH - 8.0));
-    painter.rect_filled(thumb, theme::capsule(thumb), theme::TEXT);
-    painter.rect_stroke(
-        thumb,
-        theme::capsule(thumb),
-        egui::Stroke::new(1.0, Color32::BLACK),
-        egui::StrokeKind::Outside,
-    );
+    let length = strip.width();
+    let fill = |t: f32| {
+        let x = t * length;
+        let t = ((x - STRIP_END) / (length - 2.0 * STRIP_END)).clamp(0.0, 1.0);
+        Color32::from_rgba_unmultiplied(r, g, b, (t * 255.0).round() as u8)
+    };
+    painter.add(egui::Shape::mesh(capsule_mesh(strip, fill)));
+    let held = resp.is_pointer_button_down_on();
+    paint_strip_knob(ui, resp.id, strip, a as f32 / 255.0, held);
     let percent = format!("{}%", (a as f32 / 2.55).round());
-    painter.text(
+    ui.painter().text(
         label.right_center(),
         Align2::RIGHT_CENTER,
         percent,

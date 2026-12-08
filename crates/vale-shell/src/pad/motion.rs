@@ -302,6 +302,14 @@ pub fn keep_with(ctx: &egui::Context, layer: LayerId, origin: Pos2, exit: Exit) 
     });
 }
 
+/// True while the picture of a card that closed before the last frame
+/// leaves the screen.
+pub fn exiting(ctx: &egui::Context) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    let pictures: Vec<Picture> = ctx.data(|d| d.get_temp(pictures_id())).unwrap_or_default();
+    pictures.iter().any(|p| p.pass + 1 < pass)
+}
+
 /// Keeps the pictures of the cards of this frame, and paints each card
 /// that closed in this frame or a frame before as it shrinks and fades
 /// out. The UI calls this after it draws everything else.

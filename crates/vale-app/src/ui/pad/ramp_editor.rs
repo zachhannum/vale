@@ -7,7 +7,7 @@ use super::geometry::TOUCH;
 use super::icons::Icon;
 use super::theme;
 use super::widgets::{self, Controls, PANEL_ROW};
-use super::{Page, raster};
+use super::{Page, color_page, raster};
 use crate::ramps::DraftFrom;
 use crate::ui::AppState;
 
@@ -28,8 +28,6 @@ pub const MOVE_UP: &str = "Move up";
 pub const MOVE_DOWN: &str = "Move down";
 pub const REMOVE_COLOR: &str = "Remove color";
 pub const SAVE_RAMP: &str = "Save ramp";
-/// The name of the color picker of the selected color.
-pub const PICKED_COLOR: &str = "Ramp color";
 
 /// The width of the tap area of a swatch, at the left of its label field.
 const SWATCH_AREA: f32 = 80.0;
@@ -79,8 +77,9 @@ enum Change {
     Reverse,
 }
 
-/// The body of the page. A tap on a swatch selects its row, and the color
-/// picker and the buttons of the row show below it. With a sea level, a
+/// The body of the page. A tap on a swatch selects its row, shows the
+/// buttons of the row below it, and opens the picker page of its color.
+/// With a sea level, a
 /// line between two colors shows it, with the buttons that move it. "Save
 /// ramp" adds the ramp, or replaces the ramp that the draft edits, and
 /// opens the page of the color ramps.
@@ -144,8 +143,17 @@ pub fn body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         let bottom = ui.cursor().top();
         let area = Rect::from_x_y_ranges(left..=left + SWATCH_AREA, top..=bottom);
         let selected = draft.selected == Some(i);
-        if widgets::tap_area(ui, controls, area, &color_name(i), true).clicked() {
-            draft.selected = (!selected).then_some(i);
+        let key = egui::Id::new(("ramp color", i));
+        let pages = &mut state.pad.color_page;
+        let color = widgets::opaque(draft.colors[i]);
+        let name = color_name(i);
+        let tap = widgets::tap_area(ui, controls, area, &name, true);
+        if tap.clicked() {
+            draft.selected = Some(i);
+        }
+        let picked = color_page::field(ui, controls, pages, (key, &name), (color, false), &tap);
+        if let Some([r, g, b, _]) = picked {
+            draft.colors[i] = [r, g, b];
         }
         let swatch = Rect::from_center_size(pos2(left + 28.0, area.center().y), vec2(40.0, 28.0));
         let [r, g, b] = draft.colors[i];
@@ -170,8 +178,6 @@ pub fn body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         if draft.selected != Some(i) {
             continue;
         }
-        ui.add_space(4.0);
-        widgets::color_picker(ui, controls, PICKED_COLOR, &mut draft.colors[i]);
         ui.add_space(4.0);
         if widgets::text_row(ui, controls, MOVE_UP, 0.0, false, i > 0).clicked() {
             change = Some(Change::Up(i));

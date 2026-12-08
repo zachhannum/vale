@@ -193,6 +193,9 @@ pub struct DockUi<P> {
     pub heights: HashMap<&'static str, f32>,
     /// The key of a page that opens at the top in the next frame.
     pub scroll_top: Option<&'static str>,
+    /// The dock is away for a moment: it slides off the edge as a hidden
+    /// dock does, with no grip, and keeps its state.
+    pub away: bool,
 }
 
 impl<P> Default for DockUi<P> {
@@ -204,6 +207,7 @@ impl<P> Default for DockUi<P> {
             width_drag: None,
             heights: HashMap::new(),
             scroll_top: None,
+            away: false,
         }
     }
 }
@@ -380,29 +384,35 @@ pub fn edge_content(rect: Rect, screen: Rect, left: f32, right: f32) -> Rect {
 }
 
 /// The dock at the right edge, and the grip of a collapsed dock unless
-/// `grip` is false.
+/// `grip` is false. Returns true if the dock is on the screen.
 pub fn show<H: DockHost>(
     ctx: &egui::Context,
     host: &mut H,
     controls: &mut Controls,
     area: &DockArea,
     grip: bool,
-) {
+) -> bool {
     if !begin(ctx, host) {
-        return;
+        return false;
     }
-    track_swipe(ctx, host, area.dock.width());
+    let away = host.dock_ui().away;
+    if away {
+        host.dock_ui_mut().menu = None;
+    } else {
+        track_swipe(ctx, host, area.dock.width());
+    }
     let slide = slide(ctx, host, area.dock.width());
     if slide < 1.0 {
         show_dock(ctx, host, controls, area, slide);
     }
     if host.dock().collapsed {
         host.dock_ui_mut().menu = None;
-        if grip {
+        if grip && !away {
             edge_tab(ctx, host, controls, area, slide);
         }
     }
     pane_menu(ctx, host, controls);
+    slide < 1.0
 }
 
 /// The start of a frame of the dock. Returns false if the dock has no
@@ -425,11 +435,14 @@ pub fn begin<H: DockHost>(ctx: &egui::Context, host: &mut H) -> bool {
 
 /// How far the dock is off the right edge, from 0 on the screen to 1 off
 /// it. During a swipe, the dock moves with the finger, and after the swipe
-/// it springs on from there with the speed of the finger. `width` is the
-/// width of the dock.
+/// it springs on from there with the speed of the finger. A dock that is
+/// away slides off. `width` is the width of the dock.
 fn slide<H: DockHost>(ctx: &egui::Context, host: &H, width: f32) -> f32 {
-    let collapsed = host.dock().collapsed;
     let id = slide_id(host);
+    if host.dock_ui().away {
+        return motion::value(ctx, id, 1.0, motion::SNAPPY);
+    }
+    let collapsed = host.dock().collapsed;
     if let Some(DockDrag::Swipe { dx, .. }) = host.dock_ui().drag {
         // The header stays under the finger, so the dock keeps the drag.
         let at = swipe_at(dx, width);
@@ -810,7 +823,7 @@ fn show_dock<H: DockHost>(
         .map(|p| Rect::from_min_size(p.rect.min, vec2(p.rect.width(), ROW)))
         .collect();
     ctx.data_mut(|d| d.insert_temp(egui::Id::new(HEADERS), headers));
-    if !host.dock().collapsed {
+    if !host.dock().collapsed && !host.dock_ui().away {
         host.dock_ui_mut().rect = Some(rect);
     }
     for (i, out) in actions.into_iter().rev() {

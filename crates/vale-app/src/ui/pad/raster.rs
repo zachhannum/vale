@@ -8,14 +8,15 @@ use eframe::egui::{self, Align2, Order, Pos2, Rect, Sense, Vec2, pos2, vec2};
 use vale_store::{BlendMode, FrameId, Hillshade, LayerId, RasterDisplay, RasterId, Smoothing};
 use vale_terrain::{Bands, MAX_BANDS, Part, Round, StopLine};
 
+use super::color_page::{self, ColorPages, Host};
 use super::geometry::{PAD, Rects, TOUCH};
 use super::icons::Icon;
-use super::list;
 use super::number::Number;
 use super::stops;
 use super::theme;
 use super::widgets::{self, Controls, PANEL_ROW};
 use super::{Page, Panel};
+use super::{list, motion};
 use crate::areas::{FrameBins, FrameKey};
 use crate::globe::preview::{LAKE_KM2, LAKE_KM2_RANGE};
 use crate::ui::{Action, AppState, RampApply, RampSource, elevation, gradient};
@@ -30,8 +31,6 @@ pub const STOP_VALUE: &str = "Stop value";
 /// custom color of the line at its lower edge.
 pub const FILL_COLOR: &str = "Fill";
 pub const LINE_COLOR: &str = "Line color";
-/// The name of the open color picker of the card of a band.
-pub const COLOR: &str = "Color";
 /// The name of the field of the band name in the card of a band.
 pub const BAND_NAME: &str = "Band name";
 /// The switch, the weight, and the color source of the line at the lower
@@ -148,9 +147,6 @@ pub struct StyleState {
     /// After a swipe, the layer and the bits of the selected bands other
     /// than the band of the card.
     pub more: Option<(RasterId, u32)>,
-    /// The color of the selected band whose picker is open. `None` in the
-    /// last field: no picker is open.
-    side: Option<(RasterId, usize, Option<Paint>)>,
     /// The layer, the selected band, the left of its row, and the histogram
     /// and the list of the bands in this frame.
     anchor: Option<(RasterId, usize, Pos2, Rect)>,
@@ -194,25 +190,11 @@ pub struct StyleState {
     /// The weight of the areas that the user chose for Area. `None`:
     /// `START_BALANCE`.
     ramp_balance: Option<f64>,
-    /// The layer whose color picker of the shade color is open.
-    shade_color: Option<RasterId>,
-    /// The color picker of the shade color showed in this frame.
-    shade_shown: bool,
 }
 
-impl StyleState {
-    /// Closes the color picker of the selected band.
-    pub fn forget_color(&mut self) {
-        self.side = None;
-    }
-}
-
-/// A color of the card of a band.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Paint {
-    Fill,
-    Line,
-}
+/// The id of the card of the selected band, which is the host of its
+/// picker page.
+pub const STOP_CARD: &str = "pad-stop";
 
 /// The heading of a section of a panel.
 pub fn heading(ui: &mut egui::Ui, text: &str) {
@@ -436,7 +418,7 @@ pub fn stops_body(
         ui.ctx().request_repaint();
     }
     if (selected, more) != before {
-        style.side = None;
+        state.pad.color_page.close_in(Host::Card(STOP_CARD));
     }
     style.more = more.map(|m| (id, m));
     // The card hides while a finger drags a stop, so that the globe shows.
@@ -791,7 +773,7 @@ pub fn blend_rows(
 
 /// The page of the hillshade of the Layers panel: the switch, and while the
 /// hillshade is on, its opacity, its highlights, its light, its relief, and
-/// its shade color. A tap on the shade color opens a color picker below it.
+/// its shade color. A tap on the shade color opens its picker page.
 pub fn hillshade_body(
     ui: &mut egui::Ui,
     state: &mut AppState,
@@ -852,37 +834,17 @@ pub fn hillshade_body(
         state.set_raster_hillshade_exaggeration(id, relief as f32);
     }
 
-    let open = state.pad.style.shade_color == Some(id);
-    let row = widgets::color_row(
+    let color = widgets::color_field(
         ui,
         controls,
+        &mut state.pad.color_page,
         HILLSHADE_COLOR,
+        ("hillshade", id),
         widgets::opaque(hillshade.color),
-        open,
+        false,
     );
-    if row.clicked() {
-        state.pad.style.shade_color = (!open).then_some(id);
-        if open {
-            widgets::close_keypad(ui.ctx());
-        }
-    }
-    if state.pad.style.shade_color == Some(id) {
-        ui.add_space(4.0);
-        let mut color = hillshade.color;
-        if widgets::color_picker(ui, controls, HILLSHADE_COLOR, &mut color) {
-            state.set_raster_hillshade_color(id, color);
-        }
-        state.pad.style.shade_shown = true;
-    }
-}
-
-/// Closes the color picker of the shade color when it did not show in this
-/// frame, with the keypad of its field.
-pub fn shade_color_frame(ctx: &egui::Context, state: &mut AppState) {
-    let style = &mut state.pad.style;
-    let shown = std::mem::take(&mut style.shade_shown);
-    if !shown && style.shade_color.take().is_some() {
-        widgets::close_keypad(ctx);
+    if let Some([r, g, b, _]) = color {
+        state.set_raster_hillshade_color(id, [r, g, b]);
     }
 }
 
@@ -1023,7 +985,10 @@ pub fn note(ui: &mut egui::Ui, text: &str) {
 /// their stops. The card is at the left of the panel, next to the
 /// row of the band. Above a sheet, the card is above the list. A touch
 /// outside the card, the histogram, and the list closes the card. The card
-/// hides during a drag on the value of a stop.
+/// hides during a drag on the value of a stop. A tap on a color row shows
+/// its picker page in place of the groups, and the card follows the height
+/// of what it shows. The card is away while the eyedropper is on, and it
+/// keeps what it shows.
 pub fn band_card(
     ctx: &egui::Context,
     state: &mut AppState,
@@ -1031,6 +996,10 @@ pub fn band_card(
     rects: &Rects,
 ) {
     state.pad.style.card = None;
+    if super::eyedropper::active(ctx) {
+        state.pad.style.anchor = None;
+        return;
+    }
     let Some((id, index, at, gradient)) = state.pad.style.anchor.take() else {
         // The keypad of a field of the card closes with the card.
         if state.pad.style.stop.take().is_some() {
@@ -1038,7 +1007,8 @@ pub fn band_card(
         }
         return;
     };
-    if state.pad.style.stop.replace((id, index)) != Some((id, index)) {
+    let new = state.pad.style.stop.replace((id, index)) != Some((id, index));
+    if new {
         widgets::close_keypad(ctx);
     }
     let panel = state.pad.panels.iter().find(|(p, _)| *p == Panel::Layers);
@@ -1066,108 +1036,210 @@ pub fn band_card(
     };
     let guess = PANEL_ROW * rows + 196.0 + 16.0;
     let height = state.pad.style.height.unwrap_or(guess) + 2.0 * CARD_PAD;
+    let spring = egui::Id::new("pad-stop-height");
+    if new {
+        motion::set(ctx, spring, height);
+    }
+    let shown = motion::points(ctx, spring, height, motion::SNAPPY);
 
-    let (rect, origin) = place(rects, panel, at, gradient, height);
-    let key = "pad-stop";
+    let (rect, origin) = place(rects, panel, at, gradient, shown);
+    // The card scrolls only if what it shows does not fit on the screen.
     let fits = state
         .pad
         .style
         .height
-        .map(|_| rect.height() >= height - 0.5);
+        .map(|_| place(rects, panel, at, gradient, height).0.height() >= height - 0.5);
     state.pad.style.card = Some(rect);
 
     let menu = widgets::edit_menu_rect(ctx).unwrap_or(Rect::NOTHING);
     if pressed_outside(ctx, rect, gradient) && pressed_outside(ctx, menu, Rect::NOTHING) {
         state.globe.preview.selected = None;
         state.pad.style.more = None;
-        state.pad.style.side = None;
         state.pad.style.card = None;
         return;
     }
 
     let backdrop = state.globe.backdrop();
+    let recent = color_page::recent(state);
     let style = &mut state.pad.style;
+    let pages = &mut state.pad.color_page;
     let Some(bands) = state.globe.bands_mut(id) else {
         return;
     };
+    let host = Host::Card(STOP_CARD);
     let mut removed = false;
     let radius = theme::CARD_RADIUS.into();
     // The card grows from the edge next to its row.
     let order = Order::Foreground;
-    widgets::card_from(ctx, backdrop, key, rect, order, radius, origin, |ui| {
-        let inner = rect.shrink(CARD_PAD);
-        let layout = egui::Layout::top_down(egui::Align::Min);
-        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
-        let ui = &mut ui;
-        // A card that is taller than the room on the screen scrolls. A card
-        // that fits has no scroll bar over its controls.
-        let scroll = egui::ScrollArea::vertical()
-            .id_salt("pad-stop-scroll")
-            .vscroll(fits.is_none_or(|fits| !fits))
-            .max_height(inner.height())
-            .auto_shrink([false, true]);
-        scroll.show(ui, |ui| {
-            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-            let start = ui.cursor().top();
-            if several {
-                removed = several_bands(ui, controls, bands, style, id, index, all);
-                style.height = Some(ui.cursor().top() - start);
-                return;
-            }
-
-            let mut name = bands.name(index).to_owned();
-            let field = widgets::text_field(ui, controls, BAND_NAME, "Name", None, &mut name, true);
-            if field.changed() {
-                bands.set_name(index, &name);
-            }
-            let mut open = open_paint(style, id, index);
-            let mut line = bands.stops()[index].line;
-            if !lowest {
-                if fixed {
-                    let span = bands.max() - bands.min();
-                    let value = bands.stops()[index].value;
-                    widgets::value_row(ui, "Value", &world::value_text(value, span, &unit));
-                } else {
-                    value_field(ui, controls, bands, index, &unit);
-                    card_keypad(ui, controls, open, STOP_VALUE);
+    widgets::card_from(
+        ctx,
+        backdrop,
+        STOP_CARD,
+        rect,
+        order,
+        radius,
+        origin,
+        |ui| {
+            let inner = rect.shrink(CARD_PAD);
+            let layout = egui::Layout::top_down(egui::Align::Min);
+            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
+            let ui = &mut ui;
+            // A card that is taller than the room on the screen scrolls. A card
+            // that fits has no scroll bar over its controls.
+            let scroll = egui::ScrollArea::vertical()
+                .id_salt("pad-stop-scroll")
+                .vscroll(fits.is_none_or(|fits| !fits))
+                .max_height(inner.height())
+                .auto_shrink([false, true]);
+            scroll.show(ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                let start = ui.cursor().top();
+                let card = Card {
+                    id,
+                    index,
+                    all,
+                    lowest,
+                    fixed,
+                    unit: &unit,
+                };
+                let paged = pages.of(host).map(|page| page.name.clone());
+                pages.host = Some(host);
+                match paged {
+                    Some(name) => {
+                        let back = match several {
+                            true => format!("{} bands", all.count_ones()),
+                            false if bands.name(index).is_empty() => "Band".to_owned(),
+                            false => bands.name(index).to_owned(),
+                        };
+                        if back_row(ui, controls, &back, &name) {
+                            pages.close();
+                        } else {
+                            color_page::page_with(ui, controls, pages, &recent);
+                        }
+                        style.height = Some(ui.cursor().top() - start);
+                        // The groups run out of sight, so that their rows apply
+                        // the color that the page picks.
+                        color_page::hidden(ui, |ui, controls| {
+                            groups(ui, controls, pages, bands, &card);
+                        });
+                    }
+                    None => {
+                        removed = groups(ui, controls, pages, bands, &card);
+                        style.height = Some(ui.cursor().top() - start);
+                    }
                 }
-            }
-            divider(ui);
-            let fill = bands.colors()[index];
-            if let Some(fill) = color_group(ui, controls, &mut open, Paint::Fill, fill, false) {
-                bands.set_color(index, fill);
-            }
-            if !lowest {
-                divider(ui);
-                if line_group(ui, controls, &mut open, &mut line) {
-                    bands.set_line(index, line);
-                }
-            }
-            style.side = Some((id, index, open));
-            if !fixed {
-                divider(ui);
-                let (row, _) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
-                let resp = widgets::tap_area(ui, controls, row, REMOVE_STOP, true);
-                if resp.is_pointer_button_down_on() {
-                    let back = row.shrink(widgets::HIGHLIGHT_INSET);
-                    ui.painter()
-                        .rect_filled(back, theme::row_radius(back), theme::raise());
-                }
-                let at = pos2(row.left(), row.center().y);
-                let text = REMOVE_STOP;
-                ui.painter()
-                    .text(at, Align2::LEFT_CENTER, text, theme::body(), theme::WARN);
-                removed = resp.clicked() && bands.remove(index);
-            }
-            style.height = Some(ui.cursor().top() - start);
-        });
-    });
+                pages.host = None;
+            });
+        },
+    );
+    if new && let Some(height) = state.pad.style.height {
+        motion::set(ctx, spring, height + 2.0 * CARD_PAD);
+    }
     if removed {
         state.globe.preview.selected = None;
         state.pad.style.more = None;
-        state.pad.style.side = None;
     }
+}
+
+/// The band of the card of the selected band, and what it shows.
+struct Card<'a> {
+    id: RasterId,
+    /// The band of the card.
+    index: usize,
+    /// The selected bands, as bits.
+    all: u32,
+    lowest: bool,
+    fixed: bool,
+    unit: &'a str,
+}
+
+/// A row with a back button named for `back` and the title `title`.
+/// Returns true if the user tapped the button.
+fn back_row(ui: &mut egui::Ui, controls: &mut Controls, back: &str, title: &str) -> bool {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let button = Rect::from_min_size(
+        pos2(row.left() - 8.0, row.center().y - TOUCH / 2.0),
+        vec2(TOUCH, TOUCH),
+    );
+    let name = format!("Back to {back}");
+    let tap = widgets::icon_button_at(ui, controls, button, &name, Icon::Back, false, true);
+    let at = pos2(button.right() + 4.0, row.center().y);
+    ui.painter()
+        .text(at, Align2::LEFT_CENTER, title, theme::title(), theme::TEXT);
+    tap.clicked()
+}
+
+/// The groups of the card of the selected band: the name and the value of
+/// one band, or the number of the selected bands, then the Fill group, the
+/// Line group, and the button that removes the stops. Returns true if the
+/// button removed stops.
+fn groups(
+    ui: &mut egui::Ui,
+    controls: &mut Controls,
+    pages: &mut ColorPages,
+    bands: &mut Bands,
+    card: &Card,
+) -> bool {
+    let &Card {
+        id,
+        index,
+        all,
+        lowest,
+        fixed,
+        unit,
+    } = card;
+    if all.count_ones() > 1 {
+        return several_bands(ui, controls, pages, bands, id, index, all);
+    }
+    let mut name = bands.name(index).to_owned();
+    let field = widgets::text_field(ui, controls, BAND_NAME, "Name", None, &mut name, true);
+    if field.changed() {
+        bands.set_name(index, &name);
+    }
+    let mut line = bands.stops()[index].line;
+    if !lowest {
+        if fixed {
+            let span = bands.max() - bands.min();
+            let value = bands.stops()[index].value;
+            widgets::value_row(ui, "Value", &world::value_text(value, span, unit));
+        } else {
+            value_field(ui, controls, bands, index, unit);
+            widgets::keypad_below(ui, controls, STOP_VALUE);
+        }
+    }
+    divider(ui);
+    let fill = bands.colors()[index];
+    let key = (FILL_COLOR, id, index);
+    if let Some(fill) = color_group(ui, controls, pages, key, fill, false) {
+        bands.set_color(index, fill);
+    }
+    if !lowest {
+        divider(ui);
+        if line_group(ui, controls, pages, (id, index), &mut line) {
+            bands.set_line(index, line);
+        }
+    }
+    if fixed {
+        return false;
+    }
+    divider(ui);
+    remove_row(ui, controls, REMOVE_STOP) && bands.remove(index)
+}
+
+/// The row that removes the stops of the selected bands. Returns true if
+/// the user tapped it.
+fn remove_row(ui: &mut egui::Ui, controls: &mut Controls, name: &str) -> bool {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
+    let resp = widgets::tap_area(ui, controls, row, name, true);
+    if resp.is_pointer_button_down_on() {
+        let back = row.shrink(widgets::HIGHLIGHT_INSET);
+        ui.painter()
+            .rect_filled(back, theme::row_radius(back), theme::raise());
+    }
+    let at = pos2(row.left(), row.center().y);
+    ui.painter()
+        .text(at, Align2::LEFT_CENTER, name, theme::body(), theme::WARN);
+    resp.clicked()
 }
 
 /// The contents of the card of the selected bands `all`, as bits, with the
@@ -1179,8 +1251,8 @@ pub fn band_card(
 fn several_bands(
     ui: &mut egui::Ui,
     controls: &mut Controls,
+    pages: &mut ColorPages,
     bands: &mut Bands,
-    style: &mut StyleState,
     id: RasterId,
     index: usize,
     all: u32,
@@ -1189,10 +1261,10 @@ fn several_bands(
         .filter(|i| all & 1 << i != 0)
         .collect();
     heading(ui, &format!("{} bands", list.len()));
-    let mut open = open_paint(style, id, index);
     let fill = bands.colors()[index];
     let mixed = list.iter().any(|&i| bands.colors()[i] != fill);
-    if let Some(fill) = color_group(ui, controls, &mut open, Paint::Fill, fill, mixed) {
+    let key = (FILL_COLOR, id, index);
+    if let Some(fill) = color_group(ui, controls, pages, key, fill, mixed) {
         for &i in &list {
             bands.set_color(i, fill);
         }
@@ -1209,7 +1281,7 @@ fn several_bands(
         divider(ui);
         let before = bands.stops()[shown].line;
         let mut line = before;
-        if line_group(ui, controls, &mut open, &mut line) {
+        if line_group(ui, controls, pages, (id, index), &mut line) {
             for &i in &lined {
                 let mut to = bands.stops()[i].line;
                 merge_line(&mut to, before, line);
@@ -1217,28 +1289,12 @@ fn several_bands(
             }
         }
     }
-    style.side = Some((id, index, open));
     let removable: Vec<usize> = lined.into_iter().filter(|&i| !bands.fixed(i)).collect();
     if removable.is_empty() {
         return false;
     }
     divider(ui);
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_ROW), Sense::hover());
-    let resp = widgets::tap_area(ui, controls, row, REMOVE_STOPS, true);
-    if resp.is_pointer_button_down_on() {
-        let back = row.shrink(widgets::HIGHLIGHT_INSET);
-        ui.painter()
-            .rect_filled(back, theme::row_radius(back), theme::raise());
-    }
-    let at = pos2(row.left(), row.center().y);
-    ui.painter().text(
-        at,
-        Align2::LEFT_CENTER,
-        REMOVE_STOPS,
-        theme::body(),
-        theme::WARN,
-    );
-    if !resp.clicked() {
+    if !remove_row(ui, controls, REMOVE_STOPS) {
         return false;
     }
     // From the top, so that each index still names its stop.
@@ -1270,25 +1326,6 @@ fn merge_line(to: &mut StopLine, before: StopLine, after: StopLine) {
     }
 }
 
-/// The picker of the card of the band `index` that is open. A new card
-/// opens with no picker.
-fn open_paint(style: &StyleState, id: RasterId, index: usize) -> Option<Paint> {
-    match style.side {
-        Some((of, at, paint)) if of == id && at == index => paint,
-        _ => None,
-    }
-}
-
-/// The keypad of the field `name` of the card of a band. The field of a
-/// stepper or a slider has the name of its control and " value". An open picker
-/// shows the keypad in its place. With no picker open, the keypad is below
-/// the field.
-fn card_keypad(ui: &mut egui::Ui, controls: &mut Controls, open: Option<Paint>, name: &str) {
-    if open.is_none() {
-        widgets::keypad_below(ui, controls, name);
-    }
-}
-
 /// A line between two groups of the card of a band.
 fn divider(ui: &mut egui::Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 13.0), Sense::hover());
@@ -1296,79 +1333,62 @@ fn divider(ui: &mut egui::Ui) {
         .hline(rect.x_range(), rect.center().y, (1.0, theme::divider()));
 }
 
-/// The color row of `paint`, with its picker below it while it is open. A
-/// tap on the row opens its picker and closes the other picker, or closes
-/// its own picker. `mixed`: the selected bands have different colors.
-/// Returns the color if the user changed it.
+/// The color row `key.0` of the card of a band, which opens its picker
+/// page. `mixed`: the selected bands have different colors. Returns the
+/// color that the page picked.
 fn color_group(
     ui: &mut egui::Ui,
     controls: &mut Controls,
-    open: &mut Option<Paint>,
-    paint: Paint,
+    pages: &mut ColorPages,
+    key: (&'static str, RasterId, usize),
     color: vale_terrain::Rgb,
     mixed: bool,
 ) -> Option<vale_terrain::Rgb> {
-    let name = match paint {
-        Paint::Fill => FILL_COLOR,
-        Paint::Line => LINE_COLOR,
-    };
-    let shown = *open == Some(paint);
-    let row = if mixed {
-        widgets::mixed_color_row(ui, controls, name, shown)
+    let name = key.0;
+    let color = widgets::opaque(color);
+    let picked = if mixed {
+        widgets::mixed_color_field(ui, controls, pages, name, key, color, false)
     } else {
-        widgets::color_row(ui, controls, name, widgets::opaque(color), shown)
+        widgets::color_field(ui, controls, pages, name, key, color, false)
     };
-    if row.clicked() {
-        *open = (!shown).then_some(paint);
-        widgets::close_keypad(ui.ctx());
-    }
-    if *open != Some(paint) {
-        return None;
-    }
-    ui.add_space(4.0);
-    let mut picked = color;
-    widgets::color_picker(ui, controls, COLOR, &mut picked).then_some(picked)
+    picked.map(|[r, g, b, _]| [r, g, b])
 }
 
 /// The Line group: the switch, and with the line on, the weight and the
 /// color. The color is the fill made darker, or a custom color with its
-/// own row and picker. Returns true if the line changed.
+/// own row. `band` is the layer and the band of the card. Returns true if
+/// the line changed.
 fn line_group(
     ui: &mut egui::Ui,
     controls: &mut Controls,
-    open: &mut Option<Paint>,
+    pages: &mut ColorPages,
+    band: (RasterId, usize),
     line: &mut StopLine,
 ) -> bool {
     let mut changed = widgets::switch_row(ui, controls, LINE, "Line", &mut line.on);
-    if line.on {
-        let range = StopLine::WEIGHTS;
-        let range = f64::from(*range.start())..=f64::from(*range.end());
-        let weight = Number::new(LINE_WEIGHT, f64::from(line.weight), range)
-            .label("Weight")
-            .step(f64::from(WEIGHT_STEP))
-            .unit("pt")
-            .keypad_elsewhere()
-            .stepper(ui, controls);
-        if let Some(weight) = weight {
-            line.weight = weight as f32;
-            changed = true;
-        }
-        card_keypad(ui, controls, *open, &format!("{LINE_WEIGHT} value"));
-        let active = Some(usize::from(!line.darker));
-        let names = [FROM_FILL, CUSTOM];
-        if let Some(choice) = widgets::choice_row(ui, controls, LINE_SOURCE, &names, active) {
-            line.darker = choice == 0;
-            changed = true;
-        }
+    if !line.on {
+        return changed;
     }
-    if !line.on || line.darker {
-        if *open == Some(Paint::Line) {
-            *open = None;
-            widgets::close_keypad(ui.ctx());
-        }
-        if !line.on {
-            return changed;
-        }
+    let range = StopLine::WEIGHTS;
+    let range = f64::from(*range.start())..=f64::from(*range.end());
+    let weight = Number::new(LINE_WEIGHT, f64::from(line.weight), range)
+        .label("Weight")
+        .step(f64::from(WEIGHT_STEP))
+        .unit("pt")
+        .keypad_elsewhere()
+        .stepper(ui, controls);
+    if let Some(weight) = weight {
+        line.weight = weight as f32;
+        changed = true;
+    }
+    widgets::keypad_below(ui, controls, &format!("{LINE_WEIGHT} value"));
+    let active = Some(usize::from(!line.darker));
+    let names = [FROM_FILL, CUSTOM];
+    if let Some(choice) = widgets::choice_row(ui, controls, LINE_SOURCE, &names, active) {
+        line.darker = choice == 0;
+        changed = true;
+    }
+    if line.darker {
         let darken = Number::new(DARKEN, f64::from(line.darken), 0.0..=1.0)
             .label("Darken")
             .percent()
@@ -1379,14 +1399,16 @@ fn line_group(
             line.darken = darken as f32;
             changed = true;
         }
-        card_keypad(ui, controls, *open, &format!("{DARKEN} value"));
-    } else if let Some(color) = color_group(ui, controls, open, Paint::Line, line.color, false) {
+        widgets::keypad_below(ui, controls, &format!("{DARKEN} value"));
+        return changed;
+    }
+    let key = (LINE_COLOR, band.0, band.1);
+    if let Some(color) = color_group(ui, controls, pages, key, line.color, false) {
         line.color = color;
         changed = true;
     }
     changed
 }
-
 /// The place of a card next to the panel, and the place on its edge that
 /// it grows from. The card is at the left of the panel, next to `at`. Above
 /// a sheet, or with no room at the left, the card is above `avoid`, or
@@ -1508,8 +1530,7 @@ pub fn reset_card(
         *bands = default;
     }
     state.globe.preview.selected = None;
-
-    state.pad.style.side = None;
+    state.pad.color_page.close_in(Host::Card(STOP_CARD));
 }
 
 /// The card of the ramp of a row. With Keep, the layer keeps its stops,

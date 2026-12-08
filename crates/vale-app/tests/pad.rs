@@ -551,9 +551,8 @@ fn check_controls(h: &Pad, what: &str) {
                 let view = in_view && view_rows().contains(&name);
                 let add = add || view;
                 let add = add || in_collections && in_collection_menu(h, name);
-                // The row "Color ramps" of the panel is not a row of the card.
-                let color = name.starts_with(vale_app::ui::pad::raster::COLOR)
-                    && name != vale_app::ui::pad::raster::COLOR_RAMPS;
+                use vale_app::ui::pad::raster::{FILL_COLOR, LINE_COLOR};
+                let color = name.starts_with(FILL_COLOR) || name.starts_with(LINE_COLOR);
                 let stop = in_stop && (color || raster_stop(name));
                 menu || kind || modes || add || stop || (in_menu && name == "Projection")
             };
@@ -7126,10 +7125,10 @@ fn the_properties_of_the_world_apply_at_once_and_a_touch_does_not_reach_the_canv
     assert!(h.state().world_form.is_none());
 }
 
-/// Opens the picker of the fill on the card of a band.
+/// Opens the picker page of the fill on the card of a band.
 fn open_fill(h: &mut Pad) {
-    use vale_app::ui::pad::raster::{COLOR, FILL_COLOR};
-    if control(h, &format!("{COLOR} shade")).is_none() {
+    use vale_app::ui::pad::raster::FILL_COLOR;
+    if control(h, &format!("{FILL_COLOR} shade")).is_none() {
         scroll_card_to(h, FILL_COLOR);
         tap(h, FILL_COLOR);
     }
@@ -7158,8 +7157,8 @@ fn open_height(h: &mut Pad) -> RasterId {
 #[test]
 fn the_panel_of_a_raster_layer_fits_the_ipad_layout() {
     use vale_app::ui::pad::raster::{
-        COLOR, COLOR_RAMPS, COLOR_STOPS, LINE, REMOVE_STOP, RESET_STOPS, SAVE_AS_RAMP, SHOW_AS,
-        STOP_VALUE, UNIT,
+        COLOR_RAMPS, COLOR_STOPS, FILL_COLOR, LINE, REMOVE_STOP, RESET_STOPS, SAVE_AS_RAMP,
+        SHOW_AS, STOP_VALUE, UNIT,
     };
     for size in BOARDS {
         let what = format!("{size:?}");
@@ -7200,12 +7199,17 @@ fn the_panel_of_a_raster_layer_fits_the_ipad_layout() {
         check_controls(&h, &format!("{what} with a selected stop"));
         assert!(control(&h, STOP_VALUE).is_some(), "{what}: no {STOP_VALUE}");
         // Above a sheet, the card has less room and scrolls.
-        let shade = format!("{COLOR} shade");
+        let shade = format!("{FILL_COLOR} shade");
         if h.state().pad.rects.unwrap().sheet.is_none() {
             open_fill(&mut h);
-            for name in [&shade, REMOVE_STOP] {
-                assert!(control(&h, name).is_some(), "{what}: no {name}");
-            }
+            assert!(control(&h, &shade).is_some(), "{what}: no {shade}");
+            check_controls(&h, &format!("{what} with the picker page of a band"));
+            close_picker(&mut h);
+            scroll_card_to(&mut h, REMOVE_STOP);
+            assert!(
+                control(&h, REMOVE_STOP).is_some(),
+                "{what}: no {REMOVE_STOP}"
+            );
         }
         let stop = h.state().pad.style.card.unwrap();
         assert!(screen.contains_rect(stop), "{what}: {stop:?}");
@@ -7220,10 +7224,6 @@ fn the_panel_of_a_raster_layer_fits_the_ipad_layout() {
         check_controls(&h, &format!("{what} with the stop at sea level"));
         scroll_card_to(&mut h, LINE);
         assert!(control(&h, LINE).is_some(), "{what}: no {LINE}");
-        if h.state().pad.rects.unwrap().sheet.is_none() {
-            open_fill(&mut h);
-            assert!(control(&h, &shade).is_some(), "{what}: no {shade}");
-        }
         for name in [STOP_VALUE, REMOVE_STOP] {
             assert!(control(&h, name).is_none(), "{what}: {name}");
         }
@@ -7926,7 +7926,7 @@ fn a_tap_on_a_row_or_a_stop_value_opens_the_band_card() {
 
 #[test]
 fn the_lowest_band_card_has_no_value_or_line() {
-    use vale_app::ui::pad::raster::{COLOR, LINE, LINE_WEIGHT, REMOVE_STOP, STOP_VALUE};
+    use vale_app::ui::pad::raster::{FILL_COLOR, LINE, LINE_WEIGHT, REMOVE_STOP, STOP_VALUE};
     let mut h = painted_pad(BOARDS[1]);
     let height = open_height(&mut h);
     open_stops(&mut h);
@@ -7940,7 +7940,7 @@ fn the_lowest_band_card_has_no_value_or_line() {
     // The picker sets the color of the band.
     open_fill(&mut h);
     let before = h.state().globe.map.bands.colors().to_vec();
-    let square = control(&h, &format!("{COLOR} shade")).unwrap();
+    let square = control(&h, &format!("{FILL_COLOR} shade")).unwrap();
     finger_tap(&mut h, square.center() + vec2(40.0, 30.0));
     let after = h.state().globe.map.bands.colors().to_vec();
     assert_ne!(after[0], before[0]);
@@ -8056,12 +8056,12 @@ fn the_add_button_splits_the_selected_band_in_the_middle_until_32_bands() {
 
 #[test]
 fn a_tap_on_a_handle_opens_the_card_of_its_stop_and_a_tap_elsewhere_closes_it() {
-    use vale_app::ui::pad::raster::COLOR;
+    use vale_app::ui::pad::raster::FILL_COLOR;
     let mut h = painted_pad(BOARDS[1]);
     let height = open_height(&mut h);
     open_stops(&mut h);
     show_stop(&mut h, 1);
-    let shade = format!("{COLOR} shade");
+    let shade = format!("{FILL_COLOR} shade");
     let card = |h: &Pad| h.state().pad.style.card;
     tap_handle(&mut h, 1);
     assert_eq!(h.state().globe.preview.selected, Some((height, 1)));
@@ -8175,7 +8175,7 @@ fn a_swipe_to_the_right_adds_a_band_to_the_selection() {
 
 #[test]
 fn the_card_of_several_bands_sets_each_band() {
-    use vale_app::ui::pad::raster::{COLOR, LINE, LINE_WEIGHT, REMOVE_STOPS};
+    use vale_app::ui::pad::raster::{FILL_COLOR, LINE, LINE_WEIGHT, REMOVE_STOPS};
     let mut h = painted_pad(BOARDS[1]);
     let height = open_height(&mut h);
     open_stops(&mut h);
@@ -8200,7 +8200,8 @@ fn the_card_of_several_bands_sets_each_band() {
 
     // The picker sets the fill of each selected band and of no other band.
     open_fill(&mut h);
-    type_keys(&mut h, &format!("{COLOR} hex"), "00FF00");
+    assert!(control(&h, "Back to 2 bands").is_some());
+    type_keys(&mut h, &format!("{FILL_COLOR} hex"), "00FF00");
     let after = colors(&h);
     assert_eq!(after[index], [0, 255, 0]);
     assert_eq!(after[index + 1], [0, 255, 0]);
@@ -8209,6 +8210,7 @@ fn the_card_of_several_bands_sets_each_band() {
             assert_eq!(a, b, "band {i}");
         }
     }
+    close_picker(&mut h);
 
     // The switch turns on each line, and each line keeps its color and its
     // weight.
@@ -8244,7 +8246,7 @@ fn the_card_of_several_bands_sets_each_band() {
 
 #[test]
 fn the_card_of_a_stop_sets_its_line() {
-    use vale_app::ui::pad::raster::{COLOR, FILL_COLOR, LINE, LINE_COLOR, LINE_WEIGHT};
+    use vale_app::ui::pad::raster::{FILL_COLOR, LINE, LINE_COLOR, LINE_WEIGHT};
     let mut h = painted_pad(BOARDS[1]);
     let height = open_height(&mut h);
     open_stops(&mut h);
@@ -8259,19 +8261,11 @@ fn the_card_of_a_stop_sets_its_line() {
     let colors_before = colors(&h);
     assert!(!before.line.on);
     assert!(!switch_is_on(&h, LINE));
-    let shade = format!("{COLOR} shade");
-    let pickers = |h: &Pad| h.query_all_by_label(&shade).count();
+    let shade = format!("{LINE_COLOR} shade");
 
-    // The card opens with no picker. A tap on the fill row opens its
-    // picker, and a second tap closes it.
+    // The card opens with no picker.
     assert!(control(&h, FILL_COLOR).is_some());
-    assert_eq!(pickers(&h), 0);
-    tap(&mut h, FILL_COLOR);
-    assert_eq!(pickers(&h), 1);
-    tap(&mut h, FILL_COLOR);
-    assert_eq!(pickers(&h), 0);
-    tap(&mut h, FILL_COLOR);
-    assert_eq!(pickers(&h), 1);
+    assert!(control(&h, &format!("{FILL_COLOR} shade")).is_none());
 
     // With the line off, the card has no weight and no color of the line.
     {
@@ -8306,25 +8300,22 @@ fn the_card_of_a_stop_sets_its_line() {
         }
         assert_eq!(stop(&h).line.weight, end);
     }
-    // The keypad of the weight opens in the place of the picker, inside the
-    // card, and a typed weight takes the nearest step.
+    // A typed weight takes the nearest step.
     type_value(&mut h, LINE_WEIGHT, "2.4");
     assert_eq!(stop(&h).line.weight, 2.5);
     type_value(&mut h, LINE_WEIGHT, "0.25");
 
-    // The row of the custom color opens its picker in the place of the
-    // picker of the fill. The picker sets the color of the line and not the
-    // colors of the stop.
+    // The row of the custom color opens its picker page. The page sets the
+    // color of the line and not the colors of the stop.
     let row = control(&h, LINE_COLOR).unwrap();
     finger_tap(&mut h, row.center());
-    assert_eq!(pickers(&h), 1);
     let square = control(&h, &shade).unwrap();
-    assert!(square.top() > control(&h, LINE_COLOR).unwrap().bottom());
     finger_tap(&mut h, square.center() + vec2(40.0, 30.0));
     let after = stop(&h);
     assert_ne!(after.line.color, before.line.color);
     assert_eq!(colors(&h), colors_before);
     assert_eq!(h.state().globe.preview.selected, Some((height, sea)));
+    close_picker(&mut h);
 
     // The project gets the line with the stop.
     let mut raster = h.state().doc.project.raster(height).unwrap().clone();
@@ -8390,8 +8381,8 @@ fn no_keyboard(h: &Pad) -> bool {
 }
 
 #[test]
-fn the_hex_keypad_sets_the_color_of_a_stop_and_the_card_stays_in_place() {
-    use vale_app::ui::pad::raster::{COLOR, FROM_FILL, LINE};
+fn the_hex_keypad_opens_in_place_of_the_square_and_the_strips() {
+    use vale_app::ui::pad::raster::FILL_COLOR;
     use vale_app::ui::pad::widgets::DELETE;
     let mut h = painted_pad(BOARDS[1]);
     open_height(&mut h);
@@ -8399,18 +8390,23 @@ fn the_hex_keypad_sets_the_color_of_a_stop_and_the_card_stays_in_place() {
     let sea = h.state().globe.map.bands.sea().unwrap();
     show_stop(&mut h, sea);
     tap_handle(&mut h, sea);
-    // A darker line makes the card taller.
-    tap(&mut h, LINE);
-    tap(&mut h, FROM_FILL);
     open_fill(&mut h);
     let card = |h: &Pad| h.state().pad.style.card.unwrap();
     let before = card(&h);
-    let hex = format!("{COLOR} hex");
-    let shade = format!("{COLOR} shade");
+    let hex = format!("{FILL_COLOR} hex");
+    let shade = format!("{FILL_COLOR} shade");
+    let hue = format!("{FILL_COLOR} hue");
+    let square = control(&h, &shade).unwrap();
+    let strip = control(&h, &hue).unwrap();
     tap(&mut h, &hex);
     assert!(no_keyboard(&h));
     assert!(control(&h, &shade).is_none());
-    assert!(control(&h, &format!("{hex} A")).is_some());
+    assert!(control(&h, &hue).is_none());
+    let place = square.union(strip);
+    for key in ["1", "A", DELETE] {
+        let key = control(&h, &format!("{hex} {key}")).unwrap();
+        assert!(place.expand(1.0).contains_rect(key), "{key:?} in {place:?}");
+    }
     assert_eq!(card(&h), before);
     check_controls(&h, "the hex keypad of a stop");
 
@@ -8437,7 +8433,7 @@ fn the_hex_keypad_sets_the_color_of_a_stop_and_the_card_stays_in_place() {
 
 #[test]
 fn with_no_picker_open_the_keypad_of_a_field_opens_below_the_field() {
-    use vale_app::ui::pad::raster::{COLOR, LINE, LINE_WEIGHT, STOP_VALUE};
+    use vale_app::ui::pad::raster::{FILL_COLOR, LINE, LINE_WEIGHT, STOP_VALUE};
     let mut h = painted_pad(BOARDS[1]);
     open_height(&mut h);
     open_stops(&mut h);
@@ -8445,7 +8441,7 @@ fn with_no_picker_open_the_keypad_of_a_field_opens_below_the_field() {
     let index = sea + 2;
     show_stop(&mut h, index);
     tap_handle(&mut h, index);
-    let shade = format!("{COLOR} shade");
+    let shade = format!("{FILL_COLOR} shade");
     assert!(control(&h, &shade).is_none());
 
     tap(&mut h, STOP_VALUE);
@@ -8467,7 +8463,7 @@ fn with_no_picker_open_the_keypad_of_a_field_opens_below_the_field() {
 
 #[test]
 fn a_band_color_and_the_shade_color_stay_opaque() {
-    use vale_app::ui::pad::raster::COLOR;
+    use vale_app::ui::pad::raster::FILL_COLOR;
     let mut h = painted_pad(BOARDS[1]);
     open_height(&mut h);
     open_stops(&mut h);
@@ -8475,10 +8471,10 @@ fn a_band_color_and_the_shade_color_stay_opaque() {
     show_stop(&mut h, sea);
     tap_handle(&mut h, sea);
     open_fill(&mut h);
-    assert!(control(&h, &format!("{COLOR} hue")).is_some());
-    assert!(control(&h, &format!("{COLOR} opacity")).is_none());
+    assert!(control(&h, &format!("{FILL_COLOR} hue")).is_some());
+    assert!(control(&h, &format!("{FILL_COLOR} opacity")).is_none());
     // A code with an alpha does not change an opaque color.
-    let hex = format!("{COLOR} hex");
+    let hex = format!("{FILL_COLOR} hex");
     type_keys(&mut h, &hex, "00FF0080");
     assert_eq!(h.state().globe.map.bands.colors()[sea], [0, 255, 0]);
 
@@ -8490,7 +8486,7 @@ fn a_band_color_and_the_shade_color_stay_opaque() {
 #[test]
 fn a_long_press_on_a_field_opens_copy_and_paste_with_no_keyboard() {
     let _clipboard = one_clipboard_test();
-    use vale_app::ui::pad::raster::COLOR;
+    use vale_app::ui::pad::raster::FILL_COLOR;
     use vale_app::ui::pad::widgets::{COPY, PASTE};
     let mut h = painted_pad(BOARDS[1]);
     open_height(&mut h);
@@ -8499,7 +8495,7 @@ fn a_long_press_on_a_field_opens_copy_and_paste_with_no_keyboard() {
     show_stop(&mut h, sea);
     tap_handle(&mut h, sea);
     open_fill(&mut h);
-    let hex = format!("{COLOR} hex");
+    let hex = format!("{FILL_COLOR} hex");
     let code = vale_app::ui::pad::widgets::hex_text(vale_app::ui::pad::widgets::opaque(
         h.state().globe.map.bands.colors()[sea],
     ));
@@ -8522,7 +8518,7 @@ fn a_long_press_on_a_field_opens_copy_and_paste_with_no_keyboard() {
 
     // A press outside the menu closes it.
     long_press(&mut h, &hex);
-    let shade = control(&h, &format!("{COLOR} shade")).unwrap();
+    let shade = control(&h, &format!("{FILL_COLOR} shade")).unwrap();
     touch(&mut h, egui::TouchPhase::Start, shade.center(), None);
     h.step();
     touch(&mut h, egui::TouchPhase::End, shade.center(), None);
@@ -9038,8 +9034,7 @@ fn save_as_ramp_opens_the_editor_with_the_band_colors_and_names() {
 #[test]
 fn a_new_ramp_is_built_color_by_color() {
     use vale_app::ui::pad::ramp_editor::{
-        ADD_COLOR, MOVE_UP, PICKED_COLOR, QUALITATIVE, RAMP_NAME, REMOVE_COLOR, SAVE_RAMP,
-        color_name, label_name,
+        ADD_COLOR, MOVE_UP, QUALITATIVE, RAMP_NAME, REMOVE_COLOR, SAVE_RAMP, color_name, label_name,
     };
     let mut h = painted_pad(BOARDS[0]);
     open_new_ramp(&mut h);
@@ -9049,17 +9044,19 @@ fn a_new_ramp_is_built_color_by_color() {
     type_text(&mut h, RAMP_NAME, "Zones");
     tap(&mut h, QUALITATIVE);
 
-    // A tap on a swatch opens the color picker below its row.
+    // A tap on a swatch selects its row and opens the picker beside the
+    // dock.
     tap(&mut h, &color_name(1));
     assert_eq!(h.state().ramp_draft.as_ref().unwrap().selected, Some(1));
-    let hex = format!("{PICKED_COLOR} hex");
-    let below = control(&h, &hex).unwrap().top() > control(&h, &color_name(1)).unwrap().top();
-    assert!(below);
-    type_keys(&mut h, &hex, "336699");
+    assert!(control(&h, &color_name(1)).is_some());
+    assert!(h.state().pad.color_page.open.as_ref().unwrap().beside);
+    type_keys(&mut h, &format!("{} hex", color_name(1)), "336699");
     assert_eq!(
         h.state().ramp_draft.as_ref().unwrap().colors[1],
         [0x33, 0x66, 0x99]
     );
+    close_picker(&mut h);
+    assert_eq!(h.state().ramp_draft.as_ref().unwrap().selected, Some(1));
     // At two colors, a color cannot go.
     scroll_to_control(&mut h, REMOVE_COLOR);
     assert!(disabled(&h, REMOVE_COLOR));
@@ -9073,8 +9070,10 @@ fn a_new_ramp_is_built_color_by_color() {
         [[255; 3], [0x33, 0x66, 0x99], [0x33, 0x66, 0x99]]
     );
     assert_eq!(draft.selected, Some(2));
-    scroll_to_control(&mut h, &hex);
-    type_keys(&mut h, &hex, "AA0000");
+    scroll_to_control(&mut h, &color_name(2));
+    tap(&mut h, &color_name(2));
+    type_keys(&mut h, &format!("{} hex", color_name(2)), "AA0000");
+    close_picker(&mut h);
     scroll_to_control(&mut h, MOVE_UP);
     tap(&mut h, MOVE_UP);
     let draft = h.state().ramp_draft.clone().unwrap();
@@ -9082,7 +9081,7 @@ fn a_new_ramp_is_built_color_by_color() {
     assert_eq!(draft.selected, Some(1));
     scroll_to_control(&mut h, &label_name(1));
     type_text(&mut h, &label_name(1), "Red");
-    check_controls(&h, "the editor of a new ramp with the color picker");
+    check_controls(&h, "the editor of a new ramp with a selected color");
     screenshot::save(&mut h, "pad-ramp-editor");
 
     scroll_to_control(&mut h, SAVE_RAMP);
@@ -10127,26 +10126,138 @@ fn the_hillshade_sliders_set_the_light_height_and_the_relief() {
     }
 }
 
+/// Closes the picker of a color: the card beside the dock with a second
+/// tap on its row, which does not move, and a page with its back button.
+fn close_picker(h: &mut Pad) {
+    let page = h.state().pad.color_page.open.as_ref().expect("no picker");
+    if page.beside {
+        let row = page.name.clone();
+        tap(h, &row);
+        assert!(h.state().pad.color_page.open.is_none(), "{row}");
+        return;
+    }
+    // A card is above its panel, so the back button of a card is the last.
+    let back = (h.state().pad.controls.iter())
+        .rfind(|c| c.name.starts_with("Back to "))
+        .map(|c| c.name.clone())
+        .expect("no back button");
+    tap(h, &back);
+}
+
 #[test]
-fn the_shade_color_row_opens_the_color_picker() {
-    use raster::HILLSHADE_COLOR;
+fn a_color_row_opens_the_picker_page_in_its_panel_and_back_keeps_the_scroll() {
+    use raster::{HILLSHADE_COLOR, HILLSHADE_RELIEF};
     let (hue, shade) = ("Shade color hue", "Shade color shade");
-    for size in [BOARDS[0], BOARDS[3]] {
+    // A compact screen has a sheet.
+    for size in [BOARDS[2], BOARDS[3]] {
         let what = format!("{size:?}");
         let (mut h, height) = hillshade_page(size);
         scroll_to(&mut h, HILLSHADE_COLOR);
+        let row = control(&h, HILLSHADE_COLOR).unwrap();
         assert!(control(&h, hue).is_none(), "{what}");
         tap(&mut h, HILLSHADE_COLOR);
-        scroll_to(&mut h, hue);
+        // The page takes the place of the rows of the panel.
         assert!(control(&h, hue).is_some(), "{what}");
+        assert!(control(&h, HILLSHADE_COLOR).is_none(), "{what}");
+        assert!(control(&h, HILLSHADE_RELIEF).is_none(), "{what}");
+        assert!(control(&h, "Back to Hillshade").is_some(), "{what}");
+        check_controls(&h, &format!("{what}: the picker page"));
         let square = control(&h, shade).unwrap_or_else(|| panic!("{what}: no square"));
         finger_tap(&mut h, square.right_top() + vec2(-4.0, 4.0));
         let color = hillshade_of(&h, height).color;
         assert_ne!(color, [0, 0, 0], "{what}");
-        scroll_to_row(&mut h, HILLSHADE_COLOR);
+
+        close_picker(&mut h);
+        assert!(control(&h, hue).is_none(), "{what}");
+        assert_eq!(control(&h, HILLSHADE_COLOR), Some(row), "{what}");
+        assert_eq!(hillshade_of(&h, height).color, color, "{what}");
+        let [r, g, b] = color;
+        assert_eq!(
+            h.state().recent_colors.list().first(),
+            Some(&[r, g, b, 255])
+        );
+    }
+}
+
+#[test]
+fn a_color_row_opens_the_picker_beside_the_dock() {
+    use raster::{HILLSHADE_COLOR, HILLSHADE_RELIEF};
+    use vale_app::ui::pad::popover;
+    let (hue, shade) = ("Shade color hue", "Shade color shade");
+    for size in [BOARDS[0], BOARDS[1]] {
+        let what = format!("{size:?}");
+        let (mut h, height) = hillshade_page(size);
+        scroll_to(&mut h, HILLSHADE_COLOR);
+        let dock = panel(&h, Panel::Layers).unwrap();
+        let row = control(&h, HILLSHADE_COLOR).unwrap();
+        let relief = control(&h, HILLSHADE_RELIEF).unwrap();
+        tap(&mut h, HILLSHADE_COLOR);
+        assert!(h.state().pad.color_page.open.is_some(), "{what}");
+        let card = popover::rect(&h.ctx).expect("a card");
+        assert!(card.right() <= dock.left(), "{what}: {card:?} {dock:?}");
+        // The card is centered on the row, or as near to it as the screen
+        // allows.
+        let mid = (card.center().y - row.center().y).abs() < 1.0;
+        let bottom = card.bottom() > size.1 - BANDS.1 - 16.0;
+        assert!(mid || bottom, "{what}: {card:?} {row:?}");
+        assert!(
+            card.top() < row.top() && row.bottom() < card.bottom(),
+            "{what}"
+        );
+        assert!(control(&h, hue).is_some_and(|r| card.contains_rect(r)));
+        // The panel does not change, and no back button shows.
+        assert_eq!(control(&h, HILLSHADE_COLOR), Some(row), "{what}");
+        assert_eq!(control(&h, HILLSHADE_RELIEF), Some(relief), "{what}");
+        assert!(control(&h, "Back to Hillshade").is_none(), "{what}");
+        check_controls(&h, &format!("{what}: the picker card"));
+
+        let square = control(&h, shade).unwrap();
+        finger_tap(&mut h, square.right_top() + vec2(-4.0, 4.0));
+        let color = hillshade_of(&h, height).color;
+        assert_ne!(color, [0, 0, 0], "{what}");
+        assert!(control(&h, hue).is_some(), "{what}");
+
+        // A tap on the canvas, outside the card and the row, closes it.
+        let left = h.state().pad.rects.unwrap().column_right;
+        assert!(card.left() > left + 20.0, "{what}: {card:?}");
+        finger_tap(&mut h, pos2((left + card.left()) / 2.0, card.center().y));
+        assert!(h.state().pad.color_page.open.is_none(), "{what}");
+        assert!(control(&h, hue).is_none(), "{what}");
+        assert_eq!(control(&h, HILLSHADE_COLOR), Some(row), "{what}");
+        assert_eq!(hillshade_of(&h, height).color, color, "{what}");
+        let [r, g, b] = color;
+        let recent = h.state().recent_colors.list().first().copied();
+        assert_eq!(recent, Some([r, g, b, 255]), "{what}");
+
+        // A second tap on the row closes it too.
+        tap(&mut h, HILLSHADE_COLOR);
+        assert!(control(&h, hue).is_some(), "{what}");
         tap(&mut h, HILLSHADE_COLOR);
         assert!(control(&h, hue).is_none(), "{what}");
-        assert_eq!(hillshade_of(&h, height).color, color, "{what}");
+    }
+}
+
+#[test]
+fn the_picker_opens_as_a_page_on_a_short_screen() {
+    use raster::HILLSHADE_COLOR;
+    let hue = "Shade color hue";
+    // The inner screen of iPhone Duo in landscape and in portrait, and an
+    // iPad mini in landscape.
+    for (size, beside) in [
+        (DUO_INNER[1].1, false),
+        (DUO_INNER[0].1, false),
+        ((1133.0, 744.0), true),
+    ] {
+        let what = format!("{size:?}");
+        let (mut h, _) = hillshade_page(size);
+        scroll_to(&mut h, HILLSHADE_COLOR);
+        tap(&mut h, HILLSHADE_COLOR);
+        let page = h.state().pad.color_page.open.as_ref().expect("no picker");
+        assert_eq!(page.beside, beside, "{what}");
+        assert!(control(&h, hue).is_some(), "{what}");
+        let back = control(&h, "Back to Hillshade").is_some();
+        assert_eq!(back, !beside, "{what}");
+        assert_eq!(control(&h, HILLSHADE_COLOR).is_some(), beside, "{what}");
     }
 }
 
@@ -10176,10 +10287,11 @@ impl egui_kittest::TestRenderer for Gradient {
 
 /// The hillshade page of `hillshade_page`, with the color picker of the
 /// hillshade open, in a harness that renders a gradient.
-fn eyedropper_page() -> (Pad, RasterId) {
-    let (width, height) = BOARDS[0];
+/// A world with a painted height layer, whose screenshots are a gradient,
+/// so that the eyedropper needs no GPU.
+fn gradient_pad(size: (f32, f32)) -> Pad {
     let mut h = Harness::builder()
-        .with_size(vec2(width, height))
+        .with_size(vec2(size.0, size.1))
         .with_pixels_per_point(1.0)
         .renderer(Gradient)
         .build_ui_state(|ui, state: &mut AppState| draw(ui, state), state());
@@ -10191,10 +10303,21 @@ fn eyedropper_page() -> (Pad, RasterId) {
         .map
         .set(0, 0, 0, Elevation::default().level(100.0));
     h.run_steps(2);
+    h
+}
+
+/// The Hillshade page of the height layer of `gradient_pad`.
+fn gradient_hillshade_page(size: (f32, f32)) -> (Pad, RasterId) {
+    let mut h = gradient_pad(size);
     let id = open_height(&mut h);
     scroll_to(&mut h, raster::HILLSHADE);
     tap(&mut h, raster::HILLSHADE);
     tap(&mut h, raster::HILLSHADE_ON);
+    (h, id)
+}
+
+fn eyedropper_page() -> (Pad, RasterId) {
+    let (mut h, id) = gradient_hillshade_page(BOARDS[0]);
     scroll_to(&mut h, raster::HILLSHADE_COLOR);
     tap(&mut h, raster::HILLSHADE_COLOR);
     scroll_to(&mut h, "Shade color hue");
@@ -10225,12 +10348,13 @@ fn the_eyedropper_picks_the_color_of_the_screen_under_the_finger() {
 #[test]
 fn a_touch_does_not_go_to_a_control_while_the_eyedropper_is_on() {
     let (mut h, id) = eyedropper_page();
-    // A tap on the color row closes the picker.
-    let row = control(&h, raster::HILLSHADE_COLOR).unwrap();
+    // A tap on the hex field opens its keypad.
+    let field = control(&h, "Shade color hex").unwrap();
     tap(&mut h, SHADE_EYEDROPPER);
-    finger_tap(&mut h, row.center());
+    finger_tap(&mut h, field.center());
     assert!(control(&h, "Shade color hue").is_some());
-    let at = row.center();
+    assert!(control(&h, "Shade color hex 0").is_none());
+    let at = field.center();
     let picked = [at.x.min(255.0) as u8, at.y.min(255.0) as u8, 128];
     assert_eq!(hillshade_of(&h, id).color, picked);
 }
@@ -10272,6 +10396,82 @@ fn cancel_ends_the_eyedropper_and_keeps_the_color() {
     assert!(control(&h, eyedropper::CANCEL).is_some());
 }
 
+#[test]
+fn the_panel_goes_away_while_the_eyedropper_is_on() {
+    use raster::HILLSHADE_COLOR;
+    use vale_app::ui::pad::popover;
+    let hue = "Shade color hue";
+    let gone = |h: &Pad, what: &str| {
+        assert!(control(h, eyedropper::CANCEL).is_some(), "{what}");
+        assert!(control(h, hue).is_none(), "{what}");
+        assert!(control(h, HILLSHADE_COLOR).is_none(), "{what}");
+        assert!(panel(h, Panel::Layers).is_none(), "{what}");
+        assert!(h.state().pad.dock_ui.rect.is_none(), "{what}");
+        assert!(popover::rect(&h.ctx).is_none(), "{what}");
+        assert!(h.state().pad.color_page.open.is_some(), "{what}");
+    };
+
+    // A wide screen: the dock and the picker card beside it. A pick brings
+    // them back.
+    let (mut h, id) = eyedropper_page();
+    let dock = h.state().pad.dock_ui.rect;
+    let layers = panel(&h, Panel::Layers);
+    let card = popover::rect(&h.ctx);
+    let swatch = control(&h, hue);
+    assert!(card.is_some() && swatch.is_some());
+    tap(&mut h, SHADE_EYEDROPPER);
+    gone(&h, "the card beside the dock");
+    let at = layers.unwrap().center();
+    finger_tap(&mut h, at);
+    let picked = [at.x.min(255.0) as u8, at.y.min(255.0) as u8, 128];
+    assert_eq!(hillshade_of(&h, id).color, picked);
+    assert!(control(&h, eyedropper::CANCEL).is_none());
+    assert_eq!(h.state().pad.dock_ui.rect, dock);
+    assert_eq!(panel(&h, Panel::Layers), layers);
+    assert_eq!(popover::rect(&h.ctx), card);
+    assert_eq!(control(&h, hue), swatch);
+
+    // A compact screen: the sheet with the page in place of the panel.
+    // Cancel brings it back.
+    let (mut h, id) = gradient_hillshade_page(BOARDS[3]);
+    scroll_to(&mut h, HILLSHADE_COLOR);
+    tap(&mut h, HILLSHADE_COLOR);
+    let color = hillshade_of(&h, id).color;
+    let layers = panel(&h, Panel::Layers);
+    let swatch = control(&h, hue);
+    assert!(layers.is_some() && swatch.is_some());
+    tap(&mut h, SHADE_EYEDROPPER);
+    gone(&h, "the sheet");
+    tap(&mut h, eyedropper::CANCEL);
+    assert!(control(&h, eyedropper::CANCEL).is_none());
+    assert_eq!(hillshade_of(&h, id).color, color);
+    assert_eq!(panel(&h, Panel::Layers), layers);
+    assert_eq!(control(&h, hue), swatch);
+    check_controls(&h, "the sheet after the eyedropper");
+
+    // The card of a band with the picker page of its fill.
+    use raster::FILL_COLOR;
+    let mut h = gradient_pad(BOARDS[0]);
+    open_height(&mut h);
+    open_stops(&mut h);
+    let sea = h.state().globe.map.bands.sea().unwrap();
+    show_stop(&mut h, sea);
+    tap_handle(&mut h, sea);
+    open_fill(&mut h);
+    let fill_hue = format!("{FILL_COLOR} hue");
+    let band = h.state().pad.style.card;
+    let swatch = control(&h, &fill_hue);
+    assert!(band.is_some() && swatch.is_some());
+    tap(&mut h, &format!("{FILL_COLOR} eyedropper"));
+    assert!(control(&h, eyedropper::CANCEL).is_some());
+    assert!(h.state().pad.style.card.is_none());
+    assert!(control(&h, &fill_hue).is_none());
+    assert!(h.state().pad.dock_ui.rect.is_none());
+    tap(&mut h, eyedropper::CANCEL);
+    assert_eq!(h.state().pad.style.card, band);
+    assert_eq!(control(&h, &fill_hue), swatch);
+}
+
 /// Scrolls the panel of a layer until a control is inside the card, with a
 /// drag up on the margin at the left of the rows.
 fn scroll_to(h: &mut Pad, name: &str) {
@@ -10280,7 +10480,7 @@ fn scroll_to(h: &mut Pad, name: &str) {
     for _ in 0..16 {
         let card = scroll_part(h, panel(h, Panel::Layers).unwrap());
         let inside = |rect: Rect| card.shrink2(vec2(0.0, 40.0)).contains_rect(rect);
-        if control(h, name).is_some_and(inside) {
+        if control(h, name).is_some_and(|r| inside(r) || in_popover(h, r)) {
             return;
         }
         // A short sheet shows little of the panel, so each drag is short.
@@ -10288,6 +10488,13 @@ fn scroll_to(h: &mut Pad, name: &str) {
         let from = pos2(card.left() + 6.0, card.bottom() - 30.0);
         drag(h, from, from - vec2(0.0, step), None);
     }
+}
+
+/// True if `rect` is inside the open popover, for example the picker of a
+/// color beside the dock, which does not scroll with the panel.
+fn in_popover(h: &Pad, rect: Rect) -> bool {
+    use vale_app::ui::pad::popover;
+    popover::rect(&h.ctx).is_some_and(|card| card.contains_rect(rect))
 }
 
 /// The part of a panel that scrolls. On a phone, the rows of the tools are
@@ -11749,6 +11956,7 @@ fn selected_rules_take_one_stroke_and_keep_their_fills() {
         for rule in rules(&h, land) {
             assert_eq!(rule.stroke().unwrap().color, red, "{what}");
         }
+        close_picker(&mut h);
         // The widths are mixed, and a step gives each rule the same width.
         scrolled_step(&mut h, STROKE_WIDTH, true);
         let widths: Vec<_> = rules(&h, land)
@@ -13091,6 +13299,7 @@ fn a_rule_page_sets_the_stroke_and_the_fill() {
         type_scrolled_keys(&mut h, &hex, "C04020");
         let stroke = rule(&h).stroke().unwrap();
         assert_eq!(stroke.color, Color::rgb(0xc0, 0x40, 0x20), "{what}");
+        close_picker(&mut h);
 
         // The width is in twentieths of a point.
         scrolled_step(&mut h, STROKE_WIDTH, true);
@@ -13103,7 +13312,6 @@ fn a_rule_page_sets_the_stroke_and_the_fill() {
 
         scroll_to_control(&mut h, FILL_COLOR);
         tap(&mut h, FILL_COLOR);
-        // One picker is open at a time.
         assert!(control(&h, &hex).is_none(), "{what}");
         let hex = format!("{FILL_COLOR} hex");
         scroll_to_control(&mut h, &hex);
@@ -13113,6 +13321,7 @@ fn a_rule_page_sets_the_stroke_and_the_fill() {
             Some(Color::rgb(0xe0, 0xf0, 0xa0)),
             "{what}"
         );
+        close_picker(&mut h);
 
         scroll_to_control(&mut h, FILL);
         tap(&mut h, FILL);
@@ -13121,6 +13330,102 @@ fn a_rule_page_sets_the_stroke_and_the_fill() {
         tap(&mut h, FILL);
         assert!(rule(&h).fill().is_some(), "{what}");
     }
+}
+
+#[test]
+fn no_color_row_opens_a_picker_between_its_rows() {
+    use vale_app::ui::pad::rules::{FILL_COLOR, STROKE_COLOR, STROKE_WIDTH};
+    let hue = format!("{STROKE_COLOR} hue");
+    for size in [BOARDS[1], BOARDS[3]] {
+        let what = format!("{size:?}");
+        let mut h = pad(size);
+        open_rule(&mut h, "Land", "Default");
+        scroll_to_control(&mut h, STROKE_COLOR);
+        let rows = [STROKE_COLOR, STROKE_WIDTH, FILL_COLOR].map(|name| control(&h, name));
+        tap(&mut h, STROKE_COLOR);
+        assert!(control(&h, &hue).is_some(), "{what}");
+        let compact = h.state().pad.rects.unwrap().class == WidthClass::Compact;
+        for (name, rect) in [STROKE_COLOR, STROKE_WIDTH, FILL_COLOR].iter().zip(rows) {
+            match compact {
+                // The page takes the place of all the rows of the rule.
+                true => assert!(control(&h, name).is_none(), "{what}: {name}"),
+                // The card beside the dock does not move a row.
+                false => assert_eq!(control(&h, name), rect, "{what}: {name}"),
+            }
+        }
+        close_picker(&mut h);
+        assert!(control(&h, &hue).is_none(), "{what}");
+        assert!(control(&h, STROKE_COLOR).is_some(), "{what}");
+    }
+    // The page of a band takes the place of all the groups of its card.
+    use vale_app::ui::pad::raster::{self, BAND_NAME, LINE, STOP_VALUE};
+    let mut h = painted_pad(BOARDS[1]);
+    open_height(&mut h);
+    open_stops(&mut h);
+    let index = h.state().globe.map.bands.sea().unwrap() + 2;
+    show_stop(&mut h, index);
+    tap_handle(&mut h, index);
+    tap(&mut h, raster::FILL_COLOR);
+    assert!(control(&h, &format!("{} hue", raster::FILL_COLOR)).is_some());
+    for name in [BAND_NAME, STOP_VALUE, raster::FILL_COLOR, LINE] {
+        assert!(control(&h, name).is_none(), "{name}");
+    }
+}
+
+#[test]
+fn the_band_card_shows_the_picker_page_in_place_of_its_groups() {
+    use vale_app::ui::pad::raster::{BAND_NAME, CUSTOM, FILL_COLOR, LINE, LINE_COLOR};
+    let mut h = painted_pad(BOARDS[1]);
+    open_height(&mut h);
+    open_stops(&mut h);
+    let index = h.state().globe.map.bands.sea().unwrap() + 2;
+    show_stop(&mut h, index);
+    tap_handle(&mut h, index);
+    tap(&mut h, LINE);
+    tap(&mut h, CUSTOM);
+    let card = |h: &Pad| h.state().pad.style.card.unwrap();
+    let row = band_rect(&h, index).center().y;
+    let groups = card(&h);
+    assert!(groups.top() < row && row < groups.bottom(), "{groups:?}");
+    for color in [FILL_COLOR, LINE_COLOR] {
+        tap(&mut h, color);
+        h.run_steps(30);
+        assert!(control(&h, BAND_NAME).is_none(), "{color}");
+        assert!(control(&h, &format!("{color} shade")).is_some(), "{color}");
+        assert!(control(&h, "Back to Band").is_some(), "{color}");
+        let page = card(&h);
+        assert_ne!(page.height(), groups.height(), "{color}");
+        // The card stays at the row of the band.
+        assert!(page.top() < row && row < page.bottom(), "{color}: {page:?}");
+        assert_eq!(page.right(), groups.right(), "{color}");
+        check_controls(&h, &format!("the picker page of {color} in the band card"));
+        close_picker(&mut h);
+        h.run_steps(30);
+        assert!(control(&h, BAND_NAME).is_some(), "{color}");
+        assert!(control(&h, &format!("{color} shade")).is_none(), "{color}");
+        assert_eq!(card(&h), groups, "{color}");
+    }
+}
+
+#[test]
+fn the_band_card_opens_on_its_groups() {
+    use vale_app::ui::pad::raster::{BAND_NAME, FILL_COLOR};
+    let mut h = painted_pad(BOARDS[1]);
+    open_height(&mut h);
+    open_stops(&mut h);
+    let index = h.state().globe.map.bands.sea().unwrap() + 2;
+    show_stop(&mut h, index);
+    tap_handle(&mut h, index);
+    tap(&mut h, FILL_COLOR);
+    assert!(control(&h, &format!("{FILL_COLOR} shade")).is_some());
+    tap_handle(&mut h, index + 1);
+    assert_eq!(
+        h.state().globe.preview.selected.map(|s| s.1),
+        Some(index + 1)
+    );
+    assert!(control(&h, BAND_NAME).is_some());
+    assert!(control(&h, &format!("{FILL_COLOR} shade")).is_none());
+    assert!(h.state().pad.color_page.open.is_none());
 }
 
 #[test]
@@ -13137,10 +13442,9 @@ fn the_opacity_strip_sets_the_alpha_of_a_fill() {
     let strip = format!("{FILL_COLOR} opacity");
     scroll_to_control(&mut h, &strip);
     let rect = control(&h, &strip).unwrap();
-    finger_tap(
-        &mut h,
-        pos2(rect.left() + rect.width() / 4.0, rect.center().y),
-    );
+    // The center of the knob stays 15 points from each end of the strip.
+    let quarter = rect.left() + 15.0 + (rect.width() - 30.0) / 4.0;
+    finger_tap(&mut h, pos2(quarter, rect.center().y));
     let after = fill(&h);
     assert!((i32::from(after.a) - 64).abs() <= 2, "{after:?}");
     assert_eq!((after.r, after.g, after.b), (before.r, before.g, before.b));
@@ -13810,6 +14114,7 @@ fn the_style_editor_opens_on_the_globe_and_the_flat_view_and_fits_a_finger() {
             scroll_to_control(&mut h, FILL_COLOR);
             tap(&mut h, FILL_COLOR);
             check_controls(&h, &format!("{what} with the color picker"));
+            close_picker(&mut h);
             scroll_to_control(&mut h, MIN_SCALE);
             tap(&mut h, MIN_SCALE);
             scroll_to_control(&mut h, &format!("{MIN_SCALE} 5"));
@@ -24895,10 +25200,11 @@ fn a_held_mountains_area_has_its_buttons_on_the_canvas() {
 }
 
 /// Pictures of the card of a band: one band with the line off, with the
-/// line colored from the fill, with a custom line color and its picker, and two bands.
+/// picker page of the fill, with the line colored from the fill, with a
+/// custom line color and its picker page, and two bands.
 #[test]
 fn manual_band_card_pictures() {
-    use vale_app::ui::pad::raster::{CUSTOM, FROM_FILL, LINE, LINE_COLOR};
+    use vale_app::ui::pad::raster::{CUSTOM, FILL_COLOR, FROM_FILL, LINE, LINE_COLOR};
     for size in [BOARDS[0], BOARDS[1]] {
         let tag = format!("{}x{}", size.0, size.1);
         let mut h = painted_pad(size);
@@ -24909,6 +25215,9 @@ fn manual_band_card_pictures() {
         show_stop(&mut h, index);
         tap_handle(&mut h, index);
         screenshot::save(&mut h, &format!("band-card-off-{tag}"));
+        tap(&mut h, FILL_COLOR);
+        screenshot::save(&mut h, &format!("band-card-fill-{tag}"));
+        close_picker(&mut h);
         tap(&mut h, LINE);
         tap(&mut h, FROM_FILL);
         screenshot::save(&mut h, &format!("band-card-from-fill-{tag}"));
@@ -24918,5 +25227,19 @@ fn manual_band_card_pictures() {
         screenshot::save(&mut h, &format!("band-card-line-{tag}"));
         swipe_band(&mut h, index + 1);
         screenshot::save(&mut h, &format!("band-card-two-{tag}"));
+    }
+}
+
+/// Pictures of the picker of the shade color of the hillshade: beside the
+/// dock on an iPad, and as a page of the sheet on a phone.
+#[test]
+fn manual_color_picker_pictures() {
+    use raster::HILLSHADE_COLOR;
+    for size in [BOARDS[0], BOARDS[1], BOARDS[3]] {
+        let tag = format!("{}x{}", size.0, size.1);
+        let (mut h, _) = hillshade_page(size);
+        scroll_to(&mut h, HILLSHADE_COLOR);
+        tap(&mut h, HILLSHADE_COLOR);
+        screenshot::save(&mut h, &format!("color-picker-{tag}"));
     }
 }

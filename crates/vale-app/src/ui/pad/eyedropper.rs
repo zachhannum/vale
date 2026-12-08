@@ -1,14 +1,16 @@
 //! The eyedropper of the color picker. It picks the color of a pixel of the
 //! screen. While it is on, the pointer events go to the eyedropper and not
-//! to egui, so no control, tool, or canvas sees them.
+//! to egui, so no control, tool, or canvas sees them. The panel of the
+//! picker goes away while the eyedropper is on, and the screenshot waits
+//! until it is gone.
 
 use std::sync::Arc;
 
 use eframe::egui::{self, Align2, Color32, ColorImage, Pos2, Rect, Sense, pos2, vec2};
 
 use super::geometry::{self, GAP, MARGIN, PAD, ROW, TOUCH};
-use super::theme;
 use super::widgets::{self, Controls};
+use super::{motion, theme};
 
 pub const HINT: &str = "Touch a color to pick it.";
 pub const CANCEL: &str = "Cancel";
@@ -26,6 +28,10 @@ fn id() -> egui::Id {
 struct Eyedropper {
     /// The name of the color picker that started the eyedropper.
     picker: String,
+    /// The pass that started the eyedropper.
+    started: u64,
+    /// The last pass in which a part of the panel was on the screen.
+    held: u64,
     /// The screenshot is requested.
     shot: bool,
     image: Option<Arc<ColorImage>>,
@@ -62,7 +68,7 @@ impl egui::Plugin for Filter {
     }
 
     fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
-        let Some(mut eyedropper) = get(ctx).filter(|e| e.shot && e.picked.is_none()) else {
+        let Some(mut eyedropper) = get(ctx).filter(|e| e.picked.is_none()) else {
             return;
         };
         let pointer = |event: &egui::Event| {
@@ -94,6 +100,7 @@ pub fn start(ctx: &egui::Context, picker: &str) {
         ctx,
         Eyedropper {
             picker: picker.to_owned(),
+            started: ctx.cumulative_pass_nr(),
             ..Default::default()
         },
     );
@@ -108,6 +115,15 @@ pub fn active(ctx: &egui::Context) -> bool {
 /// True while the eyedropper of this color picker waits for a touch.
 pub fn active_for(ctx: &egui::Context, picker: &str) -> bool {
     get(ctx).is_some_and(|e| e.picked.is_none() && e.picker == picker)
+}
+
+/// Tells the eyedropper that a part of the panel of the picker is on the
+/// screen in this frame, as it goes away. The screenshot waits.
+pub fn hold(ctx: &egui::Context) {
+    if let Some(mut eyedropper) = get(ctx).filter(|e| !e.shot) {
+        eyedropper.held = ctx.cumulative_pass_nr();
+        set(ctx, eyedropper);
+    }
 }
 
 /// The color that the eyedropper picked for this color picker. The
@@ -137,7 +153,16 @@ pub fn draw(ctx: &egui::Context, controls: &mut Controls) {
     let Some(mut eyedropper) = get(ctx).filter(|e| e.picked.is_none()) else {
         return;
     };
-    // The screenshot shows the screen as it is before the hint shows.
+    // The screenshot shows the screen as it is before the hint shows, after
+    // the panel is gone. A touch before then picks nothing.
+    let pass = ctx.cumulative_pass_nr();
+    let moving = pass == eyedropper.started || pass == eyedropper.held;
+    if !eyedropper.shot && (moving || motion::exiting(ctx)) {
+        eyedropper.events.clear();
+        set(ctx, eyedropper);
+        ctx.request_repaint();
+        return;
+    }
     if !eyedropper.shot {
         eyedropper.shot = true;
         set(ctx, eyedropper);

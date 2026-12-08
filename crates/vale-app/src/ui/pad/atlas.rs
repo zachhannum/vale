@@ -297,7 +297,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
         widgets::close_keypad(&ctx);
         state.atlas.shown = shown;
         state.atlas.item_page = None;
-        state.atlas.label_color = None;
+        state.pad.color_page.close();
         state.pad.sheet.offset = 0.0;
     }
     state.atlas.every_tab = true;
@@ -326,14 +326,10 @@ pub fn draw(ui: &mut egui::Ui, state: &mut AppState) {
         .dock_ui
         .rect
         .or_else(|| state.pad.panels.first().map(|&(_, rect)| rect));
-    graticule_color_frame(&ctx, state);
-    neatline_color_frame(&ctx, state);
-    world_outline_color_frame(&ctx, state);
-    super::labels::color_frame(&ctx, state);
-    super::rules::picker_frame(&ctx, state);
     if state.pad.shows(Panel::Layers) {
         raster_cards(&ctx, state, &mut controls, &rects);
     }
+    super::color_page::frame(&ctx, state);
     page_card(&ctx, state, &mut controls, &rects);
     // The View popover of the readout is a part of the World workspace.
     state.pad.view_menu = false;
@@ -1365,7 +1361,6 @@ fn frame_tab(
         if widgets::open_row(ui, controls, super::grid_labels::GRID_LABELS, &summary).clicked() {
             state.atlas.grid = Some(id);
             state.atlas.grid_page = None;
-            state.atlas.label_color = None;
         }
     }
 }
@@ -1563,21 +1558,12 @@ fn graticule_rows(
         atlas::set_graticule_interval(state, id, Some(chosen));
     }
 
-    let open = state.atlas.graticule_color;
-    let row = widgets::color_row(ui, controls, GRATICULE_COLOR, g.color, open);
-    if row.clicked() {
-        state.atlas.graticule_color = !open;
-        if open {
-            widgets::close_keypad(ui.ctx());
-        }
-    }
-    if state.atlas.graticule_color {
-        ui.add_space(4.0);
-        let mut color = g.color;
-        if widgets::color_picker_alpha(ui, controls, GRATICULE_COLOR, &mut color) {
-            atlas::set_graticule_color(state, id, color);
-        }
-        state.atlas.graticule_shown = true;
+    let pages = &mut state.pad.color_page;
+    let key = ("graticule_color", id);
+    if let Some(color) =
+        widgets::color_field(ui, controls, pages, GRATICULE_COLOR, key, g.color, true)
+    {
+        atlas::set_graticule_color(state, id, color);
     }
 
     if let Some(w) = Number::new(GRATICULE_WIDTH, g.width, Graticule::WIDTHS)
@@ -1592,12 +1578,11 @@ fn graticule_rows(
     if widgets::open_row(ui, controls, super::edge_labels::EDGE_LABELS, summary).clicked() {
         state.atlas.edge = Some(id);
         state.atlas.edge_styles = false;
-        state.atlas.graticule_color = false;
     }
 }
 
 /// The rows of the neatline of a frame: the color and the width. A tap on the
-/// color opens a color picker below it.
+/// color opens its picker page.
 fn neatline_rows(
     ui: &mut egui::Ui,
     state: &mut AppState,
@@ -1606,21 +1591,12 @@ fn neatline_rows(
 ) {
     let id = frame.id;
     let b = &frame.neatline;
-    let open = state.atlas.neatline_color;
-    let row = widgets::color_row(ui, controls, NEATLINE_COLOR, b.color, open);
-    if row.clicked() {
-        state.atlas.neatline_color = !open;
-        if open {
-            widgets::close_keypad(ui.ctx());
-        }
-    }
-    if state.atlas.neatline_color {
-        ui.add_space(4.0);
-        let mut color = b.color;
-        if widgets::color_picker_alpha(ui, controls, NEATLINE_COLOR, &mut color) {
-            atlas::set_neatline_color(state, id, color);
-        }
-        state.atlas.neatline_shown = true;
+    let pages = &mut state.pad.color_page;
+    let key = ("neatline_color", id);
+    if let Some(color) =
+        widgets::color_field(ui, controls, pages, NEATLINE_COLOR, key, b.color, true)
+    {
+        atlas::set_neatline_color(state, id, color);
     }
 
     if let Some(w) = Number::new(NEATLINE_WIDTH, b.width, Neatline::WIDTHS)
@@ -1634,7 +1610,7 @@ fn neatline_rows(
 }
 
 /// The rows of the world outline of a frame: the color and the width. A tap
-/// on the color opens a color picker below it.
+/// on the color opens its picker page.
 fn world_outline_rows(
     ui: &mut egui::Ui,
     state: &mut AppState,
@@ -1643,21 +1619,12 @@ fn world_outline_rows(
 ) {
     let id = frame.id;
     let b = &frame.world_outline;
-    let open = state.atlas.world_outline_color;
-    let row = widgets::color_row(ui, controls, WORLD_OUTLINE_COLOR, b.color, open);
-    if row.clicked() {
-        state.atlas.world_outline_color = !open;
-        if open {
-            widgets::close_keypad(ui.ctx());
-        }
-    }
-    if state.atlas.world_outline_color {
-        ui.add_space(4.0);
-        let mut color = b.color;
-        if widgets::color_picker_alpha(ui, controls, WORLD_OUTLINE_COLOR, &mut color) {
-            atlas::set_world_outline_color(state, id, color);
-        }
-        state.atlas.world_outline_shown = true;
+    let pages = &mut state.pad.color_page;
+    let key = ("world_outline_color", id);
+    if let Some(color) =
+        widgets::color_field(ui, controls, pages, WORLD_OUTLINE_COLOR, key, b.color, true)
+    {
+        atlas::set_world_outline_color(state, id, color);
     }
 
     if let Some(w) = Number::new(WORLD_OUTLINE_WIDTH, b.width, Neatline::WIDTHS)
@@ -1749,33 +1716,6 @@ fn border_rows(
         {
             atlas::set_border_stroke_width(state, id, w);
         }
-    }
-}
-
-/// Closes the color picker of the neatline when it did not show in this
-/// frame, with the keypad of its field.
-fn neatline_color_frame(ctx: &egui::Context, state: &mut AppState) {
-    let shown = std::mem::take(&mut state.atlas.neatline_shown);
-    if !shown && std::mem::take(&mut state.atlas.neatline_color) {
-        widgets::close_keypad(ctx);
-    }
-}
-
-/// Closes the color picker of the world outline when it did not show in this
-/// frame, with the keypad of its field.
-fn world_outline_color_frame(ctx: &egui::Context, state: &mut AppState) {
-    let shown = std::mem::take(&mut state.atlas.world_outline_shown);
-    if !shown && std::mem::take(&mut state.atlas.world_outline_color) {
-        widgets::close_keypad(ctx);
-    }
-}
-
-/// Closes the color picker of the graticule when it did not show in this
-/// frame, with the keypad of its field.
-fn graticule_color_frame(ctx: &egui::Context, state: &mut AppState) {
-    let shown = std::mem::take(&mut state.atlas.graticule_shown);
-    if !shown && std::mem::take(&mut state.atlas.graticule_color) {
-        widgets::close_keypad(ctx);
     }
 }
 
@@ -2057,7 +1997,6 @@ fn raster_cards(ctx: &egui::Context, state: &mut AppState, controls: &mut Contro
     let frame = state.atlas.frame();
     state.edit_map_raster(map, layer, raster, |state| {
         super::raster::band_card(ctx, state, controls, rects);
-        super::raster::shade_color_frame(ctx, state);
         super::raster::reset_card(ctx, state, controls, rects);
         super::raster::ramp_card(ctx, state, controls, rects, frame);
     });

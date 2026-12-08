@@ -37,7 +37,6 @@ pub(super) fn head(state: &mut AppState, id: FrameId) -> Option<Head> {
         } else {
             state.atlas.grid = None;
         }
-        state.atlas.label_color = None;
     };
     let top = |_: &mut egui::Ui, _: &mut AppState, _: &mut Controls| {};
     let body = move |ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls| {

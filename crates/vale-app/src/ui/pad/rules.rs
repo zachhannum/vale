@@ -169,11 +169,11 @@ const KEYPAD: f32 = 4.0 * PANEL_ROW;
 /// The longest filter text that the row of a rule shows, in characters.
 const ROW_FILTER: usize = 18;
 
-/// The index of the color picker of the page of the selected rules.
+/// The index of the colors of the page of the selected rules.
 const SELECTION: usize = usize::MAX;
 
-/// The color of a rule that the color picker edits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The color of a rule that a picker page edits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Part {
     Stroke,
     Fill,
@@ -185,10 +185,6 @@ enum Part {
 /// The state of the Style section of a vector layer.
 #[derive(Default)]
 pub struct RulesState {
-    /// The color that the color picker edits.
-    picker: Option<(LayerId, usize, Part)>,
-    /// The picker showed in this frame.
-    shown: bool,
     /// The field row that shows the chips of the fields.
     field: Option<(LayerId, usize, &'static str)>,
     /// The Classify form.
@@ -464,7 +460,6 @@ pub fn selection_body(
         .as_deref()
         .is_some_and(|f| f == MIN_SCALE || f == MAX_SCALE)
     {
-        state.pad.rules.picker = None;
         ui.add_space(4.0);
         widgets::keypad(ui, controls, KEYPAD);
     }
@@ -503,7 +498,6 @@ pub fn selection_body(
             && selection_line_rows(ui, controls, kind, &rules, &paints, &mut changes)
         {
             state.pad.page = Some(Page::DashPattern(None));
-            state.pad.rules.picker = None;
         }
         let flow = |i: &usize| {
             matches!(
@@ -667,9 +661,9 @@ fn selection_line_rows(
     open
 }
 
-/// The row of a color of the selected rules and, while it is open, its
-/// color picker. `color`: the color of the first rule, and true if the
-/// rules have different colors. Returns the color that the user picked.
+/// The row of a color of the selected rules, which opens its picker page.
+/// `color`: the color of the first rule, and true if the rules have
+/// different colors. Returns the color that the user picked.
 fn selection_color(
     ui: &mut egui::Ui,
     state: &mut AppState,
@@ -678,31 +672,20 @@ fn selection_color(
     color: Option<(Color, bool)>,
 ) -> Option<Color> {
     let (color, mixed) = color?;
-    let this = (id, SELECTION, part);
     let name = match part {
         Part::Stroke => STROKE_COLOR,
         Part::Fill => FILL_COLOR,
         _ => COLOR,
     };
-    let is_open = state.pad.rules.picker == Some(this);
-    let mut rgba = [color.r, color.g, color.b, color.a];
-    let row = if mixed {
-        widgets::mixed_color_row(ui, controls, name, is_open)
+    let key = ("rule", id, SELECTION, part);
+    let rgba = [color.r, color.g, color.b, color.a];
+    let pages = &mut state.pad.color_page;
+    let picked = if mixed {
+        widgets::mixed_color_field(ui, controls, pages, name, key, rgba, true)
     } else {
-        widgets::color_row(ui, controls, name, rgba, is_open)
+        widgets::color_field(ui, controls, pages, name, key, rgba, true)
     };
-    if row.clicked() {
-        state.pad.rules.picker = (!is_open).then_some(this);
-        widgets::close_keypad(ui.ctx());
-    }
-    if state.pad.rules.picker != Some(this) {
-        return None;
-    }
-    state.pad.rules.shown = true;
-    ui.add_space(4.0);
-    let changed = widgets::color_picker_alpha(ui, controls, name, &mut rgba);
-    let [r, g, b, a] = rgba;
-    changed.then_some(Color { r, g, b, a })
+    picked.map(|[r, g, b, a]| Color { r, g, b, a })
 }
 
 /// True if the style of layer `id` has a mask.
@@ -991,7 +974,7 @@ fn row_filter(filter: &Filter) -> String {
 }
 
 /// The page of rule `i`: the conditions of the filter, the scale range,
-/// the stroke, the fill, and the button that deletes the rule. A tap on a color opens a color picker below it.
+/// the stroke, the fill, and the button that deletes the rule. A tap on a color opens its picker page.
 pub fn rule_body(
     ui: &mut egui::Ui,
     state: &mut AppState,
@@ -1013,9 +996,7 @@ pub fn rule_body(
     let mut changed = rule.clone();
 
     filter_rows(ui, state, controls, (id, i), &mut changed);
-    if scale_rows(ui, controls, &mut changed) {
-        state.pad.rules.picker = None;
-    }
+    scale_rows(ui, controls, &mut changed);
     ui.add_space(8.0);
     paint_rows(ui, state, controls, (id, i), kind, &mut changed);
 
@@ -1062,9 +1043,8 @@ fn filter_rows(
 }
 
 /// The fields of the scale range, the keypad of the field that the user
-/// types in, and a note when the range is empty. Returns true while the
-/// keypad shows.
-fn scale_rows(ui: &mut egui::Ui, controls: &mut Controls, rule: &mut Rule) -> bool {
+/// types in, and a note when the range is empty.
+fn scale_rows(ui: &mut egui::Ui, controls: &mut Controls, rule: &mut Rule) {
     let none = |text: &str| text.trim().is_empty() || text == NO_LIMIT;
     let valid = |text: &str| none(text) || parse_scale(text).is_some();
     for (name, value) in [
@@ -1094,7 +1074,6 @@ fn scale_rows(ui: &mut egui::Ui, controls: &mut Controls, rule: &mut Rule) -> bo
     {
         widgets::form_note(ui, BAD_RANGE, 20.0);
     }
-    keypad
 }
 
 /// A scale denominator as the user types it: a number above zero.
@@ -1127,7 +1106,6 @@ fn paint_rows(
 ) {
     let default = LayerStyle::default_for(kind, 0, &[]);
     let masked = has_mask(state, id);
-    let open = state.pad.rules.picker.filter(|p| p.0 == id && p.1 == i);
     // An SVG symbol has no stroke and no fill.
     if kind == GeometryKind::Point && symbol_rows(ui, state, controls, (id, i), rule) {
         return;
@@ -1146,7 +1124,6 @@ fn paint_rows(
             state,
             controls,
             (id, i, Part::Stroke),
-            open,
             &mut stroke.color,
         ) {
             rule.set_stroke(Some(stroke));
@@ -1168,7 +1145,6 @@ fn paint_rows(
             let has_height = state.doc.project.rasters().iter().any(crate::ui::is_height);
             if line_rows(ui, controls, rule, stroke, (kind, has_height)) {
                 state.pad.page = Some(Page::DashPattern(Some(i)));
-                state.pad.rules.picker = None;
             }
             if matches!(rule.stroke().map(|s| s.kind), Some(StrokeKind::Flow { .. })) {
                 flow_height_row(ui, state, controls, (id, Some(i)));
@@ -1186,7 +1162,6 @@ fn paint_rows(
         let value = rule.marker_fill_kind().map_or("", FillKind::label);
         if widgets::open_row(ui, controls, FILL, value).clicked() {
             state.pad.page = Some(Page::MarkerFill(i));
-            state.pad.rules.picker = None;
         }
         return;
     }
@@ -1197,7 +1172,7 @@ fn paint_rows(
         rule.set_fill(on.then_some(fill));
     }
     if let Some(mut fill) = rule.fill()
-        && color_rows(ui, state, controls, (id, i, Part::Fill), open, &mut fill)
+        && color_rows(ui, state, controls, (id, i, Part::Fill), &mut fill)
     {
         rule.set_fill(Some(fill));
     }
@@ -1271,7 +1246,6 @@ fn symbol_rows(
         if index == 1 {
             open_symbols(state, i);
         } else {
-            state.pad.rules.picker = None;
             to_circle(rule);
         }
     }
@@ -1279,7 +1253,6 @@ fn symbol_rows(
         let shape = rule.marker_shape().map_or("", MarkerShape::label);
         if widgets::open_row(ui, controls, MARKER_SHAPE, shape).clicked() {
             state.pad.page = Some(Page::MarkerShape(i));
-            state.pad.rules.picker = None;
         }
         if let Some(radius) = marker_radius(rule) {
             let size = 2.0 * radius.fallback;
@@ -1409,7 +1382,6 @@ fn scatter_rows(
 /// Opens the symbol page of rule `i`.
 fn open_symbols(state: &mut AppState, i: usize) {
     state.pad.page = Some(Page::Symbols(i));
-    state.pad.rules.picker = None;
     state.pad.rules.field = None;
     state.symbol_note = None;
 }
@@ -1563,21 +1535,18 @@ pub fn marker_fill_body(
     ui.spacing_mut().item_spacing.y = 0.0;
     ui.add_space(8.0);
     if let Some(kind) = fill_kind_rows(ui, controls, kind) {
-        state.pad.rules.picker = None;
         edit_rule(state, id, i, |r| r.set_marker_fill_kind(kind));
     }
     let Some(fill) = fill else {
         return;
     };
     ui.add_space(6.0);
-    let open = state.pad.rules.picker.filter(|p| p.0 == id && p.1 == i);
     let mut picked = fill;
     if color_rows(
         ui,
         state,
         controls,
         (id, i, Part::Marker(hatch.is_some())),
-        open,
         &mut picked,
     ) {
         edit_rule(state, id, i, |rule| rule.set_fill(Some(picked)));
@@ -1652,7 +1621,6 @@ fn field_row(
     );
     if row.clicked() {
         state.pad.rules.field = (!open).then_some((id, i, name));
-        state.pad.rules.picker = None;
         widgets::close_keypad(ui.ctx());
     }
     if !open {
@@ -1683,16 +1651,8 @@ fn tint_rows(
     if widgets::switch_row(ui, controls, TINT, TINT, &mut on) {
         *tint = on.then(|| Property::constant(TINT_GRAY));
     }
-    let open = state.pad.rules.picker.filter(|p| p.0 == id && p.1 == i);
     if let Some(t) = tint {
-        color_rows(
-            ui,
-            state,
-            controls,
-            (id, i, Part::Tint),
-            open,
-            &mut t.fallback,
-        );
+        color_rows(ui, state, controls, (id, i, Part::Tint), &mut t.fallback);
     }
 }
 
@@ -1901,7 +1861,6 @@ fn flow_height_row(
     };
     if widgets::open_row(ui, controls, HEIGHT_LAYER, &current).clicked() {
         state.pad.page = Some(Page::FlowHeight(rule));
-        state.pad.rules.picker = None;
     }
 }
 
@@ -1999,49 +1958,31 @@ pub fn flow_height_body(
     }
 }
 
-/// The row of a color and, while it is open, its color picker with an
-/// opacity strip. Returns true if the user changed the color.
+/// The row of a color, which opens its picker page with an opacity strip.
+/// Returns true if the user changed the color.
 fn color_rows(
     ui: &mut egui::Ui,
     state: &mut AppState,
     controls: &mut Controls,
-    this: (LayerId, usize, Part),
-    open: Option<(LayerId, usize, Part)>,
+    (id, i, part): (LayerId, usize, Part),
     color: &mut Color,
 ) -> bool {
-    let name = match this.2 {
+    let name = match part {
         Part::Stroke => STROKE_COLOR,
         Part::Fill => FILL_COLOR,
         Part::Tint => TINT_COLOR,
         Part::Marker(false) => COLOR,
         Part::Marker(true) => LINE_COLOR,
     };
-    let is_open = open == Some(this);
-    let mut rgba = [color.r, color.g, color.b, color.a];
-    if widgets::color_row(ui, controls, name, rgba, is_open).clicked() {
-        state.pad.rules.picker = (!is_open).then_some(this);
-        // The keypad of a scale field or of the other picker closes.
-        widgets::close_keypad(ui.ctx());
-    }
-    if state.pad.rules.picker != Some(this) {
+    let rgba = [color.r, color.g, color.b, color.a];
+    let pages = &mut state.pad.color_page;
+    let key = ("rule", id, i, part);
+    let Some([r, g, b, a]) = widgets::color_field(ui, controls, pages, name, key, rgba, true)
+    else {
         return false;
-    }
-    state.pad.rules.shown = true;
-    ui.add_space(4.0);
-    let changed = widgets::color_picker_alpha(ui, controls, name, &mut rgba);
-    let [r, g, b, a] = rgba;
+    };
     *color = Color { r, g, b, a };
-    changed
-}
-
-/// Closes the color picker when it did not show in this frame, with the
-/// keypad of its field.
-pub fn picker_frame(ctx: &egui::Context, state: &mut AppState) {
-    let rules = &mut state.pad.rules;
-    let shown = std::mem::take(&mut rules.shown);
-    if !shown && rules.picker.take().is_some() {
-        widgets::close_keypad(ctx);
-    }
+    true
 }
 
 #[cfg(test)]
