@@ -166,7 +166,7 @@ impl Default for Tune {
             seasonal_diffusion: 1.0,
             land_diffusion: 1.0,
             land_air_share: 1.0,
-            cloud_albedo: 0.252,
+            cloud_albedo: 0.294,
             air_reflectance: 0.06,
             land_snow_albedo: 0.45,
             ice_sheet_albedo: 0.75,
@@ -426,6 +426,10 @@ pub fn weighted_zenith(phi: f64, dec: f64) -> f64 {
     square / light
 }
 
+/// The temperature at which the rain `cloud_rain_mm` sets the scale of the
+/// cloud cover: the mean surface temperature of the Earth.
+const CLOUD_RAIN_K: f64 = 288.15;
+
 /// The asymmetry factor of the scattering of sunlight by cloud drops
 /// (Hansen and Travis 1974).
 const CLOUD_ASYMMETRY: f64 = 0.85;
@@ -438,6 +442,31 @@ pub fn cloud_reflectance(mu: f64, x: f64) -> f64 {
     let mu = mu.max(0.05);
     let tau = x / (1.0 - CLOUD_ASYMMETRY);
     (x + (2.0 / 3.0 - mu) * (1.0 - (-tau / mu).exp())) / (4.0 / 3.0 + x)
+}
+
+/// The reflectance of a cloud with the scaled optical depth `x` for
+/// diffuse light, as the light that the surface reflects up to it: the
+/// reflectance at each angle weighted by `2 μ dμ`.
+pub fn diffuse_reflectance(x: f64) -> f64 {
+    let n = 50;
+    (0..n)
+        .map(|k| {
+            let mu = (k as f64 + 0.5) / n as f64;
+            cloud_reflectance(mu, x) * 2.0 * mu / n as f64
+        })
+        .sum()
+}
+
+/// The albedo of the planet over a cell: the cloud cover `cloud` with the
+/// reflectance `r` for the sunlight and `diffuse` for the light from below,
+/// the clear air with `air`, and the surface with `surface`. The layers do
+/// not absorb, and the light reflects between the surface and the layer
+/// above it many times: `r + t t* a / (1 − r* a)` (the adding method, Liou
+/// 2002, section 3.5). A cloud over snow adds less than over the sea.
+pub fn planetary_albedo(cloud: f64, r: f64, diffuse: f64, air: f64, surface: f64) -> f64 {
+    let column = |up: f64, down: f64| up + (1.0 - up) * (1.0 - down) * surface / (1.0 - down * surface);
+    let layer = |c: f64| 1.0 - (1.0 - c) * (1.0 - air);
+    cloud * column(layer(r), layer(diffuse)) + (1.0 - cloud) * column(air, air)
 }
 
 /// The scaled optical depth of the clouds of the planet: the clouds
@@ -636,6 +665,7 @@ pub fn temperature(
     let mut albedo: [Vec<f64>; 12] = std::array::from_fn(|_| vec![0.3; cells]);
     let mut air_k = t.clone();
     let depth = cloud_depth(p, tune.cloud_albedo);
+    let diffuse = diffuse_reflectance(depth);
     for round in 0..tune.albedo_rounds {
         let warmest: Vec<f64> = (0..cells)
             .map(|i| {
@@ -650,8 +680,8 @@ pub fn temperature(
             (0..cells)
                 .map(|i| {
                     let al = surface_albedo(p, tune, m, i, t[m][i], warmest[i], perennial[i]);
-                    let c = cloud[m][i] * cloud_reflectance(p.zenith[m][i], depth);
-                    let al = 1.0 - (1.0 - c) * (1.0 - tune.air_reflectance) * (1.0 - al);
+                    let r = cloud_reflectance(p.zenith[m][i], depth);
+                    let al = planetary_albedo(cloud[m][i], r, diffuse, tune.air_reflectance, al);
                     let al = if round == 0 {
                         al
                     } else {
@@ -669,6 +699,31 @@ pub fn temperature(
                 })
                 .collect()
         });
+        if std::env::var("DIAG_ALB").is_ok() && round + 1 == tune.albedo_rounds {
+            // By band: the cloud cover, the cloud reflectance, and the clear
+            // albedo, weighted by the sunlight.
+            let w = p.grid.areas();
+            let mut line = String::new();
+            for b in -8..8 {
+                let (mut sf, mut sr, mut sc, mut si) = (0.0, 0.0, 0.0, 0.0);
+                for i in 0..cells {
+                    let lat = p.lat[i].to_degrees();
+                    if lat < b as f64 * 10.0 || lat >= (b + 1) as f64 * 10.0 {
+                        continue;
+                    }
+                    for m in 0..12 {
+                        let q = p.insolation[m][i] * w[i];
+                        let al = surface_albedo(p, tune, m, i, t[m][i], warmest[i], perennial[i]);
+                        sf += q * cloud[m][i];
+                        sr += q * cloud[m][i] * cloud_reflectance(p.zenith[m][i], depth);
+                        sc += q * (1.0 - (1.0 - tune.air_reflectance) * (1.0 - al));
+                        si += q;
+                    }
+                }
+                line += &format!(" {}:{:.2}/{:.2}/{:.2}", b * 10, sf / si, sr / sf, sc / si);
+            }
+            eprintln!("cloud/refl/clear{line}");
+        }
         if round > 0 {
             for m in 0..12 {
                 for i in 0..cells {
@@ -1330,10 +1385,20 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         for d in dryness.iter_mut() {
             blend(d, &arid);
         }
-        // The rain moves the clouds and keeps their global mean.
+        // The rain moves the clouds and keeps their global mean. The rain
+        // of a cloudy sky scales with the water that condenses in it, which
+        // follows the saturation humidity of the air (Betts and
+        // Harshvardhan 1987): cold air is cloudy with little rain. The scale
+        // `cloud_rain_mm` holds at 15 °C.
+        let ps = s.atmosphere.surface_pressure_pa;
+        let q_ref = crate::model::saturation(CLOUD_RAIN_K, ps).0;
         let raw: [Vec<f64>; 12] = std::array::from_fn(|m| {
             (0..cells)
-                .map(|i| 1.0 - (-result[m].precipitation[i] * days / tune.cloud_rain_mm).exp())
+                .map(|i| {
+                    let held = crate::model::saturation(air[m][i], ps).0 / q_ref;
+                    let x = result[m].precipitation[i] * days / (tune.cloud_rain_mm * held);
+                    1.0 - (-x).exp()
+                })
                 .collect()
         });
         let areas = p.grid.areas();
@@ -1520,6 +1585,9 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
     });
     field(Output::Snowfall, &|m, i| water[m].snowfall[i]);
     field(Output::Humidity, &|m, i| {
+        if std::env::var("DIAG_RH").is_ok() {
+            return water[m].column[i] / water[m].saturation[i];
+        }
         1000.0 * water[m].column[i] / s.column_kg
     });
     field(Output::CloudCover, &|m, i| cloud[m][i]);
