@@ -268,6 +268,7 @@ pub fn rossby_radius(p: &Planet, tune: &Tune) -> f64 {
 /// The pressure and the wind of month `m` from the surface air temperature
 /// `t`, in K, at sea level, the yearly mean `t_year`, and the dryness of
 /// the ground, `1 − E/E_p`.
+#[allow(clippy::too_many_arguments)]
 pub fn month(
     p: &Planet,
     tune: &Tune,
@@ -359,16 +360,15 @@ pub fn month(
     // January and −1 hPa in July (ERA5).
     let strength = [0, 1].map(|h| (month_c[h] / tune.reference_contrast).max(0.0));
     // The storm tracks keep most of their strength through the year
-    // (Trenberth 1991), so the depth of a subpolar low follows a blend of
-    // the contrast of the month and of the year.
+    // (Trenberth 1991), so the depth of a subpolar low follows the contrast
+    // of the year.
     let year_c = contrast(
         &(0..cells)
             .map(|i| profile_year.at(p.lat[i]))
             .collect::<Vec<_>>(),
     );
     let low_strength = [0, 1].map(|h| {
-        let c = (1.0 - tune.low_year_share) * month_c[h] + tune.low_year_share * year_c[h];
-        (c / tune.reference_contrast)
+        (year_c[h] / tune.reference_contrast)
             .max(0.0)
             .powf(tune.low_contrast_power)
     });
@@ -417,21 +417,10 @@ pub fn month(
         pressure[i] = v;
     }
     // Thermal lows and highs.
-    let raw = std::env::var("DIAG_RAWT").is_ok();
-    let base: Vec<f64> = if std::env::var("DIAG_RAWT").as_deref() == Ok("t") {
-        t.to_vec()
-    } else {
-        theta.clone()
-    };
-    let zonal_raw = zonal(p, &base);
     let mut thermal = vec![0.0; cells];
     let mut dry_low = vec![0.0; cells];
     for i in 0..cells {
-        let anomaly = if raw {
-            base[i] - zonal_raw[i]
-        } else {
-            smooth_t[i] - zonal_t[i]
-        };
+        let anomaly = smooth_t[i] - zonal_t[i];
         let tc = t[i] - tune.surface_lapse * s.height_m[i] - 273.15;
         let mut k = tune.thermal_hpa_per_k;
         if s.land[i] {
@@ -455,7 +444,7 @@ pub fn month(
     // The warmth projects onto the lowest baroclinic mode, `T' = T_m
     // sin(π z / H)`, whose surface pressure is `−ρ g H T_m / (π T0)`
     // (Gill 1982, section 6.11).
-    if surface_q[0].is_finite() && std::env::var("DIAG_NODEEP").is_err() {
+    if surface_q[0].is_finite() {
         let mode: Vec<f64> = (0..cells)
             .map(|i| {
                 parcel_mode(
@@ -500,80 +489,24 @@ pub fn month(
             .collect();
         // Gravity waves spread the warmth of the free air over the Rossby
         // radius (Bretherton and Smolarkiewicz 1989).
-        let warm = if std::env::var("DIAG_DEEPLOCAL").is_ok() {
-            warm
-        } else {
-            smoother.smooth(p, &warm, rossby)
-        };
+        let warm = smoother.smooth(p, &warm, rossby);
         // The mass of the air stays: the whole planet makes up the low.
         let areas = p.grid.areas();
         let mean = (0..cells).map(|i| warm[i] * areas[i]).sum::<f64>() / areas.iter().sum::<f64>();
-        let zw = if std::env::var("DIAG_DEEPZ").is_ok() {
-            zonal(p, &warm)
-        } else {
-            vec![mean; cells]
-        };
         let per_k = s.air_density * s.gravity * tune.tropopause_m
             / (std::f64::consts::PI * tune.scale_temperature_k)
             / 100.0;
-        let shallow = std::env::var("DIAG_NODEEPDRY").is_err();
         for i in 0..cells {
-            thermal[i] -= per_k * (warm[i] - zw[i]);
+            thermal[i] -= per_k * (warm[i] - mean);
             // Over dry ground the inflow of the deep low also rises and
             // returns within the deep dry mixed layer, as that of the heat
             // low does, and converges no water.
-            if shallow && s.land[i] {
+            if s.land[i] {
                 dry_low[i] -= dryness[i] * per_k * warm[i];
             }
         }
     }
-    let old = std::env::var("DIAG_OLDP").is_ok();
-    let thermal = if old {
-        smoother.smooth(p, &thermal, rossby)
-    } else {
-        gill(p, tune, friction, &thermal)
-    };
-    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    if let Ok(b) = std::env::var("DIAG_PCOMP") {
-        let v: Vec<f64> = b.split(',').map(|x| x.parse().unwrap()).collect();
-        if call == v[0] as usize || v[0] < 0.0 {
-            let mut lat = v[1];
-            while lat < v[2] {
-                let mut sum = [0.0f64; 7];
-                for i in 0..cells {
-                    let (la, lo) = p.grid.lat_lon(i);
-                    let (la, lo) = (la.to_degrees(), lo.to_degrees());
-                    if !s.land[i] || la < lat || la >= lat + 3.0 || lo < v[3] || lo > v[4] {
-                        continue;
-                    }
-                    let tc = t[i] - tune.surface_lapse * s.height_m[i] - 273.15;
-                    for (a, b) in sum.iter_mut().zip([
-                        pressure[i],
-                        thermal[i],
-                        smooth_t[i] - zonal_t[i],
-                        theta[i] - zonal_t[i],
-                        tc,
-                        dryness[i],
-                        1.0,
-                    ]) {
-                        *a += b;
-                    }
-                }
-                let n = sum[6].max(1.0);
-                eprintln!(
-                    "pcomp {call} {lat:.0}: zonal {:.2} thermal {:.2} anom {:.2} raw {:.2} tc {:.1} dry {:.2} n {n}",
-                    sum[0] / n,
-                    sum[1] / n,
-                    sum[2] / n,
-                    sum[3] / n,
-                    sum[4] / n,
-                    sum[5] / n
-                );
-                lat += 3.0;
-            }
-        }
-    }
+    let thermal = gill(p, tune, friction, &thermal);
     for i in 0..cells {
         pressure[i] += thermal[i];
     }
@@ -582,25 +515,8 @@ pub fn month(
     // The inflow of a dry heat low rises and returns within the mixed layer,
     // which is well mixed in its humidity, so it converges no water (Rácz
     // and Smith 1999; Parker et al. 2005).
-    let dry_low = if old {
-        smoother.smooth(p, &dry_low, rossby)
-    } else {
-        gill(p, tune, friction, &dry_low)
-    };
+    let dry_low = gill(p, tune, friction, &dry_low);
     let (_, _, shallow_east, shallow_north) = winds(p, tune, &dry_low, friction, barrier);
-    if std::env::var("DIAG_HIGHS").is_ok() {
-        eprintln!(
-            "highs crest {:.1} trough {:.1} highs {:.1} {:.1} lows {:.1} {:.1} width {:.1} {:.1}",
-            crest(&profile_t).to_degrees(),
-            crest(&profile_year).to_degrees(),
-            highs[0].to_degrees(),
-            highs[1].to_degrees(),
-            lows[0].to_degrees(),
-            lows[1].to_degrees(),
-            edge.to_degrees(),
-            shift.to_degrees()
-        );
-    }
     Month {
         pressure: pressure
             .iter()

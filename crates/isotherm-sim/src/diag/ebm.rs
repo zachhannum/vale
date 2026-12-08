@@ -229,7 +229,7 @@ impl Ebm {
         }
         let mut work = vec![0.0; x.len()];
         self.harmonics[n - 1].solve(&mut x, &mut work);
-        let pairs: Vec<(f64, f64)> = x.chunks_exact(2).map(|p| (p[0], p[1])).collect();
+        let pairs: Vec<(f64, f64)> = x.as_chunks::<2>().0.iter().map(|&[a, b]| (a, b)).collect();
         self.scatter(&pairs)
     }
 }

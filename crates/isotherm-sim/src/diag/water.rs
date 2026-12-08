@@ -44,8 +44,6 @@ pub struct MonthInput<'a> {
     pub free_t: &'a [f64],
     /// The days of the month.
     pub days: f64,
-    /// Observed rain for the store of the land, in mm/day (a check).
-    pub soil_rain: Option<&'a [f64]>,
     /// The water that the root zone of each cell holds, in mm.
     pub capacity: &'a [f64],
     /// The heat that goes into the ground of land, in W/m².
@@ -68,19 +66,10 @@ pub struct MonthWater {
     pub column: Vec<f64>,
     /// The specific humidity of the air at the surface, in kg/kg.
     pub surface_humidity: Vec<f64>,
-    /// The share of the month that the mixed layer of land stays below its
-    /// condensation level, as a dry convective layer.
-    pub cloudless: Vec<f64>,
-    pub saturation: Vec<f64>,
     /// The rain and snow, in kg/(m² s), the unknown of the solve.
     pub rain: Vec<f64>,
-    pub spread: Vec<f64>,
     /// Whether the solve of the month met its tolerance.
     pub settled: bool,
-    /// The northward flux of the water by the mean wind, in kg/(m s) (a check).
-    pub north_flux: Vec<f64>,
-    /// The eastward flux of the water by the mean wind, in kg/(m s) (a check).
-    pub east_flux: Vec<f64>,
 }
 
 /// The water of the land that carries from month to month.
@@ -111,11 +100,8 @@ fn transport(
     let s = &p.setup;
     let r = s.radius_m;
     let cells = p.len();
-    let factor = tune.moisture_wind / tune.surface_wind;
-    let mut eddy = eddy_velocity(p, tune, input.free_t, k);
-    if std::env::var("DIAG_NOEV").is_ok() {
-        eddy.iter_mut().for_each(|v| *v = 0.0);
-    }
+    let factor = 1.0 / tune.surface_wind;
+    let eddy = eddy_velocity(p, tune, input.free_t, k);
     let wind: Vec<_> = (0..cells)
         .map(|i| {
             let c = carry[i];
@@ -128,7 +114,6 @@ fn transport(
             )
         })
         .collect();
-    let block = std::env::var("DIAG_NOBLOCK").is_err();
     // Stable air below the dividing streamline cannot climb the step to
     // the higher cell, and flows around it: only the air above `Δh − U/N`
     // crosses (Sheppard 1956; Smith 1979). The water of that air is the
@@ -138,7 +123,7 @@ fn transport(
     let pass_of = |from: usize, to: usize, normal: f64| -> f64 {
         let climb = (s.height_m[to] - s.height_m[from]).min(lcl[from]);
         let lift = climb - normal.abs() / tune.buoyancy;
-        if block && lift > 0.0 {
+        if lift > 0.0 {
             (-lift / humidity_depth(p, tune)).exp()
         } else {
             1.0
@@ -167,17 +152,11 @@ fn transport(
             };
             // Each column holds the share `exp(−Δz/H)` of its water above
             // the surface of the higher one.
-            let (si, sj) = if block {
-                let top = s.height_m[i].max(s.height_m[j]);
-                let h = humidity_depth(p, tune);
-                let m = mi.min(mj);
-                (
-                    (-(top - s.height_m[i]) / h).exp() / m,
-                    (-(top - s.height_m[j]) / h).exp() / m,
-                )
-            } else {
-                (1.0 / mi, 1.0 / mj)
-            };
+            let top = s.height_m[i].max(s.height_m[j]);
+            let h = humidity_depth(p, tune);
+            let m = mi.min(mj);
+            let si = (-(top - s.height_m[i]) / h).exp() / m;
+            let sj = (-(top - s.height_m[j]) / h).exp() / m;
             row[0].1 += to_i - ke * si;
             row.push((j as u32, to_j + ke * sj));
         }
@@ -253,9 +232,6 @@ pub fn eddy_velocity(p: &Planet, tune: &Tune, zonal_t: &[f64], k: &[f64]) -> Vec
 /// direction (Prandtl; Peixoto and Oort 1992, section 11.2), and the gusts
 /// of convection add `w_g` (Godfrey and Beljaars 1991).
 pub fn surface_speed(tune: &Tune, east: f64, north: f64, k: f64) -> f64 {
-    if std::env::var("DIAG_OLDSPEED").is_ok() {
-        return east.hypot(north) / tune.surface_wind + tune.gust_m_s;
-    }
     let mean = east.hypot(north) / tune.surface_wind;
     let eddy = k / tune.eddy_length_m;
     (mean * mean + 2.0 * eddy * eddy + tune.gust_m_s * tune.gust_m_s).sqrt()
@@ -387,7 +363,6 @@ pub fn month(
     let mut warming = vec![0.0; cells];
     let mut dryness = vec![0.0; cells];
     let mut potential_day = vec![0.0; cells];
-    let mut mixed = vec![0.0; cells];
     let mut sea_q = vec![0.0; cells];
     let mut sea_flux = vec![0.0; cells];
     let mut sea_mix = vec![0.0; cells];
@@ -455,19 +430,10 @@ pub fn month(
             // the longwave and the sensible heat carry it. The sensible heat
             // goes through the ground exchange of the energy balance.
             let conductance = 4.0 * SIGMA * t.powi(3) + s.params.ground_exchange;
-            warming[i] = tune.dry_warming * LATENT * (potential - evap[i]) / conductance;
+            warming[i] = LATENT * (potential - evap[i]) / conductance;
             if potential > 0.0 {
                 dryness[i] = 1.0 - evap[i] / potential;
             }
-            // The convective mixed layer grows into the stable air above it
-            // over the day: `h² = 2 (1 + 2A) ∫H dt / (ρ c_p γ_θ)` (Tennekes
-            // 1973; Garratt 1992, section 6.1), with the sensible heat `H`
-            // of the energy that does not evaporate.
-            let sensible = (net - LATENT * evap[i]).max(0.0);
-            let stable = (s.gravity / s.params.cp - s.lapse).max(1e-4);
-            mixed[i] = (2.0 * (1.0 + 2.0 * air::ENTRAINMENT) * sensible * DAY
-                / (rho * s.params.cp * stable))
-                .sqrt();
         } else {
             let (q_sea, _) = saturation(input.sst[i], ps);
             let k = s.params.exchange * speed;
@@ -477,16 +443,12 @@ pub fn month(
             // surface (Tennekes 1973; Garratt 1992, section 6.1). A layer
             // that does not grow entrains as fast as the air subsides. The
             // latent part of `F` takes the humidity of the steady layer.
-            let entrain = if std::env::var("DIAG_NOGROW").is_ok() {
-                entrain
-            } else {
-                let sensible = k * (input.sst[i] - t).max(0.0);
-                let latent = 0.61 * t * k * q_sea * entrain / (k + entrain);
-                let gamma_theta = s.gravity / s.params.cp - s.lapse;
-                let grow = (1.0 + 2.0 * air::ENTRAINMENT) * (sensible + latent)
-                    / (gamma_theta * tune.layer_m);
-                entrain.max(grow)
-            };
+            let sensible = k * (input.sst[i] - t).max(0.0);
+            let latent = 0.61 * t * k * q_sea * entrain / (k + entrain);
+            let gamma_theta = s.gravity / s.params.cp - s.lapse;
+            let grow =
+                (1.0 + 2.0 * air::ENTRAINMENT) * (sensible + latent) / (gamma_theta * tune.layer_m);
+            let entrain = entrain.max(grow);
             sea_flux[i] =
                 rho * k * entrain / (k + entrain) * (1.0 - input.ice[i]) * s.evaporation_factor;
             sea_mix[i] = k / (k + entrain);
@@ -507,44 +469,8 @@ pub fn month(
             (0.0, 0.0)
         }
     };
-    // The subcloud air over the sea comes to the balance of its place in
-    // the time `τ = h / (k + w_e)`. Over that time the wind and the eddies
-    // carry it from upstream, so the air from a cold, dry continent stays
-    // dry far over the sea: `u·∇q − ∇·(K ∇q) = (q_eq − q) / τ`, with the
-    // air of the land at the coast (Garratt 1992, section 6.2).
-    let modify = std::env::var("DIAG_MOD").is_ok();
-    let subcloud_lu = modify.then(|| {
-        let r = s.radius_m;
-        let rows: Vec<Vec<(u32, f64)>> = (0..cells)
-            .map(|i| {
-                let mut row = vec![(i as u32, 1.0)];
-                if s.land[i] {
-                    for e in p.grid.edges(i) {
-                        row.push((e.neighbor, 0.0));
-                    }
-                    return row;
-                }
-                let tau = air::SUBCLOUD_M / (sea_k[i] + entrain);
-                let area = p.grid.area(i);
-                for e in p.grid.edges(i) {
-                    let j = e.neighbor as usize;
-                    let u = 0.5
-                        * ((input.east[i] + input.east[j]) * dot(p.east[i], e.normal)
-                            + (input.north[i] + input.north[j]) * dot(p.north[i], e.normal));
-                    let inflow = (-u).max(0.0) * e.length / (area * r);
-                    let mix = 0.5 * (k[i] + k[j]) * e.length / (e.distance * area * r * r);
-                    let c = tau * (inflow + mix);
-                    row[0].1 += c;
-                    row.push((j as u32, -c));
-                }
-                row
-            })
-            .collect();
-        let points: Vec<[f64; 3]> = (0..cells).map(|i| p.grid.center(i)).collect();
-        SparseLu::new(rows, points, u64::MAX).expect("subcloud")
-    });
     let subcloud = |w: &[f64]| -> Vec<f64> {
-        let mut x: Vec<f64> = (0..cells)
+        (0..cells)
             .map(|i| {
                 if s.land[i] {
                     w[i] / s.column_kg
@@ -552,12 +478,7 @@ pub fn month(
                     sea_mix[i] * sea_q[i] + (1.0 - sea_mix[i]) * w[i] / s.column(i) * above
                 }
             })
-            .collect();
-        if let Some(lu) = &subcloud_lu {
-            let mut work = vec![0.0; cells];
-            lu.solve(&mut x, &mut work);
-        }
-        x
+            .collect()
     };
     let mut qm = vec![0.0; cells];
     // The rain at saturation of each cell, in kg/(m² s). Air under a high
@@ -624,11 +545,7 @@ pub fn month(
                 let e = (q * pa / (0.622 + 0.378 * q)).max(1e-3);
                 let x = (e / 611.2).ln();
                 let dew = 273.15 + 243.5 * x / (17.67 - x);
-                if std::env::var("DIAG_NOLCL").is_ok() {
-                    f64::INFINITY
-                } else {
-                    125.0 * (t - dew).max(0.0)
-                }
+                125.0 * (t - dew).max(0.0)
             })
             .collect()
     };
@@ -665,23 +582,6 @@ pub fn month(
             f[i] = -(evap[i] - pr[i] + aw);
         }
         let max_f = f.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-        if std::env::var("DIAG_DEBUG").is_ok() {
-            eprintln!("newton max residual {:.4} mm/day", max_f * DAY);
-            let k = (0..cells)
-                .max_by(|&a, &b| f[a].abs().total_cmp(&f[b].abs()))
-                .unwrap();
-            eprintln!(
-                "  cell {k} lat {:.1} land {} pr {:.3e} w {:.2} ws {:.2} e {:.3e} f {:.3e} diag {:.3e}",
-                p.lat[k].to_degrees(),
-                s.land[k],
-                pr[k],
-                w[k],
-                ws[k],
-                evap[k],
-                f[k],
-                op.rows[k][0].1
-            );
-        }
         if max_f * DAY < tune.water_tolerance {
             settled = true;
             break;
@@ -730,248 +630,11 @@ pub fn month(
         }
     }
     let rain = pr.clone();
-    if std::env::var("DIAG_FLUX").is_ok() {
-        // Zonal-mean northward flux of each band of 5°, in kg/(m s): mean
-        // wind, eddy velocity, eddy mixing; and P, E in mm/day.
-        let eddy = eddy_velocity(p, tune, input.free_t, k);
-        let factor = tune.moisture_wind / tune.surface_wind;
-        let q: Vec<f64> = (0..cells).map(|i| w[i] / s.air_mass[i]).collect();
-        let mut gq = vec![[0.0; 3]; cells];
-        crate::ops::gradient(&p.grid, &q, &mut gq);
-        let mut line = String::from("flux");
-        for b in (-14..=14).rev() {
-            let c = b as f64 * 5.0;
-            let mut sum = [0.0f64; 6];
-            for i in 0..cells {
-                let la = p.lat[i].to_degrees();
-                if (la - c).abs() > 2.5 {
-                    continue;
-                }
-                if let Ok(b) = std::env::var("DIAG_FLUXLON") {
-                    let v: Vec<f64> = b.split(',').map(|x| x.parse().unwrap()).collect();
-                    let lo = p.grid.lat_lon(i).1.to_degrees();
-                    if lo < v[0] || lo > v[1] || !s.land[i] {
-                        continue;
-                    }
-                }
-                let a = p.grid.area(i);
-                let cm = carry[i];
-                let keep = cm - 1.0;
-                let n = input.north[i] + keep * input.cross_north[i] - cm * input.shallow_north[i];
-                let dqdy = dot(gq[i], p.north[i]) / s.radius_m;
-                let v = [
-                    n * factor * w[i],
-                    eddy[i] * w[i],
-                    -k[i] * s.air_mass[i] * dqdy,
-                    pr[i] * DAY,
-                    evap[i] * DAY,
-                    1.0,
-                ];
-                for (x, y) in sum.iter_mut().zip(v) {
-                    *x += y * a;
-                }
-            }
-            let n = sum[5].max(1e-30);
-            line += &format!(
-                " {c:.0}:{:.1},{:.1},{:.1},{:.2},{:.2}",
-                sum[0] / n,
-                sum[1] / n,
-                sum[2] / n,
-                sum[3] / n,
-                sum[4] / n
-            );
-        }
-        eprintln!("{line}");
-        let mut line = String::from("speed");
-        for b in (-14..=14).rev() {
-            let c = b as f64 * 5.0;
-            let mut sum = [0.0f64; 6];
-            for i in 0..cells {
-                if s.land[i] || (p.lat[i].to_degrees() - c).abs() > 2.5 {
-                    continue;
-                }
-                let a = p.grid.area(i);
-                let sp = surface_speed(tune, input.east[i], input.north[i], k[i]);
-                let qs = qm[i];
-                sum[0] += sp * a;
-                sum[1] += k[i] / tune.eddy_length_m * a;
-                sum[2] += a;
-                sum[3] += evap[i] * DAY * a;
-                sum[4] += 1000.0 * (sea_q[i] - qs) * a;
-                sum[5] += (input.sst[i] - 273.15) * a;
-            }
-            let n = sum[2].max(1e-30);
-            line += &format!(
-                " {c:.0}:{:.2},{:.2},{:.2},{:.2},{:.2}",
-                sum[0] / n,
-                sum[1] / n,
-                sum[3] / n,
-                sum[4] / n,
-                sum[5] / n
-            );
-        }
-        eprintln!("{line}");
-    }
-    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    if let Ok(b) = std::env::var("DIAG_BOX") {
-        // "call,lat0,lat1,lon0,lon1": the budget of each band of 3° in the box.
-        let v: Vec<f64> = b.split(',').map(|x| x.parse().unwrap()).collect();
-        if call == v[0] as usize || v[0] < 0.0 {
-            let mut lat = v[1];
-            while lat < v[2] {
-                let mut sum = [0.0f64; 9];
-                for i in 0..cells {
-                    let (la, lo) = p.grid.lat_lon(i);
-                    let (la, lo) = (la.to_degrees(), lo.to_degrees());
-                    if (std::env::var("DIAG_SEA").is_err() && !s.land[i])
-                        || la < lat
-                        || la >= lat + 3.0
-                        || lo < v[3]
-                        || lo > v[4]
-                    {
-                        continue;
-                    }
-                    let (mut adv, mut dif) = (0.0, 0.0);
-                    let area = p.grid.area(i);
-                    let r = s.radius_m;
-                    for e in p.grid.edges(i) {
-                        let j = e.neighbor as usize;
-                        let (mi, mj) = (s.air_mass[i], s.air_mass[j]);
-                        let ke = 0.5 * (k[i] + k[j]) * e.length / (e.distance * area * r * r)
-                            * mi.min(mj);
-                        dif += ke * (w[j] / mj - w[i] / mi);
-                    }
-                    for &(j, x) in &op.rows[i] {
-                        adv += x * w[j as usize];
-                    }
-                    adv -= dif;
-                    let row = [
-                        pr[i] * DAY,
-                        evap[i] * DAY,
-                        adv * DAY,
-                        dif * DAY,
-                        w[i] / ws[i],
-                        ws[i],
-                        input.growth[i] * DAY,
-                        input.high[i],
-                        1.0,
-                    ];
-                    for (a, b) in sum.iter_mut().zip(row) {
-                        *a += b;
-                    }
-                }
-                let n = sum[8].max(1.0);
-                eprintln!(
-                    "box {call} {lat:.0}: P {:.2} E {:.2} adv {:.2} dif {:.2} r {:.2} ws {:.1} growth {:.2} high {:.1} n {n}",
-                    sum[0] / n,
-                    sum[1] / n,
-                    sum[2] / n,
-                    sum[3] / n,
-                    sum[4] / n,
-                    sum[5] / n,
-                    sum[6] / n,
-                    sum[7] / n
-                );
-                lat += 3.0;
-            }
-        }
-    }
-    if std::env::var("DIAG_SPIKES").is_ok() {
-        // Rain against the mean of the neighbours, with the terms of the budget.
-        let mut list: Vec<(f64, usize)> = (0..cells)
-            .map(|i| {
-                let nb = p.grid.edges(i);
-                let mean =
-                    nb.iter().map(|e| pr[e.neighbor as usize]).sum::<f64>() / nb.len() as f64;
-                (pr[i] - mean, i)
-            })
-            .collect();
-        list.sort_by(|a, b| b.0.total_cmp(&a.0));
-        for &(d, i) in list.iter().take(12) {
-            // Advection and diffusion parts of the convergence.
-            let (mut adv, mut dif) = (0.0, 0.0);
-            let area = p.grid.area(i);
-            let r = s.radius_m;
-            for e in p.grid.edges(i) {
-                let j = e.neighbor as usize;
-                let (mi, mj) = (s.air_mass[i], s.air_mass[j]);
-                let ke = 0.5 * (k[i] + k[j]) * e.length / (e.distance * area * r * r) * mi.min(mj);
-                dif += ke * (w[j] / mj - w[i] / mi);
-            }
-            for &(j, v) in &op.rows[i] {
-                adv += v * w[j as usize];
-            }
-            adv -= dif;
-            let coast = p
-                .grid
-                .edges(i)
-                .iter()
-                .any(|e| s.land[e.neighbor as usize] != s.land[i]);
-            eprintln!(
-                "spike lat {:.0} lon {:.0} land {} coast {} h {:.0} P {:.1} dP {:.1} E {:.1} adv {:.1} dif {:.1} w/ws {:.2} high {:.1} u {:.1},{:.1} x {:.1},{:.1}",
-                p.lat[i].to_degrees(),
-                p.grid.lat_lon(i).1.to_degrees(),
-                s.land[i] as u8,
-                coast as u8,
-                s.height_m[i],
-                pr[i] * DAY,
-                d * DAY,
-                evap[i] * DAY,
-                adv * DAY,
-                dif * DAY,
-                w[i] / ws[i],
-                input.high[i],
-                input.east[i],
-                input.north[i],
-                input.cross_east[i],
-                input.cross_north[i],
-            );
-        }
-    }
-    if std::env::var("DIAG_CELLS").is_ok() {
-        for (name, la, lo) in [
-            ("wpac", 32.0f64, 145.0f64),
-            ("amazon", -4.0, -60.0),
-            ("natl", 45.0, -35.0),
-            ("seusa", 32.0, -85.0),
-        ] {
-            let d = crate::grid::normalize([
-                la.to_radians().cos() * lo.to_radians().cos(),
-                la.to_radians().cos() * lo.to_radians().sin(),
-                la.to_radians().sin(),
-            ]);
-            let i = p.grid.cell_of(d);
-            let mut conv = 0.0;
-            for &(j, v) in &op.rows[i] {
-                conv += v * column(j as usize, rain[j as usize]).0;
-            }
-            eprintln!(
-                "{name} land {} t {:.1} sst {:.1} u {:.1},{:.1} E {:.2} P {:.2} conv {:.2} W {:.1} ws {:.1} high {:.1} growth {:.2}/day",
-                s.land[i],
-                input.t_air[i] - 273.15,
-                input.sst[i] - 273.15,
-                input.east[i],
-                input.north[i],
-                evap[i] * DAY,
-                rain[i] * DAY,
-                conv * DAY,
-                column(i, rain[i]).0,
-                ws[i],
-                input.high[i],
-                input.growth[i] * DAY
-            );
-        }
-    }
     let mut precipitation = vec![0.0; cells];
     let mut snowfall = vec![0.0; cells];
     for i in 0..cells {
         let pr = rain[i] * DAY;
         precipitation[i] = pr;
-        let pr = match input.soil_rain {
-            Some(o) if o[i].is_finite() => o[i],
-            _ => pr,
-        };
         let tc = input.t_air[i] - 273.15;
         let snow = s.params.snow_share(input.t_air[i]);
         snowfall[i] = pr * snow;
@@ -986,23 +649,7 @@ pub fn month(
         }
     }
     let final_column: Vec<f64> = (0..cells).map(|i| column(i, rain[i]).0).collect();
-    let north_flux: Vec<f64> = (0..cells)
-        .map(|i| {
-            let c = carry[i];
-            let n = input.north[i] + (c - 1.0) * input.cross_north[i] - c * input.shallow_north[i];
-            n * tune.moisture_wind / tune.surface_wind * final_column[i]
-        })
-        .collect();
-    let east_flux: Vec<f64> = (0..cells)
-        .map(|i| {
-            let c = carry[i];
-            let e = input.east[i] + (c - 1.0) * input.cross_east[i] - c * input.shallow_east[i];
-            e * tune.moisture_wind / tune.surface_wind * final_column[i]
-        })
-        .collect();
     MonthWater {
-        north_flux,
-        east_flux,
         precipitation,
         snowfall,
         evaporation: evap.iter().map(|e| e * DAY).collect(),
@@ -1014,9 +661,6 @@ pub fn month(
             .map(|i| {
                 let w = final_column[i];
                 if s.land[i] {
-                    if std::env::var("DIAG_OLDQ").is_ok() {
-                        return w / s.column_kg;
-                    }
                     // The air holds no more than its saturation, over ice
                     // below freezing (Alduchov and Eskridge 1996).
                     (w / s.column_kg).min(frost_saturation(input.t_air[i], ps * s.air_mass[i]))
@@ -1025,26 +669,7 @@ pub fn month(
                 }
             })
             .collect(),
-        cloudless: (0..cells)
-            .map(|i| {
-                if !s.land[i] {
-                    return 0.0;
-                }
-                // A mixed layer that reaches its condensation level forms
-                // clouds and convects (Ek and Holtslag 2004).
-                let pa = ps * s.air_mass[i];
-                let t = input.t_air[i];
-                let q = (final_column[i] / s.column_kg).min(frost_saturation(t, pa));
-                let e = (q * pa / (0.622 + 0.378 * q)).max(1e-3);
-                let x = (e / 611.2).ln();
-                let dew = 273.15 + 243.5 * x / (17.67 - x);
-                let lcl = (125.0 * (t - dew)).max(1.0);
-                (2.0 - mixed[i] / lcl).clamp(0.0, 1.0)
-            })
-            .collect(),
         rain,
-        saturation: ws,
-        spread,
         settled,
     }
 }

@@ -53,28 +53,6 @@ pub fn current_anomaly(p: &Planet, tune: &Tune, u: &[Vector], t: &[f64]) -> Vec<
         .map(|i| if s.land[i] { f64::NAN } else { t[i] })
         .collect();
     let z = zonal_sea(p, &sea_t);
-    let gyre = std::env::var("DIAG_GYRE").is_ok();
-    // The gyres: the current less the zonal mean of its meridional part,
-    // which is the Ekman drift of the subtropical cells.
-    let north: Vec<f64> = (0..cells)
-        .map(|i| {
-            if s.land[i] {
-                f64::NAN
-            } else {
-                dot(u[i], p.north[i])
-            }
-        })
-        .collect();
-    let drift = zonal_sea(p, &north);
-    let u: Vec<Vector> = (0..cells)
-        .map(|i| {
-            if gyre && !s.land[i] {
-                add(u[i], scale(p.north[i], -drift.at(p.lat[i])))
-            } else {
-                u[i]
-            }
-        })
-        .collect();
     let step = 100e3 / s.radius_m;
     let steps = (tune.current_trace_m / 100e3).round() as usize;
     let mut anomaly = vec![0.0; cells];
@@ -100,11 +78,7 @@ pub fn current_anomaly(p: &Planet, tune: &Tune, u: &[Vector], t: &[f64]) -> Vec<
             x = back;
             cell = next;
         }
-        let (here, there) = if gyre {
-            (t[i], t[cell])
-        } else {
-            (z.at(p.lat[i]), z.at(p.grid.lat_lon(cell).0))
-        };
+        let (here, there) = (z.at(p.lat[i]), z.at(p.grid.lat_lon(cell).0));
         anomaly[i] = weight * (there - here);
     }
     // Balanced in each band of latitude.
@@ -112,31 +86,15 @@ pub fn current_anomaly(p: &Planet, tune: &Tune, u: &[Vector], t: &[f64]) -> Vec<
         .map(|i| if s.land[i] { f64::NAN } else { anomaly[i] })
         .collect();
     let mean = zonal_sea(p, &masked);
-    let half = hemisphere_sea(p, &masked);
     (0..cells)
         .map(|i| {
             if s.land[i] {
                 0.0
-            } else if gyre {
-                anomaly[i] - half[usize::from(p.lat[i] < 0.0)]
             } else {
                 anomaly[i] - mean.at(p.lat[i])
             }
         })
         .collect()
-}
-
-/// The mean of the finite values of each hemisphere, north first.
-pub fn hemisphere_sea(p: &Planet, x: &[f64]) -> [f64; 2] {
-    let mut s = [[0.0f64; 2]; 2];
-    for i in 0..p.len() {
-        if x[i].is_finite() {
-            let h = usize::from(p.lat[i] < 0.0);
-            s[h][0] += x[i] * p.grid.area(i);
-            s[h][1] += p.grid.area(i);
-        }
-    }
-    s.map(|a| if a[1] > 0.0 { a[0] / a[1] } else { 0.0 })
 }
 
 /// The heat of the upwelling of each sea cell, in W/m², from the yearly
@@ -252,30 +210,6 @@ pub fn overturning(p: &Planet, tune: &Tune, ice: &[f64]) -> Vec<f64> {
         .map(|i| (1.0 - ice[i]) * p.grid.area(i) * r * r)
         .sum();
     let removal = added / open;
-    if std::env::var("DIAG_DEBUG").is_ok() {
-        for (la, lo) in [
-            (45.0f64, -35.0f64),
-            (55.0, -20.0),
-            (62.0, -25.0),
-            (68.0, 5.0),
-            (58.0, -55.0),
-            (80.0, 0.0),
-            (80.0, 150.0),
-            (50.0, -160.0),
-            (75.0, 40.0),
-        ] {
-            let d = normalize([
-                la.to_radians().cos() * lo.to_radians().cos(),
-                la.to_radians().cos() * lo.to_radians().sin(),
-                la.to_radians().sin(),
-            ]);
-            let i = p.grid.cell_of(d);
-            eprintln!(
-                "overturning {la},{lo} land {} heat {:.1} W/m2",
-                s.land[i], heat[i]
-            );
-        }
-    }
     (0..cells)
         .map(|i| {
             if s.land[i] {
@@ -302,7 +236,7 @@ fn sinking(p: &Planet, tune: &Tune, ice: &[f64]) -> [Option<Vec<f64>>; 2] {
         // The distance by sea from the polar sea, and of the polar sea
         // from its gateways.
         let polar = |i: usize| sign * p.lat[i] > tune.polar_sea_deg.to_radians();
-        let dist = sea_distance(p, |i| polar(i));
+        let dist = sea_distance(p, polar);
         let gate = gateways(p, tune, sign);
         let inside = sea_distance(p, |i| {
             !polar(i) && sign * p.lat[i].to_degrees() >= 40.0 && gate[i] > 0.0
@@ -406,9 +340,6 @@ fn gateways(p: &Planet, tune: &Tune, sign: f64) -> Vec<f64> {
         widths.push(width);
     }
     let widest = widths.iter().copied().fold(0.0, f64::max);
-    if std::env::var("DIAG_DEBUG").is_ok() {
-        eprintln!("gateways {sign}: {widths:?}");
-    }
     (0..cells)
         .map(|i| {
             if s.land[i] {

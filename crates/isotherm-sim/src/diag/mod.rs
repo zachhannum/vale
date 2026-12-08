@@ -4,9 +4,10 @@
 //! wind, the currents, and the water. `docs/isotherm/SCIENCE.md` gives the
 //! equations and their sources.
 
+#![allow(clippy::needless_range_loop)]
+
 pub mod air;
 pub mod ebm;
-pub mod obs;
 pub mod sea;
 pub mod water;
 pub mod wind;
@@ -29,22 +30,11 @@ pub struct Tune {
     /// The diffusivity of heat on the unit sphere of the Earth, in
     /// W/(m² K) (North et al. 1981).
     pub diffusion: f64,
-    /// The share of the diffusion between two land cells.
-    pub land_diffusion: f64,
-    /// The share of the diffusion that acts on the seasons.
-    pub seasonal_diffusion: f64,
-    /// The share of the heat capacity of the air in the heat capacity of
-    /// land.
-    pub land_air_share: f64,
     /// The albedo of a high and of a low cloud at the mean zenith angle of
     /// the light. They give Earth the planetary albedo of 0.291 (Loeb et
     /// al. 2018).
     pub cloud_albedo: f64,
     pub low_cloud_albedo: f64,
-    /// The temperature of the tops of high clouds, in K.
-    pub cloud_top_k: f64,
-    /// The share of the light that the clear air reflects.
-    pub air_reflectance: f64,
     /// The albedo of land with seasonal snow, and of an ice sheet.
     pub land_snow_albedo: f64,
     pub ice_sheet_albedo: f64,
@@ -80,12 +70,10 @@ pub struct Tune {
     pub polar_hpa: f64,
     /// The power of the share of sea in the depth of a subpolar low.
     pub low_sea_power: f64,
-    /// The share of the yearly contrast in the contrast that sets the
-    /// depth of a subpolar low, and the power of that contrast in the
-    /// depth. The depth grows less than in proportion to the contrast. With
-    /// observed temperatures, the values put the zonal trough of the south
-    /// at 65 to 70° S, 29 to 31 hPa below the highs, as in ERA5.
-    pub low_year_share: f64,
+    /// The power of the yearly contrast in the depth of a subpolar low. The
+    /// depth grows less than in proportion to the contrast. With observed
+    /// temperatures, the value puts the zonal trough of the south at 65 to
+    /// 70° S, 29 to 31 hPa below the highs, as in ERA5.
     pub low_contrast_power: f64,
     /// The contrast from the tropics to the pole at which the belts have
     /// their pressure.
@@ -132,9 +120,6 @@ pub struct Tune {
     pub overturning_w: f64,
     pub overturning_length_m: f64,
     pub polar_sea_deg: f64,
-    /// The ratio of the wind that carries the water to the surface wind
-    /// of the friction layer.
-    pub moisture_wind: f64,
     /// The humidity scale height, in m. Zero takes the one of the planet.
     pub humidity_depth_m: f64,
     /// The eddy viscosity of the Ekman layer, in m²/s, and the top of the
@@ -187,8 +172,6 @@ pub struct Tune {
     /// The factor of the departure of the cloud cover from its mean, and
     /// the monthly rain of the scale of the cloud, in mm.
     pub cloud_spread: f64,
-    /// The share of the warming of dry ground that the air takes.
-    pub dry_warming: f64,
     /// The lapse rate of the temperature of the air over the ground, in
     /// K/m. It is smaller than that of the free air, because the slopes
     /// heat the air on them: about 5 K/km in the yearly mean (Barry 2008,
@@ -212,13 +195,8 @@ impl Default for Tune {
     fn default() -> Tune {
         Tune {
             diffusion: 0.58,
-            seasonal_diffusion: 1.0,
-            land_diffusion: 1.0,
-            land_air_share: 1.0,
             cloud_albedo: 0.3325,
             low_cloud_albedo: 0.3375,
-            cloud_top_k: 0.0,
-            air_reflectance: 0.06,
             land_snow_albedo: 0.56,
             ice_sheet_albedo: 0.82,
             rounds: 5,
@@ -234,7 +212,6 @@ impl Default for Tune {
             low_hpa: 40.0,
             polar_hpa: 5.0,
             low_sea_power: 2.0,
-            low_year_share: 1.0,
             low_contrast_power: 0.5,
             reference_contrast: 0.15,
             ocean_high_hpa: 6.0,
@@ -263,7 +240,6 @@ impl Default for Tune {
             overturning_w: 1.0e15,
             overturning_length_m: 2.5e6,
             polar_sea_deg: 70.0,
-            moisture_wind: 1.0,
             humidity_depth_m: 2500.0,
             ekman_viscosity: 5.0,
             inflow_top_m: 2000.0,
@@ -286,7 +262,6 @@ impl Default for Tune {
             water_corrections: 12,
             water_tolerance: 0.05,
             cloud_spread: 0.6,
-            dry_warming: 1.0,
             surface_lapse: 5.0e-3,
             cloud_rain_mm: 100.0,
             round_relax: 0.5,
@@ -326,7 +301,6 @@ settings!(
     low_hpa,
     polar_hpa,
     low_sea_power,
-    low_year_share,
     low_contrast_power,
     reference_contrast,
     ocean_high_hpa,
@@ -352,7 +326,6 @@ settings!(
     overturning_w,
     overturning_length_m,
     polar_sea_deg,
-    moisture_wind,
     humidity_depth_m,
     ekman_viscosity,
     inflow_top_m,
@@ -378,16 +351,10 @@ settings!(
     water_corrections,
     water_tolerance,
     cloud_spread,
-    dry_warming,
     surface_lapse,
     cloud_rain_mm,
-    seasonal_diffusion,
-    land_diffusion,
-    land_air_share,
     cloud_albedo,
     low_cloud_albedo,
-    cloud_top_k,
-    air_reflectance,
     land_snow_albedo,
     ice_sheet_albedo,
     albedo_rounds,
@@ -662,11 +629,11 @@ pub struct Temperature {
     pub albedo: [Vec<f64>; 12],
 }
 
-/// The factored energy balance and its longwave line `A + B T`.
+/// The factored energy balance and the constant `A` of its longwave line
+/// `A + B T`.
 pub struct Balance {
     ebm: ebm::Ebm,
     a: f64,
-    b: f64,
     /// The surface exchange of each cell in the operator, in W/(m² K).
     exchange: Vec<f64>,
 }
@@ -716,8 +683,6 @@ impl Balance {
             .map(|i| {
                 std::array::from_fn(|k| {
                     let e = &p.grid.edges(i)[k];
-                    let land = s.land[i] && s.land[e.neighbor as usize];
-                    let mut f = if land { tune.land_diffusion } else { 1.0 };
                     // Within the Hadley cells the mean circulation carries
                     // heat as well as the eddies, `hadley_mixing` times as
                     // much at 15° (Trenberth and Stepaniak 2003). Its
@@ -731,24 +696,12 @@ impl Balance {
                             0.0
                         }
                     };
-                    f *= 1.0 + tune.hadley_mixing * shape(lat) / shape(15f64.to_radians());
+                    let f = 1.0 + tune.hadley_mixing * shape(lat) / shape(15f64.to_radians());
                     d * f * e.length / e.distance
                 })
             })
             .collect();
-        let seasonal: Vec<[f64; 4]> = conductance
-            .iter()
-            .map(|c| c.map(|v| v * tune.seasonal_diffusion))
-            .collect();
-        let air: Vec<f64> = (0..cells)
-            .map(|i| {
-                if s.land[i] {
-                    tune.land_air_share * s.air_capacity
-                } else {
-                    s.air_capacity
-                }
-            })
-            .collect();
+        let air = vec![s.air_capacity; cells];
         let advection: Vec<[f64; 4]> = (0..cells)
             .map(|i| {
                 let Some(east) = wind else {
@@ -785,7 +738,7 @@ impl Balance {
         let ebm = ebm::Ebm::new(
             &p.grid,
             &conductance,
-            &seasonal,
+            &conductance,
             &advection,
             &vec![b; cells],
             &ebm::Layers {
@@ -795,12 +748,7 @@ impl Balance {
             },
             omega,
         );
-        Balance {
-            ebm,
-            a,
-            b,
-            exchange,
-        }
+        Balance { ebm, a, exchange }
     }
 }
 
@@ -809,22 +757,12 @@ impl Balance {
 /// (Gao et al. 2014; Wang-Erlandsson et al. 2016). The demand is the yearly
 /// evaporation, spread over the months as the potential evaporation. The
 /// root zone holds at least the bucket of Manabe (1969).
-fn root_zone(
-    p: &Planet,
-    tune: &Tune,
-    water: &[water::MonthWater],
-    soil_rain: Option<&[Vec<f64>; 12]>,
-    days: f64,
-) -> Vec<f64> {
+fn root_zone(p: &Planet, tune: &Tune, water: &[water::MonthWater], days: f64) -> Vec<f64> {
     (0..p.len())
         .map(|i| {
             if !p.setup.land[i] {
                 return tune.soil_mm;
             }
-            let rain = |m: usize| match soil_rain {
-                Some(o) if o[m][i].is_finite() => o[m][i],
-                _ => water[m].precipitation[i],
-            };
             let e: f64 = water.iter().map(|w| w.evaporation[i]).sum::<f64>() / 12.0;
             let ep: f64 = water.iter().map(|w| w.potential[i]).sum::<f64>() / 12.0;
             if ep <= 0.0 {
@@ -834,7 +772,7 @@ fn root_zone(
             for k in 0..24 {
                 let m = k % 12;
                 let demand = e * water[m].potential[i] / ep;
-                deficit = (deficit + (demand - rain(m)) * days).max(0.0);
+                deficit = (deficit + (demand - water[m].precipitation[i]) * days).max(0.0);
                 if k >= 12 {
                     largest = largest.max(deficit);
                 }
@@ -853,26 +791,13 @@ pub const BARE_ALBEDO: f64 = 0.35;
 
 /// The share of the cloud cover with low tops, as a mean over the Earth.
 pub const LOW_SHARE: f64 = 0.60;
-/// The height of the tops of low clouds above the surface, in m.
-pub const LOW_TOP_M: f64 = 1000.0;
 
 /// The infrared that the cloud cover `cloud` holds back at the ground
 /// temperature `ts`, against the mean cloud of the line of the outgoing
-/// infrared, in W/m². The share `low` of the cloud has its top at
-/// `LOW_TOP_M`, and the rest at the temperature `top_k`, or at the low top
-/// where the ground is colder. A cloud holds back the difference of the
-/// emission at the ground and at its top.
-pub fn held_longwave(s: &Setup, ts: f64, cloud: f64, low: f64, top_k: f64) -> f64 {
+/// infrared, in W/m².
+pub fn held_longwave(s: &Setup, ts: f64, cloud: f64) -> f64 {
     let cre = |c: f64| s.cloudy_olr(ts, 0.0).0 - s.cloudy_olr(ts, c).0;
-    let e = |t: f64| ts.powi(4) - t.max(1.0).powi(4);
-    let low_k = ts - s.lapse * LOW_TOP_M;
-    let mean = e(ts - s.lapse * s.params.cloud_top_m);
-    let factor = if top_k > 0.0 && mean > 0.0 {
-        ((1.0 - low) * e(top_k.min(low_k)) + low * e(low_k)) / mean
-    } else {
-        1.0
-    };
-    cre(cloud) * factor - cre(s.params.mean_cloud)
+    cre(cloud) - cre(s.params.mean_cloud)
 }
 
 /// Solves the energy balance with the cloud cover `cloud` of each month and
@@ -882,12 +807,12 @@ pub fn held_longwave(s: &Setup, ts: f64, cloud: f64, low: f64, top_k: f64) -> f6
 /// where the surface gives up the sunlight that it takes in. The exchange
 /// of land changes with the month, and `fix` carries the difference from
 /// the exchange of the operator, in W/m², from one call to the next.
+#[allow(clippy::too_many_arguments)]
 pub fn temperature(
     p: &Planet,
     tune: &Tune,
     balance: &Balance,
     cloud: &[Vec<f64>; 12],
-    low: &[Vec<f64>; 12],
     heat: &[f64],
     fix: &mut [Vec<f64>; 12],
     melt: &mut [Vec<f64>; 12],
@@ -897,7 +822,7 @@ pub fn temperature(
 ) -> Temperature {
     let s = &p.setup;
     let cells = p.len();
-    let (ebm, a, b) = (&balance.ebm, balance.a, balance.b);
+    let (ebm, a) = (&balance.ebm, balance.a);
     let reference = p.reference_k;
     let mut t: [Vec<f64>; 12] = std::array::from_fn(|_| vec![reference; cells]);
     let mut albedo: [Vec<f64>; 12] = std::array::from_fn(|_| vec![0.3; cells]);
@@ -922,10 +847,9 @@ pub fn temperature(
                     let al =
                         surface_albedo(p, tune, m, i, t[m][i], warmest[i], perennial[i], bare[i]);
                     // The low and the high clouds each have their own depth.
-                    let lo = low[m][i];
-                    let r = lo * cloud_reflectance(p.zenith[m][i], low_depth)
-                        + (1.0 - lo) * cloud_reflectance(p.zenith[m][i], depth);
-                    let rd = lo * low_diffuse + (1.0 - lo) * diffuse;
+                    let r = LOW_SHARE * cloud_reflectance(p.zenith[m][i], low_depth)
+                        + (1.0 - LOW_SHARE) * cloud_reflectance(p.zenith[m][i], depth);
+                    let rd = LOW_SHARE * low_diffuse + (1.0 - LOW_SHARE) * diffuse;
                     let air = clear_air(p.zenith[m][i], vapor[m][i]);
                     let al = planetary_albedo(cloud[m][i], r, rd, air, al);
                     let al = if round == 0 {
@@ -941,106 +865,11 @@ pub fn temperature(
                     // The clouds hold back the infrared of the ground at its
                     // height.
                     let ground = t[m][i] - tune.surface_lapse * s.height_m[i];
-                    let held = held_longwave(s, ground, cloud[m][i], low[m][i], tune.cloud_top_k);
+                    let held = held_longwave(s, ground, cloud[m][i]);
                     p.insolation[m][i] * (1.0 - al) + held
                 })
                 .collect()
         });
-        if let (Ok(path), true) = (std::env::var("DIAG_CDUMP"), round + 1 == tune.albedo_rounds) {
-            use std::fmt::Write as _;
-            let mut out = String::from("m\tcell\tins\talbedo\tclear\tlw\tcloud\tolrc\n");
-            for m in 0..12 {
-                for i in 0..cells {
-                    let al =
-                        surface_albedo(p, tune, m, i, t[m][i], warmest[i], perennial[i], bare[i]);
-                    let clear = planetary_albedo(
-                        0.0,
-                        0.0,
-                        diffuse,
-                        clear_air(p.zenith[m][i], vapor[m][i]),
-                        al,
-                    );
-                    let g = t[m][i] - tune.surface_lapse * s.height_m[i];
-                    let lw = held_longwave(s, g, cloud[m][i], low[m][i], tune.cloud_top_k)
-                        + s.cloudy_olr(g, 0.0).0
-                        - s.cloudy_olr(g, s.params.mean_cloud).0;
-                    let _ = writeln!(
-                        out,
-                        "{m}\t{i}\t{:.2}\t{:.4}\t{:.4}\t{:.2}\t{:.3}\t{:.2}",
-                        p.insolation[m][i],
-                        albedo[m][i],
-                        clear,
-                        lw,
-                        cloud[m][i],
-                        a + b * air_k[m][i] + s.cloudy_olr(t[m][i], 0.0).0
-                            - s.cloudy_olr(t[m][i], s.params.mean_cloud).0
-                    );
-                }
-            }
-            std::fs::write(path, out).unwrap();
-        }
-        if std::env::var("DIAG_ALB").is_ok() && round + 1 == tune.albedo_rounds {
-            // By band: the cloud cover, the cloud reflectance, and the clear
-            // albedo, weighted by the sunlight.
-            let w = p.grid.areas();
-            let mut line = String::new();
-            for b in -8..8 {
-                let (mut sf, mut sr, mut sc, mut si) = (0.0, 0.0, 0.0, 0.0);
-                for i in 0..cells {
-                    let lat = p.lat[i].to_degrees();
-                    if lat < b as f64 * 10.0 || lat >= (b + 1) as f64 * 10.0 {
-                        continue;
-                    }
-                    for m in 0..12 {
-                        let q = p.insolation[m][i] * w[i];
-                        let al = surface_albedo(
-                            p,
-                            tune,
-                            m,
-                            i,
-                            t[m][i],
-                            warmest[i],
-                            perennial[i],
-                            bare[i],
-                        );
-                        sf += q * cloud[m][i];
-                        sr += q * cloud[m][i] * cloud_reflectance(p.zenith[m][i], depth);
-                        sc += q * (1.0 - (1.0 - tune.air_reflectance) * (1.0 - al));
-                        si += q;
-                    }
-                }
-                line += &format!(" {}:{:.2}/{:.2}/{:.2}", b * 10, sf / si, sr / sf, sc / si);
-            }
-            eprintln!("cloud/refl/clear{line}");
-            for b in [-7, 5, 6, 7] {
-                let mut line = String::new();
-                for m in 0..12 {
-                    let (mut sc, mut sa, mut si) = (0.0, 0.0, 0.0);
-                    for i in 0..cells {
-                        let lat = p.lat[i].to_degrees();
-                        if lat < b as f64 * 10.0 || lat >= (b + 1) as f64 * 10.0 {
-                            continue;
-                        }
-                        let q = p.insolation[m][i] * w[i];
-                        let al = surface_albedo(
-                            p,
-                            tune,
-                            m,
-                            i,
-                            t[m][i],
-                            warmest[i],
-                            perennial[i],
-                            bare[i],
-                        );
-                        sc += q * (1.0 - (1.0 - tune.air_reflectance) * (1.0 - al));
-                        sa += q * albedo[m][i];
-                        si += q;
-                    }
-                    line += &format!(" {:.2}/{:.2}", sc / si.max(1e-9), sa / si.max(1e-9));
-                }
-                eprintln!("month clear/all {}:{line}", b * 10);
-            }
-        }
         if round > 0 {
             for m in 0..12 {
                 for i in 0..cells {
@@ -1103,64 +932,6 @@ pub fn temperature(
                     melt[m][i] = 0.0;
                 }
             }
-        }
-        let tm = &sm;
-        if std::env::var("DIAG_DEBUG").is_ok() {
-            let w = p.grid.areas();
-            let tot: f64 = w.iter().sum();
-            let gm = |v: &[f64]| v.iter().zip(w).map(|(a, b)| a * b).sum::<f64>() / tot;
-            eprintln!(
-                "ebm a {a:.1} b {b:.2} ref {reference:.1} mean T {:.2} albedo {:.3} insol {:.1}",
-                gm(tm),
-                gm(&albedo[0]),
-                gm(&p.insolation[0])
-            );
-            let mut z = [(0.0, 0.0); 9];
-            for i in 0..cells {
-                let b = (((p.lat[i].to_degrees() + 90.0) / 20.0) as usize).min(8);
-                z[b].0 += tm[i] * w[i];
-                z[b].1 += w[i];
-            }
-            eprintln!(
-                "zonal {:?}",
-                z.iter()
-                    .map(|(a, b)| ((a / b - 273.15) * 10.0).round() / 10.0)
-                    .collect::<Vec<_>>()
-            );
-            let k = p.grid.cell_of(crate::grid::normalize([
-                25f64.to_radians().cos() * 10f64.to_radians().cos(),
-                25f64.to_radians().cos() * 10f64.to_radians().sin(),
-                25f64.to_radians().sin(),
-            ]));
-            eprintln!(
-                "cell lat {:.1} lon {:.1} land {} h {:.0}",
-                p.lat[k].to_degrees(),
-                p.grid.lat_lon(k).1.to_degrees(),
-                s.land[k],
-                s.height_m[k]
-            );
-            for m in [0, 3, 6, 9] {
-                eprintln!(
-                    "  m{m} S {:.0} al {:.2} T {:.1}",
-                    p.insolation[m][k],
-                    albedo[m][k],
-                    t[m][k] - 273.15
-                );
-            }
-            let pa: f64 = (0..cells)
-                .map(|i| albedo[0][i] * p.insolation[0][i] * w[i])
-                .sum::<f64>()
-                / (0..cells).map(|i| p.insolation[0][i] * w[i]).sum::<f64>();
-            eprintln!(
-                "planetary {pa:.3} sea {:.3} ice {:.3} land0 {:?}",
-                s.albedo_sea,
-                s.albedo_ice,
-                s.land_albedo
-                    .iter()
-                    .zip(&s.land)
-                    .find(|x| *x.1)
-                    .map(|x| x.0)
-            );
         }
     }
     Temperature {
@@ -1277,6 +1048,7 @@ const MELT_K: f64 = 273.15;
 /// The albedo of the bare surface of cell `i` at the sea-level temperature
 /// `t`, in K, and the warmest monthly temperature at its height `warmest`,
 /// in °C.
+#[allow(clippy::too_many_arguments)]
 fn surface_albedo(
     p: &Planet,
     tune: &Tune,
@@ -1297,11 +1069,7 @@ fn surface_albedo(
         let snow = ((1.0 - tc) / 6.0).clamp(0.0, 1.0);
         // Plants cover the ground that is wet through the year, and dry
         // ground is bare.
-        let open = if std::env::var("DIAG_FLATLAND").is_ok() {
-            par.albedo_under(par.albedo_land, s.visible, 0.0)
-        } else {
-            PLANT_ALBEDO + bare * (BARE_ALBEDO - PLANT_ALBEDO)
-        };
+        let open = PLANT_ALBEDO + bare * (BARE_ALBEDO - PLANT_ALBEDO);
         open + snow * (tune.land_snow_albedo - open)
     } else {
         let ice = sea_ice(t, perennial);
@@ -1327,33 +1095,11 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
     let sea: Vec<f64> = s.land.iter().map(|&l| if l { 0.0 } else { 1.0 }).collect();
     let sea_share = smoother.smooth(&p, &sea, tune.sea_share_m);
     let friction = wind::friction(&p, tune, &mut smoother);
-    let drag = if std::env::var("DIAG_NOTOFD").is_ok() {
-        vec![0.0; cells]
-    } else {
-        wind::form_drag(&p, tune)
-    };
+    let drag = wind::form_drag(&p, tune);
     let barrier = wind::barriers(&p, tune, &friction);
     // The 10 m wind of a land cell for the wind of the sea law.
-    let land_ratio = if std::env::var("DIAG_NOLR").is_ok() {
-        1.0
-    } else {
-        wind::land_ratio(tune)
-    };
+    let land_ratio = wind::land_ratio(tune);
     let ten_m = |i: usize| if s.land[i] { land_ratio } else { 1.0 };
-    if std::env::var("DIAG_TOFD").is_ok() {
-        let mut v: Vec<f64> = (0..cells).filter(|&i| s.land[i]).map(|i| drag[i]).collect();
-        v.sort_by(f64::total_cmp);
-        let q = |x: f64| v[((v.len() - 1) as f64 * x) as usize];
-        eprintln!(
-            "tofd texel {:.0} m ratio {:.3} C q10 {:.4} q50 {:.4} q90 {:.4} q99 {:.4}",
-            s.texel_m,
-            land_ratio,
-            q(0.1),
-            q(0.5),
-            q(0.9),
-            q(0.99)
-        );
-    }
     lap("setup", &mut times);
     let mut cloud: [Vec<f64>; 12] = std::array::from_fn(|_| vec![s.params.mean_cloud; cells]);
     let mut heat = sea::overturning(&p, tune, &vec![0.0; cells]);
@@ -1385,11 +1131,10 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
     let mut factors: [Option<crate::sparse_lu::SparseLu>; 12] = Default::default();
     let mut carried: Option<water::Store> = None;
     let mut dry: [Vec<f64>; 12] = std::array::from_fn(|_| vec![0.0; cells]);
-    let start_dry: f64 = std::env::var("DIAG_START_DRY")
-        .map(|v| v.parse().unwrap())
-        .unwrap_or(0.5);
+    // The dryness of the ground at the start, and the share of the soil
+    // water that the ground lacks.
+    let start_dry = 0.5;
     let mut dryness: [Vec<f64>; 12] = std::array::from_fn(|_| vec![start_dry; cells]);
-    let mut low_dryness = dryness.clone();
     // The column water of the last round, in kg/m², for the absorption of
     // the sunlight.
     let mut vapor: [Vec<f64>; 12] = std::array::from_fn(|_| vec![25.0; cells]);
@@ -1397,29 +1142,8 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
     // round, for the moist convection of the wind step.
     let mut surface_t: [Vec<f64>; 12] = std::array::from_fn(|_| vec![f64::NAN; cells]);
     let mut surface_q: [Vec<f64>; 12] = std::array::from_fn(|_| vec![f64::NAN; cells]);
-    let load = |name: &str, file: &str| obs::wanted(name).then(|| obs::field(file, cells));
-    let obs_t = load("t", "temperature");
-    let obs_t_sea = obs_t
-        .is_some()
-        .then(|| obs::field("sea_surface_temperature", cells));
-    let obs_cloud = load("cloud", "cloud_cover");
-    let obs_low = load("lowcloud", "low_cloud");
-    let mut low: [Vec<f64>; 12] = std::array::from_fn(|_| vec![LOW_SHARE; cells]);
-    let obs_sst = load("sst", "sea_surface_temperature");
-    let obs_p = load("p", "pressure");
-    let obs_east = load("wind", "wind_east");
-    let obs_north = load("wind", "wind_north");
-    let obs_soil = load("soil", "precipitation");
-    let obs_q = load("q", "dew_point");
-    let pick = |o: &Option<[Vec<f64>; 12]>, m: usize, i: usize, model: f64, add: f64| match o {
-        Some(o) if o[m][i].is_finite() => o[m][i] + add,
-        _ => model,
-    };
     let mut capacity = vec![tune.soil_mm; cells];
-    let rounds: usize = std::env::var("DIAG_ROUNDS")
-        .map(|v| v.parse().unwrap())
-        .unwrap_or(tune.rounds);
-    for round in 0..rounds {
+    for round in 0..tune.rounds {
         // The currents hold the mixed layer `current_keep` of their anomaly
         // above the air, with the heat that they bring.
         // The currents move heat and make none: the forcing balances in
@@ -1435,94 +1159,16 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
             })
             .collect();
         let band = sea::zonal_sea(&p, &moved);
-        let half = sea::hemisphere_sea(&p, &moved);
-        let gyre = std::env::var("DIAG_GYRE").is_ok();
         let forcing: Vec<f64> = (0..cells)
             .map(|i| {
                 let c = if s.land[i] {
                     0.0
                 } else {
-                    if gyre {
-                        moved[i] - half[usize::from(p.lat[i] < 0.0)]
-                    } else {
-                        moved[i] - band.at(p.lat[i])
-                    }
+                    moved[i] - band.at(p.lat[i])
                 };
                 heat[i] + upwelling[i] + under_ice[i] + c
             })
             .collect();
-        if std::env::var("DIAG_TERMS").is_ok() {
-            let w = p.grid.areas();
-            let tot: f64 = w.iter().sum();
-            let gm = |v: &dyn Fn(usize) -> f64| (0..cells).map(|i| v(i) * w[i]).sum::<f64>() / tot;
-            let gs = |v: &dyn Fn(usize) -> f64| {
-                let mut a = 0.0;
-                let mut n = 0.0;
-                for i in 0..cells {
-                    if !s.land[i] {
-                        a += v(i) * w[i];
-                        n += w[i];
-                    }
-                }
-                a / n
-            };
-            eprintln!(
-                "terms round {round}: heat {:.2} upwell {:.2} current {:.2} (sea {:.2} {:.2} {:.2}) cloud {:.3}",
-                gm(&|i| heat[i]),
-                gm(&|i| upwelling[i]),
-                gm(&|i| forcing[i] - heat[i] - upwelling[i]),
-                gs(&|i| heat[i]),
-                gs(&|i| upwelling[i]),
-                gs(&|i| forcing[i] - heat[i] - upwelling[i]),
-                gm(&|i| (0..12).map(|m| cloud[m][i]).sum::<f64>() / 12.0)
-            );
-        }
-        if std::env::var("DIAG_ZTERMS").is_ok() && round + 1 == tune.rounds {
-            let mut line = String::new();
-            for b in -7..7 {
-                let (mut h, mut u, mut c, mut n) = (0.0, 0.0, 0.0, 0.0);
-                for i in 0..cells {
-                    let lat = p.lat[i].to_degrees();
-                    if s.land[i] || lat < b as f64 * 10.0 || lat >= (b + 1) as f64 * 10.0 {
-                        continue;
-                    }
-                    let w = p.grid.area(i);
-                    h += heat[i] * w;
-                    u += upwelling[i] * w;
-                    c += (forcing[i] - heat[i] - upwelling[i]) * w;
-                    n += w;
-                }
-                line += &format!(" {}:{:.0}/{:.0}/{:.0}", b * 10, h / n, u / n, c / n);
-            }
-            eprintln!("sea heat/upwell/current{line}");
-        }
-        if obs_cloud.is_some() {
-            for (m, c) in cloud.iter_mut().enumerate() {
-                for (i, v) in c.iter_mut().enumerate() {
-                    *v = pick(&obs_cloud, m, i, *v, 0.0);
-                }
-            }
-        }
-        if let Some(o) = &obs_low {
-            for m in 0..12 {
-                for i in 0..cells {
-                    if o[m][i].is_finite() {
-                        low[m][i] = (o[m][i] / cloud[m][i].max(0.05)).clamp(0.0, 1.0);
-                    }
-                }
-            }
-        }
-        if std::env::var("DIAG_TERMS").is_ok() {
-            let w = p.grid.areas();
-            let tot: f64 = w.iter().sum();
-            let gm = |v: &dyn Fn(usize) -> f64| (0..cells).map(|i| v(i) * w[i]).sum::<f64>() / tot;
-            eprintln!(
-                "terms round {round}: currents {:.2} upwell {:.2} cloud {:.3}",
-                gm(&|i| forcing[i] - heat[i] - upwelling[i]),
-                gm(&|i| upwelling[i]),
-                gm(&|i| (0..12).map(|m| cloud[m][i]).sum::<f64>() / 12.0)
-            );
-        }
         let bare: Vec<f64> = (0..cells)
             .map(|i| ((0..12).map(|m| dryness[m][i]).sum::<f64>() / 12.0).clamp(0.0, 1.0))
             .collect();
@@ -1531,7 +1177,6 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
             tune,
             &balance,
             &cloud,
-            &low,
             &forcing,
             &mut fix,
             &mut melt,
@@ -1552,31 +1197,13 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
             .collect();
         let t_sl: [Vec<f64>; 12] = std::array::from_fn(|m| {
             (0..cells)
-                .map(|i| {
-                    let model = temp.sea_level_k[m][i] + dry[m][i];
-                    // Over open water the temperature of the energy balance
-                    // is the temperature of the sea.
-                    if !s.land[i] {
-                        if let Some(o) = &obs_t_sea {
-                            if o[m][i].is_finite() {
-                                return o[m][i] + 273.15;
-                            }
-                        }
-                    }
-                    pick(
-                        &obs_t,
-                        m,
-                        i,
-                        model,
-                        273.15 + tune.surface_lapse * s.height_m[i],
-                    )
-                })
+                .map(|i| temp.sea_level_k[m][i] + dry[m][i])
                 .collect()
         });
         let t_year: Vec<f64> = (0..cells)
             .map(|i| (0..12).map(|m| t_sl[m][i]).sum::<f64>() / 12.0)
             .collect();
-        let mut months: Vec<wind::Month> = (0..12)
+        let months: Vec<wind::Month> = (0..12)
             .map(|m| {
                 wind::month(
                     &p,
@@ -1588,28 +1215,12 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                     &barrier,
                     &t_sl[m],
                     &t_year,
-                    &low_dryness[m],
+                    &dryness[m],
                     &surface_t[m],
                     &surface_q[m],
                 )
             })
             .collect();
-        for (m, month) in months.iter_mut().enumerate() {
-            if obs_p.is_some() {
-                for i in 0..cells {
-                    month.pressure[i] = pick(&obs_p, m, i, month.pressure[i], 0.0);
-                }
-                let mean = s.atmosphere.surface_pressure_pa / 100.0;
-                let anomaly: Vec<f64> = month.pressure.iter().map(|v| v - mean).collect();
-                let r = wind::drag_friction(&p, tune, &anomaly, &friction, &drag);
-                let (e, n, ce, cn) = wind::winds(&p, tune, &anomaly, &r, &barrier);
-                (month.east, month.north, month.cross_east, month.cross_north) = (e, n, ce, cn);
-            }
-            for i in 0..cells {
-                month.east[i] = pick(&obs_east, m, i, month.east[i] * ten_m(i), 0.0) / ten_m(i);
-                month.north[i] = pick(&obs_north, m, i, month.north[i] * ten_m(i), 0.0) / ten_m(i);
-            }
-        }
         lap("wind", &mut times);
         let east: [Vec<f64>; 12] = std::array::from_fn(|m| months[m].east.clone());
         let north: [Vec<f64>; 12] = std::array::from_fn(|m| months[m].north.clone());
@@ -1617,32 +1228,7 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
             let t: Vec<f64> = (0..cells)
                 .map(|i| t_sl[m][i] - tune.surface_lapse * s.height_m[i])
                 .collect();
-            let a = if std::env::var("DIAG_NOAIR").is_ok() {
-                t.clone()
-            } else {
-                air::air_masses(&p, tune, &t, &east[m], &north[m], &p.insolation[m])
-            };
-            (0..cells)
-                .map(|i| pick(&obs_t, m, i, a[i], 273.15))
-                .collect()
-        });
-        let exchange_in: [Vec<f64>; 12] = std::array::from_fn(|m| {
-            (0..cells)
-                .map(|i| {
-                    pick(
-                        &obs_t,
-                        m,
-                        i,
-                        temp.air_k[m][i],
-                        273.15 + tune.surface_lapse * s.height_m[i],
-                    )
-                })
-                .collect()
-        });
-        let sst_in: [Vec<f64>; 12] = std::array::from_fn(|m| {
-            (0..cells)
-                .map(|i| pick(&obs_sst, m, i, t_sl[m][i], 273.15))
-                .collect()
+            air::air_masses(&p, tune, &t, &east[m], &north[m], &p.insolation[m])
         });
         lap("air masses", &mut times);
         let air_sl: [Vec<f64>; 12] = std::array::from_fn(|m| {
@@ -1690,14 +1276,7 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                     .fold(0.0, f64::max)
             })
             .collect();
-        let deep = if std::env::var("DIAG_OLDDEEP").is_ok() {
-            let c: Vec<f64> = (0..cells)
-                .map(|i| (0..12).map(|m| t_sl[m][i]).fold(f64::MAX, f64::min))
-                .collect();
-            sea::deep_water(&p, tune, &ice_share, &c)
-        } else {
-            sea::deep_water(&p, tune, &winter_ice, &coldest)
-        };
+        let deep = sea::deep_water(&p, tune, &winter_ice, &coldest);
         if let Some(deep) = deep {
             for (i, v) in stratified.iter_mut().enumerate() {
                 let w = (0..12).map(|m| currents.upwelling[m][i]).sum::<f64>() / 12.0;
@@ -1720,42 +1299,6 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
             })
             .collect();
         blend(&mut under_ice, &new);
-        if std::env::var("DIAG_UPWELL").is_ok() {
-            eprintln!("deep water {:?}", deep.map(|d| d - 273.15));
-            for b in [-8, -7, -6, 6, 7, 8] {
-                let (mut n, mut up, mut wsum, mut last) = (0, 0, 0.0, 0.0);
-                for i in 0..cells {
-                    let lat = p.lat[i].to_degrees();
-                    if s.land[i] || lat < b as f64 * 10.0 || lat >= (b + 1) as f64 * 10.0 {
-                        continue;
-                    }
-                    let w = (0..12).map(|m| currents.upwelling[m][i]).sum::<f64>() / 12.0;
-                    n += 1;
-                    if w > 0.0 {
-                        up += 1;
-                    }
-                    wsum += w;
-                    last += lasting[i];
-                }
-                eprintln!(
-                    "band {} sea {n} upwelling {up} mean W {:.2} m/yr lasting {:.2}",
-                    b * 10,
-                    wsum / n.max(1) as f64 * 3.156e7,
-                    last / n.max(1) as f64
-                );
-            }
-            let z = sea::zonal_sea(
-                &p,
-                &(0..cells)
-                    .map(|i| if s.land[i] { f64::NAN } else { upwelling[i] })
-                    .collect::<Vec<_>>(),
-            );
-            let line: Vec<String> = (-4..=4)
-                .map(|b| format!("{}:{:.1}", b * 10, z.at((b as f64 * 10.0).to_radians())))
-                .collect();
-            let min = upwelling.iter().fold(0.0f64, |a, &v| a.min(v));
-            eprintln!("upwell W/m2 {} min {min:.0}", line.join(" "));
-        }
         lap("currents", &mut times);
         // The water, two years so that the soil and the snow carry.
         let ice: [Vec<f64>; 12] = std::array::from_fn(|m| {
@@ -1795,36 +1338,18 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
             let east_year: Vec<f64> = (0..cells)
                 .map(|i| months.iter().map(|m| m.east[i]).sum::<f64>() / 12.0)
                 .collect();
-            let wind = std::env::var("DIAG_NOADV")
-                .is_err()
-                .then_some(east_year.as_slice());
-            if std::env::var("DIAG_FLATMIX").is_err() {
-                if let Some(k) = &eddy_k {
-                    let new = mixed_depth(&p, tune, &t_sl, &temp.albedo, &months, k, &ice);
-                    blend(&mut depth, &new);
-                }
-                if std::env::var("DIAG_MIX").is_ok() {
-                    let line: Vec<String> = (-7..6)
-                        .map(|b| {
-                            let mut v: Vec<f64> = (0..cells)
-                                .filter(|&i| {
-                                    let l = p.lat[i].to_degrees();
-                                    !s.land[i] && l >= b as f64 * 10.0 && l < (b + 1) as f64 * 10.0
-                                })
-                                .map(|i| depth[i])
-                                .collect();
-                            v.sort_by(f64::total_cmp);
-                            format!(
-                                "{}:{:.0}",
-                                b * 10,
-                                v.get(v.len() / 2).copied().unwrap_or(0.0)
-                            )
-                        })
-                        .collect();
-                    eprintln!("mix round {round} {}", line.join(" "));
-                }
+            if let Some(k) = &eddy_k {
+                let new = mixed_depth(&p, tune, &t_sl, &temp.albedo, &months, k, &ice);
+                blend(&mut depth, &new);
             }
-            balance = Balance::new(&p, tune, &ice_share, &land, wind, &depth);
+            balance = Balance::new(
+                &p,
+                tune,
+                &ice_share,
+                &land,
+                Some(east_year.as_slice()),
+                &depth,
+            );
             heat = sea::overturning(&p, tune, &ice_share);
         }
         let absorbed: [Vec<f64>; 12] = std::array::from_fn(|m| {
@@ -1845,44 +1370,6 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
             std::array::from_fn(|m| water::growth_rates(&p, tune, &free[m]));
         let k: [Vec<f64>; 12] = std::array::from_fn(|m| water::diffusivity(&p, tune, &free[m]));
         eddy_k = Some(k.clone());
-        if let Ok(path) = std::env::var("DIAG_SPEEDDUMP") {
-            use std::fmt::Write as _;
-            let mut out = String::from("m\tcell\tspeed\tmean\n");
-            for m in 0..12 {
-                for i in 0..cells {
-                    let e = months[m].east[i];
-                    let n = months[m].north[i];
-                    let _ = writeln!(
-                        out,
-                        "{m}\t{i}\t{:.2}\t{:.2}",
-                        water::surface_speed(tune, e, n, k[m][i]),
-                        e.hypot(n) / tune.surface_wind
-                    );
-                }
-            }
-            let _ = std::fs::write(path, out);
-        }
-        if std::env::var("DIAG_DEBUG").is_ok() {
-            for m in [0, 6] {
-                let line: Vec<String> = (-6..=6)
-                    .map(|b| {
-                        let lat = (b as f64 * 10.0).to_radians();
-                        let i = (0..cells)
-                            .min_by(|&x, &y| {
-                                (p.lat[x] - lat).abs().total_cmp(&(p.lat[y] - lat).abs())
-                            })
-                            .unwrap();
-                        format!(
-                            "{}:{:.1}e6/{:.2}",
-                            b * 10,
-                            k[m][i] / 1e6,
-                            growth[m][i] * 86_400.0
-                        )
-                    })
-                    .collect();
-                eprintln!("K m{m} {}", line.join(" "));
-            }
-        }
         // The temperature of the free troposphere varies little within
         // the Rossby radius (Charney 1963; Sobel and Bretherton 2000), and
         // it sets the saturation of the column.
@@ -1928,16 +1415,16 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                 })
                 .collect()
         });
-        for pass in 0..passes {
+        for _ in 0..passes {
             result.clear();
             stores.clear();
             for m in 0..12 {
                 let input = water::MonthInput {
                     t_air: &air[m],
                     t_column: &column_t[m],
-                    sst: &sst_in[m],
+                    sst: &t_sl[m],
                     ice: &ice[m],
-                    t_exchange: &exchange_in[m],
+                    t_exchange: &temp.air_k[m],
                     east: &east[m],
                     north: &north[m],
                     cross_east: &months[m].cross_east,
@@ -1949,79 +1436,19 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                     growth: &growth[m],
                     free_t: &free[m],
                     days,
-                    soil_rain: obs_soil.as_ref().map(|o| o[m].as_slice()),
                     capacity: &capacity,
                     ground_heat: &ground_heat[m],
                 };
                 let start = column.as_ref().map(|c| c[m].as_slice());
                 let w = water::month(&p, tune, &input, &k[m], &mut store, start, &mut factors[m]);
-                let _ = pass;
                 result.push(w);
                 stores.push(store.clone());
             }
             column = Some(std::array::from_fn(|m| result[m].rain.clone()));
         }
         carried = Some(store.clone());
-        if std::env::var("DIAG_FIXEDSOIL").is_err() {
-            capacity = root_zone(&p, tune, &result, obs_soil.as_ref(), days);
-        }
+        capacity = root_zone(&p, tune, &result, days);
         lap("water", &mut times);
-        if let Ok(path) = std::env::var("DIAG_WDUMP") {
-            if round + 1 == rounds {
-                use std::fmt::Write as _;
-                let mut out =
-                    String::from("m\tcell\tland\tt_air\tt_col\tw\tws\tq\tevap\train\tfe\tfn\n");
-                for (m, r) in result.iter().enumerate() {
-                    for i in 0..cells {
-                        let _ = writeln!(
-                            out,
-                            "{m}\t{i}\t{}\t{:.3}\t{:.3}\t{:.4}\t{:.4}\t{:.6e}\t{:.4}\t{:.4}\t{:.2}\t{:.2}",
-                            s.land[i] as u8,
-                            air[m][i],
-                            column_t[m][i],
-                            r.column[i],
-                            r.saturation[i],
-                            r.surface_humidity[i],
-                            r.evaporation[i],
-                            r.precipitation[i],
-                            r.east_flux[i],
-                            r.north_flux[i]
-                        );
-                    }
-                }
-                std::fs::write(path, out).unwrap();
-            }
-        }
-        if std::env::var("DIAG_ZONAL").is_ok() && round + 1 == tune.rounds {
-            let w = p.grid.areas();
-            type F<'a> = &'a dyn Fn(usize, usize) -> f64;
-            let list: [(&str, F); 4] = [
-                ("E sea", &|m: usize, i: usize| result[m].evaporation[i]),
-                ("P sea", &|m: usize, i: usize| result[m].precipitation[i]),
-                ("K/1e6", &|m: usize, i: usize| k[m][i] / 1e6),
-                ("W/ws", &|m: usize, i: usize| {
-                    result[m].column[i] / result[m].saturation[i]
-                }),
-            ];
-            for (name, f) in list {
-                let mut line = String::new();
-                for b in -4..=4 {
-                    let (mut a, mut n) = (0.0, 0.0);
-                    for i in 0..cells {
-                        let lat = p.lat[i].to_degrees();
-                        if s.land[i] || (lat - b as f64 * 15.0).abs() > 7.5 {
-                            continue;
-                        }
-                        for m in 0..12 {
-                            a += f(m, i) * w[i];
-                            n += w[i];
-                        }
-                    }
-                    line += &format!(" {}:{:.2}", b * 15, a / n);
-                }
-                eprintln!("zonal {name}{line}");
-            }
-        }
         for (d, w) in dry.iter_mut().zip(&result) {
             blend(d, &w.warming);
         }
@@ -2030,46 +1457,14 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         let arid: Vec<f64> = (0..cells)
             .map(|i| (0..12).map(|m| result[m].dryness[i]).sum::<f64>() / 12.0)
             .collect();
-        if let Ok(path) = std::env::var("DIAG_ARID_OUT") {
-            let text: Vec<String> = arid.iter().map(|v| v.to_string()).collect();
-            std::fs::write(path, text.join("\n")).unwrap();
-        }
-        let arid = match std::env::var("DIAG_ARID_IN") {
-            Ok(path) => std::fs::read_to_string(path)
-                .unwrap()
-                .lines()
-                .map(|l| l.parse().unwrap())
-                .collect(),
-            Err(_) => arid,
-        };
         for d in dryness.iter_mut() {
             blend(d, &arid);
-        }
-        let switch = std::env::var("DIAG_CLOUDLESS").is_ok();
-        for (m, d) in low_dryness.iter_mut().enumerate() {
-            if switch {
-                let a: Vec<f64> = (0..cells)
-                    .map(|i| arid[i] * result[m].cloudless[i])
-                    .collect();
-                blend(d, &a);
-            } else {
-                blend(d, &arid);
-            }
         }
         for (v, r) in vapor.iter_mut().zip(&result) {
             blend(v, &r.column);
         }
         for m in 0..12 {
-            let q: Vec<f64> = (0..cells)
-                .map(|i| match &obs_q {
-                    Some(o) if o[m][i].is_finite() => {
-                        let e = 611.2 * (17.67 * o[m][i] / (o[m][i] + 243.5)).exp();
-                        let pa = s.atmosphere.surface_pressure_pa * s.air_mass[i];
-                        0.622 * e / (pa - 0.378 * e)
-                    }
-                    _ => result[m].surface_humidity[i],
-                })
-                .collect();
+            let q = result[m].surface_humidity.clone();
             if surface_q[m][0].is_nan() {
                 surface_q[m] = q;
                 surface_t[m] = air[m].clone();
@@ -2106,128 +1501,6 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         });
         for (c, n) in cloud.iter_mut().zip(&new) {
             blend(c, n);
-        }
-        if std::env::var("DIAG_ALB").is_ok() && round + 1 == tune.rounds {
-            // The yearly planetary albedo and the absorbed sunlight by band.
-            let w = p.grid.areas();
-            let mut line = String::new();
-            for b in -8..8 {
-                let (mut sa, mut si, mut n) = (0.0, 0.0, 0.0);
-                for i in 0..cells {
-                    let lat = p.lat[i].to_degrees();
-                    if lat < b as f64 * 10.0 || lat >= (b + 1) as f64 * 10.0 {
-                        continue;
-                    }
-                    for m in 0..12 {
-                        sa += p.insolation[m][i] * temp.albedo[m][i] * w[i];
-                        si += p.insolation[m][i] * w[i];
-                    }
-                    n += 12.0 * w[i];
-                }
-                line += &format!(" {}:{:.2}/{:.0}", b * 10, sa / si, (si - sa) / n);
-            }
-            eprintln!("albedo/absorbed{line}");
-            // The implied poleward transport, in PW, from the net flux at
-            // the top: sunlight and held infrared in, A + B T_air out.
-            let a_olr = balance.a;
-            let b_olr = balance.b;
-            let r2 = s.radius_m * s.radius_m;
-            let mut net: Vec<(f64, f64)> = (0..cells)
-                .map(|i| {
-                    let mut v = 0.0;
-                    for m in 0..12 {
-                        let tc = temp.sea_level_k[m][i];
-                        let g = tc - tune.surface_lapse * s.height_m[i];
-                        let held = held_longwave(s, g, cloud[m][i], low[m][i], tune.cloud_top_k);
-                        v += p.insolation[m][i] * (1.0 - temp.albedo[m][i]) + held
-                            - a_olr
-                            - b_olr * temp.air_k[m][i];
-                    }
-                    (p.lat[i], v / 12.0 * w[i] * r2)
-                })
-                .collect();
-            net.sort_by(|x, y| x.0.total_cmp(&y.0));
-            let total: f64 = net.iter().map(|x| x.1).sum();
-            let mut acc = 0.0;
-            let mut k = 0;
-            let mut line = format!("transport PW (residual {:.2})", total / 1e15);
-            for b in -8..=8 {
-                let lat = (b as f64 * 10.0).to_radians();
-                while k < net.len() && net[k].0 < lat {
-                    acc += net[k].1;
-                    k += 1;
-                }
-                line += &format!(" {}:{:.2}", b * 10, (acc - total * 0.0) / 1e15);
-            }
-            eprintln!("{line}");
-            let mut sea: Vec<(f64, f64)> = (0..cells)
-                .filter(|&i| !s.land[i])
-                .map(|i| (p.lat[i], -forcing[i] * w[i] * r2))
-                .collect();
-            sea.sort_by(|x, y| x.0.total_cmp(&y.0));
-            let (mut acc, mut k) = (0.0, 0);
-            let mut line = String::from("ocean PW");
-            for b in -8..=8 {
-                let lat = (b as f64 * 10.0).to_radians();
-                while k < sea.len() && sea[k].0 < lat {
-                    acc += sea[k].1;
-                    k += 1;
-                }
-                line += &format!(" {}:{:.2}", b * 10, acc / 1e15);
-            }
-            let edges =
-                [0, 1].map(|h| months.iter().map(|m| m.highs[h]).sum::<f64>() / 12.0 * 57.3);
-            eprintln!("{line} highs {:.1} {:.1}", edges[0], edges[1]);
-        }
-        if let (Ok(list), true) = (std::env::var("DIAG_CELL"), round + 1 == tune.rounds) {
-            for pair in list.split(';') {
-                let v: Vec<f64> = pair.split(',').map(|x| x.parse().unwrap()).collect();
-                let (la, lo) = (v[0].to_radians(), v[1].to_radians());
-                let k = p.grid.cell_of(crate::grid::normalize([
-                    la.cos() * lo.cos(),
-                    la.cos() * lo.sin(),
-                    la.sin(),
-                ]));
-                let y = |f: &dyn Fn(usize) -> f64| (0..12).map(f).sum::<f64>() / 12.0;
-                let h = tune.surface_lapse * s.height_m[k];
-                eprintln!(
-                    "cell {:.1},{:.1} h {:.0} land {} S {:.0} al {:.3} cl {:.2} ts {:.1} ta {:.1} dry {:.1} tsl {:.1} out {:.1} heat {:.1} fix {:.1} g {:.1}",
-                    p.lat[k].to_degrees(),
-                    p.grid.lat_lon(k).1.to_degrees(),
-                    s.height_m[k],
-                    s.land[k],
-                    y(&|m| p.insolation[m][k]),
-                    y(&|m| temp.albedo[m][k]),
-                    y(&|m| cloud[m][k]),
-                    y(&|m| temp.sea_level_k[m][k]) - 273.15,
-                    y(&|m| temp.air_k[m][k]) - 273.15,
-                    y(&|m| dry[m][k]),
-                    y(&|m| t_sl[m][k]) - 273.15 - h,
-                    y(&|m| air[m][k]) - 273.15,
-                    forcing[k],
-                    y(&|m| fix[m][k]),
-                    balance.exchange[k],
-                );
-                if std::env::var("DIAG_CELL_MONTHS").is_ok() {
-                    for m in 0..12 {
-                        eprintln!(
-                            "  m{m:2} S {:.0} al {:.2} cl {:.2} ts {:.1} ta {:.1} dry {:.1} out {:.1} soil {:.0} snow {:.0} rain {:.1} warm {:.1} dness {:.2}",
-                            p.insolation[m][k],
-                            temp.albedo[m][k],
-                            cloud[m][k],
-                            temp.sea_level_k[m][k] - 273.15 - h,
-                            temp.air_k[m][k] - 273.15 - h,
-                            dry[m][k],
-                            air[m][k] - 273.15,
-                            stores[m].soil[k],
-                            stores[m].snow[k],
-                            result[m].precipitation[k] * 86_400.0,
-                            result[m].warming[k],
-                            result[m].dryness[k],
-                        );
-                    }
-                }
-            }
         }
         out = Some((
             t_sl,
@@ -2268,28 +1541,9 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
     field(Output::CurrentNorth, &|m, i| {
         dot(currents.current[m][i], p.north[i])
     });
-    let obs_rain = obs::wanted("rain").then(|| obs::field("precipitation", cells));
-    field(Output::Precipitation, &|m, i| {
-        let model = water[m].precipitation[i];
-        match &obs_rain {
-            Some(o) if o[m][i].is_finite() => o[m][i],
-            _ => model,
-        }
-    });
+    field(Output::Precipitation, &|m, i| water[m].precipitation[i]);
     field(Output::Snowfall, &|m, i| water[m].snowfall[i]);
     field(Output::Humidity, &|m, i| {
-        if std::env::var("DIAG_VN").is_ok() {
-            return water[m].north_flux[i];
-        }
-        if std::env::var("DIAG_W").is_ok() {
-            return water[m].column[i];
-        }
-        if std::env::var("DIAG_SPREAD").is_ok() {
-            return water[m].spread[i];
-        }
-        if std::env::var("DIAG_RH").is_ok() {
-            return water[m].column[i] / water[m].saturation[i];
-        }
         1000.0 * water[m].surface_humidity[i]
     });
     field(Output::CloudCover, &|m, i| cloud[m][i]);
@@ -2302,33 +1556,6 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
     field(Output::Runoff, &|m, i| {
         if s.land[i] { stores[m].runoff[i] } else { 0.0 }
     });
-    if let Ok(path) = std::env::var("DIAG_DUMP") {
-        let mut text =
-            String::from("cell\tlat\tlon\tland\theight\tneighbors\train_year\tt_min\tt_max\n");
-        for i in 0..cells {
-            let (la, lo) = p.grid.lat_lon(i);
-            let nb: Vec<String> = p
-                .grid
-                .edges(i)
-                .iter()
-                .map(|e| e.neighbor.to_string())
-                .collect();
-            let rain = (0..12).map(|m| water[m].precipitation[i]).sum::<f64>() / 12.0;
-            let t: Vec<f64> = (0..12).map(|m| air[m][i] - 273.15).collect();
-            let (lo_t, hi_t) = t
-                .iter()
-                .fold((f64::MAX, f64::MIN), |a, &v| (a.0.min(v), a.1.max(v)));
-            text += &format!(
-                "{i}\t{:.3}\t{:.3}\t{}\t{:.0}\t{}\t{rain:.3}\t{lo_t:.2}\t{hi_t:.2}\n",
-                la.to_degrees(),
-                lo.to_degrees(),
-                u8::from(s.land[i]),
-                s.height_m[i],
-                nb.join(",")
-            );
-        }
-        std::fs::write(path, text).expect("dump");
-    }
     let unsettled = (0..12).filter(|&m| !water[m].settled).collect();
     Climate {
         n,
