@@ -1361,16 +1361,13 @@ fn the_values_of_a_raster_layer_have_the_unit_and_the_range_of_the_layer() {
     brush.strength_m = 1500.0;
     assert_eq!(brush.strength_value(), 500.0);
 
-    // The levels of the Brush panel go over the range of the layer, in 240
-    // steps.
+    // The levels of the Brush panel go over the range of the layer, with
+    // the precision of their text.
     tap(&mut h, "Brush settings");
     type_value(&mut h, "Brush floor level", "9000");
     assert_eq!(h.state().globe.brush.floor_m, 4000.0);
-    type_value(&mut h, "Brush floor level", "0");
-    assert_eq!(h.state().globe.brush.floor_m, 0.0);
-    step(&mut h, "Brush floor level", true);
-    let floor = h.state().globe.brush.floor_m;
-    assert!((floor - 4000.0 / 240.0).abs() < 1e-9, "{floor}");
+    type_value(&mut h, "Brush floor level", "1234");
+    assert_eq!(h.state().globe.brush.floor_m, 1234.0);
 
     // A height layer has meters, as before.
     h.state_mut().select(Some(LayerRef::Raster(height)));
@@ -3764,30 +3761,26 @@ fn the_brush_panel_has_the_floor_and_the_ceiling() {
         assert!(switch_is_on(&h, SWITCHES[0]) && !switch_is_on(&h, SWITCHES[1]));
         assert!(control(&h, FIELDS[0]).is_some() && control(&h, FIELDS[1]).is_none());
         // The switch and its level are two rows of the panel, and the
-        // stepper of the level ends at the right of the row.
+        // value field of the level ends at the right of the row.
         let switch = control(&h, SWITCHES[0]).unwrap();
-        let plus = control(&h, &format!("Increase {}", LEVELS[0])).unwrap();
+        let field = control(&h, FIELDS[0]).unwrap();
         let size = control(&h, "Brush size pin").unwrap();
-        let below = plus.center().y - switch.center().y;
+        let below = field.center().y - switch.center().y;
         assert_eq!(below, switch.height(), "{what}");
         assert_eq!(switch.left(), size.left(), "{what}");
-        assert_eq!(plus.right(), switch.right(), "{what}");
+        assert_eq!(field.right(), switch.right(), "{what}");
 
         tap(&mut h, SWITCHES[1]);
         let brush = h.state().globe.brush;
         assert!(brush.floor_on && brush.ceiling_on, "{what}");
         check_controls(&h, &format!("{what} with the limits on"));
 
-        // A level has the meters of the layer, in steps of 50 m.
+        // A level has the meters of the layer, in the range of the layer.
         type_value(&mut h, LEVELS[0], "-9000");
         assert_eq!(h.state().globe.brush.floor_m, -6000.0, "{what}");
         type_value(&mut h, LEVELS[0], "-1234");
         let floor = h.state().globe.brush.floor_m;
-        assert_eq!(floor, -1250.0, "{what}");
-        step(&mut h, LEVELS[0], true);
-        assert_eq!(h.state().globe.brush.floor_m, -1200.0, "{what}");
-        step(&mut h, LEVELS[0], false);
-        assert_eq!(h.state().globe.brush.floor_m, floor, "{what}");
+        assert_eq!(floor, -1234.0, "{what}");
         type_value(&mut h, LEVELS[1], "6000");
         assert_eq!(h.state().globe.brush.ceiling_m, 6000.0, "{what}");
         // The floor can be above the ceiling.
@@ -3985,18 +3978,53 @@ fn a_tap_outside_the_keypad_closes_it_and_keeps_the_typed_value() {
 }
 
 #[test]
-fn the_ceiling_level_is_a_stepper_of_50_m_and_takes_a_typed_level() {
+fn the_ceiling_level_is_a_slider_of_whole_meters_with_a_stop_at_sea_level() {
+    const LEVEL: &str = "Brush ceiling level";
     let mut h = pad(BOARDS[1]);
     tap(&mut h, "Brush settings");
     tap(&mut h, "Brush ceiling");
-    assert_eq!(h.state().globe.brush.ceiling_m, 1000.0);
-    step(&mut h, "Brush ceiling level", true);
-    assert_eq!(h.state().globe.brush.ceiling_m, 1050.0);
-    step(&mut h, "Brush ceiling level", false);
-    step(&mut h, "Brush ceiling level", false);
-    assert_eq!(h.state().globe.brush.ceiling_m, 950.0);
-    type_value(&mut h, "Brush ceiling level", "1200");
-    assert_eq!(h.state().globe.brush.ceiling_m, 1200.0);
+    let ceiling = |h: &Pad| h.state().globe.brush.ceiling_m;
+    assert_eq!(ceiling(&h), 1000.0);
+
+    // A typed level keeps its meters.
+    type_value(&mut h, LEVEL, "1237");
+    assert_eq!(ceiling(&h), 1237.0);
+
+    // A drag moves the level by whole meters, not by steps of the range.
+    let at = control(&h, LEVEL).unwrap().center();
+    drag(&mut h, at, at + vec2(13.0, 0.0), None);
+    let moved = ceiling(&h);
+    assert!(moved > 1237.0, "{moved}");
+    assert_eq!(moved, moved.round());
+    // The place of a level on the track, from 0 to 1. The levels near sea
+    // level get more of the track, with the square of the place on each
+    // side of sea level.
+    let place = |m: f64| 0.5 + 0.5 * m.signum() * (m.abs() / 6000.0).sqrt();
+    let length = 13.0 / (place(moved) - place(1237.0)) as f32;
+
+    // A drag that goes a little past sea level stops at sea level.
+    let to_sea = place(moved) as f32 * length - length / 2.0 + 2.0;
+    drag(&mut h, at, at - vec2(to_sea, 0.0), None);
+    assert_eq!(ceiling(&h), 0.0);
+
+    // A drag from sea level does not stop at sea level until it leaves the
+    // band of the stop, and a drag of 4 points goes less than 50 m.
+    touch(&mut h, egui::TouchPhase::Start, at, None);
+    h.step();
+    for x in [-1.0, -2.0, -3.0, -4.0] {
+        touch(&mut h, egui::TouchPhase::Move, at + vec2(x, 0.0), None);
+        h.step();
+    }
+    touch(&mut h, egui::TouchPhase::End, at - vec2(4.0, 0.0), None);
+    h.run_steps(3);
+    let near = ceiling(&h);
+    assert!(near < 0.0 && near > -50.0, "{near}");
+
+    // The level goes to the ends of the range of the layer.
+    slide_to_end(&mut h, LEVEL, true);
+    assert_eq!(ceiling(&h), 6000.0);
+    slide_to_end(&mut h, LEVEL, false);
+    assert_eq!(ceiling(&h), -6000.0);
 }
 
 #[test]
@@ -16441,8 +16469,9 @@ fn manual_the_number_controls_of_the_brush_panel() {
     let mut h = pad(BOARDS[0]);
     tap(&mut h, "Brush settings");
     choose_mode(&mut h, "Raise");
+    tap(&mut h, "Brush floor");
     tap(&mut h, "Brush ceiling");
-    screenshot::save(&mut h, "numbers-stepper");
+    screenshot::save(&mut h, "numbers-limits");
     // A drag that moves away from the track is slower.
     let from = control(&h, "Brush size").unwrap().center();
     touch(&mut h, egui::TouchPhase::Start, from, None);
