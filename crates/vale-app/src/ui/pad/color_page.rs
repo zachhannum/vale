@@ -101,6 +101,13 @@ impl ColorPages {
         self.open.as_ref().is_some_and(|page| page.key == key)
     }
 
+    /// Closes the page of `host`.
+    pub fn close_in(&mut self, host: Host) {
+        if self.of(host).is_some() {
+            self.close();
+        }
+    }
+
     /// Closes the page.
     pub fn close(&mut self) {
         if let Some(page) = self.open.take() {
@@ -152,14 +159,30 @@ pub fn body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, in
 /// Draws the controls of the open page, and keeps the color that they pick
 /// for its row.
 pub fn page(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
+    let recent = recent(state);
+    page_with(ui, controls, &mut state.pad.color_page, &recent);
+}
+
+/// The recent colors, for [`page_with`].
+pub fn recent(state: &mut AppState) -> Vec<[u8; 4]> {
     state.recent_colors.open(state.projects.state_dir());
-    let recent = state.recent_colors.list().to_vec();
-    let Some(page) = state.pad.color_page.open.as_mut() else {
+    state.recent_colors.list().to_vec()
+}
+
+/// Draws the controls of the open page of `pages`, with the colors
+/// `recent`, and keeps the color that they pick for its row.
+pub fn page_with(
+    ui: &mut egui::Ui,
+    controls: &mut Controls,
+    pages: &mut ColorPages,
+    recent: &[[u8; 4]],
+) {
+    let Some(page) = pages.open.as_mut() else {
         return;
     };
     let mut color = page.color;
     let (name, old, alpha) = (&page.name, page.old, page.alpha);
-    if widgets::color_page(ui, controls, name, old, &mut color, alpha, &recent) {
+    if widgets::color_page(ui, controls, name, old, &mut color, alpha, recent) {
         page.color = color;
         page.pending = Some(color);
     }

@@ -4115,7 +4115,7 @@ fn a_band_name_in_a_map_is_a_local_change() {
 fn the_raster_panel_changes_a_band_color_and_the_hillshade_in_this_map_only() {
     use vale_app::ui::gradient::band_row;
     use vale_app::ui::pad::Page;
-    use vale_app::ui::pad::raster::{COLOR, COLOR_STOPS, HILLSHADE, HILLSHADE_ON};
+    use vale_app::ui::pad::raster::{COLOR_STOPS, FILL_COLOR, HILLSHADE, HILLSHADE_ON};
     for size in BOARDS {
         let what = format!("{size:?}");
         let mut h = inset_pad(size);
@@ -4147,9 +4147,9 @@ fn the_raster_panel_changes_a_band_color_and_the_hillshade_in_this_map_only() {
         tap(&mut h, vale_app::ui::pad::stops::ALL_BANDS);
         scroll_to(&mut h, &band_row(0));
         tap(&mut h, &band_row(0));
-        tap(&mut h, vale_app::ui::pad::raster::FILL_COLOR);
-        let shade = format!("{COLOR} shade");
-        // Above a sheet, the card is short, and it scrolls to the picker.
+        tap(&mut h, FILL_COLOR);
+        let shade = format!("{FILL_COLOR} shade");
+        // Above a sheet, the card has little room, and the page scrolls.
         for _ in 0..3 {
             let card = h.state().pad.style.card;
             if let (None, Some(card)) = (control(&h, &shade), card) {

@@ -4756,7 +4756,9 @@ impl AppState {
         };
         *bands = applied;
         self.globe.preview.selected = None;
-        self.pad.style.forget_color();
+        self.pad
+            .color_page
+            .close_in(pad::color_page::Host::Card(pad::raster::STOP_CARD));
         Ok(())
     }
 
