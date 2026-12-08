@@ -25,6 +25,9 @@ pub struct MonthInput<'a> {
     /// cell.
     pub sst: &'a [f64],
     pub ice: &'a [f64],
+    /// The air of the energy balance at sea level, in K. The sea gives its
+    /// heat and its vapour to this air.
+    pub t_exchange: &'a [f64],
     pub east: &'a [f64],
     pub north: &'a [f64],
     pub cross_east: &'a [f64],
@@ -150,7 +153,7 @@ pub fn month(
     let mut warming = vec![0.0; cells];
     for i in 0..cells {
         let t = input.t_air[i];
-        let (qs, dqs) = saturation(t, ps * s.air_mass[i]);
+        let (_, dqs) = saturation(t, ps * s.air_mass[i]);
         let (q_column, _) = saturation(input.t_column[i], ps * s.air_mass[i]);
         ws[i] = s.column_kg * q_column * s.air_mass[i];
         let speed = (input.east[i].powi(2) + input.north[i].powi(2)).sqrt() / tune.surface_wind;
@@ -170,7 +173,8 @@ pub fn month(
             warming[i] = tune.dry_warming * LATENT * (potential - evap[i]) / conductance;
         } else {
             let (q_sea, _) = saturation(input.sst[i], ps);
-            let q_air = tune.surface_humidity * qs;
+            let (q_free, _) = saturation(input.t_exchange[i], ps);
+            let q_air = tune.surface_humidity * q_free;
             let e = rho * s.params.exchange * (speed + tune.gust_m_s) * (q_sea - q_air).max(0.0);
             evap[i] = e * (1.0 - input.ice[i]) * s.evaporation_factor;
         }

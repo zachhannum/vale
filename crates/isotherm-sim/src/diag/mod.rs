@@ -893,6 +893,7 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                     t_column: &column_t[m],
                     sst: &t_sl[m],
                     ice: &ice[m],
+                    t_exchange: &temp.air_k[m],
                     east: &east[m],
                     north: &north[m],
                     cross_east: &months[m].cross_east,
@@ -911,6 +912,36 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
             column = Some(std::array::from_fn(|m| result[m].rain.clone()));
         }
         lap("water", &mut times);
+        if std::env::var("DIAG_ZONAL").is_ok() && round + 1 == tune.rounds {
+            let w = p.grid.areas();
+            type F<'a> = &'a dyn Fn(usize, usize) -> f64;
+            let list: [(&str, F); 4] = [
+                ("E sea", &|m: usize, i: usize| result[m].evaporation[i]),
+                ("P sea", &|m: usize, i: usize| result[m].precipitation[i]),
+                ("K/1e6", &|m: usize, i: usize| k[m][i] / 1e6),
+                ("W/ws", &|m: usize, i: usize| {
+                    result[m].column[i] / result[m].saturation[i]
+                }),
+            ];
+            for (name, f) in list {
+                let mut line = String::new();
+                for b in -4..=4 {
+                    let (mut a, mut n) = (0.0, 0.0);
+                    for i in 0..cells {
+                        let lat = p.lat[i].to_degrees();
+                        if s.land[i] || (lat - b as f64 * 15.0).abs() > 7.5 {
+                            continue;
+                        }
+                        for m in 0..12 {
+                            a += f(m, i) * w[i];
+                            n += w[i];
+                        }
+                    }
+                    line += &format!(" {}:{:.2}", b * 15, a / n);
+                }
+                eprintln!("zonal {name}{line}");
+            }
+        }
         for (d, w) in dry.iter_mut().zip(&result) {
             blend(d, &w.warming);
         }
