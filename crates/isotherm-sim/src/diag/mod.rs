@@ -28,10 +28,6 @@ pub struct Tune {
     /// The diffusivity of heat on the unit sphere of the Earth, in
     /// W/(m² K) (North et al. 1981).
     pub diffusion: f64,
-    /// The change of the heat flux from the sea to the air with the
-    /// difference of their temperatures, in W/(m² K) (Frankignoul et al.
-    /// 1998).
-    pub surface_exchange: f64,
     /// The share of the diffusion between two land cells.
     pub land_diffusion: f64,
     /// The share of the diffusion that acts on the seasons.
@@ -156,7 +152,6 @@ impl Default for Tune {
     fn default() -> Tune {
         Tune {
             diffusion: 0.55,
-            surface_exchange: 20.0,
             seasonal_diffusion: 1.0,
             land_diffusion: 1.0,
             land_air_share: 1.0,
@@ -241,7 +236,6 @@ macro_rules! settings {
 
 settings!(
     diffusion,
-    surface_exchange,
     rounds,
     sea_share_m,
     buoyancy,
@@ -446,12 +440,14 @@ pub struct Balance {
     exchange: Vec<f64>,
 }
 
-/// The surface exchange of land at the temperature `t` of the ground, in
-/// K, in W/(m² K): the sensible heat, the latent heat of ground that
+/// The surface exchange at the temperature `t` of the surface, in K, in
+/// W/(m² K): the sensible heat, the latent heat of a surface that
 /// evaporates at the potential rate (Penman 1948), and the longwave of the
-/// ground, `ρ C_H |U| (c_p + L dq_s/dT) + 4 σ T³` (Garratt 1992, chapter
-/// 3). Ground that dries out gets the dry warming of the water stage.
-pub fn land_exchange(p: &Planet, t: f64) -> f64 {
+/// surface, `ρ C_H |U| (c_p + L dq_s/dT) + 4 σ T³` (Garratt 1992, chapter
+/// 3). It is the local exchange, with the air held fixed: the balance
+/// carries the response of the air. Ground that dries out gets the dry
+/// warming of the water stage.
+pub fn surface_exchange(p: &Planet, t: f64) -> f64 {
     let s = &p.setup;
     let (_, slope) = crate::model::saturation(t, s.atmosphere.surface_pressure_pa);
     let sensible = s.params.ground_exchange;
@@ -460,11 +456,11 @@ pub fn land_exchange(p: &Planet, t: f64) -> f64 {
 
 impl Balance {
     /// The balance with the yearly share of sea ice `ice` of each cell and
-    /// the mean surface exchange of each land cell `land`, in W/(m² K).
+    /// the mean surface exchange of each cell `exchange`, in W/(m² K).
     /// Ice parts the surface from the mixed layer, so an ice-covered sea
     /// has the heat capacity of the air and the ice (Wagner and Eisenman
     /// 2015).
-    pub fn new(p: &Planet, tune: &Tune, ice: &[f64], land: &[f64]) -> Balance {
+    pub fn new(p: &Planet, tune: &Tune, ice: &[f64], exchange: &[f64]) -> Balance {
         let s = &p.setup;
         let cells = p.len();
         let reference = p.reference_k;
@@ -506,15 +502,7 @@ impl Balance {
                 })
             })
             .collect();
-        let exchange: Vec<f64> = (0..cells)
-            .map(|i| {
-                if s.land[i] {
-                    land[i]
-                } else {
-                    tune.surface_exchange
-                }
-            })
-            .collect();
+        let exchange = exchange.to_vec();
         let omega = std::f64::consts::TAU / s.sky.period_s();
         let ebm = ebm::Ebm::new(
             &p.grid,
@@ -585,10 +573,7 @@ pub fn temperature(
         if round > 0 {
             for m in 0..12 {
                 for i in 0..cells {
-                    if !s.land[i] {
-                        continue;
-                    }
-                    let g = land_exchange(p, t[m][i] - s.lapse * s.height_m[i]);
+                    let g = surface_exchange(p, t[m][i] - s.lapse * s.height_m[i]);
                     let new = (g - balance.exchange[i]) * (t[m][i] - air_k[m][i]);
                     fix[m][i] += tune.albedo_relax * (new - fix[m][i]);
                 }
@@ -721,7 +706,7 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
     let mut cloud: [Vec<f64>; 12] = std::array::from_fn(|_| vec![s.params.mean_cloud; cells]);
     let mut heat = sea::overturning(&p, tune, &vec![0.0; cells]);
     let first: Vec<f64> = (0..cells)
-        .map(|i| land_exchange(&p, p.reference_k - s.lapse * s.height_m[i]))
+        .map(|i| surface_exchange(&p, p.reference_k - s.lapse * s.height_m[i]))
         .collect();
     let mut balance = Balance::new(&p, tune, &vec![0.0; cells], &first);
     let mut fix: [Vec<f64>; 12] = std::array::from_fn(|_| vec![0.0; cells]);
@@ -736,7 +721,7 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         // The currents hold the mixed layer `current_keep` of their anomaly
         // above the air, with the heat that they bring.
         let forcing: Vec<f64> = (0..cells)
-            .map(|i| heat[i] + tune.surface_exchange * tune.current_keep * anomaly[i])
+            .map(|i| heat[i] + balance.exchange[i] * tune.current_keep * anomaly[i])
             .collect();
         let temp = temperature(&p, tune, &balance, &cloud, &forcing, &mut fix);
         lap("temperature", &mut times);
@@ -806,18 +791,16 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                 .map(|i| {
                     let h = s.lapse * s.height_m[i];
                     (0..12)
-                        .map(|m| land_exchange(&p, temp.sea_level_k[m][i] - h))
+                        .map(|m| surface_exchange(&p, temp.sea_level_k[m][i] - h))
                         .sum::<f64>()
                         / 12.0
                 })
                 .collect();
             for m in 0..12 {
                 for i in 0..cells {
-                    if s.land[i] {
-                        let t = &temp;
-                        fix[m][i] +=
-                            (balance.exchange[i] - land[i]) * (t.sea_level_k[m][i] - t.air_k[m][i]);
-                    }
+                    let t = &temp;
+                    fix[m][i] +=
+                        (balance.exchange[i] - land[i]) * (t.sea_level_k[m][i] - t.air_k[m][i]);
                 }
             }
             balance = Balance::new(&p, tune, &ice_share, &land);
