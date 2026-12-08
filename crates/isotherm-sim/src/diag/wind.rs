@@ -277,6 +277,8 @@ pub fn month(
     t: &[f64],
     t_year: &[f64],
     dryness: &[f64],
+    surface_t: &[f64],
+    surface_q: &[f64],
 ) -> Month {
     let s = &p.setup;
     let cells = p.len();
@@ -424,6 +426,51 @@ pub fn month(
         }
         thermal[i] = -k * anomaly;
     }
+    // Deep convection holds the troposphere on the moist adiabat of the
+    // surface air (convective quasi-equilibrium: Arakawa and Schubert 1974;
+    // Emanuel et al. 1994). Where the air of a cell rises warmer than the
+    // zonal mean, the warmth fills the troposphere, and the free air
+    // elsewhere keeps its zonal temperature (Sobel and Bretherton 2000).
+    // This holds in the tropics, between the subtropical highs. Poleward
+    // of them the eddies set the temperature of the free air.
+    // The warmth projects onto the lowest baroclinic mode, `T' = T_m
+    // sin(π z / H)`, whose surface pressure is `−ρ g H T_m / (π T0)`
+    // (Gill 1982, section 6.11).
+    if surface_q[0].is_finite() && std::env::var("DIAG_DEEP").is_ok() {
+        let mode: Vec<f64> = (0..cells)
+            .map(|i| {
+                parcel_mode(
+                    surface_t[i],
+                    surface_q[i],
+                    s.height_m[i],
+                    s.atmosphere.surface_pressure_pa * s.air_mass[i],
+                    tune.tropopause_m,
+                    s.gravity,
+                )
+            })
+            .collect();
+        let z = zonal(p, &mode);
+        let warm: Vec<f64> = (0..cells)
+            .map(|i| {
+                if p.lat[i] > highs[1] && p.lat[i] < highs[0] {
+                    (mode[i] - z[i]).max(0.0)
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let zw = if std::env::var("DIAG_DEEPNZ").is_ok() {
+            vec![0.0; cells]
+        } else {
+            zonal(p, &warm)
+        };
+        let per_k = s.air_density * s.gravity * tune.tropopause_m
+            / (std::f64::consts::PI * tune.scale_temperature_k)
+            / 100.0;
+        for i in 0..cells {
+            thermal[i] -= per_k * (warm[i] - zw[i]);
+        }
+    }
     let old = std::env::var("DIAG_OLDP").is_ok();
     let thermal = if old {
         smoother.smooth(p, &thermal, rossby)
@@ -511,6 +558,44 @@ pub fn month(
         trough,
         highs,
     }
+}
+
+/// The amplitude `T_m` of the lowest baroclinic mode, `(2/H) ∫ T' sin(π z
+/// / H) dz`, of the temperature of a parcel of surface air at the
+/// temperature `t`, in K, and the humidity `q`, at the height `h` and the
+/// pressure `pa`, that rises along the dry adiabat to its condensation
+/// level and along the pseudo-adiabat above it. `T'` is the departure from
+/// a fixed profile, so only the differences between cells have meaning.
+pub fn parcel_mode(t: f64, q: f64, h: f64, pa: f64, top: f64, g: f64) -> f64 {
+    const CP: f64 = 1004.0;
+    const RD: f64 = 287.0;
+    const L: f64 = 2.5e6;
+    let reference = |z: f64| 288.15 - 6.5e-3 * z;
+    let steps = 60;
+    let dz = (top - h).max(0.0) / steps as f64;
+    let (mut temp, mut pres) = (t, pa);
+    let mut sum = 0.0;
+    let below = t - reference(h);
+    // The column below the surface keeps the departure of the surface.
+    let n = 40;
+    for k in 0..n {
+        let z = h * (k as f64 + 0.5) / n as f64;
+        sum += below * (std::f64::consts::PI * z / top).sin() * h / n as f64;
+    }
+    for k in 0..steps {
+        let z = h + (k as f64 + 0.5) * dz;
+        let (qs, _) = crate::model::saturation(temp, pres);
+        let lapse = if q >= qs {
+            g * (1.0 + L * qs / (RD * temp)) / (CP + L * L * qs * 0.622 / (RD * temp * temp))
+        } else {
+            g / CP
+        };
+        let half = temp - 0.5 * lapse * dz;
+        sum += (half - reference(z)) * (std::f64::consts::PI * z / top).sin() * dz;
+        temp -= lapse * dz;
+        pres *= (-g * dz / (RD * half)).exp();
+    }
+    2.0 * sum / top
 }
 
 /// The steady response of the lowest baroclinic mode to the pressure

@@ -970,6 +970,10 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         .map(|v| v.parse().unwrap())
         .unwrap_or(0.5);
     let mut dryness: [Vec<f64>; 12] = std::array::from_fn(|_| vec![start_dry; cells]);
+    // The air temperature and the humidity of the surface air of the last
+    // round, for the moist convection of the wind step.
+    let mut surface_t: [Vec<f64>; 12] = std::array::from_fn(|_| vec![f64::NAN; cells]);
+    let mut surface_q: [Vec<f64>; 12] = std::array::from_fn(|_| vec![f64::NAN; cells]);
     let load = |name: &str, file: &str| obs::wanted(name).then(|| obs::field(file, cells));
     let obs_t = load("t", "temperature");
     let obs_t_sea = obs_t
@@ -981,6 +985,7 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
     let obs_east = load("wind", "wind_east");
     let obs_north = load("wind", "wind_north");
     let obs_soil = load("soil", "precipitation");
+    let obs_q = load("q", "dew_point");
     let pick = |o: &Option<[Vec<f64>; 12]>, m: usize, i: usize, model: f64, add: f64| match o {
         Some(o) if o[m][i].is_finite() => o[m][i] + add,
         _ => model,
@@ -1141,6 +1146,8 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                     &t_sl[m],
                     &t_year,
                     &dryness[m],
+                    &surface_t[m],
+                    &surface_q[m],
                 )
             })
             .collect();
@@ -1505,6 +1512,25 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         };
         for d in dryness.iter_mut() {
             blend(d, &arid);
+        }
+        for m in 0..12 {
+            let q: Vec<f64> = (0..cells)
+                .map(|i| match &obs_q {
+                    Some(o) if o[m][i].is_finite() => {
+                        let e = 611.2 * (17.67 * o[m][i] / (o[m][i] + 243.5)).exp();
+                        let pa = s.atmosphere.surface_pressure_pa * s.air_mass[i];
+                        0.622 * e / (pa - 0.378 * e)
+                    }
+                    _ => result[m].surface_humidity[i],
+                })
+                .collect();
+            if surface_q[m][0].is_nan() {
+                surface_q[m] = q;
+                surface_t[m] = air[m].clone();
+            } else {
+                blend(&mut surface_q[m], &q);
+                blend(&mut surface_t[m], &air[m]);
+            }
         }
         // The rain moves the clouds and keeps their global mean. The rain
         // of a cloudy sky scales with the water that condenses in it, which
