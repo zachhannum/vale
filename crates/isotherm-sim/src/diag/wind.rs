@@ -395,10 +395,21 @@ pub fn month(
         pressure[i] = v;
     }
     // Thermal lows and highs.
+    let raw = std::env::var("DIAG_RAWT").is_ok();
+    let base: Vec<f64> = if std::env::var("DIAG_RAWT").as_deref() == Ok("t") {
+        t.to_vec()
+    } else {
+        theta.clone()
+    };
+    let zonal_raw = zonal(p, &base);
     let mut thermal = vec![0.0; cells];
     let mut dry_low = vec![0.0; cells];
     for i in 0..cells {
-        let anomaly = smooth_t[i] - zonal_t[i];
+        let anomaly = if raw {
+            base[i] - zonal_raw[i]
+        } else {
+            smooth_t[i] - zonal_t[i]
+        };
         let tc = t[i] - tune.surface_lapse * s.height_m[i] - 273.15;
         let mut k = tune.thermal_hpa_per_k;
         if s.land[i] {
@@ -413,7 +424,12 @@ pub fn month(
         }
         thermal[i] = -k * anomaly;
     }
-    let thermal = smoother.smooth(p, &thermal, rossby);
+    let old = std::env::var("DIAG_OLDP").is_ok();
+    let thermal = if old {
+        smoother.smooth(p, &thermal, rossby)
+    } else {
+        gill(p, tune, friction, &thermal)
+    };
     static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if let Ok(b) = std::env::var("DIAG_PCOMP") {
@@ -462,7 +478,11 @@ pub fn month(
     // The inflow of a dry heat low rises and returns within the mixed layer,
     // which is well mixed in its humidity, so it converges no water (Rácz
     // and Smith 1999; Parker et al. 2005).
-    let dry_low = smoother.smooth(p, &dry_low, rossby);
+    let dry_low = if old {
+        smoother.smooth(p, &dry_low, rossby)
+    } else {
+        gill(p, tune, friction, &dry_low)
+    };
     let (_, _, shallow_east, shallow_north) = winds(p, tune, &dry_low, friction);
     if std::env::var("DIAG_HIGHS").is_ok() {
         eprintln!(
@@ -491,6 +511,65 @@ pub fn month(
         trough,
         highs,
     }
+}
+
+/// The steady response of the lowest baroclinic mode to the pressure
+/// `p_eq`, in hPa, that the heating of each cell would give alone (Gill
+/// 1980). The layer relaxes to `p_eq` at the rate `ε` and moves with the
+/// winds of friction and rotation of `winds`, `u = (−r ∇p + f k × ∇p) /
+/// (ρ (r² + f²))`. Its mass converges at the speed of gravity waves `c`:
+/// `ε (p − p_eq) = −ρ c² ∇·u`. As Gill, `ε = r`. The mode of a troposphere
+/// of uniform stability moves at `c = N H / π` (Gill 1982, section 6.11).
+/// The response spreads over `c / √(r² + f²)`, and the change of `f`
+/// with latitude moves it west.
+pub fn gill(p: &Planet, tune: &Tune, friction: &[f64], p_eq: &[f64]) -> Vec<f64> {
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<(usize, u64, crate::sparse_lu::SparseLu)>> = Mutex::new(None);
+    let s = &p.setup;
+    let cells = p.len();
+    let key = friction
+        .iter()
+        .map(|v| v.to_bits())
+        .fold(0u64, |a, b| a.rotate_left(5) ^ b);
+    let mut cache = CACHE.lock().unwrap();
+    if !matches!(&*cache, Some((n, k, _)) if *n == cells && *k == key) {
+        let c = tune.buoyancy * tune.tropopause_m / std::f64::consts::PI;
+        let r2 = s.radius_m * s.radius_m;
+        let coef = |i: usize| {
+            let f = 2.0 * s.omega * p.lat[i].sin();
+            let r = friction[i];
+            (r / (r * r + f * f), f, r)
+        };
+        let rows: Vec<Vec<(u32, f64)>> = (0..cells)
+            .map(|i| {
+                let (bi, f, r) = coef(i);
+                let scale = c * c / r;
+                // The change of `f / (r² + f²)` to the north, per m.
+                let beta = 2.0 * s.omega * p.lat[i].cos() / s.radius_m;
+                let ay = (r * r - f * f) / (r * r + f * f).powi(2) * beta;
+                let area = p.grid.area(i);
+                let mut row = vec![(i as u32, 1.0)];
+                for (e, w) in p.grid.edges(i).iter().zip(p.grid.lsq(i)) {
+                    let j = e.neighbor as usize;
+                    let b = 0.5 * (bi + coef(j).0);
+                    let d = scale * b * e.length / (e.distance * area * r2);
+                    // −∇·(b ∇p) and + a_y ∂p/∂x.
+                    let x = scale * ay * dot(*w, p.east[i]) / s.radius_m;
+                    row[0].1 += d - x;
+                    row.push((j as u32, -d + x));
+                }
+                row
+            })
+            .collect();
+        let points: Vec<[f64; 3]> = (0..cells).map(|i| p.grid.center(i)).collect();
+        let lu = crate::sparse_lu::SparseLu::new(rows, points, u64::MAX).expect("gill");
+        *cache = Some((cells, key, lu));
+    }
+    let lu = &cache.as_ref().unwrap().2;
+    let mut x = p_eq.to_vec();
+    let mut work = vec![0.0; cells];
+    lu.solve(&mut x, &mut work);
+    x
 }
 
 /// The friction of each cell, in 1/s. A change of the friction converges
