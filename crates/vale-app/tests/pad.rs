@@ -7126,6 +7126,19 @@ fn the_properties_of_the_world_apply_at_once_and_a_touch_does_not_reach_the_canv
     assert!(h.state().world_form.is_none());
 }
 
+/// Scrolls the card of a band up from its top row until the control `name`
+/// shows. Above a sheet, the card is short and scrolls.
+fn scroll_card_to(h: &mut Pad, name: &str) {
+    for _ in 0..8 {
+        if control(h, name).is_some() {
+            return;
+        }
+        let card = h.state().pad.style.card.unwrap();
+        let from = card.left_top() + vec2(30.0, 30.0);
+        drag(h, from, from - vec2(0.0, 80.0), None);
+    }
+}
+
 /// Opens the panel of the height layer, and returns its ID.
 fn open_height(h: &mut Pad) -> RasterId {
     open_panel(h, "Layers");
@@ -7195,6 +7208,7 @@ fn the_panel_of_a_raster_layer_fits_the_ipad_layout() {
         tap_handle(&mut h, sea);
         assert_eq!(h.state().globe.preview.selected, Some((height, sea)));
         check_controls(&h, &format!("{what} with the stop at sea level"));
+        scroll_card_to(&mut h, LINE);
         assert!(control(&h, LINE).is_some(), "{what}: no {LINE}");
         if h.state().pad.rects.unwrap().sheet.is_none() {
             assert!(control(&h, &shade).is_some(), "{what}: no {shade}");
