@@ -564,7 +564,14 @@ pub fn temperature(
                         albedo[m][i] + tune.albedo_relax * (al - albedo[m][i])
                     };
                     albedo[m][i] = al;
-                    p.insolation[m][i] * (1.0 - al)
+                    // The clouds hold back the infrared of the surface, with
+                    // black tops at the cloud height: the line of the outgoing
+                    // infrared holds at the mean cloud, and each cell adds the
+                    // difference of its own cloud (Ramanathan et al. 1989).
+                    let tc = t[m][i];
+                    let held =
+                        s.cloudy_olr(tc, s.params.mean_cloud).0 - s.cloudy_olr(tc, cloud[m][i]).0;
+                    p.insolation[m][i] * (1.0 - al) + held
                 })
                 .collect()
         });
@@ -724,6 +731,7 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
     let mut dryness: [Vec<f64>; 12] = std::array::from_fn(|_| vec![0.5; cells]);
     let load = |name: &str, file: &str| obs::wanted(name).then(|| obs::field(file, cells));
     let obs_t = load("t", "temperature");
+    let obs_cloud = load("cloud", "cloud_cover");
     let obs_sst = load("sst", "sea_surface_temperature");
     let obs_p = load("p", "pressure");
     let obs_east = load("wind", "wind_east");
@@ -735,9 +743,72 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
     for round in 0..tune.rounds {
         // The currents hold the mixed layer `current_keep` of their anomaly
         // above the air, with the heat that they bring.
-        let forcing: Vec<f64> = (0..cells)
-            .map(|i| heat[i] + upwelling[i] + balance.exchange[i] * tune.current_keep * anomaly[i])
+        // The currents move heat and make none: the forcing balances in
+        // each band of latitude, as the anomaly does.
+        let moved: Vec<f64> = (0..cells)
+            .map(|i| {
+                if s.land[i] {
+                    f64::NAN
+                } else {
+                    balance.exchange[i] * tune.current_keep * anomaly[i]
+                }
+            })
             .collect();
+        let band = sea::zonal_sea(&p, &moved);
+        let forcing: Vec<f64> = (0..cells)
+            .map(|i| {
+                let c = if s.land[i] {
+                    0.0
+                } else {
+                    moved[i] - band.at(p.lat[i])
+                };
+                heat[i] + upwelling[i] + c
+            })
+            .collect();
+        if std::env::var("DIAG_TERMS").is_ok() {
+            let w = p.grid.areas();
+            let tot: f64 = w.iter().sum();
+            let gm = |v: &dyn Fn(usize) -> f64| (0..cells).map(|i| v(i) * w[i]).sum::<f64>() / tot;
+            let gs = |v: &dyn Fn(usize) -> f64| {
+                let mut a = 0.0;
+                let mut n = 0.0;
+                for i in 0..cells {
+                    if !s.land[i] {
+                        a += v(i) * w[i];
+                        n += w[i];
+                    }
+                }
+                a / n
+            };
+            eprintln!(
+                "terms round {round}: heat {:.2} upwell {:.2} current {:.2} (sea {:.2} {:.2} {:.2}) cloud {:.3}",
+                gm(&|i| heat[i]),
+                gm(&|i| upwelling[i]),
+                gm(&|i| forcing[i] - heat[i] - upwelling[i]),
+                gs(&|i| heat[i]),
+                gs(&|i| upwelling[i]),
+                gs(&|i| forcing[i] - heat[i] - upwelling[i]),
+                gm(&|i| (0..12).map(|m| cloud[m][i]).sum::<f64>() / 12.0)
+            );
+        }
+        if obs_cloud.is_some() {
+            for (m, c) in cloud.iter_mut().enumerate() {
+                for (i, v) in c.iter_mut().enumerate() {
+                    *v = pick(&obs_cloud, m, i, *v, 0.0);
+                }
+            }
+        }
+        if std::env::var("DIAG_TERMS").is_ok() {
+            let w = p.grid.areas();
+            let tot: f64 = w.iter().sum();
+            let gm = |v: &dyn Fn(usize) -> f64| (0..cells).map(|i| v(i) * w[i]).sum::<f64>() / tot;
+            eprintln!(
+                "terms round {round}: currents {:.2} upwell {:.2} cloud {:.3}",
+                gm(&|i| forcing[i] - heat[i] - upwelling[i]),
+                gm(&|i| upwelling[i]),
+                gm(&|i| (0..12).map(|m| cloud[m][i]).sum::<f64>() / 12.0)
+            );
+        }
         let temp = temperature(&p, tune, &balance, &cloud, &forcing, &mut fix);
         lap("temperature", &mut times);
         let t_sl: [Vec<f64>; 12] = std::array::from_fn(|m| {
@@ -1101,5 +1172,32 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
     field(Output::Runoff, &|m, i| {
         if s.land[i] { stores[m].runoff[i] } else { 0.0 }
     });
+    if let Ok(path) = std::env::var("DIAG_DUMP") {
+        let mut text =
+            String::from("cell\tlat\tlon\tland\theight\tneighbors\train_year\tt_min\tt_max\n");
+        for i in 0..cells {
+            let (la, lo) = p.grid.lat_lon(i);
+            let nb: Vec<String> = p
+                .grid
+                .edges(i)
+                .iter()
+                .map(|e| e.neighbor.to_string())
+                .collect();
+            let rain = (0..12).map(|m| water[m].precipitation[i]).sum::<f64>() / 12.0;
+            let t: Vec<f64> = (0..12).map(|m| air[m][i] - 273.15).collect();
+            let (lo_t, hi_t) = t
+                .iter()
+                .fold((f64::MAX, f64::MIN), |a, &v| (a.0.min(v), a.1.max(v)));
+            text += &format!(
+                "{i}\t{:.3}\t{:.3}\t{}\t{:.0}\t{}\t{rain:.3}\t{lo_t:.2}\t{hi_t:.2}\n",
+                la.to_degrees(),
+                lo.to_degrees(),
+                u8::from(s.land[i]),
+                s.height_m[i],
+                nb.join(",")
+            );
+        }
+        std::fs::write(path, text).expect("dump");
+    }
     Climate { n, fields, times }
 }
