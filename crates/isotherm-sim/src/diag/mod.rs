@@ -219,7 +219,7 @@ impl Default for Tune {
             low_cloud_albedo: 0.3375,
             cloud_top_k: 0.0,
             air_reflectance: 0.06,
-            land_snow_albedo: 0.53,
+            land_snow_albedo: 0.56,
             ice_sheet_albedo: 0.82,
             rounds: 5,
             sea_share_m: 1.5e6,
