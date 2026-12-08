@@ -989,7 +989,7 @@ pub type Maps<'a> = [(RasterId, &'a mut Heightmap)];
 /// raster with this ID, or the raster has another face size. A save then
 /// does not write the heightmap.
 /// The texels of a tile of a detail map, or the error of its read.
-pub type DetailResult = Result<(Vec<u16>, Vec<u16>), StoreError>;
+pub type DetailResult = Result<Vec<Vec<u16>>, StoreError>;
 
 /// A thread that reads the tiles of the detail maps of the map frames from
 /// a database, with a connection of its own. Each read is short, so a save

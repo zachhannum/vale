@@ -152,10 +152,10 @@ pub enum MapKind {
     Full,
     /// The reduced copy that the globe draws.
     Copy,
-    /// The detail map of the map frames and the view: levels 0 and 1 of a
-    /// reduced copy at `level` of the whole heightmap, in the tiles that
-    /// the frames and the view show. It has no other levels.
-    Detail { level: u32 },
+    /// The detail map of the map frames and the view: `levels` levels from
+    /// level 0 of a reduced copy at `level` of the whole heightmap, in the
+    /// tiles that the frames and the view show. It has no other levels.
+    Detail { level: u32, levels: u32 },
 }
 
 /// The copy of an image on the GPU: one level of its pyramid, with the next
@@ -1122,7 +1122,11 @@ impl Resources {
             self.details.entry(*key).or_insert_with(|| {
                 changed = true;
                 let tile = crate::detail::tile_size(key.face_size);
-                GpuTiles::with_levels(device, key.face_size, tile, 0, 2)
+                let levels = match key.kind {
+                    MapKind::Detail { levels, .. } => levels,
+                    _ => 2,
+                };
+                GpuTiles::with_levels(device, key.face_size, tile, 0, levels)
             });
         }
         let full = frame.full.filter(|_| frame.smooth_full);

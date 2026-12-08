@@ -108,6 +108,14 @@ impl Lod {
         }
     }
 
+    /// The coarser of the two levels that the display shows.
+    pub fn coarsest(&self) -> f64 {
+        match self.depth < 0.0 {
+            true => self.land,
+            false => self.land.max(self.sea_lod),
+        }
+    }
+
     /// The value at `d`, from 0 to 1, and its slope across one texel of
     /// level 0.
     pub fn field(&self, pyramid: &LocalPyramid, d: V3) -> [f64; 3] {
