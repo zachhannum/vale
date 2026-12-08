@@ -179,6 +179,10 @@ pub struct Tune {
     pub albedo_relax: f64,
 }
 
+/// The settings come from the literature. Those with a published range
+/// are fitted within it, so that the climate classes of each continent
+/// and of 12 regions of Earth agree with those of Beck et al. (2018),
+/// with each region weighted equally.
 impl Default for Tune {
     fn default() -> Tune {
         Tune {
@@ -187,11 +191,11 @@ impl Default for Tune {
             land_diffusion: 1.0,
             land_air_share: 1.0,
             cloud_albedo: 0.33,
-            low_cloud_albedo: 0.33,
+            low_cloud_albedo: 0.335,
             cloud_top_k: 0.0,
             air_reflectance: 0.06,
-            land_snow_albedo: 0.45,
-            ice_sheet_albedo: 0.75,
+            land_snow_albedo: 0.47,
+            ice_sheet_albedo: 0.79,
             rounds: 5,
             sea_share_m: 1.5e6,
             buoyancy: 0.01,
@@ -214,7 +218,7 @@ impl Default for Tune {
             heat_low_boost: 1.0,
             cold_high_boost: 0.7,
             friction_land: 5e-5,
-            friction_sea: 2e-5,
+            friction_sea: 2.4e-5,
             surface_wind: 0.8,
             layer_m: 1000.0,
             blend_m: 40.0,
@@ -228,19 +232,19 @@ impl Default for Tune {
             current_trace_m: 1.5e6,
             current_fade_m_s: 0.005,
             current_keep: 0.6,
-            overturning_w: 1.0e15,
+            overturning_w: 1.1e15,
             overturning_length_m: 2.5e6,
             polar_sea_deg: 70.0,
             moisture_wind: 1.0,
             humidity_depth_m: 0.0,
             eddy_min: 2e5,
             eddy_length_m: 5e5,
-            rain_hours: 3.0,
-            rain_steepness: 15.6,
+            rain_hours: 4.0,
+            rain_steepness: 14.1,
             subsidence_per_hpa: 0.1,
             surface_humidity: 0.8,
             gust_m_s: 3.0,
-            surface_share: 0.67,
+            surface_share: 0.665,
             net_longwave: 0.16,
             soil_mm: 150.0,
             melt_mm_per_k_day: 4.0,
