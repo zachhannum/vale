@@ -966,7 +966,9 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
     let mut factors: [Option<crate::sparse_lu::SparseLu>; 12] = Default::default();
     let mut carried: Option<water::Store> = None;
     let mut dry: [Vec<f64>; 12] = std::array::from_fn(|_| vec![0.0; cells]);
-    let start_dry: f64 = std::env::var("DIAG_START_DRY").map(|v| v.parse().unwrap()).unwrap_or(0.5);
+    let start_dry: f64 = std::env::var("DIAG_START_DRY")
+        .map(|v| v.parse().unwrap())
+        .unwrap_or(0.5);
     let mut dryness: [Vec<f64>; 12] = std::array::from_fn(|_| vec![start_dry; cells]);
     let load = |name: &str, file: &str| obs::wanted(name).then(|| obs::field(file, cells));
     let obs_t = load("t", "temperature");
@@ -980,7 +982,9 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         Some(o) if o[m][i].is_finite() => o[m][i] + add,
         _ => model,
     };
-    let rounds: usize = std::env::var("DIAG_ROUNDS").map(|v| v.parse().unwrap()).unwrap_or(tune.rounds);
+    let rounds: usize = std::env::var("DIAG_ROUNDS")
+        .map(|v| v.parse().unwrap())
+        .unwrap_or(tune.rounds);
     for round in 0..rounds {
         // The currents hold the mixed layer `current_keep` of their anomaly
         // above the air, with the heat that they bring.

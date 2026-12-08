@@ -444,7 +444,12 @@ pub fn month(
                 let n = sum[6].max(1.0);
                 eprintln!(
                     "pcomp {lat:.0}: zonal {:.2} thermal {:.2} anom {:.2} raw {:.2} tc {:.1} dry {:.2} n {n}",
-                    sum[0] / n, sum[1] / n, sum[2] / n, sum[3] / n, sum[4] / n, sum[5] / n
+                    sum[0] / n,
+                    sum[1] / n,
+                    sum[2] / n,
+                    sum[3] / n,
+                    sum[4] / n,
+                    sum[5] / n
                 );
                 lat += 3.0;
             }
