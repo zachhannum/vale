@@ -326,6 +326,21 @@ pub fn month(
             let (q_sea, _) = saturation(input.sst[i], ps);
             let k = s.params.exchange * speed;
             sea_q[i] = q_sea;
+            // A layer heated from below grows into the stable air above it
+            // at `(1 + 2A) F / (γ h)`, with the buoyancy flux `F` of the
+            // surface (Tennekes 1973; Garratt 1992, section 6.1). A layer
+            // that does not grow entrains as fast as the air subsides. The
+            // latent part of `F` takes the humidity of the steady layer.
+            let entrain = if std::env::var("DIAG_NOGROW").is_ok() {
+                entrain
+            } else {
+                let sensible = k * (input.sst[i] - t).max(0.0);
+                let latent = 0.61 * t * k * q_sea * entrain / (k + entrain);
+                let gamma_theta = s.gravity / s.params.cp - s.lapse;
+                let grow = (1.0 + 2.0 * air::ENTRAINMENT) * (sensible + latent)
+                    / (gamma_theta * tune.layer_m);
+                entrain.max(grow)
+            };
             sea_flux[i] =
                 rho * k * entrain / (k + entrain) * (1.0 - input.ice[i]) * s.evaporation_factor;
             sea_mix[i] = k / (k + entrain);
@@ -567,6 +582,13 @@ pub fn month(
                 let la = p.lat[i].to_degrees();
                 if (la - c).abs() > 2.5 {
                     continue;
+                }
+                if let Ok(b) = std::env::var("DIAG_FLUXLON") {
+                    let v: Vec<f64> = b.split(',').map(|x| x.parse().unwrap()).collect();
+                    let lo = p.grid.lat_lon(i).1.to_degrees();
+                    if lo < v[0] || lo > v[1] || !s.land[i] {
+                        continue;
+                    }
                 }
                 let a = p.grid.area(i);
                 let keep = tune.cross_moisture - 1.0;

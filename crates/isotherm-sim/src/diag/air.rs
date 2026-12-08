@@ -27,7 +27,7 @@ pub const SUBCLOUD_M: f64 = 600.0;
 pub const RADIATIVE_COOLING_K_S: f64 = 2.0 / 86_400.0;
 /// The heat flux that the mixed layer entrains at its top, as a share of
 /// the surface flux (Tennekes 1973; Stull 1988, chapter 11).
-const ENTRAINMENT: f64 = 0.2;
+pub const ENTRAINMENT: f64 = 0.2;
 
 /// The amount by which the air over open water is colder than the water,
 /// in K, at the wind `speed`, in m/s. The sensible heat of the sea warms the
