@@ -139,6 +139,9 @@ pub struct Tune {
     pub storm_spread: f64,
     pub storm_spread_max: f64,
     pub cloud_rain_mm: f64,
+    /// The share of the change of the fields that feed back from one
+    /// round to the next that each round takes.
+    pub round_relax: f64,
     /// The rounds of the albedo of snow and ice, and the share of the
     /// change of the albedo that each round takes.
     pub albedo_rounds: usize,
@@ -156,7 +159,7 @@ impl Default for Tune {
             air_reflectance: 0.06,
             land_snow_albedo: 0.45,
             ice_sheet_albedo: 0.75,
-            rounds: 3,
+            rounds: 5,
             sea_share_m: 1.5e6,
             buoyancy: 0.01,
             scale_temperature_k: 280.0,
@@ -209,6 +212,7 @@ impl Default for Tune {
             storm_spread: 0.3,
             storm_spread_max: 0.25,
             cloud_rain_mm: 100.0,
+            round_relax: 0.5,
             albedo_rounds: 8,
             albedo_relax: 0.7,
         }
@@ -294,6 +298,7 @@ settings!(
     ice_sheet_albedo,
     albedo_rounds,
     albedo_relax,
+    round_relax,
 );
 
 impl Tune {
@@ -430,7 +435,11 @@ pub struct Balance {
 }
 
 impl Balance {
-    pub fn new(p: &Planet, tune: &Tune) -> Balance {
+    /// The balance with the yearly share of sea ice `ice` of each cell.
+    /// Ice parts the surface from the mixed layer, so an ice-covered sea
+    /// has the heat capacity of the air and the ice (Wagner and Eisenman
+    /// 2015).
+    pub fn new(p: &Planet, tune: &Tune, ice: &[f64]) -> Balance {
         let s = &p.setup;
         let cells = p.len();
         let reference = p.reference_k;
@@ -455,10 +464,11 @@ impl Balance {
             .collect();
         let capacity: Vec<f64> = (0..cells)
             .map(|i| {
+                let ground = tune.land_air_share * s.air_capacity + s.params.land_capacity;
                 if s.land[i] {
-                    tune.land_air_share * s.air_capacity + s.params.land_capacity
+                    ground
                 } else {
-                    s.params.ocean_capacity
+                    s.params.ocean_capacity + ice[i] * (ground - s.params.ocean_capacity)
                 }
             })
             .collect();
@@ -624,15 +634,16 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
     let sea_share = smoother.smooth(&p, &sea, tune.sea_share_m);
     lap("setup", &mut times);
     let mut cloud: [Vec<f64>; 12] = std::array::from_fn(|_| vec![s.params.mean_cloud; cells]);
-    let heat = sea::overturning(&p, tune);
-    let balance = Balance::new(&p, tune);
+    let mut heat = sea::overturning(&p, tune, &vec![0.0; cells]);
+    let mut balance = Balance::new(&p, tune, &vec![0.0; cells]);
     lap("balance", &mut times);
     let mut anomaly = vec![0.0; cells];
+    let mut ice_share = vec![0.0; cells];
     let days = s.sky.period_s() / 12.0 / 86_400.0;
     let mut out = None;
     let mut column: Option<[Vec<f64>; 12]> = None;
     let mut dry: [Vec<f64>; 12] = std::array::from_fn(|_| vec![0.0; cells]);
-    for _ in 0..tune.rounds {
+    for round in 0..tune.rounds {
         let temp = temperature(&p, tune, &balance, &cloud, &heat);
         lap("temperature", &mut times);
         let t_sl: [Vec<f64>; 12] = std::array::from_fn(|m| {
@@ -663,7 +674,20 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         });
         let currents = sea::currents(&p, &air_sl, &east, &north);
         let mean = sea::mean_current(&currents);
-        anomaly = sea::current_anomaly(&p, tune, &mean, &t_year);
+        let keep = if round == 0 {
+            0.0
+        } else {
+            1.0 - tune.round_relax
+        };
+        let blend = |old: &mut [f64], new: &[f64]| {
+            for (o, n) in old.iter_mut().zip(new) {
+                *o = keep * *o + (1.0 - keep) * n;
+            }
+        };
+        blend(
+            &mut anomaly,
+            &sea::current_anomaly(&p, tune, &mean, &t_year),
+        );
         lap("currents", &mut times);
         // The water, two years so that the soil and the snow carry.
         let ice: [Vec<f64>; 12] = std::array::from_fn(|m| {
@@ -671,6 +695,20 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                 .map(|i| ((SEA_FREEZE_K + 1.0 - t_sl[m][i]) / 4.0).clamp(0.0, 1.0))
                 .collect()
         });
+        if round + 1 < tune.rounds {
+            let new: Vec<f64> = (0..cells)
+                .map(|i| {
+                    if s.land[i] {
+                        0.0
+                    } else {
+                        (0..12).map(|m| ice[m][i]).sum::<f64>() / 12.0
+                    }
+                })
+                .collect();
+            blend(&mut ice_share, &new);
+            balance = Balance::new(&p, tune, &ice_share);
+            heat = sea::overturning(&p, tune, &ice_share);
+        }
         let absorbed: [Vec<f64>; 12] = std::array::from_fn(|m| {
             (0..cells)
                 .map(|i| p.insolation[m][i] * (1.0 - temp.albedo[m][i]))
@@ -694,6 +732,27 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                 &wind::zonal_smooth(&p, &air_sl[m], tune.eddy_length_m),
             )
         });
+        if std::env::var("DIAG_DEBUG").is_ok() {
+            for m in [0, 6] {
+                let line: Vec<String> = (-6..=6)
+                    .map(|b| {
+                        let lat = (b as f64 * 10.0).to_radians();
+                        let i = (0..cells)
+                            .min_by(|&x, &y| {
+                                (p.lat[x] - lat).abs().total_cmp(&(p.lat[y] - lat).abs())
+                            })
+                            .unwrap();
+                        format!(
+                            "{}:{:.1}e6/{:.2}",
+                            b * 10,
+                            k[m][i] / 1e6,
+                            growth[m][i] * 86_400.0
+                        )
+                    })
+                    .collect();
+                eprintln!("K m{m} {}", line.join(" "));
+            }
+        }
         let mut store = water::Store {
             soil: vec![tune.soil_mm / 2.0; cells],
             snow: vec![0.0; cells],
@@ -727,7 +786,9 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
             column = Some(std::array::from_fn(|m| result[m].rain.clone()));
         }
         lap("water", &mut times);
-        dry = std::array::from_fn(|m| result[m].warming.clone());
+        for (d, w) in dry.iter_mut().zip(&result) {
+            blend(d, &w.warming);
+        }
         // The rain moves the clouds and keeps their global mean.
         let raw: [Vec<f64>; 12] = std::array::from_fn(|m| {
             (0..cells)
@@ -736,7 +797,7 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         });
         let areas = p.grid.areas();
         let total: f64 = areas.iter().sum();
-        cloud = std::array::from_fn(|m| {
+        let new: [Vec<f64>; 12] = std::array::from_fn(|m| {
             let mean = (0..cells).map(|i| raw[m][i] * areas[i]).sum::<f64>() / total;
             (0..cells)
                 .map(|i| {
@@ -744,6 +805,9 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                 })
                 .collect()
         });
+        for (c, n) in cloud.iter_mut().zip(&new) {
+            blend(c, n);
+        }
         out = Some((
             t_sl,
             months,

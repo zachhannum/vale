@@ -133,8 +133,10 @@ pub fn zonal_sea(p: &Planet, x: &[f64]) -> Zonal {
 }
 
 /// The heat of the overturning of each cell, in W/m², with the global
-/// removal that balances it.
-pub fn overturning(p: &Planet, tune: &Tune) -> Vec<f64> {
+/// removal that balances it, for the yearly share of sea ice `ice` of each
+/// cell. The heat leaves the sea only where it is open, because under the
+/// ice it melts ice (Wagner and Eisenman 2015).
+pub fn overturning(p: &Planet, tune: &Tune, ice: &[f64]) -> Vec<f64> {
     let s = &p.setup;
     let cells = p.len();
     let r = s.radius_m;
@@ -145,29 +147,14 @@ pub fn overturning(p: &Planet, tune: &Tune) -> Vec<f64> {
         if has_channel(p, sign) {
             continue;
         }
-        // The distance by sea from the polar sea.
-        let mut dist = vec![f64::INFINITY; cells];
-        let mut heap = BinaryHeap::new();
-        for i in 0..cells {
-            if !s.land[i] && sign * p.lat[i] > tune.polar_sea_deg.to_radians() {
-                dist[i] = 0.0;
-                heap.push(Entry(0.0, i));
-            }
-        }
-        while let Some(Entry(d, i)) = heap.pop() {
-            let d = -d;
-            if d > dist[i] {
-                continue;
-            }
-            for e in p.grid.edges(i) {
-                let j = e.neighbor as usize;
-                let nd = d + e.distance * r;
-                if !s.land[j] && nd < dist[j] {
-                    dist[j] = nd;
-                    heap.push(Entry(-nd, j));
-                }
-            }
-        }
+        // The distance by sea from the polar sea, and of the polar sea
+        // from its gateways.
+        let polar = |i: usize| sign * p.lat[i] > tune.polar_sea_deg.to_radians();
+        let dist = sea_distance(p, |i| polar(i));
+        let gate = gateways(p, tune, sign);
+        let inside = sea_distance(p, |i| {
+            !polar(i) && sign * p.lat[i].to_degrees() >= 40.0 && gate[i] > 0.0
+        });
         let mut w = vec![0.0; cells];
         let mut total = 0.0;
         for i in 0..cells {
@@ -176,7 +163,10 @@ pub fn overturning(p: &Planet, tune: &Tune) -> Vec<f64> {
                 continue;
             }
             let ramp = ((lat - 40.0) / 15.0).clamp(0.0, 1.0);
-            w[i] = (-dist[i] / tune.overturning_length_m).exp() * ramp;
+            // The warm water gives its heat on the way to the gateway, and
+            // less of it farther into the polar sea.
+            let d = if polar(i) { inside[i] } else { dist[i] };
+            w[i] = (-d / tune.overturning_length_m).exp() * ramp * gate[i] * (1.0 - ice[i]);
             total += w[i] * p.grid.area(i) * r * r;
         }
         if total > 0.0 {
@@ -187,7 +177,116 @@ pub fn overturning(p: &Planet, tune: &Tune) -> Vec<f64> {
         }
     }
     let removal = added / (4.0 * std::f64::consts::PI * r * r);
+    if std::env::var("DIAG_DEBUG").is_ok() {
+        for (la, lo) in [
+            (45.0f64, -35.0f64),
+            (55.0, -20.0),
+            (62.0, -25.0),
+            (68.0, 5.0),
+            (58.0, -55.0),
+            (80.0, 0.0),
+            (80.0, 150.0),
+            (50.0, -160.0),
+            (75.0, 40.0),
+        ] {
+            let d = normalize([
+                la.to_radians().cos() * lo.to_radians().cos(),
+                la.to_radians().cos() * lo.to_radians().sin(),
+                la.to_radians().sin(),
+            ]);
+            let i = p.grid.cell_of(d);
+            eprintln!(
+                "overturning {la},{lo} land {} heat {:.1} W/m2",
+                s.land[i], heat[i]
+            );
+        }
+    }
     heat.iter().map(|q| q - removal).collect()
+}
+
+/// The distance by sea of each cell from the sea cells where `source` is
+/// true, in m.
+fn sea_distance(p: &Planet, source: impl Fn(usize) -> bool) -> Vec<f64> {
+    let s = &p.setup;
+    let r = s.radius_m;
+    let cells = p.len();
+    let mut dist = vec![f64::INFINITY; cells];
+    let mut heap = BinaryHeap::new();
+    for i in 0..cells {
+        if !s.land[i] && source(i) {
+            dist[i] = 0.0;
+            heap.push(Entry(0.0, i));
+        }
+    }
+    while let Some(Entry(d, i)) = heap.pop() {
+        let d = -d;
+        if d > dist[i] {
+            continue;
+        }
+        for e in p.grid.edges(i) {
+            let j = e.neighbor as usize;
+            let nd = d + e.distance * r;
+            if !s.land[j] && nd < dist[j] {
+                dist[j] = nd;
+                heap.push(Entry(-nd, j));
+            }
+        }
+    }
+    dist
+}
+
+/// The share of the overturning of each sea cell of the hemisphere of
+/// `sign`. The warm water reaches the polar sea through the gateways, and
+/// the deep water forms in the basin with the open gateway (Ferreira et al.
+/// 2010). Each basin between 40° and the polar sea gets the width of its
+/// gateway to the polar sea, relative to the widest gateway. The polar sea
+/// gets 1.
+fn gateways(p: &Planet, tune: &Tune, sign: f64) -> Vec<f64> {
+    let s = &p.setup;
+    let cells = p.len();
+    let polar = tune.polar_sea_deg;
+    let lat = |i: usize| sign * p.lat[i].to_degrees();
+    let in_band = |i: usize| !s.land[i] && lat(i) >= 40.0 && lat(i) < polar;
+    let mut basin = vec![usize::MAX; cells];
+    let mut widths: Vec<f64> = Vec::new();
+    for start in 0..cells {
+        if !in_band(start) || basin[start] != usize::MAX {
+            continue;
+        }
+        let id = widths.len();
+        let mut width = 0.0;
+        let mut stack = vec![start];
+        basin[start] = id;
+        while let Some(i) = stack.pop() {
+            for e in p.grid.edges(i) {
+                let j = e.neighbor as usize;
+                if !s.land[j] && lat(j) >= polar {
+                    width += e.length;
+                } else if in_band(j) && basin[j] == usize::MAX {
+                    basin[j] = id;
+                    stack.push(j);
+                }
+            }
+        }
+        widths.push(width);
+    }
+    let widest = widths.iter().copied().fold(0.0, f64::max);
+    if std::env::var("DIAG_DEBUG").is_ok() {
+        eprintln!("gateways {sign}: {widths:?}");
+    }
+    (0..cells)
+        .map(|i| {
+            if s.land[i] {
+                0.0
+            } else if lat(i) >= polar || widest <= 0.0 {
+                1.0
+            } else if basin[i] != usize::MAX {
+                widths[basin[i]] / widest
+            } else {
+                1.0
+            }
+        })
+        .collect()
 }
 
 /// A band of latitude between 35° and 75° of the hemisphere of `sign` that
