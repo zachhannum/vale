@@ -21,7 +21,7 @@ use crate::grid::{Vector, add, dot, scale};
 use crate::{Grid, Params, Setup};
 
 /// The freezing point of sea water, in K.
-const SEA_FREEZE_K: f64 = 271.35;
+pub(crate) const SEA_FREEZE_K: f64 = 271.35;
 
 /// The settings of the diagnostic climate.
 #[derive(Clone, Debug)]
