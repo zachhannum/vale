@@ -19,6 +19,9 @@ pub const WARN: Color32 = Color32::from_rgb(250, 216, 152);
 pub const ACCENT: Color32 = Color32::from_rgb(10, 132, 255);
 #[cfg(not(target_os = "ios"))]
 pub const ACCENT: Color32 = Color32::from_rgb(69, 196, 168);
+/// The outline of a selection on the canvas. The gray shows on a dark canvas
+/// and on a light canvas.
+pub const OUTLINE: Color32 = Color32::from_rgb(160, 166, 174);
 /// A light accent color, for the lens of a slider knob.
 #[cfg(target_os = "ios")]
 pub const ACCENT_LIT: Color32 = Color32::from_rgb(100, 180, 255);
@@ -102,11 +105,12 @@ pub fn pick() -> Color32 {
     Color32::from_white_alpha(56)
 }
 
-/// The outline and the fill of a box that a drag draws on the canvas. The
-/// gray shows on a dark canvas and on a light canvas.
+/// The outline and the fill of a box that a drag draws on the canvas.
 pub fn marquee() -> (egui::Stroke, Color32) {
-    let gray = Color32::from_rgb(160, 166, 174);
-    (egui::Stroke::new(1.5, gray), gray.gamma_multiply(0.18))
+    (
+        egui::Stroke::new(1.5, OUTLINE),
+        OUTLINE.gamma_multiply(0.18),
+    )
 }
 
 pub fn track() -> Color32 {

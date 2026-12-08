@@ -772,11 +772,11 @@ pub fn paint(painter: &egui::Painter, state: &AppState) {
     }
 }
 
-/// Draws the key feature under its selection: a wide outline in the accent
-/// color, on white.
+/// Draws the key feature under its selection: a wide gray outline, on
+/// white.
 pub fn paint_key(painter: &egui::Painter, shape: &Shape) {
     let under = egui::Stroke::new(8.0, egui::Color32::WHITE);
-    let over = egui::Stroke::new(5.0, theme::ACCENT);
+    let over = egui::Stroke::new(5.0, theme::OUTLINE);
     for run in &shape.lines {
         painter.line(run.clone(), under);
         painter.line(run.clone(), over);
@@ -787,12 +787,12 @@ pub fn paint_key(painter: &egui::Painter, shape: &Shape) {
     }
 }
 
-/// Draws a selected feature in the accent color: a ring around each point,
-/// a wide line on each line and each outline, and a handle at each end of a
-/// line.
+/// Draws a selected feature: a gray ring around each point, a wide gray line
+/// on each line and each outline, and a handle in the accent color at each
+/// end of a line.
 pub fn paint_shape(painter: &egui::Painter, shape: Shape) {
-    let ring = egui::Stroke::new(2.0, theme::ACCENT);
-    let line = egui::Stroke::new(3.0, theme::ACCENT);
+    let ring = egui::Stroke::new(2.0, theme::OUTLINE);
+    let line = egui::Stroke::new(3.0, theme::OUTLINE);
     let dark = egui::Stroke::new(1.5, egui::Color32::from_rgb(11, 31, 26));
     for (_, pos) in &shape.points {
         painter.circle_stroke(*pos, 9.0, ring);
