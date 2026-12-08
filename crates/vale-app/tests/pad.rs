@@ -10237,6 +10237,30 @@ fn a_color_row_opens_the_picker_beside_the_dock() {
     }
 }
 
+#[test]
+fn the_picker_opens_as_a_page_on_a_short_screen() {
+    use raster::HILLSHADE_COLOR;
+    let hue = "Shade color hue";
+    // The inner screen of iPhone Duo in landscape and in portrait, and an
+    // iPad mini in landscape.
+    for (size, beside) in [
+        (DUO_INNER[1].1, false),
+        (DUO_INNER[0].1, false),
+        ((1133.0, 744.0), true),
+    ] {
+        let what = format!("{size:?}");
+        let (mut h, _) = hillshade_page(size);
+        scroll_to(&mut h, HILLSHADE_COLOR);
+        tap(&mut h, HILLSHADE_COLOR);
+        let page = h.state().pad.color_page.open.as_ref().expect("no picker");
+        assert_eq!(page.beside, beside, "{what}");
+        assert!(control(&h, hue).is_some(), "{what}");
+        let back = control(&h, "Back to Hillshade").is_some();
+        assert_eq!(back, !beside, "{what}");
+        assert_eq!(control(&h, HILLSHADE_COLOR).is_some(), beside, "{what}");
+    }
+}
+
 /// A renderer of a gradient: the pixel at (x, y) is (x, y, 128) for x and y
 /// below 256. It answers the screenshot of the eyedropper with no GPU.
 struct Gradient;
@@ -10358,6 +10382,82 @@ fn cancel_ends_the_eyedropper_and_keeps_the_color() {
     // The next touch goes to the picker again.
     tap(&mut h, SHADE_EYEDROPPER);
     assert!(control(&h, eyedropper::CANCEL).is_some());
+}
+
+#[test]
+fn the_panel_goes_away_while_the_eyedropper_is_on() {
+    use raster::HILLSHADE_COLOR;
+    use vale_app::ui::pad::popover;
+    let hue = "Shade color hue";
+    let gone = |h: &Pad, what: &str| {
+        assert!(control(h, eyedropper::CANCEL).is_some(), "{what}");
+        assert!(control(h, hue).is_none(), "{what}");
+        assert!(control(h, HILLSHADE_COLOR).is_none(), "{what}");
+        assert!(panel(h, Panel::Layers).is_none(), "{what}");
+        assert!(h.state().pad.dock_ui.rect.is_none(), "{what}");
+        assert!(popover::rect(&h.ctx).is_none(), "{what}");
+        assert!(h.state().pad.color_page.open.is_some(), "{what}");
+    };
+
+    // A wide screen: the dock and the picker card beside it. A pick brings
+    // them back.
+    let (mut h, id) = eyedropper_page();
+    let dock = h.state().pad.dock_ui.rect;
+    let layers = panel(&h, Panel::Layers);
+    let card = popover::rect(&h.ctx);
+    let swatch = control(&h, hue);
+    assert!(card.is_some() && swatch.is_some());
+    tap(&mut h, SHADE_EYEDROPPER);
+    gone(&h, "the card beside the dock");
+    let at = layers.unwrap().center();
+    finger_tap(&mut h, at);
+    let picked = [at.x.min(255.0) as u8, at.y.min(255.0) as u8, 128];
+    assert_eq!(hillshade_of(&h, id).color, picked);
+    assert!(control(&h, eyedropper::CANCEL).is_none());
+    assert_eq!(h.state().pad.dock_ui.rect, dock);
+    assert_eq!(panel(&h, Panel::Layers), layers);
+    assert_eq!(popover::rect(&h.ctx), card);
+    assert_eq!(control(&h, hue), swatch);
+
+    // A compact screen: the sheet with the page in place of the panel.
+    // Cancel brings it back.
+    let (mut h, id) = hillshade_page(BOARDS[3]);
+    scroll_to(&mut h, HILLSHADE_COLOR);
+    tap(&mut h, HILLSHADE_COLOR);
+    let color = hillshade_of(&h, id).color;
+    let layers = panel(&h, Panel::Layers);
+    let swatch = control(&h, hue);
+    assert!(layers.is_some() && swatch.is_some());
+    tap(&mut h, SHADE_EYEDROPPER);
+    gone(&h, "the sheet");
+    tap(&mut h, eyedropper::CANCEL);
+    assert!(control(&h, eyedropper::CANCEL).is_none());
+    assert_eq!(hillshade_of(&h, id).color, color);
+    assert_eq!(panel(&h, Panel::Layers), layers);
+    assert_eq!(control(&h, hue), swatch);
+    check_controls(&h, "the sheet after the eyedropper");
+
+    // The card of a band with the picker page of its fill.
+    use raster::FILL_COLOR;
+    let mut h = painted_pad(BOARDS[0]);
+    open_height(&mut h);
+    open_stops(&mut h);
+    let sea = h.state().globe.map.bands.sea().unwrap();
+    show_stop(&mut h, sea);
+    tap_handle(&mut h, sea);
+    open_fill(&mut h);
+    let fill_hue = format!("{FILL_COLOR} hue");
+    let band = h.state().pad.style.card;
+    let swatch = control(&h, &fill_hue);
+    assert!(band.is_some() && swatch.is_some());
+    tap(&mut h, &format!("{FILL_COLOR} eyedropper"));
+    assert!(control(&h, eyedropper::CANCEL).is_some());
+    assert!(h.state().pad.style.card.is_none());
+    assert!(control(&h, &fill_hue).is_none());
+    assert!(h.state().pad.dock_ui.rect.is_none());
+    tap(&mut h, eyedropper::CANCEL);
+    assert_eq!(h.state().pad.style.card, band);
+    assert_eq!(control(&h, &fill_hue), swatch);
 }
 
 /// Scrolls the panel of a layer until a control is inside the card, with a

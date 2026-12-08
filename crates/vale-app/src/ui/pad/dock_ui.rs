@@ -1,6 +1,7 @@
 //! The dock of a workspace on the screen: the panes in one card on the
 //! right edge, from `vale_shell::dock`. On a compact screen, the pane of
-//! the last focus is a sheet.
+//! the last focus is a sheet. While the eyedropper is on, the dock slides
+//! off its edge and the sheet slides down, so the map under them shows.
 
 use eframe::egui::{self, Rect};
 use eframe::egui_wgpu::wgpu;
@@ -11,8 +12,8 @@ use super::geometry::{Rects, WidthClass};
 use super::icons::Icon;
 use super::widgets::Controls;
 use super::{
-    Head, HeadParts, Panel, color_page, panel_body, panel_head, panel_icon, panel_name,
-    panel_title, panel_top, point_card, popover,
+    Head, HeadParts, Panel, color_page, eyedropper, motion, panel_body, panel_head, panel_icon,
+    panel_name, panel_title, panel_top, point_card, popover,
 };
 use crate::ui::AppState;
 
@@ -167,6 +168,11 @@ pub fn area(rects: &Rects) -> DockArea {
     }
 }
 
+/// The shorter side of the smallest screen that shows a picker page in a
+/// card beside the dock: an iPad mini has room for it, and a foldable
+/// phone does not.
+pub const BESIDE_MIN_SIDE: f32 = 700.0;
+
 /// The rows of the tools of a workspace, in the footer of the sheet.
 pub type Footer<'a> = &'a mut dyn FnMut(&mut egui::Ui, &mut AppState, &mut Controls, &Rects);
 
@@ -177,29 +183,47 @@ pub fn show(
     rects: &Rects,
     footer: Footer<'_>,
 ) {
+    let away = eyedropper::active(ctx);
+    state.pad.dock_ui.away = away;
     if rects.class != WidthClass::Compact {
-        let room = popover::beside_room(ctx, rects.dock, color_page::CARD_WIDTH);
+        let screen = rects.screen;
+        let room = popover::beside_room(ctx, rects.dock, color_page::CARD_WIDTH)
+            .filter(|_| screen.width().min(screen.height()) >= BESIDE_MIN_SIDE);
         state.pad.color_page.room = room;
         state.pad.color_page.recent = color_page::recent(state);
         let grip = !state.pad.panels_menu;
-        shell::show(ctx, state, controls, &area(rects), grip);
+        let shown = shell::show(ctx, state, controls, &area(rects), grip);
+        if away && shown {
+            eyedropper::hold(ctx);
+        }
         return;
     }
     if !shell::begin(ctx, state) {
         return;
+    }
+    // The sheet slides down off the screen while it is away.
+    let id = egui::Id::new(("pad-sheet-away", state.pad.workspace as u64));
+    let down = motion::value(ctx, id, f32::from(u8::from(away)), motion::SNAPPY);
+    if down >= 1.0 {
+        return;
+    }
+    if away {
+        eyedropper::hold(ctx);
     }
     state.pad.dock_ui.drag = None;
     if crate::ui::new_feature::point_card(state, rects.class) {
         let rect = point_card::show(ctx, state, controls, rects);
         state.pad.panels.push((Panel::Attributes, rect));
     } else {
-        compact::sheet::show(
-            ctx,
-            state,
-            controls,
-            &rects.sheet_layout(),
-            &mut |ui, s, c| footer(ui, s, c, rects),
-        );
+        let mut layout = rects.sheet_layout();
+        if let Some(sheet) = layout.sheet {
+            let shift = egui::vec2(0.0, down * (rects.screen.bottom() - sheet.top()));
+            layout.sheet = Some(sheet.translate(shift));
+            layout.footer = layout.footer.map(|f| f.translate(shift));
+        }
+        compact::sheet::show(ctx, state, controls, &layout, &mut |ui, s, c| {
+            footer(ui, s, c, rects)
+        });
     }
     shell::pane_menu(ctx, state, controls);
 }

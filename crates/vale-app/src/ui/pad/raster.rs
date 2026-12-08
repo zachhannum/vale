@@ -987,7 +987,8 @@ pub fn note(ui: &mut egui::Ui, text: &str) {
 /// outside the card, the histogram, and the list closes the card. The card
 /// hides during a drag on the value of a stop. A tap on a color row shows
 /// its picker page in place of the groups, and the card follows the height
-/// of what it shows.
+/// of what it shows. The card is away while the eyedropper is on, and it
+/// keeps what it shows.
 pub fn band_card(
     ctx: &egui::Context,
     state: &mut AppState,
@@ -995,6 +996,10 @@ pub fn band_card(
     rects: &Rects,
 ) {
     state.pad.style.card = None;
+    if super::eyedropper::active(ctx) {
+        state.pad.style.anchor = None;
+        return;
+    }
     let Some((id, index, at, gradient)) = state.pad.style.anchor.take() else {
         // The keypad of a field of the card closes with the card.
         if state.pad.style.stop.take().is_some() {

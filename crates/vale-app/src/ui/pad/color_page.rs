@@ -3,13 +3,14 @@
 //! screen, in a card, or with no room beside the dock, the page shows in
 //! place of the contents of the panel or the card of the row. The rows of
 //! the old contents still run, out of sight, so the code of the row applies
-//! each color that the page picks.
+//! each color that the page picks. While the eyedropper is on, the card
+//! beside the dock is away, and the page stays open.
 
 use eframe::egui;
 
-use super::popover;
 use super::widgets::{self, Controls};
 use super::{Head, HeadParts, Panel, panel_name};
+use super::{eyedropper, popover};
 use crate::ui::AppState;
 
 /// The key of the picker page in the dock, under which the dock keeps the
@@ -229,8 +230,8 @@ pub fn field(
 }
 
 /// Draws the card of the page of the row `key` beside the dock, if the page
-/// is open there. `row` is the rect of the row. A press outside the card
-/// and the row closes the page.
+/// is open there and the eyedropper is off. `row` is the rect of the row.
+/// A press outside the card and the row closes the page.
 fn card(
     ctx: &egui::Context,
     controls: &mut Controls,
@@ -238,7 +239,7 @@ fn card(
     key: egui::Id,
     row: egui::Rect,
 ) {
-    let Some(room) = pages.room else {
+    let Some(room) = pages.room.filter(|_| !eyedropper::active(ctx)) else {
         return;
     };
     if !pages
@@ -278,14 +279,17 @@ pub fn close(state: &mut AppState) {
 }
 
 /// Ends the frame of the picker page: closes a page whose row did not run
-/// in this frame, or whose card has no room beside the dock now, closes
+/// in this frame, or whose card has no room beside the dock now, unless
+/// the eyedropper is on, closes
 /// the keypad of a page that closed, scrolls a new page in a panel to its
 /// top, and adds the colors of the closed pages to the recent colors.
 pub fn frame(ctx: &egui::Context, state: &mut AppState) {
     let pages = &mut state.pad.color_page;
     pages.host = None;
     let room = pages.room.take();
+    let away = eyedropper::active(ctx);
     match pages.open.as_mut() {
+        Some(page) if away => page.seen = false,
         Some(page) if !page.seen || (page.beside && room.is_none()) => pages.close(),
         Some(page) => {
             page.seen = false;
