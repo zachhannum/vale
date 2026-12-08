@@ -36,9 +36,11 @@ pub struct Tune {
     /// The share of the heat capacity of the air in the heat capacity of
     /// land.
     pub land_air_share: f64,
-    /// The albedo of a cloud at the mean zenith angle of the light. It
-    /// gives Earth the planetary albedo of 0.291 (Loeb et al. 2018).
+    /// The albedo of a high and of a low cloud at the mean zenith angle of
+    /// the light. They give Earth the planetary albedo of 0.291 (Loeb et
+    /// al. 2018).
     pub cloud_albedo: f64,
+    pub low_cloud_albedo: f64,
     /// The share of the light that the clear air reflects.
     pub air_reflectance: f64,
     /// The albedo of land with seasonal snow, and of an ice sheet.
@@ -173,7 +175,8 @@ impl Default for Tune {
             seasonal_diffusion: 1.0,
             land_diffusion: 1.0,
             land_air_share: 1.0,
-            cloud_albedo: 0.298,
+            cloud_albedo: 0.33,
+            low_cloud_albedo: 0.33,
             air_reflectance: 0.06,
             land_snow_albedo: 0.45,
             ice_sheet_albedo: 0.75,
@@ -317,6 +320,7 @@ settings!(
     land_diffusion,
     land_air_share,
     cloud_albedo,
+    low_cloud_albedo,
     air_reflectance,
     land_snow_albedo,
     ice_sheet_albedo,
@@ -468,17 +472,83 @@ pub fn diffuse_reflectance(x: f64) -> f64 {
         .sum()
 }
 
+/// The clear air over a cell: its reflectance for the sunlight and for the
+/// light from below, and the share of the light that it absorbs on the way
+/// down and on the way up.
+#[derive(Clone, Copy)]
+pub struct Air {
+    pub up: f64,
+    pub down: f64,
+    pub absorb_down: f64,
+    pub absorb_up: f64,
+}
+
+/// The magnification of the path of the sunlight at the cosine `mu` of the
+/// zenith angle, with the curvature of the Earth (Lacis and Hansen 1974).
+fn magnification(mu: f64) -> f64 {
+    35.0 / (1224.0 * mu * mu + 1.0).sqrt()
+}
+
+/// The path of diffuse light through a layer, as a multiple of the
+/// vertical path (Lacis and Hansen 1974).
+const DIFFUSE_PATH: f64 = 1.66;
+
+/// The ozone of the column, in cm at standard pressure and temperature:
+/// 300 Dobson units, the global mean of the Earth (London 1980).
+const OZONE_CM: f64 = 0.3;
+
+/// The reflectance of the aerosol in clear air: fitted to the clear-sky
+/// albedo of ERA5, 2008 to 2010, with the rest of `clear_air`. It is near
+/// the clear-sky direct effect of the aerosol of the Earth, about 6 W/m²
+/// (Bellouin et al. 2005).
+const AEROSOL_REFLECTANCE: f64 = 0.02;
+
+/// The share of the sunlight that water vapor absorbs on the path of `y`
+/// cm of water (Lacis and Hansen 1974, Eq. 17).
+fn vapor_absorption(y: f64) -> f64 {
+    2.9 * y / ((1.0 + 141.5 * y).powf(0.635) + 5.925 * y)
+}
+
+/// The share of the sunlight that ozone absorbs on the path of `x` cm of
+/// ozone, in the visible and the ultraviolet (Lacis and Hansen 1974,
+/// Eqs. 14 and 15).
+fn ozone_absorption(x: f64) -> f64 {
+    0.02118 * x / (1.0 + 0.042 * x + 0.000323 * x * x)
+        + 1.082 * x / (1.0 + 138.6 * x).powf(0.805)
+        + 0.0658 * x / (1.0 + (103.6 * x).powi(3))
+}
+
+/// The clear air at the cosine `mu` of the zenith angle over the column
+/// water `water`, in kg/m²: the Rayleigh reflectance of Lacis and Hansen
+/// (1974, Eqs. 18 and 19) with the reflectance of the aerosol, and the
+/// absorption by water vapor and ozone on each path.
+pub fn clear_air(mu: f64, water: f64) -> Air {
+    let mu = mu.max(0.05);
+    let cm = water.max(0.0) / 10.0;
+    let m = magnification(mu);
+    Air {
+        up: 0.28 / (1.0 + 6.43 * mu) + AEROSOL_REFLECTANCE,
+        down: 0.0685 + AEROSOL_REFLECTANCE,
+        absorb_down: vapor_absorption(cm * m) + ozone_absorption(OZONE_CM * m),
+        absorb_up: vapor_absorption(cm * DIFFUSE_PATH) + ozone_absorption(OZONE_CM * DIFFUSE_PATH),
+    }
+}
+
 /// The albedo of the planet over a cell: the cloud cover `cloud` with the
 /// reflectance `r` for the sunlight and `diffuse` for the light from below,
-/// the clear air with `air`, and the surface with `surface`. The layers do
-/// not absorb, and the light reflects between the surface and the layer
-/// above it many times: `r + t t* a / (1 − r* a)` (the adding method, Liou
-/// 2002, section 3.5). A cloud over snow adds less than over the sea.
-pub fn planetary_albedo(cloud: f64, r: f64, diffuse: f64, air: f64, surface: f64) -> f64 {
-    let column =
-        |up: f64, down: f64| up + (1.0 - up) * (1.0 - down) * surface / (1.0 - down * surface);
-    let layer = |c: f64| 1.0 - (1.0 - c) * (1.0 - air);
-    cloud * column(layer(r), layer(diffuse)) + (1.0 - cloud) * column(air, air)
+/// the clear air `air`, and the surface with `surface`. The light reflects
+/// between the surface and the layer above it many times:
+/// `r + t t* a / (1 − r* a)` (the adding method, Liou 2002, section 3.5).
+/// The air absorbs on each pass. A cloud over snow adds less than over the
+/// sea.
+pub fn planetary_albedo(cloud: f64, r: f64, diffuse: f64, air: Air, surface: f64) -> f64 {
+    let column = |up: f64, down: f64| {
+        up + (1.0 - up - air.absorb_down).max(0.0) * (1.0 - down - air.absorb_up).max(0.0) * surface
+            / (1.0 - down * surface)
+    };
+    let layer = |c: f64, a: f64| 1.0 - (1.0 - c) * (1.0 - a);
+    cloud * column(layer(r, air.up), layer(diffuse, air.down))
+        + (1.0 - cloud) * column(air.up, air.down)
 }
 
 /// The scaled optical depth of the clouds of the planet: the clouds
@@ -701,6 +771,34 @@ fn root_zone(
         .collect()
 }
 
+/// The albedo of land under plants: the forest of the Amazon (Culf et
+/// al. 1995).
+pub const PLANT_ALBEDO: f64 = 0.13;
+/// The albedo of bare dry ground: the deserts of North Africa and Arabia
+/// (Tsvetsinskaya et al. 2002).
+pub const BARE_ALBEDO: f64 = 0.35;
+
+/// The share of the cloud cover with low tops, as a mean over the Earth.
+pub const LOW_SHARE: f64 = 0.60;
+/// The height of the tops of low clouds above the surface, in m.
+pub const LOW_TOP_M: f64 = 1000.0;
+
+/// The infrared that the cloud cover `cloud` holds back at the surface
+/// temperature `ts`, against the mean cloud, in W/m². The share `low` of
+/// the cloud has its top at `LOW_TOP_M`, and the rest at the height that
+/// keeps the mean top of the clouds at the mean share. A cloud holds back
+/// the difference of the emission at the surface and at its top, and the
+/// mean share holds back as much as the cloud of `cloudy_olr`.
+pub fn held_longwave(s: &Setup, ts: f64, cloud: f64, low: f64) -> f64 {
+    let top = s.params.cloud_top_m;
+    let high = (top - LOW_SHARE * LOW_TOP_M) / (1.0 - LOW_SHARE);
+    let e = |z: f64| ts.powi(4) - (ts - s.lapse * z).max(1.0).powi(4);
+    let tops = |low: f64| (1.0 - low) * e(high) + low * e(LOW_TOP_M);
+    let factor = tops(low) / tops(LOW_SHARE);
+    let cre = |c: f64| s.cloudy_olr(ts, 0.0).0 - s.cloudy_olr(ts, c).0;
+    cre(cloud) * factor - cre(s.params.mean_cloud)
+}
+
 /// Solves the energy balance with the cloud cover `cloud` of each month and
 /// the extra heat `heat` of each cell, in W/m², which the surface takes.
 /// The sunlight warms the surface, and the yearly mean of the sunlight
@@ -713,10 +811,13 @@ pub fn temperature(
     tune: &Tune,
     balance: &Balance,
     cloud: &[Vec<f64>; 12],
+    low: &[Vec<f64>; 12],
     heat: &[f64],
     fix: &mut [Vec<f64>; 12],
     melt: &mut [Vec<f64>; 12],
     stratified: &[f64],
+    bare: &[f64],
+    vapor: &[Vec<f64>; 12],
 ) -> Temperature {
     let s = &p.setup;
     let cells = p.len();
@@ -727,6 +828,8 @@ pub fn temperature(
     let mut air_k = t.clone();
     let depth = cloud_depth(p, tune.cloud_albedo);
     let diffuse = diffuse_reflectance(depth);
+    let low_depth = cloud_depth(p, tune.low_cloud_albedo);
+    let low_diffuse = diffuse_reflectance(low_depth);
     for round in 0..tune.albedo_rounds {
         let warmest: Vec<f64> = (0..cells)
             .map(|i| {
@@ -740,9 +843,15 @@ pub fn temperature(
         let sun: [Vec<f64>; 12] = std::array::from_fn(|m| {
             (0..cells)
                 .map(|i| {
-                    let al = surface_albedo(p, tune, m, i, t[m][i], warmest[i], perennial[i]);
-                    let r = cloud_reflectance(p.zenith[m][i], depth);
-                    let al = planetary_albedo(cloud[m][i], r, diffuse, tune.air_reflectance, al);
+                    let al =
+                        surface_albedo(p, tune, m, i, t[m][i], warmest[i], perennial[i], bare[i]);
+                    // The low and the high clouds each have their own depth.
+                    let lo = low[m][i];
+                    let r = lo * cloud_reflectance(p.zenith[m][i], low_depth)
+                        + (1.0 - lo) * cloud_reflectance(p.zenith[m][i], depth);
+                    let rd = lo * low_diffuse + (1.0 - lo) * diffuse;
+                    let air = clear_air(p.zenith[m][i], vapor[m][i]);
+                    let al = planetary_albedo(cloud[m][i], r, rd, air, al);
                     let al = if round == 0 {
                         al
                     } else {
@@ -753,13 +862,46 @@ pub fn temperature(
                     // black tops at the cloud height: the line of the outgoing
                     // infrared holds at the mean cloud, and each cell adds the
                     // difference of its own cloud (Ramanathan et al. 1989).
-                    let tc = t[m][i];
-                    let held =
-                        s.cloudy_olr(tc, s.params.mean_cloud).0 - s.cloudy_olr(tc, cloud[m][i]).0;
+                    // The clouds hold back the infrared of the ground at its
+                    // height.
+                    let ground = t[m][i] - tune.surface_lapse * s.height_m[i];
+                    let held = held_longwave(s, ground, cloud[m][i], low[m][i]);
                     p.insolation[m][i] * (1.0 - al) + held
                 })
                 .collect()
         });
+        if let (Ok(path), true) = (std::env::var("DIAG_CDUMP"), round + 1 == tune.albedo_rounds) {
+            use std::fmt::Write as _;
+            let mut out = String::from("m\tcell\tins\talbedo\tclear\tlw\tcloud\tolrc\n");
+            for m in 0..12 {
+                for i in 0..cells {
+                    let al =
+                        surface_albedo(p, tune, m, i, t[m][i], warmest[i], perennial[i], bare[i]);
+                    let clear = planetary_albedo(
+                        0.0,
+                        0.0,
+                        diffuse,
+                        clear_air(p.zenith[m][i], vapor[m][i]),
+                        al,
+                    );
+                    let g = t[m][i] - tune.surface_lapse * s.height_m[i];
+                    let lw = held_longwave(s, g, cloud[m][i], low[m][i]) + s.cloudy_olr(g, 0.0).0
+                        - s.cloudy_olr(g, s.params.mean_cloud).0;
+                    let _ = writeln!(
+                        out,
+                        "{m}\t{i}\t{:.2}\t{:.4}\t{:.4}\t{:.2}\t{:.3}\t{:.2}",
+                        p.insolation[m][i],
+                        albedo[m][i],
+                        clear,
+                        lw,
+                        cloud[m][i],
+                        a + b * air_k[m][i] + s.cloudy_olr(t[m][i], 0.0).0
+                            - s.cloudy_olr(t[m][i], s.params.mean_cloud).0
+                    );
+                }
+            }
+            std::fs::write(path, out).unwrap();
+        }
         if std::env::var("DIAG_ALB").is_ok() && round + 1 == tune.albedo_rounds {
             // By band: the cloud cover, the cloud reflectance, and the clear
             // albedo, weighted by the sunlight.
@@ -774,7 +916,16 @@ pub fn temperature(
                     }
                     for m in 0..12 {
                         let q = p.insolation[m][i] * w[i];
-                        let al = surface_albedo(p, tune, m, i, t[m][i], warmest[i], perennial[i]);
+                        let al = surface_albedo(
+                            p,
+                            tune,
+                            m,
+                            i,
+                            t[m][i],
+                            warmest[i],
+                            perennial[i],
+                            bare[i],
+                        );
                         sf += q * cloud[m][i];
                         sr += q * cloud[m][i] * cloud_reflectance(p.zenith[m][i], depth);
                         sc += q * (1.0 - (1.0 - tune.air_reflectance) * (1.0 - al));
@@ -794,7 +945,16 @@ pub fn temperature(
                             continue;
                         }
                         let q = p.insolation[m][i] * w[i];
-                        let al = surface_albedo(p, tune, m, i, t[m][i], warmest[i], perennial[i]);
+                        let al = surface_albedo(
+                            p,
+                            tune,
+                            m,
+                            i,
+                            t[m][i],
+                            warmest[i],
+                            perennial[i],
+                            bare[i],
+                        );
                         sc += q * (1.0 - (1.0 - tune.air_reflectance) * (1.0 - al));
                         sa += q * albedo[m][i];
                         si += q;
@@ -969,6 +1129,7 @@ fn surface_albedo(
     t: f64,
     warmest: f64,
     perennial: f64,
+    bare: f64,
 ) -> f64 {
     let s = &p.setup;
     let par = &s.params;
@@ -978,7 +1139,13 @@ fn surface_albedo(
             return tune.ice_sheet_albedo;
         }
         let snow = ((1.0 - tc) / 6.0).clamp(0.0, 1.0);
-        let open = par.albedo_under(par.albedo_land, s.visible, 0.0);
+        // Plants cover the ground that is wet through the year, and dry
+        // ground is bare.
+        let open = if std::env::var("DIAG_FLATLAND").is_ok() {
+            par.albedo_under(par.albedo_land, s.visible, 0.0)
+        } else {
+            PLANT_ALBEDO + bare * (BARE_ALBEDO - PLANT_ALBEDO)
+        };
         open + snow * (tune.land_snow_albedo - open)
     } else {
         let ice = sea_ice(t, perennial);
@@ -1063,6 +1230,9 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         .map(|v| v.parse().unwrap())
         .unwrap_or(0.5);
     let mut dryness: [Vec<f64>; 12] = std::array::from_fn(|_| vec![start_dry; cells]);
+    // The column water of the last round, in kg/m², for the absorption of
+    // the sunlight.
+    let mut vapor: [Vec<f64>; 12] = std::array::from_fn(|_| vec![25.0; cells]);
     // The air temperature and the humidity of the surface air of the last
     // round, for the moist convection of the wind step.
     let mut surface_t: [Vec<f64>; 12] = std::array::from_fn(|_| vec![f64::NAN; cells]);
@@ -1073,6 +1243,8 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         .is_some()
         .then(|| obs::field("sea_surface_temperature", cells));
     let obs_cloud = load("cloud", "cloud_cover");
+    let obs_low = load("lowcloud", "low_cloud");
+    let mut low: [Vec<f64>; 12] = std::array::from_fn(|_| vec![LOW_SHARE; cells]);
     let obs_sst = load("sst", "sea_surface_temperature");
     let obs_p = load("p", "pressure");
     let obs_east = load("wind", "wind_east");
@@ -1171,6 +1343,15 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                 }
             }
         }
+        if let Some(o) = &obs_low {
+            for m in 0..12 {
+                for i in 0..cells {
+                    if o[m][i].is_finite() {
+                        low[m][i] = (o[m][i] / cloud[m][i].max(0.05)).clamp(0.0, 1.0);
+                    }
+                }
+            }
+        }
         if std::env::var("DIAG_TERMS").is_ok() {
             let w = p.grid.areas();
             let tot: f64 = w.iter().sum();
@@ -1182,15 +1363,21 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                 gm(&|i| (0..12).map(|m| cloud[m][i]).sum::<f64>() / 12.0)
             );
         }
+        let bare: Vec<f64> = (0..cells)
+            .map(|i| ((0..12).map(|m| dryness[m][i]).sum::<f64>() / 12.0).clamp(0.0, 1.0))
+            .collect();
         let temp = temperature(
             &p,
             tune,
             &balance,
             &cloud,
+            &low,
             &forcing,
             &mut fix,
             &mut melt,
             &stratified,
+            &bare,
+            &vapor,
         );
         lap("temperature", &mut times);
         let lasting: Vec<f64> = (0..cells)
@@ -1613,6 +1800,9 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         for d in dryness.iter_mut() {
             blend(d, &arid);
         }
+        for (v, r) in vapor.iter_mut().zip(&result) {
+            blend(v, &r.column);
+        }
         for m in 0..12 {
             let q: Vec<f64> = (0..cells)
                 .map(|i| match &obs_q {
@@ -1691,8 +1881,8 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                     let mut v = 0.0;
                     for m in 0..12 {
                         let tc = temp.sea_level_k[m][i];
-                        let held = s.cloudy_olr(tc, s.params.mean_cloud).0
-                            - s.cloudy_olr(tc, cloud[m][i]).0;
+                        let g = tc - tune.surface_lapse * s.height_m[i];
+                        let held = held_longwave(s, g, cloud[m][i], low[m][i]);
                         v += p.insolation[m][i] * (1.0 - temp.albedo[m][i]) + held
                             - a_olr
                             - b_olr * temp.air_k[m][i];
