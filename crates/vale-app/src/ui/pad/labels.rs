@@ -598,15 +598,14 @@ pub(super) fn picker_rows(
     }
     ui.add_space(4.0);
     state.atlas.label_color_shown = true;
-    let mut rgba = [c.r, c.g, c.b, c.a];
-    let changed = if alpha {
-        widgets::color_picker_alpha(ui, controls, name, &mut rgba)
+    let old = if alpha {
+        [c.r, c.g, c.b, c.a]
     } else {
-        let mut rgb = [c.r, c.g, c.b];
-        let changed = widgets::color_picker(ui, controls, name, &mut rgb);
-        rgba = widgets::opaque(rgb);
-        changed
+        widgets::opaque([c.r, c.g, c.b])
     };
+    let mut rgba = old;
+    let recent = state.recent_colors.list().to_vec();
+    let changed = widgets::color_page(ui, controls, name, old, &mut rgba, alpha, &recent);
     changed.then(|| {
         let [r, g, b, a] = rgba;
         vale_style::Color { r, g, b, a }

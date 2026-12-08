@@ -1573,8 +1573,18 @@ fn graticule_rows(
     }
     if state.atlas.graticule_color {
         ui.add_space(4.0);
-        let mut color = g.color;
-        if widgets::color_picker_alpha(ui, controls, GRATICULE_COLOR, &mut color) {
+        let old = g.color;
+        let mut color = old;
+        let recent = state.recent_colors.list().to_vec();
+        if widgets::color_page(
+            ui,
+            controls,
+            GRATICULE_COLOR,
+            old,
+            &mut color,
+            true,
+            &recent,
+        ) {
             atlas::set_graticule_color(state, id, color);
         }
         state.atlas.graticule_shown = true;
@@ -1616,8 +1626,10 @@ fn neatline_rows(
     }
     if state.atlas.neatline_color {
         ui.add_space(4.0);
-        let mut color = b.color;
-        if widgets::color_picker_alpha(ui, controls, NEATLINE_COLOR, &mut color) {
+        let old = b.color;
+        let mut color = old;
+        let recent = state.recent_colors.list().to_vec();
+        if widgets::color_page(ui, controls, NEATLINE_COLOR, old, &mut color, true, &recent) {
             atlas::set_neatline_color(state, id, color);
         }
         state.atlas.neatline_shown = true;
@@ -1653,8 +1665,18 @@ fn world_outline_rows(
     }
     if state.atlas.world_outline_color {
         ui.add_space(4.0);
-        let mut color = b.color;
-        if widgets::color_picker_alpha(ui, controls, WORLD_OUTLINE_COLOR, &mut color) {
+        let old = b.color;
+        let mut color = old;
+        let recent = state.recent_colors.list().to_vec();
+        if widgets::color_page(
+            ui,
+            controls,
+            WORLD_OUTLINE_COLOR,
+            old,
+            &mut color,
+            true,
+            &recent,
+        ) {
             atlas::set_world_outline_color(state, id, color);
         }
         state.atlas.world_outline_shown = true;

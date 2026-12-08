@@ -171,7 +171,11 @@ pub fn body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
             continue;
         }
         ui.add_space(4.0);
-        widgets::color_picker(ui, controls, PICKED_COLOR, &mut draft.colors[i]);
+        let old = widgets::opaque(draft.colors[i]);
+        let mut picked = old;
+        if widgets::color_page(ui, controls, PICKED_COLOR, old, &mut picked, false, &[]) {
+            draft.colors[i] = [picked[0], picked[1], picked[2]];
+        }
         ui.add_space(4.0);
         if widgets::text_row(ui, controls, MOVE_UP, 0.0, false, i > 0).clicked() {
             change = Some(Change::Up(i));

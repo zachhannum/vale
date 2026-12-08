@@ -700,7 +700,9 @@ fn selection_color(
     }
     state.pad.rules.shown = true;
     ui.add_space(4.0);
-    let changed = widgets::color_picker_alpha(ui, controls, name, &mut rgba);
+    let old = rgba;
+    let recent = state.recent_colors.list().to_vec();
+    let changed = widgets::color_page(ui, controls, name, old, &mut rgba, true, &recent);
     let [r, g, b, a] = rgba;
     changed.then_some(Color { r, g, b, a })
 }
@@ -2028,7 +2030,9 @@ fn color_rows(
     }
     state.pad.rules.shown = true;
     ui.add_space(4.0);
-    let changed = widgets::color_picker_alpha(ui, controls, name, &mut rgba);
+    let old = rgba;
+    let recent = state.recent_colors.list().to_vec();
+    let changed = widgets::color_page(ui, controls, name, old, &mut rgba, true, &recent);
     let [r, g, b, a] = rgba;
     *color = Color { r, g, b, a };
     changed

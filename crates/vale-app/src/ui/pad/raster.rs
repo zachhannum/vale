@@ -868,9 +868,19 @@ pub fn hillshade_body(
     }
     if state.pad.style.shade_color == Some(id) {
         ui.add_space(4.0);
-        let mut color = hillshade.color;
-        if widgets::color_picker(ui, controls, HILLSHADE_COLOR, &mut color) {
-            state.set_raster_hillshade_color(id, color);
+        let old = widgets::opaque(hillshade.color);
+        let mut color = old;
+        let recent = state.recent_colors.list().to_vec();
+        if widgets::color_page(
+            ui,
+            controls,
+            HILLSHADE_COLOR,
+            old,
+            &mut color,
+            false,
+            &recent,
+        ) {
+            state.set_raster_hillshade_color(id, [color[0], color[1], color[2]]);
         }
         state.pad.style.shade_shown = true;
     }
@@ -1326,8 +1336,10 @@ fn color_group(
         return None;
     }
     ui.add_space(4.0);
-    let mut picked = color;
-    widgets::color_picker(ui, controls, COLOR, &mut picked).then_some(picked)
+    let old = widgets::opaque(color);
+    let mut picked = old;
+    widgets::color_page(ui, controls, COLOR, old, &mut picked, false, &[])
+        .then_some([picked[0], picked[1], picked[2]])
 }
 
 /// The Line group: the switch, and with the line on, the weight and the

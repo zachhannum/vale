@@ -4128,10 +4128,12 @@ fn the_raster_panel_changes_a_band_color_and_the_hillshade_in_this_map_only() {
         tap(&mut h, vale_app::ui::pad::raster::FILL_COLOR);
         let shade = format!("{COLOR} shade");
         // Above a sheet, the card is short, and it scrolls to the picker.
-        let card = h.state().pad.style.card;
-        if let (None, Some(card)) = (control(&h, &shade), card) {
-            let from = card.left_top() + vec2(30.0, 40.0);
-            drag(&mut h, from, from - vec2(0.0, 120.0), Input::Finger);
+        for _ in 0..3 {
+            let card = h.state().pad.style.card;
+            if let (None, Some(card)) = (control(&h, &shade), card) {
+                let from = card.left_top() + vec2(30.0, 40.0);
+                drag(&mut h, from, from - vec2(0.0, 120.0), Input::Finger);
+            }
         }
         let square = control(&h, &shade).unwrap_or_else(|| panic!("{what}: no band card"));
         check_controls(&h, &format!("{what}: band card"));
