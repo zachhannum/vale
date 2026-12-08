@@ -166,7 +166,7 @@ impl Default for Tune {
             seasonal_diffusion: 1.0,
             land_diffusion: 1.0,
             land_air_share: 1.0,
-            cloud_albedo: 0.258,
+            cloud_albedo: 0.252,
             air_reflectance: 0.06,
             land_snow_albedo: 0.45,
             ice_sheet_albedo: 0.75,
@@ -1225,8 +1225,20 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         // the Rossby radius (Charney 1963; Sobel and Bretherton 2000), and
         // it sets the saturation of the column.
         let rossby = wind::rossby_radius(&p, tune);
+        // The free troposphere is above the subcloud layer, so it has no
+        // part of the gap between the sea and the air over it.
         let column_t: [Vec<f64>; 12] = std::array::from_fn(|m| {
-            let smooth = smoother.smooth(&p, &air_sl[m], rossby);
+            let above: Vec<f64> = (0..cells)
+                .map(|i| {
+                    if s.land[i] {
+                        return air_sl[m][i];
+                    }
+                    let speed = months[m].east[i].hypot(months[m].north[i]) / tune.surface_wind
+                        + tune.gust_m_s;
+                    air_sl[m][i] + (1.0 - ice[m][i]) * air::sea_air_gap(&p, speed)
+                })
+                .collect();
+            let smooth = smoother.smooth(&p, &above, rossby);
             (0..cells)
                 .map(|i| smooth[i] - tune.surface_lapse * s.height_m[i])
                 .collect()

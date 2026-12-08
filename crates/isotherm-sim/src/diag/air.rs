@@ -34,7 +34,7 @@ const ENTRAINMENT: f64 = 0.2;
 /// subcloud layer, and with the heat that the layer entrains at its top it
 /// balances the radiative cooling of the layer:
 /// `ρ c_p C_H U ΔT (1 + e) = ρ c_p h Q`.
-fn sea_air_gap(p: &Planet, speed: f64) -> f64 {
+pub fn sea_air_gap(p: &Planet, speed: f64) -> f64 {
     SUBCLOUD_M * RADIATIVE_COOLING_K_S / ((1.0 + ENTRAINMENT) * p.setup.params.exchange * speed)
 }
 
