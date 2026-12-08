@@ -94,15 +94,18 @@ fn transport(p: &Planet, tune: &Tune, input: &MonthInput, k: &[f64]) -> Transpor
             let j = e.neighbor as usize;
             let u = scale(add(wind[i], wind[j]), 0.5);
             let flux = dot(u, e.normal) * e.length / (area * r);
-            let ke = 0.5 * (k[i] + k[j]) * e.length / (e.distance * area * r * r);
-            // −∇·(u W) with the upwind value, and ∇·(K ∇W).
+            // The eddies mix the humidity `W / m` of the layers that the two
+            // columns share, of mass `min(m_i, m_j)`.
+            let (mi, mj) = (s.air_mass[i], s.air_mass[j]);
+            let ke = 0.5 * (k[i] + k[j]) * e.length / (e.distance * area * r * r) * mi.min(mj);
+            // −∇·(u W) with the upwind value, and the eddy mixing.
             let (to_i, to_j) = if flux > 0.0 {
                 (-flux, 0.0)
             } else {
                 (0.0, -flux)
             };
-            row[0].1 += to_i - ke;
-            row.push((j as u32, to_j + ke));
+            row[0].1 += to_i - ke / mi;
+            row.push((j as u32, to_j + ke / mj));
         }
         rows.push(row);
     }
@@ -287,6 +290,58 @@ pub fn month(
         }
     }
     let rain = pr.clone();
+    if std::env::var("DIAG_SPIKES").is_ok() {
+        // Rain against the mean of the neighbours, with the terms of the budget.
+        let mut list: Vec<(f64, usize)> = (0..cells)
+            .map(|i| {
+                let nb = p.grid.edges(i);
+                let mean =
+                    nb.iter().map(|e| pr[e.neighbor as usize]).sum::<f64>() / nb.len() as f64;
+                (pr[i] - mean, i)
+            })
+            .collect();
+        list.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for &(d, i) in list.iter().take(12) {
+            // Advection and diffusion parts of the convergence.
+            let (mut adv, mut dif) = (0.0, 0.0);
+            let area = p.grid.area(i);
+            let r = s.radius_m;
+            for e in p.grid.edges(i) {
+                let j = e.neighbor as usize;
+                let (mi, mj) = (s.air_mass[i], s.air_mass[j]);
+                let ke = 0.5 * (k[i] + k[j]) * e.length / (e.distance * area * r * r) * mi.min(mj);
+                dif += ke * (w[j] / mj - w[i] / mi);
+            }
+            for &(j, v) in &op.rows[i] {
+                adv += v * w[j as usize];
+            }
+            adv -= dif;
+            let coast = p
+                .grid
+                .edges(i)
+                .iter()
+                .any(|e| s.land[e.neighbor as usize] != s.land[i]);
+            eprintln!(
+                "spike lat {:.0} lon {:.0} land {} coast {} h {:.0} P {:.1} dP {:.1} E {:.1} adv {:.1} dif {:.1} w/ws {:.2} high {:.1} u {:.1},{:.1} x {:.1},{:.1}",
+                p.lat[i].to_degrees(),
+                p.grid.lat_lon(i).1.to_degrees(),
+                s.land[i] as u8,
+                coast as u8,
+                s.height_m[i],
+                pr[i] * DAY,
+                d * DAY,
+                evap[i] * DAY,
+                adv * DAY,
+                dif * DAY,
+                w[i] / ws[i],
+                input.high[i],
+                input.east[i],
+                input.north[i],
+                input.cross_east[i],
+                input.cross_north[i],
+            );
+        }
+    }
     if std::env::var("DIAG_CELLS").is_ok() {
         for (name, la, lo) in [
             ("wpac", 32.0f64, 145.0f64),
