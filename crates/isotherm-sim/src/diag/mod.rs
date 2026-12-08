@@ -166,7 +166,7 @@ impl Default for Tune {
             seasonal_diffusion: 1.0,
             land_diffusion: 1.0,
             land_air_share: 1.0,
-            cloud_albedo: 0.294,
+            cloud_albedo: 0.298,
             air_reflectance: 0.06,
             land_snow_albedo: 0.45,
             ice_sheet_albedo: 0.75,
@@ -656,6 +656,7 @@ pub fn temperature(
     heat: &[f64],
     fix: &mut [Vec<f64>; 12],
     melt: &mut [Vec<f64>; 12],
+    stratified: &[f64],
 ) -> Temperature {
     let s = &p.setup;
     let cells = p.len();
@@ -674,7 +675,7 @@ pub fn temperature(
             })
             .collect();
         let perennial: Vec<f64> = (0..cells)
-            .map(|i| perennial_ice((0..12).map(|m| t[m][i]).sum::<f64>() / 12.0))
+            .map(|i| stratified[i] * perennial_ice((0..12).map(|m| t[m][i]).sum::<f64>() / 12.0))
             .collect();
         let sun: [Vec<f64>; 12] = std::array::from_fn(|m| {
             (0..cells)
@@ -723,6 +724,25 @@ pub fn temperature(
                 line += &format!(" {}:{:.2}/{:.2}/{:.2}", b * 10, sf / si, sr / sf, sc / si);
             }
             eprintln!("cloud/refl/clear{line}");
+            for b in [-7, 5, 6, 7] {
+                let mut line = String::new();
+                for m in 0..12 {
+                    let (mut sc, mut sa, mut si) = (0.0, 0.0, 0.0);
+                    for i in 0..cells {
+                        let lat = p.lat[i].to_degrees();
+                        if lat < b as f64 * 10.0 || lat >= (b + 1) as f64 * 10.0 {
+                            continue;
+                        }
+                        let q = p.insolation[m][i] * w[i];
+                        let al = surface_albedo(p, tune, m, i, t[m][i], warmest[i], perennial[i]);
+                        sc += q * (1.0 - (1.0 - tune.air_reflectance) * (1.0 - al));
+                        sa += q * albedo[m][i];
+                        si += q;
+                    }
+                    line += &format!(" {:.2}/{:.2}", sc / si.max(1e-9), sa / si.max(1e-9));
+                }
+                eprintln!("month clear/all {}:{line}", b * 10);
+            }
         }
         if round > 0 {
             for m in 0..12 {
@@ -777,7 +797,7 @@ pub fn temperature(
             let share = if s.land[i] {
                 0.0
             } else {
-                perennial_ice((0..12).map(|m| t[m][i]).sum::<f64>() / 12.0)
+                stratified[i] * perennial_ice((0..12).map(|m| t[m][i]).sum::<f64>() / 12.0)
             };
             for m in 0..12 {
                 let step = share * balance.exchange[i] * (t[m][i] - MELT_K);
@@ -869,6 +889,11 @@ fn sea_ice(t: f64, perennial: f64) -> f64 {
         .max(perennial)
 }
 
+/// The heat that the sea brings under the ice beyond that of a
+/// stratified sea, in W/m², at which no ice lasts through the summer:
+/// 4 kcal/(cm² yr) (Maykut and Untersteiner 1971).
+const LASTING_FLUX: f64 = 5.3;
+
 /// The melting point of ice, in K. The surface of the ice that lasts
 /// through the summer stays at it (Maykut and Untersteiner 1971).
 const MELT_K: f64 = 273.15;
@@ -932,6 +957,13 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
     let mut anomaly = vec![0.0; cells];
     let mut upwelling = vec![0.0; cells];
     let mut under_ice = vec![0.0; cells];
+    // Ice lasts through the summer only where the sea brings up little heat
+    // under it. A fresh surface layer holds the warm deep water down
+    // (Aagaard et al. 1981). Where the sea upwells, the deep water reaches
+    // the surface layer and the winter convection mixes its heat up, so
+    // the ice melts each summer (Gordon 1981; Martinson 1990). The share
+    // that lasts falls to zero at the heat `LASTING_FLUX`.
+    let mut stratified = vec![1.0; cells];
     let mut ice_share = vec![0.0; cells];
     let days = s.sky.period_s() / 12.0 / 86_400.0;
     let mut out = None;
@@ -1049,12 +1081,21 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                 gm(&|i| (0..12).map(|m| cloud[m][i]).sum::<f64>() / 12.0)
             );
         }
-        let temp = temperature(&p, tune, &balance, &cloud, &forcing, &mut fix, &mut melt);
+        let temp = temperature(
+            &p,
+            tune,
+            &balance,
+            &cloud,
+            &forcing,
+            &mut fix,
+            &mut melt,
+            &stratified,
+        );
         lap("temperature", &mut times);
         let lasting: Vec<f64> = (0..cells)
             .map(|i| {
                 let year = (0..12).map(|m| temp.sea_level_k[m][i]).sum::<f64>() / 12.0;
-                if s.land[i] { 0.0 } else { perennial_ice(year) }
+                if s.land[i] { 0.0 } else { stratified[i] * perennial_ice(year) }
             })
             .collect();
         let t_sl: [Vec<f64>; 12] = std::array::from_fn(|m| {
@@ -1170,6 +1211,13 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
             .map(|i| (0..12).map(|m| t_sl[m][i]).fold(f64::MAX, f64::min))
             .collect();
         let deep = sea::deep_water(&p, tune, &ice_share, &coldest);
+        if let Some(deep) = deep {
+            for (i, v) in stratified.iter_mut().enumerate() {
+                let w = (0..12).map(|m| currents.upwelling[m][i]).sum::<f64>() / 12.0;
+                let flux = s.params.ocean_capacity * w.max(0.0) * (deep - SEA_FREEZE_K).max(0.0);
+                *v = (1.0 - flux / LASTING_FLUX).clamp(0.0, 1.0);
+            }
+        }
         let new: Vec<f64> = (0..cells)
             .map(|i| {
                 let Some(deep) = deep else { return 0.0 };
@@ -1187,6 +1235,28 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         blend(&mut under_ice, &new);
         if std::env::var("DIAG_UPWELL").is_ok() {
             eprintln!("deep water {:?}", deep.map(|d| d - 273.15));
+            for b in [-8, -7, -6, 6, 7, 8] {
+                let (mut n, mut up, mut wsum, mut last) = (0, 0, 0.0, 0.0);
+                for i in 0..cells {
+                    let lat = p.lat[i].to_degrees();
+                    if s.land[i] || lat < b as f64 * 10.0 || lat >= (b + 1) as f64 * 10.0 {
+                        continue;
+                    }
+                    let w = (0..12).map(|m| currents.upwelling[m][i]).sum::<f64>() / 12.0;
+                    n += 1;
+                    if w > 0.0 {
+                        up += 1;
+                    }
+                    wsum += w;
+                    last += lasting[i];
+                }
+                eprintln!(
+                    "band {} sea {n} upwelling {up} mean W {:.2} m/yr lasting {:.2}",
+                    b * 10,
+                    wsum / n.max(1) as f64 * 3.156e7,
+                    last / n.max(1) as f64
+                );
+            }
             let z = sea::zonal_sea(
                 &p,
                 &(0..cells)
