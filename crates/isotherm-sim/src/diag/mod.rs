@@ -156,6 +156,13 @@ pub struct Tune {
     /// the eddies, in m.
     pub eddy_min: f64,
     pub eddy_length_m: f64,
+    /// The spread of the column relative humidity within a month: a share
+    /// of the deficit below the critical humidity `spread_top`, over the
+    /// sea and over land, up to a largest spread.
+    pub deficit_spread: f64,
+    pub deficit_spread_land: f64,
+    pub spread_max: f64,
+    pub spread_top: f64,
     /// The time scale of the rain at saturation, in hours, and the
     /// steepness of the rain in the column relative humidity.
     pub rain_hours: f64,
@@ -262,6 +269,10 @@ impl Default for Tune {
             inflow_top_m: 2000.0,
             eddy_min: 2e5,
             eddy_length_m: 5e5,
+            deficit_spread: 0.3,
+            deficit_spread_land: 0.4,
+            spread_max: 0.18,
+            spread_top: 0.8,
             rain_hours: 4.5,
             rain_steepness: 13.3,
             subsidence_per_hpa: 0.1,
@@ -350,6 +361,10 @@ settings!(
     ground_heat,
     eddy_min,
     eddy_length_m,
+    deficit_spread,
+    deficit_spread_land,
+    spread_max,
+    spread_top,
     rain_hours,
     rain_steepness,
     subsidence_per_hpa,
@@ -1952,12 +1967,13 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
         if let Ok(path) = std::env::var("DIAG_WDUMP") {
             if round + 1 == rounds {
                 use std::fmt::Write as _;
-                let mut out = String::from("m\tcell\tland\tt_air\tt_col\tw\tws\tq\tevap\train\n");
+                let mut out =
+                    String::from("m\tcell\tland\tt_air\tt_col\tw\tws\tq\tevap\train\tfe\tfn\n");
                 for (m, r) in result.iter().enumerate() {
                     for i in 0..cells {
                         let _ = writeln!(
                             out,
-                            "{m}\t{i}\t{}\t{:.3}\t{:.3}\t{:.4}\t{:.4}\t{:.6e}\t{:.4}\t{:.4}",
+                            "{m}\t{i}\t{}\t{:.3}\t{:.3}\t{:.4}\t{:.4}\t{:.6e}\t{:.4}\t{:.4}\t{:.2}\t{:.2}",
                             s.land[i] as u8,
                             air[m][i],
                             column_t[m][i],
@@ -1965,7 +1981,9 @@ pub fn climate(world: &World, n: usize, params: Params, tune: &Tune) -> Climate 
                             r.saturation[i],
                             r.surface_humidity[i],
                             r.evaporation[i],
-                            r.precipitation[i]
+                            r.precipitation[i],
+                            r.east_flux[i],
+                            r.north_flux[i]
                         );
                     }
                 }

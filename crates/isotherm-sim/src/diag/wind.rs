@@ -537,7 +537,7 @@ pub fn month(
     let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if let Ok(b) = std::env::var("DIAG_PCOMP") {
         let v: Vec<f64> = b.split(',').map(|x| x.parse().unwrap()).collect();
-        if call == v[0] as usize {
+        if call == v[0] as usize || v[0] < 0.0 {
             let mut lat = v[1];
             while lat < v[2] {
                 let mut sum = [0.0f64; 7];
@@ -562,7 +562,7 @@ pub fn month(
                 }
                 let n = sum[6].max(1.0);
                 eprintln!(
-                    "pcomp {lat:.0}: zonal {:.2} thermal {:.2} anom {:.2} raw {:.2} tc {:.1} dry {:.2} n {n}",
+                    "pcomp {call} {lat:.0}: zonal {:.2} thermal {:.2} anom {:.2} raw {:.2} tc {:.1} dry {:.2} n {n}",
                     sum[0] / n,
                     sum[1] / n,
                     sum[2] / n,

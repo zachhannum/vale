@@ -77,6 +77,8 @@ pub struct MonthWater {
     pub spread: Vec<f64>,
     /// The northward flux of the water by the mean wind, in kg/(m s) (a check).
     pub north_flux: Vec<f64>,
+    /// The eastward flux of the water by the mean wind, in kg/(m s) (a check).
+    pub east_flux: Vec<f64>,
 }
 
 /// The water of the land that carries from month to month.
@@ -125,29 +127,31 @@ fn transport(
         })
         .collect();
     let block = std::env::var("DIAG_NOBLOCK").is_err();
+    // Stable air below the dividing streamline cannot climb the step to
+    // the higher cell, and flows around it: only the air above `Δh − U/N`
+    // crosses (Sheppard 1956; Smith 1979). The water of that air is the
+    // share `exp(−z/H)` of the column. Above its lifting condensation
+    // level, saturated air rises with little stability (Durran and Klemp
+    // 1982), so only the dry part of the climb resists.
+    let pass_of = |from: usize, to: usize, normal: f64| -> f64 {
+        let climb = (s.height_m[to] - s.height_m[from]).min(lcl[from]);
+        let lift = climb - normal.abs() / tune.buoyancy;
+        if block && lift > 0.0 {
+            (-lift / humidity_depth(p, tune)).exp()
+        } else {
+            1.0
+        }
+    };
+    let normal_of = |i: usize, j: usize, n: [f64; 3]| dot(scale(add(wind[i], wind[j]), 0.5), n);
     let mut rows = Vec::with_capacity(cells);
     for i in 0..cells {
         let area = p.grid.area(i);
         let mut row = vec![(i as u32, 0.0)];
         for e in p.grid.edges(i) {
             let j = e.neighbor as usize;
-            let u = scale(add(wind[i], wind[j]), 0.5);
-            let normal = dot(u, e.normal);
-            // Stable air below the dividing streamline cannot climb the
-            // step to the higher cell, and flows around it: only the air
-            // above `Δh − U/N` crosses (Sheppard 1956; Smith 1979). The
-            // water of that air is the share `exp(−z/H)` of the column.
+            let normal = normal_of(i, j, e.normal);
             let (from, to) = if normal > 0.0 { (i, j) } else { (j, i) };
-            // Above its lifting condensation level, saturated air rises
-            // with little stability (Durran and Klemp 1982), so only the
-            // dry part of the climb resists.
-            let climb = (s.height_m[to] - s.height_m[from]).min(lcl[from]);
-            let lift = climb - normal.abs() / tune.buoyancy;
-            let pass = if block && lift > 0.0 {
-                (-lift / humidity_depth(p, tune)).exp()
-            } else {
-                1.0
-            };
+            let pass = pass_of(from, to, normal);
             let flux = normal * pass * e.length / (area * r);
             // The eddies mix the humidity `W / m` of the layers that the two
             // columns share, of mass `min(m_i, m_j)`.
@@ -302,25 +306,40 @@ pub fn storm_rain(a: f64, sigma: f64, r: f64) -> (f64, f64) {
     (g, a * (wet + above))
 }
 
-/// The relative rain and its slope in `r` when the spread is `cv r`.
-fn storm_rain_scaled(a: f64, cv: f64, r: f64) -> (f64, f64) {
-    let (g, dr) = storm_rain(a, cv * r, r);
-    let h = 1e-4 * cv * r + 1e-9;
-    let ds = (storm_rain(a, cv * r + h, r).0 - storm_rain(a, (cv * r - h).max(0.0), r).0)
-        / (cv * r + h - (cv * r - h).max(0.0));
-    (g, dr + cv * ds)
+/// The spread of the column relative humidity at the mean `r`: the eddy
+/// part `cv r` and the part `min(m, c (r_c − r))` below the critical
+/// humidity `r_c`, and its slope in `r`.
+fn spread_at(cv: f64, (c, m, top): (f64, f64, f64), r: f64) -> (f64, f64) {
+    let d = c * (top - r).max(0.0);
+    let (x, y) = (cv * r, d.min(m));
+    let s = (x * x + y * y).sqrt();
+    if s < 1e-12 {
+        return (0.0, 0.0);
+    }
+    let dy = if r < top && d < m { -c } else { 0.0 };
+    (s, (x * cv + y * dy) / s)
+}
+
+/// The relative rain and its slope in `r` with the spread of `spread_at`.
+fn storm_rain_scaled(a: f64, cv: f64, c: (f64, f64, f64), r: f64) -> (f64, f64) {
+    let (sigma, dsigma) = spread_at(cv, c, r);
+    let (g, dr) = storm_rain(a, sigma, r);
+    let h = 1e-4 * sigma + 1e-9;
+    let ds = (storm_rain(a, sigma + h, r).0 - storm_rain(a, (sigma - h).max(0.0), r).0)
+        / (sigma + h - (sigma - h).max(0.0));
+    (g, dr + dsigma * ds)
 }
 
 /// The mean column relative humidity at the relative rain `g` of
-/// `storm_rain`, with the spread `cv r`.
-fn humidity_of_rain(a: f64, cv: f64, g: f64) -> f64 {
+/// `storm_rain`, with the spread of `spread_at`.
+fn humidity_of_rain(a: f64, cv: f64, c: (f64, f64, f64), g: f64) -> f64 {
     let mut r = if g < 1.0 {
         1.0 + g.ln() / a
     } else {
         1.0 + (g - 1.0) / a
     };
     for _ in 0..40 {
-        let (v, d) = storm_rain_scaled(a, cv, r);
+        let (v, d) = storm_rain_scaled(a, cv, c, r);
         let step = (v.ln() - g.ln()) * v / d;
         r = (r - step.clamp(-0.5, 0.5)).max(1e-3);
         if step.abs() < 1e-7 {
@@ -544,11 +563,26 @@ pub fn month(
             tune.eddy_length_m * dtdy * dq / q
         })
         .collect();
+    // Convection over sunlit wet land spreads the humidity more, so land
+    // rains at a lower mean column humidity than the sea (Schiro et al.
+    // 2016; Bergemann and Jakob 2016). Dry ground gives no such spread.
+    let deficit: Vec<(f64, f64, f64)> = (0..cells)
+        .map(|i| {
+            let c = if s.land[i] {
+                let wet = 1.0 - dryness[i];
+                tune.deficit_spread + wet * (tune.deficit_spread_land - tune.deficit_spread)
+            } else {
+                tune.deficit_spread
+            };
+            (c, tune.spread_max, tune.spread_top)
+        })
+        .collect();
     // The column water at the rain `pr`, and its derivative.
     let column = |i: usize, pr: f64| -> (f64, f64) {
         let g = pr.max(1e-12) / top[i];
-        let r = humidity_of_rain(a, spread[i], g);
-        let (_, slope) = storm_rain_scaled(a, spread[i], r);
+        let c = deficit[i];
+        let r = humidity_of_rain(a, spread[i], c, g);
+        let (_, slope) = storm_rain_scaled(a, spread[i], c, r);
         (ws[i] * r, ws[i] / (top[i] * slope))
     };
     // The unknown is the rain. Start from the local balance.
@@ -939,8 +973,16 @@ pub fn month(
             n * tune.moisture_wind / tune.surface_wind * column(i, rain[i]).0
         })
         .collect();
+    let east_flux: Vec<f64> = (0..cells)
+        .map(|i| {
+            let c = carry[i];
+            let e = input.east[i] + (c - 1.0) * input.cross_east[i] - c * input.shallow_east[i];
+            e * tune.moisture_wind / tune.surface_wind * column(i, rain[i]).0
+        })
+        .collect();
     MonthWater {
         north_flux,
+        east_flux,
         precipitation,
         snowfall,
         evaporation: evap.iter().map(|e| e * DAY).collect(),
